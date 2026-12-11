@@ -181,12 +181,17 @@ const DIALOG_PANEL_CLASS =
  *
  * bare：已经处在另一个滚动区里时用（例如向导里按步骤嵌的页），只出排版不出
  * ScrollArea——滚动容器不能套娃，内层那个即使没有溢出也会把滚轮吃掉。
+ *
+ * flush：整块铺满的正文（例如左右双栏工作区），内边距由里面各栏自己给。
+ * 不带面板内边距、不占 dialog-panel 槽位，头部也就不会按「有正文面板」收紧下内边距。
  */
 function DialogPanel({
   className,
   bare = false,
+  flush = false,
   ...props
-}: React.ComponentProps<'div'> & { bare?: boolean }) {
+}: React.ComponentProps<'div'> & { bare?: boolean; flush?: boolean }) {
+  if (flush) return <div className={className} {...props} />;
   const content = (
     <div className={cn(DIALOG_PANEL_CLASS, className)} data-slot="dialog-panel" {...props} />
   );

@@ -1,24 +1,88 @@
+import type { AgentTypeEntry, McpServerEntry, SkillEntry } from '@shared/types';
+import { BUILTIN_AGENT_TYPES } from '@shared/types/assets';
 import { parseHTML } from 'linkedom';
-import { act, type ReactNode } from 'react';
+import { act, type ChangeEvent, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { AgentTypeEditDialog, AgentTypeList } from './AgentTypesSettings';
+import {
+  AgentTypeEditDialog,
+  AgentTypeList,
+  AgentTypesSettings,
+  isCustomAgentTypeNameAllowed,
+} from './AgentTypesSettings';
+import { builtinAgentTypeId } from './agentTypesWorkspaceModel';
 
 const harness = vi.hoisted(() => ({
+  t: (key: string, params?: Record<string, string | number>) =>
+    key.replace(/\{\{(\w+)\}\}/g, (match, token: string) =>
+      params?.[token] === undefined ? match : String(params[token])
+    ),
   state: {} as Record<string, unknown>,
   pickerProps: [] as Record<string, unknown>[],
   addAgentType: vi.fn(),
   updateAgentType: vi.fn(),
+  removeAgentType: vi.fn(),
+  toggleBuiltinAgentType: vi.fn(),
+  setMaxActiveCoworkers: vi.fn(),
+  copyText: vi.fn(async (_text: string) => true),
+  addToast: vi.fn(),
 }));
 
-vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock('@/i18n', () => ({ useI18n: () => ({ t: harness.t }) }));
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: (selector: (state: unknown) => unknown) => selector(harness.state),
 }));
 vi.mock('@/stores/modelDirectory/useProviders', () => ({
   useMaterializedProviders: () => harness.state.providers,
   useUsableProviders: () => harness.state.providers,
+}));
+vi.mock('@/lib/copyText', () => ({
+  copyText: (text: string) => harness.copyText(text),
+}));
+vi.mock('@/components/ui/toast', () => ({
+  addToast: (payload: unknown) => harness.addToast(payload),
+}));
+vi.mock('@/hooks/useScrollChain', () => ({
+  useScrollChain: () => ({ current: null }),
+}));
+vi.mock('@/components/chat/ConfirmDialog', () => ({
+  ConfirmDialog: ({
+    open,
+    title,
+    description,
+    confirmLabel,
+    cancelLabel,
+    onConfirm,
+    onOpenChange,
+  }: {
+    open: boolean;
+    title: string;
+    description?: string;
+    confirmLabel: string;
+    cancelLabel?: string;
+    onConfirm: () => void;
+    onOpenChange: (open: boolean) => void;
+  }) =>
+    open ? (
+      <div data-confirm-dialog="">
+        <h2>{title}</h2>
+        <p data-confirm-description="">{description}</p>
+        <button type="button" data-confirm-cancel="" onClick={() => onOpenChange(false)}>
+          {cancelLabel ?? 'Cancel'}
+        </button>
+        <button
+          type="button"
+          data-confirm-accept=""
+          onClick={() => {
+            onConfirm();
+            onOpenChange(false);
+          }}
+        >
+          {confirmLabel}
+        </button>
+      </div>
+    ) : null,
 }));
 vi.mock('@/components/chat/ModelPicker', () => ({
   MODEL_PICKER_DIALOG_TRIGGER_CLASS: 'form-trigger',
@@ -47,10 +111,82 @@ vi.mock('@/components/ui/dialog', () => {
     DialogFooter: Wrap,
   };
 });
+vi.mock('@/components/ui/checkbox', () => ({
+  Checkbox: ({
+    checked,
+    disabled,
+    onCheckedChange,
+  }: {
+    checked?: boolean;
+    disabled?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
+  }) => (
+    <input
+      type="checkbox"
+      checked={Boolean(checked)}
+      disabled={disabled}
+      onChange={(event) => onCheckedChange?.(event.target.checked)}
+    />
+  ),
+}));
+vi.mock('@/components/ui/input', () => ({
+  Input: ({
+    size: _size,
+    unstyled: _unstyled,
+    onChange,
+    ...props
+  }: Omit<ComponentProps<'input'>, 'size'> & { size?: string; unstyled?: boolean }) => (
+    <input
+      {...props}
+      onChange={onChange}
+      onInput={(event) =>
+        onChange?.({ ...event, target: event.currentTarget } as ChangeEvent<HTMLInputElement>)
+      }
+    />
+  ),
+}));
+vi.mock('@/components/ui/input-group', () => ({
+  InputGroup: ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div className={className}>{children}</div>
+  ),
+  InputGroupAddon: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  InputGroupInput: ({
+    size: _size,
+    onChange,
+    ...props
+  }: Omit<ComponentProps<'input'>, 'size'> & { size?: string }) => (
+    <input
+      {...props}
+      onChange={onChange}
+      onInput={(event) =>
+        onChange?.({
+          ...event,
+          target: event.currentTarget,
+          currentTarget: event.currentTarget,
+        } as ChangeEvent<HTMLInputElement>)
+      }
+    />
+  ),
+}));
+vi.mock('@/components/ui/textarea', () => ({
+  Textarea: ({
+    size: _size,
+    unstyled: _unstyled,
+    onChange,
+    ...props
+  }: Omit<ComponentProps<'textarea'>, 'size'> & { size?: string; unstyled?: boolean }) => (
+    <textarea
+      {...props}
+      onChange={onChange}
+      onInput={(event) =>
+        onChange?.({ ...event, target: event.currentTarget } as ChangeEvent<HTMLTextAreaElement>)
+      }
+    />
+  ),
+}));
 vi.mock('@/components/ui/select', () => {
   const Wrap = ({ children }: { children?: ReactNode }) => <div>{children}</div>;
   return {
-    // 带 items 数组的 Select 渲染可点选项，便于驱动 onValueChange
     Select: ({
       children,
       items,
@@ -59,20 +195,26 @@ vi.mock('@/components/ui/select', () => {
       children?: ReactNode;
       items?: unknown;
       onValueChange?: (value: string) => void;
-    }) => (
-      <div>
-        {children}
-        {Array.isArray(items) &&
-          items.map((item: { value: string }) => (
+    }) => {
+      const optionValues = Array.isArray(items)
+        ? items.map((item: { value: string }) => item.value)
+        : items && typeof items === 'object'
+          ? Object.keys(items as Record<string, unknown>)
+          : [];
+      return (
+        <div>
+          {children}
+          {optionValues.map((value) => (
             <button
-              key={item.value}
+              key={value}
               type="button"
-              data-select-option={item.value}
-              onClick={() => onValueChange?.(item.value)}
+              data-select-option={value}
+              onClick={() => onValueChange?.(value)}
             />
           ))}
-      </div>
-    ),
+        </div>
+      );
+    },
     SelectTrigger: Wrap,
     SelectValue: () => null,
     SelectPopup: Wrap,
@@ -80,12 +222,36 @@ vi.mock('@/components/ui/select', () => {
   };
 });
 vi.mock('@/components/ui/switch', () => ({
-  Switch: () => <button type="button" data-switch="off" />,
+  Switch: ({
+    checked,
+    disabled,
+    onCheckedChange,
+  }: {
+    checked?: boolean;
+    disabled?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
+  }) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={Boolean(checked)}
+      disabled={disabled}
+      data-switch={checked ? 'on' : 'off'}
+      onClick={() => onCheckedChange?.(!checked)}
+    />
+  ),
 }));
 vi.mock('./PresetsSettings', () => ({
   PickList: () => null,
   DetailRows: () => null,
-  setFilteredIds: (list: string[]) => list,
+  setFilteredIds: (current: string[], filteredIds: string[], selected: boolean) => {
+    const vis = new Set(filteredIds);
+    if (selected) {
+      const extra = filteredIds.filter((id) => !current.includes(id));
+      return extra.length === 0 ? current : [...current, ...extra];
+    }
+    return current.filter((id) => !vis.has(id));
+  },
 }));
 
 const VIRTUAL_ENTRY = {
@@ -96,7 +262,7 @@ const VIRTUAL_ENTRY = {
   fallbacks: [],
 };
 
-const FIXED_VIRTUAL_TYPE = {
+const FIXED_VIRTUAL_TYPE: AgentTypeEntry = {
   id: '11111111-1111-4111-8111-111111111111',
   name: 'deep-scout',
   description: 'Deep scout',
@@ -107,10 +273,72 @@ const FIXED_VIRTUAL_TYPE = {
   modelId: 'auto',
 };
 
+const SAMPLE_SKILLS: SkillEntry[] = [
+  {
+    id: 'skill-1',
+    name: 'code-review',
+    description: 'Reviews diffs carefully',
+    path: '/skills/code-review',
+    source: 'Claude Code',
+    enabled: true,
+  },
+  {
+    id: 'skill-2',
+    name: 'sql-tuning',
+    description: 'Optimizes queries',
+    path: '/skills/sql-tuning',
+    source: 'Codex',
+    enabled: true,
+  },
+];
+
+const SAMPLE_MCP: McpServerEntry[] = [
+  {
+    id: 'mcp-1',
+    name: 'github',
+    description: 'GitHub issues and PRs',
+    transport: 'http',
+    url: 'https://mcp.github.test',
+    source: 'Local',
+    enabled: true,
+  },
+];
+
 beforeEach(() => {
   harness.pickerProps = [];
-  harness.addAgentType.mockClear();
-  harness.updateAgentType.mockClear();
+  harness.addAgentType.mockReset();
+  harness.updateAgentType.mockReset();
+  harness.removeAgentType.mockReset();
+  harness.toggleBuiltinAgentType.mockReset();
+  harness.setMaxActiveCoworkers.mockReset();
+  harness.copyText.mockClear();
+  harness.addToast.mockClear();
+
+  harness.addAgentType.mockImplementation((payload: Omit<AgentTypeEntry, 'id'>) => {
+    const created: AgentTypeEntry = { ...payload, id: 'created-agent-id' };
+    harness.state.agentTypes = [...(harness.state.agentTypes as AgentTypeEntry[]), created];
+    return created;
+  });
+  harness.updateAgentType.mockImplementation((id: string, updates: Partial<AgentTypeEntry>) => {
+    harness.state.agentTypes = (harness.state.agentTypes as AgentTypeEntry[]).map((entry) =>
+      entry.id === id ? { ...entry, ...updates } : entry
+    );
+  });
+  harness.removeAgentType.mockImplementation((id: string) => {
+    harness.state.agentTypes = (harness.state.agentTypes as AgentTypeEntry[]).filter(
+      (entry) => entry.id !== id
+    );
+  });
+  harness.toggleBuiltinAgentType.mockImplementation((name: string, enabled: boolean) => {
+    const current = harness.state.disabledBuiltinAgentTypes as string[];
+    harness.state.disabledBuiltinAgentTypes = enabled
+      ? current.filter((item) => item !== name)
+      : [...new Set([...current, name])];
+  });
+  harness.setMaxActiveCoworkers.mockImplementation((value: number) => {
+    harness.state.maxActiveCoworkers = value;
+  });
+
   harness.state = {
     providers: [
       {
@@ -124,14 +352,16 @@ beforeEach(() => {
     agentTypes: [FIXED_VIRTUAL_TYPE],
     virtualModels: [VIRTUAL_ENTRY],
     disabledBuiltinAgentTypes: [],
+    maxActiveCoworkers: 5,
     skills: [],
     mcpServers: [],
     subagentModelsEnabled: true,
     subagentModels: [{ id: 'm1', providerId: 'p1', modelId: 'strong', description: 'x' }],
     addAgentType: harness.addAgentType,
     updateAgentType: harness.updateAgentType,
-    removeAgentType: vi.fn(),
-    toggleBuiltinAgentType: vi.fn(),
+    removeAgentType: harness.removeAgentType,
+    toggleBuiltinAgentType: harness.toggleBuiltinAgentType,
+    setMaxActiveCoworkers: harness.setMaxActiveCoworkers,
   };
 });
 
@@ -142,6 +372,11 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+function setControlValue(el: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  el.value = value;
+  el.dispatchEvent(new window.Event('input', { bubbles: true }));
+}
+
 describe('AgentTypeEditDialog 固定模型走统一选择器', () => {
   it('虚拟绑定原样交给 ModelPicker，并带虚拟模型清单', () => {
     renderToStaticMarkup(<AgentTypeEditDialog entry={FIXED_VIRTUAL_TYPE} onClose={() => {}} />);
@@ -149,7 +384,6 @@ describe('AgentTypeEditDialog 固定模型走统一选择器', () => {
     expect(picker).toBeDefined();
     expect(picker?.modelId).toBe('auto');
     expect(picker?.virtualModels).toEqual([VIRTUAL_ENTRY]);
-    // 跟随态不写推理覆盖，交给模型自身能力
     expect(picker?.modelCapabilityOverrides).toEqual({});
   });
 
@@ -221,7 +455,7 @@ describe('AgentTypeList 展示', () => {
   });
 });
 
-const FOLLOW_TYPE = {
+const FOLLOW_TYPE: AgentTypeEntry = {
   id: '22222222-2222-4222-8222-222222222222',
   name: 'cheap-scout',
   description: 'Cheap scout',
@@ -313,5 +547,282 @@ describe('AgentTypeEditDialog 思考档位与模型选型模式', () => {
       reasoning: 'on',
       thinkingLevel: 'high',
     });
+  });
+});
+
+async function mountWorkspace(props: ComponentProps<typeof AgentTypesSettings> = {}) {
+  const dom = parseHTML('<html><body><div id="root"></div></body></html>');
+  vi.stubGlobal('window', dom.window);
+  vi.stubGlobal('document', dom.document);
+  for (const name of [
+    'HTMLElement',
+    'Element',
+    'Node',
+    'HTMLInputElement',
+    'Event',
+    'CustomEvent',
+  ] as const) {
+    const value = (dom as unknown as Record<string, unknown>)[name];
+    if (value) vi.stubGlobal(name, value);
+  }
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const container = dom.document.getElementById('root') as unknown as HTMLElement | null;
+  if (!container) throw new Error('Missing test root');
+  root = createRoot(container);
+  const rerender = async (nextProps: ComponentProps<typeof AgentTypesSettings> = props) => {
+    await act(async () => root?.render(<AgentTypesSettings {...nextProps} />));
+  };
+  await rerender(props);
+
+  const findButton = (text: string) =>
+    [...container.querySelectorAll('button')].find(
+      (btn) => btn.textContent?.trim() === text || btn.textContent?.includes(text)
+    ) as unknown as HTMLButtonElement | undefined;
+  const clickRow = async (id: string) => {
+    const row = container.querySelector(
+      `button[data-agent-type-id="${id}"]`
+    ) as unknown as HTMLButtonElement | null;
+    expect(row).not.toBeNull();
+    await act(async () => row?.click());
+  };
+
+  return { container, rerender, findButton, clickRow };
+}
+
+describe('AgentTypesSettings Split Master-Detail 工作台', () => {
+  it('默认选中第一个内置类型（scout），底部常驻 maxActiveCoworkers 控件，支持复制内置提示词与开关', async () => {
+    const { container, findButton, rerender } = await mountWorkspace();
+
+    expect(container.querySelector('[data-settings-row="agents.root"]')).not.toBeNull();
+    const coworkerRow = container.querySelector('[data-settings-row="agents.maxActiveCoworkers"]');
+    expect(coworkerRow).not.toBeNull();
+    expect(container.textContent).toContain(
+      `Built-in ${1 + BUILTIN_AGENT_TYPES.length} · Custom 1`
+    );
+
+    const option8 = coworkerRow?.querySelector(
+      '[data-select-option="8"]'
+    ) as unknown as HTMLButtonElement | null;
+    expect(option8).not.toBeNull();
+    await act(async () => option8?.click());
+    expect(harness.setMaxActiveCoworkers).toHaveBeenCalledWith(8);
+
+    expect(container.textContent).toContain('agent_type="scout"');
+    expect(container.textContent).toContain(BUILTIN_AGENT_TYPES[0]?.systemPrompt ?? '');
+
+    const copyBtn = findButton('Copy');
+    expect(copyBtn).toBeDefined();
+    await act(async () => copyBtn?.click());
+    expect(harness.copyText).toHaveBeenCalledWith(BUILTIN_AGENT_TYPES[0]?.systemPrompt);
+
+    const toggle = container.querySelector('button[role="switch"]') as unknown as HTMLButtonElement;
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    await act(async () => toggle.click());
+    expect(harness.toggleBuiltinAgentType).toHaveBeenCalledWith('scout', false);
+    await rerender();
+    expect(container.querySelector('button[role="switch"]')?.getAttribute('aria-checked')).toBe(
+      'false'
+    );
+  });
+
+  it('未配置子代理模型时顶部展示琥珀色警告条，点击跳转回调生效', async () => {
+    harness.state.subagentModelsEnabled = false;
+    const onOpenSubagentModels = vi.fn();
+    const { container, findButton } = await mountWorkspace({ onOpenSubagentModels });
+
+    expect(container.textContent).toContain('Subagent models not configured warning');
+    const jumpBtn = findButton('Configure in Model Center');
+    expect(jumpBtn).toBeDefined();
+    await act(async () => jumpBtn?.click());
+    expect(onOpenSubagentModels).toHaveBeenCalledTimes(1);
+  });
+
+  it('支持筛选胶囊、搜索与查看 general 只读详情', async () => {
+    const { container, clickRow, findButton } = await mountWorkspace();
+
+    await clickRow('general');
+    expect(container.textContent).toContain('agent_type="general"');
+    expect(container.textContent).toContain('Cannot be modified or disabled');
+
+    const customFilter = container.querySelector(
+      'button[data-agent-filter="custom"]'
+    ) as unknown as HTMLButtonElement;
+    await act(async () => customFilter.click());
+    expect(container.querySelectorAll('button[data-agent-type-id]').length).toBe(1);
+    expect(container.querySelector('button[data-agent-type-id="general"]')).toBeNull();
+
+    const searchInput = container.querySelector(
+      'input[aria-label="Filter agent types..."]'
+    ) as unknown as HTMLInputElement;
+    await act(async () => setControlValue(searchInput, 'no-such-agent'));
+    expect(container.textContent).toContain('No results');
+
+    const clearBtn = findButton('Clear filter');
+    expect(clearBtn).toBeDefined();
+    await act(async () => clearBtn?.click());
+    expect(container.querySelectorAll('button[data-agent-type-id]').length).toBe(
+      1 + BUILTIN_AGENT_TYPES.length + 1
+    );
+  });
+
+  it('覆盖内置后自动选中新覆盖项，点 Restore built-in 确认删除覆盖并切回恢复的内置项', async () => {
+    const { container, findButton, rerender } = await mountWorkspace();
+
+    const customizeBtn = findButton('Customize override');
+    expect(customizeBtn).toBeDefined();
+    await act(async () => customizeBtn?.click());
+
+    const nameInput = container.querySelector(
+      'input[aria-label="Name (slug)"]'
+    ) as unknown as HTMLInputElement;
+    expect(nameInput.value).toBe('scout');
+    expect(container.textContent).toContain('Overrides built-in');
+
+    const createBtn = findButton('Create type');
+    expect(createBtn?.disabled).toBe(false);
+    await act(async () => createBtn?.click());
+    expect(harness.addAgentType).toHaveBeenCalledTimes(1);
+    expect(harness.addAgentType.mock.calls[0]?.[0]).toMatchObject({ name: 'scout' });
+
+    await rerender();
+    expect(
+      container
+        .querySelector('button[data-agent-type-id="created-agent-id"]')
+        ?.getAttribute('aria-current')
+    ).toBe('true');
+    const restoreBtn = findButton('Restore built-in');
+    expect(restoreBtn).toBeDefined();
+    await act(async () => restoreBtn?.click());
+
+    expect(container.querySelector('[data-confirm-dialog] h2')?.textContent).toBe(
+      'Restore built-in?'
+    );
+    await act(async () => {
+      (container.querySelector('[data-confirm-accept]') as unknown as HTMLButtonElement).click();
+    });
+    expect(harness.removeAgentType).toHaveBeenCalledWith('created-agent-id');
+
+    await rerender();
+    expect(
+      container
+        .querySelector(`button[data-agent-type-id="${builtinAgentTypeId('scout')}"]`)
+        ?.getAttribute('aria-current')
+    ).toBe('true');
+    expect(container.textContent).toContain('Built-in system prompt');
+  });
+
+  it('自定义类型原位编辑三页签（基础与模型 / 提示词 / 技能与 MCP）并保留校验与未保存离开确认', async () => {
+    harness.state.skills = SAMPLE_SKILLS;
+    harness.state.mcpServers = SAMPLE_MCP;
+    harness.state.agentTypes = [FOLLOW_TYPE, FIXED_VIRTUAL_TYPE];
+    const { container, clickRow, findButton, rerender } = await mountWorkspace();
+
+    await clickRow(FOLLOW_TYPE.id);
+    const nameInput = container.querySelector(
+      'input[aria-label="Name (slug)"]'
+    ) as unknown as HTMLInputElement;
+    expect(nameInput.value).toBe('cheap-scout');
+    expect(findButton('Save changes')?.disabled).toBe(true);
+    expect(findButton('Discard')).toBeUndefined();
+
+    expect(isCustomAgentTypeNameAllowed('enso')).toBe(false);
+    await act(async () => setControlValue(nameInput, 'enso'));
+    expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+      'This Agent name is reserved'
+    );
+    expect(findButton('Save changes')?.disabled).toBe(true);
+
+    await act(async () => setControlValue(nameInput, 'fast-scout'));
+    const allToolsBtn = container.querySelector(
+      'button[data-toolset="all"]'
+    ) as unknown as HTMLButtonElement;
+    await act(async () => allToolsBtn.click());
+
+    await clickRow(FIXED_VIRTUAL_TYPE.id);
+    expect(container.querySelector('[data-confirm-dialog] h2')?.textContent).toBe(
+      'Unsaved changes'
+    );
+    await act(async () => {
+      (container.querySelector('[data-confirm-cancel]') as unknown as HTMLButtonElement).click();
+    });
+    expect(
+      (container.querySelector('input[aria-label="Name (slug)"]') as unknown as HTMLInputElement)
+        .value
+    ).toBe('fast-scout');
+
+    const promptTab = container.querySelector(
+      'button[data-agent-tab="prompt"]'
+    ) as unknown as HTMLButtonElement;
+    await act(async () => promptTab.click());
+    const promptArea = container.querySelector(
+      'textarea[aria-label="System prompt"]'
+    ) as unknown as HTMLTextAreaElement;
+    await act(async () => setControlValue(promptArea, 'Inspect carefully.'));
+    expect(promptTab.textContent).toContain('18 chars');
+
+    const abilitiesTab = container.querySelector(
+      'button[data-agent-tab="abilities"]'
+    ) as unknown as HTMLButtonElement;
+    await act(async () => abilitiesTab.click());
+    const selectAllButtons = [...container.querySelectorAll('button')].filter(
+      (btn) => btn.textContent?.trim() === 'Select all'
+    ) as unknown as HTMLButtonElement[];
+    expect(selectAllButtons.length).toBe(2);
+    await act(async () => selectAllButtons[0]?.click());
+    await act(async () => selectAllButtons[1]?.click());
+    expect(abilitiesTab.textContent).toContain('3');
+
+    const saveBtn = findButton('Save changes');
+    expect(saveBtn?.disabled).toBe(false);
+    await act(async () => saveBtn?.click());
+    expect(harness.updateAgentType).toHaveBeenCalledWith(
+      FOLLOW_TYPE.id,
+      expect.objectContaining({
+        name: 'fast-scout',
+        tools: 'all',
+        systemPrompt: 'Inspect carefully.',
+        skillIds: ['skill-1', 'skill-2'],
+        mcpServerIds: ['mcp-1'],
+      })
+    );
+
+    await rerender();
+    const deleteBtn = container.querySelector(
+      'button[aria-label="Delete"]'
+    ) as unknown as HTMLButtonElement;
+    expect(deleteBtn).not.toBeNull();
+    await act(async () => deleteBtn.click());
+    expect(container.querySelector('[data-confirm-dialog] h2')?.textContent).toBe(
+      'Delete agent type?'
+    );
+    await act(async () => {
+      (container.querySelector('[data-confirm-accept]') as unknown as HTMLButtonElement).click();
+    });
+    expect(harness.removeAgentType).toHaveBeenCalledWith(FOLLOW_TYPE.id);
+  });
+
+  it('缺少 modelMode 且未绑定固定模型的旧自定义条目在列表与编辑器统一按 follow 解析', async () => {
+    const legacyFollowEntry: AgentTypeEntry = {
+      id: '33333333-3333-4333-8333-333333333333',
+      name: 'legacy-follow',
+      description: 'Legacy entry',
+      systemPrompt: 'Stay brief.',
+      tools: 'readonly',
+    };
+    harness.state.agentTypes = [legacyFollowEntry];
+    const { container, clickRow, findButton } = await mountWorkspace();
+
+    const row = container.querySelector(`button[data-agent-type-id="${legacyFollowEntry.id}"]`);
+    expect(row?.textContent).toContain('Follows the conversation model');
+
+    await clickRow(legacyFollowEntry.id);
+    expect(
+      container.querySelector('button[data-model-mode="follow"]')?.getAttribute('aria-checked')
+    ).toBe('true');
+    expect(
+      container.querySelector('button[data-model-mode="agent_pick"]')?.getAttribute('aria-checked')
+    ).toBe('false');
+    expect(findButton('Save changes')?.disabled).toBe(true);
+    expect(findButton('Discard')).toBeUndefined();
   });
 });

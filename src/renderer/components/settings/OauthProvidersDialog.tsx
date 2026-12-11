@@ -1,5 +1,5 @@
 import type { OauthAccount, OauthAccountUsage, OauthProviderInfo } from '@shared/types';
-import { CircleAlert, Download, Loader2, LogOut, Plus } from 'lucide-react';
+import { BadgeCheck, CircleAlert, Download, Loader2, LogOut, Plus } from 'lucide-react';
 import * as React from 'react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -111,22 +111,27 @@ export function OauthProviderAccounts({
   return (
     <div className="space-y-4">
       {provider.accounts.length === 0 ? (
-        <div className="px-4 py-6 text-center text-sm text-muted-foreground">
-          <p>{t('No subscription account connected')}</p>
-          <p className="mt-1 text-xs">
+        <div className="flex flex-col items-center rounded-xl bg-muted/25 px-5 py-7 text-center">
+          <span className="mb-3 flex size-10 items-center justify-center rounded-xl bg-muted/60 text-muted-foreground ring-1 ring-foreground/[0.06] ring-inset">
+            <BadgeCheck className="size-4.5" />
+          </span>
+          <p className="font-medium text-[13px] text-foreground">
+            {t('No subscription account connected')}
+          </p>
+          <p className="mt-1 max-w-xs text-[12px] text-muted-foreground leading-relaxed">
             {t('Authorize this provider to add its available models.')}
           </p>
         </div>
       ) : (
-        <div>
+        <div className="divide-y divide-border/50 rounded-xl bg-muted/25">
           {provider.accounts.map((account) => (
             <div
               key={account.key}
-              className="flex min-w-0 items-start justify-between gap-3 border-border border-b px-1 py-2 transition-colors hover:bg-accent/50"
+              className="flex min-w-0 items-start justify-between gap-3 px-4 py-3 transition-colors first:rounded-t-xl last:rounded-b-xl hover:bg-accent/40"
             >
-              <div className="min-w-0">
+              <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-2">
-                  <span className="truncate text-sm font-medium">
+                  <span className="truncate font-medium text-[13px] text-foreground">
                     {account.email ?? account.key}
                   </span>
                   {account.plan && (
@@ -138,8 +143,10 @@ export function OauthProviderAccounts({
                 <AccountUsageBlock info={usage[account.key]} />
               </div>
               <Button
+                type="button"
                 variant="ghost"
                 size="sm"
+                className="shrink-0 text-muted-foreground hover:text-foreground"
                 disabled={busy}
                 onClick={() => void handleLogout(account.key)}
               >
@@ -156,22 +163,23 @@ export function OauthProviderAccounts({
       )}
 
       {error && (
-        <div className="flex items-start gap-2 rounded-md bg-destructive/5 px-3 py-2 text-xs text-destructive-text">
+        <div className="flex items-start gap-2 rounded-xl bg-destructive/8 px-3.5 py-2.5 text-destructive-text text-xs">
           <CircleAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span className="break-words">{error}</span>
         </div>
       )}
 
       {canAddAccount && (
-        <div className="space-y-2">
-          <Button className="w-full" disabled={busy} onClick={onStartLogin}>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button type="button" size="sm" disabled={busy} onClick={onStartLogin}>
             <Plus className="mr-1.5 h-3.5 w-3.5" />
             {provider.accounts.length === 0 ? t('Connect subscription') : t('Add another account')}
           </Button>
           {provider.id === CODEX_PROVIDER_ID && onImported && (
             <Button
+              type="button"
               variant="outline"
-              className="w-full"
+              size="sm"
               disabled={busy}
               onClick={() => void handleImport()}
             >

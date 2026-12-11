@@ -1,6 +1,6 @@
 import type { SubagentModelEntry } from '@shared/types';
 import { isVirtualRef, selectableVirtualModels, VIRTUAL_PROVIDER_ID } from '@shared/virtualModels';
-import { ArrowDown, ArrowUp, Pencil, Plus, Trash2, Wand2 } from 'lucide-react';
+import { ArrowDown, ArrowLeft, ArrowUp, Bot, Pencil, Plus, Trash2, Wand2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { Badge } from '@/components/ui/badge';
@@ -59,7 +59,6 @@ export function subagentRuntimeSuffixes(
   return suffixes;
 }
 
-/** 展示行的推理摘要，口径同 ModelPicker 触发器；follow 时返回 null 由调用方弱化 */
 function reasoningSummary(entry: SubagentModelEntry, t: TFunction): string | null {
   if (!isReasoningOverride(entry.reasoning)) return null;
   if (entry.reasoning === 'off') return t('Off');
@@ -67,13 +66,7 @@ function reasoningSummary(entry: SubagentModelEntry, t: TFunction): string | nul
   return `${t('On')} · ${t(LEVEL_LABEL_KEYS[level])}`;
 }
 
-/**
- * 「允许子代理指定模型」：默认模型下方的集中配置区。
- * 同一模型可配多条（不同角色描述/推理档位）；描述随 spawn 下发,
- * 注入 subagent/coworker 工具的 model 参数说明,帮主 agent 按任务挑模型。
- * 列表平时只读展示，点行或铅笔才展开该条的内联编辑。
- */
-export function SubagentModelsSettings() {
+function SubagentModelsSection({ flush = false }: { flush?: boolean }) {
   const { t } = useI18n();
   const enabled = useSettingsStore((state) => state.subagentModelsEnabled);
   const entries = useSettingsStore((state) => state.subagentModels);
@@ -94,7 +87,6 @@ export function SubagentModelsSettings() {
     [candidates, virtualModels]
   );
 
-  // 新条目的初始选择：可选虚拟默认模型优先，否则全局默认或第一个可用真实模型
   const seedSelection = useMemo((): Selection | null => {
     if (defaultModel && isVirtualRef(defaultModel)) {
       const seed = selectableVirtual.find((entry) => entry.id === defaultModel.modelId);
@@ -317,11 +309,10 @@ export function SubagentModelsSettings() {
       {t('Enable a model and configure valid provider credentials first.')}
     </span>
   );
-  // 标题带运行期计数，不进设置搜索目录
   const disabledGroupLabel = t('Disabled ({{count}})', { count: disabled.length });
 
   return (
-    <SettingsSection>
+    <SettingsSection flush={flush}>
       <SettingsRow
         rowId="providers.let-the-agent-pick-subagent-models"
         label={t('Let the agent pick subagent models')}
@@ -370,7 +361,6 @@ export function SubagentModelsSettings() {
           {active.map(renderEntry)}
           {disabled.length > 0 && (
             <SettingsExpandableRow
-              // defaultOpen 只在挂载时生效；「只剩停用项」切换时重挂载，免得列表整片藏进折叠里
               key={active.length === 0 ? 'disabled-only' : 'disabled-with-active'}
               rowId="providers.subagent-models-disabled"
               label={disabledGroupLabel}
@@ -422,5 +412,72 @@ export function SubagentModelsSettings() {
         }}
       />
     </SettingsSection>
+  );
+}
+
+export function SubagentModelsSettings() {
+  return <SubagentModelsSection />;
+}
+
+interface SubagentModelsInspectorPanelProps {
+  onMobileBack?: () => void;
+}
+
+export function SubagentModelsInspectorPanel({ onMobileBack }: SubagentModelsInspectorPanelProps) {
+  const { t } = useI18n();
+  const enabled = useSettingsStore((state) => state.subagentModelsEnabled);
+  const entries = useSettingsStore((state) => state.subagentModels);
+  const activeCount = entries.filter((entry) => entry.enabled !== false).length;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {onMobileBack && (
+        <div className="shrink-0 border-border/50 border-b px-4 py-2 md:hidden">
+          <SettingsButton size="xs" variant="ghost" onClick={onMobileBack}>
+            <ArrowLeft className="size-3.5" />
+            {t('Back to list')}
+          </SettingsButton>
+        </div>
+      )}
+
+      <div className="shrink-0 border-border/60 border-b px-7 pt-6 pb-4 max-sm:px-4">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="flex min-w-0 flex-1 items-start gap-3.5">
+            <span
+              className={cn(
+                'flex size-10 shrink-0 items-center justify-center rounded-xl bg-muted/60 ring-1 ring-foreground/[0.06] ring-inset',
+                enabled ? 'text-foreground/85' : 'text-muted-foreground/70'
+              )}
+            >
+              <Bot className="size-4" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="truncate font-semibold text-[17px] leading-6 tracking-[-0.015em]">
+                  {t('Subagent model pool')}
+                </h2>
+                <Badge
+                  variant={enabled ? 'secondary' : 'outline'}
+                  className="font-normal text-[11px]"
+                >
+                  {enabled ? t('{{count}} models', { count: activeCount }) : t('Disabled')}
+                </Badge>
+              </div>
+              <p className="mt-0.5 text-[12px] text-muted-foreground leading-relaxed">
+                {t(
+                  'The main agent can pick one of these models when dispatching subagents or coworkers. The description tells it when to use each model.'
+                )}
+              </p>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-y-auto px-7 py-5 max-sm:px-4">
+        <div className="max-w-3xl">
+          <SubagentModelsSection flush />
+        </div>
+      </div>
+    </div>
   );
 }

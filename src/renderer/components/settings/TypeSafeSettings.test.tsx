@@ -76,12 +76,18 @@ vi.mock('./OauthProvidersDialog', () => ({
   OauthProviderAccounts: () => null,
   AccountUsageBlock: () => null,
 }));
-vi.mock('./ProviderEditDialog', () => ({ ProviderEditDialog: () => null }));
+vi.mock('./ProviderEditDialog', () => ({
+  ProviderEditDialog: () => null,
+  ProviderInlineEditor: () => null,
+}));
 vi.mock('./LocalImportDialog', () => ({ LocalImportDialog: () => null }));
 vi.mock('./DefaultModelPicker', () => ({ DefaultModelPicker: () => null }));
 vi.mock('./ApprovalReviewerPicker', () => ({ ApprovalReviewerPicker: () => null }));
 vi.mock('./TitleSummaryPicker', () => ({ TitleSummaryPicker: () => null }));
-vi.mock('./SubagentModelsSettings', () => ({ SubagentModelsSettings: () => null }));
+vi.mock('./SubagentModelsSettings', () => ({
+  SubagentModelsSettings: () => null,
+  SubagentModelsInspectorPanel: () => null,
+}));
 vi.mock('./ProviderModelRow', () => ({ ProviderModelRow: () => null }));
 vi.mock('./ListFilterBar', () => ({
   ListFilterBar: () => null,
@@ -172,7 +178,7 @@ describe('TypeSafe settings', () => {
   it('marks the provider list entry as classification-only', () => {
     const markup = renderToStaticMarkup(<ProvidersSettings />);
     expect(markup).toContain(note);
-    expect(markup).toContain('aria-label="Edit Provider"');
+    expect(markup).toContain('data-settings-row="providers.typesafe"');
     expect(markup).not.toContain('data-settings-row="providers.autoFetchModels"');
     expect(markup).not.toContain('data-settings-row="providers.modelFetchInterval"');
   });

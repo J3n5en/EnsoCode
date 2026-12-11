@@ -98,7 +98,6 @@ export interface ProviderApiFormValue {
   baseUrl: string;
   models: ModelEntry[];
   headers?: Record<string, string>;
-  /** 缺省跟随全局代理 */
   proxy?: ProviderProxyConfig;
   autoFetchModels?: boolean;
   modelRefreshIntervalHours?: number;
@@ -107,18 +106,21 @@ export interface ProviderApiFormValue {
 interface ProviderApiFormProps {
   initialValue: ProviderApiFormValue;
   catalogId?: ModelProvider['catalogId'];
-  /** 供应商已停用时不显示自动拉取：停用条目不会被拉取 */
   providerEnabled?: boolean;
   modelRefreshStatus?: ModelProvider['modelRefreshStatus'];
   oauth: boolean;
   oauthAccountKey?: string;
-  /** 顺序池条目没有独立代理，隐藏代理行（其余订阅条目照样显示） */
   showProxy?: boolean;
   extraFields?: React.ReactNode;
+  extraDirty?: boolean;
   hideName?: boolean;
-  /** 已经在别的滚动区里（向导的分步页）时不要再套一层 ScrollArea */
-  bare?: boolean;
   saveDisabled?: boolean;
+  layout?: 'dialog' | 'inline';
+  activeSection?: 'all' | 'models' | 'config';
+  headerSlot?: React.ReactNode;
+  cancelLabel?: string;
+  onDirtyChange?: (dirty: boolean) => void;
+  onOpenConfig?: () => void;
   onCancel: () => void;
   onSave: (value: ProviderApiFormValue, seenModelIds: ReadonlySet<string>) => void;
 }
@@ -138,7 +140,6 @@ const HEADER_PRESET_GROUPS = [
   { group: 'attribution', label: 'Attribution' },
 ] as const satisfies readonly { group: HeaderPresetGroup; label: string }[];
 
-/** 配套头连同值一起列出，用户点之前就能看出这一项会插几条、插什么。 */
 function presetCompanionLines(preset: ProviderHeaderPreset): string[] {
   const headers: readonly { name: string; value: string }[] = preset.headers;
   return presetCompanionNames(preset).map(
@@ -158,7 +159,6 @@ const PROXY_MODE_HINTS: Record<ProviderProxyMode, string> = {
   custom: 'All requests to this provider go through this proxy.',
 };
 
-/** 子行里的输入框：id 与行标签关联 */
 function RowInput(props: React.ComponentProps<typeof Input>) {
   const { id } = useSettingsRowControl();
   return <Input id={id} render={<input id={id} />} {...props} />;
@@ -172,7 +172,23 @@ function headerDrafts(headers: Record<string, string> | undefined): HeaderDraft[
   }));
 }
 
-/** 编辑与统一向导共用的 API/模型表单，Fetch/Test 只有这一份实现。 */
+function appendUnseenModels(current: ModelEntry[], incoming: readonly ModelEntry[]): ModelEntry[] {
+  const known = new Set(current.map((model) => model.id));
+  const added = incoming.filter((model) => !known.has(model.id));
+  return added.length > 0 ? [...current, ...added] : current;
+}
+
+function sameModelEntries(left: readonly ModelEntry[], right: readonly ModelEntry[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i];
+    const b = right[i];
+    if (a === b) continue;
+    if (!a || !b || JSON.stringify(a) !== JSON.stringify(b)) return false;
+  }
+  return true;
+}
+
 export function ProviderApiForm({
   initialValue,
   catalogId,
@@ -182,9 +198,15 @@ export function ProviderApiForm({
   oauthAccountKey,
   showProxy = true,
   extraFields,
+  extraDirty = false,
   hideName = false,
-  bare = false,
   saveDisabled = false,
+  layout = 'dialog',
+  activeSection = 'all',
+  headerSlot,
+  cancelLabel,
+  onDirtyChange,
+  onOpenConfig,
   onCancel,
   onSave,
 }: ProviderApiFormProps) {
@@ -199,27 +221,29 @@ export function ProviderApiForm({
   const autoFetchLabelId = React.useId();
   const refreshIntervalId = React.useId();
   const refreshIntervalDescriptionId = React.useId();
-  const [refreshInterval, setRefreshInterval] = React.useState(() =>
-    String(normalizeProviderModelRefreshIntervalHours(initialValue.modelRefreshIntervalHours))
+  const initialRefreshInterval = String(
+    normalizeProviderModelRefreshIntervalHours(initialValue.modelRefreshIntervalHours)
   );
+  const [refreshInterval, setRefreshInterval] = React.useState(initialRefreshInterval);
   const [models, setModels] = React.useState<ModelEntry[]>(initialValue.models);
+  const [baselineModels, setBaselineModels] = React.useState<ModelEntry[]>(initialValue.models);
   const [seenModelIds] = React.useState(
     () => new Set(initialValue.models.map((model) => model.id))
   );
   const [headerRows, setHeaderRows] = React.useState(() => headerDrafts(initialValue.headers));
   const [headerNotice, setHeaderNotice] = React.useState<string | null>(null);
   const initialProxy = normalizeProviderProxy(initialValue.proxy);
-  const [proxyMode, setProxyMode] = React.useState<ProviderProxyMode>(
-    initialProxy?.mode ?? 'global'
-  );
-  const [proxyUrl, setProxyUrl] = React.useState(
-    initialProxy?.mode === 'custom' ? initialProxy.url : ''
-  );
+  const initialProxyMode: ProviderProxyMode = initialProxy?.mode ?? 'global';
+  const initialProxyUrl = initialProxy?.mode === 'custom' ? initialProxy.url : '';
+  const [proxyMode, setProxyMode] = React.useState<ProviderProxyMode>(initialProxyMode);
+  const [proxyUrl, setProxyUrl] = React.useState(initialProxyUrl);
   const proxyErrorId = React.useId();
   const [showProxyUrl, setShowProxyUrl] = React.useState(false);
-  // 生效中的独立代理与请求头一样默认展开，避免用户看不到
   const [advancedOpen, setAdvancedOpen] = React.useState(
-    () => Object.keys(initialValue.headers ?? {}).length > 0 || initialProxy !== undefined
+    () =>
+      layout === 'inline' ||
+      Object.keys(initialValue.headers ?? {}).length > 0 ||
+      initialProxy !== undefined
   );
   const [newModel, setNewModel] = React.useState('');
   const [filter, setFilter] = React.useState('');
@@ -246,23 +270,25 @@ export function ProviderApiForm({
       .then((next) => {
         if (!cancelled) setCursorSdkStatus(next);
       })
-      .catch(() => {
-        /* 状态探测失败不阻断表单渲染 */
-      });
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
   }, [isCursorSdk]);
 
   React.useEffect(() => {
-    if (!oauth) return;
-    // 目录可能晚于弹窗到达；只补新行，已有行保留用户尚未保存的编辑。
-    setModels((current) => {
-      const known = new Set(current.map((model) => model.id));
-      const added = initialValue.models.filter((model) => !known.has(model.id));
-      return added.length > 0 ? [...current, ...added] : current;
-    });
-  }, [oauth, initialValue.models]);
+    if (oauth) {
+      setModels((current) => appendUnseenModels(current, initialValue.models));
+      setBaselineModels((current) => appendUnseenModels(current, initialValue.models));
+      return;
+    }
+    if (layout !== 'inline') return;
+    const unseen = initialValue.models.filter((model) => !seenModelIds.has(model.id));
+    if (unseen.length === 0) return;
+    for (const model of unseen) seenModelIds.add(model.id);
+    setModels((current) => appendUnseenModels(current, unseen));
+    setBaselineModels((current) => appendUnseenModels(current, unseen));
+  }, [layout, oauth, initialValue.models, seenModelIds]);
 
   const modelIdKey = models.map((model) => model.id).join('\0');
   React.useEffect(() => {
@@ -279,9 +305,7 @@ export function ProviderApiForm({
         for (const meta of result.models) next[meta.modelId] = meta;
         setCatalogMeta(next);
       })
-      .catch(() => {
-        /* catalog 查询失败不挡手动编辑 */
-      });
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -310,7 +334,6 @@ export function ProviderApiForm({
     });
   const headersInvalid = headerNameInvalid || headerValueInvalid;
   const proxyInvalid = proxyMode === 'custom' && !isValidProxyUrl(proxyUrl);
-  // 代理账密与 API Key 一样默认遮住
   const proxyHasCredentials = proxyUrlHasCredentials(proxyUrl.trim());
   const proxy: ProviderProxyConfig | undefined = proxyInvalid
     ? undefined
@@ -325,6 +348,42 @@ export function ProviderApiForm({
   const refreshIntervalValid =
     /^\d+$/.test(refreshInterval) && isProviderModelRefreshIntervalHours(refreshIntervalHours);
   const refreshIntervalInvalid = showModelRefresh && !refreshIntervalValid;
+
+  const initialHeaderEntries = React.useMemo(
+    () => Object.entries(initialValue.headers ?? {}),
+    [initialValue.headers]
+  );
+  const headersDirty =
+    !oauth &&
+    !isCursorSdk &&
+    (headerRows.length !== initialHeaderEntries.length ||
+      headerRows.some(
+        (row, index) =>
+          row.name !== initialHeaderEntries[index]?.[0] ||
+          row.value !== initialHeaderEntries[index]?.[1]
+      ));
+  const proxyDirty =
+    showProxy &&
+    (proxyMode !== initialProxyMode || (proxyMode === 'custom' && proxyUrl !== initialProxyUrl));
+  const isDirty =
+    extraDirty ||
+    (!hideName && name !== initialValue.name) ||
+    (!oauth &&
+      (api !== initialValue.api ||
+        apiKey !== initialValue.apiKey ||
+        (!isCursorSdk && baseUrl !== initialValue.baseUrl) ||
+        (showModelRefresh &&
+          (autoFetchModels !== (initialValue.autoFetchModels === true) ||
+            refreshInterval !== initialRefreshInterval)))) ||
+    headersDirty ||
+    proxyDirty ||
+    newModel.trim() !== '' ||
+    !sameModelEntries(models, baselineModels);
+
+  React.useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+  React.useEffect(() => () => onDirtyChange?.(false), [onDirtyChange]);
 
   const setSelectedEnabled = (enabled: boolean) => {
     const ids = new Set(selection.selectedIds);
@@ -383,7 +442,6 @@ export function ProviderApiForm({
     }
   };
 
-  /** 选了自定义代理但地址无效时不发请求，展开高级区让错误可见 */
   const blockedByProxy = () => {
     if (!proxyInvalid) return false;
     setAdvancedOpen(true);
@@ -417,10 +475,6 @@ export function ProviderApiForm({
       const nextMeta: Record<string, ModelMeta> = {};
       for (const meta of result.models) nextMeta[meta.modelId] = meta;
       setCatalogMeta((current) => ({ ...current, ...nextMeta }));
-      // OAuth 条目的清单归统一目录管：拉取只刷新目录（Main 侧已触发），
-      // 本地按目录语义重建——保留已有行（含用户意图）、新模型追加裸行。
-      // 不能用 mergeFetchedModels：回填的 contextWindow/maxTokens 是 catalog 事实，
-      // 保存时会被 extractModelOverrides 误当用户覆盖持久化，重新冻结清单。
       setModels((current) => {
         const byId = new Map(current.map((model) => [model.id, model]));
         const fresh = fetched.map((model) => byId.get(model.id) ?? { id: model.id });
@@ -479,434 +533,435 @@ export function ProviderApiForm({
     );
   };
 
-  return (
+  const showConfig = activeSection === 'all' || activeSection === 'config';
+  const showModels = activeSection === 'all' || activeSection === 'models';
+  const isInline = layout === 'inline';
+
+  const configContent = (
     <>
-      <DialogPanel bare={bare} className="space-y-4">
-        {extraFields}
-        {classifierOnly && (
-          <p className="text-xs text-muted-foreground">{t('Classification only, not for chat')}</p>
-        )}
-        {!hideName && (
-          <Field>
-            <FieldLabel>{t('Name')}</FieldLabel>
-            <Input value={name} onChange={(event) => setName(event.target.value)} />
-          </Field>
-        )}
+      {extraFields}
+      {classifierOnly && (
+        <p className="text-xs text-muted-foreground">{t('Classification only, not for chat')}</p>
+      )}
+      {!hideName && (
+        <Field>
+          <FieldLabel>{t('Name')}</FieldLabel>
+          <Input value={name} onChange={(event) => setName(event.target.value)} />
+        </Field>
+      )}
 
-        {!oauth && (
-          <>
-            {catalogId !== 'cursor' && (
-              <Field>
-                <FieldLabel>{t('API Type')}</FieldLabel>
-                <Select
-                  items={API_KIND_LABELS}
-                  value={api}
-                  onValueChange={(value) => {
-                    const nextApi = value as ModelProvider['api'];
-                    setBaseUrl((current) => baseUrlAfterApiChange(nextApi, current));
-                    setApi(nextApi);
-                  }}
-                >
-                  <SelectTrigger className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectPopup zIndex={Z_INDEX.DROPDOWN_IN_MODAL}>
-                    {MODEL_API_KINDS.map((kind) => (
-                      <SelectItem key={kind} value={kind}>
-                        {API_KIND_LABELS[kind]}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </Field>
-            )}
-
-            {isCursorSdk ? (
-              <div
-                data-slot="cursor-sdk-runtime"
-                className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-muted/40 px-3 py-2.5"
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex items-center gap-1.5 text-xs font-medium">
-                    {cursorSdkStatus?.installed ? (
-                      <>
-                        <CircleCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-500" />
-                        <span>
-                          {t('Cursor SDK v{{version}} installed', {
-                            version: cursorSdkStatus.version,
-                          })}
-                        </span>
-                      </>
-                    ) : (
-                      <span>{t('Cursor SDK runtime required')}</span>
-                    )}
-                  </div>
-                  <p className="text-muted-foreground text-xs">
-                    {cursorSdkStatus?.supported === false
-                      ? t('Cursor SDK is not supported on this platform.')
-                      : t(
-                          'Runs models via official @cursor/sdk local mode while keeping EnsoCode tools and approvals (~10–12 MB download, varies by platform).'
-                        )}
-                  </p>
-                </div>
-                {cursorSdkStatus?.supported !== false &&
-                  (cursorSdkStatus?.installed ? (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      disabled={cursorSdkBusy !== null || busy !== null}
-                      onClick={() => void handleUninstallCursorSdk()}
-                    >
-                      {cursorSdkBusy === 'uninstall' ? (
-                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Trash2 className="mr-1.5 h-3.5 w-3.5" />
-                      )}
-                      {t('Uninstall')}
-                    </Button>
-                  ) : (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      size="sm"
-                      disabled={cursorSdkBusy !== null || busy !== null}
-                      onClick={() => void handleInstallCursorSdk()}
-                    >
-                      {cursorSdkBusy === 'install' ? (
-                        <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <Download className="mr-1.5 h-3.5 w-3.5" />
-                      )}
-                      {cursorSdkBusy === 'install'
-                        ? t('Installing Cursor SDK...')
-                        : t('Install Cursor SDK')}
-                    </Button>
-                  ))}
-              </div>
-            ) : (
-              <Field>
-                <FieldLabel>{t('Base URL')}</FieldLabel>
-                <Input
-                  value={baseUrl}
-                  onChange={(event) => setBaseUrl(event.target.value)}
-                  placeholder="https://..."
-                />
-              </Field>
-            )}
-
+      {!oauth && (
+        <>
+          {catalogId !== 'cursor' && (
             <Field>
-              <FieldLabel>{t('API Key')}</FieldLabel>
-              <div className="relative w-full">
-                <Input
-                  type={showKey ? 'text' : 'password'}
-                  value={apiKey}
-                  onChange={(event) => setApiKey(event.target.value)}
-                  className="[&_input]:pr-10"
-                />
-                <button
-                  type="button"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                  onClick={() => setShowKey((visible) => !visible)}
-                >
-                  {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
-                </button>
-              </div>
+              <FieldLabel>{t('API Type')}</FieldLabel>
+              <Select
+                items={API_KIND_LABELS}
+                value={api}
+                onValueChange={(value) => {
+                  const nextApi = value as ModelProvider['api'];
+                  setBaseUrl((current) => baseUrlAfterApiChange(nextApi, current));
+                  setApi(nextApi);
+                }}
+              >
+                <SelectTrigger className="w-full">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectPopup zIndex={Z_INDEX.DROPDOWN_IN_MODAL}>
+                  {MODEL_API_KINDS.map((kind) => (
+                    <SelectItem key={kind} value={kind}>
+                      {API_KIND_LABELS[kind]}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
             </Field>
+          )}
 
-            {showModelRefresh && (
-              <div className="space-y-2">
-                <Field
-                  data-field={autoFetchField}
-                  className="flex-row items-center justify-between"
-                >
-                  <FieldLabel id={autoFetchLabelId}>{t('Automatically fetch models')}</FieldLabel>
-                  <Switch
-                    data-slot={autoFetchField}
-                    aria-labelledby={autoFetchLabelId}
-                    checked={autoFetchModels}
-                    onCheckedChange={setAutoFetchModels}
-                  />
-                </Field>
-                {autoFetchModels && modelRefreshStatus && (
-                  <p
-                    data-slot="provider-model-refresh-status"
-                    className={cn(
-                      'text-xs',
-                      modelRefreshStatus.ok ? 'text-muted-foreground' : 'text-destructive'
-                    )}
-                  >
-                    {t(
-                      modelRefreshStatus.ok
-                        ? 'Last fetched {{time}}'
-                        : 'Last fetch failed {{time}}',
-                      {
-                        time: formatRelativeTime(modelRefreshStatus.at, locale),
-                      }
-                    )}
-                  </p>
-                )}
-                <Field>
-                  <FieldLabel htmlFor={refreshIntervalId}>{t('Model fetch interval')}</FieldLabel>
-                  <div className="flex items-center gap-2">
-                    <Input
-                      id={refreshIntervalId}
-                      render={<input id={refreshIntervalId} />}
-                      data-slot={refreshIntervalSlot}
-                      type="number"
-                      min={refreshIntervalRange.min}
-                      max={refreshIntervalRange.max}
-                      step={1}
-                      value={refreshInterval}
-                      className="w-24"
-                      aria-describedby={refreshIntervalDescriptionId}
-                      aria-invalid={refreshIntervalInvalid || undefined}
-                      onInput={(event) => setRefreshInterval(event.currentTarget.value)}
-                    />
-                    <span className="text-xs text-muted-foreground">{t('hours')}</span>
-                  </div>
-                  <p
-                    id={refreshIntervalDescriptionId}
-                    className={cn(
-                      'text-xs',
-                      refreshIntervalInvalid ? 'text-destructive' : 'text-muted-foreground'
-                    )}
-                    role={refreshIntervalInvalid ? 'alert' : undefined}
-                  >
-                    {refreshIntervalInvalid
-                      ? t(
-                          'Enter a whole number from {{min}} to {{max}} hours.',
-                          refreshIntervalRange
-                        )
-                      : t(
-                          'This interval applies when automatic fetching is enabled for this provider.'
-                        )}
-                  </p>
-                </Field>
-              </div>
-            )}
-          </>
-        )}
-
-        {(showProxy || (!oauth && !isCursorSdk)) && (
-          <div className="border-border border-t">
-            <SettingsExpandableRow
-              rowId="providers.advanced"
-              label={t('Advanced')}
-              open={advancedOpen}
-              onOpenChange={setAdvancedOpen}
+          {isCursorSdk ? (
+            <div
+              data-slot="cursor-sdk-runtime"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-md bg-muted/40 px-3 py-2.5"
             >
-              {showProxy && (
-                <div data-field="provider-proxy">
+              <div className="min-w-0 flex-1 space-y-0.5">
+                <div className="flex items-center gap-1.5 text-xs font-medium">
+                  {cursorSdkStatus?.installed ? (
+                    <>
+                      <CircleCheck className="h-3.5 w-3.5 shrink-0 text-emerald-600 dark:text-emerald-500" />
+                      <span>
+                        {t('Cursor SDK v{{version}} installed', {
+                          version: cursorSdkStatus.version,
+                        })}
+                      </span>
+                    </>
+                  ) : (
+                    <span>{t('Cursor SDK runtime required')}</span>
+                  )}
+                </div>
+                <p className="text-muted-foreground text-xs">
+                  {cursorSdkStatus?.supported === false
+                    ? t('Cursor SDK is not supported on this platform.')
+                    : t(
+                        'Runs models via official @cursor/sdk local mode while keeping EnsoCode tools and approvals (~10–12 MB download, varies by platform).'
+                      )}
+                </p>
+              </div>
+              {cursorSdkStatus?.supported !== false &&
+                (cursorSdkStatus?.installed ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    disabled={cursorSdkBusy !== null || busy !== null}
+                    onClick={() => void handleUninstallCursorSdk()}
+                  >
+                    {cursorSdkBusy === 'uninstall' ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                    )}
+                    {t('Uninstall')}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={cursorSdkBusy !== null || busy !== null}
+                    onClick={() => void handleInstallCursorSdk()}
+                  >
+                    {cursorSdkBusy === 'install' ? (
+                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Download className="mr-1.5 h-3.5 w-3.5" />
+                    )}
+                    {cursorSdkBusy === 'install'
+                      ? t('Installing Cursor SDK...')
+                      : t('Install Cursor SDK')}
+                  </Button>
+                ))}
+            </div>
+          ) : (
+            <Field>
+              <FieldLabel>{t('Base URL')}</FieldLabel>
+              <Input
+                value={baseUrl}
+                onChange={(event) => setBaseUrl(event.target.value)}
+                placeholder="https://..."
+              />
+            </Field>
+          )}
+
+          <Field>
+            <FieldLabel>{t('API Key')}</FieldLabel>
+            <div className="relative w-full">
+              <Input
+                type={showKey ? 'text' : 'password'}
+                value={apiKey}
+                onChange={(event) => setApiKey(event.target.value)}
+                className="[&_input]:pr-10"
+              />
+              <button
+                type="button"
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                onClick={() => setShowKey((visible) => !visible)}
+              >
+                {showKey ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+              </button>
+            </div>
+          </Field>
+
+          {showModelRefresh && (
+            <div className="space-y-2">
+              <Field data-field={autoFetchField} className="flex-row items-center justify-between">
+                <FieldLabel id={autoFetchLabelId}>{t('Automatically fetch models')}</FieldLabel>
+                <Switch
+                  data-slot={autoFetchField}
+                  aria-labelledby={autoFetchLabelId}
+                  checked={autoFetchModels}
+                  onCheckedChange={setAutoFetchModels}
+                />
+              </Field>
+              {autoFetchModels && modelRefreshStatus && (
+                <p
+                  data-slot="provider-model-refresh-status"
+                  className={cn(
+                    'text-xs',
+                    modelRefreshStatus.ok ? 'text-muted-foreground' : 'text-destructive'
+                  )}
+                >
+                  {t(
+                    modelRefreshStatus.ok ? 'Last fetched {{time}}' : 'Last fetch failed {{time}}',
+                    {
+                      time: formatRelativeTime(modelRefreshStatus.at, locale),
+                    }
+                  )}
+                </p>
+              )}
+              <Field>
+                <FieldLabel htmlFor={refreshIntervalId}>{t('Model fetch interval')}</FieldLabel>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id={refreshIntervalId}
+                    render={<input id={refreshIntervalId} />}
+                    data-slot={refreshIntervalSlot}
+                    type="number"
+                    min={refreshIntervalRange.min}
+                    max={refreshIntervalRange.max}
+                    step={1}
+                    value={refreshInterval}
+                    className="w-24"
+                    aria-describedby={refreshIntervalDescriptionId}
+                    aria-invalid={refreshIntervalInvalid || undefined}
+                    onInput={(event) => setRefreshInterval(event.currentTarget.value)}
+                  />
+                  <span className="text-xs text-muted-foreground">{t('hours')}</span>
+                </div>
+                <p
+                  id={refreshIntervalDescriptionId}
+                  className={cn(
+                    'text-xs',
+                    refreshIntervalInvalid ? 'text-destructive' : 'text-muted-foreground'
+                  )}
+                  role={refreshIntervalInvalid ? 'alert' : undefined}
+                >
+                  {refreshIntervalInvalid
+                    ? t('Enter a whole number from {{min}} to {{max}} hours.', refreshIntervalRange)
+                    : t(
+                        'This interval applies when automatic fetching is enabled for this provider.'
+                      )}
+                </p>
+              </Field>
+            </div>
+          )}
+        </>
+      )}
+
+      {(showProxy || (!oauth && !isCursorSdk)) && (
+        <div className="border-border border-t">
+          <SettingsExpandableRow
+            rowId="providers.advanced"
+            label={t('Advanced')}
+            open={advancedOpen}
+            onOpenChange={setAdvancedOpen}
+          >
+            {showProxy && (
+              <div data-field="provider-proxy">
+                <SettingsSubRow
+                  rowId="providers.proxy"
+                  label={t('Proxy')}
+                  description={
+                    <span data-slot="provider-proxy-hint">{t(PROXY_MODE_HINTS[proxyMode])}</span>
+                  }
+                >
+                  <div data-slot="provider-proxy-mode" className="max-w-full">
+                    <SettingsSegmented
+                      value={proxyMode}
+                      onValueChange={setProxyMode}
+                      options={PROXY_MODES.map((mode) => ({
+                        value: mode,
+                        label: t(PROXY_MODE_LABELS[mode]),
+                      }))}
+                    />
+                  </div>
+                </SettingsSubRow>
+                {proxyMode === 'custom' && (
                   <SettingsSubRow
-                    rowId="providers.proxy"
-                    label={t('Proxy')}
+                    rowId="providers.proxy-url"
+                    label={t('Proxy URL')}
                     description={
-                      <span data-slot="provider-proxy-hint">{t(PROXY_MODE_HINTS[proxyMode])}</span>
+                      proxyInvalid ? (
+                        <span id={proxyErrorId} role="alert" className="text-destructive-text">
+                          {t('Enter an http(s) proxy URL')}
+                        </span>
+                      ) : undefined
                     }
                   >
-                    <div data-slot="provider-proxy-mode" className="max-w-full">
-                      <SettingsSegmented
-                        value={proxyMode}
-                        onValueChange={setProxyMode}
-                        options={PROXY_MODES.map((mode) => ({
-                          value: mode,
-                          label: t(PROXY_MODE_LABELS[mode]),
-                        }))}
+                    <div className="relative w-[280px] max-w-full">
+                      <RowInput
+                        data-slot="provider-proxy-url"
+                        type={proxyHasCredentials && !showProxyUrl ? 'password' : 'text'}
+                        value={proxyUrl}
+                        placeholder="http://127.0.0.1:7890"
+                        spellCheck={false}
+                        className={proxyHasCredentials ? '[&_input]:pr-10' : undefined}
+                        aria-invalid={proxyInvalid || undefined}
+                        aria-describedby={proxyInvalid ? proxyErrorId : undefined}
+                        onInput={(event) => setProxyUrl(event.currentTarget.value)}
                       />
-                    </div>
-                  </SettingsSubRow>
-                  {proxyMode === 'custom' && (
-                    <SettingsSubRow
-                      rowId="providers.proxy-url"
-                      label={t('Proxy URL')}
-                      description={
-                        proxyInvalid ? (
-                          <span id={proxyErrorId} role="alert" className="text-destructive-text">
-                            {t('Enter an http(s) proxy URL')}
-                          </span>
-                        ) : undefined
-                      }
-                    >
-                      <div className="relative w-[280px] max-w-full">
-                        <RowInput
-                          data-slot="provider-proxy-url"
-                          type={proxyHasCredentials && !showProxyUrl ? 'password' : 'text'}
-                          value={proxyUrl}
-                          placeholder="http://127.0.0.1:7890"
-                          spellCheck={false}
-                          className={proxyHasCredentials ? '[&_input]:pr-10' : undefined}
-                          aria-invalid={proxyInvalid || undefined}
-                          aria-describedby={proxyInvalid ? proxyErrorId : undefined}
-                          onInput={(event) => setProxyUrl(event.currentTarget.value)}
-                        />
-                        {proxyHasCredentials && (
-                          <button
-                            type="button"
-                            aria-label={t(showProxyUrl ? 'Hide proxy URL' : 'Show proxy URL')}
-                            className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                            onClick={() => setShowProxyUrl((visible) => !visible)}
-                          >
-                            {showProxyUrl ? (
-                              <EyeOff className="h-4 w-4" />
-                            ) : (
-                              <Eye className="h-4 w-4" />
-                            )}
-                          </button>
-                        )}
-                      </div>
-                    </SettingsSubRow>
-                  )}
-                </div>
-              )}
-              {!oauth && !isCursorSdk && (
-                <>
-                  <SettingsSubRow rowId="providers.request-headers" label={t('Request headers')}>
-                    <div className="flex items-center gap-1">
-                      <Menu>
-                        <MenuTrigger render={<SettingsButton variant="ghost" />}>
-                          {t('Common presets')}
-                          <ChevronDown className="h-3.5 w-3.5" />
-                        </MenuTrigger>
-                        <MenuPopup align="end" zIndex={Z_INDEX.DROPDOWN_IN_MODAL} className="w-80">
-                          {HEADER_PRESET_GROUPS.map(({ group, label }, index) => (
-                            <React.Fragment key={group}>
-                              {index > 0 && <MenuSeparator />}
-                              <MenuGroup>
-                                <MenuGroupLabel>{t(label)}</MenuGroupLabel>
-                                {PROVIDER_HEADER_PRESETS.filter(
-                                  (preset) => preset.group === group
-                                ).map((preset) => {
-                                  const userAgent = presetUserAgent(preset);
-                                  return (
-                                    <MenuItem
-                                      key={preset.id}
-                                      data-preset={preset.id}
-                                      className="flex-col items-stretch gap-0.5 whitespace-normal"
-                                      onClick={() => applyPreset(preset)}
-                                    >
-                                      <span className="font-medium">{preset.label}</span>
-                                      {userAgent && (
-                                        <span
-                                          className="truncate font-mono text-muted-foreground text-xs"
-                                          title={userAgent}
-                                        >
-                                          {userAgent}
-                                        </span>
-                                      )}
-                                      {presetCompanionLines(preset).map((line) => (
-                                        <span
-                                          key={line}
-                                          className="truncate font-mono text-muted-foreground text-xs"
-                                          title={line}
-                                        >
-                                          {line}
-                                        </span>
-                                      ))}
-                                      <span className="text-muted-foreground text-xs">
-                                        {t(preset.note)}
-                                      </span>
-                                    </MenuItem>
-                                  );
-                                })}
-                              </MenuGroup>
-                            </React.Fragment>
-                          ))}
-                        </MenuPopup>
-                      </Menu>
-                      <SettingsButton
-                        variant="ghost"
-                        onClick={() => {
-                          setHeaderNotice(null);
-                          setHeaderRows((current) => [
-                            ...current,
-                            { key: crypto.randomUUID(), name: '', value: '' },
-                          ]);
-                        }}
-                      >
-                        + {t('Add header')}
-                      </SettingsButton>
-                    </div>
-                  </SettingsSubRow>
-                  {(headerRows.length > 0 || headerValueInvalid || headerNotice !== null) && (
-                    <div className="space-y-2 border-border border-b py-2 pl-10">
-                      {headerRows.map((row) => {
-                        const nameInvalid =
-                          row.name.trim() !== '' && !HEADER_NAME_RE.test(row.name.trim());
-                        const valueInvalid =
-                          row.value.trim() !== '' && !isSendableHeaderValue(row.value.trim());
-                        return (
-                          <div key={row.key} className="flex min-w-0 items-center gap-2">
-                            <Input
-                              value={row.name}
-                              placeholder="Header-Name"
-                              aria-invalid={nameInvalid || undefined}
-                              spellCheck={false}
-                              className="min-w-0 flex-1"
-                              onChange={(event) =>
-                                setHeaderRows((current) =>
-                                  current.map((entry) =>
-                                    entry.key === row.key
-                                      ? { ...entry, name: event.target.value }
-                                      : entry
-                                  )
-                                )
-                              }
-                            />
-                            <Input
-                              value={row.value}
-                              aria-invalid={valueInvalid || undefined}
-                              spellCheck={false}
-                              className="min-w-0 flex-1"
-                              onChange={(event) =>
-                                setHeaderRows((current) =>
-                                  current.map((entry) =>
-                                    entry.key === row.key
-                                      ? { ...entry, value: event.target.value }
-                                      : entry
-                                  )
-                                )
-                              }
-                            />
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              className="shrink-0"
-                              aria-label={t('Remove header')}
-                              onClick={() => {
-                                setHeaderNotice(null);
-                                setHeaderRows((current) =>
-                                  current.filter((entry) => entry.key !== row.key)
-                                );
-                              }}
-                            >
-                              <X className="h-4 w-4" />
-                            </Button>
-                          </div>
-                        );
-                      })}
-                      {headerNotice !== null && (
-                        <p role="status" className="text-muted-foreground text-xs">
-                          {headerNotice}
-                        </p>
-                      )}
-                      {headerValueInvalid ? (
-                        <p role="alert" className="text-destructive-text text-xs">
-                          {t(
-                            'Header values can only contain tab and single-byte characters (no Chinese, newlines, or NUL).'
+                      {proxyHasCredentials && (
+                        <button
+                          type="button"
+                          aria-label={t(showProxyUrl ? 'Hide proxy URL' : 'Show proxy URL')}
+                          className="absolute right-2.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                          onClick={() => setShowProxyUrl((visible) => !visible)}
+                        >
+                          {showProxyUrl ? (
+                            <EyeOff className="h-4 w-4" />
+                          ) : (
+                            <Eye className="h-4 w-4" />
                           )}
-                        </p>
-                      ) : null}
+                        </button>
+                      )}
                     </div>
-                  )}
-                </>
-              )}
-            </SettingsExpandableRow>
-          </div>
-        )}
+                  </SettingsSubRow>
+                )}
+              </div>
+            )}
+            {!oauth && !isCursorSdk && (
+              <>
+                <SettingsSubRow rowId="providers.request-headers" label={t('Request headers')}>
+                  <div className="flex items-center gap-1">
+                    <Menu>
+                      <MenuTrigger render={<SettingsButton variant="ghost" />}>
+                        {t('Common presets')}
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </MenuTrigger>
+                      <MenuPopup align="end" zIndex={Z_INDEX.DROPDOWN_IN_MODAL} className="w-80">
+                        {HEADER_PRESET_GROUPS.map(({ group, label }, index) => (
+                          <React.Fragment key={group}>
+                            {index > 0 && <MenuSeparator />}
+                            <MenuGroup>
+                              <MenuGroupLabel>{t(label)}</MenuGroupLabel>
+                              {PROVIDER_HEADER_PRESETS.filter(
+                                (preset) => preset.group === group
+                              ).map((preset) => {
+                                const userAgent = presetUserAgent(preset);
+                                return (
+                                  <MenuItem
+                                    key={preset.id}
+                                    data-preset={preset.id}
+                                    className="flex-col items-stretch gap-0.5 whitespace-normal"
+                                    onClick={() => applyPreset(preset)}
+                                  >
+                                    <span className="font-medium">{preset.label}</span>
+                                    {userAgent && (
+                                      <span
+                                        className="truncate font-mono text-muted-foreground text-xs"
+                                        title={userAgent}
+                                      >
+                                        {userAgent}
+                                      </span>
+                                    )}
+                                    {presetCompanionLines(preset).map((line) => (
+                                      <span
+                                        key={line}
+                                        className="truncate font-mono text-muted-foreground text-xs"
+                                        title={line}
+                                      >
+                                        {line}
+                                      </span>
+                                    ))}
+                                    <span className="text-muted-foreground text-xs">
+                                      {t(preset.note)}
+                                    </span>
+                                  </MenuItem>
+                                );
+                              })}
+                            </MenuGroup>
+                          </React.Fragment>
+                        ))}
+                      </MenuPopup>
+                    </Menu>
+                    <SettingsButton
+                      variant="ghost"
+                      onClick={() => {
+                        setHeaderNotice(null);
+                        setHeaderRows((current) => [
+                          ...current,
+                          { key: crypto.randomUUID(), name: '', value: '' },
+                        ]);
+                      }}
+                    >
+                      + {t('Add header')}
+                    </SettingsButton>
+                  </div>
+                </SettingsSubRow>
+                {(headerRows.length > 0 || headerValueInvalid || headerNotice !== null) && (
+                  <div className="space-y-2 border-border border-b py-2 pl-10">
+                    {headerRows.map((row) => {
+                      const nameInvalid =
+                        row.name.trim() !== '' && !HEADER_NAME_RE.test(row.name.trim());
+                      const valueInvalid =
+                        row.value.trim() !== '' && !isSendableHeaderValue(row.value.trim());
+                      return (
+                        <div key={row.key} className="flex min-w-0 items-center gap-2">
+                          <Input
+                            value={row.name}
+                            placeholder="Header-Name"
+                            aria-invalid={nameInvalid || undefined}
+                            spellCheck={false}
+                            className="min-w-0 flex-1"
+                            onChange={(event) =>
+                              setHeaderRows((current) =>
+                                current.map((entry) =>
+                                  entry.key === row.key
+                                    ? { ...entry, name: event.target.value }
+                                    : entry
+                                )
+                              )
+                            }
+                          />
+                          <Input
+                            value={row.value}
+                            aria-invalid={valueInvalid || undefined}
+                            spellCheck={false}
+                            className="min-w-0 flex-1"
+                            onChange={(event) =>
+                              setHeaderRows((current) =>
+                                current.map((entry) =>
+                                  entry.key === row.key
+                                    ? { ...entry, value: event.target.value }
+                                    : entry
+                                )
+                              )
+                            }
+                          />
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className="shrink-0"
+                            aria-label={t('Remove header')}
+                            onClick={() => {
+                              setHeaderNotice(null);
+                              setHeaderRows((current) =>
+                                current.filter((entry) => entry.key !== row.key)
+                              );
+                            }}
+                          >
+                            <X className="h-4 w-4" />
+                          </Button>
+                        </div>
+                      );
+                    })}
+                    {headerNotice !== null && (
+                      <p role="status" className="text-muted-foreground text-xs">
+                        {headerNotice}
+                      </p>
+                    )}
+                    {headerValueInvalid ? (
+                      <p role="alert" className="text-destructive-text text-xs">
+                        {t(
+                          'Header values can only contain tab and single-byte characters (no Chinese, newlines, or NUL).'
+                        )}
+                      </p>
+                    ) : null}
+                  </div>
+                )}
+              </>
+            )}
+          </SettingsExpandableRow>
+        </div>
+      )}
+    </>
+  );
 
-        <Field>
+  const modelsContent = (
+    <>
+      {headerSlot}
+      <Field>
+        {!(layout === 'inline' && activeSection === 'models') && (
           <div className="flex w-full items-center justify-between">
             <FieldLabel>
               {t('Models')}
@@ -937,189 +992,236 @@ export function ProviderApiForm({
               </Button>
             )}
           </div>
+        )}
 
-          {models.length > 0 && (
-            <>
-              <ListFilterBar
-                query={filter}
-                onQueryChange={setFilter}
-                placeholder={t('Filter models...')}
-                allSelected={selection.allSelected}
-                someSelected={selection.someSelected}
-                onToggleSelectAll={selection.toggleAll}
-                onEnable={() => setSelectedEnabled(true)}
-                onDisable={() => setSelectedEnabled(false)}
-                selectDisabled={visibleModels.length === 0}
-                actionDisabled={selection.selectedIds.length === 0}
-              />
+        {models.length > 0 && (
+          <>
+            <ListFilterBar
+              query={filter}
+              onQueryChange={setFilter}
+              placeholder={t('Filter models...')}
+              allSelected={selection.allSelected}
+              someSelected={selection.someSelected}
+              onToggleSelectAll={selection.toggleAll}
+              onEnable={() => setSelectedEnabled(true)}
+              onDisable={() => setSelectedEnabled(false)}
+              selectDisabled={visibleModels.length === 0}
+              actionDisabled={selection.selectedIds.length === 0}
+            />
 
-              {/* 列表自己限高滚动，到边界后由 useScrollChain 把滚轮交给对话框 */}
-              <div
-                ref={modelListRef}
-                className="max-h-72 w-full space-y-0.5 overflow-y-auto border-border border-y py-1"
-              >
-                {visibleModels.map((model) => (
-                  <ProviderModelRow
-                    key={model.id}
-                    model={model}
-                    expanded={expandedId === model.id}
-                    canOverride={!oauth}
-                    catalogMeta={catalogMeta[model.id]}
-                    onToggleExpand={() =>
-                      setExpandedId((current) => (current === model.id ? null : model.id))
-                    }
-                    onToggleEnabled={() =>
-                      setModels((current) =>
-                        current.map((entry) =>
-                          entry.id === model.id ? { ...entry, enabled: !isEnabled(entry) } : entry
-                        )
+            <div
+              ref={activeSection === 'models' ? undefined : modelListRef}
+              className={cn(
+                'w-full space-y-0.5 border-border border-y py-1',
+                activeSection !== 'models' && 'max-h-72 overflow-y-auto'
+              )}
+            >
+              {visibleModels.map((model) => (
+                <ProviderModelRow
+                  key={model.id}
+                  model={model}
+                  expanded={expandedId === model.id}
+                  canOverride={!oauth}
+                  catalogMeta={catalogMeta[model.id]}
+                  onToggleExpand={() =>
+                    setExpandedId((current) => (current === model.id ? null : model.id))
+                  }
+                  onToggleEnabled={() =>
+                    setModels((current) =>
+                      current.map((entry) =>
+                        entry.id === model.id ? { ...entry, enabled: !isEnabled(entry) } : entry
                       )
-                    }
-                    canRemove={!oauth}
-                    onRemove={() => {
-                      setModels((current) => current.filter((entry) => entry.id !== model.id));
-                      setTestModel((current) => (current === model.id ? '' : current));
-                      setExpandedId((current) => (current === model.id ? null : current));
-                    }}
-                    onChange={(next) =>
-                      setModels((current) =>
-                        current.map((entry) => (entry.id === model.id ? next : entry))
-                      )
-                    }
-                    selected={selection.isSelected(model.id)}
-                    onSelectedChange={(checked) => selection.toggleOne(model.id, checked)}
-                  />
-                ))}
-                {visibleModels.length === 0 && (
-                  <p className="py-4 text-center text-muted-foreground text-xs">
-                    {t('No models match')}
-                  </p>
-                )}
-              </div>
-            </>
-          )}
-
-          {/* OAuth 条目的清单归统一目录管：手动添加的 id 保存时会被当无意图行丢弃，
-              不渲染入口以免误导。需要新模型请走静态表补丁或目录刷新。 */}
-          {!oauth && (
-            <div className="flex w-full items-center gap-2">
-              <Input
-                value={newModel}
-                onChange={(event) => setNewModel(event.target.value)}
-                onKeyDown={(event) => {
-                  if (event.nativeEvent.isComposing || event.key !== 'Enter') return;
-                  event.preventDefault();
-                  addModel(newModel);
-                }}
-                placeholder={t('Add a model id')}
-                className="h-8 font-mono text-xs"
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                className="h-8 w-8 shrink-0"
-                disabled={!newModel.trim()}
-                onClick={() => addModel(newModel)}
-              >
-                <Plus className="h-4 w-4" />
-              </Button>
+                    )
+                  }
+                  canRemove={!oauth}
+                  onRemove={() => {
+                    setModels((current) => current.filter((entry) => entry.id !== model.id));
+                    setTestModel((current) => (current === model.id ? '' : current));
+                    setExpandedId((current) => (current === model.id ? null : current));
+                  }}
+                  onChange={(next) =>
+                    setModels((current) =>
+                      current.map((entry) => (entry.id === model.id ? next : entry))
+                    )
+                  }
+                  selected={selection.isSelected(model.id)}
+                  onSelectedChange={(checked) => selection.toggleOne(model.id, checked)}
+                />
+              ))}
+              {visibleModels.length === 0 && (
+                <p className="py-4 text-center text-muted-foreground text-xs">
+                  {t('No models match')}
+                </p>
+              )}
             </div>
-          )}
-        </Field>
-      </DialogPanel>
+          </>
+        )}
 
-      <DialogFooter className="sm:justify-between">
-        <div className="flex min-w-0 items-center gap-2">
-          {!oauth && (
+        {!oauth && (
+          <div className="flex w-full items-center gap-2">
+            <Input
+              value={newModel}
+              onChange={(event) => setNewModel(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing || event.key !== 'Enter') return;
+                event.preventDefault();
+                addModel(newModel);
+              }}
+              placeholder={t('Add a model id')}
+              className="h-8 font-mono text-xs"
+            />
             <Button
               type="button"
               variant="outline"
-              size="sm"
-              disabled={busy !== null || cursorSdkBusy !== null || !cursorSdkReady}
-              onClick={handleTest}
+              size="icon"
+              className="h-8 w-8 shrink-0"
+              disabled={!newModel.trim()}
+              onClick={() => addModel(newModel)}
             >
-              {busy === 'test' ? (
-                <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Zap className="mr-1.5 h-3.5 w-3.5" />
-              )}
-              {busy === 'test' ? t('Testing') : t('Test connection')}
+              <Plus className="h-4 w-4" />
             </Button>
-          )}
-          {!oauth && models.length > 0 && (
-            <Select
-              items={models.map((model) => ({
-                value: model.id,
-                label: model.label ?? model.id,
-              }))}
-              value={availableTestModel}
-              onValueChange={(value) => setTestModel(value ?? '')}
-            >
-              <SelectTrigger className="h-8 w-36">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectPopup zIndex={Z_INDEX.DROPDOWN_IN_MODAL}>
-                {models.map((model) => (
-                  <SelectItem key={model.id} value={model.id}>
-                    {model.label ?? model.id}
-                  </SelectItem>
-                ))}
-              </SelectPopup>
-            </Select>
-          )}
-          {status &&
-            (status.ok ? (
-              <span className="flex min-w-0 items-center gap-1 text-emerald-600 text-xs dark:text-emerald-500">
-                <CircleCheck className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{status.text}</span>
-              </span>
-            ) : (
-              <button
-                type="button"
-                className="flex min-w-0 items-center gap-1 text-destructive text-xs underline-offset-2 hover:underline"
-                onClick={() => setErrorDetail(status.text)}
-              >
-                <CircleX className="h-3.5 w-3.5 shrink-0" />
-                <span className="truncate">{status.text}</span>
-              </button>
-            ))}
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
-          <Button variant="outline" size="sm" onClick={onCancel}>
-            {t('Cancel')}
-          </Button>
+          </div>
+        )}
+      </Field>
+    </>
+  );
+
+  const body = (
+    <>
+      {showConfig &&
+        (isInline ? <div className="max-w-2xl space-y-4">{configContent}</div> : configContent)}
+      {showModels && modelsContent}
+    </>
+  );
+
+  const configInvalid =
+    saveDisabled || !name.trim() || headersInvalid || proxyInvalid || refreshIntervalInvalid;
+  const hiddenConfigError = isInline && activeSection === 'models' && configInvalid;
+
+  const footerContent = (
+    <>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {!oauth && (
           <Button
+            type="button"
+            variant="outline"
             size="sm"
-            disabled={
-              saveDisabled ||
-              !name.trim() ||
-              headersInvalid ||
-              proxyInvalid ||
-              refreshIntervalInvalid
-            }
-            onClick={() =>
-              onSave(
-                {
-                  name: name.trim(),
-                  api: effectiveApi,
-                  apiKey: apiKey.trim(),
-                  baseUrl: effectiveBaseUrl,
-                  models: commitPendingModel(models, newModel),
-                  headers,
-                  proxy,
-                  ...(showModelRefresh && refreshIntervalValid
-                    ? { autoFetchModels, modelRefreshIntervalHours: refreshIntervalHours }
-                    : {}),
-                },
-                seenModelIds
-              )
-            }
+            disabled={busy !== null || cursorSdkBusy !== null || !cursorSdkReady}
+            onClick={handleTest}
           >
-            {t('Save')}
+            {busy === 'test' ? (
+              <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Zap className="mr-1.5 h-3.5 w-3.5" />
+            )}
+            {busy === 'test' ? t('Testing') : t('Test connection')}
           </Button>
+        )}
+        {!oauth && models.length > 0 && (
+          <Select
+            items={models.map((model) => ({
+              value: model.id,
+              label: model.label ?? model.id,
+            }))}
+            value={availableTestModel}
+            onValueChange={(value) => setTestModel(value ?? '')}
+          >
+            <SelectTrigger className="h-8 w-36">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectPopup zIndex={Z_INDEX.DROPDOWN_IN_MODAL}>
+              {models.map((model) => (
+                <SelectItem key={model.id} value={model.id}>
+                  {model.label ?? model.id}
+                </SelectItem>
+              ))}
+            </SelectPopup>
+          </Select>
+        )}
+        {status &&
+          (status.ok ? (
+            <span className="flex min-w-0 items-center gap-1 text-emerald-600 text-xs dark:text-emerald-500">
+              <CircleCheck className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{status.text}</span>
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="flex min-w-0 items-center gap-1 text-destructive text-xs underline-offset-2 hover:underline"
+              onClick={() => setErrorDetail(status.text)}
+            >
+              <CircleX className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{status.text}</span>
+            </button>
+          ))}
+        {hiddenConfigError &&
+          (onOpenConfig ? (
+            <button
+              type="button"
+              data-slot="provider-hidden-config-error"
+              className="flex min-w-0 items-center gap-1 text-destructive text-xs underline-offset-2 hover:underline"
+              onClick={onOpenConfig}
+            >
+              <CircleX className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t('Fix errors in configuration before saving')}</span>
+            </button>
+          ) : (
+            <span
+              role="alert"
+              data-slot="provider-hidden-config-error"
+              className="flex min-w-0 items-center gap-1 text-destructive text-xs"
+            >
+              <CircleX className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t('Fix errors in configuration before saving')}</span>
+            </span>
+          ))}
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        <Button variant="outline" size="sm" onClick={onCancel}>
+          {cancelLabel ?? t('Cancel')}
+        </Button>
+        <Button
+          size="sm"
+          disabled={configInvalid}
+          onClick={() =>
+            onSave(
+              {
+                name: name.trim(),
+                api: effectiveApi,
+                apiKey: apiKey.trim(),
+                baseUrl: effectiveBaseUrl,
+                models: commitPendingModel(models, newModel),
+                headers,
+                proxy,
+                ...(showModelRefresh && refreshIntervalValid
+                  ? { autoFetchModels, modelRefreshIntervalHours: refreshIntervalHours }
+                  : {}),
+              },
+              seenModelIds
+            )
+          }
+        >
+          {t('Save')}
+        </Button>
+      </div>
+    </>
+  );
+
+  return (
+    <>
+      {isInline ? (
+        <div className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 py-5">{body}</div>
+      ) : (
+        <DialogPanel className="space-y-4">{body}</DialogPanel>
+      )}
+
+      {isInline ? (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-border/60 border-t bg-background px-6 py-3">
+          {footerContent}
         </div>
-      </DialogFooter>
+      ) : (
+        <DialogFooter className="sm:justify-between">{footerContent}</DialogFooter>
+      )}
 
       <Dialog open={errorDetail !== null} onOpenChange={(open) => !open && setErrorDetail(null)}>
         <DialogPopup zIndexLevel="nested" className="max-w-xl">

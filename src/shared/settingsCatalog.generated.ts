@@ -686,13 +686,6 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description: 'Generate a short AI title from the first message of a new conversation.',
   },
   {
-    id: 'providers.create-chatgpt-account-pool',
-    category: 'providers',
-    title: 'Create ChatGPT account pool',
-    description:
-      'Pool entries do not show a single account quota. Fixed-account entries remain unchanged.',
-  },
-  {
     id: 'providers.default-image-generation-model',
     category: 'providers',
     title: 'Default image generation model',
@@ -749,7 +742,6 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     title: 'Primary model',
     description: 'Default for each new turn',
   },
-  { id: 'providers.providers', category: 'providers', title: 'Providers' },
   { id: 'providers.proxy', category: 'providers', title: 'Proxy' },
   { id: 'providers.proxy-url', category: 'providers', title: 'Proxy URL' },
   { id: 'providers.request-headers', category: 'providers', title: 'Request headers' },
@@ -758,11 +750,6 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     category: 'providers',
     title: 'Model Providers',
     description: 'Manage model API providers for this app',
-  },
-  {
-    id: 'providers.sign-out-failed-message',
-    category: 'providers',
-    title: 'Sign-out failed: {{message}}',
   },
   { id: 'providers.titleSummaryModel', category: 'providers', title: 'Model' },
   {
