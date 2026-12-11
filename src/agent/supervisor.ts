@@ -328,6 +328,7 @@ import {
   OwnerGate,
   withOwnerGate,
 } from './ownerGate';
+import { pastedTextContextExtension } from './pastedTextContext';
 import { withPathHints } from './pathHints';
 import { PendingNotificationStore } from './pendingNotifications';
 import { type PersonaHolder, personaExtension } from './personaExtension';
@@ -784,6 +785,8 @@ function createSessionResourceLoader(options: {
   silentTurnRecovery: InlineExtension;
   oauthPoolRecovery?: InlineExtension;
   cwd: string;
+  /** 会话 jsonl 根目录。粘贴文件在其 pasted-text/ 下，与 Main 的落盘根相同 */
+  sessionDir: string;
   agentDir: string;
   noSkills: boolean;
   /** 类型化子代理:不装项目扩展(扩展注册的工具与 systemPrompt 注入是给主会话的,漏进去会让它误以为要再委派) */
@@ -865,6 +868,7 @@ function createSessionResourceLoader(options: {
           }));
         },
       } satisfies InlineExtension,
+      pastedTextContextExtension(options.sessionDir),
       microcompactExtension(Date.now, options.memoryDistillReady),
       outputLimitRecoveryExtension,
       ...(options.exploreFold ? [exploreFoldExtension(options.exploreFold)] : []),
@@ -3388,6 +3392,7 @@ export class SessionSupervisor {
         this.options.emit({ type: 'memory-distill-ready', identity: managedRef.identity });
       }),
       cwd,
+      sessionDir: this.options.sessionDir,
       agentDir: this.options.agentDir,
       noSkills: loadLocalSkills === false,
       // 磁盘上的扩展会自行 registerTool，绕过按名字的允许列表；秘书只保留 inline 工厂
@@ -3848,6 +3853,7 @@ export class SessionSupervisor {
           silentTurnRecovery,
           oauthPoolRecovery: this.oauthPoolRecovery(),
           cwd,
+          sessionDir: this.options.sessionDir,
           agentDir: this.options.agentDir,
           noSkills: resolved || agentType ? true : loadLocalSkills === false,
           noExtensions: Boolean(resolved || agentType),

@@ -1,10 +1,19 @@
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import { PLUGIN_MESSAGE_TYPE } from '@shared/extensionPlugins/protocol';
 import { SECRETARY_TOOL_ALLOWLIST } from '@shared/secretary/tools';
 import type { AgentCommand, AgentWorkerEvent } from '@shared/types/agent';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   sessions: [] as Array<Record<string, unknown>>,
@@ -175,12 +184,13 @@ function visibleToolNames(): string[] {
 
 async function spawnSecretary(
   events: AgentWorkerEvent[],
-  extra: Partial<Extract<AgentCommand, { type: 'spawn-parent' }>> = {}
+  extra: Partial<Extract<AgentCommand, { type: 'spawn-parent' }>> = {},
+  sessionDir = path.join(tmpdir(), 'enso-secretary-sessions')
 ): Promise<void> {
   const supervisor = new SessionSupervisor({
     emit: (event) => events.push(event),
     agentDir: path.join(tmpdir(), 'enso-secretary-agent'),
-    sessionDir: path.join(tmpdir(), 'enso-secretary-sessions'),
+    sessionDir,
   });
   try {
     supervisor.handleCommand({
@@ -371,6 +381,187 @@ describe('SessionSupervisor secretary tool loadout', () => {
     } finally {
       await supervisor.shutdown();
     }
+  });
+
+  describe('粘贴的长文本', () => {
+    const owner = '45451c80-50eb-464e-bd55-366c66d49bff';
+    const unreadableNote = '[not inlined: file missing or unreadable]';
+    let root = '';
+    let sessionDir = '';
+
+    type WireMessage = { role: string; content: unknown };
+
+    function blockText(content: unknown): string {
+      if (typeof content === 'string') return content;
+      if (!Array.isArray(content)) return '';
+      return content
+        .map((block) => {
+          if (!block || typeof block !== 'object' || !('text' in block)) return '';
+          const text = (block as { text?: unknown }).text;
+          return typeof text === 'string' ? text : '';
+        })
+        .join('');
+    }
+
+    /** 只跑 loader 上的 pasted-text-context。还没注册时消息原样返回。 */
+    async function messagesForModel(
+      messages: WireMessage[],
+      activeTools: readonly string[]
+    ): Promise<WireMessage[]> {
+      const factories = mocks.loaderOptions.at(-1)?.extensionFactories as
+        | Array<{
+            name?: string;
+            factory: (pi: {
+              on: (event: string, handler: (event: { messages: WireMessage[] }) => unknown) => void;
+              getActiveTools: () => string[];
+            }) => void;
+          }>
+        | undefined;
+      let handler: ((event: { messages: WireMessage[] }) => unknown) | undefined;
+      for (const factory of factories ?? []) {
+        if (factory.name !== 'pasted-text-context') continue;
+        factory.factory({
+          on(event, next) {
+            if (event === 'context') handler = next;
+          },
+          getActiveTools: () => [...activeTools],
+        });
+      }
+      if (!handler) return messages;
+      const result = await Promise.resolve(handler({ messages }));
+      if (
+        result &&
+        typeof result === 'object' &&
+        'messages' in result &&
+        Array.isArray((result as { messages?: unknown }).messages)
+      ) {
+        return (result as { messages: WireMessage[] }).messages;
+      }
+      return messages;
+    }
+
+    function writePaste(hex: string, body: string, dir = sessionDir): string {
+      const file = path.join(dir, 'pasted-text', owner, hex, 'pasted-text.txt');
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, body);
+      return file;
+    }
+
+    beforeEach(async () => {
+      root = realpathSync(mkdtempSync(path.join(tmpdir(), 'enso-paste-inline-')));
+      sessionDir = path.join(root, 'Application "Support"');
+      mkdirSync(sessionDir);
+      const events: AgentWorkerEvent[] = [];
+      await spawnSecretary(events, {}, sessionDir);
+    });
+
+    afterEach(() => {
+      if (root) rmSync(root, { recursive: true, force: true });
+    });
+
+    it('没有 read 时把粘贴正文内联进用户消息，并保留原引用', async () => {
+      const tools = visibleToolNames();
+      expect(tools).not.toContain('read');
+      const body = 'SECRET_PASTE_BODY\n第二行';
+      const file = writePaste('d76184b6', body);
+      const original = `请总结 @${file}`;
+      const image = { type: 'image', data: 'img', mimeType: 'image/png' };
+      const user: WireMessage = {
+        role: 'user',
+        content: [{ type: 'text', text: original }, image],
+      };
+      const stringUser: WireMessage = { role: 'user', content: `补充 @${file}` };
+      const assistant: WireMessage = {
+        role: 'assistant',
+        content: [{ type: 'text', text: `回声 @${file}` }],
+      };
+      const block = `<pasted-text path="${file.replaceAll('"', '&quot;')}">\nThe user's pasted text:\n${body}\n</pasted-text>`;
+
+      const sent = await messagesForModel([user, assistant, stringUser], tools);
+
+      expect(blockText(sent[0]?.content)).toBe(`${original}\n\n${block}`);
+      expect(sent[2]?.content).toBe(`补充 @${file}\n\n${block}`);
+      expect(user.content).toEqual([{ type: 'text', text: original }, image]);
+      expect(stringUser.content).toBe(`补充 @${file}`);
+      expect(assistant.content).toEqual([{ type: 'text', text: `回声 @${file}` }]);
+      expect(sent[1]).toBe(assistant);
+      expect(sent[0]).not.toBe(user);
+      expect(sent[2]).not.toBe(stringUser);
+      const sentContent = sent[0]?.content;
+      expect(Array.isArray(sentContent) ? sentContent[1] : undefined).toBe(image);
+      expect(blockText(sent[0]?.content)).not.toContain(`path="${file}"`);
+    });
+
+    it('active tools 含 read 时用户消息逐字节不变', async () => {
+      const body = 'SECRET_PASTE_BODY';
+      const file = writePaste('d76184b6', body);
+      const original = `请总结 @${file}`;
+      const user: WireMessage = { role: 'user', content: [{ type: 'text', text: original }] };
+
+      const sent = await messagesForModel([user], [...visibleToolNames(), 'read']);
+
+      expect(sent).toEqual([user]);
+      expect(sent[0]).toBe(user);
+      expect(blockText(sent[0]?.content)).toBe(original);
+      expect(blockText(sent[0]?.content)).not.toContain(body);
+    });
+
+    it('会话目录外、符号链接和 .. 路径都不会被读进上下文', async () => {
+      const outside = writePaste('aabbccdd', 'OUTSIDE_SECRET', path.join(root, 'evil'));
+      const linkTarget = path.join(root, 'link-target.txt');
+      writeFileSync(linkTarget, 'LINK_SECRET');
+      const link = path.join(sessionDir, 'pasted-text', owner, 'bbbbbbbb', 'pasted-text.txt');
+      mkdirSync(path.dirname(link), { recursive: true });
+      symlinkSync(linkTarget, link);
+      const dotdot = `${sessionDir}/pasted-text/../../evil/pasted-text/${owner}/aabbccdd/pasted-text.txt`;
+      const prefixed = writePaste('cccccccc', 'PREFIX_SECRET', `${sessionDir}-evil`);
+      const source = `外 @${outside} 链 @${link} 跳 @${dotdot} 旁 @${prefixed}`;
+      const user: WireMessage = { role: 'user', content: [{ type: 'text', text: source }] };
+
+      const sent = await messagesForModel([user], visibleToolNames());
+      const text = blockText(sent[0]?.content);
+
+      expect(text.startsWith(source)).toBe(true);
+      expect(text).not.toContain('OUTSIDE_SECRET');
+      expect(text).not.toContain('LINK_SECRET');
+      expect(text).not.toContain('PREFIX_SECRET');
+      expect(text.match(/\[not inlined: file missing or unreadable\]/g) ?? []).toHaveLength(4);
+      expect(user.content).toEqual([{ type: 'text', text: source }]);
+    });
+
+    it('超过 100000 字符只保留头部并带截断标记', async () => {
+      const body = `${'A'.repeat(100_000)}TAIL`;
+      const file = writePaste('11111111', body);
+      const original = `请看 @${file}`;
+      const user: WireMessage = { role: 'user', content: original };
+
+      const sent = await messagesForModel([user], visibleToolNames());
+      const text = blockText(sent[0]?.content);
+
+      expect(text).toContain(`[truncated: showing first 100000 of ${body.length} chars]`);
+      expect(text).not.toContain('TAIL');
+      expect(text.startsWith(`${original}\n\n<pasted-text path="`)).toBe(true);
+      expect(text).toContain(`The user's pasted text:\n${'A'.repeat(100_000)}`);
+      expect(text.endsWith('</pasted-text>')).toBe(true);
+      expect(user.content).toBe(original);
+    });
+
+    it('文件缺失或不可读时保留原引用并附短说明，不抛错', async () => {
+      const missing = path.join(sessionDir, 'pasted-text', owner, 'dddddddd', 'pasted-text.txt');
+      const unreadable = writePaste('eeeeeeee', 'UNREADABLE_SECRET');
+      chmodSync(unreadable, 0);
+      const source = `缺 @${missing} 禁 @${unreadable}`;
+      const user: WireMessage = { role: 'user', content: [{ type: 'text', text: source }] };
+
+      const sent = await messagesForModel([user], visibleToolNames());
+      const text = blockText(sent[0]?.content);
+
+      expect(text.startsWith(source)).toBe(true);
+      expect(text).not.toContain('UNREADABLE_SECRET');
+      expect(text).toContain(unreadableNote);
+      expect(text.split(unreadableNote)).toHaveLength(3);
+      expect(user.content).toEqual([{ type: 'text', text: source }]);
+    });
   });
 });
 
