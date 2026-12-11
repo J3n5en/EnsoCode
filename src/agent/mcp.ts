@@ -329,6 +329,8 @@ export class McpManager {
   private readonly activeConnections = new Map<string, Connection>();
   /** 正在执行中的 tool call 计数，防止调用进行中误关 stdio 子进程 */
   private readonly inFlightCalls = new Map<string, number>();
+  /** 被空闲回收关掉的 client：会话旧闭包经它重连时，要告诉模型 server 已经换了一个新进程 */
+  private readonly reclaimed = new WeakSet<Client>();
   /** 每条连接最近一次被下发的 token 指纹，用来区分「换了凭据」与「回传了旧凭据」 */
   private readonly dispatched = new Map<string, string>();
   /** 同 server 并发 stale 调用合并成一次重连 */
@@ -386,6 +388,7 @@ export class McpManager {
       this.activeConnections.delete(key);
       this.dispatched.delete(key);
     }
+    for (const { connection } of toClose) this.reclaimed.add(connection.client);
     await Promise.allSettled(
       toClose.map(({ connection }) => connection.client.close().catch(() => {}))
     );
@@ -796,10 +799,17 @@ export class McpManager {
           return mapToolResult(await invoke(active, params, signal), name);
         } catch (error) {
           if (!isRetriableMcpConnectionError(error)) throw error;
+          const restarted = this.reclaimed.has(active);
           const next = await this.reconnect(server, active);
           if (!next) throw error;
           active = next.client;
-          return mapToolResult(await invoke(active, params, signal), name);
+          const result = mapToolResult(await invoke(active, params, signal), name);
+          if (!restarted) return result;
+          const notice = `[MCP server "${server.name}" was shut down after being idle and restarted for this call. Any state it held before (open pages, in-memory sessions) is gone.]`;
+          return {
+            ...result,
+            content: [...result.content, { type: 'text' as const, text: notice }],
+          };
         } finally {
           const remaining = (this.inFlightCalls.get(key) ?? 1) - 1;
           if (remaining <= 0) this.inFlightCalls.delete(key);

@@ -164,6 +164,8 @@ export async function sweepOrphanMcpServers(
   const records = readRecords(dir);
   if (records.length === 0) return;
   const starts = await lookup();
+  // 全机进程表至少有自己：空表只能是 ps / PowerShell 查询失败。按空表判断会把活着的登记当孤儿全撤掉
+  if (starts.size === 0) return;
   const orphans = records.filter((record) => {
     const ownerAlive =
       record.owner.pid !== exitedOwner && starts.get(record.owner.pid) === record.owner.started;
