@@ -692,6 +692,8 @@ interface ManagedSession {
   pendingYieldSchema?: unknown;
   /** 最近一次收到命令或产生事件；闲置回收的计时起点 */
   lastActivityAt: number;
+  /** 本次 spawn/resume 后还没开过回合（打字预热的冷恢复）；agent_start 清掉。为真时 pin 不挡空闲回收 */
+  warmOnly: boolean;
   /** 会话事件计数：排队 prompt 据此判断等待期间轮次是否还在产出（同时刻的事件也算） */
   activityNonce: number;
   contextUsage: ContextUsageTracker;
@@ -1720,6 +1722,7 @@ export class SessionSupervisor {
       hasChildren:
         managed.coworkers.size > 0 ||
         [...this.sessions.keys()].some((key) => key.startsWith(`${id}::`)),
+      warmOnly: managed.warmOnly,
     };
   }
 
@@ -4660,6 +4663,8 @@ export class SessionSupervisor {
       roundWaiters: new Set(),
       coworkers: new Map(),
       lastActivityAt: Date.now(),
+      // 优雅重启接管的会话在上一代可能开过回合，按开过处理
+      warmOnly: !restartResume,
       activityNonce: 0,
       contextUsage: new UsageTracker(),
       ...(opts.factory ? { factory: opts.factory } : {}),
@@ -5707,6 +5712,7 @@ export class SessionSupervisor {
     if (event.type !== 'message_update') this.flushStreamingUpsert(managed);
     switch (event.type) {
       case 'agent_start':
+        managed.warmOnly = false;
         managed.silentTurnNudgeUsed = false;
         managed.silentTurnKind = undefined;
         managed.runawayGuard?.resetTurn();
