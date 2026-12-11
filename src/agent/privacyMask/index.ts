@@ -9,7 +9,7 @@ import {
   type Tool,
 } from '@earendil-works/pi-ai';
 import { type MaskReport, MaskReportBuilder, type MaskWhere } from '@shared/privacyMask/report';
-import type { PrivacyVault } from '@shared/privacyMask/vault';
+import type { MaskOptions, PrivacyVault } from '@shared/privacyMask/vault';
 
 type Text = { type: 'text'; text: string };
 
@@ -18,13 +18,32 @@ export function maskDeep(
   value: unknown,
   report: MaskReportBuilder,
   where: MaskWhere = 'tool_args',
-  allowBlock = true
+  options?: MaskOptions
 ): unknown {
-  if (typeof value === 'string') return v.mask(value, where, report, allowBlock);
-  if (Array.isArray(value)) return value.map((x) => maskDeep(v, x, report, where, allowBlock));
+  if (typeof value === 'string') return v.mask(value, where, report, options);
+  const scopePrefix = options?.scopeKey;
+  if (Array.isArray(value))
+    return value.map((x, idx) =>
+      maskDeep(
+        v,
+        x,
+        report,
+        where,
+        scopePrefix !== undefined ? { ...options, scopeKey: `${scopePrefix}[${idx}]` } : options
+      )
+    );
   if (value && typeof value === 'object')
     return Object.fromEntries(
-      Object.entries(value).map(([k, x]) => [k, maskDeep(v, x, report, where, allowBlock)])
+      Object.entries(value).map(([k, x]) => [
+        k,
+        maskDeep(
+          v,
+          x,
+          report,
+          where,
+          scopePrefix !== undefined ? { ...options, scopeKey: `${scopePrefix}.${k}` } : options
+        ),
+      ])
     );
   return value;
 }
@@ -44,60 +63,95 @@ const maskTexts = <T extends { type: string }>(
   parts: T[],
   where: MaskWhere,
   report: MaskReportBuilder,
-  allowBlock: boolean
+  options: MaskOptions,
+  scopePrefix: string
 ): T[] =>
-  parts.map((p) =>
+  parts.map((p, idx) =>
     p.type === 'text'
-      ? { ...p, text: v.mask((p as unknown as Text).text, where, report, allowBlock) }
+      ? {
+          ...p,
+          text: v.mask((p as unknown as Text).text, where, report, {
+            ...options,
+            scopeKey: `${scopePrefix}:p:${idx}`,
+          }),
+        }
       : p
   );
 
-const maskTools = (v: PrivacyVault, tools: Tool[], report: MaskReportBuilder): Tool[] =>
-  tools.map((t) => ({ ...t, description: v.mask(t.description, 'tools', report, false) }));
+const maskTools = (
+  v: PrivacyVault,
+  tools: Tool[],
+  report: MaskReportBuilder,
+  scopePrefix: string
+): Tool[] =>
+  tools.map((t, idx) => ({
+    ...t,
+    description: v.mask(t.description, 'tools', report, {
+      allowBlock: false,
+      freezeHistory: true,
+      scopeKey: `${scopePrefix}:${idx}:${t.name}`,
+    }),
+  }));
 
 function maskMessage(
   v: PrivacyVault,
   m: Message,
   report: MaskReportBuilder,
-  fresh: boolean
+  fresh: boolean,
+  index: number
 ): Message {
+  const prefix = `m:${index}`;
+  const historyOptions: MaskOptions = { allowBlock: false, freezeHistory: true };
+  const turnOptions: MaskOptions = { allowBlock: fresh, freezeHistory: !fresh };
   switch (m.role) {
     case 'system':
       return {
         ...m,
         content:
           typeof m.content === 'string'
-            ? v.mask(m.content, 'system', report, false)
-            : maskTexts(v, m.content, 'system', report, false),
+            ? v.mask(m.content, 'system', report, { ...historyOptions, scopeKey: prefix })
+            : maskTexts(v, m.content, 'system', report, historyOptions, prefix),
         ...(m.sections && {
           sections: Object.fromEntries(
             Object.entries(m.sections).map(([k, s]) => [
               k,
-              typeof s === 'string' ? v.mask(s, 'system', report, false) : s,
+              typeof s === 'string'
+                ? v.mask(s, 'system', report, { ...historyOptions, scopeKey: `${prefix}:s:${k}` })
+                : s,
             ])
           ),
         }),
-        ...(m.toolsAdded && { toolsAdded: maskTools(v, m.toolsAdded, report) }),
+        ...(m.toolsAdded && { toolsAdded: maskTools(v, m.toolsAdded, report, `${prefix}:t`) }),
       };
     case 'user':
       return {
         ...m,
         content:
           typeof m.content === 'string'
-            ? v.mask(m.content, 'user', report, fresh)
-            : maskTexts(v, m.content, 'user', report, fresh),
+            ? v.mask(m.content, 'user', report, { ...turnOptions, scopeKey: prefix })
+            : maskTexts(v, m.content, 'user', report, turnOptions, prefix),
       };
     case 'toolResult':
-      return { ...m, content: maskTexts(v, m.content, 'tool_result', report, fresh) };
+      return { ...m, content: maskTexts(v, m.content, 'tool_result', report, turnOptions, prefix) };
     case 'assistant':
       return {
         ...m,
-        content: m.content.map((b) => {
-          if (b.type === 'text') return { ...b, text: v.mask(b.text, 'assistant', report, false) };
+        content: m.content.map((b, bi) => {
+          if (b.type === 'text')
+            return {
+              ...b,
+              text: v.mask(b.text, 'assistant', report, {
+                ...historyOptions,
+                scopeKey: `${prefix}:p:${bi}`,
+              }),
+            };
           if (b.type === 'toolCall')
             return {
               ...b,
-              arguments: maskDeep(v, b.arguments, report, 'tool_args', false) as typeof b.arguments,
+              arguments: maskDeep(v, b.arguments, report, 'tool_args', {
+                ...historyOptions,
+                scopeKey: `${prefix}:tc:${bi}`,
+              }) as typeof b.arguments,
             };
           // 签名 / 加密的 thinking 按厂商原文回传，改一个字都会失效
           if (b.redacted || b.thinkingSignature) return b;
@@ -109,21 +163,35 @@ function maskMessage(
   }
 }
 
-/** 返回新对象，绝不改写会话持有的 Context */
+/** 返回新对象，绝不改写会话持有的 Context；被拦截或异常时丢弃 sentKnown 暂存 */
 export function maskContext(v: PrivacyVault, context: Context, report: MaskReportBuilder): Context {
   // 拦截只针对上次回复之后新进入上下文的内容（新用户消息、新工具输出）
   let lastAssistant = -1;
   context.messages.forEach((m, i) => {
     if (m.role === 'assistant') lastAssistant = i;
   });
-  return {
-    ...context,
-    ...(context.systemPrompt !== undefined && {
-      systemPrompt: v.mask(context.systemPrompt, 'system', report, false),
-    }),
-    ...(context.tools && { tools: maskTools(v, context.tools, report) }),
-    messages: context.messages.map((m, i) => maskMessage(v, m, report, i > lastAssistant)),
-  };
+  const tx = v.beginSentFreeze();
+  let masked: Context;
+  try {
+    masked = {
+      ...context,
+      ...(context.systemPrompt !== undefined && {
+        systemPrompt: v.mask(context.systemPrompt, 'system', report, {
+          allowBlock: false,
+          freezeHistory: true,
+          scopeKey: 'sys',
+        }),
+      }),
+      ...(context.tools && { tools: maskTools(v, context.tools, report, 'tools') }),
+      messages: context.messages.map((m, i) => maskMessage(v, m, report, i > lastAssistant, i)),
+    };
+  } catch (err) {
+    tx.discard();
+    throw err;
+  }
+  if (report.blocked) tx.discard();
+  else tx.commit();
+  return masked;
 }
 
 function shownText(v: PrivacyVault, raw: string): string {
@@ -181,11 +249,26 @@ function errorStream(model: Model<Api>, text: string): AssistantMessageEventStre
   return out;
 }
 
+function sanitizeErrorDetail(v: PrivacyVault, err: unknown): string {
+  if (!(err instanceof Error) || !err.message) return '';
+  try {
+    const masked = v.active
+      ? v.maskKnown(
+          v.mask(err.message, 'assistant', new MaskReportBuilder(), { allowBlock: false })
+        )
+      : v.maskKnown(err.message);
+    return masked.trim().slice(0, 500);
+  } catch {
+    return '';
+  }
+}
+
 export function restoreStream(
   v: PrivacyVault,
   input: AssistantMessageEventStream,
   report: MaskReportBuilder,
-  onFinish: () => void
+  onFinish: () => void,
+  model?: Model<Api>
 ): AssistantMessageEventStream {
   const out = createAssistantMessageEventStream();
   const emitted = new Map<number, string>();
@@ -256,10 +339,13 @@ export function restoreStream(
         }
       }
       out.end(final ?? finish(await input.result()));
-    } catch {
+    } catch (err) {
+      const detail = sanitizeErrorDetail(v, err);
       const message = errorMessage(
-        { api: 'unknown', provider: 'unknown', id: 'unknown' } as unknown as Model<Api>,
-        'Privacy masking could not restore the model response.'
+        model ?? ({ api: 'unknown', provider: 'unknown', id: 'unknown' } as unknown as Model<Api>),
+        detail
+          ? `Privacy masking could not restore the model response: ${detail}`
+          : 'Privacy masking could not restore the model response.'
       );
       out.push({ type: 'error', reason: 'error', error: message });
       out.end(message);
@@ -319,6 +405,6 @@ export function wrapStreamFn<O>(
       emit();
       return errorStream(model, blockedText(built));
     }
-    return restoreStream(v, inner(model, masked, options), report, emit);
+    return restoreStream(v, inner(model, masked, options), report, emit, model);
   };
 }

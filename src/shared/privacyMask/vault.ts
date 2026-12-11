@@ -1,5 +1,13 @@
+import { isEligibleKnown, isStandaloneKnown } from './fieldValue';
 import type { MaskReportBuilder, MaskWhere } from './report';
-import { type CompiledRules, compileRules, escapeRegExp, findSpans, type MaskSpan } from './rules';
+import {
+  type CompiledRules,
+  collectRuleSpans,
+  compileRules,
+  escapeRegExp,
+  type MaskSpan,
+  resolveSpans,
+} from './rules';
 import type { PrivacyMaskSettings } from './settings';
 
 export { MaskReportBuilder } from './report';
@@ -20,6 +28,23 @@ interface Entry {
   keep: number;
 }
 
+interface FrozenKnownSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly id: string;
+}
+
+export interface SentFreezeTx {
+  commit(): void;
+  discard(): void;
+}
+
+export interface MaskOptions {
+  allowBlock?: boolean;
+  freezeHistory?: boolean;
+  scopeKey?: string;
+}
+
 const B32 = 'abcdefghijklmnopqrstuvwxyz234567';
 function base32(bytes: Uint8Array, chars: number): string {
   let out = '';
@@ -37,15 +62,51 @@ function base32(bytes: Uint8Array, chars: number): string {
   return out;
 }
 
-const PLACEHOLDER_ANY =
-  /\{\{\s*([A-Za-z][A-Za-z_]*?)_([A-Za-z2-7]{8})\s*\}\}|\{\s*([A-Za-z][A-Za-z_]*?)_([A-Za-z2-7]{8})\s*\}|(?<![A-Za-z0-9_{])([A-Za-z][A-Za-z_]*?)_([A-Za-z2-7]{8})(?![A-Za-z0-9_}])/g;
+function sentKeyOf(text: string, scope: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b1;
+  let h3 = 0x85ebca77;
+  let h4 = 0xc2b2ae3d;
+  for (let i = 0; i < scope.length; i++) {
+    const c = scope.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + 17), 0x85ebca6b);
+    h3 = Math.imul(h3 ^ (c * 31 + 7), 0xc2b2ae35);
+    h4 = Math.imul((h4 + c) ^ (h4 >>> 13), 0x27d4eb2f);
+  }
+  h1 = Math.imul(h1 ^ 0x1f, 0x01000193);
+  h2 = Math.imul(h2 ^ 0x7f, 0x85ebca6b);
+  h3 = Math.imul(h3 ^ 0x3d, 0xc2b2ae35);
+  h4 = Math.imul((h4 + 0x55) ^ (h4 >>> 13), 0x27d4eb2f);
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ (c + (i & 0xff)), 0x85ebca6b);
+    h3 = Math.imul(h3 ^ (c * 31 + i), 0xc2b2ae35);
+    h4 = Math.imul((h4 + c) ^ (h4 >>> 13), 0x27d4eb2f);
+  }
+  return `${scope.length}:${text.length}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}:${(h3 >>> 0).toString(36)}:${(h4 >>> 0).toString(36)}`;
+}
+
+const PLACEHOLDER_BODY = '([A-Za-z][A-Za-z_]*?)_([A-Za-z2-7]{8})';
+const PLACEHOLDER_ANY = new RegExp(
+  `\\{\\{\\s*${PLACEHOLDER_BODY}\\s*\\}\\}?|\\{\\s*${PLACEHOLDER_BODY}\\s*\\}|(?<![A-Za-z0-9_{])${PLACEHOLDER_BODY}(?![A-Za-z0-9_}])`,
+  'g'
+);
 const PARTIAL_PLACEHOLDER = /^\{\{?\s*(?:[A-Za-z][A-Za-z_]*(?:_[A-Za-z2-7]{0,8})?)?\s*\}?$/;
 const SHAPEABLE = /^[A-Za-z0-9._-]+$/;
-const KEY_RUN = /[A-Za-z0-9._-]+$/;
+const BARE_PLACEHOLDER_RUN = /[A-Za-z0-9_]+$/;
 const MIN_SHAPE = 8;
 const MIN_RANDOM = 6;
 /** 已知值复用的最短长度：太短会误伤普通单词 */
 const MIN_KNOWN = 8;
+const MAX_SENT_KNOWN = 2000;
+
+function isFakeWordCode(c: number): boolean {
+  return (
+    (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 45
+  );
+}
 
 export const previewOf = (value: string, keep: number) =>
   `${value.slice(0, keep)}…(${value.length})`;
@@ -62,16 +123,20 @@ export class PrivacyVault {
   });
   private shape = false;
   private settingsKey = '';
-  /** id(kind\0value) → entry；插入序即淘汰序 */
+  /** id(kind\0value) → entry；按最近访问顺序排列（LRU 淘汰） */
   private readonly entries = new Map<string, Entry>();
   /** 占位符 / 假 key → entry，供还原 */
   private readonly stands = new Map<string, Entry>();
-  /** 当前配置下可复用的已知值（换配置清空，允许名单立即生效） */
+  /** 当前配置下可复用的已知密钥值（换配置清空，允许名单立即生效） */
   private readonly known = new Map<string, Entry>();
+  /** 已发文本冻结的 known 位置，避免后续轮次学到的值回改历史内容并破坏 Prompt Cache */
+  private readonly sentKnown = new Map<string, FrozenKnownSpan[]>();
+  private stagedSentKnown: Map<string, FrozenKnownSpan[]> | null = null;
   private readonly blocked = new Set<string>();
   private knownRe: RegExp | null | undefined;
-  private knownByValue = new Map<string, Entry>();
+  private knownByValue = new Map<string, { id: string; entry: Entry }>();
   private fakeRe: RegExp | null | undefined;
+  private fakeStands: string[] | undefined;
 
   constructor(deps: PrivacyVaultDeps) {
     this.digest = deps.digest;
@@ -86,6 +151,33 @@ export class PrivacyVault {
     this.shape = settings.secrets.shape;
     this.known.clear();
     this.knownRe = undefined;
+    this.sentKnown.clear();
+    this.stagedSentKnown?.clear();
+  }
+
+  /** 开启请求级 sentKnown 事务；仅在请求未被拦截/异常且实际发出时 commit */
+  beginSentFreeze(): SentFreezeTx {
+    const staged = new Map<string, FrozenKnownSpan[]>();
+    const prev = this.stagedSentKnown;
+    this.stagedSentKnown = staged;
+    let settled = false;
+    return {
+      commit: () => {
+        if (settled) return;
+        settled = true;
+        if (this.stagedSentKnown === staged) this.stagedSentKnown = prev;
+        if (prev) {
+          for (const [k, v] of staged) prev.set(k, v);
+        } else {
+          for (const [k, v] of staged) this.rememberSentKnown(k, v);
+        }
+      },
+      discard: () => {
+        if (settled) return;
+        settled = true;
+        if (this.stagedSentKnown === staged) this.stagedSentKnown = prev;
+      },
+    };
   }
 
   get active(): boolean {
@@ -98,17 +190,38 @@ export class PrivacyVault {
   }
 
   findSpans(text: string): MaskSpan[] {
-    return findSpans(text, this.compiled);
+    if (!this.compiled.active || !text) return [];
+    return resolveSpans(text, collectRuleSpans(text, this.compiled), this.findFakeRanges(text));
   }
 
-  /** allowBlock=false：历史内容早已发出过，拦截改为脱敏（worker 重启后值表为空也不会误拦） */
-  mask(text: string, where: MaskWhere, report: MaskReportBuilder, allowBlock = true): string {
+  mask(text: string, where: MaskWhere, report: MaskReportBuilder, options?: MaskOptions): string {
     if (!this.compiled.active || !text) return text;
-    const spans = findSpans(text, this.compiled);
+    const allowBlock = options?.allowBlock ?? true;
+    const freezeHistory = options?.freezeHistory ?? false;
+    const scopeKey = options?.scopeKey;
+    const ruleSpans = collectRuleSpans(text, this.compiled);
+    const { spans: knownSpans, recordKey } = this.collectKnownSpans(
+      text,
+      freezeHistory,
+      true,
+      scopeKey ?? where
+    );
+    if (ruleSpans.length === 0 && knownSpans.length === 0) {
+      if (recordKey) this.recordSentKnown(recordKey, [], !freezeHistory);
+      return text;
+    }
+    const spans = resolveSpans(text, [...ruleSpans, ...knownSpans], this.findFakeRanges(text));
+    if (spans.length === 0) {
+      if (recordKey) this.recordSentKnown(recordKey, [], !freezeHistory);
+      return text;
+    }
+
     let out = '';
     let at = 0;
+    let blockedInCall = false;
+    const resolvedKnown: FrozenKnownSpan[] = [];
     for (const span of spans) {
-      out += this.maskKnown(text.slice(at, span.start), where, report);
+      out += text.slice(at, span.start);
       at = span.end;
       const value = text.slice(span.start, span.end);
       const id = `${span.kind}\0${value}`;
@@ -131,8 +244,12 @@ export class PrivacyVault {
       if (action === 'block') {
         this.blocked.add(id);
         report.blocked = true;
+        blockedInCall = true;
       }
       const entry = this.remember(span, value);
+      if (span.source === 'known') {
+        resolvedKnown.push({ start: span.start, end: span.end, id });
+      }
       out += entry.stand;
       report.add({
         kind: span.kind,
@@ -143,17 +260,32 @@ export class PrivacyVault {
         preview: previewOf(value, span.keep),
       });
     }
-    return out + this.maskKnown(text.slice(at), where, report);
+    if (!blockedInCall && recordKey) {
+      this.recordSentKnown(recordKey, resolvedKnown, !freezeHistory);
+    }
+    return out + text.slice(at);
   }
 
   /** 只替换已出现过的值，不跑识别规则（thinking 等需要还原厂商原文的场景） */
   maskKnown(text: string, where?: MaskWhere, report?: MaskReportBuilder): string {
     if (!text || !this.known.size) return text;
-    const re = this.knownPattern();
-    if (!re) return text;
-    return text.replace(re, (value) => {
-      const entry = this.knownByValue.get(value);
-      if (!entry) return value;
+    const { spans: candidates } = this.collectKnownSpans(text, false, false, '');
+    if (candidates.length === 0) return text;
+    const spans = resolveSpans(text, candidates, this.findFakeRanges(text));
+    if (spans.length === 0) return text;
+
+    let out = '';
+    let at = 0;
+    for (const span of spans) {
+      out += text.slice(at, span.start);
+      at = span.end;
+      const value = text.slice(span.start, span.end);
+      const entry = this.known.get(`${span.kind}\0${value}`);
+      if (!entry) {
+        out += value;
+        continue;
+      }
+      this.touchEntry(entry);
       if (where && report)
         report.add({
           kind: entry.kind,
@@ -163,8 +295,9 @@ export class PrivacyVault {
           token: entry.hash,
           preview: previewOf(value, entry.keep),
         });
-      return entry.stand;
-    });
+      out += entry.stand;
+    }
+    return out + text.slice(at);
   }
 
   restore(text: string, report?: MaskReportBuilder): string {
@@ -174,6 +307,7 @@ export class PrivacyVault {
       const hash = (h1 ?? h2 ?? h3) as string;
       const entry = this.stands.get(`{{${kind.toUpperCase()}_${hash.toLowerCase()}}}`);
       if (!entry) return m;
+      this.touchEntry(entry);
       if (report) report.restored++;
       return entry.value;
     });
@@ -182,13 +316,14 @@ export class PrivacyVault {
       out = out.replace(fake, (m) => {
         const entry = this.stands.get(m);
         if (!entry) return m;
+        this.touchEntry(entry);
         if (report) report.restored++;
         return entry.value;
       });
     return out;
   }
 
-  /** 流式文本末尾需要扣留的字符数：疑似半个占位符或已知假 key 的前缀 */
+  /** 流式文本末尾需要扣留的字符数：疑似半个占位符、已知假 key 前缀或裸占位符尾 */
   holdLength(text: string): number {
     if (!this.stands.size || !text) return 0;
     let hold = 0;
@@ -196,14 +331,38 @@ export class PrivacyVault {
     let brace = tail.lastIndexOf('{');
     if (brace > 0 && tail[brace - 1] === '{') brace--;
     if (brace >= 0 && PARTIAL_PLACEHOLDER.test(tail.slice(brace))) hold = tail.length - brace;
-    const run = KEY_RUN.exec(tail)?.[0];
-    if (run) {
-      for (const stand of this.stands.keys())
-        if (stand.length > run.length && !stand.startsWith('{{') && stand.startsWith(run)) {
-          hold = Math.max(hold, run.length);
+
+    const fakes = this.getFakeStands();
+    if (fakes.length > 0) {
+      const maxLen = fakes[0].length;
+      const minStart = Math.max(0, text.length - maxLen);
+      for (let start = text.length - 1; start >= minStart; start--) {
+        const c = text.charCodeAt(start);
+        if (!isFakeWordCode(c) && c !== 46) break;
+        if (start > 0 && isFakeWordCode(text.charCodeAt(start - 1))) continue;
+        const candidate = text.slice(start);
+        for (const stand of fakes) {
+          if (stand.length >= candidate.length && stand.startsWith(candidate)) {
+            hold = Math.max(hold, candidate.length);
+            break;
+          }
+        }
+      }
+    }
+
+    const bareRun = BARE_PLACEHOLDER_RUN.exec(tail)?.[0];
+    if (bareRun?.includes('_')) {
+      const lower = bareRun.toLowerCase();
+      for (const stand of this.stands.keys()) {
+        if (!stand.startsWith('{{')) continue;
+        const body = stand.slice(2, -2);
+        if (body.length >= bareRun.length && body.toLowerCase().startsWith(lower)) {
+          hold = Math.max(hold, bareRun.length);
           break;
         }
+      }
     }
+
     return hold;
   }
 
@@ -211,10 +370,18 @@ export class PrivacyVault {
     return base32(this.digest(`${kind}\0${value}`), 8);
   }
 
+  private touchEntry(entry: Entry): void {
+    const id = `${entry.kind}\0${entry.value}`;
+    if (this.entries.delete(id)) this.entries.set(id, entry);
+  }
+
   private remember(span: MaskSpan, value: string): Entry {
     const id = `${span.kind}\0${value}`;
     let entry = this.entries.get(id);
-    if (!entry) {
+    if (entry) {
+      this.entries.delete(id);
+      this.entries.set(id, entry);
+    } else {
       const hash = this.hashOf(span.kind, value);
       const fake =
         this.shape && span.category === 'secret' ? this.fakeOf(span.kind, value, span.keep) : '';
@@ -228,10 +395,17 @@ export class PrivacyVault {
       };
       this.entries.set(id, entry);
       this.stands.set(entry.stand, entry);
-      if (fake) this.fakeRe = undefined;
+      if (fake) {
+        this.fakeRe = undefined;
+        this.fakeStands = undefined;
+      }
       this.evict();
     }
-    if (value.length >= MIN_KNOWN && !this.known.has(id)) {
+    if (
+      this.entries.has(id) &&
+      !this.known.has(id) &&
+      isEligibleKnown(value, span.rule, span.category)
+    ) {
       this.known.set(id, entry);
       this.knownRe = undefined;
     }
@@ -267,30 +441,139 @@ export class PrivacyVault {
 
   private evict(): void {
     while (this.entries.size > this.maxValues) {
-      const [id, entry] = this.entries.entries().next().value as [string, Entry];
+      const first = this.entries.entries().next().value as [string, Entry] | undefined;
+      if (!first) break;
+      const [id, entry] = first;
       this.entries.delete(id);
       this.stands.delete(entry.stand);
       this.known.delete(id);
       this.blocked.delete(id);
       this.knownRe = undefined;
-      this.fakeRe = undefined;
+      if (!entry.stand.startsWith('{{')) {
+        this.fakeRe = undefined;
+        this.fakeStands = undefined;
+      }
+    }
+  }
+
+  private collectKnownSpans(
+    text: string,
+    freezeHistory: boolean,
+    recordSent: boolean,
+    scope: string
+  ): { spans: MaskSpan[]; recordKey: string } {
+    if (!text || text.length < MIN_KNOWN) return { spans: [], recordKey: '' };
+    const key = freezeHistory || recordSent ? sentKeyOf(text, scope) : '';
+
+    if (freezeHistory && key) {
+      const frozen = this.sentKnown.get(key);
+      if (frozen !== undefined) {
+        this.sentKnown.delete(key);
+        this.sentKnown.set(key, frozen);
+        const replayed: MaskSpan[] = [];
+        for (const f of frozen) {
+          const entry = this.known.get(f.id);
+          if (!entry) continue;
+          if (f.end > text.length || text.slice(f.start, f.end) !== entry.value) continue;
+          if (this.compiled.allow.has(entry.value.toLowerCase())) continue;
+          replayed.push({
+            start: f.start,
+            end: f.end,
+            kind: entry.kind,
+            rule: 'known',
+            action: 'mask',
+            category: 'secret',
+            keep: entry.keep,
+            source: 'known',
+          });
+        }
+        return { spans: replayed, recordKey: '' };
+      }
+    }
+
+    const spans: MaskSpan[] = [];
+    if (this.known.size > 0) {
+      const re = this.knownPattern();
+      if (re) {
+        re.lastIndex = 0;
+        for (let m = re.exec(text); m; m = re.exec(text)) {
+          if (m[0].length === 0) {
+            re.lastIndex++;
+            continue;
+          }
+          const value = m[0];
+          const found = this.knownByValue.get(value);
+          if (!found) continue;
+          const start = m.index;
+          const end = start + value.length;
+          if (this.compiled.allow.has(value.toLowerCase())) continue;
+          if (!isStandaloneKnown(text, start, end, found.entry.kind)) continue;
+          spans.push({
+            start,
+            end,
+            kind: found.entry.kind,
+            rule: 'known',
+            action: 'mask',
+            category: 'secret',
+            keep: found.entry.keep,
+            source: 'known',
+          });
+        }
+      }
+    }
+
+    return { spans, recordKey: recordSent ? key : '' };
+  }
+
+  private recordSentKnown(key: string, spans: FrozenKnownSpan[], isFresh: boolean): void {
+    const existing = this.stagedSentKnown?.get(key) ?? this.sentKnown.get(key);
+    const isFirstRecord = existing === undefined;
+    const upgradesFreshMask = isFresh && spans.length > 0;
+    if (isFirstRecord || upgradesFreshMask) {
+      if (this.stagedSentKnown) {
+        this.stagedSentKnown.set(key, spans);
+      } else {
+        this.rememberSentKnown(key, spans);
+      }
+    }
+  }
+
+  private rememberSentKnown(key: string, spans: FrozenKnownSpan[]): void {
+    this.sentKnown.delete(key);
+    this.sentKnown.set(key, spans);
+    while (this.sentKnown.size > MAX_SENT_KNOWN) {
+      const oldest = this.sentKnown.keys().next().value;
+      if (oldest === undefined) break;
+      this.sentKnown.delete(oldest);
     }
   }
 
   private knownPattern(): RegExp | null {
     if (this.knownRe === undefined) {
-      this.knownByValue = new Map([...this.known.values()].map((e) => [e.value, e]));
+      this.knownByValue = new Map();
+      for (const [id, entry] of this.known.entries()) {
+        if (!this.knownByValue.has(entry.value)) {
+          this.knownByValue.set(entry.value, { id, entry });
+        }
+      }
       const values = [...this.knownByValue.keys()].sort((a, b) => b.length - a.length);
       this.knownRe = values.length ? new RegExp(values.map(escapeRegExp).join('|'), 'g') : null;
     }
     return this.knownRe;
   }
 
-  private fakePattern(): RegExp | null {
-    if (this.fakeRe === undefined) {
-      const fakes = [...this.stands.keys()]
+  private getFakeStands(): string[] {
+    if (this.fakeStands === undefined) {
+      this.fakeStands = [...this.stands.keys()]
         .filter((s) => !s.startsWith('{{'))
         .sort((a, b) => b.length - a.length);
+    }
+    return this.fakeStands;
+  }
+
+  private fakePattern(): RegExp | null {
+    if (this.fakeRe === undefined) {
+      const fakes = this.getFakeStands();
       this.fakeRe = fakes.length
         ? new RegExp(
             `(?<![A-Za-z0-9_-])(?:${fakes.map(escapeRegExp).join('|')})(?![A-Za-z0-9_-])`,
@@ -299,5 +582,20 @@ export class PrivacyVault {
         : null;
     }
     return this.fakeRe;
+  }
+
+  private findFakeRanges(text: string): Array<[number, number]> {
+    const re = this.fakePattern();
+    if (!re) return [];
+    re.lastIndex = 0;
+    const ranges: Array<[number, number]> = [];
+    for (let m = re.exec(text); m; m = re.exec(text)) {
+      if (m[0].length === 0) {
+        re.lastIndex++;
+        continue;
+      }
+      ranges.push([m.index, m.index + m[0].length]);
+    }
+    return ranges;
   }
 }

@@ -1,6 +1,14 @@
+import {
+  isNotSlug,
+  isRealUrlPassword,
+  isSecretValue,
+  isValidKvMatch,
+  type MatchContext,
+} from './fieldValue';
+import { filterIds, filterNumbers, type MaskCategory } from './ids';
 import type { MaskAction, PersonalKind, PrivacyMaskSettings } from './settings';
 
-export type MaskCategory = 'secret' | 'personal' | 'custom';
+export type { MaskCategory } from './ids';
 
 export interface MaskSpan {
   start: number;
@@ -11,16 +19,17 @@ export interface MaskSpan {
   category: MaskCategory;
   /** 可公开保留的前缀长度（preview / Shape 用） */
   keep: number;
+  source?: 'custom' | 'rule' | 'known';
 }
 
 interface Rule {
   kind: string | ((groups: string[]) => string);
   rule: string;
   re: RegExp;
-  /** 取第几个捕获组作为值；0 为整段 */
-  group?: number;
+  group?: number | 'firstValueAfterKey';
   keep?: RegExp | number;
-  validate?: (value: string) => boolean;
+  rewindOnSpaceSpillover?: boolean;
+  validate?: (value: string, ctx: MatchContext) => boolean;
 }
 
 interface CompiledRule extends Rule {
@@ -36,19 +45,36 @@ export interface CompiledRules {
 
 const B = '(?<![A-Za-z0-9_])';
 const E = '(?![A-Za-z0-9_])';
-const vendor = (rule: string, source: string, keep: RegExp): Rule => ({
+const vendor = (rule: string, source: string, keep: RegExp, validate?: Rule['validate']): Rule => ({
   kind: 'API_KEY',
   rule,
   re: new RegExp(`${B}${source}${E}`, 'g'),
   keep,
+  validate,
 });
 
-const PLACEHOLDER_VALUE = /^\{\{[A-Z][A-Z_]*_[a-z2-7]{8}\}\}$/;
-const SKIP_VALUE =
-  /^(?:\$\{.*\}|\$[A-Za-z_]\w*|<[^>]*>|%[\w]+%|process\.env\..*|null|nil|none|true|false|undefined|x{3,}|\*{3,}|changeme|password|secret|your[_-].*)$/i;
-const kvValue = (v: string) => v.length >= 6 && !SKIP_VALUE.test(v) && !PLACEHOLDER_VALUE.test(v);
 const kvKind = ([key = '']: string[]) =>
   /pass|pwd|密码|口令/i.test(key) ? 'PASSWORD' : /token|令牌/i.test(key) ? 'TOKEN' : 'SECRET';
+
+const OPTIONAL_CHAIN_IDENT =
+  /^[A-Za-z_$][A-Za-z0-9_$]*(?:\??\.[A-Za-z0-9_$]+)*\?\.[A-Za-z0-9_$]+(?:\??\.[A-Za-z0-9_$]+)*$/;
+const TS_TYPE_UNION_INTERSECTION = /^[A-Za-z_$][A-Za-z0-9_$.]*(?:[|&][A-Za-z_$][A-Za-z0-9_$.]*)+$/;
+
+function validKv(value: string, ctx: MatchContext): boolean {
+  if (value.length < 8) return false;
+  if (!ctx.quoted) {
+    if (OPTIONAL_CHAIN_IDENT.test(value)) return false;
+    if (ctx.delimiter === ':' && TS_TYPE_UNION_INTERSECTION.test(value)) return false;
+  }
+  return isValidKvMatch(value, ctx);
+}
+
+function validUrlPassword(value: string, ctx: MatchContext): boolean {
+  const urlStart = ctx.text.lastIndexOf('://', ctx.start);
+  const sliceStart = urlStart >= 0 ? urlStart : Math.max(0, ctx.start - 64);
+  const urlSlice = ctx.text.slice(sliceStart, Math.min(ctx.text.length, ctx.end + 256));
+  return isRealUrlPassword(value, urlSlice);
+}
 
 const SECRET_RULES: Rule[] = [
   {
@@ -57,7 +83,7 @@ const SECRET_RULES: Rule[] = [
     re: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
     keep: 0,
   },
-  vendor('openai', 'sk-[A-Za-z0-9_-]{16,}', /^sk-(?:ant-(?:api\d+-)?|proj-)?/),
+  vendor('openai', 'sk-[A-Za-z0-9_-]{16,}', /^sk-(?:ant-(?:api\d+-)?|proj-)?/, isNotSlug),
   vendor('stripe', '[sr]k_(?:live|test)_[A-Za-z0-9]{10,}', /^[sr]k_(?:live|test)_/),
   vendor('github', 'gh[opusr]_[A-Za-z0-9]{20,}', /^gh[opusr]_/),
   vendor('github', 'github_pat_[A-Za-z0-9_]{20,}', /^github_pat_/),
@@ -75,15 +101,16 @@ const SECRET_RULES: Rule[] = [
   {
     kind: 'TOKEN',
     rule: 'jwt',
-    re: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+    re: /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/g,
     keep: 3,
   },
   {
     kind: 'TOKEN',
     rule: 'bearer',
-    re: /\bBearer\s+([A-Za-z0-9._~+/=-]{16,})/dg,
+    re: /\bBearer[ \t]+([A-Za-z0-9._~+/=-]{16,})/dg,
     group: 1,
     keep: 0,
+    validate: (v) => isSecretValue(v, 16),
   },
   {
     kind: 'PASSWORD',
@@ -92,25 +119,27 @@ const SECRET_RULES: Rule[] = [
     re: /:(?<=\b[a-z][a-z0-9+.-]*:)\/\/[^\s/:@]+:([^\s/@]+)@/dgi,
     group: 1,
     keep: 0,
-    validate: (v) => !SKIP_VALUE.test(v) && !PLACEHOLDER_VALUE.test(v),
+    validate: validUrlPassword,
   },
   {
     kind: kvKind,
     rule: 'kv',
     // 负回看跳过“更早的词首经 `xx_`/`xx-` 前缀能走到”的起点：这里能匹配的，那个词首必先匹配到；
     // 否则长串 `a-a-…` 的每个词首都要把前缀重扫到串尾，二次复杂度
-    re: /\b(?<!(?:^|[^A-Za-z0-9_])(?:[A-Za-z0-9]+[_-])+?)(?:[A-Za-z0-9]+[_-])*(api[_-]?key|secret(?:[_-]?key)?|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|passwd|password|pwd|client[_-]?secret|private[_-]?key)["']?\s*[:=]\s*(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|([^\s"',;{}[\]]+))/dgi,
-    group: -1,
+    re: /\b(?<!(?:^|[^A-Za-z0-9_])(?:[A-Za-z0-9]+[_-])+?)((?:[A-Za-z0-9]+[_-])*(?:api[_-]?key|access[_-]?key|secret(?:[_-]?key)?|access[_-]?token|refresh[_-]?token|auth[_-]?token|token|passwd|password|pwd|client[_-]?secret|private[_-]?key))["']?[ \t]*([:=])[ \t]*(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|([^\s"',;{}[\]()<>]+))/dgi,
+    group: 'firstValueAfterKey',
     keep: 0,
-    validate: kvValue,
+    rewindOnSpaceSpillover: true,
+    validate: validKv,
   },
   {
     kind: kvKind,
     rule: 'cjk',
-    re: /(密码|口令|密钥|秘钥|令牌)\s*(?:[:：=]|为|是)\s*([^\s，。、,;；"'“”‘’]{6,})/dg,
-    group: 2,
+    re: /(密码|口令|密钥|秘钥|令牌)[ \t]*([:：=]|(?:为|是)[ \t]*[:：=]?)[ \t]*(?:"((?:\\.|[^"\\\n])*)"|'((?:\\.|[^'\\\n])*)'|“([^”\n]*)”|‘([^’\n]*)’|([^\s，。、,;；"'“”‘’()[\]{}<>]+))/dg,
+    group: 'firstValueAfterKey',
     keep: 0,
-    validate: kvValue,
+    rewindOnSpaceSpillover: true,
+    validate: validKv,
   },
 ];
 
@@ -122,6 +151,7 @@ function validIdCard(v: string): boolean {
   const sum = ID_WEIGHTS.reduce((acc, w, i) => acc + w * Number(v[i]), 0);
   return '10X98765432'[sum % 11] === v[17].toUpperCase();
 }
+
 function luhn(digits: string): boolean {
   let sum = 0;
   for (let i = 0; i < digits.length; i++) {
@@ -134,8 +164,141 @@ function luhn(digits: string): boolean {
   }
   return sum % 10 === 0;
 }
+
+interface CardNetwork {
+  readonly name: string;
+  readonly matchesIin: (p1: number, p2: number, p3: number, p4: number) => boolean;
+  readonly validLength: (len: number) => boolean;
+}
+
+const CARD_NETWORKS: readonly CardNetwork[] = [
+  {
+    name: 'Visa',
+    matchesIin: (p1) => p1 === 4,
+    validLength: (len) => len === 16 || len === 19,
+  },
+  {
+    name: 'Mastercard',
+    matchesIin: (_p1, p2, _p3, p4) => (p2 >= 51 && p2 <= 55) || (p4 >= 2221 && p4 <= 2720),
+    validLength: (len) => len === 16,
+  },
+  {
+    name: 'American Express',
+    matchesIin: (_p1, p2) => p2 === 34 || p2 === 37,
+    validLength: (len) => len === 15,
+  },
+  {
+    name: 'UnionPay',
+    matchesIin: (_p1, p2) => p2 === 62,
+    validLength: (len) => len >= 16 && len <= 19,
+  },
+  {
+    name: 'Discover',
+    matchesIin: (_p1, p2, p3, p4) => p4 === 6011 || (p3 >= 644 && p3 <= 649) || p2 === 65,
+    validLength: (len) => len >= 16 && len <= 19,
+  },
+  {
+    name: 'JCB',
+    matchesIin: (_p1, _p2, _p3, p4) => p4 >= 3528 && p4 <= 3589,
+    validLength: (len) => len >= 16 && len <= 19,
+  },
+  {
+    name: 'Diners Club',
+    matchesIin: (_p1, p2, p3) => (p3 >= 300 && p3 <= 305) || p2 === 36 || p2 === 38 || p2 === 39,
+    validLength: (len) => len >= 14 && len <= 19,
+  },
+  {
+    name: 'Maestro',
+    matchesIin: (_p1, p2) => p2 === 50 || (p2 >= 56 && p2 <= 69),
+    validLength: (len) => len >= 15 && len <= 19,
+  },
+];
+
+function validCardIinAndLength(digits: string): boolean {
+  const len = digits.length;
+  if (len < 14 || len > 19) return false;
+  const p1 = digits.charCodeAt(0) - 48;
+  const p2 = Number(digits.slice(0, 2));
+  const p3 = Number(digits.slice(0, 3));
+  const p4 = Number(digits.slice(0, 4));
+  const network = CARD_NETWORKS.find((n) => n.matchesIin(p1, p2, p3, p4));
+  return network ? network.validLength(len) : false;
+}
+
+function validBankCard(v: string): boolean {
+  const hasSpace = v.includes(' ');
+  const hasHyphen = v.includes('-');
+  if (hasSpace && hasHyphen) return false;
+  if (hasSpace || hasHyphen) {
+    const groups = v.split(hasSpace ? ' ' : '-');
+    for (let i = 0; i < groups.length - 1; i++) {
+      if (groups[i].length < 4 || groups[i].length > 6) return false;
+    }
+    const last = groups[groups.length - 1];
+    if (last.length < 1 || last.length > 6) return false;
+  }
+  const digits = hasSpace || hasHyphen ? v.replace(/[ -]/g, '') : v;
+  return validCardIinAndLength(digits) && !/^(\d)\1+$/.test(digits) && luhn(digits);
+}
+
 const FAKE_EMAIL_DOMAIN =
   /(?:^|\.)(?:example\.(?:com|org|net)|example|test|invalid|local|localhost)$/i;
+
+const ASSET_EXT_TLD = new Set([
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'svg',
+  'webp',
+  'ico',
+  'avif',
+  'bmp',
+  'tiff',
+  'mp4',
+  'mp3',
+  'wav',
+  'webm',
+  'pdf',
+  'css',
+  'scss',
+  'js',
+  'ts',
+  'tsx',
+  'jsx',
+  'json',
+  'yaml',
+  'yml',
+  'toml',
+  'xml',
+  'txt',
+  'log',
+]);
+
+function isUrlAuthBefore(text: string, start: number): boolean {
+  const min = Math.max(0, start - 128);
+  let i = start;
+  while (i > min) {
+    const ch = text[i - 1];
+    if (ch === '/' && i >= 3 && text[i - 2] === '/' && text[i - 3] === ':') {
+      return i >= 4 && /[A-Za-z0-9+.-]/.test(text[i - 4]);
+    }
+    if (/[\s/?#<>"'`()[\]{}]/.test(ch)) return false;
+    i--;
+  }
+  return false;
+}
+
+function validEmail(v: string, ctx: MatchContext): boolean {
+  if (/^git@/i.test(v)) return false;
+  if (/no-?reply/i.test(v)) return false;
+  if (isUrlAuthBefore(ctx.text, ctx.start)) return false;
+  const domain = v.slice(v.indexOf('@') + 1);
+  if (FAKE_EMAIL_DOMAIN.test(domain)) return false;
+  const dot = domain.lastIndexOf('.');
+  if (dot >= 0 && ASSET_EXT_TLD.has(domain.slice(dot + 1).toLowerCase())) return false;
+  return true;
+}
 
 const PERSONAL_RULES: Record<PersonalKind, Rule> = {
   email: {
@@ -143,35 +306,32 @@ const PERSONAL_RULES: Record<PersonalKind, Rule> = {
     rule: 'email',
     re: /(?<![\w.%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}(?![\w-])/g,
     keep: 0,
-    validate: (v) => !/no-?reply/i.test(v) && !FAKE_EMAIL_DOMAIN.test(v.slice(v.indexOf('@') + 1)),
+    validate: validEmail,
   },
   phone: {
     kind: 'PHONE',
     rule: 'cn-mobile',
-    re: /(?<![\d+])(?:\+?86[- ]?)?1[3-9]\d{9}(?!\d)/g,
+    re: /(?<![A-Za-z0-9_+-])(?:\+?86[- ]?)?1[3-9]\d{9}(?![A-Za-z0-9_-])/g,
     keep: 0,
   },
   idCard: {
     kind: 'ID_CARD',
     rule: 'cn-id',
-    re: /(?<![\dA-Za-z])\d{17}[\dXx](?![\dA-Za-z])/g,
+    re: /(?<![A-Za-z0-9_-])\d{17}[\dXx](?![A-Za-z0-9_-])/g,
     keep: 0,
     validate: validIdCard,
   },
   bankCard: {
     kind: 'BANK_CARD',
     rule: 'luhn',
-    re: /(?<![\d-])\d(?:[ -]?\d){14,18}(?!\d)/g,
+    re: /(?<![A-Za-z0-9_-])(?:[2-6]\d{13,18}|[2-6]\d{3,5}([ -])\d{4,6}(?:\1\d{4,6}){1,2}(?:\1\d{1,6})?)(?![A-Za-z0-9_-])/g,
     keep: 0,
-    validate: (v) => {
-      const digits = v.replace(/[ -]/g, '');
-      return !/^(\d)\1+$/.test(digits) && luhn(digits);
-    },
+    validate: validBankCard,
   },
   ip: {
     kind: 'IP',
     rule: 'ipv4',
-    re: /(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])/g,
+    re: /(?<![A-Za-z0-9_.-])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![A-Za-z0-9_-]|\.[A-Za-z0-9])/g,
     keep: 0,
     validate: (v) => !/^(?:127\.|0\.0\.0\.0$|255\.255\.255\.255$)/.test(v),
   },
@@ -203,7 +363,7 @@ function customRules(words: string[], rules: string[]): Rule[] {
               kind: 'CUSTOM',
               rule: 'prefix',
               re: new RegExp(
-                `${/^\w/.test(source) ? B : ''}${escapeRegExp(source)}[A-Za-z0-9._-]+`,
+                `${/^\w/.test(source) ? B : ''}${escapeRegExp(source)}[A-Za-z0-9_-]+(?:\\.[A-Za-z0-9_-]+)*(?![A-Za-z0-9_-])`,
                 'g'
               ),
               keep: source.length,
@@ -241,20 +401,49 @@ export function compileRules(settings: PrivacyMaskSettings): CompiledRules {
 
 const PLACEHOLDER_SCAN = /\{\{[A-Z][A-Z_]*_[a-z2-7]{8}\}\}/g;
 
-function locate(rule: Rule, m: RegExpExecArray): [number, number] | undefined {
+export function findPlaceholderRanges(text: string): Array<[number, number]> {
+  if (!text.includes('{{')) return [];
+  const ranges: Array<[number, number]> = [];
+  for (const m of text.matchAll(PLACEHOLDER_SCAN)) {
+    ranges.push([m.index, m.index + m[0].length]);
+  }
+  return ranges;
+}
+
+interface LocatedMatch {
+  start: number;
+  end: number;
+  key?: string;
+  delimiter?: ':' | '=' | 'cjk';
+  quoted?: boolean;
+}
+
+function locate(rule: Rule, m: RegExpExecArray): LocatedMatch | undefined {
+  if (!rule.group) return { start: m.index, end: m.index + m[0].length };
   const indices = m.indices;
-  if (!rule.group) return [m.index, m.index + m[0].length];
   if (!indices) return undefined;
-  if (rule.group > 0) return indices[rule.group];
-  // -1：取首个命中的捕获组之后的值组（kv 的三种引号形态）
-  for (let i = 2; i < indices.length; i++) if (indices[i]) return indices[i];
+  if (typeof rule.group === 'number') {
+    const range = indices[rule.group];
+    return range ? { start: range[0], end: range[1] } : undefined;
+  }
+  const unquotedIndex = indices.length - 1;
+  for (let i = 3; i < indices.length; i++) {
+    const range = indices[i];
+    if (range) {
+      return {
+        start: range[0],
+        end: range[1],
+        key: m[1],
+        delimiter: rule.rule === 'cjk' ? 'cjk' : m[2] === '=' ? '=' : ':',
+        quoted: i < unquotedIndex,
+      };
+    }
+  }
   return undefined;
 }
 
-export function findSpans(text: string, compiled: CompiledRules): MaskSpan[] {
+export function collectRuleSpans(text: string, compiled: CompiledRules): MaskSpan[] {
   if (!compiled.active || !text) return [];
-  const guarded: Array<[number, number]> = [];
-  for (const m of text.matchAll(PLACEHOLDER_SCAN)) guarded.push([m.index, m.index + m[0].length]);
   const found: MaskSpan[] = [];
   for (const rule of compiled.rules) {
     rule.re.lastIndex = 0;
@@ -263,13 +452,33 @@ export function findSpans(text: string, compiled: CompiledRules): MaskSpan[] {
         rule.re.lastIndex++;
         continue;
       }
-      const range = locate(rule, m);
-      if (!range || range[1] <= range[0]) continue;
-      const [start, end] = range;
+      const located = locate(rule, m);
+      if (!located || located.end <= located.start) continue;
+      const { start, end } = located;
       const value = text.slice(start, end);
-      if (rule.validate && !rule.validate(value)) continue;
+      if (rule.validate) {
+        const ctx: MatchContext = {
+          text,
+          start,
+          end,
+          key: located.key,
+          delimiter: located.delimiter,
+          quoted: located.quoted,
+          fullMatch: m[0],
+        };
+        if (!rule.validate(value, ctx)) {
+          if (
+            rule.rewindOnSpaceSpillover &&
+            !located.quoted &&
+            start > m.index &&
+            (text[start - 1] === ' ' || text[start - 1] === '\t')
+          ) {
+            rule.re.lastIndex = start;
+          }
+          continue;
+        }
+      }
       if (compiled.allow.has(value.toLowerCase())) continue;
-      if (guarded.some(([s, e]) => start < e && end > s)) continue;
       const keep =
         typeof rule.keep === 'number' ? rule.keep : (rule.keep?.exec(value)?.[0].length ?? 0);
       found.push({
@@ -280,12 +489,112 @@ export function findSpans(text: string, compiled: CompiledRules): MaskSpan[] {
         action: rule.action,
         category: rule.category,
         keep: Math.min(keep, value.length),
+        source: rule.category === 'custom' ? 'custom' : 'rule',
       });
     }
   }
-  found.sort((a, b) => a.start - b.start || b.end - a.end);
+  return found;
+}
+
+function mergeRanges(ranges: ReadonlyArray<readonly [number, number]>): Array<[number, number]> {
+  const sorted = ranges
+    .filter(([s, e]) => e > s)
+    .map(([s, e]): [number, number] => [s, e])
+    .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  if (sorted.length === 0) return [];
+  const merged: Array<[number, number]> = [sorted[0]];
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = merged[merged.length - 1];
+    const curr = sorted[i];
+    if (curr[0] <= prev[1]) {
+      if (curr[1] > prev[1]) prev[1] = curr[1];
+    } else {
+      merged.push(curr);
+    }
+  }
+  return merged;
+}
+
+function overlapsMerged(
+  start: number,
+  end: number,
+  merged: ReadonlyArray<readonly [number, number]>
+): boolean {
+  let lo = 0;
+  let hi = merged.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const [gs, ge] = merged[mid];
+    if (end <= gs) hi = mid - 1;
+    else if (start >= ge) lo = mid + 1;
+    else return true;
+  }
+  return false;
+}
+
+function actionRank(action: MaskAction): number {
+  return action === 'block' ? 0 : action === 'mask' ? 1 : 2;
+}
+
+function sourceRank(span: MaskSpan): number {
+  if (span.source === 'known' || span.rule === 'known') return 3;
+  if (span.source === 'custom' || span.category === 'custom') return 0;
+  if (span.category === 'secret') return 1;
+  return 2;
+}
+
+export function resolveSpans(
+  text: string,
+  candidates: readonly MaskSpan[],
+  extraGuarded?: ReadonlyArray<readonly [number, number]>
+): MaskSpan[] {
+  if (!text || candidates.length === 0) return [];
+
+  const placeholders = findPlaceholderRanges(text);
+  const rawGuarded =
+    extraGuarded && extraGuarded.length > 0 ? [...placeholders, ...extraGuarded] : placeholders;
+  const guarded = rawGuarded.length > 0 ? mergeRanges(rawGuarded) : [];
+
+  const unguarded =
+    guarded.length > 0
+      ? candidates.filter((span) => !overlapsMerged(span.start, span.end, guarded))
+      : [...candidates];
+  if (unguarded.length === 0) return [];
+
+  const filtered = filterNumbers(text, filterIds(text, unguarded));
+  if (filtered.length === 0) return [];
+
+  filtered.sort(
+    (a, b) =>
+      a.start - b.start ||
+      actionRank(a.action) - actionRank(b.action) ||
+      b.end - a.end ||
+      sourceRank(a) - sourceRank(b)
+  );
+
   const out: MaskSpan[] = [];
-  for (const span of found)
-    if (!out.length || span.start >= out[out.length - 1].end) out.push(span);
+  for (const span of filtered) {
+    const last = out[out.length - 1];
+    if (!last || span.start >= last.end) {
+      out.push(span);
+      continue;
+    }
+    if (last.action === 'warn' && span.action !== 'warn') {
+      while (
+        out.length > 0 &&
+        out[out.length - 1].action === 'warn' &&
+        span.start < out[out.length - 1].end
+      ) {
+        out.pop();
+      }
+      const prev = out[out.length - 1];
+      if (!prev || span.start >= prev.end) out.push(span);
+    }
+  }
   return out;
+}
+
+export function findSpans(text: string, compiled: CompiledRules): MaskSpan[] {
+  if (!compiled.active || !text) return [];
+  return resolveSpans(text, collectRuleSpans(text, compiled));
 }
