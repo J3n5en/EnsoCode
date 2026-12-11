@@ -104,16 +104,20 @@ export function captureSkillOrder(items: readonly UnifiedSkillItem[]): SkillOrde
   return new Map(items.map((item) => [item.id, item.enabled]));
 }
 
+/** 筛选后同类内启用在前；按快照里的状态排，切换开关不让行跳动，快照缺的 id 用当前状态 */
 export function filterSkills(
   items: readonly UnifiedSkillItem[],
   options: { scope: SkillFilterScope; query: string; order?: SkillOrderSnapshot }
 ): UnifiedSkillItem[] {
   const normalized = options.query.trim().toLowerCase();
-  return items.filter((item) => {
+  const filtered = items.filter((item) => {
     if (!matchesScope(item, options.scope)) return false;
     if (!normalized) return true;
     return searchableFields(item).some((field) => field.toLowerCase().includes(normalized));
   });
+  const rank = (item: UnifiedSkillItem) =>
+    (item.kind === 'builtin' ? 0 : 2) + ((options.order?.get(item.id) ?? item.enabled) ? 0 : 1);
+  return filtered.sort((a, b) => rank(a) - rank(b));
 }
 
 export function skillScopeCounts(
