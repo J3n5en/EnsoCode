@@ -1,4 +1,13 @@
-import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from 'react';
+import {
+  createContext,
+  type ReactNode,
+  useCallback,
+  useContext,
+  useMemo,
+  useRef,
+  useSyncExternalStore,
+} from 'react';
+import type { TimelineItem } from '@/stores/sessions/timeline';
 
 /** 折叠瞬间记下的滚动锚点 */
 export interface ThinkingCollapseAnchor {
@@ -155,25 +164,155 @@ export function thinkingToggleAtEpoch(toggle: ThinkingToggle, epoch: number): bo
   return toggle.epoch === epoch ? toggle.toggled : false;
 }
 
+/**
+ * 思考块的身份：所属轮次（用户行的 turnId）+ 轮内第几块。
+ * 行 key 是位置性的：回退重发会把新块排到旧块的下标上，老代上滑翻页会整段重编号，都不能当身份。
+ * 没有所属用户行（窗口从轮次中间开始）时只能退回行 key。
+ */
+export function thinkingToggleIds(items: readonly TimelineItem[]): Map<string, string> {
+  const ids = new Map<string, string>();
+  let turn: string | null = null;
+  let ordinal = 0;
+  const visit = (rows: readonly TimelineItem[]) => {
+    for (const item of rows) {
+      if (item.kind === 'user') {
+        turn = item.turnId ?? item.key;
+        ordinal = 0;
+      } else if (item.kind === 'thinking') {
+        ids.set(item.key, turn === null ? item.key : `${turn}#${ordinal}`);
+        ordinal += 1;
+      } else if ('children' in item && Array.isArray(item.children)) {
+        visit(item.children);
+      }
+    }
+  };
+  visit(items);
+  return ids;
+}
+
+function sameIds(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
+  if (a.size !== b.size) return false;
+  for (const [key, id] of a) if (b.get(key) !== id) return false;
+  return true;
+}
+
+/**
+ * 一条时间线的思考块手动展开态。按块身份存：行被虚拟化收走、组件重建后照样读得回来。
+ * 订阅按块分开，点开一块只重渲染那一块，不惊动整条列表。
+ */
+export class ThinkingToggleStore {
+  /** 「收起全部」代数：手动状态记的是落态那一刻的代数 */
+  private epoch = 0;
+  private readonly entries = new Map<string, ThinkingToggle>();
+  private readonly listeners = new Map<string, Set<() => void>>();
+
+  /** 这一块该按什么手动态渲染；没落过态返回 null，交给自动展开规则 */
+  get(key: string): boolean | null {
+    const entry = this.entries.get(key);
+    return entry === undefined ? null : thinkingToggleAtEpoch(entry, this.epoch);
+  }
+
+  /** 用户点开或收起一块 */
+  set(key: string, toggled: boolean): void {
+    this.entries.set(key, { toggled, epoch: this.epoch });
+    this.notify(key);
+  }
+
+  /**
+   * 收起全部：代数 +1，正挂在列表上的行统一记成收起。
+   * 只记挂着的行：没挂的行下次挂上时本来就按自动规则重算，与行内 state 时代的语义一致。
+   */
+  collapseAll(): void {
+    this.epoch += 1;
+    for (const key of [...this.listeners.keys()]) {
+      this.entries.set(key, { toggled: false, epoch: this.epoch });
+      this.notify(key);
+    }
+  }
+
+  subscribe(key: string, listener: () => void): () => void {
+    let listeners = this.listeners.get(key);
+    if (!listeners) {
+      listeners = new Set();
+      this.listeners.set(key, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.listeners.get(key);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) this.listeners.delete(key);
+    };
+  }
+
+  private notify(key: string): void {
+    for (const listener of [...(this.listeners.get(key) ?? [])]) listener();
+  }
+}
+
 export interface ThinkingCollapse {
-  epoch: number;
+  toggles: ThinkingToggleStore;
   collapseAll: () => void;
+  /** 行 key → 块身份；store 按身份存取 */
+  idOf: (key: string) => string;
 }
 
-const ThinkingCollapseContext = createContext<ThinkingCollapse>({
-  epoch: 0,
-  collapseAll: () => {},
-});
+const ThinkingCollapseContext = createContext<ThinkingCollapse | null>(null);
 
+const ownKey = (key: string) => key;
+
+/** 没有 Provider 时退回这一块自己的 store：展开态跟着组件走，不跨行、不跨会话 */
 export function useThinkingCollapse(): ThinkingCollapse {
-  return useContext(ThinkingCollapseContext);
+  const provided = useContext(ThinkingCollapseContext);
+  const local = useMemo(() => {
+    const toggles = new ThinkingToggleStore();
+    return { toggles, collapseAll: () => toggles.collapseAll(), idOf: ownKey };
+  }, []);
+  return provided ?? local;
 }
 
-/** 一条时间线内共享的「收起全部思考过程」代数；只影响思考块，不碰轮次、工具与 diff 折叠 */
-export function ThinkingCollapseProvider({ children }: { children: ReactNode }) {
-  const [epoch, setEpoch] = useState(0);
-  const collapseAll = useCallback(() => setEpoch((n) => n + 1), []);
-  const value = useMemo(() => ({ epoch, collapseAll }), [epoch, collapseAll]);
+/** 一块思考块的手动展开态，读写都落在时间线一级的 store 上，行重建不丢 */
+export function useThinkingToggle(
+  toggles: ThinkingToggleStore,
+  key: string
+): {
+  toggled: boolean | null;
+  setToggled: (toggled: boolean) => void;
+} {
+  const subscribe = useCallback(
+    (notify: () => void) => toggles.subscribe(key, notify),
+    [toggles, key]
+  );
+  // 服务端快照恒为「没落过态」：静态渲染没有交互，展开态只可能是默认态
+  const toggled = useSyncExternalStore(
+    subscribe,
+    () => toggles.get(key),
+    () => null
+  );
+  const setToggled = useCallback((next: boolean) => toggles.set(key, next), [toggles, key]);
+  return { toggled, setToggled };
+}
+
+/** 一条时间线内共享的「收起全部思考过程」与各块手动展开态；只影响思考块，不碰轮次、工具与 diff 折叠 */
+export function ThinkingCollapseProvider({
+  children,
+  items = [],
+}: {
+  children: ReactNode;
+  /** 时间线原始行：从中推出每个思考块的身份 */
+  items?: readonly TimelineItem[];
+}) {
+  const toggles = useMemo(() => new ThinkingToggleStore(), []);
+  const collapseAll = useCallback(() => toggles.collapseAll(), [toggles]);
+  // 流式每个 token 都换 items；身份表没变就沿用旧引用，免得每帧重渲染所有思考行
+  const idsRef = useRef<Map<string, string>>(new Map());
+  const ids = useMemo(() => {
+    const next = thinkingToggleIds(items);
+    if (!sameIds(next, idsRef.current)) idsRef.current = next;
+    return idsRef.current;
+  }, [items]);
+  const idOf = useCallback((key: string) => ids.get(key) ?? key, [ids]);
+  const value = useMemo(() => ({ toggles, collapseAll, idOf }), [toggles, collapseAll, idOf]);
   return (
     <ThinkingCollapseContext.Provider value={value}>{children}</ThinkingCollapseContext.Provider>
   );

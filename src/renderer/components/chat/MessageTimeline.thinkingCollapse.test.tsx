@@ -1,4 +1,4 @@
-import type { ProjectedMessage } from '@shared/types/agent';
+import type { PriorGenerationEntry, ProjectedMessage } from '@shared/types/agent';
 import { parseHTML } from 'linkedom';
 import { act, type ComponentProps, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -167,5 +167,146 @@ describe('MessageTimeline 收起全部思考过程', () => {
     expect(container.textContent).toContain('回答二');
     expect(turnFooters()).toBe(footersBefore);
     expect(row(toolKey)?.outerHTML).toBe(toolBefore);
+  });
+});
+
+const renderRows = (rows: TimelineItem[]) =>
+  act(async () =>
+    root.render(
+      createElement(MessageTimeline, {
+        items: rows,
+        busy: false,
+        running: false,
+        emptyTitle: 'Project',
+        virtualize: false,
+      })
+    )
+  );
+
+const headOf = (key: string) =>
+  container.querySelector(
+    `[data-nav-key="${key}"] [data-enso="thinking"] > button`
+  ) as HTMLButtonElement | null;
+
+/** 滚出渲染范围时 Virtuoso 直接卸掉这一行，滚回来才重新挂载：行重建只有这一步 */
+const scrolledAway = (rows: TimelineItem[], key: string) => rows.filter((item) => item.key !== key);
+
+describe('思考块展开态跟着块身份走，虚拟化重建不丢', () => {
+  it('手动展开后滚出渲染范围再滚回，仍保持展开', async () => {
+    const [thinkKey] = keyOf('thinking');
+    expect(thinkKey).toBeDefined();
+    await renderRows(items);
+    await act(async () => headOf(thinkKey)?.click());
+    expect(container.textContent).toContain(THINK_1);
+
+    await renderRows(scrolledAway(items, thinkKey));
+    expect(container.textContent).not.toContain(THINK_1);
+    await renderRows(items);
+    expect(container.textContent).toContain(THINK_1);
+  });
+
+  it('收起全部优先于个体状态：批量收起后滚出滚回不会被残留展开态翻回去', async () => {
+    const [thinkKey, otherKey] = keyOf('thinking');
+    await renderRows(items);
+    for (const key of [thinkKey, otherKey]) await act(async () => headOf(key)?.click());
+    expect(container.textContent).toContain(THINK_1);
+    expect(container.textContent).toContain(THINK_2);
+
+    const all = container.querySelector(
+      '[data-enso="thinking-collapse-all"]'
+    ) as HTMLButtonElement | null;
+    await act(async () => all?.click());
+    expect(container.textContent).not.toContain(THINK_1);
+    expect(container.textContent).not.toContain(THINK_2);
+
+    await renderRows(scrolledAway(items, thinkKey));
+    await renderRows(items);
+    expect(container.textContent).not.toContain(THINK_1);
+
+    // 批量之后用户重新手动展开：以新的手动状态为准，滚出滚回也保持
+    await act(async () => headOf(thinkKey)?.click());
+    expect(container.textContent).toContain(THINK_1);
+    await renderRows(scrolledAway(items, thinkKey));
+    await renderRows(items);
+    expect(container.textContent).toContain(THINK_1);
+  });
+});
+
+describe('行 key 换了主人时展开态不串块', () => {
+  const thinkingKey = (rows: TimelineItem[], text: string) => {
+    const found = rows.find((item) => item.kind === 'thinking' && item.text === text);
+    if (!found) throw new Error(`没有「${text}」的思考行`);
+    return found.key;
+  };
+
+  it('回退后重发：新回复的思考块落在旧块的位置 key 上，不继承旧块的展开态', async () => {
+    const turn = (entryId: string, question: string, think: string): ProjectedMessage[] =>
+      [
+        { role: 'user', entryId, content: [{ type: 'text', text: question }] },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', text: think },
+            { type: 'text', text: `${question}的回答` },
+          ],
+          stopReason: 'stop',
+        },
+      ] as unknown as ProjectedMessage[];
+    const first = turn('u1', '问题一', THINK_1);
+    const before = buildTimeline([...first, ...turn('u2', '问题二', THINK_2)], false);
+    await renderRows(before);
+    await act(async () => headOf(thinkingKey(before, THINK_2))?.click());
+    expect(container.textContent).toContain(THINK_2);
+
+    // 回退到第二轮之前，再发一条改过的问题
+    await renderRows(buildTimeline(first, false));
+    const THINK_NEW = '改过的问题：换个思路';
+    const after = buildTimeline([...first, ...turn('u2b', '问题二改', THINK_NEW)], false);
+    expect(thinkingKey(after, THINK_NEW)).toBe(thinkingKey(before, THINK_2));
+    await renderRows(after);
+    expect(container.textContent).toContain('问题二改的回答');
+    expect(container.textContent).not.toContain(THINK_NEW);
+  });
+
+  it('老代上滑翻页整段重编号：展开态跟着原来那块走，占了它旧 key 的块照常收起', async () => {
+    const page = (prefix: string, at: number, generationIndex: number): PriorGenerationEntry[] =>
+      [
+        {
+          role: 'user',
+          entryId: `${prefix}-u`,
+          content: [{ type: 'text', text: `${prefix} 问题` }],
+          timestamp: at,
+        },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'thinking', text: `${prefix} 的思考` },
+            { type: 'text', text: `${prefix} 的回答` },
+          ],
+          stopReason: 'stop',
+          timestamp: at + 1,
+        },
+        { kind: 'generation', at: at + 2, generationIndex },
+      ] as unknown as PriorGenerationEntry[];
+    const current = [
+      { role: 'user', entryId: 'cur-u', content: [{ type: 'text', text: '本轮' }] },
+    ] as unknown as ProjectedMessage[];
+    const gen2 = page('g2', 1000, 2);
+    const gen3 = page('g3', 2000, 3);
+    const before = buildTimeline(current, false, [], '/tmp', { priorGenerations: gen3 });
+    const after = buildTimeline(current, false, [], '/tmp', {
+      priorGenerations: [...gen2, ...gen3],
+    });
+    // 前置一页后 g2 的思考拿到了 g3 原来的位置性 key
+    expect(thinkingKey(after, 'g2 的思考')).toBe(thinkingKey(before, 'g3 的思考'));
+
+    await renderRows(before);
+    await act(async () => headOf(thinkingKey(before, 'g3 的思考'))?.click());
+    expect(container.textContent).toContain('g3 的思考');
+
+    await renderRows(after);
+    expect(container.textContent).toContain('g3 的思考');
+    expect(container.textContent).toContain('g2 的回答');
+    expect(container.textContent).not.toContain('g2 的思考');
   });
 });
