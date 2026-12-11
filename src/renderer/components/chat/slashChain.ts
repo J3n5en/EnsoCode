@@ -31,3 +31,20 @@ export function splitSlashChain(text: string): { slashes: string[]; rest: string
   const parsed = splitSlashCommand(text);
   return { slashes: parsed.slash ? [parsed.slash] : [], rest: parsed.rest };
 }
+
+// $ 只在开头或空白之后才算，名字取最长的 [\w-] 串，且必须与已知技能全名大小写不敏感地相等：
+// 所以 $$x、a$x、\$x、cost$、$impeccableX、$impecc 都不会命中。只认全名是有意的，不猜代码块。
+export function extractPastedSkills(
+  text: string,
+  skillNames: readonly string[]
+): { slashes: string[]; rest: string } {
+  const known = new Map(skillNames.map((name) => [name.toLowerCase(), name]));
+  const slashes: string[] = [];
+  const rest = text.replace(/(^|\s)\$([\w-]+)/g, (match, lead: string, token: string) => {
+    const name = known.get(token.toLowerCase());
+    if (!name) return match;
+    if (!slashes.includes(`/skill:${name}`)) slashes.push(`/skill:${name}`);
+    return lead;
+  });
+  return { slashes, rest };
+}
