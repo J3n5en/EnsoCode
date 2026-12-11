@@ -323,6 +323,26 @@ describe('收起全部思考过程', () => {
     }
   });
 
+  it('「收起全部」之后，还在流式的块不会按自动展开规则自己弹开', async () => {
+    const view = mountPair();
+    try {
+      // 甲块还在流式（开着自动展开就是展开的），乙块已完成
+      await view.render([block('1-0', A, true), block('3-0', B)]);
+      expect(view.container.textContent).toContain(A);
+      await act(async () => view.head(1).click());
+      await act(async () => view.collapseAll(1)?.click());
+      expect(view.container.textContent).not.toContain(A);
+      // 流式继续推进也不能自己弹开：批量收起以被收起为准
+      await view.render([block('1-0', `${A}\n第二步继续`, true), block('3-0', B)]);
+      expect(view.container.textContent).not.toContain(A);
+      // 用户点开之后才恢复手动展开
+      await act(async () => view.head(0).click());
+      expect(view.container.textContent).toContain(A);
+    } finally {
+      await view.unmount();
+    }
+  });
+
   it('收起全部之后再点行头能重新展开，且只展开这一块', async () => {
     const view = mountPair();
     try {

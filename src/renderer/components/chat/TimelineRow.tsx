@@ -208,9 +208,8 @@ import {
   findScrollContainer,
   settleThinkingCollapseAnchor,
   type ThinkingCollapseAnchor,
-  type ThinkingToggle,
-  thinkingToggleAtEpoch,
   useThinkingCollapse,
+  useThinkingToggle,
 } from './thinkingCollapse';
 import { useToolHold } from './toolHold';
 import { useRowCollapseMemory } from './toolRowCollapse';
@@ -2810,10 +2809,9 @@ function ThinkingRow({
 }) {
   const { t } = useI18n();
   const expandLiveReasoning = useSettingsStore((s) => s.expandLiveReasoning);
-  const { epoch, collapseAll } = useThinkingCollapse();
-  const [toggle, setToggle] = useState<ThinkingToggle>(() => ({ toggled: null, epoch }));
-  const userToggled = thinkingToggleAtEpoch(toggle, epoch);
-  const expanded = thinkingRowExpanded(userToggled, streaming, expandLiveReasoning);
+  const { toggles, collapseAll } = useThinkingCollapse();
+  const { toggled, setToggled } = useThinkingToggle(toggles, itemKey);
+  const expanded = thinkingRowExpanded(toggled, streaming, expandLiveReasoning);
   const rowRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<ThinkingCollapseAnchor | null>(null);
 
@@ -2828,7 +2826,7 @@ function ThinkingRow({
 
   const collapse = () => {
     anchorRef.current = rowRef.current ? captureThinkingCollapseAnchor(rowRef.current) : null;
-    setToggle({ toggled: false, epoch });
+    setToggled(false);
   };
 
   return (
@@ -2836,7 +2834,7 @@ function ThinkingRow({
       <button
         type="button"
         data-quote-skip=""
-        onClick={() => setToggle({ toggled: !expanded, epoch })}
+        onClick={() => setToggled(!expanded)}
         className={cn(
           'flex min-h-6 select-none items-center gap-2 text-[13px] transition-colors hover:text-foreground',
           SUBTLE_TEXT

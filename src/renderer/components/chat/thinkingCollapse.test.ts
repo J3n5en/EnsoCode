@@ -4,6 +4,7 @@ import {
   captureThinkingCollapseAnchor,
   findScrollContainer,
   settleThinkingCollapseAnchor,
+  ThinkingToggleStore,
   thinkingCollapseScrollTop,
   thinkingToggleAtEpoch,
 } from './thinkingCollapse';
@@ -176,5 +177,77 @@ describe('settleThinkingCollapseAnchor', () => {
     const { writes, headOffset } = settle({ offset: 200, headTop: 600, scrollTop: 1000 });
     expect(headOffset).toBe(200);
     expect(writes).toEqual([400]);
+  });
+});
+
+describe('ThinkingToggleStore', () => {
+  it('按块身份读回手动展开态；没落过态的块返回 null（交给自动展开规则）', () => {
+    const store = new ThinkingToggleStore();
+    expect(store.get('1-0')).toBe(null);
+    store.set('1-0', true);
+    store.set('3-0', false);
+    expect(store.get('1-0')).toBe(true);
+    expect(store.get('3-0')).toBe(false);
+  });
+
+  it('只通知被改的那一块', () => {
+    const store = new ThinkingToggleStore();
+    const seen: string[] = [];
+    store.subscribe('1-0', () => seen.push('1-0'));
+    store.subscribe('3-0', () => seen.push('3-0'));
+    store.set('1-0', true);
+    expect(seen).toEqual(['1-0']);
+    store.set('3-0', true);
+    expect(seen).toEqual(['1-0', '3-0']);
+  });
+
+  it('退订之后不再收到通知', () => {
+    const store = new ThinkingToggleStore();
+    let calls = 0;
+    const unsubscribe = store.subscribe('1-0', () => (calls += 1));
+    store.set('1-0', true);
+    unsubscribe();
+    store.set('1-0', false);
+    expect(calls).toBe(1);
+  });
+
+  it('收起全部之后再滚出滚回：残留的手动展开态一律读成收起', () => {
+    const store = new ThinkingToggleStore();
+    // 行已经不在渲染范围内（没有订阅者）时用户点了「收起全部」
+    store.set('1-0', true);
+    store.collapseAll();
+    expect(store.get('1-0')).toBe(false);
+  });
+
+  it('收起全部把正挂着的行记成收起并逐个通知', () => {
+    const store = new ThinkingToggleStore();
+    const seen: string[] = [];
+    store.subscribe('1-0', () => seen.push('1-0'));
+    store.subscribe('3-0', () => seen.push('3-0'));
+    store.set('1-0', true);
+    seen.length = 0;
+    store.collapseAll();
+    expect(seen.sort()).toEqual(['1-0', '3-0']);
+    expect(store.get('1-0')).toBe(false);
+    expect(store.get('3-0')).toBe(false);
+  });
+
+  it('批量收起之后用户重新手动展开，以新的手动状态为准', () => {
+    const store = new ThinkingToggleStore();
+    store.set('1-0', true);
+    store.collapseAll();
+    store.set('1-0', true);
+    expect(store.get('1-0')).toBe(true);
+  });
+
+  it('reset 丢掉所有记录：行身份重编号后不会串到别的块上', () => {
+    const store = new ThinkingToggleStore();
+    store.set('1-0', true);
+    store.reset(1);
+    expect(store.get('1-0')).toBe(null);
+    // 同代次重复调用不再清空：之后用户重新展开的态留着
+    store.set('1-0', true);
+    store.reset(1);
+    expect(store.get('1-0')).toBe(true);
   });
 });

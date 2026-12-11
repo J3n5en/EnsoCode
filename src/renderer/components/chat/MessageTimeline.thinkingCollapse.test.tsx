@@ -184,13 +184,12 @@ const renderRows = (rows: TimelineItem[]) =>
   );
 
 const headOf = (key: string) =>
-  container.querySelector(`[data-nav-key="${key}"] [data-enso="thinking"] > button`) as
-    | HTMLButtonElement
-    | null;
+  container.querySelector(
+    `[data-nav-key="${key}"] [data-enso="thinking"] > button`
+  ) as HTMLButtonElement | null;
 
 /** 滚出渲染范围时 Virtuoso 直接卸掉这一行，滚回来才重新挂载：行重建只有这一步 */
-const scrolledAway = (rows: TimelineItem[], key: string) =>
-  rows.filter((item) => item.key !== key);
+const scrolledAway = (rows: TimelineItem[], key: string) => rows.filter((item) => item.key !== key);
 
 describe('思考块展开态跟着块身份走，虚拟化重建不丢', () => {
   it('手动展开后滚出渲染范围再滚回，仍保持展开', async () => {
