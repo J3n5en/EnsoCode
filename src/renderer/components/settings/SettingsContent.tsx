@@ -648,6 +648,7 @@ export function SettingsContent({
               {activeCategory === 'presets' && <PresetsSettings />}
               {activeCategory === 'agents' && (
                 <AgentTypesSettings
+                  revealRowId={flashRowId}
                   onOpenSubagentModels={() =>
                     openCategory('providers', 'providers.let-the-agent-pick-subagent-models')
                   }

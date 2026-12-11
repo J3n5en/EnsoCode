@@ -317,10 +317,19 @@ function useAgentTypeFormState({
   };
 }
 
+const LIST_VIEW_ROW_IDS: ReadonlySet<string> = new Set([
+  'agents.root',
+  'agents.maxActiveCoworkers',
+]);
+
+type PendingFocus = { kind: 'back' } | { kind: 'row'; id: string };
+
 export function AgentTypesSettings({
   onOpenSubagentModels,
+  revealRowId,
 }: {
   onOpenSubagentModels?: () => void;
+  revealRowId?: string | null;
 } = {}) {
   const { t } = useI18n();
   const agentTypes = useSettingsStore((state) => state.agentTypes);
@@ -379,14 +388,44 @@ export function AgentTypesSettings({
     setRoute(defaults !== undefined ? { kind: 'create', defaults } : { kind: 'create' });
   };
 
+  // 详情页整体替换清单，按下的行随之卸载：焦点交给返回按钮，返回时再还给原来那一行
+  const pendingFocus = React.useRef<PendingFocus | null>(null);
+  React.useEffect(() => {
+    const target = pendingFocus.current;
+    if (target === null) return;
+    pendingFocus.current = null;
+    const candidates = document.querySelectorAll<HTMLElement>(
+      target.kind === 'back' ? '[data-agent-types-back]' : '[data-agent-type-id]'
+    );
+    const element =
+      target.kind === 'back'
+        ? candidates[0]
+        : [...candidates].find((el) => el.getAttribute('data-agent-type-id') === target.id);
+    element?.focus();
+  });
+
   const openItem = (id: string) => {
+    pendingFocus.current = { kind: 'back' };
     setActiveTab('general');
     setRoute({ kind: 'item', id });
   };
 
   const handleBack = () => {
-    leaveEditor(() => setRoute({ kind: 'list' }));
+    const openId = route.kind === 'item' ? route.id : null;
+    leaveEditor(() => {
+      pendingFocus.current = openId === null ? null : { kind: 'row', id: openId };
+      setRoute({ kind: 'list' });
+    });
   };
+
+  // 搜索 / 深链定位的行只在清单里：详情页打开时先回清单（未保存改动照常确认），同一定位只处理一次
+  const revealedRowId = React.useRef(revealRowId ?? null);
+  React.useEffect(() => {
+    if ((revealRowId ?? null) === revealedRowId.current) return;
+    revealedRowId.current = revealRowId ?? null;
+    if (detailView === null || !revealRowId || !LIST_VIEW_ROW_IDS.has(revealRowId)) return;
+    leaveEditor(() => setRoute({ kind: 'list' }));
+  });
 
   const renderDetailView = () => {
     if (detailView === null) return null;
@@ -862,6 +901,7 @@ function BackToListButton({ onBack }: { onBack: () => void }) {
     <SettingsButton
       size="xs"
       variant="ghost"
+      data-agent-types-back=""
       onClick={onBack}
       className="-ml-2 text-muted-foreground hover:text-foreground"
     >
