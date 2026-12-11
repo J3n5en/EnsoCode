@@ -1112,7 +1112,7 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
     await supervisor.shutdown();
   });
 
-  it('会话按需连上的 MCP 与秘书会话的常驻 MCP 都算活跃引用：空闲回收不关掉它们，会话结束后才放行', async () => {
+  it('只有正在跑轮次的会话才算 MCP 活跃引用：空闲打开的会话不拦死空闲回收', async () => {
     const events: AgentWorkerEvent[] = [];
     const direct = { id: 'd', name: 'direct', transport: 'stdio' as const, command: 'd' };
     const deferred = {
@@ -1139,6 +1139,9 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
     });
     await waitFor(events, 'parent-ready');
     expect(referenced(deferred)).toBe(false);
+    const parentSession = mocks.sessions.at(-1) as ReturnType<typeof session> & {
+      isStreaming?: boolean;
+    };
     const factories = (mocks.loaderOptions.at(-1) as { extensionFactories: unknown[] })
       .extensionFactories as Array<{ name?: string; factory?: (pi: unknown) => void }>;
     const handlers = new Map<string, Array<(event: unknown) => unknown>>();
@@ -1155,7 +1158,17 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
       await handler({ toolName: 'codemode', toolCallId: 'c1', input: { code: 'return 1;' } });
     }
     expect(mocks.mcpResolve).toHaveBeenCalledWith(deferred);
+    // 连上了但会话没在跑轮次：连接空转到 TTL 就该被回收，否则常开的会话让连接永不释放
+    expect(referenced(deferred)).toBe(false);
+
+    parentSession.isStreaming = true;
+    parentSession.emit({ type: 'agent_start' });
     expect(referenced(deferred)).toBe(true);
+
+    parentSession.isStreaming = false;
+    parentSession.emit({ type: 'agent_end', messages: [] });
+    parentSession.emit({ type: 'agent_settled' });
+    expect(referenced(deferred)).toBe(false);
 
     const secretary = {
       sessionId: 'secretary',
@@ -1175,7 +1188,17 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
           (event) => event.type === 'parent-ready' && event.identity.sessionId === 'secretary'
         ).length > 0
     );
+    expect(referenced(direct)).toBe(false);
+    const secretarySession = mocks.sessions.at(-1) as ReturnType<typeof session> & {
+      isStreaming?: boolean;
+    };
+    secretarySession.isStreaming = true;
+    secretarySession.emit({ type: 'agent_start' });
     expect(referenced(direct)).toBe(true);
+    secretarySession.isStreaming = false;
+    secretarySession.emit({ type: 'agent_end', messages: [] });
+    secretarySession.emit({ type: 'agent_settled' });
+    expect(referenced(direct)).toBe(false);
 
     supervisor.handleCommand({ type: 'release-parent', identity: parent });
     await settleUntil(() => events.some((event) => event.type === 'parent-ended'));

@@ -903,4 +903,29 @@ describe('McpManager idle stdio cleanup', () => {
     expect(clientState.closed).toBe(0);
     await manager.closeAll();
   });
+
+  it('默认 TTL 与插件宿主一致（5 分钟）：空闲超过 5 分钟即回收', async () => {
+    let now = 1_000_000;
+    clientState.listTools = vi.fn(async () => ({
+      tools: [{ name: 'ping', inputSchema: { type: 'object', properties: {} } }],
+    }));
+    const manager = new McpManager({
+      emit: () => {},
+      hasActiveSessionReferences: () => false,
+      idleSweepIntervalMs: 0,
+      now: () => now,
+    });
+
+    await manager.toolsFor([stdioServer]);
+    expect(clientState.closed).toBe(0);
+
+    now += 5 * 60_000 - 1;
+    expect(await manager.sweepIdleStdio()).toBe(0);
+    expect(clientState.closed).toBe(0);
+
+    now += 2;
+    expect(await manager.sweepIdleStdio()).toBe(1);
+    expect(clientState.closed).toBe(1);
+    await manager.closeAll();
+  });
 });
