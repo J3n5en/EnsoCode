@@ -6,7 +6,6 @@ import { describe, expect, it } from 'vitest';
  * koffi.view 把外部 native 内存包成 ArrayBuffer；Electron 开了 V8 内存沙箱，
  * 这在 Main / utilityProcess 里会直接 FATAL 退出进程。纯 Node 的单测和探针都测不出来，
  * 所以用静态扫描挡住。改用 koffi.decode(ptr, koffi.array(type, n, 'Array')) 按值拷贝。
- * 见 docs/engineering-reference/big-question/koffi-view-electron-sandbox.md
  */
 
 const SRC = path.resolve(__dirname, '..');

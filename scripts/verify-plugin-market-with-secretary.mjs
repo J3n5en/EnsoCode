@@ -32,7 +32,7 @@ import { mergeOwnedPids, ownedProcessGroups } from './verify-secretary-isolation
 const argv = process.argv.slice(2);
 const KEEP = argv.includes('--keep');
 /**
- * ENSO_VERIFY=1 的实例窗口从不 show（见 docs/engineering-reference/big-question/cdp-hidden-window-input.md），
+ * ENSO_VERIFY=1 的实例窗口从不 show，
  * 那样既没有 X 窗口可以真点，原生视图也是隐藏的。需要真机点击时用 --show-window。
  */
 const SHOW_WINDOW = argv.includes('--show-window');

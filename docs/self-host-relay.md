@@ -217,7 +217,7 @@ Go 版的 `apns:true` 表示 key 已成功解析。CF 版的 `apns:true` 只表�
 
 ## 三、QUIC
 
-QUIC 是 iOS App 和 Go 中继之间的可选传输，用来减少队头阻塞，并支持 Wi-Fi 和蜂窝网络之间的连接迁移。设计说明见 [`relay-quic-transport.md`](relay-quic-transport.md)。
+QUIC 是 iOS App 和 Go 中继之间的可选传输，用来减少队头阻塞，并支持 Wi-Fi 和蜂窝网络之间的连接迁移。
 
 只有 iOS App 会用 QUIC。手机浏览器和 PWA 没有原生 QUIC 能力，桌面端也只走 WebSocket。CF 版中继不支持 QUIC，`/healthz` 固定 `quic:false`。
 

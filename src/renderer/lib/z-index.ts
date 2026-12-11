@@ -4,8 +4,6 @@ import { createContext } from 'react';
  * Z-Index 层级 token 体系
  * 定义应用中各类 UI 组件的堆叠顺序。
  * 取值之间留出足够间隔，便于插入子层，同时保持层级清晰。
- *
- * 详细用法见 docs/z-index-system.md。
  */
 export const Z_INDEX = {
   /** 普通内容的基础层级（主窗口） */

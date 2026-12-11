@@ -14,7 +14,7 @@ import { useSettingsStore } from '@/stores/settings';
 
 /**
  * 模型元数据的 renderer 内存缓存。⛔ 不 persist、不进 settings store
- * （`docs/engineering-reference/renderer/state.md`：store 里的一切都会写进 settings.json）。
+ * （store 里的一切都会写进 settings.json）。
  *
  * 按 scope（`oauthAccountKey ?? provider.id`）分桶：一个服务商的结果到达只换它那一桶，
  * 订阅别的服务商的选择器不跟着重渲染。同一 scope、同一组 id 在一代缓存里只问 Main 一次

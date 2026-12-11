@@ -243,7 +243,6 @@ function sortAndLimit(hits: RankedHit[], limit = WORKSPACE_SEARCH_RESULT_LIMIT) 
 
 /**
  * 对本机工作台会话投影做检索排序。
- * 契约见 docs/project-history/09-03-workspace-search/design.md。
  */
 export function searchWorkspace(
   docs: WorkspaceSearchDoc[],

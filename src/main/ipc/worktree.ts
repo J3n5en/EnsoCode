@@ -1,6 +1,5 @@
 /**
  * 会话级 worktree 隔离的 IPC 层：参数校验 + 转发到 services/worktree。
- * 产品语义（默认本地、opt-in、拦截规则）见 docs/plans/2026-08-22-enso-code-design.md。
  */
 
 import { randomUUID } from 'node:crypto';

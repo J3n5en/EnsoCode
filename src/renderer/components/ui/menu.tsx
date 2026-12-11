@@ -2,9 +2,9 @@
 
 import { Menu as MenuPrimitive } from '@base-ui/react/menu';
 import { ChevronRightIcon } from 'lucide-react';
-import type * as React from 'react';
+import * as React from 'react';
 import { cn } from '@/lib/utils';
-import { Z_INDEX } from '@/lib/z-index';
+import { DropdownLayer, Z_INDEX } from '@/lib/z-index';
 
 /**
  * 扩展 CSSProperties 以支持 Electron 特有的 WebkitAppRegion 属性
@@ -42,7 +42,8 @@ function MenuPopup({
   side?: MenuPrimitive.Positioner.Props['side'];
   zIndex?: number;
 }) {
-  const layer = zIndex ?? Z_INDEX.MODAL_BACKDROP;
+  const inheritedLayer = React.useContext(DropdownLayer);
+  const layer = zIndex ?? Math.max(inheritedLayer, Z_INDEX.MODAL_BACKDROP);
   return (
     <MenuPrimitive.Portal>
       <MenuPrimitive.Backdrop
@@ -277,6 +278,7 @@ function MenuSubPopup({
   alignOffset?: MenuPrimitive.Positioner.Props['alignOffset'];
   zIndex?: number;
 }) {
+  const inheritedLayer = React.useContext(DropdownLayer);
   const defaultAlignOffset = align !== 'center' ? -5 : undefined;
 
   return (
@@ -287,7 +289,7 @@ function MenuSubPopup({
         data-slot="menu-sub-positioner"
         side="inline-end"
         sideOffset={sideOffset}
-        style={{ zIndex: zIndex ?? Z_INDEX.MODAL_BACKDROP }}
+        style={{ zIndex: zIndex ?? Math.max(inheritedLayer, Z_INDEX.MODAL_BACKDROP) }}
       >
         <MenuPrimitive.Popup
           className={cn(MENU_POPUP_CLASS, 'max-h-(--available-height) overflow-hidden', className)}

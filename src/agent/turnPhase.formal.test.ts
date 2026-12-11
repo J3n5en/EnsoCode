@@ -5,7 +5,7 @@ import type { AgentWorkerEvent } from '@shared/types/agent';
 import { afterAll, describe, expect, it, vi } from 'vitest';
 
 // 有界穷举 worker 轮次相位：真实 SessionSupervisor 对接一个 pi AgentSession 模型，
-// 客户端命令、pi 的每一步、计时器到点按任意顺序交错。属性与范围见 .agents/skills/formal-turn-phase/SKILL.md。
+// 客户端命令、pi 的每一步、计时器到点按任意顺序交错。
 
 const mocks = vi.hoisted(() => ({ next: undefined as undefined | (() => unknown) }));
 
