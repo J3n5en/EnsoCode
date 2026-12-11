@@ -418,4 +418,83 @@ describe('privacy mask rules', () => {
     expect(values('-postgres://admin:s3cretPass@db')).toEqual([['PASSWORD', 's3cretPass']]);
     expect(values('x_y.postgres://admin:s3cretPass@db')).toEqual([['PASSWORD', 's3cretPass']]);
   });
+
+  describe('收紧规则后不比旧版少遮（隐私优先）', () => {
+    const masked = (text: string) => values(text, allPersonal());
+
+    it('字段名已表明是凭据时，纯字母、纯数字、6~7 位口令照样遮', () => {
+      const cases: Array<[string, string, string]> = [
+        ['password=correcthorsebatterystaple', 'PASSWORD', 'correcthorsebatterystaple'],
+        ["password='correcthorsebatterystaple'", 'PASSWORD', 'correcthorsebatterystaple'],
+        ['password=abc123', 'PASSWORD', 'abc123'],
+        ['password=20240101', 'PASSWORD', '20240101'],
+        ['pwd=87654321', 'PASSWORD', '87654321'],
+        ['auth_token: "mysupersecrettokenvalue"', 'TOKEN', 'mysupersecrettokenvalue'],
+        ['{"password": "correcthorsebattery"}', 'PASSWORD', 'correcthorsebattery'],
+        ['{"db": {"password": "12345678"}}', 'PASSWORD', '12345678'],
+        ['database:\n  password: letmeinplease\n', 'PASSWORD', 'letmeinplease'],
+        ['  password: 123456789', 'PASSWORD', '123456789'],
+        ['JWT_SECRET=mysupersecretjwtsigningkey', 'SECRET', 'mysupersecretjwtsigningkey'],
+        ['MYSQL_ROOT_PASSWORD=12345678', 'PASSWORD', '12345678'],
+        ['口令：zhimakaimen', 'PASSWORD', 'zhimakaimen'],
+        ['密码：123456', 'PASSWORD', '123456'],
+        ['密码：20240101', 'PASSWORD', '20240101'],
+      ];
+      for (const [text, kind, value] of cases) {
+        expect(masked(text), text).toContainEqual([kind, value]);
+      }
+    });
+
+    it('不含数字的 Bearer token 照样遮', () => {
+      const text = 'headers = {"Authorization": "Bearer AbC.dEf-GhI_jKl~MnO+PqR/StU="}';
+      expect(masked(text)).toContainEqual(['TOKEN', 'AbC.dEf-GhI_jKl~MnO+PqR/StU=']);
+    });
+
+    it('文件名里下划线相邻的手机号、身份证、卡号照样遮', () => {
+      expect(masked('附件 张三_13812345678.pdf')).toContainEqual(['PHONE', '13812345678']);
+      expect(masked('user_13812345678')).toContainEqual(['PHONE', '13812345678']);
+      expect(masked('扫描件 440306198512310022_front.jpg')).toContainEqual([
+        'ID_CARD',
+        '440306198512310022',
+      ]);
+      expect(masked('回单 card_4111111111111111.png')).toContainEqual([
+        'BANK_CARD',
+        '4111111111111111',
+      ]);
+    });
+
+    it('工行 9558 开头的 19 位借记卡照样遮', () => {
+      expect(masked('工行 9558801234567890128')).toContainEqual([
+        'BANK_CARD',
+        '9558801234567890128',
+      ]);
+    });
+
+    it('JSON 里不带引号的手机号、卡号，只要字段不是 id/时间戳类就照样遮', () => {
+      expect(masked('{"mobile": 18612345678}')).toContainEqual(['PHONE', '18612345678']);
+      expect(masked('{"phone_num":13812345678}')).toContainEqual(['PHONE', '13812345678']);
+      expect(masked('{"card": 4111111111111111}')).toContainEqual([
+        'BANK_CARD',
+        '4111111111111111',
+      ]);
+      expect(masked('[13812345678, 13912345678]')).toEqual([
+        ['PHONE', '13812345678'],
+        ['PHONE', '13912345678'],
+      ]);
+    });
+
+    it('补回召回后，PR 修掉的三类误报不回来', () => {
+      for (const text of [
+        'session 41111111-1111-1111-aaaa-bbbbbbbbbbbb and 550e8400-e29b-41d4-a716-446655440000',
+        'return { token: xxx(opts) };',
+        'export interface ClientOpts { token: string; apiKey: Base64Str2 | null; }',
+        'interface Opts {\n  password: string\n  token: unknown\n}',
+        'const password = plaintext',
+        'secretKey := "literal-value-123"',
+        '{"ts":1761379200,"ms":1761379200123,"id":4111111111111111,"ids":[13800138000]}',
+      ]) {
+        expect(masked(text), text).toEqual([]);
+      }
+    });
+  });
 });
