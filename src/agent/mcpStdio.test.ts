@@ -2,9 +2,17 @@ import { spawn } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { McpManager } from './mcp';
-import { recordMcpServer, startTimes, sweepOrphanMcpServers } from './mcpStdio';
+import {
+  createStdioTransport,
+  type McpServerRecord,
+  recordMcpServer,
+  startTimes,
+  sweepOrphanMcpServers,
+} from './mcpStdio';
 
 const posix = process.platform !== 'win32';
 
@@ -147,7 +155,7 @@ describe.runIf(posix)('sweepOrphanMcpServers', () => {
       command: 'fake',
     });
 
-    sweepOrphanMcpServers(registry);
+    await sweepOrphanMcpServers(registry);
 
     expect(await until(() => !alive(leader) && !alive(member), 3_000)).toBe(true);
     expect(await until(() => readdirSync(registry).length === 0, 3_000)).toBe(true);
@@ -163,7 +171,7 @@ describe.runIf(posix)('sweepOrphanMcpServers', () => {
       command: 'fake',
     });
 
-    sweepOrphanMcpServers(registry);
+    await sweepOrphanMcpServers(registry);
 
     expect(readdirSync(registry)).toEqual([]);
     await new Promise((resolve) => setTimeout(resolve, 1_500));
@@ -181,7 +189,7 @@ describe.runIf(posix)('sweepOrphanMcpServers', () => {
       command: 'fake',
     });
 
-    sweepOrphanMcpServers(registry);
+    await sweepOrphanMcpServers(registry);
 
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     expect(alive(leader) && alive(member)).toBe(true);
@@ -199,8 +207,180 @@ describe.runIf(posix)('sweepOrphanMcpServers', () => {
       command: 'fake',
     });
 
-    sweepOrphanMcpServers(registry, process.pid);
+    await sweepOrphanMcpServers(registry, process.pid);
 
     expect(await until(() => !alive(leader) && !alive(member), 3_000)).toBe(true);
+  });
+});
+
+/** 假内层 transport：暴露可控 pid，记录 close/send 调用；测试靠依赖注入在 Linux 上模拟 win32 分支 */
+class FakeInnerTransport implements Transport {
+  onclose?: () => void;
+  onerror?: (error: Error) => void;
+  onmessage?: (message: JSONRPCMessage) => void;
+  pid: number | null = 9876;
+  closeCalls = 0;
+  started = false;
+
+  start(): Promise<void> {
+    this.started = true;
+    return Promise.resolve();
+  }
+
+  send(): Promise<void> {
+    return Promise.resolve();
+  }
+
+  close(): Promise<void> {
+    this.closeCalls += 1;
+    this.onclose?.();
+    return Promise.resolve();
+  }
+}
+
+describe('WindowsStdioTransport (注入依赖模拟 win32)', () => {
+  function harness() {
+    const inner = new FakeInnerTransport();
+    const order: string[] = [];
+    const recorded: McpServerRecord[] = [];
+    const forgotten: number[] = [];
+    const killed: number[] = [];
+    const deps = {
+      platform: 'win32' as NodeJS.Platform,
+      createInner: () => inner,
+      startTimes: async (pids?: readonly number[]) => {
+        const times = new Map<number, string>();
+        for (const pid of pids ?? []) times.set(pid, `filetime-${pid}`);
+        return times;
+      },
+      record: (_dir: string, record: McpServerRecord) => {
+        recorded.push(record);
+        order.push('record');
+      },
+      forget: (_dir: string, pid: number) => {
+        forgotten.push(pid);
+        order.push('forget');
+      },
+      killTree: (pid: number) => {
+        killed.push(pid);
+        order.push('killTree');
+      },
+    };
+    return { inner, order, recorded, forgotten, killed, deps };
+  }
+
+  const params = { command: 'npx', args: ['fake'], env: {} };
+
+  async function flushMicrotasks(rounds = 20): Promise<void> {
+    for (let i = 0; i < rounds; i += 1) await Promise.resolve();
+  }
+
+  it('start 后异步登记 pid 与 owner 启动时间', async () => {
+    const { recorded, deps } = harness();
+    const transport = createStdioTransport(params, tempDir(), deps);
+
+    await transport.start();
+    await flushMicrotasks();
+
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]).toMatchObject({
+      pid: 9876,
+      started: 'filetime-9876',
+      owner: { pid: process.pid, started: `filetime-${process.pid}` },
+      command: 'npx',
+    });
+  });
+
+  it('close() 先 taskkill 整树，再销毁内层 transport', async () => {
+    const { inner, order, killed, forgotten, deps } = harness();
+    const transport = createStdioTransport(params, tempDir(), deps);
+    await transport.start();
+    const originalClose = inner.close.bind(inner);
+    inner.close = () => {
+      order.push('innerClose');
+      return originalClose();
+    };
+
+    await transport.close();
+
+    expect(killed).toEqual([9876]);
+    expect(forgotten).toEqual([9876]);
+    expect(inner.closeCalls).toBe(1);
+    expect(order.indexOf('killTree')).toBeLessThan(order.indexOf('forget'));
+    expect(order.indexOf('forget')).toBeLessThan(order.indexOf('innerClose'));
+  });
+
+  it('内层自行关闭时撤销登记并只回调一次外层 onclose', async () => {
+    const { inner, forgotten, deps } = harness();
+    const transport = createStdioTransport(params, tempDir(), deps);
+    await transport.start();
+    await flushMicrotasks();
+    let closeCount = 0;
+    transport.onclose = () => {
+      closeCount += 1;
+    };
+
+    // 真 SDK 在 onclose 之前就把 _process 置空，pid 取到 null
+    inner.pid = null;
+    inner.onclose?.();
+    inner.onclose?.();
+
+    expect(forgotten).toEqual([9876]);
+    expect(closeCount).toBe(1);
+  });
+
+  it('登记还没落地就断开：不给已经死掉的 pid 写登记', async () => {
+    const inner = new FakeInnerTransport();
+    const recorded: McpServerRecord[] = [];
+    let release: (() => void) | undefined;
+    const started = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const transport = createStdioTransport(params, tempDir(), {
+      platform: 'win32',
+      createInner: () => inner,
+      startTimes: async (pids?: readonly number[]) => {
+        await started;
+        const times = new Map<number, string>();
+        for (const pid of pids ?? []) times.set(pid, `filetime-${pid}`);
+        return times;
+      },
+      record: (_dir: string, record: McpServerRecord) => recorded.push(record),
+      forget: () => {},
+      killTree: () => {},
+    });
+    await transport.start();
+
+    await transport.close();
+    release?.();
+    await flushMicrotasks();
+
+    expect(recorded).toEqual([]);
+  });
+
+  it('登记失败不影响连接', async () => {
+    const inner = new FakeInnerTransport();
+    const transport = createStdioTransport(params, tempDir(), {
+      platform: 'win32',
+      createInner: () => inner,
+      startTimes: async () => {
+        throw new Error('powershell 不在');
+      },
+      record: () => {
+        throw new Error('不该走到');
+      },
+      forget: () => {},
+      killTree: () => {},
+    });
+
+    await transport.start();
+    await flushMicrotasks();
+
+    await transport.send({
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/list',
+      params: {},
+    } as JSONRPCMessage);
   });
 });

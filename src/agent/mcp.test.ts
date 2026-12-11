@@ -903,4 +903,62 @@ describe('McpManager idle stdio cleanup', () => {
     expect(clientState.closed).toBe(0);
     await manager.closeAll();
   });
+
+  it('默认 TTL 与插件宿主一致（5 分钟）：空闲超过 5 分钟即回收', async () => {
+    let now = 1_000_000;
+    clientState.listTools = vi.fn(async () => ({
+      tools: [{ name: 'ping', inputSchema: { type: 'object', properties: {} } }],
+    }));
+    const manager = new McpManager({
+      emit: () => {},
+      hasActiveSessionReferences: () => false,
+      idleSweepIntervalMs: 0,
+      now: () => now,
+    });
+
+    await manager.toolsFor([stdioServer]);
+    expect(clientState.closed).toBe(0);
+
+    now += 5 * 60_000 - 1;
+    expect(await manager.sweepIdleStdio()).toBe(0);
+    expect(clientState.closed).toBe(0);
+
+    now += 2;
+    expect(await manager.sweepIdleStdio()).toBe(1);
+    expect(clientState.closed).toBe(1);
+    await manager.closeAll();
+  });
+
+  it('回收后会话手里已下发的工具闭包照样能用：命中 Not connected 后重连重试', async () => {
+    let now = 1_000_000;
+    clientState.listTools = vi.fn(async () => ({
+      tools: [{ name: 'ping', inputSchema: { type: 'object', properties: {} } }],
+    }));
+    // 回收后旧 client 上的调用会像真 SDK 一样报 Not connected
+    clientState.callTool = vi.fn(async () => {
+      if (clientState.instances === 1) throw new Error('Not connected');
+      return { content: [{ type: 'text', text: 'pong' }] };
+    }) as never;
+    const manager = new McpManager({
+      emit: () => {},
+      hasActiveSessionReferences: () => false,
+      idleSweepIntervalMs: 0,
+      now: () => now,
+    });
+    const tools = await manager.toolsFor([stdioServer]);
+
+    now += 5 * 60_000 + 1;
+    expect(await manager.sweepIdleStdio()).toBe(1);
+
+    const result = await tools[0].execute('call-1', {}, undefined, undefined, {} as never);
+    expect(clientState.instances).toBe(2);
+    // 重连后是一个全新的 server：之前开的页面、会话都没了，必须让模型知道，不能当成同一个进程的结果
+    expect(result.content[0]).toEqual({ type: 'text', text: 'pong' });
+    expect(result.content).toHaveLength(2);
+    expect(result.content[1]).toMatchObject({
+      type: 'text',
+      text: expect.stringContaining('restarted'),
+    });
+    await manager.closeAll();
+  });
 });

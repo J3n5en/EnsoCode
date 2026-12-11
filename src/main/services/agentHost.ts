@@ -393,11 +393,11 @@ export function customWorkflowPresetDir(): string {
 
 /** worker 没来得及收尾的 stdio MCP server（被强杀、随应用被直接结束）：按 worker 的登记清扫 */
 function sweepMcpServers(exitedWorker?: number): void {
-  try {
-    sweepOrphanMcpServers(path.join(agentDataDir(), MCP_SERVER_REGISTRY_DIR), exitedWorker);
-  } catch (error) {
-    console.error('[agent] sweep MCP servers failed:', error);
-  }
+  // 清扫要等宽限复查才结束，不能挡住 worker 启动/退出主流程
+  void sweepOrphanMcpServers(
+    path.join(agentDataDir(), MCP_SERVER_REGISTRY_DIR),
+    exitedWorker
+  ).catch((error) => console.error('[agent] sweep MCP servers failed:', error));
 }
 
 function clearIdleExitTimer(): void {
