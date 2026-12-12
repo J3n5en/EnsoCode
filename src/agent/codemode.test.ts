@@ -280,13 +280,19 @@ describe('CodemodeHost', () => {
     expect(install(off).registered).toEqual([]);
   });
 
-  it('会话建好前补进来的按需 server 也认：直连预算降级后 tool_search 才会出现', () => {
-    const deferred: McpServerSpawnConfig[] = [];
-    const host = new CodemodeHost({ codemode: false, deferredServers: deferred });
+  it('扩展装好之后才补进来的按需 server 也认：直连预算降级后 tool_search 才出现，且只装一次', async () => {
+    const host = new CodemodeHost({ codemode: false, deferredServers: [] });
+    const fake = install(host);
     expect(host.activeToolNames()).toEqual([]);
-    deferred.push(server('demoted'));
+    expect(fake.registered).toEqual([]);
+    host.deferServers([server('demoted', ['list'])]);
+    host.deferServers([server('second')]);
     expect(host.activeToolNames()).toEqual(['tool_search']);
-    expect(install(host).registered.map((tool) => tool.name)).toEqual(['tool_search']);
+    expect(fake.registered.map((tool) => tool.name)).toEqual(['tool_search']);
+    const sections: Record<string, string> = {};
+    await fake.emit('before_agent_start', { systemPromptOptions: { sections } });
+    expect(sections.mcp_servers).toContain('- mcp__demoted: list');
+    expect(sections.mcp_servers).toContain('- mcp__second');
   });
 
   it('拦截 shell / apply_patch 文档，给脚本补超时', async () => {

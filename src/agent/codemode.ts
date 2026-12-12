@@ -311,10 +311,14 @@ export interface CodemodeHostOptions {
  */
 export class CodemodeHost {
   private loadDeferred?: (server: McpServerSpawnConfig) => Promise<ToolDefinition[] | null>;
+  /** 按需 server：起始配置 + 装配末尾直连预算降级补进来的（deferServers） */
+  private readonly deferred: McpServerSpawnConfig[];
   private readonly registeredServers = new Set<string>();
   /** 本会话后来补进的常驻 MCP 工具，避免授权预热重复注册 */
   private readonly adoptedDirect = new Set<string>();
   private pi?: ExtensionAPI;
+  /** 已在哪个 pi 上挂好工具与钩子：reload 换新 pi 时要重挂 */
+  private activatedOn?: ExtensionAPI;
   private deferredPending?: Promise<void>;
   private readonly nestedCounts = new Map<string, number>();
   private readonly generatedImages = new Map<string, string[]>();
@@ -324,12 +328,28 @@ export class CodemodeHost {
   /** 嵌套调用 id → 工具名（tool_call 记账）：二级嵌套（脚本内的脚本）不算直属句柄 */
   private readonly nestedToolNames = new Map<string, string>();
 
-  constructor(private readonly options: CodemodeHostOptions) {}
+  constructor(private readonly options: CodemodeHostOptions) {
+    this.deferred = [...options.deferredServers];
+  }
+
+  get deferredServers(): readonly McpServerSpawnConfig[] {
+    return this.deferred;
+  }
+
+  /**
+   * 补进按需 server（直连预算降级）。pi 在 resourceLoader.reload() 里就装好了扩展，
+   * 早于预算：此前没装 tool_search 的，这里补装，模型才调得到它们。
+   */
+  deferServers(servers: readonly McpServerSpawnConfig[]): void {
+    if (servers.length === 0) return;
+    this.deferred.push(...servers);
+    if (this.pi && this.enabled) this.activate(this.pi);
+  }
 
   /** 注册即激活的工具名（进 toolIds / proof） */
   activeToolNames(): string[] {
     if (this.options.codemode) return [CODEMODE_TOOL_NAME];
-    return this.options.deferredServers.length > 0 ? [TOOL_SEARCH_TOOL_NAME] : [];
+    return this.deferred.length > 0 ? [TOOL_SEARCH_TOOL_NAME] : [];
   }
 
   get enabled(): boolean {
@@ -375,8 +395,13 @@ export class CodemodeHost {
 
   private install(pi: ExtensionAPI): void {
     this.pi = pi;
-    if (!this.enabled) return;
-    const { codemode, deferredServers } = this.options;
+    if (this.enabled) this.activate(pi);
+  }
+
+  private activate(pi: ExtensionAPI): void {
+    if (this.activatedOn === pi) return;
+    this.activatedOn = pi;
+    const { codemode } = this.options;
     // pi 默认注册为未激活；Enso 按开关直接在注册时激活
     const activating = Object.create(pi) as ExtensionAPI;
     activating.registerTool = (tool) =>
@@ -384,17 +409,15 @@ export class CodemodeHost {
     if (codemode) createCodemodeExtension({ models: false })(activating);
     else createToolSearchExtension()(activating);
 
-    const section = renderMcpServersSection(deferredServers, codemode ? 'codemode' : 'tool_search');
-    if (section || codemode) {
-      pi.on('before_agent_start', (event) => {
-        const sections = event.systemPromptOptions.sections;
-        if (section) sections[SECTION_NAME] = section;
-        if (!codemode) return;
-        const forbidden = renderCodemodeForbiddenSection(pi.getActiveTools());
-        if (forbidden) sections[FORBIDDEN_SECTION_NAME] = forbidden;
-        else delete sections[FORBIDDEN_SECTION_NAME];
-      });
-    }
+    pi.on('before_agent_start', (event) => {
+      const sections = event.systemPromptOptions.sections;
+      const section = renderMcpServersSection(this.deferred, codemode ? 'codemode' : 'tool_search');
+      if (section) sections[SECTION_NAME] = section;
+      if (!codemode) return;
+      const forbidden = renderCodemodeForbiddenSection(pi.getActiveTools());
+      if (forbidden) sections[FORBIDDEN_SECTION_NAME] = forbidden;
+      else delete sections[FORBIDDEN_SECTION_NAME];
+    });
 
     pi.on('tool_call', async (event) => {
       if (event.toolName === CODEMODE_TOOL_NAME) {
@@ -511,9 +534,7 @@ export class CodemodeHost {
 
   private ensureDeferredTools(pi: ExtensionAPI): Promise<void> {
     const load = this.loadDeferred;
-    const missing = this.options.deferredServers.filter(
-      (server) => !this.registeredServers.has(server.name)
-    );
+    const missing = this.deferred.filter((server) => !this.registeredServers.has(server.name));
     if (!load || missing.length === 0) return Promise.resolve();
     this.deferredPending ??= Promise.all(
       missing.map(async (server) => {

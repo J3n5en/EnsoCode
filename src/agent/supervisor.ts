@@ -304,7 +304,7 @@ import {
   unregisterLongCacheSession,
 } from './longCacheRetention';
 import { McpManager } from './mcp';
-import { applyDirectMcpBudget } from './mcpDirectBudget';
+import { applyDirectMcpBudget, mcpBudgetNoticeOnce } from './mcpDirectBudget';
 import { partitionMcpNamespaces, withoutMcpServers } from './mcpNames';
 import { MCP_SERVER_REGISTRY_DIR } from './mcpStdio';
 import { throttledMemoryDistillSignal } from './memoryDistillSignal';
@@ -3362,7 +3362,7 @@ export class SessionSupervisor {
     const codemodeEnabled = toolEnabled('isolated_sandbox') && !secretaryMode;
     const codemodeHost = new CodemodeHost({
       codemode: codemodeEnabled,
-      // 直连预算降级的服务器在会话建好之前补进来（见下面的 applyDirectMcpBudget）
+      // 直连预算降级的服务器在会话建好之前经 deferServers 补进来（见下面的 applyDirectMcpBudget）
       deferredServers: deferredMcp,
     });
     // 非 Bot 会话即使启动时没有任何插件也挂上注入入口：插件可能在会话之后才启用
@@ -3829,7 +3829,9 @@ export class SessionSupervisor {
         const typed = Boolean(resolved || agentType);
         const childCodemode = new CodemodeHost({
           codemode: toolEnabled('isolated_sandbox'),
-          deferredServers: typed ? [] : deferredMcp.filter((server) => !parentOnlyMcp(server.name)),
+          deferredServers: typed
+            ? []
+            : codemodeHost.deferredServers.filter((server) => !parentOnlyMcp(server.name)),
         });
         const selectedSkillPaths = resolved?.skillPaths ?? agentType?.skillPaths ?? [];
         const branchContext = this.branchContextExtension(() =>
@@ -4416,15 +4418,13 @@ export class SessionSupervisor {
       customTools = mcpBudget.declaredTools;
       mcpTools = mcpBudget.keepTools;
       directMcp = mcpBudget.keep;
-      deferredMcp.push(...mcpBudget.demoted);
+      codemodeHost.deferServers(mcpBudget.demoted);
       // 一次性提示：挂在第一个工具结果上。模型要知道这几个服务器的工具去哪了，
-      // 用户也要知道为什么设置里明明是「常驻」却没那么声明
-      let pending: string | undefined = mcpBudget.notice;
-      reminders.register('mcp-direct-budget', () => {
-        const text = pending;
-        pending = undefined;
-        return text ? [text] : [];
-      });
+      // 用户也要知道为什么设置里明明是「常驻」却没那么声明。恢复的会话历史里已有就不再挂
+      reminders.register(
+        'mcp-direct-budget',
+        mcpBudgetNoticeOnce(mcpBudget.notice, () => managedRef?.session.messages ?? [])
+      );
       console.log(`[mcp] direct tool budget: ${mcpBudget.notice}`);
     }
     codemodeHost.bindDeferredTools(
@@ -4470,7 +4470,7 @@ export class SessionSupervisor {
     if (!cursorBridge) ensureAssistantUsage(session.messages as unknown[]);
     console.log(
       `[spawn] ${sessionId.slice(0, 8)} total ${Date.now() - spawnStart}ms` +
-        ` (tools ${toolsMs}ms, mcp ${mcpTools.length} tools + ${deferredMcp.length} deferred servers, cwd ${cwd})`
+        ` (tools ${toolsMs}ms, mcp ${mcpTools.length} tools + ${codemodeHost.deferredServers.length} deferred servers, cwd ${cwd})`
     );
 
     managedRef = this.registerManagedSession(identity, session, gate, model.modelId, {

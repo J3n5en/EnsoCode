@@ -18,7 +18,7 @@ export interface NamedServer {
 /**
  * 把摊平的工具列表按服务器分组（toolsFor 一次返回所有服务器的工具）。
  * 归属认工具自带的 namespace，退路是工具名前缀 `mcp__<server>__`——降级必须整台走，认错服务器就是把
- * 另一台的工具撤掉。
+ * 另一台的工具撤掉。前缀取最长匹配：`mcp__a__b__x` 属于 a__b，不属于 a。
  */
 export function groupMcpToolsByServer<S extends NamedServer>(
   servers: readonly S[],
@@ -31,8 +31,7 @@ export function groupMcpToolsByServer<S extends NamedServer>(
     const owner =
       (typeof namespace === 'string'
         ? servers.find((server) => mcpNamespaceName(server.name) === namespace)
-        : undefined) ??
-      servers.find((server) => tool.name.startsWith(`${mcpNamespaceName(server.name)}__`));
+        : undefined) ?? longestPrefixOwner(servers, tool.name);
     if (owner) groups.get(owner.name)?.push(tool);
     else unattributed.push(tool);
   }
@@ -42,6 +41,22 @@ export function groupMcpToolsByServer<S extends NamedServer>(
   const first = grouped[0];
   if (unattributed.length > 0 && first) first.tools = [...first.tools, ...unattributed];
   return grouped;
+}
+
+function longestPrefixOwner<S extends NamedServer>(
+  servers: readonly S[],
+  toolName: string
+): S | undefined {
+  let owner: S | undefined;
+  let ownerLength = -1;
+  for (const server of servers) {
+    const prefix = `${mcpNamespaceName(server.name)}__`;
+    if (toolName.startsWith(prefix) && prefix.length > ownerLength) {
+      owner = server;
+      ownerLength = prefix.length;
+    }
+  }
+  return owner;
 }
 
 export interface DirectMcpBudgetOutcome<S, T extends DeclaredTool = DeclaredTool> {
@@ -80,11 +95,11 @@ export function applyDirectMcpBudget<S extends NamedServer, T extends DeclaredTo
     servers: groupMcpToolsByServer(input.servers, input.mcpTools),
     budget,
   });
-  const demotedNames = new Set(plan.demoted.map((entry) => entry.server.name));
-  const keepTools = input.mcpTools.filter((tool) => !belongsTo(tool, demotedNames));
+  // 撤哪些工具只认预算里的归账，不再按名字另判一次：两处口径不一就会撤错或漏撤
   const droppedNames = new Set(
-    input.mcpTools.filter((tool) => belongsTo(tool, demotedNames)).map((tool) => tool.name)
+    plan.demoted.flatMap((entry) => entry.tools.map((tool) => tool.name))
   );
+  const keepTools = input.mcpTools.filter((tool) => !droppedNames.has(tool.name));
   return {
     keep: plan.keep.map((entry) => entry.server),
     demoted: plan.demoted.map((entry) => entry.server),
@@ -95,14 +110,30 @@ export function applyDirectMcpBudget<S extends NamedServer, T extends DeclaredTo
   };
 }
 
-function belongsTo(tool: ToolDefinition, servers: ReadonlySet<string>): boolean {
-  if (servers.size === 0) return false;
-  const namespace = (tool.namespace as { name?: unknown } | undefined)?.name;
-  for (const server of servers) {
-    if (typeof namespace === 'string' && namespace === mcpNamespaceName(server)) return true;
-    if (tool.name.startsWith(`${mcpNamespaceName(server)}__`)) return true;
-  }
-  return false;
+/**
+ * 降级提示的 provider：本进程只挂一次；恢复出来的会话历史里已有同一段（上次进程挂过）就不再挂，
+ * 否则 worker 每次重建会话都会在首个工具结果上再塞一遍。
+ */
+export function mcpBudgetNoticeOnce(
+  notice: string,
+  history: () => readonly unknown[]
+): () => string[] {
+  let taken = false;
+  return () => {
+    if (taken) return [];
+    taken = true;
+    return history().some((message) => messageMentions(message, notice)) ? [] : [notice];
+  };
+}
+
+function messageMentions(message: unknown, text: string): boolean {
+  const content = (message as { content?: unknown } | null)?.content;
+  if (typeof content === 'string') return content.includes(text);
+  if (!Array.isArray(content)) return false;
+  return content.some((part) => {
+    const partText = (part as { text?: unknown } | null)?.text;
+    return typeof partText === 'string' && partText.includes(text);
+  });
 }
 
 /** 降级提示：哪个服务器走了、为什么、怎么改回去。模型与用户看的是同一段话 */
