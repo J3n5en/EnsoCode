@@ -483,6 +483,7 @@ export const SETTINGS_ACTION_COVERAGE = {
   addMcpServers: surfaces('mcp.import-local'),
   updateMcpServer: surfaces('mcp.edit', 'mcp.toggle'),
   setMcpServersEnabled: surfaces('mcp.toggle'),
+  setMcpServersLoadMode: surfaces('mcp.toggle'),
   removeMcpServer: surfaces('mcp.remove'),
   addInstructions: surfaces('instructions.import-local'),
   updateInstruction: surfaces('instructions.toggle', 'instructions.edit-local-copy'),

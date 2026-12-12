@@ -17,6 +17,7 @@ import type {
   AgentTypeEntry,
   EditMode,
   InstructionEntry,
+  McpLoadMode,
   McpServerEntry,
   ModelProvider,
   Preset,
@@ -603,6 +604,8 @@ export interface SettingsState {
   updateMcpServer: (id: string, updates: Partial<Omit<McpServerEntry, 'id'>>) => void;
   /** 一次写入筛选结果的 enabled，避免逐条 persist */
   setMcpServersEnabled: (ids: string[], enabled: boolean) => void;
+  /** 一次把一批服务器改成常驻或按需，避免逐条 persist */
+  setMcpServersLoadMode: (ids: string[], loadMode: McpLoadMode) => void;
   removeMcpServer: (id: string) => void;
 
   // 指令文件操作

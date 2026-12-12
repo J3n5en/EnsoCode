@@ -38,6 +38,7 @@ const harness = vi.hoisted(() => ({
   removeMcpServer: vi.fn(),
   updateMcpServer: vi.fn(),
   setMcpServersEnabled: vi.fn(),
+  setMcpServersLoadMode: vi.fn(),
   authorize: vi.fn(async (_id: string) => {}),
   revoke: vi.fn(async (_id: string) => {}),
   /** 编辑器替身：切模式是否放行、切过哪些模式、挂载过几次 */
@@ -64,6 +65,7 @@ vi.mock('@/stores/settings', () => ({
       mcpServers: harness.servers,
       updateMcpServer: harness.updateMcpServer,
       setMcpServersEnabled: harness.setMcpServersEnabled,
+      setMcpServersLoadMode: harness.setMcpServersLoadMode,
       removeMcpServer: harness.removeMcpServer,
     }),
 }));
@@ -258,6 +260,7 @@ beforeEach(() => {
   harness.removeMcpServer.mockReset();
   harness.updateMcpServer.mockReset();
   harness.setMcpServersEnabled.mockReset();
+  harness.setMcpServersLoadMode.mockReset();
   harness.authorize.mockReset();
   harness.revoke.mockReset();
   harness.switchOk = true;
@@ -452,6 +455,82 @@ describe('McpSettings', () => {
     ) as HTMLButtonElement | undefined;
     await act(async () => clearBtn?.click());
     expect(container.textContent).not.toContain('1 selected');
+  });
+
+  it('shows the direct tool count and serialized size, turning yellow then red past the budget', async () => {
+    harness.servers = [fsServer, { ...linearServer, loadMode: 'direct' }, linearServer];
+    const direct = (toolCount: number, bytes: number) => ({
+      'mcp-1': { id: 'mcp-1', tokens: 4_000, toolCount, bytes },
+      'mcp-2': { id: 'mcp-2', tokens: 1_000, toolCount: 2, bytes: 2_000 },
+    });
+
+    harness.occupancyRows = direct(5, 20_000);
+    await act(async () => root.render(<McpSettings />));
+    expect(container.textContent).toContain('7 direct tools · 21.5 KB');
+    expect(container.textContent).toContain('Budget 128 / 150 KB');
+    const ok = [...container.querySelectorAll('span')].find(
+      (node) => node.textContent?.trim() === '7 direct tools · 21.5 KB'
+    );
+    expect(ok?.className).toContain('text-muted-foreground');
+
+    harness.occupancyRows = direct(100, 120 * 1024);
+    await act(async () => root.render(<McpSettings />));
+    const warn = [...container.querySelectorAll('span')].find((node) =>
+      node.textContent?.startsWith('102 direct tools')
+    );
+    expect(warn?.className).toContain('text-amber-600');
+
+    harness.occupancyRows = direct(120, 160 * 1024);
+    await act(async () => root.render(<McpSettings />));
+    const over = [...container.querySelectorAll('span')].find((node) =>
+      node.textContent?.startsWith('122 direct tools')
+    );
+    expect(over?.className).toContain('text-destructive');
+  });
+
+  it('batch sets the selected servers to on demand', async () => {
+    harness.servers = [fsServer, { ...linearServer, loadMode: 'direct' }];
+    await act(async () => root.render(<McpSettings />));
+
+    const checkbox = container.querySelector(
+      'button[role="checkbox"][aria-label="Select Linear"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      checkbox.click();
+    });
+    const onDemand = [...container.querySelectorAll('button')].find(
+      (btn) => btn.textContent?.trim() === 'Set on demand'
+    ) as HTMLButtonElement | undefined;
+    expect(onDemand).not.toBeUndefined();
+    await act(async () => onDemand?.click());
+    expect(harness.setMcpServersLoadMode).toHaveBeenCalledWith(['mcp-2'], 'deferred');
+  });
+
+  it('warns on a large always-loaded server and offers the switch to on demand', async () => {
+    harness.servers = [fsServer];
+    harness.occupancyRows = {
+      'mcp-1': { id: 'mcp-1', tokens: 40_000, toolCount: 115, bytes: 96_000 },
+    };
+    await act(async () => root.render(<McpSettings />));
+
+    expect(container.textContent).toContain(
+      '115 tools are declared in every request. On demand keeps them out of the tool budget and out of the prompt until they are needed.'
+    );
+    const switchButton = [...container.querySelectorAll('button')].find(
+      (btn) => btn.textContent?.trim() === 'Set on demand'
+    ) as HTMLButtonElement | undefined;
+    await act(async () => switchButton?.click());
+    expect(harness.updateMcpServer).toHaveBeenCalledWith('mcp-1', { loadMode: 'deferred' });
+  });
+
+  it('stays quiet about a small server and one already on demand', async () => {
+    harness.servers = [fsServer, linearServer];
+    harness.occupancyRows = {
+      'mcp-1': { id: 'mcp-1', tokens: 4_000, toolCount: 8, bytes: 9_000 },
+      'mcp-2': { id: 'mcp-2', tokens: 40_000, toolCount: 115, bytes: 96_000 },
+    };
+    await act(async () => root.render(<McpSettings />));
+    expect(container.textContent).not.toContain('tools are declared in every request');
   });
 
   it('renders empty state with add and import CTAs when no servers exist', async () => {
