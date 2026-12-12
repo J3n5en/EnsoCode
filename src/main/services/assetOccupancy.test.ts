@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { estimateSkillTokens, estimateToolsTotal } from '@shared/occupancy';
+import { estimateSkillTokens, estimateToolsTotal, toolsTotalBytes } from '@shared/occupancy';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   occupancyForBuiltinTools,
@@ -39,6 +39,7 @@ describe('occupancyForBuiltinTools', () => {
         id: 'todo',
         tokens: estimateToolsTotal([{ name: 'todo', description: 'abcd', parameters: {} }]),
         toolCount: 1,
+        bytes: toolsTotalBytes([{ name: 'todo', description: 'abcd', parameters: {} }]),
       },
     ]);
   });
@@ -142,7 +143,12 @@ describe('occupancyForMcp', () => {
       { name: 't', description: 'd', parameters: { type: 'object' } },
     ]);
     expect(rows).toEqual([
-      { id: 'on', tokens: expected, toolCount: 1 },
+      {
+        id: 'on',
+        tokens: expected,
+        toolCount: 1,
+        bytes: toolsTotalBytes([{ name: 't', description: 'd', parameters: { type: 'object' } }]),
+      },
       { id: 'off', tokens: null },
       { id: 'bad', tokens: null, error: 'boom' },
       { id: 'ghost', tokens: null },
@@ -165,7 +171,7 @@ describe('occupancyForMcp', () => {
       ],
       async () => []
     );
-    expect(rows).toEqual([{ id: 'empty', tokens: null, toolCount: 0 }]);
+    expect(rows).toEqual([{ id: 'empty', tokens: null, toolCount: 0, bytes: 0 }]);
   });
 
   it('已启用 server 并行探测', async () => {

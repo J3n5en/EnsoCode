@@ -26,6 +26,17 @@ export function toolOccupancyText(tool: OccupancyTool): string {
   return `${tool.name} ${tool.description ?? ''} ${params}`;
 }
 
+const encoder = new TextEncoder();
+
+/** 与会话占用同一段文字，但按 UTF-8 字节数计：设置页要显示 schema 的实际体积 */
+export function toolOccupancyBytes(tool: OccupancyTool): number {
+  return encoder.encode(toolOccupancyText(tool)).byteLength;
+}
+
+export function toolsTotalBytes(tools: readonly OccupancyTool[]): number {
+  return tools.reduce((sum, tool) => sum + toolOccupancyBytes(tool), 0);
+}
+
 export function estimateSkillTokens(skill: OccupancySkill): number {
   return charsToTokens(skillOccupancyText(skill).length);
 }

@@ -863,6 +863,14 @@ export const useSettingsStore = create<SettingsState>()(
         }));
       },
 
+      setMcpServersLoadMode: (ids, loadMode) => {
+        if (ids.length === 0) return;
+        const idSet = new Set(ids);
+        set((state) => ({
+          mcpServers: state.mcpServers.map((s) => (idSet.has(s.id) ? { ...s, loadMode } : s)),
+        }));
+      },
+
       removeMcpServer: (id) =>
         set((state) => ({ mcpServers: state.mcpServers.filter((s) => s.id !== id) })),
 

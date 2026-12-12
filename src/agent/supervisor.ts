@@ -304,6 +304,7 @@ import {
   unregisterLongCacheSession,
 } from './longCacheRetention';
 import { McpManager } from './mcp';
+import { applyDirectMcpBudget } from './mcpDirectBudget';
 import { partitionMcpNamespaces, withoutMcpServers } from './mcpNames';
 import { MCP_SERVER_REGISTRY_DIR } from './mcpStdio';
 import { throttledMemoryDistillSignal } from './memoryDistillSignal';
@@ -3357,9 +3358,11 @@ export class SessionSupervisor {
       });
     }
     const deferredMcp = sessionMcp.filter(isDeferredMcp);
-    const directMcp = sessionMcp.filter((server) => !isDeferredMcp(server));
+    let directMcp = sessionMcp.filter((server) => !isDeferredMcp(server));
+    const codemodeEnabled = toolEnabled('isolated_sandbox') && !secretaryMode;
     const codemodeHost = new CodemodeHost({
-      codemode: toolEnabled('isolated_sandbox') && !secretaryMode,
+      codemode: codemodeEnabled,
+      // 直连预算降级的服务器在会话建好之前补进来（见下面的 applyDirectMcpBudget）
       deferredServers: deferredMcp,
     });
     // 非 Bot 会话即使启动时没有任何插件也挂上注入入口：插件可能在会话之后才启用
@@ -3425,10 +3428,11 @@ export class SessionSupervisor {
         : {}),
     });
     const toolsStart = Date.now();
-    const [, mcpTools] = await Promise.all([
+    const [, fetchedMcpTools] = await Promise.all([
       resourceLoader.reload(),
       directMcp.length > 0 ? this.mcp.toolsFor(directMcp, 3000) : Promise.resolve([]),
     ]);
+    let mcpTools = fetchedMcpTools;
     const toolsMs = Date.now() - toolsStart;
     if (approvalReviewer) this.approvalReviewer = approvalReviewer;
 
@@ -4388,7 +4392,7 @@ export class SessionSupervisor {
       ...pluginToolDescriptors.map((tool) => tool.name),
       ...secretaryToolDescriptors.map((tool) => tool.name),
     ]);
-    const customTools = omitNamedTools(
+    let customTools = omitNamedTools(
       decorateSessionTools(
         [
           ...planGated(sessionTools),
@@ -4400,6 +4404,29 @@ export class SessionSupervisor {
     ).filter(
       (tool) => !secretaryMode || isSecretaryToolAllowed(tool.name, secretaryExtraToolNames)
     );
+    // 直连工具预算：声明给模型的工具太多，上游会 400 或直接吐 0 token 的空流。
+    // 超预算就整台服务器降级为按需——不拆单个工具，也不静默。
+    const mcpBudget = applyDirectMcpBudget({
+      declaredTools: customTools,
+      mcpTools,
+      servers: directMcp,
+      reach: codemodeEnabled ? 'codemode' : 'tool_search',
+    });
+    if (mcpBudget.demoted.length > 0 && mcpBudget.notice) {
+      customTools = mcpBudget.declaredTools;
+      mcpTools = mcpBudget.keepTools;
+      directMcp = mcpBudget.keep;
+      deferredMcp.push(...mcpBudget.demoted);
+      // 一次性提示：挂在第一个工具结果上。模型要知道这几个服务器的工具去哪了，
+      // 用户也要知道为什么设置里明明是「常驻」却没那么声明
+      let pending: string | undefined = mcpBudget.notice;
+      reminders.register('mcp-direct-budget', () => {
+        const text = pending;
+        pending = undefined;
+        return text ? [text] : [];
+      });
+      console.log(`[mcp] direct tool budget: ${mcpBudget.notice}`);
+    }
     codemodeHost.bindDeferredTools(
       deferredMcpLoader(sessionId, gate, (tools) =>
         decorateSessionTools(planGated(tools), { runaway, budget })

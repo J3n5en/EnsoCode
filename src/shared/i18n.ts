@@ -1194,6 +1194,13 @@ export const zhTranslations: Record<string, string> = {
   'On demand: tool descriptions are not preloaded into context; the model connects through the mcp tool when needed. Suits servers with many or rarely used tools. Takes effect in new conversations.':
     '按需：不预先把工具说明放进上下文，模型用到时经 mcp 工具连接；适合工具多、不常用的 server。新会话生效。',
   '{{count}} tools': '{{count}} 个工具',
+  'Set on demand': '设为按需',
+  'Budget {{tools}} / {{size}}': '预算 {{tools}} / {{size}}',
+  '{{tools}} direct tools · {{size}}': '直连 {{tools}} 个工具 · {{size}}',
+  'Tools from servers set to Always loaded. They share the tool budget with built-in tools; over the budget, the largest servers load on demand in a new conversation.':
+    '「常驻」服务器声明的工具。它们与内置工具共用同一份工具预算；超预算时体积最大的服务器会在新会话里改为按需加载。',
+  '{{count}} tools are declared in every request. On demand keeps them out of the tool budget and out of the prompt until they are needed.':
+    '{{count}} 个工具会声明在每轮请求里。改成按需后它们不占工具预算，也不用时就不进提示词。',
   Fetching: '拉取中...',
   Testing: '测试中...',
   'Fetched {{count}} models': '拉取到 {{count}} 个模型',

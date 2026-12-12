@@ -8,6 +8,8 @@ export interface AssetOccupancyRow {
   tokens: number | null;
   error?: string;
   toolCount?: number;
+  /** tools 序列化后的 UTF-8 字节：设置页按它显示直连体积 */
+  bytes?: number;
 }
 
 export interface SkillEntry {

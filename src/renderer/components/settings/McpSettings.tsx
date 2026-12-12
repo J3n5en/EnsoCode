@@ -1,4 +1,10 @@
 import { DEFAULT_MCP_CALL_TIMEOUT_MS, DEFAULT_MCP_CONNECT_TIMEOUT_MS } from '@shared/mcpTimeout';
+import {
+  budgetSizeLabel,
+  budgetTone,
+  DEFAULT_DIRECT_TOOL_BUDGET,
+  suggestsOnDemand,
+} from '@shared/mcpToolBudget';
 import type { McpServerEntry, McpTransport } from '@shared/types';
 import { formatTokens } from '@shared/usage/format';
 import {
@@ -263,6 +269,7 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
   const mcpServers = useSettingsStore((state) => state.mcpServers);
   const updateMcpServer = useSettingsStore((state) => state.updateMcpServer);
   const setMcpServersEnabled = useSettingsStore((state) => state.setMcpServersEnabled);
+  const setMcpServersLoadMode = useSettingsStore((state) => state.setMcpServersLoadMode);
   const removeMcpServer = useSettingsStore((state) => state.removeMcpServer);
   const statuses = useMcpStatusStore((state) => state.statuses);
   const authorizedMap = useMcpStatusStore((state) => state.authorized);
@@ -359,6 +366,20 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
     .filter((server) => server.enabled && server.loadMode === 'deferred')
     .map((server) => server.id);
   const deferredSavedTokens = enabledOccupancyTotal(deferredEnabledIds, occupancy.rows);
+  // 直连工具的总条数与序列化体积：会话装配时按同一套预算决定谁降级，这里提前看见
+  const directToolCount = directIds.reduce(
+    (sum, id) => sum + (occupancy.rows[id]?.toolCount ?? 0),
+    0
+  );
+  const directBytes = directIds.reduce((sum, id) => sum + (occupancy.rows[id]?.bytes ?? 0), 0);
+  const directToolTone = budgetTone(directToolCount, DEFAULT_DIRECT_TOOL_BUDGET.maxTools);
+  const directByteTone = budgetTone(directBytes, DEFAULT_DIRECT_TOOL_BUDGET.maxBytes);
+  const directTone =
+    directToolTone === 'over' || directByteTone === 'over'
+      ? 'over'
+      : directToolTone === 'warn' || directByteTone === 'warn'
+        ? 'warn'
+        : 'ok';
 
   // 选中项因自身变化（停用、状态变了）掉出筛选时详情仍停在它上面；只有主动换筛选才回落
   const resolvedSelectedId =
@@ -695,6 +716,24 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
                     </p>
                   )}
 
+                  {!deferred && suggestsOnDemand(occupancy.rows[server.id]?.toolCount) && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-500/10 px-4 py-3 text-[12px] text-amber-700 dark:text-amber-300">
+                      <span>
+                        {t(
+                          '{{count}} tools are declared in every request. On demand keeps them out of the tool budget and out of the prompt until they are needed.',
+                          { count: occupancy.rows[server.id]?.toolCount ?? 0 }
+                        )}
+                      </span>
+                      <SettingsButton
+                        size="xs"
+                        variant="outline"
+                        onClick={() => updateMcpServer(server.id, { loadMode: 'deferred' })}
+                      >
+                        {t('Set on demand')}
+                      </SettingsButton>
+                    </div>
+                  )}
+
                   <section className="space-y-2">
                     <h3 className="font-semibold text-[12px] text-foreground/80 tracking-tight">
                       {t('Context loading')}
@@ -745,12 +784,24 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
                         </span>
                       </SummaryRow>
                       <SummaryRow label={t('Context occupancy')}>
-                        <OccupancyMark
-                          row={occupancy.rows[server.id]}
-                          pending={
-                            server.enabled && occupancy.pending && !occupancy.rows[server.id]
-                          }
-                        />
+                        <span className="flex items-center gap-2">
+                          <OccupancyMark
+                            row={occupancy.rows[server.id]}
+                            pending={
+                              server.enabled && occupancy.pending && !occupancy.rows[server.id]
+                            }
+                          />
+                          {occupancy.rows[server.id]?.toolCount ? (
+                            <span className="text-[11px] text-muted-foreground tabular-nums">
+                              {t('{{count}} tools', {
+                                count: occupancy.rows[server.id]?.toolCount ?? 0,
+                              })}
+                              {occupancy.rows[server.id]?.bytes
+                                ? ` · ${budgetSizeLabel(occupancy.rows[server.id]?.bytes ?? 0)}`
+                                : ''}
+                            </span>
+                          ) : null}
+                        </span>
                       </SummaryRow>
                     </dl>
                   </section>
@@ -957,12 +1008,43 @@ export function McpSettings({ revealRowId = null }: { revealRowId?: string | nul
                     >
                       {t('Disable')}
                     </SettingsButton>
+                    <SettingsButton
+                      size="xs"
+                      onClick={() => setMcpServersLoadMode(selectedBatchIds, 'deferred')}
+                    >
+                      {t('Set on demand')}
+                    </SettingsButton>
                     <SettingsButton size="xs" variant="ghost" onClick={clearSelection}>
                       {t('Clear selection')}
                     </SettingsButton>
                   </div>
                 </div>
               )}
+
+              <div className="flex items-center justify-between gap-2 text-[11px] tabular-nums">
+                <span
+                  className={cn(
+                    'truncate',
+                    directTone === 'ok' && 'text-muted-foreground',
+                    directTone === 'warn' && 'text-amber-600 dark:text-amber-400',
+                    directTone === 'over' && 'font-medium text-destructive'
+                  )}
+                  title={t(
+                    'Tools from servers set to Always loaded. They share the tool budget with built-in tools; over the budget, the largest servers load on demand in a new conversation.'
+                  )}
+                >
+                  {t('{{tools}} direct tools · {{size}}', {
+                    tools: directToolCount,
+                    size: budgetSizeLabel(directBytes),
+                  })}
+                </span>
+                <span className="shrink-0 text-muted-foreground">
+                  {t('Budget {{tools}} / {{size}}', {
+                    tools: DEFAULT_DIRECT_TOOL_BUDGET.maxTools,
+                    size: budgetSizeLabel(DEFAULT_DIRECT_TOOL_BUDGET.maxBytes),
+                  })}
+                </span>
+              </div>
 
               <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground tabular-nums">
                 <span className="truncate">

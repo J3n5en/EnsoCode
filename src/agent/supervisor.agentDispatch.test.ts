@@ -1036,6 +1036,128 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
     await supervisor.shutdown();
   });
 
+  it('直连 MCP 超出工具预算时整台降级为按需，并把原因和做法写进会话', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const gitlab = { id: 'g', name: 'gitlab', transport: 'stdio' as const, command: 'g' };
+    const small = { id: 's', name: 'small', transport: 'stdio' as const, command: 's' };
+    // 130 条 × ~1.2 KB：单看条数越过 128，单看字节也越过 150 KB
+    const gitlabTools = Array.from({ length: 130 }, (_, index) => ({
+      name: `mcp__gitlab__tool_${index}`,
+      label: `gitlab: tool_${index}`,
+      description: `GitLab tool ${index} ${'x'.repeat(1_200)}`,
+      parameters: { type: 'object', properties: { id: { type: 'string' } } },
+      namespace: { name: 'mcp__gitlab', description: 'gitlab' },
+      execute: vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ok' }] })),
+    }));
+    const smallTools = [
+      {
+        name: 'mcp__small__ping',
+        label: 'small: ping',
+        description: 'Ping',
+        parameters: { type: 'object', properties: {} },
+        namespace: { name: 'mcp__small', description: 'small' },
+        execute: vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'pong' }] })),
+      },
+    ];
+    mocks.mcpToolsFor.mockReset().mockResolvedValue([...gitlabTools, ...smallTools]);
+    mocks.mcpResolve.mockReset().mockResolvedValue({ ok: true, tools: gitlabTools.slice(0, 2) });
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-dispatch-mcp-budget-')),
+    });
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd: '/workspace',
+      model,
+      mcpServers: [gitlab, small],
+    });
+    await waitFor(events, 'parent-ready');
+    expect(mocks.mcpToolsFor).toHaveBeenLastCalledWith([gitlab, small], 3000);
+
+    const options = mocks.createAgentSession.mock.calls.at(-1)?.[0] as {
+      customTools: ToolDefinition[];
+    };
+    const declared = options.customTools.map((tool) => tool.name);
+    expect(declared).not.toContain('mcp__gitlab__tool_0');
+    expect(declared).toContain('mcp__small__ping');
+
+    type Factory = {
+      name?: string;
+      factory?: (pi: {
+        on(event: string, handler: (event: unknown) => unknown): void;
+        registerTool(tool: ToolDefinition): void;
+        appendEntry(): void;
+        getAllTools(): ToolDefinition[];
+        getActiveTools(): string[];
+        getSettings(): Record<string, unknown>;
+      }) => void;
+    };
+    const factories = (mocks.loaderOptions.at(-1) as { extensionFactories: Factory[] })
+      .extensionFactories;
+    const codemodeFactory = factories.find((factory) => factory.name === 'enso-codemode');
+    const handlers = new Map<string, Array<(event: unknown) => unknown>>();
+    codemodeFactory?.factory?.({
+      on: (event: string, handler: (event: unknown) => unknown) =>
+        handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+      registerTool: () => {},
+      appendEntry: () => {},
+      getAllTools: () => [],
+      getActiveTools: () => [],
+      getSettings: () => ({}),
+    });
+    const sections: Record<string, string> = {};
+    for (const handler of handlers.get('before_agent_start') ?? []) {
+      await handler({ systemPromptOptions: { sections } });
+    }
+    // 降级的服务器仍在按需清单里：模型知道它存在、怎么找
+    expect(sections.mcp_servers).toContain('- mcp__gitlab');
+    expect(sections.mcp_servers).not.toContain('mcp__small');
+    for (const handler of handlers.get('tool_call') ?? []) {
+      await handler({ toolName: 'codemode', toolCallId: 'c1', input: { code: 'return 1;' } });
+    }
+    expect(mocks.mcpResolve).toHaveBeenCalledWith(gitlab);
+
+    // 一次性提示：挂在第一个工具结果上，说清哪个服务器被降级、为什么、怎么改回去
+    const reminderHandlers = new Map<string, Array<(event: unknown) => unknown>>();
+    const reminderFactory = factories.find((factory) => factory.name === 'system-reminders');
+    reminderFactory?.factory?.({
+      on: (event: string, handler: (event: unknown) => unknown) =>
+        reminderHandlers.set(event, [...(reminderHandlers.get(event) ?? []), handler]),
+      registerTool: () => {},
+      appendEntry: () => {},
+      getAllTools: () => [],
+      getActiveTools: () => [],
+      getSettings: () => ({}),
+    });
+    const results: string[] = [];
+    for (const handler of reminderHandlers.get('tool_result') ?? []) {
+      const next = (await handler({
+        toolCallId: 't1',
+        toolName: 'bash',
+        content: [{ type: 'text', text: 'done' }],
+        details: undefined,
+      })) as { content?: Array<{ type: string; text?: string }> } | undefined;
+      results.push(...(next?.content ?? []).map((part) => part.text ?? ''));
+    }
+    const notice = results.join('\n');
+    expect(notice).toContain('Direct tool budget exceeded');
+    expect(notice).toContain('gitlab (130 tools');
+    expect(notice).toContain('ENSO_DIRECT_TOOL_BUDGET');
+    // 一次性：第二个工具结果不再带这段
+    for (const handler of reminderHandlers.get('tool_result') ?? []) {
+      const next = await handler({
+        toolCallId: 't2',
+        toolName: 'bash',
+        content: [{ type: 'text', text: 'done' }],
+        details: undefined,
+      });
+      expect(next).toBeUndefined();
+    }
+    await supervisor.shutdown();
+  });
+
   it('按需 MCP 不在 spawn 与预热时连接，首次 codemode 调用才注册为 deferred 并按真实工具名审批', async () => {
     const events: AgentWorkerEvent[] = [];
     const direct = { id: 'd', name: 'direct', transport: 'stdio' as const, command: 'd' };

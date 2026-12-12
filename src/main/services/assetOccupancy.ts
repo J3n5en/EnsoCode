@@ -5,6 +5,7 @@ import {
   estimateSkillTokens,
   estimateToolsTotal,
   type OccupancyTool,
+  toolsTotalBytes,
 } from '@shared/occupancy';
 import type {
   AssetOccupancyRow,
@@ -66,8 +67,13 @@ export async function occupancyForMcp(
       if (!server?.enabled) return { id, tokens: null };
       try {
         const tools = await listTools(server);
-        if (tools.length === 0) return { id, tokens: null, toolCount: 0 };
-        return { id, tokens: estimateToolsTotal(tools), toolCount: tools.length };
+        if (tools.length === 0) return { id, tokens: null, toolCount: 0, bytes: 0 };
+        return {
+          id,
+          tokens: estimateToolsTotal(tools),
+          toolCount: tools.length,
+          bytes: toolsTotalBytes(tools),
+        };
       } catch (error) {
         return {
           id,
@@ -86,6 +92,7 @@ export function occupancyForBuiltinTools(
     id,
     tokens: estimateToolsTotal(tools),
     toolCount: tools.length,
+    bytes: toolsTotalBytes(tools),
   }));
 }
 

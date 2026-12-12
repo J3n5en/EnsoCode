@@ -280,6 +280,15 @@ describe('CodemodeHost', () => {
     expect(install(off).registered).toEqual([]);
   });
 
+  it('会话建好前补进来的按需 server 也认：直连预算降级后 tool_search 才会出现', () => {
+    const deferred: McpServerSpawnConfig[] = [];
+    const host = new CodemodeHost({ codemode: false, deferredServers: deferred });
+    expect(host.activeToolNames()).toEqual([]);
+    deferred.push(server('demoted'));
+    expect(host.activeToolNames()).toEqual(['tool_search']);
+    expect(install(host).registered.map((tool) => tool.name)).toEqual(['tool_search']);
+  });
+
   it('拦截 shell / apply_patch 文档，给脚本补超时', async () => {
     const { emit } = install(new CodemodeHost({ codemode: true, deferredServers: [] }));
     expect(
