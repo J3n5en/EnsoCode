@@ -26,6 +26,8 @@ const mocks = vi.hoisted(() => ({
     | undefined,
   createAgentSession: vi.fn(),
   loaderOptions: [] as Array<Record<string, unknown>>,
+  /** 真实 pi 在 resourceLoader.reload() 里调用 inline 扩展工厂；需要这个时序的用例在这里挂钩 */
+  reloadHook: undefined as ((options: Record<string, unknown>) => void) | undefined,
   closeAgySession: vi.fn(async (_sessionId: string) => undefined),
 }));
 
@@ -54,10 +56,14 @@ vi.mock('./mcp', () => ({
 vi.mock('@earendil-works/pi-coding-agent', async (importOriginal) => {
   const original = await importOriginal<Record<string, unknown>>();
   class Loader {
+    private readonly options: Record<string, unknown>;
     constructor(options: Record<string, unknown>) {
+      this.options = options;
       mocks.loaderOptions.push(options);
     }
-    async reload() {}
+    async reload() {
+      mocks.reloadHook?.(this.options);
+    }
     getSkills() {
       return { skills: [] };
     }
@@ -257,6 +263,7 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
     mocks.sessions.length = 0;
     mocks.managers.length = 0;
     mocks.loaderOptions.length = 0;
+    mocks.reloadHook = undefined;
     mocks.createAgentSession.mockReset();
     rmSync(path.join(tmpdir(), 'enso-dispatch-sessions'), { recursive: true, force: true });
     mocks.mcpToolsFor.mockReset().mockResolvedValue([]);
@@ -1156,6 +1163,149 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
       expect(next).toBeUndefined();
     }
     await supervisor.shutdown();
+  });
+
+  type InlineFactory = { name?: string; factory?: (pi: unknown) => void };
+  type Handler = (event: unknown) => unknown;
+
+  /** 记录扩展注册的工具与事件钩子的假 pi，按名字触发钩子 */
+  function fakeExtensionPi() {
+    const registered: string[] = [];
+    const handlers = new Map<string, Handler[]>();
+    const pi = {
+      on: (event: string, handler: Handler) =>
+        handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+      registerTool: (tool: ToolDefinition) => registered.push(tool.name),
+      appendEntry: () => {},
+      getAllTools: () => [],
+      getActiveTools: () => [],
+      getSettings: () => ({}),
+    };
+    const emit = async (event: string, payload: unknown) => {
+      const results: unknown[] = [];
+      for (const handler of handlers.get(event) ?? []) results.push(await handler(payload));
+      return results;
+    };
+    return { pi, registered, emit };
+  }
+
+  function budgetFixture() {
+    const gitlab = { id: 'g', name: 'gitlab', transport: 'stdio' as const, command: 'g' };
+    const small = { id: 's', name: 'small', transport: 'stdio' as const, command: 's' };
+    const gitlabTools = Array.from({ length: 130 }, (_, index) => ({
+      name: `mcp__gitlab__tool_${index}`,
+      label: `gitlab: tool_${index}`,
+      description: `GitLab tool ${index} ${'x'.repeat(1_200)}`,
+      parameters: { type: 'object', properties: { id: { type: 'string' } } },
+      namespace: { name: 'mcp__gitlab', description: 'gitlab' },
+      execute: vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'ok' }] })),
+    }));
+    const smallTools = [
+      {
+        name: 'mcp__small__ping',
+        label: 'small: ping',
+        description: 'Ping',
+        parameters: { type: 'object', properties: {} },
+        namespace: { name: 'mcp__small', description: 'small' },
+        execute: vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'pong' }] })),
+      },
+    ];
+    return { gitlab, small, gitlabTools, tools: [...gitlabTools, ...smallTools] };
+  }
+
+  it('codemode 关闭、原本没有按需服务器时，降级的服务器按真实装配顺序也能经 tool_search 调到', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const { gitlab, small, gitlabTools, tools } = budgetFixture();
+    mocks.mcpToolsFor.mockReset().mockResolvedValue(tools);
+    mocks.mcpResolve.mockReset().mockResolvedValue({ ok: true, tools: gitlabTools.slice(0, 2) });
+    const codemodePi = fakeExtensionPi();
+    // pi 在 resourceLoader.reload() 里装 inline 扩展，早于会话装配末尾的直连预算
+    mocks.reloadHook = (options) => {
+      const factories = options.extensionFactories as InlineFactory[];
+      factories.find((factory) => factory.name === 'enso-codemode')?.factory?.(codemodePi.pi);
+    };
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-dispatch-mcp-budget-search-')),
+    });
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd: '/workspace',
+      model,
+      mcpServers: [gitlab, small],
+      disabledTools: ['isolated_sandbox'],
+    });
+    await waitFor(events, 'parent-ready');
+
+    expect(codemodePi.registered).toContain('tool_search');
+    const sections: Record<string, string> = {};
+    await codemodePi.emit('before_agent_start', { systemPromptOptions: { sections } });
+    expect(sections.mcp_servers).toContain('- mcp__gitlab');
+    await codemodePi.emit('tool_call', {
+      toolName: 'tool_search',
+      toolCallId: 's1',
+      input: { query: 'gitlab' },
+    });
+    expect(mocks.mcpResolve).toHaveBeenCalledWith(gitlab);
+    await supervisor.shutdown();
+  });
+
+  it('恢复会话时历史里已有同一段降级提示，不再挂到新的工具结果上', async () => {
+    const { gitlab, small, tools } = budgetFixture();
+    const firstToolResult = async (supervisor: SessionSupervisor, events: AgentWorkerEvent[]) => {
+      supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity: parent,
+        cwd: '/workspace',
+        model,
+        mcpServers: [gitlab, small],
+      });
+      await waitFor(events, 'parent-ready');
+      const factories = mocks.loaderOptions.at(-1)?.extensionFactories as InlineFactory[];
+      const reminderPi = fakeExtensionPi();
+      factories.find((factory) => factory.name === 'system-reminders')?.factory?.(reminderPi.pi);
+      const [result] = (await reminderPi.emit('tool_result', {
+        toolCallId: 't1',
+        toolName: 'bash',
+        content: [{ type: 'text', text: 'done' }],
+        details: undefined,
+      })) as Array<{ content?: Array<{ type: string; text?: string }> } | undefined>;
+      return result?.content;
+    };
+    mocks.mcpToolsFor.mockReset().mockResolvedValue(tools);
+    const firstEvents: AgentWorkerEvent[] = [];
+    const first = new SessionSupervisor({
+      emit: (event) => firstEvents.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-dispatch-mcp-budget-resume-')),
+    });
+    const noticed = await firstToolResult(first, firstEvents);
+    expect(noticed?.map((part) => part.text).join('\n')).toContain('Direct tool budget exceeded');
+    await first.shutdown();
+
+    // 同一份 jsonl 恢复出来：历史里已经有那条带提示的工具结果
+    mocks.createAgentSession.mockImplementation(async (options: Record<string, unknown>) => {
+      const resumed = session(options);
+      (resumed.messages as unknown[]).push({
+        role: 'toolResult',
+        toolCallId: 't1',
+        toolName: 'bash',
+        content: noticed,
+        isError: false,
+        timestamp: 1,
+      });
+      return { session: resumed };
+    });
+    const resumedEvents: AgentWorkerEvent[] = [];
+    const resumed = new SessionSupervisor({
+      emit: (event) => resumedEvents.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-dispatch-mcp-budget-resume-')),
+    });
+    expect(await firstToolResult(resumed, resumedEvents)).toBeUndefined();
+    await resumed.shutdown();
   });
 
   it('按需 MCP 不在 spawn 与预热时连接，首次 codemode 调用才注册为 deferred 并按真实工具名审批', async () => {

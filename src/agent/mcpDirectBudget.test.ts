@@ -49,9 +49,39 @@ describe('groupMcpToolsByServer', () => {
       ['small', 1],
     ]);
   });
+
+  it('前缀退路认最长的命名空间：a 不吞掉 a__b 的工具', () => {
+    const bare = {
+      name: 'mcp__a__b__ping',
+      description: 'ping',
+      parameters: { type: 'object', properties: {} },
+      execute: vi.fn(),
+    } as unknown as ToolDefinition;
+    const grouped = groupMcpToolsByServer([{ name: 'a' }, { name: 'a__b' }], [bare]);
+    expect(grouped.map((entry) => [entry.server.name, entry.tools.length])).toEqual([
+      ['a', 0],
+      ['a__b', 1],
+    ]);
+  });
 });
 
 describe('applyDirectMcpBudget', () => {
+  it('降级 a 时不撤掉 a__b 的工具：工具名共享前缀不等于同一台服务器', () => {
+    const aTools = Array.from({ length: 100 }, (_, index) => mcpTool('a', `tool_${index}`, 2_000));
+    const nested = mcpTool('a__b', 'ping');
+    const outcome = applyDirectMcpBudget({
+      declaredTools: [plainTool('read'), ...aTools, nested],
+      mcpTools: [...aTools, nested],
+      servers: [{ name: 'a' }, { name: 'a__b' }],
+      reach: 'codemode',
+      budget: { maxTools: 128, maxBytes: 150_000 },
+    });
+    expect(outcome.demoted.map((server) => server.name)).toEqual(['a']);
+    expect(outcome.keep.map((server) => server.name)).toEqual(['a__b']);
+    expect(outcome.keepTools.map((tool) => tool.name)).toEqual(['mcp__a__b__ping']);
+    expect(outcome.declaredTools.map((tool) => tool.name)).toEqual(['read', 'mcp__a__b__ping']);
+  });
+
   it('超预算时整台降级，声明列表与 MCP 工具一起收窄，并交代怎么办', () => {
     const gitlabTools = Array.from({ length: 100 }, (_, index) =>
       mcpTool('gitlab', `tool_${index}`, 2_000)
