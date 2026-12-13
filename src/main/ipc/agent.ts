@@ -2085,17 +2085,6 @@ export async function readSessionHistoryStats(
  * 会话结束 / 闲置回收 / 压缩完成：从权威 jsonl 异步蒸馏长期记忆（开关、幂等、水位、失败全在
  * memoryHost / BotMemoryService 内收口）。返回 bot 绑定供调用方做后续处理。
  */
-/**
- * 会话的权威归属：自己挂在权威表上就用自己，子会话（`parent::cw-x`）和 btw 旁路
- * 不在权威表上，沿它们挂载的父会话查。
- */
-function authorityOwnerOf(identity: SessionIdentity) {
-  const own = sourceAuthority?.conversation(identity.sessionId);
-  if (own) return own;
-  const parentId = agentSessionIndex.btwParent(identity.sessionId) ?? rootSessionId(identity);
-  return parentId === identity.sessionId ? undefined : sourceAuthority?.conversation(parentId);
-}
-
 function distillSessionMemory(identity: SessionIdentity) {
   const conversation = sourceAuthority?.conversation(identity.sessionId);
   // 隐身会话永不蒸馏：不建 session_cursors，于是不进 dream、不进记忆文档、不进 FTS。
@@ -2122,6 +2111,17 @@ function distillSessionMemory(identity: SessionIdentity) {
       );
   }
   return conversation?.bot;
+}
+
+/**
+ * 会话的权威归属：自己挂在权威表上就用自己，子会话（`parent::cw-x`）和 btw 旁路
+ * 不在权威表上，沿它们挂载的父会话查。
+ */
+function authorityOwnerOf(identity: SessionIdentity) {
+  const own = sourceAuthority?.conversation(identity.sessionId);
+  if (own) return own;
+  const parentId = agentSessionIndex.btwParent(identity.sessionId) ?? rootSessionId(identity);
+  return parentId === identity.sessionId ? undefined : sourceAuthority?.conversation(parentId);
 }
 
 function botControlError(sessionId: unknown): { ok: false; error: string } | undefined {
