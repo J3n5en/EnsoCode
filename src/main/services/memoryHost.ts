@@ -333,7 +333,13 @@ export function notifyMemoryChanged(): void {
 export function forgetMemorySession(sessionId: string): void {
   try {
     getMemoryV2Service().forgetSession(sessionId);
-  } catch {}
+  } catch (error) {
+    // 索引没清掉时隐身会话仍可能被整理：留一条结构化 warn 便于定位，不落正文
+    console.warn('[memory] forget session failed', {
+      sessionId,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
 }
 
 /** 子会话（coworker `${parentId}::cw-x` / enso child）归属父会话所在项目。 */

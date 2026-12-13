@@ -2699,6 +2699,28 @@ describe('压缩完成触发记忆整理', () => {
     expect(distill).not.toHaveBeenCalled();
   });
 
+  it('btw 旁路挂在隐身会话下：销毁时同样不蒸馏', () => {
+    vi.spyOn(getSourceAuthorityRegistry()!, 'conversation').mockImplementation((id: string) =>
+      id === 'conv-1'
+        ? {
+            conversationId: 'conv-1',
+            projectId: 'p',
+            kind: 'root',
+            lifecycle: 'ready',
+            version: 1,
+            memoryHidden: true,
+          }
+        : undefined
+    );
+    mocks.btwParent.mockReturnValue('conv-1');
+    try {
+      emit({ type: 'parent-ended', identity: { sessionId: 'btw-1', generation: 'g' } });
+      expect(mocks.scheduleMemoryDistill).not.toHaveBeenCalled();
+    } finally {
+      mocks.btwParent.mockReset().mockReturnValue(undefined);
+    }
+  });
+
   it('隐身开关经 IPC 落到 Main 权威：隐身时撤检索索引且不蒸馏，取消隐身后结束会话照常蒸馏', () => {
     const userData = mkdtempSync(path.join(os.tmpdir(), 'enso-memory-hidden-'));
     vi.mocked(app.getPath).mockReturnValue(userData);

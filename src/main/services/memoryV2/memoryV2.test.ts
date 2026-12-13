@@ -502,12 +502,16 @@ describe('Two-Phase Dreaming & Undoable Diff', () => {
       });
     };
 
+    markSessionPendingDream(store, {
+      sessionId: 'sess-2',
+      spaceId: 'project:enso',
+      sessionFile: 'sess-2.jsonl',
+    });
     const s1 = await runDreamStage1(
       store,
       {
         sessionId: 'sess-2',
         spaceId: 'project:enso',
-        sessionFile: 'sess-2.jsonl',
         messages: [{ role: 'user', text: 'Redis 锁不要了，改用 SQLite dream_leases。' }],
       },
       mockComplete
@@ -1109,12 +1113,16 @@ describe('L2 sessionSearch & v1→v2 Migration', () => {
     );
 
     // 写入一条 Stage 1 信号
+    markSessionPendingDream(store, {
+      sessionId: 'sess-big',
+      spaceId: 'proj:demo',
+      sessionFile: 'big.jsonl',
+    });
     await runDreamStage1(
       store,
       {
         sessionId: 'sess-big',
         spaceId: 'proj:demo',
-        sessionFile: 'big.jsonl',
         messages: [{ role: 'user', text: '记住：我们定案了 4 个新规范。' }],
       },
       async () =>
