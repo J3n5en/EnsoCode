@@ -48,6 +48,8 @@ import {
   CircleAlert,
   Ellipsis,
   Eraser,
+  Eye,
+  EyeOff,
   FileText,
   FolderGit2,
   FolderInput,
@@ -3304,6 +3306,8 @@ interface ConversationRowProps {
     secretaryOrigin?: { secretaryConversationId: string; secretaryId?: string };
     /** 会话目标：侧栏用于标识等待上游恢复 */
     goal?: { status: string; retry?: GoalUpstreamRetry };
+    /** 隐身：永不进记忆（Main 权威的镜像） */
+    memoryHidden?: boolean;
   };
   active: boolean;
   locale: Parameters<typeof formatRelativeTime>[1];
@@ -3337,12 +3341,34 @@ interface ConversationRowProps {
   onRemove: (id: string) => void;
 }
 
+async function toggleMemoryHiddenFromMenu(
+  id: string,
+  hidden: boolean,
+  t: (key: string) => string
+): Promise<void> {
+  const accepted = await useSessionsStore.getState().setConversationMemoryHidden(id, !hidden);
+  if (!accepted) {
+    addToast({
+      type: 'error',
+      description: t('Could not change the memory setting. Try again.'),
+    });
+    return;
+  }
+  if (hidden) return;
+  addToast({
+    type: 'info',
+    description: t(
+      'Hidden from now on. Memories already extracted stay in the memory book until you delete them there.'
+    ),
+  });
+}
+
 /**
  * 侧栏会话行：Pinned/项目/Archived 三处共用。
  * 常规行 hover 只露置顶/归档，删除只在右键菜单里；
  * 归档行是删除前的暂存区，hover 露还原 + 删除。
  */
-function ConversationRow({
+export function ConversationRow({
   id,
   conversation,
   active,
@@ -3500,6 +3526,18 @@ function ConversationRow({
               aria-label={t('Muted')}
               data-enso="session-muted"
             />
+          )}
+          {!renaming && conversation.memoryHidden && (
+            <span
+              data-enso="session-memory-hidden"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1 py-px text-[10px] text-muted-foreground"
+              title={t(
+                'This conversation never writes to memory. It does not block titles, notifications or other uses.'
+              )}
+            >
+              <EyeOff className="h-2.5 w-2.5" />
+              {t('Incognito')}
+            </span>
           )}
         </div>
         {conversation.secretaryOrigin && (
@@ -3713,6 +3751,15 @@ function ConversationRow({
           >
             <MuteIcon />
             {muted ? t('Unmute') : t('Mute')}
+          </ContextMenuItem>
+          <ContextMenuItem
+            data-enso="session-memory-hidden-toggle"
+            onClick={() =>
+              void toggleMemoryHiddenFromMenu(id, conversation.memoryHidden === true, t)
+            }
+          >
+            {conversation.memoryHidden ? <Eye /> : <EyeOff />}
+            {conversation.memoryHidden ? t('Record in memory again') : t('Do not record in memory')}
           </ContextMenuItem>
           {worktree && (
             <>
@@ -4006,6 +4053,7 @@ function ConversationDot({
     queuePosition?: number;
     queueFailed?: string;
     goal?: { status: string; retry?: GoalUpstreamRetry };
+    memoryHidden?: boolean;
   };
 }) {
   const { t } = useI18n();
@@ -4051,10 +4099,11 @@ function ConversationDot({
           ? formatReminderTooltip(pendingReminder, now, t)
           : undefined;
   // 锁进与项目行同宽的图标列:圆点/图标两种形态切换时标题不再左右跳动。
-  // 空闲不画点:满列空心圈没有信息量,只有运行/待回答/失败/未读才需要被看见
+  // 空闲不画点:满列空心圈没有信息量,只有运行/待回答/失败/未读才需要被看见。
+  // 隐身会话空闲时画虚线圈，不读字也能认出；有状态时状态优先
   return (
     <span className="flex size-4 shrink-0 items-center justify-center">
-      {tone !== 'idle' && (
+      {tone !== 'idle' ? (
         <ConversationStatusIndicator
           tone={tone}
           title={title}
@@ -4063,7 +4112,13 @@ function ConversationDot({
           data-status={conversationThemeState(conversation)}
           conversationId={conversation.id}
         />
-      )}
+      ) : conversation.memoryHidden ? (
+        <span
+          data-enso="session-memory-hidden-dot"
+          className="size-2 rounded-full border border-dashed border-muted-foreground/70"
+          title={t('Not written to memory')}
+        />
+      ) : null}
     </span>
   );
 }

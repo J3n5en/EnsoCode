@@ -11,6 +11,7 @@ import {
   parseProjectAuthority,
   parseRemoveProjectAuthorityRequest,
   parseSelectProjectAuthorityRequest,
+  parseSetConversationMemoryHiddenRequest,
   parseSourceAuthorityProjection,
   parseUpdateConversationSelectionRequest,
   workspaceBranchChangedNote,
@@ -552,6 +553,34 @@ describe('Main-owned source authority contracts', () => {
         bot: { botId, chatId },
       })
     ).toBeNull();
+  });
+
+  it('隐身会话：权威只存 true，创建请求收布尔，切换请求键与类型都要精确', () => {
+    const base = { conversationId, projectId, kind: 'root', lifecycle: 'draft', version: 1 };
+    expect(parseConversationAuthority({ ...base, memoryHidden: true })).toEqual({
+      ...base,
+      memoryHidden: true,
+    });
+    expect(parseConversationAuthority({ ...base, memoryHidden: false })).toBeNull();
+    expect(parseConversationAuthority({ ...base, memoryHidden: 'yes' })).toBeNull();
+
+    const create = { requestId: 'c', projectId, projectVersion: 1 };
+    expect(
+      parseCreateConversationAuthorityRequest({ ...create, memoryHidden: true })
+    ).not.toBeNull();
+    expect(
+      parseCreateConversationAuthorityRequest({ ...create, memoryHidden: false })
+    ).not.toBeNull();
+    expect(parseCreateConversationAuthorityRequest({ ...create, memoryHidden: 1 })).toBeNull();
+
+    const toggle = { requestId: 't', conversationId, version: 2, memoryHidden: false };
+    expect(parseSetConversationMemoryHiddenRequest(toggle)).toEqual(toggle);
+    expect(parseSetConversationMemoryHiddenRequest({ ...toggle, memoryHidden: 'true' })).toBeNull();
+    expect(
+      parseSetConversationMemoryHiddenRequest({ requestId: 't', conversationId, version: 2 })
+    ).toBeNull();
+    expect(parseSetConversationMemoryHiddenRequest({ ...toggle, selectionEpoch: 1 })).toBeNull();
+    expect(parseSetConversationMemoryHiddenRequest({ ...toggle, conversationId: 'x' })).toBeNull();
   });
 
   it('session-meta 的 occupancy 可带上下文拆分条目，脏条目拒绝', () => {

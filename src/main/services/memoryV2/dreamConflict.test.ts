@@ -509,12 +509,16 @@ describe('End-to-end Stage 2 & Agentic Dream conflict guard', () => {
       });
     };
 
+    markSessionPendingDream(store, {
+      sessionId: 'sess-exp-1',
+      spaceId: 'proj:enso',
+      sessionFile: 'sess-exp-1.jsonl',
+    });
     await runDreamStage1(
       store,
       {
         sessionId: 'sess-exp-1',
         spaceId: 'proj:enso',
-        sessionFile: 'sess-exp-1.jsonl',
         messages: [{ role: 'user', text: '我在这个临时实验分支跑了一下 npm install 看下报错。' }],
       },
       complete
@@ -1373,12 +1377,16 @@ describe('review #907: links memory_read can still resolve are not broken', () =
         ],
       });
     };
+    markSessionPendingDream(store, {
+      sessionId: 'sess-links-1',
+      spaceId: 'proj:enso',
+      sessionFile: 'sess-links-1.jsonl',
+    });
     await runDreamStage1(
       store,
       {
         sessionId: 'sess-links-1',
         spaceId: 'proj:enso',
-        sessionFile: 'sess-links-1.jsonl',
         messages: [
           {
             role: 'user',
@@ -1469,12 +1477,16 @@ describe('review #907: unchanged body with new metadata is not a no-op', () => {
         ],
       });
     };
+    markSessionPendingDream(store, {
+      sessionId: 'sess-meta-1',
+      spaceId: 'proj:enso',
+      sessionFile: 'sess-meta-1.jsonl',
+    });
     await runDreamStage1(
       store,
       {
         sessionId: 'sess-meta-1',
         spaceId: 'proj:enso',
-        sessionFile: 'sess-meta-1.jsonl',
         messages: [
           {
             role: 'user',

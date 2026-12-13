@@ -4254,6 +4254,15 @@ export const zhTranslations: Record<string, string> = {
   Mute: '静音',
   Unmute: '取消静音',
   Muted: '静音',
+  Incognito: '隐身',
+  'This conversation never writes to memory. It does not block titles, notifications or other uses.':
+    '这个会话永远不写入记忆。只屏蔽记忆，标题生成、通知等其他功能照常。',
+  'Not written to memory': '不写入记忆',
+  'Do not record in memory': '不计入记忆',
+  'Record in memory again': '恢复计入记忆',
+  'Hidden from now on. Memories already extracted stay in the memory book until you delete them there.':
+    '从现在起不再计入记忆。已经提取的记忆不会自动删除，仍留在记忆本里，需要时请到记忆本中手动删除。',
+  'Could not change the memory setting. Try again.': '没能改掉记忆设置，请重试。',
   'Replies only when @-mentioned by name': '只有被点名 @ 时才回复',
   'Without @, the best-fit member is picked to reply': '不 @ 时智能选出最合适的成员回复',
   'Adds a Code | Bot switch to the sidebar. Create members with their own persona, model and tools, and chat with them alone or in groups.':

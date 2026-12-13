@@ -60,6 +60,8 @@ export const RUNTIME_CONVERSATION_KEYS = [
   'titleSummaryPending',
   'titleSummaryError',
   'lastTurnDigest',
+  // 隐身标记归 Main 权威所有，启动后由投影回填，本地不留副本
+  'memoryHidden',
 ] as const;
 
 /**
