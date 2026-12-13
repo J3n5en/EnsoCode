@@ -457,6 +457,13 @@ export class AgentSessionIndex {
     return this.btwParents.get(sessionId);
   }
 
+  /** 直接挂在 conversationId 下的 btw 旁路会话；旁路 id 与父会话没有前缀关系，只能靠登记表找回 */
+  btwChildrenOf(conversationId: string): string[] {
+    return [...this.btwParents]
+      .filter(([, parentId]) => parentId === conversationId)
+      .map(([id]) => id);
+  }
+
   /** 挂在 rootId 工作区树下、worker 里还活着的 btw 旁路会话 */
   btwSessionIds(rootId: string): string[] {
     return [...this.btwParents]

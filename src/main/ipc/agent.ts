@@ -56,6 +56,7 @@ import {
   isApprovalDecision,
   isDeliveryId,
   type McpStatusPush,
+  type MemoryOp,
   type ParentHistoryTailResult,
   type PriorGenerationCursor,
   type PriorGenerationPageResult,
@@ -2124,6 +2125,19 @@ function authorityOwnerOf(identity: SessionIdentity) {
   return parentId === identity.sessionId ? undefined : sourceAuthority?.conversation(parentId);
 }
 
+/**
+ * 隐身会话只拦「把这段正文写进记忆」的 op：读、检索与删除照旧。
+ * write / capture 的 delete 是删除记忆，不算写入。
+ */
+function memoryWriteOp(op: MemoryOp, params: unknown): boolean {
+  if (op !== 'write' && op !== 'capture') return false;
+  const action =
+    params && typeof params === 'object' && !Array.isArray(params)
+      ? (params as Record<string, unknown>).action
+      : undefined;
+  return action !== 'delete';
+}
+
 function botControlError(sessionId: unknown): { ok: false; error: string } | undefined {
   return typeof sessionId === 'string' && sourceAuthority?.conversation(sessionId)?.bot
     ? { ok: false, error: 'Bot sessions must use Bot services for execution and policy changes.' }
@@ -3061,6 +3075,14 @@ export function registerAgentHandlers(): void {
     }
     if (workerEvent.type === 'memory-invoke') {
       const { identity, requestId, op, params } = workerEvent;
+      // 隐身会话不往记忆里写：这类写入绕过蒸馏，写进去等于没隐身
+      if (authorityOwnerOf(identity)?.memoryHidden && memoryWriteOp(op, params)) {
+        sendMemoryResultToSession(identity, requestId, {
+          ok: false,
+          error: '这个会话是隐身会话，不写入记忆。',
+        });
+        return;
+      }
       // 项目 space 只认 Main 权威：worker 不上报 projectId，也不上报路径
       const conversation = sourceAuthority?.conversation(rootSessionId(identity));
       const project = conversation ? sourceAuthority?.project(conversation.projectId) : undefined;
@@ -3528,7 +3550,13 @@ export function registerAgentHandlers(): void {
       parsed.memoryHidden
     );
     // 撤掉检索索引与水位（session_cursors / FTS），已提取的 L1 记忆笔记保留
-    if (result.accepted && parsed.memoryHidden) forgetMemorySession(parsed.conversationId);
+    if (result.accepted && parsed.memoryHidden) {
+      forgetMemorySession(parsed.conversationId);
+      // btw 旁路的 id 与父会话没有前缀关系，forgetSession 的前缀清理扫不到它；
+      // 旁路复制过这段正文，留着会继续被整理与检索
+      for (const btwId of agentSessionIndex.btwChildrenOf(parsed.conversationId))
+        forgetMemorySession(btwId);
+    }
     return result;
   });
 
