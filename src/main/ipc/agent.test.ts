@@ -71,6 +71,9 @@ const mocks = vi.hoisted(() => ({
   sessionFile: vi.fn((): string | undefined => undefined),
   scheduleMemoryDistill: vi.fn(async () => undefined),
   forgetMemorySession: vi.fn(),
+  invokeMemory: vi.fn(async () => ({ ok: true })),
+  sendMemoryResult: vi.fn(),
+  btwChildrenOf: vi.fn((): string[] => []),
   getBotServices: vi.fn((): unknown => null),
   maybeNotifyBot: vi.fn(async (_event: { type: string }) => {}),
 }));
@@ -151,6 +154,7 @@ vi.mock('../services/agentHost', () => ({
   summarizeConversationTitle: mocks.summarizeConversationTitle,
   readSettingsState: mocks.readSettingsState,
   sendComputerResultToSession: mocks.sendComputerResult,
+  sendMemoryResultToSession: mocks.sendMemoryResult,
 }));
 vi.mock('../services/desktopHooks', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../services/desktopHooks')>();
@@ -212,6 +216,7 @@ vi.mock('./sessionIndex', () => ({
     isDetached: mocks.isDetached,
     workspaceRoot: mocks.workspaceRoot,
     btwParent: mocks.btwParent,
+    btwChildrenOf: mocks.btwChildrenOf,
   },
 }));
 vi.mock('./settings', () => ({
@@ -223,6 +228,7 @@ vi.mock('../services/memoryHost', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../services/memoryHost')>()),
   scheduleMemoryDistill: mocks.scheduleMemoryDistill,
   forgetMemorySession: mocks.forgetMemorySession,
+  invokeMemory: mocks.invokeMemory,
 }));
 vi.mock('./bots', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./bots')>()),
@@ -2765,6 +2771,66 @@ describe('压缩完成触发记忆整理', () => {
         { continueFromLastJob: true }
       );
     } finally {
+      vi.mocked(app.getPath).mockReturnValue('/tmp');
+      rmSync(userData, { recursive: true, force: true });
+    }
+  });
+
+  it('隐身会话里 memory-invoke 的写入被拒，读与删除照旧放行', () => {
+    conversation({ memoryHidden: true });
+    mocks.readSettingsState.mockReturnValue({ disabledBuiltinTools: [] });
+    mocks.invokeMemory.mockClear();
+    mocks.sendMemoryResult.mockClear();
+    const call = (op: string, params: Record<string, unknown>) =>
+      emit({ type: 'memory-invoke', requestId: 'r1', op, params });
+
+    call('write', { path: 'notes/x.md', content: 'SECRET_HIDDEN_FACT' });
+    expect(mocks.invokeMemory).not.toHaveBeenCalled();
+    expect(mocks.sendMemoryResult).toHaveBeenCalledWith(
+      identity,
+      'r1',
+      expect.objectContaining({ ok: false })
+    );
+
+    // 删除与读取不改写记忆，隐身不拦
+    call('write', { action: 'delete', path: 'notes/x.md' });
+    call('search', { query: '部署' });
+    expect(mocks.invokeMemory).toHaveBeenCalledTimes(2);
+  });
+
+  it('切成隐身时把挂在它下面的 btw 旁路也清出记忆：旁路 id 与父会话没有前缀关系', async () => {
+    const userData = mkdtempSync(path.join(os.tmpdir(), 'enso-memory-hidden-btw-'));
+    vi.mocked(app.getPath).mockReturnValue(userData);
+    mocks.btwChildrenOf.mockReturnValue(['btw-1']);
+    try {
+      mocks.handlers.clear();
+      registerAgentHandlers();
+      mocks.forgetMemorySession.mockClear();
+      const authority = getSourceAuthorityRegistry()!;
+      const scratch = authority.projection().projects.find((p) => p.kind === 'scratch')!;
+      const created = authority.createConversation({
+        requestId: 'create',
+        projectId: scratch.projectId,
+        projectVersion: scratch.version,
+      });
+      if (!created.accepted) throw new Error(created.error);
+      const sessionId = created.value.conversationId;
+
+      expect(
+        mocks.handlers.get(IPC_CHANNELS.SOURCE_CONVERSATION_SET_MEMORY_HIDDEN)!(
+          { sender: { id: 1 } },
+          {
+            requestId: 'toggle',
+            conversationId: sessionId,
+            version: authority.conversation(sessionId)!.version,
+            memoryHidden: true,
+          }
+        )
+      ).toMatchObject({ accepted: true, value: { memoryHidden: true } });
+
+      expect(mocks.forgetMemorySession.mock.calls.flat()).toEqual([sessionId, 'btw-1']);
+    } finally {
+      mocks.btwChildrenOf.mockReturnValue([]);
       vi.mocked(app.getPath).mockReturnValue('/tmp');
       rmSync(userData, { recursive: true, force: true });
     }
