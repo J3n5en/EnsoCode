@@ -3301,23 +3301,28 @@ export const useSessionsStore = create<SessionsState>()(
         },
 
         async setConversationMemoryHidden(id, hidden) {
-          const authority = (await window.electronAPI.sourceAuthority.read()).conversations.find(
-            (conversation) => conversation.conversationId === id
-          );
-          if (!authority) return false;
-          const result = await window.electronAPI.sourceAuthority.setConversationMemoryHidden({
-            requestId: crypto.randomUUID(),
-            conversationId: id,
-            version: authority.version,
-            memoryHidden: hidden,
-          });
-          if (!result.accepted) return false;
-          set((state) =>
-            state.conversations[id]
-              ? patch(state, id, { memoryHidden: hidden ? true : undefined })
-              : state
-          );
-          return true;
+          // 失败（权威里没有这条、版本过期、IPC 出错）一律返回 false，本地镜像不动
+          try {
+            const authority = (await window.electronAPI.sourceAuthority.read()).conversations.find(
+              (conversation) => conversation.conversationId === id
+            );
+            if (!authority) return false;
+            const result = await window.electronAPI.sourceAuthority.setConversationMemoryHidden({
+              requestId: crypto.randomUUID(),
+              conversationId: id,
+              version: authority.version,
+              memoryHidden: hidden,
+            });
+            if (!result.accepted) return false;
+            set((state) =>
+              state.conversations[id]
+                ? patch(state, id, { memoryHidden: hidden ? true : undefined })
+                : state
+            );
+            return true;
+          } catch {
+            return false;
+          }
         },
 
         renameConversation(id, title) {

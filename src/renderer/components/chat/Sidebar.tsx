@@ -3347,7 +3347,14 @@ async function toggleMemoryHiddenFromMenu(
   t: (key: string) => string
 ): Promise<void> {
   const accepted = await useSessionsStore.getState().setConversationMemoryHidden(id, !hidden);
-  if (!accepted || hidden) return;
+  if (!accepted) {
+    addToast({
+      type: 'error',
+      description: t('Could not change the memory setting. Try again.'),
+    });
+    return;
+  }
+  if (hidden) return;
   addToast({
     type: 'info',
     description: t(

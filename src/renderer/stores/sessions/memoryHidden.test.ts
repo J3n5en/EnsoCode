@@ -134,6 +134,14 @@ describe('setConversationMemoryHidden', () => {
     expect(hiddenOf('b')).toBeUndefined();
   });
 
+  it('IPC 抛错也只返回 false，不把 rejection 抛给调用方，本地标记不动', async () => {
+    setConversationMemoryHidden.mockRejectedValueOnce(new Error('ipc broken'));
+    await expect(
+      sessions.useSessionsStore.getState().setConversationMemoryHidden('a', true)
+    ).resolves.toBe(false);
+    expect(hiddenOf('a')).toBeUndefined();
+  });
+
   it('Main 广播的投影覆盖本地镜像，两个方向都生效', () => {
     const broadcast = (memoryHidden?: true) => {
       for (const listener of authorityChanged) {
