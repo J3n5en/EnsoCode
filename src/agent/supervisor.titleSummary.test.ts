@@ -154,6 +154,24 @@ describe('SessionSupervisor.summarizeTitle：候选依次尝试', () => {
     ]);
   });
 
+  it('回退到后面的候选时记录首选失败原因与最终模型（否则用户以为设置没生效）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.completeSimple
+      .mockResolvedValueOnce(text('继续排查节点一直转圈的问题。我先查看当前代码。然后确认修复'))
+      .mockResolvedValueOnce(text('修复节点状态转圈'));
+
+    supervisor.handleCommand(command([candidate('chatty'), candidate('good')]));
+    await flush();
+
+    const logged = warn.mock.calls.map((call) => call.join(' ')).join('\n');
+    // 首选模型：标识 + 真实失败原因
+    expect(logged).toContain('provider-chatty/chatty');
+    expect(logged).toContain('model did not return a title');
+    // 最终生成标题的模型：用户据此判断自己的总结模型有没有被用上
+    expect(logged).toContain('provider-good/good');
+    warn.mockRestore();
+  });
+
   it('#0 模型在 worker catalog 里找不到（resolve 抛错）→ 走 #1', async () => {
     mocks.missingModelIds.add('ghost');
     mocks.completeSimple.mockResolvedValueOnce(text('修复节点状态转圈'));

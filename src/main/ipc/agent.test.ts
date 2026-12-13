@@ -2373,6 +2373,22 @@ describe('agent IPC 标题总结：回退链全部可解析候选一次性下发
     );
   });
 
+  it('所选总结模型不可解析 → 记录跳过原因（用户报"设置没生效"时这是唯一线索）', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    mocks.resolveModelSelection.mockImplementation((providerId: string, modelId: string) =>
+      providerId === 'p-title'
+        ? { ok: false, error: 'Model is unavailable: api-key-missing' }
+        : { ok: true, selection: { config: config({ providerId, modelId }) } }
+    );
+    const handler = mocks.handlers.get(IPC_CHANNELS.AGENT_SUMMARIZE_TITLE);
+    await handler!(event, request);
+
+    const logged = warn.mock.calls.map((call) => call.join(' ')).join('\n');
+    expect(logged).toContain('p-title/m-title');
+    expect(logged).toContain('api-key-missing');
+    warn.mockRestore();
+  });
+
   it('全部不可解析 → 不下发，返回 no usable title model', async () => {
     mocks.resolveModelSelection.mockReturnValue({ ok: false, error: 'nope' });
     const handler = mocks.handlers.get(IPC_CHANNELS.AGENT_SUMMARIZE_TITLE);
