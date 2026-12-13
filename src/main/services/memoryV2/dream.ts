@@ -1229,6 +1229,16 @@ export async function runDreamStage2(
       maxTokens: 2048,
       stage: 'consolidate',
     });
+    // 等模型期间来源行可能被清掉（会话删除 / 切成隐身）。计划和既有正文都已经带上那些信号，
+    // 这时写下去等于把刚清出记忆的正文又写回 L1：整轮放弃，未消费的行留给下一轮
+    const aliveIds = store.db
+      .prepare(
+        `SELECT session_id FROM session_cursors WHERE session_id IN (${pendingRows.map(() => '?').join(',')})`
+      )
+      .all(...pendingRows.map((r) => r.session_id)) as { session_id: string }[];
+    if (aliveIds.length !== pendingRows.length) {
+      return { applied: 0, diffId: null, summary: 'Skipped: sources changed during consolidation.' };
+    }
     const plan = parseStage2Response(raw);
     if (!plan) {
       return { applied: 0, diffId: null, summary: 'Consolidation output could not be parsed.' };

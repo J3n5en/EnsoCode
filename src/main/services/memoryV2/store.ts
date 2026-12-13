@@ -3391,10 +3391,11 @@ export class MemoryV2Store {
       .prepare('SELECT file_path FROM session_fts_files WHERE session_id = ?')
       .get(trimmed) as { file_path: string } | undefined;
     const tx = this.db.transaction(() => {
-      if (row)
-        this.db
-          .prepare(`DELETE FROM session_cursors WHERE ${scoped('session_id')}`)
-          .run(trimmed, `${ownPrefix}%`);
+      // 子会话行不看父会话自己有没有游标行：父会话跑着就被切成隐身时，先结束的 coworker
+      // 子会话已经有行，漏掉它等于这段派生正文继续被整理与检索
+      this.db
+        .prepare(`DELETE FROM session_cursors WHERE ${scoped('session_id')}`)
+        .run(trimmed, `${ownPrefix}%`);
       this.db
         .prepare(`DELETE FROM session_turns_fts WHERE ${scoped('session_id')}`)
         .run(trimmed, `${ownPrefix}%`);
