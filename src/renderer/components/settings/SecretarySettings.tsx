@@ -1091,12 +1091,8 @@ function SecretaryProfileSettings({ onDelete }: { onDelete?: () => void }) {
                 disabled={busy}
                 onCheckedChange={(on) => {
                   if (busy) return;
-                  // 关掉就是 off；再打开时保留「只提醒」的选择，否则回到自动派发
-                  const next = on
-                    ? profile.todoSweepMode === 'notify'
-                      ? 'notify'
-                      : 'auto'
-                    : 'off';
+                  // 开关只管跑不跑：关掉是 off，再打开回到自动派发；要只提醒在下面点档位
+                  const next = on ? 'auto' : 'off';
                   if (next === (profile.todoSweepMode ?? 'auto')) return;
                   void save({ todoSweepMode: next });
                 }}
