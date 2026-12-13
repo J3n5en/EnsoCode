@@ -54,6 +54,12 @@ import {
   TODO_TRIAGE_HISTORY_LIMIT,
   TODO_WAIT_TEXT_MAX,
 } from './todoExits';
+import {
+  DEFAULT_TODO_SWEEP_MODE,
+  isTodoSweepMode,
+  TODO_SWEEP_MODES,
+  type TodoSweepMode,
+} from './todoSweepMode';
 
 const DEFAULT_AVATAR_COLOR = '#7c5cff';
 export const MIN_RUNNING_DISPATCHES = 1;
@@ -244,6 +250,10 @@ export function parseProfile(value: unknown): SecretaryProfile | null {
   }
   if (typeof value.dailyBriefAt === 'string' && CLOCK_RE.test(value.dailyBriefAt))
     profile.dailyBriefAt = value.dailyBriefAt;
+  // 默认档不落盘：老档案读盘后逐字节还是原样
+  if (isTodoSweepMode(value.todoSweepMode) && value.todoSweepMode !== DEFAULT_TODO_SWEEP_MODE) {
+    profile.todoSweepMode = value.todoSweepMode;
+  }
   return profile;
 }
 
@@ -263,6 +273,7 @@ const DRAFT_ENUMS: Record<string, readonly string[]> = {
   replyLanguage: REPLY_LANGUAGES,
   style: STYLES,
   notify: NOTIFY_MODES,
+  todoSweepMode: TODO_SWEEP_MODES,
 };
 
 const PERSONA_MAX_CHARS = 4000;
@@ -392,6 +403,9 @@ export function parseProfileDraft(value: unknown): ProfileDraftResult {
   }
   if (value.style !== undefined) draft.style = value.style as SecretaryProfile['style'];
   if (value.notify !== undefined) draft.notify = value.notify as SecretaryProfile['notify'];
+  if (value.todoSweepMode !== undefined) {
+    draft.todoSweepMode = value.todoSweepMode as TodoSweepMode;
+  }
   if (value.persona !== undefined) {
     if (typeof value.persona !== 'string' || value.persona.length > PERSONA_MAX_CHARS) {
       return { ok: false, error: 'invalid persona' };

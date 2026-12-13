@@ -33,6 +33,7 @@ export function draftFromProfile(
     replyLanguage: base.replyLanguage,
     style: base.style,
     notify: base.notify,
+    todoSweepMode: base.todoSweepMode ?? 'auto',
     addressAs: base.addressAs ?? null,
     dailyBriefAt: base.dailyBriefAt ?? null,
     defaultProjectDir: base.defaultProjectDir ?? null,

@@ -186,6 +186,26 @@ describe('保存档案', () => {
     expect(h.saved?.dailyBriefAt).toBeUndefined();
   });
 
+  it('每日待办巡查档位：默认档不落盘，切档存下来，切回自动又清掉', async () => {
+    const h = harness({ profile: baseProfile() });
+    expect(h.saved && 'todoSweepMode' in h.saved).toBe(false);
+    await h.service.save({ todoSweepMode: 'notify' }, null);
+    expect(h.saved?.todoSweepMode).toBe('notify');
+    await h.service.save({ todoSweepMode: 'auto' }, null);
+    expect(h.saved && 'todoSweepMode' in h.saved).toBe(false);
+  });
+
+  it('提案卡片写明巡查档位的变化', async () => {
+    const h = harness({ profile: { ...baseProfile(), todoSweepMode: 'notify' } });
+    const result = await h.service.propose(
+      { todoSweepMode: 'off' },
+      { secretaryConversationId: 'sec-1' }
+    );
+    expect(result.ok).toBe(true);
+    const changes = (result as { result: { changes: unknown[] } }).result.changes;
+    expect(changes).toEqual([{ field: 'todoSweepMode', before: 'notify', after: 'off' }]);
+  });
+
   it('默认项目位置可写入，null 清掉，相对路径拒绝', async () => {
     const h = harness();
     const saved = await h.service.save({ defaultProjectDir: '/tmp/enso-projects' }, null);

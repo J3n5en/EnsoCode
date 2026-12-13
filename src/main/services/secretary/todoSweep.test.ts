@@ -99,4 +99,59 @@ describe('todoSweep & schedule catchup', () => {
     expect(prompt).toContain('<untrusted-content source="todo:td2">');
     expect(prompt).toContain('同步本周进展');
   });
+
+  describe('巡检档位', () => {
+    const now = new Date(2026, 10, 30, 8, 30, 0).getTime();
+    const selection = () =>
+      selectSweepTodos(
+        [
+          makeTodo('overdue-1', { dueAt: now - 5_000, updatedAt: now - 100 }),
+          makeTodo('idle-1', { updatedAt: now - TODO_IDLE_MS - 1_000 }),
+        ],
+        () => 'todo',
+        now
+      );
+
+    it('auto 档：到期可自动派发，长期未动只提示', () => {
+      const { prompt } = buildTodoSweepPrompt(selection(), now, { mode: 'auto' });
+      expect(prompt).toContain('档位：自动派发');
+      expect(prompt).toContain('原因=已到点未处理');
+      expect(prompt).toContain('动作=可自动派发');
+      expect(prompt).toContain('原因=长期未动');
+      expect(prompt).toContain('动作=仅提示，不自动派发');
+      expect(prompt).toContain('最多自动派发 3 条');
+      expect(prompt).toContain('长期未动条目不要自动派发');
+    });
+
+    it('auto 档只剩长期未动时连派发额度都不给，只让列清单', () => {
+      const { prompt } = buildTodoSweepPrompt(
+        selectSweepTodos(
+          [makeTodo('idle-1', { updatedAt: now - TODO_IDLE_MS - 1_000 })],
+          () => 'todo',
+          now
+        ),
+        now,
+        { mode: 'auto' }
+      );
+      expect(prompt).toContain('这一批全是长期未动');
+      expect(prompt).toContain('不要调用 todo_item_dispatch');
+      expect(prompt).not.toContain('最多自动派发');
+    });
+
+    it('notify 档：一条都不许派，只把清单列给用户', () => {
+      const { prompt } = buildTodoSweepPrompt(selection(), now, { mode: 'notify' });
+      expect(prompt).toContain('档位：只提醒不派活');
+      expect(prompt).toContain('本轮只提醒、不派活');
+      expect(prompt).toContain('不要调用 todo_item_dispatch');
+      expect(prompt).toContain('等用户点要派哪条');
+      // 到期的那条也只提示
+      expect(prompt).not.toContain('动作=可自动派发');
+      expect(prompt).not.toContain('最多自动派发');
+    });
+
+    it('不带档位参数时按 auto 跑，老调用方行为不变', () => {
+      const withDefault = buildTodoSweepPrompt(selection(), now).prompt;
+      expect(withDefault).toBe(buildTodoSweepPrompt(selection(), now, { mode: 'auto' }).prompt);
+    });
+  });
 });

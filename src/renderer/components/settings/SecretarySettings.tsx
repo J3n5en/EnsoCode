@@ -28,6 +28,7 @@ import {
   NOTIFY_LABELS,
   REPLY_LANGUAGE_LABELS,
   STYLE_LABELS,
+  TODO_SWEEP_MODE_LABELS,
 } from '@/components/secretary/profileLabels';
 import { SecretaryAvatar } from '@/components/secretary/SecretaryAvatar';
 import { SecretaryDeleteDialog } from '@/components/secretary/SecretaryDeleteDialog';
@@ -1074,6 +1075,57 @@ function SecretaryProfileSettings({ onDelete }: { onDelete?: () => void }) {
           />
         </SettingsSection>
       ) : null}
+
+      <SettingsSection
+        title={t('Daily to-do sweep')}
+        description={t(
+          'Every morning the secretary reviews fired, overdue and long-untouched to-dos. Off means the sweep never runs.'
+        )}
+        rowId="secretary.todoSweep"
+      >
+        {profile ? (
+          <>
+            <SettingsRow rowId="secretary.todo-sweep-enabled" label={t('Run the sweep every day')}>
+              <SettingsSwitch
+                checked={profile.todoSweepMode !== 'off'}
+                disabled={busy}
+                onCheckedChange={(on) => {
+                  if (busy) return;
+                  // 开关只管跑不跑：关掉是 off，再打开回到自动派发；要只提醒在下面点档位
+                  const next = on ? 'auto' : 'off';
+                  if (next === (profile.todoSweepMode ?? 'auto')) return;
+                  void save({ todoSweepMode: next });
+                }}
+              />
+            </SettingsRow>
+            <SettingsRow
+              rowId="secretary.todo-sweep-mode"
+              label={t('What the sweep may do')}
+              description={t(
+                'Remind only lists the to-dos and waits for you: the secretary never dispatches on its own. Long-untouched to-dos are only ever listed, even in dispatch mode.'
+              )}
+            >
+              <SaveChips
+                enso="secretary-todo-sweep-mode"
+                value={profile.todoSweepMode ?? 'auto'}
+                options={(['auto', 'notify', 'off'] as const).map((value) => ({
+                  value,
+                  label: TODO_SWEEP_MODE_LABELS[value],
+                }))}
+                onPick={(todoSweepMode) =>
+                  busy || todoSweepMode === (profile.todoSweepMode ?? 'auto')
+                    ? Promise.resolve(false)
+                    : save({ todoSweepMode })
+                }
+              />
+            </SettingsRow>
+          </>
+        ) : (
+          <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">
+            {t('The secretary has not been set up yet.')}
+          </p>
+        )}
+      </SettingsSection>
 
       <SettingsSection
         title={t('Concurrent dispatch limit')}
