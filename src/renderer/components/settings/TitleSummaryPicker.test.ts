@@ -121,14 +121,14 @@ describe('TitleSummaryPicker', () => {
     expect(html).toContain('Follow default model');
   });
 
-  it('两个开关都关闭时不渲染模型选择行', () => {
+  it('两个开关都关闭时模型行仍渲染但置灰', () => {
     harness.state.titleSummaryEnabled = false;
     harness.state.toolBatchLabelEnabled = false;
     harness.state.titleSummaryModel = null;
     harness.pickerProps = null;
     const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
-    expect(html).not.toContain('data-title-picker');
-    expect(harness.pickerProps).toBeNull();
+    expect(html).toContain('data-title-picker="true"');
+    expect(harness.pickerProps?.disabled).toBe(true);
   });
 
   it('仅开启工具批次标签时仍展示共享模型选择行', () => {
@@ -139,6 +139,19 @@ describe('TitleSummaryPicker', () => {
     const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
     expect(html).toContain('Tool batch labels');
     expect(html).toContain('data-title-picker="true"');
+    expect(harness.pickerProps?.disabled).toBe(false);
+  });
+
+  it('总结模型排在会话标题总结和工具批次标签之前', () => {
+    harness.state.titleSummaryEnabled = true;
+    harness.state.toolBatchLabelEnabled = true;
+    const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
+    const model = html.indexOf('Summarization model');
+    const title = html.indexOf('Conversation title summary');
+    const batch = html.indexOf('Tool batch labels');
+    expect(model).toBeGreaterThanOrEqual(0);
+    expect(title).toBeGreaterThan(model);
+    expect(batch).toBeGreaterThan(title);
   });
 
   it('允许选择 Cursor SDK (Local) 作为标题总结模型，但仍排除 agy cli', () => {

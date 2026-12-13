@@ -376,6 +376,8 @@ interface ModelPickerProps {
   /** 手机窄屏工具行：触发器限宽截断，虚拟模型只显示虚拟名（成员名移到弹层当前项） */
   compact?: boolean;
   side?: 'top' | 'bottom';
+  /** 设置页：没有消费者启用时置灰不可点 */
+  disabled?: boolean;
 }
 
 /**
@@ -843,6 +845,7 @@ export function ModelPicker({
   triggerClassName,
   compact = false,
   side = 'top',
+  disabled,
 }: ModelPickerProps) {
   const { t } = useI18n();
   const normalizeReasoning = onReasoningNormalize ?? onReasoningChange;
@@ -1404,6 +1407,7 @@ export function ModelPicker({
       <Menu open={open} onOpenChange={handleRootOpenChange}>
         <MenuTrigger
           data-model-picker="trigger"
+          disabled={disabled}
           className={
             formTrigger
               ? triggerClassName
