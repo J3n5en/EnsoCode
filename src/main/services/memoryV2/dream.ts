@@ -1237,7 +1237,11 @@ export async function runDreamStage2(
       )
       .all(...pendingRows.map((r) => r.session_id)) as { session_id: string }[];
     if (aliveIds.length !== pendingRows.length) {
-      return { applied: 0, diffId: null, summary: 'Skipped: sources changed during consolidation.' };
+      return {
+        applied: 0,
+        diffId: null,
+        summary: 'Skipped: sources changed during consolidation.',
+      };
     }
     const plan = parseStage2Response(raw);
     if (!plan) {
