@@ -616,7 +616,7 @@ export class SourceAuthorityRegistry {
     targetProjectId: string,
     records: readonly Pick<
       ConversationAuthority,
-      'conversationId' | 'lifecycle' | 'sessionFile' | 'selection' | 'forkedFrom'
+      'conversationId' | 'lifecycle' | 'sessionFile' | 'selection' | 'forkedFrom' | 'memoryHidden'
     >[]
   ): AuthorityMutationResult<string[]> {
     const targetError = this.moveTargetError(targetProjectId);
@@ -643,6 +643,7 @@ export class SourceAuthorityRegistry {
         ...(record.sessionFile ? { sessionFile: record.sessionFile } : {}),
         ...(record.selection ? { selection: { ...record.selection } } : {}),
         ...(record.forkedFrom ? { forkedFrom: { ...record.forkedFrom } } : {}),
+        ...(record.memoryHidden ? { memoryHidden: true as const } : {}),
       });
     }
     if (records.length > 0) this.commit();

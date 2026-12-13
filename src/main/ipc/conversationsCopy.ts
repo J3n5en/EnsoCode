@@ -34,7 +34,7 @@ export interface CopyProjectSessionsPorts {
     targetProjectId: string,
     records: Pick<
       ConversationAuthority,
-      'conversationId' | 'lifecycle' | 'sessionFile' | 'selection' | 'forkedFrom'
+      'conversationId' | 'lifecycle' | 'sessionFile' | 'selection' | 'forkedFrom' | 'memoryHidden'
     >[]
   ) => AuthorityMutationResult<string[]>;
   discardConversations: (conversationIds: readonly string[]) => void;
@@ -286,6 +286,7 @@ async function copyNow(
       ...(root.forkedFrom && forkedTo
         ? { forkedFrom: { ...root.forkedFrom, conversationId: forkedTo } }
         : {}),
+      ...(root.memoryHidden ? { memoryHidden: root.memoryHidden } : {}),
     };
   });
   const copies: Record<string, Record<string, unknown>> = {};

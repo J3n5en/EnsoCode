@@ -356,6 +356,25 @@ describe('copy a whole project into another', () => {
     expect(env.rowPatches()).toBe(1);
   });
 
+  it('隐身会话复制到别的项目后仍隐身，不会因为复制而开始写入记忆', async () => {
+    const env = setup();
+    const source = env.createRoot('secret');
+    const toggled = env.registry.setConversationMemoryHidden(
+      source.id,
+      env.registry.conversation(source.id)!.version,
+      true
+    );
+    expect(toggled.accepted).toBe(true);
+    const result = await env.copy();
+    if (!result.ok) throw new Error(result.error);
+    const [copyId] = result.imported;
+    const copy = env.registry.conversation(copyId);
+    expect(copy).toMatchObject({ projectId: env.projectB.projectId, memoryHidden: true });
+    expect(env.registry.memoryHiddenSessionKeys()).toEqual(
+      new Set([source.id, source.sessionFile, copyId, copy?.sessionFile])
+    );
+  });
+
   it('copies again on a second run and reports how many copies already exist', async () => {
     const env = setup();
     const source = env.createRoot('source');
