@@ -757,13 +757,12 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     title: 'Model Providers',
     description: 'Manage model API providers for this app',
   },
-  { id: 'providers.titleSummaryModel', category: 'providers', title: 'Model' },
+  { id: 'providers.titleSummaryModel', category: 'providers', title: 'Summarization model' },
   {
     id: 'providers.tool-batch-label',
     category: 'providers',
     title: 'Tool batch labels',
-    description:
-      'Summarize each completed tool batch into a short label on collapsed tool groups. Shares the summary model.',
+    description: 'Summarize each completed tool batch into a short label on collapsed tool groups.',
   },
   {
     id: 'providers.virtual-models',
