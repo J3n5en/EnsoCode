@@ -125,7 +125,6 @@ describe('TitleSummaryPicker', () => {
     harness.state.titleSummaryEnabled = false;
     harness.state.toolBatchLabelEnabled = false;
     harness.state.titleSummaryModel = null;
-    harness.pickerProps = null;
     const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
     expect(html).toContain('data-title-picker="true"');
     expect(harness.pickerProps?.disabled).toBe(true);
@@ -135,7 +134,6 @@ describe('TitleSummaryPicker', () => {
     harness.state.titleSummaryEnabled = false;
     harness.state.toolBatchLabelEnabled = true;
     harness.state.titleSummaryModel = null;
-    harness.pickerProps = null;
     const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
     expect(html).toContain('Tool batch labels');
     expect(html).toContain('data-title-picker="true"');
