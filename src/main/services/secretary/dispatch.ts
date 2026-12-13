@@ -54,6 +54,7 @@ import {
   todoIsOverdue,
   todoSweepCheck,
 } from '@shared/secretary/todoExits';
+import { sweepActionFor, todoSweepModeOf } from '@shared/secretary/todoSweepMode';
 import {
   SECRETARY_ATTACHMENT_MAX,
   SECRETARY_ATTACHMENT_PATH_MAX,
@@ -3091,15 +3092,45 @@ export function createSecretaryDispatchHandlers(
       }
       const triageNote = stringParam(params, 'triageNote');
       const isUi = params._fromUi === true;
+      // 秘书自己说「这是巡检这一轮在办」：附了批次号就算巡检经手
+      const sweepAttributed = !isUi && stringParam(params, 'sweepBatchId') !== undefined;
       // 防暴走硬限流：一轮巡检最多自动派发 3 条。批次号由宿主按最近一次巡检时刻推出，
       // 不信秘书传来的值：秘书传了批次号、或派的是待处置（已触发 / 到点 / 闲置）的待办，都计入当前批次
+      const triage = isUi
+        ? ({ needed: false } as const)
+        : await todoTriageCheck(ports, todo, ports.now());
       const sweepBatchId =
-        !isUi &&
-        (stringParam(params, 'sweepBatchId') !== undefined ||
-          (await todoNeedsTriage(ports, todo, ports.now())))
+        !isUi && (sweepAttributed || triage.needed)
           ? await hostSweepBatchId(ports, ports.now())
           : undefined;
       if (sweepBatchId) {
+        const sweepMode = todoSweepModeOf(await ports.profile());
+        // 只提醒档：巡检不派活。用户在待办卡片上自己点派发（_fromUi）照常放行
+        if (sweepMode === 'notify') {
+          return auditFailure(
+            ports,
+            ctx,
+            'todo_item_dispatch',
+            'sweep-notify-mode: 每日待办巡检当前是「只提醒」档，巡检不派活；把待办列给用户，由用户在待办卡片上点派发（或让用户把巡检档位切回 auto）',
+            todoId
+          );
+        }
+        // 自动档里长期未动也只提示：能被巡检自动派发的只有已触发 / 已到点。
+        // 只在秘书自己把它算进巡检这一轮时拦，用户在聊天里点名要派的那条不受影响。
+        if (
+          sweepMode === 'auto' &&
+          sweepAttributed &&
+          triage.needed &&
+          sweepActionFor(triage.reason, sweepMode) !== 'dispatch'
+        ) {
+          return auditFailure(
+            ports,
+            ctx,
+            'todo_item_dispatch',
+            'sweep-idle-notify-only: 长期未动的待办在巡检里只提示、不自动派发；把它列给用户，或改用 todo_triage 记 defer / obsolete / ask_user',
+            todoId
+          );
+        }
         const batchDispatches = todos.reduce((sum, item) => {
           const hit = (item.triage ?? []).some(
             (entry) => entry.sweepBatchId === sweepBatchId && entry.outcome === 'dispatch'
@@ -3392,11 +3423,11 @@ async function hostSweepBatchId(ports: SecretaryDispatchPorts, now: number): Pro
 }
 
 /** 与巡检同口径：已触发 / 已到点 / 长期闲置、等秘书给出处置的待办 */
-async function todoNeedsTriage(
+async function todoTriageCheck(
   ports: SecretaryDispatchPorts,
   todo: SecretaryTodo,
   now: number
-): Promise<boolean> {
+): Promise<ReturnType<typeof todoSweepCheck>> {
   const session = todo.conversationId
     ? linkedTodoSession(
         ports.dispatchFile().dispatched[todo.conversationId],
@@ -3406,7 +3437,15 @@ async function todoNeedsTriage(
         ((await ports.subagents?.(todo.conversationId))?.length ?? 0) > 0
       )
     : null;
-  return todoSweepCheck(todo, todoStatus(todo, session), now).needed;
+  return todoSweepCheck(todo, todoStatus(todo, session), now);
+}
+
+async function todoNeedsTriage(
+  ports: SecretaryDispatchPorts,
+  todo: SecretaryTodo,
+  now: number
+): Promise<boolean> {
+  return (await todoTriageCheck(ports, todo, now)).needed;
 }
 
 /** 渲染要看出改了什么，不能只回一个 id */

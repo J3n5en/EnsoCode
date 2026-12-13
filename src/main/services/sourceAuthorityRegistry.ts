@@ -402,6 +402,11 @@ export class SourceAuthorityRegistry {
           : { accepted: false, error: 'Conversation authority is stale or unavailable.' };
       }
     }
+    // 分叉会复制父会话的正文到新 jsonl：父会话隐身就连同分叉一起隐，否则那段正文
+    // 会顺着分叉重新进记忆。用户仍可显式把分叉切回可见
+    const inheritsHidden =
+      request.forkedFrom !== undefined &&
+      this.conversations.get(request.forkedFrom.conversationId)?.memoryHidden === true;
     const value: ConversationAuthority = {
       conversationId: request.conversationId ?? this.randomUuid(),
       projectId: project.projectId,
@@ -409,6 +414,7 @@ export class SourceAuthorityRegistry {
       lifecycle: 'draft',
       version: 1,
       ...(request.forkedFrom ? { forkedFrom: { ...request.forkedFrom } } : {}),
+      ...(request.memoryHidden || inheritsHidden ? { memoryHidden: true as const } : {}),
     };
     this.conversations.set(value.conversationId, value);
     this.commit();
@@ -500,6 +506,41 @@ export class SourceAuthorityRegistry {
     return { accepted: true, value: this.copyConversation(conversation) };
   }
 
+  /** 切换隐身：只存 true，取消即删键。同值请求幂等，不升 version、不落盘 */
+  setConversationMemoryHidden(
+    conversationId: string,
+    version: number,
+    memoryHidden: boolean
+  ): AuthorityMutationResult<ConversationAuthorityProjection> {
+    const conversation = this.conversations.get(conversationId);
+    if (!conversation || conversation.bot || conversation.version !== version) {
+      return { accepted: false, error: 'Conversation authority is stale or unavailable.' };
+    }
+    if ((conversation.memoryHidden === true) === memoryHidden) {
+      return { accepted: true, value: this.copyConversation(conversation) };
+    }
+    if (memoryHidden) conversation.memoryHidden = true;
+    else delete conversation.memoryHidden;
+    conversation.version += 1;
+    this.commit();
+    return { accepted: true, value: this.copyConversation(conversation) };
+  }
+
+  /**
+   * 隐身会话的全部键：会话 id、当前 sessionFile 与 previousSessionFiles 里的旧代 jsonl 路径。
+   * 同一集合里既有 id 又有路径；记忆读侧排除命中其中任一项的会话。
+   */
+  memoryHiddenSessionKeys(): ReadonlySet<string> {
+    const keys = new Set<string>();
+    for (const conversation of this.conversations.values()) {
+      if (conversation.memoryHidden !== true) continue;
+      keys.add(conversation.conversationId);
+      if (conversation.sessionFile) keys.add(conversation.sessionFile);
+      for (const file of conversation.previousSessionFiles ?? []) keys.add(file);
+    }
+    return keys;
+  }
+
   moveConversation(
     conversationId: string,
     targetProjectId: string,
@@ -580,7 +621,7 @@ export class SourceAuthorityRegistry {
     targetProjectId: string,
     records: readonly Pick<
       ConversationAuthority,
-      'conversationId' | 'lifecycle' | 'sessionFile' | 'selection' | 'forkedFrom'
+      'conversationId' | 'lifecycle' | 'sessionFile' | 'selection' | 'forkedFrom' | 'memoryHidden'
     >[]
   ): AuthorityMutationResult<string[]> {
     const targetError = this.moveTargetError(targetProjectId);
@@ -607,6 +648,7 @@ export class SourceAuthorityRegistry {
         ...(record.sessionFile ? { sessionFile: record.sessionFile } : {}),
         ...(record.selection ? { selection: { ...record.selection } } : {}),
         ...(record.forkedFrom ? { forkedFrom: { ...record.forkedFrom } } : {}),
+        ...(record.memoryHidden ? { memoryHidden: true as const } : {}),
       });
     }
     if (records.length > 0) this.commit();

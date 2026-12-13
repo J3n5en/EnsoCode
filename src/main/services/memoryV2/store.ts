@@ -3373,10 +3373,17 @@ export class MemoryV2Store {
     return row.c;
   }
 
-  /** 删会话时同步移除 session_cursors 与 L2 FTS5 索引（保留 L1 Markdown 笔记），返回原 session_file 供驱逐搜索缓存 */
+  /**
+   * 删会话时同步移除 session_cursors 与 L2 FTS5 索引（保留 L1 Markdown 笔记），
+   * 返回原 session_file 供驱逐搜索缓存。会话名下的子会话（`<id>::cw-x`）一起清，
+   * 它们是同一段对话的派生正文，留着会在隐身/删除之后继续被整理与检索。
+   */
   forgetSession(sessionId: string): { deleted: boolean; sessionFile: string | null } {
     const trimmed = sessionId.trim();
     if (!trimmed) return { deleted: false, sessionFile: null };
+    const ownPrefix = `${trimmed}::`;
+    // id 是 UUID，前缀里没有 LIKE 元字符，按字面前缀匹配即可
+    const scoped = (column: string) => `${column} = ? OR ${column} LIKE ?`;
     const row = this.db
       .prepare('SELECT session_file FROM session_cursors WHERE session_id = ?')
       .get(trimmed) as { session_file: string } | undefined;
@@ -3384,9 +3391,17 @@ export class MemoryV2Store {
       .prepare('SELECT file_path FROM session_fts_files WHERE session_id = ?')
       .get(trimmed) as { file_path: string } | undefined;
     const tx = this.db.transaction(() => {
-      if (row) this.db.prepare('DELETE FROM session_cursors WHERE session_id = ?').run(trimmed);
-      this.db.prepare('DELETE FROM session_turns_fts WHERE session_id = ?').run(trimmed);
-      this.db.prepare('DELETE FROM session_fts_files WHERE session_id = ?').run(trimmed);
+      // 子会话行不看父会话自己有没有游标行：父会话跑着就被切成隐身时，先结束的 coworker
+      // 子会话已经有行，漏掉它等于这段派生正文继续被整理与检索
+      this.db
+        .prepare(`DELETE FROM session_cursors WHERE ${scoped('session_id')}`)
+        .run(trimmed, `${ownPrefix}%`);
+      this.db
+        .prepare(`DELETE FROM session_turns_fts WHERE ${scoped('session_id')}`)
+        .run(trimmed, `${ownPrefix}%`);
+      this.db
+        .prepare(`DELETE FROM session_fts_files WHERE ${scoped('session_id')}`)
+        .run(trimmed, `${ownPrefix}%`);
     });
     tx();
     return {

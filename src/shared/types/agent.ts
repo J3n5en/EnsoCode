@@ -1206,6 +1206,8 @@ export interface ConversationAuthority {
   selection?: DefaultModelRef & { revision: number };
   forkedFrom?: ConversationForkOrigin;
   bot?: ConversationBotBinding;
+  /** 隐身会话：照常保存可读，但永不进记忆提取、记忆索引与会话检索。只存 true，缺省即可见 */
+  memoryHidden?: true;
 }
 
 export type ConversationAuthorityProjection = ConversationAuthority;
@@ -1241,6 +1243,7 @@ export interface CreateConversationAuthorityRequest {
   /** 手机配对等已有 id：登记为 root，不再由 Main 另发 UUID */
   conversationId?: string;
   forkedFrom?: ConversationForkOrigin;
+  memoryHidden?: boolean;
 }
 
 export interface ConversationAuthorityRequest {
@@ -1258,6 +1261,10 @@ export interface ConversationAuthorityRequest {
 
 export interface UpdateConversationSelectionRequest extends ConversationAuthorityRequest {
   selection: DefaultModelRef;
+}
+
+export interface SetConversationMemoryHiddenRequest extends ConversationAuthorityRequest {
+  memoryHidden: boolean;
 }
 
 export type AuthorityMutationResult<T> =
@@ -3777,13 +3784,15 @@ export function parseConversationAuthority(value: unknown): ConversationAuthorit
       'selection',
       'forkedFrom',
       'bot',
+      'memoryHidden',
     ]) ||
     !isUuid(value.conversationId) ||
     !isUuid(value.projectId) ||
     value.kind !== 'root' ||
     (value.lifecycle !== 'draft' && value.lifecycle !== 'ready' && value.lifecycle !== 'ended') ||
     !isSequence(value.version) ||
-    (value.sessionFile !== undefined && !isNonEmptyString(value.sessionFile))
+    (value.sessionFile !== undefined && !isNonEmptyString(value.sessionFile)) ||
+    (value.memoryHidden !== undefined && value.memoryHidden !== true)
   ) {
     return null;
   }
@@ -3890,11 +3899,13 @@ export function parseCreateConversationAuthorityRequest(
       'projectVersion',
       'conversationId',
       'forkedFrom',
+      'memoryHidden',
     ]) ||
     !isNonEmptyString(value.requestId) ||
     !isUuid(value.projectId) ||
     !isSequence(value.projectVersion) ||
-    (value.conversationId !== undefined && !isUuid(value.conversationId))
+    (value.conversationId !== undefined && !isUuid(value.conversationId)) ||
+    (value.memoryHidden !== undefined && typeof value.memoryHidden !== 'boolean')
   ) {
     return null;
   }
@@ -3951,6 +3962,24 @@ export function parseUpdateConversationSelectionRequest(
     return null;
   }
   return value as unknown as UpdateConversationSelectionRequest;
+}
+
+export function parseSetConversationMemoryHiddenRequest(
+  value: unknown
+): SetConversationMemoryHiddenRequest | null {
+  if (
+    !isRecord(value) ||
+    !hasExactKeys(value, ['requestId', 'conversationId', 'version', 'memoryHidden']) ||
+    !parseConversationAuthorityRequest({
+      requestId: value.requestId,
+      conversationId: value.conversationId,
+      version: value.version,
+    }) ||
+    typeof value.memoryHidden !== 'boolean'
+  ) {
+    return null;
+  }
+  return value as unknown as SetConversationMemoryHiddenRequest;
 }
 
 export function parseChildConversationMetadata(value: unknown): ChildConversationMetadata | null {

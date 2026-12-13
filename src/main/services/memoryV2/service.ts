@@ -54,6 +54,7 @@ import {
   evictSessionSearchCacheFile,
   listSessionTranscripts,
   readSessionTranscriptWindow,
+  type SessionSearchFile,
   searchSessionTranscripts,
   sessionFilesInSpaces,
 } from './sessionSearch';
@@ -322,6 +323,8 @@ export interface MemoryV2ServiceDeps {
   isAutoDreamEnabled: () => boolean;
   isDeepDreamEnabled?: () => boolean;
   projectRootResolver?: (spaceId: string) => string | null;
+  /** 隐身会话的 id 与 jsonl 路径；读侧据此把它们从 session_search / transcript 里排除 */
+  memoryHiddenSessionKeys?: () => ReadonlySet<string>;
 }
 
 function asRecord(v: unknown): Record<string, unknown> {
@@ -478,6 +481,16 @@ export class MemoryV2Service {
     try {
       this.deps.onChanged();
     } catch {}
+  }
+
+  private allowedSessionFiles(
+    store: MemoryV2Store,
+    spaceIds: readonly string[]
+  ): SessionSearchFile[] {
+    const files = sessionFilesInSpaces(store, spaceIds);
+    const hidden = this.deps.memoryHiddenSessionKeys?.();
+    if (!hidden || hidden.size === 0) return files;
+    return files.filter((file) => !hidden.has(file.sessionId) && !hidden.has(file.filePath));
   }
 
   // ---------------------------------------------------------------------------
@@ -786,7 +799,7 @@ export class MemoryV2Service {
         ...(after ? { after } : {}),
         ...(before ? { before } : {}),
         ...(sessionId ? { sessionId } : {}),
-        allowedFiles: sessionFilesInSpaces(store, spaceIds),
+        allowedFiles: this.allowedSessionFiles(store, spaceIds),
       });
       return { hits, total: hits.length, ...(truncated ? { truncated: true } : {}) };
     }
@@ -801,7 +814,7 @@ export class MemoryV2Service {
       const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
       return listSessionTranscripts({
         sessionsDir: this.deps.sessionsDir(),
-        allowedFiles: sessionFilesInSpaces(store, spaceIds),
+        allowedFiles: this.allowedSessionFiles(store, spaceIds),
         limit,
         ...(after ? { after } : {}),
         ...(before ? { before } : {}),
@@ -827,7 +840,7 @@ export class MemoryV2Service {
       const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
       return readSessionTranscriptWindow({
         sessionsDir: this.deps.sessionsDir(),
-        allowedFiles: sessionFilesInSpaces(store, spaceIds),
+        allowedFiles: this.allowedSessionFiles(store, spaceIds),
         sessionId,
         ...(entryId ? { entryId } : {}),
         ...(fromSeq !== undefined ? { fromSeq } : {}),

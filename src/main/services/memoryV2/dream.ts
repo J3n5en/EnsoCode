@@ -456,7 +456,6 @@ function recordStage1Cursor(
   input: {
     sessionId: string;
     spaceId: string;
-    sessionFile: string;
     lastEntryId?: string;
     processedEntryId?: string;
     /** Stage 1 开始时读到的 updated_at；落库时已变说明期间被重新标记 */
@@ -480,13 +479,16 @@ function recordStage1Cursor(
         updated_at: string;
       }
     | undefined;
+  // 行在等模型期间被删掉了：会话被删或被切成隐身。此时不重建，否则游标复活，
+  // Stage 2 会把刚被排除的原文重新写进记忆
+  if (!current) return;
   // Stage 2 还没消费的上一段增量信号要并进来，否则本轮只含新切片的结果会把它覆盖掉
   const unconsumed =
-    current && current.consumed_in_s2 === 0 && current.raw_memory !== null ? current : undefined;
+    current.consumed_in_s2 === 0 && current.raw_memory !== null ? current : undefined;
   // 等模型期间会话又被标记：保留 pending 与新游标，否则之后的内容要等下一次标记才会被提取。
   // 按 updated_at 判断，生产调用标记时不带 lastEntryId，游标本身不会变
   const remarked =
-    current?.stage1_status === 'pending' &&
+    current.stage1_status === 'pending' &&
     input.markedAt !== undefined &&
     current.updated_at !== input.markedAt;
   const rawMemory = joinSignals(unconsumed?.raw_memory, parsed.noop ? '' : parsed.rawMemory);
@@ -497,31 +499,27 @@ function recordStage1Cursor(
   const noop = parsed.noop && !unconsumed;
   store.db
     .prepare(
-      `INSERT INTO session_cursors (
-         session_id, space_id, session_file, last_entry_id, processed_entry_id,
-         stage1_status, rollout_summary, raw_memory, consumed_in_s2, updated_at
-       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-       ON CONFLICT(session_id) DO UPDATE SET
-         space_id = excluded.space_id,
-         last_entry_id = COALESCE(excluded.last_entry_id, session_cursors.last_entry_id),
-         processed_entry_id = COALESCE(excluded.processed_entry_id, session_cursors.processed_entry_id),
-         stage1_status = excluded.stage1_status,
-         rollout_summary = excluded.rollout_summary,
-         raw_memory = excluded.raw_memory,
-         consumed_in_s2 = excluded.consumed_in_s2,
-         updated_at = excluded.updated_at`
+      `UPDATE session_cursors SET
+         space_id = ?,
+         last_entry_id = COALESCE(?, last_entry_id),
+         processed_entry_id = COALESCE(?, processed_entry_id),
+         stage1_status = ?,
+         rollout_summary = ?,
+         raw_memory = ?,
+         consumed_in_s2 = ?,
+         updated_at = ?
+       WHERE session_id = ?`
     )
     .run(
-      input.sessionId,
       input.spaceId,
-      input.sessionFile,
       remarked ? current.last_entry_id : (input.lastEntryId ?? null),
       input.processedEntryId ?? input.lastEntryId ?? null,
       remarked ? 'pending' : noop ? 'noop' : 'done',
       rolloutSummary || null,
       rawMemory || null,
       noop ? 1 : 0,
-      nowIso
+      nowIso,
+      input.sessionId
     );
 }
 
@@ -531,7 +529,6 @@ export async function runDreamStage1(
   input: {
     sessionId: string;
     spaceId: string;
-    sessionFile: string;
     messages: readonly TranscriptMessage[];
     lastEntryId?: string;
     processedEntryId?: string | null;
@@ -1232,6 +1229,20 @@ export async function runDreamStage2(
       maxTokens: 2048,
       stage: 'consolidate',
     });
+    // 等模型期间来源行可能被清掉（会话删除 / 切成隐身）。计划和既有正文都已经带上那些信号，
+    // 这时写下去等于把刚清出记忆的正文又写回 L1：整轮放弃，未消费的行留给下一轮
+    const aliveIds = store.db
+      .prepare(
+        `SELECT session_id FROM session_cursors WHERE session_id IN (${pendingRows.map(() => '?').join(',')})`
+      )
+      .all(...pendingRows.map((r) => r.session_id)) as { session_id: string }[];
+    if (aliveIds.length !== pendingRows.length) {
+      return {
+        applied: 0,
+        diffId: null,
+        summary: 'Skipped: sources changed during consolidation.',
+      };
+    }
     const plan = parseStage2Response(raw);
     if (!plan) {
       return { applied: 0, diffId: null, summary: 'Consolidation output could not be parsed.' };
@@ -1509,7 +1520,6 @@ export async function runDreamStage1Pending(
         {
           sessionId: s.session_id,
           spaceId: s.space_id,
-          sessionFile: s.session_file,
           lastEntryId: s.last_entry_id ?? undefined,
           processedEntryId: newestEntryId,
           markedAt: s.updated_at,
@@ -1527,7 +1537,6 @@ export async function runDreamStage1Pending(
         {
           sessionId: s.session_id,
           spaceId: s.space_id,
-          sessionFile: s.session_file,
           lastEntryId: s.last_entry_id ?? undefined,
           processedEntryId: newestEntryId,
           markedAt: s.updated_at,
@@ -1574,7 +1583,6 @@ export async function runDreamStage1Pending(
           {
             sessionId: it.row.session_id,
             spaceId: it.row.space_id,
-            sessionFile: it.row.session_file,
             lastEntryId: it.row.last_entry_id ?? undefined,
             processedEntryId: it.newestEntryId,
             markedAt: it.row.updated_at,

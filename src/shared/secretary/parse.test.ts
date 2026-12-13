@@ -323,6 +323,35 @@ describe('parseProfile', () => {
     expect(profile?.avatar).not.toHaveProperty('imageVersion');
   });
 
+  it('每日待办巡查档位落盘往返：默认 auto 不落盘，notify / off 各存各的', () => {
+    expect(parseProfile({})).not.toHaveProperty('todoSweepMode');
+    expect(parseProfile({ todoSweepMode: 'auto' })).not.toHaveProperty('todoSweepMode');
+    expect(parseProfile({ todoSweepMode: 'notify' })?.todoSweepMode).toBe('notify');
+    expect(parseProfile({ todoSweepMode: 'off' })?.todoSweepMode).toBe('off');
+    // 脏值当没设，退回默认档
+    expect(parseProfile({ todoSweepMode: 'silent' })).not.toHaveProperty('todoSweepMode');
+
+    // 写盘 → 读盘一圈还是原来的档位
+    for (const mode of ['notify', 'off'] as const) {
+      const saved = parseProfile({ ...parseProfile({}), todoSweepMode: mode, updatedAt: 1 });
+      expect(saved?.todoSweepMode).toBe(mode);
+      expect(parseProfile(JSON.parse(JSON.stringify(saved)))?.todoSweepMode).toBe(mode);
+    }
+  });
+
+  it('草案接受三档并拒绝别的值', () => {
+    for (const mode of ['auto', 'notify', 'off'] as const) {
+      expect(parseProfileDraft({ todoSweepMode: mode })).toEqual({
+        ok: true,
+        draft: { todoSweepMode: mode },
+      });
+    }
+    expect(parseProfileDraft({ todoSweepMode: 'always' })).toEqual({
+      ok: false,
+      error: 'invalid todoSweepMode',
+    });
+  });
+
   it('keeps only a well-formed avatar hash, and only with a version', () => {
     expect(
       parseProfile({ avatar: { color: '#0EA5E9', imageVersion: 2, imageHash: 'a1b2c3d4' } })?.avatar

@@ -942,3 +942,191 @@ describe('SourceAuthorityRegistry.moveConversation', () => {
     );
   });
 });
+
+describe('SourceAuthorityRegistry 隐身会话', () => {
+  const setup = () => {
+    const root = temporary();
+    const registryFile = path.join(root, 'registry.json');
+    let changes = 0;
+    const registry = new SourceAuthorityRegistry({ registryFile, onChanged: () => changes++ });
+    const project = registry.ensureScratchProject(path.join(root, 'scratch'));
+    if (!project) throw new Error('setup project');
+    const create = (memoryHidden?: boolean) => {
+      const created = registry.createConversation({
+        requestId: 'c',
+        projectId: project.projectId,
+        projectVersion: project.version,
+        ...(memoryHidden === undefined ? {} : { memoryHidden }),
+      });
+      if (!created.accepted) throw new Error('setup conversation');
+      return created.value;
+    };
+    return { root, registryFile, registry, project, create, changes: () => changes };
+  };
+
+  it('创建时带 memoryHidden 落盘、重载后仍为 true，投影带出；不带或带 false 都读作可见', () => {
+    const { registry, registryFile, create } = setup();
+    const hidden = create(true);
+    const plain = create();
+    const explicitFalse = create(false);
+    expect(hidden.memoryHidden).toBe(true);
+    expect(plain).not.toHaveProperty('memoryHidden');
+    expect(explicitFalse).not.toHaveProperty('memoryHidden');
+    const projected = (id: string) =>
+      registry.rendererProjection().conversations.find((c) => c.conversationId === id);
+    expect(projected(hidden.conversationId)?.memoryHidden).toBe(true);
+    expect(projected(plain.conversationId)).not.toHaveProperty('memoryHidden');
+
+    const reloaded = new SourceAuthorityRegistry({ registryFile });
+    expect(reloaded.conversation(hidden.conversationId)?.memoryHidden).toBe(true);
+    expect(reloaded.conversation(plain.conversationId)).not.toHaveProperty('memoryHidden');
+    expect(reloaded.memoryHiddenSessionKeys()).toEqual(new Set([hidden.conversationId]));
+  });
+
+  it('旧版 registry 文件没有该字段：读作可见，不进隐身键集合', () => {
+    const root = temporary();
+    const registryFile = path.join(root, 'registry.json');
+    const projectId = '11111111-1111-4111-8111-111111111111';
+    const conversationId = '22222222-2222-4222-8222-222222222222';
+    writeFileSync(
+      registryFile,
+      JSON.stringify({
+        migrationVersion: 1,
+        projects: [{ projectId, canonicalPath: root, state: 'active', version: 1 }],
+        conversations: [
+          {
+            conversationId,
+            projectId,
+            kind: 'root',
+            lifecycle: 'ready',
+            version: 3,
+            sessionFile: path.join(root, 'old.jsonl'),
+          },
+        ],
+      })
+    );
+    const registry = new SourceAuthorityRegistry({ registryFile });
+    expect(registry.conversation(conversationId)?.version).toBe(3);
+    expect(registry.conversation(conversationId)).not.toHaveProperty('memoryHidden');
+    expect(registry.memoryHiddenSessionKeys().size).toBe(0);
+  });
+
+  it('切换隐身升 version 并落盘；同值请求幂等不升 version 不广播；过期 version 拒绝', () => {
+    const { registry, registryFile, create, changes } = setup();
+    const conversation = create();
+
+    const hidden = registry.setConversationMemoryHidden(
+      conversation.conversationId,
+      conversation.version,
+      true
+    );
+    expect(hidden).toMatchObject({
+      accepted: true,
+      value: { memoryHidden: true, version: conversation.version + 1 },
+    });
+    expect(
+      new SourceAuthorityRegistry({ registryFile }).conversation(conversation.conversationId)
+        ?.memoryHidden
+    ).toBe(true);
+
+    const before = { changes: changes(), revision: registry.revision };
+    const again = registry.setConversationMemoryHidden(
+      conversation.conversationId,
+      conversation.version + 1,
+      true
+    );
+    expect(again).toMatchObject({
+      accepted: true,
+      value: { memoryHidden: true, version: conversation.version + 1 },
+    });
+    expect({ changes: changes(), revision: registry.revision }).toEqual(before);
+
+    expect(
+      registry.setConversationMemoryHidden(conversation.conversationId, conversation.version, false)
+    ).toEqual({ accepted: false, error: 'Conversation authority is stale or unavailable.' });
+    expect(registry.conversation(conversation.conversationId)?.memoryHidden).toBe(true);
+
+    const shown = registry.setConversationMemoryHidden(
+      conversation.conversationId,
+      conversation.version + 1,
+      false
+    );
+    expect(shown.accepted && shown.value.version).toBe(conversation.version + 2);
+    expect(shown.accepted && shown.value).not.toHaveProperty('memoryHidden');
+    expect(
+      new SourceAuthorityRegistry({ registryFile }).conversation(conversation.conversationId)
+    ).not.toHaveProperty('memoryHidden');
+  });
+
+  it('不存在的会话与 bot 会话拒绝切换', () => {
+    const root = temporary();
+    const registry = new SourceAuthorityRegistry({ registryFile: path.join(root, 'r.json') });
+    const home = registry.ensureBotHomeProject(path.join(root, 'home'));
+    if (!home) throw new Error('setup home');
+    const bot = registry.createBotConversation(home.projectId, {
+      botId: '33333333-3333-4333-8333-333333333333',
+      chatId: null,
+    });
+    if (!bot) throw new Error('setup bot');
+    const rejected = { accepted: false, error: 'Conversation authority is stale or unavailable.' };
+    expect(registry.setConversationMemoryHidden(bot.conversationId, bot.version, true)).toEqual(
+      rejected
+    );
+    expect(
+      registry.setConversationMemoryHidden('99999999-9999-4999-8999-999999999999', 1, true)
+    ).toEqual(rejected);
+    expect(registry.memoryHiddenSessionKeys().size).toBe(0);
+  });
+
+  it('隐身键集合含会话 id、当前 sessionFile 与全部旧代 jsonl；可见会话不在其中', () => {
+    const { root, registry, create } = setup();
+    const hidden = create(true);
+    const visible = create();
+    const model = { providerId: 'p', modelId: 'm' };
+    const gen1 = path.join(root, 'gen1.jsonl');
+    const gen2 = path.join(root, 'gen2.jsonl');
+    const gen3 = path.join(root, 'gen3.jsonl');
+    registry.markReady(hidden.conversationId, gen1, model);
+    registry.rotateSessionFile(hidden.conversationId, gen2);
+    registry.rotateSessionFile(hidden.conversationId, gen3);
+    registry.markReady(visible.conversationId, path.join(root, 'visible.jsonl'), model);
+
+    expect(registry.memoryHiddenSessionKeys()).toEqual(
+      new Set([hidden.conversationId, gen3, gen1, gen2])
+    );
+  });
+
+  it('分叉复制父会话正文，父会话隐身时分叉一起隐身；显式取消仍然生效', () => {
+    const { registry, create } = setup();
+    const source = create(true);
+    const forked = registry.createConversation({
+      requestId: 'fork',
+      projectId: source.projectId,
+      projectVersion: registry.project(source.projectId)!.version,
+      forkedFrom: { conversationId: source.conversationId, entryId: 'entry-1' },
+    });
+    if (!forked.accepted) throw new Error(forked.error);
+    expect(forked.value.memoryHidden).toBe(true);
+    expect(registry.memoryHiddenSessionKeys().has(forked.value.conversationId)).toBe(true);
+
+    const shown = registry.setConversationMemoryHidden(
+      forked.value.conversationId,
+      forked.value.version,
+      false
+    );
+    expect(shown.accepted && shown.value).not.toHaveProperty('memoryHidden');
+  });
+
+  it('可见会话的分叉保持可见', () => {
+    const { registry, create } = setup();
+    const source = create();
+    const forked = registry.createConversation({
+      requestId: 'fork',
+      projectId: source.projectId,
+      projectVersion: registry.project(source.projectId)!.version,
+      forkedFrom: { conversationId: source.conversationId, entryId: 'entry-1' },
+    });
+    if (!forked.accepted) throw new Error(forked.error);
+    expect(forked.value).not.toHaveProperty('memoryHidden');
+  });
+});

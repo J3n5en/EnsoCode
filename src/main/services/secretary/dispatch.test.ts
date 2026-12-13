@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseDispatchFile, parseProfile } from '@shared/secretary/parse';
 import type { DispatchBaseFacts } from '@shared/secretary/policy';
+import { TODO_IDLE_MS } from '@shared/secretary/todoExits';
 import type { ConversationAuthority, ProjectAuthority } from '@shared/types/agent';
 import type {
   CleanupItem,
@@ -5975,5 +5976,96 @@ describe('待办巡检后续修复', () => {
     expect(
       (await call(h.handlers.todo_item_dispatch, { todoId: 't4', sweepBatchId: 'x' })).ok
     ).toBe(true);
+  });
+
+  describe('每日待办巡查档位', () => {
+    const overdueTodo = (id = 't1'): SecretaryTodo => ({
+      id,
+      text: `活 ${id}`,
+      projectId: 'p1',
+      createdAt: 1,
+      updatedAt: 1,
+      dueAt: NOW - 5,
+    });
+    const idleTodo = (id = 't1'): SecretaryTodo => ({
+      id,
+      text: `旧活 ${id}`,
+      projectId: 'p1',
+      createdAt: 1,
+      updatedAt: NOW - TODO_IDLE_MS - 1,
+    });
+
+    it('只提醒档：巡检不派活，界面点派发照常放行', async () => {
+      const h = harness({
+        profile: profile({ todoSweepMode: 'notify' }),
+        todos: [overdueTodo()],
+      });
+      h.ports.lastSweepAt = () => NOW - 10;
+      h.handlers = createSecretaryDispatchHandlers(h.ports);
+
+      const auto = await call(h.handlers.todo_item_dispatch, {
+        todoId: 't1',
+        triageNote: '巡检处置',
+        sweepBatchId: 'x',
+      });
+      expect(auto.ok).toBe(false);
+      if (!auto.ok) expect(auto.error).toContain('sweep-notify-mode');
+      expect(h.created).toHaveLength(0);
+
+      const fromUi = await call(h.handlers.todo_item_dispatch, {
+        todoId: 't1',
+        _fromUi: true,
+      });
+      expect(fromUi.ok).toBe(true);
+      expect(h.created).toHaveLength(1);
+    });
+
+    it('自动档：到期/触发的待办照旧可派，额度规则不变', async () => {
+      const h = harness({
+        profile: profile({ todoSweepMode: 'auto' }),
+        todos: [overdueTodo()],
+      });
+      h.ports.lastSweepAt = () => NOW - 10;
+      h.handlers = createSecretaryDispatchHandlers(h.ports);
+      const res = await call(h.handlers.todo_item_dispatch, {
+        todoId: 't1',
+        triageNote: '巡检处置',
+        sweepBatchId: 'x',
+      });
+      expect(res.ok).toBe(true);
+      expect(h.created).toHaveLength(1);
+    });
+
+    it('自动档：巡检经手的长期未动待办只提示，工具层直接拦下', async () => {
+      const h = harness({
+        profile: profile({ todoSweepMode: 'auto' }),
+        todos: [idleTodo()],
+      });
+      h.ports.lastSweepAt = () => NOW - 10;
+      h.handlers = createSecretaryDispatchHandlers(h.ports);
+      const res = await call(h.handlers.todo_item_dispatch, {
+        todoId: 't1',
+        triageNote: '巡检处置',
+        sweepBatchId: 'x',
+      });
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error).toContain('sweep-idle-notify-only');
+      expect(h.created).toHaveLength(0);
+    });
+
+    it('自动档：用户点名要派的长期未动待办不受影响', async () => {
+      const h = harness({
+        profile: profile({ todoSweepMode: 'auto' }),
+        todos: [idleTodo()],
+      });
+      h.ports.lastSweepAt = () => NOW - 10;
+      h.handlers = createSecretaryDispatchHandlers(h.ports);
+      const res = await call(h.handlers.todo_item_dispatch, {
+        todoId: 't1',
+        triageNote: '用户要求现在派',
+      });
+      expect(res.ok).toBe(true);
+      expect(h.created).toHaveLength(1);
+    });
   });
 });

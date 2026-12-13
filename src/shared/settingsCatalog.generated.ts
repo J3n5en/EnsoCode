@@ -916,6 +916,21 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description:
       'Which sessions the secretary may message and stop without asking you first. Everything else still needs a confirmation card from the secretary.',
   },
+  { id: 'secretary.todo-sweep-enabled', category: 'secretary', title: 'Run the sweep every day' },
+  {
+    id: 'secretary.todo-sweep-mode',
+    category: 'secretary',
+    title: 'What the sweep may do',
+    description:
+      'Remind only lists the to-dos and waits for you: the secretary never dispatches on its own. Long-untouched to-dos are only ever listed, even in dispatch mode.',
+  },
+  {
+    id: 'secretary.todoSweep',
+    category: 'secretary',
+    title: 'Daily to-do sweep',
+    description:
+      'Every morning the secretary reviews fired, overdue and long-untouched to-dos. Off means the sweep never runs.',
+  },
   {
     id: 'secretary.tools',
     category: 'secretary',

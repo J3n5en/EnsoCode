@@ -945,6 +945,7 @@ export const IPC_PRODUCT_COVERAGE = {
   SOURCE_CONVERSATION_END: surfaces('conversations.delete'),
   SOURCE_CONVERSATION_REMOVE: surfaces('conversations.delete'),
   SOURCE_CONVERSATION_UPDATE_SELECTION: surfaces('conversations.set-model'),
+  SOURCE_CONVERSATION_SET_MEMORY_HIDDEN: surfaces('conversations.memory-hidden'),
   DIALOG_SELECT_DIRECTORY: surfaces('projects.add'),
   PROJECTS_GET_RECENT: surfaces('projects.recent'),
   PROJECTS_LIST_HOST_DIRS: surfaces('projects.add'),
