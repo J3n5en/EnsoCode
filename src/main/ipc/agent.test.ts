@@ -2679,6 +2679,26 @@ describe('压缩完成触发记忆整理', () => {
     expect(distill).not.toHaveBeenCalled();
   });
 
+  it('隐身会话的子会话压缩后也不蒸馏：权威表里只有父会话，标记沿它查', () => {
+    vi.spyOn(getSourceAuthorityRegistry()!, 'conversation').mockImplementation((id: string) =>
+      id === 'conv-1'
+        ? {
+            conversationId: 'conv-1',
+            projectId: 'p',
+            kind: 'root',
+            lifecycle: 'ready',
+            version: 1,
+            memoryHidden: true,
+          }
+        : undefined
+    );
+    const child = { sessionId: 'conv-1::cw-a', generation: 'g' };
+    emit({ type: 'compaction', state: 'end', identity: child });
+    emit({ type: 'parent-ended', identity: child });
+    expect(mocks.scheduleMemoryDistill).not.toHaveBeenCalled();
+    expect(distill).not.toHaveBeenCalled();
+  });
+
   it('隐身开关经 IPC 落到 Main 权威：隐身时撤检索索引且不蒸馏，取消隐身后结束会话照常蒸馏', () => {
     const userData = mkdtempSync(path.join(os.tmpdir(), 'enso-memory-hidden-'));
     vi.mocked(app.getPath).mockReturnValue(userData);

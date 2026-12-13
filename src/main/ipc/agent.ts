@@ -2087,8 +2087,10 @@ export async function readSessionHistoryStats(
  */
 function distillSessionMemory(identity: SessionIdentity) {
   const conversation = sourceAuthority?.conversation(identity.sessionId);
-  // 隐身会话永不蒸馏：不建 session_cursors，于是不进 dream、不进记忆文档、不进 FTS
-  if (conversation?.memoryHidden) return conversation.bot;
+  // 隐身会话永不蒸馏：不建 session_cursors，于是不进 dream、不进记忆文档、不进 FTS。
+  // 子会话（coworker / 委派 `parent::cw-x`）不挂在权威表上，隐身标记沿父会话查
+  const owner = conversation ?? sourceAuthority?.conversation(rootSessionId(identity));
+  if (owner?.memoryHidden) return conversation?.bot;
   const sessionFile = agentSessionIndex.sessionFile(identity);
   if (sessionFile) {
     const project = conversation ? sourceAuthority?.project(conversation.projectId) : undefined;
