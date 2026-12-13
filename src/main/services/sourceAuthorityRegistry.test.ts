@@ -1095,4 +1095,38 @@ describe('SourceAuthorityRegistry 隐身会话', () => {
       new Set([hidden.conversationId, gen3, gen1, gen2])
     );
   });
+
+  it('分叉复制父会话正文，父会话隐身时分叉一起隐身；显式取消仍然生效', () => {
+    const { registry, create } = setup();
+    const source = create(true);
+    const forked = registry.createConversation({
+      requestId: 'fork',
+      projectId: source.projectId,
+      projectVersion: registry.project(source.projectId)!.version,
+      forkedFrom: { conversationId: source.conversationId, entryId: 'entry-1' },
+    });
+    if (!forked.accepted) throw new Error(forked.error);
+    expect(forked.value.memoryHidden).toBe(true);
+    expect(registry.memoryHiddenSessionKeys().has(forked.value.conversationId)).toBe(true);
+
+    const shown = registry.setConversationMemoryHidden(
+      forked.value.conversationId,
+      forked.value.version,
+      false
+    );
+    expect(shown.accepted && shown.value).not.toHaveProperty('memoryHidden');
+  });
+
+  it('可见会话的分叉保持可见', () => {
+    const { registry, create } = setup();
+    const source = create();
+    const forked = registry.createConversation({
+      requestId: 'fork',
+      projectId: source.projectId,
+      projectVersion: registry.project(source.projectId)!.version,
+      forkedFrom: { conversationId: source.conversationId, entryId: 'entry-1' },
+    });
+    if (!forked.accepted) throw new Error(forked.error);
+    expect(forked.value).not.toHaveProperty('memoryHidden');
+  });
 });

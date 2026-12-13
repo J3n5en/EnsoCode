@@ -402,6 +402,11 @@ export class SourceAuthorityRegistry {
           : { accepted: false, error: 'Conversation authority is stale or unavailable.' };
       }
     }
+    // 分叉会复制父会话的正文到新 jsonl：父会话隐身就连同分叉一起隐，否则那段正文
+    // 会顺着分叉重新进记忆。用户仍可显式把分叉切回可见
+    const inheritsHidden =
+      request.forkedFrom !== undefined &&
+      this.conversations.get(request.forkedFrom.conversationId)?.memoryHidden === true;
     const value: ConversationAuthority = {
       conversationId: request.conversationId ?? this.randomUuid(),
       projectId: project.projectId,
@@ -409,7 +414,7 @@ export class SourceAuthorityRegistry {
       lifecycle: 'draft',
       version: 1,
       ...(request.forkedFrom ? { forkedFrom: { ...request.forkedFrom } } : {}),
-      ...(request.memoryHidden ? { memoryHidden: true as const } : {}),
+      ...(request.memoryHidden || inheritsHidden ? { memoryHidden: true as const } : {}),
     };
     this.conversations.set(value.conversationId, value);
     this.commit();
