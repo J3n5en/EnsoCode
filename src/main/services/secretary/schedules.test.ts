@@ -10,6 +10,7 @@ import {
   createSecretaryScheduleHandlers,
   DAILY_BRIEF_ID,
   fireDue,
+  isTodoSweepDue,
   listSchedules,
   nextRunAt,
   removeSchedule,
@@ -370,6 +371,25 @@ describe('系统定时', () => {
     expect(h.state.schedules).toEqual([
       expect.objectContaining({ id: 'system:todo-sweep', system: 'todo-sweep' }),
     ]);
+  });
+
+  it('巡检时刻之后才注册（关掉再打开）当天不再补跑一轮，下次排到明天', () => {
+    const h = harness([], at(8));
+    syncSystemSchedules(h.ports, profile(), []);
+    // 早上 09:00 正常跑过一轮
+    const ran = fireDue(h.state.schedules, at(9));
+    expect(ran.updates.map((update) => update.scheduleId)).toEqual(['system:todo-sweep']);
+    h.state.schedules = ran.schedules;
+
+    // 10:05 关掉再打开：这条定时是 10:05 才注册的，当天不该再来一轮
+    h.state.now = at(10, 5);
+    syncSystemSchedules(h.ports, profile({ todoSweepMode: 'off' }), []);
+    expect(h.state.schedules.map((s) => s.id)).not.toContain('system:todo-sweep');
+    syncSystemSchedules(h.ports, profile({ todoSweepMode: 'auto' }), []);
+    const sweep = h.state.schedules.find((s) => s.id === 'system:todo-sweep');
+    expect(sweep && isTodoSweepDue(sweep, at(10, 5))).toEqual({ due: false, catchup: false });
+    expect(fireDue(h.state.schedules, at(10, 5)).updates).toEqual([]);
+    expect(sweep && nextRunAt(sweep, at(10, 5))).toBe(at(9, 0, 14));
   });
 
   it('改时间时更新 cron 并保留创建时间', () => {
