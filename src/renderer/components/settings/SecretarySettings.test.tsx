@@ -39,7 +39,26 @@ vi.mock('@/components/secretary/SecretaryDeleteDialog', () => ({
   },
 }));
 vi.mock('./PresetsSettings', () => ({ PickList: () => null }));
-/** base-ui 勾选框在 linkedom 里点不动：换成同语义的按钮 */
+/** base-ui 开关与勾选框要点 PointerEvent，在 linkedom 里点不动：换成同语义的按钮 */
+vi.mock('@/components/ui/switch', () => ({
+  Switch: ({
+    checked,
+    disabled,
+    onCheckedChange,
+  }: {
+    checked?: boolean;
+    disabled?: boolean;
+    onCheckedChange?: (checked: boolean) => void;
+  }) => (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={Boolean(checked)}
+      disabled={disabled}
+      onClick={() => onCheckedChange?.(!checked)}
+    />
+  ),
+}));
 vi.mock('@/components/ui/checkbox', () => ({
   Checkbox: ({
     checked,
@@ -231,6 +250,55 @@ describe('设置 → 秘书：同时运行的派发会话上限', () => {
     expect(getTranslation('zh', DESCRIPTION)).toBe(
       '秘书最多同时运行几个派发会话，超出的派发会排队，有空位时自动开始。'
     );
+  });
+});
+
+describe('设置 → 秘书：每日待办巡查', () => {
+  const TOGGLE_ROW = '[data-settings-row="secretary.todo-sweep-enabled"]';
+  const MODE_ROW = '[data-settings-row="secretary.todo-sweep-mode"]';
+
+  const modeOptions = () =>
+    [...container.querySelectorAll(`${MODE_ROW} button`)] as HTMLButtonElement[];
+  const selectedMode = () =>
+    modeOptions()
+      .filter((button) => button.getAttribute('aria-pressed') === 'true')
+      .map((button) => button.textContent);
+  const sweepProfile = (mode?: 'auto' | 'notify' | 'off'): SecretaryProfile => ({
+    ...profile(3),
+    ...(mode ? { todoSweepMode: mode } : {}),
+  });
+  const toggleState = () =>
+    container.querySelector(`${TOGGLE_ROW} [role="switch"]`)?.getAttribute('aria-checked');
+
+  it('默认开着并按自动派发，说明写清只提醒档不自动派活', async () => {
+    api.getProfile.mockResolvedValue({ ok: true, profile: sweepProfile(), persona: '' });
+    await mount();
+    expect(toggleState()).toBe('true');
+    expect(selectedMode()).toEqual(['Dispatch on its own']);
+    expect(container.querySelector(MODE_ROW)?.textContent).toContain(
+      'the secretary never dispatches on its own'
+    );
+  });
+
+  it('选「只提醒」只存档位，开关仍开着', async () => {
+    api.getProfile.mockResolvedValue({ ok: true, profile: sweepProfile('auto'), persona: '' });
+    api.saveProfile.mockResolvedValue({ ok: true, profile: sweepProfile('notify'), persona: '' });
+    await mount();
+    await act(async () => modeOptions()[1]?.click());
+    expect(api.saveProfile).toHaveBeenCalledWith({ todoSweepMode: 'notify' }, undefined);
+    expect(selectedMode()).toEqual(['Remind only']);
+    expect(toggleState()).toBe('true');
+  });
+
+  it('关掉开关存 off，档位跟着显示关', async () => {
+    api.getProfile.mockResolvedValue({ ok: true, profile: sweepProfile('notify'), persona: '' });
+    api.saveProfile.mockResolvedValue({ ok: true, profile: sweepProfile('off'), persona: '' });
+    await mount();
+    expect(toggleState()).toBe('true');
+    const toggle = container.querySelector(`${TOGGLE_ROW} [role="switch"]`) as HTMLElement | null;
+    await act(async () => toggle?.click());
+    expect(api.saveProfile).toHaveBeenCalledWith({ todoSweepMode: 'off' }, undefined);
+    expect(selectedMode()).toEqual(['Off']);
   });
 });
 

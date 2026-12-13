@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { nextRun, parseCron } from '@shared/bots/cron';
 import { parseScheduleText } from '@shared/bots/routineSchedule';
 import { localDateKey } from '@shared/secretary/todoExits';
+import { todoSweepEnabled, todoSweepModeOf } from '@shared/secretary/todoSweepMode';
 import type {
   SecretaryAuditEntry,
   SecretaryProfile,
@@ -270,7 +271,8 @@ export function syncSystemSchedules(
     });
   }
 
-  if (profile) {
+  // 关掉「每日待办巡检」时整个系统定时都不注册：不只是跳过投递，面板里也看不到这条定时
+  if (profile && todoSweepEnabled(todoSweepModeOf(profile))) {
     const beforeSweep = previous.get(TODO_SWEEP_ID);
     desired.push({
       id: TODO_SWEEP_ID,

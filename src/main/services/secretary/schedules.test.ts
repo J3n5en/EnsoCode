@@ -351,6 +351,27 @@ describe('系统定时', () => {
     ]);
   });
 
+  it('关掉每日待办巡查后不再注册这条系统定时', () => {
+    const h = harness([], at(9));
+    syncSystemSchedules(h.ports, profile({ dailyBriefAt: '08:30' }), []);
+    expect(h.state.schedules.map((s) => s.id)).toContain('system:todo-sweep');
+
+    syncSystemSchedules(h.ports, profile({ todoSweepMode: 'off' }), []);
+    expect(h.state.schedules.map((s) => s.id)).not.toContain('system:todo-sweep');
+
+    // 重新打开：定时回来，早上的行为不变
+    syncSystemSchedules(h.ports, profile({ todoSweepMode: 'auto' }), []);
+    expect(h.state.schedules.map((s) => s.id)).toContain('system:todo-sweep');
+  });
+
+  it('只提醒档仍然注册这条系统定时：要按时把待办列给用户', () => {
+    const h = harness([], at(9));
+    syncSystemSchedules(h.ports, profile({ todoSweepMode: 'notify' }), []);
+    expect(h.state.schedules).toEqual([
+      expect.objectContaining({ id: 'system:todo-sweep', system: 'todo-sweep' }),
+    ]);
+  });
+
   it('改时间时更新 cron 并保留创建时间', () => {
     const h = harness([], at(9));
     syncSystemSchedules(h.ports, profile({ dailyBriefAt: '08:30' }), []);
