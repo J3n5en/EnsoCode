@@ -8183,6 +8183,7 @@ export class SessionSupervisor {
    * 会话标题总结：一次性补全，不建 AgentSession、不落盘。按 candidates 依次尝试（超时 60/120/180s 递增），
    * 任一候选产出合法标题即回 title-generated 并停止；全部失败回 title-failed，error 为最后一次失败原因。
    * 同一模型不重试：真机实测“模型不听 prompt”重试三次结果一样，换模型才有效。
+   * 回落到后面的候选必须留痕：首选就是用户设置的总结模型，静默换模型会让人以为设置没生效。
    */
   private async summarizeTitle(
     command: Extract<AgentCommand, { type: 'summarize-title' }>
@@ -8202,7 +8203,12 @@ export class SessionSupervisor {
         },
       ],
     };
-    let lastError = 'no candidates';
+    /** 逐候选的失败原因：既供 title-failed 取最后一条，也保证每个失败都落日志 */
+    const failures: string[] = [];
+    const fail = (reason: string): void => {
+      failures.push(reason);
+      console.warn(`[title-summary] ${command.conversationId} candidate failed: ${reason}`);
+    };
     for (const [index, candidate] of command.candidates.entries()) {
       const label = describeTitleModel(candidate);
       const timeoutMs = titleSummaryTimeoutMs(index);
@@ -8216,18 +8222,24 @@ export class SessionSupervisor {
           ...(reasoning ? { reasoning } : {}),
         });
         if (message.stopReason === 'aborted') {
-          lastError = `${label}: timed out after ${Math.round(timeoutMs / 1000)}s`;
+          fail(`${label}: timed out after ${Math.round(timeoutMs / 1000)}s`);
           continue;
         }
         if (message.stopReason === 'error') {
-          lastError = `${label}: ${message.errorMessage?.trim() || 'model error'}`;
+          fail(`${label}: ${message.errorMessage?.trim() || 'model error'}`);
           continue;
         }
         const title = extractTitle(message);
         const reject = titleRejectReason(title);
         if (reject) {
-          lastError = `${label}: ${reject}`;
+          fail(`${label}: ${reject}`);
           continue;
+        }
+        if (index > 0) {
+          // 标题不是首选模型写的：说出是哪个模型写的，用户才知道自己的总结模型没用上
+          console.warn(
+            `[title-summary] ${command.conversationId} titled by fallback ${label} after ${failures.length} candidate(s) failed`
+          );
         }
         this.options.emit({
           type: 'title-generated',
@@ -8236,7 +8248,7 @@ export class SessionSupervisor {
         });
         return;
       } catch (error) {
-        lastError = `${label}: ${toErrorMessage(error)}`;
+        fail(`${label}: ${toErrorMessage(error)}`);
       } finally {
         clearTimeout(timer);
       }
@@ -8244,7 +8256,7 @@ export class SessionSupervisor {
     this.options.emit({
       type: 'title-failed',
       conversationId: command.conversationId,
-      error: lastError,
+      error: failures.at(-1) ?? 'no candidates',
     });
   }
 }
