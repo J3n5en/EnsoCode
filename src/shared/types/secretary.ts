@@ -1,5 +1,6 @@
 import type { PendingReminderView } from '../reminders';
 import type { GoalResultView, NeedsUserAnswer } from '../secretary/goalResult';
+import type { TodoSweepMode } from '../secretary/todoSweepMode';
 import type { GoalUpstreamRetry } from '../upstreamRecovery';
 import type { ModelRef, ThinkingLevel } from './agent';
 import type { DemandMilestoneKind, DemandThreadStatus } from './demandThreads';
@@ -50,6 +51,11 @@ export interface SecretaryProfile {
   style: 'concise' | 'detailed';
   notify: 'needs-user' | 'with-done' | 'off';
   dailyBriefAt?: string;
+  /**
+   * 每日待办巡检的档位：auto 自动派发（每次最多 3 条）、notify 只提醒不派活、off 不跑。
+   * 缺省（字段不存在）是 auto，旧档案不会因为升级突然多派人。
+   */
+  todoSweepMode?: TodoSweepMode;
   /** 同一会话的普通回传合并窗口，毫秒。缺省 45 秒；可配 1–60 秒 */
   updateWindowMs?: number;
   updatedAt: number;

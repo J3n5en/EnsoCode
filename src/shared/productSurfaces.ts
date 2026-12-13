@@ -335,6 +335,11 @@ export const PRODUCT_SURFACE_INVENTORY = {
     kind: 'setting',
     label: 'Select conversation model',
   },
+  'conversations.memory-hidden': {
+    domain: 'conversations',
+    kind: 'setting',
+    label: 'Hide conversation from memory',
+  },
   'conversations.set-reasoning': {
     domain: 'conversations',
     kind: 'setting',

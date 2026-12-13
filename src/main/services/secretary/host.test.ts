@@ -59,6 +59,7 @@ interface Harness {
     enabled: boolean;
     patrolEnabled: boolean;
     notify: 'needs-user' | 'with-done' | 'off';
+    todoSweepMode?: 'auto' | 'notify' | 'off';
     schedules: SecretarySchedule[];
     todos: SecretaryTodo[];
     briefAt?: string;
@@ -149,6 +150,7 @@ function harness(
         ...base,
         patrolEnabled: state.patrolEnabled,
         notify: state.notify,
+        ...(state.todoSweepMode ? { todoSweepMode: state.todoSweepMode } : {}),
         ...(state.briefAt ? { dailyBriefAt: state.briefAt } : {}),
       };
     },
@@ -2406,6 +2408,66 @@ describe('定时', () => {
     h.state.now = localAt(9);
     h.host.tick(localAt(9));
     expect(scheduleUpdates(h)).toHaveLength(1);
+  });
+
+  it('每日待办巡查关掉后：即便还有残留定时，到点也不投递', () => {
+    const h = harness({});
+    const idleTodo = {
+      id: 'td1',
+      text: '整理旧待办',
+      createdAt: 1,
+      updatedAt: localAt(9) - 8 * 24 * 60 * 60 * 1000,
+    };
+    h.state.todos = [idleTodo];
+    h.state.now = localAt(8);
+    h.host.tick(localAt(8));
+    expect(h.state.schedules.map((s) => s.id)).toContain('system:todo-sweep');
+
+    h.state.todoSweepMode = 'off';
+    h.state.now = localAt(9);
+    h.host.tick(localAt(9));
+    expect(scheduleUpdates(h)).toEqual([]);
+    // 关掉是改注册：这条系统定时本身也不在了
+    expect(h.state.schedules.map((s) => s.id)).not.toContain('system:todo-sweep');
+  });
+
+  it('只提醒档照常到点投递，但正文写清本轮不派活', () => {
+    const h = harness({});
+    h.state.todoSweepMode = 'notify';
+    h.state.todos = [
+      {
+        id: 'td1',
+        text: '整理旧待办',
+        createdAt: 1,
+        updatedAt: localAt(9) - 8 * 24 * 60 * 60 * 1000,
+      },
+    ];
+    h.state.now = localAt(8);
+    h.host.tick(localAt(8));
+    h.state.now = localAt(9);
+    h.host.tick(localAt(9));
+    const sweeps = scheduleUpdates(h).filter((u) => u.scheduleId === 'system:todo-sweep');
+    expect(sweeps).toHaveLength(1);
+    expect(sweeps[0].text).toContain('档位：只提醒不派活');
+    expect(sweeps[0].text).toContain('本轮只提醒、不派活');
+  });
+
+  it('关掉巡查后手动「立刻巡检」按只提醒跑，不偷偷派活', () => {
+    const h = harness({});
+    h.state.todoSweepMode = 'off';
+    h.state.todos = [
+      {
+        id: 'td1',
+        text: '整理旧待办',
+        createdAt: 1,
+        updatedAt: localAt(9) - 8 * 24 * 60 * 60 * 1000,
+      },
+    ];
+    h.state.now = localAt(9);
+    expect(h.host.triggerSweepNow(localAt(9))).toEqual({ triggered: true, count: 1 });
+    const sweeps = scheduleUpdates(h).filter((u) => u.scheduleId === 'system:todo-sweep');
+    expect(sweeps).toHaveLength(1);
+    expect(sweeps[0].text).toContain('档位：只提醒不派活');
   });
 
   it('待办到期时进回传队列，提醒不会在到点前被重算删掉', () => {

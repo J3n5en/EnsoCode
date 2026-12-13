@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { parseProfile, parseProfileDraft } from '@shared/secretary/parse';
+import { DEFAULT_TODO_SWEEP_MODE } from '@shared/secretary/todoSweepMode';
 import type {
   SecretaryAuditEntry,
   SecretaryDispatchFile,
@@ -92,6 +93,8 @@ function mergeProfile(
   // 和读盘口径一致：空的信任名单不落盘
   if (merged.trustedPluginIds?.length === 0) delete merged.trustedPluginIds;
   if (merged.trustedToolNames?.length === 0) delete merged.trustedToolNames;
+  // 和读盘口径一致：默认档不落盘，切回自动就把字段清掉
+  if (merged.todoSweepMode === DEFAULT_TODO_SWEEP_MODE) delete merged.todoSweepMode;
   if (addressAs === null) delete merged.addressAs;
   else if (addressAs) merged.addressAs = addressAs;
   if (dailyBriefAt === null) delete merged.dailyBriefAt;
@@ -338,6 +341,9 @@ function profileChanges(
   if (draft.replyLanguage) put('replyLanguage', before?.replyLanguage ?? null, draft.replyLanguage);
   if (draft.style) put('style', before?.style ?? null, draft.style);
   if (draft.notify) put('notify', before?.notify ?? null, draft.notify);
+  if (draft.todoSweepMode) {
+    put('todoSweepMode', before?.todoSweepMode ?? null, draft.todoSweepMode);
+  }
   if ('dailyBriefAt' in draft)
     put('dailyBriefAt', before?.dailyBriefAt ?? null, draft.dailyBriefAt ?? null);
   if ('defaultProjectDir' in draft) {

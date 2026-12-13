@@ -148,7 +148,7 @@ import {
   staleArchivedConversationIdsToDelete,
   staleUnarchivedConversationIds,
 } from './pinned';
-import { remapConversationProjectIds } from './projectAuthorityRemap';
+import { applyConversationAuthorityProjection } from './projectAuthorityRemap';
 import {
   applyAgentEvent,
   applyDispatchEvent,
@@ -366,6 +366,8 @@ export interface Conversation extends SessionProjection {
   archivedAt?: number;
   /** 静音：不再发系统通知、提示音和配对推送。随 partialize 持久化；归档或删除时清掉 */
   muted?: boolean;
+  /** 隐身：永不进记忆。Main 权威持有，这里只是投影镜像供侧栏展示；不随 partialize 持久化 */
+  memoryHidden?: boolean;
   /**
    * 最后活跃时刻（最后一条消息的 timestamp）。partialize 剥离 messages 前写入，
    * 重启后侧栏排序靠它——否则回落 createdAt，「昨晚建、今早用」的会话会掉序消失
@@ -508,6 +510,8 @@ interface SessionsState {
       worktreeFromConversationId?: string;
       /** 插件建会话时指定预设；缺省跟设置里的默认预设 */
       presetId?: string;
+      /** 新会话一建即隐身（预留入口，暂无 UI 使用） */
+      memoryHidden?: boolean;
     }
   ): Promise<string | null>;
   /** 会话切到隔离 worktree（composer 选择器/右键菜单入口）。
@@ -539,6 +543,8 @@ interface SessionsState {
   togglePinConversation(id: string): void;
   /** 切换会话静音：只停推送和系统通知 */
   toggleMuteConversation(id: string): void;
+  /** 切换隐身：Main 持有权威值，成功后本地立即镜像；广播到达后同值覆盖 */
+  setConversationMemoryHidden(id: string, hidden: boolean): Promise<boolean>;
   /** 手动改会话标题（侧栏 / tab 双击或右键） */
   renameConversation(id: string, title: string): void;
   /** 标题总结失败后手动重试（侧栏红叹号）：有最近回合 digest 走 rolling，否则退 initial */
@@ -3099,6 +3105,7 @@ export const useSessionsStore = create<SessionsState>()(
                     !conversation.parentId &&
                     !conversation.historyOnly &&
                     conversation.archived !== true &&
+                    (conversation.memoryHidden === true) === (options?.memoryHidden === true) &&
                     !conversation.sessionFile &&
                     conversation.messages.length === 0 &&
                     !conversation.title
@@ -3123,6 +3130,7 @@ export const useSessionsStore = create<SessionsState>()(
             projectId,
             projectVersion: project.version,
             ...(options?.forkedFrom ? { forkedFrom: options.forkedFrom } : {}),
+            ...(options?.memoryHidden ? { memoryHidden: true } : {}),
           });
           if (!created.accepted) return null;
           const id = created.value.conversationId;
@@ -3184,6 +3192,7 @@ export const useSessionsStore = create<SessionsState>()(
             ),
             ...defaultPreset,
             ...(worktree ? { worktree } : {}),
+            ...(options?.memoryHidden ? { memoryHidden: true } : {}),
             ...(options?.forkedFrom
               ? {
                   forkedFromConversationId: options.forkedFrom.conversationId,
@@ -3289,6 +3298,31 @@ export const useSessionsStore = create<SessionsState>()(
           const muted = conversation.muted !== true;
           set((state) => patch(state, id, { muted: muted ? true : undefined }));
           publishSessionMuted(id, muted);
+        },
+
+        async setConversationMemoryHidden(id, hidden) {
+          // 失败（权威里没有这条、版本过期、IPC 出错）一律返回 false，本地镜像不动
+          try {
+            const authority = (await window.electronAPI.sourceAuthority.read()).conversations.find(
+              (conversation) => conversation.conversationId === id
+            );
+            if (!authority) return false;
+            const result = await window.electronAPI.sourceAuthority.setConversationMemoryHidden({
+              requestId: crypto.randomUUID(),
+              conversationId: id,
+              version: authority.version,
+              memoryHidden: hidden,
+            });
+            if (!result.accepted) return false;
+            set((state) =>
+              state.conversations[id]
+                ? patch(state, id, { memoryHidden: hidden ? true : undefined })
+                : state
+            );
+            return true;
+          } catch {
+            return false;
+          }
         },
 
         renameConversation(id, title) {
@@ -5112,7 +5146,7 @@ export const useSessionsStore = create<SessionsState>()(
           viewed ? { bodySessionId: viewed } : undefined
         );
         armColdEvictTimer();
-        void syncConversationProjectIds()
+        void syncConversationAuthorityProjection()
           .then(() => useSessionsStore.getState().refreshWorktreeStatuses())
           .catch(() => {});
       },
@@ -5122,17 +5156,17 @@ export const useSessionsStore = create<SessionsState>()(
 
 installRemoteActiveMemory(useSessionsStore);
 
-async function syncConversationProjectIds(): Promise<void> {
+async function syncConversationAuthorityProjection(): Promise<void> {
   const authority = await readSharedSourceAuthority();
   const conversations = useSessionsStore.getState().conversations;
-  const next = remapConversationProjectIds(conversations, authority.conversations);
+  const next = applyConversationAuthorityProjection(conversations, authority.conversations);
   if (next !== conversations) useSessionsStore.setState({ conversations: next });
 }
 
 window.electronAPI.sourceAuthority.onChanged((projection) => {
   noteSourceAuthorityProjection(projection);
   const conversations = useSessionsStore.getState().conversations;
-  const next = remapConversationProjectIds(conversations, projection.conversations);
+  const next = applyConversationAuthorityProjection(conversations, projection.conversations);
   if (next !== conversations) useSessionsStore.setState({ conversations: next });
   const viewed = viewedFromState(useSessionsStore.getState());
   if (viewed) void ensurePriorGenerations(viewed);

@@ -38,6 +38,11 @@ import {
 } from '@shared/secretary/silence';
 import { TODO_DUE_FIRED_TEXT } from '@shared/secretary/todoExits';
 import {
+  sweepModeForManual,
+  todoSweepEnabled,
+  todoSweepModeOf,
+} from '@shared/secretary/todoSweepMode';
+import {
   type AskRelatesTo,
   type RendererAgentEvent,
   STALE_SESSION_ERROR,
@@ -1316,6 +1321,9 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
     }
 
     for (const update of deferredSweeps) {
+      // 关掉「每日待办巡检」后，即便档案刚改、系统定时还没来得及重算，残留的那条也不投递
+      const sweepMode = todoSweepModeOf(ports.profile());
+      if (!todoSweepEnabled(sweepMode)) continue;
       // 同一分钟已经由 system:todo:<id> 刚投出去的待办不再重复塞进巡检清单
       const eligible = todos.filter((todo) => !justFiredTodoIds.has(todo.id));
       const selection = selectSweepTodos(eligible, (todo) => phaseOfTodo(file, rows, todo), now);
@@ -1323,7 +1331,7 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
       if (selection.items.length === 0) continue;
       const prevSweep = beforeSchedules.find((s) => s.id === TODO_SWEEP_ID);
       const catchup = prevSweep ? isTodoSweepDue(prevSweep, now).catchup : false;
-      const { prompt } = buildTodoSweepPrompt(selection, now, { catchup });
+      const { prompt } = buildTodoSweepPrompt(selection, now, { catchup, mode: sweepMode });
       queuedUpdates.push({ ...update, text: prompt });
     }
     if (todosDirty) ports.saveTodos(todos);
@@ -2170,7 +2178,10 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
         now
       );
       if (selection.items.length === 0) return { triggered: false, count: 0 };
-      const { prompt } = buildTodoSweepPrompt(selection, now, { manual: true });
+      const { prompt } = buildTodoSweepPrompt(selection, now, {
+        manual: true,
+        mode: sweepModeForManual(todoSweepModeOf(ports.profile())),
+      });
       const update: SecretaryUpdate = {
         key: `schedule-now:${TODO_SWEEP_ID}:${now}`,
         at: now,
