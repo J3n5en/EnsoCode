@@ -70,12 +70,26 @@ export function isTodoSweepDue(
   ) {
     return { due: false, catchup: false };
   }
-  const scheduledToday = todaySweepTime(schedule.cron, now);
+  const scheduledToday = sweepTodayAt(schedule.cron, schedule, now);
   if (scheduledToday === undefined || now < scheduledToday) {
     return { due: false, catchup: false };
   }
   // 晚于预定时间 10 分钟以上视作开机补跑
   return { due: true, catchup: now - scheduledToday >= 10 * 60 * 1000 };
+}
+
+/**
+ * 今天这条巡检该在几点跑。当天巡检时刻之后才注册的定时（关掉再打开、第一次建档）
+ * 在那一刻还不存在，不算漏跑：否则同一个早上会补跑第二轮。
+ */
+function sweepTodayAt(
+  cronExpr: string,
+  schedule: Pick<SecretarySchedule, 'createdAt'>,
+  now: number
+): number | undefined {
+  const todayAt = todaySweepTime(cronExpr, now);
+  if (todayAt === undefined || schedule.createdAt > todayAt) return undefined;
+  return todayAt;
 }
 
 export function todoReminderId(todoId: string): string {
@@ -126,7 +140,7 @@ export function nextRunAt(schedule: SecretarySchedule, now = Date.now()): number
   const cron = cronOf(schedule);
   if (!cron) return undefined;
   if (schedule.system === 'todo-sweep' && 'cron' in schedule && schedule.cron) {
-    const todayAt = todaySweepTime(schedule.cron, now);
+    const todayAt = sweepTodayAt(schedule.cron, schedule, now);
     const ranToday =
       schedule.lastFiredAt !== undefined &&
       localDateKey(schedule.lastFiredAt) === localDateKey(now);

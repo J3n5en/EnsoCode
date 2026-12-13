@@ -378,7 +378,9 @@ describe('系统定时', () => {
     syncSystemSchedules(h.ports, profile(), []);
     // 早上 09:00 正常跑过一轮
     const ran = fireDue(h.state.schedules, at(9));
-    expect(ran.updates.map((update) => update.scheduleId)).toEqual(['system:todo-sweep']);
+    expect(ran.updates.map((update) => ('scheduleId' in update ? update.scheduleId : ''))).toEqual([
+      'system:todo-sweep',
+    ]);
     h.state.schedules = ran.schedules;
 
     // 10:05 关掉再打开：这条定时是 10:05 才注册的，当天不该再来一轮
