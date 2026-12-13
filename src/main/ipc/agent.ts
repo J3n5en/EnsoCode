@@ -64,6 +64,7 @@ import {
   parseAgentCommand,
   parseConversationAuthorityRequest,
   parseCreateConversationAuthorityRequest,
+  parseSetConversationMemoryHiddenRequest,
   parseTitleSummaryInput,
   parseUpdateConversationSelectionRequest,
   type RendererAgentEvent,
@@ -241,6 +242,7 @@ import {
   invokeMemory,
   rootSessionId,
   scheduleMemoryDistill,
+  setMemoryHiddenSessionKeysProvider,
   setMemoryProjectRootResolver,
 } from '../services/memoryHost';
 import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
@@ -2085,6 +2087,8 @@ export async function readSessionHistoryStats(
  */
 function distillSessionMemory(identity: SessionIdentity) {
   const conversation = sourceAuthority?.conversation(identity.sessionId);
+  // 隐身会话永不蒸馏：不建 session_cursors，于是不进 dream、不进记忆文档、不进 FTS
+  if (conversation?.memoryHidden) return conversation.bot;
   const sessionFile = agentSessionIndex.sessionFile(identity);
   if (sessionFile) {
     const project = conversation ? sourceAuthority?.project(conversation.projectId) : undefined;
@@ -2539,6 +2543,7 @@ export function registerAgentHandlers(): void {
       broadcastToRenderers(IPC_CHANNELS.SOURCE_AUTHORITY_CHANGED, projection);
     },
   });
+  setMemoryHiddenSessionKeysProvider(() => sourceAuthority?.memoryHiddenSessionKeys() ?? new Set());
   sourceAuthority.ensureScratchProject(path.join(app.getPath('userData'), 'scratch'));
   setMemoryProjectRootResolver((spaceId) => {
     if (!spaceId.startsWith('proj:')) return null;
@@ -3501,6 +3506,19 @@ export function registerAgentHandlers(): void {
       return result;
     }
   );
+  ipcMain.handle(IPC_CHANNELS.SOURCE_CONVERSATION_SET_MEMORY_HIDDEN, (event, request: unknown) => {
+    const parsed = parseSetConversationMemoryHiddenRequest(request);
+    if (!parsed || !isMainRenderer(event.sender.id))
+      return { accepted: false, error: 'Invalid conversation request.' };
+    const result = sourceAuthority!.setConversationMemoryHidden(
+      parsed.conversationId,
+      parsed.version,
+      parsed.memoryHidden
+    );
+    // 撤掉检索索引与水位（session_cursors / FTS），已提取的 L1 记忆笔记保留
+    if (result.accepted && parsed.memoryHidden) forgetMemorySession(parsed.conversationId);
+    return result;
+  });
 
   ipcMain.handle(IPC_CHANNELS.AGENT_TYPES_REGISTRY_LIST, () => agentTypeRegistrySnapshot());
 

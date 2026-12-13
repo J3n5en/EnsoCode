@@ -897,6 +897,91 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
     }
   });
 
+  it('隐身会话在 session_search / transcript_list / transcript_read 里都不可见，按 id 或 jsonl 路径都能排除', async () => {
+    const root = makeTempDir('enso-memv2-hidden-');
+    const memRoot = path.join(root, 'memory');
+    const sessionsDir = path.join(root, 'sessions');
+    const seed = (id: string, text: string) => {
+      const file = path.join(sessionsDir, `${id}.jsonl`);
+      writeJsonl(
+        file,
+        [
+          {
+            id: `${id}-u1`,
+            type: 'message',
+            timestamp: '2026-11-25T10:00:00Z',
+            message: { role: 'user', content: text },
+          },
+        ],
+        '2026-11-25T10:01:00Z'
+      );
+      return file;
+    };
+    const hiddenFile = seed('sess-hidden', '隐身里聊过 ZEBRA_TOKEN 的部署细节');
+    seed('sess-visible', '公开会话也聊过 ZEBRA_TOKEN 的发布流程');
+    let hidden: ReadonlySet<string> = new Set();
+    const svc = new MemoryV2Service({
+      memoryRoot: () => memRoot,
+      sessionsDir: () => sessionsDir,
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+      memoryHiddenSessionKeys: () => hidden,
+    });
+    const scope = { projectId: 'alpha' };
+    const visibleIds = async () => {
+      const search = (await svc.invokeTool('session_search', { query: 'ZEBRA_TOKEN' }, scope)) as {
+        hits: { sessionId: string }[];
+      };
+      const list = (await svc.invokeTool('transcript_list', {}, scope)) as {
+        sessions: { sessionId: string }[];
+      };
+      const read = (await svc.invokeTool(
+        'transcript_read',
+        { sessionId: 'sess-hidden' },
+        scope
+      )) as { found: boolean };
+      return {
+        search: [...new Set(search.hits.map((hit) => hit.sessionId))].sort(),
+        list: list.sessions.map((session) => session.sessionId).sort(),
+        hiddenReadable: read.found,
+      };
+    };
+
+    try {
+      const insert = svc.getStore().db.prepare(
+        `INSERT INTO session_cursors (session_id, space_id, session_file, stage1_status, rollout_summary, updated_at)
+           VALUES (?, 'proj:alpha', ?, 'done', NULL, '2026-11-25T10:05:00Z')`
+      );
+      insert.run('sess-hidden', hiddenFile);
+      insert.run('sess-visible', path.join(sessionsDir, 'sess-visible.jsonl'));
+
+      const everything = {
+        search: ['sess-hidden', 'sess-visible'],
+        list: ['sess-hidden', 'sess-visible'],
+        hiddenReadable: true,
+      };
+      const withoutHidden = {
+        search: ['sess-visible'],
+        list: ['sess-visible'],
+        hiddenReadable: false,
+      };
+
+      expect(await visibleIds()).toEqual(everything);
+      hidden = new Set(['sess-hidden']);
+      expect(await visibleIds()).toEqual(withoutHidden);
+      // 换代后的旧 jsonl：session_cursors 里登记的 id 与会话 id 不同，按路径也要排除
+      hidden = new Set([hiddenFile]);
+      expect(await visibleIds()).toEqual(withoutHidden);
+      // 取消隐身：同一服务立刻恢复可见
+      hidden = new Set();
+      expect(await visibleIds()).toEqual(everything);
+    } finally {
+      svc.close();
+    }
+  });
+
   it('does not silently promote observed docs to user_stated on agent memory_write upsert', async () => {
     const root = makeTempDir('enso-memv2-source-');
     const svc = new MemoryV2Service({

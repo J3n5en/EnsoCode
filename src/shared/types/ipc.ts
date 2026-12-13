@@ -481,6 +481,7 @@ export const IPC_CHANNELS = {
   SOURCE_CONVERSATION_END: 'source-authority:conversation-end',
   SOURCE_CONVERSATION_REMOVE: 'source-authority:conversation-remove',
   SOURCE_CONVERSATION_UPDATE_SELECTION: 'source-authority:conversation-update-selection',
+  SOURCE_CONVERSATION_SET_MEMORY_HIDDEN: 'source-authority:conversation-set-memory-hidden',
 
   // 原生对话框
   DIALOG_SELECT_DIRECTORY: 'dialog:select-directory',

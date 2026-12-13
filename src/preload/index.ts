@@ -193,6 +193,7 @@ import {
   type RemoveProjectAuthorityRequest,
   type RendererAgentEvent,
   type SelectProjectAuthorityRequest,
+  type SetConversationMemoryHiddenRequest,
   type SourceAuthorityProjection,
   type ThinkingLevel,
   type TitleSummaryInput,
@@ -1980,6 +1981,10 @@ const electronAPI = {
       request: UpdateConversationSelectionRequest
     ): Promise<AuthorityMutationResult<ConversationAuthorityProjection>> =>
       ipcRenderer.invoke(IPC_CHANNELS.SOURCE_CONVERSATION_UPDATE_SELECTION, request),
+    setConversationMemoryHidden: (
+      request: SetConversationMemoryHiddenRequest
+    ): Promise<AuthorityMutationResult<ConversationAuthorityProjection>> =>
+      ipcRenderer.invoke(IPC_CHANNELS.SOURCE_CONVERSATION_SET_MEMORY_HIDDEN, request),
   },
 
   proxy: {

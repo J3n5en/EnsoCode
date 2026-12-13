@@ -50,6 +50,8 @@ let autoDreamEnabled = false;
 let deepDreamEnabled = false;
 let projectRootResolver: ((spaceId: string) => string | null) | null = null;
 let idleDreamTimer: ReturnType<typeof setInterval> | null = null;
+let memoryHiddenSessionKeys: (() => ReadonlySet<string>) | undefined;
+const EMPTY_SESSION_KEYS: ReadonlySet<string> = new Set();
 
 /** 长会话既不结束也不压缩时，靠定时检查把已到门槛的待整理会话整理掉 */
 export const IDLE_DREAM_CHECK_INTERVAL_MS = 30 * 60_000;
@@ -83,6 +85,11 @@ export function setMemoryProjectRootResolver(
   resolver: ((spaceId: string) => string | null) | null
 ): void {
   projectRootResolver = resolver;
+}
+
+/** Main 装配：记忆读侧排除隐身会话（id 与其 jsonl 路径）。未装配时返回空集合 */
+export function setMemoryHiddenSessionKeysProvider(provider: () => ReadonlySet<string>): void {
+  memoryHiddenSessionKeys = provider;
 }
 
 export function setMemoryServiceProgressSink(_sink: ((progress: unknown) => void) | null): void {
@@ -145,6 +152,7 @@ export function getMemoryV2Service(): MemoryV2Service {
       isAutoDreamEnabled: () => autoDreamEnabled,
       isDeepDreamEnabled: () => deepDreamEnabled,
       projectRootResolver: (spaceId) => projectRootResolver?.(spaceId) ?? null,
+      memoryHiddenSessionKeys: () => memoryHiddenSessionKeys?.() ?? EMPTY_SESSION_KEYS,
     });
   }
   return serviceInstance;

@@ -70,6 +70,7 @@ const mocks = vi.hoisted(() => ({
   compactSession: vi.fn(() => ({ ok: true })),
   sessionFile: vi.fn((): string | undefined => undefined),
   scheduleMemoryDistill: vi.fn(async () => undefined),
+  forgetMemorySession: vi.fn(),
   getBotServices: vi.fn((): unknown => null),
   maybeNotifyBot: vi.fn(async (_event: { type: string }) => {}),
 }));
@@ -221,6 +222,7 @@ vi.mock('./settings', () => ({
 vi.mock('../services/memoryHost', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../services/memoryHost')>()),
   scheduleMemoryDistill: mocks.scheduleMemoryDistill,
+  forgetMemorySession: mocks.forgetMemorySession,
 }));
 vi.mock('./bots', async (importOriginal) => ({
   ...(await importOriginal<typeof import('./bots')>()),
@@ -2549,7 +2551,13 @@ describe('压缩完成触发记忆整理', () => {
     });
   });
 
-  const conversation = (bot?: { botId: string; chatId: string | null }) =>
+  const conversation = ({
+    bot,
+    memoryHidden,
+  }: {
+    bot?: { botId: string; chatId: string | null };
+    memoryHidden?: true;
+  } = {}) =>
     vi.spyOn(getSourceAuthorityRegistry()!, 'conversation').mockReturnValue({
       conversationId: 'conv-1',
       projectId: 'p',
@@ -2557,6 +2565,7 @@ describe('压缩完成触发记忆整理', () => {
       lifecycle: 'ready',
       version: 1,
       ...(bot ? { bot } : {}),
+      ...(memoryHidden ? { memoryHidden } : {}),
     });
 
   it('Code 会话：成功压缩后按增量水位蒸馏；失败 / 放弃 / 开始不触发', () => {
@@ -2591,7 +2600,7 @@ describe('压缩完成触发记忆整理', () => {
       { continueFromLastJob: true }
     );
     mocks.scheduleMemoryDistill.mockClear();
-    conversation({ botId: 'bot-a', chatId: 'chat-1' });
+    conversation({ bot: { botId: 'bot-a', chatId: 'chat-1' } });
     emit({ type: 'memory-distill-ready' });
     expect(distill).toHaveBeenCalledWith(expect.objectContaining({ conversationId: 'conv-1' }));
     expect(markCompacted).not.toHaveBeenCalled();
@@ -2639,7 +2648,7 @@ describe('压缩完成触发记忆整理', () => {
   });
 
   it('Bot 群聊会话：压缩后走 Bot 记忆整理并标记下次补群状态', () => {
-    conversation({ botId: 'bot-a', chatId: 'chat-1' });
+    conversation({ bot: { botId: 'bot-a', chatId: 'chat-1' } });
     emit({ type: 'compaction', state: 'end' });
     expect(distill).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -2652,14 +2661,75 @@ describe('压缩完成触发记忆整理', () => {
   });
 
   it('Bot 私聊会话：只整理记忆，不标记群状态', () => {
-    conversation({ botId: 'bot-a', chatId: null });
+    conversation({ bot: { botId: 'bot-a', chatId: null } });
     emit({ type: 'compaction', state: 'end' });
     expect(distill).toHaveBeenCalledTimes(1);
     expect(markCompacted).not.toHaveBeenCalled();
   });
 
+  it('隐身会话：结束、压缩完成、会中信号都不蒸馏，Code 记忆与 Bot 记忆都不写', () => {
+    conversation({ memoryHidden: true });
+    emit({ type: 'parent-ended' });
+    emit({ type: 'compaction', state: 'end' });
+    emit({ type: 'memory-distill-ready' });
+    conversation({ bot: { botId: 'bot-a', chatId: null }, memoryHidden: true });
+    emit({ type: 'compaction', state: 'end' });
+    emit({ type: 'memory-distill-ready' });
+    expect(mocks.scheduleMemoryDistill).not.toHaveBeenCalled();
+    expect(distill).not.toHaveBeenCalled();
+  });
+
+  it('隐身开关经 IPC 落到 Main 权威：隐身时撤检索索引且不蒸馏，取消隐身后结束会话照常蒸馏', () => {
+    const userData = mkdtempSync(path.join(os.tmpdir(), 'enso-memory-hidden-'));
+    vi.mocked(app.getPath).mockReturnValue(userData);
+    try {
+      mocks.handlers.clear();
+      registerAgentHandlers();
+      mocks.forgetMemorySession.mockClear();
+      const authority = getSourceAuthorityRegistry()!;
+      const scratch = authority.projection().projects.find((p) => p.kind === 'scratch')!;
+      const created = authority.createConversation({
+        requestId: 'create',
+        projectId: scratch.projectId,
+        projectVersion: scratch.version,
+      });
+      if (!created.accepted) throw new Error(created.error);
+      const sessionId = created.value.conversationId;
+      const at = { identity: { sessionId, generation: 'g' } };
+      const setHidden = (memoryHidden: boolean) =>
+        mocks.handlers.get(IPC_CHANNELS.SOURCE_CONVERSATION_SET_MEMORY_HIDDEN)!(
+          { sender: { id: 1 } },
+          {
+            requestId: `toggle-${memoryHidden}`,
+            conversationId: sessionId,
+            version: authority.conversation(sessionId)!.version,
+            memoryHidden,
+          }
+        );
+
+      expect(setHidden(true)).toMatchObject({ accepted: true, value: { memoryHidden: true } });
+      expect(mocks.forgetMemorySession).toHaveBeenCalledWith(sessionId);
+      emit({ type: 'parent-ended', ...at });
+      emit({ type: 'compaction', state: 'end', ...at });
+      expect(mocks.scheduleMemoryDistill).not.toHaveBeenCalled();
+
+      mocks.forgetMemorySession.mockClear();
+      expect(setHidden(false)).toMatchObject({ accepted: true });
+      expect(authority.conversation(sessionId)).not.toHaveProperty('memoryHidden');
+      expect(mocks.forgetMemorySession).not.toHaveBeenCalled();
+      emit({ type: 'parent-ended', ...at });
+      expect(mocks.scheduleMemoryDistill).toHaveBeenCalledWith(
+        expect.objectContaining({ sessionId, projectId: scratch.projectId }),
+        { continueFromLastJob: true }
+      );
+    } finally {
+      vi.mocked(app.getPath).mockReturnValue('/tmp');
+      rmSync(userData, { recursive: true, force: true });
+    }
+  });
+
   it('Bot 审批解决及会话结束事件也到达通知门，防止异步通知迟发', () => {
-    conversation({ botId: 'bot-a', chatId: 'chat-1' });
+    conversation({ bot: { botId: 'bot-a', chatId: 'chat-1' } });
     mocks.maybeNotifyBot.mockClear();
     emit({ type: 'approval-resolved', requestId: 'apr' });
     emit({ type: 'parent-ended', reason: 'ended' });
