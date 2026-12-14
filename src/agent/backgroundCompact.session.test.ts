@@ -542,6 +542,17 @@ function fileLists(details: unknown): { readFiles: unknown; modifiedFiles: unkno
   return (details ?? {}) as { readFiles: unknown; modifiedFiles: unknown };
 }
 
+function userEntryId(branch: SessionEntry[], text: string): string {
+  const entry = branch.find(
+    (item) =>
+      item.type === 'message' &&
+      item.message.role === 'user' &&
+      JSON.stringify(item.message.content).includes(text)
+  );
+  if (!entry) throw new Error(`no user entry containing ${text}`);
+  return entry.id;
+}
+
 it('standard: a swapped summary is not marked fromHook and the next compaction inherits its file lists', async () => {
   const h = await backgroundSession({ seed: seedReadSpec });
   h.summaryPlans.push({ text: 'BG SUMMARY' });
@@ -603,6 +614,38 @@ it('a summarizer that ignores abort still releases the slot on timeout and compa
   expect(h.summaryCalls).toHaveLength(1);
   expect(h.compactions()[0]?.summary).toContain('SYNC SUMMARY');
 }, 20_000);
+
+it('a context edit of a summarized entry falls back to the synchronous summary', async () => {
+  const h = await backgroundSession();
+  h.summaryPlans.push({ text: 'BG SUMMARY' });
+  await h.turn('turn A', AT_RATIO);
+  await h.settle();
+  h.manager.appendContextEdit(userEntryId(h.summaryCalls[0].branch, 'read the spec'), null);
+  await h.turn('crossing', OVER);
+  expect(h.compactions()[0]?.summary).toContain('SYNC SUMMARY');
+  expect(h.compactions()[0]?.summary).not.toContain('BG SUMMARY');
+}, 30_000);
+
+it('a context edit of an entry kept after the cut still adopts the prepared summary', async () => {
+  const h = await backgroundSession();
+  h.summaryPlans.push({ text: 'BG SUMMARY' });
+  await h.turn('turn A', AT_RATIO);
+  await h.settle();
+  h.manager.appendContextEdit(userEntryId(h.summaryCalls[0].branch, 'turn A'), null);
+  await h.turn('crossing', OVER);
+  expect(h.compactions()[0]?.summary).toContain('BG SUMMARY');
+}, 30_000);
+
+it('reloading the session aborts an in-flight background summary', async () => {
+  const h = await backgroundSession();
+  const gate = deferred();
+  h.summaryPlans.push({ text: 'BG SUMMARY', gate: gate.promise });
+  await h.turn('turn A', AT_RATIO);
+  expect(h.summaryCalls[0]?.signal?.aborted).toBe(false);
+  await h.session.reload();
+  expect(h.summaryCalls[0]?.signal?.aborted).toBe(true);
+  gate.resolve();
+}, 30_000);
 
 it('keeps the wrapped extension name', () => {
   const wrapped = withBackgroundCompaction(agyCompactGuardExtension, {
