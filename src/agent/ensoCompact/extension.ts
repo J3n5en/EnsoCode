@@ -126,8 +126,28 @@ async function summarizeHierarchical(
   }
 }
 
-export function createEnsoCompactHandler(options: EnsoCompactOptions = {}) {
-  return async (event: SessionBeforeCompactEvent, ctx: ExtensionContext) => {
+/** 处理器只用到这几项；后台压缩用启动时取好的同名对象调用 */
+export type CompactHandlerContext = Pick<
+  ExtensionContext,
+  'model' | 'modelRegistry' | 'sessionManager'
+>;
+
+/** 会话可见的副作用：取消原因与卡顿检查点。后台预备摘要时换成空操作 */
+export interface CompactCancelEffects {
+  record: typeof recordCompactCancel;
+  reset: typeof resetCompactCancel;
+}
+
+const SESSION_EFFECTS: CompactCancelEffects = {
+  record: recordCompactCancel,
+  reset: resetCompactCancel,
+};
+
+export function createEnsoCompactHandler(
+  options: EnsoCompactOptions = {},
+  effects: CompactCancelEffects = SESSION_EFFECTS
+) {
+  return async (event: SessionBeforeCompactEvent, ctx: CompactHandlerContext) => {
     const branch = asEntries(event.branchEntries ?? ctx.sessionManager.getBranch());
     if (branch.length < 3) return;
 
@@ -166,7 +186,7 @@ export function createEnsoCompactHandler(options: EnsoCompactOptions = {}) {
         savingBaseline: event.reason === 'manual' ? undefined : tokensBefore,
       });
       if ('fail' in cut) {
-        recordCompactCancel(
+        effects.record(
           ctx.sessionManager,
           {
             reason: cut.fail,
@@ -188,7 +208,7 @@ export function createEnsoCompactHandler(options: EnsoCompactOptions = {}) {
       keptId = cut.firstKeptEntryId;
       evicted = cut.evicted;
     }
-    resetCompactCancel(ctx.sessionManager);
+    effects.reset(ctx.sessionManager);
     const keptIndex = branch.findIndex((entry) => entry.id === keptId);
     const extra = origin >= 0 && keptIndex > origin ? branch.slice(origin, keptIndex) : [];
     let prepared: { facts: CompactFacts; transcript: string; chunks: MessageChunk[] };
