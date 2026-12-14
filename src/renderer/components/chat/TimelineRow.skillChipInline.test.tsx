@@ -10,7 +10,10 @@ vi.mock('@/stores/settings', () => ({
   useSettingsStore: (select: (state: object) => unknown) => select({}),
 }));
 vi.mock('@/stores/sessions', () => ({ useSessionsStore: () => null }));
-vi.mock('./Markdown', () => ({ Markdown: () => null }));
+vi.mock('./Markdown', () => ({
+  Markdown: () => null,
+  LocalFileTrigger: ({ children }: { children: unknown }) => children,
+}));
 
 const BLOCK_TAGS = new Set(['DIV', 'P', 'PRE', 'UL', 'OL', 'LI', 'BLOCKQUOTE', 'SECTION']);
 
@@ -90,5 +93,62 @@ describe('已发送消息里的技能胶囊与正文内联排版', () => {
     const doc = render(skillBlock('poteto-mode'));
     const bubble = doc.querySelector('[data-enso="message-user"]');
     expect(bubble?.textContent?.trim()).toBe('poteto-mode');
+  });
+});
+
+const chatRef = (title: string, file: string) =>
+  `[Referenced past chat "${title}" — transcript file: ${file} (pi session jsonl; read it if relevant)]`;
+
+/** 技能正文不外露：气泡里看不到 SKILL.md 内容和字面 </skill> */
+const expectNoSkillLeak = (doc: Document) => {
+  const text = doc.querySelector('[data-enso="message-user"]')?.textContent ?? '';
+  expect(text).not.toContain('</skill>');
+  expect(text).not.toContain('<skill');
+  expect(text).not.toContain('References are relative to');
+  expect(text).not.toContain('Referenced past chat');
+};
+
+describe('技能与引用同时使用时，技能仍折叠成胶囊', () => {
+  const history = chatRef('只读：排查 fseventsd 11G', '/s/fseventsd.jsonl');
+
+  it('技能 + 独占一段的历史会话引用：技能胶囊与会话胶囊都在，正文不外露', () => {
+    const doc = render(`${skillBlock('poteto-mode')}\n\n${history}`);
+    expectNoSkillLeak(doc);
+    chipOf(doc, 'poteto-mode');
+    chipOf(doc, '只读：排查 fseventsd 11G');
+  });
+
+  it('技能 + 正文 + 历史会话引用：正文照常显示', () => {
+    const doc = render(`${skillBlock('poteto-mode')}\n\n修一下这个\n\n${history}`);
+    expectNoSkillLeak(doc);
+    chipOf(doc, 'poteto-mode');
+    chipOf(doc, '只读：排查 fseventsd 11G');
+    expect(flowsInline(chipOf(doc, 'poteto-mode'), textOf(doc, '修一下这个'))).toBe(true);
+  });
+
+  it('多个技能 + 文件引用 + 历史会话引用', () => {
+    const doc = render(
+      `${skillBlock('a-skill')}\n\n${skillBlock('b-skill')}\n\n@src/main.ts\n${history}`
+    );
+    expectNoSkillLeak(doc);
+    chipOf(doc, 'a-skill');
+    chipOf(doc, 'b-skill');
+    chipOf(doc, 'main.ts');
+    chipOf(doc, '只读：排查 fseventsd 11G');
+  });
+
+  it('技能 + 独占一段的文件引用', () => {
+    const doc = render(`${skillBlock('poteto-mode')}\n\n@src/main.ts`);
+    expectNoSkillLeak(doc);
+    chipOf(doc, 'poteto-mode');
+    chipOf(doc, 'main.ts');
+  });
+
+  it('未展开的多个 /skill: + 历史会话引用：每个技能都是胶囊', () => {
+    const doc = render(`/skill:a-skill /skill:b-skill 做事\n\n${history}`);
+    expectNoSkillLeak(doc);
+    chipOf(doc, 'a-skill');
+    chipOf(doc, 'b-skill');
+    chipOf(doc, '只读：排查 fseventsd 11G');
   });
 });
