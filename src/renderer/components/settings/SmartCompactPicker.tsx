@@ -20,6 +20,7 @@ import {
   SettingsSelect,
   SettingsStepper,
   SettingsSubRow,
+  SettingsSwitch,
 } from './kit';
 import { NewSessionBadge } from './NewSessionBadge';
 
@@ -113,6 +114,46 @@ function ContinuousMemoryTriggerRows() {
   );
 }
 
+/** 标准 / 智能压缩的后台预备摘要。Codex 原生和持续记忆不走这条路径。 */
+function BackgroundCompactionRows() {
+  const { t } = useI18n();
+  const settings = useSettingsStore((state) => state.backgroundCompaction);
+  const setSettings = useSettingsStore((state) => state.setBackgroundCompaction);
+  return (
+    <div data-background-compaction={settings.enabled ? 'on' : 'off'}>
+      <SettingsSubRow
+        rowId="runtime.background-compaction"
+        label={t('Background compaction (experimental)')}
+        description={t(
+          'When context reaches the set share of the compaction threshold, a summary is prepared in the background while the conversation keeps going. At compaction time it is swapped in if that part of the conversation is unchanged; otherwise compaction runs as usual. Costs one extra summary request, which is wasted when discarded.'
+        )}
+      >
+        <SettingsSwitch
+          checked={settings.enabled}
+          onCheckedChange={(enabled) => setSettings({ enabled })}
+        />
+      </SettingsSubRow>
+      {settings.enabled && (
+        <SettingsSubRow
+          rowId="runtime.background-compaction-ratio"
+          label={t('Start at share of threshold (%)')}
+          description={t(
+            'Share of the auto-compaction threshold (window minus reserve) at which the background summary starts. Default 65%. Open conversations pick up changes when their next turn ends.'
+          )}
+        >
+          <SettingsStepper
+            value={Math.round(settings.ratio * 100)}
+            min={50}
+            max={90}
+            step={5}
+            onValueChange={(percent) => setSettings({ ratio: percent / 100 })}
+          />
+        </SettingsSubRow>
+      )}
+    </div>
+  );
+}
+
 /** 验证式智能压缩：策略 + 档位 + 独立摘要模型（null = 跟随当前会话模型）。 */
 export function SmartCompactPicker() {
   const { t } = useI18n();
@@ -176,6 +217,8 @@ export function SmartCompactPicker() {
           </SettingsRow>
         </div>
       )}
+
+      {(strategy === 'standard' || strategy === 'smart') && <BackgroundCompactionRows />}
 
       {strategy === 'continuous-memory' && <ContinuousMemoryTriggerRows />}
 

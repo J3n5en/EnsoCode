@@ -1,3 +1,4 @@
+import type { BackgroundCompaction } from '@shared/backgroundCompaction';
 import type { ContinuousMemoryTrigger } from '@shared/continuousMemoryTrigger';
 import { parseHTML } from 'linkedom';
 import { act, type ReactNode, useSyncExternalStore } from 'react';
@@ -32,6 +33,7 @@ function initialState() {
       ratio: 0.5,
       tokens: 81_000,
     } as ContinuousMemoryTrigger,
+    backgroundCompaction: { enabled: false, ratio: 0.65 } as BackgroundCompaction,
     setCompactStrategy: (compactStrategy: string) => store.set({ compactStrategy }),
     setSmartCompactModel: vi.fn(),
     setSmartCompactMode: vi.fn(),
@@ -39,6 +41,13 @@ function initialState() {
       store.set({
         continuousMemoryTrigger: {
           ...(store.state.continuousMemoryTrigger as ContinuousMemoryTrigger),
+          ...patch,
+        },
+      }),
+    setBackgroundCompaction: (patch: Partial<BackgroundCompaction>) =>
+      store.set({
+        backgroundCompaction: {
+          ...(store.state.backgroundCompaction as BackgroundCompaction),
           ...patch,
         },
       }),
@@ -123,7 +132,38 @@ vi.mock('./kit', () => {
         ))}
       </div>
     ),
-    SettingsStepper: ({ value }: { value: number }) => <output data-stepper={value} />,
+    SettingsStepper: ({
+      value,
+      onValueChange,
+      min,
+      max,
+      step,
+    }: {
+      value: number;
+      onValueChange?: (value: number) => void;
+      min?: number;
+      max?: number;
+      step?: number;
+    }) => (
+      <output data-stepper={value} data-min={min} data-max={max} data-step={step}>
+        <button type="button" data-step-up onClick={() => onValueChange?.(value + (step ?? 1))} />
+      </output>
+    ),
+    SettingsSwitch: ({
+      checked,
+      onCheckedChange,
+    }: {
+      checked: boolean;
+      onCheckedChange: (checked: boolean) => void;
+    }) => (
+      <button
+        type="button"
+        role="switch"
+        aria-checked={checked}
+        data-background-switch="true"
+        onClick={() => onCheckedChange(!checked)}
+      />
+    ),
   };
 });
 
@@ -178,5 +218,38 @@ describe('SmartCompactPicker continuous memory options', () => {
         'data-stepper'
       )
     ).toBe('81000');
+  });
+});
+
+describe('SmartCompactPicker background compaction', () => {
+  const switchRow = () => q('[data-settings-row="runtime.background-compaction"]');
+  const ratioRow = () => q('[data-settings-row="runtime.background-compaction-ratio"]');
+
+  it('标准与智能压缩显示开关，Codex 原生和持续记忆不显示', async () => {
+    expect(switchRow()).not.toBeNull();
+    expect(ratioRow()).toBeNull();
+
+    await click('[data-strategy="smart"]');
+    expect(switchRow()).not.toBeNull();
+
+    await click('[data-strategy="codex-native"]');
+    expect(switchRow()).toBeNull();
+    expect(ratioRow()).toBeNull();
+
+    await click('[data-strategy="continuous-memory"]');
+    expect(switchRow()).toBeNull();
+    expect(q('[data-continuous-memory-trigger]')).not.toBeNull();
+  });
+
+  it('打开后出现比例步进，步进把百分比写回 ratio', async () => {
+    await click('[data-background-switch="true"]');
+    const row = ratioRow();
+    const stepper = row?.querySelector('[data-stepper]');
+    expect(stepper?.getAttribute('data-stepper')).toBe('65');
+    expect(stepper?.getAttribute('data-min')).toBe('50');
+    expect(stepper?.getAttribute('data-max')).toBe('90');
+    expect(stepper?.getAttribute('data-step')).toBe('5');
+    await click('[data-settings-row="runtime.background-compaction-ratio"] [data-step-up]');
+    expect((harness.store.state.backgroundCompaction as BackgroundCompaction).ratio).toBe(0.7);
   });
 });

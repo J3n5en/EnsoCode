@@ -44,6 +44,8 @@ vi.mock('@/stores/settings', () => ({
       setSmartCompactEnabled: harness.setSmartCompactEnabled,
       setSmartCompactModel: harness.setSmartCompactModel,
       setSmartCompactMode: harness.setSmartCompactMode,
+      backgroundCompaction: { enabled: false, ratio: 0.65 },
+      setBackgroundCompaction: vi.fn(),
     }),
 }));
 

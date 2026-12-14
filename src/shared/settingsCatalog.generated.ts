@@ -802,6 +802,20 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   },
   { id: 'runtime.agent-runtime', category: 'runtime', title: 'Agent runtime' },
   {
+    id: 'runtime.background-compaction',
+    category: 'runtime',
+    title: 'Background compaction (experimental)',
+    description:
+      'When context reaches the set share of the compaction threshold, a summary is prepared in the background while the conversation keeps going. At compaction time it is swapped in if that part of the conversation is unchanged; otherwise compaction runs as usual. Costs one extra summary request, which is wasted when discarded.',
+  },
+  {
+    id: 'runtime.background-compaction-ratio',
+    category: 'runtime',
+    title: 'Start at share of threshold (%)',
+    description:
+      'Share of the auto-compaction threshold (window minus reserve) at which the background summary starts. Default 65%. Open conversations pick up changes when their next turn ends.',
+  },
+  {
     id: 'runtime.compaction-mode',
     category: 'runtime',
     title: 'Compaction mode',
