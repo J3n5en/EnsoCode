@@ -221,7 +221,7 @@ export function withBackgroundCompaction(
             if (!controller.signal.aborted) console.warn(`${TAG} summary failed:`, error);
             return undefined;
           }
-        )
+        );
       // 摘要器可以不理会 signal。超时或关闭时 done 仍要落地，否则槽位停在 running。
       const done = untilAborted(summary, controller.signal).finally(() => clearTimeout(timer));
       const running: Slot = { kind: 'running', snapshot, controller, done };
