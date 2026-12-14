@@ -3,6 +3,8 @@ import {
   createViewBridge,
   decodeUtf8Base64,
   hostUserActivation,
+  readViewThemeTokens,
+  sameViewThemeSnapshot,
   shouldDeliverViewEvent,
   viewEventPush,
   viewFileEdit,
@@ -121,11 +123,51 @@ describe('侧栏页面桥', () => {
     expect(viewStoragePatch({ id: 1, method: 'stats', args: {} })).toBeNull();
   });
 
-  it('主题推送只接受 light 和 dark', () => {
+  it('主题推送只接受 light 和 dark，并支持附带背景图状态与安全令牌', () => {
     expect(viewThemePush('dark')).toEqual({ type: 'enso-theme', theme: 'dark' });
+    expect(
+      viewThemePush('dark', {
+        backgroundImage: true,
+        tokens: { '--background': '#1e1e20', '--color-background': 'transparent' },
+      })
+    ).toEqual({
+      type: 'enso-theme',
+      theme: 'dark',
+      backgroundImage: true,
+      tokens: { '--background': '#1e1e20', '--color-background': 'transparent' },
+    });
     expect(viewThemeNotice(viewThemePush('light'))).toBe('light');
     expect(viewThemeNotice({ type: 'enso-theme', theme: 'blue' })).toBeNull();
     expect(viewThemeNotice({ id: 1, ok: true, value: null })).toBeNull();
+  });
+
+  it('readViewThemeTokens 只读取白名单变量并过滤不安全值', () => {
+    const map: Record<string, string> = {
+      '--background': ' #1e1e20 ',
+      '--card': 'oklch(0.2 0 0)',
+      '--border': 'red; } body { display:none',
+      '--color-background': 'oklch(from var(--background) l c h / var(--bg-panel-alpha, 0))',
+      '--unknown-token': '#fff',
+    };
+    expect(readViewThemeTokens((name) => map[name] ?? '')).toEqual({
+      '--background': '#1e1e20',
+      '--card': 'oklch(0.2 0 0)',
+      '--color-background': 'oklch(from var(--background) l c h / var(--bg-panel-alpha, 0))',
+    });
+  });
+
+  it('sameViewThemeSnapshot 准确区分主题、背景图和令牌变化', () => {
+    const base = {
+      theme: 'dark' as const,
+      backgroundImage: true,
+      tokens: { '--background': '#1e1e20', '--card': '#26262a' },
+    };
+    expect(sameViewThemeSnapshot(null, base)).toBe(false);
+    expect(sameViewThemeSnapshot(base, { ...base, tokens: { ...base.tokens } })).toBe(true);
+    expect(sameViewThemeSnapshot(base, { ...base, backgroundImage: false })).toBe(false);
+    expect(
+      sameViewThemeSnapshot(base, { ...base, tokens: { ...base.tokens, '--card': '#333' } })
+    ).toBe(false);
   });
 
   it('侧栏事件原样带上名字和数据', () => {
