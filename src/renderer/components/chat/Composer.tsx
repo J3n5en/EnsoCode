@@ -66,7 +66,7 @@ import { requestOpenChatModelPicker } from './ModelPicker';
 import type { ComposerPayload, MentionSegment } from './mentionComposer';
 import { createEditorPayload, mentionPopupLayout, resolvePopupKeyAction } from './mentionComposer';
 import { type HistoryCursor, nextHistoryCursor } from './sentHistory';
-import { filterComposerCommands } from './skillCompletion';
+import { filterComposerCommands, type SlashCompletion } from './skillCompletion';
 import { extractPastedSkills, pickSlashChip } from './slashChain';
 
 const NO_PLUGIN_PRESETS: readonly string[] = [];
@@ -286,7 +286,7 @@ export function Composer({
     () => flattenMentionRoot(mentionGroups, mentionQuery ?? ''),
     [mentionGroups, mentionQuery]
   );
-  const [slashQuery, setSlashQuery] = useState<string | null>(null);
+  const [slash, setSlash] = useState<SlashCompletion | null>(null);
   const [skillQuery, setSkillQuery] = useState<string | null>(null);
   const [pluginQuery, setPluginQuery] = useState<string | null>(null);
   const pluginItems = usePluginTriggerCandidates(pluginQuery, focusKey ?? null);
@@ -334,7 +334,11 @@ export function Composer({
         }
         return state.mentionQuery;
       });
-      setSlashQuery(state.slashQuery);
+      setSlash((current) =>
+        current?.query === state.slash?.query && current?.scope === state.slash?.scope
+          ? current
+          : (state.slash ?? null)
+      );
       setSkillQuery(state.skillQuery);
       setPluginQuery(state.pluginQuery);
     },
@@ -399,7 +403,7 @@ export function Composer({
       setSlashes(draft?.slashes ?? []);
       setRecipient(draft?.recipient);
       setMentionQuery(null);
-      setSlashQuery(null);
+      setSlash(null);
       setSkillQuery(null);
       setActiveIndex(0);
       setOpenFolderId(null);
@@ -427,16 +431,16 @@ export function Composer({
 
   const soleSlash = slashes.length === 1 ? slashes[0]! : null;
   const subQuery = slashSubcommandQuery(soleSlash, editorPlain.replaceAll('\uFFFC', ''));
-  const slashResults = filterComposerCommands(commands, slashQuery, skillQuery);
+  const slashResults = filterComposerCommands(commands, slash, skillQuery);
   const subResults =
-    slashQuery === null && skillQuery === null && subQuery !== null
+    slash === null && skillQuery === null && subQuery !== null
       ? filterSlashSubcommands(soleSlash, subQuery)
       : [];
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset highlight when the filter token changes
   useEffect(() => {
     setActiveIndex(0);
-  }, [slashQuery, skillQuery, subQuery, pluginQuery]);
+  }, [slash?.query, slash?.scope, skillQuery, subQuery, pluginQuery]);
 
   useEffect(() => {
     const item = slashListRef.current?.children[activeIndex] as HTMLElement | undefined;
@@ -531,7 +535,7 @@ export function Composer({
       setSlashes([]);
       setRecipient(undefined);
       setMentionQuery(null);
-      setSlashQuery(null);
+      setSlash(null);
       setSkillQuery(null);
       forgetSentDraft();
     },
@@ -542,7 +546,7 @@ export function Composer({
   const pickSlash = useCallback(
     (name: string) => {
       editorRef.current?.consumeToken(skillQuery !== null ? '$' : '/');
-      setSlashQuery(null);
+      setSlash(null);
       setSkillQuery(null);
       const command = pluginCommandFor(name);
       if (!command) {
@@ -701,7 +705,7 @@ export function Composer({
     setSlashes([]);
     setRecipient(undefined);
     setMentionQuery(null);
-    setSlashQuery(null);
+    setSlash(null);
     setSkillQuery(null);
     forgetSentDraft();
   };
@@ -751,8 +755,8 @@ export function Composer({
     };
   }, [isolated, ingestFiles]);
 
-  const handleKeyDown = (event: React.KeyboardEvent) => {
-    const isComposing = event.nativeEvent.isComposing || composingRef.current;
+  const handleKeyDown = (event: KeyboardEvent) => {
+    const isComposing = event.isComposing || composingRef.current;
     if (popupKind) {
       const activeItem = popupKind === 'mention' ? mentionItems[activeIndex] : undefined;
       const action = resolvePopupKeyAction({
@@ -785,6 +789,7 @@ export function Composer({
       }
       if (action.type === 'close-folder') {
         event.preventDefault();
+        event.stopPropagation();
         setOpenFolderId(null);
         return;
       }
@@ -795,8 +800,10 @@ export function Composer({
       }
       if (action.type === 'close') {
         event.preventDefault();
+        event.stopPropagation();
+        editorRef.current?.dismissToken();
         setMentionQuery(null);
-        setSlashQuery(null);
+        setSlash(null);
         setSkillQuery(null);
         setPluginQuery(null);
         setOpenFolderId(null);

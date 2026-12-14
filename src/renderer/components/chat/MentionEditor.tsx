@@ -24,7 +24,7 @@ import {
 } from './mentionComposer';
 import { quoteLineCount, quotePreview } from './quoteSelection';
 import { type SlashKind, slashChipClass, slashKind, slashLabel } from './SlashChip';
-import { extractSkillQuery } from './skillCompletion';
+import { extractSkillQuery, type SlashCompletion, slashCompletionFrom } from './skillCompletion';
 
 /**
  * contentEditable 提及编辑器:文件/会话以原子卡片(contenteditable=false)内联,
@@ -40,8 +40,8 @@ export interface MentionEditorState {
   segments: MentionSegment[];
   /** 光标处的 @query(null = 无活动 token) */
   mentionQuery: string | null;
-  /** 光标处的 /query(仅编辑器首节点文本;null = 无) */
-  slashQuery: string | null;
+  /** 光标处的 / 补全。null = 没有活动 token。scope all 只在正文开头 */
+  slash: SlashCompletion | null;
   /** 光标处的 $query(null = 无活动技能 token) */
   skillQuery: string | null;
   /** 光标处的 #query，给插件补全(null = 无) */
@@ -62,6 +62,8 @@ export interface MentionEditorHandle {
   ): void;
   /** 仅移除光标处的 @token、/token、$token 或 #token */
   consumeToken(prefix: '@' | '/' | '$' | '#'): void;
+  /** 关掉当前光标处的补全，直到这个 token 的锚点变了才再出现 */
+  dismissToken(): void;
   /** 在光标处插入文件卡片(拖拽文件用,无 token 语义) */
   insertFileChip(path: string, label?: string): void;
   /** 在光标处插入纯文本 */
@@ -88,7 +90,7 @@ interface MentionEditorProps {
   /** 原生编辑（全选删除、剪切、撤销/重做）增删了前置胶囊后，DOM 里剩下的就是新的前置状态 */
   onPrefixChange?: (prefix: { slashes: string[]; recipient?: AgentTypeMentionCandidate }) => void;
   onStateChange: (state: MentionEditorState) => void;
-  onKeyDown: (event: React.KeyboardEvent) => void;
+  onKeyDown: (event: KeyboardEvent) => void;
   onPaste: (event: React.ClipboardEvent) => void;
   /** 纯文本粘贴拦截:返回 true 表示已接管,不再插入正文 */
   onPasteText?: (text: string) => boolean;
@@ -424,6 +426,72 @@ function caretContext(root: HTMLElement): { node: Text; offset: number } | null 
   return { node: anchorNode as Text, offset: anchorOffset };
 }
 
+type CaretTrigger = '@' | '/' | '$' | '#';
+
+interface CaretToken {
+  trigger: CaretTrigger;
+  node: Text;
+  start: number;
+  end: number;
+  query: string;
+  slash: SlashCompletion | null;
+}
+
+interface DismissedToken {
+  node: Text;
+  start: number;
+  trigger: CaretTrigger;
+}
+
+function caretTokenFrom(
+  caret: { node: Text; offset: number },
+  before: string,
+  trigger: CaretTrigger,
+  query: string,
+  slash: SlashCompletion | null
+): CaretToken {
+  return {
+    trigger,
+    node: caret.node,
+    start: before.length - query.length - 1,
+    end: caret.offset,
+    query,
+    slash,
+  };
+}
+
+/** 光标处最多一个触发符：提及、美元、井号、斜杠。emitState 和 activeTokenRange 共用。 */
+function readCaretToken(root: HTMLElement): CaretToken | null {
+  const caret = caretContext(root);
+  if (!caret) return null;
+  const before = caret.node.textContent?.slice(0, caret.offset) ?? '';
+  const mentionQuery = extractMentionQuery(before, before.length);
+  if (mentionQuery !== null) return caretTokenFrom(caret, before, '@', mentionQuery, null);
+  const skillQuery = extractSkillQuery(before, before.length);
+  if (skillQuery !== null) return caretTokenFrom(caret, before, '$', skillQuery, null);
+  const pluginQuery = extractTriggerQuery(before);
+  if (pluginQuery !== null) return caretTokenFrom(caret, before, '#', pluginQuery, null);
+  const slash = slashCompletionFrom(before, caret.node === firstContentChild(root));
+  if (!slash) return null;
+  return caretTokenFrom(caret, before, '/', slash.query, slash);
+}
+
+/** 锚点没变就继续抑制；没有 token 或锚点变了就清掉抑制。 */
+function tokenIsDismissed(
+  dismissed: { current: DismissedToken | null },
+  token: CaretToken | null
+): boolean {
+  const anchor = dismissed.current;
+  if (!anchor) return false;
+  const same =
+    token !== null &&
+    token.node === anchor.node &&
+    token.start === anchor.start &&
+    token.trigger === anchor.trigger;
+  if (!same) dismissed.current = null;
+  return same;
+}
+
 function placeCaretAtContentStart(root: HTMLElement): void {
   const selection = window.getSelection();
   if (!selection) return;
@@ -702,10 +770,12 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     const removeRecipientLabel = t('Remove Agent recipient');
     /** 最近一次落在编辑器内文本节点上的光标，选区被 IME 推出去时用它拉回 */
     const lastCaretRef = useRef<{ node: Text; offset: number } | null>(null);
+    /** Esc 关掉的那个 token。文本节点、触发符起点和触发符都没变就不再弹出 */
+    const dismissedRef = useRef<DismissedToken | null>(null);
 
     const syncEmptyAttr = useCallback((root: HTMLElement) => {
       root.dataset.empty =
-        !hasContentNodes(root) && Boolean(prefixRef.current.placeholder) ? 'true' : 'false';
+        !hasContentNodes(root) && prefixRef.current.placeholder ? 'true' : 'false';
     }, []);
 
     // 将前置收件人与斜杠/技能胶囊同步为编辑器首部 cE=false 原子块，使正文同流内联、换行贴左
@@ -776,7 +846,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         }
       }
 
-      root.dataset.empty = !hasContentNodes(root) && Boolean(placeholder) ? 'true' : 'false';
+      root.dataset.empty = !hasContentNodes(root) && placeholder ? 'true' : 'false';
     }, [slashes, recipient, placeholder, removeSlashLabel, removeRecipientLabel]);
 
     // 展开的引用块：点它以外的任何地方就缩回
@@ -839,33 +909,16 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         .map((segment) => (segment.type === 'text' ? segment.text : '\uFFFC'))
         .join('');
       const hasMentions = segments.some((segment) => segment.type !== 'text');
-      let mentionQuery: string | null = null;
-      let slashQuery: string | null = null;
-      let skillQuery: string | null = null;
-      let pluginQuery: string | null = null;
-      const caret = caretContext(root);
-      if (caret) {
-        const before = caret.node.textContent?.slice(0, caret.offset) ?? '';
-        mentionQuery = extractMentionQuery(before, before.length);
-        if (mentionQuery === null) skillQuery = extractSkillQuery(before, before.length);
-        if (mentionQuery === null && skillQuery === null) pluginQuery = extractTriggerQuery(before);
-        // slash 仅当光标在首个正文文本节点、且 token 从 0 开始
-        if (
-          mentionQuery === null &&
-          caret.node === firstContentChild(root) &&
-          /^\/[^\s]*$/.test(before)
-        ) {
-          slashQuery = before.slice(1);
-        }
-      }
+      const token = readCaretToken(root);
+      const suppressed = tokenIsDismissed(dismissedRef, token);
       onStateChange({
         plainText,
         hasMentions,
         segments,
-        mentionQuery,
-        slashQuery,
-        skillQuery,
-        pluginQuery,
+        mentionQuery: !suppressed && token?.trigger === '@' ? token.query : null,
+        slash: !suppressed && token?.trigger === '/' && token.slash ? token.slash : null,
+        skillQuery: !suppressed && token?.trigger === '$' ? token.query : null,
+        pluginQuery: !suppressed && token?.trigger === '#' ? token.query : null,
       });
     }, [onStateChange, syncEmptyAttr]);
 
@@ -900,24 +953,10 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       (prefix: '@' | '/' | '$' | '#'): { node: Text; start: number; end: number } | null => {
         const root = rootRef.current;
         if (!root) return null;
-        const caret = caretContext(root);
-        if (!caret) return null;
-        const before = caret.node.textContent?.slice(0, caret.offset) ?? '';
-        if (prefix === '#') {
-          const query = extractTriggerQuery(before);
-          if (query === null) return null;
-          return { node: caret.node, start: before.length - query.length - 1, end: caret.offset };
-        }
-        if (prefix === '@' || prefix === '$') {
-          const query =
-            prefix === '@'
-              ? extractMentionQuery(before, before.length)
-              : extractSkillQuery(before, before.length);
-          if (query === null) return null;
-          return { node: caret.node, start: before.length - query.length - 1, end: caret.offset };
-        }
-        if (caret.node !== firstContentChild(root) || !/^\/[^\s]*$/.test(before)) return null;
-        return { node: caret.node, start: 0, end: caret.offset };
+        const token = readCaretToken(root);
+        if (!token || token.trigger !== prefix || tokenIsDismissed(dismissedRef, token))
+          return null;
+        return { node: token.node, start: token.start, end: token.end };
       },
       []
     );
@@ -1035,6 +1074,14 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
             candidate.kind !== 'ui-element'
           );
         },
+        dismissToken: () => {
+          const root = rootRef.current;
+          if (!root) return;
+          const token = readCaretToken(root);
+          if (!token) return;
+          dismissedRef.current = { node: token.node, start: token.start, trigger: token.trigger };
+          emitState();
+        },
         consumeToken: (prefix) => {
           const token = activeTokenRange(prefix);
           if (!token) return;
@@ -1098,6 +1145,46 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       [activeTokenRange, emitState, insertNodeAtCaret]
     );
 
+    const onKeyDownRef = useRef(onKeyDown);
+    onKeyDownRef.current = onKeyDown;
+    const editorKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {});
+    // 监听挂在编辑器节点上，stopPropagation 才能挡住父节点和 window。React 的委托在根上，来不及。
+    editorKeyDownRef.current = (event) => {
+      if (!event.isComposing && (event.key === 'Backspace' || event.key === 'Delete')) {
+        const root = rootRef.current;
+        const chip = root && chipBesideCaret(root, event.key === 'Backspace' ? 'before' : 'after');
+        if (chip && root) {
+          event.preventDefault();
+          removeMentionChip(chip, root);
+          emitState();
+          return;
+        }
+        if (event.key === 'Backspace' && root) {
+          const prefixChip = prefixChipBesideCaret(root);
+          if (prefixChip) {
+            event.preventDefault();
+            if (prefixChip.dataset.prefixKind === 'recipient') {
+              onRemoveRecipient?.();
+            } else if (prefixChip.dataset.slash) {
+              onRemoveSlash?.(prefixChip.dataset.slash);
+            }
+            return;
+          }
+        }
+      }
+      // Shift+Enter 不拦截：浏览器原生 insertLineBreak 会处理末尾双 <br> 占位等
+      // 边界（手工插 \n/<br> 后尾部光标会被折回，后续输入位置错乱）；
+      // 序列化端 walkSegments 已把 <br>/块元素降级为 '\n'
+      onKeyDownRef.current(event);
+    };
+    useEffect(() => {
+      const root = rootRef.current;
+      if (!root) return;
+      const handler = (event: KeyboardEvent) => editorKeyDownRef.current(event);
+      root.addEventListener('keydown', handler);
+      return () => root.removeEventListener('keydown', handler);
+    }, []);
+
     return (
       // biome-ignore lint/a11y/useAriaPropsSupportedByRole: contentEditable 输入必须是 textbox，aria-placeholder 无原生等价
       <div
@@ -1113,38 +1200,6 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           if (target instanceof Element && target.closest('[data-prefix-remove]')) {
             event.preventDefault();
           }
-        }}
-        onKeyDown={(event) => {
-          if (
-            !event.nativeEvent.isComposing &&
-            (event.key === 'Backspace' || event.key === 'Delete')
-          ) {
-            const root = rootRef.current;
-            const chip =
-              root && chipBesideCaret(root, event.key === 'Backspace' ? 'before' : 'after');
-            if (chip && root) {
-              event.preventDefault();
-              removeMentionChip(chip, root);
-              emitState();
-              return;
-            }
-            if (event.key === 'Backspace' && root) {
-              const prefixChip = prefixChipBesideCaret(root);
-              if (prefixChip) {
-                event.preventDefault();
-                if (prefixChip.dataset.prefixKind === 'recipient') {
-                  onRemoveRecipient?.();
-                } else if (prefixChip.dataset.slash) {
-                  onRemoveSlash?.(prefixChip.dataset.slash);
-                }
-                return;
-              }
-            }
-          }
-          // Shift+Enter 不拦截：浏览器原生 insertLineBreak 会处理末尾双 <br> 占位等
-          // 边界（手工插 \n/<br> 后尾部光标会被折回，后续输入位置错乱）；
-          // 序列化端 walkSegments 已把 <br>/块元素降级为 '\n'
-          onKeyDown(event);
         }}
         onClick={(event) => {
           const target = event.target;
