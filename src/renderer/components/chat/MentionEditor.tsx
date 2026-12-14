@@ -24,7 +24,7 @@ import {
 } from './mentionComposer';
 import { quoteLineCount, quotePreview } from './quoteSelection';
 import { type SlashKind, slashChipClass, slashKind, slashLabel } from './SlashChip';
-import { extractSkillQuery } from './skillCompletion';
+import { extractSkillQuery, type SlashCompletion, slashCompletionFrom } from './skillCompletion';
 
 /**
  * contentEditable 提及编辑器:文件/会话以原子卡片(contenteditable=false)内联,
@@ -40,8 +40,8 @@ export interface MentionEditorState {
   segments: MentionSegment[];
   /** 光标处的 @query(null = 无活动 token) */
   mentionQuery: string | null;
-  /** 光标处的 /query(仅编辑器首节点文本;null = 无) */
-  slashQuery: string | null;
+  /** 光标处的 / 补全。null = 没有活动 token。scope all 只在正文开头 */
+  slash: SlashCompletion | null;
   /** 光标处的 $query(null = 无活动技能 token) */
   skillQuery: string | null;
   /** 光标处的 #query，给插件补全(null = 无) */
@@ -62,6 +62,8 @@ export interface MentionEditorHandle {
   ): void;
   /** 仅移除光标处的 @token、/token、$token 或 #token */
   consumeToken(prefix: '@' | '/' | '$' | '#'): void;
+  /** 关掉当前光标处的补全，直到这个 token 的锚点变了才再出现 */
+  dismissToken(): void;
   /** 在光标处插入文件卡片(拖拽文件用,无 token 语义) */
   insertFileChip(path: string, label?: string): void;
   /** 在光标处插入纯文本 */
@@ -424,6 +426,65 @@ function caretContext(root: HTMLElement): { node: Text; offset: number } | null 
   return { node: anchorNode as Text, offset: anchorOffset };
 }
 
+type CaretTrigger = '@' | '/' | '$' | '#';
+
+interface CaretToken {
+  trigger: CaretTrigger;
+  node: Text;
+  start: number;
+  end: number;
+  query: string;
+  slash: SlashCompletion | null;
+}
+
+interface DismissedToken {
+  node: Text;
+  start: number;
+  trigger: CaretTrigger;
+}
+
+function caretTokenFrom(
+  caret: { node: Text; offset: number },
+  before: string,
+  trigger: CaretTrigger,
+  query: string,
+  slash: SlashCompletion | null
+): CaretToken {
+  return {
+    trigger,
+    node: caret.node,
+    start: before.length - query.length - 1,
+    end: caret.offset,
+    query,
+    slash,
+  };
+}
+
+function readCaretToken(root: HTMLElement): CaretToken | null {
+  const caret = caretContext(root);
+  if (!caret) return null;
+  const before = caret.node.textContent?.slice(0, caret.offset) ?? '';
+  const mentionQuery = extractMentionQuery(before, before.length);
+  if (mentionQuery !== null) return caretTokenFrom(caret, before, '@', mentionQuery, null);
+  const skillQuery = extractSkillQuery(before, before.length);
+  if (skillQuery !== null) return caretTokenFrom(caret, before, '$', skillQuery, null);
+  const pluginQuery = extractTriggerQuery(before);
+  if (pluginQuery !== null) return caretTokenFrom(caret, before, '#', pluginQuery, null);
+  const slash = slashCompletionFrom(before, caret.node === firstContentChild(root));
+  if (!slash) return null;
+  return caretTokenFrom(caret, before, '/', slash.query, slash);
+}
+
+function sameAnchor(anchor: DismissedToken | null, token: CaretToken | null): boolean {
+  return (
+    anchor !== null &&
+    token !== null &&
+    token.node === anchor.node &&
+    token.start === anchor.start &&
+    token.trigger === anchor.trigger
+  );
+}
+
 function placeCaretAtContentStart(root: HTMLElement): void {
   const selection = window.getSelection();
   if (!selection) return;
@@ -702,6 +763,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     const removeRecipientLabel = t('Remove Agent recipient');
     /** 最近一次落在编辑器内文本节点上的光标，选区被 IME 推出去时用它拉回 */
     const lastCaretRef = useRef<{ node: Text; offset: number } | null>(null);
+    const dismissedRef = useRef<DismissedToken | null>(null);
 
     const syncEmptyAttr = useCallback((root: HTMLElement) => {
       root.dataset.empty =
@@ -839,33 +901,17 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         .map((segment) => (segment.type === 'text' ? segment.text : '\uFFFC'))
         .join('');
       const hasMentions = segments.some((segment) => segment.type !== 'text');
-      let mentionQuery: string | null = null;
-      let slashQuery: string | null = null;
-      let skillQuery: string | null = null;
-      let pluginQuery: string | null = null;
-      const caret = caretContext(root);
-      if (caret) {
-        const before = caret.node.textContent?.slice(0, caret.offset) ?? '';
-        mentionQuery = extractMentionQuery(before, before.length);
-        if (mentionQuery === null) skillQuery = extractSkillQuery(before, before.length);
-        if (mentionQuery === null && skillQuery === null) pluginQuery = extractTriggerQuery(before);
-        // slash 仅当光标在首个正文文本节点、且 token 从 0 开始
-        if (
-          mentionQuery === null &&
-          caret.node === firstContentChild(root) &&
-          /^\/[^\s]*$/.test(before)
-        ) {
-          slashQuery = before.slice(1);
-        }
-      }
+      const token = readCaretToken(root);
+      if (!sameAnchor(dismissedRef.current, token)) dismissedRef.current = null;
+      const suppressed = dismissedRef.current !== null;
       onStateChange({
         plainText,
         hasMentions,
         segments,
-        mentionQuery,
-        slashQuery,
-        skillQuery,
-        pluginQuery,
+        mentionQuery: !suppressed && token?.trigger === '@' ? token.query : null,
+        slash: !suppressed && token?.trigger === '/' && token.slash ? token.slash : null,
+        skillQuery: !suppressed && token?.trigger === '$' ? token.query : null,
+        pluginQuery: !suppressed && token?.trigger === '#' ? token.query : null,
       });
     }, [onStateChange, syncEmptyAttr]);
 
@@ -900,24 +946,10 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       (prefix: '@' | '/' | '$' | '#'): { node: Text; start: number; end: number } | null => {
         const root = rootRef.current;
         if (!root) return null;
-        const caret = caretContext(root);
-        if (!caret) return null;
-        const before = caret.node.textContent?.slice(0, caret.offset) ?? '';
-        if (prefix === '#') {
-          const query = extractTriggerQuery(before);
-          if (query === null) return null;
-          return { node: caret.node, start: before.length - query.length - 1, end: caret.offset };
-        }
-        if (prefix === '@' || prefix === '$') {
-          const query =
-            prefix === '@'
-              ? extractMentionQuery(before, before.length)
-              : extractSkillQuery(before, before.length);
-          if (query === null) return null;
-          return { node: caret.node, start: before.length - query.length - 1, end: caret.offset };
-        }
-        if (caret.node !== firstContentChild(root) || !/^\/[^\s]*$/.test(before)) return null;
-        return { node: caret.node, start: 0, end: caret.offset };
+        const token = readCaretToken(root);
+        if (!token || token.trigger !== prefix || sameAnchor(dismissedRef.current, token))
+          return null;
+        return { node: token.node, start: token.start, end: token.end };
       },
       []
     );
@@ -1034,6 +1066,14 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
             () => buildChip(segment, labelsRef.current),
             candidate.kind !== 'ui-element'
           );
+        },
+        dismissToken: () => {
+          const root = rootRef.current;
+          if (!root) return;
+          const token = readCaretToken(root);
+          if (!token) return;
+          dismissedRef.current = { node: token.node, start: token.start, trigger: token.trigger };
+          emitState();
         },
         consumeToken: (prefix) => {
           const token = activeTokenRange(prefix);
