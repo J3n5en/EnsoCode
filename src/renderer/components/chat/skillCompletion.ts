@@ -19,9 +19,11 @@ export function slashCompletionFrom(
 ): SlashCompletion | null {
   const match = SLASH_AT_CARET.exec(before);
   if (!match) return null;
+  const query = match[1] ?? '';
+  const slashOffset = before.length - query.length - 1;
   return {
-    query: match[1] ?? '',
-    scope: atFirstContentNode && before.startsWith('/') ? 'all' : 'skills',
+    query,
+    scope: atFirstContentNode && slashOffset === 0 ? 'all' : 'skills',
   };
 }
 
