@@ -1,13 +1,21 @@
 #!/usr/bin/env node
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  openSync,
+  readdirSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createRequire } from 'node:module';
 import { createServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { uiElementElectron } from './verify-electron.mjs';
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const OUT = mkdtempSync(path.join(os.tmpdir(), 'enso-skill-midline-'));
@@ -17,8 +25,6 @@ const HOME = path.join(OUT, 'home');
 const KEEP = process.env.KEEP_OUT === '1';
 const SHOT_OPEN = '/tmp/skill-midline-open.png';
 const SHOT_ESC = '/tmp/skill-midline-esc.png';
-const OPENCAPTURE =
-  '/Users/j3n5en/Library/Application Support/enso-code/extension-plugins/packages/enso.opencapture/e2a8257b-123c-4844-abeb-3645db1e2957/bin/run';
 const EDITOR = '[data-enso="composer"] [role="combobox"]';
 const PREFIX = '帮我看下 ';
 const TAIL = '这段';
@@ -34,6 +40,7 @@ const PRESET_SKILLS = [
 const SK_PRESET_NAMES = ['/skill:sketch', '/skill:skiff'];
 
 const children = new Set();
+let shuttingDown = false;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const START = Date.now();
 const log = (line) => console.log(`+${((Date.now() - START) / 1000).toFixed(1)}s ${line}`);
@@ -46,6 +53,8 @@ const check = (ok, label, detail) => {
 };
 
 function shutdown(code) {
+  if (shuttingDown) return;
+  shuttingDown = true;
   for (const child of children) {
     try {
       child.kill('SIGKILL');
@@ -55,6 +64,36 @@ function shutdown(code) {
   else rmSync(OUT, { recursive: true, force: true });
   process.exit(code);
 }
+
+for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) {
+  process.on(signal, () => shutdown(1));
+}
+
+function resolveOpencapture() {
+  const fromEnv = process.env.OPENCAPTURE_BIN;
+  if (fromEnv) return fromEnv;
+  const root = path.join(
+    os.homedir(),
+    'Library/Application Support/enso-code/extension-plugins/packages/enso.opencapture'
+  );
+  let newest = null;
+  let entries = [];
+  try {
+    entries = readdirSync(root, { withFileTypes: true });
+  } catch {}
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const bin = path.join(root, entry.name, 'bin', 'run');
+    if (!existsSync(bin)) continue;
+    const mtimeMs = statSync(bin).mtimeMs;
+    if (!newest || mtimeMs > newest.mtimeMs) newest = { bin, mtimeMs };
+  }
+  if (newest) return newest.bin;
+  console.error(`opencapture: no bin/run under ${root}; set OPENCAPTURE_BIN`);
+  shutdown(1);
+}
+
+const OPENCAPTURE = resolveOpencapture();
 
 const hardTimeout = setTimeout(() => {
   console.error('hard timeout (180s)');
@@ -223,8 +262,7 @@ async function startProvider() {
 
 async function launchDesktop() {
   const cdpPort = await freePort();
-  const stock = createRequire(path.join(ROOT, 'package.json'))('electron');
-  const electron = uiElementElectron(stock);
+  const electron = createRequire(path.join(ROOT, 'package.json'))('electron');
   const clean = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !/^(ENSO_|ELECTRON_)/.test(key))
   );
