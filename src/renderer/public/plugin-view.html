@@ -11,12 +11,14 @@
       body {
         margin: 0;
         height: 100%;
+        background: transparent;
       }
       iframe {
         display: block;
         width: 100%;
         height: 100%;
         border: 0;
+        background: transparent;
       }
     </style>
   </head>
@@ -28,13 +30,70 @@
         let port = null;
         let seq = 0;
         let theme = 'light';
+        let backgroundImage = false;
+        let hostTokens = {};
         let file = null;
         let session = null;
+        const TOKEN_KEY = /^--[a-z0-9-]+$/;
+        const UNSAFE_VALUE = /[;{}<>\\\r\n]|\/\*/;
         const pending = new Map();
         const themeListeners = new Set();
         const fileListeners = new Set();
         const sessionListeners = new Set();
         const eventListeners = new Map();
+        const sanitizeHostTokens = (raw) => {
+          const out = {};
+          if (!raw || typeof raw !== 'object') return out;
+          for (const key of Object.keys(raw)) {
+            const val = raw[key];
+            if (TOKEN_KEY.test(key) && typeof val === 'string') {
+              const trimmed = val.trim();
+              if (trimmed && !UNSAFE_VALUE.test(trimmed)) out[key] = trimmed;
+            }
+          }
+          return out;
+        };
+        const buildHostThemeCss = () => {
+          let decls = 'color-scheme:' + theme + ';';
+          for (const key of Object.keys(hostTokens)) {
+            decls += key + ':' + hostTokens[key] + ';';
+          }
+          return (
+            ':where(:root){' +
+            decls +
+            '}' +
+            ':where(html.bg-image-enabled),:where(html.bg-image-enabled body){background-color:transparent;}'
+          );
+        };
+        const syncHostStyle = () => {
+          const root = document.documentElement;
+          if (root) {
+            if (root.dataset) {
+              root.dataset.theme = theme;
+              if (backgroundImage) root.dataset.bgImage = 'true';
+              else delete root.dataset.bgImage;
+            }
+            if (root.style) root.style.colorScheme = theme;
+            if (root.classList && typeof root.classList.toggle === 'function') {
+              root.classList.toggle('bg-image-enabled', backgroundImage);
+            }
+          }
+          if (document.head && typeof document.createElement === 'function') {
+            let style =
+              typeof document.getElementById === 'function'
+                ? document.getElementById('enso-host-theme')
+                : null;
+            if (!style) {
+              style = document.createElement('style');
+              style.id = 'enso-host-theme';
+              if (typeof document.head.prepend === 'function') document.head.prepend(style);
+              else if (typeof document.head.appendChild === 'function')
+                document.head.appendChild(style);
+              else if (typeof document.head.append === 'function') document.head.append(style);
+            }
+            style.textContent = buildHostThemeCss();
+          }
+        };
         const emitView = (name, data) => {
           const set = eventListeners.get(name);
           if (!set) return;
@@ -46,11 +105,15 @@
             }
           }
         };
-        const applyTheme = (next) => {
+        const applyTheme = (next, nextBg, nextTokens) => {
           const value = next === 'dark' ? 'dark' : 'light';
           const changed = value !== theme;
           theme = value;
-          if (document.documentElement) document.documentElement.dataset.theme = theme;
+          if (typeof nextBg === 'boolean') backgroundImage = nextBg;
+          if (nextTokens && typeof nextTokens === 'object') {
+            hostTokens = sanitizeHostTokens(nextTokens);
+          }
+          syncHostStyle();
           if (!changed) return;
           for (const listener of [...themeListeners]) {
             try {
@@ -234,6 +297,8 @@
           window.removeEventListener('message', onInit);
           port = event.ports[0];
           theme = data.theme === 'dark' ? 'dark' : 'light';
+          backgroundImage = Boolean(data.backgroundImage);
+          hostTokens = sanitizeHostTokens(data.tokens);
           if (data.file && typeof data.file.rel === 'string' && typeof data.file.text === 'string')
             file = { rel: data.file.rel, text: data.file.text };
           applySession(data.session, false);
@@ -245,7 +310,9 @@
           port.onmessage = (message) => {
             const reply = message.data;
             if (reply && reply.type === 'enso-theme') {
-              if (reply.theme === 'dark' || reply.theme === 'light') applyTheme(reply.theme);
+              if (reply.theme === 'dark' || reply.theme === 'light') {
+                applyTheme(reply.theme, reply.backgroundImage, reply.tokens);
+              }
               return;
             }
             if (reply && reply.type === 'enso-view-event') {
@@ -278,7 +345,7 @@
           document.open();
           document.write(String(data.html));
           document.close();
-          document.documentElement.dataset.theme = theme;
+          syncHostStyle();
         };
         window.addEventListener('message', onInit);
         // 每次内层重新加载都请求一次初始化
@@ -315,7 +382,17 @@
           return null;
         }
       };
+      const applyShellTheme = (next) => {
+        if (next !== 'dark' && next !== 'light') return;
+        if (document.documentElement && document.documentElement.style) {
+          document.documentElement.style.colorScheme = next;
+        }
+      };
       window.addEventListener('message', (event) => {
+        if (event.source === window.parent && event.data?.type === 'enso-shell-theme') {
+          applyShellTheme(event.data.theme);
+          return;
+        }
         // 插件页面和桥在同一个窗口，能再发 ready；只转发第一次，避免冲掉已经接上的端口
         if (event.source === inner.contentWindow && event.data?.type === 'enso-view-ready') {
           if (ready) return;
@@ -325,6 +402,7 @@
         }
         // 外部页面（views.embed）：不跑插件页面，整块面板只放这一个 iframe；导航授权由 Main 按已同意的 origin 把关
         if (event.source === window.parent && event.data?.type === 'enso-view-init' && event.data.embed !== undefined) {
+          applyShellTheme(event.data.theme);
           if (started) return;
           started = true;
           inner.remove();
@@ -346,6 +424,7 @@
           !inner.contentWindow
         )
           return;
+        applyShellTheme(event.data.theme);
         if (!started) restrictFrames('about:');
         started = true;
         inner.contentWindow.postMessage(event.data, '*', [port]);
@@ -355,7 +434,7 @@
         '<!doctype html><html><head><meta charset="utf-8">' +
         '<meta http-equiv="Content-Security-Policy" content="' +
         csp +
-        '"><' +
+        '"><style>html,body{background:transparent}</style><' +
         'script>' +
         code.split('</' + 'script').join('<\\/' + 'script') +
         '</' +

@@ -1543,35 +1543,19 @@ function UserText({
   }
   const workflowPreset = parseWorkflowPresetMessage(text);
   if (workflowPreset) return <WorkflowPresetInvocation preset={workflowPreset} />;
+  // 技能块与 /命令在开头、引用块在尾部，先认开头：胶囊气泡的正文会把引用渲染成卡片
+  const skillBlocks = splitSkillBlocks(text);
+  if (skillBlocks) return <SkillInvocation blocks={skillBlocks} hostTaskWrapUp={hostTaskWrapUp} />;
+  if (splitSlashCommand(text).slash) return <SlashInvocation text={text} />;
   const refs = splitMentionRefs(text);
-  const hasRefs = refs.files.length > 0 || refs.chats.length > 0;
-  if (hasRefs) {
-    const parsed = splitSlashCommand(refs.body);
+  if (refs.files.length + refs.chats.length > 0) {
     return (
       <div className={USER_BUBBLE}>
-        {parsed.slash ? (
-          <>
-            <SlashChip name={parsed.slash} />
-            {parsed.rest.trim() ? (
-              <span className="ml-1.5 align-middle">
-                <InlineMentionText
-                  text={parsed.rest.trim()}
-                  searchQuery={searchQuery}
-                  activeNth={activeNth}
-                />
-              </span>
-            ) : null}
-          </>
-        ) : (
-          <InlineMentionText text={refs.body} searchQuery={searchQuery} activeNth={activeNth} />
-        )}
+        <InlineMentionText text={refs.body} searchQuery={searchQuery} activeNth={activeNth} />
         <MentionRefChips files={refs.files} chats={refs.chats} />
       </div>
     );
   }
-  const skillBlocks = splitSkillBlocks(text);
-  if (skillBlocks) return <SkillInvocation blocks={skillBlocks} hostTaskWrapUp={hostTaskWrapUp} />;
-  if (splitSlashCommand(text).slash) return <SlashInvocation text={text} />;
   const migrated = WORKSPACE_MIGRATED_PREFIX.exec(text);
   if (migrated) {
     const remainder = text.slice(migrated[0].length).trim();

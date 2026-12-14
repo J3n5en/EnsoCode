@@ -643,7 +643,8 @@ export function onLoad(enso) {
 
 页面里用 `window.enso`：
 
-- `enso.theme`：`'light'` 或 `'dark'`，当前主题。`<html>` 上的 `data-theme` 会随宿主主题一起变。
+- `enso.theme`：`'light'` 或 `'dark'`，当前主题。`<html>` 上的 `data-theme` 和 `color-scheme` 会随宿主主题一起变，宿主当前的语义 CSS 变量（如 `--background`、`--foreground`、`--card`、`--popover`、`--primary`、`--muted-foreground`、`--border`、`--color-background`、`--color-card` 等）也会注入到 `:where(:root)`，可直接用 `var(--...)` 跟随主题插件和终端配色。
+- 背景图模式：用户开启背景图时，页面 `<html>` 会同步挂上 `bg-image-enabled` 类（与 `data-bg-image="true"`），同时提供 `--bg-panel-alpha`、`--color-background`、`--color-card` 等变量。页面只要不给根容器写死实心背景（或用 `var(--color-background)` / `html.bg-image-enabled` 置透），就会自动透出宿主背景图。
 - `enso.onTheme(listener)`：主题变化时调用 `listener(theme)`，返回取消订阅的函数。打开页面时不会立刻回调，当前值读 `enso.theme`。
 - `enso.on(name, listener)`：主进程 `enso.ui.view.emit` 的同名事件到达时调用 `listener(data)`，返回取消订阅的函数。只发给本插件自己的侧栏页面。
 - `enso.call(method, args)`：调用本插件 `renderer.handle` 注册的方法，返回 Promise。

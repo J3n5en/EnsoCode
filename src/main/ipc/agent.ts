@@ -2227,7 +2227,15 @@ async function resolveTitleCandidates(
   const candidates: SpawnModelConfig[] = [];
   for (const candidate of titleModelCandidates(state, sessionModel)) {
     const resolved = resolveModelSelection(candidate.providerId, candidate.modelId, credentialKeys);
-    if (resolved.ok && resolved.selection) candidates.push(resolved.selection.config);
+    if (resolved.ok && resolved.selection) {
+      candidates.push(resolved.selection.config);
+      continue;
+    }
+    // 丢弃必须留痕：用户报「设置了总结模型却还是对话模型生成」时，这是唯一能区分
+    // 「所选模型不可用被跳过」与「worker 侧候选失败回落」的线索，静默丢弃两边都查不出来
+    console.warn(
+      `[summary-model] skipped ${candidate.providerId}/${candidate.modelId}: ${resolved.ok ? 'no selection' : resolved.error}`
+    );
   }
   return candidates;
 }

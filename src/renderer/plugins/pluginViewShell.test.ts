@@ -44,7 +44,9 @@ function bootOuterShell(origin = 'null') {
   const parent = { postMessage: vi.fn() };
   const bridge = make('script');
   bridge.textContent = '/* bridge */';
+  const documentElement = { style: { colorScheme: '' } };
   const document = {
+    documentElement,
     getElementById: (id: string) => (id === 'enso-view-bridge' ? bridge : null),
     createElement: make,
     body: { append: (el: FakeElement) => body.push(el) },
@@ -67,11 +69,15 @@ function bootOuterShell(origin = 'null') {
   return {
     body,
     head,
+    documentElement,
     inner,
     innerWindow: inner.contentWindow,
     parent,
     init(data: Record<string, unknown>) {
       dispatch({ source: parent, data: { type: 'enso-view-init', ...data }, ports: [port] });
+    },
+    pushShellTheme(theme: 'light' | 'dark') {
+      dispatch({ source: parent, data: { type: 'enso-shell-theme', theme } });
     },
     port,
   };
@@ -153,6 +159,14 @@ describe('壳页面', () => {
     shell.init({ embed: 'http://localhost:5173/' });
     expect(shell.body.map((frame) => frame.src)).toEqual(['http://localhost:5173/']);
   });
+
+  it('外层壳在初始化与主题切换时同步 colorScheme，避免暗色模式 iframe 被刷不透明底', () => {
+    const shell = bootOuterShell();
+    shell.init({ html: '<p>x</p>', theme: 'dark' });
+    expect(shell.documentElement.style.colorScheme).toBe('dark');
+    shell.pushShellTheme('light');
+    expect(shell.documentElement.style.colorScheme).toBe('light');
+  });
 });
 
 function bootShell(
@@ -161,13 +175,34 @@ function bootShell(
     sessionId: string | null;
     projectId: string | null;
     kind?: 'normal' | 'secretary';
+  },
+  initTheme?: {
+    theme?: 'light' | 'dark';
+    backgroundImage?: boolean;
+    tokens?: Record<string, string>;
   }
 ) {
   const html = readFileSync(new URL('../public/plugin-view.html', import.meta.url), 'utf8');
   const script = html.match(/id="enso-view-bridge">([\s\S]*?)<\/script>/)?.[1];
   if (!script) throw new Error('找不到侧栏桥脚本');
   const listeners = new Map<string, Set<(event: unknown) => void>>();
-  const documentElement = { dataset: {} as Record<string, string> };
+  const classes = new Set<string>();
+  const headNodes: Array<{ id: string; textContent: string }> = [];
+  const documentElement = {
+    dataset: {} as Record<string, string>,
+    style: { colorScheme: '' },
+    classList: {
+      toggle(name: string, force?: boolean) {
+        const next = force ?? !classes.has(name);
+        if (next) classes.add(name);
+        else classes.delete(name);
+        return next;
+      },
+      contains(name: string) {
+        return classes.has(name);
+      },
+    },
+  };
   const parent = { postMessage() {} };
   const window = {
     parent,
@@ -182,9 +217,22 @@ function bootShell(
   };
   const document = {
     documentElement,
+    head: {
+      prepend(node: { id: string; textContent: string }) {
+        headNodes.unshift(node);
+      },
+    },
+    getElementById(id: string) {
+      return headNodes.find((node) => node.id === id) ?? null;
+    },
+    createElement() {
+      return { id: '', textContent: '' };
+    },
     open() {},
     write() {
       documentElement.dataset = {};
+      classes.clear();
+      headNodes.length = 0;
     },
     close() {},
   };
@@ -197,6 +245,7 @@ function bootShell(
     Set,
     Error,
     String,
+    Boolean,
   });
   runInContext(script, context);
   let portHandler: ((message: { data: unknown }) => void) | null = null;
@@ -214,7 +263,11 @@ function bootShell(
       source: parent,
       data: {
         type: 'enso-view-init',
-        theme: 'light',
+        theme: initTheme?.theme ?? 'light',
+        ...(initTheme?.backgroundImage !== undefined
+          ? { backgroundImage: initTheme.backgroundImage }
+          : {}),
+        ...(initTheme?.tokens ? { tokens: initTheme.tokens } : {}),
         html: '<p>notes</p>',
         storage: {},
         ...(file ? { file } : {}),
@@ -235,9 +288,15 @@ function bootShell(
   return {
     enso,
     dataset: documentElement.dataset,
+    style: documentElement.style,
+    classes,
+    hostStyle: () => headNodes.find((node) => node.id === 'enso-host-theme')?.textContent ?? '',
     posted,
-    push(theme: 'light' | 'dark') {
-      portHandler?.({ data: viewThemePush(theme) });
+    push(
+      theme: 'light' | 'dark',
+      options?: { backgroundImage?: boolean; tokens?: Record<string, string> }
+    ) {
+      portHandler?.({ data: viewThemePush(theme, options) });
     },
     pushEvent(name: string, data: unknown) {
       portHandler?.({ data: { type: 'enso-view-event', name, data } });
@@ -412,6 +471,33 @@ describe('侧栏页面主题', () => {
     shell.push('dark');
     shell.push('light');
     expect(seen).toEqual(['dark']);
+  });
+
+  it('同步背景图状态与宿主语义 CSS 变量，且仅在亮暗切换时触发 onTheme', () => {
+    const shell = bootShell(undefined, undefined, {
+      theme: 'dark',
+      backgroundImage: true,
+      tokens: {
+        '--background': '#1e1e20',
+        '--card': '#26262a',
+        '--bad': 'red; } body { display: none',
+      },
+    });
+    expect(shell.style.colorScheme).toBe('dark');
+    expect(shell.classes.has('bg-image-enabled')).toBe(true);
+    expect(shell.dataset.bgImage).toBe('true');
+    expect(shell.hostStyle()).toContain('--background:#1e1e20;');
+    expect(shell.hostStyle()).toContain('--card:#26262a;');
+    expect(shell.hostStyle()).not.toContain('--bad');
+
+    const seen: string[] = [];
+    shell.enso.onTheme((theme) => seen.push(theme));
+    // 主题仍是 dark，只关背景图并换配色：更新 DOM/样式，不误触发 onTheme
+    shell.push('dark', { backgroundImage: false, tokens: { '--background': '#111111' } });
+    expect(seen).toEqual([]);
+    expect(shell.classes.has('bg-image-enabled')).toBe(false);
+    expect(shell.dataset.bgImage).toBeUndefined();
+    expect(shell.hostStyle()).toContain('--background:#111111;');
   });
 
   it('把主进程事件交给同名订阅', () => {

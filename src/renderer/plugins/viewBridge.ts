@@ -1,4 +1,92 @@
+import { sanitizeTokens } from '@shared/theme/tokensCss';
 import { useSyncExternalStore } from 'react';
+
+/** 宿主同步给侧栏页面 / 文件查看器的语义 CSS 变量名单 */
+export const VIEW_THEME_TOKENS = [
+  '--canvas',
+  '--background',
+  '--foreground',
+  '--card',
+  '--card-foreground',
+  '--popover',
+  '--popover-foreground',
+  '--primary',
+  '--primary-foreground',
+  '--secondary',
+  '--secondary-foreground',
+  '--muted',
+  '--muted-foreground',
+  '--subtle-foreground',
+  '--sunken',
+  '--accent',
+  '--accent-foreground',
+  '--border',
+  '--input',
+  '--ring',
+  '--brand',
+  '--brand-foreground',
+  '--destructive',
+  '--destructive-foreground',
+  '--destructive-text',
+  '--success',
+  '--success-foreground',
+  '--warning',
+  '--warning-foreground',
+  '--info',
+  '--info-foreground',
+  '--elevation-surface',
+  '--elevation-float',
+  '--font-family-sans',
+  '--font-family-mono',
+  '--radius',
+  '--ui-border-opacity',
+  '--bg-panel-alpha',
+  '--bg-popover-alpha',
+  '--bg-code-alpha',
+  '--bg-composer-alpha',
+  '--color-background',
+  '--color-card',
+  '--color-popover',
+  '--color-border',
+  '--color-input',
+] as const;
+
+export interface ViewThemeSnapshot {
+  theme: 'light' | 'dark';
+  backgroundImage: boolean;
+  tokens: Record<string, string>;
+}
+
+export type ViewThemePush = {
+  type: 'enso-theme';
+  theme: 'light' | 'dark';
+  backgroundImage?: boolean;
+  tokens?: Record<string, string>;
+};
+
+/** 从宿主样式读取允许透传的 CSS 变量并过滤不安全值 */
+export function readViewThemeTokens(
+  readProperty: (name: string) => string
+): Record<string, string> {
+  const raw: Record<string, string> = {};
+  for (const name of VIEW_THEME_TOKENS) {
+    const value = readProperty(name).trim();
+    if (value) raw[name] = value;
+  }
+  return sanitizeTokens(raw);
+}
+
+/** 比较两份主题快照是否完全一致，避免无关 DOM 变动重复推送 */
+export function sameViewThemeSnapshot(a: ViewThemeSnapshot | null, b: ViewThemeSnapshot): boolean {
+  if (!a || a.theme !== b.theme || a.backgroundImage !== b.backgroundImage) return false;
+  const aKeys = Object.keys(a.tokens);
+  const bKeys = Object.keys(b.tokens);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (a.tokens[key] !== b.tokens[key]) return false;
+  }
+  return true;
+}
 
 export type ViewReply =
   | { id: string | number; ok: true; value: unknown }
@@ -104,11 +192,17 @@ export function viewStoragePatch(data: unknown): Record<string, string | null> |
   return patch;
 }
 
-export function viewThemePush(theme: 'light' | 'dark'): {
-  type: 'enso-theme';
-  theme: 'light' | 'dark';
-} {
-  return { type: 'enso-theme', theme };
+export function viewThemePush(
+  theme: 'light' | 'dark',
+  options?: { backgroundImage?: boolean; tokens?: Record<string, string> }
+): ViewThemePush {
+  if (!options) return { type: 'enso-theme', theme };
+  return {
+    type: 'enso-theme',
+    theme,
+    ...(options.backgroundImage !== undefined ? { backgroundImage: options.backgroundImage } : {}),
+    ...(options.tokens !== undefined ? { tokens: options.tokens } : {}),
+  };
 }
 
 /** 插件主进程推给自己侧栏页面的事件 */
