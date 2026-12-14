@@ -9,10 +9,13 @@ import {
   decodeUtf8Base64,
   type PluginViewSource,
   pluginViewSource,
+  readViewThemeTokens,
+  sameViewThemeSnapshot,
   shouldDeliverViewEvent,
   usePluginViews,
   type ViewOwnerSubmit,
   type ViewReply,
+  type ViewThemeSnapshot,
   viewEventPush,
   viewFileEdit,
   viewFilePush,
@@ -24,9 +27,34 @@ import {
 } from './viewBridge';
 
 const SHELL = 'plugin-view.html';
+const THEME_STYLE_IDS = new Set(['enso-theme-tokens', 'enso-theme-css', 'enso-user-css']);
 
 function documentTheme(): 'light' | 'dark' {
   return document.documentElement.classList.contains('dark') ? 'dark' : 'light';
+}
+
+function documentThemeSnapshot(): ViewThemeSnapshot {
+  const root = document.documentElement;
+  const style = getComputedStyle(root);
+  return {
+    theme: documentTheme(),
+    backgroundImage: root.classList.contains('bg-image-enabled'),
+    tokens: readViewThemeTokens((name) => style.getPropertyValue(name)),
+  };
+}
+
+function touchesThemeStyle(mutation: MutationRecord): boolean {
+  const target = mutation.target;
+  if (target instanceof HTMLStyleElement && THEME_STYLE_IDS.has(target.id)) return true;
+  if (
+    target.parentElement instanceof HTMLStyleElement &&
+    THEME_STYLE_IDS.has(target.parentElement.id)
+  )
+    return true;
+  for (const node of [...mutation.addedNodes, ...mutation.removedNodes]) {
+    if (node instanceof HTMLStyleElement && THEME_STYLE_IDS.has(node.id)) return true;
+  }
+  return false;
 }
 
 /**
@@ -153,11 +181,22 @@ export function PluginFrame({
       // 外部页面：不取插件文件、不接桥，壳页面收到地址后自己嵌入
       const onEmbedReady = (event: MessageEvent) => {
         if (event.source !== frame.contentWindow || event.data?.type !== 'enso-view-ready') return;
-        frame.contentWindow?.postMessage({ type: 'enso-view-init', embed }, '*');
+        frame.contentWindow?.postMessage(
+          { type: 'enso-view-init', embed, theme: documentTheme() },
+          '*'
+        );
       };
+      const embedThemeObserver = new MutationObserver(() => {
+        frame.contentWindow?.postMessage({ type: 'enso-shell-theme', theme: documentTheme() }, '*');
+      });
+      embedThemeObserver.observe(document.documentElement, {
+        attributes: true,
+        attributeFilter: ['class'],
+      });
       window.addEventListener('message', onEmbedReady);
       frame.src = new URL(SHELL, document.baseURI).href;
       return () => {
+        embedThemeObserver.disconnect();
         window.removeEventListener('message', onEmbedReady);
         frame.removeAttribute('src');
       };
@@ -165,18 +204,46 @@ export function PluginFrame({
     if (entry === undefined) return;
     let disposed = false;
     let channel: MessageChannel | null = null;
+    let lastSnapshot: ViewThemeSnapshot | null = null;
+    let themeFrame = 0;
     const pushTheme = () => {
+      const snapshot = documentThemeSnapshot();
+      if (sameViewThemeSnapshot(lastSnapshot, snapshot)) return;
+      lastSnapshot = snapshot;
       try {
-        channel?.port1.postMessage(viewThemePush(documentTheme()));
+        frame.contentWindow?.postMessage({ type: 'enso-shell-theme', theme: snapshot.theme }, '*');
+        channel?.port1.postMessage(
+          viewThemePush(snapshot.theme, {
+            backgroundImage: snapshot.backgroundImage,
+            tokens: snapshot.tokens,
+          })
+        );
       } catch {
         /* 端口已关闭 */
       }
     };
-    const themeObserver = new MutationObserver(pushTheme);
+    const schedulePushTheme = () => {
+      if (themeFrame) return;
+      themeFrame = requestAnimationFrame(() => {
+        themeFrame = 0;
+        if (!disposed) pushTheme();
+      });
+    };
+    const themeObserver = new MutationObserver(schedulePushTheme);
     themeObserver.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ['class'],
+      attributeFilter: ['class', 'style', 'data-theme'],
     });
+    const headObserver = new MutationObserver((mutations) => {
+      if (mutations.some(touchesThemeStyle)) schedulePushTheme();
+    });
+    if (document.head) {
+      headObserver.observe(document.head, {
+        childList: true,
+        subtree: true,
+        characterData: true,
+      });
+    }
     const unsubscribeViewEvent = window.electronAPI.extensionPlugins.onViewEvent((event) => {
       if (!shouldDeliverViewEvent(event, pluginId, sessionRef.current)) return;
       try {
@@ -256,11 +323,15 @@ export function PluginFrame({
       });
       if (disposed || channel !== current) return;
       const doc = fileRef.current;
+      const snapshot = documentThemeSnapshot();
+      lastSnapshot = snapshot;
       frame.contentWindow?.postMessage(
         {
           type: 'enso-view-init',
           html,
-          theme: documentTheme(),
+          theme: snapshot.theme,
+          backgroundImage: snapshot.backgroundImage,
+          tokens: snapshot.tokens,
           storage: state.ok ? state.state : {},
           session: viewSessionPush(sessionRef.current, projectRef.current, kindRef.current),
           ...(doc ? { file: { rel: doc.rel, text: doc.text } } : {}),
@@ -273,7 +344,9 @@ export function PluginFrame({
     frame.src = new URL(SHELL, document.baseURI).href;
     return () => {
       disposed = true;
+      if (themeFrame) cancelAnimationFrame(themeFrame);
       themeObserver.disconnect();
+      headObserver.disconnect();
       unsubscribeViewEvent();
       window.removeEventListener('message', onReady);
       channel?.port1.close();
