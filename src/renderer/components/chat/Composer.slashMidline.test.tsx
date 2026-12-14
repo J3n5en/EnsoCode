@@ -174,13 +174,13 @@ describe('Composer 中间 / 补全', () => {
     expect(bodyText()).toBe('看下 /po');
 
     const node = editor().firstChild as Text;
-    node.textContent = '看下 /pok';
+    node.textContent = '看下 /pot';
     placeCaret(node, node.length);
     await act(async () => {
       editor().dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(commandNames()).toEqual([]);
-    expect(bodyText()).toBe('看下 /pok');
+    expect(bodyText()).toBe('看下 /pot');
 
     node.textContent = '看下 ';
     placeCaret(node, node.length);
@@ -241,5 +241,25 @@ describe('Composer 中间 / 补全', () => {
     expect(document.querySelector('[data-slot="mention-flyout"]')).toBeNull();
     expect(document.querySelector('[aria-label="Mention suggestions"]')).not.toBeNull();
     expect(bodyText()).toBe('@');
+  });
+
+  it('联想没打开时 Escape 冒泡，正文不变', async () => {
+    await render();
+    await setText('hello');
+    expect(commandNames()).toEqual([]);
+
+    const seen: KeyboardEvent[] = [];
+    const onWindow = (event: Event) => {
+      if (event instanceof KeyboardEvent) seen.push(event);
+    };
+    window.addEventListener('keydown', onWindow);
+    const escaped = await press('Escape');
+    window.removeEventListener('keydown', onWindow);
+
+    expect(seen.map((event) => event.key)).toEqual(['Escape']);
+    expect(seen[0]?.defaultPrevented).toBe(false);
+    expect(escaped?.defaultPrevented).toBe(false);
+    expect(bodyText()).toBe('hello');
+    expect(commandNames()).toEqual([]);
   });
 });

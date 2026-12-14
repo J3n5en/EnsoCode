@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// 文本中间的 / 技能补全：联想在正文中间弹出，Esc 只关掉联想，再打一个字母不重新弹出。
+// 文本中间的 / 技能补全：联想在正文中间弹出。Esc 后立刻截图，再打 e 成 /ske 仍不弹出。
+// 光标离开这段再回到 /ske 后打 t，联想重新出现。
 //   VITE_ENSO_EXPOSE_STORES=1 pnpm exec electron-vite build && node scripts/verify-skill-midline-complete.mjs
 // 隔离 userData（ENSO_VERIFY=1 + fake provider）。Electron 的 HOME 指到隔离目录，
 // 技能发现只看到脚本预置的 sketch、skiff、android-reverse-engineering。180 秒硬超时。
@@ -330,6 +331,33 @@ async function placeCaretAfter(cdp, marker) {
   if (placed !== true) throw new Error(`caret not placed after ${marker}`);
 }
 
+async function placeCaretAtEnd(cdp) {
+  const placed = await cdp.eval(`(() => {
+    const editor = document.querySelector(${JSON.stringify(EDITOR)});
+    if (!editor) return false;
+    editor.focus();
+    const selection = getSelection();
+    if (!selection) return false;
+    let last = null;
+    const walker = document.createTreeWalker(editor, NodeFilter.SHOW_TEXT);
+    let node = walker.nextNode();
+    while (node) {
+      last = node;
+      node = walker.nextNode();
+    }
+    const range = document.createRange();
+    if (last) range.setStart(last, last.textContent.length);
+    else range.setStart(editor, editor.childNodes.length);
+    range.collapse(true);
+    selection.removeAllRanges();
+    selection.addRange(range);
+    editor.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    return last ? last.textContent.slice(Math.max(0, last.textContent.length - 8)) : '';
+  })()`);
+  if (placed === false) throw new Error('caret not moved to end');
+  return placed;
+}
+
 async function quietMotion(cdp) {
   await cdp.eval(`(() => {
     const style = document.createElement('style');
@@ -408,27 +436,56 @@ async function main() {
   await screenshot(cdp, SHOT_OPEN);
 
   await key(cdp, 'Escape', 'Escape', 27);
-  await sleep(300);
-  const closed = await editorSnapshot(cdp);
+  const closed = await waitFor(
+    async () => {
+      const state = await editorSnapshot(cdp);
+      return state.names.length === 0 ? state : false;
+    },
+    { timeout: 5_000, label: 'popup closed after Escape' }
+  );
+  const closedText = (closed.text ?? '').replace(/\s+/g, ' ').trim();
   check(
-    closed.names.length === 0 &&
-      closed.text?.includes('/sk') &&
-      closed.text.includes(PREFIX.trim()) &&
-      closed.text.includes(TAIL),
-    'Esc 关掉联想，正文仍是中间的 /sk',
+    closedText === `${PREFIX}/sk${TAIL}`,
+    'Esc 后正文正好是「帮我看下 /sk这段」，且没有联想',
     closed
   );
-
+  await screenshot(cdp, SHOT_ESC);
   await placeCaretAfter(cdp, '/sk');
-  await cdp.send('Input.insertText', { text: 'x' });
-  await sleep(400);
-  const typed = await editorSnapshot(cdp);
+  await cdp.send('Input.insertText', { text: 'e' });
+  const stayDeadline = Date.now() + 1_200;
+  let typed;
+  while (Date.now() < stayDeadline) {
+    typed = await editorSnapshot(cdp);
+    if (typed.names.length > 0) break;
+    await sleep(150);
+  }
   check(
-    typed.names.length === 0 && typed.text?.includes('/skx'),
-    'Esc 后再打一个字母不重新弹出',
+    typed.names.length === 0 && typed.text?.includes('/ske') && !typed.text?.includes('/sket'),
+    'Esc 后打 e 成 /ske（仍能命中 sketch）也不弹出',
     typed
   );
-  await screenshot(cdp, SHOT_ESC);
+
+  const endTail = await placeCaretAtEnd(cdp);
+  await sleep(200);
+  await placeCaretAfter(cdp, '/ske');
+  await cdp.send('Input.insertText', { text: 't' });
+  const again = await waitFor(
+    async () => {
+      const state = await editorSnapshot(cdp);
+      return state.names.some((name) => name.includes('/skill:sketch')) ? state : false;
+    },
+    {
+      timeout: 5_000,
+      label: `popup returns after leaving token (end was ${JSON.stringify(endTail)})`,
+    }
+  );
+  check(
+    again.text?.includes('/sket') &&
+      again.names.includes('/skill:sketch') &&
+      again.names.every((name) => name.startsWith('/skill:')),
+    '光标离开 /ske 再回来打字，联想重新出现',
+    again
+  );
 
   desktop.cdp.close();
   desktop.child.kill('SIGTERM');
