@@ -12,7 +12,6 @@ export interface SlashCompletion {
 
 const SLASH_AT_CARET = /(?:^|\s)\/(\S*)$/;
 
-/** `before` 是光标前的文本。`atFirstContentNode` 表示这段文本就是正文第一个节点。 */
 export function slashCompletionFrom(
   before: string,
   atFirstContentNode: boolean
@@ -49,7 +48,6 @@ export function filterComposerCommands(
   if (query === null) return [];
   const skillsOnly = skillQuery !== null || slash?.scope === 'skills';
   let needle = query.toLowerCase();
-  // 中间的 / 只比技能名。先去掉用户打出来的 skill:，否则 /sk 会命中 /skill: 前缀。
   if (skillsOnly && skillQuery === null && needle.startsWith('skill:')) {
     needle = needle.slice('skill:'.length);
   }

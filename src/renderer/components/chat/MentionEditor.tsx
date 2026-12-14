@@ -460,7 +460,6 @@ function caretTokenFrom(
   };
 }
 
-/** 光标处最多一个触发符：提及、美元、井号、斜杠。emitState 和 activeTokenRange 共用。 */
 function readCaretToken(root: HTMLElement): CaretToken | null {
   const caret = caretContext(root);
   if (!caret) return null;
@@ -476,7 +475,6 @@ function readCaretToken(root: HTMLElement): CaretToken | null {
   return caretTokenFrom(caret, before, '/', slash.query, slash);
 }
 
-/** 锚点没变就继续抑制；没有 token 或锚点变了就清掉抑制。 */
 function tokenIsDismissed(
   dismissed: { current: DismissedToken | null },
   token: CaretToken | null
@@ -770,7 +768,6 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     const removeRecipientLabel = t('Remove Agent recipient');
     /** 最近一次落在编辑器内文本节点上的光标，选区被 IME 推出去时用它拉回 */
     const lastCaretRef = useRef<{ node: Text; offset: number } | null>(null);
-    /** Esc 关掉的那个 token。文本节点、触发符起点和触发符都没变就不再弹出 */
     const dismissedRef = useRef<DismissedToken | null>(null);
 
     const syncEmptyAttr = useCallback((root: HTMLElement) => {

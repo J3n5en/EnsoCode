@@ -289,7 +289,6 @@ export function Composer({
   const [slash, setSlash] = useState<SlashCompletion | null>(null);
   const [skillQuery, setSkillQuery] = useState<string | null>(null);
   const [pluginQuery, setPluginQuery] = useState<string | null>(null);
-  /** Esc 关掉 /goal 子命令联想时的芯片名。芯片还在、且正文仍是一个词时不再弹出。 */
   const [subDismissed, setSubDismissed] = useState<string | null>(null);
   const pluginItems = usePluginTriggerCandidates(pluginQuery, focusKey ?? null);
   const [activeIndex, setActiveIndex] = useState(0);

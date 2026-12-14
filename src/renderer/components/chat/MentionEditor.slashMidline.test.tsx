@@ -52,7 +52,6 @@ async function renderEditor() {
   await act(async () => root.render(<Harness />));
 }
 
-/** 把正文换成一段文本，光标放在 offset，再发 input，返回编辑器报出的状态 */
 async function typeText(text: string, offset = text.length) {
   await act(async () => editor?.setSegments([{ type: 'text', text }]));
   const node = textbox().firstChild as Text;

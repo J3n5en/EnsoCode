@@ -1,11 +1,4 @@
 #!/usr/bin/env node
-// 文本中间的 / 技能补全：联想在正文中间弹出。Esc 后立刻截图，再打 e 成 /ske 仍不弹出。
-// 光标移走再移回时合成 mouseup 清不掉抑制。改为删掉 /ske 再打 /sk，联想重新出现。
-//   VITE_ENSO_EXPOSE_STORES=1 pnpm exec electron-vite build && node scripts/verify-skill-midline-complete.mjs
-// 隔离 userData（ENSO_VERIFY=1 + fake provider）。Electron 的 HOME 指到隔离目录，
-// 技能发现只看到脚本预置的 sketch、skiff、android-reverse-engineering。180 秒硬超时。
-// 结束时杀掉子进程并删掉隔离目录。退出码：全过 0，否则 1。
-
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, openSync, rmSync, writeFileSync } from 'node:fs';
@@ -56,9 +49,7 @@ function shutdown(code) {
   for (const child of children) {
     try {
       child.kill('SIGKILL');
-    } catch {
-      // already gone
-    }
+    } catch {}
   }
   if (KEEP) console.log(`kept ${OUT}`);
   else rmSync(OUT, { recursive: true, force: true });
@@ -371,7 +362,6 @@ async function quietMotion(cdp) {
 
 async function screenshot(cdp, windowId, file) {
   await quietMotion(cdp);
-  // macOS 不合成被挡住的后台窗口。向 CDP 要一帧并丢掉，只为把这一帧画出来。
   await cdp.send('Page.captureScreenshot', { format: 'png' });
   await cdp.eval(
     `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`
