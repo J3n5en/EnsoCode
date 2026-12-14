@@ -4,6 +4,28 @@ export function extractSkillQuery(text: string, cursor: number): string | null {
   return /(?:^|\s)\$([^\s$]*)$/.exec(text.slice(0, cursor))?.[1] ?? null;
 }
 
+/** 光标前的 `/` 补全。`all` 只给正文第一个文本节点、且 `/` 在偏移 0；其余位置只出技能。 */
+export interface SlashCompletion {
+  query: string;
+  scope: 'all' | 'skills';
+}
+
+const SLASH_AT_CARET = /(?:^|\s)\/(\S*)$/;
+
+export function slashCompletionFrom(
+  before: string,
+  atFirstContentNode: boolean
+): SlashCompletion | null {
+  const match = SLASH_AT_CARET.exec(before);
+  if (!match) return null;
+  const query = match[1] ?? '';
+  const slashOffset = before.length - query.length - 1;
+  return {
+    query,
+    scope: atFirstContentNode && slashOffset === 0 ? 'all' : 'skills',
+  };
+}
+
 /** 技能按名称调用，同名（忽略大小写）只保留先出现的一条。 */
 export function dedupeSlashCommands(commands: readonly SlashCommand[]): SlashCommand[] {
   const seen = new Set<string>();
@@ -19,18 +41,23 @@ export function dedupeSlashCommands(commands: readonly SlashCommand[]): SlashCom
 
 export function filterComposerCommands(
   commands: readonly SlashCommand[],
-  slashQuery: string | null,
+  slash: SlashCompletion | null,
   skillQuery: string | null
 ): SlashCommand[] {
-  const query = skillQuery ?? slashQuery;
+  const query = skillQuery ?? slash?.query ?? null;
   if (query === null) return [];
-  const needle = query.toLowerCase();
+  const skillsOnly = skillQuery !== null || slash?.scope === 'skills';
+  let needle = query.toLowerCase();
+  if (skillsOnly && skillQuery === null && needle.startsWith('skill:')) {
+    needle = needle.slice('skill:'.length);
+  }
   return dedupeSlashCommands(
-    commands.filter((command) =>
-      skillQuery !== null
-        ? command.name.startsWith('/skill:') &&
-          command.name.slice('/skill:'.length).toLowerCase().includes(needle)
-        : command.name.toLowerCase().includes(needle)
-    )
+    commands.filter((command) => {
+      if (!skillsOnly) return command.name.toLowerCase().includes(needle);
+      return (
+        command.name.startsWith('/skill:') &&
+        command.name.slice('/skill:'.length).toLowerCase().includes(needle)
+      );
+    })
   );
 }
