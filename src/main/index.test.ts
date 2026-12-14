@@ -4,7 +4,6 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 const mocks = vi.hoisted(() => ({
   order: [] as string[],
   appendSwitch: vi.fn(),
-  // whenReady 被调用那一刻已经追加的开关。拷贝一份，后面的调用不能改这份快照。
   switchesAtReady: [] as unknown[][],
   isPackaged: false,
   appHandlers: new Map<string, (...args: unknown[]) => void>(),
