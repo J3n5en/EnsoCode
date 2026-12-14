@@ -81,6 +81,8 @@ export interface BackgroundCompactionOptions {
   /** 每次现读：设置变更对已打开会话下一轮生效 */
   config: () => BackgroundCompaction;
   summarizer: BackgroundSummarizer;
+  /** 后台摘要硬超时。默认 180 秒，只给测试注入。 */
+  timeoutMs?: number;
 }
 
 function modelKeyOf(model: Model): string {
@@ -162,7 +164,7 @@ function untilAborted<T>(promise: Promise<T | undefined>, signal: AbortSignal) {
  */
 export function withBackgroundCompaction(
   extension: NamedExtension,
-  { config, summarizer }: BackgroundCompactionOptions
+  { config, summarizer, timeoutMs = SUMMARY_TIMEOUT_MS }: BackgroundCompactionOptions
 ): NamedExtension {
   const wrapped: ExtensionFactory = (pi: ExtensionAPI) => {
     let slot: Slot = { kind: 'idle' };
@@ -203,7 +205,7 @@ export function withBackgroundCompaction(
       if (!preparation) return;
       const snapshot: Snapshot = { leafId, modelKey, epoch, preparation };
       const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), SUMMARY_TIMEOUT_MS);
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
       const summaryContext: SummaryContext = {
         model,
         modelRegistry: ctx.modelRegistry,
@@ -211,7 +213,7 @@ export function withBackgroundCompaction(
         thinkingLevel: pi.getThinkingLevel(),
       };
       const job = { preparation, branchEntries: branch, signal: controller.signal };
-      const done = Promise.resolve()
+      const summary = Promise.resolve()
         .then(() => summarizer.summarize(job, summaryContext))
         .then(
           (result) => (controller.signal.aborted ? undefined : result),
@@ -220,7 +222,8 @@ export function withBackgroundCompaction(
             return undefined;
           }
         )
-        .finally(() => clearTimeout(timer));
+      // 摘要器可以不理会 signal。超时或关闭时 done 仍要落地，否则槽位停在 running。
+      const done = untilAborted(summary, controller.signal).finally(() => clearTimeout(timer));
       const running: Slot = { kind: 'running', snapshot, controller, done };
       slot = running;
       console.info(`${TAG} preparing at ${usage.tokens}/${threshold} tokens`);

@@ -103,18 +103,21 @@ type Strategy = 'standard' | 'smart' | 'unwrapped';
 function compactExtension(
   strategy: Strategy,
   config: () => BackgroundCompaction,
-  summarizer?: BackgroundSummarizer
+  summarizer?: BackgroundSummarizer,
+  timeoutMs?: number
 ): InlineExtension {
   if (strategy === 'unwrapped') return agyCompactGuardExtension;
   if (strategy === 'smart') {
     return withBackgroundCompaction(withAgyCompactGuard(ensoCompactInlineExtension), {
       config,
       summarizer: summarizer ?? ensoCompactSummarizer({}),
+      timeoutMs,
     });
   }
   return withBackgroundCompaction(agyCompactGuardExtension, {
     config,
     summarizer: summarizer ?? piCompactSummarizer,
+    timeoutMs,
   });
 }
 
@@ -123,6 +126,7 @@ async function backgroundSession(
     strategy?: Strategy;
     summarizer?: BackgroundSummarizer;
     seed?: (manager: SessionManager) => void;
+    timeoutMs?: number;
   } = {}
 ) {
   const root = mkdtempSync(path.join(tmpdir(), 'enso-bg-compact-'));
@@ -192,7 +196,12 @@ async function backgroundSession(
     noContextFiles: true,
     systemPrompt: 'background compact test',
     extensionFactories: [
-      compactExtension(options.strategy ?? 'standard', () => config, options.summarizer),
+      compactExtension(
+        options.strategy ?? 'standard',
+        () => config,
+        options.summarizer,
+        options.timeoutMs
+      ),
     ],
   });
   await resourceLoader.reload();
@@ -567,6 +576,33 @@ it('smart: a swapped summary stays fromHook', async () => {
   expect(swapped.summary).toContain('BG SMART SUMMARY');
   expect(swapped.fromHook).toBe(true);
 }, 30_000);
+
+it('a summarizer that ignores abort still releases the slot on timeout and compacts synchronously', async () => {
+  let calls = 0;
+  const h = await backgroundSession({
+    timeoutMs: 30,
+    summarizer: {
+      summarize: () => {
+        calls += 1;
+        return new Promise(() => {});
+      },
+    },
+  });
+  await h.turn('turn A', AT_RATIO);
+  await new Promise((resolve) => setTimeout(resolve, 80));
+  expect(calls).toBe(1);
+  await h.turn('still under the threshold', AT_RATIO + 1_000);
+  expect(calls).toBe(1);
+  const crossing = h.turn('crossing', OVER);
+  const outcome = await Promise.race([
+    crossing.then(() => 'done' as const),
+    new Promise<'hung'>((resolve) => setTimeout(() => resolve('hung'), 3_000)),
+  ]);
+  expect(outcome).toBe('done');
+  expect(calls).toBe(1);
+  expect(h.summaryCalls).toHaveLength(1);
+  expect(h.compactions()[0]?.summary).toContain('SYNC SUMMARY');
+}, 20_000);
 
 it('keeps the wrapped extension name', () => {
   const wrapped = withBackgroundCompaction(agyCompactGuardExtension, {
