@@ -3,6 +3,8 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   order: [] as string[],
+  appendSwitch: vi.fn(),
+  switchesAtReady: [] as unknown[][],
   isPackaged: false,
   appHandlers: new Map<string, (...args: unknown[]) => void>(),
   setPath: vi.fn(),
@@ -32,7 +34,7 @@ vi.mock('electron', () => ({
     get isPackaged() {
       return mocks.isPackaged;
     },
-    commandLine: { appendSwitch: vi.fn() },
+    commandLine: { appendSwitch: mocks.appendSwitch },
     dock: { setIcon: vi.fn() },
     getAppPath: () => '/app',
     getPath: (name: string) => (name === 'appData' ? '/system-app-data' : '/tmp'),
@@ -41,7 +43,10 @@ vi.mock('electron', () => ({
     setAsDefaultProtocolClient: mocks.setAsDefaultProtocolClient,
     setActivationPolicy: vi.fn(),
     quit: vi.fn(),
-    whenReady: () => Promise.resolve(),
+    whenReady: () => {
+      mocks.switchesAtReady = mocks.appendSwitch.mock.calls.map((call) => [...call]);
+      return Promise.resolve();
+    },
     on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
       mocks.appHandlers.set(event, handler);
     }),
@@ -216,6 +221,8 @@ beforeEach(() => {
   mocks.consumeTrayReenter.mockReturnValue(false);
   mocks.scheduleReenter.mockClear();
   mocks.setAsDefaultProtocolClient.mockClear();
+  mocks.appendSwitch.mockClear();
+  mocks.switchesAtReady = [];
   delete process.env.ENSO_USER_DATA_DIR;
   delete process.env.ENSO_VERIFY;
 });
@@ -374,5 +381,39 @@ describe('enso:// 协议注册', () => {
     process.env.ENSO_VERIFY = '1';
     await import('./index');
     expect(mocks.setAsDefaultProtocolClient).toHaveBeenCalledOnce();
+  });
+});
+
+describe('验收实例不碰系统钥匙串', () => {
+  const settle = async () => {
+    for (let i = 0; i < 10; i++) await Promise.resolve();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+
+  it('验收实例在调用 app.whenReady() 时已经改用 mock 钥匙串', async () => {
+    process.env.ENSO_VERIFY = '1';
+    await import('./index');
+    expect(mocks.switchesAtReady).toContainEqual(['use-mock-keychain']);
+  });
+
+  it('普通 dev 不追加 use-mock-keychain', async () => {
+    await import('./index');
+    await settle();
+    expect(mocks.appendSwitch).not.toHaveBeenCalledWith('use-mock-keychain');
+  });
+
+  it('只设置 ENSO_USER_DATA_DIR 的 dev 不追加 use-mock-keychain', async () => {
+    process.env.ENSO_USER_DATA_DIR = '/tmp/isolated-user-data';
+    await import('./index');
+    await settle();
+    expect(mocks.appendSwitch).not.toHaveBeenCalledWith('use-mock-keychain');
+  });
+
+  it('打包版即使 ENSO_VERIFY=1 也不追加 use-mock-keychain', async () => {
+    mocks.isPackaged = true;
+    process.env.ENSO_VERIFY = '1';
+    await import('./index');
+    await settle();
+    expect(mocks.appendSwitch).not.toHaveBeenCalledWith('use-mock-keychain');
   });
 });
