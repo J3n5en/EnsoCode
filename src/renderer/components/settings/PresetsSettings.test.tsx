@@ -488,6 +488,50 @@ describe('PresetsSettings 删除预设需二次确认', () => {
 });
 
 describe('PresetsSettings 分栏主从工作区行为', () => {
+  it('列表行在预设名后标出叠加的插件预设，没有叠加时不标', async () => {
+    harness.pluginPresets = [
+      {
+        id: 'plugin:enso.pstack:poteto',
+        name: 'poteto',
+        pluginName: 'pstack',
+        skills: 1,
+        mcpServers: 0,
+        instruction: false,
+      },
+      {
+        id: 'plugin:enso.swarm:swarm',
+        name: 'swarm',
+        pluginName: 'Swarm',
+        skills: 1,
+        mcpServers: 0,
+        instruction: false,
+      },
+    ];
+    harness.presets = [
+      {
+        id: 'stacked',
+        name: 'J',
+        skillIds: [],
+        mcpServerIds: [],
+        pluginPresetIds: [
+          'plugin:enso.pstack:poteto',
+          'plugin:enso.swarm:swarm',
+          'plugin:gone.plugin:old',
+        ],
+      },
+      { id: 'plain', name: 'Plain', skillIds: [], mcpServerIds: [] },
+    ];
+
+    await act(async () => root.render(<PresetsSettings />));
+
+    const rowText = (id: string) =>
+      container.querySelector(`button[data-preset-id="${id}"]`)?.textContent ?? '';
+    expect(rowText('stacked')).toContain('+ poteto');
+    expect(rowText('stacked')).toContain('+ swarm');
+    expect(rowText('stacked')).toContain('+ Unavailable plugin preset');
+    expect(rowText('plain')).not.toContain('+ ');
+  });
+
   it('按 Built-in / Custom / Plugin 分组展示，可搜索筛选并清空筛选，点击插件预设原位展示只读详情', async () => {
     harness.presets = [{ id: 'c1', name: 'Architect', skillIds: ['s1'], mcpServerIds: [] }];
     harness.pluginPresets = [
