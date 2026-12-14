@@ -146,6 +146,8 @@ app.commandLine.appendSwitch('gpu-program-cache-size-kb', '16384');
 
 // 验收实例 app ready 前就降为 accessory：不进 Dock、不会被激活成前台应用
 if (isVerifyLaunch() && process.platform === 'darwin') app.setActivationPolicy('accessory');
+// 验收实例不碰系统钥匙串：脚本常把 HOME 指到无默认钥匙串的临时目录，启动时 safeStorage 会弹出「找不到钥匙串」并卡住
+if (isVerifyLaunch()) app.commandLine.appendSwitch('use-mock-keychain');
 
 // 自动化可在开发环境显式指定 userData；打包版永不接受环境覆盖。
 // dev 缺省隔离到 appData/enso-code-dev：与打包版彻底分离，避免单实例锁 /
