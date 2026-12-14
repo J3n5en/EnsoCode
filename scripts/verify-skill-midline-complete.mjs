@@ -24,6 +24,8 @@ const HOME = path.join(OUT, 'home');
 const KEEP = process.env.KEEP_OUT === '1';
 const SHOT_OPEN = '/tmp/skill-midline-open.png';
 const SHOT_ESC = '/tmp/skill-midline-esc.png';
+const OPENCAPTURE =
+  '/Users/j3n5en/Library/Application Support/enso-code/extension-plugins/packages/enso.opencapture/e2a8257b-123c-4844-abeb-3645db1e2957/bin/run';
 const EDITOR = '[data-enso="composer"] [role="combobox"]';
 const PREFIX = '帮我看下 ';
 const TAIL = '这段';
@@ -243,6 +245,7 @@ async function launchDesktop() {
       ENSO_USER_DATA_DIR: USER_DATA,
       ENSO_CDP_PORT: String(cdpPort),
       ENSO_VERIFY: '1',
+      ENSO_VERIFY_SHOW: '1',
       HOME,
       XDG_CONFIG_HOME: path.join(HOME, '.config'),
       XDG_DATA_HOME: path.join(HOME, '.local', 'share'),
@@ -366,17 +369,49 @@ async function quietMotion(cdp) {
   await sleep(200);
 }
 
-async function screenshot(cdp, file) {
-  await cdp.send('Emulation.setDeviceMetricsOverride', {
-    width: 1280,
-    height: 800,
-    deviceScaleFactor: 2,
-    mobile: false,
-  });
+async function screenshot(cdp, windowId, file) {
   await quietMotion(cdp);
-  const shot = await cdp.send('Page.captureScreenshot', { format: 'png' });
-  writeFileSync(file, Buffer.from(shot.data, 'base64'));
+  // macOS 不合成被挡住的后台窗口。向 CDP 要一帧并丢掉，只为把这一帧画出来。
+  await cdp.send('Page.captureScreenshot', { format: 'png' });
+  await cdp.eval(
+    `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`
+  );
+  const result = spawnSync(
+    OPENCAPTURE,
+    ['screenshot', '--window', String(windowId), '--cursor', 'hidden', '-o', file, '--json'],
+    { encoding: 'utf8', timeout: 20_000 }
+  );
+  if (result.error || result.status !== 0) {
+    throw new Error(
+      `opencapture screenshot failed: ${result.stderr || result.stdout || result.error?.message}`
+    );
+  }
   log(`screenshot → ${file}`);
+}
+
+function listCaptureWindows() {
+  const result = spawnSync(OPENCAPTURE, ['record', '--list', '--json'], {
+    encoding: 'utf8',
+    timeout: 20_000,
+  });
+  if (result.error || result.status !== 0) {
+    throw new Error(
+      `opencapture list failed: ${result.stderr || result.stdout || result.error?.message}`
+    );
+  }
+  const parsed = JSON.parse(result.stdout);
+  if (!Array.isArray(parsed.windows)) throw new Error('opencapture list: missing windows');
+  return parsed.windows;
+}
+
+function pickNewElectronWindow(before, after) {
+  const seen = new Set(before.map((item) => item.id));
+  const added = after.filter((item) => item.app === 'Electron' && !seen.has(item.id));
+  if (added.length === 0) return null;
+  return added.reduce((best, item) => {
+    const area = item.width * item.height;
+    return area > best.width * best.height ? item : best;
+  });
 }
 
 async function main() {
@@ -384,9 +419,39 @@ async function main() {
   prepareProject();
   const provider = await startProvider();
   writeSettings(provider.port);
+  const windowsBefore = listCaptureWindows();
   const desktop = await launchDesktop();
   const { cdp } = desktop;
   log('desktop ready');
+  const windowDeadline = Date.now() + 8_000;
+  let windowsAfter = [];
+  let verifyWindow = null;
+  while (Date.now() < windowDeadline) {
+    windowsAfter = listCaptureWindows();
+    verifyWindow = pickNewElectronWindow(windowsBefore, windowsAfter);
+    if (verifyWindow) break;
+    await sleep(300);
+  }
+  if (!verifyWindow) {
+    const seen = new Set(windowsBefore.map((item) => item.id));
+    check(
+      false,
+      'opencapture 找到本次启动的 Electron 窗口',
+      windowsAfter
+        .filter((item) => !seen.has(item.id))
+        .map((item) => ({
+          id: item.id,
+          app: item.app,
+          title: item.title,
+          width: item.width,
+          height: item.height,
+        }))
+    );
+    throw new Error('opencapture: no new Electron window');
+  }
+  log(
+    `opencapture window id=${verifyWindow.id} app=${verifyWindow.app} ${verifyWindow.width}x${verifyWindow.height}`
+  );
 
   const projectId = await cdp.eval(`(async () => {
     const settings = window.__stores.settings.getState();
@@ -431,7 +496,7 @@ async function main() {
     '中间 /sk 的候选只含名字带 sk 的预置技能',
     open.names
   );
-  await screenshot(cdp, SHOT_OPEN);
+  await screenshot(cdp, verifyWindow.id, SHOT_OPEN);
 
   await key(cdp, 'Escape', 'Escape', 27);
   const closed = await waitFor(
@@ -447,7 +512,7 @@ async function main() {
     'Esc 后正文正好是「帮我看下 /sk这段」，且没有联想',
     closed
   );
-  await screenshot(cdp, SHOT_ESC);
+  await screenshot(cdp, verifyWindow.id, SHOT_ESC);
   await placeCaretAfter(cdp, '/sk');
   await cdp.send('Input.insertText', { text: 'e' });
   const stayDeadline = Date.now() + 1_200;

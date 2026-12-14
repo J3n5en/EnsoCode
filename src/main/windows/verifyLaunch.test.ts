@@ -27,11 +27,13 @@ describe('verifyLaunch', () => {
   beforeEach(() => {
     mocks.isPackaged = false;
     delete process.env.ENSO_VERIFY;
+    delete process.env.ENSO_VERIFY_SHOW;
   });
 
   afterEach(() => {
     if (original === undefined) delete process.env.ENSO_VERIFY;
     else process.env.ENSO_VERIFY = original;
+    delete process.env.ENSO_VERIFY_SHOW;
   });
 
   it('只在未打包且 ENSO_VERIFY=1 时生效', () => {
@@ -63,6 +65,16 @@ describe('verifyLaunch', () => {
     presentWindow(win as never);
     showWindow(win as never);
     expect(win.restore).not.toHaveBeenCalled();
+    expect(win.show).not.toHaveBeenCalled();
+    expect(win.focus).not.toHaveBeenCalled();
+  });
+
+  it('ENSO_VERIFY_SHOW=1 只用不聚焦的方式把窗口放上屏幕', () => {
+    process.env.ENSO_VERIFY = '1';
+    process.env.ENSO_VERIFY_SHOW = '1';
+    const win = { ...fakeWindow(), showInactive: vi.fn() };
+    showWindow(win as never);
+    expect(win.showInactive).toHaveBeenCalledTimes(1);
     expect(win.show).not.toHaveBeenCalled();
     expect(win.focus).not.toHaveBeenCalled();
   });
