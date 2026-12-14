@@ -289,6 +289,8 @@ export function Composer({
   const [slash, setSlash] = useState<SlashCompletion | null>(null);
   const [skillQuery, setSkillQuery] = useState<string | null>(null);
   const [pluginQuery, setPluginQuery] = useState<string | null>(null);
+  /** Esc 关掉 /goal 子命令联想时的芯片名。芯片还在、且正文仍是一个词时不再弹出。 */
+  const [subDismissed, setSubDismissed] = useState<string | null>(null);
   const pluginItems = usePluginTriggerCandidates(pluginQuery, focusKey ?? null);
   const [activeIndex, setActiveIndex] = useState(0);
   const [openFolderId, setOpenFolderId] = useState<MentionFolderId | null>(null);
@@ -405,6 +407,7 @@ export function Composer({
       setMentionQuery(null);
       setSlash(null);
       setSkillQuery(null);
+      setSubDismissed(null);
       setActiveIndex(0);
       setOpenFolderId(null);
       setFolderIndex(0);
@@ -433,9 +436,16 @@ export function Composer({
   const subQuery = slashSubcommandQuery(soleSlash, editorPlain.replaceAll('\uFFFC', ''));
   const slashResults = filterComposerCommands(commands, slash, skillQuery);
   const subResults =
-    slash === null && skillQuery === null && subQuery !== null
+    slash === null &&
+    skillQuery === null &&
+    subQuery !== null &&
+    !(subDismissed !== null && subDismissed === soleSlash)
       ? filterSlashSubcommands(soleSlash, subQuery)
       : [];
+
+  useEffect(() => {
+    if (subQuery === null) setSubDismissed(null);
+  }, [subQuery]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: reset highlight when the filter token changes
   useEffect(() => {
@@ -537,6 +547,7 @@ export function Composer({
       setMentionQuery(null);
       setSlash(null);
       setSkillQuery(null);
+      setSubDismissed(null);
       forgetSentDraft();
     },
     [images, onSend, recipient, slashes, forgetSentDraft]
@@ -707,6 +718,7 @@ export function Composer({
     setMentionQuery(null);
     setSlash(null);
     setSkillQuery(null);
+    setSubDismissed(null);
     forgetSentDraft();
   };
 
@@ -807,6 +819,7 @@ export function Composer({
         setSkillQuery(null);
         setPluginQuery(null);
         setOpenFolderId(null);
+        if (popupKind === 'slash-sub') setSubDismissed(soleSlash);
         return;
       }
     }

@@ -57,12 +57,15 @@ async function setText(text: string, offset = text.length) {
   placeCaret(node, Math.min(offset, node.length));
 }
 
-async function render(onSend: (payload: ComposerPayload) => boolean = () => true) {
+async function render(
+  onSend: (payload: ComposerPayload) => boolean = () => true,
+  commands: { name: string; description: string }[] = COMMANDS
+) {
   await act(async () =>
     root.render(
       <Composer
         focusKey="main"
-        commands={COMMANDS}
+        commands={commands}
         running={false}
         busy={false}
         autoFocus={false}
@@ -261,5 +264,58 @@ describe('Composer 中间 / 补全', () => {
     expect(escaped?.defaultPrevented).toBe(false);
     expect(bodyText()).toBe('hello');
     expect(commandNames()).toEqual([]);
+  });
+});
+
+describe('Composer /goal 子命令联想', () => {
+  const goalCommands = [...COMMANDS, { name: '/goal', description: 'Goal' }];
+
+  async function pickGoal() {
+    await setText('/goal');
+    expect(commandNames()).toEqual(['/goal']);
+    await press('Enter');
+    expect(document.querySelector('[data-slash="/goal"]')).not.toBeNull();
+  }
+
+  it('Escape 关掉子命令联想且不冒泡，接着打前缀不重新弹出，删掉芯片再选回会弹出', async () => {
+    await render(() => true, goalCommands);
+    await pickGoal();
+    expect(commandNames()).toEqual(['pause', 'resume', 'clear']);
+
+    const seen: string[] = [];
+    const onWindow = (event: Event) => {
+      if (event instanceof KeyboardEvent) seen.push(`window:${event.key}`);
+    };
+    window.addEventListener('keydown', onWindow);
+    const escaped = await press('Escape');
+    window.removeEventListener('keydown', onWindow);
+
+    expect(seen).toEqual([]);
+    expect(escaped?.defaultPrevented).toBe(true);
+    expect(commandNames()).toEqual([]);
+    expect(bodyText()).toBe('');
+    expect(document.querySelector('[data-slash="/goal"]')).not.toBeNull();
+
+    const node = document.createTextNode('p');
+    editor().appendChild(node);
+    placeCaret(node, node.length);
+    await act(async () => {
+      editor().dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(commandNames()).toEqual([]);
+    expect(bodyText()).toBe('p');
+
+    const remove = document.querySelector('[data-slash="/goal"] [data-prefix-remove]');
+    if (!(remove instanceof HTMLElement)) throw new Error('应当能删掉 /goal 芯片');
+    await act(async () => {
+      remove.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(document.querySelector('[data-slash="/goal"]')).toBeNull();
+
+    await setText('/goal');
+    expect(commandNames()).toEqual(['/goal']);
+    await press('Enter');
+    expect(document.querySelector('[data-slash="/goal"]')).not.toBeNull();
+    expect(commandNames()).toEqual(['pause', 'resume', 'clear']);
   });
 });
