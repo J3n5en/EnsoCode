@@ -130,6 +130,7 @@ import {
   resolveAgentTypeSpawnConfig,
   resolveModelSelection,
   resolveSubagentModelSelection,
+  resolveSubagentRequestBudget,
   respondApproval,
   respondAsk,
   resumeCoworkerSession,
@@ -2768,6 +2769,8 @@ export function registerAgentHandlers(): void {
       );
     },
     runtime: {
+      // 额度由 Main 决定：全局设置 subagentRequestBudget，子代理类型可覆盖；0 = 不计数
+      requestBudgetFor: (agentType) => resolveSubagentRequestBudget(agentType),
       spawn: (input) =>
         dispatchService!.spawnControlledAgent({
           agentId: input.agentId,
@@ -2790,7 +2793,7 @@ export function registerAgentHandlers(): void {
             fileMentions: [],
             // 只有 AgentService 的子代理 Run 计请求预算；派发服务的 Bot 成员不带这个标记
           },
-          true
+          input.requestBudget
         ),
       steer: async (input) => steerSession(input.identity, input.prompt),
       stop: async (input) => abortSession(input.identity),
@@ -2804,7 +2807,7 @@ export function registerAgentHandlers(): void {
       retry: async (input) =>
         retrySession(input.identity, true, {
           turnId: input.runId,
-          requestBudget: true,
+          requestBudget: input.requestBudget,
           requestsUsed: input.requestsUsed,
         }),
       validate: async (input) => {

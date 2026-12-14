@@ -873,14 +873,26 @@ describe('parent/child commands', () => {
     ).toBeNull();
   });
 
-  it('prompt-child 只接受 true 的 requestBudget 标记，其他值与未知字段拒绝', () => {
+  it('prompt-child 的 requestBudget 只接受非负整数，其他值与未知字段拒绝', () => {
     const command = { type: 'prompt-child', identity: child, requestId: 'dispatch-1', task };
-    expect(parseAgentCommand({ ...command, requestBudget: true })).toEqual({
+    expect(parseAgentCommand({ ...command, requestBudget: 200 })).toEqual({
       ...command,
-      requestBudget: true,
+      requestBudget: 200,
     });
+    expect(parseAgentCommand({ ...command, requestBudget: 600 })).toEqual({
+      ...command,
+      requestBudget: 600,
+    });
+    // 0 = 不计额度，仍然是合法值
+    expect(parseAgentCommand({ ...command, requestBudget: 0 })).toEqual({
+      ...command,
+      requestBudget: 0,
+    });
+    expect(parseAgentCommand({ ...command, requestBudget: true })).toBeNull();
     expect(parseAgentCommand({ ...command, requestBudget: false })).toBeNull();
-    expect(parseAgentCommand({ ...command, requestBudget: 200 })).toBeNull();
+    expect(parseAgentCommand({ ...command, requestBudget: -1 })).toBeNull();
+    expect(parseAgentCommand({ ...command, requestBudget: 1.5 })).toBeNull();
+    expect(parseAgentCommand({ ...command, requestBudget: '200' })).toBeNull();
     expect(parseAgentCommand({ ...command, extra: true })).toBeNull();
   });
 

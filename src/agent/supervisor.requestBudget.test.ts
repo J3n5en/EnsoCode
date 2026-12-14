@@ -254,12 +254,12 @@ describe('SessionSupervisor 子代理请求预算', () => {
     return { events, supervisor, worker: mocks.sessions.at(-1) as FakeSession };
   }
 
-  function promptRun(supervisor: SessionSupervisor, requestId: string): void {
+  function promptRun(supervisor: SessionSupervisor, requestId: string, budget = 2): void {
     supervisor.handleCommand({
       type: 'prompt-child',
       identity: child,
       requestId,
-      requestBudget: true,
+      requestBudget: budget,
       task: { text: 'inspect files', images: [], fileMentions: [] },
     });
   }
@@ -552,7 +552,7 @@ describe('SessionSupervisor 子代理请求预算', () => {
       identity: child,
       unfinishedOnly: true,
       turnId: 'run-2',
-      requestBudget: true,
+      requestBudget: 2,
       ...(requestsUsed !== undefined ? { requestsUsed } : {}),
     });
   }
@@ -564,6 +564,20 @@ describe('SessionSupervisor 子代理请求预算', () => {
     await settle();
     expect(startRun).toHaveBeenCalledTimes(1);
     request(worker, toolCall(3));
+    expect(worker.abort).toHaveBeenCalledTimes(1);
+    await supervisor.shutdown();
+  });
+
+  it('按 Run 传入的额度生效：软提示与强停都跟着这次的数值走', async () => {
+    const { supervisor, worker } = await spawnChild();
+    promptRun(supervisor, 'run-1', 4);
+    await settle();
+    // 软预算 4、强停 ceil(4*1.5)=6
+    for (let n = 1; n <= 4; n++) request(worker, toolCall(n));
+    expect(worker.abort).not.toHaveBeenCalled();
+    request(worker, toolCall(5));
+    expect(worker.abort).not.toHaveBeenCalled();
+    request(worker, toolCall(6));
     expect(worker.abort).toHaveBeenCalledTimes(1);
     await supervisor.shutdown();
   });

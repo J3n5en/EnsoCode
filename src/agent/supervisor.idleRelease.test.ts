@@ -292,7 +292,7 @@ describe('release-parent ifIdle 不打断还在跑的子代理', () => {
         type: 'prompt-child',
         identity: child,
         requestId: 'run-1',
-        requestBudget: true,
+        requestBudget: 200,
         task: { text: 'start the server', images: [], fileMentions: [] },
       });
       ctx.childSession.emit({ type: 'agent_start' });

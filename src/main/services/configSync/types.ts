@@ -173,6 +173,7 @@ export interface ConfigSyncState {
   chatTypography?: ChatTypography;
   notifyMainAgentOnly?: boolean;
   maxActiveCoworkers?: number;
+  subagentRequestBudget?: number;
   autoRetryLimit?: number;
   generationStallTimeoutMin?: number;
   autoArchiveIdleDays?: number;

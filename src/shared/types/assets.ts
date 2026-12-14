@@ -195,6 +195,8 @@ export interface AgentTypeEntry {
   skillIds?: string[];
   /** 启用的 MCP server（按 McpServerEntry id 精选；缺省无） */
   mcpServerIds?: string[];
+  /** 本类型的单次 Run 请求软预算覆盖（非负整数，0 = 关闭）；缺省用全局设置 subagentRequestBudget */
+  requestBudget?: number;
 }
 
 /**

@@ -499,7 +499,7 @@ describe('会话自定提醒', () => {
       type: 'prompt-child',
       identity: child,
       requestId: 'run-1',
-      requestBudget: true,
+      requestBudget: 200,
       task: { text: 'wait for deploy', images: [], fileMentions: [] },
     });
     await until(() => ctx.childSession.prompt.mock.calls.length > 0);
@@ -526,7 +526,7 @@ describe('会话自定提醒', () => {
       type: 'prompt-child',
       identity: child,
       requestId: 'run-1',
-      requestBudget: true,
+      requestBudget: 200,
       task: { text: 'wait for deploy', images: [], fileMentions: [] },
     });
     await until(() => ctx.childSession.prompt.mock.calls.length > 0);
@@ -554,7 +554,7 @@ describe('会话自定提醒', () => {
       type: 'prompt-child',
       identity: child,
       requestId: 'run-1',
-      requestBudget: true,
+      requestBudget: 200,
       task: { text: 'wait for deploy', images: [], fileMentions: [] },
     });
     await until(() => ctx.childSession.prompt.mock.calls.length > 0);
@@ -576,7 +576,7 @@ describe('会话自定提醒', () => {
       type: 'prompt-child',
       identity: child,
       requestId: 'run-1',
-      requestBudget: true,
+      requestBudget: 200,
       task: { text: 'wait for deploy', images: [], fileMentions: [] },
     });
     await until(() => ctx.childSession.prompt.mock.calls.length > 0);
@@ -890,7 +890,7 @@ describe('会话自定提醒', () => {
         type: 'prompt-child',
         identity: child,
         requestId: 'run-1',
-        requestBudget: true,
+        requestBudget: 200,
         task: { text: 'wait for deploy', images: [], fileMentions: [] },
       });
       await until(() => ctx.childSession.prompt.mock.calls.length > 0);

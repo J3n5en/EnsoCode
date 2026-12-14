@@ -1434,6 +1434,7 @@ export class ExtensionPluginService {
             tools: type.tools,
             skillPaths: type.skills.map((rel) => resolve(root, rel)),
             ...(type.modelMode ? { modelMode: type.modelMode } : {}),
+            ...(type.requestBudget !== undefined ? { requestBudget: type.requestBudget } : {}),
           },
         ];
       });

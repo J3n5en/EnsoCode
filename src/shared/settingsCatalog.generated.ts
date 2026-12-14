@@ -17,6 +17,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
       'Custom subagent presets: system prompt, model and toolset. The agent picks one via the agent_type parameter.',
   },
   {
+    id: 'agents.subagentRequestBudget',
+    category: 'agents',
+    title: 'Subagent request budget',
+    description:
+      'Model requests one subagent Run may spend. Sending the subagent a new message starts a new Run and the count resets. 0 turns the limit off.',
+  },
+  {
     id: 'appearance.accent',
     category: 'appearance',
     title: 'Accent color',

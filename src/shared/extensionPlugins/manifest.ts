@@ -1,4 +1,5 @@
 import { isReservedAgentTypeName } from '../builtinAgents';
+import { parseSubagentRequestBudget } from '../subagentRequestBudget';
 import type { ApprovalMode, ThinkingLevel } from '../types/agent';
 import { THINKING_LEVELS } from '../types/agentConstants';
 import { BUILTIN_AGENT_TYPES } from '../types/assets';
@@ -247,6 +248,8 @@ export interface PluginAgentTypeContrib {
   skills: string[];
   /** agent_pick：主 agent 派生时可选模型；缺省跟随会话 */
   modelMode?: 'agent_pick';
+  /** 本类型的单次 Run 请求软预算覆盖（非负整数，0 = 关闭）；缺省用全局设置 subagentRequestBudget */
+  requestBudget?: number;
 }
 
 export interface ExtensionPluginManifest {
@@ -911,6 +914,9 @@ export function parseExtensionPluginManifest(
       item.modelMode !== 'agent_pick'
     )
       errors.push(`子代理类型 ${name} 的 modelMode 只能是 follow 或 agent_pick`);
+    const requestBudget = parseSubagentRequestBudget(item.requestBudget);
+    if (item.requestBudget !== undefined && requestBudget === null)
+      errors.push(`子代理类型 ${name} 的 requestBudget 只能是非负整数，0 表示关闭`);
     const typeSkills = stringList(
       item.skills,
       `子代理类型 ${name} 的 skills`,
@@ -925,6 +931,7 @@ export function parseExtensionPluginManifest(
       tools: tools === 'readonly' ? 'readonly' : 'all',
       skills: typeSkills,
       ...(item.modelMode === 'agent_pick' ? { modelMode: 'agent_pick' as const } : {}),
+      ...(requestBudget !== null ? { requestBudget } : {}),
     });
   }
   uniqueIds(agentTypes, '子代理类型');

@@ -2066,6 +2066,9 @@ export const zhTranslations: Record<string, string> = {
   'Max active coworkers': '同时在编 coworker 上限',
   'How many coworkers one conversation can keep at once. Existing ones stay if you lower the limit; hire more only after dismissing. Subagents are not counted.':
     '单个会话最多同时保留多少个 coworker。调低上限不会解散现有成员，雇新的前需先解雇。subagent 不计入。',
+  'Subagent request budget': '子代理请求额度',
+  'Model requests one subagent Run may spend. Sending the subagent a new message starts a new Run and the count resets. 0 turns the limit off.':
+    '子代理单次 Run 最多能用多少次模型请求。给它发一条新消息就会开新 Run、重新计数；0 表示关闭。',
   'Built-in tools': '内置工具',
   'Toggle the built-in tools available to agents.': '开关 agent 可用的内置工具。',
   "Try these models' built-in search in order. Credentials resolve at call time; if all fail, the keyless Exa service is the permanent fallback.":
