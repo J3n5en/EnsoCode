@@ -267,7 +267,7 @@ async function launchDesktop() {
     Object.entries(process.env).filter(([key]) => !/^(ENSO_|ELECTRON_)/.test(key))
   );
   const fd = openSync(path.join(OUT, 'desktop.log'), 'a');
-  const child = spawn(electron, ['.'], {
+  const child = spawn(electron, ['--use-mock-keychain', '.'], {
     cwd: ROOT,
     env: {
       ...clean,
