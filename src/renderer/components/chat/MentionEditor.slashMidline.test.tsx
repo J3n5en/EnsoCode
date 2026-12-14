@@ -181,6 +181,32 @@ describe('MentionEditor 中间的 / 补全', () => {
     expect(snapshot()?.slash).toEqual({ query: 's', scope: 'skills' });
   });
 
+  it('光标离开这段再回来会重新弹出', async () => {
+    await renderEditor();
+    const text = '看下 /sk 后面';
+    const atSlash = '看下 /sk'.length;
+    await typeText(text, atSlash);
+    expect(snapshot()?.slash).toEqual({ query: 'sk', scope: 'skills' });
+    await act(async () => editor?.dismissToken());
+    expect(snapshot()?.slash).toBeNull();
+    expect(textbox().textContent).toBe(text);
+
+    const node = textbox().firstChild as Text;
+    placeCaret(node, node.length);
+    latest = null;
+    await act(async () => {
+      textbox().dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowRight', bubbles: true }));
+    });
+    expect(snapshot()?.slash).toBeNull();
+
+    placeCaret(node, atSlash);
+    latest = null;
+    await act(async () => {
+      textbox().dispatchEvent(new KeyboardEvent('keyup', { key: 'ArrowLeft', bubbles: true }));
+    });
+    expect(snapshot()?.slash).toEqual({ query: 'sk', scope: 'skills' });
+  });
+
   it.each([
     ['看下 @file', 'mentionQuery', 'file'],
     ['看下 $review', 'skillQuery', 'review'],
