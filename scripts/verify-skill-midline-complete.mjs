@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // 文本中间的 / 技能补全：联想在正文中间弹出，Esc 只关掉联想，再打一个字母不重新弹出。
 //   VITE_ENSO_EXPOSE_STORES=1 pnpm exec electron-vite build && node scripts/verify-skill-midline-complete.mjs
-// 隔离 userData（ENSO_VERIFY=1 + fake provider），预置技能 sketch。180 秒硬超时。
+// 隔离 userData（ENSO_VERIFY=1 + fake provider）。Electron 的 HOME 指到隔离目录，
+// 技能发现只看到脚本预置的 sketch、skiff、android-reverse-engineering。180 秒硬超时。
 // 结束时杀掉子进程并删掉隔离目录。退出码：全过 0，否则 1。
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -18,6 +19,7 @@ const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const OUT = mkdtempSync(path.join(os.tmpdir(), 'enso-skill-midline-'));
 const USER_DATA = path.join(OUT, 'userData');
 const PROJ = path.join(OUT, 'proj');
+const HOME = path.join(OUT, 'home');
 const KEEP = process.env.KEEP_OUT === '1';
 const SHOT_OPEN = '/tmp/skill-midline-open.png';
 const SHOT_ESC = '/tmp/skill-midline-esc.png';
@@ -26,6 +28,14 @@ const PREFIX = '帮我看下 ';
 const TAIL = '这段';
 mkdirSync(USER_DATA, { recursive: true });
 mkdirSync(PROJ, { recursive: true });
+mkdirSync(HOME, { recursive: true });
+
+const PRESET_SKILLS = [
+  { name: 'sketch', description: '验证用技能 sketch' },
+  { name: 'skiff', description: '验证用技能 skiff' },
+  { name: 'android-reverse-engineering', description: '验证用技能 android' },
+];
+const SK_PRESET_NAMES = ['/skill:sketch', '/skill:skiff'];
 
 const children = new Set();
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -138,6 +148,24 @@ class Cdp {
 
 function prepareProject() {
   writeFileSync(path.join(PROJ, 'README.md'), 'skill midline target\n');
+  for (const skill of PRESET_SKILLS) {
+    for (const root of [
+      path.join(HOME, '.agents', 'skills'),
+      path.join(HOME, '.claude', 'skills'),
+      path.join(HOME, '.codex', 'skills'),
+      path.join(HOME, '.cursor', 'skills'),
+      path.join(HOME, '.pi', 'skills'),
+      path.join(PROJ, '.agents', 'skills'),
+      path.join(PROJ, '.pi', 'skills'),
+    ]) {
+      const dir = path.join(root, skill.name);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(
+        path.join(dir, 'SKILL.md'),
+        `---\nname: ${skill.name}\ndescription: ${skill.description}\n---\n# ${skill.name}\n`
+      );
+    }
+  }
   const git = (args) => {
     const result = spawnSync('git', args, { cwd: PROJ, encoding: 'utf8' });
     if (result.status !== 0) throw new Error(`git ${args.join(' ')} ${result.stderr}`);
@@ -165,15 +193,17 @@ function writeSettings(providerPort) {
     language: 'zh',
     theme: 'light',
     projectSkills: false,
+    loadLocalSkills: true,
+    disabledBuiltinSkills: ['builtin:enso-config', 'builtin:enso-plugin'],
     skills: [
-      {
-        id: 'sk-sketch',
-        name: 'sketch',
-        description: '验证用技能 sketch',
-        path: path.join(PROJ, '.agents/skills/sketch'),
+      ...PRESET_SKILLS.map((skill) => ({
+        id: `sk-${skill.name}`,
+        name: skill.name,
+        description: skill.description,
+        path: path.join(PROJ, '.agents', 'skills', skill.name),
         source: 'verify',
         enabled: true,
-      },
+      })),
     ],
     projects: [{ id: randomUUID(), name: 'skill-midline', path: PROJ }],
   };
@@ -212,6 +242,10 @@ async function launchDesktop() {
       ENSO_USER_DATA_DIR: USER_DATA,
       ENSO_CDP_PORT: String(cdpPort),
       ENSO_VERIFY: '1',
+      HOME,
+      XDG_CONFIG_HOME: path.join(HOME, '.config'),
+      XDG_DATA_HOME: path.join(HOME, '.local', 'share'),
+      XDG_CACHE_HOME: path.join(HOME, '.cache'),
     },
     stdio: ['ignore', fd, fd],
   });
@@ -364,6 +398,12 @@ async function main() {
       open.names.every((name) => name.startsWith('/skill:')),
     '文本中间弹出技能联想，前后正文还在，列表只有 /skill:',
     open
+  );
+  check(
+    open.names.length === SK_PRESET_NAMES.length &&
+      SK_PRESET_NAMES.every((name) => open.names.includes(name)),
+    '中间 /sk 的候选只含名字带 sk 的预置技能',
+    open.names
   );
   await screenshot(cdp, SHOT_OPEN);
 
