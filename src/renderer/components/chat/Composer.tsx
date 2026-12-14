@@ -755,8 +755,8 @@ export function Composer({
     };
   }, [isolated, ingestFiles]);
 
-  const handleKeyDown = (event: KeyboardEvent) => {
-    const isComposing = event.isComposing || composingRef.current;
+  const handleKeyDown = (event: React.KeyboardEvent) => {
+    const isComposing = event.nativeEvent.isComposing || composingRef.current;
     if (popupKind) {
       const activeItem = popupKind === 'mention' ? mentionItems[activeIndex] : undefined;
       const action = resolvePopupKeyAction({

@@ -90,7 +90,7 @@ interface MentionEditorProps {
   /** 原生编辑（全选删除、剪切、撤销/重做）增删了前置胶囊后，DOM 里剩下的就是新的前置状态 */
   onPrefixChange?: (prefix: { slashes: string[]; recipient?: AgentTypeMentionCandidate }) => void;
   onStateChange: (state: MentionEditorState) => void;
-  onKeyDown: (event: KeyboardEvent) => void;
+  onKeyDown: (event: React.KeyboardEvent) => void;
   onPaste: (event: React.ClipboardEvent) => void;
   /** 纯文本粘贴拦截:返回 true 表示已接管,不再插入正文 */
   onPasteText?: (text: string) => boolean;
@@ -775,7 +775,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
 
     const syncEmptyAttr = useCallback((root: HTMLElement) => {
       root.dataset.empty =
-        !hasContentNodes(root) && prefixRef.current.placeholder ? 'true' : 'false';
+        !hasContentNodes(root) && Boolean(prefixRef.current.placeholder) ? 'true' : 'false';
     }, []);
 
     // 将前置收件人与斜杠/技能胶囊同步为编辑器首部 cE=false 原子块，使正文同流内联、换行贴左
@@ -846,7 +846,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         }
       }
 
-      root.dataset.empty = !hasContentNodes(root) && placeholder ? 'true' : 'false';
+      root.dataset.empty = !hasContentNodes(root) && Boolean(placeholder) ? 'true' : 'false';
     }, [slashes, recipient, placeholder, removeSlashLabel, removeRecipientLabel]);
 
     // 展开的引用块：点它以外的任何地方就缩回
@@ -1145,46 +1145,6 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       [activeTokenRange, emitState, insertNodeAtCaret]
     );
 
-    const onKeyDownRef = useRef(onKeyDown);
-    onKeyDownRef.current = onKeyDown;
-    const editorKeyDownRef = useRef<(event: KeyboardEvent) => void>(() => {});
-    // 监听挂在编辑器节点上，stopPropagation 才能挡住父节点和 window。React 的委托在根上，来不及。
-    editorKeyDownRef.current = (event) => {
-      if (!event.isComposing && (event.key === 'Backspace' || event.key === 'Delete')) {
-        const root = rootRef.current;
-        const chip = root && chipBesideCaret(root, event.key === 'Backspace' ? 'before' : 'after');
-        if (chip && root) {
-          event.preventDefault();
-          removeMentionChip(chip, root);
-          emitState();
-          return;
-        }
-        if (event.key === 'Backspace' && root) {
-          const prefixChip = prefixChipBesideCaret(root);
-          if (prefixChip) {
-            event.preventDefault();
-            if (prefixChip.dataset.prefixKind === 'recipient') {
-              onRemoveRecipient?.();
-            } else if (prefixChip.dataset.slash) {
-              onRemoveSlash?.(prefixChip.dataset.slash);
-            }
-            return;
-          }
-        }
-      }
-      // Shift+Enter 不拦截：浏览器原生 insertLineBreak 会处理末尾双 <br> 占位等
-      // 边界（手工插 \n/<br> 后尾部光标会被折回，后续输入位置错乱）；
-      // 序列化端 walkSegments 已把 <br>/块元素降级为 '\n'
-      onKeyDownRef.current(event);
-    };
-    useEffect(() => {
-      const root = rootRef.current;
-      if (!root) return;
-      const handler = (event: KeyboardEvent) => editorKeyDownRef.current(event);
-      root.addEventListener('keydown', handler);
-      return () => root.removeEventListener('keydown', handler);
-    }, []);
-
     return (
       // biome-ignore lint/a11y/useAriaPropsSupportedByRole: contentEditable 输入必须是 textbox，aria-placeholder 无原生等价
       <div
@@ -1200,6 +1160,38 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           if (target instanceof Element && target.closest('[data-prefix-remove]')) {
             event.preventDefault();
           }
+        }}
+        onKeyDown={(event) => {
+          if (
+            !event.nativeEvent.isComposing &&
+            (event.key === 'Backspace' || event.key === 'Delete')
+          ) {
+            const root = rootRef.current;
+            const chip =
+              root && chipBesideCaret(root, event.key === 'Backspace' ? 'before' : 'after');
+            if (chip && root) {
+              event.preventDefault();
+              removeMentionChip(chip, root);
+              emitState();
+              return;
+            }
+            if (event.key === 'Backspace' && root) {
+              const prefixChip = prefixChipBesideCaret(root);
+              if (prefixChip) {
+                event.preventDefault();
+                if (prefixChip.dataset.prefixKind === 'recipient') {
+                  onRemoveRecipient?.();
+                } else if (prefixChip.dataset.slash) {
+                  onRemoveSlash?.(prefixChip.dataset.slash);
+                }
+                return;
+              }
+            }
+          }
+          // Shift+Enter 不拦截：浏览器原生 insertLineBreak 会处理末尾双 <br> 占位等
+          // 边界（手工插 \n/<br> 后尾部光标会被折回，后续输入位置错乱）；
+          // 序列化端 walkSegments 已把 <br>/块元素降级为 '\n'
+          onKeyDown(event);
         }}
         onClick={(event) => {
           const target = event.target;
