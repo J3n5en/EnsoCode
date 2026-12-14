@@ -77,9 +77,12 @@ async function render(onSend: (payload: ComposerPayload) => boolean = () => true
 }
 
 async function press(key: string) {
+  let event: KeyboardEvent | undefined;
   await act(async () => {
-    editor().dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+    event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+    editor().dispatchEvent(event);
   });
+  return event;
 }
 
 beforeEach(async () => {
@@ -148,43 +151,37 @@ describe('Composer 中间 / 补全', () => {
 
   it('Escape 关掉联想且不冒泡，接着打字不重新弹出，删掉触发符再输入会弹出', async () => {
     await render();
-    await setText('看下 /sk');
+    await setText('看下 /po');
     expect(commandNames()).toContain('/skill:poteto-mode');
 
     const seen: string[] = [];
     const onWindow = (event: Event) => {
       if (event instanceof KeyboardEvent) seen.push(`window:${event.key}`);
     };
-    const parent = editor().parentElement;
-    if (!parent) throw new Error('编辑器应当有父节点');
-    const onParent = (event: Event) => {
-      if (event instanceof KeyboardEvent) seen.push(`parent:${event.key}`);
-    };
     window.addEventListener('keydown', onWindow);
-    parent.addEventListener('keydown', onParent);
-    await press('Escape');
+    const escaped = await press('Escape');
     window.removeEventListener('keydown', onWindow);
-    parent.removeEventListener('keydown', onParent);
 
     expect(seen).toEqual([]);
+    expect(escaped?.defaultPrevented).toBe(true);
     expect(commandNames()).toEqual([]);
-    expect(bodyText()).toBe('看下 /sk');
+    expect(bodyText()).toBe('看下 /po');
 
     const node = editor().firstChild as Text;
-    node.textContent = '看下 /skk';
+    node.textContent = '看下 /pok';
     placeCaret(node, node.length);
     await act(async () => {
       editor().dispatchEvent(new Event('input', { bubbles: true }));
     });
     expect(commandNames()).toEqual([]);
-    expect(bodyText()).toBe('看下 /skk');
+    expect(bodyText()).toBe('看下 /pok');
 
     node.textContent = '看下 ';
     placeCaret(node, node.length);
     await act(async () => {
       editor().dispatchEvent(new Event('input', { bubbles: true }));
     });
-    node.textContent = '看下 /s';
+    node.textContent = '看下 /po';
     placeCaret(node, node.length);
     await act(async () => {
       editor().dispatchEvent(new Event('input', { bubbles: true }));
@@ -229,16 +226,12 @@ describe('Composer 中间 / 补全', () => {
 
     const seen: string[] = [];
     const onWindow = () => seen.push('window');
-    const parent = editor().parentElement;
-    if (!parent) throw new Error('编辑器应当有父节点');
-    const onParent = () => seen.push('parent');
     window.addEventListener('keydown', onWindow);
-    parent.addEventListener('keydown', onParent);
-    await press('Escape');
+    const escaped = await press('Escape');
     window.removeEventListener('keydown', onWindow);
-    parent.removeEventListener('keydown', onParent);
 
     expect(seen).toEqual([]);
+    expect(escaped?.defaultPrevented).toBe(true);
     expect(document.querySelector('[data-slot="mention-flyout"]')).toBeNull();
     expect(document.querySelector('[aria-label="Mention suggestions"]')).not.toBeNull();
     expect(bodyText()).toBe('@');

@@ -161,4 +161,18 @@ describe('filterComposerCommands slash scope', () => {
     expect(filterComposerCommands(commands, slash('hello', 'skills'), null)).toEqual([commands[3]]);
     expect(filterComposerCommands(commands, slash('goal', 'skills'), null)).toEqual([]);
   });
+
+  it('matches the skill name in the middle, and keeps full-name matching at the start', () => {
+    const listed: SlashCommand[] = [
+      { name: '/goal', description: 'Goal' },
+      { name: '/skill:android-reverse-engineering', description: 'Android' },
+      { name: '/skill:sketch', description: 'Sketch' },
+    ];
+    expect(filterComposerCommands(listed, slash('sk', 'skills'), null)).toEqual([listed[2]]);
+    expect(filterComposerCommands(listed, slash('skill:ske', 'skills'), null)).toEqual([listed[2]]);
+    expect(filterComposerCommands(listed, slash('sk', 'all'), null)).toEqual([
+      listed[1],
+      listed[2],
+    ]);
+  });
 });

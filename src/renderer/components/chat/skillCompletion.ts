@@ -45,14 +45,19 @@ export function filterComposerCommands(
 ): SlashCommand[] {
   const query = skillQuery ?? slash?.query ?? null;
   if (query === null) return [];
-  const needle = query.toLowerCase();
+  const skillsOnly = skillQuery !== null || slash?.scope === 'skills';
+  let needle = query.toLowerCase();
+  // 中间的 / 只比技能名。先去掉用户打出来的 skill:，否则 /sk 会命中 /skill: 前缀。
+  if (skillsOnly && skillQuery === null && needle.startsWith('skill:')) {
+    needle = needle.slice('skill:'.length);
+  }
   return dedupeSlashCommands(
-    commands.filter((command) =>
-      skillQuery !== null
-        ? command.name.startsWith('/skill:') &&
-          command.name.slice('/skill:'.length).toLowerCase().includes(needle)
-        : (slash?.scope !== 'skills' || command.name.startsWith('/skill:')) &&
-          command.name.toLowerCase().includes(needle)
-    )
+    commands.filter((command) => {
+      if (!skillsOnly) return command.name.toLowerCase().includes(needle);
+      return (
+        command.name.startsWith('/skill:') &&
+        command.name.slice('/skill:'.length).toLowerCase().includes(needle)
+      );
+    })
   );
 }
