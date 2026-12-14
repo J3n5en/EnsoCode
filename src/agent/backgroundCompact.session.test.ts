@@ -504,6 +504,70 @@ it('smart: a background run that the Enso handler cancels leaves no cancel reaso
   expect(takeCompactCancel(h.manager)).toBeUndefined();
 }, 30_000);
 
+const SPEC_PATH = 'docs/spec.md';
+
+/** 被摘要前缀里放一次 read，换入后的压缩条目应带上文件清单 */
+function seedReadSpec(manager: SessionManager) {
+  manager.appendMessage(user('read the spec'));
+  manager.appendMessage({
+    ...reply('a'.repeat(40_000), 12_000),
+    content: [
+      { type: 'toolCall', id: 'read-spec', name: 'read', arguments: { path: SPEC_PATH } },
+      { type: 'text', text: 'a'.repeat(40_000) },
+    ],
+    stopReason: 'toolUse',
+  });
+  manager.appendMessage({
+    role: 'toolResult',
+    toolCallId: 'read-spec',
+    toolName: 'read',
+    content: [{ type: 'text', text: 'spec body' }],
+    isError: false,
+    timestamp: Date.now(),
+  });
+  manager.appendMessage(user(`now plan the work: ${'b'.repeat(12_000)}`));
+  manager.appendMessage(reply('plan ready', 16_000));
+}
+
+function fileLists(details: unknown): { readFiles: unknown; modifiedFiles: unknown } {
+  return (details ?? {}) as { readFiles: unknown; modifiedFiles: unknown };
+}
+
+it('standard: a swapped summary is not marked fromHook and the next compaction inherits its file lists', async () => {
+  const h = await backgroundSession({ seed: seedReadSpec });
+  h.summaryPlans.push({ text: 'BG SUMMARY' });
+  await h.turn('turn A', AT_RATIO);
+  await h.settle();
+  await h.turn('crossing', OVER);
+  const [swapped] = h.compactions();
+  expect(swapped.summary).toContain('BG SUMMARY');
+  expect(swapped.fromHook).not.toBe(true);
+  const swappedFiles = fileLists(swapped.details);
+  expect(swappedFiles.readFiles).toContain(SPEC_PATH);
+  expect(Array.isArray(swappedFiles.modifiedFiles)).toBe(true);
+
+  // 换入后第一条保留消息正好是切点，再压没有可摘要的前缀。补一条超过
+  // keepRecentTokens 的用户消息，下一次 pi 压缩才会发生，文件清单只能从
+  // 上一条非 fromHook 压缩的 details 继承。
+  h.summaryPlans.push({ text: 'NEXT SUMMARY' });
+  await h.turn('n'.repeat(20_000), OVER);
+  const inherited = h.compactions().at(-1);
+  expect(inherited?.id).not.toBe(swapped.id);
+  expect(inherited?.summary).toContain('NEXT SUMMARY');
+  expect(fileLists(inherited?.details).readFiles).toContain(SPEC_PATH);
+}, 30_000);
+
+it('smart: a swapped summary stays fromHook', async () => {
+  const h = await backgroundSession({ strategy: 'smart' });
+  h.summaryPlans.push({ text: 'BG SMART SUMMARY' });
+  await h.turn('turn A', AT_RATIO);
+  await h.settle();
+  await h.turn('crossing', OVER);
+  const [swapped] = h.compactions();
+  expect(swapped.summary).toContain('BG SMART SUMMARY');
+  expect(swapped.fromHook).toBe(true);
+}, 30_000);
+
 it('keeps the wrapped extension name', () => {
   const wrapped = withBackgroundCompaction(agyCompactGuardExtension, {
     config: () => ({ enabled: true, ratio: 0.65 }),

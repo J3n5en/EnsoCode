@@ -34,3 +34,38 @@ index 592c645290d721f2d9ac5b854a1c2b4e9db069eb..5033f50a6c941b5e122543d2713e3968
  export { createEventBus } from "./core/event-bus.js";
  export { createExtensionRuntime, defineTool, discoverAndLoadExtensions, ExtensionRunner, isBashToolResult, isEditToolResult, isFindToolResult, isGrepToolResult, isLsToolResult, isPowerShellToolResult, isReadToolResult, isToolCallEventType, isWriteToolResult, wrapRegisteredTool, wrapRegisteredTools, } from "./core/extensions/index.js";
  export { convertToLlm } from "./core/messages.js";
+diff --git a/dist/core/agent-session.js b/dist/core/agent-session.js
+index 0be74a1..f12c82b 100644
+--- a/dist/core/agent-session.js
++++ b/dist/core/agent-session.js
+@@ -2402,7 +2402,7 @@ export class AgentSession {
+                 }
+                 if (result?.compaction) {
+                     extensionCompaction = result.compaction;
+-                    fromExtension = true;
++                    fromExtension = extensionCompaction.fromHook !== false;
+                 }
+             }
+             let summary;
+@@ -2692,7 +2692,7 @@ export class AgentSession {
+                 }
+                 if (extensionResult?.compaction) {
+                     extensionCompaction = extensionResult.compaction;
+-                    fromExtension = true;
++                    fromExtension = extensionCompaction.fromHook !== false;
+                 }
+             }
+             abortController.signal.throwIfAborted();
+diff --git a/dist/core/compaction/compaction.d.ts b/dist/core/compaction/compaction.d.ts
+index 4c2a270..b5dd4ce 100644
+--- a/dist/core/compaction/compaction.d.ts
++++ b/dist/core/compaction/compaction.d.ts
+@@ -24,6 +24,8 @@ export interface CompactionResult<T = unknown> {
+     usage?: Usage;
+     /** Extension-specific data (e.g., ArtifactIndex, version markers for structured compaction) */
+     details?: T;
++    /** Enso 补丁：扩展交回 pi 原生摘要时置 false。缺省视为 true，pi 仍记 fromHook。 */
++    fromHook?: boolean;
+ }
+ export interface CompactionSettings {
+     enabled: boolean;

@@ -302,8 +302,8 @@ export function withBackgroundCompaction(
 
 /** standard：pi 原生摘要；虚拟模型按 ensoCompact 的口径换直连快模型 */
 export const piCompactSummarizer: BackgroundSummarizer = {
-  summarize: ({ preparation, signal }, ctx) =>
-    compact(
+  summarize: async ({ preparation, signal }, ctx) => {
+    const result = await compact(
       preparation,
       directModelFor(ctx.model),
       undefined,
@@ -312,7 +312,10 @@ export const piCompactSummarizer: BackgroundSummarizer = {
       signal,
       ctx.thinkingLevel,
       (model, context, options) => ctx.modelRegistry.streamSimple(model, context, options)
-    ),
+    );
+    // pi 自己的 compact() 产物。记成 fromHook 会显示成已验证，并让下一次压缩丢掉文件清单。
+    return { ...result, fromHook: false };
+  },
 };
 
 const QUIET_EFFECTS = { record: () => undefined, reset: () => undefined };
