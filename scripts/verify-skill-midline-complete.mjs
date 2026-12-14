@@ -360,12 +360,16 @@ async function quietMotion(cdp) {
   await sleep(200);
 }
 
-async function screenshot(cdp, windowId, file) {
-  await quietMotion(cdp);
+async function forceCompositorFrame(cdp) {
   await cdp.send('Page.captureScreenshot', { format: 'png' });
   await cdp.eval(
     `new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true))))`
   );
+}
+
+async function screenshot(cdp, windowId, file) {
+  await quietMotion(cdp);
+  await forceCompositorFrame(cdp);
   const result = spawnSync(
     OPENCAPTURE,
     ['screenshot', '--window', String(windowId), '--cursor', 'hidden', '-o', file, '--json'],

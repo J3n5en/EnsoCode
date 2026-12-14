@@ -475,19 +475,14 @@ function readCaretToken(root: HTMLElement): CaretToken | null {
   return caretTokenFrom(caret, before, '/', slash.query, slash);
 }
 
-function tokenIsDismissed(
-  dismissed: { current: DismissedToken | null },
-  token: CaretToken | null
-): boolean {
-  const anchor = dismissed.current;
-  if (!anchor) return false;
-  const same =
+function sameAnchor(anchor: DismissedToken | null, token: CaretToken | null): boolean {
+  return (
+    anchor !== null &&
     token !== null &&
     token.node === anchor.node &&
     token.start === anchor.start &&
-    token.trigger === anchor.trigger;
-  if (!same) dismissed.current = null;
-  return same;
+    token.trigger === anchor.trigger
+  );
 }
 
 function placeCaretAtContentStart(root: HTMLElement): void {
@@ -907,7 +902,8 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         .join('');
       const hasMentions = segments.some((segment) => segment.type !== 'text');
       const token = readCaretToken(root);
-      const suppressed = tokenIsDismissed(dismissedRef, token);
+      if (!sameAnchor(dismissedRef.current, token)) dismissedRef.current = null;
+      const suppressed = dismissedRef.current !== null;
       onStateChange({
         plainText,
         hasMentions,
@@ -951,7 +947,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         const root = rootRef.current;
         if (!root) return null;
         const token = readCaretToken(root);
-        if (!token || token.trigger !== prefix || tokenIsDismissed(dismissedRef, token))
+        if (!token || token.trigger !== prefix || sameAnchor(dismissedRef.current, token))
           return null;
         return { node: token.node, start: token.start, end: token.end };
       },
