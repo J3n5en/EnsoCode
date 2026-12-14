@@ -118,6 +118,7 @@ import { resolveShellLimits, type ShellLimits } from '../shellLimits';
 import { parseSmartCompactMode, type SmartCompactMode } from '../smartCompactMode';
 import { isSshKeyPath } from '../ssh';
 import { parseSshTimeoutSeconds } from '../sshTimeout';
+import { parseSubagentRequestBudget } from '../subagentRequestBudget';
 import { parseToolBatchDigest, type ToolBatchDigest } from '../toolBatchLabel';
 import {
   isWebSearchChainEntry,
@@ -1634,8 +1635,8 @@ export type AgentCommand =
       identity: ChildSessionIdentity;
       requestId: string;
       task: AgentDispatchTask;
-      /** 子代理 Run：按请求软预算计数。Bot 成员等派发不带此标记，不计数。 */
-      requestBudget?: true;
+      /** 子代理 Run 的请求软预算（非负整数，实际数值由 Main 按设置与类型解析）。0 或缺省 = 不计数。 */
+      requestBudget?: number;
     }
   | {
       type: 'agent-control-result';
@@ -1962,7 +1963,8 @@ export type AgentCommand =
       unfinishedOnly?: true;
       /** 子代理续跑：沿用 Main 的 runId 作为本轮 turnId，并像 prompt-child 一样计请求预算 */
       turnId?: string;
-      requestBudget?: true;
+      /** 同一个 Run 的续跑：沿用这次 Run 的上限，0 或缺省 = 不计数 */
+      requestBudget?: number;
       /** 子代理续跑：之前各段已用的模型请求数，预算接着累计 */
       requestsUsed?: number;
     }
@@ -4672,7 +4674,8 @@ const agentCommandParsers = {
       parseChildSessionIdentity(value.identity) &&
       isNonEmptyString(value.requestId) &&
       parseAgentDispatchTask(value.task) &&
-      (value.requestBudget === undefined || value.requestBudget === true)
+      (value.requestBudget === undefined ||
+        parseSubagentRequestBudget(value.requestBudget) !== null)
       ? (value as unknown as AgentCommand)
       : null;
   },
@@ -5278,7 +5281,8 @@ const agentCommandParsers = {
       parseAnySessionIdentity(value.identity) &&
       (value.unfinishedOnly === undefined || value.unfinishedOnly === true) &&
       (value.turnId === undefined || isNonEmptyString(value.turnId)) &&
-      (value.requestBudget === undefined || value.requestBudget === true) &&
+      (value.requestBudget === undefined ||
+        parseSubagentRequestBudget(value.requestBudget) !== null) &&
       (value.requestsUsed === undefined ||
         (Number.isInteger(value.requestsUsed) && (value.requestsUsed as number) >= 0)) &&
       (value.instanceId === undefined ||

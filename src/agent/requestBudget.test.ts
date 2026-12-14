@@ -3,6 +3,7 @@ import {
   BUDGET_STOP_GRACE_REQUESTS,
   budgetNoticeText,
   budgetStopThreshold,
+  budgetWrapUpPrompt,
   RequestBudget,
   SOFT_REQUEST_BUDGET,
 } from './requestBudget';
@@ -125,5 +126,48 @@ describe('RequestBudget', () => {
     drive(budget, stopAt + BUDGET_STOP_GRACE_REQUESTS - budget.requests - 1);
     expect(budget.observe(true)).toBeUndefined();
     expect(budget.phaseNow).toBe('wrapup');
+  });
+
+  it('arm 可按本次 Run 改上限：提示与强停都跟着新值走', () => {
+    const budget = new RequestBudget(SOFT);
+    budget.arm(0, 4);
+    expect(budget.soft).toBe(4);
+    expect(drive(budget, 3).every((action) => action === undefined)).toBe(true);
+    expect(budget.observe()).toBe('notice');
+    expect(budget.observe()).toBeUndefined();
+    expect(budget.observe()).toBe('stop');
+    expect(budgetStopThreshold(budget.soft)).toBe(6);
+  });
+
+  it('下一次 Run 传 0 就是关闭：重新计数但不拦', () => {
+    const budget = new RequestBudget(SOFT);
+    budget.arm();
+    drive(budget, stopAt);
+    expect(budget.phaseNow).toBe('stopping');
+    budget.arm(0, 0);
+    expect(budget.phaseNow).toBe('idle');
+    expect(drive(budget, 100).every((action) => action === undefined)).toBe(true);
+    expect(budget.requests).toBe(0);
+  });
+
+  it('提示文案说明这是本次 Run 的额度，发新消息开新 Run 重新计数且改动还在', () => {
+    const notice = budgetNoticeText(SOFT, SOFT);
+    expect(notice).toContain(`${SOFT}`);
+    expect(notice).toContain(`${stopAt}`);
+    expect(notice).toContain('per-run');
+    expect(notice).toContain('new run');
+    expect(notice).toContain('count resets');
+    expect(notice).toContain('uncommitted');
+    expect(notice).toContain('work in progress');
+    // 不许说成最后一份报告
+    expect(notice).toContain('not your last report');
+  });
+
+  it('强制交出的提示也说明还给机会续接，不是最后一次', () => {
+    const prompt = budgetWrapUpPrompt();
+    expect(prompt).toContain('not a failure');
+    expect(prompt).toContain('fresh budget');
+    expect(prompt).toContain('resets the count');
+    expect(prompt).toContain('worktree');
   });
 });

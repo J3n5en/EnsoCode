@@ -92,6 +92,7 @@ export const CLI_FIELD_POLICY = {
   chatTypography: 'default',
   notifyMainAgentOnly: 'default',
   maxActiveCoworkers: 'default',
+  subagentRequestBudget: 'default',
   autoRetryLimit: 'default',
   privacyMasking: 'default',
   shell: 'default',

@@ -293,6 +293,8 @@ export interface SettingsState {
   notifyMainAgentOnly: boolean;
   /** 同一父会话同时在编 coworker 上限；缺省 5，范围 1–20 */
   maxActiveCoworkers: number;
+  /** 子代理单次 Run 的模型请求软上限；0 关闭，收到新消息开新 Run 重新计数；缺省 200 */
+  subagentRequestBudget: number;
   /** 瞬态错误自动重试次数；0 关闭，-1 无限；缺省 3 */
   autoRetryLimit: number;
   /** 发往模型前的隐私脱敏；缺省关闭，不参与配置同步 */
@@ -525,6 +527,7 @@ export interface SettingsState {
   resetChatTypography: () => void;
   setNotifyMainAgentOnly: (value: boolean) => void;
   setMaxActiveCoworkers: (value: number) => void;
+  setSubagentRequestBudget: (value: number) => void;
   setAutoRetryLimit: (value: number) => void;
   setPrivacyMasking: (value: PrivacyMaskSettings) => void;
   setSshTimeoutSeconds: (value: number) => void;

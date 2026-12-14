@@ -68,6 +68,10 @@ import {
 import { resolveShellLimits, type ShellLimits } from '@shared/shellLimits';
 import { parseSmartCompactMode } from '@shared/smartCompactMode';
 import {
+  effectiveSubagentRequestBudget,
+  parseSubagentRequestBudget,
+} from '@shared/subagentRequestBudget';
+import {
   type AgentCommand,
   type AgentRemoteConfig,
   type AgentSessionCustomEntry,
@@ -2504,6 +2508,30 @@ export function setSessionModel(
   return sent;
 }
 
+/**
+ * 一次子代理 Run 实际生效的请求软预算：全局设置 subagentRequestBudget 为 0 时一律关闭，
+ * 否则该子代理类型声明了合法值时用它，没声明就用全局值。0 = 不计数。
+ */
+export function resolveSubagentRequestBudget(agentType?: string): number {
+  const state = readSettingsState();
+  const name = agentType?.trim().toLowerCase();
+  const declared = name ? declaredRequestBudget(name, state) : undefined;
+  return effectiveSubagentRequestBudget(state?.subagentRequestBudget, declared);
+}
+
+/** 类型声明里挂的额度覆盖；内置类型看常量，自定义与插件类型看设置合并后的定义 */
+function declaredRequestBudget(
+  name: string,
+  state: Record<string, unknown> | undefined
+): number | undefined {
+  const builtin = BUILTIN_AGENT_TYPES.find((entry) => entry.name === name);
+  if (builtin) return parseSubagentRequestBudget(builtin.requestBudget) ?? undefined;
+  const custom = withPluginAgentTypes(
+    Array.isArray(state?.agentTypes) ? state.agentTypes.filter(isAgentTypeEntry) : []
+  ).find((entry) => entry.name.trim().toLowerCase() === name);
+  return parseSubagentRequestBudget(custom?.requestBudget) ?? undefined;
+}
+
 export function spawnChildSession(
   identity: ChildSessionIdentity,
   cwd: string,
@@ -2528,14 +2556,15 @@ export function promptChildSession(
   identity: ChildSessionIdentity,
   requestId: string,
   task: AgentDispatchTask,
-  requestBudget = false
+  /** 本次 Run 的请求软预算（Main 按设置与类型解析）；0 或缺省 = 不计数 */
+  requestBudget?: number
 ): { ok: boolean; error?: string } {
   return sendAgentCommand({
     type: 'prompt-child',
     identity,
     requestId,
     task,
-    ...(requestBudget ? { requestBudget: true } : {}),
+    ...(requestBudget && requestBudget > 0 ? { requestBudget } : {}),
   });
 }
 
@@ -3221,7 +3250,7 @@ export function withdrawSteerSession(
 export function retrySession(
   identity: SessionIdentity | ChildSessionIdentity,
   unfinishedOnly = false,
-  run?: { turnId: string; requestBudget?: boolean; requestsUsed?: number }
+  run?: { turnId: string; requestBudget?: number; requestsUsed?: number }
 ): { ok: boolean; error?: string } {
   return sendAgentCommand({
     type: 'retry',
@@ -3229,7 +3258,7 @@ export function retrySession(
     ...instanceField(identity),
     ...(unfinishedOnly ? { unfinishedOnly: true as const } : {}),
     ...(run ? { turnId: run.turnId } : {}),
-    ...(run?.requestBudget ? { requestBudget: true as const } : {}),
+    ...(run?.requestBudget && run.requestBudget > 0 ? { requestBudget: run.requestBudget } : {}),
     ...(run?.requestsUsed ? { requestsUsed: run.requestsUsed } : {}),
   });
 }

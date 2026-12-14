@@ -77,6 +77,7 @@ import {
 import {
   SettingsButton,
   SettingsEmptyState,
+  SettingsInput,
   SettingsPage,
   SettingsRow,
   SettingsSearch,
@@ -320,6 +321,7 @@ function useAgentTypeFormState({
 const LIST_VIEW_ROW_IDS: ReadonlySet<string> = new Set([
   'agents.root',
   'agents.maxActiveCoworkers',
+  'agents.subagentRequestBudget',
 ]);
 
 type PendingFocus = { kind: 'back' } | { kind: 'row'; id: string };
@@ -553,6 +555,7 @@ export function AgentTypesSettings({
             <div className="mx-auto w-full max-w-[920px] space-y-6">
               <div className="rounded-xl bg-muted/25">
                 <MaxActiveCoworkersRow />
+                <SubagentRequestBudgetRow />
               </div>
 
               <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1719,6 +1722,31 @@ function MaxActiveCoworkersRow() {
           label: String(value),
         }))}
         onValueChange={(value) => setMaxActiveCoworkers(Number(value))}
+      />
+    </SettingsRow>
+  );
+}
+
+function SubagentRequestBudgetRow() {
+  const { t } = useI18n();
+  const subagentRequestBudget = useSettingsStore((state) => state.subagentRequestBudget);
+  const setSubagentRequestBudget = useSettingsStore((state) => state.setSubagentRequestBudget);
+  return (
+    <SettingsRow
+      rowId="agents.subagentRequestBudget"
+      label={t('Subagent request budget')}
+      description={t(
+        'Model requests one subagent Run may spend. Sending the subagent a new message starts a new Run and the count resets. 0 turns the limit off.'
+      )}
+    >
+      <SettingsInput
+        type="text"
+        width="compact"
+        value={String(subagentRequestBudget)}
+        onCommit={(value) => {
+          const parsed = Number.parseInt(value.trim(), 10);
+          setSubagentRequestBudget(Number.isFinite(parsed) ? parsed : subagentRequestBudget);
+        }}
       />
     </SettingsRow>
   );

@@ -2574,8 +2574,8 @@ export class SessionSupervisor {
         if (command.requestBudget) managed.agentRun = { id: command.requestId };
         this.reminders.resetChain(managed.identity.sessionId);
         managed.turnAborted = false;
-        // 只有子代理 Run（Main 带 requestBudget 标记）计数；Bot 成员等不 arm，不计数
-        if (command.requestBudget) managed.requestBudget?.arm();
+        // 只有子代理 Run（Main 带 requestBudget 数值）计数；Bot 成员等不 arm，不计数
+        if (command.requestBudget) managed.requestBudget?.arm(0, command.requestBudget);
         else managed.requestBudget?.disarm();
         const taskImages = command.task.images.map((image) => ({
           type: 'image' as const,
@@ -2699,7 +2699,7 @@ export class SessionSupervisor {
             this.releaseRun(managed);
             const run: AgentRunHold = { id: command.turnId ?? randomUUID() };
             managed.agentRun = run;
-            managed.requestBudget?.arm(command.requestsUsed);
+            managed.requestBudget?.arm(command.requestsUsed, command.requestBudget);
             this.holdRun(managed, run);
             this.flushPendingReminders(managed);
             this.fireDueReminders(managed);
@@ -2712,7 +2712,8 @@ export class SessionSupervisor {
         managed.currentTurnId = command.turnId ?? randomUUID();
         this.releaseRun(managed);
         if (command.requestBudget) managed.agentRun = { id: managed.currentTurnId };
-        if (command.requestBudget) managed.requestBudget?.arm(command.requestsUsed);
+        if (command.requestBudget)
+          managed.requestBudget?.arm(command.requestsUsed, command.requestBudget);
         resetOauthPoolActivity(managed.session);
         void continueSessionActivity(managed.session).catch((error) =>
           this.failTurn(managed, toErrorMessage(error))

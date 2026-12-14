@@ -265,7 +265,7 @@ describe('agent control tool protocol', () => {
       identity: child,
       unfinishedOnly: true,
       turnId: 'run-1',
-      requestBudget: true,
+      requestBudget: 300,
       requestsUsed: 12,
     };
     expect(parseAgentCommand(command)).toEqual(command);
@@ -277,6 +277,10 @@ describe('agent control tool protocol', () => {
       { turnId: '' },
       { turnId: 3 },
       { requestBudget: false },
+      { requestBudget: true },
+      { requestBudget: -1 },
+      { requestBudget: 1.5 },
+      { requestBudget: '300' },
       { requestsUsed: -1 },
       { requestsUsed: 1.5 },
       { requestsUsed: '3' },

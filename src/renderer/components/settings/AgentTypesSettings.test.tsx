@@ -25,6 +25,7 @@ const harness = vi.hoisted(() => ({
   removeAgentType: vi.fn(),
   toggleBuiltinAgentType: vi.fn(),
   setMaxActiveCoworkers: vi.fn(),
+  setSubagentRequestBudget: vi.fn(),
   copyText: vi.fn(async (_text: string) => true),
   addToast: vi.fn(),
 }));
@@ -338,6 +339,9 @@ beforeEach(() => {
   harness.setMaxActiveCoworkers.mockImplementation((value: number) => {
     harness.state.maxActiveCoworkers = value;
   });
+  harness.setSubagentRequestBudget.mockImplementation((value: number) => {
+    harness.state.subagentRequestBudget = value;
+  });
 
   harness.state = {
     providers: [
@@ -353,6 +357,7 @@ beforeEach(() => {
     virtualModels: [VIRTUAL_ENTRY],
     disabledBuiltinAgentTypes: [],
     maxActiveCoworkers: 5,
+    subagentRequestBudget: 200,
     skills: [],
     mcpServers: [],
     subagentModelsEnabled: true,
@@ -362,6 +367,7 @@ beforeEach(() => {
     removeAgentType: harness.removeAgentType,
     toggleBuiltinAgentType: harness.toggleBuiltinAgentType,
     setMaxActiveCoworkers: harness.setMaxActiveCoworkers,
+    setSubagentRequestBudget: harness.setSubagentRequestBudget,
   };
 });
 
@@ -623,6 +629,24 @@ describe('AgentTypesSettings 单列清单与全宽详情子视图', () => {
     expect(option8).not.toBeNull();
     await act(async () => option8?.click());
     expect(harness.setMaxActiveCoworkers).toHaveBeenCalledWith(8);
+
+    // 子代理请求额度就在同一分组里：数字输入 + 一句按 Run 计的说明
+    const budgetRow = container.querySelector('[data-settings-row="agents.subagentRequestBudget"]');
+    expect(budgetRow).not.toBeNull();
+    expect(budgetRow?.textContent).toContain('0 turns the limit off');
+    const budgetInput = budgetRow?.querySelector('input') as HTMLInputElement | null;
+    expect(budgetInput?.value).toBe('200');
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+    await act(async () => {
+      if (!budgetInput) return;
+      setValue?.call(budgetInput, '600');
+      budgetInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    // 失焦提交；state 已在这一轮渲染里更新，单独一次 act 才能读到新的草稿
+    await act(async () => {
+      budgetInput?.dispatchEvent(new Event('focusout', { bubbles: true }));
+    });
+    expect(harness.setSubagentRequestBudget).toHaveBeenCalledWith(600);
 
     const scoutRowSwitch = container.querySelector(
       `[data-agent-row-id="${builtinAgentTypeId('scout')}"] button[role="switch"]`

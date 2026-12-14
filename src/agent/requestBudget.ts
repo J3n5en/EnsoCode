@@ -1,7 +1,10 @@
+import { DEFAULT_SUBAGENT_REQUEST_BUDGET } from '@shared/subagentRequestBudget';
+
 // 子代理单次 Run 的模型请求软预算。
 // 只数这次 Run 里子代理自己发出的模型请求（assistant 回合）；coworker 每次新 Run 重新计数。
-// 主会话和 Bot 成员不走这里。默认写死，0 表示关闭。
-export const SOFT_REQUEST_BUDGET = 200;
+// 主会话和 Bot 成员不走这里。实际数值由设置 subagentRequestBudget 决定（可被子代理类型覆盖），
+// 这里的常量只是缺省值；0 表示关闭。
+export const SOFT_REQUEST_BUDGET = DEFAULT_SUBAGENT_REQUEST_BUDGET;
 
 /** 到达 1.5 倍强制交出后，再留这么多次请求让交出那一步落地，用完仍不交就硬停。 */
 export const BUDGET_STOP_GRACE_REQUESTS = 5;
@@ -17,10 +20,14 @@ export type BudgetAction = 'notice' | 'stop' | 'hard';
 
 export function budgetNoticeText(requests: number, budget: number): string {
   return (
-    `[request budget] You have used ${requests} model requests in this run ` +
-    `(soft budget: ${budget}). Wrap up now: finish the current step and deliver your final report ` +
-    `with the conclusions you already have. At ${budgetStopThreshold(budget)} requests the run is ` +
-    `force-stopped and whatever you have is handed back.`
+    `[request budget] You have used ${requests} of ${budget} model requests in this run. ` +
+    `This budget is per-run, not a permanent limit: your context, your worktree and any uncommitted ` +
+    `changes are kept, and when the coordinator sends you another message a new run starts with a ` +
+    `fresh budget of ${budget} and the count resets. This is not your last report. ` +
+    `So wrap up this run: commit or stash your work in progress, write down what is done, what is ` +
+    `left and the exact next step, then end the run and wait to be continued. ` +
+    `At ${budgetStopThreshold(budget)} requests the run is force-stopped and whatever you have is ` +
+    `handed back.`
   );
 }
 
@@ -28,8 +35,10 @@ export function budgetNoticeText(requests: number, budget: number): string {
 export function budgetWrapUpPrompt(): string {
   return (
     '[request budget] This run reached its request limit and was stopped. ' +
-    'Do not use any more tools. Reply now with your final report: everything you have already ' +
-    'found or concluded, and note anything left unfinished.'
+    'Do not use any more tools. Reply now with what you have: what is done, what is left and the ' +
+    'exact next step, plus anything unfinished. Reaching the budget is not a failure and not your ' +
+    'last report: the coordinator can continue you with one more message, which starts a new run ' +
+    'with a fresh budget, resets the count and keeps your context, worktree and uncommitted changes.'
   );
 }
 
@@ -42,8 +51,15 @@ export class RequestBudget {
   private phase: BudgetPhase = 'idle';
   private noticeSent = false;
   private pendingNotice: string | undefined;
+  private softLimit: number;
 
-  constructor(readonly soft: number = SOFT_REQUEST_BUDGET) {}
+  constructor(soft: number = SOFT_REQUEST_BUDGET) {
+    this.softLimit = soft;
+  }
+
+  get soft(): number {
+    return this.softLimit;
+  }
 
   get requests(): number {
     return this.count;
@@ -53,12 +69,16 @@ export class RequestBudget {
     return this.phase;
   }
 
-  /** 预算 Run 开始；used 是续跑前已用的请求数，接着累计。soft<=0 视为关闭，保持 idle，不计不拦。 */
-  arm(used = 0): void {
+  /**
+   * 预算 Run 开始；used 是续跑前已用的请求数，接着累计。
+   * soft 是本次 Run 的上限（缺省沿用构造时的值）；soft<=0 视为关闭，保持 idle，不计不拦。
+   */
+  arm(used = 0, soft?: number): void {
+    if (soft !== undefined) this.softLimit = soft;
     this.count = used;
     this.noticeSent = false;
     this.pendingNotice = undefined;
-    this.phase = this.soft > 0 ? 'running' : 'idle';
+    this.phase = this.softLimit > 0 ? 'running' : 'idle';
   }
 
   /** 非预算回合（主会话、Bot 成员）或 Run 已结束：清零并停止计数。 */

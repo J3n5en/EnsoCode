@@ -62,6 +62,10 @@ import {
   normalizeStatusLineSegments,
   type StatusLineSegmentId,
 } from '@shared/statusLine';
+import {
+  DEFAULT_SUBAGENT_REQUEST_BUDGET,
+  normalizeSubagentRequestBudget,
+} from '@shared/subagentRequestBudget';
 import { parseTerminalShell } from '@shared/terminalShell';
 import { DEFAULT_THEME_KEY } from '@shared/theme/builtinThemes';
 import type { ThemeKey } from '@shared/theme/types';
@@ -288,6 +292,7 @@ const initialState = {
   chatTypography: normalizeChatTypography(DEFAULT_CHAT_TYPOGRAPHY),
   notifyMainAgentOnly: true,
   maxActiveCoworkers: DEFAULT_MAX_ACTIVE_COWORKERS,
+  subagentRequestBudget: DEFAULT_SUBAGENT_REQUEST_BUDGET,
   autoRetryLimit: DEFAULT_AUTO_RETRY_LIMIT,
   privacyMasking: DEFAULT_PRIVACY_MASK_SETTINGS,
   shell: {},
@@ -596,6 +601,8 @@ export const useSettingsStore = create<SettingsState>()(
       setNotifyMainAgentOnly: (notifyMainAgentOnly) => set({ notifyMainAgentOnly }),
       setMaxActiveCoworkers: (value) =>
         set({ maxActiveCoworkers: normalizeMaxActiveCoworkers(value) }),
+      setSubagentRequestBudget: (value) =>
+        set({ subagentRequestBudget: normalizeSubagentRequestBudget(value) }),
       setAutoRetryLimit: (value) => set({ autoRetryLimit: normalizeAutoRetryLimit(value) }),
       setPrivacyMasking: (value) => set({ privacyMasking: parsePrivacyMaskSettings(value) }),
       setSshTimeoutSeconds: (value) =>
@@ -1392,6 +1399,10 @@ export const useSettingsStore = create<SettingsState>()(
         const maxActiveCoworkers = normalizeMaxActiveCoworkers(s.maxActiveCoworkers);
         if (maxActiveCoworkers !== s.maxActiveCoworkers) {
           useSettingsStore.setState({ maxActiveCoworkers });
+        }
+        const subagentRequestBudget = normalizeSubagentRequestBudget(s.subagentRequestBudget);
+        if (subagentRequestBudget !== s.subagentRequestBudget) {
+          useSettingsStore.setState({ subagentRequestBudget });
         }
         const autoRetryLimit = normalizeAutoRetryLimit(s.autoRetryLimit);
         if (autoRetryLimit !== s.autoRetryLimit) {

@@ -15,6 +15,7 @@ import { parseOauthAccountPool } from '@shared/oauthAccountPool';
 import { parseProviderHeaders } from '@shared/providers/providerHeaders';
 import { parseSmartCompactMode } from '@shared/smartCompactMode';
 import { STATUS_LINE_SEGMENT_IDS } from '@shared/statusLine';
+import { parseSubagentRequestBudget } from '@shared/subagentRequestBudget';
 import { THINKING_LEVELS } from '@shared/types/agentConstants';
 import { BUILTIN_AGENT_TYPES, DEFAULT_PRESET_ID } from '@shared/types/assets';
 import { BUILTIN_TOOLS } from '@shared/types/builtinTools';
@@ -129,6 +130,7 @@ const STATE_KEYS = [
   'chatTypography',
   'notifyMainAgentOnly',
   'maxActiveCoworkers',
+  'subagentRequestBudget',
   'autoRetryLimit',
   'generationStallTimeoutMin',
   'autoArchiveIdleDays',
@@ -210,6 +212,7 @@ const AGENT_TYPE_KEYS = [
   'thinkingLevel',
   'tools',
   'writeScope',
+  'requestBudget',
   'skillIds',
   'mcpServerIds',
 ];
@@ -747,6 +750,8 @@ function validateAgentType(raw: unknown): RecordValue {
     throw new Error('Invalid agent type thinking level');
   }
   optionalStringArray(entry.writeScope, 'agent type.writeScope');
+  if (entry.requestBudget !== undefined && parseSubagentRequestBudget(entry.requestBudget) === null)
+    throw new Error('Invalid agent type request budget');
   if (entry.skillIds !== undefined) idList(entry.skillIds, 'agent type.skillIds');
   if (entry.mcpServerIds !== undefined) idList(entry.mcpServerIds, 'agent type.mcpServerIds');
   return entry;
@@ -1174,6 +1179,7 @@ export function validateBundle(
     throw new Error('Invalid state.composerToolbar');
   }
   numberField(state, 'maxActiveCoworkers', 'state', 1, 20, true);
+  numberField(state, 'subagentRequestBudget', 'state', 0, 1000000, true);
   numberField(state, 'autoRetryLimit', 'state', -1, 100, true);
   numberField(state, 'generationStallTimeoutMin', 'state', 0, 120, true);
   numberField(state, 'liveActivityFoldDelaySec', 'state', 1, 60, true);

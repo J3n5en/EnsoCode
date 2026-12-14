@@ -140,6 +140,7 @@ export const SETTINGS_STATE_FIELDS = [
   'chatTypography',
   'notifyMainAgentOnly',
   'maxActiveCoworkers',
+  'subagentRequestBudget',
   'autoRetryLimit',
   'privacyMasking',
   'shell',

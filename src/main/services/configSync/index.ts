@@ -179,6 +179,7 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   chatTypography: { mode: 'portable' },
   notifyMainAgentOnly: { mode: 'portable' },
   maxActiveCoworkers: { mode: 'portable' },
+  subagentRequestBudget: { mode: 'portable' },
   autoRetryLimit: { mode: 'portable' },
   privacyMasking: {
     mode: 'excluded',

@@ -140,6 +140,29 @@ describe('AgentService lifecycle', () => {
     );
   });
 
+  it('请求额度在 Main 侧按子代理类型解析一次，续跑沿用同一个数值', async () => {
+    const { service, runtime } = setup();
+    const requestBudgetFor = vi.fn(() => 40);
+    runtime.requestBudgetFor = requestBudgetFor;
+    const spawned = await service.spawn(spawnRequest({ agentType: 'swarm:worker' }));
+    expect(spawned.ok).toBe(true);
+    expect(requestBudgetFor).toHaveBeenCalledWith('swarm:worker');
+    expect(runtime.prompt).toHaveBeenCalledWith(expect.objectContaining({ requestBudget: 40 }));
+
+    // 中断停放后续跑：重新读设置会变成 999，续跑必须仍用这次的 40
+    runtime.resume = vi.fn(async () => child('agent-0', '44444444-4444-4444-8444-444444444444'));
+    runtime.retry = vi.fn(async () => ({ ok: true }));
+    await service.cancelOwner(owner.ownerId);
+    requestBudgetFor.mockReturnValue(999);
+    const agentId = spawned.ok ? spawned.value.agentId : '';
+    const resumed = await service.resume({ context, requestId: 'request-2', agentId });
+    expect(resumed.ok).toBe(true);
+    expect(requestBudgetFor).toHaveBeenCalledTimes(1);
+    expect(runtime.retry).toHaveBeenCalledWith(
+      expect.objectContaining({ requestBudget: 40, requestsUsed: expect.any(Number) })
+    );
+  });
+
   it('adopts a persisted agent-tool coworker by stable instanceId after Main restart', async () => {
     const { service, runtime } = setup();
     const restored = {

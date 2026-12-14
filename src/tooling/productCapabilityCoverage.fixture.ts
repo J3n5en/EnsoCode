@@ -176,6 +176,9 @@ export const SETTINGS_DATA_COVERAGE = {
     'Desktop/phone completion notification preference; not an Enso capability.'
   ),
   maxActiveCoworkers: excluded('Desktop coworker capacity preference; not an Enso capability.'),
+  subagentRequestBudget: excluded(
+    'Desktop subagent run budget preference; not an Enso capability.'
+  ),
   autoRetryLimit: excluded('Desktop transient-error retry preference; not an Enso capability.'),
   privacyMasking: excluded('Device-local privacy masking rules; must not be agent-editable.'),
   shell: excluded('Device-local command time limits and rollback switch; edited in settings.json.'),
@@ -422,6 +425,9 @@ export const SETTINGS_ACTION_COVERAGE = {
     'Desktop/phone completion notification preference; not an Enso capability.'
   ),
   setMaxActiveCoworkers: excluded('Desktop coworker capacity preference; not an Enso capability.'),
+  setSubagentRequestBudget: excluded(
+    'Desktop subagent run budget preference; not an Enso capability.'
+  ),
   setAutoRetryLimit: excluded('Desktop transient-error retry preference; not an Enso capability.'),
   setPrivacyMasking: excluded('Device-local privacy masking rules; must not be agent-editable.'),
   setSshTimeoutSeconds: excluded('Device SSH network preference; not an Enso capability.'),

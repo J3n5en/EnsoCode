@@ -14,6 +14,7 @@ export interface NativePluginAgentDef {
   tools: AgentTypeSpawnConfig['tools'];
   skillPaths: string[];
   modelMode?: 'agent_pick';
+  requestBudget?: number;
 }
 
 /** 合并时因重名被丢弃的插件类型；shadowedBy 是占住名字的一方 */
@@ -58,6 +59,7 @@ const toRuntime = (agent: NativePluginAgentDef): RuntimeAgentType => ({
   tools: agent.tools,
   modelMode: agent.modelMode ?? 'follow',
   pluginSkillPaths: agent.skillPaths,
+  ...(agent.requestBudget !== undefined ? { requestBudget: agent.requestBudget } : {}),
 });
 
 /**
