@@ -141,6 +141,12 @@ describe('Composer 中间 / 补全', () => {
     expect(commandNames()).toEqual(['/skill:review']);
   });
 
+  it('开头写过命令后再输入斜杠，只列出技能', async () => {
+    await render();
+    await setText('/new /re');
+    expect(commandNames()).toEqual(['/skill:review']);
+  });
+
   it('路径和 URL 里的斜杠不弹出', async () => {
     await render();
     await setText('看下 src/foo');

@@ -126,6 +126,7 @@ describe('slashCompletionFrom', () => {
     ['/review', true, slash('review', 'all')],
     ['/', true, slash('', 'all')],
     ['看下 /sk', true, slash('sk', 'skills')],
+    ['/foo /ba', true, slash('ba', 'skills')],
     ['第一行\n/sk', true, slash('sk', 'skills')],
     ['/sk', false, slash('sk', 'skills')],
     [' \t/sk', true, slash('sk', 'skills')],
