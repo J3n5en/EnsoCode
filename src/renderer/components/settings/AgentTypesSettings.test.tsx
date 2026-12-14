@@ -631,17 +631,12 @@ describe('AgentTypesSettings 单列清单与全宽详情子视图', () => {
     expect(harness.setMaxActiveCoworkers).toHaveBeenCalledWith(8);
 
     // 子代理请求额度就在同一分组里：数字输入 + 一句按 Run 计的说明
-    const budgetRow = container.querySelector(
-      '[data-settings-row="agents.subagentRequestBudget"]'
-    );
+    const budgetRow = container.querySelector('[data-settings-row="agents.subagentRequestBudget"]');
     expect(budgetRow).not.toBeNull();
     expect(budgetRow?.textContent).toContain('0 turns the limit off');
     const budgetInput = budgetRow?.querySelector('input') as HTMLInputElement | null;
     expect(budgetInput?.value).toBe('200');
-    const setValue = Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      'value'
-    )?.set;
+    const setValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
     await act(async () => {
       if (!budgetInput) return;
       setValue?.call(budgetInput, '600');

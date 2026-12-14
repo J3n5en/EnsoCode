@@ -34,10 +34,6 @@ import {
   normalizeMaxActiveCoworkers,
 } from '@shared/maxActiveCoworkers';
 import {
-  DEFAULT_SUBAGENT_REQUEST_BUDGET,
-  normalizeSubagentRequestBudget,
-} from '@shared/subagentRequestBudget';
-import {
   DEFAULT_MEMORY_DISTILL_WINDOW_MINUTES,
   normalizeMemoryDistillWindowMinutes,
 } from '@shared/memory/distillWindow';
@@ -66,6 +62,10 @@ import {
   normalizeStatusLineSegments,
   type StatusLineSegmentId,
 } from '@shared/statusLine';
+import {
+  DEFAULT_SUBAGENT_REQUEST_BUDGET,
+  normalizeSubagentRequestBudget,
+} from '@shared/subagentRequestBudget';
 import { parseTerminalShell } from '@shared/terminalShell';
 import { DEFAULT_THEME_KEY } from '@shared/theme/builtinThemes';
 import type { ThemeKey } from '@shared/theme/types';

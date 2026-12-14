@@ -750,10 +750,7 @@ function validateAgentType(raw: unknown): RecordValue {
     throw new Error('Invalid agent type thinking level');
   }
   optionalStringArray(entry.writeScope, 'agent type.writeScope');
-  if (
-    entry.requestBudget !== undefined &&
-    parseSubagentRequestBudget(entry.requestBudget) === null
-  )
+  if (entry.requestBudget !== undefined && parseSubagentRequestBudget(entry.requestBudget) === null)
     throw new Error('Invalid agent type request budget');
   if (entry.skillIds !== undefined) idList(entry.skillIds, 'agent type.skillIds');
   if (entry.mcpServerIds !== undefined) idList(entry.mcpServerIds, 'agent type.mcpServerIds');
