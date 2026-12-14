@@ -7,6 +7,7 @@ import {
   parseApprovalReviewRecord,
 } from '../approvalReviewRecord';
 import { parseAutoRetryLimit } from '../autoRetry';
+import { type BackgroundCompaction, parseBackgroundCompaction } from '../backgroundCompaction';
 import {
   type AgentTypeKey,
   type ChildSessionIdentity,
@@ -1755,6 +1756,8 @@ export type AgentCommand =
   | { type: 'set-compact-route'; model?: SpawnModelConfig; mode?: SmartCompactMode }
   /** 持续记忆主动压缩的触发点；已打开会话下一轮结束时生效 */
   | { type: 'set-continuous-memory-trigger'; trigger: ContinuousMemoryTrigger }
+  /** 后台压缩（实验）：已打开会话下一轮结束时生效 */
+  | { type: 'set-background-compaction'; settings: BackgroundCompaction }
   | { type: 'set-max-active-coworkers'; limit: number }
   /** 自动重试次数：0 关闭，-1 无限 */
   | { type: 'set-auto-retry-limit'; limit: number }
@@ -4938,6 +4941,12 @@ const agentCommandParsers = {
     const trigger = parseContinuousMemoryTrigger(value.trigger);
     return hasExactKeys(value, ['type', 'trigger']) && trigger
       ? { type: 'set-continuous-memory-trigger', trigger }
+      : null;
+  },
+  'set-background-compaction': (value: Record<string, unknown>): AgentCommand | null => {
+    const settings = parseBackgroundCompaction(value.settings);
+    return hasExactKeys(value, ['type', 'settings']) && settings
+      ? { type: 'set-background-compaction', settings }
       : null;
   },
   'set-max-active-coworkers': (value: Record<string, unknown>): AgentCommand | null => {
