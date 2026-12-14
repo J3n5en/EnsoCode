@@ -9,7 +9,10 @@ vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: (select: (state: object) => unknown) => select({}),
 }));
-vi.mock('@/stores/sessions', () => ({ useSessionsStore: () => null }));
+vi.mock('@/stores/sessions', () => ({
+  useSessionsStore: (select?: (state: object) => unknown) =>
+    select ? select({ conversations: {} }) : null,
+}));
 vi.mock('./Markdown', () => ({
   Markdown: () => null,
   LocalFileTrigger: ({ children }: { children: unknown }) => children,
