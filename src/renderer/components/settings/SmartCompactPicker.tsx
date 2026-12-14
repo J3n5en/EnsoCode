@@ -218,8 +218,6 @@ export function SmartCompactPicker() {
         </div>
       )}
 
-      {(strategy === 'standard' || strategy === 'smart') && <BackgroundCompactionRows />}
-
       {strategy === 'continuous-memory' && <ContinuousMemoryTriggerRows />}
 
       {enabled && (
@@ -257,6 +255,8 @@ export function SmartCompactPicker() {
           )}
         </div>
       )}
+
+      {(strategy === 'standard' || strategy === 'smart') && <BackgroundCompactionRows />}
     </div>
   );
 }
