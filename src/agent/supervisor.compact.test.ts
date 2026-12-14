@@ -211,6 +211,64 @@ describe('SessionSupervisor compact failure', () => {
     expect(await names({})).toEqual([]);
   });
 
+  it('后台压缩只包 standard 与 smart 的压缩扩展，开关随设置命令实时生效', async () => {
+    const COMPACT = [
+      'agy-compact-guard',
+      'enso-compact',
+      'enso-codex-compact',
+      'enso-continuous-memory',
+    ];
+    const open = async (command: Record<string, unknown>) => {
+      mocks.loaderOptions.length = 0;
+      const events: AgentWorkerEvent[] = [];
+      const supervisor = new SessionSupervisor({
+        emit: (event) => events.push(event),
+        agentDir: '/tmp/agent',
+        sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-compact-')),
+      });
+      supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity: parent,
+        cwd: '/workspace',
+        model,
+        ...command,
+      } as never);
+      await waitFor(events, 'parent-ready');
+      const factories = mocks.loaderOptions[0]?.extensionFactories as Array<{
+        name: string;
+        factory: (pi: Record<string, unknown>) => void;
+      }>;
+      const extension = factories.find((factory) => COMPACT.includes(factory.name));
+      const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
+      extension?.factory({
+        on: (name: string, fn: unknown) => handlers.set(name, fn as never),
+        registerTool: () => undefined,
+      });
+      return { supervisor, handlers };
+    };
+    for (const strategy of ['codex-native', 'continuous-memory']) {
+      const { supervisor, handlers } = await open({ compactStrategy: strategy });
+      // 后台压缩在包裹层挂 session_tree 丢弃预备摘要；这两种策略不包
+      expect(handlers.has('session_tree')).toBe(false);
+      await supervisor.shutdown();
+    }
+    for (const strategy of ['standard', 'smart']) {
+      const { supervisor, handlers } = await open({ compactStrategy: strategy });
+      const getContextUsage = vi.fn(() => undefined);
+      const ctx = { model: { provider: 'openai', id: 'gpt' }, getContextUsage };
+      // 默认关闭：一轮结束不看用量
+      handlers.get('turn_end')?.({}, ctx);
+      expect(getContextUsage).not.toHaveBeenCalled();
+      supervisor.handleCommand({
+        type: 'set-background-compaction',
+        settings: { enabled: true, ratio: 0.7 },
+      });
+      handlers.get('turn_end')?.({}, ctx);
+      expect(getContextUsage).toHaveBeenCalledTimes(1);
+      await supervisor.shutdown();
+    }
+  });
+
   it('已打开会话切换摘要模型后，下一次压缩读取最新模型', async () => {
     const events: AgentWorkerEvent[] = [];
     const supervisor = new SessionSupervisor({
