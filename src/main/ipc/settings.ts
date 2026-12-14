@@ -14,6 +14,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { app, ipcMain, type RendererContents } from '@platform';
 import { parseAgySettings } from '@shared/agy/settings';
 import { isAppLoggingEnabled, setAppLoggingEnabled } from '@shared/appLogFile';
+import { parseBackgroundCompaction } from '@shared/backgroundCompaction';
 import { diffConversations, isEmptyConversationsStore } from '@shared/conversationsPatch';
 import {
   type ContextMenuOpen,
@@ -105,6 +106,7 @@ export const SETTINGS_STATE_FIELDS = [
   'smartCompactModel',
   'smartCompactMode',
   'continuousMemoryTrigger',
+  'backgroundCompaction',
   'autoUpdate',
   'autoRestartForUpdate',
   'updateChannel',
@@ -624,6 +626,7 @@ function scheduleWrite(
           pushApprovalReviewer,
           pushCompactRoute,
           pushContinuousMemoryTrigger,
+          pushBackgroundCompaction,
           pushMaxActiveCoworkers,
           pushAutoRetryLimit,
           pushLongCacheRetention,
@@ -640,6 +643,7 @@ function scheduleWrite(
           pushApprovalReviewer(await readStoredOauthCredentialKeys());
           pushCompactRoute(await readStoredOauthCredentialKeys());
           pushContinuousMemoryTrigger();
+          pushBackgroundCompaction();
           pushMaxActiveCoworkers();
           pushAutoRetryLimit();
           pushLongCacheRetention();
@@ -766,6 +770,7 @@ export function commitSettingsTransaction(
         pushApprovalReviewer,
         pushCompactRoute,
         pushContinuousMemoryTrigger,
+        pushBackgroundCompaction,
         pushMaxActiveCoworkers,
         pushAutoRetryLimit,
         pushLongCacheRetention,
@@ -782,6 +787,7 @@ export function commitSettingsTransaction(
         pushApprovalReviewer(await readStoredOauthCredentialKeys());
         pushCompactRoute(await readStoredOauthCredentialKeys());
         pushContinuousMemoryTrigger();
+        pushBackgroundCompaction();
         pushMaxActiveCoworkers();
         pushAutoRetryLimit();
         pushLongCacheRetention();
@@ -835,6 +841,10 @@ export function patchSettingsState(
     if (typeof value !== 'string') return { ok: false, error: 'Invalid git executable path' };
     // 留空 = 自动探测；有值就是个命令路径，解析见 services/gitExecutable
     targetValue = value.trim();
+  } else if (targetField === 'backgroundCompaction') {
+    const settings = parseBackgroundCompaction(value);
+    if (!settings) return { ok: false, error: 'Invalid background compaction' };
+    targetValue = settings;
   }
   const current = readSettings() ?? {};
   const persisted =

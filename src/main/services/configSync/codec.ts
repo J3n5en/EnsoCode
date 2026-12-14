@@ -5,6 +5,7 @@ import {
   scrypt as scryptCallback,
 } from 'node:crypto';
 import { parseAccentColor } from '@shared/accentColor';
+import { parseBackgroundCompaction } from '@shared/backgroundCompaction';
 import { isReservedAgentTypeName } from '@shared/builtinAgents';
 import { isStoredChatTypography } from '@shared/chatTypography';
 import { parseCompactStrategy } from '@shared/compactStrategy';
@@ -85,6 +86,7 @@ const STATE_KEYS = [
   'smartCompactEnabled',
   'smartCompactMode',
   'continuousMemoryTrigger',
+  'backgroundCompaction',
   'memoryEmbeddingModel',
   'memoryDistillEnabled',
   'memoryKgEnabled',
@@ -1102,6 +1104,11 @@ export function validateBundle(
     parseContinuousMemoryTrigger(state.continuousMemoryTrigger) === null
   )
     throw new Error('Invalid state.continuousMemoryTrigger');
+  if (
+    state.backgroundCompaction !== undefined &&
+    parseBackgroundCompaction(state.backgroundCompaction) === null
+  )
+    throw new Error('Invalid state.backgroundCompaction');
   if (
     state.defaultThinkingLevel !== undefined &&
     !THINKING_LEVELS.includes(state.defaultThinkingLevel as (typeof THINKING_LEVELS)[number])

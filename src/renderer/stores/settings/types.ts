@@ -173,6 +173,8 @@ export interface SettingsState {
   smartCompactMode: import('@shared/smartCompactMode').SmartCompactMode;
   /** 持续记忆主动压缩触发点；缺省按窗口 50% */
   continuousMemoryTrigger: import('@shared/continuousMemoryTrigger').ContinuousMemoryTrigger;
+  /** 后台压缩：用到压缩阈值的设定比例时提前准备摘要；缺省关，比例 65% */
+  backgroundCompaction: import('@shared/backgroundCompaction').BackgroundCompaction;
 
   /** 记忆向量模型注册表 id（none / local:* / remote:*）；模型文件在 userData，这里只存 id */
   memoryEmbeddingModel: string;
@@ -494,6 +496,9 @@ export interface SettingsState {
   setSmartCompactMode: (value: import('@shared/smartCompactMode').SmartCompactMode) => void;
   setContinuousMemoryTrigger: (
     value: Partial<import('@shared/continuousMemoryTrigger').ContinuousMemoryTrigger>
+  ) => void;
+  setBackgroundCompaction: (
+    value: Partial<import('@shared/backgroundCompaction').BackgroundCompaction>
   ) => void;
   setAutoUpdate: (value: boolean) => void;
   setAutoRestartForUpdate: (value: AutoRestartMode) => void;

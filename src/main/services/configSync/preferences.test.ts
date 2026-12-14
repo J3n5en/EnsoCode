@@ -85,6 +85,7 @@ describe('config sync portable preference contract', () => {
       'smartCompactEnabled',
       'smartCompactModel',
       'smartCompactMode',
+      'backgroundCompaction',
       'memoryEmbeddingModel',
       'memoryChatModel',
       'memoryDistillEnabled',
@@ -312,6 +313,29 @@ describe('config sync portable preference contract', () => {
         fields: expect.arrayContaining(['continuousMemoryTrigger']),
       })
     );
+  });
+
+  it('导入后台压缩设置时写进状态，非法包在校验时拒绝', () => {
+    const result = planImport(
+      {
+        ...baseState(),
+        backgroundCompaction: { enabled: false, ratio: 0.65 },
+      },
+      bundle({ backgroundCompaction: { enabled: true, ratio: 0.8 } }),
+      'merge'
+    );
+    expect(result.state).toMatchObject({
+      backgroundCompaction: { enabled: true, ratio: 0.8 },
+    });
+    expect(result.summary).toContainEqual(
+      expect.objectContaining({
+        category: 'settings',
+        fields: expect.arrayContaining(['backgroundCompaction']),
+      })
+    );
+    expect(() =>
+      validateBundle(bundle({ backgroundCompaction: { enabled: true, ratio: 2 } }))
+    ).toThrow(/backgroundCompaction/);
   });
 
   it('旧 hashline 开关载荷经 codec 迁移后覆盖 canonical 模式，新枚举优先', () => {

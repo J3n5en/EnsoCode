@@ -3,6 +3,10 @@ import { withAgyProvider } from '@shared/agy/settings';
 import { parseApprovalAllowThreshold } from '@shared/approvalReviewRecord';
 import { DEFAULT_AUTO_RETRY_LIMIT, normalizeAutoRetryLimit } from '@shared/autoRetry';
 import {
+  DEFAULT_BACKGROUND_COMPACTION,
+  normalizeBackgroundCompaction,
+} from '@shared/backgroundCompaction';
+import {
   DEFAULT_BOT_MAX_RUNNING_TURNS,
   normalizeBotMaxRunningTurns,
 } from '@shared/bots/concurrency';
@@ -234,6 +238,7 @@ const initialState = {
   smartCompactModel: null as import('@shared/defaultModel').DefaultModelRef | null,
   smartCompactMode: 'auto' as import('@shared/smartCompactMode').SmartCompactMode,
   continuousMemoryTrigger: DEFAULT_CONTINUOUS_MEMORY_TRIGGER,
+  backgroundCompaction: DEFAULT_BACKGROUND_COMPACTION,
   memoryEmbeddingModel: 'local:qwen3-0.6b-gguf',
   memoryEmbeddingAutoDownload: false,
   memoryModelIdleMinutes: DEFAULT_MEMORY_MODEL_IDLE_MINUTES,
@@ -540,6 +545,13 @@ export const useSettingsStore = create<SettingsState>()(
         set((state) => ({
           continuousMemoryTrigger: normalizeContinuousMemoryTrigger({
             ...state.continuousMemoryTrigger,
+            ...patch,
+          }),
+        })),
+      setBackgroundCompaction: (patch) =>
+        set((state) => ({
+          backgroundCompaction: normalizeBackgroundCompaction({
+            ...state.backgroundCompaction,
             ...patch,
           }),
         })),
@@ -1357,6 +1369,10 @@ export const useSettingsStore = create<SettingsState>()(
         const continuousMemoryTrigger = normalizeContinuousMemoryTrigger(s.continuousMemoryTrigger);
         if (JSON.stringify(continuousMemoryTrigger) !== JSON.stringify(s.continuousMemoryTrigger)) {
           useSettingsStore.setState({ continuousMemoryTrigger });
+        }
+        const backgroundCompaction = normalizeBackgroundCompaction(s.backgroundCompaction);
+        if (JSON.stringify(backgroundCompaction) !== JSON.stringify(s.backgroundCompaction)) {
+          useSettingsStore.setState({ backgroundCompaction });
         }
         const accentColor = resolveAccentColor(s.accentColor);
         if (accentColor !== s.accentColor) {
