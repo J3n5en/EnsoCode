@@ -41,7 +41,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { useScrollChain } from '@/hooks/useScrollChain';
-import { useI18n } from '@/i18n';
+import { type TFunction, useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { type PluginPresetOption, useEnabledPluginPresets } from '@/plugins/usePluginPresets';
 import { useSettingsStore } from '@/stores/settings';
@@ -585,6 +585,10 @@ export function PresetsSettings() {
                         <PresetMasterRow
                           key={item.id}
                           item={item}
+                          overlays={presetOverlayIds(item.preset).map((id) => ({
+                            id,
+                            name: overlayPresetName(id, pluginPresets, t),
+                          }))}
                           selected={!creating && resolvedSelectedId === item.id}
                           isDefault={defaultPresetId === item.id}
                           onSelect={() => requestSelect(item.id)}
@@ -650,13 +654,24 @@ export function PresetsSettings() {
   );
 }
 
+function overlayPresetName(
+  id: string,
+  pluginPresets: readonly PluginPresetOption[],
+  t: TFunction
+): string {
+  return pluginPresets.find((item) => item.id === id)?.name ?? t('Unavailable plugin preset');
+}
+
 function PresetMasterRow({
   item,
+  overlays = [],
   selected,
   isDefault,
   onSelect,
 }: {
   item: PresetListItem;
+  /** 自定义预设叠加的插件预设，按叠加顺序 */
+  overlays?: readonly { id: string; name: string }[];
   selected: boolean;
   isDefault: boolean;
   onSelect: () => void;
@@ -700,13 +715,24 @@ function PresetMasterRow({
         <Icon className="size-4" />
       </span>
       <span className="min-w-0 flex-1">
-        <span className="flex items-center gap-1.5">
-          <span className="truncate font-medium text-[13px] leading-4">{title}</span>
+        <span className="flex flex-wrap items-center gap-1.5">
+          <span className="min-w-0 max-w-full truncate font-medium text-[13px] leading-4">
+            {title}
+          </span>
           {isDefault && (
             <Badge variant="secondary" className="shrink-0 font-normal text-[10px]">
               {t('Default')}
             </Badge>
           )}
+          {overlays.map((overlay) => (
+            <Badge
+              key={overlay.id}
+              variant="outline"
+              className="min-w-0 max-w-full shrink font-normal text-[10px]"
+            >
+              <span className="min-w-0 truncate">{`+ ${overlay.name}`}</span>
+            </Badge>
+          ))}
         </span>
         <span className="mt-0.5 block truncate text-[11px] text-muted-foreground leading-4">
           {summary}
@@ -1056,10 +1082,7 @@ function CustomPresetInspector({
                 )}
                 {form.pluginPresetIds.map((overlayId) => (
                   <Badge key={overlayId} variant="outline" className="font-normal text-[11px]">
-                    {`+ ${
-                      pluginPresets.find((item) => item.id === overlayId)?.name ??
-                      t('Unavailable plugin preset')
-                    }`}
+                    {`+ ${overlayPresetName(overlayId, pluginPresets, t)}`}
                   </Badge>
                 ))}
               </div>
