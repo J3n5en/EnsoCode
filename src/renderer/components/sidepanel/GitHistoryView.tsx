@@ -197,9 +197,9 @@ export function GitHistoryView({
                     </button>
                   </div>
                   {expanded && (
-                    <div className="relative" style={row ? { paddingLeft: strip } : undefined}>
+                    <div className="relative py-1" style={row ? { paddingLeft: strip } : undefined}>
                       {row && <GitHistoryGraphTail row={row} />}
-                      <div id={`${id}-${commit.hash}`} className="my-1 ml-3 border-l pl-1">
+                      <div id={`${id}-${commit.hash}`} className="ml-3 border-l pl-1">
                         {filesLoading ? (
                           <p className="px-2 py-3 text-xs text-muted-foreground">
                             {t('Loading...')}
