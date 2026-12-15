@@ -8,6 +8,7 @@ import {
   TODO_WAIT_TEXT_MAX,
 } from '@shared/secretary/todoExits';
 import {
+  isPlaceholderArg,
   SECRETARY_ATTACHMENT_MAX,
   SECRETARY_ATTACHMENT_PATH_MAX,
   SECRETARY_CONTACT_CAPTION_MAX,
@@ -638,19 +639,19 @@ export function normalizeSecretaryParams(op: SecretaryOp, raw: unknown): unknown
     if ('waitFor' in params) params.waitFor = normalizeTodoWaitFor(params.waitFor);
     if ('waitingOn' in params) params.waitingOn = normalizeTodoWaitingOn(params.waitingOn);
   }
-  // 这几个列表的空白条目没有语义（Main 本来就跳过），丢掉；丢完为空下面按没传删键，免得被 minItems / minLength 整次拒绝。
+  // 这几个列表的空白条目与模型填的占位符（"_"）没有语义，丢掉；丢完为空下面按没传删键。
   // ids 丢空后 Main 报「缺 ids」，不会变成全部；visibleProjectIds 这类空数组有含义的不在此列
   for (const key of ['attachments', 'ids', 'after', 'options']) {
     const value = params[key];
     if (!spec.keys.includes(key) || !Array.isArray(value)) continue;
     const kept = value
-      .filter((entry: unknown) => typeof entry !== 'string' || entry.trim() !== '')
+      .filter((entry: unknown) => !isPlaceholderArg(entry))
       .map((entry: unknown) => (typeof entry === 'string' ? entry.trim() : entry));
     params[key] = kept.length > 0 ? kept : undefined;
   }
   const nullable = new Set(spec.nullable ?? []);
   for (const key of spec.keys) {
-    if (params[key] === undefined || params[key] === '') delete params[key];
+    if (params[key] === undefined || isPlaceholderArg(params[key])) delete params[key];
     else if (params[key] === null && !nullable.has(key)) delete params[key];
   }
   return params;
@@ -711,9 +712,10 @@ const IMAGE_RULES =
 const attachmentsParam = (description: string): JsonSchema => ({
   type: 'array',
   items: { type: 'string', minLength: 1, maxLength: SECRETARY_ATTACHMENT_PATH_MAX },
-  minItems: 1,
   maxItems: SECRETARY_ATTACHMENT_MAX,
-  description,
+  // 没有 minItems：空数组就是「没有图」。写 minItems: 1 只剩填假路径或整段省略两条路，
+  // 模型常常选前者（attachments: ["_"]）
+  description: `${description} Omit it, or pass an empty array, when there is nothing to send.`,
 });
 
 const DISPATCH_ATTACHMENTS = attachmentsParam(
@@ -1163,7 +1165,6 @@ const SCHEMAS: Record<
       ids: {
         type: 'array',
         items: { type: 'string', minLength: 1, maxLength: SECRETARY_ID_MAX },
-        minItems: 1,
         maxItems: 20,
         description: 'Session ids to archive in one call, at most 20',
       },
@@ -1177,7 +1178,6 @@ const SCHEMAS: Record<
       ids: {
         type: 'array',
         items: { type: 'string', minLength: 1, maxLength: SECRETARY_ID_MAX },
-        minItems: 1,
         maxItems: 20,
         description: 'Session ids to unarchive in one call, at most 20',
       },
@@ -1328,7 +1328,6 @@ const SCHEMAS: Record<
       ids: {
         type: 'array',
         items: { type: 'string', minLength: 1, maxLength: 1024 },
-        minItems: 1,
         maxItems: 100,
         description: 'Ids returned by cleanup_list. Omit when all is true.',
       },

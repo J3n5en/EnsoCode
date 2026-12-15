@@ -1532,6 +1532,45 @@ describe('session_send 转发图片', () => {
     expect(h.prompts[0]?.text).toContain('[图片 5]');
   });
 
+  // GPT 系模型会把可选参数填成 "_"：路径校验是最后一道，占位符必须当作「没有图」，
+  // 否则整次调用以 "attachments[1] _: path must be absolute" 失败，正文一句也发不出去。
+  it('占位符 "_" 等同没传；合法图片照旧转发，相对路径照旧拒绝', async () => {
+    const placeholder = harness({ file: dispatchedFile() });
+    expect(
+      await call(placeholder.handlers.session_send, {
+        conversationId: 'c1',
+        message: '按图改',
+        attachments: ['_'],
+      })
+    ).toEqual({ ok: true, result: { status: 'sent' } });
+    expect(placeholder.prompts[0]?.text).not.toContain('[图片');
+
+    const shot = image('shot.png');
+    const attached = harness({ file: dispatchedFile(), imageInput: true });
+    expect(
+      await call(attached.handlers.session_send, {
+        conversationId: 'c1',
+        message: '按图改',
+        attachments: ['_', shot],
+      })
+    ).toEqual({ ok: true, result: { status: 'sent' } });
+    expect(attached.prompts[0]?.images).toEqual([block()]);
+    expect(attached.prompts[0]?.text).toBe(`按图改\n\n[图片 1] ${shot}`);
+
+    const relative = harness({ file: dispatchedFile() });
+    const refused = await call(relative.handlers.session_send, {
+      conversationId: 'c1',
+      message: '按图改',
+      attachments: ['shots/a.png'],
+    });
+    expect(refused.ok).toBe(false);
+    if (refused.ok) return;
+    expect(refused.error).toBe(
+      'attachments[1] shots/a.png: path must be absolute; give the full path of the image'
+    );
+    expect(relative.prompts).toEqual([]);
+  });
+
   it('非字符串条目与超长路径仍然拒绝', async () => {
     for (const [attachments, expected] of [
       [[123], 'must be a string, got number'],

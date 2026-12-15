@@ -56,6 +56,7 @@ import {
 } from '@shared/secretary/todoExits';
 import { sweepActionFor, todoSweepModeOf } from '@shared/secretary/todoSweepMode';
 import {
+  isPlaceholderArg,
   SECRETARY_ATTACHMENT_MAX,
   SECRETARY_ATTACHMENT_PATH_MAX,
   SECRETARY_ID_MAX,
@@ -576,8 +577,9 @@ function attachmentPaths(value: unknown): FieldsResult<string[]> {
     if (typeof entry !== 'string')
       return invalid(`"attachments" entry ${index + 1} must be a string, got ${typeof entry}`);
     const trimmed = entry.trim();
-    // 空白条目没有语义（多余逗号、想表达「没有图」），丢掉而不是让整次调用失败
-    if (!trimmed) continue;
+    // 空白条目与模型填的占位符（"_"）没有语义（多余逗号、想表达「没有图」），
+    // 丢掉而不是让整次调用失败；真正的路径照旧逐张校验
+    if (isPlaceholderArg(entry)) continue;
     if (trimmed.length > SECRETARY_ATTACHMENT_PATH_MAX)
       return invalid(
         `"attachments" entry ${index + 1} is ${trimmed.length} characters, max ${SECRETARY_ATTACHMENT_PATH_MAX}`
