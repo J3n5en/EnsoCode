@@ -438,6 +438,17 @@ it('swaps in the native block: the next session request starts with the exact bl
   const [entry] = h.compactions();
   expect(entry.summary).toBe(BLOCK.content);
   expect(entry.details).toMatchObject({ claudeNative: { model: model.id, block: BLOCK } });
+  // 压缩的计费只在 usage.iterations 里：记进压缩条目，按模型单价算钱
+  expect(entry.usage).toMatchObject({
+    input: 70_000,
+    output: 1_200,
+    cacheRead: 0,
+    cacheWrite: 0,
+    totalTokens: 71_200,
+  });
+  expect(entry.usage?.cost.total).toBeCloseTo(
+    (70_000 * model.cost.input + 1_200 * model.cost.output) / 1_000_000
+  );
   expect(h.server.summaryRequests()).toHaveLength(0);
   // 切点是 turn A 的回复：它及之后原样保留
   expect(entry.firstKeptEntryId).toBe(
@@ -555,7 +566,10 @@ it('a rejected replay is resent transparently as text, and stays text afterwards
   );
   const before = h.server.chatRequests().length;
   await h.turn('after', 2_000);
-  const [rejected, resent] = h.server.chatRequests().slice(before);
+  // 被拒的一次加重发的一次，不多发
+  const sent = h.server.chatRequests().slice(before);
+  expect(sent).toHaveLength(2);
+  const [rejected, resent] = sent;
   expect((rejected.body.messages as Json[])[0]).toEqual({ role: 'assistant', content: [BLOCK] });
   expect(texts((resent.body.messages as Json[])[0]).join('')).toContain(BLOCK.content);
   expect(resent.beta).not.toContain(COMPACT_BETA);
