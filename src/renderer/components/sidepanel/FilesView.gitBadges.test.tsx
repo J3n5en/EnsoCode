@@ -294,6 +294,19 @@ describe('FilesView 文件树 Git 标记', () => {
     expect(harness.status).not.toHaveBeenCalled();
   });
 
+  it.each(['scratch', 'secretary'])(
+    '%s 项目没有本地仓库（主进程一律拒读），文件树不读 Git 状态也不轮询',
+    async (kind) => {
+      harness.project = { id: 'project', path: '/workspace', kind };
+      await mount();
+      await act(async () => {
+        vi.advanceTimersByTime(10_000);
+        window.dispatchEvent(new window.Event('focus'));
+      });
+      expect(harness.status).not.toHaveBeenCalled();
+    }
+  );
+
   it('搜索替换了文件树时停读，回到文件树立即补读一次', async () => {
     await mount();
     expect(harness.status).toHaveBeenCalledTimes(1);
