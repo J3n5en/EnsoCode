@@ -134,21 +134,35 @@ function BackgroundCompactionRows() {
         />
       </SettingsSubRow>
       {settings.enabled && (
-        <SettingsSubRow
-          rowId="runtime.background-compaction-ratio"
-          label={t('Start at share of threshold (%)')}
-          description={t(
-            'Share of the auto-compaction threshold (window minus reserve) at which the background summary starts. Default 65%. Open conversations pick up changes when their next turn ends.'
-          )}
-        >
-          <SettingsStepper
-            value={Math.round(settings.ratio * 100)}
-            min={50}
-            max={90}
-            step={5}
-            onValueChange={(percent) => setSettings({ ratio: percent / 100 })}
-          />
-        </SettingsSubRow>
+        <>
+          <SettingsSubRow
+            rowId="runtime.background-compaction-ratio"
+            label={t('Start at share of threshold (%)')}
+            description={t(
+              'Share of the auto-compaction threshold (window minus reserve) at which the background summary starts. Default 65%. Open conversations pick up changes when their next turn ends.'
+            )}
+          >
+            <SettingsStepper
+              value={Math.round(settings.ratio * 100)}
+              min={50}
+              max={90}
+              step={5}
+              onValueChange={(percent) => setSettings({ ratio: percent / 100 })}
+            />
+          </SettingsSubRow>
+          <SettingsSubRow
+            rowId="runtime.background-compaction-claude-native"
+            label={t('Claude native compaction (experimental)')}
+            description={t(
+              "For supported Claude models on the official Anthropic API (api.anthropic.com), the background summary is written by the API as a signed compaction block, which replaces the summarized messages on later requests to the same model. Other models, gateways such as OpenRouter, or a block the API rejects fall back to the plain-text summary. Requests that carry the block don't use message threads."
+            )}
+          >
+            <SettingsSwitch
+              checked={settings.claudeNative}
+              onCheckedChange={(claudeNative) => setSettings({ claudeNative })}
+            />
+          </SettingsSubRow>
+        </>
       )}
     </div>
   );

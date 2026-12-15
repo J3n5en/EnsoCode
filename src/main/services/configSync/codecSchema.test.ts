@@ -176,8 +176,12 @@ describe('config sync codec schema and crypto boundaries', () => {
 
   it('后台压缩合法值通过，非法值拒绝，缺省不捏造', () => {
     const input = minimalBundle();
-    input.state.backgroundCompaction = { enabled: true, ratio: 0.8 };
-    expect(validateBundle(input).state.backgroundCompaction).toEqual({ enabled: true, ratio: 0.8 });
+    input.state.backgroundCompaction = { enabled: true, ratio: 0.8, claudeNative: true };
+    expect(validateBundle(input).state.backgroundCompaction).toEqual({
+      enabled: true,
+      ratio: 0.8,
+      claudeNative: true,
+    });
     delete input.state.backgroundCompaction;
     expect(validateBundle(input).state).not.toHaveProperty('backgroundCompaction');
     (input.state as unknown as Record<string, unknown>).backgroundCompaction = {

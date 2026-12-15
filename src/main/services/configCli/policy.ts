@@ -289,7 +289,7 @@ function validateField(field: string, value: unknown): string | null {
   if (field === 'continuousMemoryTrigger' && parseContinuousMemoryTrigger(value) === null)
     return 'continuousMemoryTrigger must be { mode: "ratio" | "calibrated", ratio: number in (0, 1), tokens: positive integer }';
   if (field === 'backgroundCompaction' && parseBackgroundCompaction(value) === null)
-    return 'backgroundCompaction must be { enabled: boolean, ratio: number in [0.5, 0.9] }';
+    return 'backgroundCompaction must be { enabled: boolean, ratio: number in [0.5, 0.9], claudeNative?: boolean }';
   if (field === 'secretaryContextGenerationsEnabled' && typeof value !== 'boolean')
     return 'secretaryContextGenerationsEnabled must be a boolean';
   if (field === 'quoteSelectionButton' && typeof value !== 'boolean')

@@ -6,6 +6,8 @@ export interface BackgroundCompaction {
   enabled: boolean;
   /** 相对 pi 自动压缩阈值（窗口 − reserveTokens）的比例，闭区间 [MIN, MAX] */
   ratio: number;
+  /** Claude 直连模型改由 Anthropic 原生压缩生成摘要；enabled 为 false 时无效 */
+  claudeNative: boolean;
 }
 
 export const MIN_BACKGROUND_COMPACTION_RATIO = 0.5;
@@ -14,6 +16,7 @@ export const MAX_BACKGROUND_COMPACTION_RATIO = 0.9;
 export const DEFAULT_BACKGROUND_COMPACTION: BackgroundCompaction = {
   enabled: false,
   ratio: 0.65,
+  claudeNative: false,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -33,14 +36,18 @@ function parseRatio(value: unknown): number | null {
     : null;
 }
 
-/** 严格校验（IPC、配置同步、CLI）：恰好 enabled 与 ratio 两个键且都合法 */
+const KEYS = new Set(['enabled', 'ratio', 'claudeNative']);
+
+/** 严格校验（IPC、配置同步、CLI）：enabled、ratio 必填，claudeNative 缺省为 false，不收其他键 */
 export function parseBackgroundCompaction(value: unknown): BackgroundCompaction | null {
   if (!isRecord(value)) return null;
-  const keys = Object.keys(value);
-  if (keys.length !== 2 || !keys.every((key) => key === 'enabled' || key === 'ratio')) return null;
+  if (!Object.keys(value).every((key) => KEYS.has(key))) return null;
   const enabled = parseEnabled(value.enabled);
   const ratio = parseRatio(value.ratio);
-  return enabled !== null && ratio !== null ? { enabled, ratio } : null;
+  const claudeNative = 'claudeNative' in value ? parseEnabled(value.claudeNative) : false;
+  return enabled !== null && ratio !== null && claudeNative !== null
+    ? { enabled, ratio, claudeNative }
+    : null;
 }
 
 /** 宽松读取（已落盘的设置）：缺字段或坏字段逐项回落默认值 */
@@ -49,5 +56,6 @@ export function normalizeBackgroundCompaction(value: unknown): BackgroundCompact
   return {
     enabled: parseEnabled(source.enabled) ?? DEFAULT_BACKGROUND_COMPACTION.enabled,
     ratio: parseRatio(source.ratio) ?? DEFAULT_BACKGROUND_COMPACTION.ratio,
+    claudeNative: parseEnabled(source.claudeNative) ?? DEFAULT_BACKGROUND_COMPACTION.claudeNative,
   };
 }

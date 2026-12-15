@@ -15,6 +15,7 @@ import {
   type SessionBeforeCompactResult,
   type SessionEntry,
   SettingsManager,
+  type TurnEndEvent,
 } from '@earendil-works/pi-coding-agent';
 import type { BackgroundCompaction } from '@shared/backgroundCompaction';
 import { isAgyModel } from './agy/provider';
@@ -41,10 +42,17 @@ export interface SummaryContext extends CompactHandlerContext {
   thinkingLevel: ReturnType<ExtensionAPI['getThinkingLevel']>;
 }
 
+/** 触发这次准备的那条回复及其会话条目 */
+export interface TurnReply {
+  message: TurnEndEvent['message'];
+  entryId: string;
+}
+
 export interface SummaryJob {
   preparation: CompactionPreparation;
   branchEntries: SessionEntry[];
   signal: AbortSignal;
+  turn?: TurnReply;
 }
 
 export interface BackgroundSummarizer {
@@ -194,7 +202,7 @@ export function withBackgroundCompaction(
       if (taken.kind !== 'idle') console.info(`${TAG} discarded: ${why}`);
     };
 
-    const start = (ctx: ExtensionContext) => {
+    const start = (ctx: ExtensionContext, event: Partial<TurnEndEvent>) => {
       const { enabled, ratio } = config();
       if (!enabled) {
         // 关掉后不留在途请求和备好的摘要
@@ -228,7 +236,16 @@ export function withBackgroundCompaction(
         sessionManager: ctx.sessionManager,
         thinkingLevel: pi.getThinkingLevel(),
       };
-      const job = { preparation, branchEntries: branch, signal: controller.signal };
+      const turn =
+        event.message && event.messageEntryId
+          ? { message: event.message, entryId: event.messageEntryId }
+          : undefined;
+      const job: SummaryJob = {
+        preparation,
+        branchEntries: branch,
+        signal: controller.signal,
+        turn,
+      };
       const summary = Promise.resolve()
         .then(() => summarizer.summarize(job, summaryContext))
         .then(
@@ -290,9 +307,9 @@ export function withBackgroundCompaction(
       };
     };
 
-    pi.on('turn_end', (_event, ctx) => {
+    pi.on('turn_end', (event, ctx) => {
       try {
-        start(ctx);
+        start(ctx, event);
       } catch (error) {
         console.warn(`${TAG} prepare failed:`, error);
       }

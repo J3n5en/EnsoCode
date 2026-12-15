@@ -236,6 +236,12 @@ import {
   resolveChildReasoning,
 } from './childReasoning';
 import {
+  type ClaudeNativeDeps,
+  claudeNativeCompactionExtension,
+  claudeNativeSessionRequest,
+  claudeNativeSummarizer,
+} from './claudeNativeCompaction';
+import {
   CODEMODE_FORBIDDEN_TOOLS,
   CODEMODE_TOOL_NAME,
   CodemodeHost,
@@ -834,6 +840,8 @@ function createSessionResourceLoader(options: {
   continuousMemoryTrigger?: () => ContinuousMemoryTrigger;
   /** 仅父会话：后台压缩设置；每轮结束与压缩时现读。standard / smart 生效 */
   backgroundCompaction?: () => BackgroundCompaction;
+  /** 仅父会话：后台压缩对 Claude 直连模型改用 Anthropic 原生压缩所需的会话状态 */
+  claudeNative?: Omit<ClaudeNativeDeps, 'config'>;
   /** 仅父会话：会中出现可整理内容时通知 Main 登记长期记忆待整理（已节流） */
   memoryDistillReady?: () => void;
   /** 仅普通 parent：替换 pi 默认提示词开头的角色段落；会强制整段提示词，故排在扩展最后。 */
@@ -856,13 +864,26 @@ function createSessionResourceLoader(options: {
     ? null
     : { summaryModel: options.smartCompactSummaryModel, mode: options.smartCompactMode };
   const backgroundCompaction = options.noExtensions ? undefined : options.backgroundCompaction;
+  const claudeNative = options.claudeNative;
   const backgroundCompact = (
     extension: ReturnType<typeof withAgyCompactGuard>,
     summarizer: BackgroundSummarizer | undefined
-  ) =>
-    backgroundCompaction && summarizer
-      ? withBackgroundCompaction(extension, { config: backgroundCompaction, summarizer })
-      : extension;
+  ): InlineExtension[] => {
+    if (!backgroundCompaction || !summarizer) return [extension];
+    if (!claudeNative) {
+      return [withBackgroundCompaction(extension, { config: backgroundCompaction, summarizer })];
+    }
+    return [
+      withBackgroundCompaction(extension, {
+        config: backgroundCompaction,
+        summarizer: claudeNativeSummarizer(summarizer, {
+          ...claudeNative,
+          config: backgroundCompaction,
+        }),
+      }),
+      claudeNativeCompactionExtension(backgroundCompaction),
+    ];
+  };
   const skillPaths = harness
     ? [...options.skillPaths, ...resolveHarnessSkillRoots(options.cwd)]
     : options.skillPaths;
@@ -936,22 +957,20 @@ function createSessionResourceLoader(options: {
           ]
         : !options.noExtensions &&
             (options.compactStrategy === 'smart' || options.compactStrategy === 'codex-native')
-          ? [
-              backgroundCompact(
-                withAgyCompactGuard(
-                  smartCompactInlineExtension(
-                    smartRoute,
-                    options.compactStrategy === 'codex-native',
-                    options.compactRoute
-                  )
-                ),
-                // codex-native 的远端 checkpoint 绑定请求，不能提前做
-                options.compactStrategy === 'smart'
-                  ? ensoCompactSummarizer(smartCompactOptions(smartRoute, options.compactRoute))
-                  : undefined
+          ? backgroundCompact(
+              withAgyCompactGuard(
+                smartCompactInlineExtension(
+                  smartRoute,
+                  options.compactStrategy === 'codex-native',
+                  options.compactRoute
+                )
               ),
-            ]
-          : [backgroundCompact(agyCompactGuardExtension, piCompactSummarizer)]),
+              // codex-native 的远端 checkpoint 绑定请求，不能提前做
+              options.compactStrategy === 'smart'
+                ? ensoCompactSummarizer(smartCompactOptions(smartRoute, options.compactRoute))
+                : undefined
+            )
+          : backgroundCompact(agyCompactGuardExtension, piCompactSummarizer)),
       ...(options.pluginEvents ? [createPluginEventsExtension(options.pluginEvents.invoker)] : []),
       skillChainExtension(() => loader.getSkills().skills),
       options.silentTurnRecovery,
@@ -1273,6 +1292,38 @@ export class SessionSupervisor {
   private readonly currentContinuousMemoryTrigger = () => this.continuousMemoryTrigger;
   private backgroundCompaction: BackgroundCompaction = DEFAULT_BACKGROUND_COMPACTION;
   private readonly currentBackgroundCompaction = () => this.backgroundCompaction;
+
+  /** 原生压缩读本会话上一次真实请求；请求用会话的 vault，脱敏只记账不落会话条目 */
+  private claudeNativeDeps(
+    current: () => ManagedSession | undefined
+  ): Omit<ClaudeNativeDeps, 'config'> {
+    const live = () => {
+      const managed = current();
+      return managed && this.sessions.get(managed.identity.sessionId) === managed
+        ? managed
+        : undefined;
+    };
+    return {
+      lastRequest: () => live()?.forkBase,
+      runInPrivacyScope: (work) => {
+        const managed = live();
+        if (!managed) return work();
+        const sink = (report: MaskReport, model: { provider: string; id: string }) =>
+          this.options.emit({
+            type: 'privacy-mask-ledger',
+            record: {
+              at: Date.now(),
+              provider: model.provider,
+              model: model.id,
+              source: 'compaction',
+              sessionId: managed.session.sessionId,
+              report,
+            },
+          });
+        return runWithPrivacyScope(sink, work, managed.identity.sessionId);
+      },
+    };
+  }
   private maxActiveCoworkers = DEFAULT_MAX_ACTIVE_COWORKERS;
   private autoRetryLimit = DEFAULT_AUTO_RETRY_LIMIT;
   private longCacheRetention = false;
@@ -3454,6 +3505,7 @@ export class SessionSupervisor {
       askRelay: Boolean(askRelay),
       goalTools: goalToolsEnabled,
       backgroundCompaction: this.currentBackgroundCompaction,
+      claudeNative: this.claudeNativeDeps(() => managedRef),
       ...(compactStrategy !== 'standard'
         ? {
             compactStrategy,
@@ -4802,11 +4854,18 @@ export class SessionSupervisor {
         managed.pendingPrivacyMask = mergeMaskReports(managed.pendingPrivacyMask, report);
         session.sessionManager.appendCustomEntry(PRIVACY_MASK_ENTRY, record);
       };
-      session.agent.streamFunction = (model, rawContext, options) =>
+      session.agent.streamFunction = (model, rawContext, requestOptions) =>
         runWithPrivacyScope(
           privacySink,
           () => {
             const context = withForkPrefix(managed.forkPrefix, rawContext);
+            const nativeRequest = claudeNativeSessionRequest(
+              this.backgroundCompaction,
+              model,
+              session.sessionManager,
+              requestOptions
+            );
+            const options = nativeRequest.options;
             if (
               !session.isCompacting &&
               options?.sessionId === session.sessionId &&
@@ -4840,7 +4899,7 @@ export class SessionSupervisor {
                   usage,
                 });
               },
-              () => stream.call(session.agent, model, context, options),
+              () => nativeRequest.send(() => stream.call(session.agent, model, context, options)),
               { sessionId: session.sessionId, signal: options?.signal }
             );
           },

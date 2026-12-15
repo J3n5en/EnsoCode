@@ -107,7 +107,7 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 `continuousMemoryTrigger`（对象，默认 `{"mode":"ratio","ratio":0.5,"tokens":81000}`）是压缩策略为「持续记忆」时主动压缩的触发点，按估算源 token（字符数 / 4，不含系统提示和工具 schema）计。`mode` 为 `ratio` 时阈值是会话模型上下文窗口 × `ratio`，`ratio` 取 (0, 1) 开区间；窗口未知或 `mode` 为 `calibrated` 时用 `tokens`（正整数）。三个字段必须齐全，不合法的写入会被拒绝。用户在 pi 的 `settings.json`（`<userData>/agent/pi-agent/settings.json` 或项目 `.pi/settings.json`）的 `observational-memory` 里写过任一 `compactAfterTokens*` 键时，以那边为准，这个设置不生效。新会话立即生效，已打开的会话在下一轮结束时生效，无需重启；参与配置同步。每次压缩开始时 `agent/compaction.log` 记一行 `compact-start`，写明来源（`continuous-memory` / `threshold` / `overflow` / `manual`）和当时生效的阈值。
 
-`backgroundCompaction`（对象，默认 `{"enabled":false,"ratio":0.65}`）是后台压缩。`enabled` 只接受布尔值，`ratio` 是自动压缩阈值（窗口减去预留）的比例，闭区间 [0.5, 0.9]。两个字段必须齐全，缺字段、越界或多余键都会被拒绝。默认关。打开后，上下文用到这个比例时在后台准备摘要；真正压缩时这段对话没被改动就换入，否则照常压缩。已打开的对话在下一轮结束时生效，无需重启，参与配置同步。只在压缩策略为标准或智能压缩时使用。
+`backgroundCompaction`（对象，默认 `{"enabled":false,"ratio":0.65,"claudeNative":false}`）是后台压缩。`enabled` 只接受布尔值，`ratio` 是自动压缩阈值（窗口减去预留）的比例，闭区间 [0.5, 0.9]。`enabled` 与 `ratio` 必须齐全，缺这两个字段、越界或多余键都会被拒绝。后台压缩默认关。打开后，上下文用到这个比例时在后台准备摘要；真正压缩时这段对话没被改动就换入，否则照常压缩。`claudeNative` 只接受布尔值，可以省略，省略时为 `false`，后台压缩关闭时它无效。它打开时，直连 Anthropic 官方 API 且受支持的 Claude 模型改由 API 生成带签名的压缩块，之后发给同一模型的请求用它替换被摘要的消息。已打开的对话在下一轮结束时生效，无需重启，参与配置同步。只在压缩策略为标准或智能压缩时使用。
 
 `agy`（对象，`added` 布尔、`binaryPath` 字符串、`skipPermissions` 布尔，默认 false、空路径和 false）是本机 Antigravity CLI 是否已添加、路径和跳过权限开关。`added` 为 false 时 agy cli 不出现在服务商和模型清单里；缺 `added` 的旧对象按已添加处理。路径和执行类设置，CLI 不可写，只在设置页改。
 
