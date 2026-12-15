@@ -12,7 +12,7 @@ import {
   GitHistoryGraphTail,
   GitHistoryGraphThrough,
   gitGraphStripWidth,
-} from './GitHistoryGraph';
+ } from './GitHistoryGraphLanes';
 import { GitPanelLayout } from './GitPanelLayout';
 import { buildGitGraph } from './gitHistoryGraph';
 
