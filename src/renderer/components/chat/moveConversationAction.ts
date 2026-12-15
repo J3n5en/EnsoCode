@@ -13,6 +13,7 @@ export {
 const MOVE_ERROR_TITLES: Record<string, string> = {
   running: 'Cannot move a running conversation',
   'worktree-busy': 'Cannot move while its worktree is in use',
+  'fork-pending': 'Cannot move a conversation while a branch is being created',
   'source-secretary': 'Secretary conversations cannot be moved',
 };
 

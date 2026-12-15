@@ -544,7 +544,7 @@ export class SourceAuthorityRegistry {
   moveConversation(
     conversationId: string,
     targetProjectId: string,
-    options?: { running?: boolean; worktreeBusy?: boolean }
+    options?: { running?: boolean; worktreeBusy?: boolean; forkPending?: boolean }
   ): AuthorityMutationResult<ConversationAuthorityProjection> {
     const conversation = this.conversations.get(conversationId);
     if (!conversation || conversation.bot) {
@@ -564,6 +564,9 @@ export class SourceAuthorityRegistry {
     if (options?.worktreeBusy) {
       return { accepted: false, error: 'worktree-busy' };
     }
+    if (options?.forkPending) {
+      return { accepted: false, error: 'fork-pending' };
+    }
     conversation.projectId = targetProjectId;
     conversation.version += 1;
     this.commit();
@@ -572,7 +575,12 @@ export class SourceAuthorityRegistry {
 
   /** 批量改挂：目标不可用整批拒绝；逐条拒绝的跳过并回报；被接受的一次落盘、一次广播 */
   moveConversations(
-    requests: readonly { conversationId: string; running?: boolean; worktreeBusy?: boolean }[],
+    requests: readonly {
+      conversationId: string;
+      running?: boolean;
+      worktreeBusy?: boolean;
+      forkPending?: boolean;
+    }[],
     targetProjectId: string
   ): AuthorityMutationResult<{
     moved: string[];
@@ -582,7 +590,7 @@ export class SourceAuthorityRegistry {
     if (targetError) return { accepted: false, error: targetError };
     const moved: string[] = [];
     const skipped: { conversationId: string; error: string }[] = [];
-    for (const { conversationId, running, worktreeBusy } of requests) {
+    for (const { conversationId, running, worktreeBusy, forkPending } of requests) {
       const conversation = this.conversations.get(conversationId);
       const error =
         !conversation || conversation.bot || conversation.lifecycle === 'ended'
@@ -593,7 +601,9 @@ export class SourceAuthorityRegistry {
               ? 'running'
               : worktreeBusy
                 ? 'worktree-busy'
-                : undefined;
+                : forkPending
+                  ? 'fork-pending'
+                  : undefined;
       if (error || !conversation) {
         skipped.push({ conversationId, error: error ?? 'not-found' });
         continue;
