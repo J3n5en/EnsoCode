@@ -242,30 +242,30 @@ describe('handleImportProjectSessions', () => {
         env.sessions.observe({ type: 'status', identity, seq: 2, status: 'running' });
       },
     },
-  ])('skips a conversation that turns $error while the move journal is being written', async ({
-    error,
-    start,
-  }) => {
-    const env = setup();
-    const idle = env.create('idle', env.projectA);
-    const late = env.create('late', env.projectA);
-    const listRoots = env.ports.rootConversationIds;
-    env.ports.rootConversationIds = (projectId) => {
-      // 导入已读到会话列表、还在等事务记录落盘时，另一条 IPC 让这条会话开始分叉或开跑
-      queueMicrotask(() => start(env, late));
-      return listRoots(projectId);
-    };
-    expect(await env.importInto(env.projectA, env.projectB)).toEqual({
-      ok: true,
-      mode: 'move',
-      imported: [idle],
-      skipped: [{ conversationId: late, error }],
-      sourceEmpty: false,
-    });
-    expect(env.owner(late)).toBe(env.projectA.projectId);
-    expect(env.rows[late].projectId).toBe(env.projectA.projectId);
-    expect(env.owner(idle)).toBe(env.projectB.projectId);
-  });
+  ])(
+    'skips a conversation that turns $error while the move journal is being written',
+    async ({ error, start }) => {
+      const env = setup();
+      const idle = env.create('idle', env.projectA);
+      const late = env.create('late', env.projectA);
+      const listRoots = env.ports.rootConversationIds;
+      env.ports.rootConversationIds = (projectId) => {
+        // 导入已读到会话列表、还在等事务记录落盘时，另一条 IPC 让这条会话开始分叉或开跑
+        queueMicrotask(() => start(env, late));
+        return listRoots(projectId);
+      };
+      expect(await env.importInto(env.projectA, env.projectB)).toEqual({
+        ok: true,
+        mode: 'move',
+        imported: [idle],
+        skipped: [{ conversationId: late, error }],
+        sourceEmpty: false,
+      });
+      expect(env.owner(late)).toBe(env.projectA.projectId);
+      expect(env.rows[late].projectId).toBe(env.projectA.projectId);
+      expect(env.owner(idle)).toBe(env.projectB.projectId);
+    }
+  );
 
   it('moves child, nested and btw conversations together with their parent', async () => {
     const env = setup();
