@@ -244,16 +244,19 @@ describe('SessionSupervisor compact failure', () => {
         on: (name: string, fn: unknown) => handlers.set(name, fn as never),
         registerTool: () => undefined,
       });
-      return { supervisor, handlers };
+      const names = factories.map((factory) => factory.name);
+      return { supervisor, handlers, names };
     };
     for (const strategy of ['codex-native', 'continuous-memory']) {
-      const { supervisor, handlers } = await open({ compactStrategy: strategy });
-      // 后台压缩在包裹层挂 session_tree 丢弃预备摘要；这两种策略不包
+      const { supervisor, handlers, names } = await open({ compactStrategy: strategy });
+      // 后台压缩在包裹层挂 session_tree 丢弃预备摘要；这两种策略不包，也不装原生压缩回放
       expect(handlers.has('session_tree')).toBe(false);
+      expect(names).not.toContain('claude-native-compaction');
       await supervisor.shutdown();
     }
     for (const strategy of ['standard', 'smart']) {
-      const { supervisor, handlers } = await open({ compactStrategy: strategy });
+      const { supervisor, handlers, names } = await open({ compactStrategy: strategy });
+      expect(names).toContain('claude-native-compaction');
       const getContextUsage = vi.fn(() => undefined);
       const ctx = { model: { provider: 'openai', id: 'gpt' }, getContextUsage };
       // 默认关闭：一轮结束不看用量
