@@ -1,3 +1,4 @@
+import { zhTranslations } from '@shared/i18n';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -62,10 +63,19 @@ describe('conversationMoveErrorTitle', () => {
     expect(conversationMoveErrorTitle('worktree-busy')).toBe(
       'Cannot move while its worktree is in use'
     );
+    expect(conversationMoveErrorTitle('fork-pending')).toBe(
+      'Cannot move a conversation while a branch is being created'
+    );
     expect(conversationMoveErrorTitle('source-secretary')).toBe(
       'Secretary conversations cannot be moved'
     );
     expect(conversationMoveErrorTitle('not-found')).toBe('Failed to move conversation');
+  });
+
+  it('has a Chinese translation for every specific rejection title', () => {
+    for (const error of ['running', 'worktree-busy', 'fork-pending', 'source-secretary']) {
+      expect(zhTranslations[conversationMoveErrorTitle(error)], error).toBeTypeOf('string');
+    }
   });
 });
 
