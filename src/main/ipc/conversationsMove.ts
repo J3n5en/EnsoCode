@@ -176,25 +176,26 @@ function moveProjectSessions(
   ports: ImportProjectSessionsPorts
 ): Promise<ImportProjectSessionsResult> {
   return serializeImport(async () => {
-    const requests = ports.rootConversationIds(sourceProjectId).map((conversationId) => ({
-      conversationId,
-      running: ports.isRunning(conversationId),
-      worktreeBusy: ports.worktreeBusy(conversationId),
-      forkPending: ports.forkPending(conversationId),
-    }));
+    const conversationIds = ports.rootConversationIds(sourceProjectId);
     let journal: string | undefined;
-    if (requests.length > 0) {
+    if (conversationIds.length > 0) {
       try {
         journal = await beginImportJournal(ports.sessionDir, ports.randomUuid(), {
           v: 1,
           kind: 'move',
           targetProjectId,
-          conversationIds: requests.map((request) => request.conversationId),
+          conversationIds,
         });
       } catch {
         return { ok: false, error: 'move-failed' };
       }
     }
+    const requests = conversationIds.map((conversationId) => ({
+      conversationId,
+      running: ports.isRunning(conversationId),
+      worktreeBusy: ports.worktreeBusy(conversationId),
+      forkPending: ports.forkPending(conversationId),
+    }));
     const result = ports.moveConversations(requests, targetProjectId);
     const moved = result.accepted ? result.value.moved : [];
     if (moved.length > 0) finishMove(moved, targetProjectId, ports);
