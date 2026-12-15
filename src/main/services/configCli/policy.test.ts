@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CLI_FIELD_POLICY, type CliFieldPolicy } from './fieldPolicy';
-import { describeConfig, isSecretName } from './policy';
+import { describeConfig, isSecretName, planSet } from './policy';
 
 const read = (file: string) => readFileSync(join(process.cwd(), file), 'utf8');
 
@@ -124,5 +124,25 @@ describe('docs/config-cli.md 与 CLI_FIELD_POLICY 一致', () => {
     expect(fieldsIn(bullets.join('\n'))).toEqual(
       declared((policy) => typeof policy === 'object' && 'restart' in policy)
     );
+  });
+});
+
+describe('backgroundCompaction', () => {
+  it('合法对象通过，缺字段、越界比例和多余键拒绝', () => {
+    const fields = ['backgroundCompaction'];
+    expect(
+      planSet({}, 'backgroundCompaction', { enabled: true, ratio: 0.65 }, fields)
+    ).toMatchObject({
+      ok: true,
+      field: 'backgroundCompaction',
+      value: { enabled: true, ratio: 0.65 },
+    });
+    expect(
+      planSet({}, 'backgroundCompaction', { enabled: true, ratio: 0.4 }, fields)
+    ).toMatchObject({ ok: false });
+    expect(planSet({}, 'backgroundCompaction', { enabled: false }, fields).ok).toBe(false);
+    expect(
+      planSet({}, 'backgroundCompaction', { enabled: true, ratio: 0.65, extra: 1 }, fields).ok
+    ).toBe(false);
   });
 });

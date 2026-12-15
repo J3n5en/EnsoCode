@@ -174,6 +174,19 @@ describe('config sync codec schema and crypto boundaries', () => {
     expect(() => validateBundle(input)).toThrow(/compactStrategy/);
   });
 
+  it('后台压缩合法值通过，非法值拒绝，缺省不捏造', () => {
+    const input = minimalBundle();
+    input.state.backgroundCompaction = { enabled: true, ratio: 0.8 };
+    expect(validateBundle(input).state.backgroundCompaction).toEqual({ enabled: true, ratio: 0.8 });
+    delete input.state.backgroundCompaction;
+    expect(validateBundle(input).state).not.toHaveProperty('backgroundCompaction');
+    (input.state as unknown as Record<string, unknown>).backgroundCompaction = {
+      enabled: true,
+      ratio: 0.4,
+    };
+    expect(() => validateBundle(input)).toThrow(/backgroundCompaction/);
+  });
+
   it('编辑模式新枚举优先，旧开关按存在性迁为 canonical 字段，完全缺省则不捏造', () => {
     for (const editMode of ['replace', 'apply_patch'] as const) {
       const input = minimalBundle();

@@ -57,6 +57,7 @@ export const CLI_FIELD_POLICY = {
   smartCompactModel: 'default',
   smartCompactMode: 'default',
   continuousMemoryTrigger: 'default',
+  backgroundCompaction: 'default',
   autoUpdate: { restart: UPDATER_TOGGLE },
   autoRestartForUpdate: { restart: UPDATER_CHANGE },
   updateChannel: { restart: UPDATER_SWITCH },

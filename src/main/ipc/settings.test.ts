@@ -182,6 +182,24 @@ describe('settings广播策略', () => {
     expect(mocks.syncBotModeServices).toHaveBeenCalledTimes(1);
   });
 
+  it('后台压缩只接受 enabled 与闭区间 ratio，非法值不覆盖已保存的设置', async () => {
+    const settings = await import('./settings');
+    expect(settings.SETTINGS_STATE_FIELDS).toContain('backgroundCompaction');
+    expect(settings.CONFIG_SYNC_COMMIT_FIELDS).toContain('backgroundCompaction');
+    expect(
+      settings.patchSettingsState('backgroundCompaction', { enabled: true, ratio: 0.7 })
+    ).toMatchObject({ ok: true, value: { enabled: true, ratio: 0.7 } });
+    expect(
+      settings.patchSettingsState('backgroundCompaction', { enabled: true, ratio: 0.4 })
+    ).toMatchObject({ ok: false });
+    expect(
+      settings.patchSettingsState('backgroundCompaction', { enabled: true, ratio: 0.7, extra: 1 })
+    ).toMatchObject({ ok: false });
+    expect(settings.readSettings()?.['enso-settings']).toMatchObject({
+      state: { backgroundCompaction: { enabled: true, ratio: 0.7 } },
+    });
+  });
+
   it('讨论模式开关：本机字段、不参与同步，变化只通知 syncBotDiscussMode', async () => {
     vi.resetModules();
     const settings = await import('./settings');

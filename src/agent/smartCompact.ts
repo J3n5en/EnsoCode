@@ -24,22 +24,34 @@ export function parseSmartCompactSummaryRef(
   return { provider: formatted.slice(0, slash), id: formatted.slice(slash + 1) };
 }
 
+type SmartCompactRoute = {
+  summaryModel?: SpawnModelConfig | null;
+  mode?: 'auto' | 'fast' | 'balanced' | 'thorough';
+} | null;
+
+/** 压缩处理器读的选项：共用的那份优先，否则按装载时的路线 */
+export function smartCompactOptions(
+  route?: SmartCompactRoute,
+  shared?: EnsoCompactOptions
+): EnsoCompactOptions {
+  return (
+    shared ?? {
+      mode: route?.mode,
+      summaryModel: route?.summaryModel
+        ? parseSmartCompactSummaryRef(formatSmartCompactSummaryModel(route.summaryModel))
+        : undefined,
+    }
+  );
+}
+
 export function smartCompactInlineExtension(
-  route?: {
-    summaryModel?: SpawnModelConfig | null;
-    mode?: 'auto' | 'fast' | 'balanced' | 'thorough';
-  } | null,
+  route?: SmartCompactRoute,
   codexNative = false,
   /** 已打开会话与后来的设置共用这一份；压缩时读，不在装载时拷走 */
   shared?: EnsoCompactOptions
 ) {
   if (!route && !codexNative && !shared) return defaultEnsoCompactInlineExtension;
-  const options = shared ?? {
-    mode: route?.mode,
-    summaryModel: route?.summaryModel
-      ? parseSmartCompactSummaryRef(formatSmartCompactSummaryModel(route.summaryModel))
-      : undefined,
-  };
+  const options = smartCompactOptions(route, shared);
   return {
     name: codexNative ? 'enso-codex-compact' : 'enso-compact',
     hidden: true as const,

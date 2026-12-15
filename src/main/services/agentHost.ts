@@ -12,6 +12,7 @@ import {
   parseApprovalAllowThreshold,
 } from '@shared/approvalReviewRecord';
 import { normalizeAutoRetryLimit } from '@shared/autoRetry';
+import { normalizeBackgroundCompaction } from '@shared/backgroundCompaction';
 import {
   type AgentTypeKey,
   type AgentTypeRegistrySnapshot,
@@ -552,6 +553,7 @@ function forkAgentWorker(options: { restartCheckpointFile?: string } = {}): void
     pushShellLimits();
     pushImageGenerationConfig();
     pushContinuousMemoryTrigger();
+    pushBackgroundCompaction();
     pushMcpWarmup();
     pushPinnedSessions(true);
     if (snapshotPending !== false) {
@@ -3903,6 +3905,15 @@ export function pushMaxActiveCoworkers(): void {
   worker.postMessage({
     type: 'set-max-active-coworkers',
     limit: normalizeMaxActiveCoworkers(readSettingsState()?.maxActiveCoworkers),
+  } satisfies AgentCommand);
+}
+
+/** 后台压缩：worker 就绪时先于 spawn 下发，设置变更时再推；已打开会话下一轮结束时读到 */
+export function pushBackgroundCompaction(): void {
+  if (!worker || !workerReady) return;
+  worker.postMessage({
+    type: 'set-background-compaction',
+    settings: normalizeBackgroundCompaction(readSettingsState()?.backgroundCompaction),
   } satisfies AgentCommand);
 }
 

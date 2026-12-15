@@ -1,4 +1,5 @@
 import type { AccentColor } from '@shared/accentColor';
+import type { BackgroundCompaction } from '@shared/backgroundCompaction';
 import type { ChatTypography } from '@shared/chatTypography';
 import type { CompactStrategy } from '@shared/compactStrategy';
 import type { ContinuousMemoryTrigger } from '@shared/continuousMemoryTrigger';
@@ -104,6 +105,7 @@ export interface ConfigSyncState {
   smartCompactEnabled?: boolean;
   smartCompactMode?: SmartCompactMode;
   continuousMemoryTrigger?: ContinuousMemoryTrigger;
+  backgroundCompaction?: BackgroundCompaction;
   /** 记忆向量模型注册表 id（`none` / `local:*` / `remote:*`） */
   memoryEmbeddingModel?: string;
   /** 会话结束后是否用 LLM 自动蒸馏长期记忆；缺省关 */

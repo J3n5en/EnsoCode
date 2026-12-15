@@ -823,6 +823,12 @@ export const zhTranslations: Record<string, string> = {
   'Smart compaction': '智能压缩',
   'Codex native compaction': 'Codex 原生压缩',
   'Continuous memory (experimental)': '持续记忆（实验性）',
+  'Background compaction (experimental)': '后台压缩（实验性）',
+  'When context reaches the set share of the compaction threshold, a summary is prepared in the background while the conversation keeps going. At compaction time it is swapped in if that part of the conversation is unchanged; otherwise compaction runs as usual. Costs one extra summary request, which is wasted when discarded.':
+    '上下文用到压缩阈值的设定比例时，在后台提前生成摘要，对话照常进行。真正压缩时，若这段对话没被改动就直接换入，否则照常压缩。会多发一次摘要请求，作废时这次请求白花。',
+  'Start at share of threshold (%)': '提前准备的比例（%）',
+  'Share of the auto-compaction threshold (window minus reserve) at which the background summary starts. Default 65%. Open conversations pick up changes when their next turn ends.':
+    '按自动压缩阈值（窗口减去预留）计算，用到这个比例就开始在后台准备摘要。默认 65%。已打开的对话在下一轮结束时生效。',
   'Summary model': '摘要模型',
   'Background memory model': '后台记忆模型',
   'Compaction trigger': '触发模式',

@@ -46,6 +46,10 @@ import {
 } from '@shared/approvalDecisionLog';
 import type { ApprovalAllowThreshold } from '@shared/approvalReviewRecord';
 import { autoRetryOverrides, DEFAULT_AUTO_RETRY_LIMIT } from '@shared/autoRetry';
+import {
+  type BackgroundCompaction,
+  DEFAULT_BACKGROUND_COMPACTION,
+} from '@shared/backgroundCompaction';
 import { snapshotMainConversation } from '@shared/btw';
 import {
   builtinAgentTypeName,
@@ -204,6 +208,12 @@ import { approvalReviewResultExtension } from './approvalReviewRecords';
 import { AskManager, createAskTool } from './ask';
 import { ensureAssistantUsage } from './assistantUsage';
 import { auxiliaryReasoning } from './auxiliaryReasoning';
+import {
+  type BackgroundSummarizer,
+  ensoCompactSummarizer,
+  piCompactSummarizer,
+  withBackgroundCompaction,
+} from './backgroundCompact';
 import {
   BackgroundTaskManager,
   createTaskTools,
@@ -387,7 +397,12 @@ import { killRunGroup, sweepOrphanRuns } from './shell/detachedRun';
 import { prepareElevation, withElevation } from './shell/elevation';
 import { type SilentTurnKind, silentTurnKind } from './silentTurn';
 import { skillChainExtension } from './skillChainExtension';
-import { assignCompactRoute, providerKeyFor, smartCompactInlineExtension } from './smartCompact';
+import {
+  assignCompactRoute,
+  providerKeyFor,
+  smartCompactInlineExtension,
+  smartCompactOptions,
+} from './smartCompact';
 import {
   createSshExecutor,
   resolveSshControlPath,
@@ -817,6 +832,8 @@ function createSessionResourceLoader(options: {
   compactRoute?: EnsoCompactOptions;
   /** 持续记忆触发点；每轮结束时现读 */
   continuousMemoryTrigger?: () => ContinuousMemoryTrigger;
+  /** 仅父会话：后台压缩设置；每轮结束与压缩时现读。standard / smart 生效 */
+  backgroundCompaction?: () => BackgroundCompaction;
   /** 仅父会话：会中出现可整理内容时通知 Main 登记长期记忆待整理（已节流） */
   memoryDistillReady?: () => void;
   /** 仅普通 parent：替换 pi 默认提示词开头的角色段落；会强制整段提示词，故排在扩展最后。 */
@@ -835,6 +852,17 @@ function createSessionResourceLoader(options: {
   goalTools?: boolean;
 }): DefaultResourceLoader {
   const harness = options.loadHarnessAssets && !options.remoteAgentsFiles;
+  const smartRoute = options.compactRoute
+    ? null
+    : { summaryModel: options.smartCompactSummaryModel, mode: options.smartCompactMode };
+  const backgroundCompaction = options.noExtensions ? undefined : options.backgroundCompaction;
+  const backgroundCompact = (
+    extension: ReturnType<typeof withAgyCompactGuard>,
+    summarizer: BackgroundSummarizer | undefined
+  ) =>
+    backgroundCompaction && summarizer
+      ? withBackgroundCompaction(extension, { config: backgroundCompaction, summarizer })
+      : extension;
   const skillPaths = harness
     ? [...options.skillPaths, ...resolveHarnessSkillRoots(options.cwd)]
     : options.skillPaths;
@@ -909,20 +937,21 @@ function createSessionResourceLoader(options: {
         : !options.noExtensions &&
             (options.compactStrategy === 'smart' || options.compactStrategy === 'codex-native')
           ? [
-              withAgyCompactGuard(
-                smartCompactInlineExtension(
-                  options.compactRoute
-                    ? null
-                    : {
-                        summaryModel: options.smartCompactSummaryModel,
-                        mode: options.smartCompactMode,
-                      },
-                  options.compactStrategy === 'codex-native',
-                  options.compactRoute
-                )
+              backgroundCompact(
+                withAgyCompactGuard(
+                  smartCompactInlineExtension(
+                    smartRoute,
+                    options.compactStrategy === 'codex-native',
+                    options.compactRoute
+                  )
+                ),
+                // codex-native 的远端 checkpoint 绑定请求，不能提前做
+                options.compactStrategy === 'smart'
+                  ? ensoCompactSummarizer(smartCompactOptions(smartRoute, options.compactRoute))
+                  : undefined
               ),
             ]
-          : [agyCompactGuardExtension]),
+          : [backgroundCompact(agyCompactGuardExtension, piCompactSummarizer)]),
       ...(options.pluginEvents ? [createPluginEventsExtension(options.pluginEvents.invoker)] : []),
       skillChainExtension(() => loader.getSkills().skills),
       options.silentTurnRecovery,
@@ -1242,6 +1271,8 @@ export class SessionSupervisor {
   private readonly compactRoute: EnsoCompactOptions = {};
   private continuousMemoryTrigger: ContinuousMemoryTrigger = DEFAULT_CONTINUOUS_MEMORY_TRIGGER;
   private readonly currentContinuousMemoryTrigger = () => this.continuousMemoryTrigger;
+  private backgroundCompaction: BackgroundCompaction = DEFAULT_BACKGROUND_COMPACTION;
+  private readonly currentBackgroundCompaction = () => this.backgroundCompaction;
   private maxActiveCoworkers = DEFAULT_MAX_ACTIVE_COWORKERS;
   private autoRetryLimit = DEFAULT_AUTO_RETRY_LIMIT;
   private longCacheRetention = false;
@@ -2117,6 +2148,10 @@ export class SessionSupervisor {
     }
     if (command.type === 'set-continuous-memory-trigger') {
       this.continuousMemoryTrigger = command.trigger;
+      return;
+    }
+    if (command.type === 'set-background-compaction') {
+      this.backgroundCompaction = command.settings;
       return;
     }
     if (command.type === 'set-max-active-coworkers') {
@@ -3418,6 +3453,7 @@ export class SessionSupervisor {
       autoRejectApprovals,
       askRelay: Boolean(askRelay),
       goalTools: goalToolsEnabled,
+      backgroundCompaction: this.currentBackgroundCompaction,
       ...(compactStrategy !== 'standard'
         ? {
             compactStrategy,
