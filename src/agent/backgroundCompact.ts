@@ -21,6 +21,7 @@ import { isAgyModel } from './agy/provider';
 import { isCursorSdkModel } from './cursorSdk/provider';
 import { resetCompactCancel } from './ensoCompact/cancel';
 import { type CompactHandlerContext, createEnsoCompactHandler } from './ensoCompact/extension';
+import { textFromComplete } from './ensoCompact/summarize';
 import type { EnsoCompactOptions } from './ensoCompact/types';
 import { directModelFor } from './virtualModels';
 
@@ -330,11 +331,41 @@ export const piCompactSummarizer: BackgroundSummarizer = {
 
 const QUIET_EFFECTS = { record: () => undefined, reset: () => undefined };
 
-/** smart：复用 Enso 压缩处理器，后台调用不留任何会话可见副作用 */
+/** Enso 处理器经 modelRegistry.complete 调摘要模型；报错、中止或没给出文字时记一次 miss */
+function watchCompletions(registry: SummaryContext['modelRegistry'], onMiss: () => void) {
+  return new Proxy(registry, {
+    get(target, property) {
+      if (property === 'complete') {
+        return async (...args: Parameters<typeof target.complete>) => {
+          const response = await target.complete(...args).catch((error: unknown) => {
+            onMiss();
+            throw error;
+          });
+          if (
+            response.stopReason === 'error' ||
+            response.stopReason === 'aborted' ||
+            !textFromComplete(response)
+          ) {
+            onMiss();
+          }
+          return response;
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/**
+ * smart：复用 Enso 压缩处理器，后台调用不留任何会话可见副作用。
+ * 摘要模型有一次没答上，处理器交的就是确定性兜底或缺块的分层摘要：后台不收，留给到点的同步压缩。
+ */
 export function ensoCompactSummarizer(options: EnsoCompactOptions): BackgroundSummarizer {
   const handler = createEnsoCompactHandler(options, QUIET_EFFECTS);
   return {
     async summarize({ preparation, branchEntries, signal }, ctx) {
+      let missed = false;
       const result = await handler(
         {
           type: 'session_before_compact',
@@ -344,9 +375,14 @@ export function ensoCompactSummarizer(options: EnsoCompactOptions): BackgroundSu
           willRetry: false,
           signal,
         },
-        ctx
+        {
+          ...ctx,
+          modelRegistry: watchCompletions(ctx.modelRegistry, () => {
+            missed = true;
+          }),
+        }
       );
-      return result && 'compaction' in result ? result.compaction : undefined;
+      return !missed && result && 'compaction' in result ? result.compaction : undefined;
     },
     adopted: (ctx) => resetCompactCancel(ctx.sessionManager),
   };
