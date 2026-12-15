@@ -30,6 +30,7 @@ import {
 } from './backgroundCompact';
 import { takeCompactCancel } from './ensoCompact/cancel';
 import { ensoCompactInlineExtension } from './ensoCompact/extension';
+import { MICROCOMPACT_PLACEHOLDER } from './microcompact';
 
 const model = getModel('openai', 'gpt-4o-mini');
 const otherModel = getModel('openai', 'gpt-4o');
@@ -675,6 +676,23 @@ it('a context edit of an entry kept after the cut still adopts the prepared summ
   await h.settle();
   h.manager.appendContextEdit(userEntryId(h.summaryCalls[0].branch, 'turn A'), null);
   await h.turn('crossing', OVER);
+  expect(h.compactions()[0]?.summary).toContain('BG SUMMARY');
+}, 30_000);
+
+it('microcompact clearing a summarized tool result still adopts the prepared summary', async () => {
+  const h = await backgroundSession({ seed: seedReadSpec });
+  h.summaryPlans.push({ text: 'BG SUMMARY' });
+  await h.turn('turn A', AT_RATIO);
+  await h.settle();
+  // microcompact 在轮次结束时把最旧的工具结果换成占位：预备摘要读的是清空前的全文，只多不少
+  const read = h.summaryCalls[0].branch.find(
+    (entry) => entry.type === 'message' && entry.message.role === 'toolResult'
+  );
+  h.manager.appendContextEdit(read!.id, {
+    content: [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }],
+  });
+  await h.turn('crossing', OVER);
+  expect(h.summaryCalls).toHaveLength(1);
   expect(h.compactions()[0]?.summary).toContain('BG SUMMARY');
 }, 30_000);
 
