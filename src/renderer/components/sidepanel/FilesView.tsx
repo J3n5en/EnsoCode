@@ -437,7 +437,8 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
         : (s.conversations[conversationId]?.worktree?.path ?? project?.path)
   );
   const panelVisible = usePanelVisibility().visible;
-  // 与 Git 面板共用同一份状态与轮询：文件树不在屏幕上（面板隐藏、搜索替换了树、手机端在看编辑器）就不读
+  // 与 Git 面板共用同一份状态与轮询：文件树不在屏幕上（面板隐藏、搜索替换了树、手机端在看编辑器）就不读；
+  // 只有本地项目有仓库，ssh / scratch / secretary 主进程一律拒读，不发请求
   const { status: gitStatus } = useGitStatus({
     conversationId,
     projectId,
@@ -447,7 +448,7 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
       !searchOpen &&
       (!isMobile || mobileTree) &&
       !workspaceMigrating &&
-      project?.kind !== 'ssh',
+      (project?.kind ?? 'local') === 'local',
     refreshKey: String(workspaceRevision),
   });
   const gitBadges = useMemo(() => buildFileTreeGitBadges(gitStatus), [gitStatus]);
