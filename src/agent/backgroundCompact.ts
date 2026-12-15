@@ -23,6 +23,7 @@ import { resetCompactCancel } from './ensoCompact/cancel';
 import { type CompactHandlerContext, createEnsoCompactHandler } from './ensoCompact/extension';
 import { textFromComplete } from './ensoCompact/summarize';
 import type { EnsoCompactOptions } from './ensoCompact/types';
+import { isCleared } from './microcompact';
 import { directModelFor } from './virtualModels';
 
 const TAG = '[bg-compact]';
@@ -121,6 +122,8 @@ function staleReason(
       return `${entry.type} after the prepared leaf`;
     }
     if (entry.type === 'context_edit' && prefixIds.has(entry.targetId)) {
+      // microcompact 只把旧工具结果换成占位：摘要读的是清空前的全文，信息只多不少
+      if (isCleared(entry.replacement?.content)) continue;
       return 'summarized prefix was edited';
     }
   }
