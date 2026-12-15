@@ -267,6 +267,38 @@ describe('Git 版本管理', () => {
     });
   });
 
+  it('历史带上父提交：根提交为空，普通提交一个，merge 按 git 的顺序给两个', async () => {
+    const repository = await GitRepository.open(repo);
+    writeFileSync(join(repo, 'a.txt'), 'base\n');
+    await repository.stage();
+    await repository.commit('base');
+    const base = git(repo, 'rev-parse', 'HEAD');
+
+    git(repo, 'checkout', '-q', '-b', 'side');
+    writeFileSync(join(repo, 'b.txt'), 'side\n');
+    await repository.stage();
+    await repository.commit('side');
+    const side = git(repo, 'rev-parse', 'HEAD');
+
+    git(repo, 'checkout', '-q', 'main');
+    writeFileSync(join(repo, 'a.txt'), 'main\n');
+    await repository.stage();
+    await repository.commit('main');
+    const lineage = git(repo, 'rev-parse', 'HEAD');
+
+    git(repo, 'merge', '--no-ff', '-m', 'merge side', 'side');
+    const merge = git(repo, 'rev-parse', 'HEAD');
+
+    const result = await repository.history();
+    expect(result.ok).toBe(true);
+    const byHash = new Map(
+      (result.ok ? result.commits : []).map((entry) => [entry.hash, entry.parents])
+    );
+    expect(byHash.get(merge)).toEqual([lineage, side]);
+    expect(byHash.get(side)).toEqual([base]);
+    expect(byHash.get(base)).toEqual([]);
+  });
+
   it('重命名按删除与新增列出，两边均可全部取消暂存', async () => {
     writeFileSync(join(repo, 'old name.txt'), 'content\n');
     git(repo, 'add', '.');
