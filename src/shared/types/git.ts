@@ -93,6 +93,8 @@ export type GitFileDiffResult =
 
 export interface GitHistoryEntry {
   hash: string;
+  /** 父提交哈希，顺序与 git 一致（第一个是主线父提交）；根提交与浅克隆边界为空数组 */
+  parents: string[];
   subject: string;
   author: string;
   date: string;
