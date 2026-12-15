@@ -234,4 +234,23 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     expect(container.textContent).toContain('No commits yet.');
     expect(graphRows()).toHaveLength(0);
   });
+
+  it('展开后的改动文件没有垂直外边距，画延长线的容器自己留垂直内边距', async () => {
+    // 几何本身（泳道线有没有被外边距顶出缝）在真实 Chromium 里核对
+    servePages([linear()]);
+    harness.git.commitFiles.mockResolvedValue({
+      ok: true,
+      files: [{ path: 'src/x.ts', status: 'modified' }],
+    });
+    await render();
+    await click(tab('History graph'));
+
+    await click(qa('button[aria-expanded]')[0] as HTMLElement);
+    const row = qa('button[aria-expanded]')[0] as HTMLElement;
+    const files = container.querySelector(`[id="${row.getAttribute('aria-controls') ?? ''}"]`);
+    const fileClass = files?.getAttribute('class') ?? '';
+    const laneClass = files?.parentElement?.getAttribute('class') ?? '';
+    expect(fileClass).not.toMatch(/(^|\s)-?(my|mt|mb)-/);
+    expect(laneClass).toMatch(/(^|\s)py-/);
+  });
 });
