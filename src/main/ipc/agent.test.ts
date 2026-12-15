@@ -970,7 +970,7 @@ describe('agent IPC Main identity boundary', () => {
     mocks.currentIdentity.mockReturnValue({ sessionId: sourceId, generation: 'g' });
     mocks.sessionWorktree.mockReturnValue(worktree);
     const authority = getSourceAuthorityRegistry()!;
-    let targetLifecycle = 'draft';
+    let targetLifecycle: 'draft' | 'ended' = 'draft';
     const lookup = vi.spyOn(authority, 'conversation').mockImplementation((id) => ({
       conversationId: id,
       projectId: 'p',
