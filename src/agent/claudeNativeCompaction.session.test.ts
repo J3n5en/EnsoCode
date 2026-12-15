@@ -124,6 +124,9 @@ function apiError(status: number, type: string, message: string): Response {
 
 type Responder = (signal: AbortSignal | undefined) => Response | Promise<Response>;
 
+/** native：本 PR 的接线；main：合入前的接线，只有 #959 的后台压缩，没有原生压缩的摘要器、回放扩展与流包装 */
+type Wiring = 'native' | 'main';
+
 const hang: Responder = (signal) =>
   new Promise((_, reject) => {
     const fail = () => reject(new DOMException('aborted', 'AbortError'));
@@ -206,7 +209,12 @@ function fakeAnthropic() {
 async function openSession(
   root: string,
   manager: SessionManager,
-  options: { model: Model<Api>; config: () => BackgroundCompaction; timeoutMs?: number }
+  options: {
+    model: Model<Api>;
+    config: () => BackgroundCompaction;
+    timeoutMs?: number;
+    wiring: Wiring;
+  }
 ) {
   const cwd = path.join(root, 'workspace');
   const agentDir = path.join(root, 'agent');
@@ -219,6 +227,7 @@ async function openSession(
   vi.spyOn(runtime, 'checkAuth').mockResolvedValue({ type: 'api_key' });
   let last: LastRequest | undefined;
   let session!: AgentSession;
+  const native = options.wiring === 'native';
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
@@ -228,18 +237,25 @@ async function openSession(
     noThemes: true,
     noContextFiles: true,
     systemPrompt: 'claude native compaction test',
-    extensionFactories: [
-      withBackgroundCompaction(agyCompactGuardExtension, {
-        config: options.config,
-        summarizer: claudeNativeSummarizer(piCompactSummarizer, {
-          config: options.config,
-          lastRequest: () => last,
-          runInPrivacyScope: (work) => work(),
-          timeoutMs: options.timeoutMs,
-        }),
-      }),
-      claudeNativeCompactionExtension(options.config),
-    ],
+    extensionFactories: native
+      ? [
+          withBackgroundCompaction(agyCompactGuardExtension, {
+            config: options.config,
+            summarizer: claudeNativeSummarizer(piCompactSummarizer, {
+              config: options.config,
+              lastRequest: () => last,
+              runInPrivacyScope: (work) => work(),
+              timeoutMs: options.timeoutMs,
+            }),
+          }),
+          claudeNativeCompactionExtension(options.config),
+        ]
+      : [
+          withBackgroundCompaction(agyCompactGuardExtension, {
+            config: options.config,
+            summarizer: piCompactSummarizer,
+          }),
+        ],
   });
   await resourceLoader.reload();
   ({ session } = await createAgentSession({
@@ -256,6 +272,8 @@ async function openSession(
     }),
     noTools: 'builtin',
   }));
+  cleanups.push(() => session.dispose());
+  if (!native) return session;
   // 与 supervisor 的流包装同口径：记下上一次会话请求（forkBase），带块的请求走原生回放包装
   const stream = session.agent.streamFunction;
   session.agent.streamFunction = (requestModel, context, requestOptions) => {
@@ -280,16 +298,21 @@ async function openSession(
     if (event.type === 'message_end' && event.message.role === 'assistant' && last && !last.reply)
       last.reply = event.message as AssistantMessage;
   });
-  cleanups.push(() => session.dispose());
   return session;
 }
 
 async function nativeSession(
-  options: { model?: Model<Api>; config?: BackgroundCompaction; timeoutMs?: number } = {}
+  options: {
+    model?: Model<Api>;
+    config?: BackgroundCompaction;
+    timeoutMs?: number;
+    wiring?: Wiring;
+  } = {}
 ) {
   vi.stubEnv('ANTHROPIC_API_KEY', 'test-key-not-real');
   const server = fakeAnthropic();
   vi.stubGlobal('fetch', server.fetch);
+  const firstMessageSeq = messageSeq;
   const root = mkdtempSync(path.join(tmpdir(), 'enso-claude-native-'));
   mkdirSync(path.join(root, 'workspace'), { recursive: true });
   mkdirSync(path.join(root, 'agent'), { recursive: true });
@@ -299,6 +322,7 @@ async function nativeSession(
     model: options.model ?? model,
     config: () => config,
     timeoutMs: options.timeoutMs,
+    wiring: options.wiring ?? 'native',
   };
   const manager = SessionManager.create(path.join(root, 'workspace'), path.join(root, 'sessions'));
   manager.appendMessage(user('read the spec'));
@@ -323,6 +347,30 @@ async function nativeSession(
     turn,
     compactions,
     session: () => session,
+    /** 线上请求；抹掉每次运行都不同的临时目录与假端点的回复 id，两次运行才能逐条比 */
+    normalizedWire: (): unknown[] =>
+      JSON.parse(
+        JSON.stringify(server.wire)
+          .replaceAll(root, '<root>')
+          .replace(/msg_(\d+)/g, (_, seq: string) => `msg_${Number(seq) - firstMessageSeq}`)
+      ),
+    /** 会话条目的形状：类型序列，压缩条目的内容与切点位置（条目 id 每次运行都不同） */
+    entryShape: () => {
+      const branch = session.sessionManager.getBranch();
+      return {
+        types: branch.map((entry) =>
+          entry.type === 'custom' ? `custom:${entry.customType}` : entry.type
+        ),
+        compactions: compactions().map((entry) => ({
+          summary: entry.summary,
+          tokensBefore: entry.tokensBefore,
+          details: entry.details,
+          usage: entry.usage,
+          fromHook: entry.fromHook,
+          kept: branch.findIndex((item) => item.id === entry.firstKeptEntryId),
+        })),
+      };
+    },
     settle: () => new Promise((resolve) => setTimeout(resolve, 30)),
     setConfig: (next: BackgroundCompaction) => {
       config = next;
@@ -554,6 +602,27 @@ it.each([
     expect(h.server.wire.some((request) => request.beta.includes(COMPACT_BETA))).toBe(false);
   },
   30_000
+);
+
+it.each([
+  ['the sub-option is off', { enabled: true, ratio: 0.65, claudeNative: false }],
+  ['background compaction is off', { enabled: false, ratio: 0.65, claudeNative: true }],
+] as const)(
+  'when %s every request and every entry are the same as without native compaction',
+  async (_case, config) => {
+    const run = async (wiring: Wiring) => {
+      const h = await nativeSession({ config, wiring });
+      await compactNatively(h);
+      await h.turn('after', 2_000);
+      return { wire: h.normalizedWire(), entries: h.entryShape() };
+    };
+    const main = await run('main');
+    // 越过阈值压缩过一次，压缩后还发过会话请求：比的是整条链路
+    expect(main.entries.compactions).toHaveLength(1);
+    expect(main.wire.length).toBeGreaterThanOrEqual(4);
+    expect(await run('native')).toEqual(main);
+  },
+  60_000
 );
 
 it('turning the sub-option off after a native compaction stops replaying the block', async () => {
