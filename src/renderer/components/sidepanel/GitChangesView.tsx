@@ -1,10 +1,4 @@
-import type {
-  GitErrorCode,
-  GitFile,
-  GitFileDiffResult,
-  GitOperationResult,
-  GitStatusResult,
-} from '@shared/types/git';
+import type { GitFile, GitFileDiffResult, GitOperationResult } from '@shared/types/git';
 import {
   ArrowDown,
   ArrowUp,
@@ -22,15 +16,7 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import {
-  type ReactElement,
-  type ReactNode,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import { type ReactElement, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { Button } from '@/components/ui/button';
 import {
@@ -45,6 +31,7 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from '@/compone
 import { Textarea } from '@/components/ui/textarea';
 import { type TFunction, useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { beginGitStatusMutation, type GitStatusFailure, useGitStatus } from '@/stores/gitStatus';
 import { useSessionsStore } from '@/stores/sessions';
 import { GitCommitAiButton } from './GitCommitAiButton';
 import { GitDiffPreview } from './GitDiffPreview';
@@ -54,16 +41,12 @@ import { GitHistoryView } from './GitHistoryView';
 import { GitPanelLayout } from './GitPanelLayout';
 import { usePanelVisibility } from './panelVisibility';
 
-type Status = Extract<GitStatusResult, { ok: true }>;
-/** 读状态失败：保留失败码，文案按码给，原始消息留作兜底 */
-type ReadFailure = { code?: GitErrorCode; message: string };
-
 /**
  * 读 Git 状态失败的文案。「找不到 git」和「不是 Git 仓库」是两件事，不能都显示成不是仓库；
  * dubious ownership 还要把 git 报的仓库路径和手动修复命令一起显示——改全局 git 配置由用户
  * 自己决定，应用只给命令，不代跑。
  */
-function readFailureText(failure: ReadFailure, t: TFunction): string {
+function readFailureText(failure: GitStatusFailure, t: TFunction): string {
   switch (failure.code) {
     case 'missing-git':
       return t('Git was not found. Install Git, or set the Git executable path in Settings.');
@@ -89,12 +72,15 @@ type BulkDiscard = {
 export function GitChangesView({
   conversationId,
   projectId,
+  scope = '',
   disabled,
   unavailable,
   editWriteKey,
 }: {
   conversationId: string;
   projectId: string;
+  /** 工作区根，换了根时共享状态里的旧数据作废 */
+  scope?: string;
   disabled: boolean;
   unavailable: boolean;
   editWriteKey: string;
@@ -103,9 +89,18 @@ export function GitChangesView({
   // 面板不在屏幕上（隐藏会话的 dock、tab 未选中、侧栏收起）就不读 Git，免得和 agent 的 git 操作抢 index.lock
   const { visible: panelVisible } = usePanelVisibility();
   const request = useMemo(() => ({ conversationId, projectId }), [conversationId, projectId]);
-  const [status, setStatus] = useState<Status | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [readFailure, setReadFailure] = useState<ReadFailure | null>(null);
+  const {
+    status,
+    failure: readFailure,
+    loading,
+    refresh,
+  } = useGitStatus({
+    conversationId,
+    projectId,
+    scope,
+    enabled: panelVisible && !disabled && !unavailable,
+    refreshKey: editWriteKey,
+  });
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [view, setView] = useState<'changes' | 'history'>('changes');
@@ -123,69 +118,7 @@ export function GitChangesView({
   const [diff, setDiff] = useState<GitFileDiffResult | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
-  const alive = useRef(false);
   const busyRef = useRef(false);
-  const readSequence = useRef(0);
-  const readInFlight = useRef(0);
-
-  const refresh = useCallback(
-    async (visible = false) => {
-      if (
-        !panelVisible ||
-        disabled ||
-        unavailable ||
-        busyRef.current ||
-        (readInFlight.current !== 0 && !visible)
-      )
-        return;
-      const sequence = ++readSequence.current;
-      readInFlight.current = sequence;
-      if (visible) setLoading(true);
-      try {
-        const result = await window.electronAPI.git.status(request);
-        if (!alive.current || sequence !== readSequence.current) return;
-        if (result.ok) {
-          setStatus(result);
-          setReadFailure(null);
-        } else {
-          setStatus(null);
-          setReadFailure({ code: result.code, message: result.error });
-        }
-      } catch {
-        if (alive.current && sequence === readSequence.current) {
-          setStatus(null);
-          setReadFailure({ message: 'Could not read Git status.' });
-        }
-      } finally {
-        if (readInFlight.current === sequence) readInFlight.current = 0;
-        if (alive.current && sequence === readSequence.current) setLoading(false);
-      }
-    },
-    // panelVisible 变化会换掉 refresh：重新挂轮询，并由下方 effect 在切回可见时立即读一次
-    [panelVisible, disabled, unavailable, request]
-  );
-
-  useEffect(() => {
-    alive.current = true;
-    const onFocus = () => {
-      void refresh();
-    };
-    const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && document.hasFocus()) void refresh();
-    }, 5000);
-    window.addEventListener('focus', onFocus);
-    return () => {
-      alive.current = false;
-      readSequence.current += 1;
-      window.clearInterval(timer);
-      window.removeEventListener('focus', onFocus);
-    };
-  }, [refresh]);
-
-  useEffect(() => {
-    void editWriteKey;
-    void refresh(true);
-  }, [refresh, editWriteKey]);
 
   // 生成结果回填后聚焦：等输入框解除禁用再聚焦
   useEffect(() => {
@@ -252,28 +185,26 @@ export function GitChangesView({
   ) => {
     if (busyRef.current || disabled || unavailable || loading || !status) return;
     busyRef.current = true;
-    readSequence.current += 1;
+    const release = beginGitStatusMutation(request);
     setBusy(label);
     setError(null);
     try {
       const result = await action();
-      if (!alive.current) return;
       if (result.ok) {
         onSuccess?.();
       } else setError(result.error);
     } catch {
-      if (alive.current) setError('Could not complete the Git operation.');
+      setError('Could not complete the Git operation.');
     } finally {
       busyRef.current = false;
-      if (alive.current) {
-        setBusy(null);
-        setHistoryVersion((version) => version + 1);
-        void refresh(true);
-        void useSessionsStore
-          .getState()
-          .refreshWorktreeStatuses({ force: true })
-          .catch(() => {});
-      }
+      release();
+      setBusy(null);
+      setHistoryVersion((version) => version + 1);
+      refresh(true);
+      void useSessionsStore
+        .getState()
+        .refreshWorktreeStatuses({ force: true })
+        .catch(() => {});
     }
   };
 

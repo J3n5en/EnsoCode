@@ -35,6 +35,7 @@ import {
   registerFilesTabCloser,
 } from '@/lib/sidePanelDock';
 import { cn } from '@/lib/utils';
+import { useGitStatus } from '@/stores/gitStatus';
 import { useSessionsStore } from '@/stores/sessions';
 import { hasAuthoritativeMessages } from '@/stores/sessions/messageCache';
 import { buildTimeline, completedEditWriteFingerprint } from '@/stores/sessions/timeline';
@@ -65,8 +66,13 @@ import {
   wasPathInvalidated,
 } from './filesViewRel';
 import { readWorkspaceDocument, refreshWorkspaceDocument } from './filesWorkspaceRefresh';
+import {
+  buildFileTreeGitBadges,
+  type FileTreeGitBadge,
+  type FileTreeGitBadges,
+} from './fileTreeGitBadges';
 import { FileTreeMenu, isMarkdownRel, revealLabel } from './fileTreeMenu';
-import { usePanelHotkeyTarget } from './panelVisibility';
+import { usePanelHotkeyTarget, usePanelVisibility } from './panelVisibility';
 import { idsToClose } from './tabCloseActions';
 
 const FILE_OPTIONS = {
@@ -430,6 +436,22 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
           }) ?? undefined)
         : (s.conversations[conversationId]?.worktree?.path ?? project?.path)
   );
+  const panelVisible = usePanelVisibility().visible;
+  // 与 Git 面板共用同一份状态与轮询：文件树不在屏幕上（面板隐藏、搜索替换了树、手机端在看编辑器）就不读；
+  // 只有本地项目有仓库，ssh / scratch / secretary 主进程一律拒读，不发请求
+  const { status: gitStatus } = useGitStatus({
+    conversationId,
+    projectId,
+    scope: root ?? '',
+    enabled:
+      panelVisible &&
+      !searchOpen &&
+      (!isMobile || mobileTree) &&
+      !workspaceMigrating &&
+      (project?.kind ?? 'local') === 'local',
+    refreshKey: String(workspaceRevision),
+  });
+  const gitBadges = useMemo(() => buildFileTreeGitBadges(gitStatus), [gitStatus]);
   const historyBaseIndex = useSessionsStore(
     (s) => s.conversations[conversationId]?.historyBaseIndex
   );
@@ -993,6 +1015,7 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
                     conversationId={conversationId}
                     projectId={projectId}
                     treeEpoch={treeGen}
+                    badges={gitBadges}
                     draft={draft}
                     renaming={renaming}
                     local={local}
@@ -1558,6 +1581,7 @@ function FileTree({
   conversationId,
   projectId,
   treeEpoch,
+  badges,
   ...handlers
 }: {
   rel: string;
@@ -1565,7 +1589,9 @@ function FileTree({
   conversationId: string;
   projectId: string;
   treeEpoch: number;
+  badges: FileTreeGitBadges;
 } & TreeHandlers) {
+  const { t } = useI18n();
   const [entries, setEntries] = useState<FilesDirEntry[] | null>(null);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: treeEpoch 强制 listDir 刷新
@@ -1617,7 +1643,17 @@ function FileTree({
                   <Icon className={cn('h-4 w-4 shrink-0', fileTypeIconClass(entry.name, true))} />
                 );
               })()}
-              <span className="truncate">{entry.name}</span>
+              <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+              {/* Git 直接报目录路径（子模块）时它在 files 里 */}
+              {(badges.directories.has(child) || badges.files.has(child)) && (
+                <span
+                  role="img"
+                  className="ml-1 size-1.5 shrink-0 rounded-full bg-info"
+                  title={t('Has changes')}
+                  aria-label={t('Has changes')}
+                  data-git-dir-dot=""
+                />
+              )}
             </button>
           );
           return (
@@ -1642,6 +1678,7 @@ function FileTree({
                   conversationId={conversationId}
                   projectId={projectId}
                   treeEpoch={treeEpoch}
+                  badges={badges}
                   {...handlers}
                 />
               )}
@@ -1654,6 +1691,7 @@ function FileTree({
             rel={child}
             name={entry.name}
             depth={depth}
+            badge={badges.files.get(child)}
             renaming={handlers.renaming?.rel === child && handlers.renaming.at === 'tree'}
             handlers={handlers}
           />
@@ -1672,19 +1710,28 @@ function FileTree({
   );
 }
 
+/** 与 GitFileRow 同一套字母与配色，两处看到的状态一致 */
+const GIT_BADGE = {
+  modified: { label: 'M', color: 'text-info' },
+  untracked: { label: '?', color: 'text-success' },
+} as const;
+
 function FileRow({
   rel,
   name,
   depth,
+  badge,
   renaming,
   handlers,
 }: {
   rel: string;
   name: string;
   depth: number;
+  badge: FileTreeGitBadge | undefined;
   renaming: boolean;
   handlers: TreeHandlers;
 }) {
+  const { t } = useI18n();
   const { setNodeRef, listeners, isDragging } = useDraggable({
     id: `workspace-file:${rel}`,
     data: { type: 'workspace-file', relativePath: rel, name } satisfies DragPayload,
@@ -1710,7 +1757,17 @@ function FileRow({
         const Icon = fileTypeIcon(name, false);
         return <Icon className={cn('h-4 w-4 shrink-0', fileTypeIconClass(name, false))} />;
       })()}
-      <span className="truncate">{name}</span>
+      <span className="min-w-0 flex-1 truncate">{name}</span>
+      {badge && (
+        <span
+          className={cn('ml-1 shrink-0 font-mono text-[11px]', GIT_BADGE[badge].color)}
+          title={t(badge)}
+          data-git-badge={badge}
+        >
+          <span aria-hidden="true">{GIT_BADGE[badge].label}</span>
+          <span className="sr-only">{t(badge)}</span>
+        </span>
+      )}
     </button>
   );
   return (

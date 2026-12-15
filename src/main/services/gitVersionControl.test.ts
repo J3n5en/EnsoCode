@@ -96,6 +96,27 @@ describe('Git 版本管理', () => {
     expect(readFileSync(index).equals(before)).toBe(true);
   });
 
+  it('工作区是仓库子目录时，status 带上它在仓库里的前缀；文件路径仍相对仓库顶层', async () => {
+    const web = join(repo, 'packages', 'web');
+    mkdirSync(join(web, 'src'), { recursive: true });
+    writeFileSync(join(repo, 'README.md'), 'root\n');
+    writeFileSync(join(web, 'README.md'), 'web\n');
+    writeFileSync(join(web, 'src', 'a.ts'), 'a\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'base');
+    writeFileSync(join(repo, 'README.md'), 'root changed\n');
+    writeFileSync(join(web, 'src', 'a.ts'), 'a changed\n');
+
+    expect(await (await GitRepository.open(web)).status()).toMatchObject({
+      prefix: 'packages/web',
+      unstaged: [
+        { path: 'README.md', status: 'modified' },
+        { path: 'packages/web/src/a.ts', status: 'modified' },
+      ],
+    });
+    expect(await (await GitRepository.open(repo)).status()).toMatchObject({ prefix: '' });
+  });
+
   it('同一文件的暂存与未暂存内容独立展示，丢弃仅恢复到索引', async () => {
     writeFileSync(join(repo, 'a.txt'), 'base\n');
     git(repo, 'add', '.');

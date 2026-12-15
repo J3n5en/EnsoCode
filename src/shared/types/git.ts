@@ -77,6 +77,8 @@ export type GitOperationResult = { ok: true } | GitFailure;
 export type GitStatusResult =
   | {
       ok: true;
+      /** 工作区根相对仓库顶层的路径（`/` 分隔，无首尾斜杠），工作区就是仓库顶层时为空串；下面的文件路径都相对仓库顶层 */
+      prefix: string;
       branch: string | null;
       head: string | null;
       upstream: string | null;

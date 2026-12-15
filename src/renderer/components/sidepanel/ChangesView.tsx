@@ -481,6 +481,7 @@ export function ChangesView({
             key={`${conversationId}:${root}:${workspaceRevision}`}
             conversationId={conversationId}
             projectId={projectId}
+            scope={root ?? ''}
             disabled={workspaceMigrating}
             unavailable={project?.kind === 'ssh'}
             editWriteKey={editWriteKey}
