@@ -809,6 +809,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
       'When context reaches the set share of the compaction threshold, a summary is prepared in the background while the conversation keeps going. At compaction time it is swapped in if that part of the conversation is unchanged; otherwise compaction runs as usual. Costs one extra summary request, which is wasted when discarded.',
   },
   {
+    id: 'runtime.background-compaction-claude-native',
+    category: 'runtime',
+    title: 'Claude native compaction (experimental)',
+    description:
+      "For supported Claude models on the official Anthropic API (api.anthropic.com), the background summary is written by the API as a signed compaction block, which replaces the summarized messages on later requests to the same model. Other models, gateways such as OpenRouter, or a block the API rejects fall back to the plain-text summary. Requests that carry the block don't use message threads.",
+  },
+  {
     id: 'runtime.background-compaction-ratio',
     category: 'runtime',
     title: 'Start at share of threshold (%)',

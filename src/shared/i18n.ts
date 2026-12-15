@@ -829,6 +829,9 @@ export const zhTranslations: Record<string, string> = {
   'Start at share of threshold (%)': '提前准备的比例（%）',
   'Share of the auto-compaction threshold (window minus reserve) at which the background summary starts. Default 65%. Open conversations pick up changes when their next turn ends.':
     '按自动压缩阈值（窗口减去预留）计算，用到这个比例就开始在后台准备摘要。默认 65%。已打开的对话在下一轮结束时生效。',
+  'Claude native compaction (experimental)': 'Claude 使用原生压缩（实验）',
+  "For supported Claude models on the official Anthropic API (api.anthropic.com), the background summary is written by the API as a signed compaction block, which replaces the summarized messages on later requests to the same model. Other models, gateways such as OpenRouter, or a block the API rejects fall back to the plain-text summary. Requests that carry the block don't use message threads.":
+    '对直连 Anthropic 官方 API（api.anthropic.com）且受支持的 Claude 模型，后台摘要改由 API 原生生成带签名的压缩块，之后发给同一模型的请求用它替换被摘要的消息。换模型、走 OpenRouter 等其他通道或块被拒时，自动改用纯文本摘要。带块的请求不使用 message threads。',
   'Summary model': '摘要模型',
   'Background memory model': '后台记忆模型',
   'Compaction trigger': '触发模式',
