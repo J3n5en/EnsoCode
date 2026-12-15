@@ -196,7 +196,12 @@ export function withBackgroundCompaction(
 
     const start = (ctx: ExtensionContext) => {
       const { enabled, ratio } = config();
-      if (!enabled || slot.kind !== 'idle') return;
+      if (!enabled) {
+        // 关掉后不留在途请求和备好的摘要
+        if (slot.kind !== 'idle') discard('disabled');
+        return;
+      }
+      if (slot.kind !== 'idle') return;
       const model = ctx.model;
       if (!model || isBridged(model)) return;
       const usage = ctx.getContextUsage();
