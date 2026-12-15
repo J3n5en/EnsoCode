@@ -11,6 +11,7 @@ import {
   createAgentSession,
   DefaultResourceLoader,
   type ExtensionFactory,
+  estimateTokens,
   type InlineExtension,
   ModelRuntime,
   prepareCompaction,
@@ -127,6 +128,7 @@ async function backgroundSession(
     summarizer?: BackgroundSummarizer;
     seed?: (manager: SessionManager) => void;
     timeoutMs?: number;
+    systemPrompt?: string;
   } = {}
 ) {
   const root = mkdtempSync(path.join(tmpdir(), 'enso-bg-compact-'));
@@ -194,7 +196,7 @@ async function backgroundSession(
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
-    systemPrompt: 'background compact test',
+    systemPrompt: options.systemPrompt ?? 'background compact test',
     extensionFactories: [
       compactExtension(
         options.strategy ?? 'standard',
@@ -441,6 +443,34 @@ it('a prepared summary that would leave the swapped context too large falls back
   expect(h.summaryCalls.length).toBeGreaterThan(1);
   expect(h.compactions()[0].summary).toContain('SYNC SUMMARY');
   expect(h.compactions()[0].summary).not.toContain('BG SUMMARY');
+}, 30_000);
+
+/** pi 下一次请求会带上的上下文：压缩条目里带着系统消息（提示词与工具声明） */
+function projectedTokens(manager: SessionManager): number {
+  return buildSessionContext(manager.getEntries(), manager.getLeafId()).messages.reduce(
+    (sum, message) => sum + estimateTokens(message),
+    0
+  );
+}
+
+it('a prepared summary that would leave the request over budget once the system prompt is counted falls back', async () => {
+  // 约 50k tokens 的系统提示词。压缩后的请求照样带着它，换入后的预算必须连它一起算
+  const h = await backgroundSession({
+    systemPrompt: `background compact test\n${'s'.repeat(200_000)}`,
+  });
+  h.summaryPlans.push({ text: 'BG SUMMARY' });
+  await h.turn('turn A', AT_RATIO);
+  await h.settle();
+  expect(h.summaryCalls).toHaveLength(1);
+  // 准备之后来了一条约 45k tokens 的回复，再一轮约 3k tokens 的用户消息越过阈值。
+  // 同步压缩会把那条大回复摘掉；换入会把它连同系统提示词一起留下，请求逼近阈值
+  h.replies.push(reply('z'.repeat(180_000), AT_RATIO + 1_000));
+  await h.turn('dump the log', AT_RATIO + 1_000);
+  await h.turn(`wrap up: ${'w'.repeat(12_000)}`, OVER);
+  const [compaction] = h.compactions();
+  expect(compaction?.summary).toContain('SYNC SUMMARY');
+  expect(compaction?.summary).not.toContain('BG SUMMARY');
+  expect(projectedTokens(h.manager)).toBeLessThanOrEqual(0.8 * THRESHOLD);
 }, 30_000);
 
 it('manual /compact uses the prepared summary, but not when it carries custom instructions', async () => {
