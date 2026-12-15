@@ -253,4 +253,15 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     expect(fileClass).not.toMatch(/(^|\s)-?(my|mt|mb)-/);
     expect(laneClass).toMatch(/(^|\s)py-/);
   });
+
+  it('图表里每一行按钮的行内样式和列表相同，文字不再被泳道宽度多推一次', async () => {
+    // 几何本身（行首文字有没有被泳道再缩进一次）在真实 Chromium 里核对
+    servePages([linear()]);
+    await render();
+    const listStyles = qa('button[aria-expanded]').map((button) => button.getAttribute('style'));
+    await click(tab('History graph'));
+    const graphStyles = qa('button[aria-expanded]').map((button) => button.getAttribute('style'));
+    expect(listStyles).toHaveLength(2);
+    expect(graphStyles).toEqual(listStyles);
+  });
 });
