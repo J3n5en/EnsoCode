@@ -105,6 +105,18 @@ export const SECRETARY_SEND_MODES = ['queue', 'steer'] as const;
 export type SecretarySendMode = (typeof SECRETARY_SEND_MODES)[number];
 
 /**
+ * 模型为了「填满」可选参数会塞占位符：GPT 系在 openai-responses 上常填 "_"，
+ * 于是没图也带上 attachments: ["_"]，整次调用铺在「路径必须是绝对路径」上。
+ * 空白和单个下划线都当作「没传」。只认这两个：none、- 这类可能是真实内容
+ * （标题、待办选项），别替调用方删掉。
+ */
+export function isPlaceholderArg(value: unknown): boolean {
+  if (typeof value !== 'string') return false;
+  const trimmed = value.trim();
+  return trimmed === '' || trimmed === '_';
+}
+
+/**
  * 模型看不见的内部 op：秘书自造工具的执行入口由 worker 按工具名逐个生成，
  * 参数里带工具名，所以它不能出现在模型可调用的工具表里。
  */
