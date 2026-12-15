@@ -261,7 +261,7 @@ describe('SessionSupervisor compact failure', () => {
       expect(getContextUsage).not.toHaveBeenCalled();
       supervisor.handleCommand({
         type: 'set-background-compaction',
-        settings: { enabled: true, ratio: 0.7 },
+        settings: { enabled: true, ratio: 0.7, claudeNative: false },
       });
       handlers.get('turn_end')?.({}, ctx);
       expect(getContextUsage).toHaveBeenCalledTimes(1);

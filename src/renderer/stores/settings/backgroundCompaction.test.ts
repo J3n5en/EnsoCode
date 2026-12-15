@@ -32,18 +32,21 @@ describe('后台压缩设置', () => {
     expect(settings.useSettingsStore.getState().backgroundCompaction).toEqual({
       enabled: false,
       ratio: 0.65,
+      claudeNative: false,
     });
 
     settings.useSettingsStore.getState().setBackgroundCompaction({ enabled: true });
     expect(settings.useSettingsStore.getState().backgroundCompaction).toEqual({
       enabled: true,
       ratio: 0.65,
+      claudeNative: false,
     });
 
     settings.useSettingsStore.getState().setBackgroundCompaction({ ratio: 0.8 });
     expect(settings.useSettingsStore.getState().backgroundCompaction).toEqual({
       enabled: true,
       ratio: 0.8,
+      claudeNative: false,
     });
 
     settings.useSettingsStore.getState().setBackgroundCompaction({
@@ -53,6 +56,7 @@ describe('后台压缩设置', () => {
     expect(settings.useSettingsStore.getState().backgroundCompaction).toEqual({
       enabled: false,
       ratio: 0.65,
+      claudeNative: false,
     });
   });
 });

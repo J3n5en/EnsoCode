@@ -9,8 +9,12 @@ import {
 import { parseAgentCommand } from './types/agent';
 
 describe('backgroundCompaction', () => {
-  it('默认关闭，阈值的 65%', () => {
-    expect(DEFAULT_BACKGROUND_COMPACTION).toEqual({ enabled: false, ratio: 0.65 });
+  it('默认关闭，阈值的 65%，不用 Claude 原生压缩', () => {
+    expect(DEFAULT_BACKGROUND_COMPACTION).toEqual({
+      enabled: false,
+      ratio: 0.65,
+      claudeNative: false,
+    });
     expect([MIN_BACKGROUND_COMPACTION_RATIO, MAX_BACKGROUND_COMPACTION_RATIO]).toEqual([0.5, 0.9]);
   });
 
@@ -18,10 +22,12 @@ describe('backgroundCompaction', () => {
     expect(parseBackgroundCompaction({ enabled: true, ratio: 0.5 })).toEqual({
       enabled: true,
       ratio: 0.5,
+      claudeNative: false,
     });
-    expect(parseBackgroundCompaction({ ratio: 0.9, enabled: false })).toEqual({
+    expect(parseBackgroundCompaction({ ratio: 0.9, enabled: false, claudeNative: true })).toEqual({
       enabled: false,
       ratio: 0.9,
+      claudeNative: true,
     });
     for (const bad of [
       { enabled: true, ratio: 0.49 },
@@ -31,6 +37,9 @@ describe('backgroundCompaction', () => {
       { enabled: 'true', ratio: 0.7 },
       { enabled: true },
       { enabled: true, ratio: 0.7, extra: 1 },
+      { enabled: true, ratio: 0.7, claudeNative: 'true' },
+      { enabled: true, ratio: 0.7, claudeNative: undefined },
+      { enabled: true, ratio: 0.7, claudeNative: false, extra: 1 },
       [true, 0.7],
       null,
       undefined,
@@ -44,18 +53,33 @@ describe('backgroundCompaction', () => {
     expect(normalizeBackgroundCompaction({ enabled: true, ratio: 2 })).toEqual({
       enabled: true,
       ratio: 0.65,
+      claudeNative: false,
     });
     expect(normalizeBackgroundCompaction({ enabled: 1, ratio: 0.8, extra: true })).toEqual({
       enabled: false,
       ratio: 0.8,
+      claudeNative: false,
     });
+    expect(
+      normalizeBackgroundCompaction({ enabled: true, ratio: 0.8, claudeNative: true })
+    ).toEqual({ enabled: true, ratio: 0.8, claudeNative: true });
+    expect(normalizeBackgroundCompaction({ claudeNative: 'yes' }).claudeNative).toBe(false);
   });
 
   it('set-background-compaction 命令只收合法设置', () => {
-    const settings = { enabled: true, ratio: 0.7 };
+    const settings = { enabled: true, ratio: 0.7, claudeNative: true };
     expect(parseAgentCommand({ type: 'set-background-compaction', settings })).toEqual({
       type: 'set-background-compaction',
       settings,
+    });
+    expect(
+      parseAgentCommand({
+        type: 'set-background-compaction',
+        settings: { enabled: true, ratio: 0.7 },
+      })
+    ).toEqual({
+      type: 'set-background-compaction',
+      settings: { enabled: true, ratio: 0.7, claudeNative: false },
     });
     expect(
       parseAgentCommand({

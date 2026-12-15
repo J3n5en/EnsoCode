@@ -319,13 +319,13 @@ describe('config sync portable preference contract', () => {
     const result = planImport(
       {
         ...baseState(),
-        backgroundCompaction: { enabled: false, ratio: 0.65 },
+        backgroundCompaction: { enabled: false, ratio: 0.65, claudeNative: false },
       },
-      bundle({ backgroundCompaction: { enabled: true, ratio: 0.8 } }),
+      bundle({ backgroundCompaction: { enabled: true, ratio: 0.8, claudeNative: true } }),
       'merge'
     );
     expect(result.state).toMatchObject({
-      backgroundCompaction: { enabled: true, ratio: 0.8 },
+      backgroundCompaction: { enabled: true, ratio: 0.8, claudeNative: true },
     });
     expect(result.summary).toContainEqual(
       expect.objectContaining({
@@ -334,7 +334,9 @@ describe('config sync portable preference contract', () => {
       })
     );
     expect(() =>
-      validateBundle(bundle({ backgroundCompaction: { enabled: true, ratio: 2 } }))
+      validateBundle(
+        bundle({ backgroundCompaction: { enabled: true, ratio: 2, claudeNative: false } })
+      )
     ).toThrow(/backgroundCompaction/);
   });
 

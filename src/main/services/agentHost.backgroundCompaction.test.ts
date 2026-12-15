@@ -51,20 +51,20 @@ it('worker 就绪时下发归一化后的后台压缩，设置再变时重推新
   expect(backgroundCommands()).toEqual([
     {
       type: 'set-background-compaction',
-      settings: { enabled: false, ratio: 0.65 },
+      settings: { enabled: false, ratio: 0.65, claudeNative: false },
     },
   ]);
 
-  held.backgroundCompaction = { enabled: true, ratio: 0.8 };
+  held.backgroundCompaction = { enabled: true, ratio: 0.8, claudeNative: true };
   pushBackgroundCompaction();
   expect(backgroundCommands()).toEqual([
     {
       type: 'set-background-compaction',
-      settings: { enabled: false, ratio: 0.65 },
+      settings: { enabled: false, ratio: 0.65, claudeNative: false },
     },
     {
       type: 'set-background-compaction',
-      settings: { enabled: true, ratio: 0.8 },
+      settings: { enabled: true, ratio: 0.8, claudeNative: true },
     },
   ]);
 });

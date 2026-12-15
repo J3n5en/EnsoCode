@@ -185,7 +185,7 @@ async function backgroundSession(
   };
   vi.spyOn(runtime, 'streamSimple').mockImplementation(respond as never);
   vi.spyOn(runtime, 'stream').mockImplementation(respond as never);
-  let config: BackgroundCompaction = { enabled: true, ratio: 0.65 };
+  let config: BackgroundCompaction = { enabled: true, ratio: 0.65, claudeNative: false };
   const resourceLoader = new DefaultResourceLoader({
     cwd,
     agentDir,
@@ -462,7 +462,7 @@ it('manual /compact uses the prepared summary, but not when it carries custom in
 it('when switched off it sends no background request and compacts exactly like the unwrapped extension', async () => {
   const run = async (strategy: Strategy) => {
     const h = await backgroundSession({ strategy });
-    h.setConfig({ enabled: false, ratio: 0.65 });
+    h.setConfig({ enabled: false, ratio: 0.65, claudeNative: false });
     await h.turn('turn A', AT_RATIO);
     await h.settle();
     const before = h.summaryCalls.length;
@@ -649,7 +649,7 @@ it('reloading the session aborts an in-flight background summary', async () => {
 
 it('keeps the wrapped extension name', () => {
   const wrapped = withBackgroundCompaction(agyCompactGuardExtension, {
-    config: () => ({ enabled: true, ratio: 0.65 }),
+    config: () => ({ enabled: true, ratio: 0.65, claudeNative: false }),
     summarizer: piCompactSummarizer,
   });
   expect(wrapped.name).toBe(agyCompactGuardExtension.name);
