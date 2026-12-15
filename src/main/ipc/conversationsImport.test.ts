@@ -123,6 +123,7 @@ describe('handleImportProjectSessions', () => {
       rowPatches: () => rowPatches,
     };
   };
+  type ImportEnv = ReturnType<typeof setup>;
 
   it('commits a multi-conversation import as one authority change and one row patch', async () => {
     const env = setup();
@@ -221,6 +222,48 @@ describe('handleImportProjectSessions', () => {
     });
     expect(env.owner(forking)).toBe(env.projectA.projectId);
     expect(env.rows[forking].projectId).toBe(env.projectA.projectId);
+    expect(env.owner(idle)).toBe(env.projectB.projectId);
+  });
+
+  it.each([
+    { error: 'fork-pending', start: (env: ImportEnv, id: string) => env.markForking(id) },
+    {
+      error: 'running',
+      start: (env: ImportEnv, id: string) => {
+        const identity = { sessionId: id, generation: '22222222-2222-4222-8222-222222222222' };
+        env.sessions.prepareParent(identity);
+        env.sessions.observe({
+          type: 'parent-ready',
+          identity,
+          seq: 1,
+          sessionFile: `/tmp/${id}.jsonl`,
+          model: { providerId: 'p', modelId: 'm' },
+        });
+        env.sessions.observe({ type: 'status', identity, seq: 2, status: 'running' });
+      },
+    },
+  ])('skips a conversation that turns $error while the move journal is being written', async ({
+    error,
+    start,
+  }) => {
+    const env = setup();
+    const idle = env.create('idle', env.projectA);
+    const late = env.create('late', env.projectA);
+    const listRoots = env.ports.rootConversationIds;
+    env.ports.rootConversationIds = (projectId) => {
+      // 导入已读到会话列表、还在等事务记录落盘时，另一条 IPC 让这条会话开始分叉或开跑
+      queueMicrotask(() => start(env, late));
+      return listRoots(projectId);
+    };
+    expect(await env.importInto(env.projectA, env.projectB)).toEqual({
+      ok: true,
+      mode: 'move',
+      imported: [idle],
+      skipped: [{ conversationId: late, error }],
+      sourceEmpty: false,
+    });
+    expect(env.owner(late)).toBe(env.projectA.projectId);
+    expect(env.rows[late].projectId).toBe(env.projectA.projectId);
     expect(env.owner(idle)).toBe(env.projectB.projectId);
   });
 
