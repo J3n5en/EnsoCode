@@ -165,7 +165,6 @@ export function GitHistoryView({
                         row ? 'flex-1' : 'w-full',
                         expanded && 'bg-brand/10 dark:bg-brand/15'
                       )}
-                      style={row ? { paddingLeft: strip + 8 } : undefined}
                       title={`${commit.subject}\n${commit.hash}\n${commit.author} · ${commit.date}`}
                       onClick={() => {
                         setSelectedCommit(expanded ? null : commit);
