@@ -90,6 +90,7 @@ describe('handleImportProjectSessions', () => {
       moveConversations: (requests, targetId) => registry.moveConversations(requests, targetId),
       isRunning: (id) => sessions.workspaceTreeRunning(id) || sessions.btwTreeRunning(id),
       worktreeBusy: () => false,
+      forkPending: () => false,
       readConversations: () => rows,
       patchProjectIds: (ids, targetProjectId) => {
         rowPatches += 1;

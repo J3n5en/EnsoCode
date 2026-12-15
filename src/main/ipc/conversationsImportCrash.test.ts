@@ -107,6 +107,7 @@ function boot(root: string) {
     removeProject: (request) => registry.removeProject(request),
     isRunning: (id) => sessions.workspaceTreeRunning(id) || sessions.btwTreeRunning(id),
     worktreeBusy: () => false,
+    forkPending: () => false,
     readConversations: () => rows.conversations,
     addConversations: point('addConversations', (added, placeBefore) => {
       Object.assign(rows.conversations, added);
