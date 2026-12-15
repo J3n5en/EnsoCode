@@ -76,6 +76,26 @@ describe('buildFileTreeGitBadges', () => {
     expect(badges.directories.size).toBe(0);
   });
 
+  it('工作区是仓库子目录时按前缀换算成树里的路径，工作区外的改动不标', () => {
+    const inSubdirectory = {
+      ...status([
+        // 仓库顶层的 README：工作区里同名的 README.md 没改过，不能标
+        { path: 'README.md', status: 'modified' },
+        { path: 'packages/web/src/a.ts', status: 'modified' },
+        { path: 'packages/web/new.ts', status: 'untracked' },
+        // 前缀相同的兄弟目录不在工作区里
+        { path: 'packages/webapp/x.ts', status: 'modified' },
+      ]),
+      prefix: 'packages/web',
+    };
+    const badges = buildFileTreeGitBadges(inSubdirectory);
+    expect(Object.fromEntries(badges.files)).toEqual({
+      'src/a.ts': 'modified',
+      'new.ts': 'untracked',
+    });
+    expect([...badges.directories]).toEqual(['src']);
+  });
+
   it('干净仓库没有任何标记', () => {
     const badges = buildFileTreeGitBadges(status());
     expect(badges.files.size).toBe(0);
