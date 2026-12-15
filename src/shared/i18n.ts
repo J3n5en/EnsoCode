@@ -613,6 +613,7 @@ export const zhTranslations: Record<string, string> = {
   deleted: '删除',
   untracked: '未跟踪',
   conflicted: '冲突',
+  'Has changes': '有改动',
   Browser: '浏览器',
   'New tab': '新建标签页',
   'Pin as default tab': '固定为默认标签页',
