@@ -95,7 +95,8 @@ function textChars(content: unknown): number {
   return chars;
 }
 
-function isCleared(content: unknown): boolean {
+/** 内容是否已是 microcompact 占位 */
+export function isCleared(content: unknown): boolean {
   return (
     Array.isArray(content) &&
     content.length === 1 &&

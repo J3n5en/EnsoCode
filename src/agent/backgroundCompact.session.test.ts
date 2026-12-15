@@ -11,6 +11,7 @@ import {
   createAgentSession,
   DefaultResourceLoader,
   type ExtensionFactory,
+  estimateTokens,
   type InlineExtension,
   ModelRuntime,
   prepareCompaction,
@@ -29,6 +30,7 @@ import {
 } from './backgroundCompact';
 import { takeCompactCancel } from './ensoCompact/cancel';
 import { ensoCompactInlineExtension } from './ensoCompact/extension';
+import { MICROCOMPACT_PLACEHOLDER } from './microcompact';
 
 const model = getModel('openai', 'gpt-4o-mini');
 const otherModel = getModel('openai', 'gpt-4o');
@@ -127,6 +129,7 @@ async function backgroundSession(
     summarizer?: BackgroundSummarizer;
     seed?: (manager: SessionManager) => void;
     timeoutMs?: number;
+    systemPrompt?: string;
   } = {}
 ) {
   const root = mkdtempSync(path.join(tmpdir(), 'enso-bg-compact-'));
@@ -194,7 +197,7 @@ async function backgroundSession(
     noPromptTemplates: true,
     noThemes: true,
     noContextFiles: true,
-    systemPrompt: 'background compact test',
+    systemPrompt: options.systemPrompt ?? 'background compact test',
     extensionFactories: [
       compactExtension(
         options.strategy ?? 'standard',
@@ -443,6 +446,34 @@ it('a prepared summary that would leave the swapped context too large falls back
   expect(h.compactions()[0].summary).not.toContain('BG SUMMARY');
 }, 30_000);
 
+/** pi 下一次请求会带上的上下文：压缩条目里带着系统消息（提示词与工具声明） */
+function projectedTokens(manager: SessionManager): number {
+  return buildSessionContext(manager.getEntries(), manager.getLeafId()).messages.reduce(
+    (sum, message) => sum + estimateTokens(message),
+    0
+  );
+}
+
+it('a prepared summary that would leave the request over budget once the system prompt is counted falls back', async () => {
+  // 约 50k tokens 的系统提示词。压缩后的请求照样带着它，换入后的预算必须连它一起算
+  const h = await backgroundSession({
+    systemPrompt: `background compact test\n${'s'.repeat(200_000)}`,
+  });
+  h.summaryPlans.push({ text: 'BG SUMMARY' });
+  await h.turn('turn A', AT_RATIO);
+  await h.settle();
+  expect(h.summaryCalls).toHaveLength(1);
+  // 准备之后来了一条约 45k tokens 的回复，再一轮约 3k tokens 的用户消息越过阈值。
+  // 同步压缩会把那条大回复摘掉；换入会把它连同系统提示词一起留下，请求逼近阈值
+  h.replies.push(reply('z'.repeat(180_000), AT_RATIO + 1_000));
+  await h.turn('dump the log', AT_RATIO + 1_000);
+  await h.turn(`wrap up: ${'w'.repeat(12_000)}`, OVER);
+  const [compaction] = h.compactions();
+  expect(compaction?.summary).toContain('SYNC SUMMARY');
+  expect(compaction?.summary).not.toContain('BG SUMMARY');
+  expect(projectedTokens(h.manager)).toBeLessThanOrEqual(0.8 * THRESHOLD);
+}, 30_000);
+
 it('manual /compact uses the prepared summary, but not when it carries custom instructions', async () => {
   const plain = await backgroundSession();
   plain.summaryPlans.push({ text: 'BG SUMMARY' });
@@ -588,6 +619,18 @@ it('smart: a swapped summary stays fromHook', async () => {
   expect(swapped.fromHook).toBe(true);
 }, 30_000);
 
+it('smart: a background run whose summary request failed is not swapped in; compaction asks the model again', async () => {
+  const h = await backgroundSession({ strategy: 'smart' });
+  // 后台那次摘要请求失败：Enso 处理器会拼一份只有 Goal/Progress/Files 的确定性兜底
+  h.summaryPlans.push({ fail: true });
+  await h.turn('turn A', AT_RATIO);
+  await h.settle();
+  expect(h.summaryCalls).toHaveLength(1);
+  await h.turn('crossing', OVER);
+  expect(h.summaryCalls).toHaveLength(2);
+  expect(h.compactions()[0]?.summary).toContain('SYNC SUMMARY');
+}, 30_000);
+
 it('a summarizer that ignores abort still releases the slot on timeout and compacts synchronously', async () => {
   let calls = 0;
   const h = await backgroundSession({
@@ -636,6 +679,23 @@ it('a context edit of an entry kept after the cut still adopts the prepared summ
   expect(h.compactions()[0]?.summary).toContain('BG SUMMARY');
 }, 30_000);
 
+it('microcompact clearing a summarized tool result still adopts the prepared summary', async () => {
+  const h = await backgroundSession({ seed: seedReadSpec });
+  h.summaryPlans.push({ text: 'BG SUMMARY' });
+  await h.turn('turn A', AT_RATIO);
+  await h.settle();
+  // microcompact 在轮次结束时把最旧的工具结果换成占位：预备摘要读的是清空前的全文，只多不少
+  const read = h.summaryCalls[0].branch.find(
+    (entry) => entry.type === 'message' && entry.message.role === 'toolResult'
+  );
+  h.manager.appendContextEdit(read!.id, {
+    content: [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }],
+  });
+  await h.turn('crossing', OVER);
+  expect(h.summaryCalls).toHaveLength(1);
+  expect(h.compactions()[0]?.summary).toContain('BG SUMMARY');
+}, 30_000);
+
 it('reloading the session aborts an in-flight background summary', async () => {
   const h = await backgroundSession();
   const gate = deferred();
@@ -643,6 +703,18 @@ it('reloading the session aborts an in-flight background summary', async () => {
   await h.turn('turn A', AT_RATIO);
   expect(h.summaryCalls[0]?.signal?.aborted).toBe(false);
   await h.session.reload();
+  expect(h.summaryCalls[0]?.signal?.aborted).toBe(true);
+  gate.resolve();
+}, 30_000);
+
+it('switching off aborts an in-flight background summary when the next turn ends', async () => {
+  const h = await backgroundSession();
+  const gate = deferred();
+  h.summaryPlans.push({ text: 'BG SUMMARY', gate: gate.promise });
+  await h.turn('turn A', AT_RATIO);
+  expect(h.summaryCalls[0]?.signal?.aborted).toBe(false);
+  h.setConfig({ enabled: false, ratio: 0.65 });
+  await h.turn('turn B', AT_RATIO + 1_000);
   expect(h.summaryCalls[0]?.signal?.aborted).toBe(true);
   gate.resolve();
 }, 30_000);

@@ -1,3 +1,4 @@
+import { getCurrentSystemMessage } from '@earendil-works/pi-ai';
 import {
   buildSessionContext,
   type CompactionPreparation,
@@ -21,7 +22,9 @@ import { isAgyModel } from './agy/provider';
 import { isCursorSdkModel } from './cursorSdk/provider';
 import { resetCompactCancel } from './ensoCompact/cancel';
 import { type CompactHandlerContext, createEnsoCompactHandler } from './ensoCompact/extension';
+import { textFromComplete } from './ensoCompact/summarize';
 import type { EnsoCompactOptions } from './ensoCompact/types';
+import { isCleared } from './microcompact';
 import { directModelFor } from './virtualModels';
 
 const TAG = '[bg-compact]';
@@ -127,22 +130,30 @@ function staleReason(
       return `${entry.type} after the prepared leaf`;
     }
     if (entry.type === 'context_edit' && prefixIds.has(entry.targetId)) {
+      // microcompact 只把旧工具结果换成占位：摘要读的是清空前的全文，信息只多不少
+      if (isCleared(entry.replacement?.content)) continue;
       return 'summarized prefix was edited';
     }
   }
   return undefined;
 }
 
-/** 在分支末尾拼一条探针压缩条目，按 pi 的投影估算换入后的上下文 */
+/**
+ * 在分支末尾拼一条探针压缩条目，按 pi 的投影估算换入后的上下文。
+ * 和 pi 落压缩条目时一样带上当前系统消息：压缩后的请求照样带着提示词与工具声明。
+ */
 function swappedTokens(branch: SessionEntry[], result: CompactionResult): number {
+  const leafId = branch.at(-1)?.id ?? null;
+  const systemMessage = getCurrentSystemMessage(buildSessionContext(branch, leafId).messages);
   const probe = {
     type: 'compaction',
     id: PROBE_ID,
-    parentId: branch.at(-1)?.id ?? null,
+    parentId: leafId,
     timestamp: new Date().toISOString(),
     summary: result.summary,
     firstKeptEntryId: result.firstKeptEntryId,
     tokensBefore: 0,
+    ...(systemMessage ? { systemMessage } : {}),
   } satisfies SessionEntry;
   return buildSessionContext([...branch, probe], PROBE_ID).messages.reduce(
     (sum, message) => sum + estimateTokens(message),
@@ -193,7 +204,12 @@ export function withBackgroundCompaction(
 
     const start = (ctx: ExtensionContext, event: Partial<TurnEndEvent>) => {
       const { enabled, ratio } = config();
-      if (!enabled || slot.kind !== 'idle') return;
+      if (!enabled) {
+        // 关掉后不留在途请求和备好的摘要
+        if (slot.kind !== 'idle') discard('disabled');
+        return;
+      }
+      if (slot.kind !== 'idle') return;
       const model = ctx.model;
       if (!model || isBridged(model)) return;
       const usage = ctx.getContextUsage();
@@ -340,11 +356,41 @@ export const piCompactSummarizer: BackgroundSummarizer = {
 
 const QUIET_EFFECTS = { record: () => undefined, reset: () => undefined };
 
-/** smart：复用 Enso 压缩处理器，后台调用不留任何会话可见副作用 */
+/** Enso 处理器经 modelRegistry.complete 调摘要模型；报错、中止或没给出文字时记一次 miss */
+function watchCompletions(registry: SummaryContext['modelRegistry'], onMiss: () => void) {
+  return new Proxy(registry, {
+    get(target, property) {
+      if (property === 'complete') {
+        return async (...args: Parameters<typeof target.complete>) => {
+          const response = await target.complete(...args).catch((error: unknown) => {
+            onMiss();
+            throw error;
+          });
+          if (
+            response.stopReason === 'error' ||
+            response.stopReason === 'aborted' ||
+            !textFromComplete(response)
+          ) {
+            onMiss();
+          }
+          return response;
+        };
+      }
+      const value = Reflect.get(target, property, target);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
+
+/**
+ * smart：复用 Enso 压缩处理器，后台调用不留任何会话可见副作用。
+ * 摘要模型有一次没答上，处理器交的就是确定性兜底或缺块的分层摘要：后台不收，留给到点的同步压缩。
+ */
 export function ensoCompactSummarizer(options: EnsoCompactOptions): BackgroundSummarizer {
   const handler = createEnsoCompactHandler(options, QUIET_EFFECTS);
   return {
     async summarize({ preparation, branchEntries, signal }, ctx) {
+      let missed = false;
       const result = await handler(
         {
           type: 'session_before_compact',
@@ -354,9 +400,14 @@ export function ensoCompactSummarizer(options: EnsoCompactOptions): BackgroundSu
           willRetry: false,
           signal,
         },
-        ctx
+        {
+          ...ctx,
+          modelRegistry: watchCompletions(ctx.modelRegistry, () => {
+            missed = true;
+          }),
+        }
       );
-      return result && 'compaction' in result ? result.compaction : undefined;
+      return !missed && result && 'compaction' in result ? result.compaction : undefined;
     },
     adopted: (ctx) => resetCompactCancel(ctx.sessionManager),
   };
