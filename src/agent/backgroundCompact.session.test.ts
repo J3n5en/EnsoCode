@@ -707,6 +707,18 @@ it('reloading the session aborts an in-flight background summary', async () => {
   gate.resolve();
 }, 30_000);
 
+it('switching off aborts an in-flight background summary when the next turn ends', async () => {
+  const h = await backgroundSession();
+  const gate = deferred();
+  h.summaryPlans.push({ text: 'BG SUMMARY', gate: gate.promise });
+  await h.turn('turn A', AT_RATIO);
+  expect(h.summaryCalls[0]?.signal?.aborted).toBe(false);
+  h.setConfig({ enabled: false, ratio: 0.65 });
+  await h.turn('turn B', AT_RATIO + 1_000);
+  expect(h.summaryCalls[0]?.signal?.aborted).toBe(true);
+  gate.resolve();
+}, 30_000);
+
 it('keeps the wrapped extension name', () => {
   const wrapped = withBackgroundCompaction(agyCompactGuardExtension, {
     config: () => ({ enabled: true, ratio: 0.65 }),
