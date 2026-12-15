@@ -1213,7 +1213,8 @@ export function registerSettingsHandlers(): void {
     (ConversationsMovePorts & ImportProjectSessionsPorts) | null
   > => {
     const { projectRootConversationIds } = await import('./conversationsMove');
-    const { getSourceAuthorityRegistry, releaseRootFromMain } = await import('./agent');
+    const { getSourceAuthorityRegistry, hasPendingWorktreeFork, releaseRootFromMain } =
+      await import('./agent');
     const { agentSessionIndex } = await import('./sessionIndex');
     const { sessionWorktreeInUse, unbindSessionWorktree } = await import('./worktree');
     const { removeScratchWorkspace } = await import('../services/sessionFileCleanup');
@@ -1263,6 +1264,7 @@ export function registerSettingsHandlers(): void {
         agentSessionIndex.workspaceTreeRunning(conversationId) ||
         agentSessionIndex.btwTreeRunning(conversationId),
       worktreeBusy: sessionWorktreeInUse,
+      forkPending: hasPendingWorktreeFork,
       source: (conversationId) => {
         const conversation = registry.conversation(conversationId);
         if (!conversation) return undefined;

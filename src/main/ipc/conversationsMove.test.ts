@@ -93,6 +93,7 @@ describe('handleConversationsMove', () => {
     })),
     isRunning: vi.fn(() => false),
     worktreeBusy: vi.fn(() => false),
+    forkPending: vi.fn(() => false),
     source: vi.fn(() => ({ projectId: 'old' })),
     readConversations: vi.fn(() => ({})),
     patchProjectIds: vi.fn(),
@@ -135,6 +136,7 @@ describe('handleConversationsMove', () => {
     expect(ports.moveConversation).toHaveBeenCalledWith(input.conversationId, target, {
       running: false,
       worktreeBusy: false,
+      forkPending: false,
     });
     expect(ports.patchProjectIds).toHaveBeenCalledWith(
       expect.arrayContaining([input.conversationId, 'child']),
@@ -153,18 +155,20 @@ describe('handleConversationsMove', () => {
     expect(ports.releaseSessions).not.toHaveBeenCalled();
   });
 
-  it.each(['running', 'worktree-busy', 'source-secretary'])(
+  it.each(['running', 'worktree-busy', 'fork-pending', 'source-secretary'])(
     'forwards %s rejection without side effects',
     async (error) => {
       const ports = mockPorts({
         moveConversation: vi.fn(() => ({ accepted: false as const, error })),
         isRunning: vi.fn(() => error === 'running'),
         worktreeBusy: vi.fn(() => error === 'worktree-busy'),
+        forkPending: vi.fn(() => error === 'fork-pending'),
       });
       expect(await handleConversationsMove(input, ports)).toEqual({ ok: false, error });
       expect(ports.moveConversation).toHaveBeenCalledWith(input.conversationId, target, {
         running: error === 'running',
         worktreeBusy: error === 'worktree-busy',
+        forkPending: error === 'fork-pending',
       });
       expect(ports.patchProjectIds).not.toHaveBeenCalled();
       expect(ports.unbindWorktree).not.toHaveBeenCalled();
@@ -193,11 +197,12 @@ describe('handleConversationsMove with real authority, worktree and session inde
     };
     const worktrees = new WorktreeRegistry(path.join(root, 'worktrees.json'));
     const sessions = new AgentSessionIndex({ readSettings: () => null });
-    const flags = { worktreeBusy: false, released: true };
+    const flags = { worktreeBusy: false, forkPending: false, released: true };
     const ports: ConversationsMovePorts = {
       moveConversation: (id, targetId, options) => registry.moveConversation(id, targetId, options),
       isRunning: (id) => sessions.workspaceTreeRunning(id) || sessions.btwTreeRunning(id),
       worktreeBusy: () => flags.worktreeBusy,
+      forkPending: () => flags.forkPending,
       source: (id) => {
         const current = registry.conversation(id);
         const project = current && registry.project(current.projectId);
@@ -287,6 +292,45 @@ describe('handleConversationsMove with real authority, worktree and session inde
     ).toEqual({ ok: false, error: 'worktree-busy' });
     expect(env.registry.conversation(id)?.projectId).toBe(env.projectA.projectId);
     expect(env.cwd(id)).toBe(worktreePath);
+  });
+
+  it('rejects the move while a fork of the conversation is in flight and keeps the row, binding and session file', async () => {
+    const env = setup();
+    const id = env.create('c', env.projectA);
+    const worktreePath = bindWorktree(env, id);
+    const sessionFile = path.join(worktreePath, `${id}.jsonl`);
+    writeFileSync(sessionFile, '{"type":"session"}\n');
+    env.flags.forkPending = true;
+    expect(
+      await handleConversationsMove(
+        { conversationId: id, targetProjectId: env.projectB.projectId },
+        env.ports
+      )
+    ).toEqual({ ok: false, error: 'fork-pending' });
+    expect(env.registry.conversation(id)?.projectId).toBe(env.projectA.projectId);
+    expect(env.worktrees.get(id)?.path).toBe(worktreePath);
+    expect(env.cwd(id)).toBe(worktreePath);
+    expect(existsSync(sessionFile)).toBe(true);
+  });
+
+  it('moves the conversation once the fork finished', async () => {
+    const env = setup();
+    const id = env.create('c', env.projectA);
+    const worktreePath = bindWorktree(env, id);
+    const sessionFile = path.join(worktreePath, `${id}.jsonl`);
+    writeFileSync(sessionFile, '{"type":"session"}\n');
+    expect(
+      (
+        await handleConversationsMove(
+          { conversationId: id, targetProjectId: env.projectB.projectId },
+          env.ports
+        )
+      ).ok
+    ).toBe(true);
+    expect(env.registry.conversation(id)?.projectId).toBe(env.projectB.projectId);
+    expect(env.worktrees.get(id)).toBeUndefined();
+    expect(env.cwd(id)).toBe(env.projectB.canonicalPath);
+    expect(existsSync(sessionFile)).toBe(true);
   });
 
   it('rejects while a btw side session of the parent is running, then allows it once idle', async () => {

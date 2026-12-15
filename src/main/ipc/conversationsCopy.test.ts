@@ -173,6 +173,7 @@ function setup() {
     removeProject: (request) => registry.removeProject(request),
     isRunning: (id) => sessions.workspaceTreeRunning(id) || sessions.btwTreeRunning(id),
     worktreeBusy: () => false,
+    forkPending: () => false,
     readConversations: () => state.conversations,
     patchProjectIds: (ids, targetProjectId) => {
       rowPatches += 1;

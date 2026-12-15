@@ -1910,6 +1910,7 @@ export const zhTranslations: Record<string, string> = {
   'Failed to move conversation': '移动会话失败',
   'Cannot move a running conversation': '运行中的会话不能移动',
   'Cannot move while its worktree is in use': '会话的 worktree 正在使用，暂不能移动',
+  'Cannot move a conversation while a branch is being created': '正在创建分支的会话暂不能移动',
   'Secretary conversations cannot be moved': '秘书会话不能移出秘书',
   'Import conversations from another project…': '导入其他项目的会话…',
   'Import conversations from another project': '导入其他项目的会话',

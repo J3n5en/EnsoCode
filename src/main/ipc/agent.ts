@@ -377,6 +377,14 @@ function discardForkWorktree(conversationId: string): void {
     console.warn('[worktree] failed to remove fork binding', error);
   });
 }
+/** 分叉在飞：会话是正被写分支文件的目标，或是正在分叉的源 */
+export function hasPendingWorktreeFork(conversationId: string): boolean {
+  if (pendingWorktreeForks.has(conversationId)) return true;
+  for (const pending of pendingWorktreeForks.values()) {
+    if (pending.identity.sessionId === conversationId) return true;
+  }
+  return false;
+}
 
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value.length > 0;
@@ -2982,14 +2990,19 @@ export function registerAgentHandlers(): void {
       )
         return;
       const target = sourceAuthority?.conversation(workerEvent.targetConversationId);
-      if (
-        workerEvent.sessionFile &&
-        !workerEvent.error &&
-        target &&
-        target.lifecycle !== 'ended' &&
-        (!pending.worktree || sessionWorktree(workerEvent.targetConversationId))
-      ) {
+      const forkLog = {
+        targetConversationId: workerEvent.targetConversationId,
+        sourceConversationId: pending.identity.sessionId,
+      };
+      if (workerEvent.sessionFile && !workerEvent.error && target && target.lifecycle !== 'ended') {
         pendingWorktreeForks.delete(workerEvent.targetConversationId);
+        // 分支文件已写好：预留的 worktree 绑定丢了也保留会话，只是不再共用工作区
+        if (pending.worktree && !sessionWorktree(workerEvent.targetConversationId)) {
+          console.warn('[agent] fork target kept without its worktree binding', {
+            ...forkLog,
+            reason: 'worktree-binding-lost',
+          });
+        }
         sourceAuthority?.markReady(
           workerEvent.targetConversationId,
           workerEvent.sessionFile,
@@ -2999,6 +3012,17 @@ export function registerAgentHandlers(): void {
             : target.forkedFrom
         );
       } else {
+        console.warn('[agent] fork target discarded', {
+          ...forkLog,
+          reason: workerEvent.error
+            ? 'fork-failed'
+            : !workerEvent.sessionFile
+              ? 'no-session-file'
+              : !target
+                ? 'target-missing'
+                : 'target-ended',
+          error: workerEvent.error,
+        });
         discardForkWorktree(workerEvent.targetConversationId);
         if (workerEvent.sessionFile)
           removeConversationFiles({

@@ -268,6 +268,7 @@ import {
   applySessionRotated,
   getAgentService,
   getSourceAuthorityRegistry,
+  hasPendingWorktreeFork,
   pluginProjectRoot,
   registerAgentHandlers,
   spawnRootFromMain,
@@ -879,6 +880,153 @@ describe('agent IPC Main identity boundary', () => {
       })
     );
   });
+
+  it('keeps the fork target and its session file when its worktree binding disappeared before fork-done', () => {
+    const sourceId = '11111111-1111-4111-8111-111111111111';
+    const targetId = '44444444-4444-4444-8444-444444444444';
+    const sessionFile = '/tmp/agent/sessions/fork-kept.jsonl';
+    mocks.currentIdentity.mockReturnValue({ sessionId: sourceId, generation: 'g' });
+    mocks.sessionWorktree.mockReturnValue({ path: '/reserved' });
+    const authority = getSourceAuthorityRegistry()!;
+    const lookup = vi.spyOn(authority, 'conversation').mockImplementation((id) => ({
+      conversationId: id,
+      projectId: 'p',
+      kind: 'root',
+      lifecycle: id === sourceId ? 'ready' : 'draft',
+      version: 1,
+      ...(id === targetId ? { forkedFrom: { conversationId: sourceId, entryId: 'entry' } } : {}),
+    }));
+    const markReady = vi.spyOn(authority, 'markReady').mockImplementation(() => {});
+    const remove = vi.spyOn(authority, 'removeConversation');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    expect(
+      mocks.handlers.get(IPC_CHANNELS.AGENT_FORK)!(event, sourceId, targetId, { entryId: 'entry' })
+    ).toEqual({ ok: true });
+    expect(hasPendingWorktreeFork(targetId)).toBe(true);
+    expect(hasPendingWorktreeFork(sourceId)).toBe(true);
+    mocks.sessionWorktree.mockReturnValue(undefined);
+    mocks.cleanupSessionFiles.mockClear();
+    mocks.removeRegisteredWorktree.mockClear();
+    const listener = mocks.setAgentEventListener.mock.calls.at(-1)![0];
+    listener({
+      type: 'fork-done',
+      identity: { sessionId: sourceId, generation: 'g' },
+      seq: 1,
+      targetConversationId: targetId,
+      sessionFile,
+      entryId: 'entry',
+    });
+    expect(mocks.cleanupSessionFiles).not.toHaveBeenCalled();
+    expect(mocks.removeRegisteredWorktree).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(markReady).toHaveBeenCalledWith(targetId, sessionFile, expect.anything(), {
+      conversationId: sourceId,
+      entryId: 'entry',
+    });
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        targetConversationId: targetId,
+        sourceConversationId: sourceId,
+        reason: 'worktree-binding-lost',
+      })
+    );
+    expect(hasPendingWorktreeFork(targetId)).toBe(false);
+    expect(hasPendingWorktreeFork(sourceId)).toBe(false);
+    lookup.mockRestore();
+    markReady.mockRestore();
+    remove.mockRestore();
+    warn.mockRestore();
+  });
+
+  it.each([
+    {
+      reason: 'fork-failed',
+      targetId: '55555555-5555-4555-8555-555555555551',
+      done: { sessionFile: '/tmp/agent/sessions/fork-failed.jsonl', error: 'branch failed' },
+      ended: false,
+    },
+    {
+      reason: 'no-session-file',
+      targetId: '55555555-5555-4555-8555-555555555552',
+      done: {},
+      ended: false,
+    },
+    {
+      reason: 'target-ended',
+      targetId: '55555555-5555-4555-8555-555555555553',
+      done: { sessionFile: '/tmp/agent/sessions/fork-ended.jsonl' },
+      ended: true,
+    },
+  ])(
+    'discards a fork target without usable content on $reason',
+    ({ reason, targetId, done, ended }) => {
+      const sourceId = '11111111-1111-4111-8111-111111111111';
+      const worktree = { path: '/reserved' };
+      mocks.currentIdentity.mockReturnValue({ sessionId: sourceId, generation: 'g' });
+      mocks.sessionWorktree.mockReturnValue(worktree);
+      const authority = getSourceAuthorityRegistry()!;
+      let targetLifecycle: 'draft' | 'ended' = 'draft';
+      const lookup = vi.spyOn(authority, 'conversation').mockImplementation((id) => ({
+        conversationId: id,
+        projectId: 'p',
+        kind: 'root',
+        lifecycle: id === sourceId ? 'ready' : targetLifecycle,
+        version: 1,
+        ...(id === targetId ? { forkedFrom: { conversationId: sourceId, entryId: 'entry' } } : {}),
+      }));
+      const markReady = vi.spyOn(authority, 'markReady').mockImplementation(() => {});
+      const remove = vi
+        .spyOn(authority, 'removeConversation')
+        .mockImplementation(() => ({ accepted: false, error: 'not-found' }));
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        expect(
+          mocks.handlers.get(IPC_CHANNELS.AGENT_FORK)!(event, sourceId, targetId, {
+            entryId: 'entry',
+          })
+        ).toEqual({ ok: true });
+        if (ended) targetLifecycle = 'ended';
+        mocks.cleanupSessionFiles.mockClear();
+        mocks.removeRegisteredWorktree.mockClear();
+        const listener = mocks.setAgentEventListener.mock.calls.at(-1)![0];
+        listener({
+          type: 'fork-done',
+          identity: { sessionId: sourceId, generation: 'g' },
+          seq: 1,
+          targetConversationId: targetId,
+          entryId: 'entry',
+          ...done,
+        });
+        expect(markReady).not.toHaveBeenCalled();
+        expect(remove).toHaveBeenCalledWith(expect.objectContaining({ conversationId: targetId }));
+        expect(mocks.removeRegisteredWorktree).toHaveBeenCalledWith(targetId, worktree);
+        if (done.sessionFile) {
+          expect(mocks.cleanupSessionFiles).toHaveBeenCalledWith(
+            expect.objectContaining({ conversationId: targetId, sessionFile: done.sessionFile })
+          );
+        } else {
+          expect(mocks.cleanupSessionFiles).not.toHaveBeenCalled();
+        }
+        expect(warn).toHaveBeenCalledWith(
+          expect.any(String),
+          expect.objectContaining({
+            targetConversationId: targetId,
+            sourceConversationId: sourceId,
+            reason,
+          })
+        );
+        expect(hasPendingWorktreeFork(targetId)).toBe(false);
+        expect(hasPendingWorktreeFork(sourceId)).toBe(false);
+      } finally {
+        lookup.mockRestore();
+        markReady.mockRestore();
+        remove.mockRestore();
+        warn.mockRestore();
+      }
+    }
+  );
 
   it('reserves a worktree reference before posting fork and releases failed reservations', async () => {
     const sourceId = '11111111-1111-4111-8111-111111111111';

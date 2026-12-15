@@ -40,12 +40,14 @@ export interface ConversationsMovePorts {
   moveConversation: (
     conversationId: string,
     targetProjectId: string,
-    options?: { running?: boolean; worktreeBusy?: boolean }
+    options?: { running?: boolean; worktreeBusy?: boolean; forkPending?: boolean }
   ) => AuthorityMutationResult<ConversationAuthorityProjection>;
   /** 会话树（含子会话、预约、btw 旁路）是否在跑 */
   isRunning: (conversationId: string) => boolean;
   /** 会话绑定的 worktree 正被操作，或共用它的会话在跑 */
   worktreeBusy: (conversationId: string) => boolean;
+  /** 会话正被分叉出来（worker 还在写分支文件），或正从它分叉；移动会拆掉分叉预留的 worktree 绑定 */
+  forkPending: (conversationId: string) => boolean;
   /** 移动前的归属；scratch 来源带上 scratch 根，移动后清理 `<根>/<会话 id>` */
   source: (conversationId: string) => { projectId: string; scratchRoot?: string } | undefined;
   readConversations: () => Record<string, Record<string, unknown>>;
@@ -73,6 +75,7 @@ export async function handleConversationsMove(
   const result = ports.moveConversation(conversationId, targetProjectId, {
     running: ports.isRunning(conversationId),
     worktreeBusy: ports.worktreeBusy(conversationId),
+    forkPending: ports.forkPending(conversationId),
   });
   if (!result.accepted) return { ok: false, error: result.error };
   if (!source || source.projectId === result.value.projectId) {
@@ -96,6 +99,7 @@ export type ImportProjectSessionsPorts = Pick<
   ConversationsMovePorts,
   | 'isRunning'
   | 'worktreeBusy'
+  | 'forkPending'
   | 'readConversations'
   | 'patchProjectIds'
   | 'unbindWorktree'
@@ -107,7 +111,12 @@ export type ImportProjectSessionsPorts = Pick<
     /** 项目下还有没有会话（含归档、Bot 会话）；已结束的不算 */
     projectHasConversations: (projectId: string) => boolean;
     moveConversations: (
-      requests: { conversationId: string; running: boolean; worktreeBusy: boolean }[],
+      requests: {
+        conversationId: string;
+        running: boolean;
+        worktreeBusy: boolean;
+        forkPending: boolean;
+      }[],
       targetProjectId: string
     ) => AuthorityMutationResult<{
       moved: string[];
@@ -167,24 +176,26 @@ function moveProjectSessions(
   ports: ImportProjectSessionsPorts
 ): Promise<ImportProjectSessionsResult> {
   return serializeImport(async () => {
-    const requests = ports.rootConversationIds(sourceProjectId).map((conversationId) => ({
-      conversationId,
-      running: ports.isRunning(conversationId),
-      worktreeBusy: ports.worktreeBusy(conversationId),
-    }));
+    const conversationIds = ports.rootConversationIds(sourceProjectId);
     let journal: string | undefined;
-    if (requests.length > 0) {
+    if (conversationIds.length > 0) {
       try {
         journal = await beginImportJournal(ports.sessionDir, ports.randomUuid(), {
           v: 1,
           kind: 'move',
           targetProjectId,
-          conversationIds: requests.map((request) => request.conversationId),
+          conversationIds,
         });
       } catch {
         return { ok: false, error: 'move-failed' };
       }
     }
+    const requests = conversationIds.map((conversationId) => ({
+      conversationId,
+      running: ports.isRunning(conversationId),
+      worktreeBusy: ports.worktreeBusy(conversationId),
+      forkPending: ports.forkPending(conversationId),
+    }));
     const result = ports.moveConversations(requests, targetProjectId);
     const moved = result.accepted ? result.value.moved : [];
     if (moved.length > 0) finishMove(moved, targetProjectId, ports);
