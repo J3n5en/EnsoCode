@@ -1,3 +1,4 @@
+import { getCurrentSystemMessage } from '@earendil-works/pi-ai';
 import {
   buildSessionContext,
   type CompactionPreparation,
@@ -125,16 +126,22 @@ function staleReason(
   return undefined;
 }
 
-/** 在分支末尾拼一条探针压缩条目，按 pi 的投影估算换入后的上下文 */
+/**
+ * 在分支末尾拼一条探针压缩条目，按 pi 的投影估算换入后的上下文。
+ * 和 pi 落压缩条目时一样带上当前系统消息：压缩后的请求照样带着提示词与工具声明。
+ */
 function swappedTokens(branch: SessionEntry[], result: CompactionResult): number {
+  const leafId = branch.at(-1)?.id ?? null;
+  const systemMessage = getCurrentSystemMessage(buildSessionContext(branch, leafId).messages);
   const probe = {
     type: 'compaction',
     id: PROBE_ID,
-    parentId: branch.at(-1)?.id ?? null,
+    parentId: leafId,
     timestamp: new Date().toISOString(),
     summary: result.summary,
     firstKeptEntryId: result.firstKeptEntryId,
     tokensBefore: 0,
+    ...(systemMessage ? { systemMessage } : {}),
   } satisfies SessionEntry;
   return buildSessionContext([...branch, probe], PROBE_ID).messages.reduce(
     (sum, message) => sum + estimateTokens(message),
