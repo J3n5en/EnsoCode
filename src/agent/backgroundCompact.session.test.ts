@@ -618,6 +618,18 @@ it('smart: a swapped summary stays fromHook', async () => {
   expect(swapped.fromHook).toBe(true);
 }, 30_000);
 
+it('smart: a background run whose summary request failed is not swapped in; compaction asks the model again', async () => {
+  const h = await backgroundSession({ strategy: 'smart' });
+  // 后台那次摘要请求失败：Enso 处理器会拼一份只有 Goal/Progress/Files 的确定性兜底
+  h.summaryPlans.push({ fail: true });
+  await h.turn('turn A', AT_RATIO);
+  await h.settle();
+  expect(h.summaryCalls).toHaveLength(1);
+  await h.turn('crossing', OVER);
+  expect(h.summaryCalls).toHaveLength(2);
+  expect(h.compactions()[0]?.summary).toContain('SYNC SUMMARY');
+}, 30_000);
+
 it('a summarizer that ignores abort still releases the slot on timeout and compacts synchronously', async () => {
   let calls = 0;
   const h = await backgroundSession({
