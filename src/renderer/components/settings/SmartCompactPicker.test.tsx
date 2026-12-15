@@ -33,7 +33,11 @@ function initialState() {
       ratio: 0.5,
       tokens: 81_000,
     } as ContinuousMemoryTrigger,
-    backgroundCompaction: { enabled: false, ratio: 0.65 } as BackgroundCompaction,
+    backgroundCompaction: {
+      enabled: false,
+      ratio: 0.65,
+      claudeNative: false,
+    } as BackgroundCompaction,
     setCompactStrategy: (compactStrategy: string) => store.set({ compactStrategy }),
     setSmartCompactModel: vi.fn(),
     setSmartCompactMode: vi.fn(),
@@ -75,13 +79,16 @@ vi.mock('./kit', () => {
   const Row = ({
     children,
     rowId,
+    label,
     description,
   }: {
     children?: ReactNode;
     rowId?: string;
+    label?: ReactNode;
     description?: ReactNode;
   }) => (
     <div data-settings-row={rowId}>
+      <p data-label="true">{label}</p>
       <p data-description="true">{description}</p>
       {children}
     </div>
@@ -224,6 +231,8 @@ describe('SmartCompactPicker continuous memory options', () => {
 describe('SmartCompactPicker background compaction', () => {
   const switchRow = () => q('[data-settings-row="runtime.background-compaction"]');
   const ratioRow = () => q('[data-settings-row="runtime.background-compaction-ratio"]');
+  const nativeRow = () => q('[data-settings-row="runtime.background-compaction-claude-native"]');
+  const compaction = () => harness.store.state.backgroundCompaction as BackgroundCompaction;
 
   it('标准与智能压缩显示开关，Codex 原生和持续记忆不显示', async () => {
     expect(switchRow()).not.toBeNull();
@@ -235,9 +244,11 @@ describe('SmartCompactPicker background compaction', () => {
     await click('[data-strategy="codex-native"]');
     expect(switchRow()).toBeNull();
     expect(ratioRow()).toBeNull();
+    expect(nativeRow()).toBeNull();
 
     await click('[data-strategy="continuous-memory"]');
     expect(switchRow()).toBeNull();
+    expect(nativeRow()).toBeNull();
     expect(q('[data-continuous-memory-trigger]')).not.toBeNull();
   });
 
@@ -251,5 +262,27 @@ describe('SmartCompactPicker background compaction', () => {
     expect(stepper?.getAttribute('data-step')).toBe('5');
     await click('[data-settings-row="runtime.background-compaction-ratio"] [data-step-up]');
     expect((harness.store.state.backgroundCompaction as BackgroundCompaction).ratio).toBe(0.7);
+  });
+
+  it('打开后出现 Claude 原生压缩子选项，默认关，点开写回 claudeNative', async () => {
+    expect(nativeRow()).toBeNull();
+
+    await click('[data-background-switch="true"]');
+    const row = nativeRow();
+    expect(row).not.toBeNull();
+    expect(ratioRow()?.nextElementSibling).toBe(row);
+    expect(row?.textContent).toContain('Claude native compaction (experimental)');
+    expect(row?.textContent).toContain("Requests that carry the block don't use message threads.");
+    expect(row?.querySelector('[role="switch"]')?.getAttribute('aria-checked')).toBe('false');
+    expect(compaction().claudeNative).toBe(false);
+
+    await click(
+      '[data-settings-row="runtime.background-compaction-claude-native"] [role="switch"]'
+    );
+    expect(compaction()).toEqual({ enabled: true, ratio: 0.65, claudeNative: true });
+
+    await click('[data-settings-row="runtime.background-compaction"] [role="switch"]');
+    expect(nativeRow()).toBeNull();
+    expect(ratioRow()).toBeNull();
   });
 });
