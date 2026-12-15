@@ -70,6 +70,7 @@ describe('handleImportProjectSessions', () => {
       return id;
     };
     const sessions = new AgentSessionIndex({ readSettings: () => null });
+    const forking = new Set<string>();
     const ports: ImportProjectSessionsPorts = {
       sessionDir: path.join(root, 'sessions'),
       durableFiles: [],
@@ -90,7 +91,7 @@ describe('handleImportProjectSessions', () => {
       moveConversations: (requests, targetId) => registry.moveConversations(requests, targetId),
       isRunning: (id) => sessions.workspaceTreeRunning(id) || sessions.btwTreeRunning(id),
       worktreeBusy: () => false,
-      forkPending: () => false,
+      forkPending: (id) => forking.has(id),
       readConversations: () => rows,
       patchProjectIds: (ids, targetProjectId) => {
         rowPatches += 1;
@@ -116,6 +117,7 @@ describe('handleImportProjectSessions', () => {
       sessions,
       importInto,
       owner,
+      markForking: (id: string) => forking.add(id),
       ports,
       broadcasts: () => broadcasts,
       rowPatches: () => rowPatches,
@@ -201,6 +203,24 @@ describe('handleImportProjectSessions', () => {
     });
     expect(env.owner(busy)).toBe(env.projectA.projectId);
     expect(env.rows[busy].projectId).toBe(env.projectA.projectId);
+    expect(env.owner(idle)).toBe(env.projectB.projectId);
+  });
+
+  it('skips and reports a conversation whose branch is still being created', async () => {
+    const env = setup();
+    const idle = env.create('idle', env.projectA);
+    const forking = env.create('forking', env.projectA);
+    env.markForking(forking);
+    const result = await env.importInto(env.projectA, env.projectB);
+    expect(result).toEqual({
+      ok: true,
+      mode: 'move',
+      imported: [idle],
+      skipped: [{ conversationId: forking, error: 'fork-pending' }],
+      sourceEmpty: false,
+    });
+    expect(env.owner(forking)).toBe(env.projectA.projectId);
+    expect(env.rows[forking].projectId).toBe(env.projectA.projectId);
     expect(env.owner(idle)).toBe(env.projectB.projectId);
   });
 
