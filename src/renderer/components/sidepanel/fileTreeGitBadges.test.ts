@@ -4,6 +4,7 @@ import { buildFileTreeGitBadges, NO_GIT_BADGES } from './fileTreeGitBadges';
 
 const status = (unstaged: GitFile[] = [], staged: GitFile[] = []) => ({
   ok: true as const,
+  prefix: '',
   branch: 'main',
   head: 'abc',
   upstream: null,

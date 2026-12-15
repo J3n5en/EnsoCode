@@ -128,6 +128,7 @@ const dirs: Record<string, FilesDirEntry[]> = {
 
 const statusWith = (unstaged: GitFile[] = [], staged: GitFile[] = []) => ({
   ok: true,
+  prefix: '',
   branch: 'main',
   head: 'abc',
   upstream: null,

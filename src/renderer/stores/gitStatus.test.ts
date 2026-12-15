@@ -31,6 +31,7 @@ function GitStatusProbe({
 
 const snapshot = (path: string): GitStatusResult => ({
   ok: true,
+  prefix: '',
   branch: 'main',
   head: 'abc',
   upstream: null,

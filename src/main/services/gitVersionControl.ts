@@ -136,9 +136,13 @@ function afterFields(record: string, count: number): string {
   return record.slice(offset);
 }
 
-export function parseGitStatus(output: string): Extract<GitStatusResult, { ok: true }> {
+export function parseGitStatus(
+  output: string,
+  prefix = ''
+): Extract<GitStatusResult, { ok: true }> {
   const result: Extract<GitStatusResult, { ok: true }> = {
     ok: true,
+    prefix,
     branch: null,
     head: null,
     upstream: null,
@@ -198,13 +202,17 @@ function validateHash(hash: string): void {
 export class GitRepository {
   private constructor(
     readonly cwd: string,
-    private readonly authorize: () => void
+    private readonly authorize: () => void,
+    /** 打开时的目录相对仓库顶层的路径，status 带给文件树换算路径 */
+    private readonly prefix: string
   ) {}
 
   static async open(cwd: string, authorize: () => void = () => {}): Promise<GitRepository> {
-    const root = withoutNewline(await text(cwd, ['rev-parse', '--show-toplevel']));
+    const [root = '', prefix = ''] = (
+      await text(cwd, ['rev-parse', '--show-toplevel', '--show-prefix'])
+    ).split(/\r?\n/);
     authorize();
-    return new GitRepository(realpathSync(root), authorize);
+    return new GitRepository(realpathSync(root), authorize, prefix.replace(/\/$/, ''));
   }
 
   private write(args: string[]): Promise<Buffer> {
@@ -224,7 +232,7 @@ export class GitRepository {
       '--untracked-files=all',
       '--no-renames',
       '--ignore-submodules=none',
-    ]).then(parseGitStatus);
+    ]).then((output) => parseGitStatus(output, this.prefix));
   }
 
   private checkPath(file: string): string {
