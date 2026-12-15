@@ -33,6 +33,21 @@ describe('secretary tools', () => {
     }
   });
 
+  // 可选数组必须能写成 []：minItems: 1 只剩两条路，填个假路径或整段省略，模型常选前者
+  it('可选数组允许空数组，不逼模型用占位符凑数', () => {
+    for (const tool of createSecretaryTools(invoker().port)) {
+      const schema = tool.parameters as unknown as {
+        properties: Record<string, { type?: string; minItems?: number }>;
+        required?: string[];
+      };
+      const required = new Set(schema.required ?? []);
+      for (const [key, property] of Object.entries(schema.properties)) {
+        if (required.has(key) || property.type !== 'array') continue;
+        expect(property.minItems, `${tool.name}.${key}`).toBeUndefined();
+      }
+    }
+  });
+
   it('session_send 的 mode 只允许 queue 与 steer，session_stop 的 clearQueue 是布尔', () => {
     const tools = createSecretaryTools(invoker().port);
     const schemaOf = (name: string) =>
@@ -253,6 +268,67 @@ describe('secretary tools', () => {
     ).toEqual({ addressAs: null, dailyBriefAt: null });
     // 非对象原样返回，交给 schema 拒绝
     expect(normalizeSecretaryParams('project_list', 'nope')).toBe('nope');
+  });
+
+  // GPT 系模型（openai-responses）会把可选参数填成 "_"：那不是内容，等同没传
+  it('占位符 "_" 与空数组等同没传，合法值与非法路径都不受影响', () => {
+    expect(
+      normalizeSecretaryParams('session_send', {
+        conversationId: 'c1',
+        message: 'hi',
+        attachments: ['_'],
+      })
+    ).toEqual({ conversationId: 'c1', message: 'hi' });
+    // 空数组也是「没有附件」
+    expect(
+      normalizeSecretaryParams('session_send', {
+        conversationId: 'c1',
+        message: 'hi',
+        attachments: [],
+      })
+    ).toEqual({ conversationId: 'c1', message: 'hi' });
+    // 混着来时只丢占位符，合法路径原样保留
+    expect(
+      normalizeSecretaryParams('session_create', {
+        projectId: 'p1',
+        prompt: 'x',
+        attachments: ['_', ' /tmp/a.png ', ''],
+      })
+    ).toEqual({ projectId: 'p1', prompt: 'x', attachments: ['/tmp/a.png'] });
+    // 可选字符串字段同理：presetId / checkout / branch
+    expect(
+      normalizeSecretaryParams('session_create', {
+        projectId: 'p1',
+        prompt: 'x',
+        presetId: '_',
+        checkout: ' _ ',
+        branch: '_',
+      })
+    ).toEqual({ projectId: 'p1', prompt: 'x' });
+    expect(
+      normalizeSecretaryParams('session_read', { conversationId: 'c1', entryId: '_' })
+    ).toEqual({ conversationId: 'c1' });
+    expect(
+      normalizeSecretaryParams('session_archive', { conversationId: 'c1', ids: ['_', 's1'] })
+    ).toEqual({ conversationId: 'c1', ids: ['s1'] });
+    expect(
+      normalizeSecretaryParams('session_archive', { conversationId: 'c1', ids: ['_'] })
+    ).toEqual({ conversationId: 'c1' });
+    // 相对路径不是占位符：原样送去 Main 的路径校验拒绝，别在这里悄悄改成「没传」
+    expect(
+      normalizeSecretaryParams('session_send', {
+        conversationId: 'c1',
+        message: 'hi',
+        attachments: ['shots/a.png'],
+      })
+    ).toEqual({ conversationId: 'c1', message: 'hi', attachments: ['shots/a.png'] });
+    // 占位符只在参数位上算占位符，正文里的下划线照旧
+    expect(
+      normalizeSecretaryParams('session_send', {
+        conversationId: 'c1',
+        message: '按 a_b 命名',
+      })
+    ).toEqual({ conversationId: 'c1', message: '按 a_b 命名' });
   });
 
   it('只读核实工具的别名、snake_case 与数字在 schema 校验前归一化', () => {
