@@ -20,16 +20,26 @@ vi.mock('electron', () => ({
   BaseWindow: { getAllWindows: () => [{}], getFocusedWindow: () => null },
   BrowserWindow: { getAllWindows: () => [{}] },
 }));
-vi.mock('electron-updater', () => ({
-  default: {
-    autoUpdater: Object.assign(m.updater, {
-      on: (event: string, handler: (...args: unknown[]) => void) => m.handlers.set(event, handler),
-      checkForUpdates: vi.fn(),
-      downloadUpdate: m.download,
-      quitAndInstall: vi.fn(),
-    }),
-  },
-}));
+vi.mock('electron-updater', () => {
+  class CancellationToken {
+    cancelled = false;
+    cancel() {
+      this.cancelled = true;
+    }
+  }
+  return {
+    default: {
+      CancellationToken,
+      autoUpdater: Object.assign(m.updater, {
+        on: (event: string, handler: (...args: unknown[]) => void) =>
+          m.handlers.set(event, handler),
+        checkForUpdates: vi.fn(),
+        downloadUpdate: m.download,
+        quitAndInstall: vi.fn(),
+      }),
+    },
+  };
+});
 vi.mock('./localBuildInstall', async (importActual) => ({
   ...(await importActual<typeof import('./localBuildInstall')>()),
   inspectAppSignature: m.inspect,

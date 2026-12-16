@@ -31,14 +31,23 @@ import {
   isCodeSignatureError,
   manualInstallFor,
 } from './localBuildInstall';
+import {
+  clearUpdateRetry,
+  MAX_AUTO_ATTEMPTS,
+  readUpdateRetry,
+  retryDelayMs,
+  type UpdateRetryRecord,
+  writeUpdateRetry,
+} from './retryBackoff';
 import { ensureFallbackUpdateConfig } from './updateFeed';
 
-const { autoUpdater } = electronUpdater;
+const { autoUpdater, CancellationToken } = electronUpdater;
 
 // 周期检查:4 小时
 const CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
-// 已下载但还没装时的复查间隔：退出时静默安装是同步的，只能在应用还开着的时候把旧包换掉
-const DOWNLOADED_RECHECK_INTERVAL_MS = 30 * 60 * 1000;
+// 下载停滞判定：已下载字节数（transferred）这么久没变就取消重来。
+// 看的是「有没有进展」而不是速度：慢但一直在动的下载不能被误杀
+const DOWNLOAD_STALL_TIMEOUT_MS = 5 * 60 * 1000;
 // focus 检查最小间隔:30 分钟
 const MIN_FOCUS_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 // 安装前复查远端的等待上限：网络卡住不该让「重启更新」一直没反应
@@ -89,6 +98,14 @@ class AutoUpdaterService {
    * 再把同一份 zip 交给 Squirrel.Mac，前一次还在跑的 ditto 被清掉就报 ENOENT 的假失败。
    */
   private handoffsInFlight = 0;
+  /** 下载停滞看门狗：transferred 一段时间没变就取消这次下载 */
+  private stallTimer: NodeJS.Timeout | null = null;
+  private downloadTransferred = -1;
+  /** 当前这次下载的取消句柄（手动下载自己建的，或自动下载时 electron-updater 给的） */
+  private cancelToken: electronUpdater.CancellationToken | null = null;
+  private retryTimer: NodeJS.Timeout | null = null;
+  /** 同一目标版本的连续下载失败记账（落盘，跨重启生效） */
+  private retry: UpdateRetryRecord | null = null;
 
   init(
     window: BaseWindow,
@@ -99,6 +116,7 @@ class AutoUpdaterService {
     this.mainWindow = window;
     this.autoRestartMode = autoRestartMode;
     applyUpdateChannel(autoUpdater, channel);
+    this.loadPersistedRetry();
 
     if (is.dev) {
       autoUpdater.logger = console;
@@ -108,18 +126,25 @@ class AutoUpdaterService {
     autoUpdater.on('checking-for-update', () => this.sendStatus({ status: 'checking' }));
     autoUpdater.on('update-available', (info) => {
       this.availableInfo = info;
+      // 远端换了版本：之前那个版本的失败次数和退避不再算数
+      if (this.retry && this.retry.version !== info.version) this.resetRetry();
       // 自动下载紧接着就会把包交给原生安装器：从这里到 update-downloaded / error 之间不再问远端
       if (autoUpdater.autoDownload) this.beginHandoff();
+      // 这一版已经连续失败到上限：别用「发现新版本」盖掉失败说明和「重试」按钮
+      if (this.retry?.version === info.version && this.isRetryExhausted()) return;
       this.sendStatus({
         status: 'available',
         info: projectInfo(info),
         ...(this.manualInstallOnly ? { manualInstall: manualInstallFor(info, process.arch) } : {}),
       });
     });
-    autoUpdater.on('update-not-available', (info) =>
-      this.sendStatus({ status: 'not-available', info: projectInfo(info) })
-    );
+    autoUpdater.on('update-not-available', (info) => {
+      // 下载失败的那一版远端已经不再提供
+      if (this.retry && this.retry.version !== info.version) this.resetRetry();
+      this.sendStatus({ status: 'not-available', info: projectInfo(info) });
+    });
     autoUpdater.on('download-progress', (progress) => {
+      this.noteDownloadProgress(progress.transferred, progress.total);
       this.sendStatus({
         status: 'downloading',
         progress: {
@@ -135,6 +160,9 @@ class AutoUpdaterService {
     });
     autoUpdater.on('update-downloaded', (info) => {
       this.settleHandoff();
+      this.clearStallWatchdog();
+      this.cancelToken = null;
+      this.resetRetry();
       // 复查时 electron-updater 会把手里这个包按 sha512 再校验一遍，然后照样发一次 update-downloaded：
       // 同一个版本不要重置空闲计时，也不要把用户关掉的横幅又弹回来
       if (this.updateDownloaded && this.downloadedInfo?.version === info.version) return;
@@ -144,9 +172,8 @@ class AutoUpdaterService {
       this.superseded = undefined;
       // 上一个包被安装器拒绝时关掉了退出安装；新下载的包恢复按设置
       this.applyAutoDownload();
-      // 不再发别的状态（见 sendStatus），但仍要复查：远端可能已经有更高的版本，
-      // 别让「重启更新」和退出时的静默安装把手里这个旧包装上
-      if (this.autoUpdateEnabled) this.startCheckTimer(DOWNLOADED_RECHECK_INTERVAL_MS);
+      // 下载完成后不再自动问远端（内测渠道一出新版就会把手里的包换掉、反复提示）；
+      // 用户点「重启更新」时 install() 仍会先复查一次，不会装上过期的包
       this.downloadedInfo = projectInfo(info);
       this.sendStatus({ status: 'downloaded', info: this.downloadedInfo });
       this.notifyIdleStateChanged();
@@ -161,22 +188,31 @@ class AutoUpdaterService {
         console.warn(`[updater] 已被后续交接取代的 Squirrel 解档错误，忽略: ${error.message}`);
         return;
       }
+      this.clearStallWatchdog();
+      this.cancelToken = null;
       const installing = this.quittingForUpdate;
       const errorKind = classifyUpdateCheckError(error);
       const manualInstall =
         this.localBuild && isCodeSignatureError(error.message)
           ? this.fallBackToManualInstall()
           : undefined;
+      const targetVersion = this.superseded?.to ?? this.availableInfo?.version;
+      const wasDownloaded = this.updateDownloaded;
       // 重新下载新版本失败：这一轮不再是「重新下载」，状态交给下面的错误提示
       this.superseded = undefined;
       // 下载完成之后检查已停，错误只会来自原生安装器（如 Squirrel 校验签名失败）：
       // 已下载的包装不上，撤掉待重启状态，否则错误被 downloaded 吞掉、「重启更新」点了没反应
       if (this.updateDownloaded && !installing) this.dropDownloadedUpdate();
+      // 检查/下载失败记一次账并退避；安装器拒装、渠道元数据缺失各有自己的处理
+      if (!installing && !wasDownloaded && errorKind !== 'channel-metadata-missing') {
+        this.recordAttemptFailure(targetVersion);
+      }
       this.sendStatus({
         status: 'error',
         error: error.message,
         ...(errorKind ? { errorKind } : {}),
         ...(manualInstall ? { manualInstall } : {}),
+        ...(this.isRetryExhausted() ? { downloadRetryExhausted: true } : {}),
       });
       if (errorKind === 'channel-metadata-missing') this.scheduleChannelFileRetry();
       if (installing) this.recoverFailedInstall(error.message);
@@ -303,11 +339,129 @@ class AutoUpdaterService {
   /** 下载开始（electron-updater 按 autoDownload 起的，或用户点下载）：之后它会把包交给原生安装器 */
   private beginHandoff(): void {
     this.handoffsInFlight += 1;
+    this.downloadTransferred = -1;
+    this.armStallWatchdog();
   }
 
   /** 这次交接有结果了（原生安装器收下，或下载/交接报错） */
   private settleHandoff(): void {
     if (this.handoffsInFlight > 0) this.handoffsInFlight -= 1;
+  }
+
+  /** 进度有变化才续命：慢但在动的下载不会被判停滞 */
+  private noteDownloadProgress(transferred: number, total: number): void {
+    // 字节已经下完：之后交给原生安装器不再有进度事件，不能当成网络停滞
+    if (total > 0 && transferred >= total) {
+      this.clearStallWatchdog();
+      return;
+    }
+    if (transferred !== this.downloadTransferred) {
+      this.downloadTransferred = transferred;
+      this.armStallWatchdog();
+    } else if (!this.stallTimer) {
+      this.armStallWatchdog();
+    }
+  }
+
+  private armStallWatchdog(): void {
+    this.clearStallWatchdog();
+    this.stallTimer = setTimeout(() => this.abortStalledDownload(), DOWNLOAD_STALL_TIMEOUT_MS);
+    this.stallTimer.unref?.();
+  }
+
+  private clearStallWatchdog(): void {
+    if (!this.stallTimer) return;
+    clearTimeout(this.stallTimer);
+    this.stallTimer = null;
+  }
+
+  /**
+   * 下载停滞：取消这次下载并按失败处理。
+   * electron-updater 对取消（CancellationError）不发 error 事件，失败记账和状态只能在这里做。
+   */
+  private abortStalledDownload(): void {
+    this.stallTimer = null;
+    const token = this.cancelToken;
+    this.cancelToken = null;
+    if (this.handoffsInFlight === 0 && !token) return;
+    token?.cancel();
+    this.settleHandoff();
+    const version = this.superseded?.to ?? this.availableInfo?.version;
+    this.superseded = undefined;
+    console.warn(
+      `[updater] 下载 ${version ?? ''} 超过 ${DOWNLOAD_STALL_TIMEOUT_MS / 60_000} 分钟没有进展，已取消`
+    );
+    this.recordAttemptFailure(version);
+    this.sendStatus({
+      status: 'error',
+      error: 'Download stalled: no progress for 5 minutes',
+      ...(this.isRetryExhausted() ? { downloadRetryExhausted: true } : {}),
+    });
+  }
+
+  /** 上次运行留下的失败记账：目标版本已经装上（或比不了）就作废 */
+  private loadPersistedRetry(): void {
+    try {
+      const dir = app.getPath('userData');
+      const record = readUpdateRetry(dir);
+      if (record && compareReleaseVersions(record.version, app.getVersion()) === 1) {
+        this.retry = record;
+      } else if (record) {
+        clearUpdateRetry(dir);
+      }
+    } catch (error) {
+      console.warn('[updater] 读取下载失败记录失败:', error);
+    }
+  }
+
+  private isRetryExhausted(): boolean {
+    return this.retry !== null && this.retry.failures >= MAX_AUTO_ATTEMPTS;
+  }
+
+  private recordAttemptFailure(version: string | undefined): void {
+    const target = version ?? this.retry?.version;
+    if (!target) return;
+    const failures = this.retry?.version === target ? this.retry.failures + 1 : 1;
+    this.retry = {
+      version: target,
+      failures,
+      nextAttemptAt: Date.now() + Math.min(retryDelayMs(failures), CHECK_INTERVAL_MS),
+    };
+    try {
+      writeUpdateRetry(app.getPath('userData'), this.retry);
+    } catch (error) {
+      console.warn('[updater] 写入下载失败记录失败:', error);
+    }
+    this.scheduleRetryTimer();
+  }
+
+  /** 退避到点后再自动试一次；到上限后 runScheduledCheck 只做版本复查，不会自动重下这一版 */
+  private scheduleRetryTimer(): void {
+    this.clearRetryTimer();
+    if (!this.autoUpdateEnabled || !this.retry) return;
+    const delay = this.retry.nextAttemptAt - Date.now();
+    if (delay <= 0) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      this.runScheduledCheck();
+    }, delay);
+    this.retryTimer.unref?.();
+  }
+
+  private clearRetryTimer(): void {
+    if (!this.retryTimer) return;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+  }
+
+  private resetRetry(): void {
+    this.clearRetryTimer();
+    this.retry = null;
+    try {
+      clearUpdateRetry(app.getPath('userData'));
+    } catch (error) {
+      console.warn('[updater] 清除下载失败记录失败:', error);
+    }
   }
 
   /**
@@ -318,7 +472,7 @@ class AutoUpdaterService {
    * @returns 是否因为远端有更高版本而撤掉了手里这个包
    */
   private revalidateDownloadedUpdate(): Promise<boolean> {
-    // 定时复查和「重启更新」可能同时来：共用同一趟，两个调用拿到同一个结论
+    // 安装前复查和手动重启可能同时来：共用同一趟，两个调用拿到同一个结论
     this.revalidatePromise ??= this.doRevalidateDownloadedUpdate().finally(() => {
       this.revalidatePromise = null;
     });
@@ -395,11 +549,26 @@ class AutoUpdaterService {
     if (this.handoffsInFlight > 0) return;
     this.beginHandoff();
     const countAfterBegin = this.handoffsInFlight;
-    void Promise.resolve(autoUpdater.downloadUpdate()).catch((error: unknown) => {
-      // 失败时 electron-updater 自己发 error（闸门在那边放）；没有事件可等的拒绝在这里兜
-      this.settleHandoffOnceUnsettled(countAfterBegin);
-      console.error('[updater] 下载最新版失败:', error);
-    });
+    const token = new CancellationToken();
+    this.cancelToken = token;
+    void Promise.resolve(autoUpdater.downloadUpdate(token)).then(
+      () => this.finishDownload(token),
+      (error: unknown) => {
+        this.finishDownload(token);
+        // 失败时 electron-updater 自己发 error（闸门在那边放）；没有事件可等的拒绝在这里兜
+        this.settleHandoffOnceUnsettled(countAfterBegin);
+        // 停滞看门狗取消的：失败已经在那边报过
+        if (token.cancelled) return;
+        console.error('[updater] 下载最新版失败:', error);
+      }
+    );
+  }
+
+  /** 这次下载的字节阶段结束了（成功、失败或被取消）：撤掉它的看门狗和取消句柄 */
+  private finishDownload(token: electronUpdater.CancellationToken): void {
+    if (this.cancelToken !== token) return;
+    this.cancelToken = null;
+    this.clearStallWatchdog();
   }
 
   /** 只在没有别处放过这次交接时才放：error 事件已经放过的不要重复扣 */
@@ -408,8 +577,10 @@ class AutoUpdaterService {
   }
 
   private sendStatus(status: UpdateStatus): void {
-    // 下载完成后不再发别的状态,避免更新提示被后续检查冲掉
-    if (this.updateDownloaded && status.status !== 'downloaded') return;
+    // 下载完成后不再发别的状态,避免更新提示被后续检查冲掉；失败照发，不能吞掉
+    if (this.updateDownloaded && status.status !== 'downloaded' && status.status !== 'error') {
+      return;
+    }
     this.lastStatus = status;
     // 远端界面也要收到：它们能替宿主检查、下载、重启安装
     sendToAllWindows(IPC_CHANNELS.UPDATER_STATUS, status);
@@ -419,7 +590,9 @@ class AutoUpdaterService {
     return this.lastStatus;
   }
 
-  async checkForUpdates(): Promise<UpdateCheckResult> {
+  /** manual：用户点的检查/重试，清掉失败次数与退避，按全新的一轮来 */
+  async checkForUpdates(options: { manual?: boolean } = {}): Promise<UpdateCheckResult> {
+    if (options.manual) this.resetRetry();
     if (this.updateDownloaded) return { ok: true, status: 'downloaded' };
     // 下载/交接在途：这时再问远端，electron-updater 会把同一个包再下一次、二次交接，见 handoffsInFlight
     if (this.handoffsInFlight > 0) return { ok: true, status: 'available' };
@@ -427,6 +600,7 @@ class AutoUpdaterService {
       this.lastCheckTime = Date.now();
       if (this.localBuildReady) await this.localBuildReady;
       const result = await autoUpdater.checkForUpdates();
+      this.captureAutoDownload(result);
       const version = result?.updateInfo?.version;
       this.channelFileRetries = 0;
       if (typeof version === 'string' && isNewerRelease(version, app.getVersion())) {
@@ -440,6 +614,26 @@ class AutoUpdaterService {
     }
   }
 
+  /** 自动下载由 electron-updater 在检查里起：拿住它的取消句柄给看门狗用，拒绝也接住，不成未处理的 rejection */
+  private captureAutoDownload(
+    result: Awaited<ReturnType<typeof autoUpdater.checkForUpdates>>
+  ): void {
+    if (!result?.downloadPromise) return;
+    const token = result.cancellationToken ?? null;
+    this.cancelToken = token;
+    void Promise.resolve(result.downloadPromise).then(
+      () => {
+        if (token) this.finishDownload(token);
+      },
+      (error: unknown) => {
+        if (token) this.finishDownload(token);
+        // 失败已由 error 事件处理；被停滞看门狗取消的也已经报过
+        if (token?.cancelled) return;
+        console.warn('[updater] 自动下载失败:', error);
+      }
+    );
+  }
+
   /**
    * 渠道元数据暂时取不到（最新构建还在发布、CDN/网络中间层回了 404）：短延后重试几次。
    * 连续失败到上限就不再补，回落到常规周期，避免长期失效时一直打 GitHub。
@@ -450,7 +644,7 @@ class AutoUpdaterService {
     this.channelFileRetries += 1;
     this.channelFileRetryTimer = setTimeout(() => {
       this.channelFileRetryTimer = null;
-      if (this.autoUpdateEnabled) void this.checkForUpdates();
+      this.runScheduledCheck();
     }, CHANNEL_FILE_RETRY_MS);
   }
 
@@ -462,13 +656,42 @@ class AutoUpdaterService {
     this.channelFileRetries = 0;
   }
 
-  /** 定时与窗口聚焦都走这里：手里已经有下载好的包时，要问的是「它是不是已经过时了」 */
+  /**
+   * 所有自动检查（周期、窗口聚焦、启动、退避重试、渠道元数据重试）的唯一入口。
+   * 已下载就不再问远端（安装前 install() 会复查）；退避没到点不问；
+   * 这一版连续失败到上限后只看远端有没有更新的版本，不再自动重下这一版。
+   */
   private runScheduledCheck(): void {
-    if (this.updateDownloaded) {
-      void this.revalidateDownloadedUpdate();
+    if (!this.autoUpdateEnabled || this.updateDownloaded) return;
+    if (this.retry && Date.now() < this.retry.nextAttemptAt) return;
+    if (this.isRetryExhausted()) void this.checkForNewVersionOnly();
+    else void this.checkForUpdates();
+  }
+
+  /** 只问版本号：远端换了更新的版本才自动下载，失败到上限的那一版不再碰 */
+  private async checkForNewVersionOnly(): Promise<void> {
+    if (this.handoffsInFlight > 0) return;
+    const failedVersion = this.retry?.version;
+    const autoDownload = autoUpdater.autoDownload;
+    autoUpdater.autoDownload = false;
+    try {
+      await this.checkForUpdates();
+    } finally {
+      autoUpdater.autoDownload = autoDownload;
+    }
+    const found = this.availableInfo?.version;
+    if (
+      !autoDownload ||
+      !this.autoUpdateEnabled ||
+      this.updateDownloaded ||
+      this.handoffsInFlight > 0 ||
+      !found ||
+      found === failedVersion
+    ) {
       return;
     }
-    void this.checkForUpdates();
+    this.sendStatus({ status: 'downloading', info: { version: found } });
+    this.startDownload();
   }
 
   private startCheckTimer(intervalMs: number): void {
@@ -476,16 +699,24 @@ class AutoUpdaterService {
     this.checkIntervalId = setInterval(() => this.runScheduledCheck(), intervalMs);
   }
 
+  /** 用户点下载/重试：不受自动重试上限限制，失败次数清零 */
   async downloadUpdate(): Promise<void> {
     if (this.manualInstallOnly) return;
     // 已经在下载/交接：electron-updater 会复用同一次下载，别在这里再加一次交接
     if (this.handoffsInFlight > 0) return;
+    this.resetRetry();
     this.beginHandoff();
     const countAfterBegin = this.handoffsInFlight;
+    const token = new CancellationToken();
+    this.cancelToken = token;
     try {
-      await autoUpdater.downloadUpdate();
+      await autoUpdater.downloadUpdate(token);
+      this.finishDownload(token);
     } catch (error) {
+      this.finishDownload(token);
       this.settleHandoffOnceUnsettled(countAfterBegin);
+      // 停滞看门狗取消的：失败已经报过，再抛只会在渲染层多一条未处理的拒绝
+      if (token.cancelled) return;
       console.error('Failed to download update:', error);
       throw error;
     }
@@ -533,15 +764,20 @@ class AutoUpdaterService {
   setAutoUpdateEnabled(enabled: boolean): void {
     this.autoUpdateEnabled = enabled;
     this.applyAutoDownload();
-    if (!enabled) this.clearChannelFileRetry();
+    if (!enabled) {
+      this.clearChannelFileRetry();
+      this.clearRetryTimer();
+    }
     if (enabled) {
       if (!this.checkIntervalId) {
         this.startCheckTimer(CHECK_INTERVAL_MS);
       }
+      // 重启后接上落盘的退避
+      this.scheduleRetryTimer();
       if (this.initialCheckTimer) clearTimeout(this.initialCheckTimer);
       this.initialCheckTimer = setTimeout(() => {
         this.initialCheckTimer = null;
-        void this.checkForUpdates();
+        this.runScheduledCheck();
       }, 3000);
     } else {
       if (this.checkIntervalId) {
@@ -561,6 +797,7 @@ class AutoUpdaterService {
     applyUpdateChannel(autoUpdater, channel);
     // 换渠道是换一套元数据，重试额度重新给
     this.clearChannelFileRetry();
+    this.resetRetry();
     if (this.autoUpdateEnabled) void this.checkForUpdates();
   }
 

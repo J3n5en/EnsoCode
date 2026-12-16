@@ -20,16 +20,26 @@ vi.mock('electron', () => ({
   autoUpdater: { on: vi.fn() },
   dialog: { showMessageBox: vi.fn() },
 }));
-vi.mock('electron-updater', () => ({
-  default: {
-    autoUpdater: {
-      on: (event: string, handler: (...args: unknown[]) => void) => m.handlers.set(event, handler),
-      checkForUpdates: () => m.check(),
-      downloadUpdate: vi.fn(),
-      quitAndInstall: vi.fn(),
+vi.mock('electron-updater', () => {
+  class CancellationToken {
+    cancelled = false;
+    cancel() {
+      this.cancelled = true;
+    }
+  }
+  return {
+    default: {
+      CancellationToken,
+      autoUpdater: {
+        on: (event: string, handler: (...args: unknown[]) => void) =>
+          m.handlers.set(event, handler),
+        checkForUpdates: () => m.check(),
+        downloadUpdate: vi.fn(),
+        quitAndInstall: vi.fn(),
+      },
     },
-  },
-}));
+  };
+});
 vi.mock('../../ipc/sessionIndex', () => ({ needsQuitCheckpoint: () => false }));
 vi.mock('../../ipc/settings', () => ({
   flushSettings: vi.fn(),

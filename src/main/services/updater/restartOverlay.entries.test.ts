@@ -21,16 +21,25 @@ vi.mock('electron', () => ({
     on: vi.fn(),
   },
 }));
-vi.mock('electron-updater', () => ({
-  default: {
-    autoUpdater: {
-      on: (event: string, handler: (...args: unknown[]) => void) =>
-        m.updaterEvents.set(event, handler),
-      quitAndInstall: m.quitAndInstall,
-      checkForUpdates: vi.fn(),
+vi.mock('electron-updater', () => {
+  class CancellationToken {
+    cancelled = false;
+    cancel() {
+      this.cancelled = true;
+    }
+  }
+  return {
+    default: {
+      CancellationToken,
+      autoUpdater: {
+        on: (event: string, handler: (...args: unknown[]) => void) =>
+          m.updaterEvents.set(event, handler),
+        quitAndInstall: m.quitAndInstall,
+        checkForUpdates: vi.fn(),
+      },
     },
-  },
-}));
+  };
+});
 vi.mock('../../windows/createAppWindow', () => ({
   sendToWindow: (_win: unknown, channel: string, payload: unknown) => {
     if (channel === 'app:restart-waiting') m.overlays.push(payload as RestartOverlayState | null);

@@ -1,6 +1,6 @@
 import type { UpdaterState, UpdateStatus } from '@shared/types/updater';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Download, RotateCw, X } from 'lucide-react';
+import { Download, RotateCw, WifiOff, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { heightVariants, heightVariantsReduced, usePrefersReducedMotion } from '@/lib/motion';
@@ -62,10 +62,14 @@ export function UpdateBanner() {
     />
   );
   const isAvailable = status.status === 'available' && host === 'desktop';
+  const retryExhausted = status.status === 'error' && status.downloadRetryExhausted === true;
   const visible =
     !dismissed &&
     !installPending &&
-    (status.status === 'downloaded' || status.status === 'downloading' || isAvailable);
+    (status.status === 'downloaded' ||
+      status.status === 'downloading' ||
+      isAvailable ||
+      retryExhausted);
   const version = status.info?.version;
   const isDownloaded = status.status === 'downloaded';
   const manualInstall = isAvailable ? status.manualInstall : undefined;
@@ -83,39 +87,45 @@ export function UpdateBanner() {
             className="overflow-hidden"
           >
             <BannerBar>
-              {isDownloaded ? (
+              {retryExhausted ? (
+                <WifiOff className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+              ) : isDownloaded ? (
                 <RotateCw className="h-3.5 w-3.5 shrink-0 text-blue-500" />
               ) : (
                 <Download className="h-3.5 w-3.5 shrink-0 animate-pulse text-blue-500" />
               )}
               <span className="min-w-0 flex-1">
-                {isDownloaded
+                {retryExhausted
                   ? t(
-                      'New version {{version}} is downloaded. Restarting waits for the current tool to finish; background commands keep running.',
-                      {
-                        version: version ?? '',
-                      }
+                      'Network connection is unstable: the update download kept failing, so automatic retries are paused. Check your network and click Retry.'
                     )
-                  : manualInstall
+                  : isDownloaded
                     ? t(
-                        "New version {{version}} found. This local build can't install it automatically.",
+                        'New version {{version}} is downloaded. Restarting waits for the current tool to finish; background commands keep running.',
                         {
                           version: version ?? '',
                         }
                       )
-                    : isAvailable
-                      ? t('New version {{version}} found', { version: version ?? '' })
-                      : status.supersededFrom
-                        ? t(
-                            'Found newer version {{version}}, downloading it instead… {{percent}}%',
-                            {
-                              version: version ?? '',
+                    : manualInstall
+                      ? t(
+                          "New version {{version}} found. This local build can't install it automatically.",
+                          {
+                            version: version ?? '',
+                          }
+                        )
+                      : isAvailable
+                        ? t('New version {{version}} found', { version: version ?? '' })
+                        : status.supersededFrom
+                          ? t(
+                              'Found newer version {{version}}, downloading it instead… {{percent}}%',
+                              {
+                                version: version ?? '',
+                                percent: Math.round(status.progress?.percent ?? 0),
+                              }
+                            )
+                          : t('Downloading update… {{percent}}%', {
                               percent: Math.round(status.progress?.percent ?? 0),
-                            }
-                          )
-                        : t('Downloading update… {{percent}}%', {
-                            percent: Math.round(status.progress?.percent ?? 0),
-                          })}
+                            })}
               </span>
               {(isDownloaded || isAvailable) && (
                 <button
@@ -143,6 +153,15 @@ export function UpdateBanner() {
                   className="shrink-0 rounded-md bg-primary px-2.5 py-1 text-primary-foreground transition-colors hover:bg-primary/90"
                 >
                   {t('Restart to update')}
+                </button>
+              )}
+              {retryExhausted && (
+                <button
+                  type="button"
+                  onClick={() => void window.electronAPI.updater.checkForUpdates()}
+                  className="shrink-0 rounded-md bg-primary px-2.5 py-1 text-primary-foreground transition-colors hover:bg-primary/90"
+                >
+                  {t('Retry')}
                 </button>
               )}
               <button
