@@ -79,8 +79,15 @@ export class ServerUpdater {
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private interval: ReturnType<typeof setInterval> | null = null;
   private deferTimer: ReturnType<typeof setTimeout> | null = null;
-  /** npm 还取不到的版本已重试的次数；换版本或下载成功后重新计数 */
-  private npmPending: { version: string; retries: number } | null = null;
+  /**
+   * npm 还取不到的版本：已重试次数与唯一的重试定时器。
+   * 新的失败替换旧定时器；下载成功、目标版本变了、切渠道、stop 时整体作废。
+   */
+  private npmPending: {
+    version: string;
+    retries: number;
+    timer: ReturnType<typeof setTimeout> | null;
+  } | null = null;
 
   constructor(private readonly deps: ServerUpdaterDeps) {}
 
@@ -122,6 +129,12 @@ export class ServerUpdater {
     if (this.interval) clearInterval(this.interval);
     this.interval = null;
     this.clearDeferTimer();
+    this.clearNpmPending();
+  }
+
+  private clearNpmPending(): void {
+    if (this.npmPending?.timer) clearTimeout(this.npmPending.timer);
+    this.npmPending = null;
   }
 
   private clearDeferTimer(): void {
@@ -191,6 +204,7 @@ export class ServerUpdater {
   setChannel(channel: UpdateChannel): void {
     if (channel === this.channel) return;
     this.channel = channel;
+    this.clearNpmPending();
     if (this.downloadedVersion) {
       const invalid = channel === 'stable' ? this.downloadedVersion.includes('-') : false;
       if (invalid || !this.downloadedVersion) this.clearDownloaded();
@@ -211,18 +225,27 @@ export class ServerUpdater {
       try {
         version = await this.fetchLatest();
       } catch (error) {
+        this.latest = null;
+        this.clearNpmPending();
         this.fail(error);
         return;
       }
-      if (!version || compareVersions(version, this.deps.version) <= 0) {
+      // 检查结果是「要下载哪个版本」的唯一来源：没有新版本就清空，旧版本的重试随之作废
+      const newer = version && compareVersions(version, this.deps.version) > 0 ? version : null;
+      this.latest = newer;
+      if (this.npmPending?.version !== newer) this.clearNpmPending();
+      if (!newer) {
         this.setStatus({
           status: 'not-available',
           info: { version: version ?? this.deps.version },
         });
         return;
       }
-      this.latest = version;
-      this.setStatus({ status: 'available', info: { version } });
+      this.setStatus({
+        status: 'available',
+        info: { version: newer },
+        ...(this.npmPending?.timer ? { npmPending: true } : {}),
+      });
       if (this.autoUpdate && this.mode() !== 'manual') await this.fetchUpdate();
     });
   }
@@ -254,7 +277,7 @@ export class ServerUpdater {
       this.fail(error);
       return;
     }
-    this.npmPending = null;
+    this.clearNpmPending();
     this.markDownloaded(version);
     this.notifyIdleStateChanged();
   }
@@ -267,17 +290,20 @@ export class ServerUpdater {
     const delays = this.deps.npmPendingRetryMs ?? NPM_PENDING_RETRY_MS;
     const retries = this.npmPending?.version === version ? this.npmPending.retries : 0;
     const delay = delays[retries];
-    // 用尽后清零：下一次定时检查或手动下载再给一轮完整退避，每轮都有上限
-    this.npmPending = delay === undefined ? null : { version, retries: retries + 1 };
+    // 同一时刻只留一个重试：先撤掉旧定时器；用尽后清零，下一次定时检查或手动下载再给一轮完整退避
+    this.clearNpmPending();
     this.setStatus({
       status: 'available',
       info: { version },
       ...(delay === undefined ? {} : { npmPending: true }),
     });
     if (delay === undefined) return;
-    this.later(delay, () => {
-      if (this.latest === version) void this.downloadUpdate();
-    });
+    const timer = setTimeout(() => {
+      if (this.npmPending) this.npmPending.timer = null;
+      void this.downloadUpdate();
+    }, delay);
+    timer.unref?.();
+    this.npmPending = { version, retries: retries + 1, timer };
   }
 
   private markDownloaded(version: string): void {
