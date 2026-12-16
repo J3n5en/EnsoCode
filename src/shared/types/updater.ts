@@ -32,6 +32,11 @@ export interface UpdateStatus {
    * 渲染层据此说明「为什么点了重启更新却在下载」，而不是让用户以为在重复下同一个包。
    */
   supersededFrom?: string;
+  /**
+   * 服务端：dist-tag 已指向这个版本，但 npm 还解析不到它（publish 后的自动审核或缓存窗口），
+   * 正在按退避自动重试下载。只随 available 出现；不是失败。
+   */
+  npmPending?: boolean;
   error?: string;
   /** error 时可归类的原因；渲染层据此给可读说明，而不是直接甩出 electron-updater 的英文原文 */
   errorKind?: UpdateCheckErrorKind;

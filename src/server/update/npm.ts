@@ -17,8 +17,11 @@ function isInside(child: string, parent: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
 }
 
-/** 只有装在可写的全局 node_modules 下才自更新；npx 缓存、源码目录返回 null */
-export function globalNpmInstaller(appRoot: string): NpmInstaller | null {
+/**
+ * 只有装在可写的全局 node_modules 下才自更新；npx 缓存、源码目录返回 null。
+ * registry 与检查更新同源；预取加 --prefer-online，不拿本机缓存里还没有新版本的旧元数据去解析版本。
+ */
+export function globalNpmInstaller(appRoot: string, registry: string): NpmInstaller | null {
   const npm = npmBin();
   let root: string;
   try {
@@ -31,10 +34,12 @@ export function globalNpmInstaller(appRoot: string): NpmInstaller | null {
     return null;
   }
   const npmRun = async (args: string[]) => {
-    await run(npm, [...args, '--no-fund', '--no-audit'], { timeout: 15 * 60_000 });
+    await run(npm, [...args, '--registry', registry, '--no-fund', '--no-audit'], {
+      timeout: 15 * 60_000,
+    });
   };
   return {
-    prefetch: (spec) => npmRun(['cache', 'add', spec]),
+    prefetch: (spec) => npmRun(['cache', 'add', spec, '--prefer-online']),
     install: (spec) => npmRun(['install', '-g', spec, '--prefer-offline']),
   };
 }
