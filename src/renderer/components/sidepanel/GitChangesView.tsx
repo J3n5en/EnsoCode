@@ -54,7 +54,9 @@ import { usePanelVisibility } from './panelVisibility';
 function readFailureText(failure: GitStatusFailure, t: TFunction): string {
   switch (failure.code) {
     case 'missing-git':
-      return t('Git was not found. Install Git, or set the Git executable path in Settings.');
+      return t(
+        'Git was not found. Install Git, or set the Git executable path in Settings. On macOS, install the command line developer tools (xcode-select --install).'
+      );
     case 'dubious-ownership':
       return `${t('Git refused this repository because it is owned by another user.')} ${failure.message}`;
     case 'not-repo':
