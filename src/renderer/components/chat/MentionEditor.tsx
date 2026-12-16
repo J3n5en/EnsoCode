@@ -208,13 +208,18 @@ function buildChip(
   labels: QuoteLabels
 ): HTMLSpanElement {
   if (segment.type === 'quote') return buildQuoteChip(segment, labels);
+  const chipText =
+    segment.type === 'file' ? (segment.label ?? fileMentionBasename(segment.path)) : segment.label;
   const chip = document.createElement('span');
   chip.contentEditable = 'false';
   chip.dataset.mentionKind = segment.type;
   if (segment.type === 'file') {
     chip.dataset.path = segment.path;
     if (segment.label) chip.dataset.label = segment.label;
-    chip.title = segment.path;
+    chip.title =
+      chipText === fileMentionBasename(segment.path)
+        ? segment.path
+        : `${chipText} · ${segment.path}`;
   } else if (segment.type === 'chat') {
     chip.dataset.label = segment.label;
     chip.dataset.sessionFile = segment.sessionFile;
@@ -239,8 +244,7 @@ function buildChip(
   chip.appendChild(icon);
   const label = document.createElement('span');
   label.className = 'truncate';
-  label.textContent =
-    segment.type === 'file' ? (segment.label ?? fileMentionBasename(segment.path)) : segment.label;
+  label.textContent = chipText;
   chip.appendChild(label);
   return chip;
 }
@@ -1046,7 +1050,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         insertMention: (candidate) => {
           const segment =
             candidate.kind === 'file'
-              ? { type: 'file' as const, path: candidate.relativePath }
+              ? { type: 'file' as const, path: candidate.relativePath, label: candidate.label }
               : candidate.kind === 'chat'
                 ? {
                     type: 'chat' as const,

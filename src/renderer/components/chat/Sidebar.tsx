@@ -102,6 +102,7 @@ import {
   PINNED_DROP_ID,
   pinnedChatDragId,
   projectDragId,
+  projectDragPayload,
   projectGroupDragId,
   routeDrop,
   secretaryDragId,
@@ -3096,12 +3097,7 @@ function SortableProject({
   const { setNodeRef, transform, transition, listeners, isDragging } = useSortable({
     id: projectDragId(project.id),
     disabled: { droppable: activitySorted },
-    data: {
-      type: 'project',
-      projectId: project.id,
-      path: project.path,
-      name: project.name,
-    } satisfies DragPayload,
+    data: projectDragPayload(project),
   });
   return children({
     setNodeRef,

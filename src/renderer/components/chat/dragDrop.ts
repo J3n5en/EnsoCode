@@ -4,6 +4,9 @@
  * onDragEnd 用 routeDrop 把「谁拖到哪」翻译成动作,由 App 层分发执行。
  */
 
+import { projectDisplayName } from '@shared/projectName';
+import type { Project } from '@shared/types';
+
 export const COMPOSER_DROP_ID = 'composer-drop';
 export const PINNED_DROP_ID = 'pinned-drop';
 export const UNGROUPED_GROUP_DROP_ID = 'project-group:__ungrouped__';
@@ -26,7 +29,13 @@ export const activeChatDragId = (conversationId: string): string => `active-chat
 export const secretaryDragId = (id: string): string => `${SECRETARY_PREFIX}${id}`;
 
 export type DragPayload =
-  | { type: 'project'; projectId: string; path: string; name: string }
+  | {
+      type: 'project';
+      projectId: string;
+      path: string;
+      /** 展示名（别名优先） */
+      name: string;
+    }
   | { type: 'project-group'; groupId: string }
   | { type: 'secretary'; secretaryId: string }
   | {
@@ -37,6 +46,16 @@ export type DragPayload =
       pinned: boolean;
     }
   | { type: 'workspace-file'; relativePath: string; name: string };
+
+/** 项目行的拖拽载荷：name 取展示名（别名优先），拖到 Composer 时直接充当 chip 文案 */
+export function projectDragPayload(project: Project): DragPayload {
+  return {
+    type: 'project',
+    projectId: project.id,
+    path: project.path,
+    name: projectDisplayName(project),
+  };
+}
 
 export type DropAction =
   | { kind: 'reorder-projects'; activeId: string; overId: string }
