@@ -56,6 +56,7 @@ import { globalNpmInstaller } from './update/npm';
 import { HEALTHY_AFTER_MS, markUpdateReady, resolveUpdateBoot } from './update/pendingUpdate';
 import { detectRestartMethod, spawnReexec } from './update/reexec';
 import type { ServerUpdater } from './update/serverUpdater';
+import { npmRegistry } from './update/version';
 import { startWeb } from './web';
 import { parseWebConfig, type WebConfig } from './web/config';
 
@@ -70,7 +71,7 @@ async function resolveStartupUpdate(): Promise<void> {
   if (decision.kind === 'none' || decision.kind === 'stale') return;
   if (decision.kind === 'rollback') {
     console.warn(`[server] ${decision.to} 连续 ${3} 次没能起来，回滚到 ${decision.from}`);
-    const npm = globalNpmInstaller(app.getAppPath());
+    const npm = globalNpmInstaller(app.getAppPath(), npmRegistry(process.env));
     if (!npm) {
       console.error('[server] 无法自动回滚（非全局 npm 安装），请手动执行 npm i -g 重装旧版本');
       return;

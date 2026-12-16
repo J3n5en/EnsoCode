@@ -108,6 +108,57 @@ describe('ServerUpdater (npm)', () => {
   });
 });
 
+describe('ServerUpdater：npm 还取不到新版本（发布后审核 / 缓存窗口）', () => {
+  const npmError = (code: 'ETARGET' | 'E404') =>
+    new Error(
+      `Command failed: /usr/bin/npm cache add @ensocode/server@0.3.0 --no-fund --no-audit\nnpm error code ${code}\nnpm error notarget No matching version found for @ensocode/server@0.3.0.\n`
+    );
+  const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  it('ETARGET 不算失败：标记 npm 还在处理，退避后自动重试并下载成功', async () => {
+    npm.prefetch.mockRejectedValueOnce(npmError('ETARGET'));
+    const u = updater({ npmPendingRetryMs: [20] });
+    await u.checkForUpdates();
+    await u.downloadUpdate();
+    expect(statuses.at(-1)).toMatchObject({
+      status: 'available',
+      info: { version: '0.3.0' },
+      npmPending: true,
+    });
+    await vi.waitFor(() =>
+      expect(statuses.at(-1)).toMatchObject({ status: 'downloaded', info: { version: '0.3.0' } })
+    );
+    expect(npm.prefetch).toHaveBeenCalledTimes(2);
+    expect(statuses.some((s) => s.status === 'error')).toBe(false);
+    u.stop();
+  });
+
+  it('E404 同样按未上线处理；重试有次数上限，用尽后停下，不把原始 npm 报错给用户', async () => {
+    npm.prefetch.mockRejectedValue(npmError('E404'));
+    const u = updater({ npmPendingRetryMs: [10, 10] });
+    await u.checkForUpdates();
+    await u.downloadUpdate();
+    await vi.waitFor(() => expect(npm.prefetch).toHaveBeenCalledTimes(3));
+    await sleep(80);
+    expect(npm.prefetch).toHaveBeenCalledTimes(3);
+    expect(statuses.some((s) => s.status === 'error')).toBe(false);
+    expect(statuses.at(-1)).toMatchObject({ status: 'available', info: { version: '0.3.0' } });
+    expect(statuses.at(-1)?.npmPending).toBeFalsy();
+    u.stop();
+  });
+
+  it('其他 npm 错误照常报错，不自动重试', async () => {
+    npm.prefetch.mockRejectedValue(new Error('npm error code EACCES'));
+    const u = updater({ npmPendingRetryMs: [10] });
+    await u.checkForUpdates();
+    await u.downloadUpdate();
+    await sleep(50);
+    expect(npm.prefetch).toHaveBeenCalledOnce();
+    expect(statuses.at(-1)).toMatchObject({ status: 'error' });
+    u.stop();
+  });
+});
+
 describe('ServerUpdater 更新渠道', () => {
   it('默认 stable 渠道：只查 latest dist-tag，看不到 beta', async () => {
     const fetch = tags('0.3.0', '0.3.1-beta.5');

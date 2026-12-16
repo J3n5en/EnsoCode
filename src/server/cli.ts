@@ -139,6 +139,9 @@ async function pair(socketPath: string): Promise<void> {
   }
 }
 
+const npmPendingText = (version: string | undefined) =>
+  `新版本 ${version} 刚发布，npm 还在处理，稍后自动重试`;
+
 async function status(socketPath: string): Promise<void> {
   const reply = await request(socketPath, { cmd: 'status' }).catch(() => null);
   if (!reply) {
@@ -159,11 +162,13 @@ async function status(socketPath: string): Promise<void> {
           : applying.stage === 'installing'
             ? `正在安装 ${s?.info?.version}`
             : '正在重启'
-        : s?.status === 'available' || s?.status === 'downloaded'
-          ? `有新版本 ${s.info?.version}，运行 \`enso-server update\``
-          : s?.status === 'error'
-            ? `检查失败: ${s.error}`
-            : '自动';
+        : s?.npmPending
+          ? npmPendingText(s.info?.version)
+          : s?.status === 'available' || s?.status === 'downloaded'
+            ? `有新版本 ${s.info?.version}，运行 \`enso-server update\``
+            : s?.status === 'error'
+              ? `检查失败: ${s.error}`
+              : '自动';
   const channelText = updater.channel === 'beta' ? '内测 (beta)' : '正式 (stable)';
   const restartText =
     updater.restartMethod === 'supervisor'
@@ -202,7 +207,11 @@ async function update(socketPath: string, flags: string[]): Promise<void> {
   const s = reply.status as UpdaterState['status'];
   if (reply.applying) console.log(`正在安装 ${s?.info?.version}，完成后服务自动重启`);
   else if (s?.status === 'not-available') console.log(`已是最新 (${s.info?.version})`);
-  else if (s?.status === 'available')
+  else if (s?.npmPending) {
+    console.log(`${npmPendingText(s.info?.version)}；也可以过几分钟再运行 \`enso-server update\``);
+    // EX_TEMPFAIL：没装上但不是失败，脚本可据此稍后重跑
+    process.exitCode = 75;
+  } else if (s?.status === 'available')
     console.log(
       `有新版本 ${s.info?.version}：执行 npm i -g ${manualInstallSpecForVersion(String(s.info?.version ?? ''))} 后重启`
     );

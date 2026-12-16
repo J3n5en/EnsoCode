@@ -585,6 +585,12 @@ function UpdateSection() {
       case 'checking':
         return t('Checking for updates…');
       case 'available':
+        if (status.npmPending) {
+          return t(
+            'New version {{version}} was just published and npm is still processing it. Retrying automatically.',
+            { version: status.info?.version ?? '' }
+          );
+        }
         return status.manualInstall
           ? t("New version {{version}} found. This local build can't install it automatically.", {
               version: status.info?.version ?? '',

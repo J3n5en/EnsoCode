@@ -298,6 +298,8 @@ export const zhTranslations: Record<string, string> = {
   'Checking for updates…': '正在检查更新…',
   'Checking…': '检查中…',
   'New version {{version}} found': '发现新版本 {{version}}',
+  'New version {{version}} was just published and npm is still processing it. Retrying automatically.':
+    '新版本 {{version}} 刚发布，npm 还在处理，稍后自动重试。',
   'A new version is available': '发现新版本',
   'You are on the latest version': '已是最新版本',
   'You are up to date': '已是最新',

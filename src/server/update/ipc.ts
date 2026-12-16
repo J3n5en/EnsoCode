@@ -18,7 +18,7 @@ import { globalNpmInstaller } from './npm';
 import { clearPendingUpdate, writePendingUpdate } from './pendingUpdate';
 import { spawnReexec } from './reexec';
 import { ServerUpdater } from './serverUpdater';
-import { NPM_PACKAGE } from './version';
+import { NPM_PACKAGE, npmRegistry } from './version';
 
 /** 服务端用同一组 updater:* 通道实现自更新与重启，并开放给已配对的浏览器 */
 export function registerServerUpdater(): ServerUpdater {
@@ -28,7 +28,7 @@ export function registerServerUpdater(): ServerUpdater {
     packageName: NPM_PACKAGE,
     env: process.env,
     fetch: (url, init) => fetch(url, init),
-    npm: globalNpmInstaller(app.getAppPath()),
+    npm: globalNpmInstaller(app.getAppPath(), npmRegistry(process.env)),
     broadcast: (status) => broadcastToRenderers(IPC_CHANNELS.UPDATER_STATUS, status),
     quit: () => app.quit(),
     busyCount: () => agentSessionIndex.busyWorkspaceCount(),

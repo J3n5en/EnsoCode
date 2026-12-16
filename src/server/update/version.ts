@@ -2,6 +2,11 @@
 export const NPM_PACKAGE = '@ensocode/server';
 export const DEFAULT_NPM_REGISTRY = 'https://registry.npmjs.org';
 
+/** 检查更新与 npm 预取/安装共用的 registry：两边元数据同源，才不会检查看得到、安装取不到 */
+export function npmRegistry(env: Record<string, string | undefined>): string {
+  return env.ENSO_NPM_REGISTRY?.trim() || DEFAULT_NPM_REGISTRY;
+}
+
 const SEMVER = /^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?$/;
 
 function comparePre(a: string | undefined, b: string | undefined): number {

@@ -7,13 +7,20 @@ import type {
 import type { UpdateChannel } from '@shared/updater/channel';
 import type { AutoRestartMode } from '@shared/updater/idleRestart';
 import { detectRestartMethod } from './reexec';
-import { compareVersions, DEFAULT_NPM_REGISTRY, npmDistTagUrl, parseNpmLatest } from './version';
+import { compareVersions, npmDistTagUrl, npmRegistry, parseNpmLatest } from './version';
 
 /** 应用更新时等正在跑的 turn 收完的上限；超时后安全中断（断点续跑机制兜底） */
 const WAIT_FOR_TASKS_MS = 5 * 60 * 1000;
 const WAIT_POLL_MS = 1_000;
 /** 用户正在输入/有草稿时，服务端自动应用的复查间隔 */
 const INPUT_DEFER_POLL_MS = 5_000;
+/**
+ * npm 还解析不到新版本（publish 后的自动审核、registry/CDN 缓存）时的重试间隔，合计约 45 分钟。
+ * 用尽后停下，交给下一次定时检查或用户手动下载。
+ */
+const NPM_PENDING_RETRY_MS = [1, 2, 4, 8, 15, 15].map((minutes) => minutes * 60_000);
+/** npm 解析不到该版本：ETARGET（版本列表里没有）或 E404（整份元数据还取不到） */
+const NPM_VERSION_MISSING = /npm (?:error|ERR!) code (?:ETARGET|E404)\b/;
 
 /** 全局 npm 安装能力；装在 npx 缓存或不可写前缀时为 null */
 export interface NpmInstaller {
@@ -47,6 +54,8 @@ export interface ServerUpdaterDeps {
   waitPollMs?: number;
   /** 测试缩短输入暂缓复查间隔 */
   deferPollMs?: number;
+  /** 测试缩短 npm 未上线时的重试间隔；数组长度即重试次数上限 */
+  npmPendingRetryMs?: readonly number[];
 }
 
 const CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
@@ -70,6 +79,8 @@ export class ServerUpdater {
   private readonly timers = new Set<ReturnType<typeof setTimeout>>();
   private interval: ReturnType<typeof setInterval> | null = null;
   private deferTimer: ReturnType<typeof setTimeout> | null = null;
+  /** npm 还取不到的版本已重试的次数；换版本或下载成功后重新计数 */
+  private npmPending: { version: string; retries: number } | null = null;
 
   constructor(private readonly deps: ServerUpdaterDeps) {}
 
@@ -148,10 +159,10 @@ export class ServerUpdater {
   }
 
   private async fetchTag(tag: string): Promise<string | null> {
-    const registry = this.deps.env.ENSO_NPM_REGISTRY?.trim() || DEFAULT_NPM_REGISTRY;
-    const response = await this.deps.fetch(npmDistTagUrl(registry, this.deps.packageName, tag), {
-      headers: { Accept: 'application/json', 'User-Agent': `enso-server/${this.deps.version}` },
-    });
+    const response = await this.deps.fetch(
+      npmDistTagUrl(npmRegistry(this.deps.env), this.deps.packageName, tag),
+      { headers: { Accept: 'application/json', 'User-Agent': `enso-server/${this.deps.version}` } }
+    );
     if (!response.ok) throw new Error(`update check failed: HTTP ${response.status}`);
     return parseNpmLatest(await response.json());
   }
@@ -236,11 +247,37 @@ export class ServerUpdater {
       });
       await this.deps.npm.prefetch(this.spec(version));
     } catch (error) {
+      if (version && NPM_VERSION_MISSING.test(message(error))) {
+        this.retryWhenPublished(version);
+        return;
+      }
       this.fail(error);
       return;
     }
+    this.npmPending = null;
     this.markDownloaded(version);
     this.notifyIdleStateChanged();
+  }
+
+  /**
+   * dist-tag 已指向新版本，但 npm 还解析不到它：不算失败，按退避重试下载。
+   * 次数用尽后只保留「有新版本」，不再标处理中，也不把 npm 原文报给用户。
+   */
+  private retryWhenPublished(version: string): void {
+    const delays = this.deps.npmPendingRetryMs ?? NPM_PENDING_RETRY_MS;
+    const retries = this.npmPending?.version === version ? this.npmPending.retries : 0;
+    const delay = delays[retries];
+    // 用尽后清零：下一次定时检查或手动下载再给一轮完整退避，每轮都有上限
+    this.npmPending = delay === undefined ? null : { version, retries: retries + 1 };
+    this.setStatus({
+      status: 'available',
+      info: { version },
+      ...(delay === undefined ? {} : { npmPending: true }),
+    });
+    if (delay === undefined) return;
+    this.later(delay, () => {
+      if (this.latest === version) void this.downloadUpdate();
+    });
   }
 
   private markDownloaded(version: string): void {
