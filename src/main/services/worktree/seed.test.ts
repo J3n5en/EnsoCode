@@ -6,13 +6,23 @@ import {
   readFileSync,
   readlinkSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { scanDependencyDirs, seedWorktreeDependencies } from './seed';
+
+// link 用可 mock 的包装，EXDEV/EPERM 回退分支只能在测试里合成；默认透传真实 link。
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...actual, link: vi.fn(actual.link) };
+});
+
+const fsPromises = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+const { link: linkMock } = await import('node:fs/promises');
 
 let repo: string;
 let worktree: string;
@@ -34,6 +44,7 @@ beforeEach(() => {
 afterEach(() => {
   rmSync(repo, { recursive: true, force: true });
   rmSync(worktree, { recursive: true, force: true });
+  vi.mocked(linkMock).mockImplementation(fsPromises.link);
 });
 
 describe('scanDependencyDirs', () => {
@@ -130,5 +141,48 @@ describe('seedWorktreeDependencies', () => {
     const result = await seedWorktreeDependencies({ repoPath: repo, worktreePath: worktree });
     expect(typeof result.durationMs).toBe('number');
     expect(result.durationMs).toBeGreaterThanOrEqual(0);
+  });
+});
+
+describe('copyZeroCopy 文件系统语义', () => {
+  it.skipIf(process.platform === 'darwin')(
+    '非 macOS：播种后两边是同一个 inode 的硬链接，不是独立副本',
+    async () => {
+      const dir = makeNodeModules(repo, '.', { 'dep.js': 'shared bytes' });
+      await seedWorktreeDependencies({ repoPath: repo, worktreePath: worktree });
+      const src = statSync(join(dir, 'dep.js'));
+      const dst = statSync(join(worktree, 'node_modules', 'dep.js'));
+      expect(dst.dev).toBe(src.dev);
+      expect(dst.ino).toBe(src.ino);
+      expect(dst.nlink).toBeGreaterThan(1);
+    }
+  );
+
+  it('跨设备（EXDEV）回退为拷贝：内容一致、inode 不同、不记错误', async () => {
+    const dir = makeNodeModules(repo, '.', { 'dep.js': 'cross device' });
+    vi.mocked(linkMock).mockRejectedValue(
+      Object.assign(new Error('EXDEV: cross-device link not permitted'), { code: 'EXDEV' })
+    );
+    const result = await seedWorktreeDependencies({ repoPath: repo, worktreePath: worktree });
+    expect(result.errors).toBe(0);
+    expect(readFileSync(join(worktree, 'node_modules', 'dep.js'), 'utf8')).toBe('cross device');
+    const src = statSync(join(dir, 'dep.js'));
+    const dst = statSync(join(worktree, 'node_modules', 'dep.js'));
+    expect(dst.ino).not.toBe(src.ino);
+    expect(dst.nlink).toBe(1);
+  });
+
+  it('无权限（EPERM）回退为拷贝：内容一致、inode 不同、不记错误', async () => {
+    const dir = makeNodeModules(repo, '.', { 'dep.js': 'no permission' });
+    vi.mocked(linkMock).mockRejectedValue(
+      Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' })
+    );
+    const result = await seedWorktreeDependencies({ repoPath: repo, worktreePath: worktree });
+    expect(result.errors).toBe(0);
+    expect(readFileSync(join(worktree, 'node_modules', 'dep.js'), 'utf8')).toBe('no permission');
+    const src = statSync(join(dir, 'dep.js'));
+    const dst = statSync(join(worktree, 'node_modules', 'dep.js'));
+    expect(dst.ino).not.toBe(src.ino);
+    expect(dst.nlink).toBe(1);
   });
 });

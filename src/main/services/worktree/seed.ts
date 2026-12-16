@@ -6,6 +6,7 @@
  * 1.6G / 7 万文件的依赖树约 2s 完成，数据块 copy-on-write 不占额外磁盘。
  * Node 的 fs.copyFile 不支持目录，因此 macOS 上通过 python3 ctypes 调 libc（python3 是
  * macOS 标配，ctypes/libSystem 随系统）；失败回退逐文件 clonefile，再退硬链接。
+ * 非 macOS 没有不花钱的 clonefile，逐文件走硬链接（同 pnpm store 的链接语义）。
  * 硬链接与 pnpm 全局 store 的链接语义相同，pnpm install 只增删链接、从不原地改写。
  *
  * best-effort：任何失败只记数不抛错，worktree 创建绝不被播种阻断——
@@ -242,14 +243,34 @@ async function copyTreeZeroCopy(source: string, target: string): Promise<CopySta
   return stats;
 }
 
-/** 零拷贝复制单文件：优先 clonefile（copy-on-write），回退硬链接 */
+/**
+ * 零拷贝复制单文件。
+ * macOS：clonefile（APFS 上真写时复制，最省 inode）；其它平台：硬链接。
+ * 注意 COPYFILE_FICLONE 是尽力而为——底层不支持 reflink 时静默做整份字节拷贝，
+ * 只有 COPYFILE_FICLONE_FORCE 才会抛错，所以判定只用后者，硬链接只认 link() 本身成功。
+ */
 async function copyZeroCopy(src: string, dst: string): Promise<void> {
+  if (process.platform === 'darwin') {
+    try {
+      await copyFile(src, dst, constants.COPYFILE_FICLONE_FORCE);
+      return;
+    } catch {
+      // 文件系统不支持 clonefile（非 APFS），退硬链接
+    }
+  }
   try {
-    await copyFile(src, dst, constants.COPYFILE_FICLONE);
+    await link(src, dst);
+    return;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    // 跨设备 / 无权限 / 链接数到顶（ext4 上限 65000，多 worktree 共享同一 store inode）才退拷贝
+    if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'EMLINK') throw error;
+  }
+  try {
+    await copyFile(src, dst, constants.COPYFILE_FICLONE_FORCE);
     return;
   } catch {
-    // 文件系统不支持 clonefile（非 APFS/btrfs/xfs）：退硬链接。
-    // 与 pnpm store 的链接语义一致，依赖文件不会被原地改写。
+    // 文件系统不支持 reflink，最差退普通拷贝
   }
-  await link(src, dst);
+  await copyFile(src, dst);
 }
