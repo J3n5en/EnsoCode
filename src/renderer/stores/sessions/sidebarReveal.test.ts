@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import { COLLAPSED_SESSION_LIMIT, shownConversationCount } from './sessionSwitchSlots';
 import {
   clearSidebarReveal,
+  hasSidebarRow,
   planSidebarReveal,
   type RevealProjectChain,
   type RevealSectionChain,
@@ -109,5 +110,13 @@ describe('requestSidebarReveal', () => {
     expect(useSidebarReveal.getState().request).toEqual({ conversationId: 'c2', seq: 2 });
     clearSidebarReveal(2);
     expect(useSidebarReveal.getState().request).toBeNull();
+  });
+});
+
+describe('hasSidebarRow', () => {
+  it('只有根会话在侧栏有自己的行，子会话与找不到的会话没有', () => {
+    expect(hasSidebarRow(undefined)).toBe(false);
+    expect(hasSidebarRow({ id: 'child', parentId: 'parent' })).toBe(false);
+    expect(hasSidebarRow({ id: 'root' })).toBe(true);
   });
 });
