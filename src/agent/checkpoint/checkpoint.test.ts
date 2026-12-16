@@ -11,6 +11,7 @@ import {
 import { devNull, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MACOS_GIT_MISSING_COMMAND, setGitExecutablePath } from '../../shared/gitExecutable';
 import {
   type CheckpointHost,
   createCheckpoint,
@@ -690,5 +691,23 @@ describe('清理只靠 ref 名,不读 commit message', () => {
     await new Promise((resolve) => setTimeout(resolve, 20));
 
     expect(calls.some((cmd) => cmd.startsWith('for-each-ref'))).toBe(true);
+  });
+});
+
+describe('checkpoint 的 git 走宿主解析出的命令', () => {
+  // 没装命令行工具的 Mac 上，解析结果是必然 ENOENT 的哨兵。checkpoint 若仍按 PATH 跑 git，
+  // 就会执行 /usr/bin/git 占位程序，每次打开会话都弹一次安装窗。
+  afterEach(() => setGitExecutablePath(undefined));
+
+  it('解析结果是缺 git 哨兵时报 ENOENT，不去执行 PATH 上的 git', async () => {
+    setGitExecutablePath(MACOS_GIT_MISSING_COMMAND);
+    const cwd = mkdtempSync(join(tmpdir(), 'enso-cp-nogit-'));
+    try {
+      await expect(git('rev-parse --show-toplevel', cwd)).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
   });
 });
