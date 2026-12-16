@@ -454,3 +454,56 @@ describe('Skills Split Master-Detail 工作区', () => {
     expect(inspectedSkill()).toBe('my-skill.v2');
   });
 });
+
+describe('Skills 按合集分组', () => {
+  const skill = (id: string, path: string): SkillEntry => ({
+    id,
+    name: id,
+    description: '演示用的技能',
+    path,
+    source: 'Claude Code',
+    enabled: true,
+  });
+
+  it('合集里有两个技能时显示合集分组，平铺技能落进最后的「未分组」', async () => {
+    harness.skills = [
+      skill('flat', '/home/u/.claude/skills/code-review'),
+      skill('mp-a', '/home/u/.claude/skills/mattpocock/tdd'),
+      skill('mp-b', '/home/u/.claude/skills/mattpocock/grill-me'),
+    ];
+    await act(async () => root.render(<SkillsSettings />));
+    await settle();
+
+    const collections = container.querySelectorAll('[data-settings-row="skills.collection"]');
+    expect(collections).toHaveLength(1);
+    expect(collections[0]?.querySelector('h2')?.textContent).toBe('mattpocock');
+    expect(
+      [...collections[0].querySelectorAll('[data-settings-row^="skills.mp-"]')].map((row) =>
+        row.getAttribute('data-settings-row')
+      )
+    ).toEqual(['skills.mp-a', 'skills.mp-b']);
+
+    const ungrouped = container.querySelector('[data-settings-row="skills.ungrouped"]');
+    expect(ungrouped?.querySelector('h2')?.textContent).toBe('Ungrouped');
+    expect(ungrouped?.querySelector('[data-settings-row="skills.flat"]')).not.toBeNull();
+    expect(container.textContent).toContain('mattpocock');
+    expect(container.textContent).toContain('Ungrouped');
+
+    const groups = container.querySelector('[data-skill-collections]');
+    expect(
+      [...(groups?.children ?? [])].map((section) => section.getAttribute('data-settings-row'))
+    ).toEqual(['skills.collection', 'skills.ungrouped']);
+    for (const id of ['flat', 'mp-a', 'mp-b']) {
+      expect(container.querySelector(`[data-settings-row="skills.${id}"]`), id).not.toBeNull();
+    }
+    expect(findNestedBoxes(container)).toEqual([]);
+  });
+
+  it('只有平铺技能时和原来一样，没有分组标题', async () => {
+    expect(container.querySelector('[data-settings-row="skills.skill-1"]')).not.toBeNull();
+    expect(container.querySelector('[data-settings-row="skills.collection"]')).toBeNull();
+    expect(container.querySelector('[data-settings-row="skills.ungrouped"]')).toBeNull();
+    expect(container.querySelector('[data-skill-collections]')).toBeNull();
+    expect(container.textContent).not.toContain('Ungrouped');
+  });
+});

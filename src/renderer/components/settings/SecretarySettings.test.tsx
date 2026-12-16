@@ -6,12 +6,23 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { findNestedBoxes, isBoxedClassName } from './kit/boxes';
 import { SecretarySettings } from './SecretarySettings';
+import { UNGROUPED_SKILL_GROUP_ID } from './skillsWorkspaceModel';
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: 'en' }) }));
+const storeSkills = vi.hoisted(() => ({
+  current: [] as {
+    id: string;
+    name: string;
+    description: string;
+    source: string;
+    path: string;
+    enabled: boolean;
+  }[],
+}));
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: (selector: (state: unknown) => unknown) =>
     selector({
-      skills: [],
+      skills: storeSkills.current,
       projects: [
         { id: 'p1', name: 'enso', path: '/repo/enso' },
         { id: 'p2', name: 'beta', path: '/repo/beta' },
@@ -139,6 +150,7 @@ let root: Root | undefined;
 let container: HTMLElement;
 
 beforeEach(() => {
+  storeSkills.current = [];
   api.list.mockReset();
   api.list.mockImplementation(async () => []);
   api.onListChanged.mockClear();
@@ -684,5 +696,79 @@ describe('设置 → 秘书：技能分组', () => {
       }
     }
     expect(findNestedBoxes(container)).toEqual([]);
+  });
+
+  it('同一合集下的技能落在同一组，内置技能与平铺技能归入最后的兜底组', async () => {
+    storeSkills.current = [
+      {
+        id: 's-tdd',
+        name: 'tdd',
+        description: '',
+        source: 'Claude Code',
+        path: '/home/u/.claude/skills/mattpocock/tdd',
+        enabled: true,
+      },
+      {
+        id: 's-ship',
+        name: 'ship-release',
+        description: '',
+        source: 'Claude Code',
+        path: '/home/u/.claude/skills/ship-release',
+        enabled: true,
+      },
+      {
+        id: 's-grill',
+        name: 'grill-me',
+        description: '',
+        source: 'Claude Code',
+        path: '/home/u/.claude/skills/mattpocock/grill-me',
+        enabled: true,
+      },
+    ];
+    api.getProfile.mockResolvedValue({ ok: true, profile: profile(3), persona: '' });
+    await mount();
+    const section = container.querySelector('[data-settings-row="secretary.skills"]') as Element;
+    const groups = [...section.querySelectorAll('[data-skill-collection]')];
+    expect(groups.map((group) => group.getAttribute('data-skill-collection'))).toEqual([
+      'mattpocock',
+      UNGROUPED_SKILL_GROUP_ID,
+    ]);
+    const [collection, rest] = groups;
+    expect(collection.textContent).toContain('tdd');
+    expect(collection.textContent).toContain('grill-me');
+    expect(collection.textContent).not.toContain('ship-release');
+    // 内置技能的 path 是空串，所以和平铺技能一起落在兜底组
+    expect(rest.textContent).toContain('ship-release');
+    expect(rest.textContent).toContain('enso-config');
+    // 分配入口照旧：合集里两个技能各有一行
+    expect(collection.querySelectorAll('[role="switch"]')).toHaveLength(2);
+    expect(findNestedBoxes(container)).toEqual([]);
+  });
+
+  it('只有平铺技能时不出合集标题，和原来一样', async () => {
+    storeSkills.current = [
+      {
+        id: 's-a',
+        name: 'code-review',
+        description: '',
+        source: 'Claude Code',
+        path: '/home/u/.claude/skills/code-review',
+        enabled: true,
+      },
+      {
+        id: 's-b',
+        name: 'ship-release',
+        description: '',
+        source: 'Claude Code',
+        path: '/home/u/.claude/skills/ship-release',
+        enabled: true,
+      },
+    ];
+    api.getProfile.mockResolvedValue({ ok: true, profile: profile(3), persona: '' });
+    await mount();
+    const section = container.querySelector('[data-settings-row="secretary.skills"]') as Element;
+    expect(section.querySelectorAll('[data-skill-collection]')).toHaveLength(0);
+    expect(section.textContent).toContain('code-review');
+    expect(section.textContent).not.toContain('Ungrouped');
   });
 });

@@ -53,6 +53,7 @@ import {
 } from './kit';
 import { ListFilterBar, matchesFilter } from './ListFilterBar';
 import { SettingsSecretaryChips, useSettingsSecretaries } from './SettingsSecretaryPicker';
+import { groupSkillsByCollection, UNGROUPED_SKILL_GROUP_ID } from './skillsWorkspaceModel';
 
 const DISPATCH_LIMIT_OPTIONS = Array.from(
   { length: MAX_RUNNING_DISPATCHES - MIN_RUNNING_DISPATCHES + 1 },
@@ -672,6 +673,10 @@ function Untracked() {
   );
 }
 
+/** 秘书页的小标题：这一页本身就是一张卡片，合集分组只能用小标题，不能再套一层带框容器 */
+const SUBHEADING =
+  'px-4 pt-3 pb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase max-sm:px-3';
+
 /** 勾选全局 Enso skill：未勾选的不进秘书会话。和秘书自有技能一样平铺行，不套框 */
 function GlobalSkillPicker({
   skillIds,
@@ -697,11 +702,29 @@ function GlobalSkillPicker({
     [skills, t]
   );
   const visible = allSkills.filter((skill) => matchesFilter(query, [skill.name, skill.source]));
+  // 与设置 → 技能同一处判定：合集按技能目录的父目录名算，内置技能 path 为空，落进兜底组
+  const sections = groupSkillsByCollection(visible);
+  const renderSkillRow = (skill: (typeof allSkills)[number]) => {
+    const checked = skillIds.includes(skill.id);
+    return (
+      <SettingsRow
+        key={skill.id}
+        label={skill.name}
+        description={skill.description || skill.path}
+        status={<Badge variant="secondary">{skill.source}</Badge>}
+      >
+        <SettingsSwitch
+          checked={checked}
+          onCheckedChange={() =>
+            onChange(checked ? skillIds.filter((id) => id !== skill.id) : [...skillIds, skill.id])
+          }
+        />
+      </SettingsRow>
+    );
+  };
   return (
     <div>
-      <p className="px-4 pt-3 pb-1 text-xs font-semibold tracking-wide text-muted-foreground uppercase max-sm:px-3">
-        {t('Global skills')}
-      </p>
+      <p className={SUBHEADING}>{t('Global skills')}</p>
       {allSkills.length === 0 ? (
         <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">{t('No skills yet')}</p>
       ) : (
@@ -714,26 +737,18 @@ function GlobalSkillPicker({
           {visible.length === 0 && (
             <p className="px-4 py-3 text-xs text-muted-foreground max-sm:px-3">{t('No results')}</p>
           )}
-          {visible.map((skill) => {
-            const checked = skillIds.includes(skill.id);
-            return (
-              <SettingsRow
-                key={skill.id}
-                label={skill.name}
-                description={skill.description || skill.path}
-                status={<Badge variant="secondary">{skill.source}</Badge>}
-              >
-                <SettingsSwitch
-                  checked={checked}
-                  onCheckedChange={() =>
-                    onChange(
-                      checked ? skillIds.filter((id) => id !== skill.id) : [...skillIds, skill.id]
-                    )
-                  }
-                />
-              </SettingsRow>
-            );
-          })}
+          {/* 只有一个分组时保持平铺，和原来一样不出合集标题 */}
+          {sections.length <= 1
+            ? visible.map(renderSkillRow)
+            : sections.map((section) => (
+                <div
+                  key={section.id}
+                  data-skill-collection={section.collection ?? UNGROUPED_SKILL_GROUP_ID}
+                >
+                  <p className={SUBHEADING}>{section.collection ?? t('Ungrouped')}</p>
+                  {section.items.map(renderSkillRow)}
+                </div>
+              ))}
         </>
       )}
     </div>

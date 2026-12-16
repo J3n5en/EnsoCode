@@ -95,6 +95,114 @@ describe('readSkillsRoot', () => {
     fs.symlinkSync(path.join(tmp, 'plain.txt'), path.join(root, 'filelink'));
     expect(readSkillsRoot(root, 'x')).toEqual([]);
   });
+
+  const paths = (root: string) =>
+    readSkillsRoot(root, 'x')
+      .map((s) => s.path)
+      .sort();
+
+  it('发现合集里的技能 root/<collection>/<skill>', () => {
+    writeSkill(tmp, 'mattpocock/tdd', 'name: tdd\ndescription: 测试驱动');
+    expect(readSkillsRoot(tmp, 'Claude Code')).toEqual([
+      {
+        name: 'tdd',
+        description: '测试驱动',
+        path: path.join(tmp, 'mattpocock', 'tdd'),
+        groupName: 'Claude Code',
+      },
+    ]);
+  });
+
+  it('一个根下多个合集与平铺技能各列一次', () => {
+    writeSkill(tmp, 'alpha/one', 'name: one');
+    writeSkill(tmp, 'alpha/two', 'name: two');
+    writeSkill(tmp, 'beta/three', 'name: three');
+    writeSkill(tmp, 'solo', 'name: solo');
+    expect(paths(tmp)).toEqual(
+      [
+        path.join(tmp, 'alpha', 'one'),
+        path.join(tmp, 'alpha', 'two'),
+        path.join(tmp, 'beta', 'three'),
+        path.join(tmp, 'solo'),
+      ].sort()
+    );
+  });
+
+  it('技能自己的子目录不算独立技能', () => {
+    const skillDir = writeSkill(tmp, 'big', 'name: big');
+    fs.mkdirSync(path.join(skillDir, 'agents'));
+    fs.writeFileSync(path.join(skillDir, 'agents', 'openai.yaml'), 'model: x');
+    fs.mkdirSync(path.join(skillDir, 'scripts'));
+    fs.writeFileSync(path.join(skillDir, 'scripts', 'x.sh'), 'echo hi');
+    writeSkill(skillDir, 'docs/inner', 'name: inner');
+    expect(readSkillsRoot(tmp, 'x').map((s) => s.name)).toEqual(['big']);
+  });
+
+  it('同一技能经 symlink 可达两次时只列一次，路径按名字序取第一个到达的', () => {
+    const real = writeSkill(tmp, 'collection/skill', 'name: skill');
+    fs.symlinkSync(real, path.join(tmp, 'alias'));
+    fs.mkdirSync(path.join(tmp, 'other'));
+    fs.symlinkSync(real, path.join(tmp, 'other', 'link'));
+    expect(paths(tmp)).toEqual([path.join(tmp, 'alias')]);
+  });
+
+  it('symlink 成环时能结束，技能按不经环的路径列出', () => {
+    writeSkill(tmp, 'skill', 'name: skill');
+    // a-loop 按名字排在 skill 前：没有环检测时技能会先经 a-loop/a-loop/... 到达
+    fs.symlinkSync(tmp, path.join(tmp, 'a-loop'));
+    fs.mkdirSync(path.join(tmp, 'ping'));
+    fs.mkdirSync(path.join(tmp, 'pong'));
+    fs.symlinkSync(path.join(tmp, 'pong'), path.join(tmp, 'ping', 'to-pong'));
+    fs.symlinkSync(path.join(tmp, 'ping'), path.join(tmp, 'pong', 'to-ping'));
+    expect(paths(tmp)).toEqual([path.join(tmp, 'skill')]);
+  });
+
+  it('与 pi 一致不限制下钻层数：第 5 层及更深的技能也能找到', () => {
+    writeSkill(tmp, 'l1/l2/l3/deep4', 'name: deep4');
+    writeSkill(tmp, 'm1/m2/m3/m4/deep5', 'name: deep5');
+    writeSkill(tmp, 'n1/n2/n3/n4/n5/n6/deep7', 'name: deep7');
+    expect(readSkillsRoot(tmp, 'x').map((s) => s.name)).toEqual(['deep4', 'deep5', 'deep7']);
+  });
+
+  it('与 pi 一致：根目录本身有 SKILL.md 时它就是唯一技能，不再下钻', () => {
+    writeSkill(tmp, '', 'name: root-skill\ndescription: 根目录技能');
+    writeSkill(tmp, 'child', 'name: child\ndescription: 子目录技能');
+    expect(readSkillsRoot(tmp, 'Claude Code')).toEqual([
+      {
+        name: 'root-skill',
+        description: '根目录技能',
+        path: tmp,
+        groupName: 'Claude Code',
+      },
+    ]);
+  });
+
+  it('两个目录的 SKILL.md 指向同一个真实文件时只列一次（pi 按 SKILL.md 真实路径去重）', () => {
+    const real = writeSkill(tmp, 'collection/real', 'name: shared\ndescription: d');
+    fs.mkdirSync(path.join(tmp, 'copy'));
+    fs.symlinkSync(path.join(real, 'SKILL.md'), path.join(tmp, 'copy', 'SKILL.md'));
+    expect(paths(tmp)).toEqual([path.join(tmp, 'collection', 'real')]);
+  });
+
+  it('与 pi 一致：跳过隐藏目录和 node_modules', () => {
+    writeSkill(tmp, '.hidden', 'name: hidden');
+    writeSkill(tmp, 'col/.cache/skill', 'name: cached');
+    writeSkill(tmp, 'node_modules/pkg', 'name: pkg');
+    writeSkill(tmp, 'visible', 'name: visible');
+    expect(readSkillsRoot(tmp, 'x').map((s) => s.name)).toEqual(['visible']);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('读不了的目录被跳过，不中断扫描', () => {
+    writeSkill(tmp, 'locked/inner', 'name: inner');
+    writeSkill(tmp, 'open', 'name: open');
+    const locked = path.join(tmp, 'locked');
+    fs.chmodSync(locked, 0o000);
+    try {
+      expect(readSkillsRoot(tmp, 'x').map((s) => s.name)).toEqual(['open']);
+    } finally {
+      fs.chmodSync(locked, 0o755);
+    }
+  });
 });
 
 describe('listProjectSkills', () => {

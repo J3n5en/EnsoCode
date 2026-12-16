@@ -54,6 +54,7 @@ import {
   buildUnifiedSkills,
   captureSkillOrder,
   filterSkills,
+  groupSkillsByCollection,
   resolveSelectedSkillId,
   SKILL_FILTER_SCOPES,
   type SkillDocumentState,
@@ -429,6 +430,7 @@ const LIST_COLUMN_ROWS: ReadonlySet<string> = new Set([
   'skills.built-in',
   'skills.load-local-skills',
   'skills.load-project-harness-assets',
+  'skills.ungrouped',
 ]);
 
 export function SkillsSettings({ revealRowId = null }: { revealRowId?: string | null } = {}) {
@@ -495,6 +497,10 @@ export function SkillsSettings({ revealRowId = null }: { revealRowId?: string | 
         (item): item is Extract<UnifiedSkillItem, { kind: 'external' }> => item.kind === 'external'
       ),
     [filteredSkills]
+  );
+  const visibleExternalSections = React.useMemo(
+    () => groupSkillsByCollection(visibleExternals),
+    [visibleExternals]
   );
 
   const visibleExternalIds = visibleExternals.map((skill) => skill.id);
@@ -780,11 +786,49 @@ export function SkillsSettings({ revealRowId = null }: { revealRowId?: string | 
                     </div>
                   </SettingsSection>
                 )}
-                {visibleExternals.length > 0 && (
+                {/* 只有一组时分组标题没有区分作用，保持原来的平铺列表 */}
+                {visibleExternalSections.length === 1 && (
                   <div
                     className={cn('flex flex-col gap-0.5', visibleBuiltins.length > 0 && 'mt-0.5')}
                   >
                     {visibleExternals.map((skill) => renderSkillRow(skill))}
+                  </div>
+                )}
+                {visibleExternalSections.length > 1 && (
+                  <div
+                    className={cn('flex flex-col gap-1', visibleBuiltins.length > 0 && 'mt-0.5')}
+                    data-skill-collections=""
+                  >
+                    {visibleExternalSections.map((section) =>
+                      section.collection === null ? (
+                        <SettingsSection
+                          key={section.id}
+                          bare
+                          flush
+                          rowId="skills.ungrouped"
+                          title={t('Ungrouped')}
+                          description={t(
+                            'Installed directly under a skills root, not from a collection'
+                          )}
+                        >
+                          <div className="flex flex-col gap-0.5">
+                            {section.items.map((skill) => renderSkillRow(skill))}
+                          </div>
+                        </SettingsSection>
+                      ) : (
+                        <SettingsSection
+                          key={section.id}
+                          bare
+                          flush
+                          rowId="skills.collection"
+                          title={section.collection}
+                        >
+                          <div className="flex flex-col gap-0.5">
+                            {section.items.map((skill) => renderSkillRow(skill))}
+                          </div>
+                        </SettingsSection>
+                      )
+                    )}
                   </div>
                 )}
               </>
