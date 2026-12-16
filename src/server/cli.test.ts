@@ -84,6 +84,7 @@ describe('enso-server help', () => {
     expect(help).toContain('npm_registry = ');
     expect(help).toContain('[web]');
     expect(help).toContain('public_url = ');
+    expect(help).toMatch(/^\s+config\s.*自建中继/m);
   });
 });
 

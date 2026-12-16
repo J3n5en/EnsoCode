@@ -2,7 +2,8 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { readServerConfig, writeServerConfig } from '../config';
+import { applyConfigEnv, readServerConfig, writeServerConfig } from '../config';
+import { applyStartupRelay } from '../relay';
 import { CADDYFILE, caddyBlock } from './caddy';
 import { type Prompt, runConfigWizard, type SetupSystem } from './wizard';
 
@@ -74,6 +75,20 @@ const saved = () => {
   return result.config;
 };
 
+/** 按问答写出的 config.toml 启动一次（同 `start`），返回之后新配对用的中继；null = 默认中继 */
+async function startupRelay(persisted: string | null): Promise<string | null> {
+  const env: Record<string, string | undefined> = {};
+  applyConfigEnv(env, saved());
+  let relayUrl = persisted;
+  applyStartupRelay(env, false, {
+    setRelayUrl: (url) => {
+      relayUrl = url.trim() || null;
+    },
+    setRelayAllowSelfSigned: () => {},
+  });
+  return relayUrl;
+}
+
 describe('runConfigWizard', () => {
   it('reuses a hand-written Caddy site that already proxies here', async () => {
     const { prompt, out, left } = scripted(['4', '', '', '']);
@@ -134,13 +149,49 @@ describe('runConfigWizard', () => {
     expect(fake.restarted()).toBe(1);
   });
 
-  it('keeps relay_self_signed when the relay option is chosen again', async () => {
+  it('shows the current relay and keeps it, self-signed included, on Enter', async () => {
     writeServerConfig(dir, { relayUrl: 'https://relay.example.com', relaySelfSigned: true });
-    const { prompt, left } = scripted(['', '', 'n']);
+    const { prompt, out, left } = scripted(['', '', '', '', 'n']);
     const fake = fakeSystem();
     await runConfigWizard(prompt, fake.sys, { dataDir: dir });
     expect(left()).toBe(0);
+    expect(out()).toContain('当前中继: https://relay.example.com（自建）');
     expect(saved()).toEqual({ relayUrl: 'https://relay.example.com', relaySelfSigned: true });
+    expect(out()).not.toContain('重新配对');
+    expect(await startupRelay(null)).toBe('https://relay.example.com');
+  });
+
+  it('sets a self-hosted relay, re-asking on wss:// and paths until the address is valid', async () => {
+    const { prompt, out, left } = scripted([
+      '1',
+      '2',
+      'wss://relay.example.com',
+      'https://relay.example.com/relay',
+      'https://relay.example.com/',
+      'y',
+      'n',
+    ]);
+    const fake = fakeSystem();
+    await runConfigWizard(prompt, fake.sys, { dataDir: dir });
+    expect(left()).toBe(0);
+    expect(out()).toContain('2) 自建中继');
+    expect(out().match(/不是 wss:\/\//g)).toHaveLength(2);
+    expect(out()).toContain('自签证书');
+    expect(saved()).toEqual({ relayUrl: 'https://relay.example.com', relaySelfSigned: true });
+    expect(out()).toContain('已配对的设备需要重新配对');
+    expect(await startupRelay('https://old.example.com')).toBe('https://relay.example.com');
+  });
+
+  it('switches back to the default relay, which takes effect on the next start', async () => {
+    writeServerConfig(dir, { relayUrl: 'https://relay.example.com' });
+    const { prompt, out, left } = scripted(['', '1', 'n']);
+    const fake = fakeSystem();
+    await runConfigWizard(prompt, fake.sys, { dataDir: dir });
+    expect(left()).toBe(0);
+    expect(saved()).toEqual({});
+    expect(out()).toContain('已配对的设备需要重新配对');
+    // 上次启动落盘的自定义中继不再粘住
+    expect(await startupRelay('https://relay.example.com')).toBeNull();
   });
 
   it('keeps the public relay by default', async () => {
