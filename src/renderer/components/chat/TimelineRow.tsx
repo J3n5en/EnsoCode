@@ -3787,7 +3787,7 @@ function GoalSignalRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }>
   );
 }
 
-/** todo 清单行：进度摘要 + ✓/●/○ 列表；清单即产物，恒展开 */
+/** 时间线里的计划卡片：标题行可点开，正文按 Markdown 只读渲染 */
 function PlanRow({ plan }: { plan: { title: string; text: string } }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
