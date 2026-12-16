@@ -3,6 +3,7 @@ import { COLLAPSED_SESSION_LIMIT, shownConversationCount } from './sessionSwitch
 import {
   clearSidebarReveal,
   hasSidebarRow,
+  pendingRevealDecision,
   planSidebarReveal,
   type RevealProjectChain,
   type RevealSectionChain,
@@ -118,5 +119,13 @@ describe('hasSidebarRow', () => {
     expect(hasSidebarRow(undefined)).toBe(false);
     expect(hasSidebarRow({ id: 'child', parentId: 'parent' })).toBe(false);
     expect(hasSidebarRow({ id: 'root' })).toBe(true);
+  });
+});
+
+describe('pendingRevealDecision', () => {
+  it('折叠落地等待中同一请求继续等，新请求顶掉旧等待重新规划', () => {
+    expect(pendingRevealDecision(2, 2)).toBe('keep-waiting');
+    expect(pendingRevealDecision(2, 3)).toBe('restart');
+    expect(pendingRevealDecision(null, 3)).toBe('restart');
   });
 });
