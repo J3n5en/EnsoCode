@@ -25,6 +25,13 @@ export function clearSidebarReveal(seq: number): void {
   useSidebarReveal.setState((state) => (state.request?.seq === seq ? { request: null } : state));
 }
 
+/** 侧栏只给根会话渲染行：子会话只在父会话的标签里出现，找不到的会话也没有自己的行 */
+export function hasSidebarRow<T extends { id?: string; parentId?: string }>(
+  conversation: T | undefined
+): conversation is T {
+  return Boolean(conversation && !conversation.parentId);
+}
+
 /** 项目分组视图：目标会话所在项目到它那一行之间挡着的折叠 */
 export interface RevealProjectChain {
   /** 项目所在分组整块折叠（只有分组视图有这一层） */

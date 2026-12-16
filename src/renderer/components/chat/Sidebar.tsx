@@ -250,6 +250,7 @@ import {
 import { selectSidebarConversations } from '@/stores/sessions/sidebarDirectory';
 import {
   clearSidebarReveal,
+  hasSidebarRow,
   planSidebarReveal,
   type RevealProjectChain,
   type RevealSectionChain,
@@ -1440,9 +1441,15 @@ export function Sidebar({
     const request = revealRequest;
     if (!request || revealScrollTimerRef.current !== null) return;
     const target = conversations[request.conversationId];
-    // 子会话只在父会话的标签里出现，侧栏没有它的行
-    if (!target || target.parentId) {
+    // 子会话只在父会话的标签里出现，找不到的会话也没有行：终止并明确提示，不静默
+    if (!hasSidebarRow(target)) {
       clearSidebarReveal(request.seq);
+      addToast({
+        type: 'info',
+        description: t(
+          'This conversation is not visible in the sidebar. Expand its section or clear the filters, then locate it again.'
+        ),
+      });
       return;
     }
     // 侧栏折叠着时先展开：展开后那次渲染会再跑一遍，接着定位
