@@ -473,7 +473,7 @@ describe('安装前复查远端版本', () => {
   // electron-updater 的 checkForUpdates 失败时先同步发 error 事件、再拒绝（AppUpdater.checkForUpdates）
   function failingCheck(message: string) {
     const error = new Error(message);
-    m.handlers.get('error')?.(error);
+    m.handlers.get('error')?.(error, `Cannot check for updates: ${error.stack}`);
     return Promise.reject(error);
   }
 

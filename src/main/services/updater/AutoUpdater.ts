@@ -106,6 +106,8 @@ class AutoUpdaterService {
   private retryTimer: NodeJS.Timeout | null = null;
   /** 同一目标版本的连续下载失败记账（落盘，跨重启生效） */
   private retry: UpdateRetryRecord | null = null;
+  /** 安装前复查发出的那次检查还没落地（超时后照装时它可能还在跑） */
+  private revalidateCheckPending = false;
 
   init(
     window: BaseWindow,
@@ -123,15 +125,29 @@ class AutoUpdaterService {
     }
     this.setupLocalBuild();
 
-    autoUpdater.on('checking-for-update', () => this.sendStatus({ status: 'checking' }));
+    autoUpdater.on('checking-for-update', () => {
+      // 到上限后的自动检查只问版本：别用「检查中」盖掉已暂停的说明和「重试」按钮
+      if (this.isRetryExhausted()) return;
+      this.sendStatus({ status: 'checking' });
+    });
     autoUpdater.on('update-available', (info) => {
       this.availableInfo = info;
       // 远端换了版本：之前那个版本的失败次数和退避不再算数
       if (this.retry && this.retry.version !== info.version) this.resetRetry();
       // 自动下载紧接着就会把包交给原生安装器：从这里到 update-downloaded / error 之间不再问远端
       if (autoUpdater.autoDownload) this.beginHandoff();
-      // 这一版已经连续失败到上限：别用「发现新版本」盖掉失败说明和「重试」按钮
-      if (this.retry?.version === info.version && this.isRetryExhausted()) return;
+      // 这一版已经连续失败到上限：别用「发现新版本」盖掉失败说明和「重试」按钮。
+      // 重启后第一次复查把已暂停亮出来；已经在显示就不重发，每发一次横幅都会重新展开
+      if (this.retry?.version === info.version && this.isRetryExhausted()) {
+        if (!this.lastStatus?.downloadRetryExhausted) {
+          this.sendStatus({
+            status: 'error',
+            error: 'Automatic download retries paused after repeated failures',
+            downloadRetryExhausted: true,
+          });
+        }
+        return;
+      }
       this.sendStatus({
         status: 'available',
         info: projectInfo(info),
@@ -178,7 +194,13 @@ class AutoUpdaterService {
       this.sendStatus({ status: 'downloaded', info: this.downloadedInfo });
       this.notifyIdleStateChanged();
     });
-    autoUpdater.on('error', (error) => {
+    autoUpdater.on('error', (error, message?: string) => {
+      // 安装前复查那次检查失败（electron-updater 先发 error 再拒绝，检查失败带 message）：
+      // 复查自己按「问不通就照装」处理，不是下载或安装失败，别撤包、别打断已开始的安装
+      if (this.revalidateCheckPending && message !== undefined) {
+        console.warn(`[updater] 安装前复查的检查失败，忽略: ${error.message}`);
+        return;
+      }
       // Squirrel 解档报错时，若还有别的下载在途，这个错只能来自更早那次交接：
       // 后一次接手会清掉前一次还在跑的 ditto，前一次报的 ENOENT 是陈旧错误，
       // 只记日志；真失败（没有别的交接接手）照下面正常报错
@@ -491,7 +513,19 @@ class AutoUpdaterService {
     const restoreAutoDownload = () => {
       autoUpdater.autoDownload = autoDownload;
     };
-    const check = autoUpdater.checkForUpdates();
+    this.revalidateCheckPending = true;
+    let check: ReturnType<typeof autoUpdater.checkForUpdates>;
+    try {
+      check = autoUpdater.checkForUpdates();
+    } catch (error) {
+      this.revalidateCheckPending = false;
+      throw error;
+    }
+    void Promise.resolve(check)
+      .catch(() => {})
+      .finally(() => {
+        this.revalidateCheckPending = false;
+      });
     let raced: { value: Awaited<ReturnType<typeof autoUpdater.checkForUpdates>> } | null;
     try {
       raced = await withinMs(check, RECHECK_TIMEOUT_MS);
