@@ -1,7 +1,15 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  applyDarwinGitShimGuard,
+  DARWIN_GIT_SHIM_TTL_MS,
+  type DarwinGitShimCache,
+  type DarwinGitShimInput,
   type GitExecutableProbe,
   gitCommand,
+  gitPathSeedEntries,
+  MACOS_GIT_MISSING_COMMAND,
+  MACOS_GIT_SHIM_PATH,
+  realpathForGitCommand,
   resolveGitExecutable,
   setGitExecutablePath,
 } from './gitExecutable';
@@ -112,5 +120,186 @@ describe('gitCommand', () => {
     setGitExecutablePath('/opt/git/bin/git');
     setGitExecutablePath('');
     expect(gitCommand()).toBe('git');
+  });
+});
+
+describe('realpathForGitCommand', () => {
+  it('裸 git 先在 PATH 上找文件再 realpath，查找函数自己不执行 git', () => {
+    const seen: string[] = [];
+    expect(
+      realpathForGitCommand('git', {
+        findGit: () => '/opt/homebrew/bin/git',
+        realpath: (path) => {
+          seen.push(path);
+          return '/opt/homebrew/Cellar/git/2.48.0/bin/git';
+        },
+      })
+    ).toBe('/opt/homebrew/Cellar/git/2.48.0/bin/git');
+    expect(seen).toEqual(['/opt/homebrew/bin/git']);
+  });
+
+  it('覆盖路径直接 realpath，不查 PATH', () => {
+    let looked = false;
+    expect(
+      realpathForGitCommand('/usr/local/bin/git', {
+        findGit: () => {
+          looked = true;
+          return MACOS_GIT_SHIM_PATH;
+        },
+        realpath: (path) => `${path}.real`,
+      })
+    ).toBe('/usr/local/bin/git.real');
+    expect(looked).toBe(false);
+  });
+
+  it('PATH 上没有 git 时没有 realpath', () => {
+    expect(
+      realpathForGitCommand('git', {
+        findGit: () => undefined,
+        realpath: () => MACOS_GIT_SHIM_PATH,
+      })
+    ).toBeUndefined();
+  });
+});
+
+describe('applyDarwinGitShimGuard', () => {
+  function run(
+    overrides: Partial<DarwinGitShimInput> & { command?: string },
+    cache: DarwinGitShimCache = {}
+  ): { command: string; developerDirCalls: number; existsCalls: string[] } {
+    let developerDirCalls = 0;
+    const existsCalls: string[] = [];
+    const developerDir = overrides.developerDir ?? (() => undefined);
+    const developerGitExists = overrides.developerGitExists ?? (() => false);
+    const command = applyDarwinGitShimGuard(
+      overrides.command ?? 'git',
+      {
+        platform: overrides.platform ?? 'darwin',
+        realpath: overrides.realpath,
+        now: overrides.now ?? 0,
+        developerDir: () => {
+          developerDirCalls += 1;
+          return developerDir();
+        },
+        developerGitExists: (dir) => {
+          existsCalls.push(dir);
+          return developerGitExists(dir);
+        },
+      },
+      cache
+    );
+    return { command, developerDirCalls, existsCalls };
+  }
+
+  it('realpath 是 /usr/bin/git 且 xcode-select -p 失败时返回必然 ENOENT 的路径', () => {
+    const result = run({ realpath: MACOS_GIT_SHIM_PATH, developerDir: () => undefined });
+    expect(result.command).toBe(MACOS_GIT_MISSING_COMMAND);
+    expect(result.command).not.toBe(MACOS_GIT_SHIM_PATH);
+    expect(result.command.startsWith('/')).toBe(true);
+    expect(result.developerDirCalls).toBe(1);
+    expect(result.existsCalls).toEqual([]);
+  });
+
+  it('xcode-select 返回的目录下没有 usr/bin/git 时同样挡住', () => {
+    const result = run({
+      realpath: MACOS_GIT_SHIM_PATH,
+      developerDir: () => '/Library/Developer/CommandLineTools\n',
+      developerGitExists: () => false,
+    });
+    expect(result.command).toBe(MACOS_GIT_MISSING_COMMAND);
+    expect(result.existsCalls).toEqual(['/Library/Developer/CommandLineTools']);
+  });
+
+  it('开发者目录里有 git 时仍用原来的命令', () => {
+    const result = run({
+      realpath: MACOS_GIT_SHIM_PATH,
+      developerDir: () => '/Applications/Xcode.app/Contents/Developer',
+      developerGitExists: (dir) => dir === '/Applications/Xcode.app/Contents/Developer',
+    });
+    expect(result.command).toBe('git');
+    expect(result.developerDirCalls).toBe(1);
+  });
+
+  it('homebrew 等非 /usr/bin/git 不调用 xcode-select', () => {
+    const result = run({
+      realpath: '/opt/homebrew/bin/git',
+      developerDir: () => undefined,
+    });
+    expect(result.command).toBe('git');
+    expect(result.developerDirCalls).toBe(0);
+  });
+
+  it('覆盖路径的 realpath 不是占位程序时原样返回', () => {
+    const result = run({
+      command: '/opt/homebrew/bin/git',
+      realpath: '/opt/homebrew/Cellar/git/2.48.0/bin/git',
+      developerDir: () => undefined,
+    });
+    expect(result.command).toBe('/opt/homebrew/bin/git');
+    expect(result.developerDirCalls).toBe(0);
+  });
+
+  it('覆盖路径 realpath 到 /usr/bin/git 且工具缺失时挡住', () => {
+    const result = run({
+      command: '/usr/local/bin/git',
+      realpath: MACOS_GIT_SHIM_PATH,
+      developerDir: () => '   ',
+    });
+    expect(result.command).toBe(MACOS_GIT_MISSING_COMMAND);
+    expect(result.existsCalls).toEqual([]);
+  });
+
+  it('非 darwin 不拦，也不探测', () => {
+    const result = run({
+      platform: 'linux',
+      realpath: MACOS_GIT_SHIM_PATH,
+      developerDir: () => undefined,
+    });
+    expect(result.command).toBe('git');
+    expect(result.developerDirCalls).toBe(0);
+  });
+
+  it('缓存未过期不再调用 xcode-select，过期后工具装好则恢复原命令', () => {
+    const cache: DarwinGitShimCache = {};
+    const dirs = [undefined, '/Library/Developer/CommandLineTools'] as const;
+    let index = 0;
+    const developerDir = () => dirs[Math.min(index++, dirs.length - 1)];
+    const exists = (dir: string) => dir === '/Library/Developer/CommandLineTools';
+    const first = run(
+      { realpath: MACOS_GIT_SHIM_PATH, now: 0, developerDir, developerGitExists: exists },
+      cache
+    );
+    const second = run(
+      {
+        realpath: MACOS_GIT_SHIM_PATH,
+        now: DARWIN_GIT_SHIM_TTL_MS - 1,
+        developerDir,
+        developerGitExists: exists,
+      },
+      cache
+    );
+    const third = run(
+      {
+        realpath: MACOS_GIT_SHIM_PATH,
+        now: DARWIN_GIT_SHIM_TTL_MS,
+        developerDir,
+        developerGitExists: exists,
+      },
+      cache
+    );
+    expect(first.command).toBe(MACOS_GIT_MISSING_COMMAND);
+    expect(second.command).toBe(MACOS_GIT_MISSING_COMMAND);
+    expect(third.command).toBe('git');
+    expect(first.developerDirCalls + second.developerDirCalls + third.developerDirCalls).toBe(2);
+  });
+});
+
+describe('gitPathSeedEntries', () => {
+  afterEach(() => setGitExecutablePath(''));
+
+  it('仍按解析出的命令取目录，不把缺失哨兵种进 PATH', () => {
+    expect(gitPathSeedEntries()).toEqual([]);
+    setGitExecutablePath('/opt/homebrew/bin/git');
+    expect(gitPathSeedEntries()).toEqual(['/opt/homebrew/bin']);
   });
 });

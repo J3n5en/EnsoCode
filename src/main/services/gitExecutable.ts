@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { accessSync, constants } from 'node:fs';
-import { dirname, win32 } from 'node:path';
+import { accessSync, constants, readlinkSync, realpathSync, statSync } from 'node:fs';
+import { delimiter, dirname, isAbsolute, join, resolve as resolvePath, win32 } from 'node:path';
 import { parseGitForWindowsInstallPath } from '../../shared/gitForWindows';
 
 /** 解析结果的来源，排障与日志用 */
@@ -133,15 +133,137 @@ function resolve(): GitExecutableResolution {
 
 /** 主进程所有 spawn/execFile 的 git 命令都走这里 */
 export function gitCommand(): string {
-  return resolve().command;
+  const command = resolve().command;
+  if (process.platform !== 'darwin') return command;
+  return applyDarwinGitShimGuard(
+    command,
+    {
+      platform: process.platform,
+      realpath: realpathForGitCommand(command, {
+        findGit: findGitOnPath,
+        realpath: realpathOrUndefined,
+      }),
+      now: Date.now(),
+      developerDir: readDeveloperDir,
+      developerGitExists: (dir) => fileExists(join(dir, 'usr', 'bin', 'git')),
+    },
+    darwinGitShimCache
+  );
+}
+
+/** macOS 没装命令行工具时，这个路径是会弹安装窗的 xcrun 占位程序，不能 spawn。 */
+export const MACOS_GIT_SHIM_PATH = '/usr/bin/git';
+/**
+ * 必然 ENOENT 的绝对路径。带斜杠，execFile 不会再去 PATH 里找到占位程序。
+ * /var/empty 在 macOS 上存在且不可写，这个文件名不会出现。
+ */
+export const MACOS_GIT_MISSING_COMMAND = '/var/empty/.enso-git-missing';
+/** 开发者工具探测的缓存时间。装好命令行工具后，过了这段时间自动恢复，不必重启。 */
+export const DARWIN_GIT_SHIM_TTL_MS = 60_000;
+
+export interface GitCommandLookup {
+  /** PATH 上第一个可执行的 git。只 stat，不执行。 */
+  findGit: () => string | undefined;
+  /** realpath。路径不存在时返回 undefined。 */
+  realpath: (path: string) => string | undefined;
+}
+
+/** 裸命令走 PATH 查找；带斜杠的覆盖路径直接 realpath。都不执行目标文件。 */
+export function realpathForGitCommand(
+  command: string,
+  lookup: GitCommandLookup
+): string | undefined {
+  const target = command.includes('/') || command.includes('\\') ? command : lookup.findGit();
+  if (!target) return undefined;
+  return lookup.realpath(target);
+}
+
+export interface DarwinGitShimCache {
+  at?: number;
+  available?: boolean;
+}
+
+export interface DarwinGitShimInput {
+  platform: string;
+  /** `realpathForGitCommand` 的结果。不是占位程序时不要调用 developerDir。 */
+  realpath: string | undefined;
+  now: number;
+  /** 活动开发者目录，与 `xcode-select -p` 相同。读不到时 undefined。 */
+  developerDir: () => string | undefined;
+  /** `developerDir/usr/bin/git` 是否存在。 */
+  developerGitExists: (developerDir: string) => boolean;
+}
+
+/**
+ * darwin 上，实际要跑的 git 若是 /usr/bin/git，先确认开发者工具在不在。
+ * 不在就换一个必然 ENOENT 的路径，让现有 missing-git 分类停掉轮询。
+ * 探测结果写入 cache，TTL 内不再调用 developerDir。
+ */
+export function applyDarwinGitShimGuard(
+  command: string,
+  input: DarwinGitShimInput,
+  cache: DarwinGitShimCache
+): string {
+  if (input.platform !== 'darwin' || input.realpath !== MACOS_GIT_SHIM_PATH) return command;
+  const fresh =
+    cache.at !== undefined &&
+    cache.available !== undefined &&
+    input.now - cache.at < DARWIN_GIT_SHIM_TTL_MS;
+  if (!fresh) {
+    const dir = input.developerDir()?.trim() ?? '';
+    cache.at = input.now;
+    cache.available = dir.length > 0 && input.developerGitExists(dir);
+  }
+  return cache.available ? command : MACOS_GIT_MISSING_COMMAND;
 }
 
 /**
  * 要种进 PATH 的目录。主进程可以直接用绝对路径，但 agent 的 bash、插件、后台任务都只认
  * PATH 上的 `git`，所以把这个目录也前插到 PATH。
+ * 用 resolve() 的原命令，不用 gitCommand()：darwin 守卫换成的 ENOENT 哨兵没有目录可种。
  */
 export function gitPathSeedEntries(): string[] {
   const { command } = resolve();
   // 'git' 是「交给 PATH」的哨兵，没有目录可种
   return command === 'git' ? [] : [dirname(command)];
+}
+
+const darwinGitShimCache: DarwinGitShimCache = {};
+
+/** PATH 上第一个可执行文件 git。只 stat，不 spawn，避免打到 /usr/bin/git 占位程序。 */
+function findGitOnPath(): string | undefined {
+  for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+    if (!dir) continue;
+    const candidate = join(dir, 'git');
+    try {
+      const stat = statSync(candidate);
+      if (!stat.isFile() || (stat.mode & 0o111) === 0) continue;
+      return candidate;
+    } catch {
+      // 这一段没有可执行的 git
+    }
+  }
+  return undefined;
+}
+
+function realpathOrUndefined(target: string): string | undefined {
+  try {
+    return realpathSync(target);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * `xcode-select -p` 打印的就是这个符号链接的目标。只 readlink，不 spawn：
+ * 占位程序的弹窗来自执行 git / xcrun，而 spawn 还会被只 mock 了 `spawn` 的测试当成失败，
+ * 从而把已经装了 Xcode 的机器误判成 missing-git。
+ */
+function readDeveloperDir(): string | undefined {
+  try {
+    const target = readlinkSync('/var/db/xcode_select_link');
+    return isAbsolute(target) ? target : resolvePath('/var/db', target);
+  } catch {
+    return undefined;
+  }
 }

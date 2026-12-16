@@ -684,6 +684,7 @@ describe('GitChangesView 按失败原因给文案', () => {
     const text = container.textContent ?? '';
     expect(text).toContain('Git was not found');
     expect(text).toContain('Git executable path');
+    expect(text).toContain('xcode-select --install');
     expect(text).not.toContain('Not a git repository');
   });
 

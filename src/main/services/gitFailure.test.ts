@@ -57,6 +57,34 @@ describe('classifyGitFailure', () => {
       })
     ).toBeNull();
   });
+
+  it('macOS 占位程序请求安装开发者工具时是 missing-git', () => {
+    expect(
+      classifyGitFailure({
+        errorCode: 1,
+        stderr: 'xcode-select: note: No developer tools were found, requesting install.',
+      })
+    ).toBe('missing-git');
+  });
+
+  it('xcrun 报无效开发者目录时是 missing-git', () => {
+    expect(
+      classifyGitFailure({
+        errorCode: 1,
+        message:
+          'xcrun: error: invalid active developer path (/Library/Developer/CommandLineTools), missing xcrun at: /Library/Developer/CommandLineTools/usr/bin/xcrun',
+      })
+    ).toBe('missing-git');
+  });
+
+  it('其它 xcrun 错误不猜成 missing-git', () => {
+    expect(
+      classifyGitFailure({
+        errorCode: 1,
+        stderr: 'xcrun: error: unable to find utility "git", not a developer tool or in PATH',
+      })
+    ).toBeNull();
+  });
 });
 
 describe('dubiousOwnershipMessage', () => {
@@ -91,4 +119,9 @@ describe('gitFailureMessage', () => {
       if (kind !== 'not-repo') expect(message).not.toBe(gitFailureMessage('not-repo'));
     }
   );
+
+  it('darwin 的 missing-git 补充安装命令行开发者工具，其它平台不提', () => {
+    expect(gitFailureMessage('missing-git', 'darwin')).toContain('xcode-select --install');
+    expect(gitFailureMessage('missing-git', 'linux')).not.toContain('xcode-select');
+  });
 });

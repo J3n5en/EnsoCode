@@ -975,8 +975,8 @@ export const zhTranslations: Record<string, string> = {
   'Collapse all': '全部折叠',
   'Expand all': '全部展开',
   'Not a git repository.': '不是 git 仓库。',
-  'Git was not found. Install Git, or set the Git executable path in Settings.':
-    '找不到 Git。请安装 Git，或在设置里填写「Git 可执行文件路径」。',
+  'Git was not found. Install Git, or set the Git executable path in Settings. On macOS, install the command line developer tools (xcode-select --install).':
+    '找不到 Git。请安装 Git，或在设置里填写「Git 可执行文件路径」。macOS 需安装命令行开发者工具（xcode-select --install）。',
   'Git refused this repository because it is owned by another user.':
     'Git 拒绝了这个仓库：它的所有者与当前用户不一致。',
   'Git did not respond in time. Try again.': 'Git 响应超时，请重试。',
