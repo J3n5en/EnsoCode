@@ -1,6 +1,6 @@
 import type { GitFile, GitFileDiffResult, GitHistoryEntry, GitRequest } from '@shared/types/git';
 import { ChevronDown, Loader2 } from 'lucide-react';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
@@ -15,6 +15,17 @@ import {
 } from './GitHistoryGraphLanes';
 import { GitPanelLayout } from './GitPanelLayout';
 import { buildGitGraph } from './gitHistoryGraph';
+import { virtualSlots, virtualWindow } from './virtualWindow';
+
+/** 还没量到的行按这个高度估：取实测的收起行高度，估算偏差越大滚动越容易抖 */
+const ROW_HEIGHT_ESTIMATE = 43;
+/** 可视窗口上下各多渲染几行：快速滚动时新行已经在 DOM 里，不会闪出空白 */
+const ROW_OVERSCAN = 6;
+
+type Viewport = { scrollTop: number; height: number };
+
+/** 行高按「提交 + 是否展开」记：收起时量到的高度不会被展开时的高度盖掉，反之亦然 */
+const heightKey = (hash: string, expanded: boolean) => (expanded ? `${hash}:open` : hash);
 
 export function GitHistoryView({
   request,
@@ -45,6 +56,83 @@ export function GitHistoryView({
   const [diffLoading, setDiffLoading] = useState(false);
   // 分页追加到 commits 后整段重算：算法只看向前的历史，所以每页已有行的泳道不会变
   const graph = useMemo(() => buildGitGraph(commits), [commits]);
+
+  // 虚拟滚动：只渲染可视窗口，行高靠量。列表和图表共用这一套，
+  // 所以切标签不动滚动位置，两个标签的窗口也总在同一批提交上。
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const rowObserver = useRef<ResizeObserver | null>(null);
+  const [rowHeights, setRowHeights] = useState<ReadonlyMap<string, number>>(new Map());
+  const [viewport, setViewport] = useState<Viewport>({ scrollTop: 0, height: 0 });
+  // 拿着焦点的行即使滚出窗口也要留在 DOM 里，否则焦点会随节点卸载掉到 body
+  const [focusedHash, setFocusedHash] = useState<string | null>(null);
+
+  // 展开某一行后它变高，量到的新高度写回来，它后面的行位置跟着重算
+  const measureRow = useCallback((node: HTMLDivElement | null) => {
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    rowObserver.current ??= new ResizeObserver((entries) => {
+      setRowHeights((previous) => {
+        let next: Map<string, number> | null = null;
+        for (const entry of entries) {
+          const hash = (entry.target as HTMLElement).dataset.heightKey;
+          const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+          if (!hash || !(height > 0)) continue;
+          // 差不到半像素就不改，免得量出来的小数让整段高度反复重算
+          if (Math.abs((previous.get(hash) ?? 0) - height) < 0.5) continue;
+          next ??= new Map(previous);
+          next.set(hash, height);
+        }
+        return next ?? previous;
+      });
+    });
+    rowObserver.current.observe(node);
+    return () => rowObserver.current?.unobserve(node);
+  }, []);
+
+  useLayoutEffect(() => {
+    const node = scrollRef.current;
+    if (!node) return;
+    const sync = () =>
+      setViewport((previous) => {
+        // 面板收起 / 切走时量到 0，别把已知高度清掉，否则整段历史又会全铺进 DOM
+        const height = node.clientHeight > 0 ? node.clientHeight : previous.height;
+        return previous.height === height && previous.scrollTop === node.scrollTop
+          ? previous
+          : { height, scrollTop: node.scrollTop };
+      });
+    sync();
+    node.addEventListener('scroll', sync, { passive: true });
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(sync);
+      observer.observe(node);
+    }
+    return () => {
+      node.removeEventListener('scroll', sync);
+      observer?.disconnect();
+    };
+  }, []);
+
+  useEffect(() => () => rowObserver.current?.disconnect(), []);
+
+  const heights = useMemo(
+    () =>
+      commits.map((commit) =>
+        rowHeights.get(heightKey(commit.hash, selectedCommit?.hash === commit.hash))
+      ),
+    [commits, rowHeights, selectedCommit]
+  );
+  const focusedIndex = focusedHash
+    ? commits.findIndex((commit) => commit.hash === focusedHash)
+    : -1;
+  const visible = virtualWindow({
+    count: commits.length,
+    heights,
+    estimate: ROW_HEIGHT_ESTIMATE,
+    scrollTop: viewport.scrollTop,
+    viewport: viewport.height,
+    overscan: ROW_OVERSCAN,
+    keep: focusedIndex === -1 ? undefined : focusedIndex,
+  });
 
   useEffect(() => {
     void retry;
@@ -145,13 +233,35 @@ export function GitHistoryView({
               {t('History graph')}
             </Button>
           </div>
-          <div className="relative min-h-0 flex-1 overflow-y-auto px-1 pb-1">
-            {commits.map((commit, index) => {
+          <div
+            ref={scrollRef}
+            className="relative min-h-0 flex-1 overflow-y-auto px-1 pb-1"
+            onFocus={(event) => {
+              const row = (event.target as HTMLElement).closest<HTMLElement>('[data-commit-hash]');
+              setFocusedHash(row?.dataset.commitHash ?? null);
+            }}
+            onBlur={(event) => {
+              const next = event.relatedTarget as Node | null;
+              if (!next || !event.currentTarget.contains(next)) setFocusedHash(null);
+            }}
+          >
+            {/* 滚出窗口的行换成等高占位，滚动条长度和位置跟全量渲染时一致 */}
+            {virtualSlots(visible).map((slot) => {
+              if (slot.kind === 'gap')
+                return <div key={slot.key} aria-hidden="true" style={{ height: slot.height }} />;
+              const index = slot.index;
+              const commit = commits[index];
               const expanded = selectedCommit?.hash === commit.hash;
               const row = view === 'graph' ? graph[index] : null;
               const strip = row ? gitGraphStripWidth(row.columns) : 0;
               return (
-                <div key={commit.hash} className={row ? 'relative' : undefined}>
+                <div
+                  key={commit.hash}
+                  ref={measureRow}
+                  data-commit-hash={commit.hash}
+                  data-height-key={heightKey(commit.hash, expanded)}
+                  className={row ? 'relative' : undefined}
+                >
                   {/* 穿行整行的线要盖住下面展开的改动文件，所以挂在行容器上 */}
                   {row && <GitHistoryGraphThrough row={row} />}
                   <div className="flex min-w-0 items-stretch">

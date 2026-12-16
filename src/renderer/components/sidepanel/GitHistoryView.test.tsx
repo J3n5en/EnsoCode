@@ -76,6 +76,8 @@ function servePages(pages: GitHistoryEntry[][]) {
 
 let root: Root;
 let container: HTMLElement;
+/** linkedom 的 Event：Node 自带的 Event 只读 eventPhase，派发不了 */
+let scrollEvent: () => Event = () => new Event('scroll');
 
 async function render() {
   await act(async () =>
@@ -121,6 +123,7 @@ beforeEach(() => {
   vi.stubGlobal('document', dom.document);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   Object.assign(dom.window, { electronAPI: { git: harness.git } });
+  scrollEvent = () => new dom.window.Event('scroll') as unknown as Event;
   harness.git.history.mockReset();
   harness.git.commitFiles.mockReset().mockResolvedValue({ ok: true, files: [] });
   harness.git.commitDiff
@@ -263,5 +266,273 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     const graphStyles = qa('button[aria-expanded]').map((button) => button.getAttribute('style'));
     expect(listStyles).toHaveLength(2);
     expect(graphStyles).toEqual(listStyles);
+  });
+});
+
+/** 假 ResizeObserver：行高由测试喂进来，模拟真实测量 */
+class FakeResizeObserver {
+  static instances: FakeResizeObserver[] = [];
+  readonly targets = new Set<Element>();
+  constructor(readonly callback: ResizeObserverCallback) {
+    FakeResizeObserver.instances.push(this);
+  }
+  observe(target: Element) {
+    this.targets.add(target);
+  }
+  unobserve(target: Element) {
+    this.targets.delete(target);
+  }
+  disconnect() {
+    this.targets.clear();
+  }
+}
+
+const rowsOf = () => [...container.querySelectorAll('[data-commit-hash]')] as HTMLElement[];
+const renderedHashes = () => rowsOf().map((row) => row.dataset.commitHash ?? '');
+const scrollerOf = () => rowsOf()[0]?.parentElement as HTMLElement | undefined;
+/** 渲染区上下两块占位的高度：没有占位时为 0 */
+const spacers = () => {
+  const children = [...(scrollerOf()?.children ?? [])] as HTMLElement[];
+  const rowIndexes = children.flatMap((child, index) => (child.dataset.commitHash ? [index] : []));
+  const first = rowIndexes[0];
+  const last = rowIndexes[rowIndexes.length - 1];
+  const heightOf = (child: HTMLElement | undefined) => child?.style.height || '0px';
+  return {
+    top: first > 0 ? heightOf(children[first - 1]) : '0px',
+    bottom:
+      last !== undefined && last + 1 < children.length && !children[last + 1].dataset?.commitHash
+        ? heightOf(children[last + 1])
+        : '0px',
+  };
+};
+
+/** 把滚动容器伪装成一个能滚的盒子：视口高度和 scrollTop 都是测试说了算 */
+async function layout(height: number, scrollTop = 0) {
+  const scroller = scrollerOf();
+  expect(scroller).not.toBeUndefined();
+  Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: height });
+  Object.defineProperty(scroller, 'scrollTop', {
+    configurable: true,
+    writable: true,
+    value: scrollTop,
+  });
+  await act(async () => {
+    scroller?.dispatchEvent(scrollEvent());
+  });
+}
+
+/** 让假 ResizeObserver 把这些行高报上去 */
+async function measureRows(heights: Record<string, number>) {
+  const observer = FakeResizeObserver.instances.find((candidate) =>
+    [...candidate.targets].some((target) => (target as HTMLElement).dataset?.commitHash)
+  );
+  const entries = [...(observer?.targets ?? [])].flatMap((target) => {
+    const height = heights[(target as HTMLElement).dataset?.commitHash ?? ''];
+    if (height === undefined) return [];
+    return [
+      {
+        target,
+        contentRect: { height },
+        borderBoxSize: [{ blockSize: height }],
+      } as unknown as ResizeObserverEntry,
+    ];
+  });
+  expect(entries.length).toBeGreaterThan(0);
+  await act(async () => observer?.callback(entries, observer as unknown as ResizeObserver));
+}
+
+const paged = (tag: string, count: number, from = 0) =>
+  Array.from({ length: count }, (_, index) => commit(`${tag}${from + index}`));
+
+describe('GitHistoryView 虚拟滚动', () => {
+  beforeEach(() => {
+    FakeResizeObserver.instances = [];
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+  });
+
+  it('视口量出来后只渲染可视窗口加 overscan，其余行换成占位', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    await render();
+    await click(
+      qa('button').find((element) => element.textContent === 'Load more commits') as
+        | HTMLElement
+        | undefined
+    );
+    // 还没量到视口时不做裁剪：40 行先全铺出来
+    expect(rowsOf()).toHaveLength(40);
+
+    await layout(200);
+    // 视口 200 / 估算行高 43 → 5 行可见，上下 overscan 各 6 行
+    expect(rowsOf()).toHaveLength(11);
+    expect(renderedHashes()[0]).toBe('a0');
+    // 下方占位撑住剩下 29 行的高度
+    expect(spacers()).toEqual({ top: '0px', bottom: `${29 * 43}px` });
+  });
+
+  it('滚到中段时窗口跟着走，上方也留出等高占位', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    await render();
+    await click(
+      qa('button').find((element) => element.textContent === 'Load more commits') as
+        | HTMLElement
+        | undefined
+    );
+    await layout(200);
+    await layout(200, 500);
+
+    // 500 / 43 = 11.6：第 11 行压在视口上边缘，overscan 往前 6 行
+    expect(renderedHashes()[0]).toBe('a5');
+    expect(spacers().top).toBe(`${5 * 43}px`);
+    // 视口里 5 行，右端再加 overscan 6 行
+    expect(renderedHashes()).toHaveLength(18);
+  });
+
+  it('同一 scrollTop 下加载更多：已渲染的行不动，只有下方占位变长', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    await render();
+    await layout(200, 300);
+    const before = renderedHashes();
+    const spacerBefore = spacers();
+
+    await click(
+      qa('button').find((element) => element.textContent === 'Load more commits') as
+        | HTMLElement
+        | undefined
+    );
+    expect(renderedHashes()).toEqual(before);
+    // 多出来的 20 行只让下方占位变高
+    expect(spacers()).toEqual({
+      top: spacerBefore.top,
+      bottom: `${Number.parseInt(spacerBefore.bottom, 10) + 20 * 43}px`,
+    });
+  });
+
+  it('切换图表标签不重置窗口，两个标签渲染同一批提交', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    await render();
+    await click(
+      qa('button').find((element) => element.textContent === 'Load more commits') as
+        | HTMLElement
+        | undefined
+    );
+    await layout(200, 500);
+    const listHashes = renderedHashes();
+
+    await click(tab('History graph'));
+    expect(renderedHashes()).toEqual(listHashes);
+    // 泳道按行渲染：窗口里每一行都还带着自己的泳道图
+    expect(graphRows()).toHaveLength(listHashes.length);
+
+    await click(tab('History list'));
+    expect(renderedHashes()).toEqual(listHashes);
+  });
+
+  it('量到真实行高后按测量结果重算，不等高也不再错位', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    await render();
+    await layout(200, 500);
+    const before = renderedHashes();
+
+    // 窗口里的行都量成 80（比估算的 43 高）：窗口上方那几行按真实高度重算
+    await measureRows(Object.fromEntries(before.map((hash) => [hash, 80])));
+
+    // 15 行量成 80：总高 5*43 + 15*80 = 1415，500 落在第 8 行（上方 5*43 + 3*80 = 455），
+    // overscan 往前 6 行 → 从第 2 行开始，上方占位 2 * 43
+    expect(renderedHashes()[0]).toBe('a2');
+    expect(spacers().top).toBe(`${2 * 43}px`);
+    // 窗口到第 18 行（上方 5*43 + 13*80 = 1255），下方占位 1415 - 1255
+    expect(spacers().bottom).toBe('160px');
+  });
+
+  it('展开行变高只影响它后面的行，上面的位置不动', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    harness.git.commitFiles.mockResolvedValue({
+      ok: true,
+      files: [{ path: 'src/x.ts', status: 'modified' }],
+    });
+    await render();
+    await layout(200, 300);
+    const firstBefore = renderedHashes()[0];
+    const spacerBefore = spacers();
+
+    // 展开窗口里的第 8 行（提交 a8）：它上方的行不该被顶走
+    const target = qa('button[aria-expanded]')[8] as HTMLElement;
+    await click(target);
+    const expandedHash = (target.closest('[data-commit-hash]') as HTMLElement).dataset.commitHash;
+    expect(expandedHash).toBe('a8');
+    await measureRows({ [expandedHash ?? '']: 300 });
+
+    expect(renderedHashes()[0]).toBe(firstBefore);
+    expect(spacers().top).toBe(spacerBefore.top);
+    // 展开的那一行吃掉 257px，后面能进窗口的行少 3 行
+    expect(renderedHashes()).toHaveLength(15);
+    // 总高 8*43 + 300 + 11*43 = 1117，窗口到第 15 行（8*43 + 300 + 6*43 = 902）
+    expect(spacers().bottom).toBe('215px');
+  });
+
+  it('空历史不渲染占位，只留下空状态', async () => {
+    servePages([[]]);
+    await render();
+    expect(rowsOf()).toHaveLength(0);
+    expect(container.textContent).toContain('No commits yet.');
+  });
+
+  it('有焦点的行滚出窗口后仍留在 DOM 里，焦点不会掉到 body', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    await render();
+    await click(
+      qa('button').find((element) => element.textContent === 'Load more commits') as
+        | HTMLElement
+        | undefined
+    );
+    await layout(200);
+    const focused = rowsOf()
+      .find((row) => row.dataset.commitHash === 'a1')
+      ?.querySelector('button[aria-expanded]') as HTMLElement;
+    expect(focused).not.toBeNull();
+    await act(async () => {
+      focused.dispatchEvent(new window.Event('focusin', { bubbles: true }) as unknown as Event);
+    });
+
+    // 滚到靠近末尾：a1 早就在窗口和 overscan 之外
+    await layout(200, 1400);
+    expect(renderedHashes()).toContain('b39');
+    // 拿着焦点的那个按钮还是同一个节点，没被卸载
+    expect(focused.isConnected).toBe(true);
+    expect(renderedHashes()[0]).toBe('a1');
+    // 它前后的占位加上它自己的估算高度，总高和全量渲染一致：40 行 × 43
+    const children = [...(scrollerOf()?.children ?? [])] as HTMLElement[];
+    const filler = children
+      .filter((child) => !child.dataset.commitHash)
+      .reduce((sum, child) => sum + (Number.parseFloat(child.style.height) || 0), 0);
+    expect(filler + rowsOf().length * 43).toBe(40 * 43);
+  });
+
+  it('窗口外的展开行因为展开了别的行而收起后，不再按展开时量到的高度占位', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    harness.git.commitFiles.mockResolvedValue({
+      ok: true,
+      files: [{ path: 'src/x.ts', status: 'modified' }],
+    });
+    await render();
+    await click(
+      qa('button').find((element) => element.textContent === 'Load more commits') as
+        | HTMLElement
+        | undefined
+    );
+    await layout(200);
+    await click(qa('button[aria-expanded]')[1] as HTMLElement);
+    await measureRows({ a1: 300 });
+
+    // 滚走后展开窗口里的另一行：a1 跟着收起，但它此刻不在 DOM 里，量不到新高度
+    await layout(200, 1200);
+    expect(renderedHashes()).not.toContain('a1');
+    await click(qa('button[aria-expanded]')[0] as HTMLElement);
+
+    // 窗口上方全是收起的行：上方占位就是「行数 × 估算行高」，不再多算 a1 展开时的 257px
+    // 第二页的提交号接着第一页编（b20 起），所以去掉前缀就是行号
+    const index = Number(renderedHashes()[0].slice(1));
+    expect(index).toBeGreaterThan(1);
+    expect(spacers().top).toBe(`${index * 43}px`);
   });
 });
