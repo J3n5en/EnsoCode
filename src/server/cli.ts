@@ -6,6 +6,7 @@ import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { createInterface as createPromptInterface } from 'node:readline/promises';
+import { normalizeRelayUrl } from '@enso/pair';
 import type { PairStatus } from '@shared/types/pair';
 import type { UpdaterState } from '@shared/types/updater';
 import { manualInstallSpec, manualInstallSpecForVersion } from '@shared/updater/channel';
@@ -109,7 +110,12 @@ function printDevices(status: PairStatus): void {
       ? `在线·${d.transport === 'direct' ? '直连' : '中继'}${d.rttMs != null ? ` ${d.rttMs}ms` : ''}`
       : '离线';
     const at = new Date(d.pairedAt).toLocaleString();
-    console.log(`  ${d.pairId}  ${d.deviceName}  ${online}  配对于 ${at}`);
+    const moved =
+      d.relayUrl && normalizeRelayUrl(d.relayUrl) !== normalizeRelayUrl(status.relayUrl)
+        ? '（与当前中继不同，重新 pair 才会换过去）'
+        : '';
+    const relay = d.relayUrl ? `  中继 ${d.relayUrl}${moved}` : '';
+    console.log(`  ${d.pairId}  ${d.deviceName}  ${online}  配对于 ${at}${relay}`);
   }
 }
 
