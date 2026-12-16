@@ -52,7 +52,7 @@ describe('下载更新包时取消', () => {
       .downloadToBuffer(new URL(`http://127.0.0.1:${port}/x.zip`), { cancellationToken: token })
       .then(
         () => 'resolved',
-        (error: Error) => (error instanceof CancellationError ? 'cancelled' : error.message)
+        (error: Error) => (error instanceof CancellationError ? 'cancelled' : String(error))
       );
     await gotRequest;
     token.cancel();
