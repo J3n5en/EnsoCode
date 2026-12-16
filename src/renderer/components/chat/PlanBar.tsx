@@ -1,4 +1,11 @@
-import { type PlanDoc, type PlanState, planPhase } from '@shared/planMode';
+import {
+  isPlanFeedbackTooLong,
+  PLAN_FEEDBACK_MAX,
+  PLAN_FEEDBACK_TOO_LONG_ERROR,
+  type PlanDoc,
+  type PlanState,
+  planPhase,
+} from '@shared/planMode';
 import type { ApprovalMode } from '@shared/types/agent';
 import { ChevronDown, ChevronRight, ClipboardCheck, ClipboardList, X } from 'lucide-react';
 import { useState } from 'react';
@@ -73,6 +80,10 @@ function PlanReviewBar({
   const [feedback, setFeedback] = useState('');
   const [modeOpen, setModeOpen] = useState(false);
   const [busy, setBusy] = useState(false);
+  const tooLong = isPlanFeedbackTooLong(feedback.trim());
+  const limitHint = t('Feedback is limited to {{max}} characters. Shorten it to send.', {
+    max: PLAN_FEEDBACK_MAX,
+  });
 
   const respond = async (action: 'approve' | 'revise' | 'discard', mode?: ApprovalMode) => {
     setBusy(true);
@@ -86,7 +97,11 @@ function PlanReviewBar({
     );
     if (error) {
       setBusy(false);
-      addToast({ type: 'error', title: t('Plan response failed'), description: error });
+      addToast({
+        type: 'error',
+        title: t('Plan response failed'),
+        description: error === PLAN_FEEDBACK_TOO_LONG_ERROR ? limitHint : error,
+      });
     }
   };
 
@@ -117,7 +132,12 @@ function PlanReviewBar({
           value={feedback}
           onChange={(event) => setFeedback(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && feedback.trim()) {
+            if (
+              event.key === 'Enter' &&
+              (event.metaKey || event.ctrlKey) &&
+              feedback.trim() &&
+              !tooLong
+            ) {
               event.preventDefault();
               void respond('revise');
             }
@@ -126,6 +146,7 @@ function PlanReviewBar({
           className="mt-2 min-h-16 w-full resize-y rounded-md border border-border/60 bg-background px-2.5 py-1.5 text-sm outline-none focus:border-brand/45"
         />
       )}
+      {revising && tooLong && <p className="mt-1 text-destructive text-xs">{limitHint}</p>}
       <div className="mt-2 flex items-center justify-end gap-1.5">
         <button
           type="button"
@@ -138,7 +159,7 @@ function PlanReviewBar({
         {revising ? (
           <button
             type="button"
-            disabled={busy || !feedback.trim()}
+            disabled={busy || !feedback.trim() || tooLong}
             onClick={() => void respond('revise')}
             className="rounded-md px-2.5 py-1 text-xs text-foreground transition-colors hover:bg-muted disabled:opacity-50"
           >
@@ -167,7 +188,7 @@ function PlanReviewBar({
           <Popover open={modeOpen} onOpenChange={setModeOpen}>
             <PopoverTrigger
               disabled={busy}
-              aria-label={t('Choose the approval mode for execution')}
+              aria-label={t('Approve and switch the approval mode of this session')}
               className="flex items-center rounded-r-md border-primary-foreground/20 border-l bg-primary px-1 text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
             >
               <ChevronDown className="h-3.5 w-3.5" />
@@ -178,7 +199,7 @@ function PlanReviewBar({
               className="w-80 [&_[data-slot=popover-viewport]]:p-1"
             >
               <p className="px-2 pt-1 pb-1.5 text-muted-foreground text-xs">
-                {t('Approve and execute with')}
+                {t('Approve, then switch this session to')}
               </p>
               {APPROVAL_MODE_ORDER.map((option) => {
                 const meta = APPROVAL_MODE_META[option];
