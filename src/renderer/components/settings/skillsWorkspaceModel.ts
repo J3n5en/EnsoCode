@@ -63,6 +63,9 @@ export function skillCollectionOf(path: string): string | null {
   if (parents.length < 2) return null;
   const parentName = parents[parents.length - 1];
   if (!parentName || SKILL_ROOT_DIR_NAMES.has(parentName)) return null;
+  // 技能目录本身就叫 skills：它是根目录（根目录自带 SKILL.md 时也按技能登记），不在合集里
+  const skillDirName = segments[segments.length - 1];
+  if (!skillDirName || SKILL_ROOT_DIR_NAMES.has(skillDirName)) return null;
   return parentName;
 }
 

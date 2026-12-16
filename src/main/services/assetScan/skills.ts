@@ -36,9 +36,6 @@ function readFrontmatter(file: string): Record<string, unknown> | null {
 
 const asText = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 
-/** root 为第 0 层，root/<collection>/<skill> 为第 2 层 */
-const MAX_SKILL_DEPTH = 4;
-
 function statOrNull(target: string): fs.Stats | null {
   try {
     return fs.statSync(target);
@@ -72,22 +69,24 @@ function childDirs(dir: string): string[] {
 }
 
 /**
- * 扫描一个 skills 根目录，规则同 pi：含 SKILL.md 的目录即一个技能且不再下钻，
+ * 扫描一个 skills 根目录，规则同 pi：含 SKILL.md 的目录（含根目录本身）即一个技能且不再下钻，
  * 否则递归子目录，所以合集 root/<collection>/<skill> 也能发现。
  */
 export function readSkillsRoot(root: string, groupName: string): DiscoveredSkill[] {
   if (!fs.existsSync(root)) return [];
   const skills: DiscoveredSkill[] = [];
+  // 与 pi 的 loadSkills 一致：按 SKILL.md 的真实路径去重，同一技能经多条路径可达只登记一次
   const registered = new Set<string>();
 
-  const walk = (dir: string, level: number, ancestors: string[]): void => {
+  const walk = (dir: string, ancestors: string[]): void => {
     const real = realOrNull(dir);
     if (!real) return;
     if (ancestors.includes(real)) return;
     const skillFile = path.join(dir, 'SKILL.md');
     if (statOrNull(skillFile)?.isFile()) {
-      if (registered.has(real)) return;
-      registered.add(real);
+      const skillReal = realOrNull(skillFile);
+      if (!skillReal || registered.has(skillReal)) return;
+      registered.add(skillReal);
       const meta = readFrontmatter(skillFile);
       skills.push({
         name: asText(meta?.name) || path.basename(dir),
@@ -97,12 +96,9 @@ export function readSkillsRoot(root: string, groupName: string): DiscoveredSkill
       });
       return;
     }
-    if (level === MAX_SKILL_DEPTH) return;
-    for (const child of childDirs(dir)) walk(child, level + 1, [...ancestors, real]);
+    for (const child of childDirs(dir)) walk(child, [...ancestors, real]);
   };
 
-  const rootReal = realOrNull(root);
-  if (!rootReal) return skills;
-  for (const child of childDirs(root)) walk(child, 1, [rootReal]);
+  walk(root, []);
   return skills;
 }
