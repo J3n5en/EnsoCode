@@ -299,6 +299,8 @@ const SECRETARY_GROUP_COLLAPSED_KEY = 'enso-collapsed-secretary-group';
 const SECRETARY_FOLDS_KEY = 'enso-collapsed-secretaries';
 /** 秘书伪项目默认只列最近几条，其余折叠 */
 const SECRETARY_VISIBLE_LIMIT = 3;
+/** 折叠/展开的高度动画 0.22s（heightVariants）+ 一帧余量：定位要等它落地再滚 */
+const REVEAL_FOLD_SETTLE_MS = 260;
 
 const ICON_BUTTON_CLASS =
   'flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-[background-color,color,scale,transform] duration-150 hover:bg-foreground/5 hover:text-foreground active:scale-[0.95] motion-reduce:transition-none motion-reduce:active:scale-100';
@@ -1368,6 +1370,15 @@ export function Sidebar({
   // 只由显式点击触发：打开会话不自动滚动，免得抢走用户手动选好的位置。
   const revealRequest = useSidebarReveal((state) => state.request);
   const sidebarScrollRef = useRef<HTMLDivElement | null>(null);
+  /** 定位过程中解开过折叠：滚动要等高度动画落地，否则落点会被夹住 */
+  const revealUnfoldedRef = useRef(false);
+  const revealScrollTimerRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (revealScrollTimerRef.current !== null) window.clearTimeout(revealScrollTimerRef.current);
+    },
+    []
+  );
   const projectRevealChain = useCallback(
     (projectId: string, conversationId: string): RevealProjectChain | null => {
       if (!slicedIdSet.has(projectId)) return null;
@@ -1427,7 +1438,7 @@ export function Sidebar({
   );
   useEffect(() => {
     const request = revealRequest;
-    if (!request) return;
+    if (!request || revealScrollTimerRef.current !== null) return;
     const target = conversations[request.conversationId];
     // 子会话只在父会话的标签里出现，侧栏没有它的行
     if (!target || target.parentId) {
@@ -1451,15 +1462,20 @@ export function Sidebar({
       const group = groupSections.find((entry) =>
         entry.projects.some((candidate) => candidate.id === target.projectId)
       );
-      if (group) toggleGroupSection(group.groupId);
+      if (group) {
+        revealUnfoldedRef.current = true;
+        toggleGroupSection(group.groupId);
+      }
       return;
     }
     if (plan.unfoldProject) {
+      revealUnfoldedRef.current = true;
       toggleProject(target.projectId);
       return;
     }
     if (plan.revealedExtra !== null) {
       const extra = plan.revealedExtra;
+      revealUnfoldedRef.current = true;
       setRevealedExtras((prev) => ({
         ...prev,
         [target.projectId]: Math.max(prev[target.projectId] ?? 0, extra),
@@ -1467,26 +1483,39 @@ export function Sidebar({
       return;
     }
     if (section && plan.unfoldSection) {
+      revealUnfoldedRef.current = true;
       toggleSectionCollapsed(section.id);
       return;
     }
     if (section && plan.expandSection) {
+      revealUnfoldedRef.current = true;
       setSectionExpandedAll((prev) => ({ ...prev, [section.id]: true }));
       return;
     }
-    // 先结掉这条请求：清空后不会再处理，也不怕侧栏重新挂载时重放
-    clearSidebarReveal(request.seq);
-    const row = revealConversationRow(container, request.conversationId, {
-      reducedMotion: reduceMotion,
-    });
-    // 行不在当前视图里（被筛选挡掉或被分节/项目条数截断）：说清楚，别什么都不做
-    if (!row) {
-      addToast({
-        type: 'info',
-        description: t(
-          'This conversation is not visible in the sidebar. Expand its section or clear the filters, then locate it again.'
-        ),
+    const scroll = () => {
+      revealScrollTimerRef.current = null;
+      revealUnfoldedRef.current = false;
+      // 先结掉这条请求：清空后不会再处理，也不怕侧栏重新挂载时重放
+      clearSidebarReveal(request.seq);
+      const row = revealConversationRow(container, request.conversationId, {
+        reducedMotion: reduceMotion,
       });
+      // 行不在当前视图里（被筛选挡掉或被分节/项目条数截断）：说清楚，别什么都不做
+      if (!row) {
+        addToast({
+          type: 'info',
+          description: t(
+            'This conversation is not visible in the sidebar. Expand its section or clear the filters, then locate it again.'
+          ),
+        });
+      }
+    };
+    // 刚解开折叠时容器高度还在动画（heightVariants 0.22s，减少动画时也只有它照旧播）里，
+    // 此刻算出的落点会被夹住，所以一律等它落地再滚
+    if (revealUnfoldedRef.current) {
+      revealScrollTimerRef.current = window.setTimeout(scroll, REVEAL_FOLD_SETTLE_MS);
+    } else {
+      scroll();
     }
   }, [
     revealRequest,
