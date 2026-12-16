@@ -1,4 +1,5 @@
 import {
+  cpSync,
   existsSync,
   linkSync,
   lstatSync,
@@ -127,6 +128,31 @@ describe('seedWorktreeDependencies', () => {
     const result = await seedWorktreeDependencies({ repoPath: repo, worktreePath: worktree });
     expect(result.seeded).toContain('packages/alpha/node_modules');
     expect(existsSync(join(worktree, 'packages/alpha/node_modules/b.js'))).toBe(true);
+  });
+
+  it('一部分目录整树克隆、一部分退回逐文件：method 报 mixed', async () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform');
+    // 整树克隆只在 darwin 尝试；任何平台上都合成「根目录克隆成功、alpha 克隆失败」
+    Object.defineProperty(process, 'platform', { value: 'darwin' });
+    vi.mocked(execFileMock).mockImplementation(((...args: unknown[]) => {
+      const [source, target] = (args[1] as string[]).slice(-2);
+      const callback = args.at(-1) as (error: Error | null) => void;
+      if (source.endsWith(join('packages', 'alpha', 'node_modules'))) {
+        callback(new Error('clonefile failed'));
+        return;
+      }
+      cpSync(source, target, { recursive: true });
+      callback(null);
+    }) as never);
+    try {
+      makeNodeModules(repo, '.', { 'a.js': 'x' });
+      makeNodeModules(repo, 'packages/alpha', { 'b.js': 'y' });
+      const result = await seedWorktreeDependencies({ repoPath: repo, worktreePath: worktree });
+      expect(result.seeded.sort()).toEqual(['node_modules', 'packages/alpha/node_modules']);
+      expect(result.method).toBe('mixed');
+    } finally {
+      if (platform) Object.defineProperty(process, 'platform', platform);
+    }
   });
 
   it('目标已有 node_modules 时跳过，不覆盖', async () => {
