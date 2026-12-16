@@ -15,7 +15,7 @@ import {
 } from './GitHistoryGraphLanes';
 import { GitPanelLayout } from './GitPanelLayout';
 import { buildGitGraph } from './gitHistoryGraph';
-import { virtualWindow } from './virtualWindow';
+import { virtualSlots, virtualWindow } from './virtualWindow';
 
 /** 还没量到的行按这个高度估：取实测的收起行高度，估算偏差越大滚动越容易抖 */
 const ROW_HEIGHT_ESTIMATE = 43;
@@ -23,6 +23,9 @@ const ROW_HEIGHT_ESTIMATE = 43;
 const ROW_OVERSCAN = 6;
 
 type Viewport = { scrollTop: number; height: number };
+
+/** 行高按「提交 + 是否展开」记：收起时量到的高度不会被展开时的高度盖掉，反之亦然 */
+const heightKey = (hash: string, expanded: boolean) => (expanded ? `${hash}:open` : hash);
 
 export function GitHistoryView({
   request,
@@ -60,6 +63,8 @@ export function GitHistoryView({
   const rowObserver = useRef<ResizeObserver | null>(null);
   const [rowHeights, setRowHeights] = useState<ReadonlyMap<string, number>>(new Map());
   const [viewport, setViewport] = useState<Viewport>({ scrollTop: 0, height: 0 });
+  // 拿着焦点的行即使滚出窗口也要留在 DOM 里，否则焦点会随节点卸载掉到 body
+  const [focusedHash, setFocusedHash] = useState<string | null>(null);
 
   // 展开某一行后它变高，量到的新高度写回来，它后面的行位置跟着重算
   const measureRow = useCallback((node: HTMLDivElement | null) => {
@@ -68,7 +73,7 @@ export function GitHistoryView({
       setRowHeights((previous) => {
         let next: Map<string, number> | null = null;
         for (const entry of entries) {
-          const hash = (entry.target as HTMLElement).dataset.commitHash;
+          const hash = (entry.target as HTMLElement).dataset.heightKey;
           const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
           if (!hash || !(height > 0)) continue;
           // 差不到半像素就不改，免得量出来的小数让整段高度反复重算
@@ -110,9 +115,15 @@ export function GitHistoryView({
   useEffect(() => () => rowObserver.current?.disconnect(), []);
 
   const heights = useMemo(
-    () => commits.map((commit) => rowHeights.get(commit.hash)),
-    [commits, rowHeights]
+    () =>
+      commits.map((commit) =>
+        rowHeights.get(heightKey(commit.hash, selectedCommit?.hash === commit.hash))
+      ),
+    [commits, rowHeights, selectedCommit]
   );
+  const focusedIndex = focusedHash
+    ? commits.findIndex((commit) => commit.hash === focusedHash)
+    : -1;
   const visible = virtualWindow({
     count: commits.length,
     heights,
@@ -120,6 +131,7 @@ export function GitHistoryView({
     scrollTop: viewport.scrollTop,
     viewport: viewport.height,
     overscan: ROW_OVERSCAN,
+    keep: focusedIndex === -1 ? undefined : focusedIndex,
   });
 
   useEffect(() => {
@@ -221,13 +233,24 @@ export function GitHistoryView({
               {t('History graph')}
             </Button>
           </div>
-          <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-y-auto px-1 pb-1">
+          <div
+            ref={scrollRef}
+            className="relative min-h-0 flex-1 overflow-y-auto px-1 pb-1"
+            onFocus={(event) => {
+              const row = (event.target as HTMLElement).closest<HTMLElement>('[data-commit-hash]');
+              setFocusedHash(row?.dataset.commitHash ?? null);
+            }}
+            onBlur={(event) => {
+              const next = event.relatedTarget as Node | null;
+              if (!next || !event.currentTarget.contains(next)) setFocusedHash(null);
+            }}
+          >
             {/* 滚出窗口的行换成等高占位，滚动条长度和位置跟全量渲染时一致 */}
-            {visible.offsetTop > 0 && (
-              <div aria-hidden="true" style={{ height: visible.offsetTop }} />
-            )}
-            {commits.slice(visible.start, visible.end).map((commit, offset) => {
-              const index = visible.start + offset;
+            {virtualSlots(visible).map((slot) => {
+              if (slot.kind === 'gap')
+                return <div key={slot.key} aria-hidden="true" style={{ height: slot.height }} />;
+              const index = slot.index;
+              const commit = commits[index];
               const expanded = selectedCommit?.hash === commit.hash;
               const row = view === 'graph' ? graph[index] : null;
               const strip = row ? gitGraphStripWidth(row.columns) : 0;
@@ -236,6 +259,7 @@ export function GitHistoryView({
                   key={commit.hash}
                   ref={measureRow}
                   data-commit-hash={commit.hash}
+                  data-height-key={heightKey(commit.hash, expanded)}
                   className={row ? 'relative' : undefined}
                 >
                   {/* 穿行整行的线要盖住下面展开的改动文件，所以挂在行容器上 */}
@@ -320,9 +344,6 @@ export function GitHistoryView({
                 </div>
               );
             })}
-            {visible.offsetBottom > 0 && (
-              <div aria-hidden="true" style={{ height: visible.offsetBottom }} />
-            )}
             {loading && (
               <div className="flex justify-center p-3">
                 <Loader2 className="size-4 animate-spin" aria-label={t('Loading...')} />

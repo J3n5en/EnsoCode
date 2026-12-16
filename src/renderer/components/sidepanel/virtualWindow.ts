@@ -18,6 +18,8 @@ export interface VirtualWindowInput {
   viewport: number;
   /** 可视窗口上下各多渲染的行数 */
   overscan?: number;
+  /** 落在窗口外也必须渲染的行（比如拿着焦点的行）；越界或缺省表示没有 */
+  keep?: number;
 }
 
 export interface VirtualWindow {
@@ -31,7 +33,14 @@ export interface VirtualWindow {
   offsetBottom: number;
   /** 按当前已知行高算出的总高度 */
   total: number;
+  /** keep 落在 [start, end) 之外时交出它的位置；在窗口里或没有 keep 时不出现 */
+  kept?: { index: number; offset: number; height: number };
 }
+
+/** 按顺序要渲染的东西：占位块或第 index 行 */
+export type VirtualSlot =
+  | { kind: 'gap'; key: 'top' | 'middle' | 'bottom'; height: number }
+  | { kind: 'row'; index: number };
 
 function rowHeight(
   heights: readonly (number | undefined)[] | undefined,
@@ -73,6 +82,7 @@ export function virtualWindow({
   scrollTop,
   viewport,
   overscan = 0,
+  keep,
 }: VirtualWindowInput): VirtualWindow {
   const rows = Number.isFinite(count) ? Math.max(0, Math.floor(count)) : 0;
   if (rows === 0) return { start: 0, end: 0, offsetTop: 0, offsetBottom: 0, total: 0 };
@@ -98,5 +108,54 @@ export function virtualWindow({
 
   const start = Math.max(0, first - pad);
   const end = Math.min(rows, Math.max(visibleEnd, start + 1) + pad);
-  return { start, end, offsetTop: offsets[start], offsetBottom: total - offsets[end], total };
+  const window: VirtualWindow = {
+    start,
+    end,
+    offsetTop: offsets[start],
+    offsetBottom: total - offsets[end],
+    total,
+  };
+  if (
+    keep !== undefined &&
+    Number.isInteger(keep) &&
+    keep >= 0 &&
+    keep < rows &&
+    (keep < start || keep >= end)
+  ) {
+    window.kept = { index: keep, offset: offsets[keep], height: offsets[keep + 1] - offsets[keep] };
+  }
+  return window;
+}
+
+/**
+ * 把窗口摊成渲染顺序：上占位、行、下占位；kept 行插在它所在的那一侧，
+ * 把那一侧的占位劈成两块，所以各块高度加上行高仍等于总高。
+ */
+export function virtualSlots(window: VirtualWindow): VirtualSlot[] {
+  const { start, end, offsetTop, offsetBottom, total, kept } = window;
+  const slots: VirtualSlot[] = [];
+  const gap = (key: 'top' | 'middle' | 'bottom', height: number) => {
+    if (height > 0) slots.push({ kind: 'gap', key, height });
+  };
+  const rows = () => {
+    for (let index = start; index < end; index += 1) slots.push({ kind: 'row', index });
+  };
+  if (kept && kept.index < start) {
+    gap('top', kept.offset);
+    slots.push({ kind: 'row', index: kept.index });
+    gap('middle', offsetTop - kept.offset - kept.height);
+    rows();
+    gap('bottom', offsetBottom);
+  } else if (kept) {
+    gap('top', offsetTop);
+    rows();
+    gap('middle', kept.offset - (total - offsetBottom));
+    slots.push({ kind: 'row', index: kept.index });
+    gap('bottom', total - kept.offset - kept.height);
+  } else {
+    gap('top', offsetTop);
+    rows();
+    gap('bottom', offsetBottom);
+  }
+  return slots;
 }

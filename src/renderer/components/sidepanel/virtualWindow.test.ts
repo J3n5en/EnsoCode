@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { virtualWindow } from './virtualWindow';
+import { virtualSlots, virtualWindow } from './virtualWindow';
 
 /** 行高 20，视口 100：正好 5 行一屏 */
 const ROW = 20;
@@ -8,6 +8,34 @@ const SCREEN = 100;
 const rowsOf = (count: number) => Array.from({ length: count }, () => ROW);
 
 describe('virtualWindow', () => {
+  it('keep 落在窗口外时单独交出这一行，占位加行高仍等于总高', () => {
+    const heights = rowsOf(100);
+    for (const [scrollTop, keep] of [
+      [1000, 3],
+      [0, 90],
+      [1000, 52],
+    ]) {
+      const window = virtualWindow({
+        count: 100,
+        heights,
+        estimate: ROW,
+        scrollTop,
+        viewport: SCREEN,
+        keep,
+      });
+      const slots = virtualSlots(window);
+      const rows = slots.flatMap((slot) => (slot.kind === 'row' ? [slot.index] : []));
+      expect(rows).toContain(keep);
+      // 行按顺序排，不重复
+      expect(rows).toEqual([...new Set(rows)].sort((a, b) => a - b));
+      const filled = slots.reduce(
+        (sum, slot) => sum + (slot.kind === 'gap' ? slot.height : ROW),
+        0
+      );
+      expect(filled).toBe(2000);
+    }
+  });
+
   it('空列表只交出零窗口', () => {
     expect(
       virtualWindow({ count: 0, heights: [], estimate: ROW, scrollTop: 0, viewport: SCREEN })
