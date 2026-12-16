@@ -4,6 +4,7 @@ import {
   DARWIN_GIT_SHIM_TTL_MS,
   type DarwinGitShimCache,
   type DarwinGitShimInput,
+  developerDirCandidates,
   type GitExecutableProbe,
   gitCommand,
   gitPathSeedEntries,
@@ -169,7 +170,7 @@ describe('applyDarwinGitShimGuard', () => {
   ): { command: string; developerDirCalls: number; existsCalls: string[] } {
     let developerDirCalls = 0;
     const existsCalls: string[] = [];
-    const developerDir = overrides.developerDir ?? (() => undefined);
+    const developerDirs = overrides.developerDirs ?? (() => []);
     const developerGitExists = overrides.developerGitExists ?? (() => false);
     const command = applyDarwinGitShimGuard(
       overrides.command ?? 'git',
@@ -177,9 +178,9 @@ describe('applyDarwinGitShimGuard', () => {
         platform: overrides.platform ?? 'darwin',
         realpath: overrides.realpath,
         now: overrides.now ?? 0,
-        developerDir: () => {
+        developerDirs: () => {
           developerDirCalls += 1;
-          return developerDir();
+          return developerDirs();
         },
         developerGitExists: (dir) => {
           existsCalls.push(dir);
@@ -192,7 +193,7 @@ describe('applyDarwinGitShimGuard', () => {
   }
 
   it('realpath 是 /usr/bin/git 且 xcode-select -p 失败时返回必然 ENOENT 的路径', () => {
-    const result = run({ realpath: MACOS_GIT_SHIM_PATH, developerDir: () => undefined });
+    const result = run({ realpath: MACOS_GIT_SHIM_PATH, developerDirs: () => [] });
     expect(result.command).toBe(MACOS_GIT_MISSING_COMMAND);
     expect(result.command).not.toBe(MACOS_GIT_SHIM_PATH);
     expect(result.command.startsWith('/')).toBe(true);
@@ -203,7 +204,7 @@ describe('applyDarwinGitShimGuard', () => {
   it('xcode-select 返回的目录下没有 usr/bin/git 时同样挡住', () => {
     const result = run({
       realpath: MACOS_GIT_SHIM_PATH,
-      developerDir: () => '/Library/Developer/CommandLineTools\n',
+      developerDirs: () => ['/Library/Developer/CommandLineTools\n'],
       developerGitExists: () => false,
     });
     expect(result.command).toBe(MACOS_GIT_MISSING_COMMAND);
@@ -213,7 +214,7 @@ describe('applyDarwinGitShimGuard', () => {
   it('开发者目录里有 git 时仍用原来的命令', () => {
     const result = run({
       realpath: MACOS_GIT_SHIM_PATH,
-      developerDir: () => '/Applications/Xcode.app/Contents/Developer',
+      developerDirs: () => ['/Applications/Xcode.app/Contents/Developer'],
       developerGitExists: (dir) => dir === '/Applications/Xcode.app/Contents/Developer',
     });
     expect(result.command).toBe('git');
@@ -223,7 +224,7 @@ describe('applyDarwinGitShimGuard', () => {
   it('homebrew 等非 /usr/bin/git 不调用 xcode-select', () => {
     const result = run({
       realpath: '/opt/homebrew/bin/git',
-      developerDir: () => undefined,
+      developerDirs: () => [],
     });
     expect(result.command).toBe('git');
     expect(result.developerDirCalls).toBe(0);
@@ -233,7 +234,7 @@ describe('applyDarwinGitShimGuard', () => {
     const result = run({
       command: '/opt/homebrew/bin/git',
       realpath: '/opt/homebrew/Cellar/git/2.48.0/bin/git',
-      developerDir: () => undefined,
+      developerDirs: () => [],
     });
     expect(result.command).toBe('/opt/homebrew/bin/git');
     expect(result.developerDirCalls).toBe(0);
@@ -243,7 +244,7 @@ describe('applyDarwinGitShimGuard', () => {
     const result = run({
       command: '/usr/local/bin/git',
       realpath: MACOS_GIT_SHIM_PATH,
-      developerDir: () => '   ',
+      developerDirs: () => ['   '],
     });
     expect(result.command).toBe(MACOS_GIT_MISSING_COMMAND);
     expect(result.existsCalls).toEqual([]);
@@ -253,7 +254,7 @@ describe('applyDarwinGitShimGuard', () => {
     const result = run({
       platform: 'linux',
       realpath: MACOS_GIT_SHIM_PATH,
-      developerDir: () => undefined,
+      developerDirs: () => [],
     });
     expect(result.command).toBe('git');
     expect(result.developerDirCalls).toBe(0);
@@ -261,19 +262,19 @@ describe('applyDarwinGitShimGuard', () => {
 
   it('缓存未过期不再调用 xcode-select，过期后工具装好则恢复原命令', () => {
     const cache: DarwinGitShimCache = {};
-    const dirs = [undefined, '/Library/Developer/CommandLineTools'] as const;
+    const dirs = [[], ['/Library/Developer/CommandLineTools']] as const;
     let index = 0;
-    const developerDir = () => dirs[Math.min(index++, dirs.length - 1)];
+    const developerDirs = () => dirs[Math.min(index++, dirs.length - 1)];
     const exists = (dir: string) => dir === '/Library/Developer/CommandLineTools';
     const first = run(
-      { realpath: MACOS_GIT_SHIM_PATH, now: 0, developerDir, developerGitExists: exists },
+      { realpath: MACOS_GIT_SHIM_PATH, now: 0, developerDirs, developerGitExists: exists },
       cache
     );
     const second = run(
       {
         realpath: MACOS_GIT_SHIM_PATH,
         now: DARWIN_GIT_SHIM_TTL_MS - 1,
-        developerDir,
+        developerDirs,
         developerGitExists: exists,
       },
       cache
@@ -282,7 +283,7 @@ describe('applyDarwinGitShimGuard', () => {
       {
         realpath: MACOS_GIT_SHIM_PATH,
         now: DARWIN_GIT_SHIM_TTL_MS,
-        developerDir,
+        developerDirs,
         developerGitExists: exists,
       },
       cache
@@ -291,6 +292,124 @@ describe('applyDarwinGitShimGuard', () => {
     expect(second.command).toBe(MACOS_GIT_MISSING_COMMAND);
     expect(third.command).toBe('git');
     expect(first.developerDirCalls + second.developerDirCalls + third.developerDirCalls).toBe(2);
+  });
+
+  it('链接不存在但命令行工具目录里有 git 时仍用原命令', () => {
+    const dirs = developerDirCandidates({
+      developerDirEnv: '',
+      selectedLink: undefined,
+      exists: () => false,
+    });
+    const result = run({
+      realpath: MACOS_GIT_SHIM_PATH,
+      developerDirs: () => dirs,
+      developerGitExists: (dir) => dir === '/Library/Developer/CommandLineTools',
+    });
+    expect(result.command).toBe('git');
+    expect(result.existsCalls).toEqual([
+      '/Applications/Xcode.app/Contents/Developer',
+      '/Library/Developer/CommandLineTools',
+    ]);
+  });
+
+  it('链接不存在且 Xcode.app 里有 git 时仍用原命令', () => {
+    const dirs = developerDirCandidates({
+      developerDirEnv: undefined,
+      selectedLink: undefined,
+      exists: () => false,
+    });
+    const result = run({
+      realpath: MACOS_GIT_SHIM_PATH,
+      developerDirs: () => dirs,
+      developerGitExists: (dir) => dir === '/Applications/Xcode.app/Contents/Developer',
+    });
+    expect(result.command).toBe('git');
+    expect(result.existsCalls).toEqual(['/Applications/Xcode.app/Contents/Developer']);
+  });
+
+  it('DEVELOPER_DIR 指向已存在的 Xcode.app 时只查 Contents/Developer', () => {
+    const seen: string[] = [];
+    const dirs = developerDirCandidates({
+      developerDirEnv: '/Applications/Xcode.app/',
+      selectedLink: '/Library/Developer/CommandLineTools',
+      exists: (path) => {
+        seen.push(path);
+        return path === '/Applications/Xcode.app';
+      },
+    });
+    const result = run({
+      realpath: MACOS_GIT_SHIM_PATH,
+      developerDirs: () => dirs,
+      developerGitExists: (dir) => dir === '/Applications/Xcode.app/Contents/Developer',
+    });
+    expect(seen).toEqual(['/Applications/Xcode.app']);
+    expect(result.command).toBe('git');
+    expect(result.existsCalls).toEqual(['/Applications/Xcode.app/Contents/Developer']);
+  });
+
+  it('DEVELOPER_DIR 覆盖链接和默认目录', () => {
+    const dirs = developerDirCandidates({
+      developerDirEnv: '/tmp/missing.app',
+      selectedLink: '/Library/Developer/CommandLineTools',
+      exists: () => false,
+    });
+    const result = run({
+      realpath: MACOS_GIT_SHIM_PATH,
+      developerDirs: () => dirs,
+      developerGitExists: (dir) =>
+        dir === '/Library/Developer/CommandLineTools' ||
+        dir === '/Applications/Xcode.app/Contents/Developer',
+    });
+    expect(result.command).toBe(MACOS_GIT_MISSING_COMMAND);
+    expect(result.existsCalls).toEqual(['/tmp/missing.app']);
+  });
+
+  it('只有空格的 DEVELOPER_DIR 不回落到默认目录', () => {
+    const dirs = developerDirCandidates({
+      developerDirEnv: '   ',
+      selectedLink: undefined,
+      exists: () => false,
+    });
+    const result = run({
+      realpath: MACOS_GIT_SHIM_PATH,
+      developerDirs: () => dirs,
+      developerGitExists: () => true,
+    });
+    expect(result.command).toBe(MACOS_GIT_MISSING_COMMAND);
+    expect(result.existsCalls).toEqual([]);
+  });
+
+  it('选择链接在且没有 git 时不回落到默认目录', () => {
+    const dirs = developerDirCandidates({
+      developerDirEnv: undefined,
+      selectedLink: '/Custom/Selected',
+      exists: () => false,
+    });
+    const result = run({
+      realpath: MACOS_GIT_SHIM_PATH,
+      developerDirs: () => dirs,
+      developerGitExists: (dir) => dir === '/Library/Developer/CommandLineTools',
+    });
+    expect(result.command).toBe(MACOS_GIT_MISSING_COMMAND);
+    expect(result.existsCalls).toEqual(['/Custom/Selected']);
+  });
+
+  it('链接、Xcode.app、命令行工具都没有 git 时返回哨兵', () => {
+    const dirs = developerDirCandidates({
+      developerDirEnv: undefined,
+      selectedLink: undefined,
+      exists: () => false,
+    });
+    const result = run({
+      realpath: MACOS_GIT_SHIM_PATH,
+      developerDirs: () => dirs,
+      developerGitExists: () => false,
+    });
+    expect(result.command).toBe(MACOS_GIT_MISSING_COMMAND);
+    expect(result.existsCalls).toEqual([
+      '/Applications/Xcode.app/Contents/Developer',
+      '/Library/Developer/CommandLineTools',
+    ]);
   });
 });
 

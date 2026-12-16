@@ -144,7 +144,7 @@ export function gitCommand(): string {
         realpath: realpathOrUndefined,
       }),
       now: Date.now(),
-      developerDir: readDeveloperDir,
+      developerDirs: readDeveloperDirs,
       developerGitExists: (dir) => fileExists(join(dir, 'usr', 'bin', 'git')),
     },
     darwinGitShimCache
@@ -185,19 +185,19 @@ export interface DarwinGitShimCache {
 
 export interface DarwinGitShimInput {
   platform: string;
-  /** `realpathForGitCommand` 的结果。不是占位程序时不要调用 developerDir。 */
+  /** `realpathForGitCommand` 的结果。不是占位程序时不要调用 developerDirs。 */
   realpath: string | undefined;
   now: number;
-  /** 活动开发者目录，与 `xcode-select -p` 相同。读不到时 undefined。 */
-  developerDir: () => string | undefined;
-  /** `developerDir/usr/bin/git` 是否存在。 */
+  /** 按 xcrun 顺序排列的候选开发者目录。 */
+  developerDirs: () => readonly string[];
+  /** 候选目录下的 `usr/bin/git` 是否存在。 */
   developerGitExists: (developerDir: string) => boolean;
 }
 
 /**
  * darwin 上，实际要跑的 git 若是 /usr/bin/git，先确认开发者工具在不在。
- * 不在就换一个必然 ENOENT 的路径，让现有 missing-git 分类停掉轮询。
- * 探测结果写入 cache，TTL 内不再调用 developerDir。
+ * 候选里有一个 `usr/bin/git` 就用原来的命令。一个都没有就换必然 ENOENT 的路径，
+ * 让现有 missing-git 分类停掉轮询。探测结果写入 cache，TTL 内不再调用 developerDirs。
  */
 export function applyDarwinGitShimGuard(
   command: string,
@@ -210,9 +210,11 @@ export function applyDarwinGitShimGuard(
     cache.available !== undefined &&
     input.now - cache.at < DARWIN_GIT_SHIM_TTL_MS;
   if (!fresh) {
-    const dir = input.developerDir()?.trim() ?? '';
     cache.at = input.now;
-    cache.available = dir.length > 0 && input.developerGitExists(dir);
+    cache.available = input.developerDirs().some((dir) => {
+      const trimmed = dir.trim();
+      return trimmed.length > 0 && input.developerGitExists(trimmed);
+    });
   }
   return cache.available ? command : MACOS_GIT_MISSING_COMMAND;
 }
@@ -254,16 +256,62 @@ function realpathOrUndefined(target: string): string | undefined {
   }
 }
 
+export interface DarwinDeveloperDirProbe {
+  /** `process.env.DEVELOPER_DIR`。空串表示未设置。 */
+  developerDirEnv: string | undefined;
+  /** `/var/db/xcode_select_link` 的目标。没有链接时 undefined。 */
+  selectedLink: string | undefined;
+  /** 路径是否存在。只用来判断 `.app` 要不要补全，不 spawn。 */
+  exists: (path: string) => boolean;
+}
+
+const DARWIN_DEFAULT_DEVELOPER_DIRS = [
+  '/Applications/Xcode.app/Contents/Developer',
+  '/Library/Developer/CommandLineTools',
+] as const;
+
+/** 本机 `xcode-select -p` 会去掉尾部斜杠。已存在的 `.app` 才补 `Contents/Developer`。 */
+function normalizeExplicitDeveloperDir(raw: string, exists: (path: string) => boolean): string {
+  const stripped = raw.replace(/\/+$/, '');
+  if (stripped.endsWith('.app') && exists(stripped)) {
+    return `${stripped}/Contents/Developer`;
+  }
+  return stripped;
+}
+
 /**
- * `xcode-select -p` 打印的就是这个符号链接的目标。只 readlink，不 spawn：
- * 占位程序的弹窗来自执行 git / xcrun，而 spawn 还会被只 mock 了 `spawn` 的测试当成失败，
- * 从而把已经装了 Xcode 的机器误判成 missing-git。
+ * xcrun 选择活动开发者目录的顺序。只看路径，不 spawn。
+ * 非空 DEVELOPER_DIR 独占。空串视为未设置。
+ * 去掉尾部斜杠后以 .app 结尾、且该目录存在时，补上 Contents/Developer。
+ * 否则用 /var/db/xcode_select_link。都没有时才查默认位置。
  */
-function readDeveloperDir(): string | undefined {
+export function developerDirCandidates(probe: DarwinDeveloperDirProbe): string[] {
+  if (probe.developerDirEnv) {
+    return [normalizeExplicitDeveloperDir(probe.developerDirEnv, probe.exists)];
+  }
+  const link = probe.selectedLink?.trim();
+  if (link) return [normalizeExplicitDeveloperDir(link, probe.exists)];
+  return [...DARWIN_DEFAULT_DEVELOPER_DIRS];
+}
+
+/**
+ * `xcode-select -p` 在没有 DEVELOPER_DIR 时打印的就是这个符号链接的目标。
+ * 只 readlink，不 spawn。占位程序的弹窗来自执行 git / xcrun，而 spawn 还会被
+ * 只 mock 了 `spawn` 的测试当成失败，从而把已经装了 Xcode 的机器误判成 missing-git。
+ */
+function readSelectedDeveloperLink(): string | undefined {
   try {
     const target = readlinkSync('/var/db/xcode_select_link');
     return isAbsolute(target) ? target : resolvePath('/var/db', target);
   } catch {
     return undefined;
   }
+}
+
+function readDeveloperDirs(): string[] {
+  return developerDirCandidates({
+    developerDirEnv: process.env.DEVELOPER_DIR,
+    selectedLink: readSelectedDeveloperLink(),
+    exists: fileExists,
+  });
 }
