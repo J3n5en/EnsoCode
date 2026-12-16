@@ -288,6 +288,8 @@ export async function runConfigWizard(
   if (mode === Mode.Relay) {
     const relay = await askUrl(prompt, '中继地址', prev.relayUrl ?? DEFAULT_RELAY_URL);
     if (relay !== DEFAULT_RELAY_URL) next.relayUrl = relay;
+    // 问答不问自签开关：手写的 relay_self_signed 原样保留
+    if (prev.relaySelfSigned) next.relaySelfSigned = true;
   } else {
     const port = await askPort(prompt, prev.web?.port ?? DEFAULT_WEB_PORT);
     let publicUrl: string;
