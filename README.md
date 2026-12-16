@@ -92,26 +92,26 @@ The two regions manage accounts separately and can fetch their respective model 
 
 ### 3. Plan mode and plan review
 
-Plan mode switches the agent to read-only research. It reads the code and hands you a written plan through the `submit_plan` tool. Nothing is created or edited until you approve that plan.
+Plan mode switches the agent to read-only research. It reads the code, hands you a written plan through the `submit_plan` tool, and waits for your review. While it plans, EnsoCode rejects editing tools such as `edit`, `write`, and `apply_patch`. Shell commands and MCP tools still follow the session's approval mode. The agent is told not to change anything with them, but EnsoCode does not block them.
 
-Turn it on with the **Plan** toggle above the composer, or with `/plan [task]` (`/plan off` turns it off). The toggle needs the **Plan mode** built-in tool, which is on by default: Settings → Built-in tools → Collaboration & planning → Plan mode. There is no keyboard shortcut.
+Turn it on with the **Plan** toggle in the composer toolbar. By default the toggle sits in the **More toolbar buttons** (⋯) menu, where you can pin it to the toolbar. You can also type `/plan` to turn plan mode on, `/plan <task>` to turn it on and send the task, or `/plan off` to turn it off. The toggle and `/plan` need the **Plan mode** built-in tool. It is on by default, under Settings → Built-in tools → Collaboration & planning → Plan mode. There is no keyboard shortcut.
 
 A **Plan awaiting approval** bar appears above the composer while a plan waits, with the plan text inline.
 
 | Control | What it does |
 | :--- | :--- |
-| **Request changes** | Opens a text box under the plan. Write what should change, then press **Send feedback** or ⌘/Ctrl+Enter. Repeat as often as needed. The agent stays in plan mode and submits a complete new plan, never a patch. |
-| **Approve and execute** | Accepts the plan, turns plan mode off, and starts the work. The arrow beside it approves with a different approval level for the run. |
+| **Request changes** | Opens a text box under the plan. Write what should change, then press **Send feedback**, or press ⌘+Enter (Ctrl+Enter on Windows and Linux). Repeat as often as needed. The agent stays in plan mode and is told to submit a complete revised plan, not a patch. |
+| **Approve and execute** | Accepts the plan, turns plan mode off, and starts the work. The arrow beside it approves with an approval mode you pick. That pick becomes the session's approval mode and stays after the plan ends. |
 | **Discard and exit plan mode** | Drops the plan and leaves plan mode. |
 
-A few limits worth knowing.
+Keep these limits in mind.
 
-- Feedback cannot be recalled. Sending it marks the plan revised and closes the box.
+- Feedback cannot be recalled. Sending it closes the review bar, and the agent starts revising at once.
 - The plan body is read-only, so there is no line-by-line editing. Ask for changes instead.
-- Feedback must be non-empty and at most 8 KB. Anything longer is rejected.
-- A normal message sent while a plan waits replaces that plan and restarts planning, with no warning in the UI. Use **Request changes** when you mean to revise.
+- Feedback must be non-empty and at most 8,192 characters. The limit counts characters, not bytes. Longer feedback never reaches the agent. EnsoCode shows a **Plan response failed** error and keeps your text in the box.
+- A normal message sent while a plan waits discards that plan, with no warning in the UI. The agent keeps planning with your message and submits a new plan. Use **Request changes** when you mean to revise.
 
-Approval ends the review. The executing bar offers only ✕ (finish plan), and ordinary messages run against the plan in flight. To get a fresh plan, turn Plan mode back on with the toggle or `/plan` and say what should change.
+Approval ends the review. While the agent works, an **Executing plan** bar above the composer shows the plan title, and its only control is ✕ (**Finish plan**). ✕ marks the plan finished and closes the bar. It does not stop the agent. Messages you send now are ordinary follow-ups and do not start a new plan. To get a fresh plan, turn plan mode back on with the **Plan** toggle or `/plan` and say what should change.
 
 ### 4. Keep a long task moving
 
