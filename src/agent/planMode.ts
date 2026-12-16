@@ -3,6 +3,7 @@ import { normalizeComputerParams } from '@shared/computer/params';
 import {
   activePlanNote,
   foldPlanState,
+  PLAN_DENIED_TOOLS,
   PLAN_ENTRY_TYPE,
   PLAN_MODE_OFF_NOTE,
   PLAN_MODE_ON_NOTE,
@@ -180,7 +181,7 @@ function executionDone(entries: readonly unknown[], planId: string): boolean {
   return sawItems && done && !interrupted;
 }
 
-const DENIED_TOOLS = new Set(['edit', 'write', 'apply_patch', 'todo', 'workflow', 'ImageGen']);
+const DENIED_TOOLS = new Set(PLAN_DENIED_TOOLS);
 const SUBAGENT_PASSIVE_OPS = new Set(['wait', 'report', 'list', 'stop', 'dismiss']);
 
 const denied = (reason: string) =>

@@ -9,6 +9,7 @@ import {
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { PLAN_FEEDBACK_MAX, PLAN_FEEDBACK_TOO_LONG_ERROR } from '@shared/planMode';
 import { DUPLICATE_QUEUED_DELIVERY } from '@shared/types/agent';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -50,6 +51,7 @@ const mocks = vi.hoisted(() => ({
   configurePairSessionHost: vi.fn(),
   respondApproval: vi.fn(),
   respondAsk: vi.fn(),
+  sendAgentCommand: vi.fn((_command: unknown) => ({ ok: true })),
   prepareParent: vi.fn(),
   isDetached: vi.fn(() => false),
   setSessionModel: vi.fn(() => ({ ok: true })),
@@ -136,6 +138,7 @@ vi.mock('../services/agentHost', () => ({
   resolveSubagentModelSelection: vi.fn(),
   respondApproval: mocks.respondApproval,
   respondAsk: mocks.respondAsk,
+  sendAgentCommand: mocks.sendAgentCommand,
   rewindSession: vi.fn(),
   forkSession: mocks.forkSession,
   setAgentEventListener: mocks.setAgentEventListener,
@@ -1714,6 +1717,45 @@ describe('agent IPC Main identity boundary', () => {
       mocks.currentIdentity.mockReturnValue(parent);
       expect(await invoke('conv-1', id)).toMatchObject({ ok: false });
       expect(mocks.withdrawSteerSession).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('Plan 修改意见超长', () => {
+    const parent = { sessionId: 'conv-1', generation: '11111111-1111-4111-8111-111111111111' };
+    const respond = (response: Record<string, unknown>) =>
+      mocks.handlers.get(IPC_CHANNELS.AGENT_PLAN_RESPOND)?.(event, 'conv-1', response);
+
+    beforeEach(() => {
+      mocks.currentIdentity.mockReturnValue(parent);
+      mocks.sendAgentCommand.mockClear();
+    });
+
+    it('超过上限返回可区分的超长原因，不下发给 worker', async () => {
+      const feedback = 'x'.repeat(PLAN_FEEDBACK_MAX + 1);
+      expect(await respond({ planId: 'p1', action: 'revise', feedback })).toEqual({
+        ok: false,
+        error: PLAN_FEEDBACK_TOO_LONG_ERROR,
+      });
+      expect(mocks.sendAgentCommand).not.toHaveBeenCalled();
+    });
+
+    it('正好到上限照常下发', async () => {
+      const feedback = 'x'.repeat(PLAN_FEEDBACK_MAX);
+      expect(await respond({ planId: 'p1', action: 'revise', feedback })).toEqual({ ok: true });
+      expect(mocks.sendAgentCommand).toHaveBeenCalledWith({
+        type: 'plan-respond',
+        identity: parent,
+        planId: 'p1',
+        action: 'revise',
+        feedback,
+      });
+    });
+
+    it('其它非法请求不报超长', async () => {
+      const result = await respond({ planId: 'p1', action: 'bogus', feedback: 'short' });
+      expect(result).toMatchObject({ ok: false });
+      expect((result as { error?: string }).error).not.toBe(PLAN_FEEDBACK_TOO_LONG_ERROR);
+      expect(mocks.sendAgentCommand).not.toHaveBeenCalled();
     });
   });
 
