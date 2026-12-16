@@ -5,9 +5,7 @@
  * 核心机制：macOS 的 clonefile(2) 对目录是递归克隆——整棵 node_modules 一次 syscall，
  * 1.6G / 7 万文件的依赖树约 2s 完成，数据块 copy-on-write 不占额外磁盘。
  * Node 的 fs.copyFile 不支持目录，因此 macOS 上通过 python3 ctypes 调 libc（python3 是
- * macOS 标配，ctypes/libSystem 随系统）；失败回退逐文件 clonefile，再退硬链接。
- * 非 macOS 没有不花钱的 clonefile，逐文件走硬链接（同 pnpm store 的链接语义）。
- * 硬链接与 pnpm 全局 store 的链接语义相同，pnpm install 只增删链接、从不原地改写。
+ * macOS 标配，ctypes/libSystem 随系统）；失败或非 macOS 时逐文件播种（见 copyZeroCopy）。
  *
  * best-effort：任何失败只记数不抛错，worktree 创建绝不被播种阻断——
  * 没有种子，agent 的 pnpm install 就是原来的冷路径。
@@ -18,7 +16,7 @@
 
 import { execFile } from 'node:child_process';
 import { accessSync, constants, type Dirent, readdirSync } from 'node:fs';
-import { copyFile, link, mkdir, readdir, readlink, symlink } from 'node:fs/promises';
+import { copyFile, link, mkdir, readdir, readlink, stat, symlink } from 'node:fs/promises';
 import { dirname, join, relative } from 'node:path';
 import { promisify } from 'node:util';
 
@@ -182,7 +180,7 @@ interface CopyStats {
 }
 
 /**
- * 并行递归复制一棵树（回退路径）：常规文件走 clonefile→硬链接，符号链接原样重建。
+ * 并行递归复制一棵树（回退路径）：常规文件走 copyZeroCopy，符号链接原样重建。
  * 单文件失败记数跳过，整体永不抛错。
  */
 async function copyTreeZeroCopy(source: string, target: string): Promise<CopyStats> {
@@ -244,33 +242,22 @@ async function copyTreeZeroCopy(source: string, target: string): Promise<CopySta
 }
 
 /**
- * 零拷贝复制单文件。
- * macOS：clonefile（APFS 上真写时复制，最省 inode）；其它平台：硬链接。
- * 注意 COPYFILE_FICLONE 是尽力而为——底层不支持 reflink 时静默做整份字节拷贝，
- * 只有 COPYFILE_FICLONE_FORCE 才会抛错，所以判定只用后者，硬链接只认 link() 本身成功。
+ * 逐文件播种单个文件，worktree 只与源共享本来就共享的 inode：
+ * - 源 nlink>1（pnpm store 硬链接）：再挂一条链接，和 pnpm install 自己产出的布局相同。
+ * - 源 nlink=1（就地生成的 .node、postinstall 下载物、缓存，或 pnpm 为构建复制的包）：
+ *   硬链接会让 worktree 里的原地改写（node-tar 默认覆盖写、缓存 writeFile）穿透回主检出，
+ *   所以做独立副本。COPYFILE_FICLONE 在 APFS/btrfs/xfs 上写时复制，其它文件系统整份拷贝。
+ * 硬链接因任何原因失败（跨设备、exFAT 的 ENOTSUP、链接数到顶）都退副本。
+ * 不用 COPYFILE_FICLONE_FORCE：macOS 的 libuv 对它恒返回 ENOSYS。
  */
 async function copyZeroCopy(src: string, dst: string): Promise<void> {
-  if (process.platform === 'darwin') {
+  if ((await stat(src)).nlink > 1) {
     try {
-      await copyFile(src, dst, constants.COPYFILE_FICLONE_FORCE);
+      await link(src, dst);
       return;
     } catch {
-      // 文件系统不支持 clonefile（非 APFS），退硬链接
+      // 退独立副本
     }
   }
-  try {
-    await link(src, dst);
-    return;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    // 跨设备 / 无权限 / 链接数到顶（ext4 上限 65000，多 worktree 共享同一 store inode）才退拷贝
-    if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'EMLINK') throw error;
-  }
-  try {
-    await copyFile(src, dst, constants.COPYFILE_FICLONE_FORCE);
-    return;
-  } catch {
-    // 文件系统不支持 reflink，最差退普通拷贝
-  }
-  await copyFile(src, dst);
+  await copyFile(src, dst, constants.COPYFILE_FICLONE);
 }
