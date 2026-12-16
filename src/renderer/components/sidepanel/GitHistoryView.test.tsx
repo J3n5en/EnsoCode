@@ -476,4 +476,63 @@ describe('GitHistoryView 虚拟滚动', () => {
     expect(rowsOf()).toHaveLength(0);
     expect(container.textContent).toContain('No commits yet.');
   });
+
+  it('有焦点的行滚出窗口后仍留在 DOM 里，焦点不会掉到 body', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    await render();
+    await click(
+      qa('button').find((element) => element.textContent === 'Load more commits') as
+        | HTMLElement
+        | undefined
+    );
+    await layout(200);
+    const focused = rowsOf()
+      .find((row) => row.dataset.commitHash === 'a1')
+      ?.querySelector('button[aria-expanded]') as HTMLElement;
+    expect(focused).not.toBeNull();
+    await act(async () => {
+      focused.dispatchEvent(new window.Event('focusin', { bubbles: true }) as unknown as Event);
+    });
+
+    // 滚到靠近末尾：a1 早就在窗口和 overscan 之外
+    await layout(200, 1400);
+    expect(renderedHashes()).toContain('b39');
+    // 拿着焦点的那个按钮还是同一个节点，没被卸载
+    expect(focused.isConnected).toBe(true);
+    expect(renderedHashes()[0]).toBe('a1');
+    // 它前后的占位加上它自己的估算高度，总高和全量渲染一致：40 行 × 43
+    const children = [...(scrollerOf()?.children ?? [])] as HTMLElement[];
+    const filler = children
+      .filter((child) => !child.dataset.commitHash)
+      .reduce((sum, child) => sum + (Number.parseFloat(child.style.height) || 0), 0);
+    expect(filler + rowsOf().length * 43).toBe(40 * 43);
+  });
+
+  it('窗口外的展开行因为展开了别的行而收起后，不再按展开时量到的高度占位', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    harness.git.commitFiles.mockResolvedValue({
+      ok: true,
+      files: [{ path: 'src/x.ts', status: 'modified' }],
+    });
+    await render();
+    await click(
+      qa('button').find((element) => element.textContent === 'Load more commits') as
+        | HTMLElement
+        | undefined
+    );
+    await layout(200);
+    await click(qa('button[aria-expanded]')[1] as HTMLElement);
+    await measureRows({ a1: 300 });
+
+    // 滚走后展开窗口里的另一行：a1 跟着收起，但它此刻不在 DOM 里，量不到新高度
+    await layout(200, 1200);
+    expect(renderedHashes()).not.toContain('a1');
+    await click(qa('button[aria-expanded]')[0] as HTMLElement);
+
+    // 窗口上方全是收起的行：上方占位就是「行数 × 估算行高」，不再多算 a1 展开时的 257px
+    // 第二页的提交号接着第一页编（b20 起），所以去掉前缀就是行号
+    const index = Number(renderedHashes()[0].slice(1));
+    expect(index).toBeGreaterThan(1);
+    expect(spacers().top).toBe(`${index * 43}px`);
+  });
 });
