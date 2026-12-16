@@ -49,7 +49,7 @@ function fakeSystem(overrides: Partial<SetupSystem> = {}) {
     serviceInstalled: () => false,
     serverRunning: async () => false,
     currentRelayUrl: async () => null,
-    serviceOverrides: () => [],
+    serviceOverrides: () => ({ unit: [], dropIns: [] }),
     installService: async () => {
       serviceInstalls++;
     },
@@ -111,13 +111,36 @@ describe('runConfigWizard', () => {
     const { prompt, out, left } = scripted(['', '', '']);
     const fake = fakeSystem({
       serviceInstalled: () => true,
-      serviceOverrides: () => ['ENSO_WEB', 'ENSO_PUBLIC_URL'],
+      serviceOverrides: () => ({ unit: ['ENSO_WEB', 'ENSO_PUBLIC_URL'], dropIns: [] }),
     });
     await runConfigWizard(prompt, fake.sys, { dataDir: dir });
     expect(left()).toBe(0);
     expect(out()).toContain('ENSO_WEB, ENSO_PUBLIC_URL');
     expect(fake.serviceInstalls()).toBe(1);
     expect(fake.restarted()).toBe(0);
+  });
+
+  it('points at drop-ins that pin settings, which re-registering cannot remove', async () => {
+    const { prompt, out, left } = scripted(['', '', '']);
+    const dropIn = '/etc/systemd/system/enso-server.service.d/override.conf';
+    const fake = fakeSystem({
+      serviceInstalled: () => true,
+      serviceOverrides: () => ({ unit: [], dropIns: [{ file: dropIn, keys: ['ENSO_RELAY_URL'] }] }),
+    });
+    await runConfigWizard(prompt, fake.sys, { dataDir: dir });
+    expect(left()).toBe(0);
+    expect(out()).toContain(`${dropIn} 里写死了 ENSO_RELAY_URL`);
+    expect(fake.serviceInstalls()).toBe(0);
+    expect(fake.restarted()).toBe(1);
+  });
+
+  it('keeps relay_self_signed when the relay option is chosen again', async () => {
+    writeServerConfig(dir, { relayUrl: 'https://relay.example.com', relaySelfSigned: true });
+    const { prompt, left } = scripted(['', '', 'n']);
+    const fake = fakeSystem();
+    await runConfigWizard(prompt, fake.sys, { dataDir: dir });
+    expect(left()).toBe(0);
+    expect(saved()).toEqual({ relayUrl: 'https://relay.example.com', relaySelfSigned: true });
   });
 
   it('keeps the public relay by default', async () => {
