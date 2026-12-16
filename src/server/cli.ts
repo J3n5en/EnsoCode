@@ -12,9 +12,11 @@ import { manualInstallSpec, manualInstallSpecForVersion } from '@shared/updater/
 import QRCode from 'qrcode';
 import {
   CONFIG_FILE,
+  CONFIG_KEYS,
   httpOrigin,
   readServerConfig,
   type ServerConfig,
+  WEB_KEYS,
   writeServerConfig,
 } from './config';
 import type { ControlCommand } from './control';
@@ -23,6 +25,12 @@ import { relayEnvError } from './relay';
 import { pinnedConfigKeys, serviceUnit } from './service';
 import { type Prompt, runConfigWizard, type SetupSystem } from './setup/wizard';
 import { DEFAULT_WEB_PORT, parseWebConfig } from './web/config';
+
+const keyLines = (keys: Record<string, { line: string; note: string }>) =>
+  Object.values(keys).map(({ line, note }) => `  ${line.padEnd(48)}${note}`);
+
+/** config.toml 可写的键，与解析报错同一张表 */
+const CONFIG_HELP = [...keyLines(CONFIG_KEYS), '  [web]', ...keyLines(WEB_KEYS)].join('\n');
 
 export const USAGE = `EnsoCode Server — 无界面宿主，手机 / 浏览器配对后远程使用
 
@@ -49,7 +57,8 @@ export const USAGE = `EnsoCode Server — 无界面宿主，手机 / 浏览器�
   --public-url <url>         手机访问的地址（反代后的 https 根地址）
   给出任一 web 参数即视为开启
 
-配置文件: $ENSO_DATA_DIR/${CONFIG_FILE}（\`enso-server config\` 生成，可手改）
+配置文件: $ENSO_DATA_DIR/${CONFIG_FILE}（\`enso-server config\` 生成；没有就手建，改完重启服务生效）
+${CONFIG_HELP}
 环境变量: ENSO_DATA_DIR（默认 ~/.enso-server）  ENSO_RELAY_URL（自建中继）
           ENSO_WEB=1  ENSO_WEB_HOST  ENSO_WEB_PORT  ENSO_PUBLIC_URL（同上）
 优先级: 命令行参数 > 环境变量 > 配置文件`;
@@ -160,7 +169,7 @@ async function status(socketPath: string): Promise<void> {
   console.log(`版本: ${reply.version}`);
   console.log(`数据: ${reply.dataDir}`);
   const configFile = path.join(String(reply.dataDir), CONFIG_FILE);
-  if (existsSync(configFile)) console.log(`配置: ${configFile}`);
+  console.log(`配置: ${configFile}${existsSync(configFile) ? '' : '（未创建）'}`);
   const web = reply.web as { listen: string; publicUrl: string } | null | undefined;
   console.log(`中继: ${pairStatus.relayUrl}${web ? '（内置）' : ''}`);
   if (web) console.log(`Web: 监听 ${web.listen} → ${web.publicUrl}`);
