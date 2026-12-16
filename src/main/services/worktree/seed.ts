@@ -122,7 +122,7 @@ export async function seedWorktreeDependencies(options: SeedOptions): Promise<Se
   );
   result.method = usedTreeClone
     ? usedPerFile
-      ? 'per-file'
+      ? 'mixed'
       : 'tree-clone'
     : usedPerFile
       ? 'per-file'
