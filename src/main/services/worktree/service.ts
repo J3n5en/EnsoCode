@@ -12,6 +12,8 @@ import { join } from 'node:path';
 import { mapLimited } from '../../../shared/coalesceRuns';
 import type { SessionWorktree, WorktreeStatus } from '../../../shared/types/worktree';
 import { gitCommand } from '../gitExecutable';
+import { classifyGitFailure } from '../gitFailure';
+import { GitOperationError } from '../gitVersionControl';
 import { copyWorktreeIncludes } from './include';
 import { stopProcessesUnder } from './procs';
 import { seedWorktreeDependencies } from './seed';
@@ -40,7 +42,19 @@ function gitRun(cwd: string, args: string[], timeoutMs?: number): Promise<string
         if (!error) resolve(stdout.trim());
         else if (timeoutMs && error.killed)
           reject(new GitTimeoutError(`git ${args[0]} timed out after ${timeoutMs}ms`));
-        else reject(new Error(`git ${args[0]} failed: ${stderr.trim() || error.message}`));
+        else {
+          const message = `git ${args[0]} failed: ${stderr.trim() || error.message}`;
+          const kind = classifyGitFailure({
+            errorCode: error.code,
+            stderr,
+            message: error.message,
+          });
+          reject(
+            kind === 'missing-git' || kind === 'dubious-ownership'
+              ? new GitOperationError(kind, message)
+              : new Error(message)
+          );
+        }
       }
     );
   });
@@ -228,7 +242,7 @@ export async function probeDispatchBase(input: DispatchBaseProbeInput): Promise<
 
 /**
  * worktree 轻量状态：存在性 / 未提交 / 领先 base 的提交数。
- * git 超时直接抛错：卡住不等于不存在，也不等于干净
+ * git 超时、没装 git、仓库归属被拒直接抛错：git 没给出答案不等于不存在，也不等于干净
  */
 export async function worktreeStatus(
   record: SessionWorktree,
@@ -240,7 +254,7 @@ export async function worktreeStatus(
     read(cwd, ...args).then(
       () => true,
       (error: unknown) => {
-        if (error instanceof GitTimeoutError) throw error;
+        if (error instanceof GitTimeoutError || error instanceof GitOperationError) throw error;
         return false;
       }
     );
@@ -282,6 +296,7 @@ export async function collectWorktreeStatuses(
         dirty: false,
         ahead: 0,
         error: error instanceof Error ? error.message : String(error),
+        ...(error instanceof GitOperationError ? { code: error.code } : {}),
       };
       return [record.conversationId, status] as const;
     }

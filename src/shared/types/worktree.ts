@@ -1,5 +1,7 @@
 /** 会话级 git worktree 隔离的共享类型（main 权威，renderer 只读投影） */
 
+import type { GitErrorCode } from './git';
+
 /** 一条会话与其隔离 worktree 的绑定记录（持久化在 main 的 worktrees.json） */
 export interface SessionWorktree {
   conversationId: string;
@@ -35,6 +37,8 @@ export interface WorktreeStatus {
   ahead: number;
   /** 这次没能查清（git 超时/出错）：状态未知，既不算干净也不算丢失，其余字段无意义 */
   error?: string;
+  /** 没查清的原因：missing-git、dubious-ownership 这类只能在应用外修好的失败；超时等归不了类时没有 */
+  code?: GitErrorCode;
 }
 
 export interface WorkspaceBranch {
