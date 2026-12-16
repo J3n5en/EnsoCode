@@ -251,6 +251,7 @@ import { selectSidebarConversations } from '@/stores/sessions/sidebarDirectory';
 import {
   clearSidebarReveal,
   hasSidebarRow,
+  pendingRevealDecision,
   planSidebarReveal,
   type RevealProjectChain,
   type RevealSectionChain,
@@ -1374,9 +1375,15 @@ export function Sidebar({
   /** 定位过程中解开过折叠：滚动要等高度动画落地，否则落点会被夹住 */
   const revealUnfoldedRef = useRef(false);
   const revealScrollTimerRef = useRef<number | null>(null);
+  /** 等落地的是哪一条请求（seq）；新请求到来时用它决定继续等还是重算 */
+  const revealTimerSeqRef = useRef<number | null>(null);
   useEffect(
     () => () => {
-      if (revealScrollTimerRef.current !== null) window.clearTimeout(revealScrollTimerRef.current);
+      if (revealScrollTimerRef.current !== null) {
+        window.clearTimeout(revealScrollTimerRef.current);
+        revealScrollTimerRef.current = null;
+        revealTimerSeqRef.current = null;
+      }
     },
     []
   );
@@ -1439,7 +1446,16 @@ export function Sidebar({
   );
   useEffect(() => {
     const request = revealRequest;
-    if (!request || revealScrollTimerRef.current !== null) return;
+    if (!request) return;
+    if (revealScrollTimerRef.current !== null) {
+      if (pendingRevealDecision(revealTimerSeqRef.current, request.seq) === 'keep-waiting') {
+        return;
+      }
+      // 等待折叠落地期间来了新请求：取消旧等待，按新请求重新规划
+      window.clearTimeout(revealScrollTimerRef.current);
+      revealScrollTimerRef.current = null;
+      revealTimerSeqRef.current = null;
+    }
     const target = conversations[request.conversationId];
     // 子会话只在父会话的标签里出现，找不到的会话也没有行：终止并明确提示，不静默
     if (!hasSidebarRow(target)) {
@@ -1501,6 +1517,7 @@ export function Sidebar({
     }
     const scroll = () => {
       revealScrollTimerRef.current = null;
+      revealTimerSeqRef.current = null;
       revealUnfoldedRef.current = false;
       // 先结掉这条请求：清空后不会再处理，也不怕侧栏重新挂载时重放
       clearSidebarReveal(request.seq);
@@ -1520,6 +1537,7 @@ export function Sidebar({
     // 刚解开折叠时容器高度还在动画（heightVariants 0.22s，减少动画时也只有它照旧播）里，
     // 此刻算出的落点会被夹住，所以一律等它落地再滚
     if (revealUnfoldedRef.current) {
+      revealTimerSeqRef.current = request.seq;
       revealScrollTimerRef.current = window.setTimeout(scroll, REVEAL_FOLD_SETTLE_MS);
     } else {
       scroll();

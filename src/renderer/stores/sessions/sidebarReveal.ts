@@ -32,6 +32,14 @@ export function hasSidebarRow<T extends { id?: string; parentId?: string }>(
   return Boolean(conversation && !conversation.parentId);
 }
 
+/** 折叠落地等待窗口里又来了一条请求：同一条继续等，新请求顶掉旧等待重新规划 */
+export function pendingRevealDecision(
+  waitingSeq: number | null,
+  requestSeq: number
+): 'keep-waiting' | 'restart' {
+  return waitingSeq === requestSeq ? 'keep-waiting' : 'restart';
+}
+
 /** 项目分组视图：目标会话所在项目到它那一行之间挡着的折叠 */
 export interface RevealProjectChain {
   /** 项目所在分组整块折叠（只有分组视图有这一层） */
