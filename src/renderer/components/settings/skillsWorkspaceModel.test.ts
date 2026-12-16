@@ -4,9 +4,13 @@ import {
   type BuiltinSkillSummary,
   buildUnifiedSkills,
   captureSkillOrder,
+  type ExternalSkillItem,
   filterSkills,
+  groupSkillsByCollection,
   resolveSelectedSkillId,
+  skillCollectionOf,
   skillScopeCounts,
+  UNGROUPED_SKILL_GROUP_ID,
   type UnifiedSkillItem,
 } from './skillsWorkspaceModel';
 
@@ -222,5 +226,142 @@ describe('resolveSelectedSkillId', () => {
     expect(resolveSelectedSkillId(items, 'missing')).toBe('builtin:enso-config');
     expect(resolveSelectedSkillId(items, null)).toBe('builtin:enso-config');
     expect(resolveSelectedSkillId([], 'ext-1')).toBeNull();
+  });
+});
+
+describe('skillCollectionOf', () => {
+  it('returns null for a skill installed flat under a skills root', () => {
+    expect(skillCollectionOf('/Users/dev/.claude/skills/code-review')).toBeNull();
+    expect(skillCollectionOf('~/.claude/skills/code-review')).toBeNull();
+  });
+
+  it('returns the parent folder for a skill inside a collection', () => {
+    expect(skillCollectionOf('~/.claude/skills/some-repo/skill-a')).toBe('some-repo');
+    expect(skillCollectionOf('/Users/dev/.claude/skills/mattpocock/tdd')).toBe('mattpocock');
+  });
+
+  it('handles Windows paths', () => {
+    expect(skillCollectionOf('C:\\Users\\dev\\.agents\\skills\\repo\\skill-a')).toBe('repo');
+    expect(skillCollectionOf('C:\\Users\\dev\\.agents\\skills\\skill-a')).toBeNull();
+  });
+
+  it('tolerates trailing separators', () => {
+    expect(skillCollectionOf('/Users/dev/.claude/skills/some-repo/skill-a/')).toBe('some-repo');
+    expect(skillCollectionOf('C:\\Users\\dev\\.agents\\skills\\repo\\skill-a\\')).toBe('repo');
+    expect(skillCollectionOf('/Users/dev/.claude/skills/code-review/')).toBeNull();
+  });
+
+  it('returns null when the path has no parent folder', () => {
+    expect(skillCollectionOf('skill-a')).toBeNull();
+    expect(skillCollectionOf('/skills-only')).toBeNull();
+    expect(skillCollectionOf('')).toBeNull();
+  });
+});
+
+describe('groupSkillsByCollection', () => {
+  const externals = (entries: SkillEntry[]): ExternalSkillItem[] =>
+    buildUnifiedSkills({
+      builtins: [],
+      disabledBuiltinIds: [],
+      externalSkills: entries,
+      builtinSourceLabel: 'Built-in',
+    }).filter((item): item is ExternalSkillItem => item.kind === 'external');
+  const root = '/Users/dev/.claude/skills';
+  const shape = (items: readonly ExternalSkillItem[]) =>
+    groupSkillsByCollection(items).map((section) => ({
+      id: section.id,
+      collection: section.collection,
+      ids: section.items.map((item) => item.id),
+    }));
+
+  it('groups a collection with two skills and puts flat skills in one ungrouped section last', () => {
+    const items = externals([
+      makeExternal({ id: 'flat-1', path: `${root}/code-review` }),
+      makeExternal({ id: 'mp-a', path: `${root}/mattpocock/tdd` }),
+      makeExternal({ id: 'flat-2', path: `${root}/ship-release` }),
+      makeExternal({ id: 'mp-b', path: `${root}/mattpocock/grill-me` }),
+    ]);
+    expect(shape(items)).toEqual([
+      { id: 'collection:mattpocock', collection: 'mattpocock', ids: ['mp-a', 'mp-b'] },
+      { id: UNGROUPED_SKILL_GROUP_ID, collection: null, ids: ['flat-1', 'flat-2'] },
+    ]);
+  });
+
+  it('folds a single-skill collection into the ungrouped section in input order', () => {
+    const items = externals([
+      makeExternal({ id: 'flat-1', path: `${root}/code-review` }),
+      makeExternal({ id: 'lone', path: `${root}/stray-folder/only-skill` }),
+      makeExternal({ id: 'mp-a', path: `${root}/mattpocock/tdd` }),
+      makeExternal({ id: 'mp-b', path: `${root}/mattpocock/grill-me` }),
+      makeExternal({ id: 'flat-2', path: `${root}/ship-release` }),
+    ]);
+    expect(shape(items)).toEqual([
+      { id: 'collection:mattpocock', collection: 'mattpocock', ids: ['mp-a', 'mp-b'] },
+      { id: UNGROUPED_SKILL_GROUP_ID, collection: null, ids: ['flat-1', 'lone', 'flat-2'] },
+    ]);
+  });
+
+  it('never produces a one-item group when the only collection holds one skill', () => {
+    const items = externals([
+      makeExternal({ id: 'lone', path: `${root}/stray-folder/only-skill` }),
+      makeExternal({ id: 'flat-1', path: `${root}/code-review` }),
+    ]);
+    expect(shape(items)).toEqual([
+      { id: UNGROUPED_SKILL_GROUP_ID, collection: null, ids: ['lone', 'flat-1'] },
+    ]);
+    expect(
+      shape(externals([makeExternal({ id: 'lone', path: `${root}/stray-folder/only-skill` })]))
+    ).toEqual([{ id: UNGROUPED_SKILL_GROUP_ID, collection: null, ids: ['lone'] }]);
+  });
+
+  it('orders sections by first appearance, keeps input order inside each, and never sorts', () => {
+    const items = externals([
+      makeExternal({ id: 'flat-1', path: `${root}/zz-flat` }),
+      makeExternal({ id: 'zeta-1', path: `${root}/zeta/b-skill` }),
+      makeExternal({ id: 'alpha-1', path: '/Users/dev/.codex/skills/alpha/z-skill' }),
+      makeExternal({ id: 'zeta-2', path: `${root}/zeta/a-skill`, enabled: false }),
+      makeExternal({ id: 'alpha-2', path: '/Users/dev/.codex/skills/alpha/a-skill' }),
+      makeExternal({ id: 'zeta-3', path: `${root}/zeta/c-skill` }),
+      makeExternal({ id: 'flat-2', path: `${root}/aa-flat`, enabled: false }),
+    ]);
+    expect(shape(items)).toEqual([
+      { id: 'collection:zeta', collection: 'zeta', ids: ['zeta-1', 'zeta-2', 'zeta-3'] },
+      { id: 'collection:alpha', collection: 'alpha', ids: ['alpha-1', 'alpha-2'] },
+      { id: UNGROUPED_SKILL_GROUP_ID, collection: null, ids: ['flat-1', 'flat-2'] },
+    ]);
+  });
+
+  it('omits the ungrouped section when every skill belongs to a collection', () => {
+    const items = externals([
+      makeExternal({ id: 'mp-a', path: `${root}/mattpocock/tdd` }),
+      makeExternal({ id: 'mp-b', path: `${root}/mattpocock/grill-me` }),
+    ]);
+    expect(shape(items)).toEqual([
+      { id: 'collection:mattpocock', collection: 'mattpocock', ids: ['mp-a', 'mp-b'] },
+    ]);
+  });
+
+  it('returns no sections for empty input', () => {
+    expect(groupSkillsByCollection([])).toEqual([]);
+  });
+
+  // 秘书页的可分配技能形状不同：没有 kind/enabled，内置技能的 path 是空串。
+  // 两处共用这一个函数，所以这里直接用它那批条目跑一遍。
+  it('works on the secretary picker shape, where built-in skills have no path', () => {
+    const picker = [
+      { id: 'builtin:enso-config', name: 'enso-config', source: 'Built-in', path: '' },
+      { id: 'mp-a', name: 'tdd', path: `${root}/mattpocock/tdd` },
+      { id: 'flat-1', name: 'ship-release', path: `${root}/ship-release` },
+      { id: 'mp-b', name: 'grill-me', path: `${root}/mattpocock/grill-me` },
+    ];
+    expect(
+      groupSkillsByCollection(picker).map((section) => ({
+        id: section.id,
+        ids: section.items.map((item) => item.id),
+      }))
+    ).toEqual([
+      { id: 'collection:mattpocock', ids: ['mp-a', 'mp-b'] },
+      { id: UNGROUPED_SKILL_GROUP_ID, ids: ['builtin:enso-config', 'flat-1'] },
+    ]);
   });
 });

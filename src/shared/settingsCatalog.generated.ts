@@ -1016,6 +1016,12 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description: 'Skills registered by reference; files stay in their original location',
   },
   {
+    id: 'skills.ungrouped',
+    category: 'skills',
+    title: 'Ungrouped',
+    description: 'Installed directly under a skills root, not from a collection',
+  },
+  {
     id: 'ssh.root',
     category: 'ssh',
     title: 'SSH',

@@ -1523,6 +1523,8 @@ export const zhTranslations: Record<string, string> = {
   'Skills registered by reference; files stay in their original location':
     '以引用方式登记,文件仍留在原应用目录',
   'No skills yet': '暂无技能',
+  'Installed directly under a skills root, not from a collection':
+    '直接装在 skills 根目录下，不属于任何合集',
   'Import skills from Claude Code, Codex or Cursor to get started':
     '从 Claude Code、Codex 或 Cursor 导入技能以开始使用',
   'Import skills from local apps': '从本地应用导入技能',
