@@ -12,7 +12,6 @@ export const PLAN_FEEDBACK_MAX = 8 * 1024;
 export const PLAN_FEEDBACK_TOO_LONG_ERROR = 'plan feedback too long';
 export const isPlanFeedbackTooLong = (feedback: string) => feedback.length > PLAN_FEEDBACK_MAX;
 
-/** 规划与待审期间 withPlanGate 直接拒绝的工具；提示词按同一份清单告知模型 */
 export const PLAN_DENIED_TOOLS: readonly string[] = [
   'edit',
   'write',
