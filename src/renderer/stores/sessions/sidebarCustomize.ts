@@ -539,6 +539,11 @@ export function projectViewConversationIds(
   };
 }
 
+/** 分节视图默认露出多少条：状态/收件箱这类天然很长的分节先给 6 条，其余 30 条 */
+export function sectionRowLimit(kind: string): number {
+  return kind.startsWith('status-') || kind.startsWith('inbox-') ? 6 : 30;
+}
+
 /** 找出所有未读的根会话（用于「全部标为已读」） */
 export function unreadConversationIds(
   order: readonly string[],
