@@ -1,5 +1,5 @@
 import type { UpdateStatus } from '@shared/types/updater';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ServerUpdater, type ServerUpdaterDeps } from './serverUpdater';
 
 const latest = (version: string) =>
@@ -155,6 +155,81 @@ describe('ServerUpdater：npm 还取不到新版本（发布后审核 / 缓存�
     await sleep(50);
     expect(npm.prefetch).toHaveBeenCalledOnce();
     expect(statuses.at(-1)).toMatchObject({ status: 'error' });
+    u.stop();
+  });
+});
+
+describe('ServerUpdater：npm 未上线的重试同一时刻只有一个', () => {
+  const etarget = () =>
+    new Error('Command failed: npm cache add\nnpm error code ETARGET\nnpm error notarget\n');
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('连续触发两次下载只挂一个重试：推进时钟后预取只多跑一次', async () => {
+    npm.prefetch.mockRejectedValue(etarget());
+    const u = updater({ npmPendingRetryMs: [1_000, 1_000, 1_000, 1_000] });
+    await u.checkForUpdates();
+    await u.downloadUpdate();
+    await u.downloadUpdate();
+    expect(npm.prefetch).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(npm.prefetch).toHaveBeenCalledTimes(3);
+    u.stop();
+  });
+
+  it('下载成功后旧重试作废：安装失败后也不会被它重新下载、覆盖错误状态', async () => {
+    npm.prefetch.mockRejectedValueOnce(etarget());
+    npm.install.mockRejectedValueOnce(new Error('EACCES'));
+    const u = updater({ env: { INVOCATION_ID: 'x' }, npmPendingRetryMs: [1_000] });
+    await u.checkForUpdates();
+    await u.downloadUpdate();
+    await u.downloadUpdate();
+    expect(statuses.at(-1)).toMatchObject({ status: 'downloaded', info: { version: '0.3.0' } });
+    await u.quitAndInstall();
+    expect(statuses.at(-1)).toMatchObject({ status: 'error', error: 'EACCES' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(npm.prefetch).toHaveBeenCalledTimes(2);
+    expect(statuses.at(-1)).toMatchObject({ status: 'error', error: 'EACCES' });
+    u.stop();
+  });
+
+  it('目标版本变了：旧版本的重试作废，不再预取旧版本', async () => {
+    let stable = '0.3.0';
+    const fetch = vi.fn(async (_url: string, _init?: RequestInit) =>
+      Response.json({ name: '@ensocode/server', version: stable })
+    );
+    npm.prefetch.mockRejectedValueOnce(etarget());
+    const u = updater({ fetch, npmPendingRetryMs: [1_000] });
+    await u.checkForUpdates();
+    await u.downloadUpdate();
+    stable = '0.3.1';
+    await u.checkForUpdates();
+    expect(statuses.at(-1)).toMatchObject({ status: 'available', info: { version: '0.3.1' } });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(npm.prefetch).not.toHaveBeenCalledWith('@ensocode/server@0.3.0', expect.anything());
+    expect(npm.prefetch).toHaveBeenCalledOnce();
+    expect(statuses.at(-1)).toMatchObject({ status: 'available', info: { version: '0.3.1' } });
+    u.stop();
+  });
+
+  it('切换渠道：旧渠道版本的重试作废，状态不回退到 downloading / available', async () => {
+    npm.prefetch.mockRejectedValueOnce(etarget());
+    const u = updater({ fetch: tags('0.2.12', '0.3.1-beta.5'), npmPendingRetryMs: [1_000] });
+    u.setChannel('beta');
+    await vi.advanceTimersByTimeAsync(0);
+    await u.downloadUpdate();
+    expect(statuses.at(-1)).toMatchObject({ status: 'available', npmPending: true });
+    u.setChannel('stable');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(statuses.at(-1)).toMatchObject({ status: 'not-available' });
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(npm.prefetch).toHaveBeenCalledOnce();
+    expect(statuses.at(-1)).toMatchObject({ status: 'not-available' });
     u.stop();
   });
 });
