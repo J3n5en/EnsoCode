@@ -95,6 +95,93 @@ describe('readSkillsRoot', () => {
     fs.symlinkSync(path.join(tmp, 'plain.txt'), path.join(root, 'filelink'));
     expect(readSkillsRoot(root, 'x')).toEqual([]);
   });
+
+  const paths = (root: string) =>
+    readSkillsRoot(root, 'x')
+      .map((s) => s.path)
+      .sort();
+
+  it('发现合集里的技能 root/<collection>/<skill>', () => {
+    writeSkill(tmp, 'mattpocock/tdd', 'name: tdd\ndescription: 测试驱动');
+    expect(readSkillsRoot(tmp, 'Claude Code')).toEqual([
+      {
+        name: 'tdd',
+        description: '测试驱动',
+        path: path.join(tmp, 'mattpocock', 'tdd'),
+        groupName: 'Claude Code',
+      },
+    ]);
+  });
+
+  it('一个根下多个合集与平铺技能各列一次', () => {
+    writeSkill(tmp, 'alpha/one', 'name: one');
+    writeSkill(tmp, 'alpha/two', 'name: two');
+    writeSkill(tmp, 'beta/three', 'name: three');
+    writeSkill(tmp, 'solo', 'name: solo');
+    expect(paths(tmp)).toEqual(
+      [
+        path.join(tmp, 'alpha', 'one'),
+        path.join(tmp, 'alpha', 'two'),
+        path.join(tmp, 'beta', 'three'),
+        path.join(tmp, 'solo'),
+      ].sort()
+    );
+  });
+
+  it('技能自己的子目录不算独立技能', () => {
+    const skillDir = writeSkill(tmp, 'big', 'name: big');
+    fs.mkdirSync(path.join(skillDir, 'agents'));
+    fs.writeFileSync(path.join(skillDir, 'agents', 'openai.yaml'), 'model: x');
+    fs.mkdirSync(path.join(skillDir, 'scripts'));
+    fs.writeFileSync(path.join(skillDir, 'scripts', 'x.sh'), 'echo hi');
+    writeSkill(skillDir, 'docs/inner', 'name: inner');
+    expect(readSkillsRoot(tmp, 'x').map((s) => s.name)).toEqual(['big']);
+  });
+
+  it('同一技能经 symlink 可达两次时只列一次，路径按名字序取第一个到达的', () => {
+    const real = writeSkill(tmp, 'collection/skill', 'name: skill');
+    fs.symlinkSync(real, path.join(tmp, 'alias'));
+    fs.mkdirSync(path.join(tmp, 'other'));
+    fs.symlinkSync(real, path.join(tmp, 'other', 'link'));
+    expect(paths(tmp)).toEqual([path.join(tmp, 'alias')]);
+  });
+
+  it('symlink 成环时能结束，技能按不经环的路径列出', () => {
+    writeSkill(tmp, 'skill', 'name: skill');
+    // a-loop 按名字排在 skill 前：没有环检测时技能会先经 a-loop/a-loop/... 到达
+    fs.symlinkSync(tmp, path.join(tmp, 'a-loop'));
+    fs.mkdirSync(path.join(tmp, 'ping'));
+    fs.mkdirSync(path.join(tmp, 'pong'));
+    fs.symlinkSync(path.join(tmp, 'pong'), path.join(tmp, 'ping', 'to-pong'));
+    fs.symlinkSync(path.join(tmp, 'ping'), path.join(tmp, 'pong', 'to-ping'));
+    expect(paths(tmp)).toEqual([path.join(tmp, 'skill')]);
+  });
+
+  it('最多下钻到第 4 层：第 4 层的技能能找到，第 5 层的不能', () => {
+    writeSkill(tmp, 'l1/l2/l3/deep4', 'name: deep4');
+    writeSkill(tmp, 'm1/m2/m3/m4/deep5', 'name: deep5');
+    expect(readSkillsRoot(tmp, 'x').map((s) => s.name)).toEqual(['deep4']);
+  });
+
+  it('与 pi 一致：跳过隐藏目录和 node_modules', () => {
+    writeSkill(tmp, '.hidden', 'name: hidden');
+    writeSkill(tmp, 'col/.cache/skill', 'name: cached');
+    writeSkill(tmp, 'node_modules/pkg', 'name: pkg');
+    writeSkill(tmp, 'visible', 'name: visible');
+    expect(readSkillsRoot(tmp, 'x').map((s) => s.name)).toEqual(['visible']);
+  });
+
+  it.skipIf(process.getuid?.() === 0)('读不了的目录被跳过，不中断扫描', () => {
+    writeSkill(tmp, 'locked/inner', 'name: inner');
+    writeSkill(tmp, 'open', 'name: open');
+    const locked = path.join(tmp, 'locked');
+    fs.chmodSync(locked, 0o000);
+    try {
+      expect(readSkillsRoot(tmp, 'x').map((s) => s.name)).toEqual(['open']);
+    } finally {
+      fs.chmodSync(locked, 0o755);
+    }
+  });
 });
 
 describe('listProjectSkills', () => {

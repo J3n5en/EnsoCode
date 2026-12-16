@@ -36,26 +36,73 @@ function readFrontmatter(file: string): Record<string, unknown> | null {
 
 const asText = (value: unknown): string => (typeof value === 'string' ? value.trim() : '');
 
-/** 扫描一个 skills 根目录下的所有 <name>/SKILL.md */
+/** root 为第 0 层，root/<collection>/<skill> 为第 2 层 */
+const MAX_SKILL_DEPTH = 4;
+
+function statOrNull(target: string): fs.Stats | null {
+  try {
+    return fs.statSync(target);
+  } catch {
+    return null;
+  }
+}
+
+/** 真实路径用于去重与查环；读不到（悬空链接、目录在扫描途中消失）时当作没有这一项 */
+function realOrNull(target: string): string | null {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return null;
+  }
+}
+
+/** 可下钻的子目录（statSync 跟随 symlink），与 pi 一样跳过隐藏项和 node_modules；读不了的目录视为空 */
+function childDirs(dir: string): string[] {
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return [];
+  }
+  return names
+    .filter((name) => !name.startsWith('.') && name !== 'node_modules')
+    .sort()
+    .map((name) => path.join(dir, name))
+    .filter((child) => statOrNull(child)?.isDirectory());
+}
+
+/**
+ * 扫描一个 skills 根目录，规则同 pi：含 SKILL.md 的目录即一个技能且不再下钻，
+ * 否则递归子目录，所以合集 root/<collection>/<skill> 也能发现。
+ */
 export function readSkillsRoot(root: string, groupName: string): DiscoveredSkill[] {
   if (!fs.existsSync(root)) return [];
   const skills: DiscoveredSkill[] = [];
+  const registered = new Set<string>();
 
-  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
-    // Dirent.isDirectory() 不跟随 symlink；应用包技能常以链接装进 ~/.claude/skills
-    if (!(entry.isDirectory() || entry.isSymbolicLink())) continue;
-    const skillDir = path.join(root, entry.name);
-    const skillFile = path.join(skillDir, 'SKILL.md');
-    if (!fs.existsSync(skillFile)) continue;
+  const walk = (dir: string, level: number, ancestors: string[]): void => {
+    const real = realOrNull(dir);
+    if (!real) return;
+    if (ancestors.includes(real)) return;
+    const skillFile = path.join(dir, 'SKILL.md');
+    if (statOrNull(skillFile)?.isFile()) {
+      if (registered.has(real)) return;
+      registered.add(real);
+      const meta = readFrontmatter(skillFile);
+      skills.push({
+        name: asText(meta?.name) || path.basename(dir),
+        description: asText(meta?.description),
+        path: dir,
+        groupName,
+      });
+      return;
+    }
+    if (level === MAX_SKILL_DEPTH) return;
+    for (const child of childDirs(dir)) walk(child, level + 1, [...ancestors, real]);
+  };
 
-    const meta = readFrontmatter(skillFile);
-    skills.push({
-      name: asText(meta?.name) || entry.name,
-      description: asText(meta?.description),
-      path: skillDir,
-      groupName,
-    });
-  }
-
+  const rootReal = realOrNull(root);
+  if (!rootReal) return skills;
+  for (const child of childDirs(root)) walk(child, 1, [rootReal]);
   return skills;
 }
