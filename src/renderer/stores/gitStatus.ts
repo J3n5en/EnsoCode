@@ -44,6 +44,8 @@ interface Poller {
 }
 
 const POLL_MS = 5000;
+/** 只有用户在应用外动手才会变：git init、安装 git、safe.directory。周期轮询不再重试。 */
+const STABLE_FAILURES = new Set<GitErrorCode>(['not-repo', 'missing-git', 'dubious-ownership']);
 const pollers = new Map<string, Poller>();
 
 function writeEntry(conversationId: string, entry: GitStatusEntry): void {
@@ -119,7 +121,11 @@ function attach(source: GitStatusSource, consumer: Consumer): Poller {
     };
     created.onFocus = () => void read(created, false);
     created.timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && document.hasFocus()) void read(created, false);
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      const entry = useGitStatusStore.getState().byConversation[created.source.conversationId];
+      const code = entry?.scope === created.source.scope ? entry.failure?.code : undefined;
+      if (code && STABLE_FAILURES.has(code)) return;
+      void read(created, false);
     }, POLL_MS);
     window.addEventListener('focus', created.onFocus);
     pollers.set(source.conversationId, created);

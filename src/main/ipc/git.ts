@@ -155,8 +155,9 @@ function register<T extends GitRequest, R>(
           : error instanceof Error
             ? error.message
             : String(error);
-      // 失败默认没有任何输出，用户只看到一句结论；这里至少让 main.log 里有码和原始错误
-      console.warn(`[git] ${channel} 失败 (${code}): ${detail}`);
+      // 失败默认没有任何输出，用户只看到一句结论；这里至少让 main.log 里有码和原始错误。
+      // not-repo 是普通目录的正常结果，周期轮询会把日志刷满，不记。
+      if (code !== 'not-repo') console.warn(`[git] ${channel} 失败 (${code}): ${detail}`);
       return {
         ok: false,
         code,
