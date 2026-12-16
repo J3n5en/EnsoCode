@@ -44,6 +44,7 @@ interface Poller {
 }
 
 const POLL_MS = 5000;
+const FIXED_OUTSIDE_APP = new Set<GitErrorCode>(['not-repo', 'missing-git', 'dubious-ownership']);
 const pollers = new Map<string, Poller>();
 
 function writeEntry(conversationId: string, entry: GitStatusEntry): void {
@@ -119,7 +120,11 @@ function attach(source: GitStatusSource, consumer: Consumer): Poller {
     };
     created.onFocus = () => void read(created, false);
     created.timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && document.hasFocus()) void read(created, false);
+      if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+      const entry = useGitStatusStore.getState().byConversation[created.source.conversationId];
+      const code = entry?.scope === created.source.scope ? entry.failure?.code : undefined;
+      if (code && FIXED_OUTSIDE_APP.has(code)) return;
+      void read(created, false);
     }, POLL_MS);
     window.addEventListener('focus', created.onFocus);
     pollers.set(source.conversationId, created);

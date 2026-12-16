@@ -156,7 +156,7 @@ function register<T extends GitRequest, R>(
             ? error.message
             : String(error);
       // 失败默认没有任何输出，用户只看到一句结论；这里至少让 main.log 里有码和原始错误
-      console.warn(`[git] ${channel} 失败 (${code}): ${detail}`);
+      if (code !== 'not-repo') console.warn(`[git] ${channel} 失败 (${code}): ${detail}`);
       return {
         ok: false,
         code,

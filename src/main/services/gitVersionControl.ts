@@ -222,6 +222,7 @@ export class GitRepository {
 
   status(): Promise<Extract<GitStatusResult, { ok: true }>> {
     return text(this.cwd, [
+      '--no-optional-locks',
       '-c',
       'core.quotePath=false',
       'status',

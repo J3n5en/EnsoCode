@@ -274,6 +274,54 @@ describe('useGitStatus 读失败', () => {
   });
 });
 
+describe('useGitStatus 稳定失败不再周期重试', () => {
+  it.each(['not-repo', 'missing-git', 'dubious-ownership'] as const)(
+    '%s 之后推进 3 个周期不再读 git status',
+    async (code) => {
+      status.mockResolvedValue({ ok: false, code, error: code });
+      await render({ name: 'tree', enabled: true });
+      expect(status).toHaveBeenCalledTimes(1);
+      await advance(5_000);
+      await advance(5_000);
+      await advance(5_000);
+      expect(status).toHaveBeenCalledTimes(1);
+    }
+  );
+
+  it('not-repo 之后窗口聚焦会再读，读成功后下一个周期继续读', async () => {
+    status.mockResolvedValue({ ok: false, code: 'not-repo', error: 'not a repo' });
+    await render({ name: 'tree', enabled: true });
+    status.mockResolvedValue(snapshot('a.ts'));
+    await focusWindow();
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(probes.tree.failure).toBeNull();
+    expect(probes.tree.status?.unstaged).toEqual([{ path: 'a.ts', status: 'modified' }]);
+    await advance(5_000);
+    expect(status).toHaveBeenCalledTimes(3);
+  });
+
+  it('not-repo 之后消费方从不可见变为可见会再读，读成功后下一个周期继续读', async () => {
+    status.mockResolvedValue({ ok: false, code: 'not-repo', error: 'not a repo' });
+    await render({ name: 'tree', enabled: true });
+    await render({ name: 'tree', enabled: false });
+    status.mockResolvedValue(snapshot('ok.ts'));
+    await render({ name: 'tree', enabled: true });
+    expect(status).toHaveBeenCalledTimes(2);
+    expect(probes.tree.failure).toBeNull();
+    expect(probes.tree.status?.unstaged[0]?.path).toBe('ok.ts');
+    await advance(5_000);
+    expect(status).toHaveBeenCalledTimes(3);
+  });
+
+  it('timeout 失败后下一个 5 秒周期仍会再读', async () => {
+    status.mockResolvedValue({ ok: false, code: 'timeout', error: 'git timed out' });
+    await render({ name: 'tree', enabled: true });
+    expect(status).toHaveBeenCalledTimes(1);
+    await advance(5_000);
+    expect(status).toHaveBeenCalledTimes(2);
+  });
+});
+
 describe('useGitStatus 卸载', () => {
   it('最后一个消费方卸载后停掉轮询与聚焦监听，并丢掉该会话的数据', async () => {
     await render({ name: 'panel', enabled: true }, { name: 'tree', enabled: true });

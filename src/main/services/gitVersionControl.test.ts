@@ -96,6 +96,22 @@ describe('Git 版本管理', () => {
     expect(readFileSync(index).equals(before)).toBe(true);
   });
 
+  it('status 不改写索引：内容没变、只更新了 mtime 的文件仍显示为未修改', async () => {
+    const file = join(repo, 'a.txt');
+    writeFileSync(file, 'same\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'base');
+    await new Promise((resolve) => setTimeout(resolve, 1_100));
+    const touched = new Date();
+    utimesSync(file, touched, touched);
+    const index = join(repo, '.git', 'index');
+    const before = readFileSync(index);
+    const status = await (await GitRepository.open(repo)).status();
+    expect(status.unstaged).toEqual([]);
+    expect(status.staged).toEqual([]);
+    expect(readFileSync(index).equals(before)).toBe(true);
+  });
+
   it('工作区是仓库子目录时，status 带上它在仓库里的前缀；文件路径仍相对仓库顶层', async () => {
     const web = join(repo, 'packages', 'web');
     mkdirSync(join(web, 'src'), { recursive: true });

@@ -311,4 +311,21 @@ describe('Git 失败进日志并保留失败码', () => {
       warn.mockRestore();
     }
   });
+
+  it('不是仓库是正常状态：返回 not-repo，不把 not-repo 写进 console.warn', async () => {
+    const { GitOperationError } = await import('../services/gitVersionControl');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      mocks.open.mockRejectedValue(
+        new GitOperationError('not-repo', '当前目录不是 Git 仓库。', 'fatal: not a git repository')
+      );
+      expect(await invoke('git:status', request)).toMatchObject({
+        ok: false,
+        code: 'not-repo',
+      });
+      expect(warn).not.toHaveBeenCalledWith(expect.stringContaining('not-repo'));
+    } finally {
+      warn.mockRestore();
+    }
+  });
 });
