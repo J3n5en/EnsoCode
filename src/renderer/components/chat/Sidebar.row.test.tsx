@@ -74,6 +74,7 @@ const renderRow = (conversation: { status?: string; unread?: boolean; memoryHidd
     badge: document.querySelector('[data-enso="session-memory-hidden"]'),
     dot: document.querySelector('[data-enso="session-memory-hidden-dot"]'),
     status: document.querySelector('[data-enso="session-status"]'),
+    row: document.querySelector('[data-enso="session-row"]'),
   };
 };
 
@@ -95,5 +96,12 @@ describe('ConversationRow 隐身标识', () => {
     expect(badge).not.toBeNull();
     expect(dot).toBeNull();
     expect(status).not.toBeNull();
+  });
+});
+
+describe('ConversationRow 定位锚点', () => {
+  it('行带上定位要用的会话 id，「在侧栏中定位」靠它滚动与高亮', () => {
+    const { row } = renderRow({});
+    expect(row?.getAttribute('data-conversation-id')).toBe('c1');
   });
 });

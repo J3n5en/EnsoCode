@@ -59,6 +59,7 @@ import {
   GitBranchPlus,
   HardDriveDownload,
   Loader2,
+  LocateFixed,
   MessageSquarePlus,
   PanelLeftClose,
   Pencil,
@@ -240,12 +241,23 @@ import {
   projectEnvironmentId,
   projectViewConversationIds,
   type SidebarSectionBucket,
+  sectionRowLimit,
   sortConversationIds,
   sortProjectsByPreference,
   toggleInboxResolution,
   unreadConversationIds,
 } from '@/stores/sessions/sidebarCustomize';
 import { selectSidebarConversations } from '@/stores/sessions/sidebarDirectory';
+import {
+  clearSidebarReveal,
+  hasSidebarRow,
+  pendingRevealDecision,
+  planSidebarReveal,
+  type RevealProjectChain,
+  type RevealSectionChain,
+  requestSidebarReveal,
+  useSidebarReveal,
+} from '@/stores/sessions/sidebarReveal';
 import { DIRTY_MAIN_TREE, worktreeHasPendingWork } from '@/stores/sessions/worktree';
 import { useSettingsStore } from '@/stores/settings';
 import {
@@ -270,6 +282,7 @@ import {
 } from '@/stores/settings/sidebarOrderStorage';
 import { SessionTabCounts } from './SessionTabCounts';
 import { SidebarFoldSection, useStoredSectionFold } from './SidebarFoldSection';
+import { cancelRevealFlash, revealConversationRow } from './sidebarRevealRow';
 import {
   GROUP_EDIT_BUTTON_CLASS,
   PROJECT_ROW_ACTION_CLASS,
@@ -288,6 +301,8 @@ const SECRETARY_GROUP_COLLAPSED_KEY = 'enso-collapsed-secretary-group';
 const SECRETARY_FOLDS_KEY = 'enso-collapsed-secretaries';
 /** 秘书伪项目默认只列最近几条，其余折叠 */
 const SECRETARY_VISIBLE_LIMIT = 3;
+/** 折叠/展开的高度动画 0.22s（heightVariants）+ 一帧余量：定位要等它落地再滚 */
+const REVEAL_FOLD_SETTLE_MS = 260;
 
 const ICON_BUTTON_CLASS =
   'flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-[background-color,color,scale,transform] duration-150 hover:bg-foreground/5 hover:text-foreground active:scale-[0.95] motion-reduce:transition-none motion-reduce:active:scale-100';
@@ -389,13 +404,13 @@ export function Sidebar({
       return {};
     }
   });
-  const toggleProject = (id: string) => {
+  const toggleProject = useCallback((id: string) => {
     setCollapsedProjects((prev) => {
       const next = { ...prev, [id]: !prev[id] };
       localStorage.setItem('enso-collapsed-projects', JSON.stringify(next));
       return next;
     });
-  };
+  }, []);
   const scratchFold = useStoredSectionFold('scratch');
   const pinnedFold = useStoredSectionFold('pinned');
 
@@ -633,13 +648,13 @@ export function Sidebar({
     setSelectedGroupId(id);
     localStorage.setItem('enso-selected-project-group', id);
   };
-  const toggleGroupSection = (id: string) => {
+  const toggleGroupSection = useCallback((id: string) => {
     setCollapsedGroupIds((prev) => {
       const next = { ...prev, [id]: !prev[id] };
       localStorage.setItem('enso-collapsed-project-groups', JSON.stringify(next));
       return next;
     });
-  };
+  }, []);
   const resolvedGroupId =
     selectedGroupId === ALL_GROUP_ID ||
     selectedGroupId === RECENT_GROUP_ID ||
@@ -1353,6 +1368,197 @@ export function Sidebar({
     projectsById,
     nowTick,
   ]);
+  // 「在侧栏中定位」：先解开挡着目标行的折叠，再滚动并闪一下高亮。
+  // 只由显式点击触发：打开会话不自动滚动，免得抢走用户手动选好的位置。
+  const revealRequest = useSidebarReveal((state) => state.request);
+  const sidebarScrollRef = useRef<HTMLDivElement | null>(null);
+  /** 定位过程中解开过折叠：滚动要等高度动画落地，否则落点会被夹住 */
+  const revealUnfoldedRef = useRef(false);
+  const revealScrollTimerRef = useRef<number | null>(null);
+  /** 等落地的是哪一条请求（seq）；新请求到来时用它决定继续等还是重算 */
+  const revealTimerSeqRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (revealScrollTimerRef.current !== null) {
+        window.clearTimeout(revealScrollTimerRef.current);
+        revealScrollTimerRef.current = null;
+        revealTimerSeqRef.current = null;
+      }
+    },
+    []
+  );
+  const projectRevealChain = useCallback(
+    (projectId: string, conversationId: string): RevealProjectChain | null => {
+      if (!slicedIdSet.has(projectId)) return null;
+      const { shown } = projectViewConversationIds(
+        projectConversationIds(order, conversations, projectId),
+        filteredIdSet,
+        hasProjectViewFilter
+      );
+      const index = shown.indexOf(conversationId);
+      if (index < 0) return null;
+      const groupFolded =
+        resolvedGroupId === ALL_GROUP_ID &&
+        projectGroups.length > 0 &&
+        groupSections.some(
+          (section) =>
+            collapsedGroupIds[section.groupId] === true &&
+            section.projects.some((project) => project.id === projectId)
+        );
+      return {
+        groupFolded,
+        projectFolded: collapsedProjects[projectId] === true,
+        index,
+        total: shown.length,
+        revealedExtra: revealedExtras[projectId] ?? 0,
+      };
+    },
+    [
+      slicedIdSet,
+      order,
+      conversations,
+      filteredIdSet,
+      hasProjectViewFilter,
+      resolvedGroupId,
+      projectGroups,
+      groupSections,
+      collapsedGroupIds,
+      collapsedProjects,
+      revealedExtras,
+    ]
+  );
+  const sectionRevealChain = useCallback(
+    (conversationId: string): RevealSectionChain | null => {
+      for (const section of customSections) {
+        const index = section.ids.indexOf(conversationId);
+        if (index < 0) continue;
+        return {
+          id: section.id,
+          folded: customize.collapsedSections[section.id] === true,
+          expandedAll: sectionExpandedAll[section.id] === true,
+          index,
+          limit: sectionRowLimit(section.kind),
+        };
+      }
+      return null;
+    },
+    [customSections, customize.collapsedSections, sectionExpandedAll]
+  );
+  useEffect(() => {
+    const request = revealRequest;
+    if (!request) return;
+    if (revealScrollTimerRef.current !== null) {
+      if (pendingRevealDecision(revealTimerSeqRef.current, request.seq) === 'keep-waiting') {
+        return;
+      }
+      // 等待折叠落地期间来了新请求：取消旧等待，按新请求重新规划
+      window.clearTimeout(revealScrollTimerRef.current);
+      revealScrollTimerRef.current = null;
+      revealTimerSeqRef.current = null;
+    }
+    const target = conversations[request.conversationId];
+    // 子会话只在父会话的标签里出现，找不到的会话也没有行：终止并明确提示，不静默
+    if (!hasSidebarRow(target)) {
+      clearSidebarReveal(request.seq);
+      addToast({
+        type: 'info',
+        description: t(
+          'This conversation is not visible in the sidebar. Expand its section or clear the filters, then locate it again.'
+        ),
+      });
+      return;
+    }
+    // 侧栏折叠着时先展开：展开后那次渲染会再跑一遍，接着定位
+    if (collapsed) {
+      onToggleCollapse();
+      return;
+    }
+    const container = sidebarScrollRef.current;
+    if (!container) return;
+    const section = isCustomListView ? sectionRevealChain(request.conversationId) : null;
+    const project = isCustomListView
+      ? null
+      : projectRevealChain(target.projectId, request.conversationId);
+    const plan = planSidebarReveal({ project, section });
+    // 每轮只解一层折叠：状态落定后重算一次，逐步收敛到「行已渲染」
+    if (plan.unfoldGroup) {
+      const group = groupSections.find((entry) =>
+        entry.projects.some((candidate) => candidate.id === target.projectId)
+      );
+      if (group) {
+        revealUnfoldedRef.current = true;
+        toggleGroupSection(group.groupId);
+      }
+      return;
+    }
+    if (plan.unfoldProject) {
+      revealUnfoldedRef.current = true;
+      toggleProject(target.projectId);
+      return;
+    }
+    if (plan.revealedExtra !== null) {
+      const extra = plan.revealedExtra;
+      revealUnfoldedRef.current = true;
+      setRevealedExtras((prev) => ({
+        ...prev,
+        [target.projectId]: Math.max(prev[target.projectId] ?? 0, extra),
+      }));
+      return;
+    }
+    if (section && plan.unfoldSection) {
+      revealUnfoldedRef.current = true;
+      toggleSectionCollapsed(section.id);
+      return;
+    }
+    if (section && plan.expandSection) {
+      revealUnfoldedRef.current = true;
+      setSectionExpandedAll((prev) => ({ ...prev, [section.id]: true }));
+      return;
+    }
+    const scroll = () => {
+      revealScrollTimerRef.current = null;
+      revealTimerSeqRef.current = null;
+      revealUnfoldedRef.current = false;
+      // 先结掉这条请求：清空后不会再处理，也不怕侧栏重新挂载时重放
+      clearSidebarReveal(request.seq);
+      const row = revealConversationRow(container, request.conversationId, {
+        reducedMotion: reduceMotion,
+      });
+      // 行不在当前视图里（被筛选挡掉或被分节/项目条数截断）：说清楚，别什么都不做
+      if (!row) {
+        addToast({
+          type: 'info',
+          description: t(
+            'This conversation is not visible in the sidebar. Expand its section or clear the filters, then locate it again.'
+          ),
+        });
+      }
+    };
+    // 刚解开折叠时容器高度还在动画（heightVariants 0.22s，减少动画时也只有它照旧播）里，
+    // 此刻算出的落点会被夹住，所以一律等它落地再滚
+    if (revealUnfoldedRef.current) {
+      revealTimerSeqRef.current = request.seq;
+      revealScrollTimerRef.current = window.setTimeout(scroll, REVEAL_FOLD_SETTLE_MS);
+    } else {
+      scroll();
+    }
+  }, [
+    revealRequest,
+    conversations,
+    collapsed,
+    onToggleCollapse,
+    isCustomListView,
+    projectRevealChain,
+    sectionRevealChain,
+    groupSections,
+    toggleGroupSection,
+    toggleProject,
+    toggleSectionCollapsed,
+    reduceMotion,
+    t,
+  ]);
+  // 侧栏卸载时收掉定位高亮的定时器
+  useEffect(() => cancelRevealFlash, []);
   const subtitleForConversation = useCallback(
     (id: string) => {
       const conversation = conversations[id];
@@ -1471,7 +1677,11 @@ export function Sidebar({
         />
 
         {/* 右侧不留 padding：8px 滚动条槽就是右边距，滚动条不再多占一列、挤到卡片边上 */}
-        <div className="min-h-0 flex-1 overflow-y-auto pt-0.5 pb-2 pl-1.5 [scrollbar-gutter:stable]">
+        <div
+          ref={sidebarScrollRef}
+          data-enso="sidebar-scroll"
+          className="min-h-0 flex-1 overflow-y-auto pt-0.5 pb-2 pl-1.5 [scrollbar-gutter:stable]"
+        >
           {customize.showSecretary &&
             (multiSecretary && secretaryEntries.length > 0 ? (
               <div>
@@ -1885,10 +2095,7 @@ export function Sidebar({
               ) : (
                 customSections.map((section) => {
                   const sectionFolded = customize.collapsedSections[section.id] === true;
-                  const defaultLimit =
-                    section.kind.startsWith('status-') || section.kind.startsWith('inbox-')
-                      ? 6
-                      : 30;
+                  const defaultLimit = sectionRowLimit(section.kind);
                   const expandedAll = sectionExpandedAll[section.id] === true;
                   const shownIds = expandedAll ? section.ids : section.ids.slice(0, defaultLimit);
                   const remainingCount = section.ids.length - shownIds.length;
@@ -2251,7 +2458,10 @@ export function Sidebar({
                                           variants={heightVariants}
                                           className="overflow-hidden"
                                         >
-                                          <div className="flex flex-col">
+                                          <div
+                                            data-enso="project-sessions"
+                                            className="flex flex-col"
+                                          >
                                             {projectConversations.slice(0, shownCount).map((id) => (
                                               <motion.div
                                                 key={id}
@@ -3458,6 +3668,7 @@ export function ConversationRow({
       data-slot="conversation-row"
       data-pinned={pinned ? 'true' : 'false'}
       data-enso="session-row"
+      data-conversation-id={id}
       data-active={active || undefined}
       data-status={conversationThemeState(conversation)}
       data-unread={conversation.unread || undefined}
@@ -3699,6 +3910,13 @@ export function ConversationRow({
       <ContextMenu>
         <ContextMenuTrigger render={row as React.ReactElement<Record<string, unknown>>} />
         <ContextMenuPopup className="min-w-36" zIndex={menuZIndex}>
+          <ContextMenuItem
+            data-enso="reveal-session-in-sidebar"
+            onClick={() => requestSidebarReveal(id)}
+          >
+            <LocateFixed />
+            {t('Locate in sidebar')}
+          </ContextMenuItem>
           <ContextMenuItem onClick={() => setRenaming(true)}>
             <Pencil />
             {t('Rename')}

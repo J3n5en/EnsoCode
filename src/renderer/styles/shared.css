@@ -76,3 +76,17 @@
 @media (prefers-reduced-motion: reduce) {
   .t-stream-live > * { animation: none !important; }
 }
+
+/* ── 侧栏定位高亮：先亮到位，再用剩下的时间淡出；减少动画时只做静态高亮 ── */
+@keyframes t-reveal-flash {
+  0%, 40% { background-color: color-mix(in oklab, var(--foreground) 20%, transparent); }
+  100%    { background-color: transparent; }
+}
+[data-reveal-flash] {
+  background-color: color-mix(in oklab, var(--foreground) 20%, transparent);
+  animation: t-reveal-flash 1s ease-out forwards;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-reveal-flash] { animation: none !important; }
+}

@@ -2041,6 +2041,9 @@ export const zhTranslations: Record<string, string> = {
   Expand: '展开',
   'Expand sidebar': '展开侧边栏',
   'Show or hide sidebar': '显示/隐藏侧边栏',
+  'Locate in sidebar': '在侧栏中定位',
+  'This conversation is not visible in the sidebar. Expand its section or clear the filters, then locate it again.':
+    '这条会话现在不在侧栏里显示。先展开对应分组或清掉筛选，再定位。',
   'Approval required': '需要审批',
   'Timed out · denied': '已超时拒绝',
   'Timed out · no answer': '已超时未回答',

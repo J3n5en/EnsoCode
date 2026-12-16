@@ -8,7 +8,7 @@ import { projectDisplayName } from '@shared/projectName';
 import { formatReminderTooltip } from '@shared/reminders';
 import { isBuiltinToolEnabledForProject } from '@shared/types/builtinTools';
 import { isVirtualRef, modelDisplayName } from '@shared/virtualModels';
-import { Loader2 } from 'lucide-react';
+import { Loader2, LocateFixed } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ChromeRow, useShellChrome } from '@/components/app/WindowChrome';
@@ -32,6 +32,7 @@ import {
 } from '@/stores/sessions/chatChrome';
 import { commandUsageError } from '@/stores/sessions/commandUsage';
 import { selectChatCandidateConversations } from '@/stores/sessions/sidebarDirectory';
+import { requestSidebarReveal } from '@/stores/sessions/sidebarReveal';
 import { useSettingsStore } from '@/stores/settings';
 import { usePluginSlashCommands } from '../../plugins/commands';
 import { ElevationBar } from '../elevation/ElevationPrompt';
@@ -430,6 +431,18 @@ export function ChatView() {
         displayedId={chrome.id}
         trailing={
           <div className="flex min-w-0 shrink-0 items-center gap-1">
+            {!isMobile && (
+              <button
+                type="button"
+                data-enso="reveal-in-sidebar"
+                className="inline-flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+                onClick={() => requestSidebarReveal(chrome.parentId)}
+                title={t('Locate in sidebar')}
+                aria-label={t('Locate in sidebar')}
+              >
+                <LocateFixed className="size-4" />
+              </button>
+            )}
             <SecretaryReturnButton conversationId={chrome.parentId} />
             <SecretaryTakeoverControl conversationId={chrome.parentId} />
             <SecretaryTransferControl conversationId={chrome.parentId} />
