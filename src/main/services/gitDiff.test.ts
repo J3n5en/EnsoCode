@@ -3,8 +3,8 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setGitExecutablePath } from '../../shared/gitExecutable';
 import { diffHead, type GitDiffHost, type GitRunResult, localGitDiffHost, runGit } from './gitDiff';
-import { setGitExecutablePath } from './gitExecutable';
 
 function host(opts: {
   inside?: boolean;

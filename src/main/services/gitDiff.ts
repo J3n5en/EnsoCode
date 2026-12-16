@@ -2,7 +2,7 @@ import { spawn } from 'node:child_process';
 import { lstatSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { GitDiffFile, GitDiffResult } from '@shared/types/gitDiff';
-import { gitCommand } from './gitExecutable';
+import { gitCommand } from '../../shared/gitExecutable';
 import { classifyGitFailure, type GitFailureKind } from './gitFailure';
 
 export type { GitDiffFile, GitDiffResult };

@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, realpathSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import type { WorkspaceBranchErrorCode } from '@shared/types/worktree';
-import { gitCommand } from './gitExecutable';
+import { gitCommand } from '../../shared/gitExecutable';
 
 export function workspaceIdentityPath(cwd: string): string {
   let canonical: string;

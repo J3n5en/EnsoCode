@@ -10,7 +10,7 @@ import type {
   SecretaryProjectDraft,
   SecretaryProposal,
 } from '@shared/types/secretary';
-import { gitCommand } from '../gitExecutable';
+import { gitCommand } from '../../../shared/gitExecutable';
 import { appendAudit } from './audit';
 import type { SecretaryContext } from './secretaries';
 import { SecretaryStore } from './store';

@@ -6,6 +6,7 @@ import { DEFAULT_UPDATE_CHANNEL, isUpdateChannel } from '@shared/updater/channel
 import { resolveAutoRestartMode } from '@shared/updater/idleRestart';
 import { app, BaseWindow, type BrowserWindow, crashReporter, dialog } from 'electron';
 import { setNetworkResilienceEnabled } from '../agent/httpResilience';
+import { setGitExecutablePath } from '../shared/gitExecutable';
 import { desktopAppIconHost } from './desktop/appIconHost';
 import { syncDropShelf } from './desktop/dropShelf';
 import {
@@ -90,7 +91,6 @@ import {
   startRunningSessionsHeartbeat,
 } from './services/exitInterruptHost';
 import { extensionPluginsQuitStep } from './services/extensionPlugins';
-import { setGitExecutablePath } from './services/gitExecutable';
 import {
   closeMemoryDb,
   memoryServiceActive,

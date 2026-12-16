@@ -3,7 +3,7 @@ import { lstatSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import type { GitCloneRequest, GitCloneResult } from '@shared/types';
-import { gitCommand } from './gitExecutable';
+import { gitCommand } from '../../shared/gitExecutable';
 
 const CLONE_TIMEOUT_MS = 5 * 60 * 1000;
 const MAX_ERROR_CHARS = 500;

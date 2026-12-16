@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { accessSync, constants, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { delimiter, dirname, isAbsolute, join, resolve as resolvePath, win32 } from 'node:path';
-import { parseGitForWindowsInstallPath } from '../../shared/gitForWindows';
+import { parseGitForWindowsInstallPath } from './gitForWindows';
 
 /** 解析结果的来源，排障与日志用 */
 export type GitExecutableSource =
