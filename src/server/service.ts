@@ -1,4 +1,6 @@
 /** systemd 单元：后台常驻 = 前台 `start` 交给 systemd 守护 */
+import { CONFIG_ENV_KEYS } from './config';
+
 export interface ServiceUnitOptions {
   node: string;
   script: string;
@@ -30,4 +32,14 @@ export function serviceUnit(options: ServiceUnitOptions): string {
     `WantedBy=${system ? 'multi-user.target' : 'default.target'}`,
     '',
   ].join('\n');
+}
+
+/** 单元或 drop-in 文本里由 Environment= 钉死的 config.toml 管辖键（按 CONFIG_ENV_KEYS 顺序） */
+export function pinnedConfigKeys(text: string): string[] {
+  const assignments = text
+    .split('\n')
+    .map((line) => /^\s*Environment\s*=(.*)$/.exec(line)?.[1])
+    .filter((rest) => rest !== undefined)
+    .join(' ');
+  return CONFIG_ENV_KEYS.filter((key) => new RegExp(`(?:^|[\\s"'])${key}=`).test(assignments));
 }

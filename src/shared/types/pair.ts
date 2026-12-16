@@ -12,6 +12,8 @@ export interface PairStatusDevice {
   transport?: 'relay' | 'direct';
   /** 当前业务通道 ping→pong 往返（ms）；未采样或缺省不展示 */
   rttMs?: number;
+  /** 配对时绑定的中继；改中继后旧设备仍走它，直到重新配对。旧宿主不回 */
+  relayUrl?: string;
 }
 
 export interface PairStatus {

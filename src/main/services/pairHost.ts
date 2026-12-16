@@ -468,6 +468,7 @@ export function getPairStatus(): PairStatus {
         pairId: d.pairId,
         deviceName: d.deviceName,
         pairedAt: d.pairedAt,
+        relayUrl: d.relayUrl,
         connected: conn?.ws?.readyState === 1,
         phoneOnline: conn?.phoneOnline ?? false,
         transport: conn?.direct.transport() ?? 'relay',

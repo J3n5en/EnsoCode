@@ -1,6 +1,6 @@
 /** `enso-server config`：问答式选择手机的连接方式，写 config.toml，按需安装配置 Caddy */
 import { DEFAULT_RELAY_URL } from '@enso/pair';
-import { readServerConfig, type ServerConfig, writeServerConfig } from '../config';
+import { httpOrigin, readServerConfig, type ServerConfig, writeServerConfig } from '../config';
 import { DEFAULT_WEB_PORT } from '../web/config';
 import {
   CADDYFILE,
@@ -36,8 +36,8 @@ export interface SetupSystem {
   serverRunning(): Promise<boolean>;
   /** 正在运行的服务实际用的中继地址；没在运行为 null */
   currentRelayUrl(): Promise<string | null>;
-  /** systemd 单元里写死的 CONFIG_ENV_KEYS */
-  serviceOverrides(): string[];
+  /** systemd 里写死的 CONFIG_ENV_KEYS：unit 是本工具写的主单元（重新注册可去掉），dropIns 要用户自己改 */
+  serviceOverrides(): { unit: string[]; dropIns: { file: string; keys: string[] }[] };
   installService(): Promise<void>;
   restartService(): boolean;
 }
@@ -46,7 +46,7 @@ const Mode = { Relay: 0, OwnProxy: 1, Domain: 2, Nip: 3 } as const;
 type Mode = (typeof Mode)[keyof typeof Mode];
 
 const MODES = [
-  '公共中继（默认）：不需要公网 IP 和域名，能直连时自动走 P2P',
+  '中继（默认）：不需要公网 IP 和域名，能直连时自动走 P2P；可选默认公共中继或自建中继',
   '内置 web，我自己配反向代理（nginx / Caddy / 隧道等，需支持 WebSocket）',
   '内置 web，我有域名：自动安装并配置 Caddy（自动申请 https 证书）',
   '内置 web，没有域名：用「公网IP.nip.io」+ Caddy（需要公网 IP，放行 80/443）',
@@ -96,23 +96,54 @@ async function askPort(prompt: Prompt, def: number): Promise<number> {
   }
 }
 
-function originOf(raw: string): string | null {
-  try {
-    const url = new URL(raw.trim());
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    if (url.pathname !== '/' || url.search || url.hash) return null;
-    return url.origin;
-  } catch {
-    return null;
+async function askUrl(
+  prompt: Prompt,
+  question: string,
+  def?: string,
+  hint = '应为不带路径的 http(s) 地址，例如 https://enso.example.com'
+): Promise<string> {
+  for (;;) {
+    const url = httpOrigin(await prompt.ask(question, def));
+    if (url) return url;
+    prompt.say(hint);
   }
 }
 
-async function askUrl(prompt: Prompt, question: string, def?: string): Promise<string> {
-  for (;;) {
-    const url = originOf(await prompt.ask(question, def));
-    if (url) return url;
-    prompt.say('应为不带路径的 http(s) 地址，例如 https://enso.example.com');
+/** 中继模式：默认公共中继或自建中继；回车保留当前设置，relay_self_signed 只在用户改答时变 */
+async function askRelay(
+  prompt: Prompt,
+  prev: ServerConfig,
+  next: ServerConfig,
+  runningUrl: string | null
+): Promise<void> {
+  const custom = prev.relayUrl && prev.relayUrl !== DEFAULT_RELAY_URL ? prev.relayUrl : undefined;
+  prompt.say(`当前中继: ${custom ? `${custom}（自建）` : `${DEFAULT_RELAY_URL}（默认公共中继）`}`);
+  if (runningUrl && !prev.web?.enabled && runningUrl !== (custom ?? DEFAULT_RELAY_URL))
+    prompt.say(`运行中的服务用的是 ${runningUrl}（环境变量或旧配置），重启后按这里的设置`);
+  const own = await choose(
+    prompt,
+    '用哪个中继？',
+    [`默认公共中继（${DEFAULT_RELAY_URL}）`, '自建中继（输入地址）'],
+    custom ? 1 : 0
+  );
+  const relay = own
+    ? await askUrl(
+        prompt,
+        '自建中继地址',
+        custom,
+        '应为不带路径的 http(s) 地址（不是 wss://），例如 https://relay.example.com'
+      )
+    : DEFAULT_RELAY_URL;
+  if (relay === DEFAULT_RELAY_URL) {
+    // 自签开关只作用于自建中继；先留着，之后切回自建仍有效
+    if (prev.relaySelfSigned) next.relaySelfSigned = true;
+    return;
   }
+  if (relay.startsWith('http:'))
+    prompt.say('注意：http 中继下手机端无法配对和使用完整版，正式使用请用 https');
+  next.relayUrl = relay;
+  if (await confirm(prompt, '这个中继用的是自签证书吗？', prev.relaySelfSigned === true))
+    next.relaySelfSigned = true;
 }
 
 async function askDomain(prompt: Prompt, sys: SetupSystem, def?: string): Promise<string> {
@@ -231,7 +262,11 @@ async function setupCaddy(
 /** 返回新配置是否已在运行 */
 async function applyToServer(prompt: Prompt, sys: SetupSystem): Promise<boolean> {
   if (sys.serviceInstalled()) {
-    const pinned = sys.serviceOverrides();
+    const { unit: pinned, dropIns } = sys.serviceOverrides();
+    for (const { file, keys } of dropIns)
+      prompt.say(
+        `${file} 里写死了 ${keys.join(', ')}，会盖过配置文件：删掉这几行后 systemctl daemon-reload 再重启服务`
+      );
     if (pinned.length) {
       prompt.say(`服务单元里写死了 ${pinned.join(', ')}（旧版本写入），会盖过配置文件`);
       if (await confirm(prompt, '重新注册服务（去掉这些）并重启？')) {
@@ -297,8 +332,7 @@ export async function runConfigWizard(
   const mode = await choose(prompt, '手机怎么连到这台服务器？', MODES, defaultMode(prev, sys));
   let caddyReady = false;
   if (mode === Mode.Relay) {
-    const relay = await askUrl(prompt, '中继地址', prev.relayUrl ?? DEFAULT_RELAY_URL);
-    if (relay !== DEFAULT_RELAY_URL) next.relayUrl = relay;
+    await askRelay(prompt, prev, next, runningUrl);
   } else {
     const port = await askPort(prompt, prev.web?.port ?? DEFAULT_WEB_PORT);
     let publicUrl: string;

@@ -5,7 +5,7 @@
 import { chmodSync, existsSync, rmSync } from 'node:fs';
 import { createServer, type Socket } from 'node:net';
 import path from 'node:path';
-import { app } from '@platform';
+import { app, ipcMain } from '@platform';
 import { setAppLoggingEnabled } from '@shared/appLogFile';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import type { UpdateStatus } from '@shared/types/updater';
@@ -47,8 +47,9 @@ import {
   waitPtyQuitIdle,
 } from '../main/services/terminalService';
 import { isRunning, runCommand, USAGE } from './cli';
-import { applyConfigEnv, readServerConfig } from './config';
+import { applyConfigEnv, CONFIG_ENV_KEYS, readServerConfig } from './config';
 import { type PluginControlCommand, parseControlCommand, serveControlConnection } from './control';
+import { applyStartupRelay, createServerRelaySettings, relayEnvError } from './relay';
 import { runCli } from './run/cli';
 import { registerServerUpdater } from './update/ipc';
 import { globalNpmInstaller } from './update/npm';
@@ -216,7 +217,7 @@ function listenControl(updater: ServerUpdater, web: WebConfig | null): void {
   });
 }
 
-async function serve(web: WebConfig | null): Promise<void> {
+async function serve(web: WebConfig | null, pinned: ReadonlySet<string>): Promise<void> {
   await resolveStartupUpdate();
   // 先占端口：端口被占时直接失败，不留半启动的宿主
   const relay = web ? await startWeb(web) : null;
@@ -241,12 +242,25 @@ async function serve(web: WebConfig | null): Promise<void> {
   void getProxyConfig()
     .whenReady()
     .finally(() => startAgentWorker());
-  const relayUrl = process.env.ENSO_RELAY_URL?.trim();
-  // 无头宿主只能靠 config.toml / 环境变量控制自签开关：每次启动按它覆盖，删掉配置即恢复严格校验。
-  // 不受内置 web 影响：访客节点连接也可能走同一个中继
-  setRelayAllowSelfSigned(process.env.ENSO_RELAY_SELF_SIGNED === '1');
-  if (relayUrl && !web) setRelayUrl(relayUrl);
-  if (relayUrl && web) console.warn('[server] 已开启内置 web，忽略 ENSO_RELAY_URL');
+  // 中继与自签开关每次启动按 环境变量 > config.toml > 默认 覆盖；自签开关不受内置 web 影响（访客节点连接也可能走同一个中继）
+  const relayControl = { setRelayUrl, setRelayAllowSelfSigned };
+  applyStartupRelay(process.env, web !== null, relayControl);
+  const relaySettings = createServerRelaySettings({
+    dataDir: app.getPath('userData'),
+    pinned,
+    pair: relayControl,
+  });
+  // Web 设置页改中继写回 config.toml，重启后不被覆盖；替换 registerIpcHandlers 注册的桌面版 handler
+  ipcMain.removeHandler(IPC_CHANNELS.PAIR_SET_RELAY);
+  ipcMain.handle(IPC_CHANNELS.PAIR_SET_RELAY, (_event, url: unknown) => {
+    if (typeof url === 'string') relaySettings.setRelayUrl(url);
+    return getPairStatus();
+  });
+  ipcMain.removeHandler(IPC_CHANNELS.PAIR_SET_RELAY_TRUST);
+  ipcMain.handle(IPC_CHANNELS.PAIR_SET_RELAY_TRUST, (_event, allow: unknown) => {
+    if (typeof allow === 'boolean') relaySettings.setRelayAllowSelfSigned(allow);
+    return getPairStatus();
+  });
   startPairHost();
   startPairGuest();
   listenControl(updater, web);
@@ -292,7 +306,14 @@ async function main(): Promise<void> {
       console.error(`配置文件有误：${config.error}`);
       process.exit(2);
     }
+    // 先记下启动环境自己设了哪些键：这些盖过 config.toml，设置页也改不动
+    const pinned = new Set(CONFIG_ENV_KEYS.filter((key) => process.env[key]?.trim()));
     applyConfigEnv(process.env, config.config);
+    const relayError = relayEnvError(process.env);
+    if (relayError) {
+      console.error(relayError);
+      process.exit(2);
+    }
     const parsed = parseWebConfig(argv.slice(1), process.env);
     if (!parsed.ok) {
       console.error(`${parsed.error}\n\n${USAGE}`);
@@ -302,7 +323,7 @@ async function main(): Promise<void> {
       console.error('enso-server 已在运行（`enso-server status` 查看）');
       process.exit(1);
     }
-    await serve(parsed.web).catch((error: unknown) => {
+    await serve(parsed.web, pinned).catch((error: unknown) => {
       console.error(`[server] 启动失败: ${error instanceof Error ? error.message : String(error)}`);
       process.exit(1);
     });

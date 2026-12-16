@@ -4,7 +4,7 @@ EnsoCode 的无界面服务端：跑在 Linux（或 macOS）上，手机 / 浏�
 
 ```bash
 npm i -g @ensocode/server        # 需要 Node.js 22+
-enso-server config           # 可选：问答式选择连接方式（默认公共中继，不配也能用）
+enso-server config           # 可选：问答式选择连接方式（默认公共中继，也可填自建中继；不配也能用）
 enso-server start            # 前台运行
 enso-server pair             # 另开终端：扫码或打开链接完成配对
 ```

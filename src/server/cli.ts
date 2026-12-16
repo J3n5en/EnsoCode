@@ -6,28 +6,38 @@ import { homedir, userInfo } from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { createInterface as createPromptInterface } from 'node:readline/promises';
+import { normalizeRelayUrl } from '@enso/pair';
 import type { PairStatus } from '@shared/types/pair';
 import type { UpdaterState } from '@shared/types/updater';
 import { manualInstallSpec, manualInstallSpecForVersion } from '@shared/updater/channel';
 import QRCode from 'qrcode';
 import {
-  CONFIG_ENV_KEYS,
   CONFIG_FILE,
+  CONFIG_KEYS,
+  httpOrigin,
   readServerConfig,
   type ServerConfig,
+  WEB_KEYS,
   writeServerConfig,
 } from './config';
 import type { ControlCommand } from './control';
 import { runPluginCommand } from './pluginCli';
-import { serviceUnit } from './service';
+import { relayEnvError } from './relay';
+import { pinnedConfigKeys, serviceUnit } from './service';
 import { type Prompt, runConfigWizard, type SetupSystem } from './setup/wizard';
 import { DEFAULT_WEB_PORT, parseWebConfig } from './web/config';
+
+const keyLines = (keys: Record<string, { line: string; note: string }>) =>
+  Object.values(keys).map(({ line, note }) => `  ${line.padEnd(48)}${note}`);
+
+/** config.toml 可写的键，与解析报错同一张表 */
+const CONFIG_HELP = [...keyLines(CONFIG_KEYS), '  [web]', ...keyLines(WEB_KEYS)].join('\n');
 
 export const USAGE = `EnsoCode Server — 无界面宿主，手机 / 浏览器配对后远程使用
 
 用法: enso-server <command>
 
-  config                     问答式配置连接方式（公共中继 / 内置 web + 反代 / Caddy 自动 https）
+  config                     问答式配置连接方式（默认公共中继 / 自建中继 / 内置 web + 反代 / Caddy 自动 https）
   start [web 参数]            前台运行（Ctrl+C 退出）
   pair                       生成配对二维码与链接，等待设备配对
   devices                    列出已配对设备
@@ -48,7 +58,8 @@ export const USAGE = `EnsoCode Server — 无界面宿主，手机 / 浏览器�
   --public-url <url>         手机访问的地址（反代后的 https 根地址）
   给出任一 web 参数即视为开启
 
-配置文件: $ENSO_DATA_DIR/${CONFIG_FILE}（\`enso-server config\` 生成，可手改）
+配置文件: $ENSO_DATA_DIR/${CONFIG_FILE}（\`enso-server config\` 生成；没有就手建，改完重启服务生效）
+${CONFIG_HELP}
 环境变量: ENSO_DATA_DIR（默认 ~/.enso-server）  ENSO_RELAY_URL（自建中继）
           ENSO_WEB=1  ENSO_WEB_HOST  ENSO_WEB_PORT  ENSO_PUBLIC_URL（同上）
 优先级: 命令行参数 > 环境变量 > 配置文件`;
@@ -99,7 +110,12 @@ function printDevices(status: PairStatus): void {
       ? `在线·${d.transport === 'direct' ? '直连' : '中继'}${d.rttMs != null ? ` ${d.rttMs}ms` : ''}`
       : '离线';
     const at = new Date(d.pairedAt).toLocaleString();
-    console.log(`  ${d.pairId}  ${d.deviceName}  ${online}  配对于 ${at}`);
+    const moved =
+      d.relayUrl && normalizeRelayUrl(d.relayUrl) !== normalizeRelayUrl(status.relayUrl)
+        ? '（与当前中继不同，重新 pair 才会换过去）'
+        : '';
+    const relay = d.relayUrl ? `  中继 ${d.relayUrl}${moved}` : '';
+    console.log(`  ${d.pairId}  ${d.deviceName}  ${online}  配对于 ${at}${relay}`);
   }
 }
 
@@ -159,7 +175,7 @@ async function status(socketPath: string): Promise<void> {
   console.log(`版本: ${reply.version}`);
   console.log(`数据: ${reply.dataDir}`);
   const configFile = path.join(String(reply.dataDir), CONFIG_FILE);
-  if (existsSync(configFile)) console.log(`配置: ${configFile}`);
+  console.log(`配置: ${configFile}${existsSync(configFile) ? '' : '（未创建）'}`);
   const web = reply.web as { listen: string; publicUrl: string } | null | undefined;
   console.log(`中继: ${pairStatus.relayUrl}${web ? '（内置）' : ''}`);
   if (web) console.log(`Web: 监听 ${web.listen} → ${web.publicUrl}`);
@@ -227,9 +243,11 @@ async function service(
   const env: Record<string, string> = { ENSO_DATA_DIR: dataDir, PATH: process.env.PATH ?? '' };
   // 设置写进配置文件而不写死在单元里，之后改配置或重跑 config 才能生效
   const patch: ServerConfig = {};
+  const relayError = relayEnvError(process.env);
+  if (relayError) fail(relayError);
   const relayUrl = process.env.ENSO_RELAY_URL?.trim();
   const npmRegistry = process.env.ENSO_NPM_REGISTRY?.trim();
-  if (relayUrl) patch.relayUrl = relayUrl;
+  if (relayUrl) patch.relayUrl = httpOrigin(relayUrl) ?? relayUrl;
   if (npmRegistry) patch.npmRegistry = npmRegistry;
   if (parsed.web) {
     const { host, port, localUrl, publicUrl } = parsed.web;
@@ -331,13 +349,25 @@ function hostSystem(dataDir: string, socketPath: string): SetupSystem {
         () => null
       ),
     serviceOverrides: () => {
-      let unit = '';
-      try {
-        unit = readFileSync(unitFile, 'utf8');
-      } catch {
-        return [];
-      }
-      return CONFIG_ENV_KEYS.filter((key) => unit.includes(`Environment="${key}=`));
+      const read = (file: string) => {
+        try {
+          return readFileSync(file, 'utf8');
+        } catch {
+          return '';
+        }
+      };
+      // drop-in（systemctl edit 等）同样会盖过配置文件，位置以 systemd 自己报的为准
+      const show = spawnSync(
+        'systemctl',
+        [...(root ? [] : ['--user']), 'show', 'enso-server', '-p', 'DropInPaths', '--value'],
+        { encoding: 'utf8' }
+      );
+      const dropIns = (show.status === 0 ? show.stdout : '')
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((file) => ({ file, keys: pinnedConfigKeys(read(file)) }))
+        .filter(({ keys }) => keys.length > 0);
+      return { unit: pinnedConfigKeys(read(unitFile)), dropIns };
     },
     installService: () => service('install', [], dataDir, socketPath),
     restartService: () =>
