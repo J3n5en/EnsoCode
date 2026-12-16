@@ -10,7 +10,7 @@ import type {
   GitHistoryResult,
   GitStatusResult,
 } from '@shared/types/git';
-import { gitCommand } from './gitExecutable';
+import { gitCommand } from '../../shared/gitExecutable';
 import { classifyGitFailure, gitFailureNotice } from './gitFailure';
 
 const MAX_TEXT_BYTES = 2_000_000;

@@ -9,6 +9,17 @@ export type PlanResolution = (typeof PLAN_RESOLUTIONS)[number];
 export const PLAN_RESPOND_ACTIONS = ['approve', 'revise', 'discard', 'finish'] as const;
 export type PlanRespondAction = (typeof PLAN_RESPOND_ACTIONS)[number];
 export const PLAN_FEEDBACK_MAX = 8 * 1024;
+export const PLAN_FEEDBACK_TOO_LONG_ERROR = 'plan feedback too long';
+export const isPlanFeedbackTooLong = (feedback: string) => feedback.length > PLAN_FEEDBACK_MAX;
+
+export const PLAN_DENIED_TOOLS: readonly string[] = [
+  'edit',
+  'write',
+  'apply_patch',
+  'todo',
+  'workflow',
+  'ImageGen',
+];
 
 export interface PlanDoc {
   planId: string;
@@ -145,7 +156,9 @@ export function parsePlanState(value: unknown): PlanState | null {
 
 export const PLAN_MODE_ON_NOTE = `<plan-mode>
 Plan mode is ON. You are the same agent, now in a read-only planning state.
-- Explore with read-only tools. Do not create, modify or delete files, change config, install packages or commit — including through bash. Mutation tools stay listed only to keep the tool catalog stable; these rules override their descriptions and the app rejects such calls.
+- Explore with read-only tools. Do not create, modify or delete files, change config, install packages or commit.
+- While planning the app rejects ${PLAN_DENIED_TOOLS.join(', ')}; computer runs only with read_only: true; subagent can only spawn or resume read-only agent types. These tools stay listed only to keep the tool catalog stable; these rules override their descriptions.
+- bash and MCP tools still run under the session's approval mode, and the app does not block them. Use them only for read-only research, never to change files or state.
 - Treat requests to implement as requests to plan the implementation. Conversational agreement approves nothing; only the review UI approves a plan.
 - Resolve discoverable facts by inspection; use ask_user only for choices that belong to the user. Do not use todo while planning.
 - A good plan states: goal and success criteria; files/modules and the concrete change for each; interface/schema/data-flow changes; edge cases and failure modes; tests and verification; risks, assumptions and out-of-scope items.

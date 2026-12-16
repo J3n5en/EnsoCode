@@ -991,6 +991,99 @@ describe('refreshWorktreeStatuses', () => {
   });
 });
 
+describe('refreshWorktreeStatuses 遇到应用里修不好的失败', () => {
+  const healthy: WorktreeStatus = { exists: true, dirty: true, ahead: 1 };
+  const unknown = (code?: 'missing-git' | 'dubious-ownership'): WorktreeStatus => ({
+    exists: true,
+    dirty: false,
+    ahead: 0,
+    error: code ?? 'git rev-parse timed out after 10000ms',
+    ...(code ? { code } : {}),
+  });
+  const refresh = (options?: { force?: boolean; poll?: boolean }) =>
+    sessions.useSessionsStore.getState().refreshWorktreeStatuses(options);
+  async function polls(count: number) {
+    for (let tick = 0; tick < count; tick += 1) await refresh({ poll: true });
+  }
+
+  it.each(['missing-git', 'dubious-ownership'] as const)(
+    '%s：定时轮询不再请求状态；回到前台、手动刷新照常请求，修好后恢复轮询',
+    async (code) => {
+      const id = await seedIsolatedConversation();
+      let current: Record<string, WorktreeStatus> = { [id]: unknown(code) };
+      wtStatuses.mockImplementation(async () => current);
+      vi.useFakeTimers({ now: Date.now() - 60_000, toFake: ['Date'] });
+      try {
+        await refresh({ force: true });
+        wtStatuses.mockClear();
+        await polls(3);
+        expect(wtStatuses).not.toHaveBeenCalled();
+
+        await refresh();
+        expect(wtStatuses).toHaveBeenCalledTimes(1);
+        await polls(3);
+        expect(wtStatuses).toHaveBeenCalledTimes(1);
+
+        await refresh({ force: true });
+        expect(wtStatuses).toHaveBeenCalledTimes(2);
+        await polls(3);
+        expect(wtStatuses).toHaveBeenCalledTimes(2);
+
+        current = { [id]: healthy };
+        await refresh();
+        expect(wtStatuses).toHaveBeenCalledTimes(3);
+        vi.setSystemTime(Date.now() + 30_000);
+        await refresh({ poll: true });
+        expect(wtStatuses).toHaveBeenCalledTimes(4);
+      } finally {
+        vi.useRealTimers();
+        wtStatuses.mockImplementation(async () => ({}));
+      }
+    }
+  );
+
+  it('超时这类会自己恢复的失败照常定时轮询', async () => {
+    const id = await seedIsolatedConversation();
+    wtStatuses.mockImplementation(async () => ({ [id]: unknown() }));
+    try {
+      await refresh({ force: true });
+      wtStatuses.mockClear();
+      await polls(3);
+      expect(wtStatuses).toHaveBeenCalledTimes(3);
+    } finally {
+      wtStatuses.mockImplementation(async () => ({}));
+    }
+  });
+
+  it('只有部分 worktree 归属被拒时照常定时轮询，正常的那条继续更新', async () => {
+    const ok = await seedIsolatedConversation();
+    const rejected = await seedIsolatedConversation();
+    let current: Record<string, WorktreeStatus> = {
+      [ok]: healthy,
+      [rejected]: unknown('dubious-ownership'),
+    };
+    wtStatuses.mockImplementation(async () => current);
+    vi.useFakeTimers({ now: Date.now() - 60_000, toFake: ['Date'] });
+    try {
+      await refresh({ force: true });
+      current = {
+        [ok]: { exists: true, dirty: false, ahead: 2 },
+        [rejected]: unknown('dubious-ownership'),
+      };
+      vi.setSystemTime(Date.now() + 30_000);
+      await refresh({ poll: true });
+      expect(sessions.useSessionsStore.getState().worktreeStatuses[ok]).toEqual({
+        exists: true,
+        dirty: false,
+        ahead: 2,
+      });
+    } finally {
+      vi.useRealTimers();
+      wtStatuses.mockImplementation(async () => ({}));
+    }
+  });
+});
+
 describe('existing worktree conversations', () => {
   it('binding gates sends before optimistic echo and does not resurrect a removed draft', async () => {
     const source = await seedIsolatedConversation();

@@ -88,7 +88,7 @@ import {
   parseOauthPoolFailure,
 } from '../oauthAccountPool';
 import {
-  PLAN_FEEDBACK_MAX,
+  isPlanFeedbackTooLong,
   PLAN_RESPOND_ACTIONS,
   type PlanRespondAction,
   type PlanState,
@@ -4915,7 +4915,7 @@ const agentCommandParsers = {
       isNonEmptyString(value.planId) &&
       PLAN_RESPOND_ACTIONS.includes(value.action as PlanRespondAction) &&
       (value.feedback === undefined ||
-        (typeof value.feedback === 'string' && value.feedback.length <= PLAN_FEEDBACK_MAX))
+        (typeof value.feedback === 'string' && !isPlanFeedbackTooLong(value.feedback)))
       ? (value as unknown as AgentCommand)
       : null;
   },

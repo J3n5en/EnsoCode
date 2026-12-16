@@ -70,6 +70,21 @@ describe('withPlanGate', () => {
     }
   );
 
+  it.each(['edit', 'write', 'apply_patch', 'todo', 'workflow', 'ImageGen'])(
+    '规划提示词点名会被拒绝的 %s',
+    (name) => {
+      expect(PLAN_MODE_ON_NOTE).toMatch(new RegExp(`\\b${name}\\b`));
+    }
+  );
+
+  it('规划提示词如实描述 computer、subagent、bash 与 MCP 的限制，不谎称一律拒绝', () => {
+    expect(PLAN_MODE_ON_NOTE).toMatch(/computer[^.]*read_only: true/);
+    expect(PLAN_MODE_ON_NOTE).toMatch(/subagent[^.]*read-only agent types/);
+    expect(PLAN_MODE_ON_NOTE).toMatch(/bash and MCP tools[^.]*approval mode/);
+    expect(PLAN_MODE_ON_NOTE).toMatch(/only for read-only research/);
+    expect(PLAN_MODE_ON_NOTE).not.toMatch(/rejects such calls/);
+  });
+
   it('codemode 嵌套调用 ImageGen 仍经过规划门，批准执行后才放行', async () => {
     const definition = tool('ImageGen');
     const nestedCall = () => setup(planning).run(definition, { prompt: '一只猫' });

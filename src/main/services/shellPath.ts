@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { delimiter } from 'node:path';
-import { gitPathSeedEntries } from './gitExecutable';
+import { gitPathSeedEntries } from '../../shared/gitExecutable';
 
 /**
  * macOS/Linux GUI 启动的 Electron 继承的是 launchd/桌面会话的极简环境，

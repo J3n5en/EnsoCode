@@ -12,6 +12,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { setGitExecutablePath } from '../../../shared/gitExecutable';
 import {
   collectWorktreeStatuses,
   createSessionWorktree,
@@ -344,6 +345,44 @@ describe('collectWorktreeStatuses', () => {
       ok: { exists: true, dirty: true, ahead: 2 },
       broken: { exists: true, dirty: false, ahead: 0, error: 'git status timed out' },
       gone: { exists: false, dirty: false, ahead: 0 },
+    });
+  });
+
+  describe('git 用不了', () => {
+    let bin: string;
+    beforeEach(() => {
+      bin = mkdtempSync(join(tmpdir(), 'enso-wt-badgit-'));
+    });
+    afterEach(() => {
+      setGitExecutablePath('');
+      rmSync(bin, { recursive: true, force: true });
+    });
+    const worktree = (conversationId: string) =>
+      createSessionWorktree({ repoPath: repo, conversationId, projectId: 'p1', root });
+
+    it('没装 git：已有的 worktree 报没查清并带 missing-git，不报不存在', async () => {
+      const record = await worktree('conv-no-git');
+      setGitExecutablePath(join(bin, 'git'));
+      expect(await collectWorktreeStatuses([record], 4)).toEqual({
+        'conv-no-git': expect.objectContaining({ error: expect.any(String), code: 'missing-git' }),
+      });
+    });
+
+    it('仓库归属被拒：已有的 worktree 报没查清并带 dubious-ownership，不报不存在', async () => {
+      const record = await worktree('conv-dubious');
+      const git = join(bin, 'git');
+      writeFileSync(
+        git,
+        `#!/bin/sh\necho "fatal: detected dubious ownership in repository at '$PWD'" >&2\nexit 128\n`
+      );
+      chmodSync(git, 0o755);
+      setGitExecutablePath(git);
+      expect(await collectWorktreeStatuses([record], 4)).toEqual({
+        'conv-dubious': expect.objectContaining({
+          error: expect.any(String),
+          code: 'dubious-ownership',
+        }),
+      });
     });
   });
 });

@@ -1139,7 +1139,7 @@ export function Sidebar({
   // worktree 徽标状态：挂载 + 窗口聚焦 + 30s 轻量轮询（只查隔离会话，不每帧跑 git）
   useEffect(() => {
     void refreshWorktreeStatuses();
-    const timer = setInterval(() => void refreshWorktreeStatuses(), 30_000);
+    const timer = setInterval(() => void refreshWorktreeStatuses({ poll: true }), 30_000);
     const onFocus = () => void refreshWorktreeStatuses();
     window.addEventListener('focus', onFocus);
     return () => {

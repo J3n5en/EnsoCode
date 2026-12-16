@@ -14,6 +14,11 @@ export interface GitFailureProbe {
 const DUBIOUS_OWNERSHIP = /detected dubious ownership/i;
 const NOT_A_REPO = /not a git repository/i;
 const DUBIOUS_OWNERSHIP_PATH = /detected dubious ownership in repository at ['"](.+?)['"]/i;
+/** /usr/bin/git 占位程序的两种措辞。git 其实没跑起来，不能当成普通 git-error 继续轮询。 */
+const MACOS_NO_DEVELOPER_TOOLS =
+  /xcode-select: note: No developer tools were found, requesting install\./i;
+const MACOS_INVALID_DEVELOPER_PATH =
+  /xcrun: error: invalid active developer path \([^)\n]*\), missing xcrun at:/i;
 
 /**
  * 失败的真正原因。顺序有意义：spawn 失败与超时先判，此时 stderr 可能为空或残缺，
@@ -25,16 +30,24 @@ export function classifyGitFailure(probe: GitFailureProbe): GitFailureKind | nul
   if (probe.errorCode === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') return null;
   if (probe.timedOut) return 'timeout';
   const haystack = `${probe.stderr ?? ''}\n${probe.message ?? ''}`;
+  if (MACOS_NO_DEVELOPER_TOOLS.test(haystack) || MACOS_INVALID_DEVELOPER_PATH.test(haystack)) {
+    return 'missing-git';
+  }
   if (DUBIOUS_OWNERSHIP.test(haystack)) return 'dubious-ownership';
   if (NOT_A_REPO.test(haystack)) return 'not-repo';
   return null;
 }
 
-/** 每类失败给用户的默认说明 */
-export function gitFailureMessage(kind: GitFailureKind): string {
+/** 每类失败给用户的默认说明。platform 只影响 missing-git 在 macOS 上的补充句。 */
+export function gitFailureMessage(
+  kind: GitFailureKind,
+  platform: string = process.platform
+): string {
   switch (kind) {
     case 'missing-git':
-      return '找不到 git 可执行文件，请在设置里填写 Git 路径，或把 git 加入 PATH。';
+      return platform === 'darwin'
+        ? '找不到 git 可执行文件，请在设置里填写 Git 路径，或把 git 加入 PATH。macOS 需安装命令行开发者工具（xcode-select --install）。'
+        : '找不到 git 可执行文件，请在设置里填写 Git 路径，或把 git 加入 PATH。';
     case 'dubious-ownership':
       return 'git 拒绝了该仓库：它的所有者与当前用户不一致。';
     case 'not-repo':

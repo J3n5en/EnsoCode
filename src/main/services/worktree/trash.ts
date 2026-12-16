@@ -7,7 +7,7 @@
 import { execFile } from 'node:child_process';
 import { mkdir, readdir, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { gitCommand } from '../gitExecutable';
+import { gitCommand } from '../../../shared/gitExecutable';
 import { stopProcessesUnder } from './procs';
 
 export const TRASH_DIR_NAME = '.trash';

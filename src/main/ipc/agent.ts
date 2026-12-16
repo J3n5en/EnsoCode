@@ -10,6 +10,7 @@ import type { PluginSessionStatus, SessionStatusPayload } from '@shared/extensio
 import { normalizeLocale } from '@shared/i18n';
 import { type PersistedPairConversation, planPairResume } from '@shared/pair/headlessResume';
 import { treeWorkRunning } from '@shared/pair/sessionActivity';
+import { isPlanFeedbackTooLong, PLAN_FEEDBACK_TOO_LONG_ERROR } from '@shared/planMode';
 import { providerKeyFor } from '@shared/providers/providerKey';
 import {
   isValidReminderId,
@@ -4304,6 +4305,8 @@ export function registerAgentHandlers(): void {
       const identity = exactIdentity(sessionId);
       const record =
         response && typeof response === 'object' ? (response as Record<string, unknown>) : null;
+      if (typeof record?.feedback === 'string' && isPlanFeedbackTooLong(record.feedback))
+        return { ok: false, error: PLAN_FEEDBACK_TOO_LONG_ERROR };
       const command =
         identity &&
         record &&

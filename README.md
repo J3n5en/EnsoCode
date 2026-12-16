@@ -44,7 +44,7 @@ EnsoCode is a local-first desktop agent workbench on Electron, powered by the [p
 
 - **Task isolation**: Repos stay in the sidebar. One conversation per task. Same-repo parallelism can opt into Git worktrees (`enso/*`) so working trees do not collide.
 - **Hierarchical dispatch**: Short, self-contained work goes to **Subagents** (isolated context, report, then exit). Multi-step collaboration goes to **Coworkers** (own tab, lasting memory, you can jump in anytime).
-- **Review in the stream**: Diffs sit in the timeline. Three approval levels (full review, auto-accept edits, full access), plus Git checkpoints with one-click rewind.
+- **Review in the stream**: Diffs sit in the timeline. Four approval modes (Supervised, Auto-accept edits, Full access, Assistant approval), plus Git checkpoints with one-click rewind.
 - **Desk-free continuity**: Pair a PWA phone companion with a QR code. End-to-end encryption; the relay forwards ciphertext only.
 - **Remote work**: Native SSH projects, or pair another EnsoCode desktop as a remote node.
 - **Bring what you already have**: Import local Claude Code, Codex, and Cursor configs, keys, MCP servers, and session history.
@@ -87,10 +87,33 @@ The two regions manage accounts separately and can fetch their respective model 
 | Feature | What it does |
 | :--- | :--- |
 | **Embedded diffs** | Reads, patches, and edits expand in the stream or the side panel. |
-| **Three approval modes** | Full manual approval, auto-accept edits, or full access — switchable while a session runs. |
+| **Four approval modes** | Supervised, Auto-accept edits, Full access, or Assistant approval, where a model you set in Settings reviews each action first. Switchable while a session runs. |
 | **Git checkpoints** | Lightweight snapshots in `refs/enso-checkpoints` (up to 50 per session) before destructive writes. |
 
-### 3. Keep a long task moving
+### 3. Plan mode and plan review
+
+Plan mode switches the agent to read-only research. It reads the code, hands you a written plan through the `submit_plan` tool, and waits for your review. While it plans, EnsoCode rejects editing tools such as `edit`, `write`, and `apply_patch`. Shell commands and MCP tools still follow the session's approval mode. The agent is told not to change anything with them, but EnsoCode does not block them.
+
+Turn it on with the **Plan** toggle in the composer toolbar. By default the toggle sits in the **More toolbar buttons** (⋯) menu, where you can pin it to the toolbar. You can also type `/plan` to turn plan mode on, `/plan <task>` to turn it on and send the task, or `/plan off` to turn it off. The toggle and `/plan` need the **Plan mode** built-in tool. It is on by default, under Settings → Built-in tools → Collaboration & planning → Plan mode. There is no keyboard shortcut.
+
+A **Plan awaiting approval** bar appears above the composer while a plan waits, with the plan text inline.
+
+| Control | What it does |
+| :--- | :--- |
+| **Request changes** | Opens a text box under the plan. Write what should change, then press **Send feedback**, or press ⌘+Enter (Ctrl+Enter on Windows and Linux). Repeat as often as needed. The agent stays in plan mode and is told to submit a complete revised plan, not a patch. |
+| **Approve and execute** | Accepts the plan, turns plan mode off, and starts the work. The arrow beside it approves with an approval mode you pick. That pick becomes the session's approval mode and stays after the plan ends. |
+| **Discard and exit plan mode** | Drops the plan and leaves plan mode. |
+
+Keep these limits in mind.
+
+- Feedback cannot be recalled. Sending it closes the review bar, and the agent starts revising at once.
+- The plan body is read-only, so there is no line-by-line editing. Ask for changes instead.
+- Feedback must be non-empty and at most 8,192 characters. The limit counts characters, not bytes. Past the limit, **Send feedback** is disabled and a hint under the box states the limit.
+- A normal message sent while a plan waits discards that plan, with no warning in the UI. The agent keeps planning with your message and submits a new plan. Use **Request changes** when you mean to revise.
+
+Approval ends the review. While the agent works, an **Executing plan** bar above the composer shows the plan title, and its only control is ✕ (**Finish plan**). ✕ marks the plan finished and closes the bar. It does not stop the agent. Messages you send now are ordinary follow-ups and do not start a new plan. To get a fresh plan, turn plan mode back on with the **Plan** toggle or `/plan` and say what should change.
+
+### 4. Keep a long task moving
 
 | Feature | What it does |
 | :--- | :--- |
@@ -104,7 +127,7 @@ The two regions manage accounts separately and can fetch their respective model 
 </p>
 <p align="center"><sub>Files, Changes, Terminal, and Browser stay next to the conversation.</sub></p>
 
-### 4. Phone companion and remote nodes
+### 5. Phone companion and remote nodes
 
 - **Phone companion**: Scan a QR code. Review history, approve, answer questions, steer. Relay sees ciphertext only.
 - **Desktop remote node**: Pair two EnsoCode machines and operate sessions that live on the other desk.
@@ -116,7 +139,7 @@ The two regions manage accounts separately and can fetch their respective model 
 </p>
 <p align="center"><sub>Pair in seconds. Encryption keys stay on the devices.</sub></p>
 
-### 5. Extensibility
+### 6. Extensibility
 
 | Feature | What it does |
 | :--- | :--- |

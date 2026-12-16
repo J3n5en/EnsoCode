@@ -8,7 +8,7 @@
 import { execFile } from 'node:child_process';
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { gitCommand } from '../gitExecutable';
+import { gitCommand } from '../../../shared/gitExecutable';
 
 const GIT_TIMEOUT_MS = 10_000;
 const GIT_MAX_BUFFER = 4 * 1024 * 1024;

@@ -96,6 +96,7 @@ import {
   peekSourceAuthority,
   readSharedSourceAuthority,
 } from '@/lib/sourceAuthorityCache';
+import { FIXED_OUTSIDE_APP } from '@/stores/gitStatus';
 import { readMaterializedProviders } from '@/stores/modelDirectory/useProviders';
 import { oauthCredentialContext, useOauthCredentialStore } from '@/stores/oauthCredentials';
 import { useSettingsStore } from '@/stores/settings';
@@ -529,8 +530,8 @@ interface SessionsState {
   rebuildWorktree(id: string): Promise<string | null>;
   /** resume 发现 worktree 丢失后：回退主工作树继续 */
   fallbackToMainWorkspace(id: string): Promise<void>;
-  /** 刷新全部隔离会话的 worktree 状态（侧边栏徽标）；force 跳过短时冷却 */
-  refreshWorktreeStatuses(options?: { force?: boolean }): Promise<void>;
+  /** 刷新全部隔离会话的 worktree 状态（侧边栏徽标）；force 跳过短时冷却；poll 标记定时轮询 */
+  refreshWorktreeStatuses(options?: { force?: boolean; poll?: boolean }): Promise<void>;
   selectConversation(id: string): void;
   /** 手机打开会话时清未读，不改桌面选中 */
   markConversationRead(id: string): void;
@@ -3010,12 +3011,17 @@ export const useSessionsStore = create<SessionsState>()(
         // 启动、侧栏挂载、回焦会同时触发：5s 内有状态时复用并合并尾随刷新；状态一次批量取（宿主限并发跑 git）
         refreshWorktreeStatuses: (() => {
           let lastWorktreeStatusAt = 0;
+          let lastResultAllFixedOutsideApp = false;
           const run = coalesceRuns(async () => {
             const targets = get().conversations;
             const [records, statuses] = await Promise.all([
               window.electronAPI.worktree.list(),
               window.electronAPI.worktree.statuses(),
             ]);
+            const results = Object.values(statuses);
+            lastResultAllFixedOutsideApp =
+              results.length > 0 &&
+              results.every(({ code }) => code !== undefined && FIXED_OUTSIDE_APP.has(code));
             const entries = records
               .filter((record) => targets[record.conversationId])
               .map((record) => {
@@ -3051,7 +3057,8 @@ export const useSessionsStore = create<SessionsState>()(
             });
             lastWorktreeStatusAt = Date.now();
           });
-          return (options?: { force?: boolean }) => {
+          return (options?: { force?: boolean; poll?: boolean }) => {
+            if (options?.poll && lastResultAllFixedOutsideApp) return Promise.resolve();
             if (
               !options?.force &&
               Object.keys(get().worktreeStatuses).length > 0 &&

@@ -975,8 +975,8 @@ export const zhTranslations: Record<string, string> = {
   'Collapse all': '全部折叠',
   'Expand all': '全部展开',
   'Not a git repository.': '不是 git 仓库。',
-  'Git was not found. Install Git, or set the Git executable path in Settings.':
-    '找不到 Git。请安装 Git，或在设置里填写「Git 可执行文件路径」。',
+  'Git was not found. Install Git, or set the Git executable path in Settings. On macOS, install the command line developer tools (xcode-select --install).':
+    '找不到 Git。请安装 Git，或在设置里填写「Git 可执行文件路径」。macOS 需安装命令行开发者工具（xcode-select --install）。',
   'Git refused this repository because it is owned by another user.':
     'Git 拒绝了这个仓库：它的所有者与当前用户不一致。',
   'Git did not respond in time. Try again.': 'Git 响应超时，请重试。',
@@ -2957,8 +2957,10 @@ export const zhTranslations: Record<string, string> = {
   'Send feedback': '发送修改意见',
   'Request changes': '修改意见',
   'Approve and execute': '批准并执行',
-  'Choose the approval mode for execution': '选择执行时的审批档位',
-  'Approve and execute with': '批准后按以下审批档位执行',
+  'Approve and switch the approval mode of this session': '批准并切换本会话的审批档位',
+  'Approve, then switch this session to': '批准后，本会话切换到',
+  'Feedback is limited to {{max}} characters. Shorten it to send.':
+    '修改意见最多 {{max}} 个字符，删减后才能发送。',
   'Executing plan': '执行计划',
   'Finish plan': '结束计划',
   'Plan mode: research read-only, then approve a plan (/plan [task] · off)':

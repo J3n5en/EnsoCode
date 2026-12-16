@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
-import { gitCommand } from './gitExecutable';
+import { gitCommand } from '../../shared/gitExecutable';
 
 export interface FileSearchResult {
   /** 相对 root 的路径 */

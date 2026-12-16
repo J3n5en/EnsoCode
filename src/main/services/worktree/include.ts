@@ -29,7 +29,7 @@ import { constants, type Stats } from 'node:fs';
 import { copyFile, lstat, mkdir, mkdtemp, readFile, realpath, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, relative, sep } from 'node:path';
-import { gitCommand } from '../gitExecutable';
+import { gitCommand } from '../../../shared/gitExecutable';
 
 export const WORKTREE_INCLUDE_FILE = '.worktreeinclude';
 

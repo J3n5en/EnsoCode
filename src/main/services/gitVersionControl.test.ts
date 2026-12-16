@@ -14,7 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import { setGitExecutablePath } from './gitExecutable';
+import { setGitExecutablePath } from '../../shared/gitExecutable';
 import {
   GitOperationError,
   GitRepository,

@@ -31,7 +31,12 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from '@/compone
 import { Textarea } from '@/components/ui/textarea';
 import { type TFunction, useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
-import { beginGitStatusMutation, type GitStatusFailure, useGitStatus } from '@/stores/gitStatus';
+import {
+  beginGitStatusMutation,
+  FIXED_OUTSIDE_APP,
+  type GitStatusFailure,
+  useGitStatus,
+} from '@/stores/gitStatus';
 import { useSessionsStore } from '@/stores/sessions';
 import { GitCommitAiButton } from './GitCommitAiButton';
 import { GitDiffPreview } from './GitDiffPreview';
@@ -49,7 +54,9 @@ import { usePanelVisibility } from './panelVisibility';
 function readFailureText(failure: GitStatusFailure, t: TFunction): string {
   switch (failure.code) {
     case 'missing-git':
-      return t('Git was not found. Install Git, or set the Git executable path in Settings.');
+      return t(
+        'Git was not found. Install Git, or set the Git executable path in Settings. On macOS, install the command line developer tools (xcode-select --install).'
+      );
     case 'dubious-ownership':
       return `${t('Git refused this repository because it is owned by another user.')} ${failure.message}`;
     case 'not-repo':
@@ -150,11 +157,14 @@ export function GitChangesView({
       return;
     let active = true;
     let inFlight = false;
+    let fixedOutsideApp = false;
     const load = async () => {
       if (inFlight) return;
       inFlight = true;
       try {
         const result = await window.electronAPI.git.fileDiff({ ...request, ...selected });
+        fixedOutsideApp =
+          !result.ok && result.code !== undefined && FIXED_OUTSIDE_APP.has(result.code);
         if (active) setDiff(result);
       } catch {
         if (active) setDiff({ ok: false, error: 'Could not load the diff.' });
@@ -168,7 +178,8 @@ export function GitChangesView({
       void load();
     };
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && document.hasFocus()) void load();
+      if (document.visibilityState === 'visible' && document.hasFocus() && !fixedOutsideApp)
+        void load();
     }, 5000);
     window.addEventListener('focus', onFocus);
     return () => {
