@@ -1050,7 +1050,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         insertMention: (candidate) => {
           const segment =
             candidate.kind === 'file'
-              ? { type: 'file' as const, path: candidate.relativePath }
+              ? { type: 'file' as const, path: candidate.relativePath, label: candidate.label }
               : candidate.kind === 'chat'
                 ? {
                     type: 'chat' as const,
