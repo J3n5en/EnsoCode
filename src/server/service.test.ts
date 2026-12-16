@@ -49,8 +49,8 @@ describe('pinnedConfigKeys', () => {
 
   it('does not mistake a longer key for a pinned one', () => {
     expect(pinnedConfigKeys('Environment="ENSO_WEB_HOST=::"')).toEqual(['ENSO_WEB_HOST']);
-    expect(pinnedConfigKeys(serviceUnit({ node: 'n', script: 's', env: { PATH: '/bin' } }))).toEqual(
-      []
-    );
+    expect(
+      pinnedConfigKeys(serviceUnit({ node: 'n', script: 's', env: { PATH: '/bin' } }))
+    ).toEqual([]);
   });
 });

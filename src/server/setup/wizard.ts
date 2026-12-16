@@ -36,8 +36,8 @@ export interface SetupSystem {
   serverRunning(): Promise<boolean>;
   /** 正在运行的服务实际用的中继地址；没在运行为 null */
   currentRelayUrl(): Promise<string | null>;
-  /** systemd 单元里写死的 CONFIG_ENV_KEYS */
-  serviceOverrides(): string[];
+  /** systemd 里写死的 CONFIG_ENV_KEYS：unit 是本工具写的主单元（重新注册可去掉），dropIns 要用户自己改 */
+  serviceOverrides(): { unit: string[]; dropIns: { file: string; keys: string[] }[] };
   installService(): Promise<void>;
   restartService(): boolean;
 }
@@ -220,7 +220,11 @@ async function setupCaddy(
 /** 返回新配置是否已在运行 */
 async function applyToServer(prompt: Prompt, sys: SetupSystem): Promise<boolean> {
   if (sys.serviceInstalled()) {
-    const pinned = sys.serviceOverrides();
+    const { unit: pinned, dropIns } = sys.serviceOverrides();
+    for (const { file, keys } of dropIns)
+      prompt.say(
+        `${file} 里写死了 ${keys.join(', ')}，会盖过配置文件：删掉这几行后 systemctl daemon-reload 再重启服务`
+      );
     if (pinned.length) {
       prompt.say(`服务单元里写死了 ${pinned.join(', ')}（旧版本写入），会盖过配置文件`);
       if (await confirm(prompt, '重新注册服务（去掉这些）并重启？')) {

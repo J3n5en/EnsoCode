@@ -65,7 +65,13 @@ const statusReply = (pair: PairStatus) => ({
   version: '0.0.0-test',
   dataDir: dir,
   pair,
-  update: { host: 'server', status: null, mode: 'npm', channel: 'stable', restartMethod: 'supervisor' },
+  update: {
+    host: 'server',
+    status: null,
+    mode: 'npm',
+    channel: 'stable',
+    restartMethod: 'supervisor',
+  },
   web: null,
 });
 
@@ -97,7 +103,10 @@ describe('enso-server status', () => {
   it('shows the relay each device is bound to and flags the ones on another relay', async () => {
     const ctx = await fakeHost(() =>
       statusReply(
-        pairStatus([device('p1', 'https://relay.example.com'), device('p2', 'https://old.example.com')])
+        pairStatus([
+          device('p1', 'https://relay.example.com'),
+          device('p2', 'https://old.example.com'),
+        ])
       )
     );
     await runCommand(['status'], ctx);

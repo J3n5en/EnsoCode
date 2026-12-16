@@ -11,7 +11,6 @@ import type { UpdaterState } from '@shared/types/updater';
 import { manualInstallSpec, manualInstallSpecForVersion } from '@shared/updater/channel';
 import QRCode from 'qrcode';
 import {
-  CONFIG_ENV_KEYS,
   CONFIG_FILE,
   httpOrigin,
   readServerConfig,
@@ -21,7 +20,7 @@ import {
 import type { ControlCommand } from './control';
 import { runPluginCommand } from './pluginCli';
 import { relayEnvError } from './relay';
-import { serviceUnit } from './service';
+import { pinnedConfigKeys, serviceUnit } from './service';
 import { type Prompt, runConfigWizard, type SetupSystem } from './setup/wizard';
 import { DEFAULT_WEB_PORT, parseWebConfig } from './web/config';
 
@@ -335,13 +334,25 @@ function hostSystem(dataDir: string, socketPath: string): SetupSystem {
         () => null
       ),
     serviceOverrides: () => {
-      let unit = '';
-      try {
-        unit = readFileSync(unitFile, 'utf8');
-      } catch {
-        return [];
-      }
-      return CONFIG_ENV_KEYS.filter((key) => unit.includes(`Environment="${key}=`));
+      const read = (file: string) => {
+        try {
+          return readFileSync(file, 'utf8');
+        } catch {
+          return '';
+        }
+      };
+      // drop-in（systemctl edit 等）同样会盖过配置文件，位置以 systemd 自己报的为准
+      const show = spawnSync(
+        'systemctl',
+        [...(root ? [] : ['--user']), 'show', 'enso-server', '-p', 'DropInPaths', '--value'],
+        { encoding: 'utf8' }
+      );
+      const dropIns = (show.status === 0 ? show.stdout : '')
+        .split(/\s+/)
+        .filter(Boolean)
+        .map((file) => ({ file, keys: pinnedConfigKeys(read(file)) }))
+        .filter(({ keys }) => keys.length > 0);
+      return { unit: pinnedConfigKeys(read(unitFile)), dropIns };
     },
     installService: () => service('install', [], dataDir, socketPath),
     restartService: () =>
