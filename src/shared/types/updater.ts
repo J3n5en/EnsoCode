@@ -42,6 +42,8 @@ export interface UpdateStatus {
   errorKind?: UpdateCheckErrorKind;
   /** 本地构建签名与正式包不一致、无法自动安装时，改给手动下载入口 */
   manualInstall?: ManualInstall;
+  /** error 时：下载连续失败到上限，自动重试已停在这一版，渲染层显示网络问题说明与「重试」按钮 */
+  downloadRetryExhausted?: boolean;
   /** applying 时的阶段与等待详情（服务端优雅重启用） */
   applying?: {
     stage: 'waiting-tasks' | 'installing' | 'restarting';

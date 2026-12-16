@@ -27,7 +27,7 @@ export function registerUpdaterHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.UPDATER_CHECK, async (): Promise<UpdateCheckResult> => {
     if (!isUpdaterEnabled()) return { ok: true, status: 'unsupported' };
     const { autoUpdaterService } = await import('../services/updater/AutoUpdater');
-    return autoUpdaterService.checkForUpdates();
+    return autoUpdaterService.checkForUpdates({ manual: true });
   });
 
   ipcMain.handle(IPC_CHANNELS.UPDATER_DOWNLOAD_UPDATE, async () => {

@@ -76,6 +76,7 @@ let root: Root;
 let container: HTMLElement;
 const downloadUpdate = vi.fn();
 const quitAndInstall = vi.fn();
+const checkForUpdates = vi.fn();
 const dialog = () => container.querySelector('[role="dialog"]');
 const buttonOf = (text: string) =>
   [...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === text) as
@@ -119,6 +120,7 @@ async function render(
       updater: {
         downloadUpdate,
         quitAndInstall,
+        checkForUpdates,
         getState: async () => ({ host: 'desktop', status: null }),
         onStatus: (listener: (status: UpdateStatus) => void) => {
           push = listener;
@@ -144,6 +146,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
   downloadUpdate.mockReset();
   quitAndInstall.mockReset();
+  checkForUpdates.mockReset();
   addToast.mockReset();
 });
 
@@ -216,6 +219,22 @@ describe('UpdateBanner', () => {
     expect(dialog()).toBeNull();
     await act(async () => push(available));
     expect(dialog()).toBeNull();
+  });
+
+  it('下载反复失败、自动重试已停：横幅说明是网络问题，并给「重试」；普通失败不显示横幅', async () => {
+    const network =
+      'Network connection is unstable: the update download kept failing, so automatic retries are paused. Check your network and click Retry.';
+    const retryButton = () =>
+      [...container.querySelectorAll('button')].find((b) => b.textContent === 'Retry');
+    await render(createElement(UpdateBanner));
+    await act(async () => push({ status: 'error', error: 'boom' }));
+    expect(container.textContent).not.toContain(network);
+    expect(retryButton()).toBeUndefined();
+
+    await act(async () => push({ status: 'error', error: 'boom', downloadRetryExhausted: true }));
+    expect(container.textContent).toContain(network);
+    await act(async () => retryButton()?.click());
+    expect(checkForUpdates).toHaveBeenCalledOnce();
   });
 
   it('已经在等命令结束后安装：横幅让位给等待条，等待结束（或换成别的等待）再回来', async () => {

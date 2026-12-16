@@ -314,6 +314,8 @@ export const zhTranslations: Record<string, string> = {
   'Automatic updates are not supported on this platform': '当前平台不支持自动更新',
   'Update check failed': '检查更新失败',
   'Update check failed: {{error}}': '检查失败：{{error}}',
+  'Network connection is unstable: the update download kept failing, so automatic retries are paused. Check your network and click Retry.':
+    '网络连接不稳定：更新包反复下载失败，已暂停自动重试。请检查网络后点「重试」。',
   'Restart to update': '重启更新',
   'Restart to update is already in progress. Please wait.': '正在重启更新，请稍候',
   'No downloaded update to install. Check for updates again.':

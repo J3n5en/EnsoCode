@@ -14,6 +14,9 @@ patchedDependencies:
   '@rahularya01/pi-cursor@1.4.39':
     hash: 20f1fb7abac3c13ae2ae558c1cbc6f036dbac222b87b10f53550ffba0caf6486
     path: patches/@rahularya01__pi-cursor@1.4.39.patch
+  builder-util-runtime@9.7.0:
+    hash: b36edd87a5691551f5453ab5ed133e046d6567a7d77623bc967bb27d81ef37b3
+    path: patches/builder-util-runtime@9.7.0.patch
   electron-vite@5.0.0:
     hash: 7b9f2c1cf3d2fe10c6e7513586e3755a66d42f7259e1f1732f90d16ec5725865
     path: patches/electron-vite@5.0.0.patch
@@ -7610,7 +7613,7 @@ snapshots:
       asn1js: 3.0.10
       async-exit-hook: 2.0.1
       builder-util: 26.16.0
-      builder-util-runtime: 9.7.0
+      builder-util-runtime: 9.7.0(patch_hash=b36edd87a5691551f5453ab5ed133e046d6567a7d77623bc967bb27d81ef37b3)
       chromium-pickle-js: 0.2.0
       ci-info: 4.3.1
       debug: 4.4.3
@@ -7760,7 +7763,7 @@ snapshots:
       base64-js: 1.5.1
       ieee754: 1.2.1
 
-  builder-util-runtime@9.7.0:
+  builder-util-runtime@9.7.0(patch_hash=b36edd87a5691551f5453ab5ed133e046d6567a7d77623bc967bb27d81ef37b3):
     dependencies:
       debug: 4.4.3
       sax: 1.6.1
@@ -7770,7 +7773,7 @@ snapshots:
   builder-util@26.16.0:
     dependencies:
       '@types/debug': 4.1.13
-      builder-util-runtime: 9.7.0
+      builder-util-runtime: 9.7.0(patch_hash=b36edd87a5691551f5453ab5ed133e046d6567a7d77623bc967bb27d81ef37b3)
       chalk: 4.1.2
       cross-spawn: 7.0.6
       debug: 4.4.3
@@ -8319,7 +8322,7 @@ snapshots:
     dependencies:
       app-builder-lib: 26.18.0(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
       builder-util: 26.16.0
-      builder-util-runtime: 9.7.0
+      builder-util-runtime: 9.7.0(patch_hash=b36edd87a5691551f5453ab5ed133e046d6567a7d77623bc967bb27d81ef37b3)
       chalk: 4.1.2
       ci-info: 4.4.0
       dmg-builder: 26.18.0(electron-builder-squirrel-windows@26.18.0)
@@ -8336,7 +8339,7 @@ snapshots:
       '@types/fs-extra': 9.0.13
       aws4: 1.13.2
       builder-util: 26.16.0
-      builder-util-runtime: 9.7.0
+      builder-util-runtime: 9.7.0(patch_hash=b36edd87a5691551f5453ab5ed133e046d6567a7d77623bc967bb27d81ef37b3)
       chalk: 4.1.2
       form-data: 4.0.6
       fs-extra: 10.1.0
@@ -8349,7 +8352,7 @@ snapshots:
 
   electron-updater@6.8.11:
     dependencies:
-      builder-util-runtime: 9.7.0
+      builder-util-runtime: 9.7.0(patch_hash=b36edd87a5691551f5453ab5ed133e046d6567a7d77623bc967bb27d81ef37b3)
       fs-extra: 10.1.0
       js-yaml: 4.3.1
       lazy-val: 1.0.5

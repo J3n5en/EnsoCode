@@ -636,6 +636,11 @@ function UpdateSection() {
             "This local build is signed differently from the release and can't install updates automatically. Download it manually."
           );
         }
+        if (status.downloadRetryExhausted) {
+          return t(
+            'Network connection is unstable: the update download kept failing, so automatic retries are paused. Check your network and click Retry.'
+          );
+        }
         // 渠道元数据取不到（最新构建还在发布、预发布只带 beta*.yml）时给可读说明，
         // 不把 electron-updater 的英文原文（还常常指向 latest-mac.yml）甩给用户
         if (status.errorKind === 'channel-metadata-missing') {
@@ -724,7 +729,13 @@ function UpdateSection() {
         }
         description={
           text ? (
-            <span className={cn('block', !status?.manualInstall && 'truncate')} title={rawError}>
+            <span
+              className={cn(
+                'block',
+                !status?.manualInstall && !status?.downloadRetryExhausted && 'truncate'
+              )}
+              title={rawError}
+            >
               {text}
             </span>
           ) : undefined
@@ -744,6 +755,11 @@ function UpdateSection() {
         ) : status?.status === 'downloaded' ? (
           <SettingsButton variant="default" onClick={restart.request}>
             {t('Restart to update')}
+          </SettingsButton>
+        ) : status?.status === 'error' && status.downloadRetryExhausted ? (
+          <SettingsButton variant="default" disabled={checking} onClick={() => void runCheck()}>
+            {checking ? <Spinner className="size-3.5" /> : null}
+            {checking ? t('Checking…') : t('Retry')}
           </SettingsButton>
         ) : canDownload && status?.status === 'available' ? (
           <SettingsButton

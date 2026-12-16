@@ -226,6 +226,22 @@ describe('取不到更新元数据时给可读说明', () => {
     );
   });
 
+  it('下载反复失败、自动重试已停：说明是网络问题，按钮换成「重试」并走手动检查', async () => {
+    await renderWithStatus({
+      status: 'error',
+      error: 'net::ERR_CONNECTION_RESET',
+      downloadRetryExhausted: true,
+    });
+    expect(container.textContent).toContain('网络连接不稳定：更新包反复下载失败，已暂停自动重试');
+    const retry = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === '重试'
+    );
+    expect(retry).toBeTruthy();
+    expect(checkButton()).toBeUndefined();
+    await act(async () => retry?.click());
+    expect(harness.check).toHaveBeenCalledOnce();
+  });
+
   it('别的错误仍然展示原文，不做无依据的归类', async () => {
     await renderWithStatus({ status: 'error', error: 'net::ERR_INTERNET_DISCONNECTED' });
     expect(container.textContent).toContain('更新失败：net::ERR_INTERNET_DISCONNECTED');
