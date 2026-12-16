@@ -280,7 +280,7 @@ import {
 } from '@/stores/settings/sidebarOrderStorage';
 import { SessionTabCounts } from './SessionTabCounts';
 import { SidebarFoldSection, useStoredSectionFold } from './SidebarFoldSection';
-import { revealConversationRow } from './sidebarRevealRow';
+import { cancelRevealFlash, revealConversationRow } from './sidebarRevealRow';
 import {
   GROUP_EDIT_BUTTON_CLASS,
   PROJECT_ROW_ACTION_CLASS,
@@ -1532,6 +1532,8 @@ export function Sidebar({
     reduceMotion,
     t,
   ]);
+  // 侧栏卸载时收掉定位高亮的定时器
+  useEffect(() => cancelRevealFlash, []);
   const subtitleForConversation = useCallback(
     (id: string) => {
       const conversation = conversations[id];

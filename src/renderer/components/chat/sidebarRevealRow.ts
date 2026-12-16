@@ -12,6 +12,11 @@ function stopFlash(): void {
   flashing = null;
 }
 
+/** 立刻收掉正在闪的高亮并清掉定时器（侧栏卸载时调用，避免悬空定时器） */
+export function cancelRevealFlash(): void {
+  stopFlash();
+}
+
 /**
  * 在侧栏滚动容器里定位会话行：滚到视口中线并闪一下高亮。
  * 同一会话也可能出现在置顶/活跃栏，此时优先项目分组里的那一行，落点才在「它所属的项目」。
