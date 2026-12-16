@@ -1,9 +1,11 @@
+import type { Project } from '@shared/types';
 import { describe, expect, it } from 'vitest';
 import {
   COMPOSER_DROP_ID,
   type DragPayload,
   PINNED_DROP_ID,
   pinnedChatDragId,
+  projectDragPayload,
   projectGroupDragId,
   routeDrop,
   secretaryDragId,
@@ -277,5 +279,49 @@ describe('routeDrop: 秘书', () => {
     for (const active of others) {
       expect(routeDrop(active, secretaryDragId('default'), undefined, ctx)).toBeNull();
     }
+  });
+});
+
+describe('projectDragPayload', () => {
+  const base: Project = { id: 'p1', name: 'checkout-service', path: '/repo/checkout-service' };
+
+  it('有别名 → 拖到输入框的卡片显示别名，id 与路径不变', () => {
+    const payload = projectDragPayload({ ...base, alias: '结算服务' });
+    expect(payload).toEqual({
+      type: 'project',
+      projectId: 'p1',
+      path: '/repo/checkout-service',
+      name: '结算服务',
+    });
+    expect(routeDrop(payload, COMPOSER_DROP_ID, undefined)).toEqual({
+      kind: 'insert-file-mention',
+      path: '/repo/checkout-service',
+      label: '结算服务',
+    });
+  });
+
+  it('无别名 → 回落项目名', () => {
+    expect(projectDragPayload(base)).toMatchObject({ name: 'checkout-service' });
+  });
+
+  it('别名与项目名相同 → 只出现一次', () => {
+    const payload = projectDragPayload({ ...base, alias: 'checkout-service' });
+    if (payload.type !== 'project') throw new Error('应为项目 payload');
+    expect(payload.name).toBe('checkout-service');
+    expect(payload.name).toHaveLength('checkout-service'.length);
+  });
+
+  it('超长、含空格与 emoji 的别名 → 去首尾空白后完整保留，不截断', () => {
+    const payload = projectDragPayload({ ...base, alias: '  线上结算 🚀 主仓 (prod)  ' });
+    expect(payload).toMatchObject({ name: '线上结算 🚀 主仓 (prod)' });
+  });
+
+  it('历史数据 name 等于 path → 回落目录名', () => {
+    const payload = projectDragPayload({
+      id: 'p2',
+      name: 'C:\\work\\billing',
+      path: 'C:\\work\\billing',
+    });
+    expect(payload).toMatchObject({ name: 'billing' });
   });
 });
