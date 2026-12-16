@@ -2,6 +2,7 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { COMPOSER_DROP_ID, projectDragPayload, routeDrop } from './dragDrop';
 import { MentionEditor, type MentionEditorHandle } from './MentionEditor';
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -51,6 +52,31 @@ async function insertChip(path: string, label?: string): Promise<HTMLElement> {
   return chip;
 }
 
+/** 侧栏项目拖入输入框的真实链路：routeDrop → insertComposerMention → insertMention */
+async function insertProjectMention(alias?: string): Promise<HTMLElement> {
+  const path = '/repo/checkout-service';
+  const action = routeDrop(
+    projectDragPayload({ id: 'p1', name: 'checkout-service', path, ...(alias ? { alias } : {}) }),
+    COMPOSER_DROP_ID,
+    undefined
+  );
+  if (action?.kind !== 'insert-file-mention') throw new Error('项目拖入应产出 insert-file-mention');
+  await act(async () => root.render(<Harness />));
+  await act(async () => editor?.setSegments([{ type: 'text', text: '看看 ' }]));
+  caretAtEnd(textbox().firstChild as Text);
+  await act(async () =>
+    editor?.insertMention({
+      kind: 'file',
+      id: action.path,
+      label: action.label,
+      relativePath: action.path,
+    })
+  );
+  const chip = fileChip();
+  if (!chip) throw new Error('应插入文件 chip');
+  return chip;
+}
+
 beforeEach(() => {
   editor = null;
   host = document.createElement('div');
@@ -93,5 +119,12 @@ describe('MentionEditor 文件 chip 文案', () => {
     expect(text?.textContent).toBe('checkout-service');
     expect(chip.title).toBe('/repo/checkout-service');
     expect(chip.title).not.toContain(' · ');
+  });
+
+  it('侧栏拖入带别名的项目 → 卡片文案是别名，悬停提示含别名与路径', async () => {
+    const chip = await insertProjectMention('结算服务');
+
+    expect(chip.querySelector('.truncate')?.textContent).toBe('结算服务');
+    expect(chip.title).toBe('结算服务 · /repo/checkout-service');
   });
 });
