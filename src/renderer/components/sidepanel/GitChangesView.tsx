@@ -31,7 +31,12 @@ import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from '@/compone
 import { Textarea } from '@/components/ui/textarea';
 import { type TFunction, useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
-import { beginGitStatusMutation, type GitStatusFailure, useGitStatus } from '@/stores/gitStatus';
+import {
+  beginGitStatusMutation,
+  FIXED_OUTSIDE_APP,
+  type GitStatusFailure,
+  useGitStatus,
+} from '@/stores/gitStatus';
 import { useSessionsStore } from '@/stores/sessions';
 import { GitCommitAiButton } from './GitCommitAiButton';
 import { GitDiffPreview } from './GitDiffPreview';
@@ -150,11 +155,14 @@ export function GitChangesView({
       return;
     let active = true;
     let inFlight = false;
+    let fixedOutsideApp = false;
     const load = async () => {
       if (inFlight) return;
       inFlight = true;
       try {
         const result = await window.electronAPI.git.fileDiff({ ...request, ...selected });
+        fixedOutsideApp =
+          !result.ok && result.code !== undefined && FIXED_OUTSIDE_APP.has(result.code);
         if (active) setDiff(result);
       } catch {
         if (active) setDiff({ ok: false, error: 'Could not load the diff.' });
@@ -168,7 +176,8 @@ export function GitChangesView({
       void load();
     };
     const timer = window.setInterval(() => {
-      if (document.visibilityState === 'visible' && document.hasFocus()) void load();
+      if (document.visibilityState === 'visible' && document.hasFocus() && !fixedOutsideApp)
+        void load();
     }, 5000);
     window.addEventListener('focus', onFocus);
     return () => {

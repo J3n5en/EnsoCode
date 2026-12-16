@@ -44,7 +44,11 @@ interface Poller {
 }
 
 const POLL_MS = 5000;
-const FIXED_OUTSIDE_APP = new Set<GitErrorCode>(['not-repo', 'missing-git', 'dubious-ownership']);
+export const FIXED_OUTSIDE_APP: ReadonlySet<GitErrorCode> = new Set<GitErrorCode>([
+  'not-repo',
+  'missing-git',
+  'dubious-ownership',
+]);
 const pollers = new Map<string, Poller>();
 
 function writeEntry(conversationId: string, entry: GitStatusEntry): void {
