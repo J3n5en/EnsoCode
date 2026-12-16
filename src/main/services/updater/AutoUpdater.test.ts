@@ -470,6 +470,55 @@ describe('安装前复查远端版本', () => {
     }
   });
 
+  // electron-updater 的 checkForUpdates 失败时先同步发 error 事件、再拒绝（AppUpdater.checkForUpdates）
+  function failingCheck(message: string) {
+    const error = new Error(message);
+    m.handlers.get('error')?.(error);
+    return Promise.reject(error);
+  }
+
+  it('复查断网且 electron-updater 先发了 error：不撤掉已下载的包，照装，不报失败', async () => {
+    const service = await downloaded('0.3.16-beta.34');
+    m.check.mockImplementation(() => failingCheck('net::ERR_INTERNET_DISCONNECTED'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await expect(service.requestRestart()).resolves.toEqual({ ok: true });
+      expect(m.quitAndInstall).toHaveBeenCalledOnce();
+      expect(m.sent.some((status) => status.status === 'error')).toBe(false);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('复查超时后照装，检查随后才报错：不当成安装失败，不打断退出、不弹「重启失败」', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const service = await downloaded('0.3.16-beta.34');
+      let fail!: () => void;
+      m.check.mockImplementation(
+        () =>
+          new Promise((_, reject) => {
+            fail = () => {
+              failingCheck('net::ERR_TIMED_OUT').catch(reject);
+            };
+          })
+      );
+      const restart = service.requestRestart();
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(restart).resolves.toEqual({ ok: true });
+      expect(m.quitAndInstall).toHaveBeenCalledOnce();
+
+      fail();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(service.isQuittingForUpdate()).toBe(true);
+      expect(m.showMessageBox).not.toHaveBeenCalled();
+      expect(m.sent.some((status) => status.status === 'error')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
   it('自动更新关着（不会自动下载）：撤掉旧包后改成「发现新版本」，等用户点下载', async () => {
     const service = await downloaded('0.3.16-beta.34', false);
     m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.36' } });
@@ -927,6 +976,36 @@ describe('下载失败退避与上限', () => {
         status: 'downloading',
         info: { version: '0.3.16-beta.58' },
       });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('到上限后只问版本的复查（真实库会先发 checking-for-update）：不发「检查中」盖掉已暂停；重启后能看到已暂停，已在显示时不重复广播', async () => {
+    vi.useFakeTimers();
+    try {
+      writeUpdateRetry(m.userData, { version, failures: 3, nextAttemptAt: Date.now() - 1 });
+      m.check.mockImplementation(async () => {
+        m.handlers.get('checking-for-update')?.();
+        m.handlers.get('update-available')?.({ version });
+        return { updateInfo: { version } };
+      });
+      const service = await freshService(true);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(m.check).toHaveBeenCalledOnce();
+      expect(m.download).not.toHaveBeenCalled();
+      expect(m.sent.some((status) => status.status === 'checking')).toBe(false);
+      expect(service.currentStatus()).toMatchObject({
+        status: 'error',
+        downloadRetryExhausted: true,
+      });
+
+      // 下一次周期复查还是这一版：什么都不发（每发一次横幅就会被重新展开）
+      const sentBefore = m.sent.length;
+      await vi.advanceTimersByTimeAsync(4 * 60 * 60_000);
+      expect(m.check).toHaveBeenCalledTimes(2);
+      expect(m.sent.length).toBe(sentBefore);
+      expect(service.currentStatus()).toMatchObject({ downloadRetryExhausted: true });
     } finally {
       vi.useRealTimers();
     }
