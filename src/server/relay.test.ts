@@ -3,7 +3,12 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CONFIG_FILE, readServerConfig, writeServerConfig } from './config';
-import { applyStartupRelay, createServerRelaySettings, type RelayControl } from './relay';
+import {
+  applyStartupRelay,
+  createServerRelaySettings,
+  type RelayControl,
+  relayEnvError,
+} from './relay';
 
 /** 与 pairHost 同语义：设置会落盘（phone-relay.json），空串回到默认中继 */
 function fakePair(persisted: string | null) {
@@ -110,5 +115,15 @@ describe('createServerRelaySettings', () => {
     expect(pair.setRelayUrl).not.toHaveBeenCalled();
     expect(warn.mock.calls.join(' ')).toContain('ENSO_RELAY_URL');
     warn.mockRestore();
+  });
+});
+
+describe('relayEnvError', () => {
+  it('names ENSO_RELAY_URL and the right form when it is not a bare http(s) origin', () => {
+    expect(relayEnvError({})).toBeNull();
+    expect(relayEnvError({ ENSO_RELAY_URL: 'https://relay.example.com/' })).toBeNull();
+    const error = relayEnvError({ ENSO_RELAY_URL: 'wss://relay.example.com' }) ?? '';
+    expect(error).toContain('ENSO_RELAY_URL=wss://relay.example.com');
+    expect(error).toContain('relay_url = "https://relay.example.com"');
   });
 });

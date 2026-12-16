@@ -49,6 +49,7 @@ import {
 import { isRunning, runCommand, USAGE } from './cli';
 import { applyConfigEnv, readServerConfig } from './config';
 import { type PluginControlCommand, parseControlCommand, serveControlConnection } from './control';
+import { relayEnvError } from './relay';
 import { runCli } from './run/cli';
 import { registerServerUpdater } from './update/ipc';
 import { globalNpmInstaller } from './update/npm';
@@ -293,6 +294,11 @@ async function main(): Promise<void> {
       process.exit(2);
     }
     applyConfigEnv(process.env, config.config);
+    const relayError = relayEnvError(process.env);
+    if (relayError) {
+      console.error(relayError);
+      process.exit(2);
+    }
     const parsed = parseWebConfig(argv.slice(1), process.env);
     if (!parsed.ok) {
       console.error(`${parsed.error}\n\n${USAGE}`);

@@ -13,12 +13,14 @@ import QRCode from 'qrcode';
 import {
   CONFIG_ENV_KEYS,
   CONFIG_FILE,
+  httpOrigin,
   readServerConfig,
   type ServerConfig,
   writeServerConfig,
 } from './config';
 import type { ControlCommand } from './control';
 import { runPluginCommand } from './pluginCli';
+import { relayEnvError } from './relay';
 import { serviceUnit } from './service';
 import { type Prompt, runConfigWizard, type SetupSystem } from './setup/wizard';
 import { DEFAULT_WEB_PORT, parseWebConfig } from './web/config';
@@ -227,9 +229,11 @@ async function service(
   const env: Record<string, string> = { ENSO_DATA_DIR: dataDir, PATH: process.env.PATH ?? '' };
   // 设置写进配置文件而不写死在单元里，之后改配置或重跑 config 才能生效
   const patch: ServerConfig = {};
+  const relayError = relayEnvError(process.env);
+  if (relayError) fail(relayError);
   const relayUrl = process.env.ENSO_RELAY_URL?.trim();
   const npmRegistry = process.env.ENSO_NPM_REGISTRY?.trim();
-  if (relayUrl) patch.relayUrl = relayUrl;
+  if (relayUrl) patch.relayUrl = httpOrigin(relayUrl) ?? relayUrl;
   if (npmRegistry) patch.npmRegistry = npmRegistry;
   if (parsed.web) {
     const { host, port, localUrl, publicUrl } = parsed.web;

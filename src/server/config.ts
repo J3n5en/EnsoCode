@@ -5,6 +5,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { parse } from 'smol-toml';
+import { DEFAULT_WEB_PORT } from './web/config';
 
 export const CONFIG_FILE = 'config.toml';
 
@@ -24,8 +25,39 @@ export interface ServerConfig {
 
 export type ConfigResult = { ok: true; config: ServerConfig } | { ok: false; error: string };
 
-const TOP = { relay_url: 'relayUrl', npm_registry: 'npmRegistry' } as const;
-const WEB_STRINGS = { host: 'host', public_url: 'publicUrl' } as const;
+/** 可手写的键：解析报错与 `enso-server --help` 共用这张表 */
+export const CONFIG_KEYS = {
+  relay_url: { line: 'relay_url = "https://relay.example.com"', note: '自建中继（不开内置 web 时）' },
+  relay_self_signed: { line: 'relay_self_signed = true', note: '允许该中继用自签证书' },
+  npm_registry: { line: 'npm_registry = "https://registry.example.com"', note: '更新用的 npm 源' },
+} as const;
+
+export const WEB_KEYS = {
+  enabled: { line: 'enabled = true', note: '[web] 段存在即开启，false 关闭' },
+  host: { line: 'host = "127.0.0.1"', note: '监听地址' },
+  port: { line: `port = ${DEFAULT_WEB_PORT}`, note: '监听端口' },
+  public_url: { line: 'public_url = "https://enso.example.com"', note: '手机访问的地址' },
+} as const;
+
+const KNOWN_KEYS = `${Object.keys(CONFIG_KEYS).join(', ')}, [web] ${Object.keys(WEB_KEYS).join(' / ')}`;
+const unknownKey = (key: string) => `未知配置项: ${key}（可用的键: ${KNOWN_KEYS}）`;
+const wrongTop = (key: keyof typeof CONFIG_KEYS) => `${key} 写法不对，应为 ${CONFIG_KEYS[key].line}`;
+const wrongWeb = (key: keyof typeof WEB_KEYS) =>
+  `web.${key} 写法不对，应在 [web] 段下写 ${WEB_KEYS[key].line}`;
+
+/** 不带路径的 http(s) 地址 → origin；中继与内置 web 的公开地址都按这个校验 */
+export function httpOrigin(raw: string): string | null {
+  try {
+    const url = new URL(raw.trim());
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    if (url.pathname !== '/' || url.search || url.hash) return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+export const INVALID_RELAY_URL = `应为不带路径的 http(s) 地址（不是 wss://），例如 ${CONFIG_KEYS.relay_url.line}`;
 
 export function parseServerConfig(text: string): ConfigResult {
   let raw: Record<string, unknown>;
@@ -45,26 +77,30 @@ export function parseServerConfig(text: string): ConfigResult {
       const web: WebSettings = { enabled: true };
       for (const [k, v] of Object.entries(value)) {
         if (k === 'enabled') {
-          if (typeof v !== 'boolean') return { ok: false, error: 'web.enabled 应为 true / false' };
+          if (typeof v !== 'boolean') return { ok: false, error: wrongWeb(k) };
           web.enabled = v;
         } else if (k === 'port') {
-          if (typeof v !== 'number' || !Number.isInteger(v))
-            return { ok: false, error: 'web.port 应为整数' };
+          if (typeof v !== 'number' || !Number.isInteger(v)) return { ok: false, error: wrongWeb(k) };
           web.port = v;
-        } else if (k in WEB_STRINGS) {
-          if (typeof v !== 'string') return { ok: false, error: `web.${k} 应为字符串` };
-          web[WEB_STRINGS[k as keyof typeof WEB_STRINGS]] = v;
-        } else return { ok: false, error: `未知配置项: web.${k}` };
+        } else if (k === 'host' || k === 'public_url') {
+          if (typeof v !== 'string') return { ok: false, error: wrongWeb(k) };
+          if (k === 'host') web.host = v;
+          else web.publicUrl = v;
+        } else return { ok: false, error: unknownKey(`web.${k}`) };
       }
       config.web = web;
     } else if (key === 'relay_self_signed') {
-      if (typeof value !== 'boolean')
-        return { ok: false, error: 'relay_self_signed 应为 true / false' };
+      if (typeof value !== 'boolean') return { ok: false, error: wrongTop(key) };
       config.relaySelfSigned = value;
-    } else if (key in TOP) {
-      if (typeof value !== 'string') return { ok: false, error: `${key} 应为字符串` };
-      config[TOP[key as keyof typeof TOP]] = value;
-    } else return { ok: false, error: `未知配置项: ${key}` };
+    } else if (key === 'relay_url') {
+      if (typeof value !== 'string') return { ok: false, error: wrongTop(key) };
+      const origin = httpOrigin(value);
+      if (!origin) return { ok: false, error: `relay_url = ${str(value)} 无效：${INVALID_RELAY_URL}` };
+      config.relayUrl = origin;
+    } else if (key === 'npm_registry') {
+      if (typeof value !== 'string') return { ok: false, error: wrongTop(key) };
+      config.npmRegistry = value;
+    } else return { ok: false, error: unknownKey(key) };
   }
   return { ok: true, config };
 }

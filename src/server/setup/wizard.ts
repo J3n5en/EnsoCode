@@ -1,6 +1,6 @@
 /** `enso-server config`：问答式选择手机的连接方式，写 config.toml，按需安装配置 Caddy */
 import { DEFAULT_RELAY_URL } from '@enso/pair';
-import { readServerConfig, type ServerConfig, writeServerConfig } from '../config';
+import { httpOrigin, readServerConfig, type ServerConfig, writeServerConfig } from '../config';
 import { DEFAULT_WEB_PORT } from '../web/config';
 import {
   CADDYFILE,
@@ -96,20 +96,9 @@ async function askPort(prompt: Prompt, def: number): Promise<number> {
   }
 }
 
-function originOf(raw: string): string | null {
-  try {
-    const url = new URL(raw.trim());
-    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
-    if (url.pathname !== '/' || url.search || url.hash) return null;
-    return url.origin;
-  } catch {
-    return null;
-  }
-}
-
 async function askUrl(prompt: Prompt, question: string, def?: string): Promise<string> {
   for (;;) {
-    const url = originOf(await prompt.ask(question, def));
+    const url = httpOrigin(await prompt.ask(question, def));
     if (url) return url;
     prompt.say('应为不带路径的 http(s) 地址，例如 https://enso.example.com');
   }
