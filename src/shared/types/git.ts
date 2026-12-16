@@ -93,6 +93,14 @@ export type GitFileDiffResult =
   | { ok: true; path: string; oldText: string; newText: string }
   | GitFailure;
 
+export type GitHistoryRefKind = 'head' | 'local' | 'remote' | 'tag';
+
+export interface GitHistoryRef {
+  kind: GitHistoryRefKind;
+  /** 显示名：本地分支 main、远端 origin/main、tag v1.2.3、HEAD 为 HEAD */
+  name: string;
+}
+
 export interface GitHistoryEntry {
   hash: string;
   /** 父提交哈希，顺序与 git 一致（第一个是主线父提交）；根提交与浅克隆边界为空数组 */
@@ -100,6 +108,7 @@ export interface GitHistoryEntry {
   subject: string;
   author: string;
   date: string;
+  refs: GitHistoryRef[];
 }
 
 export type GitHistoryResult =

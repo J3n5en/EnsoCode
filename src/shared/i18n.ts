@@ -555,6 +555,8 @@ export const zhTranslations: Record<string, string> = {
   'History views': '历史视图',
   'History list': '列表',
   'History graph': '图表',
+  'Refs: {{refs}}': '引用：{{refs}}',
+  '{{count}} more refs: {{refs}}': '还有 {{count}} 个引用：{{refs}}',
   'Collapse list': '收起列表',
   'Expand list': '展开列表',
   'No matching files.': '没有匹配的文件。',
