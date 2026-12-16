@@ -256,6 +256,11 @@ describe('skillCollectionOf', () => {
     expect(skillCollectionOf('/skills-only')).toBeNull();
     expect(skillCollectionOf('')).toBeNull();
   });
+
+  it('returns null for a skill whose directory is itself a skills root', () => {
+    expect(skillCollectionOf('/Users/dev/.claude/skills')).toBeNull();
+    expect(skillCollectionOf('/Users/dev/.harness/skills/')).toBeNull();
+  });
 });
 
 describe('groupSkillsByCollection', () => {

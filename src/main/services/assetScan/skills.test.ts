@@ -157,10 +157,31 @@ describe('readSkillsRoot', () => {
     expect(paths(tmp)).toEqual([path.join(tmp, 'skill')]);
   });
 
-  it('最多下钻到第 4 层：第 4 层的技能能找到，第 5 层的不能', () => {
+  it('与 pi 一致不限制下钻层数：第 5 层及更深的技能也能找到', () => {
     writeSkill(tmp, 'l1/l2/l3/deep4', 'name: deep4');
     writeSkill(tmp, 'm1/m2/m3/m4/deep5', 'name: deep5');
-    expect(readSkillsRoot(tmp, 'x').map((s) => s.name)).toEqual(['deep4']);
+    writeSkill(tmp, 'n1/n2/n3/n4/n5/n6/deep7', 'name: deep7');
+    expect(readSkillsRoot(tmp, 'x').map((s) => s.name)).toEqual(['deep4', 'deep5', 'deep7']);
+  });
+
+  it('与 pi 一致：根目录本身有 SKILL.md 时它就是唯一技能，不再下钻', () => {
+    writeSkill(tmp, '', 'name: root-skill\ndescription: 根目录技能');
+    writeSkill(tmp, 'child', 'name: child\ndescription: 子目录技能');
+    expect(readSkillsRoot(tmp, 'Claude Code')).toEqual([
+      {
+        name: 'root-skill',
+        description: '根目录技能',
+        path: tmp,
+        groupName: 'Claude Code',
+      },
+    ]);
+  });
+
+  it('两个目录的 SKILL.md 指向同一个真实文件时只列一次（pi 按 SKILL.md 真实路径去重）', () => {
+    const real = writeSkill(tmp, 'collection/real', 'name: shared\ndescription: d');
+    fs.mkdirSync(path.join(tmp, 'copy'));
+    fs.symlinkSync(path.join(real, 'SKILL.md'), path.join(tmp, 'copy', 'SKILL.md'));
+    expect(paths(tmp)).toEqual([path.join(tmp, 'collection', 'real')]);
   });
 
   it('与 pi 一致：跳过隐藏目录和 node_modules', () => {
