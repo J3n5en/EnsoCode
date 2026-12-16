@@ -15,6 +15,7 @@ function stopFlash(): void {
 /**
  * 在侧栏滚动容器里定位会话行：滚到视口中线并闪一下高亮。
  * 同一会话也可能出现在置顶/活跃栏，此时优先项目分组里的那一行，落点才在「它所属的项目」。
+ * 分节视图（状态/环境/收件箱/归档）同理优先分节列表里的那一行，而不是顶部的活跃/置顶副本。
  */
 export function revealConversationRow(
   container: HTMLElement,
@@ -25,7 +26,9 @@ export function revealConversationRow(
     (row) => row.getAttribute('data-conversation-id') === conversationId
   ) as HTMLElement[];
   const row =
-    matches.find((candidate) => candidate.closest('[data-enso="project-sessions"]')) ?? matches[0];
+    matches.find((candidate) => candidate.closest('[data-enso="project-sessions"]')) ??
+    matches.find((candidate) => candidate.closest('[data-enso="custom-sidebar-list"]')) ??
+    matches[0];
   if (!row) return null;
 
   row.scrollIntoView?.({
