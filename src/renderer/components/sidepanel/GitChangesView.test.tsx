@@ -728,3 +728,81 @@ describe('GitChangesView 按失败原因给文案', () => {
     expect(container.textContent).toContain('fatal: something else broke');
   });
 });
+
+describe('GitChangesView 应用里修不好的读取失败不再定时读 Git', () => {
+  const reads = () => ({
+    status: harness.git.status.mock.calls.length,
+    fileDiff: harness.git.fileDiff.mock.calls.length,
+  });
+  const oneMoreEach = (before: { status: number; fileDiff: number }) => ({
+    status: before.status + 1,
+    fileDiff: before.fileDiff + 1,
+  });
+  async function ticks(count: number) {
+    for (let tick = 0; tick < count; tick += 1) await advance(5_000);
+  }
+  async function focusWindow() {
+    await act(async () => {
+      window.dispatchEvent(new window.Event('focus'));
+    });
+  }
+  async function selectFileThenFail(code: string) {
+    harness.git.status.mockResolvedValue(statusWith([{ path: 'src/x.ts', status: 'modified' }]));
+    await render();
+    await click(q('[data-git-file="src/x.ts"]'));
+    const failure = { ok: false, code, error: code };
+    harness.git.status.mockResolvedValue(failure);
+    harness.git.fileDiff.mockResolvedValue(failure);
+    await ticks(1);
+  }
+
+  it.each(['missing-git', 'dubious-ownership', 'not-repo'] as const)(
+    '%s：定时器不再读 Git；回到前台、面板重新可见、手动刷新照常重读，修好后恢复轮询',
+    async (code) => {
+      await selectFileThenFail(code);
+      let before = reads();
+      await ticks(3);
+      expect(reads()).toEqual(before);
+
+      await focusWindow();
+      expect(reads()).toEqual(oneMoreEach(before));
+      before = reads();
+      await ticks(3);
+      expect(reads()).toEqual(before);
+
+      harness.sessions.activeId = 'b';
+      await render();
+      harness.sessions.activeId = 'a';
+      await render();
+      expect(reads()).toEqual(oneMoreEach(before));
+      before = reads();
+      await ticks(3);
+      expect(reads()).toEqual(before);
+
+      await click(q('button[title="Refresh"]'));
+      expect(reads()).toEqual(oneMoreEach(before));
+      before = reads();
+      await ticks(3);
+      expect(reads()).toEqual(before);
+
+      harness.git.status.mockResolvedValue(statusWith([{ path: 'src/x.ts', status: 'modified' }]));
+      harness.git.fileDiff.mockResolvedValue({
+        ok: true,
+        path: 'src/x.ts',
+        oldText: 'a',
+        newText: 'b',
+      });
+      await focusWindow();
+      before = reads();
+      await ticks(1);
+      expect(reads()).toEqual(oneMoreEach(before));
+    }
+  );
+
+  it('超时这类会自己恢复的失败照常每 5 秒重读', async () => {
+    await selectFileThenFail('timeout');
+    const before = reads();
+    await ticks(3);
+    expect(reads()).toEqual({ status: before.status + 3, fileDiff: before.fileDiff + 3 });
+  });
+});
