@@ -529,8 +529,8 @@ interface SessionsState {
   rebuildWorktree(id: string): Promise<string | null>;
   /** resume 发现 worktree 丢失后：回退主工作树继续 */
   fallbackToMainWorkspace(id: string): Promise<void>;
-  /** 刷新全部隔离会话的 worktree 状态（侧边栏徽标）；force 跳过短时冷却 */
-  refreshWorktreeStatuses(options?: { force?: boolean }): Promise<void>;
+  /** 刷新全部隔离会话的 worktree 状态（侧边栏徽标）；force 跳过短时冷却；poll 标记定时轮询 */
+  refreshWorktreeStatuses(options?: { force?: boolean; poll?: boolean }): Promise<void>;
   selectConversation(id: string): void;
   /** 手机打开会话时清未读，不改桌面选中 */
   markConversationRead(id: string): void;
