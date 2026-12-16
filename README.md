@@ -90,7 +90,30 @@ The two regions manage accounts separately and can fetch their respective model 
 | **Three approval modes** | Full manual approval, auto-accept edits, or full access — switchable while a session runs. |
 | **Git checkpoints** | Lightweight snapshots in `refs/enso-checkpoints` (up to 50 per session) before destructive writes. |
 
-### 3. Keep a long task moving
+### 3. Plan mode and plan review
+
+Plan mode switches the agent to read-only research. It reads the code and hands you a written plan through the `submit_plan` tool. Nothing is created or edited until you approve that plan.
+
+Turn it on with the **Plan** toggle above the composer, or with `/plan [task]` (`/plan off` turns it off). The toggle needs the **Plan mode** built-in tool, which is on by default: Settings → Built-in tools → Collaboration & planning → Plan mode. There is no keyboard shortcut.
+
+A **Plan awaiting approval** bar appears above the composer while a plan waits, with the plan text inline.
+
+| Control | What it does |
+| :--- | :--- |
+| **Request changes** | Opens a text box under the plan. Write what should change, then press **Send feedback** or ⌘/Ctrl+Enter. Repeat as often as needed. The agent stays in plan mode and submits a complete new plan, never a patch. |
+| **Approve and execute** | Accepts the plan, turns plan mode off, and starts the work. The arrow beside it approves with a different approval level for the run. |
+| **Discard and exit plan mode** | Drops the plan and leaves plan mode. |
+
+A few limits worth knowing.
+
+- Feedback cannot be recalled. Sending it marks the plan revised and closes the box.
+- The plan body is read-only, so there is no line-by-line editing. Ask for changes instead.
+- Feedback must be non-empty and at most 8 KB. Anything longer is rejected.
+- A normal message sent while a plan waits replaces that plan and restarts planning, with no warning in the UI. Use **Request changes** when you mean to revise.
+
+Approval ends the review. The executing bar offers only ✕ (finish plan), and ordinary messages run against the plan in flight. To get a fresh plan, turn Plan mode back on with the toggle or `/plan` and say what should change.
+
+### 4. Keep a long task moving
 
 | Feature | What it does |
 | :--- | :--- |
@@ -104,7 +127,7 @@ The two regions manage accounts separately and can fetch their respective model 
 </p>
 <p align="center"><sub>Files, Changes, Terminal, and Browser stay next to the conversation.</sub></p>
 
-### 4. Phone companion and remote nodes
+### 5. Phone companion and remote nodes
 
 - **Phone companion**: Scan a QR code. Review history, approve, answer questions, steer. Relay sees ciphertext only.
 - **Desktop remote node**: Pair two EnsoCode machines and operate sessions that live on the other desk.
@@ -116,7 +139,7 @@ The two regions manage accounts separately and can fetch their respective model 
 </p>
 <p align="center"><sub>Pair in seconds. Encryption keys stay on the devices.</sub></p>
 
-### 5. Extensibility
+### 6. Extensibility
 
 | Feature | What it does |
 | :--- | :--- |
