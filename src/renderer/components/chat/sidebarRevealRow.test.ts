@@ -22,6 +22,17 @@ const rowInProject = `
   </div>
 `;
 
+const rowInCustomList = `
+  <div data-enso="sidebar-scroll">
+    <div data-slot="active-section">
+      <div data-enso="session-row" data-conversation-id="c1">active copy</div>
+    </div>
+    <div data-enso="custom-sidebar-list">
+      <div data-enso="session-row" data-conversation-id="c1">section copy</div>
+    </div>
+  </div>
+`;
+
 afterEach(() => vi.useRealTimers());
 
 describe('revealConversationRow', () => {
@@ -29,6 +40,12 @@ describe('revealConversationRow', () => {
     const root = mount(rowInProject);
     const row = revealConversationRow(root, 'c1');
     expect(row?.textContent).toBe('project copy');
+  });
+
+  it('分节视图里会话同时出现在活跃区与分节列表时，定位到分节列表里的那一行', () => {
+    const root = mount(rowInCustomList);
+    const row = revealConversationRow(root, 'c1');
+    expect(row?.textContent).toBe('section copy');
   });
 
   it('滚动到视口中线，并闪一下高亮', () => {
