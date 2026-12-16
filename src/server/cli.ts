@@ -37,7 +37,7 @@ export const USAGE = `EnsoCode Server — 无界面宿主，手机 / 浏览器�
 
 用法: enso-server <command>
 
-  config                     问答式配置连接方式（公共中继 / 内置 web + 反代 / Caddy 自动 https）
+  config                     问答式配置连接方式（默认公共中继 / 自建中继 / 内置 web + 反代 / Caddy 自动 https）
   start [web 参数]            前台运行（Ctrl+C 退出）
   pair                       生成配对二维码与链接，等待设备配对
   devices                    列出已配对设备

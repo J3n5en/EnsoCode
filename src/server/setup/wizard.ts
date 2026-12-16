@@ -46,7 +46,7 @@ const Mode = { Relay: 0, OwnProxy: 1, Domain: 2, Nip: 3 } as const;
 type Mode = (typeof Mode)[keyof typeof Mode];
 
 const MODES = [
-  '公共中继（默认）：不需要公网 IP 和域名，能直连时自动走 P2P',
+  '中继（默认）：不需要公网 IP 和域名，能直连时自动走 P2P；可选默认公共中继或自建中继',
   '内置 web，我自己配反向代理（nginx / Caddy / 隧道等，需支持 WebSocket）',
   '内置 web，我有域名：自动安装并配置 Caddy（自动申请 https 证书）',
   '内置 web，没有域名：用「公网IP.nip.io」+ Caddy（需要公网 IP，放行 80/443）',
@@ -96,12 +96,54 @@ async function askPort(prompt: Prompt, def: number): Promise<number> {
   }
 }
 
-async function askUrl(prompt: Prompt, question: string, def?: string): Promise<string> {
+async function askUrl(
+  prompt: Prompt,
+  question: string,
+  def?: string,
+  hint = '应为不带路径的 http(s) 地址，例如 https://enso.example.com'
+): Promise<string> {
   for (;;) {
     const url = httpOrigin(await prompt.ask(question, def));
     if (url) return url;
-    prompt.say('应为不带路径的 http(s) 地址，例如 https://enso.example.com');
+    prompt.say(hint);
   }
+}
+
+/** 中继模式：默认公共中继或自建中继；回车保留当前设置，relay_self_signed 只在用户改答时变 */
+async function askRelay(
+  prompt: Prompt,
+  prev: ServerConfig,
+  next: ServerConfig,
+  runningUrl: string | null
+): Promise<void> {
+  const custom = prev.relayUrl && prev.relayUrl !== DEFAULT_RELAY_URL ? prev.relayUrl : undefined;
+  prompt.say(`当前中继: ${custom ? `${custom}（自建）` : `${DEFAULT_RELAY_URL}（默认公共中继）`}`);
+  if (runningUrl && !prev.web?.enabled && runningUrl !== (custom ?? DEFAULT_RELAY_URL))
+    prompt.say(`运行中的服务用的是 ${runningUrl}（环境变量或旧配置），重启后按这里的设置`);
+  const own = await choose(
+    prompt,
+    '用哪个中继？',
+    [`默认公共中继（${DEFAULT_RELAY_URL}）`, '自建中继（输入地址）'],
+    custom ? 1 : 0
+  );
+  const relay = own
+    ? await askUrl(
+        prompt,
+        '自建中继地址',
+        custom,
+        '应为不带路径的 http(s) 地址（不是 wss://），例如 https://relay.example.com'
+      )
+    : DEFAULT_RELAY_URL;
+  if (relay === DEFAULT_RELAY_URL) {
+    // 自签开关只作用于自建中继；先留着，之后切回自建仍有效
+    if (prev.relaySelfSigned) next.relaySelfSigned = true;
+    return;
+  }
+  if (relay.startsWith('http:'))
+    prompt.say('注意：http 中继下手机端无法配对和使用完整版，正式使用请用 https');
+  next.relayUrl = relay;
+  if (await confirm(prompt, '这个中继用的是自签证书吗？', prev.relaySelfSigned === true))
+    next.relaySelfSigned = true;
 }
 
 async function askDomain(prompt: Prompt, sys: SetupSystem, def?: string): Promise<string> {
@@ -290,10 +332,7 @@ export async function runConfigWizard(
   const mode = await choose(prompt, '手机怎么连到这台服务器？', MODES, defaultMode(prev, sys));
   let caddyReady = false;
   if (mode === Mode.Relay) {
-    const relay = await askUrl(prompt, '中继地址', prev.relayUrl ?? DEFAULT_RELAY_URL);
-    if (relay !== DEFAULT_RELAY_URL) next.relayUrl = relay;
-    // 问答不问自签开关：手写的 relay_self_signed 原样保留
-    if (prev.relaySelfSigned) next.relaySelfSigned = true;
+    await askRelay(prompt, prev, next, runningUrl);
   } else {
     const port = await askPort(prompt, prev.web?.port ?? DEFAULT_WEB_PORT);
     let publicUrl: string;
