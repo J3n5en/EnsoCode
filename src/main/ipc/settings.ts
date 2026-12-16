@@ -29,8 +29,8 @@ import { collectPresetPromptIds } from '@shared/presetPrompts';
 import { normalizeSshTimeoutSeconds } from '@shared/sshTimeout';
 import { isEditMode, resolveEditMode } from '@shared/types/editMode';
 import { IPC_CHANNELS } from '@shared/types/ipc';
+import { setGitExecutablePath } from '../../shared/gitExecutable';
 import { appDesktop } from '../services/desktopHooks';
-import { setGitExecutablePath } from '../services/gitExecutable';
 import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
 import {
   parseTrayPreventDisplaySleep,
@@ -839,7 +839,7 @@ export function patchSettingsState(
     targetValue = parseAgySettings(value);
   } else if (targetField === 'gitExecutablePath') {
     if (typeof value !== 'string') return { ok: false, error: 'Invalid git executable path' };
-    // 留空 = 自动探测；有值就是个命令路径，解析见 services/gitExecutable
+    // 留空 = 自动探测；有值就是个命令路径，解析见 shared/gitExecutable
     targetValue = value.trim();
   } else if (targetField === 'backgroundCompaction') {
     const settings = parseBackgroundCompaction(value);

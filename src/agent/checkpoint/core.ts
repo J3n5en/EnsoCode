@@ -12,6 +12,7 @@ import { statSync } from 'node:fs';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gitCommand } from '../../shared/gitExecutable';
 
 const ZEROS = '0'.repeat(40);
 export const REF_BASE = 'refs/enso-checkpoints';
@@ -133,7 +134,8 @@ function gitOutputTooLargeError(args: string[], bytes: number): Error {
 export function git(cmd: string, cwd: string, opts: GitRunOptions = {}): Promise<string> {
   return new Promise((resolve, reject) => {
     const args = parseArgs(cmd);
-    const proc = spawn('git', args, {
+    // 不直接 spawn('git')：没装命令行工具的 Mac 上那是会弹安装窗的 /usr/bin/git 占位程序
+    const proc = spawn(gitCommand(), args, {
       cwd,
       env: opts.env ? { ...process.env, ...opts.env } : undefined,
       stdio: ['pipe', 'pipe', 'pipe'],
