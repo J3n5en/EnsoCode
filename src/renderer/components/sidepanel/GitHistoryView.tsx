@@ -1,6 +1,6 @@
 import type { GitFile, GitFileDiffResult, GitHistoryEntry, GitRequest } from '@shared/types/git';
 import { ChevronDown, Loader2 } from 'lucide-react';
-import { useEffect, useId, useMemo, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
@@ -15,6 +15,14 @@ import {
 } from './GitHistoryGraphLanes';
 import { GitPanelLayout } from './GitPanelLayout';
 import { buildGitGraph } from './gitHistoryGraph';
+import { virtualWindow } from './virtualWindow';
+
+/** 还没量到的行按这个高度估：取实测的收起行高度，估算偏差越大滚动越容易抖 */
+const ROW_HEIGHT_ESTIMATE = 43;
+/** 可视窗口上下各多渲染几行：快速滚动时新行已经在 DOM 里，不会闪出空白 */
+const ROW_OVERSCAN = 6;
+
+type Viewport = { scrollTop: number; height: number };
 
 export function GitHistoryView({
   request,
@@ -45,6 +53,74 @@ export function GitHistoryView({
   const [diffLoading, setDiffLoading] = useState(false);
   // 分页追加到 commits 后整段重算：算法只看向前的历史，所以每页已有行的泳道不会变
   const graph = useMemo(() => buildGitGraph(commits), [commits]);
+
+  // 虚拟滚动：只渲染可视窗口，行高靠量。列表和图表共用这一套，
+  // 所以切标签不动滚动位置，两个标签的窗口也总在同一批提交上。
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const rowObserver = useRef<ResizeObserver | null>(null);
+  const [rowHeights, setRowHeights] = useState<ReadonlyMap<string, number>>(new Map());
+  const [viewport, setViewport] = useState<Viewport>({ scrollTop: 0, height: 0 });
+
+  // 展开某一行后它变高，量到的新高度写回来，它后面的行位置跟着重算
+  const measureRow = useCallback((node: HTMLDivElement | null) => {
+    if (!node || typeof ResizeObserver === 'undefined') return;
+    rowObserver.current ??= new ResizeObserver((entries) => {
+      setRowHeights((previous) => {
+        let next: Map<string, number> | null = null;
+        for (const entry of entries) {
+          const hash = (entry.target as HTMLElement).dataset.commitHash;
+          const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height;
+          if (!hash || !(height > 0)) continue;
+          // 差不到半像素就不改，免得量出来的小数让整段高度反复重算
+          if (Math.abs((previous.get(hash) ?? 0) - height) < 0.5) continue;
+          next ??= new Map(previous);
+          next.set(hash, height);
+        }
+        return next ?? previous;
+      });
+    });
+    rowObserver.current.observe(node);
+    return () => rowObserver.current?.unobserve(node);
+  }, []);
+
+  useLayoutEffect(() => {
+    const node = scrollRef.current;
+    if (!node) return;
+    const sync = () =>
+      setViewport((previous) => {
+        // 面板收起 / 切走时量到 0，别把已知高度清掉，否则整段历史又会全铺进 DOM
+        const height = node.clientHeight > 0 ? node.clientHeight : previous.height;
+        return previous.height === height && previous.scrollTop === node.scrollTop
+          ? previous
+          : { height, scrollTop: node.scrollTop };
+      });
+    sync();
+    node.addEventListener('scroll', sync, { passive: true });
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(sync);
+      observer.observe(node);
+    }
+    return () => {
+      node.removeEventListener('scroll', sync);
+      observer?.disconnect();
+    };
+  }, []);
+
+  useEffect(() => () => rowObserver.current?.disconnect(), []);
+
+  const heights = useMemo(
+    () => commits.map((commit) => rowHeights.get(commit.hash)),
+    [commits, rowHeights]
+  );
+  const visible = virtualWindow({
+    count: commits.length,
+    heights,
+    estimate: ROW_HEIGHT_ESTIMATE,
+    scrollTop: viewport.scrollTop,
+    viewport: viewport.height,
+    overscan: ROW_OVERSCAN,
+  });
 
   useEffect(() => {
     void retry;
@@ -145,13 +221,23 @@ export function GitHistoryView({
               {t('History graph')}
             </Button>
           </div>
-          <div className="relative min-h-0 flex-1 overflow-y-auto px-1 pb-1">
-            {commits.map((commit, index) => {
+          <div ref={scrollRef} className="relative min-h-0 flex-1 overflow-y-auto px-1 pb-1">
+            {/* 滚出窗口的行换成等高占位，滚动条长度和位置跟全量渲染时一致 */}
+            {visible.offsetTop > 0 && (
+              <div aria-hidden="true" style={{ height: visible.offsetTop }} />
+            )}
+            {commits.slice(visible.start, visible.end).map((commit, offset) => {
+              const index = visible.start + offset;
               const expanded = selectedCommit?.hash === commit.hash;
               const row = view === 'graph' ? graph[index] : null;
               const strip = row ? gitGraphStripWidth(row.columns) : 0;
               return (
-                <div key={commit.hash} className={row ? 'relative' : undefined}>
+                <div
+                  key={commit.hash}
+                  ref={measureRow}
+                  data-commit-hash={commit.hash}
+                  className={row ? 'relative' : undefined}
+                >
                   {/* 穿行整行的线要盖住下面展开的改动文件，所以挂在行容器上 */}
                   {row && <GitHistoryGraphThrough row={row} />}
                   <div className="flex min-w-0 items-stretch">
@@ -234,6 +320,9 @@ export function GitHistoryView({
                 </div>
               );
             })}
+            {visible.offsetBottom > 0 && (
+              <div aria-hidden="true" style={{ height: visible.offsetBottom }} />
+            )}
             {loading && (
               <div className="flex justify-center p-3">
                 <Loader2 className="size-4 animate-spin" aria-label={t('Loading...')} />
