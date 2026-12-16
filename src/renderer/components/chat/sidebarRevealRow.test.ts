@@ -1,6 +1,6 @@
 import { parseHTML } from 'linkedom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { REVEAL_FLASH_MS, revealConversationRow } from './sidebarRevealRow';
+import { cancelRevealFlash, REVEAL_FLASH_MS, revealConversationRow } from './sidebarRevealRow';
 
 // linkedom 的 parseHTML 把节点挂在 document 上，document.body 是空的
 const mount = (html: string): HTMLElement => parseHTML(html).document as unknown as HTMLElement;
@@ -75,5 +75,15 @@ describe('revealConversationRow', () => {
     const calls = scrollSpy(root);
     expect(revealConversationRow(root, 'missing')).toBeNull();
     expect(calls).toEqual([]);
+  });
+
+  it('取消高亮立刻收掉属性并清掉定时器', () => {
+    vi.useFakeTimers();
+    const root = mount(rowInProject);
+    const row = revealConversationRow(root, 'c1');
+    expect(row?.hasAttribute('data-reveal-flash')).toBe(true);
+    cancelRevealFlash();
+    expect(row?.hasAttribute('data-reveal-flash')).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
