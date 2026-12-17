@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => {
     setBackgroundColor = vi.fn();
     maximize = vi.fn();
     show = vi.fn();
+    focus = vi.fn();
     isDestroyed = () => this.destroyed;
     isMinimized = () => false;
     isMaximized = () => false;
