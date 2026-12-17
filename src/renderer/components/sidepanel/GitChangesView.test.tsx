@@ -960,4 +960,34 @@ describe('GitChangesView 查看提交 diff', () => {
       'true'
     );
   });
+
+  it('History 里选中提交的第二个文件后点行尾入口，Changes 仍看这个文件', async () => {
+    harness.git.commitFiles.mockResolvedValue({
+      ok: true,
+      files: [
+        { path: 'src/a.ts', status: 'modified' },
+        { path: 'src/b.ts', status: 'added' },
+      ],
+    });
+    harness.git.commitDiff.mockImplementation(async (request: { path: string }) => ({
+      ok: true,
+      path: request.path,
+      oldText: 'old',
+      newText: `new ${request.path}`,
+    }));
+    await render();
+    await switchToHistory();
+
+    await click(q('[data-commit-hash="c2"] button[aria-expanded]'));
+    await act(async () => {});
+    await click(q('[data-git-file="src/b.ts"]'));
+    await act(async () => {});
+    expect(q('[data-git-file="src/b.ts"]')?.dataset.selected).toBe('true');
+
+    await click(q('[data-git-open-diff="c2"]'));
+    await act(async () => {});
+    expect(q('[data-git-commit-diff="c2"]')).not.toBeNull();
+    expect(q('[data-git-file="src/b.ts"]')?.dataset.selected).toBe('true');
+    expect(q('[data-git-diff]')?.getAttribute('data-git-diff')).toBe('src/b.ts:old->new src/b.ts');
+  });
 });
