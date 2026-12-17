@@ -107,6 +107,7 @@ function ControlledHistory({
 }) {
   const [selectedCommit, setSelectedCommit] = useState<GitHistoryEntry | null>(selected);
   const [commitPath, setCommitPath] = useState<string | null>(path);
+  const [view, setView] = useState<'list' | 'graph'>('list');
   return (
     <GitHistoryView
       request={request}
@@ -121,6 +122,8 @@ function ControlledHistory({
       commitPath={commitPath}
       onSelectCommitPath={setCommitPath}
       onOpenCommitDiff={onOpenCommitDiff}
+      view={view}
+      onViewChange={setView}
     />
   );
 }

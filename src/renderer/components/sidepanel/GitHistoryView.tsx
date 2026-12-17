@@ -39,6 +39,8 @@ export function GitHistoryView({
   commitPath,
   onSelectCommitPath,
   onOpenCommitDiff,
+  view,
+  onViewChange,
 }: {
   request: GitRequest;
   head: string | null;
@@ -52,10 +54,12 @@ export function GitHistoryView({
   onSelectCommitPath: (path: string | null) => void;
   /** 在 Changes 面板打开这个提交的 diff */
   onOpenCommitDiff: (commit: GitHistoryEntry) => void;
+  /** History 列表/图表标签，由 Changes 面板持有，切走再回来保持不变 */
+  view: 'list' | 'graph';
+  onViewChange: (view: 'list' | 'graph') => void;
 }) {
   const { t } = useI18n();
   const id = useId();
-  const [view, setView] = useState<'list' | 'graph'>('list');
   const [rowWidth, setRowWidth] = useState(0);
   const [commits, setCommits] = useState<GitHistoryEntry[]>([]);
   const [skip, setSkip] = useState(0);
@@ -230,7 +234,7 @@ export function GitHistoryView({
               aria-selected={view === 'list'}
               variant={view === 'list' ? 'secondary' : 'ghost'}
               size="xs"
-              onClick={() => setView('list')}
+              onClick={() => onViewChange('list')}
             >
               {t('History list')}
             </Button>
@@ -239,7 +243,7 @@ export function GitHistoryView({
               aria-selected={view === 'graph'}
               variant={view === 'graph' ? 'secondary' : 'ghost'}
               size="xs"
-              onClick={() => setView('graph')}
+              onClick={() => onViewChange('graph')}
             >
               {t('History graph')}
             </Button>

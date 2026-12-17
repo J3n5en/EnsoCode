@@ -139,6 +139,7 @@ export function GitChangesView({
   const [diff, setDiff] = useState<GitFileDiffResult | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
+  const [historyView, setHistoryView] = useState<'list' | 'graph'>('list');
   // History 展开的提交与 Changes 的 commit 模式共用这一份选中态
   const [commitSelection, setCommitSelection] = useState<{
     commit: GitHistoryEntry;
@@ -454,6 +455,8 @@ export function GitChangesView({
           commitPath={commitSelection?.path ?? null}
           onSelectCommitPath={selectCommitPath}
           onOpenCommitDiff={openCommitDiff}
+          view={historyView}
+          onViewChange={setHistoryView}
         />
       ) : commitSelection ? (
         <GitCommitChangesPanel
