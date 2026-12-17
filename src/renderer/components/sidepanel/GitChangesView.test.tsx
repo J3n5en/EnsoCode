@@ -990,4 +990,18 @@ describe('GitChangesView 查看提交 diff', () => {
     expect(q('[data-git-file="src/b.ts"]')?.dataset.selected).toBe('true');
     expect(q('[data-git-diff]')?.getAttribute('data-git-diff')).toBe('src/b.ts:old->new src/b.ts');
   });
+
+  it('从 History 图表切到 Changes 再切回来，仍停在图表标签', async () => {
+    await render();
+    await switchToHistory();
+    await click(tabByText('History graph') ?? null);
+    await act(async () => {});
+    expect(tabByText('History graph')?.getAttribute('aria-selected')).toBe('true');
+
+    await click(q('[data-git-open-diff="c2"]'));
+    await act(async () => {});
+    await click(tabByText('History') ?? null);
+    await act(async () => {});
+    expect(tabByText('History graph')?.getAttribute('aria-selected')).toBe('true');
+  });
 });
