@@ -12,6 +12,7 @@ import type {
 } from '@shared/types/git';
 import { gitCommand } from '../../shared/gitExecutable';
 import { classifyGitFailure, gitFailureNotice } from './gitFailure';
+import { parseGitHistoryRefs } from './gitHistoryRefs';
 
 const MAX_TEXT_BYTES = 2_000_000;
 const MAX_OUTPUT_BYTES = 8_000_000;
@@ -485,13 +486,20 @@ export class GitRepository {
     if (!revision) return { ok: true, commits: [], hasMore: false };
     const output = await text(this.cwd, [
       'log',
+      '--no-color',
       '--no-show-signature',
+      '--clear-decorations',
+      '--decorate-refs=HEAD',
+      '--decorate-refs=refs/heads/*',
+      '--decorate-refs=refs/tags/*',
+      '--decorate-refs=refs/remotes/*',
       // 泳道图要求父提交一定排在所有子提交之后。默认的日期序在时钟偏移时会把父提交
       // 排到另一个子提交前面（`git log --graph` 也是因此默认走拓扑序）。
       '--topo-order',
+      '--decorate=full',
       `--skip=${skip}`,
       `--max-count=${limit + 1}`,
-      '--format=%H%x00%P%x00%s%x00%an%x00%aI',
+      '--format=%H%x00%P%x00%s%x00%an%x00%aI%x00%D',
       '-z',
       revision,
       '--',
@@ -499,8 +507,8 @@ export class GitRepository {
     const fields = output.split('\0');
     if (fields.at(-1) === '') fields.pop();
     const commits = [];
-    for (let i = 0; i < fields.length; i += 5) {
-      if (fields[i + 4] === undefined) throw new Error('Git 返回了无效的提交历史。');
+    for (let i = 0; i < fields.length; i += 6) {
+      if (fields[i + 5] === undefined) throw new Error('Git 返回了无效的提交历史。');
       commits.push({
         hash: fields[i],
         // %P 用空格分隔父提交，根提交为空串
@@ -508,6 +516,7 @@ export class GitRepository {
         subject: fields[i + 2],
         author: fields[i + 3],
         date: fields[i + 4],
+        refs: parseGitHistoryRefs(fields[i + 5]),
       });
     }
     return { ok: true, commits: commits.slice(0, limit), hasMore: commits.length > limit };

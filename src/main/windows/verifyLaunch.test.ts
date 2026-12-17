@@ -78,4 +78,13 @@ describe('verifyLaunch', () => {
     expect(win.show).not.toHaveBeenCalled();
     expect(win.focus).not.toHaveBeenCalled();
   });
+
+  it('ENSO_VERIFY_SHOW=1 时主窗口外壳没有 showInactive，改用不聚焦的 show', () => {
+    process.env.ENSO_VERIFY = '1';
+    process.env.ENSO_VERIFY_SHOW = '1';
+    const win = fakeWindow();
+    showWindow(win as never);
+    expect(win.show).toHaveBeenCalledTimes(1);
+    expect(win.focus).not.toHaveBeenCalled();
+  });
 });

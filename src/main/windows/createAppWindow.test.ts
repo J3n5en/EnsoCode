@@ -50,6 +50,7 @@ const mocks = vi.hoisted(() => {
     setBackgroundColor = vi.fn();
     maximize = vi.fn();
     show = vi.fn();
+    focus = vi.fn();
     isDestroyed = () => this.destroyed;
     isMinimized = () => false;
     isMaximized = () => false;
@@ -241,6 +242,36 @@ describe('createAppWindow BaseWindow & dynamic transparency', () => {
       unsubscribe();
     }
   });
+
+  it.each(['darwin', 'linux', 'win32'] as const)(
+    'ENSO_VERIFY_SHOW=1 时 %s 主窗口以 show:false 创建，建好后再 show，不聚焦',
+    (platform) => {
+      const original = Object.getOwnPropertyDescriptor(process, 'platform');
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      process.env.ENSO_VERIFY = '1';
+      process.env.ENSO_VERIFY_SHOW = '1';
+      try {
+        const win = createAppWindow({
+          entry: 'index',
+          width: 1200,
+          height: 800,
+          pinWorkbenchView: true,
+        });
+        // macOS 用 BrowserWindow 外壳，Linux/Windows 用 BaseWindow。断言落在实际创建的那扇上。
+        const constructed = platform === 'darwin' ? mocks.browserWindows : mocks.baseWindows;
+        expect(constructed).toHaveLength(1);
+        const created = constructed[0];
+        expect(created).toBe(win);
+        expect(created.options.show).toBe(false);
+        expect(win.show).toHaveBeenCalledTimes(1);
+        expect(win.focus).not.toHaveBeenCalled();
+      } finally {
+        delete process.env.ENSO_VERIFY;
+        delete process.env.ENSO_VERIFY_SHOW;
+        if (original) Object.defineProperty(process, 'platform', original);
+      }
+    }
+  );
 
   it('keeps non-pinned secondary windows as BrowserWindow and registers windowFromWebContents', () => {
     const win = createAppWindow({

@@ -1,4 +1,4 @@
-import type { GitFile, GitHistoryEntry } from '@shared/types/git';
+import type { GitFile, GitHistoryEntry, GitHistoryRef } from '@shared/types/git';
 import { parseHTML } from 'linkedom';
 import { act, type ComponentProps, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -8,7 +8,16 @@ import { GitHistoryView } from './GitHistoryView';
 const harness = vi.hoisted(() => ({
   git: { history: vi.fn(), commitFiles: vi.fn(), commitDiff: vi.fn() },
 }));
-vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock('@/i18n', () => ({
+  useI18n: () => ({
+    t: (key: string, params?: Record<string, string | number>) =>
+      params
+        ? key.replace(/\{\{(\w+)\}\}/g, (match, token: string) =>
+            token in params ? String(params[token]) : match
+          )
+        : key,
+  }),
+}));
 vi.mock('@/components/ui/button', () => ({
   Button: ({
     variant: _variant,
@@ -48,12 +57,17 @@ vi.mock('./GitFileRow', () => ({
 }));
 
 const request = { conversationId: 'a', projectId: 'project' };
-const commit = (hash: string, parents: string[] = []): GitHistoryEntry => ({
+const commit = (
+  hash: string,
+  parents: string[] = [],
+  refs: GitHistoryRef[] = []
+): GitHistoryEntry => ({
   hash,
   parents,
   subject: `subject ${hash}`,
   author: 'someone',
   date: '2024-03-01T00:00:00.000Z',
+  refs,
 });
 
 /** 按 skip 交出分页结果，模拟 Main 的固定 head 分页 */
@@ -266,6 +280,83 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     const graphStyles = qa('button[aria-expanded]').map((button) => button.getAttribute('style'));
     expect(listStyles).toHaveLength(2);
     expect(graphStyles).toEqual(listStyles);
+  });
+
+  it('提交行在消息文字前显示 ref 徽标，图表标签下泳道列不额外偏移', async () => {
+    servePages([
+      [
+        commit(
+          'c2',
+          ['c1'],
+          [
+            { kind: 'head', name: 'HEAD' },
+            { kind: 'local', name: 'main' },
+            { kind: 'tag', name: 'v1.2.3' },
+            { kind: 'remote', name: 'origin/main' },
+          ]
+        ),
+        commit('c1'),
+      ],
+    ]);
+    await render();
+    const badgeNames = (button: Element) =>
+      [...button.querySelectorAll('[data-git-ref]')].map((element) => element.textContent);
+    const listButton = qa('button[aria-expanded]')[0] as HTMLElement;
+    // 最多显示 3 个，第 4 个折叠成 +1
+    expect(badgeNames(listButton)).toEqual(['HEAD', 'main', 'v1.2.3']);
+    expect(listButton.querySelector('[data-git-refs-more]')?.textContent).toBe('+1');
+    // 徽标在 subject 文字之前、按钮内部
+    const text = listButton.textContent ?? '';
+    expect(text.indexOf('subject c2')).toBeGreaterThan(text.indexOf('v1.2.3'));
+    expect(listButton.getAttribute('style')).toBeNull();
+    // 没有 ref 的行不渲染徽标组
+    expect(qa('button[aria-expanded]')[1]?.querySelector('[data-git-refs]')).toBeNull();
+
+    const listStyles = qa('button[aria-expanded]').map((button) => button.getAttribute('style'));
+    await click(tab('History graph'));
+    const graphButton = qa('button[aria-expanded]')[0] as HTMLElement;
+    expect(badgeNames(graphButton)).toEqual(['HEAD', 'main', 'v1.2.3']);
+    expect(graphButton.querySelector('[data-git-refs]')).not.toBeNull();
+    // 按钮自身没有 padding-left / inline 样式，泳道列是它前面的兄弟节点
+    expect(qa('button[aria-expanded]').map((button) => button.getAttribute('style'))).toEqual(
+      listStyles
+    );
+    const strip = graphButton.previousElementSibling as HTMLElement | null;
+    expect(strip?.querySelector('svg')).not.toBeNull();
+  });
+
+  it('窄列表里多个 ref 只留一个徽标，其余收进 +N，提交标题保持可见', async () => {
+    servePages([
+      [
+        commit(
+          'c2',
+          ['c1'],
+          [
+            { kind: 'head', name: 'HEAD' },
+            { kind: 'local', name: 'main' },
+            { kind: 'tag', name: 'v1.2.3' },
+            { kind: 'remote', name: 'origin/main' },
+          ]
+        ),
+      ],
+    ]);
+    await render();
+    const button = qa('button[aria-expanded]')[0] as HTMLElement;
+    const scroller = button.parentElement?.parentElement?.parentElement as HTMLElement;
+    Object.defineProperty(scroller, 'clientWidth', { configurable: true, value: 280 });
+    await act(async () => {
+      scroller.dispatchEvent(scrollEvent());
+    });
+
+    const badges = [...button.querySelectorAll('[data-git-ref]')].map(
+      (element) => element.textContent
+    );
+    expect(badges).toEqual(['HEAD']);
+    expect(button.querySelector('[data-git-refs-more]')?.textContent).toBe('+3');
+    expect(button.querySelector('[data-git-refs-more]')?.getAttribute('aria-label')).toContain(
+      'origin/main'
+    );
+    expect(button.textContent).toContain('subject c2');
   });
 });
 
@@ -534,5 +625,62 @@ describe('GitHistoryView 虚拟滚动', () => {
     const index = Number(renderedHashes()[0].slice(1));
     expect(index).toBeGreaterThan(1);
     expect(spacers().top).toBe(`${index * 43}px`);
+  });
+
+  it('虚拟滚动窗口里的 ref 徽标随行出现，滚动后跟着换行，收起行仍按 43 估算', async () => {
+    const rows = paged('a', 20);
+    rows[0] = commit(
+      'a0',
+      [],
+      [
+        { kind: 'head', name: 'HEAD' },
+        { kind: 'local', name: 'main' },
+      ]
+    );
+    rows[12] = commit('a12', [], [{ kind: 'tag', name: 'v2.0.0' }]);
+    servePages([rows]);
+    await render();
+    await layout(200);
+    const refNames = (hash: string) =>
+      [
+        ...(container
+          .querySelector(`[data-commit-hash="${hash}"]`)
+          ?.querySelectorAll('[data-git-ref]') ?? []),
+      ].map((element) => element.textContent);
+    expect(renderedHashes()).toContain('a0');
+    expect(refNames('a0')).toEqual(['HEAD', 'main']);
+    expect(container.querySelector('[data-commit-hash="a12"]')).toBeNull();
+    // 20 行里渲染 11 行，其余占位仍按估算的 43 撑高：徽标没有把收起行撑高
+    expect(spacers().bottom).toBe(`${9 * 43}px`);
+
+    await layout(200, 500);
+    expect(renderedHashes()).toContain('a12');
+    expect(refNames('a12')).toEqual(['v2.0.0']);
+    expect(refNames('a0')).toEqual([]);
+  });
+
+  it('徽标不改变收起行高度测量，展开行仍记在 hash:open 上', async () => {
+    const rows = paged('a', 20);
+    rows[8] = commit('a8', [], [{ kind: 'local', name: 'main' }]);
+    servePages([rows]);
+    await render();
+    await layout(200, 300);
+    const collapsed = container.querySelector('[data-commit-hash="a8"]') as HTMLElement;
+    expect(collapsed.dataset.heightKey).toBe('a8');
+    expect(collapsed.querySelector('[data-git-ref]')?.textContent).toBe('main');
+
+    await click(collapsed.querySelector('button[aria-expanded]') as HTMLElement);
+    const expanded = container.querySelector('[data-commit-hash="a8"]') as HTMLElement;
+    expect(expanded.dataset.heightKey).toBe('a8:open');
+    await measureRows({ a8: 300 });
+    // 与没有徽标时相同：展开行占 300，其余收起行仍按 43 估算
+    expect(spacers().bottom).toBe('215px');
+
+    // 收起后不再使用展开时量到的 300，回到 43 的估算高度
+    await click(expanded.querySelector('button[aria-expanded]') as HTMLElement);
+    expect(
+      (container.querySelector('[data-commit-hash="a8"]') as HTMLElement).dataset.heightKey
+    ).toBe('a8');
+    expect(spacers().bottom).toBe('86px');
   });
 });

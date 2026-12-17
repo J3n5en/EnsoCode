@@ -334,6 +334,62 @@ describe('Git 版本管理', () => {
     expect(byHash.get(merge)).toEqual([lineage, side]);
     expect(byHash.get(side)).toEqual([base]);
     expect(byHash.get(base)).toEqual([]);
+    // --decorate=full 不能影响 --topo-order 的提交顺序
+    expect(result.ok ? result.commits.map((entry) => entry.hash) : []).toEqual(
+      git(repo, 'log', '--topo-order', '--format=%H').split('\n')
+    );
+  });
+
+  it('历史返回 ref：HEAD / 本地 / 远端 / 轻量 tag / annotated tag，跳过符号远端 HEAD', async () => {
+    const repository = await GitRepository.open(repo);
+    writeFileSync(join(repo, 'a.txt'), 'base\n');
+    await repository.stage();
+    await repository.commit('base');
+    const base = git(repo, 'rev-parse', 'HEAD');
+
+    writeFileSync(join(repo, 'a.txt'), 'tip\n');
+    await repository.stage();
+    await repository.commit('tip');
+    const tip = git(repo, 'rev-parse', 'HEAD');
+
+    git(repo, 'tag', 'v1.0.0');
+    git(repo, 'tag', '-a', 'v2.0.0', '-m', 'annotated', base);
+    git(repo, 'update-ref', 'refs/remotes/origin/main', tip);
+    git(repo, 'symbolic-ref', 'refs/remotes/origin/HEAD', 'refs/remotes/origin/main');
+
+    const result = await repository.history();
+    expect(result.ok).toBe(true);
+    const commits = result.ok ? result.commits : [];
+    expect(commits.map((entry) => entry.subject)).toEqual(['tip', 'base']);
+    expect(commits[0].refs).toEqual([
+      { kind: 'head', name: 'HEAD' },
+      { kind: 'local', name: 'main' },
+      { kind: 'tag', name: 'v1.0.0' },
+      { kind: 'remote', name: 'origin/main' },
+    ]);
+    // annotated tag 由 git log peel 到它指向的提交上
+    expect(commits[1].refs).toEqual([{ kind: 'tag', name: 'v2.0.0' }]);
+  });
+
+  it('用户把 log.excludeDecoration 设成 refs/* 时，历史仍显示 HEAD、分支和 tag', async () => {
+    const repository = await GitRepository.open(repo);
+    writeFileSync(join(repo, 'a.txt'), 'tip\n');
+    await repository.stage();
+    await repository.commit('tip');
+    const tip = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'tag', 'v1.0.0');
+    git(repo, 'update-ref', 'refs/remotes/origin/main', tip);
+    git(repo, 'config', 'log.excludeDecoration', 'refs/*');
+
+    const result = await repository.history();
+    expect(result.ok).toBe(true);
+    const commits = result.ok ? result.commits : [];
+    expect(commits[0].refs).toEqual([
+      { kind: 'head', name: 'HEAD' },
+      { kind: 'local', name: 'main' },
+      { kind: 'tag', name: 'v1.0.0' },
+      { kind: 'remote', name: 'origin/main' },
+    ]);
   });
 
   it('重命名按删除与新增列出，两边均可全部取消暂存', async () => {

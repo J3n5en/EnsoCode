@@ -442,5 +442,15 @@ export function createAppWindow(options: CreateWindowOptions): BaseWindow {
     listener(win);
   }
 
+  // 验收截图要看见窗口。主窗口是 BaseWindow，showWindow 的 showInactive 调不到，
+  // 创建时 show:true 又会抢焦点，所以建好后再 show 一次，不 focus。
+  if (
+    process.env.ENSO_VERIFY === '1' &&
+    process.env.ENSO_VERIFY_SHOW === '1' &&
+    !win.isDestroyed()
+  ) {
+    win.show();
+  }
+
   return win;
 }
