@@ -287,8 +287,47 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     expect(row.getAttribute('aria-expanded')).toBe('true');
     expect(container.querySelector('[data-git-file="src/x.ts"]')).not.toBeNull();
     expect(harness.git.commitFiles).toHaveBeenCalledWith({ ...request, hash: 'c3' });
-    // 这一行有一条往下走的线：行首里那段画到圆点下方，改动文件那一层再从行首下边缘接上
-    expect(expandedLines(row)).toEqual(['6px']);
+    // 这一行有一条往下走的线：行首里那段画到圆点下方，改动文件那一层再从行首下边缘接上，
+    // 并且和行首 trigger 内（px-2）的泳道列对齐
+    expect(expandedLines(row)).toEqual(['calc(0.5rem + 6px)']);
+  });
+
+  it('图表穿行线和展开区的线跟行首泳道对齐（加行首按钮的 px-2 缩进）', async () => {
+    servePages([
+      [
+        commit('m', ['a', 'b']),
+        commit('b', ['base']),
+        commit('a', ['base']),
+        commit('base'),
+      ],
+    ]);
+    harness.git.commitFiles.mockResolvedValue({
+      ok: true,
+      files: [{ path: 'src/x.ts', status: 'modified' }],
+    });
+    await render();
+    await click(tab('History graph'));
+
+    const through = (hash: string) => {
+      const row = container.querySelector(`[data-commit-hash="${hash}"]`);
+      return [...(row?.children ?? [])]
+        .filter(
+          (child) =>
+            child.tagName === 'SPAN' &&
+            child.getAttribute('aria-hidden') === 'true' &&
+            (child.getAttribute('class') ?? '').includes('top-0')
+        )
+        .map((element) => styleLeft(element));
+    };
+    // b 行里还有另一条主干泳道穿行，它的绝对定位跟行首泳道列（按钮 px-2 + 首列中心 6）对齐
+    expect(through('m')).toEqual([]);
+    expect(through('b')).toEqual(['calc(0.5rem + 6px)']);
+
+    const branchRow = container.querySelector('[data-commit-hash="b"]') as HTMLElement;
+    const branchButton = branchRow.querySelector('button[aria-expanded]') as HTMLElement;
+    await click(branchButton);
+    // 展开后从圆点往下接的第二列泳道同样加了 trigger 的 px-2 缩进
+    expect(expandedLines(branchButton)).toEqual(['calc(0.5rem + 17px)']);
   });
 
   it('空历史两个标签都只说没有提交', async () => {
@@ -747,11 +786,11 @@ describe('GitHistoryView 虚拟滚动', () => {
     expect(listHashes).toHaveLength(18);
 
     await click(tab('History graph'));
-    // 图表估算 30：500 落在第 16 行，往前 overscan 6 行从第 10 行开始；
-    // 视口 7 行 + 往下 overscan 6 行 = 20 行
-    expect(renderedHashes()[0]).toBe('a10');
+    // 图表按实际行距 26.25 估算（24.5 行高 + 1.75 行距）：500 落在第 19 行，
+    // 往前 overscan 6 行从第 13 行开始；视口 8 行 + 往下 overscan 6 行 = 20 行
+    expect(renderedHashes()[0]).toBe('a13');
     expect(renderedHashes()).toHaveLength(20);
-    expect(spacers()).toEqual({ top: `${10 * 30}px`, bottom: `${10 * 30}px` });
+    expect(spacers()).toEqual({ top: `${13 * 26.25}px`, bottom: `${7 * 26.25}px` });
     // 泳道按行渲染：窗口里每一行都还带着自己的泳道图
     expect(graphRows()).toHaveLength(20);
 
@@ -953,7 +992,7 @@ describe('GitHistoryView 虚拟滚动', () => {
     expect(entry.isConnected).toBe(true);
   });
 
-  it('图表收起行按 30 估算，列表量到的高度不会串到图表', async () => {
+  it('图表收起行按实际行距 26.25 估算，列表量到的高度不会串到图表', async () => {
     servePages([paged('a', 20)]);
     await render();
     await layout(200);
@@ -964,9 +1003,9 @@ describe('GitHistoryView 虚拟滚动', () => {
     expect(
       container.querySelector('[data-commit-hash="a0"]')?.getAttribute('data-height-key')
     ).toBe('a0:graph:closed');
-    // 图表按 30 估算：200 / 30 = 7 行可见 + 6 行 overscan = 13 行，不复用列表量到的 80
-    expect(rowsOf()).toHaveLength(13);
-    expect(spacers()).toEqual({ top: '0px', bottom: `${7 * 30}px` });
+    // 图表按 26.25 估算：200 / 26.25 = 8 行可见 + 6 行 overscan = 14 行，不复用列表量到的 80
+    expect(rowsOf()).toHaveLength(14);
+    expect(spacers()).toEqual({ top: '0px', bottom: `${6 * 26.25}px` });
   });
 
   it('从 Changes 切回 History 时，被虚拟窗口裁掉的选中行会滚回可视区', async () => {
