@@ -101,11 +101,15 @@ class AutoUpdaterService {
   /** 下载停滞看门狗：transferred 一段时间没变就取消这次下载 */
   private stallTimer: NodeJS.Timeout | null = null;
   private downloadTransferred = -1;
+  /** 字节已下完、正交给原生安装器：之后的报错不属于下载失败 */
+  private downloadBytesComplete = false;
   /** 当前这次下载的取消句柄（手动下载自己建的，或自动下载时 electron-updater 给的） */
   private cancelToken: electronUpdater.CancellationToken | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
   /** 同一目标版本的连续下载失败记账（落盘，跨重启生效） */
   private retry: UpdateRetryRecord | null = null;
+  /** 退避截止时刻（performance.now 单调时钟）：运行中墙钟回拨不影响等待时长 */
+  private retryDueAt = 0;
   /** 安装前复查发出的那次检查还没落地（超时后照装时它可能还在跑） */
   private revalidateCheckPending = false;
 
@@ -220,13 +224,14 @@ class AutoUpdaterService {
           : undefined;
       const targetVersion = this.superseded?.to ?? this.availableInfo?.version;
       const wasDownloaded = this.updateDownloaded;
+      const installerStage = installing || wasDownloaded || this.downloadBytesComplete;
       // 重新下载新版本失败：这一轮不再是「重新下载」，状态交给下面的错误提示
       this.superseded = undefined;
       // 下载完成之后检查已停，错误只会来自原生安装器（如 Squirrel 校验签名失败）：
       // 已下载的包装不上，撤掉待重启状态，否则错误被 downloaded 吞掉、「重启更新」点了没反应
       if (this.updateDownloaded && !installing) this.dropDownloadedUpdate();
       // 检查/下载失败记一次账并退避；安装器拒装、渠道元数据缺失各有自己的处理
-      if (!installing && !wasDownloaded && errorKind !== 'channel-metadata-missing') {
+      if (!installerStage && errorKind !== 'channel-metadata-missing') {
         this.recordAttemptFailure(targetVersion);
       }
       this.sendStatus({
@@ -234,7 +239,7 @@ class AutoUpdaterService {
         error: error.message,
         ...(errorKind ? { errorKind } : {}),
         ...(manualInstall ? { manualInstall } : {}),
-        ...(this.isRetryExhausted() ? { downloadRetryExhausted: true } : {}),
+        ...(!installerStage && this.isRetryExhausted() ? { downloadRetryExhausted: true } : {}),
       });
       if (errorKind === 'channel-metadata-missing') this.scheduleChannelFileRetry();
       if (installing) this.recoverFailedInstall(error.message);
@@ -362,7 +367,8 @@ class AutoUpdaterService {
   private beginHandoff(): void {
     this.handoffsInFlight += 1;
     this.downloadTransferred = -1;
-    this.armStallWatchdog();
+    this.downloadBytesComplete = false;
+    // 看门狗在收到第一条下载进度时才起：缓存命中没有 download-progress，不能把交给 Squirrel 解档算成停滞
   }
 
   /** 这次交接有结果了（原生安装器收下，或下载/交接报错） */
@@ -375,6 +381,11 @@ class AutoUpdaterService {
     // 字节已经下完：之后交给原生安装器不再有进度事件，不能当成网络停滞
     if (total > 0 && transferred >= total) {
       this.clearStallWatchdog();
+      if (!this.downloadBytesComplete) {
+        this.downloadBytesComplete = true;
+        // 下载本身已经成功，之前失败攒下的退避记账清零；之后安装器再报错也不算下载失败
+        this.resetRetry();
+      }
       return;
     }
     if (transferred !== this.downloadTransferred) {
@@ -428,6 +439,7 @@ class AutoUpdaterService {
       const record = readUpdateRetry(dir);
       if (record && compareReleaseVersions(record.version, app.getVersion()) === 1) {
         this.retry = record;
+        this.armRetryDue(record.nextAttemptAt - Date.now());
       } else if (record) {
         clearUpdateRetry(dir);
       }
@@ -444,11 +456,13 @@ class AutoUpdaterService {
     const target = version ?? this.retry?.version;
     if (!target) return;
     const failures = this.retry?.version === target ? this.retry.failures + 1 : 1;
+    const delay = Math.min(retryDelayMs(failures), CHECK_INTERVAL_MS);
     this.retry = {
       version: target,
       failures,
-      nextAttemptAt: Date.now() + Math.min(retryDelayMs(failures), CHECK_INTERVAL_MS),
+      nextAttemptAt: Date.now() + delay,
     };
+    this.armRetryDue(delay);
     try {
       writeUpdateRetry(app.getPath('userData'), this.retry);
     } catch (error) {
@@ -457,11 +471,16 @@ class AutoUpdaterService {
     this.scheduleRetryTimer();
   }
 
+  /** 退避等待最长不超过常规检查间隔（退避上限），用单调时钟计时 */
+  private armRetryDue(remainingMs: number): void {
+    this.retryDueAt = performance.now() + Math.min(Math.max(remainingMs, 0), CHECK_INTERVAL_MS);
+  }
+
   /** 退避到点后再自动试一次；到上限后 runScheduledCheck 只做版本复查，不会自动重下这一版 */
   private scheduleRetryTimer(): void {
     this.clearRetryTimer();
     if (!this.autoUpdateEnabled || !this.retry) return;
-    const delay = this.retry.nextAttemptAt - Date.now();
+    const delay = this.retryDueAt - performance.now();
     if (delay <= 0) return;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
@@ -479,6 +498,7 @@ class AutoUpdaterService {
   private resetRetry(): void {
     this.clearRetryTimer();
     this.retry = null;
+    this.retryDueAt = 0;
     try {
       clearUpdateRetry(app.getPath('userData'));
     } catch (error) {
@@ -697,7 +717,7 @@ class AutoUpdaterService {
    */
   private runScheduledCheck(): void {
     if (!this.autoUpdateEnabled || this.updateDownloaded) return;
-    if (this.retry && Date.now() < this.retry.nextAttemptAt) return;
+    if (this.retry && performance.now() < this.retryDueAt) return;
     if (this.isRetryExhausted()) void this.checkForNewVersionOnly();
     else void this.checkForUpdates();
   }

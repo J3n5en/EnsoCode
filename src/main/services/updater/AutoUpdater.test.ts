@@ -1052,3 +1052,92 @@ describe('下载失败退避与上限', () => {
     }
   });
 });
+
+describe('原生安装器报错不算下载失败', () => {
+  const version = '0.3.16-beta.57';
+
+  it('字节下完、交给 Squirrel 后的报错不记下载失败，也不显示「网络不稳定」', async () => {
+    await freshService(false);
+    m.handlers.get('update-available')?.({ version });
+    // 前两次是真的下载失败：累加计数，但还没到上限
+    m.handlers.get('error')?.(new Error('net::ERR_CONNECTION_RESET'));
+    m.handlers.get('error')?.(new Error('net::ERR_CONNECTION_RESET'));
+    expect(readUpdateRetry(m.userData)).toMatchObject({ version, failures: 2 });
+
+    // 第三次字节下完，交给 Squirrel 后拒装（签名不匹配）
+    progress(100);
+    m.handlers.get('error')?.(new Error('Code signature at URL did not pass validation'));
+    expect(readUpdateRetry(m.userData)).toBeNull();
+    expect(m.sent.at(-1)).toMatchObject({ status: 'error' });
+    expect(m.sent.at(-1)?.downloadRetryExhausted).toBeUndefined();
+
+    // 反复遇到安装器拒装也不该累加到上限、显示「网络不稳定」
+    progress(100);
+    m.handlers.get('error')?.(new Error('Code signature at URL did not pass validation'));
+    progress(100);
+    m.handlers.get('error')?.(new Error('Code signature at URL did not pass validation'));
+    expect(readUpdateRetry(m.userData)).toBeNull();
+    expect(m.sent.at(-1)?.downloadRetryExhausted).toBeUndefined();
+  });
+});
+
+describe('运行中时钟回拨不推迟自动检查', () => {
+  const version = '0.3.16-beta.57';
+
+  it('失败退避期间时钟回拨 2 小时：到原定退避时间照样自动检查', async () => {
+    vi.useFakeTimers();
+    try {
+      await freshService(true);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(m.check).toHaveBeenCalledOnce();
+      m.handlers.get('update-available')?.({ version });
+      m.handlers.get('error')?.(new Error('net::ERR_CONNECTION_RESET'));
+      expect(readUpdateRetry(m.userData)).toMatchObject({ version, failures: 1 });
+
+      vi.setSystemTime(Date.now() - 2 * 60 * 60_000);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(m.check).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('落盘的重试时间超出退避上限（时钟回拨后重启）：最多等退避上限就自动检查', async () => {
+    vi.useFakeTimers();
+    try {
+      writeUpdateRetry(m.userData, {
+        version,
+        failures: 1,
+        nextAttemptAt: Date.now() + 10 * 60 * 60_000,
+      });
+      await freshService(true);
+      await vi.advanceTimersByTimeAsync(4 * 60 * 60_000 - 1);
+      expect(m.check).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(m.check).toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('缓存命中交给 Squirrel 解档不误判停滞', () => {
+  it('没有 download-progress、解档慢于 5 分钟：看门狗不取消、不报失败', async () => {
+    vi.useFakeTimers();
+    try {
+      const service = await freshService(false);
+      m.download.mockImplementation(() => new Promise(() => {}));
+      void service.downloadUpdate();
+      const token = m.download.mock.calls[0][0] as { cancelled: boolean };
+      // 缓存命中：整个过程没有 download-progress，交给 Squirrel 解档拖了很久
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(token.cancelled).toBe(false);
+      expect(m.sent.some((status) => status.status === 'error')).toBe(false);
+      expect(readUpdateRetry(m.userData)).toBeNull();
+      m.handlers.get('update-downloaded')?.({ version: '0.3.16-beta.58' });
+      expect(m.sent.at(-1)).toMatchObject({ status: 'downloaded' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
