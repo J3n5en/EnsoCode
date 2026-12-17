@@ -1120,3 +1120,24 @@ describe('运行中时钟回拨不推迟自动检查', () => {
     }
   });
 });
+
+describe('缓存命中交给 Squirrel 解档不误判停滞', () => {
+  it('没有 download-progress、解档慢于 5 分钟：看门狗不取消、不报失败', async () => {
+    vi.useFakeTimers();
+    try {
+      const service = await freshService(false);
+      m.download.mockImplementation(() => new Promise(() => {}));
+      void service.downloadUpdate();
+      const token = m.download.mock.calls[0][0] as { cancelled: boolean };
+      // 缓存命中：整个过程没有 download-progress，交给 Squirrel 解档拖了很久
+      await vi.advanceTimersByTimeAsync(30 * 60_000);
+      expect(token.cancelled).toBe(false);
+      expect(m.sent.some((status) => status.status === 'error')).toBe(false);
+      expect(readUpdateRetry(m.userData)).toBeNull();
+      m.handlers.get('update-downloaded')?.({ version: '0.3.16-beta.58' });
+      expect(m.sent.at(-1)).toMatchObject({ status: 'downloaded' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
