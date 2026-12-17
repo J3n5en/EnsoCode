@@ -1,6 +1,6 @@
 import type { GitFile, GitHistoryEntry, GitHistoryRef } from '@shared/types/git';
 import { parseHTML } from 'linkedom';
-import { act, type ComponentProps, type ReactNode } from 'react';
+import { act, type ComponentProps, type ReactNode, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitHistoryView } from './GitHistoryView';
@@ -92,11 +92,47 @@ let root: Root;
 let container: HTMLElement;
 /** linkedom 的 Event：Node 自带的 Event 只读 eventPhase，派发不了 */
 let scrollEvent: () => Event = () => new Event('scroll');
+let openCommitDiff: ReturnType<typeof vi.fn<(commit: GitHistoryEntry) => void>>;
+let initialSelection: GitHistoryEntry | null;
+let initialPath: string | null;
+
+function ControlledHistory({
+  selected,
+  path,
+  onOpenCommitDiff,
+}: {
+  selected: GitHistoryEntry | null;
+  path: string | null;
+  onOpenCommitDiff: (commit: GitHistoryEntry) => void;
+}) {
+  const [selectedCommit, setSelectedCommit] = useState<GitHistoryEntry | null>(selected);
+  const [commitPath, setCommitPath] = useState<string | null>(path);
+  return (
+    <GitHistoryView
+      request={request}
+      head={null}
+      tree={false}
+      onToggleTree={() => {}}
+      selectedCommit={selectedCommit}
+      onSelectCommit={(next) => {
+        setSelectedCommit(next);
+        setCommitPath(null);
+      }}
+      commitPath={commitPath}
+      onSelectCommitPath={setCommitPath}
+      onOpenCommitDiff={onOpenCommitDiff}
+    />
+  );
+}
 
 async function render() {
   await act(async () =>
     root.render(
-      <GitHistoryView request={request} head={null} tree={false} onToggleTree={() => {}} />
+      <ControlledHistory
+        selected={initialSelection}
+        path={initialPath}
+        onOpenCommitDiff={openCommitDiff}
+      />
     )
   );
   // history 的 resolve 在 effect 里，等一拍再断言
@@ -143,6 +179,9 @@ beforeEach(() => {
   harness.git.commitDiff
     .mockReset()
     .mockResolvedValue({ ok: true, path: 'src/x.ts', oldText: 'a', newText: 'b' });
+  openCommitDiff = vi.fn<(commit: GitHistoryEntry) => void>();
+  initialSelection = null;
+  initialPath = null;
   container = dom.document.getElementById('root') as unknown as HTMLElement;
   root = createRoot(container);
 });
@@ -357,6 +396,64 @@ describe('GitHistoryView 列表 / 图表标签', () => {
       'origin/main'
     );
     expect(button.textContent).toContain('subject c2');
+  });
+});
+
+describe('GitHistoryView 看提交 diff 的入口', () => {
+  it('行尾图标按钮是原生 button，有 aria-label，点击通知 Changes 且不展开整行', async () => {
+    servePages([linear()]);
+    await render();
+    const entry = container.querySelector('[data-git-open-diff="c3"]') as HTMLElement | null;
+    expect(entry).not.toBeNull();
+    expect(entry?.tagName).toBe('BUTTON');
+    expect(entry?.getAttribute('type')).toBe('button');
+    expect(entry?.getAttribute('aria-label')).toBe('View diff in Changes');
+    expect(entry?.getAttribute('title')).toBe('View diff in Changes');
+    expect(entry?.hasAttribute('aria-expanded')).toBe(false);
+    // 入口在行尾，紧跟在展开按钮后面；没有把它缩出 Tab 序的负 tabindex
+    const expand = entry?.previousElementSibling as HTMLElement;
+    expect(expand.getAttribute('aria-expanded')).toBe('false');
+    expect(entry?.getAttribute('tabindex')).toBeNull();
+    expect(entry?.hasAttribute('disabled')).toBe(false);
+
+    await click(entry ?? undefined);
+    expect(openCommitDiff).toHaveBeenCalledTimes(1);
+    expect(openCommitDiff.mock.calls[0]?.[0]).toMatchObject({ hash: 'c3' });
+    // 点入口不抢整行点击：行没有因此展开
+    expect(expand.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('[data-git-file]')).toBeNull();
+  });
+
+  it('图表标签下入口也在行尾，徽标和泳道列不被挤位', async () => {
+    servePages([
+      [
+        commit(
+          'c2',
+          ['c1'],
+          [
+            { kind: 'head', name: 'HEAD' },
+            { kind: 'local', name: 'main' },
+          ]
+        ),
+        commit('c1'),
+      ],
+    ]);
+    await render();
+    const listEntry = container.querySelector('[data-git-open-diff="c2"]') as HTMLElement;
+    const listButton = listEntry.previousElementSibling as HTMLElement;
+    expect(listButton.getAttribute('aria-expanded')).toBe('false');
+    expect(listButton.querySelector('[data-git-ref]')?.textContent).toBe('HEAD');
+    expect(listButton.contains(listEntry)).toBe(false);
+
+    await click(tab('History graph'));
+    const graphEntry = container.querySelector('[data-git-open-diff="c2"]') as HTMLElement;
+    const graphButton = graphEntry.previousElementSibling as HTMLElement;
+    const strip = graphButton.previousElementSibling as HTMLElement;
+    // 泳道列宽仍是 12（一列），主按钮没有行内偏移，徽标仍在标题前
+    expect(strip.getAttribute('style')).toMatch(/width:\s*12px/);
+    expect(graphButton.getAttribute('style')).toBeNull();
+    expect(graphButton.querySelector('[data-git-ref]')?.textContent).toBe('HEAD');
+    expect(graphEntry.getAttribute('aria-label')).toBe('View diff in Changes');
   });
 });
 
@@ -682,5 +779,56 @@ describe('GitHistoryView 虚拟滚动', () => {
       (container.querySelector('[data-commit-hash="a8"]') as HTMLElement).dataset.heightKey
     ).toBe('a8');
     expect(spacers().bottom).toBe('86px');
+  });
+
+  it('行尾入口不改变收起行高度：量到的 42.75 照旧参与窗口计算', async () => {
+    servePages([paged('a', 20)]);
+    await render();
+    await layout(200);
+    expect(container.querySelector('[data-git-open-diff="a0"]')).not.toBeNull();
+    const rendered = renderedHashes();
+    await measureRows(Object.fromEntries(rendered.map((hash) => [hash, 42.75])));
+    // 窗口里 11 行各 42.75，其余 9 行仍按估算的 43：下方占位 = 9 × 43
+    expect(spacers().bottom).toBe(`${9 * 43}px`);
+    expect(qa('[data-git-open-diff]')).toHaveLength(rendered.length);
+  });
+
+  it('入口可获得焦点，焦点所在行滚出窗口后仍留在 DOM 里', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    await render();
+    await layout(200);
+    const entry = container.querySelector('[data-git-open-diff="a1"]') as HTMLElement;
+    expect(entry).not.toBeNull();
+    await act(async () => {
+      entry.dispatchEvent(new window.Event('focusin', { bubbles: true }) as unknown as Event);
+    });
+    await layout(200, 1400);
+    expect(renderedHashes()[0]).toBe('a1');
+    expect(entry.isConnected).toBe(true);
+  });
+
+  it('从 Changes 切回 History 时，被虚拟窗口裁掉的选中行会滚回可视区', async () => {
+    servePages([paged('a', 20)]);
+    initialSelection = commit('a15');
+    await render();
+    await layout(200);
+    expect(renderedHashes()).toContain('a15');
+    expect(Number(scrollerOf()?.scrollTop ?? 0)).toBeGreaterThan(0);
+    expect(
+      container
+        .querySelector('[data-commit-hash="a15"] button[aria-expanded]')
+        ?.getAttribute('aria-expanded')
+    ).toBe('true');
+  });
+
+  it('选中提交在后面的分页里：切回 History 会自动翻页直到它出现并定位', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    initialSelection = commit('b25');
+    await render();
+    await act(async () => {});
+    await act(async () => {});
+    expect(harness.git.history.mock.calls.map(([called]) => called.skip)).toEqual([0, 20]);
+    await layout(200);
+    expect(renderedHashes()).toContain('b25');
   });
 });

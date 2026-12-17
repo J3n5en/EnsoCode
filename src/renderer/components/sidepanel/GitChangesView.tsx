@@ -1,4 +1,9 @@
-import type { GitFile, GitFileDiffResult, GitOperationResult } from '@shared/types/git';
+import type {
+  GitFile,
+  GitFileDiffResult,
+  GitHistoryEntry,
+  GitOperationResult,
+} from '@shared/types/git';
 import {
   ArrowDown,
   ArrowUp,
@@ -16,7 +21,15 @@ import {
   Undo2,
   X,
 } from 'lucide-react';
-import { type ReactElement, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  type ReactElement,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { Button } from '@/components/ui/button';
 import {
@@ -39,6 +52,7 @@ import {
 } from '@/stores/gitStatus';
 import { useSessionsStore } from '@/stores/sessions';
 import { GitCommitAiButton } from './GitCommitAiButton';
+import { GitCommitChangesPanel } from './GitCommitChangesPanel';
 import { GitDiffPreview } from './GitDiffPreview';
 import { type GitFileDirectory, GitFileList, GitFileViewToggle } from './GitFileList';
 import { GitFileRow } from './GitFileRow';
@@ -125,7 +139,24 @@ export function GitChangesView({
   const [diff, setDiff] = useState<GitFileDiffResult | null>(null);
   const [diffLoading, setDiffLoading] = useState(false);
   const [historyVersion, setHistoryVersion] = useState(0);
+  // History 展开的提交与 Changes 的 commit 模式共用这一份选中态
+  const [commitSelection, setCommitSelection] = useState<{
+    commit: GitHistoryEntry;
+    path: string | null;
+  } | null>(null);
   const busyRef = useRef(false);
+  const inCommitMode = commitSelection !== null;
+  const selectCommit = useCallback((next: GitHistoryEntry | null) => {
+    setCommitSelection(next ? { commit: next, path: null } : null);
+  }, []);
+  const selectCommitPath = useCallback((path: string | null) => {
+    setCommitSelection((current) => (current ? { ...current, path } : current));
+  }, []);
+  const openCommitDiff = useCallback((next: GitHistoryEntry) => {
+    setCommitSelection({ commit: next, path: null });
+    setView('changes');
+  }, []);
+  const exitCommitMode = useCallback(() => setCommitSelection(null), []);
 
   // 生成结果回填后聚焦：等输入框解除禁用再聚焦
   useEffect(() => {
@@ -152,7 +183,8 @@ export function GitChangesView({
       disabled ||
       unavailable ||
       busy !== null ||
-      view !== 'changes'
+      view !== 'changes' ||
+      inCommitMode
     )
       return;
     let active = true;
@@ -187,7 +219,17 @@ export function GitChangesView({
       window.clearInterval(timer);
       window.removeEventListener('focus', onFocus);
     };
-  }, [panelVisible, request, selected, historyVersion, disabled, unavailable, view, busy]);
+  }, [
+    panelVisible,
+    request,
+    selected,
+    historyVersion,
+    disabled,
+    unavailable,
+    view,
+    busy,
+    inCommitMode,
+  ]);
 
   const perform = async (
     label: string,
@@ -401,6 +443,21 @@ export function GitChangesView({
           key={`${status.head}:${historyVersion}`}
           request={request}
           head={status.head}
+          tree={tree}
+          onToggleTree={() => setTree((value) => !value)}
+          selectedCommit={commitSelection?.commit ?? null}
+          onSelectCommit={selectCommit}
+          commitPath={commitSelection?.path ?? null}
+          onSelectCommitPath={selectCommitPath}
+          onOpenCommitDiff={openCommitDiff}
+        />
+      ) : commitSelection ? (
+        <GitCommitChangesPanel
+          request={request}
+          commit={commitSelection.commit}
+          path={commitSelection.path}
+          onSelectPath={selectCommitPath}
+          onExit={exitCommitMode}
           tree={tree}
           onToggleTree={() => setTree((value) => !value)}
         />

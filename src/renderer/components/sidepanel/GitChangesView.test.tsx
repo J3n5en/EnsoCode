@@ -14,6 +14,9 @@ const harness = vi.hoisted(() => ({
     discard: vi.fn(),
     stage: vi.fn(),
     unstage: vi.fn(),
+    history: vi.fn(),
+    commitFiles: vi.fn(),
+    commitDiff: vi.fn(),
   },
   sessions: {
     activeId: 'a' as string | null,
@@ -128,8 +131,23 @@ vi.mock('./GitCommitAiButton', () => ({
     </>
   ),
 }));
-vi.mock('./GitDiffPreview', () => ({ GitDiffPreview: () => null }));
-vi.mock('./GitHistoryView', () => ({ GitHistoryView: () => null }));
+vi.mock('./GitDiffPreview', () => ({
+  GitDiffPreview: ({
+    result,
+  }: {
+    result?: {
+      ok: boolean;
+      path?: string;
+      oldText?: string;
+      newText?: string;
+    } | null;
+  }) =>
+    result?.ok ? (
+      <div
+        data-git-diff={`${result.path ?? ''}:${result.oldText ?? ''}->${result.newText ?? ''}`}
+      />
+    ) : null,
+}));
 vi.mock('./GitPanelLayout', () => ({
   GitPanelLayout: ({
     navigation,
@@ -191,8 +209,21 @@ vi.mock('./GitFileList', () => ({
   GitFileViewToggle: () => null,
 }));
 vi.mock('./GitFileRow', () => ({
-  GitFileRow: ({ file, onSelect }: { file: GitFile; onSelect: () => void }) => (
-    <button type="button" data-git-file={file.path} onClick={onSelect} />
+  GitFileRow: ({
+    file,
+    selected,
+    onSelect,
+  }: {
+    file: GitFile;
+    selected?: boolean;
+    onSelect: () => void;
+  }) => (
+    <button
+      type="button"
+      data-git-file={file.path}
+      data-selected={selected ? 'true' : undefined}
+      onClick={onSelect}
+    />
   ),
 }));
 
@@ -253,6 +284,11 @@ beforeEach(() => {
   harness.git.discard.mockReset().mockResolvedValue({ ok: true });
   harness.git.stage.mockReset().mockResolvedValue({ ok: true });
   harness.git.unstage.mockReset().mockResolvedValue({ ok: true });
+  harness.git.history.mockReset().mockResolvedValue({ ok: true, commits: [], hasMore: false });
+  harness.git.commitFiles.mockReset().mockResolvedValue({ ok: true, files: [] });
+  harness.git.commitDiff
+    .mockReset()
+    .mockResolvedValue({ ok: true, path: 'src/x.ts', oldText: 'a', newText: 'b' });
   harness.git.fileDiff
     .mockReset()
     .mockResolvedValue({ ok: true, path: 'src/x.ts', oldText: 'a', newText: 'b' });
@@ -805,5 +841,123 @@ describe('GitChangesView 应用里修不好的读取失败不再定时读 Git', 
     const before = reads();
     await ticks(3);
     expect(reads()).toEqual({ status: before.status + 3, fileDiff: before.fileDiff + 3 });
+  });
+});
+
+describe('GitChangesView 查看提交 diff', () => {
+  const commitEntry = (hash: string, subject = `subject ${hash}`) => ({
+    hash,
+    parents: [],
+    subject,
+    author: 'someone',
+    date: '2024-03-01T00:00:00.000Z',
+    refs: [],
+  });
+  const tabByText = (text: string) =>
+    [...container.querySelectorAll('[role="tab"]')].find(
+      (element) => element.textContent?.trim() === text
+    ) as HTMLElement | undefined;
+  const switchToHistory = async () => {
+    harness.git.history.mockResolvedValue({
+      ok: true,
+      commits: [commitEntry('c2', 'second'), commitEntry('c1', 'first')],
+      hasMore: false,
+    });
+    await click(tabByText('History') ?? null);
+    await act(async () => {});
+  };
+
+  it('点 History 行尾入口切到 Changes，显示该提交的文件与该文件的 diff', async () => {
+    harness.git.commitFiles.mockResolvedValue({
+      ok: true,
+      files: [
+        { path: 'src/a.ts', status: 'modified' },
+        { path: 'src/b.ts', status: 'added' },
+      ],
+    });
+    harness.git.commitDiff.mockResolvedValue({
+      ok: true,
+      path: 'src/a.ts',
+      oldText: 'old a',
+      newText: 'new a',
+    });
+    await render();
+    await switchToHistory();
+    expect(tabByText('History')?.getAttribute('aria-selected')).toBe('true');
+
+    await click(q('[data-git-open-diff="c2"]'));
+    await act(async () => {});
+    expect(tabByText('Changes')?.getAttribute('aria-selected')).toBe('true');
+    expect(q('[data-git-commit-diff="c2"]')).not.toBeNull();
+    expect(harness.git.commitFiles).toHaveBeenCalledWith({
+      conversationId: 'a',
+      projectId: 'project',
+      hash: 'c2',
+    });
+    expect(harness.git.commitDiff).toHaveBeenCalledWith({
+      conversationId: 'a',
+      projectId: 'project',
+      hash: 'c2',
+      path: 'src/a.ts',
+    });
+    expect(q('[data-git-file="src/b.ts"]')).not.toBeNull();
+    expect(q('[data-git-file="src/a.ts"]')?.dataset.selected).toBe('true');
+    expect(q('[data-git-diff]')?.getAttribute('data-git-diff')).toBe('src/a.ts:old a->new a');
+  });
+
+  it('从工作区模式跳转后能回到工作区，原来的选中文件与 diff 还在', async () => {
+    harness.git.status.mockResolvedValue(statusWith([{ path: 'src/x.ts', status: 'modified' }]));
+    harness.git.commitFiles.mockResolvedValue({
+      ok: true,
+      files: [{ path: 'src/a.ts', status: 'modified' }],
+    });
+    await render();
+    await click(q('[data-git-file="src/x.ts"]'));
+    expect(q('[data-git-file="src/x.ts"]')?.dataset.selected).toBe('true');
+    expect(q('[data-git-diff]')?.getAttribute('data-git-diff')).toBe('src/x.ts:a->b');
+
+    await switchToHistory();
+    await click(q('[data-git-open-diff="c2"]'));
+    await act(async () => {});
+    expect(q('[data-git-commit-diff="c2"]')).not.toBeNull();
+
+    await click(q('[data-git-back-to-working-tree]'));
+    await act(async () => {});
+    expect(q('[data-git-commit-diff]')).toBeNull();
+    expect(q('[data-git-group="unstaged"]')).not.toBeNull();
+    expect(q('[data-git-file="src/x.ts"]')?.dataset.selected).toBe('true');
+    expect(q('[data-git-diff]')?.getAttribute('data-git-diff')).toBe('src/x.ts:a->b');
+  });
+
+  it('History 展开行与 Changes commit 模式共用选中态：切到 Changes 直接显示，切回 History 仍选中', async () => {
+    harness.git.commitFiles.mockResolvedValue({
+      ok: true,
+      files: [{ path: 'src/a.ts', status: 'modified' }],
+    });
+    harness.git.commitDiff.mockResolvedValue({
+      ok: true,
+      path: 'src/a.ts',
+      oldText: 'old',
+      newText: 'new',
+    });
+    await render();
+    await switchToHistory();
+
+    await click(q('[data-commit-hash="c2"] button[aria-expanded]'));
+    await act(async () => {});
+    expect(q('[data-commit-hash="c2"] button[aria-expanded]')?.getAttribute('aria-expanded')).toBe(
+      'true'
+    );
+
+    await click(tabByText('Changes') ?? null);
+    await act(async () => {});
+    expect(q('[data-git-commit-diff="c2"]')).not.toBeNull();
+    expect(q('[data-git-diff]')?.getAttribute('data-git-diff')).toBe('src/a.ts:old->new');
+
+    await click(tabByText('History') ?? null);
+    await act(async () => {});
+    expect(q('[data-commit-hash="c2"] button[aria-expanded]')?.getAttribute('aria-expanded')).toBe(
+      'true'
+    );
   });
 });
