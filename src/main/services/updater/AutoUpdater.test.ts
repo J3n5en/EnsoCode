@@ -1052,3 +1052,31 @@ describe('下载失败退避与上限', () => {
     }
   });
 });
+
+describe('原生安装器报错不算下载失败', () => {
+  const version = '0.3.16-beta.57';
+
+  it('字节下完、交给 Squirrel 后的报错不记下载失败，也不显示「网络不稳定」', async () => {
+    const service = await freshService(false);
+    m.handlers.get('update-available')?.({ version });
+    // 前两次是真的下载失败：累加计数，但还没到上限
+    m.handlers.get('error')?.(new Error('net::ERR_CONNECTION_RESET'));
+    m.handlers.get('error')?.(new Error('net::ERR_CONNECTION_RESET'));
+    expect(readUpdateRetry(m.userData)).toMatchObject({ version, failures: 2 });
+
+    // 第三次字节下完，交给 Squirrel 后拒装（签名不匹配）
+    progress(100);
+    m.handlers.get('error')?.(new Error('Code signature at URL did not pass validation'));
+    expect(readUpdateRetry(m.userData)).toBeNull();
+    expect(m.sent.at(-1)).toMatchObject({ status: 'error' });
+    expect(m.sent.at(-1)?.downloadRetryExhausted).toBeUndefined();
+
+    // 反复遇到安装器拒装也不该累加到上限、显示「网络不稳定」
+    progress(100);
+    m.handlers.get('error')?.(new Error('Code signature at URL did not pass validation'));
+    progress(100);
+    m.handlers.get('error')?.(new Error('Code signature at URL did not pass validation'));
+    expect(readUpdateRetry(m.userData)).toBeNull();
+    expect(m.sent.at(-1)?.downloadRetryExhausted).toBeUndefined();
+  });
+});
