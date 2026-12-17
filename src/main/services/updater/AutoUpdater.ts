@@ -367,7 +367,8 @@ class AutoUpdaterService {
   private beginHandoff(): void {
     this.handoffsInFlight += 1;
     this.downloadTransferred = -1;
-    this.downloadBytesComplete = false;    this.armStallWatchdog();
+    this.downloadBytesComplete = false;
+    // 看门狗在收到第一条下载进度时才起：缓存命中没有 download-progress，不能把交给 Squirrel 解档算成停滞
   }
 
   /** 这次交接有结果了（原生安装器收下，或下载/交接报错） */
@@ -472,8 +473,7 @@ class AutoUpdaterService {
 
   /** 退避等待最长不超过常规检查间隔（退避上限），用单调时钟计时 */
   private armRetryDue(remainingMs: number): void {
-    this.retryDueAt =
-      performance.now() + Math.min(Math.max(remainingMs, 0), CHECK_INTERVAL_MS);
+    this.retryDueAt = performance.now() + Math.min(Math.max(remainingMs, 0), CHECK_INTERVAL_MS);
   }
 
   /** 退避到点后再自动试一次；到上限后 runScheduledCheck 只做版本复查，不会自动重下这一版 */

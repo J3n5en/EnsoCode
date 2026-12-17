@@ -1057,7 +1057,7 @@ describe('原生安装器报错不算下载失败', () => {
   const version = '0.3.16-beta.57';
 
   it('字节下完、交给 Squirrel 后的报错不记下载失败，也不显示「网络不稳定」', async () => {
-    const service = await freshService(false);
+    await freshService(false);
     m.handlers.get('update-available')?.({ version });
     // 前两次是真的下载失败：累加计数，但还没到上限
     m.handlers.get('error')?.(new Error('net::ERR_CONNECTION_RESET'));
