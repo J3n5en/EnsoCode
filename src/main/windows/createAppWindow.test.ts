@@ -242,6 +242,25 @@ describe('createAppWindow BaseWindow & dynamic transparency', () => {
     }
   });
 
+  it('ENSO_VERIFY_SHOW=1 时主窗口上屏，但不聚焦', () => {
+    process.env.ENSO_VERIFY = '1';
+    process.env.ENSO_VERIFY_SHOW = '1';
+    try {
+      const win = createAppWindow({
+        entry: 'index',
+        width: 1200,
+        height: 800,
+        pinWorkbenchView: true,
+      });
+      expect(mocks.browserWindows[0]?.options.show).toBe(false);
+      expect(win.show).toHaveBeenCalled();
+      expect(win.focus).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.ENSO_VERIFY;
+      delete process.env.ENSO_VERIFY_SHOW;
+    }
+  });
+
   it('keeps non-pinned secondary windows as BrowserWindow and registers windowFromWebContents', () => {
     const win = createAppWindow({
       entry: 'pdf',
