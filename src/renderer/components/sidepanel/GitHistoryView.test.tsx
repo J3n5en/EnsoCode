@@ -324,6 +324,40 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     const strip = graphButton.previousElementSibling as HTMLElement | null;
     expect(strip?.querySelector('svg')).not.toBeNull();
   });
+
+  it('窄列表里多个 ref 只留一个徽标，其余收进 +N，提交标题保持可见', async () => {
+    servePages([
+      [
+        commit(
+          'c2',
+          ['c1'],
+          [
+            { kind: 'head', name: 'HEAD' },
+            { kind: 'local', name: 'main' },
+            { kind: 'tag', name: 'v1.2.3' },
+            { kind: 'remote', name: 'origin/main' },
+          ]
+        ),
+      ],
+    ]);
+    await render();
+    const button = qa('button[aria-expanded]')[0] as HTMLElement;
+    const row = button.parentElement as HTMLElement;
+    Object.defineProperty(row, 'clientWidth', { configurable: true, get: () => 280 });
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+    });
+
+    const badges = [...button.querySelectorAll('[data-git-ref]')].map(
+      (element) => element.textContent
+    );
+    expect(badges).toEqual(['HEAD']);
+    expect(button.querySelector('[data-git-refs-more]')?.textContent).toBe('+3');
+    expect(button.querySelector('[data-git-refs-more]')?.getAttribute('aria-label')).toContain(
+      'origin/main'
+    );
+    expect(button.textContent).toContain('subject c2');
+  });
 });
 
 /** 假 ResizeObserver：行高由测试喂进来，模拟真实测量 */

@@ -371,6 +371,27 @@ describe('Git 版本管理', () => {
     expect(commits[1].refs).toEqual([{ kind: 'tag', name: 'v2.0.0' }]);
   });
 
+  it('用户把 log.excludeDecoration 设成 refs/* 时，历史仍显示 HEAD、分支和 tag', async () => {
+    const repository = await GitRepository.open(repo);
+    writeFileSync(join(repo, 'a.txt'), 'tip\n');
+    await repository.stage();
+    await repository.commit('tip');
+    const tip = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'tag', 'v1.0.0');
+    git(repo, 'update-ref', 'refs/remotes/origin/main', tip);
+    git(repo, 'config', 'log.excludeDecoration', 'refs/*');
+
+    const result = await repository.history();
+    expect(result.ok).toBe(true);
+    const commits = result.ok ? result.commits : [];
+    expect(commits[0].refs).toEqual([
+      { kind: 'head', name: 'HEAD' },
+      { kind: 'local', name: 'main' },
+      { kind: 'tag', name: 'v1.0.0' },
+      { kind: 'remote', name: 'origin/main' },
+    ]);
+  });
+
   it('重命名按删除与新增列出，两边均可全部取消暂存', async () => {
     writeFileSync(join(repo, 'old name.txt'), 'content\n');
     git(repo, 'add', '.');
