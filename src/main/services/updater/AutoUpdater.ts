@@ -101,6 +101,8 @@ class AutoUpdaterService {
   /** 下载停滞看门狗：transferred 一段时间没变就取消这次下载 */
   private stallTimer: NodeJS.Timeout | null = null;
   private downloadTransferred = -1;
+  /** 字节已下完、正交给原生安装器：之后的报错不属于下载失败 */
+  private downloadBytesComplete = false;
   /** 当前这次下载的取消句柄（手动下载自己建的，或自动下载时 electron-updater 给的） */
   private cancelToken: electronUpdater.CancellationToken | null = null;
   private retryTimer: NodeJS.Timeout | null = null;
@@ -220,13 +222,14 @@ class AutoUpdaterService {
           : undefined;
       const targetVersion = this.superseded?.to ?? this.availableInfo?.version;
       const wasDownloaded = this.updateDownloaded;
+      const installerStage = installing || wasDownloaded || this.downloadBytesComplete;
       // 重新下载新版本失败：这一轮不再是「重新下载」，状态交给下面的错误提示
       this.superseded = undefined;
       // 下载完成之后检查已停，错误只会来自原生安装器（如 Squirrel 校验签名失败）：
       // 已下载的包装不上，撤掉待重启状态，否则错误被 downloaded 吞掉、「重启更新」点了没反应
       if (this.updateDownloaded && !installing) this.dropDownloadedUpdate();
       // 检查/下载失败记一次账并退避；安装器拒装、渠道元数据缺失各有自己的处理
-      if (!installing && !wasDownloaded && errorKind !== 'channel-metadata-missing') {
+      if (!installerStage && errorKind !== 'channel-metadata-missing') {
         this.recordAttemptFailure(targetVersion);
       }
       this.sendStatus({
@@ -234,7 +237,7 @@ class AutoUpdaterService {
         error: error.message,
         ...(errorKind ? { errorKind } : {}),
         ...(manualInstall ? { manualInstall } : {}),
-        ...(this.isRetryExhausted() ? { downloadRetryExhausted: true } : {}),
+        ...(!installerStage && this.isRetryExhausted() ? { downloadRetryExhausted: true } : {}),
       });
       if (errorKind === 'channel-metadata-missing') this.scheduleChannelFileRetry();
       if (installing) this.recoverFailedInstall(error.message);
@@ -362,6 +365,7 @@ class AutoUpdaterService {
   private beginHandoff(): void {
     this.handoffsInFlight += 1;
     this.downloadTransferred = -1;
+    this.downloadBytesComplete = false;
     this.armStallWatchdog();
   }
 
@@ -375,6 +379,11 @@ class AutoUpdaterService {
     // 字节已经下完：之后交给原生安装器不再有进度事件，不能当成网络停滞
     if (total > 0 && transferred >= total) {
       this.clearStallWatchdog();
+      if (!this.downloadBytesComplete) {
+        this.downloadBytesComplete = true;
+        // 下载本身已经成功，之前失败攒下的退避记账清零；之后安装器再报错也不算下载失败
+        this.resetRetry();
+      }
       return;
     }
     if (transferred !== this.downloadTransferred) {
