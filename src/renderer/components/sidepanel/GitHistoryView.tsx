@@ -2,6 +2,7 @@ import type { GitHistoryEntry, GitRequest } from '@shared/types/git';
 import { ChevronDown, FileDiff, Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
+import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui/tooltip';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { GitDiffPreview } from './GitDiffPreview';
@@ -11,23 +12,63 @@ import {
   GitHistoryGraphStrip,
   GitHistoryGraphTail,
   GitHistoryGraphThrough,
-  gitGraphStripWidth,
 } from './GitHistoryGraphLanes';
 import { GitHistoryRefBadges } from './GitHistoryRefBadges';
 import { GitPanelLayout } from './GitPanelLayout';
-import { buildGitGraph } from './gitHistoryGraph';
+import { buildGitGraph, hasHeadRef } from './gitHistoryGraph';
 import { useCommitData } from './useCommitData';
 import { virtualSlots, virtualWindow } from './virtualWindow';
 
-/** 还没量到的行按这个高度估：取实测的收起行高度，估算偏差越大滚动越容易抖 */
-const ROW_HEIGHT_ESTIMATE = 43;
+/** 还没量到的行按这个高度估：列表收起行实测 43，图表单行收起 30（h-7 + 2px 行距） */
+const ROW_HEIGHT_ESTIMATES = { list: 43, graph: 30 } as const;
 /** 可视窗口上下各多渲染几行：快速滚动时新行已经在 DOM 里，不会闪出空白 */
 const ROW_OVERSCAN = 6;
 
 type Viewport = { scrollTop: number; height: number };
 
-/** 行高按「提交 + 是否展开」记：收起时量到的高度不会被展开时的高度盖掉，反之亦然 */
-const heightKey = (hash: string, expanded: boolean) => (expanded ? `${hash}:open` : hash);
+/** 行高按「提交 + 视图 + 是否展开」记：各视图、展开/收起之间不会互相盖掉量到的高度 */
+const heightKey = (hash: string, view: 'list' | 'graph', expanded: boolean) =>
+  `${hash}:${view}:${expanded ? 'open' : 'closed'}`;
+
+/** 图表行的悬停提示，格式对齐 EnsoAI 的提交图提示 */
+export function GitHistoryTooltipContent({ commit }: { commit: GitHistoryEntry }) {
+  const { t } = useI18n();
+  return (
+    <div className="space-y-1.5 whitespace-pre-wrap text-xs">
+      <div className="flex items-center gap-2">
+        <span className="text-muted-foreground">Hash:</span>
+        <span className="font-mono">{commit.hash.slice(0, 8)}</span>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="text-muted-foreground">Author:</span>
+        <span>{commit.author}</span>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className="text-muted-foreground">Date:</span>
+        <span>{new Date(commit.date).toLocaleString()}</span>
+      </div>
+      <div className="mt-1 border-border/50 border-t pt-1.5">
+        <span className="text-muted-foreground">{t('Message')}:</span>
+        <p className="mt-0.5 break-words">{commit.subject}</p>
+      </div>
+      {commit.refs.length > 0 && (
+        <div className="mt-1 border-border/50 border-t pt-1.5">
+          <span className="text-muted-foreground">References:</span>
+          <div className="mt-1 flex flex-wrap gap-1">
+            {commit.refs.map((ref) => (
+              <span
+                key={`${ref.kind}:${ref.name}`}
+                className="inline-flex items-center gap-1 rounded-sm bg-muted/60 px-1 py-0.5"
+              >
+                <span>{ref.name}</span>
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function GitHistoryView({
   request,
@@ -74,9 +115,15 @@ export function GitHistoryView({
   );
   // 分页追加到 commits 后整段重算：算法只看向前的历史，所以每页已有行的泳道不会变
   const graph = useMemo(() => buildGitGraph(commits), [commits]);
+  /** 所有行共用一份最大列数，泳道列宽才不会每行抖动 */
+  const maxColumns = useMemo(
+    () => graph.reduce((max, row) => Math.max(max, row.columns), 0),
+    [graph]
+  );
+  const estimate = ROW_HEIGHT_ESTIMATES[view];
 
-  // 虚拟滚动：只渲染可视窗口，行高靠量。列表和图表共用这一套，
-  // 所以切标签不动滚动位置，两个标签的窗口也总在同一批提交上。
+  // 虚拟滚动：只渲染可视窗口，行高靠量。列表和图表共用同一套计算，
+  // 切标签不动滚动位置；两边的估算行高不同（列表 43 / 图表 30），行高按视图分开记。
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const rowObserver = useRef<ResizeObserver | null>(null);
   const [rowHeights, setRowHeights] = useState<ReadonlyMap<string, number>>(new Map());
@@ -142,9 +189,9 @@ export function GitHistoryView({
   const heights = useMemo(
     () =>
       commits.map((commit) =>
-        rowHeights.get(heightKey(commit.hash, selectedCommit?.hash === commit.hash))
+        rowHeights.get(heightKey(commit.hash, view, selectedCommit?.hash === commit.hash))
       ),
-    [commits, rowHeights, selectedCommit]
+    [commits, rowHeights, selectedCommit, view]
   );
   const focusedIndex = focusedHash
     ? commits.findIndex((commit) => commit.hash === focusedHash)
@@ -160,7 +207,7 @@ export function GitHistoryView({
   const visible = virtualWindow({
     count: commits.length,
     heights,
-    estimate: ROW_HEIGHT_ESTIMATE,
+    estimate,
     scrollTop: viewport.scrollTop,
     viewport: viewport.height,
     overscan: ROW_OVERSCAN,
@@ -205,9 +252,8 @@ export function GitHistoryView({
     if (selectedIndex === -1 || viewport.height <= 0) return;
     restoredRef.current = true;
     let top = 0;
-    for (let index = 0; index < selectedIndex; index += 1)
-      top += heights[index] ?? ROW_HEIGHT_ESTIMATE;
-    const height = heights[selectedIndex] ?? ROW_HEIGHT_ESTIMATE;
+    for (let index = 0; index < selectedIndex; index += 1) top += heights[index] ?? estimate;
+    const height = heights[selectedIndex] ?? estimate;
     const bottom = viewport.scrollTop + viewport.height;
     if (top >= viewport.scrollTop && top + height <= bottom) return;
     const node = scrollRef.current;
@@ -215,7 +261,7 @@ export function GitHistoryView({
     const next = Math.max(0, top - Math.floor(viewport.height / 3));
     node.scrollTop = next;
     setViewport((previous) => ({ ...previous, scrollTop: next }));
-  }, [selectedHash, selectedIndex, viewport, heights]);
+  }, [selectedHash, selectedIndex, viewport, heights, estimate]);
 
   return (
     <GitPanelLayout
@@ -268,54 +314,117 @@ export function GitHistoryView({
               const commit = commits[index];
               const expanded = selectedCommit?.hash === commit.hash;
               const row = view === 'graph' ? graph[index] : null;
-              const strip = row ? gitGraphStripWidth(row.columns) : 0;
+              const toggle = () => onSelectCommit(expanded ? null : commit);
+              const graphButtonProps = {
+                type: 'button' as const,
+                'aria-expanded': expanded,
+                'aria-controls': expanded ? `${id}-${commit.hash}` : undefined,
+                className: cn(
+                  'group flex h-7 min-w-0 flex-1 items-center gap-1.5 px-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring',
+                  expanded ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50'
+                ),
+                onClick: toggle,
+              };
+              const graphStrip = row ? (
+                <GitHistoryGraphStrip
+                  row={row}
+                  maxColumns={maxColumns}
+                  isHead={hasHeadRef(commit.refs)}
+                  isSelected={expanded}
+                />
+              ) : null;
+              const graphRowContent = (
+                <>
+                  {graphStrip}
+                  <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-xs">
+                    <GitHistoryRefBadges refs={commit.refs} rowWidth={rowWidth} />
+                    <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
+                  </span>
+                </>
+              );
+              const filesContent = filesLoading ? (
+                <p className="px-2 py-3 text-xs text-muted-foreground">{t('Loading...')}</p>
+              ) : filesError ? (
+                <p role="alert" className="px-2 py-3 text-xs text-destructive">
+                  {t(filesError)}
+                </p>
+              ) : files.length === 0 ? (
+                <p className="px-2 py-3 text-xs text-muted-foreground">
+                  {t('No file changes in this commit.')}
+                </p>
+              ) : (
+                <GitFileList key={commit.hash} files={files} tree={tree}>
+                  {(file) => (
+                    <GitFileRow
+                      file={file}
+                      showDirectory={!tree}
+                      selected={commitPath === file.path}
+                      onSelect={() => {
+                        if (commitPath === file.path) return;
+                        onSelectCommitPath(file.path);
+                      }}
+                    />
+                  )}
+                </GitFileList>
+              );
               return (
                 <div
                   key={commit.hash}
                   ref={measureRow}
                   data-commit-hash={commit.hash}
-                  data-height-key={heightKey(commit.hash, expanded)}
-                  className={row ? 'relative' : undefined}
+                  data-height-key={heightKey(commit.hash, view, expanded)}
+                  className={row ? 'relative pb-0.5' : undefined}
                 >
                   {/* 穿行整行的线要盖住下面展开的改动文件，所以挂在行容器上 */}
                   {row && <GitHistoryGraphThrough row={row} />}
                   <div className="flex min-w-0 items-stretch">
-                    {row && <GitHistoryGraphStrip row={row} />}
-                    <button
-                      type="button"
-                      aria-expanded={expanded}
-                      aria-controls={expanded ? `${id}-${commit.hash}` : undefined}
-                      className={cn(
-                        'flex min-w-0 items-start gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring',
-                        'flex-1',
-                        expanded && 'bg-brand/10 dark:bg-brand/15'
-                      )}
-                      title={`${commit.subject}\n${commit.hash}\n${commit.author} · ${commit.date}`}
-                      onClick={() => {
-                        onSelectCommit(expanded ? null : commit);
-                      }}
-                    >
-                      <ChevronDown
-                        aria-hidden="true"
+                    {row ? (
+                      <Tooltip>
+                        <TooltipTrigger {...graphButtonProps}>{graphRowContent}</TooltipTrigger>
+                        <TooltipPopup
+                          className="max-w-md"
+                          side="right"
+                          align="start"
+                          sideOffset={4}
+                        >
+                          <GitHistoryTooltipContent commit={commit} />
+                        </TooltipPopup>
+                      </Tooltip>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-expanded={expanded}
+                        aria-controls={expanded ? `${id}-${commit.hash}` : undefined}
                         className={cn(
-                          'mt-0.5 size-3.5 shrink-0 text-muted-foreground',
-                          !expanded && '-rotate-90'
+                          'flex min-w-0 items-start gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring',
+                          'flex-1',
+                          expanded && 'bg-brand/10 dark:bg-brand/15'
                         )}
-                      />
-                      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className="flex min-w-0 items-center gap-1.5 text-xs">
-                          <GitHistoryRefBadges refs={commit.refs} rowWidth={rowWidth} />
-                          <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
+                        title={`${commit.subject}\n${commit.hash}\n${commit.author} · ${commit.date}`}
+                        onClick={toggle}
+                      >
+                        <ChevronDown
+                          aria-hidden="true"
+                          className={cn(
+                            'mt-0.5 size-3.5 shrink-0 text-muted-foreground',
+                            !expanded && '-rotate-90'
+                          )}
+                        />
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span className="flex min-w-0 items-center gap-1.5 text-xs">
+                            <GitHistoryRefBadges refs={commit.refs} rowWidth={rowWidth} />
+                            <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
+                          </span>
+                          <span className="flex min-w-0 gap-2 text-[11px] text-muted-foreground">
+                            <span className="shrink-0 font-mono">{commit.hash.slice(0, 7)}</span>
+                            <span className="min-w-0 flex-1 truncate">{commit.author}</span>
+                            <time className="shrink-0" dateTime={commit.date}>
+                              {new Date(commit.date).toLocaleDateString()}
+                            </time>
+                          </span>
                         </span>
-                        <span className="flex min-w-0 gap-2 text-[11px] text-muted-foreground">
-                          <span className="shrink-0 font-mono">{commit.hash.slice(0, 7)}</span>
-                          <span className="min-w-0 flex-1 truncate">{commit.author}</span>
-                          <time className="shrink-0" dateTime={commit.date}>
-                            {new Date(commit.date).toLocaleDateString()}
-                          </time>
-                        </span>
-                      </span>
-                    </button>
+                      </button>
+                    )}
                     <Button
                       type="button"
                       variant="ghost"
@@ -329,40 +438,24 @@ export function GitHistoryView({
                       <FileDiff aria-hidden="true" className="size-3.5" />
                     </Button>
                   </div>
-                  {expanded && (
-                    <div className="relative py-1" style={row ? { paddingLeft: strip } : undefined}>
-                      {row && <GitHistoryGraphTail row={row} />}
-                      <div id={`${id}-${commit.hash}`} className="ml-3 border-l pl-1">
-                        {filesLoading ? (
-                          <p className="px-2 py-3 text-xs text-muted-foreground">
-                            {t('Loading...')}
-                          </p>
-                        ) : filesError ? (
-                          <p role="alert" className="px-2 py-3 text-xs text-destructive">
-                            {t(filesError)}
-                          </p>
-                        ) : files.length === 0 ? (
-                          <p className="px-2 py-3 text-xs text-muted-foreground">
-                            {t('No file changes in this commit.')}
-                          </p>
-                        ) : (
-                          <GitFileList key={commit.hash} files={files} tree={tree}>
-                            {(file) => (
-                              <GitFileRow
-                                file={file}
-                                showDirectory={!tree}
-                                selected={commitPath === file.path}
-                                onSelect={() => {
-                                  if (commitPath === file.path) return;
-                                  onSelectCommitPath(file.path);
-                                }}
-                              />
-                            )}
-                          </GitFileList>
-                        )}
+                  {expanded &&
+                    (row ? (
+                      <div className="relative px-3 pb-2">
+                        <GitHistoryGraphTail row={row} />
+                        <div
+                          id={`${id}-${commit.hash}`}
+                          className="mt-1 space-y-0.5 rounded-sm bg-muted/30 p-1"
+                        >
+                          {filesContent}
+                        </div>
                       </div>
-                    </div>
-                  )}
+                    ) : (
+                      <div className="relative py-1">
+                        <div id={`${id}-${commit.hash}`} className="ml-3 border-l pl-1">
+                          {filesContent}
+                        </div>
+                      </div>
+                    ))}
                 </div>
               );
             })}

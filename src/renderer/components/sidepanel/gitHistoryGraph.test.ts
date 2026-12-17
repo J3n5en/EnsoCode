@@ -1,5 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { buildGitGraph, type GitGraphRow } from './gitHistoryGraph';
+import {
+  GIT_GRAPH_COLORS,
+  GIT_GRAPH_LANE_OFFSET,
+  GIT_GRAPH_LANE_WIDTH,
+  GIT_GRAPH_MIN_STRIP_WIDTH,
+  gitGraphColor,
+  gitGraphLaneCenter,
+  gitGraphLanePath,
+  gitGraphStripWidth,
+} from './GitHistoryGraphLanes';
+import { buildGitGraph, type GitGraphRow, hasHeadRef } from './gitHistoryGraph';
 
 /** 用「hash:父1 父2」写历史，按新 → 旧排列，和 git log 的输出顺序一致 */
 const history = (...lines: string[]) =>
@@ -158,5 +168,58 @@ describe('buildGitGraph 边界输入', () => {
 
     expect(rows[0].segments).toEqual([{ from: null, to: 0, color: 0 }]);
     expect(rows[0].columns).toBe(1);
+  });
+});
+
+describe('泳道配色与几何常量', () => {
+  it('配色是 EnsoAI 的 8 色，顺序固定，索引超过 8 后回绕', () => {
+    expect(GIT_GRAPH_COLORS).toEqual([
+      'var(--color-blue-500)',
+      'var(--color-violet-700)',
+      '#EA5C00',
+      '#FFB000',
+      '#DC267F',
+      '#994F00',
+      '#40B0A6',
+      '#B66DFF',
+    ]);
+    expect(gitGraphColor(0)).toBe('var(--color-blue-500)');
+    expect(gitGraphColor(7)).toBe('#B66DFF');
+    expect(gitGraphColor(8)).toBe(gitGraphColor(0));
+    expect(gitGraphColor(9)).toBe(gitGraphColor(1));
+    expect(gitGraphColor(15)).toBe(gitGraphColor(7));
+  });
+
+  it('列宽 11，列中心 x = 6 + column * 11', () => {
+    expect(GIT_GRAPH_LANE_WIDTH).toBe(11);
+    expect(GIT_GRAPH_LANE_OFFSET).toBe(6);
+    expect(GIT_GRAPH_MIN_STRIP_WIDTH).toBe(22);
+    expect(gitGraphLaneCenter(0)).toBe(6);
+    expect(gitGraphLaneCenter(1)).toBe(17);
+    expect(gitGraphLaneCenter(2)).toBe(28);
+  });
+
+  it('泳道列宽取全局最大列数：max(22, 6 + (maxColumns - 1) * 11 + 6)', () => {
+    expect(gitGraphStripWidth(1)).toBe(22);
+    expect(gitGraphStripWidth(2)).toBe(23);
+    expect(gitGraphStripWidth(3)).toBe(34);
+    expect(gitGraphStripWidth(0)).toBe(22);
+  });
+
+  it('泳道路径：同列画直线，换列画三次贝塞尔曲线', () => {
+    // 圆点往下同列
+    expect(gitGraphLanePath(null, 0, 0)).toBe('M 6 50 L 6 100');
+    // 上一行同列下来进圆点
+    expect(gitGraphLanePath(0, null, 0)).toBe('M 6 0 L 6 50');
+    // 圆点向右下分叉
+    expect(gitGraphLanePath(null, 1, 0)).toBe('M 6 50 C 6 75, 17 75, 17 100');
+    // 右侧泳道斜着并进左侧圆点
+    expect(gitGraphLanePath(1, null, 0)).toBe('M 17 0 C 17 25, 6 25, 6 50');
+  });
+
+  it('HEAD 标记按 refs 里的 head 类型识别', () => {
+    expect(hasHeadRef([{ kind: 'head' }])).toBe(true);
+    expect(hasHeadRef([{ kind: 'local' }, { kind: 'tag' }])).toBe(false);
+    expect(hasHeadRef([])).toBe(false);
   });
 });

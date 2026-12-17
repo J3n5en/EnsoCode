@@ -1,31 +1,61 @@
+import { Fragment } from 'react';
+import { cn } from '@/lib/utils';
 import type { GitGraphRow, GitGraphSegment } from './gitHistoryGraph';
 
 /** 每列泳道占的宽度 */
-const LANE_WIDTH = 12;
+export const GIT_GRAPH_LANE_WIDTH = 11;
+/** 第一列泳道中心到泳道列左边缘的距离 */
+export const GIT_GRAPH_LANE_OFFSET = 6;
+/** 泳道列的最小宽度 */
+export const GIT_GRAPH_MIN_STRIP_WIDTH = 22;
 
 /**
- * 泳道配色：中亮度、中等彩度，浅色和深色主题下都在背景之上看得清，
- * 相邻两列的色相拉开，merge 分叉出去的线一眼能和主线区分。
+ * 泳道配色（与 EnsoAI 同一套 8 色，索引按颜色号对 8 取模）。
+ * 前两个用主题变量，浅色和深色主题下都能看清。
  */
-const LANE_COLORS = [
-  'oklch(0.62 0.16 280)',
-  'oklch(0.68 0.15 45)',
-  'oklch(0.6 0.13 155)',
-  'oklch(0.64 0.15 235)',
-  'oklch(0.64 0.17 340)',
-  'oklch(0.62 0.13 100)',
-];
+export const GIT_GRAPH_COLORS = [
+  'var(--color-blue-500)',
+  'var(--color-violet-700)',
+  '#EA5C00',
+  '#FFB000',
+  '#DC267F',
+  '#994F00',
+  '#40B0A6',
+  '#B66DFF',
+] as const;
 
-function laneColor(color: number) {
-  return LANE_COLORS[color % LANE_COLORS.length];
+export function gitGraphColor(color: number) {
+  return GIT_GRAPH_COLORS[color % GIT_GRAPH_COLORS.length];
 }
 
-/** 泳道列占的宽度，列表行要用它让出位置 */
-export function gitGraphStripWidth(columns: number) {
-  return columns * LANE_WIDTH;
+/** 第 column 列泳道的中心 x（从左边缘算起） */
+export function gitGraphLaneCenter(column: number) {
+  return GIT_GRAPH_LANE_OFFSET + column * GIT_GRAPH_LANE_WIDTH;
 }
 
-const laneCenter = (column: number) => column * LANE_WIDTH + LANE_WIDTH / 2;
+/** 所有行共用同一份最大列数算出来的泳道列宽度 */
+export function gitGraphStripWidth(maxColumns: number) {
+  return Math.max(
+    GIT_GRAPH_MIN_STRIP_WIDTH,
+    GIT_GRAPH_LANE_OFFSET +
+      Math.max(0, maxColumns - 1) * GIT_GRAPH_LANE_WIDTH +
+      GIT_GRAPH_LANE_OFFSET
+  );
+}
+
+/**
+ * 一行里的泳道线路径：y 坐标是 0..100 的行内百分比空间，圆点中心在 50。
+ * 同列画直线，换列画三次贝塞尔曲线。
+ */
+export function gitGraphLanePath(from: number | null, to: number | null, dotLane: number) {
+  const x1 = gitGraphLaneCenter(from ?? dotLane);
+  const y1 = from === null ? 50 : 0;
+  const x2 = gitGraphLaneCenter(to ?? dotLane);
+  const y2 = to === null ? 50 : 100;
+  if (x1 === x2) return `M ${x1} ${y1} L ${x2} ${y2}`;
+  const midY = (y1 + y2) / 2;
+  return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+}
 
 /** 穿行整行的直线：从上一行同列下来、直接连到下一行同列 */
 const isThrough = (from: number | null, to: number | null) => from !== null && from === to;
@@ -37,8 +67,19 @@ function LaneStripe({ column, color }: { column: number; color: number }) {
   return (
     <span
       aria-hidden="true"
-      className="pointer-events-none absolute top-0 bottom-0 w-[1.5px] -translate-x-1/2"
-      style={{ left: laneCenter(column), backgroundColor: laneColor(color) }}
+      className="pointer-events-none absolute top-0 bottom-0 w-[2px] -translate-x-1/2"
+      style={{ left: gitGraphLaneCenter(column), backgroundColor: gitGraphColor(color) }}
+    />
+  );
+}
+
+/** 图表行底部 2px 行距上的连线桥，保持上下两行的线连续 */
+function LaneGapBridge({ column, color }: { column: number; color: number }) {
+  return (
+    <span
+      aria-hidden="true"
+      className="pointer-events-none absolute top-full h-0.5 w-[2px] -translate-x-1/2"
+      style={{ left: gitGraphLaneCenter(column), backgroundColor: gitGraphColor(color) }}
     />
   );
 }
@@ -63,12 +104,22 @@ export function GitHistoryGraphThrough({ row }: { row: GitGraphRow }) {
  * 泳道列：圆点、分叉、合流。高度跟着行首按钮拉伸，y 轴用百分比，
  * 所以字号变大时圆点仍在行首正中、分叉仍落在行首的上下边缘。
  */
-export function GitHistoryGraphStrip({ row }: { row: GitGraphRow }) {
-  const width = gitGraphStripWidth(row.columns);
-  const dot = laneCenter(row.lane);
+export function GitHistoryGraphStrip({
+  row,
+  maxColumns,
+  isHead = false,
+  isSelected = false,
+}: {
+  row: GitGraphRow;
+  maxColumns: number;
+  isHead?: boolean;
+  isSelected?: boolean;
+}) {
+  const width = gitGraphStripWidth(maxColumns);
+  const dot = gitGraphLaneCenter(row.lane);
 
   return (
-    <div className="relative shrink-0" style={{ width }}>
+    <div className="relative shrink-0 self-stretch" style={{ width }}>
       <svg
         aria-hidden="true"
         className="absolute inset-0 h-full w-full"
@@ -77,25 +128,46 @@ export function GitHistoryGraphStrip({ row }: { row: GitGraphRow }) {
       >
         {row.segments.map((segment) =>
           isThrough(segment.from, segment.to) ? null : (
-            <line
+            <path
               key={segmentKey(segment)}
-              x1={segment.from === null ? dot : laneCenter(segment.from)}
-              y1={segment.from === null ? 50 : 0}
-              x2={segment.to === null ? dot : laneCenter(segment.to)}
-              y2={segment.to === null ? 50 : 100}
-              stroke={laneColor(segment.color)}
-              strokeWidth={1.5}
+              d={gitGraphLanePath(segment.from, segment.to, row.lane)}
+              fill="none"
+              stroke={gitGraphColor(segment.color)}
+              strokeWidth={2}
               strokeLinecap="round"
               vectorEffect="non-scaling-stroke"
             />
           )
         )}
       </svg>
-      <span
+      <svg
         aria-hidden="true"
-        className="pointer-events-none absolute size-[7px] -translate-x-1/2 -translate-y-1/2 rounded-full"
-        style={{ left: dot, top: '50%', backgroundColor: laneColor(row.color) }}
-      />
+        className="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2"
+        style={{ left: dot, top: '50%' }}
+        viewBox="0 0 10 10"
+      >
+        <circle
+          cx={5}
+          cy={5}
+          r={4}
+          className={cn(
+            isHead && 'fill-background group-hover:fill-accent',
+            isHead && isSelected && 'fill-accent'
+          )}
+          fill={isHead ? undefined : gitGraphColor(row.color)}
+          stroke={gitGraphColor(row.color)}
+          strokeWidth={isHead ? 2 : 0}
+        />
+      </svg>
+      {row.segments.map((segment) =>
+        !isThrough(segment.from, segment.to) && segment.to !== null ? (
+          <LaneGapBridge
+            key={`gap-${segmentKey(segment)}`}
+            column={segment.to}
+            color={segment.color}
+          />
+        ) : null
+      )}
     </div>
   );
 }
@@ -109,7 +181,10 @@ export function GitHistoryGraphTail({ row }: { row: GitGraphRow }) {
     <>
       {row.segments.map((segment) =>
         segment.from === null && segment.to !== null ? (
-          <LaneStripe key={segmentKey(segment)} column={segment.to} color={segment.color} />
+          <Fragment key={segmentKey(segment)}>
+            <LaneStripe column={segment.to} color={segment.color} />
+            <LaneGapBridge column={segment.to} color={segment.color} />
+          </Fragment>
         ) : null
       )}
     </>

@@ -3,7 +3,7 @@ import { parseHTML } from 'linkedom';
 import { act, type ComponentProps, type ReactNode, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { GitHistoryView } from './GitHistoryView';
+import { GitHistoryTooltipContent, GitHistoryView } from './GitHistoryView';
 
 const harness = vi.hoisted(() => ({
   git: { history: vi.fn(), commitFiles: vi.fn(), commitDiff: vi.fn() },
@@ -145,23 +145,26 @@ async function render() {
 const qa = (selector: string) => [...container.querySelectorAll(selector)];
 const tab = (label: string) =>
   qa('[role="tab"]').find((element) => element.textContent === label) as HTMLElement | undefined;
-/** 只有泳道图是自绘 svg，行首的 chevron 是 lucide 图标（带 lucide class） */
-const graphRows = () => qa('svg:not(.lucide)');
-const linesOf = (row: number) => [...(graphRows()[row]?.querySelectorAll('line') ?? [])];
+/** 图表行的泳道线 svg：行里除了圆点小 svg（带 circle）之外的那个 svg */
+const graphRows = () =>
+  qa('svg:not(.lucide)').filter((svg) => svg.querySelector('circle') === null);
+const pathsOf = (row: number) =>
+  [...(graphRows()[row]?.querySelectorAll('path') ?? [])].map((path) => path.getAttribute('d'));
 const styleLeft = (element: Element | null | undefined) => {
   const style = element?.getAttribute('style') ?? '';
   return /left:\s*([^;]+)/.exec(style)?.[1]?.trim();
 };
-/** 提交圆点：泳道列里那个圆，位置用 left 标出第几列（列宽 12，第一列中心 6px） */
-const dotX = (row: number) =>
-  styleLeft(graphRows()[row]?.parentElement?.querySelector('span[aria-hidden="true"]'));
+const dotCircle = (row: number) =>
+  graphRows()[row]?.parentElement?.querySelector('circle') as SVGElement | null;
+/** 提交圆点：泳道列里那个 8px 圆，位置用 left 标出第几列（列宽 11，第一列中心 6px） */
+const dotX = (row: number) => styleLeft(dotCircle(row)?.parentElement);
 /** 展开出来的改动文件那一层里的连线：从行首下边缘接下去，穿过改动文件 */
 const expandedLines = (button: HTMLElement) => {
   const id = button.getAttribute('aria-controls') ?? '';
   const files = container.querySelector(`[id="${id}"]`);
-  return [...(files?.parentElement?.querySelectorAll('span[aria-hidden="true"]') ?? [])].map(
-    (element) => styleLeft(element)
-  );
+  return [...(files?.parentElement?.querySelectorAll('span[aria-hidden="true"]') ?? [])]
+    .filter((element) => (element.getAttribute('class') ?? '').includes('top-0'))
+    .map((element) => styleLeft(element));
 };
 
 async function click(element: HTMLElement | undefined) {
@@ -174,6 +177,10 @@ beforeEach(() => {
   const dom = parseHTML('<html><body><div id="root"></div></body></html>');
   vi.stubGlobal('window', dom.window);
   vi.stubGlobal('document', dom.document);
+  vi.stubGlobal('Element', dom.window.Element);
+  vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+  vi.stubGlobal('SVGElement', dom.window.SVGElement);
+  vi.stubGlobal('Node', dom.window.Node);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   Object.assign(dom.window, { electronAPI: { git: harness.git } });
   scrollEvent = () => new dom.window.Event('scroll') as unknown as Event;
@@ -214,12 +221,12 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     await click(tab('History graph'));
     expect(tab('History graph')?.getAttribute('aria-selected')).toBe('true');
     expect(graphRows()).toHaveLength(2);
-    // 线性历史只有一列：圆点都落在第一列的中心（列宽 12，中心 6）
+    // 线性历史只有一列：圆点都落在第一列的中心（列宽 11，中心 6）
     expect(dotX(0)).toBe('6px');
     expect(dotX(1)).toBe('6px');
-    // 第一行把圆点连到下一行，第二行把上一行连进来再连出去
-    expect(linesOf(0)).toHaveLength(1);
-    expect(linesOf(1)).toHaveLength(2);
+    // 第一行把圆点连到下一行，第二行把上一行连进来再连出去（2px 线的 d 路径）
+    expect(pathsOf(0)).toEqual(['M 6 50 L 6 100']);
+    expect(pathsOf(1)).toEqual(['M 6 0 L 6 50', 'M 6 50 L 6 100']);
 
     await click(tab('History list'));
     expect(graphRows()).toHaveLength(0);
@@ -231,17 +238,16 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     await render();
     await click(tab('History graph'));
 
-    // merge 行：一条通向第一列，一条通向第二列（12 + 6）
-    const fork = linesOf(0).map((line) => [line.getAttribute('x1'), line.getAttribute('x2')]);
-    expect(fork).toEqual([
-      ['6', '6'],
-      ['6', '18'],
-    ]);
+    // merge 行：一条通向第一列（直线），一条通向第二列（6 + 11 = 17，三次贝塞尔）
+    expect(pathsOf(0)).toEqual(['M 6 50 L 6 100', 'M 6 50 C 6 75, 17 75, 17 100']);
     // 第二条分支的圆点落在第二列
-    expect(dotX(2)).toBe('18px');
-    // 两条分支在最后一个提交处合流：圆点回到第一列，第二列的线斜着并进来
+    expect(dotX(2)).toBe('17px');
+    // 两条分支在最后一个提交处合流：圆点回到第一列，第二列的线弯着并进来
     expect(dotX(3)).toBe('6px');
-    expect(linesOf(3).map((line) => line.getAttribute('x1'))).toEqual(['6', '18']);
+    expect(pathsOf(3)).toEqual(['M 6 0 L 6 50', 'M 17 0 C 17 25, 6 25, 6 50']);
+    // 全局最大列数是 2：每一行的泳道列都用 6 + (2 - 1) * 11 + 6 = 23px
+    for (const svg of graphRows())
+      expect(svg.parentElement?.getAttribute('style')).toMatch(/width:\s*23px/);
   });
 
   it('列表和图表共用同一份分页数据，跨页时泳道不跳变', async () => {
@@ -262,7 +268,7 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     expect(graphRows()).toHaveLength(4);
     // 第二页里的第二条分支仍在自己的第二列，没有挤回第一列
     expect(dotX(1)).toBe('6px');
-    expect(dotX(2)).toBe('18px');
+    expect(dotX(2)).toBe('17px');
     expect(harness.git.history).toHaveBeenLastCalledWith({ ...request, skip: 1, limit: 20 });
     expect(harness.git.history.mock.calls.map(([called]) => called.skip)).toEqual([0, 1]);
   });
@@ -294,8 +300,8 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     expect(graphRows()).toHaveLength(0);
   });
 
-  it('展开后的改动文件没有垂直外边距，画延长线的容器自己留垂直内边距', async () => {
-    // 几何本身（泳道线有没有被外边距顶出缝）在真实 Chromium 里核对
+  it('图表展开的改动文件用 EnsoAI 的圆角底色块，外层留出内边距并继续画延长线', async () => {
+    // 几何本身在真实 Chromium 里核对
     servePages([linear()]);
     harness.git.commitFiles.mockResolvedValue({
       ok: true,
@@ -309,8 +315,13 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     const files = container.querySelector(`[id="${row.getAttribute('aria-controls') ?? ''}"]`);
     const fileClass = files?.getAttribute('class') ?? '';
     const laneClass = files?.parentElement?.getAttribute('class') ?? '';
-    expect(fileClass).not.toMatch(/(^|\s)-?(my|mt|mb)-/);
-    expect(laneClass).toMatch(/(^|\s)py-/);
+    expect(fileClass).toContain('mt-1');
+    expect(fileClass).toContain('space-y-0.5');
+    expect(fileClass).toContain('rounded-sm');
+    expect(fileClass).toContain('bg-muted/30');
+    expect(fileClass).toContain('p-1');
+    expect(laneClass).toContain('px-3');
+    expect(laneClass).toContain('pb-2');
   });
 
   it('图表里每一行按钮的行内样式和列表相同，文字不再被泳道宽度多推一次', async () => {
@@ -359,12 +370,13 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     const graphButton = qa('button[aria-expanded]')[0] as HTMLElement;
     expect(badgeNames(graphButton)).toEqual(['HEAD', 'main', 'v1.2.3']);
     expect(graphButton.querySelector('[data-git-refs]')).not.toBeNull();
-    // 按钮自身没有 padding-left / inline 样式，泳道列是它前面的兄弟节点
+    // 按钮自身没有 padding-left / inline 样式，泳道列在按钮内部、徽标和标题之前
     expect(qa('button[aria-expanded]').map((button) => button.getAttribute('style'))).toEqual(
       listStyles
     );
-    const strip = graphButton.previousElementSibling as HTMLElement | null;
+    const strip = graphButton.firstElementChild as HTMLElement | null;
     expect(strip?.querySelector('svg')).not.toBeNull();
+    expect(strip?.nextElementSibling?.textContent).toContain('subject c2');
   });
 
   it('窄列表里多个 ref 只留一个徽标，其余收进 +N，提交标题保持可见', async () => {
@@ -399,6 +411,128 @@ describe('GitHistoryView 列表 / 图表标签', () => {
       'origin/main'
     );
     expect(button.textContent).toContain('subject c2');
+  });
+});
+
+describe('GitHistoryView 图表行样式与提示', () => {
+  it('图表行是单行 h-7、无 chevron、无原生 title；列表仍保持原样', async () => {
+    servePages([[commit('c2', ['c1'], [{ kind: 'head', name: 'HEAD' }]), commit('c1')]]);
+    await render();
+    const listButton = qa('button[aria-expanded]')[0] as HTMLElement;
+    const listClass = listButton.getAttribute('class') ?? '';
+    expect(listClass).toContain('items-start');
+    expect(listClass).toContain('py-1.5');
+    expect(listClass).toContain('hover:bg-muted/50');
+    expect(listClass).not.toContain('h-7');
+    expect(listButton.getAttribute('title')).toBeTruthy();
+    expect(listButton.querySelector('svg.lucide')).not.toBeNull();
+    // 列表行仍是两行：摘要 + hash / author / date
+    expect(listButton.querySelector('time')).not.toBeNull();
+
+    await click(tab('History graph'));
+    const graphButton = qa('button[aria-expanded]')[0] as HTMLElement;
+    const graphClass = graphButton.getAttribute('class') ?? '';
+    expect(graphClass).toContain('h-7');
+    expect(graphClass).toContain('items-center');
+    expect(graphClass).toContain('px-2');
+    expect(graphClass).toContain('transition-colors');
+    expect(graphClass).toContain('hover:bg-accent/50');
+    expect(graphClass).toContain('group');
+    // 行容器带 2px 行距（pb-0.5），group 挪到按钮上，悬停 diff 入口/展开区不会点亮 HEAD 圆环
+    const graphRow = container.querySelector('[data-commit-hash="c2"]') as HTMLElement;
+    const graphRowClass = graphRow.getAttribute('class') ?? '';
+    expect(graphRowClass).toContain('pb-0.5');
+    expect(graphRowClass).not.toContain('group');
+    expect(graphButton.getAttribute('title')).toBeNull();
+    // 图表行没有展开 chevron，也没有第二行 time
+    expect(graphButton.querySelector('svg.lucide')).toBeNull();
+    expect(graphButton.querySelector('time')).toBeNull();
+    // 仍保留 aria-expanded 和点击展开
+    expect(graphButton.getAttribute('aria-expanded')).toBe('false');
+    await click(graphButton);
+    const selected = qa('button[aria-expanded]')[0] as HTMLElement;
+    expect(selected.getAttribute('aria-expanded')).toBe('true');
+    expect(selected.getAttribute('class') ?? '').toContain('bg-accent');
+    expect(selected.getAttribute('class') ?? '').toContain('text-accent-foreground');
+    expect(
+      (container.querySelector('[data-commit-hash="c2"]') as HTMLElement).dataset.heightKey
+    ).toBe('c2:graph:open');
+
+    // 列表行选中后仍用原来的 bg-brand/10
+    await click(tab('History list'));
+    const selectedList = qa('button[aria-expanded]')[0] as HTMLElement;
+    expect(selectedList.getAttribute('aria-expanded')).toBe('true');
+    expect(selectedList.getAttribute('class') ?? '').toContain('bg-brand/10');
+  });
+
+  it('图表行的收起高度键带视图，徽标和标题写在同一行', async () => {
+    servePages([[commit('c2', ['c1'], [{ kind: 'local', name: 'main' }]), commit('c1')]]);
+    await render();
+    await click(tab('History graph'));
+    const row = container.querySelector('[data-commit-hash="c2"]') as HTMLElement;
+    expect(row.dataset.heightKey).toBe('c2:graph:closed');
+    const button = row.querySelector('button[aria-expanded]') as HTMLElement;
+    expect(button.textContent).toContain('main');
+    expect(button.textContent).toContain('subject c2');
+  });
+
+  it('HEAD 提交在图表里画成空心圆环，选中后填充 accent', async () => {
+    servePages([[commit('c2', ['c1'], [{ kind: 'head', name: 'HEAD' }]), commit('c1')]]);
+    await render();
+    await click(tab('History graph'));
+    const headCircle = dotCircle(0);
+    const normalCircle = dotCircle(1);
+    expect(headCircle?.getAttribute('r')).toBe('4');
+    expect(headCircle?.getAttribute('fill')).toBeNull();
+    expect(headCircle?.getAttribute('stroke-width')).toBe('2');
+    expect(headCircle?.getAttribute('class') ?? '').toContain('fill-background');
+    // 普通提交是实心圆，无描边
+    expect(normalCircle?.getAttribute('fill')).toBe('var(--color-blue-500)');
+    expect(normalCircle?.getAttribute('stroke-width')).toBe('0');
+
+    await click(qa('button[aria-expanded]')[0] as HTMLElement);
+    expect(dotCircle(0)?.getAttribute('class') ?? '').toContain('fill-accent');
+  });
+
+  it('悬停 tooltip 内容包含 hash 前 8 位、作者、日期、消息和 ref 名称', async () => {
+    const entry = commit(
+      '0123456789abcdef',
+      ['c1'],
+      [
+        { kind: 'local', name: 'main' },
+        { kind: 'tag', name: 'v1.0.0' },
+      ]
+    );
+    entry.author = 'alice';
+    entry.subject = 'feat: graph';
+    entry.date = '2024-03-01T00:00:00.000Z';
+    const host = document.createElement('div');
+    container.appendChild(host);
+    const tooltipRoot = createRoot(host as unknown as HTMLElement);
+    await act(async () => tooltipRoot.render(<GitHistoryTooltipContent commit={entry} />));
+    const text = host.textContent ?? '';
+    expect(text).toContain('Hash:');
+    expect(text).toContain('01234567');
+    expect(text).not.toContain('0123456789abcdef');
+    expect(text).toContain('Author:');
+    expect(text).toContain('alice');
+    expect(text).toContain('Date:');
+    expect(text).toContain(new Date(entry.date).toLocaleString());
+    expect(text).toContain('Message:');
+    expect(text).toContain('feat: graph');
+    expect(text).toContain('References:');
+    expect(text).toContain('main');
+    expect(text).toContain('v1.0.0');
+    await act(async () => tooltipRoot.unmount());
+  });
+
+  it('泳道列宽取全局最大列数，只占一列的行也不会缩回', async () => {
+    servePages([[commit('o', ['a', 'b']), commit('b'), commit('a')]]);
+    await render();
+    await click(tab('History graph'));
+    expect(graphRows()).toHaveLength(3);
+    for (const svg of graphRows())
+      expect(svg.parentElement?.getAttribute('style')).toMatch(/width:\s*23px/);
   });
 });
 
@@ -451,9 +585,10 @@ describe('GitHistoryView 看提交 diff 的入口', () => {
     await click(tab('History graph'));
     const graphEntry = container.querySelector('[data-git-open-diff="c2"]') as HTMLElement;
     const graphButton = graphEntry.previousElementSibling as HTMLElement;
-    const strip = graphButton.previousElementSibling as HTMLElement;
-    // 泳道列宽仍是 12（一列），主按钮没有行内偏移，徽标仍在标题前
-    expect(strip.getAttribute('style')).toMatch(/width:\s*12px/);
+    const strip = graphButton.firstElementChild as HTMLElement;
+    // 泳道列在按钮内部、宽 22（一列的最小宽度），主按钮没有行内偏移，徽标仍在标题前
+    expect(strip.getAttribute('class') ?? '').toContain('self-stretch');
+    expect(strip.getAttribute('style')).toMatch(/width:\s*22px/);
     expect(graphButton.getAttribute('style')).toBeNull();
     expect(graphButton.querySelector('[data-git-ref]')?.textContent).toBe('HEAD');
     expect(graphEntry.getAttribute('aria-label')).toBe('View diff in Changes');
@@ -598,7 +733,7 @@ describe('GitHistoryView 虚拟滚动', () => {
     });
   });
 
-  it('切换图表标签不重置窗口，两个标签渲染同一批提交', async () => {
+  it('切换图表标签不重置滚动，两个标签按各自的估算行高渲染', async () => {
     servePages([paged('a', 20), paged('b', 20, 20)]);
     await render();
     await click(
@@ -608,14 +743,22 @@ describe('GitHistoryView 虚拟滚动', () => {
     );
     await layout(200, 500);
     const listHashes = renderedHashes();
+    expect(listHashes[0]).toBe('a5');
+    expect(listHashes).toHaveLength(18);
 
     await click(tab('History graph'));
-    expect(renderedHashes()).toEqual(listHashes);
+    // 图表估算 30：500 落在第 16 行，往前 overscan 6 行从第 10 行开始；
+    // 视口 7 行 + 往下 overscan 6 行 = 20 行
+    expect(renderedHashes()[0]).toBe('a10');
+    expect(renderedHashes()).toHaveLength(20);
+    expect(spacers()).toEqual({ top: `${10 * 30}px`, bottom: `${10 * 30}px` });
     // 泳道按行渲染：窗口里每一行都还带着自己的泳道图
-    expect(graphRows()).toHaveLength(listHashes.length);
+    expect(graphRows()).toHaveLength(20);
 
     await click(tab('History list'));
+    // 切回列表仍按 43 估算，窗口和切走前一致
     expect(renderedHashes()).toEqual(listHashes);
+    expect(Number(scrollerOf()?.scrollTop ?? 0)).toBe(500);
   });
 
   it('量到真实行高后按测量结果重算，不等高也不再错位', async () => {
@@ -766,12 +909,12 @@ describe('GitHistoryView 虚拟滚动', () => {
     await render();
     await layout(200, 300);
     const collapsed = container.querySelector('[data-commit-hash="a8"]') as HTMLElement;
-    expect(collapsed.dataset.heightKey).toBe('a8');
+    expect(collapsed.dataset.heightKey).toBe('a8:list:closed');
     expect(collapsed.querySelector('[data-git-ref]')?.textContent).toBe('main');
 
     await click(collapsed.querySelector('button[aria-expanded]') as HTMLElement);
     const expanded = container.querySelector('[data-commit-hash="a8"]') as HTMLElement;
-    expect(expanded.dataset.heightKey).toBe('a8:open');
+    expect(expanded.dataset.heightKey).toBe('a8:list:open');
     await measureRows({ a8: 300 });
     // 与没有徽标时相同：展开行占 300，其余收起行仍按 43 估算
     expect(spacers().bottom).toBe('215px');
@@ -780,7 +923,7 @@ describe('GitHistoryView 虚拟滚动', () => {
     await click(expanded.querySelector('button[aria-expanded]') as HTMLElement);
     expect(
       (container.querySelector('[data-commit-hash="a8"]') as HTMLElement).dataset.heightKey
-    ).toBe('a8');
+    ).toBe('a8:list:closed');
     expect(spacers().bottom).toBe('86px');
   });
 
@@ -808,6 +951,22 @@ describe('GitHistoryView 虚拟滚动', () => {
     await layout(200, 1400);
     expect(renderedHashes()[0]).toBe('a1');
     expect(entry.isConnected).toBe(true);
+  });
+
+  it('图表收起行按 30 估算，列表量到的高度不会串到图表', async () => {
+    servePages([paged('a', 20)]);
+    await render();
+    await layout(200);
+    expect(rowsOf()).toHaveLength(11);
+    await measureRows({ a0: 80 });
+
+    await click(tab('History graph'));
+    expect(
+      container.querySelector('[data-commit-hash="a0"]')?.getAttribute('data-height-key')
+    ).toBe('a0:graph:closed');
+    // 图表按 30 估算：200 / 30 = 7 行可见 + 6 行 overscan = 13 行，不复用列表量到的 80
+    expect(rowsOf()).toHaveLength(13);
+    expect(spacers()).toEqual({ top: '0px', bottom: `${7 * 30}px` });
   });
 
   it('从 Changes 切回 History 时，被虚拟窗口裁掉的选中行会滚回可视区', async () => {
