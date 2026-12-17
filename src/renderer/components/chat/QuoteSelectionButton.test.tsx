@@ -22,9 +22,29 @@ vi.mock('@/stores/settings', () => ({
 vi.mock('@/hooks/useViewport', () => ({ useIsMobile: () => false }));
 
 let selection: Selection | null = null;
+let selectionRect = { top: 100, bottom: 120, left: 50, right: 150 };
 let root: Root;
 let host: HTMLElement;
 let editor: MentionEditorHandle | null = null;
+
+class FakeResizeObserver {
+  static instances: FakeResizeObserver[] = [];
+  readonly targets = new Set<Element>();
+  disconnected = false;
+  constructor(readonly callback: () => void) {
+    FakeResizeObserver.instances.push(this);
+  }
+  observe(target: Element) {
+    this.targets.add(target);
+  }
+  unobserve(target: Element) {
+    this.targets.delete(target);
+  }
+  disconnect() {
+    this.disconnected = true;
+    this.targets.clear();
+  }
+}
 
 function Harness() {
   const editorRef = useRef<MentionEditorHandle>(null);
@@ -73,7 +93,7 @@ function select(anchor: Node, text: string, focus: Node = anchor) {
     getRangeAt: () => ({
       commonAncestorContainer: anchor,
       cloneContents: () => document.createDocumentFragment(),
-      getBoundingClientRect: () => ({ top: 100, bottom: 120, left: 50, right: 150 }),
+      getBoundingClientRect: () => selectionRect,
     }),
     removeAllRanges: () => {
       selection = null;
@@ -93,6 +113,8 @@ const payloadText = () =>
 beforeEach(async () => {
   enabled = true;
   selection = null;
+  selectionRect = { top: 100, bottom: 120, left: 50, right: 150 };
+  FakeResizeObserver.instances = [];
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   Object.assign(window, { getSelection: () => selection, innerWidth: 1200, innerHeight: 800 });
   vi.stubGlobal('window', window);
@@ -101,9 +123,14 @@ beforeEach(async () => {
   vi.stubGlobal('Element', window.Element);
   vi.stubGlobal('HTMLElement', window.HTMLElement);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver);
   host = window.document.getElementById('root') as unknown as HTMLElement;
   root = createRoot(host);
   await act(async () => root.render(<Harness />));
+  const timeline = host.querySelector('[data-enso="timeline"]') as HTMLElement;
+  Object.defineProperty(timeline, 'getBoundingClientRect', {
+    value: () => ({ top: 0, bottom: 800, left: 48, right: 1200 }),
+  });
 });
 
 afterEach(async () => {
@@ -144,6 +171,26 @@ describe('选中文本引用到输入框', () => {
     await act(async () => root.render(<Harness />));
     await act(async () => select(textNode('msg'), 'hello world'));
     expect(quoteButton()).toBeNull();
+  });
+
+  // 真机：侧栏从 48 展开到 280，选区随主区域右移，窗口没有 resize/scroll 事件，按钮却停在旧坐标盖住侧栏
+  it('侧栏展开让时间线重排时，按钮跟着选区移到新位置', async () => {
+    selectionRect = { top: 459, bottom: 475, left: 230, right: 288 };
+    await act(async () => select(textNode('msg'), 'hello world'));
+    expect(quoteButton()?.style.left).toBe('223px');
+    expect(quoteButton()?.style.top).toBe('425px');
+
+    selectionRect = { top: 504, bottom: 520, left: 938, right: 997 };
+    await act(async () => FakeResizeObserver.instances.at(-1)?.callback());
+    expect(quoteButton()?.style.left).toBe('931.5px');
+    expect(quoteButton()?.style.top).toBe('470px');
+  });
+
+  it('关闭设置后断开对时间线的观察', async () => {
+    expect(FakeResizeObserver.instances).toHaveLength(1);
+    enabled = false;
+    await act(async () => root.render(<Harness />));
+    expect(FakeResizeObserver.instances[0].disconnected).toBe(true);
   });
 });
 
