@@ -53,10 +53,15 @@ export function QuoteSelectionButton({
       const obstacles = visibleObstacles(container, viewport.height);
       setAnchor({ text, ...quoteButtonPosition(rect, viewport, BUTTON_SIZE, mobile, obstacles) });
     };
+    const container = containerRef.current;
+    const observer =
+      container && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
+    if (observer && container) observer.observe(container);
     document.addEventListener('selectionchange', update);
     window.addEventListener('scroll', update, true);
     window.addEventListener('resize', update);
     return () => {
+      observer?.disconnect();
       document.removeEventListener('selectionchange', update);
       window.removeEventListener('scroll', update, true);
       window.removeEventListener('resize', update);
