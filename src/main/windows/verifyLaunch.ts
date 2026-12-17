@@ -17,7 +17,11 @@ export function showWindow(
     win.show();
     return;
   }
-  if (process.env.ENSO_VERIFY_SHOW === '1') win.showInactive?.();
+  if (process.env.ENSO_VERIFY_SHOW === '1') {
+    // 主窗口是 BaseWindow，没有 showInactive；show 只显示、不聚焦
+    if (win.showInactive) win.showInactive();
+    else win.show();
+  }
 }
 
 /** 把窗口唤到前台 */
