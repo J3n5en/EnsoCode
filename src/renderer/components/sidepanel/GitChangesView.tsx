@@ -153,7 +153,11 @@ export function GitChangesView({
     setCommitSelection((current) => (current ? { ...current, path } : current));
   }, []);
   const openCommitDiff = useCallback((next: GitHistoryEntry) => {
-    setCommitSelection({ commit: next, path: null });
+    setCommitSelection((current) =>
+      current?.commit.hash === next.hash
+        ? { ...current, commit: next }
+        : { commit: next, path: null }
+    );
     setView('changes');
   }, []);
   const exitCommitMode = useCallback(() => setCommitSelection(null), []);
