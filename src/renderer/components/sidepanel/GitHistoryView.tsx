@@ -19,8 +19,8 @@ import { buildGitGraph, hasHeadRef } from './gitHistoryGraph';
 import { useCommitData } from './useCommitData';
 import { virtualSlots, virtualWindow } from './virtualWindow';
 
-/** 还没量到的行按这个高度估：列表收起行实测 43，图表单行收起 30（h-7 + 2px 行距） */
-const ROW_HEIGHT_ESTIMATES = { list: 43, graph: 30 } as const;
+/** 还没量到的行按这个高度估：列表收起行约 43，图表收起行 26.25（h-7 24.5 + pb-0.5 1.75） */
+const ROW_HEIGHT_ESTIMATES = { list: 43, graph: 26.25 } as const;
 /** 可视窗口上下各多渲染几行：快速滚动时新行已经在 DOM 里，不会闪出空白 */
 const ROW_OVERSCAN = 6;
 

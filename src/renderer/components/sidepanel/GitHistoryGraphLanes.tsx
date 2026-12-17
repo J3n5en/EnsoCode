@@ -8,6 +8,8 @@ export const GIT_GRAPH_LANE_WIDTH = 11;
 export const GIT_GRAPH_LANE_OFFSET = 6;
 /** 泳道列的最小宽度 */
 export const GIT_GRAPH_MIN_STRIP_WIDTH = 22;
+/** 行首按钮的 px-2：泳道列在按钮内，行容器和展开区里的绝对连线要加上它才对得齐 */
+const GIT_GRAPH_TRIGGER_PADDING_LEFT = '0.5rem';
 
 /**
  * 泳道配色（与 EnsoAI 同一套 8 色，索引按颜色号对 8 取模）。
@@ -31,6 +33,10 @@ export function gitGraphColor(color: number) {
 /** 第 column 列泳道的中心 x（从左边缘算起） */
 export function gitGraphLaneCenter(column: number) {
   return GIT_GRAPH_LANE_OFFSET + column * GIT_GRAPH_LANE_WIDTH;
+}
+
+function rowLaneLeft(column: number) {
+  return `calc(${GIT_GRAPH_TRIGGER_PADDING_LEFT} + ${gitGraphLaneCenter(column)}px)`;
 }
 
 /** 所有行共用同一份最大列数算出来的泳道列宽度 */
@@ -68,18 +74,30 @@ function LaneStripe({ column, color }: { column: number; color: number }) {
     <span
       aria-hidden="true"
       className="pointer-events-none absolute top-0 bottom-0 w-[2px] -translate-x-1/2"
-      style={{ left: gitGraphLaneCenter(column), backgroundColor: gitGraphColor(color) }}
+      style={{ left: rowLaneLeft(column), backgroundColor: gitGraphColor(color) }}
     />
   );
 }
 
 /** 图表行底部 2px 行距上的连线桥，保持上下两行的线连续 */
-function LaneGapBridge({ column, color }: { column: number; color: number }) {
+function LaneGapBridge({
+  column,
+  color,
+  inset = false,
+}: {
+  column: number;
+  color: number;
+  /** 挂在行容器/展开区上时用行坐标；挂在泳道列里时用列内坐标 */
+  inset?: boolean;
+}) {
   return (
     <span
       aria-hidden="true"
       className="pointer-events-none absolute top-full h-0.5 w-[2px] -translate-x-1/2"
-      style={{ left: gitGraphLaneCenter(column), backgroundColor: gitGraphColor(color) }}
+      style={{
+        left: inset ? rowLaneLeft(column) : gitGraphLaneCenter(column),
+        backgroundColor: gitGraphColor(color),
+      }}
     />
   );
 }
@@ -183,7 +201,7 @@ export function GitHistoryGraphTail({ row }: { row: GitGraphRow }) {
         segment.from === null && segment.to !== null ? (
           <Fragment key={segmentKey(segment)}>
             <LaneStripe column={segment.to} color={segment.color} />
-            <LaneGapBridge column={segment.to} color={segment.color} />
+            <LaneGapBridge column={segment.to} color={segment.color} inset />
           </Fragment>
         ) : null
       )}

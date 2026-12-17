@@ -294,12 +294,7 @@ describe('GitHistoryView 列表 / 图表标签', () => {
 
   it('图表穿行线和展开区的线跟行首泳道对齐（加行首按钮的 px-2 缩进）', async () => {
     servePages([
-      [
-        commit('m', ['a', 'b']),
-        commit('b', ['base']),
-        commit('a', ['base']),
-        commit('base'),
-      ],
+      [commit('m', ['a', 'b']), commit('b', ['base']), commit('a', ['base']), commit('base')],
     ]);
     harness.git.commitFiles.mockResolvedValue({
       ok: true,
