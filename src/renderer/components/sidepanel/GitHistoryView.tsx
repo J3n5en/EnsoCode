@@ -42,6 +42,7 @@ export function GitHistoryView({
   const { t } = useI18n();
   const id = useId();
   const [view, setView] = useState<'list' | 'graph'>('list');
+  const [rowWidth, setRowWidth] = useState(0);
   const [commits, setCommits] = useState<GitHistoryEntry[]>([]);
   const [skip, setSkip] = useState(0);
   const [retry, setRetry] = useState(0);
@@ -107,8 +108,15 @@ export function GitHistoryView({
       observer = new ResizeObserver(sync);
       observer.observe(node);
     }
+    const syncWidth = () => {
+      const width = node.clientWidth;
+      setRowWidth((previous) => (previous === width ? previous : width));
+    };
+    syncWidth();
+    node.addEventListener('scroll', syncWidth, { passive: true });
     return () => {
       node.removeEventListener('scroll', sync);
+      node.removeEventListener('scroll', syncWidth);
       observer?.disconnect();
     };
   }, []);
@@ -296,7 +304,7 @@ export function GitHistoryView({
                       />
                       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                         <span className="flex min-w-0 items-center gap-1.5 text-xs">
-                          <GitHistoryRefBadges refs={commit.refs} />
+                          <GitHistoryRefBadges refs={commit.refs} rowWidth={rowWidth} />
                           <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
                         </span>
                         <span className="flex min-w-0 gap-2 text-[11px] text-muted-foreground">

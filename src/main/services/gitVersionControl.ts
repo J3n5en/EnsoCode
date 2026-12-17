@@ -486,7 +486,13 @@ export class GitRepository {
     if (!revision) return { ok: true, commits: [], hasMore: false };
     const output = await text(this.cwd, [
       'log',
+      '--no-color',
       '--no-show-signature',
+      '--clear-decorations',
+      '--decorate-refs=HEAD',
+      '--decorate-refs=refs/heads/*',
+      '--decorate-refs=refs/tags/*',
+      '--decorate-refs=refs/remotes/*',
       // 泳道图要求父提交一定排在所有子提交之后。默认的日期序在时钟偏移时会把父提交
       // 排到另一个子提交前面（`git log --graph` 也是因此默认走拓扑序）。
       '--topo-order',

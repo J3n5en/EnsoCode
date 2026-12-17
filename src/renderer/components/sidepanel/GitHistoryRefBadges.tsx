@@ -3,6 +3,8 @@ import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 
 const MAX_VISIBLE = 3;
+const NARROW_VISIBLE = 1;
+const NARROW_ROW_WIDTH = 360;
 
 const KIND_CLASS: Record<GitHistoryRefKind, string> = {
   head: 'rounded-full border border-foreground/50 bg-background font-medium text-foreground',
@@ -15,10 +17,21 @@ const BADGE_CLASS =
   'inline-block h-4 min-w-0 max-w-24 truncate whitespace-nowrap px-1 text-[10px] leading-4';
 
 /** 提交行上的 ref / tag / HEAD 徽标；纯展示，不在渲染期访问外部数据 */
-export function GitHistoryRefBadges({ refs }: { refs: readonly GitHistoryRef[] }) {
+export function GitHistoryRefBadges({
+  refs,
+  rowWidth,
+}: {
+  refs: readonly GitHistoryRef[];
+  /** 提交行可用宽度；窄行只留一个徽标，完整名单放在 title / aria-label */
+  rowWidth?: number;
+}) {
   const { t } = useI18n();
   if (refs.length === 0) return null;
-  const visible = refs.slice(0, MAX_VISIBLE);
+  const limit =
+    rowWidth !== undefined && rowWidth > 0 && rowWidth < NARROW_ROW_WIDTH
+      ? NARROW_VISIBLE
+      : MAX_VISIBLE;
+  const visible = refs.slice(0, limit);
   const hiddenCount = refs.length - visible.length;
   const names = refs.map((ref) => ref.name).join(', ');
   const fullLabel = t('Refs: {{refs}}', { refs: names });

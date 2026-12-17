@@ -342,10 +342,10 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     ]);
     await render();
     const button = qa('button[aria-expanded]')[0] as HTMLElement;
-    const row = button.parentElement as HTMLElement;
-    Object.defineProperty(row, 'clientWidth', { configurable: true, get: () => 280 });
+    const scroller = button.parentElement?.parentElement?.parentElement as HTMLElement;
+    Object.defineProperty(scroller, 'clientWidth', { configurable: true, value: 280 });
     await act(async () => {
-      window.dispatchEvent(new Event('resize'));
+      scroller.dispatchEvent(scrollEvent());
     });
 
     const badges = [...button.querySelectorAll('[data-git-ref]')].map(
