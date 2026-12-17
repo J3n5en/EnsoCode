@@ -1080,3 +1080,41 @@ describe('原生安装器报错不算下载失败', () => {
     expect(m.sent.at(-1)?.downloadRetryExhausted).toBeUndefined();
   });
 });
+
+describe('运行中时钟回拨不推迟自动检查', () => {
+  const version = '0.3.16-beta.57';
+
+  it('失败退避期间时钟回拨 2 小时：到原定退避时间照样自动检查', async () => {
+    vi.useFakeTimers();
+    try {
+      await freshService(true);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(m.check).toHaveBeenCalledOnce();
+      m.handlers.get('update-available')?.({ version });
+      m.handlers.get('error')?.(new Error('net::ERR_CONNECTION_RESET'));
+      expect(readUpdateRetry(m.userData)).toMatchObject({ version, failures: 1 });
+
+      vi.setSystemTime(Date.now() - 2 * 60 * 60_000);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(m.check).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('落盘的重试时间超出退避上限（时钟回拨后重启）：最多等退避上限就自动检查', async () => {
+    vi.useFakeTimers();
+    try {
+      writeUpdateRetry(m.userData, {
+        version,
+        failures: 1,
+        nextAttemptAt: Date.now() + 10 * 60 * 60_000,
+      });
+      await freshService(true);
+      await vi.advanceTimersByTimeAsync(4 * 60 * 60_000);
+      expect(m.check).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
