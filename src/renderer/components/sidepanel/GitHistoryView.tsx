@@ -1,5 +1,5 @@
-import type { GitFile, GitFileDiffResult, GitHistoryEntry, GitRequest } from '@shared/types/git';
-import { ChevronDown, Loader2 } from 'lucide-react';
+import type { GitHistoryEntry, GitRequest } from '@shared/types/git';
+import { ChevronDown, FileDiff, Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
 import { useI18n } from '@/i18n';
@@ -16,6 +16,7 @@ import {
 import { GitHistoryRefBadges } from './GitHistoryRefBadges';
 import { GitPanelLayout } from './GitPanelLayout';
 import { buildGitGraph } from './gitHistoryGraph';
+import { useCommitData } from './useCommitData';
 import { virtualSlots, virtualWindow } from './virtualWindow';
 
 /** 还没量到的行按这个高度估：取实测的收起行高度，估算偏差越大滚动越容易抖 */
@@ -33,15 +34,32 @@ export function GitHistoryView({
   head,
   tree,
   onToggleTree,
+  selectedCommit,
+  onSelectCommit,
+  commitPath,
+  onSelectCommitPath,
+  onOpenCommitDiff,
+  view,
+  onViewChange,
 }: {
   request: GitRequest;
   head: string | null;
   tree: boolean;
   onToggleTree: () => void;
+  /** 当前选中的提交（与 Changes 的 commit 模式共用这一份状态） */
+  selectedCommit: GitHistoryEntry | null;
+  onSelectCommit: (commit: GitHistoryEntry | null) => void;
+  /** 选中提交里正在看的文件 */
+  commitPath: string | null;
+  onSelectCommitPath: (path: string | null) => void;
+  /** 在 Changes 面板打开这个提交的 diff */
+  onOpenCommitDiff: (commit: GitHistoryEntry) => void;
+  /** History 列表/图表标签，由 Changes 面板持有，切走再回来保持不变 */
+  view: 'list' | 'graph';
+  onViewChange: (view: 'list' | 'graph') => void;
 }) {
   const { t } = useI18n();
   const id = useId();
-  const [view, setView] = useState<'list' | 'graph'>('list');
   const [rowWidth, setRowWidth] = useState(0);
   const [commits, setCommits] = useState<GitHistoryEntry[]>([]);
   const [skip, setSkip] = useState(0);
@@ -49,13 +67,11 @@ export function GitHistoryView({
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [selectedCommit, setSelectedCommit] = useState<GitHistoryEntry | null>(null);
-  const [files, setFiles] = useState<GitFile[]>([]);
-  const [filesLoading, setFilesLoading] = useState(false);
-  const [filesError, setFilesError] = useState<string | null>(null);
-  const [path, setPath] = useState<string | null>(null);
-  const [diff, setDiff] = useState<GitFileDiffResult | null>(null);
-  const [diffLoading, setDiffLoading] = useState(false);
+  const { files, filesLoading, filesError, diff, diffLoading } = useCommitData(
+    request,
+    selectedCommit?.hash ?? null,
+    commitPath
+  );
   // 分页追加到 commits 后整段重算：算法只看向前的历史，所以每页已有行的泳道不会变
   const graph = useMemo(() => buildGitGraph(commits), [commits]);
 
@@ -133,6 +149,14 @@ export function GitHistoryView({
   const focusedIndex = focusedHash
     ? commits.findIndex((commit) => commit.hash === focusedHash)
     : -1;
+  const selectedHash = selectedCommit?.hash ?? null;
+  const selectedIndex = selectedHash
+    ? commits.findIndex((commit) => commit.hash === selectedHash)
+    : -1;
+  // 只在这次挂载时恢复一次初始选中的提交（从 Changes 切回 History）；
+  // 之后用户在本面板里点别的行不抢滚动位置
+  const restoreHashRef = useRef(selectedHash);
+  const restoredRef = useRef(false);
   const visible = virtualWindow({
     count: commits.length,
     heights,
@@ -168,53 +192,35 @@ export function GitHistoryView({
     };
   }, [request, head, skip, retry]);
 
+  // 选中提交还在后面的分页里（比如从 Changes 回到 History 且选中行不在第一页）：
+  // 继续按已有的分页请求往后翻，直到它出现或没有更多为止
   useEffect(() => {
-    if (!selectedCommit) return;
-    let alive = true;
-    setFilesLoading(true);
-    setFilesError(null);
-    void window.electronAPI.git
-      .commitFiles({ ...request, hash: selectedCommit.hash })
-      .then((result) => {
-        if (!alive) return;
-        if (result.ok) setFiles(result.files);
-        else setFilesError(result.error);
-      })
-      .catch(() => {
-        if (alive) setFilesError('Could not load the changed files.');
-      })
-      .finally(() => {
-        if (alive) setFilesLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [request, selectedCommit]);
+    if (!selectedHash || selectedIndex !== -1 || loading || error || !hasMore) return;
+    setSkip(commits.length);
+  }, [selectedHash, selectedIndex, loading, error, hasMore, commits.length]);
 
+  // 回到 History 时选中行可能已经被虚拟窗口裁掉：把它滚回可视区
   useEffect(() => {
-    if (!path || !selectedCommit) return;
-    let alive = true;
-    setDiffLoading(true);
-    void window.electronAPI.git
-      .commitDiff({ ...request, hash: selectedCommit.hash, path })
-      .then((result) => {
-        if (alive) setDiff(result);
-      })
-      .catch(() => {
-        if (alive) setDiff({ ok: false, error: 'Could not load the diff.' });
-      })
-      .finally(() => {
-        if (alive) setDiffLoading(false);
-      });
-    return () => {
-      alive = false;
-    };
-  }, [request, selectedCommit, path]);
+    if (!selectedHash || selectedHash !== restoreHashRef.current || restoredRef.current) return;
+    if (selectedIndex === -1 || viewport.height <= 0) return;
+    restoredRef.current = true;
+    let top = 0;
+    for (let index = 0; index < selectedIndex; index += 1)
+      top += heights[index] ?? ROW_HEIGHT_ESTIMATE;
+    const height = heights[selectedIndex] ?? ROW_HEIGHT_ESTIMATE;
+    const bottom = viewport.scrollTop + viewport.height;
+    if (top >= viewport.scrollTop && top + height <= bottom) return;
+    const node = scrollRef.current;
+    if (!node) return;
+    const next = Math.max(0, top - Math.floor(viewport.height / 3));
+    node.scrollTop = next;
+    setViewport((previous) => ({ ...previous, scrollTop: next }));
+  }, [selectedHash, selectedIndex, viewport, heights]);
 
   return (
     <GitPanelLayout
       title={t('History')}
-      hasSelection={path !== null}
+      hasSelection={commitPath !== null}
       actions={<GitFileViewToggle tree={tree} onToggle={onToggleTree} />}
       navigation={
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -228,7 +234,7 @@ export function GitHistoryView({
               aria-selected={view === 'list'}
               variant={view === 'list' ? 'secondary' : 'ghost'}
               size="xs"
-              onClick={() => setView('list')}
+              onClick={() => onViewChange('list')}
             >
               {t('History list')}
             </Button>
@@ -237,7 +243,7 @@ export function GitHistoryView({
               aria-selected={view === 'graph'}
               variant={view === 'graph' ? 'secondary' : 'ghost'}
               size="xs"
-              onClick={() => setView('graph')}
+              onClick={() => onViewChange('graph')}
             >
               {t('History graph')}
             </Button>
@@ -281,18 +287,12 @@ export function GitHistoryView({
                       aria-controls={expanded ? `${id}-${commit.hash}` : undefined}
                       className={cn(
                         'flex min-w-0 items-start gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring',
-                        row ? 'flex-1' : 'w-full',
+                        'flex-1',
                         expanded && 'bg-brand/10 dark:bg-brand/15'
                       )}
                       title={`${commit.subject}\n${commit.hash}\n${commit.author} · ${commit.date}`}
                       onClick={() => {
-                        setSelectedCommit(expanded ? null : commit);
-                        setFiles([]);
-                        setFilesLoading(!expanded);
-                        setFilesError(null);
-                        setPath(null);
-                        setDiff(null);
-                        setDiffLoading(false);
+                        onSelectCommit(expanded ? null : commit);
                       }}
                     >
                       <ChevronDown
@@ -316,6 +316,18 @@ export function GitHistoryView({
                         </span>
                       </span>
                     </button>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      className="mr-1 self-center text-muted-foreground"
+                      aria-label={t('View diff in Changes')}
+                      title={t('View diff in Changes')}
+                      data-git-open-diff={commit.hash}
+                      onClick={() => onOpenCommitDiff(commit)}
+                    >
+                      <FileDiff aria-hidden="true" className="size-3.5" />
+                    </Button>
                   </div>
                   {expanded && (
                     <div className="relative py-1" style={row ? { paddingLeft: strip } : undefined}>
@@ -339,12 +351,10 @@ export function GitHistoryView({
                               <GitFileRow
                                 file={file}
                                 showDirectory={!tree}
-                                selected={path === file.path}
+                                selected={commitPath === file.path}
                                 onSelect={() => {
-                                  if (path === file.path) return;
-                                  setPath(file.path);
-                                  setDiff(null);
-                                  setDiffLoading(true);
+                                  if (commitPath === file.path) return;
+                                  onSelectCommitPath(file.path);
                                 }}
                               />
                             )}
@@ -395,12 +405,12 @@ export function GitHistoryView({
         </div>
       }
     >
-      {selectedCommit && path && (
+      {selectedCommit && commitPath && (
         <div
           className="shrink-0 truncate border-b px-3 py-1 text-[11px] text-muted-foreground"
-          title={`${selectedCommit.subject} · ${path}`}
+          title={`${selectedCommit.subject} · ${commitPath}`}
         >
-          {selectedCommit.hash.slice(0, 7)} · {path}
+          {selectedCommit.hash.slice(0, 7)} · {commitPath}
         </div>
       )}
       <GitDiffPreview result={diff} loading={diffLoading} />
