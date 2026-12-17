@@ -1,4 +1,9 @@
-import type { GitHistoryEntry } from '@shared/types/git';
+import type { GitHistoryEntry, GitHistoryRef } from '@shared/types/git';
+
+/** 这一行的 refs 是否带当前签出的 HEAD（图上画成空心圆环） */
+export function hasHeadRef(refs: readonly Pick<GitHistoryRef, 'kind'>[]): boolean {
+  return refs.some((ref) => ref.kind === 'head');
+}
 
 /**
  * 泳道图里的一段线。null 表示端点落在提交圆点上：`from` 为 null 表示从本行圆点出发，

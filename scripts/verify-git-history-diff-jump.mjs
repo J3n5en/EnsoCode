@@ -1,7 +1,10 @@
 // 真机验收：History 行尾「看这个提交改了什么」入口与 Changes commit 模式。
 // 隔离 dev 实例（Xvfb + 临时 userData + 临时 git 仓库 + 独立 CDP 端口）。
 // 覆盖：点击入口看 diff（内容对比 git show）、选中态双向一致、工作区模式往返、
-// 虚拟滚动裁掉后回 History 定位、键盘 Enter/Space、42.75px 收起行高与 12px 泳道列、深色主题。
+// 虚拟滚动裁掉后回 History 定位、键盘 Enter/Space、深色主题；
+// 图表对齐 EnsoAI：单行 h-7 + pb-0.5 行距（rem 按 html 的 --font-size-base 换算）/
+// 11px 泳道列（首列中心 6）/ 2px 圆角连线与换列贝塞尔 / r=4 圆点（HEAD 空心环、选中填 accent）/
+// 8 色板；列表仍是 42.75px 两行 + 原生 title。
 //
 //   node scripts/verify-git-history-diff-jump.mjs [--root <repo>] [--keep]
 //
@@ -37,7 +40,36 @@ const KEEP = argv.includes('--keep');
 const ROOT = path.resolve(flag('--root') ?? path.resolve(import.meta.dirname, '..'));
 const VIEWPORT = { width: 1440, height: 900 };
 const HARD_MS = 240_000;
-const ROW_HEIGHT = 42.75;
+/** 列表收起行两行高（实测） */
+const LIST_ROW_HEIGHT = 42.75;
+/**
+ * 图表行是 h-7（1.75rem）+ 容器 pb-0.5（0.125rem）的 Tailwind 尺寸；
+ * EnsoCode 的 html { font-size: var(--font-size-base) } 默认 14px（不是 16px），
+ * 真机像素要按页面实测 rem 换算。圆点 size-2.5 = 0.625rem、viewBox 10 里 r=4 → 0.5rem。
+ */
+const GRAPH_ROW_REM = 1.75;
+const GRAPH_ROW_PITCH_REM = 1.875;
+const DOT_SIZE_REM = 0.5;
+/** 泳道几何是内联 px，不受 rem 影响：列宽 11、首列中心距左边缘 6、最小列宽 22 */
+const LANE_WIDTH = 11;
+const LANE_OFFSET = 6;
+const MIN_STRIP_WIDTH = 22;
+/** fixture 里主干 + 支线最多两列泳道 → 全局泳道列宽 = max(22, 6 + 11 + 6) */
+const FIXTURE_MAX_COLUMNS = 2;
+const EXPECTED_STRIP_WIDTH = Math.max(
+  MIN_STRIP_WIDTH,
+  LANE_OFFSET + (FIXTURE_MAX_COLUMNS - 1) * LANE_WIDTH + LANE_OFFSET
+);
+const GRAPH_PALETTE = [
+  'var(--color-blue-500)',
+  'var(--color-violet-700)',
+  '#EA5C00',
+  '#FFB000',
+  '#DC267F',
+  '#994F00',
+  '#40B0A6',
+  '#B66DFF',
+];
 const SHOTS = {
   graphLight: '/tmp/git-history-diff-jump-a-graph-light.png',
   commitLight: '/tmp/git-history-diff-jump-b-commit-light.png',
@@ -511,12 +543,16 @@ function makeRepo(dir) {
   run(['tag', 'v1.0.0', feature]);
   run(['branch', 'feature/demo', feature]);
   run(['update-ref', 'refs/remotes/origin/main', feature]);
-  for (const i of [39, 40]) {
-    appendFileSync(path.join(dir, 'src/log.ts'), `export const log${i} = ${i};\n`);
-    commit(`chore: log ${i}`);
-  }
+  // 一条支线汇进主干：真机图表里出现第二列泳道、换列贝塞尔曲线，以及色板第 2 色
+  run(['checkout', '-b', 'side/demo', feature]);
+  appendFileSync(path.join(dir, 'src/log.ts'), "export const side = 'side branch';\n");
+  const side = commit('chore: side branch');
+  run(['checkout', 'main']);
+  run(['merge', '--no-ff', '-m', 'chore: merge side branch', 'side/demo']);
+  const head = run(['rev-parse', 'HEAD']);
+  hashes.push(head);
   const oldestPage2 = hashes[5];
-  const spaceTarget = hashes[38];
+  const spaceTarget = hashes[36];
   // 留一处未提交改动，验证工作区模式跳转与返回
   writeFileSync(
     path.join(dir, 'src/alpha.ts'),
@@ -524,7 +560,8 @@ function makeRepo(dir) {
   );
   return {
     feature,
-    head: hashes.at(-1),
+    head,
+    side,
     oldestPage2,
     spaceTarget,
     show: run(['show', '--format=', '--no-color', '--unified=3', feature]),
@@ -797,6 +834,363 @@ async function pressKey(cdp, key) {
   });
 }
 
+async function moveMouse(cdp, point) {
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: point.x, y: point.y });
+}
+
+async function hoverElement(cdp, elementExpr, label) {
+  const point = await cdp.eval(elementPointExpr(elementExpr));
+  if (!point) throw new Error(`找不到可悬停的${label}`);
+  if (point.blocked) throw new Error(`${label}被遮挡 ${JSON.stringify(point)}`);
+  await moveMouse(cdp, point);
+  return point;
+}
+
+/** 用隐藏探针元素把 CSS 变量解析成浏览器计算后的颜色，用来对 computed style */
+const probeColorsExpr = `(() => {
+  const probe = (variable) => {
+    const el = document.createElement('div');
+    el.style.cssText = 'position:fixed;left:-9999px;top:-9999px;width:1px;height:1px;background-color:var(' + variable + ')';
+    document.body.appendChild(el);
+    const value = getComputedStyle(el).backgroundColor;
+    el.remove();
+    return value;
+  };
+  return {
+    blue500: probe('--color-blue-500'),
+    violet700: probe('--color-violet-700'),
+    background: probe('--background'),
+    accent: probe('--accent'),
+  };
+})()`;
+
+async function listRowMetrics(cdp, hash) {
+  return evalJson(
+    cdp,
+    `(() => {
+      const row = document.querySelector('[data-commit-hash="${hash}"]');
+      if (!row) return JSON.stringify({ ok: false });
+      const trigger = row.querySelector('button[aria-expanded]');
+      const rect = row.getBoundingClientRect();
+      const triggerRect = trigger?.getBoundingClientRect() ?? null;
+      // 泳道列是带内联 width 的 div；列表行的 aria-hidden svg 只是展开箭头
+      const stripSvg = [...row.querySelectorAll('svg[aria-hidden="true"]')].find(
+        (svg) => svg.parentElement?.style?.width
+      );
+      return JSON.stringify({
+        ok: true,
+        rowHeight: rect.height,
+        rowTop: rect.top,
+        triggerHeight: triggerRect?.height ?? null,
+        triggerTitle: trigger?.getAttribute('title') ?? null,
+        hasChevron: Boolean(trigger?.querySelector('svg')),
+        hasTime: Boolean(trigger?.querySelector('time')),
+        hasStrip: Boolean(stripSvg),
+      });
+    })()`
+  );
+}
+
+async function graphMetrics(cdp) {
+  return evalJson(
+    cdp,
+    `(() => {
+      const rows = [...document.querySelectorAll('[data-commit-hash]')];
+      const colors = ${probeColorsExpr};
+      const data = rows.map((row) => {
+        const trigger = row.querySelector('button[aria-expanded]');
+        const stripSvg = [...row.querySelectorAll('svg[aria-hidden="true"]')].find(
+          (svg) => svg.parentElement?.style?.width
+        );
+        const strip = stripSvg?.parentElement ?? null;
+        const stripRect = strip?.getBoundingClientRect() ?? null;
+        const svgs = strip ? [...strip.querySelectorAll(':scope > svg')] : [];
+        const lineSvg = svgs[0] ?? null;
+        const dotSvg = svgs[1] ?? null;
+        const circle = dotSvg?.querySelector('circle') ?? null;
+        const circleRect = circle?.getBoundingClientRect() ?? null;
+        const lineSvgRect = lineSvg?.getBoundingClientRect() ?? null;
+        const rowRect = row.getBoundingClientRect();
+        const triggerRect = trigger?.getBoundingClientRect() ?? null;
+        const paths = lineSvg ? [...lineSvg.querySelectorAll('path')] : [];
+        return {
+          hash: row.getAttribute('data-commit-hash'),
+          rowHeight: rowRect.height,
+          rowTop: rowRect.top,
+          triggerHeight: triggerRect?.height ?? null,
+          triggerTitle: trigger?.getAttribute('title') ?? null,
+          expanded: trigger?.getAttribute('aria-expanded') === 'true',
+          rowClassHasGroup: row.classList.contains('group'),
+          triggerClassHasGroup: Boolean(trigger?.classList?.contains('group')),
+          stripInsideTrigger: Boolean(trigger && strip && trigger.contains(strip)),
+          stripWithinTrigger: Boolean(
+            stripRect &&
+              triggerRect &&
+              stripRect.left >= triggerRect.left - 0.5 &&
+              stripRect.right <= triggerRect.right + 0.5 &&
+              stripRect.top >= triggerRect.top - 0.5 &&
+              stripRect.bottom <= triggerRect.bottom + 0.5
+          ),
+          stripHeight: stripRect?.height ?? null,
+          lineSvgHeight: lineSvgRect?.height ?? null,
+          stripWidth: stripRect?.width ?? null,
+          dot: circle ? {
+            cx: circleRect.left + circleRect.width / 2 - stripRect.left,
+            cy: circleRect.top + circleRect.height / 2 - stripRect.top,
+            fromTriggerTop: circleRect.top + circleRect.height / 2 - triggerRect.top,
+            size: circleRect.width,
+            r: circle.getAttribute('r'),
+            fillAttr: circle.getAttribute('fill'),
+            strokeAttr: circle.getAttribute('stroke'),
+            strokeWidthAttr: circle.getAttribute('stroke-width'),
+            computedFill: getComputedStyle(circle).fill,
+            computedStroke: getComputedStyle(circle).stroke,
+            computedStrokeWidth: getComputedStyle(circle).strokeWidth,
+          } : null,
+          lines: paths.map((path) => ({
+            d: path.getAttribute('d'),
+            stroke: path.getAttribute('stroke'),
+            strokeWidthAttr: path.getAttribute('stroke-width'),
+            computedStroke: getComputedStyle(path).stroke,
+            computedStrokeWidth: getComputedStyle(path).strokeWidth,
+            computedLinecap: getComputedStyle(path).strokeLinecap,
+          })),
+          throughColors: [...row.querySelectorAll('span[aria-hidden="true"]')]
+            .filter((el) => el.parentElement === row)
+            .map((el) => el.style.backgroundColor),
+        };
+      });
+      return JSON.stringify({
+        rows: data,
+        colors,
+        rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+      });
+    })()`
+  );
+}
+
+/** 图表行、泳道、色板、圆点的真机断言；浅色和深色主题共用 */
+function assertGraphMetrics(metrics, repo, label) {
+  const { rows, colors, rem } = metrics;
+  const rowHeight = GRAPH_ROW_REM * rem;
+  const pitch = GRAPH_ROW_PITCH_REM * rem;
+  const dotSize = DOT_SIZE_REM * rem;
+  assert.ok(rows.length >= 4, `${label}: 图表可见行太少（${rows.length}）`);
+  const byHash = new Map(rows.map((row) => [row.hash, row]));
+  const head = byHash.get(repo.head);
+  const side = byHash.get(repo.side);
+  const feature = byHash.get(repo.feature);
+  assert.ok(head && side && feature, `${label}: 图表里缺少 head/side/feature 行`);
+  for (const row of rows) {
+    assert.ok(row.stripWidth !== null, `${label}: ${row.hash} 没有泳道列`);
+    assert.ok(
+      Math.abs(row.stripWidth - EXPECTED_STRIP_WIDTH) < 0.05,
+      `${label}: 泳道列宽应按全局 maxColumns 算成 ${EXPECTED_STRIP_WIDTH}px，${row.hash} 实测 ${row.stripWidth}`
+    );
+    assert.ok(row.dot, `${label}: ${row.hash} 缺少节点圆点`);
+    assert.ok(
+      Math.abs(row.dot.size - dotSize) < 0.2,
+      `${label}: 圆点应渲染为 ${dotSize}px（0.5rem，r=4 in viewBox 10，root rem=${rem}px），${row.hash} 实测 ${row.dot.size}`
+    );
+    assert.equal(String(row.dot.r), '4', `${label}: 圆点 r 应为 4`);
+    assert.equal(row.triggerTitle, null, `${label}: 图表行不应有原生 title`);
+    // 泳道列在 trigger 里面：悬停/选中背景要盖住泳道列，且连线 SVG 要撑满 trigger 高度
+    assert.equal(row.rowClassHasGroup, false, `${label}: 图表行容器不应再带 group 类`);
+    assert.equal(
+      row.triggerClassHasGroup,
+      true,
+      `${label}: 图表行 trigger 应带 group 类（HEAD 圆环的 group-hover 只跟 trigger 走）`
+    );
+    assert.equal(
+      row.stripInsideTrigger,
+      true,
+      `${label}: 泳道列应是 trigger 的后代，${row.hash} 不在 trigger 内`
+    );
+    assert.ok(
+      row.stripWithinTrigger,
+      `${label}: 泳道列应完全落在 trigger 矩形内，${row.hash} stripHeight=${row.stripHeight}`
+    );
+    assert.ok(
+      row.stripHeight !== null && Math.abs(row.stripHeight - row.triggerHeight) < 0.05,
+      `${label}: 泳道列高度应撑满 trigger ${row.triggerHeight}px，${row.hash} 实测 ${row.stripHeight}`
+    );
+    assert.ok(
+      row.lineSvgHeight !== null && Math.abs(row.lineSvgHeight - row.triggerHeight) < 0.05,
+      `${label}: 连线 SVG 高度应撑满 trigger ${row.triggerHeight}px，${row.hash} 实测 ${row.lineSvgHeight}`
+    );
+    assert.ok(
+      row.dot.fromTriggerTop !== null &&
+        Math.abs(row.dot.fromTriggerTop - row.triggerHeight / 2) < 0.3,
+      `${label}: 圆点应垂直居中于 trigger（${row.triggerHeight / 2}px），${row.hash} 实测 ${row.dot.fromTriggerTop}`
+    );
+    assert.ok(
+      GRAPH_PALETTE.includes(row.dot.strokeAttr),
+      `${label}: 圆点描边不在 8 色板里: ${row.dot.strokeAttr}`
+    );
+    for (const through of row.throughColors)
+      assert.ok(!through.startsWith('oklch'), `${label}: 还在用旧 oklch 配色: ${through}`);
+    for (const line of row.lines) {
+      assert.equal(line.strokeWidthAttr, '2', `${label}: 连线属性 strokeWidth 应为 2`);
+      assert.equal(
+        line.computedStrokeWidth,
+        '2px',
+        `${label}: 连线计算宽度应为 2px，实测 ${line.computedStrokeWidth}`
+      );
+      assert.equal(
+        line.computedLinecap,
+        'round',
+        `${label}: 连线端帽应为 round，实测 ${line.computedLinecap}`
+      );
+      assert.ok(
+        GRAPH_PALETTE.includes(line.stroke),
+        `${label}: 连线颜色不在 8 色板里: ${line.stroke}`
+      );
+    }
+  }
+  // 行高 / 行距：单行 h-7 = 1.75rem，容器含 pb-0.5 共 1.875rem，相邻行 top 差 1.875rem
+  assert.ok(
+    Math.abs(head.triggerHeight - rowHeight) < 0.02,
+    `${label}: 图表行高应为 ${rowHeight}px（1.75rem，root rem=${rem}px），实测 ${head.triggerHeight}`
+  );
+  assert.ok(
+    Math.abs(head.rowHeight - pitch) < 0.02,
+    `${label}: 图表行容器应为 ${pitch}px（1.875rem，root rem=${rem}px），实测 ${head.rowHeight}`
+  );
+  assert.ok(
+    Math.abs(side.rowTop - head.rowTop - pitch) < 0.02,
+    `${label}: 图表行距应为 ${pitch}px，实测 ${side.rowTop - head.rowTop}`
+  );
+  assert.ok(
+    Math.abs(feature.rowTop - side.rowTop - pitch) < 0.02,
+    `${label}: 图表行距应为 ${pitch}px，实测 ${feature.rowTop - side.rowTop}`
+  );
+  // 泳道几何：首列中心 6，第二列中心 6 + 11 = 17
+  assert.ok(
+    Math.abs(head.dot.cx - LANE_OFFSET) < 0.2,
+    `${label}: 首列圆点中心应为 ${LANE_OFFSET}，实测 ${head.dot.cx}`
+  );
+  assert.ok(
+    Math.abs(side.dot.cx - (LANE_OFFSET + LANE_WIDTH)) < 0.2,
+    `${label}: 第二列圆点中心应为 17，实测 ${side.dot.cx}`
+  );
+  // 色板：色号 0 = var(--color-blue-500)，色号 1 = var(--color-violet-700)
+  assert.equal(head.dot.strokeAttr, GRAPH_PALETTE[0], `${label}: HEAD 圆点应为色板第 1 色`);
+  assert.equal(head.dot.strokeWidthAttr, '2', `${label}: HEAD 空心圆环描边应为 2`);
+  assert.equal(
+    head.dot.computedStrokeWidth,
+    '2px',
+    `${label}: HEAD 空心圆环描边应为 2px，实测 ${head.dot.computedStrokeWidth}`
+  );
+  assert.equal(
+    head.dot.computedStroke,
+    colors.blue500,
+    `${label}: 色板第 1 色应解析为 --color-blue-500 (${colors.blue500})，实测 ${head.dot.computedStroke}`
+  );
+  assert.equal(
+    head.dot.computedFill,
+    colors.background,
+    `${label}: HEAD 未选中应为空心（填充背景 ${colors.background}），实测 ${head.dot.computedFill}`
+  );
+  assert.ok(
+    head.dot.computedFill !== head.dot.computedStroke,
+    `${label}: HEAD 圆环填充不该等于描边色`
+  );
+  assert.equal(side.dot.strokeAttr, GRAPH_PALETTE[1], `${label}: 支线圆点应为色板第 2 色`);
+  assert.equal(side.dot.fillAttr, GRAPH_PALETTE[1], `${label}: 支线圆点填充应为色板第 2 色`);
+  assert.equal(
+    side.dot.computedFill,
+    colors.violet700,
+    `${label}: 色板第 2 色应解析为 --color-violet-700 (${colors.violet700})，实测 ${side.dot.computedFill}`
+  );
+  assert.equal(
+    side.dot.computedStroke,
+    colors.violet700,
+    `${label}: 支线圆点描边应为 --color-violet-700，实测 ${side.dot.computedStroke}`
+  );
+  assert.equal(side.dot.strokeWidthAttr, '0', `${label}: 实心圆点描边宽度应为 0`);
+  assert.equal(feature.dot.fillAttr, GRAPH_PALETTE[0], `${label}: 主干圆点应为色板第 1 色`);
+  assert.equal(
+    feature.dot.computedFill,
+    colors.blue500,
+    `${label}: 主干圆点填充应为 --color-blue-500，实测 ${feature.dot.computedFill}`
+  );
+  // 换列用三次贝塞尔曲线；同列仍是直线
+  const headCurve = head.lines.find((line) => line.d.includes('C'));
+  assert.ok(headCurve, `${label}: merge 行缺少换列贝塞尔曲线`);
+  assert.equal(headCurve.stroke, GRAPH_PALETTE[1], `${label}: 分到第二列的曲线应为色板第 2 色`);
+  assert.match(
+    headCurve.d,
+    /^M 6 50 C 6 75, 17 75, 17 100$/,
+    `${label}: 换列曲线路径不对: ${headCurve.d}`
+  );
+  const featureCurve = feature.lines.find((line) => line.d.includes('C'));
+  assert.ok(featureCurve, `${label}: 合流行缺少换列贝塞尔曲线`);
+  assert.equal(featureCurve.stroke, GRAPH_PALETTE[1], `${label}: 合流曲线应为色板第 2 色`);
+  assert.match(
+    featureCurve.d,
+    /^M 17 0 C 17 25, 6 25, 6 50$/,
+    `${label}: 合流曲线路径不对: ${featureCurve.d}`
+  );
+  for (const line of side.lines)
+    assert.ok(!line.d.includes('C'), `${label}: 支线行不该有换列曲线: ${line.d}`);
+  // 穿行整行的 2px 泳道线（主干色号 0）
+  const stripes = rows.flatMap((row) => row.throughColors);
+  assert.ok(
+    stripes.includes(GRAPH_PALETTE[0]),
+    `${label}: 穿行整行的 2px 泳道线缺少 ${GRAPH_PALETTE[0]}`
+  );
+  return {
+    rem,
+    rowHeight: head.triggerHeight,
+    pitch: side.rowTop - head.rowTop,
+    dotSize: head.dot.size,
+    stripWidth: head.stripWidth,
+    laneCenters: [...new Set(rows.map((row) => Math.round(row.dot.cx)))].sort((a, b) => a - b),
+    blue500: colors.blue500,
+    violet700: colors.violet700,
+    background: colors.background,
+    accent: colors.accent,
+    headFill: head.dot.computedFill,
+  };
+}
+
+async function dismissTooltip(cdp) {
+  await moveMouse(cdp, { x: 4, y: 4 });
+  try {
+    await waitFor(
+      async () =>
+        (await cdp.eval(`(() => !document.querySelector('[data-slot="tooltip-popup"]'))()`))
+          ? true
+          : null,
+      { timeout: 3_000, interval: 100, label: '提示浮层收起' }
+    );
+    return;
+  } catch {
+    // 指针离开没关掉就按 Esc 收起
+  }
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+    nativeVirtualKeyCode: 27,
+  });
+  await cdp.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Escape',
+    code: 'Escape',
+    windowsVirtualKeyCode: 27,
+    nativeVirtualKeyCode: 27,
+  });
+  await waitFor(
+    async () =>
+      (await cdp.eval(`(() => !document.querySelector('[data-slot="tooltip-popup"]'))()`))
+        ? true
+        : null,
+    { timeout: 3_000, interval: 100, label: 'Esc 收起提示浮层' }
+  );
+}
+
 async function main() {
   if (!existsSync(path.join(ROOT, 'package.json'))) throw new Error(`找不到仓库 ${ROOT}`);
   artDir = mkdtempSync('/tmp/enso-git-history-diff-');
@@ -864,9 +1258,25 @@ async function main() {
     assert.equal(pressed, 'true', '工作区选中的文件应为 aria-pressed=true');
     log('✓ 工作区模式加载 diff');
 
-    // 2) History 图表：徽标 + 行尾入口 + 42.75px 行高 + 12px 泳道列
+    // 2) History：列表仍是 42.75px 两行 + 原生 title；图表变成 EnsoAI 单行 28px / 行距 30px
     await clickTab(cdp, 'History');
     await waitRow(cdp, repo.feature);
+    const listMetrics = await listRowMetrics(cdp, repo.feature);
+    assert.ok(listMetrics.ok, '列表里找不到 feature 提交行');
+    assert.ok(
+      Math.abs(listMetrics.rowHeight - LIST_ROW_HEIGHT) < 0.02,
+      `列表收起行高应仍为 ${LIST_ROW_HEIGHT}px，实测 ${listMetrics.rowHeight}px`
+    );
+    assert.ok(
+      listMetrics.triggerTitle?.includes('feat: change alpha'),
+      '列表行应保留原生 title 提示'
+    );
+    assert.ok(listMetrics.hasChevron, '列表行应保留展开箭头');
+    assert.ok(listMetrics.hasTime, '列表行应保留第二行（hash / author / date）');
+    assert.equal(listMetrics.hasStrip, false, '列表行不该渲染泳道列');
+    log(
+      `✓ 列表行：高 ${listMetrics.rowHeight}px / 原生 title / 箭头 / 两行（hash·author·date）/ 无泳道列`
+    );
     await clickTab(cdp, 'History graph');
     await waitFor(
       async () =>
@@ -876,6 +1286,11 @@ async function main() {
           ? true
           : null,
       { timeout: 10_000, interval: 200, label: '图表行' }
+    );
+    const lightGraph = await graphMetrics(cdp);
+    const lightSummary = assertGraphMetrics(lightGraph, repo, '浅色');
+    log(
+      `✓ 图表几何：行高 ${lightSummary.rowHeight}px / 行距 ${lightSummary.pitch}px / 圆点 ${lightSummary.dotSize}px / 泳道列 ${lightSummary.stripWidth}px / 圆点中心 x=${lightSummary.laneCenters.join(',')} / root rem ${lightSummary.rem}px / 连线 2px round + 贝塞尔 / 色板 ${GRAPH_PALETTE[0]}=${lightSummary.blue500} + ${GRAPH_PALETTE[1]}=${lightSummary.violet700}`
     );
     const geometry = await evalJson(
       cdp,
@@ -906,8 +1321,13 @@ async function main() {
             width: entryRect.width,
           } : null,
           stripWidth: stripRect?.width ?? null,
+          stripLeft: stripRect?.left ?? null,
+          stripHeight: stripRect?.height ?? null,
           mainLeft: mainRect?.left ?? null,
+          mainRight: mainRect?.right ?? null,
           stripRight: stripRect?.right ?? null,
+          mainHasGroup: Boolean(main?.classList?.contains('group')),
+          rowHasGroup: row.classList.contains('group'),
           badges,
           refsLabel: refs?.getAttribute('aria-label') ?? '',
           refsInsideMain: Boolean(main?.contains(refs)),
@@ -917,18 +1337,31 @@ async function main() {
     );
     assert.ok(geometry.ok, '图表里找不到 feature 提交行');
     assert.ok(
-      Math.abs(geometry.rowHeight - ROW_HEIGHT) < 0.02,
-      `收起行高应为 ${ROW_HEIGHT}px，实测 ${geometry.rowHeight}px`
+      Math.abs(geometry.rowHeight - lightSummary.pitch) < 0.02,
+      `图表行容器应为 ${lightSummary.pitch}px，实测 ${geometry.rowHeight}px`
     );
     assert.equal(geometry.entry?.tag, 'BUTTON');
     assert.equal(geometry.entry?.type, 'button');
     assert.equal(geometry.entry?.ariaLabel, 'View diff in Changes');
     assert.ok(geometry.entry.height <= geometry.rowHeight, '入口不应高于提交行');
     assert.ok(geometry.entry.top >= geometry.rowTop, '入口应在行内');
-    assert.equal(geometry.stripWidth, 12, `泳道列宽应为 12，实测 ${geometry.stripWidth}`);
+    assert.equal(
+      geometry.stripWidth,
+      EXPECTED_STRIP_WIDTH,
+      `泳道列宽应为 ${EXPECTED_STRIP_WIDTH}，实测 ${geometry.stripWidth}`
+    );
+    // 图表行：泳道列在 trigger 里面（EnsoAI 同款），悬停/选中背景覆盖泳道列
+    assert.equal(geometry.rowHasGroup, false, '图表行容器不应带 group 类');
+    assert.equal(geometry.mainHasGroup, true, '图表行 trigger 应带 group 类');
     assert.ok(
-      Math.abs(geometry.mainLeft - geometry.stripRight) < 1,
-      `主按钮左边缘应紧接泳道列：mainLeft=${geometry.mainLeft} stripRight=${geometry.stripRight}`
+      geometry.mainRight > geometry.stripRight &&
+        geometry.stripLeft >= geometry.mainLeft - 0.5 &&
+        geometry.stripRight <= geometry.mainRight + 0.5,
+      `泳道列应在 trigger 内：trigger ${geometry.mainLeft}..${geometry.mainRight}，strip ${geometry.stripLeft}..${geometry.stripRight}`
+    );
+    assert.ok(
+      Math.abs(geometry.stripHeight - lightSummary.rowHeight) < 0.05,
+      `泳道列高度应撑满 trigger ${lightSummary.rowHeight}px，实测 ${geometry.stripHeight}`
     );
     // 宽布局左列固定 280px，行宽走 #980 的窄列表规则：只留一个徽标，其余收进 +N；
     // 完整名单在 aria-label / title 里，入口不改变这个布局
@@ -946,10 +1379,150 @@ async function main() {
       `可见徽标 ${geometry.badges.length} + 折叠 ${geometry.moreText} 应等于 3 个 ref`
     );
     log(
-      `✓ 徽标可见 ${geometry.badges.join(',')} ${geometry.moreText}（refs=${geometry.refsLabel}）/ 行高 ${geometry.rowHeight}px / 泳道列 ${geometry.stripWidth}px / 入口 aria-label=${geometry.entry.ariaLabel}`
+      `✓ 徽标可见 ${geometry.badges.join(',')} ${geometry.moreText}（refs=${geometry.refsLabel}）/ 图表行高 ${lightSummary.rowHeight}px / 行距 ${lightSummary.pitch}px / 泳道列 ${geometry.stripWidth}px / 入口 aria-label=${geometry.entry.ariaLabel}`
     );
     const graphLight = await shoot(cdp, SHOTS.graphLight);
     log(`${SHOTS.graphLight} ${graphLight.width}x${graphLight.height}`);
+
+    // 2.1) 图表行悬停提示：base-ui 浮层有 Hash/Author/Date/Message/References
+    await hoverElement(
+      cdp,
+      `document.querySelector('[data-commit-hash="${repo.feature}"] button[aria-expanded]')`,
+      'feature 图表行'
+    );
+    const tooltipText = await waitFor(
+      async () => {
+        const text = await cdp.eval(
+          `(() => { const popup = document.querySelector('[data-slot="tooltip-popup"]'); return popup ? popup.textContent : null; })()`
+        );
+        return text ? text : null;
+      },
+      { timeout: 8_000, interval: 100, label: '图表行悬停提示' }
+    );
+    for (const expected of [
+      'Hash:',
+      repo.feature.slice(0, 8),
+      'Author:',
+      'Verifier',
+      'Date:',
+      'Message:',
+      'feat: change alpha',
+      'References:',
+      'feature/demo',
+      'v1.0.0',
+      'origin/main',
+    ]) {
+      assert.ok(tooltipText.includes(expected), `悬停提示缺少 ${expected}: ${tooltipText}`);
+    }
+    log(`✓ 图表行悬停提示：${normalizeText(tooltipText).slice(0, 140)}`);
+    await dismissTooltip(cdp);
+
+    // 2.2) 选中 HEAD 行：空心圆环填充 accent，展开文件区用 EnsoAI 的 px-3 pb-2 + bg-muted/30
+    await clickElement(
+      cdp,
+      `document.querySelector('[data-commit-hash="${repo.head}"] button[aria-expanded]')`,
+      'HEAD 提交行'
+    );
+    const headSelected = await waitFor(
+      async () => {
+        const raw = await evalJson(
+          cdp,
+          `(() => {
+            const row = document.querySelector('[data-commit-hash="${repo.head}"]');
+            const trigger = row?.querySelector('button[aria-expanded]');
+            const dotSvg = row?.querySelectorAll('svg[aria-hidden="true"]')[1] ?? null;
+            const circle = dotSvg?.querySelector('circle') ?? null;
+            const panel = row?.querySelector('[id$="${repo.head}"]') ?? null;
+            const wrapper = panel?.parentElement ?? null;
+            if (!trigger || !circle || !panel || !wrapper) return JSON.stringify({ ok: false });
+            const strip = [...row.querySelectorAll('svg[aria-hidden="true"]')].find(
+              (svg) => svg.parentElement?.style?.width
+            )?.parentElement ?? null;
+            const stripRect = strip?.getBoundingClientRect() ?? null;
+            const triggerRect = trigger.getBoundingClientRect();
+            return JSON.stringify({
+              ok: true,
+              expanded: trigger.getAttribute('aria-expanded'),
+              controls: trigger.getAttribute('aria-controls'),
+              panelId: panel.id,
+              circleFill: getComputedStyle(circle).fill,
+              triggerBg: getComputedStyle(trigger).backgroundColor,
+              triggerClassHasGroup: Boolean(trigger.classList?.contains('group')),
+              stripInsideTrigger: Boolean(strip && trigger.contains(strip)),
+              stripCoveredByTrigger: Boolean(
+                stripRect &&
+                  stripRect.left >= triggerRect.left - 0.5 &&
+                  stripRect.right <= triggerRect.right + 0.5 &&
+                  stripRect.top >= triggerRect.top - 0.5 &&
+                  stripRect.bottom <= triggerRect.bottom + 0.5
+              ),
+              wrapperClass: wrapper.className,
+              panelClass: panel.className,
+              tailStripes: [...wrapper.querySelectorAll('span[aria-hidden="true"]')].map(
+                (el) => el.style.backgroundColor
+              ),
+            });
+          })()`
+        );
+        return raw.ok && raw.expanded === 'true' && raw.panelId === raw.controls ? raw : null;
+      },
+      { timeout: 10_000, interval: 150, label: 'HEAD 行展开' }
+    );
+    assert.equal(
+      headSelected.circleFill,
+      lightSummary.accent,
+      `选中的 HEAD 空心圆环应填充 accent (${lightSummary.accent})，实测 ${headSelected.circleFill}`
+    );
+    // 选中行的 trigger 背景要覆盖泳道列（泳道列在 trigger 内）
+    assert.equal(
+      headSelected.triggerBg,
+      lightSummary.accent,
+      `选中 HEAD 行 trigger 背景应为 accent (${lightSummary.accent})，实测 ${headSelected.triggerBg}`
+    );
+    assert.equal(headSelected.triggerClassHasGroup, true, '选中 HEAD 行 trigger 应带 group 类');
+    assert.equal(headSelected.stripInsideTrigger, true, '选中 HEAD 行的泳道列应在 trigger 内');
+    assert.equal(
+      headSelected.stripCoveredByTrigger,
+      true,
+      '选中 HEAD 行的 trigger 背景矩形应完全覆盖泳道列'
+    );
+    assert.ok(
+      headSelected.wrapperClass.includes('px-3') && headSelected.wrapperClass.includes('pb-2'),
+      `图表展开区外层应为 px-3 pb-2，实测 ${headSelected.wrapperClass}`
+    );
+    for (const cls of ['mt-1', 'space-y-0.5', 'rounded-sm', 'bg-muted/30', 'p-1'])
+      assert.ok(
+        headSelected.panelClass.includes(cls),
+        `图表展开文件区缺少 ${cls}: ${headSelected.panelClass}`
+      );
+    for (const colour of [GRAPH_PALETTE[0], GRAPH_PALETTE[1]])
+      assert.ok(
+        headSelected.tailStripes.includes(colour),
+        `展开区泳道尾线缺少 ${colour}: ${headSelected.tailStripes.join(',')}`
+      );
+    log(
+      `✓ 选中 HEAD：圆环填充 accent=${headSelected.circleFill} / trigger 背景 ${headSelected.triggerBg}（覆盖泳道列=${headSelected.stripCoveredByTrigger}） / 展开区 ${headSelected.wrapperClass} / 内层 ${headSelected.panelClass}`
+    );
+    await clickElement(
+      cdp,
+      `document.querySelector('[data-commit-hash="${repo.head}"] button[aria-expanded]')`,
+      'HEAD 提交行'
+    );
+    await waitFor(
+      async () =>
+        (await cdp.eval(
+          `(() => {
+            const row = document.querySelector('[data-commit-hash="${repo.head}"]');
+            const trigger = row?.querySelector('button[aria-expanded]');
+            const panel = row?.querySelector('[id$="${repo.head}"]') ?? null;
+            return Boolean(trigger) && trigger.getAttribute('aria-expanded') === 'false' && !panel;
+          })()`
+        ))
+          ? true
+          : null,
+      { timeout: 8_000, interval: 150, label: 'HEAD 行收起' }
+    );
+    await dismissTooltip(cdp);
 
     // 3) 点入口 → Changes 显示该提交 diff，内容与 git show 一致
     await clickElement(
@@ -985,22 +1558,45 @@ async function main() {
     const commitLight = await shoot(cdp, SHOTS.commitLight);
     log(`${SHOTS.commitLight} ${commitLight.width}x${commitLight.height}`);
 
-    // 4) 返回 History：该提交仍为选中（展开）态
+    // 4) 返回 History 列表：该提交仍为选中（展开）态，列表样式保持原样
     await clickTab(cdp, 'History');
+    await clickTab(cdp, 'History list');
     await waitRow(cdp, repo.feature);
-    const selected = await cdp.eval(
+    const selected = await evalJson(
+      cdp,
       `(() => {
         const row = document.querySelector('[data-commit-hash="${repo.feature}"]');
         const button = row?.querySelector('button[aria-expanded]');
+        const panel = row?.querySelector('[id$="${repo.feature}"]') ?? null;
+        const wrapper = panel?.parentElement ?? null;
         return JSON.stringify({
           expanded: button?.getAttribute('aria-expanded') ?? null,
+          triggerTitle: button?.getAttribute('title') ?? null,
+          hasChevron: Boolean(button?.querySelector('svg')),
           highlighted: Boolean(row?.innerHTML.includes('bg-brand')),
+          wrapperClass: wrapper?.className ?? null,
+          panelClass: panel?.className ?? null,
         });
       })()`
     );
-    const selectedState = JSON.parse(selected);
+    const selectedState = selected;
     assert.equal(selectedState.expanded, 'true', '切回 History 后选中行应保持展开');
     assert.equal(selectedState.highlighted, true, '切回 History 后选中行应保持高亮');
+    assert.ok(
+      selectedState.triggerTitle?.includes('feat: change alpha'),
+      '列表选中行应保留原生 title'
+    );
+    assert.ok(selectedState.hasChevron, '列表选中行应保留展开箭头');
+    assert.ok(
+      selectedState.wrapperClass?.includes('py-1'),
+      `列表展开区外层应保持 relative py-1，实测 ${selectedState.wrapperClass}`
+    );
+    assert.ok(
+      selectedState.panelClass?.includes('ml-3') &&
+        selectedState.panelClass?.includes('border-l') &&
+        selectedState.panelClass?.includes('pl-1'),
+      `列表展开文件区应保持 ml-3 border-l pl-1，实测 ${selectedState.panelClass}`
+    );
     const historyFileSelected = await cdp.eval(
       `(() => document.querySelector('[data-commit-hash="${repo.feature}"] button[title="src/alpha.ts"]')?.getAttribute('aria-pressed'))()`
     );
@@ -1198,6 +1794,14 @@ async function main() {
     );
     await clickTab(cdp, 'History');
     await waitRow(cdp, repo.feature);
+    const darkList = await listRowMetrics(cdp, repo.feature);
+    assert.ok(darkList.ok, '深色列表里找不到 feature 提交行');
+    assert.ok(
+      Math.abs(darkList.rowHeight - LIST_ROW_HEIGHT) < 0.02,
+      `深色列表收起行高应仍为 ${LIST_ROW_HEIGHT}px，实测 ${darkList.rowHeight}px`
+    );
+    assert.ok(darkList.triggerTitle?.includes('feat: change alpha'), '深色列表行应保留原生 title');
+    log(`✓ 深色列表行：高 ${darkList.rowHeight}px / 原生 title`);
     await scrollHistoryToTop(cdp);
     await clickTab(cdp, 'History graph');
     await waitFor(
@@ -1208,6 +1812,11 @@ async function main() {
           ? true
           : null,
       { timeout: 10_000, interval: 200, label: '深色图表行' }
+    );
+    const darkGraph = await graphMetrics(cdp);
+    const darkSummary = assertGraphMetrics(darkGraph, repo, '深色');
+    log(
+      `✓ 深色图表几何：行高 ${darkSummary.rowHeight}px / 行距 ${darkSummary.pitch}px / 圆点 ${darkSummary.dotSize}px / 泳道列 ${darkSummary.stripWidth}px / 圆点中心 x=${darkSummary.laneCenters.join(',')} / root rem ${darkSummary.rem}px / 色板 ${darkSummary.blue500} + ${darkSummary.violet700} / HEAD 空心填充 ${darkSummary.headFill}`
     );
     const graphDark = await shoot(cdp, SHOTS.graphDark);
     log(`${SHOTS.graphDark} ${graphDark.width}x${graphDark.height}`);
