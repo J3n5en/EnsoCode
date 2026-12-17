@@ -1111,8 +1111,10 @@ describe('运行中时钟回拨不推迟自动检查', () => {
         nextAttemptAt: Date.now() + 10 * 60 * 60_000,
       });
       await freshService(true);
-      await vi.advanceTimersByTimeAsync(4 * 60 * 60_000);
-      expect(m.check).toHaveBeenCalledOnce();
+      await vi.advanceTimersByTimeAsync(4 * 60 * 60_000 - 1);
+      expect(m.check).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(m.check).toHaveBeenCalled();
     } finally {
       vi.useRealTimers();
     }

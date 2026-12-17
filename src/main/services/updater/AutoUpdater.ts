@@ -108,6 +108,8 @@ class AutoUpdaterService {
   private retryTimer: NodeJS.Timeout | null = null;
   /** 同一目标版本的连续下载失败记账（落盘，跨重启生效） */
   private retry: UpdateRetryRecord | null = null;
+  /** 退避截止时刻（performance.now 单调时钟）：运行中墙钟回拨不影响等待时长 */
+  private retryDueAt = 0;
   /** 安装前复查发出的那次检查还没落地（超时后照装时它可能还在跑） */
   private revalidateCheckPending = false;
 
@@ -365,8 +367,7 @@ class AutoUpdaterService {
   private beginHandoff(): void {
     this.handoffsInFlight += 1;
     this.downloadTransferred = -1;
-    this.downloadBytesComplete = false;
-    this.armStallWatchdog();
+    this.downloadBytesComplete = false;    this.armStallWatchdog();
   }
 
   /** 这次交接有结果了（原生安装器收下，或下载/交接报错） */
@@ -437,6 +438,7 @@ class AutoUpdaterService {
       const record = readUpdateRetry(dir);
       if (record && compareReleaseVersions(record.version, app.getVersion()) === 1) {
         this.retry = record;
+        this.armRetryDue(record.nextAttemptAt - Date.now());
       } else if (record) {
         clearUpdateRetry(dir);
       }
@@ -453,11 +455,13 @@ class AutoUpdaterService {
     const target = version ?? this.retry?.version;
     if (!target) return;
     const failures = this.retry?.version === target ? this.retry.failures + 1 : 1;
+    const delay = Math.min(retryDelayMs(failures), CHECK_INTERVAL_MS);
     this.retry = {
       version: target,
       failures,
-      nextAttemptAt: Date.now() + Math.min(retryDelayMs(failures), CHECK_INTERVAL_MS),
+      nextAttemptAt: Date.now() + delay,
     };
+    this.armRetryDue(delay);
     try {
       writeUpdateRetry(app.getPath('userData'), this.retry);
     } catch (error) {
@@ -466,11 +470,17 @@ class AutoUpdaterService {
     this.scheduleRetryTimer();
   }
 
+  /** 退避等待最长不超过常规检查间隔（退避上限），用单调时钟计时 */
+  private armRetryDue(remainingMs: number): void {
+    this.retryDueAt =
+      performance.now() + Math.min(Math.max(remainingMs, 0), CHECK_INTERVAL_MS);
+  }
+
   /** 退避到点后再自动试一次；到上限后 runScheduledCheck 只做版本复查，不会自动重下这一版 */
   private scheduleRetryTimer(): void {
     this.clearRetryTimer();
     if (!this.autoUpdateEnabled || !this.retry) return;
-    const delay = this.retry.nextAttemptAt - Date.now();
+    const delay = this.retryDueAt - performance.now();
     if (delay <= 0) return;
     this.retryTimer = setTimeout(() => {
       this.retryTimer = null;
@@ -488,6 +498,7 @@ class AutoUpdaterService {
   private resetRetry(): void {
     this.clearRetryTimer();
     this.retry = null;
+    this.retryDueAt = 0;
     try {
       clearUpdateRetry(app.getPath('userData'));
     } catch (error) {
@@ -706,7 +717,7 @@ class AutoUpdaterService {
    */
   private runScheduledCheck(): void {
     if (!this.autoUpdateEnabled || this.updateDownloaded) return;
-    if (this.retry && Date.now() < this.retry.nextAttemptAt) return;
+    if (this.retry && performance.now() < this.retryDueAt) return;
     if (this.isRetryExhausted()) void this.checkForNewVersionOnly();
     else void this.checkForUpdates();
   }
