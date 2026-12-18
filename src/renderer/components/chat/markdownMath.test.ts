@@ -72,7 +72,9 @@ describe('normalizeMathDelimiters', () => {
   });
 
   it('自动链接 URL 里的 $ 不转义', () => {
-    expect(normalizeMathDelimiters('见 https://a.com/$100 结束')).toBe('见 https://a.com/$100 结束');
+    expect(normalizeMathDelimiters('见 https://a.com/$100 结束')).toBe(
+      '见 https://a.com/$100 结束'
+    );
     expect(normalizeMathDelimiters('<https://a.com/$100>')).toBe('<https://a.com/$100>');
   });
 });

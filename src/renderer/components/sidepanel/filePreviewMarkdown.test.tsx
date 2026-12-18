@@ -138,4 +138,12 @@ describe('FileMarkdownPreview：原始 HTML 与数学公式的 $ 互不干扰', 
     expect(html).not.toContain('class="katex"');
     expect(html).not.toContain('\\$');
   });
+  it('原始 HTML 伪造 math 类节点也受 KaTeX trust:false 约束，不产生链接或样式注入', () => {
+    const html = renderPreview(
+      '<code class="math-inline">\\href{javascript:alert(1)}{x} \\htmlStyle{color:red}{y}</code>\n'
+    );
+    expect(html).not.toContain('<a ');
+    expect(html).not.toContain('href="javascript');
+    expect(html).not.toContain('style="color:red"');
+  });
 });

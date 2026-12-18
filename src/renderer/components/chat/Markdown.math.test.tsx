@@ -120,10 +120,14 @@ describe('Markdown 公式', () => {
   });
   it('块引用与列表里的块级公式能渲染成 KaTeX', async () => {
     await render('> $$\n> x^2 + y^2\n> $$');
-    expect(container.querySelector('.katex-display annotation')?.textContent).toContain('x^2 + y^2');
+    expect(container.querySelector('.katex-display annotation')?.textContent).toContain(
+      'x^2 + y^2'
+    );
 
     await render('- $$\n  x^2 + y^2\n  $$');
-    expect(container.querySelector('.katex-display annotation')?.textContent).toContain('x^2 + y^2');
+    expect(container.querySelector('.katex-display annotation')?.textContent).toContain(
+      'x^2 + y^2'
+    );
   });
 
   it('块引用围栏代码里的 $ 不被转义', async () => {
