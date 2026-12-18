@@ -10,6 +10,10 @@ describe('normalizeMathDelimiters', () => {
     expect(normalizeMathDelimiters('行内 $$x+y$$ 中间')).toBe('行内 $$x+y$$ 中间');
   });
 
+  it('块级 $$ 开头行带公式内容时重新排版为块级公式，不把内容丢成 meta', () => {
+    expect(normalizeMathDelimiters('$$ x^2 + y^2\n$$')).toBe('$$\nx^2 + y^2\n$$');
+  });
+
   it('转义货币符号，不把 $100 到 $200 当公式', () => {
     expect(normalizeMathDelimiters('价格是 $100 元')).toBe('价格是 \\$100 元');
     expect(normalizeMathDelimiters('价格 $100 到 $200 之间')).toBe('价格 \\$100 到 \\$200 之间');

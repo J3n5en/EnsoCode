@@ -71,6 +71,13 @@ describe('Markdown 公式', () => {
     expect(container.textContent).toContain('结束。');
   });
 
+  it('块级 $$ 开头行带公式内容时仍渲染出公式内容', async () => {
+    await render('$$ x^2 + y^2\n$$');
+    const display = container.querySelector('.katex-display');
+    expect(display).not.toBeNull();
+    expect(display?.querySelector('annotation')?.textContent).toContain('x^2 + y^2');
+  });
+
   it('代码围栏与行内代码里的 $ 不触发公式', async () => {
     await render('```js\nconst a = "$x^2$";\n```\n\n行内 `$y$` 不是公式');
     expect(container.querySelector('.katex')).toBeNull();
