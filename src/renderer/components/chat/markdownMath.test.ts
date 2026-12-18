@@ -54,4 +54,25 @@ describe('normalizeMathDelimiters', () => {
       '- 价格 \\$100 到 \\$200\n  继续 $x$'
     );
   });
+  it('块引用与列表里的围栏代码、块级公式保持原样', () => {
+    const quotedCode = '> ```js\n> const a = "$100";\n> // $x^2$\n> ```';
+    expect(normalizeMathDelimiters(quotedCode)).toBe(quotedCode);
+    const quotedMath = '> $$\n> x^2 + y^2\n> $$';
+    expect(normalizeMathDelimiters(quotedMath)).toBe(quotedMath);
+    const listMath = '- $$\n  x^2 + y^2\n  $$';
+    expect(normalizeMathDelimiters(listMath)).toBe(listMath);
+  });
+
+  it('原始 HTML 块与标签属性里的 $ 原样保留', () => {
+    const html = '<p align="center">Price $100 to $200</p>';
+    expect(normalizeMathDelimiters(html)).toBe(html);
+    const attr =
+      '见 <a href="https://a.com/$100" title="$5 and $10">链接</a> 和 <img src="a$b.png">';
+    expect(normalizeMathDelimiters(attr)).toBe(attr);
+  });
+
+  it('自动链接 URL 里的 $ 不转义', () => {
+    expect(normalizeMathDelimiters('见 https://a.com/$100 结束')).toBe('见 https://a.com/$100 结束');
+    expect(normalizeMathDelimiters('<https://a.com/$100>')).toBe('<https://a.com/$100>');
+  });
 });

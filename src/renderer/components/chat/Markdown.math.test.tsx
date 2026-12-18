@@ -118,4 +118,24 @@ describe('Markdown 公式', () => {
     expect(container.querySelector('.katex')).toBeNull();
     expect(container.textContent).toContain('$x^2$ 不是公式');
   });
+  it('块引用与列表里的块级公式能渲染成 KaTeX', async () => {
+    await render('> $$\n> x^2 + y^2\n> $$');
+    expect(container.querySelector('.katex-display annotation')?.textContent).toContain('x^2 + y^2');
+
+    await render('- $$\n  x^2 + y^2\n  $$');
+    expect(container.querySelector('.katex-display annotation')?.textContent).toContain('x^2 + y^2');
+  });
+
+  it('块引用围栏代码里的 $ 不被转义', async () => {
+    await render('> ```js\n> const price = "$100";\n> ```');
+    expect(container.textContent).toContain('$100');
+    expect(container.textContent).not.toContain('\\$100');
+  });
+
+  it('GFM 自动链接里的 $ 不被转义', async () => {
+    await render('见 https://a.com/$100 结束');
+    const link = container.querySelector('a');
+    expect(link?.getAttribute('href')).toBe('https://a.com/$100');
+    expect(link?.textContent).toBe('https://a.com/$100');
+  });
 });

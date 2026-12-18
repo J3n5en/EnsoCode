@@ -115,3 +115,27 @@ describe('FileMarkdownPreview：数学公式', () => {
     expect(html).not.toContain('color:red');
   });
 });
+describe('FileMarkdownPreview：原始 HTML 与数学公式的 $ 互不干扰', () => {
+  it('HTML 块里的货币金额原样保留，不插入反斜杠', () => {
+    const html = renderPreview('<p align="center">Price $100 to $200</p>\n');
+    expect(html).toContain('align="center"');
+    expect(html).toContain('Price $100 to $200');
+    expect(html).not.toContain('\\$');
+  });
+
+  it('HTML 标签属性里的 $ 原样保留', () => {
+    const html = renderPreview(
+      '<p><a href="https://example.com/$100">link</a><img src="data:image/png;base64,AAAA" alt="$5 and $10"></p>\n'
+    );
+    expect(html).toContain('href="https://example.com/$100"');
+    expect(html).toContain('alt="$5 and $10"');
+  });
+
+  it('行内 HTML 标签之间的货币渲染后不带反斜杠也不触发公式', () => {
+    const html = renderPreview('价格 <b>$100</b> 到 <b>$200</b>\n');
+    expect(html).toContain('<b>$100</b>');
+    expect(html).toContain('<b>$200</b>');
+    expect(html).not.toContain('class="katex"');
+    expect(html).not.toContain('\\$');
+  });
+});
