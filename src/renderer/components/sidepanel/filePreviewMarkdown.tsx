@@ -10,14 +10,22 @@ import rehypeRaw from 'rehype-raw';
 import rehypeSanitize from 'rehype-sanitize';
 import remarkGfm from 'remark-gfm';
 import { MarkdownCtx, markdownComponents } from '@/components/chat/Markdown';
+import {
+  normalizeMathDelimiters,
+  rehypeMathPlugins,
+  remarkMathPlugins,
+} from '@/components/chat/markdownMath';
 import { buildFilePreviewSanitizeSchema, rehypeRejectUnsafeImageSrc } from './filePreviewSanitize';
 
-const REMARK_PLUGINS = [remarkGfm];
+const REMARK_PLUGINS = [remarkGfm, ...remarkMathPlugins];
 const SANITIZE_SCHEMA = buildFilePreviewSanitizeSchema();
 const REHYPE_PLUGINS = [
   rehypeRaw,
   [rehypeSanitize, SANITIZE_SCHEMA],
   rehypeRejectUnsafeImageSrc,
+  // KaTeX 必须排在 sanitize 之后（见 filePreviewSanitize 注释）：白名单只放行 remark-math
+  // 的公式标记，KaTeX 自己生成的标签与 style 不经过 sanitize。
+  ...rehypeMathPlugins,
 ] as const;
 
 /**
@@ -124,11 +132,18 @@ export function FileMarkdownPreview({
       img: imgOverride,
     };
   }, [baseDirRel, resolveImage, resolveRemoteImage]);
-  const ctx = useMemo(() => ({ text, streaming: false, searchQuery: '', activeNth: -1 }), [text]);
+  const source = useMemo(() => normalizeMathDelimiters(text), [text]);
+  const ctx = useMemo(
+    () => ({ text: source, streaming: false, searchQuery: '', activeNth: -1 }),
+    [source]
+  );
   return (
     <MarkdownCtx.Provider value={ctx}>
       {/* 侧栏预览固定默认排版，不跟随会话字号设置 */}
-      <div style={chatTypographyCssVars(DEFAULT_CHAT_TYPOGRAPHY) as CSSProperties}>
+      <div
+        className="md-math"
+        style={chatTypographyCssVars(DEFAULT_CHAT_TYPOGRAPHY) as CSSProperties}
+      >
         <ReactMarkdown
           remarkPlugins={REMARK_PLUGINS}
           rehypePlugins={REHYPE_PLUGINS as never}
@@ -139,7 +154,7 @@ export function FileMarkdownPreview({
           // rehypeRejectUnsafeImageSrc 在前面的 rehype 阶段处理完毕，这里直接透传不再二次抦截。
           urlTransform={(url) => url}
         >
-          {text}
+          {source}
         </ReactMarkdown>
       </div>
     </MarkdownCtx.Provider>

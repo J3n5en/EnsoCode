@@ -58,6 +58,7 @@ import {
   toExternalAbsolutePath,
   toWorkspaceRelativePath,
 } from './markdownLinks';
+import { normalizeMathDelimiters, rehypeMathPlugins, remarkMathPlugins } from './markdownMath';
 import {
   getTableWrap,
   inferNumericColumns,
@@ -136,7 +137,8 @@ const DIR_PATH_RE = /^(?!(?:\.+\/)+$)(?:[\w.@-]+\/)+$/;
 const CODE_CLASS =
   'rounded-[5px] border border-border/70 bg-muted/70 px-1 py-px font-mono text-(length:--chat-inline-code-size) [font-weight:var(--chat-inline-code-weight)]';
 
-const REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts];
+const REMARK_PLUGINS = [remarkGfm, remarkGithubAlerts, ...remarkMathPlugins];
+const REHYPE_PLUGINS = rehypeMathPlugins;
 
 /** 导出给 Files 面板 Markdown 预览复用（`filePreviewMarkdown.tsx`），聊天渲染路径不受影响 */
 export const MarkdownCtx = createContext<{
@@ -1385,9 +1387,13 @@ function MarkdownView({
   const [viewportRef, near] = useNearViewport(allowLocalMarkdownLinks);
   const settled = useSettled(text, streaming);
   const gate = near && settled;
+  // remark-math 的单美元规则会把 `$100 到 $200` 当公式，先在源码层把不成立的 `$` 转义。
+  // 转义会改变 offset，`MarkdownCtx.text` 必须和真正解析的源码保持一致，表格复制、
+  // message.leaf 取源都按它切片。
+  const source = useMemo(() => normalizeMathDelimiters(text), [text]);
   const ctx = useMemo(
-    () => ({ text, streaming, searchQuery, activeNth, ...(leafSlot ? { leafSlot } : {}) }),
-    [text, streaming, searchQuery, activeNth, leafSlot]
+    () => ({ text: source, streaming, searchQuery, activeNth, ...(leafSlot ? { leafSlot } : {}) }),
+    [source, streaming, searchQuery, activeNth, leafSlot]
   );
   const urlTransform = useMemo(
     () => (value: string, key: string) => markdownUrlTransform(value, key, allowLocalMarkdownLinks),
@@ -1398,14 +1404,18 @@ function MarkdownView({
       <FileLinkGateContext.Provider value={gate}>
         <div
           ref={viewportRef}
-          className={cn('[font-weight:var(--chat-body-weight)]', streaming && 't-stream-live')}
+          className={cn(
+            'md-math [font-weight:var(--chat-body-weight)]',
+            streaming && 't-stream-live'
+          )}
         >
           <ReactMarkdown
             remarkPlugins={REMARK_PLUGINS}
+            rehypePlugins={REHYPE_PLUGINS}
             components={leafSlot ? leafMarkdownComponents : markdownComponents}
             urlTransform={urlTransform}
           >
-            {text}
+            {source}
           </ReactMarkdown>
         </div>
       </FileLinkGateContext.Provider>
