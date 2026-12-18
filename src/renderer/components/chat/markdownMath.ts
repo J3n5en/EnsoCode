@@ -20,7 +20,8 @@ export const KATEX_OPTIONS = { strict: 'ignore', trust: false } as const;
  * 严格规则（Pandoc 风格，去掉歧义）：
  * - 行内 `$...$` 不跨行；`$` 后、结尾 `$` 前不能是空白；结尾 `$` 后不能紧跟数字；
  * - `$` 后紧跟数字时其结尾 `$` 后也不能是数字（`$100+$200` 保持原样）；
- * - 块级 `$$` 只在行首（最多 3 个空格）成立，找不到闭合围栏行时按字面输出，
+ * - 块级 `$$` 在行首（最多 3 个空格）成立；开围栏行上的内容会挪到下一行，避免被
+ *   remark-math 当作 meta 丢弃；找不到闭合围栏行时按字面输出，
  *   流式输出里半截 `$$` 不会把后面的正文整段吞成公式；
  * - 行内 `$$...$$` 只匹配同一行内等长的 `$$` 结尾，未闭合同样按字面输出。
  *
@@ -78,7 +79,15 @@ export function normalizeMathDelimiters(source: string): string {
       const fenceLen = flow[2]!.length;
       const closeAt = findClosingDollarFence(lines, index + 1, fenceLen);
       if (closeAt !== -1) {
-        out.push(...lines.slice(index, closeAt + 1));
+        if (flow[3]!.trim() === '') {
+          out.push(...lines.slice(index, closeAt + 1));
+        } else {
+          // remark-math 把开围栏行 `$$` 后面的内容当 info string/meta，不渲染成公式；
+          // 把开围栏行上的公式内容挪到下一行，避免公式被静默丢成空块。
+          out.push(flow[1]! + flow[2]!);
+          out.push(flow[3]!.trim());
+          out.push(...lines.slice(index + 1, closeAt + 1));
+        }
         index = closeAt;
         prevBlank = false;
         continue;
