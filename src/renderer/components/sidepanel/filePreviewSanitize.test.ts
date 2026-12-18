@@ -103,4 +103,16 @@ describe('buildFilePreviewSanitizeSchema：真实 HTML 管道', () => {
     expect(out).not.toContain('<style');
     expect(out).not.toContain('style=');
   });
+
+  it('放行 remark-math 的 math-inline / math-display 标记，其它 class 与 style 仍被去除', () => {
+    const out = sanitizeHtml(
+      '<code class="language-math math-inline">x^2</code>' +
+        '<code class="math-display">y</code>' +
+        '<span class="katex" style="color:red">z</span>'
+    );
+    expect(out).toContain('class="language-math math-inline"');
+    expect(out).toContain('class="math-display"');
+    expect(out).not.toContain('class="katex"');
+    expect(out).not.toContain('style=');
+  });
 });

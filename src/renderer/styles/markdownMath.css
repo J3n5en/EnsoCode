@@ -1,0 +1,33 @@
+/*
+ * KaTeX 公式在聊天正文 / Files 预览里的外观。
+ *
+ * katex/dist/katex.min.css 本身只有 `.katex*` 命名空间的选择器（外加一条
+ * `body{counter-reset:katexEqnNo mmlEqnNo}`，只是给公式编号用的计数复位，不影响
+ * 其它 UI），所以全局引入不会污染别的页面；下面这些覆盖规则则全部收在 `.md-math`
+ * 容器下（Markdown.tsx 与 filePreviewMarkdown.tsx 各自包了一层）。
+ */
+
+.md-math .katex {
+  /* 比 KaTeX 默认 1.21em 略小，贴近聊天正文行高 */
+  font-size: 1.1em;
+  /* 颜色跟随正文（明暗主题由主题 token 驱动），分数线等 currentColor 元素一起走 */
+  color: inherit;
+}
+
+.md-math .katex-display {
+  /* 长公式横向滚动而不是撑破气泡/侧栏 */
+  margin: 0.6em 0;
+  padding: 2px 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+
+.md-math .katex-display > .katex {
+  white-space: nowrap;
+}
+
+/* KaTeX 解析失败时行内 style 写死 #cc0000，暗色下对比度不够，用主题的破坏性文本色 */
+.md-math .katex-error {
+  color: var(--destructive-text, #cc0000) !important;
+}

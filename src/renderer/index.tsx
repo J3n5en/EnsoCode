@@ -16,7 +16,9 @@ import { useSessionRemindersStore } from './stores/sessionReminders';
 import { useSessionsStore } from './stores/sessions';
 import { useSettingsStore } from './stores/settings';
 import { useSidePanelStore } from './stores/sidePanel';
+import 'katex/dist/katex.min.css';
 import './styles/globals.css';
+import './styles/markdownMath.css';
 
 installThemeStyles();
 installThemeStateAttributes();

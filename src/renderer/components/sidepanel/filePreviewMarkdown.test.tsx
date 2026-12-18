@@ -89,3 +89,29 @@ describe('FileMarkdownPreview：README 常见 HTML 布局落进最终 DOM', () =
     expect(html).toContain('<summary>more</summary>');
   });
 });
+
+describe('FileMarkdownPreview：数学公式', () => {
+  it('行内与块级公式渲染成 KaTeX，不被 sanitize 洗掉', () => {
+    const html = renderPreview('质能方程 $E = mc^2$。\n\n$$\n\\int_0^1 x dx = \\frac{1}{2}\n$$\n');
+    expect(html).toContain('class="katex"');
+    expect(html).toContain('katex-display');
+  });
+
+  it('货币符号不被误判成公式', () => {
+    const html = renderPreview('价格 $100 到 $200 之间\n');
+    expect(html).not.toContain('class="katex"');
+    expect(html).toContain('$100 到 $200');
+  });
+
+  it('未闭合公式按字面输出，不吞掉后续段落', () => {
+    const html = renderPreview('$$\nx^2 + y^2\n\n后面段落\n');
+    expect(html).not.toContain('class="katex"');
+    expect(html).toContain('后面段落');
+  });
+
+  it('文件里手写的 katex class / style 仍被清洗掉', () => {
+    const html = renderPreview('<span class="katex" style="color:red">x</span>\n');
+    expect(html).not.toContain('class="katex"');
+    expect(html).not.toContain('color:red');
+  });
+});
