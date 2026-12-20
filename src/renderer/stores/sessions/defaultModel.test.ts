@@ -52,6 +52,8 @@ vi.stubGlobal('window', {
       onEvent: vi.fn(),
       requestSnapshot: vi.fn(async () => ({ ok: true })),
       spawn,
+      prompt: vi.fn(async () => ({ ok: true })),
+      steer: vi.fn(async () => ({ ok: true })),
     },
     agentDispatch: { onEvent: vi.fn() },
     sourceAuthority: {
@@ -344,5 +346,51 @@ describe('setModel follow-last default', () => {
       defaultReasoningEnabled: true,
       defaultThinkingLevel: 'medium',
     });
+  });
+});
+
+describe('auto thinking level spawn', () => {
+  beforeEach(() => {
+    spawn.mockClear();
+    conversationCounter = 0;
+    sourceProjection = {
+      projects: [
+        {
+          projectId: 'project',
+          canonicalPath: '/workspace',
+          state: 'active',
+          version: 1,
+        },
+      ],
+      conversations: [],
+    };
+    sessionsModule.useSessionsStore.setState({ conversations: {}, order: [], activeId: null });
+    settingsModule.useSettingsStore.setState({
+      providers: [],
+      defaultModel: null,
+      projects: [{ id: 'project', name: 'Project', path: '/workspace' }],
+      loadLocalSkills: true,
+    });
+    setSnapshot(1, { status: 'ready', authenticatedAccountKeys: new Set() });
+  });
+
+  it('新会话默认档位为 auto 时首条消息把 auto 原样下发给 worker', async () => {
+    const first = provider('first');
+    settingsModule.useSettingsStore.setState({
+      providers: [first],
+      defaultModel: { providerId: first.id, modelId: 'model' },
+      defaultReasoningEnabled: true,
+      defaultThinkingLevel: 'auto',
+      defaultModelFollowLast: false,
+    });
+    const id = await sessionsModule.useSessionsStore.getState().newConversation('project');
+    if (!id) throw new Error('conversation authority was not created');
+    expect(sessionsModule.useSessionsStore.getState().conversations[id].thinkingLevel).toBe('auto');
+
+    const error = await sessionsModule.useSessionsStore
+      .getState()
+      .send('hello', { providerId: first.id, modelId: 'model', cwd: '/workspace' }, undefined, id);
+    expect(error).toBeNull();
+    expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ thinkingLevel: 'auto' }));
   });
 });
