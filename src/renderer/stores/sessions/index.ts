@@ -4005,10 +4005,7 @@ export const useSessionsStore = create<SessionsState>()(
                       : (conversation.worktree?.path ?? target.cwd),
                   resumeFile: conversation.sessionFile,
                   reasoningEnabled: conversation.reasoningEnabled,
-                  thinkingLevel:
-                    conversation.thinkingLevel === 'auto'
-                      ? (conversation.resolvedThinkingLevel ?? 'medium')
-                      : conversation.thinkingLevel,
+                  thinkingLevel: conversation.thinkingLevel,
                   loadLocalSkills: useSettingsStore.getState().loadLocalSkills,
                   presetId: conversation.presetId,
                   approvalMode: conversation.approvalMode ?? 'full',
