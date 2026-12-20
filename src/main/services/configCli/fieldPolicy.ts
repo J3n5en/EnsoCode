@@ -133,6 +133,8 @@ export const CLI_FIELD_POLICY = {
   memoryChatModel: 'default',
   memoryLanguage: 'default',
   approvalReviewer: 'default',
+  classifierModel: 'default',
+  classifierTimeoutMs: 'default',
   approvalAutoManage: 'default',
   approvalAllowThreshold: 'default',
   lastApprovalMode: 'default',

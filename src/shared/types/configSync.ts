@@ -35,6 +35,7 @@ export const CONFIG_SYNC_SKIPPED_MODEL_LABELS = [
   'memoryDistillModel',
   'smartCompactModel',
   'approvalReviewer',
+  'classifierModel',
 ] as const;
 
 export type ConfigSyncSkippedModelLabel = (typeof CONFIG_SYNC_SKIPPED_MODEL_LABELS)[number];

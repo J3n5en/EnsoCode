@@ -77,7 +77,12 @@ import {
   type TitleSummaryInput,
   type WorkerExitedEvent,
 } from '@shared/types/agent';
-import { APPROVAL_MODES, THINKING_LEVELS } from '@shared/types/agentConstants';
+import {
+  APPROVAL_MODES,
+  isSessionThinkingLevel,
+  type SessionThinkingLevel,
+  THINKING_LEVELS,
+} from '@shared/types/agentConstants';
 import { DELEGATION_NOTE_MAX, parseTaskCheck } from '@shared/types/bot';
 import {
   effectiveSubagentAllowedModes,
@@ -1487,8 +1492,7 @@ function parseSpawnRequest(value: unknown): AgentSpawnRequest | null {
     typeof request.cwd !== 'string' ||
     (request.resumeFile !== undefined && typeof request.resumeFile !== 'string') ||
     (request.reasoningEnabled !== undefined && typeof request.reasoningEnabled !== 'boolean') ||
-    (request.thinkingLevel !== undefined &&
-      !THINKING_LEVELS.includes(request.thinkingLevel as ThinkingLevel)) ||
+    (request.thinkingLevel !== undefined && !isSessionThinkingLevel(request.thinkingLevel)) ||
     (request.loadLocalSkills !== undefined && typeof request.loadLocalSkills !== 'boolean') ||
     (request.disabledTools !== undefined &&
       (!Array.isArray(request.disabledTools) ||
@@ -2346,18 +2350,15 @@ function wirePairSessionHost(): void {
       if (rejected) return rejected;
       const identity = exactIdentity(sessionId);
       if (!identity) return;
-      const thinking =
-        typeof level === 'string' && (THINKING_LEVELS as readonly string[]).includes(level)
-          ? (level as ThinkingLevel)
-          : undefined;
+      const thinking = isSessionThinkingLevel(level) ? level : undefined;
       setSessionReasoning(identity, enabled, thinking);
     },
     setThinking: (sessionId, level) => {
       const rejected = botControlError(sessionId);
       if (rejected) return rejected;
       const identity = exactIdentity(sessionId);
-      if (!identity || !(THINKING_LEVELS as readonly string[]).includes(level)) return;
-      setSessionThinking(identity, level as ThinkingLevel);
+      if (!identity || !isSessionThinkingLevel(level)) return;
+      setSessionThinking(identity, level);
     },
     compact: (sessionId, instructions) => {
       const rejected = botControlError(sessionId);
@@ -4219,10 +4220,10 @@ export function registerAgentHandlers(): void {
       const rejected = botControlError(sessionId);
       if (rejected) return rejected;
       const identity = exactIdentity(sessionId);
-      if (!identity || !THINKING_LEVELS.includes(level as ThinkingLevel)) {
+      if (!identity || !isSessionThinkingLevel(level)) {
         return { ok: false, error: 'invalid thinking level or stale generation' };
       }
-      return setSessionThinking(identity, level as ThinkingLevel);
+      return setSessionThinking(identity, level);
     }
   );
 
@@ -4235,10 +4236,10 @@ export function registerAgentHandlers(): void {
       if (!identity || typeof enabled !== 'boolean') {
         return { ok: false, error: 'invalid reasoning input or stale generation' };
       }
-      if (level !== undefined && !THINKING_LEVELS.includes(level as ThinkingLevel)) {
+      if (level !== undefined && !isSessionThinkingLevel(level)) {
         return { ok: false, error: 'invalid thinking level' };
       }
-      return setSessionReasoning(identity, enabled, level as ThinkingLevel | undefined);
+      return setSessionReasoning(identity, enabled, level as SessionThinkingLevel | undefined);
     }
   );
 

@@ -346,9 +346,26 @@ function buildSegmentValues(
       provider?.models.find((m) => m.id === conversation.lastModelId)?.label ??
       conversation.lastModelId;
     const level = conversation.reasoningEnabled ? conversation.thinkingLevel : undefined;
+    const resolved = conversation.resolvedThinkingLevel;
+    const compactThinking =
+      level === 'auto'
+        ? resolved
+          ? `${t('Auto')}→${t(THINKING_LEVEL_SHORT_KEYS[resolved])}`
+          : t('Auto')
+        : level
+          ? t(THINKING_LEVEL_SHORT_KEYS[level])
+          : undefined;
+    const fullThinking =
+      level === 'auto'
+        ? resolved
+          ? `${t('Auto')} → ${t(THINKING_LEVEL_FULL_KEYS[resolved])}`
+          : t('Auto')
+        : level
+          ? t(THINKING_LEVEL_FULL_KEYS[level])
+          : undefined;
     values.model = {
-      compact: level ? `${label} · ${t(THINKING_LEVEL_SHORT_KEYS[level])}` : label,
-      full: level ? `${label} · ${t(THINKING_LEVEL_FULL_KEYS[level])}` : label,
+      compact: compactThinking ? `${label} · ${compactThinking}` : label,
+      full: fullThinking ? `${label} · ${fullThinking}` : label,
     };
   }
 

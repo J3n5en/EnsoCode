@@ -159,7 +159,10 @@ export function BtwView({
       lastProviderId: parent?.lastProviderId ?? settings.defaultModel?.providerId,
       lastModelId: parent?.lastModelId ?? settings.defaultModel?.modelId,
       reasoningEnabled: parent?.reasoningEnabled ?? settings.defaultReasoningEnabled,
-      thinkingLevel: parent?.thinkingLevel ?? settings.defaultThinkingLevel,
+      thinkingLevel: (() => {
+        const inherited = parent?.thinkingLevel ?? settings.defaultThinkingLevel;
+        return inherited === 'auto' ? (parent?.resolvedThinkingLevel ?? 'medium') : inherited;
+      })(),
       approvalMode: parent?.approvalMode ?? 'full',
       presetId: parent?.presetId,
     });
@@ -330,7 +333,11 @@ export function BtwView({
                 providerId={selectedProviderId}
                 modelId={effectiveModelId}
                 reasoningEnabled={conversation?.reasoningEnabled ?? false}
-                thinkingLevel={conversation?.thinkingLevel ?? 'medium'}
+                thinkingLevel={
+                  conversation?.thinkingLevel === 'auto'
+                    ? (conversation.resolvedThinkingLevel ?? 'medium')
+                    : (conversation?.thinkingLevel ?? 'medium')
+                }
                 onSelect={(pid, mid) => useSessionsStore.getState().setModel(sessionId, pid, mid)}
                 onReasoningChange={(enabled) =>
                   useSessionsStore.getState().setReasoning(sessionId, enabled)

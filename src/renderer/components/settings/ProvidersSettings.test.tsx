@@ -190,6 +190,9 @@ vi.mock('./ImageGenerationPicker', () => ({
 vi.mock('./TitleSummaryPicker', () => ({
   TitleSummaryPicker: () => <div data-feature-picker="title" />,
 }));
+vi.mock('./ClassifierModelPicker', () => ({
+  ClassifierModelPicker: () => <div data-feature-picker="classifier" />,
+}));
 vi.mock('./ApprovalReviewerPicker', () => ({
   ApprovalReviewerPicker: () => <div data-feature-picker="approval" />,
 }));

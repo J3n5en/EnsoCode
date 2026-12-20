@@ -212,6 +212,8 @@ export const SETTINGS_DATA_COVERAGE = {
   memoryLanguage: excluded('Memory output language preference; not an Enso capability.'),
   memoryChatModel: excluded('Memory local/remote chat model preference; not an Enso capability.'),
   approvalReviewer: excluded('Assistant approval reviewer model; desktop settings only.'),
+  classifierModel: excluded('Global classifier model preference; desktop settings only.'),
+  classifierTimeoutMs: excluded('Global classifier timeout preference; desktop settings only.'),
   approvalAutoManage: excluded('Assistant approval auto-manage opt-in; desktop settings only.'),
   approvalAllowThreshold: excluded('Assistant approval allow threshold; desktop settings only.'),
   lastApprovalMode: excluded('Last used approval mode is a desktop session preference.'),
@@ -477,6 +479,8 @@ export const SETTINGS_ACTION_COVERAGE = {
     'Memory local/remote chat model preference; not an Enso capability.'
   ),
   setApprovalReviewer: excluded('Assistant approval reviewer model; desktop settings only.'),
+  setClassifierModel: excluded('Global classifier model preference; desktop settings only.'),
+  setClassifierTimeoutMs: excluded('Global classifier timeout preference; desktop settings only.'),
   setApprovalAutoManage: excluded('Assistant approval auto-manage opt-in; desktop settings only.'),
   setApprovalAllowThreshold: excluded('Assistant approval allow threshold; desktop settings only.'),
   setLastApprovalMode: excluded('Last used approval mode is a desktop session preference.'),

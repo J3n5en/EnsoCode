@@ -1,6 +1,6 @@
 import type { DefaultModelRef } from '@shared/defaultModel';
-import type { ThinkingLevel } from '@shared/types/agent';
-import { APPROVAL_MODES, THINKING_LEVELS } from '@shared/types/agentConstants';
+import type { SessionThinkingLevel } from '@shared/types/agent';
+import { APPROVAL_MODES, SESSION_THINKING_LEVELS } from '@shared/types/agentConstants';
 import {
   asModelRef,
   providersFromSettings,
@@ -14,7 +14,7 @@ type ScopedSource = {
   groupId?: string;
   defaultModel?: DefaultModelRef;
   defaultReasoningEnabled?: boolean;
-  defaultThinkingLevel?: ThinkingLevel;
+  defaultThinkingLevel?: SessionThinkingLevel;
 };
 
 const record = (value: unknown): Record<string, unknown> | null =>
@@ -26,7 +26,9 @@ function scopedSource(value: unknown): ScopedSource {
   const entry = record(value);
   if (!entry) return {};
   const defaultModel = asModelRef(entry.defaultModel);
-  const thinkingLevel = THINKING_LEVELS.find((level) => level === entry.defaultThinkingLevel);
+  const thinkingLevel = SESSION_THINKING_LEVELS.find(
+    (level) => level === entry.defaultThinkingLevel
+  );
   return {
     ...(typeof entry.id === 'string' ? { id: entry.id } : {}),
     ...(typeof entry.groupId === 'string' ? { groupId: entry.groupId } : {}),
@@ -63,7 +65,9 @@ export function mainSessionDefaultsFor(
   const projects = Array.isArray(state.projects) ? state.projects : [];
   const groups = Array.isArray(state.projectGroups) ? state.projectGroups : [];
   const presets = Array.isArray(state.presets) ? state.presets : [];
-  const thinkingLevel = THINKING_LEVELS.find((level) => level === state.defaultThinkingLevel);
+  const thinkingLevel = SESSION_THINKING_LEVELS.find(
+    (level) => level === state.defaultThinkingLevel
+  );
   const lastApprovalMode = APPROVAL_MODES.find((mode) => mode === state.lastApprovalMode);
   const result = mainSessionDefaults({
     project: projects.map(scopedSource).find((entry) => entry.id === projectId) ?? null,

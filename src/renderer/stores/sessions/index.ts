@@ -32,6 +32,7 @@ import type {
   ProjectAuthorityProjection,
   ProjectedMessage,
   RendererAgentEvent,
+  SessionThinkingLevel,
   SessionUsageTotals,
   ThinkingLevel,
   TitleSummaryInput,
@@ -401,7 +402,9 @@ export interface Conversation extends SessionProjection {
   /** 是否开启推理（per 会话记忆） */
   reasoningEnabled?: boolean;
   /** 推理档位（reasoning 开启时有效） */
-  thinkingLevel?: ThinkingLevel;
+  thinkingLevel?: SessionThinkingLevel;
+  /** 自动思考档位本轮实际解析出的具体档位（仅运行期展示，供 UI 显示 auto → level） */
+  resolvedThinkingLevel?: ThinkingLevel;
   /** 注入组合预设（per 会话记忆）；缺省 = 默认预设。下次 spawn 生效 */
   presetId?: string;
   /** 审批档位（per 会话记忆）；缺省 full（完全放行） */
@@ -578,7 +581,7 @@ interface SessionsState {
     lastProviderId?: string;
     lastModelId?: string;
     reasoningEnabled?: boolean;
-    thinkingLevel?: ThinkingLevel;
+    thinkingLevel?: SessionThinkingLevel;
     approvalMode?: ApprovalMode;
     presetId?: string;
   }): void;
@@ -606,7 +609,7 @@ interface SessionsState {
   /** 设置推理开关；已 spawn 的会话即时下发命令（worker 就地改 model，下条请求生效） */
   setReasoning(id: string, enabled: boolean): void;
   /** 设置推理档位；已 spawn 的会话即时生效 */
-  setThinking(id: string, level: ThinkingLevel): void;
+  setThinking(id: string, level: SessionThinkingLevel): void;
   /** 设置注入预设。未启动只改记忆；已启动的空闲根会话立刻重启 worker，运行中记下、下一轮再重启。 */
   setPreset(id: string, presetId: string): Promise<string | null> | undefined;
   /** 记忆会话选用的模型（选择器读写;send/resume 沿用） */
@@ -2174,6 +2177,7 @@ export const useSessionsStore = create<SessionsState>()(
                   )
                 )
               : {}),
+            ...(event.type === 'thinking-resolved' ? { resolvedThinkingLevel: event.level } : {}),
             ...(event.type === 'parent-ready'
               ? {
                   started: true,
@@ -3966,7 +3970,10 @@ export const useSessionsStore = create<SessionsState>()(
                   rolePrompt: conversation.btwRolePrompt ?? '',
                   ...(conversation.btwForkFrom ? { forkFrom: conversation.btwForkFrom } : {}),
                   reasoningEnabled: conversation.reasoningEnabled,
-                  thinkingLevel: conversation.thinkingLevel,
+                  thinkingLevel:
+                    conversation.thinkingLevel === 'auto'
+                      ? (conversation.resolvedThinkingLevel ?? 'medium')
+                      : conversation.thinkingLevel,
                   approvalMode:
                     get().conversations[conversation.btwParentId]?.approvalMode ??
                     conversation.approvalMode ??
@@ -3998,7 +4005,10 @@ export const useSessionsStore = create<SessionsState>()(
                       : (conversation.worktree?.path ?? target.cwd),
                   resumeFile: conversation.sessionFile,
                   reasoningEnabled: conversation.reasoningEnabled,
-                  thinkingLevel: conversation.thinkingLevel,
+                  thinkingLevel:
+                    conversation.thinkingLevel === 'auto'
+                      ? (conversation.resolvedThinkingLevel ?? 'medium')
+                      : conversation.thinkingLevel,
                   loadLocalSkills: useSettingsStore.getState().loadLocalSkills,
                   presetId: conversation.presetId,
                   approvalMode: conversation.approvalMode ?? 'full',
@@ -4353,7 +4363,12 @@ export const useSessionsStore = create<SessionsState>()(
         setReasoning(id, enabled) {
           const conversation = get().conversations[id];
           if (!conversation) return;
-          set((state) => patch(state, id, { reasoningEnabled: enabled }));
+          set((state) =>
+            patch(state, id, {
+              reasoningEnabled: enabled,
+              ...(enabled ? {} : { resolvedThinkingLevel: undefined }),
+            })
+          );
           if (!conversation.parentId) {
             const settings = useSettingsStore.getState();
             if (settings.defaultModelFollowLast) settings.setDefaultReasoningEnabled(enabled);
@@ -4371,7 +4386,12 @@ export const useSessionsStore = create<SessionsState>()(
         setThinking(id, level) {
           const conversation = get().conversations[id];
           if (!conversation) return;
-          set((state) => patch(state, id, { thinkingLevel: level }));
+          set((state) =>
+            patch(state, id, {
+              thinkingLevel: level,
+              resolvedThinkingLevel: undefined,
+            })
+          );
           if (!conversation.parentId) {
             const settings = useSettingsStore.getState();
             if (settings.defaultModelFollowLast) settings.setDefaultThinkingLevel(level);

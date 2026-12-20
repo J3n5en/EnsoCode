@@ -25,6 +25,7 @@ export interface ChatChrome {
   parentLastModelId?: string;
   reasoningEnabled?: boolean;
   thinkingLevel: Conversation['thinkingLevel'];
+  resolvedThinkingLevel?: Conversation['resolvedThinkingLevel'];
   presetId?: string;
   approvalMode: Conversation['approvalMode'];
   autoRejectApprovals: Conversation['autoRejectApprovals'];
@@ -136,6 +137,7 @@ export function selectChatChrome(state: SessionsSlice): ChatChrome | null {
     parentLastModelId: parent.lastModelId,
     reasoningEnabled: displayed.reasoningEnabled,
     thinkingLevel: displayed.thinkingLevel,
+    resolvedThinkingLevel: displayed.resolvedThinkingLevel,
     presetId: displayed.presetId,
     approvalMode: displayed.approvalMode,
     autoRejectApprovals: displayed.autoRejectApprovals,
