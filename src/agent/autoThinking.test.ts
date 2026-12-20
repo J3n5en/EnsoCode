@@ -306,4 +306,27 @@ describe('createAutoThinkingExtension', () => {
     expect(classify).toHaveBeenCalledTimes(1);
     expect(state.lastResolved).toBe('low');
   });
+
+  it('falls back when classification exceeds the timeout even if it ignores abort', async () => {
+    const state: AutoThinkingSessionState = { mode: 'auto', lastResolved: 'medium' };
+    const classify = vi.fn(
+      () =>
+        new Promise<AutoThinkingLevel>((resolve) => setTimeout(() => resolve('high'), 120))
+    );
+    const { run, setThinkingLevel, onResolved } = setupExtension({
+      state,
+      classifier: { ...classifierSource, timeoutMs: 30 },
+      classify,
+      initialLevel: 'medium',
+    });
+
+    await run(
+      { type: 'before_agent_start', messageType: 'user', prompt: 'Design a consensus protocol' },
+      { model: { reasoning: true } }
+    );
+
+    expect(state.lastResolved).toBe('medium');
+    expect(setThinkingLevel).not.toHaveBeenCalled();
+    expect(onResolved).toHaveBeenCalledWith('medium');
+  });
 });
