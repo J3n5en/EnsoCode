@@ -146,7 +146,7 @@ describe('createAutoThinkingExtension', () => {
     ) => Promise<AutoThinkingLevel | undefined>;
     initialLevel?: 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
   }) {
-    let handler: ((event: unknown, ctx: unknown) => Promise<void>) | undefined;
+    const handlers = new Map<string, (event: unknown, ctx: unknown) => unknown>();
     let currentLevel = options.initialLevel ?? 'medium';
     const setThinkingLevel = vi.fn((next: typeof currentLevel) => {
       currentLevel = next;
@@ -170,8 +170,8 @@ describe('createAutoThinkingExtension', () => {
     });
 
     const api = {
-      on: (_event: string, fn: (event: unknown, ctx: unknown) => Promise<void>) => {
-        handler = fn;
+      on: (eventName: string, fn: (event: unknown, ctx: unknown) => unknown) => {
+        handlers.set(eventName, fn);
       },
       getThinkingLevel: () => currentLevel,
       setThinkingLevel,
@@ -180,7 +180,12 @@ describe('createAutoThinkingExtension', () => {
     else ext.factory(api);
 
     return {
-      run: (event: unknown, ctx: unknown) => handler!(event, ctx),
+      run: async (event: unknown, ctx: unknown) => {
+        await handlers.get('before_agent_start')?.(event, ctx);
+      },
+      runInput: async (event: unknown) => {
+        await handlers.get('input')?.(event, undefined);
+      },
       setThinkingLevel,
       onResolved,
       classify,
@@ -261,5 +266,44 @@ describe('createAutoThinkingExtension', () => {
     expect(setThinkingLevel).not.toHaveBeenCalled();
     expect(state.lastResolved).toBe('high');
     expect(onResolved).toHaveBeenCalledWith('high');
+  });
+
+  it('ignores extension-sourced prompts such as notifications and internal retries', async () => {
+    const state: AutoThinkingSessionState = { mode: 'auto', lastResolved: 'high' };
+    const classify = vi.fn().mockResolvedValue('low');
+    const { run, runInput, setThinkingLevel, onResolved } = setupExtension({
+      state,
+      classifier: classifierSource,
+      classify,
+      initialLevel: 'high',
+    });
+
+    await runInput({
+      type: 'input',
+      text: '<agent-notification>background task finished</agent-notification>',
+      source: 'extension',
+    });
+    await run(
+      {
+        type: 'before_agent_start',
+        messageType: 'user',
+        prompt: '<agent-notification>background task finished</agent-notification>',
+      },
+      { model: { reasoning: true } }
+    );
+
+    expect(classify).not.toHaveBeenCalled();
+    expect(setThinkingLevel).not.toHaveBeenCalled();
+    expect(onResolved).not.toHaveBeenCalled();
+    expect(state.lastResolved).toBe('high');
+
+    await runInput({ type: 'input', text: 'Fix the build', source: 'interactive' });
+    await run(
+      { type: 'before_agent_start', messageType: 'user', prompt: 'Fix the build' },
+      { model: { reasoning: true } }
+    );
+
+    expect(classify).toHaveBeenCalledTimes(1);
+    expect(state.lastResolved).toBe('low');
   });
 });

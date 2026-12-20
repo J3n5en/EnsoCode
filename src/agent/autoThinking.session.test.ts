@@ -325,4 +325,21 @@ describe('autoThinking cache prefix invariance (real AgentSession)', () => {
 
     assertPrefixHit(captured[0]!.payload, captured[1]!.payload);
   });
+
+  it('合成消息（source=extension）不触发重判也不改档，真实用户回合照常判定', async () => {
+    const { session, captured, classify } = await createAutoThinkingSession({
+      classifyResults: ['high'],
+      replies: [],
+    });
+
+    await session.prompt('<agent-notification>background task finished</agent-notification>', {
+      source: 'extension',
+    });
+    expect(classify).not.toHaveBeenCalled();
+    expect(captured[0]!.reasoning).toBe('medium');
+
+    await session.prompt('Refactor the session router across modules');
+    expect(classify).toHaveBeenCalledTimes(1);
+    expect(captured[1]!.reasoning).toBe('high');
+  });
 });
