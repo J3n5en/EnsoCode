@@ -97,6 +97,29 @@ export type AutoThinkingClassifierFn = (
   signal: AbortSignal
 ) => Promise<AutoThinkingLevel | undefined>;
 
+/** 超时/中断时只靠 AbortSignal 不能保证底层调用立刻结束：race 一个拒绝 Promise 保证到点即回退。 */
+function abortRejection(signal: AbortSignal): { promise: Promise<never>; cleanup: () => void } {
+  let onAbort: (() => void) | undefined;
+  const promise = new Promise<never>((_, reject) => {
+    const rejectAbort = () => {
+      const reason: unknown = signal.reason;
+      reject(reason instanceof Error ? reason : new Error(String(reason ?? 'Aborted')));
+    };
+    if (signal.aborted) {
+      rejectAbort();
+      return;
+    }
+    onAbort = rejectAbort;
+    signal.addEventListener('abort', rejectAbort, { once: true });
+  });
+  return {
+    promise,
+    cleanup: () => {
+      if (onAbort) signal.removeEventListener('abort', onAbort);
+    },
+  };
+}
+
 export async function classifyAutoThinking(options: {
   runtime: ModelRuntime;
   source: AutoThinkingClassifierSource;
@@ -211,8 +234,9 @@ export function createAutoThinkingExtension(options: {
 
         const timeout = AbortSignal.timeout(source.timeoutMs);
         const signal = ctx.signal ? AbortSignal.any([ctx.signal, timeout]) : timeout;
+        const abort = abortRejection(signal);
         try {
-          const raw = await options.classify(source, input, signal);
+          const raw = await Promise.race([options.classify(source, input, signal), abort.promise]);
           if (ctx.signal?.aborted) return;
           if (!raw) {
             applyLevel(fallback);
@@ -226,6 +250,8 @@ export function createAutoThinkingExtension(options: {
             error instanceof Error ? error.message : String(error)
           );
           applyLevel(fallback);
+        } finally {
+          abort.cleanup();
         }
       });
     },
