@@ -174,8 +174,15 @@ export function createAutoThinkingExtension(options: {
     name: 'auto-thinking',
     hidden: true,
     factory: (pi) => {
+      let lastInputSource: string | undefined;
+      pi.on('input', (event) => {
+        lastInputSource = event.source;
+      });
       pi.on('before_agent_start', async (event, ctx) => {
+        const inputSource = lastInputSource;
+        lastInputSource = undefined;
         if (event.messageType !== 'user') return;
+        if (inputSource === 'extension') return;
         const state = options.getState();
         if (state?.mode !== 'auto') return;
         const model = ctx.model;

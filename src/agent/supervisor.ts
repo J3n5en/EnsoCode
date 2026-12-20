@@ -6237,7 +6237,10 @@ export class SessionSupervisor {
           setImmediate(() => {
             if (managed.requestBudget?.phaseNow !== 'wrapup') return;
             void managed.session
-              .prompt(budgetWrapUpPrompt(), { streamingBehavior: 'followUp' })
+              .prompt(budgetWrapUpPrompt(), {
+                streamingBehavior: 'followUp',
+                source: 'extension',
+              })
               .catch((error) => {
                 if (managed.requestBudget?.phaseNow !== 'wrapup') return;
                 // 补报告发不出去也按预算停止交回已有输出，错误写进结果
@@ -6505,11 +6508,12 @@ export class SessionSupervisor {
     if (!looksLikeRefusal(text)) return false;
     managed.refusalRetriedTurn = turnId;
     managed.turnStartIndex = managed.messages.length;
-    void this.promptTracked(managed, hardening, { streamingBehavior: 'followUp' }).catch(
-      (error) => {
-        this.failTurn(managed, toErrorMessage(error));
-      }
-    );
+    void this.promptTracked(managed, hardening, {
+      streamingBehavior: 'followUp',
+      source: 'extension',
+    }).catch((error) => {
+      this.failTurn(managed, toErrorMessage(error));
+    });
     return true;
   }
 
@@ -6544,7 +6548,10 @@ export class SessionSupervisor {
     if (!text) return false;
     // 重发同一请求：本轮摘要从重发点起算，避免失败的首次尝试重复计入
     managed.turnStartIndex = managed.messages.length;
-    void this.promptTracked(managed, text, { streamingBehavior: 'followUp' }).catch((error) => {
+    void this.promptTracked(managed, text, {
+      streamingBehavior: 'followUp',
+      source: 'extension',
+    }).catch((error) => {
       this.failTurn(managed, toErrorMessage(error));
     });
     return true;
