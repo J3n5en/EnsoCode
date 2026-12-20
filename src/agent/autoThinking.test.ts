@@ -310,8 +310,7 @@ describe('createAutoThinkingExtension', () => {
   it('falls back when classification exceeds the timeout even if it ignores abort', async () => {
     const state: AutoThinkingSessionState = { mode: 'auto', lastResolved: 'medium' };
     const classify = vi.fn(
-      () =>
-        new Promise<AutoThinkingLevel>((resolve) => setTimeout(() => resolve('high'), 120))
+      () => new Promise<AutoThinkingLevel>((resolve) => setTimeout(() => resolve('high'), 120))
     );
     const { run, setThinkingLevel, onResolved } = setupExtension({
       state,
