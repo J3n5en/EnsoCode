@@ -111,6 +111,7 @@ export function referencedModelIds(settings: unknown, providerId: unknown): Set<
     'titleSummaryModel',
     'gitCommitModel',
     'approvalReviewer',
+    'classifierModel',
     'smartCompactModel',
     'memoryDistillModel',
     'botAssistantModel',

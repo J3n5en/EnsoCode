@@ -98,6 +98,8 @@ const SCALAR_SETTING_KEYS = [
   'memoryLanguage',
   'smartCompactModel',
   'approvalReviewer',
+  'classifierModel',
+  'classifierTimeoutMs',
   'defaultPresetId',
   'titleSummaryEnabled',
   'toolBatchLabelEnabled',
@@ -611,6 +613,7 @@ function previewDisclosureWarnings(
     'memoryDistillModel',
     'smartCompactModel',
     'approvalReviewer',
+    'classifierModel',
   ] as const) {
     const before = current[key];
     const after = next[key];
@@ -776,6 +779,7 @@ export function planImport(
     'memoryDistillModel',
     'smartCompactModel',
     'approvalReviewer',
+    'classifierModel',
   ] as const) {
     if (key in bundle.state) {
       state[key] = remapModelRef(bundle.state[key], plans.providers.idMap, key);
@@ -816,6 +820,7 @@ export function planImport(
     'memoryKgEnabled',
     'defaultReasoningEnabled',
     'defaultThinkingLevel',
+    'classifierTimeoutMs',
     'subagentModelsEnabled',
     'defaultModelFollowLast',
     'disabledBuiltinAgentTypes',
@@ -882,6 +887,7 @@ export function planImport(
     'memoryDistillModel',
     'smartCompactModel',
     'approvalReviewer',
+    'classifierModel',
   ] as const) {
     const ref = state[key];
     if (

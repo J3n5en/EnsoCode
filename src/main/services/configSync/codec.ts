@@ -17,7 +17,7 @@ import { parseProviderHeaders } from '@shared/providers/providerHeaders';
 import { parseSmartCompactMode } from '@shared/smartCompactMode';
 import { STATUS_LINE_SEGMENT_IDS } from '@shared/statusLine';
 import { parseSubagentRequestBudget } from '@shared/subagentRequestBudget';
-import { THINKING_LEVELS } from '@shared/types/agentConstants';
+import { isSessionThinkingLevel, THINKING_LEVELS } from '@shared/types/agentConstants';
 import { BUILTIN_AGENT_TYPES, DEFAULT_PRESET_ID } from '@shared/types/assets';
 import { BUILTIN_TOOLS } from '@shared/types/builtinTools';
 import {
@@ -26,6 +26,7 @@ import {
 } from '@shared/types/configSync';
 import { isEditMode, resolveEditMode } from '@shared/types/editMode';
 import { MODEL_API_KINDS } from '@shared/types/llm';
+import { CLASSIFIER_TIMEOUT_MAX_MS, CLASSIFIER_TIMEOUT_MIN_MS } from '@shared/virtualModels';
 import { hasBase64Shape } from './assets';
 import {
   CONFIG_SYNC_MCP_OMISSIONS,
@@ -80,6 +81,8 @@ const STATE_KEYS = [
   'memoryLanguage',
   'smartCompactModel',
   'approvalReviewer',
+  'classifierModel',
+  'classifierTimeoutMs',
   'titleSummaryEnabled',
   'toolBatchLabelEnabled',
   'compactStrategy',
@@ -785,6 +788,7 @@ const SCALAR_MODEL_REFERENCE_KEYS = [
   'memoryDistillModel',
   'smartCompactModel',
   'approvalReviewer',
+  'classifierModel',
 ] as const satisfies readonly ConfigSyncSkippedModelReference['label'][];
 
 function isSkippedModelLabel(value: string): value is ConfigSyncSkippedModelReference['label'] {
@@ -1111,9 +1115,16 @@ export function validateBundle(
     throw new Error('Invalid state.backgroundCompaction');
   if (
     state.defaultThinkingLevel !== undefined &&
-    !THINKING_LEVELS.includes(state.defaultThinkingLevel as (typeof THINKING_LEVELS)[number])
+    !isSessionThinkingLevel(state.defaultThinkingLevel)
   )
     throw new Error('Invalid default thinking level');
+  numberField(
+    state,
+    'classifierTimeoutMs',
+    'state',
+    CLASSIFIER_TIMEOUT_MIN_MS,
+    CLASSIFIER_TIMEOUT_MAX_MS
+  );
   if (state.defaultPresetId !== undefined) stringField(state, 'defaultPresetId', 'state', false);
   if (
     state.theme !== undefined &&

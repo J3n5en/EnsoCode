@@ -150,6 +150,7 @@ import type {
   RestartReplyProgress,
   RetrySkippedReason,
   SessionSnapshot,
+  SessionThinkingLevel,
   SlashCommand,
   SpawnModelConfig,
   SubagentModelOption,
@@ -163,7 +164,11 @@ import type { ModelEntry } from '@shared/types/llm';
 import { providerIdOfAccountKey } from '@shared/types/oauthProviders';
 import type { SecretaryToolDescriptor } from '@shared/types/secretary';
 import { classifyUpstreamError } from '@shared/upstreamRecovery';
-import { VIRTUAL_PROVIDER_ID } from '@shared/virtualModels';
+import {
+  clampClassifierTimeoutMs,
+  GLOBAL_CLASSIFIER_DEFAULT_TIMEOUT_MS,
+  VIRTUAL_PROVIDER_ID,
+} from '@shared/virtualModels';
 import type { WebSearchChainEntry } from '@shared/webSearchChain';
 import type { WindowsLocalShell } from '@shared/windowsLocalShell';
 import { version as appVersion } from '../../package.json';
@@ -207,6 +212,13 @@ import {
 import { approvalReviewResultExtension } from './approvalReviewRecords';
 import { AskManager, createAskTool } from './ask';
 import { ensureAssistantUsage } from './assistantUsage';
+import {
+  type AutoThinkingClassifierSource,
+  type AutoThinkingSessionState,
+  classifyAutoThinking,
+  createAutoThinkingExtension,
+  DEFAULT_AUTO_THINKING_FALLBACK,
+} from './autoThinking';
 import { auxiliaryReasoning } from './auxiliaryReasoning';
 import {
   type BackgroundSummarizer,
@@ -641,6 +653,7 @@ interface ManagedSession {
   toolDurations: Map<string, number>;
   /** 优雅重启：loop 停在下一次模型请求之前（新一轮的首个请求或工具批之后），消息已落盘；调用即放行 */
   restartHold?: () => void;
+  autoThinking: AutoThinkingSessionState;
   /** 优雅重启等不到安全点、收尾时中止了正在写的回复：断点记成同一轮的模型请求，新进程续跑 */
   restartAbortedTurnId?: string;
   lastCompletedToolCallId?: string;
@@ -806,6 +819,7 @@ function createSessionResourceLoader(options: {
   branchContext: InlineExtension;
   silentTurnRecovery: InlineExtension;
   oauthPoolRecovery?: InlineExtension;
+  autoThinking?: InlineExtension;
   cwd: string;
   /** 会话 jsonl 根目录。粘贴文件在其 pasted-text/ 下，与 Main 的落盘根相同 */
   sessionDir: string;
@@ -903,6 +917,7 @@ function createSessionResourceLoader(options: {
     extensionFactories: [
       ...(options.codemode ? [options.codemode] : []),
       ...(options.oauthPoolRecovery ? [options.oauthPoolRecovery] : []),
+      ...(options.autoThinking ? [options.autoThinking] : []),
       options.branchContext,
       applyPatchResultExtension,
       approvalReviewResultExtension,
@@ -1286,6 +1301,8 @@ export class SessionSupervisor {
   private readonly evictionTimer: ReturnType<typeof setInterval>;
   /** 代审来源：聊天模型走 JSON 契约，分类器（System One）走三选一概率 */
   private approvalReviewer: ApprovalReviewerSource | undefined;
+  /** 全局分类器来源（自动思考档位等分类任务复用） */
+  private globalClassifier: AutoThinkingClassifierSource | undefined;
   /** 所有已打开会话的压缩摘要路线；设置变更时原地改 */
   private readonly compactRoute: EnsoCompactOptions = {};
   private continuousMemoryTrigger: ContinuousMemoryTrigger = DEFAULT_CONTINUOUS_MEMORY_TRIGGER;
@@ -2193,6 +2210,14 @@ export class SessionSupervisor {
       );
       return;
     }
+    if (command.type === 'set-classifier') {
+      this.globalClassifier = globalClassifierSource(
+        command.model,
+        command.classifier,
+        command.timeoutMs
+      );
+      return;
+    }
     if (command.type === 'set-compact-route') {
       this.publishCompactRoute(command.model, command.mode);
       return;
@@ -2515,7 +2540,13 @@ export class SessionSupervisor {
     command: Exclude<AgentCommand, { type: 'snapshot' | 'reload-session' | 'set-model-directory' }>
   ): Promise<void> {
     switch (command.type) {
-      case 'spawn-parent':
+      case 'spawn-parent': {
+        const classifierFromSpawn = globalClassifierSource(
+          command.classifierModel,
+          command.classifierCredentials,
+          command.classifierTimeoutMs
+        );
+        if (classifierFromSpawn) this.globalClassifier = classifierFromSpawn;
         await this.spawn(
           command.identity,
           command.cwd,
@@ -2583,6 +2614,7 @@ export class SessionSupervisor {
         );
         if (command.forkFrom) this.injectForkTranscript(command.identity, command.forkFrom);
         return;
+      }
       case 'spawn-child':
         await this.spawnTypedChild(
           command.identity,
@@ -2813,9 +2845,19 @@ export class SessionSupervisor {
         }
         return;
       }
-      case 'set-thinking':
-        this.must(command.identity).session.setThinkingLevel(command.level);
+      case 'set-thinking': {
+        const managed = this.must(command.identity);
+        if (command.level === 'auto') {
+          const current = managed.session.thinkingLevel;
+          if (current !== 'off') managed.autoThinking.lastResolved = current;
+          managed.autoThinking.mode = 'auto';
+        } else {
+          managed.autoThinking.mode = 'fixed';
+          managed.autoThinking.lastResolved = command.level;
+          managed.session.setThinkingLevel(command.level);
+        }
         return;
+      }
       case 'set-model': {
         const managed = this.must(command.identity);
         const runtime = await this.getRuntime();
@@ -2868,7 +2910,14 @@ export class SessionSupervisor {
           applyReasoningToModel(managed.session.model, command.enabled, managed.modelId);
         }
         if (command.enabled && command.level) {
-          managed.session.setThinkingLevel(command.level);
+          if (command.level === 'auto') {
+            managed.autoThinking.mode = 'auto';
+            managed.session.setThinkingLevel(managed.autoThinking.lastResolved);
+          } else {
+            managed.autoThinking.mode = 'fixed';
+            managed.autoThinking.lastResolved = command.level;
+            managed.session.setThinkingLevel(command.level);
+          }
         }
         return;
       }
@@ -2939,6 +2988,13 @@ export class SessionSupervisor {
           command.classifier,
           command.managed,
           command.allowThreshold
+        );
+        return;
+      case 'set-classifier':
+        this.globalClassifier = globalClassifierSource(
+          command.model,
+          command.classifier,
+          command.timeoutMs
         );
         return;
       case 'ask-respond':
@@ -3317,7 +3373,7 @@ export class SessionSupervisor {
     model: SpawnModelConfig,
     resumeFile?: string,
     reasoningEnabled = false,
-    thinkingLevel?: ThinkingLevel,
+    thinkingLevel?: SessionThinkingLevel,
     loadLocalSkills = true,
     skillPaths: string[] = [],
     mcpServers: McpServerSpawnConfig[] = [],
@@ -3469,9 +3525,38 @@ export class SessionSupervisor {
       : undefined;
     const reminders = new SystemReminderRegistry();
     const persona: PersonaHolder | undefined = systemPrompt ? { current: systemPrompt } : undefined;
+    const autoThinkingState: AutoThinkingSessionState = {
+      mode: thinkingLevel === 'auto' ? 'auto' : 'fixed',
+      lastResolved:
+        thinkingLevel && thinkingLevel !== 'auto' ? thinkingLevel : DEFAULT_AUTO_THINKING_FALLBACK,
+    };
     const resourceLoader = createSessionResourceLoader({
       branchContext: this.branchContextExtension(() => managedRef),
       oauthPoolRecovery: this.oauthPoolRecovery(),
+      autoThinking: createAutoThinkingExtension({
+        getState: () => autoThinkingState,
+        getClassifier: () => this.globalClassifier,
+        classify: async (source, input, signal) => {
+          const activeRuntime = await this.getRuntime();
+          return classifyAutoThinking({
+            runtime: activeRuntime,
+            source,
+            resolveModel: (cfg) => resolveBaseModelOrRefresh(activeRuntime, cfg),
+            input,
+            signal,
+          });
+        },
+        onResolved: (level) => {
+          const current = managedRef ?? this.sessions.get(sessionId);
+          if (!current || !isSameGeneration(current.identity, identity)) return;
+          this.options.emit({
+            type: 'thinking-resolved',
+            identity: current.identity,
+            seq: ++current.seq,
+            level,
+          });
+        },
+      }),
       silentTurnRecovery: silentTurnRecoveryExtension((kind) => {
         if (!managedRef) return;
         managedRef.silentTurnNudgeUsed = true;
@@ -3897,7 +3982,7 @@ export class SessionSupervisor {
         const parentLevel = parentSession
           ? parentSession.thinkingLevel
           : reasoningEnabled
-            ? thinkingLevel
+            ? autoThinkingState.lastResolved
             : 'off';
         const parentEnabled = parentSession
           ? parentSession.model?.reasoning === true && parentLevel !== 'off'
@@ -4527,7 +4612,7 @@ export class SessionSupervisor {
       agentDir: this.options.agentDir,
       modelRuntime: runtime,
       model: piModel,
-      thinkingLevel: reasoningEnabled ? (thinkingLevel ?? 'medium') : 'off',
+      thinkingLevel: reasoningEnabled ? autoThinkingState.lastResolved : 'off',
       resourceLoader,
       noTools: 'builtin',
       ...(customTools.length > 0 ? { customTools } : {}),
@@ -4569,6 +4654,7 @@ export class SessionSupervisor {
       toolIds: [...customTools.map((tool) => tool.name), ...codemodeTools],
       checkpoints,
       runawayGuard: runaway,
+      autoThinking: autoThinkingState,
     });
     managedRef.ownerGate = ownerGate;
     // 秘书不订阅 MCP 热插拔：之后连上的 MCP 工具不走装配时的允许列表
@@ -4745,6 +4831,7 @@ export class SessionSupervisor {
       proofToolIds?: string[];
       runawayGuard?: RunawayGuard;
       requestBudget?: RequestBudget;
+      autoThinking?: AutoThinkingSessionState;
     } = {}
   ): ManagedSession {
     batchSteering(session);
@@ -4792,6 +4879,11 @@ export class SessionSupervisor {
       warmOnly: !restartResume,
       activityNonce: 0,
       contextUsage: new UsageTracker(),
+      autoThinking: opts.autoThinking ?? {
+        mode: 'fixed',
+        lastResolved:
+          session.thinkingLevel === 'off' ? DEFAULT_AUTO_THINKING_FALLBACK : session.thinkingLevel,
+      },
       ...(opts.factory ? { factory: opts.factory } : {}),
       ...(opts.parentId ? { parentId: opts.parentId } : {}),
       ...(opts.coworkerName ? { coworkerName: opts.coworkerName } : {}),
@@ -6145,7 +6237,10 @@ export class SessionSupervisor {
           setImmediate(() => {
             if (managed.requestBudget?.phaseNow !== 'wrapup') return;
             void managed.session
-              .prompt(budgetWrapUpPrompt(), { streamingBehavior: 'followUp' })
+              .prompt(budgetWrapUpPrompt(), {
+                streamingBehavior: 'followUp',
+                source: 'extension',
+              })
               .catch((error) => {
                 if (managed.requestBudget?.phaseNow !== 'wrapup') return;
                 // 补报告发不出去也按预算停止交回已有输出，错误写进结果
@@ -6413,11 +6508,12 @@ export class SessionSupervisor {
     if (!looksLikeRefusal(text)) return false;
     managed.refusalRetriedTurn = turnId;
     managed.turnStartIndex = managed.messages.length;
-    void this.promptTracked(managed, hardening, { streamingBehavior: 'followUp' }).catch(
-      (error) => {
-        this.failTurn(managed, toErrorMessage(error));
-      }
-    );
+    void this.promptTracked(managed, hardening, {
+      streamingBehavior: 'followUp',
+      source: 'extension',
+    }).catch((error) => {
+      this.failTurn(managed, toErrorMessage(error));
+    });
     return true;
   }
 
@@ -6452,7 +6548,10 @@ export class SessionSupervisor {
     if (!text) return false;
     // 重发同一请求：本轮摘要从重发点起算，避免失败的首次尝试重复计入
     managed.turnStartIndex = managed.messages.length;
-    void this.promptTracked(managed, text, { streamingBehavior: 'followUp' }).catch((error) => {
+    void this.promptTracked(managed, text, {
+      streamingBehavior: 'followUp',
+      source: 'extension',
+    }).catch((error) => {
       this.failTurn(managed, toErrorMessage(error));
     });
     return true;
@@ -9066,6 +9165,20 @@ function approvalReviewerSource(
     ...(managed ? { managed: true } : {}),
     ...(allowThreshold === undefined ? {} : { allowThreshold }),
   };
+}
+
+function globalClassifierSource(
+  model: SpawnModelConfig | undefined,
+  classifier: VirtualClassifierCredentials | undefined,
+  timeoutMs: number | undefined
+): AutoThinkingClassifierSource | undefined {
+  const effectiveTimeoutMs =
+    typeof timeoutMs === 'number' && Number.isFinite(timeoutMs)
+      ? clampClassifierTimeoutMs(timeoutMs)
+      : GLOBAL_CLASSIFIER_DEFAULT_TIMEOUT_MS;
+  if (model) return { model, timeoutMs: effectiveTimeoutMs };
+  if (classifier) return { classifier, timeoutMs: effectiveTimeoutMs };
+  return undefined;
 }
 
 /**

@@ -1,7 +1,7 @@
 import { eligibleOauthPoolAccountKeys, isOauthAccountPool } from './oauthAccountPool';
 import { isClassifierOnlyProvider } from './providerCatalog';
 import type { ModelProvider } from './types';
-import type { ApprovalMode, ThinkingLevel } from './types/agent';
+import type { ApprovalMode, SessionThinkingLevel } from './types/agent';
 import { findVirtualModel, isVirtualRef, type VirtualModelEntry } from './virtualModels';
 
 export interface DefaultModelRef {
@@ -232,7 +232,7 @@ export function defaultApprovalMode(
 type ScopedReasoningSource = {
   defaultModel?: DefaultModelRef | null;
   defaultReasoningEnabled?: boolean;
-  defaultThinkingLevel?: ThinkingLevel;
+  defaultThinkingLevel?: SessionThinkingLevel;
 };
 
 export function scopedDefaultModels(
@@ -242,9 +242,9 @@ export function scopedDefaultModels(
   projectDefaultModel: DefaultModelRef | null;
   groupDefaultModel: DefaultModelRef | null;
   projectReasoningEnabled?: boolean;
-  projectThinkingLevel?: ThinkingLevel;
+  projectThinkingLevel?: SessionThinkingLevel;
   groupReasoningEnabled?: boolean;
-  groupThinkingLevel?: ThinkingLevel;
+  groupThinkingLevel?: SessionThinkingLevel;
 } {
   const group = project?.groupId ? groups.find((entry) => entry.id === project.groupId) : undefined;
   return {
@@ -259,12 +259,12 @@ export function scopedDefaultModels(
 
 export function resolveChatReasoning(input: {
   projectReasoningEnabled?: boolean;
-  projectThinkingLevel?: ThinkingLevel;
+  projectThinkingLevel?: SessionThinkingLevel;
   groupReasoningEnabled?: boolean;
-  groupThinkingLevel?: ThinkingLevel;
+  groupThinkingLevel?: SessionThinkingLevel;
   defaultReasoningEnabled?: boolean;
-  defaultThinkingLevel?: ThinkingLevel;
-}): { reasoningEnabled: boolean; thinkingLevel: ThinkingLevel } {
+  defaultThinkingLevel?: SessionThinkingLevel;
+}): { reasoningEnabled: boolean; thinkingLevel: SessionThinkingLevel } {
   return {
     reasoningEnabled:
       input.projectReasoningEnabled ??

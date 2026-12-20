@@ -3094,6 +3094,15 @@ export const zhTranslations: Record<string, string> = {
   'Set a fast model first': '先设置快模型',
   'Fast model judges': '快模型判断',
   'Classifier model': '分类器模型',
+  'No classifier model selected': '未选择分类器模型',
+  'Used for lightweight per-turn classification such as Auto thinking level. Supports fast chat models and dedicated classifier providers.':
+    '用于自动思考档位等轻量按轮分类任务，支持快聊天模型与专用分类器服务商。',
+  'Falls back to the previous level on timeout.': '超时后沿用上一轮档位。',
+  Auto: '自动',
+  'Auto-select thinking level per turn': '按轮自动选择思考档位',
+  'Select a classifier model in Settings first': '请先在设置中选择分类器模型',
+  'Select a classifier model in Settings first to use Auto thinking.':
+    '请先在设置 → 模型服务商中配置分类器模型，即可启用自动思考档位。',
   'No classifier models available': '该服务商暂无可用的分类器模型',
   'Classifies each new turn: simple turns use the fast model, complex ones the primary model. Adds a short delay before the reply.':
     '每轮新输入先分类：简单问题用快模型，复杂任务用主模型。回复前会多一点延迟。',

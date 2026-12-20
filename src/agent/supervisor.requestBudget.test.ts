@@ -329,6 +329,7 @@ describe('SessionSupervisor 子代理请求预算', () => {
     expect(completed(events)).toHaveLength(0);
     expect(worker.prompt).toHaveBeenLastCalledWith(budgetWrapUpPrompt(), {
       streamingBehavior: 'followUp',
+      source: 'extension',
     });
 
     request(worker, finalAnswer('partial findings'));

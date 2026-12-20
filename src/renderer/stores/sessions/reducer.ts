@@ -584,6 +584,11 @@ export function applyAgentEvent(
         requestBody: undefined,
       };
     }
+    case 'thinking-resolved':
+      return {
+        ...current,
+        lastSeq: event.seq,
+      };
     case 'parent-ready':
     case 'child-ready':
       return {

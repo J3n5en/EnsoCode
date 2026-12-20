@@ -240,6 +240,8 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   memoryChatModel: { mode: 'portable' },
   memoryLanguage: { mode: 'portable' },
   approvalReviewer: { mode: 'portable' },
+  classifierModel: { mode: 'portable' },
+  classifierTimeoutMs: { mode: 'portable' },
   approvalAutoManage: {
     mode: 'excluded',
     reason: 'device-local opt-in to skip human approval prompts',

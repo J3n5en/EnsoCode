@@ -7,6 +7,13 @@ export const TURN_REPORT_MAX_CHARS = 8000;
 export const THINKING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
+/** 会话思考档位配置：auto 由全局分类器按轮动态选档，其余为显式固定档位 */
+export const SESSION_THINKING_LEVELS = ['auto', ...THINKING_LEVELS] as const;
+export type SessionThinkingLevel = (typeof SESSION_THINKING_LEVELS)[number];
+
+export const isSessionThinkingLevel = (value: unknown): value is SessionThinkingLevel =>
+  typeof value === 'string' && (SESSION_THINKING_LEVELS as readonly string[]).includes(value);
+
 /** 审批档位：supervised 全审 / auto-edits 免文件 / assistant 助手代审 / full 全放行 */
 export const APPROVAL_MODES = ['supervised', 'auto-edits', 'full', 'assistant'] as const;
 export type ApprovalMode = (typeof APPROVAL_MODES)[number];

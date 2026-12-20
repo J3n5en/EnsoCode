@@ -90,6 +90,7 @@ import {
   type ResolvedAgentTypeSpawnConfig,
   type RestartReplyProgress,
   type SessionReloadResult,
+  type SessionThinkingLevel,
   type SpawnModelConfig,
   type SubagentModelOption,
   type SubagentSeedContext,
@@ -132,10 +133,12 @@ import type { SecretaryToolDescriptor } from '@shared/types/secretary';
 import { parseDisabledWorkflowPresets } from '@shared/types/workflow';
 import {
   canBeVirtualMember,
+  clampClassifierTimeoutMs,
   classifierBaseUrlFor,
   classifierProviderFor,
   directMemberRef,
   findVirtualModel,
+  GLOBAL_CLASSIFIER_DEFAULT_TIMEOUT_MS,
   isVirtualRef,
   parseVirtualModels,
   VIRTUAL_PROVIDER_ID,
@@ -572,6 +575,7 @@ function forkAgentWorker(options: { restartCheckpointFile?: string } = {}): void
     commandsPending = [];
     for (const command of queued) child.postMessage(command);
     pushApprovalReviewer();
+    pushClassifier();
     pushMaxActiveCoworkers();
     pushAutoRetryLimit();
     pushLongCacheRetention();
@@ -1886,6 +1890,8 @@ export function spawnSession(
     return { ok: false, error: 'Select an assistant approval model in Settings first.' };
   }
   const approvalReviewerSource = reviewer.ok ? reviewer.source : null;
+  const globalClassifier = resolveGlobalClassifier(authenticatedAccountKeys);
+  const classifierSource = globalClassifier.ok ? globalClassifier.source : null;
   const bot = options?.bot;
   const secretary = options?.secretary;
   // 秘书只挂勾选的插件；Bot 会话仍然整批关掉
@@ -2134,6 +2140,7 @@ export function spawnSession(
     ...(request.askRelay ? { askRelay: request.askRelay } : {}),
     ...(request.planMode !== undefined ? { planMode: request.planMode } : {}),
     ...approvalReviewerSpawnFields(approvalReviewerSource),
+    ...classifierSpawnFields(classifierSource),
     ...(agentTypes.length > 0 ? { agentTypes } : {}),
     ...(subagentModels.length > 0 ? { subagentModels } : {}),
     ...(presetApplied.disabledTools.length > 0
@@ -2360,7 +2367,7 @@ export function mergePluginPresetOverrides(
 
 export function applyPluginPresetOverrides<T>(input: {
   model: T;
-  thinkingLevel?: ThinkingLevel;
+  thinkingLevel?: SessionThinkingLevel;
   approvalMode?: ApprovalMode;
   disabledTools: readonly string[];
   preset?: PluginPresetSpawnOverrides;
@@ -2372,7 +2379,7 @@ export function applyPluginPresetOverrides<T>(input: {
   | {
       ok: true;
       model: T;
-      thinkingLevel?: ThinkingLevel;
+      thinkingLevel?: SessionThinkingLevel;
       approvalMode?: ApprovalMode;
       disabledTools: string[];
     }
@@ -2774,7 +2781,7 @@ export function registerPluginSessionBridge(
 
 export function setSessionThinking(
   identity: SessionIdentity,
-  level: ThinkingLevel
+  level: SessionThinkingLevel
 ): { ok: boolean; error?: string } {
   return sendAgentCommand({ type: 'set-thinking', identity, level });
 }
@@ -2790,7 +2797,7 @@ export function setSessionSystemPrompt(
 export function setSessionReasoning(
   identity: SessionIdentity,
   enabled: boolean,
-  level?: ThinkingLevel
+  level?: SessionThinkingLevel
 ): { ok: boolean; error?: string } {
   return sendAgentCommand({
     type: 'set-reasoning',
@@ -3877,6 +3884,59 @@ export function pushApprovalReviewer(authenticatedAccountKeys?: ReadonlySet<stri
               ? {}
               : { allowThreshold: source.allowThreshold }),
           }
+      : {}),
+  } satisfies AgentCommand);
+}
+
+export type GlobalClassifierSource =
+  | { model: SpawnModelConfig; timeoutMs: number }
+  | { classifier: VirtualClassifierCredentials; timeoutMs: number };
+
+function globalClassifierTimeoutMs(): number {
+  const raw = readSettingsState()?.classifierTimeoutMs;
+  return typeof raw === 'number' && Number.isFinite(raw)
+    ? clampClassifierTimeoutMs(raw)
+    : GLOBAL_CLASSIFIER_DEFAULT_TIMEOUT_MS;
+}
+
+/** 全局分类器来源：分类器专用供应商（如 Jev）走分类器，其余按普通聊天模型解析 */
+export function resolveGlobalClassifier(
+  authenticatedAccountKeys: ReadonlySet<string>
+): { ok: false; error: string } | { ok: true; source: GlobalClassifierSource | null } {
+  const ref = asModelRef(readSettingsState()?.classifierModel);
+  if (!ref) return { ok: true, source: null };
+  const timeoutMs = globalClassifierTimeoutMs();
+  const provider = providersFromSettings().find((item) => item.id === ref.providerId);
+  if (provider && isClassifierOnlyProvider(provider)) {
+    const classifier = classifierCredentialsFor(provider, ref.modelId, authenticatedAccountKeys);
+    return classifier
+      ? { ok: true, source: { classifier, timeoutMs } }
+      : { ok: false, error: 'The classifier model is unavailable.' };
+  }
+  const resolved = resolveModelSelection(ref.providerId, ref.modelId, authenticatedAccountKeys);
+  return resolved.ok
+    ? { ok: true, source: { model: resolved.selection.config, timeoutMs } }
+    : { ok: false, error: resolved.error };
+}
+
+function classifierSpawnFields(source: GlobalClassifierSource | null | undefined) {
+  if (!source) return {};
+  return 'model' in source
+    ? { classifierModel: source.model, classifierTimeoutMs: source.timeoutMs }
+    : { classifierCredentials: source.classifier, classifierTimeoutMs: source.timeoutMs };
+}
+
+export function pushClassifier(authenticatedAccountKeys?: ReadonlySet<string>): void {
+  if (!worker || !workerReady) return;
+  const keys = authenticatedAccountKeys ?? new Set<string>();
+  const resolved = resolveGlobalClassifier(keys);
+  const source = resolved.ok ? resolved.source : null;
+  worker.postMessage({
+    type: 'set-classifier',
+    ...(source
+      ? 'model' in source
+        ? { model: source.model, timeoutMs: source.timeoutMs }
+        : { classifier: source.classifier, timeoutMs: source.timeoutMs }
       : {}),
   } satisfies AgentCommand);
 }

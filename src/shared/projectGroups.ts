@@ -1,5 +1,4 @@
-import type { ThinkingLevel } from './types/agent';
-import { THINKING_LEVELS } from './types/agentConstants';
+import { isSessionThinkingLevel, type SessionThinkingLevel } from './types/agentConstants';
 import type { Project, ProjectGroup } from './types/project';
 
 export type { ProjectGroup };
@@ -69,7 +68,7 @@ export type ProjectGroupPatch = {
   color?: string;
   defaultModel?: ProjectGroup['defaultModel'] | null;
   defaultReasoningEnabled?: boolean | null;
-  defaultThinkingLevel?: ThinkingLevel | null;
+  defaultThinkingLevel?: SessionThinkingLevel | null;
 };
 
 /** 编辑器会把「取消颜色」写成 color: undefined；不能当成「不改这个字段」。 */
@@ -109,10 +108,7 @@ export function applyProjectGroupPatch(
     }
   }
   if ('defaultThinkingLevel' in patch) {
-    if (
-      patch.defaultThinkingLevel &&
-      (THINKING_LEVELS as readonly string[]).includes(patch.defaultThinkingLevel)
-    ) {
+    if (isSessionThinkingLevel(patch.defaultThinkingLevel)) {
       next.defaultThinkingLevel = patch.defaultThinkingLevel;
     } else {
       delete next.defaultThinkingLevel;

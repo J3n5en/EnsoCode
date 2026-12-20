@@ -693,6 +693,19 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   },
   { id: 'providers.auto-manage-approvals', category: 'providers', title: 'Auto-manage approvals' },
   {
+    id: 'providers.classifier-model',
+    category: 'providers',
+    title: 'Classifier model',
+    description:
+      'Used for lightweight per-turn classification such as Auto thinking level. Supports fast chat models and dedicated classifier providers.',
+  },
+  {
+    id: 'providers.classifier-timeout',
+    category: 'providers',
+    title: 'Timeout',
+    description: 'Falls back to the previous level on timeout.',
+  },
+  {
     id: 'providers.conversation-title-summary',
     category: 'providers',
     title: 'Conversation title summary',

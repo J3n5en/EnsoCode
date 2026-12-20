@@ -1,5 +1,5 @@
 import type { DefaultModelRef } from '../defaultModel';
-import type { ThinkingLevel } from './agent';
+import type { SessionThinkingLevel } from './agent';
 
 /** 扁平项目组（只挂项目，不挂会话） */
 export interface ProjectGroup {
@@ -11,7 +11,7 @@ export interface ProjectGroup {
   /** 本组新对话默认模型；缺省则跟全局 */
   defaultModel?: DefaultModelRef;
   defaultReasoningEnabled?: boolean;
-  defaultThinkingLevel?: ThinkingLevel;
+  defaultThinkingLevel?: SessionThinkingLevel;
 }
 
 /** 项目：本地目录或 ssh 远程目录的引用，作为会话的工作目录 */
@@ -32,7 +32,7 @@ export interface Project {
   /** 本项目新对话默认模型；缺省则跟分组/全局 */
   defaultModel?: DefaultModelRef;
   defaultReasoningEnabled?: boolean;
-  defaultThinkingLevel?: ThinkingLevel;
+  defaultThinkingLevel?: SessionThinkingLevel;
   /**
    * 本项目关闭的内置工具。缺省跟随全局；一旦存了数组（含空 = 全开）则覆盖全局，
    * 新建或冷恢复会话生效。

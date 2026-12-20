@@ -56,6 +56,7 @@ const harness = vi.hoisted(() => ({
   removeRecentModel: vi.fn(),
   providers: [] as ModelProvider[],
   updateProvider: vi.fn(),
+  classifierReady: false,
 }));
 
 vi.mock('@/i18n', () => ({
@@ -71,6 +72,10 @@ vi.mock('@/i18n', () => ({
 vi.mock('@/stores/modelMeta', () => ({
   useModelMeta: () => harness.meta,
   invalidateModelMeta: vi.fn(),
+}));
+
+vi.mock('@/stores/modelDirectory/useClassifierModelReady', () => ({
+  useClassifierModelReady: () => harness.classifierReady,
 }));
 
 vi.mock('@/stores/settings', () => ({
@@ -2086,5 +2091,54 @@ describe('ModelPicker 单个服务商刷新', () => {
     expect(`${refresh.className} ${refresh.innerHTML}`).toContain('text-destructive');
     expect(refresh.getAttribute('title')).toContain('unauthorized');
     expect(refresh.getAttribute('title')).toContain('Refresh failed');
+  });
+});
+
+describe('ModelPicker auto thinking level', () => {
+  afterEach(() => {
+    harness.classifierReady = false;
+  });
+
+  it('未配置分类器时 auto 档灰显不可选并展示设置提示', () => {
+    harness.classifierReady = false;
+    const html = renderToStaticMarkup(
+      createElement(ModelPicker, {
+        ...commonProps,
+        allowAutoThinking: true,
+        reasoningEnabled: true,
+        thinkingLevel: 'medium',
+      })
+    );
+    expect(html).toContain('data-thinking-tick="auto"');
+    expect(html).toMatch(/data-thinking-tick="auto"[^>]*disabled=""/);
+    expect(html).toContain('data-auto-thinking-hint="missing-classifier"');
+  });
+
+  it('已配置分类器时 auto 档可选且触发器展示 Auto 与本轮解析出的档位', () => {
+    harness.classifierReady = true;
+    const htmlWithoutResolved = renderToStaticMarkup(
+      createElement(ModelPicker, {
+        ...commonProps,
+        allowAutoThinking: true,
+        reasoningEnabled: true,
+        thinkingLevel: 'auto',
+      })
+    );
+    expect(htmlWithoutResolved).toContain('data-thinking-tick="auto"');
+    expect(htmlWithoutResolved).not.toMatch(/data-thinking-tick="auto"[^>]*disabled=""/);
+    expect(htmlWithoutResolved).not.toContain('data-auto-thinking-hint="missing-classifier"');
+    expect(htmlWithoutResolved).toContain('data-trigger-thinking="auto"');
+    expect(htmlWithoutResolved).toContain('>Auto<');
+
+    const htmlWithResolved = renderToStaticMarkup(
+      createElement(ModelPicker, {
+        ...commonProps,
+        allowAutoThinking: true,
+        reasoningEnabled: true,
+        thinkingLevel: 'auto',
+        resolvedThinkingLevel: 'high',
+      })
+    );
+    expect(htmlWithResolved).toContain('Auto → High');
   });
 });

@@ -121,6 +121,7 @@ import { isSshKeyPath } from '../ssh';
 import { parseSshTimeoutSeconds } from '../sshTimeout';
 import { parseSubagentRequestBudget } from '../subagentRequestBudget';
 import { parseToolBatchDigest, type ToolBatchDigest } from '../toolBatchLabel';
+import { CLASSIFIER_TIMEOUT_MAX_MS, CLASSIFIER_TIMEOUT_MIN_MS } from '../virtualModels';
 import {
   isWebSearchChainEntry,
   WEB_SEARCH_CHAIN_MAX,
@@ -130,6 +131,9 @@ import { WINDOWS_LOCAL_SHELLS, type WindowsLocalShell } from '../windowsLocalShe
 import {
   APPROVAL_MODES,
   type ApprovalMode,
+  isSessionThinkingLevel,
+  SESSION_THINKING_LEVELS,
+  type SessionThinkingLevel,
   THINKING_LEVELS,
   type ThinkingLevel,
   TURN_REPORT_MAX_CHARS,
@@ -165,6 +169,9 @@ export { parseChildSessionIdentity, parseSessionIdentity } from '../builtinAgent
 export {
   APPROVAL_MODES,
   type ApprovalMode,
+  isSessionThinkingLevel,
+  SESSION_THINKING_LEVELS,
+  type SessionThinkingLevel,
   THINKING_LEVELS,
   type ThinkingLevel,
   TURN_REPORT_MAX_CHARS,
@@ -1503,7 +1510,7 @@ export type AgentCommand =
       model: SpawnModelConfig;
       resumeFile?: string;
       reasoningEnabled?: boolean;
-      thinkingLevel?: ThinkingLevel;
+      thinkingLevel?: SessionThinkingLevel;
       loadLocalSkills?: boolean;
       /** 同时加载项目内 .claude/.codex/.cursor 的 skills 与规则文件（.cursorrules、.cursor/rules） */
       loadHarnessAssets?: boolean;
@@ -1555,6 +1562,12 @@ export type AgentCommand =
       approvalReviewerManaged?: true;
       /** 分类器代审放行阈值（0.85 / 0.95）；缺省 0.9，只随 approvalReviewerClassifier 下发 */
       approvalReviewerAllowThreshold?: ApprovalAllowThreshold;
+      /** 全局分类器模型（普通聊天模型作为裁判）；与 classifierCredentials 互斥 */
+      classifierModel?: SpawnModelConfig;
+      /** 全局分类器（专用分类器如 Jev）；与 classifierModel 互斥 */
+      classifierCredentials?: VirtualClassifierCredentials;
+      /** 全局分类器超时（毫秒） */
+      classifierTimeoutMs?: number;
       agentTypes?: AgentTypeSpawnConfig[];
       subagentModels?: SubagentModelOption[];
       disabledTools?: string[];
@@ -1702,14 +1715,14 @@ export type AgentCommand =
         }
     ))
   | { type: 'set-model'; identity: SessionIdentity; model: SpawnModelConfig }
-  | { type: 'set-thinking'; identity: SessionIdentity; level: ThinkingLevel }
+  | { type: 'set-thinking'; identity: SessionIdentity; level: SessionThinkingLevel }
   /** 仅带人设 spawn 的父会话（秘书）：就地换系统提示词，下一轮生效 */
   | { type: 'set-system-prompt'; identity: SessionIdentity; systemPrompt: string }
   | {
       type: 'set-reasoning';
       identity: SessionIdentity;
       enabled: boolean;
-      level?: ThinkingLevel;
+      level?: SessionThinkingLevel;
     }
   | {
       type: 'approval-respond';
@@ -1751,6 +1764,13 @@ export type AgentCommand =
       managed?: true;
       /** 放行阈值；缺省 0.9，只随 classifier 下发 */
       allowThreshold?: ApprovalAllowThreshold;
+    }
+  | {
+      type: 'set-classifier';
+      model?: SpawnModelConfig;
+      /** 与 model 互斥 */
+      classifier?: VirtualClassifierCredentials;
+      timeoutMs?: number;
     }
   /** 已打开会话的压缩摘要模型。缺省 model 表示改跟会话模型 */
   | { type: 'set-compact-route'; model?: SpawnModelConfig; mode?: SmartCompactMode }
@@ -2255,7 +2275,7 @@ export interface AgentSpawnRequest {
   cwd: string;
   resumeFile?: string;
   reasoningEnabled?: boolean;
-  thinkingLevel?: ThinkingLevel;
+  thinkingLevel?: SessionThinkingLevel;
   loadLocalSkills?: boolean;
   disabledTools?: string[];
   presetId?: string;
@@ -2303,6 +2323,13 @@ export type ParentLifecycleEvent =
       seq: number;
       model: ModelRef;
       imageInput?: boolean;
+    }
+  | {
+      /** 自动思考档位本轮实际解析出的档位（供 UI 展示 auto → level） */
+      type: 'thinking-resolved';
+      identity: SessionIdentity;
+      seq: number;
+      level: ThinkingLevel;
     }
   | {
       type: 'parent-rejected';
@@ -4498,6 +4525,9 @@ const agentCommandParsers = {
         'approvalReviewerClassifier',
         'approvalReviewerManaged',
         'approvalReviewerAllowThreshold',
+        'classifierModel',
+        'classifierCredentials',
+        'classifierTimeoutMs',
         'agentTypes',
         'subagentModels',
         'disabledTools',
@@ -4611,6 +4641,17 @@ const agentCommandParsers = {
       (value.approvalReviewerClassifier !== undefined &&
         (value.approvalReviewer !== undefined ||
           !parseClassifierCredentials(value.approvalReviewerClassifier))) ||
+      (value.thinkingLevel !== undefined && !isSessionThinkingLevel(value.thinkingLevel)) ||
+      (value.classifierModel !== undefined &&
+        parseSpawnModelConfig(value.classifierModel) === null) ||
+      (value.classifierCredentials !== undefined &&
+        (value.classifierModel !== undefined ||
+          !parseClassifierCredentials(value.classifierCredentials))) ||
+      (value.classifierTimeoutMs !== undefined &&
+        (typeof value.classifierTimeoutMs !== 'number' ||
+          !Number.isFinite(value.classifierTimeoutMs) ||
+          value.classifierTimeoutMs < CLASSIFIER_TIMEOUT_MIN_MS ||
+          value.classifierTimeoutMs > CLASSIFIER_TIMEOUT_MAX_MS)) ||
       (value.rolePrompt !== undefined && !isNonEmptyString(value.rolePrompt)) ||
       (value.systemPrompt !== undefined && !isNonEmptyString(value.systemPrompt)) ||
       (value.systemPromptAppend !== undefined && !isNonEmptyString(value.systemPromptAppend)) ||
@@ -4844,7 +4885,7 @@ const agentCommandParsers = {
   'set-thinking': (value: Record<string, unknown>): AgentCommand | null => {
     return hasExactKeys(value, ['type', 'identity', 'level']) &&
       parseAnySessionIdentity(value.identity) &&
-      THINKING_LEVELS.includes(value.level as ThinkingLevel)
+      isSessionThinkingLevel(value.level)
       ? (value as unknown as AgentCommand)
       : null;
   },
@@ -4859,7 +4900,7 @@ const agentCommandParsers = {
     return hasOnlyKeys(value, ['type', 'identity', 'enabled', 'level']) &&
       parseAnySessionIdentity(value.identity) &&
       typeof value.enabled === 'boolean' &&
-      (value.level === undefined || THINKING_LEVELS.includes(value.level as ThinkingLevel))
+      (value.level === undefined || isSessionThinkingLevel(value.level))
       ? (value as unknown as AgentCommand)
       : null;
   },
@@ -4927,6 +4968,19 @@ const agentCommandParsers = {
       (value.classifier === undefined ||
         (value.model === undefined && parseClassifierCredentials(value.classifier))) &&
       (value.managed === undefined || (value.managed === true && value.classifier !== undefined))
+      ? (value as unknown as AgentCommand)
+      : null;
+  },
+  'set-classifier': (value: Record<string, unknown>): AgentCommand | null => {
+    return hasOnlyKeys(value, ['type', 'model', 'classifier', 'timeoutMs']) &&
+      (value.model === undefined || parseSpawnModelConfig(value.model)) &&
+      (value.classifier === undefined ||
+        (value.model === undefined && parseClassifierCredentials(value.classifier))) &&
+      (value.timeoutMs === undefined ||
+        (typeof value.timeoutMs === 'number' &&
+          Number.isFinite(value.timeoutMs) &&
+          value.timeoutMs >= CLASSIFIER_TIMEOUT_MIN_MS &&
+          value.timeoutMs <= CLASSIFIER_TIMEOUT_MAX_MS))
       ? (value as unknown as AgentCommand)
       : null;
   },
@@ -5771,6 +5825,14 @@ const agentWorkerEventParsers = {
     (value: Record<string, unknown>): AgentWorkerEvent | null => {
       return parseModelRef(value.model) &&
         (value.imageInput === undefined || typeof value.imageInput === 'boolean')
+        ? (value as unknown as AgentWorkerEvent)
+        : null;
+    }
+  ),
+  'thinking-resolved': requireEventIdentity(
+    'parent',
+    (value: Record<string, unknown>): AgentWorkerEvent | null => {
+      return THINKING_LEVELS.includes(value.level as ThinkingLevel)
         ? (value as unknown as AgentWorkerEvent)
         : null;
     }

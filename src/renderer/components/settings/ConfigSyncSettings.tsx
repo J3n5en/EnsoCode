@@ -80,6 +80,8 @@ function skippedModelReferenceLabel(
       return t('Smart compact model');
     case 'approvalReviewer':
       return t('Approval reviewer');
+    case 'classifierModel':
+      return t('Classifier model');
     default:
       return label;
   }

@@ -182,6 +182,8 @@ export const SETTINGS_STATE_FIELDS = [
   'memoryChatModel',
   'memoryLanguage',
   'approvalReviewer',
+  'classifierModel',
+  'classifierTimeoutMs',
   'approvalAutoManage',
   'approvalAllowThreshold',
   'lastApprovalMode',
@@ -624,6 +626,7 @@ function scheduleWrite(
       .then(
         async ({
           pushApprovalReviewer,
+          pushClassifier,
           pushCompactRoute,
           pushContinuousMemoryTrigger,
           pushBackgroundCompaction,
@@ -641,6 +644,7 @@ function scheduleWrite(
           pushImageGenerationConfig,
         }) => {
           pushApprovalReviewer(await readStoredOauthCredentialKeys());
+          pushClassifier(await readStoredOauthCredentialKeys());
           pushCompactRoute(await readStoredOauthCredentialKeys());
           pushContinuousMemoryTrigger();
           pushBackgroundCompaction();
@@ -768,6 +772,7 @@ export function commitSettingsTransaction(
     .then(
       async ({
         pushApprovalReviewer,
+        pushClassifier,
         pushCompactRoute,
         pushContinuousMemoryTrigger,
         pushBackgroundCompaction,
@@ -785,6 +790,7 @@ export function commitSettingsTransaction(
         pushImageGenerationConfig,
       }) => {
         pushApprovalReviewer(await readStoredOauthCredentialKeys());
+        pushClassifier(await readStoredOauthCredentialKeys());
         pushCompactRoute(await readStoredOauthCredentialKeys());
         pushContinuousMemoryTrigger();
         pushBackgroundCompaction();
