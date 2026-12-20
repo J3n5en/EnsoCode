@@ -15,8 +15,8 @@ const mocks = vi.hoisted(() => {
       refresh,
       getAuth: vi.fn(),
       registerProvider: vi.fn(),
-      listCredentials: vi.fn(async () => []),
-      getProviders: vi.fn(() => []),
+      listCredentials: vi.fn(async (): Promise<unknown[]> => []),
+      getProviders: vi.fn((): unknown[] => []),
       getProvider: vi.fn(),
       unregisterProvider: vi.fn(),
       registerNativeProvider: vi.fn(),
@@ -140,6 +140,58 @@ describe('extension model catalog refresh', () => {
       const before = callsFor(id);
       await ensureProviderModelsRefreshed(runtime, `${id}#2`, { force: true });
       expect(callsFor(id)).toBe(before + 1);
+    }
+  });
+
+  it('内置订阅 provider 有远程目录时也联网刷新，没有 refreshModels 的跳过', async () => {
+    mocks.refresh.mockReset();
+    mocks.refresh.mockResolvedValue({ aborted: false, errors: new Map() });
+    mocks.runtime.getProvider.mockImplementation((id: string) =>
+      id === 'google-ai-ultra' ? { refreshModels: async () => [] } : undefined
+    );
+    try {
+      const { ensureProviderModelsRefreshed, getRuntime } = await import('./oauthProviders');
+      const runtime = (await getRuntime()) as ModelRuntime;
+
+      await ensureProviderModelsRefreshed(runtime, 'google-ai-ultra', { force: true });
+      expect(callsFor('google-ai-ultra')).toBe(1);
+      expect(mocks.refresh).toHaveBeenLastCalledWith(
+        expect.objectContaining({ providers: ['google-ai-ultra'], allowNetwork: true, force: true })
+      );
+
+      await ensureProviderModelsRefreshed(runtime, 'radius', { force: true });
+      expect(callsFor('radius')).toBe(0);
+    } finally {
+      mocks.runtime.getProvider.mockReset();
+    }
+  });
+
+  it('启动预热覆盖 pi 内置的 OAuth provider', async () => {
+    vi.resetModules();
+    mocks.refresh.mockReset();
+    mocks.refresh.mockResolvedValue({ aborted: false, errors: new Map() });
+    mocks.runtime.getProvider.mockImplementation((id: string) =>
+      id === 'google-ai-ultra' ? { refreshModels: async () => [] } : undefined
+    );
+    mocks.runtime.listCredentials.mockResolvedValue([
+      { type: 'oauth', providerId: 'google-ai-ultra' },
+    ]);
+    mocks.runtime.getProviders.mockReturnValue([
+      {
+        id: 'google-ai-ultra',
+        auth: { oauth: { name: 'Google AI Ultra plan' } },
+        getModels: () => [],
+      },
+    ]);
+    try {
+      const { getRuntime } = await import('./oauthProviders');
+      await getRuntime();
+      await vi.waitFor(() => expect(callsFor('google-ai-ultra')).toBe(1));
+    } finally {
+      mocks.runtime.getProviders.mockReturnValue([]);
+      mocks.runtime.getProvider.mockReset();
+      mocks.runtime.listCredentials.mockResolvedValue([]);
+      vi.resetModules();
     }
   });
 });

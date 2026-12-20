@@ -171,6 +171,18 @@ export function getRuntime(): Promise<ModelRuntimeType> {
     void ensureProviderModelsRefreshed(runtime, QODER_PROVIDER_ID);
     void ensureProviderModelsRefreshed(runtime, QODER_CN_PROVIDER_ID);
     void ensureProviderModelsRefreshed(runtime, CURSOR_PROVIDER_ID);
+    // pi 内置订阅 provider（google-ai-ultra、openai、xai…）的模型清单由 pi 的远程目录
+    // 在线覆盖，新上线模型只出现在 pi.dev 的目录里；同样在启动后预热一次。
+    const storedOauthProviders = new Set(
+      (await runtime.listCredentials())
+        .filter((info) => info.type === 'oauth')
+        .map((info) => providerIdOfAccountKey(info.providerId))
+    );
+    for (const provider of runtime.getProviders()) {
+      if (!storedOauthProviders.has(provider.id)) continue;
+      if (onlineCatalogProviderIds.has(provider.id)) continue;
+      void ensureProviderModelsRefreshed(runtime, provider.id);
+    }
     return runtime;
   })();
   return runtimePromise;
@@ -207,7 +219,16 @@ async function refreshProviderModels(
 }
 
 /**
- * 等待扩展 provider 的联网 catalog 刷新；内置 provider 无需额外刷新。
+ * provider 是否有可在线刷新的模型目录：扩展 provider 自带发现服务（白名单），
+ * pi 内置 provider 从 pi 1.9 起也套了远程目录覆盖（refreshModels）。
+ */
+function hasOnlineCatalog(runtime: ModelRuntimeType, providerId: string): boolean {
+  if (onlineCatalogProviderIds.has(providerId)) return true;
+  return runtime.getProvider(providerId)?.refreshModels !== undefined;
+}
+
+/**
+ * 等待 provider 的联网 catalog 刷新。
  *
  * 按基础 provider id 复用：进行中的请求总是共享；成功结果留用 ONLINE_CATALOG_TTL_MS，
  * `force`（用户显式拉取）跳过已成功的留用。登录成功仍直接调用 refreshProviderModels，
@@ -219,7 +240,7 @@ export async function ensureProviderModelsRefreshed(
   options: { force?: boolean } = {}
 ): Promise<void> {
   const providerId = providerIdOfAccountKey(accountKey);
-  if (!onlineCatalogProviderIds.has(providerId)) return;
+  if (!hasOnlineCatalog(runtime, providerId)) return;
   const cached = onlineCatalogRefreshes.get(providerId);
   const reusable =
     cached &&
