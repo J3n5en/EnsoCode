@@ -239,4 +239,78 @@ describe('createIntentPredictor', () => {
     expect(await pending).toEqual({ ok: false, code: 'aborted', error: 'aborted' });
     expect(complete).not.toHaveBeenCalled();
   });
+
+  it('treats previousSuggestion as a prompt change instead of reusing the cached suggestion', async () => {
+    const complete = vi
+      .fn()
+      .mockResolvedValueOnce('Run vitest to verify')
+      .mockResolvedValueOnce('Check the coverage report');
+    const predictor = createIntentPredictor(makeDeps({ complete }));
+
+    expect(await predictor.predict(makeRequest({ requestId: 'r1' }))).toEqual({
+      ok: true,
+      suggestion: 'Run vitest to verify',
+      cached: false,
+    });
+    expect(
+      await predictor.predict(
+        makeRequest({ requestId: 'r2', previousSuggestion: 'Run vitest to verify' })
+      )
+    ).toEqual({
+      ok: true,
+      suggestion: 'Check the coverage report',
+      cached: false,
+    });
+    expect(complete).toHaveBeenCalledTimes(2);
+    expect(complete.mock.calls[1]?.[0].systemPrompt).toContain('"Run vitest to verify"');
+  });
+
+  it('does not leave a settled flight behind when complete throws synchronously', async () => {
+    let calls = 0;
+    const complete = vi.fn(() => {
+      calls += 1;
+      if (calls === 1) throw new Error('sync boom');
+      return Promise.resolve('Recovered suggestion');
+    });
+    const predictor = createIntentPredictor(makeDeps({ complete }));
+
+    expect(await predictor.predict(makeRequest({ requestId: 'r1' }))).toEqual({
+      ok: false,
+      code: 'model-error',
+      error: 'sync boom',
+    });
+    expect(await predictor.predict(makeRequest({ requestId: 'r2' }))).toEqual({
+      ok: true,
+      suggestion: 'Recovered suggestion',
+      cached: false,
+    });
+    expect(complete).toHaveBeenCalledTimes(2);
+  });
+
+  it('keeps a newer active request when an aborted request with the same id settles later', async () => {
+    const resolvers: Array<(candidates: SpawnModelConfig[]) => void> = [];
+    const complete = vi.fn(async () => 'Should not run');
+    const predictor = createIntentPredictor(
+      makeDeps({
+        resolveCandidates: () =>
+          new Promise<SpawnModelConfig[]>((resolve) => {
+            resolvers.push(resolve);
+          }),
+        complete,
+      })
+    );
+
+    const first = predictor.predict(makeRequest({ requestId: 'dup' }));
+    expect(predictor.abort({ requestId: 'dup' })).toEqual({ ok: true });
+    const second = predictor.predict(makeRequest({ requestId: 'dup' }));
+    expect(resolvers).toHaveLength(2);
+
+    resolvers[0]?.([modelConfig]);
+    expect(await first).toMatchObject({ ok: false, code: 'aborted' });
+    expect(predictor.abort({ requestId: 'dup' })).toEqual({ ok: true });
+
+    resolvers[1]?.([modelConfig]);
+    expect(await second).toMatchObject({ ok: false, code: 'aborted' });
+    expect(complete).not.toHaveBeenCalled();
+  });
 });
