@@ -20,6 +20,11 @@ import type {
   GitCommitPromptResult,
 } from '@shared/gitCommitMessage';
 import type {
+  IntentPredictAbortRequest,
+  IntentPredictRequest,
+  IntentPredictResult,
+} from '@shared/intentPrediction';
+import type {
   ChatModelDto,
   DistillableSessionDto,
   EmbeddingDownloadProgressDto,
@@ -1373,6 +1378,13 @@ const electronAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.GIT_COMMIT_PROMPT_WRITE, request),
     resetCommitPrompt: (): Promise<{ ok: boolean; error?: string }> =>
       ipcRenderer.invoke(IPC_CHANNELS.GIT_COMMIT_PROMPT_RESET),
+  },
+
+  intentPrediction: {
+    predict: (request: IntentPredictRequest): Promise<IntentPredictResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.INTENT_PREDICT, request),
+    abort: (request: IntentPredictAbortRequest): Promise<{ ok: boolean; error?: string }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.INTENT_PREDICT_ABORT, request),
   },
 
   changes: {

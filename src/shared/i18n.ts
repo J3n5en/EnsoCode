@@ -1302,9 +1302,14 @@ export const zhTranslations: Record<string, string> = {
   'Conversation title summary': '会话标题总结',
   'Summarization model': '总结模型',
   'Used for conversation titles and tool batch labels.': '用于会话标题和工具批次标签。',
+  'Used for conversation titles, tool batch labels, and composer intent prediction.':
+    '用于会话标题、工具批次标签和输入框意图预测。',
   'Tool batch labels': '工具批次标签',
   'Summarize each completed tool batch into a short label on collapsed tool groups.':
     '每批工具调用完成后生成一句话标签，显示在折叠工具组头部。',
+  'Composer intent prediction': '输入框意图预测',
+  'Suggest a likely follow-up prompt as inline ghost text in the empty composer. Press Tab to accept.':
+    '在空输入框中以灰字建议下一步追问，按 Tab 采纳。',
   'Git commit generation': 'Git Commit 生成',
   'Not configured': '未配置',
   'Model and prompt used by the AI button in the Git commit panel.':

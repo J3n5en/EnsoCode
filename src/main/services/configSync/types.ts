@@ -101,6 +101,7 @@ export interface ConfigSyncState {
   approvalReviewer?: DefaultModelRef | null;
   titleSummaryEnabled?: boolean;
   toolBatchLabelEnabled?: boolean;
+  intentPredictionEnabled?: boolean;
   compactStrategy?: CompactStrategy;
   smartCompactEnabled?: boolean;
   smartCompactMode?: SmartCompactMode;

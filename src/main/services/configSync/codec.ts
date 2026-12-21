@@ -82,6 +82,7 @@ const STATE_KEYS = [
   'approvalReviewer',
   'titleSummaryEnabled',
   'toolBatchLabelEnabled',
+  'intentPredictionEnabled',
   'compactStrategy',
   'smartCompactEnabled',
   'smartCompactMode',
@@ -1082,6 +1083,7 @@ export function validateBundle(
   for (const key of [
     'titleSummaryEnabled',
     'toolBatchLabelEnabled',
+    'intentPredictionEnabled',
     'smartCompactEnabled',
     'memoryDistillEnabled',
     'memoryKgEnabled',

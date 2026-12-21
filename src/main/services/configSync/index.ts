@@ -229,6 +229,7 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   defaultModelFollowLast: { mode: 'portable' },
   titleSummaryEnabled: { mode: 'portable' },
   toolBatchLabelEnabled: { mode: 'portable' },
+  intentPredictionEnabled: { mode: 'portable' },
   titleSummaryModel: { mode: 'portable' },
   gitCommitModel: { mode: 'portable' },
   gitCommitPromptCustomized: {

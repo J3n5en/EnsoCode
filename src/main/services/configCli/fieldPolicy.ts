@@ -125,6 +125,7 @@ export const CLI_FIELD_POLICY = {
   defaultModelFollowLast: 'default',
   titleSummaryEnabled: 'default',
   toolBatchLabelEnabled: 'default',
+  intentPredictionEnabled: 'default',
   titleSummaryModel: 'default',
   gitCommitModel: 'default',
   gitCommitPromptCustomized: 'read-only',

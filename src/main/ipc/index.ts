@@ -19,6 +19,7 @@ import { registerFileHandlers } from './files';
 import { registerFilesWorkspaceHandlers } from './filesWorkspace';
 import { registerGitHandlers } from './git';
 import { registerGitCommitMessageHandlers } from './gitCommitMessage';
+import { registerIntentPredictionHandlers } from './intentPrediction';
 import { registerMcpHandlers } from './mcp';
 import { registerMemoryHandlers } from './memory';
 import { registerModelDirectoryHandlers } from './modelDirectory';
@@ -57,6 +58,7 @@ export function registerIpcHandlers(): void {
   registerFilesWorkspaceHandlers();
   registerGitHandlers();
   registerGitCommitMessageHandlers();
+  registerIntentPredictionHandlers();
   registerChangesHandlers();
   registerMcpHandlers();
   registerPairHandlers();

@@ -693,6 +693,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   },
   { id: 'providers.auto-manage-approvals', category: 'providers', title: 'Auto-manage approvals' },
   {
+    id: 'providers.composer-intent-prediction',
+    category: 'providers',
+    title: 'Composer intent prediction',
+    description:
+      'Suggest a likely follow-up prompt as inline ghost text in the empty composer. Press Tab to accept.',
+  },
+  {
     id: 'providers.conversation-title-summary',
     category: 'providers',
     title: 'Conversation title summary',

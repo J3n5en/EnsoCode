@@ -310,6 +310,8 @@ function validateField(field: string, value: unknown): string | null {
     return 'memoryDeepDreamEnabled must be a boolean';
   if (field === 'toolBatchLabelEnabled' && typeof value !== 'boolean')
     return 'toolBatchLabelEnabled must be a boolean';
+  if (field === 'intentPredictionEnabled' && typeof value !== 'boolean')
+    return 'intentPredictionEnabled must be a boolean';
   if (
     field === 'memoryDistillReasoning' &&
     value !== null &&

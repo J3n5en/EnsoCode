@@ -793,6 +793,17 @@ describe('config CLI socket', () => {
     await config({ action: 'set', key: 'toolBatchLabelEnabled', value: false });
   });
 
+  it('intentPredictionEnabled 仅接受布尔值并热写入', async () => {
+    expect(await config({ action: 'set', key: 'intentPredictionEnabled', value: true })).toEqual({
+      ok: true,
+    });
+    expect((await state()).intentPredictionEnabled).toBe(true);
+    expect(
+      await config({ action: 'set', key: 'intentPredictionEnabled', value: 'yes' })
+    ).toMatchObject({ ok: false });
+    await config({ action: 'set', key: 'intentPredictionEnabled', value: false });
+  });
+
   it('disabledBuiltinSkills 仅接受不重复的已知内置 skill id 并热写入', async () => {
     expect(
       await config({

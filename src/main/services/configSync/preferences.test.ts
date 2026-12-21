@@ -82,6 +82,7 @@ describe('config sync portable preference contract', () => {
       'editMode',
       'titleSummaryEnabled',
       'toolBatchLabelEnabled',
+      'intentPredictionEnabled',
       'smartCompactEnabled',
       'smartCompactModel',
       'smartCompactMode',

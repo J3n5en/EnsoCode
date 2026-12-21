@@ -200,6 +200,9 @@ export const SETTINGS_DATA_COVERAGE = {
   defaultThinkingLevel: surfaces('providers.default-model'),
   titleSummaryEnabled: excluded('Conversation title summary preference; not an Enso capability.'),
   toolBatchLabelEnabled: excluded('Tool batch label summary preference; not an Enso capability.'),
+  intentPredictionEnabled: excluded(
+    'Composer intent prediction ghost-text preference; not an Enso capability.'
+  ),
   titleSummaryModel: excluded('Conversation title summary preference; not an Enso capability.'),
   gitCommitModel: excluded('Changes panel AI commit message model; not an Enso capability.'),
   gitCommitPromptCustomized: excluded(
@@ -464,6 +467,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   ),
   setToolBatchLabelEnabled: excluded(
     'Tool batch label summary preference; not an Enso capability.'
+  ),
+  setIntentPredictionEnabled: excluded(
+    'Composer intent prediction ghost-text preference; not an Enso capability.'
   ),
   setTitleSummaryModel: excluded('Conversation title summary preference; not an Enso capability.'),
   setGitCommitModel: excluded('Changes panel AI commit message model; not an Enso capability.'),
@@ -995,6 +1001,12 @@ export const IPC_PRODUCT_COVERAGE = {
   ),
   GIT_GENERATE_COMMIT_MESSAGE_ABORT: excluded(
     'Desktop Changes panel AI commit message draft cancel; no Enso capability.'
+  ),
+  INTENT_PREDICT: excluded(
+    'Desktop composer inline ghost-text intent prediction; no Enso capability.'
+  ),
+  INTENT_PREDICT_ABORT: excluded(
+    'Desktop composer inline ghost-text intent prediction cancel; no Enso capability.'
   ),
   GIT_COMMIT_PROMPT_READ: excluded('Model center Git commit prompt editor; no Enso capability.'),
   GIT_COMMIT_PROMPT_WRITE: excluded('Model center Git commit prompt editor; no Enso capability.'),

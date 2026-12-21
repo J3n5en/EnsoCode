@@ -38,10 +38,12 @@ const harness = vi.hoisted(() => ({
   state: {
     titleSummaryEnabled: true,
     toolBatchLabelEnabled: false,
+    intentPredictionEnabled: false,
     titleSummaryModel: null as { providerId: string; modelId: string } | null,
   },
   setTitleSummaryEnabled: vi.fn(),
   setToolBatchLabelEnabled: vi.fn(),
+  setIntentPredictionEnabled: vi.fn(),
   setTitleSummaryModel: vi.fn(),
   pickerProps: null as Record<string, unknown> | null,
 }));
@@ -58,9 +60,11 @@ vi.mock('@/stores/settings', () => ({
       providers,
       titleSummaryEnabled: harness.state.titleSummaryEnabled,
       toolBatchLabelEnabled: harness.state.toolBatchLabelEnabled,
+      intentPredictionEnabled: harness.state.intentPredictionEnabled,
       titleSummaryModel: harness.state.titleSummaryModel,
       setTitleSummaryEnabled: harness.setTitleSummaryEnabled,
       setToolBatchLabelEnabled: harness.setToolBatchLabelEnabled,
+      setIntentPredictionEnabled: harness.setIntentPredictionEnabled,
       setTitleSummaryModel: harness.setTitleSummaryModel,
     }),
 }));
@@ -121,35 +125,46 @@ describe('TitleSummaryPicker', () => {
     expect(html).toContain('Follow default model');
   });
 
-  it('两个开关都关闭时模型行仍渲染但置灰', () => {
+  it('三个开关都关闭时模型行仍渲染但置灰', () => {
     harness.state.titleSummaryEnabled = false;
     harness.state.toolBatchLabelEnabled = false;
+    harness.state.intentPredictionEnabled = false;
     harness.state.titleSummaryModel = null;
     const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
     expect(html).toContain('data-title-picker="true"');
     expect(harness.pickerProps?.disabled).toBe(true);
   });
 
-  it('仅开启工具批次标签时仍展示共享模型选择行', () => {
+  it('仅开启工具批次标签或意图预测时仍启用共享模型选择行', () => {
     harness.state.titleSummaryEnabled = false;
     harness.state.toolBatchLabelEnabled = true;
+    harness.state.intentPredictionEnabled = false;
     harness.state.titleSummaryModel = null;
     const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
     expect(html).toContain('Tool batch labels');
     expect(html).toContain('data-title-picker="true"');
     expect(harness.pickerProps?.disabled).toBe(false);
+
+    harness.state.toolBatchLabelEnabled = false;
+    harness.state.intentPredictionEnabled = true;
+    const htmlIntent = renderToStaticMarkup(createElement(TitleSummaryPicker));
+    expect(htmlIntent).toContain('Composer intent prediction');
+    expect(harness.pickerProps?.disabled).toBe(false);
   });
 
-  it('总结模型排在会话标题总结和工具批次标签之前', () => {
+  it('总结模型排在会话标题总结、工具批次标签和输入框意图预测之前', () => {
     harness.state.titleSummaryEnabled = true;
     harness.state.toolBatchLabelEnabled = true;
+    harness.state.intentPredictionEnabled = true;
     const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
     const model = html.indexOf('Summarization model');
     const title = html.indexOf('Conversation title summary');
     const batch = html.indexOf('Tool batch labels');
+    const intent = html.indexOf('Composer intent prediction');
     expect(model).toBeGreaterThanOrEqual(0);
     expect(title).toBeGreaterThan(model);
     expect(batch).toBeGreaterThan(title);
+    expect(intent).toBeGreaterThan(batch);
   });
 
   it('允许选择 Cursor SDK (Local) 作为标题总结模型，但仍排除 agy cli', () => {
