@@ -4851,7 +4851,6 @@ export const zhTranslations: Record<string, string> = {
   'Daily to-do sweep': '每日待办巡查',
   'Every morning the secretary reviews fired, overdue and long-untouched to-dos. Off means the sweep never runs.':
     '每天早上巡查一遍已触发、已到点和长期未动的待办。关掉后这个巡查完全不再运行。',
-  'Run the sweep every day': '每天自动巡查',
   'What the sweep may do': '巡查允许做什么',
   'Remind only lists the to-dos and waits for you: the secretary never dispatches on its own. Long-untouched to-dos are only ever listed, even in dispatch mode.':
     '「只提醒」只把待办列给你、等你点，不会自动派活。长期未动的待办即使在自动派发档也只列出来。',
