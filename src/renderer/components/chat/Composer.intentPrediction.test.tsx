@@ -1,0 +1,232 @@
+// @vitest-environment jsdom
+
+import type { IntentPredictRequest, IntentPredictResult } from '@shared/intentPrediction';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { composerDrafts } from '@/lib/composerDrafts';
+import { Composer } from './Composer';
+import { extractRecentIntentTurns } from './intentPredictionState';
+import { LOADING_GRACE_MS } from './useIntentPrediction';
+
+const mobileState = vi.hoisted(() => ({ isMobile: false }));
+
+vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock('@/hooks/useViewport', () => ({ useIsMobile: () => mobileState.isMobile }));
+vi.mock('@/stores/settings', () => {
+  const state = {
+    keybindings: {},
+    privacyMasking: { enabled: false },
+    intentPredictionEnabled: true,
+    language: 'en',
+  };
+  const useSettingsStore = (selector: (s: unknown) => unknown) => selector(state);
+  useSettingsStore.getState = () => state;
+  return { useSettingsStore };
+});
+
+let container: HTMLDivElement;
+let root: Root;
+let predictMock: ReturnType<
+  typeof vi.fn<(req: IntentPredictRequest) => Promise<IntentPredictResult>>
+>;
+let abortMock: ReturnType<typeof vi.fn<(req: { requestId: string }) => Promise<{ ok: boolean }>>>;
+
+const sampleConversation = {
+  messages: [
+    { role: 'user', content: [{ type: 'text', text: 'Update the parser' }] },
+    {
+      role: 'assistant',
+      content: [{ type: 'text', text: 'Done. Want me to run the test suite?' }],
+    },
+  ],
+};
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date('2026-01-01T00:00:00Z'));
+  mobileState.isMobile = false;
+  predictMock = vi.fn(async () => ({
+    ok: true,
+    suggestion: 'Run the test suite',
+    cached: false,
+  }));
+  abortMock = vi.fn(async () => ({ ok: true }));
+  Object.assign(window, {
+    electronAPI: {
+      intentPrediction: {
+        predict: predictMock,
+        abort: abortMock,
+      },
+    },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
+  });
+  Element.prototype.scrollIntoView = () => {};
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  const local = new Map<string, string>();
+  vi.stubGlobal('localStorage', {
+    get length() {
+      return local.size;
+    },
+    key: (index: number) => [...local.keys()][index] ?? null,
+    getItem: (key: string) => local.get(key) ?? null,
+    setItem: (key: string, value: string) => void local.set(key, value),
+    removeItem: (key: string) => void local.delete(key),
+  });
+  container = document.createElement('div');
+  document.body.appendChild(container);
+  root = createRoot(container);
+});
+
+afterEach(() => {
+  act(() => root.unmount());
+  container.remove();
+  composerDrafts.delete('c1');
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
+});
+
+async function renderComposer(extra: Partial<Parameters<typeof Composer>[0]> = {}) {
+  const props: Parameters<typeof Composer>[0] = {
+    focusKey: 'c1',
+    intentConversationId: 'c1',
+    commands: [{ name: '/help', description: 'Show help' }],
+    running: false,
+    busy: false,
+    autoFocus: false,
+    onSend: vi.fn(() => true),
+    onAbort: () => {},
+    getRecentTurns: () => extractRecentIntentTurns(sampleConversation),
+    hasConversationTurns: true,
+    ...extra,
+  };
+  await act(async () => root.render(<Composer {...props} />));
+  return props;
+}
+
+const editor = () => container.querySelector('[role="combobox"]') as HTMLElement;
+
+async function press(key: string, init: KeyboardEventInit = {}) {
+  let prevented = false;
+  await act(async () => {
+    const event = new KeyboardEvent('keydown', {
+      key,
+      bubbles: true,
+      cancelable: true,
+      ...init,
+    });
+    editor().dispatchEvent(event);
+    prevented = event.defaultPrevented;
+  });
+  return prevented;
+}
+
+describe('Composer intent prediction integration', () => {
+  it('suppresses native placeholder while ghost is active, accepts on Tab, and leaves Tab untouched when idle', async () => {
+    await renderComposer({ running: true, busy: true });
+    await renderComposer({ running: false, busy: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const ghost = container.querySelector('[data-slot="composer-ghost-ready"]');
+    expect(ghost?.textContent).toContain('Run the test suite');
+    expect(ghost?.querySelector('kbd')?.textContent).toBe('Tab');
+    expect(editor().dataset.placeholder).toBe('');
+
+    expect(await press('Tab')).toBe(true);
+    expect(editor().textContent?.trim()).toBe('Run the test suite');
+    expect(container.querySelector('[data-slot="composer-ghost-ready"]')).toBeNull();
+
+    expect(await press('Tab')).toBe(false);
+  });
+
+  it('dismisses loading or ready ghost with Escape and aborts in-flight request', async () => {
+    let resolvePredict!: (value: IntentPredictResult) => void;
+    predictMock.mockImplementation(
+      () =>
+        new Promise<IntentPredictResult>((resolve) => {
+          resolvePredict = resolve;
+        })
+    );
+
+    await renderComposer({ running: true, busy: true });
+    await renderComposer({ running: false, busy: false });
+    await act(async () => {
+      vi.advanceTimersByTime(LOADING_GRACE_MS);
+    });
+
+    expect(container.querySelector('[data-slot="composer-ghost-loading"]')).not.toBeNull();
+    expect(editor().dataset.placeholder).toBe('');
+
+    expect(await press('Escape')).toBe(true);
+    expect(abortMock).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-slot="composer-ghost-loading"]')).toBeNull();
+    expect(container.querySelector('[data-slot="composer-ghost-idle-refresh"]')).not.toBeNull();
+
+    await act(async () => {
+      resolvePredict({ ok: true, suggestion: 'Late reply', cached: false });
+    });
+    expect(container.querySelector('[data-slot="composer-ghost-ready"]')).toBeNull();
+  });
+
+  it('triggers manual refresh from idle corner button and inline ready refresh button', async () => {
+    await renderComposer();
+    const idleRefresh = container.querySelector(
+      '[data-slot="composer-ghost-idle-refresh"]'
+    ) as HTMLButtonElement | null;
+    expect(idleRefresh).not.toBeNull();
+
+    await act(async () => {
+      idleRefresh?.click();
+      await Promise.resolve();
+    });
+    expect(predictMock).toHaveBeenCalledWith(expect.objectContaining({ forceRefresh: true }));
+    expect(container.querySelector('[data-slot="composer-ghost-ready"]')?.textContent).toContain(
+      'Run the test suite'
+    );
+
+    predictMock.mockResolvedValueOnce({
+      ok: true,
+      suggestion: 'Commit the changes',
+      cached: false,
+    });
+    const inlineRefresh = container.querySelector(
+      '[data-slot="composer-ghost-refresh"]'
+    ) as HTMLButtonElement | null;
+    expect(inlineRefresh).not.toBeNull();
+    await act(async () => {
+      inlineRefresh?.click();
+      await Promise.resolve();
+    });
+    expect(predictMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        forceRefresh: true,
+        previousSuggestion: 'Run the test suite',
+      })
+    );
+    expect(container.querySelector('[data-slot="composer-ghost-ready"]')?.textContent).toContain(
+      'Commit the changes'
+    );
+  });
+
+  it('allows tapping suggestion on mobile and hides the Tab badge', async () => {
+    mobileState.isMobile = true;
+    await renderComposer({ running: true, busy: true });
+    await renderComposer({ running: false, busy: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const ghost = container.querySelector('[data-slot="composer-ghost-ready"]');
+    expect(ghost?.querySelector('kbd')).toBeNull();
+    const tapAccept = container.querySelector(
+      '[data-slot="composer-ghost-accept"]'
+    ) as HTMLButtonElement | null;
+    expect(tapAccept).not.toBeNull();
+    await act(async () => {
+      tapAccept?.click();
+    });
+    expect(editor().textContent?.trim()).toBe('Run the test suite');
+  });
+});

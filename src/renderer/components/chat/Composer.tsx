@@ -1,5 +1,6 @@
 import { useDroppable } from '@dnd-kit/core';
 import { unbindImages } from '@shared/browser/designMode';
+import type { DefaultModelRef } from '@shared/defaultModel';
 import {
   PASTED_TEXT_FILE_NAME,
   type PastedTextFileResult,
@@ -47,6 +48,7 @@ import {
   usePluginTriggerCandidates,
 } from '../../plugins/triggers';
 import { ComposerCommandList } from './ComposerCommandList';
+import { ComposerGhostOverlay } from './ComposerGhostOverlay';
 import {
   registerComposerFocus,
   registerComposerIngestFiles,
@@ -60,6 +62,7 @@ import {
 } from './composerMentionBridge';
 import { COMPOSER_DROP_ID } from './dragDrop';
 import { applyInjectedDraft } from './injectedDraft';
+import { canDismissGhost, type ExtractedIntentTurns } from './intentPredictionState';
 import { MentionEditor, type MentionEditorHandle, type MentionEditorState } from './MentionEditor';
 import { MentionPicker } from './MentionPicker';
 import { requestOpenChatModelPicker } from './ModelPicker';
@@ -68,6 +71,7 @@ import { createEditorPayload, mentionPopupLayout, resolvePopupKeyAction } from '
 import { type HistoryCursor, nextHistoryCursor } from './sentHistory';
 import { filterComposerCommands, type SlashCompletion } from './skillCompletion';
 import { extractPastedSkills, pickSlashChip } from './slashChain';
+import { useIntentPrediction } from './useIntentPrediction';
 
 const NO_PLUGIN_PRESETS: readonly string[] = [];
 
@@ -135,6 +139,10 @@ interface ComposerProps {
    * 不订阅消息流，避免流式输出把输入框打回去重渲染。不传则 ↑/↓ 仍是原生光标。
    */
   getSentHistory?: () => readonly string[];
+  intentConversationId?: string;
+  intentSessionModel?: DefaultModelRef;
+  getRecentTurns?: () => ExtractedIntentTurns | null;
+  hasConversationTurns?: boolean;
 }
 
 const isTouchRemote = (): boolean =>
@@ -168,11 +176,17 @@ export function Composer({
   planMode = false,
   savePastedText,
   getSentHistory,
+  intentConversationId,
+  intentSessionModel,
+  getRecentTurns,
+  hasConversationTurns,
 }: ComposerProps) {
   const { t } = useI18n();
   const isMobile = useIsMobile();
   const keybindings = useSettingsStore((s) => s.keybindings);
   const privacyMasking = useSettingsStore((s) => s.privacyMasking);
+  const intentPredictionEnabled = useSettingsStore((s) => s.intentPredictionEnabled ?? false);
+  const language = useSettingsStore((s) => s.language ?? 'en');
   const sendBinding = effectiveKeybindings(keybindings)['send-message'];
   const mentionPickerId = useId();
   const [images, setImages] = useState<AttachedImage[]>([]);
@@ -251,6 +265,7 @@ export function Composer({
   const imageInputRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);
   const historyCursorRef = useRef<HistoryCursor>({ kind: 'idle' });
+  const [browsingHistory, setBrowsingHistory] = useState(false);
   const lockedRef = useRef(locked);
   lockedRef.current = locked;
   useEffect(() => {
@@ -314,7 +329,10 @@ export function Composer({
           meta.images.length === 0 &&
           meta.slashes.length === 0 &&
           meta.recipient === undefined;
-        if (emptied) historyCursorRef.current = { kind: 'idle' };
+        if (emptied) {
+          historyCursorRef.current = { kind: 'idle' };
+          setBrowsingHistory(false);
+        }
       }
       const nextBound = new Set(
         state.segments
@@ -368,6 +386,7 @@ export function Composer({
     let prefill: string | undefined;
     if (previous !== focusKey) {
       historyCursorRef.current = { kind: 'idle' };
+      setBrowsingHistory(false);
       if (previous) {
         const saved = {
           segments: editorRef.current?.getSegments() ?? [],
@@ -680,6 +699,31 @@ export function Composer({
     running && queuedCount > 0 && onSteerQueued !== undefined && enterToSend && !!sendBinding;
   const steerable =
     steerAvailable && !hasContent && !agentRecipient && !locked && !awaitingApproval;
+  const intent = useIntentPrediction({
+    enabled: intentPredictionEnabled,
+    conversationId: intentConversationId,
+    isolated,
+    locked,
+    running,
+    busy,
+    awaitingApproval,
+    steerAvailable,
+    isEmpty: !hasContent && !agentRecipient,
+    hasPopup: popupKind !== null,
+    composing,
+    browsingHistory,
+    language,
+    sessionModel: intentSessionModel,
+    getRecentTurns,
+    hasConversationTurns,
+  });
+  const { accept: acceptIntent } = intent;
+  const acceptIntentSuggestion = useCallback(() => {
+    const suggestion = acceptIntent();
+    if (!suggestion) return;
+    editorRef.current?.insertText(suggestion);
+    editorRef.current?.focusAtEnd();
+  }, [acceptIntent]);
   const privacyScan = useMemo(
     () => (privacyMasking.enabled && content ? scanUserInput(content, privacyMasking) : null),
     [content, privacyMasking]
@@ -710,6 +754,7 @@ export function Composer({
     }
     if (onSend(payload) === false) return;
     historyCursorRef.current = { kind: 'idle' };
+    setBrowsingHistory(false);
     editorRef.current?.clear();
     setImages([]);
     setSlashes([]);
@@ -824,6 +869,24 @@ export function Composer({
     }
     if (isComposing) return;
     if (
+      event.key === 'Tab' &&
+      !event.shiftKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.metaKey &&
+      intent.state.phase === 'ready'
+    ) {
+      event.preventDefault();
+      acceptIntentSuggestion();
+      return;
+    }
+    if (event.key === 'Escape' && canDismissGhost(intent.state)) {
+      event.preventDefault();
+      event.stopPropagation();
+      intent.dismiss();
+      return;
+    }
+    if (
       !popupKind &&
       (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
       !event.shiftKey &&
@@ -848,11 +911,13 @@ export function Composer({
         if (result.type === 'stay') return;
         if (result.type === 'exit') {
           historyCursorRef.current = { kind: 'idle' };
+          setBrowsingHistory(false);
           editorRef.current?.clear();
           editorRef.current?.placeCaret('end');
           return;
         }
         historyCursorRef.current = result.cursor;
+        setBrowsingHistory(result.cursor.kind === 'browsing');
         editorRef.current?.setSegments([{ type: 'text', text: result.text }]);
         editorRef.current?.placeCaret(result.caret);
         return;
@@ -1020,92 +1085,105 @@ export function Composer({
           </div>
         )}
         <div className={cn('px-4', images.length > 0 ? 'pt-1.5' : 'pt-3.5')}>
-          <MentionEditor
-            ref={editorRef}
-            slashes={slashes}
-            recipient={recipient}
-            onRemoveSlash={(name) =>
-              setSlashes((current) => current.filter((item) => item !== name))
-            }
-            onRemoveRecipient={() => setRecipient(undefined)}
-            onPrefixChange={(prefix) => {
-              setSlashes(prefix.slashes);
-              setRecipient(prefix.recipient);
-            }}
-            placeholder={
-              slashes.length > 0
-                ? ''
-                : agentRecipient
-                  ? t('Message the selected Agent…')
-                  : awaitingApproval
-                    ? t('Message will queue until the approval is resolved…')
-                    : steerAvailable
-                      ? t('Press {{key}} to steer the next queued message into this round…', {
-                          key: formatBinding(sendBinding),
-                        })
-                      : placeholderText
-                        ? placeholderText
-                        : running
-                          ? t('Message will queue until this round finishes…')
-                          : t('Type @ to choose a file or Agent')
-            }
-            disabled={locked}
-            onStateChange={handleEditorState}
-            onChipActivate={(segment) => {
-              if (segment.type === 'ui-element') {
-                setPreview({
-                  kind: 'ui-element',
-                  id: segment.id,
-                  label: segment.label,
-                  path: segment.path,
-                  text: segment.text,
-                  imageId: segment.imageId,
-                });
+          <div className="relative">
+            <MentionEditor
+              ref={editorRef}
+              slashes={slashes}
+              recipient={recipient}
+              onRemoveSlash={(name) =>
+                setSlashes((current) => current.filter((item) => item !== name))
               }
-            }}
-            onKeyDown={handleKeyDown}
-            onPasteText={(text) => {
-              if (!savePastedText || !pastedTextFileContent(text)) return applyPastedSkills(text);
-              void savePastedText(text)
-                .catch((): PastedTextFileResult => ({ ok: false, error: 'unavailable' }))
-                .then((result) => {
-                  const editor = editorRef.current;
-                  if (!result.ok) editor?.insertText(text);
-                  else
-                    editor?.insertFileChip(
-                      result.path,
-                      `${PASTED_TEXT_FILE_NAME} · ${t('{{count}} chars', { count: result.chars.toLocaleString() })}`
-                    );
-                });
-              return true;
-            }}
-            onPaste={(event) => {
-              const files = Array.from(event.clipboardData.files);
-              if (files.length === 0) return;
-              event.preventDefault();
-              ingestFiles(files);
-            }}
-            onCompositionStart={() => {
-              composingRef.current = true;
-              setComposing(true);
-            }}
-            onCompositionEnd={() => {
-              composingRef.current = false;
-              setComposing(false);
-            }}
-            ariaProps={{
-              role: 'combobox',
-              'aria-autocomplete': 'list',
-              'aria-expanded': popupKind !== null,
-              'aria-controls': popupKind === 'mention' ? mentionPickerId : undefined,
-              'aria-activedescendant':
-                popupKind === 'mention'
-                  ? openFolderId
-                    ? `${mentionPickerId}-sub-${folderIndex}`
-                    : `${mentionPickerId}-option-${activeIndex}`
-                  : undefined,
-            }}
-          />
+              onRemoveRecipient={() => setRecipient(undefined)}
+              onPrefixChange={(prefix) => {
+                setSlashes(prefix.slashes);
+                setRecipient(prefix.recipient);
+              }}
+              placeholder={
+                intent.overlayActive || slashes.length > 0
+                  ? ''
+                  : agentRecipient
+                    ? t('Message the selected Agent…')
+                    : awaitingApproval
+                      ? t('Message will queue until the approval is resolved…')
+                      : steerAvailable
+                        ? t('Press {{key}} to steer the next queued message into this round…', {
+                            key: formatBinding(sendBinding),
+                          })
+                        : placeholderText
+                          ? placeholderText
+                          : running
+                            ? t('Message will queue until this round finishes…')
+                            : t('Type @ to choose a file or Agent')
+              }
+              disabled={locked}
+              onStateChange={handleEditorState}
+              onFocus={intent.onEditorFocus}
+              onBlur={intent.onEditorBlur}
+              onPointerDown={intent.onEditorFocus}
+              onChipActivate={(segment) => {
+                if (segment.type === 'ui-element') {
+                  setPreview({
+                    kind: 'ui-element',
+                    id: segment.id,
+                    label: segment.label,
+                    path: segment.path,
+                    text: segment.text,
+                    imageId: segment.imageId,
+                  });
+                }
+              }}
+              onKeyDown={handleKeyDown}
+              onPasteText={(text) => {
+                if (!savePastedText || !pastedTextFileContent(text)) return applyPastedSkills(text);
+                void savePastedText(text)
+                  .catch((): PastedTextFileResult => ({ ok: false, error: 'unavailable' }))
+                  .then((result) => {
+                    const editor = editorRef.current;
+                    if (!result.ok) editor?.insertText(text);
+                    else
+                      editor?.insertFileChip(
+                        result.path,
+                        `${PASTED_TEXT_FILE_NAME} · ${t('{{count}} chars', { count: result.chars.toLocaleString() })}`
+                      );
+                  });
+                return true;
+              }}
+              onPaste={(event) => {
+                const files = Array.from(event.clipboardData.files);
+                if (files.length === 0) return;
+                event.preventDefault();
+                ingestFiles(files);
+              }}
+              onCompositionStart={() => {
+                composingRef.current = true;
+                setComposing(true);
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+                setComposing(false);
+              }}
+              ariaProps={{
+                role: 'combobox',
+                'aria-autocomplete': 'list',
+                'aria-expanded': popupKind !== null,
+                'aria-controls': popupKind === 'mention' ? mentionPickerId : undefined,
+                'aria-activedescendant':
+                  popupKind === 'mention'
+                    ? openFolderId
+                      ? `${mentionPickerId}-sub-${folderIndex}`
+                      : `${mentionPickerId}-option-${activeIndex}`
+                    : undefined,
+              }}
+            />
+            <ComposerGhostOverlay
+              state={intent.state}
+              loadingPhrase={t(intent.loadingPhraseKey)}
+              showIdleRefresh={intent.showIdleRefresh}
+              isMobile={isMobile}
+              onAccept={acceptIntentSuggestion}
+              onRefresh={intent.refresh}
+            />
+          </div>
         </div>
         {agentRecipient && <p className="sr-only">{t('Send only to the selected Agent')}</p>}
         <div className="flex items-center justify-between gap-1.5 px-3 pt-0.5 pb-2.5">

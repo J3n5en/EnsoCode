@@ -32,6 +32,8 @@ import { extractSkillQuery, type SlashCompletion, slashCompletionFrom } from './
  * DOM 是编辑期唯一事实源,发送/存草稿时序列化为段列表。
  */
 
+export const MENTION_EDITOR_TEXT_METRICS_CLASS = 'pt-0.5 text-sm leading-5';
+
 export interface MentionEditorState {
   /** 纯文本投影(卡片折叠为占位),驱动 hasContent/slash 检测 */
   plainText: string;
@@ -96,6 +98,9 @@ interface MentionEditorProps {
   onPasteText?: (text: string) => boolean;
   onCompositionStart: () => void;
   onCompositionEnd: () => void;
+  onFocus?: () => void;
+  onBlur?: () => void;
+  onPointerDown?: () => void;
   onChipActivate?: (segment: MentionSegment) => void;
   ariaProps?: React.AriaAttributes & { role?: string };
 }
@@ -744,6 +749,9 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
       onPasteText,
       onCompositionStart,
       onCompositionEnd,
+      onFocus,
+      onBlur,
+      onPointerDown,
       onChipActivate,
       ariaProps,
     },
@@ -771,7 +779,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
 
     const syncEmptyAttr = useCallback((root: HTMLElement) => {
       root.dataset.empty =
-        !hasContentNodes(root) && Boolean(prefixRef.current.placeholder) ? 'true' : 'false';
+        !hasContentNodes(root) && prefixRef.current.placeholder ? 'true' : 'false';
     }, []);
 
     // 将前置收件人与斜杠/技能胶囊同步为编辑器首部 cE=false 原子块，使正文同流内联、换行贴左
@@ -842,7 +850,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         }
       }
 
-      root.dataset.empty = !hasContentNodes(root) && Boolean(placeholder) ? 'true' : 'false';
+      root.dataset.empty = !hasContentNodes(root) && placeholder ? 'true' : 'false';
     }, [slashes, recipient, placeholder, removeSlashLabel, removeRecipientLabel]);
 
     // 展开的引用块：点它以外的任何地方就缩回
@@ -1152,6 +1160,9 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         data-placeholder={placeholder}
         {...ariaProps}
         onInput={handleInput}
+        onFocus={onFocus}
+        onBlur={onBlur}
+        onPointerDown={onPointerDown}
         onMouseDown={(event) => {
           const target = event.target;
           if (target instanceof Element && target.closest('[data-prefix-remove]')) {
@@ -1245,7 +1256,8 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         }}
         className={cn(
           // min-h-10 对齐旧 textarea rows={2}（text-sm 行高 20px × 2）
-          'max-h-40 min-h-10 min-w-0 flex-1 overflow-y-auto pt-0.5 text-sm break-words whitespace-pre-wrap outline-none',
+          'max-h-40 min-h-10 min-w-0 flex-1 overflow-y-auto break-words whitespace-pre-wrap outline-none',
+          MENTION_EDITOR_TEXT_METRICS_CLASS,
           'data-[empty=true]:after:pointer-events-none data-[empty=true]:after:text-muted-foreground data-[empty=true]:after:content-[attr(data-placeholder)]',
           disabled && 'opacity-60',
           className

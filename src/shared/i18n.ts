@@ -1310,6 +1310,12 @@ export const zhTranslations: Record<string, string> = {
   'Composer intent prediction': '输入框意图预测',
   'Suggest a likely follow-up prompt as inline ghost text in the empty composer. Press Tab to accept.':
     '在空输入框中以灰字建议下一步追问，按 Tab 采纳。',
+  'Predicting next prompt…': '预测下一步输入…',
+  'Reading recent context…': '读取最近上下文…',
+  'Drafting a suggestion…': '生成建议中…',
+  'Accept suggested prompt': '采纳建议输入',
+  'Refresh suggestion': '换一条建议',
+  'Suggest next prompt': '预测下一步输入',
   'Git commit generation': 'Git Commit 生成',
   'Not configured': '未配置',
   'Model and prompt used by the AI button in the Git commit panel.':
