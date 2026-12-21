@@ -3,7 +3,7 @@ import { parseHTML } from 'linkedom';
 import { act, type ComponentProps, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildTimeline, type TimelineItem } from '@/stores/sessions/timeline';
+import { buildTimeline, foldTimeline, type TimelineItem } from '@/stores/sessions/timeline';
 import { useTurnCollapseStore } from '@/stores/turnCollapse';
 import { imageViewRowIds } from './imageViewCollapse';
 import { MessageTimeline } from './MessageTimeline';
@@ -75,6 +75,52 @@ const messages = [
 ] as unknown as ProjectedMessage[];
 const items = buildTimeline(messages, false);
 const rowIds = imageViewRowIds(items);
+const secretaryMessages = (firstError: boolean) =>
+  [
+    { role: 'user', content: [{ type: 'text', text: '看看这几张图' }] },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'toolCall', id: 'gv-1', name: 'image_view', arguments: { path: '/tmp/a.png' } },
+      ],
+      stopReason: 'toolUse',
+    },
+    firstError
+      ? {
+          role: 'toolResult',
+          toolCallId: 'gv-1',
+          toolName: 'image_view',
+          isError: true,
+          content: [{ type: 'text', text: 'path is out of scope' }],
+        }
+      : {
+          role: 'toolResult',
+          toolCallId: 'gv-1',
+          toolName: 'image_view',
+          content: [{ type: 'text', text: facts('/tmp/a.png') }, IMAGE],
+        },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'toolCall', id: 'gv-2', name: 'image_view', arguments: { path: '/tmp/b.png' } },
+      ],
+      stopReason: 'toolUse',
+    },
+    {
+      role: 'toolResult',
+      toolCallId: 'gv-2',
+      toolName: 'image_view',
+      content: [{ type: 'text', text: facts('/tmp/b.png') }, IMAGE],
+    },
+    { role: 'assistant', content: [{ type: 'text', text: '看完了' }], stopReason: 'stop' },
+  ] as unknown as ProjectedMessage[];
+const foldedSecretary = (firstError: boolean) =>
+  foldTimeline(
+    buildTimeline(secretaryMessages(firstError), false, [], '/tmp', { secretarySession: true }),
+    false,
+    new Set(),
+    { readableToolCards: true }
+  );
 
 let root: Root;
 let container: HTMLElement;
@@ -113,16 +159,20 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const render = () =>
+const render = (
+  rows: TimelineItem[] = items,
+  secretarySession = false
+) =>
   act(async () =>
     root.render(
       createElement(MessageTimeline, {
-        items,
+        items: rows,
         busy: false,
         running: false,
         emptyTitle: 'Project',
         virtualize: false,
         conversationId: 'c1',
+        secretarySession,
       })
     )
   );
@@ -177,5 +227,34 @@ describe('MessageTimeline 全部收起 / 全部展开 image_view 结果图', () 
     expect(placeholders()).toBe(2);
     expect(toggleAll()?.textContent).toContain('Expand all images');
     expect(useTurnCollapseStore.getState().toolRowsByConversation.c1).toBeUndefined();
+  });
+
+  it('秘书会话：连续 image_view 并成卡片组时、「全部展开」要打开组内每张图，再点全部收起', async () => {
+    settings.autoExpandImageViews = false;
+    await render(foldedSecretary(false), true);
+    expect(imgs()).toBe(0);
+    expect(toggleAll()?.textContent).toContain('Expand all images');
+
+    await act(async () => toggleAll()?.click());
+    expect(imgs()).toBe(2);
+    expect(placeholders()).toBe(0);
+    expect(toggleAll()?.textContent).toContain('Collapse all images');
+
+    await act(async () => toggleAll()?.click());
+    expect(imgs()).toBe(0);
+    expect(toggleAll()?.textContent).toContain('Expand all images');
+  });
+
+  it('秘书会话：失败与成功 image_view 并组时，成功那张默认也收成占位并可全部展开', async () => {
+    settings.autoExpandImageViews = false;
+    await render(foldedSecretary(true), true);
+    expect(imgs()).toBe(0);
+    expect(placeholders()).toBe(1);
+    expect(toggleAll()?.textContent).toContain('Expand all images');
+
+    await act(async () => toggleAll()?.click());
+    expect(imgs()).toBe(1);
+    expect(placeholders()).toBe(0);
+    expect(toggleAll()?.textContent).toContain('Collapse all images');
   });
 });
