@@ -1362,18 +1362,36 @@ export class MemoryV2Service {
   /**
    * 删除前的影响预览。v2 删除只移除选中的文档（写墓碑），不连带历史版本、
    * 不维护 evolves 关系边，也没有 crystal 来源边；因此 deleted 只列真实存在的目标，
-   * 其余字段保持空集/0，与实际删除行为一致。
+   * 其余字段保持空集/0，与实际删除行为一致。文档存在性按 deleteDoc 的口径判断：
+   * 磁盘文件或索引记录任一存在即算存在。
    */
   deletePreviewLegacy(ids: readonly string[]): MemoryDeletionImpact | null {
     const store = this.getStore();
     const seen = new Set<string>();
+    const rowsBySpace = new Map<string, Map<string, MemoryV2Doc>>();
     const deleted: MemoryDeletionImpact['deleted'] = [];
     for (const id of ids) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const doc = store.readDocById(id);
-      if (!doc) continue;
-      deleted.push({ id: doc.id, title: doc.title, spaceId: doc.spaceId, role: 'target' });
+      const split = splitDocId(id);
+      if (!split) continue;
+      const normRel = normalizeMemoryRelPath(split.relPath);
+      if (!normRel) continue;
+      const canonicalId = `${split.spaceId}/${normRel}`;
+      if (seen.has(canonicalId)) continue;
+      seen.add(canonicalId);
+      const doc = store.readDocById(canonicalId);
+      if (doc) {
+        deleted.push({ id: doc.id, title: doc.title, spaceId: doc.spaceId, role: 'target' });
+        continue;
+      }
+      let rows = rowsBySpace.get(split.spaceId);
+      if (!rows) {
+        rows = new Map(store.listDocs(split.spaceId).map((d) => [d.id, d]));
+        rowsBySpace.set(split.spaceId, rows);
+      }
+      const row = rows.get(canonicalId);
+      if (row) {
+        deleted.push({ id: row.id, title: row.title, spaceId: row.spaceId, role: 'target' });
+      }
     }
     if (deleted.length === 0) return null;
     return {
