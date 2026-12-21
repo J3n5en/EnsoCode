@@ -198,9 +198,9 @@ import {
   type RemoveProjectAuthorityRequest,
   type RendererAgentEvent,
   type SelectProjectAuthorityRequest,
+  type SessionThinkingLevel,
   type SetConversationMemoryHiddenRequest,
   type SourceAuthorityProjection,
-  type ThinkingLevel,
   type TitleSummaryInput,
   type UpdateConversationSelectionRequest,
 } from '@shared/types/agent';
@@ -1699,12 +1699,12 @@ const electronAPI = {
       modelId: string
     ): Promise<AgentActionResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_SET_MODEL, sessionId, providerId, modelId),
-    setThinking: (sessionId: string, level: ThinkingLevel): Promise<AgentActionResult> =>
+    setThinking: (sessionId: string, level: SessionThinkingLevel): Promise<AgentActionResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_SET_THINKING, sessionId, level),
     setReasoning: (
       sessionId: string,
       enabled: boolean,
-      level?: ThinkingLevel
+      level?: SessionThinkingLevel
     ): Promise<AgentActionResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_SET_REASONING, sessionId, enabled, level),
     respondApproval: (

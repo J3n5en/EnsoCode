@@ -40,7 +40,7 @@ import { cn } from '@/lib/utils';
 import { useSettingsStore } from '@/stores/settings';
 import { pluginCommandFor, runPluginCommand } from '../../plugins/commands';
 import { registerDraftTarget, takePendingDraft } from '../../plugins/draftBridge';
-import { PluginComposerSlots } from '../../plugins/slots';
+import { ComposerPluginSlotsContext, PluginComposerSlots } from '../../plugins/slots';
 import { PluginStatusItems } from '../../plugins/statusItems';
 import {
   type PluginCandidate,
@@ -275,6 +275,8 @@ export function Composer({
       segments: () => editorRef.current?.getSegments() ?? [],
       insertText: (text) => editorRef.current?.insertText(text),
       setText: (text) => editorRef.current?.setSegments(text ? [{ type: 'text', text }] : []),
+      setLiveText: (token, text) => editorRef.current?.setLiveText(token, text) ?? false,
+      commitLiveText: (token, text) => editorRef.current?.commitLiveText(token, text),
       focusAtEnd: () => editorRef.current?.focusAtEnd(),
       busy: () => composingRef.current || lockedRef.current || !editorRef.current,
     });
@@ -688,12 +690,26 @@ export function Composer({
   );
   const agentRecipient = recipient !== undefined;
   const effectiveBusy = busy && !agentRecipient;
-  const pluginSlotProps = {
-    sessionId: isolated ? null : (focusKey ?? null),
-    draft: editorPlain.replaceAll('\uFFFC', ''),
-    busy: locked,
-    pluginPresetIds,
-  };
+  const [toolbarPluginClaims, setToolbarPluginClaims] = useState(0);
+  const claimToolbarPlugins = useCallback(() => {
+    setToolbarPluginClaims((count) => count + 1);
+    return () => setToolbarPluginClaims((count) => Math.max(0, count - 1));
+  }, []);
+  const pluginSessionId = isolated ? null : (focusKey ?? null);
+  const pluginDraft = editorPlain.replaceAll('\uFFFC', '');
+  const pluginSlotProps = useMemo(
+    () => ({
+      sessionId: pluginSessionId,
+      draft: pluginDraft,
+      busy: locked,
+      pluginPresetIds,
+    }),
+    [pluginSessionId, pluginDraft, locked, pluginPresetIds]
+  );
+  const pluginToolbarHost = useMemo(
+    () => ({ props: pluginSlotProps, claim: claimToolbarPlugins }),
+    [pluginSlotProps, claimToolbarPlugins]
+  );
   // 仅快捷键触发，无绑定时不提示
   const steerAvailable =
     running && queuedCount > 0 && onSteerQueued !== undefined && enterToSend && !!sendBinding;
@@ -1218,10 +1234,12 @@ export function Composer({
                 </button>
               </>
             )}
-            <PluginComposerSlots side="left" {...pluginSlotProps} />
-            {toolbar}
+            {toolbarPluginClaims === 0 && <PluginComposerSlots side="left" {...pluginSlotProps} />}
+            <ComposerPluginSlotsContext.Provider value={pluginToolbarHost}>
+              {toolbar}
+            </ComposerPluginSlotsContext.Provider>
             {!isolated && <PluginStatusItems sessionId={pluginSlotProps.sessionId} />}
-            <PluginComposerSlots side="right" {...pluginSlotProps} />
+            {toolbarPluginClaims === 0 && <PluginComposerSlots side="right" {...pluginSlotProps} />}
             {privacyScan && (privacyScan.blocked.length > 0 || privacyScan.masked > 0) && (
               <span
                 className={cn(

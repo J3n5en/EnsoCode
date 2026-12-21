@@ -9,7 +9,7 @@ import type {
   ModelRef,
   OauthProviderInfo,
 } from '@shared/types';
-import type { ThinkingLevel } from '@shared/types/agent';
+import type { SessionThinkingLevel, ThinkingLevel } from '@shared/types/agent';
 import { THINKING_LEVELS } from '@shared/types/agentConstants';
 import {
   findVirtualModel,
@@ -55,6 +55,7 @@ import { addToast } from '@/components/ui/toast';
 import { prefetchAccountUsage, useCachedAccountUsage } from '@/hooks/useAccountUsage';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { useClassifierModelReady } from '@/stores/modelDirectory/useClassifierModelReady';
 import { invalidateModelMeta, useModelMeta } from '@/stores/modelMeta';
 import { formatTokens } from '@/stores/sessions/stats';
 import { useSettingsStore } from '@/stores/settings';
@@ -335,7 +336,7 @@ function stopTypeaheadOnly(e: KeyboardEvent<HTMLInputElement>): void {
   if (!MENU_NAV_KEYS[e.key]) e.stopPropagation();
 }
 
-interface ModelPickerProps {
+interface ModelPickerProps<L extends SessionThinkingLevel = SessionThinkingLevel> {
   providers: ModelProvider[];
   /** 传入时在顶部列出可选虚拟模型 */
   virtualModels?: readonly VirtualModelEntry[];
@@ -346,7 +347,11 @@ interface ModelPickerProps {
   providerId: string;
   modelId: string;
   reasoningEnabled: boolean;
-  thinkingLevel: ThinkingLevel;
+  /** 允许选择「自动」思考档位（主会话 / 默认模型设置）；未配全局分类器时灰显并提示 */
+  allowAutoThinking?: boolean;
+  thinkingLevel: L;
+  /** 自动思考本轮解析出的具体档位（用于在触发器显示 自动 → 档位） */
+  resolvedThinkingLevel?: ThinkingLevel;
   /** 子模型三态；不传时保留主会话的二态开关。 */
   reasoningMode?: 'follow' | 'on' | 'off';
   onReasoningModeChange?: (mode: 'follow' | 'on' | 'off', level: ThinkingLevel) => void;
@@ -362,7 +367,7 @@ interface ModelPickerProps {
   recordRecent?: boolean;
   onSelect: (providerId: string, modelId: string) => void;
   onReasoningChange: (enabled: boolean) => void;
-  onThinkingChange: (level: ThinkingLevel) => void;
+  onThinkingChange: (level: L) => void;
   /** 模型能力约束触发的自动归一化；缺省复用用户变更回调。 */
   onReasoningNormalize?: (enabled: boolean) => void;
   onThinkingNormalize?: (level: ThinkingLevel) => void;
@@ -818,7 +823,7 @@ type RecentHit =
     };
 
 /** composer 工具行的模型选择。 */
-export function ModelPicker({
+export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLevel>({
   providers,
   virtualModels,
   routedModelLabel,
@@ -827,6 +832,8 @@ export function ModelPicker({
   modelId,
   reasoningEnabled,
   thinkingLevel,
+  allowAutoThinking = false,
+  resolvedThinkingLevel,
   modelCapabilityOverrides,
   reasoningMode,
   onReasoningModeChange,
@@ -846,10 +853,13 @@ export function ModelPicker({
   compact = false,
   side = 'top',
   disabled,
-}: ModelPickerProps) {
+}: ModelPickerProps<L>) {
   const { t } = useI18n();
+  const classifierReady = useClassifierModelReady();
+  const autoThinkingEnabled = Boolean(allowAutoThinking) && !reasoningMode;
   const normalizeReasoning = onReasoningNormalize ?? onReasoningChange;
-  const normalizeThinking = onThinkingNormalize ?? onThinkingChange;
+  const normalizeThinking: (level: ThinkingLevel) => void =
+    onThinkingNormalize ?? ((level) => onThinkingChange(level as L));
   const reasoningInherited = reasoningMode === 'follow';
   const thinkingInherited = reasoningMode !== undefined && !modelCapabilityOverrides?.thinkingLevel;
   const [open, setOpen] = useState(false);
@@ -1249,11 +1259,13 @@ export function ModelPicker({
         // 切模型只替换 provider/model id，条目覆盖仍保留；归一化必须按切换后的同一份覆盖计算。
         modelCapabilityOverrides
       );
-      const persisted = persistClampedThinkingLevel(
-        thinkingLevel,
-        capability.declaredThinkingLevels
-      );
-      if (persisted && !thinkingInherited) normalizeThinking(persisted);
+      if (thinkingLevel !== 'auto') {
+        const persisted = persistClampedThinkingLevel(
+          thinkingLevel,
+          capability.declaredThinkingLevels
+        );
+        if (persisted && !thinkingInherited) normalizeThinking(persisted);
+      }
       setOpen(false);
     },
     [
@@ -1287,10 +1299,20 @@ export function ModelPicker({
   const reasoningUnsupported = capability.reasoning === false || supportedLevels?.length === 0;
   const displayedReasoningEnabled =
     !reasoningUnsupported && (reasoningMode ? reasoningMode === 'on' : reasoningEnabled);
-  const displayedThinkingLevel =
-    visibleLevels.length > 0
-      ? clampProjectThinkingLevel(thinkingLevel, visibleLevels)
-      : thinkingLevel;
+  const displayedThinkingLevel: SessionThinkingLevel =
+    thinkingLevel === 'auto'
+      ? autoThinkingEnabled
+        ? 'auto'
+        : visibleLevels.length > 0
+          ? clampProjectThinkingLevel('medium', visibleLevels)
+          : 'medium'
+      : visibleLevels.length > 0
+        ? clampProjectThinkingLevel(thinkingLevel, visibleLevels)
+        : thinkingLevel;
+  const displayedConcreteThinkingLevel: ThinkingLevel =
+    displayedThinkingLevel === 'auto'
+      ? (resolvedThinkingLevel ?? 'medium')
+      : displayedThinkingLevel;
 
   /**
    * 归一化 effect：钳位不能只挂在 handleSelectModel 的 onClick 上，两条路径会漏掉——
@@ -1308,7 +1330,7 @@ export function ModelPicker({
       if (reasoningEnabled && !reasoningInherited) normalizeReasoning(false);
       return;
     }
-    if (!reasoningEnabled) return;
+    if (!reasoningEnabled || thinkingLevel === 'auto') return;
     const persisted = persistClampedThinkingLevel(thinkingLevel, capability.declaredThinkingLevels);
     if (persisted && !thinkingInherited) normalizeThinking(persisted);
   }, [
@@ -1365,6 +1387,29 @@ export function ModelPicker({
           reasoningMode && 'mt-2'
         )}
       >
+        {autoThinkingEnabled && (
+          <button
+            type="button"
+            tabIndex={-1}
+            data-thinking-tick="auto"
+            aria-pressed={displayedThinkingLevel === 'auto'}
+            disabled={!classifierReady}
+            title={
+              classifierReady
+                ? t('Auto-select thinking level per turn')
+                : t('Select a classifier model in Settings first')
+            }
+            onClick={() => (onThinkingChange as (level: SessionThinkingLevel) => void)('auto')}
+            className={cn(
+              'rounded-[5px] px-2.5 py-0.5 text-[11px] leading-4 transition-all disabled:cursor-not-allowed disabled:opacity-45',
+              displayedThinkingLevel === 'auto'
+                ? 'bg-background font-medium text-primary shadow-xs'
+                : 'text-muted-foreground hover:text-foreground'
+            )}
+          >
+            {t('Auto')}
+          </button>
+        )}
         {visibleLevels.map((entry) => {
           const active = entry === displayedThinkingLevel;
           return (
@@ -1374,8 +1419,8 @@ export function ModelPicker({
               tabIndex={-1}
               data-thinking-tick={entry}
               aria-pressed={active}
-              disabled={visibleLevels.length === 1}
-              onClick={() => onThinkingChange(entry)}
+              disabled={visibleLevels.length === 1 && !autoThinkingEnabled}
+              onClick={() => onThinkingChange(entry as L)}
               className={cn(
                 'rounded-[5px] px-2.5 py-0.5 text-[11px] leading-4 transition-all disabled:pointer-events-none',
                 active
@@ -1431,7 +1476,8 @@ export function ModelPicker({
                       ? 'On'
                       : 'Off'
                 )}
-                {reasoningMode === 'on' && ` · ${t(LEVEL_LABEL_KEYS[displayedThinkingLevel])}`}
+                {reasoningMode === 'on' &&
+                  ` · ${t(LEVEL_LABEL_KEYS[displayedConcreteThinkingLevel])}`}
               </span>
             ) : hasSelection && showReasoningControls && displayedReasoningEnabled ? (
               <span
@@ -1439,7 +1485,11 @@ export function ModelPicker({
                 data-trigger-thinking={displayedThinkingLevel}
               >
                 <Brain className="size-3" />
-                {t(LEVEL_LABEL_KEYS[displayedThinkingLevel])}
+                {displayedThinkingLevel === 'auto'
+                  ? resolvedThinkingLevel
+                    ? `${t('Auto')} → ${t(LEVEL_LABEL_KEYS[resolvedThinkingLevel])}`
+                    : t('Auto')
+                  : t(LEVEL_LABEL_KEYS[displayedThinkingLevel])}
               </span>
             ) : null}
           </span>
@@ -1824,6 +1874,17 @@ export function ModelPicker({
                 </div>
                 {!reasoningMode && thinkingLevelsControl}
               </div>
+              {autoThinkingEnabled &&
+                displayedReasoningEnabled &&
+                visibleLevels.length > 0 &&
+                !classifierReady && (
+                  <p
+                    className="mt-1 text-[10px] text-muted-foreground/75"
+                    data-auto-thinking-hint="missing-classifier"
+                  >
+                    {t('Select a classifier model in Settings first to use Auto thinking.')}
+                  </p>
+                )}
               {reasoningMode && (
                 <div className="mt-2 flex gap-1" role="group" aria-label={t('Reasoning')}>
                   {(['follow', 'on', 'off'] as const).map((mode) => (
@@ -1838,7 +1899,7 @@ export function ModelPicker({
                       disabled={
                         mode === 'on' && !!currentProvider?.oauthAccountKey && reasoningUnsupported
                       }
-                      onClick={() => onReasoningModeChange?.(mode, displayedThinkingLevel)}
+                      onClick={() => onReasoningModeChange?.(mode, displayedConcreteThinkingLevel)}
                     >
                       {t(mode === 'follow' ? 'Follow parent' : mode === 'on' ? 'On' : 'Off')}
                     </Button>
@@ -1853,7 +1914,9 @@ export function ModelPicker({
 
               {reasoningMode === 'on' && displayedReasoningEnabled && (
                 <p className="mt-2 text-xs">
-                  {t('Depth: {{level}}', { level: t(LEVEL_LABEL_KEYS[displayedThinkingLevel]) })}
+                  {t('Depth: {{level}}', {
+                    level: t(LEVEL_LABEL_KEYS[displayedConcreteThinkingLevel]),
+                  })}
                 </p>
               )}
               {reasoningMode && thinkingLevelsControl}

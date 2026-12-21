@@ -202,7 +202,12 @@ const ReadFileView = lazy(() =>
 import { TerminalOutput } from './TerminalOutput';
 import { TodoList, TodoProgress } from './TodoBar';
 import { ToolCallCards } from './ToolCallCard';
-import { ImageViewResult, ToolImagePreview } from './ToolImagePreview';
+import {
+  ImageViewPlaceholder,
+  ImageViewResult,
+  imageViewCollapsedInfo,
+  ToolImagePreview,
+} from './ToolImagePreview';
 import {
   captureThinkingCollapseAnchor,
   findScrollContainer,
@@ -3386,6 +3391,7 @@ function ToolRow({
   const host = useChatHost();
   const compactReadOnly = useSettingsStore((s) => s.compactReadOnlyTools);
   const expandLiveEdits = useSettingsStore((s) => s.expandLiveEdits);
+  const autoExpandImageViews = useSettingsStore((s) => s.autoExpandImageViews) !== false;
   const compact = compactReadOnly && item.name !== 'bash' && isReadOnlyTool(item);
   const hasDiff = Boolean(item.edits && item.edits.length > 0);
   const hasWrite = Boolean(item.writeContent);
@@ -3397,8 +3403,13 @@ function ToolRow({
   // 工具结果里的图（image_view、MCP 截图等）成功后默认摆在时间线上，和 edit 的 diff 一样点行头收起
   const showsViewedImage = item.state === 'ok' && Boolean(item.image);
   const showsImage = hasImage || showsViewedImage;
+  const isImageView = item.name === 'image_view' && item.state === 'ok';
   // 收起选择记在 store：窗口失焦/聚焦重建时间线、renderer 重载后这一行不会自己弹开
-  const imageRow = useRowCollapseMemory(conversationId, item.toolCallId ?? item.key);
+  const imageRow = useRowCollapseMemory(
+    conversationId,
+    item.toolCallId ?? item.key,
+    isImageView && !autoExpandImageViews
+  );
   const labelKey = TOOL_LABEL_KEYS[item.name];
   const mcp = parseMcpToolName(item.name);
   // 空清单是「清空」而不是产物：不画 0/0 卡片，收成一行
@@ -3479,6 +3490,15 @@ function ToolRow({
     else if (showsViewedImage) setExpanded(true);
   }, [showsViewedImage, imageRow.collapsed]);
 
+  const toggleExpanded = () => {
+    const next = !expanded;
+    setExpanded(next);
+    setUserOpened(next);
+    hold.report(item.key, next);
+    // 默认展开的行要记住用户收起过；默认收起（关掉自动展开）的行则记住展开过
+    if (showsViewedImage || isImageView) imageRow.remember(!next);
+  };
+
   if (item.todos && item.todos.length > 0) return <TodoRow todos={item.todos} />;
   if (item.name.startsWith('goal_')) return <GoalSignalRow item={item} />;
   if (item.plan && item.state !== 'error') return <PlanRow plan={item.plan} />;
@@ -3494,14 +3514,7 @@ function ToolRow({
         <button
           type="button"
           disabled={!expandable}
-          onClick={() => {
-            const next = !expanded;
-            setExpanded(next);
-            setUserOpened(next);
-            hold.report(item.key, next);
-            // 默认展开的行要记住用户收起过；重新点开就把记录清掉
-            if (showsViewedImage) imageRow.remember(!next);
-          }}
+          onClick={toggleExpanded}
           className={cn(
             'group/step flex min-h-6 min-w-0 flex-1 items-center gap-2 text-left text-[13px]',
             SUBTLE_TEXT,
@@ -3608,6 +3621,14 @@ function ToolRow({
           ))}
         </div>
       ) : null}
+      {isImageView && !expanded && expandable && (
+        <div className="mt-1 mb-1.5 ml-5">
+          <ImageViewPlaceholder
+            {...imageViewCollapsedInfo(item.output, item.summary)}
+            onExpand={toggleExpanded}
+          />
+        </div>
+      )}
       {expanded && expandable && (
         // 展开内容收进与工具名对齐的卡片
         <div

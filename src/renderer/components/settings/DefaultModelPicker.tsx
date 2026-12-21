@@ -104,6 +104,7 @@ export function DefaultModelPicker() {
               providerId={selectedProvider?.id ?? defaultModel?.providerId ?? ''}
               modelId={selectedModel?.id ?? defaultModel?.modelId ?? ''}
               reasoningEnabled={defaultReasoningEnabled}
+              allowAutoThinking
               thinkingLevel={defaultThinkingLevel}
               emptyLabel={t('Select model')}
               triggerLabel={defaultModelFollowLast ? t('Follow last selection') : undefined}

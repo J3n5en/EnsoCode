@@ -206,6 +206,8 @@ describe('resolveModelCenterReveal', () => {
     'providers.conversation-title-summary',
     'providers.titleSummaryModel',
     'providers.tool-batch-label',
+    'providers.classifier-model',
+    'providers.classifier-timeout',
     'providers.assistant-approval-model',
     'providers.auto-manage-approvals',
     'providers.models-used-by-features',

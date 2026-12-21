@@ -6,6 +6,10 @@ export interface DraftTarget {
   segments(): readonly MentionSegment[];
   insertText(text: string): void;
   setText(text: string): void;
+  /** 原位创建或更新流式文本片段（不破坏 @ 引用与光标） */
+  setLiveText?(token: string, text: string): boolean;
+  /** 定稿流式文本片段为普通纯文本 */
+  commitLiveText?(token: string, text?: string): void;
   /** 预填之后把光标放到正文末尾。输入框还没挂上时可以没有 */
   focusAtEnd?(): void;
   /** 输入法组字中或被审批锁定 */
@@ -18,6 +22,8 @@ export interface DraftRequest {
     | 'readDraft'
     | 'insertText'
     | 'replaceDraft'
+    | 'setLiveText'
+    | 'commitLiveText'
     | 'focusSession'
     | 'focusSubagent'
     | 'openChildRun'
@@ -73,6 +79,8 @@ export function draftRev(segments: readonly MentionSegment[]): string {
 }
 
 const fail = (code: string, error: string): DraftResult => ({ ok: false, code, error });
+const MAX_LIVE_TOKEN_CHARS = 128;
+const MAX_DRAFT_CHARS = 32 * 1024;
 
 export function handleDraftRequest(req: DraftRequest): DraftResult {
   if (req.op === 'focusSession' || req.op === 'createSession')
@@ -87,6 +95,27 @@ export function handleDraftRequest(req: DraftRequest): DraftResult {
       ok: true,
       value: { text, hasReferences, generation: target.key, rev: draftRev(segments) },
     };
+  }
+  if (req.op === 'setLiveText' || req.op === 'commitLiveText') {
+    const token = req.payload.token;
+    if (typeof token !== 'string' || token.length === 0 || token.length > MAX_LIVE_TOKEN_CHARS)
+      return fail('INVALID_ARGS', 'token 不合法');
+    const text = req.payload.text;
+    if (req.op === 'setLiveText') {
+      if (typeof text !== 'string' || text.length > MAX_DRAFT_CHARS)
+        return fail('INVALID_ARGS', 'text 不合法或超过上限');
+    } else if (text !== undefined && (typeof text !== 'string' || text.length > MAX_DRAFT_CHARS)) {
+      return fail('INVALID_ARGS', 'text 不合法或超过上限');
+    }
+    if (target.busy()) return fail('DRAFT_BUSY', '输入框正在组字或已锁定');
+    if (req.op === 'setLiveText') {
+      if (!target.setLiveText) return fail('UNSUPPORTED', '当前输入框不支持流式更新');
+      target.setLiveText(token, text as string);
+      return { ok: true, value: { rev: draftRev(target.segments()) } };
+    }
+    if (!target.commitLiveText) return fail('UNSUPPORTED', '当前输入框不支持流式更新');
+    target.commitLiveText(token, text as string | undefined);
+    return { ok: true, value: { rev: draftRev(target.segments()) } };
   }
   const text = req.payload.text;
   if (typeof text !== 'string') return fail('INVALID_ARGS', 'text 必须是字符串');

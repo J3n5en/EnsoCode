@@ -490,6 +490,7 @@ export async function mountMain(activate, options = {}) {
     net: { fetch: (...args) => call('net.fetch', 'net.fetch', args) },
     ui: {
       notify: (...args) => call('ui.notify', 'ui.notify', args),
+      emit: (...args) => call('ui.emit', 'ui.viewEvent', args),
       view: {
         emit: (...args) => call('ui.view.emit', 'ui.viewEvent', args),
         emitToSession: (...args) => call('ui.view.emitToSession', 'ui.viewEvent', args),

@@ -13,7 +13,7 @@ const SRC = path.resolve(__dirname, '..');
  * 4. src/agent/supervisor.ts (installRestartBoundary -> prepareRequest)
  * 5. src/agent/turnPhase.formal.test.ts (Pi 行为模型与 pnpm test:formal)
  */
-const VERIFIED_PI_SDK_VERSION = '1.9.0';
+const VERIFIED_PI_SDK_VERSION = '1.10.0';
 
 /** 现有负责进程桥接/传输层的 service 允许触达 ipcMain，新增业务 service 不得引入 ipcMain */
 const SERVICES_IPC_MAIN_ALLOWLIST = new Set([

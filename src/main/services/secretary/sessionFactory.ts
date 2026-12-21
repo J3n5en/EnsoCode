@@ -25,9 +25,9 @@ import type {
   ConversationAuthority,
   ModelRef,
   ProjectAuthority,
-  ThinkingLevel,
+  SessionThinkingLevel,
 } from '@shared/types/agent';
-import { THINKING_LEVELS } from '@shared/types/agentConstants';
+import { isSessionThinkingLevel } from '@shared/types/agentConstants';
 import type { ModelProvider } from '@shared/types/llm';
 import type { SessionWorktree } from '@shared/types/worktree';
 import { findVirtualModel, type VirtualModelEntry } from '@shared/virtualModels';
@@ -37,7 +37,7 @@ export interface MainSessionRequest {
   prompt: string;
   title?: string;
   model?: ModelRef;
-  thinkingLevel?: ThinkingLevel;
+  thinkingLevel?: SessionThinkingLevel;
   /** 可选预设 id；未传按全局默认预设 */
   presetId?: string;
   worktree: boolean;
@@ -71,7 +71,7 @@ export interface MainSessionDefaults {
   providerId: string;
   modelId: string;
   reasoningEnabled: boolean;
-  thinkingLevel: ThinkingLevel;
+  thinkingLevel: SessionThinkingLevel;
   presetId?: string;
   approvalMode: ApprovalMode;
 }
@@ -143,9 +143,7 @@ function spawnRequestOf(
     modelId: lastModelId,
     cwd,
     reasoningEnabled: row.reasoningEnabled === true,
-    ...((THINKING_LEVELS as readonly unknown[]).includes(thinkingLevel)
-      ? { thinkingLevel: thinkingLevel as ThinkingLevel }
-      : {}),
+    ...(isSessionThinkingLevel(thinkingLevel) ? { thinkingLevel } : {}),
     ...(typeof presetId === 'string' && presetId ? { presetId } : {}),
     ...(typeof approvalMode === 'string' ? { approvalMode: approvalMode as ApprovalMode } : {}),
     ...(row.autoRejectApprovals === true ? { autoRejectApprovals: true } : {}),
@@ -370,7 +368,7 @@ export interface MainSessionDefaultsInput {
   groups: readonly ({ id: string } & ScopedReasoningSource)[];
   defaultModel: DefaultModelRef | null;
   defaultReasoningEnabled?: boolean;
-  defaultThinkingLevel?: ThinkingLevel;
+  defaultThinkingLevel?: SessionThinkingLevel;
   providers: readonly ModelProvider[];
   credentials: ModelCredentialContext;
   virtualModels?: readonly VirtualModelEntry[];
@@ -387,7 +385,7 @@ export interface MainSessionDefaultsInput {
 type ScopedReasoningSource = {
   defaultModel?: DefaultModelRef | null;
   defaultReasoningEnabled?: boolean;
-  defaultThinkingLevel?: ThinkingLevel;
+  defaultThinkingLevel?: SessionThinkingLevel;
 };
 
 /**

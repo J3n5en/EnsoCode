@@ -610,6 +610,14 @@ export function runPluginHost(transport: HostTransport, options?: RunPluginHostO
             ...(options?.key !== undefined ? { key: options.key } : {}),
             ...(options?.open !== undefined ? { open: options.open } : {}),
           }),
+        emit: (name: string, data?: unknown, options?: { sessionId?: string }) =>
+          hostCall('ui.viewEvent', {
+            name,
+            data: data ?? null,
+            ...(isRecord(options) && options.sessionId !== undefined
+              ? { sessionId: options.sessionId }
+              : {}),
+          }),
         view: {
           emit: (name: string, data?: unknown, options?: { sessionId?: string }) =>
             hostCall('ui.viewEvent', {

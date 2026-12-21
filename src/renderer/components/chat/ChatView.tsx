@@ -682,7 +682,9 @@ export function ChatView() {
                           providerId={selectedProviderId}
                           modelId={effectiveModelId}
                           reasoningEnabled={chrome.reasoningEnabled ?? false}
+                          allowAutoThinking
                           thinkingLevel={chrome.thinkingLevel ?? 'medium'}
+                          resolvedThinkingLevel={chrome.resolvedThinkingLevel}
                           onSelect={(pid, mid) =>
                             useSessionsStore.getState().setModel(chrome.id, pid, mid)
                           }

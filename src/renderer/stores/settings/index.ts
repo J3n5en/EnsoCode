@@ -79,7 +79,9 @@ import { DEFAULT_UPDATE_CHANNEL } from '@shared/updater/channel';
 import type { AutoRestartMode } from '@shared/updater/idleRestart';
 import { parseUsageModelPricing } from '@shared/usage/pricing';
 import {
+  clampClassifierTimeoutMs,
   findVirtualModel,
+  GLOBAL_CLASSIFIER_DEFAULT_TIMEOUT_MS,
   isVirtualRef,
   parseVirtualClassifier,
   parseVirtualModels,
@@ -281,6 +283,7 @@ const initialState = {
   compactReadOnlyTools: true,
   expandLiveEdits: true,
   expandLiveReasoning: true,
+  autoExpandImageViews: true,
   autoCollapseTurns: false,
   quoteSelectionButton: true,
   learnButtonEnabled: true,
@@ -339,11 +342,13 @@ const initialState = {
   memoryChatModel: 'remote',
   memoryLanguage: 'en',
   approvalReviewer: null as import('@shared/defaultModel').DefaultModelRef | null,
+  classifierModel: null as import('@shared/defaultModel').DefaultModelRef | null,
+  classifierTimeoutMs: GLOBAL_CLASSIFIER_DEFAULT_TIMEOUT_MS,
   approvalAutoManage: false,
   approvalAllowThreshold: 0.9,
   lastApprovalMode: null as import('@shared/types/agent').ApprovalMode | null,
   defaultReasoningEnabled: true,
-  defaultThinkingLevel: 'medium' as import('@shared/types/agent').ThinkingLevel,
+  defaultThinkingLevel: 'medium' as import('@shared/types/agent').SessionThinkingLevel,
   skills: [] as import('@shared/types').SkillEntry[],
   disabledBuiltinSkills: [] as string[],
   mcpServers: [] as import('@shared/types').McpServerEntry[],
@@ -575,6 +580,7 @@ export const useSettingsStore = create<SettingsState>()(
       setCompactReadOnlyTools: (compactReadOnlyTools) => set({ compactReadOnlyTools }),
       setExpandLiveEdits: (expandLiveEdits) => set({ expandLiveEdits }),
       setExpandLiveReasoning: (expandLiveReasoning) => set({ expandLiveReasoning }),
+      setAutoExpandImageViews: (autoExpandImageViews) => set({ autoExpandImageViews }),
       setAutoCollapseTurns: (autoCollapseTurns) => {
         // 同步镜像给时间线首帧用：settings 重新水合要等 IPC，轮次不能先展开再收起
         writeAutoCollapseFirstPaint(autoCollapseTurns);
@@ -736,6 +742,13 @@ export const useSettingsStore = create<SettingsState>()(
       setMemoryChatModel: (memoryChatModel) => set({ memoryChatModel }),
       setMemoryLanguage: (memoryLanguage) => set({ memoryLanguage }),
       setApprovalReviewer: (approvalReviewer) => set({ approvalReviewer }),
+      setClassifierModel: (classifierModel) => set({ classifierModel }),
+      setClassifierTimeoutMs: (ms) =>
+        set({
+          classifierTimeoutMs: Number.isFinite(ms)
+            ? clampClassifierTimeoutMs(ms)
+            : GLOBAL_CLASSIFIER_DEFAULT_TIMEOUT_MS,
+        }),
       setApprovalAutoManage: (approvalAutoManage) => set({ approvalAutoManage }),
       setApprovalAllowThreshold: (threshold) =>
         set({ approvalAllowThreshold: parseApprovalAllowThreshold(threshold) }),

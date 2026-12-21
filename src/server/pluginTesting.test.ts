@@ -165,6 +165,7 @@ const PUBLIC_API: Record<string, PluginHostApi> = {
   'fs.writeText': 'fs.writeText',
   'net.fetch': 'net.fetch',
   'ui.notify': 'ui.notify',
+  'ui.emit': 'ui.viewEvent',
   'ui.view.emit': 'ui.viewEvent',
   'ui.view.emitToSession': 'ui.viewEvent',
   'ui.view.open': 'ui.viewOpen',

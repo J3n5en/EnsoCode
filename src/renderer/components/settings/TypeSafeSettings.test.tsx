@@ -84,6 +84,7 @@ vi.mock('./LocalImportDialog', () => ({ LocalImportDialog: () => null }));
 vi.mock('./DefaultModelPicker', () => ({ DefaultModelPicker: () => null }));
 vi.mock('./ApprovalReviewerPicker', () => ({ ApprovalReviewerPicker: () => null }));
 vi.mock('./TitleSummaryPicker', () => ({ TitleSummaryPicker: () => null }));
+vi.mock('./ClassifierModelPicker', () => ({ ClassifierModelPicker: () => null }));
 vi.mock('./SubagentModelsSettings', () => ({
   SubagentModelsSettings: () => null,
   SubagentModelsInspectorPanel: () => null,

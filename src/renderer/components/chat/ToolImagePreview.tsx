@@ -1,8 +1,65 @@
+import { ChevronRight, Image as ImageIcon } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { formatBytes } from '@/lib/toolCards/render';
 import { parseImageViewFacts, type ToolImage, toolImageSrc } from '@/lib/toolImage';
 import { ZoomableImage } from './ZoomableImage';
+
+function baseName(target: string): string {
+  const parts = target.split(/[\\/]/u).filter(Boolean);
+  return parts.at(-1) ?? target;
+}
+
+/** image_view 结果收起时的紧凑占位信息：文件名、像素尺寸、文件大小 */
+export function imageViewCollapsedInfo(
+  output: string | null,
+  fallback?: string
+): { name: string; meta: string[]; title?: string } {
+  const facts = parseImageViewFacts(output);
+  const target = facts?.path ?? fallback ?? '';
+  const meta: string[] = [];
+  if (facts?.width && facts.height) meta.push(`${facts.width} × ${facts.height}`);
+  if (facts?.size !== null && facts?.size !== undefined) meta.push(formatBytes(facts.size));
+  return {
+    name: target ? baseName(target) : '',
+    meta,
+    ...(facts?.path ? { title: facts.path } : {}),
+  };
+}
+
+/** image_view 结果图的紧凑占位：保留元信息，点击展开看大图 */
+export function ImageViewPlaceholder({
+  name,
+  meta = [],
+  title,
+  onExpand,
+}: {
+  name?: string;
+  meta?: string[];
+  title?: string;
+  onExpand: () => void;
+}) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      data-enso="image-view-placeholder"
+      title={title}
+      onClick={onExpand}
+      className="flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+    >
+      <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+      <span className="min-w-0 truncate font-mono text-foreground">{name || t('Not set')}</span>
+      {meta.length > 0 ? (
+        <span className="min-w-0 truncate tabular-nums">{meta.join(' · ')}</span>
+      ) : null}
+      <span className="ml-auto inline-flex shrink-0 items-center gap-1">
+        {t('Show image')}
+        <ChevronRight className="h-3 w-3" />
+      </span>
+    </button>
+  );
+}
 
 /** 工具结果的缩略图：只在挂载（展开）时拼 data URL；没有图或加载失败显示文字，不出破图 */
 export function ToolImagePreview({ image, alt }: { image?: ToolImage; alt?: string }) {

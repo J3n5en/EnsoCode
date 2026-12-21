@@ -26,7 +26,13 @@ import type {
   SkillEntry,
   SubagentModelEntry,
 } from '@shared/types';
-import type { AgentMode, ApprovalMode, ModelRef, ThinkingLevel } from '@shared/types/agent';
+import type {
+  AgentMode,
+  ApprovalMode,
+  ModelRef,
+  SessionThinkingLevel,
+  ThinkingLevel,
+} from '@shared/types/agent';
 import type { UpdateChannel } from '@shared/updater/channel';
 import type { AutoRestartMode } from '@shared/updater/idleRestart';
 import type { ModelPricing, PricingTable } from '@shared/usage/pricing';
@@ -263,6 +269,8 @@ export interface SettingsState {
   expandLiveEdits: boolean;
   /** 推理流式输出时自动展开思考块，结束后仍收起；缺省 true，与改前行为一致 */
   expandLiveReasoning: boolean;
+  /** image_view 工具结果图到位时自动展开；缺省 true，与改前行为一致 */
+  autoExpandImageViews: boolean;
   /** 发送新消息后自动折叠历史轮次，只留最后一轮展开；缺省 false */
   autoCollapseTurns: boolean;
   /** 会话里选中文字时浮出「引用」按钮；缺省 true */
@@ -379,6 +387,10 @@ export interface SettingsState {
   memoryLanguage: string;
   /** 助手代审模型；null = 该档不可用 */
   approvalReviewer: DefaultModelRef | null;
+  /** 全局分类器模型（自动思考档位等分类任务复用）；null = 未配置 */
+  classifierModel: DefaultModelRef | null;
+  /** 全局分类器超时（毫秒）；缺省 4000 */
+  classifierTimeoutMs: number;
   /** 决策模型代审托管：未放行的操作直接拒绝并交回模型，不再问人（受保护动作除外） */
   approvalAutoManage: boolean;
   /** 决策模型代审放行阈值：0.85 / 0.9 / 0.95；其他值按 0.9 */
@@ -388,7 +400,7 @@ export interface SettingsState {
   /** 新会话默认是否开启推理；缺省 true */
   defaultReasoningEnabled: boolean;
   /** 新会话默认思考深度；缺省 medium */
-  defaultThinkingLevel: ThinkingLevel;
+  defaultThinkingLevel: SessionThinkingLevel;
 
   // Skills / MCP servers（按引用登记，内容留在源应用目录）
   skills: SkillEntry[];
@@ -516,6 +528,7 @@ export interface SettingsState {
   setCompactReadOnlyTools: (value: boolean) => void;
   setExpandLiveEdits: (value: boolean) => void;
   setExpandLiveReasoning: (value: boolean) => void;
+  setAutoExpandImageViews: (value: boolean) => void;
   setAutoCollapseTurns: (value: boolean) => void;
   setQuoteSelectionButton: (value: boolean) => void;
   setLearnButtonEnabled: (value: boolean) => void;
@@ -580,7 +593,7 @@ export interface SettingsState {
   /** 用当前 OAuth 真凭证快照重校验；非 ready/stale 时绝不写回 */
   revalidateDefaultModel: (snapshot: OauthCredentialSnapshot) => DefaultModelRevalidation;
   setDefaultReasoningEnabled: (value: boolean) => void;
-  setDefaultThinkingLevel: (level: ThinkingLevel) => void;
+  setDefaultThinkingLevel: (level: SessionThinkingLevel) => void;
   // 标题总结操作
   setTitleSummaryEnabled: (value: boolean) => void;
   setToolBatchLabelEnabled: (value: boolean) => void;
@@ -596,6 +609,8 @@ export interface SettingsState {
   setMemoryChatModel: (modelId: string) => void;
   setMemoryLanguage: (language: string) => void;
   setApprovalReviewer: (model: DefaultModelRef | null) => void;
+  setClassifierModel: (model: DefaultModelRef | null) => void;
+  setClassifierTimeoutMs: (ms: number) => void;
   setApprovalAutoManage: (enabled: boolean) => void;
   setApprovalAllowThreshold: (threshold: number) => void;
   setLastApprovalMode: (mode: ApprovalMode) => void;
@@ -675,7 +690,7 @@ export interface SettingsState {
     color?: string;
     defaultModel?: DefaultModelRef | null;
     defaultReasoningEnabled?: boolean | null;
-    defaultThinkingLevel?: ThinkingLevel | null;
+    defaultThinkingLevel?: SessionThinkingLevel | null;
   }) => ProjectGroup;
   updateProjectGroup: (
     id: string,
@@ -685,7 +700,7 @@ export interface SettingsState {
       color?: string;
       defaultModel?: DefaultModelRef | null;
       defaultReasoningEnabled?: boolean | null;
-      defaultThinkingLevel?: ThinkingLevel | null;
+      defaultThinkingLevel?: SessionThinkingLevel | null;
     }
   ) => void;
   removeProjectGroup: (id: string) => void;
@@ -696,7 +711,7 @@ export interface SettingsState {
   setProjectDefaultModel: (
     projectId: string,
     model: DefaultModelRef | null,
-    reasoning?: { reasoningEnabled: boolean; thinkingLevel: ThinkingLevel } | null
+    reasoning?: { reasoningEnabled: boolean; thinkingLevel: SessionThinkingLevel } | null
   ) => void;
   /** null = 跟随全局；数组覆盖全局（空 = 本项目全开） */
   setProjectDisabledBuiltinTools: (projectId: string, disabled: string[] | null) => void;

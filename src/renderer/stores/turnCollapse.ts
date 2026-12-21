@@ -11,7 +11,7 @@ import { createJSONStorage, persist, type StateStorage } from 'zustand/middlewar
  * 记录以轮次标识（用户消息的 entryId，没有时退回行 key）为键，不按行下标：
  * 老代的轮次行 key 会随上滑翻页重新编号，按下标记的折叠态在翻页后就会失配。
  *
- * 同一份 store 还记带图工具行/卡片的收起选择（默认展开，用户收起过的不再自己弹开），
+ * 同一份 store 还记带图工具行/卡片的收起选择（显式覆盖默认态），
  * 以工具调用 id 为键，和轮次折叠态共用落盘、上限与删会话清理。
  */
 export type TurnCollapseMap = Record<string, boolean>;
@@ -31,12 +31,17 @@ export const EMPTY_TURN_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
 
 interface TurnCollapseState {
   byConversation: Record<string, TurnCollapseMap>;
-  /** 用户收起过的带图工具行/卡片：会话 → 工具调用 id → true */
-  toolRowsByConversation: Record<string, Record<string, true>>;
+  /** 带图工具行/卡片显式覆盖的收起态：会话 → 工具调用 id → 是否收起 */
+  toolRowsByConversation: Record<string, Record<string, boolean>>;
   /** 最近改过折叠记录的会话 id，最近的在末尾。老数据里没有的会话视为最久未用。 */
   recent: string[];
   setTurnCollapsed: (conversationId: string, turnId: string, collapsed: boolean) => void;
-  setToolRowCollapsed: (conversationId: string, rowId: string, collapsed: boolean) => void;
+  setToolRowCollapsed: (conversationId: string, rowId: string, collapsed: boolean | null) => void;
+  setToolRowsCollapsed: (
+    conversationId: string,
+    rowIds: readonly string[],
+    collapsed: boolean | null
+  ) => void;
   forgetConversation: (conversationId: string) => void;
 }
 
@@ -66,7 +71,7 @@ function liveConversationIds(
  */
 function boundConversations(
   byConversation: Record<string, TurnCollapseMap>,
-  toolRowsByConversation: Record<string, Record<string, true>>,
+  toolRowsByConversation: Record<string, Record<string, boolean>>,
   recent: string[] | undefined,
   touched: string
 ): Pick<TurnCollapseState, 'byConversation' | 'toolRowsByConversation' | 'recent'> {
@@ -98,6 +103,34 @@ function boundConversations(
     toolRowsByConversation: keptRows,
     recent: nextRecent.filter((id) => !drop.has(id)),
   };
+}
+
+/** 批量写工具行收起覆盖：null 清掉覆盖，全无变化时原样返回 state，避免多余重渲染与落盘 */
+function applyToolRowOverrides(
+  state: TurnCollapseState,
+  conversationId: string,
+  changes: Record<string, boolean | null>
+): TurnCollapseState | Partial<TurnCollapseState> {
+  const current = state.toolRowsByConversation[conversationId] ?? {};
+  const next = { ...current };
+  let changed = false;
+  for (const [rowId, collapsed] of Object.entries(changes)) {
+    const want = collapsed === null ? undefined : collapsed;
+    if (next[rowId] === want) continue;
+    if (want === undefined) delete next[rowId];
+    else next[rowId] = want;
+    changed = true;
+  }
+  if (!changed) return state;
+  const { [conversationId]: _previous, ...rest } = state.toolRowsByConversation;
+  const toolRowsByConversation =
+    Object.keys(next).length > 0 ? { ...rest, [conversationId]: capOldest(next) } : rest;
+  return boundConversations(
+    state.byConversation,
+    toolRowsByConversation,
+    state.recent,
+    conversationId
+  );
 }
 
 /** 没有可用 localStorage（node 测试、隐私模式）时的兜底：本次运行内有效，不落盘。 */
@@ -175,22 +208,16 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
         }),
 
       setToolRowCollapsed: (conversationId, rowId, collapsed) =>
+        set((state) => applyToolRowOverrides(state, conversationId, { [rowId]: collapsed })),
+
+      setToolRowsCollapsed: (conversationId, rowIds, collapsed) => {
+        if (rowIds.length === 0) return;
         set((state) => {
-          const current = state.toolRowsByConversation[conversationId] ?? {};
-          if ((current[rowId] === true) === collapsed) return state;
-          const next = { ...current };
-          if (collapsed) next[rowId] = true;
-          else delete next[rowId];
-          const { [conversationId]: _previous, ...rest } = state.toolRowsByConversation;
-          const toolRowsByConversation =
-            Object.keys(next).length > 0 ? { ...rest, [conversationId]: capOldest(next) } : rest;
-          return boundConversations(
-            state.byConversation,
-            toolRowsByConversation,
-            state.recent,
-            conversationId
-          );
-        }),
+          const changes: Record<string, boolean | null> = {};
+          for (const rowId of rowIds) changes[rowId] = collapsed;
+          return applyToolRowOverrides(state, conversationId, changes);
+        });
+      },
 
       forgetConversation: (conversationId) => {
         // 没记录过就别动 state：删会话时的空写会把整份折叠态重写一遍 localStorage

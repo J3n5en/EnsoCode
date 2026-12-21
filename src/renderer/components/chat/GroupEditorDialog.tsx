@@ -1,6 +1,6 @@
 import { type DefaultModelRef, resolveChatReasoning } from '@shared/defaultModel';
 import { projectDisplayName } from '@shared/projectName';
-import type { ProjectGroup, ThinkingLevel } from '@shared/types';
+import type { ProjectGroup, SessionThinkingLevel } from '@shared/types';
 import { X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ScopedDefaultModelField } from '@/components/chat/ScopedDefaultModelField';
@@ -50,7 +50,7 @@ interface GroupEditorDialogProps {
     color?: string;
     defaultModel?: DefaultModelRef | null;
     defaultReasoningEnabled?: boolean | null;
-    defaultThinkingLevel?: ThinkingLevel | null;
+    defaultThinkingLevel?: SessionThinkingLevel | null;
     projectIds?: string[];
   }) => void;
   onDelete?: () => void;
@@ -71,7 +71,7 @@ export function GroupEditorDialog({
   const [color, setColor] = useState<string | undefined>();
   const [defaultModel, setDefaultModel] = useState<DefaultModelRef | null>(null);
   const [reasoningEnabled, setReasoningEnabled] = useState(true);
-  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('medium');
+  const [thinkingLevel, setThinkingLevel] = useState<SessionThinkingLevel>('medium');
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [projectQuery, setProjectQuery] = useState('');
   const creating = group === null;

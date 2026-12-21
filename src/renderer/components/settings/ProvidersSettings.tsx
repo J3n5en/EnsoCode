@@ -37,6 +37,7 @@ import { invalidateModelMeta } from '@/stores/modelMeta';
 import { useSettingsStore } from '@/stores/settings';
 import { AgyCliSettings } from './AgyCliSettings';
 import { ApprovalReviewerPicker } from './ApprovalReviewerPicker';
+import { ClassifierModelPicker } from './ClassifierModelPicker';
 import { chatgptPoolSources, createChatgptPoolProvider, providerDisplayName } from './chatgptPool';
 import { API_KIND_LABELS } from './constants';
 import { DefaultModelPicker } from './DefaultModelPicker';
@@ -1485,6 +1486,7 @@ export function ProvidersSettings({ revealRowId }: { revealRowId?: string | null
                 <DefaultModelPicker />
                 <ImageGenerationPicker />
                 <TitleSummaryPicker />
+                <ClassifierModelPicker />
                 <ApprovalReviewerPicker />
               </SettingsSection>
               <GitCommitSettings revealRowId={revealRowId} />

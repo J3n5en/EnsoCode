@@ -9,7 +9,7 @@ import {
 } from './draftBridge';
 
 function fakeTarget(key: string, initial: MentionSegment[]) {
-  const state = { segments: initial, busy: false };
+  const state = { segments: initial, busy: false, live: new Map<string, string>() };
   const focusAtEnd = vi.fn();
   return {
     state,
@@ -22,6 +22,15 @@ function fakeTarget(key: string, initial: MentionSegment[]) {
       },
       setText: (text: string) => {
         state.segments = text ? [{ type: 'text', text }] : [];
+      },
+      setLiveText: (token: string, text: string) => {
+        state.live.set(token, text);
+        return true;
+      },
+      commitLiveText: (token: string, text?: string) => {
+        const finalText = text !== undefined ? text : (state.live.get(token) ?? '');
+        state.live.delete(token);
+        if (finalText) state.segments = [...state.segments, { type: 'text', text: finalText }];
       },
       focusAtEnd,
       busy: () => state.busy,
@@ -133,5 +142,40 @@ describe('草稿桥', () => {
     expect(handleDraftRequest({ sessionId: 'c2', op: 'readDraft', payload: {} })).toMatchObject({
       ok: true,
     });
+  });
+
+  it('流式文本支持在含文件引用的草稿上原位更新与定稿，组字时拒绝', () => {
+    const { target, state } = fakeTarget('c1', [{ type: 'file', path: '/a' }]);
+    dispose = registerDraftTarget(target);
+    expect(
+      handleDraftRequest({
+        sessionId: 'c1',
+        op: 'setLiveText',
+        payload: { token: 'p:1', text: '正在说' },
+      })
+    ).toMatchObject({ ok: true });
+    expect(state.live.get('p:1')).toBe('正在说');
+
+    expect(
+      handleDraftRequest({
+        sessionId: 'c1',
+        op: 'commitLiveText',
+        payload: { token: 'p:1', text: '最终文本' },
+      })
+    ).toMatchObject({ ok: true });
+    expect(state.live.has('p:1')).toBe(false);
+    expect(state.segments).toEqual([
+      { type: 'file', path: '/a' },
+      { type: 'text', text: '最终文本' },
+    ]);
+
+    state.busy = true;
+    expect(
+      handleDraftRequest({
+        sessionId: 'c1',
+        op: 'setLiveText',
+        payload: { token: 'p:2', text: 'x' },
+      })
+    ).toMatchObject({ ok: false, code: 'DRAFT_BUSY' });
   });
 });

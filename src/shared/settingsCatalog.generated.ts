@@ -44,6 +44,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
       'After you send a new message, fold earlier turns down to the question, timestamp and duration; the latest turn stays expanded',
   },
   {
+    id: 'appearance.autoExpandImageViews',
+    category: 'conversation',
+    title: 'Expand image_view images automatically',
+    description:
+      'Show images returned by the image_view tool expanded by default. Turn off to collapse them to a compact row with the file name, dimensions and size; click a row to view the full image.',
+  },
+  {
     id: 'appearance.background-image',
     category: 'appearance',
     title: 'Background image',
@@ -693,11 +700,24 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   },
   { id: 'providers.auto-manage-approvals', category: 'providers', title: 'Auto-manage approvals' },
   {
+    id: 'providers.classifier-model',
+    category: 'providers',
+    title: 'Classifier model',
+    description:
+      'Used for lightweight per-turn classification such as Auto thinking level. Supports fast chat models and dedicated classifier providers.',
+  },
+  {
+    id: 'providers.classifier-timeout',
+    category: 'providers',
+    title: 'Timeout',
+    description: 'Falls back to the previous level on timeout.',
+  },
+  {
     id: 'providers.composer-intent-prediction',
     category: 'providers',
     title: 'Composer intent prediction',
     description:
-      'Suggest a likely follow-up prompt as inline ghost text in the empty composer. Press Tab to accept.',
+      'Suggest a likely follow-up prompt as inline ghost text in the empty composer. Press Tab to accept.'
   },
   {
     id: 'providers.conversation-title-summary',
@@ -951,7 +971,6 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description:
       'Which sessions the secretary may message and stop without asking you first. Everything else still needs a confirmation card from the secretary.',
   },
-  { id: 'secretary.todo-sweep-enabled', category: 'secretary', title: 'Run the sweep every day' },
   {
     id: 'secretary.todo-sweep-mode',
     category: 'secretary',

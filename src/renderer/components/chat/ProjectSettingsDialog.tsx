@@ -1,6 +1,6 @@
 import { type DefaultModelRef, resolveChatReasoning } from '@shared/defaultModel';
 import { projectDisplayName } from '@shared/projectName';
-import type { Project, ThinkingLevel } from '@shared/types';
+import type { Project, SessionThinkingLevel } from '@shared/types';
 import type { AgentMode } from '@shared/types/agent';
 import { BUILTIN_TOOLS } from '@shared/types/builtinTools';
 import { FolderOpen, ShieldAlert, Wrench } from 'lucide-react';
@@ -62,7 +62,7 @@ export function ProjectSettingsDialog({
   const [alias, setAlias] = useState('');
   const [defaultModel, setDefaultModel] = useState<DefaultModelRef | null>(null);
   const [reasoningEnabled, setReasoningEnabled] = useState(true);
-  const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>('medium');
+  const [thinkingLevel, setThinkingLevel] = useState<SessionThinkingLevel>('medium');
   const [groupId, setGroupId] = useState('');
   const [followGlobalTools, setFollowGlobalTools] = useState(true);
   const [disabledBuiltinTools, setDisabledBuiltinTools] = useState<string[]>([]);

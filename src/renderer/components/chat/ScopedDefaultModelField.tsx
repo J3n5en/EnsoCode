@@ -1,5 +1,5 @@
 import type { DefaultModelRef } from '@shared/defaultModel';
-import type { ThinkingLevel } from '@shared/types';
+import type { SessionThinkingLevel } from '@shared/types';
 import { findVirtualModel } from '@shared/virtualModels';
 import { MODEL_PICKER_DIALOG_TRIGGER_CLASS, ModelPicker } from '@/components/chat/ModelPicker';
 import { Button } from '@/components/ui/button';
@@ -21,10 +21,10 @@ export function ScopedDefaultModelField({
 }: {
   value: DefaultModelRef | null;
   reasoningEnabled: boolean;
-  thinkingLevel: ThinkingLevel;
+  thinkingLevel: SessionThinkingLevel;
   onChange: (model: DefaultModelRef | null) => void;
   onReasoningChange: (enabled: boolean) => void;
-  onThinkingChange: (level: ThinkingLevel) => void;
+  onThinkingChange: (level: SessionThinkingLevel) => void;
   description: string;
   inheritLabel: string;
 }) {
@@ -49,6 +49,7 @@ export function ScopedDefaultModelField({
             providerId={selectedVirtual ? (value?.providerId ?? '') : (selectedProvider?.id ?? '')}
             modelId={selectedVirtual ? selectedVirtual.id : (selectedModel?.id ?? '')}
             reasoningEnabled={reasoningEnabled}
+            allowAutoThinking
             thinkingLevel={thinkingLevel}
             emptyLabel={inheritLabel}
             side="bottom"

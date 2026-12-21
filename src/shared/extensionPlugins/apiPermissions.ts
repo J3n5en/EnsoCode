@@ -22,7 +22,7 @@ export const PLUGIN_API_PERMISSIONS = {
   'fs.writeText': ['fs.write'],
   'net.fetch': ['net.fetch'],
   'ui.notify': ['ui.notify'],
-  'ui.viewEvent': ['ui.view'],
+  'ui.viewEvent': ['ui.view', 'ui.slot'],
   'ui.viewOpen': ['ui.view'],
   'ui.viewClose': ['ui.view'],
   'ui.statusUpdate': NONE,

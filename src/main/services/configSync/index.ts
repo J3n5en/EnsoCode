@@ -159,6 +159,7 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   compactReadOnlyTools: { mode: 'portable' },
   expandLiveEdits: { mode: 'portable' },
   expandLiveReasoning: { mode: 'portable' },
+  autoExpandImageViews: { mode: 'portable' },
   autoCollapseTurns: { mode: 'portable' },
   quoteSelectionButton: { mode: 'portable' },
   learnButtonEnabled: { mode: 'portable' },
@@ -241,6 +242,8 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   memoryChatModel: { mode: 'portable' },
   memoryLanguage: { mode: 'portable' },
   approvalReviewer: { mode: 'portable' },
+  classifierModel: { mode: 'portable' },
+  classifierTimeoutMs: { mode: 'portable' },
   approvalAutoManage: {
     mode: 'excluded',
     reason: 'device-local opt-in to skip human approval prompts',

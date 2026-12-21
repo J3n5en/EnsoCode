@@ -11,6 +11,8 @@ export const VIRTUAL_PROVIDER_ID = 'enso-virtual';
 export const VIRTUAL_CLASSIFIER_SOURCES = ['judge', 'pi-classifier'] as const;
 export type VirtualClassifierSource = (typeof VIRTUAL_CLASSIFIER_SOURCES)[number];
 export const VIRTUAL_CLASSIFIER_DEFAULT_TIMEOUT_MS = 3000;
+/** 全局分类器（如自动思考档位判定）默认超时：4 秒 */
+export const GLOBAL_CLASSIFIER_DEFAULT_TIMEOUT_MS = 4000;
 export const CLASSIFIER_TIMEOUT_MIN_MS = 500;
 export const CLASSIFIER_TIMEOUT_MAX_MS = 30_000;
 

@@ -147,6 +147,9 @@ export const SETTINGS_DATA_COVERAGE = {
   expandLiveReasoning: excluded(
     'Renderer timeline reasoning expansion preference; not an Enso capability.'
   ),
+  autoExpandImageViews: excluded(
+    'Renderer image_view expansion preference; not an Enso capability.'
+  ),
   autoCollapseTurns: excluded('Renderer timeline collapse preference; not an Enso capability.'),
   quoteSelectionButton: excluded(
     'Renderer floating quote button preference; not an Enso capability.'
@@ -215,6 +218,8 @@ export const SETTINGS_DATA_COVERAGE = {
   memoryLanguage: excluded('Memory output language preference; not an Enso capability.'),
   memoryChatModel: excluded('Memory local/remote chat model preference; not an Enso capability.'),
   approvalReviewer: excluded('Assistant approval reviewer model; desktop settings only.'),
+  classifierModel: excluded('Global classifier model preference; desktop settings only.'),
+  classifierTimeoutMs: excluded('Global classifier timeout preference; desktop settings only.'),
   approvalAutoManage: excluded('Assistant approval auto-manage opt-in; desktop settings only.'),
   approvalAllowThreshold: excluded('Assistant approval allow threshold; desktop settings only.'),
   lastApprovalMode: excluded('Last used approval mode is a desktop session preference.'),
@@ -395,6 +400,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   setExpandLiveReasoning: excluded(
     'Renderer timeline reasoning expansion preference; not an Enso capability.'
   ),
+  setAutoExpandImageViews: excluded(
+    'Renderer image_view expansion preference; not an Enso capability.'
+  ),
   setAutoCollapseTurns: excluded('Renderer timeline collapse preference; not an Enso capability.'),
   setQuoteSelectionButton: excluded(
     'Renderer floating quote button preference; not an Enso capability.'
@@ -483,6 +491,8 @@ export const SETTINGS_ACTION_COVERAGE = {
     'Memory local/remote chat model preference; not an Enso capability.'
   ),
   setApprovalReviewer: excluded('Assistant approval reviewer model; desktop settings only.'),
+  setClassifierModel: excluded('Global classifier model preference; desktop settings only.'),
+  setClassifierTimeoutMs: excluded('Global classifier timeout preference; desktop settings only.'),
   setApprovalAutoManage: excluded('Assistant approval auto-manage opt-in; desktop settings only.'),
   setApprovalAllowThreshold: excluded('Assistant approval allow threshold; desktop settings only.'),
   setLastApprovalMode: excluded('Last used approval mode is a desktop session preference.'),

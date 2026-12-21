@@ -14,9 +14,9 @@ import type {
   McpServerEntry,
   ModelProvider,
   Preset,
+  SessionThinkingLevel,
   SkillEntry,
   SubagentModelEntry,
-  ThinkingLevel,
 } from '@shared/types';
 import type { PricingTable } from '@shared/usage/pricing';
 
@@ -99,6 +99,8 @@ export interface ConfigSyncState {
   memoryLanguage?: string;
   smartCompactModel?: DefaultModelRef | null;
   approvalReviewer?: DefaultModelRef | null;
+  classifierModel?: DefaultModelRef | null;
+  classifierTimeoutMs?: number;
   titleSummaryEnabled?: boolean;
   toolBatchLabelEnabled?: boolean;
   intentPredictionEnabled?: boolean;
@@ -114,7 +116,7 @@ export interface ConfigSyncState {
   /** 记忆创建后是否用 LLM 异步抽取实体图谱；缺省关 */
   memoryKgEnabled?: boolean;
   defaultReasoningEnabled?: boolean;
-  defaultThinkingLevel?: ThinkingLevel;
+  defaultThinkingLevel?: SessionThinkingLevel;
   defaultPresetId?: string;
   subagentModelsEnabled?: boolean;
   disabledBuiltinAgentTypes?: string[];
@@ -164,6 +166,7 @@ export interface ConfigSyncState {
   compactReadOnlyTools?: boolean;
   expandLiveEdits?: boolean;
   expandLiveReasoning?: boolean;
+  autoExpandImageViews?: boolean;
   autoCollapseTurns?: boolean;
   quoteSelectionButton?: boolean;
   reminderBarVisible?: boolean;

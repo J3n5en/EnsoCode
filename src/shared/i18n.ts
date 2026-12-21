@@ -814,6 +814,9 @@ export const zhTranslations: Record<string, string> = {
   'Automatically unfold diffs or written content from file modification tools while the agent is still running':
     'agent 运行中，文件修改工具的 diff 或写入内容自动展开',
   'Expand reasoning while streaming': '流式推理时自动展开',
+  'Expand image_view images automatically': '自动展开 image_view 结果图',
+  'Show images returned by the image_view tool expanded by default. Turn off to collapse them to a compact row with the file name, dimensions and size; click a row to view the full image.':
+    '默认展开 image_view 工具返回的图片。关闭后默认收成一行紧凑占位，保留文件名、尺寸和大小，点击可展开看大图。',
   'Quote button on text selection': '选中文字时显示「引用」按钮',
   'Show a floating Quote button when you select text in the conversation; click it to put the selection into the input box as a quote':
     '在会话里选中文字时浮出「引用」按钮，点击把选中内容作为引用块放进输入框',
@@ -1659,6 +1662,9 @@ export const zhTranslations: Record<string, string> = {
   'Thought process': '思考过程',
   'Collapse thinking': '收起思考过程',
   'Collapse all thinking': '收起全部思考过程',
+  'Collapse all images': '全部收起',
+  'Expand all images': '全部展开',
+  'Show image': '查看图片',
   'Thought for {{duration}}': '思考了 {{duration}}',
   'Working…': '生成中…',
   'Map the project': '梳理项目结构',
@@ -3105,6 +3111,15 @@ export const zhTranslations: Record<string, string> = {
   'Set a fast model first': '先设置快模型',
   'Fast model judges': '快模型判断',
   'Classifier model': '分类器模型',
+  'No classifier model selected': '未选择分类器模型',
+  'Used for lightweight per-turn classification such as Auto thinking level. Supports fast chat models and dedicated classifier providers.':
+    '用于自动思考档位等轻量按轮分类任务，支持快聊天模型与专用分类器服务商。',
+  'Falls back to the previous level on timeout.': '超时后沿用上一轮档位。',
+  Auto: '自动',
+  'Auto-select thinking level per turn': '按轮自动选择思考档位',
+  'Select a classifier model in Settings first': '请先在设置中选择分类器模型',
+  'Select a classifier model in Settings first to use Auto thinking.':
+    '请先在设置 → 模型服务商中配置分类器模型，即可启用自动思考档位。',
   'No classifier models available': '该服务商暂无可用的分类器模型',
   'Classifies each new turn: simple turns use the fast model, complex ones the primary model. Adds a short delay before the reply.':
     '每轮新输入先分类：简单问题用快模型，复杂任务用主模型。回复前会多一点延迟。',
@@ -4853,7 +4868,6 @@ export const zhTranslations: Record<string, string> = {
   'Daily to-do sweep': '每日待办巡查',
   'Every morning the secretary reviews fired, overdue and long-untouched to-dos. Off means the sweep never runs.':
     '每天早上巡查一遍已触发、已到点和长期未动的待办。关掉后这个巡查完全不再运行。',
-  'Run the sweep every day': '每天自动巡查',
   'What the sweep may do': '巡查允许做什么',
   'Remind only lists the to-dos and waits for you: the secretary never dispatches on its own. Long-untouched to-dos are only ever listed, even in dispatch mode.':
     '「只提醒」只把待办列给你、等你点，不会自动派活。长期未动的待办即使在自动派发档也只列出来。',

@@ -1454,8 +1454,8 @@ register('image_view', (call, ctx) => {
   if (error) blocks.push({ kind: 'error', text: error });
   else if (call.image || facts?.path)
     blocks.push({ kind: 'image', ...(call.image ? { image: call.image } : {}), alt: name });
-  const rows: { label: string; value: string }[] = [];
-  if (facts?.path) rows.push({ label: ctx.t('Path'), value: facts.path });
+  const rows: { label: string; value: string; display?: 'path' | 'long' }[] = [];
+  if (facts?.path) rows.push({ label: ctx.t('Path'), value: facts.path, display: 'path' });
   if (width && height) rows.push({ label: ctx.t('Dimensions'), value: `${width} × ${height}` });
   if (size !== null) rows.push({ label: ctx.t('File size'), value: formatBytes(size) });
   if (rows.length > 0) blocks.push({ kind: 'kv', rows });
