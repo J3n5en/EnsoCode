@@ -1,6 +1,7 @@
+import type { ComposerToolbarPluginKey } from '@shared/composerToolbar';
 import { parsePluginPresetId } from '@shared/extensionPlugins/preset';
 import { parsePluginToolName } from '@shared/extensionPlugins/toolName';
-import { Component, type ReactNode } from 'react';
+import { Component, createContext, type ReactNode } from 'react';
 import { PluginSlotView } from './loader';
 import {
   type PluginSlotEntry,
@@ -167,14 +168,7 @@ function slotPluginPresetId(pluginId: string, pluginPresetIds: readonly string[]
   return own ?? pluginPresetIds.at(-1) ?? null;
 }
 
-export function PluginComposerSlots({
-  side,
-  sessionId,
-  draft,
-  busy,
-  pluginPresetIds,
-}: {
-  side: 'left' | 'right';
+export interface PluginComposerSlotProps {
   /** 草稿接口能写到的会话；侧栏等隔离输入框为 null */
   sessionId: string | null;
   /** 当前草稿的纯文本（不含文件 / 会话引用） */
@@ -182,7 +176,64 @@ export function PluginComposerSlots({
   busy: boolean;
   /** 当前会话生效的插件预设 id，按叠加顺序 */
   pluginPresetIds: readonly string[];
-}) {
+}
+
+export interface ComposerPluginSlotsHost {
+  props: PluginComposerSlotProps;
+  /** 工具行编排器接管插件挂点渲染时调用，返回卸载回调 */
+  claim(): () => void;
+}
+
+export const ComposerPluginSlotsContext = createContext<ComposerPluginSlotsHost | null>(null);
+
+/** 把左右两侧活跃插件挂点映射成稳定的工具行条目（同插件多个挂点按序号区分） */
+export function usePluginComposerToolbarItems(slotProps: PluginComposerSlotProps | null): {
+  leftKeys: ComposerToolbarPluginKey[];
+  rightKeys: ComposerToolbarPluginKey[];
+  nodes: Record<ComposerToolbarPluginKey, ReactNode>;
+} {
+  usePluginSlotsVersion();
+  const leftKeys: ComposerToolbarPluginKey[] = [];
+  const rightKeys: ComposerToolbarPluginKey[] = [];
+  const nodes: Record<ComposerToolbarPluginKey, ReactNode> = {};
+  if (!slotProps) return { leftKeys, rightKeys, nodes };
+
+  const counts = new Map<string, number>();
+  const registerSide = (side: 'left' | 'right', target: ComposerToolbarPluginKey[]) => {
+    for (const entry of pluginComposerSlots(side)) {
+      const next = (counts.get(entry.pluginId) ?? 0) + 1;
+      counts.set(entry.pluginId, next);
+      const key: ComposerToolbarPluginKey =
+        next === 1 ? `plugin:${entry.pluginId}` : `plugin:${entry.pluginId}:${next}`;
+      target.push(key);
+      nodes[key] = (
+        <IsolatedSlot
+          key={`${entry.pluginId}:${entry.uid}`}
+          entry={entry}
+          props={{
+            position: side,
+            sessionId: slotProps.sessionId,
+            draft: slotProps.draft,
+            busy: slotProps.busy,
+            pluginPresetId: slotPluginPresetId(entry.pluginId, slotProps.pluginPresetIds),
+          }}
+        />
+      );
+    }
+  };
+
+  registerSide('left', leftKeys);
+  registerSide('right', rightKeys);
+  return { leftKeys, rightKeys, nodes };
+}
+
+export function PluginComposerSlots({
+  side,
+  sessionId,
+  draft,
+  busy,
+  pluginPresetIds,
+}: { side: 'left' | 'right' } & PluginComposerSlotProps) {
   usePluginSlotsVersion();
   const slots = pluginComposerSlots(side);
   if (slots.length === 0) return null;

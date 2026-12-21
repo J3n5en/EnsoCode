@@ -3,11 +3,15 @@ import {
   COMPOSER_TOOLBAR_DEFAULT_ORDER,
   COMPOSER_TOOLBAR_DEFAULT_PINNED,
   insertComposerToolbarSpacer,
+  isComposerToolbarPinned,
+  isPluginToolbarKey,
   isStoredComposerToolbar,
+  materializeComposerToolbar,
   normalizeComposerToolbar,
   pinComposerToolbarItem,
   removeComposerToolbarSpacer,
   reorderComposerToolbar,
+  resolveComposerToolbarOrder,
   unpinComposerToolbarItem,
 } from './composerToolbar';
 
@@ -212,5 +216,38 @@ describe('isStoredComposerToolbar（configSync 导入严格校验）', () => {
       })
     ).toBe(false);
     expect(isStoredComposerToolbar({ order: ['preset'], pinned: ['spacer'] })).toBe(false);
+  });
+
+  it('合法插件按钮键通过，非法插件键拒绝；新插件默认固定，取消固定后写入 order 保持折叠', () => {
+    const key = 'plugin:enso.voice.input';
+    const second = 'plugin:enso.voice.input:2';
+    expect(isPluginToolbarKey(key)).toBe(true);
+    expect(isPluginToolbarKey(second)).toBe(true);
+    expect(isPluginToolbarKey('plugin:bad')).toBe(false);
+    expect(isPluginToolbarKey('plugin:enso.voice.input:0')).toBe(false);
+
+    expect(isStoredComposerToolbar({ order: ['preset', key, second], pinned: [key] })).toBe(true);
+    expect(isStoredComposerToolbar({ order: ['plugin:bad'], pinned: [] })).toBe(false);
+
+    const base = normalizeComposerToolbar(undefined);
+    expect(isComposerToolbarPinned(base, key)).toBe(true);
+    expect(resolveComposerToolbarOrder(base, { right: [key] }).at(-1)).toBe(key);
+
+    const unpinned = unpinComposerToolbarItem(base, key);
+    expect(unpinned.order).toContain(key);
+    expect(unpinned.pinned).not.toContain(key);
+    expect(isComposerToolbarPinned(unpinned, key)).toBe(false);
+
+    const repinned = pinComposerToolbarItem(unpinned, key);
+    expect(isComposerToolbarPinned(repinned, key)).toBe(true);
+
+    const materialized = materializeComposerToolbar(base, {
+      left: ['plugin:enso.example.bce'],
+      right: [key],
+    });
+    expect(materialized.order[0]).toBe('plugin:enso.example.bce');
+    expect(materialized.order.at(-1)).toBe(key);
+    expect(materialized.pinned).toContain('plugin:enso.example.bce');
+    expect(materialized.pinned).toContain(key);
   });
 });

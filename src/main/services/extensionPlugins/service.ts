@@ -195,6 +195,7 @@ const PROGRESS_INTERVAL_MS = 200;
 const MAX_TOOL_RESULT_BYTES = 1024 * 1024;
 const MAX_UI_PAYLOAD_BYTES = 1024 * 1024;
 const UI_RATE_PER_SECOND = 10;
+const UI_STREAM_RATE_PER_SECOND = 60;
 const BREAKER_FAILURES = 5;
 const BREAKER_COOLDOWN_MS = 30_000;
 const MAX_CONFIG_VALUE_CHARS = 4096;
@@ -321,6 +322,19 @@ export function uiCallTimeout(
   return declared?.timeoutMs ?? UI_TIMEOUT_MS;
 }
 
+export function isStreamingUiMethod(
+  manifest: Pick<ExtensionPluginManifest, 'contributes'> & {
+    contributes: Pick<ExtensionPluginManifest['contributes'], 'methods'>;
+  },
+  method: UiCallMethod,
+  payload: Record<string, unknown>
+): boolean {
+  if (method !== 'renderer.call') return false;
+  return manifest.contributes.methods.some(
+    (m) => m.name === payload.method && m.streaming === true
+  );
+}
+
 interface Loaded {
   dir: string;
   manifest: ExtensionPluginManifest;
@@ -380,7 +394,7 @@ export class ExtensionPluginService {
   private readonly interceptFailures = new Map<string, { failures: number; openUntil: number }>();
   private readonly uiCalls = new Map<
     string,
-    { stamps: number[]; failures: number; openUntil: number }
+    { stamps: number[]; streamStamps: number[]; failures: number; openUntil: number }
   >();
   private readonly ownerSubmits = new OwnerSubmitLimiter();
   private readonly listeners = new Set<() => void>();
@@ -2107,12 +2121,17 @@ export class ExtensionPluginService {
     if (!declared) throw pluginError('NOT_DECLARED', '清单没有声明这项能力');
     if (Buffer.byteLength(JSON.stringify(input.payload), 'utf8') > MAX_UI_PAYLOAD_BYTES)
       throw pluginError('TOO_LARGE', '参数超过 1MB');
-    this.admitUiCall(input.pluginId);
+    const streaming = isStreamingUiMethod(manifest, input.method, input.payload);
+    this.admitUiCall(input.pluginId, streaming);
     try {
       const value = await this.invoke(input.pluginId, input.method, input.payload, {
         sessionId: input.sessionId,
         projectRoot: input.projectRoot,
-        gesture: input.method === 'renderer.call' ? input.gesture === true : true,
+        gesture: streaming
+          ? false
+          : input.method === 'renderer.call'
+            ? input.gesture === true
+            : true,
         origin: input.origin ?? null,
         remote: input.remote === true,
         timeoutMs: uiCallTimeout(manifest, input.method, input.payload),
@@ -3094,11 +3113,23 @@ export class ExtensionPluginService {
       if (now - entry.at > STAGE_TTL_MS) this.discard(token);
   }
 
-  private admitUiCall(pluginId: string): void {
+  private admitUiCall(pluginId: string, streaming = false): void {
     const now = Date.now();
-    const state = this.uiCalls.get(pluginId) ?? { stamps: [], failures: 0, openUntil: 0 };
+    const state = this.uiCalls.get(pluginId) ?? {
+      stamps: [],
+      streamStamps: [],
+      failures: 0,
+      openUntil: 0,
+    };
     this.uiCalls.set(pluginId, state);
     if (now < state.openUntil) throw pluginError('CIRCUIT_OPEN', '插件连续失败，稍后再试');
+    if (streaming) {
+      state.streamStamps = state.streamStamps.filter((t) => now - t < 1000);
+      if (state.streamStamps.length >= UI_STREAM_RATE_PER_SECOND)
+        throw pluginError('RATE_LIMITED', '调用过于频繁');
+      state.streamStamps.push(now);
+      return;
+    }
     state.stamps = state.stamps.filter((t) => now - t < 1000);
     if (state.stamps.length >= UI_RATE_PER_SECOND)
       throw pluginError('RATE_LIMITED', '调用过于频繁');

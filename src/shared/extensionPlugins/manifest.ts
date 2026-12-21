@@ -165,10 +165,12 @@ export interface PluginMcpContrib {
   args: string[];
   env: Record<string, string>;
 }
-/** 渲染层可调方法的超时声明；未声明的方法按默认 2 秒 */
+/** 渲染层可调方法的声明；未声明的方法按默认 2 秒、每秒 10 次限流 */
 export interface PluginMethodContrib {
   name: string;
   timeoutMs: number;
+  /** 高频流式方法（如音频分片）：独立放宽到每秒 60 次，且不带用户手势 */
+  streaming?: boolean;
 }
 export const PLUGIN_CONFIG_TYPES = [
   'string',
@@ -1040,16 +1042,29 @@ export function parseExtensionPluginManifest(
 
   const methods: PluginMethodContrib[] = [];
   for (const m of list('methods')) {
-    if (
-      !isRecord(m) ||
-      typeof m.name !== 'string' ||
-      !METHOD.test(m.name) ||
-      !Number.isInteger(m.timeoutMs) ||
-      (m.timeoutMs as number) < 1000 ||
-      (m.timeoutMs as number) > MAX_METHOD_TIMEOUT_MS
-    )
+    if (!isRecord(m) || typeof m.name !== 'string' || !METHOD.test(m.name)) {
       errors.push('方法超时声明不合法（1000–120000 毫秒的整数）');
-    else methods.push({ name: m.name, timeoutMs: m.timeoutMs as number });
+      continue;
+    }
+    if (m.streaming !== undefined && typeof m.streaming !== 'boolean') {
+      errors.push('方法 streaming 声明必须是布尔值');
+      continue;
+    }
+    const streaming = m.streaming === true;
+    const rawTimeout = m.timeoutMs === undefined && streaming ? 2000 : m.timeoutMs;
+    if (
+      !Number.isInteger(rawTimeout) ||
+      (rawTimeout as number) < 1000 ||
+      (rawTimeout as number) > MAX_METHOD_TIMEOUT_MS
+    ) {
+      errors.push('方法超时声明不合法（1000–120000 毫秒的整数）');
+      continue;
+    }
+    methods.push({
+      name: m.name,
+      timeoutMs: rawTimeout as number,
+      ...(streaming ? { streaming: true } : {}),
+    });
   }
   uniqueIds(methods, '方法');
 

@@ -68,6 +68,10 @@ export interface MentionEditorHandle {
   insertFileChip(path: string, label?: string): void;
   /** 在光标处插入纯文本 */
   insertText(text: string): void;
+  /** 在光标处创建或原位更新一段流式文本（保留 @ 引用与光标，定稿前由 token 追踪） */
+  setLiveText(token: string, text: string): boolean;
+  /** 结束流式文本并解包为普通纯文本；传入 text 时用它定稿，空串则移除 */
+  commitLiveText(token: string, text?: string): void;
   /** 在末尾追加选中文本引用块（默认折叠），光标落到其后 */
   insertQuote(quote: QuoteSegment): void;
   /** 活动 @ token 首字符的视口矩形，给 mention 弹窗锚点用 */
@@ -313,6 +317,34 @@ function prefixChildCount(root: HTMLElement): number {
     node = node.nextSibling;
   }
   return count;
+}
+
+/** 选区锚点是否落在节点内部（含节点自身） */
+function selectionAnchorInside(node: Node): boolean {
+  const anchor = window.getSelection()?.anchorNode;
+  return anchor != null && (anchor === node || node.contains(anchor));
+}
+
+/** 光标放到节点之后，保持块级结构不把后续内容卷进节点 */
+function placeCaretAfterNode(node: Node): void {
+  const selection = window.getSelection();
+  if (!selection) return;
+  const range = document.createRange();
+  range.setStartAfter(node);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+/** 多个流式 token 都应是输入框顶层的兄弟节点，避免更新一个把另一个覆盖掉 */
+function outermostLiveSpan(node: HTMLElement, root: HTMLElement): HTMLElement {
+  let current = node;
+  let parent = node.parentElement?.closest<HTMLElement>('[data-plugin-live]');
+  while (parent && root.contains(parent)) {
+    current = parent;
+    parent = current.parentElement?.closest<HTMLElement>('[data-plugin-live]');
+  }
+  return current;
 }
 
 function firstContentChild(root: HTMLElement): ChildNode | null {
@@ -768,6 +800,8 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     /** 最近一次落在编辑器内文本节点上的光标，选区被 IME 推出去时用它拉回 */
     const lastCaretRef = useRef<{ node: Text; offset: number } | null>(null);
     const dismissedRef = useRef<DismissedToken | null>(null);
+    /** 插件流式上屏的活跃锚点，按 token 原位更新而不破坏周边 @ 卡片 */
+    const liveSpansRef = useRef(new Map<string, HTMLSpanElement>());
 
     const syncEmptyAttr = useCallback((root: HTMLElement) => {
       root.dataset.empty =
@@ -1031,6 +1065,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         setSegments: (segments) => {
           const root = rootRef.current;
           if (!root) return;
+          liveSpansRef.current.clear();
           clearContentNodes(root);
           for (const segment of segments) {
             if (segment.type === 'text') {
@@ -1044,6 +1079,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         clear: () => {
           const root = rootRef.current;
           if (!root) return;
+          liveSpansRef.current.clear();
           clearContentNodes(root);
           emitState();
         },
@@ -1103,6 +1139,106 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         },
         insertText: (text) => {
           insertNodeAtCaret(() => document.createTextNode(text), false);
+        },
+        setLiveText: (token, text) => {
+          const root = rootRef.current;
+          if (!root) return false;
+          const existing = liveSpansRef.current.get(token);
+          if (existing?.isConnected && root.contains(existing)) {
+            const caretInside = selectionAnchorInside(existing);
+            existing.textContent = text;
+            // 光标原本在流式文本里时挪到文本之后，后续输入与组字不落进会被覆盖的节点
+            if (caretInside) placeCaretAfterNode(existing);
+            emitState();
+            return true;
+          }
+          liveSpansRef.current.delete(token);
+          if (!text) return false;
+          const span = document.createElement('span');
+          span.dataset.pluginLive = '1';
+          span.appendChild(document.createTextNode(text));
+          const selection = window.getSelection();
+          let inserted = false;
+          if (selection && selection.rangeCount > 0) {
+            const selRange = selection.getRangeAt(0);
+            const container = selRange.startContainer;
+            if (container === root || root.contains(container)) {
+              const range = selRange.cloneRange();
+              const chipEl =
+                container instanceof HTMLElement
+                  ? container.closest<HTMLElement>('[contenteditable="false"]')
+                  : container.parentElement?.closest<HTMLElement>('[contenteditable="false"]');
+              const liveEl =
+                container instanceof HTMLElement
+                  ? container.closest<HTMLElement>('[data-plugin-live]')
+                  : container.parentElement?.closest<HTMLElement>('[data-plugin-live]');
+              if (chipEl && root.contains(chipEl)) {
+                range.setStartAfter(chipEl);
+                range.collapse(true);
+              } else if (liveEl && root.contains(liveEl)) {
+                range.setStartAfter(outermostLiveSpan(liveEl, root));
+                range.collapse(true);
+              } else if (container === root && range.startOffset < prefixChildCount(root)) {
+                range.setStart(root, prefixChildCount(root));
+                range.collapse(true);
+              } else if (!range.collapsed) {
+                range.deleteContents();
+              }
+              range.insertNode(span);
+              inserted = true;
+            }
+          }
+          if (!inserted) root.appendChild(span);
+          liveSpansRef.current.set(token, span);
+          if (inserted) placeCaretAfterNode(span);
+          emitState();
+          return true;
+        },
+        commitLiveText: (token, text) => {
+          const root = rootRef.current;
+          if (!root) return;
+          const existing = liveSpansRef.current.get(token);
+          liveSpansRef.current.delete(token);
+          // 输入框清空、切会话或用户删掉锚点后迟到的定稿不再写回草稿
+          if (!existing?.isConnected || !root.contains(existing)) return;
+          const finalText = text !== undefined ? text : (existing.textContent ?? '');
+          const selection = window.getSelection();
+          const anchor = selection?.anchorNode ?? null;
+          const caretInside = anchor !== null && (anchor === existing || existing.contains(anchor));
+          const parent = existing.parentNode;
+          const childIndex = parent
+            ? (Array.prototype.indexOf.call(parent.childNodes, existing) as number)
+            : -1;
+          const caretAtBoundary =
+            anchor === parent && childIndex >= 0 && selection?.anchorOffset === childIndex + 1;
+          if (!finalText) {
+            existing.remove();
+            if (selection && (caretInside || caretAtBoundary)) {
+              const range = document.createRange();
+              if (parent && childIndex >= 0) {
+                range.setStart(parent, Math.min(childIndex, parent.childNodes.length));
+              } else {
+                range.selectNodeContents(root);
+                range.collapse(false);
+              }
+              range.collapse(true);
+              selection.removeAllRanges();
+              selection.addRange(range);
+            }
+            emitState();
+            return;
+          }
+          const textNode = document.createTextNode(finalText);
+          existing.replaceWith(textNode);
+          if (selection && (caretInside || caretAtBoundary)) {
+            const range = document.createRange();
+            range.setStart(textNode, textNode.length);
+            range.collapse(true);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            lastCaretRef.current = { node: textNode, offset: textNode.length };
+          }
+          emitState();
         },
         insertQuote: (quote) => {
           const root = rootRef.current;

@@ -1,10 +1,16 @@
 import {
   COMPOSER_TOOLBAR_MAX_SPACERS,
+  type ComposerToolbarActionId,
   type ComposerToolbarItemId,
+  type ComposerToolbarPluginExtras,
   type ComposerToolbarSpacerKey,
   insertComposerToolbarSpacer,
+  isComposerToolbarPinned,
   isSpacerKey,
+  materializeComposerToolbar,
+  pinComposerToolbarItem,
   removeComposerToolbarSpacer,
+  resolveComposerToolbarOrder,
   unpinComposerToolbarItem,
 } from '@shared/composerToolbar';
 import { Ellipsis, GripVertical, Pencil, Pin, PinOff, Plus, X } from 'lucide-react';
@@ -26,7 +32,7 @@ export const COMPOSER_TOOLBAR_ITEM_LABEL_KEYS: Record<ComposerToolbarItemId, str
 };
 
 type OverflowRow =
-  | { kind: 'item'; id: ComposerToolbarItemId; node: ReactNode }
+  | { kind: 'item'; id: ComposerToolbarActionId; node: ReactNode }
   | { kind: 'spacer'; id: ComposerToolbarSpacerKey };
 
 const iconButtonClass =
@@ -39,9 +45,11 @@ const iconButtonClass =
  */
 export function ComposerToolbarOverflow({
   renderItem,
+  pluginExtras,
 }: {
-  /** 按 id 渲染按钮本体；不可用的项（如子会话的预设锁、无 Plan 能力）返回 null，该行隐藏 */
-  renderItem: (id: ComposerToolbarItemId) => ReactNode;
+  /** 按 id 渲染按钮本体；不可用的项（如子会话的预设锁、无 Plan 能力、未启用的插件）返回 null，该行隐藏 */
+  renderItem: (id: ComposerToolbarActionId) => ReactNode;
+  pluginExtras?: ComposerToolbarPluginExtras;
 }) {
   const { t } = useI18n();
   const composerToolbar = useSettingsStore((state) => state.composerToolbar);
@@ -52,8 +60,9 @@ export function ComposerToolbarOverflow({
   const [editing, setEditing] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
 
+  const effectiveOrder = resolveComposerToolbarOrder(composerToolbar, pluginExtras);
   const rows: OverflowRow[] = [];
-  for (const entry of composerToolbar.order) {
+  for (const entry of effectiveOrder) {
     if (isSpacerKey(entry)) {
       rows.push({ kind: 'spacer', id: entry });
       continue;
@@ -64,27 +73,34 @@ export function ComposerToolbarOverflow({
   }
   if (rows.length === 0) return null;
 
-  const canInsertSpacer =
-    composerToolbar.order.filter(isSpacerKey).length < COMPOSER_TOOLBAR_MAX_SPACERS;
+  const canInsertSpacer = effectiveOrder.filter(isSpacerKey).length < COMPOSER_TOOLBAR_MAX_SPACERS;
 
   const commitDrop = (targetIndex: number) => {
     if (dragIndex === null) return;
     const id = rows[dragIndex]?.id;
     if (id) {
-      // dropGap 是可见行下标。隐藏按钮会让它和 order 下标错位，所以按 entry key 重建。
-      const order = composerToolbar.order.filter((entry) => entry !== id);
-      const clamped = Math.max(0, Math.min(targetIndex, order.length));
-      order.splice(clamped, 0, id);
-      setComposerToolbar({ ...composerToolbar, order });
+      const base = materializeComposerToolbar(composerToolbar, pluginExtras);
+      const targetRow = targetIndex < rows.length ? rows[targetIndex] : undefined;
+      const order = base.order.filter((entry) => entry !== id);
+      // 拖到自己这一行上方时保持原位，不能因为目标项已被过滤掉就甩到末尾
+      const insertAt =
+        targetRow === undefined
+          ? order.length
+          : targetRow.id === id
+            ? Math.min(Math.max(base.order.indexOf(id), 0), order.length)
+            : order.indexOf(targetRow.id);
+      order.splice(insertAt === -1 ? order.length : insertAt, 0, id);
+      setComposerToolbar({ ...base, order });
     }
     setDragIndex(null);
     setDropGap(null);
   };
 
   const insertAfter = (id: OverflowRow['id']) => {
-    const at = composerToolbar.order.indexOf(id);
+    const base = materializeComposerToolbar(composerToolbar, pluginExtras);
+    const at = base.order.indexOf(id);
     if (at === -1) return;
-    setComposerToolbar(insertComposerToolbarSpacer(composerToolbar, at + 1));
+    setComposerToolbar(insertComposerToolbarSpacer(base, at + 1));
   };
 
   return (
@@ -183,35 +199,34 @@ export function ComposerToolbarOverflow({
                     <button
                       type="button"
                       aria-label={
-                        composerToolbar.pinned.includes(row.id)
+                        isComposerToolbarPinned(composerToolbar, row.id)
                           ? t('Unpin from toolbar')
                           : t('Pin to toolbar')
                       }
                       title={
-                        composerToolbar.pinned.includes(row.id)
+                        isComposerToolbarPinned(composerToolbar, row.id)
                           ? t('Unpin from toolbar')
                           : t('Pin to toolbar')
                       }
                       data-pin-item={row.id}
-                      data-pinned={composerToolbar.pinned.includes(row.id) ? 'true' : 'false'}
+                      data-pinned={
+                        isComposerToolbarPinned(composerToolbar, row.id) ? 'true' : 'false'
+                      }
                       onClick={() =>
                         setComposerToolbar(
-                          composerToolbar.pinned.includes(row.id)
-                            ? unpinComposerToolbarItem(composerToolbar, row.id)
-                            : {
-                                order: composerToolbar.order,
-                                pinned: [...composerToolbar.pinned, row.id],
-                              }
+                          isComposerToolbarPinned(composerToolbar, row.id)
+                            ? unpinComposerToolbarItem(composerToolbar, row.id, pluginExtras)
+                            : pinComposerToolbarItem(composerToolbar, row.id, pluginExtras)
                         )
                       }
                       className={cn(
                         iconButtonClass,
-                        composerToolbar.pinned.includes(row.id)
+                        isComposerToolbarPinned(composerToolbar, row.id)
                           ? 'text-foreground'
                           : 'text-muted-foreground/50'
                       )}
                     >
-                      {composerToolbar.pinned.includes(row.id) ? (
+                      {isComposerToolbarPinned(composerToolbar, row.id) ? (
                         <Pin className="h-3.5 w-3.5" />
                       ) : (
                         <PinOff className="h-3.5 w-3.5" />

@@ -7,7 +7,14 @@ import {
   type PluginSlotEntry,
   registerPluginSlot,
 } from './registry';
-import { hostUserActivation } from './viewBridge';
+import { hostUserActivation, shouldDeliverViewEvent } from './viewBridge';
+
+export interface PluginUiEvent {
+  pluginId: string;
+  name: string;
+  data: unknown;
+  sessionId?: string;
+}
 
 export interface PluginRendererDeps {
   importModule(pluginId: string, rel: string): Promise<{ onLoad?: (enso: unknown) => unknown }>;
@@ -15,6 +22,7 @@ export interface PluginRendererDeps {
   sessionId(): string | null;
   call(pluginId: string, method: string, args: unknown, sessionId: string | null): Promise<unknown>;
   draft(request: DraftRequest): DraftResult;
+  subscribeViewEvent?(listener: (event: PluginUiEvent) => void): () => void;
 }
 
 async function importAssetModule(
@@ -39,6 +47,7 @@ export function createRendererDeps(sessionId: () => string | null): PluginRender
     sessionId,
     importModule: importAssetModule,
     draft: handleDraftRequest,
+    subscribeViewEvent: (listener) => window.electronAPI.extensionPlugins.onViewEvent(listener),
     call: async (pluginId, method, args, sid) => {
       const result = await window.electronAPI.extensionPlugins.call({
         pluginId,
@@ -56,7 +65,7 @@ export function createRendererDeps(sessionId: () => string | null): PluginRender
 const codedError = (code: string, message: string) => Object.assign(new Error(message), { code });
 
 /** 渲染模块与界面同权，草稿直接走本窗口的草稿桥；仍受内容指纹、引用与组字检查约束 */
-function rendererComposer(deps: PluginRendererDeps) {
+function rendererComposer(pluginId: string, deps: PluginRendererDeps) {
   const run = async (op: DraftRequest['op'], payload: Record<string, unknown>) => {
     const sessionId = deps.sessionId();
     if (!sessionId) throw codedError('NO_SESSION', '当前没有会话');
@@ -64,6 +73,8 @@ function rendererComposer(deps: PluginRendererDeps) {
     if (!result.ok) throw codedError(result.code, result.error);
     return result.value;
   };
+  const liveToken = (id: unknown) =>
+    typeof id === 'string' && id.length > 0 && id.length <= 64 ? `${pluginId}:${id}` : '';
   return Object.freeze({
     readDraft: () => run('readDraft', {}),
     insertText: (input: { text: string }) => run('insertText', { text: input?.text }),
@@ -71,6 +82,13 @@ function rendererComposer(deps: PluginRendererDeps) {
       run('replaceDraft', {
         text: input?.text,
         ...(input?.expect !== undefined ? { expect: input.expect } : {}),
+      }),
+    setLiveText: (input: { id: string; text: string }) =>
+      run('setLiveText', { token: liveToken(input?.id), text: input?.text }),
+    commitLiveText: (input: { id: string; text?: string }) =>
+      run('commitLiveText', {
+        token: liveToken(input?.id),
+        ...(input?.text !== undefined ? { text: input.text } : {}),
       }),
   });
 }
@@ -119,7 +137,21 @@ export async function loadPluginRenderer(
       if (action !== 'plugin.call') throw new Error(`未知动作 ${action}`);
       return deps.call(pluginId, String(payload.method ?? ''), payload.args, deps.sessionId());
     },
-    ...(options.draft ? { composer: rendererComposer(deps) } : {}),
+    on: (name: string, listener: (data: unknown) => void) => {
+      if (disposed || typeof listener !== 'function' || !deps.subscribeViewEvent) return () => {};
+      const unsubscribe = deps.subscribeViewEvent((event) => {
+        if (!shouldDeliverViewEvent(event, pluginId, deps.sessionId())) return;
+        if (event.name !== name) return;
+        try {
+          listener(event.data);
+        } catch (error) {
+          console.warn(`[plugin] ${pluginId} 事件 ${name} 处理失败`, error);
+        }
+      });
+      disposers.push(unsubscribe);
+      return unsubscribe;
+    },
+    ...(options.draft ? { composer: rendererComposer(pluginId, deps) } : {}),
   };
   try {
     const returned = await mod.onLoad(enso);

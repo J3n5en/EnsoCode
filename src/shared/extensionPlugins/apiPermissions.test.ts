@@ -20,6 +20,9 @@ describe('PLUGIN_API_PERMISSIONS', () => {
     expect(missingPermission('fs.readText', {}, ['fs.write'])).toBe('fs.read');
     expect(missingPermission('fs.readText', {}, ['fs.read'])).toBeNull();
     expect(missingPermission('ui.viewClose', {}, [])).toBe('ui.view');
+    expect(missingPermission('ui.viewEvent', {}, [])).toBe('ui.view');
+    expect(missingPermission('ui.viewEvent', {}, ['ui.slot'])).toBeNull();
+    expect(missingPermission('ui.viewEvent', {}, ['ui.view'])).toBeNull();
     expect(missingPermission('agent.cancel', {}, ['agent.run'])).toBeNull();
     expect(missingPermission('claims.list', {}, [])).toBe('agent.inject');
     expect(missingPermission('threads.open', {}, ['agent.inject'])).toBeNull();

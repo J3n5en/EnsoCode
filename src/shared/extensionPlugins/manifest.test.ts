@@ -516,6 +516,14 @@ describe('parseExtensionPluginManifest', () => {
         ])
       )
     ).not.toEqual([]);
+    const streamOk = parseExtensionPluginManifest(
+      withMethods([{ name: 'pushAudio', streaming: true }]),
+      '0.2.12'
+    );
+    expect(streamOk.ok && streamOk.manifest.contributes.methods).toEqual([
+      { name: 'pushAudio', timeoutMs: 2000, streaming: true },
+    ]);
+    expect(errorsOf(withMethods([{ name: 'pushAudio', streaming: 'yes' }]))).not.toEqual([]);
   });
 
   it('mcp.tools 需要 mcp.call 权限，工具名限字母数字与 _ . -', () => {

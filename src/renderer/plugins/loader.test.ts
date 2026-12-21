@@ -7,10 +7,13 @@ beforeEach(() => resetPluginSlots());
 type Enso = {
   slots: { register: (registration: object) => unknown };
   dispatch: (action: string, payload: Record<string, unknown>) => Promise<unknown>;
+  on: (name: string, listener: (data: unknown) => void) => () => void;
   composer?: {
     readDraft: () => Promise<unknown>;
     insertText: (input: { text: string }) => Promise<unknown>;
     replaceDraft: (input: { text: string; expect?: unknown }) => Promise<unknown>;
+    setLiveText: (input: { id: string; text: string }) => Promise<unknown>;
+    commitLiveText: (input: { id: string; text?: string }) => Promise<unknown>;
   };
 };
 
@@ -222,5 +225,62 @@ describe('loadPluginRenderer', () => {
     handle.dispose();
     register?.({ slot: 'message.action', position: 'left', component: () => null });
     expect(pluginMessageActions('left')).toHaveLength(0);
+  });
+
+  it('on 订阅本插件事件并按事件名与会话过滤，卸载时自动退订', async () => {
+    const subscribers = new Set<
+      (e: { pluginId: string; name: string; data: unknown; sessionId?: string }) => void
+    >();
+    const received: unknown[] = [];
+    const handle = await loadPluginRenderer('a.b', 'ui.js', {
+      ...deps((enso) => {
+        (enso as Enso).on('asr', (data) => received.push(data));
+      }),
+      subscribeViewEvent: (listener) => {
+        subscribers.add(listener);
+        return () => subscribers.delete(listener);
+      },
+    });
+    const emit = (e: { pluginId: string; name: string; data: unknown; sessionId?: string }) => {
+      for (const s of subscribers) s(e);
+    };
+    emit({ pluginId: 'a.b', name: 'asr', data: { text: '1' } });
+    emit({ pluginId: 'a.b', name: 'other', data: { text: '2' } });
+    emit({ pluginId: 'x.y', name: 'asr', data: { text: '3' } });
+    emit({ pluginId: 'a.b', name: 'asr', data: { text: '4' }, sessionId: 's2' });
+    emit({ pluginId: 'a.b', name: 'asr', data: { text: '5' }, sessionId: 's1' });
+    expect(received).toEqual([{ text: '1' }, { text: '5' }]);
+
+    handle.dispose();
+    expect(subscribers.size).toBe(0);
+  });
+
+  it('composer.setLiveText 与 commitLiveText 按插件 id 隔离 token', async () => {
+    const draft = vi.fn(() => ({ ok: true as const, value: { rev: 'r3' } }));
+    let enso: Enso | undefined;
+    await loadPluginRenderer(
+      'a.b',
+      'ui.js',
+      deps(
+        (e) => {
+          enso = e as Enso;
+        },
+        undefined,
+        draft
+      ),
+      { draft: true }
+    );
+    await enso?.composer?.setLiveText({ id: 'utt1', text: 'hello' });
+    await enso?.composer?.commitLiveText({ id: 'utt1', text: 'hello!' });
+    expect(draft).toHaveBeenNthCalledWith(1, {
+      sessionId: 's1',
+      op: 'setLiveText',
+      payload: { token: 'a.b:utt1', text: 'hello' },
+    });
+    expect(draft).toHaveBeenNthCalledWith(2, {
+      sessionId: 's1',
+      op: 'commitLiveText',
+      payload: { token: 'a.b:utt1', text: 'hello!' },
+    });
   });
 });
