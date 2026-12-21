@@ -219,6 +219,31 @@ describe('MemoryDeleteDialog', () => {
     expect(q('[data-testid="dialog"]')).toBeNull();
     expect(memory.deletePreview).not.toHaveBeenCalled();
   });
+
+  it('Main 返回缺字段的旧占位对象时仍渲染影响说明并允许确认', async () => {
+    memory.deletePreview.mockResolvedValueOnce({
+      memories: 1,
+      entitiesRemoved: 0,
+      crystalsAffected: 0,
+      evolvesRemoved: 0,
+    } as unknown as MemoryDeletionImpact);
+    await act(async () => {
+      root.render(<MemoryDeleteDialog ids={['m1']} onClose={() => {}} />);
+    });
+    expect(q('[data-memory-delete-impact]')?.textContent).toContain(
+      'No other memories are affected.'
+    );
+    expect((q('[data-memory-action="confirm-delete"]') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('Main 返回非对象结果时按找不到记忆处理，不崩也不给确认', async () => {
+    memory.deletePreview.mockResolvedValueOnce(undefined as unknown as MemoryDeletionImpact);
+    await act(async () => {
+      root.render(<MemoryDeleteDialog ids={['m1']} onClose={() => {}} />);
+    });
+    expect(q('[data-memory-delete-impact]')?.textContent).toContain('Memory not found.');
+    expect((q('[data-memory-action="confirm-delete"]') as HTMLButtonElement).disabled).toBe(true);
+  });
 });
 
 describe('MemoryEditDialog', () => {
@@ -313,6 +338,28 @@ describe('deletionImpactLines', () => {
       'Crystal “C1” loses this source and keeps 3 sources.',
       'Crystal “C2” would be left with 2 sources, so it becomes a normal memory. Its content is kept.',
       'This is a crystal: its 4 source memories are kept, only the links are removed.',
+    ]);
+  });
+  it('字段缺失、null 或旧占位形状时不崩，按不影响其他记忆处理', () => {
+    const legacyShape = {
+      memories: 1,
+      entitiesRemoved: 0,
+      crystalsAffected: 0,
+      evolvesRemoved: 0,
+    } as unknown as MemoryDeletionImpact;
+    expect(deletionImpactLines(legacyShape, t)).toEqual(['No other memories are affected.']);
+    expect(deletionImpactLines({} as Partial<MemoryDeletionImpact>, t)).toEqual([
+      'No other memories are affected.',
+    ]);
+    expect(deletionImpactLines(null, t)).toEqual(['No other memories are affected.']);
+    expect(deletionImpactLines(undefined, t)).toEqual(['No other memories are affected.']);
+  });
+  it('只提供部分字段时仍渲染已有项，缺失字段按空处理', () => {
+    const partial = {
+      deleted: [{ id: 'm0', title: 'Old', spaceId: 'global', role: 'history' }],
+    } as unknown as MemoryDeletionImpact;
+    expect(deletionImpactLines(partial, t)).toEqual([
+      'Also deletes 1 older versions it replaced: “Old”',
     ]);
   });
 });

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type {
+  MemoryDeletionImpact,
   MemoryDetail,
   MemoryEditPatch,
   MemoryListItem,
@@ -1356,6 +1357,33 @@ export class MemoryV2Service {
     const res = this.getStore().deleteDocById(id, 'legacy_ui_delete');
     if (res.deleted) this.notify();
     return res.deleted ? { ok: true } : { ok: false, error: 'Memory not found.' };
+  }
+
+  /**
+   * 删除前的影响预览。v2 删除只移除选中的文档（写墓碑），不连带历史版本、
+   * 不维护 evolves 关系边，也没有 crystal 来源边；因此 deleted 只列真实存在的目标，
+   * 其余字段保持空集/0，与实际删除行为一致。
+   */
+  deletePreviewLegacy(ids: readonly string[]): MemoryDeletionImpact | null {
+    const store = this.getStore();
+    const seen = new Set<string>();
+    const deleted: MemoryDeletionImpact['deleted'] = [];
+    for (const id of ids) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const doc = store.readDocById(id);
+      if (!doc) continue;
+      deleted.push({ id: doc.id, title: doc.title, spaceId: doc.spaceId, role: 'target' });
+    }
+    if (deleted.length === 0) return null;
+    return {
+      deleted,
+      bridges: [],
+      relations: [],
+      crystalsUpdated: [],
+      crystalsDemoted: [],
+      releasedSources: 0,
+    };
   }
 
   statsLegacy(labeler: (spaceId: string) => string): MemoryStats {
