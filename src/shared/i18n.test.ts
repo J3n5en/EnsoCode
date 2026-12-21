@@ -430,7 +430,6 @@ describe('秘书初次设置与设置页文案', () => {
       'Daily brief time',
       'Daily to-do sweep',
       'Every morning the secretary reviews fired, overdue and long-untouched to-dos. Off means the sweep never runs.',
-      'Run the sweep every day',
       'What the sweep may do',
       'Remind only lists the to-dos and waits for you: the secretary never dispatches on its own. Long-untouched to-dos are only ever listed, even in dispatch mode.',
       'Dispatch on its own',

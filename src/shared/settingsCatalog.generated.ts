@@ -944,7 +944,6 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description:
       'Which sessions the secretary may message and stop without asking you first. Everything else still needs a confirmation card from the secretary.',
   },
-  { id: 'secretary.todo-sweep-enabled', category: 'secretary', title: 'Run the sweep every day' },
   {
     id: 'secretary.todo-sweep-mode',
     category: 'secretary',
