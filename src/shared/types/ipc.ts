@@ -715,6 +715,9 @@ export const IPC_CHANNELS = {
   BTW_SPAWN: 'btw:spawn',
   BTW_DISPOSE: 'btw:dispose',
 
+  INTENT_PREDICT: 'intent-prediction:predict',
+  INTENT_PREDICT_ABORT: 'intent-prediction:abort',
+
   // Bot 模式（实验）：成员、聊天、投递；身份 / 工作区 / 人设一律由 Main 推导
   BOTS_LIST: 'bots:list',
   BOT_GET: 'bots:get',

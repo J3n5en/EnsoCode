@@ -103,6 +103,7 @@ export interface ConfigSyncState {
   classifierTimeoutMs?: number;
   titleSummaryEnabled?: boolean;
   toolBatchLabelEnabled?: boolean;
+  intentPredictionEnabled?: boolean;
   compactStrategy?: CompactStrategy;
   smartCompactEnabled?: boolean;
   smartCompactMode?: SmartCompactMode;

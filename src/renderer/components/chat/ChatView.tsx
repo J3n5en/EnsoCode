@@ -50,6 +50,7 @@ import { CoworkerTabs } from './CoworkerTabs';
 import { insertComposerText, requestFocusComposer } from './composerMentionBridge';
 import { routeComposerPayload } from './composerRouting';
 import { GoalBar } from './GoalBar';
+import { extractRecentIntentTurns } from './intentPredictionState';
 import { LearnButton } from './LearnButton';
 import { MarkdownLinkContext } from './Markdown';
 import { MessageQueue } from './MessageQueue';
@@ -212,6 +213,20 @@ export function ChatView() {
   );
   const hasMessages = useSessionsStore((state) =>
     chrome?.id ? (state.conversations[chrome.id]?.messages.length ?? 0) > 0 : false
+  );
+  const intentSessionModel = useMemo(
+    () =>
+      !chrome?.displayedParentId && modelResolution.source !== 'none'
+        ? { providerId: modelResolution.providerId, modelId: modelResolution.modelId }
+        : undefined,
+    [chrome?.displayedParentId, modelResolution]
+  );
+  const getRecentIntentTurns = useCallback(
+    () =>
+      chrome?.id
+        ? extractRecentIntentTurns(useSessionsStore.getState().conversations[chrome.id])
+        : null,
+    [chrome?.id]
   );
   const activeAccount = useSessionsStore(
     useShallow((state) =>
@@ -597,6 +612,10 @@ export function ChatView() {
             queuedCount={chrome.queuedMessages?.length ?? 0}
             onSteerQueued={() => useSessionsStore.getState().steerQueued(chrome.id)}
             getSentHistory={() => sentHistory(useSessionsStore.getState().conversations[chrome.id])}
+            intentConversationId={!chrome.displayedParentId ? chrome.id : undefined}
+            intentSessionModel={intentSessionModel}
+            getRecentTurns={!chrome.displayedParentId ? getRecentIntentTurns : undefined}
+            hasConversationTurns={!chrome.displayedParentId ? hasMessages : false}
             toolbar={
               <>
                 {!chrome.displayedParentId && (

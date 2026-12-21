@@ -4,16 +4,14 @@ import { useOneShotProviders } from '@/stores/modelDirectory/useProviders';
 import { useSettingsStore } from '@/stores/settings';
 import { SettingsButton, SettingsRow, SettingsSubRow, SettingsSwitch } from './kit';
 
-/**
- * 总结模型是分组头，两个开关是它的消费者；模型设置持久化，两个开关都关时置灰。
- * 模型菜单复用聊天区 ModelPicker；总结任务不开推理，不展示 reasoning 控件。
- */
 export function TitleSummaryPicker() {
   const { t } = useI18n();
   const enabled = useSettingsStore((state) => state.titleSummaryEnabled);
   const setEnabled = useSettingsStore((state) => state.setTitleSummaryEnabled);
   const toolBatchLabelEnabled = useSettingsStore((state) => state.toolBatchLabelEnabled);
   const setToolBatchLabelEnabled = useSettingsStore((state) => state.setToolBatchLabelEnabled);
+  const intentPredictionEnabled = useSettingsStore((state) => state.intentPredictionEnabled);
+  const setIntentPredictionEnabled = useSettingsStore((state) => state.setIntentPredictionEnabled);
   const model = useSettingsStore((state) => state.titleSummaryModel);
   const setModel = useSettingsStore((state) => state.setTitleSummaryModel);
   const candidates = useOneShotProviders();
@@ -21,7 +19,7 @@ export function TitleSummaryPicker() {
     ? candidates.find((entry) => entry.id === model.providerId)
     : undefined;
   const selectedModel = selectedProvider?.models.find((entry) => entry.id === model?.modelId);
-  const anyEnabled = enabled || toolBatchLabelEnabled;
+  const anyEnabled = enabled || toolBatchLabelEnabled || intentPredictionEnabled;
 
   return (
     <>
@@ -31,7 +29,7 @@ export function TitleSummaryPicker() {
         description={
           model && (!selectedProvider || !selectedModel)
             ? t('Selected model is unavailable — falls back to the default model.')
-            : t('Used for conversation titles and tool batch labels.')
+            : t('Used for conversation titles, tool batch labels, and composer intent prediction.')
         }
       >
         {model && (
@@ -76,6 +74,18 @@ export function TitleSummaryPicker() {
         <SettingsSwitch
           checked={toolBatchLabelEnabled}
           onCheckedChange={setToolBatchLabelEnabled}
+        />
+      </SettingsSubRow>
+      <SettingsSubRow
+        rowId="providers.composer-intent-prediction"
+        label={t('Composer intent prediction')}
+        description={t(
+          'Suggest a likely follow-up prompt as inline ghost text in the empty composer. Press Tab to accept.'
+        )}
+      >
+        <SettingsSwitch
+          checked={intentPredictionEnabled}
+          onCheckedChange={setIntentPredictionEnabled}
         />
       </SettingsSubRow>
     </>

@@ -101,6 +101,9 @@ const MAPPED_I18N_KEYS = [
   'Background task started',
   'Bypassed',
   'Unavailable',
+  'Predicting next prompt…',
+  'Reading recent context…',
+  'Drafting a suggestion…',
   // SubagentResult.STATUS
   'Queued',
   'running',
