@@ -157,4 +157,22 @@ describe('记忆条目删除的二次确认', () => {
     expect(rows()).toHaveLength(1);
     expect(rows()[0].textContent).toContain('Alpha');
   });
+
+  it('deletePreview 只返回缺字段的旧占位对象时不崩溃，仍可确认删除', async () => {
+    memory.deletePreview.mockResolvedValueOnce({
+      memories: 1,
+      entitiesRemoved: 0,
+      crystalsAffected: 0,
+      evolvesRemoved: 0,
+    } as unknown as MemoryDeletionImpact);
+    await mount();
+    await act(async () => trashButtons()[1].click());
+
+    expect(dialog()?.textContent).toContain('No other memories are affected.');
+    expect(confirmButton()?.disabled).toBe(false);
+
+    await act(async () => confirmButton()!.click());
+    expect(memory.delete.mock.calls).toEqual([['m2']]);
+    expect(dialog()).toBeNull();
+  });
 });

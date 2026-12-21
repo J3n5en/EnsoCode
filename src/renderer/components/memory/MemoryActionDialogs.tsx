@@ -67,51 +67,65 @@ function titleList(titles: string[]): string {
 }
 
 /** 删除确认框里的影响说明，一条一句 */
-export function deletionImpactLines(impact: MemoryDeletionImpact, t: Translate): string[] {
+export function deletionImpactLines(
+  impact: Partial<MemoryDeletionImpact> | null | undefined,
+  t: Translate
+): string[] {
+  const deleted = Array.isArray(impact?.deleted) ? impact.deleted : [];
+  const bridges = Array.isArray(impact?.bridges) ? impact.bridges : [];
+  const relations = Array.isArray(impact?.relations) ? impact.relations : [];
+  const crystalsUpdated = Array.isArray(impact?.crystalsUpdated) ? impact.crystalsUpdated : [];
+  const crystalsDemoted = Array.isArray(impact?.crystalsDemoted) ? impact.crystalsDemoted : [];
+  const releasedSources =
+    typeof impact?.releasedSources === 'number' && Number.isFinite(impact.releasedSources)
+      ? impact.releasedSources
+      : 0;
   const lines: string[] = [];
-  const history = impact.deleted.filter((d) => d.role === 'history');
+  const history = deleted.filter((d) => d?.role === 'history');
   if (history.length > 0) {
     lines.push(
       t('Also deletes {{count}} older versions it replaced: {{titles}}', {
         count: String(history.length),
-        titles: titleList(history.map((d) => d.title)),
+        titles: titleList(history.map((d) => d?.title ?? '')),
       })
     );
   }
-  if (impact.bridges.length > 0) {
+  if (bridges.length > 0) {
     lines.push(
       t(
         'The older and newer versions around it are linked directly, so the history stays continuous.'
       )
     );
   }
-  if (impact.relations.length > 0) {
+  if (relations.length > 0) {
     lines.push(
       t('Removes the relation links to {{titles}}; those memories are kept.', {
-        titles: titleList(impact.relations.map((r) => r.title)),
+        titles: titleList(relations.map((r) => r?.title ?? '')),
       })
     );
   }
-  for (const crystal of impact.crystalsUpdated) {
+  for (const crystal of crystalsUpdated) {
+    if (!crystal) continue;
     lines.push(
       t('Crystal {{title}} loses this source and keeps {{count}} sources.', {
-        title: `“${crystal.title}”`,
-        count: String(crystal.remaining),
+        title: `“${crystal.title ?? ''}”`,
+        count: String(crystal.remaining ?? 0),
       })
     );
   }
-  for (const crystal of impact.crystalsDemoted) {
+  for (const crystal of crystalsDemoted) {
+    if (!crystal) continue;
     lines.push(
       t(
         'Crystal {{title}} would be left with {{count}} sources, so it becomes a normal memory. Its content is kept.',
-        { title: `“${crystal.title}”`, count: String(crystal.remaining) }
+        { title: `“${crystal.title ?? ''}”`, count: String(crystal.remaining ?? 0) }
       )
     );
   }
-  if (impact.releasedSources > 0) {
+  if (releasedSources > 0) {
     lines.push(
       t('This is a crystal: its {{count}} source memories are kept, only the links are removed.', {
-        count: String(impact.releasedSources),
+        count: String(releasedSources),
       })
     );
   }
@@ -316,7 +330,8 @@ export function MemoryDeleteDialog({
     if (!ids) return;
     let alive = true;
     void window.electronAPI.memory.deletePreview([...ids]).then((result) => {
-      if (alive) setImpact(result);
+      if (!alive) return;
+      setImpact(result && typeof result === 'object' ? result : null);
     });
     return () => {
       alive = false;

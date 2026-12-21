@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import type { MemoryDeletionImpact } from '@shared/memory/dto';
 import type {
   MemoryV2Doc,
   MemoryV2DreamProgress,
@@ -214,5 +215,104 @@ describe('memory IPC (Memory v2)', () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('delete-preview 从 v2 文档真实计算 MemoryDeletionImpact，不再返回占位形状', async () => {
+    await invoke(IPC_CHANNELS.MEMORY_V2_WRITE, TRUSTED, {
+      spaceId: 'global',
+      relPath: 'decisions/keep.md',
+      title: 'Keep me',
+      body: 'keep this memory',
+    });
+    await invoke(IPC_CHANNELS.MEMORY_V2_WRITE, TRUSTED, {
+      spaceId: 'proj:p1',
+      relPath: 'decisions/delete.md',
+      title: 'Delete me',
+      body: 'remove this memory',
+    });
+
+    const preview = (await invoke(IPC_CHANNELS.MEMORY_DELETE_PREVIEW, TRUSTED, [
+      'proj:p1/decisions/delete.md',
+      'proj:p1/decisions/delete.md',
+      'global/missing.md',
+    ])) as MemoryDeletionImpact;
+    expect(preview).toEqual({
+      deleted: [
+        {
+          id: 'proj:p1/decisions/delete.md',
+          title: 'Delete me',
+          spaceId: 'proj:p1',
+          role: 'target',
+        },
+      ],
+      bridges: [],
+      relations: [],
+      crystalsUpdated: [],
+      crystalsDemoted: [],
+      releasedSources: 0,
+    });
+    expect(preview).not.toHaveProperty('memories');
+    expect(preview).not.toHaveProperty('entitiesRemoved');
+
+    // 不存在的 id、空列表、非法入参与非可信窗口都返回 null
+    expect(
+      await invoke(IPC_CHANNELS.MEMORY_DELETE_PREVIEW, TRUSTED, ['global/missing.md'])
+    ).toBeNull();
+    expect(await invoke(IPC_CHANNELS.MEMORY_DELETE_PREVIEW, TRUSTED, [])).toBeNull();
+    expect(await invoke(IPC_CHANNELS.MEMORY_DELETE_PREVIEW, TRUSTED, [123])).toBeNull();
+    expect(
+      await invoke(IPC_CHANNELS.MEMORY_DELETE_PREVIEW, UNTRUSTED, ['global/decisions/keep.md'])
+    ).toBeNull();
+
+    // 真正删除后预览也回到 null，和删除行为一致
+    await invoke(IPC_CHANNELS.MEMORY_DELETE, TRUSTED, 'proj:p1/decisions/delete.md');
+    expect(
+      await invoke(IPC_CHANNELS.MEMORY_DELETE_PREVIEW, TRUSTED, ['proj:p1/decisions/delete.md'])
+    ).toBeNull();
+  });
+
+  it('delete-preview 对等价 id 写法按文档去重，只列一次', async () => {
+    await invoke(IPC_CHANNELS.MEMORY_V2_WRITE, TRUSTED, {
+      spaceId: 'proj:p1',
+      relPath: 'decisions/dup.md',
+      title: 'Dup',
+      body: 'dup body',
+    });
+
+    const preview = (await invoke(IPC_CHANNELS.MEMORY_DELETE_PREVIEW, TRUSTED, [
+      'proj:p1/decisions/dup.md',
+      'proj:p1/decisions/dup',
+    ])) as MemoryDeletionImpact;
+    expect(preview.deleted).toEqual([
+      { id: 'proj:p1/decisions/dup.md', title: 'Dup', spaceId: 'proj:p1', role: 'target' },
+    ]);
+  });
+
+  it('delete-preview 与 delete 一致：磁盘文件被外部删掉但索引仍有记录时仍可预览并删除', async () => {
+    await invoke(IPC_CHANNELS.MEMORY_V2_WRITE, TRUSTED, {
+      spaceId: 'proj:p1',
+      relPath: 'decisions/stale.md',
+      title: 'Stale',
+      body: 'stale body',
+    });
+    const mdPath = path.join(
+      getMemoryV2Service().v2RootDir,
+      'projects',
+      'p1',
+      'decisions',
+      'stale.md'
+    );
+    expect(fs.existsSync(mdPath)).toBe(true);
+    fs.unlinkSync(mdPath);
+
+    const preview = (await invoke(IPC_CHANNELS.MEMORY_DELETE_PREVIEW, TRUSTED, [
+      'proj:p1/decisions/stale.md',
+    ])) as MemoryDeletionImpact;
+    expect(preview.deleted).toEqual([
+      { id: 'proj:p1/decisions/stale.md', title: 'Stale', spaceId: 'proj:p1', role: 'target' },
+    ]);
+    expect(await invoke(IPC_CHANNELS.MEMORY_DELETE, TRUSTED, 'proj:p1/decisions/stale.md')).toEqual(
+      { ok: true }
+    );
   });
 });

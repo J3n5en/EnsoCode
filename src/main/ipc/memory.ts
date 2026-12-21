@@ -373,12 +373,8 @@ export function registerMemoryHandlers(): void {
     async (event, ids: unknown): Promise<MemoryDeletionImpact | null> => {
       if (!isTrustedWindow(event.sender.id) || !Array.isArray(ids) || ids.length === 0) return null;
       const validIds = ids.filter((x): x is string => typeof x === 'string' && x.length > 0);
-      return {
-        memories: validIds.length,
-        entitiesRemoved: 0,
-        crystalsAffected: 0,
-        evolvesRemoved: 0,
-      } as unknown as MemoryDeletionImpact;
+      if (validIds.length === 0) return null;
+      return getMemoryV2Service().deletePreviewLegacy(validIds);
     }
   );
 
