@@ -106,6 +106,7 @@ export function createIntentPredictor(deps: IntentPredictorDeps) {
       waiters: 0,
       promise: Promise.resolve(ABORTED),
     };
+    inFlight.set(input.cacheKey, flight);
     flight.promise = (async (): Promise<IntentPredictResult> => {
       try {
         const raw = await deps.complete({
@@ -133,7 +134,6 @@ export function createIntentPredictor(deps: IntentPredictorDeps) {
         }
       }
     })();
-    inFlight.set(input.cacheKey, flight);
     return flight;
   }
 
@@ -209,7 +209,8 @@ export function createIntentPredictor(deps: IntentPredictorDeps) {
           summary,
         });
 
-        if (parsed.forceRefresh) {
+        const bypassCache = parsed.forceRefresh === true || Boolean(parsed.previousSuggestion);
+        if (bypassCache) {
           cache.delete(cacheKey);
         } else {
           const hit = cacheGet(cacheKey);
@@ -218,8 +219,8 @@ export function createIntentPredictor(deps: IntentPredictorDeps) {
           }
         }
 
-        let flight = parsed.forceRefresh ? undefined : inFlight.get(cacheKey);
-        if (parsed.forceRefresh) {
+        let flight = bypassCache ? undefined : inFlight.get(cacheKey);
+        if (bypassCache) {
           const existing = inFlight.get(cacheKey);
           if (existing) {
             inFlight.delete(cacheKey);
@@ -237,7 +238,9 @@ export function createIntentPredictor(deps: IntentPredictorDeps) {
 
         return await awaitFlight(flight, callerController.signal);
       } finally {
-        activeRequests.delete(parsed.requestId);
+        if (activeRequests.get(parsed.requestId) === callerController) {
+          activeRequests.delete(parsed.requestId);
+        }
       }
     },
 
