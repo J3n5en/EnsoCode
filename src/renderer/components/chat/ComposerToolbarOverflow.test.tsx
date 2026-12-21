@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { normalizeComposerToolbar, type ComposerToolbarSettings } from '@shared/composerToolbar';
+import { type ComposerToolbarSettings, normalizeComposerToolbar } from '@shared/composerToolbar';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -36,7 +36,10 @@ const renderItem = (id: string) => <button type="button">{id}</button>;
 function renderOverflow(pluginExtras?: { left?: string[]; right?: string[] }) {
   return act(async () =>
     root.render(
-      <ComposerToolbarOverflow renderItem={renderItem as never} pluginExtras={pluginExtras as never} />
+      <ComposerToolbarOverflow
+        renderItem={renderItem as never}
+        pluginExtras={pluginExtras as never}
+      />
     )
   );
 }

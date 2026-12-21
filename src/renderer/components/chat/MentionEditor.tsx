@@ -319,6 +319,34 @@ function prefixChildCount(root: HTMLElement): number {
   return count;
 }
 
+/** 选区锚点是否落在节点内部（含节点自身） */
+function selectionAnchorInside(node: Node): boolean {
+  const anchor = window.getSelection()?.anchorNode;
+  return anchor != null && (anchor === node || node.contains(anchor));
+}
+
+/** 光标放到节点之后，保持块级结构不把后续内容卷进节点 */
+function placeCaretAfterNode(node: Node): void {
+  const selection = window.getSelection();
+  if (!selection) return;
+  const range = document.createRange();
+  range.setStartAfter(node);
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+/** 多个流式 token 都应是输入框顶层的兄弟节点，避免更新一个把另一个覆盖掉 */
+function outermostLiveSpan(node: HTMLElement, root: HTMLElement): HTMLElement {
+  let current = node;
+  let parent = node.parentElement?.closest<HTMLElement>('[data-plugin-live]');
+  while (parent && root.contains(parent)) {
+    current = parent;
+    parent = current.parentElement?.closest<HTMLElement>('[data-plugin-live]');
+  }
+  return current;
+}
+
 function firstContentChild(root: HTMLElement): ChildNode | null {
   let node = root.firstChild;
   while (node && isPrefixChip(node)) node = node.nextSibling;
@@ -1115,26 +1143,12 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         setLiveText: (token, text) => {
           const root = rootRef.current;
           if (!root) return false;
-          const placeCaretAtLiveEnd = (node: Text | HTMLSpanElement) => {
-            const selection = window.getSelection();
-            if (!selection) return;
-            const range = document.createRange();
-            if (node.nodeType === Node.TEXT_NODE) {
-              const textNode = node as Text;
-              range.setStart(textNode, textNode.length);
-              lastCaretRef.current = { node: textNode, offset: textNode.length };
-            } else {
-              range.setStartAfter(node);
-            }
-            range.collapse(true);
-            selection.removeAllRanges();
-            selection.addRange(range);
-          };
           const existing = liveSpansRef.current.get(token);
           if (existing?.isConnected && root.contains(existing)) {
+            const caretInside = selectionAnchorInside(existing);
             existing.textContent = text;
-            const child = existing.firstChild;
-            placeCaretAtLiveEnd(child?.nodeType === Node.TEXT_NODE ? (child as Text) : existing);
+            // 光标原本在流式文本里时挪到文本之后，后续输入与组字不落进会被覆盖的节点
+            if (caretInside) placeCaretAfterNode(existing);
             emitState();
             return true;
           }
@@ -1142,8 +1156,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           if (!text) return false;
           const span = document.createElement('span');
           span.dataset.pluginLive = '1';
-          const textNode = document.createTextNode(text);
-          span.appendChild(textNode);
+          span.appendChild(document.createTextNode(text));
           const selection = window.getSelection();
           let inserted = false;
           if (selection && selection.rangeCount > 0) {
@@ -1155,8 +1168,15 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
                 container instanceof HTMLElement
                   ? container.closest<HTMLElement>('[contenteditable="false"]')
                   : container.parentElement?.closest<HTMLElement>('[contenteditable="false"]');
+              const liveEl =
+                container instanceof HTMLElement
+                  ? container.closest<HTMLElement>('[data-plugin-live]')
+                  : container.parentElement?.closest<HTMLElement>('[data-plugin-live]');
               if (chipEl && root.contains(chipEl)) {
                 range.setStartAfter(chipEl);
+                range.collapse(true);
+              } else if (liveEl && root.contains(liveEl)) {
+                range.setStartAfter(outermostLiveSpan(liveEl, root));
                 range.collapse(true);
               } else if (container === root && range.startOffset < prefixChildCount(root)) {
                 range.setStart(root, prefixChildCount(root));
@@ -1168,11 +1188,9 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
               inserted = true;
             }
           }
-          if (!inserted) {
-            root.appendChild(span);
-          }
+          if (!inserted) root.appendChild(span);
           liveSpansRef.current.set(token, span);
-          placeCaretAtLiveEnd(textNode);
+          if (inserted) placeCaretAfterNode(span);
           emitState();
           return true;
         },
@@ -1181,34 +1199,46 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
           if (!root) return;
           const existing = liveSpansRef.current.get(token);
           liveSpansRef.current.delete(token);
-          const placeAfterText = (textNode: Text) => {
-            const selection = window.getSelection();
-            if (!selection) return;
+          // 输入框清空、切会话或用户删掉锚点后迟到的定稿不再写回草稿
+          if (!existing?.isConnected || !root.contains(existing)) return;
+          const finalText = text !== undefined ? text : (existing.textContent ?? '');
+          const selection = window.getSelection();
+          const anchor = selection?.anchorNode ?? null;
+          const caretInside = anchor !== null && (anchor === existing || existing.contains(anchor));
+          const parent = existing.parentNode;
+          const childIndex = parent
+            ? (Array.prototype.indexOf.call(parent.childNodes, existing) as number)
+            : -1;
+          const caretAtBoundary =
+            anchor === parent && childIndex >= 0 && selection?.anchorOffset === childIndex + 1;
+          if (!finalText) {
+            existing.remove();
+            if (selection && (caretInside || caretAtBoundary)) {
+              const range = document.createRange();
+              if (parent && childIndex >= 0) {
+                range.setStart(parent, Math.min(childIndex, parent.childNodes.length));
+              } else {
+                range.selectNodeContents(root);
+                range.collapse(false);
+              }
+              range.collapse(true);
+              selection.removeAllRanges();
+              selection.addRange(range);
+            }
+            emitState();
+            return;
+          }
+          const textNode = document.createTextNode(finalText);
+          existing.replaceWith(textNode);
+          if (selection && (caretInside || caretAtBoundary)) {
             const range = document.createRange();
             range.setStart(textNode, textNode.length);
             range.collapse(true);
             selection.removeAllRanges();
             selection.addRange(range);
             lastCaretRef.current = { node: textNode, offset: textNode.length };
-          };
-          if (existing?.isConnected && root.contains(existing)) {
-            const finalText = text !== undefined ? text : (existing.textContent ?? '');
-            if (!finalText) {
-              existing.remove();
-            } else {
-              const textNode = document.createTextNode(finalText);
-              existing.replaceWith(textNode);
-              placeAfterText(textNode);
-            }
-            emitState();
-            return;
           }
-          if (text) {
-            const textNode = document.createTextNode(text);
-            root.appendChild(textNode);
-            placeAfterText(textNode);
-            emitState();
-          }
+          emitState();
         },
         insertQuote: (quote) => {
           const root = rootRef.current;

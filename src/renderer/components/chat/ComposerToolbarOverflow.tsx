@@ -82,8 +82,13 @@ export function ComposerToolbarOverflow({
       const base = materializeComposerToolbar(composerToolbar, pluginExtras);
       const targetRow = targetIndex < rows.length ? rows[targetIndex] : undefined;
       const order = base.order.filter((entry) => entry !== id);
+      // 拖到自己这一行上方时保持原位，不能因为目标项已被过滤掉就甩到末尾
       const insertAt =
-        targetRow && targetRow.id !== id ? order.indexOf(targetRow.id) : order.length;
+        targetRow === undefined
+          ? order.length
+          : targetRow.id === id
+            ? Math.min(Math.max(base.order.indexOf(id), 0), order.length)
+            : order.indexOf(targetRow.id);
       order.splice(insertAt === -1 ? order.length : insertAt, 0, id);
       setComposerToolbar({ ...base, order });
     }
@@ -210,8 +215,8 @@ export function ComposerToolbarOverflow({
                       onClick={() =>
                         setComposerToolbar(
                           isComposerToolbarPinned(composerToolbar, row.id)
-                            ? unpinComposerToolbarItem(composerToolbar, row.id)
-                            : pinComposerToolbarItem(composerToolbar, row.id)
+                            ? unpinComposerToolbarItem(composerToolbar, row.id, pluginExtras)
+                            : pinComposerToolbarItem(composerToolbar, row.id, pluginExtras)
                         )
                       }
                       className={cn(
