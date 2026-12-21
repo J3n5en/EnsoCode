@@ -717,7 +717,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     category: 'providers',
     title: 'Composer intent prediction',
     description:
-      'Suggest a likely follow-up prompt as inline ghost text in the empty composer. Press Tab to accept.'
+      'Suggest a likely follow-up prompt as inline ghost text in the empty composer. Press Tab to accept.',
   },
   {
     id: 'providers.conversation-title-summary',
