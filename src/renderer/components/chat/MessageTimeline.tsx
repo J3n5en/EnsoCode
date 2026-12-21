@@ -3,7 +3,7 @@ import {
   matchGoogleAiUltraMonthlyQuotaError,
 } from '@shared/providers/googleAiUltra';
 import { withoutQuoteBlocks } from '@shared/quoteBlock';
-import { ArrowDown, LoaderCircle } from 'lucide-react';
+import { ArrowDown, ChevronsDown, ChevronsUp, LoaderCircle } from 'lucide-react';
 import type { CSSProperties, KeyboardEvent, ReactNode, Ref } from 'react';
 import {
   Component,
@@ -44,6 +44,7 @@ import { EnsoMark } from './EnsoMark';
 import { diffFoldMotion, EMPTY_FOLD_MOTION } from './foldMotion';
 import { generationElapsedOrigin } from './generationElapsed';
 import { ChatSearchHighlightContext } from './highlightQuery';
+import { imageViewRowIds } from './imageViewCollapse';
 import { NavRail } from './NavRail';
 import { QuoteSelectionButton } from './QuoteSelectionButton';
 import {
@@ -352,6 +353,21 @@ export function MessageTimeline({
   const collapseLiveActivity = useSettingsStore((s) => s.collapseLiveActivity);
   const liveActivityFoldDelaySec = useSettingsStore((s) => s.liveActivityFoldDelaySec);
   const compact = useSettingsStore((s) => s.compactReadOnlyTools);
+  const autoExpandImageViews = useSettingsStore((s) => s.autoExpandImageViews) !== false;
+  const imageViewRows = useMemo(() => imageViewRowIds(items), [items]);
+  const toolRowOverrides = useTurnCollapseStore((s) =>
+    conversationId ? s.toolRowsByConversation[conversationId] : undefined
+  );
+  const imageDefaultCollapsed = !autoExpandImageViews;
+  const allImagesCollapsed =
+    imageViewRows.length > 0 &&
+    imageViewRows.every((id) => (toolRowOverrides?.[id] ?? imageDefaultCollapsed) === true);
+  const toggleAllImages = useCallback(() => {
+    if (!conversationId || imageViewRows.length === 0) return;
+    const targetCollapsed = !allImagesCollapsed;
+    const override = targetCollapsed === imageDefaultCollapsed ? null : targetCollapsed;
+    useTurnCollapseStore.getState().setToolRowsCollapsed(conversationId, imageViewRows, override);
+  }, [allImagesCollapsed, conversationId, imageDefaultCollapsed, imageViewRows]);
   const folded = useFoldedTimeline(items, running, expandedGroups, {
     compact,
     autoCollapseCompletedTurns: collapseCompletedTurns,
@@ -904,6 +920,21 @@ export function MessageTimeline({
           >
             <NavRail items={navItems} activeKey={activeNavKey} onJump={jumpTo} />
             {quotable && <QuoteSelectionButton containerRef={rootRef} />}
+            {conversationId && imageViewRows.length > 0 && (
+              <button
+                type="button"
+                data-enso="image-view-toggle-all"
+                onClick={toggleAllImages}
+                className="absolute top-3 right-3 z-10 inline-flex h-7 items-center gap-1 rounded-full border bg-card px-2.5 text-xs text-muted-foreground shadow-float transition-colors hover:text-foreground"
+              >
+                {allImagesCollapsed ? (
+                  <ChevronsDown className="h-3 w-3" />
+                ) : (
+                  <ChevronsUp className="h-3 w-3" />
+                )}
+                {t(allImagesCollapsed ? 'Expand all images' : 'Collapse all images')}
+              </button>
+            )}
             {items.length === 0 && !busy ? (
               <EmptyReveal className="flex h-full flex-col items-center justify-center gap-2 overflow-y-auto px-4 text-center">
                 <span className="t-stagger-line t-stagger-line--1 mb-3">

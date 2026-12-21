@@ -25,6 +25,8 @@ const SHOTS = {
   'secretary-desktop': '/tmp/image-view-timeline-secretary-desktop.png',
   'secretary-phone': '/tmp/image-view-timeline-secretary-phone.png',
   collapsed: '/tmp/image-view-timeline-collapsed.png',
+  'setting-collapsed': '/tmp/image-view-timeline-setting-collapsed.png',
+  'secretary-setting-collapsed': '/tmp/image-view-timeline-secretary-setting-collapsed.png',
 };
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
@@ -697,6 +699,77 @@ async function collapseAndRestore(cdp) {
   await waitFor(() => cdp.eval(`${count} === 2`), { timeout: 5_000, label: '再展开后图回来' });
 }
 
+/** 关闭自动展开后的整条链路：占位元信息、点占位单张展开、全部收起/全部展开、恢复默认 */
+async function verifySettingCollapse(cdp, scope, shotName) {
+  const state = () =>
+    cdp.eval(`(() => {
+      const scope = ${JSON.stringify(scope)};
+      const placeholders = [...document.querySelectorAll('[data-enso="image-view-placeholder"]')].filter(
+        (node) => node.closest('[data-enso="' + scope + '"]')
+      );
+      const toggle = document.querySelector('[data-enso="image-view-toggle-all"]');
+      return {
+        placeholders: placeholders.length,
+        text: placeholders.map((node) => node.textContent ?? '').join('|'),
+        titles: placeholders.map((node) => node.getAttribute('title') ?? ''),
+        toggle: toggle?.textContent ?? null,
+        imgs: document.querySelectorAll('img[src^="data:image/png"]').length,
+      };
+    })()`);
+  const settled = (want) =>
+    waitFor(
+      async () => {
+        const current = await state();
+        if (
+          current.placeholders === want.placeholders &&
+          current.imgs === want.imgs &&
+          current.toggle?.includes(want.toggle)
+        )
+          return current;
+        return null;
+      },
+      { timeout: 5_000, label: `${shotName} 状态 ${JSON.stringify(want)}` }
+    );
+  const click = (selector) =>
+    cdp.eval(`(() => {
+      const scope = ${JSON.stringify(scope)};
+      const global = ${JSON.stringify(selector)} === '[data-enso="image-view-toggle-all"]';
+      const node = [...document.querySelectorAll(${JSON.stringify(selector)})].find(
+        (entry) => global || entry.closest('[data-enso="' + scope + '"]')
+      );
+      node?.click();
+      return Boolean(node);
+    })()`);
+
+  await cdp.eval('window.__stores.settings.getState().setAutoExpandImageViews(false)');
+  const collapsed = await settled({ placeholders: 1, imgs: 1, toggle: '全部展开' });
+  assert.ok(collapsed.text.includes('login-shot.png'), `占位缺文件名: ${collapsed.text}`);
+  assert.ok(collapsed.text.includes('1280 × 720'), `占位缺尺寸: ${collapsed.text}`);
+  assert.ok(/\d+(?:\.\d+)?\s?(?:KB|MB|B)/.test(collapsed.text), `占位缺大小: ${collapsed.text}`);
+  assert.ok(
+    collapsed.titles.some((title) => title.includes('/tmp/login-shot.png')),
+    `占位缺路径 title: ${collapsed.titles.join(',')}`
+  );
+  await sleep(150);
+  const png = await shoot(cdp, SHOTS[shotName], DESKTOP);
+  log(`${SHOTS[shotName]} ${png.width}x${png.height}`);
+
+  assert.equal(await click('[data-enso="image-view-placeholder"]'), true);
+  await settled({ placeholders: 0, imgs: 2, toggle: '全部收起' });
+  assert.equal(await click('[data-enso="image-view-toggle-all"]'), true);
+  await settled({ placeholders: 1, imgs: 1, toggle: '全部展开' });
+  assert.equal(await click('[data-enso="image-view-toggle-all"]'), true);
+  await settled({ placeholders: 0, imgs: 2, toggle: '全部收起' });
+  await cdp.eval('window.__stores.settings.getState().setAutoExpandImageViews(true)');
+  await waitFor(
+    async () => {
+      const current = await state();
+      return current.placeholders === 0 && current.imgs === 2;
+    },
+    { timeout: 5_000, label: `${shotName} 恢复自动展开` }
+  );
+}
+
 async function main() {
   if (!existsSync(path.join(ROOT, 'package.json'))) throw new Error(`找不到仓库 ${ROOT}`);
   if (!existsSync(path.join(ROOT, 'node_modules/.bin/electron-vite'))) {
@@ -744,9 +817,14 @@ async function main() {
     await collapseAndRestore(cdp);
     rows.push(await capture(cdp, 'phone', PHONE, 'tool-row'));
     await applyViewport(cdp, DESKTOP);
+    log('普通会话：关闭自动展开 → 占位 / 单张展开 / 全部收起 / 全部展开');
+    await verifySettingCollapse(cdp, 'tool-row', 'setting-collapsed');
     log(`秘书会话项目 kind=${await activate(cdp, ids.secretary)}`);
     rows.push(await capture(cdp, 'secretary-desktop', DESKTOP, 'tool-card'));
     rows.push(await capture(cdp, 'secretary-phone', PHONE, 'tool-card'));
+    await applyViewport(cdp, DESKTOP);
+    log('秘书会话：关闭自动展开 → 占位 / 单张展开 / 全部收起 / 全部展开');
+    await verifySettingCollapse(cdp, 'tool-card', 'secretary-setting-collapsed');
     console.table(
       rows.map((row) => ({
         scene: row.name,

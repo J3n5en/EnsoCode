@@ -269,6 +269,8 @@ export interface SettingsState {
   expandLiveEdits: boolean;
   /** 推理流式输出时自动展开思考块，结束后仍收起；缺省 true，与改前行为一致 */
   expandLiveReasoning: boolean;
+  /** image_view 工具结果图到位时自动展开；缺省 true，与改前行为一致 */
+  autoExpandImageViews: boolean;
   /** 发送新消息后自动折叠历史轮次，只留最后一轮展开；缺省 false */
   autoCollapseTurns: boolean;
   /** 会话里选中文字时浮出「引用」按钮；缺省 true */
@@ -525,6 +527,7 @@ export interface SettingsState {
   setCompactReadOnlyTools: (value: boolean) => void;
   setExpandLiveEdits: (value: boolean) => void;
   setExpandLiveReasoning: (value: boolean) => void;
+  setAutoExpandImageViews: (value: boolean) => void;
   setAutoCollapseTurns: (value: boolean) => void;
   setQuoteSelectionButton: (value: boolean) => void;
   setLearnButtonEnabled: (value: boolean) => void;

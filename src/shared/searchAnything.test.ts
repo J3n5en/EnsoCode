@@ -241,6 +241,7 @@ describe('buildSettingsCatalog', () => {
     'appearance.compactReadOnlyTools',
     'appearance.expandLiveEdits',
     'appearance.expandLiveReasoning',
+    'appearance.autoExpandImageViews',
     'appearance.autoCollapseTurns',
     'appearance.collapseCompletedActivity',
     'appearance.collapseLiveActivity',

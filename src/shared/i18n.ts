@@ -814,6 +814,9 @@ export const zhTranslations: Record<string, string> = {
   'Automatically unfold diffs or written content from file modification tools while the agent is still running':
     'agent 运行中，文件修改工具的 diff 或写入内容自动展开',
   'Expand reasoning while streaming': '流式推理时自动展开',
+  'Expand image_view images automatically': '自动展开 image_view 结果图',
+  'Show images returned by the image_view tool expanded by default. Turn off to collapse them to a compact row with the file name, dimensions and size; click a row to view the full image.':
+    '默认展开 image_view 工具返回的图片。关闭后默认收成一行紧凑占位，保留文件名、尺寸和大小，点击可展开看大图。',
   'Quote button on text selection': '选中文字时显示「引用」按钮',
   'Show a floating Quote button when you select text in the conversation; click it to put the selection into the input box as a quote':
     '在会话里选中文字时浮出「引用」按钮，点击把选中内容作为引用块放进输入框',
@@ -1648,6 +1651,9 @@ export const zhTranslations: Record<string, string> = {
   'Thought process': '思考过程',
   'Collapse thinking': '收起思考过程',
   'Collapse all thinking': '收起全部思考过程',
+  'Collapse all images': '全部收起',
+  'Expand all images': '全部展开',
+  'Show image': '查看图片',
   'Thought for {{duration}}': '思考了 {{duration}}',
   'Working…': '生成中…',
   'Map the project': '梳理项目结构',

@@ -248,6 +248,8 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
   const setExpandLiveEdits = useSettingsStore((s) => s.setExpandLiveEdits);
   const expandLiveReasoning = useSettingsStore((s) => s.expandLiveReasoning);
   const setExpandLiveReasoning = useSettingsStore((s) => s.setExpandLiveReasoning);
+  const autoExpandImageViews = useSettingsStore((s) => s.autoExpandImageViews);
+  const setAutoExpandImageViews = useSettingsStore((s) => s.setAutoExpandImageViews);
   const autoCollapseTurns = useSettingsStore((s) => s.autoCollapseTurns);
   const setAutoCollapseTurns = useSettingsStore((s) => s.setAutoCollapseTurns);
   const quoteSelectionButton = useSettingsStore((s) => s.quoteSelectionButton);
@@ -328,6 +330,15 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
           )}
           checked={expandLiveReasoning}
           onChange={setExpandLiveReasoning}
+        />
+        <Toggle
+          rowId="appearance.autoExpandImageViews"
+          label={t('Expand image_view images automatically')}
+          description={t(
+            'Show images returned by the image_view tool expanded by default. Turn off to collapse them to a compact row with the file name, dimensions and size; click a row to view the full image.'
+          )}
+          checked={autoExpandImageViews}
+          onChange={setAutoExpandImageViews}
         />
         <Toggle
           rowId="appearance.autoCollapseTurns"

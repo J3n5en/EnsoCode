@@ -75,6 +75,7 @@ export const CLI_FIELD_POLICY = {
   compactReadOnlyTools: 'default',
   expandLiveEdits: 'default',
   expandLiveReasoning: 'default',
+  autoExpandImageViews: 'default',
   autoCollapseTurns: 'default',
   quoteSelectionButton: 'default',
   learnButtonEnabled: 'default',

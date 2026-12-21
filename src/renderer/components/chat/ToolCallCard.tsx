@@ -19,7 +19,7 @@ import { useSettingsStore } from '@/stores/settings';
 import { CopyButton } from './CopyButton';
 import { Markdown } from './Markdown';
 import { StepDot } from './StepNode';
-import { ToolImagePreview } from './ToolImagePreview';
+import { ImageViewPlaceholder, ToolImagePreview } from './ToolImagePreview';
 import { useRowCollapseMemory } from './toolRowCollapse';
 
 type ToolItem = Extract<TimelineItem, { kind: 'tool' }>;
@@ -28,12 +28,37 @@ type ToolItem = Extract<TimelineItem, { kind: 'tool' }>;
 const showsImage = (card: ToolCardView): boolean =>
   card.blocks.some((block) => block.kind === 'image');
 
+/** 秘书卡片里 image_view 收起占位：文件名来自图块，尺寸/大小来自 kv 行（路径行只做 title） */
+function imageViewCardPlaceholderInfo(card: ToolCardView): {
+  name: string;
+  meta: string[];
+  title?: string;
+} {
+  const image = card.blocks.find((block) => block.kind === 'image');
+  const kv = card.blocks.find((block) => block.kind === 'kv');
+  const meta: string[] = [];
+  let title: string | undefined;
+  if (kv) {
+    for (const row of kv.rows) {
+      if (row.display === 'path') title = row.value;
+      else meta.push(row.value);
+    }
+  }
+  const name = (image?.kind === 'image' ? image.alt : undefined) ?? card.title;
+  return { name, meta, ...(title ? { title } : {}) };
+}
+
 /**
  * shown 变真时展开一次（直播里结果后到也算）；用户收起后不再自己打开。
  * 收起选择记在 store 里：卡片重挂、时间线重建、renderer 重载后仍然生效。
  */
-function useOpenWhen(shown: boolean, conversationId: string | undefined, rowKey: string) {
-  const { collapsed, remember } = useRowCollapseMemory(conversationId, rowKey);
+function useOpenWhen(
+  shown: boolean,
+  conversationId: string | undefined,
+  rowKey: string,
+  defaultCollapsed = false
+) {
+  const { collapsed, remember } = useRowCollapseMemory(conversationId, rowKey, defaultCollapsed);
   const [open, setOpen] = useState(shown && !collapsed);
   useEffect(() => {
     if (collapsed) setOpen(false);
@@ -116,8 +141,16 @@ export function ToolCallCards({
   });
   const state = aggregateState(present.cards.map((card) => card.state));
   const rowId = item.toolCallId ?? item.key;
+  const autoExpandImageViews = useSettingsStore((s) => s.autoExpandImageViews) !== false;
+  const defaultCollapsed =
+    item.name === 'image_view' && item.state === 'ok' && !autoExpandImageViews;
   // 和普通工具行一样默认收成一行，点开才看详情；带图的默认展开
-  const [open, toggleOpen] = useOpenWhen(present.cards.some(showsImage), conversationId, rowId);
+  const [open, toggleOpen] = useOpenWhen(
+    present.cards.some(showsImage),
+    conversationId,
+    rowId,
+    defaultCollapsed
+  );
   const single = present.grouped ? null : (present.cards[0] ?? null);
   return (
     <div
@@ -147,6 +180,14 @@ export function ToolCallCards({
           )}
         />
       </button>
+      {!open &&
+      single &&
+      single.name === 'image_view' &&
+      single.blocks.some((block) => block.kind === 'image') ? (
+        <div className={cn('mt-1 mb-1.5', framed ? 'ml-5' : 'pl-5')}>
+          <ImageViewPlaceholder {...imageViewCardPlaceholderInfo(single)} onExpand={toggleOpen} />
+        </div>
+      ) : null}
       {open && present.grouped
         ? present.cards.map((card, index) => (
             <NestedCard
@@ -158,6 +199,7 @@ export function ToolCallCards({
               framed={framed}
               conversationId={conversationId}
               rowId={`${rowId}#${index}`}
+              defaultCollapsed={defaultCollapsed}
             />
           ))
         : null}
@@ -198,6 +240,7 @@ function NestedCard({
   framed,
   conversationId,
   rowId,
+  defaultCollapsed,
 }: {
   card: ToolCardView;
   known: Record<string, { title?: string } | undefined>;
@@ -205,8 +248,9 @@ function NestedCard({
   framed: boolean;
   conversationId?: string;
   rowId: string;
+  defaultCollapsed: boolean;
 }) {
-  const [open, toggleOpen] = useOpenWhen(showsImage(card), conversationId, rowId);
+  const [open, toggleOpen] = useOpenWhen(showsImage(card), conversationId, rowId, defaultCollapsed);
   return (
     <div className="pl-5">
       <button
@@ -227,6 +271,10 @@ function NestedCard({
       </button>
       {open ? (
         <CardDetails card={card} known={known} onOpen={onOpen} framed={framed} nested />
+      ) : card.name === 'image_view' && card.blocks.some((block) => block.kind === 'image') ? (
+        <div className="mt-1 mb-1.5">
+          <ImageViewPlaceholder {...imageViewCardPlaceholderInfo(card)} onExpand={toggleOpen} />
+        </div>
       ) : null}
     </div>
   );

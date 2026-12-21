@@ -137,6 +137,7 @@ describe('拆分后的旧深链', () => {
     ['appearance.compactReadOnlyTools', 'conversation'],
     ['appearance.expandLiveEdits', 'conversation'],
     ['appearance.expandLiveReasoning', 'conversation'],
+    ['appearance.autoExpandImageViews', 'conversation'],
     ['appearance.autoCollapseTurns', 'conversation'],
     ['appearance.quoteSelectionButton', 'conversation'],
     ['appearance.collapseCompletedActivity', 'conversation'],
