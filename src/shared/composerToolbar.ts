@@ -16,19 +16,26 @@ export const COMPOSER_TOOLBAR_ITEM_IDS = [
 
 export type ComposerToolbarItemId = (typeof COMPOSER_TOOLBAR_ITEM_IDS)[number];
 
+/** 插件挂点条目：`plugin:<pluginId>`（同一插件有多个输入框挂点时加 `:<序号>`） */
+export type ComposerToolbarPluginKey = `plugin:${string}`;
+
+export type ComposerToolbarActionId = ComposerToolbarItemId | ComposerToolbarPluginKey;
+
 /** `spacer`，或 `spacer-` 加数字。编辑器插入的是 `spacer` 与 `spacer-2`…`spacer-5`。 */
 export type ComposerToolbarSpacerKey = 'spacer' | `spacer-${number}`;
 
-export type ComposerToolbarEntry = ComposerToolbarItemId | ComposerToolbarSpacerKey;
+export type ComposerToolbarEntry = ComposerToolbarActionId | ComposerToolbarSpacerKey;
 
 export const COMPOSER_TOOLBAR_MAX_SPACERS = 5;
 
 const SPACER_KEY = /^spacer(-\d+)?$/;
+const PLUGIN_KEY = /^plugin:[a-z][a-z0-9]*(\.[a-z0-9]+)+(?::[1-9]\d*)?$/;
+const MAX_PLUGIN_KEY_CHARS = 64;
 const SPACER_INSERT_KEYS = ['spacer', 'spacer-2', 'spacer-3', 'spacer-4', 'spacer-5'] as const;
 
 export interface ComposerToolbarSettings {
   order: ComposerToolbarEntry[];
-  pinned: ComposerToolbarItemId[];
+  pinned: ComposerToolbarActionId[];
 }
 
 /** 默认顺序：预设、分支、Plan、权限、模型、复盘、添加图片 */
@@ -47,26 +54,36 @@ function isItemId(value: unknown): value is ComposerToolbarItemId {
   return (COMPOSER_TOOLBAR_ITEM_IDS as readonly unknown[]).includes(value);
 }
 
+export function isPluginToolbarKey(value: unknown): value is ComposerToolbarPluginKey {
+  return (
+    typeof value === 'string' && value.length <= MAX_PLUGIN_KEY_CHARS && PLUGIN_KEY.test(value)
+  );
+}
+
+export function isToolbarActionId(value: unknown): value is ComposerToolbarActionId {
+  return isItemId(value) || isPluginToolbarKey(value);
+}
+
 export function isSpacerKey(value: unknown): value is ComposerToolbarSpacerKey {
   return typeof value === 'string' && SPACER_KEY.test(value);
 }
 
-function normalizePinned(value: unknown): ComposerToolbarItemId[] {
+function normalizePinned(value: unknown): ComposerToolbarActionId[] {
   if (!Array.isArray(value)) return [];
-  const seen = new Set<ComposerToolbarItemId>();
+  const seen = new Set<ComposerToolbarActionId>();
   for (const entry of value) {
-    if (isItemId(entry) && !seen.has(entry)) seen.add(entry);
+    if (isToolbarActionId(entry) && !seen.has(entry)) seen.add(entry);
   }
   return [...seen];
 }
 
 function normalizeOrder(value: unknown): ComposerToolbarEntry[] {
-  const seenItems = new Set<ComposerToolbarItemId>();
+  const seenItems = new Set<ComposerToolbarActionId>();
   const seenSpacers = new Set<string>();
   const order: ComposerToolbarEntry[] = [];
   if (Array.isArray(value)) {
     for (const entry of value) {
-      if (isItemId(entry)) {
+      if (isToolbarActionId(entry)) {
         if (seenItems.has(entry)) continue;
         seenItems.add(entry);
         order.push(entry);
@@ -84,7 +101,7 @@ function normalizeOrder(value: unknown): ComposerToolbarEntry[] {
   return order;
 }
 
-/** 宽容归一化（本地 store / 热更新路径）：未知 id 丢弃，order 补齐漏掉的 id */
+/** 宽容归一化（本地 store / 热更新路径）：未知 id 丢弃，order 补齐漏掉的内置 id */
 export function normalizeComposerToolbar(value: unknown): ComposerToolbarSettings {
   const record =
     value && typeof value === 'object' && !Array.isArray(value)
@@ -99,20 +116,71 @@ export function normalizeComposerToolbar(value: unknown): ComposerToolbarSetting
   return { order: normalizeOrder(record.order), pinned: normalizePinned(record.pinned) };
 }
 
+/** 插件按钮从未排过序时默认固定在工具行，一旦写入 order 后完全按 pinned 决定 */
+export function isComposerToolbarPinned(
+  settings: ComposerToolbarSettings,
+  id: ComposerToolbarActionId
+): boolean {
+  if (settings.pinned.includes(id)) return true;
+  return isPluginToolbarKey(id) && !settings.order.includes(id);
+}
+
+export interface ComposerToolbarPluginExtras {
+  left?: readonly ComposerToolbarPluginKey[];
+  right?: readonly ComposerToolbarPluginKey[];
+}
+
+/** 把尚未排过序的活跃插件挂点按左右默认位置拼进有效顺序 */
+export function resolveComposerToolbarOrder(
+  settings: ComposerToolbarSettings,
+  extras?: ComposerToolbarPluginExtras
+): ComposerToolbarEntry[] {
+  const inOrder = new Set<ComposerToolbarEntry>(settings.order);
+  const left = (extras?.left ?? []).filter((key) => !inOrder.has(key));
+  const right = (extras?.right ?? []).filter((key) => !inOrder.has(key));
+  if (left.length === 0 && right.length === 0) return settings.order;
+  return [...left, ...settings.order, ...right];
+}
+
+/** 修改排序或插 spacer 前，把尚未入表的活跃插件按当前默认固定状态落进 order/pinned */
+export function materializeComposerToolbar(
+  settings: ComposerToolbarSettings,
+  extras?: ComposerToolbarPluginExtras
+): ComposerToolbarSettings {
+  const inOrder = new Set<ComposerToolbarEntry>(settings.order);
+  const left = (extras?.left ?? []).filter((key) => !inOrder.has(key));
+  const right = (extras?.right ?? []).filter((key) => !inOrder.has(key));
+  if (left.length === 0 && right.length === 0) return settings;
+  const pinned = [...settings.pinned];
+  for (const key of [...left, ...right]) {
+    if (!pinned.includes(key)) pinned.push(key);
+  }
+  return { order: [...left, ...settings.order, ...right], pinned };
+}
+
 export function pinComposerToolbarItem(
   settings: ComposerToolbarSettings,
-  id: ComposerToolbarItemId
+  id: ComposerToolbarActionId,
+  extras?: ComposerToolbarPluginExtras
 ): ComposerToolbarSettings {
-  if (settings.pinned.includes(id)) return settings;
-  return { order: settings.order, pinned: [...settings.pinned, id] };
+  const base = extras ? materializeComposerToolbar(settings, extras) : settings;
+  const order = base.order.includes(id) ? base.order : [...base.order, id];
+  const pinned = base.pinned.includes(id) ? base.pinned : [...base.pinned, id];
+  if (order === settings.order && pinned === settings.pinned) return settings;
+  return { order, pinned };
 }
 
 export function unpinComposerToolbarItem(
   settings: ComposerToolbarSettings,
-  id: ComposerToolbarItemId
+  id: ComposerToolbarActionId,
+  extras?: ComposerToolbarPluginExtras
 ): ComposerToolbarSettings {
-  if (!settings.pinned.includes(id)) return settings;
-  return { order: settings.order, pinned: settings.pinned.filter((entry) => entry !== id) };
+  const base = extras ? materializeComposerToolbar(settings, extras) : settings;
+  const order = base.order.includes(id) ? base.order : [...base.order, id];
+  const pinned = base.pinned.filter((entry) => entry !== id);
+  if (order === settings.order && pinned.length === settings.pinned.length && base === settings)
+    return settings;
+  return { order, pinned };
 }
 
 /** 把条目移到 order 的目标下标（拖拽排序落点），未知条目或越界下标原样返回 */
@@ -159,7 +227,7 @@ function isStoredOrder(list: unknown): boolean {
   let spacers = 0;
   for (const entry of list) {
     if (typeof entry !== 'string' || seen.has(entry)) return false;
-    if (isItemId(entry)) {
+    if (isToolbarActionId(entry)) {
       seen.add(entry);
       continue;
     }
@@ -173,7 +241,7 @@ function isStoredOrder(list: unknown): boolean {
 
 function isStoredPinned(list: unknown): boolean {
   if (!Array.isArray(list)) return false;
-  if (list.some((entry) => !isItemId(entry))) return false;
+  if (list.some((entry) => !isToolbarActionId(entry))) return false;
   return new Set(list).size === list.length;
 }
 

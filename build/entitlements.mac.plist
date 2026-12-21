@@ -11,5 +11,8 @@
     <!-- computer 工具经 osascript 让 System Events 激活窗口 -->
     <key>com.apple.security.automation.apple-events</key>
     <true/>
+    <!-- 语音输入插件录音 -->
+    <key>com.apple.security.device.audio-input</key>
+    <true/>
   </dict>
 </plist>

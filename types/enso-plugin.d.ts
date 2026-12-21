@@ -699,6 +699,8 @@ export interface EnsoMain {
   net: { fetch: EnsoHostApi['net.fetch'] };
   ui: {
     notify: EnsoHostApi['ui.notify'];
+    /** 推一条事件给本插件的渲染模块（`ui.js` 的 `enso.on`）与已打开的侧栏页面；需要 `ui.slot` 或 `ui.view` */
+    emit: EnsoHostApi['ui.viewEvent'];
     /** 推给本插件已打开的侧栏页面；页面用 `enso.on` 订阅。需要 `ui.view`，不需要用户手势 */
     view: {
       emit: EnsoHostApi['ui.viewEvent'];
@@ -774,10 +776,16 @@ export interface EnsoUi {
   React: typeof React;
   slots: { register(registration: EnsoSlotRegistration): EnsoDisposable };
   dispatch(action: 'plugin.call', payload: { method: string; args?: unknown }): Promise<unknown>;
+  /** 订阅 `main.mjs` 通过 `enso.ui.emit` 推来的事件；卸载时自动取消 */
+  on(name: string, listener: (data: unknown) => void): EnsoDisposable;
   composer?: {
     readDraft: EnsoHostApi['composer.readDraft'];
     insertText: EnsoHostApi['composer.insertText'];
     replaceDraft: EnsoHostApi['composer.replaceDraft'];
+    /** 在光标处创建或原位更新一段流式文本（保留 @ 引用与光标） */
+    setLiveText: (input: { id: string; text: string }) => Promise<EnsoDraftRev>;
+    /** 定稿并解包流式文本为普通纯文本；传空串可撤销 */
+    commitLiveText: (input: { id: string; text?: string }) => Promise<EnsoDraftRev>;
   };
 }
 

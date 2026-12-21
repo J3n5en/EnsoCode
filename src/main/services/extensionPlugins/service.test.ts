@@ -20,6 +20,7 @@ import { ScheduleRunStore } from './scheduleRuns';
 import {
   ExtensionPluginService,
   type ExtensionPluginServiceOptions,
+  isStreamingUiMethod,
   uiCallTimeout,
 } from './service';
 
@@ -2622,7 +2623,12 @@ describe('插件运行期收敛', () => {
 
 describe('uiCallTimeout', () => {
   const parsed = {
-    contributes: { methods: [{ name: 'enhance', timeoutMs: 90_000 }] },
+    contributes: {
+      methods: [
+        { name: 'enhance', timeoutMs: 90_000 },
+        { name: 'pushAudio', timeoutMs: 2_000, streaming: true },
+      ],
+    },
   } as Parameters<typeof uiCallTimeout>[0];
 
   it('渲染方法按清单声明的超时，未声明的仍是 2 秒；命令 60 秒', () => {
@@ -2630,6 +2636,9 @@ describe('uiCallTimeout', () => {
     expect(uiCallTimeout(parsed, 'renderer.call', { method: 'other' })).toBe(2_000);
     expect(uiCallTimeout(parsed, 'trigger.candidates', { name: 'enhance' })).toBe(2_000);
     expect(uiCallTimeout(parsed, 'command.run', { id: 'x' })).toBe(60_000);
+    expect(isStreamingUiMethod(parsed, 'renderer.call', { method: 'pushAudio' })).toBe(true);
+    expect(isStreamingUiMethod(parsed, 'renderer.call', { method: 'enhance' })).toBe(false);
+    expect(isStreamingUiMethod(parsed, 'command.run', { id: 'pushAudio' })).toBe(false);
   });
 });
 

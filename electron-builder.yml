@@ -96,6 +96,7 @@ mac:
   entitlementsInherit: build/entitlements.mac.plist
   extendInfo:
     NSAppleEventsUsageDescription: EnsoCode uses Apple Events to activate app windows for the computer tool.
+    NSMicrophoneUsageDescription: EnsoCode uses the microphone for voice input plugins.
     CFBundleDocumentTypes:
       - CFBundleTypeName: Folder
         CFBundleTypeRole: Viewer

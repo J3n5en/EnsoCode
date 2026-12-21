@@ -68,6 +68,10 @@ export interface MentionEditorHandle {
   insertFileChip(path: string, label?: string): void;
   /** 在光标处插入纯文本 */
   insertText(text: string): void;
+  /** 在光标处创建或原位更新一段流式文本（保留 @ 引用与光标，定稿前由 token 追踪） */
+  setLiveText(token: string, text: string): boolean;
+  /** 结束流式文本并解包为普通纯文本；传入 text 时用它定稿，空串则移除 */
+  commitLiveText(token: string, text?: string): void;
   /** 在末尾追加选中文本引用块（默认折叠），光标落到其后 */
   insertQuote(quote: QuoteSegment): void;
   /** 活动 @ token 首字符的视口矩形，给 mention 弹窗锚点用 */
@@ -768,6 +772,8 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     /** 最近一次落在编辑器内文本节点上的光标，选区被 IME 推出去时用它拉回 */
     const lastCaretRef = useRef<{ node: Text; offset: number } | null>(null);
     const dismissedRef = useRef<DismissedToken | null>(null);
+    /** 插件流式上屏的活跃锚点，按 token 原位更新而不破坏周边 @ 卡片 */
+    const liveSpansRef = useRef(new Map<string, HTMLSpanElement>());
 
     const syncEmptyAttr = useCallback((root: HTMLElement) => {
       root.dataset.empty =
@@ -1031,6 +1037,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         setSegments: (segments) => {
           const root = rootRef.current;
           if (!root) return;
+          liveSpansRef.current.clear();
           clearContentNodes(root);
           for (const segment of segments) {
             if (segment.type === 'text') {
@@ -1044,6 +1051,7 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         clear: () => {
           const root = rootRef.current;
           if (!root) return;
+          liveSpansRef.current.clear();
           clearContentNodes(root);
           emitState();
         },
@@ -1103,6 +1111,104 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
         },
         insertText: (text) => {
           insertNodeAtCaret(() => document.createTextNode(text), false);
+        },
+        setLiveText: (token, text) => {
+          const root = rootRef.current;
+          if (!root) return false;
+          const placeCaretAtLiveEnd = (node: Text | HTMLSpanElement) => {
+            const selection = window.getSelection();
+            if (!selection) return;
+            const range = document.createRange();
+            if (node.nodeType === Node.TEXT_NODE) {
+              const textNode = node as Text;
+              range.setStart(textNode, textNode.length);
+              lastCaretRef.current = { node: textNode, offset: textNode.length };
+            } else {
+              range.setStartAfter(node);
+            }
+            range.collapse(true);
+            selection.removeAllRanges();
+            selection.addRange(range);
+          };
+          const existing = liveSpansRef.current.get(token);
+          if (existing?.isConnected && root.contains(existing)) {
+            existing.textContent = text;
+            const child = existing.firstChild;
+            placeCaretAtLiveEnd(child?.nodeType === Node.TEXT_NODE ? (child as Text) : existing);
+            emitState();
+            return true;
+          }
+          liveSpansRef.current.delete(token);
+          if (!text) return false;
+          const span = document.createElement('span');
+          span.dataset.pluginLive = '1';
+          const textNode = document.createTextNode(text);
+          span.appendChild(textNode);
+          const selection = window.getSelection();
+          let inserted = false;
+          if (selection && selection.rangeCount > 0) {
+            const selRange = selection.getRangeAt(0);
+            const container = selRange.startContainer;
+            if (container === root || root.contains(container)) {
+              const range = selRange.cloneRange();
+              const chipEl =
+                container instanceof HTMLElement
+                  ? container.closest<HTMLElement>('[contenteditable="false"]')
+                  : container.parentElement?.closest<HTMLElement>('[contenteditable="false"]');
+              if (chipEl && root.contains(chipEl)) {
+                range.setStartAfter(chipEl);
+                range.collapse(true);
+              } else if (container === root && range.startOffset < prefixChildCount(root)) {
+                range.setStart(root, prefixChildCount(root));
+                range.collapse(true);
+              } else if (!range.collapsed) {
+                range.deleteContents();
+              }
+              range.insertNode(span);
+              inserted = true;
+            }
+          }
+          if (!inserted) {
+            root.appendChild(span);
+          }
+          liveSpansRef.current.set(token, span);
+          placeCaretAtLiveEnd(textNode);
+          emitState();
+          return true;
+        },
+        commitLiveText: (token, text) => {
+          const root = rootRef.current;
+          if (!root) return;
+          const existing = liveSpansRef.current.get(token);
+          liveSpansRef.current.delete(token);
+          const placeAfterText = (textNode: Text) => {
+            const selection = window.getSelection();
+            if (!selection) return;
+            const range = document.createRange();
+            range.setStart(textNode, textNode.length);
+            range.collapse(true);
+            selection.removeAllRanges();
+            selection.addRange(range);
+            lastCaretRef.current = { node: textNode, offset: textNode.length };
+          };
+          if (existing?.isConnected && root.contains(existing)) {
+            const finalText = text !== undefined ? text : (existing.textContent ?? '');
+            if (!finalText) {
+              existing.remove();
+            } else {
+              const textNode = document.createTextNode(finalText);
+              existing.replaceWith(textNode);
+              placeAfterText(textNode);
+            }
+            emitState();
+            return;
+          }
+          if (text) {
+            const textNode = document.createTextNode(text);
+            root.appendChild(textNode);
+            placeAfterText(textNode);
+            emitState();
+          }
         },
         insertQuote: (quote) => {
           const root = rootRef.current;
