@@ -311,8 +311,8 @@ describe('memory IPC (Memory v2)', () => {
     expect(preview.deleted).toEqual([
       { id: 'proj:p1/decisions/stale.md', title: 'Stale', spaceId: 'proj:p1', role: 'target' },
     ]);
-    expect(
-      await invoke(IPC_CHANNELS.MEMORY_DELETE, TRUSTED, 'proj:p1/decisions/stale.md')
-    ).toEqual({ ok: true });
+    expect(await invoke(IPC_CHANNELS.MEMORY_DELETE, TRUSTED, 'proj:p1/decisions/stale.md')).toEqual(
+      { ok: true }
+    );
   });
 });
