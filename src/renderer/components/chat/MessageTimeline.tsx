@@ -44,7 +44,7 @@ import { EnsoMark } from './EnsoMark';
 import { diffFoldMotion, EMPTY_FOLD_MOTION } from './foldMotion';
 import { generationElapsedOrigin } from './generationElapsed';
 import { ChatSearchHighlightContext } from './highlightQuery';
-import { imageViewRowIds } from './imageViewCollapse';
+import { allImageViewCollapsed, imageViewCollapseTargets } from './imageViewCollapse';
 import { NavRail } from './NavRail';
 import { QuoteSelectionButton } from './QuoteSelectionButton';
 import {
@@ -354,20 +354,10 @@ export function MessageTimeline({
   const liveActivityFoldDelaySec = useSettingsStore((s) => s.liveActivityFoldDelaySec);
   const compact = useSettingsStore((s) => s.compactReadOnlyTools);
   const autoExpandImageViews = useSettingsStore((s) => s.autoExpandImageViews) !== false;
-  const imageViewRows = useMemo(() => imageViewRowIds(items), [items]);
   const toolRowOverrides = useTurnCollapseStore((s) =>
     conversationId ? s.toolRowsByConversation[conversationId] : undefined
   );
   const imageDefaultCollapsed = !autoExpandImageViews;
-  const allImagesCollapsed =
-    imageViewRows.length > 0 &&
-    imageViewRows.every((id) => (toolRowOverrides?.[id] ?? imageDefaultCollapsed) === true);
-  const toggleAllImages = useCallback(() => {
-    if (!conversationId || imageViewRows.length === 0) return;
-    const targetCollapsed = !allImagesCollapsed;
-    const override = targetCollapsed === imageDefaultCollapsed ? null : targetCollapsed;
-    useTurnCollapseStore.getState().setToolRowsCollapsed(conversationId, imageViewRows, override);
-  }, [allImagesCollapsed, conversationId, imageDefaultCollapsed, imageViewRows]);
   const folded = useFoldedTimeline(items, running, expandedGroups, {
     compact,
     autoCollapseCompletedTurns: collapseCompletedTurns,
@@ -380,6 +370,26 @@ export function MessageTimeline({
     // 必须与 TimelineRow 的卡片判断同源：卡片不进过程组，工具行照旧折
     readableToolCards: secretaryChat,
   });
+  const imageViewTargets = useMemo(
+    () => imageViewCollapseTargets(folded, imageDefaultCollapsed),
+    [folded, imageDefaultCollapsed]
+  );
+  const allImagesCollapsed = allImageViewCollapsed(imageViewTargets, toolRowOverrides);
+  const toggleAllImages = useCallback(() => {
+    if (!conversationId || imageViewTargets.length === 0) return;
+    const targetCollapsed = !allImagesCollapsed;
+    const byOverride = new Map<boolean | null, string[]>();
+    for (const target of imageViewTargets) {
+      const override = targetCollapsed === target.defaultCollapsed ? null : targetCollapsed;
+      const ids = byOverride.get(override) ?? [];
+      ids.push(target.id);
+      byOverride.set(override, ids);
+    }
+    const store = useTurnCollapseStore.getState();
+    for (const [override, ids] of byOverride) {
+      store.setToolRowsCollapsed(conversationId, ids, override);
+    }
+  }, [allImagesCollapsed, conversationId, imageViewTargets]);
   // 探后折叠组动效：渲染期读上一帧 DOM 量折前跨度（提交后旧行已卸载）
   const foldMotionRef = useRef({
     state: EMPTY_FOLD_MOTION,
@@ -920,7 +930,7 @@ export function MessageTimeline({
           >
             <NavRail items={navItems} activeKey={activeNavKey} onJump={jumpTo} />
             {quotable && <QuoteSelectionButton containerRef={rootRef} />}
-            {conversationId && imageViewRows.length > 0 && (
+            {conversationId && imageViewTargets.length > 0 && (
               <button
                 type="button"
                 data-enso="image-view-toggle-all"

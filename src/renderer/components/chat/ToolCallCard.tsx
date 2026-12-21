@@ -199,7 +199,6 @@ export function ToolCallCards({
               framed={framed}
               conversationId={conversationId}
               rowId={`${rowId}#${index}`}
-              defaultCollapsed={defaultCollapsed}
             />
           ))
         : null}
@@ -240,7 +239,6 @@ function NestedCard({
   framed,
   conversationId,
   rowId,
-  defaultCollapsed,
 }: {
   card: ToolCardView;
   known: Record<string, { title?: string } | undefined>;
@@ -248,8 +246,10 @@ function NestedCard({
   framed: boolean;
   conversationId?: string;
   rowId: string;
-  defaultCollapsed: boolean;
 }) {
+  const autoExpandImageViews = useSettingsStore((s) => s.autoExpandImageViews) !== false;
+  const defaultCollapsed =
+    card.name === 'image_view' && card.state === 'ok' && !autoExpandImageViews;
   const [open, toggleOpen] = useOpenWhen(showsImage(card), conversationId, rowId, defaultCollapsed);
   return (
     <div className="pl-5">

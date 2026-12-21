@@ -5,7 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildTimeline, foldTimeline, type TimelineItem } from '@/stores/sessions/timeline';
 import { useTurnCollapseStore } from '@/stores/turnCollapse';
-import { imageViewRowIds } from './imageViewCollapse';
+import { imageViewCollapseTargets } from './imageViewCollapse';
 import { MessageTimeline } from './MessageTimeline';
 
 const settings = {
@@ -74,7 +74,7 @@ const messages = [
   { role: 'assistant', content: [{ type: 'text', text: '看完了' }], stopReason: 'stop' },
 ] as unknown as ProjectedMessage[];
 const items = buildTimeline(messages, false);
-const rowIds = imageViewRowIds(items);
+const rowIds = imageViewCollapseTargets(items, true).map((target) => target.id);
 const secretaryMessages = (firstError: boolean) =>
   [
     { role: 'user', content: [{ type: 'text', text: '看看这几张图' }] },
@@ -159,10 +159,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const render = (
-  rows: TimelineItem[] = items,
-  secretarySession = false
-) =>
+const render = (rows: TimelineItem[] = items, secretarySession = false) =>
   act(async () =>
     root.render(
       createElement(MessageTimeline, {
