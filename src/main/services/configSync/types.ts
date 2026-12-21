@@ -165,6 +165,7 @@ export interface ConfigSyncState {
   compactReadOnlyTools?: boolean;
   expandLiveEdits?: boolean;
   expandLiveReasoning?: boolean;
+  autoExpandImageViews?: boolean;
   autoCollapseTurns?: boolean;
   quoteSelectionButton?: boolean;
   reminderBarVisible?: boolean;

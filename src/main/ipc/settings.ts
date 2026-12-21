@@ -124,6 +124,7 @@ export const SETTINGS_STATE_FIELDS = [
   'compactReadOnlyTools',
   'expandLiveEdits',
   'expandLiveReasoning',
+  'autoExpandImageViews',
   'autoCollapseTurns',
   'quoteSelectionButton',
   'learnButtonEnabled',

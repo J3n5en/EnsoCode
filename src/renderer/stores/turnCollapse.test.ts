@@ -117,12 +117,32 @@ describe('轮次折叠默认值的首帧快照', () => {
 describe('带图工具行的收起选择', () => {
   const rows = (conversationId: string) => store().toolRowsByConversation[conversationId] ?? {};
 
-  it('收起记一笔、重新点开清掉，会话之间互不影响', () => {
+  it('收起记 true、展开记 false、清覆盖传 null，会话之间互不影响', () => {
     store().setToolRowCollapsed('c1', 'call-a', true);
     expect(rows('c1')).toEqual({ 'call-a': true });
     expect(rows('c2')).toEqual({});
 
     store().setToolRowCollapsed('c1', 'call-a', false);
+    expect(rows('c1')).toEqual({ 'call-a': false });
+
+    store().setToolRowCollapsed('c1', 'call-a', null);
+    expect(rows('c1')).toEqual({});
+  });
+
+  it('批量收起/展开一次写入，空列表和无变化都不换引用', () => {
+    const before = store().toolRowsByConversation;
+    store().setToolRowsCollapsed('c1', [], true);
+    store().setToolRowsCollapsed('c1', ['call-a', 'call-b'], true);
+    expect(rows('c1')).toEqual({ 'call-a': true, 'call-b': true });
+    expect(store().toolRowsByConversation).not.toBe(before);
+
+    const afterCollapse = store().toolRowsByConversation;
+    store().setToolRowsCollapsed('c1', ['call-a', 'call-b'], true);
+    expect(store().toolRowsByConversation).toBe(afterCollapse);
+
+    store().setToolRowsCollapsed('c1', ['call-a', 'call-b'], false);
+    expect(rows('c1')).toEqual({ 'call-a': false, 'call-b': false });
+    store().setToolRowsCollapsed('c1', ['call-a', 'call-b'], null);
     expect(rows('c1')).toEqual({});
   });
 

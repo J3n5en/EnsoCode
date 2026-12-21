@@ -159,6 +159,7 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   compactReadOnlyTools: { mode: 'portable' },
   expandLiveEdits: { mode: 'portable' },
   expandLiveReasoning: { mode: 'portable' },
+  autoExpandImageViews: { mode: 'portable' },
   autoCollapseTurns: { mode: 'portable' },
   quoteSelectionButton: { mode: 'portable' },
   learnButtonEnabled: { mode: 'portable' },

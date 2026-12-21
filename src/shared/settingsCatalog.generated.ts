@@ -44,6 +44,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
       'After you send a new message, fold earlier turns down to the question, timestamp and duration; the latest turn stays expanded',
   },
   {
+    id: 'appearance.autoExpandImageViews',
+    category: 'conversation',
+    title: 'Expand image_view images automatically',
+    description:
+      'Show images returned by the image_view tool expanded by default. Turn off to collapse them to a compact row with the file name, dimensions and size; click a row to view the full image.',
+  },
+  {
     id: 'appearance.background-image',
     category: 'appearance',
     title: 'Background image',

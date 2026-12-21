@@ -3,7 +3,7 @@ import {
   matchGoogleAiUltraMonthlyQuotaError,
 } from '@shared/providers/googleAiUltra';
 import { withoutQuoteBlocks } from '@shared/quoteBlock';
-import { ArrowDown, LoaderCircle } from 'lucide-react';
+import { ArrowDown, ChevronsDown, ChevronsUp, LoaderCircle } from 'lucide-react';
 import type { CSSProperties, KeyboardEvent, ReactNode, Ref } from 'react';
 import {
   Component,
@@ -44,6 +44,7 @@ import { EnsoMark } from './EnsoMark';
 import { diffFoldMotion, EMPTY_FOLD_MOTION } from './foldMotion';
 import { generationElapsedOrigin } from './generationElapsed';
 import { ChatSearchHighlightContext } from './highlightQuery';
+import { allImageViewCollapsed, imageViewCollapseTargets } from './imageViewCollapse';
 import { NavRail } from './NavRail';
 import { QuoteSelectionButton } from './QuoteSelectionButton';
 import {
@@ -352,6 +353,11 @@ export function MessageTimeline({
   const collapseLiveActivity = useSettingsStore((s) => s.collapseLiveActivity);
   const liveActivityFoldDelaySec = useSettingsStore((s) => s.liveActivityFoldDelaySec);
   const compact = useSettingsStore((s) => s.compactReadOnlyTools);
+  const autoExpandImageViews = useSettingsStore((s) => s.autoExpandImageViews) !== false;
+  const toolRowOverrides = useTurnCollapseStore((s) =>
+    conversationId ? s.toolRowsByConversation[conversationId] : undefined
+  );
+  const imageDefaultCollapsed = !autoExpandImageViews;
   const folded = useFoldedTimeline(items, running, expandedGroups, {
     compact,
     autoCollapseCompletedTurns: collapseCompletedTurns,
@@ -364,6 +370,26 @@ export function MessageTimeline({
     // 必须与 TimelineRow 的卡片判断同源：卡片不进过程组，工具行照旧折
     readableToolCards: secretaryChat,
   });
+  const imageViewTargets = useMemo(
+    () => imageViewCollapseTargets(folded, imageDefaultCollapsed),
+    [folded, imageDefaultCollapsed]
+  );
+  const allImagesCollapsed = allImageViewCollapsed(imageViewTargets, toolRowOverrides);
+  const toggleAllImages = useCallback(() => {
+    if (!conversationId || imageViewTargets.length === 0) return;
+    const targetCollapsed = !allImagesCollapsed;
+    const byOverride = new Map<boolean | null, string[]>();
+    for (const target of imageViewTargets) {
+      const override = targetCollapsed === target.defaultCollapsed ? null : targetCollapsed;
+      const ids = byOverride.get(override) ?? [];
+      ids.push(target.id);
+      byOverride.set(override, ids);
+    }
+    const store = useTurnCollapseStore.getState();
+    for (const [override, ids] of byOverride) {
+      store.setToolRowsCollapsed(conversationId, ids, override);
+    }
+  }, [allImagesCollapsed, conversationId, imageViewTargets]);
   // 探后折叠组动效：渲染期读上一帧 DOM 量折前跨度（提交后旧行已卸载）
   const foldMotionRef = useRef({
     state: EMPTY_FOLD_MOTION,
@@ -904,6 +930,21 @@ export function MessageTimeline({
           >
             <NavRail items={navItems} activeKey={activeNavKey} onJump={jumpTo} />
             {quotable && <QuoteSelectionButton containerRef={rootRef} />}
+            {conversationId && imageViewTargets.length > 0 && (
+              <button
+                type="button"
+                data-enso="image-view-toggle-all"
+                onClick={toggleAllImages}
+                className="absolute top-3 right-3 z-10 inline-flex h-7 items-center gap-1 rounded-full border bg-card px-2.5 text-xs text-muted-foreground shadow-float transition-colors hover:text-foreground"
+              >
+                {allImagesCollapsed ? (
+                  <ChevronsDown className="h-3 w-3" />
+                ) : (
+                  <ChevronsUp className="h-3 w-3" />
+                )}
+                {t(allImagesCollapsed ? 'Expand all images' : 'Collapse all images')}
+              </button>
+            )}
             {items.length === 0 && !busy ? (
               <EmptyReveal className="flex h-full flex-col items-center justify-center gap-2 overflow-y-auto px-4 text-center">
                 <span className="t-stagger-line t-stagger-line--1 mb-3">

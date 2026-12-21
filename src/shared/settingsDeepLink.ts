@@ -78,6 +78,7 @@ const ROW_RELOCATIONS: Readonly<Record<string, SettingsCategory>> = {
   'appearance.compactReadOnlyTools': 'conversation',
   'appearance.expandLiveEdits': 'conversation',
   'appearance.expandLiveReasoning': 'conversation',
+  'appearance.autoExpandImageViews': 'conversation',
   'appearance.autoCollapseTurns': 'conversation',
   'appearance.quoteSelectionButton': 'conversation',
   'appearance.collapseCompletedActivity': 'conversation',

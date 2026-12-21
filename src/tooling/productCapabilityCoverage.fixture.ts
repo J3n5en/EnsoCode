@@ -147,6 +147,9 @@ export const SETTINGS_DATA_COVERAGE = {
   expandLiveReasoning: excluded(
     'Renderer timeline reasoning expansion preference; not an Enso capability.'
   ),
+  autoExpandImageViews: excluded(
+    'Renderer image_view expansion preference; not an Enso capability.'
+  ),
   autoCollapseTurns: excluded('Renderer timeline collapse preference; not an Enso capability.'),
   quoteSelectionButton: excluded(
     'Renderer floating quote button preference; not an Enso capability.'
@@ -393,6 +396,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   setExpandLiveEdits: excluded('Renderer timeline expansion preference; not an Enso capability.'),
   setExpandLiveReasoning: excluded(
     'Renderer timeline reasoning expansion preference; not an Enso capability.'
+  ),
+  setAutoExpandImageViews: excluded(
+    'Renderer image_view expansion preference; not an Enso capability.'
   ),
   setAutoCollapseTurns: excluded('Renderer timeline collapse preference; not an Enso capability.'),
   setQuoteSelectionButton: excluded(

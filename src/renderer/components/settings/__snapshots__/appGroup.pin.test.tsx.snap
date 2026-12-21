@@ -16,6 +16,19 @@ exports[`应用组设置迁移前后行为一致 > 展开所有折叠子项后�
     "row": "appearance.autoCollapseTurns",
   },
   {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "autoExpandImageViews": false,
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "appearance.autoExpandImageViews",
+  },
+  {
     "current": "",
     "effects": [],
     "kind": "input",
@@ -1476,6 +1489,19 @@ exports[`应用组设置迁移前后行为一致 > 每个控件的当前值（�
     "row": "appearance.autoCollapseTurns",
   },
   {
+    "current": "true",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "autoExpandImageViews": false,
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "appearance.autoExpandImageViews",
+  },
+  {
     "current": {
       "chatTypography": {
         "body": {
@@ -2437,6 +2463,7 @@ exports[`应用组设置迁移前后行为一致 > 深链行 id 一个不少 1`]
   "appearance.appIcon",
   "appearance.appIcon.custom",
   "appearance.autoCollapseTurns",
+  "appearance.autoExpandImageViews",
   "appearance.background-image",
   "appearance.chatTypography",
   "appearance.collapseCompletedActivity",

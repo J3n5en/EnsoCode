@@ -9,9 +9,15 @@ import { TimelineRow } from './TimelineRow';
 import { ImageViewResult, ToolImagePreview } from './ToolImagePreview';
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key, locale: 'en' }) }));
+const settings = vi.hoisted(() => ({ autoExpandImageViews: true }));
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: (select: (state: object) => unknown) =>
-    select({ projects: [], compactReadOnlyTools: false, expandLiveEdits: true }),
+    select({
+      projects: [],
+      compactReadOnlyTools: false,
+      expandLiveEdits: true,
+      autoExpandImageViews: settings.autoExpandImageViews,
+    }),
 }));
 vi.mock('@/stores/sessions', () => ({
   useSessionsStore: (select: (state: object) => unknown) =>
@@ -30,6 +36,10 @@ const output = JSON.stringify({
   width: 1280,
   height: 720,
   mimeType: 'image/png',
+});
+
+afterEach(() => {
+  settings.autoExpandImageViews = true;
 });
 
 describe('image_view 详情', () => {
@@ -134,6 +144,14 @@ describe('收起与直播到达', () => {
         disconnect() {}
       }
     );
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      }
+    );
     const container = dom.document.getElementById('root') as unknown as HTMLElement;
     const root = createRoot(container);
     const render = (item: TimelineItem, secretarySession: boolean) =>
@@ -170,4 +188,50 @@ describe('收起与直播到达', () => {
       await act(async () => root.unmount());
     }
   );
+
+  it.each([false, true])(
+    'secretarySession=%s：关闭 autoExpandImageViews 后默认是带元信息的紧凑占位，点击占位展开，点行头收回占位',
+    async (secretarySession) => {
+      settings.autoExpandImageViews = false;
+      const { container, root, render } = mount();
+      await render(imageViewItem('ok', true), secretarySession);
+      expect(container.querySelector('img')).toBeNull();
+
+      const placeholder = container.querySelector(
+        '[data-enso="image-view-placeholder"]'
+      ) as HTMLElement | null;
+      expect(placeholder).not.toBeNull();
+      expect(placeholder?.textContent).toContain('shot.png');
+      expect(placeholder?.textContent).toContain('1280 × 720');
+      expect(placeholder?.textContent).toContain('2 KB');
+
+      await act(async () => placeholder?.click());
+      expect(container.querySelector('img')?.getAttribute('src')).toBe(
+        `data:image/png;base64,${image.data}`
+      );
+      expect(container.querySelector('[data-enso="image-view-placeholder"]')).toBeNull();
+
+      const header = secretarySession
+        ? '[data-enso="tool-card-expand"]'
+        : '[data-enso="tool-row"] button';
+      await act(async () => (container.querySelector(header) as unknown as HTMLElement).click());
+      expect(container.querySelector('img')).toBeNull();
+      expect(container.querySelector('[data-enso="image-view-placeholder"]')).not.toBeNull();
+      await act(async () => root.unmount());
+    }
+  );
+
+  it('关闭 autoExpandImageViews 不影响 MCP 截图等其他工具结果图', () => {
+    settings.autoExpandImageViews = false;
+    const item = {
+      ...imageViewItem('ok', true),
+      key: 'shot',
+      name: 'mcp__srv__take_screenshot',
+      output: 'Took a screenshot',
+    } as TimelineItem;
+    const html = renderToStaticMarkup(createElement(TimelineRow, { item }));
+    expect(html).toContain(`src="data:image/png;base64,${image.data}"`);
+    expect(html).not.toContain('data-enso="image-view-placeholder"');
+    settings.autoExpandImageViews = true;
+  });
 });

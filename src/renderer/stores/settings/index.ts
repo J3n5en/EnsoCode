@@ -283,6 +283,7 @@ const initialState = {
   compactReadOnlyTools: true,
   expandLiveEdits: true,
   expandLiveReasoning: true,
+  autoExpandImageViews: true,
   autoCollapseTurns: false,
   quoteSelectionButton: true,
   learnButtonEnabled: true,
@@ -578,6 +579,7 @@ export const useSettingsStore = create<SettingsState>()(
       setCompactReadOnlyTools: (compactReadOnlyTools) => set({ compactReadOnlyTools }),
       setExpandLiveEdits: (expandLiveEdits) => set({ expandLiveEdits }),
       setExpandLiveReasoning: (expandLiveReasoning) => set({ expandLiveReasoning }),
+      setAutoExpandImageViews: (autoExpandImageViews) => set({ autoExpandImageViews }),
       setAutoCollapseTurns: (autoCollapseTurns) => {
         // 同步镜像给时间线首帧用：settings 重新水合要等 IPC，轮次不能先展开再收起
         writeAutoCollapseFirstPaint(autoCollapseTurns);
