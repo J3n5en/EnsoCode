@@ -48,7 +48,14 @@ import {
   noteConversationsRead,
   readConversationsFor,
 } from '../services/remoteRenderer/conversationSync';
-import { sendToRemoteRenderers } from '../services/remoteRenderer/senders';
+import { remoteSenderById, sendToRemoteRenderers } from '../services/remoteRenderer/senders';
+import {
+  mergeSettingsWrite,
+  noteSettingsRead,
+  SETTINGS_KEY,
+  SETTINGS_REV_FIELD,
+  syncCurrentSettings,
+} from '../services/remoteRenderer/settingsSync';
 import { broadcastToRenderers, isMainRenderer } from '../services/renderers';
 import { deleteSystemPrompt } from '../services/systemPromptStore';
 import { localUi } from '../services/uiHost';
@@ -407,11 +414,13 @@ export function readSettings(): Record<string, unknown> | null {
     if (existsSync(settingsPath)) {
       cachedSettings = JSON.parse(readFileSync(settingsPath, 'utf-8'));
       settingsRev++;
+      syncCurrentSettings(cachedSettings?.[SETTINGS_KEY]);
       return cachedSettings;
     }
   } catch {}
   cachedSettings = null;
   settingsRev++;
+  syncCurrentSettings(undefined);
   return null;
 }
 
@@ -552,6 +561,7 @@ function scheduleWrite(
     }
     cachedSettings = data;
     settingsRev++;
+    syncCurrentSettings(data[SETTINGS_KEY]);
     isDirty = true;
     providerModelRefresh?.sync();
     notifyMemoryEmbeddingSettings(data);
@@ -759,6 +769,7 @@ export function commitSettingsTransaction(
 
   cachedSettings = next;
   settingsRev++;
+  syncCurrentSettings(next[SETTINGS_KEY]);
   isDirty = false;
   providerModelRefresh?.sync();
   notifyMemoryEmbeddingSettings(next);
@@ -1161,11 +1172,17 @@ function normalizeAckSeq(value: unknown): number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : 0;
 }
 
+/** renderer 上报的设置基线版本号：非负整数才视为显式版本（0 表示乐观缓存未校对） */
+function normalizeSettingsBaseRev(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 ? value : undefined;
+}
+
 export function registerSettingsHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.SETTINGS_READ, async (event) => {
     const data = readSettings();
     noteConversationsRead(event.sender, data?.[CONVERSATIONS_KEY]);
-    return data;
+    const rev = noteSettingsRead(event.sender, data?.[SETTINGS_KEY]);
+    return data ? { ...data, [SETTINGS_REV_FIELD]: rev } : data;
   });
 
   ipcMain.handle(IPC_CHANNELS.CONVERSATIONS_READ, async (event) => {
@@ -1360,24 +1377,49 @@ export function registerSettingsHandlers(): void {
       if (typeof name !== 'string') return false;
       const current = readSettings() ?? {};
       const next = { ...current };
+      const settingsSync =
+        name === SETTINGS_KEY
+          ? mergeSettingsWrite(
+              event.sender,
+              current[name],
+              value,
+              normalizeSettingsBaseRev(ackSeq),
+              { remote: Boolean(remoteSenderById(event.sender.id)) }
+            )
+          : undefined;
+      if (settingsSync?.rejected) {
+        event.sender.send(IPC_CHANNELS.SETTINGS_CHANGED);
+        return true;
+      }
+      const candidate = settingsSync ? settingsSync.value : value;
       const kept =
-        name === 'enso-settings' ? withRefreshedProviderModels(current, value) : undefined;
+        name === SETTINGS_KEY ? withRefreshedProviderModels(current, candidate) : undefined;
       const merged =
         name === CONVERSATIONS_KEY
           ? mergeConversationsWrite(event.sender, current[name], value, normalizeAckSeq(ackSeq))
-          : (kept ?? value);
+          : (kept ?? candidate);
       if (merged === undefined) delete next[name];
       else next[name] = merged;
       // 内容没变（流式中 renderer 的确认号写回、同值重写）：不重写整份 settings.json、不广播
-      if (!kept && isDeepStrictEqual(merged, current[name])) return true;
-      if (name === 'enso-settings') syncGitExecutablePath(kept ?? merged);
-      // 补回了后台模型时 sender 也要重读，否则它的旧快照下次又会写回
-      return scheduleWrite(
+      if (!kept && isDeepStrictEqual(merged, current[name])) {
+        if (settingsSync?.mergedConcurrent) {
+          settingsSync.commit(current[name]);
+          event.sender.send(IPC_CHANNELS.SETTINGS_CHANGED);
+        }
+        return true;
+      }
+      if (name === SETTINGS_KEY) syncGitExecutablePath(kept ?? merged);
+      // 补回了后台模型或触发了并发三路合并时 sender 也要重读，否则它的旧快照下次又会写回
+      const written = scheduleWrite(
         next,
         event.sender,
-        kept ? 'all-renderers' : 'exclude-sender',
+        kept || settingsSync?.mergedConcurrent ? 'all-renderers' : 'exclude-sender',
         name === CONVERSATIONS_KEY && value !== undefined
       );
+      if (written && settingsSync) {
+        settingsSync.commit(cachedSettings?.[SETTINGS_KEY], { diverged: Boolean(kept) });
+      }
+      return written;
     }
   );
 

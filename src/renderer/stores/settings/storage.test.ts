@@ -114,4 +114,95 @@ describe('createElectronPersistStorage 确认号', () => {
 
     expect(writeKey).toHaveBeenCalledWith('ack-none', value(1));
   });
+
+  it('enso-settings 写回携带已 merge 落地的 __ensoSettingsRev，新读未 merge 前仍沿用旧版本', async () => {
+    readSettings = vi.fn<(...args: unknown[]) => Promise<unknown>>();
+    readSettings.mockResolvedValueOnce({
+      'enso-settings': { state: { theme: 'light' }, version: 1 },
+      __ensoSettingsRev: 101,
+    });
+    await electronStorage.getItem('enso-settings');
+    openPersistWriteGate('enso-settings');
+
+    await electronStorage.setItem(
+      'enso-settings',
+      JSON.stringify({ state: { theme: 'dark' }, version: 1 })
+    );
+    expect(writeKey).toHaveBeenLastCalledWith(
+      'enso-settings',
+      { state: { theme: 'dark' }, version: 1 },
+      101
+    );
+
+    // 新一轮重读返回 102，但在 persist merge（openPersistWriteGate）前触发的写回仍属于 101
+    readSettings.mockResolvedValueOnce({
+      'enso-settings': { state: { theme: 'solarized' }, version: 1 },
+      __ensoSettingsRev: 102,
+    });
+    await electronStorage.getItem('enso-settings');
+    await electronStorage.setItem(
+      'enso-settings',
+      JSON.stringify({ state: { theme: 'still-from-101' }, version: 1 })
+    );
+    expect(writeKey).toHaveBeenLastCalledWith(
+      'enso-settings',
+      { state: { theme: 'still-from-101' }, version: 1 },
+      101
+    );
+
+    openPersistWriteGate('enso-settings');
+    await electronStorage.setItem(
+      'enso-settings',
+      JSON.stringify({ state: { theme: 'from-102' }, version: 1 })
+    );
+    expect(writeKey).toHaveBeenLastCalledWith(
+      'enso-settings',
+      { state: { theme: 'from-102' }, version: 1 },
+      102
+    );
+  });
+
+  it('并发 persist：较早发起但更晚返回的读不会覆盖较新快照的版本号', async () => {
+    readSettings = vi.fn<(...args: unknown[]) => Promise<unknown>>();
+    let resolveFirst!: (value: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    readSettings
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+
+    const first = electronStorage.getItem('enso-settings');
+    const second = electronStorage.getItem('enso-settings');
+
+    resolveSecond({
+      'enso-settings': { state: { theme: 'new' }, version: 1 },
+      __ensoSettingsRev: 202,
+    });
+    await second;
+    resolveFirst({
+      'enso-settings': { state: { theme: 'old' }, version: 1 },
+      __ensoSettingsRev: 101,
+    });
+    await first;
+
+    openPersistWriteGate('enso-settings');
+    await electronStorage.setItem(
+      'enso-settings',
+      JSON.stringify({ state: { theme: 'after-race' }, version: 1 })
+    );
+    expect(writeKey).toHaveBeenLastCalledWith(
+      'enso-settings',
+      { state: { theme: 'after-race' }, version: 1 },
+      202
+    );
+  });
 });

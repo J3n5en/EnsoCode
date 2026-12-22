@@ -237,6 +237,59 @@ describe('remoteRenderer rpc-hello 1-RTT prefetch', () => {
     await handleRemoteCommand(link, { type: 'rpc-bye', cid: 'cid-split-2' });
   });
 
+  it('settings:read 仅 __ensoSettingsRev 变化时仍命中 same 并附带最新 settingsRev', async () => {
+    let settingsRev = 2001;
+    mocks.handlers.set(IPC_CHANNELS.SETTINGS_READ, async () => ({
+      'enso-settings': { state: { theme: 'dark' } },
+      __ensoSettingsRev: settingsRev,
+    }));
+
+    const sent: HostToPhone[] = [];
+    const link: RemoteLink = {
+      pairId: 'pair-settings-rev',
+      gzip: true,
+      v2: true,
+      send: (frame) => sent.push(frame),
+    };
+
+    await handleRemoteCommand(link, {
+      type: 'rpc-hello',
+      cid: 'cid-srev-1',
+      kind: 'main',
+      prefetch: [{ ch: IPC_CHANNELS.SETTINGS_READ, args: [], h: 'miss-srev' }],
+    });
+    await vi.waitFor(() => {
+      expect(sent.some((f) => f.type === 'rpc-prefetch')).toBe(true);
+    });
+    const first = sent.find(
+      (f): f is Extract<HostToRemote, { type: 'rpc-prefetch' }> => f.type === 'rpc-prefetch'
+    )!;
+    const cached = (first.items[0].data as { __ensoCached: { h: string; settingsRev?: number } })
+      .__ensoCached;
+    expect(cached.settingsRev).toBe(2001);
+
+    settingsRev = 9001;
+    sent.length = 0;
+    await handleRemoteCommand(link, {
+      type: 'rpc-hello',
+      cid: 'cid-srev-2',
+      kind: 'main',
+      prefetch: [{ ch: IPC_CHANNELS.SETTINGS_READ, args: [], h: cached.h }],
+    });
+    await vi.waitFor(() => {
+      expect(sent.some((f) => f.type === 'rpc-prefetch')).toBe(true);
+    });
+    const second = sent.find(
+      (f): f is Extract<HostToRemote, { type: 'rpc-prefetch' }> => f.type === 'rpc-prefetch'
+    )!;
+    expect(second.items[0].data).toEqual({
+      __ensoCached: { h: cached.h, same: 1, settingsRev: 9001 },
+    });
+
+    await handleRemoteCommand(link, { type: 'rpc-bye', cid: 'cid-srev-1' });
+    await handleRemoteCommand(link, { type: 'rpc-bye', cid: 'cid-srev-2' });
+  });
+
   it('无桌面窗口下断链续连：补发旧 leader=false 之后必须追加权威 leader=true', async () => {
     const sent: HostToPhone[] = [];
     const link: RemoteLink = {

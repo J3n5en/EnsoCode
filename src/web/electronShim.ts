@@ -71,6 +71,7 @@ const writes = new RemoteWriteClient();
 const upserts = new UpsertDecoder();
 const shared = new Map<string, Promise<unknown>>();
 
+const SETTINGS_REV_FIELD = '__ensoSettingsRev';
 const OPTIMISTIC_READ_STORE_KEY: Readonly<Record<string, string>> = {
   [IPC_CHANNELS.SETTINGS_READ]: 'enso-settings',
   [IPC_CHANNELS.CONVERSATIONS_READ]: 'enso-conversations',
@@ -81,8 +82,20 @@ const OPTIMISTIC_RESYNC_EVENT: Readonly<Record<string, string>> = {
 };
 /** 本次 iframe 生命周期内已完成首次乐观返回的通道 key（同一通道仅首读走乐观，重读直接走线上校对） */
 const optimisticServedKeys = new Set<string>();
-/** 正在后台校对中的持久化 store 名：校对落地前对应 SETTINGS_WRITE_KEY 先暂存，防止用本地旧缓存覆盖宿主新状态 */
+/** 正在后台校对或等待 resync 重读落地的持久化 store 名：落地前对应 SETTINGS_WRITE_KEY 先暂存 */
 const pendingOptimisticStores = new Set<string>();
+interface UnverifiedOptimisticTarget {
+  channel: string;
+  key: string;
+  encodedArgs: unknown[];
+  cachedHash: string;
+}
+/** 后台校对失败后尚未完成线上校对的 store：后续写回触发重新校对，绝不直接放行旧缓存覆盖宿主 */
+const unverifiedOptimisticStores = new Map<string, UnverifiedOptimisticTarget>();
+/** 乐观水合后校对确认设置未变时，宿主下发的当前启动周期版本号（补给基于缓存的首次写回） */
+let verifiedOptimisticSettingsRev: number | undefined;
+/** 乐观水合发现宿主已变更后，等待渲染层完成 rehydrate 并带上新版本号前，兜底拦截无版本旧写回 */
+let awaitingSettingsResyncCommit = false;
 /**
  * 校对期间暂存的写入。每次写入都是该 store 的整份值，只留最后一份，期间所有调用方共享一个结果。
  * 校对迟迟不落地时有界返回失败，调用方按写入失败处理。
@@ -102,13 +115,29 @@ const unavailable = (channel: string) =>
   new Error(`Channel '${channel}' is not available remotely`);
 
 /**
- * 缓存里的会话表序号可能来自旧的启动周期，也可能早于缓存之后的补丁：乐观水合不能沿用。
- * 清零后 Main 会拒收它的写回，校对完的整份重读再给出真实序号。
+ * 缓存里的会话序号 / 设置版本号可能来自旧的启动周期，也可能早于缓存之后的修改：乐观水合不能沿用。
+ * 清零后 Main 会拒收它的写回，校对完再给出当前启动周期的真实版本号。
  */
-function withoutCachedSeq(channel: string, result: unknown): unknown {
-  if (channel !== IPC_CHANNELS.CONVERSATIONS_READ) return result;
-  if (!result || typeof result !== 'object' || !('seq' in result)) return result;
-  return { ...result, seq: 0 };
+function withoutCachedReadMeta(channel: string, result: unknown): unknown {
+  if (!result || typeof result !== 'object') return result;
+  if (channel === IPC_CHANNELS.CONVERSATIONS_READ && 'seq' in result) {
+    return { ...result, seq: 0 };
+  }
+  if (channel === IPC_CHANNELS.SETTINGS_READ && SETTINGS_REV_FIELD in result) {
+    return { ...result, [SETTINGS_REV_FIELD]: 0 };
+  }
+  return result;
+}
+
+function extractSettingsRev(json: string): number | undefined {
+  try {
+    const parsed = JSON.parse(json) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const rev = (parsed as Record<string, unknown>)[SETTINGS_REV_FIELD];
+    return typeof rev === 'number' ? rev : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** 编码态参数 → 编码态结果 */
@@ -160,9 +189,18 @@ function stageWrite(storeKey: string, send: () => Promise<unknown>): Promise<unk
   return done;
 }
 
+function settleStagedWrite(storeKey: string, outcome: unknown): void {
+  const staged = stagedWrites.get(storeKey);
+  if (!staged) return;
+  stagedWrites.delete(storeKey);
+  clearTimeout(staged.timer);
+  staged.settle(outcome);
+}
+
 /** 校对落地，解除写入门禁：渲染层将整份重读宿主值时暂存写入作废，否则照常发出 */
 function openOptimisticWriteGate(storeKey: string, discardStaged: boolean): void {
   pendingOptimisticStores.delete(storeKey);
+  unverifiedOptimisticStores.delete(storeKey);
   const staged = stagedWrites.get(storeKey);
   if (!staged) return;
   stagedWrites.delete(storeKey);
@@ -177,6 +215,7 @@ function startOptimisticVerify(
   storeKey: string,
   cachedHash: string
 ): void {
+  unverifiedOptimisticStores.delete(storeKey);
   pendingOptimisticStores.add(storeKey);
   void reads
     .readJson(key, (hash) => fetchCachedWithPrefetch(channel, key, encodedArgs, hash))
@@ -189,10 +228,25 @@ function startOptimisticVerify(
       const seed = writeSeedOf(channel, expanded());
       // 无论是否触发 reread，解除写入门禁前必须先种好写入基线，防止异步 resync 落地前的首次写回退化为 1.78MB 全量上传
       if (seed) writes.seedLazy(seed.name, () => writeSeedOf(channel, expanded())?.value);
+      if (channel === IPC_CHANNELS.SETTINGS_READ) {
+        if (changed) {
+          verifiedOptimisticSettingsRev = undefined;
+          awaitingSettingsResyncCommit = true;
+        } else {
+          verifiedOptimisticSettingsRev = extractSettingsRev(freshJson);
+          awaitingSettingsResyncCommit = false;
+        }
+      }
       if (reread) {
         optimisticFreshJson.set(key, freshJson);
       }
-      openOptimisticWriteGate(storeKey, reread);
+      if (changed) {
+        // 宿主状态已变化：立刻作废旧缓存暂存写入，但门禁保持关闭直到渲染层消费新鲜快照重读，
+        // 避免 SETTINGS_CHANGED 到 persist.rehydrate 之间的窗口被旧内存写回穿透。
+        settleStagedWrite(storeKey, true);
+      } else {
+        openOptimisticWriteGate(storeKey, reread);
+      }
       remoteBridge.optimistic?.onVerified?.(channel, changed);
       if (reread) {
         const eventChannel = OPTIMISTIC_RESYNC_EVENT[channel];
@@ -200,7 +254,11 @@ function startOptimisticVerify(
       }
     })
     .catch(() => {
-      openOptimisticWriteGate(storeKey, false);
+      // 校对失败说明本地缓存真实性未确认：绝不能放行旧缓存写回覆盖宿主；
+      // 暂存写入立即按失败结算（不挂死），后续写入会重新触发校对。
+      pendingOptimisticStores.delete(storeKey);
+      unverifiedOptimisticStores.set(storeKey, { channel, key, encodedArgs, cachedHash });
+      settleStagedWrite(storeKey, false);
       remoteBridge.optimistic?.onVerified?.(channel, false);
     });
 }
@@ -256,25 +314,56 @@ function startOptimisticTailVerify(
 async function invokeEncoded(channel: string, args: unknown[]): Promise<unknown> {
   const encoded = encodeRemoteValue(args) as unknown[];
   if (channel === IPC_CHANNELS.SETTINGS_WRITE_KEY && typeof args[0] === 'string') {
-    // 第三个参数是会话写回的确认号，丢了宿主会当它什么补丁都没应用
+    // 第三个参数是会话写回确认号 / 设置写回基线版本号，丢了宿主无法做版本校验与三路合并
     const name = args[0];
-    const send = () =>
-      writes.write(name, args[1] === undefined ? undefined : encoded[1], async (arg) =>
+    const send = () => {
+      let extraArgs = encoded.slice(2);
+      if (name === 'enso-settings') {
+        const rawRev = extraArgs[0];
+        if (typeof rawRev === 'number' && rawRev > 0) {
+          awaitingSettingsResyncCommit = false;
+        } else if (awaitingSettingsResyncCommit) {
+          extraArgs = [0];
+        } else if (
+          (rawRev === undefined || rawRev === 0) &&
+          verifiedOptimisticSettingsRev !== undefined
+        ) {
+          extraArgs = [verifiedOptimisticSettingsRev];
+        }
+      }
+      return writes.write(name, args[1] === undefined ? undefined : encoded[1], async (arg) =>
         decodeRemoteValue(
-          await rawInvoke(channel, [
-            encoded[0],
-            arg === undefined ? encoded[1] : arg,
-            ...encoded.slice(2),
-          ])
+          await rawInvoke(channel, [encoded[0], arg === undefined ? encoded[1] : arg, ...extraArgs])
         )
       );
-    return pendingOptimisticStores.has(name) ? stageWrite(name, send) : send();
+    };
+    if (pendingOptimisticStores.has(name)) return stageWrite(name, send);
+    const unverified = unverifiedOptimisticStores.get(name);
+    if (unverified) {
+      startOptimisticVerify(
+        unverified.channel,
+        unverified.key,
+        unverified.encodedArgs,
+        name,
+        unverified.cachedHash
+      );
+      return stageWrite(name, send);
+    }
+    return send();
   }
   const key = `${channel}\0${JSON.stringify(encoded)}`;
   if (CACHED_READS.has(channel)) {
     const fresh = optimisticFreshJson.get(key);
     if (fresh !== undefined) {
       optimisticFreshJson.delete(key);
+      if (channel === IPC_CHANNELS.SETTINGS_READ) {
+        verifiedOptimisticSettingsRev = undefined;
+        if (extractSettingsRev(fresh) === undefined) awaitingSettingsResyncCommit = false;
+      }
+      const optimisticStore = OPTIMISTIC_READ_STORE_KEY[channel];
+      if (optimisticStore && pendingOptimisticStores.has(optimisticStore)) {
+        openOptimisticWriteGate(optimisticStore, true);
+      }
       const expanded = () => expandRemoteWireResult(channel, JSON.parse(fresh));
       const result = expanded();
       const seed = writeSeedOf(channel, result);
@@ -291,7 +380,7 @@ async function invokeEncoded(channel: string, args: unknown[]): Promise<unknown>
         startOptimisticVerify(channel, key, encoded, optimisticStore, cached.h);
         remoteBridge.optimistic.onHydrated?.(channel);
         return decodeRemoteValue(
-          withoutCachedSeq(channel, expandRemoteWireResult(channel, JSON.parse(cached.json)))
+          withoutCachedReadMeta(channel, expandRemoteWireResult(channel, JSON.parse(cached.json)))
         );
       }
     }
@@ -312,6 +401,19 @@ async function invokeEncoded(channel: string, args: unknown[]): Promise<unknown>
     const json = await reads.readJson(key, (hash) =>
       fetchCachedWithPrefetch(channel, key, encoded, hash)
     );
+    if (channel === IPC_CHANNELS.SETTINGS_READ) {
+      verifiedOptimisticSettingsRev = undefined;
+      // 只有读到不带版本号的空设置时才无需等待新快照落地；带版本号的结果要等渲染层
+      // persist merge 后写出新 baseRev，期间的无版本旧写回仍必须被降为 rev=0 拦下
+      if (extractSettingsRev(json) === undefined) awaitingSettingsResyncCommit = false;
+    }
+    if (
+      optimisticStore &&
+      (pendingOptimisticStores.has(optimisticStore) ||
+        unverifiedOptimisticStores.has(optimisticStore))
+    ) {
+      openOptimisticWriteGate(optimisticStore, true);
+    }
     const expanded = () => expandRemoteWireResult(channel, JSON.parse(json));
     const result = expanded();
     const seed = writeSeedOf(channel, result);
