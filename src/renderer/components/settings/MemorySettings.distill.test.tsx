@@ -2,6 +2,7 @@ import { parseHTML } from 'linkedom';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { addToast } from '@/components/ui/toast';
 import { MemorySettings } from './MemorySettings';
 
 const toggleBuiltinTool = vi.fn();
@@ -291,5 +292,32 @@ describe('MemorySettings v2 (极简 3 行设置 + 迁移卡片 + 立即整理)',
     expect(setMemoryDistillReasoning).toHaveBeenLastCalledWith(null);
     (pickerProps.onThinkingChange as (l: string) => void)('xhigh');
     expect(setMemoryDistillReasoning).toHaveBeenLastCalledWith('xhigh');
+  });
+
+  it('立即整理遇到 dreamNow reject 时弹出错误 toast 并复位按钮，而不是静默吞掉', async () => {
+    dreamNow.mockRejectedValueOnce(new Error('completion timed out'));
+    await act(async () => {
+      root!.render(<MemorySettings />);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const dreamBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('立即整理')
+    );
+    expect(dreamBtn).toBeTruthy();
+    await act(async () => {
+      dreamBtn!.click();
+      await Promise.resolve();
+    });
+
+    expect(vi.mocked(addToast)).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'error',
+        title: '整理未完成',
+        description: 'completion timed out',
+      })
+    );
   });
 });
