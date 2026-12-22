@@ -9,6 +9,7 @@ import {
 import { useEffectiveBackground } from '@/hooks/useBackgroundImage';
 import { useI18n } from '@/i18n';
 import { getXtermTheme, withTransparentBackground } from '@/lib/ghosttyTheme';
+import { copyTerminalSelection, pasteIntoTerminal } from '@/lib/terminalClipboard';
 import {
   attachTerminal,
   clearTerminalSearch,
@@ -37,7 +38,6 @@ export function TerminalView({ termId, conversationId, projectId, onTitle }: Ter
   const { t } = useI18n();
   const wrapperRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<ReturnType<typeof attachTerminal>['term'] | null>(null);
-  const selectionRef = useRef('');
   const [hasSelection, setHasSelection] = useState(false);
   const conversationIdRef = useRef(conversationId);
   conversationIdRef.current = conversationId;
@@ -61,6 +61,7 @@ export function TerminalView({ termId, conversationId, projectId, onTitle }: Ter
     let cancelled = false;
     let raf = 0;
     let observer: ResizeObserver | undefined;
+    let selectionListener: { dispose(): void } | undefined;
 
     const tryAttach = () => {
       if (cancelled) return;
@@ -96,6 +97,11 @@ export function TerminalView({ termId, conversationId, projectId, onTitle }: Ter
       });
       instance.term.focus();
       termRef.current = instance.term;
+      const syncSelection = () => {
+        setHasSelection(instance.term.getSelection().length > 0);
+      };
+      selectionListener = instance.term.onSelectionChange(syncSelection);
+      syncSelection();
       observer = new ResizeObserver(doFit);
       observer.observe(wrapper);
     };
@@ -118,6 +124,7 @@ export function TerminalView({ termId, conversationId, projectId, onTitle }: Ter
       cancelled = true;
       cancelAnimationFrame(raf);
       observer?.disconnect();
+      selectionListener?.dispose();
       wrapper.removeEventListener('keydown', onKey, true);
       termRef.current = null;
       detachTerminal(termId);
@@ -146,14 +153,8 @@ export function TerminalView({ termId, conversationId, projectId, onTitle }: Ter
   );
   const clearSearch = useCallback(() => clearTerminalSearch(termId), [termId]);
 
-  const snapshotSelection = () => {
-    const text = termRef.current?.getSelection().trim() ?? '';
-    selectionRef.current = text;
-    setHasSelection(text.length > 0);
-  };
-
   const sendSelection = () => {
-    const text = selectionRef.current || termRef.current?.getSelection().trim() || '';
+    const text = termRef.current?.getSelection().trim() ?? '';
     if (!text) return;
     insertComposerText(text);
     requestFocusComposer();
@@ -162,8 +163,24 @@ export function TerminalView({ termId, conversationId, projectId, onTitle }: Ter
   };
 
   const copySelection = () => {
-    const text = selectionRef.current || termRef.current?.getSelection().trim() || '';
-    if (text) void navigator.clipboard.writeText(text);
+    const term = termRef.current;
+    if (term) copyTerminalSelection(term);
+  };
+
+  const pasteSelection = () => {
+    const term = termRef.current;
+    if (term) void pasteIntoTerminal(term);
+  };
+
+  const selectAll = () => {
+    termRef.current?.selectAll();
+  };
+
+  const clearTerminal = () => {
+    const term = termRef.current;
+    if (!term) return;
+    term.clearSelection();
+    term.clear();
   };
 
   const theme = getXtermTheme(terminalTheme);
@@ -176,7 +193,6 @@ export function TerminalView({ termId, conversationId, projectId, onTitle }: Ter
         backgroundColor: theme?.background,
         ['--terminal-bg' as string]: theme?.background,
       }}
-      onContextMenu={snapshotSelection}
     >
       <TerminalSearchBar
         open={searchOpen}
@@ -199,6 +215,9 @@ export function TerminalView({ termId, conversationId, projectId, onTitle }: Ter
         <ContextMenuItem disabled={!hasSelection} onClick={sendSelection}>
           {t('Send to conversation')}
         </ContextMenuItem>
+        <ContextMenuItem onClick={pasteSelection}>{t('Paste')}</ContextMenuItem>
+        <ContextMenuItem onClick={selectAll}>{t('Select All')}</ContextMenuItem>
+        <ContextMenuItem onClick={clearTerminal}>{t('Clear Terminal')}</ContextMenuItem>
       </ContextMenuPopup>
     </ContextMenu>
   );

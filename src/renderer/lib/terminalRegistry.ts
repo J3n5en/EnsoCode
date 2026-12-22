@@ -9,6 +9,7 @@ import { Unicode11Addon } from '@xterm/addon-unicode11';
 import { WebLinksAddon } from '@xterm/addon-web-links';
 import type { FontWeight, ITheme } from '@xterm/xterm';
 import { Terminal } from '@xterm/xterm';
+import { handleTerminalClipboardShortcut } from '@/lib/terminalClipboard';
 import { terminalInstances as registry, type TerminalInstance } from '@/lib/terminalInstances';
 import { tabTitleFromTerminal } from '@/lib/terminalTitle';
 import '@xterm/xterm/css/xterm.css';
@@ -59,6 +60,7 @@ export function acquireTerminal(termId: string, options: TerminalOptions): Termi
     allowProposedApi: true,
     scrollback: 2000,
   });
+  term.attachCustomKeyEventHandler((event) => handleTerminalClipboardShortcut(term, event));
   const fit = new FitAddon();
   const search = new SearchAddon();
   term.loadAddon(fit);

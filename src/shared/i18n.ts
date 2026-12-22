@@ -3429,6 +3429,9 @@ export const zhTranslations: Record<string, string> = {
   'Loading diff…': '加载 diff…',
   // 补齐全 renderer 的中文覆盖（此前缺译文，中文界面下会静默显示英文）
   Copy: '复制',
+  Paste: '粘贴',
+  'Select All': '全选',
+  'Clear Terminal': '清空',
   Description: '描述',
   Source: '来源',
 
