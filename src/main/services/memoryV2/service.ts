@@ -963,7 +963,24 @@ export class MemoryV2Service {
   async runDreamNow(
     opts: { mode?: 'auto' | 'fast' | 'deep'; spaceId?: string } = {}
   ): Promise<MemoryV2DreamResult> {
-    if (this.dreamRunning) return this.dreamRunning;
+    if (this.dreamRunning) {
+      const requestedMode = opts.mode ?? 'auto';
+      const useDeep =
+        Boolean(opts.spaceId) ||
+        requestedMode === 'deep' ||
+        (requestedMode === 'auto' && this.deps.isDeepDreamEnabled?.() === true);
+      return {
+        ok: false,
+        error: '记忆整理正在进行中，请稍后再试。',
+        mode: useDeep ? 'deep' : 'fast',
+        sessionsScanned: 0,
+        stage1Extracted: 0,
+        stage1Noop: 0,
+        stage2Applied: 0,
+        diffId: null,
+        summary: 'Another consolidation is already running.',
+      };
+    }
     let trackedProgress = false;
     this.dreamRunning = (async () => {
       const requestedMode = opts.mode ?? 'auto';

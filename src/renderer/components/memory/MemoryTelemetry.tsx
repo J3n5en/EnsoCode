@@ -853,7 +853,7 @@ export function MemoryTelemetry({
                 disabled={fixingLint || cleaningBrokenLinks}
                 onClick={() => onAutoFixLint(actionableLintSpaces)}
                 className="inline-flex items-center gap-1 rounded-lg bg-teal-600 px-2.5 py-1 text-[11px] font-medium text-white transition-colors hover:bg-teal-700 disabled:opacity-50 dark:bg-teal-600 dark:hover:bg-teal-500"
-                title={`对受影响的 ${actionableLintSpaces.length} 个空间运行深度整理，自动修复断链与重新核验（所有改动可撤回）`}
+                title={`对受影响的 ${actionableLintSpaces.length} 个空间运行深度整理（AI 核验并尝试修复断链与过期核验，所有改动可撤回）`}
               >
                 {fixingLint ? (
                   <Loader2 className="h-3 w-3 animate-spin" />

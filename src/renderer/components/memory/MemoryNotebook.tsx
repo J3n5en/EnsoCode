@@ -266,6 +266,13 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
             description: res.error ?? res.summary,
           });
         }
+      } catch (err) {
+        addToast({
+          type: 'error',
+          title: `「${space.label}」深度整理未完成`,
+          description: err instanceof Error ? err.message : String(err),
+        });
+        await loadStudioData();
       } finally {
         setSpaceDreamBusy(false);
       }
@@ -314,12 +321,16 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
         let succeeded = 0;
         const errors: string[] = [];
         for (const spaceId of spaceIds) {
-          const res = await window.electronAPI.memory.v2.dreamNow({ mode: 'deep', spaceId });
-          if (res.ok) {
-            succeeded += 1;
-            totalApplied += res.stage2Applied;
-          } else {
-            errors.push(res.error ?? res.summary);
+          try {
+            const res = await window.electronAPI.memory.v2.dreamNow({ mode: 'deep', spaceId });
+            if (res.ok) {
+              succeeded += 1;
+              totalApplied += res.stage2Applied;
+            } else {
+              errors.push(res.error ?? res.summary);
+            }
+          } catch (err) {
+            errors.push(err instanceof Error ? err.message : String(err));
           }
         }
         await loadStudioData();
@@ -329,14 +340,17 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
             title:
               totalApplied > 0
                 ? `AI 自动修复完成：已整理 ${succeeded} 个空间，更新 ${totalApplied} 篇记忆`
-                : `AI 自动修复完成：已检查 ${succeeded} 个空间，无需改动`,
+                : `AI 自动修复完成：本次没有新增可修复项（已检查 ${succeeded} 个空间）`,
             description:
               totalApplied > 0 ? '所有变更已写入下方演化时间轴，可随时一键撤回。' : undefined,
           });
         } else {
           addToast({
             type: 'error',
-            title: `AI 自动修复部分未完成（成功 ${succeeded}/${spaceIds.length} 个空间）`,
+            title:
+              succeeded === 0
+                ? `AI 自动修复未完成（${errors.length}/${spaceIds.length} 个空间失败）`
+                : `AI 自动修复部分未完成（成功 ${succeeded}/${spaceIds.length} 个空间）`,
             description: errors[0],
           });
         }
