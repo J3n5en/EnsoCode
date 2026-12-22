@@ -265,6 +265,7 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
             title: `「${space.label}」深度整理未完成`,
             description: res.error ?? res.summary,
           });
+          await loadStudioData();
         }
       } catch (err) {
         addToast({
@@ -340,9 +341,11 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
             title:
               totalApplied > 0
                 ? `AI 自动修复完成：已整理 ${succeeded} 个空间，更新 ${totalApplied} 篇记忆`
-                : `AI 自动修复完成：本次没有新增可修复项（已检查 ${succeeded} 个空间）`,
+                : `AI 自动修复完成：本次未修改任何记忆（已检查 ${succeeded} 个空间）`,
             description:
-              totalApplied > 0 ? '所有变更已写入下方演化时间轴，可随时一键撤回。' : undefined,
+              totalApplied > 0
+                ? '所有变更已写入下方演化时间轴，可随时一键撤回。'
+                : '待修复项仍会显示在面板中，可稍后重试。',
           });
         } else {
           addToast({

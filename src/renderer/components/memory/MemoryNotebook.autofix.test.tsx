@@ -176,7 +176,7 @@ describe('静态健康体检「AI 自动修复」按钮的失败可见性与反�
     expect(buttonByText('AI 自动修复')).toBeTruthy();
   });
 
-  it('复现 3：stage2Applied=0 时 toast 明确提示「本次没有新增可修复项」', async () => {
+  it('复现 3：stage2Applied=0 时 toast 如实说明未修改记忆，且不宣称无需修复（面板仍显示待修复项）', async () => {
     v2.dreamNow.mockResolvedValueOnce({
       ok: true,
       mode: 'deep',
@@ -199,14 +199,22 @@ describe('静态健康体检「AI 自动修复」按钮的失败可见性与反�
       await flush();
     });
 
-    const input = '点击「AI 自动修复」，dreamNow 返回 ok=true 且 stage2Applied=0';
-    const expected = 'toast title 含「本次没有新增可修复项」';
+    const input =
+      '点击「AI 自动修复」，dreamNow 返回 ok=true 且 stage2Applied=0（面板仍显示 1 项待修复）';
+    const expected =
+      'toast title 含「本次未修改任何记忆」，description 提示待修复项仍在面板中；不再出现「无需改动」或「没有新增可修复项」';
     const actual = `toasts=${JSON.stringify(toasts())}`;
     console.log('[ui-repro-3] 输入:', input);
     console.log('[ui-repro-3] 实际:', actual);
     console.log('[ui-repro-3] 期望:', expected);
 
-    expect(toasts().some((t) => (t.title ?? '').includes('本次没有新增可修复项'))).toBe(true);
+    const success = toasts().find(
+      (t) => t.type === 'success' && (t.title ?? '').includes('AI 自动修复')
+    );
+    expect(success?.title).toContain('本次未修改任何记忆');
+    expect(success?.description ?? '').toContain('待修复项');
+    expect(success?.title ?? '').not.toContain('无需改动');
+    expect(success?.title ?? '').not.toContain('没有新增可修复项');
   });
 
   it('并发整理中返回 busy 结果时显示错误 toast 并带上原因', async () => {
@@ -246,6 +254,34 @@ describe('静态健康体检「AI 自动修复」按钮的失败可见性与反�
       await flush();
     });
 
+    expect(
+      toasts().some((t) => t.type === 'error' && (t.title ?? '').includes('深度整理未完成'))
+    ).toBe(true);
+  });
+
+  it('深度整理此空间返回 ok=false 时也刷新面板（可能已有中断前写入的可撤回 Diff）', async () => {
+    v2.dreamNow.mockResolvedValueOnce({
+      ok: false,
+      error: 'proj:lint: completion timed out',
+      mode: 'deep',
+      sessionsScanned: 0,
+      stage1Extracted: 0,
+      stage1Noop: 0,
+      stage2Applied: 1,
+      diffId: 'diff-partial',
+      summary: 'proj:lint: AI 模型调用失败：completion timed out（中断前已写入 1 处改动，可撤回）',
+    });
+    await mountNotebook();
+    const before = v2.spaces.mock.calls.length;
+    const deepBtn = buttonByText('深度整理此空间');
+    expect(deepBtn).toBeTruthy();
+
+    await act(async () => {
+      deepBtn?.click();
+      await flush();
+    });
+
+    expect(v2.spaces.mock.calls.length).toBeGreaterThan(before);
     expect(
       toasts().some((t) => t.type === 'error' && (t.title ?? '').includes('深度整理未完成'))
     ).toBe(true);
