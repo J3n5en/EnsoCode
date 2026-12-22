@@ -276,4 +276,23 @@ describe('TerminalView context menu', () => {
     await click('Clear Terminal');
     expect(harness.term.clear).toHaveBeenCalledTimes(1);
   });
+
+  it('清空终端同时清除选区，避免残留选区让复制与发送仍可用', async () => {
+    let selection = 'old selection';
+    harness.term.getSelection.mockImplementation(() => selection);
+    harness.term.clearSelection.mockImplementation(() => {
+      selection = '';
+      for (const listener of harness.selectionListeners) listener();
+    });
+
+    await renderView();
+    await openMenu();
+    expect(item('Copy')?.disabled).toBe(false);
+
+    await click('Clear Terminal');
+    expect(harness.term.clear).toHaveBeenCalledTimes(1);
+    expect(harness.term.clearSelection).toHaveBeenCalledTimes(1);
+    expect(item('Copy')?.disabled).toBe(true);
+    expect(item('Send to conversation')?.disabled).toBe(true);
+  });
 });

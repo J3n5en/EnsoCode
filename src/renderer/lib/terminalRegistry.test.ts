@@ -93,6 +93,7 @@ function keyEvent(init: Partial<KeyboardEvent> = {}) {
   const event = {
     type: 'keydown',
     key: '',
+    code: '',
     ctrlKey: false,
     metaKey: false,
     shiftKey: false,
@@ -248,5 +249,24 @@ describe('terminalRegistry clipboard shortcuts', () => {
     expect(handler(keyEvent({ key: 'v', ctrlKey: true, shiftKey: true }).event)).toBe(false);
     await Promise.resolve();
     expect(instance.term.paste).not.toHaveBeenCalled();
+  });
+
+  it('IME 或非拉丁布局下按物理键位识别，且不误触布局别名键', async () => {
+    const { instance, handler } = await acquireForTest('shortcut-ime');
+    vi.mocked(instance.term.getSelection).mockReturnValue('  selected');
+
+    const imeCopy = keyEvent({ key: 'Process', code: 'KeyC', ctrlKey: true, shiftKey: true });
+    expect(handler(imeCopy.event)).toBe(false);
+    expect(clipboard.writeText).toHaveBeenCalledWith('  selected');
+
+    clipboard.readText.mockResolvedValue('pasted');
+    const cyrillicPaste = keyEvent({ key: 'м', code: 'KeyV', ctrlKey: true, shiftKey: true });
+    expect(handler(cyrillicPaste.event)).toBe(false);
+    await vi.waitFor(() => expect(instance.term.paste).toHaveBeenCalledWith('pasted'));
+
+    clipboard.writeText.mockClear();
+    const layoutAlias = keyEvent({ key: 'j', code: 'KeyC', ctrlKey: true, shiftKey: true });
+    expect(handler(layoutAlias.event)).toBe(true);
+    expect(clipboard.writeText).not.toHaveBeenCalled();
   });
 });
