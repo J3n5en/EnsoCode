@@ -1205,6 +1205,7 @@ export const IPC_PRODUCT_COVERAGE = {
     'MCP connection status push for the Settings panel; renderer UI only.'
   ),
   MCP_STATUS_SNAPSHOT: excluded('Read-only MCP connection status snapshot for the Settings panel.'),
+  MCP_LIST_TOOLS: excluded('Read-only MCP tool list for the composer @ mention picker.'),
   WORKSPACE_SEARCH_QUERY: excluded(
     'Desktop workspace search over local session projections; renderer Command Dialog only.'
   ),

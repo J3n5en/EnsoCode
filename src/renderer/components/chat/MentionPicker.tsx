@@ -1,5 +1,15 @@
 import type { MentionCandidate } from '@shared/types/mentions';
-import { Bot, ChevronLeft, ChevronRight, FileText, Folder, History, Users } from 'lucide-react';
+import {
+  Bot,
+  ChevronLeft,
+  ChevronRight,
+  FileText,
+  Folder,
+  History,
+  Plug,
+  Users,
+  Wrench,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
 import { Badge } from '@/components/ui/badge';
 import {
@@ -68,8 +78,14 @@ export function MentionPicker({
     agents: t('Agents'),
     members: t('Members'),
     chats: t('Chats'),
+    mcp: t('MCP'),
   };
-  const folderIcons: Record<FolderId, typeof Bot> = { agents: Bot, members: Users, chats: History };
+  const folderIcons: Record<FolderId, typeof Bot> = {
+    agents: Bot,
+    members: Users,
+    chats: History,
+    mcp: Plug,
+  };
   const folderItems = openFolderId ? groups[openFolderId] : [];
   let flatIndex = 0;
 
@@ -220,8 +236,16 @@ export function MentionPicker({
             {renderGroup('members', groups.agents.length > 0)}
             {renderGroup('chats', groups.agents.length + groups.members.length > 0)}
             {renderGroup(
-              'files',
+              'mcp',
               groups.agents.length + groups.members.length + groups.chats.length > 0
+            )}
+            {renderGroup(
+              'files',
+              groups.agents.length +
+                groups.members.length +
+                groups.chats.length +
+                groups.mcp.length >
+                0
             )}
           </>
         )}
@@ -269,9 +293,11 @@ function MentionOption({
         : Bot
       : candidate.kind === 'chat'
         ? History
-        : directory
-          ? Folder
-          : FileText;
+        : candidate.kind === 'mcp-tool'
+          ? Wrench
+          : directory
+            ? Folder
+            : FileText;
   return (
     <button
       ref={ref}
@@ -310,7 +336,9 @@ function MentionOption({
                 )
               : candidate.kind === 'chat'
                 ? t('Chat')
-                : t(directory ? 'Folder' : 'File')}
+                : candidate.kind === 'mcp-tool'
+                  ? t('MCP')
+                  : t(directory ? 'Folder' : 'File')}
           </Badge>
           {candidate.kind === 'agent-type' && candidate.locked && (
             <Badge variant="secondary" className="px-1 py-0 text-[9px]">
@@ -323,7 +351,13 @@ function MentionOption({
             'block text-muted-foreground',
             candidate.kind === 'file' ? 'whitespace-normal break-all' : 'truncate'
           )}
-          title={candidate.kind === 'file' ? candidate.relativePath : undefined}
+          title={
+            candidate.kind === 'file'
+              ? candidate.relativePath
+              : candidate.kind === 'mcp-tool'
+                ? candidate.wireName
+                : undefined
+          }
         >
           {candidate.kind === 'agent-type'
             ? candidate.source === 'bot'
@@ -333,7 +367,11 @@ function MentionOption({
               ? candidate.sessionFile.split('/').at(-1)
               : candidate.kind === 'file'
                 ? (pathLabel ?? candidate.relativePath)
-                : candidate.path}
+                : candidate.kind === 'mcp-tool'
+                  ? candidate.description
+                    ? `${candidate.server} · ${candidate.description}`
+                    : candidate.server
+                  : candidate.path}
         </span>
       </span>
     </button>

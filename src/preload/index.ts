@@ -287,6 +287,7 @@ import type {
   AgentDispatchRequest,
   AgentDispatchResult,
   MainModelSelectionBindingResult,
+  McpToolMentionCandidate,
   ParentModelSelectionRequest,
   ParentSourceBindingRequest,
   ParentSourceBindingResult,
@@ -1918,6 +1919,9 @@ const electronAPI = {
     /** 最近一次连接状态：worker 只在建连那刻上报，晚打开的设置页靠它回填 */
     statusSnapshot: (): Promise<McpStatusEvent[]> =>
       ipcRenderer.invoke(IPC_CHANNELS.MCP_STATUS_SNAPSHOT),
+    /** 输入框 @ 补全：当前已启用 MCP server 的工具列表 */
+    listTools: (): Promise<McpToolMentionCandidate[]> =>
+      ipcRenderer.invoke(IPC_CHANNELS.MCP_LIST_TOOLS),
     onStatus: (callback: (push: McpStatusPush) => void): (() => void) => {
       const listener = (_: unknown, push: McpStatusPush) => callback(push);
       ipcRenderer.on(IPC_CHANNELS.MCP_STATUS_EVENT, listener);

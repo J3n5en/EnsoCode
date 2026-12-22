@@ -41,11 +41,28 @@ export interface UiElementMentionCandidate {
   imageId: string;
 }
 
+/** MCP 工具：选中后插入纯文本 wireName（不加 @ 前缀，避免被文件提及启发式误识别）。 */
+export interface McpToolMentionCandidate {
+  kind: 'mcp-tool';
+  /** wireName，候选唯一 id */
+  id: string;
+  /** 工具原名 */
+  label: string;
+  /** server 展示名 */
+  server: string;
+  /** 工具原名 */
+  tool: string;
+  /** mcp__<server>__<tool> */
+  wireName: string;
+  description?: string;
+}
+
 export type MentionCandidate =
   | FileMentionCandidate
   | AgentTypeMentionCandidate
   | ChatMentionCandidate
-  | UiElementMentionCandidate;
+  | UiElementMentionCandidate
+  | McpToolMentionCandidate;
 
 export interface FileMentionRef {
   id: string;
@@ -185,6 +202,23 @@ export function parseMentionCandidate(value: unknown): MentionCandidate | null {
       return null;
     }
     return candidate as unknown as UiElementMentionCandidate;
+  }
+  if (candidate.kind === 'mcp-tool') {
+    const keys = ['kind', 'id', 'label', 'server', 'tool', 'wireName'];
+    const allowed = candidate.description === undefined ? keys : [...keys, 'description'];
+    if (
+      !hasExactKeys(candidate, allowed) ||
+      !isNonEmptyString(candidate.id) ||
+      !isNonEmptyString(candidate.label) ||
+      !isNonEmptyString(candidate.server) ||
+      !isNonEmptyString(candidate.tool) ||
+      !isNonEmptyString(candidate.wireName) ||
+      !candidate.wireName.startsWith('mcp__') ||
+      (candidate.description !== undefined && typeof candidate.description !== 'string')
+    ) {
+      return null;
+    }
+    return candidate as unknown as McpToolMentionCandidate;
   }
   if (candidate.kind !== 'agent-type') return null;
   const typeKey = parseAgentTypeKey(candidate.id);

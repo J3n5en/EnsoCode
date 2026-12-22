@@ -164,6 +164,7 @@ export function BotComposer({
   const fileHits = useMentionSearch(undefined, popup?.kind === 'at' ? popup.query : null, [], {
     searchFiles,
     agents: false,
+    mcp: false,
   }).files;
 
   const items: Item[] = (() => {

@@ -1,9 +1,11 @@
 import { type AgentTypeCandidate, parseAgentTypeRegistrySnapshot } from '@shared/builtinAgents';
-import type {
-  AgentTypeMentionCandidate,
-  ChatMentionCandidate,
-  FileMentionCandidate,
-  MentionCandidate,
+import {
+  type AgentTypeMentionCandidate,
+  type ChatMentionCandidate,
+  type FileMentionCandidate,
+  type McpToolMentionCandidate,
+  type MentionCandidate,
+  parseMentionCandidate,
 } from '@shared/types/mentions';
 import { useEffect, useMemo, useState } from 'react';
 
@@ -13,9 +15,10 @@ export interface MentionSearchGroups {
   members: AgentTypeMentionCandidate[];
   files: FileMentionCandidate[];
   chats: ChatMentionCandidate[];
+  mcp: McpToolMentionCandidate[];
 }
 
-export type MentionFolderId = 'agents' | 'members' | 'chats';
+export type MentionFolderId = 'agents' | 'members' | 'chats' | 'mcp';
 
 export interface MentionPickerItem {
   candidate: MentionCandidate;
@@ -26,7 +29,7 @@ export type MentionRootItem =
   | { type: 'folder'; id: MentionFolderId }
   | { type: 'item'; candidate: MentionCandidate; group: MentionFolderId | 'files' };
 
-const FOLDER_IDS: readonly MentionFolderId[] = ['agents', 'members', 'chats'];
+const FOLDER_IDS: readonly MentionFolderId[] = ['agents', 'members', 'chats', 'mcp'];
 
 export function flattenMentionGroups(groups: MentionSearchGroups): MentionPickerItem[] {
   return [
@@ -128,11 +131,21 @@ export function toFileMentionCandidates(hits: readonly FileHit[]): FileMentionCa
   return candidates;
 }
 
+export function toMcpToolMentionCandidates(rows: readonly unknown[]): McpToolMentionCandidate[] {
+  const candidates: McpToolMentionCandidate[] = [];
+  for (const row of rows) {
+    const parsed = parseMentionCandidate(row);
+    if (parsed?.kind === 'mcp-tool') candidates.push(parsed);
+  }
+  return candidates;
+}
+
 export function groupMentionCandidates(
   query: string,
   agents: readonly AgentTypeMentionCandidate[],
   files: readonly FileMentionCandidate[],
-  chats: readonly ChatMentionCandidate[] = []
+  chats: readonly ChatMentionCandidate[] = [],
+  mcp: readonly McpToolMentionCandidate[] = []
 ): MentionSearchGroups {
   const normalized = query.trim().toLocaleLowerCase();
   const matchingAgents = normalized
@@ -150,11 +163,19 @@ export function groupMentionCandidates(
   const matchingChats = normalized
     ? chats.filter((candidate) => candidate.label.toLocaleLowerCase().includes(normalized))
     : [...chats];
+  const matchingMcp = normalized
+    ? mcp.filter((candidate) =>
+        `${candidate.server}\n${candidate.tool}\n${candidate.wireName}\n${candidate.description ?? ''}`
+          .toLocaleLowerCase()
+          .includes(normalized)
+      )
+    : [...mcp];
   return {
     agents: matchingAgents.filter((candidate) => candidate.source !== 'bot'),
     members: matchingAgents.filter((candidate) => candidate.source === 'bot'),
     files: matchingFiles,
     chats: matchingChats,
+    mcp: matchingMcp,
   };
 }
 
@@ -163,6 +184,8 @@ export interface MentionSearchOptions {
   searchFiles?: (query: string) => Promise<readonly FileHit[]>;
   /** false = 不拉 agent 类型候选 */
   agents?: boolean;
+  /** false = 不拉 MCP 工具候选 */
+  mcp?: boolean;
 }
 
 /** Agent 候选来自 Main 的注册表快照；文件搜索根由 Main 按 conversationId 推导。 */
@@ -174,8 +197,9 @@ export function useMentionSearch(
 ): MentionSearchGroups {
   const [agents, setAgents] = useState<AgentTypeMentionCandidate[]>([]);
   const [files, setFiles] = useState<FileMentionCandidate[]>([]);
+  const [mcpTools, setMcpTools] = useState<McpToolMentionCandidate[]>([]);
   const pickerOpen = query !== null;
-  const { searchFiles, agents: withAgents = true } = options;
+  const { searchFiles, agents: withAgents = true, mcp: withMcp = true } = options;
 
   useEffect(() => {
     if (!pickerOpen || !withAgents) return;
@@ -196,6 +220,26 @@ export function useMentionSearch(
       cancelled = true;
     };
   }, [pickerOpen, withAgents]);
+
+  useEffect(() => {
+    if (!pickerOpen || !withMcp) return;
+    setMcpTools([]);
+    const listTools = window.electronAPI.mcp?.listTools;
+    if (!listTools) return;
+    let cancelled = false;
+    void listTools()
+      .then((rows) => {
+        if (!cancelled) {
+          setMcpTools(toMcpToolMentionCandidates(Array.isArray(rows) ? rows : []));
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setMcpTools([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [pickerOpen, withMcp]);
 
   useEffect(() => {
     if (query === null || (!conversationId && !searchFiles)) {
@@ -224,8 +268,8 @@ export function useMentionSearch(
   return useMemo(
     () =>
       query === null
-        ? { agents: [], members: [], files: [], chats: [] }
-        : groupMentionCandidates(query, agents, files, chats),
-    [agents, files, chats, query]
+        ? { agents: [], members: [], files: [], chats: [], mcp: [] }
+        : groupMentionCandidates(query, agents, files, chats, mcpTools),
+    [agents, files, chats, mcpTools, query]
   );
 }

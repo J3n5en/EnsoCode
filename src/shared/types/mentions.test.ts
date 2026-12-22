@@ -217,4 +217,27 @@ describe('Agent dispatch strict transport', () => {
     }
     expect(parseMentionCandidate({ ...ui, rect: { x: 0, y: 0, width: 1, height: 1 } })).toBeNull();
   });
+
+  it('parses mcp-tool mention candidates with a strict shape', () => {
+    const mcp = {
+      kind: 'mcp-tool',
+      id: 'mcp__search__find',
+      label: 'find',
+      server: 'search',
+      tool: 'find',
+      wireName: 'mcp__search__find',
+      description: 'Find files',
+    };
+    expect(parseMentionCandidate(mcp)).toEqual(mcp);
+    const { description: _description, ...withoutDescription } = mcp;
+    expect(parseMentionCandidate(withoutDescription)).toEqual(withoutDescription);
+    expect(parseMentionCandidate({ ...mcp, description: 1 })).toBeNull();
+    expect(parseMentionCandidate({ ...mcp, wireName: 'find' })).toBeNull();
+    expect(parseMentionCandidate({ ...mcp, extra: true })).toBeNull();
+    for (const field of ['id', 'label', 'server', 'tool', 'wireName'] as const) {
+      expect(parseMentionCandidate({ ...mcp, [field]: '' }), field).toBeNull();
+      const { [field]: _dropped, ...missing } = mcp;
+      expect(parseMentionCandidate(missing), `missing ${field}`).toBeNull();
+    }
+  });
 });

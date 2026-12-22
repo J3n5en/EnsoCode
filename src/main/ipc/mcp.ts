@@ -1,19 +1,32 @@
 import { ipcMain } from '@platform';
+import type { McpServerEntry } from '@shared/types';
 import type { McpStatusEvent } from '@shared/types/agent';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { pushMcpWarmup } from '../services/agentHost';
+import { pushMcpWarmup, readSettingsState } from '../services/agentHost';
+import { collectMcpMentionTools } from '../services/mcpMentionTools';
 import {
   authorizeMcpServer,
   resolveServerFromSettings,
   revokeMcpServer,
 } from '../services/mcpOAuth';
 import { getMcpOAuthStore } from '../services/mcpOAuthStore';
+import { listMcpOccupancyTools } from '../services/mcpOccupancy';
 import { mcpStatusSnapshot, recordMcpStatus } from '../services/mcpStatusCache';
+import { getMcpToolCatalog } from '../services/mcpToolCatalog';
 import { isMainRenderer } from '../services/renderers';
 import { pushMcpStatus } from './agent';
 
 function isTrustedWindow(webContentsId: number): boolean {
   return isMainRenderer(webContentsId);
+}
+
+function isMcpServerEntry(entry: unknown): entry is McpServerEntry {
+  return (
+    Boolean(entry) &&
+    typeof entry === 'object' &&
+    typeof (entry as McpServerEntry).id === 'string' &&
+    typeof (entry as McpServerEntry).name === 'string'
+  );
 }
 
 function emitStatus(event: McpStatusEvent): void {
@@ -57,5 +70,18 @@ export function registerMcpHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.MCP_STATUS_SNAPSHOT, (event) => {
     if (!isTrustedWindow(event.sender.id)) return [];
     return mcpStatusSnapshot();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.MCP_LIST_TOOLS, async (event) => {
+    if (!isTrustedWindow(event.sender.id)) return [];
+    const state = readSettingsState();
+    const servers = Array.isArray(state?.mcpServers)
+      ? state.mcpServers.filter(isMcpServerEntry)
+      : [];
+    const catalog = getMcpToolCatalog();
+    return collectMcpMentionTools(servers, {
+      names: (server) => catalog.names(server),
+      probe: listMcpOccupancyTools,
+    });
   });
 }

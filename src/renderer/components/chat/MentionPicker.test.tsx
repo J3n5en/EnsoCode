@@ -29,6 +29,7 @@ const groups: MentionSearchGroups = {
   members: [],
   files: [{ kind: 'file', id: 'src/a.ts', label: 'a.ts', relativePath: 'src/a.ts' }],
   chats: [],
+  mcp: [],
 };
 
 function renderPicker(props: {
@@ -141,6 +142,56 @@ describe('MentionPicker 桌面端', () => {
     const html = renderPicker({ openFolderId: 'agents', flyoutSide: 'left' });
     expect(html).toContain('right-full');
     expect(html).not.toContain('left-full');
+  });
+});
+
+describe('MentionPicker MCP 分组', () => {
+  const mcpGroups: MentionSearchGroups = {
+    ...groups,
+    mcp: [
+      {
+        kind: 'mcp-tool',
+        id: 'mcp__search__find',
+        label: 'find',
+        server: 'search',
+        tool: 'find',
+        wireName: 'mcp__search__find',
+        description: 'Find files',
+      },
+    ],
+  };
+
+  function renderMcp(query: string, openFolderId: MentionFolderId | null = null) {
+    return renderToStaticMarkup(
+      <MentionPicker
+        groups={mcpGroups}
+        query={query}
+        activeIndex={0}
+        onActiveIndexChange={() => {}}
+        openFolderId={openFolderId}
+        folderIndex={0}
+        onOpenFolderIdChange={() => {}}
+        onFolderIndexChange={() => {}}
+        onSelect={() => {}}
+      />
+    );
+  }
+
+  it('空查询把 MCP 收成一级文件夹，展开后列出工具', () => {
+    mobile = false;
+    const root = renderMcp('');
+    expect(root).toContain('MCP');
+    expect(root).not.toContain('mcp__search__find');
+    const flyout = renderMcp('', 'mcp');
+    expect(flyout).toContain('find');
+    expect(flyout).toContain('mcp__search__find');
+  });
+
+  it('有关键词时摊平展示 MCP 选项与 server/description', () => {
+    mobile = false;
+    const html = renderMcp('mcp');
+    expect(html).toContain('mcp__search__find');
+    expect(html).toContain('search · Find files');
   });
 });
 

@@ -478,6 +478,13 @@ export function Composer({
   }, [activeIndex]);
 
   const pickMention = useCallback((candidate: MentionCandidate) => {
+    if (candidate.kind === 'mcp-tool') {
+      editorRef.current?.consumeToken('@');
+      // insertText 会补一个占位空格（同插件候选插入），wire 文本序列化时会 trim 掉尾部
+      editorRef.current?.insertText(candidate.wireName);
+      setMentionQuery(null);
+      return;
+    }
     if (candidate.kind === 'agent-type') {
       editorRef.current?.consumeToken('@');
       setRecipient(candidate);

@@ -59,7 +59,12 @@ async function createTransport(server: McpServerEntry) {
 type ProbedTool = { name: string; description?: string; inputSchema: unknown };
 
 const MAX_CACHE_ENTRIES = 32;
+const PROBE_FAILURE_TTL_MS = 30_000;
 const cache = new Map<string, ProbedTool[]>();
+/** 探测失败短时缓存：@ 每次打开都触发 listTools，失败的 server 不能每次重连 + 阻塞 8s */
+const failures = new Map<string, { at: number; error: unknown }>();
+/** 同配置并发探测合并为一次连接 */
+const inflight = new Map<string, { token: symbol; promise: Promise<ProbedTool[]> }>();
 
 function setCache(key: string, tools: ProbedTool[]): void {
   cache.delete(key);
@@ -73,6 +78,8 @@ function setCache(key: string, tools: ProbedTool[]): void {
 
 export function clearMcpOccupancyCache(): void {
   cache.clear();
+  failures.clear();
+  inflight.clear();
 }
 
 export function getMcpOccupancyCacheSize(): number {
@@ -96,15 +103,41 @@ export async function listMcpOccupancyTools(server: McpServerEntry): Promise<Occ
   if (hit) {
     cache.delete(key);
     cache.set(key, hit);
+    return occupancies(server, hit);
   }
-  const tools = hit ?? (await probeMcpTools(server));
-  if (tools.length > 0) {
-    setCache(key, tools);
-    getMcpToolCatalog().record(
-      server,
-      tools.map((tool) => tool.name)
-    );
+  const failed = failures.get(key);
+  if (failed && Date.now() - failed.at < PROBE_FAILURE_TTL_MS) throw failed.error;
+  let pending = inflight.get(key);
+  if (!pending) {
+    const token = Symbol();
+    const promise = (async (): Promise<ProbedTool[]> => {
+      try {
+        const tools = await probeMcpTools(server);
+        if (inflight.get(key)?.token === token) {
+          failures.delete(key);
+          if (tools.length > 0) {
+            setCache(key, tools);
+            getMcpToolCatalog().record(
+              server,
+              tools.map((tool) => tool.name)
+            );
+          }
+        }
+        return tools;
+      } catch (error) {
+        if (inflight.get(key)?.token === token) failures.set(key, { at: Date.now(), error });
+        throw error;
+      } finally {
+        if (inflight.get(key)?.token === token) inflight.delete(key);
+      }
+    })();
+    pending = { token, promise };
+    inflight.set(key, pending);
   }
+  return occupancies(server, await pending.promise);
+}
+
+function occupancies(server: McpServerEntry, tools: ProbedTool[]): OccupancyTool[] {
   const names = assignMcpToolNames(
     server.name,
     tools.map((tool) => tool.name)
