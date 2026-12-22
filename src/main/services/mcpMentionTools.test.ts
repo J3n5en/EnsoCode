@@ -95,4 +95,23 @@ describe('collectMcpMentionTools', () => {
     );
     expect(new Set(rows.map((row) => row.id)).size).toBe(2);
   });
+
+  it('命名空间冲突只保留先出现的 server（与 session 的 partitionMcpNamespaces 一致）', async () => {
+    const rows = await collectMcpMentionTools(
+      [server({ id: 's1', name: 'a-b' }), server({ id: 's2', name: 'a_b' })],
+      {
+        names: (entry) => (entry.name === 'a-b' ? ['find'] : ['fetch']),
+        probe: vi.fn(),
+      }
+    );
+    expect(rows.map((row) => row.wireName)).toEqual(['mcp__a_b__find']);
+  });
+
+  it('不同 server 生成相同 wireName 时只保留首个候选', async () => {
+    const rows = await collectMcpMentionTools(
+      [server({ id: 's1', name: 'search' }), server({ id: 's2', name: 'search' })],
+      { names: () => ['find'], probe: vi.fn() }
+    );
+    expect(rows.map((row) => row.wireName)).toEqual(['mcp__search__find']);
+  });
 });
