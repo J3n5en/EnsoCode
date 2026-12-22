@@ -177,7 +177,10 @@ export function TerminalView({ termId, conversationId, projectId, onTitle }: Ter
   };
 
   const clearTerminal = () => {
-    termRef.current?.clear();
+    const term = termRef.current;
+    if (!term) return;
+    term.clearSelection();
+    term.clear();
   };
 
   const theme = getXtermTheme(terminalTheme);

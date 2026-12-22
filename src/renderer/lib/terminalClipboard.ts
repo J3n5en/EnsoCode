@@ -21,10 +21,20 @@ export async function pasteIntoTerminal(term: Terminal): Promise<void> {
 export function handleTerminalClipboardShortcut(term: Terminal, event: KeyboardEvent): boolean {
   if (event.type !== 'keydown' || !event.shiftKey || event.altKey) return true;
   if (!(event.ctrlKey || event.metaKey)) return true;
-  const key = event.key.toLowerCase();
-  if (key !== 'c' && key !== 'v') return true;
+  const key = shortcutKey(event);
+  if (!key) return true;
   event.preventDefault();
   if (key === 'c') copyTerminalSelection(term);
   else void pasteIntoTerminal(term);
   return false;
+}
+
+/** Latin 字符按键名识别以尊重键盘布局；IME 或非拉丁布局回退到物理键位 */
+function shortcutKey(event: KeyboardEvent): 'c' | 'v' | null {
+  const key = event.key.length === 1 ? event.key.toLowerCase() : '';
+  if (key === 'c' || key === 'v') return key;
+  if (key && key.charCodeAt(0) < 128) return null;
+  if (event.code === 'KeyC') return 'c';
+  if (event.code === 'KeyV') return 'v';
+  return null;
 }
