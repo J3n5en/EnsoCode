@@ -206,4 +206,54 @@ describe('settingsSync', () => {
     expect(plan.mergedConcurrent).toBe(true);
     expect(plan.value).toEqual(store({ ...s2.state, theme: 'dark' }));
   });
+
+  it('桌面删除字段时，手机对该字段的并发修改不复活桌面已删的字段、也不把脱敏密钥写成空串', () => {
+    const sync = createSettingsSync(7_000_000);
+    const phone = { id: 12 };
+
+    const s1 = store({
+      mcpServers: [{ id: 'm1', command: 'node', env: { SECRET: 'sk-secret' } }],
+    });
+    const phoneRev = sync.noteSettingsRead(phone, s1);
+
+    // 桌面删掉 m1 的 env
+    const s2 = store({ mcpServers: [{ id: 'm1', command: 'node' }] });
+    sync.syncCurrentSettings(s2);
+
+    // 手机并发编辑 env 的另一个键，仍带着原密钥哨兵
+    const phoneIncoming = store({
+      mcpServers: [
+        {
+          id: 'm1',
+          command: 'node',
+          env: { SECRET: REMOTE_SECRET_SENTINEL, ADDED: 'x' },
+        },
+      ],
+    });
+    const plan = sync.mergeSettingsWrite(phone, s2, phoneIncoming, phoneRev, { remote: true });
+    expect(plan.rejected).toBe(false);
+    expect(plan.value).toEqual(s2);
+  });
+
+  it('桌面删除整个 state 字段时，手机对该字段的并发修改被桌面删除覆盖', () => {
+    const sync = createSettingsSync(8_000_000);
+    const phone = { id: 13 };
+
+    const s1 = store({
+      theme: 'light',
+      providers: [{ id: 'p1', apiKey: 'sk-1' }],
+    });
+    const phoneRev = sync.noteSettingsRead(phone, s1);
+
+    const s2 = store({ theme: 'light' });
+    sync.syncCurrentSettings(s2);
+
+    const phoneIncoming = store({
+      theme: 'light',
+      providers: [{ id: 'p1', name: 'renamed', apiKey: REMOTE_SECRET_SENTINEL }],
+    });
+    const plan = sync.mergeSettingsWrite(phone, s2, phoneIncoming, phoneRev, { remote: true });
+    expect(plan.rejected).toBe(false);
+    expect(plan.value).toEqual(s2);
+  });
 });

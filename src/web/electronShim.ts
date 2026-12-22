@@ -356,7 +356,10 @@ async function invokeEncoded(channel: string, args: unknown[]): Promise<unknown>
     const fresh = optimisticFreshJson.get(key);
     if (fresh !== undefined) {
       optimisticFreshJson.delete(key);
-      if (channel === IPC_CHANNELS.SETTINGS_READ) verifiedOptimisticSettingsRev = undefined;
+      if (channel === IPC_CHANNELS.SETTINGS_READ) {
+        verifiedOptimisticSettingsRev = undefined;
+        if (extractSettingsRev(fresh) === undefined) awaitingSettingsResyncCommit = false;
+      }
       const optimisticStore = OPTIMISTIC_READ_STORE_KEY[channel];
       if (optimisticStore && pendingOptimisticStores.has(optimisticStore)) {
         openOptimisticWriteGate(optimisticStore, true);
@@ -400,7 +403,9 @@ async function invokeEncoded(channel: string, args: unknown[]): Promise<unknown>
     );
     if (channel === IPC_CHANNELS.SETTINGS_READ) {
       verifiedOptimisticSettingsRev = undefined;
-      awaitingSettingsResyncCommit = false;
+      // 只有读到不带版本号的空设置时才无需等待新快照落地；带版本号的结果要等渲染层
+      // persist merge 后写出新 baseRev，期间的无版本旧写回仍必须被降为 rev=0 拦下
+      if (extractSettingsRev(json) === undefined) awaitingSettingsResyncCommit = false;
     }
     if (
       optimisticStore &&

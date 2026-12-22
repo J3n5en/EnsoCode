@@ -19,6 +19,8 @@ const hydratedNames = new Set<string>();
 let pendingSettingsRev: number | undefined;
 /** 已 merge 进内存的 enso-settings 版本号；写回时作为 baseRev 交给宿主做三路合并/过期校验 */
 let committedSettingsRev: number | undefined;
+/** 并发 persist 时只认最新一次 getItem 的版本号，较早发起但更晚返回的读不能覆盖它 */
+let settingsReadSeq = 0;
 const inflight = new Set<Promise<void>>();
 /** 节流中的写入：立即发出积压值（进托盘、更新、卸载页面前） */
 const flushers = new Set<() => void>();
@@ -57,8 +59,9 @@ export function openPersistWriteGate(name: string): void {
 
 export const electronStorage = {
   getItem: async (name: string): Promise<string | null> => {
+    const readSeq = name === SETTINGS_KEY ? ++settingsReadSeq : 0;
     const data = await window.electronAPI.settings.read();
-    if (name === SETTINGS_KEY) {
+    if (name === SETTINGS_KEY && readSeq === settingsReadSeq) {
       const rev =
         data && typeof data === 'object'
           ? (data as Record<string, unknown>)[SETTINGS_REV_FIELD]

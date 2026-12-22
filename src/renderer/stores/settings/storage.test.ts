@@ -161,4 +161,48 @@ describe('createElectronPersistStorage 确认号', () => {
       102
     );
   });
+
+  it('并发 persist：较早发起但更晚返回的读不会覆盖较新快照的版本号', async () => {
+    readSettings = vi.fn<(...args: unknown[]) => Promise<unknown>>();
+    let resolveFirst!: (value: unknown) => void;
+    let resolveSecond!: (value: unknown) => void;
+    readSettings
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          })
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          })
+      );
+
+    const first = electronStorage.getItem('enso-settings');
+    const second = electronStorage.getItem('enso-settings');
+
+    resolveSecond({
+      'enso-settings': { state: { theme: 'new' }, version: 1 },
+      __ensoSettingsRev: 202,
+    });
+    await second;
+    resolveFirst({
+      'enso-settings': { state: { theme: 'old' }, version: 1 },
+      __ensoSettingsRev: 101,
+    });
+    await first;
+
+    openPersistWriteGate('enso-settings');
+    await electronStorage.setItem(
+      'enso-settings',
+      JSON.stringify({ state: { theme: 'after-race' }, version: 1 })
+    );
+    expect(writeKey).toHaveBeenLastCalledWith(
+      'enso-settings',
+      { state: { theme: 'after-race' }, version: 1 },
+      202
+    );
+  });
 });

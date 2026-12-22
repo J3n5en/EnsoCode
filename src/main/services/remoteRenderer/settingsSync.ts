@@ -99,6 +99,9 @@ function mergePlainObject(
       }
       continue;
     }
+    // 宿主期间删掉了该字段（base 有、current 无）：桌面删除优先，避免把手机基于旧基线
+    // 的并发修改连同一个被脱敏密钥（current 已无值可回填 → 空串）一起复活
+    if (inBase && !Object.hasOwn(current, key)) continue;
     out[key] = mergeFieldValue(
       inBase ? base[key] : undefined,
       Object.hasOwn(current, key) ? current[key] : undefined,

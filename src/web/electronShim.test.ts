@@ -458,6 +458,56 @@ describe('electronShim 乐观缓存水合与写入门禁', () => {
     ipcRenderer.removeListener(IPC_CHANNELS.SETTINGS_CHANGED, changed);
   });
 
+  it('重读后普通 SETTINGS_READ 不会提前解除 resync 拦截：无版本旧写回仍强制 rev=0', async () => {
+    const cached = { 'enso-settings': { state: { theme: 'light' }, version: 1 } };
+    const { ipcRenderer, settle } = await hydrateFromCache(
+      IPC_CHANNELS.SETTINGS_READ,
+      SETTINGS_KEY,
+      cached,
+      'h-old-normal'
+    );
+    const staged = writeSettings(ipcRenderer, 'dark');
+    settle.resolve(
+      JSON.stringify({
+        __ensoCached: {
+          h: 'h-new-normal',
+          settingsRev: 202,
+          v: { 'enso-settings': { state: { theme: 'solarized' }, version: 1 } },
+        },
+      })
+    );
+    expect(await staged).toBe(true);
+    // 消费 resync 新鲜快照（fresh branch 保留 awaiting 拦截）
+    expect(await ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_READ)).toEqual({
+      'enso-settings': { state: { theme: 'solarized' }, version: 1 },
+      __ensoSettingsRev: 202,
+    });
+    // 再来一次普通 SETTINGS_READ（返回带新版本号的同一份内容）
+    invoke.mockImplementation((ch: string) =>
+      ch === IPC_CHANNELS.SETTINGS_READ
+        ? Promise.resolve(
+            JSON.stringify({
+              __ensoCached: { h: 'h-new-normal', same: 1, settingsRev: 202 },
+            })
+          )
+        : Promise.resolve('true')
+    );
+    expect(await ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_READ)).toEqual({
+      'enso-settings': { state: { theme: 'solarized' }, version: 1 },
+      __ensoSettingsRev: 202,
+    });
+    // persist merge 落地前（未提交新版本号）的无版本写回仍必须降为 rev=0
+    await ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_WRITE_KEY, 'enso-settings', {
+      state: { theme: 'stale-before-merge' },
+      version: 1,
+    });
+    expect(writesReceived().at(-1)).toEqual([
+      'enso-settings',
+      { state: { theme: 'stale-before-merge' }, version: 1 },
+      0,
+    ]);
+  });
+
   it('设置未变且宿主回传 settingsRev：乐观水合清零旧版本，校对 same 后自动补带新版本号', async () => {
     const cached = {
       'enso-settings': { state: { theme: 'light' }, version: 1 },
