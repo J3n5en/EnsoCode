@@ -3,7 +3,7 @@ import { Bot, X } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 
-export type MentionKind = 'agent-type' | 'file' | 'chat' | 'ui-element';
+export type MentionKind = 'agent-type' | 'file' | 'chat' | 'ui-element' | 'mcp-tool';
 
 /**
  * 提及 chip 与 SlashChip 同底座（色块 tag），按类型区分颜色：
@@ -16,6 +16,7 @@ const COLORS: Record<MentionKind, string> = {
   file: 'bg-success/15 text-success',
   chat: 'bg-warning/25 text-warning-foreground dark:bg-warning/15 dark:text-warning',
   'ui-element': 'bg-purple-500/15 text-purple-600 dark:text-purple-400',
+  'mcp-tool': 'bg-info/15 text-info',
 };
 
 export function mentionChipClass(kind: MentionKind): string {

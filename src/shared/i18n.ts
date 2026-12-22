@@ -1551,6 +1551,7 @@ export const zhTranslations: Record<string, string> = {
     '从 Claude Code、Codex 或 Cursor 导入技能以开始使用',
   'Import skills from local apps': '从本地应用导入技能',
   'MCP Servers': 'MCP 服务器',
+  MCP: 'MCP',
   'Model Context Protocol servers available to this app': '应用可用的 MCP 服务器',
   'No MCP servers yet': '暂无 MCP 服务器',
   'Import MCP servers configured in local AI apps': '导入本机 AI 应用中已配置的 MCP 服务器',

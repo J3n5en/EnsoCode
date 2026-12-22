@@ -239,6 +239,48 @@ describe('typed multi-entity mentions', () => {
     ]);
   });
 
+  it('MCP 工具独立成组：@mcp / @<server> / 工具名均可过滤', () => {
+    const mcp = [
+      {
+        kind: 'mcp-tool' as const,
+        id: 'mcp__search__find',
+        label: 'find',
+        server: 'search',
+        tool: 'find',
+        wireName: 'mcp__search__find',
+        description: 'Find files',
+      },
+      {
+        kind: 'mcp-tool' as const,
+        id: 'mcp__browser__navigate',
+        label: 'navigate',
+        server: 'browser',
+        tool: 'navigate',
+        wireName: 'mcp__browser__navigate',
+      },
+    ];
+    expect(groupMentionCandidates('', agents, duplicateNames, [], mcp).mcp).toEqual(mcp);
+    expect(groupMentionCandidates('mcp', agents, [], [], mcp).mcp).toEqual(mcp);
+    expect(groupMentionCandidates('browser', agents, [], [], mcp).mcp).toEqual([mcp[1]]);
+    expect(groupMentionCandidates('find', agents, [], [], mcp).mcp).toEqual([mcp[0]]);
+    expect(groupMentionCandidates('nope', agents, [], [], mcp).mcp).toEqual([]);
+    const empty = groupMentionCandidates('', [], [], [], mcp);
+    expect(flattenMentionRoot(empty, '')).toEqual([{ type: 'folder', id: 'mcp' }]);
+    expect(
+      flattenMentionGroups(groupMentionCandidates('', agents, duplicateNames, [], mcp))
+    ).toEqual(
+      expect.arrayContaining([
+        { group: 'mcp', candidate: mcp[0] },
+        { group: 'mcp', candidate: mcp[1] },
+      ])
+    );
+    const searched = groupMentionCandidates('mcp', [], [], [], mcp);
+    expect(flattenMentionRoot(searched, 'mcp')).toEqual([
+      { type: 'item', group: 'mcp', candidate: mcp[0] },
+      { type: 'item', group: 'mcp', candidate: mcp[1] },
+    ]);
+  });
+
   it('keeps duplicate file names distinguishable by relative path', () => {
     expect(duplicateNames).toEqual([
       {

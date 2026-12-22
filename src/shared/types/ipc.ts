@@ -349,6 +349,8 @@ export const IPC_CHANNELS = {
   MCP_AUTH_STATE: 'mcp:auth-state',
   MCP_STATUS_EVENT: 'mcp:status-event',
   MCP_STATUS_SNAPSHOT: 'mcp:status-snapshot',
+  /** 输入框 @ 补全：当前已启用 MCP server 的工具列表 */
+  MCP_LIST_TOOLS: 'mcp:list-tools',
 
   // 指令内容（写时复制）
   INSTRUCTIONS_READ: 'instructions:read',
