@@ -45,6 +45,7 @@ import {
   remoteSenders,
   staleRemoteSenders,
 } from './senders';
+import { SETTINGS_KEY, SETTINGS_REV_FIELD } from './settingsSync';
 
 /** 秘书清单由 IPC 注册处注入（避免与 secretary/ipc 模块成环）；未注入时 prime 是空操作 */
 let secretaryIdProvider: () => readonly string[] = () => [];
@@ -137,14 +138,43 @@ function extractConversationsSeq(
   return { body: rest, seq };
 }
 
+function extractSettingsRev(
+  channel: string,
+  rawResult: unknown
+): { body: unknown; settingsRev?: number } {
+  if (
+    channel !== IPC_CHANNELS.SETTINGS_READ ||
+    !rawResult ||
+    typeof rawResult !== 'object' ||
+    Array.isArray(rawResult)
+  ) {
+    return { body: rawResult };
+  }
+  const record = rawResult as Record<string, unknown>;
+  if (typeof record[SETTINGS_REV_FIELD] !== 'number') return { body: rawResult };
+  const { [SETTINGS_REV_FIELD]: settingsRev, ...rest } = record;
+  return { body: rest, settingsRev: settingsRev as number };
+}
+
 function encodePrehashedRead(
   channel: string,
   rawResult: unknown
-): { data: unknown; json: string; h: string; chars: number; seq?: number } | null {
+): {
+  data: unknown;
+  json: string;
+  h: string;
+  chars: number;
+  seq?: number;
+  settingsRev?: number;
+} | null {
   let rev: string | null = null;
   let body = rawResult;
   let seq: number | undefined;
+  let settingsRev: number | undefined;
   if (channel === IPC_CHANNELS.SETTINGS_READ) {
+    const extracted = extractSettingsRev(channel, rawResult);
+    body = extracted.body;
+    settingsRev = extracted.settingsRev;
     rev = String(settingsRevision());
   } else if (channel === IPC_CHANNELS.CONVERSATIONS_READ) {
     const extracted = extractConversationsSeq(channel, rawResult);
@@ -157,12 +187,18 @@ function encodePrehashedRead(
   }
   if (rev === null) return null;
   const cached = prehashedReads.get(channel);
-  if (cached?.rev === rev) return seq === undefined ? cached : { ...cached, seq };
+  const meta = {
+    ...(seq === undefined ? {} : { seq }),
+    ...(settingsRev === undefined ? {} : { settingsRev }),
+  };
+  if (cached?.rev === rev) {
+    return seq === undefined && settingsRev === undefined ? cached : { ...cached, ...meta };
+  }
   const data = encodeRemoteValue(prepareResult(channel, body));
   const json = JSON.stringify(data ?? null);
   const entry = { rev, data, json, h: readHash(json), chars: json.length };
   prehashedReads.set(channel, entry);
-  return seq === undefined ? entry : { ...entry, seq };
+  return seq === undefined && settingsRev === undefined ? entry : { ...entry, ...meta };
 }
 
 const rendererRoot = (): string => join(app.getAppPath(), 'out', 'renderer');
@@ -252,6 +288,9 @@ function prepareArgs(channel: string, args: unknown[]): unknown[] {
     case IPC_CHANNELS.SETTINGS_WRITE_KEY: {
       const [name, value] = args;
       if (typeof name !== 'string') return args;
+      // enso-settings 的密钥回填延迟到 settingsSync.mergeSettingsWrite，
+      // 以便先相对 sender 基线求真差量，避免宿主密钥轮换或删除 provider 触发误合并
+      if (name === SETTINGS_KEY) return args;
       return [name, restoreSecrets(value, readSettings()?.[name]), ...args.slice(2)];
     }
     case IPC_CHANNELS.SETTINGS_WRITE:
@@ -339,12 +378,18 @@ function formatReadReply(
     }
     if (ifNone === undefined) {
       if (
-        prehashed.seq !== undefined &&
+        (prehashed.seq !== undefined || prehashed.settingsRev !== undefined) &&
         prehashed.data &&
         typeof prehashed.data === 'object' &&
         !Array.isArray(prehashed.data)
       ) {
-        return { ...(prehashed.data as Record<string, unknown>), seq: prehashed.seq };
+        return {
+          ...(prehashed.data as Record<string, unknown>),
+          ...(prehashed.seq === undefined ? {} : { seq: prehashed.seq }),
+          ...(prehashed.settingsRev === undefined
+            ? {}
+            : { [SETTINGS_REV_FIELD]: prehashed.settingsRev }),
+        };
       }
       return prehashed.data;
     }
@@ -357,8 +402,14 @@ function formatReadReply(
     if (channel === IPC_CHANNELS.CONVERSATIONS_READ) {
       persistConvBaseline(prehashed.h, prehashed.json);
     }
-    if (prehashed.seq !== undefined) {
-      return { __ensoCached: { ...cachedReply.__ensoCached, seq: prehashed.seq } };
+    if (prehashed.seq !== undefined || prehashed.settingsRev !== undefined) {
+      return {
+        __ensoCached: {
+          ...cachedReply.__ensoCached,
+          ...(prehashed.seq === undefined ? {} : { seq: prehashed.seq }),
+          ...(prehashed.settingsRev === undefined ? {} : { settingsRev: prehashed.settingsRev }),
+        },
+      };
     }
     return cachedReply;
   }

@@ -395,7 +395,7 @@ describe('electronShim 乐观缓存水合与写入门禁', () => {
     ]);
   });
 
-  it('设置已变（桌面更新）：暂存写入作废不发给宿主，调用方不报错，渲染层收到重读通知', async () => {
+  it('设置已变（桌面更新）：暂存写入作废，且在渲染层重读落地前门禁保持关闭，防止旧内存穿透写回', async () => {
     const cached = { 'enso-settings': { state: { theme: 'light' }, version: 1 } };
     const { ipcRenderer, settle } = await hydrateFromCache(
       IPC_CHANNELS.SETTINGS_READ,
@@ -411,6 +411,7 @@ describe('electronShim 乐观缓存水合与写入门禁', () => {
       JSON.stringify({
         __ensoCached: {
           h: 'h-new',
+          settingsRev: 202,
           v: { 'enso-settings': { state: { theme: 'solarized' }, version: 1 } },
         },
       })
@@ -418,10 +419,73 @@ describe('electronShim 乐观缓存水合与写入门禁', () => {
     expect(await staged).toBe(true);
     expect(writesReceived()).toEqual([]);
     expect(changed).toHaveBeenCalledTimes(1);
+
+    // 渲染层尚未完成 SETTINGS_READ 重读时发生的写回（仍来自旧缓存）同样被门禁拦截
+    const duringResync = writeSettings(ipcRenderer, 'stale-after-verify');
+    await Promise.resolve();
+    expect(writesReceived()).toEqual([]);
+
+    // 渲染层消费新鲜快照完成重读：窗口内旧写回作废，门禁重新放行并带出最新版本号
+    const fresh = await ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_READ);
+    expect(fresh).toEqual({
+      'enso-settings': { state: { theme: 'solarized' }, version: 1 },
+      __ensoSettingsRev: 202,
+    });
+    expect(await duringResync).toBe(true);
+    expect(writesReceived()).toEqual([]);
+
+    // 即使在重读返回到 persist merge 之间的微任务里发出无版本旧写回，也强制降为 rev=0 交由宿主拒收
+    await ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_WRITE_KEY, 'enso-settings', {
+      state: { theme: 'microtask-stale' },
+      version: 1,
+    });
+    expect(writesReceived()).toEqual([
+      ['enso-settings', { state: { theme: 'microtask-stale' }, version: 1 }, 0],
+    ]);
+
+    // 携带新版本号的写回正常透传
+    await ipcRenderer.invoke(
+      IPC_CHANNELS.SETTINGS_WRITE_KEY,
+      'enso-settings',
+      { state: { theme: 'real-new' }, version: 1 },
+      202
+    );
+    expect(writesReceived().at(-1)).toEqual([
+      'enso-settings',
+      { state: { theme: 'real-new' }, version: 1 },
+      202,
+    ]);
     ipcRenderer.removeListener(IPC_CHANNELS.SETTINGS_CHANGED, changed);
   });
 
-  it('校对失败：暂存写入随门禁打开照常发出，不挂死', async () => {
+  it('设置未变且宿主回传 settingsRev：乐观水合清零旧版本，校对 same 后自动补带新版本号', async () => {
+    const cached = {
+      'enso-settings': { state: { theme: 'light' }, version: 1 },
+      __ensoSettingsRev: 99,
+    };
+    const { ipcRenderer, settle } = await hydrateFromCache(
+      IPC_CHANNELS.SETTINGS_READ,
+      SETTINGS_KEY,
+      cached,
+      'h-same-rev'
+    );
+    // 校对期间基于清零版本号 0 的写回被暂存
+    const staged = ipcRenderer.invoke(
+      IPC_CHANNELS.SETTINGS_WRITE_KEY,
+      'enso-settings',
+      { state: { theme: 'dark' }, version: 1 },
+      0
+    );
+    settle.resolve(
+      JSON.stringify({ __ensoCached: { h: 'h-same-rev', same: 1, settingsRev: 303 } })
+    );
+    expect(await staged).toBe(true);
+    expect(writesReceived()).toEqual([
+      ['enso-settings', { state: { theme: 'dark' }, version: 1 }, 303],
+    ]);
+  });
+
+  it('校对失败：暂存写入立即返回失败且绝不发给宿主；后续写入重新触发校对确认后再放行', async () => {
     const cached = { 'enso-settings': { state: { theme: 'light' }, version: 1 } };
     const { ipcRenderer, settle } = await hydrateFromCache(
       IPC_CHANNELS.SETTINGS_READ,
@@ -431,9 +495,20 @@ describe('electronShim 乐观缓存水合与写入门禁', () => {
     );
     const staged = writeSettings(ipcRenderer, 'dark');
     settle.reject(new Error('tunnel closed'));
-    expect(await staged).toBe(true);
+    expect(await staged).toBe(false);
+    expect(writesReceived()).toEqual([]);
+
+    // 链路恢复后再次写回：先重新校对，确认未变才发出并补带新版本号
+    invoke.mockImplementation((ch: string) =>
+      ch === IPC_CHANNELS.SETTINGS_READ
+        ? Promise.resolve(
+            JSON.stringify({ __ensoCached: { h: 'h-fail', same: 1, settingsRev: 404 } })
+          )
+        : Promise.resolve('true')
+    );
+    expect(await writeSettings(ipcRenderer, 'recovered')).toBe(true);
     expect(writesReceived()).toEqual([
-      ['enso-settings', { state: { theme: 'dark' }, version: 1 }, undefined],
+      ['enso-settings', { state: { theme: 'recovered' }, version: 1 }, 404],
     ]);
   });
 

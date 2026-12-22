@@ -236,6 +236,8 @@ interface CachedMark {
   v?: unknown;
   /** 附带在缓存回包外的会话确认序号：内容未变时也可返回当前启动周期的真实 seq */
   seq?: number;
+  /** 附带在缓存回包外的设置版本号：内容未变时也可返回当前启动周期的真实 __ensoSettingsRev */
+  settingsRev?: number;
 }
 
 export function withIfNone(encodedArgs: unknown[], hash: string): unknown[] {
@@ -453,11 +455,17 @@ export class RemoteReadClient {
       return this.fetch(key, send);
     }
     this.save(key, { h: mark.h, json });
-    if (typeof mark.seq === 'number') {
+    if (typeof mark.seq === 'number' || typeof mark.settingsRev === 'number') {
       try {
         const parsed = JSON.parse(json) as unknown;
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-          return JSON.stringify({ ...(parsed as Record<string, unknown>), seq: mark.seq });
+          return JSON.stringify({
+            ...(parsed as Record<string, unknown>),
+            ...(typeof mark.seq === 'number' ? { seq: mark.seq } : {}),
+            ...(typeof mark.settingsRev === 'number'
+              ? { __ensoSettingsRev: mark.settingsRev }
+              : {}),
+          });
         }
       } catch {}
     }

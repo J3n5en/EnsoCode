@@ -12,7 +12,13 @@ import type { PersistStorage, StorageValue } from 'zustand/middleware';
  * 内存仍是 initialState。各 store 在 onRehydrateStorage 回调首行调 openPersistWriteGate，
  * 这正是 merge 之后、回调自身补写之前的那一点。开闸前的写入直接丢弃，不排队。
  */
+const SETTINGS_KEY = 'enso-settings';
+const SETTINGS_REV_FIELD = '__ensoSettingsRev';
 const hydratedNames = new Set<string>();
+/** 最近一次从 Main 读回但尚未完成 persist merge 的 enso-settings 版本号 */
+let pendingSettingsRev: number | undefined;
+/** 已 merge 进内存的 enso-settings 版本号；写回时作为 baseRev 交给宿主做三路合并/过期校验 */
+let committedSettingsRev: number | undefined;
 const inflight = new Set<Promise<void>>();
 /** 节流中的写入：立即发出积压值（进托盘、更新、卸载页面前） */
 const flushers = new Set<() => void>();
@@ -44,11 +50,21 @@ function installUnloadFlush(): void {
 /** persist 已把磁盘状态 merge 进内存，之后的落盘可放行。读失败（error 有值）不得调用。 */
 export function openPersistWriteGate(name: string): void {
   hydratedNames.add(name);
+  if (name === SETTINGS_KEY) {
+    committedSettingsRev = pendingSettingsRev;
+  }
 }
 
 export const electronStorage = {
   getItem: async (name: string): Promise<string | null> => {
     const data = await window.electronAPI.settings.read();
+    if (name === SETTINGS_KEY) {
+      const rev =
+        data && typeof data === 'object'
+          ? (data as Record<string, unknown>)[SETTINGS_REV_FIELD]
+          : undefined;
+      pendingSettingsRev = typeof rev === 'number' ? rev : undefined;
+    }
     if (data && typeof data === 'object' && name in data) {
       return JSON.stringify((data as Record<string, unknown>)[name]);
     }
@@ -59,15 +75,24 @@ export const electronStorage = {
   setItem: async (name: string, value: string): Promise<void> => {
     if (!hydratedNames.has(name)) return;
     writeGeneration++;
+    const parsed = JSON.parse(value);
     await trackWrite(
-      window.electronAPI.settings.writeKey(name, JSON.parse(value)).then(() => undefined)
+      (name === SETTINGS_KEY && committedSettingsRev !== undefined
+        ? window.electronAPI.settings.writeKey(name, parsed, committedSettingsRev)
+        : window.electronAPI.settings.writeKey(name, parsed)
+      ).then(() => undefined)
     );
   },
 
   removeItem: async (name: string): Promise<void> => {
     if (!hydratedNames.has(name)) return;
     writeGeneration++;
-    await trackWrite(window.electronAPI.settings.writeKey(name, undefined).then(() => undefined));
+    await trackWrite(
+      (name === SETTINGS_KEY && committedSettingsRev !== undefined
+        ? window.electronAPI.settings.writeKey(name, undefined, committedSettingsRev)
+        : window.electronAPI.settings.writeKey(name, undefined)
+      ).then(() => undefined)
+    );
   },
 };
 

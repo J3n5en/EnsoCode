@@ -733,6 +733,66 @@ describe('settings广播策略', () => {
     expect(statSync(file).ino).not.toBe(written);
     expect(mocks.sends[1]).toHaveBeenCalledWith(IPC_CHANNELS.SETTINGS_CHANGED);
   });
+
+  it('带基线版本号并发写 enso-settings：保留桌面新增 provider，拒收 rev=0 乐观旧写并触发重读', async () => {
+    const settings = await import('./settings');
+    settings.registerSettingsHandlers();
+    const read = mocks.handlers.get(IPC_CHANNELS.SETTINGS_READ);
+    const write = mocks.handlers.get(IPC_CHANNELS.SETTINGS_WRITE_KEY);
+    if (!read || !write) throw new Error('settings handlers missing');
+    const desktop = { sender: mocks.windows[0].webContents };
+    const peer = { sender: mocks.windows[1].webContents };
+
+    const p1 = { id: 'p1', name: 'OpenAI', apiKey: 'sk-1' };
+    const p2 = { id: 'p2', name: 'Anthropic', apiKey: 'sk-2' };
+    settings.patchSettingsState('providers', [p1]);
+    settings.patchSettingsState('theme', 'light');
+
+    const peerSnap = (await read(peer)) as {
+      'enso-settings': { state: Record<string, unknown>; version?: number };
+      __ensoSettingsRev: number;
+    };
+    const peerRev = peerSnap.__ensoSettingsRev;
+    expect(typeof peerRev).toBe('number');
+    expect(peerRev).toBeGreaterThan(0);
+
+    // 桌面新增 p2
+    settings.patchSettingsState('providers', [p1, p2]);
+
+    // 另一端带着旧版本号 rev 写回（仅改了 theme，providers 仍是旧的 [p1]）
+    mocks.sends[1].mockClear();
+    expect(
+      await write(
+        peer,
+        'enso-settings',
+        {
+          ...peerSnap['enso-settings'],
+          state: { ...peerSnap['enso-settings'].state, theme: 'dark', providers: [p1] },
+        },
+        peerRev
+      )
+    ).toBe(true);
+    expect(settings.readSettingsState().providers).toEqual([p1, p2]);
+    expect(settings.readSettingsState().theme).toBe('dark');
+    expect(mocks.sends[1]).toHaveBeenCalledWith(IPC_CHANNELS.SETTINGS_CHANGED);
+
+    // 乐观水合清零版本号（rev=0）的旧写回直接拒收，并通知写回方重读
+    mocks.sends[0].mockClear();
+    expect(
+      await write(
+        desktop,
+        'enso-settings',
+        {
+          ...peerSnap['enso-settings'],
+          state: { ...peerSnap['enso-settings'].state, theme: 'light', providers: [] },
+        },
+        0
+      )
+    ).toBe(true);
+    expect(settings.readSettingsState().providers).toEqual([p1, p2]);
+    expect(settings.readSettingsState().theme).toBe('dark');
+    expect(mocks.sends[0]).toHaveBeenCalledWith(IPC_CHANNELS.SETTINGS_CHANGED);
+  });
 });
 
 // settings.json 里有 providers 的 apiKey、MCP env 明文；默认 0644 时本机其他用户都能读到
