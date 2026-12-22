@@ -2,7 +2,7 @@ import type { McpServerEntry } from '@shared/types';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mcp = {
-  listTools: vi.fn(async () => ({ tools: [] as { name: string; inputSchema: unknown }[] })),
+  listTools: vi.fn(async () => ({ tools: [] as unknown[] })),
   connect: vi.fn(async () => {}),
   close: vi.fn(async () => {}),
   record: vi.fn(),
