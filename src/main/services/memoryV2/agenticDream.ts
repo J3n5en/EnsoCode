@@ -450,6 +450,7 @@ export interface AgenticDreamSpaceResult {
   summary: string;
   stepsExecuted: number;
   codeChecks: number;
+  error?: string;
 }
 
 /**
@@ -535,6 +536,7 @@ export async function runAgenticDream(
     let stepsExecuted = 0;
     let codeChecks = 0;
     let finalSummary = '';
+    let llmFailure: string | null = null;
 
     const budgetNote =
       existingDocs.length >= DREAM_SPACE_MERGE_PRESSURE
@@ -956,13 +958,19 @@ export async function runAgenticDream(
         appliedChanges: diffOps.length,
       });
       const latestUserPrompt = messages[messages.length - 1]?.content ?? initialContext;
-      const raw = await complete(systemPrompt, latestUserPrompt, {
-        maxTokens: 4096,
-        stage: 'consolidate',
-        messages: [...messages],
-        cacheSessionId,
-        cacheRetention: 'short',
-      });
+      let raw: string;
+      try {
+        raw = await complete(systemPrompt, latestUserPrompt, {
+          maxTokens: 4096,
+          stage: 'consolidate',
+          messages: [...messages],
+          cacheSessionId,
+          cacheRetention: 'short',
+        });
+      } catch (err) {
+        llmFailure = err instanceof Error ? err.message : String(err);
+        break;
+      }
 
       const actions = parseAgentActions(raw);
       if (actions.length === 0) {
@@ -1023,7 +1031,7 @@ export async function runAgenticDream(
     }
 
     // 标记本轮已消化的 Stage 1 摘要
-    if (sessionIds.length > 0) {
+    if (!llmFailure && sessionIds.length > 0) {
       const placeholders = sessionIds.map(() => '?').join(',');
       store.db
         .prepare(
@@ -1032,7 +1040,11 @@ export async function runAgenticDream(
         .run(...sessionIds);
     }
 
+    const failureSummary = llmFailure
+      ? `AI 模型调用失败：${llmFailure}${diffOps.length > 0 ? `（中断前已写入 ${diffOps.length} 处改动，可撤回）` : ''}`
+      : '';
     const summary =
+      failureSummary ||
       finalSummary ||
       (diffOps.length > 0
         ? `深度整理更新 ${diffOps.length} 处记忆（核验代码 ${codeChecks} 次）`
@@ -1048,7 +1060,7 @@ export async function runAgenticDream(
       });
       diffId = diff.id;
     }
-    store.setMeta('last_dream_at', new Date().toISOString());
+    if (!llmFailure) store.setMeta('last_dream_at', new Date().toISOString());
 
     return {
       applied: diffOps.length,
@@ -1056,6 +1068,7 @@ export async function runAgenticDream(
       summary,
       stepsExecuted,
       codeChecks,
+      ...(llmFailure ? { error: llmFailure } : {}),
     };
   } finally {
     releaseDreamLease(store, lockName, owner);
@@ -1103,7 +1116,26 @@ export async function runAgenticDreamCycle(
   };
 
   emit({ phase: 'stage1' });
-  const s1 = await runDreamStage1Pending(store, readTranscript, complete);
+  let s1: Awaited<ReturnType<typeof runDreamStage1Pending>>;
+  try {
+    s1 = await runDreamStage1Pending(store, readTranscript, complete);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    emit({ phase: 'finalizing', completedSpaces: 0, totalSpaces: 0 });
+    return {
+      ok: false,
+      error: `Stage 1 信号提取失败：${message}`,
+      mode: 'deep',
+      stepsExecuted: 0,
+      codeChecks: 0,
+      sessionsScanned: 0,
+      stage1Extracted: 0,
+      stage1Noop: 0,
+      stage2Applied: 0,
+      diffId: null,
+      summary: `AI 模型调用失败：${message}`,
+    };
+  }
 
   const explicitSpaceId = opts.targetSpaceId?.trim() || undefined;
   let targetSpaces = explicitSpaceId ? [explicitSpaceId] : [...s1.dirtySpaceIds];
@@ -1136,6 +1168,7 @@ export async function runAgenticDreamCycle(
   let totalSteps = 0;
   let totalCodeChecks = 0;
   const summaries: string[] = [];
+  const failures: string[] = [];
 
   if (targetSpaces.length > 0) {
     emit({
@@ -1184,6 +1217,7 @@ export async function runAgenticDreamCycle(
     totalCodeChecks += res.codeChecks;
     if (res.diffId) lastDiffId = res.diffId;
     if (res.summary) summaries.push(`${spaceId}: ${res.summary}`);
+    if (res.error) failures.push(`${spaceId}: ${res.error}`);
     emit({
       phase: i + 1 >= targetSpaces.length ? 'finalizing' : 'verifying',
       completedSpaces: i + 1,
@@ -1204,7 +1238,8 @@ export async function runAgenticDreamCycle(
   }
 
   return {
-    ok: true,
+    ok: failures.length === 0,
+    ...(failures.length > 0 ? { error: failures.join('; ') } : {}),
     mode: 'deep',
     stepsExecuted: totalSteps,
     codeChecks: totalCodeChecks,

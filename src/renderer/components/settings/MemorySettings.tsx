@@ -133,6 +133,13 @@ export function MemorySettings({
       } else {
         addToast({ type: 'error', title: '整理未完成', description: res.error ?? res.summary });
       }
+    } catch (err) {
+      addToast({
+        type: 'error',
+        title: '整理未完成',
+        description: err instanceof Error ? err.message : String(err),
+      });
+      void refresh();
     } finally {
       setDreamBusyMode(null);
     }
