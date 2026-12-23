@@ -26,6 +26,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { CollapsibleMessageBody } from '@/components/chat/collapsibleMessage';
 import { Markdown } from '@/components/chat/Markdown';
 import { mentionChipClass } from '@/components/chat/MentionChip';
 import { CHAT_COL } from '@/components/chat/MessageTimeline';
@@ -565,7 +566,9 @@ const EntryRow = memo(function EntryRow({
         <div className="flex w-full flex-col items-end">
           {entry.text && (
             <div className={cn(USER_BUBBLE, 'whitespace-pre-wrap break-words')}>
-              <MentionText text={entry.text} bots={bots} />
+              <CollapsibleMessageBody contentKey={entry.text}>
+                <MentionText text={entry.text} bots={bots} />
+              </CollapsibleMessageBody>
             </div>
           )}
           {entry.images?.length ? <ArtifactCards target={{ chatId, entryId: entry.id }} /> : null}
