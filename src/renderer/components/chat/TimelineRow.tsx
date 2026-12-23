@@ -162,7 +162,7 @@ import { parseAgentNotification, type SubagentNotice } from './agentNotification
 import { CodeBlock } from './CodeBlock';
 import { ConfirmDialog } from './ConfirmDialog';
 import { useChatHost } from './chatHost';
-import { CollapsibleMessageBody } from './collapsibleMessage';
+import { CollapsibleMessageBody, MessageSearchHitContext } from './collapsibleMessage';
 import { compactionFreedPercent } from './contextBreakdown';
 import { renderHighlighted, useChatSearchHighlight } from './highlightQuery';
 import { InboundImageList } from './InboundImageList';
@@ -1067,12 +1067,14 @@ function SkillTag({ name, content }: { name: string; content: string }) {
 function ChipBubble({ chip, extra }: { chip: ReactNode; extra?: string }) {
   return (
     <div className="max-w-[80%] break-words rounded-2xl rounded-br-md bg-muted px-4 py-2.5 text-sm leading-relaxed">
-      {chip}
-      {extra ? (
-        <span className="ml-1.5">
-          <InlineMentionText text={extra} />
-        </span>
-      ) : null}
+      <CollapsibleMessageBody contentKey={extra ?? ''}>
+        {chip}
+        {extra ? (
+          <span className="ml-1.5">
+            <InlineMentionText text={extra} />
+          </span>
+        ) : null}
+      </CollapsibleMessageBody>
     </div>
   );
 }
@@ -1741,15 +1743,17 @@ export const TimelineRow = memo(function TimelineRow({
             );
           })}
           {item.text && (
-            <UserText
-              text={item.text}
-              searchQuery={searchQuery}
-              activeNth={activeNth}
-              thumbnails={item.images.length}
-              align={fromMain ? 'start' : 'end'}
-              hostTaskWrapUp={item.hostTaskWrapUp === true}
-              at={item.timestamp}
-            />
+            <MessageSearchHitContext value={activeNth >= 0 ? `${searchQuery}#${activeNth}` : ''}>
+              <UserText
+                text={item.text}
+                searchQuery={searchQuery}
+                activeNth={activeNth}
+                thumbnails={item.images.length}
+                align={fromMain ? 'start' : 'end'}
+                hostTaskWrapUp={item.hostTaskWrapUp === true}
+                at={item.timestamp}
+              />
+            </MessageSearchHitContext>
           )}
           {isCollapsed ? (
             <CollapsedTurnBar

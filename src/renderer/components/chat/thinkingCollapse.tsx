@@ -64,9 +64,11 @@ export function findScrollContainer(element: HTMLElement): HTMLElement | null {
   return null;
 }
 
-/** 点「收起」前记锚点：折叠后要按它把滚动位置一次放到位 */
-export function captureThinkingCollapseAnchor(row: HTMLElement): ThinkingCollapseAnchor | null {
-  const head = row.querySelector('button');
+/** 点「收起」前记锚点：折叠后要按它把滚动位置一次放到位。head 缺省为行内第一个按钮 */
+export function captureThinkingCollapseAnchor(
+  row: HTMLElement,
+  head: HTMLElement | null = row.querySelector('button')
+): ThinkingCollapseAnchor | null {
   const scroller = findScrollContainer(row);
   if (!head || !scroller) return null;
   return {
