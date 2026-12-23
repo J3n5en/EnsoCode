@@ -210,6 +210,21 @@ describe('Composer intent prediction integration', () => {
     );
   });
 
+  it('still predicts when the desktop editor receives focus', async () => {
+    await renderComposer();
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      editor().dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(predictMock).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-slot="composer-ghost-ready"]')?.textContent).toContain(
+      'Run the test suite'
+    );
+    expect(container.querySelector('[data-slot="composer-intent-bar"]')).toBeNull();
+  });
+
   it('does not trigger on mobile focus or pointerdown and mounts no overlay inside the composer card', async () => {
     mobileState.isMobile = true;
     await renderComposer();
@@ -222,7 +237,7 @@ describe('Composer intent prediction integration', () => {
     await act(async () => {
       vi.advanceTimersByTime(500);
       editor().dispatchEvent(new Event('pointerdown', { bubbles: true }));
-      editor().dispatchEvent(new FocusEvent('focus', { bubbles: true }));
+      editor().dispatchEvent(new FocusEvent('focusin', { bubbles: true }));
       await Promise.resolve();
     });
 
@@ -348,5 +363,49 @@ describe('Composer intent prediction integration', () => {
       resolvePredict({ ok: true, suggestion: 'Late mobile reply', cached: false });
     });
     expect(container.querySelector('[data-slot="composer-intent-bar"]')).toBeNull();
+  });
+
+  it('keeps the mobile bar in place and dismissible as soon as refresh is tapped', async () => {
+    mobileState.isMobile = true;
+    await renderComposer({ running: true, busy: true });
+    await renderComposer({ running: false, busy: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    const slot = (name: string) =>
+      container.querySelector(`[data-slot="${name}"]`) as HTMLButtonElement | null;
+
+    predictMock.mockImplementationOnce(() => new Promise<IntentPredictResult>(() => {}));
+    await act(async () => slot('composer-ghost-refresh')?.click());
+
+    expect(slot('composer-intent-bar')).not.toBeNull();
+    expect(slot('composer-ghost-loading')?.textContent).toBe('Predicting next prompt…');
+    expect(slot('composer-ghost-accept')).toBeNull();
+
+    await act(async () => slot('composer-ghost-dismiss')?.click());
+    expect(abortMock).toHaveBeenCalledTimes(1);
+    expect(slot('composer-intent-bar')).toBeNull();
+  });
+
+  it('hides the mobile bar during the turn-end grace period', async () => {
+    mobileState.isMobile = true;
+    predictMock.mockImplementation(() => new Promise<IntentPredictResult>(() => {}));
+    await renderComposer({ running: true, busy: true });
+    await renderComposer({ running: false, busy: false });
+
+    expect(predictMock).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-slot="composer-intent-bar"]')).toBeNull();
+  });
+
+  it('names the mobile accept button with the suggestion it will insert', async () => {
+    mobileState.isMobile = true;
+    await renderComposer({ running: true, busy: true });
+    await renderComposer({ running: false, busy: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const accept = container.querySelector('[data-slot="composer-ghost-accept"]');
+    expect(accept?.getAttribute('aria-label')).toBe('Accept suggested prompt: Run the test suite');
   });
 });

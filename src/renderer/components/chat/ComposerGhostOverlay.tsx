@@ -92,6 +92,9 @@ interface ComposerIntentBarProps {
   onDismiss: () => void;
 }
 
+const INTENT_BAR_ICON_BUTTON_CLASS =
+  'flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:text-foreground active:bg-accent';
+
 export function ComposerIntentBar({
   state,
   loadingPhrase,
@@ -100,77 +103,63 @@ export function ComposerIntentBar({
   onDismiss,
 }: ComposerIntentBarProps) {
   const { t } = useI18n();
+  const ready = state.phase === 'ready';
+  // 手动刷新的宽限期也保留 bar：它占布局高度，先消失再出现会让输入框和时间线跳两次
+  const loading =
+    state.phase === 'loading' ||
+    (state.phase === 'pending-grace' && state.source === 'manual-refresh');
 
-  if (state.phase === 'ready') {
-    return (
-      <div
-        data-slot="composer-intent-bar"
-        aria-live="polite"
-        className="mb-1.5 flex items-center gap-1 rounded-xl border bg-card/95 px-2.5 py-1 text-xs shadow-xs"
-      >
-        <button
-          type="button"
-          data-slot="composer-ghost-accept"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={onAccept}
-          aria-label={t('Accept suggested prompt')}
-          className="min-w-0 flex-1 truncate text-left text-muted-foreground transition-colors active:text-foreground"
-        >
-          {state.suggestion}
-        </button>
-        <button
-          type="button"
-          data-slot="composer-ghost-refresh"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={onRefresh}
-          aria-label={t('Refresh suggestion')}
-          title={t('Refresh suggestion')}
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:text-foreground active:bg-accent"
-        >
-          <RefreshCw className="size-3" />
-        </button>
-        <button
-          type="button"
-          data-slot="composer-ghost-dismiss"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={onDismiss}
-          aria-label={t('Dismiss suggestion')}
-          title={t('Dismiss suggestion')}
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:text-foreground active:bg-accent"
-        >
-          <X className="size-3.5" />
-        </button>
-      </div>
-    );
-  }
+  if (!ready && !loading) return null;
 
-  if (state.phase === 'loading') {
-    return (
-      <div
-        data-slot="composer-intent-bar"
-        aria-live="polite"
-        className="mb-1.5 flex items-center gap-1 rounded-xl border bg-card/95 px-2.5 py-1 text-xs shadow-xs"
-      >
+  return (
+    <div
+      data-slot="composer-intent-bar"
+      aria-live="polite"
+      className="mb-1.5 flex items-center rounded-xl border bg-card/95 pr-1 pl-2.5 text-xs shadow-xs"
+    >
+      {ready ? (
+        <>
+          <button
+            type="button"
+            data-slot="composer-ghost-accept"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={onAccept}
+            aria-label={`${t('Accept suggested prompt')}: ${state.suggestion}`}
+            className="h-8 min-w-0 flex-1 truncate text-left text-muted-foreground transition-colors active:text-foreground"
+          >
+            {state.suggestion}
+          </button>
+          <button
+            type="button"
+            data-slot="composer-ghost-refresh"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={onRefresh}
+            aria-label={t('Refresh suggestion')}
+            title={t('Refresh suggestion')}
+            className={INTENT_BAR_ICON_BUTTON_CLASS}
+          >
+            <RefreshCw className="size-3" />
+          </button>
+        </>
+      ) : (
         <span
           data-slot="composer-ghost-loading"
-          className="min-w-0 flex-1 truncate animate-pulse text-muted-foreground/70 motion-reduce:animate-none"
+          className="min-w-0 flex-1 animate-pulse truncate text-muted-foreground/70 motion-reduce:animate-none"
         >
           {loadingPhrase}
         </span>
-        <button
-          type="button"
-          data-slot="composer-ghost-dismiss"
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={onDismiss}
-          aria-label={t('Dismiss suggestion')}
-          title={t('Dismiss suggestion')}
-          className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:text-foreground active:bg-accent"
-        >
-          <X className="size-3.5" />
-        </button>
-      </div>
-    );
-  }
-
-  return null;
+      )}
+      <button
+        type="button"
+        data-slot="composer-ghost-dismiss"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={onDismiss}
+        aria-label={t('Dismiss suggestion')}
+        title={t('Dismiss suggestion')}
+        className={INTENT_BAR_ICON_BUTTON_CLASS}
+      >
+        <X className="size-3.5" />
+      </button>
+    </div>
+  );
 }
