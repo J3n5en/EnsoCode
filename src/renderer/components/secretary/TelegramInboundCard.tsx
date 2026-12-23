@@ -1,5 +1,6 @@
 import type { InboundMessage } from '@shared/secretary/inbound';
 import { Send } from 'lucide-react';
+import { CollapsibleMessageBody } from '@/components/chat/collapsibleMessage';
 import { InboundImageList } from '@/components/chat/InboundImageList';
 import { Markdown } from '@/components/chat/Markdown';
 import { useI18n } from '@/i18n';
@@ -25,7 +26,9 @@ export function TelegramInboundCard({ message }: { message: InboundMessage }) {
       </div>
       {message.body && (
         <div className="mt-1 break-words">
-          <Markdown text={message.body} />
+          <CollapsibleMessageBody contentKey={message.body}>
+            <Markdown text={message.body} />
+          </CollapsibleMessageBody>
         </div>
       )}
       {message.imageLines && (

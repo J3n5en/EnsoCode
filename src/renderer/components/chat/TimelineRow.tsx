@@ -162,6 +162,7 @@ import { parseAgentNotification, type SubagentNotice } from './agentNotification
 import { CodeBlock } from './CodeBlock';
 import { ConfirmDialog } from './ConfirmDialog';
 import { useChatHost } from './chatHost';
+import { CollapsibleMessageBody } from './collapsibleMessage';
 import { compactionFreedPercent } from './contextBreakdown';
 import { renderHighlighted, useChatSearchHighlight } from './highlightQuery';
 import { InboundImageList } from './InboundImageList';
@@ -1538,11 +1539,13 @@ function UserText({
           <ClipboardList className="h-3 w-3" />
           {t('Plan feedback')}
         </p>
-        <InlineMentionText
-          text={planMessage.feedback}
-          searchQuery={searchQuery}
-          activeNth={activeNth}
-        />
+        <CollapsibleMessageBody contentKey={planMessage.feedback}>
+          <InlineMentionText
+            text={planMessage.feedback}
+            searchQuery={searchQuery}
+            activeNth={activeNth}
+          />
+        </CollapsibleMessageBody>
       </div>
     );
   }
@@ -1556,7 +1559,9 @@ function UserText({
   if (refs.files.length + refs.chats.length > 0) {
     return (
       <div className={USER_BUBBLE}>
-        <InlineMentionText text={refs.body} searchQuery={searchQuery} activeNth={activeNth} />
+        <CollapsibleMessageBody contentKey={refs.body}>
+          <InlineMentionText text={refs.body} searchQuery={searchQuery} activeNth={activeNth} />
+        </CollapsibleMessageBody>
         <MentionRefChips files={refs.files} chats={refs.chats} />
       </div>
     );
@@ -1608,11 +1613,13 @@ function UserText({
           <span className="font-semibold">{t('Role')}</span> · {role[1]}
         </div>
       )}
-      {fromMain ? (
-        <Markdown text={body} searchQuery={searchQuery} activeNth={activeNth} />
-      ) : (
-        <InlineMentionText text={body} searchQuery={searchQuery} activeNth={activeNth} />
-      )}
+      <CollapsibleMessageBody contentKey={body}>
+        {fromMain ? (
+          <Markdown text={body} searchQuery={searchQuery} activeNth={activeNth} />
+        ) : (
+          <InlineMentionText text={body} searchQuery={searchQuery} activeNth={activeNth} />
+        )}
+      </CollapsibleMessageBody>
     </div>
   );
 }
