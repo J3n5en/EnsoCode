@@ -1,3 +1,4 @@
+import type { RemoteApi } from '@shared/remoteBridge';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -5,11 +6,18 @@ import { TitleBar } from './TitleBar';
 
 // SSR 渲染只需要 env.platform；useWindowMaximized 的 effect 不在服务端跑
 vi.stubGlobal('window', {
-  electronAPI: { env: { platform: 'darwin' } },
+  electronAPI: { env: { platform: 'darwin' }, remote: undefined },
 });
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 let mobile = false;
 vi.mock('@/hooks/useViewport', () => ({ useIsMobile: () => mobile }));
+
+const remoteBrowserStub: RemoteApi = {
+  isLeader: () => true,
+  onLeaderChanged: () => () => {},
+  upload: async () => null,
+  localImagePrefix: '',
+};
 
 const setPlatform = (platform: 'darwin' | 'win32' | 'linux') => {
   window.electronAPI.env.platform = platform;
@@ -113,9 +121,10 @@ describe('TitleBar drag region', () => {
   });
 });
 
-describe('TitleBar on narrow viewports (remote browser)', () => {
-  it('drops traffic-light inset, native caption inset and custom caption buttons', () => {
+describe('TitleBar on narrow viewports', () => {
+  it('remote browser drops traffic-light inset, native caption inset and custom caption buttons', () => {
     mobile = true;
+    window.electronAPI.remote = remoteBrowserStub;
     try {
       setPlatform('darwin');
       const mac = render({ title: 'EnsoCode', centered });
@@ -128,12 +137,14 @@ describe('TitleBar on narrow viewports (remote browser)', () => {
       setPlatform('linux');
       expect(render({ title: 'EnsoCode' })).not.toContain('aria-label="Close"');
     } finally {
+      window.electronAPI.remote = undefined;
       mobile = false;
     }
   });
 
-  it('keeps the right-edge actions off the screen edge (same inset as macOS)', () => {
+  it('remote browser keeps the right-edge actions off the screen edge (same inset as macOS)', () => {
     mobile = true;
+    window.electronAPI.remote = remoteBrowserStub;
     try {
       for (const platform of ['darwin', 'win32', 'linux'] as const) {
         setPlatform(platform);
@@ -141,6 +152,30 @@ describe('TitleBar on narrow viewports (remote browser)', () => {
         expect(header).toMatch(/\bpr-3\b/);
       }
     } finally {
+      window.electronAPI.remote = undefined;
+      mobile = false;
+    }
+  });
+
+  it('native desktop windows keep OS window controls and insets on narrow viewports', () => {
+    mobile = true;
+    window.electronAPI.remote = undefined;
+    try {
+      setPlatform('darwin');
+      const mac = render({ title: 'EnsoCode', centered });
+      expect(mac).toContain('pl-[84px]');
+      expect(mac).not.toContain('EnsoCode');
+      setPlatform('win32');
+      const win = render({ title: 'EnsoCode', centered });
+      expect(win).toContain('data-native-window-controls="true"');
+      expect(win).toContain('padding-right:');
+      setPlatform('linux');
+      const linux = render({ title: 'EnsoCode', actions });
+      expect(linux).toContain('aria-label="Close"');
+      const linuxHeader = linux.match(/<header[^>]*>/)?.[0] ?? '';
+      expect(linuxHeader).not.toMatch(/\bpr-3\b/);
+    } finally {
+      window.electronAPI.remote = undefined;
       mobile = false;
     }
   });
