@@ -76,7 +76,6 @@ import {
 import type * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { useWindowChromeKind } from '@/components/app/WindowChrome';
 import { BackgroundTaskMarker } from '@/components/backgroundTasks/BackgroundTaskMarker';
 import { BackgroundTasksButton } from '@/components/backgroundTasks/BackgroundTasksButton';
 import { AddProjectDialog } from '@/components/chat/AddProjectDialog';
@@ -177,6 +176,7 @@ import {
 } from '@/components/ui/menu';
 import { addToast } from '@/components/ui/toast';
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui/tooltip';
+import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
 import {
   importLocalProject,
@@ -335,8 +335,7 @@ export function Sidebar({
   const { t, locale } = useI18n();
   const reduceMotion = usePrefersReducedMotion();
   const projects = useSettingsStore((state) => state.projects);
-  const chromeKind = useWindowChromeKind();
-  const mobile = chromeKind === 'mobile';
+  const mobile = useIsMobile();
   const phoneEntry = phoneLinkEntry(window.electronAPI.remote);
   const scratchSessionsEnabled = useSettingsStore((state) => state.scratchSessionsEnabled);
   const projectGroups = useSettingsStore((state) => state.projectGroups);

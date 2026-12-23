@@ -69,7 +69,7 @@ import { settleProgress, useEdgeSwipe } from '@/hooks/useEdgeSwipe';
 import { useGenerationStallTimeout } from '@/hooks/useGenerationStallTimeout';
 import { useRecoverInterruptedTurns } from '@/hooks/useInterruptedSessionRecovery';
 import { useOpenFolderRequests } from '@/hooks/useOpenFolderRequests';
-import { isMobileWidth, useIsMobile, useViewportWidth } from '@/hooks/useViewport';
+import { isMobileViewport, useIsMobile, useViewportWidth } from '@/hooks/useViewport';
 import { useWindowsWindowChrome } from '@/hooks/useWindowsWindowChrome';
 import { useI18n } from '@/i18n';
 import { clamp01 } from '@/lib/edgeSwipe';
@@ -261,8 +261,10 @@ export default function App() {
   };
   // 桌面折叠与窄屏抽屉是两套状态；⌘B 与 View 菜单都走这里
   const toggleSidebarView = useCallback(() => {
-    if (isMobileWidth(window.innerWidth)) setDrawerOpen((v) => !v);
-    else setCollapsed((v) => !v);
+    // Bot 视图没有抽屉，窄屏也折叠它自己的侧栏
+    if (isBotModeActive() || !isMobileViewport()) setCollapsed((v) => !v);
+    // 抽屉遮罩层级高于设置页，设置打开时不能展开
+    else if (!useAppViewStore.getState().settings) setDrawerOpen((v) => !v);
   }, []);
   // macOS 透明窗口的点击形状按已绘制内容缓存，侧栏折叠动画让顶栏按钮换位后
   // 命中区可能停在旧位置，按钮点上去没反应；动画结束后重算一次。
@@ -594,8 +596,10 @@ export default function App() {
   ) : null;
 
   const chromeKind = useWindowChromeKind();
+  const nativeWindow = chromeKind !== 'web';
+  const settingsCoversTitleBar = isMobile && !nativeWindow;
   // Bot 视图仍走整行 TitleBar；Code 视图在桌面端把 chrome 并进卡片顶栏
-  const desktopShell = chromeKind !== 'mobile' && !botModeActive;
+  const desktopShell = !isMobile && !botModeActive;
   const handleSideResize = useCallback(
     (deltaX: number) => {
       const workspace = workspaceRef.current;
@@ -712,7 +716,7 @@ export default function App() {
       <BackgroundLayer />
       <ProjectDropOverlay />
       <OauthCredentialBootstrap />
-      {chromeKind !== 'mobile' ? (
+      {!isMobile ? (
         <TitleBar
           leading={
             <div className="flex items-center gap-0.5">
@@ -787,13 +791,18 @@ export default function App() {
           title="EnsoCode"
           centered={modeSwitch ?? undefined}
           leading={
-            isMobile && !botModeActive ? (
+            !botModeActive ? (
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   data-enso="sidebar-toggle"
-                  className="-ml-1.5 flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
-                  onClick={() => setDrawerOpen(true)}
+                  className={cn(
+                    'flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground',
+                    chromeKind !== 'mac' && '-ml-1.5',
+                    settingsOpen && 'pointer-events-none opacity-40'
+                  )}
+                  disabled={settingsOpen}
+                  onClick={() => setDrawerOpen((v) => !v)}
                   aria-label={t('Conversations')}
                   title={t('Conversations')}
                 >
@@ -805,7 +814,7 @@ export default function App() {
               </div>
             ) : undefined
           }
-          actions={panelActions}
+          actions={settingsOpen ? undefined : panelActions}
         />
       )}
       {!desktopShell && <RestartWaitStrip />}
@@ -839,7 +848,10 @@ export default function App() {
               {isMobile ? (
                 <>
                   <motion.div
-                    className="fixed inset-0 bg-black/40 backdrop-blur-[2px]"
+                    className={cn(
+                      'fixed bg-black/40 backdrop-blur-[2px]',
+                      nativeWindow ? 'inset-x-0 top-[44px] bottom-0' : 'inset-0'
+                    )}
                     style={{
                       zIndex: Z_INDEX.MOBILE_DRAWER,
                       opacity: backdropOpacity,
@@ -850,7 +862,10 @@ export default function App() {
                   />
                   <motion.div
                     data-enso="mobile-drawer"
-                    className="fixed inset-y-0 left-0 flex border-r bg-popover text-popover-foreground shadow-xl backdrop-blur-md"
+                    className={cn(
+                      'fixed left-0 flex border-r bg-popover text-popover-foreground shadow-xl backdrop-blur-md',
+                      nativeWindow ? 'top-[44px] bottom-0' : 'inset-y-0'
+                    )}
                     style={{ zIndex: Z_INDEX.MOBILE_DRAWER, x: drawerX }}
                     inert={!drawerOpen}
                   >
@@ -959,9 +974,9 @@ export default function App() {
             </DndContext>
           )}
         </div>
-        {!isMobile && settingsLayer}
+        {!settingsCoversTitleBar && settingsLayer}
       </div>
-      {isMobile && settingsLayer}
+      {settingsCoversTitleBar && settingsLayer}
       {settingsHydrated && !onboarded && !window.electronAPI.remote && (
         <Suspense fallback={null}>
           <Onboarding />

@@ -2,19 +2,18 @@ import { WINDOWS_CAPTION_BUTTONS_WIDTH } from '@shared/windowControls';
 import { Copy, Minus, Square, X } from 'lucide-react';
 import { createContext, type ReactNode, useContext, useRef } from 'react';
 import { useNativeWindowControls } from '@/hooks/useNativeWindowControls';
-import { useIsMobile } from '@/hooks/useViewport';
 import { useWindowMaximized } from '@/hooks/useWindowMaximized';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 
 /**
- * mobile = 窄屏：沿用整行 TitleBar；web = 宽屏远程浏览器：同桌面外壳布局，但没有系统窗口控件。
- * 远程节点层跑在另一台桌面的原生窗口里，窗口外观随那台电脑的平台。
+ * 宿主窗口外观：web = 远程浏览器（无系统窗口控件）；mac / windows / linux = 原生桌面窗口
+ * （含跑在另一台桌面原生窗口里的远程节点层，外观随那台电脑的平台）。
+ * 窄屏布局另由 `useIsMobile()` 独立决定，与窗口外观正交。
  */
-export type WindowChromeKind = 'mobile' | 'web' | 'mac' | 'windows' | 'linux';
+export type WindowChromeKind = 'web' | 'mac' | 'windows' | 'linux';
 
 export function useWindowChromeKind(): WindowChromeKind {
-  if (useIsMobile()) return 'mobile';
   const remote = window.electronAPI.remote;
   if (remote && !remote.nativePlatform) return 'web';
   const platform = remote?.nativePlatform ?? window.electronAPI.env.platform;

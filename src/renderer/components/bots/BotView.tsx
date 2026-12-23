@@ -10,7 +10,6 @@ import {
   Users,
 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { useWindowChromeKind } from '@/components/app/WindowChrome';
 import { ResizeHandle } from '@/components/chat/ResizeHandle';
 import { Button } from '@/components/ui/button';
 import {
@@ -21,6 +20,7 @@ import {
   DialogPanel,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { openSettings } from '@/stores/appView';
@@ -55,7 +55,7 @@ export function BotView({
   onResize,
   onResetSidebarWidth,
 }: BotViewProps) {
-  const mobile = useWindowChromeKind() === 'mobile';
+  const mobile = useIsMobile();
   const { t } = useI18n();
   const view = useBotsStore((s) => s.view);
   const chats = useBotsStore((s) => s.chats);

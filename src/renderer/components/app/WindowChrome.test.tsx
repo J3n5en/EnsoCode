@@ -1,11 +1,19 @@
+import type { RemoteApi } from '@shared/remoteBridge';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
-import { ChromeRow, ShellChromeContext, WindowControls } from './WindowChrome';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ChromeRow, ShellChromeContext, useWindowChromeKind, WindowControls } from './WindowChrome';
 
-vi.stubGlobal('window', { electronAPI: { env: { platform: 'darwin' } } });
+vi.stubGlobal('window', { electronAPI: { env: { platform: 'darwin' }, remote: undefined } });
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
-vi.mock('@/hooks/useViewport', () => ({ useIsMobile: () => false }));
+
+const remoteStub = (nativePlatform?: string): RemoteApi => ({
+  isLeader: () => true,
+  onLeaderChanged: () => () => {},
+  upload: async () => null,
+  localImagePrefix: '',
+  ...(nativePlatform ? { nativePlatform } : {}),
+});
 
 const html = (node: React.ReactElement) => renderToStaticMarkup(node);
 const withShell = (child: React.ReactElement) =>
@@ -19,10 +27,45 @@ const withShell = (child: React.ReactElement) =>
     child
   );
 
+function ChromeKindProbe() {
+  return createElement('span', null, useWindowChromeKind());
+}
+
+const readChromeKind = () => html(createElement(ChromeKindProbe));
+
+afterEach(() => {
+  window.electronAPI.env.platform = 'darwin';
+  window.electronAPI.remote = undefined;
+});
+
+describe('useWindowChromeKind', () => {
+  it.each([
+    ['darwin', 'mac'],
+    ['win32', 'windows'],
+    ['linux', 'linux'],
+  ] as const)('local %s resolves to %s', (platform, expected) => {
+    window.electronAPI.env.platform = platform;
+    window.electronAPI.remote = undefined;
+    expect(readChromeKind()).toBe(`<span>${expected}</span>`);
+  });
+
+  it('remote browser without nativePlatform resolves to web', () => {
+    window.electronAPI.env.platform = 'darwin';
+    window.electronAPI.remote = remoteStub();
+    expect(readChromeKind()).toBe('<span>web</span>');
+  });
+
+  it('remote node inside native desktop resolves from nativePlatform', () => {
+    window.electronAPI.env.platform = 'linux';
+    window.electronAPI.remote = remoteStub('darwin');
+    expect(readChromeKind()).toBe('<span>mac</span>');
+  });
+});
+
 describe('WindowControls', () => {
   it('按平台给系统控件留位', () => {
     expect(html(createElement(WindowControls, { kind: 'mac' }))).toBe('');
-    expect(html(createElement(WindowControls, { kind: 'mobile' }))).toBe('');
+    expect(html(createElement(WindowControls, { kind: 'web' }))).toBe('');
     const win = html(createElement(WindowControls, { kind: 'windows', edgeGap: 8 }));
     expect(win).toContain('data-native-window-controls');
     expect(win).toContain('- 8px');

@@ -2,13 +2,14 @@ import { describe, expect, it } from 'vitest';
 import { isMobileLayout, isMobileWidth, MOBILE_MAX_WIDTH } from './useViewport';
 
 describe('isMobileWidth', () => {
-  it('treats widths up to the md breakpoint as mobile', () => {
+  it('treats narrow widths up to the md breakpoint as mobile', () => {
     expect(MOBILE_MAX_WIDTH).toBe(767);
     expect(isMobileWidth(375)).toBe(true);
+    expect(isMobileWidth(400)).toBe(true);
     expect(isMobileWidth(767)).toBe(true);
   });
 
-  it('keeps desktop widths (main window minWidth 800) non-mobile', () => {
+  it('treats widths from the md breakpoint upward as desktop', () => {
     expect(isMobileWidth(768)).toBe(false);
     expect(isMobileWidth(800)).toBe(false);
     expect(isMobileWidth(1440)).toBe(false);
@@ -22,8 +23,10 @@ describe('isMobileLayout', () => {
     expect(isMobileLayout(1025, true)).toBe(false);
   });
 
-  it('鼠标指针按原断点，桌面窗口不受影响', () => {
+  it('鼠标指针按原断点切换窄屏与桌面布局', () => {
+    expect(isMobileLayout(400, false)).toBe(true);
     expect(isMobileLayout(767, false)).toBe(true);
+    expect(isMobileLayout(768, false)).toBe(false);
     expect(isMobileLayout(800, false)).toBe(false);
   });
 });
