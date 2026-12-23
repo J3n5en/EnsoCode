@@ -3,6 +3,7 @@ import { act, createElement, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TimelineItem } from '@/stores/sessions/timeline';
+import { ChatSearchHighlightContext } from './highlightQuery';
 import { TimelineRow } from './TimelineRow';
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -31,14 +32,27 @@ async function mount(text: string, contentHeight: number) {
   });
   vi.stubGlobal('window', window);
   vi.stubGlobal('document', window.document);
+  vi.stubGlobal('HTMLElement', window.HTMLElement);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.stubGlobal('ResizeObserver', undefined);
   const host = window.document.getElementById('root') as unknown as HTMLElement;
   const root = createRoot(host);
-  await act(async () => root.render(createElement(TimelineRow, { item: userItem(text) })));
+  const item = userItem(text);
+  /** 会话内搜索：activeKey 是当前命中所在的行 */
+  const search = (query: string, activeKey: string, activeNth: number) =>
+    act(async () =>
+      root.render(
+        createElement(
+          ChatSearchHighlightContext.Provider,
+          { value: { query, activeKey, activeNth } },
+          createElement(TimelineRow, { item })
+        )
+      )
+    );
+  await search('', '', -1);
   const body = () => host.querySelector('[data-collapsible-body]') as HTMLElement | null;
   const toggle = () => host.querySelector('[data-collapsible-toggle]') as HTMLElement | null;
-  return { host, body, toggle, unmount: () => act(async () => root.unmount()) };
+  return { window, host, body, toggle, search, unmount: () => act(async () => root.unmount()) };
 }
 
 describe('超长用户消息默认收缩与展开', () => {
@@ -87,6 +101,66 @@ describe('超长用户消息默认收缩与展开', () => {
     expect(body()?.hasAttribute('data-clipped')).toBe(false);
     expect(host.querySelector('[data-markdown]')?.textContent).toContain('最后一行');
     expect(toggle()?.textContent).toBe('Show less');
+    await unmount();
+  });
+
+  it.each([
+    ['/命令', `/goal ${LONG_TEXT}`],
+    [
+      '技能',
+      `<skill name="diffs" location="/tmp/diffs/SKILL.md">\n# diffs\n</skill>\n\n${LONG_TEXT}`,
+    ],
+  ])('以%s开头的长消息同样默认收缩', async (_, text) => {
+    const { body, toggle, unmount } = await mount(text, 800);
+    expect(body()?.hasAttribute('data-clipped')).toBe(true);
+    expect(body()?.textContent).toContain('最后一行');
+    await act(async () => toggle()?.click());
+    expect(body()?.hasAttribute('data-clipped')).toBe(false);
+    await unmount();
+  });
+
+  it('会话内搜索跳到这条消息时自动展开，命中不会藏在裁切区里', async () => {
+    const { body, toggle, search, unmount } = await mount(LONG_TEXT, 800);
+    await search('最后', 'other-row', 0);
+    expect(body()?.hasAttribute('data-clipped')).toBe(true);
+
+    await search('最后', '0', 0);
+    expect(body()?.hasAttribute('data-clipped')).toBe(false);
+    // 仍可手动收起；换查询词再次命中时重新展开
+    await act(async () => toggle()?.click());
+    expect(body()?.hasAttribute('data-clipped')).toBe(true);
+    await search('一行', '0', 0);
+    expect(body()?.hasAttribute('data-clipped')).toBe(false);
+    await unmount();
+  });
+
+  it('键盘聚焦到裁切区里的链接时展开，不把预览滚离开头', async () => {
+    const { window, body, unmount } = await mount(LONG_TEXT, 800);
+    const preview = body() as HTMLElement;
+    // 浏览器会为聚焦滚动 overflow: hidden 的容器
+    preview.scrollTop = 400;
+    await act(async () => {
+      preview.dispatchEvent(new window.Event('scroll') as unknown as Event);
+    });
+    expect(body()?.hasAttribute('data-clipped')).toBe(false);
+    await unmount();
+  });
+
+  it('滚到长消息底部点收起后，消息开头回到视口内', async () => {
+    const { host, body, toggle, unmount } = await mount(LONG_TEXT, 4000);
+    await act(async () => toggle()?.click());
+    // 视口高 600，消息开头在内容 1000 处，用户已滚到 4500（消息底部附近）
+    host.setAttribute('data-virtuoso-scroller', '');
+    Object.assign(host, { scrollTop: 4500, clientHeight: 600 });
+    Object.defineProperty(host, 'scrollHeight', { value: 9000 });
+    const rect = (top: number, height: number) => ({ top, bottom: top + height }) as DOMRect;
+    host.getBoundingClientRect = () => rect(0, 600);
+    (body() as HTMLElement).getBoundingClientRect = () => rect(1000 - host.scrollTop, 320);
+
+    await act(async () => toggle()?.click());
+    const top = 1000 - host.scrollTop;
+    expect(top).toBeGreaterThanOrEqual(0);
+    expect(top).toBeLessThan(600);
     await unmount();
   });
 });
