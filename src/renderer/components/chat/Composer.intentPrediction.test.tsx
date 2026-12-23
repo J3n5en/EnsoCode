@@ -210,7 +210,27 @@ describe('Composer intent prediction integration', () => {
     );
   });
 
-  it('allows tapping suggestion on mobile and hides the Tab badge', async () => {
+  it('does not trigger on mobile focus or pointerdown and mounts no overlay inside the composer card', async () => {
+    mobileState.isMobile = true;
+    await renderComposer();
+
+    const composerCard = container.querySelector('[data-slot="composer"]') as HTMLElement;
+    expect(composerCard.querySelector('[data-slot="composer-ghost-idle-refresh"]')).toBeNull();
+    expect(composerCard.querySelector('[data-slot="composer-ghost-ready"]')).toBeNull();
+    expect(container.querySelector('[data-slot="composer-intent-bar"]')).toBeNull();
+
+    await act(async () => {
+      vi.advanceTimersByTime(500);
+      editor().dispatchEvent(new Event('pointerdown', { bubbles: true }));
+      editor().dispatchEvent(new FocusEvent('focus', { bubbles: true }));
+      await Promise.resolve();
+    });
+
+    expect(predictMock).not.toHaveBeenCalled();
+    expect(composerCard.querySelector('[data-slot="composer-ghost-ready"]')).toBeNull();
+  });
+
+  it('renders mobile suggestions in a separate bar above the composer with accept, refresh, and dismiss while keeping native placeholder', async () => {
     mobileState.isMobile = true;
     await renderComposer({ running: true, busy: true });
     await renderComposer({ running: false, busy: false });
@@ -218,15 +238,115 @@ describe('Composer intent prediction integration', () => {
       await Promise.resolve();
     });
 
-    const ghost = container.querySelector('[data-slot="composer-ghost-ready"]');
-    expect(ghost?.querySelector('kbd')).toBeNull();
+    const composerCard = container.querySelector('[data-slot="composer"]') as HTMLElement;
+    const bar = container.querySelector('[data-slot="composer-intent-bar"]') as HTMLElement | null;
+    expect(bar).not.toBeNull();
+    expect(composerCard.contains(bar)).toBe(false);
+    expect(
+      Boolean(bar && bar.compareDocumentPosition(composerCard) & Node.DOCUMENT_POSITION_FOLLOWING)
+    ).toBe(true);
+    expect(composerCard.querySelector('[data-slot="composer-ghost-ready"]')).toBeNull();
+    expect(composerCard.querySelector('[data-slot="composer-ghost-idle-refresh"]')).toBeNull();
+    expect(editor().dataset.placeholder).toBe('Type @ to choose a file or Agent');
+    expect(bar?.querySelector('kbd')).toBeNull();
+
+    predictMock.mockResolvedValueOnce({
+      ok: true,
+      suggestion: 'Commit the changes',
+      cached: false,
+    });
+    const refreshBtn = bar?.querySelector(
+      '[data-slot="composer-ghost-refresh"]'
+    ) as HTMLButtonElement | null;
+    expect(refreshBtn).not.toBeNull();
+    await act(async () => {
+      refreshBtn?.click();
+      await Promise.resolve();
+    });
+    expect(predictMock).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        forceRefresh: true,
+        previousSuggestion: 'Run the test suite',
+      })
+    );
+    const refreshedBar = container.querySelector(
+      '[data-slot="composer-intent-bar"]'
+    ) as HTMLElement | null;
+    expect(refreshedBar?.querySelector('[data-slot="composer-ghost-accept"]')?.textContent).toBe(
+      'Commit the changes'
+    );
+
+    const dismissBtn = refreshedBar?.querySelector(
+      '[data-slot="composer-ghost-dismiss"]'
+    ) as HTMLButtonElement | null;
+    expect(dismissBtn).not.toBeNull();
+    await act(async () => {
+      dismissBtn?.click();
+    });
+    expect(container.querySelector('[data-slot="composer-intent-bar"]')).toBeNull();
+    expect(composerCard.querySelector('[data-slot="composer-ghost-idle-refresh"]')).toBeNull();
+
+    predictMock.mockResolvedValueOnce({
+      ok: true,
+      suggestion: 'Ship the fix',
+      cached: false,
+    });
+    const nextTurn = () => ({
+      turns: [{ user: 'Commit the changes', assistant: 'Committed. Ready to ship?' }],
+      turnId: 't2-ship',
+    });
+    await renderComposer({ running: true, busy: true, getRecentTurns: nextTurn });
+    await renderComposer({ running: false, busy: false, getRecentTurns: nextTurn });
+    await act(async () => {
+      await Promise.resolve();
+    });
     const tapAccept = container.querySelector(
       '[data-slot="composer-ghost-accept"]'
     ) as HTMLButtonElement | null;
-    expect(tapAccept).not.toBeNull();
+    expect(tapAccept?.textContent).toBe('Ship the fix');
     await act(async () => {
       tapAccept?.click();
     });
-    expect(editor().textContent?.trim()).toBe('Run the test suite');
+    expect(editor().textContent?.trim()).toBe('Ship the fix');
+    expect(container.querySelector('[data-slot="composer-intent-bar"]')).toBeNull();
+  });
+
+  it('shows mobile loading bar outside composer and aborts when dismissed', async () => {
+    mobileState.isMobile = true;
+    let resolvePredict!: (value: IntentPredictResult) => void;
+    predictMock.mockImplementation(
+      () =>
+        new Promise<IntentPredictResult>((resolve) => {
+          resolvePredict = resolve;
+        })
+    );
+
+    await renderComposer({ running: true, busy: true });
+    await renderComposer({ running: false, busy: false });
+    await act(async () => {
+      vi.advanceTimersByTime(LOADING_GRACE_MS);
+    });
+
+    const composerCard = container.querySelector('[data-slot="composer"]') as HTMLElement;
+    const bar = container.querySelector('[data-slot="composer-intent-bar"]') as HTMLElement | null;
+    expect(bar).not.toBeNull();
+    expect(composerCard.contains(bar)).toBe(false);
+    expect(bar?.querySelector('[data-slot="composer-ghost-loading"]')).not.toBeNull();
+    expect(editor().dataset.placeholder).toBe('Type @ to choose a file or Agent');
+
+    const dismissBtn = bar?.querySelector(
+      '[data-slot="composer-ghost-dismiss"]'
+    ) as HTMLButtonElement | null;
+    expect(dismissBtn).not.toBeNull();
+    await act(async () => {
+      dismissBtn?.click();
+    });
+    expect(abortMock).toHaveBeenCalledTimes(1);
+    expect(container.querySelector('[data-slot="composer-intent-bar"]')).toBeNull();
+
+    await act(async () => {
+      resolvePredict({ ok: true, suggestion: 'Late mobile reply', cached: false });
+    });
+    expect(container.querySelector('[data-slot="composer-intent-bar"]')).toBeNull();
   });
 });

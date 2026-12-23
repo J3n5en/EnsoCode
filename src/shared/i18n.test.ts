@@ -470,3 +470,10 @@ describe('模型服务商的中文叫法统一为「服务商」', () => {
     expect(getTranslation('zh', 'Provider (optional)')).toBe('服务商（可选）');
   });
 });
+
+describe('intent prediction i18n keys', () => {
+  it('translates mobile and desktop suggestion actions', () => {
+    expect(getTranslation('en', 'Dismiss suggestion')).toBe('Dismiss suggestion');
+    expect(getTranslation('zh', 'Dismiss suggestion')).toBe('关闭建议');
+  });
+});

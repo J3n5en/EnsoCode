@@ -38,6 +38,7 @@ export interface UseIntentPredictionOptions {
   sessionModel?: DefaultModelRef;
   getRecentTurns?: () => ExtractedIntentTurns | null;
   hasConversationTurns?: boolean;
+  allowFocusTrigger?: boolean;
 }
 
 export interface UseIntentPredictionResult {
@@ -90,6 +91,7 @@ export function useIntentPrediction(
     sessionModel,
     getRecentTurns,
     hasConversationTurns = false,
+    allowFocusTrigger = true,
   } = options;
 
   const eligible =
@@ -122,6 +124,7 @@ export function useIntentPrediction(
 
   const latestRef = useRef({
     eligible,
+    allowFocusTrigger,
     conversationId,
     language,
     sessionModel,
@@ -129,6 +132,7 @@ export function useIntentPrediction(
   });
   latestRef.current = {
     eligible,
+    allowFocusTrigger,
     conversationId,
     language,
     sessionModel,
@@ -392,6 +396,7 @@ export function useIntentPrediction(
   }, [abortInFlight, activeTurn, conversationId, eligible, trigger]);
 
   const onEditorFocus = useCallback(() => {
+    if (!latestRef.current.allowFocusTrigger) return;
     if (!latestRef.current.eligible) return;
     if (Date.now() - lastConvSwitchAtRef.current < CONV_SWITCH_SUPPRESS_MS) return;
     trigger('user-focus');
