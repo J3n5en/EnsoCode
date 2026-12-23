@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 
-/** 与 Tailwind `md` 断点一致；桌面主窗口 minWidth=800，故只有远程浏览器窄屏会命中。 */
+/** 与 Tailwind `md` 断点一致；窄桌面窗口（minWidth=400）与远程浏览器窄屏共用抽屉布局。 */
 export const MOBILE_MAX_WIDTH = 767;
 /** 触屏横屏放宽到这个宽度仍用手机布局（手机横屏约 844–932，iPad 更宽走桌面） */
 export const COARSE_MOBILE_MAX_WIDTH = 1024;

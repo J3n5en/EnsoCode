@@ -17,7 +17,7 @@ export function createMainWindow(): BrowserWindow {
     entry: 'index',
     width: 1400,
     height: 900,
-    minWidth: 800,
+    minWidth: 400,
     minHeight: 600,
     stateFile: 'window-state.json',
     pinWorkbenchView: true,
