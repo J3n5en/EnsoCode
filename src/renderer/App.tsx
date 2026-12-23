@@ -69,7 +69,7 @@ import { settleProgress, useEdgeSwipe } from '@/hooks/useEdgeSwipe';
 import { useGenerationStallTimeout } from '@/hooks/useGenerationStallTimeout';
 import { useRecoverInterruptedTurns } from '@/hooks/useInterruptedSessionRecovery';
 import { useOpenFolderRequests } from '@/hooks/useOpenFolderRequests';
-import { isMobileWidth, useIsMobile, useViewportWidth } from '@/hooks/useViewport';
+import { isMobileViewport, useIsMobile, useViewportWidth } from '@/hooks/useViewport';
 import { useWindowsWindowChrome } from '@/hooks/useWindowsWindowChrome';
 import { useI18n } from '@/i18n';
 import { clamp01 } from '@/lib/edgeSwipe';
@@ -261,8 +261,10 @@ export default function App() {
   };
   // 桌面折叠与窄屏抽屉是两套状态；⌘B 与 View 菜单都走这里
   const toggleSidebarView = useCallback(() => {
-    if (isMobileWidth(window.innerWidth)) setDrawerOpen((v) => !v);
-    else setCollapsed((v) => !v);
+    // Bot 视图没有抽屉，窄屏也折叠它自己的侧栏
+    if (isBotModeActive() || !isMobileViewport()) setCollapsed((v) => !v);
+    // 抽屉遮罩层级高于设置页，设置打开时不能展开
+    else if (!useAppViewStore.getState().settings) setDrawerOpen((v) => !v);
   }, []);
   // macOS 透明窗口的点击形状按已绘制内容缓存，侧栏折叠动画让顶栏按钮换位后
   // 命中区可能停在旧位置，按钮点上去没反应；动画结束后重算一次。
@@ -800,7 +802,7 @@ export default function App() {
                     settingsOpen && 'pointer-events-none opacity-40'
                   )}
                   disabled={settingsOpen}
-                  onClick={() => setDrawerOpen(true)}
+                  onClick={() => setDrawerOpen((v) => !v)}
                   aria-label={t('Conversations')}
                   title={t('Conversations')}
                 >

@@ -157,6 +157,47 @@ describe('TitleBar on narrow viewports', () => {
     }
   });
 
+  it.each(['win32', 'linux'] as const)(
+    '%s: narrow windows lay the centered content out in flow so it cannot cover the actions',
+    (platform) => {
+      setPlatform(platform);
+      const props = {
+        leading: createElement('button', { type: 'button' }, 'menu'),
+        centered,
+        actions: createElement('button', { type: 'button' }, 'act'),
+      };
+      expect(render(props)).toContain('absolute inset-0');
+      mobile = true;
+      try {
+        const html = render(props);
+        expect(html).not.toContain('absolute inset-0');
+        const order = ['>menu<', 'data-testid="mode-switch"', '>act<'].map((s) => html.indexOf(s));
+        expect(order).toEqual([...order].sort((a, b) => a - b));
+        expect(order).not.toContain(-1);
+        // 两侧各留一段空的拖拽区
+        expect(
+          html.match(/<div aria-hidden="true" class="drag-region[^"]*"><\/div>/g)
+        ).toHaveLength(2);
+      } finally {
+        mobile = false;
+      }
+    }
+  );
+
+  it('macOS and remote browsers keep the centered overlay on narrow viewports', () => {
+    mobile = true;
+    try {
+      setPlatform('darwin');
+      expect(render({ centered })).toContain('absolute inset-0');
+      window.electronAPI.remote = remoteBrowserStub;
+      setPlatform('win32');
+      expect(render({ centered })).toContain('absolute inset-0');
+    } finally {
+      window.electronAPI.remote = undefined;
+      mobile = false;
+    }
+  });
+
   it('native desktop windows keep OS window controls and insets on narrow viewports', () => {
     mobile = true;
     window.electronAPI.remote = undefined;
