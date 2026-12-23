@@ -48,7 +48,7 @@ import {
   usePluginTriggerCandidates,
 } from '../../plugins/triggers';
 import { ComposerCommandList } from './ComposerCommandList';
-import { ComposerGhostOverlay } from './ComposerGhostOverlay';
+import { ComposerGhostOverlay, ComposerIntentBar } from './ComposerGhostOverlay';
 import {
   registerComposerFocus,
   registerComposerIngestFiles,
@@ -739,6 +739,7 @@ export function Composer({
     sessionModel: intentSessionModel,
     getRecentTurns,
     hasConversationTurns,
+    allowFocusTrigger: !isMobile,
   });
   const { accept: acceptIntent } = intent;
   const acceptIntentSuggestion = useCallback(() => {
@@ -1050,6 +1051,15 @@ export function Composer({
           }}
         />
       )}
+      {isMobile && popupKind === null && (
+        <ComposerIntentBar
+          state={intent.state}
+          loadingPhrase={t(intent.loadingPhraseKey)}
+          onAccept={acceptIntentSuggestion}
+          onRefresh={intent.refresh}
+          onDismiss={intent.dismiss}
+        />
+      )}
 
       <div
         ref={setDropRef}
@@ -1122,7 +1132,7 @@ export function Composer({
                 setRecipient(prefix.recipient);
               }}
               placeholder={
-                intent.overlayActive || slashes.length > 0
+                (!isMobile && intent.overlayActive) || slashes.length > 0
                   ? ''
                   : agentRecipient
                     ? t('Message the selected Agent…')
@@ -1198,14 +1208,14 @@ export function Composer({
                     : undefined,
               }}
             />
-            <ComposerGhostOverlay
-              state={intent.state}
-              loadingPhrase={t(intent.loadingPhraseKey)}
-              showIdleRefresh={intent.showIdleRefresh}
-              isMobile={isMobile}
-              onAccept={acceptIntentSuggestion}
-              onRefresh={intent.refresh}
-            />
+            {!isMobile && (
+              <ComposerGhostOverlay
+                state={intent.state}
+                loadingPhrase={t(intent.loadingPhraseKey)}
+                showIdleRefresh={intent.showIdleRefresh}
+                onRefresh={intent.refresh}
+              />
+            )}
           </div>
         </div>
         {agentRecipient && <p className="sr-only">{t('Send only to the selected Agent')}</p>}

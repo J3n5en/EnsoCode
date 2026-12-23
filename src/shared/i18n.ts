@@ -1318,6 +1318,7 @@ export const zhTranslations: Record<string, string> = {
   'Drafting a suggestion…': '生成建议中…',
   'Accept suggested prompt': '采纳建议输入',
   'Refresh suggestion': '换一条建议',
+  'Dismiss suggestion': '关闭建议',
   'Suggest next prompt': '预测下一步输入',
   'Git commit generation': 'Git Commit 生成',
   'Not configured': '未配置',

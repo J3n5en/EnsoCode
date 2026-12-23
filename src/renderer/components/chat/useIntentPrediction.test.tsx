@@ -263,4 +263,23 @@ describe('useIntentPrediction', () => {
     expect(predictMock).toHaveBeenCalledTimes(1);
     expect(latest.state).toMatchObject({ phase: 'ready', suggestion: 'Run vitest now' });
   });
+
+  it('skips onEditorFocus when allowFocusTrigger is false while still triggering on turn-end', async () => {
+    await renderOptions({ allowFocusTrigger: false });
+
+    await act(async () => {
+      vi.advanceTimersByTime(CONV_SWITCH_SUPPRESS_MS + 10);
+      latest.onEditorFocus();
+    });
+    expect(predictMock).not.toHaveBeenCalled();
+    expect(latest.state.phase).toBe('idle');
+
+    await renderOptions({ allowFocusTrigger: false, running: true, busy: true });
+    await renderOptions({ allowFocusTrigger: false, running: false, busy: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(predictMock).toHaveBeenCalledTimes(1);
+    expect(latest.state).toMatchObject({ phase: 'ready', suggestion: 'Run vitest now' });
+  });
 });
