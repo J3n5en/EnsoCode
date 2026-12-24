@@ -1,5 +1,5 @@
 import { Check, Images, Pencil, Send, SquareX, Undo2, X } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import type { QueuedMessage } from '@/stores/sessions';
 import { useSessionsStore } from '@/stores/sessions';
@@ -24,16 +24,51 @@ export function MessageQueue({
   const { t } = useI18n();
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draft, setDraft] = useState('');
+  const editingIdRef = useRef<string | null>(null);
+  editingIdRef.current = editingId;
   // 有待审批：「立即发送」会 steer 进等审批的那一轮，审批结束前禁用。
   // 读 store 而不是收 prop：输入框与队列两处渲染（ChatView / BtwView）都自动生效。
   const awaitingApproval = useSessionsStore(
     (state) => (state.conversations[conversationId]?.pendingApprovals?.length ?? 0) > 0
   );
+  // 编辑态随组件卸载结束：解除 held，原文仍在队列里，不静默丢弃
+  useEffect(
+    () => () => {
+      const id = editingIdRef.current;
+      if (id) useSessionsStore.getState().releaseQueuedMessage(conversationId, id);
+    },
+    [conversationId]
+  );
+  // 编辑中的项被别的界面删除：清掉本地编辑态；同时编辑的另一界面先结束会解除 held：重新标记
+  useEffect(() => {
+    if (!editingId) return;
+    const editing = queued.find((message) => message.id === editingId);
+    if (!editing) setEditingId(null);
+    else if (!editing.held) {
+      useSessionsStore.getState().holdQueuedMessage(conversationId, editingId);
+    }
+  }, [conversationId, editingId, queued]);
   if (queued.length === 0) return null;
+
+  const cancelEdit = () => {
+    if (editingId) useSessionsStore.getState().releaseQueuedMessage(conversationId, editingId);
+    setEditingId(null);
+  };
+
+  const startEdit = (message: QueuedMessage) => {
+    if (editingId && editingId !== message.id) {
+      useSessionsStore.getState().releaseQueuedMessage(conversationId, editingId);
+    }
+    useSessionsStore.getState().holdQueuedMessage(conversationId, message.id);
+    setEditingId(message.id);
+    setDraft(message.text);
+  };
 
   const saveEdit = (message: QueuedMessage) => {
     if (canSaveQueuedEdit(draft, message.images?.length ?? 0)) {
       useSessionsStore.getState().updateQueuedMessage(conversationId, message.id, draft.trim());
+    } else {
+      useSessionsStore.getState().releaseQueuedMessage(conversationId, message.id);
     }
     setEditingId(null);
   };
@@ -60,7 +95,7 @@ export function MessageQueue({
               onKeyDown={(e) => {
                 if (e.nativeEvent.isComposing) return;
                 if (e.key === 'Enter') saveEdit(message);
-                if (e.key === 'Escape') setEditingId(null);
+                if (e.key === 'Escape') cancelEdit();
               }}
               // biome-ignore lint/a11y/noAutofocus: 进入编辑态即聚焦是预期交互
               autoFocus
@@ -109,10 +144,7 @@ export function MessageQueue({
                 <button
                   type="button"
                   title={t('Edit')}
-                  onClick={() => {
-                    setEditingId(message.id);
-                    setDraft(message.text);
-                  }}
+                  onClick={() => startEdit(message)}
                   className="rounded p-0.5 text-muted-foreground hover:text-foreground"
                 >
                   <Pencil className="h-3 w-3" />
@@ -125,7 +157,7 @@ export function MessageQueue({
                     ? t('Queued — sends after the approval is resolved')
                     : t('Send now')
                 }
-                disabled={awaitingApproval}
+                disabled={awaitingApproval || message.held}
                 onClick={() =>
                   useSessionsStore.getState().sendQueuedNow(conversationId, message.id)
                 }
@@ -136,12 +168,13 @@ export function MessageQueue({
               <button
                 type="button"
                 title={t('Interrupt and send now')}
+                disabled={message.held}
                 onClick={() =>
                   void useSessionsStore
                     .getState()
                     .interruptAndSendQueued(conversationId, message.id)
                 }
-                className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                className="rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
               >
                 <SquareX className="h-3 w-3" />
               </button>

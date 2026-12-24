@@ -83,6 +83,8 @@ export interface QueuedMessage {
   id: string;
   text: string;
   images?: AttachedImage[];
+  /** 用户正在编辑：队列 runner 跳过它，保存/取消时解除，编辑结束前不执行旧文本 */
+  held?: boolean;
 }
 
 import { projectSafeJournal } from '@shared/safeJournalProjection';
@@ -642,6 +644,8 @@ interface SessionsState {
    * 会话仍在跑、压缩中或有待决项时不发，照旧等收束。
    */
   pumpQueue(conversationId: string): void;
+  /** held 项被放行或移除后接着泵队列 / 续跑目标；中断后留着的队列不动，照旧等用户处理 */
+  resumeHeldQueue(conversationId: string): void;
   removeQueuedMessage(conversationId: string, messageId: string): void;
   withdrawMessage(conversationId: string, target: { kind: 'queue' | 'delivery'; id: string }): void;
   /** 拒收的气泡原样重发：收回旧气泡，按「立即发送」以新投递号发出 */
@@ -651,6 +655,10 @@ interface SessionsState {
   sendQueuedNow(conversationId: string, messageId: string): void;
   /** 运行中 steer 队首一条排队消息（输入框为空时按发送快捷键触发） */
   steerQueued(conversationId: string): void;
+  /** 进入编辑态：标记该排队消息为 held，队列 runner 暂不取它 */
+  holdQueuedMessage(conversationId: string, messageId: string): void;
+  /** 取消编辑：原文不变，解除 held 并让空闲队列继续 */
+  releaseQueuedMessage(conversationId: string, messageId: string): void;
   /** 打断当前轮并立即发送队列中某条(中断收束后以新一轮 prompt 投递) */
   interruptAndSendQueued(conversationId: string, messageId: string): Promise<void>;
   /** 回退到已确认 user；本地序号先解析为 entryId。冷会话先 resume 并等待 worker 可用。
@@ -713,6 +721,13 @@ function restoredWorkspaceNote(
   injected: string | undefined
 ): Pick<Partial<Conversation>, 'pendingWorkspaceNote'> {
   return injected && !current?.pendingWorkspaceNote ? { pendingWorkspaceNote: injected } : {};
+}
+
+function isHeldQueued(conversation: Conversation | undefined, messageId: string): boolean {
+  return (
+    conversation?.queuedMessages?.some((item) => item.id === messageId && item.held === true) ===
+    true
+  );
 }
 
 function withdrawBlocked(conversation: Conversation): boolean {
@@ -1325,6 +1340,8 @@ export const useSessionsStore = create<SessionsState>()(
       // 非 leader 期间错过正常收束（或空闲态到达的新排队项）的会话：升为 leader 时补泵一次，
       // 避免续连补发旧的 leader=false 或桌面切托盘交接时把队列消息永久卡住。
       const missedLeaderFlushIds = new Set<string>();
+      /** 最近一轮被用户中断、之后没再起轮的会话：留着的队列不因结束编辑自动发出 */
+      const interruptedIds = new Set<string>();
       onLeaderRendererChanged((leader) => {
         if (!leader || missedLeaderFlushIds.size === 0) return;
         const pending = [...missedLeaderFlushIds];
@@ -2261,6 +2278,7 @@ export const useSessionsStore = create<SessionsState>()(
         });
         if (event.type === 'status' && event.status === 'running') {
           missedLeaderFlushIds.delete(id);
+          interruptedIds.delete(id);
         }
         if (event.type === 'parent-rejected' && event.reason.startsWith(STALE_SESSION_ERROR)) {
           void recoverStaleSession(id, event.reason, event.identity.generation);
@@ -2273,11 +2291,13 @@ export const useSessionsStore = create<SessionsState>()(
           const aborted = event.aborted === true;
           if (get().conversations[id]?.abortRequested || aborted) {
             missedLeaderFlushIds.delete(id);
+            interruptedIds.add(id);
             if (get().conversations[id]?.abortRequested) {
               set((state) => patch(state, id, { abortRequested: false }));
             }
             return;
           }
+          interruptedIds.delete(id);
           if (event.type === 'turn-failed') {
             if (!isLeaderRenderer() || event.interrupted) return;
             const current = get().conversations[id];
@@ -2655,13 +2675,16 @@ export const useSessionsStore = create<SessionsState>()(
           });
           return true;
         }
-        const [next, ...rest] = conversation.queuedMessages ?? [];
+        const queued = conversation.queuedMessages ?? [];
+        const next = queued.find((item) => !item.held);
         if (!next) return false;
         missedLeaderFlushIds.delete(id);
         const deliveryId = crypto.randomUUID();
         set((state) =>
           patch(state, id, {
-            queuedMessages: rest,
+            queuedMessages: (state.conversations[id]?.queuedMessages ?? []).filter(
+              (item) => item.id !== next.id
+            ),
             messages: [
               ...state.conversations[id].messages,
               optimisticUserMessage(next.text, next.images, deliveryId),
@@ -3504,6 +3527,7 @@ export const useSessionsStore = create<SessionsState>()(
           const conversation = get().conversations[id];
           if (!conversation) return;
           missedLeaderFlushIds.delete(id);
+          interruptedIds.delete(id);
           // 先等 worker 释放、worktree 解绑成功，再丢弃投影与 authority。
           if (conversation.worktree) {
             if (conversation.workspaceMigrating) return;
@@ -4740,6 +4764,7 @@ export const useSessionsStore = create<SessionsState>()(
         },
 
         removeQueuedMessage(conversationId, messageId) {
+          const wasHeld = isHeldQueued(get().conversations[conversationId], messageId);
           set((state) =>
             patch(state, conversationId, {
               queuedMessages: (state.conversations[conversationId]?.queuedMessages ?? []).filter(
@@ -4747,6 +4772,37 @@ export const useSessionsStore = create<SessionsState>()(
               ),
             })
           );
+          if (wasHeld) get().resumeHeldQueue(conversationId);
+        },
+
+        holdQueuedMessage(conversationId, messageId) {
+          set((state) => {
+            const conversation = state.conversations[conversationId];
+            const queued = conversation?.queuedMessages;
+            const item = queued?.find((message) => message.id === messageId);
+            if (!queued || !item || item.held) return state;
+            return patch(state, conversationId, {
+              queuedMessages: queued.map((message) =>
+                message.id === messageId ? { ...message, held: true } : message
+              ),
+            });
+          });
+        },
+
+        releaseQueuedMessage(conversationId, messageId) {
+          if (!isHeldQueued(get().conversations[conversationId], messageId)) return;
+          set((state) =>
+            patch(state, conversationId, {
+              queuedMessages: (state.conversations[conversationId]?.queuedMessages ?? []).map(
+                (message) => {
+                  if (message.id !== messageId) return message;
+                  const { held: _held, ...rest } = message;
+                  return rest;
+                }
+              ),
+            })
+          );
+          get().resumeHeldQueue(conversationId);
         },
 
         enqueueMessage(conversationId, text, images) {
@@ -4772,14 +4828,36 @@ export const useSessionsStore = create<SessionsState>()(
           }
         },
 
+        resumeHeldQueue(conversationId) {
+          if (interruptedIds.has(conversationId)) return;
+          if (!isLeaderRenderer()) {
+            get().pumpQueue(conversationId);
+            return;
+          }
+          // 已有投递在途、轮次还没起来：再泵就是并发 prompt，交给那一轮收束时泵
+          const conversation = get().conversations[conversationId];
+          if (
+            conversation?.status !== 'idle' ||
+            conversation.messages.some((message) => message.optimistic && !message.deliveryRejected)
+          )
+            return;
+          if (!flushQueue(conversationId)) continueGoal(conversationId);
+        },
+
         updateQueuedMessage(conversationId, messageId, text) {
+          const wasHeld = isHeldQueued(get().conversations[conversationId], messageId);
           set((state) =>
             patch(state, conversationId, {
               queuedMessages: (state.conversations[conversationId]?.queuedMessages ?? []).map(
-                (message) => (message.id === messageId ? { ...message, text } : message)
+                (message) => {
+                  if (message.id !== messageId) return message;
+                  const { held: _held, ...rest } = message;
+                  return { ...rest, text };
+                }
               ),
             })
           );
+          if (wasHeld) get().resumeHeldQueue(conversationId);
         },
 
         compact(conversationId, instructions, options) {
@@ -4961,6 +5039,7 @@ export const useSessionsStore = create<SessionsState>()(
               });
             return;
           }
+          const wasHeld = target.kind === 'queue' && isHeldQueued(live, target.id);
           set((state) => {
             const conversation = state.conversations[conversationId];
             if (!conversation || withdrawBlocked(conversation)) return state;
@@ -4986,6 +5065,8 @@ export const useSessionsStore = create<SessionsState>()(
               ...appendDraft(conversation, draft),
             });
           });
+          const after = get().conversations[conversationId];
+          if (wasHeld && !isHeldQueued(after, target.id)) get().resumeHeldQueue(conversationId);
         },
 
         resendMessage(conversationId, deliveryId) {
@@ -5018,6 +5099,8 @@ export const useSessionsStore = create<SessionsState>()(
           const item = conversation?.queuedMessages?.find((message) => message.id === messageId);
           if (!conversation || conversation.workspaceMigrating || !item) return;
           if (conversation.compaction) return;
+          // 正在编辑：编辑结束前不得执行旧文本
+          if (item.held) return;
           // 待审批：这一轮停在等用户上，插话会绕过 flushQueue 的先进先出直接进那一轮，
           // 让排队顺序失效。审批结束前一律拒收（输入框的 steer 与队列「立即发送」共用这里）。
           if ((conversation.pendingApprovals ?? []).length > 0) return;
@@ -5047,7 +5130,7 @@ export const useSessionsStore = create<SessionsState>()(
         steerQueued(conversationId) {
           const conversation = get().conversations[conversationId];
           if (conversation?.status !== 'running') return;
-          const next = conversation.queuedMessages?.[0];
+          const next = conversation.queuedMessages?.find((item) => !item.held);
           if (next) get().sendQueuedNow(conversationId, next.id);
         },
 
@@ -5055,6 +5138,8 @@ export const useSessionsStore = create<SessionsState>()(
           const conversation = get().conversations[conversationId];
           const item = conversation?.queuedMessages?.find((message) => message.id === messageId);
           if (!conversation?.started || conversation.workspaceMigrating || !item) return;
+          // 正在编辑：编辑结束前不得执行旧文本
+          if (item.held) return;
           const running = conversation.status === 'running';
           if (!running && !conversation.compaction) {
             get().sendQueuedNow(conversationId, messageId);
@@ -5087,14 +5172,10 @@ export const useSessionsStore = create<SessionsState>()(
             });
             const timer = setTimeout(done, 10_000);
           });
-          if (
-            !get().conversations[conversationId]?.started ||
-            get().conversations[conversationId]?.workspaceMigrating ||
-            !get().conversations[conversationId]?.queuedMessages?.some(
-              (message) => message.id === messageId
-            )
-          )
-            return;
+          // 等待期间用户可能改了这条：按最新内容发；还在编辑就留在队列里
+          const settled = get().conversations[conversationId];
+          const latest = settled?.queuedMessages?.find((message) => message.id === messageId);
+          if (!settled?.started || settled.workspaceMigrating || !latest || latest.held) return;
           const deliveryId = crypto.randomUUID();
           set((state) =>
             patch(state, conversationId, {
@@ -5103,13 +5184,13 @@ export const useSessionsStore = create<SessionsState>()(
               ),
               messages: [
                 ...state.conversations[conversationId].messages,
-                optimisticUserMessage(item.text, item.images, deliveryId),
+                optimisticUserMessage(latest.text, latest.images, deliveryId),
               ],
             })
           );
-          void deliver(conversationId, item.text, item.images, 'prompt', {
+          void deliver(conversationId, latest.text, latest.images, 'prompt', {
             deliveryId,
-            restore: { kind: 'queue', item },
+            restore: { kind: 'queue', item: latest },
           });
         },
 
@@ -5725,8 +5806,8 @@ async function forkConversation(
 }
 
 /**
- * 别的界面（PWA 完整模式）排的消息经写回到达，可能晚于本轮收束：有新排队项的会话补泵一次。
- * 只改字/删条不泵，中断后留着的队列照旧等用户处理。
+ * 别的界面（PWA 完整模式）排的消息经写回到达，可能晚于本轮收束：有新排队项的会话补泵一次，
+ * held 项在别处结束编辑或被删的接着泵。只改字/删条不泵，中断后留着的队列照旧等用户处理。
  */
 function pumpArrivedQueues(before: Record<string, Conversation>, ids: string[]): void {
   const after = useSessionsStore.getState().conversations;
@@ -5734,6 +5815,10 @@ function pumpArrivedQueues(before: Record<string, Conversation>, ids: string[]):
     const known = new Set((before[id]?.queuedMessages ?? []).map((item) => item.id));
     if (after[id]?.queuedMessages?.some((item) => !known.has(item.id))) {
       useSessionsStore.getState().pumpQueue(id);
+    } else if (
+      before[id]?.queuedMessages?.some((item) => item.held && !isHeldQueued(after[id], item.id))
+    ) {
+      useSessionsStore.getState().resumeHeldQueue(id);
     }
   }
 }

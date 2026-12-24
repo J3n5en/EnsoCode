@@ -60,7 +60,11 @@ vi.mock('@platform', () => ({
   ipcMain: { handle: vi.fn() },
 }));
 vi.mock('../../ipc/agent', () => ({ getSourceAuthorityRegistry: () => null }));
-vi.mock('../../ipc/settings', () => ({ readSettings: () => ({}), settingsRevision: () => 1 }));
+vi.mock('../../ipc/settings', () => ({
+  readSettings: () => ({}),
+  settingsRevision: () => 1,
+  releaseOrphanedHolds: () => {},
+}));
 vi.mock('../localImageProtocol', () => ({ handleLocalImageRequest: vi.fn() }));
 vi.mock('../pairSessionHost', () => ({ isPairHeadless: () => false, setPairHeadless: vi.fn() }));
 vi.mock('../renderers', () => ({ localMainContents: () => ({ id: 1 }) }));

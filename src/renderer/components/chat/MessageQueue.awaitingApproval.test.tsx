@@ -13,6 +13,8 @@ const h = vi.hoisted(() => {
     sendQueuedNow,
     interruptAndSendQueued: vi.fn(),
     updateQueuedMessage: vi.fn(),
+    holdQueuedMessage: vi.fn(),
+    releaseQueuedMessage: vi.fn(),
     removeQueuedMessage: vi.fn(),
     withdrawMessage: vi.fn(),
   });

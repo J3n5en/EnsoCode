@@ -46,6 +46,7 @@ import {
   CONVERSATIONS_KEY,
   mergeConversationsWrite,
   noteConversationsRead,
+  orphanedHolds,
   readConversationsFor,
 } from '../services/remoteRenderer/conversationSync';
 import { remoteSenderById, sendToRemoteRenderers } from '../services/remoteRenderer/senders';
@@ -1073,6 +1074,31 @@ export function patchConversationsState(
   });
 }
 
+/**
+ * 编辑排队消息的页面已经不在（重启、刷新、关窗、手机断开）：解除它留下的 held，
+ * 否则各队列 runner 永远跳过这条，目标也被非空队列挡住。原文不变。
+ */
+export function releaseOrphanedHolds(): void {
+  const orphans = Object.entries(readPersistedConversations())
+    .map(([id, row]) => [id, new Set(orphanedHolds(id, row))] as const)
+    .filter(([, ids]) => ids.size > 0);
+  if (orphans.length === 0) return;
+  patchConversationsState((state) => {
+    for (const [id, ids] of orphans) {
+      const row = state.conversations[id];
+      const queued = row.queuedMessages as { id: string; held?: boolean }[];
+      state.conversations[id] = {
+        ...row,
+        queuedMessages: queued.map((item) => {
+          if (!ids.has(item?.id)) return item;
+          const { held: _held, ...rest } = item;
+          return rest;
+        }),
+      };
+    }
+  });
+}
+
 /** 磁盘上的会话行；Main 侧派活、巡检都从这份权威值读 */
 export function readPersistedConversations(): Record<string, Record<string, unknown>> {
   const conversations = objectRecord(
@@ -1186,6 +1212,7 @@ export function registerSettingsHandlers(): void {
   });
 
   ipcMain.handle(IPC_CHANNELS.CONVERSATIONS_READ, async (event) => {
+    releaseOrphanedHolds();
     const data = readSettings() ?? {};
     return readConversationsFor(event.sender, data[CONVERSATIONS_KEY]);
   });
