@@ -16,8 +16,19 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (event: unknown, request: unknown) => Promise<unknown>>(),
-  project: { kind: 'local', state: 'active', canonicalPath: '', sshHost: 'host' },
-  conversation: { projectId: 'project', lifecycle: 'active' },
+  project: {
+    projectId: 'project',
+    kind: 'local',
+    state: 'active',
+    canonicalPath: '',
+    sshHost: 'host',
+  },
+  conversation: { projectId: 'project', lifecycle: 'active' } as {
+    projectId: string;
+    lifecycle: string;
+    conversationId?: string;
+    bot?: { botId: string; chatId: string | null };
+  },
   exec: vi.fn(),
   writeText: vi.fn(),
   showItemInFolder: vi.fn(),
@@ -74,9 +85,20 @@ vi.mock('./agent', () => ({
     rendererProjection: () => ({ projects: mocks.projects, conversations: [] }),
   }),
 }));
-vi.mock('../services/browserFileRoot', () => ({
-  resolveLocalCwdForBrowser: () => mocks.project.canonicalPath,
-}));
+vi.mock('../services/browserFileRoot', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../services/browserFileRoot')>();
+  return {
+    ...actual,
+    resolveLocalCwdForBrowser: () =>
+      actual.pickBrowserFileRoot({
+        conversation: mocks.conversation,
+        project: mocks.project,
+        worktree: mocks.worktrees.find(
+          (worktree) => worktree.conversationId === mocks.conversation.conversationId
+        ),
+      }),
+  };
+});
 vi.mock('../services/sshConnectionStore', () => ({
   getSshConnectionStore: () => ({ getSecret: () => undefined }),
 }));
@@ -100,7 +122,13 @@ import { registerFilesWorkspaceHandlers } from './filesWorkspace';
 let root = '';
 beforeEach(() => {
   root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'files-ipc-')));
-  mocks.project = { kind: 'local', state: 'active', canonicalPath: root, sshHost: 'host' };
+  mocks.project = {
+    projectId: 'project',
+    kind: 'local',
+    state: 'active',
+    canonicalPath: root,
+    sshHost: 'host',
+  };
   mocks.conversation = { projectId: 'project', lifecycle: 'active' };
   mocks.exec.mockReset();
   mocks.busy.mockReturnValue(false);
@@ -357,6 +385,70 @@ it('本地文件链接越出工作区时拒绝', async () => {
   });
   expect(mocks.showItemInFolder).not.toHaveBeenCalled();
   expect(mocks.openPath).not.toHaveBeenCalled();
+});
+it('秘书与 Bot 工作区可打开、定位本地文件链接，越界路径仍拒绝', async () => {
+  mkdirSync(path.join(root, 'notes'));
+  writeFileSync(path.join(root, 'notes/a.md'), 'notes');
+  const cases = [
+    { kind: 'secretary', conversation: { projectId: 'project', lifecycle: 'active' } },
+    {
+      kind: 'bot-home',
+      conversation: {
+        projectId: 'project',
+        lifecycle: 'active',
+        bot: { botId: '33333333-3333-4333-8333-333333333333', chatId: null },
+      },
+    },
+  ];
+  for (const item of cases) {
+    mocks.project.kind = item.kind;
+    mocks.conversation = item.conversation;
+    expect(await invoke(IPC_CHANNELS.FILES_OPEN, { rel: 'notes/a.md' })).toEqual({
+      ok: true,
+      target: 'internal',
+      viewer: 'markdown',
+      rel: 'notes/a.md',
+    });
+    expect(await invoke(IPC_CHANNELS.FILES_REVEAL, { rel: 'notes/a.md' })).toEqual({ ok: true });
+    expect(
+      await invoke(IPC_CHANNELS.FILES_RESOLVE_LINKS, { links: [{ rel: 'notes/a.md' }] })
+    ).toEqual({
+      ok: true,
+      items: [{ scope: 'workspace', rel: 'notes/a.md', kind: 'file' }],
+    });
+    expect(await invoke(IPC_CHANNELS.FILES_OPEN, { rel: '../outside.md' })).toEqual({
+      ok: false,
+      error: 'invalid-path',
+    });
+  }
+  expect(mocks.showItemInFolder).toHaveBeenCalledWith(path.join(root, 'notes/a.md'));
+});
+it('Bot 工作区拒绝非法绑定，SSH 与未知非本地项目仍拒绝', async () => {
+  writeFileSync(path.join(root, 'a.md'), '');
+  mocks.project.kind = 'bot-home';
+  mocks.conversation = {
+    projectId: 'project',
+    lifecycle: 'active',
+    bot: { botId: 'not-a-bot', chatId: null },
+  };
+  expect(await invoke(IPC_CHANNELS.FILES_OPEN, { rel: 'a.md' })).toEqual({
+    ok: false,
+    error: 'unavailable',
+  });
+  mocks.project.kind = 'ssh';
+  expect(await invoke(IPC_CHANNELS.FILES_OPEN, { rel: 'a.md' })).toEqual({
+    ok: false,
+    error: 'unsupported',
+  });
+  expect(await invoke(IPC_CHANNELS.FILES_RESOLVE_LINKS, { links: [{ rel: 'a.md' }] })).toEqual({
+    ok: false,
+    error: 'unsupported',
+  });
+  mocks.project.kind = 'unknown';
+  expect(await invoke(IPC_CHANNELS.FILES_OPEN, { rel: 'a.md' })).toEqual({
+    ok: false,
+    error: 'unavailable',
+  });
 });
 it('目录打开失败时返回系统错误', async () => {
   mkdirSync(path.join(root, 'broken-open'));
@@ -755,6 +847,23 @@ describe('工作区外文件只定位（#157）', () => {
     mocks.project = { ...mocks.project, kind: 'ssh' };
     expect(await revealExternal(file)).toEqual({ ok: false, error: 'unsupported' });
     expect(mocks.showItemInFolder).not.toHaveBeenCalled();
+  });
+  it('秘书与 Bot 工作区的工作区外文件仍先确认再定位', async () => {
+    const file = path.join(outsideDir, 'report.md');
+    writeFileSync(file, 'x');
+    mocks.conversation = {
+      projectId: 'project',
+      lifecycle: 'active',
+      bot: { botId: '33333333-3333-4333-8333-333333333333', chatId: null },
+    };
+    for (const kind of ['secretary', 'bot-home']) {
+      mocks.project.kind = kind;
+      mocks.confirmReveal.mockResolvedValueOnce(false);
+      expect(await revealExternal(file)).toEqual({ ok: false, error: 'cancelled' });
+    }
+    expect(mocks.confirmReveal).toHaveBeenCalledTimes(2);
+    expect(mocks.showItemInFolder).not.toHaveBeenCalled();
+    expect(mocks.openPath).not.toHaveBeenCalled();
   });
 });
 

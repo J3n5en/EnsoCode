@@ -1614,7 +1614,7 @@ function authoritativeResumeFile(
 
 /**
  * edit diff 还原上下文用的工作区文件：渲染层只传会话标识与工作区相对路径。
- * 根目录由 Main 按会话权威记录推导（SSH 等非本机工作区返回 null；bot-home 单独放行），
+ * 根目录由 Main 按会话权威记录推导（SSH 等非本机工作区返回 null），
  * 再过 resolveLocalUnderCwd 的词法 + realpath 双重边界，防 `../` 与符号链接逃逸。
  */
 function conversationFile(request: unknown): string | null {
@@ -1626,38 +1626,8 @@ function conversationFile(request: unknown): string | null {
     return null;
   }
   if (sourceAuthority?.conversation(conversationId)?.projectId !== projectId) return null;
-  const cwd = filesReadCwd(conversationId);
+  const cwd = resolveLocalCwdForBrowser(conversationId);
   return cwd ? resolveLocalUnderCwd(cwd, rel) : null;
-}
-
-/**
- * files.read 的工作区根。bot-home 不走浏览器 file:// 的 pickBrowserFileRoot
- * （那里会拒绝），这里单独放行：会话未结束、项目 active、属于该项目，
- * 有 bot 标记时校验 botId / chatId 形状；根目录是 canonicalPath 的 realpath。
- */
-function filesReadCwd(conversationId: string): string | null {
-  const conversation = sourceAuthority?.conversation(conversationId);
-  const project = conversation ? sourceAuthority?.project(conversation.projectId) : undefined;
-  if (project?.kind === 'bot-home') {
-    const bot = conversation?.bot;
-    const botOk = !bot || (isUuid(bot.botId) && (bot.chatId === null || isUuid(bot.chatId)));
-    if (
-      conversation &&
-      conversation.lifecycle !== 'ended' &&
-      project.state === 'active' &&
-      conversation.projectId === project.projectId &&
-      botOk
-    ) {
-      try {
-        const root = realpathSync(project.canonicalPath);
-        return statSync(root).isDirectory() ? root : null;
-      } catch {
-        return null;
-      }
-    }
-    return null;
-  }
-  return resolveLocalCwdForBrowser(conversationId);
 }
 
 function taskLogsDir(): string {
@@ -1751,7 +1721,7 @@ async function externalWrittenFile(request: unknown): Promise<string | null> {
   if (!target.ok) return null;
   const requested = path.resolve(record.path as string);
   if (isSecretFilePath(target.real) || isUnderSecretDirectory(target.real)) return null;
-  const cwd = filesReadCwd(conversationId);
+  const cwd = resolveLocalCwdForBrowser(conversationId);
   if (!cwd) return null;
   try {
     if (lstatSync(requested).isSymbolicLink()) return null;
