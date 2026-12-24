@@ -49,9 +49,11 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function render() {
+async function render(message: { held?: boolean } = {}) {
   await act(async () =>
-    root.render(<MessageQueue conversationId="c1" queued={[{ id: 'q1', text: 'B old' }]} />)
+    root.render(
+      <MessageQueue conversationId="c1" queued={[{ id: 'q1', text: 'B old', ...message }]} />
+    )
   );
 }
 
@@ -96,5 +98,30 @@ describe('MessageQueue 编辑态 held', () => {
 
     await act(async () => root.render(<div />));
     expect(h.spies.releaseQueuedMessage).toHaveBeenCalledWith('c1', 'q1');
+  });
+
+  it('两个界面同时编辑同一条：对方先结束编辑，本界面还在编辑就重新标记 held', async () => {
+    await render();
+    await act(async () => editButton()?.click());
+    await render({ held: true });
+    h.spies.holdQueuedMessage.mockClear();
+
+    await render({ held: false });
+
+    expect(h.spies.holdQueuedMessage).toHaveBeenCalledWith('c1', 'q1');
+    expect(editingInput()?.value).toBe('B old');
+  });
+
+  it('别的界面正在编辑的消息：发送类按钮禁用，不是点了没反应', async () => {
+    const button = (title: string) =>
+      container.querySelector(`button[title="${title}"]`) as HTMLButtonElement;
+    await render();
+    expect(button('Send now').disabled).toBe(false);
+    expect(button('Interrupt and send now').disabled).toBe(false);
+
+    await render({ held: true });
+    expect(button('Send now').disabled).toBe(true);
+    expect(button('Interrupt and send now').disabled).toBe(true);
+    expect(editButton()?.disabled).toBe(false);
   });
 });

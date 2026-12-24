@@ -2047,4 +2047,131 @@ describe('编辑中的排队消息（held）', () => {
       { id: 'q1', text: 'B old', held: true },
     ]);
   });
+
+  const editEvent = (seq: number, extra: Record<string, unknown>) =>
+    onAgentEvent?.({
+      identity: { sessionId: 'parent', generation: 'pg-edit' },
+      seq,
+      ...extra,
+    } as unknown as RendererAgentEvent);
+  const parentQueue = () =>
+    sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages;
+  const patchParent = (extra: Record<string, unknown>) =>
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: { ...state.conversations.parent, ...extra },
+      },
+    }));
+  function abortTurn() {
+    editEvent(1, { type: 'status', status: 'idle' });
+    editEvent(2, { type: 'turn-completed', turnId: 't1', aborted: true });
+  }
+
+  it('中断后留着的排队消息：取消或保存编辑都不自动发出，之后新排的消息照常带动队列', () => {
+    seedEditQueue([{ id: 'q1', text: 'B old' }]);
+    abortTurn();
+    const store = sessionsModule.useSessionsStore.getState();
+
+    store.holdQueuedMessage('parent', 'q1');
+    store.releaseQueuedMessage('parent', 'q1');
+    expect(agentPrompt).not.toHaveBeenCalled();
+
+    store.holdQueuedMessage('parent', 'q1');
+    store.updateQueuedMessage('parent', 'q1', 'B new');
+    expect(agentPrompt).not.toHaveBeenCalled();
+    expect(parentQueue()).toEqual([{ id: 'q1', text: 'B new' }]);
+
+    store.enqueueMessage('parent', 'C');
+    expect(agentPrompt.mock.calls.map((call) => call[1])).toEqual(['B new']);
+  });
+
+  it('中断后留着的排队消息：别的界面结束编辑写回来，也不自动发出', () => {
+    seedEditQueue([{ id: 'q1', text: 'B old', held: true }]);
+    abortTurn();
+
+    pushRemoteQueue('parent', [{ id: 'q1', text: 'B new' }]);
+
+    expect(agentPrompt).not.toHaveBeenCalled();
+    expect(parentQueue()).toEqual([{ id: 'q1', text: 'B new' }]);
+  });
+
+  it('别的界面结束编辑写回来：轮次早已正常收束的空闲会话补发新内容', () => {
+    seedEditQueue([{ id: 'q1', text: 'B old', held: true }]);
+    editEvent(1, { type: 'status', status: 'idle' });
+    editEvent(2, { type: 'turn-completed', turnId: 't1' });
+    expect(agentPrompt).not.toHaveBeenCalled();
+
+    pushRemoteQueue('parent', [{ id: 'q1', text: 'B new' }]);
+
+    expect(agentPrompt.mock.calls.map((call) => call[1])).toEqual(['B new']);
+  });
+
+  it('打断并发送等待收束期间改了这条：保存的发新内容，还在编辑的不发旧文本', async () => {
+    seedEditQueue([{ id: 'q1', text: 'B old' }]);
+    const store = sessionsModule.useSessionsStore.getState();
+    const saved = store.interruptAndSendQueued('parent', 'q1');
+    store.holdQueuedMessage('parent', 'q1');
+    store.updateQueuedMessage('parent', 'q1', 'B new');
+    patchParent({ status: 'idle' });
+    await saved;
+    expect(agentPrompt.mock.calls.map((call) => call[1])).toEqual(['B new']);
+
+    seedEditQueue([{ id: 'q1', text: 'B old' }]);
+    const editing = store.interruptAndSendQueued('parent', 'q1');
+    store.holdQueuedMessage('parent', 'q1');
+    patchParent({ status: 'idle' });
+    await editing;
+    expect(agentPrompt).not.toHaveBeenCalled();
+    expect(parentQueue()).toEqual([{ id: 'q1', text: 'B old', held: true }]);
+  });
+
+  it('后一条刚投出、轮次还没起来时结束编辑：不并发投第二条，等那一轮收束', () => {
+    seedEditQueue([
+      { id: 'q1', text: 'B old', held: true },
+      { id: 'q2', text: 'C' },
+    ]);
+    editEvent(1, { type: 'status', status: 'idle' });
+    editEvent(2, { type: 'turn-completed', turnId: 't1' });
+    expect(agentPrompt.mock.calls.map((call) => call[1])).toEqual(['C']);
+
+    sessionsModule.useSessionsStore.getState().updateQueuedMessage('parent', 'q1', 'B new');
+
+    expect(agentPrompt).toHaveBeenCalledTimes(1);
+    expect(parentQueue()).toEqual([{ id: 'q1', text: 'B new' }]);
+
+    editEvent(3, { type: 'status', status: 'running' });
+    editEvent(4, { type: 'status', status: 'idle' });
+    editEvent(5, { type: 'turn-completed', turnId: 't2' });
+    expect(agentPrompt.mock.calls.map((call) => call[1])).toEqual(['C', 'B new']);
+  });
+
+  it.each([
+    [
+      '本窗口删除',
+      () => sessionsModule.useSessionsStore.getState().removeQueuedMessage('parent', 'q1'),
+    ],
+    [
+      '本窗口撤回',
+      () =>
+        sessionsModule.useSessionsStore
+          .getState()
+          .withdrawMessage('parent', { kind: 'queue', id: 'q1' }),
+    ],
+    ['别的界面删除', () => pushRemoteQueue('parent', [])],
+  ])('编辑中的消息挡住了目标续跑，%s后目标接着跑', (_label, remove) => {
+    seedEditQueue([{ id: 'q1', text: 'B old', held: true }]);
+    patchParent({
+      goal: { text: 'ship it', status: 'active', autoTurns: 0, noProgressRuns: 0 },
+      messages: [{ role: 'assistant', content: [{ type: 'text', text: 'step' }], timestamp: 1 }],
+    });
+    editEvent(1, { type: 'status', status: 'idle' });
+    editEvent(2, { type: 'turn-completed', turnId: 't1' });
+    expect(agentPrompt).not.toHaveBeenCalled();
+
+    remove();
+
+    expect(agentPrompt).toHaveBeenCalledTimes(1);
+    expect(agentPrompt.mock.calls[0][1]).toContain('<goal-continuation>');
+  });
 });

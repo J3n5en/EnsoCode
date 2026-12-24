@@ -272,6 +272,41 @@ describe('派出会话的排队消息', () => {
     expect(h.rows[SID].queuedMessages).toEqual([]);
   });
 
+  it('中断后留着的排队消息：开始或结束编辑都不自动投递，新排的消息到了才泵', async () => {
+    const h = harness({
+      queuedMessages: [
+        { id: 'q1', text: 'first' },
+        { id: 'q2', text: 'second' },
+      ],
+    });
+    h.driver.observe(turnCompleted({ aborted: true }));
+    const write = async (queuedMessages: Record<string, unknown>[]) => {
+      h.driver.onConversationsMerged({
+        upserts: { [SID]: { set: { queuedMessages }, unset: [] } },
+        removes: [],
+      });
+      h.rows[SID] = { ...h.rows[SID], queuedMessages };
+      await Promise.resolve();
+    };
+
+    await write([
+      { id: 'q1', text: 'first', held: true },
+      { id: 'q2', text: 'second' },
+    ]);
+    await write([
+      { id: 'q1', text: 'first, edited' },
+      { id: 'q2', text: 'second' },
+    ]);
+    expect(h.prompts).toHaveLength(0);
+
+    await write([
+      { id: 'q1', text: 'first, edited' },
+      { id: 'q2', text: 'second' },
+      { id: 'q3', text: 'third' },
+    ]);
+    expect(h.prompts.map((prompt) => prompt.delivery.text)).toEqual(['first, edited']);
+  });
+
   it('运行中的会话不在合并写回时抢投', async () => {
     const h = harness();
     h.statuses[SID].state = 'running';

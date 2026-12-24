@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   setPairHeadless: vi.fn((active: boolean) => {
     mocks.headless = active;
   }),
+  releaseOrphanedHolds: vi.fn(),
 }));
 
 vi.mock('@platform', () => ({
@@ -26,6 +27,7 @@ vi.mock('../../ipc/agent', () => ({
 vi.mock('../../ipc/settings', () => ({
   readSettings: () => ({}),
   settingsRevision: () => 1,
+  releaseOrphanedHolds: mocks.releaseOrphanedHolds,
 }));
 vi.mock('../localImageProtocol', () => ({
   handleLocalImageRequest: vi.fn(),
@@ -341,5 +343,17 @@ describe('remoteRenderer rpc-hello 1-RTT prefetch', () => {
     expect(clientLeader).toBe(true);
 
     await handleRemoteCommand(link, { type: 'rpc-bye', cid: 'cid-leader' });
+  });
+
+  it('手机页面离开后清它留下的排队编辑态：先切好 headless 泵再放行，否则没人投这条', async () => {
+    const link: RemoteLink = { pairId: 'pair-hold', gzip: false, v2: false, send: () => {} };
+    await handleRemoteCommand(link, { type: 'rpc-hello', cid: 'cid-hold', kind: 'main' });
+    const headlessAtRelease: boolean[] = [];
+    mocks.releaseOrphanedHolds.mockImplementation(() => headlessAtRelease.push(mocks.headless));
+
+    await handleRemoteCommand(link, { type: 'rpc-bye', cid: 'cid-hold' });
+
+    expect(headlessAtRelease).toEqual([true]);
+    mocks.releaseOrphanedHolds.mockReset();
   });
 });
