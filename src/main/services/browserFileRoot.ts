@@ -2,10 +2,19 @@ import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { assertAllowedUrl } from '@shared/browser/urlPolicy';
+import { isUuid } from '@shared/builtinAgents';
 import { conversationCwd } from '@shared/conversationCwd';
 
+/** 允许解析本机文件根的项目类型：local（含缺省）、秘书工作区与 Bot 工作区；SSH 等仍拒绝 */
+const LOCAL_FILE_ROOT_KINDS = new Set(['local', 'secretary', 'bot-home']);
+
 export function pickBrowserFileRoot(input: {
-  conversation?: { conversationId?: string; projectId: string; lifecycle: string };
+  conversation?: {
+    conversationId?: string;
+    projectId: string;
+    lifecycle: string;
+    bot?: { botId: string; chatId: string | null };
+  };
   project?: { projectId: string; state: string; kind?: string; canonicalPath: string };
   worktree?: { projectId: string; path: string };
 }): string | null {
@@ -25,14 +34,19 @@ export function pickBrowserFileRoot(input: {
       conversationId: conversation.conversationId,
     });
   }
-  if (project.kind !== undefined && project.kind !== 'local') return null;
+  if (project.kind !== undefined && !LOCAL_FILE_ROOT_KINDS.has(project.kind)) return null;
+  if (project.kind === 'bot-home') {
+    const bot = conversation.bot;
+    if (bot && (!isUuid(bot.botId) || (bot.chatId !== null && !isUuid(bot.chatId)))) return null;
+  }
   if (worktree && worktree.projectId !== project.projectId) return null;
   return (
     conversationCwd({
       kind: project.kind,
       canonicalPath: project.canonicalPath,
       conversationId: conversation.conversationId ?? '',
-      worktreePath: worktree?.path,
+      // bot-home 是工作区根，不随 worktree 漂移；错配 worktree 已在上面拒绝
+      worktreePath: project.kind === 'bot-home' ? undefined : worktree?.path,
     }) ?? null
   );
 }
