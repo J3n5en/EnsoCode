@@ -127,4 +127,80 @@ describe('headless queue', () => {
     expect(idle.deliver).toBeUndefined();
     expect(idle.runtime.goal?.note).toBe('automatic-turn limit (1) reached');
   });
+
+  it('skips a held head item and delivers the next executable one', () => {
+    const runtime = {
+      ...emptyHeadlessRuntime(),
+      started: true,
+      status: 'idle',
+      queued: [
+        { id: 'q1', text: 'editing', held: true },
+        { id: 'q2', text: 'next' },
+      ],
+    };
+    const idle = onHeadlessIdle(runtime);
+    expect(idle.deliver).toEqual({
+      kind: 'prompt',
+      text: 'next',
+      images: undefined,
+      queuedId: 'q2',
+    });
+    expect(idle.runtime.queued).toEqual([{ id: 'q1', text: 'editing', held: true }]);
+  });
+
+  it('delivers nothing while the only queued item is held', () => {
+    const runtime = {
+      ...emptyHeadlessRuntime(),
+      started: true,
+      status: 'idle',
+      queued: [{ id: 'q1', text: 'editing', held: true }],
+    };
+    const idle = onHeadlessIdle(runtime);
+    expect(idle.deliver).toBeUndefined();
+    expect(idle.runtime.queued).toEqual([{ id: 'q1', text: 'editing', held: true }]);
+  });
+
+  it('saving an edited held item clears held and flushes its new text when idle', () => {
+    const runtime = {
+      ...emptyHeadlessRuntime(),
+      started: true,
+      status: 'idle',
+      queued: [{ id: 'q1', text: 'old', held: true }],
+    };
+    const saved = applyHeadlessQueueAction(
+      runtime,
+      { type: 'queue-update', sessionId: 's', messageId: 'q1', text: 'new' },
+      ids()
+    );
+    expect(saved.deliver).toEqual({
+      kind: 'prompt',
+      text: 'new',
+      images: undefined,
+      queuedId: 'q1',
+    });
+    expect(saved.runtime.queued).toEqual([]);
+  });
+
+  it('does not send a held item through send-now or interrupt-send', () => {
+    const runtime = {
+      ...emptyHeadlessRuntime(),
+      started: true,
+      status: 'running',
+      queued: [{ id: 'q1', text: 'editing', held: true }],
+    };
+    const sent = applyHeadlessQueueAction(
+      runtime,
+      { type: 'queue-send-now', sessionId: 's', messageId: 'q1' },
+      ids()
+    );
+    expect(sent.deliver).toBeUndefined();
+    expect(sent.runtime.queued).toEqual([{ id: 'q1', text: 'editing', held: true }]);
+    const interrupted = applyHeadlessQueueAction(
+      runtime,
+      { type: 'queue-interrupt-send', sessionId: 's', messageId: 'q1' },
+      ids()
+    );
+    expect(interrupted.abort).toBeUndefined();
+    expect(interrupted.runtime.queued).toEqual([{ id: 'q1', text: 'editing', held: true }]);
+  });
 });

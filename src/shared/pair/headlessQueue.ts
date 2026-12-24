@@ -12,6 +12,8 @@ export interface HeadlessQueuedMessage {
   /** 排队的秘书会话 id */
   by?: string;
   at?: number;
+  /** 用户正在编辑：队列 runner 跳过它，保存/取消时解除 */
+  held?: boolean;
 }
 
 export interface HeadlessGoal {
@@ -74,10 +76,8 @@ function takeQueued(
   messageId?: string
 ): { runtime: HeadlessSessionRuntime; item: HeadlessQueuedMessage } | null {
   const index = messageId
-    ? runtime.queued.findIndex((item) => item.id === messageId)
-    : runtime.queued.length > 0
-      ? 0
-      : -1;
+    ? runtime.queued.findIndex((item) => item.id === messageId && !item.held)
+    : runtime.queued.findIndex((item) => !item.held);
   if (index < 0) return null;
   const item = runtime.queued[index];
   return {
@@ -207,15 +207,19 @@ export function applyHeadlessQueueAction(
           queued: runtime.queued.filter((item) => item.id !== action.messageId),
         },
       };
-    case 'queue-update':
-      return {
-        runtime: {
-          ...runtime,
-          queued: runtime.queued.map((item) =>
-            item.id === action.messageId ? { ...item, text: action.text } : item
-          ),
-        },
+    case 'queue-update': {
+      const target = runtime.queued.find((item) => item.id === action.messageId);
+      if (!target) return { runtime };
+      const next: HeadlessSessionRuntime = {
+        ...runtime,
+        queued: runtime.queued.map((item) => {
+          if (item.id !== action.messageId) return item;
+          const { held: _held, ...rest } = item;
+          return { ...rest, text: action.text };
+        }),
       };
+      return target.held ? flushHeadlessQueue(next) : { runtime: next };
+    }
     case 'queue-send-now': {
       const taken = takeQueued(runtime, action.messageId);
       if (!taken || runtime.compaction) return { runtime };
@@ -231,7 +235,9 @@ export function applyHeadlessQueueAction(
       };
     }
     case 'queue-interrupt-send': {
-      const item = runtime.queued.find((candidate) => candidate.id === action.messageId);
+      const item = runtime.queued.find(
+        (candidate) => candidate.id === action.messageId && !candidate.held
+      );
       if (!item) return { runtime };
       if (runtime.status !== 'running') {
         return applyHeadlessQueueAction(runtime, { ...action, type: 'queue-send-now' }, newId);

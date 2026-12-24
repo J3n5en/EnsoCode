@@ -1862,3 +1862,189 @@ describe('leader 切换时补泵错过的排队消息', () => {
     expect(echoed).toEqual(['next one']);
   });
 });
+
+describe('编辑中的排队消息（held）', () => {
+  beforeAll(async () => {
+    await loadSessionModules();
+  });
+
+  beforeEach(async () => {
+    leaderControl.reset();
+    await resetSessionHarness();
+  });
+
+  function seedEditQueue(queued: { id: string; text: string; held?: boolean }[]) {
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: {
+          ...state.conversations.parent,
+          started: true,
+          status: 'running' as const,
+          generation: 'pg-edit',
+          queuedMessages: queued,
+        },
+      },
+    }));
+    agentPrompt.mockClear();
+  }
+
+  it('A 收束时跳过正在编辑的队首，不消费其旧文本', () => {
+    seedEditQueue([{ id: 'q1', text: 'B old', held: true }]);
+    onAgentEvent?.({
+      type: 'status',
+      identity: { sessionId: 'parent', generation: 'pg-edit' },
+      seq: 1,
+      status: 'idle',
+    });
+    onAgentEvent?.({
+      type: 'turn-completed',
+      identity: { sessionId: 'parent', generation: 'pg-edit' },
+      seq: 2,
+      turnId: 't1',
+    });
+
+    expect(agentPrompt).not.toHaveBeenCalled();
+    expect(sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages).toEqual([
+      { id: 'q1', text: 'B old', held: true },
+    ]);
+  });
+
+  it('队首编辑中时跳过它执行后面可执行的排队消息', () => {
+    seedEditQueue([
+      { id: 'q1', text: 'B old', held: true },
+      { id: 'q2', text: 'C' },
+    ]);
+    onAgentEvent?.({
+      type: 'status',
+      identity: { sessionId: 'parent', generation: 'pg-edit' },
+      seq: 1,
+      status: 'idle',
+    });
+    onAgentEvent?.({
+      type: 'turn-completed',
+      identity: { sessionId: 'parent', generation: 'pg-edit' },
+      seq: 2,
+      turnId: 't1',
+    });
+
+    expect(agentPrompt).toHaveBeenCalledTimes(1);
+    expect(agentPrompt.mock.calls[0].slice(1, 5)).toEqual([
+      'C',
+      undefined,
+      expect.any(String),
+      'q2',
+    ]);
+    expect(sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages).toEqual([
+      { id: 'q1', text: 'B old', held: true },
+    ]);
+  });
+
+  it('编辑中保存新文本：解除 held，会话空闲时按新内容执行', async () => {
+    seedEditQueue([{ id: 'q1', text: 'B old', held: true }]);
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: { ...state.conversations.parent, status: 'idle' as const },
+      },
+    }));
+
+    sessionsModule.useSessionsStore.getState().updateQueuedMessage('parent', 'q1', 'B new');
+
+    await vi.waitFor(() => expect(agentPrompt).toHaveBeenCalledTimes(1));
+    expect(agentPrompt).toHaveBeenCalledWith(
+      'parent',
+      'B new',
+      undefined,
+      expect.any(String),
+      'q1'
+    );
+    expect(sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages).toEqual(
+      []
+    );
+  });
+
+  it('编辑中取消：原文不变、解除 held，轮次收束后按原文执行', async () => {
+    seedEditQueue([{ id: 'q1', text: 'B old', held: true }]);
+
+    sessionsModule.useSessionsStore.getState().releaseQueuedMessage('parent', 'q1');
+
+    expect(agentPrompt).not.toHaveBeenCalled();
+    expect(sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages).toEqual([
+      { id: 'q1', text: 'B old' },
+    ]);
+
+    onAgentEvent?.({
+      type: 'status',
+      identity: { sessionId: 'parent', generation: 'pg-edit' },
+      seq: 1,
+      status: 'idle',
+    });
+    onAgentEvent?.({
+      type: 'turn-completed',
+      identity: { sessionId: 'parent', generation: 'pg-edit' },
+      seq: 2,
+      turnId: 't1',
+    });
+    await vi.waitFor(() => expect(agentPrompt).toHaveBeenCalledTimes(1));
+    expect(agentPrompt).toHaveBeenCalledWith(
+      'parent',
+      'B old',
+      undefined,
+      expect.any(String),
+      'q1'
+    );
+  });
+
+  it('编辑中删除 held 项：正常移除且不触发投递', () => {
+    seedEditQueue([{ id: 'q1', text: 'B old', held: true }]);
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: { ...state.conversations.parent, status: 'idle' as const },
+      },
+    }));
+
+    sessionsModule.useSessionsStore.getState().removeQueuedMessage('parent', 'q1');
+
+    expect(sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages).toEqual(
+      []
+    );
+    expect(agentPrompt).not.toHaveBeenCalled();
+  });
+
+  it('运行中 steer 队列跳过编辑中的消息', async () => {
+    seedEditQueue([
+      { id: 'q1', text: 'B old', held: true },
+      { id: 'q2', text: 'C' },
+    ]);
+    const steer = vi.mocked(window.electronAPI.agent.steer);
+    steer.mockClear();
+
+    sessionsModule.useSessionsStore.getState().steerQueued('parent');
+
+    await vi.waitFor(() => expect(steer).toHaveBeenCalledTimes(1));
+    expect(steer.mock.calls[0][1]).toBe('C');
+    expect(steer.mock.calls[0][4]).toBe('q2');
+    expect(sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages).toEqual([
+      { id: 'q1', text: 'B old', held: true },
+    ]);
+  });
+
+  it('编辑中的消息不能被立即发送绕过 held 执行旧文本', () => {
+    seedEditQueue([{ id: 'q1', text: 'B old', held: true }]);
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: { ...state.conversations.parent, status: 'idle' as const },
+      },
+    }));
+
+    sessionsModule.useSessionsStore.getState().sendQueuedNow('parent', 'q1');
+
+    expect(agentPrompt).not.toHaveBeenCalled();
+    expect(sessionsModule.useSessionsStore.getState().conversations.parent.queuedMessages).toEqual([
+      { id: 'q1', text: 'B old', held: true },
+    ]);
+  });
+});

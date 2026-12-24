@@ -154,7 +154,8 @@ function sameQueued(
       (item, index) =>
         item.id === b[index]?.id &&
         item.text === b[index]?.text &&
-        (item.images?.length ?? 0) === (b[index]?.images?.length ?? 0)
+        (item.images?.length ?? 0) === (b[index]?.images?.length ?? 0) &&
+        (item.held === true) === (b[index]?.held === true)
     )
   );
 }
@@ -196,7 +197,12 @@ function handleHeadlessConversationsMerged(patch: ConversationsPatch): void {
     const known = new Set((previous?.queued ?? []).map((item) => item.id));
     const base = previous ?? unseenRuntime(sessionId, persisted);
     const updated: HeadlessSessionRuntime = { ...base, queued: nextQueued };
-    if (nextQueued.some((item) => !known.has(item.id))) {
+    const arrived = nextQueued.some((item) => !known.has(item.id));
+    const released = (previous?.queued ?? []).some(
+      (item) =>
+        item.held === true && nextQueued.some((next) => next.id === item.id && next.held !== true)
+    );
+    if (arrived || released) {
       const flushed = flushHeadlessQueue(updated);
       setRuntime(sessionId, flushed.runtime);
       if (flushed.deliver) {

@@ -163,6 +163,7 @@ function queuedFrom(value: unknown): HeadlessQueuedMessage[] {
       ...(message.origin === 'secretary' ? { origin: 'secretary' as const } : {}),
       ...(typeof message.by === 'string' ? { by: message.by } : {}),
       ...(typeof message.at === 'number' ? { at: message.at } : {}),
+      ...(message.held === true ? { held: true as const } : {}),
     });
   }
   return queued;
