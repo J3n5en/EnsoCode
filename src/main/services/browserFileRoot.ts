@@ -45,7 +45,8 @@ export function pickBrowserFileRoot(input: {
       kind: project.kind,
       canonicalPath: project.canonicalPath,
       conversationId: conversation.conversationId ?? '',
-      worktreePath: worktree?.path,
+      // bot-home 是工作区根，不随 worktree 漂移；错配 worktree 已在上面拒绝
+      worktreePath: project.kind === 'bot-home' ? undefined : worktree?.path,
     }) ?? null
   );
 }

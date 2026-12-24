@@ -67,4 +67,17 @@ it('秘书与 Bot 工作区解析为项目根，非法 Bot 绑定仍拒绝', () 
       project: { ...project, kind: 'bot-home' },
     })
   ).toBeNull();
+  expect(
+    pickBrowserFileRoot({
+      conversation: { ...conversation, bot: { botId, chatId: null } },
+      project: { ...project, kind: 'bot-home' },
+      worktree: { projectId: 'p', path: '/worktree' },
+    })
+  ).toBe('/workspace');
+  expect(
+    pickBrowserFileRoot({
+      conversation: { ...conversation, bot: { botId, chatId: 'not-a-chat' } },
+      project: { ...project, kind: 'bot-home' },
+    })
+  ).toBeNull();
 });
