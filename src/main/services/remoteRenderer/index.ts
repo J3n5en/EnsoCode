@@ -20,7 +20,8 @@ import {
 import { compactRemoteWireResult, expandRemoteWireResult } from '@shared/remoteWireCompact';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { getSourceAuthorityRegistry } from '../../ipc/agent';
-import { readSettings, settingsRevision } from '../../ipc/settings';
+import { readSettings, releaseOrphanedHolds, settingsRevision } from '../../ipc/settings';
+import { isAppQuitting } from '../appQuitWatchdog';
 import { handleLocalImageRequest } from '../localImageProtocol';
 import { isPairHeadless, setPairHeadless } from '../pairSessionHost';
 import { localMainContents } from '../renderers';
@@ -255,6 +256,8 @@ export function refreshRemoteLeadership(): void {
     const headless = leader === null;
     if (isPairHeadless() !== headless) setPairHeadless(headless);
   }
+  // 主界面有进出：接手的队列泵就位后再放行离开的页面留下的编辑态。退出途中不放，重启后读回时会清
+  if (!isAppQuitting()) releaseOrphanedHolds();
 }
 
 function fakeEvent(sender: RemoteSender): IpcInvokeEvent & IpcEvent {

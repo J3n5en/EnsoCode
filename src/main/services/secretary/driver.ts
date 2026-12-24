@@ -245,7 +245,8 @@ export function createDispatchDriver(ports: DispatchDriverPorts): DispatchDriver
   /** 用户显式停止/暂停过的会话：除非用户重新恢复或下发新目标，否则绝不再自动重试 */
   const userStopped = new Set<string>();
   /** 上一轮被中断（用户停止、插话立即发送）：兜底巡检不替用户把它续起来，等下一轮真正收束 */
-  const interrupted = new Set<string>();
+  /** 值是中断时留在队列里的消息 id：只剩它们时改字、开始或结束编辑都不泵，等用户处理 */
+  const interrupted = new Map<string, ReadonlySet<string>>();
   /** 兜底巡检上一次看到的空闲目标：连续两次看到同一个才补续跑 */
   const idleGoalSeen = new Map<string, string>();
   /** 自己写回触发的合并回调不能再投递，否则同一条消息发两遍 */
@@ -748,7 +749,8 @@ export function createDispatchDriver(ports: DispatchDriverPorts): DispatchDriver
           : runtime;
       if (event.awaitingReminder) awaitingReminder.add(conversationId);
       else awaitingReminder.delete(conversationId);
-      if (event.aborted) interrupted.add(conversationId);
+      if (event.aborted)
+        interrupted.set(conversationId, new Set(runtime.queued.map((item) => item.id)));
       else interrupted.delete(conversationId);
       // 中断的轮不续跑、不泵队列；压缩中的收束等压缩结束事件再收
       if (event.aborted || compacting.get(conversationId)) {
@@ -800,8 +802,11 @@ export function createDispatchDriver(ports: DispatchDriverPorts): DispatchDriver
         for (const conversationId of ids) {
           const runtime = runtimeOf(conversationId);
           if (!runtime) continue;
-          if (runtime.queued.length > 0) settle(conversationId, runtime);
-          else if (runtime.goal?.status === 'active' && revivable(conversationId, runtime))
+          if (runtime.queued.length > 0) {
+            const left = interrupted.get(conversationId);
+            if (left && runtime.queued.every((item) => left.has(item.id))) continue;
+            settle(conversationId, runtime);
+          } else if (runtime.goal?.status === 'active' && revivable(conversationId, runtime))
             settle(conversationId, runtime);
         }
       });

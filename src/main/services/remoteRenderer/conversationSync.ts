@@ -79,6 +79,7 @@ function mainPeers(): Peer[] {
 type SenderLike = {
   id: number;
   once?: (event: 'destroyed', listener: () => void) => unknown;
+  on?(event: string, listener: () => void): unknown;
   send?: (channel: string, ...args: unknown[]) => void;
 };
 
@@ -86,6 +87,46 @@ function track(sender: SenderLike): void {
   if (watched.has(sender) || typeof sender.once !== 'function') return;
   watched.add(sender);
   sender.once('destroyed', () => ledgers.delete(sender.id));
+  // 刷新后 webContents 还是同一个，但刷新前的编辑框已经没了
+  sender.on?.('did-navigate', () => {
+    for (const [key, holder] of holders) if (holder === sender.id) holders.delete(key);
+  });
+}
+
+/** 排队消息的 held 由哪个主界面标上：页面不在了，这条就没人放行 */
+const holders = new Map<string, number>();
+const holderKey = (conversationId: string, messageId: string): string =>
+  `${conversationId}\0${messageId}`;
+
+const heldIds = (row: unknown): string[] => {
+  const queued = recordOf(row)?.queuedMessages;
+  if (!Array.isArray(queued)) return [];
+  return queued.flatMap((item) => {
+    const message = recordOf(item);
+    return message?.held === true && typeof message.id === 'string' ? [message.id] : [];
+  });
+};
+
+function noteHolders(sender: SenderLike, current: unknown, patch: ConversationsPatch): void {
+  const disk = rowsOf(current);
+  for (const [id, row] of Object.entries(patch.upserts)) {
+    if (!Object.hasOwn(row.set, 'queuedMessages') && !row.unset.includes('queuedMessages')) {
+      continue;
+    }
+    const before = new Set(heldIds(disk[id]));
+    for (const messageId of heldIds(row.set)) {
+      if (!before.delete(messageId)) holders.set(holderKey(id, messageId), sender.id);
+    }
+    for (const messageId of before) holders.delete(holderKey(id, messageId));
+  }
+}
+
+/** 会话行里已没有活着的主界面在编辑、却还标着 held 的排队消息 id */
+export function orphanedHolds(conversationId: string, row: unknown): string[] {
+  const ids = heldIds(row);
+  if (ids.length === 0) return ids;
+  const alive = new Set(mainPeers().map((peer) => peer.id));
+  return ids.filter((id) => !alive.has(holders.get(holderKey(conversationId, id)) ?? -1));
 }
 
 /** 只在该 sender 还没有账本时建账：settings store 的重读频繁，不能重置会话账本 */
@@ -241,6 +282,7 @@ export function mergeConversationsWrite(
     );
   }
   logMainQueueWrites(sender, current, local, ackSeq);
+  noteHolders(sender, current, local);
   ledgers.set(sender.id, { base: value, pending });
   const all = mainPeers();
   const peers = all.filter((peer) => peer.id !== sender.id);

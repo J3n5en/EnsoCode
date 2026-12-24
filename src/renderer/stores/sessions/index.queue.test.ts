@@ -1886,8 +1886,16 @@ describe('编辑中的排队消息（held）', () => {
         },
       },
     }));
+    // 本轮起跑：清掉上一个用例留下的中断标记
+    onAgentEvent?.({
+      type: 'status',
+      identity: { sessionId: 'parent', generation: 'pg-edit' },
+      seq: 0,
+      status: 'running',
+    });
     agentPrompt.mockClear();
   }
+  const promptedTexts = () => (agentPrompt.mock.calls as unknown[][]).map((call) => call[1]);
 
   it('A 收束时跳过正在编辑的队首，不消费其旧文本', () => {
     seedEditQueue([{ id: 'q1', text: 'B old', held: true }]);
@@ -2083,7 +2091,7 @@ describe('编辑中的排队消息（held）', () => {
     expect(parentQueue()).toEqual([{ id: 'q1', text: 'B new' }]);
 
     store.enqueueMessage('parent', 'C');
-    expect(agentPrompt.mock.calls.map((call) => call[1])).toEqual(['B new']);
+    expect(promptedTexts()).toEqual(['B new']);
   });
 
   it('中断后留着的排队消息：别的界面结束编辑写回来，也不自动发出', () => {
@@ -2104,7 +2112,7 @@ describe('编辑中的排队消息（held）', () => {
 
     pushRemoteQueue('parent', [{ id: 'q1', text: 'B new' }]);
 
-    expect(agentPrompt.mock.calls.map((call) => call[1])).toEqual(['B new']);
+    expect(promptedTexts()).toEqual(['B new']);
   });
 
   it('打断并发送等待收束期间改了这条：保存的发新内容，还在编辑的不发旧文本', async () => {
@@ -2115,7 +2123,7 @@ describe('编辑中的排队消息（held）', () => {
     store.updateQueuedMessage('parent', 'q1', 'B new');
     patchParent({ status: 'idle' });
     await saved;
-    expect(agentPrompt.mock.calls.map((call) => call[1])).toEqual(['B new']);
+    expect(promptedTexts()).toEqual(['B new']);
 
     seedEditQueue([{ id: 'q1', text: 'B old' }]);
     const editing = store.interruptAndSendQueued('parent', 'q1');
@@ -2133,7 +2141,7 @@ describe('编辑中的排队消息（held）', () => {
     ]);
     editEvent(1, { type: 'status', status: 'idle' });
     editEvent(2, { type: 'turn-completed', turnId: 't1' });
-    expect(agentPrompt.mock.calls.map((call) => call[1])).toEqual(['C']);
+    expect(promptedTexts()).toEqual(['C']);
 
     sessionsModule.useSessionsStore.getState().updateQueuedMessage('parent', 'q1', 'B new');
 
@@ -2143,7 +2151,7 @@ describe('编辑中的排队消息（held）', () => {
     editEvent(3, { type: 'status', status: 'running' });
     editEvent(4, { type: 'status', status: 'idle' });
     editEvent(5, { type: 'turn-completed', turnId: 't2' });
-    expect(agentPrompt.mock.calls.map((call) => call[1])).toEqual(['C', 'B new']);
+    expect(promptedTexts()).toEqual(['C', 'B new']);
   });
 
   it.each([
@@ -2172,6 +2180,6 @@ describe('编辑中的排队消息（held）', () => {
     remove();
 
     expect(agentPrompt).toHaveBeenCalledTimes(1);
-    expect(agentPrompt.mock.calls[0][1]).toContain('<goal-continuation>');
+    expect(promptedTexts()[0]).toContain('<goal-continuation>');
   });
 });

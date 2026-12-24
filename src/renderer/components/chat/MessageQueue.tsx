@@ -39,12 +39,15 @@ export function MessageQueue({
     },
     [conversationId]
   );
-  // 编辑中的项被别的界面删除：清掉本地编辑态
+  // 编辑中的项被别的界面删除：清掉本地编辑态；同时编辑的另一界面先结束会解除 held：重新标记
   useEffect(() => {
-    if (editingId && !queued.some((message) => message.id === editingId)) {
-      setEditingId(null);
+    if (!editingId) return;
+    const editing = queued.find((message) => message.id === editingId);
+    if (!editing) setEditingId(null);
+    else if (!editing.held) {
+      useSessionsStore.getState().holdQueuedMessage(conversationId, editingId);
     }
-  }, [editingId, queued]);
+  }, [conversationId, editingId, queued]);
   if (queued.length === 0) return null;
 
   const cancelEdit = () => {
@@ -154,7 +157,7 @@ export function MessageQueue({
                     ? t('Queued — sends after the approval is resolved')
                     : t('Send now')
                 }
-                disabled={awaitingApproval}
+                disabled={awaitingApproval || message.held}
                 onClick={() =>
                   useSessionsStore.getState().sendQueuedNow(conversationId, message.id)
                 }
@@ -165,12 +168,13 @@ export function MessageQueue({
               <button
                 type="button"
                 title={t('Interrupt and send now')}
+                disabled={message.held}
                 onClick={() =>
                   void useSessionsStore
                     .getState()
                     .interruptAndSendQueued(conversationId, message.id)
                 }
-                className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                className="rounded p-0.5 text-muted-foreground hover:text-foreground disabled:opacity-50"
               >
                 <SquareX className="h-3 w-3" />
               </button>

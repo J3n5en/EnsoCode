@@ -54,6 +54,7 @@ vi.mock('../../ipc/agent', () => ({ getSourceAuthorityRegistry: () => null }));
 vi.mock('../../ipc/settings', () => ({
   readSettings: () => ({}),
   settingsRevision: () => 1,
+  releaseOrphanedHolds: () => {},
   readPersistedConversation: () => null,
   readTrayPreventDisplaySleep: () => false,
   readTraySleepPolicy: () => 'never',
