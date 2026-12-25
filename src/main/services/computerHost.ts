@@ -7,13 +7,13 @@ import type {
   ComputerAllowedApp,
   ComputerCapabilities,
   ComputerRunResult,
-  ComputerWindowInfo,
 } from '@shared/computer/types';
 import type { ComputerOp } from '@shared/types/agent';
 import { readSettings } from '../ipc/settings';
 import { promptComputerAppAccess } from './computer/appApprovalPrompt';
 import {
   AppAuthorizer,
+  assertWindowOwnerAllowed,
   matchSensitiveTarget,
   SensitiveTargetError,
 } from './computer/appAuthorization';
@@ -37,62 +37,8 @@ const DEFAULT_LEASE_WAIT_MS = 20_000;
 /** 真实键鼠只有一套：前台接管独占这把锁 */
 const FOREGROUND_LEASE = 'fg';
 const AX_WRITE_LEASE = 'ax-write';
-/** Windows 系统宿主进程：Credential Manager / Windows Security 可能承载于这些窗口外壳内 */
-const WINDOWS_HOST_APPS = new Set([
-  'explorer',
-  'control',
-  'applicationframehost',
-  'systemsettings',
-]);
 const YIELD_MESSAGE =
   'The user took over the desktop (Esc or physical input). Stop and ask the user before using computer again.';
-
-/**
- * 后端给不出 app 身份（Windows）时按窗口判断敏感目标。window.app 是进程文件名，
- * 同时按可执行文件名匹配：CredentialUIBroker 这类没有可读名称的系统进程只在那张表里。
- */
-function assertWindowAllowed(window: ComputerWindowInfo): void {
-  const blocked =
-    matchSensitiveTarget({ bundleId: '', name: window.app, path: window.app }) ??
-    (WINDOWS_HOST_APPS.has(window.app.trim().toLowerCase())
-      ? matchSensitiveTarget({ bundleId: '', name: window.title, path: '' })
-      : null);
-  if (blocked) {
-    throw new SensitiveTargetError(
-      { bundleId: '', name: window.app || window.title, path: '' },
-      blocked
-    );
-  }
-}
-
-/** ref 所在窗口；elementAt / focusedElement 得到的 desktop 级 ref 按元素所属进程找 */
-async function windowForRef(
-  backend: DesktopBackend,
-  ref: string
-): Promise<ComputerWindowInfo | undefined> {
-  const target = backend.targetForRef?.(ref);
-  const windows = await backend.windows();
-  const owner = windows.find((item) => item.id === target);
-  if (owner) return owner;
-  const { pid } = await backend.axNode(ref);
-  return pid ? windows.find((item) => item.pid === pid) : undefined;
-}
-
-/** desktop 级真实键鼠会落到的窗口：指针看落点最上层，键盘看前台 */
-async function windowForDesktopInput(
-  backend: DesktopBackend,
-  point?: { x: number; y: number }
-): Promise<ComputerWindowInfo | undefined> {
-  const windows = await backend.windows();
-  if (!point) return windows.find((item) => item.focused);
-  return windows.find(
-    (item) =>
-      point.x >= item.x &&
-      point.y >= item.y &&
-      point.x < item.x + item.width &&
-      point.y < item.y + item.height
-  );
-}
 
 interface SessionState {
   guest: ComputerGuestSession;
@@ -254,20 +200,15 @@ export class ComputerHost {
           keys.push(key);
           labels[key] = app.name;
         } else if (request.ref) {
-          const window = await windowForRef(backend, request.ref);
-          if (window) assertWindowAllowed(window);
-          // 后端给不出 app 身份（如 Windows）：AX 写操作退回全局串行
+          // 后端给不出 app 身份（如 Windows）：AX 写操作退回全局串行；敏感目标由后端在写之前判断
           keys.push(AX_WRITE_LEASE);
           labels[AX_WRITE_LEASE] = 'accessibility actions';
         } else if (!desktop && request.target) {
           const targetWindow = (await backend.windows()).find((item) => item.id === request.target);
-          if (targetWindow) assertWindowAllowed(targetWindow);
+          if (targetWindow) assertWindowOwnerAllowed(targetWindow);
           const key = `win:${request.target}`;
           keys.push(key);
           labels[key] = `window ${request.target}`;
-        } else if (request.delivery === 'foreground') {
-          const window = await windowForDesktopInput(backend, request.point);
-          if (window) assertWindowAllowed(window);
         }
         await this.leases.acquire(owner, keys, controller.signal, labels);
         const windowId = request.ref ? backend.targetForRef?.(request.ref) : request.target;

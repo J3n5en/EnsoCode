@@ -1,6 +1,7 @@
 import { basename } from 'node:path';
 import type { AxTreeNode } from '@shared/computer/axTree';
 import type { ComputerWindowInfo } from '@shared/computer/types';
+import type { WindowOwner } from './appAuthorization';
 import { AX_WORKER_TIMEOUT_MS } from './axWalkBudget';
 import type { AxWorkerRequest } from './axWorkerClient';
 import { createAxWorkerClient, spawnAxWorker } from './axWorkerClient';
@@ -33,6 +34,12 @@ export interface WinClickOptions {
 /** 坐标一律是物理像素（Electron 进程按 Per-Monitor V2 感知 DPI，与 GetWindowRect/SendInput 同一空间） */
 export interface Win32Native {
   windows(): Promise<ComputerWindowInfo[]>;
+  /** 以下三个不受 windows() 的过滤影响：弹框、无标题、最小化的窗口也算。认不出返回空数组 */
+  windowOwners(windowId: string): WindowOwner[];
+  foregroundOwners(): WindowOwner[];
+  ownersAt(x: number, y: number): WindowOwner[];
+  /** 进程及其窗口；给出屏幕点且有窗口盖住它时，只算这些窗口 */
+  processOwners(pid: number, point?: { x: number; y: number }): WindowOwner[];
   virtualScreen(): { x: number; y: number; width: number; height: number };
   click(x: number, y: number, opts?: WinClickOptions): Promise<void>;
   move(x: number, y: number): Promise<void>;
@@ -78,6 +85,7 @@ interface KoffiApi {
 }
 
 const GW_OWNER = 4;
+const GA_ROOT = 2;
 const GA_ROOTOWNER = 3;
 const GWL_EXSTYLE = -20;
 const WS_EX_TRANSPARENT = 0x20;
@@ -124,6 +132,8 @@ async function load(): Promise<Win32Native | null> {
     'void *',
   ]);
   const GetForegroundWindow = user32.func('GetForegroundWindow', 'intptr', []);
+  // POINT 按值传：两个 int32 正好装进一个 int64
+  const WindowFromPoint = user32.func('WindowFromPoint', 'intptr', ['int64']);
   const SetForegroundWindow = user32.func('SetForegroundWindow', 'int', ['intptr']);
   const BringWindowToTop = user32.func('BringWindowToTop', 'int', ['intptr']);
   const ShowWindow = user32.func('ShowWindow', 'int', ['intptr', 'int']);
@@ -198,6 +208,37 @@ async function load(): Promise<Win32Native | null> {
       return basename(path).replace(/\.exe$/i, '') || undefined;
     } finally {
       CloseHandle(handle);
+    }
+  };
+
+  const pidOf = (hwnd: number): number => {
+    const buf = Buffer.alloc(4);
+    GetWindowThreadProcessId(hwnd, buf);
+    return buf.readUInt32LE(0);
+  };
+
+  /** 窗口自己与它的顶层窗口：UWP 内容窗口属于 app 进程，外框属于 ApplicationFrameHost */
+  const ownersOf = (hwnd: number): WindowOwner[] =>
+    hwnd && IsWindow(hwnd)
+      ? [...new Set([hwnd, num(GetAncestor(hwnd, GA_ROOT)) || hwnd])].map((item) => ({
+          app: processName(pidOf(item)) ?? '',
+          title: readTitle(item),
+        }))
+      : [];
+
+  const eachTopWindow = (visit: (hwnd: number) => void) => {
+    const cb = koffi.register((raw: unknown) => {
+      try {
+        visit(num(raw));
+      } catch {
+        // 单个窗口读不到不影响其余窗口
+      }
+      return 1;
+    }, koffi.pointer(EnumWindowsProc));
+    try {
+      EnumWindows(cb, 0);
+    } finally {
+      koffi.unregister(cb);
     }
   };
 
@@ -277,46 +318,69 @@ async function load(): Promise<Win32Native | null> {
 
   return {
     virtualScreen,
+    windowOwners: (windowId) => ownersOf(Number(windowId) || 0),
+    foregroundOwners: () => ownersOf(num(GetForegroundWindow())),
+    ownersAt: (x, y) =>
+      ownersOf(
+        num(
+          WindowFromPoint(
+            BigInt.asIntN(
+              64,
+              (BigInt(Math.round(y)) << 32n) | BigInt.asUintN(32, BigInt(Math.round(x)))
+            )
+          )
+        )
+      ),
+    processOwners(pid, point) {
+      const app = processName(pid);
+      if (!app) return [];
+      const all: WindowOwner[] = [];
+      const covering: WindowOwner[] = [];
+      eachTopWindow((hwnd) => {
+        if (pidOf(hwnd) !== pid || !IsWindowVisible(hwnd)) return;
+        const owner = { app, title: readTitle(hwnd) };
+        all.push(owner);
+        const rect = point && frameRect(hwnd);
+        if (
+          rect &&
+          point.x >= rect.x &&
+          point.y >= rect.y &&
+          point.x < rect.x + rect.width &&
+          point.y < rect.y + rect.height
+        ) {
+          covering.push(owner);
+        }
+      });
+      if (covering.length > 0) return covering;
+      return all.length > 0 ? all : [{ app, title: '' }];
+    },
     async windows() {
       const fg = num(GetForegroundWindow());
       const fgRoot = fg ? num(GetAncestor(fg, GA_ROOTOWNER)) : 0;
       const names = new Map<number, string | undefined>();
       const windows: ComputerWindowInfo[] = [];
       // EnumWindows 按 Z 序从前到后，与 mac 的 windows() 顺序一致
-      const cb = koffi.register((raw: unknown) => {
-        try {
-          const hwnd = num(raw);
-          if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return 1;
-          if (num(GetWindow(hwnd, GW_OWNER))) return 1;
-          const exStyle = num(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
-          if (exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) return 1;
-          if (cloaked(hwnd)) return 1;
-          const title = readTitle(hwnd);
-          if (!title) return 1;
-          const rect = frameRect(hwnd);
-          if (!rect || rect.width <= 0 || rect.height <= 0) return 1;
-          const pidBuf = Buffer.alloc(4);
-          GetWindowThreadProcessId(hwnd, pidBuf);
-          const pid = pidBuf.readUInt32LE(0);
-          if (!names.has(pid)) names.set(pid, processName(pid));
-          windows.push({
-            id: String(hwnd),
-            app: names.get(pid) ?? title,
-            title,
-            pid,
-            focused: hwnd === fg || hwnd === fgRoot,
-            ...rect,
-          });
-        } catch {
-          // 单个窗口读不到不影响其余窗口
-        }
-        return 1;
-      }, koffi.pointer(EnumWindowsProc));
-      try {
-        EnumWindows(cb, 0);
-      } finally {
-        koffi.unregister(cb);
-      }
+      eachTopWindow((hwnd) => {
+        if (!IsWindowVisible(hwnd) || IsIconic(hwnd)) return;
+        if (num(GetWindow(hwnd, GW_OWNER))) return;
+        const exStyle = num(GetWindowLongPtrW(hwnd, GWL_EXSTYLE));
+        if (exStyle & (WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT)) return;
+        if (cloaked(hwnd)) return;
+        const title = readTitle(hwnd);
+        if (!title) return;
+        const rect = frameRect(hwnd);
+        if (!rect || rect.width <= 0 || rect.height <= 0) return;
+        const pid = pidOf(hwnd);
+        if (!names.has(pid)) names.set(pid, processName(pid));
+        windows.push({
+          id: String(hwnd),
+          app: names.get(pid) ?? title,
+          title,
+          pid,
+          focused: hwnd === fg || hwnd === fgRoot,
+          ...rect,
+        });
+      });
       return windows;
     },
     async click(x, y, opts) {

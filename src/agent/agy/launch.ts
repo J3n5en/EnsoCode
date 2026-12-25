@@ -205,8 +205,12 @@ export function inspectAgyExecutable(
 }
 
 /** 只排除 IDE 壳与跑不起来的文件；用户自己的启动脚本（设代理、node 启动器等）照常可用 */
-function isUsable(result: AgyExecutableInspection): boolean {
-  return result.ok || result.script === true;
+function isUsable(
+  result: AgyExecutableInspection,
+  platform: NodeJS.Platform = process.platform
+): boolean {
+  // Windows 启动不了 #! 脚本
+  return result.ok || (result.script === true && platform !== 'win32');
 }
 
 function pathCandidatesFor(
@@ -252,7 +256,7 @@ export function locateAgyBinary(input: {
     if (!inspect) return { ok: true, path: trimmed };
     const result = inspect(trimmed);
     if (result.ok) return { ok: true, path: trimmed, format: result.format };
-    if (isUsable(result)) return { ok: true, path: trimmed };
+    if (isUsable(result, input.platform)) return { ok: true, path: trimmed };
     if (result.reason === 'ide-shim') rejectedShims.push(trimmed);
     return undefined;
   };
@@ -315,7 +319,7 @@ export function agyOnPath(
 ): string | undefined {
   for (const candidate of pathCandidatesFor(env, platform)) {
     if (!existsSync(candidate)) continue;
-    if (isUsable(inspect(candidate))) return candidate;
+    if (isUsable(inspect(candidate), platform)) return candidate;
   }
   return undefined;
 }

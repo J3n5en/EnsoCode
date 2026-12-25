@@ -233,6 +233,37 @@ export class SensitiveTargetError extends ComputerError {
   }
 }
 
+/** 窗口外壳进程：凭据管理器、Windows 安全中心等开在它们的窗口里，只能看标题认 */
+const WINDOWS_HOST_APPS = new Set([
+  'explorer',
+  'control',
+  'applicationframehost',
+  'systemsettings',
+]);
+
+/** 没有 app 身份的后端（Windows）能给出的窗口归属；app 是进程文件名，读不到为空 */
+export interface WindowOwner {
+  app: string;
+  title: string;
+}
+
+/**
+ * 按进程名与外壳标题拦敏感目标。同时按可执行文件名匹配：CredentialUIBroker 这类系统进程只在那张表里。
+ * 外壳标题只认 Windows 系统组件：资源管理器的标题是文件夹名，叫 Passwords / Bitwarden 的文件夹不是密码管理器。
+ */
+export function assertWindowOwnerAllowed({ app, title }: WindowOwner): void {
+  let blocked = matchSensitiveTarget({ bundleId: '', name: app, path: app });
+  if (!blocked && (app === '' || WINDOWS_HOST_APPS.has(app.trim().toLowerCase()))) {
+    const name = title.trim().toLowerCase();
+    blocked =
+      SENSITIVE_TARGET_RULES.find(
+        (rule) => rule.rule.startsWith('windows-') && rule.names?.includes(name)
+      ) ?? null;
+  }
+  if (blocked)
+    throw new SensitiveTargetError({ bundleId: '', name: app || title, path: '' }, blocked);
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
