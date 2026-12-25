@@ -75,6 +75,7 @@ import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { Z_INDEX } from '@/lib/z-index';
+import { moveWindowFailureText } from './moveWindowFailure';
 import { ScreenAppLibrary } from './ScreenAppLibrary';
 import {
   ScreenLiveKeyboard,
@@ -1377,10 +1378,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (!sid || !api?.moveWindowToVirtualDisplay) return;
       const res = await api
         .moveWindowToVirtualDisplay(sid, windowId)
-        .catch((err) => ({ ok: false as const, error: String(err) }));
+        .catch((err) => ({ ok: false as const, error: String(err), reason: undefined }));
       if (!mountedRef.current) return;
       if (!res.ok) {
-        addToast({ type: 'error', title: t('Move to this screen'), description: res.error });
+        addToast({
+          type: 'error',
+          title: t('Move to this screen'),
+          description: moveWindowFailureText(t, res.reason),
+        });
       } else {
         setFittedWindowId((prev) => (prev === windowId ? null : prev));
       }

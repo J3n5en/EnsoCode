@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import type { AxTreeNode } from '@shared/computer/axTree';
+import type { SourceRect } from '@shared/computer/remoteScreen';
 import type { ComputerAppIdentity, ComputerWindowInfo } from '@shared/computer/types';
 import { AX_WORKER_TIMEOUT_MS } from './axWalkBudget';
 import type { AxWorkerRequest } from './axWorkerClient';
@@ -28,6 +29,11 @@ import {
   skyLightKeyWindowRecords,
   skyMouseButtonNumber,
 } from './skyClick';
+import {
+  sameWindowRect,
+  type WindowPlacementOptions,
+  type WindowPlacementResult,
+} from './windowPlacement';
 import { isListedCgWindowLayer } from './windowSource';
 
 /** 后台窗口事件的落点：屏幕坐标与窗口内坐标（含标题栏）同时给出 */
@@ -100,7 +106,15 @@ export interface MacosNative {
   axPid(handle: string): Promise<number | undefined>;
   axEnable(pid: number, bundleId: string | undefined): Promise<{ changed: string[] }>;
   axRestoreEnable(pid: number, attrs: string[]): Promise<void>;
+  placeWindow(
+    windowId: string,
+    rect: SourceRect,
+    opts?: WindowPlacementOptions
+  ): Promise<WindowPlacementResult>;
 }
+
+const WINDOW_LIST_SYNC_ATTEMPTS = 10;
+const WINDOW_LIST_SYNC_MS = 50;
 
 let cached: Promise<MacosNative | null> | undefined;
 
@@ -1094,6 +1108,26 @@ async function load(): Promise<MacosNative | null> {
     },
     async axRestoreEnable(pid, attrs) {
       await axCall({ op: 'restoreEnable', pid, attrs });
+    },
+    async placeWindow(windowId, rect, opts) {
+      const find = async () => (await listWindows()).find((item) => item.id === windowId);
+      const pid = (await find())?.pid;
+      if (!pid) return { ok: false, reason: 'closed', detail: 'not in the window list' };
+      const result = (await axCall({
+        op: 'placeWindow',
+        pid,
+        windowId: Number(windowId),
+        rect,
+        ...(opts?.requireResize ? { requireResize: true } : {}),
+      })) as WindowPlacementResult;
+      if (!result.ok) return result;
+      // 窗口列表比辅助功能慢一拍；等它跟上，后面读列表的人（记录原位、切换画面源）才拿到新位置
+      for (let attempt = 0; attempt < WINDOW_LIST_SYNC_ATTEMPTS; attempt++) {
+        const listed = await find();
+        if (!listed || sameWindowRect(listed, result.bounds)) break;
+        await sleep(WINDOW_LIST_SYNC_MS);
+      }
+      return result;
     },
   };
 }

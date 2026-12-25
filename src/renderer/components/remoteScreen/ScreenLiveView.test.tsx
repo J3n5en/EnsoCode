@@ -870,11 +870,26 @@ describe('ScreenLiveView', () => {
     await click('screen-source-orb');
     mock.api.moveWindowToVirtualDisplay.mockResolvedValueOnce({
       ok: false,
-      error: 'refused',
+      error: "Failed to set bounds for window '29990'",
     } as never);
     await click('screen-move-to-virtual-window:42');
     expect(addToast).toHaveBeenLastCalledWith(
-      expect.objectContaining({ type: 'error', description: 'refused' })
+      expect.objectContaining({
+        type: 'error',
+        description: 'The window could not be moved. Refresh the list and retry.',
+      })
+    );
+    await click('screen-source-orb');
+    mock.api.moveWindowToVirtualDisplay.mockResolvedValueOnce({
+      ok: false,
+      error: 'Could not move the window: fullscreen',
+      reason: 'fullscreen',
+    } as never);
+    await click('screen-move-to-virtual-window:42');
+    expect(addToast).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        description: 'This window is in full screen. Exit full screen, then move it.',
+      })
     );
   });
 

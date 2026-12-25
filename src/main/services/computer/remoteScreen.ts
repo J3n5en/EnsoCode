@@ -4,7 +4,6 @@ import { app, desktopCapturer, screen } from 'electron';
 import { readSettings } from '../../ipc/settings';
 import { computerHost } from '../computerHost';
 import { assertWindowOwnerAllowed } from './appAuthorization';
-import { createMacosWindowBoundsSetter } from './macosWindowBounds';
 import { createElectronRemoteScreenBanner } from './remoteScreenBanner';
 import { createElectronCaptureDriver } from './remoteScreenCapture';
 import { RemoteScreenController } from './remoteScreenController';
@@ -15,6 +14,7 @@ import {
 } from './virtualDisplayEvacuation';
 import { createVirtualDisplayManager, type VirtualDisplayManager } from './virtualDisplayManager';
 import { loadMacosVirtualDisplayNative } from './virtualDisplayNative';
+import { placeWindow } from './windowMover';
 import { findCapturerWindowSource } from './windowSource';
 
 export {
@@ -57,7 +57,7 @@ function createHostVirtualDisplayManager(): VirtualDisplayManager | undefined {
   const listWindows = () => computerHost.getBackend().windows();
   const evacuator = createVirtualDisplayEvacuator({
     listWindows,
-    setWindowBounds: createMacosWindowBoundsSetter({ listWindows }),
+    setWindowBounds: (windowId, rect) => placeWindow(computerHost.getBackend(), windowId, rect),
     listDisplayBounds: () => computerHost.getBackend().displays(),
     getPrimaryDisplayBounds: async () => {
       try {
