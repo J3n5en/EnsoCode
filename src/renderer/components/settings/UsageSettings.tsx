@@ -6,11 +6,12 @@ import {
   type UsageSummary,
   type UsageTotals,
 } from '@shared/usage/types';
-import { RefreshCw } from 'lucide-react';
+import { RefreshCw, Sparkles } from 'lucide-react';
 import * as React from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { useSettingsStore } from '@/stores/settings';
+import { openYearInReview, reviewYearOf, useYearInReviewStore } from '@/stores/yearInReview';
 import { SettingsButton, SettingsPage, SettingsSection } from './kit';
 import { DailyTrendChart } from './usage/DailyTrendChart';
 import { HourlyHeatmap } from './usage/HourlyHeatmap';
@@ -28,6 +29,7 @@ const RANGE_LABEL_KEYS: Record<UsageRangeDays, string> = {
 /** 用量：本机 pi 会话的 token 统计与按 catalog 估算的费用。只读，不联网。 */
 export function UsageSettings() {
   const { t } = useI18n();
+  const reviewYear = useYearInReviewStore(reviewYearOf);
   const [days, setDays] = React.useState<UsageRangeDays>(7);
   const [summary, setSummary] = React.useState<UsageSummary | null>(null);
   const botMode = useSettingsStore((s) => s.botModeEnabled);
@@ -83,8 +85,17 @@ export function UsageSettings() {
       }
     >
       <SettingsSection bare>
-        <div className="py-1">
+        <div className="flex flex-wrap items-center justify-between gap-2 py-1">
           <RangePills value={days} onChange={setDays} />
+          <button
+            type="button"
+            data-enso="usage-year-in-review"
+            onClick={() => openYearInReview(reviewYear)}
+            className="inline-flex items-center gap-1.5 rounded-full bg-brand/10 px-3 py-1 text-xs font-medium text-brand transition-colors hover:bg-brand/18"
+          >
+            <Sparkles className="h-3.5 w-3.5" />
+            <span>{t('{{year}} Year in Review', { year: reviewYear })}</span>
+          </button>
         </div>
         {error && <p className="py-3 text-sm text-destructive">{error}</p>}
         {summary && (

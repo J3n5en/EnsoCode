@@ -5,6 +5,7 @@ import { forgetCursorSdkSession } from '../../agent/cursorSdk/sessionStore';
 import { removeSessionTempDir } from '../../agent/sessionTempDir';
 import { removeChildRuns } from './childRunCatalog';
 import { removePastedTextFiles } from './pastedTextFiles';
+import { yearArchiveCacheFile } from './yearInReview/archiveFileCache';
 
 export interface RemoveConversationSessionFilesOptions {
   sessionDir: string;
@@ -23,6 +24,7 @@ export interface RemoveConversationSessionFilesOptions {
  * - 父会话文件(registry 的 sessionFile 与 previousSessionFiles,pi SessionManager 命名)
  * - coworker safe journal(`enso-<conversationId>__cw-*`,见 ensoSafeJournal 的命名规则:
  *   child sessionId `<parent>::cw-<id>` 经 sanitize 后 `::` → `__`)
+ * - 上述 jsonl 在年度总结里的素材缓存(含脱敏后的用户原话)
  *
  * 全程 best-effort:文件被占用/缺失/目录不存在都不抛错。
  * sessionFile 必须落在 sessionDir 内(防路径穿越),否则拒绝删除。
@@ -40,6 +42,7 @@ export function removeConversationSessionFiles(
     if (resolved.startsWith(`${root}${path.sep}`)) {
       try {
         rmSync(resolved, { force: true });
+        rmSync(yearArchiveCacheFile(root, resolved), { force: true });
       } catch {}
     }
   }
@@ -55,6 +58,7 @@ export function removeConversationSessionFiles(
     if (!entry.startsWith(prefix)) continue;
     try {
       rmSync(path.join(root, entry), { force: true });
+      rmSync(yearArchiveCacheFile(root, entry), { force: true });
     } catch {}
   }
   // 超长工具输出落盘目录：tool-output/<sessionId>，子会话为 <id>-child / <id>::cw-*

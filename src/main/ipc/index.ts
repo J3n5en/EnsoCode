@@ -38,6 +38,7 @@ import { registerUnsentDraftHandlers } from './unsentDrafts';
 import { registerUsageHandlers } from './usage';
 import { registerWorkspaceSearchHandlers } from './workspaceSearch';
 import { registerWorktreeHandlers } from './worktree';
+import { registerYearInReviewHandlers } from './yearInReview';
 
 export function registerIpcHandlers(): void {
   registerSettingsHandlers();
@@ -67,6 +68,7 @@ export function registerIpcHandlers(): void {
   registerTerminalHandlers();
   registerWorkspaceSearchHandlers();
   registerUsageHandlers();
+  registerYearInReviewHandlers();
   registerUnsentDraftHandlers();
   registerPrivacyMaskHandlers();
   registerResourceHandlers();

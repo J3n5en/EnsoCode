@@ -198,6 +198,23 @@ describe('agentHost on-demand startup and idle auto-exit', () => {
     child.emit('message', { type: 'text-completed', requestId: 'req-1', text: 'hello' });
     await expect(textPromise).resolves.toBe('hello');
 
+    const seen: string[] = [];
+    const streamed = completeText({
+      requestId: 'req-2',
+      systemPrompt: 'sys',
+      userText: 'hi',
+      candidates: [spawnCommand.model],
+      timeoutMs: 5_000,
+      onText: (text) => seen.push(text),
+    });
+    expect(child.posted.at(-1)).toMatchObject({ requestId: 'req-2', stream: true });
+    expect(child.posted.at(-1)).not.toHaveProperty('onText');
+    child.emit('message', { type: 'text-delta', requestId: 'req-2', text: 'he' });
+    child.emit('message', { type: 'text-delta', requestId: 'someone-else', text: 'x' });
+    child.emit('message', { type: 'text-completed', requestId: 'req-2', text: 'hello' });
+    await expect(streamed).resolves.toBe('hello');
+    expect(seen).toEqual(['he']);
+
     stopAgentWorker();
     forkState.children.length = 0;
     startAgentWorker();

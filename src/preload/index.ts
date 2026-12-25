@@ -358,6 +358,13 @@ import type {
   WorkspaceSearchQueryRequest,
   WorkspaceSearchQueryResult,
 } from '@shared/workspaceSearchQuery';
+import type {
+  YearInReviewGenerateRequest,
+  YearInReviewGenerateResult,
+  YearInReviewNudgeInfo,
+  YearInReviewOverviewResult,
+  YearInReviewProgressEvent,
+} from '@shared/yearInReview/types';
 import { zoomPercent } from '@shared/zoomBanner';
 import { contextBridge, ipcRenderer, webFrame, webUtils } from 'electron';
 
@@ -918,6 +925,24 @@ const electronAPI = {
   usage: {
     summary: (days: UsageRangeDays): Promise<UsageSummaryResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.USAGE_SUMMARY, days),
+  },
+
+  yearInReview: {
+    nudge: (): Promise<YearInReviewNudgeInfo> =>
+      ipcRenderer.invoke(IPC_CHANNELS.YEAR_IN_REVIEW_NUDGE),
+    overview: (year?: number): Promise<YearInReviewOverviewResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.YEAR_IN_REVIEW_OVERVIEW, year),
+    generate: (
+      request: YearInReviewGenerateRequest & { forceRefresh?: boolean }
+    ): Promise<YearInReviewGenerateResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.YEAR_IN_REVIEW_GENERATE, request),
+    abort: (requestId: string): Promise<boolean> =>
+      ipcRenderer.invoke(IPC_CHANNELS.YEAR_IN_REVIEW_ABORT, requestId),
+    onProgress: (callback: (event: YearInReviewProgressEvent) => void): (() => void) => {
+      const listener = (_: unknown, event: YearInReviewProgressEvent) => callback(event);
+      ipcRenderer.on(IPC_CHANNELS.YEAR_IN_REVIEW_PROGRESS, listener);
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.YEAR_IN_REVIEW_PROGRESS, listener);
+    },
   },
 
   privacyMask: {

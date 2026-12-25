@@ -1212,6 +1212,19 @@ export const IPC_PRODUCT_COVERAGE = {
   USAGE_SUMMARY: excluded(
     'Read-only local token usage aggregation for the Settings → Usage panel.'
   ),
+  YEAR_IN_REVIEW_NUDGE: excluded(
+    'Desktop Year in Review seasonal nudge eligibility over local usage ledger.'
+  ),
+  YEAR_IN_REVIEW_OVERVIEW: excluded(
+    'Read-only calendar-year usage overview and cached review loader for the desktop modal.'
+  ),
+  YEAR_IN_REVIEW_GENERATE: excluded(
+    'Read-only archivist story generator for the desktop Year in Review modal.'
+  ),
+  YEAR_IN_REVIEW_ABORT: excluded('Cancels an in-flight Year in Review archivist run.'),
+  YEAR_IN_REVIEW_PROGRESS: excluded(
+    'Read-only tool-call progress push channel for the Year in Review modal.'
+  ),
   PRIVACY_MASK_RECORDS: excluded(
     'Read-only local privacy masking records for the Settings → Privacy panel.'
   ),
