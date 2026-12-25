@@ -82,6 +82,8 @@ import {
   resumeColdRestartSessions,
   trackColdResume,
 } from './services/coldRestart';
+import { remoteScreenHost } from './services/computer/remoteScreen';
+import { virtualDisplayQuitDrainStep } from './services/computer/virtualDisplayQuitDrain';
 import { computerHost } from './services/computerHost';
 import { startDesktopConfigCli, stopDesktopConfigCli } from './services/configCli';
 import { installDesktopHooks } from './services/desktopHooks';
@@ -521,6 +523,7 @@ if (!gotTheLock) {
         wait: () => shutdownMemoryService(),
       },
       agentQuit.step,
+      virtualDisplayQuitDrainStep(remoteScreenHost),
       extensionPluginsQuitStep,
     ],
     // 窗口已关、退出不可撤回：过了安全点之后卡住由看门狗限时强退

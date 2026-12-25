@@ -10,10 +10,14 @@ export interface ScreenScaleMenuProps {
   isPortrait: boolean;
   isWindowSource: boolean;
   hasFocusWindow: boolean;
+  virtualDisplaySupported?: boolean;
+  virtualDisplayActive?: boolean;
+  virtualDisplayBusy?: boolean;
   onScaleModeChange: (mode: RemoteScreenScaleMode) => void;
   onResetZoom: () => void;
   onToggleAutoViewport: (enabled: boolean) => void;
   onTogglePortraitFocus: () => void;
+  onToggleVirtualDisplay?: () => void;
   className?: string;
 }
 
@@ -33,10 +37,14 @@ export function ScreenScaleMenu({
   isPortrait,
   isWindowSource,
   hasFocusWindow,
+  virtualDisplaySupported,
+  virtualDisplayActive,
+  virtualDisplayBusy,
   onScaleModeChange,
   onResetZoom,
   onToggleAutoViewport,
   onTogglePortraitFocus,
+  onToggleVirtualDisplay,
   className,
 }: ScreenScaleMenuProps) {
   const { t } = useI18n();
@@ -143,6 +151,42 @@ export function ScreenScaleMenu({
           </span>
         </button>
       </div>
+
+      {/* macOS dedicated 2x HiDPI virtual display toggle */}
+      {virtualDisplaySupported && onToggleVirtualDisplay && (
+        <div className="mt-2.5 border-t border-white/10 pt-2.5">
+          <button
+            type="button"
+            role="switch"
+            aria-checked={Boolean(virtualDisplayActive)}
+            disabled={virtualDisplayBusy}
+            data-enso="screen-virtual-display-toggle"
+            onClick={onToggleVirtualDisplay}
+            className="flex w-full touch-manipulation items-center justify-between gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-white/5 disabled:opacity-50"
+          >
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-white/90">{t('Dedicated virtual screen')}</p>
+              <p className="text-[10px] text-white/55">
+                {t('Create a 2× HiDPI screen matched to this viewport')}
+              </p>
+            </div>
+            <span
+              aria-hidden="true"
+              className={cn(
+                'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+                virtualDisplayActive ? 'bg-sky-500' : 'bg-white/20'
+              )}
+            >
+              <span
+                className={cn(
+                  'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
+                  virtualDisplayActive ? 'translate-x-4.5' : 'translate-x-1'
+                )}
+              />
+            </span>
+          </button>
+        </div>
+      )}
 
       {/* Portrait active-window focus / return to full display */}
       {portraitAction && (

@@ -20,6 +20,8 @@ import {
   type RemoteScreenSink,
 } from './remoteScreenController';
 import { createWindowFitManager, type WindowFitLedger } from './remoteScreenWindowFit';
+import type { VirtualDisplayManager } from './virtualDisplayManager';
+import { virtualDisplayQuitDrainStep } from './virtualDisplayQuitDrain';
 
 // 默认的窗口适配会跑 osascript；测试绝不能真的去动本机窗口
 const execFile = vi.hoisted(() =>
@@ -1539,6 +1541,70 @@ describe('RemoteScreenController', () => {
     await vi.waitFor(() => expect(h.leases.holder('fg')).toBeUndefined());
   });
 
+  describe('window fit on a virtual display', () => {
+    async function setup() {
+      const steps: string[] = [];
+      const { manager, setBounds } = fakeFitManager();
+      setBounds.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 2));
+        steps.push('bounds');
+        return undefined;
+      });
+      const virtualDisplay = {
+        isAvailable: async () => true,
+        getState: () => ({
+          active: true,
+          supported: true,
+          displayId: 9,
+          sourceId: 'display:9',
+          spec: null,
+        }),
+        moveWindowToVirtual: vi.fn(async () => {
+          steps.push('move');
+          return { ok: true as const };
+        }),
+        teardown: vi.fn(async () => {
+          steps.push('evacuate');
+        }),
+      } as unknown as VirtualDisplayManager;
+      const h = makeHarness({ windowFitManager: manager, virtualDisplay });
+      const started = await h.controller.start(
+        1,
+        { ...DEFAULT_START, sourceId: 'window:101' },
+        h.sink
+      );
+      if (!started.ok) throw new Error(started.error);
+      expect((await h.controller.fitWindow(1, started.sessionId, FIT_101)).ok).toBe(true);
+      steps.length = 0;
+      return { h, steps, manager, sessionId: started.sessionId };
+    }
+
+    it('undoes the fit before the display goes away, on stop, quit and explicit removal', async () => {
+      const stopped = await setup();
+      stopped.h.controller.stop(1, stopped.sessionId);
+      await stopped.h.controller.virtualDisplayClosing;
+      expect(stopped.steps).toEqual(['bounds', 'evacuate']);
+
+      const quit = await setup();
+      quit.h.controller.dispose();
+      await quit.h.controller.virtualDisplayClosing;
+      expect(quit.steps).toEqual(['bounds', 'evacuate']);
+
+      const removed = await setup();
+      await removed.h.controller.destroyVirtualDisplay(1, removed.sessionId);
+      expect(removed.steps).toEqual(['bounds', 'evacuate']);
+    });
+
+    it('undoes the fit before moving the window, so its real position is recorded', async () => {
+      const { h, steps, manager, sessionId } = await setup();
+      expect(await h.controller.moveWindowToVirtualDisplay(1, sessionId, 'window:101')).toEqual({
+        ok: true,
+      });
+      expect(steps).toEqual(['bounds', 'move']);
+      expect(manager.hasFittedWindows()).toBe(false);
+    });
+  });
+
   it('reports the restored window size after an explicit restore', async () => {
     const { manager } = fakeFitManager();
     const h = makeHarness({ windowFitManager: manager });
@@ -1557,5 +1623,105 @@ describe('RemoteScreenController', () => {
       quality: 68,
     });
     expect(updated).toMatchObject({ ok: true, width: 1000, height: 600 });
+  });
+});
+
+describe('RemoteScreenController virtual display', () => {
+  function makeVirtualDisplay() {
+    let active = false;
+    let releaseTeardown = () => {};
+    const manager: VirtualDisplayManager = {
+      isAvailable: async () => true,
+      getState: () => ({
+        active,
+        supported: true,
+        displayId: active ? 99 : null,
+        sourceId: active ? 'display:99' : null,
+        spec: null,
+      }),
+      ensureDisplay: vi.fn(async () => {
+        active = true;
+        return {
+          ok: true as const,
+          displayId: 99,
+          sourceId: 'display:99' as const,
+          width: 430,
+          height: 932,
+        };
+      }),
+      moveWindowToVirtual: vi.fn(async () => ({ ok: true as const })),
+      teardown: vi.fn(
+        () =>
+          new Promise<void>((resolve) => {
+            active = false;
+            releaseTeardown = resolve;
+          })
+      ),
+      recoverOnStartup: vi.fn(async () => ({
+        recovered: false,
+        restoredIds: [],
+        skippedClosedIds: [],
+        failedIds: [],
+      })),
+    };
+    return { manager, finishTeardown: () => releaseTeardown() };
+  }
+  const VIEWPORT = { viewportWidth: 390, viewportHeight: 844 };
+
+  it('removes the virtual display again when the view cannot switch to it', async () => {
+    const vd = makeVirtualDisplay();
+    const h = makeHarness({ virtualDisplay: vd.manager });
+    const started = await h.controller.start(4, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    // 后端的显示器列表里没有 99：切源失败
+    const ensured = h.controller.ensureVirtualDisplay(4, started.sessionId, VIEWPORT);
+    await vi.waitFor(() => expect(vd.manager.teardown).toHaveBeenCalledTimes(1));
+    vd.finishTeardown();
+    expect((await ensured).ok).toBe(false);
+    expect(vd.manager.getState().active).toBe(false);
+  });
+
+  it('refuses to move a password manager whose localized name hides it', async () => {
+    const vd = makeVirtualDisplay();
+    const h = makeHarness({ virtualDisplay: vd.manager });
+    h.backend.appForTarget = vi.fn(async () => ({
+      pid: 42,
+      name: '钥匙串访问',
+      bundleId: 'com.apple.keychainaccess',
+      path: '/System/Applications/Utilities/Keychain Access.app',
+    }));
+    const started = await h.controller.start(4, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    await vd.manager.ensureDisplay(VIEWPORT);
+    const moved = await h.controller.moveWindowToVirtualDisplay(4, started.sessionId, 'window:101');
+    expect(moved.ok).toBe(false);
+    expect(vd.manager.moveWindowToVirtual).not.toHaveBeenCalled();
+
+    h.backend.appForTarget = vi.fn(async () => ({
+      pid: 42,
+      name: 'Code',
+      bundleId: 'com.microsoft.VSCode',
+      path: '/Applications/Visual Studio Code.app',
+    }));
+    expect(
+      await h.controller.moveWindowToVirtualDisplay(4, started.sessionId, 'window:101')
+    ).toEqual({ ok: true });
+  });
+
+  it('lets app quit wait for windows to return home, but never longer than the limit', async () => {
+    const vd = makeVirtualDisplay();
+    const h = makeHarness({ virtualDisplay: vd.manager });
+    const started = await h.controller.start(4, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    await vd.manager.ensureDisplay(VIEWPORT);
+    const step = virtualDisplayQuitDrainStep(h.controller, 20);
+    expect(step.shouldWait()).toBe(false);
+
+    h.controller.dispose();
+    expect(step.shouldWait()).toBe(true);
+    await step.wait();
+    expect(step.shouldWait()).toBe(true);
+    vd.finishTeardown();
+    await vi.waitFor(() => expect(step.shouldWait()).toBe(false));
   });
 });

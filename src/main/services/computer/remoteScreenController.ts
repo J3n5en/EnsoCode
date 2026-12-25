@@ -23,6 +23,8 @@ import {
   type RemoteScreenStopReason,
   type RemoteScreenSwitchResult,
   type RemoteScreenUpdateOptionsResult,
+  type RemoteScreenVirtualDisplayEnsureOptions,
+  type RemoteScreenVirtualDisplayEnsureResult,
   type RemoteScreenWindow,
   type SourceRect,
 } from '@shared/computer/remoteScreen';
@@ -51,6 +53,7 @@ import {
   type WindowFitRestoreSummary,
   type WindowFitTargetIdentity,
 } from './remoteScreenWindowFit';
+import type { VirtualDisplayManager } from './virtualDisplayManager';
 
 const SOURCE_RECT_CACHE_MS = 500;
 const TYPING_PAUSE_MS = 400;
@@ -72,6 +75,7 @@ export interface RemoteScreenControllerDeps {
   resolveMediaSourceId: (source: RemoteScreenSource) => Promise<string | null>;
   createCaptureDriver: (callbacks: CaptureDriverCallbacks) => CaptureDriver;
   banner: RemoteScreenBanner;
+  virtualDisplay?: VirtualDisplayManager;
   idleTimeoutMs?: number;
   now?: () => number;
   windowFitManager?: WindowFitManager;
@@ -107,6 +111,7 @@ export class RemoteScreenController {
   private active: ActiveSession | null = null;
   private driver: CaptureDriver | null = null;
   private windowFitManager: WindowFitManager | null = null;
+  private closingVirtualDisplay: Promise<void> | null = null;
   private bannerPassthroughDepth = 0;
   private bannerRestoreTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly idleTimeoutMs: number;
@@ -130,12 +135,15 @@ export class RemoteScreenController {
   async listSources(): Promise<RemoteScreenSourceList> {
     const enabled = this.deps.isEnabled();
     const backend = this.deps.getBackend();
-    const [caps, rawDisplays, rawWindows, preflightOk] = await Promise.all([
-      backend.capabilities(),
-      backend.displays().catch(() => []),
-      backend.windows().catch(() => []),
-      this.deps.checkCapturePermission().catch(() => false),
-    ]);
+    const [caps, rawDisplays, rawWindows, preflightOk, virtualDisplaySupported] = await Promise.all(
+      [
+        backend.capabilities(),
+        backend.displays().catch(() => []),
+        backend.windows().catch(() => []),
+        this.deps.checkCapturePermission().catch(() => false),
+        this.deps.virtualDisplay?.isAvailable().catch(() => false) ?? Promise.resolve(false),
+      ]
+    );
     const permissionGranted =
       preflightOk ||
       caps.capturePermission === 'granted' ||
@@ -179,6 +187,8 @@ export class RemoteScreenController {
       platform: caps.platform,
       permissionGranted,
       inputEnabled: caps.input,
+      virtualDisplaySupported,
+      virtualDisplaySourceId: this.deps.virtualDisplay?.getState().sourceId ?? null,
       displays,
       windows,
     };
@@ -1174,6 +1184,131 @@ export class RemoteScreenController {
     }
   }
 
+  /** 撤屏还没完成时非空：应用退出要等它，窗口才来得及归位 */
+  get virtualDisplayClosing(): Promise<void> | null {
+    return this.closingVirtualDisplay;
+  }
+
+  private releaseVirtualDisplay(after?: Promise<void>): Promise<void> {
+    const vd = this.deps.virtualDisplay;
+    if (!vd) return Promise.resolve();
+    const closing: Promise<void> = (after ? after.then(() => vd.teardown()) : vd.teardown())
+      .catch(() => undefined)
+      .then(() => {
+        if (this.closingVirtualDisplay === closing) this.closingVirtualDisplay = null;
+      });
+    this.closingVirtualDisplay = closing;
+    return closing;
+  }
+
+  async recoverVirtualDisplay(): Promise<void> {
+    await this.deps.virtualDisplay?.recoverOnStartup().catch(() => undefined);
+  }
+
+  async ensureVirtualDisplay(
+    viewerId: number,
+    sessionId: string,
+    opts: RemoteScreenVirtualDisplayEnsureOptions
+  ): Promise<RemoteScreenVirtualDisplayEnsureResult> {
+    const session = this.active;
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
+    }
+    if (!this.deps.isEnabled()) {
+      this.teardownActive('disabled');
+      return { ok: false, error: 'Remote screen control is disabled.' };
+    }
+    const vd = this.deps.virtualDisplay;
+    if (!vd) {
+      return { ok: false, error: 'Virtual display is not supported on this host.' };
+    }
+    this.resetIdleTimer(session);
+    const created = await vd.ensureDisplay(opts);
+    if (!created.ok) return created;
+
+    const switched = await this.switchSource(viewerId, sessionId, created.sourceId);
+    if (!switched.ok) {
+      // 会话已换人时，撤屏由旧会话的收尾负责；这里再撤会撤掉新会话的屏
+      if (this.active === session) await this.releaseVirtualDisplay();
+      return { ok: false, error: switched.error };
+    }
+    return {
+      ok: true,
+      displayId: created.displayId,
+      sourceId: created.sourceId,
+      width: switched.width,
+      height: switched.height,
+    };
+  }
+
+  async destroyVirtualDisplay(
+    viewerId: number,
+    sessionId: string
+  ): Promise<RemoteScreenSimpleResult> {
+    const session = this.active;
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
+    }
+    const vd = this.deps.virtualDisplay;
+    if (!vd) return { ok: true };
+    const vdSourceId = vd.getState().sourceId;
+    if (vdSourceId && session.source.id === vdSourceId) {
+      await this.switchSource(viewerId, sessionId, 'primary').catch(() => undefined);
+    }
+    if (this.windowFitManager?.hasFittedWindows()) {
+      await this.restoreWindows(viewerId, sessionId);
+    }
+    await this.releaseVirtualDisplay();
+    return { ok: true };
+  }
+
+  async moveWindowToVirtualDisplay(
+    viewerId: number,
+    sessionId: string,
+    sourceId: string
+  ): Promise<RemoteScreenSimpleResult> {
+    const session = this.active;
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
+    }
+    if (!this.deps.isEnabled()) {
+      this.teardownActive('disabled');
+      return { ok: false, error: 'Remote screen control is disabled.' };
+    }
+    const vd = this.deps.virtualDisplay;
+    if (!vd?.getState().active) {
+      return { ok: false, error: 'No active virtual display.' };
+    }
+    const rawWinId = sourceId.replace(/^window:/, '');
+    const backend = this.deps.getBackend();
+    const windows = await backend.windows().catch(() => []);
+    const win = windows.find((item) => item.id === rawWinId);
+    if (!win) {
+      return { ok: false, error: `Window '${rawWinId}' not found.` };
+    }
+    if (win.pid === process.pid) {
+      return { ok: false, error: 'Refusing remote input into EnsoCode.' };
+    }
+    try {
+      assertWindowOwnerAllowed({ app: win.app, title: win.title });
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'Sensitive target' };
+    }
+    // 窗口上的应用名是本地化的，敏感应用要再按 bundle id 认一次
+    const owner = await backend.appForTarget?.(rawWinId).catch(() => null);
+    const blocked = owner ? matchSensitiveTarget(owner) : null;
+    if (owner && blocked) {
+      return { ok: false, error: `Blocked moving ${owner.name}: ${blocked.reason}` };
+    }
+    // 虚拟屏账本要记真正的原位，不能记成适配后的样子
+    if (this.windowFitManager?.getFittedEntry(rawWinId)) {
+      const restored = await this.restoreWindows(viewerId, sessionId);
+      if (!restored.ok) return restored;
+    }
+    const moved = await vd.moveWindowToVirtual(rawWinId);
+    return moved.ok ? { ok: true } : { ok: false, error: moved.error };
+  }
+
   stop(viewerId: number, sessionId?: string): void {
     const session = this.active;
     if (!session || session.viewerId !== viewerId) {
@@ -1204,6 +1339,8 @@ export class RemoteScreenController {
     if (this.active) {
       this.teardownActive('host-disconnected', undefined, false);
     }
+    // 已经在撤就别再撤：那次排在还原适配之后，重复的会抢到前面
+    if (!this.closingVirtualDisplay) void this.releaseVirtualDisplay();
     this.driver?.dispose();
     this.driver = null;
     this.deps.banner.dispose();
@@ -1241,16 +1378,16 @@ export class RemoteScreenController {
     session.leaseAbort.abort();
     this.driver?.stop();
     this.deps.banner.hide();
+    // 适配可能是在虚拟屏上做的：先还原适配，再撤屏归位
+    const restoring = this.windowFitManager?.restoreAll().then(
+      () => undefined,
+      () => undefined
+    );
+    void this.releaseVirtualDisplay(restoring);
     const releaseLease = () => this.deps.releaseForegroundLease(session.leaseOwner);
-    if (this.windowFitManager) {
-      // 还原字号要抢前台按键；等它做完再让出键鼠，否则会打进别人正在用的 app
-      void this.windowFitManager
-        .restoreAll()
-        .catch(() => undefined)
-        .finally(releaseLease);
-    } else {
-      releaseLease();
-    }
+    // 还原字号要抢前台按键；等它做完再让出键鼠，否则会打进别人正在用的 app
+    if (restoring) void restoring.then(releaseLease);
+    else releaseLease();
     if (notifyClient) {
       session.sink.sendEvent({
         kind: 'stopped',

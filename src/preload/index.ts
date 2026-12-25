@@ -37,6 +37,8 @@ import type {
   RemoteScreenStartResult,
   RemoteScreenSwitchResult,
   RemoteScreenUpdateOptionsResult,
+  RemoteScreenVirtualDisplayEnsureOptions,
+  RemoteScreenVirtualDisplayEnsureResult,
 } from '@shared/computer/remoteScreen';
 import type { DropShelfDelivery } from '@shared/dropShelf';
 import type { ElevationRequestView } from '@shared/elevation';
@@ -2676,6 +2678,22 @@ const electronAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_LAUNCH_APP, appName),
     closeWindow: (sessionId: string, sourceId: string): Promise<RemoteScreenSimpleResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_CLOSE_WINDOW, sessionId, sourceId),
+    ensureVirtualDisplay: (
+      sessionId: string,
+      opts: RemoteScreenVirtualDisplayEnsureOptions
+    ): Promise<RemoteScreenVirtualDisplayEnsureResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_VIRTUAL_DISPLAY_ENSURE, sessionId, opts),
+    destroyVirtualDisplay: (sessionId: string): Promise<RemoteScreenSimpleResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_VIRTUAL_DISPLAY_DESTROY, sessionId),
+    moveWindowToVirtualDisplay: (
+      sessionId: string,
+      sourceId: string
+    ): Promise<RemoteScreenSimpleResult> =>
+      ipcRenderer.invoke(
+        IPC_CHANNELS.REMOTE_SCREEN_VIRTUAL_DISPLAY_MOVE_WINDOW,
+        sessionId,
+        sourceId
+      ),
     ack: (sessionId: string, seq: number): void => {
       ipcRenderer.send(IPC_CHANNELS.REMOTE_SCREEN_ACK, sessionId, seq);
     },

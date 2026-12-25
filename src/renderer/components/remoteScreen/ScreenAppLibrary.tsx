@@ -40,6 +40,8 @@ export interface ScreenAppLibraryProps {
   onFitWindow?: (win: RemoteScreenWindow) => void;
   onRestoreWindows?: () => void;
   onCloseWindow?: (win: RemoteScreenWindow) => void;
+  /** 有专属虚拟屏时才传 */
+  onMoveWindowToVirtual?: (win: RemoteScreenWindow) => void;
   onLaunchApp?: (appName: string) => void;
   onRefresh: () => void;
   onClose: () => void;
@@ -105,6 +107,7 @@ export function ScreenAppLibrary({
   onFitWindow,
   onRestoreWindows,
   onCloseWindow,
+  onMoveWindowToVirtual,
   onLaunchApp,
   onRefresh,
   onClose,
@@ -530,6 +533,17 @@ export function ScreenAppLibrary({
                                   <span>{t('Fit')}</span>
                                 </>
                               )}
+                            </button>
+                          )}
+
+                          {onMoveWindowToVirtual && (
+                            <button
+                              type="button"
+                              data-enso={`screen-move-to-virtual-${win.id}`}
+                              onClick={() => onMoveWindowToVirtual(win)}
+                              className="h-6 shrink-0 touch-manipulation rounded-md bg-sky-500/20 px-1.5 text-[11px] font-medium text-sky-200 hover:bg-sky-500/35"
+                            >
+                              {t('Move to this screen')}
                             </button>
                           )}
 
