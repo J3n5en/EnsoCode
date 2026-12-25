@@ -333,19 +333,47 @@ describe('nativeBridge (iOS 原生壳桥接 + QUIC Happy Eyeballs 回落)', () =
     expect(received).toEqual(['m1', 'm2']);
     sock.close();
 
-    // 2. pending 态收到 control 流上的 revoked -> 立刻 1008 关闭，不回落 WSS、不进冷却
-    const sockRevoked = createNativeOrBrowserRelaySocket({
+    // 2. pending 态收到未签名的裸明文 revoked -> 拒绝，不得直接 1008 抹除配对
+    const sockUnsigned = createNativeOrBrowserRelaySocket({
       relayUrl: 'https://race-win.example.com',
       wsUrl: 'wss://race-win.example.com/v1/pair/p6?role=guest&token=bad',
       pairId: 'p6',
       role: 'guest',
       token: 'bad',
     });
-    const closeEvents: { code: number; reason: string }[] = [];
-    sockRevoked.onclose = (ev) => closeEvents.push(ev);
+    const unsignedCloses: { code: number; reason: string }[] = [];
+    sockUnsigned.onclose = (ev) => unsignedCloses.push(ev);
     await vi.advanceTimersByTimeAsync(10);
     const id2 = (nativeMock.openQuic.mock.calls[1][0] as { id: string }).id;
     controlCb!(id2, JSON.stringify({ type: 'revoked' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(unsignedCloses).toEqual([]);
+    sockUnsigned.close();
+
+    // 3. pending 态收到带合法撤销证明的 revoked -> 经 verifyRevocation 校验通过后立刻 1008 关闭，不回落 WSS、不进冷却
+    const verifyRevocation = vi.fn(async () => true);
+    const sockRevoked = createNativeOrBrowserRelaySocket({
+      relayUrl: 'https://race-win.example.com',
+      wsUrl: 'wss://race-win.example.com/v1/pair/p6?role=guest&token=bad',
+      pairId: 'p6',
+      role: 'guest',
+      token: 'bad',
+      verifyRevocation,
+    });
+    const closeEvents: { code: number; reason: string }[] = [];
+    const receivedControls: unknown[] = [];
+    sockRevoked.onmessage = (ev) => receivedControls.push(ev.data);
+    sockRevoked.onclose = (ev) => closeEvents.push(ev);
+    await vi.advanceTimersByTimeAsync(10);
+    const id3 = (nativeMock.openQuic.mock.calls[2][0] as { id: string }).id;
+    const signedControl = JSON.stringify({
+      type: 'revoked',
+      proof: { pairId: 'p6', nonce: 'session-nonce-1', mac: 'valid-mac' },
+    });
+    controlCb!(id3, signedControl);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(verifyRevocation).toHaveBeenCalledTimes(1);
+    expect(receivedControls).toEqual([signedControl]);
     expect(closeEvents).toEqual([{ code: 1008, reason: 'revoked' }]);
     expect(wsCreated).toHaveLength(1); // 没有多余 WSS 回落
 
@@ -358,8 +386,80 @@ describe('nativeBridge (iOS 原生壳桥接 + QUIC Happy Eyeballs 回落)', () =
       token: 'ok',
     });
     await vi.advanceTimersByTimeAsync(10);
-    expect(nativeMock.openQuic).toHaveBeenCalledTimes(3);
+    expect(nativeMock.openQuic).toHaveBeenCalledTimes(4);
     sockNext.close();
+  });
+
+  it('原生壳提供 hedgedWs 能力时，非 QUIC 或回落路径走原生对冲拨号 WebSocket', async () => {
+    let wsOpenCb: ((id: string) => void) | null = null;
+    let wsTextCb: ((id: string, text: string) => void) | null = null;
+    let wsBinaryBatchCb: ((id: string, frames: string[]) => void) | null = null;
+    let wsCloseCb: ((id: string, code: number, reason: string) => void) | null = null;
+    let wsDiagCb: ((id: string, detail: string) => void) | null = null;
+
+    const nativeMock = {
+      platform: 'ios' as const,
+      quic: false,
+      hedgedWs: true,
+      openWs: vi.fn(),
+      sendWsText: vi.fn(),
+      sendWsBinary: vi.fn(),
+      closeWs: vi.fn(),
+      onWsOpen: (cb: (id: string) => void) => {
+        wsOpenCb = cb;
+      },
+      onWsText: (cb: (id: string, text: string) => void) => {
+        wsTextCb = cb;
+      },
+      onWsBinary: () => {},
+      onWsBinaryBatch: (cb: (id: string, frames: string[]) => void) => {
+        wsBinaryBatchCb = cb;
+      },
+      onWsClose: (cb: (id: string, code: number, reason: string) => void) => {
+        wsCloseCb = cb;
+      },
+      onWsDiag: (cb: (id: string, detail: string) => void) => {
+        wsDiagCb = cb;
+      },
+    };
+    (window as unknown as Record<string, unknown>).__ensoNative = nativeMock;
+
+    const sock = createNativeOrBrowserRelaySocket({
+      relayUrl: 'https://hedged.example.com',
+      wsUrl: 'wss://hedged.example.com/v1/pair/p9?role=guest&token=t9',
+      pairId: 'p9',
+      role: 'guest',
+      token: 't9',
+    });
+    const opened = vi.fn();
+    const received: unknown[] = [];
+    const closes: { code: number; reason: string }[] = [];
+    sock.onopen = opened;
+    sock.onmessage = (e) => received.push(e.data);
+    sock.onclose = (e) => closes.push(e);
+
+    expect(nativeMock.openWs).toHaveBeenCalledWith(
+      expect.objectContaining({ url: 'wss://hedged.example.com/v1/pair/p9?role=guest&token=t9' })
+    );
+    const id = (nativeMock.openWs.mock.calls[0][0] as { id: string }).id;
+    wsDiagCb!(id, 'hedged-win(attempt=2,3650ms)');
+    wsOpenCb!(id);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(sock.readyState).toBe(1);
+    expect(sock.transportDetail).toBe('hedged-win(attempt=2,3650ms)');
+
+    sock.send('ping');
+    sock.send(new Uint8Array([1, 2, 3]));
+    expect(nativeMock.sendWsText).toHaveBeenCalledWith(id, 'ping');
+    expect(nativeMock.sendWsBinary).toHaveBeenCalledWith(id, btoa('\x01\x02\x03'));
+
+    wsTextCb!(id, 'pong');
+    wsBinaryBatchCb!(id, [btoa('ok')]);
+    expect(received[0]).toBe('pong');
+    expect(new TextDecoder().decode(new Uint8Array(received[1] as ArrayBuffer))).toBe('ok');
+
+    wsCloseCb!(id, 1006, 'hedged-deadline-exceeded');
+    expect(closes).toEqual([{ code: 1006, reason: 'hedged-deadline-exceeded' }]);
   });
 
   it('竞速输家晚到中继顶掉胜者（4001）时按普通断线重连，宽限期外仍按顶替处理', async () => {

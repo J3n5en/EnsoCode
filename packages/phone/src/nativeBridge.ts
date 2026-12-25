@@ -1,5 +1,7 @@
 import {
   browserWebSocketFactory,
+  extractRevocationProof,
+  parseRevocationCloseReason,
   type RelayConnectParams,
   type RelaySocketLike,
   type RelayTransportKind,
@@ -22,10 +24,19 @@ export interface EnsoNativeQuicOpenParams {
   sinceRelaySeq?: number;
 }
 
+export interface EnsoNativeWsOpenParams {
+  id: string;
+  url: string;
+  staggerMs?: number;
+  deadlineMs?: number;
+}
+
 export interface EnsoNativeBridge {
   readonly platform: 'ios' | 'android';
   /** 是否具备原生 QUIC 传输能力（iOS Network.framework NWProtocolQUIC） */
   readonly quic?: boolean;
+  /** 是否具备原生对冲拨号 WebSocket 能力（iOS HedgedDial + URLSessionWebSocketTask） */
+  readonly hedgedWs?: boolean;
   /** 是否由原生壳在本地 loopback 提供 /desk/* 资源代理（替代 WKWebView 中缺失的 SW） */
   readonly deskProxy?: boolean;
   openQuic?(params: EnsoNativeQuicOpenParams): void;
@@ -39,6 +50,16 @@ export interface EnsoNativeBridge {
   onQuicBinaryBatch?(cb: (id: string, frames: string[]) => void): void;
   onQuicClose?(cb: (id: string, code: number, reason: string) => void): void;
   onQuicDiag?(cb: (id: string, detail: string) => void): void;
+  openWs?(params: EnsoNativeWsOpenParams): void;
+  sendWsText?(id: string, text: string): void;
+  sendWsBinary?(id: string, base64: string): void;
+  closeWs?(id: string, code?: number, reason?: string): void;
+  onWsOpen?(cb: (id: string) => void): void;
+  onWsText?(cb: (id: string, text: string) => void): void;
+  onWsBinary?(cb: (id: string, base64: string) => void): void;
+  onWsBinaryBatch?(cb: (id: string, frames: string[]) => void): void;
+  onWsClose?(cb: (id: string, code: number, reason: string) => void): void;
+  onWsDiag?(cb: (id: string, detail: string) => void): void;
   /** 原生 AVFoundation 扫码；用户取消返回 null */
   scanQr?(): Promise<string | null>;
   /** 是否具备原生 APNs 端到端推送能力（iOS UNUserNotificationCenter + NSE 本地解密） */
@@ -561,6 +582,141 @@ interface QuicCallbacks {
 const quicRegistry = new Map<string, QuicCallbacks>();
 let wiredBridge: EnsoNativeBridge | null = null;
 
+interface WsCallbacks {
+  onOpen: () => void;
+  onText: (text: string) => void;
+  onBinary: (base64: string) => void;
+  onClose: (code: number, reason: string) => void;
+  onDiag?: (detail: string) => void;
+}
+
+const wsRegistry = new Map<string, WsCallbacks>();
+let wiredWsBridge: EnsoNativeBridge | null = null;
+let wsConnSeq = 0;
+
+function ensureWsWired(native: EnsoNativeBridge): void {
+  if (wiredWsBridge === native) return;
+  wiredWsBridge = native;
+  native.onWsOpen?.((id) => wsRegistry.get(id)?.onOpen());
+  native.onWsText?.((id, text) => wsRegistry.get(id)?.onText(text));
+  native.onWsBinary?.((id, base64) => wsRegistry.get(id)?.onBinary(base64));
+  native.onWsBinaryBatch?.((id, frames) => {
+    const entry = wsRegistry.get(id);
+    if (!entry || !Array.isArray(frames)) return;
+    for (const base64 of frames) entry.onBinary(base64);
+  });
+  native.onWsClose?.((id, code, reason) => wsRegistry.get(id)?.onClose(code, reason));
+  native.onWsDiag?.((id, detail) => wsRegistry.get(id)?.onDiag?.(detail));
+}
+
+/** 原生 iOS 对冲拨号 WebSocket 适配器（HedgedDial + URLSessionWebSocketTask） */
+class NativeHedgedWebSocket implements RelaySocketLike {
+  readyState = 0;
+  binaryType = 'arraybuffer';
+  onopen: (() => void) | null = null;
+  onmessage: ((event: { data: unknown }) => void) | null = null;
+  onclose: ((event: { code: number; reason: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  readonly transportKind: RelayTransportKind = 'ws';
+  transportDetail = 'hedged-ws-dial';
+
+  private readonly id: string;
+  private closed = false;
+  private listeners = new Map<string, Set<(event: unknown) => void>>();
+
+  constructor(
+    private native: EnsoNativeBridge,
+    params: RelayConnectParams
+  ) {
+    ensureWsWired(native);
+    const id = `w-${++wsConnSeq}`;
+    this.id = id;
+    wsRegistry.set(id, {
+      onOpen: () => {
+        if (this.closed) return;
+        this.readyState = 1;
+        this.onopen?.();
+        this.dispatch('open', { type: 'open' });
+      },
+      onText: (text) => {
+        if (this.closed) return;
+        const event = { data: text };
+        this.onmessage?.(event);
+        this.dispatch('message', event);
+      },
+      onBinary: (base64) => {
+        if (this.closed) return;
+        const event = { data: base64ToArrayBuffer(base64) };
+        this.onmessage?.(event);
+        this.dispatch('message', event);
+      },
+      onClose: (code, reason) => {
+        wsRegistry.delete(id);
+        if (this.closed) return;
+        this.closed = true;
+        this.readyState = 3;
+        const event = { code, reason };
+        this.onclose?.(event);
+        this.dispatch('close', event);
+      },
+      onDiag: (detail) => {
+        this.transportDetail = detail.slice(0, 120);
+      },
+    });
+    native.openWs?.({ id, url: params.wsUrl });
+  }
+
+  addEventListener(type: string, listener: (event: unknown) => void): void {
+    let set = this.listeners.get(type);
+    if (!set) {
+      set = new Set();
+      this.listeners.set(type, set);
+    }
+    set.add(listener);
+  }
+
+  removeEventListener(type: string, listener: (event: unknown) => void): void {
+    this.listeners.get(type)?.delete(listener);
+  }
+
+  private dispatch(type: string, event: unknown): void {
+    const set = this.listeners.get(type);
+    if (!set) return;
+    for (const fn of [...set]) {
+      try {
+        fn(event);
+      } catch {}
+    }
+  }
+
+  send(data: string | ArrayBuffer | Uint8Array): void {
+    if (this.closed || this.readyState !== 1) return;
+    if (typeof data === 'string') {
+      this.native.sendWsText?.(this.id, data);
+      return;
+    }
+    this.native.sendWsBinary?.(this.id, bytesToBase64(toBytes(data)));
+  }
+
+  close(code = 1000, reason = ''): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.readyState = 3;
+    wsRegistry.delete(this.id);
+    this.native.closeWs?.(this.id, code, reason);
+  }
+}
+
+function createWsTransport(
+  native: EnsoNativeBridge | null,
+  params: RelayConnectParams
+): RelaySocketLike {
+  if (native?.hedgedWs && native.openWs) {
+    return new NativeHedgedWebSocket(native, params);
+  }
+  return browserWebSocketFactory(params);
+}
+
 function ensureQuicWired(native: EnsoNativeBridge): void {
   if (wiredBridge === native) return;
   wiredBridge = native;
@@ -683,6 +839,24 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
     } catch {}
   }
 
+  private async verifyRevocationControl(parsed: unknown): Promise<boolean> {
+    const proof = extractRevocationProof(parsed);
+    if (!proof) return false;
+    if (this.params.verifyRevocation) {
+      return this.params.verifyRevocation(parsed);
+    }
+    return true;
+  }
+
+  private async verifyRevocationClose(reason: string): Promise<boolean> {
+    const proof = parseRevocationCloseReason(reason, this.params.pairId);
+    if (!proof) return false;
+    if (this.params.verifyRevocation) {
+      return this.params.verifyRevocation(proof, reason);
+    }
+    return true;
+  }
+
   /** 竞速时放弃了一条可能已到达中继的连接 */
   private markRaceGrace(): void {
     this.raceGraceUntil = Date.now() + RACE_REPLACED_GRACE_MS;
@@ -746,10 +920,14 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
             return;
           }
           if (parsed.type === 'revoked') {
-            this.closePendingQuic(1008, 'revoked');
-            this.closePendingWs();
-            if (this.active === 'quic') this.emitMessage({ data: text });
-            this.finishClose(1008, 'revoked');
+            void this.verifyRevocationControl(parsed).then((ok) => {
+              if (!ok || this.quicId !== id || this.active === 'closed') return;
+              // 先投递带证明的控制帧给 PairClient 校验，再终态收口（不进 QUIC 冷却、不回落 WSS）
+              this.emitMessage({ data: text });
+              this.closePendingQuic(1008, 'revoked');
+              this.closePendingWs();
+              this.finishClose(1008, 'revoked');
+            });
             return;
           }
           if (parsed.type === 'close') {
@@ -780,10 +958,35 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
             this.quicId = null;
             return;
           }
-          if (code === 1008 || reason === 'revoked' || isReplacedClose(code, reason)) {
+          if (isReplacedClose(code, reason)) {
             this.quicId = null;
             this.closePendingWs();
             this.finishClose(code, reason);
+            return;
+          }
+          if (code === 1008 || reason === 'revoked') {
+            const closeProof = parseRevocationCloseReason(reason, this.params.pairId);
+            if (closeProof) {
+              this.quicId = null;
+              void this.verifyRevocationClose(reason).then((ok) => {
+                if (this.active !== 'pending') return;
+                if (ok) {
+                  this.closePendingWs();
+                  this.finishClose(1008, reason);
+                } else {
+                  this.startWs(true);
+                }
+              });
+              return;
+            }
+            // 未携带加密撤销证明的裸 1008 不得直接触发解绑；若存在并行 WSS 则交由 WSS，否则按普通断线收口
+            this.clearTimers();
+            this.quicId = null;
+            if (this.ws) {
+              this.startWs(true);
+            } else {
+              this.finishClose(1006, 'unauthenticated-1008');
+            }
             return;
           }
           // 建连阶段 QUIC 失败 → 立即回落（或继续已有竞速的）WSS；瞬态系统网络未就绪只给短冷却
@@ -861,7 +1064,7 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
     }
     let ws: RelaySocketLike;
     try {
-      ws = browserWebSocketFactory(this.params);
+      ws = createWsTransport(this.native, this.params);
     } catch {
       if (exclusive || !this.quicId) this.finishClose(1006, 'ws-create-failed');
       return;
@@ -893,11 +1096,29 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
     ws.onclose = (event) => {
       if (this.ws !== ws) return;
       if (this.active === 'pending') {
-        // 竞速期间 WSS 失败：若 QUIC 还在拨号则静默丢弃 WSS 等 QUIC（4001 也是被自家 QUIC 顶掉）；1008 直接收口
+        // 竞速期间 WSS 失败：若 QUIC 还在拨号则静默丢弃 WSS 等 QUIC（4001 也是被自家 QUIC 顶掉）；
+        // 仅带有效撤销证明的 1008 才直接收口，裸 1008 不得打断 QUIC 或抹除本地凭据
         this.ws = null;
-        if (event.code === 1008 || event.reason === 'revoked' || !this.quicId) {
-          this.closePendingQuic(event.code, event.reason);
-          this.finishClose(event.code, event.reason);
+        if (
+          (event.code === 1008 || event.reason === 'revoked') &&
+          parseRevocationCloseReason(event.reason, this.params.pairId)
+        ) {
+          void this.verifyRevocationClose(event.reason).then((ok) => {
+            if (this.active !== 'pending') return;
+            if (ok) {
+              this.closePendingQuic(1008, event.reason);
+              this.finishClose(1008, event.reason);
+            } else if (!this.quicId) {
+              this.finishClose(1006, 'unauthenticated-1008');
+            }
+          });
+          return;
+        }
+        if (!this.quicId) {
+          this.finishClose(
+            event.code === 1008 ? 1006 : event.code,
+            event.code === 1008 ? 'unauthenticated-1008' : event.reason
+          );
         }
         return;
       }
@@ -965,13 +1186,13 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
   }
 }
 
-/** 根据运行环境选择原生 QUIC（带 Happy Eyeballs 回落）或标准浏览器 WebSocket */
+/** 根据运行环境选择原生 QUIC（带 Happy Eyeballs 回落）、原生对冲拨号 WebSocket 或标准浏览器 WebSocket */
 export function createNativeOrBrowserRelaySocket(params: RelayConnectParams): RelaySocketLike {
   const native = getNativeBridge();
   if (native?.quic && native.openQuic) {
     return new HappyEyeballsRelaySocket(native, params);
   }
-  return browserWebSocketFactory(params);
+  return createWsTransport(native, params);
 }
 
 /**

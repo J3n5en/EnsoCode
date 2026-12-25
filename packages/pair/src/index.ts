@@ -10,15 +10,20 @@ export {
   type PairKeypair,
 } from './box';
 export {
+  encodeRevocationCloseReason,
   FRAME_V2_GZIP_MIN_BYTES,
   type FrameCodec,
   isIncompressibleMime,
   MAX_DECOMPRESSED_BYTES,
   openFrame,
   PairCryptoError,
+  parseRevocationCloseReason,
   type SealFrameV2Options,
   sealFrame,
   sealFrameV2,
+  signRevocationProof,
+  type VerifyRevocationExpected,
+  verifyRevocationProof,
 } from './crypto';
 export { createBrowserDirectPeerFactory } from './direct/browserPeer';
 export {
@@ -59,6 +64,19 @@ export {
   toBase64Url,
 } from './encoding';
 export {
+  ADAPTIVE_CHUNK_BYTES,
+  ADAPTIVE_STALL_MS,
+  ADAPTIVE_WINDOW_INITIAL_BYTES,
+  ADAPTIVE_WINDOW_MAX_BYTES,
+  ADAPTIVE_WINDOW_MIN_BYTES,
+  AdaptiveFlowController,
+  type AdaptiveFlowOptions,
+  type AdaptiveFlowStats,
+  chunkBytes,
+  chunkText,
+  type FlowPriority,
+} from './flowControl';
+export {
   claimPairing,
   decodeBoxedKey,
   encodeBoxedKey,
@@ -78,6 +96,7 @@ export {
   DIRECT_SIGNAL_MAX_CHARS,
   type DirectCandidate,
   type DirectCapability,
+  extractRevocationProof,
   type HostCapability,
   type HostToPhone,
   type IceServerEntry,
@@ -86,6 +105,7 @@ export {
   PHONE_COMMAND_TYPES,
   type PhoneToHost,
   type PushSubscriptionJson,
+  type RevocationProof,
 } from './protocol';
 export {
   backoffDelay,

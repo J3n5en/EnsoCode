@@ -1,4 +1,4 @@
-import { DIRECT_SIGNAL_MAX_CHARS, type PhoneToHost } from '@enso/pair';
+import { DIRECT_SIGNAL_MAX_CHARS, extractRevocationProof, type PhoneToHost } from '@enso/pair';
 import { isRemoteCommandType, parseRemoteCommand } from './remoteRenderer/commands';
 
 /**
@@ -58,6 +58,11 @@ export function parsePhoneCommand(value: unknown): CommandCheck {
     case 'probe':
       if (!isGen(v.nonce)) return { ok: false, error: 'invalid nonce' };
       return { ok: true, command: value as PhoneToHost };
+    case 'revoked': {
+      const proof = extractRevocationProof(v.proof);
+      if (!proof) return { ok: false, error: 'invalid revocation proof' };
+      return { ok: true, command: { type: 'revoked', proof } };
+    }
     default:
       return { ok: false, error: `command not allowed: ${String(v.type)}` };
   }

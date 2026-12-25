@@ -40,6 +40,8 @@ export interface RelayConnectParams {
   token: string;
   relayEpoch?: string;
   sinceRelaySeq?: number;
+  /** 可选撤销证明校验钩子：传输层收到明文 revoked 或 close(1008) 时据此确认是否真由对端签发 */
+  verifyRevocation?: (control: unknown, closeReason?: string) => Promise<boolean>;
 }
 
 export type RelaySocketFactory = (params: RelayConnectParams) => RelaySocketLike;
