@@ -201,6 +201,7 @@ import { applyPatchResultExtension } from './applyPatchResultExtension';
 import {
   ApprovalGate,
   type ApprovalReviewResult,
+  rejectPendingForRedirect,
   withApproval,
   withMandatoryApproval,
   withProtectedFloor,
@@ -267,6 +268,8 @@ import {
   isDeferredMcp,
   prepareCodemodeInput,
 } from './codemode';
+import { compactContinuityExtension } from './compactContinuity';
+import { CompactGate } from './compactGate';
 import {
   collectContextOccupancy,
   estimateConversationTokens,
@@ -467,6 +470,7 @@ import {
   titleSummaryTimeoutMs,
 } from './titleSummary';
 import { createTodoTool, TodoStaleReminder } from './todo';
+import { installToolCallRepair } from './toolCallRepair';
 import { decorateSessionTools } from './toolDecorators';
 import { installStableToolOrder } from './toolOrder';
 import { ToolOutputBudget } from './toolOutputBudget';
@@ -858,6 +862,8 @@ function createSessionResourceLoader(options: {
   reminders?: SystemReminderRegistry;
   /** codemode / tool_search 与按需 MCP；排在最前，mcp_servers 段先于 persona 强制提示词写入 */
   codemode?: InlineExtension;
+  /** 仅父会话：压缩连续性归档、缺口审计、防抖动门控与恢复提示 */
+  compactContinuity?: InlineExtension;
   /** 仅父会话：互斥压缩策略。 */
   compactStrategy?: CompactStrategy;
   smartCompactSummaryModel?: SpawnModelConfig;
@@ -971,6 +977,7 @@ function createSessionResourceLoader(options: {
             } satisfies InlineExtension,
           ]
         : []),
+      ...(options.compactContinuity ? [options.compactContinuity] : []),
       // 每种策略都包上 agy 兜底：Enso 处理器对 agy 会话给不出结果时不能落到 pi 原生摘要
       ...(!options.noExtensions && options.compactStrategy === 'continuous-memory'
         ? [
@@ -2799,6 +2806,9 @@ export class SessionSupervisor {
       }
       case 'steer': {
         const managed = this.must(command.identity);
+        if (managed.gate.hasPendingApprovals()) {
+          rejectPendingForRedirect(managed.gate, command.text);
+        }
         if (command.activeOnly && command.deliveryId) {
           await this.steerActive(managed, command.text, command.images, command.deliveryId);
           return;
@@ -3573,6 +3583,8 @@ export class SessionSupervisor {
       lastResolved:
         thinkingLevel && thinkingLevel !== 'auto' ? thinkingLevel : DEFAULT_AUTO_THINKING_FALLBACK,
     };
+    let budgetRef: ToolOutputBudget | undefined;
+    const compactGate = new CompactGate();
     const resourceLoader = createSessionResourceLoader({
       branchContext: this.branchContextExtension(() => managedRef),
       oauthPoolRecovery: this.oauthPoolRecovery(),
@@ -3634,6 +3646,10 @@ export class SessionSupervisor {
       turnDiscard,
       reminders,
       codemode: codemodeHost.extension,
+      compactContinuity: compactContinuityExtension({
+        artifactStore: () => budgetRef,
+        gate: compactGate,
+      }),
       persona,
       systemPromptAppend,
       systemPromptBoost,
@@ -3754,6 +3770,7 @@ export class SessionSupervisor {
       rootDir: path.join(this.options.sessionDir, 'tool-output', sessionId),
       resolveTaskLog: (taskId) => this.bgTasks.accessibleLogPath(taskId, sessionId),
     });
+    budgetRef = budget;
     // 只读探索四件套(read/grep/find/ls,免审):readonly 子代理的全部工具,也是 base 的底座。
     // 远程会话经 operations 注入落到 ssh(grep 无注入点,换整个定义)
     const structuredById = new Map<string, unknown>();
@@ -7998,6 +8015,7 @@ export class SessionSupervisor {
       );
       installOauthPoolSelector(runtime, this.selectOauthPool);
       installStreamGuard(runtime);
+      installToolCallRepair(runtime);
       installStableToolOrder(runtime);
       installLongCacheRetention(runtime, (options) =>
         shouldUseLongCacheForSession(options?.sessionId, this.isLongCacheRetention())
