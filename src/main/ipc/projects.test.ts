@@ -1,6 +1,6 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => ({
   listApps: vi.fn(),
   openInApp: vi.fn(),
   listProjectCodeSources: vi.fn(),
+  userData: '/tmp/enso-test-user-data',
 }));
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -31,7 +32,7 @@ vi.mock('electron', () => ({
       mocks.handlers.set(channel, handler);
     }),
   },
-  app: { getPath: () => '/tmp/enso-test-user-data' },
+  app: { getPath: () => mocks.userData },
   shell: { openPath: mocks.openPath },
 }));
 vi.mock('../services/sessionFileCleanup', () => ({
@@ -63,6 +64,8 @@ vi.mock('../services/openInApps', () => ({
 }));
 
 import { IPC_CHANNELS } from '@shared/types/ipc';
+import { memorySnapshotSidecarPath } from '../services/memoryV2/snapshotSidecar';
+import { FollowingStore } from '../services/secretary/following';
 import { registerProjectHandlers } from './projects';
 
 const event = (id: number) => ({ sender: { id } });
@@ -171,6 +174,57 @@ describe('project authority IPC', () => {
     expect(mocks.removeConversationSessionFiles).toHaveBeenCalledWith(
       expect.objectContaining({ conversationId: 'conversation-b' })
     );
+  });
+
+  it('删除项目先返回结果，再清掉其会话的手机关注与记忆快照，期间不再加载模块', async () => {
+    const userData = mkdtempSync(join(tmpdir(), 'enso-project-remove-'));
+    const previousUserData = mocks.userData;
+    mocks.userData = userData;
+    try {
+      const projectId = '11111111-1111-4111-8111-111111111111';
+      mocks.projection.mockReturnValue({
+        projects: [],
+        conversations: [
+          { conversationId: 'conversation-a', projectId },
+          { conversationId: 'conversation-b', projectId },
+          { conversationId: 'conversation-other', projectId: 'other-project' },
+        ],
+      });
+      const all = ['conversation-a', 'conversation-b', 'conversation-other'];
+      const following = new FollowingStore(join(userData, 'secretary'));
+      const snapshot = (id: string) => memorySnapshotSidecarPath(join(userData, 'agent'), id);
+      mkdirSync(join(userData, 'secretary'), { recursive: true });
+      mkdirSync(dirname(snapshot('conversation-a')), { recursive: true });
+      for (const [at, targetId] of all.entries()) {
+        following.add({
+          kind: 'session',
+          targetId,
+          origin: { channelId: 'channel', peerId: 'peer' },
+          at,
+          summary: targetId,
+        });
+        writeFileSync(snapshot(targetId), '{}');
+      }
+      const followed = () => following.list().map((item) => item.targetId);
+      const snapshots = () => all.filter((id) => existsSync(snapshot(id)));
+
+      // 清空模块缓存：清理若还要现加载模块，下面一轮 setImmediate 内必然做不完
+      vi.resetModules();
+      (await import('./projects')).registerProjectHandlers();
+      const remove = mocks.handlers.get(IPC_CHANNELS.SOURCE_PROJECT_REMOVE)!;
+      expect(remove(event(1), { requestId: 'remove', projectId, version: 2 })).toMatchObject({
+        accepted: true,
+      });
+      expect(followed()).toEqual(all);
+      expect(snapshots()).toEqual(all);
+
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(followed()).toEqual(['conversation-other']);
+      expect(snapshots()).toEqual(['conversation-other']);
+    } finally {
+      mocks.userData = previousUserData;
+      rmSync(userData, { recursive: true, force: true });
+    }
   });
 
   it('reveal 拒绝非主窗口 webContents 的请求', async () => {
