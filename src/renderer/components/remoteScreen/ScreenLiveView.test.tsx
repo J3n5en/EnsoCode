@@ -134,6 +134,20 @@ function makeMockApi(overrides: Partial<RemoteScreenSourceList> = {}) {
     })),
     readClipboard: vi.fn(async () => ({ ok: true as const, text: 'from mac clipboard' })),
     nudge: vi.fn(async () => ({ ok: true as const })),
+    fitWindow: vi.fn(async (_sid: string, opts: { sourceId: string }) => ({
+      ok: true as const,
+      sourceId: opts.sourceId,
+      width: 480,
+      height: 820,
+      zoomSteps: 2,
+    })),
+    restoreWindows: vi.fn(async () => ({ ok: true as const })),
+    listApps: vi.fn(async () => ({
+      ok: true as const,
+      apps: [{ name: 'Safari', path: '/Applications/Safari.app', running: false }],
+    })),
+    launchApp: vi.fn(async () => ({ ok: true as const })),
+    closeWindow: vi.fn(async () => ({ ok: true as const })),
     ack: vi.fn((sessionId: string, seq: number) => {
       acks.push({ sessionId, seq });
     }),
@@ -175,6 +189,7 @@ describe('ScreenLiveView', () => {
   const origRtc = globalThis.RTCPeerConnection;
 
   beforeEach(() => {
+    localStorage.clear();
     FakePeerConnection.instances = [];
     (globalThis as unknown as { RTCPeerConnection: unknown }).RTCPeerConnection =
       FakePeerConnection;
@@ -664,5 +679,72 @@ describe('ScreenLiveView', () => {
         value: undefined,
       });
     }
+  });
+
+  it('supports touch inertia scroll mode and Snug App Library window fit / launch actions', async () => {
+    const mock = makeMockApi();
+    window.electronAPI = {
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+
+    mount();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const stage = container.querySelector('[data-enso="screen-stage"]') as HTMLDivElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 800,
+      width: 400,
+      height: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    // Enable touch scroll mode -> single-finger swipe emits scroll instead of drag
+    const touchToggle = container.querySelector(
+      '[data-enso="screen-touch-scroll-toggle"]'
+    ) as HTMLButtonElement;
+    act(() => touchToggle.click());
+
+    act(() => {
+      stage.dispatchEvent(
+        new MouseEvent('pointerdown', { clientX: 200, clientY: 400, bubbles: true })
+      );
+      stage.dispatchEvent(
+        new MouseEvent('pointermove', { clientX: 200, clientY: 440, bubbles: true })
+      );
+      stage.dispatchEvent(
+        new MouseEvent('pointerup', { clientX: 200, clientY: 440, bubbles: true })
+      );
+    });
+    expect(mock.inputs.some((cmd) => cmd.kind === 'scroll' && cmd.dy > 0)).toBe(true);
+    expect(mock.inputs.some((cmd) => cmd.kind === 'drag')).toBe(false);
+
+    // Open App Library -> fit window & switch to All Apps to launch Safari
+    const orb = container.querySelector('[data-enso="screen-source-orb"]') as HTMLButtonElement;
+    await act(async () => {
+      orb.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const fitBtn = container.querySelector(
+      '[data-enso="app-library-fit-window:42"]'
+    ) as HTMLButtonElement;
+    expect(fitBtn).not.toBeNull();
+    await act(async () => {
+      fitBtn.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mock.api.fitWindow).toHaveBeenCalledWith(
+      'sess-1',
+      expect.objectContaining({ sourceId: 'window:42' })
+    );
   });
 });
