@@ -48,6 +48,7 @@ import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
+  ChevronsUp,
   Hand,
   Keyboard,
   Loader2,
@@ -67,6 +68,7 @@ import {
   type WheelEvent as ReactWheelEvent,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -85,8 +87,10 @@ import {
 } from './ScreenLiveKeyboard';
 import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
+import { ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { createInputRejectionNotice } from './screenInputNotice';
 import { readScreenPeerStats, type ScreenVideoRoute } from './screenPeerStats';
+import { NO_INSETS, type ScreenInsets, useScreenSafeArea } from './screenSafeArea';
 import { screenSourceLabel } from './screenSourceLabel';
 import {
   createJpegPipBridge,
@@ -134,6 +138,11 @@ const QUALITY_STORAGE_KEY = 'enso-remote-screen-quality';
 const SCALE_MODE_STORAGE_KEY = 'enso-remote-screen-scale-mode';
 const AUTO_VIEWPORT_STORAGE_KEY = 'enso-remote-screen-auto-viewport';
 const TOUCH_SCROLL_STORAGE_KEY = 'enso-remote-screen-touch-scroll';
+const TOOLBARS_STORAGE_KEY = 'enso-remote-screen-toolbars';
+/** 连点两下收放按钮，第二下会落在换出来的按钮或画面上；这段时间不接受触摸 */
+const TOOLBARS_TAP_GUARD_MS = 400;
+/** 长宽比差这么多以内，窗口已经合适，不再改它 */
+const FITTED_ASPECT_TOLERANCE = 0.01;
 
 const RESOLUTION_CHOICES: ReadonlyArray<{ label: string; maxWidth: number; maxHeight: number }> = [
   { label: '720p', maxWidth: 1280, maxHeight: 800 },
@@ -215,6 +224,20 @@ function saveStoredTouchScrollMode(enabled: boolean): void {
   } catch {}
 }
 
+function loadStoredToolbarsCollapsed(): boolean {
+  try {
+    return localStorage.getItem(TOOLBARS_STORAGE_KEY) === 'collapsed';
+  } catch {
+    return false;
+  }
+}
+
+function saveStoredToolbarsCollapsed(collapsed: boolean): void {
+  try {
+    localStorage.setItem(TOOLBARS_STORAGE_KEY, collapsed ? 'collapsed' : 'expanded');
+  } catch {}
+}
+
 function resolutionShortLabel(maxWidth: number): string {
   if (maxWidth >= 3200) return '4K';
   if (maxWidth >= 2200) return '2K';
@@ -285,6 +308,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     height: 0,
   });
 
+  const [toolbarsCollapsed, setToolbarsCollapsed] = useState(loadStoredToolbarsCollapsed);
+  const [toolbarsMoving, setToolbarsMoving] = useState(false);
+  const [barHeights, setBarHeights] = useState({ top: 0, bottom: 0 });
+  const [toastClearance, setToastClearance] = useState(0);
+
+  const surfaceRef = useRef<HTMLDivElement | null>(null);
+  const topBarRef = useRef<HTMLDivElement | null>(null);
+  const bottomBarRef = useRef<HTMLDivElement | null>(null);
+  const fittedAspectRef = useRef(0);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -342,6 +374,69 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   );
 
   const softKeyboardInset = useSoftKeyboardInset(!minimized && keyboardOpen);
+  const safeArea = useScreenSafeArea(!minimized);
+  const safeInsets = safeArea.insets;
+  const fullScreenSizeRef = useRef(safeArea.size);
+  fullScreenSizeRef.current = safeArea.size;
+  const fullScreenKnown = safeArea.size !== null;
+  const bottomEdge = Math.max(safeInsets.bottom, softKeyboardInset);
+  // 键盘条是软键盘的输入框所在，收起时留着，否则键盘会跟着关掉
+  const bottomBarHidden = toolbarsCollapsed && !keyboardOpen;
+  const stageInsets: ScreenInsets = minimized
+    ? NO_INSETS
+    : {
+        ...safeInsets,
+        top: toolbarsCollapsed ? safeInsets.top : barHeights.top,
+        bottom: bottomBarHidden ? bottomEdge : barHeights.bottom,
+      };
+
+  useLayoutEffect(() => {
+    if (minimized) return;
+    const bars = [topBarRef.current, bottomBarRef.current];
+    const measure = () => {
+      const [top, bottom] = bars.map((el) => el?.offsetHeight ?? 0);
+      setBarHeights((prev) =>
+        prev.top === top && prev.bottom === bottom ? prev : { top, bottom }
+      );
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    for (const el of bars) if (el) observer.observe(el, { box: 'border-box' });
+    return () => observer.disconnect();
+  }, [minimized]);
+
+  // 界面铺到屏幕边后，全局通知也要避开底部横条、刘海和小圆钮
+  const toastBottom = minimized ? 0 : Math.max(safeInsets.bottom, toastClearance);
+  const toastRight = minimized ? 0 : safeInsets.right;
+  useEffect(() => {
+    const { style } = document.documentElement;
+    style.setProperty('--toast-clear-bottom', `${toastBottom}px`);
+    style.setProperty('--toast-clear-right', `${toastRight}px`);
+    return () => {
+      style.removeProperty('--toast-clear-bottom');
+      style.removeProperty('--toast-clear-right');
+    };
+  }, [toastBottom, toastRight]);
+
+  const setToolbars = useCallback((collapsed: boolean) => {
+    setToolbarsCollapsed(collapsed);
+    saveStoredToolbarsCollapsed(collapsed);
+    setToolbarsMoving(true);
+    // 软键盘已经用系统按钮收掉时，剩下的键盘条也一起收走
+    if (collapsed && document.activeElement?.getAttribute('data-enso') !== 'screen-live-input') {
+      setKeyboardOpen(false);
+    }
+    setSwitcherOpen(false);
+    setQualityOpen(false);
+    setScaleMenuOpen(false);
+  }, []);
+
+  useEffect(() => {
+    if (!toolbarsMoving) return;
+    const timer = setTimeout(() => setToolbarsMoving(false), TOOLBARS_TAP_GUARD_MS);
+    return () => clearTimeout(timer);
+  }, [toolbarsMoving]);
 
   const reportRejectedInput = useMemo(
     () =>
@@ -542,6 +637,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const applyFrame = useCallback(
     (frame: RemoteScreenFrame) => {
+      // 断线后才轮到的旧帧会把界面拉回「已连接」，盖掉重连页
+      if (frame.sessionId !== sessionIdRef.current) return;
       decodingRef.current = true;
       setFrameSize({ width: frame.width, height: frame.height });
       setLatestSeq(frame.seq);
@@ -1011,7 +1108,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   // React 把 wheel 注册成 passive，onWheel 里 preventDefault 无效；整页缩放只能用原生监听拦
   useEffect(() => {
-    const el = stageRef.current;
+    const el = surfaceRef.current;
     if (!el) return;
     const blockPageZoom = (ev: WheelEvent) => {
       if (ev.ctrlKey || ev.metaKey) ev.preventDefault();
@@ -1181,6 +1278,54 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [api, connect]
   );
 
+  const fitWindowTo = useCallback(
+    async (sid: string, sourceId: string, width: number, height: number): Promise<boolean> => {
+      if (!api?.fitWindow) return false;
+      const res = await api
+        .fitWindow(sid, {
+          sourceId,
+          aspectWidth: width,
+          aspectHeight: height,
+          zoomSteps: height > width ? 2 : 0,
+        })
+        .catch((err) => ({ ok: false as const, error: String(err), reason: undefined }));
+      if (!mountedRef.current || sessionIdRef.current !== sid) return false;
+      if (!res.ok) {
+        addToast({
+          type: 'error',
+          title: t('Fit to screen'),
+          description: moveWindowFailureText(t, res.reason),
+        });
+        return false;
+      }
+      fittedAspectRef.current = width / height;
+      if (activeSourceIdRef.current === sourceId) {
+        setFrameSize({ width: res.width, height: res.height });
+      }
+      // 自适应分辨率按画面源的长宽比算，窗口变形后要重新读尺寸，否则竖屏画面发糊
+      void refreshSources();
+      return true;
+    },
+    [api, refreshSources, t]
+  );
+  const fitWindowToRef = useRef(fitWindowTo);
+  fitWindowToRef.current = fitWindowTo;
+
+  // 只在收起时按整屏重新适配：展开时窗口等比缩小即可，来回收放不会反复改它的大小
+  useEffect(() => {
+    if (!toolbarsCollapsed || minimized || !fittedWindowId || !fullScreenKnown) return;
+    const timer = setTimeout(() => {
+      const sid = sessionIdRef.current;
+      const size = fullScreenSizeRef.current;
+      if (!sid || !size || size.width <= 0 || size.height <= 0) return;
+      const { width, height } = size;
+      const change = fittedAspectRef.current / (width / height) - 1;
+      if (Math.abs(change) <= FITTED_ASPECT_TOLERANCE) return;
+      void fitWindowToRef.current(sid, fittedWindowId, width, height);
+    }, ADAPTIVE_RESIZE_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [fittedWindowId, fullScreenKnown, minimized, toolbarsCollapsed]);
+
   const handleFitWindow = useCallback(
     async (win: RemoteScreenWindow) => {
       setSwitcherOpen(false);
@@ -1191,8 +1336,19 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         prevDisplayIdRef.current = activeSourceIdRef.current;
       }
       if (activeSourceIdRef.current !== win.id) {
-        const switched = await api.switchSource(sid, win.id);
-        if (!switched.ok) return;
+        const switched = await api
+          .switchSource(sid, win.id)
+          .catch((err) => ({ ok: false as const, error: String(err) }));
+        if (!switched.ok) {
+          if (mountedRef.current && sessionIdRef.current === sid) {
+            addToast({
+              type: 'error',
+              title: t('Fit to screen'),
+              description: moveWindowFailureText(t, undefined),
+            });
+          }
+          return;
+        }
         if (mountedRef.current) {
           setActiveSourceId(switched.sourceId);
           setFrameSize({ width: switched.width, height: switched.height });
@@ -1202,32 +1358,31 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       const stageEl = stageRef.current;
       const aspectWidth = stageEl?.clientWidth || window.innerWidth || 390;
       const aspectHeight = stageEl?.clientHeight || window.innerHeight || 844;
-      const res = await api.fitWindow?.(sid, {
-        sourceId: win.id,
-        aspectWidth,
-        aspectHeight,
-        zoomSteps: aspectHeight > aspectWidth ? 2 : 0,
-      });
-      if (res?.ok && mountedRef.current) {
+      if (await fitWindowTo(sid, win.id, aspectWidth, aspectHeight)) {
         setFittedWindowId(win.id);
-        setFrameSize({ width: res.width, height: res.height });
         setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
-        // 自适应分辨率按画面源的长宽比算，窗口变形后要重新读尺寸，否则竖屏画面发糊
-        void refreshSources();
       }
     },
-    [api, refreshSources]
+    [api, fitWindowTo, t]
   );
 
   const handleRestoreWindows = useCallback(async () => {
     const sid = sessionIdRef.current;
     if (!sid || !api?.restoreWindows) return;
-    const res = await api.restoreWindows(sid).catch(() => null);
-    if (mountedRef.current) {
-      if (res?.ok) setFittedWindowId(null);
-      void refreshSources();
+    const res = await api
+      .restoreWindows(sid)
+      .catch((err) => ({ ok: false as const, error: String(err), reason: undefined }));
+    if (!mountedRef.current) return;
+    if (res.ok) setFittedWindowId(null);
+    if ((!res.ok || res.incomplete) && sessionIdRef.current === sid) {
+      addToast({
+        type: 'error',
+        title: t('Restore windows'),
+        description: moveWindowFailureText(t, res.ok ? res.incomplete : res.reason),
+      });
     }
-  }, [api, refreshSources]);
+    void refreshSources();
+  }, [api, refreshSources, t]);
 
   const handleCloseWindow = useCallback(
     async (win: RemoteScreenWindow) => {
@@ -1443,7 +1598,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     (clientX: number, clientY: number) => {
       const rect = stageRef.current?.getBoundingClientRect();
       if (!rect) return { fx: 0.5, fy: 0.5, inside: false };
-      return clientPointToNormalizedTransformed(
+      const mapped = clientPointToNormalizedTransformed(
         clientX,
         clientY,
         { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
@@ -1451,6 +1606,20 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         contentDims.height,
         transformRef.current
       );
+      // 放大后画面会铺到安全区以外，那里也能点
+      const picture = computeStageRenderedRect(
+        rect.width,
+        rect.height,
+        contentDims.width,
+        contentDims.height,
+        transformRef.current
+      );
+      const x = clientX - rect.left - picture.left;
+      const y = clientY - rect.top - picture.top;
+      return {
+        ...mapped,
+        inside: x >= 0 && x <= picture.width && y >= 0 && y <= picture.height,
+      };
     },
     [contentDims.height, contentDims.width]
   );
@@ -2095,6 +2264,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     (route === 'direct'
       ? t('Picture goes straight from the desktop to this device')
       : t('Picture passes through the relay server'));
+  // 触屏模式单指就能滚；另两种模式只有这条能滚，收起后也留着
+  const showScrollStrip =
+    !minimized && phase === 'live' && (!toolbarsCollapsed || trackpadMode || !touchScrollMode);
+  // 时长要短于 ADAPTIVE_RESIZE_DEBOUNCE_MS，停稳后才换流尺寸
+  const toolbarMotion =
+    'transition-[translate,opacity,visibility] duration-200 ease-out motion-reduce:transition-none';
   const showZoomBadge = !minimized && phase === 'live' && transform.zoom > 1.01;
   const systemPipSupported = isSystemPipSupported(videoRef.current);
 
@@ -2104,15 +2279,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       data-mode={mode}
       data-scale-mode={transform.scaleMode}
       data-minimized={minimized ? 'true' : 'false'}
+      data-toolbars={toolbarsCollapsed ? 'collapsed' : 'expanded'}
       className={cn(
         minimized
           ? 'fixed right-3 bottom-20 w-48 overflow-hidden rounded-xl border border-white/15 bg-black shadow-2xl'
-          : 'fixed inset-0 flex flex-col bg-black text-white select-none'
+          : 'fixed inset-0 overflow-hidden bg-black text-white select-none'
       )}
-      style={{
-        zIndex: Z_INDEX.MODAL_CONTENT,
-        ...(!minimized && softKeyboardInset > 0 ? { paddingBottom: softKeyboardInset } : {}),
-      }}
+      style={{ zIndex: Z_INDEX.MODAL_CONTENT }}
     >
       {/* Top bar (full view) or compact PiP header */}
       {minimized ? (
@@ -2147,212 +2320,244 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         </div>
       ) : (
         <div
-          data-enso="screen-toolbar"
-          className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/95 px-2.5 py-2 sm:flex-nowrap"
+          ref={topBarRef}
+          data-enso="screen-top-bar"
+          inert={toolbarsCollapsed}
+          style={{
+            paddingTop: safeInsets.top,
+            paddingLeft: safeInsets.left,
+            paddingRight: safeInsets.right,
+          }}
+          className={cn(
+            'absolute inset-x-0 top-0 z-10 bg-black',
+            toolbarMotion,
+            toolbarsMoving && 'pointer-events-none',
+            toolbarsCollapsed && 'invisible -translate-y-full opacity-0'
+          )}
         >
-          {/* Source switcher orb */}
-          <button
-            type="button"
-            data-enso="screen-source-orb"
-            onClick={() => {
-              void refreshSources();
-              void refreshApps();
-              setQualityOpen(false);
-              setScaleMenuOpen(false);
-              setSwitcherOpen((v) => !v);
-            }}
-            className="flex min-w-0 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/15"
+          <div
+            data-enso="screen-toolbar"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/95 px-2.5 py-2 sm:flex-nowrap"
           >
-            <span
-              className={cn(
-                'h-2 w-2 shrink-0 rounded-full',
-                phase === 'live'
-                  ? freezeStatus === 'frozen'
-                    ? 'bg-red-400'
-                    : freezeStatus === 'suspected'
-                      ? 'bg-amber-400'
-                      : mode === 'webrtc'
-                        ? 'bg-emerald-400'
-                        : 'bg-sky-400'
-                  : 'bg-amber-400'
-              )}
-            />
-            <span className="min-w-0 max-w-[120px] truncate">{activeSourceLabel}</span>
-            <span
-              data-enso="screen-link-badge"
-              data-route={route ?? undefined}
-              title={routeHint ?? undefined}
-              className={cn(
-                'shrink-0 whitespace-nowrap rounded px-1 py-0.5 font-mono text-[10px]',
-                route === 'direct'
-                  ? 'bg-emerald-400/15 text-emerald-300'
-                  : 'bg-white/10 text-white/80'
-              )}
-            >
-              {routeLabel ? `${protocolLabel} · ${routeLabel}` : protocolLabel}
-            </span>
-            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-white/70" />
-          </button>
-
-          {/* Controls: own row on phones, inline from sm up */}
-          <div className="order-last flex w-full flex-wrap items-center gap-1 sm:order-none sm:ml-auto sm:w-auto sm:shrink-0 sm:flex-nowrap">
+            {/* Source switcher orb */}
             <button
               type="button"
-              data-enso="screen-scale-toggle"
+              data-enso="screen-source-orb"
               onClick={() => {
-                setSwitcherOpen(false);
+                void refreshSources();
+                void refreshApps();
                 setQualityOpen(false);
-                setScaleMenuOpen((v) => !v);
-              }}
-              className={cn(
-                'flex h-8 items-center gap-1 rounded-md px-2 text-xs transition-colors',
-                scaleMenuOpen || transform.zoom > 1.01 || transform.scaleMode !== 'fit'
-                  ? 'bg-sky-500 text-white'
-                  : 'bg-white/10 text-white/85 hover:bg-white/15'
-              )}
-              aria-label={t('Display scale')}
-              title={t('Display scale')}
-            >
-              <Scan className="h-3.5 w-3.5" />
-              {transform.zoom > 1.01 && (
-                <span className="font-mono text-[10px]">{transform.zoom.toFixed(1)}×</span>
-              )}
-            </button>
-            <button
-              type="button"
-              data-enso="screen-quality-toggle"
-              onClick={() => {
-                setSwitcherOpen(false);
                 setScaleMenuOpen(false);
-                setQualityOpen((v) => !v);
+                setSwitcherOpen((v) => !v);
               }}
-              className={cn(
-                'flex h-8 items-center gap-1 rounded-md px-2 font-mono text-[11px] transition-colors',
-                qualityOpen
-                  ? 'bg-sky-500 text-white'
-                  : 'bg-white/10 text-white/85 hover:bg-white/15'
-              )}
-              aria-label={t('Stream quality')}
-              title={t('Stream quality')}
+              className="flex min-w-0 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/15"
             >
-              {resolutionShortLabel(qualityOpts.maxWidth)}·{qualityOpts.fps}
+              <span
+                className={cn(
+                  'h-2 w-2 shrink-0 rounded-full',
+                  phase === 'live'
+                    ? freezeStatus === 'frozen'
+                      ? 'bg-red-400'
+                      : freezeStatus === 'suspected'
+                        ? 'bg-amber-400'
+                        : mode === 'webrtc'
+                          ? 'bg-emerald-400'
+                          : 'bg-sky-400'
+                    : 'bg-amber-400'
+                )}
+              />
+              <span className="min-w-0 max-w-[120px] truncate">{activeSourceLabel}</span>
+              <span
+                data-enso="screen-link-badge"
+                data-route={route ?? undefined}
+                title={routeHint ?? undefined}
+                className={cn(
+                  'shrink-0 whitespace-nowrap rounded px-1 py-0.5 font-mono text-[10px]',
+                  route === 'direct'
+                    ? 'bg-emerald-400/15 text-emerald-300'
+                    : 'bg-white/10 text-white/80'
+                )}
+              >
+                {routeLabel ? `${protocolLabel} · ${routeLabel}` : protocolLabel}
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-white/70" />
             </button>
-            <button
-              type="button"
-              data-enso="screen-touch-scroll-toggle"
-              onClick={() => {
-                setTrackpadMode(false);
-                setTouchScrollMode((prev) => {
-                  const next = !prev;
-                  saveStoredTouchScrollMode(next);
-                  return next;
-                });
-              }}
-              className={cn(
-                'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
-                !trackpadMode && touchScrollMode
-                  ? 'bg-sky-500 text-white'
-                  : 'bg-white/10 text-white/80 hover:bg-white/15'
-              )}
-              aria-label={touchScrollMode ? t('Touch scroll mode') : t('Classic drag mode')}
-              title={touchScrollMode ? t('Touch scroll mode') : t('Classic drag mode')}
-            >
-              <Hand className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              data-enso="screen-trackpad-toggle"
-              onClick={() => setTrackpadMode((v) => !v)}
-              className={cn(
-                'flex h-8 items-center gap-1 rounded-md px-2 text-xs transition-colors',
-                trackpadMode
-                  ? 'bg-sky-500 text-white'
-                  : 'bg-white/10 text-white/80 hover:bg-white/15'
-              )}
-              aria-label={trackpadMode ? t('Switch to direct touch') : t('Switch to trackpad mode')}
-              title={trackpadMode ? t('Switch to direct touch') : t('Switch to trackpad mode')}
-            >
-              {trackpadMode ? (
-                <Touchpad className="h-4 w-4" />
-              ) : (
-                <MousePointer2 className="h-4 w-4" />
-              )}
-            </button>
-            <button
-              type="button"
-              data-enso="screen-keyboard-toggle"
-              onClick={() => setKeyboardOpen((v) => !v)}
-              className={cn(
-                'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
-                keyboardOpen
-                  ? 'bg-sky-500 text-white'
-                  : 'bg-white/10 text-white/80 hover:bg-white/15'
-              )}
-              aria-label={t('Toggle virtual keyboard')}
-              title={t('Toggle virtual keyboard')}
-            >
-              <Keyboard className="h-4 w-4" />
-            </button>
-            {systemPipSupported && (
+
+            {/* Controls: own row on phones, inline from sm up */}
+            <div className="order-last flex w-full flex-wrap items-center gap-1 sm:order-none sm:ml-auto sm:w-auto sm:shrink-0 sm:flex-nowrap">
               <button
                 type="button"
-                data-enso="screen-system-pip"
-                disabled={phase !== 'live'}
-                onClick={() => void handleToggleSystemPip()}
+                data-enso="screen-scale-toggle"
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  setQualityOpen(false);
+                  setScaleMenuOpen((v) => !v);
+                }}
                 className={cn(
-                  'flex h-8 w-8 items-center justify-center rounded-md transition-colors disabled:opacity-40',
-                  systemPipActive
+                  'flex h-8 items-center gap-1 rounded-md px-2 text-xs transition-colors',
+                  scaleMenuOpen || transform.zoom > 1.01 || transform.scaleMode !== 'fit'
+                    ? 'bg-sky-500 text-white'
+                    : 'bg-white/10 text-white/85 hover:bg-white/15'
+                )}
+                aria-label={t('Display scale')}
+                title={t('Display scale')}
+              >
+                <Scan className="h-3.5 w-3.5" />
+                {transform.zoom > 1.01 && (
+                  <span className="font-mono text-[10px]">{transform.zoom.toFixed(1)}×</span>
+                )}
+              </button>
+              <button
+                type="button"
+                data-enso="screen-quality-toggle"
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  setScaleMenuOpen(false);
+                  setQualityOpen((v) => !v);
+                }}
+                className={cn(
+                  'flex h-8 items-center gap-1 rounded-md px-2 font-mono text-[11px] transition-colors',
+                  qualityOpen
+                    ? 'bg-sky-500 text-white'
+                    : 'bg-white/10 text-white/85 hover:bg-white/15'
+                )}
+                aria-label={t('Stream quality')}
+                title={t('Stream quality')}
+              >
+                {resolutionShortLabel(qualityOpts.maxWidth)}·{qualityOpts.fps}
+              </button>
+              <button
+                type="button"
+                data-enso="screen-touch-scroll-toggle"
+                onClick={() => {
+                  setTrackpadMode(false);
+                  setTouchScrollMode((prev) => {
+                    const next = !prev;
+                    saveStoredTouchScrollMode(next);
+                    return next;
+                  });
+                }}
+                className={cn(
+                  'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
+                  !trackpadMode && touchScrollMode
+                    ? 'bg-sky-500 text-white'
+                    : 'bg-white/10 text-white/80 hover:bg-white/15'
+                )}
+                aria-label={touchScrollMode ? t('Touch scroll mode') : t('Classic drag mode')}
+                title={touchScrollMode ? t('Touch scroll mode') : t('Classic drag mode')}
+              >
+                <Hand className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                data-enso="screen-trackpad-toggle"
+                onClick={() => setTrackpadMode((v) => !v)}
+                className={cn(
+                  'flex h-8 items-center gap-1 rounded-md px-2 text-xs transition-colors',
+                  trackpadMode
                     ? 'bg-sky-500 text-white'
                     : 'bg-white/10 text-white/80 hover:bg-white/15'
                 )}
                 aria-label={
-                  systemPipActive
-                    ? t('Exit system picture-in-picture')
-                    : t('System picture-in-picture')
+                  trackpadMode ? t('Switch to direct touch') : t('Switch to trackpad mode')
                 }
-                title={
-                  systemPipActive
-                    ? t('Exit system picture-in-picture')
-                    : t('System picture-in-picture')
-                }
+                title={trackpadMode ? t('Switch to direct touch') : t('Switch to trackpad mode')}
               >
-                <PictureInPicture2 className="h-4 w-4" />
+                {trackpadMode ? (
+                  <Touchpad className="h-4 w-4" />
+                ) : (
+                  <MousePointer2 className="h-4 w-4" />
+                )}
               </button>
-            )}
-          </div>
+              <button
+                type="button"
+                data-enso="screen-keyboard-toggle"
+                onClick={() => setKeyboardOpen((v) => !v)}
+                className={cn(
+                  'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
+                  keyboardOpen
+                    ? 'bg-sky-500 text-white'
+                    : 'bg-white/10 text-white/80 hover:bg-white/15'
+                )}
+                aria-label={t('Toggle virtual keyboard')}
+                title={t('Toggle virtual keyboard')}
+              >
+                <Keyboard className="h-4 w-4" />
+              </button>
+              {systemPipSupported && (
+                <button
+                  type="button"
+                  data-enso="screen-system-pip"
+                  disabled={phase !== 'live'}
+                  onClick={() => void handleToggleSystemPip()}
+                  className={cn(
+                    'flex h-8 w-8 items-center justify-center rounded-md transition-colors disabled:opacity-40',
+                    systemPipActive
+                      ? 'bg-sky-500 text-white'
+                      : 'bg-white/10 text-white/80 hover:bg-white/15'
+                  )}
+                  aria-label={
+                    systemPipActive
+                      ? t('Exit system picture-in-picture')
+                      : t('System picture-in-picture')
+                  }
+                  title={
+                    systemPipActive
+                      ? t('Exit system picture-in-picture')
+                      : t('System picture-in-picture')
+                  }
+                >
+                  <PictureInPicture2 className="h-4 w-4" />
+                </button>
+              )}
+              <button
+                type="button"
+                data-enso="screen-toolbars-hide"
+                // 不抢焦点，键盘开着时不会被收掉
+                onMouseDown={(ev) => ev.preventDefault()}
+                onClick={() => setToolbars(true)}
+                className="ml-auto flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/80 transition-colors hover:bg-white/15"
+                aria-label={t('Hide toolbars')}
+                title={t('Hide toolbars')}
+              >
+                <ChevronsUp className="h-4 w-4" />
+              </button>
+            </div>
 
-          <div className="flex shrink-0 items-center gap-1">
-            <button
-              type="button"
-              data-enso="screen-minimize"
-              onClick={onMinimize}
-              className="flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/80 hover:bg-white/15"
-              aria-label={t('Minimize to floating preview')}
-              title={t('Minimize to floating preview')}
-            >
-              <Minimize2 className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              data-enso="screen-disconnect"
-              onClick={handleClose}
-              className="flex h-8 w-8 items-center justify-center rounded-md bg-red-500/85 text-white hover:bg-red-500"
-              aria-label={t('Disconnect remote screen')}
-              title={t('Disconnect remote screen')}
-            >
-              <X className="h-4 w-4" />
-            </button>
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                data-enso="screen-minimize"
+                onClick={onMinimize}
+                className="flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/80 hover:bg-white/15"
+                aria-label={t('Minimize to floating preview')}
+                title={t('Minimize to floating preview')}
+              >
+                <Minimize2 className="h-4 w-4" />
+              </button>
+              <button
+                type="button"
+                data-enso="screen-disconnect"
+                onClick={handleClose}
+                className="flex h-8 w-8 items-center justify-center rounded-md bg-red-500/85 text-white hover:bg-red-500"
+                aria-label={t('Disconnect remote screen')}
+                title={t('Disconnect remote screen')}
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
           </div>
         </div>
       )}
 
-      {/* Video / JPEG Stage */}
+      {/* Video / JPEG surface: always edge to edge, so a zoomed picture can run behind the notch */}
       <div
-        ref={stageRef}
-        data-enso="screen-stage"
+        ref={surfaceRef}
+        data-enso="screen-surface"
         className={cn(
-          'relative flex-1 overflow-hidden bg-black',
-          minimized ? 'aspect-video' : 'touch-none'
+          'isolate overflow-hidden bg-black',
+          minimized ? 'relative aspect-video' : 'absolute inset-0 touch-none',
+          toolbarsMoving && 'pointer-events-none'
         )}
         onContextMenu={(ev) => ev.preventDefault()}
         onPointerDown={minimized ? undefined : handleStagePointerDown}
@@ -2361,407 +2566,467 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         onPointerCancel={minimized ? undefined : handleStagePointerCancel}
         onWheel={minimized ? undefined : handleStageWheel}
       >
-        {minimized && (
-          <button
-            type="button"
-            onClick={onExpand}
-            className="absolute inset-0 z-10 cursor-pointer bg-transparent"
-            aria-label={t('Expand screen preview')}
-          />
-        )}
-        {/* Base JPEG layer (instant first frame + guaranteed relay fallback) */}
-        {frameSrc && (
-          <img
-            ref={imgRef}
-            data-enso="screen-jpeg-layer"
-            data-frame-seq={latestSeq}
-            src={frameSrc}
-            alt={t('Remote desktop screen')}
-            draggable={false}
-            onLoad={handleImageLoaded}
+        {/* Stage: the area no toolbar, notch or home bar covers; the picture is laid out in here */}
+        <div
+          ref={stageRef}
+          data-enso="screen-stage"
+          style={stageInsets}
+          className={cn(
+            'absolute',
+            toolbarsMoving &&
+              'transition-[top,right,bottom,left] duration-200 ease-out motion-reduce:transition-none'
+          )}
+        >
+          {minimized && (
+            <button
+              type="button"
+              onClick={onExpand}
+              className="absolute inset-0 z-10 cursor-pointer bg-transparent"
+              aria-label={t('Expand screen preview')}
+            />
+          )}
+          {/* Base JPEG layer (instant first frame + guaranteed relay fallback) */}
+          {frameSrc && (
+            <img
+              ref={imgRef}
+              data-enso="screen-jpeg-layer"
+              data-frame-seq={latestSeq}
+              src={frameSrc}
+              alt={t('Remote desktop screen')}
+              draggable={false}
+              onLoad={handleImageLoaded}
+              style={mediaStyle}
+              className={cn(
+                'pointer-events-none absolute',
+                !mediaStyle && 'inset-0 h-full w-full object-contain',
+                videoVisible && 'opacity-0'
+              )}
+            />
+          )}
+
+          {/* Upgrade WebRTC video layer */}
+          <video
+            ref={videoRef}
+            data-enso="screen-video-layer"
+            autoPlay
+            muted
+            playsInline
             style={mediaStyle}
             className={cn(
               'pointer-events-none absolute',
               !mediaStyle && 'inset-0 h-full w-full object-contain',
-              videoVisible && 'opacity-0'
+              // display:none 时浏览器不派发 playing，WebRTC 永远换不上去
+              !videoVisible && 'opacity-0'
             )}
           />
-        )}
 
-        {/* Upgrade WebRTC video layer */}
-        <video
-          ref={videoRef}
-          data-enso="screen-video-layer"
-          autoPlay
-          muted
-          playsInline
-          style={mediaStyle}
-          className={cn(
-            'pointer-events-none absolute',
-            !mediaStyle && 'inset-0 h-full w-full object-contain',
-            // display:none 时浏览器不派发 playing，WebRTC 永远换不上去
-            !videoVisible && 'opacity-0'
+          {/* Trackpad virtual cursor */}
+          {!minimized && trackpadMode && phase === 'live' && (
+            <div
+              data-enso="screen-virtual-cursor"
+              className="pointer-events-none absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-sky-500/80 shadow"
+              style={{ left: cursorPos.x, top: cursorPos.y }}
+            />
           )}
-        />
 
-        {/* Trackpad virtual cursor */}
-        {!minimized && trackpadMode && phase === 'live' && (
-          <div
-            data-enso="screen-virtual-cursor"
-            className="pointer-events-none absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-sky-500/80 shadow"
-            style={{ left: cursorPos.x, top: cursorPos.y }}
-          />
-        )}
+          {/* Touch feedback ripple */}
+          {!minimized && ripplePos && tapFeedback && (
+            <div
+              key={tapFeedback.id}
+              className={cn(
+                'pointer-events-none absolute h-8 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 animate-ping',
+                tapFeedback.kind === 'rightClick' ? 'border-amber-400' : 'border-sky-400'
+              )}
+              style={{ left: ripplePos.x, top: ripplePos.y }}
+            />
+          )}
 
-        {/* Touch feedback ripple */}
-        {!minimized && ripplePos && tapFeedback && (
-          <div
-            key={tapFeedback.id}
-            className={cn(
-              'pointer-events-none absolute h-8 w-8 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 animate-ping',
-              tapFeedback.kind === 'rightClick' ? 'border-amber-400' : 'border-sky-400'
-            )}
-            style={{ left: ripplePos.x, top: ripplePos.y }}
-          />
-        )}
-
-        {/* Tap-to-reset zoom pill */}
-        {showZoomBadge && (
-          <button
-            type="button"
-            data-enso="screen-zoom-badge"
-            onPointerDown={(ev) => ev.stopPropagation()}
-            onClick={handleResetZoom}
-            aria-label={t('Reset zoom')}
-            title={t('Reset zoom')}
-            className="absolute top-2 left-2 z-10 rounded-full border border-white/15 bg-neutral-950/85 px-2.5 py-1 font-mono text-[11px] font-medium text-white shadow backdrop-blur hover:bg-neutral-900"
-          >
-            {transform.zoom.toFixed(1)}×
-          </button>
-        )}
-
-        {/* Long-press drag-to-select indicator */}
-        {!minimized && longPressDragReady && (
-          <div
-            data-enso="screen-longpress-drag-badge"
-            className="pointer-events-none absolute top-2 left-1/2 z-20 -translate-x-1/2 rounded-full border border-sky-400/40 bg-sky-500/25 px-3 py-1 text-xs font-medium text-sky-100 shadow backdrop-blur"
-          >
-            {t('Drag to select')}
-          </div>
-        )}
-
-        {/* Freeze warning & manual refresh pill */}
-        {!minimized && phase === 'live' && freezeStatus === 'frozen' && freezeNotify && (
-          <div
-            data-enso="screen-freeze-banner"
-            onPointerDown={(ev) => ev.stopPropagation()}
-            className="absolute top-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/35 bg-neutral-950/90 px-3 py-1 text-xs text-amber-200 shadow-lg backdrop-blur"
-          >
-            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-            <span className="whitespace-nowrap">{t('Recovering stream…')}</span>
+          {/* Tap-to-reset zoom pill */}
+          {showZoomBadge && (
             <button
               type="button"
-              data-enso="screen-freeze-refresh"
-              onClick={handleManualRefresh}
-              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-amber-500/25 px-2 py-0.5 text-[11px] font-medium text-amber-100 hover:bg-amber-500/40"
+              data-enso="screen-zoom-badge"
+              onPointerDown={(ev) => ev.stopPropagation()}
+              onClick={handleResetZoom}
+              aria-label={t('Reset zoom')}
+              title={t('Reset zoom')}
+              className="absolute top-2 left-2 z-10 rounded-full border border-white/15 bg-neutral-950/85 px-2.5 py-1 font-mono text-[11px] font-medium text-white shadow backdrop-blur hover:bg-neutral-900"
             >
-              <RefreshCw className="h-3 w-3" />
-              <span>{t('Refresh')}</span>
+              {transform.zoom.toFixed(1)}×
             </button>
-          </div>
-        )}
+          )}
 
-        {/* Right-edge vertical scroll strip */}
-        {!minimized && phase === 'live' && (
-          <div
-            data-enso="screen-scroll-strip"
-            title={t('Scroll strip')}
-            onPointerDown={handleScrollPointerDown}
-            onPointerMove={handleScrollPointerMove}
-            onPointerUp={handleScrollPointerUp}
-            onPointerCancel={handleScrollPointerUp}
-            className="absolute inset-y-12 right-1 flex w-8 touch-none flex-col items-center justify-center rounded-full border border-white/10 bg-white/5 text-white/45 active:bg-white/15"
-          >
-            <ArrowUp className="h-3 w-3" />
-            <div className="my-1.5 h-8 w-1 rounded-full bg-white/30" />
-            <ArrowDown className="h-3 w-3" />
-          </div>
-        )}
-
-        {/* Status overlays */}
-        {!minimized && phase !== 'live' && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center">
-            {phase === 'connecting' && (
-              <>
-                <Loader2 className="h-7 w-7 animate-spin text-sky-400" />
-                <p className="text-sm font-medium">{t('Connecting to desktop screen…')}</p>
-              </>
-            )}
-            {phase === 'disabled' && (
-              <>
-                <Monitor className="h-8 w-8 text-white/60" />
-                <p className="text-sm font-semibold">{t('Remote screen control is off')}</p>
-                <p className="max-w-xs text-xs text-white/70">
-                  {t(
-                    'Enable "Allow remote screen control" in Settings → Devices on the desktop app first.'
-                  )}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void connect('primary')}
-                  className="mt-1 rounded-md bg-white/15 px-3 py-1.5 text-xs font-medium hover:bg-white/25"
-                >
-                  {t('Retry')}
-                </button>
-              </>
-            )}
-            {phase === 'permission-denied' && (
-              <>
-                <Monitor className="h-8 w-8 text-amber-400" />
-                <p className="text-sm font-semibold">{t('Screen Recording permission needed')}</p>
-                <p className="max-w-xs text-xs text-white/70">
-                  {t(
-                    'Grant Screen Recording permission to EnsoCode in System Settings on the desktop host.'
-                  )}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void connect('primary')}
-                  className="mt-1 rounded-md bg-white/15 px-3 py-1.5 text-xs font-medium hover:bg-white/25"
-                >
-                  {t('Retry')}
-                </button>
-              </>
-            )}
-            {(phase === 'error' || phase === 'stopped') && (
-              <>
-                <Wifi className="h-7 w-7 text-white/60" />
-                <p className="text-sm font-medium">
-                  {errorMessage ?? t('Remote screen session ended.')}
-                </p>
-                <button
-                  type="button"
-                  onClick={() => void connect('primary')}
-                  className="mt-1 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-600"
-                >
-                  {t('Reconnect')}
-                </button>
-              </>
-            )}
-          </div>
-        )}
-
-        {/* Scale / zoom / adaptive viewport / portrait focus menu */}
-        {!minimized && scaleMenuOpen && (
-          <ScreenScaleMenu
-            className="absolute top-2 right-2 z-20"
-            scaleMode={transform.scaleMode}
-            zoom={transform.zoom}
-            autoViewport={autoViewport}
-            isPortrait={isPortrait}
-            isWindowSource={isWindowSource}
-            hasFocusWindow={portraitTargetWindow !== null}
-            virtualDisplaySupported={sources?.virtualDisplaySupported === true}
-            virtualDisplayActive={virtualDisplaySourceId !== null}
-            virtualDisplayBusy={virtualDisplayBusy}
-            onScaleModeChange={handleScaleModeChange}
-            onResetZoom={handleResetZoom}
-            onToggleAutoViewport={handleToggleAutoViewport}
-            onTogglePortraitFocus={() => void handleTogglePortraitFocus()}
-            onToggleVirtualDisplay={() => void handleToggleVirtualDisplay()}
-          />
-        )}
-
-        {/* Quality & FPS picker sheet */}
-        {!minimized && qualityOpen && (
-          <div
-            data-enso="screen-quality-picker"
-            onPointerDown={(ev) => ev.stopPropagation()}
-            className="absolute top-2 right-2 z-20 w-72 rounded-xl border border-white/15 bg-neutral-950/95 p-3 shadow-2xl backdrop-blur"
-          >
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-semibold text-white/85">{t('Stream quality')}</span>
-              <span className="font-mono text-[10px] text-white/50">
-                {qualityOpts.maxWidth}×{qualityOpts.maxHeight} · {qualityOpts.fps}fps ·{' '}
-                {qualityOpts.quality}%
-              </span>
+          {/* Long-press drag-to-select indicator */}
+          {!minimized && longPressDragReady && (
+            <div
+              data-enso="screen-longpress-drag-badge"
+              className="pointer-events-none absolute top-2 left-1/2 z-20 -translate-x-1/2 rounded-full border border-sky-400/40 bg-sky-500/25 px-3 py-1 text-xs font-medium text-sky-100 shadow backdrop-blur"
+            >
+              {t('Drag to select')}
             </div>
-            <div className="mb-2.5 grid grid-cols-4 gap-1">
-              {REMOTE_SCREEN_QUALITY_PRESETS.map((preset) => {
-                const active =
-                  qualityOpts.maxWidth === preset.maxWidth &&
-                  qualityOpts.fps === preset.fps &&
-                  qualityOpts.quality === preset.quality;
-                return (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    data-enso={`screen-preset-${preset.id}`}
-                    onClick={() =>
-                      void handleApplyQuality({
-                        maxWidth: preset.maxWidth,
-                        maxHeight: preset.maxHeight,
-                        fps: preset.fps,
-                        quality: preset.quality,
-                      })
-                    }
-                    className={cn(
-                      'rounded-md px-1.5 py-1.5 text-center text-[11px] font-medium transition-colors',
-                      active
-                        ? 'bg-sky-500 text-white'
-                        : 'bg-white/10 text-white/80 hover:bg-white/15'
+          )}
+
+          {/* Freeze warning & manual refresh pill */}
+          {!minimized && phase === 'live' && freezeStatus === 'frozen' && freezeNotify && (
+            <div
+              data-enso="screen-freeze-banner"
+              onPointerDown={(ev) => ev.stopPropagation()}
+              className="absolute top-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/35 bg-neutral-950/90 px-3 py-1 text-xs text-amber-200 shadow-lg backdrop-blur"
+            >
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+              <span className="whitespace-nowrap">{t('Recovering stream…')}</span>
+              <button
+                type="button"
+                data-enso="screen-freeze-refresh"
+                onClick={handleManualRefresh}
+                className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-amber-500/25 px-2 py-0.5 text-[11px] font-medium text-amber-100 hover:bg-amber-500/40"
+              >
+                <RefreshCw className="h-3 w-3" />
+                <span>{t('Refresh')}</span>
+              </button>
+            </div>
+          )}
+
+          {/* Right-edge vertical scroll strip */}
+          {showScrollStrip && (
+            <div
+              data-enso="screen-scroll-strip"
+              title={t('Scroll strip')}
+              onPointerDown={handleScrollPointerDown}
+              onPointerMove={handleScrollPointerMove}
+              onPointerUp={handleScrollPointerUp}
+              onPointerCancel={handleScrollPointerUp}
+              className={cn(
+                'absolute right-1 flex w-8 touch-none flex-col items-center justify-center rounded-full border border-white/10 bg-white/5 text-white/45 active:bg-white/15',
+                toolbarsCollapsed ? 'inset-y-16' : 'inset-y-12'
+              )}
+            >
+              <ArrowUp className="h-3 w-3" />
+              <div className="my-1.5 h-8 w-1 rounded-full bg-white/30" />
+              <ArrowDown className="h-3 w-3" />
+            </div>
+          )}
+
+          {/* Status overlays */}
+          {!minimized && phase !== 'live' && (
+            <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center shadow-[0_0_0_100vmax_rgb(0_0_0/0.8)]">
+              {phase === 'connecting' && (
+                <>
+                  <Loader2 className="h-7 w-7 animate-spin text-sky-400" />
+                  <p className="text-sm font-medium">{t('Connecting to desktop screen…')}</p>
+                </>
+              )}
+              {phase === 'disabled' && (
+                <>
+                  <Monitor className="h-8 w-8 text-white/60" />
+                  <p className="text-sm font-semibold">{t('Remote screen control is off')}</p>
+                  <p className="max-w-xs text-xs text-white/70">
+                    {t(
+                      'Enable "Allow remote screen control" in Settings → Devices on the desktop app first.'
                     )}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void connect('primary')}
+                    className="mt-1 rounded-md bg-white/15 px-3 py-1.5 text-xs font-medium hover:bg-white/25"
                   >
-                    {t(preset.label)}
+                    {t('Retry')}
                   </button>
-                );
-              })}
+                </>
+              )}
+              {phase === 'permission-denied' && (
+                <>
+                  <Monitor className="h-8 w-8 text-amber-400" />
+                  <p className="text-sm font-semibold">{t('Screen Recording permission needed')}</p>
+                  <p className="max-w-xs text-xs text-white/70">
+                    {t(
+                      'Grant Screen Recording permission to EnsoCode in System Settings on the desktop host.'
+                    )}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void connect('primary')}
+                    className="mt-1 rounded-md bg-white/15 px-3 py-1.5 text-xs font-medium hover:bg-white/25"
+                  >
+                    {t('Retry')}
+                  </button>
+                </>
+              )}
+              {(phase === 'error' || phase === 'stopped') && (
+                <>
+                  <Wifi className="h-7 w-7 text-white/60" />
+                  <p className="text-sm font-medium">
+                    {errorMessage ?? t('Remote screen session ended.')}
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => void connect('primary')}
+                    className="mt-1 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-600"
+                  >
+                    {t('Reconnect')}
+                  </button>
+                </>
+              )}
+              {/* 工具栏收起时，断线页自带退出按钮，位置和工具栏里的一样 */}
+              {toolbarsCollapsed && (
+                <button
+                  type="button"
+                  data-enso="screen-overlay-disconnect"
+                  onClick={handleClose}
+                  className="absolute top-2 right-2 flex h-11 w-11 items-center justify-center rounded-md bg-red-500/85 text-white hover:bg-red-500"
+                  aria-label={t('Disconnect remote screen')}
+                  title={t('Disconnect remote screen')}
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              )}
             </div>
-            <div className="space-y-2 border-t border-white/10 pt-2">
-              <div>
-                <p className="mb-1 text-[10px] font-medium text-white/55">{t('Resolution')}</p>
-                <div className="grid grid-cols-4 gap-1">
-                  {RESOLUTION_CHOICES.map((res) => {
-                    const active = qualityOpts.maxWidth === res.maxWidth;
-                    return (
-                      <button
-                        key={res.label}
-                        type="button"
-                        onClick={() =>
-                          void handleApplyQuality({
-                            maxWidth: res.maxWidth,
-                            maxHeight: res.maxHeight,
-                          })
-                        }
-                        className={cn(
-                          'rounded py-1 font-mono text-[11px] transition-colors',
-                          active
-                            ? 'bg-sky-500/80 text-white'
-                            : 'bg-white/10 text-white/80 hover:bg-white/15'
-                        )}
-                      >
-                        {res.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-              <div>
-                <p className="mb-1 text-[10px] font-medium text-white/55">{t('Frame rate')}</p>
-                <div className="grid grid-cols-5 gap-1">
-                  {FPS_CHOICES.map((fps) => {
-                    const active = qualityOpts.fps === fps;
-                    return (
-                      <button
-                        key={fps}
-                        type="button"
-                        onClick={() => void handleApplyQuality({ fps })}
-                        className={cn(
-                          'rounded py-1 font-mono text-[11px] transition-colors',
-                          active
-                            ? 'bg-sky-500/80 text-white'
-                            : 'bg-white/10 text-white/80 hover:bg-white/15'
-                        )}
-                      >
-                        {fps}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-              <div>
-                <p className="mb-1 text-[10px] font-medium text-white/55">{t('JPEG quality')}</p>
-                <div className="grid grid-cols-3 gap-1">
-                  {JPEG_QUALITY_CHOICES.map((q) => {
-                    const active = qualityOpts.quality === q;
-                    return (
-                      <button
-                        key={q}
-                        type="button"
-                        onClick={() => void handleApplyQuality({ quality: q })}
-                        className={cn(
-                          'rounded py-1 font-mono text-[11px] transition-colors',
-                          active
-                            ? 'bg-sky-500/80 text-white'
-                            : 'bg-white/10 text-white/80 hover:bg-white/15'
-                        )}
-                      >
-                        {q}%
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          </div>
-        )}
+          )}
 
-        {/* Snug-style App Library & source switcher sheet */}
-        {!minimized && switcherOpen && (
-          <div
-            data-enso="screen-source-picker"
-            onPointerDown={(ev) => ev.stopPropagation()}
-            className="absolute top-2 left-2 z-20 flex max-h-[75%] flex-col w-[min(22rem,calc(100%-1rem))] sm:w-[min(32rem,calc(100%-1rem))]"
-          >
-            <ScreenAppLibrary
-              displays={sources?.displays ?? []}
-              windows={sources?.windows ?? []}
-              apps={installedApps}
-              activeSourceId={activeSourceId}
-              fittedWindowId={fittedWindowId}
+          {/* Scale / zoom / adaptive viewport / portrait focus menu */}
+          {!minimized && scaleMenuOpen && (
+            <ScreenScaleMenu
+              className="absolute top-2 right-2 z-20"
+              scaleMode={transform.scaleMode}
+              zoom={transform.zoom}
+              autoViewport={autoViewport}
               isPortrait={isPortrait}
-              onSelectSource={(source) => void handleSwitchSource(source)}
-              onFitWindow={
-                canManageWindows && typeof api?.fitWindow === 'function'
-                  ? (win) => void handleFitWindow(win)
-                  : undefined
-              }
-              onRestoreWindows={
-                typeof api?.restoreWindows === 'function'
-                  ? () => void handleRestoreWindows()
-                  : undefined
-              }
-              onCloseWindow={
-                canManageWindows && typeof api?.closeWindow === 'function'
-                  ? (win) => void handleCloseWindow(win)
-                  : undefined
-              }
-              onLaunchApp={
-                typeof api?.launchApp === 'function'
-                  ? (appName) => void handleLaunchApp(appName)
-                  : undefined
-              }
-              onMoveWindowToVirtual={
-                virtualDisplaySourceId ? (win) => void handleMoveWindowToVirtual(win.id) : undefined
-              }
-              onRefresh={() => {
-                void refreshSources();
-                void refreshApps();
-              }}
-              onClose={() => setSwitcherOpen(false)}
+              isWindowSource={isWindowSource}
+              hasFocusWindow={portraitTargetWindow !== null}
+              virtualDisplaySupported={sources?.virtualDisplaySupported === true}
+              virtualDisplayActive={virtualDisplaySourceId !== null}
+              virtualDisplayBusy={virtualDisplayBusy}
+              onScaleModeChange={handleScaleModeChange}
+              onResetZoom={handleResetZoom}
+              onToggleAutoViewport={handleToggleAutoViewport}
+              onTogglePortraitFocus={() => void handleTogglePortraitFocus()}
+              onToggleVirtualDisplay={() => void handleToggleVirtualDisplay()}
             />
-          </div>
-        )}
+          )}
+
+          {/* Quality & FPS picker sheet */}
+          {!minimized && qualityOpen && (
+            <div
+              data-enso="screen-quality-picker"
+              onPointerDown={(ev) => ev.stopPropagation()}
+              className="absolute top-2 right-2 z-20 w-72 rounded-xl border border-white/15 bg-neutral-950/95 p-3 shadow-2xl backdrop-blur"
+            >
+              <div className="mb-2 flex items-center justify-between">
+                <span className="text-xs font-semibold text-white/85">{t('Stream quality')}</span>
+                <span className="font-mono text-[10px] text-white/50">
+                  {qualityOpts.maxWidth}×{qualityOpts.maxHeight} · {qualityOpts.fps}fps ·{' '}
+                  {qualityOpts.quality}%
+                </span>
+              </div>
+              <div className="mb-2.5 grid grid-cols-4 gap-1">
+                {REMOTE_SCREEN_QUALITY_PRESETS.map((preset) => {
+                  const active =
+                    qualityOpts.maxWidth === preset.maxWidth &&
+                    qualityOpts.fps === preset.fps &&
+                    qualityOpts.quality === preset.quality;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      data-enso={`screen-preset-${preset.id}`}
+                      onClick={() =>
+                        void handleApplyQuality({
+                          maxWidth: preset.maxWidth,
+                          maxHeight: preset.maxHeight,
+                          fps: preset.fps,
+                          quality: preset.quality,
+                        })
+                      }
+                      className={cn(
+                        'rounded-md px-1.5 py-1.5 text-center text-[11px] font-medium transition-colors',
+                        active
+                          ? 'bg-sky-500 text-white'
+                          : 'bg-white/10 text-white/80 hover:bg-white/15'
+                      )}
+                    >
+                      {t(preset.label)}
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="space-y-2 border-t border-white/10 pt-2">
+                <div>
+                  <p className="mb-1 text-[10px] font-medium text-white/55">{t('Resolution')}</p>
+                  <div className="grid grid-cols-4 gap-1">
+                    {RESOLUTION_CHOICES.map((res) => {
+                      const active = qualityOpts.maxWidth === res.maxWidth;
+                      return (
+                        <button
+                          key={res.label}
+                          type="button"
+                          onClick={() =>
+                            void handleApplyQuality({
+                              maxWidth: res.maxWidth,
+                              maxHeight: res.maxHeight,
+                            })
+                          }
+                          className={cn(
+                            'rounded py-1 font-mono text-[11px] transition-colors',
+                            active
+                              ? 'bg-sky-500/80 text-white'
+                              : 'bg-white/10 text-white/80 hover:bg-white/15'
+                          )}
+                        >
+                          {res.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div>
+                  <p className="mb-1 text-[10px] font-medium text-white/55">{t('Frame rate')}</p>
+                  <div className="grid grid-cols-5 gap-1">
+                    {FPS_CHOICES.map((fps) => {
+                      const active = qualityOpts.fps === fps;
+                      return (
+                        <button
+                          key={fps}
+                          type="button"
+                          onClick={() => void handleApplyQuality({ fps })}
+                          className={cn(
+                            'rounded py-1 font-mono text-[11px] transition-colors',
+                            active
+                              ? 'bg-sky-500/80 text-white'
+                              : 'bg-white/10 text-white/80 hover:bg-white/15'
+                          )}
+                        >
+                          {fps}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+                <div>
+                  <p className="mb-1 text-[10px] font-medium text-white/55">{t('JPEG quality')}</p>
+                  <div className="grid grid-cols-3 gap-1">
+                    {JPEG_QUALITY_CHOICES.map((q) => {
+                      const active = qualityOpts.quality === q;
+                      return (
+                        <button
+                          key={q}
+                          type="button"
+                          onClick={() => void handleApplyQuality({ quality: q })}
+                          className={cn(
+                            'rounded py-1 font-mono text-[11px] transition-colors',
+                            active
+                              ? 'bg-sky-500/80 text-white'
+                              : 'bg-white/10 text-white/80 hover:bg-white/15'
+                          )}
+                        >
+                          {q}%
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Snug-style App Library & source switcher sheet */}
+          {!minimized && switcherOpen && (
+            <div
+              data-enso="screen-source-picker"
+              onPointerDown={(ev) => ev.stopPropagation()}
+              className="absolute top-2 left-2 z-20 flex max-h-[75%] flex-col w-[min(22rem,calc(100%-1rem))] sm:w-[min(32rem,calc(100%-1rem))]"
+            >
+              <ScreenAppLibrary
+                displays={sources?.displays ?? []}
+                windows={sources?.windows ?? []}
+                apps={installedApps}
+                activeSourceId={activeSourceId}
+                fittedWindowId={fittedWindowId}
+                isPortrait={isPortrait}
+                onSelectSource={(source) => void handleSwitchSource(source)}
+                onFitWindow={
+                  canManageWindows && typeof api?.fitWindow === 'function'
+                    ? (win) => void handleFitWindow(win)
+                    : undefined
+                }
+                onRestoreWindows={
+                  typeof api?.restoreWindows === 'function'
+                    ? () => void handleRestoreWindows()
+                    : undefined
+                }
+                onCloseWindow={
+                  canManageWindows && typeof api?.closeWindow === 'function'
+                    ? (win) => void handleCloseWindow(win)
+                    : undefined
+                }
+                onLaunchApp={
+                  typeof api?.launchApp === 'function'
+                    ? (appName) => void handleLaunchApp(appName)
+                    : undefined
+                }
+                onMoveWindowToVirtual={
+                  virtualDisplaySourceId
+                    ? (win) => void handleMoveWindowToVirtual(win.id)
+                    : undefined
+                }
+                onRefresh={() => {
+                  void refreshSources();
+                  void refreshApps();
+                }}
+                onClose={() => setSwitcherOpen(false)}
+              />
+            </div>
+          )}
+        </div>
       </div>
 
-      {/* Quick shortcut bar & bidirectional clipboard transfer */}
-      {!minimized && phase === 'live' && (
-        <ScreenQuickRow
-          platform={sources?.platform ?? 'darwin'}
-          onSendKey={sendQuickKey}
-          onClipboardPaste={handleClipboardPaste}
-          onClipboardRead={handleClipboardRead}
-        />
+      {!minimized && (
+        <div
+          ref={bottomBarRef}
+          data-enso="screen-bottom-bar"
+          inert={bottomBarHidden}
+          style={{
+            paddingBottom: bottomEdge,
+            paddingLeft: safeInsets.left,
+            paddingRight: safeInsets.right,
+          }}
+          className={cn(
+            'absolute inset-x-0 bottom-0 z-10 bg-black',
+            toolbarMotion,
+            toolbarsMoving && 'pointer-events-none',
+            bottomBarHidden && 'invisible translate-y-full opacity-0'
+          )}
+        >
+          {/* Quick shortcut bar & bidirectional clipboard transfer */}
+          {phase === 'live' && (
+            <div className={cn(toolbarsCollapsed && keyboardOpen && 'hidden')}>
+              <ScreenQuickRow
+                platform={sources?.platform ?? 'darwin'}
+                onSendKey={sendQuickKey}
+                onClipboardPaste={handleClipboardPaste}
+                onClipboardRead={handleClipboardRead}
+              />
+            </div>
+          )}
+
+          {/* Real-time live keyboard accessory bar (mobile soft keyboard sentinel + modifier strip) */}
+          {keyboardOpen && (
+            <ScreenLiveKeyboard
+              modifiers={modifiers}
+              onToggleModifier={toggleModifier}
+              onClearModifiers={clearModifiers}
+              onSendInput={sendInput}
+              onSendSpecialKey={sendSpecialKey}
+            />
+          )}
+        </div>
       )}
 
-      {/* Real-time live keyboard accessory bar (mobile soft keyboard sentinel + modifier strip) */}
-      {!minimized && keyboardOpen && (
-        <ScreenLiveKeyboard
-          modifiers={modifiers}
-          onToggleModifier={toggleModifier}
-          onClearModifiers={clearModifiers}
-          onSendInput={sendInput}
-          onSendSpecialKey={sendSpecialKey}
+      {!minimized && toolbarsCollapsed && (
+        <ScreenToolbarHandle
+          insets={stageInsets}
+          screen={safeArea.screen}
+          onShow={() => setToolbars(false)}
+          onToastClearance={setToastClearance}
         />
       )}
       {/* Offscreen video element for JPEG-mode OS picture-in-picture bridge */}

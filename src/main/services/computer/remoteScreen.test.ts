@@ -20,7 +20,11 @@ import {
   type RemoteScreenControllerDeps,
   type RemoteScreenSink,
 } from './remoteScreenController';
-import { createWindowFitManager, type WindowFitLedger } from './remoteScreenWindowFit';
+import {
+  createWindowFitManager,
+  WindowBoundsError,
+  type WindowFitLedger,
+} from './remoteScreenWindowFit';
 import type { VirtualDisplayManager } from './virtualDisplayManager';
 import { virtualDisplayQuitDrainStep } from './virtualDisplayQuitDrain';
 
@@ -1611,6 +1615,65 @@ describe('RemoteScreenController', () => {
       path: '/Applications/Vault.app',
     });
     expect((await h.controller.fitWindow(1, started.sessionId, FIT_101)).ok).toBe(false);
+  });
+
+  it('refits for a new shape without zooming again, and reports why fit or restore failed', async () => {
+    const { manager, setBounds, chords } = fakeFitManager();
+    const h = makeHarness({ windowFitManager: manager });
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    const fit = (aspectHeight: number) =>
+      h.controller.fitWindow(1, started.sessionId, { ...FIT_101, aspectHeight });
+
+    const first = await fit(16);
+    const second = await fit(20);
+    if (!first.ok || !second.ok) throw new Error('fit failed');
+    expect(second.width).toBeLessThan(first.width);
+    expect(chords).toEqual([['cmd', '=']]);
+
+    setBounds.mockRejectedValueOnce(new WindowBoundsError('fullscreen'));
+    expect(await fit(18)).toMatchObject({ ok: false, reason: 'fullscreen' });
+    setBounds.mockRejectedValueOnce(new WindowBoundsError('unresponsive'));
+    expect(await h.controller.restoreWindows(1, started.sessionId)).toMatchObject({
+      ok: false,
+      reason: 'unresponsive',
+    });
+    expect(await h.controller.restoreWindows(1, started.sessionId)).toEqual({ ok: true });
+    expect(setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ windowId: '101' }), {
+      x: 100,
+      y: 200,
+      width: 1000,
+      height: 600,
+    });
+    expect(chords).toEqual([
+      ['cmd', '='],
+      ['cmd', '-'],
+    ]);
+    expect(
+      await h.controller.fitWindow(1, started.sessionId, { ...FIT_101, sourceId: 'window:404' })
+    ).toMatchObject({ ok: false, reason: 'closed' });
+  });
+
+  it('reports a window it could not put back even when the shown one was restored', async () => {
+    const { manager, setBounds } = fakeFitManager();
+    const h = makeHarness({ windowFitManager: manager });
+    const [win] = await h.backend.windows();
+    vi.mocked(h.backend.windows).mockResolvedValue([win, { ...win, id: '102' }]);
+    const started = await h.controller.start(
+      1,
+      { ...DEFAULT_START, sourceId: 'window:102' },
+      h.sink
+    );
+    if (!started.ok) throw new Error(started.error);
+    await h.controller.fitWindow(1, started.sessionId, FIT_101);
+    setBounds.mockRejectedValueOnce(new WindowBoundsError('unresponsive'));
+    await h.controller.fitWindow(1, started.sessionId, { ...FIT_101, sourceId: 'window:102' });
+    setBounds.mockRejectedValueOnce(new WindowBoundsError('unresponsive'));
+    expect(await h.controller.restoreWindows(1, started.sessionId)).toEqual({
+      ok: true,
+      incomplete: 'unresponsive',
+    });
+    expect(await h.controller.restoreWindows(1, started.sessionId)).toEqual({ ok: true });
   });
 
   it('refuses window fit on hosts that cannot move windows, without sending anything', async () => {
