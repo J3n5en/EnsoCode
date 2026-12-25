@@ -341,4 +341,40 @@ describe('SharedPluginHost', () => {
     expect(slotB.running).toBe(true);
     expect(host.processRunning).toBe(true);
   });
+
+  it('forwards host-log frames to onHostLog callback', async () => {
+    const workers: FakeSharedWorker[] = [];
+    const hostLogs: Array<{ level: string; message: string }> = [];
+    const host = new SharedPluginHost({
+      fork: () => {
+        const w = new FakeSharedWorker();
+        workers.push(w);
+        queueMicrotask(() => w.emit('spawn'));
+        return w;
+      },
+      hostPath: '/fake/host.js',
+      env: {},
+      onHostLog: (level, message) => hostLogs.push({ level, message }),
+    });
+    const slot = host.createSlot({
+      init: { pluginId: 'acme.a', pluginRoot: '/a', main: 'main.mjs', dataDir: '/data/a' },
+      handleHostCall: async () => null,
+      onExit: () => {},
+      resident: true,
+    });
+    const p = slot.ready();
+    await Promise.resolve();
+    await Promise.resolve();
+    const w = workers[0]!;
+    w.reply({ t: 'mux', pluginId: slot.slotId, frame: { t: 'ready', registered: emptyReg } });
+    await p;
+
+    w.reply({ t: 'host-log', level: 'error', message: 'acme.a: stale timer boom' });
+    w.reply({ t: 'host-log', level: 'warn', message: 'unattributed warning' });
+
+    expect(hostLogs).toEqual([
+      { level: 'error', message: 'acme.a: stale timer boom' },
+      { level: 'warn', message: 'unattributed warning' },
+    ]);
+  });
 });

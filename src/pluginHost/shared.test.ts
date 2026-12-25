@@ -53,8 +53,8 @@ function createHarness() {
       exitCode = code;
     },
   };
-  captureSharedConsole(fakeConsole, scope, transport.send);
   const host = runSharedPluginHost(transport, scope);
+  captureSharedConsole(fakeConsole, scope, transport.send, (key) => host.isGenerationActive(key));
   const deliver = (msg: MainToSharedPluginHost) => listener?.(msg);
   const waitFor = async <T extends SharedPluginHostToMain>(
     predicate: (m: SharedPluginHostToMain) => m is T
@@ -164,9 +164,34 @@ describe('runSharedPluginHost', () => {
     expect(h.getExitCode()).toBe(0);
   });
 
-  it('attributes console logs to active pluginId via AsyncLocalStorage', () => {
+  it('attributes console logs to active pluginId and routes exited generation logs to host-log', async () => {
     const h = createHarness();
-    h.scope.run('acme.alpha', () => h.fakeConsole.info('hello from alpha'));
+    const capturedScopes: string[] = [];
+    const a = makePlugin(
+      'acme.alpha',
+      `export function activate(enso) {
+        enso.tools.register('ping', async () => ({ content: 'ok' }));
+      }`
+    );
+    h.deliver({
+      t: 'mux',
+      pluginId: 'acme.alpha',
+      frame: {
+        t: 'init',
+        pluginId: 'acme.alpha',
+        pluginRoot: a.root,
+        main: 'main.mjs',
+        dataDir: a.dataDir,
+      },
+    });
+    await h.waitFor(
+      (m): m is Extract<SharedPluginHostToMain, { t: 'mux' }> =>
+        m.t === 'mux' && m.pluginId === 'acme.alpha' && m.frame.t === 'ready'
+    );
+    // 借用生成的第一代作用域 key
+    const gen1 = 'acme.alpha\x001';
+    capturedScopes.push(gen1);
+    h.scope.run(gen1, () => h.fakeConsole.info('hello from alpha'));
     h.fakeConsole.warn('host warning');
     expect(h.sent).toContainEqual({
       t: 'mux',
@@ -177,6 +202,27 @@ describe('runSharedPluginHost', () => {
       t: 'host-log',
       level: 'warn',
       message: 'host warning',
+    });
+
+    // 停掉第一代后，遗留作用域的日志与 unhandledRejection 全部走 host-log 并带插件 id
+    h.deliver({ t: 'mux', pluginId: 'acme.alpha', frame: { t: 'shutdown' } });
+    await h.waitFor(
+      (m): m is Extract<SharedPluginHostToMain, { t: 'mux' }> =>
+        m.t === 'mux' && m.pluginId === 'acme.alpha' && m.frame.t === 'exited'
+    );
+    h.scope.run(capturedScopes[0]!, () => {
+      h.fakeConsole.info('stale console');
+      h.host.logCurrentSlot('error', 'unhandledRejection: stale');
+    });
+    expect(h.sent).toContainEqual({
+      t: 'host-log',
+      level: 'info',
+      message: 'acme.alpha: stale console',
+    });
+    expect(h.sent).toContainEqual({
+      t: 'host-log',
+      level: 'error',
+      message: 'acme.alpha: unhandledRejection: stale',
     });
   });
 
@@ -208,16 +254,20 @@ describe('runSharedPluginHost', () => {
       );
     }
 
-    // Node 在 uncaughtException 里保留抛出处的 AsyncLocalStorage 上下文
-    const contained = h.scope.run('acme.alpha', () => h.host.failCurrentSlot(new Error('boom')));
+    // Node 在 uncaughtException 里保留抛出处的 AsyncLocalStorage 世代上下文
+    const contained = h.scope.run('acme.alpha\x001', () =>
+      h.host.failCurrentSlot(new Error('boom'))
+    );
 
     expect(contained).toBe(true);
     expect(h.getExitCode()).toBeNull();
-    expect(h.sent).toContainEqual({
-      t: 'mux',
-      pluginId: 'acme.alpha',
-      frame: { t: 'exited', unexpected: true },
-    });
+    await h.waitFor(
+      (m): m is Extract<SharedPluginHostToMain, { t: 'mux' }> =>
+        m.t === 'mux' &&
+        m.pluginId === 'acme.alpha' &&
+        m.frame.t === 'exited' &&
+        m.frame.unexpected === true
+    );
     expect(
       h.sent.some(
         (m) =>
@@ -250,6 +300,152 @@ describe('runSharedPluginHost', () => {
 
     // 归不到任何槽位的异常交还给调用方整体退出
     expect(h.host.failCurrentSlot(new Error('host bug'))).toBe(false);
+  });
+
+  it('ignores stale generation errors after restart so the healthy new instance keeps running', async () => {
+    const h = createHarness();
+    const p = makePlugin(
+      'acme.restarted',
+      `export function activate(enso) {
+        enso.tools.register('ping', async () => ({ content: 'healthy' }));
+      }`
+    );
+    const startSlot = async (round: number) => {
+      h.deliver({
+        t: 'mux',
+        pluginId: 'acme.restarted',
+        frame: {
+          t: 'init',
+          pluginId: 'acme.restarted',
+          pluginRoot: p.root,
+          main: 'main.mjs',
+          dataDir: p.dataDir,
+        },
+      });
+      const deadline = Date.now() + 3000;
+      while (Date.now() < deadline) {
+        if (
+          h.sent.filter(
+            (m) => m.t === 'mux' && m.pluginId === 'acme.restarted' && m.frame.t === 'ready'
+          ).length > round
+        )
+          return;
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      throw new Error('timeout waiting ready');
+    };
+
+    await startSlot(0);
+    // 第一代崩溃退出
+    expect(
+      h.scope.run('acme.restarted\x001', () => h.host.failCurrentSlot(new Error('gen1 boom')))
+    ).toBe(true);
+    await h.waitFor(
+      (m): m is Extract<SharedPluginHostToMain, { t: 'mux' }> =>
+        m.t === 'mux' && m.pluginId === 'acme.restarted' && m.frame.t === 'exited'
+    );
+
+    // 复用同一 slotId 启动第二代健康实例
+    await startSlot(1);
+
+    // 已退出的第一代遗留定时器再次抛错：不应停掉第二代，应转入 host-log
+    expect(
+      h.scope.run('acme.restarted\x001', () =>
+        h.host.failCurrentSlot(new Error('stale timer boom'))
+      )
+    ).toBe(true);
+    expect(
+      h.sent.filter(
+        (m) => m.t === 'mux' && m.pluginId === 'acme.restarted' && m.frame.t === 'exited'
+      )
+    ).toHaveLength(1);
+    expect(
+      h.sent.some(
+        (m) =>
+          m.t === 'host-log' &&
+          m.level === 'error' &&
+          m.message.includes('acme.restarted') &&
+          m.message.includes('stale timer boom')
+      )
+    ).toBe(true);
+
+    // 第二代依然可正常处理工具调用
+    h.deliver({
+      t: 'mux',
+      pluginId: 'acme.restarted',
+      frame: {
+        t: 'call',
+        id: 'c-healthy',
+        method: 'tool.execute',
+        payload: { name: 'ping', args: {} },
+        invocationId: 'inv-healthy',
+        sessionId: null,
+        projectRoot: null,
+      },
+    });
+    const res = await h.waitFor(
+      (m): m is Extract<SharedPluginHostToMain, { t: 'mux' }> =>
+        m.t === 'mux' &&
+        m.pluginId === 'acme.restarted' &&
+        m.frame.t === 'res' &&
+        m.frame.id === 'c-healthy'
+    );
+    expect(res.frame).toEqual({
+      t: 'res',
+      id: 'c-healthy',
+      ok: true,
+      value: { content: 'healthy' },
+    });
+  });
+
+  it('calls deactivate once on crash with 500ms cap and ignores re-entrant errors during deactivate', async () => {
+    const h = createHarness();
+    const countFile = join(mkdtempSync(join(tmpdir(), 'enso-crash-deact-')), 'count.txt');
+    temps.push(join(countFile, '..'));
+    const p = makePlugin(
+      'acme.deact',
+      `import { appendFileSync } from 'node:fs';
+      export function activate() {}
+      export async function deactivate() {
+        appendFileSync(${JSON.stringify(countFile)}, '1');
+        // 模拟 deactivate 卡死超过 500ms
+        await new Promise(() => {});
+      }`
+    );
+    h.deliver({
+      t: 'mux',
+      pluginId: 'acme.deact',
+      frame: {
+        t: 'init',
+        pluginId: 'acme.deact',
+        pluginRoot: p.root,
+        main: 'main.mjs',
+        dataDir: p.dataDir,
+      },
+    });
+    await h.waitFor(
+      (m): m is Extract<SharedPluginHostToMain, { t: 'mux' }> =>
+        m.t === 'mux' && m.pluginId === 'acme.deact' && m.frame.t === 'ready'
+    );
+
+    const start = Date.now();
+    h.scope.run('acme.deact\x001', () => h.host.failCurrentSlot(new Error('first crash')));
+    // deactivate 进行中再次触发同一世代的异常：不应二次触发 crash 或 exited
+    h.scope.run('acme.deact\x001', () =>
+      h.host.failCurrentSlot(new Error('second crash in deact'))
+    );
+    await h.waitFor(
+      (m): m is Extract<SharedPluginHostToMain, { t: 'mux' }> =>
+        m.t === 'mux' && m.pluginId === 'acme.deact' && m.frame.t === 'exited'
+    );
+    const elapsed = Date.now() - start;
+    expect(elapsed).toBeGreaterThanOrEqual(450);
+    expect(elapsed).toBeLessThan(1500);
+    expect(
+      h.sent.filter((m) => m.t === 'mux' && m.pluginId === 'acme.deact' && m.frame.t === 'exited')
+    ).toHaveLength(1);
+    const { readFileSync } = await import('node:fs');
+    expect(readFileSync(countFile, 'utf8')).toBe('1');
   });
 
   it('still reaps the children of a slot that was restarted after a crash', async () => {
@@ -315,7 +511,7 @@ describe('runSharedPluginHost', () => {
         const frame = res.frame as { value: { content: string } };
         pids.push(Number(frame.value.content));
         if (round === 0) {
-          h.scope.run('acme.crashy', () => h.host.failCurrentSlot(new Error('boom')));
+          h.scope.run('acme.crashy\x001', () => h.host.failCurrentSlot(new Error('boom')));
           await until(() => !alive(pids[0]!));
           expect(alive(pids[0]!)).toBe(false);
         }

@@ -27,6 +27,8 @@ export interface SharedPluginHostDeps {
   mirrorOutput?: boolean;
   /** 所有槽位退出后，共享进程保留多久再彻底关闭；缺省 30 秒 */
   hostIdleMs?: number;
+  /** 共享宿主级日志（含已退出旧世代的遗留日志/异常） */
+  onHostLog?(level: PluginLogLevel, message: string): void;
 }
 
 export interface SharedPluginSlotDeps {
@@ -176,6 +178,12 @@ export class SharedPluginHost {
       const msg = raw as SharedPluginHostToMain;
       if (msg.t === 'mux' && typeof msg.pluginId === 'string' && isRecord(msg.frame)) {
         this.activeSlots.get(msg.pluginId)?.handleFrame(msg.frame as SharedPluginSlotToMain);
+      } else if (
+        msg.t === 'host-log' &&
+        LOG_LEVELS.includes(msg.level) &&
+        typeof msg.message === 'string'
+      ) {
+        this.deps.onHostLog?.(msg.level, msg.message);
       }
     });
     child.on('exit', () => {
