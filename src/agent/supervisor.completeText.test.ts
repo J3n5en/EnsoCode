@@ -343,7 +343,11 @@ describe('SessionSupervisor.completeText：stream 增量', () => {
 
   it('只有 provider 原始事件、还没有正文时也算有响应，不触发空闲超时', async () => {
     mocks.streamSimple.mockImplementationOnce(
-      (_model: unknown, _context: unknown, options: { onProviderStreamEvent?: () => void }) => ({
+      (
+        _model: unknown,
+        _context: unknown,
+        options: { signal: AbortSignal; onProviderStreamEvent?: () => void }
+      ) => ({
         async *[Symbol.asyncIterator]() {
           for (let i = 0; i < 3; i++) {
             await new Promise((resolve) => setTimeout(resolve, 600));
@@ -351,7 +355,7 @@ describe('SessionSupervisor.completeText：stream 增量', () => {
           }
           yield { type: 'text_delta', delta: 'ok', partial: live('ok') };
         },
-        result: async () => text('ok'),
+        result: async () => (options.signal.aborted ? text('', 'aborted') : text('ok')),
       })
     );
     supervisor.handleCommand(

@@ -8393,17 +8393,18 @@ export class SessionSupervisor {
         try {
           const resolved = await resolveBaseModelOrRefresh(runtime, candidate);
           // 默认 auto：没显式给档位或给的是 off 时按模型推理配置补（Responses 下 off 会让强制推理的模型断流）。
-          // reasoningMode=explicit 时尊重调用方显式 off，不再被模型推理配置覆盖。
+          // reasoningMode=explicit 时尊重调用方显式 off；目录标明关不掉思考的模型才保留档位。
           const requested = command.reasoning;
           const canDisableThinking = resolved.thinkingLevelMap?.off !== null;
           const explicitOff = command.reasoningMode === 'explicit' && requested === 'off';
           const reasoning =
             requested && requested !== 'off'
               ? requested
-              : explicitOff && canDisableThinking
-                ? undefined
-                : (auxiliaryReasoning(candidate) ??
-                  (canDisableThinking ? undefined : (candidate.thinkingLevel ?? 'medium')));
+              : !explicitOff
+                ? auxiliaryReasoning(candidate)
+                : canDisableThinking
+                  ? undefined
+                  : (candidate.thinkingLevel ?? 'medium');
           const model = reasoning ? withAuxiliaryAdaptiveThinking(resolved) : resolved;
           // 探测只判连通，截断也算通，不为它放大预算
           const maxTokens =

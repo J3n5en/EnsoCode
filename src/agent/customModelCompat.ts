@@ -55,11 +55,19 @@ export type CustomModelWireCompat = {
 export function resolveCustomModelCompat(
   api: ModelApiKind,
   baseUrl: string,
-  catalog?: unknown
+  catalog?: unknown,
+  canDisableThinking = true
 ): CustomModelWireCompat | undefined {
   if (api !== 'openai-completions') return undefined;
   const fromCatalog = pickCatalogCompat(catalog);
-  if (isBailianBaseUrl(baseUrl)) return { ...fromCatalog, ...BAILIAN_COMPAT };
+  if (isBailianBaseUrl(baseUrl)) {
+    return {
+      ...fromCatalog,
+      ...BAILIAN_COMPAT,
+      // qwen 格式没带档位时会发 enable_thinking:false，百炼对只能思考的模型返回 400
+      ...(canDisableThinking ? {} : { thinkingFormat: 'openai' }),
+    };
+  }
   if (leavesDetectCompat(baseUrl)) return fromCatalog;
   return { supportsDeveloperRole: false, ...fromCatalog };
 }

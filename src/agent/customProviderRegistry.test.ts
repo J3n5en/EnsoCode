@@ -381,7 +381,7 @@ describe('百炼端点的思考开关', () => {
     let payload: unknown;
     await openaiStreamSimple(
       { ...config.models[0], api: 'openai-completions', provider: 'bailian', baseUrl } as never,
-      { messages: [{ role: 'user', content: 'hi', timestamp: 1 }] },
+      { messages: [{ role: 'user', content: 'hi', timestamp: 1 }] } as never,
       {
         apiKey: 'sk-fixture',
         onPayload: (value) => {
