@@ -2092,6 +2092,14 @@ export const zhTranslations: Record<string, string> = {
   'System reminders': '系统提醒',
   'Message will queue until this round finishes…': '消息将排队,本轮结束后发送…',
   'Message will queue until the approval is resolved…': '消息将排队,审批结束后发送…',
+  'Type to redirect this approval (denies pending action)…':
+    '输入内容以重定向当前审批（将拒绝待审批动作）…',
+  'Queue after approval': '审批后排队',
+  'Queue message to send after approval is resolved': '将消息加入队列，等待当前审批结束后发送',
+  'Redirect approval': '重定向审批',
+  'Redirect approval (denies pending action)': '重定向审批（拒绝当前待审批动作）',
+  'Wait a moment before redirecting approval': '请稍候再重定向审批',
+  'Wait a moment before redirecting the new approval': '请稍候再重定向刚弹出的审批',
   'Press {{key}} to steer the next queued message into this round…':
     '按 {{key}} 将下一条排队消息插入本轮…',
   Queued: '排队',
@@ -2106,6 +2114,9 @@ export const zhTranslations: Record<string, string> = {
   Edit: '编辑',
   'Send now': '立即发送',
   'Queued — sends after the approval is resolved': '已排队，审批结束后发送',
+  'Queued after approval — new messages redirect unless queued':
+    '已排队等待审批结束后发送，直接发送新消息会重定向当前审批',
+  'Redirect approval and send now': '重定向审批并立即发送',
   'Interrupt and send now': '打断并立即发送',
   Remove: '移除',
   'Agent types': '子代理类型',
