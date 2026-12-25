@@ -23,6 +23,7 @@ import {
 } from 'react';
 import { type TFunction, useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { isImeKeyEvent } from './ScreenLiveKeyboard';
 
 export interface ScreenQuickRowProps {
   platform: string; // 'darwin' | 'win32' | 'linux' | ...
@@ -276,7 +277,7 @@ export function ScreenQuickRow({
 
   const handleFallbackKeyDown = useCallback(
     (ev: ReactKeyboardEvent<HTMLTextAreaElement>) => {
-      if (ev.key === 'Enter' && !ev.shiftKey) {
+      if (ev.key === 'Enter' && !ev.shiftKey && !isImeKeyEvent(ev.nativeEvent)) {
         ev.preventDefault();
         void handleFallbackSubmit();
       }

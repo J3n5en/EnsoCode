@@ -303,40 +303,51 @@ function captureHtml(): string {
     }
   };
 
+  /** 重开采集流并换下旧流；全部成功后才记住新源，失败时旧流原样保留 */
+  async function replaceStream(mediaSourceId, activeId) {
+    const next = await openDesktopStream(mediaSourceId, opts.maxWidth, opts.maxHeight, opts.fps);
+    const newTrack = next.getVideoTracks()[0];
+    if (sessionId === activeId && videoSender && newTrack) {
+      await videoSender.replaceTrack(newTrack).catch(() => {});
+    }
+    // 等待期间会话可能已停止，此时接上新流会让屏幕继续被采集
+    if (sessionId !== activeId) {
+      for (const t of next.getTracks()) t.stop();
+      throw new Error('stale-session');
+    }
+    const prev = stream;
+    stream = next;
+    currentMediaSourceId = mediaSourceId;
+    attachTrackEnded(next, activeId);
+    video.srcObject = next;
+    await video.play().catch(() => {});
+    if (prev) {
+      for (const t of prev.getTracks()) {
+        try { t.stop(); } catch {}
+      }
+    }
+  }
+
+  function captureWhenReady() {
+    if (webrtcConnected) return;
+    if (video.readyState >= 2) captureJpeg(true);
+    else video.addEventListener('loadeddata', () => captureJpeg(true), { once: true });
+  }
+
   window.__switchSource = async (mediaSourceId, maxWidth, maxHeight) => {
     if (!sessionId) return { ok: false, error: 'no-active-session' };
     const activeId = sessionId;
-    currentMediaSourceId = mediaSourceId;
     opts.maxWidth = maxWidth;
     opts.maxHeight = maxHeight;
     try {
-      const next = await openDesktopStream(mediaSourceId, maxWidth, maxHeight, opts.fps);
-      if (sessionId !== activeId) {
-        for (const t of next.getTracks()) t.stop();
-        return { ok: false, error: 'stale-session' };
-      }
-      const newTrack = next.getVideoTracks()[0];
-      if (videoSender && newTrack) {
-        await videoSender.replaceTrack(newTrack).catch(() => {});
-      }
-      const prev = stream;
-      stream = next;
-      attachTrackEnded(next, activeId);
-      video.srcObject = next;
-      await video.play().catch(() => {});
-      if (prev) {
-        for (const t of prev.getTracks()) {
-          try { t.stop(); } catch {}
-        }
-      }
-      if (!webrtcConnected) {
-        if (video.readyState >= 2) captureJpeg(true);
-        else video.addEventListener('loadeddata', () => captureJpeg(true), { once: true });
-      }
+      await replaceStream(mediaSourceId, activeId);
+      captureWhenReady();
       return { ok: true };
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
-      pushSignal({ kind: 'error', sessionId: activeId, code: 'switch-failed', message });
+      if (sessionId === activeId) {
+        pushSignal({ kind: 'error', sessionId: activeId, code: 'switch-failed', message });
+      }
       return { ok: false, error: message };
     }
   };
@@ -344,6 +355,7 @@ function captureHtml(): string {
   window.__updateOptions = async (nextOpts) => {
     if (!sessionId) return { ok: false, error: 'no-active-session' };
     const activeId = sessionId;
+    const prevOpts = opts;
     const resolutionChanged =
       nextOpts.maxWidth !== opts.maxWidth || nextOpts.maxHeight !== opts.maxHeight;
     const fpsIncreased = nextOpts.fps > opts.fps && nextOpts.fps > 30;
@@ -353,43 +365,18 @@ function captureHtml(): string {
       fps: nextOpts.fps,
       quality: Math.min(0.95, Math.max(0.2, nextOpts.quality / 100)),
     };
-    restartLoop();
     if ((resolutionChanged || fpsIncreased) && currentMediaSourceId) {
       try {
-        const next = await openDesktopStream(
-          currentMediaSourceId,
-          opts.maxWidth,
-          opts.maxHeight,
-          opts.fps
-        );
-        if (sessionId !== activeId) {
-          for (const t of next.getTracks()) t.stop();
-          return { ok: false, error: 'stale-session' };
-        }
-        const newTrack = next.getVideoTracks()[0];
-        if (videoSender && newTrack) {
-          await videoSender.replaceTrack(newTrack).catch(() => {});
-        }
-        const prev = stream;
-        stream = next;
-        attachTrackEnded(next, activeId);
-        video.srcObject = next;
-        await video.play().catch(() => {});
-        if (prev) {
-          for (const t of prev.getTracks()) {
-            try { t.stop(); } catch {}
-          }
-        }
+        await replaceStream(currentMediaSourceId, activeId);
       } catch (err) {
+        if (sessionId === activeId) opts = prevOpts;
         const message = err && err.message ? err.message : String(err);
         return { ok: false, error: message };
       }
     }
+    restartLoop();
     await applySenderParams();
-    if (!webrtcConnected) {
-      if (video.readyState >= 2) captureJpeg(true);
-      else video.addEventListener('loadeddata', () => captureJpeg(true), { once: true });
-    }
+    captureWhenReady();
     return { ok: true };
   };
 

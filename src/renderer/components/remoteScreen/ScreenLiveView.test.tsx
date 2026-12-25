@@ -681,18 +681,28 @@ describe('ScreenLiveView', () => {
     }
   });
 
+<<<<<<< HEAD
   it('supports touch inertia scroll mode and Snug App Library window fit / launch actions', async () => {
+=======
+  async function mountLive() {
+>>>>>>> origin/main
     const mock = makeMockApi();
     window.electronAPI = {
       remoteScreen: mock.api,
     } as unknown as Window['electronAPI'];
+<<<<<<< HEAD
 
+=======
+>>>>>>> origin/main
     mount();
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
     });
+<<<<<<< HEAD
 
+=======
+>>>>>>> origin/main
     const stage = container.querySelector('[data-enso="screen-stage"]') as HTMLDivElement;
     vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
       left: 0,
@@ -705,6 +715,7 @@ describe('ScreenLiveView', () => {
       y: 0,
       toJSON: () => ({}),
     });
+<<<<<<< HEAD
 
     // Enable touch scroll mode -> single-finger swipe emits scroll instead of drag
     const touchToggle = container.querySelector(
@@ -746,5 +757,92 @@ describe('ScreenLiveView', () => {
       'sess-1',
       expect.objectContaining({ sourceId: 'window:42' })
     );
+=======
+    return { mock, stage };
+  }
+
+  it('pans by the finger distance, so a later tap lands on the point under the finger', async () => {
+    localStorage.setItem('enso-remote-screen-scale-mode', 'fill');
+    const { mock, stage } = await mountLive();
+    const fire = (type: string, clientX: number) =>
+      act(() => {
+        stage.dispatchEvent(new MouseEvent(type, { clientX, clientY: 400, bubbles: true }));
+      });
+    // 1280×720 铺满 400×800：渲染宽 1422.2，左右各可平移 511
+    fire('pointerdown', 200);
+    fire('pointermove', 250);
+    fire('pointerup', 250);
+    fire('pointerdown', 200);
+    fire('pointerup', 200);
+    expect(mock.inputs).toEqual([
+      { kind: 'tap', fx: expect.closeTo(0.5 - 50 / 1422.2, 3), fy: 0.5 },
+    ]);
+  });
+
+  it('blocks the browser page zoom while Ctrl+wheel zooms the picture', async () => {
+    const { stage } = await mountLive();
+    const wheel = (init: WheelEventInit) => {
+      const ev = new WheelEvent('wheel', {
+        clientX: 200,
+        clientY: 400,
+        deltaY: -100,
+        bubbles: true,
+        cancelable: true,
+        ...init,
+      });
+      act(() => {
+        stage.dispatchEvent(ev);
+      });
+      return ev;
+    };
+    expect(wheel({ ctrlKey: true }).defaultPrevented).toBe(true);
+    expect(container.querySelector('[data-enso="screen-zoom-badge"]')?.textContent).toBe('1.5×');
+  });
+
+  it('keeps system PiP live when the stream upgrades from JPEG to WebRTC', async () => {
+    const jpegStream = { getTracks: () => [] } as unknown as MediaStream;
+    const proto = HTMLCanvasElement.prototype as unknown as {
+      captureStream?: () => MediaStream;
+    };
+    proto.captureStream = () => jpegStream;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+    Object.defineProperty(document, 'pictureInPictureEnabled', { configurable: true, value: true });
+    const origReq = HTMLVideoElement.prototype.requestPictureInPicture;
+    HTMLVideoElement.prototype.requestPictureInPicture = vi.fn(
+      async () => ({}) as PictureInPictureWindow
+    );
+    try {
+      const { mock } = await mountLive();
+      await act(async () => {
+        (container.querySelector('[data-enso="screen-system-pip"]') as HTMLButtonElement).click();
+        await Promise.resolve();
+      });
+      const pip = container.querySelector('[data-enso="screen-pip-video"]') as HTMLVideoElement;
+      const main = container.querySelector('[data-enso="screen-video-layer"]') as HTMLVideoElement;
+      expect(pip.srcObject).toBe(jpegStream);
+
+      await act(async () => {
+        mock.emitEvent({ kind: 'webrtc-offer', sessionId: 'sess-1', sdp: 'v=0-offer' });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      act(() => {
+        FakePeerConnection.instances[0]?.emitTrack();
+        main.dispatchEvent(new Event('playing'));
+      });
+      expect(main.srcObject).not.toBeNull();
+      expect(pip.srcObject).toBe(main.srcObject);
+
+      act(() => FakePeerConnection.instances[0]?.failIce());
+      expect(pip.srcObject).toBe(jpegStream);
+    } finally {
+      HTMLVideoElement.prototype.requestPictureInPicture = origReq;
+      delete proto.captureStream;
+      Object.defineProperty(document, 'pictureInPictureEnabled', {
+        configurable: true,
+        value: undefined,
+      });
+    }
+>>>>>>> origin/main
   });
 });

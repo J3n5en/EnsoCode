@@ -7,6 +7,7 @@ import {
   useSensor,
   useSensors,
 } from '@dnd-kit/core';
+import { isMissingHandlerError } from '@shared/computer/remoteScreen';
 import { motion, useMotionValue, useTransform } from 'framer-motion';
 import {
   FoldHorizontal,
@@ -794,8 +795,8 @@ export default function App() {
       .then((list) => {
         if (!cancelled) setRemoteScreenSupported(list?.supported !== false);
       })
-      .catch(() => {
-        if (!cancelled) setRemoteScreenSupported(false);
+      .catch((error) => {
+        if (!cancelled && isMissingHandlerError(error)) setRemoteScreenSupported(false);
       });
     return () => {
       cancelled = true;

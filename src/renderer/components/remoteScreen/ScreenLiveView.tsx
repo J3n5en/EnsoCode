@@ -1,5 +1,6 @@
 import {
   clamp01,
+  isMissingHandlerError,
   parseRemoteScreenQualityOptions,
   REMOTE_SCREEN_DEFAULTS,
   REMOTE_SCREEN_QUALITY_PRESETS,
@@ -641,8 +642,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       return { ok: true as const, list };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const unsupported = /no handler registered/i.test(msg);
-      return { ok: false as const, unsupported, error: msg };
+      return { ok: false as const, unsupported: isMissingHandlerError(err), error: msg };
     }
   }, [api]);
 
@@ -951,6 +951,29 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+
+  // React 把 wheel 注册成 passive，onWheel 里 preventDefault 无效；整页缩放只能用原生监听拦
+  useEffect(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const blockPageZoom = (ev: WheelEvent) => {
+      if (ev.ctrlKey || ev.metaKey) ev.preventDefault();
+    };
+    el.addEventListener('wheel', blockPageZoom, { passive: false });
+    return () => el.removeEventListener('wheel', blockPageZoom);
+  }, []);
+
+  // 桌面端升到 WebRTC 后不再发 JPEG，画中画要跟着换源，否则一直停在旧画面
+  useEffect(() => {
+    const pip = pipVideoRef.current;
+    const bridge = jpegPipBridgeRef.current;
+    if (!pip || !bridge) return;
+    const next =
+      mode === 'webrtc' ? videoRef.current?.srcObject : bridge.ensureStream(imgRef.current, 0, 0);
+    if (!next || pip.srcObject === next) return;
+    pip.srcObject = next;
+    void pip.play().catch(() => undefined);
+  }, [mode]);
 
   const contentDims = useMemo(() => {
     if (mode === 'webrtc' && videoSize && videoSize.width > 0 && videoSize.height > 0) {
@@ -1563,12 +1586,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setTransform((prev) =>
           applyPanDelta(
             prev,
+            dx,
+            dy,
             rect.width,
             rect.height,
             contentDims.width,
-            contentDims.height,
-            dx,
-            dy
+            contentDims.height
           )
         );
         return;
@@ -1756,7 +1779,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       const rect = stageRef.current?.getBoundingClientRect();
       if (!rect) return;
       if (ev.ctrlKey || ev.metaKey) {
-        ev.preventDefault();
         const factor = Math.exp(-ev.deltaY * 0.004);
         const next = applyPinchGesture({
           startTransform: transformRef.current,

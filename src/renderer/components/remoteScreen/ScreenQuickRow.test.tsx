@@ -415,4 +415,31 @@ describe('ScreenQuickRow', () => {
       'Desktop clipboard is empty'
     );
   });
+
+  it('does not submit the paste draft when Enter confirms an IME candidate', async () => {
+    mockClipboard(undefined);
+    const { onClipboardPaste } = renderRow();
+    await act(async () => {
+      (
+        container.querySelector('[data-enso="screen-clipboard-paste"]') as HTMLButtonElement
+      ).click();
+    });
+    const input = container.querySelector(
+      '[data-enso="screen-clipboard-fallback-input"]'
+    ) as HTMLTextAreaElement;
+    act(() => setTextareaValue(input, '你好'));
+    await act(async () => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true })
+      );
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true })
+      );
+    });
+    expect(onClipboardPaste).not.toHaveBeenCalled();
+    await act(async () => {
+      input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+    });
+    expect(onClipboardPaste).toHaveBeenCalledWith('你好', true);
+  });
 });
