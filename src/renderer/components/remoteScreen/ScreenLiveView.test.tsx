@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+
+import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import type {
   RemoteScreenEvent,
   RemoteScreenFrame,
@@ -940,6 +943,97 @@ describe('ScreenLiveView', () => {
       { kind: 'tap', fx: expect.closeTo(0.5 - 50 / 1422.2, 3), fy: 0.5 },
     ]);
   });
+
+  /** jsdom 不排版：按真实 preflight 的级联结果算出画面最终宽度 */
+  function paintedWidth(el: HTMLElement, containerWidth: number): number {
+    const style = getComputedStyle(el);
+    const cap = style.maxWidth.endsWith('%')
+      ? (Number.parseFloat(style.maxWidth) / 100) * containerWidth
+      : Number.POSITIVE_INFINITY;
+    return Math.min(Number.parseFloat(style.width), cap);
+  }
+
+  async function mountMeasured() {
+    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);
+    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 400, 800)
+    );
+    const { mock, stage } = await mountLive();
+    const frame = (seq: number, width: number, height: number) =>
+      act(() => {
+        mock.emitFrame({
+          sessionId: 'sess-1',
+          seq,
+          sourceId: 'display:1',
+          mimeType: 'image/jpeg',
+          data: 'AAAA',
+          width,
+          height,
+          ts: seq,
+        });
+        container
+          .querySelector('[data-enso="screen-jpeg-layer"]')
+          ?.dispatchEvent(new Event('load'));
+      });
+    frame(1, 1600, 900);
+    const zoomBy = (factor: number) =>
+      act(() => {
+        stage.dispatchEvent(
+          new WheelEvent('wheel', {
+            clientX: 200,
+            clientY: 400,
+            deltaY: -Math.log(factor) / 0.004,
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      });
+    return { frame, zoomBy };
+  }
+
+  it('really paints the picture at the zoom it reports, for both JPEG and video', async () => {
+    const preflight = document.createElement('style');
+    preflight.textContent = readFileSync(
+      createRequire(import.meta.url).resolve('tailwindcss/preflight.css'),
+      'utf8'
+    );
+    document.head.appendChild(preflight);
+    try {
+      const { zoomBy } = await mountMeasured();
+      const layers = ['screen-jpeg-layer', 'screen-video-layer'].map(
+        (name) => container.querySelector(`[data-enso="${name}"]`) as HTMLElement
+      );
+      for (const el of layers) expect(paintedWidth(el, 400)).toBeCloseTo(400, 3);
+      zoomBy(3);
+      expect(container.querySelector('[data-enso="screen-zoom-badge"]')?.textContent).toBe('3.0×');
+      for (const el of layers) expect(paintedWidth(el, 400)).toBeCloseTo(1200, 3);
+    } finally {
+      preflight.remove();
+    }
+  });
+
+  it.each(['fit', 'original'])(
+    'keeps the %s picture the same size when the stream resolution changes',
+    async (scaleMode) => {
+      localStorage.setItem('enso-remote-screen-scale-mode', scaleMode);
+      const { frame, zoomBy } = await mountMeasured();
+      zoomBy(4);
+      const size = () => {
+        const { width, height } = getComputedStyle(
+          container.querySelector('[data-enso="screen-jpeg-layer"]') as HTMLElement
+        );
+        return [Number.parseFloat(width), Number.parseFloat(height)];
+      };
+      const before = size();
+      // 编码尺寸对齐到偶数或 16 的倍数，长宽比会差一点
+      frame(2, 800, 448);
+      const after = size();
+      expect(after[0]).toBeCloseTo(before[0], 3);
+      expect(after[1]).toBeCloseTo(before[1], 3);
+    }
+  );
 
   it('tells the phone user when the desktop refuses or loses a tap', async () => {
     addToast.mockClear();
