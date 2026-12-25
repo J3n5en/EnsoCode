@@ -29,6 +29,7 @@ import type {
   RemoteScreenFitWindowResult,
   RemoteScreenFrame,
   RemoteScreenInputCommand,
+  RemoteScreenInputResult,
   RemoteScreenQualityOptions,
   RemoteScreenSignalToHost,
   RemoteScreenSimpleResult,
@@ -2700,7 +2701,7 @@ const electronAPI = {
     input: (
       sessionId: string,
       command: RemoteScreenInputCommand
-    ): Promise<RemoteScreenSimpleResult> =>
+    ): Promise<RemoteScreenInputResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_INPUT, sessionId, command),
     signal: (signal: RemoteScreenSignalToHost): Promise<RemoteScreenSimpleResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, signal),

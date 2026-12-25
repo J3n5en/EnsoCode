@@ -14,6 +14,7 @@ import {
   type RemoteScreenFitWindowResult,
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
+  type RemoteScreenInputResult,
   type RemoteScreenQualityOptions,
   type RemoteScreenSignalToHost,
   type RemoteScreenSimpleResult,
@@ -29,7 +30,11 @@ import {
   type SourceRect,
 } from '@shared/computer/remoteScreen';
 import type { ComputerWindowInfo } from '@shared/computer/types';
-import { assertWindowOwnerAllowed, matchSensitiveTarget } from './appAuthorization';
+import {
+  assertWindowOwnerAllowed,
+  matchSensitiveTarget,
+  SensitiveTargetError,
+} from './appAuthorization';
 import type { DesktopBackend } from './backend';
 import { pointerPlacement } from './pointerPlacement';
 import {
@@ -102,6 +107,8 @@ interface ActiveSession {
   sink: RemoteScreenSink;
   mode: 'jpeg' | 'webrtc';
   inputTail: Promise<void>;
+  /** 同一原因连续被拒只记一次日志 */
+  lastInputError?: string;
   /** 切源与调画质都会重开采集流，必须逐个执行，否则后完成的会把旧源换回来 */
   captureTail: Promise<unknown>;
   idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -978,7 +985,7 @@ export class RemoteScreenController {
     viewerId: number,
     sessionId: string,
     command: RemoteScreenInputCommand
-  ): Promise<RemoteScreenSimpleResult> {
+  ): Promise<RemoteScreenInputResult> {
     const session = this.active;
     if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
       return { ok: false, error: 'No matching active remote screen session.' };
@@ -989,7 +996,7 @@ export class RemoteScreenController {
     }
     this.resetIdleTimer(session);
 
-    let outcome: RemoteScreenSimpleResult = { ok: true };
+    let outcome: RemoteScreenInputResult = { ok: true };
     const run = session.inputTail.then(async () => {
       if (this.active !== session) {
         outcome = { ok: false, error: 'Session closed.' };
@@ -1002,8 +1009,18 @@ export class RemoteScreenController {
       }
       try {
         await this.dispatchInput(session, command);
+        session.lastInputError = undefined;
       } catch (error) {
-        outcome = { ok: false, error: error instanceof Error ? error.message : String(error) };
+        const message = error instanceof Error ? error.message : String(error);
+        outcome = {
+          ok: false,
+          error: message,
+          ...(error instanceof SensitiveTargetError ? { code: 'sensitive-target' as const } : {}),
+        };
+        if (session.lastInputError !== message) {
+          session.lastInputError = message;
+          console.warn(`[remote-screen] ${command.kind} rejected: ${message}`);
+        }
       }
     });
     session.inputTail = run.catch(() => undefined);
@@ -1534,6 +1551,10 @@ export class RemoteScreenController {
     }
   }
 
+  /**
+   * 真人远程控屏可以操作 EnsoCode 自己，所以这里不看进程是不是自己；
+   * 只拦密码管理器、钥匙串与系统密码框。系统密码框浮在普通窗口之上、不在 windows() 里，要另查。
+   */
   private async assertTargetsAllowed(points: Array<{ x: number; y: number }>): Promise<void> {
     const backend = this.deps.getBackend();
     const caps = await backend.capabilities();
@@ -1545,12 +1566,12 @@ export class RemoteScreenController {
       const top = point
         ? windows.find((item) => this.pointInside(item, point) && !this.isBannerWindow(item))
         : windows.find((item) => item.focused && !this.isBannerWindow(item));
-      if (top?.pid === process.pid) throw new Error('Refusing remote input into EnsoCode.');
-      if (top) {
-        try {
-          assertWindowOwnerAllowed({ app: top.app, title: top.title });
-        } catch (error) {
-          throw new Error(error instanceof Error ? error.message : 'Sensitive target');
+      if (top) assertWindowOwnerAllowed({ app: top.app, title: top.title });
+      for (const overlay of (await backend.overlayApps?.(point)) ?? []) {
+        const blocked = matchSensitiveTarget(overlay);
+        // 打字没有落点：密码管理器常驻的菜单栏图标不算，系统密码框在屏幕上就不送
+        if (blocked && (point || blocked.category === 'system-security')) {
+          throw new SensitiveTargetError(overlay, blocked);
         }
       }
       if (!backend.appForDesktopInput) {
@@ -1562,9 +1583,8 @@ export class RemoteScreenController {
         if (darwin) throw new Error('Cannot tell which app would receive this input.');
         continue;
       }
-      if (app.pid === process.pid) throw new Error('Refusing remote input into EnsoCode.');
       const blocked = matchSensitiveTarget(app);
-      if (blocked) throw new Error(`Blocked remote input to ${app.name}: ${blocked.reason}`);
+      if (blocked) throw new SensitiveTargetError(app, blocked);
     }
   }
 

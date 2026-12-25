@@ -929,7 +929,7 @@ describe('ScreenLiveView', () => {
         for (const type of ['pointerdown', 'pointerup']) {
           stage.dispatchEvent(new MouseEvent(type, { clientX: 200, clientY: 400, bubbles: true }));
         }
-        await vi.advanceTimersByTimeAsync(400);
+        await Promise.resolve();
       });
     };
     mock.api.input.mockResolvedValue({
