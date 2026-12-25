@@ -1,9 +1,6 @@
-import type {
-  MemoryV2DreamProgress,
-  MemoryV2MigrationStatus,
-  MemoryV2Stats,
-} from '@shared/memory/v2';
-import { FolderOpen, Loader2, Radar, Sparkles, Trash2 } from 'lucide-react';
+import type { MemoryV2StatsWithTrust } from '@shared/memory/trust';
+import type { MemoryV2DreamProgress, MemoryV2MigrationStatus } from '@shared/memory/v2';
+import { AlertTriangle, FolderOpen, Loader2, Radar, Sparkles, Trash2 } from 'lucide-react';
 import * as React from 'react';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { MODEL_PICKER_FORM_TRIGGER_CLASS, ModelPicker } from '@/components/chat/ModelPicker';
@@ -80,7 +77,7 @@ export function MemorySettings({
   const modelCandidates = useOneShotProviders();
 
   const memoryEnabled = !disabledBuiltinTools.includes('memory');
-  const [stats, setStats] = React.useState<MemoryV2Stats | null>(null);
+  const [stats, setStats] = React.useState<MemoryV2StatsWithTrust | null>(null);
   const [migration, setMigration] = React.useState<MemoryV2MigrationStatus | null>(null);
   const [dreamBusyMode, setDreamBusyMode] = React.useState<'fast' | 'deep' | null>(null);
   const deepDreamProgress = stats?.dreamProgress?.mode === 'deep' ? stats.dreamProgress : null;
@@ -195,6 +192,15 @@ export function MemorySettings({
       setCleaningModels(false);
     }
   };
+
+  const handleFocusDistillModel = () => {
+    const row = document.querySelector<HTMLElement>('[data-row-id="memory.distillation-model"]');
+    row?.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+    const trigger = row?.querySelector<HTMLButtonElement>('button');
+    trigger?.focus();
+  };
+
+  const failedDreamRun = stats?.lastDreamRun && !stats.lastDreamRun.ok ? stats.lastDreamRun : null;
 
   const distillProvider = distillModel
     ? modelCandidates.find((p) => p.id === distillModel.providerId)
@@ -393,6 +399,46 @@ export function MemorySettings({
                 className="h-full rounded-full bg-teal-600 transition-all duration-300 dark:bg-teal-400"
                 style={{ width: `${deepDreamPct}%` }}
               />
+            </div>
+          </div>
+        )}
+
+        {failedDreamRun && !dreamBusy && (
+          <div
+            data-enso="memory-dream-failure-banner"
+            role="alert"
+            className="flex flex-wrap items-start justify-between gap-2.5 border-t border-amber-500/25 bg-amber-500/8 px-4 py-2.5 text-[12px]"
+          >
+            <div className="flex min-w-0 flex-1 items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+              <div className="min-w-0 space-y-0.5">
+                <div className="font-medium text-amber-900 dark:text-amber-200">
+                  {t('Last memory consolidation failed')}
+                </div>
+                <div className="break-words text-[11.5px] text-amber-800/90 dark:text-amber-300/90">
+                  {failedDreamRun.reason === 'no_model'
+                    ? t(
+                        'No consolidation model is configured. Pick a model below or configure a default summary model.'
+                      )
+                    : (failedDreamRun.error ?? failedDreamRun.summary)}
+                </div>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {failedDreamRun.reason === 'no_model' && (
+                <SettingsButton variant="outline" onClick={handleFocusDistillModel}>
+                  {t('Choose model')}
+                </SettingsButton>
+              )}
+              <SettingsButton
+                variant="outline"
+                disabled={!memoryEnabled || dreamBusy}
+                onClick={() =>
+                  void handleDreamNow(failedDreamRun.mode === 'deep' ? 'deep' : 'auto')
+                }
+              >
+                {t('Retry now')}
+              </SettingsButton>
             </div>
           </div>
         )}

@@ -315,4 +315,54 @@ describe('memory IPC (Memory v2)', () => {
       { ok: true }
     );
   });
+
+  it('v2 IPC 支持按 sessionId 查询 diffs、单条安全 undoDiff（含 force）以及在 stats 暴露 lastDreamRun', async () => {
+    const svc = getMemoryV2Service();
+    const written = (await svc.invokeTool(
+      'write',
+      {
+        path: 'preferences/runtime.md',
+        title: 'Runtime',
+        content: 'Use Node 22',
+        sessionId: 'sess-ipc-1',
+      },
+      { projectId: 'p1' }
+    )) as { diffId: string };
+    expect(written.diffId).toBeTruthy();
+
+    const sessionDiffs = (await invoke(IPC_CHANNELS.MEMORY_V2_DIFFS, TRUSTED, {
+      sessionId: 'sess-ipc-1',
+      limit: 10,
+    })) as { id: string }[];
+    expect(sessionDiffs.map((d) => d.id)).toEqual([written.diffId]);
+
+    // 用户编辑该笔记后，经 IPC 发起安全 undoDiff 应报告冲突并跳过
+    await invoke(IPC_CHANNELS.MEMORY_V2_WRITE, TRUSTED, {
+      spaceId: 'proj:p1',
+      relPath: 'preferences/runtime.md',
+      body: 'Use Node 22 and pnpm 10',
+    });
+    const safeUndo = (await invoke(IPC_CHANNELS.MEMORY_V2_UNDO_DIFF, TRUSTED, {
+      diffId: written.diffId,
+      opIndex: 0,
+    })) as { ok: boolean; conflicts?: { reason: string }[] };
+    expect(safeUndo.ok).toBe(false);
+    expect(safeUndo.conflicts?.[0]?.reason).toBe('modified_since_diff');
+
+    // 显式 force: true 后成功撤回
+    const forced = (await invoke(IPC_CHANNELS.MEMORY_V2_UNDO_DIFF, TRUSTED, {
+      diffId: written.diffId,
+      opIndex: 0,
+      force: true,
+    })) as { ok: boolean; restored: number };
+    expect(forced.ok).toBe(true);
+    expect(forced.restored).toBe(1);
+
+    // 触发无模型 dreamNow，验证 stats IPC 暴露 lastDreamRun 失败信息
+    await invoke(IPC_CHANNELS.MEMORY_V2_DREAM_NOW, TRUSTED, { mode: 'fast' });
+    const stats = (await invoke(IPC_CHANNELS.MEMORY_V2_STATS, TRUSTED)) as {
+      lastDreamRun?: { ok: boolean; reason: string | null } | null;
+    };
+    expect(stats.lastDreamRun).toMatchObject({ ok: false, reason: 'no_model' });
+  });
 });

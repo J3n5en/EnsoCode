@@ -18,7 +18,7 @@ function loadBetterSqlite3(): typeof Database {
  *   消除冗余写入与潜在重复 posting 风险，同时加速写盘与全量重建。
  * - 零 sqlite-vec、零向量 BLOB、零 KG 实体与关系表。
  */
-export const MEMORY_V2_INDEX_SCHEMA_VERSION = 10;
+export const MEMORY_V2_INDEX_SCHEMA_VERSION = 11;
 
 /** v10 起会话原文落索引前脱敏；更早版本的会话 FTS 可能含密钥原文 */
 const SESSION_FTS_REDACTED_SINCE_VERSION = 10;
@@ -114,15 +114,34 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
 
         -- OpenViking 风格可审计、可一键撤回的变更记录
         CREATE TABLE IF NOT EXISTS memory_diffs (
-          id              TEXT PRIMARY KEY,
-          space_id        TEXT NOT NULL,
-          trigger         TEXT NOT NULL,
-          created_at      TEXT NOT NULL,
-          reverted_at     TEXT,
-          summary         TEXT NOT NULL,
-          operations_json TEXT NOT NULL
+          id                TEXT PRIMARY KEY,
+          space_id          TEXT NOT NULL,
+          trigger           TEXT NOT NULL,
+          created_at        TEXT NOT NULL,
+          reverted_at       TEXT,
+          reverted_ops_json TEXT NOT NULL DEFAULT '[]',
+          summary           TEXT NOT NULL,
+          operations_json   TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS memory_diffs_created ON memory_diffs (created_at DESC);
+
+        -- 自动/手动睡眠整理执行历史（持久化成功与失败原因，消除静默失败）
+        CREATE TABLE IF NOT EXISTS dream_runs (
+          id               TEXT PRIMARY KEY,
+          ok               INTEGER NOT NULL,
+          mode             TEXT NOT NULL,
+          trigger          TEXT NOT NULL,
+          reason           TEXT,
+          error            TEXT,
+          summary          TEXT NOT NULL,
+          sessions_scanned INTEGER NOT NULL DEFAULT 0,
+          stage1_extracted INTEGER NOT NULL DEFAULT 0,
+          stage1_noop      INTEGER NOT NULL DEFAULT 0,
+          stage2_applied   INTEGER NOT NULL DEFAULT 0,
+          diff_id          TEXT,
+          created_at       TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS dream_runs_created ON dream_runs (created_at DESC);
 
         -- 轻量 KV 元数据（如 lastDreamAt、v1MigratedAt）
         CREATE TABLE IF NOT EXISTS meta (
@@ -188,6 +207,15 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
       // v8 -> v9：补齐防漂移代码锚点 code_anchors_json
       if (!docCols.has('code_anchors_json')) {
         db.exec("ALTER TABLE docs ADD COLUMN code_anchors_json TEXT NOT NULL DEFAULT '[]'");
+      }
+      // v10 -> v11：补齐 memory_diffs 逐条撤回下标列 reverted_ops_json
+      const diffCols = new Set(
+        (db.prepare('PRAGMA table_info(memory_diffs)').all() as { name: string }[]).map(
+          (c) => c.name
+        )
+      );
+      if (!diffCols.has('reverted_ops_json')) {
+        db.exec("ALTER TABLE memory_diffs ADD COLUMN reverted_ops_json TEXT NOT NULL DEFAULT '[]'");
       }
       // v5 -> v6：移除已无读者的只写 FTS5 表 docs_fts（检索由内存 BM25F 倒排索引承担）
       if (currentVersion > 0 && currentVersion < 6) {
