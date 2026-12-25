@@ -687,6 +687,42 @@ describe('ExtensionPluginService', () => {
     });
   });
 
+  it('同意扩权更新时，新版 activate 能读到自己新增配置项的缺省值和用户已填的值', async () => {
+    const field = (key: string, value: string) => ({ key, title: key, default: value });
+    const stage = async (patch: Record<string, unknown>, main: string) => {
+      const staged = await service.stage({
+        kind: 'dir',
+        path: writePlugin({ 'enso-plugin.json': manifest(patch), 'main.mjs': main }),
+      });
+      if (!staged.ok) throw new Error(staged.error);
+      expect((await service.commit(staged.preview.token)).ok).toBe(true);
+    };
+    const contributes = JSON.parse(manifest()).contributes;
+    await stage(
+      { contributes: { ...contributes, configuration: [field('baseUrl', 'https://a.example')] } },
+      mainJs
+    );
+    await service.setConfig('example.demo', { baseUrl: 'https://mine.example' });
+    await stage(
+      {
+        version: '2.0.0',
+        permissions: ['agent.tool', 'ui.notify'],
+        contributes: {
+          ...contributes,
+          configuration: [field('baseUrl', 'https://a.example'), field('region', 'eu')],
+        },
+      },
+      `export async function activate(enso) {
+        const { baseUrl, region } = await enso.config.get();
+        if (baseUrl !== 'https://mine.example' || region !== 'eu')
+          throw new Error('config: ' + baseUrl + ' ' + region);
+        enso.tools.register('lookup', async () => 'ok');
+      }`
+    );
+    expect(await service.approvePending('example.demo')).toEqual({ ok: true });
+    expect(service.list()[0]).toMatchObject({ version: '2.0.0' });
+  });
+
   it('外部页面：预览列出 origin，更新新增 ui.embed 挂起待授权；只放行已启用插件已同意的 origin', async () => {
     const desk = (version: string, embed?: string) =>
       manifest({

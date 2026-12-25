@@ -6,6 +6,9 @@ import { EnsoPluginsSettings as PluginsSettings } from './PluginsSettings';
 
 const harness = vi.hoisted(() => ({
   uninstall: vi.fn(async (_id: string): Promise<{ ok: boolean; error?: string }> => ({ ok: true })),
+  approvePending: vi.fn(
+    async (_id: string): Promise<{ ok: boolean; error?: string }> => ({ ok: true })
+  ),
   addToast: vi.fn(),
 }));
 
@@ -150,6 +153,7 @@ beforeEach(async () => {
       registryNotice: vi.fn(async () => null),
       onChanged: () => () => {},
       uninstall: harness.uninstall,
+      approvePending: harness.approvePending,
       setEnabled: vi.fn(async () => ({ ok: true })),
       setPhonePush: vi.fn(async () => ({ ok: true })),
       setDevWatch: vi.fn(async () => ({ ok: true })),
@@ -235,5 +239,40 @@ describe('卸载插件二次确认', () => {
     await act(async () => dialogButton('Uninstall').click());
     await settle(300);
     expect(harness.addToast).toHaveBeenCalledWith({ type: 'error', title: 'busy' });
+  });
+});
+
+describe('同意待授权更新', () => {
+  const allow = () =>
+    [...document.querySelectorAll('button')].find(
+      (node) => node.textContent?.trim() === 'Allow'
+    ) as HTMLButtonElement;
+
+  beforeEach(async () => {
+    harness.approvePending.mockReset();
+    vi.mocked(window.electronAPI.extensionPlugins.list).mockResolvedValue([
+      { ...plugin, pendingVersion: '0.2.0', pendingPermissions: ['ui.notify'] },
+    ] as never);
+    await act(async () => root.render(<PluginsSettings key="pending" />));
+  });
+
+  it('新版加载失败时弹出原因，可以再次同意', async () => {
+    harness.approvePending.mockResolvedValue({ ok: false, error: '插件加载失败：boom' });
+    await act(async () => allow().click());
+    expect(harness.addToast).toHaveBeenCalledWith({
+      type: 'error',
+      title: '插件加载失败：boom',
+    });
+    expect(allow().disabled).toBe(false);
+  });
+
+  it('试加载期间不能重复同意', async () => {
+    let finish!: (result: { ok: boolean }) => void;
+    harness.approvePending.mockReturnValue(new Promise((resolve) => (finish = resolve)));
+    await act(async () => allow().click());
+    await act(async () => allow().click());
+    expect(harness.approvePending).toHaveBeenCalledTimes(1);
+    await act(async () => finish({ ok: true }));
+    expect(harness.addToast).not.toHaveBeenCalled();
   });
 });
