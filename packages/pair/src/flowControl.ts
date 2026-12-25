@@ -3,7 +3,7 @@
  *
  * - 大载荷（快照、图片、文件资产）切成固定小块（默认 32KB）走 bulk 队列，受滑动窗口背压约束；
  * - 高优先级控制帧（心跳、审批交互、信令、小 RPC）绕过 bulk 窗口立即发出，杜绝队头阻塞；
- * - 根据 RTT 与 ACK 交付速率动态调节窗口：链路健康且满载时逐步扩窗至 16MB，
+ * - 根据 RTT 与 ACK 交付速率动态调节窗口：窗口小于链路带宽延迟积时扩窗（上限 16MB），
  *   检测到 RTT 膨胀或停滞超时时乘性缩窗回落（下限 256KB）排空缓冲队列。
  */
 
@@ -80,7 +80,9 @@ export class AdaptiveFlowController<T> {
   private queuedBytes = 0;
   private ackedBytes = 0;
   private lastProgressAt = 0;
-  private lastAckAt = 0;
+  /** 满载期交付速率采样的起点与期间确认字节；0 表示未在采样 */
+  private deliveryStartedAt = 0;
+  private deliveredBytes = 0;
   private srttMs: number | null = null;
   private minRttMs: number | null = null;
   private congested = false;
@@ -213,10 +215,18 @@ export class AdaptiveFlowController<T> {
       this.congested = false;
       // 若当前有待发积压且链路明显空闲/低延迟，按单步温和扩窗以便立刻释放排队
       if (this.enabled && this.queue.length > 0 && this.inflightBytes >= this.windowBytes) {
-        this.growWindow(this.defaultChunkBytes * 2, null);
+        this.windowBytes = this.clampWindow(this.windowBytes + this.defaultChunkBytes);
         this.pump();
       }
     }
+  }
+
+  /** 换到另一条链路（中继/直连切换、重连）：旧链路的 RTT 基线不再可比 */
+  forgetRtt(): void {
+    this.srttMs = null;
+    this.minRttMs = null;
+    this.congested = false;
+    this.deliveryStartedAt = 0;
   }
 
   /**
@@ -230,14 +240,11 @@ export class AdaptiveFlowController<T> {
     this.ackedBytes = bytes;
     if (delta > 0) {
       const wasLoaded = this.inflightBytes >= this.windowBytes * 0.5 || this.queue.length > 0;
-      const elapsedMs = this.lastAckAt > 0 ? Math.max(1, t - this.lastAckAt) : null;
-      this.lastAckAt = t;
       this.lastProgressAt = t;
       this.inflightBytes = Math.max(0, this.inflightBytes - delta);
       this.clearStall();
-      if (wasLoaded && !this.congested) {
-        this.growWindow(delta, elapsedMs);
-      }
+      if (wasLoaded) this.noteDelivery(delta, t);
+      else this.deliveryStartedAt = 0;
     }
     this.pump();
   }
@@ -257,7 +264,7 @@ export class AdaptiveFlowController<T> {
     this.queuedBytes = 0;
     this.inflightBytes = 0;
     this.lastProgressAt = 0;
-    this.lastAckAt = 0;
+    this.deliveryStartedAt = 0;
     this.congested = false;
     this.windowBytes = this.initialWindowBytes;
     this.clearStall();
@@ -277,17 +284,26 @@ export class AdaptiveFlowController<T> {
     };
   }
 
-  private growWindow(ackedDelta: number, elapsedMs: number | null): void {
-    let target = this.windowBytes + Math.max(this.defaultChunkBytes, Math.floor(ackedDelta * 0.5));
-    if (elapsedMs !== null && this.srttMs !== null && this.srttMs > 0) {
-      // 带宽延迟积（BDP）估算：2x BDP 上限牵引扩窗，避免高延迟大带宽链路被小窗口饿死
-      const bytesPerMs = ackedDelta / elapsedMs;
-      const bdpTarget = Math.floor(bytesPerMs * this.srttMs * 2);
-      if (bdpTarget > this.windowBytes) {
-        target = Math.max(target, Math.min(bdpTarget, this.windowBytes * 2));
-      }
+  /**
+   * 只在窗口确实卡住吞吐时扩窗：实测交付速率 × 最小往返就是链路装得下的量（BDP），窗口最多到它的两倍。
+   * 不能「有 ACK 就扩」：慢上行同样一直有 ACK，多放的数据只会堆在系统 TCP 缓冲里，
+   * 后发的审批与交互帧全排在后面；而传输期间不发心跳，没有 RTT 样本来触发缩窗。
+   */
+  private noteDelivery(ackedDelta: number, t: number): void {
+    if (this.deliveryStartedAt === 0) {
+      this.deliveryStartedAt = t;
+      this.deliveredBytes = 0;
+      return;
     }
-    this.windowBytes = this.clampWindow(Math.min(target, this.windowBytes * 2));
+    this.deliveredBytes += ackedDelta;
+    const elapsedMs = t - this.deliveryStartedAt;
+    // 至少跨一个往返：成串到达的 ACK 会让瞬时速率虚高
+    if (this.minRttMs === null || elapsedMs < this.minRttMs) return;
+    const bdpTarget = Math.floor((this.deliveredBytes / elapsedMs) * this.minRttMs * 2);
+    this.deliveryStartedAt = t;
+    this.deliveredBytes = 0;
+    if (this.congested || bdpTarget <= this.windowBytes) return;
+    this.windowBytes = this.clampWindow(Math.min(bdpTarget, this.windowBytes * 2));
   }
 
   private clampWindow(bytes: number): number {

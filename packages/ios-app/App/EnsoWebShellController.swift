@@ -826,6 +826,15 @@ extension EnsoWebShellController: WKNavigationDelegate, WKUIDelegate {
         webPageLoaded = false
     }
 
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // 换了文档：上一页的连接再没有人收也没有人关（浏览器 WebSocket 会随页面自动关闭），留着会让桌面以为手机仍在线
+        let stale = wsConnections
+        wsConnections.removeAll()
+        for conn in stale.values {
+            conn.close(code: 1001, reason: "page-unloaded")
+        }
+    }
+
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webPageLoaded = true
         // 页面（重）加载后补发一次画中画状态，前端 onPipState 可立即拿到 supported/active/auto

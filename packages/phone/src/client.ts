@@ -7,7 +7,6 @@ import {
   DirectLink,
   type DirectPeerFactory,
   type DirectTransport,
-  extractRevocationProof,
   type FrameReplay,
   fromBase64Url,
   type Heartbeat,
@@ -21,7 +20,6 @@ import {
   openFrame,
   type PairedDevice,
   type PhoneToHost,
-  parseRevocationCloseReason,
   RELAY_CONNECT_TIMEOUT_MS,
   type RelaySocketFactory,
   type RelaySocketLike,
@@ -164,12 +162,8 @@ export class PairClient {
     return this.relayEpoch ? [challenge, this.relayEpoch] : [challenge];
   }
 
-  private async verifyRevocation(control: unknown, closeReason?: string): Promise<boolean> {
-    const proof =
-      extractRevocationProof(control) ??
-      parseRevocationCloseReason(closeReason, this.device.pairId);
-    if (!proof) return false;
-    return verifyRevocationProof(this.contentKey, proof, {
+  private verifyRevocation(control: unknown): Promise<boolean> {
+    return verifyRevocationProof(this.contentKey, control, {
       pairId: this.device.pairId,
       acceptedNonces: this.acceptedRevocationNonces(),
     });
@@ -225,7 +219,7 @@ export class PairClient {
         ...(this.relayEpoch !== null
           ? { relayEpoch: this.relayEpoch, sinceRelaySeq: this.relaySeq }
           : {}),
-        verifyRevocation: (control, closeReason) => this.verifyRevocation(control, closeReason),
+        verifyRevocation: (control) => this.verifyRevocation(control),
       });
     } catch {
       this.scheduleReconnect();
@@ -239,14 +233,6 @@ export class PairClient {
     // 半开死链的 close 事件可能永不到达：心跳判死后直接走关闭路径，幂等防双跑
     let settled = false;
     let connectTimer: ReturnType<typeof setTimeout> | undefined;
-    let pendingRevocation: Promise<boolean> | null = null;
-    const finishDisconnect = (): void => {
-      if (this.closed || this.revoked || this.replaced) return;
-      if (this.direct.transport() !== 'direct') {
-        this.events.onState('offline');
-      }
-      this.scheduleReconnect();
-    };
     const closed = (code: number | null, reason = ''): void => {
       if (settled) return;
       settled = true;
@@ -263,34 +249,16 @@ export class PairClient {
         this.suspendReplaced();
         return;
       }
-      if (this.revoked) {
+      // 1008 = 中继判定凭据已失效（解绑时下发，或带失效凭据重连时下发，都不带证明）：停止重连并提示重新配对
+      if (code === 1008 || this.revoked) {
         this.revoke();
         return;
       }
-      // 1008 仅在附带或先前已收到合法的 HMAC 撤销证明时清凭据；裸 1008 按普通断线重连，不抹本地凭据
-      if (code === 1008) {
-        const reasonProof = parseRevocationCloseReason(reason, this.device.pairId);
-        const inflight = pendingRevocation;
-        if (inflight || reasonProof) {
-          void (async () => {
-            const ok =
-              (inflight ? await inflight : false) ||
-              (reasonProof ? await this.verifyRevocation(reasonProof) : false);
-            if (this.closed || this.replaced) return;
-            if (ok) {
-              this.revoke();
-            } else {
-              console.warn('[pair] rejected unauthenticated 1008 close; preserving pairing');
-              finishDisconnect();
-            }
-          })();
-          return;
-        }
-        console.warn('[pair] ignoring bare WS 1008 close without revocation proof');
-        finishDisconnect();
-        return;
+      if (this.closed) return;
+      if (this.direct.transport() !== 'direct') {
+        this.events.onState('offline');
       }
-      finishDisconnect();
+      this.scheduleReconnect();
     };
     this.heartbeat = attachHeartbeat(
       ws as unknown as WebSocket,
@@ -377,9 +345,7 @@ export class PairClient {
             this.direct.peerOnline(false);
             this.roomPrimed = false;
           } else if (control.type === 'revoked') {
-            const check = this.verifyRevocation(control);
-            pendingRevocation = check;
-            void check.then((ok) => {
+            void this.verifyRevocation(control).then((ok) => {
               if (this.closed || this.revoked || this.replaced) return;
               if (ok) {
                 this.revoke();

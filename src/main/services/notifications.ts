@@ -41,8 +41,9 @@ const defaultApprovalActionHandler: ApprovalNotificationActionHandler = {
   replyApproval(identity, requestId, reply) {
     void import('./agentHost')
       .then(({ respondApproval, steerSession }) => {
-        respondApproval(identity, requestId, 'deny');
+        // 先入队再拒绝：拒绝会立刻放行工具返回，后到的指令要晚一轮模型请求才被看到
         steerSession(identity, reply);
+        respondApproval(identity, requestId, 'deny');
       })
       .catch(() => {});
   },

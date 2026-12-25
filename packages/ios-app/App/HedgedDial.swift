@@ -91,8 +91,9 @@ public final class HedgedDial<Winner: Sendable>: @unchecked Sendable {
     }
 
     public func cancel() {
-        queue.async { [weak self] in
-            self?.finish(with: .failure(.cancelled))
+        // 强持有到执行完：调用方通常紧接着就释放本对象，弱引用会让取消落空，在途 socket 随后照样连上并留在中继
+        queue.async {
+            self.finish(with: .failure(.cancelled))
         }
     }
 
@@ -232,8 +233,8 @@ private final class HedgedWebSocketAttempt: NSObject, URLSessionWebSocketDelegat
         self.onDialResult = onDialResult
         let cfg = URLSessionConfiguration.ephemeral
         cfg.waitsForConnectivity = false
+        // 只限制握手。timeoutIntervalForResource 从建连起算整个任务的寿命，设了会把已连上的 WebSocket 到点掐断
         cfg.timeoutIntervalForRequest = timeoutInterval
-        cfg.timeoutIntervalForResource = timeoutInterval
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         let urlSession = URLSession(configuration: cfg, delegate: self, delegateQueue: queue)
@@ -459,8 +460,9 @@ public final class HedgedRelayWebSocket: @unchecked Sendable {
     }
 
     public func close(code: Int = 1000, reason: String = "closed") {
-        queue.async { [weak self] in
-            self?.finishClose(code: code, reason: reason)
+        // 调用方关闭后即丢弃本对象：强持有，否则连接可能没关掉
+        queue.async {
+            self.finishClose(code: code, reason: reason)
         }
     }
 
@@ -493,9 +495,12 @@ public final class HedgedRelayWebSocket: @unchecked Sendable {
                     }
                     self.receiveNext(from: attempt)
                 case .failure(let error):
-                    let code = attempt.webSocketTask?.closeCode.rawValue ?? 1006
-                    let resolvedCode = code > 0 ? code : 1006
-                    self.finishClose(code: resolvedCode, reason: error.localizedDescription)
+                    // 对端关闭时接收失败常先于 didCloseWith 到达；真实关闭码（1008 解绑、4001 顶替）由后者带来，
+                    // 稍等它一下，等不到才按断线处理
+                    let detail = error.localizedDescription
+                    self.queue.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                        self?.finishClose(code: 1006, reason: detail)
+                    }
                 }
             }
         }

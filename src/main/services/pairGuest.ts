@@ -17,7 +17,6 @@ import {
   type PairedDevice,
   type PhoneToHost,
   parsePairUri,
-  parseRevocationCloseReason,
   RELAY_CONNECT_TIMEOUT_MS,
   type RemoteToHost,
   type RevocationProof,
@@ -397,16 +396,7 @@ function attachGuestSocket(conn: Connection, ws: WebSocket, generation: number):
   // 半开死链的 close 事件可能永不到达：心跳判死后直接走关闭路径，幂等防双跑
   let settled = false;
   let connectTimer: ReturnType<typeof setTimeout> | null = null;
-  let pendingRevocation: Promise<boolean> | null = null;
-  const verifyControlRevocation = (input: unknown, reason?: string): Promise<boolean> => {
-    const candidate = input ?? parseRevocationCloseReason(reason, conn.node.pairId);
-    if (!candidate) return Promise.resolve(false);
-    return verifyRevocationProof(conn.contentKey, candidate, {
-      pairId: conn.node.pairId,
-      nonce: conn.replay.localChallenge(),
-    });
-  };
-  const closed = (code: number | null, reason = ''): void => {
+  const closed = (code: number | null): void => {
     if (settled) return;
     settled = true;
     if (connectTimer) clearTimeout(connectTimer);
@@ -417,33 +407,12 @@ function attachGuestSocket(conn: Connection, ws: WebSocket, generation: number):
     conn.dropRelay = null;
     conn.hostOnline = false;
     remoteHooks?.online(conn.node.nodeId, false);
-    // 1008 仅在附带或先前已收到合法的 HMAC 撤销证明时清凭据；裸 1008 保留凭据并走重连
+    /*
+     * 1008 = 中继判定凭据已失效。三种中继在对端解绑后只发裸 1008（不带证明），凭据又只在这台中继上有效，
+     * 保留它没有用处；而每次重连都会先 open 再 1008，退避被清零，会变成零间隔重连风暴。
+     */
     if (code === 1008) {
-      const reasonProof = parseRevocationCloseReason(reason, conn.node.pairId);
-      const inflight = pendingRevocation;
-      if (inflight || reasonProof) {
-        void (async () => {
-          const ok =
-            (inflight ? await inflight : false) ||
-            (reasonProof ? await verifyControlRevocation(reasonProof) : false);
-          if (conn.closed || conn.generation !== generation) return;
-          if (ok) {
-            dropRevoked(conn);
-          } else {
-            console.warn(
-              `[nodes] ${conn.node.label}: rejected unauthenticated 1008 close; preserving node`
-            );
-            notifyStatus();
-            scheduleReconnect(conn);
-          }
-        })();
-        return;
-      }
-      console.warn(
-        `[nodes] ${conn.node.label}: ignoring bare WS 1008 close without revocation proof`
-      );
-      notifyStatus();
-      scheduleReconnect(conn);
+      dropRevoked(conn);
       return;
     }
     notifyStatus();
@@ -492,9 +461,10 @@ function attachGuestSocket(conn: Connection, ws: WebSocket, generation: number):
           notifyStatus();
           remoteHooks?.online(conn.node.nodeId, false);
         } else if (control.type === 'revoked') {
-          const check = verifyControlRevocation(control);
-          pendingRevocation = check;
-          void check.then((ok) => {
+          void verifyRevocationProof(conn.contentKey, control, {
+            pairId: conn.node.pairId,
+            nonce: conn.replay.localChallenge(),
+          }).then((ok) => {
             if (conn.closed || conn.generation !== generation) return;
             if (ok) {
               dropRevoked(conn);
@@ -511,7 +481,7 @@ function attachGuestSocket(conn: Connection, ws: WebSocket, generation: number):
     enqueueFrame(conn, new Uint8Array(event.data as ArrayBuffer));
   };
 
-  ws.onclose = (event) => closed(event.code, event.reason);
+  ws.onclose = (event) => closed(event.code);
 
   ws.onerror = () => {
     try {

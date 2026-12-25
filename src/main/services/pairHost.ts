@@ -26,7 +26,6 @@ import {
   isReplayHello,
   openFrame,
   type PairedDevice,
-  parseRevocationCloseReason,
   pollHostPairing,
   RELAY_CONNECT_TIMEOUT_MS,
   REMOTE_BIN_PART_BYTES,
@@ -552,6 +551,7 @@ function openConnection(device: PairedDevice): void {
     onFrame: (frame) => enqueueFrame(conn, frame, conn.generation, conn.ioEpoch),
     onTransportChange: (transport) => {
       conn.rttMs = null;
+      conn.remoteWindow.forgetRtt();
       // 直连掉了且中继也不在：两条路都没了才算离线，转系统推送
       if (transport === 'relay' && conn.ws?.readyState !== 1) conn.phoneOnline = false;
       notifyStatus();
@@ -608,16 +608,7 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
   let settled = false;
   let connectTimer: ReturnType<typeof setTimeout> | null = null;
   let openedAt = 0;
-  let pendingRevocation: Promise<boolean> | null = null;
-  const verifyControlRevocation = (input: unknown, reason?: string): Promise<boolean> => {
-    const candidate = input ?? parseRevocationCloseReason(reason, conn.device.pairId);
-    if (!candidate) return Promise.resolve(false);
-    return verifyRevocationProof(conn.contentKey, candidate, {
-      pairId: conn.device.pairId,
-      nonce: conn.replay.localChallenge(),
-    });
-  };
-  const closed = (code: number | null, reason = ''): void => {
+  const closed = (code: number | null): void => {
     if (settled) return;
     settled = true;
     if (connectTimer) clearTimeout(connectTimer);
@@ -633,32 +624,12 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
       conn.phoneOnline = false;
       resetConnectionRuntime(conn);
     }
+    /*
+     * 1008 = 中继判定凭据已失效。三种中继在对端解绑后只发裸 1008（不带证明），凭据又只在这台中继上有效，
+     * 保留它没有用处；而每次重连都会先 open 再 1008，退避被清零，会变成零间隔重连风暴。
+     */
     if (code === 1008) {
-      const reasonProof = parseRevocationCloseReason(reason, conn.device.pairId);
-      const inflight = pendingRevocation;
-      if (inflight || reasonProof) {
-        void (async () => {
-          const ok =
-            (inflight ? await inflight : false) ||
-            (reasonProof ? await verifyControlRevocation(reasonProof) : false);
-          if (conn.closed || conn.generation !== generation) return;
-          if (ok) {
-            dropRevoked(conn);
-          } else {
-            console.warn(
-              `[pair] ${conn.device.deviceName}: rejected unauthenticated 1008 close; preserving pairing`
-            );
-            notifyStatus();
-            scheduleReconnect(conn);
-          }
-        })();
-        return;
-      }
-      console.warn(
-        `[pair] ${conn.device.deviceName}: ignoring bare WS 1008 close without revocation proof`
-      );
-      notifyStatus();
-      scheduleReconnect(conn);
+      dropRevoked(conn);
       return;
     }
     notifyStatus();
@@ -686,6 +657,7 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
     if (connectTimer) clearTimeout(connectTimer);
     openedAt = Date.now();
     conn.attempt = 0;
+    if (conn.direct.transport() === 'relay') conn.remoteWindow.forgetRtt();
     notifyStatus();
   };
 
@@ -711,9 +683,10 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
           if (conn.direct.transport() !== 'direct') resetConnectionRuntime(conn);
           notifyStatus();
         } else if (control.type === 'revoked') {
-          const check = verifyControlRevocation(control);
-          pendingRevocation = check;
-          void check.then((ok) => {
+          void verifyRevocationProof(conn.contentKey, control, {
+            pairId: conn.device.pairId,
+            nonce: conn.replay.localChallenge(),
+          }).then((ok) => {
             if (conn.closed || conn.generation !== generation) return;
             if (ok) {
               dropRevoked(conn);
@@ -730,7 +703,7 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
     enqueueFrame(conn, new Uint8Array(event.data as ArrayBuffer), generation, conn.ioEpoch);
   };
 
-  ws.onclose = (event) => closed(event.code, event.reason);
+  ws.onclose = (event) => closed(event.code);
 
   ws.onerror = () => {
     try {

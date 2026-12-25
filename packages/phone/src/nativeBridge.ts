@@ -1,7 +1,6 @@
 import {
   browserWebSocketFactory,
   extractRevocationProof,
-  parseRevocationCloseReason,
   type RelayConnectParams,
   type RelaySocketLike,
   type RelayTransportKind,
@@ -593,6 +592,8 @@ interface WsCallbacks {
 const wsRegistry = new Map<string, WsCallbacks>();
 let wiredWsBridge: EnsoNativeBridge | null = null;
 let wsConnSeq = 0;
+/** 页面重载后计数从头开始，而原生壳按连接号保存并覆盖连接：加上本页前缀，别与上一页的残留连接撞号 */
+const wsPageId = Math.random().toString(36).slice(2, 10);
 
 function ensureWsWired(native: EnsoNativeBridge): void {
   if (wiredWsBridge === native) return;
@@ -622,6 +623,9 @@ class NativeHedgedWebSocket implements RelaySocketLike {
 
   private readonly id: string;
   private closed = false;
+  /** 拉起过第二路拨号：落败的那路可能晚到中继，把胜者以 4001 顶掉 */
+  private hedged = false;
+  private replacedGraceUntil = 0;
   private listeners = new Map<string, Set<(event: unknown) => void>>();
 
   constructor(
@@ -629,12 +633,13 @@ class NativeHedgedWebSocket implements RelaySocketLike {
     params: RelayConnectParams
   ) {
     ensureWsWired(native);
-    const id = `w-${++wsConnSeq}`;
+    const id = `w-${wsPageId}-${++wsConnSeq}`;
     this.id = id;
     wsRegistry.set(id, {
       onOpen: () => {
         if (this.closed) return;
         this.readyState = 1;
+        if (this.hedged) this.replacedGraceUntil = Date.now() + RACE_REPLACED_GRACE_MS;
         this.onopen?.();
         this.dispatch('open', { type: 'open' });
       },
@@ -655,11 +660,17 @@ class NativeHedgedWebSocket implements RelaySocketLike {
         if (this.closed) return;
         this.closed = true;
         this.readyState = 3;
-        const event = { code, reason };
+        const event =
+          isReplacedClose(code, reason) && Date.now() < this.replacedGraceUntil
+            ? { code: 1006, reason: 'race-replaced' }
+            : { code, reason };
         this.onclose?.(event);
         this.dispatch('close', event);
       },
       onDiag: (detail) => {
+        // 与 HedgedDial.swift 的诊断文案对应
+        const attempt = /^hedged-attempt-(\d+)-start$/.exec(detail);
+        if (attempt && Number(attempt[1]) > 1) this.hedged = true;
         this.transportDetail = detail.slice(0, 120);
       },
     });
@@ -848,15 +859,6 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
     return true;
   }
 
-  private async verifyRevocationClose(reason: string): Promise<boolean> {
-    const proof = parseRevocationCloseReason(reason, this.params.pairId);
-    if (!proof) return false;
-    if (this.params.verifyRevocation) {
-      return this.params.verifyRevocation(proof, reason);
-    }
-    return true;
-  }
-
   /** 竞速时放弃了一条可能已到达中继的连接 */
   private markRaceGrace(): void {
     this.raceGraceUntil = Date.now() + RACE_REPLACED_GRACE_MS;
@@ -958,35 +960,11 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
             this.quicId = null;
             return;
           }
-          if (isReplacedClose(code, reason)) {
+          // 1008 = 中继判定凭据已失效：直接收口，换 WSS 再拨也是同样结果
+          if (code === 1008 || reason === 'revoked' || isReplacedClose(code, reason)) {
             this.quicId = null;
             this.closePendingWs();
             this.finishClose(code, reason);
-            return;
-          }
-          if (code === 1008 || reason === 'revoked') {
-            const closeProof = parseRevocationCloseReason(reason, this.params.pairId);
-            if (closeProof) {
-              this.quicId = null;
-              void this.verifyRevocationClose(reason).then((ok) => {
-                if (this.active !== 'pending') return;
-                if (ok) {
-                  this.closePendingWs();
-                  this.finishClose(1008, reason);
-                } else {
-                  this.startWs(true);
-                }
-              });
-              return;
-            }
-            // 未携带加密撤销证明的裸 1008 不得直接触发解绑；若存在并行 WSS 则交由 WSS，否则按普通断线收口
-            this.clearTimers();
-            this.quicId = null;
-            if (this.ws) {
-              this.startWs(true);
-            } else {
-              this.finishClose(1006, 'unauthenticated-1008');
-            }
             return;
           }
           // 建连阶段 QUIC 失败 → 立即回落（或继续已有竞速的）WSS；瞬态系统网络未就绪只给短冷却
@@ -1096,29 +1074,11 @@ class HappyEyeballsRelaySocket implements RelaySocketLike {
     ws.onclose = (event) => {
       if (this.ws !== ws) return;
       if (this.active === 'pending') {
-        // 竞速期间 WSS 失败：若 QUIC 还在拨号则静默丢弃 WSS 等 QUIC（4001 也是被自家 QUIC 顶掉）；
-        // 仅带有效撤销证明的 1008 才直接收口，裸 1008 不得打断 QUIC 或抹除本地凭据
+        // 竞速期间 WSS 失败：若 QUIC 还在拨号则静默丢弃 WSS 等 QUIC（4001 也是被自家 QUIC 顶掉）；1008 直接收口
         this.ws = null;
-        if (
-          (event.code === 1008 || event.reason === 'revoked') &&
-          parseRevocationCloseReason(event.reason, this.params.pairId)
-        ) {
-          void this.verifyRevocationClose(event.reason).then((ok) => {
-            if (this.active !== 'pending') return;
-            if (ok) {
-              this.closePendingQuic(1008, event.reason);
-              this.finishClose(1008, event.reason);
-            } else if (!this.quicId) {
-              this.finishClose(1006, 'unauthenticated-1008');
-            }
-          });
-          return;
-        }
-        if (!this.quicId) {
-          this.finishClose(
-            event.code === 1008 ? 1006 : event.code,
-            event.code === 1008 ? 'unauthenticated-1008' : event.reason
-          );
+        if (event.code === 1008 || event.reason === 'revoked' || !this.quicId) {
+          this.closePendingQuic(event.code, event.reason);
+          this.finishClose(event.code, event.reason);
         }
         return;
       }
