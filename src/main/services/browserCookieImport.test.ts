@@ -450,9 +450,10 @@ describe('importDomainCookies end-to-end', () => {
     expect(setCalls[1]).toMatchObject({
       name: 'api_sess',
       value: 'tok-sub',
-      domain: 'api.example.com',
+      url: 'https://api.example.com/',
       sameSite: 'strict',
     });
+    expect(setCalls[1]).not.toHaveProperty('domain');
     expect(flushStore).toHaveBeenCalledOnce();
   });
 
@@ -520,5 +521,94 @@ describe('importDomainCookies end-to-end', () => {
       }
     );
     expect(unsupportedWin).toMatchObject({ ok: false, errorCode: 'unsupported-os', imported: 0 });
+  });
+
+  function importFrom(
+    dbPath: string,
+    domain: string,
+    password: string,
+    set: BrowserCookieSessionLike['cookies']['set'] = vi.fn(async () => {})
+  ) {
+    return importDomainCookies(
+      { cookies: { set } },
+      { domain, sourceId: 'chrome:Default' },
+      {
+        platform: 'darwin',
+        discoverSources: () => [
+          {
+            id: 'chrome:Default',
+            browser: 'chrome',
+            browserLabel: 'Google Chrome',
+            profile: 'Default',
+            cookieDbPath: dbPath,
+          },
+        ],
+        readKeychainPassword: async () => password,
+      }
+    );
+  }
+
+  it("does not import a parent site's host-only cookies, which the browser never sends to the subdomain", async () => {
+    const dbPath = path.join(makeTempDir(), 'Cookies');
+    createSampleChromiumCookieDb(dbPath, [
+      { host_key: 'example.com', name: 'parent_only', value: 'a' },
+      { host_key: '.example.com', name: 'shared', value: 'b' },
+    ]);
+    const set = vi.fn(async (_details: { name?: string }) => {});
+    await importFrom(dbPath, 'app.example.com', 'pw', set);
+    expect(set.mock.calls.map(([details]) => details.name)).toEqual(['shared']);
+  });
+
+  it('does not sweep a whole top-level domain when the target is a bare label', async () => {
+    const dbPath = path.join(makeTempDir(), 'Cookies');
+    createSampleChromiumCookieDb(dbPath, [
+      { host_key: '.bank.com', name: 'sid', value: 'a' },
+      { host_key: 'com', name: 'own', value: 'b' },
+    ]);
+    const set = vi.fn(async (_details: { name?: string }) => {});
+    await importFrom(dbPath, 'com', 'pw', set);
+    expect(set.mock.calls.map(([details]) => details.name)).toEqual(['own']);
+  });
+
+  it('skips partitioned cookies: the target session cannot keep them inside their partition', async () => {
+    const dbPath = path.join(makeTempDir(), 'Cookies');
+    createSampleChromiumCookieDb(dbPath, [{ host_key: '.example.com', name: 'sid', value: 'top' }]);
+    const db = new Database(dbPath);
+    db.exec("ALTER TABLE cookies ADD COLUMN top_frame_site_key TEXT NOT NULL DEFAULT ''");
+    db.exec(
+      "INSERT INTO cookies SELECT host_key, name, 'embedded', encrypted_value, path, expires_utc, is_secure, is_httponly, samesite, 'https://other.test' FROM cookies"
+    );
+    db.close();
+    const set = vi.fn(async (_details: { value?: string }) => {});
+    await expect(importFrom(dbPath, 'example.com', 'pw', set)).resolves.toMatchObject({
+      imported: 1,
+    });
+    expect(set.mock.calls.map(([details]) => details.value)).toEqual(['top']);
+  });
+
+  it('reports a failure, not "no cookies", when matching cookies cannot be decrypted', async () => {
+    const dbPath = path.join(makeTempDir(), 'Cookies');
+    const real = deriveChromiumCookieKey('real', 'darwin');
+    createSampleChromiumCookieDb(dbPath, [
+      { host_key: '.example.com', name: 'sid', encrypted_value: encryptChromiumCookie('v', real) },
+    ]);
+    await expect(importFrom(dbPath, 'example.com', 'wrong')).resolves.toMatchObject({
+      ok: false,
+      errorCode: 'decrypt-failed',
+      imported: 0,
+    });
+  });
+
+  it('never imports undecodable bytes as a cookie value', () => {
+    const key = deriveChromiumCookieKey('pw', 'darwin');
+    const cipher = createCipheriv('aes-128-cbc', key, CHROMIUM_IV);
+    const body = Buffer.concat([cipher.update(Buffer.from([0xff, 0xfe, 0x80])), cipher.final()]);
+    expect(
+      decryptChromiumCookieValue({
+        encryptedValue: Buffer.concat([Buffer.from('v10'), body]),
+        hostKey: '.example.com',
+        key,
+      })
+    ).toBeNull();
   });
 });

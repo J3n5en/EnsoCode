@@ -227,6 +227,16 @@ it('Cookie import 与 tab wake IPC 校验主窗口来源与参数并转发给 br
     sourceId: 'chrome:Default',
   });
 
+  // 认不出的浏览器必须拒绝：静默丢掉会改从默认浏览器里读
+  mocks.host.importCookies.mockClear();
+  await expect(
+    importCookies({ sender: sender(1) }, { domain: 'example.com', browser: 'firefox' })
+  ).resolves.toMatchObject({ ok: false, errorCode: 'unsupported-browser' });
+  await expect(
+    importCookies({ sender: sender(1) }, { domain: 'example.com', sourceId: 7 })
+  ).resolves.toMatchObject({ ok: false });
+  expect(mocks.host.importCookies).not.toHaveBeenCalled();
+
   await expect(wakeTab({ sender: sender(2) }, 'tab-1')).resolves.toBe('empty');
   expect(mocks.host.wakeTab).not.toHaveBeenCalled();
   await expect(wakeTab({ sender: sender(1) }, 'tab-1')).resolves.toBe('woken-state');
