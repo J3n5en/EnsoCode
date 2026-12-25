@@ -143,6 +143,8 @@ const TOOLBARS_STORAGE_KEY = 'enso-remote-screen-toolbars';
 const TOOLBARS_TAP_GUARD_MS = 400;
 /** 长宽比差这么多以内，窗口已经合适，不再改它 */
 const FITTED_ASPECT_TOLERANCE = 0.01;
+// 编码器把宽高对齐到 16 的倍数，长宽比会有约 1% 的出入
+const STREAM_SHAPE_TOLERANCE = 0.02;
 
 const RESOLUTION_CHOICES: ReadonlyArray<{ label: string; maxWidth: number; maxHeight: number }> = [
   { label: '720p', maxWidth: 1280, maxHeight: 800 },
@@ -1098,7 +1100,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
-    const update = () => setStageSize({ width: el.clientWidth, height: el.clientHeight });
+    // 与 mapPointer 用同一个量法；clientWidth 会取整，和点击换算差半个像素
+    const update = () => {
+      const { width, height } = el.getBoundingClientRect();
+      setStageSize({ width, height });
+    };
     update();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(update);
@@ -1129,13 +1135,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     void pip.play().catch(() => undefined);
   }, [mode]);
 
-  const contentDims = useMemo(() => {
-    if (mode === 'webrtc' && videoSize && videoSize.width > 0 && videoSize.height > 0) {
-      return videoSize;
-    }
-    return frameSize;
-  }, [frameSize, mode, videoSize]);
-
   const activeSource = useMemo(() => {
     if (!sources || !activeSourceId) return null;
     return (
@@ -1144,6 +1143,19 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       null
     );
   }, [activeSourceId, sources]);
+
+  // 码流分辨率随缩放、画质和网络变化，画面大小不能跟着变：尺寸取画面源的，形状明显不同时才信码流
+  const contentDims = useMemo(() => {
+    const stream =
+      mode === 'webrtc' && videoSize && videoSize.width > 0 && videoSize.height > 0
+        ? videoSize
+        : frameSize;
+    if (!activeSource || activeSource.width <= 0 || activeSource.height <= 0) return stream;
+    const { width } = activeSource;
+    const height = (width * stream.height) / stream.width;
+    const sameShape = Math.abs(height / activeSource.height - 1) <= STREAM_SHAPE_TOLERANCE;
+    return { width, height: sameShape ? activeSource.height : height };
+  }, [activeSource, frameSize, mode, videoSize]);
 
   // Adaptive viewport pixel sizing (debounced on resize / rotation / scaleMode / zoom)
   useEffect(() => {
@@ -2203,6 +2215,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             top: renderedRect.top,
             width: renderedRect.width,
             height: renderedRect.height,
+            // Tailwind preflight 给 img/video 定了 max-width: 100%，不解除就放不大
+            maxWidth: 'none',
+            objectFit: 'fill' as const,
           }
         : undefined,
     [minimized, renderedRect.height, renderedRect.left, renderedRect.top, renderedRect.width]
