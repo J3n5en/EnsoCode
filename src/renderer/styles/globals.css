@@ -321,6 +321,29 @@ html.bg-image-enabled .shiki span {
   }
 }
 
+/* 注册成长度后，1em 在正文容器上算成 px 再继承，标题间距不会被标题自己的字号放大 */
+@property --prose-em {
+  syntax: "<length>";
+  inherits: true;
+  initial-value: 14px;
+}
+
+/* 聊天正文与用户气泡。标题间距按正文字号的倍数写，注释是正文 14px 时的值 */
+.chat-prose {
+  --prose-em: 1em;
+  --prose-h1-gap: calc(var(--prose-em) * 1.5); /* 21px */
+  --prose-h2-gap: calc(var(--prose-em) * 1.5); /* 21px */
+  --prose-h3-gap: calc(var(--prose-em) * 1.25); /* 17.5px */
+  --prose-h4-gap: var(--prose-em); /* 14px */
+  --prose-heading-gap-below: calc(var(--prose-em) * 0.5); /* 7px */
+  text-autospace: normal;
+}
+
+/* Mermaid 与 KaTeX 按无间距的宽度排好了版，加间距会溢出；代码要保持等宽 */
+.chat-prose :is(svg, .katex, pre, code, .font-mono, [data-enso="code-block"]) {
+  text-autospace: no-autospace;
+}
+
 /* 聊天列铺满：覆盖 CHAT_COL 的阶梯 max-w，两侧只留 padding */
 html.enso-chat-wide .enso-chat-col {
   max-width: none;

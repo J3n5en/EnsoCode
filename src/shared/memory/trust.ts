@@ -79,6 +79,8 @@ export interface MemorySessionReceiptItem {
   trigger: MemoryV2DiffRecord['trigger'];
   createdAt: string;
   reverted: boolean;
+  /** 这次变更写入的笔记全文（含 frontmatter）；删除操作为被删前的内容 */
+  markdown: string | null;
 }
 
 export function isDiffOpReverted(
@@ -119,6 +121,7 @@ export function extractSessionReceiptItems(
         trigger: diff.trigger,
         createdAt: diff.createdAt,
         reverted: isDiffOpReverted(diff, opIndex),
+        markdown: op.afterMarkdown ?? op.beforeMarkdown,
       });
     }
   }
