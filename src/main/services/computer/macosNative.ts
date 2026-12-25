@@ -119,6 +119,8 @@ export interface MacosNative {
   ): Promise<WindowPlacementResult>;
 }
 
+/** 接收方处理移动事件时读的是当时的按键状态：抬起太快，短拖拽的移动会被当成没按着键 */
+const DRAG_RELEASE_HOLD_MS = 60;
 const WINDOW_LIST_SYNC_ATTEMPTS = 10;
 const WINDOW_LIST_SYNC_MS = 50;
 
@@ -985,6 +987,7 @@ async function load(): Promise<MacosNative | null> {
           last = point;
           await sleep(8);
         }
+        await sleep(DRAG_RELEASE_HOLD_MS);
       } finally {
         postMouse(LEFT.up, last.x, last.y, undefined, {
           button: LEFT.button,
