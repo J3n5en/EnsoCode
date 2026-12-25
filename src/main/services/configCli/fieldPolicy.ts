@@ -49,6 +49,7 @@ export const CLI_FIELD_POLICY = {
   agy: 'read-only',
   computerPreview: 'default',
   computerAllowAllApps: 'default',
+  remoteScreenEnabled: 'read-only',
   editMode: 'default',
   openLinksInBuiltinBrowser: 'default',
   hashlineEditEnabled: 'default',

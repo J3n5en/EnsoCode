@@ -77,6 +77,17 @@ export interface DirectCandidate {
 /** 信令帧单字段上限：SDP 通常 < 4KB，候选 < 300B；超出即非法 */
 export const DIRECT_SIGNAL_MAX_CHARS = 16_384;
 
+/** 手机端断链日志上报条目：重连成功后批量发给桌面写入诊断日志 */
+export interface LinkDropReport {
+  readonly id: string;
+  readonly at: number;
+  readonly cause: string;
+  readonly transport: 'quic' | 'wss' | 'direct';
+  readonly code?: number;
+  readonly detail?: string;
+  readonly posixError?: number;
+}
+
 // ── 上行：guest → host（加密 payload，白名单）──────────────────────────
 export type PhoneToHost =
   /** 防重放握手回声：收到对端质询后回一帧，对端据此锁定收发前缀与计数窗口 */
@@ -98,6 +109,8 @@ export type PhoneToHost =
   | { type: 'direct-close'; gen: number }
   /** 经中继的端到端测速；必须走中继，不能走直连 */
   | { type: 'probe'; nonce: number }
+  /** 手机端断链诊断日志上报 */
+  | { type: 'link-diagnostics'; drops: readonly LinkDropReport[] }
   /** 端到端认证解绑：携带绑定对端握手 nonce 的 HMAC 撤销证明 */
   | { type: 'revoked'; proof: RevocationProof }
   /** 远程桌面隧道 */
@@ -113,6 +126,7 @@ export const PHONE_COMMAND_TYPES = [
   'direct-ice',
   'direct-close',
   'probe',
+  'link-diagnostics',
   'revoked',
   'rpc-hello',
   'rpc-bye',

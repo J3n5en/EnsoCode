@@ -93,6 +93,14 @@ export {
   VISIBILITY_PROBE_MS,
 } from './heartbeat';
 export {
+  type HedgedDialAttempt,
+  HedgedDialError,
+  type HedgedDialErrorCode,
+  type HedgedDialOptions,
+  type HedgedDialResult,
+  hedgedDial,
+} from './hedgedDial';
+export {
   DIRECT_SIGNAL_MAX_CHARS,
   type DirectCandidate,
   type DirectCapability,
@@ -101,6 +109,7 @@ export {
   type HostToPhone,
   type IceServerEntry,
   isPhoneCommand,
+  type LinkDropReport,
   type PairControl,
   PHONE_COMMAND_TYPES,
   type PhoneToHost,
@@ -109,7 +118,12 @@ export {
 } from './protocol';
 export {
   backoffDelay,
+  createHedgedRelaySocket,
   DEFAULT_RELAY_URL,
+  HEDGED_RACE_REPLACED_GRACE_MS,
+  HEDGED_WS_MAX_ATTEMPTS,
+  HEDGED_WS_STAGGER_MS,
+  type HedgedRelaySocketOptions,
   normalizeRelayUrl,
   type PairedDevice,
   revokePairing,
@@ -178,6 +192,7 @@ export {
   type RelayConnectParams,
   type RelaySocketFactory,
   type RelaySocketLike,
+  type RelayTransportEvent,
   type RelayTransportKind,
   type RelayTransportLane,
 } from './transport';

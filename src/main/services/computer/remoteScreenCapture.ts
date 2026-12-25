@@ -1,0 +1,621 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import type { RemoteScreenIceServer } from '@shared/computer/remoteScreen';
+import { app, BrowserWindow, session, type WebContents } from 'electron';
+
+const PARTITION = 'remote-screen-capture';
+const IDLE_DESTROY_MS = 15_000;
+
+export interface CaptureFramePayload {
+  sessionId: string;
+  seq: number;
+  data: string;
+  width: number;
+  height: number;
+  ts: number;
+}
+
+export type CaptureSignalPayload =
+  | { kind: 'webrtc-offer'; sessionId: string; sdp: string }
+  | {
+      kind: 'webrtc-ice';
+      sessionId: string;
+      candidate: string;
+      sdpMid: string | null;
+      sdpMLineIndex: number | null;
+    }
+  | { kind: 'webrtc-connected'; sessionId: string }
+  | { kind: 'webrtc-downgrade'; sessionId: string; reason: string }
+  | { kind: 'stream-ended'; sessionId: string; reason: string }
+  | { kind: 'error'; sessionId: string; code: string; message: string };
+
+export interface CaptureDriverCallbacks {
+  onFrame(frame: CaptureFramePayload): void;
+  onSignal(signal: CaptureSignalPayload): void;
+}
+
+export interface CaptureStartParams {
+  sessionId: string;
+  mediaSourceId: string;
+  maxWidth: number;
+  maxHeight: number;
+  fps: number;
+  quality: number;
+}
+
+export interface CaptureDriver {
+  start(params: CaptureStartParams): Promise<void>;
+  switchSource(mediaSourceId: string, maxWidth: number, maxHeight: number): Promise<void>;
+  ack(sessionId: string, seq: number): void;
+  requestWebRtcOffer(sessionId: string, iceServers?: RemoteScreenIceServer[]): Promise<void>;
+  setWebRtcAnswer(sessionId: string, sdp: string): Promise<void>;
+  addWebRtcIce(
+    sessionId: string,
+    candidate: string,
+    sdpMid?: string | null,
+    sdpMLineIndex?: number | null
+  ): Promise<void>;
+  downgradeWebRtc(sessionId: string, reason?: string): void;
+  stop(): void;
+  dispose(): void;
+}
+
+function captureHtml(): string {
+  return `<!doctype html><html><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; media-src blob: mediastream:; connect-src *">
+</head><body>
+<video id="v" autoplay muted playsinline></video>
+<canvas id="c"></canvas>
+<script>
+(() => {
+  const video = document.getElementById('v');
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  let sessionId = null;
+  let stream = null;
+  let pc = null;
+  let videoSender = null;
+  let disconnectTimer = null;
+  let loopTimer = null;
+  let webrtcConnected = false;
+  let seq = 0;
+  let lastSentSeq = 0;
+  let lastAckSeq = 0;
+  let lastSentAt = 0;
+  let opts = { maxWidth: 1280, maxHeight: 800, fps: 8, quality: 0.68 };
+  let latestFrame = null;
+  let signals = [];
+  let notifyTick = 0;
+
+  function notifyHost() {
+    document.title = 'evt:' + (++notifyTick);
+  }
+
+  function pushSignal(sig) {
+    signals.push(sig);
+    notifyHost();
+  }
+
+  function clearDisconnectTimer() {
+    if (disconnectTimer) {
+      clearTimeout(disconnectTimer);
+      disconnectTimer = null;
+    }
+  }
+
+  function closePeer(emitDowngrade, reason) {
+    clearDisconnectTimer();
+    const hadPeer = Boolean(pc);
+    if (pc) {
+      try { pc.onicecandidate = null; pc.oniceconnectionstatechange = null; pc.onconnectionstatechange = null; } catch {}
+      try { pc.close(); } catch {}
+    }
+    pc = null;
+    videoSender = null;
+    const wasConnected = webrtcConnected;
+    webrtcConnected = false;
+    if (emitDowngrade && (hadPeer || wasConnected) && sessionId) {
+      pushSignal({ kind: 'webrtc-downgrade', sessionId, reason: reason || 'ice-disconnected' });
+      // Immediately emit a fresh JPEG frame so the viewer sees zero black gap
+      captureJpeg(true);
+    }
+  }
+
+  function stopStream() {
+    if (loopTimer) {
+      clearInterval(loopTimer);
+      loopTimer = null;
+    }
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        try { track.stop(); } catch {}
+      }
+      stream = null;
+    }
+    video.srcObject = null;
+  }
+
+  function captureJpeg(force) {
+    if (!sessionId || !stream || webrtcConnected) return;
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+    const now = Date.now();
+    // Backpressure: allow at most 1 unacked frame in flight, with 1500ms safety valve
+    if (!force && lastSentSeq > lastAckSeq && now - lastSentAt < 1500) return;
+
+    const vw = video.videoWidth;
+    const vh = video.videoHeight;
+    const scale = Math.min(1, opts.maxWidth / vw, opts.maxHeight / vh);
+    const w = Math.max(1, Math.round(vw * scale));
+    const h = Math.max(1, Math.round(vh * scale));
+    if (canvas.width !== w || canvas.height !== h) {
+      canvas.width = w;
+      canvas.height = h;
+    }
+    ctx.drawImage(video, 0, 0, w, h);
+    const url = canvas.toDataURL('image/jpeg', opts.quality);
+    const comma = url.indexOf(',');
+    if (comma === -1) return;
+    seq += 1;
+    lastSentSeq = seq;
+    lastSentAt = now;
+    latestFrame = {
+      sessionId,
+      seq,
+      data: url.slice(comma + 1),
+      width: w,
+      height: h,
+      ts: now,
+    };
+    notifyHost();
+  }
+
+  function restartLoop() {
+    if (loopTimer) clearInterval(loopTimer);
+    const intervalMs = Math.max(66, Math.round(1000 / Math.max(1, opts.fps)));
+    loopTimer = setInterval(() => captureJpeg(false), intervalMs);
+  }
+
+  async function openDesktopStream(mediaSourceId, maxWidth, maxHeight) {
+    const next = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        mandatory: {
+          chromeMediaSource: 'desktop',
+          chromeMediaSourceId: mediaSourceId,
+          maxFrameRate: 30,
+          maxWidth: Math.max(1280, maxWidth),
+          maxHeight: Math.max(800, maxHeight),
+        },
+      },
+    });
+    return next;
+  }
+
+  function attachTrackEnded(nextStream, activeSessionId) {
+    const track = nextStream.getVideoTracks()[0];
+    if (!track) return;
+    track.addEventListener('ended', () => {
+      if (stream !== nextStream || sessionId !== activeSessionId) return;
+      pushSignal({ kind: 'stream-ended', sessionId: activeSessionId, reason: 'source-ended' });
+    });
+  }
+
+  window.__start = async (params) => {
+    closePeer(false);
+    stopStream();
+    sessionId = params.sessionId;
+    seq = 0;
+    lastSentSeq = 0;
+    lastAckSeq = 0;
+    lastSentAt = 0;
+    latestFrame = null;
+    opts = {
+      maxWidth: params.maxWidth,
+      maxHeight: params.maxHeight,
+      fps: params.fps,
+      quality: Math.min(0.95, Math.max(0.2, params.quality / 100)),
+    };
+    try {
+      const next = await openDesktopStream(params.mediaSourceId, opts.maxWidth, opts.maxHeight);
+      if (sessionId !== params.sessionId) {
+        for (const t of next.getTracks()) t.stop();
+        return { ok: false, error: 'stale-session' };
+      }
+      stream = next;
+      attachTrackEnded(next, params.sessionId);
+      video.srcObject = next;
+      await video.play().catch(() => {});
+      // Emit first frame immediately once decoded
+      if (video.readyState >= 2) {
+        captureJpeg(true);
+      } else {
+        video.addEventListener('loadeddata', () => captureJpeg(true), { once: true });
+      }
+      restartLoop();
+      return { ok: true };
+    } catch (err) {
+      const message = err && err.message ? err.message : String(err);
+      pushSignal({ kind: 'error', sessionId: params.sessionId, code: 'capture-failed', message });
+      return { ok: false, error: message };
+    }
+  };
+
+  window.__switchSource = async (mediaSourceId, maxWidth, maxHeight) => {
+    if (!sessionId) return { ok: false, error: 'no-active-session' };
+    const activeId = sessionId;
+    opts.maxWidth = maxWidth;
+    opts.maxHeight = maxHeight;
+    try {
+      const next = await openDesktopStream(mediaSourceId, maxWidth, maxHeight);
+      if (sessionId !== activeId) {
+        for (const t of next.getTracks()) t.stop();
+        return { ok: false, error: 'stale-session' };
+      }
+      const newTrack = next.getVideoTracks()[0];
+      if (videoSender && newTrack) {
+        await videoSender.replaceTrack(newTrack).catch(() => {});
+      }
+      const prev = stream;
+      stream = next;
+      attachTrackEnded(next, activeId);
+      video.srcObject = next;
+      await video.play().catch(() => {});
+      if (prev) {
+        for (const t of prev.getTracks()) {
+          try { t.stop(); } catch {}
+        }
+      }
+      if (!webrtcConnected) {
+        if (video.readyState >= 2) captureJpeg(true);
+        else video.addEventListener('loadeddata', () => captureJpeg(true), { once: true });
+      }
+      return { ok: true };
+    } catch (err) {
+      const message = err && err.message ? err.message : String(err);
+      pushSignal({ kind: 'error', sessionId: activeId, code: 'switch-failed', message });
+      return { ok: false, error: message };
+    }
+  };
+
+  window.__ack = (id, ackSeq) => {
+    if (id !== sessionId) return;
+    if (ackSeq > lastAckSeq) lastAckSeq = ackSeq;
+  };
+
+  window.__requestOffer = async (id, iceServers) => {
+    if (id !== sessionId || !stream) return { ok: false, error: 'no-stream' };
+    const track = stream.getVideoTracks()[0];
+    if (!track) return { ok: false, error: 'no-video-track' };
+    closePeer(false);
+    try {
+      const config = {
+        iceServers: Array.isArray(iceServers) && iceServers.length > 0
+          ? iceServers
+          : [{ urls: 'stun:stun.l.google.com:19302' }],
+      };
+      const peer = new RTCPeerConnection(config);
+      pc = peer;
+      videoSender = peer.addTrack(track, stream);
+      try {
+        const params = videoSender.getParameters();
+        if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+        params.encodings[0].maxBitrate = 2_500_000;
+        params.encodings[0].maxFramerate = 30;
+        await videoSender.setParameters(params);
+      } catch {}
+
+      peer.onicecandidate = (ev) => {
+        if (pc !== peer || sessionId !== id || !ev.candidate) return;
+        pushSignal({
+          kind: 'webrtc-ice',
+          sessionId: id,
+          candidate: ev.candidate.candidate,
+          sdpMid: ev.candidate.sdpMid ?? null,
+          sdpMLineIndex: ev.candidate.sdpMLineIndex ?? null,
+        });
+      };
+
+      const handleState = () => {
+        if (pc !== peer || sessionId !== id) return;
+        const ice = peer.iceConnectionState;
+        const conn = peer.connectionState;
+        if (ice === 'connected' || ice === 'completed' || conn === 'connected') {
+          clearDisconnectTimer();
+          if (!webrtcConnected) {
+            webrtcConnected = true;
+            pushSignal({ kind: 'webrtc-connected', sessionId: id });
+          }
+          return;
+        }
+        if (ice === 'failed' || conn === 'failed' || ice === 'closed' || conn === 'closed') {
+          closePeer(true, 'ice-failed');
+          return;
+        }
+        if (ice === 'disconnected' || conn === 'disconnected') {
+          if (!disconnectTimer) {
+            disconnectTimer = setTimeout(() => {
+              disconnectTimer = null;
+              if (pc !== peer) return;
+              const cur = peer.iceConnectionState;
+              if (cur === 'disconnected' || cur === 'failed' || cur === 'closed') {
+                closePeer(true, 'ice-disconnected');
+              }
+            }, 3500);
+          }
+        }
+      };
+
+      peer.oniceconnectionstatechange = handleState;
+      peer.onconnectionstatechange = handleState;
+
+      const offer = await peer.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
+      await peer.setLocalDescription(offer);
+      if (pc !== peer || sessionId !== id) return { ok: false, error: 'aborted' };
+      pushSignal({ kind: 'webrtc-offer', sessionId: id, sdp: offer.sdp || '' });
+      return { ok: true };
+    } catch (err) {
+      closePeer(true, err && err.message ? err.message : 'offer-failed');
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  };
+
+  window.__setAnswer = async (id, sdp) => {
+    if (id !== sessionId || !pc) return { ok: false, error: 'no-peer' };
+    try {
+      await pc.setRemoteDescription({ type: 'answer', sdp });
+      return { ok: true };
+    } catch (err) {
+      closePeer(true, 'answer-failed');
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  };
+
+  window.__addIce = async (id, candidate, sdpMid, sdpMLineIndex) => {
+    if (id !== sessionId || !pc) return { ok: false };
+    try {
+      await pc.addIceCandidate(
+        candidate ? { candidate, sdpMid: sdpMid ?? undefined, sdpMLineIndex: sdpMLineIndex ?? undefined } : null
+      );
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  };
+
+  window.__downgrade = (id, reason) => {
+    if (id !== sessionId) return;
+    closePeer(true, reason || 'client-downgrade');
+  };
+
+  window.__stop = () => {
+    sessionId = null;
+    latestFrame = null;
+    signals = [];
+    closePeer(false);
+    stopStream();
+  };
+
+  window.__drain = () => {
+    const out = { frame: latestFrame, signals };
+    latestFrame = null;
+    signals = [];
+    return out;
+  };
+})();
+</script></body></html>`;
+}
+
+interface DrainBatch {
+  frame: CaptureFramePayload | null;
+  signals: CaptureSignalPayload[];
+}
+
+export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): CaptureDriver {
+  let htmlFile: string | null = null;
+  let win: BrowserWindow | null = null;
+  let loadedPromise: Promise<void> | null = null;
+  let activeSessionId: string | null = null;
+  let destroyTimer: ReturnType<typeof setTimeout> | undefined;
+  let draining = false;
+  let drainPending = false;
+  let permissionWired = false;
+  let active = false;
+
+  const clearDestroyTimer = () => {
+    if (!destroyTimer) return;
+    clearTimeout(destroyTimer);
+    destroyTimer = undefined;
+  };
+
+  const scheduleDestroy = () => {
+    clearDestroyTimer();
+    const target = win;
+    if (!target || target.isDestroyed()) return;
+    destroyTimer = setTimeout(() => {
+      destroyTimer = undefined;
+      if (win !== target || active || target.isDestroyed()) return;
+      target.destroy();
+      win = null;
+      loadedPromise = null;
+    }, IDLE_DESTROY_MS);
+    destroyTimer.unref?.();
+  };
+
+  const ensureHtmlFile = (): string => {
+    if (htmlFile) return htmlFile;
+    const file = path.join(app.getPath('userData'), 'computer', 'remote-screen-capture.html');
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, captureHtml());
+    htmlFile = file;
+    return file;
+  };
+
+  const ensurePermissions = () => {
+    if (permissionWired) return;
+    permissionWired = true;
+    const capSession = session.fromPartition(PARTITION);
+    const allow = (contents: WebContents | null, permission: string) =>
+      (permission === 'display-capture' || permission === 'media') && contents === win?.webContents;
+    capSession.setPermissionRequestHandler((contents, permission, callback) =>
+      callback(allow(contents, permission))
+    );
+    capSession.setPermissionCheckHandler(allow);
+  };
+
+  const drain = async () => {
+    if (!win || win.isDestroyed()) return;
+    if (draining) {
+      drainPending = true;
+      return;
+    }
+    draining = true;
+    try {
+      do {
+        drainPending = false;
+        if (!win || win.isDestroyed()) break;
+        const batch = (await win.webContents
+          .executeJavaScript('window.__drain && window.__drain()', false)
+          .catch(() => null)) as DrainBatch | null;
+        if (!batch) break;
+        for (const sig of batch.signals ?? []) {
+          callbacks.onSignal(sig);
+        }
+        if (batch.frame) {
+          callbacks.onFrame(batch.frame);
+        }
+      } while (drainPending);
+    } finally {
+      draining = false;
+    }
+  };
+
+  const ensureWindow = async (): Promise<BrowserWindow> => {
+    clearDestroyTimer();
+    if (win && !win.isDestroyed()) {
+      await loadedPromise;
+      return win;
+    }
+    ensurePermissions();
+    const file = ensureHtmlFile();
+    const created = new BrowserWindow({
+      show: false,
+      frame: false,
+      skipTaskbar: true,
+      focusable: false,
+      width: 320,
+      height: 180,
+      webPreferences: {
+        partition: PARTITION,
+        sandbox: true,
+        contextIsolation: true,
+        nodeIntegration: false,
+        backgroundThrottling: false,
+      },
+    });
+    created.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    created.webContents.on('will-navigate', (event) => event.preventDefault());
+    created.webContents.on('page-title-updated', (event, title) => {
+      event.preventDefault();
+      if (title.startsWith('evt:')) void drain();
+    });
+    created.webContents.on('render-process-gone', (_event, details) => {
+      const sessionId = activeSessionId;
+      if (!sessionId) return;
+      const reason =
+        details &&
+        typeof details === 'object' &&
+        'reason' in details &&
+        typeof details.reason === 'string'
+          ? details.reason
+          : 'crashed';
+      callbacks.onSignal({ kind: 'stream-ended', sessionId, reason });
+    });
+    loadedPromise = new Promise<void>((resolve) => {
+      created.webContents.once('did-finish-load', () => resolve());
+    });
+    win = created;
+    await created.loadFile(file);
+    await loadedPromise;
+    return created;
+  };
+
+  const exec = async <T>(script: string): Promise<T | undefined> => {
+    if (!win || win.isDestroyed()) return undefined;
+    try {
+      return (await win.webContents.executeJavaScript(script, false)) as T;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const requireOk = (
+    result: { ok: boolean; error?: string } | undefined,
+    fallback: string
+  ): void => {
+    if (!result?.ok) throw new Error(result?.error || fallback);
+  };
+
+  return {
+    async start(params) {
+      active = true;
+      activeSessionId = params.sessionId;
+      await ensureWindow();
+      const result = await exec<{ ok: boolean; error?: string }>(
+        `window.__start(${JSON.stringify(params)})`
+      );
+      requireOk(result, 'Failed to start desktop capture');
+    },
+    async switchSource(mediaSourceId, maxWidth, maxHeight) {
+      if (!win || win.isDestroyed()) return;
+      const result = await exec<{ ok: boolean; error?: string }>(
+        `window.__switchSource(${JSON.stringify(mediaSourceId)}, ${Number(maxWidth)}, ${Number(maxHeight)})`
+      );
+      requireOk(result, 'Failed to switch capture source');
+    },
+    ack(sessionId, seq) {
+      if (!win || win.isDestroyed()) return;
+      void exec(`window.__ack(${JSON.stringify(sessionId)}, ${Number(seq)})`);
+    },
+    async requestWebRtcOffer(sessionId, iceServers) {
+      if (!win || win.isDestroyed()) return;
+      await exec(
+        `window.__requestOffer(${JSON.stringify(sessionId)}, ${JSON.stringify(iceServers ?? [])})`
+      );
+    },
+    async setWebRtcAnswer(sessionId, sdp) {
+      if (!win || win.isDestroyed()) return;
+      await exec(`window.__setAnswer(${JSON.stringify(sessionId)}, ${JSON.stringify(sdp)})`);
+    },
+    async addWebRtcIce(sessionId, candidate, sdpMid, sdpMLineIndex) {
+      if (!win || win.isDestroyed()) return;
+      await exec(
+        `window.__addIce(${JSON.stringify(sessionId)}, ${JSON.stringify(candidate)}, ${JSON.stringify(sdpMid ?? null)}, ${JSON.stringify(sdpMLineIndex ?? null)})`
+      );
+    },
+    downgradeWebRtc(sessionId, reason) {
+      if (!win || win.isDestroyed()) return;
+      void exec(
+        `window.__downgrade(${JSON.stringify(sessionId)}, ${JSON.stringify(reason ?? '')})`
+      );
+    },
+    stop() {
+      active = false;
+      activeSessionId = null;
+      if (!win || win.isDestroyed()) return;
+      void exec('window.__stop && window.__stop()');
+      scheduleDestroy();
+    },
+    dispose() {
+      active = false;
+      activeSessionId = null;
+      clearDestroyTimer();
+      if (win && !win.isDestroyed()) {
+        void exec('window.__stop && window.__stop()');
+        win.destroy();
+      }
+      win = null;
+      loadedPromise = null;
+    },
+  };
+}

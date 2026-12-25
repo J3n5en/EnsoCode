@@ -1,7 +1,7 @@
 /** 远程桌面 web-preload：复用桌面 preload 构造 window.electronAPI，再补远端专属能力 */
 import '../preload/index';
 import { REMOTE_LOCAL_IMAGE_PREFIX_KEY } from '@shared/localImage';
-import type { RemoteApi } from '@shared/remoteBridge';
+import type { RemoteApi, RemoteSystemAction } from '@shared/remoteBridge';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { remoteBridge, remoteFrame, uploadToHost } from './electronShim';
 
@@ -23,6 +23,8 @@ const {
   setPushSubscription,
   setPushPending,
   openDevices,
+  onSystemAction,
+  ackSystemAction,
   local,
   localPlatform,
 } = remoteBridge;
@@ -34,6 +36,20 @@ const remote: RemoteApi = {
   upload: uploadToHost,
   localImagePrefix,
   ...(openDevices ? { openDevices: () => remoteBridge.openDevices?.() } : {}),
+  ...(onSystemAction
+    ? {
+        onSystemAction: (callback) =>
+          onSystemAction((payloadJson) => {
+            try {
+              const parsed = JSON.parse(payloadJson) as RemoteSystemAction;
+              if (parsed && typeof parsed === 'object') callback(parsed);
+            } catch {}
+          }),
+      }
+    : {}),
+  ...(ackSystemAction
+    ? { ackSystemAction: (id, ok, error) => ackSystemAction(id, ok, error) }
+    : {}),
   ...(local && localPlatform ? { nativePlatform: localPlatform } : {}),
   ...(linkStatus && onLinkStatus && vapidPublicKey && setPushSubscription && setPushPending
     ? { linkStatus, onLinkStatus, vapidPublicKey, setPushSubscription, setPushPending }

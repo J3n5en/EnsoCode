@@ -98,4 +98,19 @@ describe('isRemoteChannelAllowed', () => {
     expect(isRemoteChannelAllowed('updater:anythingElse', true)).toBe(false);
     expect(isRemoteChannelAllowed(IPC_CHANNELS.WINDOW_OPEN_DEV_TOOLS, true)).toBe(false);
   });
+
+  it('allows remote browser live streaming channels while keeping native browser:* denied', () => {
+    for (const ch of [
+      IPC_CHANNELS.BROWSER_LIVE_SUBSCRIBE,
+      IPC_CHANNELS.BROWSER_LIVE_UNSUBSCRIBE,
+      IPC_CHANNELS.BROWSER_LIVE_ACK,
+      IPC_CHANNELS.BROWSER_LIVE_INPUT,
+      IPC_CHANNELS.BROWSER_LIVE_LIST_TABS,
+    ]) {
+      expect(isRemoteChannelAllowed(ch, false)).toBe(true);
+    }
+    expect(isRemoteChannelAllowed(IPC_CHANNELS.BROWSER_SET_VIEWPORT, true)).toBe(false);
+    expect(isRemoteChannelAllowed(IPC_CHANNELS.BROWSER_CLEAR_DATA, true)).toBe(false);
+    expect(isRemoteChannelAllowed(IPC_CHANNELS.BROWSER_SET_DEVTOOLS, true)).toBe(false);
+  });
 });

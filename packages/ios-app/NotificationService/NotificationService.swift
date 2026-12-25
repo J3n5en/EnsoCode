@@ -34,6 +34,16 @@ final class NotificationService: UNNotificationServiceExtension {
                 var userInfo = bestAttempt.userInfo
                 userInfo["sessionId"] = payload.sessionId
                 userInfo["pending"] = payload.pending
+                if let kind = payload.kind {
+                    bestAttempt.categoryIdentifier = kind.categoryIdentifier
+                    userInfo["kind"] = kind.rawValue
+                }
+                if let actionId = payload.actionId {
+                    userInfo["actionId"] = actionId
+                }
+                if let actionSummary = payload.actionSummary {
+                    userInfo["actionSummary"] = actionSummary
+                }
                 bestAttempt.userInfo = userInfo
                 if payload.pending {
                     bestAttempt.interruptionLevel = .timeSensitive

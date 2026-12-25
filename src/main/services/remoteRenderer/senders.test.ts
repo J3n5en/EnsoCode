@@ -559,4 +559,47 @@ describe('RemoteSender rpc-batch', () => {
       vi.useRealTimers();
     }
   });
+
+  it('remote-screen:frame 直发且不占 retained 缓冲，挂起期间直接丢弃', () => {
+    const sent: HostToRemote[] = [];
+    const sender = new RemoteSender('p1', 'c1', 'main', (frame) => sent.push(frame));
+
+    sender.send('remote-screen:frame', { sessionId: 's1', seq: 1, data: 'AAAA' });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      type: 'rpc-event',
+      cid: 'c1',
+      ch: 'remote-screen:frame',
+    });
+    expect('seq' in sent[0]).toBe(false);
+    expect(sender.bufferedBytes).toBe(0);
+
+    sender.suspend();
+    sender.send('remote-screen:frame', { sessionId: 's1', seq: 2, data: 'BBBB' });
+    expect(sent).toHaveLength(1);
+    expect(sender.bufferedBytes).toBe(0);
+
+    sender.destroy();
+  });
+
+  it('browser:live-frame 不占聊天有序流；断链与续上各通知一次，便于停流和恢复', () => {
+    const sent: HostToRemote[] = [];
+    const sender = new RemoteSender('p1', 'c1', 'main', (frame) => sent.push(frame));
+    const events: string[] = [];
+    sender.on('suspended', () => events.push('suspended'));
+    sender.on('resumed', () => events.push('resumed'));
+
+    sender.send('browser:live-frame', { tabId: 't1', data: 'AAAA' });
+    expect(sent).toHaveLength(1);
+    expect('seq' in sent[0]).toBe(false);
+    expect(sender.bufferedBytes).toBe(0);
+
+    sender.suspend();
+    sender.suspend();
+    sender.send('browser:live-frame', { tabId: 't1', data: 'BBBB' });
+    expect(sent).toHaveLength(1);
+    expect(sender.resume((frame) => sent.push(frame), 0)).toBe(true);
+    expect(events).toEqual(['suspended', 'resumed']);
+    sender.destroy();
+  });
 });

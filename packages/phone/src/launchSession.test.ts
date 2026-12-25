@@ -2,10 +2,13 @@ import { describe, expect, it } from 'vitest';
 import {
   LAUNCH_SESSION_CACHE,
   LAUNCH_SESSION_URL,
+  parseLaunchIntentFromSearch,
   parseSecretaryFromSearch,
   parseSecretaryId,
   parseSessionFromSearch,
   parseSessionId,
+  parseShareId,
+  parseShareIdFromSearch,
   takeStashedSessionId,
 } from './launchSession';
 
@@ -80,5 +83,29 @@ describe('parseSecretaryId & parseSecretaryFromSearch', () => {
     expect(parseSecretaryFromSearch('?secretary=default')).toBe('default');
     expect(parseSecretaryFromSearch('?foo=1&secretary=s-ops')).toBe('s-ops');
     expect(parseSecretaryFromSearch('?secretary=../bad')).toBeNull();
+  });
+});
+
+describe('parseShareId & parseLaunchIntentFromSearch', () => {
+  it('解析合法 shareId 与 intent query，拒绝非法/缺失参数', () => {
+    expect(parseShareId('share-1_abc')).toBe('share-1_abc');
+    expect(parseShareId('../bad')).toBeNull();
+    expect(parseShareIdFromSearch('?share=sh-42')).toBe('sh-42');
+    expect(parseShareIdFromSearch('?share=../bad')).toBeNull();
+
+    expect(parseLaunchIntentFromSearch('?intent=open-secretary&secretary=s-ops')).toEqual({
+      kind: 'open-secretary',
+      secretaryId: 's-ops',
+    });
+    expect(parseLaunchIntentFromSearch('?intent=new-chat')).toEqual({ kind: 'new-chat' });
+    expect(parseLaunchIntentFromSearch('?intent=open-approvals')).toEqual({
+      kind: 'open-approvals',
+    });
+    expect(parseLaunchIntentFromSearch('?intent=send-message&text=hello+world')).toEqual({
+      kind: 'send-message',
+      text: 'hello world',
+    });
+    expect(parseLaunchIntentFromSearch('?intent=send-message')).toBeNull();
+    expect(parseLaunchIntentFromSearch('?intent=unknown')).toBeNull();
   });
 });

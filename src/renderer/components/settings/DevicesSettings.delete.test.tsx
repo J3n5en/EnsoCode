@@ -30,6 +30,17 @@ function pairStatus(): PairStatus {
 }
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: harness.t }) }));
+vi.mock('@/stores/settings', () => {
+  const state = () => ({
+    remoteScreenEnabled: false,
+    setRemoteScreenEnabled: vi.fn(),
+  });
+  return {
+    useSettingsStore: Object.assign((select: (s: unknown) => unknown) => select(state()), {
+      getState: state,
+    }),
+  };
+});
 vi.mock('@/stores/remoteNodes', () => {
   const state = () => ({
     nodes: harness.nodes,

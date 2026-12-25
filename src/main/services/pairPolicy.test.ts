@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parsePhoneCommand } from './pairPolicy';
+import { formatLinkDropLog, parsePhoneCommand } from './pairPolicy';
 
 describe('手机命令白名单', () => {
   it('放行 snapshot', () => {
@@ -83,5 +83,60 @@ describe('直连信令帧校验', () => {
     expect(parsePhoneCommand({ type: 'probe' }).ok).toBe(false);
     expect(parsePhoneCommand({ type: 'probe', nonce: -1 }).ok).toBe(false);
     expect(parsePhoneCommand({ type: 'probe', nonce: 1.5 }).ok).toBe(false);
+  });
+
+  it('校验 link-diagnostics 断链上报并格式化日志', () => {
+    const valid = {
+      type: 'link-diagnostics',
+      drops: [
+        {
+          id: 'd-1',
+          at: Date.UTC(2026, 0, 1, 12, 0, 0),
+          cause: 'background-abort',
+          transport: 'quic',
+          code: 1006,
+          posixError: 53,
+          detail: 'read-hdr:ECONNABORTED',
+        },
+      ],
+    };
+    const parsed = parsePhoneCommand(valid);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok && parsed.command.type === 'link-diagnostics') {
+      const line = formatLinkDropLog('iPhone', parsed.command.drops[0]!);
+      expect(line).toContain('phone-link-drop');
+      expect(line).toContain('transport=quic');
+      expect(line).toContain('cause=background-abort');
+      expect(line).toContain('posix=53');
+    }
+
+    for (const bad of [
+      { type: 'link-diagnostics', drops: [] },
+      { type: 'link-diagnostics', drops: 'nope' },
+      {
+        type: 'link-diagnostics',
+        drops: [{ id: 'd1', at: 1, cause: 'heartbeat', transport: 'tcp' }],
+      },
+      // 超出 Date 范围的时间戳会让格式化日志抛错
+      {
+        type: 'link-diagnostics',
+        drops: [{ id: 'd1', at: 1e300, cause: 'heartbeat', transport: 'wss' }],
+      },
+      {
+        type: 'link-diagnostics',
+        drops: [{ id: 'd1', at: 1, cause: 'x\n[pair] forged', transport: 'wss' }],
+      },
+      {
+        type: 'link-diagnostics',
+        drops: Array.from({ length: 51 }, (_, i) => ({
+          id: `d-${i}`,
+          at: i,
+          cause: 'heartbeat',
+          transport: 'wss',
+        })),
+      },
+    ]) {
+      expect(parsePhoneCommand(bad).ok, JSON.stringify(bad)).toBe(false);
+    }
   });
 });

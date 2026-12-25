@@ -62,7 +62,7 @@ import { PAIR_DIRECT_ENABLED, PAIR_STUN_SERVERS } from './pairDirectConfig';
 import { isDirectPeerAvailable, mainDirectPeerFactory, preloadDirectPeer } from './pairDirectPeer';
 import { nodeFrameCodec } from './pairFrameCodec';
 import { startPairNetworkWatch } from './pairNetworkWatch';
-import { parsePhoneCommand } from './pairPolicy';
+import { formatLinkDropLog, parsePhoneCommand } from './pairPolicy';
 import {
   applyPairPowerSubagentRuns,
   applyPairPowerTaskEvent,
@@ -825,6 +825,11 @@ async function handleFrame(
       // 测速必须走中继，走直连会测到 DC 而不是中继路径
       void enqueueSend(conn, { type: 'probe-ack', nonce: command.nonce }, true);
       break;
+    case 'link-diagnostics':
+      for (const drop of command.drops) {
+        console.log(formatLinkDropLog(conn.device.deviceName, drop));
+      }
+      break;
     case 'revoked': {
       const ok = await verifyRevocationProof(conn.contentKey, command.proof, {
         pairId: conn.device.pairId,
@@ -1007,6 +1012,8 @@ function bulkGroupOf(message: HostToPhone): string | undefined {
   ) {
     return `rpc:${message.cid}:${message.seq}`;
   }
+  // 不编号的实时画面帧：新帧到来时清掉队里还没发出的旧帧
+  if (message.type === 'rpc-event') return `live:${message.cid}:${message.ch}`;
   if (message.type === 'rpc-batch') {
     const first = message.frames[0];
     return first ? `rpc:${first.cid}:batch:${first.seq ?? 0}` : undefined;

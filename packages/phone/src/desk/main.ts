@@ -15,6 +15,7 @@ import { unpairStoredDevice } from '../deviceActions';
 import { pickActive, upsertDevice } from '../deviceList';
 import { installKeyboardInset } from '../keyboard';
 import {
+  parseLaunchIntentFromSearch,
   parseSecretaryFromSearch,
   parseSecretaryId,
   parseSessionFromSearch,
@@ -22,6 +23,7 @@ import {
   takeStashedSessionId,
 } from '../launchSession';
 import {
+  ackNativeSystemAction,
   hasNativeDeskProxy,
   hasNativePip,
   hasNativePush,
@@ -38,6 +40,7 @@ import {
   startNativePip,
   stopNativePip,
   subscribeNativePipState,
+  subscribeNativeSystemActions,
 } from '../nativeBridge';
 import type { DeskPipTracker, NativePipFollowMode } from '../pipState';
 import {
@@ -48,9 +51,16 @@ import {
   subscribePush,
 } from '../push';
 import { acceptPushSubscription, pushDeps, turnPushOff, turnPushOn } from '../pushToggle';
+import { SendOutbox } from '../sendOutbox';
 import { watchShellUpdate } from '../shellUpdate';
 import { loadActiveDeviceId, loadDevices, saveActiveDeviceId, saveDevices } from '../storage';
 import { hadPairing, requestPersistence, storageLossNotice, syncPairedMark } from '../storageGuard';
+import {
+  createRemoteSystemActionQueue,
+  executeNotificationAction,
+  parseNativeSystemAction,
+  type SystemActionInvoker,
+} from '../systemActions';
 import { syncWakeLock } from '../wakeLock';
 import { DeskWidgetTracker, takeWidgetAvatarsToPush } from '../widgetState';
 import { RelayBundle } from './bundle';
@@ -82,6 +92,7 @@ import {
   reduceDeskLink,
   toRemoteLinkStatus,
 } from './linkModel';
+import { createOutboxBridge } from './outboxBridge';
 import { takeInviteFromUrl } from './pairInvite';
 import { liveSidebarReady, mountSidebarPass, openLiveSidebar, sidebarZones } from './sidebarPass';
 import {
@@ -190,6 +201,7 @@ let coverSavedAt: number | null = null;
 /** 已在线但 renderer 还没续上（回前台换链后）：别让界面看着像卡死 */
 let resuming = false;
 let lastState: ConnState = 'connecting';
+let outboxBadgeText = '';
 /** 壳的设备抽屉建好后才有：之前的启动画面不给入口 */
 let openDevices: (() => void) | null = null;
 
@@ -213,7 +225,8 @@ function renderStatus(): void {
       : STATE_TEXT[lastState];
   const away =
     lastState === 'host-offline' ? '桌面不在线' : lastState === 'offline' ? '网络未连接' : null;
-  const shown = away && syncing ? offlineSnapshotNote(coverSavedAt, new Date(), away) : text;
+  const base = away && syncing ? offlineSnapshotNote(coverSavedAt, new Date(), away) : text;
+  const shown = base && outboxBadgeText ? `${base} · ${outboxBadgeText}` : base || outboxBadgeText;
   el.textContent = shown;
   el.style.display = shown && !loading ? 'block' : 'none';
 }
@@ -309,8 +322,11 @@ async function main(): Promise<void> {
   void syncPairedMark(true);
   const urlSession = parseSessionFromSearch(location.search);
   const urlSecretary = parseSecretaryFromSearch(location.search);
+  const urlIntent = parseLaunchIntentFromSearch(location.search);
   if (params.has('session')) params.delete('session');
   if (params.has('secretary')) params.delete('secretary');
+  if (params.has('intent')) params.delete('intent');
+  if (params.has('text')) params.delete('text');
   if (params.get('device') !== device.pairId) {
     params.set('device', device.pairId);
   }
@@ -514,11 +530,33 @@ async function main(): Promise<void> {
   }
 
   let tunnel!: DeskTunnel;
+  const outbox = new SendOutbox(device.pairId);
+  const syncOutboxBadge = () => {
+    const c = outbox.counts();
+    outboxBadgeText =
+      c.failed > 0
+        ? `${c.failed} 条发送失败`
+        : c.pending + c.sending > 0
+          ? `${c.pending + c.sending} 条待发送`
+          : '';
+    renderStatus();
+  };
+  outbox.subscribe(syncOutboxBadge);
+  syncOutboxBadge();
+  (window as Window & { __ensoOutbox?: SendOutbox }).__ensoOutbox = outbox;
+
+  const outboxBridge = createOutboxBridge({
+    outbox,
+    isOnline: () => tunnel.isSlotReady('main') && attached.main !== undefined,
+    invoker: () => attached.main?.invoke ?? null,
+  });
+
   const openRePair = () => {
     showPairOverlay({
       onCancel: () => {},
       onPaired: (paired) => {
         leaving = true;
+        outbox.dispose();
         tunnel.stop();
         commitPairedDevice(paired);
       },
@@ -526,6 +564,7 @@ async function main(): Promise<void> {
   };
   const removeCurrentDevice = () => {
     leaving = true;
+    outbox.dispose();
     tunnel.stop();
     const outcome = unpairStoredDevice(loadDevices(), device.pairId, device.pairId);
     clearDeskMeta(localStorage, device.pairId);
@@ -576,6 +615,10 @@ async function main(): Promise<void> {
       onResuming: (active) => {
         resuming = active;
         renderStatus();
+      },
+      onLinkDrop: (drop) => publishLink(reduceDeskLink(link, { type: 'link-drop', drop })),
+      onSlotReady: (kind) => {
+        if (kind === 'main') outboxBridge.flush();
       },
       onBuild: (reported, platform) => {
         const next = upgradedBuild(version, reported, platform);
@@ -631,6 +674,7 @@ async function main(): Promise<void> {
       onCurrentLabel: (label) => publishLink(reduceDeskLink(link, { type: 'label', label })),
       stopCurrent: () => {
         leaving = true;
+        outbox.dispose();
         tunnel.stop();
       },
       forgetDesk: (pairId) => clearDeskMeta(localStorage, pairId),
@@ -669,9 +713,16 @@ async function main(): Promise<void> {
           ...tunnel.diagnostics(),
         },
         trace: tunnel.trace,
+        linkDrops: tunnel.linkDrops(),
       }),
     wide: () => matchMedia(DESKTOP_DRAWER_QUERY).matches,
     shellVersion: SHELL_VERSION,
+    outbox: {
+      list: () => outbox.list(),
+      onChange: (listener) => outbox.subscribe(() => listener()),
+      retry: outboxBridge.retry,
+      discard: outboxBridge.discard,
+    },
     pip:
       deskPip && pipMod
         ? {
@@ -711,9 +762,14 @@ async function main(): Promise<void> {
   $('splash-devices').addEventListener('click', openDevices);
   renderEntry();
 
+  const remoteSystemActions = createRemoteSystemActionQueue((id, ok, error) => {
+    ackNativeSystemAction(id, ok, error);
+  });
+
   const bridge: RemoteBridge = {
     platform: 'linux',
     attach(kind) {
+      if (kind === 'main') outboxBridge.resetWaiters();
       attached[kind]?.close();
       const frame = tunnel.attach(kind, () => {
         const iframe = iframes[kind];
@@ -758,7 +814,8 @@ async function main(): Promise<void> {
       }
       return {
         invoke: (channel, payload) => {
-          const result = frame.invoke(channel, payload);
+          const queued = kind === 'main' ? outboxBridge.invoke(channel, payload) : null;
+          const result = queued ?? frame.invoke(channel, payload);
           if (deskPip && pipMod && kind === 'main') {
             if (
               channel === IPC_CHANNELS.AGENT_PROMPT ||
@@ -845,6 +902,12 @@ async function main(): Promise<void> {
         syncNativeDeskWidget(true);
       },
     },
+    outbox: {
+      list: (sessionId) => outbox.list(sessionId),
+      subscribe: (listener) => outbox.subscribe(listener),
+      retry: outboxBridge.retry,
+      discard: outboxBridge.discard,
+    },
     openDevices: () => drawer.open(),
     linkStatus: () => toRemoteLinkStatus(link, pushAvailability()),
     onLinkStatus(callback) {
@@ -872,6 +935,12 @@ async function main(): Promise<void> {
     },
     setViewedSession(sessionId) {
       if (deskPip?.setFocusedSession(sessionId)) schedulePipSync();
+    },
+    onSystemAction(callback) {
+      return remoteSystemActions.subscribe(callback);
+    },
+    ackSystemAction(id, ok, error) {
+      remoteSystemActions.ack(id, ok, error);
     },
   };
   (window as Window & { __ensoRemote?: RemoteBridge }).__ensoRemote = bridge;
@@ -932,6 +1001,70 @@ async function main(): Promise<void> {
     tick();
   };
   if (urlSecretary) openSecretaryInDesk(urlSecretary);
+
+  /** 只在隧道真正接通后才交出调用口：断线时排进队列的审批会在用户已被告知失败后才生效 */
+  const waitForMainInvoker = (timeoutMs: number): Promise<SystemActionInvoker | null> => {
+    const deadline = Date.now() + timeoutMs;
+    return new Promise((resolve) => {
+      const poll = () => {
+        if (attached.main && tunnel.isSlotReady('main')) {
+          resolve(attached.main.invoke);
+          return;
+        }
+        if (Date.now() >= deadline) {
+          resolve(null);
+          return;
+        }
+        window.setTimeout(poll, 120);
+      };
+      poll();
+    });
+  };
+
+  const handleNativeSystemAction = (raw: unknown) => {
+    const action = parseNativeSystemAction(raw);
+    if (!action) {
+      const rawId =
+        typeof raw === 'object' && raw !== null && typeof (raw as { id?: unknown }).id === 'string'
+          ? (raw as { id: string }).id
+          : '';
+      if (rawId) ackNativeSystemAction(rawId, false, 'invalid-action');
+      return;
+    }
+    if (action.type === 'notification-action') {
+      void executeNotificationAction(action, {
+        nudge: () => tunnel.nudge('resume'),
+        waitForInvoker: waitForMainInvoker,
+      }).then((result) => {
+        ackNativeSystemAction(action.id, result.ok, result.error);
+      });
+      return;
+    }
+    if (action.type === 'app-intent') {
+      if (action.intent === 'open-secretary') {
+        const targetSec =
+          action.secretaryId ?? lastWidgetSnapshot?.secretaries?.[0]?.id ?? 'default';
+        openSecretaryInDesk(targetSec);
+      } else if (action.intent === 'open-approvals') {
+        const pendingSession = lastWidgetSnapshot?.sessions.find((s) => s.pendingCount > 0);
+        if (pendingSession) focusSession(pendingSession.id);
+      }
+      remoteSystemActions.enqueue(action);
+      return;
+    }
+    remoteSystemActions.enqueue(action);
+  };
+
+  subscribeNativeSystemActions(handleNativeSystemAction);
+  if (urlIntent) {
+    handleNativeSystemAction({
+      id: `url-intent-${Date.now()}`,
+      type: 'app-intent',
+      intent: urlIntent.kind,
+      ...(urlIntent.secretaryId ? { secretaryId: urlIntent.secretaryId } : {}),
+      ...(urlIntent.text ? { text: urlIntent.text } : {}),
+    });
+  }
 
   let relay: RelayBundle | null = null;
   const fetchDeskAsset = async (path: string): Promise<DeskAsset> => {

@@ -5,6 +5,13 @@ interface MockClientEvents {
   onState(state: 'connecting' | 'online' | 'offline' | 'host-offline'): void;
   onRemoteFrame?(frame: HostToRemote): void;
   onTransport?(transport: 'relay' | 'direct'): void;
+  onLinkDrop?(drop: {
+    cause: string;
+    transport: 'quic' | 'wss' | 'direct';
+    code?: number;
+    detail?: string;
+    posixError?: number;
+  }): void;
 }
 
 const mockState = vi.hoisted(() => ({
@@ -27,6 +34,7 @@ vi.mock('../client', () => ({
   },
 }));
 
+import { LinkDropJournal } from './linkDropJournal';
 import { DeskTunnel } from './tunnel';
 
 const DEVICE: PairedDevice = {
@@ -1079,5 +1087,144 @@ describe('DeskTunnel', () => {
       vi.stubGlobal('window', origWindow);
       vi.stubGlobal('document', origDocument);
     }
+  });
+
+  it('断链日志落盘并在下次上线时批量上传 link-diagnostics（不重复上传），rpc-invoke 透传 clientMsgId 且触发 onSlotReady', () => {
+    const raw = new Map<string, string>();
+    const journal = new LinkDropJournal(DEVICE.pairId, {
+      storage: {
+        getItem: (k) => raw.get(k) ?? null,
+        setItem: (k, v) => raw.set(k, v),
+        removeItem: (k) => raw.delete(k),
+      },
+    });
+    const readyKinds: string[] = [];
+    const tunnel = new DeskTunnel(
+      DEVICE,
+      () => {},
+      () => {},
+      { journal, onSlotReady: (kind) => readyKinds.push(kind) }
+    );
+    const frame = tunnel.attach('main', () => {});
+
+    // 离线期间记录断链事件
+    mockState.events?.onLinkDrop?.({
+      cause: 'background-abort',
+      transport: 'quic',
+      code: 1006,
+      posixError: 53,
+      detail: 'ECONNABORTED',
+    });
+    expect(tunnel.linkDrops()).toHaveLength(1);
+
+    // 上线时自动把未上报条目发给桌面
+    mockState.sent = [];
+    mockState.events?.onState('online');
+    const uploads = mockState.sent.filter(
+      (m): m is Extract<PhoneToHost, { type: 'link-diagnostics' }> => m.type === 'link-diagnostics'
+    );
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]?.drops).toHaveLength(1);
+    expect(uploads[0]?.drops[0]).toMatchObject({
+      cause: 'background-abort',
+      transport: 'quic',
+      posixError: 53,
+    });
+
+    // 再次上线不会重复上传已上报的同一批
+    mockState.sent = [];
+    mockState.events?.onState('online');
+    expect(mockState.sent.filter((m) => m.type === 'link-diagnostics')).toHaveLength(0);
+
+    // rpc-ready 触发 onSlotReady，invoke 透传 clientMsgId
+    const cid = hellos()[0]?.cid as string;
+    mockState.events?.onRemoteFrame?.({
+      type: 'rpc-ready',
+      cid,
+      ok: true,
+      resumed: false,
+      version: 'v1',
+      platform: 'darwin',
+      leader: true,
+      replay: true,
+    });
+    expect(readyKinds).toEqual(['main']);
+    expect(tunnel.isSlotReady('main')).toBe(true);
+
+    mockState.sent = [];
+    void frame.invoke('agent:prompt', JSON.stringify(['s1', 'hi']), { clientMsgId: 'cmsg-7' });
+    const invokeMsg = mockState.sent.find(
+      (m): m is Extract<PhoneToHost, { type: 'rpc-invoke' }> => m.type === 'rpc-invoke'
+    );
+    expect(invokeMsg?.clientMsgId).toBe('cmsg-7');
+    tunnel.stop();
+  });
+
+  const readyTunnel = () => {
+    const tunnel = new DeskTunnel(
+      DEVICE,
+      () => {},
+      () => {}
+    );
+    const frame = tunnel.attach('main', () => {});
+    mockState.events?.onState('online');
+    const cid = hellos().at(-1)?.cid as string;
+    const ready = (resumed: boolean) =>
+      mockState.events?.onRemoteFrame?.({
+        type: 'rpc-ready',
+        cid,
+        ok: true,
+        resumed,
+        version: 'v1',
+        platform: 'darwin',
+        leader: true,
+        replay: true,
+      });
+    ready(false);
+    const invoked = (channel: string) =>
+      mockState.sent.filter((m) => m.type === 'rpc-invoke' && m.ch === channel);
+    return { tunnel, frame, ready, invoked };
+  };
+
+  it('断线期间的远程点按立即失败，重连后既不补发也不重发', async () => {
+    const { tunnel, frame, ready, invoked } = readyTunnel();
+    for (const channel of ['browser:live-input', 'remote-screen:input']) {
+      mockState.sent = [];
+      const inflight = frame.invoke(channel, '["a"]');
+      expect(invoked(channel)).toHaveLength(1);
+      mockState.events?.onState('offline');
+      const whileOffline = frame.invoke(channel, '["b"]');
+      await expect(whileOffline).rejects.toThrow('remote-offline');
+
+      mockState.sent = [];
+      mockState.events?.onState('online');
+      ready(true);
+      await expect(inflight).rejects.toThrow('remote-offline');
+      expect(invoked(channel)).toHaveLength(0);
+    }
+    // 对照：普通调用仍会在重连后补发
+    mockState.events?.onState('offline');
+    void frame.invoke('files:read', '["x"]').catch(() => {});
+    mockState.sent = [];
+    mockState.events?.onState('online');
+    ready(true);
+    expect(invoked('files:read')).toHaveLength(1);
+    tunnel.stop();
+  });
+
+  it('取消的调用在重连后不再发出', async () => {
+    const { tunnel, frame, ready, invoked } = readyTunnel();
+    mockState.events?.onState('offline');
+    const abort = new AbortController();
+    const call = frame.invoke('agent:approval-respond', '["s1","a1","allow"]', {
+      signal: abort.signal,
+    });
+    abort.abort();
+    await expect(call).rejects.toThrow('remote-invoke-cancelled');
+    mockState.sent = [];
+    mockState.events?.onState('online');
+    ready(true);
+    expect(invoked('agent:approval-respond')).toHaveLength(0);
+    tunnel.stop();
   });
 });

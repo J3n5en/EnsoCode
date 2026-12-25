@@ -7,7 +7,11 @@ describe('buildPushPayload', () => {
   it('审批/提问/回合结束与桌面共用文案：标题带会话名，pending 标记待处理项', () => {
     expect(
       buildPushPayload(
-        { type: 'approval-request', identity, request: { tool: 'bash', summary: 'ls' } },
+        {
+          type: 'approval-request',
+          identity,
+          request: { requestId: 'apr-1', tool: 'bash', summary: 'ls' },
+        },
         '修复登录'
       )
     ).toEqual({
@@ -15,17 +19,33 @@ describe('buildPushPayload', () => {
       body: 'bash · ls',
       sessionId: 's1',
       pending: true,
+      kind: 'approval',
+      actionId: 'apr-1',
+      actionSummary: 'bash · ls',
     });
     expect(
-      buildPushPayload({ type: 'ask-request', identity, ask: { question: '用哪个？' } }, '修复登录')
-        ?.title
-    ).toBe('修复登录 · 等你回答');
+      buildPushPayload(
+        { type: 'ask-request', identity, ask: { requestId: 'ask-1', question: '用哪个？' } },
+        '修复登录'
+      )
+    ).toEqual({
+      title: '修复登录 · 等你回答',
+      body: '用哪个？',
+      sessionId: 's1',
+      pending: true,
+      kind: 'ask',
+      actionId: 'ask-1',
+      actionSummary: '用哪个？',
+    });
     expect(buildPushPayload({ type: 'turn-completed', identity }, '修复登录')?.title).toBe(
       '修复登录 · 回复完成'
     );
-    expect(
-      buildPushPayload({ type: 'turn-failed', identity, error: 'boom' }, '修复登录')?.title
-    ).toBe('修复登录 · 会话失败');
+    expect(buildPushPayload({ type: 'turn-completed', identity }, '修复登录')?.kind).toBe(
+      'turn_end'
+    );
+    const failed = buildPushPayload({ type: 'turn-failed', identity, error: 'boom' }, '修复登录');
+    expect(failed?.title).toBe('修复登录 · 会话失败');
+    expect(failed?.kind).toBeUndefined();
   });
 
   it('正文带上要处理的内容：审批命令、提问原文，超长截断', () => {
@@ -60,6 +80,8 @@ describe('buildPushPayload', () => {
       body: 'agent 已完成,等你查看。',
       sessionId: 's2',
       pending: false,
+      kind: 'turn_end',
+      actionSummary: 'agent 已完成,等你查看。',
     });
   });
 
@@ -103,6 +125,8 @@ describe('buildPushPayload', () => {
       body: 'agent 已完成,等你查看。',
       sessionId: 's1::cw-bob',
       pending: false,
+      kind: 'turn_end',
+      actionSummary: 'agent 已完成,等你查看。',
     });
   });
 
@@ -131,6 +155,8 @@ describe('buildPushPayload', () => {
       body: '用哪个？',
       sessionId: identity.sessionId,
       pending: true,
+      kind: 'ask',
+      actionSummary: '用哪个？',
     });
     expect(
       buildPushPayload(

@@ -23,6 +23,7 @@ import { useI18n } from '@/i18n';
 import { isRemoteClient } from '@/lib/remoteClient';
 import { cn } from '@/lib/utils';
 import { useRemoteNodesStore } from '@/stores/remoteNodes';
+import { useSettingsStore } from '@/stores/settings';
 import { SettingsButton, SettingsPage, SettingsRow, SettingsSection, SettingsSwitch } from './kit';
 
 const ICON_BUTTON = 'text-muted-foreground';
@@ -46,6 +47,9 @@ export function DevicesSettings() {
 /** 本机作为 host：出码 + 已配对设备列表 */
 function AllowConnectionsSection() {
   const { t } = useI18n();
+  const remoteScreenEnabled = useSettingsStore((s) => s.remoteScreenEnabled);
+  const setRemoteScreenEnabled = useSettingsStore((s) => s.setRemoteScreenEnabled);
+  const remote = isRemoteClient();
   const [status, setStatus] = React.useState<PairStatus | null>(null);
   const [qrDataUrl, setQrDataUrl] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -173,6 +177,25 @@ function AllowConnectionsSection() {
           )}
         </div>
       )}
+      <SettingsRow
+        rowId="phone.remote-screen-control"
+        label={t('Allow remote screen control')}
+        description={
+          remote
+            ? t(
+                'Off by default. Turn this on from the desktop app to let paired phones view and control this screen.'
+              )
+            : t(
+                'Off by default. Lets paired phones view this desktop live and send pointer and keyboard input. A banner stays visible on screen with one-click Disconnect while active.'
+              )
+        }
+      >
+        <SettingsSwitch
+          checked={remoteScreenEnabled}
+          disabled={remote && !remoteScreenEnabled}
+          onCheckedChange={setRemoteScreenEnabled}
+        />
+      </SettingsRow>
       <p className="px-4 py-3 font-medium text-[13px] max-sm:px-3">{t('Paired devices')}</p>
       {devices.length === 0 ? (
         <div className="px-4 py-8 text-center max-sm:px-3">

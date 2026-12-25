@@ -13,6 +13,13 @@ const mocks = vi.hoisted(() => ({
     onReveal: vi.fn(),
     onTabClosed: vi.fn(),
     onDesignMode: vi.fn(),
+    onTabDestroyed: vi.fn(() => () => {}),
+    onDevToolsChanged: vi.fn(() => () => {}),
+    onStateChanged: vi.fn(() => () => {}),
+    ensureLiveTab: vi.fn(async () => null),
+    listLiveTabs: vi.fn(() => []),
+    setLiveStreamActive: vi.fn(),
+    dispatchLiveInput: vi.fn(async () => ({ ok: true as const })),
     describeSelection: vi.fn(async () => ({ elements: [], image: null })),
     moveSelection: vi.fn(async () => ({
       elements: [],
@@ -140,4 +147,41 @@ it('Design Mode Annotate IPC 校验入参并转发给 browserHost', async () => 
   expect(mocks.host.previewDesignCss).toHaveBeenCalledWith('tab-1', 'draft', {
     'uid-1': { color: 'red' },
   });
+});
+
+it('Browser Live IPC 校验来源与入参并转发给 screencast/browserHost', async () => {
+  const subscribe = mocks.handlers.get(IPC_CHANNELS.BROWSER_LIVE_SUBSCRIBE)!;
+  const input = mocks.handlers.get(IPC_CHANNELS.BROWSER_LIVE_INPUT)!;
+  const listTabs = mocks.handlers.get(IPC_CHANNELS.BROWSER_LIVE_LIST_TABS)!;
+
+  // Untrusted sender rejected
+  await expect(subscribe({ sender: sender(2) }, { tabId: 'tab-1' })).resolves.toMatchObject({
+    ok: false,
+    code: 'invalid-request',
+  });
+  await expect(
+    input({ sender: sender(2) }, { tabId: 'tab-1', action: { kind: 'back' } })
+  ).resolves.toMatchObject({ ok: false });
+  expect(listTabs({ sender: sender(2) }, 'conv-1')).toEqual([]);
+
+  // Invalid payload rejected
+  await expect(subscribe({ sender: sender(1) }, { tabId: '' })).resolves.toMatchObject({
+    ok: false,
+    code: 'invalid-request',
+  });
+  await expect(
+    input({ sender: sender(1) }, { tabId: 'tab-1', action: { kind: 'bad' } })
+  ).resolves.toMatchObject({ ok: false });
+
+  // Valid trusted requests forwarded
+  await input({ sender: sender(1) }, { tabId: 'tab-1', action: { kind: 'tap', fx: 0.5, fy: 0.5 } });
+  expect(mocks.host.dispatchLiveInput).toHaveBeenCalledWith(
+    'tab-1',
+    undefined,
+    { kind: 'tap', fx: 0.5, fy: 0.5 },
+    undefined
+  );
+
+  listTabs({ sender: sender(1) }, 'conv-1');
+  expect(mocks.host.listLiveTabs).toHaveBeenCalledWith('conv-1');
 });

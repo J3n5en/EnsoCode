@@ -356,4 +356,58 @@ describe('remoteRenderer rpc-hello 1-RTT prefetch', () => {
     expect(headlessAtRelease).toEqual([true]);
     mocks.releaseOrphanedHolds.mockReset();
   });
+
+  it('带 clientMsgId 的 rpc-invoke 跨页面重载（新 cid/id）幂等去重，不重复投递用户消息', async () => {
+    const promptSpy = vi.fn(async () => ({ ok: true, delivered: 'turn-1' }));
+    mocks.handlers.set(IPC_CHANNELS.AGENT_PROMPT, promptSpy);
+    const sent: HostToPhone[] = [];
+    const link: RemoteLink = {
+      pairId: 'pair-idemp',
+      gzip: false,
+      v2: false,
+      send: (frame) => sent.push(frame),
+    };
+
+    // 第一次连接（模拟强杀前发出但手机没收到回执）
+    await handleRemoteCommand(link, { type: 'rpc-hello', cid: 'cid-old', kind: 'main' });
+    await handleRemoteCommand(link, {
+      type: 'rpc-invoke',
+      cid: 'cid-old',
+      id: 1,
+      ch: IPC_CHANNELS.AGENT_PROMPT,
+      args: ['sess-1', 'hello'],
+      clientMsgId: 'cmsg-1',
+    });
+    await vi.waitFor(() => {
+      expect(sent.some((f) => f.type === 'rpc-result' && f.cid === 'cid-old' && f.id === 1)).toBe(
+        true
+      );
+    });
+    expect(promptSpy).toHaveBeenCalledTimes(1);
+
+    // 手机强杀重启后以全新 cid 和 id=1 重发同一 clientMsgId
+    await handleRemoteCommand(link, { type: 'rpc-bye', cid: 'cid-old' });
+    await handleRemoteCommand(link, { type: 'rpc-hello', cid: 'cid-new', kind: 'main' });
+    await handleRemoteCommand(link, {
+      type: 'rpc-invoke',
+      cid: 'cid-new',
+      id: 1,
+      ch: IPC_CHANNELS.AGENT_PROMPT,
+      args: ['sess-1', 'hello'],
+      clientMsgId: 'cmsg-1',
+    });
+    await vi.waitFor(() => {
+      expect(sent.some((f) => f.type === 'rpc-result' && f.cid === 'cid-new' && f.id === 1)).toBe(
+        true
+      );
+    });
+    // handler 只执行过一次，但新 cid 照样收到成功的确认结果
+    expect(promptSpy).toHaveBeenCalledTimes(1);
+    const replayResult = sent.find(
+      (f): f is Extract<HostToRemote, { type: 'rpc-result' }> =>
+        f.type === 'rpc-result' && f.cid === 'cid-new' && f.id === 1
+    );
+    expect(replayResult).toMatchObject({ ok: true, data: { ok: true, delivered: 'turn-1' } });
+    await handleRemoteCommand(link, { type: 'rpc-bye', cid: 'cid-new' });
+  });
 });

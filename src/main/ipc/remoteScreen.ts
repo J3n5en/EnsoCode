@@ -1,0 +1,153 @@
+import { app, ipcMain } from '@platform';
+import {
+  parseRemoteScreenAck,
+  parseRemoteScreenInputCommand,
+  parseRemoteScreenSignal,
+  parseRemoteScreenStartOptions,
+  parseSessionId,
+  parseSourceId,
+  type RemoteScreenEvent,
+  type RemoteScreenFrame,
+} from '@shared/computer/remoteScreen';
+import { IPC_CHANNELS } from '@shared/types/ipc';
+import { remoteScreenHost } from '../services/computer/remoteScreen';
+import { isMainRenderer } from '../services/renderers';
+import { setRemoteScreenEnabledListener } from './settings';
+
+function allowedSender(senderId: number): boolean {
+  return isMainRenderer(senderId);
+}
+
+const watchedSenders = new Set<number>();
+
+const SUSPEND_GRACE_MS = 5_000;
+const suspendTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+function clearSuspend(senderId: number): void {
+  const timer = suspendTimers.get(senderId);
+  if (!timer) return;
+  clearTimeout(timer);
+  suspendTimers.delete(senderId);
+}
+
+function watchSenderDestroy(sender: {
+  id: number;
+  isDestroyed(): boolean;
+  once(event: 'destroyed', listener: () => void): unknown;
+}): void {
+  if (watchedSenders.has(sender.id)) return;
+  watchedSenders.add(sender.id);
+  sender.once('destroyed', () => {
+    clearSuspend(sender.id);
+    watchedSenders.delete(sender.id);
+    remoteScreenHost.disconnectViewer(sender.id);
+  });
+  // RendererContents 只声明 destroyed；手机链路的 RemoteSender 另外发出 suspended/resumed
+  const onLink = (
+    sender as { on?: (event: 'suspended' | 'resumed', listener: () => void) => unknown }
+  ).on?.bind(sender);
+  onLink?.('suspended', () => {
+    if (suspendTimers.has(sender.id)) return;
+    const timer = setTimeout(() => {
+      suspendTimers.delete(sender.id);
+      remoteScreenHost.disconnectViewer(sender.id, true);
+    }, SUSPEND_GRACE_MS);
+    timer.unref?.();
+    suspendTimers.set(sender.id, timer);
+  });
+  onLink?.('resumed', () => {
+    clearSuspend(sender.id);
+  });
+}
+
+export function registerRemoteScreenHandlers(): void {
+  setRemoteScreenEnabledListener((enabled) => {
+    remoteScreenHost.onEnabledChanged(enabled);
+  });
+  app.on('before-quit', () => {
+    remoteScreenHost.dispose();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_LIST_SOURCES, (event) => {
+    if (!allowedSender(event.sender.id)) {
+      return {
+        enabled: false,
+        platform: process.platform,
+        permissionGranted: false,
+        inputEnabled: false,
+        displays: [],
+        windows: [],
+      };
+    }
+    return remoteScreenHost.listSources();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_START, (event, opts: unknown) => {
+    if (!allowedSender(event.sender.id)) {
+      return { ok: false as const, code: 'disabled' as const, error: 'Unauthorized sender.' };
+    }
+    const parsed = parseRemoteScreenStartOptions(opts ?? {});
+    if (!parsed) {
+      return { ok: false as const, code: 'invalid' as const, error: 'Invalid start options.' };
+    }
+    const sender = event.sender;
+    watchSenderDestroy(sender);
+    return remoteScreenHost.start(sender.id, parsed, {
+      sendFrame(frame: RemoteScreenFrame) {
+        if (!sender.isDestroyed()) sender.send(IPC_CHANNELS.REMOTE_SCREEN_FRAME, frame);
+      },
+      sendEvent(ev: RemoteScreenEvent) {
+        if (!sender.isDestroyed()) sender.send(IPC_CHANNELS.REMOTE_SCREEN_EVENT, ev);
+      },
+    });
+  });
+
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_STOP, (event, sessionId: unknown) => {
+    if (!allowedSender(event.sender.id)) return { ok: true as const };
+    const id = sessionId === undefined ? undefined : (parseSessionId(sessionId) ?? undefined);
+    remoteScreenHost.stop(event.sender.id, id);
+    return { ok: true as const };
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.REMOTE_SCREEN_SWITCH_SOURCE,
+    (event, sessionId: unknown, sourceId: unknown) => {
+      if (!allowedSender(event.sender.id)) {
+        return { ok: false as const, error: 'Unauthorized sender.' };
+      }
+      const sid = parseSessionId(sessionId);
+      const src = parseSourceId(sourceId);
+      if (!sid || !src) return { ok: false as const, error: 'Invalid source switch request.' };
+      return remoteScreenHost.switchSource(event.sender.id, sid, src);
+    }
+  );
+
+  ipcMain.on(IPC_CHANNELS.REMOTE_SCREEN_ACK, (event, sessionId: unknown, seq: unknown) => {
+    if (!allowedSender(event.sender.id)) return;
+    const parsed = parseRemoteScreenAck(sessionId, seq);
+    if (!parsed) return;
+    remoteScreenHost.ack(event.sender.id, parsed.sessionId, parsed.seq);
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.REMOTE_SCREEN_INPUT,
+    (event, sessionId: unknown, command: unknown) => {
+      if (!allowedSender(event.sender.id)) {
+        return { ok: false as const, error: 'Unauthorized sender.' };
+      }
+      const sid = parseSessionId(sessionId);
+      const parsed = parseRemoteScreenInputCommand(command);
+      if (!sid || !parsed) return { ok: false as const, error: 'Invalid input command.' };
+      return remoteScreenHost.input(event.sender.id, sid, parsed);
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, (event, signal: unknown) => {
+    if (!allowedSender(event.sender.id)) {
+      return { ok: false as const, error: 'Unauthorized sender.' };
+    }
+    const parsed = parseRemoteScreenSignal(signal);
+    if (!parsed) return { ok: false as const, error: 'Invalid WebRTC signal.' };
+    return remoteScreenHost.signal(event.sender.id, parsed);
+  });
+}

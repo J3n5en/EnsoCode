@@ -7,6 +7,54 @@ const SESSION_ID_MAX = 200;
 const SESSION_ID_RE = /^[\w.:-]+$/;
 const SECRETARY_ID_MAX = 64;
 const SECRETARY_ID_RE = /^[a-z0-9][a-z0-9-]{0,63}$/i;
+const SHARE_ID_MAX = 64;
+const SHARE_ID_RE = /^[a-z0-9_-]{1,64}$/i;
+const LAUNCH_INTENT_KINDS = [
+  'open-secretary',
+  'new-chat',
+  'open-approvals',
+  'send-message',
+] as const;
+
+export type LaunchIntentKind = (typeof LAUNCH_INTENT_KINDS)[number];
+
+export interface LaunchIntent {
+  kind: LaunchIntentKind;
+  secretaryId?: string;
+  text?: string;
+}
+
+export function parseShareId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const id = value.trim();
+  if (!id || id.length > SHARE_ID_MAX) return null;
+  if (!SHARE_ID_RE.test(id)) return null;
+  return id;
+}
+
+export function parseShareIdFromSearch(search: string): string | null {
+  if (typeof search !== 'string' || !search) return null;
+  const query = search.startsWith('?') ? search.slice(1) : search;
+  return parseShareId(new URLSearchParams(query).get('share'));
+}
+
+export function parseLaunchIntentFromSearch(search: string): LaunchIntent | null {
+  if (typeof search !== 'string' || !search) return null;
+  const query = search.startsWith('?') ? search.slice(1) : search;
+  const params = new URLSearchParams(query);
+  const rawKind = params.get('intent')?.trim();
+  if (!rawKind || !(LAUNCH_INTENT_KINDS as readonly string[]).includes(rawKind)) return null;
+  const kind = rawKind as LaunchIntentKind;
+  const secretaryId = parseSecretaryId(params.get('secretary')) ?? undefined;
+  const rawText = params.get('text')?.trim();
+  const text = rawText ? rawText : undefined;
+  if (kind === 'send-message' && !text) return null;
+  return {
+    kind,
+    ...(secretaryId ? { secretaryId } : {}),
+    ...(text ? { text } : {}),
+  };
+}
 
 export function parseSessionId(value: unknown): string | null {
   if (typeof value !== 'string') return null;

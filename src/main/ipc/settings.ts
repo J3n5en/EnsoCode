@@ -107,6 +107,7 @@ export const SETTINGS_STATE_FIELDS = [
   'agy',
   'computerPreview',
   'computerAllowAllApps',
+  'remoteScreenEnabled',
   'editMode',
   'openLinksInBuiltinBrowser',
   'hashlineEditEnabled',
@@ -269,6 +270,7 @@ const CONFIG_SYNC_EXCLUDED_STATE_FIELDS = new Set<SettingsStateField>([
   'windowsLocalShell',
   'computerPreview',
   'computerAllowAllApps',
+  'remoteScreenEnabled',
   'terminalShell',
   'openLinksInBuiltinBrowser',
   'worktreeRoot',
@@ -531,7 +533,9 @@ function scheduleWrite(
   sender?: RendererContents,
   broadcast: SettingsBroadcast = 'exclude-sender',
   /** 只改了会话表：主界面已经通过会话补丁拿到这次变化，设置 store 不消费会话表，任何窗口都不必整份重读 */
-  conversationsOnly = false
+  conversationsOnly = false,
+  /** reload 在清缓存之后才读盘，调用方把清缓存前的副本传进来，闸门变化才比较得出来 */
+  remoteScreenBaseline?: Record<string, unknown> | null
 ): boolean {
   try {
     const store = objectRecord(data['enso-settings']);
@@ -551,6 +555,10 @@ function scheduleWrite(
       data = { ...data, 'enso-settings': { ...store, state: normalized } };
     }
     const previous = readSettings();
+    notifyRemoteScreenFlag(
+      remoteScreenBaseline !== undefined ? remoteScreenBaseline : previous,
+      data
+    );
     const destructive = destructiveFields(previous, data);
     if (destructive.length > 0) {
       flushSettings();
@@ -906,10 +914,63 @@ function objectRecord(value: unknown): Record<string, unknown> | null {
  * patchSettingsState，所以两条路都要同步一次，否则用户改完路径得重启 App 才生效。
  * 字段缺席（局部写）时不动，避免把已设置的值清掉。
  */
+let remoteScreenEnabledListener: ((enabled: boolean) => void) | undefined;
+
+export function setRemoteScreenEnabledListener(listener: (enabled: boolean) => void): void {
+  remoteScreenEnabledListener = listener;
+}
+
+function readRemoteScreenFlag(settingsValue: unknown): boolean {
+  const state = objectRecord(objectRecord(settingsValue)?.state);
+  return state?.remoteScreenEnabled === true;
+}
+
+/** 远端设备不能自己把 remoteScreenEnabled 打开；若宿主原本为 false，强制维持 false */
+function enforceRemoteScreenGate(
+  currentStore: unknown,
+  candidateStore: unknown,
+  remote: boolean
+): unknown {
+  if (!remote) return candidateStore;
+  const record = objectRecord(candidateStore);
+  const state = objectRecord(record?.state);
+  if (!record || !state) return candidateStore;
+  if (readRemoteScreenFlag(currentStore) || !readRemoteScreenFlag(candidateStore)) {
+    return candidateStore;
+  }
+  return {
+    ...record,
+    state: {
+      ...state,
+      remoteScreenEnabled: false,
+    },
+  };
+}
+
 function syncGitExecutablePath(settingsValue: unknown): void {
   const state = objectRecord(objectRecord(settingsValue)?.state);
   if (!state || !('gitExecutablePath' in state)) return;
   setGitExecutablePath(state.gitExecutablePath);
+}
+
+function notifyRemoteScreenFlag(
+  previous: Record<string, unknown> | null,
+  next: Record<string, unknown>
+): void {
+  const prev = readRemoteScreenFlag(previous?.[SETTINGS_KEY]);
+  const nextFlag = readRemoteScreenFlag(next[SETTINGS_KEY]);
+  if (prev !== nextFlag) remoteScreenEnabledListener?.(nextFlag);
+}
+
+/** reload 不能把关着的远程屏幕打开：手机可以直接改 settings.json，再 reload 不得生效 */
+function forceRemoteScreenOff(data: Record<string, unknown>): void {
+  const store = objectRecord(data[SETTINGS_KEY]);
+  const state = objectRecord(store?.state);
+  if (!store || !state || state.remoteScreenEnabled !== true) return;
+  data[SETTINGS_KEY] = {
+    ...store,
+    state: { ...state, remoteScreenEnabled: false },
+  };
 }
 
 /** 当前设置 state 快照（本机配置 CLI 读取用） */
@@ -955,6 +1016,8 @@ function withRefreshedProviderModels(
 
 /** 丢弃内存副本并以磁盘为准重读，再走与普通写入相同的通知与广播（本机配置 CLI 的 reload） */
 export function reloadSettingsFromDisk(): boolean {
+  const previous = readSettings();
+  const wasEnabled = readRemoteScreenFlag(previous?.[SETTINGS_KEY]);
   if (pendingWrite) clearTimeout(pendingWrite);
   if (maxWaitTimer) clearTimeout(maxWaitTimer);
   pendingWrite = null;
@@ -964,8 +1027,8 @@ export function reloadSettingsFromDisk(): boolean {
   settingsRev++;
   const data = readSettings();
   if (data !== null) {
-    const ok = scheduleWrite(data, undefined, 'all-renderers');
-    return ok;
+    if (!wasEnabled) forceRemoteScreenOff(data);
+    return scheduleWrite(data, undefined, 'all-renderers', false, previous);
   }
   providerModelRefresh?.sync();
   return false;
@@ -1408,6 +1471,7 @@ export function registerSettingsHandlers(): void {
     IPC_CHANNELS.SETTINGS_WRITE_KEY,
     async (event, name: unknown, value: unknown, ackSeq: unknown) => {
       if (typeof name !== 'string') return false;
+      const isRemoteSender = Boolean(remoteSenderById(event.sender.id));
       const current = readSettings() ?? {};
       const next = { ...current };
       const settingsSync =
@@ -1417,14 +1481,19 @@ export function registerSettingsHandlers(): void {
               current[name],
               value,
               normalizeSettingsBaseRev(ackSeq),
-              { remote: Boolean(remoteSenderById(event.sender.id)) }
+              { remote: isRemoteSender }
             )
           : undefined;
       if (settingsSync?.rejected) {
         event.sender.send(IPC_CHANNELS.SETTINGS_CHANGED);
         return true;
       }
-      const candidate = settingsSync ? settingsSync.value : value;
+      const rawCandidate = settingsSync ? settingsSync.value : value;
+      const candidate =
+        name === SETTINGS_KEY
+          ? enforceRemoteScreenGate(current[name], rawCandidate, isRemoteSender)
+          : rawCandidate;
+      const gateDiverged = candidate !== rawCandidate;
       const kept =
         name === SETTINGS_KEY ? withRefreshedProviderModels(current, candidate) : undefined;
       const merged =
@@ -1434,23 +1503,27 @@ export function registerSettingsHandlers(): void {
       if (merged === undefined) delete next[name];
       else next[name] = merged;
       // 内容没变（流式中 renderer 的确认号写回、同值重写）：不重写整份 settings.json、不广播
-      if (!kept && isDeepStrictEqual(merged, current[name])) {
+      if (!kept && !gateDiverged && isDeepStrictEqual(merged, current[name])) {
         if (settingsSync?.mergedConcurrent) {
           settingsSync.commit(current[name]);
           event.sender.send(IPC_CHANNELS.SETTINGS_CHANGED);
         }
         return true;
       }
-      if (name === SETTINGS_KEY) syncGitExecutablePath(kept ?? merged);
+      if (name === SETTINGS_KEY) {
+        syncGitExecutablePath(kept ?? merged);
+      }
       // 补回了后台模型或触发了并发三路合并时 sender 也要重读，否则它的旧快照下次又会写回
       const written = scheduleWrite(
         next,
         event.sender,
-        kept || settingsSync?.mergedConcurrent ? 'all-renderers' : 'exclude-sender',
+        kept || gateDiverged || settingsSync?.mergedConcurrent ? 'all-renderers' : 'exclude-sender',
         name === CONVERSATIONS_KEY && value !== undefined
       );
       if (written && settingsSync) {
-        settingsSync.commit(cachedSettings?.[SETTINGS_KEY], { diverged: Boolean(kept) });
+        settingsSync.commit(cachedSettings?.[SETTINGS_KEY], {
+          diverged: Boolean(kept || gateDiverged),
+        });
       }
       return written;
     }
@@ -1459,11 +1532,20 @@ export function registerSettingsHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.SETTINGS_WRITE, async (event, data: unknown) => {
     const record = objectRecord(data);
     if (!record) return false;
-    syncGitExecutablePath(record['enso-settings']);
-    const kept = withRefreshedProviderModels(readSettings(), record['enso-settings']);
+    const isRemoteSender = Boolean(remoteSenderById(event.sender.id));
+    let nextRecord = record;
+    if (isRemoteSender && SETTINGS_KEY in record) {
+      const current = readSettings() ?? {};
+      const gated = enforceRemoteScreenGate(current[SETTINGS_KEY], record[SETTINGS_KEY], true);
+      if (gated !== record[SETTINGS_KEY]) {
+        nextRecord = { ...record, [SETTINGS_KEY]: gated };
+      }
+    }
+    syncGitExecutablePath(nextRecord[SETTINGS_KEY]);
+    const kept = withRefreshedProviderModels(readSettings(), nextRecord[SETTINGS_KEY]);
     return kept
-      ? scheduleWrite({ ...record, 'enso-settings': kept }, event.sender, 'all-renderers')
-      : scheduleWrite(record, event.sender);
+      ? scheduleWrite({ ...nextRecord, [SETTINGS_KEY]: kept }, event.sender, 'all-renderers')
+      : scheduleWrite(nextRecord, event.sender);
   });
 
   app.on('before-quit', () => {

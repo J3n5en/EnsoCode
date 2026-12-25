@@ -11,6 +11,7 @@ import { motion, useMotionValue, useTransform } from 'framer-motion';
 import {
   FoldHorizontal,
   Menu,
+  Monitor,
   PanelLeft,
   PanelLeftClose,
   PanelRight,
@@ -46,10 +47,17 @@ import { ZoomBanner } from '@/components/app/ZoomBanner';
 import { ModeSwitch } from '@/components/bots/ModeSwitch';
 import { requestOpenChatFind } from '@/components/chat/ChatFindBar';
 import { ChatView } from '@/components/chat/ChatView';
-import { requestFocusComposer } from '@/components/chat/composerMentionBridge';
+import {
+  ingestComposerFiles,
+  insertComposerImage,
+  insertComposerText,
+  requestFocusComposer,
+  submitComposerPayload,
+} from '@/components/chat/composerMentionBridge';
 import { ResizeHandle } from '@/components/chat/ResizeHandle';
 import { Sidebar } from '@/components/chat/Sidebar';
 import { OauthCredentialBootstrap } from '@/components/oauth/OauthCredentialBootstrap';
+import { ScreenLiveHost } from '@/components/remoteScreen/ScreenLiveHost';
 import { sidePanelCoversMain } from '@/components/sidepanel/sidePanelCover';
 import {
   AlertDialog,
@@ -78,6 +86,9 @@ import { effectiveKeybindings, eventToBinding, isEventInSidePanel } from '@/lib/
 import { bindMainSettingsRequests } from '@/lib/mainSettingsRequests';
 import { easeOutLayout, springStandard } from '@/lib/motion';
 import { openSecretary } from '@/lib/openSecretary';
+import { isRemoteClient } from '@/lib/remoteClient';
+import { bindRemoteSystemActions } from '@/lib/remoteSystemActions';
+import { latestSecretaryConversation } from '@/lib/secretaryEntry';
 import { bindSettingsHistory } from '@/lib/settingsHistory';
 import { subscribeSidebarToggle } from '@/lib/sidebarToggle';
 import {
@@ -96,6 +107,7 @@ import {
 import { useWorkspaceCovered } from '@/lib/workspaceCovered';
 import { Z_INDEX } from '@/lib/z-index';
 import { pluginCommands, runPluginCommand } from '@/plugins/commands';
+import { prefillDraft } from '@/plugins/draftBridge';
 import { resolvePluginKeybindings } from '@/plugins/keybindings';
 import { PluginNotices } from '@/plugins/PluginNotices';
 import { PluginUiHost } from '@/plugins/PluginUiHost';
@@ -118,6 +130,7 @@ import {
   useBotModeActive,
 } from '@/stores/bots/mode';
 import { useRemoteNodesStore } from '@/stores/remoteNodes';
+import { openScreenLive, useRemoteScreenView } from '@/stores/remoteScreen';
 import { useSecretaryStore } from '@/stores/secretary';
 import { useSessionPeek } from '@/stores/sessionPeek';
 import { useSessionsStore } from '@/stores/sessions';
@@ -367,6 +380,68 @@ export default function App() {
           showLocalCodeView();
           closeSettings();
         }
+      }),
+    []
+  );
+
+  // iOS App Intents / Share Extension 系统动作（经父壳 RemoteBridge 投递）
+  useEffect(
+    () =>
+      bindRemoteSystemActions(window.electronAPI?.remote, {
+        isReady: () =>
+          useSessionsStore.persist.hasHydrated() && useSettingsStore.persist.hasHydrated(),
+        showCodeView: showLocalCodeView,
+        closeSettings,
+        getActiveConversationId: () => useSessionsStore.getState().activeId,
+        getConversations: () => useSessionsStore.getState().conversations,
+        selectConversation: (conversationId, tabId) => {
+          const sessions = useSessionsStore.getState();
+          sessions.selectConversation(conversationId);
+          if (tabId) sessions.selectTab(conversationId, tabId);
+        },
+        openSecretary: async (secretaryId) => {
+          if (!useSettingsStore.getState().secretaryEnabled) return null;
+          const secStore = useSecretaryStore.getState();
+          const targetSecId =
+            secretaryId ?? secStore.focusedId ?? secStore.secretaries[0]?.id ?? 'default';
+          const projectId =
+            secStore.states[targetSecId]?.projectId ??
+            secStore.secretaries.find((entry) => entry.id === targetSecId)?.projectId ??
+            secStore.secretary.projectId;
+          const sessions = useSessionsStore.getState();
+          if (projectId) {
+            const existingId = latestSecretaryConversation(projectId, sessions);
+            if (existingId) {
+              secStore.focus(targetSecId);
+              sessions.selectConversation(existingId);
+              return existingId;
+            }
+          }
+          return secStore.newSecretaryConversation({ secretaryId: targetSecId });
+        },
+        startNewConversation: async () => {
+          const sessions = useSessionsStore.getState();
+          const active = sessions.activeId ? sessions.conversations[sessions.activeId] : null;
+          const projectId = active?.projectId ?? useSettingsStore.getState().projects[0]?.id;
+          return projectId ? sessions.newConversation(projectId) : null;
+        },
+        submitText: (text) => submitComposerPayload({ text, images: [], mentions: [] }),
+        insertText: insertComposerText,
+        prefillDraft,
+        focusComposer: () => {
+          requestFocusComposer();
+        },
+        insertImage: insertComposerImage,
+        ingestFiles: ingestComposerFiles,
+        fetchAttachment: async (att) => {
+          try {
+            const res = await fetch(att.url);
+            if (!res.ok) return null;
+            return await res.blob();
+          } catch {
+            return null;
+          }
+        },
       }),
     []
   );
@@ -700,8 +775,27 @@ export default function App() {
       </span>
     </button>
   );
+  const remoteScreenView = useRemoteScreenView();
+  const remoteClient = isRemoteClient();
+  const remoteScreenToggle = remoteClient ? (
+    <button
+      type="button"
+      data-enso="remote-screen-toggle"
+      className={cn(
+        'flex items-center justify-center rounded-md transition-[background-color,color,scale,transform] duration-150 hover:bg-accent/50 active:scale-[0.95] motion-reduce:transition-none motion-reduce:active:scale-100',
+        isMobile ? 'h-9 w-9' : desktopShell ? TOOLBAR_BUTTON : 'h-7 w-7',
+        remoteScreenView !== 'closed' ? 'text-foreground' : 'text-muted-foreground'
+      )}
+      onClick={openScreenLive}
+      aria-label={t('Remote desktop screen')}
+      title={t('Remote desktop screen')}
+    >
+      <Monitor className="h-4 w-4" />
+    </button>
+  ) : null;
   const panelActions = (
     <>
+      {remoteScreenToggle}
       {chatWideToggle}
       {sideToggle}
     </>
@@ -781,13 +875,18 @@ export default function App() {
             desktopShell && (chromeKind === 'mac' || chromeKind === 'web') && 'pr-4'
           )}
           actions={
-            settingsOpen
-              ? undefined
-              : desktopShell
-                ? sideInTitleRow
-                  ? undefined
-                  : sideToggle
-                : panelActions
+            settingsOpen ? undefined : desktopShell ? (
+              sideInTitleRow ? (
+                remoteScreenToggle
+              ) : (
+                <>
+                  {remoteScreenToggle}
+                  {sideToggle}
+                </>
+              )
+            ) : (
+              panelActions
+            )
           }
         />
       ) : (
@@ -1023,6 +1122,7 @@ export default function App() {
         </AlertDialogPopup>
       </AlertDialog>
       <RestartWaitDialog />
+      <ScreenLiveHost />
     </div>
   );
 }

@@ -3,6 +3,16 @@ import type { AppIconResult, AppIconState } from '@shared/appIcon';
 import type { AppLogEntry, LogExportResult, LogSummaryLevel } from '@shared/appLog';
 import type { BotTemplateLibrary } from '@shared/bots/templateLibrary';
 import type {
+  BrowserLiveAckRequest,
+  BrowserLiveFrame,
+  BrowserLiveInputRequest,
+  BrowserLiveInputResult,
+  BrowserLiveStatusEvent,
+  BrowserLiveSubscribeRequest,
+  BrowserLiveSubscribeResult,
+  BrowserLiveTabSummary,
+} from '@shared/browser/liveStream';
+import type {
   BtwAbortRequest,
   BtwDisposeRequest,
   BtwPromptRequest,
@@ -11,6 +21,17 @@ import type {
 } from '@shared/btw';
 import type { AgentTypeRegistrySnapshot } from '@shared/builtinAgents';
 import type { CaCertStatus } from '@shared/caCert';
+import type {
+  RemoteScreenEvent,
+  RemoteScreenFrame,
+  RemoteScreenInputCommand,
+  RemoteScreenSignalToHost,
+  RemoteScreenSimpleResult,
+  RemoteScreenSourceList,
+  RemoteScreenStartOptions,
+  RemoteScreenStartResult,
+  RemoteScreenSwitchResult,
+} from '@shared/computer/remoteScreen';
 import type { DropShelfDelivery } from '@shared/dropShelf';
 import type { ElevationRequestView } from '@shared/elevation';
 import type { InterruptedTurn } from '@shared/exitInterrupt';
@@ -2580,6 +2601,29 @@ const electronAPI = {
       ipcRenderer.on(IPC_CHANNELS.BROWSER_DESIGN_MODE_EVENT, listener);
       return () => ipcRenderer.removeListener(IPC_CHANNELS.BROWSER_DESIGN_MODE_EVENT, listener);
     },
+    live: {
+      subscribe: (request: BrowserLiveSubscribeRequest): Promise<BrowserLiveSubscribeResult> =>
+        ipcRenderer.invoke(IPC_CHANNELS.BROWSER_LIVE_SUBSCRIBE, request),
+      unsubscribe: (tabId: string): Promise<void> =>
+        ipcRenderer.invoke(IPC_CHANNELS.BROWSER_LIVE_UNSUBSCRIBE, tabId),
+      ack: (request: BrowserLiveAckRequest): void => {
+        ipcRenderer.send(IPC_CHANNELS.BROWSER_LIVE_ACK, request);
+      },
+      input: (request: BrowserLiveInputRequest): Promise<BrowserLiveInputResult> =>
+        ipcRenderer.invoke(IPC_CHANNELS.BROWSER_LIVE_INPUT, request),
+      listTabs: (conversationId?: string): Promise<BrowserLiveTabSummary[]> =>
+        ipcRenderer.invoke(IPC_CHANNELS.BROWSER_LIVE_LIST_TABS, conversationId),
+      onFrame: (callback: (frame: BrowserLiveFrame) => void): (() => void) => {
+        const listener = (_: unknown, frame: BrowserLiveFrame) => callback(frame);
+        ipcRenderer.on(IPC_CHANNELS.BROWSER_LIVE_FRAME, listener);
+        return () => ipcRenderer.removeListener(IPC_CHANNELS.BROWSER_LIVE_FRAME, listener);
+      },
+      onStatus: (callback: (event: BrowserLiveStatusEvent) => void): (() => void) => {
+        const listener = (_: unknown, event: BrowserLiveStatusEvent) => callback(event);
+        ipcRenderer.on(IPC_CHANNELS.BROWSER_LIVE_STATUS, listener);
+        return () => ipcRenderer.removeListener(IPC_CHANNELS.BROWSER_LIVE_STATUS, listener);
+      },
+    },
   },
 
   computer: {
@@ -2593,6 +2637,37 @@ const electronAPI = {
     /** key 为 bundle id（无 bundle id 的 app 用其路径） */
     revokeApp: (key: string): Promise<{ ok: boolean }> =>
       ipcRenderer.invoke(IPC_CHANNELS.COMPUTER_REVOKE_APP, key),
+  },
+
+  remoteScreen: {
+    listSources: (): Promise<RemoteScreenSourceList> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_LIST_SOURCES),
+    start: (opts: RemoteScreenStartOptions): Promise<RemoteScreenStartResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_START, opts),
+    stop: (sessionId?: string): Promise<{ ok: true }> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_STOP, sessionId),
+    switchSource: (sessionId: string, sourceId: string): Promise<RemoteScreenSwitchResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_SWITCH_SOURCE, sessionId, sourceId),
+    ack: (sessionId: string, seq: number): void => {
+      ipcRenderer.send(IPC_CHANNELS.REMOTE_SCREEN_ACK, sessionId, seq);
+    },
+    input: (
+      sessionId: string,
+      command: RemoteScreenInputCommand
+    ): Promise<RemoteScreenSimpleResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_INPUT, sessionId, command),
+    signal: (signal: RemoteScreenSignalToHost): Promise<RemoteScreenSimpleResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, signal),
+    onFrame: (callback: (frame: RemoteScreenFrame) => void): (() => void) => {
+      const listener = (_: unknown, frame: RemoteScreenFrame) => callback(frame);
+      ipcRenderer.on(IPC_CHANNELS.REMOTE_SCREEN_FRAME, listener);
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.REMOTE_SCREEN_FRAME, listener);
+    },
+    onEvent: (callback: (event: RemoteScreenEvent) => void): (() => void) => {
+      const listener = (_: unknown, event: RemoteScreenEvent) => callback(event);
+      ipcRenderer.on(IPC_CHANNELS.REMOTE_SCREEN_EVENT, listener);
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.REMOTE_SCREEN_EVENT, listener);
+    },
   },
 
   workspaceSearch: {

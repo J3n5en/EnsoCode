@@ -818,3 +818,83 @@ describe.skipIf(process.platform === 'win32')('settings 落盘权限', () => {
     expect(statSync(file).mode & 0o777).toBe(0o600);
   });
 });
+
+describe('remote screen gate', () => {
+  it('a phone cannot turn the gate on through a whole-store write, and every commit tells the session', async () => {
+    const settings = await import('./settings');
+    settings.registerSettingsHandlers();
+    const seen: boolean[] = [];
+    settings.setRemoteScreenEnabledListener((enabled) => {
+      seen.push(enabled);
+    });
+    expect(settings.patchSettingsState('remoteScreenEnabled', false).ok).toBe(true);
+    settings.flushSettings();
+    seen.length = 0;
+
+    const senders = await import('../services/remoteRenderer/senders');
+    const sender = new senders.RemoteSender('pair-gate', 'cid-gate', 'main', () => {});
+    senders.addRemoteSender(sender);
+    const write = mocks.handlers.get(IPC_CHANNELS.SETTINGS_WRITE);
+    const current = settings.readSettings() ?? {};
+    const store = current['enso-settings'] as { state?: Record<string, unknown> };
+    try {
+      expect(
+        await write?.(
+          { sender },
+          {
+            ...current,
+            'enso-settings': {
+              ...store,
+              state: { ...store?.state, remoteScreenEnabled: true },
+            },
+          }
+        )
+      ).toBe(true);
+      expect(settings.readSettingsState().remoteScreenEnabled).toBe(false);
+      expect(seen).toEqual([]);
+    } finally {
+      sender.destroy();
+    }
+
+    expect(
+      await write?.(
+        { sender: mocks.windows[0].webContents },
+        {
+          ...current,
+          'enso-settings': {
+            ...store,
+            state: { ...store?.state, remoteScreenEnabled: true },
+          },
+        }
+      )
+    ).toBe(true);
+    expect(settings.readSettingsState().remoteScreenEnabled).toBe(true);
+    expect(seen).toEqual([true]);
+
+    expect(settings.patchSettingsState('remoteScreenEnabled', false).ok).toBe(true);
+    expect(settings.readSettingsState().remoteScreenEnabled).toBe(false);
+    expect(seen).toEqual([true, false]);
+
+    settings.flushSettings();
+    const file = path.join(userData, 'settings.json');
+    const disk = JSON.parse(readFileSync(file, 'utf8')) as {
+      'enso-settings': { state: Record<string, unknown> };
+    };
+    disk['enso-settings'].state.remoteScreenEnabled = true;
+    writeFileSync(file, JSON.stringify(disk));
+    expect(settings.reloadSettingsFromDisk()).toBe(true);
+    expect(settings.readSettingsState().remoteScreenEnabled).toBe(false);
+    expect(seen).toEqual([true, false]);
+
+    expect(settings.patchSettingsState('remoteScreenEnabled', true).ok).toBe(true);
+    settings.flushSettings();
+    const off = JSON.parse(readFileSync(file, 'utf8')) as {
+      'enso-settings': { state: Record<string, unknown> };
+    };
+    off['enso-settings'].state.remoteScreenEnabled = false;
+    writeFileSync(file, JSON.stringify(off));
+    expect(settings.reloadSettingsFromDisk()).toBe(true);
+    expect(settings.readSettingsState().remoteScreenEnabled).toBe(false);
+    expect(seen).toEqual([true, false, true, false]);
+  });
+});

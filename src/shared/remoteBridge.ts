@@ -33,6 +33,23 @@ export interface RemoteOptimisticController {
   onVerified?(channel: string, changed: boolean): void;
 }
 
+export interface RemoteOutboxEntry {
+  readonly clientMsgId: string;
+  readonly sessionId: string;
+  readonly text: string;
+  readonly createdAt: number;
+  readonly status: 'pending' | 'sending' | 'failed';
+  readonly attempts: number;
+  readonly lastError?: string;
+}
+
+export interface RemoteOutboxController {
+  list(sessionId?: string): RemoteOutboxEntry[];
+  subscribe(listener: (entries: readonly RemoteOutboxEntry[]) => void): () => void;
+  retry(clientMsgId: string): void;
+  discard(clientMsgId: string): void;
+}
+
 export interface RemoteBridge {
   /** 宿主平台（快捷键、路径展示随宿主） */
   platform: string;
@@ -42,6 +59,8 @@ export interface RemoteBridge {
   prefetch?: RemotePrefetchController;
   /** 乐观缓存水合控制：启动时先用本地缓存渲染，后台校对前禁止写回对应设置键 */
   optimistic?: RemoteOptimisticController;
+  /** 手机壳离线持久化发件箱：暴露待发送/失败消息供 UI 展示、手动重试或丢弃 */
+  outbox?: RemoteOutboxController;
   /** 打开壳里的「电脑与通知」抽屉（推送、已配对电脑）；只有手机壳提供 */
   openDevices?(): void;
   /**
@@ -62,6 +81,10 @@ export interface RemoteBridge {
   setPushPending?(pending: RemotePushPending): void;
   /** 通知父壳当前正在查看的会话（供 iOS 画中画「跟随当前打开」模式实时切换） */
   setViewedSession?(sessionId: string | null): void;
+  /** 手机原生系统入口（App Intents / Share Extension）投递给桌面 renderer 的 JSON 字符串 */
+  onSystemAction?(callback: (payloadJson: string) => void): () => void;
+  /** 桌面 renderer 消费完系统动作后回执给父壳 / 原生（清理 ShareInbox 或结束后台任务） */
+  ackSystemAction?(id: string, ok: boolean, error?: string): void;
 }
 
 /** web-preload 额外挂到 window.electronAPI.remote；桌面 preload 不提供 */
@@ -83,7 +106,39 @@ export interface RemoteApi {
   /** 本页已经订好的订阅；null = 退订。权限申请发生在调用方的点击里 */
   setPushSubscription?(subscription: RemotePushSubscription | null): void;
   setPushPending?(pending: RemotePushPending): void;
+  /** iOS App Intents / Share Extension 投递到渲染层的系统动作 */
+  onSystemAction?(callback: (action: RemoteSystemAction) => void): () => void;
+  ackSystemAction?(id: string, ok: boolean, error?: string): void;
 }
+
+export interface RemoteShareAttachment {
+  fileName: string;
+  mimeType: string;
+  byteSize: number;
+  isImage: boolean;
+  url: string;
+}
+
+export type RemoteAppIntentKind = 'open-secretary' | 'new-chat' | 'open-approvals' | 'send-message';
+
+export type RemoteSystemAction =
+  | {
+      id: string;
+      type: 'app-intent';
+      intent: RemoteAppIntentKind;
+      secretaryId?: string;
+      text?: string;
+      /** 仅用户亲手运行的系统快捷指令会带；链接等外部来源的文字只能填进输入框 */
+      autoSend?: true;
+    }
+  | {
+      id: string;
+      type: 'share-handoff';
+      shareId: string;
+      text?: string;
+      urls: string[];
+      attachments: RemoteShareAttachment[];
+    };
 
 export type RemoteLinkState =
   | 'connecting'

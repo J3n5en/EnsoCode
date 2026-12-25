@@ -8,6 +8,7 @@ import { registerConfigSyncHandlers } from './configSync';
 import { registerDevToolsHandlers } from './devTools';
 import { registerExtensionPluginDesktopHandlers } from './extensionPlugins.desktop';
 import { registerLogHandlers } from './logs.desktop';
+import { registerRemoteScreenHandlers } from './remoteScreen';
 import { registerUpdaterHandlers } from './updater';
 import { attachWindowStateEvents, registerWindowHandlers } from './window';
 
@@ -20,6 +21,7 @@ export function registerDesktopIpcHandlers(): void {
   registerBrowserHandlers();
   registerExtensionPluginDesktopHandlers();
   registerComputerHandlers();
+  registerRemoteScreenHandlers();
   registerNodeRemoteHandlers();
   registerDropShelfHandlers();
   registerLogHandlers();

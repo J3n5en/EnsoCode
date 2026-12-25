@@ -49,6 +49,9 @@ export const SETTINGS_DATA_COVERAGE = {
   agy: excluded('Device-local Antigravity CLI path and permission skip.'),
   computerPreview: excluded('Computer picture-in-picture is a desktop display preference.'),
   computerAllowAllApps: excluded('Computer app trust is a device-local security preference.'),
+  remoteScreenEnabled: excluded(
+    'Remote screen control trust is a device-local security preference.'
+  ),
   openLinksInBuiltinBrowser: excluded(
     'Chat link opening target is a desktop UI preference, not an Enso capability.'
   ),
@@ -294,6 +297,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   setAgy: excluded('Device-local Antigravity CLI path and permission skip.'),
   setComputerPreview: excluded('Computer picture-in-picture is a desktop display preference.'),
   setComputerAllowAllApps: excluded('Computer app trust is a device-local security preference.'),
+  setRemoteScreenEnabled: excluded(
+    'Remote screen control trust is a device-local security preference.'
+  ),
   setOpenLinksInBuiltinBrowser: excluded(
     'Chat link opening target is a desktop UI preference, not an Enso capability.'
   ),
@@ -1191,6 +1197,27 @@ export const IPC_PRODUCT_COVERAGE = {
   BROWSER_PREVIEW_DESIGN_CSS: excluded(
     'Side panel browser Design Mode CSS live preview; renderer UI only.'
   ),
+  BROWSER_LIVE_SUBSCRIBE: excluded(
+    'Remote browser live stream subscription; renderer UI transport.'
+  ),
+  BROWSER_LIVE_UNSUBSCRIBE: excluded(
+    'Remote browser live stream unsubscribe; renderer UI transport.'
+  ),
+  BROWSER_LIVE_ACK: excluded(
+    'Remote browser live stream frame backpressure ack; renderer UI transport.'
+  ),
+  BROWSER_LIVE_INPUT: excluded(
+    'Remote browser live stream normalized input and takeover; renderer UI transport.'
+  ),
+  BROWSER_LIVE_LIST_TABS: excluded(
+    'Remote browser live stream tab listing; renderer UI transport.'
+  ),
+  BROWSER_LIVE_FRAME: excluded(
+    'Remote browser live stream JPEG frame push; renderer UI transport.'
+  ),
+  BROWSER_LIVE_STATUS: excluded(
+    'Remote browser live stream status/stop push; renderer UI transport.'
+  ),
   SSH_CONNECTIONS_LIST: surfaces('projects.ssh-connections'),
   SSH_CONNECTIONS_UPSERT: surfaces(
     'projects.ssh-connections.add',
@@ -1381,6 +1408,15 @@ export const IPC_PRODUCT_COVERAGE = {
   COMPUTER_OPEN_PERMISSIONS: surfaces('coding-tools.computer'),
   COMPUTER_ALLOWED_APPS: surfaces('coding-tools.computer'),
   COMPUTER_REVOKE_APP: surfaces('coding-tools.computer'),
+  REMOTE_SCREEN_LIST_SOURCES: excluded('Remote screen live viewing display and window discovery.'),
+  REMOTE_SCREEN_START: excluded('Remote screen live streaming session lifecycle.'),
+  REMOTE_SCREEN_STOP: excluded('Remote screen live streaming session lifecycle.'),
+  REMOTE_SCREEN_SWITCH_SOURCE: excluded('Remote screen live display/window source switching.'),
+  REMOTE_SCREEN_ACK: excluded('Remote screen JPEG frame flow-control acknowledgement.'),
+  REMOTE_SCREEN_INPUT: excluded('Remote screen normalized pointer and keyboard control.'),
+  REMOTE_SCREEN_SIGNAL: excluded('Remote screen WebRTC signaling channel.'),
+  REMOTE_SCREEN_FRAME: excluded('Remote screen ephemeral JPEG frame delivery.'),
+  REMOTE_SCREEN_EVENT: excluded('Remote screen session status and WebRTC signaling push.'),
   EXTENSION_PLUGINS_LIST: excluded('Enso 插件管理页：列出已安装插件。'),
   EXTENSION_PLUGINS_REGISTRY_NOTICE: excluded(
     'Enso 插件管理页：登记表丢弃或读取失败的待确认提示。'

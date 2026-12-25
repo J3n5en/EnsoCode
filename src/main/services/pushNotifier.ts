@@ -15,6 +15,8 @@ import { SecureJsonFile } from './secureFile';
  * 正文可以带审批命令、提问原文这类短摘要。
  */
 
+export type PushActionKind = 'approval' | 'ask' | 'turn_end';
+
 export interface PushPayload {
   title: string;
   body: string;
@@ -28,6 +30,12 @@ export interface PushPayload {
    * 旧 SW 按 sessionId 分组，留空就落进 'enso' 组，永远顶不掉会话的审批通知
    */
   openSessionId?: string;
+  /** 快捷动作分类（向后兼容可选字段；旧端自动忽略） */
+  kind?: PushActionKind;
+  /** 精确审批/提问请求 ID（防止过期通知误批后续工具调用） */
+  actionId?: string;
+  /** 通知动作摘要 */
+  actionSummary?: string;
 }
 
 /** 推送语言跟随桌面设置，与系统通知一致 */
@@ -50,7 +58,7 @@ export function buildPushPayload(
     sessionId?: string;
     identity?: { sessionId?: string };
     request?: Partial<ApprovalRequestInfo>;
-    ask?: { question?: string; relay?: unknown };
+    ask?: { requestId?: string; question?: string; relay?: unknown };
     error?: string;
     silent?: boolean;
     digest?: { firstUserText?: string; userText?: string; assistantText?: string };
@@ -83,7 +91,32 @@ export function buildPushPayload(
     turnDoneSummary: true,
   });
   if (!copy) return null;
-  return { title: copy.title, body: copy.body, sessionId, pending: copy.pending };
+  const kind: PushActionKind | undefined =
+    event.type === 'approval-request'
+      ? 'approval'
+      : event.type === 'ask-request'
+        ? 'ask'
+        : event.type === 'turn-completed'
+          ? 'turn_end'
+          : undefined;
+  const rawActionId =
+    kind === 'approval'
+      ? event.request?.requestId
+      : kind === 'ask'
+        ? event.ask?.requestId
+        : undefined;
+  const actionId =
+    typeof rawActionId === 'string' && rawActionId.trim() ? rawActionId.trim() : undefined;
+  const actionSummary = kind && copy.body ? copy.body : undefined;
+  return {
+    title: copy.title,
+    body: copy.body,
+    sessionId,
+    pending: copy.pending,
+    ...(kind ? { kind } : {}),
+    ...(actionId ? { actionId } : {}),
+    ...(actionSummary ? { actionSummary } : {}),
+  };
 }
 
 // ── 持久化（与 pairStore 同一套加密姿态）─────────────────────────

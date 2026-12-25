@@ -154,6 +154,8 @@ export interface SettingsState {
   computerPreview: boolean;
   /** computer 操作任何 app 都不再询问（macOS），缺省关 */
   computerAllowAllApps: boolean;
+  /** 允许已配对的手机/远程设备查看并控制本机桌面屏幕，缺省关（仅可在本机开启） */
+  remoteScreenEnabled: boolean;
   /** 聊天网页链接默认在内置浏览器打开（需启用 browser 工具），Cmd/Ctrl+点击走系统浏览器 */
   openLinksInBuiltinBrowser: boolean;
 
@@ -475,6 +477,7 @@ export interface SettingsState {
   setAgy: (value: AgySettings) => void;
   setComputerPreview: (value: boolean) => void;
   setComputerAllowAllApps: (value: boolean) => void;
+  setRemoteScreenEnabled: (value: boolean) => void;
   setOpenLinksInBuiltinBrowser: (value: boolean) => void;
   setProtectedActionsInCode: (value: boolean) => void;
   setDcgEnabled: (value: boolean) => void;

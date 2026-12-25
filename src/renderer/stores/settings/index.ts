@@ -231,6 +231,7 @@ const initialState = {
   agy: EMPTY_AGY_SETTINGS,
   computerPreview: true,
   computerAllowAllApps: false,
+  remoteScreenEnabled: false,
   openLinksInBuiltinBrowser: true,
   protectedActionsInCode: false,
   dcgEnabled: false,
@@ -502,6 +503,7 @@ export const useSettingsStore = create<SettingsState>()(
       },
       setComputerPreview: (computerPreview) => set({ computerPreview }),
       setComputerAllowAllApps: (computerAllowAllApps) => set({ computerAllowAllApps }),
+      setRemoteScreenEnabled: (remoteScreenEnabled) => set({ remoteScreenEnabled }),
       setOpenLinksInBuiltinBrowser: (openLinksInBuiltinBrowser) =>
         set({ openLinksInBuiltinBrowser }),
       setProtectedActionsInCode: (protectedActionsInCode) => set({ protectedActionsInCode }),

@@ -121,6 +121,26 @@ export class ComputerHost {
     return this.backend;
   }
 
+  /** 供同进程桌面模块（如远程屏幕控制）复用跨平台 DesktopBackend */
+  getBackend(): DesktopBackend {
+    return this.sharedBackend();
+  }
+
+  /** 与 computer-use 共享前台键鼠租约，防止远程操控与 AI 前台键鼠冲突 */
+  async acquireForegroundLease(
+    owner: string,
+    signal: AbortSignal,
+    label = 'the mouse and keyboard'
+  ): Promise<void> {
+    await this.leases.acquire(owner, [FOREGROUND_LEASE], signal, {
+      [FOREGROUND_LEASE]: label,
+    });
+  }
+
+  releaseForegroundLease(owner: string): void {
+    this.leases.releaseOwner(owner);
+  }
+
   async invoke(
     sessionId: string,
     op: ComputerOp,

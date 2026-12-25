@@ -5,6 +5,7 @@ import type {
 } from '@shared/remoteBridge';
 import type { ConnState } from '../client';
 import type { PushFailureReason } from '../push';
+import type { LinkDropEntry } from './linkDropJournal';
 
 export interface DeskLinkModel {
   deviceLabel: string;
@@ -15,6 +16,7 @@ export interface DeskLinkModel {
   pushEnabled: boolean;
   pushBusy: boolean;
   pushError: PushFailureReason | null;
+  lastDrop?: LinkDropEntry | null;
 }
 
 export type DeskLinkEvent =
@@ -23,7 +25,8 @@ export type DeskLinkEvent =
   | { type: 'transport'; transport: 'relay' | 'direct' }
   | { type: 'rtt'; rttMs: number }
   | { type: 'push-config'; key: string }
-  | { type: 'push'; enabled: boolean; busy: boolean; error: PushFailureReason | null };
+  | { type: 'push'; enabled: boolean; busy: boolean; error: PushFailureReason | null }
+  | { type: 'link-drop'; drop: LinkDropEntry };
 
 export function initialDeskLink(deviceLabel: string, pushEnabled: boolean): DeskLinkModel {
   return {
@@ -64,6 +67,8 @@ export function reduceDeskLink(model: DeskLinkModel, event: DeskLinkEvent): Desk
         pushBusy: event.busy,
         pushError: event.error,
       };
+    case 'link-drop':
+      return { ...model, lastDrop: event.drop };
   }
 }
 

@@ -1,5 +1,7 @@
 import type { PairedDevice } from '@enso/pair';
+import { linkDropStorageKey } from './desk/linkDropJournal';
 import { migrateStore, type StoredDevice } from './deviceList';
+import { outboxStorageKey } from './sendOutbox';
 import { requestPersistence, syncPairedMark } from './storageGuard';
 
 /**
@@ -39,11 +41,13 @@ export function saveActiveDeviceId(pairId: string | null): void {
   else localStorage.removeItem(ACTIVE_KEY);
 }
 
-/** 解绑某台：顺带清掉遗留的旧键 */
+/** 解绑某台：顺带清掉遗留的旧键、发件箱与断链诊断日志 */
 export function clearDeviceData(pairId: string): void {
   localStorage.removeItem(`enso-phone-cursors:${pairId}`);
   localStorage.removeItem(`enso-phone-last-session:${pairId}`);
   localStorage.removeItem(`enso-phone-last-bot-chat:${pairId}`);
+  localStorage.removeItem(outboxStorageKey(pairId));
+  localStorage.removeItem(linkDropStorageKey(pairId));
 }
 
 export type { PairedDevice, StoredDevice };

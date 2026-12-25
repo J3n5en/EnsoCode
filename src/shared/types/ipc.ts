@@ -635,6 +635,20 @@ export const IPC_CHANNELS = {
   BROWSER_READ_DESIGN_CSS: 'browser:read-design-css',
   /** renderer → main:实时预览 queue / draft 槽位的 CSS 修改 */
   BROWSER_PREVIEW_DESIGN_CSS: 'browser:preview-design-css',
+  /** renderer → main:订阅内嵌浏览器实时截屏流（远端可用） */
+  BROWSER_LIVE_SUBSCRIBE: 'browser:live-subscribe',
+  /** renderer → main:取消订阅内嵌浏览器实时流 */
+  BROWSER_LIVE_UNSUBSCRIBE: 'browser:live-unsubscribe',
+  /** renderer → main:确认已消费实时流帧（背压与 CDP screencastFrameAck） */
+  BROWSER_LIVE_ACK: 'browser:live-ack',
+  /** renderer → main:远端归一化坐标交互与接管控制 */
+  BROWSER_LIVE_INPUT: 'browser:live-input',
+  /** renderer → main:列出宿主当前可流式查看的浏览器标签 */
+  BROWSER_LIVE_LIST_TABS: 'browser:live-list-tabs',
+  /** main → renderer:推送实时浏览器画面帧 */
+  BROWSER_LIVE_FRAME: 'browser:live-frame',
+  /** main → renderer:推送实时流状态/停止事件 */
+  BROWSER_LIVE_STATUS: 'browser:live-status',
 
   // 自动更新
   COMPUTER_CAPABILITIES: 'computer:capabilities',
@@ -876,6 +890,19 @@ export const IPC_CHANNELS = {
   /** 侧栏会话徽标快照：invoke 取全量，changed 推全量 */
   EXTENSION_PLUGINS_SESSION_BADGES: 'extension-plugins:session-badges',
   EXTENSION_PLUGINS_SESSION_BADGES_CHANGED: 'extension-plugins:session-badges-changed',
+
+  // 远程桌面实时画面与操控（需宿主明确开启 remoteScreenEnabled）
+  REMOTE_SCREEN_LIST_SOURCES: 'remote-screen:list-sources',
+  REMOTE_SCREEN_START: 'remote-screen:start',
+  REMOTE_SCREEN_STOP: 'remote-screen:stop',
+  REMOTE_SCREEN_SWITCH_SOURCE: 'remote-screen:switch-source',
+  REMOTE_SCREEN_ACK: 'remote-screen:ack',
+  REMOTE_SCREEN_INPUT: 'remote-screen:input',
+  REMOTE_SCREEN_SIGNAL: 'remote-screen:signal',
+  /** Main → 远端/渲染层：JPEG 实时帧（ephemeral，不进断线保留队列） */
+  REMOTE_SCREEN_FRAME: 'remote-screen:frame',
+  /** Main → 远端/渲染层：会话生命周期与 WebRTC 信令事件 */
+  REMOTE_SCREEN_EVENT: 'remote-screen:event',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

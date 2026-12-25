@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import {
@@ -22,6 +23,7 @@ import { IPC_CHANNELS } from '@shared/types/ipc';
 import { getSourceAuthorityRegistry } from '../../ipc/agent';
 import { readSettings, releaseOrphanedHolds, settingsRevision } from '../../ipc/settings';
 import { isAppQuitting } from '../appQuitWatchdog';
+import { writeJsonAtomic } from '../bots/files';
 import { handleLocalImageRequest } from '../localImageProtocol';
 import { isPairHeadless, setPairHeadless } from '../pairSessionHost';
 import { localMainContents } from '../renderers';
@@ -30,6 +32,7 @@ import { bundleManifest, downloadEstimate, readRendererAsset, rendererBuildId } 
 import { isRemoteChannelAllowed } from './channels';
 import { withoutConversations } from './conversationSync';
 import { type RemoteLink, setRemoteHostHooks } from './hostHooks';
+import { RemoteIdempotencyCache } from './idempotency';
 import { shrinkRemoteAvatar } from './imageShrink';
 import { installIpcRegistry, registeredHandler, registeredListeners } from './ipcRegistry';
 import { resumeGrace } from './resumeGrace';
@@ -63,6 +66,24 @@ export type { RemoteLink };
 
 const graceTimers = new Map<number, NodeJS.Timeout>();
 const leaderSent = new Map<number, boolean>();
+/** 跨断连/强杀重连的 clientMsgId 幂等表，防止重试造成重复用户回合；setup 时换成落盘的一份 */
+let invokeIdempotency = new RemoteIdempotencyCache();
+const DELIVERED_FILE = 'remote-delivered-messages.json';
+/** 只有投递用户消息的通道需要跨连接去重，其余调用不占用这张表 */
+const DEDUPED_CHANNELS: ReadonlySet<string> = new Set([
+  IPC_CHANNELS.AGENT_PROMPT,
+  IPC_CHANNELS.AGENT_STEER,
+]);
+
+function persistentIdempotency(): RemoteIdempotencyCache {
+  const file = join(app.getPath('userData'), DELIVERED_FILE);
+  return new RemoteIdempotencyCache({
+    store: {
+      load: () => (existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : []),
+      save: (entries) => writeJsonAtomic(file, entries),
+    },
+  });
+}
 
 const readHash = (json: string): string =>
   createHash('sha1').update(json).digest('base64url').slice(0, 22);
@@ -206,6 +227,7 @@ const rendererRoot = (): string => join(app.getAppPath(), 'out', 'renderer');
 
 /** 必须早于 registerIpcHandlers：之后注册的 handler 才会进镜像表 */
 export function setupRemoteRenderer(): void {
+  invokeIdempotency = persistentIdempotency();
   installIpcRegistry(ipcMain as never);
   void loadPersistedConvBaseline();
   setRemoteHostHooks({
@@ -603,9 +625,16 @@ async function invoke(link: RemoteLink, command: Extract<RemoteToHost, { type: '
     }
   }
   const args = prepareArgs(command.ch, raw);
-  try {
+  const runHandler = async (): Promise<unknown> => {
     const rawResult = await handler(fakeEvent(sender), ...args);
     commit?.();
+    return rawResult;
+  };
+  try {
+    const rawResult =
+      command.clientMsgId && DEDUPED_CHANNELS.has(command.ch)
+        ? (await invokeIdempotency.execute(link.pairId, command.clientMsgId, runHandler)).data
+        : await runHandler();
     sender.post({
       type: 'rpc-result',
       cid: command.cid,
@@ -749,6 +778,7 @@ function scheduleGrace(sender: RemoteSender, suspendedAt: number): void {
 
 /** 设备被解绑：立即销毁 */
 export function remoteLinkRevoked(pairId: string): void {
+  invokeIdempotency.clearPair(pairId);
   const senders = remoteSenders(pairId);
   for (const sender of senders) dispose(sender);
   if (senders.length > 0) refreshRemoteLeadership();

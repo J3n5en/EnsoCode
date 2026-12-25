@@ -3,6 +3,7 @@ import type { RemoteLinkStatus } from '@shared/remoteBridge';
 import { CONN_STATE_LABEL, formatOnlineConnectionLabel } from '../connectionLabel';
 import type { StoredDevice } from '../deviceList';
 import { pushHints } from '../pushToggle';
+import type { OutboxEntry } from '../sendOutbox';
 import type { DeskDevices } from './devices';
 import type { DeskTheme } from './drawerTheme';
 
@@ -62,6 +63,13 @@ export interface DeviceDrawerHost {
     setAuto(enabled: boolean): void;
     setAspect?(aspect: 'portrait' | 'square' | 'landscape'): void;
     setFollow?(mode: 'opened' | 'latest'): void;
+  };
+  /** 离线持久化发件箱：仅在有待发送/失败条目时展示手动重试与丢弃 */
+  outbox?: {
+    list(): readonly OutboxEntry[];
+    onChange(listener: () => void): () => void;
+    retry(clientMsgId: string): void;
+    discard(clientMsgId: string): void;
   };
 }
 
@@ -186,6 +194,7 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
   let root: HTMLDivElement | null = null;
   let pushBox: HTMLDivElement | null = null;
   let pipBox: HTMLDivElement | null = null;
+  let outboxBox: HTMLDivElement | null = null;
   let list: HTMLDivElement | null = null;
   let currentStatus: HTMLSpanElement | null = null;
   let currentDot: HTMLSpanElement | null = null;
@@ -257,6 +266,41 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
       ),
       ...hints.map((hint) =>
         el('p', { class: hint.error ? 'dd-hint dd-err' : 'dd-hint' }, hint.text)
+      )
+    );
+  };
+
+  const renderOutbox = () => {
+    const outbox = host.outbox;
+    if (!outboxBox || !outbox) return;
+    const items = outbox.list();
+    if (items.length === 0) {
+      outboxBox.replaceChildren();
+      return;
+    }
+    const statusLabel = (entry: OutboxEntry) =>
+      entry.status === 'failed'
+        ? `发送失败${entry.lastError ? ` (${entry.lastError.slice(0, 24)})` : ''}`
+        : entry.status === 'sending'
+          ? '发送中…'
+          : '等待重连发送';
+    outboxBox.replaceChildren(
+      el('div', { class: 'dd-label' }, `待发送消息（${items.length}）`),
+      ...items.map((entry) =>
+        el(
+          'div',
+          { class: 'dd-box' },
+          el('p', {}, `${entry.text.slice(0, 80)}${entry.text.length > 80 ? '…' : ''}`),
+          el(
+            'div',
+            { class: 'dd-actions' },
+            el('span', { class: 'dd-status dd-grow' }, statusLabel(entry)),
+            entry.status !== 'sending'
+              ? button({ class: 'dd-btn' }, () => outbox.retry(entry.clientMsgId), '重试')
+              : null,
+            button({ class: 'dd-btn dd-danger' }, () => outbox.discard(entry.clientMsgId), '丢弃')
+          )
+        )
       )
     );
   };
@@ -496,7 +540,7 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
   const close = () => {
     const node = root;
     if (!node) return;
-    root = pushBox = pipBox = list = null;
+    root = pushBox = pipBox = outboxBox = list = null;
     editing = confirming = null;
     for (const cleanup of cleanups) cleanup();
     cleanups = [];
@@ -543,6 +587,7 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
     if (!doc.getElementById('dd-style')) doc.head.append(el('style', { id: 'dd-style' }, STYLE));
     pushBox = el('div');
     pipBox = host.pip ? el('div') : null;
+    outboxBox = host.outbox ? el('div') : null;
     list = el('div');
     const head = el(
       'div',
@@ -556,6 +601,7 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
       head,
       pushBox,
       pipBox,
+      outboxBox,
       el('div', { class: 'dd-label' }, '已配对的电脑'),
       list,
       button(
@@ -586,6 +632,7 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
     applyTheme();
     renderPush();
     renderPip();
+    renderOutbox();
     renderList();
     doc.body.append(root);
     const onKey = (event: KeyboardEvent) => {
@@ -607,6 +654,7 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
       host.watchTheme(applyTheme),
     ];
     if (host.pip) cleanups.push(host.pip.onChange(renderPip));
+    if (host.outbox) cleanups.push(host.outbox.onChange(renderOutbox));
     // 先以收起态排版一帧，再加 dd-open 才有滑入
     void root.offsetHeight;
     root.classList.add('dd-open');
