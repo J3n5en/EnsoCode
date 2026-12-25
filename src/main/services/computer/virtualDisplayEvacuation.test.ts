@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import type { SourceRect } from '@shared/computer/remoteScreen';
@@ -80,6 +80,7 @@ describe('createVirtualDisplayEvacuator', () => {
         return true;
       },
       getPrimaryDisplayBounds: async () => PRIMARY_BOUNDS,
+      listDisplayBounds: async () => [PRIMARY_BOUNDS, VIRTUAL_BOUNDS],
       readLedger: async () => store.entries,
       writeLedger: async (entries) => {
         events.push('writeLedger');
@@ -124,6 +125,7 @@ describe('createVirtualDisplayEvacuator', () => {
       ],
       setWindowBounds,
       getPrimaryDisplayBounds: async () => PRIMARY_BOUNDS,
+      listDisplayBounds: async () => [PRIMARY_BOUNDS, VIRTUAL_BOUNDS],
       readLedger: async () => null,
       writeLedger: async () => {
         throw new Error('disk full');
@@ -182,6 +184,7 @@ describe('createVirtualDisplayEvacuator', () => {
         return true;
       },
       getPrimaryDisplayBounds: async () => PRIMARY_BOUNDS,
+      listDisplayBounds: async () => [PRIMARY_BOUNDS, VIRTUAL_BOUNDS],
       readLedger: async () => ledger,
       writeLedger: async (entries) => {
         ledger = [...entries];
@@ -229,6 +232,7 @@ describe('createVirtualDisplayEvacuator', () => {
       ],
       setWindowBounds,
       getPrimaryDisplayBounds: async () => PRIMARY_BOUNDS,
+      listDisplayBounds: async () => [PRIMARY_BOUNDS, VIRTUAL_BOUNDS],
       readLedger: async () => ledger,
       writeLedger: async (entries) => {
         ledger = [...entries];
@@ -264,6 +268,119 @@ describe('createVirtualDisplayEvacuator', () => {
   });
 });
 
+describe('evacuator safety', () => {
+  const SECOND_BOUNDS: SourceRect = { x: -1920, y: 0, width: 1920, height: 1080 };
+  const entry = (over: Partial<VirtualDisplayLedgerEntry> = {}): VirtualDisplayLedgerEntry => ({
+    windowId: '101',
+    app: 'Notes',
+    title: 'Scratch',
+    originalRect: { x: 120, y: 80, width: 700, height: 500 },
+    movedAt: 1,
+    ...over,
+  });
+
+  function setup(input: {
+    ledger: VirtualDisplayLedgerEntry[] | null;
+    windows: ComputerWindowInfo[];
+    displays?: SourceRect[];
+    failing?: string[];
+  }) {
+    const state = { ledger: input.ledger };
+    const moved = new Map<string, SourceRect>();
+    const evacuator = createVirtualDisplayEvacuator({
+      listWindows: async () => input.windows,
+      setWindowBounds: async (id, rect) => {
+        if (input.failing?.includes(id)) return false;
+        moved.set(id, rect);
+        return true;
+      },
+      getPrimaryDisplayBounds: async () => PRIMARY_BOUNDS,
+      listDisplayBounds: async () => input.displays ?? [PRIMARY_BOUNDS, VIRTUAL_BOUNDS],
+      readLedger: async () => state.ledger,
+      writeLedger: async (entries) => {
+        state.ledger = [...entries];
+      },
+      deleteLedger: async () => {
+        state.ledger = null;
+      },
+    });
+    return { evacuator, state, moved };
+  }
+
+  const onVirtual = (id: string, app: string): ComputerWindowInfo => ({
+    id,
+    app,
+    title: '',
+    x: 1440,
+    y: 0,
+    width: 430,
+    height: 930,
+  });
+
+  it('returns a window to the second monitor it came from', async () => {
+    const originalRect = { x: -1500, y: 100, width: 800, height: 600 };
+    const displays = [PRIMARY_BOUNDS, SECOND_BOUNDS, VIRTUAL_BOUNDS];
+    const evacuated = setup({
+      ledger: [entry({ originalRect })],
+      windows: [onVirtual('101', 'Notes')],
+      displays,
+    });
+    await evacuated.evacuator.evacuateDisplay(VIRTUAL_BOUNDS);
+    expect(evacuated.moved.get('101')).toEqual(originalRect);
+
+    const recovered = setup({
+      ledger: [entry({ originalRect })],
+      windows: [onVirtual('101', 'Notes')],
+      displays: [PRIMARY_BOUNDS, SECOND_BOUNDS],
+    });
+    await recovered.evacuator.recoverStaleLedger();
+    expect(recovered.moved.get('101')).toEqual(originalRect);
+  });
+
+  it('never restores a window onto the virtual display that is going away', async () => {
+    const { evacuator, moved } = setup({
+      ledger: [entry({ originalRect: { x: 1450, y: 20, width: 400, height: 600 } })],
+      windows: [onVirtual('101', 'Notes')],
+    });
+    await evacuator.evacuateDisplay(VIRTUAL_BOUNDS);
+    expect(moved.get('101')).toEqual({ x: 1040, y: 20, width: 400, height: 600 });
+  });
+
+  it('keeps only the windows that failed to move in the ledger, so the next run retries them', async () => {
+    const ledger = [entry(), entry({ windowId: '102', app: 'Safari' })];
+    const windows = [onVirtual('101', 'Notes'), onVirtual('102', 'Safari')];
+    const evacuated = setup({ ledger, windows, failing: ['102'] });
+    expect((await evacuated.evacuator.evacuateDisplay(VIRTUAL_BOUNDS)).failedIds).toEqual(['102']);
+    expect(evacuated.state.ledger).toEqual([ledger[1]]);
+
+    const recovered = setup({ ledger, windows, failing: ['102'] });
+    await recovered.evacuator.recoverStaleLedger();
+    expect(recovered.state.ledger).toEqual([ledger[1]]);
+  });
+
+  it('leaves another app alone when a reboot reused the recorded window number', async () => {
+    const { evacuator, moved, state } = setup({
+      ledger: [entry()],
+      windows: [onVirtual('101', 'Safari')],
+    });
+    expect((await evacuator.recoverStaleLedger()).skippedClosedIds).toEqual(['101']);
+    expect(moved.size).toBe(0);
+    expect(state.ledger).toBeNull();
+  });
+
+  it('only restores recorded windows when the virtual display bounds are unknown', async () => {
+    const { evacuator, moved } = setup({
+      ledger: [entry()],
+      windows: [
+        onVirtual('101', 'Notes'),
+        { id: '301', app: 'Finder', title: '', x: 10, y: 40, width: 300, height: 400 },
+      ],
+    });
+    await evacuator.evacuateDisplay(null);
+    expect([...moved.keys()]).toEqual(['101']);
+  });
+});
+
 describe('createFileVirtualDisplayLedger', () => {
   it('atomically writes, reads, validates, and deletes ledger files on disk', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'vd-ledger-'));
@@ -294,6 +411,19 @@ describe('createFileVirtualDisplayLedger', () => {
       await writeFile(ledgerPath, '{not valid json', 'utf8');
       expect(await store.readLedger()).toBeNull();
       expect(parseVirtualDisplayLedgerJson('{"version":2,"entries":[]}')).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('resolves the ledger location on use, after startup has set userData', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'vd-ledger-'));
+    let target = path.join(dir, 'before-setPath', 'ledger.json');
+    const store = createFileVirtualDisplayLedger(() => target);
+    target = path.join(dir, 'after-setPath', 'ledger.json');
+    try {
+      await store.writeLedger([]);
+      expect(await readFile(target, 'utf8')).toContain('"version": 1');
     } finally {
       await rm(dir, { recursive: true, force: true });
     }

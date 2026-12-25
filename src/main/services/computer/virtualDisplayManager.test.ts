@@ -4,6 +4,8 @@ import type { VirtualDisplayEvacuator } from './virtualDisplayEvacuation';
 import { createVirtualDisplayManager } from './virtualDisplayManager';
 import type { VirtualDisplayNative } from './virtualDisplayNative';
 
+const LIVE_BOUNDS: SourceRect = { x: 1440, y: 0, width: 430, height: 930 };
+
 function createFakeEvacuator(): VirtualDisplayEvacuator {
   return {
     recordAndMoveWindow: vi.fn(async () => ({ ok: true as const })),
@@ -53,6 +55,7 @@ describe('createVirtualDisplayManager', () => {
     const manager = createVirtualDisplayManager({
       loadNative: async () => null,
       evacuator,
+      getDisplayBounds: async () => LIVE_BOUNDS,
     });
 
     expect(await manager.isAvailable()).toBe(false);
@@ -77,6 +80,7 @@ describe('createVirtualDisplayManager', () => {
     const manager = createVirtualDisplayManager({
       loadNative: async () => native,
       evacuator,
+      getDisplayBounds: async () => LIVE_BOUNDS,
       teardownSettleMs: 100,
       sleep,
     });
@@ -124,17 +128,17 @@ describe('createVirtualDisplayManager', () => {
   it('guards moveWindowToVirtual against inactive state and EnsoCode/sensitive windows', async () => {
     const native = createFakeNative();
     const evacuator = createFakeEvacuator();
-    const virtualRect: SourceRect = { x: 1440, y: 0, width: 430, height: 930 };
 
     const manager = createVirtualDisplayManager({
       loadNative: async () => native,
       evacuator,
+      getDisplayBounds: async () => LIVE_BOUNDS,
       assertWindowMovable: (windowId) =>
         windowId === 'ensocode-main' ? 'Refusing to move EnsoCode or sensitive window' : null,
     });
 
     // Rejects when inactive
-    expect(await manager.moveWindowToVirtual('101', virtualRect)).toEqual({
+    expect(await manager.moveWindowToVirtual('101')).toEqual({
       ok: false,
       error: 'No active virtual display',
     });
@@ -143,15 +147,15 @@ describe('createVirtualDisplayManager', () => {
     await manager.ensureDisplay({ viewportWidth: 390, viewportHeight: 844 });
 
     // Rejects sensitive window
-    expect(await manager.moveWindowToVirtual('ensocode-main', virtualRect)).toEqual({
+    expect(await manager.moveWindowToVirtual('ensocode-main')).toEqual({
       ok: false,
       error: 'Refusing to move EnsoCode or sensitive window',
     });
     expect(evacuator.recordAndMoveWindow).not.toHaveBeenCalled();
 
     // Allows regular window
-    expect(await manager.moveWindowToVirtual('101', virtualRect)).toEqual({ ok: true });
-    expect(evacuator.recordAndMoveWindow).toHaveBeenCalledWith('101', virtualRect);
+    expect(await manager.moveWindowToVirtual('101')).toEqual({ ok: true });
+    expect(evacuator.recordAndMoveWindow).toHaveBeenCalledWith('101', LIVE_BOUNDS);
   });
 
   it('tears down in strict order (evacuate -> settle -> destroy), is idempotent, and delegates recoverOnStartup', async () => {
@@ -219,6 +223,7 @@ describe('createVirtualDisplayManager', () => {
     const manager = createVirtualDisplayManager({
       loadNative: async () => native,
       evacuator,
+      getDisplayBounds: async () => LIVE_BOUNDS,
       teardownSettleMs: 0,
     });
 
@@ -226,5 +231,112 @@ describe('createVirtualDisplayManager', () => {
     await expect(manager.teardown()).resolves.toBeUndefined();
     expect(native.destroy).toHaveBeenCalledTimes(1);
     expect(manager.getState().active).toBe(false);
+  });
+
+  it('waits until the new display is listed before reporting it ready', async () => {
+    let lookups = 0;
+    const manager = createVirtualDisplayManager({
+      loadNative: async () => createFakeNative(),
+      evacuator: createFakeEvacuator(),
+      getDisplayBounds: async () => (++lookups < 4 ? null : LIVE_BOUNDS),
+      sleep: async () => {},
+    });
+    expect((await manager.ensureDisplay({ viewportWidth: 390, viewportHeight: 844 })).ok).toBe(
+      true
+    );
+    expect(lookups).toBe(4);
+  });
+
+  it('destroys a display that never shows up instead of leaving it behind', async () => {
+    const native = createFakeNative();
+    const manager = createVirtualDisplayManager({
+      loadNative: async () => native,
+      evacuator: createFakeEvacuator(),
+      getDisplayBounds: async () => null,
+      sleep: async () => {},
+    });
+    expect((await manager.ensureDisplay({ viewportWidth: 390, viewportHeight: 844 })).ok).toBe(
+      false
+    );
+    expect(native.destroy).toHaveBeenCalledTimes(1);
+    expect(manager.getState().active).toBe(false);
+  });
+
+  it('does not sweep the primary display or move windows there when bounds are unknown', async () => {
+    const evacuator = createFakeEvacuator();
+    let bounds: SourceRect | null = LIVE_BOUNDS;
+    const manager = createVirtualDisplayManager({
+      loadNative: async () => createFakeNative(),
+      evacuator,
+      getDisplayBounds: async () => bounds,
+      sleep: async () => {},
+    });
+    await manager.ensureDisplay({ viewportWidth: 390, viewportHeight: 844 });
+    bounds = null;
+    expect((await manager.moveWindowToVirtual('101')).ok).toBe(false);
+    expect(evacuator.recordAndMoveWindow).not.toHaveBeenCalled();
+    await manager.teardown();
+    expect(evacuator.evacuateDisplay).toHaveBeenCalledWith(null);
+  });
+
+  it('runs recovery, moves, and teardown one at a time', async () => {
+    const order: string[] = [];
+    const slow = async (name: string) => {
+      order.push(`${name}:start`);
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      order.push(`${name}:end`);
+    };
+    const base = createFakeEvacuator();
+    const evacuator: VirtualDisplayEvacuator = {
+      recoverStaleLedger: async () => {
+        await slow('recover');
+        return base.recoverStaleLedger();
+      },
+      recordAndMoveWindow: async (id, rect) => {
+        await slow(`move-${id}`);
+        return base.recordAndMoveWindow(id, rect);
+      },
+      evacuateDisplay: async (bounds) => {
+        await slow('evacuate');
+        return base.evacuateDisplay(bounds);
+      },
+    };
+    const manager = createVirtualDisplayManager({
+      loadNative: async () => createFakeNative(),
+      evacuator,
+      getDisplayBounds: async () => LIVE_BOUNDS,
+      teardownSettleMs: 0,
+    });
+    await manager.ensureDisplay({ viewportWidth: 390, viewportHeight: 844 });
+    const late = Promise.all([
+      manager.recoverOnStartup(),
+      manager.moveWindowToVirtual('1'),
+      manager.moveWindowToVirtual('2'),
+      manager.teardown(),
+      manager.moveWindowToVirtual('3'),
+    ]);
+    const results = await late;
+    expect(order).toEqual(
+      ['recover', 'move-1', 'move-2', 'evacuate'].flatMap((n) => [`${n}:start`, `${n}:end`])
+    );
+    expect(results[4]).toEqual({ ok: false, error: 'No active virtual display' });
+  });
+
+  it('stops offering the display as soon as teardown begins', async () => {
+    const evacuator = createFakeEvacuator();
+    let duringEvacuation: string | null = 'unset';
+    const manager = createVirtualDisplayManager({
+      loadNative: async () => createFakeNative(),
+      evacuator,
+      getDisplayBounds: async () => LIVE_BOUNDS,
+      teardownSettleMs: 0,
+    });
+    vi.mocked(evacuator.evacuateDisplay).mockImplementation(async () => {
+      duringEvacuation = manager.getState().sourceId;
+      throw new Error('stop here');
+    });
+    await manager.ensureDisplay({ viewportWidth: 390, viewportHeight: 844 });
+    await manager.teardown();
+    expect(duringEvacuation).toBeNull();
   });
 });
