@@ -1,0 +1,25 @@
+diff --git a/out/AppUpdater.js b/out/AppUpdater.js
+index 9c9a71674b19da4c3bb775712a969b35e548f62a..67be611eae555b9b92f2f8430acf273d469f1648 100644
+--- a/out/AppUpdater.js
++++ b/out/AppUpdater.js
+@@ -592,6 +592,20 @@ class AppUpdater extends events_1.EventEmitter {
+         const cachedBlockMapFile = path.join(downloadedUpdateHelper.cacheDir, "current.blockmap");
+         const done = async (isSaveCache) => {
+             await downloadedUpdateHelper.setDownloadedFile(updateFile, packageFile, updateInfo, fileInfo, updateFileName, isSaveCache);
++            // EnsoCode patch: NSIS differential downloads expect the previous installer at
++            // cacheDir/installer.exe (NsisUpdater passes CURRENT_APP_INSTALLER_FILE_NAME to
++            // differentialDownloadInstaller), but nothing in electron-updater writes it — unlike
++            // MacUpdater, which caches update.zip there. Without this copy the opening of oldFile
++            // fails with ENOENT and every Windows update falls back to a full download.
++            // Mirrors MacUpdater.js done() (electron-updater 6.8.11; still unfixed in 6.8.12 / 7.0.0-alpha.17).
++            if (taskOptions.fileExtension === "exe" && !taskOptions.downloadUpdateOptions.disableDifferentialDownload) {
++                try {
++                    await (0, fs_extra_1.copyFile)(updateFile, path.join(downloadedUpdateHelper.cacheDir, builder_util_runtime_1.CURRENT_APP_INSTALLER_FILE_NAME));
++                }
++                catch (error) {
++                    this._logger.warn(`Unable to copy file for caching for future differential downloads: ${error.message}`);
++                }
++            }
+             await taskOptions.done({
+                 ...updateInfo,
+                 downloadedFile: updateFile,
