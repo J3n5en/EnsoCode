@@ -18,7 +18,7 @@ import {
 } from '@shared/privacyMask/settings';
 import { MaskReportBuilder, PrivacyVault } from '@shared/privacyMask/vault';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { maskContext, restoreStream, wrapStreamFn } from './index';
+import { maskContext, maskDeep, restoreStream, wrapStreamFn } from './index';
 import {
   configurePrivacyMasking,
   currentPrivacyVault,
@@ -667,5 +667,35 @@ describe('per-session vault isolation (runtime)', () => {
     // 2. 独立超长 Base64 载荷原样跳过
     await send(screenshotB64, 'b64-session');
     expect(seen[2]).toBe(screenshotB64);
+  });
+
+  it('学到的长密钥单独出现时仍脱敏，回包里单独出现的替身仍还原', async () => {
+    const long = Array.from({ length: 80 }, (_, i) => `Ab${i}Cd${i * 7}xZ`).join('');
+    const v = makeVault({ secrets: { enabled: true, action: 'mask', shape: true } });
+    const report = () => new MaskReportBuilder();
+    const fake = v.mask(`client_secret="${long}"`, 'user', report()).slice(15, -1);
+    expect(fake).not.toBe(long);
+    expect(fake).toHaveLength(long.length);
+
+    // cat secret.txt：整段工具输出就是这个密钥
+    expect(v.mask(long, 'tool_result', report())).toBe(fake);
+    expect(maskDeep(v, { content: long }, report())).toEqual({ content: fake });
+    // 写文件：content 整段就是替身
+    expect(v.restore(fake)).toBe(long);
+    const call = {
+      type: 'toolCall' as const,
+      id: 'c',
+      name: 'write',
+      arguments: { content: fake },
+    };
+    const message = { ...assistant([call]), stopReason: 'toolUse' as const };
+    const input = createAssistantMessageEventStream();
+    input.push({ type: 'done', reason: 'toolUse', message });
+    const result = await wrapStreamFn(
+      () => v,
+      () => input,
+      () => {}
+    )(model, { messages: [] }, {}).result();
+    expect((result.content[0] as typeof call).arguments).toEqual({ content: long });
   });
 });

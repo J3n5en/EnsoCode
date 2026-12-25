@@ -240,7 +240,7 @@ describe('guardStream', () => {
     state.stream!.push({ type: 'start', partial: message() });
     state.stream!.push({ type: 'toolcall_start', contentIndex: 0, partial: partialWithTool });
     const unit = '\\n  "item": "loop_value",';
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < 800; i++) {
       state.stream!.push({
         type: 'toolcall_delta',
         contentIndex: 0,
@@ -258,6 +258,35 @@ describe('guardStream', () => {
     expect(isRetryableAssistantError(error)).toBe(false);
     const block = error.content[0];
     expect(block?.type === 'toolCall' && block.argumentsError).toMatch(/repetition loop/);
+  });
+
+  it('写出规整的重复数据（64×64 空地图、大段静音音频 Base64）不算复读，调用照常完成', async () => {
+    const row = `[${Array(64).fill('0').join(', ')}],\\n`;
+    for (const args of [
+      `{"path":"map.json","content":"[${row.repeat(64)}]"}`,
+      `{"path":"beep.txt","content":"UklGRiQAAABXQVZF${'A'.repeat(12_000)}"}`,
+    ]) {
+      const { inner, state } = fakeInner();
+      const out = guardStream(inner)(model(), { messages: [] }, {});
+      const done = collect(out);
+      const partial: AssistantMessage = {
+        ...message(),
+        content: [{ type: 'toolCall', id: 'call_map', name: 'write', arguments: {} }],
+      };
+      state.stream!.push({ type: 'start', partial });
+      state.stream!.push({ type: 'toolcall_start', contentIndex: 0, partial });
+      for (let i = 0; i < args.length; i += 20) {
+        state.stream!.push({
+          type: 'toolcall_delta',
+          contentIndex: 0,
+          delta: args.slice(i, i + 20),
+          partial,
+        });
+      }
+      state.stream!.push({ type: 'done', reason: 'toolUse', message: partial });
+      expect((await done).at(-1)?.type).toBe('done');
+      expect(state.signal?.aborted).toBe(false);
+    }
   });
 
   it('超大但非复读的 toolcall_delta（超过 32KB）正常完成，尾部进入复读后仍能检出', async () => {
@@ -282,7 +311,7 @@ describe('guardStream', () => {
     expect(state.signal?.aborted).toBe(false);
     // 然后在尾部进入复读
     const loopUnit = 'retry_segment_loop_12345 ';
-    for (let i = 0; i < 250; i++) {
+    for (let i = 0; i < 800; i++) {
       state.stream!.push({
         type: 'toolcall_delta',
         contentIndex: 0,

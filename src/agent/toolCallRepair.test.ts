@@ -74,15 +74,24 @@ describe('repairToolArgumentsJson', () => {
     });
   });
 
-  it('closes missing outer brace when strings are complete, but rejects mid-string truncation', () => {
-    expect(repairToolArgumentsJson('{"path":"a.ts","limit":5')).toEqual({
-      ok: true,
-      value: { path: 'a.ts', limit: 5 },
-      repaired: true,
-    });
+  it('rejects truncated arguments even when the cut falls outside a string', () => {
+    // Closing the brackets would run a call the model never finished: half the edits,
+    // `timeout: 6` instead of 600, `write` without the trailing `append: true`.
+    for (const cut of [
+      '{"path":"a.ts","content":"hello wor',
+      '{"path":"a.ts","edits":[{"oldText":"a","newText":"b"},',
+      '{"path":"a.ts","edits":[{"oldText":"a","newText":"b"}',
+      '{"command":"make deploy","timeout":6',
+      '{"path":"log.txt","content":"one more line"',
+    ]) {
+      expect(repairToolArgumentsJson(cut).ok, cut).toBe(false);
+    }
+  });
 
-    const truncatedMidString = '{"path":"a.ts","content":"hello wor';
-    expect(repairToolArgumentsJson(truncatedMidString).ok).toBe(false);
+  it('rejects several objects in one call instead of silently running only the first', () => {
+    expect(repairToolArgumentsJson('{"command":"ls"}{"command":"pwd"}').ok).toBe(false);
+    expect(repairToolArgumentsJson('[{"path":"a.ts"},{"path":"b.ts"}]').ok).toBe(false);
+    expect(repairToolArgumentsJson('{"content":"foo"}, bar"b"').ok).toBe(false);
   });
 
   it('rejects non-object JSON values (arrays and primitives)', () => {
@@ -231,6 +240,59 @@ describe('repairToolCall & installToolCallRepair', () => {
     const call = msg.content[0] as ToolCall;
     expect(call.name).toBe('Read-File');
     expect(call.argumentsError).toBe('Invalid JSON');
+  });
+
+  it('leaves a truncated call unexecutable when the provider still reports tool_calls', async () => {
+    const server = await startMockLlmServer();
+    servers.push(server);
+    server.enqueue({
+      kind: 'stream',
+      toolCalls: [
+        {
+          id: 'call_cut_2',
+          name: 'edit',
+          argChunks: ['{"path":"src/a.ts","edits":[{"oldText":"a","newText":"b"},'],
+        },
+      ],
+      stopReason: 'tool_calls',
+    });
+    const runtime = { streamSimple: completionsStreamSimple } as unknown as ModelRuntime;
+    installToolCallRepair(runtime);
+    const msg = await runtime
+      .streamSimple(
+        {
+          id: 'local-model',
+          name: 'local-model',
+          api: 'openai-completions',
+          provider: 'custom',
+          baseUrl: server.openaiBaseUrl,
+          reasoning: false,
+          input: ['text'],
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+          contextWindow: 32_768,
+          maxTokens: 4_096,
+        } as Model<Api>,
+        {
+          tools: [{ name: 'edit', description: 'Edit a file', parameters: {} }],
+          messages: [{ role: 'user', content: 'edit', timestamp: 1 }],
+        },
+        { apiKey: 'test-key' }
+      )
+      .result();
+    const call = msg.content.find((block): block is ToolCall => block.type === 'toolCall');
+    expect(call?.arguments).toEqual({});
+    expect(call?.argumentsError).toBeTruthy();
+  });
+
+  it('keeps the parse error when no raw argument text was streamed', () => {
+    const tc: ToolCall = {
+      type: 'toolCall',
+      id: 'call_no_delta',
+      name: 'read_file',
+      arguments: {},
+      argumentsError: 'Unexpected token',
+    };
+    expect(repairToolCall(tc, '', ['read_file']).toolCall).toBe(tc);
   });
 
   it('repairToolCall leaves valid calls untouched', () => {

@@ -298,37 +298,39 @@ describe('自定义模型图片默认能力、显式上下文窗口保护与部�
     expect(call?.models?.[0]?.input).toEqual(['text', 'image']);
   });
 
-  it('部分模型列表刷新缺少用户覆盖字段时，不冲掉用户显式配置的 contextWindow / maxTokens / reasoning', () => {
+  it('用户清除能力覆盖后重新 spawn：回到跟随目录，不沿用旧值；仍配置着的窗口不被自动学习覆盖', () => {
     const { runtime, registerProvider } = mockRuntime();
     const endpoint = {
       api: 'openai-completions' as const,
       baseUrl: 'https://gw.example/v1',
       apiKey: 'sk-user-cfg',
     };
+    const registered = () => {
+      const call = registerProvider.mock.calls.at(-1)?.[1] as {
+        models?: Array<{ id: string; contextWindow: number; maxTokens: number }>;
+      };
+      return call?.models?.find((m) => m.id === 'my-model');
+    };
+    registerCustomProviderModels(runtime, endpoint, [{ id: 'my-model' }]);
+    const followed = registered();
+
     registerCustomProviderModels(runtime, endpoint, [
       { id: 'my-model', contextWindow: 65_536, maxTokens: 16_384, reasoning: 'on' },
     ]);
-
-    // 模拟部分模型列表刷新（只带 id，没有用户覆盖字段）
-    registerCustomProviderModels(runtime, endpoint, [{ id: 'my-model' }, { id: 'added-model' }]);
-
-    const call = registerProvider.mock.calls.at(-1)?.[1] as {
-      models?: Array<{ id: string; contextWindow: number; maxTokens: number; reasoning: boolean }>;
-    };
-    const myModel = call?.models?.find((m) => m.id === 'my-model');
-    expect(myModel).toMatchObject({
-      id: 'my-model',
-      contextWindow: 65_536,
-      maxTokens: 16_384,
-      reasoning: true,
-    });
-
-    // 且已记录为显式用户配置，自动学习不会覆盖它
+    expect(registered()).toMatchObject({ contextWindow: 65_536, maxTokens: 16_384 });
     const providerId = providerKeyFor(endpoint);
     recordModelContextRejection(providerId, 'my-model', 40_000);
     expect(
       getEffectiveContextWindow({ provider: providerId, id: 'my-model', contextWindow: 65_536 })
     ).toBe(65_536);
+
+    // 设置里点「跟随」：ModelEntry 不再带这些字段
+    registerCustomProviderModels(runtime, endpoint, [{ id: 'my-model' }]);
+    expect(registered()).toEqual(followed);
+    recordModelContextRejection(providerId, 'my-model', 40_000);
+    expect(
+      getEffectiveContextWindow({ provider: providerId, id: 'my-model', contextWindow: 128_000 })
+    ).toBe(34_000);
   });
 
   it('未显式配置 contextWindow 的模型在刷新时保留已学到的有效上下文窗口', () => {

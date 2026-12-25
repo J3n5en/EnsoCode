@@ -333,6 +333,27 @@ describe('image-rejection detection & learned context window helpers', () => {
     expect(isImageRejectionError('Rate limit exceeded')).toBe(false);
   });
 
+  it('does not mistake a complaint about one image for a text-only model', () => {
+    for (const message of [
+      'Cannot process image: corrupted data',
+      'cannot read image file',
+      "Unsupported media type: 'image/svg+xml'. Supported: image/png, image/jpeg",
+      'This model does not support images larger than 8000 pixels',
+      'The model does not support image type heic',
+      'This model does not support image generation',
+    ]) {
+      expect(isImageRejectionError(message), message).toBe(false);
+    }
+    for (const message of [
+      'This model cannot process images',
+      'The model does not support image input',
+      'Unsupported content type: image_url',
+      'No endpoints found that support image input. vision is not supported',
+    ]) {
+      expect(isImageRejectionError(message), message).toBe(true);
+    }
+  });
+
   it('learns rejectedSize * 0.85 floored by last known successful size and honors explicit settings', () => {
     expect(
       extractRejectedContextTokens(
@@ -511,5 +532,83 @@ describe('image-rejection self-healing & learned context window end-to-end again
     expect(explicitErr.stopReason).toBe('error');
     expect(getEffectiveContextWindow(explicitModel)).toBe(65_536);
     expect(explicitModel.contextWindow).toBe(65_536);
+  });
+
+  it('never raises the window above the declared one, and ignores rejections without a token count', async () => {
+    const server = await startMockLlmServer();
+    servers.push(server);
+    const runtime = await createRuntime();
+    const endpoint = {
+      api: 'openai-completions' as const,
+      baseUrl: server.openaiBaseUrl,
+      apiKey: 'sk-test-cap',
+    };
+    registerCustomProviderModels(runtime, endpoint, [{ id: 'big-jump' }, { id: 'too-large' }]);
+    const providerId = providerKeyFor(endpoint);
+    const ctx: Context = { messages: [{ role: 'user', content: 'hi', timestamp: 1 }] };
+    const send = (model: Model<Api>) =>
+      runtime.streamSimple(model, ctx, { apiKey: 'sk-test-cap', maxRetries: 0 }).result();
+    // The session keeps this object and compacts by its contextWindow.
+    const bigJump = runtime.getModel(providerId, 'big-jump')!;
+    const tooLarge = runtime.getModel(providerId, 'too-large')!;
+
+    // Switching from a 1M-context model: the request is far above the 128k window. Learning
+    // 0.85 * 500k would push the compaction threshold past what the model accepts.
+    server.enqueue({
+      kind: 'context-window-exceeded',
+      maxTokens: 128_000,
+      requestedTokens: 500_000,
+    });
+    expect((await send(bigJump)).stopReason).toBe('error');
+    expect(bigJump.contextWindow).toBe(128_000);
+
+    // A byte-size limit (large screenshots) says nothing about the token window.
+    server.enqueue({
+      kind: 'http-error',
+      status: 413,
+      message: 'request_too_large: Request exceeds the maximum size',
+    });
+    expect((await send(tooLarge)).stopReason).toBe('error');
+    expect(tooLarge.contextWindow).toBe(128_000);
+  });
+
+  it('only remembers a model as text-only once the request without images went through', async () => {
+    const server = await startMockLlmServer();
+    servers.push(server);
+    server.enqueue(
+      { kind: 'stream', textChunks: ['a cat'] },
+      { kind: 'image-rejection' },
+      { kind: 'http-error', status: 400, message: 'unrelated failure' }
+    );
+    const runtime = await createRuntime();
+    const endpoint = {
+      api: 'openai-completions' as const,
+      baseUrl: server.openaiBaseUrl,
+      apiKey: 'sk-test-memo',
+    };
+    registerCustomProviderModels(runtime, endpoint, [{ id: 'vlm' }]);
+    const providerId = providerKeyFor(endpoint);
+    const send = () =>
+      runtime
+        .streamSimple(
+          runtime.getModel(providerId, 'vlm')!,
+          {
+            messages: [
+              {
+                role: 'user',
+                content: [{ type: 'image', data: 'AAAA', mimeType: 'image/png' }],
+                timestamp: 1,
+              },
+            ],
+          },
+          { apiKey: 'sk-test-memo', maxRetries: 0 }
+        )
+        .result();
+    expect((await send()).stopReason).toBe('stop');
+    expect(isRememberedTextOnlyModel(providerId, 'vlm')).toBe(false);
+
+    expect((await send()).stopReason).toBe('error');
+    expect(server.requests).toHaveLength(3);
+    expect(isRememberedTextOnlyModel(providerId, 'vlm')).toBe(false);
   });
 });
