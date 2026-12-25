@@ -75,6 +75,9 @@ import { useIntentPrediction } from './useIntentPrediction';
 
 const NO_PLUGIN_PRESETS: readonly string[] = [];
 
+/** 审批卡片刚弹出后的防误触保护窗口：避免正在按回车发送上一条消息时误拒新审批 */
+export const APPROVAL_REDIRECT_GUARD_MS = 1500;
+
 /** 缩略图只列无 id 的附件，下标对不上完整列表；按对象身份删，带 id 的元素截图不受影响 */
 export function removeComposerImage(
   images: AttachedImage[],
@@ -108,8 +111,14 @@ interface ComposerProps {
    */
   hideBuiltinImageButton?: boolean;
   locked?: boolean;
-  /** 有待审批：输入照常，发送进队列，审批结束前不 steer */
+  /** 有待审批：默认发送会重定向（拒绝当前审批并带入新指令），同时提供「审批后排队」次操作 */
   awaitingApproval?: boolean;
+  /** 可选审批卡片标识：同一会话内切换到新审批卡时重新激活 1.5s 防误触保护 */
+  approvalPromptKey?: string;
+  /** 待审批期间按默认模式提交（重定向审批）；未传时回退到 onSend */
+  onRedirectApproval?: (payload: ComposerPayload) => boolean | undefined;
+  /** 待审批期间点击「审批后排队」次操作提交；未传时回退到 onSend */
+  onQueueAfterApproval?: (payload: ComposerPayload) => boolean | undefined;
   injectedDraft?: string;
   injectedImages?: AttachedImage[];
   injectedDraftAppend?: boolean;
@@ -161,6 +170,9 @@ export function Composer({
   hideBuiltinImageButton = false,
   locked = false,
   awaitingApproval = false,
+  approvalPromptKey,
+  onRedirectApproval,
+  onQueueAfterApproval,
   injectedDraft,
   injectedImages,
   injectedDraftAppend,
@@ -696,6 +708,31 @@ export function Composer({
     content || slashes.length > 0 || images.length > 0 || editorHasMentions
   );
   const agentRecipient = recipient !== undefined;
+  const inApprovalRedirectMode = awaitingApproval && !agentRecipient;
+  const approvalGuardEpoch = awaitingApproval
+    ? `${focusKey ?? ''}\u0000${approvalPromptKey ?? 'active'}`
+    : null;
+  const [guardedEpoch, setGuardedEpoch] = useState<string | null>(approvalGuardEpoch);
+  const prevApprovalEpochRef = useRef<string | null>(approvalGuardEpoch);
+  const redirectGuardActive =
+    approvalGuardEpoch !== null &&
+    (guardedEpoch === approvalGuardEpoch || prevApprovalEpochRef.current !== approvalGuardEpoch);
+  const redirectGuardActiveRef = useRef(redirectGuardActive);
+  redirectGuardActiveRef.current = redirectGuardActive;
+
+  useEffect(() => {
+    prevApprovalEpochRef.current = approvalGuardEpoch;
+    if (approvalGuardEpoch === null) {
+      setGuardedEpoch(null);
+      return;
+    }
+    setGuardedEpoch(approvalGuardEpoch);
+    const timer = window.setTimeout(() => {
+      setGuardedEpoch((current) => (current === approvalGuardEpoch ? null : current));
+    }, APPROVAL_REDIRECT_GUARD_MS);
+    return () => window.clearTimeout(timer);
+  }, [approvalGuardEpoch]);
+
   const effectiveBusy = busy && !agentRecipient;
   const [toolbarPluginClaims, setToolbarPluginClaims] = useState(0);
   const claimToolbarPlugins = useCallback(() => {
@@ -753,8 +790,11 @@ export function Composer({
     [content, privacyMasking]
   );
 
-  const handleSend = () => {
-    if (!hasContent) return;
+  const handleSend = (mode?: 'redirect' | 'queue') => {
+    if (!hasContent || locked) return;
+    const effectiveMode = mode ?? (inApprovalRedirectMode ? 'redirect' : 'default');
+    // 审批卡片刚弹出的 1.5s 内拦截重定向提交，避免正在按 Enter 的用户误拒新审批
+    if (effectiveMode === 'redirect' && redirectGuardActiveRef.current) return;
     const payload = createEditorPayload({
       segments: editorRef.current?.getSegments() ?? [],
       slashes,
@@ -776,7 +816,13 @@ export function Composer({
       });
       return;
     }
-    if (onSend(payload) === false) return;
+    const deliver =
+      effectiveMode === 'redirect'
+        ? (onRedirectApproval ?? onSend)
+        : effectiveMode === 'queue'
+          ? (onQueueAfterApproval ?? onSend)
+          : onSend;
+    if (deliver(payload) === false) return;
     historyCursorRef.current = { kind: 'idle' };
     setBrowsingHistory(false);
     editorRef.current?.clear();
@@ -1137,7 +1183,7 @@ export function Composer({
                   : agentRecipient
                     ? t('Message the selected Agent…')
                     : awaitingApproval
-                      ? t('Message will queue until the approval is resolved…')
+                      ? t('Type to redirect this approval (denies pending action)…')
                       : steerAvailable
                         ? t('Press {{key}} to steer the next queued message into this round…', {
                             key: formatBinding(sendBinding),
@@ -1278,7 +1324,7 @@ export function Composer({
               </span>
             )}
           </div>
-          {/* 生成中且输入为空才显示停止；有草稿则保持发送，方便手机点按钮入队 */}
+          {/* 生成中且输入为空才显示停止；有草稿则保持发送，待审批期间提供主重定向与次级「审批后排队」 */}
           {effectiveBusy && !hasContent ? (
             <Button
               variant="outline"
@@ -1290,24 +1336,54 @@ export function Composer({
               <CircleStop className="h-4 w-4" />
             </Button>
           ) : (
-            <Button
-              size="icon"
-              className="size-8 shrink-0 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-35"
-              onClick={handleSend}
-              disabled={!hasContent || locked}
-              aria-label={agentRecipient ? t('Send only to the selected Agent') : t('Send')}
-              title={
-                agentRecipient
-                  ? t('Send only to the selected Agent')
-                  : enterToSend
-                    ? sendBinding
-                      ? `${t('Send')} ${formatBinding(sendBinding)}`
+            <div className="flex shrink-0 items-center gap-1.5">
+              {inApprovalRedirectMode && hasContent && (
+                <button
+                  type="button"
+                  data-approval-action="queue"
+                  disabled={locked}
+                  onClick={() => handleSend('queue')}
+                  title={t('Queue message to send after approval is resolved')}
+                  className="h-8 shrink-0 rounded-full border border-border/70 px-2.5 text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-35"
+                >
+                  {t('Queue after approval')}
+                </button>
+              )}
+              <Button
+                size="icon"
+                className="size-8 shrink-0 rounded-full bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-35"
+                data-approval-action={inApprovalRedirectMode ? 'redirect' : undefined}
+                data-approval-guard={
+                  inApprovalRedirectMode ? (redirectGuardActive ? 'active' : 'ready') : undefined
+                }
+                onClick={() => handleSend()}
+                disabled={!hasContent || locked || (inApprovalRedirectMode && redirectGuardActive)}
+                aria-label={
+                  agentRecipient
+                    ? t('Send only to the selected Agent')
+                    : inApprovalRedirectMode
+                      ? redirectGuardActive
+                        ? t('Wait a moment before redirecting approval')
+                        : t('Redirect approval')
                       : t('Send')
-                    : t('Send')
-              }
-            >
-              <ArrowUp className="h-4 w-4" />
-            </Button>
+                }
+                title={
+                  agentRecipient
+                    ? t('Send only to the selected Agent')
+                    : inApprovalRedirectMode
+                      ? redirectGuardActive
+                        ? t('Wait a moment before redirecting the new approval')
+                        : t('Redirect approval (denies pending action)')
+                      : enterToSend
+                        ? sendBinding
+                          ? `${t('Send')} ${formatBinding(sendBinding)}`
+                          : t('Send')
+                        : t('Send')
+                }
+              >
+                <ArrowUp className="h-4 w-4" />
+              </Button>
+            </div>
           )}
         </div>
       </div>
