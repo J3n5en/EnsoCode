@@ -409,6 +409,19 @@ describe('collapsible remote screen toolbars', () => {
     expect(api.updateOptions).not.toHaveBeenCalled();
     await settle(1000);
     expect(api.updateOptions).toHaveBeenCalledTimes(1);
+
+    // 来回收放：每次都停稳了，但人还没停手
+    api.updateOptions.mockClear();
+    for (let i = 0; i < 8; i++) {
+      await press(collapsed() ? 'screen-toolbars-show' : 'screen-toolbars-hide');
+      reportSizes();
+      await settle(450);
+    }
+    expect(api.updateOptions).not.toHaveBeenCalled();
+    await press('screen-toolbars-show');
+    reportSizes();
+    await settle(1000);
+    expect(api.updateOptions).toHaveBeenCalledTimes(1);
     vi.unstubAllGlobals();
   });
 

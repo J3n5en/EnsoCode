@@ -141,6 +141,8 @@ const TOUCH_SCROLL_STORAGE_KEY = 'enso-remote-screen-touch-scroll';
 const TOOLBARS_STORAGE_KEY = 'enso-remote-screen-toolbars';
 /** 连点两下收放按钮，第二下会落在换出来的按钮或画面上；这段时间不接受触摸 */
 const TOOLBARS_TAP_GUARD_MS = 400;
+/** 收放后至少隔这么久才换流尺寸，来回收放时只在停手后换一次 */
+const TOOLBARS_STREAM_SETTLE_MS = 800;
 /** 长宽比差这么多以内，窗口已经合适，不再改它 */
 const FITTED_ASPECT_TOLERANCE = 0.01;
 // 编码器把宽高对齐到 16 的倍数，长宽比会有约 1% 的出入
@@ -319,6 +321,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const topBarRef = useRef<HTMLDivElement | null>(null);
   const bottomBarRef = useRef<HTMLDivElement | null>(null);
   const fittedAspectRef = useRef(0);
+  const toolbarsToggledAtRef = useRef(Number.NEGATIVE_INFINITY);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -425,6 +428,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     setToolbarsCollapsed(collapsed);
     saveStoredToolbarsCollapsed(collapsed);
     setToolbarsMoving(true);
+    toolbarsToggledAtRef.current = performance.now();
     // 软键盘已经用系统按钮收掉时，剩下的键盘条也一起收走
     if (collapsed && document.activeElement?.getAttribute('data-enso') !== 'screen-live-input') {
       setKeyboardOpen(false);
@@ -1185,6 +1189,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     const sid = sessionIdRef.current;
     if (!sid || !api?.updateOptions) return;
 
+    const sinceToggle = performance.now() - toolbarsToggledAtRef.current;
+    const delay = Math.max(ADAPTIVE_RESIZE_DEBOUNCE_MS, TOOLBARS_STREAM_SETTLE_MS - sinceToggle);
     const timer = setTimeout(() => {
       if (!mountedRef.current || sessionIdRef.current !== sid) return;
       const q = qualityOptsRef.current;
@@ -1207,7 +1213,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           }
         })
         .catch(() => undefined);
-    }, ADAPTIVE_RESIZE_DEBOUNCE_MS);
+    }, delay);
 
     return () => clearTimeout(timer);
   }, [
