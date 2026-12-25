@@ -237,6 +237,57 @@ function nextCustomId(dir: string, name: string): string {
   return id;
 }
 
+export function saveWorkflowPresetFile(
+  dir: string,
+  id: string,
+  draft: WorkflowPresetDraft,
+  options: { overwrite?: boolean; source?: Exclude<WorkflowPresetSource, 'builtin'> } = {}
+): WorkflowPresetSaveResult {
+  if (!isWorkflowPresetId(id)) {
+    return { ok: false, error: `Invalid workflow preset id: "${id}"` };
+  }
+  const resolvedDir = path.resolve(dir);
+  const filePath = path.resolve(resolvedDir, `${id}.js`);
+  if (path.dirname(filePath) !== resolvedDir) {
+    return { ok: false, error: 'Workflow preset path escapes target directory' };
+  }
+  if (!options.overwrite && fs.existsSync(filePath)) {
+    return {
+      ok: false,
+      error: `Workflow preset "${id}" already exists (pass overwrite: true to replace)`,
+    };
+  }
+  const raw = serializeWorkflowPreset(draft);
+  if (Buffer.byteLength(raw, 'utf8') > MAX_FILE_BYTES) {
+    return { ok: false, error: 'Workflow preset is larger than 64 KB' };
+  }
+  const source = options.source ?? 'project';
+  if (!parseWorkflowPreset(id, source, raw)) {
+    return { ok: false, error: 'Invalid workflow preset' };
+  }
+  try {
+    fs.mkdirSync(resolvedDir, { recursive: true });
+    const tmpPath = path.join(
+      resolvedDir,
+      `.${id}.js.tmp.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}`
+    );
+    try {
+      fs.writeFileSync(tmpPath, raw, 'utf8');
+      fs.renameSync(tmpPath, filePath);
+    } catch (error) {
+      try {
+        if (fs.existsSync(tmpPath)) fs.rmSync(tmpPath, { force: true });
+      } catch {
+        /* ignore cleanup error */
+      }
+      throw error;
+    }
+    return { ok: true, id };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /** 不传 id 为新建（按名称生成 id）；传 id 只允许改已存在的文件，id 一经生成不再变。 */
 export function saveCustomWorkflowPreset(
   dir: string,
