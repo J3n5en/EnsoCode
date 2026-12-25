@@ -1,7 +1,12 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import { modelsFromSessionResult, modelToSet, nearestThinking } from '@shared/agy/catalog';
 import { fsReadAllowed } from '@shared/agy/fsAllow';
-import { decidePermission, permissionOutcome, sessionModeFor } from '@shared/agy/permission';
+import {
+  decidePermission,
+  permissionOutcome,
+  sessionModeFor,
+  sessionPermissionKey,
+} from '@shared/agy/permission';
 import {
   buildAgyPrompt,
   runtimeInfoText,
@@ -89,6 +94,8 @@ export interface AgySession {
    * `turn()` 认出它并接上已经在流的回答，不再发 prompt。
    */
   steer(messages: readonly PromptMessage[]): boolean;
+  /** 清空当前会话的内存级 allowSession 白名单 */
+  clearSessionPermissions?(): void;
   close(): Promise<void>;
 }
 
@@ -151,6 +158,8 @@ export async function openAgySession(options: {
   let phase = transitionAgySession(initialAgySession(), { type: 'spawn' });
   let segments: Segment[] = [];
   const served: string[] = [];
+  /** 本会话内存级「本会话允许」作用域：只影响本会话并以 allow_once 回复，绝不透传 allow_always */
+  const sessionAllowed = new Set<string>();
   let sentMode: AgyInteractionMode | undefined;
   let sentRuntime: string | undefined;
   /** agy 这个会话已经拿到的 append：session 级 _meta 或某轮指令里发过的 */
@@ -273,7 +282,7 @@ export async function openAgySession(options: {
   proc.rpc.setRequestHandler(async (method, params) => {
     if (method === 'fs/read_text_file') return readAllowed(params, options.readRoots(), served);
     if (method === 'session/request_permission' || method === 'request_permission') {
-      return answerPermission(params, await sinkFor(owner()), ensoTools);
+      return answerPermission(params, await sinkFor(owner()), ensoTools, sessionAllowed);
     }
     throw new AgyRpcError(-32601, method);
   });
@@ -347,7 +356,7 @@ export async function openAgySession(options: {
         ask: input.ask,
         onEvent: input.onEvent,
         approvalMode: input.approvalMode,
-        workspaceRoot: input.workspaceRoot,
+        workspaceRoot: resolveWorkspaceRoot(input.workspaceRoot),
       };
       const onAbort = () => abortAll(sessionId);
       input.signal?.addEventListener('abort', onAbort, { once: true });
@@ -438,7 +447,11 @@ export async function openAgySession(options: {
         sendPrompt(segment, sessionId, blocks);
         return true;
       },
+      clearSessionPermissions: () => {
+        sessionAllowed.clear();
+      },
       close: async () => {
+        sessionAllowed.clear();
         grant?.revoke();
         for (const segment of segments) {
           segment.aborted = true;
@@ -449,6 +462,7 @@ export async function openAgySession(options: {
       },
     };
   } catch (error) {
+    sessionAllowed.clear();
     grant?.revoke();
     fail(error instanceof Error ? error.message : String(error));
     await proc.kill();
@@ -637,7 +651,8 @@ function sliceText(text: string, line: number | undefined, limit: number | undef
 async function answerPermission(
   params: unknown,
   active: Sink | undefined,
-  ensoTools: readonly string[]
+  ensoTools: readonly string[],
+  sessionAllowed: Set<string>
 ) {
   const request = parsePermissionRequest(params);
   if (!request || !active) return wire({ outcome: 'cancelled' });
@@ -646,11 +661,17 @@ async function answerPermission(
     request,
     workspaceRoot: active.workspaceRoot,
     ensoTools,
+    sessionAllowed,
   });
   if (decided.kind === 'selected') return wire({ outcome: 'selected', optionId: decided.optionId });
   const signal = active.signal ?? new AbortController().signal;
   const decision = await active.ask(request, signal);
-  return wire(permissionOutcome(decision, request.options));
+  const outcome = permissionOutcome(decision, request.options);
+  if (decision === 'allowSession' && outcome.outcome === 'selected') {
+    const scope = sessionPermissionKey(request, active.workspaceRoot);
+    if (scope) sessionAllowed.add(scope);
+  }
+  return wire(outcome);
 }
 
 function wire(response: PermissionResponse) {
@@ -671,6 +692,14 @@ function emptyTurn(
     sessionId,
     usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
   };
+}
+
+function resolveWorkspaceRoot(root: string): string {
+  try {
+    return realpathSync(root);
+  } catch {
+    return root;
+  }
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
