@@ -4,6 +4,7 @@ import type {
   ComputerCapabilities,
   ComputerDisplayInfo,
   ComputerWindowInfo,
+  TypingVerificationResult,
 } from '@shared/computer/types';
 
 export interface PointerOptions {
@@ -21,6 +22,8 @@ export interface ClickOutcome {
 export interface InputOutcome {
   /** 后台输入时的提醒（例如输入法可能截获了按键），原样回给模型 */
   note?: string;
+  /** 打字结果三态校验：landed=确认落入；failed=确认未落入/被静默丢弃；unverifiable=无法核验 */
+  verification?: TypingVerificationResult;
 }
 
 export type TargetApp = ComputerAppIdentity & { pid: number };
@@ -99,6 +102,8 @@ export interface DesktopBackend {
   ): Promise<AxTreeNode[]>;
   axElementAt(screenX: number, screenY: number): Promise<AxTreeNode | null>;
   axFocused(): Promise<AxTreeNode | null>;
+  /** 供打字三态校验探测目标当前焦点元素（不推进外部 ref 代，不改变焦点） */
+  axFocusedForTarget?(target: string): Promise<AxTreeNode | null>;
   axNode(ref: string): Promise<AxTreeNode>;
   axAttributes(ref: string): Promise<Array<[string, string]>>;
   axChildren(ref: string): Promise<AxTreeNode[]>;

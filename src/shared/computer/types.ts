@@ -63,3 +63,11 @@ export interface ComputerAllowedApp extends ComputerAppIdentity {
   grantedAt: number;
   lastUsedAt?: number;
 }
+
+/** 键盘输入三态校验结果：landed=已确认落入；failed=确认未落入或被丢弃；unverifiable=无法核验 */
+export type TypingVerificationStatus = 'landed' | 'failed' | 'unverifiable';
+
+export interface TypingVerificationResult {
+  status: TypingVerificationStatus;
+  reason: string;
+}

@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
-import { type FocusDeps, FocusRegistry, FocusSession } from './focusSession';
+import {
+  createWorkspaceActivationObserver,
+  type FocusDeps,
+  FocusRegistry,
+  FocusSession,
+  MAC_WORKSPACE_DID_ACTIVATE_APP,
+} from './focusSession';
 
 function fakeDeps(overrides: Partial<FocusDeps> = {}) {
   const calls: string[] = [];
@@ -254,5 +260,204 @@ describe('FocusRegistry', () => {
     await registry.session(43).enforce(5);
     registry.releaseAll();
     expect(calls).toContain('deactivate 43:5');
+  });
+});
+
+describe('FocusSession 事件驱动监听与自适应退化轮询', () => {
+  it('注册事件监听后即时还回前台，不启动轮询定时器，并在结束后取消订阅', async () => {
+    let listener: ((pid: number | undefined) => void) | undefined;
+    let unsubscribed = 0;
+    let frontChecks = 0;
+    const { deps, calls, state } = fakeDeps({
+      frontPid: () => {
+        frontChecks += 1;
+        return state.front;
+      },
+      onFrontAppActivated: (cb) => {
+        listener = cb;
+        return () => {
+          unsubscribed += 1;
+        };
+      },
+    });
+    const session = new FocusSession(42, deps, { pollMs: 10 });
+    await session.guard(9, async () => {
+      expect(session.watchMode()).toBe('event');
+      const checksBefore = frontChecks;
+      // 目标抢成真前台：事件回调立即还回，无须等待轮询
+      state.front = 42;
+      listener?.(42);
+      expect(calls).toContain('front 100');
+      expect(state.front).toBe(100);
+      // 用户切到另一个 app（pid 200），随后目标再抢，应还回 200
+      state.front = 200;
+      listener?.(200);
+      state.front = 42;
+      listener?.(42);
+      expect(calls.at(-1)).toBe('front 200');
+      expect(state.front).toBe(200);
+      expect(frontChecks).toBe(checksBefore);
+    });
+    expect(unsubscribed).toBe(1);
+    expect(session.watchMode()).toBe('idle');
+  });
+
+  it('动作抛错或 teardown 时均清理事件监听', async () => {
+    let unsubscribed = 0;
+    const { deps } = fakeDeps({
+      onFrontAppActivated: () => () => {
+        unsubscribed += 1;
+      },
+    });
+    const session = new FocusSession(42, deps);
+    await expect(
+      session.guard(9, async () => {
+        throw new Error('action failed');
+      })
+    ).rejects.toThrow('action failed');
+    expect(unsubscribed).toBe(1);
+    expect(session.watchMode()).toBe('idle');
+
+    let finish: () => void = () => {};
+    const pending = session.guard(
+      9,
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        })
+    );
+    await Promise.resolve();
+    session.teardown();
+    expect(unsubscribed).toBe(2);
+    expect(session.watchMode()).toBe('idle');
+    finish();
+    await pending;
+  });
+
+  it('事件订阅返回 null 或抛错时自动退回自适应轮询，安静期退避、被抢后复位', async () => {
+    vi.useFakeTimers();
+    try {
+      let checks = 0;
+      const { deps, calls, state } = fakeDeps({
+        frontPid: () => {
+          checks += 1;
+          return state.front;
+        },
+        onFrontAppActivated: () => null,
+      });
+      const session = new FocusSession(42, deps, { pollMs: 10, maxPollMs: 80 });
+      await session.guard(9, async () => {
+        expect(session.watchMode()).toBe('poll');
+        const startChecks = checks;
+        // 退避序列：10 -> 20 -> 40 -> 80，200ms 内触发次数远少于固定 10ms 轮询（20 次）
+        await vi.advanceTimersByTimeAsync(200);
+        const quietTicks = checks - startChecks;
+        expect(quietTicks).toBeGreaterThanOrEqual(3);
+        expect(quietTicks).toBeLessThanOrEqual(6);
+        // 发生窃取后立即还回并重置间隔
+        state.front = 42;
+        await vi.advanceTimersByTimeAsync(85);
+        expect(calls).toContain('front 100');
+      });
+      expect(session.watchMode()).toBe('idle');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('TCC / Accessibility 权限丢失时清晰上报 PermissionError', async () => {
+    let trusted = false;
+    const { deps, calls } = fakeDeps({
+      isAccessibilityTrusted: () => trusted,
+    });
+    const session = new FocusSession(42, deps);
+    await expect(session.enforce(9)).rejects.toMatchObject({
+      code: 'permission',
+      permission: 'input',
+      retry: 'never',
+      message: expect.stringMatching(/Accessibility permission \(TCC\)/i),
+    });
+    expect(calls).toEqual([]);
+
+    // 初始授权正常，但激活中途权限被吊销
+    trusted = true;
+    const session2 = new FocusSession(42, {
+      ...deps,
+      activate: () => {
+        trusted = false;
+        throw new Error('SKY_CLICK_UNAVAILABLE: focus 1002');
+      },
+    });
+    await expect(session2.enforce(9)).rejects.toMatchObject({
+      code: 'permission',
+      permission: 'input',
+      retry: 'never',
+    });
+
+    // 动作期间权限丢失且还回失败
+    trusted = true;
+    let listener: ((pid: number | undefined) => void) | undefined;
+    const { deps: deps3, state: state3 } = fakeDeps({
+      isAccessibilityTrusted: () => trusted,
+      setFront: () => false,
+      onFrontAppActivated: (cb) => {
+        listener = cb;
+        return () => {};
+      },
+    });
+    const session3 = new FocusSession(42, deps3);
+    await expect(
+      session3.guard(9, async () => {
+        trusted = false;
+        state3.front = 42;
+        listener?.(42);
+      })
+    ).rejects.toMatchObject({
+      code: 'permission',
+      permission: 'input',
+      retry: 'never',
+    });
+  });
+
+  it('createWorkspaceActivationObserver 在 macOS 订阅并退订通知，非 macOS 返回 null', () => {
+    const callbacks = new Map<
+      number,
+      (event: string, userInfo: Record<string, unknown>, object: string) => void
+    >();
+    let nextId = 1;
+    const unsubscribed: number[] = [];
+    const observer = createWorkspaceActivationObserver({
+      platform: 'darwin',
+      frontPid: () => 777,
+      workspace: {
+        subscribeWorkspaceNotification: (event, cb) => {
+          expect(event).toBe(MAC_WORKSPACE_DID_ACTIVATE_APP);
+          const id = nextId++;
+          callbacks.set(id, cb);
+          return id;
+        },
+        unsubscribeWorkspaceNotification: (id) => {
+          unsubscribed.push(id);
+          callbacks.delete(id);
+        },
+      },
+    });
+    const seen: Array<number | undefined> = [];
+    const dispose = observer((pid) => seen.push(pid));
+    expect(typeof dispose).toBe('function');
+    callbacks.get(1)?.(MAC_WORKSPACE_DID_ACTIVATE_APP, { NSApplicationProcessIdentifier: 42 }, '');
+    callbacks.get(1)?.(MAC_WORKSPACE_DID_ACTIVATE_APP, {}, '');
+    expect(seen).toEqual([42, 777]);
+    dispose?.();
+    dispose?.();
+    expect(unsubscribed).toEqual([1]);
+
+    // Windows / 非 macOS 返回 null，不抛错
+    const winObserver = createWorkspaceActivationObserver({
+      platform: 'win32',
+      frontPid: () => 1,
+      workspace: {},
+    });
+    expect(winObserver(() => {})).toBeNull();
   });
 });
