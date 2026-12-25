@@ -1,13 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { boxContentKey, generateContentKey, generatePairKeypair, openBoxedContentKey } from './box';
 import {
+  encodeRevocationCloseReason,
   FRAME_V2_GZIP_MIN_BYTES,
   type FrameCodec,
   isIncompressibleMime,
   openFrame,
   PairCryptoError,
+  parseRevocationCloseReason,
   sealFrame,
   sealFrameV2,
+  signRevocationProof,
+  verifyRevocationProof,
 } from './crypto';
 
 describe('AES-256-GCM 业务帧', () => {
@@ -246,5 +250,90 @@ describe('二进制加密帧 v2 与智能压缩', () => {
     await expect(openFrame(key, v2, { codec: tinyBombCodec })).rejects.toBeInstanceOf(
       PairCryptoError
     );
+  });
+});
+
+describe('认证配对撤销证明（HMAC-SHA256）', () => {
+  it('共享密钥签发的撤销证明在匹配 pairId 与会话 nonce 时校验通过', async () => {
+    const key = generateContentKey();
+    const proof = await signRevocationProof(key, 'pair-abc', 'nonce-session-1');
+    expect(
+      await verifyRevocationProof(key, proof, { pairId: 'pair-abc', nonce: 'nonce-session-1' })
+    ).toBe(true);
+    expect(
+      await verifyRevocationProof(
+        key,
+        { type: 'revoked', proof },
+        { pairId: 'pair-abc', acceptedNonces: ['nonce-session-1', 'ep-1'] }
+      )
+    ).toBe(true);
+  });
+
+  it('拒绝伪造 MAC、错误密钥、不匹配 pairId、跨会话重放 nonce 与无证明明文帧', async () => {
+    const key = generateContentKey();
+    const otherKey = generateContentKey();
+    const proof = await signRevocationProof(key, 'pair-abc', 'nonce-session-1');
+
+    // 错误密钥
+    expect(
+      await verifyRevocationProof(otherKey, proof, { pairId: 'pair-abc', nonce: 'nonce-session-1' })
+    ).toBe(false);
+    // 篡改 MAC（含首字节位翻转与非规范尾比特）
+    const flippedFirst = {
+      ...proof,
+      mac: `${proof.mac.startsWith('A') ? 'B' : 'A'}${proof.mac.slice(1)}`,
+    };
+    expect(
+      await verifyRevocationProof(key, flippedFirst, {
+        pairId: 'pair-abc',
+        nonce: 'nonce-session-1',
+      })
+    ).toBe(false);
+    const badMac = {
+      ...proof,
+      mac: `${proof.mac.slice(0, -1)}${proof.mac.endsWith('A') ? 'B' : 'A'}`,
+    };
+    expect(
+      await verifyRevocationProof(key, badMac, { pairId: 'pair-abc', nonce: 'nonce-session-1' })
+    ).toBe(false);
+    // pairId 不匹配
+    expect(
+      await verifyRevocationProof(key, proof, { pairId: 'pair-other', nonce: 'nonce-session-1' })
+    ).toBe(false);
+    // 跨会话重放旧 nonce
+    expect(
+      await verifyRevocationProof(key, proof, { pairId: 'pair-abc', nonce: 'nonce-session-2' })
+    ).toBe(false);
+    expect(
+      await verifyRevocationProof(key, proof, {
+        pairId: 'pair-abc',
+        acceptedNonces: ['nonce-session-2'],
+      })
+    ).toBe(false);
+    // 裸明文 { type: 'revoked' }
+    expect(
+      await verifyRevocationProof(
+        key,
+        { type: 'revoked' },
+        { pairId: 'pair-abc', nonce: 'nonce-session-1' }
+      )
+    ).toBe(false);
+  });
+
+  it('WebSocket 1008 Close Reason 编码小于 123B 上限且可往返解析，裸 revoked 返回 null', async () => {
+    const key = generateContentKey();
+    const proof = await signRevocationProof(key, 'pair-abc', 'n1234567890');
+    const reason = encodeRevocationCloseReason(proof);
+    expect(new TextEncoder().encode(reason).byteLength).toBeLessThanOrEqual(123);
+
+    const parsed = parseRevocationCloseReason(reason, 'pair-abc');
+    expect(parsed).toEqual(proof);
+    expect(
+      await verifyRevocationProof(key, parsed, { pairId: 'pair-abc', nonce: 'n1234567890' })
+    ).toBe(true);
+
+    expect(parseRevocationCloseReason('revoked', 'pair-abc')).toBeNull();
+    expect(parseRevocationCloseReason('', 'pair-abc')).toBeNull();
+    expect(parseRevocationCloseReason('revoked:onlynonce', 'pair-abc')).toBeNull();
   });
 });

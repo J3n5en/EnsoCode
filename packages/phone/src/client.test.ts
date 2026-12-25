@@ -1,10 +1,13 @@
 import {
   type DirectPeer,
+  encodeRevocationCloseReason,
   FOREGROUND_STALE_HIDDEN_MS,
+  fromBase64Url,
   openFrame,
   type PairedDevice,
   type PhoneToHost,
   sealFrame,
+  signRevocationProof,
 } from '@enso/pair';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type ClientEvents, PairClient } from './client';
@@ -223,22 +226,95 @@ describe('PairClient', () => {
     client.close();
   });
 
-  it('stops reconnecting on revoked (1008 / control) and replaced (4001)', async () => {
+  it('rejects unauthenticated bare WS 1008 and unsigned/forged revoked frames without wiping pairing', async () => {
+    vi.useFakeTimers();
+    const { client, states } = makeClient();
+    client.connect();
+    const ws1 = Socket.all[0]!;
+    ws1.open();
+    ws1.receiveControl({ type: 'host-online', relayEpoch: 'ep-auth', relaySeq: 0 });
+    await settle();
+
+    // 1. 裸明文 { type: 'revoked' } 被拒绝，不进入 unauthorized
+    ws1.receiveControl({ type: 'revoked' });
+    await settle();
+    expect(states).not.toContain('unauthorized');
+
+    // 2. 伪造 MAC 的撤销帧被拒绝
+    ws1.receiveControl({
+      type: 'revoked',
+      proof: {
+        pairId: device.pairId,
+        nonce: client.sessionNonce(),
+        mac: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
+      },
+    });
+    await settle();
+    expect(states).not.toContain('unauthorized');
+
+    // 3. 跨会话重放（错误 nonce）的合法密钥签名被拒绝
+    const key = fromBase64Url(device.contentKey);
+    const staleProof = await signRevocationProof(key, device.pairId, 'stale-other-session-nonce');
+    ws1.receiveControl({ type: 'revoked', proof: staleProof });
+    await settle();
+    expect(states).not.toContain('unauthorized');
+
+    // 4. 裸 WS 1008 关闭不抹除凭据，降级为 offline 并继续重连
+    ws1.close(1008, 'revoked');
+    await settle();
+    expect(states).not.toContain('unauthorized');
+    expect(states).toContain('offline');
+
+    vi.advanceTimersByTime(2_000);
+    expect(Socket.all).toHaveLength(2);
+    client.close();
+  });
+
+  it('accepts cryptographically signed revocation (control, E2E frame, and WS 1008 close reason) and stops on replaced (4001)', async () => {
+    const key = fromBase64Url(device.contentKey);
+
+    // 1. 合法签名的控制帧 + 紧随其后的 WS 1008 关闭（异步校验竞态安全）
     const a = makeClient();
     a.client.connect();
-    Socket.all[0]!.open();
-    Socket.all[0]!.close(1008);
-    expect(a.states).toContain('unauthorized');
+    const wsA = Socket.all[0]!;
+    wsA.open();
+    const proofA = await signRevocationProof(key, device.pairId, a.client.sessionNonce());
+    wsA.receiveControl({ type: 'revoked', proof: proofA });
+    wsA.close(1008, 'revoked');
+    await vi.waitFor(() => expect(a.states).toContain('unauthorized'));
     a.client.connect();
     expect(Socket.all).toHaveLength(1);
 
+    // 2. 合法签名的 E2E 撤销帧
     const b = makeClient();
     b.client.connect();
-    Socket.all[1]!.open();
-    Socket.all[1]!.close(4001, 'replaced');
-    expect(b.states).toContain('replaced');
+    const wsB = Socket.all[1]!;
+    wsB.open();
+    const proofB = await signRevocationProof(key, device.pairId, b.client.sessionNonce());
+    wsB.receive({ type: 'revoked', proof: proofB });
+    await vi.waitFor(() => expect(b.states).toContain('unauthorized'));
     b.client.connect();
     expect(Socket.all).toHaveLength(2);
+
+    // 3. 携带合法紧凑撤销证明的 WS 1008 Close Reason
+    const c = makeClient();
+    c.client.connect();
+    const wsC = Socket.all[2]!;
+    wsC.open();
+    const proofC = await signRevocationProof(key, device.pairId, c.client.sessionNonce());
+    wsC.close(1008, encodeRevocationCloseReason(proofC));
+    await vi.waitFor(() => expect(c.states).toContain('unauthorized'));
+    c.client.connect();
+    expect(Socket.all).toHaveLength(3);
+
+    // 4. 4001 replaced 照常停链
+    const d = makeClient();
+    d.client.connect();
+    Socket.all[3]!.open();
+    Socket.all[3]!.close(4001, 'replaced');
+    expect(d.states).toContain('replaced');
+    d.client.connect();
+    expect(Socket.all).toHaveLength(4);
   });
 
   it('tracks relayEpoch and relaySeq and sends resume query on reconnect', async () => {

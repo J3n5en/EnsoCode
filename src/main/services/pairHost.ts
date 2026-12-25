@@ -3,6 +3,7 @@ import os from 'node:os';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import {
+  AdaptiveFlowController,
   attachHeartbeat,
   backoffDelay,
   buildPairLink,
@@ -25,21 +26,25 @@ import {
   isReplayHello,
   openFrame,
   type PairedDevice,
+  parseRevocationCloseReason,
   pollHostPairing,
   RELAY_CONNECT_TIMEOUT_MS,
   REMOTE_BIN_PART_BYTES,
   REMOTE_GZIP_MIN_CHARS,
   type RemoteBinaryPartAssembler,
   type RemotePartAssembler,
+  type RevocationProof,
   revokePairing,
   sealFrame,
   sealFrameV2,
   shouldReplaceOnNudge,
+  signRevocationProof,
   splitRemoteBinaryFrame,
   splitRemoteFrame,
   startHostPairing,
   toBase64Url,
   toWebSocketUrl,
+  verifyRevocationProof,
 } from '@enso/pair';
 import { app, powerMonitor, powerSaveBlocker } from '@platform';
 import { hasPendingReminder, rootIdOfReminder } from '@shared/reminders';
@@ -88,7 +93,6 @@ import {
   sendPush,
   setPushSubscription,
 } from './pushNotifier';
-import { BulkWindow } from './remoteRenderer/bulkWindow';
 import {
   handleRemoteCommand,
   type RemoteLink,
@@ -149,8 +153,8 @@ interface Connection {
   remoteParts: RemotePartAssembler;
   /** 远程桌面/配对 v2 二进制大帧的分片重组 */
   remoteBinaryParts: RemoteBinaryPartAssembler;
-  /** 远程桌面下行大帧的流控窗口 */
-  remoteWindow: BulkWindow<HostToPhone>;
+  /** 远程桌面下行大帧的自适应滑动窗口流控 */
+  remoteWindow: AdaptiveFlowController<HostToPhone>;
   /** 浏览器声明能解 gzip：大帧压缩后再发（桌面上行常是瓶颈） */
   remoteGzip: boolean;
   /** 对端支持二进制加密帧 v2 */
@@ -440,6 +444,17 @@ export function renameDevice(pairId: string, deviceName: string): { ok: boolean;
 
 export async function revokeDevice(pairId: string): Promise<void> {
   const device = loadDevices().find((d) => d.pairId === pairId);
+  const conn = connections.get(pairId);
+  let proof: RevocationProof | undefined;
+  if (conn) {
+    const peerNonce = conn.replay.peerChallenge();
+    if (peerNonce) {
+      try {
+        proof = await signRevocationProof(conn.contentKey, pairId, peerNonce);
+        await send(conn, { type: 'revoked', proof });
+      } catch {}
+    }
+  }
   forgetDevice(pairId);
   if (device) {
     try {
@@ -447,7 +462,8 @@ export async function revokeDevice(pairId: string): Promise<void> {
         dialRelayUrl(device.relayUrl),
         pairId,
         device.token,
-        relayFetch(selfSignedOrigin())
+        relayFetch(selfSignedOrigin()),
+        proof
       );
     } catch {}
   }
@@ -513,7 +529,9 @@ function openConnection(device: PairedDevice): void {
     signalQueue: Promise.resolve(),
     remoteParts: createRemotePartAssembler(),
     remoteBinaryParts: createRemoteBinaryPartAssembler({ codec: nodeFrameCodec }),
-    remoteWindow: new BulkWindow((frame) => sendRemoteFrame(conn, frame)),
+    remoteWindow: new AdaptiveFlowController((frame) => sendRemoteFrame(conn, frame), {
+      initialWindowBytes: 512 * 1024,
+    }),
     remoteGzip: false,
     remoteV2: false,
     relayOnlyUntil: 0,
@@ -540,6 +558,7 @@ function openConnection(device: PairedDevice): void {
     },
     onRtt: (ms) => {
       conn.rttMs = ms;
+      conn.remoteWindow.noteRtt(ms);
       notifyStatus();
     },
     onResync: () => {
@@ -589,7 +608,16 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
   let settled = false;
   let connectTimer: ReturnType<typeof setTimeout> | null = null;
   let openedAt = 0;
-  const closed = (code: number | null): void => {
+  let pendingRevocation: Promise<boolean> | null = null;
+  const verifyControlRevocation = (input: unknown, reason?: string): Promise<boolean> => {
+    const candidate = input ?? parseRevocationCloseReason(reason, conn.device.pairId);
+    if (!candidate) return Promise.resolve(false);
+    return verifyRevocationProof(conn.contentKey, candidate, {
+      pairId: conn.device.pairId,
+      nonce: conn.replay.localChallenge(),
+    });
+  };
+  const closed = (code: number | null, reason = ''): void => {
     if (settled) return;
     settled = true;
     if (connectTimer) clearTimeout(connectTimer);
@@ -606,7 +634,31 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
       resetConnectionRuntime(conn);
     }
     if (code === 1008) {
-      dropRevoked(conn);
+      const reasonProof = parseRevocationCloseReason(reason, conn.device.pairId);
+      const inflight = pendingRevocation;
+      if (inflight || reasonProof) {
+        void (async () => {
+          const ok =
+            (inflight ? await inflight : false) ||
+            (reasonProof ? await verifyControlRevocation(reasonProof) : false);
+          if (conn.closed || conn.generation !== generation) return;
+          if (ok) {
+            dropRevoked(conn);
+          } else {
+            console.warn(
+              `[pair] ${conn.device.deviceName}: rejected unauthenticated 1008 close; preserving pairing`
+            );
+            notifyStatus();
+            scheduleReconnect(conn);
+          }
+        })();
+        return;
+      }
+      console.warn(
+        `[pair] ${conn.device.deviceName}: ignoring bare WS 1008 close without revocation proof`
+      );
+      notifyStatus();
+      scheduleReconnect(conn);
       return;
     }
     notifyStatus();
@@ -622,6 +674,7 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
   conn.heartbeat = attachHeartbeat(ws, drop, (ms) => {
     if (conn.direct.transport() === 'relay') {
       conn.rttMs = ms;
+      conn.remoteWindow.noteRtt(ms);
       notifyStatus();
     }
   });
@@ -658,7 +711,18 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
           if (conn.direct.transport() !== 'direct') resetConnectionRuntime(conn);
           notifyStatus();
         } else if (control.type === 'revoked') {
-          dropRevoked(conn);
+          const check = verifyControlRevocation(control);
+          pendingRevocation = check;
+          void check.then((ok) => {
+            if (conn.closed || conn.generation !== generation) return;
+            if (ok) {
+              dropRevoked(conn);
+            } else {
+              console.warn(
+                `[pair] ${conn.device.deviceName}: rejected unauthenticated plaintext revoked frame`
+              );
+            }
+          });
         }
       } catch {}
       return;
@@ -666,7 +730,7 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
     enqueueFrame(conn, new Uint8Array(event.data as ArrayBuffer), generation, conn.ioEpoch);
   };
 
-  ws.onclose = (event) => closed(event.code);
+  ws.onclose = (event) => closed(event.code, event.reason);
 
   ws.onerror = () => {
     try {
@@ -788,6 +852,21 @@ async function handleFrame(
       // 测速必须走中继，走直连会测到 DC 而不是中继路径
       void enqueueSend(conn, { type: 'probe-ack', nonce: command.nonce }, true);
       break;
+    case 'revoked': {
+      const ok = await verifyRevocationProof(conn.contentKey, command.proof, {
+        pairId: conn.device.pairId,
+        nonce: conn.replay.localChallenge(),
+      });
+      if (!connectionCurrent(conn, generation, ioEpoch)) return;
+      if (ok) {
+        dropRevoked(conn);
+      } else {
+        console.warn(
+          `[pair] ${conn.device.deviceName}: rejected E2E revoked frame with invalid proof`
+        );
+      }
+      return;
+    }
     case 'rpc-hello':
       if (command.seq !== undefined) conn.remoteWindow.dropPrefix(`rpc:${command.cid}:`);
       conn.remoteWindow.unblock();

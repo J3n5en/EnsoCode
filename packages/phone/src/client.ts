@@ -7,6 +7,7 @@ import {
   DirectLink,
   type DirectPeerFactory,
   type DirectTransport,
+  extractRevocationProof,
   type FrameReplay,
   fromBase64Url,
   type Heartbeat,
@@ -20,6 +21,7 @@ import {
   openFrame,
   type PairedDevice,
   type PhoneToHost,
+  parseRevocationCloseReason,
   RELAY_CONNECT_TIMEOUT_MS,
   type RelaySocketFactory,
   type RelaySocketLike,
@@ -27,6 +29,7 @@ import {
   sealFrameV2,
   shouldReplaceOnNudge,
   toWebSocketUrl,
+  verifyRevocationProof,
 } from '@enso/pair';
 import { createNativeOrBrowserRelaySocket } from './nativeBridge';
 
@@ -151,6 +154,27 @@ export class PairClient {
     return this.hostFrameV2;
   }
 
+  /** 当前会话握手质询 nonce，用于绑定认证撤销证明 */
+  sessionNonce(): string {
+    return this.replay.localChallenge();
+  }
+
+  private acceptedRevocationNonces(): string[] {
+    const challenge = this.replay.localChallenge();
+    return this.relayEpoch ? [challenge, this.relayEpoch] : [challenge];
+  }
+
+  private async verifyRevocation(control: unknown, closeReason?: string): Promise<boolean> {
+    const proof =
+      extractRevocationProof(control) ??
+      parseRevocationCloseReason(closeReason, this.device.pairId);
+    if (!proof) return false;
+    return verifyRevocationProof(this.contentKey, proof, {
+      pairId: this.device.pairId,
+      acceptedNonces: this.acceptedRevocationNonces(),
+    });
+  }
+
   transport(): DirectTransport {
     return this.direct.transport();
   }
@@ -201,6 +225,7 @@ export class PairClient {
         ...(this.relayEpoch !== null
           ? { relayEpoch: this.relayEpoch, sinceRelaySeq: this.relaySeq }
           : {}),
+        verifyRevocation: (control, closeReason) => this.verifyRevocation(control, closeReason),
       });
     } catch {
       this.scheduleReconnect();
@@ -214,6 +239,14 @@ export class PairClient {
     // 半开死链的 close 事件可能永不到达：心跳判死后直接走关闭路径，幂等防双跑
     let settled = false;
     let connectTimer: ReturnType<typeof setTimeout> | undefined;
+    let pendingRevocation: Promise<boolean> | null = null;
+    const finishDisconnect = (): void => {
+      if (this.closed || this.revoked || this.replaced) return;
+      if (this.direct.transport() !== 'direct') {
+        this.events.onState('offline');
+      }
+      this.scheduleReconnect();
+    };
     const closed = (code: number | null, reason = ''): void => {
       if (settled) return;
       settled = true;
@@ -230,16 +263,34 @@ export class PairClient {
         this.suspendReplaced();
         return;
       }
-      // 1008 = 中继明确告知凭据已失效（解绑时下发，或带失效凭据重连时下发）
-      if (code === 1008 || this.revoked) {
+      if (this.revoked) {
         this.revoke();
         return;
       }
-      if (this.closed) return;
-      if (this.direct.transport() !== 'direct') {
-        this.events.onState('offline');
+      // 1008 仅在附带或先前已收到合法的 HMAC 撤销证明时清凭据；裸 1008 按普通断线重连，不抹本地凭据
+      if (code === 1008) {
+        const reasonProof = parseRevocationCloseReason(reason, this.device.pairId);
+        const inflight = pendingRevocation;
+        if (inflight || reasonProof) {
+          void (async () => {
+            const ok =
+              (inflight ? await inflight : false) ||
+              (reasonProof ? await this.verifyRevocation(reasonProof) : false);
+            if (this.closed || this.replaced) return;
+            if (ok) {
+              this.revoke();
+            } else {
+              console.warn('[pair] rejected unauthenticated 1008 close; preserving pairing');
+              finishDisconnect();
+            }
+          })();
+          return;
+        }
+        console.warn('[pair] ignoring bare WS 1008 close without revocation proof');
+        finishDisconnect();
+        return;
       }
-      this.scheduleReconnect();
+      finishDisconnect();
     };
     this.heartbeat = attachHeartbeat(
       ws as unknown as WebSocket,
@@ -326,7 +377,16 @@ export class PairClient {
             this.direct.peerOnline(false);
             this.roomPrimed = false;
           } else if (control.type === 'revoked') {
-            this.revoke();
+            const check = this.verifyRevocation(control);
+            pendingRevocation = check;
+            void check.then((ok) => {
+              if (this.closed || this.revoked || this.replaced) return;
+              if (ok) {
+                this.revoke();
+              } else {
+                console.warn('[pair] rejected unauthenticated plaintext revoked control frame');
+              }
+            });
           }
         } catch {}
         return;
@@ -478,6 +538,13 @@ export class PairClient {
           this.probeSentAt = null;
         }
         break;
+      case 'revoked':
+        if (await this.verifyRevocation(payload.proof)) {
+          this.revoke();
+        } else {
+          console.warn('[pair] rejected E2E revoked frame with invalid proof');
+        }
+        break;
       default:
         break;
     }
@@ -570,6 +637,7 @@ export class PairClient {
   }
 
   private revoke(): void {
+    const alreadyRevoked = this.revoked;
     this.revoked = true;
     this.pendingDirectRestart = false;
     this.relayEpoch = null;
@@ -577,6 +645,14 @@ export class PairClient {
     if (this.timer) clearTimeout(this.timer);
     this.direct.close();
     this.heartbeat?.stop();
-    this.events.onState('unauthorized');
+    this.heartbeat = null;
+    const ws = this.ws;
+    this.ws = null;
+    if (ws) {
+      try {
+        ws.close(1000, 'revoked');
+      } catch {}
+    }
+    if (!alreadyRevoked) this.events.onState('unauthorized');
   }
 }
