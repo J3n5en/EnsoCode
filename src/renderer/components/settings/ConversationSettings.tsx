@@ -7,7 +7,6 @@ import {
 } from '@shared/chatTypography';
 import { liveActivityFoldDelaySec as normalizeLiveActivityFoldDelaySec } from '@shared/liveActivityFoldDelay';
 import {
-  PASTED_TEXT_FILE_MIN_CHARS,
   PASTED_TEXT_FILE_MIN_CHARS_MAX,
   PASTED_TEXT_FILE_MIN_CHARS_MIN,
   parsePastedTextFileMinCharsDraft,
@@ -271,12 +270,7 @@ function PastedTextMinCharsRow({
       rowId="appearance.pastedTextFileMinChars"
       label={t('Pasted text as file threshold')}
       description={t(
-        'Plain text pasted with at least this many characters is saved as a txt attachment. Range {{min}}–{{max}}; default {{default}}. The upper limit matches the inline limit for sessions without the read tool.',
-        {
-          min: PASTED_TEXT_FILE_MIN_CHARS_MIN,
-          max: PASTED_TEXT_FILE_MIN_CHARS_MAX,
-          default: PASTED_TEXT_FILE_MIN_CHARS,
-        }
+        'Plain text pasted with at least this many characters is saved as a txt attachment. Range 1,000–100,000; default 50,000. The upper limit matches the inline limit for sessions without the read tool.'
       )}
     >
       <div className="flex flex-col items-end gap-1">

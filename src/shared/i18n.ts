@@ -821,8 +821,8 @@ export const zhTranslations: Record<string, string> = {
   'Show a floating Quote button when you select text in the conversation; click it to put the selection into the input box as a quote':
     '在会话里选中文字时浮出「引用」按钮，点击把选中内容作为引用块放进输入框',
   'Pasted text as file threshold': '长文本粘贴转 txt 附件门槛',
-  'Plain text pasted with at least this many characters is saved as a txt attachment. Range {{min}}–{{max}}; default {{default}}. The upper limit matches the inline limit for sessions without the read tool.':
-    '粘贴的纯文本达到这么多字符时保存为 txt 附件。范围 {{min}}–{{max}}，默认 {{default}}。上限与无 read 工具会话的内联上限一致。',
+  'Plain text pasted with at least this many characters is saved as a txt attachment. Range 1,000–100,000; default 50,000. The upper limit matches the inline limit for sessions without the read tool.':
+    '粘贴的纯文本达到这么多字符时保存为 txt 附件。范围 1,000–100,000，默认 50,000。上限与无 read 工具会话的内联上限一致。',
   'Enter a whole number greater than 0.': '请输入大于 0 的整数。',
   'Learn button in composer': '输入框工具行显示「复盘」按钮',
   'Show a Learn button in the composer toolbar once the conversation has messages; it opens a side-by-side session that reviews this conversation and distills lessons':

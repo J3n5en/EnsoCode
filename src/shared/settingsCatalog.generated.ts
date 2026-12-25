@@ -153,7 +153,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     category: 'conversation',
     title: 'Pasted text as file threshold',
     description:
-      'Plain text pasted with at least this many characters is saved as a txt attachment. Range {{min}}–{{max}}; default {{default}}. The upper limit matches the inline limit for sessions without the read tool.',
+      'Plain text pasted with at least this many characters is saved as a txt attachment. Range 1,000–100,000; default 50,000. The upper limit matches the inline limit for sessions without the read tool.',
   },
   {
     id: 'appearance.personalization',
