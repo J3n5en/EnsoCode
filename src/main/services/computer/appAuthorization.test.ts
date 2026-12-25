@@ -240,15 +240,6 @@ describe('AppAuthorizer', () => {
 describe('敏感目标不可绕过黑名单', () => {
   const sensitiveTargets = [
     {
-      label: 'macOS System Settings',
-      app: {
-        bundleId: 'com.apple.systempreferences',
-        name: 'System Settings',
-        path: '/System/Applications/System Settings.app',
-      },
-      category: 'system-security',
-    },
-    {
       label: 'macOS SecurityAgent',
       app: {
         bundleId: 'com.apple.SecurityAgent',

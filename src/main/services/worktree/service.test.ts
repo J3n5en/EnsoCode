@@ -442,6 +442,38 @@ describe('worktreeStatus', () => {
       }
     });
 
+    it('merge-tree 太慢超时：照常报未提交与领先提交数，不把整条状态变成未知', async () => {
+      const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+      const wrapDir = mkdtempSync(join(tmpdir(), 'enso-wt-slowmerge-'));
+      const wrapper = join(wrapDir, 'git');
+      writeFileSync(
+        wrapper,
+        `#!/bin/sh\nif [ "$1" = "merge-tree" ]; then exec sleep 30; fi\nexec "${realGit}" "$@"\n`
+      );
+      chmodSync(wrapper, 0o755);
+      try {
+        const record = await createSessionWorktree({
+          repoPath: repo,
+          conversationId: 'c-slow-merge',
+          projectId: 'p1',
+          root,
+        });
+        writeFileSync(join(record.path, 'feat.txt'), 'v1\n');
+        runGit(record.path, 'add', '.');
+        runGit(record.path, 'commit', '-q', '-m', 'feat');
+        writeFileSync(join(record.path, 'wip.txt'), 'wip\n');
+        setGitExecutablePath(wrapper);
+        expect(await worktreeStatus(record, { timeoutMs: 1_500 })).toEqual({
+          exists: true,
+          dirty: true,
+          ahead: 1,
+        });
+      } finally {
+        setGitExecutablePath('');
+        rmSync(wrapDir, { recursive: true, force: true });
+      }
+    });
+
     it('SquashMergeCache 按有界 LRU 淘汰最久未用条目，isSquashMerged 命中缓存不调用 runGit', async () => {
       const cache = new SquashMergeCache(2);
       const runner = vi.fn(async () => 'tree-base');

@@ -1,6 +1,6 @@
 import type { AxTreeNode } from '@shared/computer/axTree';
 import { describe, expect, it } from 'vitest';
-import { verifyTyping } from './typingVerification';
+import { verifyTyping, verifyTypingSettled } from './typingVerification';
 
 function textField(value?: string, extra: Partial<AxTreeNode> = {}): AxTreeNode {
   return {
@@ -141,6 +141,50 @@ describe('verifyTyping 三态校验', () => {
         after: { axAvailable: true, element: null },
       }).status
     ).toBe('unverifiable');
+  });
+
+  it('终端与代码编辑器的输入代理、非输入控件：值不变不代表丢键，不报 failed', () => {
+    const unchanged = (node: AxTreeNode, delivery: 'background' | 'foreground' = 'background') =>
+      verifyTyping({
+        text: 'npm test',
+        delivery,
+        before: { axAvailable: true, element: node },
+        after: { axAvailable: true, element: node },
+      }).status;
+    // xterm.js / Monaco 的隐藏 textarea 收到按键后值恒为空
+    expect(unchanged(textField(undefined, { role: 'AXTextArea' }))).toBe('unverifiable');
+    // Terminal 里的 sudo 密码提示不回显，屏幕内容不变
+    expect(unchanged(textField('$ sudo ls\nPassword:', { role: 'AXTextArea' }))).toBe(
+      'unverifiable'
+    );
+    // UIA 把多行输入也报成 Edit：同样的隐藏 textarea 在 Windows 上是值为空的 AXTextField
+    expect(unchanged(textField(undefined), 'foreground')).toBe('unverifiable');
+    expect(unchanged(textField('Document', { role: 'AXWebArea' }))).toBe('unverifiable');
+  });
+
+  it('AXValue 晚一点才刷新（Chromium 异步同步无障碍树）：等到它出现再判定', async () => {
+    let probes = 0;
+    const result = await verifyTypingSettled(
+      {
+        text: 'hello',
+        delivery: 'background',
+        before: { axAvailable: true, element: textField('') },
+      },
+      async () => ({ axAvailable: true, element: textField(++probes < 4 ? '' : 'hello') })
+    );
+    expect(result.status).toBe('landed');
+  });
+
+  it('一直没变化：到点仍判 failed', async () => {
+    const result = await verifyTypingSettled(
+      {
+        text: 'hello',
+        delivery: 'background',
+        before: { axAvailable: true, element: textField('') },
+      },
+      async () => ({ axAvailable: true, element: textField('') })
+    );
+    expect(result.status).toBe('failed');
   });
 
   it('含回车的输入在提交清空时不误报 failed', () => {

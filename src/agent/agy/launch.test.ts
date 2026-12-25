@@ -200,6 +200,33 @@ describe('agy launch', () => {
     );
   });
 
+  it('用户自己的启动脚本（设代理后再 exec、node 启动器）不是 IDE 壳，照常可用', () => {
+    const dir = tempDir();
+    const home = path.join(dir, 'home');
+    const proxyWrapper = path.join(dir, 'bin', 'agy');
+    const nodeLauncher = path.join(dir, 'npm', 'agy');
+    writeExecutable(
+      proxyWrapper,
+      '#!/bin/bash\nexport HTTPS_PROXY=http://127.0.0.1:7890\nexec "$HOME/tools/agy" "$@"\n'
+    );
+    writeExecutable(nodeLauncher, "#!/usr/bin/env node\nrequire('./native.js').run();\n");
+
+    for (const script of [proxyWrapper, nodeLauncher]) {
+      expect(
+        locateAgyBinary({ configured: script, env: { PATH: '' }, home, exists: existsSync })
+      ).toMatchObject({ ok: true, path: script });
+      expect(agyOnPath({ PATH: path.dirname(script) }, 'darwin')).toBe(script);
+      expect(
+        locateAgyBinary({
+          env: { PATH: path.dirname(script) },
+          platform: 'darwin',
+          home,
+          exists: existsSync,
+        })
+      ).toMatchObject({ ok: true, path: script });
+    }
+  });
+
   it('falls back to ~/.local/bin/agy when PATH only has an IDE shim, and reports actionable error if only a shim exists', () => {
     const dir = tempDir();
     const shimDir = path.join(dir, 'shim-bin');

@@ -209,9 +209,16 @@ describe('subagent unified control', () => {
     const run = (params: Record<string, unknown>) =>
       tool.execute('call', params, undefined, undefined, {} as never);
 
-    const schema = tool.parameters as {
+    const isolated = createUnifiedSubagentTool({
+      agentTypes: [],
+      models: [],
+      invoke,
+      worktreeIsolation: { cwd: tmpdir() },
+    });
+    const schema = isolated.parameters as {
       properties: { isolation?: { type: string; enum: string[] } };
     };
+    expect((isolated.promptGuidelines ?? []).join('\n')).toContain('isolation:"worktree"');
     expect(schema.properties.isolation).toMatchObject({ type: 'string', enum: ['worktree'] });
 
     await expect(
@@ -224,6 +231,14 @@ describe('subagent unified control', () => {
       run({ operation: 'spawn', description: 'd', prompt: 'p', isolation: 'worktree' })
     ).rejects.toThrow(/configured local git workspace/);
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('宿主没配 worktree 隔离时（当前 supervisor 就是）：不向模型宣传 isolation', () => {
+    const tool = createUnifiedSubagentTool({ agentTypes: [], models: [], invoke: vi.fn() });
+    expect(
+      (tool.parameters as { properties: Record<string, unknown> }).properties
+    ).not.toHaveProperty('isolation');
+    expect((tool.promptGuidelines ?? []).join('\n')).not.toContain('isolation');
   });
 
   it('isolation:"worktree" 创建隔离 git worktree、透传 cwd、登记写边界，并在回执/完成报告带分支路径与安全清理指引', async () => {

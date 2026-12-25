@@ -501,6 +501,133 @@ describe('ComputerHost', () => {
     await expect(third).resolves.toMatchObject({ returnValue: 3 });
   });
 
+  describe('macOS 系统设置按普通 app 授权，认证代理仍不可操作', () => {
+    const click =
+      'const w = await desktop.window("w1"); await w.screenshot(); await w.click(1, 1); await w.type("x")';
+    const settings = {
+      bundleId: 'com.apple.systempreferences',
+      path: '/System/Applications/System Settings.app',
+    };
+    function setup(
+      app: { name: string; bundleId: string; path: string },
+      options: { answer?: 'once' | 'deny'; allowAll?: boolean } = {}
+    ) {
+      const backend = new FakeDesktopBackend();
+      backend.windowsList = [
+        { ...backend.windowsList[0], app: app.name, title: app.name, pid: 77 },
+      ];
+      backend.appForTarget = async () => ({ ...app, pid: 77 });
+      const prompts: string[] = [];
+      const host = new ComputerHost(() => backend, undefined, {
+        authorizer: new AppAuthorizer({
+          file: path.join(mkdtempSync(path.join(tmpdir(), 'enso-host-')), 'apps.json'),
+          allowAll: () => options.allowAll === true,
+          prompt: async (target) => {
+            prompts.push(target.bundleId);
+            return options.answer ?? 'deny';
+          },
+        }),
+      });
+      return { backend, prompts, run: () => host.invoke('s1', 'run', { code: click }) };
+    }
+
+    it.each(['System Settings', '系统设置'])('用户允许后可以点击和输入：%s', async (name) => {
+      const { backend, prompts, run } = setup({ ...settings, name }, { answer: 'once' });
+      await run();
+      expect(prompts).toEqual(['com.apple.systempreferences']);
+      expect(backend.clicks).toHaveLength(1);
+      expect(backend.inputs).toHaveLength(1);
+    });
+
+    it('没允许时先询问，拒绝就不操作；开了「允许所有应用」则不询问', async () => {
+      const denied = setup({ ...settings, name: 'System Settings' });
+      await expect(denied.run()).rejects.toThrow(/not allowed computer control of System Settings/);
+      expect(denied.prompts).toEqual(['com.apple.systempreferences']);
+      expect(denied.backend.clicks).toEqual([]);
+
+      const all = setup({ ...settings, name: 'System Settings' }, { allowAll: true });
+      await all.run();
+      expect(all.prompts).toEqual([]);
+      expect(all.backend.clicks).toHaveLength(1);
+    });
+
+    it('SecurityAgent 授权框：开了「允许所有应用」也拒绝，且不询问', async () => {
+      const agent = setup(
+        {
+          name: 'SecurityAgent',
+          bundleId: 'com.apple.SecurityAgent',
+          path: '/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle',
+        },
+        { allowAll: true }
+      );
+      await expect(agent.run()).rejects.toThrow(/Blocked computer control of SecurityAgent/);
+      expect(agent.prompts).toEqual([]);
+      expect(agent.backend.clicks).toEqual([]);
+    });
+  });
+
+  describe('Windows 后端（没有 app 身份）同样执行敏感目标黑名单', () => {
+    function windowsBackend(app: string, title = app) {
+      const backend = new FakeDesktopBackend();
+      Object.assign(backend, {
+        appIdentities: false,
+        appForTarget: undefined,
+        appForRef: undefined,
+        appForDesktopInput: undefined,
+      });
+      backend.windowsList = [{ ...backend.windowsList[0], app, title, focused: true }];
+      return backend;
+    }
+    const run = (backend: FakeDesktopBackend, code: string) =>
+      new ComputerHost(() => backend).invoke('s1', 'run', { code });
+
+    it.each(['KeePass', 'CredentialUIBroker', 'credwiz'])('按进程名拦窗口输入：%s', async (app) => {
+      const backend = windowsBackend(app);
+      await expect(
+        run(backend, 'const w = await desktop.window("w1"); await w.type("x")')
+      ).rejects.toThrow(/Blocked computer control/);
+      expect(backend.inputs).toEqual([]);
+    });
+
+    it('拦 AX 元素写入：从窗口查到的 ref 与 desktop 级 ref', async () => {
+      const backend = windowsBackend('KeePass');
+      const setValue = vi.spyOn(backend, 'axSetValue');
+      const code =
+        'const w = await desktop.window("w1"); const [b] = await w.find({ role: "button" }); await b.setValue("x")';
+      await expect(run(backend, code)).rejects.toThrow(/Blocked computer control/);
+
+      Object.assign(backend, {
+        targetForRef: () => 'desktop',
+        axNode: async (ref: string) => ({ ref, role: 'AXTextField', pid: 1 }),
+      });
+      backend.windowsList = [{ ...backend.windowsList[0], pid: 1 }];
+      await expect(run(backend, code)).rejects.toThrow(/Blocked computer control/);
+      expect(setValue).not.toHaveBeenCalled();
+    });
+
+    it('拦 desktop 级真实键鼠：打字看前台窗口，点击看落点窗口', async () => {
+      const backend = windowsBackend('KeePass');
+      await expect(
+        run(backend, 'await desktop.type("x", { delivery: "foreground" })')
+      ).rejects.toThrow(/Blocked computer control/);
+      await expect(
+        run(
+          backend,
+          'await desktop.screenshot(); await desktop.click(5, 5, { delivery: "foreground" })'
+        )
+      ).rejects.toThrow(/Blocked computer control/);
+      expect(backend.inputs).toEqual([]);
+      expect(backend.clicks).toEqual([]);
+    });
+
+    it('普通 app 不受影响', async () => {
+      const backend = windowsBackend('notepad', 'Passwords - Notepad');
+      await run(backend, 'const w = await desktop.window("w1"); await w.type("x")');
+      await run(backend, 'await desktop.type("x", { delivery: "foreground" })');
+      expect(backend.inputs).toHaveLength(2);
+    });
+  });
+
   it('排队中的 run 遇到 close 不再执行', async () => {
     const backend = new FakeDesktopBackend();
     const host = new ComputerHost(() => backend);
