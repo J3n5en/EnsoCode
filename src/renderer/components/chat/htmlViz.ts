@@ -260,7 +260,8 @@ const post=(m)=>{try{parent.postMessage(m,'*')}catch(_){}};
 const apply=(theme,tokens)=>{const r=document.documentElement;r.dataset.ensoTheme=theme;r.style.colorScheme=theme;for(const k of names){if(typeof tokens[k]==='string')r.style.setProperty(k,tokens[k])}};
 const init=${scriptSafeJson(initial)};
 apply(init.theme,init.tokens);
-const SENSITIVE_FIELD=/(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[-_]?key|auth|credential|one-time-code|cc-csc|cc-number)/i;
+const SENSITIVE_FIELD=/(?:\\bpass\\b|pass(?:word|wd|phrase|code)|pwd|secret|token(?!s)|api[-_]?key|auth(?!or)|credential|one-time-code|cc-csc|cc-number)/i;
+const PLAIN_TYPES=/^(?:range|number|checkbox|radio|color|date|datetime-local|month|week|time|button|submit|reset)$/;
 const isSensitiveEl=(el)=>{
  if(!el||el.nodeType!==1)return false;
  const tag=String(el.tagName||el.localName||'').toLowerCase();
@@ -268,6 +269,7 @@ const isSensitiveEl=(el)=>{
  const type=String((typeof el.getAttribute==='function'&&el.getAttribute('type'))||el.type||'').toLowerCase();
  if(type==='password')return true;
  if(typeof el.hasAttribute==='function'&&el.hasAttribute('data-enso-secret'))return true;
+ if(PLAIN_TYPES.test(type))return false;
  const meta=['name','id','autocomplete','placeholder'].map((a)=>String((typeof el.getAttribute==='function'&&el.getAttribute(a))||el[a]||'')).join(' ');
  return SENSITIVE_FIELD.test(meta);
 };

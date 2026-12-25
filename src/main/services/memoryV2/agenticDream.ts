@@ -23,6 +23,7 @@ import {
   type CompleteMessage,
   looseParse,
   type TranscriptMessage,
+  toLocalIsoTimestamp,
 } from '../memory/distill';
 import { formatCodeAnchorDriftForDream, lintCodeAnchors } from './codeAnchorLint';
 import {
@@ -895,7 +896,7 @@ export async function runAgenticDream(
             output: hits
               .map(
                 (h) =>
-                  `[${h.sessionId}${h.timestamp ? ` · ${h.timestamp}` : ''} · ${h.role}] ${redactSecrets(h.snippet)}`
+                  `[${h.sessionId}${h.timestamp ? ` · ${toLocalIsoTimestamp(h.timestamp)}` : ''} · ${h.role}] ${redactSecrets(h.snippet)}`
               )
               .join('\n'),
           };

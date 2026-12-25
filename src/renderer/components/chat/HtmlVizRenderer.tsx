@@ -10,11 +10,7 @@ import { cn } from '@/lib/utils';
 import { Z_INDEX } from '@/lib/z-index';
 import { CodeBlock } from './CodeBlock';
 import { CopyButton } from './CopyButton';
-import {
-  insertComposerText,
-  requestFocusComposer,
-  submitComposerPayload,
-} from './composerMentionBridge';
+import { insertComposerText, requestFocusComposer } from './composerMentionBridge';
 import {
   buildHtmlVizDocument,
   nextVizState,
@@ -45,6 +41,14 @@ const ICON_BUTTON =
 /** 内层导出是异步的（要等 Image 解码），宿主侧按 id 等回包 */
 interface VizFrameApi {
   requestImage: (id: number) => Promise<VizImageReply>;
+}
+
+/** 一次点击可能同时触发声明式属性和脚本 API，这段时间内只收第一条 */
+const FOLLOW_UP_INTERVAL_MS = 1000;
+
+/** 内层脚本随时能发消息：只收用户刚点进这个 iframe 之后的跟进，打开会话就自动冒出来的一律丢弃 */
+function userIsActingIn(frame: HTMLIFrameElement): boolean {
+  return document.activeElement === frame && navigator.userActivation?.isActive !== false;
 }
 
 interface PendingImage {
@@ -81,6 +85,7 @@ function VizFrame({
   const themeRef = useRef(theme);
   themeRef.current = theme;
   const pendingRef = useRef(new Map<number, PendingImage>());
+  const lastFollowUpAtRef = useRef(Number.NEGATIVE_INFINITY);
 
   const requestImage = useCallback((id: number) => {
     return new Promise<VizImageReply>((resolve, reject) => {
@@ -140,6 +145,10 @@ function VizFrame({
       }
       const followUp = parseVizFollowUpMessage(event.data);
       if (followUp) {
+        const now = performance.now();
+        if (!userIsActingIn(frame) || now - lastFollowUpAtRef.current < FOLLOW_UP_INTERVAL_MS)
+          return;
+        lastFollowUpAtRef.current = now;
         onFollowUpRef.current?.(followUp);
         return;
       }
@@ -243,16 +252,7 @@ function HtmlVizPreview({
       onFollowUpRef.current(followUp);
       return;
     }
-    if (
-      followUp.mode === 'send' &&
-      submitComposerPayload({
-        text: followUp.prompt,
-        images: [],
-        mentions: [],
-      })
-    ) {
-      return;
-    }
+    // send 也只填入草稿：点击和焦点都能被内层脚本借用，由模型写的页面不能替用户把话发给 Agent
     if (insertComposerText(followUp.prompt)) {
       requestFocusComposer();
       return;

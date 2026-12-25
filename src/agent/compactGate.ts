@@ -215,6 +215,10 @@ export function applyWireEstimate(estimatedTokens: number, wireToEstimateRatio: 
   return Math.ceil(estimatedTokens * ratio);
 }
 
+function resumeIdle(state: CompactGateState): CompactGateState {
+  return { ...state, phase: 'idle', suspendedAtTurn: undefined, suspendedAtTokens: undefined };
+}
+
 /**
  * 纯函数门控评估：
  * 1. 检测模型家族切换并按需重置估算倍率与状态机；
@@ -279,6 +283,15 @@ export function evaluateCompactionGate(
   }
   if (threshold <= 0) {
     return decide(false, 'invalid_window', next);
+  }
+
+  // 换了窗口或阈值：之前「压不动」的结论不再成立
+  if (
+    next.phase !== 'idle' &&
+    next.lastThreshold !== undefined &&
+    next.lastThreshold !== threshold
+  ) {
+    next = resumeIdle(next);
   }
 
   const resumeWatermark = Math.floor(threshold * cfg.resumeWatermarkRatio);
@@ -441,6 +454,16 @@ export class CompactGate {
   ): CompactGateState {
     const synced = syncModelFamily(this.state, model);
     this.state = calibrateWireRatio(synced.state, measuredTokens, estimatedTokens, this.config);
+    return this.snapshot();
+  }
+
+  /** 一轮结束后的实际水位：回落到健康水位以下说明上次压缩有效，下次触线照常压 */
+  observeContext(tokens: number): CompactGateState {
+    const { phase, lastThreshold } = this.state;
+    const ratio = this.config.resumeWatermarkRatio ?? DEFAULTS.resumeWatermarkRatio;
+    if (phase !== 'idle' && lastThreshold !== undefined && tokens <= lastThreshold * ratio) {
+      this.state = resumeIdle(this.state);
+    }
     return this.snapshot();
   }
 

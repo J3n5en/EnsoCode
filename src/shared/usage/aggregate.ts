@@ -95,10 +95,11 @@ function sumTotals(
     totals.cacheRead += r.cacheRead;
     totals.cacheWrite += r.cacheWrite;
     totals.tokens += tokensOf(r);
-    totals.messages += 1;
     totals.cost = addCost(totals.cost, costOf(r, pricing));
-    // 不归属具体会话的辅助调用不虚增会话数
-    if (r.sessionId || !r.purpose) sessions.add(r.sessionId);
+    // 标题、意图预测等辅助调用只计用量，不算会话与消息
+    if (r.purpose) continue;
+    totals.messages += 1;
+    sessions.add(r.sessionId);
   }
   totals.sessions = sessions.size;
   totals.activeMs = activeMsWithin(activity, start, end);
@@ -178,7 +179,7 @@ export function aggregateUsage(
     };
     projectRow.tokens += tokens;
     projectRow.cost = addCost(projectRow.cost, cost);
-    if (r.sessionId || !r.purpose) projectRow.sessionIds.add(r.sessionId);
+    if (!r.purpose) projectRow.sessionIds.add(r.sessionId);
     byProject.set(r.project, projectRow);
 
     if (r.purpose) hasAuxiliaryPurpose = true;

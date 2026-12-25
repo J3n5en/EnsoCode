@@ -34,8 +34,9 @@ const IDENTIFIER_CATEGORY_LIMITS = {
 /** 匹配多段相对/绝对路径（不限于 src/app/lib），扩展名首字符为字母以排除版本号，排除 URL 协议头 */
 const GENERAL_PATH_RE =
   /(?:^|[\s`'"([,=])((?:\.{1,2}\/|\/)?(?:[\w@.-]+\/)+[\w.-]+\.[A-Za-z][A-Za-z0-9]{0,9})(?=[\s`'")\],;:!?]|\.(?:[\s`'")\],;:!?]|$)|$)/g;
+/** 半角 . 只在后接空白或结尾时断句，package.json / v2.0 里的点属于约束正文 */
 const HARD_LINE_RE =
-  /(?:^|[\n.。!！;；])\s*(?:[-*]\s*)?((?:MUST|必须|不要|禁止|Do not|Don't|never|永远不要)\b[^\n.。!！;；]{2,200})/gi;
+  /(?:^|[\n。!！;；]|\.(?=\s))\s*(?:[-*]\s*)?((?:MUST|必须|不要|禁止|Do not|Don't|never|永远不要)\b(?:[^\n.。!！;；]|\.(?!\s|$)){2,200})/gi;
 const GOAL_RE = /(?:Goal|目标)\s*[:：]\s*([^\n.]{3,160})/i;
 const ERROR_RE = /\b(?:Error|TypeError|ReferenceError|FAILED|Exception)\b[:\s][^\n]{3,200}/i;
 const HASHLINE_HEADER = /^\[(.+)#[0-9A-Fa-f]{4}\]/;

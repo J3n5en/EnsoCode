@@ -108,6 +108,20 @@ export function normalizeMessageTimestamp(value: unknown): string | undefined {
   return undefined;
 }
 
+/**
+ * 会话条目落盘的都是 UTC 时间：换成用户当地时间并带偏移，模型直接取日期部分就是用户说话那天，
+ * 否则东八区凌晨说的「今天」会记成前一天。已带偏移的原样返回。
+ */
+export function toLocalIsoTimestamp(iso: string): string {
+  const date = new Date(iso);
+  const offset = -date.getTimezoneOffset();
+  if (!iso.endsWith('Z') || !offset) return iso;
+  const pad = (value: number) => String(Math.floor(value)).padStart(2, '0');
+  const local = new Date(date.getTime() + offset * 60_000).toISOString().slice(0, 19);
+  const minutes = Math.abs(offset);
+  return `${local}${offset > 0 ? '+' : '-'}${pad(minutes / 60)}:${pad(minutes % 60)}`;
+}
+
 export const MEMORY_TEMPORAL_ANCHORING_GUIDANCE =
   'Each transcript turn may carry an ISO-8601 source message timestamp prefix (e.g. `[2026-05-10T14:30:00.000Z] User: ...`). Whenever a message uses relative time expressions ("today", "tomorrow", "yesterday", "next week", "last Friday", "今天", "明天", "昨天", "下周"), resolve them into explicit absolute dates (YYYY-MM-DD) or date ranges anchored to that source message timestamp. Never store unanchored relative time expressions in extracted memories.';
 

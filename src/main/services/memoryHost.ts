@@ -18,6 +18,7 @@ import {
   type DistillPayload,
   normalizeMessageTimestamp,
   type TranscriptMessage,
+  toLocalIsoTimestamp,
 } from './memory/distill';
 import type { MemorySpaceContext } from './memory/space';
 import { MemoryV2Service } from './memoryV2/service';
@@ -114,17 +115,17 @@ function sessionsRoot(): string {
   return path.join(app.getPath('userData'), 'agent', 'sessions');
 }
 
-/** 从会话条目及投影消息中提取源消息的 ISO 时间戳（优先条目级权威 ISO 字符串，其次消息级时间戳） */
+/** 从会话条目及投影消息中提取源消息的 ISO 时间戳，换成用户当地时间（优先条目级权威 ISO 字符串，其次消息级时间戳） */
 export function resolveTranscriptEntryTimestamp(
   entryTimestamp: unknown,
   projectedTimestamp?: unknown,
   rawTimestamp?: unknown
 ): string | undefined {
-  return (
+  const timestamp =
     normalizeMessageTimestamp(entryTimestamp) ??
     normalizeMessageTimestamp(projectedTimestamp) ??
-    normalizeMessageTimestamp(rawTimestamp)
-  );
+    normalizeMessageTimestamp(rawTimestamp);
+  return timestamp && toLocalIsoTimestamp(timestamp);
 }
 
 export function extractTranscriptMessagesFromBranch(

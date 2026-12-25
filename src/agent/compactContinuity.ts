@@ -1,16 +1,17 @@
-import type {
-  ExtensionAPI,
-  ExtensionContext,
-  InlineExtension,
-  SessionBeforeCompactEvent,
-  SessionCompactEvent,
-  SessionCompactFailedEvent,
-  TurnEndEvent,
+import {
+  buildSessionContext,
+  type ExtensionAPI,
+  type ExtensionContext,
+  estimateTokens,
+  type InlineExtension,
+  type SessionBeforeCompactEvent,
+  type SessionCompactEvent,
+  type SessionEntry,
+  type TurnEndEvent,
 } from '@earendil-works/pi-coding-agent';
 import { computeCompactionThreshold } from '@shared/backgroundCompaction';
 import type { CompactGate } from './compactGate';
 import { calculateContextTokens, calculatePromptTokens, type UsageLike } from './contextUsage';
-import { estimateMessageTokens } from './ensoCompact/budget';
 import { auditSummaryGaps, extractCompactFacts } from './ensoCompact/extract';
 import { normalizeMessages, textOf, toolCallBlocks } from './ensoCompact/serialize';
 import { appendGapAuditToSummary } from './ensoCompact/summarize';
@@ -28,6 +29,8 @@ export type { ArtifactStore } from './ensoCompact/types';
 
 export const ARCHIVE_SECTION_HEADING = '## Transcript Archive';
 const ARCHIVE_ID_PREFIX = 'compact-archive-';
+/** 补齐后的摘要：pi 先落盘压缩条目再发 session_compact，改内存条目写不回 jsonl，另记一条供重开时还原 */
+const ENRICHED_SUMMARY_ENTRY = 'enso-compact-enriched-summary';
 const MAX_RESUME_ITEMS = 5;
 const MAX_OPEN_LOOP_ITEMS = 3;
 
@@ -100,12 +103,15 @@ let archiveCounter = 0;
 export function archivePreCompactionTranscript(
   messages: readonly AgentMessage[],
   store: ArtifactStore | undefined,
-  now: () => number = Date.now
+  now: () => number = Date.now,
+  /** 上次压缩没成时留下的归档：直接覆盖，卡在阈值上反复失败也只占一份 */
+  reuseUri?: string
 ): { uri?: string; text: string } {
   const text = formatVerbatimTranscript(messages);
   if (!text || !store) return { text };
   archiveCounter = (archiveCounter + 1) % 1_000_000;
-  const id = `${ARCHIVE_ID_PREFIX}${now()}-${archiveCounter}`;
+  const id =
+    reuseUri?.slice(ARTIFACT_URI_SCHEME.length) ?? `${ARCHIVE_ID_PREFIX}${now()}-${archiveCounter}`;
   try {
     const uri = store.write(id, text);
     return uri.startsWith(ARTIFACT_URI_SCHEME) ? { uri, text } : { text };
@@ -114,17 +120,13 @@ export function archivePreCompactionTranscript(
   }
 }
 
-export function hasArchivePointer(summary: string): boolean {
-  return (
-    summary.includes(ARCHIVE_SECTION_HEADING) ||
-    summary.includes(`${ARTIFACT_URI_SCHEME}${ARCHIVE_ID_PREFIX}`)
-  );
-}
-
-/** 在摘要末尾追加无损原文归档指针（幂等，不重复追加） */
+/**
+ * 在摘要末尾追加无损原文归档指针（同一归档幂等）。摘要模型会把上一次的归档段落抄过来，
+ * 那指向更早的一段原文，不能当成本次已有指针。
+ */
 export function appendArchivePointer(summary: string, archiveUri: string | undefined): string {
   const trimmed = summary.trim();
-  if (!archiveUri || hasArchivePointer(trimmed)) return trimmed;
+  if (!archiveUri || trimmed.includes(`${archiveUri}\``)) return trimmed;
   const pointer = [
     ARCHIVE_SECTION_HEADING,
     `This summary is lossy. The verbatim pre-compaction transcript is archived at \`${archiveUri}\`.`,
@@ -176,9 +178,13 @@ export function buildPostCompactionResumeHint(input: {
   facts?: CompactFacts;
   summary?: string;
   archiveUri?: string;
+  /** 下一次请求回应的是用户刚发的话：旧任务只作背景，不能把模型从新要求上拉走 */
+  answeringUser?: boolean;
 }): string {
   const lines: string[] = [
-    'Context was compacted. Continue the active unfinished task; do not restart from scratch or redo completed work.',
+    input.answeringUser
+      ? 'Context was compacted. Follow the latest user message; the items below are background from earlier work. Do not redo completed work.'
+      : 'Context was compacted. Continue the active unfinished task; do not restart from scratch or redo completed work.',
   ];
   const fromTodos = input.facts?.activeTodos ?? [];
   const fromSummary = input.summary
@@ -259,6 +265,8 @@ export function injectResumeHintIntoContext(
 
 /** 对已生成的摘要做代码校验缺口审计并补齐无损归档指针（对 standard / smart 均幂等） */
 export function enrichCompactedSummary(summary: string, continuity: PreparedContinuity): string {
+  // smart 自己审计并挂过本次归档：再审一遍会把首轮上限之外的标识符又补成第二段
+  if (continuity.archiveUri && summary.includes(`${continuity.archiveUri}\``)) return summary;
   let enriched = summary.trim();
   const audit = auditSummaryGaps(enriched, continuity.facts, {
     sourceText: continuity.sourceText,
@@ -273,9 +281,11 @@ export function enrichCompactedSummary(summary: string, continuity: PreparedCont
 function messagesBeingCompacted(event: SessionBeforeCompactEvent): AgentMessage[] {
   const prep = event.preparation as typeof event.preparation & {
     messagesToSummarize?: unknown[];
+    turnPrefixMessages?: unknown[];
   };
   if (Array.isArray(prep.messagesToSummarize)) {
-    return normalizeMessages(prep.messagesToSummarize);
+    // 切点落在一轮中间时，这一轮的前半段单独放在 turnPrefixMessages，同样会被压掉
+    return normalizeMessages([...prep.messagesToSummarize, ...(prep.turnPrefixMessages ?? [])]);
   }
   const branch = Array.isArray(event.branchEntries)
     ? (event.branchEntries as unknown as CompactBranchEntry[])
@@ -285,17 +295,29 @@ function messagesBeingCompacted(event: SessionBeforeCompactEvent): AgentMessage[
   return normalizeMessages(head);
 }
 
-function estimateBranchTokens(branch: readonly CompactBranchEntry[]): number {
-  let total = 0;
-  for (const entry of branch) {
-    if (entry.type === 'compaction') {
-      const summary = (entry as unknown as { summary?: unknown }).summary;
-      if (typeof summary === 'string') total += Math.ceil(summary.length / 4);
-      continue;
-    }
-    if (entry.message) total += estimateMessageTokens(entry.message);
+/** 按 pi 的投影估算当前上下文：分支里已被压掉的旧条目不计入 */
+function estimateContextTokens(ctx: ExtensionContext): number {
+  const branch = ctx.sessionManager.getBranch();
+  return buildSessionContext(branch, branch.at(-1)?.id ?? null).messages.reduce(
+    (total, message) => total + estimateTokens(message),
+    0
+  );
+}
+
+/** 重开会话后把补齐过的摘要还原到内存条目，与压缩当时一致 */
+function restoreEnrichedSummaries(entries: readonly SessionEntry[]): Map<string, string> {
+  const restored = new Map<string, string>();
+  const byId = new Map(entries.map((entry) => [entry.id, entry]));
+  for (const entry of entries) {
+    if (entry.type !== 'custom' || entry.customType !== ENRICHED_SUMMARY_ENTRY) continue;
+    const data = entry.data as { compactionId?: unknown; summary?: unknown } | undefined;
+    if (typeof data?.compactionId !== 'string' || typeof data.summary !== 'string') continue;
+    const target = byId.get(data.compactionId);
+    if (target?.type !== 'compaction' || target.summary === data.summary) continue;
+    restored.set(target.summary, data.summary);
+    target.summary = data.summary;
   }
-  return total;
+  return restored;
 }
 
 function measuredTokensFromTurn(event: TurnEndEvent): number | undefined {
@@ -323,7 +345,7 @@ function positiveWindow(ctx: ExtensionContext): number {
 /**
  * 覆盖默认 standard 与 smart 两种策略的压缩连续性扩展：
  * 1. 压缩前归档无损原文至 enso-artifact:// 并提取扩展标识符与事实；
- * 2. 压缩后补齐代码校验缺口审计 + 有损摘要原文归档指针；
+ * 2. 压缩后补齐代码校验缺口审计 + 有损摘要原文归档指针，重开会话后还原；
  * 3. 压后下一轮上下文注入一次性续作提示（不落盘、不重复）；
  * 4. 可选挂载 CompactGate，完成 wireToEstimateRatio 校准、跨家族重置与防抖动门控。
  */
@@ -336,18 +358,20 @@ export function compactContinuityExtension(
     hidden: true,
     factory: (pi: ExtensionAPI) => {
       let pendingContinuity: PreparedContinuity | undefined;
-      let pendingResumeHint: string | undefined;
-      let cancelledByGate = false;
+      let pendingResumeHint: Parameters<typeof buildPostCompactionResumeHint>[0] | undefined;
+      let unusedArchiveUri: string | undefined;
+      let restored = false;
 
       pi.on('turn_end', (event, ctx) => {
         if (!options.gate) return;
         const measured = measuredTokensFromTurn(event);
-        if (!measured || measured <= 0) return;
-        const branch = ctx.sessionManager.getBranch() as unknown as CompactBranchEntry[];
-        const estimated = estimateBranchTokens(branch);
-        if (estimated > 0) {
+        if (measured === undefined) return;
+        const estimated = estimateContextTokens(ctx);
+        if (measured > 0 && estimated > 0) {
           options.gate.observeUsage(measured, estimated, ctx.model);
         }
+        // 门控只在触线时才被询问，压后是否真的降下来要在这里看；供应商不报用量时用估算
+        options.gate.observeContext(measured > 0 ? measured : estimated);
       });
 
       pi.on('model_select', (_event, ctx) => {
@@ -355,7 +379,6 @@ export function compactContinuityExtension(
       });
 
       pi.on('session_before_compact', (event: SessionBeforeCompactEvent, ctx: ExtensionContext) => {
-        cancelledByGate = false;
         const contextWindow = positiveWindow(ctx);
         const reserveTokens = event.preparation.settings?.reserveTokens;
         const threshold =
@@ -368,23 +391,20 @@ export function compactContinuityExtension(
             : undefined;
 
         if (options.gate && contextWindow > 0) {
-          const branch = (event.branchEntries ??
-            ctx.sessionManager.getBranch()) as unknown as CompactBranchEntry[];
-          const estimatedTokens = estimateBranchTokens(branch);
           const measuredTokens =
             event.preparation.tokensBefore > 0 ? event.preparation.tokensBefore : undefined;
           const decision = options.gate.evaluate({
             reason: event.reason,
             contextWindow,
-            estimatedTokens,
+            estimatedTokens: measuredTokens ?? estimateContextTokens(ctx),
             measuredTokens,
             calibrate: false,
             model: ctx.model,
             thresholdRatio: options.thresholdRatio,
             outputReserve: reserveTokens,
           });
-          if (!decision.allow) {
-            cancelledByGate = true;
+          // 何时该压由 pi 按用户的 reserveTokens 判定，门控只负责拦下压了也降不下来的重复压缩
+          if (!decision.allow && decision.reason === 'thrash_suspended') {
             pendingContinuity = undefined;
             return { cancel: true };
           }
@@ -394,7 +414,8 @@ export function compactContinuityExtension(
         const messages = messagesBeingCompacted(event);
         const facts = extractCompactFacts(messages, prep.fileOps);
         const store = resolveArtifactStore(options.artifactStore);
-        const archived = archivePreCompactionTranscript(messages, store, now);
+        const archived = archivePreCompactionTranscript(messages, store, now, unusedArchiveUri);
+        unusedArchiveUri = archived.uri;
         const prepared: PreparedContinuity = {
           archiveUri: archived.uri,
           facts,
@@ -410,66 +431,76 @@ export function compactContinuityExtension(
       pi.on('session_compact', (event: SessionCompactEvent, ctx: ExtensionContext) => {
         const continuity = pendingContinuity;
         pendingContinuity = undefined;
-        cancelledByGate = false;
+        unusedArchiveUri = undefined;
 
         if (continuity && event.compactionEntry) {
           const enriched = enrichCompactedSummary(event.compactionEntry.summary, continuity);
           if (enriched !== event.compactionEntry.summary) {
             event.compactionEntry.summary = enriched;
+            try {
+              pi.appendEntry(ENRICHED_SUMMARY_ENTRY, {
+                compactionId: event.compactionEntry.id,
+                summary: enriched,
+              });
+            } catch (error) {
+              console.warn('[compact-continuity] failed to persist the enriched summary:', error);
+            }
           }
         }
 
-        pendingResumeHint = buildPostCompactionResumeHint({
+        pendingResumeHint = {
           facts: continuity?.facts,
           summary: event.compactionEntry?.summary,
           archiveUri: continuity?.archiveUri,
-        });
+        };
 
         if (options.gate) {
-          const branch = ctx.sessionManager.getBranch() as unknown as CompactBranchEntry[];
-          const tokensAfter = estimateBranchTokens(branch);
           options.gate.recordOutcome({
             succeeded: true,
             tokensBefore: continuity?.tokensBefore ?? event.compactionEntry?.tokensBefore ?? 0,
-            tokensAfter,
+            tokensAfter: estimateContextTokens(ctx),
             threshold: continuity?.threshold,
           });
         }
       });
 
-      pi.on('session_compact_failed', (_event: SessionCompactFailedEvent) => {
-        const continuity = pendingContinuity;
+      // 摘要请求失败、用户取消或压缩策略自己放弃：不挂起门控，下次触线照常再试
+      pi.on('session_compact_failed', () => {
         pendingContinuity = undefined;
-        if (cancelledByGate) {
-          cancelledByGate = false;
-          return;
-        }
-        if (options.gate && continuity) {
-          options.gate.recordOutcome({
-            succeeded: false,
-            tokensBefore: continuity.tokensBefore,
-            threshold: continuity.threshold,
-          });
-        }
       });
 
-      pi.on('context', (event) => {
-        if (!pendingResumeHint) return undefined;
+      pi.on('context', (event, ctx) => {
+        let messages = event.messages;
+        if (!restored) {
+          restored = true;
+          const summaries = restoreEnrichedSummaries(ctx.sessionManager?.getEntries?.() ?? []);
+          if (summaries.size > 0) {
+            messages = messages.map((message) =>
+              message.role === 'compactionSummary' && summaries.has(message.summary)
+                ? { ...message, summary: summaries.get(message.summary) ?? message.summary }
+                : message
+            );
+          }
+        }
         const hint = pendingResumeHint;
         pendingResumeHint = undefined;
-        return {
-          messages: injectResumeHintIntoContext(
-            event.messages as unknown as AgentMessage[],
-            hint,
+        if (hint) {
+          // 插件可能在用户消息后面再附消息，按最近一条对话消息判断
+          const latest = messages.findLast((message) =>
+            ['user', 'assistant', 'toolResult'].includes(message.role)
+          );
+          messages = injectResumeHintIntoContext(
+            messages as unknown as AgentMessage[],
+            buildPostCompactionResumeHint({ ...hint, answeringUser: latest?.role === 'user' }),
             now
-          ) as unknown as typeof event.messages,
-        };
+          ) as unknown as typeof event.messages;
+        }
+        return messages === event.messages ? undefined : { messages };
       });
 
       pi.on('session_shutdown', () => {
         pendingContinuity = undefined;
         pendingResumeHint = undefined;
-        cancelledByGate = false;
       });
     },
   };
