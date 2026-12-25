@@ -70,9 +70,6 @@ importers:
       electron-updater:
         specifier: ^6.8.11
         version: 6.8.11(patch_hash=621fd316c6f1856b218e29f6058d3b673d3d70cbd8199f5a83bbaa76c8ebe499)
-      katex:
-        specifier: ^0.16.47
-        version: 0.16.47
       koffi:
         specifier: ^3.3.1
         version: 3.3.1
@@ -91,12 +88,6 @@ importers:
       quickjs-wasi:
         specifier: 3.6.0
         version: 3.6.0
-      rehype-katex:
-        specifier: ^7.0.1
-        version: 7.0.1
-      remark-math:
-        specifier: ^6.0.0
-        version: 6.0.0
       smol-toml:
         specifier: ^1.9.1
         version: 1.9.1
@@ -233,6 +224,9 @@ importers:
       jsdom:
         specifier: ^31.0.1
         version: 31.0.1(@noble/hashes@1.8.0)
+      katex:
+        specifier: ^0.16.47
+        version: 0.16.47
       lucide-react:
         specifier: ^1.33.0
         version: 1.33.0(react@19.2.8)
@@ -257,6 +251,9 @@ importers:
       react-virtuoso:
         specifier: ^4.18.12
         version: 4.18.12(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
+      rehype-katex:
+        specifier: ^7.0.1
+        version: 7.0.1
       rehype-parse:
         specifier: ^9.0.1
         version: 9.0.1
@@ -272,6 +269,9 @@ importers:
       remark-gfm:
         specifier: ^4.0.1
         version: 4.0.1
+      remark-math:
+        specifier: ^6.0.0
+        version: 6.0.0
       shiki:
         specifier: 4.4.3
         version: 4.4.3

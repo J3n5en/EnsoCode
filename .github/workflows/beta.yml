@@ -1,6 +1,7 @@
 name: Beta
 
-# 内测渠道：main 每次推送自动构建桌面端与未签名 iOS ipa，发成 GitHub 预发布（永不标 Latest），只保留最近 5 个。
+# 内测渠道：main 每次推送自动构建桌面端与未签名 iOS ipa，发成 GitHub 预发布（永不标 Latest）：
+# 最近 5 个完整保留；更早的只留 .blockmap 供增量更新，最多保留 30 个预发布的 blockmap，再早的连 tag 删除。
 # 版本号 <package.json 的下一个 patch>-beta.<N> 只在 CI 里算，不提交回仓库；
 # N 是 HEAD 相对当前正式版 tag 的 first-parent 提交数，每个正式版之后从 1 重新数（见 scripts/beta-release.mjs）。
 # 正式版仍由手动推 vX.Y.Z tag 走 Build；预发布 tag 不触发 Build / Publish Server / Relay Docker。
@@ -249,14 +250,32 @@ jobs:
           case "$latest" in *-*) echo "::error::Latest 变成了预发布 $latest"; exit 1 ;; esac
           echo "已发布 $TAG（预发布），Latest 仍为 $latest" >> "$GITHUB_STEP_SUMMARY"
 
-      # 只删已发布的 vX.Y.Z-beta.N 预发布（连 tag），正式版与草稿不动
+      # 只动已发布的 vX.Y.Z-beta.N 预发布，正式版与草稿不动：
+      # 最近 5 个完整保留；更早的只保留 .blockmap 供 electron-updater 做增量，
+      # 因为旧 blockmap 的地址是 <旧 tag>/<旧安装包>.blockmap，删掉旧 release 会让旧客户端回退全量；
+      # 保留最近 30 个预发布的 blockmap，更早的 release 连 tag 删除（旧客户端同样回退全量）
       - name: Prune old betas
         run: |
+          set -euo pipefail
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | {tag_name, prerelease, draft}' > releases.jsonl
+            --jq '.[] | {tag_name, prerelease, draft, assets: [.assets[] | {id, name}]}' > releases.jsonl
           node scripts/beta-release.mjs prune 5 < releases.jsonl > prune.txt
+          node scripts/beta-release.mjs prune 30 < releases.jsonl > remove.txt
           while read -r tag; do
             [ -n "$tag" ] || continue
-            gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
-            echo "已清理 $tag" >> "$GITHUB_STEP_SUMMARY"
+            if grep -qxF "$tag" remove.txt; then
+              gh release delete "$tag" --repo "$GITHUB_REPOSITORY" --cleanup-tag --yes
+              echo "已删除 $tag" >> "$GITHUB_STEP_SUMMARY"
+              continue
+            fi
+            ids=$(jq -r --arg tag "$tag" \
+              'select(.tag_name == $tag) | .assets[]? | select(.name | endswith(".blockmap") | not) | .id' \
+              releases.jsonl)
+            if [ -n "$ids" ]; then
+              while read -r id; do
+                [ -n "$id" ] || continue
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$id"
+              done <<< "$ids"
+              echo "已清理 $tag 的安装包与更新清单，保留 .blockmap" >> "$GITHUB_STEP_SUMMARY"
+            fi
           done < prune.txt
