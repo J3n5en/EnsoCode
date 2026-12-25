@@ -961,13 +961,14 @@ function splitThinkingTaggedText(text: string): Array<{ kind: 'text' | 'thinking
 
 /**
  * assistant 的最后一块内容是否仍处于流式中间态。
- * pi 流式消息的 stopReason 是 "pending"；会话仍在 running 且消息是最后一条时，
- * 即使 provider 提前写了 "stop"（非 pi 自研 provider 曾如此）也按未完结处理，直到运行结束。
+ * pi 流式消息的 stopReason 是 "pending"（非空）；provider 提前写 "stop" 时以 worker 计时为准：
+ * live 消息从 message_start 起带 timing，message_end 才打上 completedMs，历史消息没有 timing。
+ * 不能只看会话 running：压缩、收尾和刚发出新消息时，上一条回复早已写完。
  */
-function isUnsettledAssistant(message: { stopReason?: string }, running: boolean): boolean {
-  const reason = message.stopReason;
-  if (!reason || reason === 'pending') return true;
-  return running && reason === 'stop';
+function isUnsettledAssistant(message: ProjectedMessage): boolean {
+  const { stopReason, timing } = message;
+  if (!stopReason || stopReason === 'pending') return true;
+  return stopReason === 'stop' && timing !== undefined && timing.completedMs === undefined;
 }
 
 /**
@@ -1249,7 +1250,7 @@ function buildMessageTimeline(
     message.content.forEach((part, partIndex) => {
       const key = `${absIndex}-${partIndex}`;
       const isStreamingPart = isLastMessage && partIndex === lastActiveIndex;
-      const streaming = running && isStreamingPart && isUnsettledAssistant(message, running);
+      const streaming = running && isStreamingPart && isUnsettledAssistant(message);
       switch (part.type) {
         case 'text': {
           // trim：纯空白正文（工具轮的空 text part）不产出——否则显示为幽灵空行
@@ -1663,7 +1664,7 @@ export function patchStreamingTimeline(
   if (!running || previous.length === 0) return null;
   const last = messages.at(-1);
   if (last?.role !== 'assistant') return null;
-  if (!isUnsettledAssistant(last, running)) return null;
+  if (!isUnsettledAssistant(last)) return null;
   const lastActive = findLastActivePartIndex(last.content);
   if (lastActive < 0) return null;
   const part = last.content[lastActive];
