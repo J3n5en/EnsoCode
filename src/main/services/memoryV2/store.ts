@@ -1,6 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import type {
+  MemoryV2DiffOpWithProvenance,
+  MemoryV2DiffRecordWithProvenance,
+  MemoryV2DreamRunRecord,
+  MemoryV2UndoConflict,
+  MemoryV2UndoDiffOptions,
+  MemoryV2UndoDiffResult,
+} from '@shared/memory/trust';
 import {
   buildFrozenMemorySnapshot,
   computeEffectiveMemoryWeight,
@@ -17,7 +25,6 @@ import {
   MEMORY_V2_MAX_SNAPSHOT_LINES,
   type MemoryV2Category,
   type MemoryV2CodeAnchor,
-  type MemoryV2DiffOp,
   type MemoryV2DiffRecord,
   type MemoryV2Doc,
   type MemoryV2Frontmatter,
@@ -63,6 +70,8 @@ export interface WriteMemoryV2Input {
   /** 便捷标记：true 时以本次写入时间作为 verifiedAt，表示已通过人工或代码核验 */
   verify?: boolean;
   derivedFrom?: string[];
+  /** true 时直接替换 derivedFrom 而不与旧值合并（用于 undoDiff 精确恢复） */
+  replaceDerivedFrom?: boolean;
   /** 防漂移代码锚点（最多 5 条）；缺省沿用旧值，传数组时归一化覆盖 */
   codeAnchors?: MemoryV2CodeAnchor[];
   /** true 表示用户显式主动写入，可覆盖同名墓碑；后台异步整理必须传 false（默认） */
@@ -743,6 +752,11 @@ export class MemoryV2Store {
     listDiffs: Database.Statement;
     getDiffById: Database.Statement;
     markDiffReverted: Database.Statement;
+    updateDiffRevertedOps: Database.Statement;
+    insertDreamRun: Database.Statement;
+    pruneDreamRuns: Database.Statement;
+    getLastDreamRun: Database.Statement;
+    listDreamRuns: Database.Statement;
     getMeta: Database.Statement;
     setMeta: Database.Statement;
     countTombstones: Database.Statement;
@@ -862,12 +876,33 @@ export class MemoryV2Store {
         'SELECT id, usage_count, appearances, last_used_at FROM docs'
       ),
       insertDiff: this.db.prepare(
-        `INSERT INTO memory_diffs (id, space_id, trigger, created_at, reverted_at, summary, operations_json)
-         VALUES (?, ?, ?, ?, NULL, ?, ?)`
+        `INSERT INTO memory_diffs (id, space_id, trigger, created_at, reverted_at, reverted_ops_json, summary, operations_json)
+         VALUES (?, ?, ?, ?, NULL, '[]', ?, ?)`
       ),
-      listDiffs: this.db.prepare('SELECT * FROM memory_diffs ORDER BY created_at DESC LIMIT ?'),
+      listDiffs: this.db.prepare(
+        'SELECT * FROM memory_diffs ORDER BY created_at DESC, rowid DESC LIMIT ?'
+      ),
       getDiffById: this.db.prepare('SELECT * FROM memory_diffs WHERE id = ?'),
       markDiffReverted: this.db.prepare('UPDATE memory_diffs SET reverted_at = ? WHERE id = ?'),
+      updateDiffRevertedOps: this.db.prepare(
+        'UPDATE memory_diffs SET reverted_ops_json = ?, reverted_at = ? WHERE id = ?'
+      ),
+      insertDreamRun: this.db.prepare(
+        `INSERT INTO dream_runs (
+           id, ok, mode, trigger, reason, error, summary,
+           sessions_scanned, stage1_extracted, stage1_noop, stage2_applied, diff_id, created_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      ),
+      pruneDreamRuns: this.db.prepare(
+        `DELETE FROM dream_runs
+         WHERE id NOT IN (SELECT id FROM dream_runs ORDER BY created_at DESC, rowid DESC LIMIT 50)`
+      ),
+      getLastDreamRun: this.db.prepare(
+        'SELECT * FROM dream_runs ORDER BY created_at DESC, rowid DESC LIMIT 1'
+      ),
+      listDreamRuns: this.db.prepare(
+        'SELECT * FROM dream_runs ORDER BY created_at DESC, rowid DESC LIMIT ?'
+      ),
       getMeta: this.db.prepare('SELECT value FROM meta WHERE key = ?'),
       setMeta: this.db.prepare(
         'INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
@@ -1621,9 +1656,14 @@ export class MemoryV2Store {
         : (prevParsed?.frontmatter.aliases ?? []);
     const aliases = [...new Set(rawAliases)];
 
-    const mergedDerived = [
-      ...new Set([...(prevParsed?.frontmatter.derivedFrom ?? []), ...(input.derivedFrom ?? [])]),
-    ];
+    const mergedDerived = input.replaceDerivedFrom
+      ? [...new Set(input.derivedFrom ?? [])]
+      : [
+          ...new Set([
+            ...(prevParsed?.frontmatter.derivedFrom ?? []),
+            ...(input.derivedFrom ?? []),
+          ]),
+        ];
 
     const finalStatus: MemoryV2Status | undefined =
       input.status === 'deprecated'
@@ -3230,14 +3270,15 @@ export class MemoryV2Store {
     spaceId: string;
     trigger: MemoryV2DiffRecord['trigger'];
     summary: string;
-    operations: MemoryV2DiffOp[];
-  }): MemoryV2DiffRecord {
-    const record: MemoryV2DiffRecord = {
+    operations: MemoryV2DiffOpWithProvenance[];
+  }): MemoryV2DiffRecordWithProvenance {
+    const record: MemoryV2DiffRecordWithProvenance = {
       id: randomUUID(),
       spaceId: input.spaceId,
       trigger: input.trigger,
       createdAt: new Date().toISOString(),
       revertedAt: null,
+      revertedOpIndices: [],
       summary: input.summary,
       operations: input.operations,
     };
@@ -3252,60 +3293,243 @@ export class MemoryV2Store {
     return record;
   }
 
-  listDiffs(limit = 20): MemoryV2DiffRecord[] {
+  private parseDiffRow(r: {
+    id: string;
+    space_id: string;
+    trigger: MemoryV2DiffRecord['trigger'];
+    created_at: string;
+    reverted_at: string | null;
+    reverted_ops_json?: string | null;
+    summary: string;
+    operations_json: string;
+  }): MemoryV2DiffRecordWithProvenance {
+    let operations: MemoryV2DiffOpWithProvenance[] = [];
+    try {
+      const parsed = JSON.parse(r.operations_json);
+      if (Array.isArray(parsed)) operations = parsed as MemoryV2DiffOpWithProvenance[];
+    } catch {}
+    let revertedOpIndices: number[] = [];
+    try {
+      const parsed = r.reverted_ops_json ? JSON.parse(r.reverted_ops_json) : [];
+      if (Array.isArray(parsed)) {
+        revertedOpIndices = [
+          ...new Set(
+            parsed.filter(
+              (n): n is number =>
+                typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < operations.length
+            )
+          ),
+        ].sort((a, b) => a - b);
+      }
+    } catch {}
+    if (r.reverted_at && revertedOpIndices.length === 0 && operations.length > 0) {
+      revertedOpIndices = operations.map((_, idx) => idx);
+    }
+    return {
+      id: r.id,
+      spaceId: r.space_id,
+      trigger: r.trigger,
+      createdAt: r.created_at,
+      revertedAt: r.reverted_at,
+      revertedOpIndices,
+      summary: r.summary,
+      operations,
+    };
+  }
+
+  listDiffs(limit = 20): MemoryV2DiffRecordWithProvenance[] {
     const rows = this.stmts.listDiffs.all(limit) as {
       id: string;
       space_id: string;
       trigger: MemoryV2DiffRecord['trigger'];
       created_at: string;
       reverted_at: string | null;
+      reverted_ops_json?: string | null;
       summary: string;
       operations_json: string;
     }[];
-    return rows.map((r) => ({
-      id: r.id,
-      spaceId: r.space_id,
-      trigger: r.trigger,
-      createdAt: r.created_at,
-      revertedAt: r.reverted_at,
-      summary: r.summary,
-      operations: (() => {
-        try {
-          const parsed = JSON.parse(r.operations_json);
-          return Array.isArray(parsed) ? (parsed as MemoryV2DiffOp[]) : [];
-        } catch {
-          return [];
-        }
-      })(),
-    }));
+    return rows.map((r) => this.parseDiffRow(r));
   }
 
-  /** 一键撤销某次 Dream / Migration 变更 */
-  undoDiff(diffId: string): { ok: boolean; error?: string; restored: number } {
+  /** 按会话 ID（及可选显式 diffIds）查询与该会话关联的记忆变更记录 */
+  listDiffsForSession(
+    sessionId: string,
+    opts?: { limit?: number; diffIds?: readonly string[] }
+  ): MemoryV2DiffRecordWithProvenance[] {
+    const trimmed = sessionId.trim();
+    const limit = Math.max(1, Math.min(50, opts?.limit ?? 20));
+    const extraIds = new Set((opts?.diffIds ?? []).map((id) => id.trim()).filter(Boolean));
+    if (!trimmed && extraIds.size === 0) return [];
+    const scanLimit = Math.max(200, limit * 10);
+    const all = this.listDiffs(scanLimit);
+    const matched: MemoryV2DiffRecordWithProvenance[] = [];
+    for (const diff of all) {
+      const byId = extraIds.has(diff.id);
+      const bySession =
+        Boolean(trimmed) &&
+        diff.operations.some(
+          (op) =>
+            op.sessionId === trimmed ||
+            (Array.isArray(op.sourceSessionIds) && op.sourceSessionIds.includes(trimmed))
+        );
+      if (byId || bySession) {
+        matched.push(diff);
+        if (matched.length >= limit) break;
+      }
+    }
+    return matched;
+  }
+
+  /**
+   * 安全撤销某次 Dream / Migration / memory_write 变更（支持整批撤销与单条 opIndex / relPath 撤销）：
+   * - 默认（force !== true）先比对当前磁盘文件内容与 op.afterMarkdown：
+   *   若用户在变更后手动修改、删除或重建了笔记，则跳过该条目并返回结构化 conflicts，绝不静默覆盖或删除用户编辑；
+   * - 记录已撤销的 opIndex 集合（reverted_ops_json），保证局部撤销完全幂等，且仅当全部操作均已撤销时才标记 reverted_at。
+   */
+  undoDiff(diffId: string, opts?: MemoryV2UndoDiffOptions): MemoryV2UndoDiffResult {
     const row = this.stmts.getDiffById.get(diffId) as
       | {
           id: string;
           reverted_at: string | null;
+          reverted_ops_json?: string | null;
           operations_json: string;
         }
       | undefined;
     if (!row) return { ok: false, error: 'Diff record not found.', restored: 0 };
-    if (row.reverted_at) return { ok: false, error: 'Diff already reverted.', restored: 0 };
 
-    let ops: MemoryV2DiffOp[] = [];
+    let ops: MemoryV2DiffOpWithProvenance[] = [];
     try {
       const parsed = JSON.parse(row.operations_json);
-      if (Array.isArray(parsed)) ops = parsed as MemoryV2DiffOp[];
+      if (Array.isArray(parsed)) ops = parsed as MemoryV2DiffOpWithProvenance[];
+      else return { ok: false, error: 'Corrupted diff operations.', restored: 0 };
     } catch {
       return { ok: false, error: 'Corrupted diff operations.', restored: 0 };
     }
 
+    const revertedSet = new Set<number>();
+    try {
+      const parsed = row.reverted_ops_json ? JSON.parse(row.reverted_ops_json) : [];
+      if (Array.isArray(parsed)) {
+        for (const n of parsed) {
+          if (typeof n === 'number' && Number.isInteger(n) && n >= 0 && n < ops.length) {
+            revertedSet.add(n);
+          }
+        }
+      }
+    } catch {}
+    if (row.reverted_at && revertedSet.size === 0 && ops.length > 0) {
+      for (let i = 0; i < ops.length; i++) revertedSet.add(i);
+    }
+
+    const isSingleTarget = opts?.opIndex !== undefined || opts?.relPath !== undefined;
+    if (!isSingleTarget && row.reverted_at) {
+      return {
+        ok: false,
+        error: 'Diff already reverted.',
+        restored: 0,
+        skipped: 0,
+        conflicts: [],
+        revertedOpIndices: [...revertedSet].sort((a, b) => a - b),
+        fullyReverted: true,
+      };
+    }
+
+    let targetIndices: number[];
+    if (opts?.opIndex !== undefined) {
+      if (!Number.isInteger(opts.opIndex) || opts.opIndex < 0 || opts.opIndex >= ops.length) {
+        return { ok: false, error: 'Invalid opIndex.', restored: 0 };
+      }
+      targetIndices = [opts.opIndex];
+    } else if (opts?.relPath !== undefined) {
+      const normTarget = normalizeMemoryRelPath(opts.relPath) ?? opts.relPath.trim();
+      targetIndices = [];
+      for (let i = ops.length - 1; i >= 0; i--) {
+        const opNorm = normalizeMemoryRelPath(ops[i].relPath) ?? ops[i].relPath;
+        if (opNorm === normTarget) targetIndices.push(i);
+      }
+      if (targetIndices.length === 0) {
+        return { ok: false, error: 'Operation not found for relPath.', restored: 0 };
+      }
+    } else {
+      targetIndices = [];
+      for (let i = ops.length - 1; i >= 0; i--) {
+        targetIndices.push(i);
+      }
+    }
+
+    const normalizeEol = (s: string): string => (s.includes('\r') ? s.replace(/\r\n/g, '\n') : s);
+    const force = opts?.force === true;
     let restored = 0;
-    for (const op of [...ops].reverse()) {
+    const conflicts: MemoryV2UndoConflict[] = [];
+
+    for (const opIndex of targetIndices) {
+      // 局部撤销幂等：已撤销过的 op 直接跳过，不重复写盘也不报错
+      if (revertedSet.has(opIndex)) continue;
+      const op = ops[opIndex];
+      if (!op) continue;
+
+      let absPath: string;
+      let normRel: string;
+      try {
+        ({ absPath, normRel } = this.resolveDocPath(op.spaceId, op.relPath));
+      } catch {
+        continue;
+      }
+
+      if (!force) {
+        const currentDisk = readFileIfExists(absPath);
+        if (op.beforeMarkdown === null) {
+          // 新增文档被用户再次修改 -> 严禁 unlinkSync 误删用户编辑
+          if (
+            currentDisk !== null &&
+            op.afterMarkdown !== null &&
+            normalizeEol(currentDisk) !== normalizeEol(op.afterMarkdown)
+          ) {
+            conflicts.push({
+              opIndex,
+              spaceId: op.spaceId,
+              relPath: op.relPath,
+              reason: 'modified_since_diff',
+            });
+            continue;
+          }
+        } else if (op.afterMarkdown !== null) {
+          // 更新文档被用户再次修改或删除 -> 严禁静默覆盖或复活
+          if (currentDisk === null) {
+            conflicts.push({
+              opIndex,
+              spaceId: op.spaceId,
+              relPath: op.relPath,
+              reason: 'deleted_since_diff',
+            });
+            continue;
+          }
+          if (normalizeEol(currentDisk) !== normalizeEol(op.afterMarkdown)) {
+            conflicts.push({
+              opIndex,
+              spaceId: op.spaceId,
+              relPath: op.relPath,
+              reason: 'modified_since_diff',
+            });
+            continue;
+          }
+        } else {
+          // 删除文档后用户又手动新建了同名笔记 -> 严禁覆盖用户新笔记
+          if (currentDisk !== null) {
+            conflicts.push({
+              opIndex,
+              spaceId: op.spaceId,
+              relPath: op.relPath,
+              reason: 'recreated_since_diff',
+            });
+            continue;
+          }
+        }
+      }
+
       if (op.beforeMarkdown === null) {
         // 原来不存在 -> 删除新增的文件（不写 tombstone，允许未来再整理）
         try {
-          const { absPath, normRel } = this.resolveDocPath(op.spaceId, op.relPath);
           if (fs.existsSync(absPath)) fs.unlinkSync(absPath);
           this.deleteWrittenDocCache(absPath);
           const id = `${op.spaceId}/${normRel}`;
@@ -3317,12 +3541,15 @@ export class MemoryV2Store {
           const cat = this.spaceCatalog.get(op.spaceId);
           if (cat) cat.delete(normRel);
           this.refreshSpaceIndex(op.spaceId, { invalidateLinks: true });
+          revertedSet.add(opIndex);
           restored += 1;
         } catch {}
       } else {
         // 恢复修改前/删除前的完整 Markdown
         const parsed = parseMemoryMarkdown(op.beforeMarkdown, op.relPath);
         const fm = parsed.frontmatter;
+        const parsedUpdatedMs = Date.parse(fm.updatedAt);
+        const restoreNow = Number.isFinite(parsedUpdatedMs) ? new Date(parsedUpdatedMs) : undefined;
         const res = this.writeDoc({
           spaceId: op.spaceId,
           relPath: op.relPath,
@@ -3337,16 +3564,171 @@ export class MemoryV2Store {
           ...(isMemoryVerificationFresh(fm)
             ? { verify: true }
             : { verifiedAt: fm.verifiedAt ?? null }),
-          derivedFrom: fm.derivedFrom,
+          derivedFrom: fm.derivedFrom ?? [],
+          replaceDerivedFrom: true,
           codeAnchors: fm.codeAnchors ?? [],
           allowResurrect: true,
+          ...(restoreNow ? { now: restoreNow } : {}),
         });
-        if (res.status === 'written') restored += 1;
+        if (res.status === 'written') {
+          revertedSet.add(opIndex);
+          restored += 1;
+        }
       }
     }
 
-    this.stmts.markDiffReverted.run(new Date().toISOString(), diffId);
-    return { ok: true, restored };
+    const revertedOpIndices = [...revertedSet].sort((a, b) => a - b);
+    const fullyReverted = ops.length === 0 || revertedOpIndices.length >= ops.length;
+    const nextRevertedAt = fullyReverted ? (row.reverted_at ?? new Date().toISOString()) : null;
+    this.stmts.updateDiffRevertedOps.run(JSON.stringify(revertedOpIndices), nextRevertedAt, diffId);
+
+    if (conflicts.length > 0) {
+      return {
+        ok: false,
+        error: `Skipped ${conflicts.length} modified note(s) to preserve edits made after this diff.`,
+        restored,
+        skipped: conflicts.length,
+        conflicts,
+        revertedOpIndices,
+        fullyReverted,
+      };
+    }
+
+    return {
+      ok: true,
+      restored,
+      skipped: 0,
+      conflicts: [],
+      revertedOpIndices,
+      fullyReverted,
+    };
+  }
+
+  /** 撤销单条 Diff 操作（支持安全冲突检测与 force 覆盖） */
+  undoDiffOp(diffId: string, opIndex: number, opts?: { force?: boolean }): MemoryV2UndoDiffResult {
+    return this.undoDiff(diffId, { opIndex, force: opts?.force });
+  }
+
+  /** 持久化记录每次睡眠整理（成功或失败）的结果与统计，供设置页与记忆页直接呈现 */
+  recordDreamRun(
+    input: Omit<MemoryV2DreamRunRecord, 'id' | 'createdAt'> & {
+      id?: string;
+      createdAt?: string;
+    }
+  ): MemoryV2DreamRunRecord {
+    const record: MemoryV2DreamRunRecord = {
+      id: input.id ?? randomUUID(),
+      ok: input.ok,
+      mode: input.mode,
+      trigger: input.trigger,
+      reason: input.reason ?? null,
+      error: input.error ?? null,
+      summary: input.summary,
+      sessionsScanned: input.sessionsScanned,
+      stage1Extracted: input.stage1Extracted,
+      stage1Noop: input.stage1Noop,
+      stage2Applied: input.stage2Applied,
+      diffId: input.diffId ?? null,
+      createdAt: input.createdAt ?? new Date().toISOString(),
+    };
+    this.stmts.insertDreamRun.run(
+      record.id,
+      record.ok ? 1 : 0,
+      record.mode,
+      record.trigger,
+      record.reason,
+      record.error,
+      record.summary,
+      record.sessionsScanned,
+      record.stage1Extracted,
+      record.stage1Noop,
+      record.stage2Applied,
+      record.diffId,
+      record.createdAt
+    );
+    this.stmts.pruneDreamRuns.run();
+    this.setMeta('last_dream_run', JSON.stringify(record));
+    return record;
+  }
+
+  private parseDreamRunRow(r: {
+    id: string;
+    ok: number;
+    mode: string;
+    trigger: string;
+    reason: string | null;
+    error: string | null;
+    summary: string;
+    sessions_scanned: number;
+    stage1_extracted: number;
+    stage1_noop: number;
+    stage2_applied: number;
+    diff_id: string | null;
+    created_at: string;
+  }): MemoryV2DreamRunRecord {
+    return {
+      id: r.id,
+      ok: r.ok === 1,
+      mode: r.mode === 'deep' ? 'deep' : 'fast',
+      trigger: r.trigger === 'auto' || r.trigger === 'idle' ? r.trigger : 'manual',
+      reason: r.reason ?? null,
+      error: r.error ?? null,
+      summary: r.summary,
+      sessionsScanned: r.sessions_scanned ?? 0,
+      stage1Extracted: r.stage1_extracted ?? 0,
+      stage1Noop: r.stage1_noop ?? 0,
+      stage2Applied: r.stage2_applied ?? 0,
+      diffId: r.diff_id ?? null,
+      createdAt: r.created_at,
+    };
+  }
+
+  getLastDreamRun(): MemoryV2DreamRunRecord | null {
+    const row = this.stmts.getLastDreamRun.get() as
+      | {
+          id: string;
+          ok: number;
+          mode: string;
+          trigger: string;
+          reason: string | null;
+          error: string | null;
+          summary: string;
+          sessions_scanned: number;
+          stage1_extracted: number;
+          stage1_noop: number;
+          stage2_applied: number;
+          diff_id: string | null;
+          created_at: string;
+        }
+      | undefined;
+    if (row) return this.parseDreamRunRow(row);
+    const metaRaw = this.getMeta('last_dream_run');
+    if (!metaRaw) return null;
+    try {
+      return JSON.parse(metaRaw) as MemoryV2DreamRunRecord;
+    } catch {
+      return null;
+    }
+  }
+
+  listDreamRuns(limit = 20): MemoryV2DreamRunRecord[] {
+    const safeLimit = Math.max(1, Math.min(50, limit));
+    const rows = this.stmts.listDreamRuns.all(safeLimit) as {
+      id: string;
+      ok: number;
+      mode: string;
+      trigger: string;
+      reason: string | null;
+      error: string | null;
+      summary: string;
+      sessions_scanned: number;
+      stage1_extracted: number;
+      stage1_noop: number;
+      stage2_applied: number;
+      diff_id: string | null;
+      created_at: string;
+    }[];
+    return rows.map((r) => this.parseDreamRunRow(r));
   }
 
   getMeta(key: string): string | null {

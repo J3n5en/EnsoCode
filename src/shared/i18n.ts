@@ -5502,6 +5502,31 @@ export const zhTranslations: Record<string, string> = {
   'Next quote': '抽下一张原话',
   'Stamp {{year}} seal': '加盖 {{year}} 完结印章',
   Stamped: '已封存',
+  'Last memory consolidation failed': '上次自动记忆整理失败',
+  'No consolidation model is configured. Pick a model below or configure a default summary model.':
+    '尚未配置整理模型。请在下方选择模型，或配置默认标题摘要模型。',
+  'Choose model': '选择模型',
+  'Configure model': '配置模型',
+  Reverted: '已撤回',
+  'Force undo': '强制撤回',
+  'Force undo skipped items': '强制撤回跳过项',
+  'Undo this item': '撤回此项',
+  'Note was modified after this change; undo skipped to preserve your edits.':
+    '该笔记在此次变更后已被修改，已跳过撤回以保留你的编辑。',
+  'Note was deleted after this change; undo skipped.': '该笔记在此次变更后已被删除，已跳过撤回。',
+  'A new note was created at this path after deletion; undo skipped.':
+    '删除后同路径已新建笔记，已跳过撤回。',
+  'Skipped {{count}} modified note(s) to preserve edits':
+    '已跳过 {{count}} 篇被修改的笔记以保留你的编辑',
+  'Restored {{restored}}, skipped {{skipped}} modified note(s)':
+    '已恢复 {{restored}} 篇，跳过 {{skipped}} 篇被修改的笔记',
+  'Remembered {{count}} item from this conversation': '本次对话记住了 {{count}} 条记忆',
+  'Remembered {{count}} items from this conversation': '本次对话记住了 {{count}} 条记忆',
+  'All {{count}} memory item(s) from this conversation undone':
+    '本次对话的 {{count}} 条记忆已全部撤回',
+  'Open Memory': '打开记忆本',
+  '1 source session': '1 个来源会话',
+  '{{count}} source sessions': '{{count}} 个来源会话',
 };
 
 export function normalizeLocale(input?: string): Locale {

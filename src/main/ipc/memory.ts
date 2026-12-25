@@ -13,8 +13,12 @@ import {
 } from '@shared/memory/dto';
 import type { MemoryGraphDto } from '@shared/memory/graphDto';
 import type {
+  MemoryV2DiffRecordWithProvenance,
+  MemoryV2StatsWithTrust,
+  MemoryV2UndoDiffResult,
+} from '@shared/memory/trust';
+import type {
   MemoryV2CleanupModelsResult,
-  MemoryV2DiffRecord,
   MemoryV2Doc,
   MemoryV2DreamResult,
   MemoryV2MigrationResult,
@@ -22,7 +26,6 @@ import type {
   MemoryV2RepairBrokenLinksResult,
   MemoryV2SearchHit,
   MemoryV2SpaceSummary,
-  MemoryV2Stats,
 } from '@shared/memory/v2';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { BotStore } from '../services/bots/botStore';
@@ -49,7 +52,7 @@ const EMPTY_STATS: MemoryStats = {
 };
 const EMPTY_JOBS: MemoryJobsSnapshot = { distill: [], kg: [], reembed: null, kgFailed: 0 };
 const EMPTY_GRAPH: MemoryGraphDto = { nodes: [], edges: [], totalEntities: 0 };
-const EMPTY_V2_STATS: MemoryV2Stats = {
+const EMPTY_V2_STATS: MemoryV2StatsWithTrust = {
   totalDocs: 0,
   totalSpaces: 0,
   diskBytes: 0,
@@ -59,6 +62,7 @@ const EMPTY_V2_STATS: MemoryV2Stats = {
   pendingSessions: 0,
   hasV1Db: false,
   v1Migrated: false,
+  lastDreamRun: null,
 };
 const EMPTY_MIGRATION_STATUS: MemoryV2MigrationStatus = {
   hasV1Db: false,
@@ -214,7 +218,7 @@ export function registerMemoryHandlers(): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.MEMORY_V2_STATS, async (event): Promise<MemoryV2Stats> => {
+  ipcMain.handle(IPC_CHANNELS.MEMORY_V2_STATS, async (event): Promise<MemoryV2StatsWithTrust> => {
     if (!isTrustedWindow(event.sender.id)) return EMPTY_V2_STATS;
     const stats = getMemoryV2Service().getStats();
     const progress = stats.dreamProgress;
@@ -254,27 +258,42 @@ export function registerMemoryHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.MEMORY_V2_DIFFS,
-    async (event, raw: unknown): Promise<MemoryV2DiffRecord[]> => {
+    async (event, raw: unknown): Promise<MemoryV2DiffRecordWithProvenance[]> => {
       if (!isTrustedWindow(event.sender.id)) return [];
       const req = asRecord(raw);
       const limit =
         typeof req?.limit === 'number' && Number.isFinite(req.limit)
           ? Math.max(1, Math.min(50, Math.floor(req.limit)))
           : 20;
-      return getMemoryV2Service().listDiffs(limit);
+      const sessionId = asNonEmptyString(req?.sessionId) ?? undefined;
+      const diffIds = Array.isArray(req?.diffIds)
+        ? req.diffIds.filter((s): s is string => typeof s === 'string' && s.trim().length > 0)
+        : undefined;
+      return getMemoryV2Service().listDiffs(limit, {
+        ...(sessionId ? { sessionId } : {}),
+        ...(diffIds && diffIds.length > 0 ? { diffIds } : {}),
+      });
     }
   );
 
   ipcMain.handle(
     IPC_CHANNELS.MEMORY_V2_UNDO_DIFF,
-    async (event, raw: unknown): Promise<{ ok: boolean; error?: string; restored: number }> => {
+    async (event, raw: unknown): Promise<MemoryV2UndoDiffResult> => {
       if (!isTrustedWindow(event.sender.id)) {
         return { ok: false, error: 'Unauthorized.', restored: 0 };
       }
       const req = asRecord(raw);
       const diffId = asNonEmptyString(req?.diffId);
       if (!diffId) return { ok: false, error: 'diffId is required.', restored: 0 };
-      return getMemoryV2Service().undoDiff(diffId);
+      const opIndex =
+        typeof req?.opIndex === 'number' && Number.isInteger(req.opIndex) ? req.opIndex : undefined;
+      const relPath = asNonEmptyString(req?.relPath) ?? undefined;
+      const force = req?.force === true;
+      return getMemoryV2Service().undoDiff(diffId, {
+        ...(opIndex !== undefined ? { opIndex } : {}),
+        ...(relPath ? { relPath } : {}),
+        ...(force ? { force: true } : {}),
+      });
     }
   );
 
