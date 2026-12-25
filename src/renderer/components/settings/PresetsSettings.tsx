@@ -716,7 +716,7 @@ function PresetMasterRow({
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex flex-wrap items-center gap-1.5">
-          <span className="min-w-0 max-w-full truncate font-medium text-[13px] leading-4">
+          <span className="min-w-0 max-w-full truncate font-medium text-[13px] leading-5">
             {title}
           </span>
           {isDefault && (
@@ -1416,7 +1416,7 @@ function CapabilityChecklist<T extends { id: string }>({
                       />
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center justify-between gap-2">
-                          <span className="truncate font-medium text-[13px] leading-4">
+                          <span className="truncate font-medium text-[13px] leading-5">
                             {getName(item)}
                           </span>
                           <span className="shrink-0 text-[11px] text-muted-foreground">
@@ -1503,7 +1503,7 @@ function InstructionPicker({
                   </span>
                   <span className="min-w-0 flex-1">
                     <span className="flex items-center justify-between gap-2">
-                      <span className="truncate font-medium text-[13px] leading-4">
+                      <span className="truncate font-medium text-[13px] leading-5">
                         {instruction.name}
                       </span>
                       <span className="shrink-0 text-[11px] text-muted-foreground">

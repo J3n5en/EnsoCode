@@ -101,7 +101,7 @@ export function SecretaryTodoTriageSummary({
                 <div className="flex items-center gap-1.5 min-w-0">
                   <span
                     className={cn(
-                      'inline-flex h-[18px] shrink-0 items-center rounded-full px-1.5 text-[11px] font-medium',
+                      'inline-flex h-[calc(18*var(--ui-px))] shrink-0 items-center rounded-full px-1.5 text-[11px] font-medium',
                       isYou
                         ? 'bg-warning/15 text-warning'
                         : isDispatch

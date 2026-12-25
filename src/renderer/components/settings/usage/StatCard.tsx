@@ -22,7 +22,7 @@ export function StatCard({ label, value, delta, tone = 'default' }: StatCardProp
   return (
     <SettingsPreview className="min-w-0 overflow-hidden px-4 py-3">
       <div className="flex items-baseline justify-between gap-2">
-        <span className="min-w-0 text-xs text-muted-foreground">{label}</span>
+        <span className="min-w-0 wrap-anywhere text-xs text-muted-foreground">{label}</span>
         {delta && (
           <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
             {delta}

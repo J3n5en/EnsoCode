@@ -820,7 +820,7 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
         const button = document.createElement('button');
         button.type = 'button';
         button.style.cssText =
-          'appearance:none;border:0;margin:0;background:transparent;padding:2px 8px;font:inherit;font-size:12px;font-weight:500;line-height:20px;cursor:pointer;color:inherit;border-radius:6px';
+          'appearance:none;border:0;margin:0;background:transparent;padding:2px 8px;font:inherit;font-size:calc(12 * var(--ui-px));font-weight:500;line-height:calc(20 * var(--ui-px));cursor:pointer;color:inherit;border-radius:6px';
         button.textContent = t('Send to conversation');
         button.addEventListener('mouseenter', () => {
           button.style.background = 'color-mix(in lab, currentColor 8%, transparent)';
@@ -1079,7 +1079,7 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
           {openDocs.length > 0 && (
             <div
               ref={tabStripRef}
-              className="flex h-[36px] shrink-0 items-center gap-1 overflow-x-auto border-b px-2"
+              className="flex h-[max(36px,2.25rem)] shrink-0 items-center gap-1 overflow-x-auto border-b px-2"
             >
               {isMobile && (
                 <button

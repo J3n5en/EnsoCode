@@ -459,7 +459,7 @@ describe('SecretaryDailyBoard', () => {
       expect(actions?.className).toContain('justify-start');
       for (const name of ['secretary-daily-mark-done', 'secretary-daily-dismiss']) {
         const classes = actions?.querySelector(`[data-enso="${name}"]`)?.classList;
-        expect(classes?.contains('h-[18px]')).toBe(true);
+        expect(classes?.contains('h-[calc(18*var(--ui-px))]')).toBe(true);
         expect(classes?.contains('text-[11px]')).toBe(true);
         for (const large of ['w-full', 'flex-1', 'h-7', 'h-8', 'text-sm', 'text-[12.5px]']) {
           expect(classes?.contains(large)).toBe(false);

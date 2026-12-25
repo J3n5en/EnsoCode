@@ -329,7 +329,7 @@ function DesktopBrowserView({ conversationId, panelApi, active }: BrowserViewPro
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex h-[36px] shrink-0 items-center gap-1 border-b bg-background px-2">
+      <div className="flex h-[max(36px,2.25rem)] shrink-0 items-center gap-1 border-b bg-background px-2">
         <button
           type="button"
           className={iconButton}

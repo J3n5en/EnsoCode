@@ -3,7 +3,7 @@ import { SecretaryFace } from './SecretaryFace';
 
 const SIZES = {
   xs: 'size-6 rounded-[8px] text-[11.5px]',
-  sm: 'size-[22px] rounded-[7px] text-[11.5px]',
+  sm: 'size-[calc(22*var(--ui-px))] rounded-[7px] text-[11.5px]',
   md: 'size-7 rounded-[9px] text-[13px]',
   lg: 'size-11 rounded-[13px] text-base',
 } as const;

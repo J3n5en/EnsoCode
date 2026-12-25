@@ -45,7 +45,7 @@ export function BotInbox() {
 
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-      <header className="flex h-[52px] shrink-0 items-center gap-2.5 border-b px-4">
+      <header className="flex h-[max(52px,3.25rem)] shrink-0 items-center gap-2.5 border-b px-4">
         <div className="font-semibold text-sm">{t('Inbox')}</div>
         <div className="text-muted-foreground text-xs">
           {t('Everything members are waiting on you for')}

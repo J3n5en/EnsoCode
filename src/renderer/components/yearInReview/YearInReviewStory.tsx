@@ -803,7 +803,7 @@ export function YearInReviewStory({
 
             {quotes.length > 0 ? (
               <div className="mx-auto max-w-lg space-y-5">
-                <div className="relative mx-auto h-[244px] w-full">
+                <div className="relative mx-auto h-[calc(244*var(--ui-px))] w-full">
                   {quotes.map((q, qi) => {
                     const depth = (qi - safeIdx + quotes.length) % quotes.length;
                     const isFront = depth === 0;
@@ -825,7 +825,7 @@ export function YearInReviewStory({
                         transition={{ type: 'spring', stiffness: 320, damping: 28 }}
                         style={{ zIndex: quotes.length - depth }}
                         className={cn(
-                          'absolute inset-x-0 top-0 flex min-h-[214px] w-full flex-col justify-between overflow-hidden rounded-2xl bg-card p-6 text-left ring-1',
+                          'absolute inset-x-0 top-0 flex min-h-[calc(214*var(--ui-px))] w-full flex-col justify-between overflow-hidden rounded-2xl bg-card p-6 text-left ring-1',
                           isFront
                             ? 'cursor-pointer shadow-xl ring-foreground/12'
                             : 'pointer-events-none shadow-md ring-foreground/8'

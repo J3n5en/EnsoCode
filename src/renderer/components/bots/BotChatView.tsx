@@ -277,7 +277,7 @@ export function BotChatView({ chat, group = chat }: { chat: BotChat; group?: Bot
             : undefined
         }
       >
-        <header className="@container flex h-[52px] shrink-0 items-center gap-2.5 border-b px-4">
+        <header className="@container flex h-[max(52px,3.25rem)] shrink-0 items-center gap-2.5 border-b px-4">
           {direct ? (
             <BotAvatar bot={direct} busy={summary.running} />
           ) : (

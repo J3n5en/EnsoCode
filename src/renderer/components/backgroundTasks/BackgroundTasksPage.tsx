@@ -26,7 +26,8 @@ import {
   type TaskGroup,
 } from './overview';
 
-const GRID = 'grid grid-cols-[16px_22px_minmax(0,1fr)_136px_64px_112px] items-center gap-x-3';
+const GRID =
+  'grid grid-cols-[16px_22px_minmax(0,1fr)_calc(136*var(--ui-px))_calc(64*var(--ui-px))_calc(112*var(--ui-px))] items-center gap-x-3';
 
 /** 所有会话在跑的后台任务：按会话分组、多选、只看疑似闲置、批量停止（需确认）；未打开的会话同样能停 */
 export function BackgroundTasksPage() {
