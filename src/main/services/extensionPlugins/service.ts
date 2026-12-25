@@ -83,6 +83,7 @@ import type {
   PluginToolDescriptor,
   RegistryNotice,
 } from '@shared/extensionPlugins/types';
+import { redactSecrets } from '@shared/redactSecrets';
 import type { McpServerSpawnConfig, SpawnModelConfig } from '@shared/types/agent';
 import type { WorkerForkOptions, WorkerProcess } from '../../platform/types';
 import { getDemandThreadRouter } from '../demandThreadRouter';
@@ -622,7 +623,7 @@ export class ExtensionPluginService {
               id: schedule.id,
               intervalSeconds: schedule.intervalSeconds,
               ...(state?.lastRunAt !== undefined ? { lastRunAt: state.lastRunAt } : {}),
-              ...(state?.lastError ? { lastError: state.lastError } : {}),
+              ...(state?.lastError ? { lastError: redactSecrets(state.lastError) } : {}),
             };
           }),
           events: manifest.contributes.events.map(({ event, mode }) => ({ event, mode })),
@@ -2213,7 +2214,10 @@ export class ExtensionPluginService {
   }
 
   recordError(id: string, message: string): void {
-    this.recentErrors.set(id, { at: Date.now(), message: message.slice(0, MAX_ERROR_CHARS) });
+    this.recentErrors.set(id, {
+      at: Date.now(),
+      message: redactSecrets(message).slice(0, MAX_ERROR_CHARS),
+    });
   }
 
   /** 默认是内存里的最近日志；file 时读日志文件末尾。没有日志返回空串 */
@@ -3028,7 +3032,7 @@ export class ExtensionPluginService {
         return;
       }
       state.lastRunAt = Date.now();
-      state.lastError = message;
+      state.lastError = redactSecrets(message);
       this.appendLog(pluginId, level, `定时任务 ${schedule.id} 失败：${message}`);
     } finally {
       if (this.scheduleRuns.get(key) === state) state.running = false;
@@ -3338,9 +3342,22 @@ class TrackedPluginProcess extends PluginProcess {
   }
 }
 
-/** 本地路径不下发给界面，只给类型；链接本来就是用户填的，可以显示 */
+/** 本地路径不下发给界面，只给类型；链接去掉内嵌凭据、查询参数与 hash 避免密钥泄露 */
+const redactSourceUrl = (raw: string): string => {
+  try {
+    const parsed = new URL(raw);
+    parsed.username = '';
+    parsed.password = '';
+    parsed.search = '';
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return redactSecrets(raw);
+  }
+};
+
 const sourceView = (source: PluginInstallSource): ExtensionPluginSummary['source'] =>
-  source.kind === 'url' ? { kind: 'url', url: source.url } : { kind: source.kind };
+  source.kind === 'url' ? { kind: 'url', url: redactSourceUrl(source.url) } : { kind: source.kind };
 
 /** 设置页标题 / 图标缺省用插件自己的 name / icon */
 const settingsPageView = (
@@ -3353,7 +3370,7 @@ const settingsPageView = (
 
 const updateFields = (update: { version?: string; error?: string } | undefined) => ({
   ...(update?.version ? { availableVersion: update.version } : {}),
-  ...(update?.error ? { updateCheckError: update.error } : {}),
+  ...(update?.error ? { updateCheckError: redactSecrets(update.error) } : {}),
 });
 
 function versionWarnings(next: string, current: string | undefined): string[] {
@@ -3363,7 +3380,7 @@ function versionWarnings(next: string, current: string | undefined): string[] {
 }
 
 const lastErrorField = (lastError: { at: number; message: string } | undefined) =>
-  lastError ? { lastError: { at: lastError.at, message: lastError.message } } : {};
+  lastError ? { lastError: { at: lastError.at, message: redactSecrets(lastError.message) } } : {};
 
 const scheduleKey = (pluginId: string, id: string) => `${pluginId}\n${id}`;
 
