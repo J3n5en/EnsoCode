@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { streamSimple as anthropicStreamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
-import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { AgentWorkerEvent } from '@shared/types/agent';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -341,6 +341,28 @@ describe('SessionSupervisor.completeText：stream 增量', () => {
     ]);
   });
 
+  it('只有 provider 原始事件、还没有正文时也算有响应，不触发空闲超时', async () => {
+    mocks.streamSimple.mockImplementationOnce(
+      (_model: unknown, _context: unknown, options: { onProviderStreamEvent?: () => void }) => ({
+        async *[Symbol.asyncIterator]() {
+          for (let i = 0; i < 3; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            options.onProviderStreamEvent?.();
+          }
+          yield { type: 'text_delta', delta: 'ok', partial: live('ok') };
+        },
+        result: async () => text('ok'),
+      })
+    );
+    supervisor.handleCommand(
+      complete([candidate('slow')], { timeoutMs: 5_000, idleTimeoutMs: 1_000 })
+    );
+    await flush();
+    await vi.advanceTimersByTimeAsync(1_800);
+    await flush();
+    expect(events.at(-1)).toEqual({ type: 'text-completed', requestId: 'btw-1', text: 'ok' });
+  });
+
   it('流式空闲超时会中止候选并报告响应超时', async () => {
     mocks.streamSimple.mockImplementationOnce(hangingStream('hel'));
     supervisor.handleCommand(
@@ -482,6 +504,52 @@ describe('SessionSupervisor.completeText：连通性探测允许没有正文', (
     await flush();
     expect(mocks.completeSimple.mock.calls[0]?.[2]).not.toHaveProperty('reasoning');
     expect(mocks.completeSimple.mock.calls[0]?.[2]).toMatchObject({ maxTokens: 128 });
+  });
+
+  describe('目录标明不能关闭思考的模型', () => {
+    beforeEach(async () => {
+      const runtime = await ModelRuntime.create();
+      runtime.registerProvider('catalog', {
+        api: 'openai-responses',
+        models: [{ id: 'always-thinks', reasoning: true, thinkingLevelMap: { off: null } }],
+      } as never);
+      mocks.completeSimple.mockResolvedValueOnce(text('ok'));
+    });
+
+    const run = async (
+      extra: { reasoningMode?: 'explicit' },
+      overrides: { reasoning?: 'on'; thinkingLevel?: 'high' } = {}
+    ) => {
+      supervisor.handleCommand({
+        type: 'complete-text',
+        requestId: 'forced',
+        systemPrompt: 'sys',
+        userText: 'hi',
+        candidates: [{ ...candidate('always-thinks'), ...overrides }],
+        timeoutMs: 1_000,
+        maxTokens: 128,
+        reasoning: 'off',
+        ...extra,
+      });
+      await flush();
+      return mocks.completeSimple.mock.calls[0]?.[2];
+    };
+
+    it('默认 auto 不额外要求思考，也不放大输出预算', async () => {
+      const options = await run({});
+      expect(options).not.toHaveProperty('reasoning');
+      expect(options).toMatchObject({ maxTokens: 128 });
+    });
+
+    it('explicit off 仍带默认档位', async () => {
+      expect(await run({ reasoningMode: 'explicit' })).toMatchObject({ reasoning: 'medium' });
+    });
+
+    it('用户设了最高思考档时，explicit off 带用户的档位', async () => {
+      expect(
+        await run({ reasoningMode: 'explicit' }, { reasoning: 'on', thinkingLevel: 'high' })
+      ).toMatchObject({ reasoning: 'high' });
+    });
   });
 
   it('候选模型没配推理时不注入推理档位', async () => {

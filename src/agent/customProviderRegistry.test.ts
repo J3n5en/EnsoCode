@@ -1,3 +1,4 @@
+import { streamSimple as openaiStreamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { ModelDirectorySnapshot } from '@shared/modelDirectory';
 import { providerKeyFor } from '@shared/providers/providerKey';
@@ -349,5 +350,59 @@ describe('自定义模型图片默认能力、显式上下文窗口保护与部�
       models?: Array<{ id: string; contextWindow: number }>;
     };
     expect(call?.models?.[0]?.contextWindow).toBe(34_000);
+  });
+});
+
+describe('百炼端点的思考开关', () => {
+  beforeEach(() => resetCustomProviderRegistryForTests());
+
+  /** 注册后不带思考档位发一次请求（标题总结等辅助调用就是这样），返回实际 payload */
+  async function payloadFor(entry: { id: string; thinkingLevel?: 'high' }) {
+    const { runtime, registerProvider } = mockRuntime();
+    runtime.getModels = () =>
+      [
+        { id: 'glm-5.3', off: null },
+        { id: 'qwen3.6-plus', off: undefined },
+      ].map(({ id, off }) => ({
+        id,
+        provider: 'catalog',
+        api: 'openai-completions',
+        baseUrl: 'https://catalog.example/v1',
+        reasoning: true,
+        thinkingLevelMap: { ...(off === null ? { off } : {}), max: 'max' },
+      })) as never;
+    const baseUrl = 'https://dashscope.aliyuncs.com/compatible-mode/v1';
+    registerCustomProviderModels(
+      runtime,
+      { api: 'openai-completions', baseUrl, apiKey: 'sk-fixture' },
+      [entry]
+    );
+    const config = registerProvider.mock.calls.at(-1)?.[1] as { models: object[] };
+    let payload: unknown;
+    await openaiStreamSimple(
+      { ...config.models[0], api: 'openai-completions', provider: 'bailian', baseUrl } as never,
+      { messages: [{ role: 'user', content: 'hi', timestamp: 1 }] },
+      {
+        apiKey: 'sk-fixture',
+        onPayload: (value) => {
+          payload = value;
+          throw new Error('payload captured');
+        },
+      }
+    ).result();
+    return payload;
+  }
+
+  it('可关闭思考的模型发 enable_thinking:false', async () => {
+    expect(await payloadFor({ id: 'qwen3.6-plus' })).toMatchObject({ enable_thinking: false });
+  });
+
+  it.each([
+    ['跟随目录', {}],
+    ['用户设了最高思考档', { thinkingLevel: 'high' as const }],
+  ])('只能思考的模型不发 enable_thinking:false，否则百炼返回 400（%s）', async (_name, extra) => {
+    const payload = await payloadFor({ id: 'glm-5.3', ...extra });
+    expect(payload).toMatchObject({ model: 'glm-5.3' });
+    expect(payload).not.toHaveProperty('enable_thinking');
   });
 });
