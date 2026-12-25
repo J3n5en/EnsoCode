@@ -14,12 +14,14 @@ vi.mock('@platform', () => ({
 import {
   closeMemoryDb,
   configureMemoryDistill,
+  extractTranscriptMessagesFromBranch,
   getMemoryHotSnapshot,
   getMemoryV2Service,
   IDLE_DREAM_CHECK_INTERVAL_MS,
   invokeMemory,
   memoryServiceAlive,
   recallMemoriesForDispatch,
+  resolveTranscriptEntryTimestamp,
   setMemoryChangeListener,
   syncMemoryDistillFromSettings,
 } from './memoryHost';
@@ -143,5 +145,65 @@ describe('memoryHost (Memory v2 in-process)', () => {
       { projectId: 'enso-proj' }
     )) as { hits: unknown[] };
     expect(afterSearch.hits).toEqual([]);
+  });
+
+  it('从会话条目提取源消息 ISO 时间戳（优先条目级 ISO，其次消息级 epoch ms）', () => {
+    expect(resolveTranscriptEntryTimestamp('2026-05-10T08:00:00.000Z', 1, 2)).toBe(
+      '2026-05-10T08:00:00.000Z'
+    );
+    expect(resolveTranscriptEntryTimestamp(undefined, Date.parse('2026-05-11T12:00:00.000Z'))).toBe(
+      '2026-05-11T12:00:00.000Z'
+    );
+    expect(resolveTranscriptEntryTimestamp(undefined, undefined, 'invalid')).toBeUndefined();
+
+    const branch = [
+      {
+        id: 'e1',
+        timestamp: '2026-05-10T10:15:00.000Z',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: 'Deploy tomorrow morning.' }],
+          timestamp: 1,
+        },
+      },
+      {
+        id: 'e2',
+        timestamp: undefined,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Scheduled for tomorrow morning.' }],
+          timestamp: Date.parse('2026-05-10T10:16:00.000Z'),
+        },
+      },
+      {
+        id: 'e3',
+        timestamp: '2026-05-10T10:17:00.000Z',
+        message: {
+          role: 'toolResult',
+          content: [{ type: 'text', text: 'ignored tool output' }],
+        },
+      },
+    ];
+
+    const out = extractTranscriptMessagesFromBranch(
+      branch,
+      (entry: { message: unknown }) => [entry.message],
+      (raw) => raw as { role: string; content: unknown; timestamp?: unknown }
+    );
+
+    expect(out).toEqual([
+      {
+        role: 'user',
+        text: 'Deploy tomorrow morning.',
+        entryId: 'e1',
+        timestamp: '2026-05-10T10:15:00.000Z',
+      },
+      {
+        role: 'assistant',
+        text: 'Scheduled for tomorrow morning.',
+        entryId: 'e2',
+        timestamp: '2026-05-10T10:16:00.000Z',
+      },
+    ]);
   });
 });
