@@ -777,22 +777,47 @@ export default function App() {
   );
   const remoteScreenView = useRemoteScreenView();
   const remoteClient = isRemoteClient();
-  const remoteScreenToggle = remoteClient ? (
-    <button
-      type="button"
-      data-enso="remote-screen-toggle"
-      className={cn(
-        'flex items-center justify-center rounded-md transition-[background-color,color,scale,transform] duration-150 hover:bg-accent/50 active:scale-[0.95] motion-reduce:transition-none motion-reduce:active:scale-100',
-        isMobile ? 'h-9 w-9' : desktopShell ? TOOLBAR_BUTTON : 'h-7 w-7',
-        remoteScreenView !== 'closed' ? 'text-foreground' : 'text-muted-foreground'
-      )}
-      onClick={openScreenLive}
-      aria-label={t('Remote desktop screen')}
-      title={t('Remote desktop screen')}
-    >
-      <Monitor className="h-4 w-4" />
-    </button>
-  ) : null;
+  const [remoteScreenSupported, setRemoteScreenSupported] = useState(remoteClient);
+  useEffect(() => {
+    if (!remoteClient) {
+      setRemoteScreenSupported(false);
+      return;
+    }
+    const remoteScreenApi = window.electronAPI?.remoteScreen;
+    if (!remoteScreenApi) {
+      setRemoteScreenSupported(false);
+      return;
+    }
+    let cancelled = false;
+    void remoteScreenApi
+      .listSources()
+      .then((list) => {
+        if (!cancelled) setRemoteScreenSupported(list?.supported !== false);
+      })
+      .catch(() => {
+        if (!cancelled) setRemoteScreenSupported(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [remoteClient]);
+  const remoteScreenToggle =
+    remoteClient && remoteScreenSupported ? (
+      <button
+        type="button"
+        data-enso="remote-screen-toggle"
+        className={cn(
+          'flex items-center justify-center rounded-md transition-[background-color,color,scale,transform] duration-150 hover:bg-accent/50 active:scale-[0.95] motion-reduce:transition-none motion-reduce:active:scale-100',
+          isMobile ? 'h-9 w-9' : 'h-7 w-7',
+          remoteScreenView !== 'closed' ? 'text-foreground' : 'text-muted-foreground'
+        )}
+        onClick={openScreenLive}
+        aria-label={t('Remote desktop screen')}
+        title={t('Remote desktop screen')}
+      >
+        <Monitor className="h-4 w-4" />
+      </button>
+    ) : null;
   const panelActions = (
     <>
       {remoteScreenToggle}
@@ -800,8 +825,20 @@ export default function App() {
       {sideToggle}
     </>
   );
-  // 桌面外壳：右侧面板开关在窗口顶栏（面板升进顶栏时由面板 tab 条右端接管），卡片顶栏只留铺满开关
-  const shellChrome: ShellChrome | null = desktopShell ? { trailing: chatWideToggle } : null;
+  // 桌面外壳：右侧面板开关在窗口顶栏（面板升进顶栏时由面板 tab 条右端接管），
+  // 卡片顶栏放铺满开关与远程控屏按钮，避免与顶栏右侧面板折叠按钮重叠
+  const shellChrome: ShellChrome | null = desktopShell
+    ? {
+        trailing: remoteScreenToggle ? (
+          <div className="flex items-center gap-0.5">
+            {remoteScreenToggle}
+            {chatWideToggle}
+          </div>
+        ) : (
+          chatWideToggle
+        ),
+      }
+    : null;
 
   return (
     <div
@@ -875,18 +912,13 @@ export default function App() {
             desktopShell && (chromeKind === 'mac' || chromeKind === 'web') && 'pr-4'
           )}
           actions={
-            settingsOpen ? undefined : desktopShell ? (
-              sideInTitleRow ? (
-                remoteScreenToggle
-              ) : (
-                <>
-                  {remoteScreenToggle}
-                  {sideToggle}
-                </>
-              )
-            ) : (
-              panelActions
-            )
+            settingsOpen
+              ? undefined
+              : desktopShell
+                ? sideInTitleRow
+                  ? undefined
+                  : sideToggle
+                : panelActions
           }
         />
       ) : (

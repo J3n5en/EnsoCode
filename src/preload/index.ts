@@ -25,12 +25,14 @@ import type {
   RemoteScreenEvent,
   RemoteScreenFrame,
   RemoteScreenInputCommand,
+  RemoteScreenQualityOptions,
   RemoteScreenSignalToHost,
   RemoteScreenSimpleResult,
   RemoteScreenSourceList,
   RemoteScreenStartOptions,
   RemoteScreenStartResult,
   RemoteScreenSwitchResult,
+  RemoteScreenUpdateOptionsResult,
 } from '@shared/computer/remoteScreen';
 import type { DropShelfDelivery } from '@shared/dropShelf';
 import type { ElevationRequestView } from '@shared/elevation';
@@ -2648,6 +2650,11 @@ const electronAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_STOP, sessionId),
     switchSource: (sessionId: string, sourceId: string): Promise<RemoteScreenSwitchResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_SWITCH_SOURCE, sessionId, sourceId),
+    updateOptions: (
+      sessionId: string,
+      opts: Partial<RemoteScreenQualityOptions>
+    ): Promise<RemoteScreenUpdateOptionsResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_UPDATE_OPTIONS, sessionId, opts),
     ack: (sessionId: string, seq: number): void => {
       ipcRenderer.send(IPC_CHANNELS.REMOTE_SCREEN_ACK, sessionId, seq);
     },

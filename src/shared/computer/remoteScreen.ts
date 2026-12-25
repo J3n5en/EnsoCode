@@ -4,23 +4,24 @@ export type RemoteScreenModifier = (typeof REMOTE_SCREEN_MODIFIERS)[number];
 const MODIFIER_SET: ReadonlySet<string> = new Set(REMOTE_SCREEN_MODIFIERS);
 
 export const REMOTE_SCREEN_DEFAULTS = {
-  maxWidth: 1280,
-  maxHeight: 800,
-  fps: 8,
-  quality: 68,
+  maxWidth: 1920,
+  maxHeight: 1200,
+  fps: 15,
+  quality: 82,
   idleTimeoutMs: 5 * 60_000,
 } as const;
 
 export const REMOTE_SCREEN_LIMITS = {
   minWidth: 320,
-  maxWidth: 2560,
+  maxWidth: 3840,
   minHeight: 240,
-  maxHeight: 1600,
+  maxHeight: 2400,
   minFps: 1,
-  maxFps: 15,
+  maxFps: 60,
   minQuality: 20,
   maxQuality: 95,
   maxTextChars: 2000,
+  maxClipboardChars: 65_536,
   maxKeyChars: 32,
   maxDragPoints: 64,
   maxSourceIdChars: 256,
@@ -29,6 +30,25 @@ export const REMOTE_SCREEN_LIMITS = {
   maxIceCandidateChars: 4096,
   maxIceServers: 8,
 } as const;
+
+export interface RemoteScreenQualityOptions {
+  maxWidth: number;
+  maxHeight: number;
+  fps: number;
+  quality: number;
+}
+
+export interface RemoteScreenQualityPreset extends RemoteScreenQualityOptions {
+  id: 'eco' | 'balanced' | 'hd' | 'ultra';
+  label: string;
+}
+
+export const REMOTE_SCREEN_QUALITY_PRESETS: readonly RemoteScreenQualityPreset[] = [
+  { id: 'eco', label: 'Eco', maxWidth: 1280, maxHeight: 800, fps: 10, quality: 70 },
+  { id: 'balanced', label: 'Balanced', maxWidth: 1920, maxHeight: 1200, fps: 15, quality: 82 },
+  { id: 'hd', label: 'HD', maxWidth: 2560, maxHeight: 1600, fps: 24, quality: 90 },
+  { id: 'ultra', label: 'Ultra', maxWidth: 3840, maxHeight: 2160, fps: 30, quality: 94 },
+] as const;
 
 export interface RemoteScreenDisplay {
   kind: 'display';
@@ -60,6 +80,7 @@ export interface RemoteScreenWindow {
 export type RemoteScreenSource = RemoteScreenDisplay | RemoteScreenWindow;
 
 export interface RemoteScreenSourceList {
+  supported?: boolean;
   enabled: boolean;
   platform: string;
   permissionGranted: boolean;
@@ -98,7 +119,14 @@ export type RemoteScreenStartResult =
     }
   | {
       ok: false;
-      code: 'disabled' | 'permission-denied' | 'source-not-found' | 'busy' | 'invalid' | 'error';
+      code:
+        | 'disabled'
+        | 'permission-denied'
+        | 'source-not-found'
+        | 'busy'
+        | 'invalid'
+        | 'unsupported'
+        | 'error';
       error: string;
     };
 
@@ -113,6 +141,25 @@ export type RemoteScreenSwitchResult =
       ok: false;
       error: string;
     };
+
+export type RemoteScreenUpdateOptionsResult =
+  | {
+      ok: true;
+      width: number;
+      height: number;
+      fps: number;
+      quality: number;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export type RemoteScreenScaleMode = 'fit' | 'fill' | 'original';
+
+export type RemoteScreenClipboardReadResult =
+  | { ok: true; text: string }
+  | { ok: false; error: string };
 
 export type RemoteScreenSimpleResult = { ok: true } | { ok: false; error: string };
 
@@ -180,6 +227,14 @@ export type RemoteScreenEvent =
       kind: 'webrtc-downgrade';
       sessionId: string;
       reason: string;
+    }
+  | {
+      kind: 'pulse';
+      sessionId: string;
+      mode: 'jpeg' | 'webrtc';
+      jpegSeq: number;
+      videoFrames: number;
+      ts: number;
     };
 
 export interface RemoteScreenIceServer {
@@ -227,7 +282,8 @@ export type RemoteScreenInputCommand =
     }
   | { kind: 'scroll'; fx: number; fy: number; dx: number; dy: number }
   | { kind: 'text'; text: string }
-  | { kind: 'key'; key: string; modifiers?: RemoteScreenModifier[] };
+  | { kind: 'key'; key: string; modifiers?: RemoteScreenModifier[] }
+  | { kind: 'clipboardPaste'; text: string; paste?: boolean };
 
 export interface SourceRect {
   x: number;
@@ -340,6 +396,44 @@ export function parseRemoteScreenStartOptions(input: unknown): NormalizedStartOp
   };
 }
 
+export function parseRemoteScreenQualityOptions(
+  input: unknown,
+  fallback: RemoteScreenQualityOptions = REMOTE_SCREEN_DEFAULTS
+): RemoteScreenQualityOptions | null {
+  if (!isRecord(input)) return null;
+  const parseBoundedInt = (raw: unknown, def: number, min: number, max: number): number | null => {
+    if (raw === undefined) return def;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
+    return Math.round(clampNumber(raw, min, max));
+  };
+  const maxWidth = parseBoundedInt(
+    input.maxWidth,
+    fallback.maxWidth,
+    REMOTE_SCREEN_LIMITS.minWidth,
+    REMOTE_SCREEN_LIMITS.maxWidth
+  );
+  const maxHeight = parseBoundedInt(
+    input.maxHeight,
+    fallback.maxHeight,
+    REMOTE_SCREEN_LIMITS.minHeight,
+    REMOTE_SCREEN_LIMITS.maxHeight
+  );
+  const fps = parseBoundedInt(
+    input.fps,
+    fallback.fps,
+    REMOTE_SCREEN_LIMITS.minFps,
+    REMOTE_SCREEN_LIMITS.maxFps
+  );
+  const quality = parseBoundedInt(
+    input.quality,
+    fallback.quality,
+    REMOTE_SCREEN_LIMITS.minQuality,
+    REMOTE_SCREEN_LIMITS.maxQuality
+  );
+  if (maxWidth === null || maxHeight === null || fps === null || quality === null) return null;
+  return { maxWidth, maxHeight, fps, quality };
+}
+
 export function parseRemoteScreenAck(
   sessionId: unknown,
   seq: unknown
@@ -431,6 +525,19 @@ export function parseRemoteScreenInputCommand(input: unknown): RemoteScreenInput
       const modifiers = parseModifiers(input.modifiers);
       if (modifiers === null) return null;
       return modifiers ? { kind: 'key', key, modifiers } : { kind: 'key', key };
+    }
+    case 'clipboardPaste': {
+      if (
+        typeof input.text !== 'string' ||
+        input.text.length === 0 ||
+        input.text.length > REMOTE_SCREEN_LIMITS.maxClipboardChars
+      ) {
+        return null;
+      }
+      if (input.paste !== undefined && typeof input.paste !== 'boolean') return null;
+      return input.paste !== undefined
+        ? { kind: 'clipboardPaste', text: input.text, paste: input.paste }
+        : { kind: 'clipboardPaste', text: input.text };
     }
     default:
       return null;

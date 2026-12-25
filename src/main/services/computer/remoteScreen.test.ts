@@ -95,6 +95,7 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
   let permissionGranted = true;
   let bannerDisconnect: (() => void) | null = null;
   let bannerVisible = false;
+  const bannerIgnoreCalls: boolean[] = [];
   const leases = new LeaseTable({ waitMs: 50 });
   const { backend, calls } = makeFakeBackend();
 
@@ -102,6 +103,7 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
   const driver: CaptureDriver = {
     start: vi.fn(async (_params: CaptureStartParams) => undefined),
     switchSource: vi.fn(async () => undefined),
+    updateOptions: vi.fn(async () => undefined),
     ack: vi.fn(),
     requestWebRtcOffer: vi.fn(async () => undefined),
     setWebRtcAnswer: vi.fn(async () => undefined),
@@ -135,6 +137,9 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
       hide() {
         bannerVisible = false;
         bannerDisconnect = null;
+      },
+      setIgnoreMouseEvents(ignore: boolean) {
+        bannerIgnoreCalls.push(ignore);
       },
       dispose() {
         bannerVisible = false;
@@ -170,6 +175,7 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
       permissionGranted = v;
     },
     getBannerVisible: () => bannerVisible,
+    bannerIgnoreCalls,
     clickBannerDisconnect: () => bannerDisconnect?.(),
     getDriverCallbacks: () => driverCallbacks,
   };
@@ -755,5 +761,42 @@ describe('RemoteScreenController', () => {
     });
     expect(res.ok).toBe(true);
     expect(h.calls.filter((call) => call.method === 'click')).toHaveLength(1);
+  });
+
+  it('temporarily passes pointer events through the remote screen banner and restores mouse hits after delivery', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness();
+      const started = await h.controller.start(4, DEFAULT_START, h.sink);
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+
+      await h.controller.input(4, started.sessionId, { kind: 'tap', fx: 0.5, fy: 0.02 });
+      expect(h.bannerIgnoreCalls).toEqual([true]);
+
+      await vi.advanceTimersByTimeAsync(60);
+      expect(h.bannerIgnoreCalls).toEqual([true, false]);
+
+      // Non-pointer input (text/key) does not toggle banner mouse passthrough
+      await h.controller.input(4, started.sessionId, { kind: 'text', text: 'hi' });
+      expect(h.bannerIgnoreCalls).toEqual([true, false]);
+
+      // Live resolution / FPS / quality update forwards to capture driver
+      const updated = await h.controller.updateOptions(4, started.sessionId, {
+        maxWidth: 2560,
+        maxHeight: 1600,
+        fps: 30,
+        quality: 90,
+      });
+      expect(updated).toEqual({ ok: true, width: 1920, height: 1080, fps: 30, quality: 90 });
+      expect(h.driver.updateOptions).toHaveBeenCalledWith({
+        maxWidth: 2560,
+        maxHeight: 1600,
+        fps: 30,
+        quality: 90,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

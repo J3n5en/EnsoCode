@@ -1412,6 +1412,9 @@ export const IPC_PRODUCT_COVERAGE = {
   REMOTE_SCREEN_START: excluded('Remote screen live streaming session lifecycle.'),
   REMOTE_SCREEN_STOP: excluded('Remote screen live streaming session lifecycle.'),
   REMOTE_SCREEN_SWITCH_SOURCE: excluded('Remote screen live display/window source switching.'),
+  REMOTE_SCREEN_UPDATE_OPTIONS: excluded(
+    'Remote screen live resolution, frame rate, and quality adjustment.'
+  ),
   REMOTE_SCREEN_ACK: excluded('Remote screen JPEG frame flow-control acknowledgement.'),
   REMOTE_SCREEN_INPUT: excluded('Remote screen normalized pointer and keyboard control.'),
   REMOTE_SCREEN_SIGNAL: excluded('Remote screen WebRTC signaling channel.'),

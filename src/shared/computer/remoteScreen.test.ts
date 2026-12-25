@@ -7,6 +7,7 @@ import {
   normalizedToContainPosition,
   parseRemoteScreenAck,
   parseRemoteScreenInputCommand,
+  parseRemoteScreenQualityOptions,
   parseRemoteScreenSignal,
   parseRemoteScreenStartOptions,
   REMOTE_SCREEN_DEFAULTS,
@@ -29,7 +30,7 @@ describe('remoteScreen shared protocol', () => {
         sourceId: 'display:1',
         maxWidth: 9999,
         maxHeight: 100,
-        fps: 60,
+        fps: 120,
         quality: 10,
         preferWebRtc: false,
       })
@@ -40,6 +41,16 @@ describe('remoteScreen shared protocol', () => {
       fps: REMOTE_SCREEN_LIMITS.maxFps,
       quality: REMOTE_SCREEN_LIMITS.minQuality,
       preferWebRtc: false,
+    });
+
+    expect(
+      parseRemoteScreenQualityOptions({ maxWidth: 2560, maxHeight: 1600, fps: 30, quality: 90 })
+    ).toEqual({ maxWidth: 2560, maxHeight: 1600, fps: 30, quality: 90 });
+    expect(parseRemoteScreenQualityOptions({ fps: 999 })).toEqual({
+      maxWidth: REMOTE_SCREEN_DEFAULTS.maxWidth,
+      maxHeight: REMOTE_SCREEN_DEFAULTS.maxHeight,
+      fps: REMOTE_SCREEN_LIMITS.maxFps,
+      quality: REMOTE_SCREEN_DEFAULTS.quality,
     });
 
     expect(parseRemoteScreenStartOptions(null)).toBeNull();

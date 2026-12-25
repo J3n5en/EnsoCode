@@ -143,6 +143,7 @@ async function load(): Promise<MacosNative | null> {
   const procPidPath = libSystem.func('proc_pidpath', 'int', ['int', 'void *', 'uint32']);
 
   const CGPoint = koffi.struct('CGPoint', { x: 'double', y: 'double' });
+  const CGEventSourceCreate = cg.func('CGEventSourceCreate', 'void *', ['int32']);
   const CGEventCreateMouseEvent = cg.func('CGEventCreateMouseEvent', 'void *', [
     'void *',
     'uint32',
@@ -303,6 +304,7 @@ async function load(): Promise<MacosNative | null> {
   const kCGWindowListOptionOnScreenOnly = 1;
   const kCGWindowListExcludeDesktopElements = 16;
   const kCGHIDEventTap = 0;
+  const kCGEventSourceStateHIDSystemState = 1;
   const kCGEventMouseMoved = 5;
   const kCGMouseButtonLeft = 0;
   const LEFT = macMouseButton('left');
@@ -314,22 +316,27 @@ async function load(): Promise<MacosNative | null> {
     pid?: number,
     extra?: { button?: number; clickState?: number; flags?: number }
   ) => {
-    const event = CGEventCreateMouseEvent(
-      null,
-      type,
-      { x, y },
-      extra?.button ?? kCGMouseButtonLeft
-    );
-    if (!event) throw new Error('CGEventCreateMouseEvent failed');
+    const source = CGEventSourceCreate(kCGEventSourceStateHIDSystemState) || null;
     try {
-      if (extra?.clickState) {
-        CGEventSetIntegerValueField(event, kCGMouseEventClickState, extra.clickState);
+      const event = CGEventCreateMouseEvent(
+        source,
+        type,
+        { x, y },
+        extra?.button ?? kCGMouseButtonLeft
+      );
+      if (!event) throw new Error('CGEventCreateMouseEvent failed');
+      try {
+        if (extra?.clickState) {
+          CGEventSetIntegerValueField(event, kCGMouseEventClickState, extra.clickState);
+        }
+        if (extra?.flags !== undefined) CGEventSetFlags(event, extra.flags);
+        if (typeof pid === 'number' && pid > 0) CGEventPostToPid(pid, event);
+        else CGEventPost(kCGHIDEventTap, event);
+      } finally {
+        CFRelease(event);
       }
-      if (extra?.flags) CGEventSetFlags(event, extra.flags);
-      if (typeof pid === 'number' && pid > 0) CGEventPostToPid(pid, event);
-      else CGEventPost(kCGHIDEventTap, event);
     } finally {
-      CFRelease(event);
+      if (source) CFRelease(source);
     }
   };
 
@@ -767,10 +774,13 @@ async function load(): Promise<MacosNative | null> {
       const count = macClickCount(opts?.count);
       const flags = macModifierFlags(opts?.modifiers);
       postMouse(kCGEventMouseMoved, x, y, pid, { flags });
+      await sleep(16);
       for (let clickState = 1; clickState <= count; clickState++) {
         const extra = { button: button.button, clickState, flags };
         postMouse(button.down, x, y, pid, extra);
+        await sleep(32);
         postMouse(button.up, x, y, pid, extra);
+        if (clickState < count) await sleep(45);
       }
     },
     skyAvailable: () => sky !== null,
@@ -931,16 +941,31 @@ async function load(): Promise<MacosNative | null> {
     },
     async drag(points) {
       if (points.length === 0) return;
-      postMouse(kCGEventMouseMoved, points[0].x, points[0].y);
-      postMouse(LEFT.down, points[0].x, points[0].y);
+      postMouse(kCGEventMouseMoved, points[0].x, points[0].y, undefined, { flags: 0 });
+      await sleep(12);
+      postMouse(LEFT.down, points[0].x, points[0].y, undefined, {
+        button: LEFT.button,
+        clickState: 1,
+        flags: 0,
+      });
+      await sleep(16);
       let last = points[0];
       try {
         for (const point of points.slice(1)) {
-          postMouse(LEFT.dragged, point.x, point.y);
+          postMouse(LEFT.dragged, point.x, point.y, undefined, {
+            button: LEFT.button,
+            clickState: 1,
+            flags: 0,
+          });
           last = point;
+          await sleep(8);
         }
       } finally {
-        postMouse(LEFT.up, last.x, last.y);
+        postMouse(LEFT.up, last.x, last.y, undefined, {
+          button: LEFT.button,
+          clickState: 1,
+          flags: 0,
+        });
       }
     },
     async scroll(x, y, dx, dy) {

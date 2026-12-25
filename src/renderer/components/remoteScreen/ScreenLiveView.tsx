@@ -2,11 +2,15 @@ import {
   clamp01,
   clientPointToNormalizedContain,
   normalizedToContainPosition,
+  parseRemoteScreenQualityOptions,
+  REMOTE_SCREEN_DEFAULTS,
+  REMOTE_SCREEN_QUALITY_PRESETS,
   type RemoteScreenEvent,
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
   type RemoteScreenMode,
   type RemoteScreenModifier,
+  type RemoteScreenQualityOptions,
   type RemoteScreenSource,
   type RemoteScreenSourceList,
 } from '@shared/computer/remoteScreen';
@@ -73,6 +77,45 @@ const MOVE_THROTTLE_MS = 45;
 const SCROLL_THROTTLE_MS = 45;
 const WEBRTC_CONNECT_MS = 8_000;
 const WEBRTC_KEEPALIVE_MS = 30_000;
+const QUALITY_STORAGE_KEY = 'enso-remote-screen-quality';
+
+const RESOLUTION_CHOICES: ReadonlyArray<{ label: string; maxWidth: number; maxHeight: number }> = [
+  { label: '720p', maxWidth: 1280, maxHeight: 800 },
+  { label: '1080p', maxWidth: 1920, maxHeight: 1200 },
+  { label: '2K', maxWidth: 2560, maxHeight: 1600 },
+  { label: '4K', maxWidth: 3840, maxHeight: 2160 },
+];
+const FPS_CHOICES = [8, 15, 24, 30, 60] as const;
+const JPEG_QUALITY_CHOICES = [68, 82, 92] as const;
+
+function loadStoredQuality(): RemoteScreenQualityOptions {
+  const fallback: RemoteScreenQualityOptions = {
+    maxWidth: REMOTE_SCREEN_DEFAULTS.maxWidth,
+    maxHeight: REMOTE_SCREEN_DEFAULTS.maxHeight,
+    fps: REMOTE_SCREEN_DEFAULTS.fps,
+    quality: REMOTE_SCREEN_DEFAULTS.quality,
+  };
+  try {
+    const raw = localStorage.getItem(QUALITY_STORAGE_KEY);
+    if (!raw) return fallback;
+    return parseRemoteScreenQualityOptions(JSON.parse(raw), fallback) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveStoredQuality(opts: RemoteScreenQualityOptions): void {
+  try {
+    localStorage.setItem(QUALITY_STORAGE_KEY, JSON.stringify(opts));
+  } catch {}
+}
+
+function resolutionShortLabel(maxWidth: number): string {
+  if (maxWidth >= 3200) return '4K';
+  if (maxWidth >= 2200) return '2K';
+  if (maxWidth >= 1600) return '1080p';
+  return '720p';
+}
 
 const MODIFIER_BUTTONS: Array<{ id: RemoteScreenModifier; label: string }> = [
   { id: 'cmd', label: 'Cmd' },
@@ -101,8 +144,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   // Interactive mobile control states
   const [trackpadMode, setTrackpadMode] = useState(false);
   const [cursor, setCursor] = useState<{ fx: number; fy: number }>({ fx: 0.5, fy: 0.5 });
+  const cursorRef = useRef<{ fx: number; fy: number }>({ fx: 0.5, fy: 0.5 });
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [qualityOpen, setQualityOpen] = useState(false);
+  const [qualityOpts, setQualityOpts] = useState<RemoteScreenQualityOptions>(loadStoredQuality);
+  const qualityOptsRef = useRef<RemoteScreenQualityOptions>(qualityOpts);
+  qualityOptsRef.current = qualityOpts;
   const [modifiers, setModifiers] = useState<RemoteScreenModifier[]>([]);
   const [textDraft, setTextDraft] = useState('');
   const [tapFeedback, setTapFeedback] = useState<TapFeedback | null>(null);
@@ -148,7 +196,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     (command: RemoteScreenInputCommand) => {
       const sid = sessionIdRef.current;
       if (!sid || !api) return;
-      void api.input(sid, command).catch(() => undefined);
+      void api
+        .input(sid, command)
+        .then((res) => {
+          if (res && !res.ok) {
+            console.warn('[remote-screen] input rejected:', command.kind, res.error);
+          }
+        })
+        .catch(() => undefined);
     },
     [api]
   );
@@ -330,13 +385,18 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   );
 
   const refreshSources = useCallback(async () => {
-    if (!api) return null;
+    if (!api) return { ok: false as const, unsupported: true };
     try {
       const list = await api.listSources();
       if (mountedRef.current) setSources(list);
-      return list;
-    } catch {
-      return null;
+      if (list.supported === false) {
+        return { ok: false as const, unsupported: true };
+      }
+      return { ok: true as const, list };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const unsupported = /no handler registered/i.test(msg);
+      return { ok: false as const, unsupported, error: msg };
     }
   }, [api]);
 
@@ -357,24 +417,35 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         await api.stop(prev).catch(() => undefined);
       }
 
-      const list = await refreshSources();
+      const listed = await refreshSources();
       if (!mountedRef.current) return;
-      if (list && !list.enabled) {
+      if (!listed.ok) {
+        setPhase('error');
+        setErrorMessage(
+          listed.unsupported
+            ? t('Remote screen control is only available on the desktop app.')
+            : (listed.error ?? t('Remote screen streaming is unavailable on this host.'))
+        );
+        return;
+      }
+      const list = listed.list;
+      if (!list.enabled) {
         setPhase('disabled');
         return;
       }
-      if (list && !list.permissionGranted) {
+      if (!list.permissionGranted) {
         setPhase('permission-denied');
         return;
       }
 
       try {
+        const q = qualityOptsRef.current;
         const res = await api.start({
           sourceId: requestedSourceId ?? activeSourceId ?? 'primary',
-          maxWidth: 1280,
-          maxHeight: 800,
-          fps: 8,
-          quality: 68,
+          maxWidth: q.maxWidth,
+          maxHeight: q.maxHeight,
+          fps: q.fps,
+          quality: q.quality,
           preferWebRtc: true,
         });
         if (!mountedRef.current) {
@@ -384,7 +455,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         if (!res.ok) {
           if (res.code === 'disabled') setPhase('disabled');
           else if (res.code === 'permission-denied') setPhase('permission-denied');
-          else {
+          else if (res.code === 'unsupported') {
+            setPhase('error');
+            setErrorMessage(t('Remote screen control is only available on the desktop app.'));
+          } else {
             setPhase('error');
             setErrorMessage(res.error);
           }
@@ -521,6 +595,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         case 'error':
           setErrorMessage(ev.message);
           return;
+        case 'pulse':
+          return;
       }
     });
 
@@ -574,6 +650,25 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       }
     },
     [api, connect]
+  );
+
+  const handleApplyQuality = useCallback(
+    async (patch: Partial<RemoteScreenQualityOptions>) => {
+      const next: RemoteScreenQualityOptions = {
+        ...qualityOptsRef.current,
+        ...patch,
+      };
+      qualityOptsRef.current = next;
+      setQualityOpts(next);
+      saveStoredQuality(next);
+      const sid = sessionIdRef.current;
+      if (!sid || !api?.updateOptions) return;
+      const res = await api.updateOptions(sid, next).catch(() => null);
+      if (res?.ok && mountedRef.current) {
+        setFrameSize({ width: res.width, height: res.height });
+      }
+    },
+    [api]
   );
 
   const toggleModifier = useCallback((mod: RemoteScreenModifier) => {
@@ -634,7 +729,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const handleStagePointerDown = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
-      if (phase !== 'live' || switcherOpen) return;
+      if (phase !== 'live' || switcherOpen || qualityOpen) return;
       if (ev.button === 2) {
         const mapped = mapPointer(ev.clientX, ev.clientY);
         if (mapped.inside) {
@@ -648,12 +743,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         }
         return;
       }
-      ev.currentTarget.setPointerCapture?.(ev.pointerId);
+      try {
+        ev.currentTarget.setPointerCapture?.(ev.pointerId);
+      } catch {}
       const mapped = mapPointer(ev.clientX, ev.clientY);
       if (!trackpadMode && !mapped.inside) return;
 
-      const startFx = trackpadMode ? cursor.fx : mapped.fx;
-      const startFy = trackpadMode ? cursor.fy : mapped.fy;
+      const startFx = trackpadMode ? cursorRef.current.fx : mapped.fx;
+      const startFy = trackpadMode ? cursorRef.current.fy : mapped.fy;
 
       clearPointerState();
       const timer = setTimeout(() => {
@@ -686,14 +783,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     },
     [
       clearPointerState,
-      cursor.fx,
-      cursor.fy,
       mapPointer,
       modifiers,
       phase,
       sendInput,
       showRipple,
       switcherOpen,
+      qualityOpen,
       trackpadMode,
     ]
   );
@@ -720,15 +816,17 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         const dy = ((ev.clientY - cur.lastY) / h) * 1.4;
         cur.lastX = ev.clientX;
         cur.lastY = ev.clientY;
-        setCursor((prev) => {
-          const next = { fx: clamp01(prev.fx + dx), fy: clamp01(prev.fy + dy) };
-          const now = Date.now();
-          if (now - lastMoveSentRef.current >= MOVE_THROTTLE_MS) {
-            lastMoveSentRef.current = now;
-            sendInput({ kind: 'move', fx: next.fx, fy: next.fy });
-          }
-          return next;
-        });
+        const next = {
+          fx: clamp01(cursorRef.current.fx + dx),
+          fy: clamp01(cursorRef.current.fy + dy),
+        };
+        cursorRef.current = next;
+        setCursor(next);
+        const now = Date.now();
+        if (now - lastMoveSentRef.current >= MOVE_THROTTLE_MS) {
+          lastMoveSentRef.current = now;
+          sendInput({ kind: 'move', fx: next.fx, fy: next.fy });
+        }
       } else {
         const mapped = mapPointer(ev.clientX, ev.clientY);
         cur.lastX = ev.clientX;
@@ -751,7 +849,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (cur.longPressed) return;
 
       if (cur.moved) {
-        if (!trackpadMode) {
+        if (trackpadMode) {
+          sendInput({ kind: 'move', fx: cursorRef.current.fx, fy: cursorRef.current.fy });
+        } else {
           const mapped = mapPointer(ev.clientX, ev.clientY);
           const pts =
             cur.points.length >= 2
@@ -772,8 +872,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         return;
       }
 
-      const fx = trackpadMode ? cursor.fx : cur.startFx;
-      const fy = trackpadMode ? cursor.fy : cur.startFy;
+      const fx = trackpadMode ? cursorRef.current.fx : cur.startFx;
+      const fy = trackpadMode ? cursorRef.current.fy : cur.startFy;
       const now = Date.now();
       const prevTap = lastTapRef.current;
       const isDouble =
@@ -801,16 +901,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       showRipple(fx, fy, 'tap');
       if (modifiers.length > 0) setModifiers([]);
     },
-    [
-      clearPointerState,
-      cursor.fx,
-      cursor.fy,
-      mapPointer,
-      modifiers,
-      sendInput,
-      showRipple,
-      trackpadMode,
-    ]
+    [clearPointerState, mapPointer, modifiers, sendInput, showRipple, trackpadMode]
   );
 
   const handleScrollPointerDown = useCallback((ev: ReactPointerEvent<HTMLDivElement>) => {
@@ -936,6 +1027,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             data-enso="screen-source-orb"
             onClick={() => {
               void refreshSources();
+              setQualityOpen(false);
               setSwitcherOpen((v) => !v);
             }}
             className="flex min-w-0 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/15"
@@ -959,6 +1051,24 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
           {/* Controls */}
           <div className="flex items-center gap-1">
+            <button
+              type="button"
+              data-enso="screen-quality-toggle"
+              onClick={() => {
+                setSwitcherOpen(false);
+                setQualityOpen((v) => !v);
+              }}
+              className={cn(
+                'flex h-8 items-center gap-1 rounded-md px-2 font-mono text-[11px] transition-colors',
+                qualityOpen
+                  ? 'bg-sky-500 text-white'
+                  : 'bg-white/10 text-white/85 hover:bg-white/15'
+              )}
+              aria-label={t('Stream quality')}
+              title={t('Stream quality')}
+            >
+              {resolutionShortLabel(qualityOpts.maxWidth)}·{qualityOpts.fps}
+            </button>
             <button
               type="button"
               data-enso="screen-trackpad-toggle"
@@ -1167,6 +1277,130 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                 </button>
               </>
             )}
+          </div>
+        )}
+
+        {/* Quality & FPS picker sheet */}
+        {!minimized && qualityOpen && (
+          <div
+            data-enso="screen-quality-picker"
+            onPointerDown={(ev) => ev.stopPropagation()}
+            className="absolute top-2 right-2 z-20 w-72 rounded-xl border border-white/15 bg-neutral-950/95 p-3 shadow-2xl backdrop-blur"
+          >
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-xs font-semibold text-white/85">{t('Stream quality')}</span>
+              <span className="font-mono text-[10px] text-white/50">
+                {qualityOpts.maxWidth}×{qualityOpts.maxHeight} · {qualityOpts.fps}fps ·{' '}
+                {qualityOpts.quality}%
+              </span>
+            </div>
+            <div className="mb-2.5 grid grid-cols-4 gap-1">
+              {REMOTE_SCREEN_QUALITY_PRESETS.map((preset) => {
+                const active =
+                  qualityOpts.maxWidth === preset.maxWidth &&
+                  qualityOpts.fps === preset.fps &&
+                  qualityOpts.quality === preset.quality;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    data-enso={`screen-preset-${preset.id}`}
+                    onClick={() =>
+                      void handleApplyQuality({
+                        maxWidth: preset.maxWidth,
+                        maxHeight: preset.maxHeight,
+                        fps: preset.fps,
+                        quality: preset.quality,
+                      })
+                    }
+                    className={cn(
+                      'rounded-md px-1.5 py-1.5 text-center text-[11px] font-medium transition-colors',
+                      active
+                        ? 'bg-sky-500 text-white'
+                        : 'bg-white/10 text-white/80 hover:bg-white/15'
+                    )}
+                  >
+                    {t(preset.label)}
+                  </button>
+                );
+              })}
+            </div>
+            <div className="space-y-2 border-t border-white/10 pt-2">
+              <div>
+                <p className="mb-1 text-[10px] font-medium text-white/55">{t('Resolution')}</p>
+                <div className="grid grid-cols-4 gap-1">
+                  {RESOLUTION_CHOICES.map((res) => {
+                    const active = qualityOpts.maxWidth === res.maxWidth;
+                    return (
+                      <button
+                        key={res.label}
+                        type="button"
+                        onClick={() =>
+                          void handleApplyQuality({
+                            maxWidth: res.maxWidth,
+                            maxHeight: res.maxHeight,
+                          })
+                        }
+                        className={cn(
+                          'rounded py-1 font-mono text-[11px] transition-colors',
+                          active
+                            ? 'bg-sky-500/80 text-white'
+                            : 'bg-white/10 text-white/80 hover:bg-white/15'
+                        )}
+                      >
+                        {res.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div>
+                <p className="mb-1 text-[10px] font-medium text-white/55">{t('Frame rate')}</p>
+                <div className="grid grid-cols-5 gap-1">
+                  {FPS_CHOICES.map((fps) => {
+                    const active = qualityOpts.fps === fps;
+                    return (
+                      <button
+                        key={fps}
+                        type="button"
+                        onClick={() => void handleApplyQuality({ fps })}
+                        className={cn(
+                          'rounded py-1 font-mono text-[11px] transition-colors',
+                          active
+                            ? 'bg-sky-500/80 text-white'
+                            : 'bg-white/10 text-white/80 hover:bg-white/15'
+                        )}
+                      >
+                        {fps}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div>
+                <p className="mb-1 text-[10px] font-medium text-white/55">{t('JPEG quality')}</p>
+                <div className="grid grid-cols-3 gap-1">
+                  {JPEG_QUALITY_CHOICES.map((q) => {
+                    const active = qualityOpts.quality === q;
+                    return (
+                      <button
+                        key={q}
+                        type="button"
+                        onClick={() => void handleApplyQuality({ quality: q })}
+                        className={cn(
+                          'rounded py-1 font-mono text-[11px] transition-colors',
+                          active
+                            ? 'bg-sky-500/80 text-white'
+                            : 'bg-white/10 text-white/80 hover:bg-white/15'
+                        )}
+                      >
+                        {q}%
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
         )}
 

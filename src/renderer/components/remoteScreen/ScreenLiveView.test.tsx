@@ -125,6 +125,13 @@ function makeMockApi(overrides: Partial<RemoteScreenSourceList> = {}) {
       width: 1000,
       height: 700,
     })),
+    updateOptions: vi.fn(async (_sid: string, opts: { fps?: number; quality?: number }) => ({
+      ok: true as const,
+      width: 2560,
+      height: 1600,
+      fps: opts.fps ?? 24,
+      quality: opts.quality ?? 90,
+    })),
     ack: vi.fn((sessionId: string, seq: number) => {
       acks.push({ sessionId, seq });
     }),
@@ -491,5 +498,49 @@ describe('ScreenLiveView', () => {
       scrollStrip.dispatchEvent(new MouseEvent('pointerup', { clientY: 240, bubbles: true }));
     });
     expect(mock.inputs.some((cmd) => cmd.kind === 'scroll' && cmd.dy > 0)).toBe(true);
+
+    // Quality picker switches to HD preset live via updateOptions
+    const qualityBtn = container.querySelector(
+      '[data-enso="screen-quality-toggle"]'
+    ) as HTMLButtonElement;
+    act(() => qualityBtn.click());
+    const hdBtn = container.querySelector('[data-enso="screen-preset-hd"]') as HTMLButtonElement;
+    expect(hdBtn).not.toBeNull();
+    await act(async () => {
+      hdBtn.click();
+      await Promise.resolve();
+    });
+    expect(mock.api.updateOptions).toHaveBeenCalledWith('sess-1', {
+      maxWidth: 2560,
+      maxHeight: 1600,
+      fps: 24,
+      quality: 90,
+    });
+  });
+
+  it('shows desktop-only message without calling start when host reports unsupported or missing handler', async () => {
+    const mock = makeMockApi();
+    mock.api.listSources.mockResolvedValueOnce({
+      supported: false,
+      enabled: false,
+      platform: 'linux',
+      permissionGranted: false,
+      inputEnabled: false,
+      displays: [],
+      windows: [],
+    });
+    window.electronAPI = {
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+
+    mount();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mock.api.start).not.toHaveBeenCalled();
+    expect(container.textContent).toContain(
+      'Remote screen control is only available on the desktop app.'
+    );
   });
 });

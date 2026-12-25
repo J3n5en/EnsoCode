@@ -347,6 +347,10 @@ export class MacosDesktopBackend implements DesktopBackend {
   ): Promise<ClickOutcome> {
     const native = await this.requireNative('input');
     const delivery = opts?.delivery ?? 'background';
+    if (delivery === 'foreground') {
+      await native.click(screenX, screenY, opts);
+      return { via: 'hid' };
+    }
     const window = (await this.windows()).find((item) => item.id === target);
     const route = resolveClickRoute({
       delivery,

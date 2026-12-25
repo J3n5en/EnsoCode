@@ -46,6 +46,12 @@ export interface CaptureStartParams {
 export interface CaptureDriver {
   start(params: CaptureStartParams): Promise<void>;
   switchSource(mediaSourceId: string, maxWidth: number, maxHeight: number): Promise<void>;
+  updateOptions(params: {
+    maxWidth: number;
+    maxHeight: number;
+    fps: number;
+    quality: number;
+  }): Promise<void>;
   ack(sessionId: string, seq: number): void;
   requestWebRtcOffer(sessionId: string, iceServers?: RemoteScreenIceServer[]): Promise<void>;
   setWebRtcAnswer(sessionId: string, sdp: string): Promise<void>;
@@ -73,6 +79,7 @@ function captureHtml(): string {
   const ctx = canvas.getContext('2d', { alpha: false });
 
   let sessionId = null;
+  let currentMediaSourceId = null;
   let stream = null;
   let pc = null;
   let videoSender = null;
@@ -83,7 +90,7 @@ function captureHtml(): string {
   let lastSentSeq = 0;
   let lastAckSeq = 0;
   let lastSentAt = 0;
-  let opts = { maxWidth: 1280, maxHeight: 800, fps: 8, quality: 0.68 };
+  let opts = { maxWidth: 1920, maxHeight: 1200, fps: 15, quality: 0.82 };
   let latestFrame = null;
   let signals = [];
   let notifyTick = 0;
@@ -170,20 +177,37 @@ function captureHtml(): string {
     notifyHost();
   }
 
+  function computeMaxBitrate(maxWidth, fps) {
+    const base = maxWidth >= 3200 ? 12_000_000 : maxWidth >= 2200 ? 8_000_000 : maxWidth >= 1600 ? 5_000_000 : 2_500_000;
+    const fpsScale = fps >= 45 ? 1.35 : fps >= 24 ? 1.15 : 1;
+    return Math.round(base * fpsScale);
+  }
+
+  async function applySenderParams() {
+    if (!videoSender) return;
+    try {
+      const params = videoSender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+      params.encodings[0].maxBitrate = computeMaxBitrate(opts.maxWidth, opts.fps);
+      params.encodings[0].maxFramerate = Math.max(15, opts.fps);
+      await videoSender.setParameters(params);
+    } catch {}
+  }
+
   function restartLoop() {
     if (loopTimer) clearInterval(loopTimer);
-    const intervalMs = Math.max(66, Math.round(1000 / Math.max(1, opts.fps)));
+    const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, opts.fps)));
     loopTimer = setInterval(() => captureJpeg(false), intervalMs);
   }
 
-  async function openDesktopStream(mediaSourceId, maxWidth, maxHeight) {
+  async function openDesktopStream(mediaSourceId, maxWidth, maxHeight, fps) {
     const next = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
         mandatory: {
           chromeMediaSource: 'desktop',
           chromeMediaSourceId: mediaSourceId,
-          maxFrameRate: 30,
+          maxFrameRate: Math.max(30, fps || 30),
           maxWidth: Math.max(1280, maxWidth),
           maxHeight: Math.max(800, maxHeight),
         },
@@ -205,6 +229,7 @@ function captureHtml(): string {
     closePeer(false);
     stopStream();
     sessionId = params.sessionId;
+    currentMediaSourceId = params.mediaSourceId;
     seq = 0;
     lastSentSeq = 0;
     lastAckSeq = 0;
@@ -217,7 +242,7 @@ function captureHtml(): string {
       quality: Math.min(0.95, Math.max(0.2, params.quality / 100)),
     };
     try {
-      const next = await openDesktopStream(params.mediaSourceId, opts.maxWidth, opts.maxHeight);
+      const next = await openDesktopStream(params.mediaSourceId, opts.maxWidth, opts.maxHeight, opts.fps);
       if (sessionId !== params.sessionId) {
         for (const t of next.getTracks()) t.stop();
         return { ok: false, error: 'stale-session' };
@@ -244,10 +269,11 @@ function captureHtml(): string {
   window.__switchSource = async (mediaSourceId, maxWidth, maxHeight) => {
     if (!sessionId) return { ok: false, error: 'no-active-session' };
     const activeId = sessionId;
+    currentMediaSourceId = mediaSourceId;
     opts.maxWidth = maxWidth;
     opts.maxHeight = maxHeight;
     try {
-      const next = await openDesktopStream(mediaSourceId, maxWidth, maxHeight);
+      const next = await openDesktopStream(mediaSourceId, maxWidth, maxHeight, opts.fps);
       if (sessionId !== activeId) {
         for (const t of next.getTracks()) t.stop();
         return { ok: false, error: 'stale-session' };
@@ -278,6 +304,58 @@ function captureHtml(): string {
     }
   };
 
+  window.__updateOptions = async (nextOpts) => {
+    if (!sessionId) return { ok: false, error: 'no-active-session' };
+    const activeId = sessionId;
+    const resolutionChanged =
+      nextOpts.maxWidth !== opts.maxWidth || nextOpts.maxHeight !== opts.maxHeight;
+    const fpsIncreased = nextOpts.fps > opts.fps && nextOpts.fps > 30;
+    opts = {
+      maxWidth: nextOpts.maxWidth,
+      maxHeight: nextOpts.maxHeight,
+      fps: nextOpts.fps,
+      quality: Math.min(0.95, Math.max(0.2, nextOpts.quality / 100)),
+    };
+    restartLoop();
+    if ((resolutionChanged || fpsIncreased) && currentMediaSourceId) {
+      try {
+        const next = await openDesktopStream(
+          currentMediaSourceId,
+          opts.maxWidth,
+          opts.maxHeight,
+          opts.fps
+        );
+        if (sessionId !== activeId) {
+          for (const t of next.getTracks()) t.stop();
+          return { ok: false, error: 'stale-session' };
+        }
+        const newTrack = next.getVideoTracks()[0];
+        if (videoSender && newTrack) {
+          await videoSender.replaceTrack(newTrack).catch(() => {});
+        }
+        const prev = stream;
+        stream = next;
+        attachTrackEnded(next, activeId);
+        video.srcObject = next;
+        await video.play().catch(() => {});
+        if (prev) {
+          for (const t of prev.getTracks()) {
+            try { t.stop(); } catch {}
+          }
+        }
+      } catch (err) {
+        const message = err && err.message ? err.message : String(err);
+        return { ok: false, error: message };
+      }
+    }
+    await applySenderParams();
+    if (!webrtcConnected) {
+      if (video.readyState >= 2) captureJpeg(true);
+      else video.addEventListener('loadeddata', () => captureJpeg(true), { once: true });
+    }
+    return { ok: true };
+  };
+
   window.__ack = (id, ackSeq) => {
     if (id !== sessionId) return;
     if (ackSeq > lastAckSeq) lastAckSeq = ackSeq;
@@ -297,13 +375,7 @@ function captureHtml(): string {
       const peer = new RTCPeerConnection(config);
       pc = peer;
       videoSender = peer.addTrack(track, stream);
-      try {
-        const params = videoSender.getParameters();
-        if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
-        params.encodings[0].maxBitrate = 2_500_000;
-        params.encodings[0].maxFramerate = 30;
-        await videoSender.setParameters(params);
-      } catch {}
+      await applySenderParams();
 
       peer.onicecandidate = (ev) => {
         if (pc !== peer || sessionId !== id || !ev.candidate) return;
@@ -572,6 +644,15 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
         `window.__switchSource(${JSON.stringify(mediaSourceId)}, ${Number(maxWidth)}, ${Number(maxHeight)})`
       );
       requireOk(result, 'Failed to switch capture source');
+    },
+    async updateOptions(params) {
+      if (!win || win.isDestroyed()) return;
+      const result = await exec<{ ok: boolean; error?: string }>(
+        `window.__updateOptions(${JSON.stringify(params)})`
+      );
+      if (result && !result.ok) {
+        throw new Error(result.error ?? 'Failed to update stream quality options');
+      }
     },
     ack(sessionId, seq) {
       if (!win || win.isDestroyed()) return;

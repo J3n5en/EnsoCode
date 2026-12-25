@@ -2,6 +2,7 @@ import { app, ipcMain } from '@platform';
 import {
   parseRemoteScreenAck,
   parseRemoteScreenInputCommand,
+  parseRemoteScreenQualityOptions,
   parseRemoteScreenSignal,
   parseRemoteScreenStartOptions,
   parseSessionId,
@@ -119,6 +120,21 @@ export function registerRemoteScreenHandlers(): void {
       const src = parseSourceId(sourceId);
       if (!sid || !src) return { ok: false as const, error: 'Invalid source switch request.' };
       return remoteScreenHost.switchSource(event.sender.id, sid, src);
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.REMOTE_SCREEN_UPDATE_OPTIONS,
+    (event, sessionId: unknown, opts: unknown) => {
+      if (!allowedSender(event.sender.id)) {
+        return { ok: false as const, error: 'Unauthorized sender.' };
+      }
+      const sid = parseSessionId(sessionId);
+      const parsed = parseRemoteScreenQualityOptions(opts ?? {});
+      if (!sid || !parsed) {
+        return { ok: false as const, error: 'Invalid quality options.' };
+      }
+      return remoteScreenHost.updateOptions(event.sender.id, sid, parsed);
     }
   );
 
