@@ -927,24 +927,6 @@ describe('ScreenLiveView', () => {
     return { mock, stage };
   }
 
-  it('pans by the finger distance, so a later tap lands on the point under the finger', async () => {
-    localStorage.setItem('enso-remote-screen-scale-mode', 'fill');
-    const { mock, stage } = await mountLive();
-    const fire = (type: string, clientX: number) =>
-      act(() => {
-        stage.dispatchEvent(new MouseEvent(type, { clientX, clientY: 400, bubbles: true }));
-      });
-    // 1280×720 铺满 400×800：渲染宽 1422.2，左右各可平移 511
-    fire('pointerdown', 200);
-    fire('pointermove', 250);
-    fire('pointerup', 250);
-    fire('pointerdown', 200);
-    fire('pointerup', 200);
-    expect(mock.inputs).toEqual([
-      { kind: 'tap', fx: expect.closeTo(0.5 - 50 / 1422.2, 3), fy: 0.5 },
-    ]);
-  });
-
   /** jsdom 不排版：按真实 preflight 的级联结果算出画面最终宽度 */
   function paintedWidth(el: HTMLElement, containerWidth: number): number {
     const style = getComputedStyle(el);
@@ -991,7 +973,7 @@ describe('ScreenLiveView', () => {
           })
         );
       });
-    return { frame, zoomBy };
+    return { mock, stage, frame, zoomBy };
   }
 
   it('really paints the picture at the zoom it reports, for both JPEG and video', async () => {
@@ -1035,6 +1017,276 @@ describe('ScreenLiveView', () => {
       expect(after[1]).toBeCloseTo(before[1], 3);
     }
   );
+
+  describe('gestures on an enlarged picture', () => {
+    const MODES = ['touch scroll', 'classic drag', 'trackpad'] as const;
+    type Mode = (typeof MODES)[number];
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    async function mountGestures(mode: Mode, scaleMode = 'fit') {
+      localStorage.setItem('enso-remote-screen-touch-scroll', String(mode === 'touch scroll'));
+      localStorage.setItem('enso-remote-screen-scale-mode', scaleMode);
+      const { mock, stage } = await mountMeasured();
+      if (mode === 'trackpad') act(() => find('screen-trackpad-toggle')?.click());
+      const finger = (type: 'down' | 'move' | 'up', id: number, x: number, y: number) =>
+        act(() => {
+          stage.dispatchEvent(
+            new PointerEvent(`pointer${type}`, {
+              pointerId: id,
+              pointerType: 'touch',
+              clientX: x,
+              clientY: y,
+              bubbles: true,
+            })
+          );
+        });
+      const wait = (ms: number) =>
+        act(() => {
+          vi.advanceTimersByTime(ms);
+        });
+      const picture = () => {
+        const { left, top, width, height } = (
+          container.querySelector('[data-enso="screen-jpeg-layer"]') as HTMLElement
+        ).style;
+        return [left, top, width, height].map(Number.parseFloat);
+      };
+      const spreadTo4x = () => {
+        finger('down', 1, 150, 400);
+        finger('down', 2, 250, 400);
+        finger('move', 1, 0, 400);
+        finger('move', 2, 400, 400);
+        finger('up', 1, 0, 400);
+        finger('up', 2, 400, 400);
+        wait(500);
+      };
+      const swipe = (dx: number, dy: number, holdFirst = 0) => {
+        finger('down', 1, 200, 400);
+        wait(holdFirst);
+        for (let i = 1; i <= 10; i += 1) {
+          finger('move', 1, 200 + (dx * i) / 10, 400 + (dy * i) / 10);
+          wait(16);
+        }
+        wait(200);
+        finger('up', 1, 200 + dx, 400 + dy);
+        wait(500);
+      };
+      return { mock, stage, finger, wait, picture, spreadTo4x, swipe };
+    }
+
+    /** 同一模式下放大前后应当发出同样的指令；坐标随倍率变，单独核对 */
+    const summary = (inputs: readonly RemoteScreenInputCommand[]) => {
+      const kinds = [...new Set(inputs.map((cmd) => cmd.kind))];
+      const scrolled = inputs.reduce((sum, cmd) => sum + (cmd.kind === 'scroll' ? cmd.dy : 0), 0);
+      return { kinds, scrolled };
+    };
+
+    it.each(MODES)('sends one finger to the desktop as at 1× in %s mode', async (mode) => {
+      const { mock, finger, wait, picture, spreadTo4x, swipe } = await mountGestures(mode);
+      const play = () => {
+        const seen: ReturnType<typeof summary>[] = [];
+        for (const gesture of [
+          () => swipe(0, 60),
+          () => swipe(60, 60, 600),
+          () => {
+            finger('down', 1, 200, 400);
+            wait(30);
+            finger('up', 1, 200, 400);
+            wait(500);
+          },
+          () => {
+            finger('down', 1, 200, 400);
+            wait(600);
+            finger('up', 1, 200, 400);
+            wait(500);
+          },
+        ]) {
+          mock.inputs.length = 0;
+          gesture();
+          expect(mock.inputs).not.toEqual([]);
+          seen.push(summary(mock.inputs));
+        }
+        return seen;
+      };
+      const atFit = play();
+      spreadTo4x();
+      const before = picture();
+      expect(before[2]).toBeCloseTo(1600, 3);
+      expect(play()).toEqual(atFit);
+      expect(picture()).toEqual(before);
+    });
+
+    it('drags between the points under the finger on an enlarged picture', async () => {
+      const { mock, spreadTo4x, swipe } = await mountGestures('classic drag');
+      spreadTo4x();
+      mock.inputs.length = 0;
+      swipe(80, 45);
+      expect(mock.inputs).toEqual([
+        expect.objectContaining({
+          kind: 'drag',
+          fromFx: expect.closeTo(0.5, 5),
+          fromFy: expect.closeTo(0.5, 5),
+          toFx: expect.closeTo(0.5 + 80 / 1600, 5),
+          toFy: expect.closeTo(0.5 + 45 / 900, 5),
+        }),
+      ]);
+    });
+
+    it.each(MODES)(
+      'moves the picture with two fingers and stays local in %s mode',
+      async (mode) => {
+        const { mock, finger, wait, picture, spreadTo4x } = await mountGestures(mode);
+        spreadTo4x();
+        mock.inputs.length = 0;
+        const before = picture();
+        finger('down', 1, 150, 400);
+        finger('down', 2, 250, 400);
+        for (let i = 1; i <= 5; i += 1) {
+          finger('move', 1, 150 + i * 12, 400 - i * 4);
+          finger('move', 2, 250 + i * 12, 400 - i * 4);
+          wait(16);
+        }
+        const after = picture();
+        expect(after[0]).toBeCloseTo(before[0] + 60, 3);
+        expect(after[1]).toBeCloseTo(before[1] - 20, 3);
+        expect(after[2]).toBeCloseTo(before[2], 3);
+
+        // 远远拖过头也只停在边上
+        finger('move', 1, 5000, 5000);
+        finger('move', 2, 5100, 5000);
+        expect(picture()[0]).toBeCloseTo(0, 3);
+        expect(picture()[1]).toBeCloseTo(0, 3);
+        finger('up', 1, 5000, 5000);
+        finger('move', 2, 5000, 4900);
+        wait(600);
+        finger('up', 2, 5000, 4900);
+        wait(500);
+        expect(mock.inputs).toEqual([]);
+
+        if (mode === 'trackpad') return;
+        finger('down', 1, 160, 90);
+        finger('up', 1, 160, 90);
+        expect(mock.inputs).toEqual([
+          { kind: 'tap', fx: expect.closeTo(0.1, 5), fy: expect.closeTo(0.1, 5) },
+        ]);
+      }
+    );
+
+    it.each(MODES)('sends nothing when the second finger lands late in %s mode', async (mode) => {
+      const { mock, finger, wait, picture, spreadTo4x } = await mountGestures(mode);
+      spreadTo4x();
+      const before = picture();
+      // 光标指着电脑上的位置，画面平移时跟着走，所以量它在画面里的位置
+      const cursor = () => {
+        const el = find('screen-virtual-cursor');
+        const [left, top] = picture();
+        return (
+          el && [Number.parseFloat(el.style.left) - left, Number.parseFloat(el.style.top) - top]
+        );
+      };
+      const cursorBefore = cursor();
+      mock.inputs.length = 0;
+      finger('down', 1, 150, 400);
+      wait(30);
+      finger('move', 1, 150, 430);
+      wait(30);
+      finger('move', 1, 150, 450);
+      finger('down', 2, 250, 450);
+      finger('move', 1, 150, 470);
+      finger('move', 2, 250, 470);
+      wait(600);
+      expect(picture()[1]).toBeCloseTo(before[1] + 20, 3);
+      finger('up', 2, 250, 470);
+      finger('move', 1, 100, 300);
+      finger('up', 1, 100, 300);
+      wait(600);
+      expect(mock.inputs).toEqual([]);
+      expect(cursor()).toEqual(cursorBefore);
+    });
+
+    it('does not lose a flick that ends before a second finger could land', async () => {
+      const { mock, finger, wait, spreadTo4x } = await mountGestures('touch scroll');
+      const flick = () => {
+        mock.inputs.length = 0;
+        finger('down', 1, 200, 400);
+        for (let i = 1; i <= 4; i += 1) {
+          wait(16);
+          finger('move', 1, 200, 400 + i * 20);
+        }
+        finger('up', 1, 200, 480);
+        wait(3000);
+        return summary(mock.inputs);
+      };
+      const atFit = flick();
+      expect(atFit.scrolled).toBeGreaterThan(80 * 1.6);
+      spreadTo4x();
+      // 惯性每帧取整，差几个像素正常
+      expect(Math.abs(flick().scrolled - atFit.scrolled)).toBeLessThan(10);
+    });
+
+    it.each(['fill', 'original'])('follows the same rules in %s scale mode', async (scaleMode) => {
+      const { mock, finger, picture, swipe } = await mountGestures('classic drag', scaleMode);
+      const before = picture();
+      expect(before[2]).toBeGreaterThan(400);
+      swipe(60, 0);
+      expect(mock.inputs.map((cmd) => cmd.kind)).toEqual(['drag']);
+      expect(picture()).toEqual(before);
+      mock.inputs.length = 0;
+      finger('down', 1, 150, 400);
+      finger('down', 2, 250, 400);
+      finger('move', 1, 200, 400);
+      finger('move', 2, 300, 400);
+      finger('up', 1, 200, 400);
+      finger('up', 2, 300, 400);
+      expect(picture()[0]).toBeCloseTo(before[0] + 50, 3);
+      expect(mock.inputs).toEqual([]);
+    });
+
+    it('keeps the picture still when one of three fingers lifts', async () => {
+      const { mock, finger, picture, spreadTo4x } = await mountGestures('touch scroll');
+      spreadTo4x();
+      mock.inputs.length = 0;
+      finger('down', 1, 100, 400);
+      finger('down', 2, 200, 400);
+      finger('down', 3, 380, 500);
+      const before = picture();
+      finger('up', 1, 100, 400);
+      finger('move', 2, 200, 400);
+      expect(picture()).toEqual(before);
+      finger('move', 2, 210, 400);
+      finger('move', 3, 390, 500);
+      expect(picture()[0]).toBeCloseTo(before[0] + 10, 3);
+      finger('up', 2, 210, 400);
+      finger('up', 3, 390, 500);
+      expect(mock.inputs).toEqual([]);
+    });
+
+    it('still pans with a mouse, which has no second finger', async () => {
+      const { mock, stage, picture } = await mountGestures('classic drag', 'fill');
+      const before = picture();
+      for (const [type, clientX] of [
+        ['pointerdown', 200],
+        ['pointermove', 250],
+        ['pointerup', 250],
+      ] as const) {
+        act(() => {
+          stage.dispatchEvent(
+            new PointerEvent(type, {
+              pointerId: 1,
+              pointerType: 'mouse',
+              clientX,
+              clientY: 400,
+              bubbles: true,
+            })
+          );
+        });
+      }
+      expect(picture()[0]).toBeCloseTo(before[0] + 50, 3);
+      expect(mock.inputs).toEqual([]);
+    });
+  });
 
   it('tells the phone user when the desktop refuses or loses a tap', async () => {
     addToast.mockClear();
