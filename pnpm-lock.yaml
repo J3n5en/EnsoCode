@@ -18,7 +18,7 @@ patchedDependencies:
     hash: b36edd87a5691551f5453ab5ed133e046d6567a7d77623bc967bb27d81ef37b3
     path: patches/builder-util-runtime@9.7.0.patch
   electron-updater@6.8.11:
-    hash: 88279f4cd25284537a18b583985decd2677487401e25532c79a86e37d38c9da1
+    hash: 621fd316c6f1856b218e29f6058d3b673d3d70cbd8199f5a83bbaa76c8ebe499
     path: patches/electron-updater@6.8.11.patch
   electron-vite@5.0.0:
     hash: 7b9f2c1cf3d2fe10c6e7513586e3755a66d42f7259e1f1732f90d16ec5725865
@@ -69,7 +69,7 @@ importers:
         version: 8.0.4
       electron-updater:
         specifier: ^6.8.11
-        version: 6.8.11(patch_hash=88279f4cd25284537a18b583985decd2677487401e25532c79a86e37d38c9da1)
+        version: 6.8.11(patch_hash=621fd316c6f1856b218e29f6058d3b673d3d70cbd8199f5a83bbaa76c8ebe499)
       katex:
         specifier: ^0.16.47
         version: 0.16.47
@@ -8444,7 +8444,7 @@ snapshots:
 
   electron-to-chromium@1.5.412: {}
 
-  electron-updater@6.8.11(patch_hash=88279f4cd25284537a18b583985decd2677487401e25532c79a86e37d38c9da1):
+  electron-updater@6.8.11(patch_hash=621fd316c6f1856b218e29f6058d3b673d3d70cbd8199f5a83bbaa76c8ebe499):
     dependencies:
       builder-util-runtime: 9.7.0(patch_hash=b36edd87a5691551f5453ab5ed133e046d6567a7d77623bc967bb27d81ef37b3)
       fs-extra: 10.1.0
