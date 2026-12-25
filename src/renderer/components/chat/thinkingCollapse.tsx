@@ -127,12 +127,16 @@ export function settleThinkingCollapseAnchor(
   const pump = () => {
     if (!apply()) return;
     frames -= 1;
-    // 无 rAF 的环境（部分测试渲染器）只靠同步那一次 + ResizeObserver
-    if (frames <= 0 || typeof requestAnimationFrame !== 'function') {
+    if (frames <= 0) {
       stop();
       return;
     }
-    requestAnimationFrame(pump);
+    // Virtuoso 的补偿滚动也在 rAF 里：隔一个任务再排，保证校正跑在它后面，否则会画出一帧错位
+    setTimeout(() => {
+      // 无 rAF 的环境（部分测试渲染器）只靠同步那一次 + ResizeObserver
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(pump);
+      else stop();
+    }, 0);
   };
   scroller.addEventListener('wheel', stop, { passive: true, once: true });
   scroller.addEventListener('touchstart', stop, { passive: true, once: true });

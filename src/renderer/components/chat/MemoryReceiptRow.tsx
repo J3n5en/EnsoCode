@@ -8,10 +8,12 @@ import { parseMemoryMarkdown } from '@shared/memory/v2';
 import type { ProjectedMessage } from '@shared/types/agent';
 import { AlertTriangle, Brain, ChevronRight, ExternalLink, Loader2, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { MemoryDiffStats, MemoryDiffViewer } from '@/components/memory/MemoryDiffOperationsList';
 import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { openSettings } from '@/stores/appView';
+import { useAnchoredToggle } from './timelineFollow';
 
 function itemKey(diffId: string, opIndex: number): string {
   return `${diffId}:${opIndex}`;
@@ -56,6 +58,13 @@ export interface MemoryReceiptBarProps {
   onOpenMemory: () => void;
 }
 
+/** 双栏 diff 每栏还能放下约 30 个等宽字的最小宽度（px），再窄就改单栏 */
+const SPLIT_DIFF_MIN_WIDTH = 560;
+
+function hasPreview(item: MemorySessionReceiptItem): boolean {
+  return Boolean(item.beforeMarkdown?.trim() || item.afterMarkdown?.trim());
+}
+
 function MemoryReceiptPreview({
   item,
   onOpenMemory,
@@ -64,27 +73,28 @@ function MemoryReceiptPreview({
   onOpenMemory: () => void;
 }) {
   const { t } = useI18n();
-  const bodyRef = useRef<HTMLDivElement>(null);
-  const [clipped, setClipped] = useState(false);
-  const { abstract, body } = useMemo(() => {
-    if (!item.markdown?.trim()) return { abstract: '', body: '' };
-    const doc = parseMemoryMarkdown(item.markdown, item.relPath);
-    return { abstract: doc.frontmatter.abstract, body: doc.body };
-  }, [item.markdown, item.relPath]);
+  const { beforeMarkdown, afterMarkdown, relPath } = item;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const [wide, setWide] = useState(false);
+  const abstract = useMemo(() => {
+    const markdown = afterMarkdown?.trim() ? afterMarkdown : beforeMarkdown;
+    return markdown?.trim() ? parseMemoryMarkdown(markdown, relPath).frontmatter.abstract : '';
+  }, [beforeMarkdown, afterMarkdown, relPath]);
 
   useLayoutEffect(() => {
-    const el = bodyRef.current;
-    if (!el || !body) return;
-    const measure = () => setClipped(el.scrollHeight > el.clientHeight + 1);
+    const el = rootRef.current;
+    if (!el) return;
+    const measure = () => setWide(el.clientWidth >= SPLIT_DIFF_MIN_WIDTH);
     measure();
     if (typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(measure);
     observer.observe(el);
     return () => observer.disconnect();
-  }, [body]);
+  }, []);
 
   return (
     <div
+      ref={rootRef}
       data-enso="memory-receipt-item-preview"
       className="space-y-1.5 border-t border-border/50 px-2.5 py-2"
     >
@@ -96,22 +106,19 @@ function MemoryReceiptPreview({
           {abstract}
         </p>
       )}
-      {body && (
-        <div className="rounded-md bg-muted/40 px-2 py-1.5 ring-1 ring-inset ring-border/50">
-          <div
-            ref={bodyRef}
-            data-enso="memory-receipt-item-body"
-            className={cn(
-              'max-h-24 overflow-hidden whitespace-pre-wrap font-mono text-[10.5px] leading-4 text-foreground/85 [overflow-wrap:anywhere]',
-              clipped &&
-                '[mask-image:linear-gradient(to_bottom,#000_calc(100%_-_2rem),transparent)]'
-            )}
-          >
-            {body}
-          </div>
+      {hasPreview(item) ? (
+        <div className="-mx-2.5">
+          <MemoryDiffViewer
+            relPath={relPath}
+            before={beforeMarkdown}
+            after={afterMarkdown}
+            loadingLabel={t('Loading diff…')}
+            diffStyle={wide ? 'split' : 'unified'}
+          />
         </div>
+      ) : (
+        <p className="text-[11px]">{t('No content to preview')}</p>
       )}
-      {!abstract && !body && <p className="text-[11px]">{t('No content to preview')}</p>}
       <button
         type="button"
         data-enso="memory-receipt-item-open-memory"
@@ -138,14 +145,15 @@ function MemoryReceiptItem({
 } & Pick<MemoryReceiptBarProps, 'onUndoItem' | 'onOpenMemory'>) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  const anchoredToggle = useAnchoredToggle();
   return (
-    <div className="overflow-hidden rounded-md bg-background/80 ring-1 ring-inset ring-border/60">
+    <div className="overflow-hidden rounded-md border border-border/60 bg-background/80">
       <div className="flex items-center">
         <button
           type="button"
           data-enso="memory-receipt-item-toggle"
           aria-expanded={open}
-          onClick={() => setOpen((prev) => !prev)}
+          onClick={(event) => anchoredToggle(event.currentTarget, () => setOpen(!open))}
           className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-left"
         >
           <ChevronRight
@@ -174,6 +182,13 @@ function MemoryReceiptItem({
           <code className="hidden truncate font-mono text-[10px] text-muted-foreground sm:inline">
             {item.relPath}
           </code>
+          {hasPreview(item) && (
+            <MemoryDiffStats
+              before={item.beforeMarkdown}
+              after={item.afterMarkdown}
+              emptyLabel={t('No line changes')}
+            />
+          )}
         </button>
 
         {item.reverted ? (
@@ -240,6 +255,7 @@ export function MemoryReceiptBar({
 }: MemoryReceiptBarProps) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(defaultOpen);
+  const anchoredToggle = useAnchoredToggle();
   const activeItems = useMemo(() => items.filter((it) => !it.reverted), [items]);
   const hasConflicts = useMemo(
     () =>
@@ -278,7 +294,7 @@ export function MemoryReceiptBar({
           type="button"
           data-enso="memory-receipt-view"
           aria-expanded={expanded}
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={(event) => anchoredToggle(event.currentTarget, () => setExpanded(!expanded))}
           className="cursor-pointer font-medium text-teal-700 hover:underline dark:text-teal-300"
         >
           {expanded ? t('Hide details') : t('View')}

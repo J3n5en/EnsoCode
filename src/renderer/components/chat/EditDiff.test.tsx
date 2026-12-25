@@ -15,9 +15,13 @@ vi.mock('@pierre/diffs', () => ({
   }),
 }));
 vi.mock('@pierre/diffs/react', () => ({
-  FileDiff: ({ fileDiff }: { fileDiff: { oldText: string; newText: string } }) => (
-    <pre data-diff="">{`${fileDiff.oldText}=>${fileDiff.newText}`}</pre>
-  ),
+  FileDiff: ({
+    fileDiff,
+    options,
+  }: {
+    fileDiff: { oldText: string; newText: string };
+    options: { diffStyle: string };
+  }) => <pre data-diff={options.diffStyle}>{`${fileDiff.oldText}=>${fileDiff.newText}`}</pre>,
 }));
 vi.mock('./codeHighlighter', () => ({
   CODE_THEME: '',
@@ -108,5 +112,13 @@ describe('EditDiff 读当前文件', () => {
       projectId: 'home',
       rel: 'notes/a.md',
     });
+  });
+
+  it('默认双栏，可改成单栏', async () => {
+    const style = () => document.querySelector('[data-diff]')?.getAttribute('data-diff');
+    await render(<EditDiff path="a.md" blocks={blocks} snapshot={blocks[0]} />);
+    expect(style()).toBe('split');
+    await render(<EditDiff path="a.md" blocks={blocks} snapshot={blocks[0]} diffStyle="unified" />);
+    expect(style()).toBe('unified');
   });
 });

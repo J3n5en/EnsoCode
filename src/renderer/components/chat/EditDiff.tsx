@@ -21,6 +21,9 @@ const DIFF_OPTIONS = {
   // 聊天窄栏内长行必须换行:默认横向溢出会冲出卡片,且行尾的改动完全不可见
   overflow: 'wrap',
 } as const;
+const UNIFIED_DIFF_OPTIONS = { ...DIFF_OPTIONS, diffStyle: 'unified' } as const;
+
+type DiffStyle = 'split' | 'unified';
 
 type Loaded =
   | { kind: 'loading' }
@@ -32,11 +35,13 @@ export function EditDiff({
   path,
   blocks,
   snapshot,
+  diffStyle = 'split',
 }: {
   path: string;
   blocks: EditBlock[];
   /** 已知的前后完整文本；用于历史结果，避免按当前磁盘重建原始 diff */
   snapshot?: EditBlock;
+  diffStyle?: DiffStyle;
 }) {
   const { t } = useI18n();
   const name = path.split('/').pop() || 'file';
@@ -104,20 +109,43 @@ export function EditDiff({
   return (
     <div className="border-t border-border/60 text-xs">
       {state.kind === 'full' ? (
-        <DiffView name={name} oldText={state.oldText} newText={state.newText} />
+        <DiffView
+          name={name}
+          oldText={state.oldText}
+          newText={state.newText}
+          diffStyle={diffStyle}
+        />
       ) : (
         // 读不到文件时的兜底：每个替换块单独一段片段 diff（无真实行号/上下文）
         blocks.map((block, index) => (
-          // biome-ignore lint/suspicious/noArrayIndexKey: edits 随消息整体快照替换，无独立 id
-          <DiffView key={index} name={name} oldText={block.oldText} newText={block.newText} />
+          <DiffView
+            // biome-ignore lint/suspicious/noArrayIndexKey: edits 随消息整体快照替换，无独立 id
+            key={index}
+            name={name}
+            oldText={block.oldText}
+            newText={block.newText}
+            diffStyle={diffStyle}
+          />
         ))
       )}
     </div>
   );
 }
 
-function DiffView({ name, oldText, newText }: { name: string; oldText: string; newText: string }) {
-  const options = useCodeHighlightOptions(DIFF_OPTIONS);
+function DiffView({
+  name,
+  oldText,
+  newText,
+  diffStyle,
+}: {
+  name: string;
+  oldText: string;
+  newText: string;
+  diffStyle: DiffStyle;
+}) {
+  const options = useCodeHighlightOptions(
+    diffStyle === 'split' ? DIFF_OPTIONS : UNIFIED_DIFF_OPTIONS
+  );
   const fileDiff = useMemo(() => {
     const diff = parseDiffFromFile({ name, contents: oldText }, { name, contents: newText });
     // 同一文件多条 edit 同名不同内容，默认按名缓存会串高亮

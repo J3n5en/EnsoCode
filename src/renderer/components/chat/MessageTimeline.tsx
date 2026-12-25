@@ -62,6 +62,7 @@ import {
   TurnCollapseFooter,
 } from './TimelineRow';
 import { ThinkingCollapseProvider } from './thinkingCollapse';
+import { HoldTimelinePositionContext } from './timelineFollow';
 import { nextTimelineReveal } from './timelineReveal';
 import {
   nextTimelineRowOrigin,
@@ -314,6 +315,7 @@ export function MessageTimeline({
   /** 用户正在/刚触摸过滚动容器：只有这时才允许解除跟随 */
   const userScrollingRef = useRef(false);
   const userScrollTimerRef = useRef(0);
+  const holdPositionTimerRef = useRef(0);
   /** 面板宽度动画期间被压下的「非用户离底」：动画结束后补一次单次贴底 */
   const layoutDriftRef = useRef(false);
   const [activeNavKey, setActiveNavKey] = useState<string | null>(null);
@@ -649,6 +651,7 @@ export function MessageTimeline({
       cancelAnimationFrame(settleRef.current);
       cancelAnimationFrame(followSettleRef.current);
       window.clearTimeout(userScrollTimerRef.current);
+      window.clearTimeout(holdPositionTimerRef.current);
     },
     []
   );
@@ -740,6 +743,21 @@ export function MessageTimeline({
     atBottomRef.current = false;
     setAtBottom(false);
   };
+  /** 行内展开/收起期间停掉贴底，刚点的那一行留在原位；高度落定后再按实际位置决定要不要继续跟随 */
+  const holdPosition = useCallback(() => {
+    restoreAnchorRef.current = null;
+    cancelAnimationFrame(settleRef.current);
+    cancelAnimationFrame(followSettleRef.current);
+    pinningRef.current = false;
+    atBottomRef.current = false;
+    window.clearTimeout(holdPositionTimerRef.current);
+    holdPositionTimerRef.current = window.setTimeout(() => {
+      const scroller = scrollerRef.current;
+      if (!scroller) return;
+      atBottomRef.current = isScrolledToEnd(scroller);
+      setAtBottom(atBottomRef.current);
+    }, 1000);
+  }, []);
 
   /*
    * 全量渲染下的跟随：内容常在提交之后才继续长高（markdown 渲染、代码高亮、图片），
@@ -1007,13 +1025,15 @@ export function MessageTimeline({
           />
         )}
         <RowErrorBoundary itemKey={item.key}>
-          <TimelineRow
-            item={item}
-            secretarySession={secretaryChat}
-            conversationId={conversationId}
-            onToggleGroup={toggleGroup}
-            onToggleTurn={setTurnCollapsed}
-          />
+          <HoldTimelinePositionContext.Provider value={holdPosition}>
+            <TimelineRow
+              item={item}
+              secretarySession={secretaryChat}
+              conversationId={conversationId}
+              onToggleGroup={toggleGroup}
+              onToggleTurn={setTurnCollapsed}
+            />
+          </HoldTimelinePositionContext.Provider>
         </RowErrorBoundary>
         {endOfTurn && (
           <TurnCollapseFooter
