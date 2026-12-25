@@ -1,4 +1,8 @@
-import type { BrowserTabState, LocalBrowserCookieSource } from '@shared/types/browser';
+import type {
+  BrowserCookieImportErrorCode,
+  BrowserTabState,
+  LocalBrowserCookieSource,
+} from '@shared/types/browser';
 import { ArrowLeft, ArrowRight, Bug, Cookie, Globe, Hand, Moon, RotateCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -47,6 +51,32 @@ function currentHttpHostname(url: string): string | null {
     return new URL(url).hostname || null;
   } catch {
     return null;
+  }
+}
+
+export function cookieImportErrorText(
+  code: BrowserCookieImportErrorCode | undefined,
+  t: (key: string) => string
+): string {
+  switch (code) {
+    case 'keychain-denied':
+      return t('Keychain permission denied');
+    case 'keychain-unavailable':
+      return t('Could not find this browser’s key in the keychain');
+    case 'db-locked':
+      return t('Browser cookie database is locked');
+    case 'safari-unreadable':
+      return t('Could not read Safari cookies (Full Disk Access required)');
+    case 'decrypt-failed':
+      return t('Cookies were found but could not be decrypted');
+    case 'unsupported-os':
+      return t('Reading encrypted cookies is not supported on this system');
+    case 'browser-not-found':
+    case 'profile-not-found':
+    case 'unsupported-browser':
+      return t('This browser profile is no longer available');
+    default:
+      return t('Could not read the browser’s cookies');
   }
 }
 
@@ -361,18 +391,10 @@ function DesktopBrowserView({ conversationId, panelApi, active }: BrowserViewPro
           });
         }
       } else {
-        const detail =
-          result.errorCode === 'keychain-denied'
-            ? t('Keychain permission denied')
-            : result.errorCode === 'db-locked'
-              ? t('Browser cookie database is locked')
-              : result.errorCode === 'safari-unreadable'
-                ? t('Could not read Safari cookies (Full Disk Access required)')
-                : result.error;
         addToast({
           type: 'warning',
           title: t('Cookie import failed'),
-          ...(detail ? { description: detail } : {}),
+          description: cookieImportErrorText(result.errorCode, t),
         });
       }
     } finally {

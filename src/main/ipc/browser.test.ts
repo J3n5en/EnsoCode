@@ -56,11 +56,6 @@ vi.mock('../services/browserHost', () => ({ browserHost: mocks.host }));
 vi.mock('../windows/createAppWindow', () => ({ sendToAllWindows: () => {} }));
 vi.mock('../windows/MainWindow', () => ({ isMainWebContents: (id: number) => id === 1 }));
 
-import {
-  BROWSER_IMPORT_COOKIES_CHANNEL,
-  BROWSER_LIST_COOKIE_SOURCES_CHANNEL,
-  BROWSER_WAKE_TAB_CHANNEL,
-} from '@shared/types/browser';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { registerBrowserHandlers } from './browser';
 
@@ -201,9 +196,9 @@ it('Browser Live IPC 校验来源与入参并转发给 screencast/browserHost', 
 });
 
 it('Cookie import 与 tab wake IPC 校验主窗口来源与参数并转发给 browserHost', async () => {
-  const listSources = mocks.handlers.get(BROWSER_LIST_COOKIE_SOURCES_CHANNEL)!;
-  const importCookies = mocks.handlers.get(BROWSER_IMPORT_COOKIES_CHANNEL)!;
-  const wakeTab = mocks.handlers.get(BROWSER_WAKE_TAB_CHANNEL)!;
+  const listSources = mocks.handlers.get(IPC_CHANNELS.BROWSER_LIST_COOKIE_SOURCES)!;
+  const importCookies = mocks.handlers.get(IPC_CHANNELS.BROWSER_IMPORT_COOKIES)!;
+  const wakeTab = mocks.handlers.get(IPC_CHANNELS.BROWSER_WAKE_TAB)!;
 
   expect(listSources({ sender: sender(2) })).toEqual([]);
   expect(mocks.host.listLocalCookieSources).not.toHaveBeenCalled();

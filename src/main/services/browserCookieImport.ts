@@ -42,6 +42,8 @@ const MAC_EPOCH_OFFSET_SECONDS = 978_307_200;
 /** macOS Chrome 130+ 将 SHA-256(host_key) 作为 32 字节前缀拼在加密明文开头 */
 const CHROME_130_HOST_HASH_BYTES = 32;
 const CHROME_130_META_VERSION = 24;
+/** 系统钥匙串授权框要等用户输密码；超时按没授权处理 */
+const KEYCHAIN_PROMPT_TIMEOUT_MS = 120_000;
 
 let BetterSqlite3: typeof Database | undefined;
 function loadBetterSqlite3(): typeof Database {
@@ -201,8 +203,10 @@ export function normalizeCookieDomain(raw: string): string | null {
 /**
  * 判断一条 cookie 的 host_key 是否命中目标域名：
  * - 精确匹配（example.com === example.com）
- * - 目标的子域命中父域 cookie（target=app.example.com 命中 .example.com；单段 TLD 如 .com 永不匹配）
- * - includeSubdomains=true 时，命中目标的子域 cookie（target=example.com 命中 api.example.com）
+ * - 目标的子域命中父域 cookie（target=app.example.com 命中 .example.com；单段 TLD 如 .com 永不匹配）。
+ *   不带前导点的 host_key 是 host-only，浏览器不会把它发给子域，不算命中
+ * - includeSubdomains=true 时，命中目标的子域 cookie（target=example.com 命中 api.example.com；
+ *   单段目标如 com 不展开，否则会带走整个顶级域）
  */
 export function matchesCookieDomain(
   hostKey: string,
@@ -219,8 +223,9 @@ export function matchesCookieDomain(
     .toLowerCase();
   if (!cookieHost || !target) return false;
   if (cookieHost === target) return true;
-  if (cookieHost.includes('.') && target.endsWith(`.${cookieHost}`)) return true;
-  if (includeSubdomains && cookieHost.endsWith(`.${target}`)) return true;
+  const isDomainCookie = hostKey.trim().startsWith('.');
+  if (isDomainCookie && cookieHost.includes('.') && target.endsWith(`.${cookieHost}`)) return true;
+  if (includeSubdomains && target.includes('.') && cookieHost.endsWith(`.${target}`)) return true;
   return false;
 }
 
@@ -280,7 +285,8 @@ export function decryptChromiumCookieValue(input: {
       }
     }
 
-    return decrypted.toString('utf8');
+    // 口令不对时填充偶尔也能对上：解出来的不是合法文本就当没解开，别把乱码写进会话
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(decrypted);
   } catch {
     return null;
   }
@@ -331,12 +337,8 @@ export function toElectronCookieDetails(cookie: DecryptedCookieRecord): Electron
     httpOnly: cookie.httpOnly,
     sameSite: cookie.sameSite,
   };
-  // RFC 6265bis: __Host- cookie 严禁携带显式 domain 属性
-  if (!isHostPrefix && cookie.domain.startsWith('.')) {
-    details.domain = cookie.domain;
-  } else if (!isHostPrefix) {
-    details.domain = cleanHost;
-  }
+  // Electron 会给显式 domain 补上前导点：host-only 与 __Host- cookie 带上它就会扩散到所有子域
+  if (!isHostPrefix && cookie.domain.startsWith('.')) details.domain = cookie.domain;
   if (cookie.expirationDate !== undefined) {
     details.expirationDate = cookie.expirationDate;
   }
@@ -517,9 +519,10 @@ export function readChromiumCookiesViaTempCopy(cookieDbPath: string): {
     }
 
     const hasSameSite = columns.has('samesite');
-    const sql = hasSameSite
-      ? 'SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly, samesite FROM cookies'
-      : 'SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly, -1 AS samesite FROM cookies';
+    // 分区 cookie（CHIPS）只属于某个顶层站点；Electron 写不了分区键，导入会变成全站可用并覆盖同名项
+    const sql = `SELECT host_key, name, value, encrypted_value, path, expires_utc, is_secure, is_httponly, ${
+      hasSameSite ? 'samesite' : '-1 AS samesite'
+    } FROM cookies${columns.has('top_frame_site_key') ? " WHERE top_frame_site_key = ''" : ''}`;
 
     const rows = db.prepare(sql).all() as RawChromiumCookieRow[];
     return { rows, dbVersion };
@@ -625,7 +628,6 @@ async function defaultReadMacKeychainPassword(
     throw new CookieImportError('unsupported-browser', `Unsupported browser: ${browser}`);
   }
 
-  let deniedError = false;
   for (const entry of entries) {
     const argVariants = entry.account
       ? [
@@ -636,11 +638,13 @@ async function defaultReadMacKeychainPassword(
 
     for (const args of argVariants) {
       try {
-        const { stdout } = await execFileAsync('security', args, { timeout: 10_000 });
+        const { stdout } = await execFileAsync('/usr/bin/security', args, {
+          timeout: KEYCHAIN_PROMPT_TIMEOUT_MS,
+        });
         const secret = stdout.replace(/\r?\n$/, '');
         if (secret.length > 0) return secret;
       } catch (error) {
-        const err = error as { stderr?: string; code?: number | string };
+        const err = error as { stderr?: string; code?: number | string; killed?: boolean };
         const stderr = typeof err.stderr === 'string' ? err.stderr : '';
         if (err.code === 'ENOENT') {
           throw new CookieImportError(
@@ -648,24 +652,23 @@ async function defaultReadMacKeychainPassword(
             'macOS Keychain CLI (security) is unavailable.'
           );
         }
+        // 拒绝或没应答就停：继续试下一条只会再弹一次授权框
         if (
+          err.killed === true ||
           /denied|not allowed|canceled|cancelled|authorization/i.test(stderr) ||
           err.code === 128 ||
           err.code === 36 ||
           err.code === 51
         ) {
-          deniedError = true;
+          throw new CookieImportError(
+            'keychain-denied',
+            'Keychain permission was denied when reading browser safe storage.'
+          );
         }
       }
     }
   }
 
-  if (deniedError) {
-    throw new CookieImportError(
-      'keychain-denied',
-      'Keychain permission was denied when reading browser safe storage.'
-    );
-  }
   throw new CookieImportError(
     'keychain-unavailable',
     'Could not find browser safe storage password in Keychain.'
@@ -755,6 +758,7 @@ export async function importDomainCookies(
 
   let decryptedRecords: DecryptedCookieRecord[] = [];
   let preSkipped = 0;
+  let undecryptable = 0;
 
   try {
     if (source.browser === 'safari') {
@@ -853,6 +857,7 @@ export async function importDomainCookies(
 
           if (cookieValue === null) {
             preSkipped += 1;
+            undecryptable += 1;
             continue;
           }
 
@@ -903,6 +908,18 @@ export async function importDomainCookies(
     }
   }
 
+  if (imported === 0 && undecryptable > 0) {
+    return {
+      ...failResult(
+        normalizedDomain,
+        source.browserLabel,
+        'decrypt-failed',
+        'Cookies were found but could not be decrypted.',
+        source.profile
+      ),
+      skipped,
+    };
+  }
   if (imported > 0) {
     await targetSession.cookies.flushStore?.().catch(() => {});
   }

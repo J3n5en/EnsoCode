@@ -35,10 +35,6 @@ export interface BrowserTabState {
   sleeping?: boolean;
 }
 
-export const BROWSER_LIST_COOKIE_SOURCES_CHANNEL = 'browser:list-cookie-sources' as const;
-export const BROWSER_IMPORT_COOKIES_CHANNEL = 'browser:import-cookies' as const;
-export const BROWSER_WAKE_TAB_CHANNEL = 'browser:wake-tab' as const;
-
 export type LocalBrowserKind =
   | 'chrome'
   | 'chrome-beta'

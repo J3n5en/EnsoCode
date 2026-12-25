@@ -5,13 +5,11 @@ import {
   parseBrowserLiveSubscribeRequest,
 } from '@shared/browser/liveStream';
 import { parseBrowserViewport, viewportToDip } from '@shared/browser/viewport';
-import {
-  BROWSER_IMPORT_COOKIES_CHANNEL,
-  BROWSER_LIST_COOKIE_SOURCES_CHANNEL,
-  BROWSER_WAKE_TAB_CHANNEL,
-  type BrowserCookieImportRequest,
-  type BrowserDesignMoveDirection,
-  type LocalBrowserKind,
+import type {
+  BrowserCookieImportErrorCode,
+  BrowserCookieImportRequest,
+  BrowserDesignMoveDirection,
+  LocalBrowserKind,
 } from '@shared/types/browser';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { ipcMain, type WebContents } from 'electron';
@@ -39,19 +37,23 @@ const LOCAL_BROWSER_KINDS = new Set<LocalBrowserKind>([
   'safari',
 ]);
 
-function parseCookieImportRequest(value: unknown): BrowserCookieImportRequest | null {
-  if (!isRecord(value)) return null;
-  if (typeof value.domain !== 'string' || !value.domain.trim()) return null;
+function parseCookieImportRequest(
+  value: unknown
+): BrowserCookieImportRequest | BrowserCookieImportErrorCode {
+  if (!isRecord(value)) return 'invalid-domain';
+  if (typeof value.domain !== 'string' || !value.domain.trim()) return 'invalid-domain';
+  // 指定来源认不出就拒绝：丢掉这个字段会改从第一个浏览器里读
+  for (const key of ['sourceId', 'profile'] as const) {
+    if (value[key] !== undefined && typeof value[key] !== 'string') return 'profile-not-found';
+  }
+  if (value.browser !== undefined && !LOCAL_BROWSER_KINDS.has(value.browser as LocalBrowserKind)) {
+    return 'unsupported-browser';
+  }
   const req: BrowserCookieImportRequest = { domain: value.domain.trim() };
   if (typeof value.sourceId === 'string' && value.sourceId.trim()) {
     req.sourceId = value.sourceId.trim();
   }
-  if (
-    typeof value.browser === 'string' &&
-    LOCAL_BROWSER_KINDS.has(value.browser as LocalBrowserKind)
-  ) {
-    req.browser = value.browser as LocalBrowserKind;
-  }
+  if (value.browser !== undefined) req.browser = value.browser as LocalBrowserKind;
   if (typeof value.profile === 'string' && value.profile.trim()) {
     req.profile = value.profile.trim();
   }
@@ -374,12 +376,12 @@ export function registerBrowserHandlers(): void {
     return screencast.listTabs(isId(conversationId) ? conversationId : undefined);
   });
 
-  ipcMain.handle(BROWSER_LIST_COOKIE_SOURCES_CHANNEL, (event) => {
+  ipcMain.handle(IPC_CHANNELS.BROWSER_LIST_COOKIE_SOURCES, (event) => {
     if (!isMainWebContents(event.sender.id)) return [];
     return browserHost.listLocalCookieSources();
   });
 
-  ipcMain.handle(BROWSER_IMPORT_COOKIES_CHANNEL, async (event, raw: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.BROWSER_IMPORT_COOKIES, async (event, raw: unknown) => {
     if (!isMainWebContents(event.sender.id)) {
       return {
         ok: false,
@@ -392,21 +394,21 @@ export function registerBrowserHandlers(): void {
       };
     }
     const parsed = parseCookieImportRequest(raw);
-    if (!parsed) {
+    if (typeof parsed === 'string') {
       return {
         ok: false,
         imported: 0,
         skipped: 0,
         browser: '',
         domain: '',
-        errorCode: 'invalid-domain' as const,
+        errorCode: parsed,
         error: 'Invalid cookie import request',
       };
     }
     return browserHost.importCookies(parsed);
   });
 
-  ipcMain.handle(BROWSER_WAKE_TAB_CHANNEL, async (event, tabId: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.BROWSER_WAKE_TAB, async (event, tabId: unknown) => {
     if (!isMainWebContents(event.sender.id) || !isId(tabId)) return browserHost.state('');
     return browserHost.wakeTab(tabId);
   });

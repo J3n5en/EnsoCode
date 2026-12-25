@@ -291,24 +291,21 @@ import type {
   BotTimelineResult,
   BotWriteIpcResult,
 } from '@shared/types/botIpc';
-import {
-  BROWSER_IMPORT_COOKIES_CHANNEL,
-  BROWSER_LIST_COOKIE_SOURCES_CHANNEL,
-  BROWSER_WAKE_TAB_CHANNEL,
-  type BrowserAnnotationPinSpec,
-  type BrowserClearKind,
-  type BrowserCookieImportRequest,
-  type BrowserCookieImportResult,
-  type BrowserDesignModeEvent,
-  type BrowserDesignMoveDirection,
-  type BrowserOpenPinResult,
-  type BrowserPickedElementRef,
-  type BrowserSelectionDescription,
-  type BrowserTabState,
-  type DesignCssSnapshot,
-  type DesignTopLeftRect,
-  type DesignXyRect,
-  type LocalBrowserCookieSource,
+import type {
+  BrowserAnnotationPinSpec,
+  BrowserClearKind,
+  BrowserCookieImportRequest,
+  BrowserCookieImportResult,
+  BrowserDesignModeEvent,
+  BrowserDesignMoveDirection,
+  BrowserOpenPinResult,
+  BrowserPickedElementRef,
+  BrowserSelectionDescription,
+  BrowserTabState,
+  DesignCssSnapshot,
+  DesignTopLeftRect,
+  DesignXyRect,
+  LocalBrowserCookieSource,
 } from '@shared/types/browser';
 import type { CursorSdkActionResult, CursorSdkStatus } from '@shared/types/cursorSdk';
 import type {
@@ -2534,11 +2531,11 @@ const electronAPI = {
     clearData: (kind: BrowserClearKind): Promise<void> =>
       ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CLEAR_DATA, kind),
     listCookieSources: (): Promise<LocalBrowserCookieSource[]> =>
-      ipcRenderer.invoke(BROWSER_LIST_COOKIE_SOURCES_CHANNEL),
+      ipcRenderer.invoke(IPC_CHANNELS.BROWSER_LIST_COOKIE_SOURCES),
     importCookies: (request: BrowserCookieImportRequest): Promise<BrowserCookieImportResult> =>
-      ipcRenderer.invoke(BROWSER_IMPORT_COOKIES_CHANNEL, request),
+      ipcRenderer.invoke(IPC_CHANNELS.BROWSER_IMPORT_COOKIES, request),
     wakeTab: (tabId: string): Promise<BrowserTabState> =>
-      ipcRenderer.invoke(BROWSER_WAKE_TAB_CHANNEL, tabId),
+      ipcRenderer.invoke(IPC_CHANNELS.BROWSER_WAKE_TAB, tabId),
     setLocked: (conversationId: string, locked: boolean): Promise<void> =>
       ipcRenderer.invoke(IPC_CHANNELS.BROWSER_SET_LOCKED, conversationId, locked),
     setDevTools: (tabId: string, open: boolean): Promise<BrowserTabState> =>

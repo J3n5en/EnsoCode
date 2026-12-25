@@ -5683,6 +5683,11 @@ export const zhTranslations: Record<string, string> = {
   'Browser cookie database is locked': '浏览器 Cookie 数据库被锁定',
   'Could not read Safari cookies (Full Disk Access required)':
     '无法读取 Safari Cookie（需要完全磁盘访问权限）',
+  'Could not find this browser’s key in the keychain': '钥匙串里没有找到该浏览器的密钥',
+  'Cookies were found but could not be decrypted': '找到了 Cookie，但无法解密',
+  'Reading encrypted cookies is not supported on this system': '当前系统不支持读取加密的 Cookie',
+  'This browser profile is no longer available': '该浏览器资料已不可用',
+  'Could not read the browser’s cookies': '无法读取该浏览器的 Cookie',
 };
 
 export function normalizeLocale(input?: string): Locale {
