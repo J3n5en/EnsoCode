@@ -188,6 +188,92 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
     expect(undoDiffMock).toHaveBeenLastCalledWith('diff-dream', { opIndex: 1, force: true });
   });
 
+  const renderDetails = async (operations: object[]) => {
+    diffsMock.mockResolvedValue([
+      {
+        id: 'd1',
+        spaceId: 'proj:demo',
+        trigger: 'manual',
+        createdAt: '2026-12-25T09:12:00.000Z',
+        revertedAt: null,
+        revertedOpIndices: [],
+        summary: '',
+        operations: operations.map((op, index) => ({
+          op: 'add',
+          spaceId: 'proj:demo',
+          relPath: `release/note-${index}.md`,
+          title: `Note ${index}`,
+          beforeMarkdown: null,
+          afterMarkdown: null,
+          sessionId: 'sess-current',
+          ...op,
+        })),
+      },
+    ]);
+    await act(async () => {
+      root!.render(<SessionMemoryReceiptRow sessionId="sess-current" />);
+    });
+    await click('memory-receipt-view');
+  };
+  const all = (name: string) =>
+    container.querySelectorAll<HTMLButtonElement>(`[data-enso="${name}"]`);
+  const click = (name: string, index = 0) =>
+    act(async () => {
+      all(name)[index].click();
+    });
+  const note = (abstract: string, body: string) =>
+    `---\ntitle: "T"\nabstract: "${abstract}"\nkeywords: []\nsource: observed\n---\n\n${body}\n`;
+
+  it('点条目展开摘要与正文预览（不含 frontmatter），再点收起，互不影响', async () => {
+    await renderDetails([
+      { afterMarkdown: note('摘要甲', '# 正文甲\n- 第二行') },
+      { op: 'delete', beforeMarkdown: note('摘要乙', '被删的正文') },
+    ]);
+    expect(all('memory-receipt-item-preview').length).toBe(0);
+
+    await click('memory-receipt-item-toggle');
+    expect(all('memory-receipt-item-toggle')[0].getAttribute('aria-expanded')).toBe('true');
+    expect(all('memory-receipt-item-toggle')[1].getAttribute('aria-expanded')).toBe('false');
+    expect(all('memory-receipt-item-abstract')[0].textContent).toBe('摘要甲');
+    expect(all('memory-receipt-item-body')[0].textContent).toBe('# 正文甲\n- 第二行');
+
+    await click('memory-receipt-item-toggle', 1);
+    expect(all('memory-receipt-item-body')[1].textContent).toBe('被删的正文');
+
+    await click('memory-receipt-item-toggle');
+    expect(all('memory-receipt-item-preview').length).toBe(1);
+
+    await click('memory-receipt-view');
+    expect(container.querySelector('[data-enso="memory-receipt-details"]')).toBeNull();
+    await click('memory-receipt-view');
+    expect(all('memory-receipt-item-preview').length).toBe(0);
+  });
+
+  it('点撤销只撤回，不展开条目', async () => {
+    await renderDetails([{ afterMarkdown: note('摘要', '正文') }]);
+    await click('memory-receipt-item-undo');
+    expect(undoDiffMock).toHaveBeenCalledWith('d1', { opIndex: 0 });
+    expect(all('memory-receipt-item-preview').length).toBe(0);
+  });
+
+  it('展开区的打开记忆本链接打开记忆设置页', async () => {
+    await renderDetails([{ afterMarkdown: note('摘要', '正文') }]);
+    await click('memory-receipt-item-toggle');
+    await click('memory-receipt-item-open-memory');
+    expect(openSettingsMock).toHaveBeenCalledWith({ category: 'memory', rowId: 'memory.root' });
+  });
+
+  it('拿不到内容时显示提示，仍可打开记忆本', async () => {
+    await renderDetails([{}, { afterMarkdown: ' \n' }]);
+    await click('memory-receipt-item-toggle', 0);
+    await click('memory-receipt-item-toggle', 1);
+    for (const preview of all('memory-receipt-item-preview')) {
+      expect(preview.textContent).toContain('No content to preview');
+    }
+    expect(all('memory-receipt-item-body').length).toBe(0);
+    expect(all('memory-receipt-item-open-memory').length).toBe(2);
+  });
+
   it('整批撤回从最后一次改动往前撤，同一篇笔记被改两次也不会误判成冲突', async () => {
     const op = (title: string) => ({
       op: 'update',

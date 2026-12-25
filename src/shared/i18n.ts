@@ -5629,6 +5629,7 @@ export const zhTranslations: Record<string, string> = {
   'All {{count}} memory item(s) from this conversation undone':
     '本次对话的 {{count}} 条记忆已全部撤回',
   'Open Memory': '打开记忆本',
+  'No content to preview': '没有可预览的内容',
   '1 source session': '1 个来源会话',
   '{{count}} source sessions': '{{count}} 个来源会话',
 };
