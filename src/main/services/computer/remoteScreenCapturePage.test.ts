@@ -8,27 +8,83 @@ import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 const page = vi.hoisted(() => ({
   userData: '',
   context: null as object | null,
-  opened: [] as Array<{ sourceId: string; stopped: boolean }>,
+  opened: [] as Array<{ sourceId: string; stopped: boolean; device: Size }>,
   failNext: false,
-  peers: [] as Array<{ replaceTrack: () => Promise<void> }>,
+  peers: [] as Array<{ replaceTrack: () => Promise<void>; params: SenderParams }>,
+  sourceSize: { width: 1014, height: 1486 },
 }));
+
+interface Size {
+  width: number;
+  height: number;
+}
+interface SenderParams {
+  encodings: Array<{
+    maxBitrate?: number;
+    scaleResolutionDownTo?: { maxWidth: number; maxHeight: number };
+  }>;
+  degradationPreference?: string;
+}
+
+function fitInto(size: Size, box: Size): Size {
+  const scale = Math.min(1, box.width / size.width, box.height / size.height);
+  return { width: Math.round(size.width * scale), height: Math.round(size.height * scale) };
+}
+
+/** 采集设备实际给出的画面 */
+function capturedSize(): Size {
+  const current = page.opened.filter((s) => !s.stopped).at(-1);
+  if (!current) throw new Error('nothing is being captured');
+  return fitInto(page.sourceSize, current.device);
+}
+
+/** 手机收到的画面：采集之后再按发送参数缩，长短边跟着画面朝向走 */
+function sentSize(): Size {
+  const captured = capturedSize();
+  const box = page.peers.at(-1)?.params.encodings[0]?.scaleResolutionDownTo;
+  if (!box) return captured;
+  const long = Math.max(box.maxWidth, box.maxHeight);
+  const short = Math.min(box.maxWidth, box.maxHeight);
+  return fitInto(
+    captured,
+    captured.width >= captured.height
+      ? { width: long, height: short }
+      : { width: short, height: long }
+  );
+}
 
 function openPage(file: string): void {
   const html = readFileSync(file, 'utf8');
   const script = html.slice(html.indexOf('<script>') + 8, html.indexOf('</script>'));
   const video = {
-    readyState: 0,
+    get readyState() {
+      return page.opened.some((s) => !s.stopped) ? 2 : 0;
+    },
+    get videoWidth() {
+      return capturedSize().width;
+    },
+    get videoHeight() {
+      return capturedSize().height;
+    },
     srcObject: null,
     play: async () => {},
     addEventListener: () => {},
   };
-  const canvas = { getContext: () => null };
+  const canvas = {
+    width: 0,
+    height: 0,
+    getContext: () => ({ drawImage: () => {} }),
+    toDataURL: () => 'data:image/jpeg;base64,AAAA',
+  };
   class FakePeer {
     iceConnectionState = 'new';
     connectionState = 'new';
     sender = {
-      getParameters: () => ({ encodings: [{}] }),
-      setParameters: async () => {},
+      params: { encodings: [{}] } as SenderParams,
+      getParameters: () => structuredClone(this.sender.params),
+      setParameters: async (params: SenderParams) => {
+        this.sender.params = structuredClone(params);
+      },
       replaceTrack: async () => {},
     };
     constructor() {
@@ -48,12 +104,24 @@ function openPage(file: string): void {
     },
     navigator: {
       mediaDevices: {
-        getUserMedia: async (req: { video: { mandatory: { chromeMediaSourceId: string } } }) => {
+        getUserMedia: async (req: {
+          video: {
+            mandatory: { chromeMediaSourceId: string; maxWidth: number; maxHeight: number };
+          };
+        }) => {
           if (page.failNext) {
             page.failNext = false;
             throw new Error('source gone');
           }
-          const entry = { sourceId: req.video.mandatory.chromeMediaSourceId, stopped: false };
+          const wanted = req.video.mandatory;
+          const sourceId = wanted.chromeMediaSourceId;
+          // Chromium：同一个源还开着时，新流共用已打开的设备，新上限不起作用
+          const shared = page.opened.find((s) => !s.stopped && s.sourceId === sourceId);
+          const entry = {
+            sourceId,
+            stopped: false,
+            device: shared?.device ?? { width: wanted.maxWidth, height: wanted.maxHeight },
+          };
           page.opened.push(entry);
           const track = {
             readyState: 'live',
@@ -118,6 +186,7 @@ describe('remote screen capture page', () => {
     page.opened = [];
     page.peers = [];
     page.failNext = false;
+    page.sourceSize = { width: 1014, height: 1486 };
   });
   afterAll(() => rmSync(page.userData, { recursive: true, force: true }));
 
@@ -136,14 +205,42 @@ describe('remote screen capture page', () => {
     expect(live()).toEqual(['screen:1']);
   });
 
-  it('reopens the stream when the same resolution is retried after a failure', async () => {
+  it('sends more pixels once the viewer asks for a larger picture of the same source', async () => {
     const driver = await started();
-    const next = { ...OPTS, maxWidth: 2560, maxHeight: 1600 };
-    page.failNext = true;
-    await expect(driver.updateOptions(next)).rejects.toThrow('source gone');
-    await driver.updateOptions(next);
-    expect(page.opened).toHaveLength(2);
-    expect(live()).toHaveLength(1);
+    await driver.requestWebRtcOffer('s1');
+    await driver.updateOptions({ ...OPTS, maxWidth: 1328, maxHeight: 864 });
+    await driver.switchSource('window:9', 1328, 864);
+    await driver.updateOptions({ ...OPTS, maxWidth: 1328, maxHeight: 1936 });
+    expect(sentSize()).toEqual({ width: 1014, height: 1486 });
+    await driver.updateOptions({ ...OPTS, maxWidth: 640, maxHeight: 944 });
+    expect(sentSize().height).toBe(938);
+    expect(sentSize().width).toBe(640);
+  });
+
+  it('holds a portrait picture to the long side of the quality, not its landscape height', async () => {
+    page.sourceSize = { width: 2160, height: 3840 };
+    const driver = createElectronCaptureDriver({ onFrame: () => {}, onSignal: () => {} });
+    const uhd = { ...OPTS, maxWidth: 3840, maxHeight: 2160 };
+    await driver.start({ sessionId: 's1', mediaSourceId: 'window:9', ...uhd });
+    const jpeg = vm.runInContext('window.__drain()', page.context as vm.Context).frame;
+    expect({ width: jpeg.width, height: jpeg.height }).toEqual({ width: 2160, height: 3840 });
+    await driver.requestWebRtcOffer('s1');
+    expect(sentSize()).toEqual({ width: 2160, height: 3840 });
+  });
+
+  it('keeps the resolution when bandwidth is short, and budgets bitrate by pixels', async () => {
+    const driver = await started();
+    await driver.requestWebRtcOffer('s1');
+    const bitrate = async (maxWidth: number, maxHeight: number) => {
+      await driver.updateOptions({ ...OPTS, maxWidth, maxHeight });
+      return page.peers[0].params.encodings[0].maxBitrate;
+    };
+    expect(await bitrate(1280, 800)).toBe(2_500_000);
+    expect(await bitrate(1920, 1200)).toBe(5_000_000);
+    expect(await bitrate(2560, 1600)).toBe(8_000_000);
+    expect(await bitrate(3840, 2160)).toBe(12_000_000);
+    expect(await bitrate(1328, 1936)).toBe(5_000_000);
+    expect(page.peers[0].params.degradationPreference).toBe('maintain-resolution');
   });
 
   it('leaves no capture running when the session stops while the WebRTC track is being replaced', async () => {
@@ -157,7 +254,7 @@ describe('remote screen capture page', () => {
         finishReplace = resolve;
       });
     };
-    const update = driver.updateOptions({ ...OPTS, maxWidth: 2560, maxHeight: 1600 });
+    const update = driver.switchSource('window:9', 1920, 1200);
     await vi.waitFor(() => expect(replacing).toBe(true));
     driver.stop();
     finishReplace();

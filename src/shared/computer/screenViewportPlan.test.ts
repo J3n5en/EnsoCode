@@ -28,7 +28,7 @@ describe('screenViewportPlan', () => {
     const ceiling = { maxWidth: 2560, maxHeight: 1600 };
 
     // Portrait phone (390x844 @ 2x) viewing 16:9 desktop (1920x1080) in fit mode at zoom 1
-    // Base rendered CSS = 390 x 219.375 => demand = 780 x 438.75 => rounded to 16 = 784 x 432
+    // Base rendered CSS = 390 x 219.375 => demand = 780 x 438.75 => rounded up to 16 = 784 x 448
     const portraitFit = computeAdaptiveStreamSize({
       viewportWidth: 390,
       viewportHeight: 844,
@@ -39,7 +39,7 @@ describe('screenViewportPlan', () => {
       sourceWidth: 1920,
       sourceHeight: 1080,
     });
-    expect(portraitFit).toEqual({ maxWidth: 784, maxHeight: 432 });
+    expect(portraitFit).toEqual({ maxWidth: 784, maxHeight: 448 });
     expect(portraitFit.maxWidth % 16).toBe(0);
     expect(portraitFit.maxHeight % 16).toBe(0);
 
@@ -73,12 +73,12 @@ describe('screenViewportPlan', () => {
     expect(portraitFill.maxWidth).toBeGreaterThan(portraitFit.maxWidth * 2);
   });
 
-  it('caps DPR at 3 and enforces lower limits, ceiling bounds, and multiple-of-16 alignment', () => {
+  it('caps DPR at 4 and enforces lower limits, ceiling bounds, and multiple-of-16 alignment', () => {
     const ceiling = { maxWidth: 1920, maxHeight: 1200 };
-    const atDpr3 = computeAdaptiveStreamSize({
+    const atDpr4 = computeAdaptiveStreamSize({
       viewportWidth: 400,
       viewportHeight: 800,
-      dpr: 3,
+      dpr: 4,
       scaleMode: 'fit',
       zoom: 1,
       ceiling,
@@ -95,7 +95,7 @@ describe('screenViewportPlan', () => {
       sourceWidth: 1600,
       sourceHeight: 900,
     });
-    expect(atDpr5).toEqual(atDpr3);
+    expect(atDpr5).toEqual(atDpr4);
 
     // Tiny viewport clamps up to REMOTE_SCREEN_LIMITS minimums
     const tiny = computeAdaptiveStreamSize({
@@ -143,14 +143,53 @@ describe('screenViewportPlan', () => {
     expect(zeroViewport).toEqual(ceiling);
   });
 
+  it('never asks for fewer pixels than the phone shows, in either orientation', () => {
+    const uhd = { maxWidth: 3840, maxHeight: 2160 };
+    const plan = (over: Partial<Parameters<typeof computeAdaptiveStreamSize>[0]>) =>
+      computeAdaptiveStreamSize({
+        viewportWidth: 440,
+        viewportHeight: 709,
+        dpr: 3,
+        scaleMode: 'fit',
+        zoom: 1,
+        ceiling: uhd,
+        sourceWidth: 507,
+        sourceHeight: 743,
+        ...over,
+      });
+
+    // Portrait window filling the phone width: 1320 x 1934 physical pixels
+    expect(plan({})).toEqual({ maxWidth: 1328, maxHeight: 1936 });
+    // Zoomed in, the 4K limit follows the portrait picture instead of stopping at 2160 tall
+    expect(plan({ zoom: 2 })).toEqual({ maxWidth: 2160, maxHeight: 3840 });
+    // Landscape phone, landscape display
+    expect(
+      plan({
+        viewportWidth: 956,
+        viewportHeight: 300,
+        sourceWidth: 1280,
+        sourceHeight: 832,
+        zoom: 4,
+      })
+    ).toEqual({ maxWidth: 3840, maxHeight: 2160 });
+  });
+
   it('prevents resize churn on tiny viewport adjustments and negotiates meaningful changes', () => {
-    // 6% height shift from browser address bar collapse stays below default 12% threshold
+    // A slightly smaller stage keeps the current stream
+    expect(
+      shouldNegotiateAdaptiveResize(
+        { maxWidth: 1280, maxHeight: 768 },
+        { maxWidth: 1280, maxHeight: 720 }
+      )
+    ).toBe(false);
+
+    // A slightly larger stage would upscale the stream, so it always negotiates
     expect(
       shouldNegotiateAdaptiveResize(
         { maxWidth: 1280, maxHeight: 720 },
         { maxWidth: 1280, maxHeight: 768 }
       )
-    ).toBe(false);
+    ).toBe(true);
 
     // Identical budgets do not negotiate
     expect(
@@ -160,19 +199,19 @@ describe('screenViewportPlan', () => {
       )
     ).toBe(false);
 
-    // 15% width change triggers negotiation
+    // 13% shrink triggers negotiation
     expect(
       shouldNegotiateAdaptiveResize(
-        { maxWidth: 1000, maxHeight: 600 },
-        { maxWidth: 1152, maxHeight: 600 }
+        { maxWidth: 1152, maxHeight: 600 },
+        { maxWidth: 1000, maxHeight: 600 }
       )
     ).toBe(true);
 
     // Custom threshold override
     expect(
       shouldNegotiateAdaptiveResize(
-        { maxWidth: 1000, maxHeight: 600 },
         { maxWidth: 1064, maxHeight: 600 },
+        { maxWidth: 1000, maxHeight: 600 },
         0.05
       )
     ).toBe(true);
