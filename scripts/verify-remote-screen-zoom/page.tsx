@@ -34,12 +34,14 @@ let onFrame: ((frame: RemoteScreenFrame) => void) | null = null;
 let onEvent: ((event: RemoteScreenEvent) => void) | null = null;
 const inputs: RemoteScreenInputCommand[] = [];
 
-// 与桌面端采集一致：不超过源的物理像素，也不超过协商上限
+// 与桌面端一致：不超过源的物理像素，也不超过协商上限；上限的长短边跟着画面朝向走
 function resizeCapture() {
   const s = SOURCES[sourceId];
   const w = s.width * s.native;
   const h = s.height * s.native;
-  const k = Math.min(1, Math.max(1280, budget.maxWidth) / w, Math.max(800, budget.maxHeight) / h);
+  const long = Math.max(budget.maxWidth, budget.maxHeight);
+  const short = Math.min(budget.maxWidth, budget.maxHeight);
+  const k = Math.min(1, (w >= h ? long : short) / w, (w >= h ? short : long) / h);
   canvas.width = Math.round(w * k);
   canvas.height = Math.round(h * k);
 }

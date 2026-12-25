@@ -539,6 +539,30 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     onSendInput: sendInput,
   });
 
+  /** 流要多大：按画面在手机上实际占的物理像素算，不超过所选画质 */
+  const planStreamSize = useCallback(
+    (
+      quality: RemoteScreenQualityOptions,
+      source: { width: number; height: number },
+      view: Pick<StageTransform, 'scaleMode' | 'zoom'>
+    ): StreamSizeBudget => {
+      const ceiling = { maxWidth: quality.maxWidth, maxHeight: quality.maxHeight };
+      const stage = stageRef.current?.getBoundingClientRect();
+      if (!autoViewportRef.current || !stage?.width || !stage.height) return ceiling;
+      return computeAdaptiveStreamSize({
+        viewportWidth: stage.width,
+        viewportHeight: stage.height,
+        dpr: window.devicePixelRatio || 1,
+        scaleMode: view.scaleMode,
+        zoom: view.zoom,
+        ceiling,
+        sourceWidth: source.width,
+        sourceHeight: source.height,
+      });
+    },
+    []
+  );
+
   const showRipple = useCallback((fx: number, fy: number, kind: 'tap' | 'rightClick') => {
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
     setTapFeedback({ id: Date.now(), fx, fy, kind });
@@ -819,20 +843,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
       try {
         const q = qualityOptsRef.current;
-        const stageEl = stageRef.current;
-        const initialBudget: StreamSizeBudget =
-          autoViewportRef.current && stageEl && stageEl.clientWidth > 0 && stageEl.clientHeight > 0
-            ? computeAdaptiveStreamSize({
-                viewportWidth: stageEl.clientWidth,
-                viewportHeight: stageEl.clientHeight,
-                dpr: window.devicePixelRatio || 1,
-                scaleMode: transformRef.current.scaleMode,
-                zoom: transformRef.current.zoom,
-                ceiling: { maxWidth: q.maxWidth, maxHeight: q.maxHeight },
-                sourceWidth: list.displays[0]?.width ?? q.maxWidth,
-                sourceHeight: list.displays[0]?.height ?? q.maxHeight,
-              })
-            : { maxWidth: q.maxWidth, maxHeight: q.maxHeight };
+        const source =
+          [...list.displays, ...list.windows].find((item) => item.id === sourceId) ??
+          list.displays.find((item) => item.primary) ??
+          list.displays[0];
+        const initialBudget = planStreamSize(
+          q,
+          source ?? { width: q.maxWidth, height: q.maxHeight },
+          transformRef.current
+        );
 
         const res = await api.start({
           sourceId,
@@ -875,7 +894,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setErrorMessage(err instanceof Error ? err.message : String(err));
       }
     },
-    [api, refreshSources, requestWebRtcUpgrade, t, teardownPeer]
+    [api, planStreamSize, refreshSources, requestWebRtcUpgrade, t, teardownPeer]
   );
 
   // 主机一切走画面源就会把适配过的窗口恢复原样
@@ -1156,6 +1175,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     const sameShape = Math.abs(height / activeSource.height - 1) <= STREAM_SHAPE_TOLERANCE;
     return { width, height: sameShape ? activeSource.height : height };
   }, [activeSource, frameSize, mode, videoSize]);
+  const contentDimsRef = useRef(contentDims);
+  contentDimsRef.current = contentDims;
 
   // Adaptive viewport pixel sizing (debounced on resize / rotation / scaleMode / zoom)
   useEffect(() => {
@@ -1167,16 +1188,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     const timer = setTimeout(() => {
       if (!mountedRef.current || sessionIdRef.current !== sid) return;
       const q = qualityOptsRef.current;
-      const budget = computeAdaptiveStreamSize({
-        viewportWidth: stageSize.width,
-        viewportHeight: stageSize.height,
-        dpr: window.devicePixelRatio || 1,
-        scaleMode: transform.scaleMode,
-        zoom: transform.zoom,
-        ceiling: { maxWidth: q.maxWidth, maxHeight: q.maxHeight },
-        sourceWidth: activeSource?.width ?? contentDims.width,
-        sourceHeight: activeSource?.height ?? contentDims.height,
-      });
+      const budget = planStreamSize(
+        q,
+        { width: contentDims.width, height: contentDims.height },
+        { scaleMode: transform.scaleMode, zoom: transform.zoom }
+      );
       if (!shouldNegotiateAdaptiveResize(lastNegotiatedSizeRef.current, budget)) return;
       lastNegotiatedSizeRef.current = budget;
       void api
@@ -1195,16 +1211,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
     return () => clearTimeout(timer);
   }, [
-    activeSource?.height,
-    activeSource?.width,
     api,
     autoViewport,
-    contentDims.height,
-    contentDims.width,
     minimized,
     phase,
+    planStreamSize,
     stageSize.height,
     stageSize.width,
+    contentDims.height,
+    contentDims.width,
     transform.scaleMode,
     transform.zoom,
   ]);
@@ -1438,15 +1453,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       qualityOptsRef.current = next;
       setQualityOpts(next);
       saveStoredQuality(next);
-      lastNegotiatedSizeRef.current = { maxWidth: next.maxWidth, maxHeight: next.maxHeight };
+      const budget = planStreamSize(next, contentDimsRef.current, transformRef.current);
+      lastNegotiatedSizeRef.current = budget;
       const sid = sessionIdRef.current;
       if (!sid || !api?.updateOptions) return;
-      const res = await api.updateOptions(sid, next).catch(() => null);
+      const res = await api.updateOptions(sid, { ...next, ...budget }).catch(() => null);
       if (res?.ok && mountedRef.current) {
         setFrameSize({ width: res.width, height: res.height });
       }
     },
-    [api]
+    [api, planStreamSize]
   );
 
   const handleScaleModeChange = useCallback((scaleMode: RemoteScreenScaleMode) => {

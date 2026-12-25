@@ -15,7 +15,7 @@ export const REMOTE_SCREEN_LIMITS = {
   minWidth: 320,
   maxWidth: 3840,
   minHeight: 240,
-  maxHeight: 2400,
+  maxHeight: 3840,
   minFps: 1,
   maxFps: 60,
   minQuality: 20,
