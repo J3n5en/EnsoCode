@@ -5592,6 +5592,9 @@ export const zhTranslations: Record<string, string> = {
   'Recovering stream…': '正在自动恢复画面…',
   'System picture-in-picture': '系统画中画',
   'Exit system picture-in-picture': '退出系统画中画',
+  'Dedicated virtual screen': '专属虚拟屏',
+  'Move to this screen': '移至此屏',
+  'Create a 2× HiDPI screen matched to this viewport': '按当前视口比例创建 2× HiDPI 专属屏幕',
   'Last memory consolidation failed': '上次自动记忆整理失败',
   'No consolidation model is configured. Pick a model below or configure a default summary model.':
     '尚未配置整理模型。请在下方选择模型，或配置默认标题摘要模型。',

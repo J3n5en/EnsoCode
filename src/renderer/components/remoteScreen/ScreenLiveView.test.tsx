@@ -16,6 +16,9 @@ vi.mock('@/i18n', () => ({
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
+const { addToast } = vi.hoisted(() => ({ addToast: vi.fn() }));
+vi.mock('@/components/ui/toast', () => ({ addToast }));
+
 import { ScreenLiveView } from './ScreenLiveView';
 
 class FakePeerConnection {
@@ -134,6 +137,15 @@ function makeMockApi(overrides: Partial<RemoteScreenSourceList> = {}) {
     })),
     readClipboard: vi.fn(async () => ({ ok: true as const, text: 'from mac clipboard' })),
     nudge: vi.fn(async () => ({ ok: true as const })),
+    ensureVirtualDisplay: vi.fn(async () => ({
+      ok: true as const,
+      displayId: 99,
+      sourceId: 'display:99',
+      width: 430,
+      height: 932,
+    })),
+    destroyVirtualDisplay: vi.fn(async () => ({ ok: true as const })),
+    moveWindowToVirtualDisplay: vi.fn(async () => ({ ok: true as const })),
     ack: vi.fn((sessionId: string, seq: number) => {
       acks.push({ sessionId, seq });
     }),
@@ -189,6 +201,7 @@ describe('ScreenLiveView', () => {
     act(() => root.unmount());
     container.remove();
     (globalThis as unknown as { RTCPeerConnection: unknown }).RTCPeerConnection = origRtc;
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -665,6 +678,123 @@ describe('ScreenLiveView', () => {
         value: undefined,
       });
     }
+  });
+
+  it('toggles macOS dedicated virtual display from scale menu and moves windows onto it', async () => {
+    const mock = makeMockApi({ virtualDisplaySupported: true });
+    window.electronAPI = {
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+
+    mount();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const scaleToggle = container.querySelector(
+      '[data-enso="screen-scale-toggle"]'
+    ) as HTMLButtonElement;
+    act(() => scaleToggle.click());
+
+    const vdToggle = container.querySelector(
+      '[data-enso="screen-virtual-display-toggle"]'
+    ) as HTMLButtonElement;
+    expect(vdToggle).not.toBeNull();
+    await act(async () => {
+      vdToggle.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mock.api.ensureVirtualDisplay).toHaveBeenCalledWith(
+      'sess-1',
+      expect.objectContaining({
+        viewportWidth: expect.any(Number),
+        viewportHeight: expect.any(Number),
+      })
+    );
+
+    // Open source switcher and move Terminal window onto the active virtual display
+    const orb = container.querySelector('[data-enso="screen-source-orb"]') as HTMLButtonElement;
+    await act(async () => {
+      orb.click();
+      await Promise.resolve();
+    });
+    const moveBtn = container.querySelector(
+      '[data-enso="screen-move-to-virtual-window:42"]'
+    ) as HTMLButtonElement;
+    expect(moveBtn).not.toBeNull();
+    await act(async () => {
+      moveBtn.click();
+      await Promise.resolve();
+    });
+    expect(mock.api.moveWindowToVirtualDisplay).toHaveBeenCalledWith('sess-1', 'window:42');
+  });
+
+  async function mountWithVirtualDisplay() {
+    vi.useFakeTimers();
+    const mock = makeMockApi({ virtualDisplaySupported: true });
+    window.electronAPI = {
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+    mount();
+    const click = async (name: string) => {
+      const el = container.querySelector(`[data-enso="${name}"]`) as HTMLButtonElement;
+      await act(async () => {
+        el.click();
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await click('screen-scale-toggle');
+    return { mock, click };
+  }
+
+  it('reconnects to the primary display once the virtual display went away with its session', async () => {
+    const { mock, click } = await mountWithVirtualDisplay();
+    await click('screen-virtual-display-toggle');
+    mock.api.start.mockClear();
+    // 主机心跳丢失：冻屏看门狗停掉旧会话再重连，专属屏随旧会话一起撤掉
+    act(() =>
+      mock.emitEvent({
+        kind: 'pulse',
+        sessionId: 'sess-1',
+        mode: 'jpeg',
+        jpegSeq: 0,
+        videoFrames: 0,
+        ts: 0,
+      })
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8_000);
+    });
+    expect(mock.api.stop).toHaveBeenCalledWith('sess-1');
+    expect(mock.api.start).toHaveBeenCalledWith(expect.objectContaining({ sourceId: 'primary' }));
+  });
+
+  it('tells the user when the virtual display or a window move fails', async () => {
+    addToast.mockClear();
+    const { mock, click } = await mountWithVirtualDisplay();
+    mock.api.ensureVirtualDisplay.mockResolvedValueOnce({
+      ok: false,
+      error: 'no display',
+    } as never);
+    await click('screen-virtual-display-toggle');
+    expect(addToast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'error', description: 'no display' })
+    );
+    await click('screen-virtual-display-toggle');
+    await click('screen-source-orb');
+    mock.api.moveWindowToVirtualDisplay.mockResolvedValueOnce({
+      ok: false,
+      error: 'refused',
+    } as never);
+    await click('screen-move-to-virtual-window:42');
+    expect(addToast).toHaveBeenLastCalledWith(
+      expect.objectContaining({ type: 'error', description: 'refused' })
+    );
   });
 
   async function mountLive() {

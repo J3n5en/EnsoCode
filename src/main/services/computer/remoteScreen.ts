@@ -1,11 +1,20 @@
+import { join } from 'node:path';
 import type { RemoteScreenSource } from '@shared/computer/remoteScreen';
-import { desktopCapturer, screen } from 'electron';
+import { app, desktopCapturer, screen } from 'electron';
 import { readSettings } from '../../ipc/settings';
 import { computerHost } from '../computerHost';
+import { assertWindowOwnerAllowed } from './appAuthorization';
+import { createMacosWindowBoundsSetter } from './macosWindowBounds';
 import { createElectronRemoteScreenBanner } from './remoteScreenBanner';
 import { createElectronCaptureDriver } from './remoteScreenCapture';
 import { RemoteScreenController } from './remoteScreenController';
 import { preflightScreenCaptureAccess } from './screenCaptureAccess';
+import {
+  createFileVirtualDisplayLedger,
+  createVirtualDisplayEvacuator,
+} from './virtualDisplayEvacuation';
+import { createVirtualDisplayManager, type VirtualDisplayManager } from './virtualDisplayManager';
+import { loadMacosVirtualDisplayNative } from './virtualDisplayNative';
 import { findCapturerWindowSource } from './windowSource';
 
 export {
@@ -43,6 +52,61 @@ async function resolveElectronMediaSourceId(source: RemoteScreenSource): Promise
   return matched?.id ?? (/^\d+$/.test(rawId) ? `window:${rawId}:0` : null);
 }
 
+function createHostVirtualDisplayManager(): VirtualDisplayManager | undefined {
+  if (process.platform !== 'darwin') return undefined;
+  const listWindows = () => computerHost.getBackend().windows();
+  const evacuator = createVirtualDisplayEvacuator({
+    listWindows,
+    setWindowBounds: createMacosWindowBoundsSetter({ listWindows }),
+    listDisplayBounds: () => computerHost.getBackend().displays(),
+    getPrimaryDisplayBounds: async () => {
+      try {
+        const b = screen.getPrimaryDisplay().bounds;
+        return { x: b.x, y: b.y, width: b.width, height: b.height };
+      } catch {
+        return { x: 0, y: 0, width: 1440, height: 900 };
+      }
+    },
+    ...createFileVirtualDisplayLedger(() =>
+      join(app.getPath('userData'), 'remote-screen-virtual-display-ledger.json')
+    ),
+  });
+  return createVirtualDisplayManager({
+    loadNative: loadMacosVirtualDisplayNative,
+    evacuator,
+    getDisplayBounds: async (displayId) => {
+      const displays = await computerHost
+        .getBackend()
+        .displays()
+        .catch(() => []);
+      const found = displays.find((d) => d.id === String(displayId));
+      return found
+        ? {
+            x: Math.round(found.x),
+            y: Math.round(found.y),
+            width: Math.round(found.width),
+            height: Math.round(found.height),
+          }
+        : null;
+    },
+    assertWindowMovable: async (windowId) => {
+      const windows = await computerHost
+        .getBackend()
+        .windows()
+        .catch(() => []);
+      const win = windows.find((item) => item.id === windowId);
+      if (!win) return `Window '${windowId}' not found.`;
+      if (win.pid === process.pid) return 'Refusing remote input into EnsoCode.';
+      try {
+        assertWindowOwnerAllowed({ app: win.app, title: win.title });
+        return null;
+      } catch (error) {
+        return error instanceof Error ? error.message : 'Sensitive target';
+      }
+    },
+  });
+}
+
 export const remoteScreenHost = new RemoteScreenController({
   isEnabled: readRemoteScreenEnabled,
   getBackend: () => computerHost.getBackend(),
@@ -61,4 +125,5 @@ export const remoteScreenHost = new RemoteScreenController({
   resolveMediaSourceId: resolveElectronMediaSourceId,
   createCaptureDriver: createElectronCaptureDriver,
   banner: createElectronRemoteScreenBanner(),
+  virtualDisplay: createHostVirtualDisplayManager(),
 });
