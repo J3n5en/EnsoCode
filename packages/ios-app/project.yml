@@ -27,6 +27,8 @@ targets:
         embed: true
       - target: EnsoWidgets
         embed: true
+      - target: EnsoShare
+        embed: true
     entitlements:
       path: App/EnsoCode.entitlements
       properties:
@@ -153,4 +155,48 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         CODE_SIGN_STYLE: Automatic
         PROVISIONING_PROFILE_SPECIFIER: "$(ENSO_WIDGETS_PROFILE_SPECIFIER)"
+        SKIP_INSTALL: YES
+  EnsoShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: ShareExtension
+        excludes:
+          - "Info.plist"
+          - "EnsoShare.entitlements"
+    dependencies:
+      - package: EnsoCore
+        product: EnsoCore
+    entitlements:
+      path: ShareExtension/EnsoShare.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.com.j3n5en.ensocode
+    info:
+      path: ShareExtension/Info.plist
+      properties:
+        CFBundleDisplayName: 发送到 EnsoCode
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        NSExtension:
+          NSExtensionAttributes:
+            NSExtensionActivationRule:
+              NSExtensionActivationSupportsAttachmentsWithMaxCount: 10
+              NSExtensionActivationSupportsFileWithMaxCount: 10
+              NSExtensionActivationSupportsImageWithMaxCount: 10
+              NSExtensionActivationSupportsText: true
+              NSExtensionActivationSupportsWebURLWithMaxCount: 5
+          NSExtensionPointIdentifier: com.apple.share-services
+          NSExtensionPrincipalClass: "$(PRODUCT_MODULE_NAME).ShareViewController"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.j3n5en.ensocode.share
+        PRODUCT_NAME: EnsoShare
+        DEVELOPMENT_TEAM: 69GW9UBCN2
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "22"
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGN_STYLE: Automatic
+        PROVISIONING_PROFILE_SPECIFIER: "$(ENSO_SHARE_PROFILE_SPECIFIER)"
         SKIP_INSTALL: YES

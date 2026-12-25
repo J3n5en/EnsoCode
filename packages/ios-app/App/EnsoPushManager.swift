@@ -3,27 +3,92 @@ import Foundation
 import UIKit
 import UserNotifications
 
-/// 管理原生 APNs 注册、端到端 Web Push 密钥（经 Keychain Access Group 与 NSE 共享）以及通知点击跳转。
+/// 管理原生 APNs 注册、端到端 Web Push 密钥（经 Keychain Access Group 与 NSE 共享）以及通知点击/快捷动作。
 @MainActor
 final class EnsoPushManager: NSObject {
     static let shared = EnsoPushManager()
 
+    private static let quickActionTimeoutSeconds: UInt64 = 18
+
     private var currentTokenHex: String?
     private var pendingTokenContinuations: [UUID: CheckedContinuation<String, Error>] = [:]
     private var onOpenSession: ((String) -> Void)?
+    private var onWakeWebShell: (() -> Void)?
     private var pendingSessionId: String?
 
     private lazy var keyStore = SharedPushKeyStore(
         accessGroup: SharedPushKeyStore.resolvedAccessGroup()
     )
 
-    func configure(onOpenSession: @escaping (String) -> Void) {
-        self.onOpenSession = onOpenSession
+    func ensureDelegateInstalled() {
+        registerNotificationCategories()
         UNUserNotificationCenter.current().delegate = self
+    }
+
+    func configure(
+        onOpenSession: @escaping (String) -> Void,
+        onWakeWebShell: (() -> Void)? = nil
+    ) {
+        self.onOpenSession = onOpenSession
+        self.onWakeWebShell = onWakeWebShell
+        ensureDelegateInstalled()
         if let pending = pendingSessionId {
             pendingSessionId = nil
             onOpenSession(pending)
         }
+    }
+
+    func registerNotificationCategories() {
+        let allowAction = UNNotificationAction(
+            identifier: EnsoNotificationActionIdentifiers.allow,
+            title: "允许",
+            options: [.authenticationRequired]
+        )
+        let denyAction = UNNotificationAction(
+            identifier: EnsoNotificationActionIdentifiers.deny,
+            title: "拒绝",
+            options: [.destructive]
+        )
+        let approvalCategory = UNNotificationCategory(
+            identifier: PushNotificationKind.approvalCategoryIdentifier,
+            actions: [allowAction, denyAction],
+            intentIdentifiers: [],
+            options: []
+        )
+
+        let askReplyAction = UNTextInputNotificationAction(
+            identifier: EnsoNotificationActionIdentifiers.reply,
+            title: "回复",
+            options: [.authenticationRequired],
+            textInputButtonTitle: "发送",
+            textInputPlaceholder: "输入回答…"
+        )
+        let askCategory = UNNotificationCategory(
+            identifier: PushNotificationKind.askCategoryIdentifier,
+            actions: [askReplyAction],
+            intentIdentifiers: [],
+            options: []
+        )
+
+        let turnReplyAction = UNTextInputNotificationAction(
+            identifier: EnsoNotificationActionIdentifiers.reply,
+            title: "回复",
+            options: [.authenticationRequired],
+            textInputButtonTitle: "发送",
+            textInputPlaceholder: "继续追问…"
+        )
+        let turnEndCategory = UNNotificationCategory(
+            identifier: PushNotificationKind.turnEndCategoryIdentifier,
+            actions: [turnReplyAction],
+            intentIdentifiers: [],
+            options: []
+        )
+
+        UNUserNotificationCenter.current().setNotificationCategories([
+            approvalCategory,
+            askCategory,
+            turnEndCategory,
+        ])
     }
 
     func apnsEnvironment() -> String {
@@ -71,6 +136,7 @@ final class EnsoPushManager: NSObject {
         guard granted else {
             return ["ok": false, "reason": "permission-denied"]
         }
+        registerNotificationCategories()
 
         let tokenHex: String
         do {
@@ -133,8 +199,34 @@ extension EnsoPushManager: UNUserNotificationCenterDelegate {
         _ center: UNUserNotificationCenter,
         didReceive response: UNNotificationResponse
     ) async {
-        let userInfo = response.notification.request.content.userInfo
+        let content = response.notification.request.content
+        let userInfo = content.userInfo
         let sessionId = userInfo["sessionId"] as? String
+        let actionIdentifier = response.actionIdentifier
+        let replyText = (response as? UNTextInputNotificationResponse)?.userText
+        let kindRaw = userInfo["kind"] as? String
+        let categoryId = content.categoryIdentifier
+        let actionId = userInfo["actionId"] as? String
+        let actionSummary = userInfo["actionSummary"] as? String
+
+        if actionIdentifier == UNNotificationDismissActionIdentifier {
+            await MainActor.run { self.clearBadge() }
+            return
+        }
+
+        if let actionKind = NativeNotificationActionKind(actionIdentifier: actionIdentifier) {
+            await handleQuickAction(
+                actionKind: actionKind,
+                sessionId: sessionId,
+                kindRaw: kindRaw,
+                categoryId: categoryId,
+                actionId: actionId,
+                actionSummary: actionSummary,
+                replyText: replyText
+            )
+            return
+        }
+
         await MainActor.run {
             self.clearBadge()
             guard let sessionId, !sessionId.isEmpty else { return }
@@ -144,5 +236,139 @@ extension EnsoPushManager: UNUserNotificationCenterDelegate {
                 self.pendingSessionId = sessionId
             }
         }
+    }
+
+    @MainActor
+    private func handleQuickAction(
+        actionKind: NativeNotificationActionKind,
+        sessionId: String?,
+        kindRaw: String?,
+        categoryId: String,
+        actionId: String?,
+        actionSummary: String?,
+        replyText: String?
+    ) async {
+        clearBadge()
+        guard let sessionId, !sessionId.isEmpty else { return }
+        let resolvedKind = kindRaw.flatMap(PushNotificationKind.init(rawValue:))
+            ?? PushNotificationKind(categoryIdentifier: categoryId)
+        guard let resolvedKind else {
+            openOrPrompt(sessionId: sessionId, summary: actionSummary)
+            return
+        }
+
+        let payload = NativeNotificationActionPayload(
+            action: actionKind,
+            sessionId: sessionId,
+            kind: resolvedKind,
+            actionId: actionId,
+            text: replyText,
+            actionSummary: actionSummary
+        )
+        guard payload.isExecutable else {
+            openOrPrompt(sessionId: sessionId, summary: actionSummary)
+            return
+        }
+
+        onWakeWebShell?()
+
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        let endBgTask: @MainActor () -> Void = {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+
+        var settled = false
+        let actionResult: SystemActionAckResult = await withCheckedContinuation { continuation in
+            let finish: @MainActor (SystemActionAckResult) -> Void = { result in
+                guard !settled else { return }
+                settled = true
+                endBgTask()
+                continuation.resume(returning: result)
+            }
+
+            bgTask = UIApplication.shared.beginBackgroundTask(withName: "enso.notification-action") {
+                Task { @MainActor in
+                    _ = PendingSystemActionCoordinator.shared.acknowledge(
+                        id: payload.id,
+                        ok: false,
+                        error: "background-expired"
+                    )
+                    finish(SystemActionAckResult(ok: false, error: "background-expired"))
+                }
+            }
+
+            PendingSystemActionCoordinator.shared.enqueueNotificationAction(payload) { result in
+                Task { @MainActor in
+                    finish(result)
+                }
+            }
+
+            Task { @MainActor in
+                try? await Task.sleep(nanoseconds: Self.quickActionTimeoutSeconds * 1_000_000_000)
+                guard !settled else { return }
+                _ = PendingSystemActionCoordinator.shared.acknowledge(
+                    id: payload.id,
+                    ok: false,
+                    error: "timeout"
+                )
+                finish(SystemActionAckResult(ok: false, error: "timeout"))
+            }
+        }
+
+        if !actionResult.ok, UIApplication.shared.applicationState != .active {
+            await postFallbackLocalNotification(
+                sessionId: sessionId,
+                actionKind: actionKind,
+                summary: actionSummary
+            )
+        }
+    }
+
+    @MainActor
+    private func openOrPrompt(sessionId: String, summary: String?) {
+        if UIApplication.shared.applicationState == .active {
+            if let handler = onOpenSession {
+                handler(sessionId)
+            } else {
+                pendingSessionId = sessionId
+            }
+            return
+        }
+        Task {
+            await postFallbackLocalNotification(sessionId: sessionId, actionKind: nil, summary: summary)
+        }
+    }
+
+    private func postFallbackLocalNotification(
+        sessionId: String,
+        actionKind: NativeNotificationActionKind?,
+        summary: String?
+    ) async {
+        let content = UNMutableNotificationContent()
+        content.title = "EnsoCode · 请打开 App 完成操作"
+        let actionLabel: String
+        switch actionKind {
+        case .allow: actionLabel = "后台未能发送「允许」"
+        case .deny: actionLabel = "后台未能发送「拒绝」"
+        case .reply: actionLabel = "后台未能发送回复"
+        case nil: actionLabel = "无法在后台直接处理该通知"
+        }
+        if let summary, !summary.isEmpty {
+            content.body = "\(actionLabel)（\(summary)），轻点打开会话继续。"
+        } else {
+            content.body = "\(actionLabel)，轻点打开会话继续。"
+        }
+        content.sound = .default
+        content.threadIdentifier = sessionId
+        content.userInfo = ["sessionId": sessionId]
+        let req = UNNotificationRequest(
+            identifier: "enso.fallback.\(UUID().uuidString)",
+            content: content,
+            trigger: nil
+        )
+        try? await UNUserNotificationCenter.current().add(req)
     }
 }

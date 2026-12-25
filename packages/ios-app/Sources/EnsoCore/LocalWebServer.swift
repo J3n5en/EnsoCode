@@ -36,6 +36,7 @@ public final class LocalWebServer: @unchecked Sendable {
     private var inFlightDeskFetches: [String: [(LocalProxyAsset) -> Void]] = [:]
     private var cacheWritesSincePrune = 0
     public var deskAssetFetcher: DeskAssetFetcher?
+    public var shareInbox: ShareInboxStore?
 
     private static let keepAliveIdleTimeout: TimeInterval = 15.0
     private static let defaultMaxCacheBytes = 150 * 1024 * 1024
@@ -269,7 +270,19 @@ public final class LocalWebServer: @unchecked Sendable {
             return
         }
 
-        // 1. 拦截 /desk/li/<pairId>/<encoded> 与 /desk/r/<pairId>/<version>/<rest>（保留原始百分号编码以对齐 sw.js）
+        // 1. 拦截 /__enso-share/<itemId>/<fileName>：本地回环读取 Share Extension 附件
+        if pathOnly.hasPrefix(ShareInboxStore.localRoutePrefix) {
+            handleShareInboxAsset(
+                pathOnly: pathOnly,
+                headOnly: method == "HEAD",
+                keepAlive: keepAlive,
+                leftover: leftover,
+                on: conn
+            )
+            return
+        }
+
+        // 2. 拦截 /desk/li/<pairId>/<encoded> 与 /desk/r/<pairId>/<version>/<rest>（保留原始百分号编码以对齐 sw.js）
         if let deskTunnelPath = Self.extractDeskTunnelPath(from: pathOnly) {
             handleDeskProxy(
                 rawPath: pathOnly,
@@ -282,9 +295,46 @@ public final class LocalWebServer: @unchecked Sendable {
             return
         }
 
-        // 2. 其余路径直接读 App Bundle 内的 phone dist 静态文件
+        // 3. 其余路径直接读 App Bundle 内的 phone dist 静态文件
         let decodedPath = pathOnly.removingPercentEncoding ?? pathOnly
         serveStatic(path: decodedPath, headOnly: method == "HEAD", keepAlive: keepAlive, leftover: leftover, on: conn)
+    }
+
+    private func handleShareInboxAsset(
+        pathOnly: String,
+        headOnly: Bool,
+        keepAlive: Bool,
+        leftover: Data,
+        on conn: NWConnection
+    ) {
+        guard let inbox = shareInbox,
+              let parsed = ShareInboxStore.parseLocalAssetPath(pathOnly),
+              let data = inbox.loadAttachmentData(itemId: parsed.itemId, fileName: parsed.fileName)
+        else {
+            sendResponse(
+                status: 404,
+                mime: "text/plain",
+                body: Data("not found".utf8),
+                cacheControl: "no-store",
+                keepAlive: keepAlive,
+                leftover: leftover,
+                on: conn
+            )
+            return
+        }
+        let manifestMime = inbox.load(id: parsed.itemId)?
+            .attachments.first(where: { $0.fileName == parsed.fileName })?.mimeType
+        let mime = manifestMime ?? Self.mimeType(for: (parsed.fileName as NSString).pathExtension)
+        sendResponse(
+            status: 200,
+            mime: mime,
+            body: headOnly ? Data() : data,
+            contentLengthOverride: data.count,
+            cacheControl: "no-store",
+            keepAlive: keepAlive,
+            leftover: leftover,
+            on: conn
+        )
     }
 
     /// 把浏览器请求的 `/desk/...` URL 转换为与 `packages/phone/public/sw.js` 完全一致的隧道资源路径：

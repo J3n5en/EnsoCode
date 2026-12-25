@@ -8,6 +8,7 @@ import {
   isHostRemoteFrame,
   isRemoteBinaryPart,
   isRemotePart,
+  type NudgeReason,
   type PairedDevice,
   type PhoneToHost,
   REMOTE_PART_CHARS,
@@ -240,6 +241,12 @@ export class DeskTunnel {
   /** 推送订阅帧走手机协议，不进 renderer 隧道 */
   sendGuest(message: PhoneToHost): void {
     this.client.send(message);
+  }
+
+  /** 后台系统动作（推送快捷操作等）主动唤醒隧道连接 */
+  nudge(reason: NudgeReason = 'resume'): void {
+    this.note(`nudge ${reason}`);
+    this.client.nudge(reason);
   }
 
   /** 取消配对前停链：不再重连、清理定时器与监听，也不再往这台的存储里写 */

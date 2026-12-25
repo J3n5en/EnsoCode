@@ -15,6 +15,7 @@ import { unpairStoredDevice } from '../deviceActions';
 import { pickActive, upsertDevice } from '../deviceList';
 import { installKeyboardInset } from '../keyboard';
 import {
+  parseLaunchIntentFromSearch,
   parseSecretaryFromSearch,
   parseSecretaryId,
   parseSessionFromSearch,
@@ -22,6 +23,7 @@ import {
   takeStashedSessionId,
 } from '../launchSession';
 import {
+  ackNativeSystemAction,
   hasNativeDeskProxy,
   hasNativePip,
   hasNativePush,
@@ -38,6 +40,7 @@ import {
   startNativePip,
   stopNativePip,
   subscribeNativePipState,
+  subscribeNativeSystemActions,
 } from '../nativeBridge';
 import type { DeskPipTracker, NativePipFollowMode } from '../pipState';
 import {
@@ -51,6 +54,11 @@ import { acceptPushSubscription, pushDeps, turnPushOff, turnPushOn } from '../pu
 import { watchShellUpdate } from '../shellUpdate';
 import { loadActiveDeviceId, loadDevices, saveActiveDeviceId, saveDevices } from '../storage';
 import { hadPairing, requestPersistence, storageLossNotice, syncPairedMark } from '../storageGuard';
+import {
+  createRemoteSystemActionQueue,
+  executeNotificationAction,
+  parseNativeSystemAction,
+} from '../systemActions';
 import { syncWakeLock } from '../wakeLock';
 import { DeskWidgetTracker, takeWidgetAvatarsToPush } from '../widgetState';
 import { RelayBundle } from './bundle';
@@ -309,8 +317,11 @@ async function main(): Promise<void> {
   void syncPairedMark(true);
   const urlSession = parseSessionFromSearch(location.search);
   const urlSecretary = parseSecretaryFromSearch(location.search);
+  const urlIntent = parseLaunchIntentFromSearch(location.search);
   if (params.has('session')) params.delete('session');
   if (params.has('secretary')) params.delete('secretary');
+  if (params.has('intent')) params.delete('intent');
+  if (params.has('text')) params.delete('text');
   if (params.get('device') !== device.pairId) {
     params.set('device', device.pairId);
   }
@@ -711,6 +722,10 @@ async function main(): Promise<void> {
   $('splash-devices').addEventListener('click', openDevices);
   renderEntry();
 
+  const remoteSystemActions = createRemoteSystemActionQueue((id, ok, error) => {
+    ackNativeSystemAction(id, ok, error);
+  });
+
   const bridge: RemoteBridge = {
     platform: 'linux',
     attach(kind) {
@@ -873,6 +888,12 @@ async function main(): Promise<void> {
     setViewedSession(sessionId) {
       if (deskPip?.setFocusedSession(sessionId)) schedulePipSync();
     },
+    onSystemAction(callback) {
+      return remoteSystemActions.subscribe(callback);
+    },
+    ackSystemAction(id, ok, error) {
+      remoteSystemActions.ack(id, ok, error);
+    },
   };
   (window as Window & { __ensoRemote?: RemoteBridge }).__ensoRemote = bridge;
   leaveGuard = installLeaveGuard(window, '确定离开 EnsoCode？', () => {
@@ -932,6 +953,76 @@ async function main(): Promise<void> {
     tick();
   };
   if (urlSecretary) openSecretaryInDesk(urlSecretary);
+
+  const waitForMainInvoker = (
+    timeoutMs: number
+  ): Promise<((channel: string, payload: string) => Promise<string>) | null> => {
+    if (attached.main) {
+      const frame = attached.main;
+      return Promise.resolve((channel, payload) => frame.invoke(channel, payload));
+    }
+    const deadline = Date.now() + timeoutMs;
+    return new Promise((resolve) => {
+      const poll = () => {
+        if (attached.main) {
+          const frame = attached.main;
+          resolve((channel, payload) => frame.invoke(channel, payload));
+          return;
+        }
+        if (Date.now() >= deadline) {
+          resolve(null);
+          return;
+        }
+        window.setTimeout(poll, 120);
+      };
+      poll();
+    });
+  };
+
+  const handleNativeSystemAction = (raw: unknown) => {
+    const action = parseNativeSystemAction(raw);
+    if (!action) {
+      const rawId =
+        typeof raw === 'object' && raw !== null && typeof (raw as { id?: unknown }).id === 'string'
+          ? (raw as { id: string }).id
+          : '';
+      if (rawId) ackNativeSystemAction(rawId, false, 'invalid-action');
+      return;
+    }
+    if (action.type === 'notification-action') {
+      void executeNotificationAction(action, {
+        nudge: () => tunnel.nudge('resume'),
+        waitForInvoker: waitForMainInvoker,
+      }).then((result) => {
+        ackNativeSystemAction(action.id, result.ok, result.error);
+      });
+      return;
+    }
+    if (action.type === 'app-intent') {
+      if (action.intent === 'open-secretary') {
+        const targetSec =
+          action.secretaryId ?? lastWidgetSnapshot?.secretaries?.[0]?.id ?? 'default';
+        openSecretaryInDesk(targetSec);
+      } else if (action.intent === 'open-approvals') {
+        const pendingSession = lastWidgetSnapshot?.sessions.find((s) => s.pendingCount > 0);
+        if (pendingSession) focusSession(pendingSession.id);
+      }
+      remoteSystemActions.enqueue(action);
+      return;
+    }
+    remoteSystemActions.enqueue(action);
+  };
+
+  subscribeNativeSystemActions(handleNativeSystemAction);
+  if (urlIntent) {
+    handleNativeSystemAction({
+      id: `url-intent-${Date.now()}`,
+      type: 'app-intent',
+      intent: urlIntent.kind,
+      ...(urlIntent.secretaryId ? { secretaryId: urlIntent.secretaryId } : {}),
+      ...(urlIntent.text ? { text: urlIntent.text } : {}),
+    });
+  }
 
   let relay: RelayBundle | null = null;
   const fetchDeskAsset = async (path: string): Promise<DeskAsset> => {

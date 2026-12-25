@@ -76,6 +76,10 @@ export interface EnsoNativeBridge {
   /** 把当前对话的精简快照推给原生画中画浮窗 */
   updatePipState?(snapshot: NativePipSnapshot): void;
   onPipState?(cb: (state: NativePipStatus) => void): void;
+  /** 是否具备原生系统动作通道（推送快捷动作 / App Intents / Share Extension） */
+  readonly systemActions?: boolean;
+  onSystemAction?(cb: (action: unknown) => void): void;
+  ackSystemAction?(id: string, ok: boolean, error?: string): void;
 }
 
 export type NativePipAspect = 'portrait' | 'square' | 'landscape';
@@ -413,6 +417,57 @@ export function subscribeNativePipState(cb: (status: NativePipStatus) => void): 
   return () => {
     pipListeners.delete(cb);
   };
+}
+
+const systemActionListeners = new Set<(action: unknown) => void>();
+let systemActionBoundBridge: EnsoNativeBridge | null = null;
+const bufferedSystemActions: unknown[] = [];
+
+export function hasNativeSystemActions(): boolean {
+  const bridge = getNativeBridge();
+  return Boolean(bridge?.systemActions && typeof bridge.onSystemAction === 'function');
+}
+
+export function subscribeNativeSystemActions(cb: (action: unknown) => void): () => void {
+  const bridge = getNativeBridge();
+  if (!bridge?.onSystemAction) return () => {};
+  if (systemActionBoundBridge !== bridge) {
+    systemActionBoundBridge = bridge;
+    bufferedSystemActions.length = 0;
+    bridge.onSystemAction((raw) => {
+      if (systemActionBoundBridge !== bridge) return;
+      if (systemActionListeners.size === 0) {
+        bufferedSystemActions.push(raw);
+        if (bufferedSystemActions.length > 32) bufferedSystemActions.shift();
+        return;
+      }
+      for (const listener of [...systemActionListeners]) {
+        try {
+          listener(raw);
+        } catch {}
+      }
+    });
+  }
+  systemActionListeners.add(cb);
+  if (bufferedSystemActions.length > 0) {
+    const batch = bufferedSystemActions.splice(0, bufferedSystemActions.length);
+    for (const item of batch) {
+      try {
+        cb(item);
+      } catch {}
+    }
+  }
+  return () => {
+    systemActionListeners.delete(cb);
+  };
+}
+
+export function ackNativeSystemAction(id: string, ok: boolean, error?: string): void {
+  const bridge = getNativeBridge();
+  if (!bridge?.ackSystemAction || !id) return;
+  try {
+    bridge.ackSystemAction(id, ok, error);
+  } catch {}
 }
 
 function bytesToBase64(bytes: Uint8Array): string {

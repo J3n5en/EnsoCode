@@ -46,7 +46,13 @@ import { ZoomBanner } from '@/components/app/ZoomBanner';
 import { ModeSwitch } from '@/components/bots/ModeSwitch';
 import { requestOpenChatFind } from '@/components/chat/ChatFindBar';
 import { ChatView } from '@/components/chat/ChatView';
-import { requestFocusComposer } from '@/components/chat/composerMentionBridge';
+import {
+  ingestComposerFiles,
+  insertComposerImage,
+  insertComposerText,
+  requestFocusComposer,
+  submitComposerPayload,
+} from '@/components/chat/composerMentionBridge';
 import { ResizeHandle } from '@/components/chat/ResizeHandle';
 import { Sidebar } from '@/components/chat/Sidebar';
 import { OauthCredentialBootstrap } from '@/components/oauth/OauthCredentialBootstrap';
@@ -78,6 +84,8 @@ import { effectiveKeybindings, eventToBinding, isEventInSidePanel } from '@/lib/
 import { bindMainSettingsRequests } from '@/lib/mainSettingsRequests';
 import { easeOutLayout, springStandard } from '@/lib/motion';
 import { openSecretary } from '@/lib/openSecretary';
+import { bindRemoteSystemActions } from '@/lib/remoteSystemActions';
+import { latestSecretaryConversation } from '@/lib/secretaryEntry';
 import { bindSettingsHistory } from '@/lib/settingsHistory';
 import { subscribeSidebarToggle } from '@/lib/sidebarToggle';
 import {
@@ -96,6 +104,7 @@ import {
 import { useWorkspaceCovered } from '@/lib/workspaceCovered';
 import { Z_INDEX } from '@/lib/z-index';
 import { pluginCommands, runPluginCommand } from '@/plugins/commands';
+import { prefillDraft } from '@/plugins/draftBridge';
 import { resolvePluginKeybindings } from '@/plugins/keybindings';
 import { PluginNotices } from '@/plugins/PluginNotices';
 import { PluginUiHost } from '@/plugins/PluginUiHost';
@@ -367,6 +376,66 @@ export default function App() {
           showLocalCodeView();
           closeSettings();
         }
+      }),
+    []
+  );
+
+  // iOS App Intents / Share Extension 系统动作（经父壳 RemoteBridge 投递）
+  useEffect(
+    () =>
+      bindRemoteSystemActions(window.electronAPI?.remote, {
+        showCodeView: showLocalCodeView,
+        closeSettings,
+        getActiveConversationId: () => useSessionsStore.getState().activeId,
+        getConversations: () => useSessionsStore.getState().conversations,
+        selectConversation: (conversationId, tabId) => {
+          const sessions = useSessionsStore.getState();
+          sessions.selectConversation(conversationId);
+          if (tabId) sessions.selectTab(conversationId, tabId);
+        },
+        openSecretary: async (secretaryId) => {
+          if (!useSettingsStore.getState().secretaryEnabled) return null;
+          const secStore = useSecretaryStore.getState();
+          const targetSecId =
+            secretaryId ?? secStore.focusedId ?? secStore.secretaries[0]?.id ?? 'default';
+          const projectId =
+            secStore.states[targetSecId]?.projectId ??
+            secStore.secretaries.find((entry) => entry.id === targetSecId)?.projectId ??
+            secStore.secretary.projectId;
+          const sessions = useSessionsStore.getState();
+          if (projectId) {
+            const existingId = latestSecretaryConversation(projectId, sessions);
+            if (existingId) {
+              secStore.focus(targetSecId);
+              sessions.selectConversation(existingId);
+              return existingId;
+            }
+          }
+          return secStore.newSecretaryConversation({ secretaryId: targetSecId });
+        },
+        startNewConversation: async () => {
+          const sessions = useSessionsStore.getState();
+          const active = sessions.activeId ? sessions.conversations[sessions.activeId] : null;
+          const projectId = active?.projectId ?? useSettingsStore.getState().projects[0]?.id;
+          return projectId ? sessions.newConversation(projectId) : null;
+        },
+        submitText: (text) => submitComposerPayload({ text, images: [], mentions: [] }),
+        insertText: insertComposerText,
+        prefillDraft,
+        focusComposer: () => {
+          requestFocusComposer();
+        },
+        insertImage: insertComposerImage,
+        ingestFiles: ingestComposerFiles,
+        fetchAttachment: async (att) => {
+          try {
+            const res = await fetch(att.url);
+            if (!res.ok) return null;
+            return await res.blob();
+          } catch {
+            return null;
+          }
+        },
       }),
     []
   );

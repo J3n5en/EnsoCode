@@ -62,6 +62,10 @@ export interface RemoteBridge {
   setPushPending?(pending: RemotePushPending): void;
   /** 通知父壳当前正在查看的会话（供 iOS 画中画「跟随当前打开」模式实时切换） */
   setViewedSession?(sessionId: string | null): void;
+  /** 手机原生系统入口（App Intents / Share Extension）投递给桌面 renderer 的 JSON 字符串 */
+  onSystemAction?(callback: (payloadJson: string) => void): () => void;
+  /** 桌面 renderer 消费完系统动作后回执给父壳 / 原生（清理 ShareInbox 或结束后台任务） */
+  ackSystemAction?(id: string, ok: boolean, error?: string): void;
 }
 
 /** web-preload 额外挂到 window.electronAPI.remote；桌面 preload 不提供 */
@@ -83,7 +87,37 @@ export interface RemoteApi {
   /** 本页已经订好的订阅；null = 退订。权限申请发生在调用方的点击里 */
   setPushSubscription?(subscription: RemotePushSubscription | null): void;
   setPushPending?(pending: RemotePushPending): void;
+  /** iOS App Intents / Share Extension 投递到渲染层的系统动作 */
+  onSystemAction?(callback: (action: RemoteSystemAction) => void): () => void;
+  ackSystemAction?(id: string, ok: boolean, error?: string): void;
 }
+
+export interface RemoteShareAttachment {
+  fileName: string;
+  mimeType: string;
+  byteSize: number;
+  isImage: boolean;
+  url: string;
+}
+
+export type RemoteAppIntentKind = 'open-secretary' | 'new-chat' | 'open-approvals' | 'send-message';
+
+export type RemoteSystemAction =
+  | {
+      id: string;
+      type: 'app-intent';
+      intent: RemoteAppIntentKind;
+      secretaryId?: string;
+      text?: string;
+    }
+  | {
+      id: string;
+      type: 'share-handoff';
+      shareId: string;
+      text?: string;
+      urls: string[];
+      attachments: RemoteShareAttachment[];
+    };
 
 export type RemoteLinkState =
   | 'connecting'

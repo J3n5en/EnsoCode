@@ -1,10 +1,12 @@
 import { attachHeartbeat } from '@enso/pair';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  ackNativeSystemAction,
   createNativeOrBrowserRelaySocket,
   getNativeBridge,
   hasNativeDeskProxy,
   hasNativePip,
+  hasNativeSystemActions,
   isNativeIosApp,
   type NativePipSnapshot,
   type NativePipStatus,
@@ -18,6 +20,7 @@ import {
   startNativePip,
   stopNativePip,
   subscribeNativePipState,
+  subscribeNativeSystemActions,
 } from './nativeBridge';
 import {
   isPushSupported,
@@ -1205,5 +1208,31 @@ describe('nativeBridge 画中画', () => {
 
     native.cb?.('garbage');
     expect(late).toHaveLength(2);
+  });
+
+  it('systemActions 桥接在非原生环境安全降级，在原生壳中支持缓冲投递与 ack', () => {
+    expect(hasNativeSystemActions()).toBe(false);
+    expect(() => ackNativeSystemAction('x', true)).not.toThrow();
+
+    let nativeCb: ((action: unknown) => void) | undefined;
+    const onSystemAction = vi.fn((cb: (action: unknown) => void) => {
+      nativeCb = cb;
+    });
+    const ackSystemAction = vi.fn();
+    setBridge({ platform: 'ios', systemActions: true, onSystemAction, ackSystemAction });
+    expect(hasNativeSystemActions()).toBe(true);
+
+    const received: unknown[] = [];
+    const off = subscribeNativeSystemActions((item) => received.push(item));
+    off();
+    // 退订后到达的动作会被缓冲，下一次订阅立刻回放
+    nativeCb?.({ id: 'a1', type: 'app-intent', intent: 'new-chat' });
+    expect(received).toEqual([]);
+
+    const off2 = subscribeNativeSystemActions((item) => received.push(item));
+    expect(received).toEqual([{ id: 'a1', type: 'app-intent', intent: 'new-chat' }]);
+    ackNativeSystemAction('a1', true);
+    expect(ackSystemAction).toHaveBeenCalledWith('a1', true, undefined);
+    off2();
   });
 });

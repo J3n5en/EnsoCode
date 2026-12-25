@@ -32,11 +32,85 @@ public struct WebPushKeyMaterial: Codable, Equatable, Sendable {
     public var authBase64Url: String { WebPushCrypto.base64UrlEncode(authSecret) }
 }
 
+public enum PushNotificationKind: String, Codable, Equatable, Sendable {
+    case approval
+    case ask
+    case turnEnd = "turn_end"
+
+    public static let approvalCategoryIdentifier = "enso.approval"
+    public static let askCategoryIdentifier = "enso.ask"
+    public static let turnEndCategoryIdentifier = "enso.turn_end"
+
+    public var categoryIdentifier: String {
+        switch self {
+        case .approval: return Self.approvalCategoryIdentifier
+        case .ask: return Self.askCategoryIdentifier
+        case .turnEnd: return Self.turnEndCategoryIdentifier
+        }
+    }
+
+    public init?(categoryIdentifier: String) {
+        switch categoryIdentifier {
+        case Self.approvalCategoryIdentifier: self = .approval
+        case Self.askCategoryIdentifier: self = .ask
+        case Self.turnEndCategoryIdentifier: self = .turnEnd
+        default: return nil
+        }
+    }
+}
+
 public struct DecryptedPushPayload: Codable, Equatable, Sendable {
     public let title: String
     public let body: String
     public let sessionId: String
     public let pending: Bool
+    public let kind: PushNotificationKind?
+    public let actionId: String?
+    public let actionSummary: String?
+
+    public init(
+        title: String,
+        body: String,
+        sessionId: String,
+        pending: Bool,
+        kind: PushNotificationKind? = nil,
+        actionId: String? = nil,
+        actionSummary: String? = nil
+    ) {
+        self.title = title
+        self.body = body
+        self.sessionId = sessionId
+        self.pending = pending
+        self.kind = kind
+        self.actionId = Self.nonEmpty(actionId)
+        self.actionSummary = Self.nonEmpty(actionSummary)
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case title, body, sessionId, pending, kind, actionId, actionSummary
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.title = try c.decode(String.self, forKey: .title)
+        self.body = try c.decode(String.self, forKey: .body)
+        self.sessionId = try c.decode(String.self, forKey: .sessionId)
+        self.pending = try c.decode(Bool.self, forKey: .pending)
+        if let rawKind = try c.decodeIfPresent(String.self, forKey: .kind) {
+            self.kind = PushNotificationKind(rawValue: rawKind)
+        } else {
+            self.kind = nil
+        }
+        self.actionId = Self.nonEmpty(try c.decodeIfPresent(String.self, forKey: .actionId))
+        self.actionSummary = Self.nonEmpty(try c.decodeIfPresent(String.self, forKey: .actionSummary))
+    }
+
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed
+    }
 }
 
 public enum WebPushCrypto {

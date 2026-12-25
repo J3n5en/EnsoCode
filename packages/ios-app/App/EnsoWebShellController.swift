@@ -75,8 +75,19 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         bridgeHandler.target = self
         ucc.add(bridgeHandler, name: "ensoNative")
 
-        EnsoPushManager.shared.configure { [weak self] sessionId in
-            self?.openSessionFromNotification(sessionId)
+        EnsoPushManager.shared.configure(
+            onOpenSession: { [weak self] sessionId in
+                self?.openSessionFromNotification(sessionId)
+            },
+            onWakeWebShell: { [weak self] in
+                self?.wakeForBackgroundAction()
+            }
+        )
+
+        PendingSystemActionCoordinator.shared.setDeliveryHandler { [weak self] action in
+            Task { @MainActor [weak self] in
+                self?.deliverSystemAction(action)
+            }
         }
 
         let pip = EnsoPiPController.shared
@@ -110,6 +121,8 @@ final class EnsoWebShellController: NSObject, ObservableObject {
 
     deinit {
         NotificationCenter.default.removeObserver(self)
+        PendingSystemActionCoordinator.shared.setDeliveryHandler(nil)
+        PendingSystemActionCoordinator.shared.markWebUnloaded()
         server?.stop()
     }
 
@@ -140,6 +153,8 @@ final class EnsoWebShellController: NSObject, ObservableObject {
             .appendingPathComponent("EnsoDeskCache", isDirectory: true)
 
         let localServer = LocalWebServer(webRoot: webRoot, cacheRoot: cachesDir)
+        localServer.shareInbox = ShareInboxStore.shared
+        ShareInboxStore.shared.pruneStale()
         localServer.deskAssetFetcher = { [weak self] tunnelPath, completion in
             Task { @MainActor [weak self] in
                 self?.requestDeskAssetFromWebView(path: tunnelPath, completion: completion)
@@ -170,8 +185,16 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         }
     }
 
-    /// 支持 Universal Link / `enso://` 深链直达配对、指定会话或指定秘书（小组件 / 灵动岛点击）
+    /// 支持 Universal Link / `enso://` 深链直达配对、指定会话、指定秘书、App Intent 或 Share Extension 交接
     func handleIncomingURL(_ url: URL) {
+        if let shareId = ShareInboxStore.parseShareId(from: url) {
+            handleShareInboxHandoff(shareId: shareId)
+            return
+        }
+        if let intent = PendingAppIntent.fromDeepLinkURL(url) {
+            PendingSystemActionCoordinator.shared.enqueueIntent(intent)
+            return
+        }
         if url.scheme == "enso", url.host == "open" {
             if let comps = URLComponents(url: url, resolvingAgainstBaseURL: false) {
                 if let secretaryId = comps.queryItems?.first(where: { $0.name == "secretary" })?.value,
@@ -307,6 +330,36 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         evalJS("if (typeof window.__ensoDeskNativeFetch === 'function') { window.__ensoDeskNativeFetch(\(idLit), \(pathLit)); } else { window.__ensoNative?.replyDeskAsset(\(idLit), 503, 'text/plain', ''); }")
     }
 
+    private func wakeForBackgroundAction() {
+        startIfNeeded()
+        if let server {
+            serverMaintenanceQueue.async { [server] in
+                if !server.isRunning || !server.probeListening() {
+                    _ = try? server.ensureRunning(forceRestart: true)
+                }
+            }
+        }
+    }
+
+    private func handleShareInboxHandoff(shareId: String) {
+        guard let item = ShareInboxStore.shared.load(id: shareId) else { return }
+        PendingSystemActionCoordinator.shared.enqueueShareHandoff(item: item) { _ in
+            ShareInboxStore.shared.remove(id: item.id)
+        }
+    }
+
+    private func deliverSystemAction(_ action: NativeSystemAction) {
+        guard let json = action.wireJSONString() else {
+            _ = PendingSystemActionCoordinator.shared.acknowledge(
+                id: action.id,
+                ok: false,
+                error: "encode-failed"
+            )
+            return
+        }
+        evalJS("window.__ensoNativeInternal?.onSystemAction(\(json));")
+    }
+
     private func evalJS(_ script: String) {
         webView.evaluateJavaScript(script, completionHandler: nil)
     }
@@ -330,6 +383,8 @@ final class EnsoWebShellController: NSObject, ObservableObject {
       const pushResolvers = new Map();
       let pushSeq = 0;
       let pipStateCb = null, lastPipState = null;
+      let systemActionCb = null;
+      const pendingSystemActions = [];
 
       window.__ensoNativeInternal = {
         onOpen: (id) => { try { openCb && openCb(id); } catch {} },
@@ -360,6 +415,14 @@ final class EnsoWebShellController: NSObject, ObservableObject {
           lastPipState = state;
           try { pipStateCb && pipStateCb(state); } catch {}
         },
+        onSystemAction: (action) => {
+          if (systemActionCb) {
+            try { systemActionCb(action); } catch {}
+          } else {
+            pendingSystemActions.push(action);
+            if (pendingSystemActions.length > 32) pendingSystemActions.shift();
+          }
+        },
       };
 
       window.__ensoNative = {
@@ -370,6 +433,7 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         liveActivity: true,
         widgets: true,
         pip: true,
+        systemActions: true,
         openQuic: (params) => post({ type: 'quic-open', params }),
         sendQuicText: (id, text) => post({ type: 'quic-send-text', id, text }),
         sendQuicBinary: (id, lane, base64) => post({ type: 'quic-send-binary', id, lane, base64 }),
@@ -408,6 +472,21 @@ final class EnsoWebShellController: NSObject, ObservableObject {
           pipStateCb = cb;
           if (lastPipState && cb) { try { cb(lastPipState); } catch {} }
         },
+        onSystemAction: (cb) => {
+          systemActionCb = cb;
+          if (cb && pendingSystemActions.length > 0) {
+            const batch = pendingSystemActions.splice(0, pendingSystemActions.length);
+            for (let i = 0; i < batch.length; i += 1) {
+              try { cb(batch[i]); } catch {}
+            }
+          }
+        },
+        ackSystemAction: (id, ok, error) => post({
+          type: 'system-action-ack',
+          id: String(id || ''),
+          ok: Boolean(ok),
+          error: typeof error === 'string' && error ? error : null,
+        }),
         replyDeskAsset: (reqId, status, mime, bodyBase64) => post({
           type: 'desk-asset-reply',
           reqId,
@@ -557,6 +636,12 @@ extension EnsoWebShellController: WKScriptMessageHandler {
                 LocalProxyAsset(status: status, mime: mime, body: data)
             )
 
+        case "system-action-ack":
+            guard let id = body["id"] as? String, !id.isEmpty else { return }
+            let ok = (body["ok"] as? Bool) ?? false
+            let error = body["error"] as? String
+            _ = PendingSystemActionCoordinator.shared.acknowledge(id: id, ok: ok, error: error)
+
         default:
             break
         }
@@ -672,10 +757,12 @@ extension EnsoWebShellController: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         webPageLoaded = false
+        PendingSystemActionCoordinator.shared.markWebUnloaded()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         webPageLoaded = true
+        PendingSystemActionCoordinator.shared.markWebReady()
         // 页面（重）加载后补发一次画中画状态，前端 onPipState 可立即拿到 supported/active/auto
         publishPiPStatus(EnsoPiPController.shared.status)
         if let secId = pendingSecretaryId {
