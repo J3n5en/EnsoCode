@@ -546,8 +546,9 @@ describe('ScreenLiveView', () => {
       await Promise.resolve();
     });
     expect(mock.api.updateOptions).toHaveBeenCalledWith('sess-1', {
-      maxWidth: 2560,
-      maxHeight: 1600,
+      // HD is a ceiling: the 1000x700 window only covers 400x280 pixels of this stage
+      maxWidth: 400,
+      maxHeight: 288,
       fps: 24,
       quality: 90,
     });
@@ -1212,6 +1213,118 @@ describe('ScreenLiveView', () => {
     await press('screen-source-orb');
     await press('app-library-fit-window:42');
     expect(find('app-library-fit-window:42')?.textContent).toBe('Restore');
+  });
+
+  it('keeps the stream as large as the picture on the phone across quality, zoom and stage changes', async () => {
+    vi.useFakeTimers();
+    const stage = { width: 440, height: 600 };
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, stage.width, stage.height)
+    );
+    vi.stubGlobal('devicePixelRatio', 3);
+    let resized = () => {};
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(cb: () => void) {
+          resized = cb;
+        }
+        observe() {}
+        disconnect() {}
+      }
+    );
+    try {
+      localStorage.setItem(
+        'enso-remote-screen-quality',
+        JSON.stringify({ maxWidth: 1280, maxHeight: 800, fps: 10, quality: 70 })
+      );
+      const mock = makeMockApi();
+      const { video } = await mountLiveVideo(mock);
+      const showVideo = async (width: number, height: number) => {
+        Object.defineProperty(video, 'videoWidth', { configurable: true, value: width });
+        Object.defineProperty(video, 'videoHeight', { configurable: true, value: height });
+        await act(async () => {
+          video.dispatchEvent(new Event('resize'));
+          await vi.advanceTimersByTimeAsync(400);
+        });
+      };
+      const asked = () => {
+        const opts = mock.api.updateOptions.mock.lastCall?.[1] as {
+          maxWidth: number;
+          maxHeight: number;
+        };
+        return [opts.maxWidth, opts.maxHeight];
+      };
+
+      // The desktop window is portrait although the source list still says 1000x700
+      await showVideo(507, 743);
+      expect(asked()).toEqual([800, 1280]);
+
+      const click = async (name: string) =>
+        act(async () => {
+          (container.querySelector(`[data-enso="${name}"]`) as HTMLButtonElement).click();
+          await vi.advanceTimersByTimeAsync(400);
+        });
+      await click('screen-quality-toggle');
+      await click('screen-preset-ultra');
+      expect(asked()).toEqual([1232, 1808]);
+
+      // 5% taller stage: less than the old 12% threshold
+      stage.height = 632;
+      act(() => resized());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      expect(asked()).toEqual([1296, 1904]);
+
+      // Rotated phone
+      stage.width = 900;
+      stage.height = 300;
+      act(() => resized());
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(400);
+      });
+      expect(asked()).toEqual([624, 912]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('sizes a reconnect by the source it returns to, not by the first display', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 400, 800)
+    );
+    const mock = makeMockApi();
+    window.electronAPI = { remoteScreen: mock.api } as unknown as Window['electronAPI'];
+    mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    act(() => {
+      mock.emitEvent({
+        kind: 'source-changed',
+        sessionId: 'sess-1',
+        sourceId: 'window:42',
+        width: 1000,
+        height: 700,
+      });
+      mock.emitEvent({
+        kind: 'pulse',
+        sessionId: 'sess-1',
+        mode: 'jpeg',
+        jpegSeq: 0,
+        videoFrames: 0,
+        ts: Date.now(),
+      });
+    });
+    // The host goes silent, so the watchdog reconnects to the same window
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(12_000);
+    });
+    expect(mock.api.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceId: 'window:42', maxWidth: 400, maxHeight: 288 })
+    );
   });
 
   it('hides window fit and close on hosts that do not support them', async () => {
