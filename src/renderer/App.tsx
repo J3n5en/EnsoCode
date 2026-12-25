@@ -62,6 +62,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Button } from '@/components/ui/button';
 import { addToast, ToastProvider } from '@/components/ui/toast';
+import { useYearInReviewBootstrap } from '@/components/yearInReview/SidebarYearInReviewNudge';
 import { useAutoArchiveScan } from '@/hooks/useAutoArchiveScan';
 import { useBackgroundImage } from '@/hooks/useBackgroundImage';
 import { useDockBadge } from '@/hooks/useDockBadge';
@@ -124,6 +125,7 @@ import { runSessionClean } from '@/stores/sessions/storageClean';
 import { useSettingsStore } from '@/stores/settings';
 import { flushElectronPersist } from '@/stores/settings/storage';
 import { bindSidePanelFullscreen, useSidePanelShown, useSidePanelStore } from '@/stores/sidePanel';
+import { useYearInReviewStore } from '@/stores/yearInReview';
 
 // 右面板含 dockview / xterm / diffs，手机首屏用不到，打开时再加载
 const SidePanel = lazy(() =>
@@ -190,6 +192,8 @@ export default function App() {
   useRecoverInterruptedTurns();
   useOpenFolderRequests();
   useDockBadge();
+  useYearInReviewBootstrap(settingsHydrated && onboarded);
+  const yearInReviewOpen = useYearInReviewStore((s) => s.open);
   const [searchOpen, setSearchOpen] = useState(false);
   const [closeRequestId, setCloseRequestId] = useState<string | null>(null);
   useWindowsWindowChrome();
@@ -988,6 +992,7 @@ export default function App() {
         sessionPeekOpen={sessionPeekOpen}
         pairDialogOpen={pairDialogOpen}
         onPairOpenChange={useRemoteNodesStore.getState().setPairDialogOpen}
+        yearInReviewOpen={yearInReviewOpen}
       />
       <AlertDialog
         open={closeRequestId !== null}

@@ -22,6 +22,7 @@ import {
   MessageCircle,
   Plus,
   Settings as SettingsIcon,
+  Sparkles,
   Zap,
 } from 'lucide-react';
 import {
@@ -63,6 +64,7 @@ import {
 import { openSettings } from '@/stores/appView';
 import { useSessionsStore } from '@/stores/sessions';
 import { useSettingsStore } from '@/stores/settings';
+import { openYearInReview, reviewYearOf, useYearInReviewStore } from '@/stores/yearInReview';
 
 const NO_HITS: WorkspaceSearchHit[] = [];
 
@@ -147,6 +149,20 @@ export function WorkspaceSearchDialog({
   const currentProjectId =
     (activeId ? conversations[activeId]?.projectId : undefined) ?? projects[0]?.id ?? '';
   const trimmed = query.trim();
+  const reviewYear = useYearInReviewStore(reviewYearOf);
+  const reviewMatchesQuery = useMemo(() => {
+    if (!trimmed) return false;
+    const q = trimmed.toLowerCase();
+    return [
+      'year in review',
+      'wrapped',
+      'annual',
+      '年度总结',
+      '年度回顾',
+      '年终总结',
+      String(reviewYear),
+    ].some((kw) => kw.includes(q) || q.includes(kw));
+  }, [trimmed, reviewYear]);
   const coldKey = `${scope}\n${currentProjectId}\n${trimmed}`;
   const coldHits = cold?.key === coldKey ? cold.hits : NO_HITS;
 
@@ -351,7 +367,8 @@ export function WorkspaceSearchDialog({
     hits.length === 0 &&
     projectHits.length === 0 &&
     browserHits.length === 0 &&
-    settingsHits.length === 0;
+    settingsHits.length === 0 &&
+    !reviewMatchesQuery;
 
   const closeOnEscape = (event: ReactKeyboardEvent | KeyboardEvent) => {
     if (event.key !== 'Escape') return;
@@ -566,6 +583,20 @@ export function WorkspaceSearchDialog({
                       <ResultRow icon={SettingsIcon} title={t('Open settings')} />
                       <CommandShortcut>{formatBinding(bindings['open-settings'])}</CommandShortcut>
                     </CommandItem>
+                    <CommandItem
+                      value="open-year-in-review"
+                      className="gap-2.5"
+                      onClick={() => {
+                        openYearInReview(reviewYear);
+                        onOpenChange(false);
+                      }}
+                    >
+                      <ResultRow
+                        icon={Sparkles}
+                        title={t('{{year}} Year in Review', { year: reviewYear })}
+                        meta={t('Usage')}
+                      />
+                    </CommandItem>
                   </CommandGroup>
                 </>
               )}
@@ -616,6 +647,26 @@ export function WorkspaceSearchDialog({
                 <CommandGroup>
                   <CommandGroupLabel>{t('Browser')}</CommandGroupLabel>
                   {browserHits.map((tab) => browserItem(tab, `browser-${tab.tabId}`))}
+                </CommandGroup>
+              )}
+              {trimmed.length > 0 && reviewMatchesQuery && (
+                <CommandGroup>
+                  <CommandGroupLabel>{t('Year in Review')}</CommandGroupLabel>
+                  <CommandItem
+                    value="search-year-in-review"
+                    className="gap-2.5"
+                    onClick={() => {
+                      openYearInReview(reviewYear);
+                      onOpenChange(false);
+                    }}
+                  >
+                    <ResultRow
+                      icon={Sparkles}
+                      title={t('{{year}} Year in Review', { year: reviewYear })}
+                      detail={t('Interactive AI story, yearly coding footprint & share posters')}
+                      meta={t('Usage')}
+                    />
+                  </CommandItem>
                 </CommandGroup>
               )}
               {trimmed.length > 0 && settingsHits.length > 0 && (

@@ -217,6 +217,13 @@ export const IPC_CHANNELS = {
   // 本地 token 用量统计
   USAGE_SUMMARY: 'usage:summary',
 
+  // 年度总结（只读账本聚合 + 只读历史记忆策展）
+  YEAR_IN_REVIEW_NUDGE: 'year-in-review:nudge',
+  YEAR_IN_REVIEW_OVERVIEW: 'year-in-review:overview',
+  YEAR_IN_REVIEW_GENERATE: 'year-in-review:generate',
+  YEAR_IN_REVIEW_ABORT: 'year-in-review:abort',
+  YEAR_IN_REVIEW_PROGRESS: 'year-in-review:progress',
+
   // 隐私脱敏记录（只读，不含原值）
   PRIVACY_MASK_RECORDS: 'privacy-mask:records',
 

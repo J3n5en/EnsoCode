@@ -1,5 +1,7 @@
 import type { ActivitySpan } from '@shared/usage/aggregate';
 import type { UsageRecord } from '@shared/usage/types';
+import { extractTextContent } from '../yearInReview/archiveFile';
+import { humanMessagesOf, isDelegatedOpening } from '../yearInReview/humanText';
 
 export interface ParsedSession {
   sessionId: string;
@@ -12,6 +14,11 @@ export interface ParsedSession {
   /** Σ spans */
   activeMs: number;
   userMessages: number;
+  /**
+   * 用户自己发消息的时间（不含内容）。会话文件删掉后，年度总结靠它分清哪些是用户的会话；
+   * 空数组 = 确认不是用户开的，缺省 = 旧快照没记，分不清。
+   */
+  ownSentAt?: number[];
 }
 
 const TURN_CAP_MS = 6 * 60 * 60 * 1000;
@@ -54,6 +61,9 @@ export function coerceParsedSession(raw: unknown): ParsedSession | null {
     spans: Array.isArray(value.spans) ? value.spans : [],
     activeMs: typeof value.activeMs === 'number' ? value.activeMs : 0,
     userMessages: typeof value.userMessages === 'number' ? value.userMessages : 0,
+    ...(Array.isArray(value.ownSentAt)
+      ? { ownSentAt: value.ownSentAt.filter((ts) => Number.isFinite(ts)) }
+      : {}),
   };
 }
 
@@ -68,6 +78,8 @@ export function parseSessionJsonl(text: string): ParsedSession | null {
   let turnStart: number | null = null;
   let turnEnd: number | null = null;
   let anonymous = 0;
+  let delegated = false;
+  const ownSentAt: number[] = [];
 
   const closeTurn = () => {
     if (turnStart !== null && turnEnd !== null && turnEnd > turnStart) {
@@ -101,6 +113,9 @@ export function parseSessionJsonl(text: string): ParsedSession | null {
     const ts = entryTs(e, message);
 
     if (message.role === 'user') {
+      const text = extractTextContent(message.content);
+      if (userMessages === 0) delegated = isDelegatedOpening(text);
+      if (ts !== null && humanMessagesOf(text, delegated).length > 0) ownSentAt.push(ts);
       userMessages += 1;
       closeTurn();
       turnStart = ts;
@@ -145,5 +160,6 @@ export function parseSessionJsonl(text: string): ParsedSession | null {
     spans,
     activeMs,
     userMessages,
+    ownSentAt,
   };
 }

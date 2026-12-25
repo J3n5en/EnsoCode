@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ingestSessionJsonl, loadLedger, usageLedgerDir } from './ledgerStore';
+
+const dispatched = vi.hoisted(() => new Set<string>());
+vi.mock('./dispatched', () => ({ secretaryDispatchedFiles: () => dispatched }));
 
 describe('usage ledger store', () => {
   let root: string;
@@ -83,5 +86,37 @@ describe('usage ledger store', () => {
 
     fs.rmSync(path.join(usageLedgerDir(sessionDir), 'sid.json'));
     expect(await loadLedger(sessionDir)).toEqual([]);
+  });
+
+  it('记下用户发言时间但不记内容；委派与秘书派出的会话记为空', async () => {
+    const ts = Date.parse('2026-09-03T00:00:00.000Z');
+    const user = (offset: number, content: string) =>
+      JSON.stringify({
+        type: 'message',
+        message: { role: 'user', timestamp: ts + offset, content },
+      });
+    const save = async (name: string, texts: string[]) => {
+      const file = path.join(sessionDir, `${name}.jsonl`);
+      const header = JSON.stringify({ type: 'session', id: name, cwd: '/p/demo' });
+      const lines = [header, ...texts.map((text, i) => user(i, text)), assistant(name, 1)];
+      fs.writeFileSync(file, lines.join('\n'));
+      await ingestSessionJsonl(sessionDir, file);
+    };
+    dispatched.add('sec.jsonl');
+    await save('mine', ['私密内容', '<agent-notification>\nx\n</agent-notification>', '再来']);
+    await save('child', ['<role>\nscout\n</role>\n\n查一下', '继续']);
+    await save('sec', ['请完成任务']);
+    fs.writeFileSync(
+      path.join(usageLedgerDir(sessionDir), 'old.json'),
+      JSON.stringify({ sessionId: 'old', project: '', records: [] })
+    );
+
+    const saved = new Map((await loadLedger(sessionDir)).map((s) => [s.sessionId, s.ownSentAt]));
+    expect(saved.get('mine')).toEqual([ts, ts + 2]);
+    expect(saved.get('child')).toEqual([]);
+    expect(saved.get('sec')).toEqual([]);
+    expect(saved.get('old')).toBeUndefined();
+    const raw = fs.readFileSync(path.join(usageLedgerDir(sessionDir), 'mine.json'), 'utf8');
+    expect(raw).not.toContain('私密内容');
   });
 });

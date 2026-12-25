@@ -2908,10 +2908,20 @@ export function steerSession(
 
 const pendingCompletions = new Map<
   string,
-  { resolve: (text: string) => void; reject: (error: Error) => void }
+  {
+    resolve: (text: string) => void;
+    reject: (error: Error) => void;
+    onText?: (text: string) => void;
+  }
 >();
 
 function settleCompletion(event: AgentWorkerEvent): boolean {
+  if (event.type === 'text-delta') {
+    // Main 自己要进度的补全不再转发给渲染层；btw 等没给 onText 的照旧转发
+    const onText = pendingCompletions.get(event.requestId)?.onText;
+    onText?.(event.text);
+    return onText !== undefined;
+  }
   if (event.type !== 'text-completed' && event.type !== 'text-failed') return false;
   const p = pendingCompletions.get(event.requestId);
   if (!p) return true;
@@ -2944,6 +2954,8 @@ export function completeText(input: {
   reasoning?: ThinkingLevel | 'off';
   /** 连通性探测：模型已响应但正文为空（被预算截断 / 只输出思考）也算完成 */
   probe?: boolean;
+  /** 流式进度：每次给到目前为止的全文；换候选重来时为空串。给了就自动走流式 */
+  onText?: (text: string) => void;
   signal?: AbortSignal;
 }): Promise<string> {
   if (!worker && workerStartupAllowed && !quitStopped) ensureAgentWorker();
@@ -2951,7 +2963,7 @@ export function completeText(input: {
     return Promise.reject(new Error('Agent worker is not running.'));
   if (input.signal?.aborted) return Promise.reject(new Error('aborted'));
   const requestId = input.requestId?.trim() || randomUUID();
-  const { requestId: _requestId, stream, reasoning, probe, signal, ...rest } = input;
+  const { requestId: _requestId, stream, reasoning, probe, onText, signal, ...rest } = input;
   return new Promise<string>((resolve, reject) => {
     let settled = false;
     const finish = (fn: () => void) => {
@@ -2978,12 +2990,13 @@ export function completeText(input: {
     pendingCompletions.set(requestId, {
       resolve: (text) => finish(() => resolve(text)),
       reject: (error) => finish(() => reject(error)),
+      onText,
     });
     const posted = sendAgentCommand({
       type: 'complete-text',
       requestId,
       ...rest,
-      ...(stream ? { stream: true as const } : {}),
+      ...(stream || onText ? { stream: true as const } : {}),
       ...(reasoning ? { reasoning } : {}),
       ...(probe ? { probe: true as const } : {}),
     });

@@ -176,6 +176,10 @@ import {
 } from '@/components/ui/menu';
 import { addToast } from '@/components/ui/toast';
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui/tooltip';
+import {
+  SidebarYearInReviewCard,
+  SidebarYearInReviewIcon,
+} from '@/components/yearInReview/SidebarYearInReviewNudge';
 import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
 import {
@@ -1627,6 +1631,7 @@ export function Sidebar({
           {phoneEntry === 'devices' && <PhoneDeviceChip compact />}
           {phoneEntry === 'info' && <PhoneLinkStatus />}
           <BackgroundTasksButton className={ICON_BUTTON_CLASS} />
+          <SidebarYearInReviewIcon className={ICON_BUTTON_CLASS} />
           <ArchiveEntryButton
             count={archivedCount}
             onClick={openArchive}
@@ -2686,6 +2691,8 @@ export function Sidebar({
             </>
           )}
         </div>
+
+        <SidebarYearInReviewCard />
 
         <div className="flex shrink-0 items-center gap-0.5 p-1.5">
           {phoneEntry === 'devices' ? (

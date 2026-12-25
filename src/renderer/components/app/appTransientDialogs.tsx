@@ -13,6 +13,11 @@ const SessionPeekDialog = lazy(() =>
 const PairNodeDialog = lazy(() =>
   import('@/components/nodes/PairNodeDialog').then((m) => ({ default: m.PairNodeDialog }))
 );
+const YearInReviewDialog = lazy(() =>
+  import('@/components/yearInReview/YearInReviewDialog').then((m) => ({
+    default: m.YearInReviewDialog,
+  }))
+);
 
 /** 第一次打开之后留在树上，关闭时只把 open 变成 false，Base UI 才能播退出动画。 */
 function MountAfterOpen({ open, children }: { open: boolean; children: ReactNode }) {
@@ -32,12 +37,14 @@ export function AppTransientDialogs({
   sessionPeekOpen,
   pairDialogOpen,
   onPairOpenChange,
+  yearInReviewOpen = false,
 }: {
   searchOpen: boolean;
   onSearchOpenChange: (open: boolean) => void;
   sessionPeekOpen: boolean;
   pairDialogOpen: boolean;
   onPairOpenChange: (open: boolean) => void;
+  yearInReviewOpen?: boolean;
 }) {
   return (
     <>
@@ -49,6 +56,9 @@ export function AppTransientDialogs({
       </MountAfterOpen>
       <MountAfterOpen open={pairDialogOpen}>
         <PairNodeDialog open={pairDialogOpen} onOpenChange={onPairOpenChange} />
+      </MountAfterOpen>
+      <MountAfterOpen open={yearInReviewOpen}>
+        <YearInReviewDialog />
       </MountAfterOpen>
     </>
   );

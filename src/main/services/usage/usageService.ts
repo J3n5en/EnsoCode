@@ -141,28 +141,38 @@ function loadSessionsOnce(): Promise<ParsedSession[]> {
   return sessionsInflight;
 }
 
+export async function loadMergedUsage(now = Date.now()) {
+  const dir = sessionDir();
+  const [sessions, ledger, pricing] = await Promise.all([
+    loadSessionsOnce(),
+    loadLedger(dir),
+    getPricingTable(now),
+  ]);
+  const aliases = loadUsageProjectAliases();
+  const saved = ledger.map((session) => applyUsageProjectAliases(session, aliases));
+  const merged = mergeUsageSources(
+    sessions.map((session) => applyUsageProjectAliases(session, aliases)),
+    saved
+  );
+  return {
+    dir,
+    records: merged.records,
+    activity: merged.activity,
+    /** 账本里记过发言时间的会话；没记的旧快照不在内 */
+    ownSessions: saved.flatMap(({ sessionId, project, ownSentAt }) =>
+      ownSentAt ? [{ sessionId, project, sentAt: ownSentAt }] : []
+    ),
+    pricing: mergePricingTable(pricing, loadUsageModelPricing()),
+  };
+}
+
 export async function getUsageSummary(days: UsageRangeDays): Promise<UsageSummaryResult> {
   const now = Date.now();
   try {
-    const dir = sessionDir();
-    const [sessions, ledger, pricing] = await Promise.all([
-      loadSessionsOnce(),
-      loadLedger(dir),
-      getPricingTable(now),
-    ]);
-    const aliases = loadUsageProjectAliases();
-    const { records, activity } = mergeUsageSources(
-      sessions.map((session) => applyUsageProjectAliases(session, aliases)),
-      ledger.map((session) => applyUsageProjectAliases(session, aliases))
-    );
+    const { records, activity, pricing } = await loadMergedUsage(now);
     return {
       ok: true,
-      summary: aggregateUsage(
-        records,
-        activity,
-        mergePricingTable(pricing, loadUsageModelPricing()),
-        { days, now }
-      ),
+      summary: aggregateUsage(records, activity, pricing, { days, now }),
     };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : String(error) };

@@ -1,6 +1,7 @@
 import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { loadUsageProjectAliases } from './aliases';
+import { secretaryDispatchedFiles } from './dispatched';
 import { loadParsedSession, usageCacheDir } from './parseCache';
 import { coerceParsedSession, type ParsedSession } from './parseSession';
 import { applyUsageProjectAliases } from './projectLabel';
@@ -73,9 +74,13 @@ export async function writeLedgerSnapshot(
 export async function ingestSessionJsonl(sessionDir: string, sessionFile: string): Promise<void> {
   const parsed = await loadParsedSession(sessionFile, usageCacheDir(sessionDir));
   if (parsed) {
+    const dispatched = secretaryDispatchedFiles().has(path.basename(sessionFile));
     await writeLedgerSnapshot(
       sessionDir,
-      applyUsageProjectAliases(parsed, loadUsageProjectAliases())
+      applyUsageProjectAliases(
+        dispatched ? { ...parsed, ownSentAt: [] } : parsed,
+        loadUsageProjectAliases()
+      )
     );
   }
 }
