@@ -253,6 +253,26 @@ function registerRemoteScreenUnavailableHandlers(): void {
     ok: false as const,
     error: unsupported,
   }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_FIT_WINDOW, () => ({
+    ok: false as const,
+    error: unsupported,
+  }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_RESTORE_WINDOWS, () => ({
+    ok: false as const,
+    error: unsupported,
+  }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_LIST_APPS, () => ({
+    ok: false as const,
+    error: unsupported,
+  }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_LAUNCH_APP, () => ({
+    ok: false as const,
+    error: unsupported,
+  }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_CLOSE_WINDOW, () => ({
+    ok: false as const,
+    error: unsupported,
+  }));
   ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_VIRTUAL_DISPLAY_ENSURE, () => ({
     ok: false as const,
     error: unsupported,

@@ -26,6 +26,9 @@ export const REMOTE_SCREEN_LIMITS = {
   maxDragPoints: 64,
   maxSourceIdChars: 256,
   maxSessionIdChars: 128,
+  maxAppNameChars: 256,
+  minZoomSteps: 0,
+  maxZoomSteps: 4,
   maxSdpChars: 64 * 1024,
   maxIceCandidateChars: 4096,
   maxIceServers: 8,
@@ -161,6 +164,41 @@ export type RemoteScreenScaleMode = 'fit' | 'fill' | 'original';
 
 export type RemoteScreenClipboardReadResult =
   | { ok: true; text: string }
+  | { ok: false; error: string };
+
+export interface RemoteScreenAppEntry {
+  name: string;
+  path: string;
+  running?: boolean;
+}
+
+export interface RemoteScreenFitWindowOptions {
+  sourceId: string;
+  aspectWidth: number;
+  aspectHeight: number;
+  zoomSteps?: number;
+}
+
+export interface NormalizedFitWindowOptions {
+  sourceId: string;
+  aspectWidth: number;
+  aspectHeight: number;
+  zoomSteps: number;
+}
+
+export type RemoteScreenFitWindowResult =
+  | {
+      ok: true;
+      sourceId: string;
+      width: number;
+      height: number;
+      zoomSteps: number;
+      restoredPrevious?: boolean;
+    }
+  | { ok: false; error: string };
+
+export type RemoteScreenAppListResult =
+  | { ok: true; apps: RemoteScreenAppEntry[] }
   | { ok: false; error: string };
 
 export type RemoteScreenSimpleResult = { ok: true } | { ok: false; error: string };
@@ -361,6 +399,58 @@ export function parseSourceId(value: unknown): string | null {
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > REMOTE_SCREEN_LIMITS.maxSourceIdChars) return null;
   return trimmed;
+}
+
+// biome-ignore lint/suspicious/noControlCharactersInRegex: reject ASCII control characters in app names
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+
+export function parseAppName(input: unknown): string | null {
+  if (typeof input !== 'string') return null;
+  const trimmed = input.trim();
+  if (!trimmed || trimmed.length > REMOTE_SCREEN_LIMITS.maxAppNameChars) return null;
+  if (trimmed.includes('..') || /[/\\]/.test(trimmed) || CONTROL_CHAR_RE.test(trimmed)) {
+    return null;
+  }
+  return trimmed;
+}
+
+export function parseRemoteScreenFitWindowOptions(
+  input: unknown
+): NormalizedFitWindowOptions | null {
+  if (!isRecord(input)) return null;
+  const sourceId = parseSourceId(input.sourceId);
+  if (!sourceId) return null;
+  if (
+    typeof input.aspectWidth !== 'number' ||
+    !Number.isFinite(input.aspectWidth) ||
+    input.aspectWidth <= 0
+  ) {
+    return null;
+  }
+  if (
+    typeof input.aspectHeight !== 'number' ||
+    !Number.isFinite(input.aspectHeight) ||
+    input.aspectHeight <= 0
+  ) {
+    return null;
+  }
+  let zoomSteps = 0;
+  if (input.zoomSteps !== undefined) {
+    if (typeof input.zoomSteps !== 'number' || !Number.isFinite(input.zoomSteps)) return null;
+    zoomSteps = Math.round(
+      clampNumber(
+        input.zoomSteps,
+        REMOTE_SCREEN_LIMITS.minZoomSteps,
+        REMOTE_SCREEN_LIMITS.maxZoomSteps
+      )
+    );
+  }
+  return {
+    sourceId,
+    aspectWidth: input.aspectWidth,
+    aspectHeight: input.aspectHeight,
+    zoomSteps,
+  };
 }
 
 export function parseVirtualDisplayEnsureOptions(

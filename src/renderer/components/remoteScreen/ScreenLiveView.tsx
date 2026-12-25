@@ -4,6 +4,7 @@ import {
   parseRemoteScreenQualityOptions,
   REMOTE_SCREEN_DEFAULTS,
   REMOTE_SCREEN_QUALITY_PRESETS,
+  type RemoteScreenAppEntry,
   type RemoteScreenClipboardReadResult,
   type RemoteScreenEvent,
   type RemoteScreenFrame,
@@ -14,6 +15,7 @@ import {
   type RemoteScreenScaleMode,
   type RemoteScreenSource,
   type RemoteScreenSourceList,
+  type RemoteScreenWindow,
 } from '@shared/computer/remoteScreen';
 import {
   applyPanDelta,
@@ -30,6 +32,11 @@ import {
   type FreezeWatchStatus,
 } from '@shared/computer/screenFreezeWatch';
 import {
+  createTouchGestureController,
+  DEFAULT_TOUCH_GESTURE_CONFIG,
+  type TouchGestureEmit,
+} from '@shared/computer/screenTouchGesture';
+import {
   computeAdaptiveStreamSize,
   isPortraitViewport,
   pickPortraitFocusWindow,
@@ -41,6 +48,7 @@ import {
   ArrowDown,
   ArrowUp,
   ChevronDown,
+  Hand,
   Keyboard,
   Loader2,
   Maximize2,
@@ -67,6 +75,7 @@ import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { Z_INDEX } from '@/lib/z-index';
+import { ScreenAppLibrary } from './ScreenAppLibrary';
 import {
   ScreenLiveKeyboard,
   usePhysicalRemoteKeyboard,
@@ -118,6 +127,7 @@ const ADAPTIVE_RESIZE_DEBOUNCE_MS = 260;
 const QUALITY_STORAGE_KEY = 'enso-remote-screen-quality';
 const SCALE_MODE_STORAGE_KEY = 'enso-remote-screen-scale-mode';
 const AUTO_VIEWPORT_STORAGE_KEY = 'enso-remote-screen-auto-viewport';
+const TOUCH_SCROLL_STORAGE_KEY = 'enso-remote-screen-touch-scroll';
 
 const RESOLUTION_CHOICES: ReadonlyArray<{ label: string; maxWidth: number; maxHeight: number }> = [
   { label: '720p', maxWidth: 1280, maxHeight: 800 },
@@ -178,6 +188,27 @@ function saveStoredAutoViewport(enabled: boolean): void {
   } catch {}
 }
 
+function loadStoredTouchScrollMode(): boolean {
+  try {
+    const raw = localStorage.getItem(TOUCH_SCROLL_STORAGE_KEY);
+    if (raw === 'true') return true;
+    if (raw === 'false') return false;
+  } catch {}
+  try {
+    return (
+      typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)')?.matches === true
+    );
+  } catch {
+    return false;
+  }
+}
+
+function saveStoredTouchScrollMode(enabled: boolean): void {
+  try {
+    localStorage.setItem(TOUCH_SCROLL_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {}
+}
+
 function resolutionShortLabel(maxWidth: number): string {
   if (maxWidth >= 3200) return '4K';
   if (maxWidth >= 2200) return '2K';
@@ -222,6 +253,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   // Interactive control states
   const [trackpadMode, setTrackpadMode] = useState(false);
+  const [touchScrollMode, setTouchScrollMode] = useState<boolean>(loadStoredTouchScrollMode);
+  const touchScrollModeRef = useRef<boolean>(touchScrollMode);
+  touchScrollModeRef.current = touchScrollMode;
+  const [longPressDragReady, setLongPressDragReady] = useState(false);
+  const [installedApps, setInstalledApps] = useState<RemoteScreenAppEntry[]>([]);
+  const [fittedWindowId, setFittedWindowId] = useState<string | null>(null);
   const [cursor, setCursor] = useState<{ fx: number; fy: number }>({ fx: 0.5, fy: 0.5 });
   const cursorRef = useRef<{ fx: number; fy: number }>({ fx: 0.5, fy: 0.5 });
   const [keyboardOpen, setKeyboardOpen] = useState(false);
@@ -301,6 +338,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const lastTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
   const lastMoveSentRef = useRef(0);
   const lastWheelSentRef = useRef(0);
+  const touchGestureRef = useRef(createTouchGestureController());
+  const inertiaRafRef = useRef<number | null>(null);
+  const pendingScrollRef = useRef<{ fx: number; fy: number; dx: number; dy: number } | null>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollDragRef = useRef<{ pointerId: number; lastY: number; lastSentAt: number } | null>(
     null
   );
@@ -628,6 +669,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       setErrorMessage(null);
       setFreezeStatus('healthy');
       teardownPeer(false);
+      setFittedWindowId(null);
 
       // 专属虚拟屏随旧会话一起撤掉，重连时不能再选它
       const goneSourceId = virtualDisplaySourceIdRef.current;
@@ -724,6 +766,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     },
     [api, refreshSources, requestWebRtcUpgrade, t, teardownPeer]
   );
+
+  // 主机一切走画面源就会把适配过的窗口恢复原样
+  useEffect(() => {
+    setFittedWindowId((prev) => (prev === activeSourceId ? prev : null));
+  }, [activeSourceId]);
 
   const connectRef = useRef(connect);
   connectRef.current = connect;
@@ -903,6 +950,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       offEvent();
       if (ackFallbackTimerRef.current) clearTimeout(ackFallbackTimerRef.current);
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+      if (inertiaRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(inertiaRafRef.current);
+        inertiaRafRef.current = null;
+      }
+      touchGestureRef.current.cancel();
       void exitSystemPip(videoRef.current).catch(() => undefined);
       void exitSystemPip(pipVideoRef.current).catch(() => undefined);
       jpegPipBridgeRef.current?.stop();
@@ -1066,6 +1119,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     }
   }, [frameSize.height, frameSize.width, systemPipActive]);
 
+  const refreshApps = useCallback(async () => {
+    if (!api?.listApps) return;
+    try {
+      const res = await api.listApps();
+      if (res.ok && mountedRef.current) {
+        setInstalledApps(res.apps);
+      }
+    } catch {}
+  }, [api]);
+
   const handleSwitchSource = useCallback(
     async (source: RemoteScreenSource) => {
       setSwitcherOpen(false);
@@ -1086,6 +1149,87 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       }
     },
     [api, connect]
+  );
+
+  const handleFitWindow = useCallback(
+    async (win: RemoteScreenWindow) => {
+      setSwitcherOpen(false);
+      setScaleMenuOpen(false);
+      const sid = sessionIdRef.current;
+      if (!sid || !api) return;
+      if (activeSourceIdRef.current?.startsWith('display:')) {
+        prevDisplayIdRef.current = activeSourceIdRef.current;
+      }
+      if (activeSourceIdRef.current !== win.id) {
+        const switched = await api.switchSource(sid, win.id);
+        if (!switched.ok) return;
+        if (mountedRef.current) {
+          setActiveSourceId(switched.sourceId);
+          setFrameSize({ width: switched.width, height: switched.height });
+          setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+        }
+      }
+      const stageEl = stageRef.current;
+      const aspectWidth = stageEl?.clientWidth || window.innerWidth || 390;
+      const aspectHeight = stageEl?.clientHeight || window.innerHeight || 844;
+      const res = await api.fitWindow?.(sid, {
+        sourceId: win.id,
+        aspectWidth,
+        aspectHeight,
+        zoomSteps: aspectHeight > aspectWidth ? 2 : 0,
+      });
+      if (res?.ok && mountedRef.current) {
+        setFittedWindowId(win.id);
+        setFrameSize({ width: res.width, height: res.height });
+        setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+        // 自适应分辨率按画面源的长宽比算，窗口变形后要重新读尺寸，否则竖屏画面发糊
+        void refreshSources();
+      }
+    },
+    [api, refreshSources]
+  );
+
+  const handleRestoreWindows = useCallback(async () => {
+    const sid = sessionIdRef.current;
+    if (!sid || !api?.restoreWindows) return;
+    const res = await api.restoreWindows(sid).catch(() => null);
+    if (mountedRef.current) {
+      if (res?.ok) setFittedWindowId(null);
+      void refreshSources();
+    }
+  }, [api, refreshSources]);
+
+  const handleCloseWindow = useCallback(
+    async (win: RemoteScreenWindow) => {
+      const sid = sessionIdRef.current;
+      if (!sid || !api?.closeWindow) return;
+      const res = await api.closeWindow(sid, win.id).catch(() => null);
+      if (!res?.ok || !mountedRef.current) return;
+      setFittedWindowId((prev) => (prev === win.id ? null : prev));
+      if (activeSourceIdRef.current === win.id) {
+        const back = await api.switchSource(sid, prevDisplayIdRef.current ?? 'primary');
+        if (back.ok && mountedRef.current) {
+          setActiveSourceId(back.sourceId);
+          setFrameSize({ width: back.width, height: back.height });
+        }
+      }
+      void refreshSources();
+    },
+    [api, refreshSources]
+  );
+
+  const handleLaunchApp = useCallback(
+    async (appName: string) => {
+      if (!api?.launchApp) return;
+      await api.launchApp(appName).catch(() => undefined);
+      setTimeout(() => {
+        if (mountedRef.current) {
+          void refreshSources();
+          void refreshApps();
+        }
+      }, 600);
+    },
+    [api, refreshApps, refreshSources]
   );
 
   const handleApplyQuality = useCallback(
@@ -1149,6 +1293,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const isPortrait = isPortraitViewport(stageSize.width, stageSize.height);
   const isWindowSource = activeSourceId?.startsWith('window:') ?? false;
 
+  // 移动与关闭窗口走 macOS 辅助功能，其它主机只能切换画面
+  const canManageWindows = sources?.platform === 'darwin';
+
   const handleTogglePortraitFocus = useCallback(async () => {
     setScaleMenuOpen(false);
     const sid = sessionIdRef.current;
@@ -1167,13 +1314,17 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     if (activeSourceIdRef.current?.startsWith('display:')) {
       prevDisplayIdRef.current = activeSourceIdRef.current;
     }
+    if (canManageWindows && typeof api.fitWindow === 'function') {
+      await handleFitWindow(portraitTargetWindow);
+      return;
+    }
     const res = await api.switchSource(sid, portraitTargetWindow.id);
     if (res.ok && mountedRef.current) {
       setActiveSourceId(res.sourceId);
       setFrameSize({ width: res.width, height: res.height });
       setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
     }
-  }, [api, isWindowSource, portraitTargetWindow]);
+  }, [api, canManageWindows, handleFitWindow, isWindowSource, portraitTargetWindow]);
 
   const handleToggleVirtualDisplay = useCallback(async () => {
     const sid = sessionIdRef.current;
@@ -1191,6 +1342,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         }
         if (prevDisplayIdRef.current === virtualDisplaySourceId) prevDisplayIdRef.current = null;
         setVirtualDisplaySourceId(null);
+        setFittedWindowId(null);
         void refreshSources();
         return;
       }
@@ -1229,6 +1381,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (!mountedRef.current) return;
       if (!res.ok) {
         addToast({ type: 'error', title: t('Move to this screen'), description: res.error });
+      } else {
+        setFittedWindowId((prev) => (prev === windowId ? null : prev));
       }
       setSwitcherOpen(false);
       void refreshSources();
@@ -1266,15 +1420,114 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [contentDims.height, contentDims.width]
   );
 
+  // 主机逐条处理输入；每次移动或每帧都发会排起长队，松手后还在滚、点击也跟着迟到
+  const queueScroll = useCallback(
+    (scroll: { fx: number; fy: number; dx: number; dy: number }) => {
+      const queued = pendingScrollRef.current;
+      pendingScrollRef.current = {
+        ...scroll,
+        dx: scroll.dx + (queued?.dx ?? 0),
+        dy: scroll.dy + (queued?.dy ?? 0),
+      };
+      if (scrollTimerRef.current) return;
+      const flush = () => {
+        const next = pendingScrollRef.current;
+        pendingScrollRef.current = null;
+        scrollTimerRef.current = null;
+        if (!next) return;
+        sendInput({ kind: 'scroll', ...next });
+        scrollTimerRef.current = setTimeout(flush, SCROLL_THROTTLE_MS);
+      };
+      flush();
+    },
+    [sendInput]
+  );
+
+  const stopInertiaLoop = useCallback(() => {
+    pendingScrollRef.current = null;
+    if (inertiaRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(inertiaRafRef.current);
+      inertiaRafRef.current = null;
+    }
+  }, []);
+
+  const dispatchGestureEmissions = useCallback(
+    (emissions: readonly TouchGestureEmit[]) => {
+      for (const item of emissions) {
+        switch (item.kind) {
+          case 'tap':
+            sendInput({
+              kind: 'tap',
+              fx: item.fx,
+              fy: item.fy,
+              ...(modifiers.length > 0 ? { modifiers } : {}),
+            });
+            showRipple(item.fx, item.fy, 'tap');
+            if (modifiers.length > 0) setModifiers([]);
+            break;
+          case 'doubleTap':
+            sendInput({
+              kind: 'doubleTap',
+              fx: item.fx,
+              fy: item.fy,
+              ...(modifiers.length > 0 ? { modifiers } : {}),
+            });
+            showRipple(item.fx, item.fy, 'tap');
+            if (modifiers.length > 0) setModifiers([]);
+            break;
+          case 'rightClick':
+            sendInput({
+              kind: 'rightClick',
+              fx: item.fx,
+              fy: item.fy,
+              ...(modifiers.length > 0 ? { modifiers } : {}),
+            });
+            showRipple(item.fx, item.fy, 'rightClick');
+            if (modifiers.length > 0) setModifiers([]);
+            break;
+          case 'scroll':
+            queueScroll({ fx: item.fx, fy: item.fy, dx: item.dx, dy: item.dy });
+            break;
+          case 'drag':
+            sendInput(item);
+            break;
+        }
+      }
+    },
+    [modifiers, queueScroll, sendInput, showRipple]
+  );
+
+  const startInertiaLoop = useCallback(() => {
+    if (typeof requestAnimationFrame !== 'function') return;
+    const step = (ts: number) => {
+      if (!mountedRef.current) {
+        inertiaRafRef.current = null;
+        return;
+      }
+      const res = touchGestureRef.current.stepInertia(ts);
+      if (res.emitted.length > 0) {
+        dispatchGestureEmissions(res.emitted);
+      }
+      if (res.active) {
+        inertiaRafRef.current = requestAnimationFrame(step);
+      } else {
+        inertiaRafRef.current = null;
+      }
+    };
+    inertiaRafRef.current = requestAnimationFrame(step);
+  }, [dispatchGestureEmissions]);
+
   const clearPointerState = useCallback(() => {
     const cur = pointerDownRef.current;
     if (cur?.timer) clearTimeout(cur.timer);
     pointerDownRef.current = null;
+    setLongPressDragReady(false);
   }, []);
 
   const handleStagePointerDown = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
       if (phase !== 'live' || switcherOpen || qualityOpen || scaleMenuOpen) return;
+      stopInertiaLoop();
       if (ev.button === 2) {
         const mapped = mapPointer(ev.clientX, ev.clientY);
         if (mapped.inside) {
@@ -1295,6 +1548,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       activePointersRef.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
       if (activePointersRef.current.size === 2) {
         clearPointerState();
+        touchGestureRef.current.cancel();
         const [p1, p2] = [...activePointersRef.current.values()];
         const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
         pinchRef.current = {
@@ -1314,20 +1568,46 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       const startFx = trackpadMode ? cursorRef.current.fx : mapped.fx;
       const startFy = trackpadMode ? cursorRef.current.fy : mapped.fy;
 
+      const pointerId = Number.isFinite(ev.pointerId) ? ev.pointerId : 0;
       clearPointerState();
-      const timer = setTimeout(() => {
-        const cur = pointerDownRef.current;
-        if (!cur || cur.pointerId !== ev.pointerId || cur.moved) return;
-        cur.longPressed = true;
-        sendInput({
-          kind: 'rightClick',
-          fx: cur.startFx,
-          fy: cur.startFy,
-          ...(modifiers.length > 0 ? { modifiers } : {}),
+      const useTouchGesture = !trackpadMode && touchScrollModeRef.current;
+      const now = performance.now();
+      if (useTouchGesture) {
+        touchGestureRef.current.pointerDown({
+          pointerId,
+          x: ev.clientX,
+          y: ev.clientY,
+          fx: startFx,
+          fy: startFy,
+          mode: 'touch',
+          now,
         });
-        showRipple(cur.startFx, cur.startFy, 'rightClick');
-        if (modifiers.length > 0) setModifiers([]);
-      }, LONG_PRESS_MS);
+      }
+
+      const timer = setTimeout(
+        () => {
+          const cur = pointerDownRef.current;
+          if (!cur || cur.pointerId !== ev.pointerId || cur.moved) return;
+          if (useTouchGesture) {
+            const res = touchGestureRef.current.onLongPressElapsed(pointerId, performance.now());
+            setLongPressDragReady(res.snapshot.longPressActive);
+            if (res.emitted.length > 0) {
+              dispatchGestureEmissions(res.emitted);
+            }
+            return;
+          }
+          cur.longPressed = true;
+          sendInput({
+            kind: 'rightClick',
+            fx: cur.startFx,
+            fy: cur.startFy,
+            ...(modifiers.length > 0 ? { modifiers } : {}),
+          });
+          showRipple(cur.startFx, cur.startFy, 'rightClick');
+          if (modifiers.length > 0) setModifiers([]);
+        },
+        useTouchGesture ? DEFAULT_TOUCH_GESTURE_CONFIG.longPressMs : LONG_PRESS_MS
+      );
 
       pointerDownRef.current = {
         pointerId: ev.pointerId,
@@ -1346,6 +1626,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     },
     [
       clearPointerState,
+      dispatchGestureEmissions,
       mapPointer,
       modifiers,
       phase,
@@ -1353,6 +1634,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       scaleMenuOpen,
       sendInput,
       showRipple,
+      stopInertiaLoop,
       switcherOpen,
       trackpadMode,
     ]
@@ -1397,6 +1679,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         const rect = stageRef.current?.getBoundingClientRect();
         if (
           !trackpadMode &&
+          !touchGestureRef.current.getSnapshot().longPressActive &&
           rect &&
           canPanStage(
             rect.width,
@@ -1407,6 +1690,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           )
         ) {
           cur.panning = true;
+          touchGestureRef.current.cancel();
         }
       }
       if (!cur.moved || cur.longPressed) return;
@@ -1429,6 +1713,26 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             contentDims.height
           )
         );
+        return;
+      }
+
+      if (!trackpadMode && touchScrollModeRef.current) {
+        const pointerId = Number.isFinite(ev.pointerId) ? ev.pointerId : 0;
+        const mapped = mapPointer(ev.clientX, ev.clientY);
+        cur.lastX = ev.clientX;
+        cur.lastY = ev.clientY;
+        const res = touchGestureRef.current.pointerMove({
+          pointerId,
+          x: ev.clientX,
+          y: ev.clientY,
+          fx: mapped.fx,
+          fy: mapped.fy,
+          now: performance.now(),
+        });
+        setLongPressDragReady(res.snapshot.longPressActive);
+        if (res.emitted.length > 0) {
+          dispatchGestureEmissions(res.emitted);
+        }
         return;
       }
 
@@ -1462,7 +1766,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         }
       }
     },
-    [contentDims.height, contentDims.width, mapPointer, sendInput, trackpadMode]
+    [
+      contentDims.height,
+      contentDims.width,
+      dispatchGestureEmissions,
+      mapPointer,
+      sendInput,
+      trackpadMode,
+    ]
   );
 
   const handleStagePointerUp = useCallback(
@@ -1476,6 +1787,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           pinchActiveRef.current = false;
         }
         clearPointerState();
+        touchGestureRef.current.cancel();
         return;
       }
 
@@ -1483,6 +1795,26 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (!cur || cur.pointerId !== ev.pointerId) return;
       clearPointerState();
       if (cur.longPressed || cur.panning) return;
+
+      if (!trackpadMode && touchScrollModeRef.current) {
+        const pointerId = Number.isFinite(ev.pointerId) ? ev.pointerId : 0;
+        const mapped = mapPointer(ev.clientX, ev.clientY);
+        const res = touchGestureRef.current.pointerUp({
+          pointerId,
+          x: ev.clientX,
+          y: ev.clientY,
+          fx: mapped.fx,
+          fy: mapped.fy,
+          now: performance.now(),
+        });
+        if (res.emitted.length > 0) {
+          dispatchGestureEmissions(res.emitted);
+        }
+        if (res.snapshot.inertiaActive) {
+          startInertiaLoop();
+        }
+        return;
+      }
 
       if (cur.moved) {
         if (trackpadMode) {
@@ -1537,7 +1869,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       showRipple(fx, fy, 'tap');
       if (modifiers.length > 0) setModifiers([]);
     },
-    [clearPointerState, mapPointer, modifiers, sendInput, showRipple, trackpadMode]
+    [
+      clearPointerState,
+      dispatchGestureEmissions,
+      mapPointer,
+      modifiers,
+      sendInput,
+      showRipple,
+      startInertiaLoop,
+      trackpadMode,
+    ]
   );
 
   const handleStagePointerCancel = useCallback(
@@ -1545,6 +1886,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       activePointersRef.current.delete(ev.pointerId);
       if (activePointersRef.current.size < 2) pinchRef.current = null;
       if (activePointersRef.current.size === 0) pinchActiveRef.current = false;
+      touchGestureRef.current.cancel();
       clearPointerState();
     },
     [clearPointerState]
@@ -1766,6 +2108,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             data-enso="screen-source-orb"
             onClick={() => {
               void refreshSources();
+              void refreshApps();
               setQualityOpen(false);
               setScaleMenuOpen(false);
               setSwitcherOpen((v) => !v);
@@ -1835,6 +2178,28 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               title={t('Stream quality')}
             >
               {resolutionShortLabel(qualityOpts.maxWidth)}·{qualityOpts.fps}
+            </button>
+            <button
+              type="button"
+              data-enso="screen-touch-scroll-toggle"
+              onClick={() => {
+                setTrackpadMode(false);
+                setTouchScrollMode((prev) => {
+                  const next = !prev;
+                  saveStoredTouchScrollMode(next);
+                  return next;
+                });
+              }}
+              className={cn(
+                'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
+                !trackpadMode && touchScrollMode
+                  ? 'bg-sky-500 text-white'
+                  : 'bg-white/10 text-white/80 hover:bg-white/15'
+              )}
+              aria-label={touchScrollMode ? t('Touch scroll mode') : t('Classic drag mode')}
+              title={touchScrollMode ? t('Touch scroll mode') : t('Classic drag mode')}
+            >
+              <Hand className="h-4 w-4" />
             </button>
             <button
               type="button"
@@ -2012,6 +2377,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           >
             {transform.zoom.toFixed(1)}×
           </button>
+        )}
+
+        {/* Long-press drag-to-select indicator */}
+        {!minimized && longPressDragReady && (
+          <div
+            data-enso="screen-longpress-drag-badge"
+            className="pointer-events-none absolute top-2 left-1/2 z-20 -translate-x-1/2 rounded-full border border-sky-400/40 bg-sky-500/25 px-3 py-1 text-xs font-medium text-sky-100 shadow backdrop-blur"
+          >
+            {t('Drag to select')}
+          </div>
         )}
 
         {/* Freeze warning & manual refresh pill */}
@@ -2262,75 +2637,50 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           </div>
         )}
 
-        {/* Source switcher sheet */}
+        {/* Snug-style App Library & source switcher sheet */}
         {!minimized && switcherOpen && (
           <div
             data-enso="screen-source-picker"
             onPointerDown={(ev) => ev.stopPropagation()}
-            className="absolute top-2 left-2 z-20 max-h-[70%] w-72 overflow-y-auto rounded-xl border border-white/15 bg-neutral-950/95 p-2 shadow-2xl backdrop-blur"
+            className="absolute top-2 left-2 z-20 flex max-h-[75%] flex-col w-[min(22rem,calc(100%-1rem))] sm:w-[min(32rem,calc(100%-1rem))]"
           >
-            <div className="mb-1.5 flex items-center justify-between px-1.5">
-              <span className="text-xs font-semibold text-white/80">{t('Displays & Windows')}</span>
-              <button
-                type="button"
-                onClick={() => void refreshSources()}
-                className="rounded p-1 text-white/70 hover:bg-white/10 hover:text-white"
-                aria-label={t('Refresh sources')}
-              >
-                <RefreshCw className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            {(sources?.displays ?? []).map((display) => (
-              <button
-                key={display.id}
-                type="button"
-                onClick={() => void handleSwitchSource(display)}
-                className={cn(
-                  'flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition-colors',
-                  activeSourceId === display.id
-                    ? 'bg-sky-500/25 text-sky-200'
-                    : 'text-white/90 hover:bg-white/10'
-                )}
-              >
-                <span className="truncate">{display.name}</span>
-                <span className="ml-2 shrink-0 font-mono text-[10px] text-white/50">
-                  {display.width}×{display.height}
-                </span>
-              </button>
-            ))}
-            {(sources?.windows.length ?? 0) > 0 && (
-              <div className="mt-2 border-t border-white/10 pt-2">
-                <p className="mb-1 px-1.5 text-[10px] font-semibold uppercase tracking-wide text-white/50">
-                  {t('Windows')}
-                </p>
-                {sources?.windows.map((win) => (
-                  <div key={win.id} className="flex items-center gap-1">
-                    <button
-                      type="button"
-                      onClick={() => void handleSwitchSource(win)}
-                      className={cn(
-                        'flex min-w-0 flex-1 items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition-colors',
-                        activeSourceId === win.id
-                          ? 'bg-sky-500/25 text-sky-200'
-                          : 'text-white/85 hover:bg-white/10'
-                      )}
-                    >
-                      <span className="truncate">{win.name}</span>
-                    </button>
-                    {virtualDisplaySourceId && (
-                      <button
-                        type="button"
-                        data-enso={`screen-move-to-virtual-${win.id}`}
-                        onClick={() => void handleMoveWindowToVirtual(win.id)}
-                        className="shrink-0 rounded-md bg-sky-500/20 px-1.5 py-1 text-[10px] font-medium text-sky-200 hover:bg-sky-500/35"
-                      >
-                        {t('Move to this screen')}
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
+            <ScreenAppLibrary
+              displays={sources?.displays ?? []}
+              windows={sources?.windows ?? []}
+              apps={installedApps}
+              activeSourceId={activeSourceId}
+              fittedWindowId={fittedWindowId}
+              isPortrait={isPortrait}
+              onSelectSource={(source) => void handleSwitchSource(source)}
+              onFitWindow={
+                canManageWindows && typeof api?.fitWindow === 'function'
+                  ? (win) => void handleFitWindow(win)
+                  : undefined
+              }
+              onRestoreWindows={
+                typeof api?.restoreWindows === 'function'
+                  ? () => void handleRestoreWindows()
+                  : undefined
+              }
+              onCloseWindow={
+                canManageWindows && typeof api?.closeWindow === 'function'
+                  ? (win) => void handleCloseWindow(win)
+                  : undefined
+              }
+              onLaunchApp={
+                typeof api?.launchApp === 'function'
+                  ? (appName) => void handleLaunchApp(appName)
+                  : undefined
+              }
+              onMoveWindowToVirtual={
+                virtualDisplaySourceId ? (win) => void handleMoveWindowToVirtual(win.id) : undefined
+              }
+              onRefresh={() => {
+                void refreshSources();
+                void refreshApps();
+              }}
+              onClose={() => setSwitcherOpen(false)}
+            />
           </div>
         )}
       </div>
