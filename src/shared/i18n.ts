@@ -2096,6 +2096,14 @@ export const zhTranslations: Record<string, string> = {
   'System reminders': '系统提醒',
   'Message will queue until this round finishes…': '消息将排队,本轮结束后发送…',
   'Message will queue until the approval is resolved…': '消息将排队,审批结束后发送…',
+  'Type to redirect this approval (denies pending action)…':
+    '输入内容以重定向当前审批（将拒绝待审批动作）…',
+  'Queue after approval': '审批后排队',
+  'Queue message to send after approval is resolved': '将消息加入队列，等待当前审批结束后发送',
+  'Redirect approval': '重定向审批',
+  'Redirect approval (denies pending action)': '重定向审批（拒绝当前待审批动作）',
+  'Wait a moment before redirecting approval': '请稍候再重定向审批',
+  'Wait a moment before redirecting the new approval': '请稍候再重定向刚弹出的审批',
   'Press {{key}} to steer the next queued message into this round…':
     '按 {{key}} 将下一条排队消息插入本轮…',
   Queued: '排队',
@@ -2110,6 +2118,9 @@ export const zhTranslations: Record<string, string> = {
   Edit: '编辑',
   'Send now': '立即发送',
   'Queued — sends after the approval is resolved': '已排队，审批结束后发送',
+  'Queued after approval — new messages redirect unless queued':
+    '已排队等待审批结束后发送，直接发送新消息会重定向当前审批',
+  'Redirect approval and send now': '重定向审批并立即发送',
   'Interrupt and send now': '打断并立即发送',
   Remove: '移除',
   'Agent types': '子代理类型',
@@ -5448,6 +5459,10 @@ export const zhTranslations: Record<string, string> = {
   '{{count}} characters on average': '平均 {{count}} 字',
   'The model did not return a usable story. Try again, pick another model, or view stats only.':
     '模型没有返回可用的内容。可以重试、换个模型，或只看统计数据。',
+  'The model timed out before finishing the story. Try again or pick another model.':
+    '模型响应超时，故事还没写完。可以重试，或换一个模型。',
+  'The model returned no story text. Try again or pick another model.':
+    '模型返回了空内容，没有生成故事。可以重试，或换一个模型。',
   'Prologue & First Message': '序幕与第一句话',
   'Yearly Rhythm': '全年节律',
   'Three Acts': '年度三幕剧',
@@ -5502,6 +5517,31 @@ export const zhTranslations: Record<string, string> = {
   'Next quote': '抽下一张原话',
   'Stamp {{year}} seal': '加盖 {{year}} 完结印章',
   Stamped: '已封存',
+  'Last memory consolidation failed': '上次自动记忆整理失败',
+  'No consolidation model is configured. Pick a model below or configure a default summary model.':
+    '尚未配置整理模型。请在下方选择模型，或配置默认标题摘要模型。',
+  'Choose model': '选择模型',
+  'Configure model': '配置模型',
+  Reverted: '已撤回',
+  'Force undo': '强制撤回',
+  'Force undo skipped items': '强制撤回跳过项',
+  'Undo this item': '撤回此项',
+  'Note was modified after this change; undo skipped to preserve your edits.':
+    '该笔记在此次变更后已被修改，已跳过撤回以保留你的编辑。',
+  'Note was deleted after this change; undo skipped.': '该笔记在此次变更后已被删除，已跳过撤回。',
+  'A new note was created at this path after deletion; undo skipped.':
+    '删除后同路径已新建笔记，已跳过撤回。',
+  'Skipped {{count}} modified note(s) to preserve edits':
+    '已跳过 {{count}} 篇被修改的笔记以保留你的编辑',
+  'Restored {{restored}}, skipped {{skipped}} modified note(s)':
+    '已恢复 {{restored}} 篇，跳过 {{skipped}} 篇被修改的笔记',
+  'Remembered {{count}} item from this conversation': '本次对话记住了 {{count}} 条记忆',
+  'Remembered {{count}} items from this conversation': '本次对话记住了 {{count}} 条记忆',
+  'All {{count}} memory item(s) from this conversation undone':
+    '本次对话的 {{count}} 条记忆已全部撤回',
+  'Open Memory': '打开记忆本',
+  '1 source session': '1 个来源会话',
+  '{{count}} source sessions': '{{count}} 个来源会话',
 };
 
 export function normalizeLocale(input?: string): Locale {

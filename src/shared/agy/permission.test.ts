@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { decidePermission, permissionOutcome, sessionModeFor } from './permission';
+import {
+  decidePermission,
+  permissionOutcome,
+  sessionModeFor,
+  sessionPermissionKey,
+} from './permission';
 
 const options = [
   { optionId: 'once', kind: 'allow_once', name: 'Allow' },
@@ -81,11 +86,12 @@ describe('decidePermission', () => {
     ).toEqual({ kind: 'selected', optionId: 'always' });
   });
 
-  it('maps a user decision onto the option agy offered', () => {
+  it('maps user decisions without escalating allowSession to allow_always', () => {
     expect(permissionOutcome('allow', options)).toEqual({ outcome: 'selected', optionId: 'once' });
+    // allowSession must always send allow_once to the CLI, never allow_always
     expect(permissionOutcome('allowSession', options)).toEqual({
       outcome: 'selected',
-      optionId: 'always',
+      optionId: 'once',
     });
     expect(
       permissionOutcome(
@@ -96,8 +102,176 @@ describe('decidePermission', () => {
       outcome: 'selected',
       optionId: 'once',
     });
+    // Fail-closed when allow_once is absent: neither allow nor allowSession escalates to allow_always
+    const withoutOnce = options.filter((option) => option.kind !== 'allow_once');
+    expect(permissionOutcome('allowSession', withoutOnce)).toEqual({ outcome: 'cancelled' });
+    expect(permissionOutcome('allow', withoutOnce)).toEqual({ outcome: 'cancelled' });
+    // Explicit allowAlways still selects allow_always (falling back to allow_once if missing)
+    expect(permissionOutcome('allowAlways', options)).toEqual({
+      outcome: 'selected',
+      optionId: 'always',
+    });
+    expect(
+      permissionOutcome(
+        'allowAlways',
+        options.filter((option) => option.kind !== 'allow_always')
+      )
+    ).toEqual({
+      outcome: 'selected',
+      optionId: 'once',
+    });
     expect(permissionOutcome('deny', options)).toEqual({ outcome: 'selected', optionId: 'no' });
     expect(permissionOutcome('cancel', options)).toEqual({ outcome: 'cancelled' });
+  });
+
+  it('auto-approves matching session-allowed requests with allow_once only', () => {
+    const scope = sessionPermissionKey(edit, '/work');
+    expect(scope).toBe('edit:edit');
+    const sessionAllowed = new Set<string>([scope!]);
+    expect(
+      decidePermission({
+        approvalMode: 'supervised',
+        request: {
+          ...edit,
+          toolCall: { ...edit.toolCall, toolCallId: 't2', rawInput: { path: '/work/src/b.ts' } },
+        },
+        workspaceRoot: '/work',
+        sessionAllowed,
+      })
+    ).toEqual({ kind: 'selected', optionId: 'once' });
+
+    // Never falls back to allow_always when allow_once is missing
+    expect(
+      decidePermission({
+        approvalMode: 'supervised',
+        request: {
+          ...edit,
+          options: options.filter((option) => option.kind !== 'allow_once'),
+        },
+        workspaceRoot: '/work',
+        sessionAllowed,
+      })
+    ).toEqual({ kind: 'ask' });
+
+    // Path traversal or out-of-workspace edit is not covered by sessionAllowed
+    for (const badPath of ['/etc/passwd', '/work/../etc/passwd', '/work/.env', '/work/id_rsa']) {
+      expect(
+        decidePermission({
+          approvalMode: 'supervised',
+          request: {
+            ...edit,
+            toolCall: { ...edit.toolCall, rawInput: { path: badPath } },
+          },
+          workspaceRoot: '/work',
+          sessionAllowed,
+        })
+      ).toEqual({ kind: 'ask' });
+    }
+  });
+
+  it('computes safe session permission keys and refuses destructive or unsafe requests', () => {
+    const safeCmd = {
+      toolCall: {
+        toolCallId: 'c1',
+        name: 'run_command',
+        kind: 'execute',
+        title: 'ls -la',
+        rawInput: { CommandLine: 'ls   -la' },
+      },
+      options,
+    };
+    expect(sessionPermissionKey(safeCmd, '/work')).toBe('execute:ls -la');
+
+    // Unsafe / destructive commands are never memoized for the session
+    for (const unsafe of [
+      'rm -rf /tmp/demo',
+      'sudo ls',
+      'ls && rm -rf /',
+      'echo hi > /tmp/out',
+      'git push --force',
+      'git reset --hard',
+      'bash -c "ls"',
+      'FOO=1 rm a.txt',
+    ]) {
+      expect(
+        sessionPermissionKey(
+          {
+            toolCall: {
+              toolCallId: 'u1',
+              name: 'run_command',
+              kind: 'execute',
+              title: unsafe,
+              rawInput: { CommandLine: unsafe },
+            },
+            options,
+          },
+          '/work'
+        )
+      ).toBeUndefined();
+    }
+
+    // Delete kind and destructive tool names are never memoized
+    expect(
+      sessionPermissionKey(
+        {
+          toolCall: {
+            toolCallId: 'd1',
+            name: 'delete_file',
+            kind: 'delete',
+            rawInput: { path: '/work/a.ts' },
+          },
+          options,
+        },
+        '/work'
+      )
+    ).toBeUndefined();
+
+    // Proxied MCP tools are scoped to server + tool name, never blanket call_mcp_tool
+    expect(
+      sessionPermissionKey(
+        {
+          toolCall: {
+            toolCallId: 'p1',
+            name: 'call_mcp_tool',
+            title: 'MCP Tool list_issues',
+            kind: 'other',
+            rawInput: { ServerName: 'github', ToolName: 'list_issues' },
+          },
+          options,
+        },
+        '/work'
+      )
+    ).toBe('mcp:github:list_issues');
+    expect(
+      sessionPermissionKey(
+        {
+          toolCall: {
+            toolCallId: 'p2',
+            name: 'call_mcp_tool',
+            title: 'MCP Tool delete_repo',
+            kind: 'other',
+            rawInput: { ServerName: 'github', ToolName: 'delete_repo' },
+          },
+          options,
+        },
+        '/work'
+      )
+    ).toBeUndefined();
+    expect(
+      sessionPermissionKey(
+        {
+          toolCall: {
+            toolCallId: 'p3',
+            name: 'call_mcp_tool',
+            title: 'MCP Tool list_issues',
+            kind: 'other',
+            rawInput: {},
+          },
+          options,
+        },
+        '/work'
+      )
+    ).toBeUndefined();
   });
 
   it('sends plan only while Enso is in plan mode', () => {

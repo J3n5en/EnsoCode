@@ -13,10 +13,18 @@ import {
   screen,
   shell,
 } from 'electron';
+import { assertWindowOwnerAllowed } from './appAuthorization';
 import { withAxErrors } from './axErrors';
 import { axPressFallbackMessage, isAxPressUnsupported } from './axJob';
 import { AX_SNAPSHOT_DEFAULT_DEPTH } from './axWalkBudget';
-import type { AxSnapshotOptions, CaptureBytes, DesktopBackend, PointerOptions } from './backend';
+import type {
+  AxSnapshotOptions,
+  CaptureBytes,
+  DesktopBackend,
+  InputOutcome,
+  PointerOptions,
+} from './backend';
+import { type TypingProbeSnapshot, verifyTypingSettled } from './typingVerification';
 import { loadWin32Native, type Win32Native } from './win32Native';
 import { findCapturerWindowSource, thumbnailCropForWindow } from './windowSource';
 import { resolveWinLaunch, resolveWinSettingsPane } from './winLaunch';
@@ -182,13 +190,49 @@ export class WindowsDesktopBackend implements DesktopBackend {
     );
   }
 
+  /** 紧贴真实键鼠投递前判断收到输入的窗口：目标窗口可能被别的进程的弹框挡在前面 */
+  private async inputNative(points?: Array<{ x: number; y: number }>): Promise<Win32Native> {
+    const native = await this.requireNative();
+    const owners = points
+      ? points.flatMap((point) => native.ownersAt(point.x, point.y))
+      : native.foregroundOwners();
+    owners.forEach(assertWindowOwnerAllowed);
+    return native;
+  }
+
+  /** 写元素前按它所在窗口与所属进程判断；窗口已最小化或没列进 windows() 也算，认不出就不写 */
+  private async writableHandle(native: Win32Native, ref: string): Promise<string> {
+    const handle = this.registry.resolve(ref);
+    const { pid, bounds } = await withAxErrors(() => native.axNode(handle), ref);
+    const known = native.windowOwners(this.registry.targetOf(ref));
+    const center =
+      bounds && bounds.width > 0 && bounds.height > 0
+        ? { x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }
+        : undefined;
+    const byProcess = pid ? native.processOwners(pid, center) : [];
+    // 窗口已知时，同进程的其它窗口与这个元素无关，只看进程名
+    const owners = [
+      ...known,
+      ...(known.length > 0 ? byProcess.map(({ app }) => ({ app, title: '' })) : byProcess),
+    ];
+    if (owners.length === 0) {
+      throw new ComputerError(
+        'app-unknown',
+        `Cannot identify the app that owns ${ref}; computer will not write to it.`
+      );
+    }
+    owners.forEach(assertWindowOwnerAllowed);
+    return handle;
+  }
+
   async click(_target: string, screenX: number, screenY: number, opts?: PointerOptions) {
     if ((opts?.delivery ?? 'background') === 'background') {
       throw new BackgroundUnavailableError(
         'Windows pixel click cannot target a window in background'
       );
     }
-    await (await this.requireNative()).click(screenX, screenY, {
+    const native = await this.inputNative([{ x: screenX, y: screenY }]);
+    await native.click(screenX, screenY, {
       button: opts?.button,
       count: opts?.count,
       modifiers: opts?.modifiers,
@@ -199,13 +243,15 @@ export class WindowsDesktopBackend implements DesktopBackend {
     if ((opts?.delivery ?? 'background') === 'background') {
       throw new BackgroundUnavailableError('Windows mouse move cannot run in background');
     }
-    await (await this.requireNative()).move(screenX, screenY);
+    const native = await this.inputNative([{ x: screenX, y: screenY }]);
+    await native.move(screenX, screenY);
   }
 
   async drag(target: string, points: Array<{ x: number; y: number }>, opts?: PointerOptions) {
     if (points.length === 0) return;
+    const native = await this.inputNative([points[0], points[points.length - 1]]);
     await this.move(target, points[0].x, points[0].y, opts);
-    await (await this.requireNative()).drag(points);
+    await native.drag(points);
   }
 
   async scroll(
@@ -219,21 +265,53 @@ export class WindowsDesktopBackend implements DesktopBackend {
     if ((opts?.delivery ?? 'background') === 'background') {
       throw new BackgroundUnavailableError('Windows scroll cannot run in background');
     }
-    await (await this.requireNative()).scroll(screenX, screenY, dx, dy);
+    const native = await this.inputNative([{ x: screenX, y: screenY }]);
+    await native.scroll(screenX, screenY, dx, dy);
   }
 
-  async typeText(_target: string, text: string, opts?: PointerOptions) {
+  private async probeFocusedForTyping(
+    native: Win32Native,
+    probePid = 1
+  ): Promise<TypingProbeSnapshot> {
+    try {
+      const element = await native.axFocused(probePid);
+      return { axAvailable: true, element };
+    } catch {
+      return { axAvailable: false, element: null };
+    }
+  }
+
+  async typeText(target: string, text: string, opts?: PointerOptions): Promise<InputOutcome> {
     if ((opts?.delivery ?? 'background') === 'background') {
       throw new BackgroundUnavailableError('Windows typing cannot run in background');
     }
-    await (await this.requireNative()).typeText(text);
+    const native = await this.requireNative();
+    const window =
+      target !== 'desktop' ? (await this.windows()).find((item) => item.id === target) : undefined;
+    const targetPid = window?.pid;
+    const before =
+      text.length > 0
+        ? await this.probeFocusedForTyping(native, targetPid ?? 1)
+        : { axAvailable: true, element: null };
+    // 探测可能等上几秒，期间会弹出别的窗口：放到发送前最后一步判断
+    await this.inputNative();
+    await native.typeText(text);
+    if (text.length > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return {
+      verification: await verifyTypingSettled(
+        { text, delivery: 'foreground', before, targetPid },
+        () => this.probeFocusedForTyping(native, targetPid ?? 1)
+      ),
+    };
   }
 
   async keyChord(_target: string, keys: string[], opts?: PointerOptions) {
     if ((opts?.delivery ?? 'background') === 'background') {
       throw new BackgroundUnavailableError('Windows key chords cannot run in background');
     }
-    await (await this.requireNative()).keyChord(keys);
+    await (await this.inputNative()).keyChord(keys);
   }
 
   async raise(windowId: string) {
@@ -343,19 +421,19 @@ export class WindowsDesktopBackend implements DesktopBackend {
 
   async axPerform(ref: string, action: string) {
     const native = await this.requireNative();
-    const handle = this.registry.resolve(ref);
+    const handle = await this.writableHandle(native, ref);
     await withAxErrors(() => native.axPerform(handle, action), ref);
   }
 
   async axSetValue(ref: string, value: string) {
     const native = await this.requireNative();
-    const handle = this.registry.resolve(ref);
+    const handle = await this.writableHandle(native, ref);
     await withAxErrors(() => native.axSetValue(handle, value), ref);
   }
 
   async axFocus(ref: string) {
     const native = await this.requireNative();
-    const handle = this.registry.resolve(ref);
+    const handle = await this.writableHandle(native, ref);
     await withAxErrors(() => native.axFocus(handle), ref);
   }
 

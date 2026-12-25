@@ -6,10 +6,13 @@ import {
   clampVizHeight,
   isHtmlVizLanguage,
   nextVizState,
+  parseVizFollowUpMessage,
   parseVizImageReply,
   parseVizMessage,
+  redactVizFollowUpText,
   scriptSafeJson,
   VIZ_CSP,
+  VIZ_FOLLOWUP_MAX_CHARS,
   VIZ_IMAGE_MAX_CHARS,
   VIZ_INITIAL_STATE,
   VIZ_MAX_HEIGHT,
@@ -668,5 +671,201 @@ describe('壳页面转发', () => {
     expect(shell).toContain("'enso-viz-save-image'");
     expect(shell).toContain("'enso-viz-image'");
     expect(shell).not.toContain('allow-same-origin');
+  });
+});
+
+describe('parseVizFollowUpMessage 与密码脱敏', () => {
+  it('校验合法 fill/send 跟进消息并默认使用 fill 模式', () => {
+    expect(
+      parseVizFollowUpMessage({
+        type: 'enso-viz-followup',
+        prompt: 'Explain the auth flow in node B',
+      })
+    ).toEqual({
+      type: 'enso-viz-followup',
+      prompt: 'Explain the auth flow in node B',
+      mode: 'fill',
+    });
+
+    expect(
+      parseVizFollowUpMessage({
+        type: 'enso-viz-followup',
+        prompt: 'Inspect retry backoff',
+        mode: 'send',
+        label: '  Retry   Node  ',
+      })
+    ).toEqual({
+      type: 'enso-viz-followup',
+      prompt: 'Inspect retry backoff',
+      mode: 'send',
+      label: 'Retry Node',
+    });
+  });
+
+  it('拒绝非法形状、空提示、超长提示与非法 mode', () => {
+    expect(parseVizFollowUpMessage(null)).toBeNull();
+    expect(parseVizFollowUpMessage('enso-viz-followup')).toBeNull();
+    expect(parseVizFollowUpMessage([])).toBeNull();
+    expect(parseVizFollowUpMessage({ type: 'enso-viz-height', height: 100 })).toBeNull();
+    expect(parseVizFollowUpMessage({ type: 'enso-viz-followup', prompt: '   ' })).toBeNull();
+    expect(parseVizFollowUpMessage({ type: 'enso-viz-followup', prompt: 123 })).toBeNull();
+    expect(
+      parseVizFollowUpMessage({
+        type: 'enso-viz-followup',
+        prompt: 'a'.repeat(VIZ_FOLLOWUP_MAX_CHARS + 1),
+      })
+    ).toBeNull();
+    expect(
+      parseVizFollowUpMessage({
+        type: 'enso-viz-followup',
+        prompt: 'ok',
+        mode: 'exec',
+      })
+    ).toBeNull();
+    expect(
+      parseVizFollowUpMessage({
+        type: 'enso-viz-followup',
+        prompt: 'ok',
+        label: 42,
+      })
+    ).toBeNull();
+  });
+
+  it('宿主侧解析前脱敏密码输入框属性与常见密钥 token', () => {
+    const parsed = parseVizFollowUpMessage({
+      type: 'enso-viz-followup',
+      prompt:
+        'Check <input type="password" value="SuperSecret#99"> with Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.abc123 and sk-liveSecretToken123456 password=hunter2',
+      label: 'api_key=ghp_1234567890abcdefghij123456',
+    });
+    expect(parsed).not.toBeNull();
+    expect(parsed?.prompt).not.toContain('SuperSecret#99');
+    expect(parsed?.prompt).not.toContain('eyJhbGciOiJIUzI1NiJ9');
+    expect(parsed?.prompt).not.toContain('sk-liveSecretToken123456');
+    expect(parsed?.prompt).not.toContain('hunter2');
+    expect(parsed?.prompt).toContain('[REDACTED]');
+    expect(parsed?.label).not.toContain('ghp_1234567890abcdefghij123456');
+    expect(parsed?.label).toContain('[REDACTED]');
+  });
+
+  it('redactVizFollowUpText 同步替换显式密码字段值（支持任意属性顺序）', () => {
+    const out = redactVizFollowUpText(
+      'Login failed for MyPass!2026 in <input value="RawPass777" name="pw" type="password">',
+      ['MyPass!2026']
+    );
+    expect(out).not.toContain('MyPass!2026');
+    expect(out).not.toContain('RawPass777');
+    expect(out).toContain('value="[REDACTED]"');
+  });
+
+  it('沙箱 harness 在 postMessage 出沙箱前即脱敏 password 输入值与 token，并忽略密码框直接点击', () => {
+    const doc = buildHtmlVizDocument({ code: '', theme: 'light' });
+    const script = doc.match(/<script>([\s\S]*?)<\/script>/)?.[1];
+    if (!script) throw new Error('找不到 harness 脚本');
+
+    const docListeners = new Map<string, ((event: unknown) => void)[]>();
+    const posted: unknown[] = [];
+    const parent = { postMessage: (m: unknown) => posted.push(m) };
+    const passwordInput = {
+      nodeType: 1,
+      tagName: 'INPUT',
+      type: 'password',
+      value: 'TopSecretPass!42',
+      getAttribute: (name: string) => (name === 'type' ? 'password' : null),
+      hasAttribute: () => false,
+      parentElement: null,
+    };
+    const tokenInput = {
+      nodeType: 1,
+      tagName: 'INPUT',
+      type: 'text',
+      name: 'api_token',
+      value: 'tok_custom_99887766',
+      getAttribute: (name: string) => (name === 'name' ? 'api_token' : null),
+      hasAttribute: () => false,
+      parentElement: null,
+    };
+    const field = (name: string, type: string, value: string) => ({
+      ...tokenInput,
+      type,
+      name,
+      value,
+      getAttribute: (key: string) => (key === 'name' ? name : key === 'type' ? type : null),
+    });
+    const fields: unknown[] = [passwordInput, tokenInput];
+    const nodeButton = {
+      nodeType: 1,
+      tagName: 'BUTTON',
+      textContent: 'Inspect Cache (TopSecretPass!42)',
+      getAttribute: (name: string) => {
+        if (name === 'data-enso-followup') {
+          return 'Explain cache miss using TopSecretPass!42 and tok_custom_99887766 with Bearer abcdefgh12345678';
+        }
+        if (name === 'data-enso-followup-mode') return 'send';
+        return null;
+      },
+      hasAttribute: () => false,
+      parentElement: null,
+    };
+    const sandboxWindow: Record<string, unknown> = {};
+    const context = createContext({
+      window: sandboxWindow,
+      parent,
+      document: {
+        documentElement: {
+          dataset: {} as Record<string, string>,
+          style: { colorScheme: '', setProperty: () => {} },
+        },
+        body: null,
+        querySelectorAll: () => fields,
+        addEventListener: (type: string, fn: (event: unknown) => void) =>
+          docListeners.set(type, [...(docListeners.get(type) ?? []), fn]),
+      },
+      addEventListener: () => {},
+      String,
+      Object,
+      Math,
+    });
+    runInContext(script, context);
+
+    const api = sandboxWindow.ensoViz as {
+      followUp: (prompt: string, opts?: { mode?: string; label?: string }) => boolean;
+    };
+    expect(api).toBeDefined();
+    expect(api.followUp('Debug auth with TopSecretPass!42 and sk-abcd1234efgh5678')).toBe(true);
+    expect(posted[0]).toEqual({
+      type: 'enso-viz-followup',
+      prompt: 'Debug auth with [REDACTED] and [REDACTED]',
+      mode: 'fill',
+    });
+
+    // 滑块、数字框与 author 之类普通字段不是密钥：其取值不能把正文里的数字、名字一起抹掉
+    fields.splice(
+      0,
+      fields.length,
+      field('max-tokens', 'range', '8'),
+      field('token_budget', 'number', '80'),
+      field('tokens', 'text', '4'),
+      field('author', 'text', 'Bob')
+    );
+    api.followUp('Use 8 workers at 80% for 4 stages, as Bob asked');
+    expect(posted.pop()).toMatchObject({
+      prompt: 'Use 8 workers at 80% for 4 stages, as Bob asked',
+    });
+    fields.splice(0, fields.length, passwordInput, tokenInput);
+
+    // 声明式点击节点触发 send 模式，同时出沙箱前已把密码输入与 Bearer token 脱敏
+    for (const fn of docListeners.get('click') ?? []) fn({ target: nodeButton });
+    expect(posted[1]).toEqual({
+      type: 'enso-viz-followup',
+      prompt: 'Explain cache miss using [REDACTED] and [REDACTED] with Bearer [REDACTED]',
+      mode: 'send',
+      label: 'Inspect Cache ([REDACTED])',
+    });
+
+    // 直接点击密码输入框不会外发消息
+    const countBefore = posted.length;
+    for (const fn of docListeners.get('click') ?? []) fn({ target: passwordInput });
+    expect(posted).toHaveLength(countBefore);
   });
 });

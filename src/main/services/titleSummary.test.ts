@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { botAssistantModelCandidates, titleModelCandidates } from './titleSummary';
+import {
+  botAssistantModelCandidates,
+  sessionRecapModelCandidates,
+  titleModelCandidates,
+} from './titleSummary';
 
 const state = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
   titleSummaryEnabled: true,
@@ -113,5 +117,23 @@ describe('botAssistantModelCandidates：Bot 助理模型 → 全局默认', () =
         state({ botAssistantModel: { providerId: 'default-p', modelId: 'default-m' } })
       )
     ).toEqual([{ providerId: 'default-p', modelId: 'default-m' }]);
+  });
+});
+
+describe('sessionRecapModelCandidates：复用标题总结模型候选链', () => {
+  it('按 独立标题模型 → 全局默认 → 会话模型 顺序返回并去重', () => {
+    expect(
+      sessionRecapModelCandidates(state(), { providerId: 'session-p', modelId: 'session-m' })
+    ).toEqual([
+      { providerId: 'title-p', modelId: 'title-m' },
+      { providerId: 'default-p', modelId: 'default-m' },
+      { providerId: 'session-p', modelId: 'session-m' },
+    ]);
+    expect(
+      sessionRecapModelCandidates(state({ titleSummaryModel: null, defaultModel: null }), {
+        providerId: 'session-p',
+        modelId: 'session-m',
+      })
+    ).toEqual([{ providerId: 'session-p', modelId: 'session-m' }]);
   });
 });

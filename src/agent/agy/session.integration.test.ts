@@ -555,3 +555,159 @@ describe('agy session mid-turn steer and background work', () => {
     await vi.waitFor(() => expect(logged()).toContain('"method":"session/cancel"'));
   });
 });
+
+describe('agy session allowSession scoping without allow_always escalation', () => {
+  async function open() {
+    const dir = tempDir();
+    const log = path.join(dir, 'log');
+    const session = await openAgySession({
+      command: process.execPath,
+      args: [fakePath],
+      cwd: dir,
+      env: { ...process.env, FAKE_AGY_LOG: log, FAKE_AGY_SCRIPT: 'permissions' },
+      clientVersion: '0.3.14',
+      readRoots: () => [dir],
+      timeoutMs: 8_000,
+    });
+    openSessions.push(session);
+    const permissionLogs = () =>
+      readFileSync(log, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              method?: string;
+              toolCallId?: string;
+              result?: { outcome?: { outcome?: string; optionId?: string } };
+            }
+        )
+        .filter((entry) => entry.method === 'session/request_permission');
+    return { session, dir, permissionLogs };
+  }
+
+  it('sends allow_once to CLI on allowSession, auto-approves matching calls in session, and clears on reset', async () => {
+    const { session, dir, permissionLogs } = await open();
+    const asked: string[] = [];
+    const run = (text: string) =>
+      session.turn({
+        messages: [{ role: 'user', content: text }],
+        planMode: false,
+        approvalMode: 'supervised',
+        workspaceRoot: dir,
+        modelId: 'default',
+        thinkingLevel: 'high',
+        modelLabel: 'default',
+        ask: async (request) => {
+          asked.push(request.toolCall.toolCallId);
+          return 'allowSession';
+        },
+      });
+
+    // Two identical safe `ls` calls in one turn: user is asked only once, both receive allow_once (never allow_always)
+    await run('run-ls-twice');
+    expect(asked).toEqual(['ls-1']);
+    expect(permissionLogs()).toEqual([
+      {
+        method: 'session/request_permission',
+        toolCallId: 'ls-1',
+        result: { outcome: { outcome: 'selected', optionId: 'allow_once_id' } },
+      },
+      {
+        method: 'session/request_permission',
+        toolCallId: 'ls-2',
+        result: { outcome: { outcome: 'selected', optionId: 'allow_once_id' } },
+      },
+    ]);
+
+    // Subsequent turn in the same session still auto-approves matching `ls` with allow_once
+    await run('run-ls');
+    expect(asked).toEqual(['ls-1']);
+    expect(permissionLogs().at(-1)?.result).toEqual({
+      outcome: { outcome: 'selected', optionId: 'allow_once_id' },
+    });
+
+    // Clearing session permissions requires asking again
+    session.clearSessionPermissions?.();
+    await run('run-ls');
+    expect(asked).toEqual(['ls-1', 'ls-next']);
+    expect(
+      permissionLogs().every((entry) => entry.result?.outcome?.optionId !== 'allow_always_id')
+    ).toBe(true);
+  });
+
+  it('does not memoize destructive commands even when allowSession is chosen', async () => {
+    const { session, dir, permissionLogs } = await open();
+    const asked: string[] = [];
+    await session.turn({
+      messages: [{ role: 'user', content: 'run-rm-twice' }],
+      planMode: false,
+      approvalMode: 'supervised',
+      workspaceRoot: dir,
+      modelId: 'default',
+      thinkingLevel: 'high',
+      modelLabel: 'default',
+      ask: async (request) => {
+        asked.push(request.toolCall.toolCallId);
+        return 'allowSession';
+      },
+    });
+    expect(asked).toEqual(['rm-1', 'rm-2']);
+    expect(permissionLogs().map((entry) => entry.result?.outcome?.optionId)).toEqual([
+      'allow_once_id',
+      'allow_once_id',
+    ]);
+  });
+
+  it('preserves explicit allowAlways while keeping allowSession fail-closed if allow_once is absent', async () => {
+    const { session, dir, permissionLogs } = await open();
+    await session.turn({
+      messages: [{ role: 'user', content: 'allow-always-only' }],
+      planMode: false,
+      approvalMode: 'supervised',
+      workspaceRoot: dir,
+      modelId: 'default',
+      thinkingLevel: 'high',
+      modelLabel: 'default',
+      ask: async () => 'allowSession',
+    });
+    expect(permissionLogs().at(-1)?.result).toEqual({ outcome: { outcome: 'cancelled' } });
+
+    await session.turn({
+      messages: [{ role: 'user', content: 'allow-always-only' }],
+      planMode: false,
+      approvalMode: 'supervised',
+      workspaceRoot: dir,
+      modelId: 'default',
+      thinkingLevel: 'high',
+      modelLabel: 'default',
+      ask: async () => 'allowAlways',
+    });
+    expect(permissionLogs().at(-1)?.result).toEqual({
+      outcome: { outcome: 'selected', optionId: 'allow_always_id' },
+    });
+  });
+
+  it('auto-approves matching in-workspace edits within the same session with allow_once', async () => {
+    const { session, dir, permissionLogs } = await open();
+    const asked: string[] = [];
+    await session.turn({
+      messages: [{ role: 'user', content: 'edit-workspace' }],
+      planMode: false,
+      approvalMode: 'supervised',
+      workspaceRoot: dir,
+      modelId: 'default',
+      thinkingLevel: 'high',
+      modelLabel: 'default',
+      ask: async (request) => {
+        asked.push(request.toolCall.toolCallId);
+        return 'allowSession';
+      },
+    });
+    expect(asked).toEqual(['edit-1']);
+    expect(permissionLogs().map((entry) => entry.result?.outcome?.optionId)).toEqual([
+      'allow_once_id',
+      'allow_once_id',
+    ]);
+  });
+});

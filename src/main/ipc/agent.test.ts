@@ -1411,6 +1411,25 @@ describe('agent IPC Main identity boundary', () => {
     });
   });
 
+  it('只有渲染器明确要求时 steer 才带上拒绝挂起审批的标记', async () => {
+    const parent = { sessionId: 'conv-1', generation: 'gen-1' };
+    mocks.currentIdentity.mockReturnValue(parent);
+    mocks.steerSession.mockReturnValue({ ok: true });
+    const steer = (...args: unknown[]) =>
+      mocks.handlers.get(IPC_CHANNELS.AGENT_STEER)?.(event, 'conv-1', 'hi', undefined, ...args);
+    await steer('d-1', undefined, true);
+    expect(mocks.steerSession).toHaveBeenLastCalledWith(
+      parent,
+      'hi',
+      undefined,
+      'd-1',
+      undefined,
+      true
+    );
+    await steer('d-2', undefined, 'yes');
+    expect(mocks.steerSession).toHaveBeenLastCalledWith(parent, 'hi', undefined, 'd-2');
+  });
+
   describe('同一条排队消息只投一次：渲染器与 headless 宿主共用投递账本', () => {
     const prompt = (...args: unknown[]) =>
       mocks.handlers.get(IPC_CHANNELS.AGENT_PROMPT)?.(event, ...args);
@@ -3008,6 +3027,23 @@ describe('压缩完成触发记忆整理', () => {
     call('write', { action: 'delete', path: 'notes/x.md' });
     call('search', { query: '部署' });
     expect(mocks.invokeMemory).toHaveBeenCalledTimes(2);
+  });
+
+  it('memory-invoke 把发起会话 id 交给记忆服务：写入才有来源、按 toolCallId 取回才知道先看哪个会话', () => {
+    conversation();
+    mocks.readSettingsState.mockReturnValue({ disabledBuiltinTools: [] });
+    mocks.invokeMemory.mockClear();
+    emit({
+      type: 'memory-invoke',
+      requestId: 'r1',
+      op: 'transcript_read',
+      params: { toolCallId: 'call_0' },
+    });
+    expect(mocks.invokeMemory).toHaveBeenCalledWith(
+      'transcript_read',
+      { toolCallId: 'call_0' },
+      expect.objectContaining({ sessionId: identity.sessionId })
+    );
   });
 
   it('切成隐身时把挂在它下面的 btw 旁路也清出记忆：旁路 id 与父会话没有前缀关系', async () => {

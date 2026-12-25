@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { agentWorkerPath, app, resourcesPath, utilityProcess, type WorkerProcess } from '@platform';
 import { describeAgentWorkerExit } from '@shared/agentWorkerExit';
@@ -49,7 +49,15 @@ import { resolveImageGenerationConfig } from '@shared/imageGeneration';
 import { normalizeMaxActiveCoworkers } from '@shared/maxActiveCoworkers';
 import { mcpHeaders } from '@shared/mcpConfig';
 import { mcpTimeoutsForSpawn } from '@shared/mcpTimeout';
-import { MEMORY_V2_STANDING_PROMPT } from '@shared/memory/v2';
+import {
+  appendRecentProgressToSnapshot,
+  buildFrozenMemorySnapshot,
+  diffMemorySnapshots,
+  MEMORY_V2_MAX_RECENT_PROGRESS_ITEMS,
+  MEMORY_V2_STANDING_PROMPT,
+  type PersistedMemorySnapshotState,
+  type SnapshotRecentProgressEntry,
+} from '@shared/memory/v2';
 import { pickModelCapabilityOverrides } from '@shared/modelCatalog';
 import { materializeProviders } from '@shared/modelDirectory';
 import { eligibleOauthPoolAccountKeys, isOauthAccountPool } from '@shared/oauthAccountPool';
@@ -195,7 +203,8 @@ import { resolveGlobalInstruction } from './instructionStore';
 import { refreshMcpOAuthAccess } from './mcpOAuthRefresh';
 import { getMcpOAuthStore } from './mcpOAuthStore';
 import { getMcpToolCatalog } from './mcpToolCatalog';
-import { getMemoryHotSnapshot } from './memoryHost';
+import { getMemoryHotSnapshot, getMemoryV2Service } from './memoryHost';
+import { memorySnapshotSidecarPath } from './memoryV2/snapshotSidecar';
 import { getModelDirectorySnapshot, onModelDirectoryChanged } from './modelDirectory';
 import { OAUTH_POOL_EXHAUSTED } from './oauthAccountPool';
 import {
@@ -218,6 +227,7 @@ import {
   writeRestartManifest,
 } from './restartManifest';
 import { bundledRtkPath } from './rtkBinary';
+import { readSessionBranch } from './sessionJsonlReader';
 import { readAllSessionReminders } from './sessionReminders';
 import { pickSubagentModelRefs, type SubagentModelRef } from './subagentModels';
 import { readStoredSystemPrompt } from './systemPromptStore';
@@ -524,6 +534,7 @@ function forkAgentWorker(options: { restartCheckpointFile?: string } = {}): void
         ? { [RESTART_CHECKPOINT_ENV]: options.restartCheckpointFile }
         : {}),
       [APP_LOGGING_ENV]: isAppLoggingEnabled() ? '1' : '0',
+      ENSO_MEMORY_TURN_RECALL: readSettingsState()?.memoryTurnRecallEnabled === true ? '1' : '0',
       ENSO_AGENT_DATA_DIR: agentDataDir(),
       // 编码会话的 image_view 白名单：应用存放用户图片的目录（bot-chats/<chatId>/media）
       ENSO_USER_IMAGE_DIRS: appUserImageDirs(app.getPath('userData')).join(path.delimiter),
@@ -2025,7 +2036,7 @@ export function spawnSession(
     sessionDisabledTools(state, projectId, extraDisabledTools, isComputerPlatformSupported()),
     secretary ? SECRETARY_ALWAYS_ENABLED_TOOLS : []
   );
-  // Memory v2 Frozen Snapshot：会话启动时一次性注入精简 L0/L1 热前缀（≤150 行），整场会话冻结保 Prompt Cache
+  // Memory v2 Frozen Snapshot：会话启动时一次性注入精简 L0/L1 热前缀（≤150 行），恢复会话时沿用冻结快照保 KV 缓存
   let memorySnapshot = '';
   if (!disabledTools.includes('memory')) {
     try {
@@ -2033,14 +2044,26 @@ export function spawnSession(
         ? (state.projects as { id?: string; name?: string }[])
         : [];
       const projName = projectId ? projects.find((p) => p.id === projectId)?.name : undefined;
-      memorySnapshot =
-        getMemoryHotSnapshot({ projectId: projectId ?? null }, (sp) =>
-          sp === 'global'
-            ? 'Global'
-            : projectId && sp === `proj:${projectId}` && projName
-              ? projName
-              : sp
-        ) || MEMORY_V2_STANDING_PROMPT;
+      const rawSnapshot = getMemoryHotSnapshot({ projectId: projectId ?? null }, (sp) =>
+        sp === 'global'
+          ? 'Global'
+          : projectId && sp === `proj:${projectId}` && projName
+            ? projName
+            : sp
+      );
+      const recentProgress = readRecentProjectProgress(projectId ?? null, identity.sessionId);
+      const freshSnapshot =
+        (rawSnapshot
+          ? appendRecentProgressToSnapshot(rawSnapshot, recentProgress)
+          : buildFrozenMemorySnapshot([], { recentProgress })) || MEMORY_V2_STANDING_PROMPT;
+      const resolvedSnapshot = resolveSessionMemorySnapshot({
+        sessionId: identity.sessionId,
+        dataDir: agentDataDir(),
+        resumeFile: request.resumeFile,
+        freshSnapshot,
+        turnRecallEnabled: state?.memoryTurnRecallEnabled === true,
+      });
+      memorySnapshot = resolvedSnapshot.snapshot;
     } catch {}
   }
   const finalSystemPromptAppend = [memorySnapshot, systemPromptAppend].filter(Boolean).join('\n\n');
@@ -2893,7 +2916,8 @@ export function steerSession(
   text: string,
   images?: AttachedImage[],
   deliveryId?: string,
-  activeOnly?: true
+  activeOnly?: true,
+  redirectApprovals?: true
 ): { ok: boolean; error?: string } {
   return sendAgentCommand({
     type: 'steer',
@@ -2902,6 +2926,7 @@ export function steerSession(
     ...(images?.length ? { images } : {}),
     ...(deliveryId ? { deliveryId } : {}),
     ...(activeOnly ? { activeOnly } : {}),
+    ...(redirectApprovals ? { redirectApprovals } : {}),
     ...instanceField(identity),
   });
 }
@@ -2949,9 +2974,12 @@ export function completeText(input: {
   cacheRetention?: 'none' | 'short' | 'long';
   candidates: SpawnModelConfig[];
   timeoutMs: number;
+  /** 流式响应空闲超时（毫秒）；未给时只受每候选 timeoutMs 总上限约束 */
+  idleTimeoutMs?: number;
   maxTokens?: number;
   stream?: boolean;
   reasoning?: ThinkingLevel | 'off';
+  reasoningMode?: 'auto' | 'explicit';
   /** 连通性探测：模型已响应但正文为空（被预算截断 / 只输出思考）也算完成 */
   probe?: boolean;
   /** 流式进度：每次给到目前为止的全文；换候选重来时为空串。给了就自动走流式 */
@@ -2973,13 +3001,14 @@ export function completeText(input: {
       signal?.removeEventListener('abort', onAbort);
       fn();
     };
-    // 每个候选各自 timeoutMs，整体再留一点余量做兑底
+    // 每个候选各自受 timeoutMs 总上限与 idleTimeoutMs 空闲上限约束，整体再留一点余量做兜底
+    const perCandidateMs = Math.max(rest.timeoutMs, input.idleTimeoutMs ?? 0);
     const timer = setTimeout(
       () => {
         pendingCompletions.delete(requestId);
         finish(() => reject(new Error('completion timed out')));
       },
-      rest.timeoutMs * rest.candidates.length + 5_000
+      perCandidateMs * rest.candidates.length + 5_000
     );
     const onAbort = () => {
       if (!pendingCompletions.delete(requestId)) return;
@@ -4328,4 +4357,164 @@ function settingsRevision(state: Record<string, unknown> | undefined): number {
     hash = (hash * 31 + serialized.charCodeAt(index)) >>> 0;
   }
   return hash;
+}
+
+export function readPersistedMemorySnapshot(
+  dataDir: string,
+  sessionId: string
+): PersistedMemorySnapshotState | null {
+  try {
+    const filePath = memorySnapshotSidecarPath(dataDir, sessionId);
+    if (!existsSync(filePath)) return null;
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.snapshot !== 'string') return null;
+    return {
+      snapshot: obj.snapshot,
+      ...(typeof obj.latestSnapshot === 'string' ? { latestSnapshot: obj.latestSnapshot } : {}),
+      ...(typeof obj.pendingDelta === 'string' && obj.pendingDelta
+        ? { pendingDelta: obj.pendingDelta }
+        : {}),
+      ...(obj.compactedEntryId === null || typeof obj.compactedEntryId === 'string'
+        ? { compactedEntryId: obj.compactedEntryId }
+        : {}),
+      ...(typeof obj.turnRecallEnabled === 'boolean'
+        ? { turnRecallEnabled: obj.turnRecallEnabled }
+        : {}),
+      updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function writePersistedMemorySnapshot(
+  dataDir: string,
+  sessionId: string,
+  state: PersistedMemorySnapshotState
+): void {
+  try {
+    const filePath = memorySnapshotSidecarPath(dataDir, sessionId);
+    mkdirSync(path.dirname(filePath), { recursive: true });
+    writeFileSync(filePath, JSON.stringify(state), 'utf8');
+  } catch {
+    // 侧车落盘失败不阻断会话启动
+  }
+}
+
+/**
+ * 读取当前项目最近 3 次会话的提炼摘要（B6）：纯只读查询 session_cursors，绝不创建日记文件。
+ * 无项目上下文或无摘要时返回空数组。
+ */
+export function readRecentProjectProgress(
+  projectId: string | null,
+  excludeSessionId?: string
+): SnapshotRecentProgressEntry[] {
+  if (!projectId) return [];
+  try {
+    const files = getMemoryV2Service().sessionFilesFor([`proj:${projectId}`]);
+    const entries: SnapshotRecentProgressEntry[] = [];
+    for (const file of files) {
+      if (excludeSessionId && file.sessionId === excludeSessionId) continue;
+      const summary = file.rolloutSummary?.trim();
+      if (!summary) continue;
+      entries.push({
+        sessionId: file.sessionId,
+        updatedAt: file.updatedAt ?? '',
+        summary,
+      });
+    }
+    entries.sort((a, b) => {
+      const ta = Date.parse(a.updatedAt);
+      const tb = Date.parse(b.updatedAt);
+      const va = Number.isFinite(ta) ? ta : 0;
+      const vb = Number.isFinite(tb) ? tb : 0;
+      return vb - va || b.updatedAt.localeCompare(a.updatedAt);
+    });
+    return entries.slice(0, MEMORY_V2_MAX_RECENT_PROGRESS_ITEMS);
+  } catch {
+    return [];
+  }
+}
+
+/** 笔记是否仍有效；用来区分“真删了”和“只是被挤出热索引” */
+function memoryDocActive(spaceId: string, relPath: string): boolean {
+  const doc = getMemoryV2Service().getStore().readDoc(spaceId, relPath);
+  return doc !== null && doc.status !== 'deprecated';
+}
+
+function inspectResumeHistory(resumeFile?: string): {
+  hasHistory: boolean;
+  lastCompactionId: string | null;
+} {
+  if (!resumeFile || !existsSync(resumeFile)) {
+    return { hasHistory: false, lastCompactionId: null };
+  }
+  try {
+    const branch = readSessionBranch(resumeFile);
+    let hasHistory = false;
+    let lastCompactionId: string | null = null;
+    for (const entry of branch) {
+      if (entry.type === 'message') hasHistory = true;
+      if (entry.type === 'compaction' && typeof entry.id === 'string') {
+        lastCompactionId = entry.id;
+      }
+    }
+    return { hasHistory, lastCompactionId };
+  } catch {
+    return { hasHistory: false, lastCompactionId: null };
+  }
+}
+
+/**
+ * 解析并持久化会话启动时的冻结记忆快照（Memory B5）：
+ * - 已有对话历史且存在已冻结快照、且未经历新的压缩：在 system prompt 中逐字节复用旧快照，
+ *   把新旧索引目录的增量差异写入侧车 `pendingDelta`，交由 worker 用户消息侧通道投递；
+ * - 首次启动、无历史或压缩后恢复：冻结最新快照并清空旧增量。
+ */
+export function resolveSessionMemorySnapshot(params: {
+  sessionId: string;
+  dataDir: string;
+  resumeFile?: string;
+  freshSnapshot: string;
+  turnRecallEnabled?: boolean;
+  nowIso?: string;
+}): { snapshot: string; reused: boolean; deltaText?: string } {
+  const nowIso = params.nowIso ?? new Date().toISOString();
+  const turnRecallEnabled = params.turnRecallEnabled === true;
+  const { hasHistory, lastCompactionId } = inspectResumeHistory(params.resumeFile);
+  const persisted = readPersistedMemorySnapshot(params.dataDir, params.sessionId);
+
+  const canReuse =
+    hasHistory &&
+    Boolean(persisted?.snapshot) &&
+    (persisted?.compactedEntryId ?? null) === lastCompactionId;
+
+  if (canReuse && persisted) {
+    const delta = diffMemorySnapshots(persisted.snapshot, params.freshSnapshot, memoryDocActive);
+    const pendingDelta = delta.text || undefined;
+    writePersistedMemorySnapshot(params.dataDir, params.sessionId, {
+      snapshot: persisted.snapshot,
+      latestSnapshot: params.freshSnapshot,
+      ...(pendingDelta ? { pendingDelta } : {}),
+      compactedEntryId: lastCompactionId,
+      turnRecallEnabled,
+      updatedAt: nowIso,
+    });
+    return {
+      snapshot: persisted.snapshot,
+      reused: true,
+      ...(pendingDelta ? { deltaText: pendingDelta } : {}),
+    };
+  }
+
+  writePersistedMemorySnapshot(params.dataDir, params.sessionId, {
+    snapshot: params.freshSnapshot,
+    latestSnapshot: params.freshSnapshot,
+    compactedEntryId: lastCompactionId,
+    turnRecallEnabled,
+    updatedAt: nowIso,
+  });
+  return { snapshot: params.freshSnapshot, reused: false };
 }

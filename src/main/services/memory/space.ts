@@ -14,6 +14,8 @@ export interface MemorySpaceContext {
   projectId?: string | null;
   botId?: string;
   chatId?: string;
+  /** 发起调用的会话：写入记来源、按 toolCallId 取回时先查它；不参与 space 推导 */
+  sessionId?: string;
   /**
    * 秘书会话：projectId 是私有空间；projectIds 是它可见的其它项目（可读写，写入记审计），
    * sessionId 是秘书会话 id，只用于审计

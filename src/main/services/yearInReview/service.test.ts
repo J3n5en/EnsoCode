@@ -113,6 +113,15 @@ describe('generateYearInReviewStory', () => {
     mocks.completeText.mockResolvedValue('{"type":"submit","story":{"movieTitle":"片名"}}');
     await service.getYearInReviewOverview(2026);
     expect(await service.generateYearInReviewStory(request, () => {})).toMatchObject({ ok: true });
+    expect(mocks.completeText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        maxTokens: 6000,
+        reasoning: 'off',
+        reasoningMode: 'explicit',
+        timeoutMs: 300_000,
+        idleTimeoutMs: 90_000,
+      })
+    );
     expect(await service.getYearInReviewOverview(2026)).toMatchObject({
       cachedReview: { story: { movieTitle: '片名', isFallback: false } },
     });
@@ -124,6 +133,25 @@ describe('generateYearInReviewStory', () => {
     expect(later).toMatchObject({
       overview: { totals: { sessions: 9 } },
       cachedReview: { overview: { totals: { sessions: 6 } } },
+    });
+  });
+
+  it.each([
+    ['model timeout', new Error('bailian/qwen4-max: timed out after 300s'), 'model-timeout'],
+    [
+      'empty completion',
+      new Error(
+        'bailian/deepseek-v4.1-flash-1214: empty completion (stop=length, thinking=120 chars)'
+      ),
+      'empty-output',
+    ],
+  ])('distinguishes %s from unusable output', async (_name, error, code) => {
+    const service = await freshService();
+    mocks.completeText.mockRejectedValue(error);
+    expect(await service.generateYearInReviewStory(request, () => {})).toMatchObject({
+      ok: false,
+      code,
+      error: error.message,
     });
   });
 });

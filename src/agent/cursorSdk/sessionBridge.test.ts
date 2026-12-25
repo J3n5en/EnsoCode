@@ -695,7 +695,12 @@ describe('cursorSdk one-shot completion', () => {
       { apiKey: 'grok_oneshot_key' } as never
     );
 
+    let startStopReason: string | undefined;
+    for await (const event of stream) {
+      if (event.type === 'start') startStopReason = event.partial.stopReason;
+    }
     const result = await stream.result();
+    expect(startStopReason).toBe('pending');
     expect(result.stopReason).toBe('stop');
     expect(result.content).toEqual([{ type: 'text', text: '修复登录跳转循环' }]);
     expect(result.usage.totalTokens).toBe(38);

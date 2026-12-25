@@ -1159,7 +1159,13 @@ export const markdownComponents: Components = {
       return <MermaidRenderer code={source} streaming={streaming} />;
     }
     if (isHtmlVizLanguage(language)) {
-      return <HtmlVizRenderer code={source} streaming={streaming} />;
+      return (
+        <HtmlVizRenderer
+          blockKey={node?.position?.start?.offset}
+          code={source}
+          streaming={streaming}
+        />
+      );
     }
     return <RichFence source={source} language={language} streaming={streaming} />;
   },

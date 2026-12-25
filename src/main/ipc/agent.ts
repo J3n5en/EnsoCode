@@ -3129,7 +3129,8 @@ export function registerAgentHandlers(): void {
         });
         return;
       }
-      void invokeMemory(op, params, memory.context).then(
+      const context = { ...memory.context, sessionId: rootSessionId(identity) };
+      void invokeMemory(op, params, context).then(
         (result) => sendMemoryResultToSession(identity, requestId, { ok: true, result }),
         (error: unknown) =>
           sendMemoryResultToSession(identity, requestId, {
@@ -3858,7 +3859,8 @@ export function registerAgentHandlers(): void {
       text: unknown,
       images?: unknown,
       deliveryId?: unknown,
-      queuedId?: unknown
+      queuedId?: unknown,
+      redirectApprovals?: unknown
     ): AgentActionResult => {
       const rejected = botControlError(sessionId);
       if (rejected) return rejected;
@@ -3879,7 +3881,8 @@ export function registerAgentHandlers(): void {
           identity,
           withSecretaryImagePaths(identity.sessionId, text as string, typedImages),
           typedImages,
-          deliveryId
+          deliveryId,
+          ...(redirectApprovals === true ? ([undefined, true] as const) : [])
         )
       );
     }

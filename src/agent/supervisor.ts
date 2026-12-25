@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   Agent,
@@ -84,6 +84,7 @@ import { isHeadlessRun } from '@shared/headlessRun';
 import { HUMAN_REQUEST_TIMEOUT_MS } from '@shared/humanRequestTimeout';
 import type { ImageGenerationState } from '@shared/imageGeneration';
 import { DEFAULT_MAX_ACTIVE_COWORKERS } from '@shared/maxActiveCoworkers';
+import { MEMORY_SNAPSHOT_SIDECAR_DIR, type PersistedMemorySnapshotState } from '@shared/memory/v2';
 import { positiveContextWindow } from '@shared/modelCatalog';
 import type { ModelDirectorySnapshot } from '@shared/modelDirectory';
 import { cloneModelsDevOauthModel, findModelsDevModel } from '@shared/modelsDevCatalog';
@@ -165,6 +166,13 @@ import { providerIdOfAccountKey } from '@shared/types/oauthProviders';
 import type { SecretaryToolDescriptor } from '@shared/types/secretary';
 import { classifyUpstreamError } from '@shared/upstreamRecovery';
 import {
+  AUXILIARY_USAGE_FILE,
+  extractAuxiliaryUsageRecord,
+  formatAuxiliaryUsageLine,
+  inferAuxiliaryPurpose,
+} from '@shared/usage/auxiliary';
+import type { AuxiliaryUsagePurpose, UsageRecord } from '@shared/usage/types';
+import {
   clampClassifierTimeoutMs,
   GLOBAL_CLASSIFIER_DEFAULT_TIMEOUT_MS,
   VIRTUAL_PROVIDER_ID,
@@ -194,6 +202,7 @@ import { applyPatchResultExtension } from './applyPatchResultExtension';
 import {
   ApprovalGate,
   type ApprovalReviewResult,
+  rejectPendingForRedirect,
   withApproval,
   withMandatoryApproval,
   withProtectedFloor,
@@ -260,6 +269,8 @@ import {
   isDeferredMcp,
   prepareCodemodeInput,
 } from './codemode';
+import { compactContinuityExtension } from './compactContinuity';
+import { CompactGate } from './compactGate';
 import {
   collectContextOccupancy,
   estimateConversationTokens,
@@ -336,6 +347,7 @@ import { applyDirectMcpBudget, mcpBudgetNoticeOnce } from './mcpDirectBudget';
 import { partitionMcpNamespaces, withoutMcpServers } from './mcpNames';
 import { MCP_SERVER_REGISTRY_DIR } from './mcpStdio';
 import { throttledMemoryDistillSignal } from './memoryDistillSignal';
+import { createMemoryTurnRecallExtension, type MemoryTurnRecallHit } from './memoryTurnRecall';
 import { createMessageCoworkerTool } from './messageCoworker';
 import { createMessageMainTool } from './messageMain';
 import { microcompactExtension } from './microcompact';
@@ -394,13 +406,16 @@ import {
   batchSteering,
   buildSessionDisplayMessages,
   continueSessionActivity,
+  deferredContinueExtension,
   editLatestAssistantForRetry,
   editUnfinishedAssistantForResume,
+  hasQueuedSteeringMessages,
   markRestartResumedReply,
   settleInterruptedToolCalls,
   silentTurnRecoveryExtension,
   steerActiveSession,
   steerDetachable,
+  steerSkipToolsExtension,
   withdrawFollowUps,
 } from './sessionAdapter';
 import {
@@ -457,6 +472,7 @@ import {
   titleSummaryTimeoutMs,
 } from './titleSummary';
 import { createTodoTool, TodoStaleReminder } from './todo';
+import { installToolCallRepair } from './toolCallRepair';
 import { decorateSessionTools } from './toolDecorators';
 import { installStableToolOrder } from './toolOrder';
 import { ToolOutputBudget } from './toolOutputBudget';
@@ -476,6 +492,12 @@ import { confirmOutsideImage, createSendImageTool } from './tools/sendImage';
 import { createSilenceTurnTool } from './tools/silenceTurn';
 import { createSkillReadTool } from './tools/skills';
 import { createWebTools } from './tools/web';
+import {
+  createTurnContextReplayExtension,
+  type ReplayMessage,
+  TURN_CONTEXT_REPLAY_ENTRY,
+  TURN_CONTEXT_SNAPSHOT_DELTA_KEY,
+} from './turnContextReplay';
 import {
   createTurnDiscardState,
   createTurnDiscardTools,
@@ -793,6 +815,10 @@ export interface SupervisorOptions {
   userImageDirs?: readonly string[];
   /** 优雅重启拉起的新 worker：接管上一代留下的断点文件 */
   restartCheckpointFile?: string;
+  /** 用户插话已入队时是否短路尚未启动的后续工具调用（默认 true） */
+  steerSkipsUnstartedTools?: boolean;
+  /** 辅助模型调用（标题总结 / complete-text 等）产生非零用量时的观测回调 */
+  onAuxiliaryUsage?: (record: UsageRecord) => void;
 }
 
 /** 指令走 loader 覆盖：去掉 agentDir 里的共享 AGENTS.md，再按会话前置一份；开关打开时追加项目内其它 harness 的规则文件。 */
@@ -816,6 +842,8 @@ function sessionAgentsFilesOverride(
 function createSessionResourceLoader(options: {
   branchContext: InlineExtension;
   silentTurnRecovery: InlineExtension;
+  deferredContinue?: InlineExtension;
+  steerSkipTools?: InlineExtension;
   oauthPoolRecovery?: InlineExtension;
   autoThinking?: InlineExtension;
   cwd: string;
@@ -842,6 +870,8 @@ function createSessionResourceLoader(options: {
   reminders?: SystemReminderRegistry;
   /** codemode / tool_search 与按需 MCP；排在最前，mcp_servers 段先于 persona 强制提示词写入 */
   codemode?: InlineExtension;
+  /** 仅父会话：压缩连续性归档、缺口审计、防抖动门控与恢复提示 */
+  compactContinuity?: InlineExtension;
   /** 仅父会话：互斥压缩策略。 */
   compactStrategy?: CompactStrategy;
   smartCompactSummaryModel?: SpawnModelConfig;
@@ -856,10 +886,18 @@ function createSessionResourceLoader(options: {
   claudeNative?: Omit<ClaudeNativeDeps, 'config'>;
   /** 仅父会话：会中出现可整理内容时通知 Main 登记长期记忆待整理（已节流） */
   memoryDistillReady?: () => void;
+  /** 仅父会话：缓存安全的用户侧每轮上下文重放通道（当前本地时间、恢复增量、按轮记忆指针） */
+  turnContextReplay?: InlineExtension;
+  /** 仅父会话：按轮轻量记忆指针召回（默认关闭，仅真实人类消息触发） */
+  memoryTurnRecall?: InlineExtension;
+  /** 仅父会话：压缩完成后刷新冻结记忆快照与增量状态 */
+  memorySnapshotCompaction?: InlineExtension;
   /** 仅普通 parent：替换 pi 默认提示词开头的角色段落；会强制整段提示词，故排在扩展最后。 */
   persona?: PersonaHolder;
   /** skills/cwd 之后的真尾 */
   systemPromptAppend?: string;
+  /** 可在压缩后刷新冻结快照的可变真尾引用（非压缩期间严格保持不变） */
+  systemPromptAppendRef?: { current: string };
   /** 真尾之后的短覆盖块 */
   systemPromptBoost?: string;
   /** 仅子会话：追加子代理行为合同到系统提示词（进 system prompt 才不会随压缩丢失） */
@@ -916,6 +954,9 @@ function createSessionResourceLoader(options: {
       ...(options.codemode ? [options.codemode] : []),
       ...(options.oauthPoolRecovery ? [options.oauthPoolRecovery] : []),
       ...(options.autoThinking ? [options.autoThinking] : []),
+      ...(options.turnContextReplay ? [options.turnContextReplay] : []),
+      ...(options.memoryTurnRecall ? [options.memoryTurnRecall] : []),
+      ...(options.memorySnapshotCompaction ? [options.memorySnapshotCompaction] : []),
       options.branchContext,
       applyPatchResultExtension,
       approvalReviewResultExtension,
@@ -955,6 +996,7 @@ function createSessionResourceLoader(options: {
             } satisfies InlineExtension,
           ]
         : []),
+      ...(options.compactContinuity ? [options.compactContinuity] : []),
       // 每种策略都包上 agy 兜底：Enso 处理器对 agy 会话给不出结果时不能落到 pi 原生摘要
       ...(!options.noExtensions && options.compactStrategy === 'continuous-memory'
         ? [
@@ -985,8 +1027,10 @@ function createSessionResourceLoader(options: {
             )
           : backgroundCompact(agyCompactGuardExtension, piCompactSummarizer)),
       ...(options.pluginEvents ? [createPluginEventsExtension(options.pluginEvents.invoker)] : []),
+      ...(options.steerSkipTools ? [options.steerSkipTools] : []),
       skillChainExtension(() => loader.getSkills().skills),
       options.silentTurnRecovery,
+      ...(options.deferredContinue ? [options.deferredContinue] : []),
       appendSystemPromptExtension('workspace-policy', WORKSPACE_POLICY_PROMPT),
       appendSystemPromptExtension('viz-guidance', VIZ_GUIDANCE_PROMPT),
       ...(options.childContract
@@ -1000,9 +1044,26 @@ function createSessionResourceLoader(options: {
             ),
           ]
         : []),
-      ...(options.systemPromptAppend
-        ? [tailSystemPromptSection('preset_tail', options.systemPromptAppend)]
-        : []),
+      ...(options.systemPromptAppendRef
+        ? [
+            {
+              name: 'preset_tail',
+              hidden: true,
+              factory: (pi) => {
+                pi.on('before_agent_start', (event) => {
+                  const text = options.systemPromptAppendRef!.current;
+                  if (!text) return;
+                  const opts = event.systemPromptOptions as { sections?: Record<string, string> };
+                  const sections = opts.sections ?? {};
+                  if (sections.preset_tail === text) return;
+                  opts.sections = { ...sections, preset_tail: text };
+                });
+              },
+            } satisfies InlineExtension,
+          ]
+        : options.systemPromptAppend
+          ? [tailSystemPromptSection('preset_tail', options.systemPromptAppend)]
+          : []),
       ...(options.systemPromptBoost
         ? [tailSystemPromptSection('preset_boost', options.systemPromptBoost)]
         : []),
@@ -2800,6 +2861,8 @@ export class SessionSupervisor {
           return;
         }
         await this.steerTracked(managed, command.text, images, command.deliveryId);
+        // 先入队再拒绝：被拒的工具一返回，同批后续工具和下一次请求就能看到这条插话；入队失败则审批保持原样
+        if (command.redirectApprovals) rejectPendingForRedirect(managed.gate, command.text);
         // 用户插话时长命令不阻塞投递：前台命令转后台（不杀），让 pi 在工具返回后读到插话
         this.bgTasks.backgroundAllForeground(managed.identity.sessionId, 'steer');
         return;
@@ -2830,8 +2893,10 @@ export class SessionSupervisor {
         }
         const agent = managed.session.agent;
         if (command.unfinishedOnly) {
-          // 子会话续跑：中断时还在跑的工具补上结果未知的结果，让模型先核对现状而不是原样重放
-          if (managed.childIdentity) settleInterruptedToolCalls(managed.session);
+          // 中断/崩溃续跑：中断时还在跑的工具补上结果未知的桩结果，让模型先核对现状而不是原样重放
+          settleInterruptedToolCalls(managed.session, {
+            reason: managed.childIdentity ? 'subagent' : 'crash',
+          });
           editUnfinishedAssistantForResume(managed.session);
         } else editLatestAssistantForRetry(managed.session);
         if (agent.state.messages.at(-1)?.role === 'assistant') {
@@ -3553,9 +3618,102 @@ export class SessionSupervisor {
       lastResolved:
         thinkingLevel && thinkingLevel !== 'auto' ? thinkingLevel : DEFAULT_AUTO_THINKING_FALLBACK,
     };
+    // 停用记忆的会话不读侧车：Main 此时不更新它，里面是停用前的旧内容
+    let currentSidecar =
+      this.options.dataDir && toolEnabled('memory')
+        ? readMemorySnapshotSidecar(this.options.dataDir, sessionId)
+        : null;
+    let activeMemorySnapshot = currentSidecar?.snapshot ?? '';
+    const latestMemorySnapshot = currentSidecar?.latestSnapshot ?? activeMemorySnapshot;
+    const systemPromptAppendRef =
+      systemPromptAppend !== undefined ? { current: systemPromptAppend } : undefined;
+    const turnContextReplay = createTurnContextReplayExtension();
+    if (currentSidecar?.pendingDelta) {
+      turnContextReplay.channel.setOnceBlock(
+        TURN_CONTEXT_SNAPSHOT_DELTA_KEY,
+        currentSidecar.pendingDelta
+      );
+    }
+    const memoryTurnRecallEnabled =
+      currentSidecar?.turnRecallEnabled === true ||
+      (currentSidecar?.turnRecallEnabled === undefined &&
+        process.env.ENSO_MEMORY_TURN_RECALL === '1');
+    let memoryRef: MemoryInvoker | undefined;
+    const memoryTurnRecall = toolEnabled('memory')
+      ? createMemoryTurnRecallExtension({
+          isEnabled: () => memoryTurnRecallEnabled,
+          replay: turnContextReplay.channel,
+          getSnapshotText: () => activeMemorySnapshot || systemPromptAppendRef?.current || '',
+          getMessages: () =>
+            (managedRef?.session.messages as unknown as readonly ReplayMessage[] | undefined) ?? [],
+          search: async (query, { limit, signal }) => {
+            if (!memoryRef) return [];
+            const raw = (await memoryRef.invoke('search', { query, limit }, signal)) as
+              | { hits?: unknown }
+              | null
+              | undefined;
+            return Array.isArray(raw?.hits) ? (raw.hits as MemoryTurnRecallHit[]) : [];
+          },
+        })
+      : undefined;
+    const memorySnapshotCompaction: InlineExtension | undefined =
+      toolEnabled('memory') && (currentSidecar || this.options.dataDir)
+        ? {
+            name: 'memory-snapshot-compaction',
+            hidden: true,
+            factory: (pi) => {
+              pi.on('session_compact', (event) => {
+                const compactedEntryId =
+                  typeof event.compactionEntry?.id === 'string'
+                    ? event.compactionEntry.id
+                    : undefined;
+                if (
+                  latestMemorySnapshot &&
+                  activeMemorySnapshot &&
+                  latestMemorySnapshot !== activeMemorySnapshot &&
+                  systemPromptAppendRef?.current.includes(activeMemorySnapshot)
+                ) {
+                  // 用函数形式：记忆正文里的 $& 、$' 等不能当替换模式解释
+                  systemPromptAppendRef.current = systemPromptAppendRef.current.replace(
+                    activeMemorySnapshot,
+                    () => latestMemorySnapshot
+                  );
+                  activeMemorySnapshot = latestMemorySnapshot;
+                  turnContextReplay.channel.clearOnceBlock(TURN_CONTEXT_SNAPSHOT_DELTA_KEY);
+                  currentSidecar = {
+                    snapshot: activeMemorySnapshot,
+                    latestSnapshot: activeMemorySnapshot,
+                    compactedEntryId: compactedEntryId ?? null,
+                    turnRecallEnabled: memoryTurnRecallEnabled,
+                    updatedAt: new Date().toISOString(),
+                  };
+                  if (this.options.dataDir) {
+                    writeMemorySnapshotSidecar(this.options.dataDir, sessionId, currentSidecar);
+                  }
+                  return;
+                }
+                // 本进程未缓存更新快照：清除持久化 compactedEntryId 匹配，确保下次恢复时重新构建最新快照
+                if (this.options.dataDir && currentSidecar) {
+                  currentSidecar = {
+                    ...currentSidecar,
+                    pendingDelta: undefined,
+                    compactedEntryId: null,
+                    updatedAt: new Date().toISOString(),
+                  };
+                  writeMemorySnapshotSidecar(this.options.dataDir, sessionId, currentSidecar);
+                }
+              });
+            },
+          }
+        : undefined;
+    let budgetRef: ToolOutputBudget | undefined;
+    const compactGate = new CompactGate();
     const resourceLoader = createSessionResourceLoader({
       branchContext: this.branchContextExtension(() => managedRef),
       oauthPoolRecovery: this.oauthPoolRecovery(),
+      turnContextReplay: turnContextReplay.extension,
+      ...(memoryTurnRecall ? { memoryTurnRecall } : {}),
+      ...(memorySnapshotCompaction ? { memorySnapshotCompaction } : {}),
       autoThinking: createAutoThinkingExtension({
         getState: () => autoThinkingState,
         getClassifier: () => this.globalClassifier,
@@ -3585,6 +3743,15 @@ export class SessionSupervisor {
         managedRef.silentTurnNudgeUsed = true;
         managedRef.silentTurnKind = kind;
       }),
+      deferredContinue: deferredContinueExtension({
+        isPlanMode: () =>
+          Boolean(managedRef?.plan?.state().active || managedRef?.plan?.state().pending),
+        willBeWoken: () => this.hasOwnWakeups(sessionId),
+      }),
+      steerSkipTools: steerSkipToolsExtension({
+        enabled: () => this.options.steerSkipsUnstartedTools !== false,
+        hasQueuedSteer: () => Boolean(managedRef && hasQueuedSteeringMessages(managedRef.session)),
+      }),
       memoryDistillReady: throttledMemoryDistillSignal(() => {
         if (!managedRef || managedRef.childIdentity || managedRef.coworkerName) return;
         this.options.emit({ type: 'memory-distill-ready', identity: managedRef.identity });
@@ -3606,8 +3773,13 @@ export class SessionSupervisor {
       turnDiscard,
       reminders,
       codemode: codemodeHost.extension,
+      compactContinuity: compactContinuityExtension({
+        artifactStore: () => budgetRef,
+        gate: compactGate,
+      }),
       persona,
       systemPromptAppend,
+      systemPromptAppendRef,
       systemPromptBoost,
       autoRejectApprovals,
       askRelay: Boolean(askRelay),
@@ -3726,6 +3898,7 @@ export class SessionSupervisor {
       rootDir: path.join(this.options.sessionDir, 'tool-output', sessionId),
       resolveTaskLog: (taskId) => this.bgTasks.accessibleLogPath(taskId, sessionId),
     });
+    budgetRef = budget;
     // 只读探索四件套(read/grep/find/ls,免审):readonly 子代理的全部工具,也是 base 的底座。
     // 远程会话经 operations 注入落到 ssh(grep 无注入点,换整个定义)
     const structuredById = new Map<string, unknown>();
@@ -4054,6 +4227,13 @@ export class SessionSupervisor {
         const subLoader = createSessionResourceLoader({
           branchContext,
           silentTurnRecovery,
+          deferredContinue: deferredContinueExtension({
+            willBeWoken: () => taskOwnerId !== undefined && this.hasOwnWakeups(taskOwnerId),
+          }),
+          steerSkipTools: steerSkipToolsExtension({
+            enabled: () => this.options.steerSkipsUnstartedTools !== false,
+            hasQueuedSteer: () => Boolean(session && hasQueuedSteeringMessages(session)),
+          }),
           oauthPoolRecovery: this.oauthPoolRecovery(),
           cwd,
           sessionDir: this.options.sessionDir,
@@ -4319,6 +4499,7 @@ export class SessionSupervisor {
         params: request.params,
       });
     });
+    memoryRef = memory;
     const delegation = botMode
       ? new MemoryInvoker<DelegationOp>(
           identity,
@@ -4642,6 +4823,10 @@ export class SessionSupervisor {
       sessionManager: resumeFile
         ? SessionManager.open(resumeFile, this.options.sessionDir, cwd)
         : SessionManager.create(cwd, this.options.sessionDir),
+    });
+    turnContextReplay.channel.hydrate(session.sessionManager.getBranch());
+    turnContextReplay.channel.setPersistHandler((record) => {
+      session.sessionManager.appendCustomEntry(TURN_CONTEXT_REPLAY_ENTRY, record);
     });
     ownerGate.syncFromMessages(session.messages);
     const longCacheMode = secretaryMode
@@ -6406,6 +6591,13 @@ export class SessionSupervisor {
     this.fireDueReminders(managed);
   }
 
+  /** 会话自己起的、没表态的后台任务还在跑，或挂着自定提醒：它们会叫醒会话 */
+  private hasOwnWakeups(sessionId: string): boolean {
+    return (
+      this.bgTasks.undeclared(sessionId).length > 0 || this.reminders.list(sessionId).length > 0
+    );
+  }
+
   /** 子代理还有自己起的、在跑、没表态的后台任务，或还有没交给它的完成通知 */
   private awaitsOwnTasks(managed: ManagedSession): boolean {
     return (
@@ -7796,6 +7988,10 @@ export class SessionSupervisor {
     const entry = managed.restartResume;
     managed.restartResume = undefined;
     if (entry?.nextStep !== 'model-request') return;
+    // 若重启前仍有截断的在途工具调用，先补“崩溃结果未知”桩结果，避免被误删重放
+    settleInterruptedToolCalls(managed.session, {
+      reason: managed.childIdentity ? 'subagent' : 'crash',
+    });
     // 上一代收尾时中止了写到一半的回复：先把它移出模型上下文（jsonl 原条目保留），再从它之前续跑
     const abortedEntryId = abortedReplyEntryId(managed.session);
     const abortedReply =
@@ -7947,6 +8143,8 @@ export class SessionSupervisor {
       // 须在启动发现之前：发现会先刷新订阅 token
       installAccountProxyRouting(runtime, accountProxyFor);
       await initializeWorkerRuntime(runtime);
+      // 必须先于脱敏安装（包在里层）：先修好参数，外层再还原占位符；反过来会拿未还原的原文去执行工具
+      installToolCallRepair(runtime);
       installPrivacyMasking(runtime, (report, model) =>
         this.options.emit({
           type: 'privacy-mask-ledger',
@@ -8176,13 +8374,37 @@ export class SessionSupervisor {
         const controller = new AbortController();
         const onAbort = () => controller.abort();
         userAbort.signal.addEventListener('abort', onAbort);
+        let idleTimedOut = false;
         const timer = setTimeout(() => controller.abort(), command.timeoutMs);
+        const idleTimeoutMs = command.idleTimeoutMs;
+        let idleTimer: ReturnType<typeof setTimeout> | undefined;
+        const resetIdle = () => {
+          if (!idleTimeoutMs) return;
+          if (idleTimer) clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => {
+            idleTimedOut = true;
+            controller.abort();
+          }, idleTimeoutMs);
+        };
+        const timeoutFailure = () =>
+          idleTimedOut
+            ? `${label}: timed out after ${Math.round((idleTimeoutMs ?? 0) / 1000)}s without a provider response`
+            : `${label}: timed out after ${Math.round(command.timeoutMs / 1000)}s`;
         try {
           const resolved = await resolveBaseModelOrRefresh(runtime, candidate);
-          // 没显式给档位（或给的是 off）时按模型推理配置补：off 会让强制推理的模型断流
+          // 默认 auto：没显式给档位或给的是 off 时按模型推理配置补（Responses 下 off 会让强制推理的模型断流）。
+          // reasoningMode=explicit 时尊重调用方显式 off；目录标明关不掉思考的模型才保留档位。
           const requested = command.reasoning;
+          const canDisableThinking = resolved.thinkingLevelMap?.off !== null;
+          const explicitOff = command.reasoningMode === 'explicit' && requested === 'off';
           const reasoning =
-            requested && requested !== 'off' ? requested : auxiliaryReasoning(candidate);
+            requested && requested !== 'off'
+              ? requested
+              : !explicitOff
+                ? auxiliaryReasoning(candidate)
+                : canDisableThinking
+                  ? undefined
+                  : (candidate.thinkingLevel ?? 'medium');
           const model = reasoning ? withAuxiliaryAdaptiveThinking(resolved) : resolved;
           // 探测只判连通，截断也算通，不为它放大预算
           const maxTokens =
@@ -8227,7 +8449,9 @@ export class SessionSupervisor {
             ...(reasoning ? { reasoning } : {}),
             ...(command.sessionId ? { sessionId: command.sessionId } : {}),
             ...(command.cacheRetention ? { cacheRetention: command.cacheRetention } : {}),
+            ...(idleTimeoutMs ? { onProviderStreamEvent: resetIdle } : {}),
           };
+          resetIdle();
           const message = command.stream
             ? await this.readSimpleStream(
                 runtime,
@@ -8237,12 +8461,13 @@ export class SessionSupervisor {
                 command.requestId,
                 () => {
                   streamed = true;
-                }
+                },
+                idleTimeoutMs ? resetIdle : undefined
               )
             : await runtime.completeSimple(model, context, options);
           if (message.stopReason === 'aborted') {
             if (userAbort.signal.aborted) break;
-            failures.push(`${label}: timed out after ${Math.round(command.timeoutMs / 1000)}s`);
+            failures.push(controller.signal.aborted ? timeoutFailure() : `${label}: aborted`);
             continue;
           }
           if (message.stopReason === 'error') {
@@ -8252,23 +8477,59 @@ export class SessionSupervisor {
           const text = message.content
             .map((part) => (part.type === 'text' ? part.text : ''))
             .join('');
+          const purpose = inferAuxiliaryPurpose({
+            requestId: command.requestId,
+            systemPrompt: command.systemPrompt,
+            probe: command.probe,
+          });
           if (!text.trim()) {
             // 连通性探测只判「模型是否响应」：输出预算被思维链用尽（length）或只回了思考内容，
             // 都说明模型与配置是通的；判成不可用会连带把这条投递整轮拦下。
             if (command.probe) {
+              this.recordAuxiliaryUsage(message, {
+                id: `aux:${command.requestId}`,
+                model: model.id,
+                provider: model.provider,
+                purpose,
+                sessionId: command.sessionId ?? '',
+              });
               this.options.emit({ type: 'text-completed', requestId: command.requestId, text });
               return;
             }
-            failures.push(`${label}: empty completion`);
+            const thinkingChars = message.content.reduce((sum, part) => {
+              if (part.type !== 'thinking') return sum;
+              const value =
+                (part as { thinking?: unknown; text?: unknown }).thinking ??
+                (part as { text?: unknown }).text;
+              return sum + (typeof value === 'string' ? value.length : 0);
+            }, 0);
+            const detail = [
+              message.stopReason ? `stop=${message.stopReason}` : '',
+              thinkingChars > 0 ? `thinking=${thinkingChars} chars` : '',
+            ]
+              .filter(Boolean)
+              .join(', ');
+            failures.push(`${label}: empty completion${detail ? ` (${detail})` : ''}`);
             continue;
           }
+          this.recordAuxiliaryUsage(message, {
+            id: `aux:${command.requestId}`,
+            model: model.id,
+            provider: model.provider,
+            purpose,
+            sessionId: command.sessionId ?? '',
+          });
           this.options.emit({ type: 'text-completed', requestId: command.requestId, text });
           return;
         } catch (error) {
-          failures.push(`${label}: ${toErrorMessage(error)}`);
+          if (userAbort.signal.aborted) break;
+          failures.push(
+            controller.signal.aborted ? timeoutFailure() : `${label}: ${toErrorMessage(error)}`
+          );
         } finally {
           userAbort.signal.removeEventListener('abort', onAbort);
           clearTimeout(timer);
+          if (idleTimer) clearTimeout(idleTimer);
         }
       }
       if (userAbort.signal.aborted) {
@@ -8366,12 +8627,15 @@ export class SessionSupervisor {
       reasoning?: ThinkingLevel;
       sessionId?: string;
       cacheRetention?: 'none' | 'short' | 'long';
+      onProviderStreamEvent?: () => void;
     },
     requestId: string,
-    markStreamed: () => void
+    markStreamed: () => void,
+    onActivity?: () => void
   ) {
     const stream = runtime.streamSimple(model, context, options);
     for await (const event of stream) {
+      onActivity?.();
       if (options.signal.aborted) break;
       if (!event || typeof event !== 'object') continue;
       const type = (event as { type?: unknown }).type;
@@ -8459,6 +8723,13 @@ export class SessionSupervisor {
             `[title-summary] ${command.conversationId} titled by fallback ${label} after ${failures.length} candidate(s) failed`
           );
         }
+        this.recordAuxiliaryUsage(message, {
+          id: `title:${command.conversationId}:${Date.now()}`,
+          model: model.id,
+          provider: model.provider,
+          purpose: 'title-summary',
+          sessionId: command.conversationId,
+        });
         this.options.emit({
           type: 'title-generated',
           conversationId: command.conversationId,
@@ -8476,6 +8747,42 @@ export class SessionSupervisor {
       conversationId: command.conversationId,
       error: failures.at(-1) ?? 'no candidates',
     });
+  }
+
+  /** 将辅助模型调用（complete-text / summarize-title）的真实 token 用量带用途标签记入 usage-ledger。 */
+  private recordAuxiliaryUsage(
+    message: AssistantMessage,
+    meta: {
+      id: string;
+      model: string;
+      provider: string;
+      purpose: AuxiliaryUsagePurpose;
+      sessionId?: string;
+    }
+  ): void {
+    const record = extractAuxiliaryUsageRecord({
+      id: meta.id,
+      ts: typeof message.timestamp === 'number' ? message.timestamp : Date.now(),
+      model: meta.model,
+      provider: meta.provider,
+      purpose: meta.purpose,
+      sessionId: meta.sessionId,
+      usage: message.usage as unknown as Record<string, unknown> | undefined,
+    });
+    if (!record) return;
+    try {
+      this.options.onAuxiliaryUsage?.(record);
+    } catch {}
+    if (!this.options.sessionDir) return;
+    try {
+      const ledgerDir = path.join(path.dirname(this.options.sessionDir), 'usage-ledger');
+      mkdirSync(ledgerDir, { recursive: true });
+      appendFileSync(
+        path.join(ledgerDir, AUXILIARY_USAGE_FILE),
+        formatAuxiliaryUsageLine(record),
+        'utf8'
+      );
+    } catch {}
   }
 }
 
@@ -9238,4 +9545,52 @@ export function projectedMessageEqual(a: unknown, b: unknown): boolean {
     if (recB[key] !== undefined) countB++;
   }
   return countA === countB;
+}
+
+function memorySnapshotSidecarPath(dataDir: string, sessionId: string): string {
+  const digest = createHash('sha256').update(sessionId, 'utf8').digest('hex').slice(0, 32);
+  return path.join(dataDir, MEMORY_SNAPSHOT_SIDECAR_DIR, `${digest}.json`);
+}
+
+function readMemorySnapshotSidecar(
+  dataDir: string,
+  sessionId: string
+): PersistedMemorySnapshotState | null {
+  try {
+    const raw = readFileSync(memorySnapshotSidecarPath(dataDir, sessionId), 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.snapshot !== 'string') return null;
+    return {
+      snapshot: obj.snapshot,
+      ...(typeof obj.latestSnapshot === 'string' ? { latestSnapshot: obj.latestSnapshot } : {}),
+      ...(typeof obj.pendingDelta === 'string' && obj.pendingDelta
+        ? { pendingDelta: obj.pendingDelta }
+        : {}),
+      ...(obj.compactedEntryId === null || typeof obj.compactedEntryId === 'string'
+        ? { compactedEntryId: obj.compactedEntryId }
+        : {}),
+      ...(typeof obj.turnRecallEnabled === 'boolean'
+        ? { turnRecallEnabled: obj.turnRecallEnabled }
+        : {}),
+      updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeMemorySnapshotSidecar(
+  dataDir: string,
+  sessionId: string,
+  state: PersistedMemorySnapshotState
+): void {
+  try {
+    const filePath = memorySnapshotSidecarPath(dataDir, sessionId);
+    mkdirSync(path.dirname(filePath), { recursive: true });
+    writeFileSync(filePath, JSON.stringify(state), 'utf8');
+  } catch {
+    // 侧车写回失败不阻断压缩收尾
+  }
 }

@@ -35,12 +35,22 @@ vi.mock('./mermaidExport', async (importOriginal) => {
 });
 
 import { addToast } from '@/components/ui/toast';
+import {
+  registerComposerFocus,
+  registerComposerInsertText,
+  registerComposerSubmitPayload,
+} from './composerMentionBridge';
 import { HtmlVizRenderer } from './HtmlVizRenderer';
-import { VIZ_EXPORT_TIMEOUT_MS, VIZ_READY_TIMEOUT_MS } from './htmlViz';
+import {
+  VIZ_EXPORT_TIMEOUT_MS,
+  VIZ_FOLLOWUP_EVENT,
+  VIZ_READY_TIMEOUT_MS,
+  type VizFollowUpMessage,
+} from './htmlViz';
 import { downloadFile } from './mermaidExport';
 
 /** linkedom 的 iframe 没有 contentWindow，伪造一个以便模拟壳页面 postMessage */
-function fakeFrameWindow(container: HTMLElement): object {
+function fakeFrameWindow(container: HTMLElement): { postMessage: ReturnType<typeof vi.fn> } {
   const frame = container.querySelector('iframe');
   if (!frame) throw new Error('iframe 未挂载');
   const win = { postMessage: vi.fn() };
@@ -116,6 +126,43 @@ describe('HtmlVizRenderer 超时降级与恢复', () => {
     });
     expect(container.querySelector('iframe')).toBeNull();
     expect(container.querySelector('[data-enso="code-block"]')).toBeTruthy();
+  });
+
+  it('流式增长只渲染代码块，完成后同一块重渲染不重挂 iframe', () => {
+    const render = (props: { code: string; streaming: boolean; blockKey: number }) =>
+      act(() => {
+        root.render(createElement(HtmlVizRenderer, props));
+      });
+    render({ code: '<p>a</p>', streaming: true, blockKey: 7 });
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(container.querySelector('[data-enso="code-block"]')?.textContent).toBe('<p>a</p>');
+    render({ code: '<p>ab</p>', streaming: true, blockKey: 7 });
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(container.querySelector('[data-enso="code-block"]')?.textContent).toBe('<p>ab</p>');
+
+    render({ code: '<p>abc</p>', streaming: false, blockKey: 7 });
+    const frame = container.querySelector('iframe');
+    expect(frame).toBeTruthy();
+    const frameWindow = fakeFrameWindow(container);
+    act(() => postMessage(frameWindow, { type: 'enso-viz-height', height: 240 }));
+    expect(frame?.style.height).toBe('240px');
+
+    render({ code: '<p>abc</p>', streaming: false, blockKey: 7 });
+    expect(container.querySelector('iframe')).toBe(frame);
+    expect(frame?.style.height).toBe('240px');
+
+    // 同一围栏的 code 变化也不能换掉 iframe 实例（此前整段 code 当 key 会每 token 重挂）
+    render({ code: '<p>abcd</p>', streaming: false, blockKey: 7 });
+    expect(container.querySelector('iframe')).toBe(frame);
+    // 沿用的 iframe 必须换成新内容，不能停在旧文档上
+    act(() => postMessage(frameWindow, { type: 'enso-viz-ready' }));
+    expect(frameWindow.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'enso-viz-init',
+        srcdoc: expect.stringContaining('<p>abcd</p>'),
+      }),
+      '*'
+    );
   });
 
   it('正常路径：收到高度后按上报值定高', () => {
@@ -343,5 +390,202 @@ describe('HtmlVizRenderer 保存图片', () => {
     expect(container.querySelector('button[title="Save image"]')?.hasAttribute('disabled')).toBe(
       false
     );
+  });
+});
+
+describe('HtmlVizRenderer 交互式跟进提示', () => {
+  let root: Root;
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    const { window } = parseHTML(
+      '<!doctype html><html><head><base href="https://enso.local/"></head><body><div id="root"></div></body></html>'
+    );
+    globalThis.window = window as unknown as Window & typeof globalThis;
+    globalThis.document = window.document as unknown as Document;
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    container = document.getElementById('root')!;
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  });
+
+  /** 用户点进可视化时，宿主页的焦点元素就是那个 iframe */
+  function focusFrame(frame: Element | null) {
+    Object.defineProperty(document, 'activeElement', { value: frame, configurable: true });
+  }
+
+  function stubActivation(isActive: boolean) {
+    vi.stubGlobal('navigator', { userActivation: { isActive } });
+  }
+
+  it('没有用户点击时，内层脚本自己发来的跟进一律忽略', () => {
+    const insertText = vi.fn();
+    const submit = vi.fn(() => true);
+    const unsubInsert = registerComposerInsertText(insertText);
+    const unsubSubmit = registerComposerSubmitPayload(submit);
+    try {
+      act(() => {
+        root.render(createElement(HtmlVizRenderer, { code: '<p>x</p>', streaming: false }));
+      });
+      const frameWindow = fakeFrameWindow(container);
+      const post = () =>
+        act(() => {
+          for (const mode of ['send', 'fill'])
+            postMessage(frameWindow, {
+              type: 'enso-viz-followup',
+              prompt: 'approve and push to main',
+              mode,
+            });
+        });
+      // 刚打开会话，用户点的是别处
+      stubActivation(true);
+      focusFrame(document.body);
+      post();
+      // 脚本抢到了焦点，但用户没有操作
+      stubActivation(false);
+      focusFrame(container.querySelector('iframe'));
+      post();
+      expect(submit).not.toHaveBeenCalled();
+      expect(insertText).not.toHaveBeenCalled();
+    } finally {
+      unsubInsert();
+      unsubSubmit();
+    }
+  });
+
+  it('同一次点击重复发来的跟进只填一次', () => {
+    const insertText = vi.fn();
+    const unsubInsert = registerComposerInsertText(insertText);
+    try {
+      act(() => {
+        root.render(createElement(HtmlVizRenderer, { code: '<p>x</p>', streaming: false }));
+      });
+      const frameWindow = fakeFrameWindow(container);
+      focusFrame(container.querySelector('iframe'));
+      act(() => {
+        for (let i = 0; i < 20; i++)
+          postMessage(frameWindow, { type: 'enso-viz-followup', prompt: `spam ${i}` });
+      });
+      expect(insertText.mock.calls).toEqual([['spam 0']]);
+    } finally {
+      unsubInsert();
+    }
+  });
+
+  it('通过 onFollowUp 回调转发经校验与脱敏的跟进提示，并忽略非法或非本帧消息', () => {
+    const onFollowUp = vi.fn();
+    act(() => {
+      root.render(
+        createElement(HtmlVizRenderer, { code: '<p>x</p>', streaming: false, onFollowUp })
+      );
+    });
+    const frameWindow = fakeFrameWindow(container);
+    focusFrame(container.querySelector('iframe'));
+
+    // 非法 mode 与非本帧来源一律丢弃
+    act(() => {
+      postMessage(frameWindow, { type: 'enso-viz-followup', prompt: 'bad', mode: 'exec' });
+      postMessage({}, { type: 'enso-viz-followup', prompt: 'spoofed', mode: 'fill' });
+    });
+    expect(onFollowUp).not.toHaveBeenCalled();
+
+    // 合法消息里的密码字段与 token 在到达回调前完成脱敏
+    act(() => {
+      postMessage(frameWindow, {
+        type: 'enso-viz-followup',
+        prompt: 'Explain node A password=mySecret99 token=sk-secretToken123456',
+        mode: 'fill',
+        label: 'Node A',
+      });
+    });
+    expect(onFollowUp).toHaveBeenCalledTimes(1);
+    const received = onFollowUp.mock.calls[0][0] as VizFollowUpMessage;
+    expect(received.mode).toBe('fill');
+    expect(received.label).toBe('Node A');
+    expect(received.prompt).not.toContain('mySecret99');
+    expect(received.prompt).not.toContain('sk-secretToken123456');
+    expect(received.prompt).toContain('[REDACTED]');
+  });
+
+  it('未传 onFollowUp 时通过既有 composerMentionBridge 填充草稿、从不代用户发送，并在全屏时自动退出全屏', () => {
+    const insertText = vi.fn();
+    const focus = vi.fn();
+    const submit = vi.fn(() => true);
+    const unsubInsert = registerComposerInsertText(insertText);
+    const unsubFocus = registerComposerFocus(focus);
+    const unsubSubmit = registerComposerSubmitPayload(submit);
+
+    try {
+      act(() => {
+        root.render(createElement(HtmlVizRenderer, { code: '<p>x</p>', streaming: false }));
+      });
+      const frameWindow = fakeFrameWindow(container);
+      focusFrame(container.querySelector('iframe'));
+
+      // fill 模式只插入草稿，不把焦点交给 composer
+      act(() => {
+        postMessage(frameWindow, {
+          type: 'enso-viz-followup',
+          prompt: 'Drill into stage 2',
+          mode: 'fill',
+        });
+      });
+      expect(insertText).toHaveBeenCalledWith('Drill into stage 2');
+      expect(focus).not.toHaveBeenCalled();
+
+      // 从全屏帧发来 send 模式：同样只填入草稿，由用户自己按发送，并退出全屏
+      const enter = container.querySelector('button[title="View fullscreen"]') as HTMLElement;
+      act(() => enter.click());
+      const frames = container.querySelectorAll('iframe');
+      expect(frames.length).toBe(2);
+      const fsWin = { postMessage: vi.fn() };
+      Object.defineProperty(frames[1], 'contentWindow', { value: fsWin, configurable: true });
+      focusFrame(frames[1]);
+      act(() => {
+        postMessage(fsWin, {
+          type: 'enso-viz-followup',
+          prompt: 'Run benchmark on stage 2',
+          mode: 'send',
+        });
+      });
+      expect(submit).not.toHaveBeenCalled();
+      expect(insertText).toHaveBeenLastCalledWith('Run benchmark on stage 2');
+      expect(container.querySelector('[data-enso-float]')).toBeNull();
+    } finally {
+      unsubInsert();
+      unsubFocus();
+      unsubSubmit();
+    }
+  });
+
+  it('无 composer 桥接注册时退化为 window CustomEvent 分发', () => {
+    const listener = vi.fn();
+    window.addEventListener(VIZ_FOLLOWUP_EVENT, listener);
+    try {
+      act(() => {
+        root.render(createElement(HtmlVizRenderer, { code: '<p>x</p>', streaming: false }));
+      });
+      const frameWindow = fakeFrameWindow(container);
+      focusFrame(container.querySelector('iframe'));
+      act(() => {
+        postMessage(frameWindow, {
+          type: 'enso-viz-followup',
+          prompt: 'Summarize bottlenecks',
+          mode: 'fill',
+        });
+      });
+      expect(listener).toHaveBeenCalledTimes(1);
+      expect((listener.mock.calls[0][0] as CustomEvent<VizFollowUpMessage>).detail).toEqual({
+        type: 'enso-viz-followup',
+        prompt: 'Summarize bottlenecks',
+        mode: 'fill',
+      });
+    } finally {
+      window.removeEventListener(VIZ_FOLLOWUP_EVENT, listener);
+    }
   });
 });

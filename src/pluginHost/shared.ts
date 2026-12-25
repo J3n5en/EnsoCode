@@ -13,7 +13,12 @@ import {
   killTrackedChildrenFor,
   setChildTrackingScopeResolver,
 } from './children';
-import { type HostProcess, type HostTransport, runPluginHost } from './host';
+import {
+  type HostProcess,
+  type HostTransport,
+  type PluginHostControl,
+  runPluginHost,
+} from './host';
 
 export interface SharedHostTransport {
   send(message: SharedPluginHostToMain): void;
@@ -38,6 +43,15 @@ export function createSharedProcessTransport(proc: HostProcess): SharedHostTrans
 
 const MAX_LOG_CHARS = 8 * 1024;
 const HOST_SHUTDOWN_MS = 2_500;
+const CRASH_DEACTIVATE_MS = 500;
+
+const generationKey = (pluginId: string, generation: number): string =>
+  `${pluginId}\0${generation}`;
+
+const pluginIdFromScope = (scopeKey: string): string => {
+  const sep = scopeKey.indexOf('\0');
+  return sep === -1 ? scopeKey : scopeKey.slice(0, sep);
+};
 
 const formatLogArg = (value: unknown): string => {
   if (typeof value === 'string') return value;
@@ -49,11 +63,12 @@ const formatLogArg = (value: unknown): string => {
   }
 };
 
-/** 共享宿主进程内按 AsyncLocalStorage 归属 console 输出到对应插件，无归属则记为宿主日志 */
+/** 共享宿主进程内按 AsyncLocalStorage 归属 console 输出；活跃世代发 mux，已退出世代改发 host-log */
 export function captureSharedConsole(
   target: Pick<Console, 'log' | 'info' | 'warn' | 'error' | 'debug'>,
   scope: AsyncLocalStorage<string>,
-  send: (message: SharedPluginHostToMain) => void
+  send: (message: SharedPluginHostToMain) => void,
+  isGenerationActive?: (scopeKey: string) => boolean
 ): void {
   const levels: Record<'log' | 'info' | 'warn' | 'error' | 'debug', PluginLogLevel> = {
     log: 'info',
@@ -65,17 +80,25 @@ export function captureSharedConsole(
   for (const [method, level] of Object.entries(levels) as [keyof typeof levels, PluginLogLevel][]) {
     target[method] = (...args: unknown[]) => {
       const message = args.map(formatLogArg).join(' ').slice(0, MAX_LOG_CHARS);
-      const pluginId = scope.getStore();
-      if (pluginId) {
-        send({ t: 'mux', pluginId, frame: { t: 'log', level, message } });
-      } else {
+      const scopeKey = scope.getStore();
+      if (!scopeKey) {
         send({ t: 'host-log', level, message });
+        return;
+      }
+      const pluginId = pluginIdFromScope(scopeKey);
+      if (isGenerationActive && !isGenerationActive(scopeKey)) {
+        send({ t: 'host-log', level, message: `${pluginId}: ${message}` });
+      } else {
+        send({ t: 'mux', pluginId, frame: { t: 'log', level, message } });
       }
     };
   }
 }
 
 interface SlotHandle {
+  readonly pluginId: string;
+  /** 已崩溃、正在收尾：还能收到宿主应答，但日志与异常不再算作活跃实例的 */
+  readonly crashing: boolean;
   deliver(frame: MainToPluginHost): void;
   crash(message: string): void;
   done: Promise<void>;
@@ -84,6 +107,10 @@ interface SlotHandle {
 export interface SharedPluginHostControl {
   /** 未捕获异常归属到某个槽位时只结束该槽位并返回 true；归属不到返回 false，由调用方整体退出 */
   failCurrentSlot(error: unknown): boolean;
+  /** 按当前作用域归属日志；活跃世代发 mux，已退出旧世代改发 host-log 带插件 id */
+  logCurrentSlot(level: PluginLogLevel, message: string): void;
+  /** 检查作用域对应的世代是否仍处于活跃状态 */
+  isGenerationActive(scopeKey: string): boolean;
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
@@ -91,7 +118,7 @@ const isRecord = (v: unknown): v is Record<string, unknown> =>
 
 /**
  * 共享插件宿主：同一进程内按 pluginId 多路复用多个 runPluginHost 槽位，
- * 每个槽位独立 init / call / cancel / shutdown 与子进程分桶，互不干扰。
+ * 每个槽位以独立世代 id 隔离作用域、子进程分桶与异常归属，互不干扰。
  */
 export function runSharedPluginHost(
   transport: SharedHostTransport,
@@ -99,22 +126,32 @@ export function runSharedPluginHost(
 ): SharedPluginHostControl {
   installChildProcessHooks();
   beginChildTracking();
-  setChildTrackingScopeResolver(() => scope.getStore());
 
   const slots = new Map<string, SlotHandle>();
+  /** 尚未发出 exited 的世代，含正在收尾的 */
+  const generations = new Map<string, SlotHandle>();
+  setChildTrackingScopeResolver(
+    () => scope.getStore(),
+    (key) => generations.has(key)
+  );
+  let nextGeneration = 0;
   let hostShuttingDown = false;
 
   const createSlot = (pluginId: string): SlotHandle => {
+    const generationId = generationKey(pluginId, ++nextGeneration);
     let messageHandler: ((message: unknown) => void) | null = null;
+    let hostCtrl!: PluginHostControl;
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => {
       resolveDone = resolve;
     });
+    let crashing = false;
     let exited = false;
     const finish = (unexpected: boolean) => {
       if (exited) return;
       exited = true;
       if (slots.get(pluginId) === slot) slots.delete(pluginId);
+      generations.delete(generationId);
       transport.send({
         t: 'mux',
         pluginId,
@@ -123,14 +160,21 @@ export function runSharedPluginHost(
       resolveDone();
     };
     const slot: SlotHandle = {
+      pluginId,
+      get crashing() {
+        return crashing;
+      },
       deliver: (frame) => {
         if (!exited) messageHandler?.(frame);
       },
       crash: (message) => {
-        if (exited) return;
+        if (exited || crashing) return;
+        crashing = true;
         transport.send({ t: 'mux', pluginId, frame: { t: 'log', level: 'error', message } });
-        killTrackedChildrenFor(pluginId);
-        finish(true);
+        void hostCtrl.runDeactivate(CRASH_DEACTIVATE_MS).finally(() => {
+          killTrackedChildrenFor(generationId);
+          finish(true);
+        });
       },
       done,
     };
@@ -142,13 +186,16 @@ export function runSharedPluginHost(
       onMessage: (handler) => {
         messageHandler = handler;
       },
-      exit: () => finish(false),
+      exit: () => {
+        if (!crashing) finish(false);
+      },
     };
     slots.set(pluginId, slot);
-    runPluginHost(slotTransport, {
+    generations.set(generationId, slot);
+    hostCtrl = runPluginHost(slotTransport, {
       shared: true,
-      runInScope: (fn) => scope.run(pluginId, fn),
-      killChildren: () => killTrackedChildrenFor(pluginId),
+      runInScope: (fn) => scope.run(generationId, fn),
+      killChildren: () => killTrackedChildrenFor(generationId),
     });
     return slot;
   };
@@ -156,10 +203,10 @@ export function runSharedPluginHost(
   const shutdownHost = async (): Promise<void> => {
     if (hostShuttingDown) return;
     hostShuttingDown = true;
-    const active = [...slots.values()];
-    for (const slot of active) slot.deliver({ t: 'shutdown' });
+    const remaining = [...generations.values()];
+    for (const slot of remaining) slot.deliver({ t: 'shutdown' });
     await Promise.race([
-      Promise.allSettled(active.map((slot) => slot.done)),
+      Promise.all(remaining.map((slot) => slot.done)),
       new Promise<void>((resolve) => setTimeout(resolve, HOST_SHUTDOWN_MS)),
     ]);
     killTrackedChildren();
@@ -191,16 +238,43 @@ export function runSharedPluginHost(
     slots.get(pluginId)?.deliver(frame);
   });
 
+  const activeSlot = (scopeKey: string): SlotHandle | undefined => {
+    const slot = generations.get(scopeKey);
+    return slot?.crashing ? undefined : slot;
+  };
+
   return {
     failCurrentSlot: (error) => {
-      const slotId = scope.getStore();
-      if (!slotId) return false;
+      const scopeKey = scope.getStore();
+      if (!scopeKey) return false;
       const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
-      const slot = slots.get(slotId);
+      const slot = activeSlot(scopeKey);
       if (slot) slot.crash(message);
-      // 已退出槽位遗留的定时器抛错：槽位早已不在，记成宿主日志，不连累其它插件
-      else transport.send({ t: 'host-log', level: 'error', message: `${slotId}: ${message}` });
+      // 已退出或正在收尾的旧世代遗留异常：不打扰活跃新实例，改记宿主日志并带插件 id
+      else
+        transport.send({
+          t: 'host-log',
+          level: 'error',
+          message: `${pluginIdFromScope(scopeKey)}: ${message}`,
+        });
       return true;
     },
+    logCurrentSlot: (level, message) => {
+      const scopeKey = scope.getStore();
+      if (!scopeKey) {
+        transport.send({ t: 'host-log', level, message });
+        return;
+      }
+      const slot = activeSlot(scopeKey);
+      if (slot)
+        transport.send({ t: 'mux', pluginId: slot.pluginId, frame: { t: 'log', level, message } });
+      else
+        transport.send({
+          t: 'host-log',
+          level,
+          message: `${pluginIdFromScope(scopeKey)}: ${message}`,
+        });
+    },
+    isGenerationActive: (scopeKey) => activeSlot(scopeKey) !== undefined,
   };
 }

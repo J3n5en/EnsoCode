@@ -774,6 +774,53 @@ describe('typed Agent child projection', () => {
     expect(conversation.messages.some((message) => message.optimistic)).toBe(false);
   });
 
+  it('待审批时重定向：消息立即插入本轮并带上拒绝审批的标记，不进队列、不越走已排队的消息', async () => {
+    const seed = (pendingApprovals: unknown[]) =>
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: {
+            ...state.conversations.parent,
+            started: true,
+            status: 'running' as const,
+            generation: 'pg1',
+            pendingApprovals: pendingApprovals as (typeof pendingApproval)[],
+            queuedMessages: [{ id: 'q1', text: 'first' }],
+            messages: [],
+          },
+        },
+      }));
+    seed([pendingApproval]);
+    agentSteer.mockClear();
+    agentPrompt.mockClear();
+    const store = sessionsModule.useSessionsStore.getState();
+
+    expect(store.redirectApproval('parent', 'use git diff instead')).toBe(true);
+    await vi.waitFor(() =>
+      expect(agentSteer).toHaveBeenCalledWith(
+        'parent',
+        'use git diff instead',
+        undefined,
+        expect.any(String),
+        undefined,
+        true
+      )
+    );
+    const conversation = sessionsModule.useSessionsStore.getState().conversations.parent;
+    expect(conversation.queuedMessages).toEqual([{ id: 'q1', text: 'first' }]);
+    expect(conversation.messages.at(-1)).toMatchObject({ role: 'user', optimistic: true });
+
+    // 应用级命令与已经处理完的审批交回普通发送
+    agentSteer.mockClear();
+    seed([pendingApproval]);
+    for (const text of ['/compact', '/plan off', '/goal ship it'])
+      expect(store.redirectApproval('parent', text), text).toBe(false);
+    seed([]);
+    expect(store.redirectApproval('parent', 'late')).toBe(false);
+    expect(agentSteer).not.toHaveBeenCalled();
+    expect(agentPrompt).not.toHaveBeenCalled();
+  });
+
   it('审批结束后的「立即发送」照旧 steer，并带走对应那条排队消息', async () => {
     sessionsModule.useSessionsStore.setState((state) => ({
       conversations: {

@@ -108,9 +108,13 @@ interface PendingApproval {
   memoKey?: string | null;
 }
 
-/** 受保护动作与强制审批只能单次真人放行：不随档位、不随会话白名单 */
+function hasBlockingCommandGuard(info: ApprovalRequestInfo): boolean {
+  return Boolean(info.guard && isBlockingGuardHit(info.guard));
+}
+
+/** 受保护动作、强制审批与阻断型命令守卫只能单次真人放行：不随档位、不随会话白名单 */
 function alwaysHuman(info: ApprovalRequestInfo): boolean {
-  return Boolean(info.protected) || info.mandatory === true;
+  return Boolean(info.protected) || info.mandatory === true || hasBlockingCommandGuard(info);
 }
 
 function decisionCategory(
@@ -212,6 +216,8 @@ export type ApprovalReviewFn = (
 ) => Promise<ApprovalReviewResult>;
 
 export interface ApprovalGateOptions {
+  /** 可选会话标识：传入时自动登记到按 sessionId 查找的索引，供外部 redirect / 撤销调用 */
+  sessionId?: string;
   review?: ApprovalReviewFn;
   /**
    * 代审模型是否可用：宿主可能在会话中途改设置，所以每次判定时取值。
@@ -241,6 +247,38 @@ export interface ApprovalAskFlags {
   memoKey?: string | null;
 }
 
+const sessionApprovalGates = new Map<string, ApprovalGate>();
+
+/** 登记会话审批门，返回注销函数；同一 sessionId 再次登记会覆盖旧门 */
+export function registerApprovalGate(sessionId: string, gate: ApprovalGate): () => void {
+  sessionApprovalGates.set(sessionId, gate);
+  return () => {
+    if (sessionApprovalGates.get(sessionId) === gate) {
+      sessionApprovalGates.delete(sessionId);
+    }
+  };
+}
+
+/**
+ * 用户在待审批期间发来新消息重定向：拒绝目标会话中全部挂起审批，并将用户指令作为拒绝反馈交回模型。
+ * 支持传入 sessionId（从登记表查找）或直接传入 ApprovalGate 实例。返回被拒绝的挂起数。
+ */
+export function rejectPendingForRedirect(target: string | ApprovalGate, feedback: string): number {
+  const gate = typeof target === 'string' ? sessionApprovalGates.get(target) : target;
+  if (!gate) return 0;
+  return gate.rejectPendingForRedirect(feedback);
+}
+
+/**
+ * 撤销会话级「本会话总是允许」授权，无需重启会话。
+ * 传 tool 仅撤销该工具；省略 tool 则清空全部会话级授权。返回是否有条目被移除。
+ */
+export function revokeSessionAllowance(target: string | ApprovalGate, tool?: string): boolean {
+  const gate = typeof target === 'string' ? sessionApprovalGates.get(target) : target;
+  if (!gate) return false;
+  return tool === undefined ? gate.clearSessionAllowed() > 0 : gate.revokeSessionAllowed(tool);
+}
+
 /**
  * 会话级审批门：worker 侧持有 pending 与「本会话总是允许」记忆。
  * fail-closed：cancelAll / abort 一律按取消收尾，绝不放行。
@@ -251,6 +289,7 @@ export class ApprovalGate {
   private autoAllowed = new Set<string>();
   private pending = new Map<string, PendingApproval>();
   private counter = 0;
+  private unregisterSession?: () => void;
   /** 与 mode 一样可运行期切换：切换后 reconsider() 立即重判挂起请求 */
   autoReject: boolean;
 
@@ -261,6 +300,58 @@ export class ApprovalGate {
     private readonly options?: ApprovalGateOptions
   ) {
     this.autoReject = options?.autoReject === true;
+    if (options?.sessionId) {
+      this.unregisterSession = registerApprovalGate(options.sessionId, this);
+    }
+  }
+
+  hasPendingApprovals(): boolean {
+    return this.pending.size > 0;
+  }
+
+  dispose(): void {
+    this.unregisterSession?.();
+    this.unregisterSession = undefined;
+  }
+
+  /** 当前已授予「本会话总是允许」的工具列表快照 */
+  listSessionAllowed(): string[] {
+    return [...this.sessionAllowed];
+  }
+
+  /** 检查工具是否已授予会话级白名单 */
+  isSessionAllowed(tool: string): boolean {
+    return this.sessionAllowed.has(tool);
+  }
+
+  /** 撤销单个工具的会话级授权（后续调用立即重新触发审批，无需重启会话） */
+  revokeSessionAllowed(tool: string): boolean {
+    return this.sessionAllowed.delete(tool);
+  }
+
+  /** 清空全部会话级授权，返回撤销条目数 */
+  clearSessionAllowed(): number {
+    const count = this.sessionAllowed.size;
+    this.sessionAllowed.clear();
+    return count;
+  }
+
+  /**
+   * 用户发消息重定向：拒绝全部挂起审批，将用户消息作为反馈错误返回给阻塞的工具调用，
+   * 使模型放弃被阻塞的调用并按新指令继续。
+   */
+  rejectPendingForRedirect(feedback: string): number {
+    const entries = [...this.pending.values()];
+    if (entries.length === 0) return 0;
+    const trimmed = feedback.trim();
+    const message = trimmed
+      ? `User redirected with new instructions; this action was not run. Do not retry it. Follow the user's feedback instead: ${trimmed}`
+      : 'User redirected with new instructions; this action was not run. Do not retry it.';
+    for (const entry of entries) {
+      this.logDecision(entry.info, 'human', 'deny');
+      entry.settle('deny', new Error(message));
+    }
+    return entries.length;
   }
 
   get protectedFloor(): boolean {
@@ -586,11 +677,22 @@ export class ApprovalGate {
         this.logDecision(entry.info, 'human', 'deny');
         entry.settle('deny');
         return;
-      case 'allowSession':
+      case 'allowSession': {
         this.logDecision(entry.info, 'human', 'allow');
-        if (!alwaysHuman(entry.info)) this.sessionAllowed.add(entry.info.tool);
+        const allowForSession = !alwaysHuman(entry.info);
+        if (allowForSession) this.sessionAllowed.add(entry.info.tool);
         entry.settle('allow');
+        if (allowForSession) {
+          // 同步放行队列中同一工具的其余非受保护/非危险守卫挂起卡片
+          for (const sibling of [...this.pending.values()]) {
+            if (sibling.info.tool !== entry.info.tool) continue;
+            if (alwaysHuman(sibling.info)) continue;
+            this.logDecision(sibling.info, 'human', 'allow');
+            sibling.settle('allow');
+          }
+        }
         return;
+      }
       case 'allow':
         this.logDecision(entry.info, 'human', 'allow');
         entry.settle('allow');

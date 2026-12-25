@@ -7,8 +7,9 @@ const { notifications, instances, windows, execFileCalls, appState, settingsStat
     notifications: [] as { title: string; body: string }[],
     instances: [] as {
       title: string;
+      options: Record<string, unknown>;
       closed: boolean;
-      emit: (event: string) => void;
+      emit: (event: string, ...args: unknown[]) => void;
     }[],
     windows: [] as { isFocused: () => boolean }[],
     execFileCalls: [] as unknown[][],
@@ -27,18 +28,20 @@ vi.mock('electron', () => {
   class Notification {
     static isSupported = () => true;
     title: string;
+    options: Record<string, unknown>;
     closed = false;
-    private readonly handlers = new Map<string, (() => void)[]>();
-    constructor(options: { title: string; body: string }) {
+    private readonly handlers = new Map<string, ((...args: unknown[]) => void)[]>();
+    constructor(options: { title: string; body: string } & Record<string, unknown>) {
       notifications.push({ title: options.title, body: options.body });
       this.title = options.title;
+      this.options = options;
       instances.push(this);
     }
-    on(event: string, handler: () => void) {
+    on(event: string, handler: (...args: unknown[]) => void) {
       this.handlers.set(event, [...(this.handlers.get(event) ?? []), handler]);
     }
-    emit(event: string) {
-      for (const handler of this.handlers.get(event) ?? []) handler();
+    emit(event: string, ...args: unknown[]) {
+      for (const handler of this.handlers.get(event) ?? []) handler(...args);
     }
     close() {
       this.closed = true;
@@ -62,6 +65,11 @@ vi.mock('electron', () => {
   };
 });
 
+const agentCommands = vi.hoisted(() => [] as unknown[][]);
+vi.mock('./agentHost', () => ({
+  respondApproval: (...args: unknown[]) => void agentCommands.push(['approval-respond', ...args]),
+  steerSession: (...args: unknown[]) => void agentCommands.push(['steer', ...args]),
+}));
 vi.mock('../ipc/settings', () => ({ readSettings: () => settingsState.current }));
 vi.mock('../windows/MainWindow', () => ({
   getMainWindow: () => windows[0],
@@ -74,6 +82,7 @@ import {
   maybeNotifyBot,
   notifyFromNode,
   notifyPlugin,
+  setApprovalNotificationActionHandler,
   setLocalLayerVisible,
   setViewedSession,
 } from './notifications';
@@ -561,5 +570,120 @@ describe('notifyPlugin', () => {
     notifyPlugin({ title: 'c0 again', body: '', tag: 'cap:0' });
     expect(instances[0]?.closed).toBe(false);
     expect(instances[1]?.closed).toBe(true);
+  });
+});
+
+describe('actionable approval notifications & stale token rejection', () => {
+  const respondApproval = vi.fn();
+  const replyApproval = vi.fn();
+
+  beforeEach(() => {
+    notifications.length = 0;
+    instances.length = 0;
+    windows.length = 0;
+    appState.isPackaged = true;
+    settingsState.current = { 'enso-settings': { state: { language: 'en' } } };
+    setViewedSession(null);
+    setLocalLayerVisible(true);
+    resetSessionMuteOverrides();
+    respondApproval.mockReset();
+    replyApproval.mockReset();
+    setApprovalNotificationActionHandler({ respondApproval, replyApproval });
+    maybeNotify({ type: 'worker-exited' });
+  });
+
+  const approvalReq = (requestId: string, seq: number, generation = 'g'): RendererAgentEvent => ({
+    type: 'approval-request',
+    identity: { sessionId: identity.sessionId, generation },
+    seq,
+    request: { requestId, tool: 'bash', kind: 'command', summary: `cmd ${requestId}` },
+  });
+
+  it('attaches Allow / Deny buttons and routes Allow, Deny, and Reply via verified token', () => {
+    maybeNotify(approvalReq('r-allow', 1));
+    const nAllow = instances.at(-1)!;
+    expect(nAllow.options.actions).toEqual([
+      { type: 'button', text: 'Allow' },
+      { type: 'button', text: 'Deny' },
+    ]);
+    nAllow.emit('action', { actionIndex: 0 }, 0);
+    // 同一通知重复触发被 token 消费拦住
+    nAllow.emit('action', { actionIndex: 1 }, 1);
+    expect(respondApproval).toHaveBeenCalledTimes(1);
+    expect(respondApproval).toHaveBeenCalledWith(identity, 'r-allow', 'allow');
+
+    maybeNotify(approvalReq('r-deny', 2));
+    const nDeny = instances.at(-1)!;
+    nDeny.emit('action', { actionIndex: 1 }, 1);
+    expect(respondApproval).toHaveBeenCalledWith(identity, 'r-deny', 'deny');
+
+    maybeNotify(approvalReq('r-reply', 3));
+    const nReply = instances.at(-1)!;
+    nReply.emit('reply', { reply: '  run unit tests instead  ' }, '  run unit tests instead  ');
+    expect(replyApproval).toHaveBeenCalledTimes(1);
+    expect(replyApproval).toHaveBeenCalledWith(identity, 'r-reply', 'run unit tests instead');
+  });
+
+  it('queues the notification reply before denying, so the resumed turn already sees the new instruction', async () => {
+    agentCommands.length = 0;
+    setApprovalNotificationActionHandler();
+    maybeNotify(approvalReq('r-redirect', 1));
+    instances.at(-1)!.emit('reply', { reply: 'use pnpm instead' }, 'use pnpm instead');
+
+    await vi.waitFor(() => expect(agentCommands).toHaveLength(2));
+    expect(agentCommands).toEqual([
+      ['steer', identity, 'use pnpm instead'],
+      ['approval-respond', identity, 'r-redirect', 'deny'],
+    ]);
+  });
+
+  it('rejects stale notification actions after resolution so a newer prompt is never answered', () => {
+    maybeNotify(approvalReq('r1', 1));
+    const staleNotification = instances.at(-1)!;
+
+    // r1 已被别的渠道解决，随后弹出新审批 r2
+    maybeNotify({
+      type: 'approval-resolved',
+      identity,
+      seq: 2,
+      requestId: 'r1',
+    } as RendererAgentEvent);
+    expect(staleNotification.closed).toBe(true);
+
+    maybeNotify(approvalReq('r2', 3));
+    const freshNotification = instances.at(-1)!;
+
+    // 迟到的旧通知按钮与回复全部拒收
+    staleNotification.emit('action', { actionIndex: 0 }, 0);
+    staleNotification.emit('reply', { reply: 'stale reply' }, 'stale reply');
+    expect(respondApproval).not.toHaveBeenCalled();
+    expect(replyApproval).not.toHaveBeenCalled();
+
+    // 新通知仍然可以正常作答 r2
+    freshNotification.emit('action', { actionIndex: 0 }, 0);
+    expect(respondApproval).toHaveBeenCalledTimes(1);
+    expect(respondApproval).toHaveBeenCalledWith(identity, 'r2', 'allow');
+  });
+
+  it('wires Allow / Deny actions on bot approval notifications with the same stale-token guard', async () => {
+    const bot = { enabled: true, chatId: 'chat', name: 'Alice', conversationId: 'conversation-1' };
+    await maybeNotifyBot(approvalReq('bot-r1', 1), bot);
+    const botNotice = instances.at(-1)!;
+    expect(botNotice.options.actions).toEqual([
+      { type: 'button', text: 'Allow' },
+      { type: 'button', text: 'Deny' },
+    ]);
+
+    await maybeNotifyBot(
+      {
+        type: 'approval-resolved',
+        identity,
+        seq: 2,
+        requestId: 'bot-r1',
+      } as RendererAgentEvent,
+      bot
+    );
+    botNotice.emit('action', { actionIndex: 0 }, 0);
+    expect(respondApproval).not.toHaveBeenCalled();
   });
 });

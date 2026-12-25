@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { app, Notification } from 'electron';
+import { app, Notification, type NotificationAction } from 'electron';
 import { isVerifyLaunch } from '../windows/verifyLaunch';
 
 declare global {
@@ -11,8 +11,21 @@ export interface SystemNotificationOptions {
   title: string;
   body: string;
   icon?: string;
+  /** 交互式通知的操作按钮（如 Allow / Deny） */
+  actions?: NotificationAction[];
+  /** 平台支持时启用内联回复输入框（macOS / Windows） */
+  hasReply?: boolean;
+  /** 内联回复输入框占位文案 */
+  replyPlaceholder?: string;
+  /** macOS 通知关闭按钮自定义文案 */
+  closeButtonText?: string;
   /** 未打包的 mac 改走 osascript（未签名 app 的原生通知会被系统静默丢弃） */
   osascriptWhenUnsigned?: boolean;
+}
+
+/** Electron Notification 仅在 macOS 与 Windows 支持内联 reply 输入 */
+export function supportsNotificationReply(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === 'darwin' || platform === 'win32';
 }
 
 /**
@@ -20,7 +33,7 @@ export interface SystemNotificationOptions {
  * globalThis.__ensoVerifyNotifications。返回原生通知对象；走 osascript 或被拦下时返回 null。
  */
 export function showSystemNotification(options: SystemNotificationOptions): Notification | null {
-  const { title, body, icon } = options;
+  const { title, body, icon, actions, hasReply, replyPlaceholder, closeButtonText } = options;
   if (isVerifyLaunch()) {
     globalThis.__ensoVerifyNotifications ??= [];
     globalThis.__ensoVerifyNotifications.push({ title, body });
@@ -33,7 +46,17 @@ export function showSystemNotification(options: SystemNotificationOptions): Noti
     return null;
   }
   if (!Notification.isSupported()) return null;
-  const notification = new Notification({ title, body, silent: false, ...(icon ? { icon } : {}) });
+  const replyEnabled = hasReply === true && supportsNotificationReply();
+  const notification = new Notification({
+    title,
+    body,
+    silent: false,
+    ...(icon ? { icon } : {}),
+    ...(actions?.length ? { actions } : {}),
+    ...(replyEnabled ? { hasReply: true } : {}),
+    ...(replyEnabled && replyPlaceholder ? { replyPlaceholder } : {}),
+    ...(closeButtonText ? { closeButtonText } : {}),
+  });
   notification.show();
   return notification;
 }

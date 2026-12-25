@@ -57,21 +57,27 @@ async function render(pendingApprovals: unknown[]) {
 }
 
 describe('MessageQueue while an approval is pending', () => {
-  it('does not offer "send now" — it would steer into the turn awaiting approval', async () => {
+  it('does not offer "send now" and labels the interrupt action as redirecting approval', async () => {
     await render([approval]);
 
+    expect(container.textContent).toContain(
+      'Queued after approval — new messages redirect unless queued'
+    );
     expect(button('Send now')).toBeNull();
     const sendNow = button('Queued — sends after the approval is resolved');
     expect(sendNow).not.toBeNull();
     expect(sendNow?.disabled).toBe(true);
-    // 留下「打断并立即发送」：它中断那一轮（审批随之取消），不是插话
-    expect(button('Interrupt and send now')?.disabled).toBe(false);
+    // 留下「重定向审批并立即发送」：中断当前审批并投递排队消息
+    const redirectQueued = button('Redirect approval and send now');
+    expect(redirectQueued).not.toBeNull();
+    expect(redirectQueued?.disabled).toBe(false);
   });
 
   it('offers "send now" again once the approval is resolved', async () => {
     await render([]);
 
     expect(button('Send now')?.disabled).toBe(false);
+    expect(button('Interrupt and send now')?.disabled).toBe(false);
     expect(button('Queued — sends after the approval is resolved')).toBeNull();
   });
 });

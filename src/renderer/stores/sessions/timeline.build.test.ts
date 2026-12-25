@@ -768,6 +768,79 @@ describe('buildTimeline', () => {
     expect(timeline.some((item) => item.kind === 'text' && item.turnEnd)).toBe(false);
   });
 
+  it('running 中最后一条 assistant 即使 stopReason=stop 也按流式处理', () => {
+    const messages: ProjectedMessage[] = [
+      user('hi'),
+      {
+        role: 'assistant',
+        stopReason: 'stop',
+        timing: { stepStartMs: 1_000 },
+        content: [
+          { type: 'thinking', text: '想' },
+          { type: 'text', text: '答' },
+        ],
+      },
+    ];
+    expect(buildTimeline(messages, true)).toMatchObject([
+      { kind: 'user' },
+      { kind: 'thinking', streaming: false },
+      { kind: 'text', streaming: true },
+    ]);
+    expect(buildTimeline(messages, false)).toMatchObject([
+      { kind: 'user' },
+      { kind: 'thinking', streaming: false },
+      { kind: 'text', streaming: false },
+    ]);
+  });
+
+  it('已写完的回复在 message_end 之后会话仍 running 时（压缩、收尾）不退回流式', () => {
+    const timeline = buildTimeline(
+      [
+        user('hi'),
+        {
+          role: 'assistant',
+          stopReason: 'stop',
+          timing: { stepStartMs: 1_000, completedMs: 2_000 },
+          content: [{ type: 'text', text: '答' }],
+        },
+      ],
+      true
+    );
+    expect(timeline).toMatchObject([{ kind: 'user' }, { kind: 'text', streaming: false }]);
+  });
+
+  it('发出新消息、只有本地气泡时，上一轮回复不退回流式', () => {
+    // 从会话文件载入的历史没有 timing
+    const timeline = buildTimeline(
+      [
+        user('hi'),
+        { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '答' }] },
+        { ...user('继续'), optimistic: true },
+      ],
+      true
+    );
+    expect(timeline).toMatchObject([
+      { kind: 'user' },
+      { kind: 'text', text: '答', streaming: false },
+      { kind: 'user' },
+    ]);
+  });
+
+  it('running 中最后一条 assistant 是 toolUse 等终态时不算流式', () => {
+    const timeline = buildTimeline(
+      [
+        user('hi'),
+        {
+          role: 'assistant',
+          stopReason: 'toolUse',
+          content: [{ type: 'text', text: '调用工具' }],
+        },
+      ],
+      true
+    );
+    expect(timeline).toMatchObject([{ kind: 'user' }, { kind: 'text', streaming: false }]);
+  });
+
   it('idle 时本轮最后一条正文标 turnEnd，中间步不标', () => {
     const timeline = buildTimeline(
       [

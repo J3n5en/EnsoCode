@@ -405,6 +405,131 @@ export function compileRules(settings: PrivacyMaskSettings): CompiledRules {
 }
 
 const PLACEHOLDER_SCAN = /\{\{[A-Z][A-Z_]*_[a-z2-7]{8}\}\}/g;
+const DATA_URI_BASE64_HEADER =
+  /data:[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:;[A-Za-z0-9_.+-]+=[A-Za-z0-9_.+-]+)*;base64,/g;
+
+/** 嵌入 data URI 中视为载荷的最短 Base64 长度 */
+const BASE64_DATA_URI_MIN_PAYLOAD = 64;
+/** 独立连续 Base64 块视为载荷的最短长度 */
+const LARGE_BASE64_BLOCK_MIN_CHARS = 512;
+/** 折行 Base64（MIME / PEM 行宽）：每行长度范围与最少整行数 */
+const BASE64_LINE_MIN = 64;
+const BASE64_LINE_MAX = 76;
+const BASE64_MIN_FULL_LINES = 7;
+
+function isStdBase64Char(c: number): boolean {
+  return (
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 43 || c === 47
+  );
+}
+
+function isBase64AdjacentChar(c: number): boolean {
+  return isStdBase64Char(c) || c === 61 || c === 95 || c === 45;
+}
+
+/** 大小写字母与数字都出现才像二进制编码；`/` 相连的号码、十六进制清单等不算 */
+function hasBase64Diversity(sample: string): boolean {
+  return /[A-Z]/.test(sample) && /[a-z]/.test(sample) && /[0-9]/.test(sample);
+}
+
+function skipPadding(text: string, at: number): number {
+  let end = at;
+  while (end < at + 2 && text.charCodeAt(end) === 61) end++;
+  return end;
+}
+
+/**
+ * 文本中的 Base64 载荷区间。逐字符线性扫描：数 MB 的载荷会让 `[…]{n,}` 类正则回溯栈溢出抛错。
+ */
+function findBase64Ranges(text: string): Array<[number, number]> {
+  const len = text.length;
+  if (len < BASE64_DATA_URI_MIN_PAYLOAD) return [];
+  const ranges: Array<[number, number]> = [];
+
+  if (text.includes(';base64,')) {
+    for (const m of text.matchAll(DATA_URI_BASE64_HEADER)) {
+      const bodyStart = m.index + m[0].length;
+      let end = bodyStart;
+      while (end < len) {
+        const c = text.charCodeAt(end);
+        if (!isStdBase64Char(c) && c !== 95 && c !== 45) break;
+        end++;
+      }
+      if (end - bodyStart >= BASE64_DATA_URI_MIN_PAYLOAD)
+        ranges.push([m.index, skipPadding(text, end)]);
+    }
+  }
+
+  if (len < LARGE_BASE64_BLOCK_MIN_CHARS) return mergeRanges(ranges);
+
+  let fullLines = 0;
+  let linesStart = 0;
+  let i = 0;
+  while (i < len) {
+    if (!isStdBase64Char(text.charCodeAt(i))) {
+      const c = text.charCodeAt(i);
+      if ((c !== 10 && c !== 13) || text.charCodeAt(i - 1) === 10) fullLines = 0;
+      i++;
+      continue;
+    }
+    const start = i;
+    while (i < len && isStdBase64Char(text.charCodeAt(i))) i++;
+    const bodyLen = i - start;
+    const end = skipPadding(text, i);
+    if (
+      bodyLen >= LARGE_BASE64_BLOCK_MIN_CHARS &&
+      (start === 0 || !isBase64AdjacentChar(text.charCodeAt(start - 1))) &&
+      (end === len || !isBase64AdjacentChar(text.charCodeAt(end))) &&
+      hasBase64Diversity(text.slice(start, start + 300))
+    )
+      ranges.push([start, end]);
+
+    const next = text.charCodeAt(end);
+    const wholeLine =
+      (start === 0 || text.charCodeAt(start - 1) === 10) &&
+      (end === len || next === 10 || (next === 13 && text.charCodeAt(end + 1) === 10));
+    if (!wholeLine || bodyLen < 4 || bodyLen > BASE64_LINE_MAX) {
+      fullLines = 0;
+    } else {
+      if (fullLines === 0) linesStart = start;
+      if (
+        fullLines >= BASE64_MIN_FULL_LINES &&
+        hasBase64Diversity(text.slice(linesStart, linesStart + 300))
+      )
+        ranges.push([linesStart, end]);
+      fullLines = bodyLen >= BASE64_LINE_MIN && end === i ? fullLines + 1 : 0;
+    }
+    i = end;
+  }
+  return mergeRanges(ranges);
+}
+
+/**
+ * 命中落在 Base64 载荷内部且与编码字符相连，是字节巧合；
+ * 与载荷等长、越出边界或独占一行的（`secret="…"`、JWT、PEM、逐行列出的 token）才是密钥。
+ */
+function insideBase64(
+  text: string,
+  { start, end }: MaskSpan,
+  ranges: ReadonlyArray<readonly [number, number]>
+): boolean {
+  let lo = 0;
+  let hi = ranges.length - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const [from, to] = ranges[mid];
+    if (end <= from) hi = mid - 1;
+    else if (start >= to) lo = mid + 1;
+    else
+      return (
+        start >= from &&
+        end <= to &&
+        ((start > from && isStdBase64Char(text.charCodeAt(start - 1))) ||
+          (end < to && isStdBase64Char(text.charCodeAt(end))))
+      );
+  }
+  return false;
+}
 
 export function findPlaceholderRanges(text: string): Array<[number, number]> {
   if (!text.includes('{{')) return [];
@@ -560,10 +685,12 @@ export function resolveSpans(
     extraGuarded && extraGuarded.length > 0 ? [...placeholders, ...extraGuarded] : placeholders;
   const guarded = rawGuarded.length > 0 ? mergeRanges(rawGuarded) : [];
 
-  const unguarded =
-    guarded.length > 0
-      ? candidates.filter((span) => !overlapsMerged(span.start, span.end, guarded))
-      : [...candidates];
+  const base64 = findBase64Ranges(text);
+  const unguarded = candidates.filter(
+    (span) =>
+      !overlapsMerged(span.start, span.end, guarded) &&
+      (span.source === 'known' || !insideBase64(text, span, base64))
+  );
   if (unguarded.length === 0) return [];
 
   const filtered = filterNumbers(text, filterIds(text, unguarded));
