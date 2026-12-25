@@ -2503,6 +2503,8 @@ export class ExtensionPluginService {
       hostPath: this.options.hostPath,
       env: pluginProcessEnv(this.options.env, this.options.sourceEnv, []),
       mirrorOutput: this.options.mirrorPluginOutput === true,
+      onHostLog: (level, message) =>
+        this.appendLog('extension-plugins', level, `共享宿主：${message}`, 'lifecycle'),
       ...(this.options.sharedHostIdleMs !== undefined
         ? { hostIdleMs: this.options.sharedHostIdleMs }
         : {}),

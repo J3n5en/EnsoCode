@@ -1114,6 +1114,43 @@ describe('ExtensionPluginService', () => {
       expect(await service.logs('example.demo', { file: true })).toBe('');
     });
 
+    it('共享宿主发来的 host-log 会写入 extension-plugins 日志', async () => {
+      let worker!: EventEmitter & { postMessage(m: unknown): void; kill(): boolean };
+      const svc = create({
+        root,
+        hostVersion: '0.2.12',
+        hostPath: '/unused',
+        env: {},
+        fork: () => {
+          const child = new InProcessChild();
+          worker = child;
+          return child as never;
+        },
+        gate: {
+          fetch: vi.fn(),
+          notify: () => true,
+          composer: async () => null,
+          mcpTools: async () => [],
+          mcpCall: async () => ({ content: '', isError: false }),
+          now: () => Date.now(),
+        },
+      });
+      const staged = await svc.stage({
+        kind: 'dir',
+        path: writePlugin({ 'enso-plugin.json': manifest(), 'main.mjs': mainJs }),
+      });
+      if (!staged.ok) throw new Error(staged.error);
+      await svc.commit(staged.preview.token);
+      worker.emit('message', {
+        t: 'host-log',
+        level: 'error',
+        message: 'example.demo: stale generation exploded',
+      });
+      expect(await svc.logs('extension-plugins')).toContain(
+        '共享宿主：example.demo: stale generation exploded'
+      );
+    });
+
     it('卸载后进程才退出：退出记录不再写回内存末尾和日志文件', async () => {
       pluginLogging = true;
       let exits = 0;
