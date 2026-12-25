@@ -10,7 +10,7 @@ import { cn } from '@/lib/utils';
 import { Z_INDEX } from '@/lib/z-index';
 import { CodeBlock } from './CodeBlock';
 import { CopyButton } from './CopyButton';
-import { insertComposerText, requestFocusComposer } from './composerMentionBridge';
+import { insertComposerText } from './composerMentionBridge';
 import {
   buildHtmlVizDocument,
   nextVizState,
@@ -254,7 +254,8 @@ function HtmlVizPreview({
     }
     // send 也只填入草稿：点击和焦点都能被内层脚本借用，由模型写的页面不能替用户把话发给 Agent
     if (insertComposerText(followUp.prompt)) {
-      requestFocusComposer();
+      // 插入会带焦点到输入框：触发跟进的按键可能还没松开，留在那里它的重复事件会直接把草稿发出去
+      if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
       return;
     }
     if (typeof window !== 'undefined' && typeof window.CustomEvent === 'function') {

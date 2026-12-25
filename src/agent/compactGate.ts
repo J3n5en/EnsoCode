@@ -33,10 +33,6 @@ export interface CompactGateConfig {
   resumeWatermarkRatio?: number;
   /** 至少削减多少比例才认为一次压缩具备有效收益，默认 0.1 */
   minEffectiveReductionRatio?: number;
-  /** 挂起态逃逸所需的新增上下文比例（相对阈值），默认 0.15 */
-  suspendEscapeGrowthRatio?: number;
-  /** 挂起态至少保持的轮数，避免立刻回弹再压，默认 3 */
-  minSuspendedTurns?: number;
 }
 
 export interface CompactGateState {
@@ -49,7 +45,6 @@ export interface CompactGateState {
   lastTokensBefore: number | undefined;
   lastTokensAfter: number | undefined;
   lastThreshold: number | undefined;
-  suspendedAtTurn: number | undefined;
   suspendedAtTokens: number | undefined;
 }
 
@@ -83,6 +78,8 @@ export interface CompactEvaluateInput {
   model?: ModelIdentity | string;
   thresholdRatio?: number;
   outputReserve?: number;
+  /** 实际触发线；给出时不再按占比与封顶后的预留推算 */
+  threshold?: number;
 }
 
 export interface CompactOutcomeInput {
@@ -101,8 +98,6 @@ const DEFAULTS: Required<CompactGateConfig> = {
   maxWireRatio: 3.0,
   resumeWatermarkRatio: 0.9,
   minEffectiveReductionRatio: 0.1,
-  suspendEscapeGrowthRatio: 0.15,
-  minSuspendedTurns: 3,
 };
 
 function resolvedConfig(config?: CompactGateConfig): Required<CompactGateConfig> {
@@ -153,7 +148,6 @@ export function createCompactGateState(model?: ModelIdentity | string): CompactG
     lastTokensBefore: undefined,
     lastTokensAfter: undefined,
     lastThreshold: undefined,
-    suspendedAtTurn: undefined,
     suspendedAtTokens: undefined,
   };
 }
@@ -216,7 +210,7 @@ export function applyWireEstimate(estimatedTokens: number, wireToEstimateRatio: 
 }
 
 function resumeIdle(state: CompactGateState): CompactGateState {
-  return { ...state, phase: 'idle', suspendedAtTurn: undefined, suspendedAtTokens: undefined };
+  return { ...state, phase: 'idle', suspendedAtTokens: undefined };
 }
 
 /**
@@ -224,7 +218,7 @@ function resumeIdle(state: CompactGateState): CompactGateState {
  * 1. 检测模型家族切换并按需重置估算倍率与状态机；
  * 2. 若给出实测与估算值，顺带校准 wireToEstimateRatio；
  * 3. 按 `min(window * ratio, window - min(outputReserve, 32k))` 计算阈值；
- * 4. 维护 `idle -> verify -> suspended` 迟滞状态机防止近阈值稳态每轮反复压缩；
+ * 4. 只有 observeContext 看到上次压缩没降下来（suspended）才拦，避免每轮反复压缩；
  *    manual 与 overflow 永远放行。
  */
 export function evaluateCompactionGate(
@@ -248,11 +242,13 @@ export function evaluateCompactionGate(
     next = calibrateWireRatio(next, input.measuredTokens, input.estimatedTokens, cfg);
   }
 
-  const threshold = computeCompactionThreshold(
-    input.contextWindow,
-    input.thresholdRatio ?? cfg.thresholdRatio,
-    input.outputReserve ?? cfg.outputReserve
-  );
+  const threshold =
+    input.threshold ??
+    computeCompactionThreshold(
+      input.contextWindow,
+      input.thresholdRatio ?? cfg.thresholdRatio,
+      input.outputReserve ?? cfg.outputReserve
+    );
   const effectiveTokens =
     input.measuredTokens !== undefined &&
     Number.isFinite(input.measuredTokens) &&
@@ -296,64 +292,20 @@ export function evaluateCompactionGate(
 
   const resumeWatermark = Math.floor(threshold * cfg.resumeWatermarkRatio);
 
-  if (next.phase === 'verify') {
-    if (effectiveTokens <= resumeWatermark) {
-      // 压后真正回落到健康水位以下：恢复 idle
-      const recovered: CompactGateState = {
-        ...next,
-        phase: 'idle',
-        suspendedAtTurn: undefined,
-        suspendedAtTokens: undefined,
-      };
-      return decide(false, 'below_threshold', recovered);
-    }
-    if (effectiveTokens >= threshold) {
-      // 在 verify 阶段立刻再次触线：判定为稳态抖动，进入 suspended 抑制自动阈值压缩
-      const suspended: CompactGateState = {
-        ...next,
-        phase: 'suspended',
-        suspendedAtTurn: next.turnCount,
-        suspendedAtTokens: effectiveTokens,
-      };
-      return decide(false, 'thrash_suspended', suspended);
-    }
-    // 仍在 (resumeWatermark, threshold) 区间内，不触发压缩，继续观察
-    return decide(false, 'below_threshold', next);
+  // 已回落到健康水位以下（压缩生效、回退分支或清空）：恢复 idle
+  if (next.phase !== 'idle' && effectiveTokens <= resumeWatermark) {
+    return decide(false, 'below_threshold', resumeIdle(next));
   }
 
   if (next.phase === 'suspended') {
-    if (effectiveTokens <= resumeWatermark) {
-      // 上下文已显著回落（例如回退分支或清空）：解除挂起回到 idle
-      const recovered: CompactGateState = {
-        ...next,
-        phase: 'idle',
-        suspendedAtTurn: undefined,
-        suspendedAtTokens: undefined,
-      };
-      return decide(false, 'below_threshold', recovered);
-    }
-    const turnsSinceSuspend =
-      next.suspendedAtTurn !== undefined ? next.turnCount - next.suspendedAtTurn : 0;
+    // 压不动时每轮重压只是白花钱；但剩余空间用掉一半就再试一次，不拖到真溢出
     const baseTokens = next.suspendedAtTokens ?? threshold;
-    const escapeDelta = Math.max(1_024, Math.floor(threshold * cfg.suspendEscapeGrowthRatio));
-    if (
-      effectiveTokens >= threshold &&
-      turnsSinceSuspend >= cfg.minSuspendedTurns &&
-      effectiveTokens >= baseTokens + escapeDelta
-    ) {
-      // 经过冷却且上下文又显著增长：放行一次探测压缩，进入 verify；若依旧无效将重新挂起
-      const probing: CompactGateState = {
-        ...next,
-        phase: 'verify',
-        suspendedAtTurn: next.turnCount,
-        suspendedAtTokens: effectiveTokens,
-      };
-      return decide(true, 'escape_retry', probing);
+    if (effectiveTokens >= (baseTokens + input.contextWindow) / 2) {
+      return decide(true, 'escape_retry', next);
     }
     return decide(false, 'thrash_suspended', next);
   }
 
-  // phase === 'idle'
   if (effectiveTokens < threshold) {
     return decide(false, 'below_threshold', next);
   }
@@ -382,7 +334,6 @@ export function recordCompactionOutcome(
       lastTokensBefore: tokensBefore,
       lastTokensAfter: tokensAfter ?? tokensBefore,
       lastThreshold: threshold,
-      suspendedAtTurn: state.turnCount,
       suspendedAtTokens: tokensAfter ?? tokensBefore,
     };
   }
@@ -412,7 +363,6 @@ export function recordCompactionOutcome(
       lastTokensBefore: tokensBefore,
       lastTokensAfter: tokensAfter,
       lastThreshold: threshold,
-      suspendedAtTurn: state.turnCount,
       suspendedAtTokens: tokensAfter,
     };
   }
@@ -457,11 +407,29 @@ export class CompactGate {
     return this.snapshot();
   }
 
-  /** 一轮结束后的实际水位：回落到健康水位以下说明上次压缩有效，下次触线照常压 */
-  observeContext(tokens: number): CompactGateState {
-    const { phase, lastThreshold } = this.state;
+  /**
+   * 一轮结束后的实际水位。压缩后的第一次读数（扣掉压后新增的 addedTokens）判定那次压缩有没有效：
+   * 降不下来才挂起；之后再涨回来是新内容，不算抖动。
+   */
+  observeContext(tokens: number, addedTokens = 0): CompactGateState {
+    const { phase, lastThreshold, lastTokensBefore } = this.state;
     const ratio = this.config.resumeWatermarkRatio ?? DEFAULTS.resumeWatermarkRatio;
-    if (phase !== 'idle' && lastThreshold !== undefined && tokens <= lastThreshold * ratio) {
+    if (phase === 'verify') {
+      const judged = recordCompactionOutcome(
+        this.state,
+        {
+          succeeded: true,
+          tokensBefore: lastTokensBefore ?? 0,
+          tokensAfter: Math.max(0, tokens - addedTokens),
+        },
+        this.config
+      );
+      this.state = judged.phase === 'suspended' ? judged : resumeIdle(judged);
+    } else if (
+      phase === 'suspended' &&
+      lastThreshold !== undefined &&
+      tokens <= lastThreshold * ratio
+    ) {
       this.state = resumeIdle(this.state);
     }
     return this.snapshot();

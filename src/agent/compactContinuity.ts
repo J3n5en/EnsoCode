@@ -9,7 +9,6 @@ import {
   type SessionEntry,
   type TurnEndEvent,
 } from '@earendil-works/pi-coding-agent';
-import { computeCompactionThreshold } from '@shared/backgroundCompaction';
 import type { CompactGate } from './compactGate';
 import { calculateContextTokens, calculatePromptTokens, type UsageLike } from './contextUsage';
 import { auditSummaryGaps, extractCompactFacts } from './ensoCompact/extract';
@@ -47,8 +46,6 @@ export interface CompactContinuityOptions {
   artifactStore?: ArtifactStore | (() => ArtifactStore | undefined);
   /** 可选门控实例：挂载时自动接入 turn_end 校准、model_select 重置与防抖动门控 */
   gate?: CompactGate;
-  /** 门控阈值窗口占比，默认 0.85 */
-  thresholdRatio?: number;
   /** 仅测试注入时钟 */
   now?: () => number;
 }
@@ -361,6 +358,14 @@ export function compactContinuityExtension(
       let pendingResumeHint: Parameters<typeof buildPostCompactionResumeHint>[0] | undefined;
       let unusedArchiveUri: string | undefined;
       let restored = false;
+      let estimatedAtCompaction: number | undefined;
+
+      /** 返回 原摘要 -> 补齐后摘要；只在本次会话打开后做一次 */
+      const restoreOnce = (ctx: ExtensionContext): Map<string, string> => {
+        if (restored) return new Map();
+        restored = true;
+        return restoreEnrichedSummaries(ctx.sessionManager?.getEntries?.() ?? []);
+      };
 
       pi.on('turn_end', (event, ctx) => {
         if (!options.gate) return;
@@ -371,7 +376,9 @@ export function compactContinuityExtension(
           options.gate.observeUsage(measured, estimated, ctx.model);
         }
         // 门控只在触线时才被询问，压后是否真的降下来要在这里看；供应商不报用量时用估算
-        options.gate.observeContext(measured > 0 ? measured : estimated);
+        const added = Math.max(0, estimated - (estimatedAtCompaction ?? estimated));
+        estimatedAtCompaction = undefined;
+        options.gate.observeContext(measured > 0 ? measured : estimated, added);
       });
 
       pi.on('model_select', (_event, ctx) => {
@@ -379,15 +386,17 @@ export function compactContinuityExtension(
       });
 
       pi.on('session_before_compact', (event: SessionBeforeCompactEvent, ctx: ExtensionContext) => {
+        // 重开后还没发过请求就压缩：pi 备料时用的是未补齐的旧摘要
+        const previous = event.preparation.previousSummary;
+        const enrichedPrevious = previous && restoreOnce(ctx).get(previous);
+        if (enrichedPrevious) event.preparation.previousSummary = enrichedPrevious;
+
         const contextWindow = positiveWindow(ctx);
         const reserveTokens = event.preparation.settings?.reserveTokens;
+        // pi 的触发线：窗口减去用户设置的预留
         const threshold =
-          contextWindow > 0
-            ? computeCompactionThreshold(
-                contextWindow,
-                options.thresholdRatio ?? 0.85,
-                reserveTokens
-              )
+          contextWindow > 0 && reserveTokens !== undefined
+            ? Math.max(0, contextWindow - reserveTokens)
             : undefined;
 
         if (options.gate && contextWindow > 0) {
@@ -400,8 +409,7 @@ export function compactContinuityExtension(
             measuredTokens,
             calibrate: false,
             model: ctx.model,
-            thresholdRatio: options.thresholdRatio,
-            outputReserve: reserveTokens,
+            threshold,
           });
           // 何时该压由 pi 按用户的 reserveTokens 判定，门控只负责拦下压了也降不下来的重复压缩
           if (!decision.allow && decision.reason === 'thrash_suspended') {
@@ -455,10 +463,10 @@ export function compactContinuityExtension(
         };
 
         if (options.gate) {
+          estimatedAtCompaction = estimateContextTokens(ctx);
           options.gate.recordOutcome({
             succeeded: true,
             tokensBefore: continuity?.tokensBefore ?? event.compactionEntry?.tokensBefore ?? 0,
-            tokensAfter: estimateContextTokens(ctx),
             threshold: continuity?.threshold,
           });
         }
@@ -471,16 +479,13 @@ export function compactContinuityExtension(
 
       pi.on('context', (event, ctx) => {
         let messages = event.messages;
-        if (!restored) {
-          restored = true;
-          const summaries = restoreEnrichedSummaries(ctx.sessionManager?.getEntries?.() ?? []);
-          if (summaries.size > 0) {
-            messages = messages.map((message) =>
-              message.role === 'compactionSummary' && summaries.has(message.summary)
-                ? { ...message, summary: summaries.get(message.summary) ?? message.summary }
-                : message
-            );
-          }
+        const summaries = restoreOnce(ctx);
+        if (summaries.size > 0) {
+          messages = messages.map((message) =>
+            message.role === 'compactionSummary' && summaries.has(message.summary)
+              ? { ...message, summary: summaries.get(message.summary) ?? message.summary }
+              : message
+          );
         }
         const hint = pendingResumeHint;
         pendingResumeHint = undefined;
