@@ -331,6 +331,9 @@ async function pinch(name: string, base: Box, from: number, to: number, fx = 0.6
     fire('pointermove', 11, x - d / 2, y);
     fire('pointermove', 12, x + d / 2, y);
     await frame();
+    // 机器忙时 React 可能晚几帧才提交；真放不大的话等多久都不会对上
+    const off = () => Math.max(Math.abs(media().w - base.w * z), Math.abs(media().h - base.h * z));
+    for (let n = 0; n < 15 && off() > 1; n++) await frame();
     const m = media();
     worst = Math.max(worst, Math.abs(m.w - base.w * z), Math.abs(m.h - base.h * z));
     if (!boundsOk(s, m)) boundsBad ||= `z=${z.toFixed(2)} ${fmt(m)}`;
