@@ -40,7 +40,7 @@ function blocks(css: string): Block[] {
 }
 
 async function compiled(candidates: string[]) {
-  const source = readFileSync(GLOBALS, 'utf8').replace(/@import "\.\/shared\.css";/, '');
+  const source = readFileSync(GLOBALS, 'utf8').replace(/@(import|plugin) "\.\/[^"]+";/g, '');
   const compiler = await compile(source, {
     base: GLOBALS,
     loadStylesheet: async (id) => {

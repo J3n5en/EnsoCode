@@ -35,7 +35,7 @@ export function useShellChrome(): ShellChrome | null {
   return useContext(ShellChromeContext);
 }
 
-/** 卡片顶栏：卡片上缘 8px + 36px（用 px，不随 rem 缩放） 与红绿灯/Windows 原生按钮的 44px 标题区对齐 */
+/** 卡片顶栏：卡片上缘 8px + 36px 与红绿灯/Windows 原生按钮的 44px 标题区对齐 */
 export function ChromeRow({ className, children, ...rest }: React.HTMLAttributes<HTMLDivElement>) {
   const shell = useShellChrome();
   return (
@@ -43,7 +43,7 @@ export function ChromeRow({ className, children, ...rest }: React.HTMLAttributes
       {...rest}
       className={cn(
         'flex shrink-0 items-center gap-1 px-2',
-        shell ? 'drag-region h-[36px] pr-0' : 'py-1',
+        shell ? 'drag-region h-[max(36px,2.25rem)] pr-0' : 'py-1',
         className
       )}
     >

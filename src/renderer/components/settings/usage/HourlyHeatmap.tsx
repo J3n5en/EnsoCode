@@ -36,7 +36,7 @@ export function HourlyHeatmap({ heatmap }: { heatmap: number[][] }) {
         </div>
       </div>
       <div className="overflow-x-auto">
-        <div className="grid grid-cols-[28px_1fr] gap-x-2 gap-y-1">
+        <div className="grid grid-cols-[calc(28*var(--ui-px))_1fr] gap-x-2 gap-y-1">
           {heatmap.map((row, weekday) => (
             <div key={WEEKDAY_KEYS[weekday]} className="contents">
               <span className="self-center text-[10px] text-muted-foreground">

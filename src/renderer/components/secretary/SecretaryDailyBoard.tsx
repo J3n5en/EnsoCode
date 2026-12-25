@@ -67,7 +67,7 @@ const CARD_CLASS =
   'rounded-md border border-border bg-card px-2.5 py-2 shadow-[0_1px_2px_0_rgb(0_0_0/0.05)] transition-[border-color,box-shadow] duration-200 hover:border-foreground/15 hover:shadow-[0_1px_3px_0_rgb(0_0_0/0.08)]';
 /** 徽标：插件的 .chip —— 18px 高、999 圆角、6% 前景底 */
 const CHIP_CLASS =
-  'inline-flex h-[18px] max-w-full items-center gap-1 rounded-full bg-foreground/[0.06] px-1.5 font-medium';
+  'inline-flex h-[calc(18*var(--ui-px))] max-w-full items-center gap-1 rounded-full bg-foreground/[0.06] px-1.5 font-medium';
 /** 卡片顶部的收口按钮：与底部徽标同量级，伪元素把可点区域上下各扩 4px */
 const SETTLE_CLASS = cn(
   CHIP_CLASS,

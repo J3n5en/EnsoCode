@@ -153,8 +153,8 @@ export function GroupChips({
 
   return (
     <div className="group/bar shrink-0">
-      {/* 35px + 1px 分割线 = 会话 tab 条 ChromeRow 的 36px；用 px，不随 rem 缩放，两条底线才能接上 */}
-      <div className="relative z-[1] flex h-[35px] items-end gap-1.5 px-3.5">
+      {/* 加 1px 分割线 = 会话 tab 条 ChromeRow 的高度，两条底线才能接上 */}
+      <div className="relative z-[1] flex h-[max(35px,calc(2.25rem-1px))] items-end gap-1.5 px-3.5">
         <div ref={rowRef} className="relative flex min-w-0 flex-1 items-center gap-1.5">
           <div
             ref={scrollRef}

@@ -1383,7 +1383,7 @@ export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLeve
         aria-label={t('Thinking level')}
         data-thinking-levels="true"
         className={cn(
-          'inline-flex items-center gap-0.5 rounded-lg border border-border/60 bg-muted/60 p-0.5',
+          'inline-flex items-center gap-0.5 rounded-lg border border-border/60 bg-muted/60 p-0.5 @max-[24rem]:flex-wrap',
           reasoningMode && 'mt-2'
         )}
       >
@@ -1499,7 +1499,7 @@ export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLeve
           data-model-picker="root"
           side={side}
           align="start"
-          className="w-[560px] max-w-[calc(100vw-2rem)]"
+          className="w-[calc(560*var(--ui-px))] max-w-[calc(100vw-2rem)]"
           zIndex={zIndex}
         >
           {providers.map((provider) => (
@@ -1543,7 +1543,7 @@ export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLeve
           </div>
 
           {searching ? (
-            <div className="max-h-[268px] overflow-y-auto py-1">
+            <div className="max-h-[calc(268*var(--ui-px))] overflow-y-auto py-1">
               {virtualItems}
               {searchHits.map(({ provider, model, entryTag, showId }) => {
                 const key = pinnedModelKey(provider.id, model.id);
@@ -1578,14 +1578,14 @@ export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLeve
             <div
               data-model-picker="workbench"
               className={cn(
-                '-mx-1.5 flex h-[268px] overflow-hidden',
+                '-mx-1.5 flex h-[calc(268*var(--ui-px))] overflow-hidden',
                 !showReasoningControls && '-mb-1.5'
               )}
             >
               <div
                 ref={setNavList}
                 data-model-picker="nav-list"
-                className="relative w-36 shrink-0 space-y-0.5 overflow-y-auto border-r bg-muted/15 p-1.5 sm:w-48"
+                className="relative w-36 max-w-1/2 shrink-0 space-y-0.5 overflow-y-auto border-r bg-muted/15 p-1.5 sm:w-48"
               >
                 {view.showFavoritesNav && (
                   <button
@@ -1848,9 +1848,12 @@ export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLeve
           )}
 
           {showReasoningControls && (
-            <div className="-mx-1.5 -mb-1.5 border-t bg-muted/15 px-3 py-1.5">
+            <div className="@container -mx-1.5 -mb-1.5 border-t bg-muted/15 px-3 py-1.5">
               <div
-                className={cn(!reasoningMode && 'flex min-h-6 items-center justify-between gap-3')}
+                className={cn(
+                  !reasoningMode &&
+                    'flex min-h-6 items-center justify-between gap-3 @max-[24rem]:flex-wrap'
+                )}
               >
                 <div className="flex shrink-0 items-center justify-between gap-2">
                   <span className="flex items-center gap-1.5 text-xs font-medium text-foreground/85">

@@ -1777,7 +1777,10 @@ export function EnsoPluginsSettings({
       )}
       actions={
         <>
-          <div data-settings-row="plugins.installUrl" className="flex items-center gap-1.5">
+          <div
+            data-settings-row="plugins.installUrl"
+            className="flex flex-wrap items-center gap-1.5"
+          >
             <InputGroup className="w-[196px] transition-[width] duration-150 focus-within:w-[248px] sm:w-[216px]">
               <InputGroupAddon>
                 <Link2 className="size-3.5 text-muted-foreground" />
