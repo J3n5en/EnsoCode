@@ -41,6 +41,15 @@ describe('pastedTextFiles', () => {
     expect((await savePastedTextFile(sessionDir, botChatPasteOwner(ID), LONG)).ok).toBe(true);
   });
 
+  it('按传入的自定义门槛判定，Bot 与普通会话一致', async () => {
+    const twentyK = 'z'.repeat(20_000);
+    expect((await savePastedTextFile(sessionDir, ID, twentyK, 20_001)).ok).toBe(false);
+    const mine = await savePastedTextFile(sessionDir, ID, twentyK, 20_000);
+    expect(mine.ok).toBe(true);
+    const bot = await savePastedTextFile(sessionDir, botChatPasteOwner(ID), twentyK, 20_000);
+    expect(bot.ok).toBe(true);
+  });
+
   it('只清理该会话自己的粘贴文件；非法标识不删任何东西', async () => {
     const mine = await savePastedTextFile(sessionDir, ID, LONG);
     const other = await savePastedTextFile(sessionDir, OTHER, LONG);

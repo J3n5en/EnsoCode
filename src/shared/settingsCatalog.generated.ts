@@ -149,6 +149,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     description: 'Automatically show the side panel Changes tab after the agent edits a file',
   },
   {
+    id: 'appearance.pastedTextFileMinChars',
+    category: 'conversation',
+    title: 'Pasted text as file threshold',
+    description:
+      'Plain text pasted with at least this many characters is saved as a txt attachment. Range 1,000–100,000; default 50,000. The upper limit matches the inline limit for sessions without the read tool.',
+  },
+  {
     id: 'appearance.personalization',
     category: 'appearance',
     title: 'Personalization',

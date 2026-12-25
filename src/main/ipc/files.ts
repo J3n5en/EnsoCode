@@ -7,6 +7,7 @@ import { IPC_CHANNELS } from '@shared/types/ipc';
 import { savePastedTextFile } from '../services/pastedTextFiles';
 import { isMainRenderer } from '../services/renderers';
 import { getSourceAuthorityRegistry } from './agent';
+import { readPastedTextFileMinChars } from './settings';
 
 export function registerFileHandlers(): void {
   // 枚举目录下的媒体文件（背景图「文件夹随机」模式用），返回绝对路径数组
@@ -40,7 +41,8 @@ export function registerFileHandlers(): void {
         return await savePastedTextFile(
           path.join(app.getPath('userData'), 'agent', 'sessions'),
           conversationId,
-          text
+          text,
+          readPastedTextFileMinChars()
         );
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : 'write-failed' };

@@ -1,10 +1,13 @@
 import { readFileSync, realpathSync } from 'node:fs';
 import path from 'node:path';
 import type { InlineExtension } from '@earendil-works/pi-coding-agent';
-import { PASTED_TEXT_FILE_NAME, splitPastedTextRefs } from '@shared/pastedText';
+import {
+  PASTED_TEXT_FILE_NAME,
+  PASTED_TEXT_INLINE_MAX_CHARS,
+  splitPastedTextRefs,
+} from '@shared/pastedText';
 
-/** 粘贴门槛是 5 万字符，内联上限取两倍。超出只留头部并写明总长度。 */
-const PASTED_TEXT_INLINE_MAX_CHARS = 100_000;
+/** 内联上限与可调门槛上限一致。超出只留头部并写明总长度。 */
 const UNREADABLE_NOTE = '[not inlined: file missing or unreadable]';
 
 export type PastedTextLoad = { ok: true; text: string } | { ok: false; note: string };

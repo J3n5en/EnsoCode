@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { getTranslation, zhTranslations } from './i18n';
 import {
+  PASTED_TEXT_FILE_MIN_CHARS,
+  PASTED_TEXT_FILE_MIN_CHARS_MAX,
+  PASTED_TEXT_FILE_MIN_CHARS_MIN,
+} from './pastedText';
+import {
   type BrowserSearchTab,
   buildSettingsCatalog,
   mergeBrowserSearchTabs,
@@ -409,6 +414,22 @@ describe('buildSettingsCatalog', () => {
     expect(catalog.some(({ id }) => id === 'providers.autoFetchModels')).toBe(false);
     expect(ids('拉取间隔')).not.toContain('providers.modelFetchInterval');
     expect(ids('Model fetch interval')).not.toContain('providers.modelFetchInterval');
+  });
+
+  it('粘贴门槛在搜索结果里显示真实范围与默认值，不露占位符', () => {
+    const entry = buildSettingsCatalog().find(
+      ({ id }) => id === 'appearance.pastedTextFileMinChars'
+    );
+    for (const locale of ['en', 'zh'] as const) {
+      const shown = getTranslation(locale, entry?.description ?? '');
+      expect(shown).not.toContain('{{');
+      for (const limit of [
+        PASTED_TEXT_FILE_MIN_CHARS_MIN,
+        PASTED_TEXT_FILE_MIN_CHARS_MAX,
+        PASTED_TEXT_FILE_MIN_CHARS,
+      ])
+        expect(shown).toContain(limit.toLocaleString('en-US'));
+    }
   });
 });
 

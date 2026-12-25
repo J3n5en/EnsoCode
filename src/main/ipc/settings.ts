@@ -25,6 +25,7 @@ import {
   parseFileOpenRules,
 } from '@shared/fileOpening';
 import { type Locale, normalizeLocale } from '@shared/i18n';
+import { normalizePastedTextFileMinChars } from '@shared/pastedText';
 import { collectPresetPromptIds } from '@shared/presetPrompts';
 import { normalizeSshTimeoutSeconds } from '@shared/sshTimeout';
 import { isEditMode, resolveEditMode } from '@shared/types/editMode';
@@ -138,6 +139,7 @@ export const SETTINGS_STATE_FIELDS = [
   'learnButtonEnabled',
   'reminderBarVisible',
   'composerToolbar',
+  'pastedTextFileMinChars',
   'collapseCompletedActivity',
   'collapseLiveActivity',
   'liveActivityFoldDelaySec',
@@ -987,6 +989,10 @@ export function readTrayPreventDisplaySleep(): boolean {
 
 export function readSshTimeoutSeconds(): number {
   return normalizeSshTimeoutSeconds(settingsStateOf(readSettings()).sshTimeoutSeconds);
+}
+
+export function readPastedTextFileMinChars(): number {
+  return normalizePastedTextFileMinChars(settingsStateOf(readSettings()).pastedTextFileMinChars);
 }
 
 /**

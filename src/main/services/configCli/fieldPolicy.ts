@@ -81,6 +81,7 @@ export const CLI_FIELD_POLICY = {
   learnButtonEnabled: 'default',
   reminderBarVisible: 'default',
   composerToolbar: 'default',
+  pastedTextFileMinChars: 'default',
   collapseCompletedActivity: 'default',
   collapseLiveActivity: 'default',
   liveActivityFoldDelaySec: 'default',

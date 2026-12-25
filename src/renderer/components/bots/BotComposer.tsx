@@ -481,7 +481,8 @@ export function BotComposer({
           );
           if (files.length === 0) {
             const pasted = event.clipboardData.getData('text/plain');
-            if (!pastedTextFileContent(pasted)) return;
+            if (!pastedTextFileContent(pasted, useSettingsStore.getState().pastedTextFileMinChars))
+              return;
             event.preventDefault();
             pasteAsFile(pasted);
             return;
