@@ -22,6 +22,7 @@ import type {
 import type { AgentTypeRegistrySnapshot } from '@shared/builtinAgents';
 import type { CaCertStatus } from '@shared/caCert';
 import type {
+  RemoteScreenClipboardReadResult,
   RemoteScreenEvent,
   RemoteScreenFrame,
   RemoteScreenInputCommand,
@@ -2655,6 +2656,10 @@ const electronAPI = {
       opts: Partial<RemoteScreenQualityOptions>
     ): Promise<RemoteScreenUpdateOptionsResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_UPDATE_OPTIONS, sessionId, opts),
+    readClipboard: (sessionId: string): Promise<RemoteScreenClipboardReadResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_CLIPBOARD_READ, sessionId),
+    nudge: (sessionId: string): Promise<RemoteScreenSimpleResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_NUDGE, sessionId),
     ack: (sessionId: string, seq: number): void => {
       ipcRenderer.send(IPC_CHANNELS.REMOTE_SCREEN_ACK, sessionId, seq);
     },

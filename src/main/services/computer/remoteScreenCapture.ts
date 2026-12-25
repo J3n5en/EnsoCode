@@ -27,6 +27,14 @@ export type CaptureSignalPayload =
   | { kind: 'webrtc-connected'; sessionId: string }
   | { kind: 'webrtc-downgrade'; sessionId: string; reason: string }
   | { kind: 'stream-ended'; sessionId: string; reason: string }
+  | {
+      kind: 'pulse';
+      sessionId: string;
+      mode: 'jpeg' | 'webrtc';
+      jpegSeq: number;
+      videoFrames: number;
+      ts: number;
+    }
   | { kind: 'error'; sessionId: string; code: string; message: string };
 
 export interface CaptureDriverCallbacks {
@@ -53,6 +61,7 @@ export interface CaptureDriver {
     quality: number;
   }): Promise<void>;
   ack(sessionId: string, seq: number): void;
+  nudge(sessionId: string): Promise<void>;
   requestWebRtcOffer(sessionId: string, iceServers?: RemoteScreenIceServer[]): Promise<void>;
   setWebRtcAnswer(sessionId: string, sdp: string): Promise<void>;
   addWebRtcIce(
@@ -85,6 +94,7 @@ function captureHtml(): string {
   let videoSender = null;
   let disconnectTimer = null;
   let loopTimer = null;
+  let pulseTimer = null;
   let webrtcConnected = false;
   let seq = 0;
   let lastSentSeq = 0;
@@ -129,7 +139,33 @@ function captureHtml(): string {
     }
   }
 
+  function stopPulse() {
+    if (pulseTimer) {
+      clearInterval(pulseTimer);
+      pulseTimer = null;
+    }
+  }
+
+  function startPulse() {
+    stopPulse();
+    pulseTimer = setInterval(() => {
+      if (!sessionId || !stream) return;
+      const videoFrames = video.getVideoPlaybackQuality
+        ? video.getVideoPlaybackQuality().totalVideoFrames
+        : seq;
+      pushSignal({
+        kind: 'pulse',
+        sessionId,
+        mode: webrtcConnected ? 'webrtc' : 'jpeg',
+        jpegSeq: seq,
+        videoFrames,
+        ts: Date.now(),
+      });
+    }, 1500);
+  }
+
   function stopStream() {
+    stopPulse();
     if (loopTimer) {
       clearInterval(loopTimer);
       loopTimer = null;
@@ -258,6 +294,7 @@ function captureHtml(): string {
         video.addEventListener('loadeddata', () => captureJpeg(true), { once: true });
       }
       restartLoop();
+      startPulse();
       return { ok: true };
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
@@ -359,6 +396,29 @@ function captureHtml(): string {
   window.__ack = (id, ackSeq) => {
     if (id !== sessionId) return;
     if (ackSeq > lastAckSeq) lastAckSeq = ackSeq;
+  };
+
+  window.__nudgeFrame = async (id) => {
+    if (id !== sessionId || !stream) return { ok: false, error: 'no-active-session' };
+    lastAckSeq = lastSentSeq;
+    const track = stream.getVideoTracks()[0];
+    if (webrtcConnected) {
+      await video.play().catch(() => {});
+      if (!track || track.readyState !== 'live') {
+        pushSignal({ kind: 'stream-ended', sessionId: id, reason: 'track-ended' });
+        return { ok: false, error: 'track-ended' };
+      }
+      return { ok: true };
+    }
+    if (track && track.readyState !== 'live') {
+      pushSignal({ kind: 'stream-ended', sessionId: id, reason: 'track-ended' });
+      return { ok: false, error: 'track-ended' };
+    }
+    if (video.paused) {
+      await video.play().catch(() => {});
+    }
+    captureJpeg(true);
+    return { ok: true };
   };
 
   window.__requestOffer = async (id, iceServers) => {
@@ -464,6 +524,7 @@ function captureHtml(): string {
     sessionId = null;
     latestFrame = null;
     signals = [];
+    stopPulse();
     closePeer(false);
     stopStream();
   };
@@ -657,6 +718,10 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
     ack(sessionId, seq) {
       if (!win || win.isDestroyed()) return;
       void exec(`window.__ack(${JSON.stringify(sessionId)}, ${Number(seq)})`);
+    },
+    async nudge(sessionId) {
+      if (!win || win.isDestroyed()) return;
+      await exec(`window.__nudgeFrame && window.__nudgeFrame(${JSON.stringify(sessionId)})`);
     },
     async requestWebRtcOffer(sessionId, iceServers) {
       if (!win || win.isDestroyed()) return;

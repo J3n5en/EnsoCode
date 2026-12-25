@@ -138,6 +138,24 @@ export function registerRemoteScreenHandlers(): void {
     }
   );
 
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_CLIPBOARD_READ, (event, sessionId: unknown) => {
+    if (!allowedSender(event.sender.id)) {
+      return { ok: false as const, error: 'Unauthorized sender.' };
+    }
+    const sid = parseSessionId(sessionId);
+    if (!sid) return { ok: false as const, error: 'Invalid session id.' };
+    return remoteScreenHost.readClipboard(event.sender.id, sid);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_NUDGE, (event, sessionId: unknown) => {
+    if (!allowedSender(event.sender.id)) {
+      return { ok: false as const, error: 'Unauthorized sender.' };
+    }
+    const sid = parseSessionId(sessionId);
+    if (!sid) return { ok: false as const, error: 'Invalid session id.' };
+    return remoteScreenHost.nudge(event.sender.id, sid);
+  });
+
   ipcMain.on(IPC_CHANNELS.REMOTE_SCREEN_ACK, (event, sessionId: unknown, seq: unknown) => {
     if (!allowedSender(event.sender.id)) return;
     const parsed = parseRemoteScreenAck(sessionId, seq);

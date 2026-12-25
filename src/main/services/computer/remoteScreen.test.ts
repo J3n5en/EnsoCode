@@ -1,4 +1,8 @@
-import type { RemoteScreenEvent, RemoteScreenFrame } from '@shared/computer/remoteScreen';
+import {
+  REMOTE_SCREEN_LIMITS,
+  type RemoteScreenEvent,
+  type RemoteScreenFrame,
+} from '@shared/computer/remoteScreen';
 import { describe, expect, it, vi } from 'vitest';
 import type { DesktopBackend } from './backend';
 import { LeaseTable } from './leaseTable';
@@ -105,6 +109,7 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
     switchSource: vi.fn(async () => undefined),
     updateOptions: vi.fn(async () => undefined),
     ack: vi.fn(),
+    nudge: vi.fn(async () => undefined),
     requestWebRtcOffer: vi.fn(async () => undefined),
     setWebRtcAnswer: vi.fn(async () => undefined),
     addWebRtcIce: vi.fn(async () => undefined),
@@ -145,7 +150,6 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
         bannerVisible = false;
         bannerDisconnect = null;
       },
-      setIgnoreMouseEvents() {},
       bounds: () => null,
     },
     idleTimeoutMs: 0,
@@ -585,7 +589,9 @@ describe('RemoteScreenController', () => {
     expect(started.ok).toBe(true);
     if (!started.ok) return;
     await h.controller.input(1, started.sessionId, { kind: 'tap', fx: 0.5, fy: 0.5 });
-    expect(ignore.mock.calls.map((call) => call[0])).toEqual([true, false]);
+    await vi.waitFor(() => {
+      expect(ignore.mock.calls.map((call) => call[0])).toEqual([true, false]);
+    });
     const clickAt = h.calls.findIndex((call) => call.method === 'click');
     const ignoreAt = ignore.mock.invocationCallOrder[0] ?? 0;
     const restoreAt = ignore.mock.invocationCallOrder[1] ?? 0;
@@ -798,5 +804,170 @@ describe('RemoteScreenController', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('forwards freeze-watch pulse signals for the active session and ignores stale sessions', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(5, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const cb = h.getDriverCallbacks();
+    cb?.onSignal({
+      kind: 'pulse',
+      sessionId: 'stale-session',
+      mode: 'jpeg',
+      jpegSeq: 99,
+      videoFrames: 99,
+      ts: 1000,
+    });
+    expect(h.events.filter((e) => e.kind === 'pulse')).toEqual([]);
+
+    cb?.onSignal({
+      kind: 'pulse',
+      sessionId: started.sessionId,
+      mode: 'webrtc',
+      jpegSeq: 4,
+      videoFrames: 120,
+      ts: 2000,
+    });
+    expect(h.events.at(-1)).toEqual({
+      kind: 'pulse',
+      sessionId: started.sessionId,
+      mode: 'webrtc',
+      jpegSeq: 4,
+      videoFrames: 120,
+      ts: 2000,
+    });
+  });
+
+  it('forwards nudge to the capture driver and rejects mismatched viewers or disabled state', async () => {
+    const h = makeHarness();
+    const noSession = await h.controller.nudge(5, 'missing');
+    expect(noSession.ok).toBe(false);
+    expect(h.driver.nudge).not.toHaveBeenCalled();
+
+    const started = await h.controller.start(5, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const wrongViewer = await h.controller.nudge(99, started.sessionId);
+    expect(wrongViewer.ok).toBe(false);
+    const wrongSession = await h.controller.nudge(5, 'other-session');
+    expect(wrongSession.ok).toBe(false);
+    expect(h.driver.nudge).not.toHaveBeenCalled();
+
+    const ok = await h.controller.nudge(5, started.sessionId);
+    expect(ok).toEqual({ ok: true });
+    expect(h.driver.nudge).toHaveBeenCalledWith(started.sessionId);
+
+    h.setEnabled(false);
+    const disabled = await h.controller.nudge(5, started.sessionId);
+    expect(disabled.ok).toBe(false);
+    expect(h.controller.getActiveSessionId()).toBeNull();
+    expect(h.events.at(-1)).toMatchObject({ kind: 'stopped', reason: 'disabled' });
+  });
+
+  it('reads host clipboard for the active viewer, truncates to maxClipboardChars, and rejects unauthorized or disabled calls', async () => {
+    const h = makeHarness();
+    const beforeStart = await h.controller.readClipboard(6, 'none');
+    expect(beforeStart.ok).toBe(false);
+
+    const started = await h.controller.start(6, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const wrongViewer = await h.controller.readClipboard(7, started.sessionId);
+    expect(wrongViewer.ok).toBe(false);
+    const wrongSession = await h.controller.readClipboard(6, 'bad-session');
+    expect(wrongSession.ok).toBe(false);
+    expect(h.backend.clipboardRead).not.toHaveBeenCalled();
+
+    vi.mocked(h.backend.clipboardRead).mockResolvedValueOnce('hello clipboard');
+    const shortRes = await h.controller.readClipboard(6, started.sessionId);
+    expect(shortRes).toEqual({ ok: true, text: 'hello clipboard' });
+
+    const oversized = 'x'.repeat(REMOTE_SCREEN_LIMITS.maxClipboardChars + 500);
+    vi.mocked(h.backend.clipboardRead).mockResolvedValueOnce(oversized);
+    const truncatedRes = await h.controller.readClipboard(6, started.sessionId);
+    expect(truncatedRes.ok).toBe(true);
+    if (truncatedRes.ok) {
+      expect(truncatedRes.text.length).toBe(REMOTE_SCREEN_LIMITS.maxClipboardChars);
+      expect(truncatedRes.text).toBe('x'.repeat(REMOTE_SCREEN_LIMITS.maxClipboardChars));
+    }
+
+    h.setEnabled(false);
+    const disabled = await h.controller.readClipboard(6, started.sessionId);
+    expect(disabled.ok).toBe(false);
+    expect(h.controller.getActiveSessionId()).toBeNull();
+  });
+
+  it('handles clipboardPaste with cmd+v on darwin, ctrl+v on win32, paste:false, and blocks sensitive targets', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(8, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    // macOS default (paste omitted -> cmd+v)
+    const darwinRes = await h.controller.input(8, started.sessionId, {
+      kind: 'clipboardPaste',
+      text: 'paste-mac',
+    });
+    expect(darwinRes).toEqual({ ok: true });
+    expect(h.backend.clipboardWrite).toHaveBeenLastCalledWith('paste-mac');
+    expect(h.calls.at(-1)).toEqual({
+      method: 'keyChord',
+      args: ['desktop', ['cmd', 'v'], { delivery: 'foreground' }],
+    });
+
+    // Windows (ctrl+v)
+    vi.mocked(h.backend.capabilities).mockResolvedValue({
+      platform: 'win32',
+      capture: true,
+      input: true,
+      ax: true,
+      backgroundInput: true,
+      clipboard: true,
+      capturePermission: 'granted',
+      inputPermission: 'granted',
+      axPermission: 'granted',
+    });
+    const winRes = await h.controller.input(8, started.sessionId, {
+      kind: 'clipboardPaste',
+      text: 'paste-win',
+    });
+    expect(winRes).toEqual({ ok: true });
+    expect(h.backend.clipboardWrite).toHaveBeenLastCalledWith('paste-win');
+    expect(h.calls.at(-1)).toEqual({
+      method: 'keyChord',
+      args: ['desktop', ['ctrl', 'v'], { delivery: 'foreground' }],
+    });
+
+    // paste: false writes clipboard without sending paste shortcut
+    const keyChordsBefore = h.calls.filter((c) => c.method === 'keyChord').length;
+    const writeOnlyRes = await h.controller.input(8, started.sessionId, {
+      kind: 'clipboardPaste',
+      text: 'copy-only',
+      paste: false,
+    });
+    expect(writeOnlyRes).toEqual({ ok: true });
+    expect(h.backend.clipboardWrite).toHaveBeenLastCalledWith('copy-only');
+    expect(h.calls.filter((c) => c.method === 'keyChord')).toHaveLength(keyChordsBefore);
+
+    // Blocks sensitive / password-prompt focused app
+    vi.mocked(h.backend.appForDesktopInput!).mockResolvedValueOnce({
+      pid: 90,
+      name: 'SecurityAgent',
+      bundleId: 'com.apple.securityagent',
+      path: '/System/Library/CoreServices/SecurityAgent.app',
+    });
+    const writeCallsBefore = vi.mocked(h.backend.clipboardWrite).mock.calls.length;
+    const blockedRes = await h.controller.input(8, started.sessionId, {
+      kind: 'clipboardPaste',
+      text: 'secret-pass',
+    });
+    expect(blockedRes.ok).toBe(false);
+    expect(vi.mocked(h.backend.clipboardWrite).mock.calls.length).toBe(writeCallsBefore);
+    expect(h.calls.filter((c) => c.method === 'keyChord')).toHaveLength(keyChordsBefore);
   });
 });

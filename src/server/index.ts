@@ -245,6 +245,14 @@ function registerRemoteScreenUnavailableHandlers(): void {
     ok: false as const,
     error: unsupported,
   }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_CLIPBOARD_READ, () => ({
+    ok: false as const,
+    error: unsupported,
+  }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_NUDGE, () => ({
+    ok: false as const,
+    error: unsupported,
+  }));
   ipcMain.on(IPC_CHANNELS.REMOTE_SCREEN_ACK, () => {});
   ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_INPUT, () => ({
     ok: false as const,

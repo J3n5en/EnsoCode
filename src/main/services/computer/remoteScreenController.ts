@@ -4,6 +4,8 @@ import {
   mapNormalizedToSourcePoint,
   type NormalizedStartOptions,
   REMOTE_SCREEN_DEFAULTS,
+  REMOTE_SCREEN_LIMITS,
+  type RemoteScreenClipboardReadResult,
   type RemoteScreenDisplay,
   type RemoteScreenEvent,
   type RemoteScreenFrame,
@@ -470,6 +472,49 @@ export class RemoteScreenController {
     this.driver?.ack(sessionId, seq);
   }
 
+  async nudge(viewerId: number, sessionId: string): Promise<RemoteScreenSimpleResult> {
+    const session = this.active;
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
+    }
+    if (!this.deps.isEnabled()) {
+      this.teardownActive('disabled');
+      return { ok: false, error: 'Remote screen control is disabled.' };
+    }
+    this.resetIdleTimer(session);
+    try {
+      await this.ensureDriver().nudge(sessionId);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async readClipboard(
+    viewerId: number,
+    sessionId: string
+  ): Promise<RemoteScreenClipboardReadResult> {
+    const session = this.active;
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
+    }
+    if (!this.deps.isEnabled()) {
+      this.teardownActive('disabled');
+      return { ok: false, error: 'Remote screen control is disabled.' };
+    }
+    this.resetIdleTimer(session);
+    try {
+      const raw = await this.deps.getBackend().clipboardRead();
+      const text =
+        raw.length > REMOTE_SCREEN_LIMITS.maxClipboardChars
+          ? raw.slice(0, REMOTE_SCREEN_LIMITS.maxClipboardChars)
+          : raw;
+      return { ok: true, text };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   async signal(
     viewerId: number,
     signal: RemoteScreenSignalToHost
@@ -856,7 +901,9 @@ export class RemoteScreenController {
     session: ActiveSession,
     command: RemoteScreenInputCommand
   ): Promise<Array<{ x: number; y: number }>> {
-    if (command.kind === 'text' || command.kind === 'key') return [];
+    if (command.kind === 'text' || command.kind === 'key' || command.kind === 'clipboardPaste') {
+      return [];
+    }
     const rect = await this.rectForInput(session);
     if (command.kind === 'drag') {
       const raw =
@@ -1010,6 +1057,16 @@ export class RemoteScreenController {
         return;
       case 'stream-ended':
         this.teardownActive('error', signal.reason);
+        return;
+      case 'pulse':
+        session.sink.sendEvent({
+          kind: 'pulse',
+          sessionId: signal.sessionId,
+          mode: signal.mode,
+          jpegSeq: signal.jpegSeq,
+          videoFrames: signal.videoFrames,
+          ts: signal.ts,
+        });
         return;
       case 'error':
         session.sink.sendEvent({
