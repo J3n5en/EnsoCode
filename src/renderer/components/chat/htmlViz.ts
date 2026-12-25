@@ -1,3 +1,4 @@
+import { redactSecrets } from '@shared/redactSecrets';
 import { MAX_CANVAS_SIDE } from './mermaidExport';
 
 export type VizTheme = 'light' | 'dark';
@@ -13,6 +14,9 @@ export const VIZ_EXPORT_SCALE = 2;
 /** 单条 postMessage 的字符上限，超过就降级成导出 SVG，不把几十 MB 塞进结构化克隆 */
 export const VIZ_IMAGE_MAX_CHARS = 24 * 1024 * 1024;
 export const VIZ_EXPORT_TIMEOUT_MS = 10000;
+export const VIZ_FOLLOWUP_MAX_CHARS = 2000;
+export const VIZ_FOLLOWUP_LABEL_MAX_CHARS = 120;
+export const VIZ_FOLLOWUP_EVENT = 'enso:viz-followup';
 
 export const VIZ_TOKEN_NAMES = [
   'bg',
@@ -88,6 +92,77 @@ export function parseVizMessage(data: unknown): VizMessage | null {
   if (msg.type === 'enso-viz-error')
     return { type: msg.type, message: String(msg.message ?? '').slice(0, 500) };
   return null;
+}
+
+export type VizFollowUpMode = 'fill' | 'send';
+
+export interface VizFollowUpMessage {
+  type: 'enso-viz-followup';
+  prompt: string;
+  mode: VizFollowUpMode;
+  label?: string;
+}
+
+const PASSWORD_INPUT_TAG_RE = /<input\b(?=[^>]*\btype\s*=\s*(?:["']?password["']?))[^>]*>/gi;
+const INPUT_VALUE_ATTR_RE = /(\bvalue\s*=\s*)(["'])((?:\\[\s\S]|(?!\2)[^\\])*)\2/i;
+const INPUT_BARE_VALUE_ATTR_RE = /(\bvalue\s*=\s*)([^\s"'<>`]+)/i;
+
+/** 剥离沙箱跟进提示里的密码输入值、密码字段 HTML 属性与常见密钥 token */
+export function redactVizFollowUpText(
+  text: string,
+  passwordValues: readonly string[] = []
+): string {
+  let out = text.replace(/\0/g, '');
+  const uniqueSecrets = [...new Set(passwordValues.map((v) => v.trim()).filter(Boolean))].sort(
+    (a, b) => b.length - a.length
+  );
+  for (const secret of uniqueSecrets) {
+    out = out.split(secret).join('[REDACTED]');
+  }
+  out = out.replace(PASSWORD_INPUT_TAG_RE, (tag) => {
+    if (INPUT_VALUE_ATTR_RE.test(tag)) {
+      return tag.replace(INPUT_VALUE_ATTR_RE, '$1$2[REDACTED]$2');
+    }
+    return tag.replace(INPUT_BARE_VALUE_ATTR_RE, '$1"[REDACTED]"');
+  });
+  return redactSecrets(out);
+}
+
+/** 宿主侧校验并脱敏沙箱内点击触发的跟进提示消息；不可信输入一律按 unknown 收窄 */
+export function parseVizFollowUpMessage(data: unknown): VizFollowUpMessage | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const msg = data as Record<string, unknown>;
+  if (msg.type !== 'enso-viz-followup') return null;
+  if (typeof msg.prompt !== 'string') return null;
+
+  const rawPrompt = msg.prompt.replace(/\0/g, '').trim();
+  if (!rawPrompt || rawPrompt.length > VIZ_FOLLOWUP_MAX_CHARS) return null;
+
+  let mode: VizFollowUpMode = 'fill';
+  if (msg.mode !== undefined) {
+    if (msg.mode !== 'fill' && msg.mode !== 'send') return null;
+    mode = msg.mode;
+  }
+
+  let label: string | undefined;
+  if (msg.label !== undefined) {
+    if (typeof msg.label !== 'string') return null;
+    const cleanedLabel = redactVizFollowUpText(msg.label.replace(/\s+/g, ' ').trim()).slice(
+      0,
+      VIZ_FOLLOWUP_LABEL_MAX_CHARS
+    );
+    if (cleanedLabel) label = cleanedLabel;
+  }
+
+  const prompt = redactVizFollowUpText(rawPrompt).trim();
+  if (!prompt || prompt.length > VIZ_FOLLOWUP_MAX_CHARS) return null;
+
+  return {
+    type: 'enso-viz-followup',
+    prompt,
+    mode,
+    ...(label ? { label } : {}),
+  };
 }
 
 export function vizThemeMessage(theme: VizTheme) {
@@ -172,14 +247,88 @@ const BASE_CSS =
   'html,body{margin:0;background:var(--enso-viz-bg);color:var(--enso-viz-fg)}' +
   'body{padding:12px;font:13px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif}';
 
-/** 跑在用户代码之前：写主题变量、就地换主题、上报高度与脚本错误 */
+/** 跑在用户代码之前：写主题变量、就地换主题、上报高度与脚本错误、提供带密码脱敏的交互跟进通道 */
 function harness(initial: { theme: VizTheme; tokens: VizTokens }): string {
+  const followUpConfig = scriptSafeJson({
+    maxChars: VIZ_FOLLOWUP_MAX_CHARS,
+    maxLabelChars: VIZ_FOLLOWUP_LABEL_MAX_CHARS,
+  });
   return `(()=>{
 const names=${scriptSafeJson(Object.keys(initial.tokens))};
+const FU=${followUpConfig};
 const post=(m)=>{try{parent.postMessage(m,'*')}catch(_){}};
 const apply=(theme,tokens)=>{const r=document.documentElement;r.dataset.ensoTheme=theme;r.style.colorScheme=theme;for(const k of names){if(typeof tokens[k]==='string')r.style.setProperty(k,tokens[k])}};
 const init=${scriptSafeJson(initial)};
 apply(init.theme,init.tokens);
+const SENSITIVE_FIELD=/(?:pass(?:word|wd|phrase)?|pwd|secret|token|api[-_]?key|auth|credential|one-time-code|cc-csc|cc-number)/i;
+const isSensitiveEl=(el)=>{
+ if(!el||el.nodeType!==1)return false;
+ const tag=String(el.tagName||el.localName||'').toLowerCase();
+ if(tag!=='input'&&tag!=='textarea')return false;
+ const type=String((typeof el.getAttribute==='function'&&el.getAttribute('type'))||el.type||'').toLowerCase();
+ if(type==='password')return true;
+ if(typeof el.hasAttribute==='function'&&el.hasAttribute('data-enso-secret'))return true;
+ const meta=['name','id','autocomplete','placeholder'].map((a)=>String((typeof el.getAttribute==='function'&&el.getAttribute(a))||el[a]||'')).join(' ');
+ return SENSITIVE_FIELD.test(meta);
+};
+const collectSensitiveValues=()=>{
+ const values=[];
+ if(!document||typeof document.querySelectorAll!=='function')return values;
+ try{
+  const nodes=document.querySelectorAll('input,textarea');
+  for(let i=0;i<nodes.length;i++){
+   const el=nodes[i];
+   if(!isSensitiveEl(el))continue;
+   const raw=typeof el.value==='string'?el.value.trim():'';
+   if(raw&&values.indexOf(raw)===-1)values.push(raw);
+  }
+ }catch(_){}
+ values.sort((a,b)=>b.length-a.length);
+ return values;
+};
+const redactPayload=(input)=>{
+ let out=String(input==null?'':input).replace(/\\0/g,'');
+ const secrets=collectSensitiveValues();
+ for(let i=0;i<secrets.length;i++)out=out.split(secrets[i]).join('[REDACTED]');
+ out=out.replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g,'[REDACTED]');
+ out=out.replace(/\\b(Bearer|Basic|Token)\\s+[A-Za-z0-9._~+/=-]{8,}/gi,'$1 [REDACTED]');
+ out=out.replace(/\\b(?:sk-[A-Za-z0-9_-]{8,}|gh[opusr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{16,}|hf_[A-Za-z0-9]{20,}|xox[abprs]-[A-Za-z0-9-]{10,}|AIza[0-9A-Za-z_-]{30,}|(?:AKIA|ASIA)[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,}\\.[A-Za-z0-9_-]{5,})/g,'[REDACTED]');
+ out=out.replace(/((?<![\\w-])[\\w-]*(?:key|token|secret|password|passwd|pwd|passphrase|authorization|auth|cookie|credentials?|signature)["']?\\s*[:=]\\s*)(["'])(?:\\\\[\\s\\S]|(?!\\2)[^\\\\])*\\2/gi,'$1$2[REDACTED]$2');
+ out=out.replace(/((?<![\\w-])[\\w-]*(?:key|token|secret|password|passwd|pwd|passphrase|authorization|auth|cookie|credentials?|signature)["']?\\s*[:=](?![=>])\\s*)([^\\s"'&,;}{\\]]+)/gi,'$1[REDACTED]');
+ return out;
+};
+const emitFollowUp=(rawPrompt,opts)=>{
+ if(typeof rawPrompt!=='string')return false;
+ const prompt=redactPayload(rawPrompt).trim();
+ if(!prompt||prompt.length>FU.maxChars)return false;
+ const mode=opts&&opts.mode==='send'?'send':'fill';
+ const rawLabel=opts&&typeof opts.label==='string'?redactPayload(opts.label).replace(/\\s+/g,' ').trim().slice(0,FU.maxLabelChars):'';
+ const msg={type:'enso-viz-followup',prompt:prompt,mode:mode};
+ if(rawLabel)msg.label=rawLabel;
+ post(msg);
+ return true;
+};
+const api=Object.freeze({followUp:(prompt,opts)=>emitFollowUp(prompt,opts),sendPrompt:(prompt,opts)=>emitFollowUp(prompt,Object.assign({},opts,{mode:'send'}))});
+try{const target=typeof window!=='undefined'?window:globalThis;if(target&&!target.ensoViz)target.ensoViz=api}catch(_){}
+if(document&&typeof document.addEventListener==='function'){
+ document.addEventListener('click',(e)=>{
+  const start=e&&e.target;
+  if(!start||isSensitiveEl(start))return;
+  let el=start;
+  while(el&&el.nodeType===1){
+   if(typeof el.getAttribute==='function'){
+    const p=el.getAttribute('data-enso-followup')||el.getAttribute('data-enso-prompt');
+    if(p){
+     const m=el.getAttribute('data-enso-followup-mode')||el.getAttribute('data-enso-mode');
+     const l=el.getAttribute('data-enso-followup-label')||(typeof el.textContent==='string'?el.textContent:'');
+     emitFollowUp(p,{mode:m==='send'?'send':'fill',label:l});
+     return;
+    }
+   }
+   el=el.parentElement||null;
+  }
+ });
+}
 addEventListener('message',(e)=>{const d=e.data;if(e.source!==parent||!d||d.type!=='enso-viz-theme'||(d.theme!=='light'&&d.theme!=='dark')||!d.tokens||typeof d.tokens!=='object')return;apply(d.theme,d.tokens)});
 addEventListener('error',(e)=>post({type:'enso-viz-error',message:String((e&&e.message)||'Script error')}));
 addEventListener('unhandledrejection',(e)=>{const r=e&&e.reason;post({type:'enso-viz-error',message:String((r&&r.message)||r||'Unhandled rejection')})});

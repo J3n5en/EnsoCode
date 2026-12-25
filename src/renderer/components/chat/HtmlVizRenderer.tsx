@@ -11,13 +11,21 @@ import { Z_INDEX } from '@/lib/z-index';
 import { CodeBlock } from './CodeBlock';
 import { CopyButton } from './CopyButton';
 import {
+  insertComposerText,
+  requestFocusComposer,
+  submitComposerPayload,
+} from './composerMentionBridge';
+import {
   buildHtmlVizDocument,
   nextVizState,
+  parseVizFollowUpMessage,
   parseVizImageReply,
   parseVizMessage,
   VIZ_EXPORT_TIMEOUT_MS,
+  VIZ_FOLLOWUP_EVENT,
   VIZ_INITIAL_STATE,
   VIZ_READY_TIMEOUT_MS,
+  type VizFollowUpMessage,
   type VizImageReply,
   type VizMessage,
   type VizState,
@@ -53,6 +61,7 @@ function VizFrame({
   className,
   style,
   onMessage,
+  onFollowUp,
   apiRef,
 }: {
   srcdoc: string;
@@ -61,11 +70,14 @@ function VizFrame({
   className?: string;
   style?: React.CSSProperties;
   onMessage: (msg: VizMessage) => void;
+  onFollowUp?: (msg: VizFollowUpMessage) => void;
   apiRef?: React.MutableRefObject<VizFrameApi | null>;
 }) {
   const frameRef = useRef<HTMLIFrameElement>(null);
   const onMessageRef = useRef(onMessage);
   onMessageRef.current = onMessage;
+  const onFollowUpRef = useRef(onFollowUp);
+  onFollowUpRef.current = onFollowUp;
   const themeRef = useRef(theme);
   themeRef.current = theme;
   const pendingRef = useRef(new Map<number, PendingImage>());
@@ -126,6 +138,11 @@ function VizFrame({
         }
         return;
       }
+      const followUp = parseVizFollowUpMessage(event.data);
+      if (followUp) {
+        onFollowUpRef.current?.(followUp);
+        return;
+      }
       const msg = parseVizMessage(event.data);
       if (msg) onMessageRef.current(msg);
     };
@@ -165,15 +182,23 @@ function nextFrame(): Promise<void> {
 export function HtmlVizRenderer({
   code,
   streaming = false,
+  onFollowUp,
 }: {
   code: string;
   streaming?: boolean;
+  onFollowUp?: (message: VizFollowUpMessage) => void;
 }) {
   if (streaming) return <CodeBlock code={code} language="html" streaming />;
-  return <HtmlVizPreview key={code} code={code} />;
+  return <HtmlVizPreview key={code} code={code} onFollowUp={onFollowUp} />;
 }
 
-function HtmlVizPreview({ code }: { code: string }) {
+function HtmlVizPreview({
+  code,
+  onFollowUp,
+}: {
+  code: string;
+  onFollowUp?: (message: VizFollowUpMessage) => void;
+}) {
   const { t } = useI18n();
   const theme: VizTheme = useColorScheme() === 'dark' ? 'dark' : 'light';
   // 主题只用于首帧，之后靠消息切换；换主题不重建 srcdoc，iframe 不重载
@@ -208,6 +233,34 @@ function HtmlVizPreview({ code }: { code: string }) {
   }, [fullscreen]);
 
   const onMessage = useCallback((msg: VizMessage) => setViz((s) => nextVizState(s, msg)), []);
+
+  const onFollowUpRef = useRef(onFollowUp);
+  onFollowUpRef.current = onFollowUp;
+
+  const handleFollowUp = useCallback((followUp: VizFollowUpMessage) => {
+    setFullscreen(false);
+    if (onFollowUpRef.current) {
+      onFollowUpRef.current(followUp);
+      return;
+    }
+    if (
+      followUp.mode === 'send' &&
+      submitComposerPayload({
+        text: followUp.prompt,
+        images: [],
+        mentions: [],
+      })
+    ) {
+      return;
+    }
+    if (insertComposerText(followUp.prompt)) {
+      requestFocusComposer();
+      return;
+    }
+    if (typeof window !== 'undefined' && typeof window.CustomEvent === 'function') {
+      window.dispatchEvent(new window.CustomEvent(VIZ_FOLLOWUP_EVENT, { detail: followUp }));
+    }
+  }, []);
 
   const saveImage = useCallback(async () => {
     // 源码视图下 iframe 是 display:none，内层量到的视口宽度是 0，先切回预览再等布局
@@ -320,6 +373,7 @@ function HtmlVizPreview({ code }: { code: string }) {
           className={cn(showSource && !fallback && 'hidden')}
           style={{ height: fallback ? 0 : (viz.height ?? 160) }}
           onMessage={onMessage}
+          onFollowUp={handleFollowUp}
           apiRef={inlineApiRef}
         />
       )}
@@ -363,6 +417,7 @@ function HtmlVizPreview({ code }: { code: string }) {
             title={title}
             className="min-h-0 flex-1"
             onMessage={onMessage}
+            onFollowUp={handleFollowUp}
             apiRef={fullscreenApiRef}
           />
         </div>
