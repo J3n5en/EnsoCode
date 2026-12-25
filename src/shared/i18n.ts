@@ -5498,6 +5498,36 @@ export const zhTranslations: Record<string, string> = {
   'Next quote': '抽下一张原话',
   'Stamp {{year}} seal': '加盖 {{year}} 完结印章',
   Stamped: '已封存',
+  'Allow remote screen control': '允许远程屏幕控制',
+  'Off by default. Turn this on from the desktop app to let paired phones view and control this screen.':
+    '默认关闭。需在桌面端开启后，已配对手机才能查看并控制此屏幕。',
+  'Off by default. Lets paired phones view this desktop live and send pointer and keyboard input. A banner stays visible on screen with one-click Disconnect while active.':
+    '默认关闭。开启后，已配对手机可实时查看此桌面并发送鼠标与键盘操作；活跃期间屏幕顶部会持续显示状态横幅，支持一键断开。',
+  'Remote desktop screen': '远程桌面屏幕',
+  'Remote screen streaming is unavailable on this host.': '当前宿主不支持远程屏幕实时查看。',
+  'Disconnected by desktop host.': '桌面端已断开连接。',
+  'Remote screen session ended.': '远程屏幕会话已结束。',
+  Desktop: '桌面',
+  'Expand screen preview': '展开屏幕预览',
+  'Disconnect remote screen': '断开远程屏幕',
+  'Switch to direct touch': '切换为直接触控',
+  'Switch to trackpad mode': '切换为触控板模式',
+  'Toggle virtual keyboard': '切换虚拟键盘',
+  'Minimize to floating preview': '缩小为悬浮小窗',
+  'Scroll strip': '滚动条',
+  'Connecting to desktop screen…': '正在连接桌面屏幕…',
+  'Remote screen control is off': '远程屏幕控制未开启',
+  'Enable "Allow remote screen control" in Settings → Devices on the desktop app first.':
+    '请先在桌面端「设置 → 设备」中开启「允许远程屏幕控制」。',
+  'Screen Recording permission needed': '需要屏幕录制权限',
+  'Grant Screen Recording permission to EnsoCode in System Settings on the desktop host.':
+    '请在桌面端系统设置中为 EnsoCode 授予「屏幕录制」权限。',
+  Reconnect: '重新连接',
+  'Displays & Windows': '显示器与窗口',
+  'Refresh sources': '刷新画面源',
+  Windows: '窗口',
+  'Type text to send…': '输入要发送的文字…',
+  'Send text': '发送文字',
 };
 
 export function normalizeLocale(input?: string): Locale {

@@ -1,0 +1,604 @@
+export const REMOTE_SCREEN_MODIFIERS = ['cmd', 'ctrl', 'alt', 'shift'] as const;
+export type RemoteScreenModifier = (typeof REMOTE_SCREEN_MODIFIERS)[number];
+
+const MODIFIER_SET: ReadonlySet<string> = new Set(REMOTE_SCREEN_MODIFIERS);
+
+export const REMOTE_SCREEN_DEFAULTS = {
+  maxWidth: 1280,
+  maxHeight: 800,
+  fps: 8,
+  quality: 68,
+  idleTimeoutMs: 5 * 60_000,
+} as const;
+
+export const REMOTE_SCREEN_LIMITS = {
+  minWidth: 320,
+  maxWidth: 2560,
+  minHeight: 240,
+  maxHeight: 1600,
+  minFps: 1,
+  maxFps: 15,
+  minQuality: 20,
+  maxQuality: 95,
+  maxTextChars: 2000,
+  maxKeyChars: 32,
+  maxDragPoints: 64,
+  maxSourceIdChars: 256,
+  maxSessionIdChars: 128,
+  maxSdpChars: 64 * 1024,
+  maxIceCandidateChars: 4096,
+  maxIceServers: 8,
+} as const;
+
+export interface RemoteScreenDisplay {
+  kind: 'display';
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  scaleFactor: number;
+  primary: boolean;
+  mediaSourceId?: string;
+}
+
+export interface RemoteScreenWindow {
+  kind: 'window';
+  id: string;
+  app: string;
+  name: string;
+  width: number;
+  height: number;
+  x: number;
+  y: number;
+  primary: false;
+  focused?: boolean;
+  mediaSourceId?: string;
+}
+
+export type RemoteScreenSource = RemoteScreenDisplay | RemoteScreenWindow;
+
+export interface RemoteScreenSourceList {
+  enabled: boolean;
+  platform: string;
+  permissionGranted: boolean;
+  inputEnabled: boolean;
+  displays: RemoteScreenDisplay[];
+  windows: RemoteScreenWindow[];
+}
+
+export interface RemoteScreenStartOptions {
+  sourceId: string;
+  maxWidth?: number;
+  maxHeight?: number;
+  fps?: number;
+  quality?: number;
+  preferWebRtc?: boolean;
+}
+
+export interface NormalizedStartOptions {
+  sourceId: string;
+  maxWidth: number;
+  maxHeight: number;
+  fps: number;
+  quality: number;
+  preferWebRtc: boolean;
+}
+
+export type RemoteScreenMode = 'idle' | 'jpeg' | 'webrtc';
+
+export type RemoteScreenStartResult =
+  | {
+      ok: true;
+      sessionId: string;
+      sourceId: string;
+      width: number;
+      height: number;
+    }
+  | {
+      ok: false;
+      code: 'disabled' | 'permission-denied' | 'source-not-found' | 'busy' | 'invalid' | 'error';
+      error: string;
+    };
+
+export type RemoteScreenSwitchResult =
+  | {
+      ok: true;
+      sourceId: string;
+      width: number;
+      height: number;
+    }
+  | {
+      ok: false;
+      error: string;
+    };
+
+export type RemoteScreenSimpleResult = { ok: true } | { ok: false; error: string };
+
+export interface RemoteScreenFrame {
+  sessionId: string;
+  seq: number;
+  sourceId: string;
+  mimeType: 'image/jpeg';
+  /** Base64-encoded JPEG bytes (without data URL prefix) */
+  data: string;
+  width: number;
+  height: number;
+  ts: number;
+}
+
+export type RemoteScreenStopReason =
+  | 'client-stopped'
+  | 'host-disconnected'
+  | 'disabled'
+  | 'replaced'
+  | 'idle'
+  | 'error';
+
+export type RemoteScreenEvent =
+  | {
+      kind: 'started';
+      sessionId: string;
+      sourceId: string;
+      width: number;
+      height: number;
+      mode: 'jpeg' | 'webrtc';
+    }
+  | {
+      kind: 'stopped';
+      sessionId: string;
+      reason: RemoteScreenStopReason;
+      detail?: string;
+    }
+  | {
+      kind: 'source-changed';
+      sessionId: string;
+      sourceId: string;
+      width: number;
+      height: number;
+    }
+  | {
+      kind: 'error';
+      sessionId?: string;
+      code: string;
+      message: string;
+    }
+  | {
+      kind: 'webrtc-offer';
+      sessionId: string;
+      sdp: string;
+    }
+  | {
+      kind: 'webrtc-ice';
+      sessionId: string;
+      candidate: string;
+      sdpMid?: string | null;
+      sdpMLineIndex?: number | null;
+    }
+  | {
+      kind: 'webrtc-downgrade';
+      sessionId: string;
+      reason: string;
+    };
+
+export interface RemoteScreenIceServer {
+  urls: string | string[];
+  username?: string;
+  credential?: string;
+}
+
+export type RemoteScreenSignalToHost =
+  | {
+      kind: 'request-offer';
+      sessionId: string;
+      iceServers?: RemoteScreenIceServer[];
+    }
+  | {
+      kind: 'answer';
+      sessionId: string;
+      sdp: string;
+    }
+  | {
+      kind: 'ice';
+      sessionId: string;
+      candidate: string;
+      sdpMid?: string | null;
+      sdpMLineIndex?: number | null;
+    }
+  | {
+      kind: 'downgrade';
+      sessionId: string;
+      reason?: string;
+    };
+
+export type RemoteScreenInputCommand =
+  | { kind: 'move'; fx: number; fy: number }
+  | { kind: 'tap'; fx: number; fy: number; modifiers?: RemoteScreenModifier[] }
+  | { kind: 'doubleTap'; fx: number; fy: number; modifiers?: RemoteScreenModifier[] }
+  | { kind: 'rightClick'; fx: number; fy: number; modifiers?: RemoteScreenModifier[] }
+  | {
+      kind: 'drag';
+      fromFx: number;
+      fromFy: number;
+      toFx: number;
+      toFy: number;
+      points?: Array<{ fx: number; fy: number }>;
+    }
+  | { kind: 'scroll'; fx: number; fy: number; dx: number; dy: number }
+  | { kind: 'text'; text: string }
+  | { kind: 'key'; key: string; modifiers?: RemoteScreenModifier[] };
+
+export interface SourceRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface ContainerRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function clampNumber(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+export function clamp01(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return clampNumber(value, 0, 1);
+}
+
+function parseNormalizedCoord(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  return clamp01(value);
+}
+
+function parseModifiers(value: unknown): RemoteScreenModifier[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value)) return null;
+  const out: RemoteScreenModifier[] = [];
+  for (const item of value) {
+    if (typeof item !== 'string' || !MODIFIER_SET.has(item)) return null;
+    const mod = item as RemoteScreenModifier;
+    if (!out.includes(mod)) out.push(mod);
+  }
+  return out;
+}
+
+export function parseSessionId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > REMOTE_SCREEN_LIMITS.maxSessionIdChars) return null;
+  return trimmed;
+}
+
+export function parseSourceId(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > REMOTE_SCREEN_LIMITS.maxSourceIdChars) return null;
+  return trimmed;
+}
+
+export function parseRemoteScreenStartOptions(input: unknown): NormalizedStartOptions | null {
+  if (!isRecord(input)) return null;
+  const sourceId = input.sourceId === undefined ? 'primary' : parseSourceId(input.sourceId);
+  if (!sourceId) return null;
+
+  const parseBoundedInt = (
+    raw: unknown,
+    fallback: number,
+    min: number,
+    max: number
+  ): number | null => {
+    if (raw === undefined) return fallback;
+    if (typeof raw !== 'number' || !Number.isFinite(raw)) return null;
+    return Math.round(clampNumber(raw, min, max));
+  };
+
+  const maxWidth = parseBoundedInt(
+    input.maxWidth,
+    REMOTE_SCREEN_DEFAULTS.maxWidth,
+    REMOTE_SCREEN_LIMITS.minWidth,
+    REMOTE_SCREEN_LIMITS.maxWidth
+  );
+  const maxHeight = parseBoundedInt(
+    input.maxHeight,
+    REMOTE_SCREEN_DEFAULTS.maxHeight,
+    REMOTE_SCREEN_LIMITS.minHeight,
+    REMOTE_SCREEN_LIMITS.maxHeight
+  );
+  const fps = parseBoundedInt(
+    input.fps,
+    REMOTE_SCREEN_DEFAULTS.fps,
+    REMOTE_SCREEN_LIMITS.minFps,
+    REMOTE_SCREEN_LIMITS.maxFps
+  );
+  const quality = parseBoundedInt(
+    input.quality,
+    REMOTE_SCREEN_DEFAULTS.quality,
+    REMOTE_SCREEN_LIMITS.minQuality,
+    REMOTE_SCREEN_LIMITS.maxQuality
+  );
+  if (maxWidth === null || maxHeight === null || fps === null || quality === null) return null;
+  if (input.preferWebRtc !== undefined && typeof input.preferWebRtc !== 'boolean') return null;
+
+  return {
+    sourceId,
+    maxWidth,
+    maxHeight,
+    fps,
+    quality,
+    preferWebRtc: input.preferWebRtc ?? true,
+  };
+}
+
+export function parseRemoteScreenAck(
+  sessionId: unknown,
+  seq: unknown
+): { sessionId: string; seq: number } | null {
+  const id = parseSessionId(sessionId);
+  if (!id) return null;
+  if (typeof seq !== 'number' || !Number.isInteger(seq) || seq < 0) return null;
+  return { sessionId: id, seq };
+}
+
+export function parseRemoteScreenInputCommand(input: unknown): RemoteScreenInputCommand | null {
+  if (!isRecord(input) || typeof input.kind !== 'string') return null;
+  switch (input.kind) {
+    case 'move': {
+      const fx = parseNormalizedCoord(input.fx);
+      const fy = parseNormalizedCoord(input.fy);
+      if (fx === null || fy === null) return null;
+      return { kind: 'move', fx, fy };
+    }
+    case 'tap':
+    case 'doubleTap':
+    case 'rightClick': {
+      const fx = parseNormalizedCoord(input.fx);
+      const fy = parseNormalizedCoord(input.fy);
+      const modifiers = parseModifiers(input.modifiers);
+      if (fx === null || fy === null || modifiers === null) return null;
+      return modifiers ? { kind: input.kind, fx, fy, modifiers } : { kind: input.kind, fx, fy };
+    }
+    case 'drag': {
+      const fromFx = parseNormalizedCoord(input.fromFx);
+      const fromFy = parseNormalizedCoord(input.fromFy);
+      const toFx = parseNormalizedCoord(input.toFx);
+      const toFy = parseNormalizedCoord(input.toFy);
+      if (fromFx === null || fromFy === null || toFx === null || toFy === null) return null;
+      if (input.points !== undefined) {
+        if (
+          !Array.isArray(input.points) ||
+          input.points.length > REMOTE_SCREEN_LIMITS.maxDragPoints
+        ) {
+          return null;
+        }
+        const points: Array<{ fx: number; fy: number }> = [];
+        for (const pt of input.points) {
+          if (!isRecord(pt)) return null;
+          const fx = parseNormalizedCoord(pt.fx);
+          const fy = parseNormalizedCoord(pt.fy);
+          if (fx === null || fy === null) return null;
+          points.push({ fx, fy });
+        }
+        return { kind: 'drag', fromFx, fromFy, toFx, toFy, points };
+      }
+      return { kind: 'drag', fromFx, fromFy, toFx, toFy };
+    }
+    case 'scroll': {
+      const fx = parseNormalizedCoord(input.fx);
+      const fy = parseNormalizedCoord(input.fy);
+      if (
+        fx === null ||
+        fy === null ||
+        typeof input.dx !== 'number' ||
+        !Number.isFinite(input.dx) ||
+        typeof input.dy !== 'number' ||
+        !Number.isFinite(input.dy)
+      ) {
+        return null;
+      }
+      return {
+        kind: 'scroll',
+        fx,
+        fy,
+        dx: clampNumber(input.dx, -2000, 2000),
+        dy: clampNumber(input.dy, -2000, 2000),
+      };
+    }
+    case 'text': {
+      if (
+        typeof input.text !== 'string' ||
+        input.text.length === 0 ||
+        input.text.length > REMOTE_SCREEN_LIMITS.maxTextChars
+      ) {
+        return null;
+      }
+      return { kind: 'text', text: input.text };
+    }
+    case 'key': {
+      if (typeof input.key !== 'string') return null;
+      const key = input.key.trim();
+      if (!key || key.length > REMOTE_SCREEN_LIMITS.maxKeyChars) return null;
+      const modifiers = parseModifiers(input.modifiers);
+      if (modifiers === null) return null;
+      return modifiers ? { kind: 'key', key, modifiers } : { kind: 'key', key };
+    }
+    default:
+      return null;
+  }
+}
+
+function parseIceServers(value: unknown): RemoteScreenIceServer[] | undefined | null {
+  if (value === undefined) return undefined;
+  if (!Array.isArray(value) || value.length > REMOTE_SCREEN_LIMITS.maxIceServers) return null;
+  const out: RemoteScreenIceServer[] = [];
+  for (const item of value) {
+    if (!isRecord(item)) return null;
+    const urls = item.urls;
+    const validUrls =
+      (typeof urls === 'string' && urls.length > 0 && urls.length <= 512) ||
+      (Array.isArray(urls) &&
+        urls.length > 0 &&
+        urls.length <= 4 &&
+        urls.every((u) => typeof u === 'string' && u.length > 0 && u.length <= 512));
+    if (!validUrls) return null;
+    if (item.username !== undefined && typeof item.username !== 'string') return null;
+    if (item.credential !== undefined && typeof item.credential !== 'string') return null;
+    out.push({
+      urls: urls as string | string[],
+      ...(item.username !== undefined ? { username: item.username } : {}),
+      ...(item.credential !== undefined ? { credential: item.credential } : {}),
+    });
+  }
+  return out;
+}
+
+export function parseRemoteScreenSignal(input: unknown): RemoteScreenSignalToHost | null {
+  if (!isRecord(input) || typeof input.kind !== 'string') return null;
+  const sessionId = parseSessionId(input.sessionId);
+  if (!sessionId) return null;
+  switch (input.kind) {
+    case 'request-offer': {
+      const iceServers = parseIceServers(input.iceServers);
+      if (iceServers === null) return null;
+      return iceServers
+        ? { kind: 'request-offer', sessionId, iceServers }
+        : { kind: 'request-offer', sessionId };
+    }
+    case 'answer': {
+      if (
+        typeof input.sdp !== 'string' ||
+        input.sdp.length === 0 ||
+        input.sdp.length > REMOTE_SCREEN_LIMITS.maxSdpChars
+      ) {
+        return null;
+      }
+      return { kind: 'answer', sessionId, sdp: input.sdp };
+    }
+    case 'ice': {
+      if (
+        typeof input.candidate !== 'string' ||
+        input.candidate.length > REMOTE_SCREEN_LIMITS.maxIceCandidateChars
+      ) {
+        return null;
+      }
+      if (input.sdpMid !== undefined && input.sdpMid !== null && typeof input.sdpMid !== 'string') {
+        return null;
+      }
+      if (
+        input.sdpMLineIndex !== undefined &&
+        input.sdpMLineIndex !== null &&
+        (typeof input.sdpMLineIndex !== 'number' || !Number.isInteger(input.sdpMLineIndex))
+      ) {
+        return null;
+      }
+      return {
+        kind: 'ice',
+        sessionId,
+        candidate: input.candidate,
+        ...(input.sdpMid !== undefined ? { sdpMid: input.sdpMid } : {}),
+        ...(input.sdpMLineIndex !== undefined ? { sdpMLineIndex: input.sdpMLineIndex } : {}),
+      };
+    }
+    case 'downgrade': {
+      if (input.reason !== undefined && typeof input.reason !== 'string') return null;
+      return input.reason !== undefined
+        ? { kind: 'downgrade', sessionId, reason: input.reason.slice(0, 200) }
+        : { kind: 'downgrade', sessionId };
+    }
+    default:
+      return null;
+  }
+}
+
+/** Map normalized [0, 1] coordinates into display/window screen coordinates. */
+export function mapNormalizedToSourcePoint(
+  fx: number,
+  fy: number,
+  rect: SourceRect
+): { x: number; y: number } {
+  const maxX = rect.width > 1 ? rect.width - 1 : 0;
+  const maxY = rect.height > 1 ? rect.height - 1 : 0;
+  return {
+    x: Math.round(rect.x + clamp01(fx) * maxX),
+    y: Math.round(rect.y + clamp01(fy) * maxY),
+  };
+}
+
+/**
+ * Convert a client pointer coordinate inside an `object-fit: contain` stage into
+ * normalized `[0, 1]` coordinates over the actual rendered content box, stripping letterbox margins.
+ */
+export function clientPointToNormalizedContain(
+  clientX: number,
+  clientY: number,
+  container: ContainerRect,
+  contentWidth: number,
+  contentHeight: number
+): { fx: number; fy: number; inside: boolean } {
+  if (container.width <= 0 || container.height <= 0 || contentWidth <= 0 || contentHeight <= 0) {
+    return { fx: 0, fy: 0, inside: false };
+  }
+  const scale = Math.min(container.width / contentWidth, container.height / contentHeight);
+  const renderedWidth = contentWidth * scale;
+  const renderedHeight = contentHeight * scale;
+  const offsetX = (container.width - renderedWidth) / 2;
+  const offsetY = (container.height - renderedHeight) / 2;
+  const rawFx = (clientX - container.left - offsetX) / renderedWidth;
+  const rawFy = (clientY - container.top - offsetY) / renderedHeight;
+  const inside = rawFx >= 0 && rawFx <= 1 && rawFy >= 0 && rawFy <= 1;
+  return {
+    fx: clamp01(rawFx),
+    fy: clamp01(rawFy),
+    inside,
+  };
+}
+
+/** Convert normalized `[0, 1]` coordinates back into stage-local pixels inside `object-fit: contain`. */
+export function normalizedToContainPosition(
+  fx: number,
+  fy: number,
+  containerWidth: number,
+  containerHeight: number,
+  contentWidth: number,
+  contentHeight: number
+): { x: number; y: number } {
+  if (containerWidth <= 0 || containerHeight <= 0 || contentWidth <= 0 || contentHeight <= 0) {
+    return { x: 0, y: 0 };
+  }
+  const scale = Math.min(containerWidth / contentWidth, containerHeight / contentHeight);
+  const renderedWidth = contentWidth * scale;
+  const renderedHeight = contentHeight * scale;
+  const offsetX = (containerWidth - renderedWidth) / 2;
+  const offsetY = (containerHeight - renderedHeight) / 2;
+  return {
+    x: offsetX + clamp01(fx) * renderedWidth,
+    y: offsetY + clamp01(fy) * renderedHeight,
+  };
+}
+
+/** Scale source dimensions to fit inside maxWidth x maxHeight preserving aspect ratio. */
+export function fitAspectSize(
+  sourceWidth: number,
+  sourceHeight: number,
+  maxWidth: number,
+  maxHeight: number
+): { width: number; height: number } {
+  if (sourceWidth <= 0 || sourceHeight <= 0) {
+    return { width: Math.max(1, Math.round(maxWidth)), height: Math.max(1, Math.round(maxHeight)) };
+  }
+  const scale = Math.min(1, maxWidth / sourceWidth, maxHeight / sourceHeight);
+  return {
+    width: Math.max(1, Math.round(sourceWidth * scale)),
+    height: Math.max(1, Math.round(sourceHeight * scale)),
+  };
+}

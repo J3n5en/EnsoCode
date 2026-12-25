@@ -35,6 +35,8 @@ const SETTINGS_CHANGED_CHANNEL = 'settings:changed';
  */
 export const SECRETARY_COALESCE_MS = 400;
 const SECRETARY_STATE_CHANNEL = 'secretary:state-changed';
+/** 远程桌面 JPEG 帧：实时覆盖、断线即丢，不进保留窗口以免挤出聊天事件 */
+const REMOTE_SCREEN_FRAME_CHANNEL = 'remote-screen:frame';
 /** 最近发出的 resume 尾窗（按会话），供紧随其后的 resume 全量快照比对 */
 const MAX_RESUME_TAILS = 8;
 /** 与真实 webContents id（小整数）错开 */
@@ -95,6 +97,16 @@ export class RemoteSender extends EventEmitter {
   }
 
   send(channel: string, ...args: unknown[]): void {
+    if (channel === REMOTE_SCREEN_FRAME_CHANNEL) {
+      if (this.destroyed || this.suspended) return;
+      this.deliver({
+        type: 'rpc-event',
+        cid: this.cid,
+        ch: channel,
+        args: encodeRemoteValue(args),
+      });
+      return;
+    }
     if (channel === SETTINGS_CHANGED_CHANNEL && args.length === 0) {
       if (this.destroyed) return;
       this.settingsTimer ??= setTimeout(() => {

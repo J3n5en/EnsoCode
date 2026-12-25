@@ -1,0 +1,240 @@
+import { describe, expect, it } from 'vitest';
+import {
+  clamp01,
+  clientPointToNormalizedContain,
+  fitAspectSize,
+  mapNormalizedToSourcePoint,
+  normalizedToContainPosition,
+  parseRemoteScreenAck,
+  parseRemoteScreenInputCommand,
+  parseRemoteScreenSignal,
+  parseRemoteScreenStartOptions,
+  REMOTE_SCREEN_DEFAULTS,
+  REMOTE_SCREEN_LIMITS,
+} from './remoteScreen';
+
+describe('remoteScreen shared protocol', () => {
+  it('normalizes and bounds start options', () => {
+    expect(parseRemoteScreenStartOptions({})).toEqual({
+      sourceId: 'primary',
+      maxWidth: REMOTE_SCREEN_DEFAULTS.maxWidth,
+      maxHeight: REMOTE_SCREEN_DEFAULTS.maxHeight,
+      fps: REMOTE_SCREEN_DEFAULTS.fps,
+      quality: REMOTE_SCREEN_DEFAULTS.quality,
+      preferWebRtc: true,
+    });
+
+    expect(
+      parseRemoteScreenStartOptions({
+        sourceId: 'display:1',
+        maxWidth: 9999,
+        maxHeight: 100,
+        fps: 60,
+        quality: 10,
+        preferWebRtc: false,
+      })
+    ).toEqual({
+      sourceId: 'display:1',
+      maxWidth: REMOTE_SCREEN_LIMITS.maxWidth,
+      maxHeight: REMOTE_SCREEN_LIMITS.minHeight,
+      fps: REMOTE_SCREEN_LIMITS.maxFps,
+      quality: REMOTE_SCREEN_LIMITS.minQuality,
+      preferWebRtc: false,
+    });
+
+    expect(parseRemoteScreenStartOptions(null)).toBeNull();
+    expect(parseRemoteScreenStartOptions({ sourceId: '   ' })).toBeNull();
+    expect(parseRemoteScreenStartOptions({ preferWebRtc: 'yes' })).toBeNull();
+  });
+
+  it('validates ack payloads', () => {
+    expect(parseRemoteScreenAck('sess-1', 42)).toEqual({ sessionId: 'sess-1', seq: 42 });
+    expect(parseRemoteScreenAck('', 1)).toBeNull();
+    expect(parseRemoteScreenAck('sess-1', -1)).toBeNull();
+    expect(parseRemoteScreenAck('sess-1', 1.5)).toBeNull();
+  });
+
+  it('validates and clamps input commands', () => {
+    expect(parseRemoteScreenInputCommand({ kind: 'move', fx: 0.25, fy: 0.75 })).toEqual({
+      kind: 'move',
+      fx: 0.25,
+      fy: 0.75,
+    });
+    expect(
+      parseRemoteScreenInputCommand({
+        kind: 'tap',
+        fx: 1.4,
+        fy: -0.2,
+        modifiers: ['cmd', 'shift', 'cmd'],
+      })
+    ).toEqual({
+      kind: 'tap',
+      fx: 1,
+      fy: 0,
+      modifiers: ['cmd', 'shift'],
+    });
+    expect(
+      parseRemoteScreenInputCommand({
+        kind: 'doubleTap',
+        fx: 0.5,
+        fy: 0.5,
+      })
+    ).toEqual({ kind: 'doubleTap', fx: 0.5, fy: 0.5 });
+    expect(
+      parseRemoteScreenInputCommand({
+        kind: 'rightClick',
+        fx: 0.1,
+        fy: 0.9,
+      })
+    ).toEqual({ kind: 'rightClick', fx: 0.1, fy: 0.9 });
+    expect(
+      parseRemoteScreenInputCommand({
+        kind: 'drag',
+        fromFx: 0.1,
+        fromFy: 0.2,
+        toFx: 0.8,
+        toFy: 0.9,
+        points: [
+          { fx: 0.1, fy: 0.2 },
+          { fx: 0.45, fy: 0.55 },
+          { fx: 0.8, fy: 0.9 },
+        ],
+      })
+    ).toEqual({
+      kind: 'drag',
+      fromFx: 0.1,
+      fromFy: 0.2,
+      toFx: 0.8,
+      toFy: 0.9,
+      points: [
+        { fx: 0.1, fy: 0.2 },
+        { fx: 0.45, fy: 0.55 },
+        { fx: 0.8, fy: 0.9 },
+      ],
+    });
+    expect(
+      parseRemoteScreenInputCommand({ kind: 'scroll', fx: 0.5, fy: 0.5, dx: 0, dy: -5000 })
+    ).toEqual({
+      kind: 'scroll',
+      fx: 0.5,
+      fy: 0.5,
+      dx: 0,
+      dy: -2000,
+    });
+    expect(parseRemoteScreenInputCommand({ kind: 'text', text: '你好 hello' })).toEqual({
+      kind: 'text',
+      text: '你好 hello',
+    });
+    expect(
+      parseRemoteScreenInputCommand({ kind: 'key', key: 'Escape', modifiers: ['ctrl'] })
+    ).toEqual({
+      kind: 'key',
+      key: 'Escape',
+      modifiers: ['ctrl'],
+    });
+
+    // Reject malformed inputs
+    expect(parseRemoteScreenInputCommand({ kind: 'tap', fx: Number.NaN, fy: 0.5 })).toBeNull();
+    expect(
+      parseRemoteScreenInputCommand({ kind: 'tap', fx: 0.5, fy: 0.5, modifiers: ['bogus'] })
+    ).toBeNull();
+    expect(parseRemoteScreenInputCommand({ kind: 'text', text: '' })).toBeNull();
+    expect(parseRemoteScreenInputCommand({ kind: 'key', key: '   ' })).toBeNull();
+    expect(parseRemoteScreenInputCommand({ kind: 'unknown' })).toBeNull();
+  });
+
+  it('validates WebRTC signaling payloads', () => {
+    expect(
+      parseRemoteScreenSignal({
+        kind: 'request-offer',
+        sessionId: 's1',
+        iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+      })
+    ).toEqual({
+      kind: 'request-offer',
+      sessionId: 's1',
+      iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
+    });
+    expect(parseRemoteScreenSignal({ kind: 'answer', sessionId: 's1', sdp: 'v=0...' })).toEqual({
+      kind: 'answer',
+      sessionId: 's1',
+      sdp: 'v=0...',
+    });
+    expect(
+      parseRemoteScreenSignal({
+        kind: 'ice',
+        sessionId: 's1',
+        candidate: 'candidate:1 ...',
+        sdpMid: '0',
+        sdpMLineIndex: 0,
+      })
+    ).toEqual({
+      kind: 'ice',
+      sessionId: 's1',
+      candidate: 'candidate:1 ...',
+      sdpMid: '0',
+      sdpMLineIndex: 0,
+    });
+    expect(
+      parseRemoteScreenSignal({ kind: 'downgrade', sessionId: 's1', reason: 'ice-failed' })
+    ).toEqual({
+      kind: 'downgrade',
+      sessionId: 's1',
+      reason: 'ice-failed',
+    });
+
+    expect(parseRemoteScreenSignal({ kind: 'answer', sessionId: 's1', sdp: '' })).toBeNull();
+    expect(parseRemoteScreenSignal({ kind: 'ice', sessionId: '', candidate: 'x' })).toBeNull();
+    expect(
+      parseRemoteScreenSignal({
+        kind: 'request-offer',
+        sessionId: 's1',
+        iceServers: [{ urls: '' }],
+      })
+    ).toBeNull();
+  });
+
+  it('maps normalized coordinates into source rect including negative display origins', () => {
+    const rect = { x: -1920, y: 100, width: 1920, height: 1080 };
+    expect(mapNormalizedToSourcePoint(0, 0, rect)).toEqual({ x: -1920, y: 100 });
+    expect(mapNormalizedToSourcePoint(1, 1, rect)).toEqual({ x: -1, y: 1179 });
+    expect(mapNormalizedToSourcePoint(0.5, 0.5, rect)).toEqual({ x: -960, y: 640 });
+    expect(clamp01(Number.NaN)).toBe(0);
+  });
+
+  it('strips object-fit: contain letterbox margins accurately on vertical and horizontal letterboxing', () => {
+    // Portrait phone container (400x800) showing 16:9 desktop (1600x900)
+    // Scale = 400 / 1600 = 0.25 => rendered 400x225, top margin = (800 - 225) / 2 = 287.5
+    const portrait = { left: 0, top: 50, width: 400, height: 800 };
+    const topLeft = clientPointToNormalizedContain(0, 50 + 287.5, portrait, 1600, 900);
+    expect(topLeft.inside).toBe(true);
+    expect(topLeft.fx).toBeCloseTo(0, 5);
+    expect(topLeft.fy).toBeCloseTo(0, 5);
+
+    const center = clientPointToNormalizedContain(200, 50 + 400, portrait, 1600, 900);
+    expect(center.inside).toBe(true);
+    expect(center.fx).toBeCloseTo(0.5, 5);
+    expect(center.fy).toBeCloseTo(0.5, 5);
+
+    const inTopLetterbox = clientPointToNormalizedContain(200, 60, portrait, 1600, 900);
+    expect(inTopLetterbox.inside).toBe(false);
+    expect(inTopLetterbox.fy).toBe(0);
+
+    // Landscape container (1000x500) showing tall window (400x800)
+    // Scale = 500 / 800 = 0.625 => rendered 250x500, left margin = (1000 - 250) / 2 = 375
+    const landscape = { left: 10, top: 20, width: 1000, height: 500 };
+    const mid = clientPointToNormalizedContain(10 + 500, 20 + 250, landscape, 400, 800);
+    expect(mid.inside).toBe(true);
+    expect(mid.fx).toBeCloseTo(0.5, 5);
+    expect(mid.fy).toBeCloseTo(0.5, 5);
+
+    const roundTrip = normalizedToContainPosition(0.5, 0.5, 1000, 500, 400, 800);
+    expect(roundTrip.x).toBeCloseTo(500, 5);
+    expect(roundTrip.y).toBeCloseTo(250, 5);
+  });
+
+  it('scales aspect size without upscaling', () => {
+    expect(fitAspectSize(2560, 1440, 1280, 800)).toEqual({ width: 1280, height: 720 });
+    expect(fitAspectSize(800, 600, 1280, 800)).toEqual({ width: 800, height: 600 });
+  });
+});

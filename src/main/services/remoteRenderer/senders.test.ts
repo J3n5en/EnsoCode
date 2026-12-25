@@ -559,4 +559,26 @@ describe('RemoteSender rpc-batch', () => {
       vi.useRealTimers();
     }
   });
+
+  it('remote-screen:frame 直发且不占 retained 缓冲，挂起期间直接丢弃', () => {
+    const sent: HostToRemote[] = [];
+    const sender = new RemoteSender('p1', 'c1', 'main', (frame) => sent.push(frame));
+
+    sender.send('remote-screen:frame', { sessionId: 's1', seq: 1, data: 'AAAA' });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).toMatchObject({
+      type: 'rpc-event',
+      cid: 'c1',
+      ch: 'remote-screen:frame',
+    });
+    expect('seq' in sent[0]).toBe(false);
+    expect(sender.bufferedBytes).toBe(0);
+
+    sender.suspend();
+    sender.send('remote-screen:frame', { sessionId: 's1', seq: 2, data: 'BBBB' });
+    expect(sent).toHaveLength(1);
+    expect(sender.bufferedBytes).toBe(0);
+
+    sender.destroy();
+  });
 });
