@@ -836,7 +836,7 @@ function MarketListItem({
       </div>
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
-          <span className="truncate font-medium text-[13px] leading-4">{plugin.name}</span>
+          <span className="truncate font-medium text-[13px] leading-5">{plugin.name}</span>
           {plugin.tier === 'official' && (
             <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[10px] text-muted-foreground leading-none">
               {t('Official')}

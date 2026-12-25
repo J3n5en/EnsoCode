@@ -861,7 +861,7 @@ function InstalledPluginListItem({
       <span className="min-w-0 flex-1">
         <span
           className={cn(
-            'block truncate font-medium text-[13px] leading-4',
+            'block truncate font-medium text-[13px] leading-5',
             plugin.state === 'crashed' && 'text-destructive'
           )}
         >
