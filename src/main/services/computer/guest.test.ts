@@ -1034,3 +1034,71 @@ describe('被遮挡窗口的截图', () => {
     expect(visible.result.returnValue).not.toHaveProperty('hidden');
   });
 });
+
+describe('三态打字校验（landed / failed / unverifiable）', () => {
+  it('文本成功落入焦点输入框：返回 ok=true 与 verification=landed', async () => {
+    const backend = new FakeDesktopBackend();
+    backend.focusedInput = { ref: 'tf1', role: 'AXTextField', value: '', pid: 1 };
+    const { result } = await run(
+      `const w = await desktop.window('w1'); return await w.type('hello')`,
+      { backend }
+    );
+    expect(result.returnValue).toMatchObject({
+      ok: true,
+      chars: 5,
+      verification: 'landed',
+      ax: 'verified via AX',
+    });
+  });
+
+  it('后台非 key 窗口静默丢弃按键：返回 ok=false 与 verification=failed', async () => {
+    const backend = new FakeDesktopBackend();
+    backend.focusedInput = { ref: 'tf1', role: 'AXTextField', value: 'before', pid: 1 };
+    backend.dropTypedText = true;
+    const { result } = await run(
+      `const w = await desktop.window('w1'); return await w.type('dropped')`,
+      { backend }
+    );
+    expect(result.returnValue).toMatchObject({
+      ok: false,
+      chars: 7,
+      verification: 'failed',
+      ax: expect.stringMatching(/typing failed/i),
+    });
+  });
+
+  it('密码框或无法读取 AXValue 的控件：返回 ok=true 与 verification=unverifiable', async () => {
+    const backend = new FakeDesktopBackend();
+    backend.focusedInput = { ref: 'pw1', role: 'AXSecureTextField', pid: 1 };
+    backend.dropTypedText = true;
+    const { result } = await run(
+      `const w = await desktop.window('w1'); return await w.type('secret')`,
+      { backend }
+    );
+    expect(result.returnValue).toMatchObject({
+      ok: true,
+      chars: 6,
+      verification: 'unverifiable',
+      ax: expect.stringMatching(/unverifiable/i),
+    });
+  });
+
+  it('后端直接返回 verification（如 macOS 后台核验）：优先采用后端三态结果', async () => {
+    const backend = new FakeDesktopBackend();
+    backend.typeText = async () => ({
+      verification: {
+        status: 'failed',
+        reason: 'target window is not key',
+      },
+    });
+    const { result } = await run(
+      `const w = await desktop.window('w1'); return await w.type('abc')`,
+      { backend }
+    );
+    expect(result.returnValue).toMatchObject({
+      ok: false,
+      verification: 'failed',
+      verificationReason: 'target window is not key',
+    });
+  });
+});

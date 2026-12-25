@@ -27,6 +27,7 @@ import { resolveMacKey } from './macKey';
 import { pointerPlacement } from './pointerPlacement';
 import { isProtectedAuthText, PROTECTED_SETTING_MESSAGE } from './protectedSetting';
 import { normalizeScrollDelta } from './scrollDelta';
+import { type TypingProbeSnapshot, verifyTyping } from './typingVerification';
 import { matchWindow, resolveWindow } from './windowMatch';
 
 const require = createRequire(import.meta.url);
@@ -914,18 +915,72 @@ export async function runComputerGuest(input: {
         }
         case 'type': {
           const target = String(args.target ?? '');
+          const text = String(args.text ?? '');
+          const probeFocused = async (): Promise<TypingProbeSnapshot> => {
+            if (!input.backend.axFocusedForTarget) return { axAvailable: false, element: null };
+            try {
+              const element = await input.backend.axFocusedForTarget(target);
+              return { axAvailable: true, element };
+            } catch {
+              return { axAvailable: false, element: null };
+            }
+          };
+          let beforeProbe: TypingProbeSnapshot | undefined;
           const { delivery, outcome } = await deliver(
             args,
-            async (opts) => input.backend.typeText(target, String(args.text ?? ''), opts),
+            async (opts) => {
+              if (text.length > 0 && input.backend.axFocusedForTarget) {
+                beforeProbe = await probeFocused();
+              }
+              return input.backend.typeText(target, text, opts);
+            },
             target
           );
           await settle();
+          let verification =
+            outcome && typeof outcome === 'object' && outcome.verification
+              ? outcome.verification
+              : undefined;
+          if (!verification) {
+            if (text.length === 0) {
+              verification = { status: 'landed', reason: 'empty text' };
+            } else if (beforeProbe) {
+              const afterProbe = await probeFocused();
+              const targetWindow =
+                target && target !== 'desktop'
+                  ? (await input.backend.windows()).find((item) => item.id === target)
+                  : undefined;
+              const parsedWinId = targetWindow ? Number(targetWindow.id) : Number.NaN;
+              verification = verifyTyping({
+                text,
+                delivery,
+                before: beforeProbe,
+                after: afterProbe,
+                targetPid: targetWindow?.pid,
+                targetWindowId:
+                  Number.isInteger(parsedWinId) && parsedWinId > 0 ? parsedWinId : undefined,
+              });
+            } else {
+              verification = {
+                status: 'unverifiable',
+                reason: 'backend does not support AX typing verification',
+              };
+            }
+          }
+          const ok = verification.status !== 'failed';
           return {
-            ok: true,
-            target: String(args.target ?? ''),
-            chars: String(args.text ?? '').length,
+            ok,
+            target,
+            chars: text.length,
             delivery,
-            ax: 'no AX, assumed keystrokes delivered',
+            verification: verification.status,
+            verificationReason: verification.reason,
+            ax:
+              verification.status === 'landed'
+                ? 'verified via AX'
+                : verification.status === 'failed'
+                  ? `typing failed: ${verification.reason}`
+                  : `unverifiable: ${verification.reason}`,
             ...(outcome && typeof outcome === 'object' && outcome.note
               ? { note: outcome.note }
               : {}),

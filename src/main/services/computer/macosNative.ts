@@ -89,7 +89,7 @@ export interface MacosNative {
     query: { role?: string; title?: string; value?: string; description?: string; limit?: number }
   ): Promise<AxTreeNode[]>;
   axElementAt(x: number, y: number, pid?: number): Promise<AxTreeNode | null>;
-  axFocused(): Promise<AxTreeNode | null>;
+  axFocused(pid?: number): Promise<AxTreeNode | null>;
   axNode(handle: string): Promise<AxTreeNode>;
   axAttributes(handle: string): Promise<Array<[string, string]>>;
   axChildren(handle: string): Promise<AxTreeNode[]>;
@@ -1027,8 +1027,8 @@ async function load(): Promise<MacosNative | null> {
         ...(pid ? { pid } : {}),
       })) as AxTreeNode | null;
     },
-    async axFocused() {
-      return (await axCall({ op: 'focused' })) as AxTreeNode | null;
+    async axFocused(pid) {
+      return (await axCall({ op: 'focused', ...(pid ? { pid } : {}) })) as AxTreeNode | null;
     },
     async axNode(handle) {
       return (await axCall({ op: 'node', handle })) as AxTreeNode;

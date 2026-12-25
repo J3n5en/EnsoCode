@@ -12,6 +12,235 @@ export const APP_PROMPT_TIMEOUT_MS = 25_000;
 const BUNDLE_ID = /^[A-Za-z0-9][A-Za-z0-9.-]{0,254}$/u;
 const LAST_USED_WRITE_INTERVAL_MS = 60_000;
 
+export type SensitiveTargetCategory = 'system-security' | 'credential-store' | 'password-manager';
+
+export interface SensitiveTargetDenial {
+  category: SensitiveTargetCategory;
+  rule: string;
+  reason: string;
+}
+
+interface SensitiveTargetRule extends SensitiveTargetDenial {
+  bundleIds?: readonly string[];
+  bundleIdPrefixes?: readonly string[];
+  executables?: readonly string[];
+  executablePrefixes?: readonly string[];
+  pathSegments?: readonly string[];
+  names?: readonly string[];
+  namePrefixes?: readonly string[];
+}
+
+/**
+ * 不可绕过的敏感目标黑名单：即使开启 allowAll 或写入了名单文件也必须拒绝。
+ * 覆盖 macOS 系统设置、SecurityAgent、Keychain Access、Passwords、coreauthd/TCC 代理、
+ * 主流密码管理器，以及 Windows 对应组件（凭据管理器、UAC/consent、安全中心与密码管理器）。
+ */
+const SENSITIVE_TARGET_RULES: readonly SensitiveTargetRule[] = [
+  {
+    category: 'system-security',
+    rule: 'macos-system-settings',
+    reason: 'macOS System Settings / System Preferences is security-protected',
+    bundleIds: ['com.apple.systempreferences'],
+    bundleIdPrefixes: ['com.apple.preferences.'],
+    executables: ['system settings', 'system preferences', 'systempreferences'],
+    names: ['system settings', 'system preferences', '系统设置', '系统偏好设置'],
+  },
+  {
+    category: 'system-security',
+    rule: 'macos-security-agent',
+    reason: 'macOS SecurityAgent authentication dialog is security-protected',
+    bundleIds: [
+      'com.apple.securityagent',
+      'com.apple.security.authorizationhost',
+      'com.apple.security.authtrampoline',
+      'com.apple.ctkahp',
+    ],
+    executables: ['securityagent', 'authorizationhost', 'authtrampoline'],
+    pathSegments: ['/securityagent.app'],
+    names: ['securityagent', 'authorizationhost'],
+  },
+  {
+    category: 'system-security',
+    rule: 'macos-coreauth-tcc',
+    reason: 'macOS LocalAuthentication / coreauthd / TCC agent is security-protected',
+    bundleIds: ['com.apple.coreauthui', 'com.apple.localauthentication.uiagent', 'com.apple.tccd'],
+    bundleIdPrefixes: ['com.apple.localauthentication.'],
+    executables: ['coreauthd', 'coreauthui', 'tccd', 'localauthenticationuiagent'],
+    pathSegments: ['/localauthentication.framework/', '/coreauthui.app', '/tcc.framework/'],
+    names: ['coreauthd', 'coreauthui', 'tccd'],
+  },
+  {
+    category: 'credential-store',
+    rule: 'macos-keychain-access',
+    reason: 'macOS Keychain Access is a security-protected credential store',
+    bundleIds: ['com.apple.keychainaccess'],
+    executables: ['keychain access', 'keychainaccess'],
+    names: ['keychain access', '钥匙串访问'],
+  },
+  {
+    category: 'credential-store',
+    rule: 'macos-passwords',
+    reason: 'macOS Passwords is a security-protected credential store',
+    bundleIds: ['com.apple.passwords'],
+    executables: ['passwords'],
+    names: ['passwords', '密码'],
+  },
+  {
+    category: 'system-security',
+    rule: 'windows-uac-security',
+    reason: 'Windows UAC / Security authentication UI is security-protected',
+    executables: ['consent', 'credentialuibroker', 'sechealthui', 'logonui', 'winlogon', 'lsass'],
+    names: [
+      'user account control',
+      '用户账户控制',
+      '用户帐户控制',
+      'windows security',
+      'windows 安全中心',
+    ],
+  },
+  {
+    category: 'credential-store',
+    rule: 'windows-credential-manager',
+    reason: 'Windows Credential Manager is a security-protected credential store',
+    executables: ['credwiz', 'vaultcmd'],
+    names: ['credential manager', 'windows credential manager', '凭据管理器'],
+  },
+  {
+    category: 'password-manager',
+    rule: 'password-manager-1password',
+    reason: '1Password is a security-protected password manager',
+    bundleIds: ['com.1password'],
+    bundleIdPrefixes: ['com.1password.', 'com.agilebits.onepassword'],
+    executablePrefixes: ['1password'],
+    namePrefixes: ['1password'],
+  },
+  {
+    category: 'password-manager',
+    rule: 'password-manager-bitwarden',
+    reason: 'Bitwarden is a security-protected password manager',
+    bundleIds: ['com.bitwarden'],
+    bundleIdPrefixes: ['com.bitwarden.'],
+    executables: ['bitwarden'],
+    names: ['bitwarden'],
+  },
+  {
+    category: 'password-manager',
+    rule: 'password-manager-keepassxc',
+    reason: 'KeePassXC / KeePass is a security-protected password manager',
+    bundleIds: ['org.keepassxc.keepassxc', 'org.keepassx.keepassx'],
+    bundleIdPrefixes: ['org.keepassxc.', 'org.keepassx.'],
+    executables: ['keepassxc', 'keepass', 'keepass2', 'keepassx'],
+    names: ['keepassxc', 'keepass', 'keepassx'],
+  },
+  {
+    category: 'password-manager',
+    rule: 'password-manager-dashlane',
+    reason: 'Dashlane is a security-protected password manager',
+    bundleIds: ['com.dashlane'],
+    bundleIdPrefixes: ['com.dashlane.'],
+    executables: ['dashlane'],
+    names: ['dashlane'],
+  },
+  {
+    category: 'password-manager',
+    rule: 'password-manager-lastpass',
+    reason: 'LastPass is a security-protected password manager',
+    bundleIds: ['com.lastpass'],
+    bundleIdPrefixes: ['com.lastpass.'],
+    executables: ['lastpass'],
+    names: ['lastpass'],
+  },
+  {
+    category: 'password-manager',
+    rule: 'password-manager-enpass',
+    reason: 'Enpass is a security-protected password manager',
+    bundleIds: ['in.sinew.enpass'],
+    bundleIdPrefixes: ['in.sinew.enpass'],
+    executables: ['enpass'],
+    names: ['enpass'],
+  },
+  {
+    category: 'password-manager',
+    rule: 'password-manager-proton-pass',
+    reason: 'Proton Pass is a security-protected password manager',
+    bundleIds: ['me.proton.pass', 'ch.protonmail.pass'],
+    bundleIdPrefixes: ['me.proton.pass.', 'ch.protonmail.pass.'],
+    executables: ['proton pass', 'protonpass'],
+    names: ['proton pass', 'protonpass'],
+  },
+  {
+    category: 'password-manager',
+    rule: 'password-manager-nordpass',
+    reason: 'NordPass is a security-protected password manager',
+    bundleIds: ['com.nordpass'],
+    bundleIdPrefixes: ['com.nordpass.'],
+    executables: ['nordpass'],
+    names: ['nordpass'],
+  },
+];
+
+function extractExecutableBase(rawPath: string): string {
+  if (!rawPath) return '';
+  const segments = rawPath.split(/[\\/]/u).filter(Boolean);
+  const last = segments.at(-1) ?? '';
+  return last
+    .replace(/\.(?:app|exe)$/iu, '')
+    .trim()
+    .toLowerCase();
+}
+
+export function matchSensitiveTarget(
+  app: Pick<ComputerAppIdentity, 'bundleId' | 'name' | 'path'>
+): SensitiveTargetDenial | null {
+  const bundleId = app.bundleId.trim().toLowerCase();
+  const name = app.name.trim().toLowerCase();
+  const normalizedPath = app.path.trim().replaceAll('\\', '/').toLowerCase();
+  const executable = extractExecutableBase(app.path);
+
+  for (const rule of SENSITIVE_TARGET_RULES) {
+    const matched =
+      (bundleId !== '' &&
+        (rule.bundleIds?.includes(bundleId) ||
+          rule.bundleIdPrefixes?.some((prefix) => bundleId.startsWith(prefix)))) ||
+      (executable !== '' &&
+        (rule.executables?.includes(executable) ||
+          rule.executablePrefixes?.some((prefix) => executable.startsWith(prefix)))) ||
+      (normalizedPath !== '' &&
+        rule.pathSegments?.some((segment) => normalizedPath.includes(segment))) ||
+      (name !== '' &&
+        (rule.names?.includes(name) ||
+          rule.namePrefixes?.some((prefix) => name.startsWith(prefix))));
+    if (matched) {
+      return { category: rule.category, rule: rule.rule, reason: rule.reason };
+    }
+  }
+  return null;
+}
+
+export function isSensitiveTarget(
+  app: Pick<ComputerAppIdentity, 'bundleId' | 'name' | 'path'>
+): boolean {
+  return matchSensitiveTarget(app) !== null;
+}
+
+export class SensitiveTargetError extends ComputerError {
+  readonly category: SensitiveTargetCategory;
+  readonly rule: string;
+  readonly target: ComputerAppIdentity;
+
+  constructor(app: ComputerAppIdentity, denial: SensitiveTargetDenial) {
+    super(
+      'app-blocked',
+      `Blocked computer control of ${app.name}: ${denial.reason} [${denial.category}/${denial.rule}]. Security-protected targets cannot be automated even when allowAll is enabled.`,
+      'never'
+    );
+    this.name = 'SensitiveTargetError';
+    this.category = denial.category;
+    this.rule = denial.rule;
+    this.target = { bundleId: app.bundleId, name: app.name, path: app.path };
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
@@ -141,6 +370,8 @@ export class AppAuthorizer {
     app: ComputerAppIdentity,
     signal: AbortSignal = new AbortController().signal
   ): Promise<void> {
+    const blocked = matchSensitiveTarget(app);
+    if (blocked) throw new SensitiveTargetError(app, blocked);
     if (this.deps.allowAll?.()) return;
     const key = appIdentityKey(app);
     const listed = this.allowed(app);

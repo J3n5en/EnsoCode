@@ -11,7 +11,11 @@ import type {
 import type { ComputerOp } from '@shared/types/agent';
 import { readSettings } from '../ipc/settings';
 import { promptComputerAppAccess } from './computer/appApprovalPrompt';
-import { AppAuthorizer } from './computer/appAuthorization';
+import {
+  AppAuthorizer,
+  matchSensitiveTarget,
+  SensitiveTargetError,
+} from './computer/appAuthorization';
 import { createAppPreview } from './computer/appPreview';
 import type { DesktopBackend } from './computer/backend';
 import {
@@ -32,6 +36,13 @@ const DEFAULT_LEASE_WAIT_MS = 20_000;
 /** 真实键鼠只有一套：前台接管独占这把锁 */
 const FOREGROUND_LEASE = 'fg';
 const AX_WRITE_LEASE = 'ax-write';
+/** Windows 系统宿主进程：Credential Manager / Windows Security 可能承载于这些窗口外壳内 */
+const WINDOWS_HOST_APPS = new Set([
+  'explorer',
+  'control',
+  'applicationframehost',
+  'systemsettings',
+]);
 const YIELD_MESSAGE =
   'The user took over the desktop (Esc or physical input). Stop and ask the user before using computer again.';
 
@@ -188,6 +199,8 @@ export class ComputerHost {
         const labels: Record<string, string> = { [FOREGROUND_LEASE]: 'the mouse and keyboard' };
         if (request.delivery === 'foreground') keys.push(FOREGROUND_LEASE);
         if (app) {
+          const blocked = matchSensitiveTarget(app);
+          if (blocked) throw new SensitiveTargetError(app, blocked);
           await this.authorizer?.authorize(sessionId, app, controller.signal);
           const key = `app:${app.pid}`;
           keys.push(key);
@@ -197,6 +210,21 @@ export class ComputerHost {
           keys.push(AX_WRITE_LEASE);
           labels[AX_WRITE_LEASE] = 'accessibility actions';
         } else if (!desktop && request.target) {
+          const targetWindow = (await backend.windows()).find((item) => item.id === request.target);
+          if (targetWindow) {
+            const candidate = { bundleId: '', name: targetWindow.app, path: '' };
+            const blocked =
+              matchSensitiveTarget(candidate) ??
+              (WINDOWS_HOST_APPS.has(targetWindow.app.trim().toLowerCase())
+                ? matchSensitiveTarget({ bundleId: '', name: targetWindow.title, path: '' })
+                : null);
+            if (blocked) {
+              throw new SensitiveTargetError(
+                { bundleId: '', name: targetWindow.app || targetWindow.title, path: '' },
+                blocked
+              );
+            }
+          }
           const key = `win:${request.target}`;
           keys.push(key);
           labels[key] = `window ${request.target}`;

@@ -686,16 +686,26 @@ async function load(): Promise<AxJobBridge> {
       }
       return withSystemWide(hit);
     },
-    async focused() {
-      return withSystemWide((sys) => {
-        const { value } = copyAttr(sys, 'AXFocusedUIElement');
+    async focused(pid) {
+      const readFocused = (root: unknown, scope: string) => {
+        const { value } = copyAttr(root, 'AXFocusedUIElement');
         if (!value) return null;
         try {
-          return describeNew(value, handles.begin(AX_DESKTOP_SCOPE));
+          const owner = elementPid(value);
+          const windowId = elementWindowId(value);
+          return {
+            ...describeNew(value, handles.begin(scope)),
+            ...(owner ? { pid: owner } : {}),
+            ...(windowId ? { windowId } : {}),
+          };
         } finally {
           CFRelease(value);
         }
-      });
+      };
+      if (typeof pid === 'number' && pid > 0) {
+        return withApp(pid, async (app) => readFocused(app, `probe-focused:${pid}`));
+      }
+      return withSystemWide((sys) => readFocused(sys, AX_DESKTOP_SCOPE));
     },
     async node(handle) {
       const element = handles.get(handle);

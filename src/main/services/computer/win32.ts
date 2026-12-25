@@ -16,7 +16,14 @@ import {
 import { withAxErrors } from './axErrors';
 import { axPressFallbackMessage, isAxPressUnsupported } from './axJob';
 import { AX_SNAPSHOT_DEFAULT_DEPTH } from './axWalkBudget';
-import type { AxSnapshotOptions, CaptureBytes, DesktopBackend, PointerOptions } from './backend';
+import type {
+  AxSnapshotOptions,
+  CaptureBytes,
+  DesktopBackend,
+  InputOutcome,
+  PointerOptions,
+} from './backend';
+import { type TypingProbeSnapshot, verifyTyping } from './typingVerification';
 import { loadWin32Native, type Win32Native } from './win32Native';
 import { findCapturerWindowSource, thumbnailCropForWindow } from './windowSource';
 import { resolveWinLaunch, resolveWinSettingsPane } from './winLaunch';
@@ -222,11 +229,47 @@ export class WindowsDesktopBackend implements DesktopBackend {
     await (await this.requireNative()).scroll(screenX, screenY, dx, dy);
   }
 
-  async typeText(_target: string, text: string, opts?: PointerOptions) {
+  private async probeFocusedForTyping(
+    native: Win32Native,
+    probePid = 1
+  ): Promise<TypingProbeSnapshot> {
+    try {
+      const element = await native.axFocused(probePid);
+      return { axAvailable: true, element };
+    } catch {
+      return { axAvailable: false, element: null };
+    }
+  }
+
+  async typeText(target: string, text: string, opts?: PointerOptions): Promise<InputOutcome> {
     if ((opts?.delivery ?? 'background') === 'background') {
       throw new BackgroundUnavailableError('Windows typing cannot run in background');
     }
-    await (await this.requireNative()).typeText(text);
+    const native = await this.requireNative();
+    const window =
+      target !== 'desktop' ? (await this.windows()).find((item) => item.id === target) : undefined;
+    const targetPid = window?.pid;
+    const before =
+      text.length > 0
+        ? await this.probeFocusedForTyping(native, targetPid ?? 1)
+        : { axAvailable: true, element: null };
+    await native.typeText(text);
+    if (text.length > 0) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const after =
+      text.length > 0
+        ? await this.probeFocusedForTyping(native, targetPid ?? 1)
+        : { axAvailable: true, element: null };
+    return {
+      verification: verifyTyping({
+        text,
+        delivery: 'foreground',
+        before,
+        after,
+        targetPid,
+      }),
+    };
   }
 
   async keyChord(_target: string, keys: string[], opts?: PointerOptions) {

@@ -181,11 +181,12 @@ export function createWinUiaBridge(raw: WinUiaRaw): AxJobBridge {
         raw.release(el);
       }
     },
-    async focused() {
+    async focused(pid) {
       const el = raw.focused();
       if (!el) return null;
+      const scope = typeof pid === 'number' && pid > 0 ? `probe-focused:${pid}` : AX_DESKTOP_SCOPE;
       try {
-        return describeNew(el, handles.begin(AX_DESKTOP_SCOPE));
+        return describeNew(el, handles.begin(scope));
       } finally {
         raw.release(el);
       }
