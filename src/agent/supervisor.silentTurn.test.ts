@@ -414,6 +414,55 @@ describe('SessionSupervisor terminal turn handling', () => {
     }
   );
 
+  it('unfinishedOnly retry：父会话崩溃时截断的在途 toolUse 补崩溃桩结果再续跑', async () => {
+    const { supervisor, parentSession } = await spawn();
+    const appended: unknown[] = [];
+    let continued = false;
+    const toolAssistant = {
+      role: 'assistant',
+      content: [{ type: 'toolCall', id: 'tc-crash', name: 'bash', arguments: {} }],
+      stopReason: 'toolUse',
+    };
+    parentSession.messages.push(
+      { role: 'user', content: [{ type: 'text', text: 'run build' }] },
+      toolAssistant
+    );
+    Object.assign(mocks.managers[0]!, {
+      appendMessage: vi.fn((message: Record<string, unknown>) => {
+        appended.push(message);
+        parentSession.messages.push(message);
+      }),
+      buildSessionProjection: vi.fn(() => ({
+        entries: parentSession.messages.map((message, index) => ({
+          sourceEntry: { type: 'message', id: `m${index}`, message },
+          messages: [message],
+        })),
+      })),
+      appendContextEdit: vi.fn(),
+    });
+    Object.assign(parentSession, {
+      refreshContext: vi.fn(),
+      _startRun: vi.fn(async () => {
+        continued = true;
+      }),
+      _prepareRun: vi.fn(),
+    });
+
+    supervisor.handleCommand({ type: 'retry', identity: parent, unfinishedOnly: true });
+    for (let i = 0; i < 10 && !continued; i++) await settle();
+
+    expect(continued).toBe(true);
+    expect(appended).toHaveLength(1);
+    expect(appended[0]).toMatchObject({
+      role: 'toolResult',
+      toolCallId: 'tc-crash',
+      toolName: 'bash',
+      isError: true,
+    });
+    expect(JSON.stringify(appended[0])).toContain('result is unknown due to crash');
+    await supervisor.shutdown();
+  });
+
   it('会话已不在 worker 时 retry 按 parent-rejected 回流，不静默丢弃', async () => {
     const { events, supervisor } = await spawn();
     const ghost = { sessionId: 'ghost', generation: '22222222-2222-4222-8222-222222222222' };

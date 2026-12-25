@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyUpstreamError,
+  isRegularSessionQuotaWaitable,
   nextPendingRetryDelayMs,
+  nextRegularQuotaRetryAt,
   nextUpstreamRetryAt,
   PENDING_DISPATCH_MAX_RETRIES,
+  QUOTA_BACKOFF_MS,
+  QUOTA_DEFAULT_BACKOFF_MS,
+  QUOTA_EXPLICIT_RESET_MAX_WINDOW_MS,
   QUOTA_MAX_WINDOW_MS,
+  QUOTA_RESET_BUFFER_MS,
   QUOTA_RETRY_INTERVAL_MS,
+  sessionUpstreamContinuationText,
   TRANSIENT_BACKOFF_MS,
   TRANSIENT_MAX_WINDOW_MS,
 } from './upstreamRecovery';
@@ -100,6 +107,35 @@ describe('classifyUpstreamError', () => {
     );
     expect(rel.kind).toBe('quota');
     expect(rel.resetAt).toBe(now + 2 * HOUR);
+
+    const zhRel = classifyUpstreamError({ error: '配额已用尽，请于 2小时后 重试' }, now);
+    expect(zhRel.kind).toBe('quota');
+    expect(zhRel.resetAt).toBe(now + 2 * HOUR);
+  });
+
+  it('识别中文配额/限流错误文案为 quota，并支持普通会话自动等待判定', () => {
+    for (const error of [
+      '余额不足，请充值后重试',
+      '当前账号额度已用完',
+      '本月配额已用尽',
+      '请求超出配额限制',
+      '请求过于频繁，请稍后再试',
+    ]) {
+      const classified = classifyUpstreamError({ error });
+      expect(classified.kind, error).toBe('quota');
+      expect(isRegularSessionQuotaWaitable({ error }), error).toBe(true);
+    }
+
+    expect(isRegularSessionQuotaWaitable({ statusCode: 429, error: 'Rate limit exceeded' })).toBe(
+      true
+    );
+    expect(isRegularSessionQuotaWaitable({ statusCode: 500, error: 'Internal server error' })).toBe(
+      false
+    );
+    expect(isRegularSessionQuotaWaitable({ statusCode: 401, error: 'Invalid API key' })).toBe(
+      false
+    );
+    expect(sessionUpstreamContinuationText()).toContain('<upstream-continuation>');
   });
 
   it('classifies real 403 IP recorded, 401 auth, 404 model, and 400 param errors as permanent with actionable hints', () => {
@@ -256,24 +292,54 @@ describe('nextUpstreamRetryAt', () => {
     ).toBeNull();
   });
 
-  it('uses 30-minute probes or provider resetAt (+1m) for quota errors up to 24-hour window', () => {
+  it('uses progressive backoff without resetAt and +30s buffer up to 35 days with explicit resetAt', () => {
     const since = 1_700_000_000_000;
+    const DAY = 24 * HOUR;
     expect(QUOTA_RETRY_INTERVAL_MS).toBe(30 * MIN);
+    expect(QUOTA_DEFAULT_BACKOFF_MS).toEqual([30 * MIN, 45 * MIN, 60 * MIN]);
+    expect(QUOTA_BACKOFF_MS).toEqual([5 * MIN, 15 * MIN, 45 * MIN]);
+    expect(QUOTA_RESET_BUFFER_MS).toBe(30_000);
     expect(QUOTA_MAX_WINDOW_MS).toBe(24 * HOUR);
+    expect(QUOTA_EXPLICIT_RESET_MAX_WINDOW_MS).toBe(35 * DAY);
 
+    // 默认渐进退避：首探 30m，随后 45m / 60m
     expect(nextUpstreamRetryAt({ kind: 'quota', attempt: 1, since, now: since })).toBe(
       since + 30 * MIN
     );
-    // 如果 provider 给了 3 小时后的 resetAt，直接等到 resetAt + 1m
+    expect(nextUpstreamRetryAt({ kind: 'quota', attempt: 2, since, now: since })).toBe(
+      since + 45 * MIN
+    );
+    expect(nextUpstreamRetryAt({ kind: 'quota', attempt: 3, since, now: since })).toBe(
+      since + 60 * MIN
+    );
+    // 普通会话配额渐进退避：5m / 15m / 45m
+    expect(nextRegularQuotaRetryAt({ attempt: 1, since, now: since })).toBe(since + 5 * MIN);
+    expect(nextRegularQuotaRetryAt({ attempt: 2, since, now: since })).toBe(since + 15 * MIN);
+    expect(nextRegularQuotaRetryAt({ attempt: 3, since, now: since })).toBe(since + 45 * MIN);
+    expect(nextRegularQuotaRetryAt({ attempt: 7, since, now: since })).toBe(since + 45 * MIN);
+    // 显式 resetAt（3 小时后）：等到 resetAt + 30s
     const resetAt = since + 3 * HOUR;
     expect(nextUpstreamRetryAt({ kind: 'quota', attempt: 1, since, now: since, resetAt })).toBe(
-      resetAt + MIN
+      resetAt + 30_000
     );
-    // resetAt 已过期则回退 30 分钟
+    // 显式周/月配额重置时间超过 24h（例如 14 天后）：突破 24h 限制，最长支持 35 天
+    const weeklyReset = since + 14 * DAY;
+    expect(
+      nextUpstreamRetryAt({ kind: 'quota', attempt: 1, since, now: since, resetAt: weeklyReset })
+    ).toBe(weeklyReset + 30_000);
+    // 超过 35 天安全上限则放弃等待
+    const tooFarReset = since + 36 * DAY;
+    expect(
+      nextUpstreamRetryAt({ kind: 'quota', attempt: 1, since, now: since, resetAt: tooFarReset })
+    ).toBeNull();
+    // resetAt 已过期则回退到渐进退避（attempt=2 -> 45m / 普通会话 15m）
     expect(
       nextUpstreamRetryAt({ kind: 'quota', attempt: 2, since, now: resetAt + 2 * MIN, resetAt })
-    ).toBe(resetAt + 32 * MIN);
-    // 超过 24 小时总上限返回 null
+    ).toBe(resetAt + 47 * MIN);
+    expect(nextRegularQuotaRetryAt({ attempt: 2, since, now: resetAt + 2 * MIN, resetAt })).toBe(
+      resetAt + 17 * MIN
+    );
+    // 无 resetAt 超过 24 小时总上限返回 null
     expect(
       nextUpstreamRetryAt({ kind: 'quota', attempt: 50, since, now: since + 24 * HOUR })
     ).toBeNull();
