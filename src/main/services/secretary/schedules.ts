@@ -14,6 +14,7 @@ import type {
 import { appendAudit } from './audit';
 import { notifySecretaryChanged } from './dispatch';
 import { followDepsFor, recordPhoneFollow } from './following';
+import { appendNoOutputInstruction } from './patrol';
 import type { SecretaryContext } from './secretaries';
 import { SecretaryStore } from './store';
 import { buildTodoDuePrompt } from './todoSweep';
@@ -152,6 +153,11 @@ export function nextRunAt(schedule: SecretarySchedule, now = Date.now()): number
   return nextRun(cron, schedule.lastFiredAt ?? schedule.createdAt);
 }
 
+/** 用户可读的定时摘要（供手机关注推送展示，不含模型提示指令） */
+export function scheduleContactLabel(schedule: Pick<SecretarySchedule, 'name' | 'prompt'>): string {
+  return `${schedule.name}：${schedule.prompt}`;
+}
+
 function scheduleUpdate(schedule: SecretarySchedule, now: number): SecretaryUpdate {
   const secretaryConversationId = ownedConversation(schedule.secretaryConversationId);
   return {
@@ -159,7 +165,7 @@ function scheduleUpdate(schedule: SecretarySchedule, now: number): SecretaryUpda
     at: now,
     kind: 'schedule',
     scheduleId: schedule.id,
-    text: `${schedule.name}：${schedule.prompt}`,
+    text: appendNoOutputInstruction(scheduleContactLabel(schedule)),
     ...(secretaryConversationId ? { secretaryConversationId } : {}),
   };
 }

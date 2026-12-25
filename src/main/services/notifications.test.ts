@@ -80,8 +80,10 @@ import type { HostToRemote } from '@enso/pair';
 import {
   maybeNotify,
   maybeNotifyBot,
+  notifyBotChat,
   notifyFromNode,
   notifyPlugin,
+  notifySecretary,
   setApprovalNotificationActionHandler,
   setLocalLayerVisible,
   setViewedSession,
@@ -685,5 +687,92 @@ describe('actionable approval notifications & stale token rejection', () => {
     );
     botNotice.emit('action', { actionIndex: 0 }, 0);
     expect(respondApproval).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [
+      'secretary schedule',
+      '<secretary-schedule>\n- [schedule] 巡检：检查状态\n</secretary-schedule>',
+      '(no output)',
+    ],
+    [
+      'session updates',
+      '<session-updates>\n- [stalled session:c1] 自动巡检\n</session-updates>',
+      '**无输出。**',
+    ],
+    ['bot routine', '<routine title="Daily check">Check CI status</routine>', '「出力なし。」'],
+    [
+      'bot routine with notes',
+      '<notes-updated>v2</notes-updated>\n\n<routine title="Health">Check disk</routine>',
+      'Nothing to report.',
+    ],
+  ])(
+    'suppresses completion notification for %s with no-output sentinel',
+    (_label, userText, assistantText) => {
+      maybeNotify({
+        type: 'turn-completed',
+        identity,
+        seq: 10,
+        turnId: 't-bg',
+        digest: { firstUserText: '', userText, assistantText },
+      } as unknown as RendererAgentEvent);
+      expect(notifications).toHaveLength(0);
+    }
+  );
+
+  it('does not suppress completion notification for substantive background replies or user turns', () => {
+    maybeNotify({
+      type: 'turn-completed',
+      identity,
+      seq: 11,
+      turnId: 't-real',
+      digest: {
+        firstUserText: '',
+        userText: '<secretary-schedule>\n- [schedule] 巡检\n</secretary-schedule>',
+        assistantText: '无输出，但是磁盘快满了',
+      },
+    } as unknown as RendererAgentEvent);
+    maybeNotify({
+      type: 'turn-completed',
+      identity,
+      seq: 12,
+      turnId: 't-user',
+      digest: {
+        firstUserText: '帮我查一下',
+        userText: '帮我查一下',
+        assistantText: '(no output)',
+      },
+    } as unknown as RendererAgentEvent);
+    expect(notifications).toHaveLength(2);
+  });
+
+  it('notifies when an ordinary session answers a finished background task with "no output"', () => {
+    maybeNotify({
+      type: 'turn-completed',
+      identity,
+      seq: 13,
+      turnId: 't-task',
+      digest: {
+        firstUserText: '跑一下脚本',
+        userText: '<agent-notification>\nBackground task finished.\n</agent-notification>',
+        assistantText: '无输出。',
+      },
+    } as unknown as RendererAgentEvent);
+    expect(notifications).toHaveLength(1);
+  });
+
+  it('delivers a bot reply to the user even when it reads like the sentinel', async () => {
+    await notifyBotChat('chat-1', () => ({ title: 'Alice · Replied', body: '(no output)' }));
+    expect(notifications).toHaveLength(1);
+  });
+
+  it('suppresses notifySecretary for the sentinel and notifyBotChat for [skip]', async () => {
+    await notifySecretary(() => ({ title: '秘书', body: '（無輸出。）' }));
+    await notifyBotChat('chat-1', () => ({ title: 'Alice · Replied', body: '[skip]' }));
+    expect(notifications).toHaveLength(0);
+
+    await notifySecretary(() => ({ title: '秘书', body: '无输出，但是磁盘快满了' }));
+    await notifyBotChat('chat-1', () => ({ title: 'Alice · Replied', body: 'CI failed on main' }));
+    expect(notifications).toHaveLength(2);
   });
 });

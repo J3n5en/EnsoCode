@@ -11,7 +11,12 @@ import {
 import type { ApprovalRequestInfo } from '@shared/types/agent';
 import { describe, expect, it, vi } from 'vitest';
 import { ApprovalGate, withApproval } from './approval';
-import { createSubmitPlanTool, PlanController, withPlanGate } from './planMode';
+import {
+  createSubmitPlanTool,
+  PlanController,
+  planDocToGraphInput,
+  withPlanGate,
+} from './planMode';
 
 const planning: PlanState = { active: true, resolutions: {} };
 const reviewing: PlanState = {
@@ -348,5 +353,47 @@ describe('PlanController', () => {
       idle.controller.turnSettled();
       expect(idle.entries).toHaveLength(2);
     });
+  });
+});
+
+describe('plan_graph & distill_asset plan gate + bridge', () => {
+  it('规划期间只允许 plan_graph 只读操作和 distill_asset 预览，禁止落盘修改', async () => {
+    const { run } = setup(planning);
+    const planGraphTool = tool('plan_graph');
+    await run(planGraphTool, { action: 'list' });
+    await run(planGraphTool, { action: 'status', plan_id: 'p1' });
+    await run(planGraphTool, { action: 'ready', plan_id: 'p1' });
+    expect(planGraphTool.execute).toHaveBeenCalledTimes(3);
+    for (const action of ['create', 'claim', 'submit', 'review']) {
+      await expect(run(planGraphTool, { action, plan_id: 'p1' })).rejects.toThrow(
+        /Plan mode is active/
+      );
+    }
+
+    const distillTool = tool('distill_asset');
+    await run(distillTool, { target: 'skill', save: false });
+    expect(distillTool.execute).toHaveBeenCalledTimes(1);
+    await expect(run(distillTool, { target: 'skill', save: true })).rejects.toThrow(
+      /Plan mode is active/
+    );
+  });
+
+  it('planDocToGraphInput 将有序 Markdown 计划转为顺序 DAG 输入', () => {
+    const input = planDocToGraphInput(
+      {
+        planId: 'Plan 01',
+        title: 'Ship Plan Graph',
+        text: '# Steps\n1. Create store\n2. Add tool\n3. Run verification',
+      },
+      { reviewGate: true }
+    );
+    expect(input.planId).toBe('plan-01');
+    expect(
+      input.blocks.map((b) => ({ id: b.id, dependsOn: b.dependsOn, reviewGate: b.reviewGate }))
+    ).toEqual([
+      { id: 'step-1', dependsOn: [], reviewGate: true },
+      { id: 'step-2', dependsOn: ['step-1'], reviewGate: true },
+      { id: 'step-3', dependsOn: ['step-2'], reviewGate: true },
+    ]);
   });
 });

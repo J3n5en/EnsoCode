@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { isNoUsableModelError, NO_USABLE_MODEL_ERROR } from '@shared/defaultModel';
+import { isNoOutputReply } from '@shared/noOutputSentinel';
 import { describeForwardedImages, type ForwardedImage } from '@shared/secretary/attachments';
 import {
   botCommands,
@@ -80,6 +81,7 @@ import type {
 } from '@shared/types/secretary';
 import { type FollowedTask, type FollowingPort, followingViews } from '../following';
 import type { SavedInboundImage } from '../inboundImages';
+import { formatNoOutputAuditDetail } from '../patrol';
 import type {
   RemoteApprovalAction,
   RemoteApprovalCard,
@@ -1690,6 +1692,10 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
     this.prunePhoneChain(conversationId);
     const body = text.trim();
     if (!body) return;
+    if (options?.delivery === true && fromPhone.length === 0 && isNoOutputReply(body)) {
+      this.audit('contact_reply_suppressed', true, formatNoOutputAuditDetail(), conversationId);
+      return;
+    }
     const origin = uniquePeers([...fromPhone, ...chained]).filter((peer) =>
       this.active(peer.channelId)
     );

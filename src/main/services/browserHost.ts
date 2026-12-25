@@ -65,16 +65,20 @@ import { mergeBrowserSearchTabs } from '@shared/searchAnything';
 import type { BrowserOp } from '@shared/types/agent';
 import type {
   BrowserClearKind,
+  BrowserCookieImportRequest,
+  BrowserCookieImportResult,
   BrowserDesignModeEvent,
   BrowserDesignMoveDirection,
   BrowserOpenPinResult,
   BrowserSelectionDescription,
   BrowserTabState,
+  LocalBrowserCookieSource,
 } from '@shared/types/browser';
 import type { BrowserWindow, Session, WebContents } from 'electron';
 import { app, session, WebContentsView } from 'electron';
 import { getWorkbenchView, raiseWindowCover } from '../windows/createAppWindow';
 import { pinnedWorkbenchBounds } from '../windows/win32Restore';
+import { discoverLocalBrowserCookieSources, importDomainCookies } from './browserCookieImport';
 import { assertBrowserUrl, resolveLocalCwdForBrowser } from './browserFileRoot';
 import { isBrowserPartition, partitionName } from './browserPartition';
 import type { BrowserLiveHostAdapter, BrowserLiveTabTarget } from './browserScreencast';
@@ -85,6 +89,15 @@ import {
   BrowserTabClaims,
   browserTabBusyMessage,
 } from './browserTabClaims';
+import {
+  BrowserTabSleepManager,
+  type BrowserTabSleepOptions,
+  DEFAULT_SLEEP_SWEEP_INTERVAL_MS,
+  isTabSleepExempt,
+  type SleepingTabMetadata,
+  type TabHistory,
+  type TabSleepCandidate,
+} from './browserTabSleep';
 
 export { isBrowserPartition, partitionName };
 
@@ -96,9 +109,6 @@ export { isBrowserPartition, partitionName };
 
 const NAVIGATE_TIMEOUT_MS = 30_000;
 const MAX_HEADLESS_TABS = 4;
-/** 会话不在看的 Browser 进程，闲置这么久就卸掉（URL 仍落盘） */
-const IDLE_MS = 5 * 60 * 1000;
-const IDLE_TICK_MS = 30_000;
 /** 所有 tab 休眠/关闭且持续为空 2 分钟后，自动清理 persist:enso-browser 的 HTTP 缓存（保留 cookies/storage） */
 export const EMPTY_CACHE_CLEAR_MS = 2 * 60 * 1000;
 const SCREENSHOT_MAX_WIDTH = 1280;
@@ -226,6 +236,10 @@ interface Tab {
   lastHolder?: string;
   /** CDP 截图改过页面视图尺寸，下次显示时要按容器重新对齐 */
   refit?: boolean;
+  playingMedia: boolean;
+  downloads: number;
+  /** 本页打开后有过键盘输入或代填：可能留着没提交的内容，休眠前要到页面里核对 */
+  typed: boolean;
 }
 
 const EMPTY_STATE: BrowserTabState = {
@@ -240,6 +254,7 @@ const EMPTY_STATE: BrowserTabState = {
   devtoolsOpen: false,
   designMode: false,
   holder: null,
+  sleeping: false,
 };
 
 interface PageInfo {
@@ -276,6 +291,45 @@ const CLAIMING_OPS = new Set<BrowserOp>([
 ]);
 
 const USER_INPUT = new Set(['mouseDown', 'rawKeyDown', 'keyDown']);
+const TYPING_INPUT = new Set(['rawKeyDown', 'keyDown', 'char']);
+const UNSAVED_INPUT_CHECK_MS = 1_000;
+
+/** 页面里是否还有没清掉的输入；跨源 iframe 看不进去，焦点在里面就按有算 */
+const UNSAVED_INPUT_SCRIPT = `(() => {
+  const SKIP = new Set(['hidden', 'button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'range', 'color']);
+  const scan = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot && scan(el.shadowRoot)) return true;
+      if (el.tagName === 'TEXTAREA' && el.value.trim()) return true;
+      if (el.tagName === 'INPUT' && !SKIP.has(el.type) && el.value.trim()) return true;
+      if (el.isContentEditable && el.textContent.trim()) return true;
+      if (el.tagName === 'IFRAME') {
+        let doc = null;
+        try { doc = el.contentDocument; } catch {}
+        if (doc ? scan(doc) : root.activeElement === el) return true;
+      }
+    }
+    return false;
+  };
+  return scan(document);
+})()`;
+
+function historyOf(contents: WebContents): TabHistory | undefined {
+  const entries = contents.navigationHistory.getAllEntries();
+  if (entries.length === 0) return undefined;
+  return { entries, index: contents.navigationHistory.getActiveIndex() };
+}
+
+async function reopen(contents: WebContents, sleeping: SleepingTabMetadata): Promise<void> {
+  if (!sleeping.history) return contents.loadURL(sleeping.url);
+  try {
+    await contents.navigationHistory.restore(sleeping.history);
+  } catch (error) {
+    // 提交表单得到的页面没有缓存可恢复；其余失败重载一次也一样，还会打断用户刚发起的新导航
+    if ((error as { code?: string }).code !== 'ERR_CACHE_MISS') throw error;
+    await contents.loadURL(sleeping.url);
+  }
+}
 
 export class BrowserHost implements BrowserLiveHostAdapter {
   private readonly tabs = new Map<string, Tab>();
@@ -324,6 +378,8 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     (tabId: string, summary: BrowserLiveTabSummary) => void
   >();
   private readonly liveStreamTabs = new Set<string>();
+  private readonly pipTabs = new Set<string>();
+  private readonly recordingTabs = new Set<string>();
   /** renderer 还没报矩形前先不关 tab，避免回合结束跑赢面板挂载 */
   private readonly pendingReveal = new Set<string>();
   /** 用户见过的 tab：切走 Terminal / 重启后仍恢复 */
@@ -331,9 +387,15 @@ export class BrowserHost implements BrowserLiveHostAdapter {
   private persisted: Record<string, PersistedBrowserTab> = {};
   private persistedLoaded = false;
   private disposing = false;
-  private readonly lastSeen = new Map<string, number>();
+  private readonly sleepManager: BrowserTabSleepManager;
+  private readonly sleepSweepIntervalMs: number;
   private idleTimer: ReturnType<typeof setInterval> | undefined;
   private emptyCacheTimer: ReturnType<typeof setTimeout> | undefined;
+
+  constructor(options: { sleep?: BrowserTabSleepOptions & { sweepIntervalMs?: number } } = {}) {
+    this.sleepManager = new BrowserTabSleepManager(options.sleep);
+    this.sleepSweepIntervalMs = options.sleep?.sweepIntervalMs ?? DEFAULT_SLEEP_SWEEP_INTERVAL_MS;
+  }
 
   /** guest view 需要挂在某扇窗口上才有 viewport；由 main/index.ts 注入主窗口获取器。 */
   setHostWindow(provider: () => BrowserWindow | null): void {
@@ -410,13 +472,18 @@ export class BrowserHost implements BrowserLiveHostAdapter {
   ): Promise<BrowserLiveTabTarget | null> {
     let tab = this.tabs.get(tabId);
     if (!tab) {
-      this.loadPersisted();
-      if (this.persisted[tabId]) {
-        await this.restoreTab(tabId, conversationId);
+      if (this.sleepManager.isSleeping(tabId)) {
+        await this.wakeTab(tabId, conversationId);
         tab = this.tabs.get(tabId);
-      } else if (conversationId) {
-        tab = this.createTab(conversationId, tabId);
-        this.userTabs.add(tabId);
+      } else {
+        this.loadPersisted();
+        if (this.persisted[tabId]) {
+          await this.restoreTab(tabId, conversationId);
+          tab = this.tabs.get(tabId);
+        } else if (conversationId) {
+          tab = this.createTab(conversationId, tabId);
+          this.userTabs.add(tabId);
+        }
       }
     }
     if (!tab || tab.view.webContents.isDestroyed()) return null;
@@ -458,6 +525,32 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
     this.syncBackgroundThrottling(tab);
+  }
+
+  setPipActive(tabId: string, active: boolean): void {
+    if (active) {
+      this.pipTabs.add(tabId);
+      this.touch(tabId);
+    } else {
+      this.pipTabs.delete(tabId);
+    }
+  }
+
+  setRecordingActive(tabId: string, active: boolean): void {
+    if (active) {
+      this.recordingTabs.add(tabId);
+      this.touch(tabId);
+    } else {
+      this.recordingTabs.delete(tabId);
+    }
+  }
+
+  listLocalCookieSources(): LocalBrowserCookieSource[] {
+    return discoverLocalBrowserCookieSources();
+  }
+
+  async importCookies(request: BrowserCookieImportRequest): Promise<BrowserCookieImportResult> {
+    return importDomainCookies(this.getSession(), request);
   }
 
   private markUserTookOver(tabId: string): void {
@@ -634,8 +727,32 @@ export class BrowserHost implements BrowserLiveHostAdapter {
 
   state(tabId: string): BrowserTabState {
     const tab = this.tabs.get(tabId) ?? this.tabFor(tabId);
-    if (!tab) return EMPTY_STATE;
-    return this.stateOf(tab);
+    if (tab) return this.stateOf(tab);
+    const sleeping = this.sleepManager.getSleeping(tabId) ?? this.sleepingTabForSession(tabId);
+    if (sleeping) return this.sleepingStateOf(sleeping);
+    return EMPTY_STATE;
+  }
+
+  private sleepingTabForSession(sessionId: string): SleepingTabMetadata | undefined {
+    const id = this.currentBySession.get(sessionId);
+    return id ? this.sleepManager.getSleeping(id) : undefined;
+  }
+
+  private sleepingStateOf(meta: SleepingTabMetadata): BrowserTabState {
+    return {
+      tabId: meta.id,
+      url: meta.url,
+      title: meta.title,
+      favicon: meta.favicon,
+      loading: false,
+      canGoBack: false,
+      canGoForward: false,
+      locked: false,
+      devtoolsOpen: false,
+      designMode: false,
+      holder: null,
+      sleeping: true,
+    };
   }
 
   private stateOf(tab: Tab): BrowserTabState {
@@ -653,12 +770,14 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       devtoolsOpen: tab.devtoolsOpen,
       designMode: tab.designMode,
       holder: holder ? { conversationId: holder.sessionId, name: holder.name } : null,
+      sleeping: false,
     };
   }
 
   private emitState(sessionId: string, tabId?: string): void {
     const tab = (tabId ? this.tabs.get(tabId) : undefined) ?? this.tabFor(sessionId);
-    const state = tab ? this.stateOf(tab) : EMPTY_STATE;
+    const sleeping = !tab && tabId ? this.sleepManager.getSleeping(tabId) : undefined;
+    const state = tab ? this.stateOf(tab) : sleeping ? this.sleepingStateOf(sleeping) : EMPTY_STATE;
     if (tab && this.userTabs.has(tab.id) && state.url.startsWith('http')) {
       this.rememberTab(tab.id, {
         url: state.url,
@@ -668,7 +787,8 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       });
     }
     if (tab && state.url.startsWith('file:')) this.forgetTab(tab.id);
-    for (const listener of this.stateListeners) listener(sessionId, tab?.id ?? '', state);
+    const emittedTabId = tab?.id ?? sleeping?.id ?? tabId ?? '';
+    for (const listener of this.stateListeners) listener(sessionId, emittedTabId, state);
     if (tab && this.liveStateListeners.size > 0) {
       const summary = this.liveSummaryOf(tab);
       for (const listener of this.liveStateListeners) listener(tab.id, summary);
@@ -682,18 +802,68 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     viewport: BrowserViewport | null,
     covered = false
   ): BrowserTabState {
+    const prevShownId = this.shown?.tabId;
     if (viewport) {
-      if (!this.tabs.has(tabId)) void this.restoreTab(tabId, sessionId);
+      if (prevShownId && prevShownId !== tabId) {
+        this.sleepManager.markHidden(prevShownId);
+        this.ensureSleepTimer();
+      }
+      if (!this.tabs.has(tabId)) {
+        if (this.sleepManager.isSleeping(tabId)) void this.wakeTab(tabId, sessionId);
+        else void this.restoreTab(tabId, sessionId);
+      }
       this.currentBySession.set(sessionId, tabId);
       this.userTabs.add(tabId);
       this.pendingReveal.delete(sessionId);
       this.shown = { tabId, sessionId, viewport, covered };
-      this.touch(tabId);
-    } else if (this.shown?.tabId === tabId) {
+      this.sleepManager.markVisible(tabId);
+      this.ensureSleepTimer();
+      void this.sweepSleepingTabs();
+    } else if (prevShownId === tabId) {
       this.shown = null;
+      this.sleepManager.markHidden(tabId);
+      this.ensureSleepTimer();
+      void this.sweepSleepingTabs();
     }
     this.layout();
     return this.state(tabId);
+  }
+
+  /** 显式或自动唤醒休眠标签：同步重建 WebContentsView 并重新加载原 URL */
+  async wakeTab(tabId: string, sessionId?: string): Promise<BrowserTabState> {
+    const existing = this.tabs.get(tabId);
+    if (existing) {
+      this.sleepManager.markVisible(tabId);
+      this.ensureSleepTimer();
+      return this.stateOf(existing);
+    }
+    const sleeping = this.sleepManager.takeSleeping(tabId);
+    if (!sleeping) {
+      this.loadPersisted();
+      if (this.persisted[tabId]) {
+        await this.restoreTab(tabId, sessionId);
+      }
+      return this.state(tabId);
+    }
+    const owner = sleeping.ownerSessionId || sessionId || tabId;
+    const tab = this.createTab(owner, tabId);
+    tab.createdAt = sleeping.createdAt ?? tab.createdAt;
+    tab.favicon = sleeping.favicon;
+    this.userTabs.add(tab.id);
+    this.currentBySession.set(owner, tab.id);
+    this.ensureSleepTimer();
+    try {
+      assertAllowedUrl(sleeping.url);
+      // 等待有界：页面一直转圈时不能把唤醒它的 agent 操作一起挂住
+      await Promise.race([
+        reopen(tab.view.webContents, sleeping).catch(() => {}),
+        sleep(NAVIGATE_TIMEOUT_MS),
+      ]);
+    } catch {
+      // 非法 URL 不加载
+    }
+    this.emitState(owner, tab.id);
+    return this.state(tab.id);
   }
 
   /** 渲染层有模态浮层（Dialog / 全屏预览等）时，所有 guest 立刻沉到 workbench 之下 */
@@ -906,7 +1076,14 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     const existing = this.tabs.get(tabId);
     if (existing && existing.ownerSessionId !== sessionId)
       throw new Error('Browser tab owner mismatch.');
-    if (!existing) this.createTab(sessionId, tabId);
+    if (!existing) {
+      const sleeping = this.sleepManager.getSleeping(tabId);
+      if (sleeping && sleeping.ownerSessionId !== sessionId) {
+        throw new Error('Browser tab owner mismatch.');
+      }
+      this.sleepManager.takeSleeping(tabId);
+      this.createTab(sessionId, tabId);
+    }
     this.markUserTookOver(tabId);
     this.currentBySession.set(sessionId, tabId);
     this.userTabs.add(tabId);
@@ -955,14 +1132,31 @@ export class BrowserHost implements BrowserLiveHostAdapter {
 
   reload(tabId: string): void {
     const tab = this.tabs.get(tabId);
-    if (!tab || !this.canNavigate(tab, tab.view.webContents.getURL())) return;
+    if (!tab) {
+      if (this.sleepManager.isSleeping(tabId)) void this.wakeTab(tabId);
+      return;
+    }
+    if (!this.canNavigate(tab, tab.view.webContents.getURL())) return;
     this.markUserTookOver(tabId);
     tab.view.webContents.reload();
   }
 
   async closeTab(tabId: string): Promise<void> {
     const tab = this.tabs.get(tabId);
-    if (!tab) return;
+    if (!tab) {
+      const sleeping = this.sleepManager.getSleeping(tabId);
+      if (!sleeping) return;
+      this.sleepManager.forget(tabId);
+      this.tabClaims.closeTab(tabId);
+      this.userTabs.delete(tabId);
+      this.forgetTab(tabId);
+      if (this.currentBySession.get(sleeping.ownerSessionId) === tabId) {
+        this.currentBySession.delete(sleeping.ownerSessionId);
+      }
+      this.emitState(sleeping.ownerSessionId, tabId);
+      for (const listener of this.closeListeners) listener(sleeping.ownerSessionId, tabId);
+      return;
+    }
     this.userTabs.delete(tabId);
     this.forgetTab(tabId);
     await this.destroyTab(tab);
@@ -972,6 +1166,13 @@ export class BrowserHost implements BrowserLiveHostAdapter {
   async closeSession(sessionId: string): Promise<void> {
     const live = [...this.tabs.values()].filter((tab) => tab.ownerSessionId === sessionId);
     for (const tab of live) await this.closeTab(tab.id);
+    for (const sleepingId of this.sleepManager.forgetSession(sessionId)) {
+      this.tabClaims.closeTab(sleepingId);
+      this.userTabs.delete(sleepingId);
+      this.forgetTab(sleepingId);
+      this.emitState(sessionId, sleepingId);
+      for (const listener of this.closeListeners) listener(sessionId, sleepingId);
+    }
     this.loadPersisted();
     const next = dropPersistedTabsForSession(this.persisted, sessionId);
     if (Object.keys(next).length !== Object.keys(this.persisted).length) {
@@ -1591,6 +1792,14 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       this.guestSession.setPermissionCheckHandler(
         (_wc, permission) => permission === 'clipboard-sanitized-write'
       );
+      this.guestSession.on('will-download', (_event, item, contents) => {
+        const tab = [...this.tabs.values()].find((entry) => entry.view.webContents === contents);
+        if (!tab) return;
+        tab.downloads += 1;
+        item.once('done', () => {
+          tab.downloads -= 1;
+        });
+      });
       // 同时覆盖子 frame、子资源、重新加载以及走网络的历史记录加载。
       this.guestSession.webRequest.onBeforeRequest(
         { urls: ['file://*/*'] },
@@ -1618,7 +1827,20 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     params: unknown,
     actor?: BrowserActor
   ): Promise<unknown> {
-    if (!actor) return this.run(sessionId, op, params, () => this.mustTab(sessionId));
+    if (!actor) {
+      const currentId = this.currentBySession.get(sessionId);
+      const isNewTab = op === 'navigate' && isRecord(params) && params.newTab === true;
+      if (
+        !isNewTab &&
+        op !== 'tabs' &&
+        currentId &&
+        !this.tabs.has(currentId) &&
+        this.sleepManager.isSleeping(currentId)
+      ) {
+        await this.wakeTab(currentId, sessionId);
+      }
+      return this.run(sessionId, op, params, () => this.mustTab(sessionId));
+    }
     if (this.tabClaims.takeClosed(actor.sessionId)) throw new Error(BROWSER_TAB_CLOSED_NOTICE);
     if (op === 'tabs')
       return this.handleTabs(
@@ -1632,6 +1854,19 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       );
     const pointed = this.tabClaims.pointer(actor.sessionId);
     const newTab = op === 'navigate' && isRecord(params) && params.newTab === true;
+    const candidateSleepingId = !newTab
+      ? pointed && !this.tabs.has(pointed) && this.sleepManager.isSleeping(pointed)
+        ? pointed
+        : (() => {
+            const cur = this.currentBySession.get(sessionId);
+            return cur && !this.tabs.has(cur) && this.sleepManager.isSleeping(cur)
+              ? cur
+              : undefined;
+          })()
+      : undefined;
+    if (candidateSleepingId) {
+      await this.wakeTab(candidateSleepingId, sessionId);
+    }
     let tab = newTab
       ? undefined
       : ((pointed ? this.tabs.get(pointed) : undefined) ?? this.tabFor(sessionId));
@@ -1675,8 +1910,8 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       navigateTab ?? (op !== 'navigate' && op !== 'tabs' ? this.tabFor(sessionId) : undefined);
     if (trackedTab) {
       trackedTab.activeOps += 1;
-      // 只记最近使用，不为无头 tab 启动休眠计时（改前只有面板里显示过的 tab 才会被休眠）
-      this.lastSeen.set(trackedTab.id, Date.now());
+      // 只记最近使用，不为无头 tab 启动休眠计时（只有面板里显示过的 tab 才纳入休眠跟踪）
+      this.sleepManager.touchIfTracked(trackedTab.id);
       this.syncBackgroundThrottling(trackedTab);
     }
     try {
@@ -1812,13 +2047,26 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     actor?: BrowserActor,
     tabId?: string
   ): Promise<unknown> {
+    const sessionEntries = () => {
+      const live = this.tabsForSession(sessionId).map((tab) => ({
+        id: tab.id,
+        createdAt: tab.createdAt,
+        state: this.stateOf(tab),
+      }));
+      const sleeping = this.sleepManager.listSleeping(sessionId).map((meta) => ({
+        id: meta.id,
+        createdAt: meta.createdAt ?? meta.lastVisibleAt,
+        state: this.sleepingStateOf(meta),
+      }));
+      return [...live, ...sleeping].sort((a, b) => a.createdAt - b.createdAt);
+    };
     const list = () => {
       const current =
         (actor && this.tabClaims.pointer(actor.sessionId)) ?? this.currentBySession.get(sessionId);
-      return this.tabsForSession(sessionId).map((tab, tabIndex) => ({
+      return sessionEntries().map((entry, tabIndex) => ({
         index: tabIndex,
-        ...this.stateOf(tab),
-        active: tab.id === current,
+        ...entry.state,
+        active: entry.id === current,
       }));
     };
     if (action === 'new') {
@@ -1832,41 +2080,48 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       return { opened: tab.id, tabs: list() };
     }
     if (action === 'select') {
-      const tabs = this.tabsForSession(sessionId);
-      let tab: Tab | undefined;
+      const entries = sessionEntries();
+      let selectedId: string | undefined;
       if (tabId !== undefined) {
-        tab = tabs.find((t) => t.id === tabId);
-        if (!tab) throw new Error(`No browser tab with tabId ${tabId}`);
+        const match = entries.find((entry) => entry.id === tabId);
+        if (!match) throw new Error(`No browser tab with tabId ${tabId}`);
+        selectedId = match.id;
       } else {
         if (index === undefined || !Number.isInteger(index)) {
           throw new Error('index is required for select');
         }
-        tab = tabs[index];
-        if (!tab) throw new Error(`No browser tab at index ${index}`);
+        const match = entries[index];
+        if (!match) throw new Error(`No browser tab at index ${index}`);
+        selectedId = match.id;
       }
-      this.currentBySession.set(sessionId, tab.id);
-      if (actor) this.tabClaims.point(actor.sessionId, tab.id);
-      this.requestReveal(sessionId, tab.id);
-      return { selected: tab.id, tabs: list() };
+      if (this.sleepManager.isSleeping(selectedId)) {
+        await this.wakeTab(selectedId, sessionId);
+      }
+      this.currentBySession.set(sessionId, selectedId);
+      if (actor) this.tabClaims.point(actor.sessionId, selectedId);
+      this.requestReveal(sessionId, selectedId);
+      return { selected: selectedId, tabs: list() };
     }
     if (action === 'close') {
-      const tabs = this.tabsForSession(sessionId);
+      const entries = sessionEntries();
       const pointed = actor ? this.tabClaims.pointer(actor.sessionId) : undefined;
-      const tab =
+      const targetId =
         tabId !== undefined
-          ? tabs.find((t) => t.id === tabId)
+          ? entries.find((entry) => entry.id === tabId)?.id
           : index === undefined
-            ? ((pointed ? this.tabs.get(pointed) : undefined) ?? this.tabFor(sessionId))
-            : tabs[index];
-      if (!tab) throw new Error('No browser tab to close');
-      if (actor) {
-        const claim = this.tabClaims.claim(tab.id, actor);
-        if (claim.ok) this.liveTookOver.delete(tab.id);
+            ? pointed && (this.tabs.has(pointed) || this.sleepManager.isSleeping(pointed))
+              ? pointed
+              : (this.tabFor(sessionId)?.id ?? this.sleepingTabForSession(sessionId)?.id)
+            : entries[index]?.id;
+      if (!targetId) throw new Error('No browser tab to close');
+      if (actor && this.tabs.has(targetId)) {
+        const claim = this.tabClaims.claim(targetId, actor);
+        if (claim.ok) this.liveTookOver.delete(targetId);
         if (!claim.ok) throw new Error(browserTabBusyMessage(claim.holder.name));
       }
-      await this.closeTab(tab.id);
+      await this.closeTab(targetId);
       if (actor) this.tabClaims.takeClosed(actor.sessionId);
-      return { closed: tab.id, tabs: list() };
+      return { closed: targetId, tabs: list() };
     }
     return { tabs: list() };
   }
@@ -1910,6 +2165,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
 
   private async type(tab: Tab, ref: string, text: string, submit: boolean): Promise<PageInfo> {
     this.assertRef(tab, ref);
+    tab.typed = true;
     const outcome: unknown = await tab.view.webContents.executeJavaScript(
       pageTypeScript(ref, text, submit),
       true
@@ -2117,12 +2373,22 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       pickSeq: 0,
       synthetic: 0,
       activeOps: 0,
+      playingMedia: false,
+      downloads: 0,
+      typed: false,
     };
     const contents = view.webContents;
     const push = () => this.emitState(sessionId, id);
     // 用户本人点 / 敲进页面：不受锁限制，但占用者下一次操作要知道
     contents.on('input-event', (_event, input) => {
       if (tab.synthetic === 0 && USER_INPUT.has(input.type)) this.markUserTookOver(id);
+      if (TYPING_INPUT.has(input.type)) tab.typed = true;
+    });
+    contents.on('media-started-playing', () => {
+      tab.playingMedia = true;
+    });
+    contents.on('media-paused', () => {
+      tab.playingMedia = false;
     });
     contents.on('did-start-loading', push);
     contents.on('did-stop-loading', push);
@@ -2152,6 +2418,8 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       wasFilePage = isFilePage;
       tab.lastSnapshot = undefined;
       tab.favicon = null;
+      tab.playingMedia = false;
+      tab.typed = false;
       tab.pickSeq += 1;
       if (tab.designMode) {
         this.emitDesign({
@@ -2189,9 +2457,11 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       // destroyTab 已先摘表，等 flush 期间同 id 可能被重建：旧页面销毁只清理仍是自己的那条
       if (this.tabs.get(id) !== tab) return;
       this.tabs.delete(id);
-      this.lastSeen.delete(id);
+      this.sleepManager.forget(id);
       this.userTabs.delete(id);
       this.liveStreamTabs.delete(id);
+      this.pipTabs.delete(id);
+      this.recordingTabs.delete(id);
       this.tabClaims.closeTab(id);
       for (const listener of this.tabDestroyedListeners) listener(id);
       if (this.currentBySession.get(sessionId) === id) this.currentBySession.delete(sessionId);
@@ -2243,19 +2513,30 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     await this.destroyTab(tab);
   }
 
-  private async destroyTab(tab: Tab, opts?: { keepPersist?: boolean }): Promise<void> {
+  private async destroyTab(
+    tab: Tab,
+    opts?: { keepPersist?: boolean; keepSleeping?: boolean }
+  ): Promise<void> {
     this.tabs.delete(tab.id);
-    this.lastSeen.delete(tab.id);
+    if (!opts?.keepSleeping) {
+      this.sleepManager.forget(tab.id);
+    }
     this.liveStreamTabs.delete(tab.id);
-    this.tabClaims.closeTab(tab.id);
+    this.pipTabs.delete(tab.id);
+    this.recordingTabs.delete(tab.id);
+    if (!opts?.keepSleeping) {
+      this.tabClaims.closeTab(tab.id);
+    }
     for (const listener of this.tabDestroyedListeners) listener(tab.id);
-    if (this.currentBySession.get(tab.ownerSessionId) === tab.id) {
+    if (!opts?.keepSleeping && this.currentBySession.get(tab.ownerSessionId) === tab.id) {
       this.currentBySession.delete(tab.ownerSessionId);
     }
     if (!this.disposing && !opts?.keepPersist && !this.userTabs.has(tab.id)) {
       this.forgetTab(tab.id);
     }
-    this.userTabs.delete(tab.id);
+    if (!opts?.keepSleeping) {
+      this.userTabs.delete(tab.id);
+    }
     await this.flush();
     this.teardownDevTools(tab);
     if (this.shownDevtools?.tabId === tab.id) this.shownDevtools = null;
@@ -2338,43 +2619,92 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     this.writePersisted();
   }
 
-  private touch(tabId: string): void {
-    this.lastSeen.set(tabId, Date.now());
-    if (this.idleTimer) return;
-    this.idleTimer = setInterval(() => void this.hibernateIdleTabs(), IDLE_TICK_MS);
+  private ensureSleepTimer(): void {
+    if (this.idleTimer || this.disposing) return;
+    this.idleTimer = setInterval(() => void this.sweepSleepingTabs(), this.sleepSweepIntervalMs);
     this.idleTimer.unref?.();
   }
 
-  private async hibernateIdleTabs(): Promise<void> {
-    const now = Date.now();
-    for (const tab of [...this.tabs.values()]) {
-      if (
-        tab.locked ||
-        tab.id === this.shown?.tabId ||
-        this.liveStreamTabs.has(tab.id) ||
-        this.tabClaims.holder(tab.id)
-      ) {
-        continue;
-      }
-      const seen = this.lastSeen.get(tab.id) ?? tab.createdAt;
-      if (now - seen < IDLE_MS) continue;
-      const state = this.stateOf(tab);
-      // file: 预览不记 URL，回收后无法恢复，留着
-      if (state.url.startsWith('file:')) continue;
-      if (state.url.startsWith('http')) {
-        this.rememberTab(tab.id, {
-          url: state.url,
-          title: state.title,
-          conversationId: tab.ownerSessionId,
-          at: seen,
-        });
-      }
-      await this.destroyTab(tab, { keepPersist: true });
+  private touch(tabId: string): void {
+    this.sleepManager.markVisible(tabId);
+    this.ensureSleepTimer();
+  }
+
+  /** 页面 1 秒内答不上来也按有内容处理：宁可多占内存，不丢用户写了一半的东西 */
+  private hasUnsavedInput(tab: Tab): Promise<boolean> {
+    return Promise.race([
+      tab.view.webContents.executeJavaScript(UNSAVED_INPUT_SCRIPT).then(
+        (dirty) => dirty !== false,
+        () => true
+      ),
+      sleep(UNSAVED_INPUT_CHECK_MS).then(() => true),
+    ]);
+  }
+
+  private toSleepCandidate(tab: Tab): TabSleepCandidate {
+    const contents = tab.view.webContents;
+    const url = contents.getURL();
+    const audibleFn = (contents as { isCurrentlyAudible?: () => boolean }).isCurrentlyAudible;
+    return {
+      id: tab.id,
+      ownerSessionId: tab.ownerSessionId,
+      url,
+      title: contents.getTitle(),
+      favicon: tab.favicon,
+      visible: this.shown?.tabId === tab.id,
+      audible: typeof audibleFn === 'function' ? Boolean(audibleFn.call(contents)) : false,
+      playingMedia: tab.playingMedia,
+      loading: contents.isLoading(),
+      downloading: tab.downloads > 0,
+      mirrored: this.liveStreamTabs.has(tab.id) || this.pipTabs.has(tab.id),
+      claimedByAgent: tab.locked || Boolean(this.tabClaims.holder(tab.id)) || tab.activeOps > 0,
+      inspectingOrRecording: tab.devtoolsOpen || tab.designMode || this.recordingTabs.has(tab.id),
+      isFilePreview: url.startsWith('file:'),
+    };
+  }
+
+  /**
+   * 后台标签页休眠扫描：执行 TTL 过期休眠 + maxHiddenViews LRU 淘汰。
+   * 返回本次进入休眠的 tabId 列表。
+   */
+  async sweepSleepingTabs(): Promise<string[]> {
+    const candidates = [...this.tabs.values()].map((tab) => this.toSleepCandidate(tab));
+    const toSleep = this.sleepManager.selectTabsToSleep(candidates);
+    const sleptIds: string[] = [];
+
+    for (const candidate of toSleep) {
+      const tab = this.tabs.get(candidate.id);
+      if (!tab) continue;
+      if (tab.typed && (await this.hasUnsavedInput(tab))) continue;
+      // 再次检查竞态（如 await 期间用户切回、开始发声或 agent 刚占用）
+      if (this.tabs.get(tab.id) !== tab) continue;
+      const fresh = this.toSleepCandidate(tab);
+      if (isTabSleepExempt(fresh)) continue;
+
+      const meta = this.sleepManager.recordSleeping({
+        id: tab.id,
+        ownerSessionId: tab.ownerSessionId,
+        url: fresh.url,
+        title: fresh.title,
+        favicon: fresh.favicon,
+        createdAt: tab.createdAt,
+        history: historyOf(tab.view.webContents),
+      });
+      this.rememberTab(tab.id, {
+        url: meta.url,
+        title: meta.title,
+        conversationId: tab.ownerSessionId,
+        at: meta.lastVisibleAt,
+      });
+      await this.destroyTab(tab, { keepPersist: true, keepSleeping: true });
+      sleptIds.push(tab.id);
     }
+
     if (this.tabs.size === 0 && this.idleTimer) {
       clearInterval(this.idleTimer);
       this.idleTimer = undefined;
     }
+    return sleptIds;
   }
 
   private async restoreTab(tabId: string, sessionId?: string): Promise<void> {
@@ -2409,7 +2739,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
         conversationId: tab.ownerSessionId,
         title: state.title,
         url: state.url,
-        at: this.lastSeen.get(tab.id) ?? tab.createdAt,
+        at: this.sleepManager.lastVisibleTime(tab.id) ?? tab.createdAt,
         live: true,
       });
     }
@@ -2454,7 +2784,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
           url: state.url,
           title: state.title,
           conversationId: tab.ownerSessionId,
-          at: this.lastSeen.get(tab.id) ?? tab.createdAt,
+          at: this.sleepManager.lastVisibleTime(tab.id) ?? tab.createdAt,
         });
       }
       await this.destroyTab(tab, { keepPersist: true });

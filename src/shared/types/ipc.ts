@@ -602,6 +602,12 @@ export const IPC_CHANNELS = {
   BROWSER_GO_FORWARD: 'browser:go-forward',
   BROWSER_RELOAD: 'browser:reload',
   BROWSER_CLEAR_DATA: 'browser:clear-data',
+  /** renderer → main:列出本机可导入 cookie 的浏览器资料；只列路径，不读内容 */
+  BROWSER_LIST_COOKIE_SOURCES: 'browser:list-cookie-sources',
+  /** renderer → main:用户点选后，把当前站点的 cookie 从本机浏览器导入内嵌浏览器 */
+  BROWSER_IMPORT_COOKIES: 'browser:import-cookies',
+  /** renderer → main:唤醒休眠标签页 */
+  BROWSER_WAKE_TAB: 'browser:wake-tab',
   BROWSER_SET_LOCKED: 'browser:set-locked',
   /** main → renderer:当前 tab 状态 */
   BROWSER_STATE: 'browser:state',

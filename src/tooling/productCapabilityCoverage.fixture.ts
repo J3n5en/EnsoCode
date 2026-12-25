@@ -1160,6 +1160,13 @@ export const IPC_PRODUCT_COVERAGE = {
   BROWSER_GO_FORWARD: excluded('Side panel browser history; renderer UI only.'),
   BROWSER_RELOAD: excluded('Side panel browser reload; renderer UI only.'),
   BROWSER_CLEAR_DATA: excluded('Side panel browser data reset; renderer UI only.'),
+  BROWSER_LIST_COOKIE_SOURCES: excluded(
+    'Side panel cookie import source list; user-initiated only, never exposed to agents.'
+  ),
+  BROWSER_IMPORT_COOKIES: excluded(
+    'Side panel cookie import; user-initiated only, never exposed to agents.'
+  ),
+  BROWSER_WAKE_TAB: excluded('Side panel browser tab wake; renderer UI only.'),
   BROWSER_SET_LOCKED: excluded('Side panel browser take-control; renderer UI only.'),
   BROWSER_STATE: excluded('Side panel browser state push; renderer UI only.'),
   BROWSER_REVEAL: excluded('Side panel browser auto-open; renderer UI only.'),

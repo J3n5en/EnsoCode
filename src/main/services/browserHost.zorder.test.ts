@@ -20,6 +20,7 @@ vi.mock('electron', () => ({
     fromPartition: () => ({
       setPermissionRequestHandler() {},
       setPermissionCheckHandler() {},
+      on() {},
       webRequest: { onBeforeRequest() {} },
       cookies: { flushStore: async () => {} },
       flushStorageData: async () => {},

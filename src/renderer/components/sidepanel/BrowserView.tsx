@@ -1,5 +1,5 @@
-import type { BrowserTabState } from '@shared/types/browser';
-import { ArrowLeft, ArrowRight, Bug, Globe, Hand, RotateCw } from 'lucide-react';
+import type { BrowserTabState, LocalBrowserCookieSource } from '@shared/types/browser';
+import { ArrowLeft, ArrowRight, Bug, Cookie, Globe, Hand, Moon, RotateCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   insertComposerImage,
@@ -19,9 +19,11 @@ import {
   BrowserAnnotateStageOverlay,
   DesignFrameRing,
   DesignHintBar,
+  StagedInspectChipsTray,
   useBrowserAnnotateSession,
 } from './BrowserAnnotateOverlay';
 import { BrowserLiveView } from './BrowserLiveView';
+import { type CookieImportNotice, cookieImportNotice } from './cookieImportNotice';
 import { isCoveredBy, overlayBoxes } from './overlayCover';
 import { usePanelHotkeyTarget } from './panelVisibility';
 
@@ -37,7 +39,20 @@ const EMPTY: BrowserTabState = {
   devtoolsOpen: false,
   designMode: false,
   holder: null,
+  sleeping: false,
 };
+
+function currentHttpHostname(url: string): string | null {
+  if (!url.startsWith('http://') && !url.startsWith('https://')) return null;
+  try {
+    return new URL(url).hostname || null;
+  } catch {
+    return null;
+  }
+}
+
+/** 导入结果在面板里显示的时长 */
+const COOKIE_NOTICE_MS = 8_000;
 
 type Rect = { x: number; y: number; width: number; height: number; radius?: number };
 
@@ -127,6 +142,10 @@ function DesktopBrowserView({ conversationId, panelApi, active }: BrowserViewPro
   const [address, setAddress] = useState('');
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [cookieMenuOpen, setCookieMenuOpen] = useState(false);
+  const [cookieSources, setCookieSources] = useState<LocalBrowserCookieSource[] | null>(null);
+  const [importingCookies, setImportingCookies] = useState(false);
+  const [cookieNotice, setCookieNotice] = useState<CookieImportNotice | null>(null);
   const [devtoolsRatio, setDevtoolsRatio] = useState(DEFAULT_DEVTOOLS_RATIO);
   const [stageSize, setStageSize] = useState({ width: 800, height: 600 });
   const hostRef = useRef<HTMLDivElement>(null);
@@ -140,9 +159,12 @@ function DesktopBrowserView({ conversationId, panelApi, active }: BrowserViewPro
   lockedRef.current = state.locked;
   const devtoolsOpenRef = useRef(false);
   devtoolsOpenRef.current = state.devtoolsOpen;
-  // host 透明、真正露出网页时才挖壁纸；空白占位/加载中保留壁纸垫底
+  // host 透明、真正露出网页时才挖壁纸；空白占位/加载中/休眠中保留壁纸垫底
   const showsPage =
-    (state.url.startsWith('http') || state.url.startsWith('file:')) && !state.loading;
+    (state.url.startsWith('http') || state.url.startsWith('file:')) &&
+    !state.loading &&
+    !state.sleeping;
+  const currentDomain = currentHttpHostname(state.url);
   const showsPageRef = useRef(false);
   showsPageRef.current = showsPage;
   const lastHole = useRef<Rect | null>(null);
@@ -300,6 +322,48 @@ function DesktopBrowserView({ conversationId, panelApi, active }: BrowserViewPro
     setError(result.ok ? null : (result.error ?? t('Navigation failed')));
   };
 
+  useEffect(() => {
+    if (!cookieNotice) return;
+    const timer = setTimeout(() => setCookieNotice(null), COOKIE_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [cookieNotice]);
+
+  const toggleCookieMenu = async () => {
+    if (cookieMenuOpen) {
+      setCookieMenuOpen(false);
+      return;
+    }
+    setCookieMenuOpen(true);
+    setCookieSources(null);
+    try {
+      const list = await window.electronAPI.browser.listCookieSources();
+      setCookieSources(list);
+    } catch {
+      setCookieSources([]);
+    }
+  };
+
+  const handleImportCookies = async (source: LocalBrowserCookieSource) => {
+    if (!currentDomain || importingCookies) return;
+    setImportingCookies(true);
+    setCookieNotice(null);
+    setCookieMenuOpen(false);
+    try {
+      const result = await window.electronAPI.browser.importCookies({
+        domain: currentDomain,
+        sourceId: source.id,
+      });
+      setCookieNotice(cookieImportNotice(result, t));
+      if (result.imported > 0) void window.electronAPI.browser.reload(tabId);
+    } finally {
+      setImportingCookies(false);
+    }
+  };
+
+  const handleWakeTab = () => {
+    void window.electronAPI.browser.wakeTab(tabId).then(setState);
+  };
+
   const onSplitPointer = (event: React.PointerEvent<HTMLDivElement>) => {
     const host = hostRef.current;
     const dt = dtRef.current;
@@ -383,17 +447,67 @@ function DesktopBrowserView({ conversationId, panelApi, active }: BrowserViewPro
           tabId={tabId}
           conversationId={conversationId}
           active={state.designMode}
-          disabled={!state.tabId || state.locked || state.devtoolsOpen}
+          disabled={!state.tabId || state.locked || state.devtoolsOpen || Boolean(state.sleeping)}
           queueOpen={annotate.queueOpen}
           onQueueOpenChange={annotate.setQueueOpen}
           onToggleDesignMode={(next) => void annotate.setDesignMode(next)}
           onOpenPinFromQueue={(item) => void annotate.openPinFromQueue(item)}
           onSendQueue={annotate.sendQueue}
         />
+        <div className="relative flex shrink-0 items-center">
+          <button
+            type="button"
+            className={cn(iconButton, cookieMenuOpen && 'bg-muted text-foreground')}
+            disabled={!currentDomain || state.locked || importingCookies}
+            onClick={() => void toggleCookieMenu()}
+            aria-label={t('Import cookies')}
+            aria-expanded={cookieMenuOpen}
+            title={
+              currentDomain
+                ? t('Import cookies for {{domain}}', { domain: currentDomain })
+                : t('Import cookies')
+            }
+          >
+            <Cookie className="h-3.5 w-3.5" />
+          </button>
+          {cookieMenuOpen && currentDomain && (
+            <div
+              data-enso-float=""
+              className="absolute top-full right-0 z-50 mt-1.5 w-60 overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-xl"
+            >
+              <div className="border-b px-3 py-1.5 text-[11px] font-medium text-muted-foreground">
+                {t('Import cookies for {{domain}}', { domain: currentDomain })}
+              </div>
+              <div className="max-h-56 overflow-y-auto py-1 text-xs">
+                {cookieSources === null ? (
+                  <div className="px-3 py-2 text-muted-foreground">{t('Loading browsers…')}</div>
+                ) : cookieSources.length === 0 ? (
+                  <div className="px-3 py-2 text-muted-foreground">
+                    {t('No local browsers found')}
+                  </div>
+                ) : (
+                  cookieSources.map((source) => (
+                    <button
+                      key={source.id}
+                      type="button"
+                      onClick={() => void handleImportCookies(source)}
+                      className="flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left transition-colors hover:bg-muted"
+                    >
+                      <span className="truncate font-medium">{source.browserLabel}</span>
+                      <span className="shrink-0 text-[10px] text-muted-foreground">
+                        {source.profile}
+                      </span>
+                    </button>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+        </div>
         <button
           type="button"
           className={cn(iconButton, state.devtoolsOpen && 'bg-muted text-foreground')}
-          disabled={!state.tabId}
+          disabled={!state.tabId || Boolean(state.sleeping)}
           onClick={() =>
             void window.electronAPI.browser.setDevTools(tabId, !state.devtoolsOpen).then(setState)
           }
@@ -402,6 +516,17 @@ function DesktopBrowserView({ conversationId, panelApi, active }: BrowserViewPro
         >
           <Bug className="h-3.5 w-3.5" />
         </button>
+        {state.sleeping && (
+          <button
+            type="button"
+            onClick={handleWakeTab}
+            className="flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-muted/80 hover:text-foreground"
+            title={t('Wake tab')}
+          >
+            <Moon className="h-3 w-3" />
+            {t('Sleeping')}
+          </button>
+        )}
         {state.locked && (
           <span className="flex shrink-0 items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-600 dark:text-amber-400">
             <Hand className="h-3 w-3" />
@@ -415,9 +540,30 @@ function DesktopBrowserView({ conversationId, panelApi, active }: BrowserViewPro
           pick={annotate.draftPick}
           markupTool={annotate.markupTool}
           editorOpen={annotate.openPin !== null}
+          multiPick={annotate.multiPick}
+          onMultiPickChange={annotate.setMultiPick}
           onMarkupToolChange={annotate.handleMarkupToolChange}
           onExit={() => void annotate.setDesignMode(false)}
         />
+      )}
+      <StagedInspectChipsTray
+        chips={annotate.stagedChips}
+        onRemove={annotate.removeStagedChip}
+        onClear={annotate.clearStagedChips}
+        onAttach={annotate.attachStagedChips}
+      />
+      {cookieNotice && (
+        <div
+          role="status"
+          className={cn(
+            'border-b px-3 py-1 text-xs',
+            cookieNotice.failed
+              ? 'bg-destructive/10 text-destructive'
+              : 'bg-muted/50 text-foreground'
+          )}
+        >
+          {cookieNotice.text}
+        </div>
       )}
       {error && (
         <div className="border-b bg-destructive/10 px-3 py-1 text-xs text-destructive">{error}</div>
@@ -452,7 +598,27 @@ function DesktopBrowserView({ conversationId, panelApi, active }: BrowserViewPro
               active={hotkeysActive}
             />
           )}
-          {!state.url.startsWith('http') && !state.url.startsWith('file:') && (
+          {state.sleeping && (
+            <div className="flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center text-sm text-muted-foreground">
+              <Moon className="h-6 w-6 opacity-50" />
+              <div className="space-y-0.5">
+                <p className="font-medium text-foreground">
+                  {state.title.trim() || state.url || t('Sleeping')}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {t('This tab is sleeping to save memory')}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={handleWakeTab}
+                className="rounded-md border bg-background px-3 py-1.5 text-xs font-medium text-foreground shadow-2xs transition-colors hover:bg-muted"
+              >
+                {t('Wake tab')}
+              </button>
+            </div>
+          )}
+          {!state.sleeping && !state.url.startsWith('http') && !state.url.startsWith('file:') && (
             <div className="flex h-full flex-col items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground">
               <Globe className="h-6 w-6 opacity-40" />
               <p>{t('Enter a URL above, or let the agent open a page with browser_navigate.')}</p>

@@ -81,6 +81,7 @@ import {
   summarizeCommand,
   taskIsPersistent,
 } from './leftover';
+import { formatNoOutputAuditDetail, isNoOutputSecretaryTurn } from './patrol';
 import { secretaryProjectName } from './projectLabel';
 import type { SecretarySessionStatus } from './readers';
 import { closeRelayAsk, dropRelay, openRelayAsk, pendingRelay, sessionLabel } from './relay';
@@ -111,6 +112,7 @@ import {
 import {
   fireDue,
   isTodoSweepDue,
+  scheduleContactLabel,
   skipMissedCron,
   syncSystemSchedules,
   TODO_SWEEP_ID,
@@ -1316,7 +1318,11 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
         continue;
       }
       // 手机发起的回合里加的定时：到点推一次手机，推完就结束关注
-      ports.contact?.onScheduleFired({ scheduleId: update.scheduleId, text: update.text });
+      const rawSchedule = beforeSchedules.find((candidate) => candidate.id === update.scheduleId);
+      ports.contact?.onScheduleFired({
+        scheduleId: update.scheduleId,
+        text: rawSchedule ? scheduleContactLabel(rawSchedule) : update.text,
+      });
       queuedUpdates.push(update);
     }
 
@@ -1423,11 +1429,21 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
       contact.onTurnSilent(conversationId);
       return;
     }
-    const text = event.digest?.assistantText?.trim();
+    const text = (event.digest?.assistantText || event.report?.text || '').trim();
     if (!text) return;
     // 系统回传注入的回合：手机发起的任务链上，这一轮也算「回给手机」
     const inflight = (ports.peekFile?.() ?? ports.file()).inflight;
     const delivery = inflight?.secretaryConversationId === conversationId && inflight.started;
+    if (
+      isNoOutputSecretaryTurn({
+        userText: event.digest?.userText,
+        assistantText: text,
+        delivery,
+      })
+    ) {
+      contact.onTurnSilent(conversationId);
+      return;
+    }
     contact.onTurnReply(conversationId, text, {
       ...(delivery ? { delivery: true } : {}),
       ...(event.turnId ? { turnId: event.turnId } : {}),
@@ -1636,6 +1652,9 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
 
       // 先结算在途投递（自己读改写），再读最新状态记结果，避免用旧快照覆盖结算结果
       const inflight = (ports.peekFile?.() ?? ports.file()).inflight;
+      const inflightDelivery = Boolean(
+        sessionId && inflight?.secretaryConversationId === sessionId && inflight.started
+      );
       if (inflight && touched.has(inflight.secretaryConversationId)) {
         const outcome = deliveryOutcome(event, inflight);
         if (outcome) settleDelivery(ports, inflight.secretaryConversationId, outcome, now);
@@ -1931,10 +1950,19 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
         changed = true;
       }
 
+      const noOutputSuppressed =
+        event.type === 'turn-completed' &&
+        !event.aborted &&
+        isNoOutputSecretaryTurn({
+          userText: event.digest?.userText,
+          assistantText: event.digest?.assistantText || event.report?.text,
+          delivery: inflightDelivery,
+        });
       if (
         event.type === 'turn-completed' &&
         !event.aborted &&
         (event.silent === true ||
+          noOutputSuppressed ||
           (event.digest && shouldSilenceTurn(event.digest.userText, event.digest.assistantText)))
       ) {
         const ids = sessionIdsInUpdates(event.digest?.userText ?? '');
@@ -1947,12 +1975,17 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
             text: '秘书已查看',
           });
         }
+        const detail = noOutputSuppressed
+          ? formatNoOutputAuditDetail({ sessionIds: ids })
+          : ids.length > 0
+            ? ids.join(',')
+            : undefined;
         ports.audit?.({
           at: now,
           secretaryConversationId: sessionId ?? null,
           op: 'update_silent',
           ok: true,
-          ...(ids.length > 0 ? { detail: ids.join(',') } : {}),
+          ...(detail ? { detail } : {}),
         });
         changed = true;
       }

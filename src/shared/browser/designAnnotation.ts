@@ -1,3 +1,4 @@
+import type { UiElementMentionCandidate } from '../types/mentions';
 import { formatUiElementRefLine } from './designMode';
 
 export interface DesignModeHue {
@@ -2884,4 +2885,201 @@ export function buildAnnotationsPrompt(
     item.images.map((img) => ({ data: img.data, mimeType: img.mimeType }))
   );
   return { ordered, text, images };
+}
+
+/** 连续拾取暂存的 DOM 元素芯片（用于多元素 Inspect 托盘 -> Composer 桥接） */
+export interface StagedInspectElementChip {
+  id: string;
+  browserId: string;
+  pageUrl: string;
+  selector: string;
+  tag: string;
+  label: string;
+  compactText: string;
+  rect: DesignTopLeftRect;
+  note?: string;
+  component?: string;
+  uniqueId?: string;
+  hueIndex?: number;
+  snapshot?: BrowserElementSnapshot;
+  image?: { data: string; mimeType: string };
+  addedAt: number;
+}
+
+const COMPACT_TEXT_MAX = 80;
+
+function fallbackSelectorOf(element: BrowserElementSnapshot): string {
+  const tag = element.tagName.toLowerCase() || 'div';
+  if (element.id.trim()) return `${tag}#${element.id.trim()}`;
+  const firstClass = element.className.trim().split(/\s+/)[0];
+  return firstClass ? `${tag}.${firstClass}` : tag;
+}
+
+export function createInspectElementChip(input: {
+  element: BrowserElementSnapshot;
+  browserId: string;
+  pageUrl?: string;
+  note?: string;
+  image?: { data: string; mimeType: string };
+  id?: string;
+  addedAt?: number;
+}): StagedInspectElementChip {
+  const { element } = input;
+  const tag = element.tagName.toLowerCase() || 'div';
+  const selector = element.path.trim() || fallbackSelectorOf(element);
+  const rawText = (element.innerText || '').replace(/\s+/g, ' ').trim();
+  const compactText = truncateWithEllipsis(rawText, COMPACT_TEXT_MAX);
+  const trimmedNote = input.note?.trim();
+  const addedAt = input.addedAt ?? Date.now();
+  const id =
+    input.id ??
+    `inspect-${addedAt}-${(element.uniqueId || selector).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 24)}`;
+
+  return {
+    id,
+    browserId: input.browserId,
+    pageUrl: input.pageUrl ?? '',
+    selector,
+    tag,
+    label: elementIdentityLabelOf(element),
+    compactText,
+    rect: {
+      top: Math.round(element.rect.top),
+      left: Math.round(element.rect.left),
+      width: Math.round(element.rect.width),
+      height: Math.round(element.rect.height),
+    },
+    ...(trimmedNote ? { note: trimmedNote } : {}),
+    ...(element.component ? { component: element.component } : {}),
+    ...(element.uniqueId ? { uniqueId: element.uniqueId } : {}),
+    ...(typeof element.hueIndex === 'number' ? { hueIndex: element.hueIndex } : {}),
+    snapshot: element,
+    ...(input.image ? { image: input.image } : {}),
+    addedAt,
+  };
+}
+
+function isSameInspectChipTarget(
+  a: StagedInspectElementChip,
+  b: StagedInspectElementChip
+): boolean {
+  if (a.browserId !== b.browserId) return false;
+  if (a.uniqueId && b.uniqueId) return a.uniqueId === b.uniqueId;
+  return a.selector === b.selector;
+}
+
+export function stageInspectChip(
+  chips: readonly StagedInspectElementChip[],
+  incoming: StagedInspectElementChip
+): StagedInspectElementChip[] {
+  const existingIdx = chips.findIndex((item) => isSameInspectChipTarget(item, incoming));
+  if (existingIdx === -1) return [...chips, incoming];
+  const prev = chips[existingIdx]!;
+  const merged: StagedInspectElementChip = {
+    ...prev,
+    ...incoming,
+    id: prev.id,
+    note: incoming.note ?? prev.note,
+    image: incoming.image ?? prev.image,
+  };
+  return chips.map((item, idx) => (idx === existingIdx ? merged : item));
+}
+
+export function removeInspectChip(
+  chips: readonly StagedInspectElementChip[],
+  chipId: string
+): StagedInspectElementChip[] {
+  const next = chips.filter((item) => item.id !== chipId);
+  return next.length === chips.length ? [...chips] : next;
+}
+
+export function updateInspectChipNote(
+  chips: readonly StagedInspectElementChip[],
+  chipId: string,
+  note: string
+): StagedInspectElementChip[] {
+  const trimmed = note.trim();
+  return chips.map((item) => {
+    if (item.id !== chipId) return item;
+    if (!trimmed) {
+      const { note: _removed, ...rest } = item;
+      return rest;
+    }
+    return { ...item, note: trimmed };
+  });
+}
+
+function formatStagedChipBlock(chip: StagedInspectElementChip): string {
+  if (chip.snapshot) {
+    const base = formatBrowserElementBlock(chip.snapshot, {
+      browserId: chip.browserId,
+      pageUrl: chip.pageUrl || undefined,
+    }).trim();
+    if (!chip.note) return base;
+    return base.replace(/\n```$/, () => `\nnote: ${chip.note}\n\`\`\``);
+  }
+  const lines: string[] = [BROWSER_ELEMENT_HEADER, ''];
+  appendBrowserContextLines(lines, {
+    browserId: chip.browserId,
+    pageUrl: chip.pageUrl || undefined,
+  });
+  lines.push(`tag: ${chip.tag}`, `dom_path: ${chip.selector}`);
+  if (chip.compactText) lines.push(`visible_text: ${chip.compactText}`);
+  lines.push(
+    `bounds_css_px: top=${Math.round(chip.rect.top)} left=${Math.round(chip.rect.left)} width=${Math.round(chip.rect.width)} height=${Math.round(chip.rect.height)}`
+  );
+  if (chip.component) lines.push(`component: ${chip.component}`);
+  if (chip.note) lines.push(`note: ${chip.note}`);
+  return `\`\`\`${BROWSER_ELEMENT_FENCE}\n${lines.join('\n')}\n\`\`\``;
+}
+
+export function buildStagedInspectChipsPayload(chips: readonly StagedInspectElementChip[]): {
+  text: string;
+  mentions: UiElementMentionCandidate[];
+  images: { data: string; mimeType: string }[];
+} {
+  if (chips.length === 0) {
+    return { text: '', mentions: [], images: [] };
+  }
+
+  const single = chips.length === 1;
+  const summaryLines: string[] = [];
+  const blocks: string[] = [];
+  const mentions: UiElementMentionCandidate[] = [];
+  const images: { data: string; mimeType: string }[] = [];
+
+  chips.forEach((chip, index) => {
+    const bounds = `${Math.round(chip.rect.width)}x${Math.round(chip.rect.height)} @ ${Math.round(chip.rect.left)},${Math.round(chip.rect.top)}`;
+    const snippetParts: string[] = [];
+    if (chip.compactText) snippetParts.push(`"${chip.compactText}"`);
+    snippetParts.push(`[${bounds}]`);
+    if (chip.note) snippetParts.push(`Note: ${chip.note}`);
+    const mentionText = snippetParts.join(' ');
+
+    mentions.push({
+      kind: 'ui-element',
+      id: chip.id,
+      label: chip.label,
+      path: chip.selector,
+      text: mentionText || chip.label,
+      imageId: `img-${chip.id}`,
+    });
+
+    const prefix = single ? '' : `${index + 1}. `;
+    const refLine = formatUiElementRefLine({
+      label: chip.label,
+      path: chip.selector,
+      text: chip.compactText || chip.label,
+    });
+    const noteSuffix = chip.note ? ` — ${chip.note}` : '';
+    summaryLines.push(`${prefix}${refLine} (${bounds})${noteSuffix}`);
+    blocks.push(formatStagedChipBlock(chip));
+
+    if (chip.image) {
+      images.push({ data: chip.image.data, mimeType: chip.image.mimeType });
+    }
+  });
+
+  const text = `${summaryLines.join('\n')}\n\n${blocks.join('\n\n')}`;
+  return { text, mentions, images };
 }

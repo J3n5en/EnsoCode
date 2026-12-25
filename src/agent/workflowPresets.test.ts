@@ -14,6 +14,7 @@ import {
   readCustomWorkflowPreset,
   resolveWorkflowPresetArgs,
   saveCustomWorkflowPreset,
+  saveWorkflowPresetFile,
   workflowPresetRoots,
 } from './workflowPresets';
 
@@ -329,5 +330,23 @@ describe('custom workflow presets', () => {
     expect(fs.existsSync(cwd)).toBe(true);
     expect(deleteCustomWorkflowPreset(customDir, 'release-check')).toBe(true);
     expect(readCustomWorkflowPreset(customDir, 'release-check')).toBeNull();
+  });
+
+  it('saveWorkflowPresetFile 按 id 安全落盘，默认拒绝静默覆盖并拒绝非法路径', () => {
+    const projectDir = path.join(cwd, '.agents', 'workflows');
+    expect(saveWorkflowPresetFile(projectDir, '../escape', draft()).ok).toBe(false);
+    expect(saveWorkflowPresetFile(projectDir, 'release-check', draft())).toEqual({
+      ok: true,
+      id: 'release-check',
+    });
+    expect(saveWorkflowPresetFile(projectDir, 'release-check', draft()).ok).toBe(false);
+    expect(
+      saveWorkflowPresetFile(projectDir, 'release-check', draft({ name: 'Updated' }), {
+        overwrite: true,
+      })
+    ).toEqual({ ok: true, id: 'release-check' });
+    expect(loadWorkflowPreset('release-check', workflowPresetRoots(cwd, { home }))?.name).toBe(
+      'Updated'
+    );
   });
 });

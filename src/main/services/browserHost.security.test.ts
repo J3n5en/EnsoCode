@@ -25,6 +25,7 @@ vi.mock('electron', () => ({
     fromPartition: () => ({
       setPermissionRequestHandler() {},
       setPermissionCheckHandler() {},
+      on() {},
       webRequest: {
         onBeforeRequest: (_filter: unknown, handler: unknown) => {
           mock.request = handler;

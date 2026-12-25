@@ -9,7 +9,11 @@ import {
   type DesignAnnotationQueueState,
   designModePageKey,
   parsePersistedAnnotations,
+  removeInspectChip,
+  type StagedInspectElementChip,
   serializePersistedAnnotations,
+  stageInspectChip,
+  updateInspectChipNote,
 } from '@shared/browser/designAnnotation';
 import { create } from 'zustand';
 
@@ -18,9 +22,14 @@ const STORAGE_KEY_PREFS = 'enso:annotate-prefs:v1';
 
 const queueReducer = createAnnotationQueueReducer((item) => item.pageKey);
 const EMPTY_ITEMS: readonly DesignAnnotation[] = [];
+const EMPTY_CHIPS: readonly StagedInspectElementChip[] = [];
 const filteredByBrowserCache = new WeakMap<
   readonly DesignAnnotation[],
   Map<string, readonly DesignAnnotation[]>
+>();
+const filteredChipsByBrowserCache = new WeakMap<
+  readonly StagedInspectElementChip[],
+  Map<string, readonly StagedInspectElementChip[]>
 >();
 
 interface AnnotatePrefs {
@@ -96,6 +105,7 @@ export interface RegisteredDesignSession {
 
 interface DesignAnnotationsStoreState extends AnnotatePrefs {
   queues: Map<string, DesignAnnotationQueueState>;
+  stagedChips: Map<string, readonly StagedInspectElementChip[]>;
   pages: Map<string, string>;
   sessions: Map<string, RegisteredDesignSession>;
   familiarity: () => AnnotateFamiliarity;
@@ -103,6 +113,12 @@ interface DesignAnnotationsStoreState extends AnnotatePrefs {
   markEntered: () => void;
   setSendImmediately: (value: boolean) => void;
   annotationsFor: (agent: string, browserId?: string) => readonly DesignAnnotation[];
+  stagedChipsFor: (agent: string, browserId?: string) => readonly StagedInspectElementChip[];
+  stageInspectElement: (agent: string, chip: StagedInspectElementChip) => StagedInspectElementChip;
+  stageInspectElements: (agent: string, chips: readonly StagedInspectElementChip[]) => void;
+  updateInspectChipNote: (agent: string, chipId: string, note: string) => void;
+  removeInspectChip: (agent: string, chipId: string) => void;
+  clearInspectChips: (agent: string, browserId?: string) => void;
   pageKeyOf: (browserId: string) => string | undefined;
   setBrowserUrl: (browserId: string, url: string) => void;
   dispatchQueue: (agent: string, action: DesignAnnotationQueueAction) => void;
@@ -138,6 +154,7 @@ function persistAnnotationsState(
 export const useDesignAnnotationsStore = create<DesignAnnotationsStoreState>((set, get) => ({
   ...initialPrefs,
   queues: initialHydrated.queues,
+  stagedChips: new Map(),
   pages: initialHydrated.pages,
   sessions: new Map(),
 
@@ -200,6 +217,82 @@ export const useDesignAnnotationsStore = create<DesignAnnotationsStoreState>((se
     const result = filtered.length === 0 ? EMPTY_ITEMS : filtered;
     byBrowser.set(browserId, result);
     return result;
+  },
+
+  stagedChipsFor: (agent: string, browserId?: string) => {
+    const list = get().stagedChips.get(agent);
+    if (!list || list.length === 0) return EMPTY_CHIPS;
+    if (!browserId) return list;
+    let byBrowser = filteredChipsByBrowserCache.get(list);
+    if (!byBrowser) {
+      byBrowser = new Map();
+      filteredChipsByBrowserCache.set(list, byBrowser);
+    }
+    const cached = byBrowser.get(browserId);
+    if (cached) return cached;
+    const filtered = list.filter((chip) => chip.browserId === browserId);
+    const result = filtered.length === 0 ? EMPTY_CHIPS : filtered;
+    byBrowser.set(browserId, result);
+    return result;
+  },
+
+  stageInspectElement: (agent: string, chip: StagedInspectElementChip) => {
+    const current = get().stagedChips.get(agent) ?? EMPTY_CHIPS;
+    const nextList = stageInspectChip(current, chip);
+    const nextMap = new Map(get().stagedChips);
+    nextMap.set(agent, nextList);
+    set({ stagedChips: nextMap });
+    return (
+      nextList.find(
+        (item) =>
+          item.browserId === chip.browserId &&
+          (chip.uniqueId ? item.uniqueId === chip.uniqueId : item.selector === chip.selector)
+      ) ?? chip
+    );
+  },
+
+  stageInspectElements: (agent: string, chips: readonly StagedInspectElementChip[]) => {
+    if (chips.length === 0) return;
+    let nextList = [...(get().stagedChips.get(agent) ?? EMPTY_CHIPS)];
+    for (const chip of chips) {
+      nextList = stageInspectChip(nextList, chip);
+    }
+    const nextMap = new Map(get().stagedChips);
+    nextMap.set(agent, nextList);
+    set({ stagedChips: nextMap });
+  },
+
+  updateInspectChipNote: (agent: string, chipId: string, note: string) => {
+    const current = get().stagedChips.get(agent);
+    if (!current || current.length === 0) return;
+    const nextList = updateInspectChipNote(current, chipId, note);
+    const nextMap = new Map(get().stagedChips);
+    nextMap.set(agent, nextList);
+    set({ stagedChips: nextMap });
+  },
+
+  removeInspectChip: (agent: string, chipId: string) => {
+    const current = get().stagedChips.get(agent);
+    if (!current || current.length === 0) return;
+    const nextList = removeInspectChip(current, chipId);
+    const nextMap = new Map(get().stagedChips);
+    if (nextList.length === 0) nextMap.delete(agent);
+    else nextMap.set(agent, nextList);
+    set({ stagedChips: nextMap });
+  },
+
+  clearInspectChips: (agent: string, browserId?: string) => {
+    const current = get().stagedChips.get(agent);
+    if (!current || current.length === 0) return;
+    const nextMap = new Map(get().stagedChips);
+    if (!browserId) {
+      nextMap.delete(agent);
+    } else {
+      const remaining = current.filter((chip) => chip.browserId !== browserId);
+      if (remaining.length === 0) nextMap.delete(agent);
+      else nextMap.set(agent, remaining);
+    }
+    set({ stagedChips: nextMap });
   },
 
   pageKeyOf: (browserId: string) => get().pages.get(browserId),
@@ -318,6 +411,7 @@ export const useDesignAnnotationsStore = create<DesignAnnotationsStoreState>((se
     set({
       ...DEFAULT_PREFS,
       queues: new Map(),
+      stagedChips: new Map(),
       pages: new Map(),
       sessions: new Map(),
     });

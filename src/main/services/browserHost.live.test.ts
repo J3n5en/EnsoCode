@@ -104,6 +104,7 @@ vi.mock('electron', () => {
   const fakeSession = {
     setPermissionRequestHandler: vi.fn(),
     setPermissionCheckHandler: vi.fn(),
+    on: vi.fn(),
     webRequest: { onBeforeRequest: vi.fn() },
     cookies: { flushStore: vi.fn(async () => {}) },
     flushStorageData: vi.fn(async () => {}),

@@ -112,6 +112,24 @@ describe('秘书回合折叠', () => {
     expect(spoken.some((item) => item.kind === 'tool-group' && item.notice)).toBe(false);
   });
 
+  it('系统回传以无输出哨兵收口时同样收成巡检行，用户问出来的同一句话照常展示', () => {
+    const schedule = '<secretary-schedule>\n- [schedule] 巡检\n</secretary-schedule>';
+    const reply = {
+      role: 'assistant',
+      content: [{ type: 'text', text: '(no output)' }],
+    } satisfies ProjectedMessage;
+    const quiet = foldTimeline(
+      buildTimeline([user(schedule), read('a'), result('a'), reply], false),
+      false,
+      new Set()
+    );
+    expect(quiet).toHaveLength(1);
+    expect(quiet[0]).toMatchObject({ kind: 'tool-group', notice: 'patrol' });
+
+    const asked = foldTimeline(buildTimeline([user('输出了什么'), reply], false), false, new Set());
+    expect(asked.map((item) => item.kind)).toEqual(['user', 'text']);
+  });
+
   it('插件投递被 silence_turn 收尾时连同卡片收成一行，展开能看原文', () => {
     const messages = [
       user('在吗'),

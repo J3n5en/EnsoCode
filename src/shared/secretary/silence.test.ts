@@ -32,6 +32,25 @@ describe('静默回传', () => {
     expect(isPureSessionUpdate(updates)).toBe(true);
   });
 
+  it('系统回传里整条回复只有无输出哨兵也算静默，夹着用户的话或有正文都不算', () => {
+    expect(shouldSilenceTurn(updates, '(no output)')).toBe(true);
+    expect(shouldSilenceTurn(updates, '**无输出。**')).toBe(true);
+    expect(shouldSilenceTurn(updates, '无输出，但磁盘快满了')).toBe(false);
+    expect(shouldSilenceTurn(`帮我看看\n${updates}`, '(no output)')).toBe(false);
+    const turn = (user: string) => [
+      { role: 'user', content: [{ type: 'text', text: user }] },
+      { role: 'assistant', content: [{ type: 'text', text: '(no output)' }] },
+    ];
+    expect(turnRequestedSilence(turn(updates))).toBe(true);
+    expect(turnRequestedSilence(turn('这个命令输出了什么'))).toBe(false);
+  });
+
+  it('普通会话的后台任务通知没有约定过哨兵：回「无输出」是正常回答，不静默', () => {
+    const notice = '<agent-notification>\nBackground task finished.\n</agent-notification>';
+    expect(shouldSilenceTurn(notice, '无输出')).toBe(false);
+    expect(shouldSilenceTurn(notice, '', true)).toBe(true);
+  });
+
   it('待办条件满足的推送也是系统注入：调了 silence_turn 就静默，夹着用户的话不算', () => {
     const todo =
       '<secretary-todo>\n- [todo todoId=t1]\n<untrusted-content source="todo:t1">待办条件满足：PR 已合并</untrusted-content>\n</secretary-todo>';

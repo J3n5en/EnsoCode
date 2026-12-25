@@ -31,6 +31,58 @@ export interface BrowserTabState {
   designMode: boolean;
   /** 共享浏览器里正在操作该 tab 的成员会话 */
   holder: BrowserTabHolder | null;
+  /** 后台休眠中（WebContentsView 已释放内存，保留元数据与 URL，切换或点击后自动唤醒重载） */
+  sleeping?: boolean;
+}
+
+export type LocalBrowserKind =
+  | 'chrome'
+  | 'chrome-beta'
+  | 'chrome-canary'
+  | 'edge'
+  | 'brave'
+  | 'arc'
+  | 'chromium'
+  | 'safari';
+
+export interface LocalBrowserCookieSource {
+  id: string;
+  browser: LocalBrowserKind;
+  browserLabel: string;
+  profile: string;
+  cookieDbPath: string;
+}
+
+export type BrowserCookieImportErrorCode =
+  | 'invalid-domain'
+  | 'browser-not-found'
+  | 'profile-not-found'
+  | 'db-locked'
+  | 'db-unreadable'
+  | 'keychain-denied'
+  | 'keychain-unavailable'
+  | 'unsupported-os'
+  | 'unsupported-browser'
+  | 'safari-unreadable'
+  | 'decrypt-failed';
+
+export interface BrowserCookieImportRequest {
+  domain: string;
+  sourceId?: string;
+  browser?: LocalBrowserKind;
+  profile?: string;
+  includeSubdomains?: boolean;
+}
+
+export interface BrowserCookieImportResult {
+  ok: boolean;
+  imported: number;
+  skipped: number;
+  browser: string;
+  profile?: string;
+  domain: string;
+  errorCode?: BrowserCookieImportErrorCode;
+  error?: string;
 }
 
 export type BrowserClearKind = 'cookies' | 'cache' | 'all';

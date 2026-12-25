@@ -20,11 +20,12 @@ import { createGroupTasksTool } from '../agent/tools/groupTasks';
 import { createImageGenTool } from '../agent/tools/imageGen';
 import { createImageViewTool } from '../agent/tools/imageView';
 import { createMemoryTools } from '../agent/tools/memory';
+import { createPlanGraphTool } from '../agent/tools/planGraph';
 import { createRoutineProposeTool } from '../agent/tools/routinePropose';
 import { createSecretaryTools } from '../agent/tools/secretary';
 import { createSendImageTool } from '../agent/tools/sendImage';
 import { createSilenceTurnTool } from '../agent/tools/silenceTurn';
-import { createSkillReadTool } from '../agent/tools/skills';
+import { createDistillAssetTool, createSkillReadTool } from '../agent/tools/skills';
 import { createWebTools } from '../agent/tools/web';
 import { createTurnDiscardTools } from '../agent/turnDiscard';
 import { createWorkflowTool } from '../agent/workflow';
@@ -85,6 +86,8 @@ function collectBuiltinTools(): ToolDefinition[] {
     createImageViewTool({ cwd: '/tmp' }),
     createSendImageTool(stub, '/tmp', stub),
     createSkillReadTool(() => []),
+    createPlanGraphTool({ workspaceDir: '/tmp' }),
+    createDistillAssetTool({ workspaceDir: '/tmp' }),
     ...createWebTools(stub),
     ...createMemoryTools(stub),
     ...createGoalTools(stub),

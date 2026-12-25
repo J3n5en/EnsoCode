@@ -12,7 +12,12 @@ import {
   reminderInjectionKey,
 } from '@shared/reminders';
 import type { RtkToolStats } from '@shared/rtk';
-import { isPureSessionUpdate, isSilentMarker, SILENCE_TURN_TOOL } from '@shared/secretary/silence';
+import {
+  isNoOutputUpdateTurn,
+  isPureSessionUpdate,
+  isSilentMarker,
+  SILENCE_TURN_TOOL,
+} from '@shared/secretary/silence';
 import { unwrapUntrustedForDisplay } from '@shared/secretary/transcript';
 import { splitSkillBlocks } from '@shared/skillCommands';
 import { nestedToolCallParent } from '@shared/toolCallId';
@@ -2811,14 +2816,17 @@ function foldSecretarySurface(
   return result;
 }
 
-/** 系统回传或插件投递开头、本轮调用了 silence_turn（或旧静默标记）的一轮 */
+/** 系统回传或插件投递开头、本轮调用了 silence_turn（或旧静默标记 / 无输出哨兵收口）的一轮 */
 function silentTurn(
   turn: TimelineItem[]
 ): { rows: TimelineItem[]; notice: 'patrol' | 'seen' } | null {
   const head = turn[0];
   const rest = turn.slice(1);
-  if (!turnCalledSilence(rest)) return null;
-  const rows = rest.filter((item) => !isMarkerText(item));
+  const reply = rest.findLast((item) => item.kind === 'text' && item.text.trim().length > 0);
+  const noOutput =
+    head?.kind === 'user' && reply?.kind === 'text' && isNoOutputUpdateTurn(head.text, reply.text);
+  if (!noOutput && !turnCalledSilence(rest)) return null;
+  const rows = rest.filter((item) => !isMarkerText(item) && !(noOutput && item === reply));
   if (head?.kind === 'plugin-message') return { rows: [head, ...rows], notice: 'seen' };
   if (head?.kind !== 'user' || !isPureSessionUpdate(head.text)) return null;
   return { rows: [{ ...head, canCollapse: false }, ...rows], notice: silenceNotice(head.text) };

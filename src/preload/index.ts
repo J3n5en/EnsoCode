@@ -294,6 +294,8 @@ import type {
 import type {
   BrowserAnnotationPinSpec,
   BrowserClearKind,
+  BrowserCookieImportRequest,
+  BrowserCookieImportResult,
   BrowserDesignModeEvent,
   BrowserDesignMoveDirection,
   BrowserOpenPinResult,
@@ -303,6 +305,7 @@ import type {
   DesignCssSnapshot,
   DesignTopLeftRect,
   DesignXyRect,
+  LocalBrowserCookieSource,
 } from '@shared/types/browser';
 import type { CursorSdkActionResult, CursorSdkStatus } from '@shared/types/cursorSdk';
 import type {
@@ -2527,6 +2530,12 @@ const electronAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CLOSE_SESSION, conversationId),
     clearData: (kind: BrowserClearKind): Promise<void> =>
       ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CLEAR_DATA, kind),
+    listCookieSources: (): Promise<LocalBrowserCookieSource[]> =>
+      ipcRenderer.invoke(IPC_CHANNELS.BROWSER_LIST_COOKIE_SOURCES),
+    importCookies: (request: BrowserCookieImportRequest): Promise<BrowserCookieImportResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.BROWSER_IMPORT_COOKIES, request),
+    wakeTab: (tabId: string): Promise<BrowserTabState> =>
+      ipcRenderer.invoke(IPC_CHANNELS.BROWSER_WAKE_TAB, tabId),
     setLocked: (conversationId: string, locked: boolean): Promise<void> =>
       ipcRenderer.invoke(IPC_CHANNELS.BROWSER_SET_LOCKED, conversationId, locked),
     setDevTools: (tabId: string, open: boolean): Promise<BrowserTabState> =>

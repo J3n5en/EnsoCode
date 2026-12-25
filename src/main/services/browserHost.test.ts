@@ -1,6 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 
+/** 下一次 loadURL 永不结束：模拟一直加载不完的页面 */
+let hangNextLoad = false;
+/** 下一次历史恢复按这个错误码失败 */
+let failNextRestore: string | null = null;
 const fakeTabs: Array<{
   contents: EventEmitter & {
     id: number;
@@ -9,6 +13,7 @@ const fakeTabs: Array<{
     isLoading: () => boolean;
     isDestroyed: () => boolean;
     isDevToolsOpened: () => boolean;
+    isCurrentlyAudible: ReturnType<typeof vi.fn<() => boolean>>;
     close: ReturnType<typeof vi.fn>;
     loadURL: ReturnType<typeof vi.fn>;
     executeJavaScript: ReturnType<typeof vi.fn>;
@@ -17,6 +22,9 @@ const fakeTabs: Array<{
       canGoBack: () => boolean;
       canGoForward: () => boolean;
       clear: ReturnType<typeof vi.fn>;
+      getAllEntries: () => Array<{ url: string; title: string; pageState?: string }>;
+      getActiveIndex: () => number;
+      restore: ReturnType<typeof vi.fn>;
     };
     debugger: EventEmitter & {
       isAttached: () => boolean;
@@ -61,6 +69,7 @@ vi.mock('electron', () => {
         isLoading: () => false,
         isDestroyed: () => destroyed,
         isDevToolsOpened: () => false,
+        isCurrentlyAudible: vi.fn(() => false),
         setDevToolsWebContents: vi.fn(),
         openDevTools: vi.fn(),
         closeDevTools: vi.fn(),
@@ -71,6 +80,9 @@ vi.mock('electron', () => {
         }),
         loadURL: vi.fn(async (url: string) => {
           currentUrl = url;
+          if (!hangNextLoad) return;
+          hangNextLoad = false;
+          await new Promise(() => {});
         }),
         executeJavaScript: vi.fn(async () => true),
         setWindowOpenHandler: vi.fn(),
@@ -78,6 +90,13 @@ vi.mock('electron', () => {
           canGoBack: () => false,
           canGoForward: () => false,
           clear: vi.fn(),
+          getAllEntries: () => [],
+          getActiveIndex: () => 0,
+          restore: vi.fn(async () => {
+            const code = failNextRestore;
+            failNextRestore = null;
+            if (code) throw Object.assign(new Error(code), { code });
+          }),
         },
         debugger: dbg,
       });
@@ -86,6 +105,7 @@ vi.mock('electron', () => {
     }
   }
   const fakeSession = {
+    on: vi.fn(),
     setPermissionRequestHandler: vi.fn(),
     setPermissionCheckHandler: vi.fn(),
     webRequest: { onBeforeRequest: vi.fn() },
@@ -127,6 +147,168 @@ describe('partitionName', () => {
     expect(isBrowserPartition('enso-browser')).toBe(false);
     expect(isBrowserPartition('')).toBe(false);
   });
+});
+
+describe('BrowserHost tab sleep keeps what the user is doing', () => {
+  const viewport = { x: 0, y: 0, width: 640, height: 480 };
+  const sleepOptions = { maxHiddenViews: 4, hiddenTtlMs: 60_000, sweepIntervalMs: 10_000 };
+
+  async function hiddenTab(host: BrowserHost, id: string, session = 's1') {
+    await host.userNavigate(id, session, `https://example.com/${id}`);
+    const contents = fakeTabs.at(-1)!.contents;
+    host.setViewport(id, session, viewport);
+    host.setViewport(id, session, null);
+    return contents;
+  }
+
+  async function withHost(run: (host: BrowserHost) => Promise<void>) {
+    vi.useFakeTimers();
+    fakeTabs.length = 0;
+    const host = new BrowserHost({ sleep: sleepOptions });
+    try {
+      await run(host);
+      await host.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  }
+
+  it('does not sleep a tab that is loading, playing muted video, or downloading', () =>
+    withHost(async (host) => {
+      const loading = await hiddenTab(host, 'loading');
+      loading.isLoading = () => true;
+      const video = await hiddenTab(host, 'video');
+      video.emit('media-started-playing');
+      const download = await hiddenTab(host, 'download');
+      const item = new EventEmitter();
+      const onDownload = vi
+        .mocked(session.fromPartition('x').on as unknown as ReturnType<typeof vi.fn>)
+        .mock.calls.findLast(([name]) => name === 'will-download')?.[1] as
+        | ((event: unknown, item: EventEmitter, contents: unknown) => void)
+        | undefined;
+      onDownload?.({}, item, download);
+
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(['loading', 'video', 'download'].map((id) => host.state(id).sleeping)).toEqual([
+        false,
+        false,
+        false,
+      ]);
+
+      loading.isLoading = () => false;
+      video.emit('media-paused');
+      item.emit('done');
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(['loading', 'video', 'download'].map((id) => host.state(id).sleeping)).toEqual([
+        true,
+        true,
+        true,
+      ]);
+    }));
+
+  it('does not sleep a tab holding text the user typed, until that text is gone', () =>
+    withHost(async (host) => {
+      const form = await hiddenTab(host, 'form');
+      form.emit('input-event', {}, { type: 'keyDown' });
+      form.executeJavaScript.mockResolvedValue(true);
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(host.state('form').sleeping).toBe(false);
+
+      form.executeJavaScript.mockResolvedValue(false);
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(host.state('form').sleeping).toBe(true);
+    }));
+
+  it('brings back the history position and page state instead of only the last URL', () =>
+    withHost(async (host) => {
+      const entries = [
+        { url: 'https://example.com/list', title: 'List', pageState: 'a' },
+        { url: 'https://example.com/item', title: 'Item', pageState: 'b' },
+        { url: 'https://example.com/next', title: 'Next', pageState: 'c' },
+      ];
+      const page = await hiddenTab(host, 'page');
+      page.navigationHistory.getAllEntries = () => entries;
+      page.navigationHistory.getActiveIndex = () => 1;
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect(host.state('page').sleeping).toBe(true);
+
+      await host.wakeTab('page');
+      const woken = fakeTabs.at(-1)!.contents;
+      expect(woken.navigationHistory.restore).toHaveBeenCalledWith({ entries, index: 1 });
+      expect(woken.loadURL).not.toHaveBeenCalled();
+    }));
+
+  it('reloads the URL when Chromium refuses to restore a submitted form page', () =>
+    withHost(async (host) => {
+      const page = await hiddenTab(host, 'page');
+      page.navigationHistory.getAllEntries = () => [{ url: 'https://example.com/page', title: '' }];
+      await vi.advanceTimersByTimeAsync(80_000);
+      failNextRestore = 'ERR_CACHE_MISS';
+      await host.wakeTab('page');
+      expect(fakeTabs.at(-1)!.contents.loadURL).toHaveBeenCalledWith('https://example.com/page');
+    }));
+
+  it('keeps a sleeping tab when another session asks to navigate it', () =>
+    withHost(async (host) => {
+      await hiddenTab(host, 'mine');
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect(host.state('mine').sleeping).toBe(true);
+      await expect(host.userNavigate('mine', 'other', 'https://evil.test/')).rejects.toThrow(
+        'owner mismatch'
+      );
+      expect(host.state('mine')).toMatchObject({
+        sleeping: true,
+        url: 'https://example.com/mine',
+      });
+    }));
+
+  it('keeps tab indexes stable while tabs sleep and wake', () =>
+    withHost(async (host) => {
+      const order = async () =>
+        ((await host.invoke('s1', 'tabs', {})) as { tabs: Array<{ tabId: string }> }).tabs.map(
+          (tab) => tab.tabId
+        );
+      const first = await hiddenTab(host, 'first');
+      await vi.advanceTimersByTimeAsync(1_000);
+      const second = await hiddenTab(host, 'second');
+      second.isCurrentlyAudible.mockReturnValue(true);
+      expect(await order()).toEqual(['first', 'second']);
+      host.setViewport('first', 's1', viewport);
+      await vi.advanceTimersByTimeAsync(1_000);
+      host.setViewport('first', 's1', null);
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect(first.close).toHaveBeenCalled();
+      expect(await order()).toEqual(['first', 'second']);
+      await host.wakeTab('first');
+      expect(await order()).toEqual(['first', 'second']);
+    }));
+
+  it('does not leave an agent waiting forever for a page that never finishes loading', () =>
+    withHost(async (host) => {
+      await hiddenTab(host, 'hang');
+      await vi.advanceTimersByTimeAsync(80_000);
+      hangNextLoad = true;
+      let done = false;
+      void host.invoke('s1', 'tabs', { action: 'select', tabId: 'hang' }).then(() => {
+        done = true;
+      });
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(done).toBe(true);
+    }));
+
+  it('tells the agent when the user closes the sleeping tab it was using', () =>
+    withHost(async (host) => {
+      const actor = { sessionId: 'agent-1', name: 'Agent' };
+      await hiddenTab(host, 'used');
+      await host.invoke('s1', 'tabs', { action: 'select', tabId: 'used' }, actor);
+      host.setViewport('used', 's1', viewport);
+      host.setViewport('used', 's1', null);
+      host.releaseActor('agent-1');
+      await vi.advanceTimersByTimeAsync(80_000);
+      expect(host.state('used').sleeping).toBe(true);
+      await host.closeTab('used');
+      await expect(host.invoke('s1', 'snapshot', {}, actor)).rejects.toThrow('was closed');
+    }));
 });
 
 describe('BrowserHost designMode across navigation', () => {
@@ -370,7 +552,7 @@ describe('BrowserHost memory & lifecycle bounds', () => {
     await host.dispose();
   });
 
-  it('hibernates a hidden in-app http tab but keeps file previews and headless bot or agent tabs', async () => {
+  it('sleeps a hidden in-app http tab after 10 min TTL while preserving metadata, and keeps file previews and headless bot or agent tabs', async () => {
     vi.useFakeTimers();
     try {
       fakeTabs.length = 0;
@@ -380,9 +562,26 @@ describe('BrowserHost memory & lifecycle bounds', () => {
       const viewport = { x: 0, y: 0, width: 320, height: 240 };
       host.setViewport('tab-idle', 'session-idle', viewport);
       host.setViewport('tab-idle', 'session-idle', null);
-      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
+      // Not slept yet at 9 minutes
+      await vi.advanceTimersByTimeAsync(9 * 60 * 1000);
+      expect(httpContents.close).not.toHaveBeenCalled();
+
+      // Slept after 10 minutes TTL with metadata preserved
+      await vi.advanceTimersByTimeAsync(60 * 1000 + 30_000);
       expect(httpContents.close).toHaveBeenCalledOnce();
-      expect(host.state('tab-idle').tabId).toBeNull();
+      expect(host.state('tab-idle')).toMatchObject({
+        tabId: 'tab-idle',
+        url: 'https://example.com/',
+        title: 'Test',
+        sleeping: true,
+      });
+
+      // Switching back wakes the tab and reloads its preserved URL
+      host.setViewport('tab-idle', 'session-idle', viewport);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fakeTabs).toHaveLength(2);
+      expect(fakeTabs[1]!.contents.loadURL).toHaveBeenCalledWith('https://example.com/');
+      expect(host.state('tab-idle').sleeping).toBe(false);
 
       fakeTabs.length = 0;
       const preview = new BrowserHost();
@@ -391,7 +590,7 @@ describe('BrowserHost memory & lifecycle bounds', () => {
       await (fileContents.loadURL as (url: string) => Promise<void>)('file:///tmp/preview.html');
       preview.setViewport('tab-file', 'session-file', viewport);
       preview.setViewport('tab-file', 'session-file', null);
-      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 30_000);
       expect(fileContents.close).not.toHaveBeenCalled();
       expect(preview.state('tab-file').url).toBe('file:///tmp/preview.html');
 
@@ -412,12 +611,80 @@ describe('BrowserHost memory & lifecycle bounds', () => {
         { sessionId: 'agent-1', name: 'Agent' }
       );
       const agentContents = fakeTabs[1]!.contents;
-      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 30_000);
       expect(botContents.close).not.toHaveBeenCalled();
       expect(agentContents.close).not.toHaveBeenCalled();
       await host.dispose();
       await preview.dispose();
       await headless.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces maxHiddenViews=4 LRU sleeping, respects audible/PiP/agent/inspect exemptions, and wakes transparently for agents', async () => {
+    vi.useFakeTimers();
+    try {
+      fakeTabs.length = 0;
+      const host = new BrowserHost();
+      const viewport = { x: 0, y: 0, width: 640, height: 480 };
+
+      // Open and hide 5 tabs -> oldest (tab-1) should sleep via LRU while 4 newest stay alive
+      for (let i = 1; i <= 5; i++) {
+        const id = `tab-${i}`;
+        await host.userNavigate(id, `sess-${i}`, `https://example.com/${i}`);
+        host.setViewport(id, `sess-${i}`, viewport);
+        await vi.advanceTimersByTimeAsync(1_000);
+        host.setViewport(id, `sess-${i}`, null);
+      }
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(fakeTabs[0]!.contents.close).toHaveBeenCalledOnce();
+      expect(host.state('tab-1')).toMatchObject({
+        tabId: 'tab-1',
+        url: 'https://example.com/1',
+        sleeping: true,
+      });
+      for (let i = 2; i <= 5; i++) {
+        expect(host.state(`tab-${i}`).sleeping).toBe(false);
+      }
+
+      // Agent targeting sleeping tab-1 wakes it transparently and reloads its preserved URL
+      const prevCount = fakeTabs.length;
+      const selectRes = (await host.invoke('sess-1', 'tabs', {
+        action: 'select',
+        tabId: 'tab-1',
+      })) as { selected: string; tabs: Array<{ tabId: string; sleeping?: boolean }> };
+      expect(selectRes.selected).toBe('tab-1');
+      expect(fakeTabs.length).toBeGreaterThan(prevCount);
+      expect(fakeTabs.at(-1)!.contents.loadURL).toHaveBeenCalledWith('https://example.com/1');
+      expect(host.state('tab-1').sleeping).toBe(false);
+
+      // Exemptions: audible, PiP mirrored, DevTools inspecting, recording, agent-claimed never sleep
+      const exemptHost = new BrowserHost({
+        sleep: { maxHiddenViews: 0, hiddenTtlMs: 60_000, sweepIntervalMs: 10_000 },
+      });
+      fakeTabs.length = 0;
+      await exemptHost.userNavigate('aud', 's-ex', 'https://example.com/aud');
+      fakeTabs[0]!.contents.isCurrentlyAudible.mockReturnValue(true);
+      await exemptHost.userNavigate('pip', 's-ex', 'https://example.com/pip');
+      exemptHost.setPipActive('pip', true);
+      await exemptHost.userNavigate('rec', 's-ex', 'https://example.com/rec');
+      exemptHost.setRecordingActive('rec', true);
+      await exemptHost.userNavigate('dt', 's-ex', 'https://example.com/dt');
+      exemptHost.setDevTools('dt', true);
+
+      for (const id of ['aud', 'pip', 'rec', 'dt']) {
+        exemptHost.setViewport(id, 's-ex', viewport);
+        exemptHost.setViewport(id, 's-ex', null);
+      }
+      await vi.advanceTimersByTimeAsync(120_000);
+      for (const id of ['aud', 'pip', 'rec', 'dt']) {
+        expect(exemptHost.state(id).sleeping).toBe(false);
+      }
+
+      await host.dispose();
+      await exemptHost.dispose();
     } finally {
       vi.useRealTimers();
     }

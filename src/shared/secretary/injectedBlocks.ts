@@ -1,3 +1,4 @@
+import { stripNoOutputInstruction } from '../noOutputSentinel';
 import { INJECTED_BLOCK_TAGS, unescapeUntrusted } from './transcript';
 
 /** 聊天里系统注入的整块标签。不是通用 XML 解析器。 */
@@ -141,7 +142,7 @@ function clipLine(line: string): string {
  * 更长的前半本身就是那句人话，不再切开。
  */
 function scheduleText(text: string): FoldedInjected {
-  const trimmed = text.trim();
+  const trimmed = stripNoOutputInstruction(text).trim();
   const breakAt = trimmed.indexOf('\n');
   const first = (breakAt < 0 ? trimmed : trimmed.slice(0, breakAt)).trim();
   const colon = first.indexOf('：');
