@@ -45,7 +45,9 @@ const cursor = () => {
 const run = (file, args) => execFileSync(file, args, { encoding: 'utf8', timeout: 4_000 });
 const frontPid = () => {
   const asn = run('/usr/bin/lsappinfo', ['front']).trim();
-  return Number(/"pid"=(\d+)/u.exec(run('/usr/bin/lsappinfo', ['info', '-only', 'pid', asn]))?.[1]);
+  const pid = /\bpid"?\s*=\s*(\d+)/u.exec(run('/usr/bin/lsappinfo', ['info', '-only', 'pid', asn]));
+  if (!pid) throw new Error('读不到前台应用');
+  return Number(pid[1]);
 };
 const bringToFront = (pid) =>
   run('/usr/bin/osascript', [
