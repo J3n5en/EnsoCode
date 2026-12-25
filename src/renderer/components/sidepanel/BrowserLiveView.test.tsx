@@ -32,6 +32,7 @@ vi.mock('@/stores/sessions', () => ({
 
 import { BrowserLiveView, type DecodedFrameImage, LatestFrameDecoder } from './BrowserLiveView';
 import { type BrowserSurface, BrowserView } from './BrowserView';
+import { type PanelActivitySource, PanelVisibilityProvider } from './panelVisibility';
 
 function makeFrame(seq: number, overrides: Partial<BrowserLiveFrame> = {}): BrowserLiveFrame {
   return {
@@ -374,5 +375,121 @@ describe('BrowserLiveView component', () => {
 
     expect(container.querySelector('[data-component="browser-live-view"]')).not.toBeNull();
     expect(subscribeMock).toHaveBeenCalledWith(expect.objectContaining({ tabId: 'tab-1' }));
+  });
+
+  it('does not stream a dock panel that is mounted but not visible', async () => {
+    const api: PanelActivitySource = {
+      isActive: false,
+      isVisible: false,
+      onDidActiveChange: () => ({ dispose() {} }),
+      onDidVisibilityChange: () => ({ dispose() {} }),
+    };
+    await act(async () => {
+      root.render(
+        <PanelVisibilityProvider dockConversationId="conv-1" api={api}>
+          <BrowserLiveView conversationId="conv-1" panelApi={panelApi} active={true} />
+        </PanelVisibilityProvider>
+      );
+    });
+    expect(subscribeMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a tab streaming when one of two panels showing it closes', async () => {
+    const secondPanel: BrowserSurface = { ...panelApi, id: 'tab-2' };
+    const firstPanel: BrowserSurface = { ...panelApi, id: 'tab-2' };
+    await act(async () => {
+      root.render(
+        <div>
+          <BrowserLiveView key="a" conversationId="conv-1" panelApi={firstPanel} active={true} />
+          <BrowserLiveView key="b" conversationId="conv-1" panelApi={secondPanel} active={true} />
+        </div>
+      );
+    });
+    expect(subscribeMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      root.render(
+        <div>
+          <BrowserLiveView key="b" conversationId="conv-1" panelApi={secondPanel} active={true} />
+        </div>
+      );
+    });
+    expect(unsubscribeMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      root.render(null);
+    });
+    expect(unsubscribeMock).toHaveBeenCalledTimes(1);
+    expect(unsubscribeMock).toHaveBeenCalledWith('tab-2');
+  });
+
+  it('hides Take control after the user takes over a tab the agent still holds', async () => {
+    subscribeMock.mockResolvedValueOnce({
+      ok: true,
+      tabId: 'tab-1',
+      state: makeSummary({
+        locked: false,
+        claimedBy: { conversationId: 'agent-1', name: 'Enso' },
+      }),
+    });
+    await act(async () => {
+      root.render(<BrowserLiveView conversationId="conv-1" panelApi={panelApi} active={true} />);
+    });
+    expect(container.querySelector('[data-slot="browser-live-takeover-banner"]')).not.toBeNull();
+
+    inputMock.mockResolvedValueOnce({
+      ok: true,
+      state: makeSummary({
+        locked: false,
+        claimedBy: { conversationId: 'agent-1', name: 'Enso' },
+        tookOver: true,
+      }),
+    });
+    const button = container.querySelector<HTMLButtonElement>(
+      '[data-slot="browser-live-takeover-banner"] button'
+    );
+    await act(async () => {
+      button?.click();
+    });
+    expect(container.querySelector('[data-slot="browser-live-takeover-banner"]')).toBeNull();
+  });
+
+  it('shows the friendly browser notice when the host has no live-subscribe handler', async () => {
+    subscribeMock.mockRejectedValueOnce(
+      new Error("No handler registered for 'browser:live-subscribe'")
+    );
+    await act(async () => {
+      root.render(<BrowserView conversationId="conv-1" panelApi={panelApi} active={true} />);
+    });
+    expect(container.textContent).toContain(
+      'The built-in browser is not available in full view. Check it on the computer.'
+    );
+    expect(container.textContent).not.toContain('No handler registered');
+  });
+
+  it('does not surface a raw remote-offline rejection when a tap happens during a link drop', async () => {
+    const reasons: unknown[] = [];
+    const onRejection = (event: PromiseRejectionEvent) => {
+      event.preventDefault();
+      reasons.push(event.reason);
+    };
+    window.addEventListener('unhandledrejection', onRejection);
+    inputMock.mockRejectedValue(new Error('remote-offline'));
+    try {
+      await act(async () => {
+        root.render(<BrowserLiveView conversationId="conv-1" panelApi={panelApi} active={true} />);
+      });
+      const back = container.querySelector<HTMLButtonElement>('button[aria-label="Back"]');
+      await act(async () => {
+        back?.click();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(container.textContent ?? '').not.toContain('remote-offline');
+      expect(reasons).toEqual([]);
+    } finally {
+      window.removeEventListener('unhandledrejection', onRejection);
+    }
   });
 });

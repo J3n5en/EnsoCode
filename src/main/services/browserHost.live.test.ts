@@ -242,4 +242,86 @@ describe('BrowserHost live stream integration', () => {
 
     await host.dispose();
   });
+
+  it('submits a form when the phone presses Enter without a modifier', async () => {
+    const host = new BrowserHost();
+    await host.ensureLiveTab('tab-live', 'conv-1');
+    const wc = fakeTabs[0].contents;
+
+    await host.dispatchLiveInput('tab-live', 'conv-1', { kind: 'key', key: 'Enter' });
+
+    expect(wc.sendInputEvent).toHaveBeenCalledWith({
+      type: 'char',
+      keyCode: 'Return',
+      modifiers: [],
+    });
+    await host.dispose();
+  });
+
+  it('sends only the second click when the phone reports a double tap after a tap', async () => {
+    const host = new BrowserHost();
+    await host.ensureLiveTab('tab-live', 'conv-1');
+    const wc = fakeTabs[0].contents;
+
+    await host.dispatchLiveInput('tab-live', 'conv-1', { kind: 'tap', fx: 0.5, fy: 0.5 });
+    await host.dispatchLiveInput('tab-live', 'conv-1', { kind: 'doubleTap', fx: 0.5, fy: 0.5 });
+
+    const clicks = wc.sendInputEvent.mock.calls
+      .map((call) => call[0] as { type: string; clickCount?: number })
+      .filter((event) => event.type === 'mouseDown' || event.type === 'mouseUp')
+      .map((event) => `${event.type}:${event.clickCount}`);
+    expect(clicks).toEqual(['mouseDown:1', 'mouseUp:1', 'mouseDown:2', 'mouseUp:2']);
+    await host.dispose();
+  });
+
+  it('reports tookOver so the phone can hide Take control while the agent still holds the tab', async () => {
+    const host = new BrowserHost();
+    const actor = { sessionId: 'agent-1', name: 'Alice' };
+    await host.invoke('conv-1', 'navigate', { url: 'https://example.com' }, actor);
+    const tabId = host.listLiveTabs('conv-1')[0]?.tabId;
+    expect(tabId).toBeTruthy();
+    const before = host.listLiveTabs('conv-1')[0];
+    expect(before?.claimedBy).toEqual({ conversationId: 'agent-1', name: 'Alice' });
+    expect(before?.locked).toBe(false);
+    expect(before?.tookOver).not.toBe(true);
+
+    const takeover = await host.dispatchLiveInput(tabId ?? '', 'conv-1', { kind: 'takeover' });
+    expect(takeover.ok).toBe(true);
+    if (takeover.ok) {
+      expect(takeover.state?.claimedBy).toEqual({ conversationId: 'agent-1', name: 'Alice' });
+      expect(takeover.state?.locked).toBe(false);
+      expect(takeover.state?.tookOver).toBe(true);
+    }
+    await host.dispose();
+  });
+
+  it('does not reapply hidden-tab device emulation when a phone opens the live view', async () => {
+    const host = new BrowserHost();
+    await host.ensureLiveTab('tab-stream', 'conv-1');
+    const wc = fakeTabs[0].contents;
+    wc.emit('dom-ready');
+    wc.debugger.sendCommand.mockClear();
+
+    host.setLiveStreamActive('tab-stream', true);
+
+    expect(wc.setBackgroundThrottling).toHaveBeenLastCalledWith(false);
+    expect(wc.debugger.sendCommand).not.toHaveBeenCalledWith(
+      'Emulation.setDeviceMetricsOverride',
+      expect.anything()
+    );
+    await host.dispose();
+  });
+
+  it('does not move desktop keyboard focus when the tab is not already shown in a focused window', async () => {
+    const host = new BrowserHost();
+    await host.ensureLiveTab('tab-live', 'conv-1');
+    const wc = fakeTabs[0].contents;
+
+    await host.dispatchLiveInput('tab-live', 'conv-1', { kind: 'key', key: 'a' });
+    await host.dispatchLiveInput('tab-live', 'conv-1', { kind: 'tap', fx: 0.2, fy: 0.2 });
+
+    expect(wc.sendInputEvent).toHaveBeenCalled();
+    expect(wc.focus).not.toHaveBeenCalled();
+    await host.dispose();
+  });
 });

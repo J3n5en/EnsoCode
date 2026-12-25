@@ -22,6 +22,9 @@ function createFakeSender(id: number, online = true) {
     sent: typeof sent;
     setOnline: (next: boolean) => void;
     destroy: () => void;
+    emit: (event: string) => void;
+    on: (event: string, listener: () => void) => void;
+    off: (event: string, listener: () => void) => void;
   } = {
     id,
     get online() {
@@ -36,6 +39,15 @@ function createFakeSender(id: number, online = true) {
     },
     removeListener: (event, listener) => {
       emitter.removeListener(event, listener);
+    },
+    on: (event: string, listener: () => void) => {
+      emitter.on(event, listener);
+    },
+    off: (event: string, listener: () => void) => {
+      emitter.off(event, listener);
+    },
+    emit: (event: string) => {
+      emitter.emit(event);
     },
     sent,
     setOnline: (next: boolean) => {
@@ -60,7 +72,7 @@ function createFakeHost(opts: { ready?: boolean; devtoolsOpen?: boolean } = {}) 
   const devToolsListeners = new Set<(tabId: string, open: boolean) => void>();
   const stateListeners = new Set<(tabId: string, summary: BrowserLiveTabSummary) => void>();
 
-  const sendCommand = vi.fn(async () => ({}));
+  const sendCommand = vi.fn(async (_method?: string, _params?: unknown) => ({}));
   const attach = vi.fn(() => {
     attached = true;
   });
@@ -130,6 +142,7 @@ function createFakeHost(opts: { ready?: boolean; devtoolsOpen?: boolean } = {}) 
 
   return {
     host,
+    target,
     dbgEmitter,
     sendCommand,
     attach,
@@ -319,6 +332,167 @@ describe('BrowserScreencastService', () => {
       { width: 1280, height: 720 }
     );
 
+    service.dispose();
+  });
+
+  it('keeps Chromium producing frames when screencast sessionId stays constant and still shows the newest frame after a lost phone ack', async () => {
+    const env = createFakeHost();
+    const service = new BrowserScreencastService(env.host);
+    const sender = createFakeSender(701);
+    await service.subscribe(sender, { tabId: 'tab-1' });
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      env.emitFrame(1, 'red');
+      env.emitFrame(1, 'green');
+      env.emitFrame(1, 'blue');
+
+      const phoneFrames = () =>
+        sender.sent
+          .filter((entry) => entry.channel === IPC_CHANNELS.BROWSER_LIVE_FRAME)
+          .map((entry) => (entry.args[0] as BrowserLiveFrame).dataBase64);
+      const ackIds = () =>
+        env.sendCommand.mock.calls
+          .filter((call) => call[0] === 'Page.screencastFrameAck')
+          .map((call) => (call[1] as { sessionId: number }).sessionId);
+
+      expect(phoneFrames()).toEqual(['red']);
+      expect(ackIds().length).toBeGreaterThan(0);
+
+      await vi.advanceTimersByTimeAsync(1_500);
+
+      expect(ackIds()).toEqual([1, 1, 1]);
+      expect(phoneFrames()).toEqual(['red', 'blue']);
+    } finally {
+      vi.useRealTimers();
+      service.dispose();
+    }
+  });
+
+  it('delivers the parked newest frame after the phone link resumes and does not ack while nobody is online', async () => {
+    const env = createFakeHost();
+    const service = new BrowserScreencastService(env.host);
+    const sender = createFakeSender(702);
+    await service.subscribe(sender, { tabId: 'tab-1' });
+
+    env.emitFrame(4, 'before');
+    const ackCount = () =>
+      env.sendCommand.mock.calls.filter((call) => call[0] === 'Page.screencastFrameAck').length;
+    const acksWhileOnline = ackCount();
+    expect(acksWhileOnline).toBeGreaterThan(0);
+
+    sender.setOnline(false);
+    env.emitFrame(4, 'during');
+    expect(ackCount()).toBe(acksWhileOnline);
+    expect(
+      sender.sent.filter((entry) => entry.channel === IPC_CHANNELS.BROWSER_LIVE_FRAME)
+    ).toHaveLength(1);
+
+    sender.setOnline(true);
+    sender.emit('resumed');
+
+    const frames = sender.sent
+      .filter((entry) => entry.channel === IPC_CHANNELS.BROWSER_LIVE_FRAME)
+      .map((entry) => (entry.args[0] as BrowserLiveFrame).dataBase64);
+    expect(frames).toEqual(['before', 'during']);
+    expect(ackCount()).toBe(acksWhileOnline + 1);
+    const state = sender.sent.filter((entry) => entry.channel === IPC_CHANNELS.BROWSER_LIVE_STATUS);
+    expect(state.at(-1)?.args[0]).toMatchObject({ tabId: 'tab-1', kind: 'state' });
+
+    sender.setOnline(false);
+    env.destroyTab();
+    expect(
+      sender.sent.some((entry) => {
+        const event = entry.args[0] as BrowserLiveStatusEvent;
+        return entry.channel === IPC_CHANNELS.BROWSER_LIVE_STATUS && event.kind === 'stopped';
+      })
+    ).toBe(false);
+
+    sender.setOnline(true);
+    sender.emit('resumed');
+    const stopped = sender.sent.at(-1);
+    expect(stopped?.channel).toBe(IPC_CHANNELS.BROWSER_LIVE_STATUS);
+    expect(stopped?.args[0]).toMatchObject({ kind: 'stopped', reason: 'tab-closed' });
+
+    service.dispose();
+  });
+
+  it('resends the last frame after a resume when the link dropped before the phone got it', async () => {
+    vi.useFakeTimers();
+    try {
+      const env = createFakeHost();
+      const service = new BrowserScreencastService(env.host);
+      const sender = createFakeSender(704);
+      await service.subscribe(sender, { tabId: 'tab-1' });
+      const frames = () =>
+        sender.sent
+          .filter((entry) => entry.channel === IPC_CHANNELS.BROWSER_LIVE_FRAME)
+          .map((entry) => entry.args[0] as BrowserLiveFrame);
+
+      // 链路其实已断但宿主还没发现：页面最后一帧发出后无人确认，之后页面不再变化
+      env.emitFrame(4, 'final');
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(frames()).toHaveLength(1);
+      sender.emit('resumed');
+      expect(frames().map((frame) => frame.dataBase64)).toEqual(['final', 'final']);
+
+      // 手机确认过的帧不再重发
+      service.ack('tab-1', sender.id, frames().at(-1)?.seq ?? 0);
+      sender.emit('resumed');
+      expect(frames()).toHaveLength(2);
+      service.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not leave a hidden tab streaming when the phone leaves before the tab finishes loading', async () => {
+    const env = createFakeHost({ ready: false });
+    let release: (value: BrowserLiveTabTarget | null) => void = () => {};
+    const gate = new Promise<BrowserLiveTabTarget | null>((resolve) => {
+      release = resolve;
+    });
+    env.host.ensureLiveTab = vi.fn(async () => gate);
+    const service = new BrowserScreencastService(env.host);
+    const sender = createFakeSender(703);
+
+    const pending = service.subscribe(sender, { tabId: 'tab-1' });
+    await Promise.resolve();
+    service.unsubscribe('tab-1', sender.id);
+    release(env.target);
+    const result = await pending;
+
+    expect(result.ok).toBe(false);
+    expect(service.activeTabCount()).toBe(0);
+    expect(env.setLiveStreamActive).not.toHaveBeenCalled();
+    service.dispose();
+  });
+
+  it('stops screencast when the phone leaves while startScreencast is still in flight', async () => {
+    const env = createFakeHost();
+    let release = () => {};
+    env.sendCommand.mockImplementation((method?: string) => {
+      if (method === 'Page.startScreencast') {
+        return new Promise((resolve) => {
+          release = () => resolve({});
+        });
+      }
+      return Promise.resolve({});
+    });
+    const service = new BrowserScreencastService(env.host);
+    const sender = createFakeSender(704);
+
+    const pending = service.subscribe(sender, { tabId: 'tab-1' });
+    await vi.waitFor(() => {
+      expect(env.sendCommand).toHaveBeenCalledWith('Page.startScreencast', expect.anything());
+    });
+    service.unsubscribe('tab-1', sender.id);
+    release();
+    await pending;
+
+    expect(env.sendCommand).toHaveBeenCalledWith('Page.stopScreencast', {});
+    expect(service.activeTabCount()).toBe(0);
+    expect(env.setLiveStreamActive).toHaveBeenLastCalledWith('tab-1', false);
     service.dispose();
   });
 });
