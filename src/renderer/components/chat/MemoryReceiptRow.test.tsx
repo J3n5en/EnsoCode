@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addToast } from '@/components/ui/toast';
 import { extractMemoryWriteDiffIdsFromMessages, SessionMemoryReceiptRow } from './MemoryReceiptRow';
+import { ReleaseTimelineFollowContext } from './timelineFollow';
 
 const openSettingsMock = vi.fn();
 
@@ -22,6 +23,18 @@ vi.mock('@/components/ui/toast', () => ({
 
 vi.mock('@/stores/appView', () => ({
   openSettings: (...args: unknown[]) => openSettingsMock(...args),
+}));
+
+vi.mock('./EditDiff', () => ({
+  EditDiff: ({
+    snapshot,
+    diffStyle = 'split',
+  }: {
+    snapshot: { oldText: string; newText: string };
+    diffStyle?: string;
+  }) => (
+    <pre data-diff={diffStyle}>{`${snapshot.oldText}=>${snapshot.newText}`}</pre>
+  ),
 }));
 
 describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation receipt)', () => {
@@ -224,29 +237,119 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
   const note = (abstract: string, body: string) =>
     `---\ntitle: "T"\nabstract: "${abstract}"\nkeywords: []\nsource: observed\n---\n\n${body}\n`;
 
-  it('点条目展开摘要与正文预览（不含 frontmatter），再点收起，互不影响', async () => {
+  const diffTexts = () => [...container.querySelectorAll('[data-diff]')].map((el) => el.textContent);
+  /** linkedom 不做布局，用固定值代替展开区的宽度 */
+  const setPreviewWidth = (width: number) =>
+    Object.defineProperty(window.HTMLElement.prototype, 'clientWidth', {
+      configurable: true,
+      get: () => width,
+    });
+
+  it('展开后对比这次变更的前后全文，收起时不渲染 diff，条目互不影响', async () => {
+    const before = note('旧摘要', '第一行\n旧的第二行');
+    const after = note('新摘要', '第一行\n新的第二行\n第三行');
+    const removed = note('摘要乙', '被删的正文');
     await renderDetails([
-      { afterMarkdown: note('摘要甲', '# 正文甲\n- 第二行') },
-      { op: 'delete', beforeMarkdown: note('摘要乙', '被删的正文') },
+      { op: 'update', beforeMarkdown: before, afterMarkdown: after },
+      { afterMarkdown: after },
+      { op: 'delete', beforeMarkdown: removed },
     ]);
-    expect(all('memory-receipt-item-preview').length).toBe(0);
+    expect(diffTexts()).toEqual([]);
 
     await click('memory-receipt-item-toggle');
     expect(all('memory-receipt-item-toggle')[0].getAttribute('aria-expanded')).toBe('true');
     expect(all('memory-receipt-item-toggle')[1].getAttribute('aria-expanded')).toBe('false');
-    expect(all('memory-receipt-item-abstract')[0].textContent).toBe('摘要甲');
-    expect(all('memory-receipt-item-body')[0].textContent).toBe('# 正文甲\n- 第二行');
+    expect(all('memory-receipt-item-abstract')[0].textContent).toBe('新摘要');
+    expect(diffTexts()).toEqual([`${before}=>${after}`]);
 
     await click('memory-receipt-item-toggle', 1);
-    expect(all('memory-receipt-item-body')[1].textContent).toBe('被删的正文');
+    await click('memory-receipt-item-toggle', 2);
+    expect(diffTexts()).toEqual([`${before}=>${after}`, `=>${after}`, `${removed}=>`]);
+    expect(all('memory-receipt-item-abstract')[2].textContent).toBe('摘要乙');
 
     await click('memory-receipt-item-toggle');
-    expect(all('memory-receipt-item-preview').length).toBe(1);
+    expect(diffTexts()).toEqual([`=>${after}`, `${removed}=>`]);
+  });
 
+  it('收起时标题行就有增删行数，没有内容的条目不显示', async () => {
+    await renderDetails([
+      { op: 'update', beforeMarkdown: 'a\nb\nc', afterMarkdown: 'a\nx\nc\nd' },
+      { afterMarkdown: 'a\nb' },
+      { op: 'delete', beforeMarkdown: 'a\nb\nc' },
+      { op: 'update', beforeMarkdown: 'a', afterMarkdown: 'a' },
+      {},
+    ]);
+    const stats = [...all('memory-receipt-item-toggle')].map(
+      (toggle) => toggle.querySelector('[data-enso="memory-diff-stats"]')?.textContent ?? null
+    );
+    expect(stats).toEqual(['+2-1', '+2', '-3', 'No line changes', null]);
+  });
+
+  it('同一篇笔记改了多次，每条只对比自己那一次；已撤销的仍能看', async () => {
+    diffsMock.mockResolvedValue(
+      [
+        { id: 'newer', before: 'v2', after: 'v3', revertedAt: null },
+        { id: 'older', before: 'v1', after: 'v2', revertedAt: '2026-12-25T10:00:00.000Z' },
+      ].map(({ id, before, after, revertedAt }) => ({
+        id,
+        spaceId: 'proj:demo',
+        trigger: 'manual',
+        createdAt: '2026-12-25T09:12:00.000Z',
+        revertedAt,
+        summary: '',
+        operations: [
+          {
+            op: 'update',
+            spaceId: 'proj:demo',
+            relPath: 'same.md',
+            title: 'Same',
+            beforeMarkdown: before,
+            afterMarkdown: after,
+            sessionId: 'sess-current',
+          },
+        ],
+      }))
+    );
+    await act(async () => {
+      root!.render(<SessionMemoryReceiptRow sessionId="sess-current" />);
+    });
     await click('memory-receipt-view');
-    expect(container.querySelector('[data-enso="memory-receipt-details"]')).toBeNull();
+    await click('memory-receipt-item-toggle', 0);
+    await click('memory-receipt-item-toggle', 1);
+    expect(diffTexts()).toEqual(['v2=>v3', 'v1=>v2']);
+    expect(all('memory-receipt-item-undo').length).toBe(1);
+  });
+
+  it('放得下时双栏，窄了改单栏', async () => {
+    for (const [width, style] of [
+      [800, 'split'],
+      [330, 'unified'],
+    ] as const) {
+      setPreviewWidth(width);
+      await renderDetails([{ op: 'update', beforeMarkdown: 'a', afterMarkdown: 'b' }]);
+      await click('memory-receipt-item-toggle');
+      expect(container.querySelector('[data-diff]')?.getAttribute('data-diff')).toBe(style);
+      await click('memory-receipt-item-toggle');
+      await click('memory-receipt-view');
+    }
+  });
+
+  it('展开前先让时间线停止贴底，收起时不调用', async () => {
+    const release = vi.fn();
+    await act(async () => {
+      root!.render(
+        <ReleaseTimelineFollowContext.Provider value={release}>
+          <SessionMemoryReceiptRow sessionId="sess-current" />
+        </ReleaseTimelineFollowContext.Provider>
+      );
+    });
     await click('memory-receipt-view');
-    expect(all('memory-receipt-item-preview').length).toBe(0);
+    expect(release).toHaveBeenCalledTimes(1);
+    await click('memory-receipt-item-toggle');
+    expect(release).toHaveBeenCalledTimes(2);
+    await click('memory-receipt-item-toggle');
+    await click('memory-receipt-view');
+    expect(release).toHaveBeenCalledTimes(2);
   });
 
   it('点撤销只撤回，不展开条目', async () => {
@@ -270,7 +373,7 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
     for (const preview of all('memory-receipt-item-preview')) {
       expect(preview.textContent).toContain('No content to preview');
     }
-    expect(all('memory-receipt-item-body').length).toBe(0);
+    expect(diffTexts()).toEqual([]);
     expect(all('memory-receipt-item-open-memory').length).toBe(2);
   });
 
