@@ -18,6 +18,7 @@ import {
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { screenSourceLabel } from './screenSourceLabel';
 
 export const PINNED_APPS_STORAGE_KEY = 'enso-remote-screen-pinned-apps';
 
@@ -356,7 +357,11 @@ export function ScreenAppLibrary({
 
       {/* Displays strip */}
       {displays.length > 0 && (
-        <div className="flex items-center gap-1.5 overflow-x-auto border-b border-white/10 px-3 py-2">
+        // 横向滚动的行最小高度为 0，纵向空间不够时会先被压扁
+        <div
+          data-enso="app-library-displays"
+          className="flex shrink-0 items-center gap-1.5 overflow-x-auto border-b border-white/10 px-3 py-2"
+        >
           {displays.map((display) => {
             const active = activeSourceId === display.id;
             return (
@@ -374,7 +379,9 @@ export function ScreenAppLibrary({
                 )}
               >
                 <Monitor className="h-3.5 w-3.5 shrink-0 opacity-80" />
-                <span className="max-w-36 truncate font-medium">{display.name}</span>
+                <span className="max-w-36 truncate font-medium">
+                  {screenSourceLabel(display, t)}
+                </span>
                 <span className="font-mono text-[10px] text-white/55">
                   {display.width}×{display.height}
                 </span>

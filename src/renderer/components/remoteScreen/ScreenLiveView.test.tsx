@@ -33,6 +33,7 @@ class FakePeerConnection {
   onconnectionstatechange: (() => void) | null = null;
   addedIce: RTCIceCandidateInit[] = [];
   closed = false;
+  stats: Array<Record<string, unknown>> = [];
 
   constructor(_config?: RTCConfiguration) {
     FakePeerConnection.instances.push(this);
@@ -52,6 +53,10 @@ class FakePeerConnection {
 
   async addIceCandidate(candidate: RTCIceCandidateInit): Promise<void> {
     this.addedIce.push(candidate);
+  }
+
+  async getStats(): Promise<RTCStatsReport> {
+    return new Map(this.stats.map((s) => [s.id, s])) as unknown as RTCStatsReport;
   }
 
   close(): void {
@@ -1106,5 +1111,146 @@ describe('ScreenLiveView', () => {
     expect(find('app-library-window-window:42')).not.toBeNull();
     expect(find('app-library-fit-window:42')).toBeNull();
     expect(find('app-library-close-window:42')).toBeNull();
+  });
+
+  function peerStats(framesDecoded: number, remoteType = 'host') {
+    return [
+      { id: 'in', type: 'inbound-rtp', kind: 'video', framesDecoded },
+      { id: 't', type: 'transport', selectedCandidatePairId: 'pair' },
+      { id: 'pair', type: 'candidate-pair', localCandidateId: 'l', remoteCandidateId: 'r' },
+      { id: 'l', type: 'local-candidate', candidateType: 'host' },
+      { id: 'r', type: 'remote-candidate', candidateType: remoteType },
+    ];
+  }
+
+  async function mountLiveVideo(mock: ReturnType<typeof makeMockApi>) {
+    window.electronAPI = { remoteScreen: mock.api } as unknown as Window['electronAPI'];
+    mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    await act(async () => {
+      mock.emitEvent({ kind: 'webrtc-offer', sessionId: 'sess-1', sdp: 'v=0-offer' });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const peer = FakePeerConnection.instances.at(-1) as FakePeerConnection;
+    const video = container.querySelector('[data-enso="screen-video-layer"]') as HTMLVideoElement;
+    act(() => {
+      peer.emitTrack();
+      video.dispatchEvent(new Event('playing'));
+    });
+    return { peer, video };
+  }
+
+  const badge = () => container.querySelector('[data-enso="screen-link-badge"]');
+  const banner = () => container.querySelector('[data-enso="screen-freeze-banner"]');
+
+  let hostFrames = 0;
+  async function pulseSeconds(
+    mock: ReturnType<typeof makeMockApi>,
+    seconds: number,
+    each?: (n: number) => void
+  ) {
+    for (let n = 1; n <= seconds; n++) {
+      each?.(n);
+      hostFrames += 30;
+      act(() =>
+        mock.emitEvent({
+          kind: 'pulse',
+          sessionId: 'sess-1',
+          mode: 'webrtc',
+          jpegSeq: 0,
+          videoFrames: hostFrames,
+          ts: Date.now(),
+        })
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1_000);
+      });
+      if (each) expect(banner()).toBeNull();
+    }
+  }
+
+  it('stays quiet on iOS, where the video element reports 0 total frames while video plays', async () => {
+    vi.useFakeTimers();
+    const mock = makeMockApi();
+    const { peer, video } = await mountLiveVideo(mock);
+    video.getVideoPlaybackQuality = () => ({ totalVideoFrames: 0 }) as VideoPlaybackQuality;
+    const signalsBefore = mock.signals.length;
+    await pulseSeconds(mock, 20, (n) => {
+      peer.stats = peerStats(n * 28);
+    });
+    expect(mock.signals.length).toBe(signalsBefore);
+    expect(peer.closed).toBe(false);
+  });
+
+  it('rebuilds the video when video decoding really stops', async () => {
+    vi.useFakeTimers();
+    const mock = makeMockApi();
+    const { peer } = await mountLiveVideo(mock);
+    peer.stats = peerStats(100);
+    const rebuilt = () =>
+      mock.signals.some((s) => s.kind === 'downgrade' && s.reason === 'freeze-rebuild');
+    await pulseSeconds(mock, 5);
+    expect(rebuilt()).toBe(false);
+    expect(banner()).toBeNull();
+    await pulseSeconds(mock, 9);
+    expect(rebuilt()).toBe(true);
+  });
+
+  it('does not warn or reconnect when the app comes back from the background', async () => {
+    vi.useFakeTimers();
+    const mock = makeMockApi();
+    const { peer } = await mountLiveVideo(mock);
+    await pulseSeconds(mock, 3, (n) => {
+      peer.stats = peerStats(n * 28);
+    });
+    const starts = mock.api.start.mock.calls.length;
+    vi.setSystemTime(Date.now() + 60_000);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2_000);
+    });
+    expect(banner()).toBeNull();
+    expect(peer.closed).toBe(false);
+    expect(mock.api.start.mock.calls.length).toBe(starts);
+  });
+
+  it('shows whether the video goes direct or through a relay', async () => {
+    vi.useFakeTimers();
+    const mock = makeMockApi();
+    const { peer } = await mountLiveVideo(mock);
+    peer.stats = peerStats(10);
+    await pulseSeconds(mock, 1);
+    expect(badge()?.textContent).toBe('WebRTC · Direct link');
+    expect(badge()?.getAttribute('data-route')).toBe('direct');
+
+    peer.stats = peerStats(20, 'relay');
+    await pulseSeconds(mock, 1);
+    expect(badge()?.textContent).toBe('WebRTC · Via relay');
+  });
+
+  it('shows the phone tunnel route while pictures come over the tunnel', async () => {
+    const mock = makeMockApi();
+    let publish: (status: unknown) => void = () => {};
+    window.electronAPI = {
+      remoteScreen: mock.api,
+      remote: {
+        linkStatus: () => ({ state: 'online', transport: 'relay' }),
+        onLinkStatus: (cb: (status: unknown) => void) => {
+          publish = cb;
+          return () => {};
+        },
+      },
+    } as unknown as Window['electronAPI'];
+    mount();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(badge()?.textContent).toBe('JPEG · Via relay');
+    act(() => publish({ state: 'online', transport: 'direct' }));
+    expect(badge()?.textContent).toBe('JPEG · Direct link');
+    act(() => publish({ state: 'offline', transport: 'direct' }));
+    expect(badge()?.textContent).toBe('JPEG');
   });
 });
