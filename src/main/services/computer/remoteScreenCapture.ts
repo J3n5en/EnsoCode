@@ -415,6 +415,7 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
   let htmlFile: string | null = null;
   let win: BrowserWindow | null = null;
   let loadedPromise: Promise<void> | null = null;
+  let activeSessionId: string | null = null;
   let destroyTimer: ReturnType<typeof setTimeout> | undefined;
   let draining = false;
   let drainPending = false;
@@ -518,6 +519,18 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
       event.preventDefault();
       if (title.startsWith('evt:')) void drain();
     });
+    created.webContents.on('render-process-gone', (_event, details) => {
+      const sessionId = activeSessionId;
+      if (!sessionId) return;
+      const reason =
+        details &&
+        typeof details === 'object' &&
+        'reason' in details &&
+        typeof details.reason === 'string'
+          ? details.reason
+          : 'crashed';
+      callbacks.onSignal({ kind: 'stream-ended', sessionId, reason });
+    });
     loadedPromise = new Promise<void>((resolve) => {
       created.webContents.once('did-finish-load', () => resolve());
     });
@@ -536,25 +549,29 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
     }
   };
 
+  const requireOk = (
+    result: { ok: boolean; error?: string } | undefined,
+    fallback: string
+  ): void => {
+    if (!result?.ok) throw new Error(result?.error || fallback);
+  };
+
   return {
     async start(params) {
       active = true;
+      activeSessionId = params.sessionId;
       await ensureWindow();
       const result = await exec<{ ok: boolean; error?: string }>(
         `window.__start(${JSON.stringify(params)})`
       );
-      if (result && !result.ok) {
-        throw new Error(result.error ?? 'Failed to start desktop capture');
-      }
+      requireOk(result, 'Failed to start desktop capture');
     },
     async switchSource(mediaSourceId, maxWidth, maxHeight) {
       if (!win || win.isDestroyed()) return;
       const result = await exec<{ ok: boolean; error?: string }>(
         `window.__switchSource(${JSON.stringify(mediaSourceId)}, ${Number(maxWidth)}, ${Number(maxHeight)})`
       );
-      if (result && !result.ok) {
-        throw new Error(result.error ?? 'Failed to switch capture source');
-      }
+      requireOk(result, 'Failed to switch capture source');
     },
     ack(sessionId, seq) {
       if (!win || win.isDestroyed()) return;
@@ -584,12 +601,14 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
     },
     stop() {
       active = false;
+      activeSessionId = null;
       if (!win || win.isDestroyed()) return;
       void exec('window.__stop && window.__stop()');
       scheduleDestroy();
     },
     dispose() {
       active = false;
+      activeSessionId = null;
       clearDestroyTimer();
       if (win && !win.isDestroyed()) {
         void exec('window.__stop && window.__stop()');

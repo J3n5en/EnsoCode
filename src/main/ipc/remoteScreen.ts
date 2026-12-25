@@ -20,6 +20,16 @@ function allowedSender(senderId: number): boolean {
 
 const watchedSenders = new Set<number>();
 
+const SUSPEND_GRACE_MS = 5_000;
+const suspendTimers = new Map<number, ReturnType<typeof setTimeout>>();
+
+function clearSuspend(senderId: number): void {
+  const timer = suspendTimers.get(senderId);
+  if (!timer) return;
+  clearTimeout(timer);
+  suspendTimers.delete(senderId);
+}
+
 function watchSenderDestroy(sender: {
   id: number;
   isDestroyed(): boolean;
@@ -28,8 +38,25 @@ function watchSenderDestroy(sender: {
   if (watchedSenders.has(sender.id)) return;
   watchedSenders.add(sender.id);
   sender.once('destroyed', () => {
+    clearSuspend(sender.id);
     watchedSenders.delete(sender.id);
     remoteScreenHost.disconnectViewer(sender.id);
+  });
+  // RendererContents 只声明 destroyed；手机链路的 RemoteSender 另外发出 suspended/resumed
+  const onLink = (
+    sender as { on?: (event: 'suspended' | 'resumed', listener: () => void) => unknown }
+  ).on?.bind(sender);
+  onLink?.('suspended', () => {
+    if (suspendTimers.has(sender.id)) return;
+    const timer = setTimeout(() => {
+      suspendTimers.delete(sender.id);
+      remoteScreenHost.disconnectViewer(sender.id, true);
+    }, SUSPEND_GRACE_MS);
+    timer.unref?.();
+    suspendTimers.set(sender.id, timer);
+  });
+  onLink?.('resumed', () => {
+    clearSuspend(sender.id);
   });
 }
 

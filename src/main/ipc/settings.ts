@@ -533,7 +533,9 @@ function scheduleWrite(
   sender?: RendererContents,
   broadcast: SettingsBroadcast = 'exclude-sender',
   /** 只改了会话表：主界面已经通过会话补丁拿到这次变化，设置 store 不消费会话表，任何窗口都不必整份重读 */
-  conversationsOnly = false
+  conversationsOnly = false,
+  /** reload 在清缓存之后才读盘，调用方把清缓存前的副本传进来，闸门变化才比较得出来 */
+  remoteScreenBaseline?: Record<string, unknown> | null
 ): boolean {
   try {
     const store = objectRecord(data['enso-settings']);
@@ -553,6 +555,10 @@ function scheduleWrite(
       data = { ...data, 'enso-settings': { ...store, state: normalized } };
     }
     const previous = readSettings();
+    notifyRemoteScreenFlag(
+      remoteScreenBaseline !== undefined ? remoteScreenBaseline : previous,
+      data
+    );
     const destructive = destructiveFields(previous, data);
     if (destructive.length > 0) {
       flushSettings();
@@ -947,6 +953,26 @@ function syncGitExecutablePath(settingsValue: unknown): void {
   setGitExecutablePath(state.gitExecutablePath);
 }
 
+function notifyRemoteScreenFlag(
+  previous: Record<string, unknown> | null,
+  next: Record<string, unknown>
+): void {
+  const prev = readRemoteScreenFlag(previous?.[SETTINGS_KEY]);
+  const nextFlag = readRemoteScreenFlag(next[SETTINGS_KEY]);
+  if (prev !== nextFlag) remoteScreenEnabledListener?.(nextFlag);
+}
+
+/** reload 不能把关着的远程屏幕打开：手机可以直接改 settings.json，再 reload 不得生效 */
+function forceRemoteScreenOff(data: Record<string, unknown>): void {
+  const store = objectRecord(data[SETTINGS_KEY]);
+  const state = objectRecord(store?.state);
+  if (!store || !state || state.remoteScreenEnabled !== true) return;
+  data[SETTINGS_KEY] = {
+    ...store,
+    state: { ...state, remoteScreenEnabled: false },
+  };
+}
+
 /** 当前设置 state 快照（本机配置 CLI 读取用） */
 export function readSettingsState(): Record<string, unknown> {
   return settingsStateOf(readSettings());
@@ -990,6 +1016,8 @@ function withRefreshedProviderModels(
 
 /** 丢弃内存副本并以磁盘为准重读，再走与普通写入相同的通知与广播（本机配置 CLI 的 reload） */
 export function reloadSettingsFromDisk(): boolean {
+  const previous = readSettings();
+  const wasEnabled = readRemoteScreenFlag(previous?.[SETTINGS_KEY]);
   if (pendingWrite) clearTimeout(pendingWrite);
   if (maxWaitTimer) clearTimeout(maxWaitTimer);
   pendingWrite = null;
@@ -999,8 +1027,8 @@ export function reloadSettingsFromDisk(): boolean {
   settingsRev++;
   const data = readSettings();
   if (data !== null) {
-    const ok = scheduleWrite(data, undefined, 'all-renderers');
-    return ok;
+    if (!wasEnabled) forceRemoteScreenOff(data);
+    return scheduleWrite(data, undefined, 'all-renderers', false, previous);
   }
   providerModelRefresh?.sync();
   return false;
@@ -1484,10 +1512,6 @@ export function registerSettingsHandlers(): void {
       }
       if (name === SETTINGS_KEY) {
         syncGitExecutablePath(kept ?? merged);
-        const nextRemoteScreen = readRemoteScreenFlag(kept ?? merged);
-        if (nextRemoteScreen !== readRemoteScreenFlag(current[name])) {
-          remoteScreenEnabledListener?.(nextRemoteScreen);
-        }
       }
       // 补回了后台模型或触发了并发三路合并时 sender 也要重读，否则它的旧快照下次又会写回
       const written = scheduleWrite(
@@ -1508,11 +1532,20 @@ export function registerSettingsHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.SETTINGS_WRITE, async (event, data: unknown) => {
     const record = objectRecord(data);
     if (!record) return false;
-    syncGitExecutablePath(record['enso-settings']);
-    const kept = withRefreshedProviderModels(readSettings(), record['enso-settings']);
+    const isRemoteSender = Boolean(remoteSenderById(event.sender.id));
+    let nextRecord = record;
+    if (isRemoteSender && SETTINGS_KEY in record) {
+      const current = readSettings() ?? {};
+      const gated = enforceRemoteScreenGate(current[SETTINGS_KEY], record[SETTINGS_KEY], true);
+      if (gated !== record[SETTINGS_KEY]) {
+        nextRecord = { ...record, [SETTINGS_KEY]: gated };
+      }
+    }
+    syncGitExecutablePath(nextRecord[SETTINGS_KEY]);
+    const kept = withRefreshedProviderModels(readSettings(), nextRecord[SETTINGS_KEY]);
     return kept
-      ? scheduleWrite({ ...record, 'enso-settings': kept }, event.sender, 'all-renderers')
-      : scheduleWrite(record, event.sender);
+      ? scheduleWrite({ ...nextRecord, [SETTINGS_KEY]: kept }, event.sender, 'all-renderers')
+      : scheduleWrite(nextRecord, event.sender);
   });
 
   app.on('before-quit', () => {

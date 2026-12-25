@@ -71,6 +71,8 @@ const DOUBLE_TAP_MS = 280;
 const DRAG_THRESHOLD_PX = 10;
 const MOVE_THROTTLE_MS = 45;
 const SCROLL_THROTTLE_MS = 45;
+const WEBRTC_CONNECT_MS = 8_000;
+const WEBRTC_KEEPALIVE_MS = 30_000;
 
 const MODIFIER_BUTTONS: Array<{ id: RemoteScreenModifier; label: string }> = [
   { id: 'cmd', label: 'Cmd' },
@@ -88,6 +90,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [sources, setSources] = useState<RemoteScreenSourceList | null>(null);
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
   const [mode, setMode] = useState<RemoteScreenMode>('idle');
+  const [videoSize, setVideoSize] = useState<{ width: number; height: number } | null>(null);
   const [frameSize, setFrameSize] = useState<{ width: number; height: number }>({
     width: 1280,
     height: 720,
@@ -110,6 +113,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const connectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const pendingRemoteIceRef = useRef<RTCIceCandidateInit[]>([]);
@@ -157,6 +161,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const teardownPeer = useCallback(
     (notifyHost: boolean, reason?: string) => {
+      if (connectTimerRef.current) {
+        clearTimeout(connectTimerRef.current);
+        connectTimerRef.current = null;
+      }
       const pc = pcRef.current;
       pcRef.current = null;
       pendingRemoteIceRef.current = [];
@@ -182,6 +190,33 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     },
     [api]
   );
+
+  const markVideoPlaying = useCallback(() => {
+    if (connectTimerRef.current) {
+      clearTimeout(connectTimerRef.current);
+      connectTimerRef.current = null;
+    }
+    const video = videoRef.current;
+    if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+      setVideoSize({ width: video.videoWidth, height: video.videoHeight });
+    }
+    setMode('webrtc');
+    setPhase('live');
+  }, []);
+
+  const rememberVideoSize = useCallback(() => {
+    const video = videoRef.current;
+    if (!video || video.videoWidth <= 0 || video.videoHeight <= 0) return;
+    setVideoSize({ width: video.videoWidth, height: video.videoHeight });
+  }, []);
+
+  const armConnectTimer = useCallback(() => {
+    if (connectTimerRef.current) clearTimeout(connectTimerRef.current);
+    connectTimerRef.current = setTimeout(() => {
+      connectTimerRef.current = null;
+      teardownPeer(true, 'connect-timeout');
+    }, WEBRTC_CONNECT_MS);
+  }, [teardownPeer]);
 
   const ackFrame = useCallback(
     (sessionId: string, seq: number) => {
@@ -235,6 +270,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (!api || typeof RTCPeerConnection === 'undefined') return;
       if (sessionIdRef.current !== sessionId) return;
       teardownPeer(false);
+      armConnectTimer();
       try {
         const pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
         pcRef.current = pc;
@@ -247,8 +283,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             video.srcObject = stream;
             void video.play().catch(() => undefined);
           }
-          setMode('webrtc');
-          setPhase('live');
         };
 
         pc.onicecandidate = (ev) => {
@@ -292,7 +326,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         teardownPeer(true, 'answer-failed');
       }
     },
-    [api, teardownPeer]
+    [api, armConnectTimer, teardownPeer]
   );
 
   const refreshSources = useCallback(async () => {
@@ -365,6 +399,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
         // Attempt WebRTC upgrade asynchronously while JPEG frames render immediately
         if (typeof RTCPeerConnection !== 'undefined') {
+          armConnectTimer();
           void api
             .signal({
               kind: 'request-offer',
@@ -379,7 +414,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setErrorMessage(err instanceof Error ? err.message : String(err));
       }
     },
-    [activeSourceId, api, refreshSources, t, teardownPeer]
+    [activeSourceId, api, armConnectTimer, refreshSources, t, teardownPeer]
   );
 
   const connectRef = useRef(connect);
@@ -390,6 +425,32 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   handleWebRtcOfferRef.current = handleWebRtcOffer;
   const teardownPeerRef = useRef(teardownPeer);
   teardownPeerRef.current = teardownPeer;
+
+  useEffect(() => {
+    if (mode !== 'webrtc') return;
+    const timer = setInterval(() => {
+      const sid = sessionIdRef.current;
+      if (!sid) return;
+      api?.ack(sid, Math.max(0, lastAckedSeqRef.current));
+    }, WEBRTC_KEEPALIVE_MS);
+    return () => clearInterval(timer);
+  }, [api, mode]);
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const onPlaying = () => markVideoPlaying();
+    const onResize = () => rememberVideoSize();
+    video.addEventListener('playing', onPlaying);
+    video.addEventListener('loadeddata', onPlaying);
+    video.addEventListener('resize', onResize);
+    return () => {
+      video.removeEventListener('playing', onPlaying);
+      video.removeEventListener('loadeddata', onPlaying);
+      video.removeEventListener('resize', onResize);
+    };
+  }, [markVideoPlaying, rememberVideoSize]);
+
   const tRef = useRef(t);
   tRef.current = t;
 
@@ -544,12 +605,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   );
 
   const contentDims = useMemo(() => {
-    const video = videoRef.current;
-    if (mode === 'webrtc' && video && video.videoWidth > 0 && video.videoHeight > 0) {
-      return { width: video.videoWidth, height: video.videoHeight };
+    if (mode === 'webrtc' && videoSize && videoSize.width > 0 && videoSize.height > 0) {
+      return videoSize;
     }
     return frameSize;
-  }, [frameSize, mode]);
+  }, [frameSize, mode, videoSize]);
 
   const mapPointer = useCallback(
     (clientX: number, clientY: number) => {
@@ -1004,7 +1064,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           playsInline
           className={cn(
             'pointer-events-none absolute inset-0 h-full w-full object-contain',
-            !videoVisible && 'hidden'
+            // display:none 时浏览器不派发 playing，WebRTC 永远换不上去
+            !videoVisible && 'opacity-0'
           )}
         />
 

@@ -33,14 +33,20 @@ document.getElementById('btn').addEventListener('click', () => {
 }
 
 export interface RemoteScreenBanner {
-  show(onDisconnect: () => void): void;
+  show(onDisconnect: () => void, onGone?: (reason: string) => void): Promise<void>;
   hide(): void;
   dispose(): void;
+  /** 注入指针期间让点击穿透，避免手机点到采集画面里看不见的断开按钮 */
+  setIgnoreMouseEvents(ignore: boolean): void;
+  /** 横幅在屏幕上的位置；输入检查要跳过它，改看它底下的窗口 */
+  bounds?(): { x: number; y: number; width: number; height: number } | null;
 }
 
 export function createElectronRemoteScreenBanner(): RemoteScreenBanner {
   let win: BrowserWindow | null = null;
   let onDisconnectCb: (() => void) | null = null;
+  let onGoneCb: ((reason: string) => void) | null = null;
+  let ready: Promise<void> = Promise.resolve();
   let disposing = false;
   let destroyTimer: ReturnType<typeof setTimeout> | undefined;
 
@@ -110,6 +116,12 @@ export function createElectronRemoteScreenBanner(): RemoteScreenBanner {
         cb?.();
       }
     });
+    created.webContents.on('render-process-gone', () => {
+      const gone = onGoneCb;
+      onDisconnectCb = null;
+      onGoneCb = null;
+      gone?.('crashed');
+    });
     created.on('close', (event) => {
       if (disposing || isAppQuitting()) return;
       event.preventDefault();
@@ -119,29 +131,69 @@ export function createElectronRemoteScreenBanner(): RemoteScreenBanner {
       scheduleDestroy();
       cb?.();
     });
-    void created.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(bannerHtml(zh))}`);
+    let settled = false;
+    ready = new Promise<void>((resolve, reject) => {
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        resolve();
+      };
+      const fail = () => {
+        if (settled) return;
+        settled = true;
+        reject(new Error('Remote screen banner failed to load'));
+      };
+      created.webContents.once('did-finish-load', finish);
+      created.webContents.once('did-fail-load', fail);
+      void created
+        .loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(bannerHtml(zh))}`)
+        .then(finish, fail);
+    });
     win = created;
     return created;
   };
 
   return {
-    show(onDisconnect) {
-      if (!app.isReady()) return;
+    async show(onDisconnect, onGone) {
+      if (!app.isReady()) throw new Error('Remote screen banner failed to load');
       clearDestroyTimer();
       onDisconnectCb = onDisconnect;
+      onGoneCb = onGone ?? null;
       const target = ensureWindow();
       layout(target);
+      try {
+        await ready;
+      } catch (error) {
+        if (win === target) {
+          if (!target.isDestroyed()) target.destroy();
+          win = null;
+        }
+        onDisconnectCb = null;
+        onGoneCb = null;
+        throw error instanceof Error ? error : new Error('Remote screen banner failed to load');
+      }
+      if (target.isDestroyed()) throw new Error('Remote screen banner failed to load');
       if (!target.isVisible()) target.showInactive();
     },
     hide() {
       onDisconnectCb = null;
+      onGoneCb = null;
       if (!win || win.isDestroyed()) return;
       win.hide();
       scheduleDestroy();
     },
+    setIgnoreMouseEvents(ignore) {
+      if (!win || win.isDestroyed()) return;
+      win.setIgnoreMouseEvents(ignore);
+    },
+    bounds() {
+      if (!win || win.isDestroyed() || !win.isVisible()) return null;
+      return win.getBounds();
+    },
     dispose() {
       disposing = true;
       onDisconnectCb = null;
+      onGoneCb = null;
       clearDestroyTimer();
       if (win && !win.isDestroyed()) win.destroy();
       win = null;
