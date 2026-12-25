@@ -35,8 +35,11 @@ const SETTINGS_CHANGED_CHANNEL = 'settings:changed';
  */
 export const SECRETARY_COALESCE_MS = 400;
 const SECRETARY_STATE_CHANNEL = 'secretary:state-changed';
-/** 远程桌面 JPEG 帧：实时覆盖、断线即丢，不进保留窗口以免挤出聊天事件 */
-const REMOTE_SCREEN_FRAME_CHANNEL = 'remote-screen:frame';
+/** 实时画面帧：新帧覆盖旧帧、断线即丢，不进有序流与保留窗口，以免挤出聊天事件 */
+const LIVE_FRAME_CHANNELS: ReadonlySet<string> = new Set([
+  'remote-screen:frame',
+  'browser:live-frame',
+]);
 /** 最近发出的 resume 尾窗（按会话），供紧随其后的 resume 全量快照比对 */
 const MAX_RESUME_TAILS = 8;
 /** 与真实 webContents id（小整数）错开 */
@@ -97,7 +100,7 @@ export class RemoteSender extends EventEmitter {
   }
 
   send(channel: string, ...args: unknown[]): void {
-    if (channel === REMOTE_SCREEN_FRAME_CHANNEL) {
+    if (LIVE_FRAME_CHANNELS.has(channel)) {
       if (this.destroyed || this.suspended) return;
       this.deliver({
         type: 'rpc-event',
@@ -258,6 +261,7 @@ export class RemoteSender extends EventEmitter {
     if (this.destroyed || this.suspended) return;
     this.suspended = true;
     this.suspendedAfter = this.seq;
+    this.emit('suspended');
   }
 
   /**
@@ -277,6 +281,7 @@ export class RemoteSender extends EventEmitter {
     } else {
       for (const entry of pending) deliver(entry.frame);
     }
+    this.emit('resumed');
     return true;
   }
 

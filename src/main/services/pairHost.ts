@@ -1012,6 +1012,8 @@ function bulkGroupOf(message: HostToPhone): string | undefined {
   ) {
     return `rpc:${message.cid}:${message.seq}`;
   }
+  // 不编号的实时画面帧：新帧到来时清掉队里还没发出的旧帧
+  if (message.type === 'rpc-event') return `live:${message.cid}:${message.ch}`;
   if (message.type === 'rpc-batch') {
     const first = message.frames[0];
     return first ? `rpc:${first.cid}:batch:${first.seq ?? 0}` : undefined;

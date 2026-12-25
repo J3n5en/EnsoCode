@@ -89,7 +89,11 @@ interface Slot {
 }
 
 export interface DeskFrame {
-  invoke(channel: string, payload: string, opts?: { clientMsgId?: string }): Promise<string>;
+  invoke(
+    channel: string,
+    payload: string,
+    opts?: { clientMsgId?: string; signal?: AbortSignal }
+  ): Promise<string>;
   send(channel: string, payload: string): void;
   on(channel: string, listener: (payload: string) => void): () => void;
   emit(channel: string, args: unknown[]): void;
@@ -103,6 +107,11 @@ const encodedArgs = (args: unknown[]) => JSON.stringify(args);
  */
 const ASSET_RETRY_MS = 10_000;
 const MAX_RECENT_SENDS = 200;
+/** 实时操作只对当下的画面有意义：断线时立即失败，绝不排队到重连后再执行 */
+const LIVE_INPUT_CHANNELS: ReadonlySet<string> = new Set([
+  IPC_CHANNELS.BROWSER_LIVE_INPUT,
+  IPC_CHANNELS.REMOTE_SCREEN_INPUT,
+]);
 const WATCH_MS = 2_000;
 /** 连续多少轮 rehello-watch 后仍无回包的挂死请求直接超时收口，避免每 60s 无限空转 */
 const MAX_PENDING_REHELLOS = 3;
@@ -708,6 +717,11 @@ export class DeskTunnel {
 
   /** 续上后重发宿主可能没收到的请求：未决 invoke 与最近的 send，按发出顺序，排在离线队列之前 */
   private resend(slot: Slot): Request[] {
+    for (const [id, entry] of slot.pending) {
+      if (!LIVE_INPUT_CHANNELS.has(entry.message.ch)) continue;
+      slot.pending.delete(id);
+      entry.reject(new Error('remote-offline'));
+    }
     const queued = new Set(slot.queue.map((message) => ('id' in message ? message.id : undefined)));
     const deferred = new Set(slot.deferredBg.map((message) => message.id));
     return [...[...slot.pending.values()].map((entry) => entry.message), ...slot.sends]
@@ -1099,6 +1113,14 @@ export class DeskTunnel {
     return {
       invoke: (channel, payload, opts) =>
         new Promise<string>((resolve, reject) => {
+          if (LIVE_INPUT_CHANNELS.has(channel) && !(slot.ready && this.online)) {
+            reject(new Error('remote-offline'));
+            return;
+          }
+          if (opts?.signal?.aborted) {
+            reject(new Error('remote-invoke-cancelled'));
+            return;
+          }
           const message: Request = {
             type: 'rpc-invoke',
             cid: slot.cid,
@@ -1115,6 +1137,16 @@ export class DeskTunnel {
             reject,
           });
           this.enqueue(slot, message);
+          opts?.signal?.addEventListener(
+            'abort',
+            () => {
+              if (!slot.pending.delete(message.id as number)) return;
+              slot.queue = slot.queue.filter((item) => item !== message);
+              slot.deferredBg = slot.deferredBg.filter((item) => item !== message);
+              reject(new Error('remote-invoke-cancelled'));
+            },
+            { once: true }
+          );
         }),
       send: (channel, payload) => {
         const message: Request = {
