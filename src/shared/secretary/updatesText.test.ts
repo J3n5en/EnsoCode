@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { NO_OUTPUT_ITEM_SUFFIX } from '../noOutputSentinel';
+import { scheduleFolds } from './injectedBlocks';
 import { wrapUntrusted } from './transcript';
 import { parseSecretaryUpdates } from './updatesText';
 
@@ -26,6 +28,12 @@ describe('parseSecretaryUpdates', () => {
       { kind: 'stalled', text: 'app · 停滞', conversationId: 'c2' },
       { kind: 'schedule', text: '日报：汇总今天进展' },
     ]);
+  });
+
+  it('写给模型的无输出指令不出现在卡片上', () => {
+    const schedule = `<secretary-schedule>\n- [schedule] 日报：汇总${NO_OUTPUT_ITEM_SUFFIX}\n</secretary-schedule>`;
+    expect(parseSecretaryUpdates(schedule)).toEqual([{ kind: 'schedule', text: '日报：汇总' }]);
+    expect(scheduleFolds(schedule)).toEqual([{ summary: '汇总', body: '汇总' }]);
   });
 
   it('旧格式结果行没有会话 id 也照样显示', () => {
