@@ -41,6 +41,8 @@ export interface BrowserLiveTabSummary {
   devtoolsOpen: boolean;
   claimedBy: BrowserLiveTabClaim | null;
   active: boolean;
+  /** 用户已接管。占用者还在，但横幅应收起，直到对方下一次操作重新占用。 */
+  tookOver?: boolean;
 }
 
 export type BrowserLiveSubscribeErrorCode =
@@ -77,6 +79,7 @@ export interface BrowserLiveFrame {
   canGoForward: boolean;
   locked: boolean;
   claimedBy: BrowserLiveTabClaim | null;
+  tookOver?: boolean;
   timestamp: number;
 }
 

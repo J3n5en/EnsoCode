@@ -282,6 +282,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
   private readonly currentBySession = new Map<string, string>();
   private readonly tabClaims = new BrowserTabClaims({
     onChange: (tabId) => {
+      if (!this.tabClaims.holder(tabId)) this.liveTookOver.delete(tabId);
       const tab = this.tabs.get(tabId);
       if (tab) {
         this.syncBackgroundThrottling(tab);
@@ -289,6 +290,8 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       }
     },
   });
+  /** claim() 会把 tookOver 清掉，这里只镜像「用户已接管、占用者还没再操作」这段。 */
+  private readonly liveTookOver = new Set<string>();
   private counter = 0;
   private guestSession?: Session;
   private hostWindow: () => BrowserWindow | null = () => null;
@@ -387,6 +390,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       locked: state.locked,
       devtoolsOpen: state.devtoolsOpen,
       claimedBy: state.holder,
+      tookOver: this.liveTookOver.has(tab.id),
       active: this.currentBySession.get(tab.ownerSessionId) === tab.id,
     };
   }
@@ -454,9 +458,20 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     const tab = this.tabs.get(tabId);
     if (!tab) return;
     this.syncBackgroundThrottling(tab);
-    if (active && this.shown?.tabId !== tab.id && !tab.devtoolsOpen && tab.ready) {
-      for (const cmd of hiddenTabCdpCommands()) void this.cdp(tab, cmd.method, cmd.params);
-    }
+  }
+
+  private markUserTookOver(tabId: string): void {
+    this.tabClaims.userTookOver(tabId);
+    if (this.tabClaims.holder(tabId)) this.liveTookOver.add(tabId);
+    else this.liveTookOver.delete(tabId);
+  }
+
+  /** 桌面没在看这个标签时不要抢焦点。sendInputEvent 不需要窗口处于聚焦状态。 */
+  private focusShownContents(tab: Tab): void {
+    const window = this.hostWindow();
+    if (!window || window.isDestroyed() || !window.isFocused()) return;
+    if (this.shown?.tabId !== tab.id) return;
+    tab.view.webContents.focus?.();
   }
 
   async dispatchLiveInput(
@@ -495,7 +510,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
         this.reload(tab.id);
         return { ok: true, state: this.liveSummaryOf(tab) };
       case 'takeover':
-        this.tabClaims.userTookOver(tab.id);
+        this.markUserTookOver(tab.id);
         if (tab.locked) await this.setLocked(tab.ownerSessionId, false);
         this.emitState(tab.ownerSessionId, tab.id);
         return { ok: true, state: this.liveSummaryOf(tab) };
@@ -518,7 +533,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       return { ok: false, error: 'Browser tab is locked by Enso. Take control first.' };
     }
 
-    this.tabClaims.userTookOver(tab.id);
+    this.markUserTookOver(tab.id);
     const contents = tab.view.webContents;
     const bounds = tab.view.getBounds();
     const viewport =
@@ -537,7 +552,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
             viewport.width,
             viewport.height
           );
-          contents.focus?.();
+          this.focusShownContents(tab);
           contents.sendInputEvent({ type: 'mouseMove', x, y });
           contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
           contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
@@ -550,10 +565,8 @@ export class BrowserHost implements BrowserLiveHostAdapter {
             viewport.width,
             viewport.height
           );
-          contents.focus?.();
+          this.focusShownContents(tab);
           contents.sendInputEvent({ type: 'mouseMove', x, y });
-          contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
-          contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
           contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 2 });
           contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 2 });
           break;
@@ -576,7 +589,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
           break;
         }
         case 'type': {
-          contents.focus?.();
+          this.focusShownContents(tab);
           if (typeof contents.insertText === 'function') {
             await contents.insertText(action.text);
           } else {
@@ -587,17 +600,19 @@ export class BrowserHost implements BrowserLiveHostAdapter {
           break;
         }
         case 'key': {
-          contents.focus?.();
+          this.focusShownContents(tab);
           const keyCode = mapDomKeyToElectronKeyCode(action.key);
           const modifiers = toElectronModifiers(action.modifiers);
           contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+          const charKey =
+            action.key === 'Enter' ? 'Return' : action.key.length === 1 ? action.key : null;
           if (
-            action.key.length === 1 &&
+            charKey &&
             !action.modifiers?.ctrl &&
             !action.modifiers?.meta &&
             !action.modifiers?.alt
           ) {
-            contents.sendInputEvent({ type: 'char', keyCode: action.key, modifiers });
+            contents.sendInputEvent({ type: 'char', keyCode: charKey, modifiers });
           }
           contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
           break;
@@ -892,7 +907,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     if (existing && existing.ownerSessionId !== sessionId)
       throw new Error('Browser tab owner mismatch.');
     if (!existing) this.createTab(sessionId, tabId);
-    this.tabClaims.userTookOver(tabId);
+    this.markUserTookOver(tabId);
     this.currentBySession.set(sessionId, tabId);
     this.userTabs.add(tabId);
     const url = this.allowUrl(raw, sessionId);
@@ -913,7 +928,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       const history = tab.view.webContents.navigationHistory;
       const entry = history.getEntryAtIndex(history.getActiveIndex() - 1);
       if (!entry || !this.canNavigate(tab, entry.url)) return;
-      this.tabClaims.userTookOver(tabId);
+      this.markUserTookOver(tabId);
       history.goBack();
     }
   }
@@ -924,7 +939,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       const history = tab.view.webContents.navigationHistory;
       const entry = history.getEntryAtIndex(history.getActiveIndex() + 1);
       if (!entry || !this.canNavigate(tab, entry.url)) return;
-      this.tabClaims.userTookOver(tabId);
+      this.markUserTookOver(tabId);
       history.goForward();
     }
   }
@@ -941,7 +956,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
   reload(tabId: string): void {
     const tab = this.tabs.get(tabId);
     if (!tab || !this.canNavigate(tab, tab.view.webContents.getURL())) return;
-    this.tabClaims.userTookOver(tabId);
+    this.markUserTookOver(tabId);
     tab.view.webContents.reload();
   }
 
@@ -982,7 +997,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     }
     for (const tab of target ? [target] : this.tabs.values()) {
       if (tab.ownerSessionId !== sessionId) continue;
-      if (!target && tab.locked) this.tabClaims.userTookOver(tab.id);
+      if (!target && tab.locked) this.markUserTookOver(tab.id);
       // 遮罩没真删掉就不谎报 unlocked，用户可以再按一次
       if (await this.removeLockOverlay(tab)) tab.locked = false;
       this.syncBackgroundThrottling(tab);
@@ -1627,6 +1642,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     if (CLAIMING_OPS.has(op)) {
       const claim = this.tabClaims.claim(target.id, actor);
       if (!claim.ok) throw new Error(browserTabBusyMessage(claim.holder.name));
+      this.liveTookOver.delete(target.id);
       if (target.lastHolder !== actor.sessionId) target.lastSnapshot = undefined;
       target.lastHolder = actor.sessionId;
       if (claim.tookOver) {
@@ -1807,7 +1823,10 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     };
     if (action === 'new') {
       const tab = this.createTab(sessionId);
-      if (actor) this.tabClaims.claim(tab.id, actor);
+      if (actor) {
+        this.tabClaims.claim(tab.id, actor);
+        this.liveTookOver.delete(tab.id);
+      }
       this.userTabs.add(tab.id);
       this.requestReveal(sessionId, tab.id);
       return { opened: tab.id, tabs: list() };
@@ -1842,6 +1861,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       if (!tab) throw new Error('No browser tab to close');
       if (actor) {
         const claim = this.tabClaims.claim(tab.id, actor);
+        if (claim.ok) this.liveTookOver.delete(tab.id);
         if (!claim.ok) throw new Error(browserTabBusyMessage(claim.holder.name));
       }
       await this.closeTab(tab.id);
@@ -2102,7 +2122,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     const push = () => this.emitState(sessionId, id);
     // 用户本人点 / 敲进页面：不受锁限制，但占用者下一次操作要知道
     contents.on('input-event', (_event, input) => {
-      if (tab.synthetic === 0 && USER_INPUT.has(input.type)) this.tabClaims.userTookOver(id);
+      if (tab.synthetic === 0 && USER_INPUT.has(input.type)) this.markUserTookOver(id);
     });
     contents.on('did-start-loading', push);
     contents.on('did-stop-loading', push);

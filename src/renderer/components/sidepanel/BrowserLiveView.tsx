@@ -26,6 +26,7 @@ import { useWorkbenchCovered } from '@/stores/appView';
 import { useSessionsStore } from '@/stores/sessions';
 import { useSidePanelShown } from '@/stores/sidePanel';
 import type { BrowserSurface } from './BrowserView';
+import { usePanelVisibility } from './panelVisibility';
 
 export interface BrowserLiveViewProps {
   conversationId: string;
@@ -167,6 +168,38 @@ const EMPTY_SUMMARY = (tabId: string, conversationId: string): BrowserLiveTabSum
   active: true,
 });
 
+/** 同一 renderer 里多个面板共享一个 sender。按 tab 引用计数，最后一个离开才退订。 */
+const liveTabSubscribers = new Map<string, number>();
+
+function acquireLiveTab(tabId: string): boolean {
+  const next = (liveTabSubscribers.get(tabId) ?? 0) + 1;
+  liveTabSubscribers.set(tabId, next);
+  return next === 1;
+}
+
+function releaseLiveTab(tabId: string): boolean {
+  const current = liveTabSubscribers.get(tabId) ?? 0;
+  if (current <= 1) {
+    liveTabSubscribers.delete(tabId);
+    return current === 1;
+  }
+  liveTabSubscribers.set(tabId, current - 1);
+  return false;
+}
+
+function liveHostErrorText(error: unknown, t: (key: string) => string): string {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes("No handler registered for 'browser:live-")) {
+    return t('The built-in browser is not available in full view. Check it on the computer.');
+  }
+  return message;
+}
+
+function isRemoteOffline(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
+  return message === 'remote-offline';
+}
+
 export function BrowserLiveView({ conversationId, panelApi, active }: BrowserLiveViewProps) {
   const { t } = useI18n();
   const tRef = useRef(t);
@@ -178,6 +211,7 @@ export function BrowserLiveView({ conversationId, panelApi, active }: BrowserLiv
   const isActiveConversation = useSessionsStore((s) => s.activeId === dockConversationId);
   const workbenchCovered = useWorkbenchCovered();
   const hostVisible = (active ?? (sidebarOpen && isActiveConversation)) && !workbenchCovered;
+  const panelVisible = usePanelVisibility().visible;
 
   const [activeTabId, setActiveTabId] = useState(panelApi.id);
   const [summary, setSummary] = useState<BrowserLiveTabSummary>(() =>
@@ -237,17 +271,23 @@ export function BrowserLiveView({ conversationId, panelApi, active }: BrowserLiv
   const sendInput = useCallback(
     async (action: BrowserLiveInputAction) => {
       setInputError(null);
-      const res = await window.electronAPI.browser.live.input({
-        tabId: activeTabId,
-        conversationId,
-        action,
-      });
-      if (!res.ok) {
-        setInputError(res.error);
-      } else if (res.state) {
-        setSummary(res.state);
+      try {
+        const res = await window.electronAPI.browser.live.input({
+          tabId: activeTabId,
+          conversationId,
+          action,
+        });
+        if (!res.ok) {
+          if (!isRemoteOffline(res.error)) setInputError(res.error);
+        } else if (res.state) {
+          setSummary(res.state);
+        }
+        return res;
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!isRemoteOffline(message)) setInputError(message);
+        return { ok: false as const, error: message };
       }
-      return res;
     },
     [activeTabId, conversationId]
   );
@@ -261,10 +301,11 @@ export function BrowserLiveView({ conversationId, panelApi, active }: BrowserLiv
     }
   }, []);
 
-  const shouldStream = hostVisible && docVisible;
+  const shouldStream = hostVisible && panelVisible && docVisible;
 
   useEffect(() => {
     if (!shouldStream || retryToken < 0) return;
+    const ownSubscription = acquireLiveTab(activeTabId);
     let disposed = false;
     setConnecting(true);
     setStreamError(null);
@@ -301,6 +342,7 @@ export function BrowserLiveView({ conversationId, panelApi, active }: BrowserLiv
           canGoForward: frame.canGoForward,
           locked: frame.locked,
           claimedBy: frame.claimedBy,
+          tookOver: frame.tookOver === true,
         }));
       },
       (frame) => {
@@ -337,39 +379,47 @@ export function BrowserLiveView({ conversationId, panelApi, active }: BrowserLiv
       }
     });
 
-    void window.electronAPI.browser.live
-      .subscribe({
-        tabId: activeTabId,
-        conversationId,
-        options: { quality: 68, maxWidth: 1280, maxHeight: 900, everyNthFrame: 1 },
-      })
-      .then((res) => {
-        if (disposed) return;
-        if (!res.ok) {
+    // 用户按重试时即便另有面板占着计数也要重新订阅：流已经停了
+    if (ownSubscription || retryToken > 0) {
+      void window.electronAPI.browser.live
+        .subscribe({
+          tabId: activeTabId,
+          conversationId,
+          options: { quality: 68, maxWidth: 1280, maxHeight: 900, everyNthFrame: 1 },
+        })
+        .then((res) => {
+          if (disposed) return;
+          if (!res.ok) {
+            setConnecting(false);
+            setStreamError(
+              res.code === 'devtools-open'
+                ? tRef.current('DevTools is open on host. Close DevTools to resume live view.')
+                : liveHostErrorText(res.error, tRef.current)
+            );
+            return;
+          }
+          setSummary(res.state);
           setConnecting(false);
-          setStreamError(
-            res.code === 'devtools-open'
-              ? tRef.current('DevTools is open on host. Close DevTools to resume live view.')
-              : res.error
-          );
-          return;
-        }
-        setSummary(res.state);
-        setConnecting(false);
-        void refreshTabs();
-      })
-      .catch((error: unknown) => {
-        if (disposed) return;
-        setConnecting(false);
-        setStreamError(error instanceof Error ? error.message : String(error));
-      });
+          void refreshTabs();
+        })
+        .catch((error: unknown) => {
+          if (disposed) return;
+          setConnecting(false);
+          setStreamError(liveHostErrorText(error, tRef.current));
+        });
+    } else {
+      setConnecting(false);
+      void refreshTabs();
+    }
 
     return () => {
       disposed = true;
       decoder.dispose();
       offFrame();
       offStatus();
-      void window.electronAPI.browser.live.unsubscribe(activeTabId).catch(() => {});
+      if (releaseLiveTab(activeTabId)) {
+        void window.electronAPI.browser.live.unsubscribe(activeTabId).catch(() => {});
+      }
     };
   }, [activeTabId, conversationId, shouldStream, retryToken, refreshTabs]);
 
@@ -489,7 +539,7 @@ export function BrowserLiveView({ conversationId, panelApi, active }: BrowserLiv
     const target = address.trim();
     if (!target) return;
     const res = await sendInput({ kind: 'navigate', url: target });
-    if (!res.ok) setInputError(res.error || t('Navigation failed'));
+    if (!res.ok && !isRemoteOffline(res.error)) setInputError(res.error || t('Navigation failed'));
   };
 
   const submitQuickText = async () => {
@@ -502,7 +552,8 @@ export function BrowserLiveView({ conversationId, panelApi, active }: BrowserLiv
   const iconButton =
     'flex h-7 w-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40 disabled:hover:bg-transparent';
 
-  const hasRemoteControlBanner = summary.locked || summary.claimedBy !== null;
+  const hasRemoteControlBanner =
+    summary.tookOver !== true && (summary.locked || summary.claimedBy !== null);
   const showsPage = summary.url.startsWith('http') || summary.url.startsWith('file:');
 
   return (
@@ -696,7 +747,7 @@ export function BrowserLiveView({ conversationId, panelApi, active }: BrowserLiv
           </div>
         )}
 
-        {summary.locked && !streamError && (
+        {summary.locked && summary.tookOver !== true && !streamError && (
           <div className="absolute inset-0 z-10 flex items-center justify-center bg-black/25">
             <button
               type="button"

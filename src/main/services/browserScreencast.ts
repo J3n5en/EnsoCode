@@ -68,12 +68,22 @@ export interface BrowserLiveSender {
   off?(event: 'destroyed', listener: () => void): void;
 }
 
+interface ResumeCapable {
+  on?(event: string, listener: () => void): void;
+  off?(event: string, listener: () => void): void;
+  removeListener?(event: string, listener: () => void): void;
+}
+
 interface StreamSubscriber {
   sender: BrowserLiveSender;
   options: ResolvedBrowserLiveOptions;
   inFlightSeq: number | null;
+  inFlightTimer: ReturnType<typeof setTimeout> | null;
   pendingFrame: BrowserLiveFrame | null;
+  /** 已发出但手机没确认的帧：断链时可能丢了，续上后若没有更新的帧就重发它 */
+  unackedFrame: BrowserLiveFrame | null;
   onDestroyed: () => void;
+  offResumed: (() => void) | null;
 }
 
 interface TabStreamSession {
@@ -83,16 +93,27 @@ interface TabStreamSession {
   seq: number;
   cdpActive: boolean;
   effectiveOptions: ResolvedBrowserLiveOptions | null;
-  unackedCdpSessionId: number | null;
-  lastAckedCdpSessionId: number;
+  /** Chromium 对同一次 screencast 复用同一个 sessionId，必须按帧计数而不是按 id 去重。 */
+  pendingCdpAcks: number;
+  lastCdpSessionId: number | null;
+  ackTimer: ReturnType<typeof setTimeout> | null;
   lastFrameViewport?: { width: number; height: number };
   offReady: (() => void) | null;
   onMessage: ((event: unknown, method: string, params: unknown) => void) | null;
   onDetach: ((event: unknown, reason: string) => void) | null;
 }
 
+/** 手机 ack 丢失后，最多隔这么久把背压槽里的最新帧补发出去。 */
+export const LIVE_FRAME_ACK_TIMEOUT_MS = 1_000;
+/** 订阅端没有单独的 fps；以 15fps 为上限，再按 everyNthFrame 拉开 ack 间隔。 */
+const LIVE_CAPTURE_MAX_FPS = 15;
+
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+
+function cdpAckIntervalMs(everyNthFrame: number): number {
+  return Math.round((1000 / LIVE_CAPTURE_MAX_FPS) * Math.max(1, everyNthFrame));
+}
 
 function detachDestroyedListener(sender: BrowserLiveSender, listener: () => void): void {
   if (typeof sender.removeListener === 'function') {
@@ -100,6 +121,30 @@ function detachDestroyedListener(sender: BrowserLiveSender, listener: () => void
   } else if (typeof sender.off === 'function') {
     sender.off('destroyed', listener);
   }
+}
+
+function bindResumed(sender: BrowserLiveSender, listener: () => void): () => void {
+  // 只有远端链路才有 online / resumed。桌面 WebContents 的 on 不接受这个事件。
+  if (!('online' in sender)) return () => {};
+  const events = sender as ResumeCapable;
+  if (typeof events.on !== 'function') return () => {};
+  events.on('resumed', listener);
+  return () => {
+    if (typeof events.off === 'function') events.off('resumed', listener);
+    else events.removeListener?.('resumed', listener);
+  };
+}
+
+function replayStatusWhenResumed(sender: BrowserLiveSender, status: BrowserLiveStatusEvent): void {
+  if (!('online' in sender)) return;
+  let unlisten = () => {};
+  const listener = () => {
+    unlisten();
+    if (sender.isDestroyed() || sender.online === false) return;
+    sender.send(IPC_CHANNELS.BROWSER_LIVE_STATUS, status);
+  };
+  unlisten = bindResumed(sender, listener);
+  sender.once('destroyed', unlisten);
 }
 
 function mergeSubscriberOptions(
@@ -140,6 +185,8 @@ function sameOptions(a: ResolvedBrowserLiveOptions | null, b: ResolvedBrowserLiv
  */
 export class BrowserScreencastService {
   private readonly sessions = new Map<string, TabStreamSession>();
+  /** 每个 sender+tab 的订阅代际。unsubscribe 会加一，await 之后对不上就放弃注册。 */
+  private readonly generations = new Map<string, number>();
   private readonly cleanups: Array<() => void> = [];
 
   constructor(private readonly host: BrowserLiveHostAdapter) {
@@ -173,6 +220,21 @@ export class BrowserScreencastService {
     return this.host.listLiveTabs(conversationId);
   }
 
+  private generationKey(senderId: number, tabId: string): string {
+    return `${senderId}:${tabId}`;
+  }
+
+  private currentGeneration(senderId: number, tabId: string): number {
+    return this.generations.get(this.generationKey(senderId, tabId)) ?? 0;
+  }
+
+  private bumpGeneration(senderId: number, tabId: string): number {
+    const key = this.generationKey(senderId, tabId);
+    const next = (this.generations.get(key) ?? 0) + 1;
+    this.generations.set(key, next);
+    return next;
+  }
+
   async subscribe(
     sender: BrowserLiveSender,
     request: BrowserLiveSubscribeRequest
@@ -180,7 +242,11 @@ export class BrowserScreencastService {
     if (sender.isDestroyed()) {
       return { ok: false, code: 'invalid-request', error: 'Subscriber is no longer available.' };
     }
+    const generation = this.bumpGeneration(sender.id, request.tabId);
     const target = await this.host.ensureLiveTab(request.tabId, request.conversationId);
+    if (sender.isDestroyed() || this.currentGeneration(sender.id, request.tabId) !== generation) {
+      return { ok: false, code: 'invalid-request', error: 'Subscription cancelled.' };
+    }
     if (!target || target.isDestroyed()) {
       return { ok: false, code: 'tab-not-found', error: 'Browser tab is not open.' };
     }
@@ -205,8 +271,9 @@ export class BrowserScreencastService {
         seq: 0,
         cdpActive: false,
         effectiveOptions: null,
-        unackedCdpSessionId: null,
-        lastAckedCdpSessionId: 0,
+        pendingCdpAcks: 0,
+        lastCdpSessionId: null,
+        ackTimer: null,
         offReady: null,
         onMessage: null,
         onDetach: null,
@@ -215,21 +282,26 @@ export class BrowserScreencastService {
     }
 
     const existingSub = session.subscribers.get(sender.id);
-    if (existingSub) {
-      detachDestroyedListener(existingSub.sender, existingSub.onDestroyed);
-    }
+    if (existingSub) this.detachSubscriber(existingSub);
 
-    const onDestroyed = () => {
-      this.unsubscribe(target.tabId, sender.id);
-    };
-    sender.once('destroyed', onDestroyed);
-    session.subscribers.set(sender.id, {
+    const subscriber: StreamSubscriber = {
       sender,
       options,
       inFlightSeq: null,
+      inFlightTimer: null,
       pendingFrame: null,
-      onDestroyed,
+      unackedFrame: null,
+      onDestroyed: () => {},
+      offResumed: null,
+    };
+    subscriber.onDestroyed = () => {
+      this.unsubscribe(target.tabId, sender.id);
+    };
+    sender.once('destroyed', subscriber.onDestroyed);
+    subscriber.offResumed = bindResumed(sender, () => {
+      this.onSenderResumed(target.tabId, sender.id);
     });
+    session.subscribers.set(sender.id, subscriber);
 
     this.host.setLiveStreamActive(target.tabId, true);
 
@@ -241,7 +313,8 @@ export class BrowserScreencastService {
           currentSession.offReady = null;
           if (
             this.sessions.get(target.tabId) === currentSession &&
-            currentSession.subscribers.size > 0
+            currentSession.subscribers.size > 0 &&
+            this.currentGeneration(sender.id, target.tabId) === generation
           ) {
             void this.ensureCdpStarted(currentSession);
           }
@@ -251,6 +324,19 @@ export class BrowserScreencastService {
     }
 
     const startError = await this.ensureCdpStarted(session);
+    if (
+      sender.isDestroyed() ||
+      this.currentGeneration(sender.id, target.tabId) !== generation ||
+      this.sessions.get(target.tabId) !== session
+    ) {
+      if (this.sessions.get(target.tabId) === session) {
+        this.removeSubscriber(session, sender.id);
+        if (session.subscribers.size === 0) {
+          this.stopSession(session, 'unsubscribed', undefined, false);
+        }
+      }
+      return { ok: false, code: 'invalid-request', error: 'Subscription cancelled.' };
+    }
     if (startError) {
       if (created || session.subscribers.size <= 1) {
         this.stopSession(session, 'detached', undefined, false);
@@ -264,6 +350,7 @@ export class BrowserScreencastService {
   }
 
   unsubscribe(tabId: string, senderId: number): void {
+    this.bumpGeneration(senderId, tabId);
     const session = this.sessions.get(tabId);
     if (!session) return;
     this.removeSubscriber(session, senderId);
@@ -271,39 +358,25 @@ export class BrowserScreencastService {
       this.stopSession(session, 'unsubscribed', undefined, false);
       return;
     }
-    this.maybeAckUnblockedCdp(session);
     if (session.cdpActive) {
       const merged = mergeSubscriberOptions(session.subscribers.values());
       if (!sameOptions(session.effectiveOptions, merged)) {
         void this.ensureCdpStarted(session);
       }
     }
+    this.pumpCdpAcks(session);
   }
 
-  ack(tabId: string, senderId: number, seq: number, cdpSessionId?: number): void {
+  ack(tabId: string, senderId: number, seq: number, _cdpSessionId?: number): void {
     const session = this.sessions.get(tabId);
     if (!session) return;
     const sub = session.subscribers.get(senderId);
     if (!sub) return;
     if (sub.inFlightSeq !== null && seq >= sub.inFlightSeq) {
-      sub.inFlightSeq = null;
+      this.releaseInFlight(sub);
     }
-
-    const ackId = cdpSessionId ?? session.unackedCdpSessionId;
-    if (ackId !== null && ackId > session.lastAckedCdpSessionId) {
-      this.sendCdpFrameAck(session, ackId);
-    }
-
-    if (
-      sub.inFlightSeq === null &&
-      sub.pendingFrame !== null &&
-      !sub.sender.isDestroyed() &&
-      sub.sender.online !== false
-    ) {
-      const next = sub.pendingFrame;
-      sub.pendingFrame = null;
-      this.deliverFrame(sub, next);
-    }
+    if (sub.unackedFrame && seq >= sub.unackedFrame.seq) sub.unackedFrame = null;
+    this.flushPendingFrame(sub);
   }
 
   async input(request: BrowserLiveInputRequest): Promise<BrowserLiveInputResult> {
@@ -322,12 +395,20 @@ export class BrowserScreencastService {
     }
     for (const off of this.cleanups) off();
     this.cleanups.length = 0;
+    this.generations.clear();
+  }
+
+  private detachSubscriber(sub: StreamSubscriber): void {
+    detachDestroyedListener(sub.sender, sub.onDestroyed);
+    sub.offResumed?.();
+    sub.offResumed = null;
+    this.releaseInFlight(sub);
   }
 
   private removeSubscriber(session: TabStreamSession, senderId: number): void {
     const sub = session.subscribers.get(senderId);
     if (!sub) return;
-    detachDestroyedListener(sub.sender, sub.onDestroyed);
+    this.detachSubscriber(sub);
     session.subscribers.delete(senderId);
   }
 
@@ -391,6 +472,12 @@ export class BrowserScreencastService {
         maxHeight: desired.maxHeight,
         everyNthFrame: desired.everyNthFrame,
       });
+      if (this.sessions.get(session.tabId) !== session) {
+        if (!target.isDestroyed() && dbg.isAttached()) {
+          void dbg.sendCommand('Page.stopScreencast', {}).catch(() => {});
+        }
+        return { ok: false, code: 'invalid-request', error: 'Subscription cancelled.' };
+      }
       session.cdpActive = true;
       session.effectiveOptions = desired;
       return null;
@@ -438,10 +525,9 @@ export class BrowserScreencastService {
       canGoForward: summary.canGoForward,
       locked: summary.locked,
       claimedBy: summary.claimedBy,
+      tookOver: summary.tookOver === true,
       timestamp: Date.now(),
     };
-
-    session.unackedCdpSessionId = cdpSessionId;
 
     for (const [senderId, sub] of [...session.subscribers.entries()]) {
       if (sub.sender.isDestroyed()) {
@@ -463,32 +549,99 @@ export class BrowserScreencastService {
 
     if (session.subscribers.size === 0) {
       this.stopSession(session, 'unsubscribed', undefined, false);
+      return;
     }
+
+    session.lastCdpSessionId = cdpSessionId;
+    session.pendingCdpAcks += 1;
+    this.pumpCdpAcks(session);
   }
 
   private deliverFrame(sub: StreamSubscriber, frame: BrowserLiveFrame): void {
-    if (sub.sender.isDestroyed()) return;
+    if (sub.sender.isDestroyed() || sub.sender.online === false) {
+      sub.pendingFrame = frame;
+      return;
+    }
+    sub.pendingFrame = null;
     sub.inFlightSeq = frame.seq;
+    sub.unackedFrame = frame;
+    this.armInFlightTimeout(sub);
     sub.sender.send(IPC_CHANNELS.BROWSER_LIVE_FRAME, frame);
   }
 
-  private sendCdpFrameAck(session: TabStreamSession, sessionId: number): void {
-    session.lastAckedCdpSessionId = Math.max(session.lastAckedCdpSessionId, sessionId);
-    if (session.unackedCdpSessionId !== null && sessionId >= session.unackedCdpSessionId) {
-      session.unackedCdpSessionId = null;
-    }
-    if (session.target.isDestroyed()) return;
-    const dbg = session.target.debugger;
-    if (!dbg.isAttached()) return;
-    void dbg.sendCommand('Page.screencastFrameAck', { sessionId }).catch(() => {});
+  private armInFlightTimeout(sub: StreamSubscriber): void {
+    if (sub.inFlightTimer) clearTimeout(sub.inFlightTimer);
+    sub.inFlightTimer = setTimeout(() => {
+      sub.inFlightTimer = null;
+      if (sub.inFlightSeq === null) return;
+      this.releaseInFlight(sub);
+      this.flushPendingFrame(sub);
+    }, LIVE_FRAME_ACK_TIMEOUT_MS);
   }
 
-  private maybeAckUnblockedCdp(session: TabStreamSession): void {
-    if (session.unackedCdpSessionId === null) return;
-    for (const sub of session.subscribers.values()) {
-      if (sub.inFlightSeq !== null) return;
+  private releaseInFlight(sub: StreamSubscriber): void {
+    sub.inFlightSeq = null;
+    if (sub.inFlightTimer) {
+      clearTimeout(sub.inFlightTimer);
+      sub.inFlightTimer = null;
     }
-    this.sendCdpFrameAck(session, session.unackedCdpSessionId);
+  }
+
+  private flushPendingFrame(sub: StreamSubscriber): void {
+    if (sub.inFlightSeq !== null || sub.pendingFrame === null) return;
+    if (sub.sender.isDestroyed() || sub.sender.online === false) return;
+    const next = sub.pendingFrame;
+    sub.pendingFrame = null;
+    this.deliverFrame(sub, next);
+  }
+
+  private anySubscriberOnline(session: TabStreamSession): boolean {
+    for (const sub of session.subscribers.values()) {
+      if (!sub.sender.isDestroyed() && sub.sender.online !== false) return true;
+    }
+    return false;
+  }
+
+  /** 收到一帧就 ack 一帧。没人在线时先欠着，Chromium 会停在 in-flight 上限，等于暂停采集。 */
+  private pumpCdpAcks(session: TabStreamSession): void {
+    if (session.ackTimer) return;
+    if (session.pendingCdpAcks <= 0 || session.lastCdpSessionId === null) return;
+    if (!this.anySubscriberOnline(session)) return;
+    if (session.target.isDestroyed() || !session.target.debugger.isAttached()) return;
+    session.pendingCdpAcks -= 1;
+    const sessionId = session.lastCdpSessionId;
+    void session.target.debugger
+      .sendCommand('Page.screencastFrameAck', { sessionId })
+      .catch(() => {});
+    // 限速挂在 ack 之后：同一时刻连到的帧进队列，间隔到了再补，页面停住时最后一帧也会被确认。
+    session.ackTimer = setTimeout(
+      () => {
+        session.ackTimer = null;
+        if (this.sessions.get(session.tabId) !== session) return;
+        this.pumpCdpAcks(session);
+      },
+      cdpAckIntervalMs(session.effectiveOptions?.everyNthFrame ?? 1)
+    );
+  }
+
+  private onSenderResumed(tabId: string, senderId: number): void {
+    const session = this.sessions.get(tabId);
+    if (!session) return;
+    const sub = session.subscribers.get(senderId);
+    if (!sub || sub.sender.isDestroyed() || sub.sender.online === false) return;
+    this.releaseInFlight(sub);
+    sub.pendingFrame ??= sub.unackedFrame;
+    sub.sender.send(IPC_CHANNELS.BROWSER_LIVE_STATUS, {
+      tabId,
+      kind: 'state',
+      state: session.target.getSummary(),
+    });
+    this.flushPendingFrame(sub);
+    if (session.ackTimer && session.pendingCdpAcks > 0) {
+      clearTimeout(session.ackTimer);
+      session.ackTimer = null;
+    }
+    this.pumpCdpAcks(session);
   }
 
   private broadcastStatus(session: TabStreamSession, event: BrowserLiveStatusEvent): void {
@@ -513,6 +666,11 @@ export class BrowserScreencastService {
 
     session.offReady?.();
     session.offReady = null;
+    if (session.ackTimer) {
+      clearTimeout(session.ackTimer);
+      session.ackTimer = null;
+    }
+    session.pendingCdpAcks = 0;
 
     const dbg = session.target.debugger;
     if (session.onMessage) {
@@ -536,8 +694,9 @@ export class BrowserScreencastService {
       ...(error ? { error } : {}),
     };
     for (const [senderId, sub] of [...session.subscribers.entries()]) {
-      if (notify && !sub.sender.isDestroyed() && sub.sender.online !== false) {
-        sub.sender.send(IPC_CHANNELS.BROWSER_LIVE_STATUS, status);
+      if (notify && !sub.sender.isDestroyed()) {
+        if (sub.sender.online === false) replayStatusWhenResumed(sub.sender, status);
+        else sub.sender.send(IPC_CHANNELS.BROWSER_LIVE_STATUS, status);
       }
       this.removeSubscriber(session, senderId);
     }
