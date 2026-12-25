@@ -226,7 +226,8 @@ export function longestSessions(archive: YearSessionArchive, limit: number, with
     .filter((s) => s.userMessages > 0)
     .sort((a, b) => b.durationMs - a.durationMs)
     .slice(0, limit)
-    .map((s) => ({
+    .map((s, i) => ({
+      id: `s${i + 1}`,
       project: s.project || '(unknown)',
       date: formatMonthDayTime(s.startedAt),
       durationMin: Math.round(s.durationMs / 60_000),
@@ -236,6 +237,8 @@ export function longestSessions(archive: YearSessionArchive, limit: number, with
       ...(withOpening ? { opening: s.firstUserPreview.slice(0, 100) } : {}),
     }));
 }
+
+export type LongestSession = ReturnType<typeof longestSessions>[number];
 
 /** 某个时间点前后说了什么（已脱敏、剥离代码块）；会话或文件不在了返回空 */
 export async function readAroundMoment(

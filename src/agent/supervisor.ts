@@ -312,7 +312,7 @@ import {
   exploreFoldExtension,
 } from './exploreFold';
 import { bindExtensionUI } from './extensionUI';
-import { withForkPrefix } from './forkPrefix';
+import { FORK_PREFIX_ENTRY, withForkPrefix } from './forkPrefix';
 import { OperationGate } from './gate';
 import { createGoalTools } from './goal';
 import {
@@ -565,8 +565,6 @@ interface ForkBase {
 /** fork 代理能真正执行的工具；其余照原样声明（保住缓存前缀）但调用时拒绝 */
 const FORK_TOOLS = new Set(['read', 'grep', 'find', 'ls']);
 
-/** seed_context="fork" 子会话里注入的父前缀条数，resume 时据此把前缀改写接回去 */
-const FORK_PREFIX_ENTRY = 'enso-fork-prefix';
 const FORK_SEED_HINT = 'use seed_context "fork_compact" instead';
 /** 父上下文占窗口超过这个比例就不让 fork：子代理首轮就会自动压缩，继承的前缀和缓存一起丢 */
 const FORK_SEED_MAX_CONTEXT_RATIO = 0.7;

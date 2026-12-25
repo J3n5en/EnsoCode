@@ -1,7 +1,13 @@
-import type { YearInReviewStory, YearMoment, YearStoryQuote } from '@shared/yearInReview/types';
+import type {
+  YearInReviewStory,
+  YearMoment,
+  YearStoryChapter,
+  YearStoryQuote,
+} from '@shared/yearInReview/types';
 import {
   type ArchivedUserUtterance,
   formatMonthDayTime,
+  type LongestSession,
   type YearSessionArchive,
 } from './sessionArchive';
 
@@ -27,6 +33,37 @@ function findSource(evidence: Evidence, quote: string): ArchivedUserUtterance | 
   return hit?.source ?? null;
 }
 
+/** 模型只写标题和文案；原话、日期、项目按它引用的 id 由代码填，同一处只讲一次，没有出处的不标 */
+function evidencedChapters(
+  story: YearInReviewStory,
+  moments: readonly YearMoment[],
+  longest: readonly LongestSession[]
+): YearStoryChapter[] {
+  const sources = [
+    ...moments.map(({ id, ts, dateLabel, project, quote }) => ({
+      ts,
+      facts: { momentId: id, monthLabel: dateLabel, project, quote },
+    })),
+    ...longest.map(({ id, date, project }) => ({
+      ts: null,
+      facts: { momentId: id, monthLabel: date, project },
+    })),
+  ];
+  const used = new Set<string>();
+  const scenes = story.chapters.map(({ momentId, title, summary }) => {
+    const source = sources.find((s) => s.facts.momentId === momentId);
+    if (!source || used.has(source.facts.momentId)) {
+      return { ts: null, chapter: { title, summary, monthLabel: String(story.year) } };
+    }
+    used.add(source.facts.momentId);
+    return { ts: source.ts, chapter: { title, summary, ...source.facts } };
+  });
+  if (scenes.every((scene) => scene.ts !== null)) {
+    scenes.sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0));
+  }
+  return scenes.map((scene) => scene.chapter);
+}
+
 /**
  * 以「你说过」的名义展示的内容必须能在用户原话里找到，找不到就退回本地统计版。
  * 引语的日期和项目以原话为准，不信模型写的。
@@ -35,7 +72,8 @@ export function keepEvidencedStory(
   story: YearInReviewStory,
   fallback: YearInReviewStory,
   archive: YearSessionArchive,
-  moments: readonly YearMoment[]
+  moments: readonly YearMoment[],
+  longest: readonly LongestSession[]
 ): YearInReviewStory {
   const evidence = archive.utterances.map((source) => ({ key: comparable(source.text), source }));
 
@@ -46,22 +84,13 @@ export function keepEvidencedStory(
   });
   const sample = (text: string, local: string) => (findSource(evidence, text) ? text : local);
 
-  // 每一幕对应的时刻由代码填原话和日期；同一时刻只讲一次
-  const used = new Set<string>();
-  const chapters = story.chapters.map(({ momentId, quote: _written, ...chapter }) => {
-    const moment = moments.find((m) => m.id === momentId && !used.has(m.id));
-    if (!moment) return { ts: null, chapter };
-    used.add(moment.id);
-    const { id, quote, dateLabel, project, ts } = moment;
-    return { ts, chapter: { ...chapter, momentId: id, quote, monthLabel: dateLabel, project } };
-  });
-  if (chapters.every((item) => item.ts !== null)) {
-    chapters.sort((a, b) => (a.ts ?? 0) - (b.ts ?? 0));
-  }
-
   return {
     ...story,
-    chapters: chapters.map((item) => item.chapter),
+    // 模型没写分幕时用的是本地统计版，日期和项目本来就是代码填的
+    chapters:
+      story.chapters === fallback.chapters
+        ? fallback.chapters
+        : evidencedChapters(story, moments, longest),
     memorableQuotes: quotes,
     evolutionEarlySample: sample(story.evolutionEarlySample, fallback.evolutionEarlySample),
     evolutionLateSample: sample(story.evolutionLateSample, fallback.evolutionLateSample),

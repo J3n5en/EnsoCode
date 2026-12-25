@@ -1,5 +1,6 @@
 import { redactSecrets } from '@shared/redactSecrets';
-import { humanMessagesOf, isDelegatedOpening } from './humanText';
+import { FORK_PREFIX_ENTRY } from '../../../agent/forkPrefix';
+import { humanMessagesOf, isDelegatedOpening, isForkedSubagentEntry } from './humanText';
 
 export interface ArchiveFileYear {
   startedAt: number;
@@ -12,7 +13,7 @@ export interface ArchiveFileYear {
 export interface ArchiveFile {
   sessionId: string;
   cwd: string;
-  /** 父代理、群聊或例行任务发起的会话：除了转来的群消息，没有用户自己说的话 */
+  /** 父代理（含从用户对话分叉出的）、群聊或例行任务发起的会话：除了转来的群消息，没有用户自己说的话 */
   delegated: boolean;
   years: Record<string, ArchiveFileYear>;
   /** 只含用户自己打的字，已脱敏并剥离代码块 */
@@ -27,7 +28,8 @@ export interface ArchiveFile {
 }
 
 export const MAX_SNIPPET_CHARS = 220;
-const FENCED_CODE_RE = /```[\s\S]*?```/g;
+/** 没闭合的代码块（回复中断、粘贴不全）一直算到结尾 */
+const FENCED_CODE_RE = /(`{3,})[\s\S]*?(?:\1|$)/g;
 const INLINE_CODE_LONG_RE = /`[^`]{40,}`/g;
 const XML_TAG_BLOCK_RE =
   /<(?:system|context|attachment|file_content)[^>]*>[\s\S]*?<\/(?:system|context|attachment|file_content)>/gi;
@@ -54,7 +56,8 @@ export interface SessionMessage {
 
 /** 工具输出占了会话原文的绝大部分，年度总结用不到，看行首就跳过，不做 JSON.parse */
 function isSkippableLine(line: string): boolean {
-  return line.startsWith('{"type":"custom') || line.slice(0, 400).includes('"role":"toolResult"');
+  if (line.startsWith('{"type":"custom')) return !line.slice(0, 200).includes(FORK_PREFIX_ENTRY);
+  return line.slice(0, 400).includes('"role":"toolResult"');
 }
 
 /** 逐行读 pi 会话 jsonl；坏行跳过 */
@@ -62,6 +65,8 @@ export function readSessionLines(
   raw: string,
   on: {
     header?: (entry: Record<string, unknown>) => void;
+    /** 到此为止的消息都是父会话的副本 */
+    forked?: () => void;
     message: (message: SessionMessage) => void;
   }
 ): void {
@@ -76,6 +81,10 @@ export function readSessionLines(
     if (!entry || typeof entry !== 'object') continue;
     if (entry.type === 'session') {
       on.header?.(entry);
+      continue;
+    }
+    if (isForkedSubagentEntry(entry)) {
+      on.forked?.();
       continue;
     }
     if (entry.type !== 'message' || !entry.message || typeof entry.message !== 'object') continue;
@@ -136,6 +145,12 @@ export function parseArchiveFile(fileName: string, raw: string): ArchiveFile {
     header: (entry) => {
       if (typeof entry.id === 'string' && entry.id) out.sessionId = entry.id;
       if (typeof entry.cwd === 'string') out.cwd = entry.cwd;
+    },
+    forked: () => {
+      out.delegated = true;
+      out.years = {};
+      out.utterances = [];
+      asked = null;
     },
     message: ({ role, content, ts }) => {
       if (role === 'user' && !sawUser) {

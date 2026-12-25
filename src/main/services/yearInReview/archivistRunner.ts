@@ -13,6 +13,7 @@ import type {
 import { type CompleteMessage, looseParse } from '../memory/distill';
 import { findHabitPhrases } from './moments';
 import {
+  type LongestSession,
   longestSessions,
   readAroundMoment,
   sampleUserMessages,
@@ -105,7 +106,7 @@ function buildSystemPrompt(
     '',
     'What makes this good:',
     '- The evidence contains `moments`: things that really happened, found by code. kind "tiny-ask" = a few words set off `count` tool calls; "again" = within two hours they said `count` times it was still not right; "late-then-back" = their latest night, and they were back `count` hours later; "long-absence" = first words after `count` days away.',
-    '- `chapters` are 3 scenes, each built on ONE different moment (set `momentId`). Tell what happened and why it is funny or touching: setup, then turn. The app prints the date and the quote next to your text, so do not repeat them. If there are fewer than 3 moments, build the rest on one of `longestSessions`, never on a monthly summary.',
+    '- `chapters` are 3 scenes, each built on ONE different moment (set `momentId`). Tell what happened and why it is funny or touching: setup, then turn. The app prints the date and the quote next to your text, so do not repeat them. If there are fewer than 3 moments, build the rest on one of `longestSessions` and set `momentId` to its id, never on a monthly summary.',
     ...(allowHistory
       ? [
           '- `around` holds what was said right before and after each moment. Read it closely: the joke is in what happened next, not in the number.',
@@ -135,7 +136,6 @@ function buildSystemPrompt(
       chapters: [
         {
           momentId: 'm1',
-          monthLabel: 'only when there is no momentId, e.g. 03 月',
           title: 'Scene title',
           summary: '2-3 sentences: setup, then turn',
         },
@@ -167,6 +167,7 @@ function buildSystemPrompt(
 async function gatherEvidence(
   overview: YearInReviewOverview,
   archive: YearSessionArchive,
+  longest: readonly LongestSession[],
   allowHistory: boolean
 ): Promise<string> {
   const peakMonthIdx = overview.monthlyTokens.reduce(
@@ -192,7 +193,7 @@ async function gatherEvidence(
     cacheSaved: overview.cacheSavedCost !== null ? formatCost(overview.cacheSavedCost) : null,
     peakMonth: peakMonthIdx + 1,
     peakDay: overview.peakDay,
-    longestSessions: longestSessions(archive, LONGEST_SESSIONS, allowHistory),
+    longestSessions: longest,
     lateNightSessions: overview.lateNightSessions,
     latestNight: overview.latestNight,
     dataFrom: overview.firstSessionAt ? new Date(overview.firstSessionAt).toDateString() : null,
@@ -250,7 +251,8 @@ export async function runYearInReviewArchivist(
 
   const fallback = buildFallbackYearStory(overview, tone, locale, modelId, providerId);
   const systemPrompt = buildSystemPrompt(tone, locale, allowHistory);
-  const evidence = await gatherEvidence(overview, archive, allowHistory);
+  const longest = longestSessions(archive, LONGEST_SESSIONS, allowHistory);
+  const evidence = await gatherEvidence(overview, archive, longest, allowHistory);
   if (allowHistory) {
     const count = overview.moments.length;
     emit(
@@ -316,7 +318,7 @@ export async function runYearInReviewArchivist(
         tone,
         usedHistoryTools: allowHistory,
       });
-      return keepEvidencedStory(story, fallback, archive, overview.moments);
+      return keepEvidencedStory(story, fallback, archive, overview.moments, longest);
     }
     messages.push(
       { role: 'assistant', content: raw.slice(0, 800) || '(empty)' },

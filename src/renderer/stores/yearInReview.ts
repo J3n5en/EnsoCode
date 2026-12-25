@@ -87,13 +87,14 @@ function ensureProgressSubscription(): void {
 export function openYearInReview(year?: number): void {
   const current = useYearInReviewStore.getState();
   const targetYear = year ?? current.nudge?.year;
-  if (typeof targetYear === 'number') {
-    writeStoredYear(SEEN_KEY, targetYear);
-  }
+  // 平时从设置进来看的是没过完的一年，不能把年底那次引导用掉
+  const nudgeYear = current.nudge?.inWindow ? current.nudge.year : activeReviewWindowYear();
+  const seen = targetYear !== undefined && targetYear === nudgeYear;
+  if (seen) writeStoredYear(SEEN_KEY, targetYear);
   useYearInReviewStore.setState({
     open: true,
     year: targetYear,
-    ...(typeof targetYear === 'number' ? { seenYear: targetYear } : {}),
+    ...(seen ? { seenYear: targetYear } : {}),
   });
 }
 

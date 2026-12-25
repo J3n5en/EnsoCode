@@ -1,15 +1,15 @@
 import type { YearInReviewOverview, YearReview } from './types';
 
-/** 链接和本机路径里带着仓库名、组织名和用户名 */
+/** 链接（含不写协议的 github.com/…，但 Next.js/React 不是）和本机路径里带着仓库名、组织名和用户名 */
 const URL_RE =
-  /\b(?:https?|ssh|git):\/\/[^\s"'”」』）)，。；、<>]+|\bgit@[^\s"'”」』）)，。；、<>]+/gi;
+  /\b(?:https?|ssh|git):\/\/[^\s"'”」』）)，。；、<>]+|\bgit@[^\s"'”」』）)，。；、<>]+|\b(?:[a-z0-9-]+\.)+(?!(?:[cm]?[jt]sx?|json|md|py|go|rs|css|html)\/)[a-z]{2,}(?::\d+)?\/[^\s"'”」』）)，。；、<>]+/gi;
 const LOCAL_PATH_RE =
-  /(?:~|\/(?:Users|home|root|Volumes|opt|var|private|tmp|mnt|srv))\/[^\s"'”」』）)，。；、<>]+|\b[A-Z]:\\[^\s"'”」』）)，。；、<>]+/g;
+  /(?:~|\/(?:Users|home|root|Volumes|opt|var|private|tmp|mnt|srv|data|workspaces?))\/[^\s"'”」』）)，。；、<>]+|\b[A-Za-z]:[\\/][^\s"'”」』）)，。；、<>]+/g;
 /** owner/repo 写法：仓库名换掉后，前面的组织名也去掉 */
 const OWNER_RE = /[\w.-]+\/(?=Project #\d)/g;
 /** 文案里写出来的金额 */
 const MONEY_RE =
-  /(?:US)?[$¥￥€£]\s?\d[\d,.]*(?:\s?(?:[kKmMbB]\b|[万亿]))?|\d[\d,.]*\s?[kKmMbB万亿]?\s?(?:美元|美金|美刀|人民币|USD\b|CNY\b|dollars?\b)/g;
+  /(?:US)?[$¥￥€£]\s?\d[\d,.]*(?:\s?(?:[kKmMbB]\b|[万亿]))?|\d[\d,.]*\s?[kKmMbB万亿]?\s?(?:美元|美金|美刀|人民币|元(?!组|素)|刀|块钱|USD\b|CNY\b|RMB\b|dollars?\b)/g;
 const ASCII_WORD = /[A-Za-z0-9]/;
 
 function words(name: string): string[] {

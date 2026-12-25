@@ -1,6 +1,12 @@
 import type { Message } from '@earendil-works/pi-ai';
 
 /**
+ * seed_context="fork" 子会话里注入的父前缀条数，resume 时据此把前缀改写接回去。
+ * 只有这种子代理会写；此前的消息都是父会话的原样副本，年度总结靠它认出不是用户的会话。
+ */
+export const FORK_PREFIX_ENTRY = 'enso-fork-prefix';
+
+/**
  * seed_context="fork" 子代理的请求改写：前缀位置换回注入时的原样消息。
  *
  * 子会话 transcript 以父会话某次请求的消息原样起头（含承载系统提示与工具声明的 system 消息）。

@@ -1,7 +1,7 @@
 import { TRANSCRIPT_LABELS } from '@shared/bots/transcript';
-import { splitUnattendedPrefix } from '@shared/unattendedNote';
+import { FORK_PREFIX_ENTRY } from '../../../agent/forkPrefix';
 
-/** 注入块都在开头，超出部分不影响判断；也避免超长粘贴拖慢正则 */
+/** 开头的注入块剥掉之后才截断，避免超长粘贴拖慢正则 */
 const MAX_INSPECT_CHARS = 20_000;
 
 /** 首条用户消息以这些开头：整个会话是父代理、群聊或例行任务发起的，里面的 user 消息都不是用户打的 */
@@ -10,8 +10,8 @@ const DELEGATED_OPENING =
 
 /** 宿主注入块的标签都带连字符（agent-notification、session-updates、secretary-* …） */
 const HOST_BLOCK = /<([a-z]+(?:-[a-z]+)+)(?:\s[^<>]*)?>[\s\S]*?<\/\1>/g;
-const LEADING_BLOCK =
-  /^<(role|routine|skill|quote|conversation|unattended)(?:\s[^<>]*)?>[\s\S]*?<\/\1>\s*/;
+const LEADING_TAG =
+  /^<(role|routine|skill|quote|conversation|unattended|[a-z]+(?:-[a-z]+)+)(?:\s[^<>]*)?>/;
 const UNCLOSED_HOST_BLOCK = /^<[a-z]+(?:-[a-z]+)+[\s>]/;
 
 /** 渠道转发、宿主提示，以及粘贴进来的聊天记录（别人说的话） */
@@ -24,15 +24,29 @@ export function isDelegatedOpening(firstUserText: string): boolean {
   return DELEGATED_OPENING.test(firstUserText.trimStart());
 }
 
+/** 会话 jsonl 的这一行说明它是从父会话分叉出的子代理，前面的消息都是父会话的副本 */
+export function isForkedSubagentEntry(entry: Record<string, unknown>): boolean {
+  return entry.type === 'custom' && entry.customType === FORK_PREFIX_ENTRY;
+}
+
+/** 技能全文、引用可以很长：整块找到结尾再剥，先截断会剩半截被当成用户的话 */
+function withoutLeadingBlocks(raw: string): string {
+  let text = raw.trimStart();
+  for (let tag = LEADING_TAG.exec(text); tag; tag = LEADING_TAG.exec(text)) {
+    const close = `</${tag[1]}>`;
+    const end = text.indexOf(close);
+    if (end < 0) break;
+    text = text.slice(end + close.length).trimStart();
+  }
+  return text;
+}
+
 /** 取出 user 消息里用户自己打的字；整条都不是用户写的返回空串 */
 export function humanTextOf(raw: string): string {
-  let text = splitUnattendedPrefix(raw.slice(0, MAX_INSPECT_CHARS).trim())
-    .rest.replace(HOST_BLOCK, ' ')
+  const text = withoutLeadingBlocks(raw)
+    .slice(0, MAX_INSPECT_CHARS)
+    .replace(HOST_BLOCK, ' ')
     .trim();
-  for (let next = text.replace(LEADING_BLOCK, ''); next !== text; ) {
-    text = next;
-    next = text.replace(LEADING_BLOCK, '');
-  }
   if (UNCLOSED_HOST_BLOCK.test(text) || NOT_TYPED_BY_USER.test(text)) return '';
   return text.replace(ATTACHMENT_REF, ' ').trim();
 }

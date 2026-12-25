@@ -1,7 +1,11 @@
 import type { ActivitySpan } from '@shared/usage/aggregate';
 import type { UsageRecord } from '@shared/usage/types';
 import { extractTextContent } from '../yearInReview/archiveFile';
-import { humanMessagesOf, isDelegatedOpening } from '../yearInReview/humanText';
+import {
+  humanMessagesOf,
+  isDelegatedOpening,
+  isForkedSubagentEntry,
+} from '../yearInReview/humanText';
 
 export interface ParsedSession {
   sessionId: string;
@@ -106,6 +110,11 @@ export function parseSessionJsonl(text: string): ParsedSession | null {
         cwd = e.cwd;
         project = basename(e.cwd);
       }
+      continue;
+    }
+    if (isForkedSubagentEntry(e)) {
+      delegated = true;
+      ownSentAt.length = 0;
       continue;
     }
     if (e.type !== 'message' || !e.message || typeof e.message !== 'object') continue;

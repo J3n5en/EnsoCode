@@ -67,7 +67,13 @@ export function toLatestNight(ts: number, project: string, sessionId: string): Y
  * 拿它算「你聊了多少、熬到几点」会得出一天 21 小时这种数字。
  */
 export function summarizeOwnActivity(sessions: readonly YearOwnSession[]): YearOwnActivity | null {
-  const own = sessions.filter((s) => s.sentAt.length > 0);
+  // 分叉会话带着原会话的消息；原会话删掉后只剩账本里的时间，靠时间去重
+  const seen = new Set<number>();
+  const own = sessions.flatMap((s) => {
+    const sentAt = s.sentAt.filter((ts) => !seen.has(ts));
+    for (const ts of sentAt) seen.add(ts);
+    return sentAt.length > 0 ? [{ ...s, sentAt }] : [];
+  });
   if (own.length === 0) return null;
 
   const daySessions = new Map<string, Set<string>>();

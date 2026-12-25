@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { isUuid } from '@shared/builtinAgents';
+import { yearArchiveCacheFile } from './yearInReview/archiveFileCache';
 
 export type ChildRunRecord = {
   v: 1;
@@ -156,6 +157,7 @@ export function removeChildRuns(sessionDir: string, parentId: string): void {
     if (!located?.path.startsWith(`${root}${path.sep}`)) continue;
     try {
       rmSync(located.path, { force: true });
+      rmSync(yearArchiveCacheFile(root, located.path), { force: true });
     } catch {}
   }
   try {

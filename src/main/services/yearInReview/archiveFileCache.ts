@@ -3,7 +3,7 @@ import path from 'node:path';
 import { type ArchiveFile, parseArchiveFile } from './archiveFile';
 
 /** parseArchiveFile 输出语义变化时递增，旧缓存整体失效 */
-const CACHE_VERSION = 3;
+const CACHE_VERSION = 4;
 const CACHE_SUFFIX = '.json';
 const CONCURRENCY = 8;
 let tmpSeq = 0;

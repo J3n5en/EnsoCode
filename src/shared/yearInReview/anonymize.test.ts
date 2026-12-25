@@ -72,7 +72,8 @@ describe('anonymizeReview', () => {
     expect(mask('在 C:/Users/jo/hush、d:\\work\\hush 和 /workspace/hush 里')).toBe(
       '在 [path]、[path] 和 [path] 里'
     );
-    expect(mask('输入/输出 1/2，版本 v1.2/3')).toBe('输入/输出 1/2，版本 v1.2/3');
+    const plain = '输入/输出 1/2，版本 v1.2/3，Next.js/React';
+    expect(mask(plain)).toBe(plain);
   });
 
   it('does not touch unrelated words, nor renumber its own labels', () => {
