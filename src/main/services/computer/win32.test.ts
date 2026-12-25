@@ -90,6 +90,7 @@ vi.mock('koffi', () => {
 const element = vi.hoisted(() => ({
   node: {} as Record<string, unknown>,
   writes: [] as string[],
+  onFocused: undefined as (() => void) | undefined,
 }));
 vi.mock('./axWorkerClient', () => ({
   spawnAxWorker: () => undefined,
@@ -99,6 +100,7 @@ vi.mock('./axWorkerClient', () => ({
         element.writes.push(request.op);
         return undefined;
       }
+      if (request.op === 'focused') element.onFocused?.();
       const node = { ref: 'ax-1-1', ...element.node };
       return request.op === 'query' ? [node] : node;
     },
@@ -134,6 +136,7 @@ describe('Windows：输入前按真正收到输入的窗口判断敏感目标', 
     os.sent = 0;
     element.node = { role: 'AXTextField', pid: 5 };
     element.writes = [];
+    element.onFocused = undefined;
   });
 
   /** 凭据框归 My App 所有、排在它前面，windows() 不会列出 */
@@ -172,6 +175,15 @@ describe('Windows：输入前按真正收到输入的窗口判断敏感目标', 
     // 落点不在凭据框上：照常点击
     await desktop.click('desktop', 10, 10, FG);
     expect(os.sent).toBeGreaterThan(0);
+  });
+
+  it('打字前的焦点探测期间弹出凭据框：文字不发送', async () => {
+    const desktop = await backend();
+    element.onFocused = openCredentialDialog;
+    await expect(desktop.typeText(String(MY_APP), 'secret', FG)).rejects.toThrow(
+      /Blocked computer control/
+    );
+    expect(os.sent).toBe(0);
   });
 
   it('普通 app 的打字、点击不受影响，副屏负坐标也能认出窗口', async () => {
@@ -237,6 +249,19 @@ describe('Windows：输入前按真正收到输入的窗口判断敏感目标', 
     const [listed] = await desktop.axQuery('400', {});
     await desktop.axPerform(listed.ref, 'press');
     expect(element.writes).toEqual(['perform', 'perform']);
+  });
+
+  it('窗口已知但读不到进程名：和键鼠输入一样按标题判断', async () => {
+    const desktop = await backend();
+    os.windows.set(500, { pid: 8, title: 'Admin Tool', rect: [0, 0, 400, 400] });
+    os.windows.set(501, { pid: 8, title: 'Windows Security', rect: [0, 0, 400, 400] });
+    element.node = { role: 'AXTextField', pid: 8 };
+    const [ordinary] = await desktop.axQuery('500', {});
+    await desktop.axSetValue(ordinary.ref, 'x');
+    expect(element.writes).toEqual(['setValue']);
+    const [security] = await desktop.axQuery('501', {});
+    await expect(desktop.axSetValue(security.ref, 'x')).rejects.toThrow(/Blocked computer control/);
+    expect(element.writes).toEqual(['setValue']);
   });
 
   it('认不出元素属于哪个进程：不写', async () => {
