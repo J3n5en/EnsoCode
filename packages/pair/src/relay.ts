@@ -1,3 +1,5 @@
+import type { RevocationProof } from './protocol';
+
 /** 中继默认地址与连接工具。域名可在设置里改，此处仅作缺省值。 */
 
 import { type HedgedDialAttempt, HedgedDialError, hedgedDial } from './hedgedDial';
@@ -51,10 +53,18 @@ export async function revokePairing(
   relayUrl: string,
   pairId: string,
   token: string,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  proof?: RevocationProof
 ): Promise<void> {
   const url = `${normalizeRelayUrl(relayUrl)}/v1/pair/${encodeURIComponent(pairId)}?token=${encodeURIComponent(token)}`;
-  await fetchImpl(url, { method: 'DELETE' });
+  const init: RequestInit = proof
+    ? {
+        method: 'DELETE',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ proof }),
+      }
+    : { method: 'DELETE' };
+  await fetchImpl(url, init);
 }
 
 export interface HedgedRelaySocketOptions {

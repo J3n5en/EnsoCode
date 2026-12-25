@@ -1,4 +1,9 @@
 import type { AgentSession, InlineExtension } from '@earendil-works/pi-coding-agent';
+import {
+  DEFERRED_CONTINUE_NUDGE,
+  MAX_DEFERRED_CONTINUES,
+  shouldAutoContinueDeferredTurn,
+} from './deferredContinue';
 import { projectMessage } from './projection';
 import {
   isSilentAssistantTurn,
@@ -202,6 +207,133 @@ export function silentTurnRecoveryExtension(
   };
 }
 
+export interface DeferredContinueExtensionOptions {
+  /** Plan 模式激活时禁止自动续推 */
+  isPlanMode?: () => boolean;
+  /** 会话有在跑的后台任务或自定提醒会叫醒它：说完「我来看结果」就停是正常收束，续推只会让它空转轮询 */
+  willBeWoken?: () => boolean;
+  /** 单轮序列内最多连续续推次数（默认 4） */
+  maxConsecutive?: number;
+  /** 每次触发自动续推时的回调（attempt 从 1 起算） */
+  onContinue?: (attempt: number) => void;
+}
+
+export const DEFERRED_CONTINUE_CUSTOM_TYPE = 'deferred-continue';
+
+/**
+ * 承诺动手却未调工具的自动续推扩展：
+ * 在 `turn_end` 识别“口头承诺即将检查/修改却停下”的文本回复，追加一条 `display: false` 的
+ * 隐藏引导消息并 continue，最多连续触发 4 次；一旦模型真正发起 toolCall 或给出普通收束回复即重置计数。
+ */
+export function deferredContinueExtension(
+  options: DeferredContinueExtensionOptions = {}
+): InlineExtension {
+  const maxConsecutive = Math.max(0, options.maxConsecutive ?? MAX_DEFERRED_CONTINUES);
+  return {
+    name: 'deferred-continue',
+    hidden: true,
+    factory: (pi) => {
+      let consecutiveCount = 0;
+
+      pi.on('agent_start', () => {
+        consecutiveCount = 0;
+      });
+
+      pi.on('turn_end', (event, context) => {
+        if (event.outcome !== 'completed' || context.signal?.aborted) {
+          consecutiveCount = 0;
+          return;
+        }
+        if (event.message.role !== 'assistant') {
+          return;
+        }
+        if (event.message.content.some((part) => part.type === 'toolCall')) {
+          consecutiveCount = 0;
+          return;
+        }
+        if (options.isPlanMode?.() || options.willBeWoken?.()) {
+          consecutiveCount = 0;
+          return;
+        }
+        if (consecutiveCount >= maxConsecutive) {
+          return;
+        }
+
+        const assistant = projectMessage(event.message);
+        if (!shouldAutoContinueDeferredTurn(assistant ?? undefined, { isPlanMode: false })) {
+          consecutiveCount = 0;
+          return;
+        }
+
+        consecutiveCount += 1;
+        options.onContinue?.(consecutiveCount);
+
+        return {
+          entries: [
+            ...event.entries,
+            {
+              type: 'custom_message' as const,
+              customType: DEFERRED_CONTINUE_CUSTOM_TYPE,
+              content: DEFERRED_CONTINUE_NUDGE,
+              display: false,
+            },
+          ],
+          continue: true,
+        };
+      });
+    },
+  };
+}
+
+/** 用户插话已入队时短路尚未启动的后续工具调用，指示模型先读取用户新消息。 */
+export const STEER_SKIPPED_TOOL_REASON =
+  "Skipped because the user sent a new steering message while tools were running. Read the user's new message first before continuing or retrying this tool.";
+
+/** 判断会话当前是否已有排队待送达的用户插话；插件 / 系统注入的 custom 消息也走 steeringQueue，不算用户插话。 */
+export function hasQueuedSteeringMessages(session: AgentSession): boolean {
+  if (
+    typeof session.getSteeringMessages === 'function' &&
+    session.getSteeringMessages().length > 0
+  ) {
+    return true;
+  }
+  const queue = (
+    session.agent as unknown as { steeringQueue?: { messages?: { role?: string }[] } } | undefined
+  )?.steeringQueue;
+  return Array.isArray(queue?.messages) && queue.messages.some((item) => item.role === 'user');
+}
+
+export interface SteerSkipToolsOptions {
+  /** 是否启用插话短路后续未启动工具（默认 true） */
+  enabled?: boolean | (() => boolean);
+  /** 当前是否有排队中的用户插话 */
+  hasQueuedSteer: () => boolean;
+}
+
+/**
+ * 多工具批次执行期间若已有用户插话在队列中，通过 `tool_call` 钩子拦下尚未开始的后续工具调用，
+ * 返回短路提示让模型先阅读用户的新消息再决定下一步。
+ */
+export function steerSkipToolsExtension(options: SteerSkipToolsOptions): InlineExtension {
+  return {
+    name: 'steer-skip-tools',
+    hidden: true,
+    factory: (pi) => {
+      pi.on('tool_call', (event) => {
+        const isEnabled =
+          typeof options.enabled === 'function' ? options.enabled() : options.enabled !== false;
+        if (!isEnabled) return undefined;
+        if (event.parentToolCallId) return undefined;
+        if (!options.hasQueuedSteer()) return undefined;
+        return {
+          block: true,
+          reason: STEER_SKIPPED_TOOL_REASON,
+        };
+      });
+    },
+  };
+}
+
 /** 模型上下文里最后一条可见条目是 assistant 时返回它的源条目 */
 function latestVisibleAssistant(session: AgentSession) {
   const projection = session.sessionManager.buildSessionProjection();
@@ -246,12 +378,23 @@ export function editUnfinishedAssistantForResume(session: AgentSession): boolean
 export const INTERRUPTED_TOOL_RESULT =
   'This tool call was still running when the subagent was interrupted, so its result is unknown: it may not have run, or may have partly or fully taken effect. Before continuing, check the current state (file contents, whether the command already took effect) and only redo it if it did not; do not blindly run it again.';
 
+export const CRASH_INTERRUPTED_TOOL_RESULT =
+  'This tool call was still running when the app crashed or restarted unexpectedly, so its result is unknown due to crash: it may not have run, or may have partly or fully taken effect. Before continuing, inspect the current state (file contents, whether the command already took effect) and only redo it if needed; do not blindly run it again.';
+
+export interface SettleInterruptedToolCallsOptions {
+  /** subagent = 子代理被中断（默认）；crash = 崩溃/异常重启后自动续跑 */
+  reason?: 'subagent' | 'crash';
+}
+
 /**
- * 子代理续跑：最后一条 assistant 停在工具调用上、部分调用没有结果（中断时正在执行），
+ * 中断续跑：最后一条 assistant 停在工具调用上、部分或全部调用没有结果（中断/崩溃时正在执行），
  * 给缺结果的调用补一条落盘的错误结果，让模型先核对现状，而不是把它从上下文拿掉后原样重放。
  * 返回补了几条。
  */
-export function settleInterruptedToolCalls(session: AgentSession): number {
+export function settleInterruptedToolCalls(
+  session: AgentSession,
+  options: SettleInterruptedToolCallsOptions = {}
+): number {
   const messages = session.agent.state.messages;
   const index = messages.findLastIndex((message) => message.role === 'assistant');
   const last = messages[index];
@@ -264,12 +407,14 @@ export function settleInterruptedToolCalls(session: AgentSession): number {
   const pending = last.content.flatMap((part) =>
     part.type === 'toolCall' && !answered.has(part.id) ? [part] : []
   );
+  const stubText =
+    options.reason === 'crash' ? CRASH_INTERRUPTED_TOOL_RESULT : INTERRUPTED_TOOL_RESULT;
   for (const call of pending) {
     session.sessionManager.appendMessage({
       role: 'toolResult',
       toolCallId: call.id,
       toolName: call.name,
-      content: [{ type: 'text', text: INTERRUPTED_TOOL_RESULT }],
+      content: [{ type: 'text', text: stubText }],
       isError: true,
       timestamp: Date.now(),
     });

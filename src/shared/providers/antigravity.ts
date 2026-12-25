@@ -1656,7 +1656,7 @@ function streamAntigravity(
     provider: model.provider,
     model: model.id,
     usage: emptyUsage(),
-    stopReason: 'stop',
+    stopReason: 'pending',
     timestamp: Date.now(),
   };
 

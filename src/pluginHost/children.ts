@@ -5,13 +5,25 @@ import { killProcessTree } from '../agent/killTree';
 
 /** 当前插件宿主要负责收掉的子进程；只在 runPluginHost 期间收集 */
 let bucket: Set<ChildProcess> | null = null;
-/** 共享宿主模式按 pluginId 分桶追踪，单个插件卸载时只收它自己的子进程 */
+/** 共享宿主模式按世代分桶追踪，单个世代退出时只收它自己的子进程 */
 const scopedBuckets = new Map<string, Set<ChildProcess>>();
 let scopeResolver: (() => string | undefined) | null = null;
+let isScopeLive: ((scope: string) => boolean) | null = null;
 let hooked = false;
 
 function track(child: ChildProcess): ChildProcess {
   const scope = scopeResolver?.();
+  if (scope && isScopeLive && !isScopeLive(scope)) {
+    // 世代已退出，之后没有收尾时机；Windows 的 taskkill 也经过这里，摘掉解析器避免递归
+    const resolver = scopeResolver;
+    scopeResolver = null;
+    try {
+      killProcessTree(child, 'SIGTERM');
+    } finally {
+      scopeResolver = resolver;
+    }
+    return child;
+  }
   if (scope) {
     let set = scopedBuckets.get(scope);
     if (!set) {
@@ -129,8 +141,13 @@ export function installChildProcessHooks(): void {
   }
 }
 
-export function setChildTrackingScopeResolver(resolver: (() => string | undefined) | null): void {
+/** isLive 判定作用域是否还会收尾；不会的话它再拉起的子进程立即结束 */
+export function setChildTrackingScopeResolver(
+  resolver: (() => string | undefined) | null,
+  isLive: ((scope: string) => boolean) | null = null
+): void {
   scopeResolver = resolver;
+  isScopeLive = isLive;
 }
 
 export function beginChildTracking(): void {

@@ -3,6 +3,7 @@ import { rmSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import {
+  PASTED_TEXT_FILE_MIN_CHARS,
   PASTED_TEXT_FILE_NAME,
   type PastedTextFileResult,
   pastedTextFileContent,
@@ -24,11 +25,12 @@ function ownerDir(sessionDir: string, owner: string): string | undefined {
 export async function savePastedTextFile(
   sessionDir: string,
   owner: string,
-  text: string
+  text: string,
+  minChars: number = PASTED_TEXT_FILE_MIN_CHARS
 ): Promise<PastedTextFileResult> {
   const dir = ownerDir(sessionDir, owner);
   if (!dir) return { ok: false, error: 'invalid-owner' };
-  const content = pastedTextFileContent(text);
+  const content = pastedTextFileContent(text, minChars);
   if (content === null) return { ok: false, error: 'invalid-length' };
   const file = path.join(dir, randomUUID().slice(0, 8), PASTED_TEXT_FILE_NAME);
   await mkdir(path.dirname(file), { recursive: true });

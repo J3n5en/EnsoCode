@@ -50,6 +50,7 @@ import {
   normalizeMemoryModelIdleMinutes,
 } from '@shared/memory/modelIdle';
 import { directorySectionForAccount, materializeProviders } from '@shared/modelDirectory';
+import { normalizePastedTextFileMinChars, PASTED_TEXT_FILE_MIN_CHARS } from '@shared/pastedText';
 import {
   DEFAULT_PRIVACY_MASK_SETTINGS,
   parsePrivacyMaskSettings,
@@ -258,8 +259,10 @@ const initialState = {
   memoryDecayStaleDays: DEFAULT_FORGETTING_SETTINGS.staleDays,
   memoryDecayMaxImportance: DEFAULT_FORGETTING_SETTINGS.maxImportance,
   memoryDecayIntervalDays: DEFAULT_FORGETTING_SETTINGS.intervalDays,
-  // 派发时注入相关记忆：缺省开；关掉后秘书派活不再检索记忆库
+  // 派发时注入相关记忆：缺省关；关掉后秘书派活不再检索记忆库
   memoryDispatchRecallEnabled: false,
+  // 每轮人类消息轻量记忆指针召回（Memory B4）：默认关闭，须显式开启
+  memoryTurnRecallEnabled: false,
   botModeEnabled: false,
   scratchSessionsEnabled: false,
   dropShelfEnabled: false,
@@ -290,6 +293,7 @@ const initialState = {
   learnButtonEnabled: true,
   reminderBarVisible: true,
   composerToolbar: normalizeComposerToolbar(undefined),
+  pastedTextFileMinChars: PASTED_TEXT_FILE_MIN_CHARS,
   collapseCompletedActivity: true,
   collapseLiveActivity: false,
   liveActivityFoldDelaySec: 5,
@@ -592,6 +596,8 @@ export const useSettingsStore = create<SettingsState>()(
       setLearnButtonEnabled: (learnButtonEnabled) => set({ learnButtonEnabled }),
       setReminderBarVisible: (reminderBarVisible) => set({ reminderBarVisible }),
       setComposerToolbar: (value) => set({ composerToolbar: normalizeComposerToolbar(value) }),
+      setPastedTextFileMinChars: (value) =>
+        set({ pastedTextFileMinChars: normalizePastedTextFileMinChars(value) }),
       setCollapseCompletedActivity: (collapseCompletedActivity) =>
         set({ collapseCompletedActivity }),
       setCollapseLiveActivity: (collapseLiveActivity) => set({ collapseLiveActivity }),
@@ -1394,6 +1400,10 @@ export const useSettingsStore = create<SettingsState>()(
         const accentColor = resolveAccentColor(s.accentColor);
         if (accentColor !== s.accentColor) {
           useSettingsStore.setState({ accentColor });
+        }
+        const pastedTextFileMinChars = normalizePastedTextFileMinChars(s.pastedTextFileMinChars);
+        if (pastedTextFileMinChars !== s.pastedTextFileMinChars) {
+          useSettingsStore.setState({ pastedTextFileMinChars });
         }
         const recentModels = parseRecentModels(s.recentModels);
         if (JSON.stringify(recentModels) !== JSON.stringify(s.recentModels)) {

@@ -1,11 +1,14 @@
+import type {
+  MemoryV2DiffRecordWithProvenance,
+  MemoryV2StatsWithTrust,
+  MemoryV2UndoConflict,
+} from '@shared/memory/trust';
 import {
   isMemoryVerificationFresh,
   type MemoryV2Category,
-  type MemoryV2DiffRecord,
   type MemoryV2Doc,
   type MemoryV2SearchHit,
   type MemoryV2SpaceSummary,
-  type MemoryV2Stats,
   slugifyTopic,
   topFolderFromRelPath,
 } from '@shared/memory/v2';
@@ -59,6 +62,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { openSettings } from '@/stores/appView';
 import { MemoryConstellation } from './MemoryConstellation';
 import { MemoryDiffOperationsList } from './MemoryDiffOperationsList';
 import { MemoryLineageChips } from './MemoryLineageChips';
@@ -87,8 +91,8 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
   const [sidebarMode, setSidebarMode] = React.useState<SidebarListMode>('cards');
   const [collapsedDirs, setCollapsedDirs] = React.useState<Record<string, boolean>>({});
   const [spaces, setSpaces] = React.useState<MemoryV2SpaceSummary[]>([]);
-  const [stats, setStats] = React.useState<MemoryV2Stats | null>(null);
-  const [diffs, setDiffs] = React.useState<MemoryV2DiffRecord[]>([]);
+  const [stats, setStats] = React.useState<MemoryV2StatsWithTrust | null>(null);
+  const [diffs, setDiffs] = React.useState<MemoryV2DiffRecordWithProvenance[]>([]);
   const [loading, setLoading] = React.useState(true);
   const [activeSpaceId, setActiveSpaceId] = React.useState<string>('global');
   const [selectedRef, setSelectedRef] = React.useState<{
@@ -128,6 +132,11 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
   const [diffOpen, setDiffOpen] = React.useState(false);
   const [diffsLoading, setDiffsLoading] = React.useState(false);
   const [undoingId, setUndoingId] = React.useState<string | null>(null);
+  const [undoingOpKey, setUndoingOpKey] = React.useState<string | null>(null);
+  const [undoConflictsByDiff, setUndoConflictsByDiff] = React.useState<
+    Record<string, MemoryV2UndoConflict[]>
+  >({});
+  const [retryingDream, setRetryingDream] = React.useState(false);
 
   const loadStudioData = React.useCallback(async () => {
     const v2 = window.electronAPI?.memory?.v2;
@@ -140,8 +149,8 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
         v2.spaces().catch(() => [] as MemoryV2SpaceSummary[]),
         typeof v2.stats === 'function' ? v2.stats().catch(() => null) : Promise.resolve(null),
         typeof v2.diffs === 'function'
-          ? v2.diffs(20).catch(() => [] as MemoryV2DiffRecord[])
-          : Promise.resolve([] as MemoryV2DiffRecord[]),
+          ? v2.diffs(20).catch(() => [] as MemoryV2DiffRecordWithProvenance[])
+          : Promise.resolve([] as MemoryV2DiffRecordWithProvenance[]),
       ]);
       const safeSpaces = Array.isArray(list) ? list : [];
       const safeDiffs = Array.isArray(recentDiffs) ? recentDiffs : [];
@@ -483,11 +492,36 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
     }
   };
 
-  const handleUndoDiff = async (diffId: string) => {
+  const handleUndoDiff = async (diffId: string, opts?: { force?: boolean }) => {
     setUndoingId(diffId);
     try {
-      const res = await window.electronAPI.memory.v2.undoDiff(diffId);
-      if (res.ok) {
+      const res = await window.electronAPI.memory.v2.undoDiff(diffId, opts);
+      if (res.conflicts && res.conflicts.length > 0) {
+        setUndoConflictsByDiff((prev) => ({ ...prev, [diffId]: res.conflicts! }));
+        addToast({
+          type: 'warning',
+          title:
+            res.restored > 0
+              ? t('Restored {{restored}}, skipped {{skipped}} modified note(s)', {
+                  restored: res.restored,
+                  skipped: res.conflicts.length,
+                })
+              : t('Skipped {{count}} modified note(s) to preserve edits', {
+                  count: res.conflicts.length,
+                }),
+          description: res.error,
+        });
+        if (res.restored > 0) {
+          await loadStudioData();
+          if (selectedRef) void loadDoc(selectedRef.spaceId, selectedRef.relPath);
+        }
+      } else if (res.ok) {
+        setUndoConflictsByDiff((prev) => {
+          if (!prev[diffId]) return prev;
+          const next = { ...prev };
+          delete next[diffId];
+          return next;
+        });
         addToast({ type: 'success', title: `已撤回变更，恢复 ${res.restored} 篇记忆` });
         await loadStudioData();
         if (selectedRef) void loadDoc(selectedRef.spaceId, selectedRef.relPath);
@@ -498,6 +532,93 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
       setUndoingId(null);
     }
   };
+
+  const handleUndoDiffOp = async (diffId: string, opIndex: number, opts?: { force?: boolean }) => {
+    const key = `${diffId}:${opIndex}`;
+    setUndoingOpKey(key);
+    try {
+      const res = await window.electronAPI.memory.v2.undoDiff(diffId, {
+        opIndex,
+        ...(opts?.force ? { force: true } : {}),
+      });
+      if (res.conflicts && res.conflicts.length > 0) {
+        setUndoConflictsByDiff((prev) => {
+          const existing = (prev[diffId] ?? []).filter((c) => c.opIndex !== opIndex);
+          return { ...prev, [diffId]: [...existing, ...res.conflicts!] };
+        });
+        addToast({
+          type: 'warning',
+          title: t('Skipped {{count}} modified note(s) to preserve edits', {
+            count: res.conflicts.length,
+          }),
+          description: res.error,
+        });
+      } else if (res.ok) {
+        setUndoConflictsByDiff((prev) => {
+          const existing = prev[diffId];
+          if (!existing) return prev;
+          const remaining = existing.filter((c) => c.opIndex !== opIndex);
+          if (remaining.length === 0) {
+            const next = { ...prev };
+            delete next[diffId];
+            return next;
+          }
+          return { ...prev, [diffId]: remaining };
+        });
+        addToast({ type: 'success', title: `已撤回变更，恢复 ${res.restored} 篇记忆` });
+        await loadStudioData();
+        if (selectedRef) void loadDoc(selectedRef.spaceId, selectedRef.relPath);
+      } else {
+        addToast({ type: 'error', title: '撤回失败', description: res.error });
+      }
+    } finally {
+      setUndoingOpKey(null);
+    }
+  };
+
+  const handleConfigureModel = () => {
+    const row = document.querySelector<HTMLElement>('[data-row-id="memory.distillation-model"]');
+    if (row) {
+      row.scrollIntoView?.({ behavior: 'smooth', block: 'center' });
+      row.querySelector<HTMLButtonElement>('button')?.focus();
+      return;
+    }
+    openSettings({ category: 'memory', rowId: 'memory.distillation-model' });
+  };
+
+  const handleRetryFailedDream = async () => {
+    const failedRun = stats?.lastDreamRun && !stats.lastDreamRun.ok ? stats.lastDreamRun : null;
+    setRetryingDream(true);
+    try {
+      const res = await window.electronAPI.memory.v2.dreamNow(
+        failedRun?.mode === 'deep' ? { mode: 'deep' } : { mode: 'auto' }
+      );
+      if (res.ok) {
+        addToast({
+          type: 'success',
+          title:
+            res.stage2Applied > 0
+              ? `睡眠整理完成：更新 ${res.stage2Applied} 篇记忆`
+              : '睡眠整理完成：暂无需要更新的高信号记忆',
+          description: res.summary,
+        });
+      } else {
+        addToast({ type: 'error', title: '整理未完成', description: res.error ?? res.summary });
+      }
+      await loadStudioData();
+    } catch (err) {
+      addToast({
+        type: 'error',
+        title: '整理未完成',
+        description: err instanceof Error ? err.message : String(err),
+      });
+      await loadStudioData();
+    } finally {
+      setRetryingDream(false);
+    }
+  };
+
+  const failedDreamRun = stats?.lastDreamRun && !stats.lastDreamRun.ok ? stats.lastDreamRun : null;
 
   const openDocFromVisual = (spaceId: string, relPath: string) => {
     setActiveSpaceId(spaceId);
@@ -885,11 +1006,70 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                   <span className="text-[11px] text-muted-foreground">待消化会话</span>
                 </div>
                 <div className="mt-1 flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
-                  <span className="inline-block h-1.5 w-1.5 rounded-full bg-teal-600 dark:bg-teal-400" />
-                  <span>上次：{formatShortTime(stats?.lastDreamAt)}</span>
+                  <span
+                    className={cn(
+                      'inline-block h-1.5 w-1.5 rounded-full',
+                      failedDreamRun ? 'bg-amber-500' : 'bg-teal-600 dark:bg-teal-400'
+                    )}
+                  />
+                  <span className="truncate">
+                    {failedDreamRun
+                      ? t('Last memory consolidation failed')
+                      : `上次：${formatShortTime(stats?.lastDreamAt)}`}
+                  </span>
                 </div>
               </div>
             </div>
+
+            {failedDreamRun && (
+              <div
+                data-enso="memory-notebook-dream-failure"
+                role="alert"
+                className="flex flex-wrap items-start justify-between gap-2.5 rounded-xl bg-amber-500/8 px-3.5 py-2.5 text-[12px] ring-1 ring-inset ring-amber-500/30"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="font-medium text-amber-900 dark:text-amber-200">
+                      {t('Last memory consolidation failed')}
+                    </div>
+                    <div className="break-words text-[11.5px] text-amber-800/90 dark:text-amber-300/90">
+                      {failedDreamRun.reason === 'no_model'
+                        ? t(
+                            'No consolidation model is configured. Pick a model below or configure a default summary model.'
+                          )
+                        : (failedDreamRun.error ?? failedDreamRun.summary)}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {failedDreamRun.reason === 'no_model' && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 px-2.5 text-[11px]"
+                      onClick={handleConfigureModel}
+                    >
+                      {t('Configure model')}
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 gap-1 px-2.5 text-[11px]"
+                    disabled={retryingDream || isSpaceDreamRunning}
+                    onClick={() => void handleRetryFailedDream()}
+                  >
+                    {retryingDream ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3 w-3" />
+                    )}
+                    {t('Retry now')}
+                  </Button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
 
@@ -955,9 +1135,12 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
             stats={stats}
             diffs={diffs}
             undoingId={undoingId}
+            undoingOpKey={undoingOpKey}
+            undoConflictsByDiff={undoConflictsByDiff}
             fixingLint={fixingLint || isSpaceDreamRunning}
             cleaningBrokenLinks={cleaningBrokenLinks}
-            onUndoDiff={(id) => void handleUndoDiff(id)}
+            onUndoDiff={(id, opts) => void handleUndoDiff(id, opts)}
+            onUndoDiffOp={(id, opIdx, opts) => void handleUndoDiffOp(id, opIdx, opts)}
             onOpenDoc={openDocFromVisual}
             onSearchKeyword={searchKeywordFromVisual}
             onJumpCategory={() => setView('constellation')}
@@ -1648,24 +1831,50 @@ export function MemoryNotebook({ revision = 0 }: { revision?: number } = {}) {
                           已撤回
                         </span>
                       ) : (
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          className="h-7 gap-1 px-2 text-[11px]"
-                          disabled={undoingId === diff.id}
-                          onClick={() => void handleUndoDiff(diff.id)}
-                        >
-                          {undoingId === diff.id ? (
-                            <Loader2 className="h-3 w-3 animate-spin" />
-                          ) : (
-                            <RotateCcw className="h-3 w-3" />
+                        <>
+                          {(undoConflictsByDiff[diff.id]?.length ?? 0) > 0 && (
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="h-7 gap-1 border-amber-500/40 bg-amber-500/10 px-2 text-[11px] text-amber-800 hover:bg-amber-500/20 dark:text-amber-200"
+                              disabled={undoingId === diff.id}
+                              onClick={() => void handleUndoDiff(diff.id, { force: true })}
+                            >
+                              <RotateCcw className="h-3 w-3" />
+                              {t('Force undo skipped items')}
+                            </Button>
                           )}
-                          撤回此次变更
-                        </Button>
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-7 gap-1 px-2 text-[11px]"
+                            disabled={undoingId === diff.id}
+                            onClick={() => void handleUndoDiff(diff.id)}
+                          >
+                            {undoingId === diff.id ? (
+                              <Loader2 className="h-3 w-3 animate-spin" />
+                            ) : (
+                              <RotateCcw className="h-3 w-3" />
+                            )}
+                            撤回此次变更
+                          </Button>
+                        </>
                       )}
                     </div>
                   </div>
-                  <MemoryDiffOperationsList diffId={diff.id} operations={diff.operations} />
+                  <MemoryDiffOperationsList
+                    diffId={diff.id}
+                    operations={diff.operations}
+                    diffReverted={Boolean(diff.revertedAt)}
+                    revertedOpIndices={diff.revertedOpIndices}
+                    undoingOpIndex={
+                      undoingOpKey?.startsWith(`${diff.id}:`)
+                        ? Number(undoingOpKey.slice(diff.id.length + 1))
+                        : null
+                    }
+                    conflicts={undoConflictsByDiff[diff.id]}
+                    onUndoOp={(opIndex, opts) => void handleUndoDiffOp(diff.id, opIndex, opts)}
+                  />
                 </div>
               ))
             )}

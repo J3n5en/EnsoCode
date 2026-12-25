@@ -50,6 +50,8 @@ export interface RelayConnectParams {
   sinceRelaySeq?: number;
   /** 可选底层建连/回落诊断事件上报（如 QUIC 回落、对冲超时） */
   onTransportEvent?: (event: RelayTransportEvent) => void;
+  /** 可选撤销证明校验钩子：传输层收到明文 revoked 时据此确认是否真由对端签发 */
+  verifyRevocation?: (control: unknown) => Promise<boolean>;
 }
 
 export type RelaySocketFactory = (params: RelayConnectParams) => RelaySocketLike;

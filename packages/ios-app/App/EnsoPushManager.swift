@@ -11,6 +11,8 @@ final class EnsoPushManager: NSObject {
     private static let quickActionTimeoutSeconds: UInt64 = 18
 
     private var currentTokenHex: String?
+    private var lastGatewayOrigin: String?
+    private var lastVapidKeyHash: String?
     private var pendingTokenContinuations: [UUID: CheckedContinuation<String, Error>] = [:]
     private var onOpenSession: ((String) -> Void)?
     private var onWakeWebShell: (() -> Void)?
@@ -99,6 +101,16 @@ final class EnsoPushManager: NSObject {
         #endif
     }
 
+    /// 按中继 `packages/relay/src/apns.ts` 协议拼接 ActivityKit 远程推送 endpoint（`?type=liveactivity`）。
+    func liveActivityEndpoint(for pushTokenHex: String) -> String? {
+        let token = pushTokenHex.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !token.isEmpty,
+              let origin = lastGatewayOrigin, !origin.isEmpty,
+              let vHash = lastVapidKeyHash, !vHash.isEmpty
+        else { return nil }
+        return "\(origin)/v1/push/apns/\(apnsEnvironment())/\(token)?k=\(vHash)&type=liveactivity"
+    }
+
     func didRegisterForRemoteNotifications(deviceToken: Data) {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
         currentTokenHex = hex
@@ -147,6 +159,8 @@ final class EnsoPushManager: NSObject {
 
         let keys = keyStore.loadOrCreate()
         let cleanOrigin = gatewayOrigin.hasSuffix("/") ? String(gatewayOrigin.dropLast()) : gatewayOrigin
+        lastGatewayOrigin = cleanOrigin
+        lastVapidKeyHash = vHash
         let endpoint = "\(cleanOrigin)/v1/push/apns/\(apnsEnvironment())/\(tokenHex)?k=\(vHash)"
         return [
             "ok": true,

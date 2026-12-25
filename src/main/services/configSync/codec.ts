@@ -13,6 +13,7 @@ import { isStoredComposerToolbar } from '@shared/composerToolbar';
 import { parseContinuousMemoryTrigger } from '@shared/continuousMemoryTrigger';
 import { isPluginPresetId } from '@shared/extensionPlugins/preset';
 import { parseOauthAccountPool } from '@shared/oauthAccountPool';
+import { PASTED_TEXT_FILE_MIN_CHARS_MAX, PASTED_TEXT_FILE_MIN_CHARS_MIN } from '@shared/pastedText';
 import { parseProviderHeaders } from '@shared/providers/providerHeaders';
 import { parseSmartCompactMode } from '@shared/smartCompactMode';
 import { STATUS_LINE_SEGMENT_IDS } from '@shared/statusLine';
@@ -128,6 +129,7 @@ const STATE_KEYS = [
   'learnButtonEnabled',
   'reminderBarVisible',
   'composerToolbar',
+  'pastedTextFileMinChars',
   'collapseCompletedActivity',
   'collapseLiveActivity',
   'liveActivityFoldDelaySec',
@@ -1200,6 +1202,14 @@ export function validateBundle(
   if (state.composerToolbar !== undefined && !isStoredComposerToolbar(state.composerToolbar)) {
     throw new Error('Invalid state.composerToolbar');
   }
+  numberField(
+    state,
+    'pastedTextFileMinChars',
+    'state',
+    PASTED_TEXT_FILE_MIN_CHARS_MIN,
+    PASTED_TEXT_FILE_MIN_CHARS_MAX,
+    true
+  );
   numberField(state, 'maxActiveCoworkers', 'state', 1, 20, true);
   numberField(state, 'subagentRequestBudget', 'state', 0, 1000000, true);
   numberField(state, 'autoRetryLimit', 'state', -1, 100, true);

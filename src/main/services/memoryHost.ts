@@ -5,6 +5,7 @@
  * 所有操作直接在 Main 进程以本地 Markdown 语义目录 + 内存 BM25F 倒排索引执行。
  * 同时保留原导出签名以兼容 main/index.ts、ipc/agent.ts、ipc/bots.ts 与 secretary/dispatchRecall.ts。
  */
+import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { app } from '@platform';
 import type { ChildSessionIdentity, SessionIdentity } from '@shared/builtinAgents';
@@ -12,9 +13,17 @@ import type { MemoryEditPatch } from '@shared/memory/dto';
 import type { ForgettingSettings } from '@shared/memory/forgetting';
 import type { MemoryRecallHit } from '@shared/memory/recall';
 import type { MemoryOp } from '@shared/types/agent';
-import type { Complete, DistillJob, DistillPayload, TranscriptMessage } from './memory/distill';
+import {
+  type Complete,
+  type DistillJob,
+  type DistillPayload,
+  normalizeMessageTimestamp,
+  type TranscriptMessage,
+  toLocalIsoTimestamp,
+} from './memory/distill';
 import type { MemorySpaceContext } from './memory/space';
 import { MemoryV2Service } from './memoryV2/service';
+import { memorySnapshotSidecarPath } from './memoryV2/snapshotSidecar';
 
 export interface MemoryDistillConfig {
   enabled?: boolean;
@@ -108,6 +117,56 @@ function sessionsRoot(): string {
   return path.join(app.getPath('userData'), 'agent', 'sessions');
 }
 
+/** 从会话条目及投影消息中提取源消息的 ISO 时间戳，换成用户当地时间（优先条目级权威 ISO 字符串，其次消息级时间戳） */
+export function resolveTranscriptEntryTimestamp(
+  entryTimestamp: unknown,
+  projectedTimestamp?: unknown,
+  rawTimestamp?: unknown
+): string | undefined {
+  const timestamp =
+    normalizeMessageTimestamp(entryTimestamp) ??
+    normalizeMessageTimestamp(projectedTimestamp) ??
+    normalizeMessageTimestamp(rawTimestamp);
+  return timestamp && toLocalIsoTimestamp(timestamp);
+}
+
+export function extractTranscriptMessagesFromBranch(
+  branch: readonly { id?: string; timestamp?: unknown }[],
+  toContextMessages: (entry: never) => readonly unknown[],
+  project: (raw: unknown) => {
+    role: string;
+    content: unknown;
+    timestamp?: unknown;
+  } | null
+): TranscriptMessage[] {
+  const out: TranscriptMessage[] = [];
+  for (const entry of branch) {
+    const entryTs = entry.timestamp;
+    for (const raw of toContextMessages(entry as never)) {
+      const m = project(raw);
+      if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
+      const text = (m.content as { type: string; text?: string }[])
+        .filter((p) => p.type === 'text' && typeof p.text === 'string')
+        .map((p) => p.text as string)
+        .join('\n');
+      if (text.trim()) {
+        const timestamp = resolveTranscriptEntryTimestamp(
+          entryTs,
+          m.timestamp,
+          raw && typeof raw === 'object' ? (raw as { timestamp?: unknown }).timestamp : undefined
+        );
+        out.push({
+          role: m.role,
+          text,
+          entryId: entry.id,
+          ...(timestamp ? { timestamp } : {}),
+        });
+      }
+    }
+  }
+  return out;
+}
+
 async function readTranscriptMain(sessionFile: string): Promise<TranscriptMessage[]> {
   const [{ readSessionBranch }, { sessionEntryToContextMessages }, { projectMessage }] =
     await Promise.all([
@@ -119,19 +178,11 @@ async function readTranscriptMain(sessionFile: string): Promise<TranscriptMessag
   const resolved = path.resolve(sessionFile);
   if (!resolved.startsWith(`${root}${path.sep}`)) return [];
   const branch = readSessionBranch(resolved);
-  const out: TranscriptMessage[] = [];
-  for (const entry of branch) {
-    for (const raw of sessionEntryToContextMessages(entry)) {
-      const m = projectMessage(raw);
-      if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
-      const text = (m.content as { type: string; text?: string }[])
-        .filter((p) => p.type === 'text' && typeof p.text === 'string')
-        .map((p) => p.text as string)
-        .join('\n');
-      if (text.trim()) out.push({ role: m.role, text, entryId: entry.id });
-    }
-  }
-  return out;
+  return extractTranscriptMessagesFromBranch(
+    branch,
+    sessionEntryToContextMessages as (entry: never) => readonly unknown[],
+    projectMessage
+  );
 }
 
 let serviceInstance: MemoryV2Service | null = null;
@@ -329,10 +380,11 @@ export function notifyMemoryChanged(): void {
   } catch {}
 }
 
-/** 删会话时同步清理 Memory v2 的 session_cursors 与搜索缓存（best-effort，不建空库） */
+/** 删会话时同步清理 Memory v2 的 session_cursors、搜索缓存与冻结快照侧车（best-effort，不建空库） */
 export function forgetMemorySession(sessionId: string): void {
   try {
     getMemoryV2Service().forgetSession(sessionId);
+    rmSync(memorySnapshotSidecarPath(path.dirname(sessionsRoot()), sessionId), { force: true });
   } catch (error) {
     // 索引没清掉时隐身会话仍可能被整理：留一条结构化 warn 便于定位，不落正文
     console.warn('[memory] forget session failed', {

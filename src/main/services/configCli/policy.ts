@@ -3,6 +3,7 @@ import { isBuiltinSkillId } from '@shared/builtinSkills';
 import { isStoredComposerToolbar } from '@shared/composerToolbar';
 import { parseContinuousMemoryTrigger } from '@shared/continuousMemoryTrigger';
 import { MEMORY_DISTILL_WINDOW_MINUTES } from '@shared/memory/distillWindow';
+import { PASTED_TEXT_FILE_MIN_CHARS_MAX, PASTED_TEXT_FILE_MIN_CHARS_MIN } from '@shared/pastedText';
 import {
   hasApiKeyProviderCredentials,
   isProviderModelRefreshIntervalHours,
@@ -294,6 +295,16 @@ function validateField(field: string, value: unknown): string | null {
     return 'secretaryContextGenerationsEnabled must be a boolean';
   if (field === 'quoteSelectionButton' && typeof value !== 'boolean')
     return 'quoteSelectionButton must be a boolean';
+  if (
+    field === 'pastedTextFileMinChars' &&
+    !(
+      typeof value === 'number' &&
+      Number.isInteger(value) &&
+      value >= PASTED_TEXT_FILE_MIN_CHARS_MIN &&
+      value <= PASTED_TEXT_FILE_MIN_CHARS_MAX
+    )
+  )
+    return `pastedTextFileMinChars must be an integer between ${PASTED_TEXT_FILE_MIN_CHARS_MIN} and ${PASTED_TEXT_FILE_MIN_CHARS_MAX}`;
   if (field === 'learnButtonEnabled' && typeof value !== 'boolean')
     return 'learnButtonEnabled must be a boolean';
   if (field === 'reminderBarVisible' && typeof value !== 'boolean')

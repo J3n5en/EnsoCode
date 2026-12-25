@@ -150,6 +150,9 @@ export async function recoverInterruptedTurns(
         : { lastMessageIndex: session.lastMessageIndex }),
       unfinishedTools: unfinishedToolNames(messages),
       ...(suppressedError ? { suppressedError } : {}),
+      ...(messages.findLast((message) => message.role === 'assistant')?.stopReason === 'aborted'
+        ? { replyAborted: true as const }
+        : {}),
     });
   }
   appendCappedLog(

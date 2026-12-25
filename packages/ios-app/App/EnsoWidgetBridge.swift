@@ -5,17 +5,59 @@ import ImageIO
 import UIKit
 import WidgetKit
 
+/// 转发给宿主/中继桥的 Live Activity 远程推送令牌及节流元数据（对齐 `packages/relay/src/apns.ts` 的 `liveactivity` 推送类型）。
+struct EnsoLiveActivityPushTokenPayload: Codable, Equatable, Sendable {
+    let activityId: String
+    let sessionId: String
+    let pushType: String
+    let apnsEnvironment: String
+    let pushToken: String?
+    let endpoint: String?
+    /// 宿主/中继推送更新最小间隔（ms），固定 >= 3000ms，避免触发 APNs Live Activity 限流。
+    let minPushIntervalMs: Int
+    let updatedAtMs: Int64
+
+    func toDictionary() -> [String: Any] {
+        var dict: [String: Any] = [
+            "activityId": activityId,
+            "sessionId": sessionId,
+            "pushType": pushType,
+            "apnsEnvironment": apnsEnvironment,
+            "minPushIntervalMs": minPushIntervalMs,
+            "updatedAtMs": updatedAtMs,
+        ]
+        if let pushToken { dict["pushToken"] = pushToken }
+        if let endpoint { dict["endpoint"] = endpoint }
+        return dict
+    }
+}
+
 /// 负责把前端推送过来的实时会话状态落盘到 App Group（供主屏幕/锁屏小组件读取），
-/// 并自动驱动 iOS 灵动岛与锁屏实时活动（ActivityKit Live Activity）。
+/// 并自动驱动 iOS 灵动岛与锁屏实时活动（ActivityKit Live Activity + 远程推送令牌转发）。
 @MainActor
 final class EnsoWidgetBridge {
     static let shared = EnsoWidgetBridge()
 
+    /// 供原生壳/Web 桥监听的 Live Activity 推送令牌更新广播。
+    static let liveActivityPushTokenNotification = Notification.Name("EnsoLiveActivityPushTokenDidUpdate")
+    /// Live Activity 远程更新与高频本地刷新的最小节流间隔（>= 3s）。
+    static let minLiveActivityPushIntervalSeconds: TimeInterval = 3.0
+    static let minLiveActivityPushIntervalMs: Int = 3000
+
+    /// 可选回调：收到 Live Activity 令牌或活动结束时转发给宿主/中继桥。
+    var onLiveActivityPushToken: ((EnsoLiveActivityPushTokenPayload) -> Void)?
+    private(set) var latestLiveActivityPushToken: EnsoLiveActivityPushTokenPayload?
+
     private var lastSnapshot: EnsoWidgetSnapshot?
     private var lastWidgetReloadAt: Date = .distantPast
+    private var lastLiveActivityUpdateAt: Date = .distantPast
+    private var lastLiveActivityStatus: String?
+    private var lastLiveActivityPendingCount: Int = 0
     private var activeStartedAt: Date = Date()
     private var activeSessionIdForTimer: String?
     private var hadLiveWork = false
+    private var tokenObservationTasks: [String: Task<Void, Never>] = [:]
+    private var lastForwardedTokens: [String: String] = [:]
 
     private let minWidgetReloadInterval: TimeInterval = 5
     private let maxRawAvatarBytes = 5 * 1024 * 1024
@@ -117,6 +159,73 @@ final class EnsoWidgetBridge {
     }
 
     @available(iOS 16.1, *)
+    private func observePushTokenUpdates(
+        for activity: Activity<EnsoSessionActivityAttributes>,
+        sessionId: String
+    ) {
+        let activityId = activity.id
+        if let initialToken = activity.pushToken {
+            forwardLiveActivityToken(
+                tokenData: initialToken,
+                activityId: activityId,
+                sessionId: sessionId
+            )
+        }
+        guard tokenObservationTasks[activityId] == nil else { return }
+        tokenObservationTasks[activityId] = Task { @MainActor [weak self] in
+            for await tokenData in activity.pushTokenUpdates {
+                guard let self else { break }
+                self.forwardLiveActivityToken(
+                    tokenData: tokenData,
+                    activityId: activityId,
+                    sessionId: sessionId
+                )
+            }
+            self?.tokenObservationTasks.removeValue(forKey: activityId)
+        }
+    }
+
+    private func forwardLiveActivityToken(
+        tokenData: Data?,
+        activityId: String,
+        sessionId: String
+    ) {
+        let tokenHex = tokenData?.map { String(format: "%02x", $0) }.joined()
+        if let tokenHex {
+            if lastForwardedTokens[activityId] == tokenHex { return }
+            lastForwardedTokens[activityId] = tokenHex
+        } else {
+            lastForwardedTokens.removeValue(forKey: activityId)
+        }
+
+        let endpoint = tokenHex.flatMap { EnsoPushManager.shared.liveActivityEndpoint(for: $0) }
+        let payload = EnsoLiveActivityPushTokenPayload(
+            activityId: activityId,
+            sessionId: sessionId,
+            pushType: "liveactivity",
+            apnsEnvironment: EnsoPushManager.shared.apnsEnvironment(),
+            pushToken: tokenHex,
+            endpoint: endpoint,
+            minPushIntervalMs: max(3000, Self.minLiveActivityPushIntervalMs),
+            updatedAtMs: Int64(Date().timeIntervalSince1970 * 1000)
+        )
+        latestLiveActivityPushToken = payload
+        onLiveActivityPushToken?(payload)
+        NotificationCenter.default.post(
+            name: Self.liveActivityPushTokenNotification,
+            object: nil,
+            userInfo: payload.toDictionary()
+        )
+    }
+
+    private func stopObservingPushTokens(for activityId: String, sessionId: String) {
+        tokenObservationTasks.removeValue(forKey: activityId)?.cancel()
+        if lastForwardedTokens[activityId] != nil {
+            forwardLiveActivityToken(tokenData: nil, activityId: activityId, sessionId: sessionId)
+        }
+    }
+
+    @available(iOS 16.1, *)
     private func syncLiveActivity(with snapshot: EnsoWidgetSnapshot) {
         guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
 
@@ -162,6 +271,18 @@ final class EnsoWidgetBridge {
             )
 
             if let activity = existing {
+                observePushTokenUpdates(for: activity, sessionId: sid)
+                let now = Date()
+                let urgentStateChange =
+                    status != lastLiveActivityStatus || snapshot.pendingCount != lastLiveActivityPendingCount
+                if !urgentStateChange &&
+                    now.timeIntervalSince(lastLiveActivityUpdateAt) < Self.minLiveActivityPushIntervalSeconds
+                {
+                    return
+                }
+                lastLiveActivityUpdateAt = now
+                lastLiveActivityStatus = status
+                lastLiveActivityPendingCount = snapshot.pendingCount
                 Task {
                     if #available(iOS 16.2, *) {
                         await activity.update(
@@ -180,22 +301,27 @@ final class EnsoWidgetBridge {
                     deviceLabel: snapshot.deviceLabel
                 )
                 do {
+                    let activity: Activity<EnsoSessionActivityAttributes>
                     if #available(iOS 16.2, *) {
-                        _ = try Activity.request(
+                        activity = try Activity.request(
                             attributes: attrs,
                             content: ActivityContent(
                                 state: state,
                                 staleDate: Date().addingTimeInterval(30 * 60)
                             ),
-                            pushType: nil
+                            pushType: .token
                         )
                     } else {
-                        _ = try Activity.request(
+                        activity = try Activity.request(
                             attributes: attrs,
                             contentState: state,
-                            pushType: nil
+                            pushType: .token
                         )
                     }
+                    lastLiveActivityUpdateAt = Date()
+                    lastLiveActivityStatus = status
+                    lastLiveActivityPendingCount = snapshot.pendingCount
+                    observePushTokenUpdates(for: activity, sessionId: sid)
                 } catch {
                     NSLog("[EnsoWidgetBridge] Activity.request failed: %@", String(describing: error))
                 }
@@ -206,6 +332,8 @@ final class EnsoWidgetBridge {
         // 没有进行中任务且没有待审批：把现有灵动岛切换为「已完成」并在 15 秒后优雅收起
         hadLiveWork = false
         activeSessionIdForTimer = nil
+        lastLiveActivityStatus = nil
+        lastLiveActivityPendingCount = 0
         let activities = Activity<EnsoSessionActivityAttributes>.activities
         guard !activities.isEmpty else { return }
 
@@ -222,6 +350,7 @@ final class EnsoWidgetBridge {
         )
         let dismissAt = Date().addingTimeInterval(15)
         for activity in activities {
+            stopObservingPushTokens(for: activity.id, sessionId: activity.attributes.sessionId)
             Task {
                 if #available(iOS 16.2, *) {
                     await activity.end(

@@ -1,4 +1,4 @@
-import { mkdtempSync, realpathSync } from 'node:fs';
+import { mkdtempSync, realpathSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
@@ -70,6 +70,54 @@ describe('WorkspaceClaims 文件级写占用', () => {
     await claims.claimFiles('a', root, ['x']);
     await claims.claimFiles('b', other, ['x']);
     await claims.runExclusive('b', other, async () => undefined);
+  });
+
+  it('隔离 worktree 边界：允许边界内与主工作区并行，拒绝路径穿越、前缀兄弟目录、符号链接逃逸与跨边界独占命令', async () => {
+    const claims = setup();
+    const wtRoot = realpathSync(mkdtempSync(path.join(tmpdir(), 'claims-wt-')));
+    const siblingRoot = `${wtRoot}-sibling`;
+    const registered = claims.registerIsolatedWorktree({
+      id: 'sub-wt',
+      label: 'isolated-worker',
+      ancestors: ['a'],
+      workspaceRoot: wtRoot,
+    });
+    expect(registered).toBe(wtRoot);
+    expect(claims.boundaryOf('sub-wt')).toBe(wtRoot);
+
+    // 主工作区与隔离 worktree 同时编辑同名相对路径不互相阻塞
+    await claims.claimFiles('a', root, ['src/index.ts']);
+    await claims.claimFiles('sub-wt', wtRoot, ['src/index.ts']);
+    await claims.runExclusive('sub-wt', wtRoot, async () => 'ok');
+
+    // 路径穿越到主工作区或绝对路径指向主工作区被拒绝
+    await expect(
+      claims.claimFiles('sub-wt', wtRoot, [path.relative(wtRoot, path.join(root, 'src/index.ts'))])
+    ).rejects.toThrow(/Workspace boundary violation/);
+    await expect(
+      claims.claimFiles('sub-wt', wtRoot, [path.join(root, 'src/index.ts')])
+    ).rejects.toThrow(/Workspace boundary violation/);
+
+    // 路径前缀相似的兄弟目录同样被拒绝
+    await expect(
+      claims.claimFiles('sub-wt', wtRoot, [path.join(siblingRoot, 'file.ts')])
+    ).rejects.toThrow(/Workspace boundary violation/);
+
+    // 符号链接逃逸到主工作区被拒绝
+    const escapeLink = path.join(wtRoot, 'escape-link');
+    symlinkSync(root, escapeLink);
+    await expect(claims.claimFiles('sub-wt', wtRoot, ['escape-link/secret.ts'])).rejects.toThrow(
+      /Workspace boundary violation/
+    );
+
+    // 跨边界执行全局独占命令被拒绝
+    await expect(claims.runExclusive('sub-wt', root, async () => undefined)).rejects.toThrow(
+      /Workspace boundary violation/
+    );
+
+    // forget 清理占用与边界记录
+    claims.forget('sub-wt');
+    expect(claims.boundaryOf('sub-wt')).toBeUndefined();
   });
 });
 

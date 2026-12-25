@@ -231,6 +231,13 @@ export interface PluginNotification {
   phone: boolean;
 }
 
+export interface PluginHostCallOptions {
+  /** 试加载时隔离使用的候选清单，不污染正在运行的旧实例 */
+  manifest?: ExtensionPluginManifest;
+  /** 标记来自试加载进程，不落盘正式动态注册 */
+  trial?: boolean;
+}
+
 export interface GateDeps {
   /** 已启用插件的清单；未启用返回 null */
   manifest(pluginId: string): ExtensionPluginManifest | null;
@@ -247,7 +254,10 @@ export interface GateDeps {
     payload: Record<string, unknown>
   ): Promise<unknown>;
   /** 插件自己的配置值（含密钥）；只交给插件进程，不进渲染层 */
-  config(pluginId: string): Record<string, string | number | boolean>;
+  config(
+    pluginId: string,
+    manifest?: ExtensionPluginManifest
+  ): Record<string, string | number | boolean>;
   /** 写插件自己的配置；与设置页同路径落盘，键已按清单校验 */
   setConfig?(
     pluginId: string,
@@ -363,8 +373,16 @@ export interface GateDeps {
   viewEvent?(pluginId: string, name: string, data: unknown, sessionId?: string): void;
   /** 改输入框底栏的状态项；id 已校验在清单里 */
   statusUpdate?(pluginId: string, id: string, patch: StatusPatch): void;
-  registerContrib?(pluginId: string, input: Record<string, unknown>): void;
-  unregisterContrib?(pluginId: string, input: Record<string, unknown>): void;
+  registerContrib?(
+    pluginId: string,
+    input: Record<string, unknown>,
+    options?: PluginHostCallOptions
+  ): void;
+  unregisterContrib?(
+    pluginId: string,
+    input: Record<string, unknown>,
+    options?: PluginHostCallOptions
+  ): void;
   capabilities?(): PluginHostCapabilities;
   /** 秘书联系方式；channelId 已拼成 `<pluginId>:<id>` 并校验在清单里 */
   contact?: {
@@ -719,7 +737,8 @@ export class PluginHostGate {
     pluginId: string,
     a: Record<string, unknown>,
     inv: Invocation | null,
-    allowGrantedCallback = false
+    allowGrantedCallback = false,
+    manifest?: ExtensionPluginManifest
   ): string {
     const sessionId = typeof a.sessionId === 'string' ? a.sessionId : (inv?.sessionId ?? null);
     if (!sessionId) throw pluginError('NO_SESSION', '调用不属于任何会话');
@@ -727,7 +746,8 @@ export class PluginHostGate {
     const callbackToGranted =
       allowGrantedCallback &&
       !inv?.sessionId &&
-      this.deps.manifest(pluginId)?.permissions.includes('process.background') === true &&
+      (manifest ?? this.deps.manifest(pluginId))?.permissions.includes('process.background') ===
+        true &&
       this.deps.sessionInjectAllowed?.(pluginId, sessionId) === true;
     if (!sameSession && !callbackToGranted && !this.deps.crossSessionInject?.(pluginId)) {
       this.deps.onInjectDenied?.(pluginId);
@@ -740,9 +760,10 @@ export class PluginHostGate {
     pluginId: string,
     api: PluginHostApi,
     args: unknown,
-    invocationId: string | undefined
+    invocationId: string | undefined,
+    options?: PluginHostCallOptions
   ) {
-    const manifest = this.deps.manifest(pluginId);
+    const manifest = options?.manifest ?? this.deps.manifest(pluginId);
     if (!manifest) throw pluginError('PLUGIN_DISABLED', '插件未启用');
     const denied = missingPermission(api, args, manifest.permissions);
     if (denied) throw pluginError('PERMISSION_DENIED', permissionDeniedMessage(denied));
@@ -923,7 +944,7 @@ export class PluginHostGate {
         return this.deps.composer({ sessionId: inv.sessionId, origin: inv.origin ?? null }, op, a);
       }
       case 'config.get':
-        return this.deps.config(pluginId);
+        return this.deps.config(pluginId, options?.manifest);
       case 'config.set': {
         gestured('修改插件配置');
         const patch = parseConfigPatch(args, manifest);
@@ -977,7 +998,7 @@ export class PluginHostGate {
       }
       case 'session.inject': {
         const injectInv = optionalInvocation();
-        const sessionId = this.targetSession(pluginId, a, injectInv, true);
+        const sessionId = this.targetSession(pluginId, a, injectInv, true, manifest);
         if (
           typeof a.text !== 'string' ||
           a.text.length === 0 ||
@@ -1171,10 +1192,10 @@ export class PluginHostGate {
         return null;
       }
       case 'contrib.register':
-        this.deps.registerContrib?.(pluginId, a);
+        this.deps.registerContrib?.(pluginId, a, options);
         return null;
       case 'contrib.unregister':
-        this.deps.unregisterContrib?.(pluginId, a);
+        this.deps.unregisterContrib?.(pluginId, a, options);
         return null;
       case 'contact.register':
       case 'contact.inbound':

@@ -27,6 +27,8 @@ export interface SharedPluginHostDeps {
   mirrorOutput?: boolean;
   /** 所有槽位退出后，共享进程保留多久再彻底关闭；缺省 30 秒 */
   hostIdleMs?: number;
+  /** 共享宿主级日志（含已退出旧世代的遗留日志/异常） */
+  onHostLog?(level: PluginLogLevel, message: string): void;
 }
 
 export interface SharedPluginSlotDeps {
@@ -91,7 +93,11 @@ export class SharedPluginHost {
   }
 
   createSlot(deps: SharedPluginSlotDeps): SharedPluginSlot {
-    return new SharedPluginSlot(this, `${deps.init.pluginId}#${this.nextSlotSeq++}`, deps);
+    return new SharedPluginSlot(this, deps);
+  }
+
+  nextSlotId(pluginId: string): string {
+    return `${pluginId}#${this.nextSlotSeq++}`;
   }
 
   /** 注册活跃槽位并确保共享进程已启动；进程正在退出时先等其收尾再拉新进程 */
@@ -176,6 +182,12 @@ export class SharedPluginHost {
       const msg = raw as SharedPluginHostToMain;
       if (msg.t === 'mux' && typeof msg.pluginId === 'string' && isRecord(msg.frame)) {
         this.activeSlots.get(msg.pluginId)?.handleFrame(msg.frame as SharedPluginSlotToMain);
+      } else if (
+        msg.t === 'host-log' &&
+        LOG_LEVELS.includes(msg.level) &&
+        typeof msg.message === 'string'
+      ) {
+        this.deps.onHostLog?.(msg.level, msg.message);
       }
     });
     child.on('exit', () => {
@@ -280,12 +292,19 @@ export class SharedPluginSlot implements PluginProcessHandle {
   private finishStop: (() => void) | null = null;
   private stopTimer: ReturnType<typeof setTimeout> | null = null;
   private nextId = 1;
+  private routeId: string;
 
   constructor(
     private readonly host: SharedPluginHost,
-    readonly slotId: string,
     private readonly deps: SharedPluginSlotDeps
-  ) {}
+  ) {
+    this.routeId = host.nextSlotId(deps.init.pluginId);
+  }
+
+  /** 与宿主进程通信用的路由 id；每次激活换新，旧世代迟到的帧因此找不到新实例 */
+  get slotId(): string {
+    return this.routeId;
+  }
 
   get pluginId(): string {
     return this.deps.init.pluginId;
@@ -433,8 +452,10 @@ export class SharedPluginSlot implements PluginProcessHandle {
     }
     if (frame.t === 'call' && typeof frame.id === 'string') {
       const { id, api, invocationId } = frame;
+      // 应答只回给发起调用的那个世代：各世代的调用 id 都从 h1 起，发错会顶掉新世代的调用
+      const slotId = this.slotId;
       if (!(PLUGIN_HOST_APIS as readonly unknown[]).includes(api)) {
-        this.host.sendMux(this.slotId, {
+        this.host.sendMux(slotId, {
           t: 'res',
           id,
           ok: false,
@@ -444,11 +465,11 @@ export class SharedPluginSlot implements PluginProcessHandle {
       }
       this.deps.handleHostCall(api, frame.args, invocationId).then(
         (value) => {
-          if (this.active) this.host.sendMux(this.slotId, { t: 'res', id, ok: true, value });
+          if (this.active) this.host.sendMux(slotId, { t: 'res', id, ok: true, value });
         },
         (error: unknown) => {
           if (!this.active) return;
-          this.host.sendMux(this.slotId, {
+          this.host.sendMux(slotId, {
             t: 'res',
             id,
             ok: false,
@@ -475,12 +496,7 @@ export class SharedPluginSlot implements PluginProcessHandle {
     this.active = false;
     this.stopping = false;
     this.readyPromise = null;
-    if (this.readyReject) {
-      const reject = this.readyReject;
-      this.readyResolve = null;
-      this.readyReject = null;
-      reject(pluginError('PLUGIN_INIT_FAILED', '插件进程在加载期间退出'));
-    }
+    this.rejectLoading('PLUGIN_INIT_FAILED');
     this.rejectAllPending();
     this.finishStop?.();
     this.finishStop = null;
@@ -507,6 +523,7 @@ export class SharedPluginSlot implements PluginProcessHandle {
 
   private activateSlot(): Promise<PluginRegistrations> {
     this.stopping = false;
+    this.routeId = this.host.nextSlotId(this.pluginId);
     return new Promise<PluginRegistrations>((resolve, reject) => {
       this.readyResolve = resolve;
       this.readyReject = reject;
@@ -574,8 +591,8 @@ export class SharedPluginSlot implements PluginProcessHandle {
     this.active = false;
     this.stopping = false;
     this.readyPromise = null;
-    this.readyResolve = null;
-    this.readyReject = null;
+    // 主动停止不算加载失败，免得计入崩溃熔断
+    this.rejectLoading(unexpected ? 'PLUGIN_INIT_FAILED' : 'PLUGIN_EXITED');
     this.host.detachSlot(this);
     this.rejectAllPending();
     if (wasActive) {
@@ -588,6 +605,13 @@ export class SharedPluginSlot implements PluginProcessHandle {
     }
     this.finishStop?.();
     this.finishStop = null;
+  }
+
+  private rejectLoading(code: 'PLUGIN_INIT_FAILED' | 'PLUGIN_EXITED'): void {
+    const reject = this.readyReject;
+    this.readyResolve = null;
+    this.readyReject = null;
+    reject?.(pluginError(code, '插件进程在加载期间退出'));
   }
 
   private rejectAllPending(): void {

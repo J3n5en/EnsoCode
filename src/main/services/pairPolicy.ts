@@ -1,4 +1,9 @@
-import { DIRECT_SIGNAL_MAX_CHARS, type LinkDropReport, type PhoneToHost } from '@enso/pair';
+import {
+  DIRECT_SIGNAL_MAX_CHARS,
+  extractRevocationProof,
+  type LinkDropReport,
+  type PhoneToHost,
+} from '@enso/pair';
 import { isRemoteCommandType, parseRemoteCommand } from './remoteRenderer/commands';
 
 /**
@@ -127,6 +132,11 @@ export function parsePhoneCommand(value: unknown): CommandCheck {
       const drops = parseLinkDropReports(v.drops);
       if (!drops) return { ok: false, error: 'invalid link-diagnostics' };
       return { ok: true, command: { type: 'link-diagnostics', drops } };
+    }
+    case 'revoked': {
+      const proof = extractRevocationProof(v.proof);
+      if (!proof) return { ok: false, error: 'invalid revocation proof' };
+      return { ok: true, command: { type: 'revoked', proof } };
     }
     default:
       return { ok: false, error: `command not allowed: ${String(v.type)}` };

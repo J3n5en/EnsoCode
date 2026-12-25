@@ -427,8 +427,6 @@ export class ExtensionPluginService {
   /** 定时任务上次开始运行的时间，落盘；重启后按它补跑或排剩余时间 */
   private readonly scheduleStarts: ScheduleRunStore;
   private readonly progressTaps = new Map<string, (text: string) => void>();
-  private readonly gateManifests = new Map<string, ExtensionPluginManifest>();
-  private readonly trialing = new Set<string>();
   /** 子代理类型的告警只记一次，避免每次取类型列表都写日志 */
   private readonly agentTypeWarned = new Set<string>();
   private readonly trialCounts = new Map<string, { tools: number; commands: number }>();
@@ -474,8 +472,8 @@ export class ExtensionPluginService {
     this.records = registry.plugins;
     this.gate = new PluginHostGate({
       ...options.gate,
-      manifest: (id) => this.gateManifests.get(id) ?? this.enabledManifest(id),
-      config: (id) => this.pluginConfig(id),
+      manifest: (id) => this.enabledManifest(id),
+      config: (id, manifest) => this.pluginConfig(id, manifest),
       setConfig: (id, patch) => this.setConfig(id, patch),
       progress: (invocationId, text) => this.progressTaps.get(invocationId)?.(text),
       statusUpdate: (pluginId, id, patch) => {
@@ -523,8 +521,10 @@ export class ExtensionPluginService {
       onInjectDenied: (pluginId) => this.noteInjectDenied(pluginId),
       callPlugin: (callerId, targetId, name, args, depth, caller) =>
         this.callExport(callerId, targetId, name, args, depth, caller),
-      registerContrib: (pluginId, input) => this.registerContrib(pluginId, input),
-      unregisterContrib: (pluginId, input) => this.unregisterContrib(pluginId, input),
+      registerContrib: (pluginId, input, callOptions) =>
+        this.registerContrib(pluginId, input, callOptions),
+      unregisterContrib: (pluginId, input, callOptions) =>
+        this.unregisterContrib(pluginId, input, callOptions),
       capabilities: () =>
         options.capabilities ?? {
           host: 'desktop',
@@ -837,7 +837,7 @@ export class ExtensionPluginService {
     discardStaged(this.options.root, entry.staged);
   }
 
-  /** 用户同意后落盘；带 main 的插件先试加载，失败不留文件 */
+  /** 用户同意后落盘；非扩权或首次安装先试加载，扩权更新在用户同意前不执行新代码 */
   async commit(token: string): Promise<{ ok: true } | { ok: false; error: string }> {
     const entry = this.staged.get(token);
     if (!entry) return { ok: false, error: '安装已过期，请重新选择插件' };
@@ -850,20 +850,26 @@ export class ExtensionPluginService {
       this.prepareFailed.delete(manifest.id);
       this.invalidatePackageCache(manifest.id);
       const dir = commitStaged(this.options.root, entry.staged);
-      const trial = await this.trialLoad(manifest, dir);
-      if (!trial.ok) {
-        removePackage(this.options.root, manifest.id, dir);
-        if (!this.records.some((r) => r.id === manifest.id)) {
-          rmSync(join(this.options.root, 'packages', manifest.id), {
-            recursive: true,
-            force: true,
-          });
-          rmSync(pluginDataPath(this.options.root, manifest.id), { recursive: true, force: true });
-        }
-        return trial;
-      }
       const grant = grantOf(manifest);
       const existing = this.records.find((r) => r.id === manifest.id);
+      const expands = existing ? grantExpands(existing.grant, grant) : false;
+      if (!existing || !expands) {
+        const trial = await this.trialLoad(manifest, dir);
+        if (!trial.ok) {
+          removePackage(this.options.root, manifest.id, dir);
+          if (!existing) {
+            rmSync(join(this.options.root, 'packages', manifest.id), {
+              recursive: true,
+              force: true,
+            });
+            rmSync(pluginDataPath(this.options.root, manifest.id), {
+              recursive: true,
+              force: true,
+            });
+          }
+          return trial;
+        }
+      }
       if (!existing) {
         this.records.push({
           id: manifest.id,
@@ -878,7 +884,6 @@ export class ExtensionPluginService {
         this.appendLog(manifest.id, 'info', `已安装 ${manifest.version}`, 'lifecycle');
       } else {
         const stalePending = existing.pending?.dir;
-        const expands = grantExpands(existing.grant, grant);
         const oldDir = existing.dir;
         this.apply(existing.id, { type: 'update', version: manifest.version, dir, grant, expands });
         this.appendLog(
@@ -1055,7 +1060,14 @@ export class ExtensionPluginService {
 
   approvePending(id: string): Promise<{ ok: boolean; error?: string }> {
     return this.withIdLock(id, async () => {
-      const oldDir = this.records.find((r) => r.id === id)?.dir;
+      const record = this.records.find((r) => r.id === id);
+      if (!record) return { ok: false, error: '插件未安装' };
+      if (!record.pending) return { ok: false, error: '没有待授权的更新' };
+      const pendingManifest = this.load(id, record.pending.dir);
+      if (!pendingManifest) return { ok: false, error: '待授权插件包不可读，请重新安装' };
+      const trial = await this.trialLoad(pendingManifest, record.pending.dir);
+      if (!trial.ok) return trial;
+      const oldDir = record.dir;
       const result = this.applyAndPersist(id, { type: 'approve-pending' });
       if (result.ok && oldDir) {
         this.prepareFailed.delete(id);
@@ -1232,8 +1244,10 @@ export class ExtensionPluginService {
   }
 
   /** 给插件进程：类型化的当前值，缺省补上 default */
-  pluginConfig(id: string): Record<string, ConfigValue> {
-    const manifest = this.installedManifest(id);
+  pluginConfig(
+    id: string,
+    manifest: ExtensionPluginManifest | null = this.installedManifest(id)
+  ): Record<string, ConfigValue> {
     if (!manifest) return {};
     const stored = this.configValues(id);
     const out: Record<string, ConfigValue> = {};
@@ -2414,7 +2428,7 @@ export class ExtensionPluginService {
     const spawn = proc.ready();
     if (ctx.sessionId) {
       this.gate.noteSession(pluginId, ctx.sessionId);
-      const manifest = this.gateManifests.get(pluginId) ?? this.enabledManifest(pluginId);
+      const manifest = this.enabledManifest(pluginId);
       if (
         (ctx.kind === 'tool' || ctx.kind === 'ui') &&
         manifest?.permissions.includes('agent.inject') &&
@@ -2489,6 +2503,8 @@ export class ExtensionPluginService {
       hostPath: this.options.hostPath,
       env: pluginProcessEnv(this.options.env, this.options.sourceEnv, []),
       mirrorOutput: this.options.mirrorPluginOutput === true,
+      onHostLog: (level, message) =>
+        this.appendLog('extension-plugins', level, `共享宿主：${message}`, 'lifecycle'),
       ...(this.options.sharedHostIdleMs !== undefined
         ? { hostIdleMs: this.options.sharedHostIdleMs }
         : {}),
@@ -2499,7 +2515,8 @@ export class ExtensionPluginService {
   private createProcess(
     manifest: ExtensionPluginManifest,
     dir: string,
-    onExit: (unexpected: boolean) => void
+    onExit: (unexpected: boolean) => void,
+    trial?: { manifest: ExtensionPluginManifest }
   ): PluginProcessHandle {
     const dataDir = pluginDataPath(this.options.root, manifest.id);
     mkdirSync(dataDir, { recursive: true });
@@ -2511,13 +2528,16 @@ export class ExtensionPluginService {
       main: manifest.main ?? '',
       dataDir,
     };
+    const callOptions = trial ? { manifest: trial.manifest, trial: true } : undefined;
     const handleHostCall = async (
       api: Parameters<PluginHostGate['handle']>[1],
       args: unknown,
       invocationId: string | undefined
     ) => {
-      const value = await this.gate.handle(manifest.id, api, args, invocationId);
+      const value = await this.gate.handle(manifest.id, api, args, invocationId, callOptions);
       if (api !== 'session.watchTurnEnd') return value;
+      // 试加载进程马上退出，登记它会顶掉运行中旧实例的订阅
+      if (trial) return null;
       if (value === true) this.turnEndWatchers.set(manifest.id, proc);
       else if (this.turnEndWatchers.get(manifest.id) === proc)
         this.turnEndWatchers.delete(manifest.id);
@@ -2580,11 +2600,8 @@ export class ExtensionPluginService {
 
   private async trialLoad(manifest: ExtensionPluginManifest, dir: string) {
     if (!manifest.main) return { ok: true as const };
-    const previous = this.gateManifests.get(manifest.id);
-    this.gateManifests.set(manifest.id, manifest);
-    this.trialing.add(manifest.id);
     this.trialCounts.set(manifest.id, { tools: 0, commands: 0 });
-    const proc = this.createProcess(manifest, dir, () => {});
+    const proc = this.createProcess(manifest, dir, () => {}, { manifest });
     try {
       await proc.ready();
       return { ok: true as const };
@@ -2594,10 +2611,7 @@ export class ExtensionPluginService {
         error: `插件加载失败：${error instanceof Error ? error.message : String(error)}`,
       };
     } finally {
-      this.trialing.delete(manifest.id);
       this.trialCounts.delete(manifest.id);
-      if (previous) this.gateManifests.set(manifest.id, previous);
-      else this.gateManifests.delete(manifest.id);
       proc.stop();
       if (!this.processes.has(manifest.id) && this.dynamic.clear(manifest.id)) this.touch();
     }
@@ -2755,7 +2769,7 @@ export class ExtensionPluginService {
     input: Parameters<NonNullable<GateDeps['inject']>>[1],
     via?: PluginInjectVia
   ): SessionAttempt {
-    const manifest = this.enabledManifest(pluginId) ?? this.gateManifests.get(pluginId);
+    const manifest = this.enabledManifest(pluginId);
     const bridge = this.options.sessionBridge?.() ?? null;
     if (!manifest || !bridge) return { ok: false, error: '当前环境不能注入消息' };
     // githubPollQuiet 的文案解析只对 enso.github < 0.6.2 的老消息生效，等老用户基本升级后再整块删掉。
@@ -2851,10 +2865,14 @@ export class ExtensionPluginService {
     );
   }
 
-  private registerContrib(pluginId: string, input: Record<string, unknown>): void {
-    const manifest = this.gateManifests.get(pluginId) ?? this.enabledManifest(pluginId);
+  private registerContrib(
+    pluginId: string,
+    input: Record<string, unknown>,
+    options?: { manifest?: ExtensionPluginManifest; trial?: boolean }
+  ): void {
+    const manifest = options?.manifest ?? this.enabledManifest(pluginId);
     if (!manifest) throw pluginError('PLUGIN_DISABLED', '插件未启用');
-    if (this.trialing.has(pluginId)) {
+    if (options?.trial) {
       this.noteTrialContrib(pluginId, manifest, input);
       return;
     }
@@ -2862,8 +2880,12 @@ export class ExtensionPluginService {
     this.touch();
   }
 
-  private unregisterContrib(pluginId: string, input: Record<string, unknown>): void {
-    if (this.trialing.has(pluginId)) return;
+  private unregisterContrib(
+    pluginId: string,
+    input: Record<string, unknown>,
+    options?: { trial?: boolean }
+  ): void {
+    if (options?.trial) return;
     this.dynamic.unregister(pluginId, input);
     this.touch();
   }

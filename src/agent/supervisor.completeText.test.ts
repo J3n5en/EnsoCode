@@ -1,5 +1,8 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { streamSimple as anthropicStreamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
-import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { AgentWorkerEvent } from '@shared/types/agent';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -219,6 +222,21 @@ function hangingStream(prefix = 'hel') {
   };
 }
 
+function pacedStream(chunks: string[], intervalMs: number) {
+  const full = chunks.join('');
+  return (_model: unknown, _context: unknown, _options: { signal: AbortSignal }) => ({
+    async *[Symbol.asyncIterator]() {
+      let acc = '';
+      for (const delta of chunks) {
+        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+        acc += delta;
+        yield { type: 'text_delta', delta, partial: live(acc) };
+      }
+    },
+    result: async () => text(full),
+  });
+}
+
 describe('SessionSupervisor.completeText：stream 增量', () => {
   let events: AgentWorkerEvent[];
   let supervisor: SessionSupervisor;
@@ -242,14 +260,20 @@ describe('SessionSupervisor.completeText：stream 增量', () => {
 
   const complete = (
     candidates: ReturnType<typeof candidate>[],
-    extra: { requestId?: string; reasoning?: 'high' | 'off' } = {}
+    extra: {
+      requestId?: string;
+      reasoning?: 'high' | 'off';
+      idleTimeoutMs?: number;
+      timeoutMs?: number;
+    } = {}
   ) => ({
     type: 'complete-text' as const,
     requestId: extra.requestId ?? 'btw-1',
     systemPrompt: 'sys',
     userText: 'hi',
     candidates,
-    timeoutMs: 1_000,
+    timeoutMs: extra.timeoutMs ?? 1_000,
+    ...(extra.idleTimeoutMs ? { idleTimeoutMs: extra.idleTimeoutMs } : {}),
     stream: true as const,
     ...(extra.reasoning ? { reasoning: extra.reasoning } : {}),
   });
@@ -299,6 +323,63 @@ describe('SessionSupervisor.completeText：stream 增量', () => {
       { type: 'text-delta', requestId: 'btw-1', text: 'ok' },
       { type: 'text-completed', requestId: 'btw-1', text: 'ok' },
     ]);
+  });
+
+  it('持续收到流式事件会重置空闲计时，总耗时超过空闲阈值也能完成', async () => {
+    mocks.streamSimple.mockImplementationOnce(pacedStream(['a', 'b', 'c'], 600));
+    supervisor.handleCommand(
+      complete([candidate('slow')], { timeoutMs: 5_000, idleTimeoutMs: 1_000 })
+    );
+    await flush();
+    await vi.advanceTimersByTimeAsync(1_800);
+    await flush();
+    expect(events).toEqual([
+      { type: 'text-delta', requestId: 'btw-1', text: 'a' },
+      { type: 'text-delta', requestId: 'btw-1', text: 'ab' },
+      { type: 'text-delta', requestId: 'btw-1', text: 'abc' },
+      { type: 'text-completed', requestId: 'btw-1', text: 'abc' },
+    ]);
+  });
+
+  it('只有 provider 原始事件、还没有正文时也算有响应，不触发空闲超时', async () => {
+    mocks.streamSimple.mockImplementationOnce(
+      (
+        _model: unknown,
+        _context: unknown,
+        options: { signal: AbortSignal; onProviderStreamEvent?: () => void }
+      ) => ({
+        async *[Symbol.asyncIterator]() {
+          for (let i = 0; i < 3; i++) {
+            await new Promise((resolve) => setTimeout(resolve, 600));
+            options.onProviderStreamEvent?.();
+          }
+          yield { type: 'text_delta', delta: 'ok', partial: live('ok') };
+        },
+        result: async () => (options.signal.aborted ? text('', 'aborted') : text('ok')),
+      })
+    );
+    supervisor.handleCommand(
+      complete([candidate('slow')], { timeoutMs: 5_000, idleTimeoutMs: 1_000 })
+    );
+    await flush();
+    await vi.advanceTimersByTimeAsync(1_800);
+    await flush();
+    expect(events.at(-1)).toEqual({ type: 'text-completed', requestId: 'btw-1', text: 'ok' });
+  });
+
+  it('流式空闲超时会中止候选并报告响应超时', async () => {
+    mocks.streamSimple.mockImplementationOnce(hangingStream('hel'));
+    supervisor.handleCommand(
+      complete([candidate('slow')], { timeoutMs: 5_000, idleTimeoutMs: 1_000 })
+    );
+    await flush();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    const failed = events.at(-1) as { type: string; error: string };
+    expect(failed.type).toBe('text-failed');
+    expect(failed.error).toContain(
+      'provider-slow/slow: timed out after 1s without a provider response'
+    );
   });
 });
 
@@ -403,6 +484,76 @@ describe('SessionSupervisor.completeText：连通性探测允许没有正文', (
     });
     await flush();
     expect(mocks.completeSimple.mock.calls[0]?.[2]).toMatchObject({ reasoning: 'medium' });
+  });
+
+  it('reasoningMode=explicit 时调用方显式 off 不被模型推理配置覆盖，也不放大 maxTokens', async () => {
+    mocks.completeSimple.mockResolvedValueOnce(text('ok'));
+    supervisor.handleCommand({
+      type: 'complete-text',
+      requestId: 'label-off',
+      systemPrompt: 'sys',
+      userText: 'hi',
+      candidates: [
+        {
+          ...candidate('reasoner'),
+          reasoning: 'on' as const,
+          thinkingLevel: 'high' as const,
+        },
+      ],
+      timeoutMs: 1_000,
+      maxTokens: 128,
+      reasoning: 'off',
+      reasoningMode: 'explicit',
+    });
+    await flush();
+    expect(mocks.completeSimple.mock.calls[0]?.[2]).not.toHaveProperty('reasoning');
+    expect(mocks.completeSimple.mock.calls[0]?.[2]).toMatchObject({ maxTokens: 128 });
+  });
+
+  describe('目录标明不能关闭思考的模型', () => {
+    beforeEach(async () => {
+      const runtime = await ModelRuntime.create();
+      runtime.registerProvider('catalog', {
+        api: 'openai-responses',
+        models: [{ id: 'always-thinks', reasoning: true, thinkingLevelMap: { off: null } }],
+      } as never);
+      mocks.completeSimple.mockResolvedValueOnce(text('ok'));
+    });
+
+    const run = async (
+      extra: { reasoningMode?: 'explicit' },
+      overrides: { reasoning?: 'on'; thinkingLevel?: 'high' } = {}
+    ) => {
+      supervisor.handleCommand({
+        type: 'complete-text',
+        requestId: 'forced',
+        systemPrompt: 'sys',
+        userText: 'hi',
+        candidates: [{ ...candidate('always-thinks'), ...overrides }],
+        timeoutMs: 1_000,
+        maxTokens: 128,
+        reasoning: 'off',
+        ...extra,
+      });
+      await flush();
+      return mocks.completeSimple.mock.calls[0]?.[2];
+    };
+
+    it('默认 auto 不额外要求思考，也不放大输出预算', async () => {
+      const options = await run({});
+      expect(options).not.toHaveProperty('reasoning');
+      expect(options).toMatchObject({ maxTokens: 128 });
+    });
+
+    it('explicit off 仍带默认档位', async () => {
+      expect(await run({ reasoningMode: 'explicit' })).toMatchObject({ reasoning: 'medium' });
+    });
+
+    it('用户设了最高思考档时，explicit off 带用户的档位', async () => {
+      expect(
+        await run({ reasoningMode: 'explicit' }, { reasoning: 'on', thinkingLevel: 'high' })
+      ).toMatchObject({ reasoning: 'high' });
+    });
   });
 
   it('候选模型没配推理时不注入推理档位', async () => {
@@ -576,5 +727,63 @@ describe('SessionSupervisor.completeText：推理模型的输出预算与失败�
     await vi.waitFor(() => expect(events).toHaveLength(1));
     expect(payloads).toHaveLength(1);
     expect(payloads[0]?.thinking).toMatchObject({ type: 'adaptive' });
+  });
+
+  it('complete-text 与 summarize-title 将真实 token 用量按用途标签记入辅助用量账本', async () => {
+    const recorded: unknown[] = [];
+    const auxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-sup-aux-usage-'));
+    const sessionDir = path.join(auxDir, 'sessions');
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const auxEvents: unknown[] = [];
+    const auxSupervisor = new SessionSupervisor({
+      emit: (event) => auxEvents.push(event),
+      agentDir: path.join(auxDir, 'agent'),
+      sessionDir,
+      onAuxiliaryUsage: (record) => recorded.push(record),
+    });
+
+    try {
+      mocks.completeSimple.mockResolvedValueOnce({
+        content: [{ type: 'text', text: '{"notes":[]}' }],
+        stopReason: 'stop',
+        timestamp: 1_750_000_000_000,
+        usage: { input: 400, output: 100, cacheRead: 50, cacheWrite: 0, totalTokens: 550 },
+      });
+      auxSupervisor.handleCommand({
+        type: 'complete-text',
+        requestId: 'dream-usage-1',
+        systemPrompt: 'Distill memory entries',
+        userText: 'transcript',
+        candidates: [candidate('mini')],
+        timeoutMs: 1_000,
+      });
+      await flush();
+
+      expect(auxEvents).toEqual([
+        { type: 'text-completed', requestId: 'dream-usage-1', text: '{"notes":[]}' },
+      ]);
+      expect(recorded).toHaveLength(1);
+      expect(recorded[0]).toMatchObject({
+        id: 'aux:dream-usage-1',
+        model: 'mini',
+        purpose: 'memory-distill',
+        input: 400,
+        output: 100,
+        cacheRead: 50,
+      });
+
+      const ledgerFile = path.join(auxDir, 'usage-ledger', 'auxiliary-usage.jsonl');
+      expect(fs.existsSync(ledgerFile)).toBe(true);
+      const savedLine = JSON.parse(fs.readFileSync(ledgerFile, 'utf8').trim());
+      expect(savedLine).toMatchObject({
+        id: 'aux:dream-usage-1',
+        purpose: 'memory-distill',
+        input: 400,
+        output: 100,
+      });
+    } finally {
+      await auxSupervisor.shutdown();
+      fs.rmSync(auxDir, { recursive: true, force: true });
+    }
   });
 });

@@ -51,6 +51,8 @@
             } else if (data.type === 'enso-viz-image') {
               // 导出结果（dataURL / 自包含 SVG）经这里回传；形状与体积由宿主侧再校验
               up(data);
+            } else if (data.type === 'enso-viz-followup') {
+              up(data);
             }
             return;
           }

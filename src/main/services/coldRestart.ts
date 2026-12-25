@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   parseRestartCheckpoint,
@@ -220,15 +220,178 @@ export function onColdResumeFailed(
   return () => resumeFailureListeners.delete(listener);
 }
 
+/** 崩溃自动续跑的时间窗口：仅对 2 小时内被异常中断的生成中会话自动续跑 */
+export const CRASH_RESUME_RECENCY_WINDOW_MS = 2 * 60 * 60 * 1000;
+/** 启动后等待基础状态稳定的延迟：10 秒 */
+export const CRASH_RESUME_SETTLE_DELAY_MS = 10_000;
+/** 崩溃循环防护窗口：10 分钟内同一会话恢复达到上限即熔断 */
+export const CRASH_LOOP_WINDOW_MS = 10 * 60 * 1000;
+/** 10 分钟内同一会话恢复达到 >= 2 次时停止自动续跑，改由用户手动恢复 */
+export const CRASH_LOOP_MAX_RECOVERIES = 2;
+/** 崩溃恢复历史落盘文件名（位于 agent dataDir 下） */
+export const CRASH_RECOVERY_HISTORY_FILE = 'crash-recovery-history.json';
+
+export type CrashRecoveryHistory = Record<string, number[]>;
+
+export interface CrashAutoResumeCandidate {
+  sessionId: string;
+  exitAt: number;
+}
+
+export interface CrashAutoResumeDecision {
+  autoResume: string[];
+  interrupted: Array<{ sessionId: string; reason: 'stale' | 'crash-loop' }>;
+}
+
+/** 异常退出时刻是否落在 2 小时自动续跑窗口内 */
+export function isWithinCrashResumeWindow(exitAt: number, now = Date.now()): boolean {
+  if (!Number.isFinite(exitAt) || exitAt <= 0) return false;
+  const age = now - exitAt;
+  return age >= 0 && age <= CRASH_RESUME_RECENCY_WINDOW_MS;
+}
+
+/** 仅保留最近 10 分钟内的恢复时间戳 */
+export function pruneCrashRecoveryTimestamps(
+  timestamps: readonly number[],
+  now = Date.now()
+): number[] {
+  const cutoff = now - CRASH_LOOP_WINDOW_MS;
+  return timestamps.filter(
+    (ts) => typeof ts === 'number' && Number.isFinite(ts) && ts >= cutoff && ts <= now
+  );
+}
+
+/** 同一会话 10 分钟内已恢复 >= 2 次则触发防循环熔断 */
+export function isCrashLoopTripped(timestamps: readonly number[], now = Date.now()): boolean {
+  return pruneCrashRecoveryTimestamps(timestamps, now).length >= CRASH_LOOP_MAX_RECOVERIES;
+}
+
+function parseCrashRecoveryHistory(raw: unknown, now: number): CrashRecoveryHistory {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const result: CrashRecoveryHistory = {};
+  for (const [sessionId, list] of Object.entries(raw as Record<string, unknown>)) {
+    if (!sessionId || !Array.isArray(list)) continue;
+    const recent = pruneCrashRecoveryTimestamps(
+      list.filter((item): item is number => typeof item === 'number'),
+      now
+    );
+    if (recent.length > 0) result[sessionId] = recent;
+  }
+  return result;
+}
+
+export function readCrashRecoveryHistory(dataDir: string, now = Date.now()): CrashRecoveryHistory {
+  try {
+    const raw = JSON.parse(readFileSync(path.join(dataDir, CRASH_RECOVERY_HISTORY_FILE), 'utf8'));
+    return parseCrashRecoveryHistory(raw, now);
+  } catch {
+    return {};
+  }
+}
+
+function writeCrashRecoveryHistory(dataDir: string, history: CrashRecoveryHistory): void {
+  mkdirSync(dataDir, { recursive: true });
+  const target = path.join(dataDir, CRASH_RECOVERY_HISTORY_FILE);
+  const tmp = `${target}.tmp`;
+  writeFileSync(tmp, JSON.stringify(history), { mode: 0o600 });
+  renameSync(tmp, target);
+}
+
+/** 检查单个崩溃中断会话是否允许自动续跑（2 小时时效 + 10 分钟防崩溃循环） */
+export function canAutoResumeAfterCrash(
+  dataDir: string,
+  sessionId: string,
+  exitAt: number,
+  now = Date.now()
+): { eligible: boolean; reason?: 'stale' | 'crash-loop' } {
+  if (!isWithinCrashResumeWindow(exitAt, now)) return { eligible: false, reason: 'stale' };
+  const history = readCrashRecoveryHistory(dataDir, now);
+  if (isCrashLoopTripped(history[sessionId] ?? [], now)) {
+    return { eligible: false, reason: 'crash-loop' };
+  }
+  return { eligible: true };
+}
+
+/**
+ * 尝试为崩溃中断会话登记一次自动恢复；若 10 分钟内已达到上限则拒绝并返回 allowed=false。
+ * 在真正发起恢复前写入磁盘，保证续跑期间再次崩溃也能被下一次启动感知。
+ */
+export function recordCrashRecoveryAttempt(
+  dataDir: string,
+  sessionId: string,
+  now = Date.now()
+): { allowed: boolean; attemptsInWindow: number } {
+  const history = readCrashRecoveryHistory(dataDir, now);
+  const recent = pruneCrashRecoveryTimestamps(history[sessionId] ?? [], now);
+  if (recent.length >= CRASH_LOOP_MAX_RECOVERIES) {
+    return { allowed: false, attemptsInWindow: recent.length };
+  }
+  const updated = [...recent, now];
+  history[sessionId] = updated;
+  try {
+    writeCrashRecoveryHistory(dataDir, history);
+  } catch {}
+  return { allowed: true, attemptsInWindow: updated.length };
+}
+
+/** 批量筛选崩溃中断会话：允许自动续跑的先记账，超期或触发防循环保护的降级为 interrupted 展示 */
+export function planCrashAutoResume(
+  dataDir: string,
+  candidates: readonly CrashAutoResumeCandidate[],
+  now = Date.now()
+): CrashAutoResumeDecision {
+  const autoResume: string[] = [];
+  const interrupted: Array<{ sessionId: string; reason: 'stale' | 'crash-loop' }> = [];
+  const history = readCrashRecoveryHistory(dataDir, now);
+  let dirty = false;
+
+  for (const candidate of candidates) {
+    if (!isWithinCrashResumeWindow(candidate.exitAt, now)) {
+      interrupted.push({ sessionId: candidate.sessionId, reason: 'stale' });
+      continue;
+    }
+    const recent = pruneCrashRecoveryTimestamps(history[candidate.sessionId] ?? [], now);
+    if (recent.length >= CRASH_LOOP_MAX_RECOVERIES) {
+      interrupted.push({ sessionId: candidate.sessionId, reason: 'crash-loop' });
+      continue;
+    }
+    history[candidate.sessionId] = [...recent, now];
+    dirty = true;
+    autoResume.push(candidate.sessionId);
+  }
+
+  if (dirty) {
+    try {
+      writeCrashRecoveryHistory(dataDir, history);
+    } catch {}
+  }
+  return { autoResume, interrupted };
+}
+
 /** 逐个重走 spawn；单个失败只记日志并报续跑失败，不影响其他会话；派发失败的直接算结算，不等 worker */
 export async function resumeColdRestartSessions(
   current: ColdRestartPlan,
-  resume: (entry: RestartManifestEntry) => Promise<{ ok: boolean; error?: string }>
+  resume: (entry: RestartManifestEntry) => Promise<{ ok: boolean; error?: string }>,
+  options?: { crashGuardDir?: string; now?: number }
 ): Promise<void> {
   resumeOutstanding.clear();
   resumeFailures.clear();
   for (const entry of current.resume) resumeOutstanding.add(entry.sessionId);
   for (const entry of current.resume) {
+    if (options?.crashGuardDir) {
+      const attempt = recordCrashRecoveryAttempt(
+        options.crashGuardDir,
+        entry.sessionId,
+        options.now
+      );
+      if (!attempt.allowed) {
+        console.warn(
+          `[graceful-restart] skip auto-resume for ${entry.sessionId.slice(0, 8)}: crash loop protection triggered`
+        );
+        failColdResume(entry.sessionId, 'crash loop protection triggered');
+        continue;
+      }
+    }
     const result = await resume(entry).catch((error: unknown) => ({
       ok: false,
       error: error instanceof Error ? error.message : String(error),

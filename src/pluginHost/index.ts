@@ -8,8 +8,8 @@ if (process.env.ENSO_PLUGIN_HOST_MODE === 'shared') {
   const transport = createSharedProcessTransport(process);
   const send = transport.send;
 
-  captureSharedConsole(console, scope, send);
   const host = runSharedPluginHost(transport, scope);
+  captureSharedConsole(console, scope, send, (key) => host.isGenerationActive(key));
 
   process.on('uncaughtException', (error) => {
     // 能归属到槽位的异常只停那个插件，其它插件照常运行
@@ -23,9 +23,7 @@ if (process.env.ENSO_PLUGIN_HOST_MODE === 'shared') {
 
   process.on('unhandledRejection', (reason) => {
     const message = `unhandledRejection: ${reason instanceof Error ? (reason.stack ?? reason.message) : String(reason)}`;
-    const pluginId = scope.getStore();
-    if (pluginId) send({ t: 'mux', pluginId, frame: { t: 'log', level: 'error', message } });
-    else send({ t: 'host-log', level: 'error', message });
+    host.logCurrentSlot('error', message);
   });
 } else {
   const transport = createProcessTransport(process);

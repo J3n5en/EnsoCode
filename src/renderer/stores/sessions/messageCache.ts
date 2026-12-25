@@ -106,6 +106,17 @@ export function needsHistoryHydration(conversation: {
 }
 
 /**
+ * 早先读空留下的 historyLoadAttempted 在会话又有新内容时可以作废，下次打开会重读。
+ * 回退进行中除外：正文刚被清空，这时重读会把撤掉的消息又读回来。
+ */
+export function canRetryHistoryLoad(conversation: {
+  historyLoadAttempted?: boolean;
+  rewinding?: boolean;
+}): boolean {
+  return conversation.historyLoadAttempted === true && !conversation.rewinding;
+}
+
+/**
  * 切回应对齐 worker 全文。failed 且本地已有权威正文时不要再要 snapshot：
  * 空回包会把历史抹掉、只剩红字。failed 空窗且 worker 仍持有（started）则要补回。
  */

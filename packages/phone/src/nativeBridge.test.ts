@@ -390,19 +390,47 @@ describe('nativeBridge (iOS 原生壳桥接 + QUIC Happy Eyeballs 回落)', () =
     expect(received).toEqual(['m1', 'm2']);
     sock.close();
 
-    // 2. pending 态收到 control 流上的 revoked -> 立刻 1008 关闭，不回落 WSS、不进冷却
-    const sockRevoked = createNativeOrBrowserRelaySocket({
+    // 2. pending 态收到未签名的裸明文 revoked -> 拒绝，不得直接 1008 抹除配对
+    const sockUnsigned = createNativeOrBrowserRelaySocket({
       relayUrl: 'https://race-win.example.com',
       wsUrl: 'wss://race-win.example.com/v1/pair/p6?role=guest&token=bad',
       pairId: 'p6',
       role: 'guest',
       token: 'bad',
     });
-    const closeEvents: { code: number; reason: string }[] = [];
-    sockRevoked.onclose = (ev) => closeEvents.push(ev);
+    const unsignedCloses: { code: number; reason: string }[] = [];
+    sockUnsigned.onclose = (ev) => unsignedCloses.push(ev);
     await vi.advanceTimersByTimeAsync(10);
     const id2 = (nativeMock.openQuic.mock.calls[1][0] as { id: string }).id;
     controlCb!(id2, JSON.stringify({ type: 'revoked' }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(unsignedCloses).toEqual([]);
+    sockUnsigned.close();
+
+    // 3. pending 态收到带合法撤销证明的 revoked -> 经 verifyRevocation 校验通过后立刻 1008 关闭，不回落 WSS、不进冷却
+    const verifyRevocation = vi.fn(async () => true);
+    const sockRevoked = createNativeOrBrowserRelaySocket({
+      relayUrl: 'https://race-win.example.com',
+      wsUrl: 'wss://race-win.example.com/v1/pair/p6?role=guest&token=bad',
+      pairId: 'p6',
+      role: 'guest',
+      token: 'bad',
+      verifyRevocation,
+    });
+    const closeEvents: { code: number; reason: string }[] = [];
+    const receivedControls: unknown[] = [];
+    sockRevoked.onmessage = (ev) => receivedControls.push(ev.data);
+    sockRevoked.onclose = (ev) => closeEvents.push(ev);
+    await vi.advanceTimersByTimeAsync(10);
+    const id3 = (nativeMock.openQuic.mock.calls[2][0] as { id: string }).id;
+    const signedControl = JSON.stringify({
+      type: 'revoked',
+      proof: { pairId: 'p6', nonce: 'session-nonce-1', mac: 'valid-mac' },
+    });
+    controlCb!(id3, signedControl);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(verifyRevocation).toHaveBeenCalledTimes(1);
+    expect(receivedControls).toEqual([signedControl]);
     expect(closeEvents).toEqual([{ code: 1008, reason: 'revoked' }]);
     expect(wsCreated).toHaveLength(1); // 没有多余 WSS 回落
 
@@ -415,8 +443,211 @@ describe('nativeBridge (iOS 原生壳桥接 + QUIC Happy Eyeballs 回落)', () =
       token: 'ok',
     });
     await vi.advanceTimersByTimeAsync(10);
-    expect(nativeMock.openQuic).toHaveBeenCalledTimes(3);
+    expect(nativeMock.openQuic).toHaveBeenCalledTimes(4);
     sockNext.close();
+  });
+
+  it('原生壳提供 hedgedWs 能力时，非 QUIC 或回落路径走原生对冲拨号 WebSocket', async () => {
+    let wsOpenCb: ((id: string) => void) | null = null;
+    let wsTextCb: ((id: string, text: string) => void) | null = null;
+    let wsBinaryBatchCb: ((id: string, frames: string[]) => void) | null = null;
+    let wsCloseCb: ((id: string, code: number, reason: string) => void) | null = null;
+    let wsDiagCb: ((id: string, detail: string) => void) | null = null;
+
+    const nativeMock = {
+      platform: 'ios' as const,
+      quic: false,
+      hedgedWs: true,
+      openWs: vi.fn(),
+      sendWsText: vi.fn(),
+      sendWsBinary: vi.fn(),
+      closeWs: vi.fn(),
+      onWsOpen: (cb: (id: string) => void) => {
+        wsOpenCb = cb;
+      },
+      onWsText: (cb: (id: string, text: string) => void) => {
+        wsTextCb = cb;
+      },
+      onWsBinary: () => {},
+      onWsBinaryBatch: (cb: (id: string, frames: string[]) => void) => {
+        wsBinaryBatchCb = cb;
+      },
+      onWsClose: (cb: (id: string, code: number, reason: string) => void) => {
+        wsCloseCb = cb;
+      },
+      onWsDiag: (cb: (id: string, detail: string) => void) => {
+        wsDiagCb = cb;
+      },
+    };
+    (window as unknown as Record<string, unknown>).__ensoNative = nativeMock;
+
+    const sock = createNativeOrBrowserRelaySocket({
+      relayUrl: 'https://hedged.example.com',
+      wsUrl: 'wss://hedged.example.com/v1/pair/p9?role=guest&token=t9',
+      pairId: 'p9',
+      role: 'guest',
+      token: 't9',
+    });
+    const opened = vi.fn();
+    const received: unknown[] = [];
+    const closes: { code: number; reason: string }[] = [];
+    sock.onopen = opened;
+    sock.onmessage = (e) => received.push(e.data);
+    sock.onclose = (e) => closes.push(e);
+
+    expect(nativeMock.openWs).toHaveBeenCalledWith(
+      expect.objectContaining({ url: 'wss://hedged.example.com/v1/pair/p9?role=guest&token=t9' })
+    );
+    const id = (nativeMock.openWs.mock.calls[0][0] as { id: string }).id;
+    wsDiagCb!(id, 'hedged-win(attempt=2,3650ms)');
+    wsOpenCb!(id);
+    expect(opened).toHaveBeenCalledTimes(1);
+    expect(sock.readyState).toBe(1);
+    expect(sock.transportDetail).toBe('hedged-win(attempt=2,3650ms)');
+
+    sock.send('ping');
+    sock.send(new Uint8Array([1, 2, 3]));
+    expect(nativeMock.sendWsText).toHaveBeenCalledWith(id, 'ping');
+    expect(nativeMock.sendWsBinary).toHaveBeenCalledWith(id, btoa('\x01\x02\x03'));
+
+    wsTextCb!(id, 'pong');
+    wsBinaryBatchCb!(id, [btoa('ok')]);
+    expect(received[0]).toBe('pong');
+    expect(new TextDecoder().decode(new Uint8Array(received[1] as ArrayBuffer))).toBe('ok');
+
+    wsCloseCb!(id, 1006, 'hedged-deadline-exceeded');
+    expect(closes).toEqual([{ code: 1006, reason: 'hedged-deadline-exceeded' }]);
+  });
+
+  it('中继以裸 1008 拒绝凭据时按 1008 收口（QUIC 拨号中与并行 WSS 都算），不改写成普通断线', async () => {
+    let quicCloseCb: ((id: string, code: number, reason: string) => void) | null = null;
+    const sockets: { onclose: ((e: { code: number; reason: string }) => void) | null }[] = [];
+    class FakeWS {
+      readyState = 0;
+      binaryType = '';
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onclose: ((e: { code: number; reason: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      constructor() {
+        sockets.push(this);
+      }
+      send() {}
+      close() {}
+    }
+    (globalThis as Record<string, unknown>).WebSocket = FakeWS;
+    const nativeMock = {
+      platform: 'ios' as const,
+      quic: true,
+      openQuic: vi.fn(),
+      closeQuic: vi.fn(),
+      onQuicOpen: () => {},
+      onQuicControl: () => {},
+      onQuicBinary: () => {},
+      onQuicClose: (cb: (id: string, code: number, reason: string) => void) => {
+        quicCloseCb = cb;
+      },
+    };
+    (window as unknown as Record<string, unknown>).__ensoNative = nativeMock;
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ok: true, quic: true, quicPort: 443, alpn: 'enso-pair/1' }), {
+          status: 200,
+        })
+    ) as unknown as typeof fetch;
+    const dial = () => {
+      const sock = createNativeOrBrowserRelaySocket({
+        relayUrl: 'https://rejected.example.com',
+        wsUrl: 'wss://rejected.example.com/v1/pair/p10?role=guest&token=gone',
+        pairId: 'p10',
+        role: 'guest',
+        token: 'gone',
+      });
+      const closes: { code: number; reason: string }[] = [];
+      sock.onclose = (e) => closes.push(e);
+      return closes;
+    };
+
+    const viaQuic = dial();
+    await vi.advanceTimersByTimeAsync(10);
+    quicCloseCb!((nativeMock.openQuic.mock.calls[0][0] as { id: string }).id, 1008, 'revoked');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(viaQuic).toEqual([{ code: 1008, reason: 'revoked' }]);
+
+    const viaWss = dial();
+    await vi.advanceTimersByTimeAsync(500);
+    sockets.at(-1)!.onclose!({ code: 1008, reason: 'revoked' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(viaWss).toEqual([{ code: 1008, reason: 'revoked' }]);
+  });
+
+  it('原生对冲拨号：被自家落败的并行拨号顶掉（4001）按普通断线重连，单路拨号的 4001 仍按顶替处理', async () => {
+    let wsOpenCb: ((id: string) => void) | null = null;
+    let wsCloseCb: ((id: string, code: number, reason: string) => void) | null = null;
+    let wsDiagCb: ((id: string, detail: string) => void) | null = null;
+    const nativeMock = {
+      platform: 'ios' as const,
+      quic: false,
+      hedgedWs: true,
+      openWs: vi.fn(),
+      onWsOpen: (cb: (id: string) => void) => {
+        wsOpenCb = cb;
+      },
+      onWsClose: (cb: (id: string, code: number, reason: string) => void) => {
+        wsCloseCb = cb;
+      },
+      onWsDiag: (cb: (id: string, detail: string) => void) => {
+        wsDiagCb = cb;
+      },
+    };
+    (window as unknown as Record<string, unknown>).__ensoNative = nativeMock;
+    // 事件顺序与 HedgedDial.swift 对真实 WebSocket 服务端拨号时的输出一致
+    const run = (attempts: number, closeAfterMs: number) => {
+      const sock = createNativeOrBrowserRelaySocket({
+        relayUrl: 'https://hedged.example.com',
+        wsUrl: 'wss://hedged.example.com/v1/pair/p11?role=guest&token=t',
+        pairId: 'p11',
+        role: 'guest',
+        token: 't',
+      });
+      const closes: { code: number; reason: string }[] = [];
+      sock.onclose = (e) => closes.push(e);
+      const id = (nativeMock.openWs.mock.calls.at(-1)![0] as { id: string }).id;
+      for (let n = 1; n <= attempts; n += 1) wsDiagCb!(id, `hedged-attempt-${n}-start`);
+      wsDiagCb!(id, 'hedged-win(attempt=1,1416ms)');
+      wsOpenCb!(id);
+      vi.advanceTimersByTime(closeAfterMs);
+      wsCloseCb!(id, 4001, 'replaced');
+      return closes[0]!.code;
+    };
+
+    expect(run(2, 1_000)).toBe(1006);
+    expect(run(1, 1_000)).toBe(4001);
+    expect(run(2, 60_000)).toBe(4001);
+  });
+
+  it('页面重载后原生 WebSocket 连接号不与上一页重复（原生壳按号覆盖旧连接）', async () => {
+    const openWs = vi.fn();
+    (window as unknown as Record<string, unknown>).__ensoNative = {
+      platform: 'ios',
+      quic: false,
+      hedgedWs: true,
+      openWs,
+    };
+    const params = {
+      relayUrl: 'https://hedged.example.com',
+      wsUrl: 'wss://hedged.example.com/v1/pair/p12?role=guest&token=t',
+      pairId: 'p12',
+      role: 'guest' as const,
+      token: 't',
+    };
+    for (let page = 0; page < 2; page += 1) {
+      vi.resetModules();
+      const reloaded = await import('./nativeBridge');
+      reloaded.createNativeOrBrowserRelaySocket(params);
+    }
+    const ids = openWs.mock.calls.map(([p]) => (p as { id: string }).id);
+    expect(new Set(ids).size).toBe(2);
   });
 
   it('竞速输家晚到中继顶掉胜者（4001）时按普通断线重连，宽限期外仍按顶替处理', async () => {

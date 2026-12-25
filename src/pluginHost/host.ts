@@ -231,11 +231,19 @@ function readDeclared(pluginRoot: string, pluginId: string): Declared {
   }
 }
 
+export interface PluginHostControl {
+  /** 最多等待 timeoutMs 执行一次 deactivate（幂等，防止崩溃重入） */
+  runDeactivate(timeoutMs?: number): Promise<void>;
+}
+
 /**
  * 插件进程本体：自己不持有任何宿主能力，每个 `enso.*` 宿主调用都转回 Main 校验执行。
  * 处理器内的调用经 AsyncLocalStorage 自动带上本次调用 id，Main 据此找到会话与手势。
  */
-export function runPluginHost(transport: HostTransport, options?: RunPluginHostOptions): void {
+export function runPluginHost(
+  transport: HostTransport,
+  options?: RunPluginHostOptions
+): PluginHostControl {
   const shared = options?.shared === true;
   const inScope = <T>(fn: () => T): T => (options?.runInScope ? options.runInScope(fn) : fn());
   if (!shared) {
@@ -767,16 +775,25 @@ export function runPluginHost(transport: HostTransport, options?: RunPluginHostO
     }
   };
 
-  const shutdown = async () => {
-    if (shuttingDown) return;
+  let deactivatePromise: Promise<void> | null = null;
+  let shutdownStarted = false;
+
+  const runDeactivate = (timeoutMs = SHUTDOWN_MS): Promise<void> => {
     shuttingDown = true;
-    await Promise.race([
+    deactivatePromise ??= Promise.race([
       Promise.resolve()
         .then(() => inScope(() => deactivate?.()))
         .then(() => undefined)
         .catch(() => undefined),
-      new Promise<void>((resolve) => setTimeout(resolve, SHUTDOWN_MS)),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs)),
     ]);
+    return deactivatePromise;
+  };
+
+  const shutdown = async () => {
+    if (shutdownStarted) return;
+    shutdownStarted = true;
+    await runDeactivate(SHUTDOWN_MS);
     if (options?.killChildren) options.killChildren();
     else killTrackedChildren();
     transport.exit?.(0);
@@ -793,12 +810,15 @@ export function runPluginHost(transport: HostTransport, options?: RunPluginHostO
         activate?: (api: unknown) => unknown;
         deactivate?: () => unknown;
       };
+      // 加载期间已停止或崩溃：不再执行插件代码，免得留下没人收尾的实例
+      if (shuttingDown) return;
       if (typeof mod.activate !== 'function') throw new Error('插件 main 未导出 activate');
       if (typeof mod.deactivate === 'function') deactivate = () => mod.deactivate?.();
       await inScope(() => mod.activate?.(enso(message.pluginId, message.dataDir)));
       const settled = await Promise.allSettled(pendingRegs);
       const failed = settled.find((item) => item.status === 'rejected');
       if (failed?.status === 'rejected') throw failed.reason;
+      if (shuttingDown) return;
       transport.send({
         t: 'ready',
         registered: {
@@ -829,16 +849,17 @@ export function runPluginHost(transport: HostTransport, options?: RunPluginHostO
         void inScope(() => onInit(message));
         return;
       case 'call':
-        void inScope(() => onCall(message));
+        if (!shuttingDown) void inScope(() => onCall(message));
         return;
       case 'shutdown':
         void inScope(() => shutdown());
         return;
       case 'session-turn-end':
-        if (typeof message.sessionId === 'string') inScope(() => emitTurnEnd(message.sessionId));
+        if (!shuttingDown && typeof message.sessionId === 'string')
+          inScope(() => emitTurnEnd(message.sessionId));
         return;
       case 'agent-run':
-        if (typeof message.runId === 'string' && isRecord(message.event))
+        if (!shuttingDown && typeof message.runId === 'string' && isRecord(message.event))
           inScope(() => emitAgentRun(message.runId, message.event));
         return;
       case 'cancel': {
@@ -861,4 +882,6 @@ export function runPluginHost(transport: HostTransport, options?: RunPluginHostO
       }
     }
   });
+
+  return { runDeactivate };
 }

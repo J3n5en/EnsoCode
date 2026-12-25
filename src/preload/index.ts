@@ -78,8 +78,14 @@ import type {
   TreeQuery,
 } from '@shared/memory/graphDto';
 import type {
+  MemoryV2DiffRecordWithProvenance,
+  MemoryV2DiffsQuery,
+  MemoryV2StatsWithTrust,
+  MemoryV2UndoDiffOptions,
+  MemoryV2UndoDiffResult,
+} from '@shared/memory/trust';
+import type {
   MemoryV2CleanupModelsResult,
-  MemoryV2DiffRecord,
   MemoryV2Doc,
   MemoryV2DreamResult,
   MemoryV2MigrationResult,
@@ -87,7 +93,6 @@ import type {
   MemoryV2RepairBrokenLinksResult,
   MemoryV2SearchHit,
   MemoryV2SpaceSummary,
-  MemoryV2Stats,
 } from '@shared/memory/v2';
 import type {
   ImportProjectSessionsMode,
@@ -1136,16 +1141,22 @@ const electronAPI = {
         ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_DELETE, { spaceId, relPath }),
       search: (query: string, spaceIds?: string[], limit?: number): Promise<MemoryV2SearchHit[]> =>
         ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_SEARCH, { query, spaceIds, limit }),
-      stats: (): Promise<MemoryV2Stats> => ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_STATS),
+      stats: (): Promise<MemoryV2StatsWithTrust> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_STATS),
       dreamNow: (opts?: {
         mode?: 'auto' | 'fast' | 'deep';
         spaceId?: string;
       }): Promise<MemoryV2DreamResult> =>
         ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_DREAM_NOW, opts),
-      diffs: (limit?: number): Promise<MemoryV2DiffRecord[]> =>
-        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_DIFFS, { limit }),
-      undoDiff: (diffId: string): Promise<{ ok: boolean; error?: string; restored: number }> =>
-        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_UNDO_DIFF, { diffId }),
+      diffs: (
+        limitOrQuery?: number | MemoryV2DiffsQuery
+      ): Promise<MemoryV2DiffRecordWithProvenance[]> =>
+        ipcRenderer.invoke(
+          IPC_CHANNELS.MEMORY_V2_DIFFS,
+          typeof limitOrQuery === 'number' ? { limit: limitOrQuery } : (limitOrQuery ?? {})
+        ),
+      undoDiff: (diffId: string, opts?: MemoryV2UndoDiffOptions): Promise<MemoryV2UndoDiffResult> =>
+        ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_UNDO_DIFF, { diffId, ...(opts ?? {}) }),
       repairBrokenLinks: (opts?: { spaceId?: string }): Promise<MemoryV2RepairBrokenLinksResult> =>
         ipcRenderer.invoke(IPC_CHANNELS.MEMORY_V2_REPAIR_BROKEN_LINKS, opts ?? {}),
       migrationStatus: (): Promise<MemoryV2MigrationStatus> =>
@@ -1620,9 +1631,19 @@ const electronAPI = {
       text: string,
       images?: AttachedImage[],
       deliveryId?: string,
-      queuedId?: string
+      queuedId?: string,
+      /** 用户点了「重定向审批」：插话入队后拒绝该会话挂起的审批 */
+      redirectApprovals?: true
     ): Promise<AgentActionResult> =>
-      ipcRenderer.invoke(IPC_CHANNELS.AGENT_STEER, sessionId, text, images, deliveryId, queuedId),
+      ipcRenderer.invoke(
+        IPC_CHANNELS.AGENT_STEER,
+        sessionId,
+        text,
+        images,
+        deliveryId,
+        queuedId,
+        ...(redirectApprovals ? [redirectApprovals] : [])
+      ),
     withdrawSteer: (sessionId: string, deliveryId: string): Promise<AgentActionResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_WITHDRAW_STEER, sessionId, deliveryId),
     /** 用户停止带 stopSubagents 与 cancelReminders：一并停子代理、取消会话自己定的提醒 */

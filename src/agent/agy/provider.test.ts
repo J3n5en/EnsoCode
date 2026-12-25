@@ -1,6 +1,10 @@
 import { AGY_PLACEHOLDER_API_KEY } from '@shared/agy/constants';
-import { describe, expect, it } from 'vitest';
-import { agyProviderConfig } from './provider';
+import { describe, expect, it, vi } from 'vitest';
+
+const agyBridge = vi.hoisted(() => ({ getAgyBridge: vi.fn() }));
+vi.mock('./sessionBridge', () => ({ getAgyBridge: agyBridge.getAgyBridge }));
+
+import { agyProviderConfig, streamAgy } from './provider';
 
 describe('agy provider config', () => {
   it('registers a placeholder key and always lists the default model', () => {
@@ -15,5 +19,42 @@ describe('agy provider config', () => {
     const config = agyProviderConfig();
     expect(config.name).toBe('agy cli');
     expect(config.models?.[0]).toMatchObject({ id: 'default', name: '默认' });
+  });
+
+  it('流式中间态 stopReason 为 pending，结束才落定', async () => {
+    let finish!: (result: unknown) => void;
+    agyBridge.getAgyBridge.mockReturnValue({
+      runTurn: vi.fn((hooks: { onText: (delta: string) => void }) => {
+        hooks.onText('hi');
+        return new Promise((resolve) => {
+          finish = resolve;
+        });
+      }),
+    });
+    const stream = streamAgy(
+      { id: 'default', name: '默认', provider: 'agy', api: 'agy' } as never,
+      { messages: [] } as never
+    );
+    const iterator = stream[Symbol.asyncIterator]();
+    const first = await iterator.next();
+    expect(first.done).toBe(false);
+    expect(first.value).toMatchObject({ type: 'start' });
+    const startStopReason =
+      !first.done && first.value.type === 'start' ? first.value.partial.stopReason : undefined;
+    expect(startStopReason).toBe('pending');
+
+    finish({
+      stopReason: 'end_turn',
+      text: 'hi',
+      thinking: '',
+      tools: [],
+      sessionId: 'agy-session',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+    });
+    for (;;) {
+      if ((await iterator.next()).done) break;
+    }
+    expect((await stream.result()).stopReason).toBe('stop');
+    agyBridge.getAgyBridge.mockReset();
   });
 });

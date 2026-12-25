@@ -31,6 +31,7 @@ import { registerProviderHandlers } from './providers';
 import { registerProxyHandlers } from './proxy';
 import { registerResourceHandlers } from './resources';
 import { registerSecretaryHandlers } from './secretary';
+import { registerSessionRecapHandlers } from './sessionRecap';
 import { registerSettingsHandlers } from './settings';
 import { registerSshConnectionHandlers } from './sshConnections';
 import { registerTerminalHandlers } from './terminal';
@@ -50,6 +51,7 @@ export function registerIpcHandlers(): void {
   registerExtensionPluginHandlers();
   registerAgentHandlers();
   registerSecretaryHandlers();
+  registerSessionRecapHandlers();
   registerProxyHandlers();
   registerCaCertHandlers();
   registerCompactionHandlers();

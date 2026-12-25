@@ -11,7 +11,8 @@ export type AxJobBridge = {
   ): Promise<AxTreeNode[]>;
   /** pid 给定时只在该 app 内命中（不受遮挡它的其它窗口影响） */
   elementAt(x: number, y: number, pid?: number): Promise<AxTreeNode | null>;
-  focused(): Promise<AxTreeNode | null>;
+  /** pid 给定时查询该进程内当前焦点元素（不推进 desktop 作用域，供打字核验） */
+  focused(pid?: number): Promise<AxTreeNode | null>;
   node(handle: string): Promise<AxTreeNode>;
   attributes(handle: string): Promise<Array<[string, string]>>;
   children(handle: string): Promise<AxTreeNode[]>;
@@ -39,7 +40,7 @@ export async function dispatchAxJob(ax: AxJobBridge, request: AxWorkerRequest): 
     case 'elementAt':
       return ax.elementAt(request.x, request.y, request.pid);
     case 'focused':
-      return ax.focused();
+      return ax.focused(request.pid);
     case 'node':
       return ax.node(request.handle);
     case 'attributes':

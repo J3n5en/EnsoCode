@@ -220,16 +220,34 @@ export function aggregateYearOverview(
     totals.cacheRead += r.cacheRead;
     totals.cacheWrite += r.cacheWrite;
     totals.tokens += tok;
-    totals.messages += 1;
     totals.cost = addCost(totals.cost, c);
     cacheSavedCost = addCost(cacheSavedCost, cacheSavingsOf(r, pricing));
 
+    const d = new Date(r.ts);
+    monthlyTokens[d.getMonth()] += tok;
+
+    const modelName = yearModelName(r.model);
+    const modelRow = byModel.get(modelName) ?? {
+      model: modelName,
+      cost: null,
+      tokens: 0,
+      messages: 0,
+      share: 0,
+      pricing: resolvePricing(r.model, pricing),
+    };
+    modelRow.tokens += tok;
+    modelRow.messages += 1;
+    modelRow.cost = addCost(modelRow.cost, c);
+    byModel.set(modelName, modelRow);
+
+    // 记忆整理、标题总结等后台调用只计用量：用户没在用，不算会话、活跃天数与深夜
+    if (r.purpose) continue;
+
+    totals.messages += 1;
     sessionSet.add(r.sessionId);
     if (firstSessionAt === null || r.ts < firstSessionAt) firstSessionAt = r.ts;
     if (lastSessionAt === null || r.ts > lastSessionAt) lastSessionAt = r.ts;
 
-    const d = new Date(r.ts);
-    monthlyTokens[d.getMonth()] += tok;
     hourlyMessages[d.getHours()] += 1;
 
     const dayKey = localDayKey(r.ts);
@@ -268,20 +286,6 @@ export function aggregateYearOverview(
       }
       if (!sm.project && r.project) sm.project = r.project;
     }
-
-    const modelName = yearModelName(r.model);
-    const modelRow = byModel.get(modelName) ?? {
-      model: modelName,
-      cost: null,
-      tokens: 0,
-      messages: 0,
-      share: 0,
-      pricing: resolvePricing(r.model, pricing),
-    };
-    modelRow.tokens += tok;
-    modelRow.messages += 1;
-    modelRow.cost = addCost(modelRow.cost, c);
-    byModel.set(modelName, modelRow);
 
     const projectRow = byProject.get(r.project) ?? {
       project: r.project,

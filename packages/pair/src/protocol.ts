@@ -6,13 +6,48 @@
 import type { HostToRemote, RemoteToHost } from './remote';
 
 // ── 中继明文控制帧（中继可见，不加密）──────────────────────────────────
+/**
+ * 对端签名的配对撤销证明：用共享 contentKey 对 (pairId, nonce) 做域隔离 HMAC-SHA256，
+ * 防止不可信中继或伪造控制帧/裸 WS 1008 抹除本地配对凭据。
+ */
+export interface RevocationProof {
+  pairId: string;
+  nonce: string;
+  mac: string;
+}
+
 export type PairControl =
   | { type: 'host-online' }
   | { type: 'host-offline' }
   | { type: 'peer-joined' }
   | { type: 'peer-left' }
-  /** 配对已被任一端解除：收到即清本地凭据、停止重连，不可与网络断开混淆 */
-  | { type: 'revoked' };
+  /** 配对已被对端解除：必须附带通过校验的 RevocationProof 才清本地凭据、停止重连 */
+  | { type: 'revoked'; proof?: RevocationProof; pairId?: string; nonce?: string; mac?: string };
+
+/** 从控制帧或证明对象提取结构完整的 RevocationProof；缺字段或类型不符返回 null */
+export function extractRevocationProof(value: unknown): RevocationProof | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const record = value as Record<string, unknown>;
+  const candidate =
+    typeof record.proof === 'object' && record.proof !== null
+      ? (record.proof as Record<string, unknown>)
+      : record;
+  const { pairId, nonce, mac } = candidate;
+  if (
+    typeof pairId !== 'string' ||
+    pairId.length === 0 ||
+    pairId.length > 128 ||
+    typeof nonce !== 'string' ||
+    nonce.length === 0 ||
+    nonce.length > 128 ||
+    typeof mac !== 'string' ||
+    mac.length === 0 ||
+    mac.length > 128
+  ) {
+    return null;
+  }
+  return { pairId, nonce, mac };
+}
 
 /**
  * Web Push 订阅（PushSubscription.toJSON() 的结构子集）。
@@ -76,6 +111,8 @@ export type PhoneToHost =
   | { type: 'probe'; nonce: number }
   /** 手机端断链诊断日志上报 */
   | { type: 'link-diagnostics'; drops: readonly LinkDropReport[] }
+  /** 端到端认证解绑：携带绑定对端握手 nonce 的 HMAC 撤销证明 */
+  | { type: 'revoked'; proof: RevocationProof }
   /** 远程桌面隧道 */
   | RemoteToHost;
 
@@ -90,6 +127,7 @@ export const PHONE_COMMAND_TYPES = [
   'direct-close',
   'probe',
   'link-diagnostics',
+  'revoked',
   'rpc-hello',
   'rpc-bye',
   'rpc-invoke',
@@ -128,4 +166,6 @@ export type HostToPhone =
   | { type: 'direct-answer'; gen: number; sdp: string }
   | ({ type: 'direct-ice'; gen: number } & DirectCandidate)
   | { type: 'probe-ack'; nonce: number }
+  /** 端到端认证解绑：携带绑定对端握手 nonce 的 HMAC 撤销证明 */
+  | { type: 'revoked'; proof: RevocationProof }
   | HostToRemote;

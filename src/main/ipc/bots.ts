@@ -168,6 +168,7 @@ import {
 } from './botsInput';
 import { parseTeamCreateInput, parseTeamPreviewInput } from './botsTeamInput';
 import { agentSessionIndex } from './sessionIndex';
+import { readPastedTextFileMinChars } from './settings';
 
 interface BotServices {
   bots: BotStore;
@@ -2215,7 +2216,12 @@ export function registerBotHandlers(): void {
     if (!input || !isBotId(input.chatId) || typeof input.text !== 'string')
       return { ok: false, error: 'invalid-request' };
     if (!chats.get(input.chatId)) return { ok: false, error: 'chat-not-found' };
-    return savePastedTextFile(sessionDir(), botChatPasteOwner(input.chatId), input.text);
+    return savePastedTextFile(
+      sessionDir(),
+      botChatPasteOwner(input.chatId),
+      input.text,
+      readPastedTextFileMinChars()
+    );
   });
   handle(IPC_CHANNELS.BOT_REWIND, 'write', (_sender, request, services) =>
     rewindBotChat(services, request)

@@ -48,8 +48,11 @@ import type {
 import { splitUnattendedPrefix } from '@shared/unattendedNote';
 import {
   type GoalUpstreamRetry,
+  isRegularSessionQuotaWaitable,
   isUpstreamWaitingGoal,
+  isUpstreamWaitingSession,
   type ProviderHealthSnapshot,
+  sessionUpstreamContinuationText,
   upstreamContinuationText,
 } from '@shared/upstreamRecovery';
 // 纯逻辑模块(仅类型级依赖),store 引用不破坏 node 环境测试
@@ -124,6 +127,7 @@ import {
 import {
   bodyLastActiveAt,
   btwHotSessionIds,
+  canRetryHistoryLoad,
   chatTimelineActivity,
   evictColdMessages,
   evictStampedColdMessages,
@@ -457,6 +461,8 @@ export interface Conversation extends SessionProjection {
   queuedStart?: QueuedStart;
   /** 会话目标(设定后空闲自动续跑) */
   goal?: SessionGoal;
+  /** 普通会话配额/限流自动等待与恢复元数据（非 goal 场景）；用户取消或开始新轮时清除 */
+  upstreamRetry?: GoalUpstreamRetry;
   /** Main 驱动的派出会话：续跑与队列泵由 Main 负责，本窗口只显示与转发指令 */
   driver?: 'main';
   /** 由秘书派出；只用于显示，任何权限判断都不读它 */
@@ -653,6 +659,11 @@ interface SessionsState {
   updateQueuedMessage(conversationId: string, messageId: string, text: string): void;
   /** 立即发送队列中某条(running 时 steer 插入,否则直接 prompt) */
   sendQueuedNow(conversationId: string, messageId: string): void;
+  /**
+   * 待审批时用用户的新指令重定向：消息插入本轮，并拒绝该会话挂起的审批。
+   * 返回 false 表示此刻不该重定向（没有待审批 / 应用级命令 / 会话被锁），调用方按普通消息发送。
+   */
+  redirectApproval(conversationId: string, text: string, images?: AttachedImage[]): boolean;
   /** 运行中 steer 队首一条排队消息（输入框为空时按发送快捷键触发） */
   steerQueued(conversationId: string): void;
   /** 进入编辑态：标记该排队消息为 held，队列 runner 暂不取它 */
@@ -691,6 +702,8 @@ interface SessionsState {
   upstreamHealth: ProviderHealthSnapshot[];
   /** 立即重试等待上游恢复的会话或子代理 */
   retryUpstreamNow(waiterId: string): Promise<void>;
+  /** 取消正在等待上游配额/限流恢复的会话 */
+  cancelUpstreamWait(conversationId: string): Promise<void>;
 }
 
 /** 未投递成功的乐观消息回队：文本 + 图片都不丢 */
@@ -1391,27 +1404,67 @@ export const useSessionsStore = create<SessionsState>()(
         if (!isLeaderRenderer()) return;
         const conversation = get().conversations[conversationId];
         if (!conversation || conversation.driver === 'main') return;
-        if (conversation.abortRequested || conversation.status !== 'idle') return;
         const goal = conversation.goal;
-        if (!isUpstreamWaitingGoal(goal)) return;
-        if (!conversation.started) return;
-        const text = upstreamContinuationText(goal.text);
-        const deliveryId = crypto.randomUUID();
-        set((state) =>
-          state.conversations[conversationId]
-            ? patch(state, conversationId, {
-                error: undefined,
-                messages: [
-                  ...state.conversations[conversationId].messages,
-                  optimisticUserMessage(text, undefined, deliveryId),
-                ],
-              })
-            : state
-        );
-        void deliver(conversationId, text, undefined, 'prompt', {
-          deliveryId,
-          restore: { kind: 'goal' },
-        });
+        const waitingGoal = isUpstreamWaitingGoal(goal);
+        const waitingRegular = !waitingGoal && isUpstreamWaitingSession(conversation);
+        // 普通会话接不住这次唤醒就撤掉等待：Main 的探测槽位不放开，同一供应商的其它会话会一直等下去
+        const giveUp = () => {
+          if (waitingRegular) void get().cancelUpstreamWait(conversationId);
+        };
+        // 用户已归档：普通会话没有要接着推进的目标，不能几小时后自己跑起来
+        if (
+          conversation.abortRequested ||
+          conversation.status !== 'idle' ||
+          (waitingRegular && conversation.archived)
+        ) {
+          giveUp();
+          return;
+        }
+        if (!waitingGoal && !waitingRegular) return;
+
+        const dispatchWake = async () => {
+          let latest = get().conversations[conversationId];
+          if (!latest || latest.abortRequested || latest.status !== 'idle') return;
+          if (!latest.started) {
+            // 跨长时配额等待（如多天周配额或重启后）：冷会话先按 jsonl 唤醒再续跑
+            if (!waitingRegular || !latest.sessionFile) return giveUp();
+            await get().resumeConversation(conversationId);
+            const phase = await waitForWorkerReady(conversationId, latest.sessionFile);
+            latest = get().conversations[conversationId];
+            // 唤醒冷会话要几秒：期间用户自己发了消息或取消了等待，就不再替他续跑
+            if (!latest || !isUpstreamWaitingSession(latest)) return;
+            if (phase !== 'ready' || latest.abortRequested || latest.status !== 'idle')
+              return giveUp();
+          }
+          const text = waitingGoal
+            ? upstreamContinuationText(goal!.text)
+            : sessionUpstreamContinuationText();
+          const deliveryId = crypto.randomUUID();
+          set((state) =>
+            state.conversations[conversationId]
+              ? patch(state, conversationId, {
+                  error: undefined,
+                  messages: [
+                    ...state.conversations[conversationId].messages,
+                    optimisticUserMessage(text, undefined, deliveryId),
+                  ],
+                })
+              : state
+          );
+          const error = await deliver(
+            conversationId,
+            text,
+            undefined,
+            'prompt',
+            waitingGoal
+              ? { deliveryId, restore: { kind: 'goal' } }
+              : { deliveryId, restore: { kind: 'upstream' } }
+          );
+          if (error && waitingRegular) {
+            void window.electronAPI.agent.cancelUpstreamWait?.(conversationId);
+          }
+        };
+        void dispatchWake();
       });
       window.electronAPI.agent.onSubagentProgress?.((push) => {
         useSubagentRunsStore.getState().replace(push.sessionId, push.runs);
@@ -2099,11 +2152,20 @@ export const useSessionsStore = create<SessionsState>()(
             currentConversation.status === 'running' &&
             (Boolean(event.ended) || event.output.trim() !== '') &&
             now - (currentConversation.lastOutputAt ?? 0) >= COLD_HEARTBEAT_INTERVAL_MS;
-          if (heartbeat || advance || toolHeartbeat || toolDeadline !== undefined) {
+          const clearAttempted =
+            event.type === 'message-upsert' && canRetryHistoryLoad(currentConversation);
+          if (
+            heartbeat ||
+            advance ||
+            toolHeartbeat ||
+            toolDeadline !== undefined ||
+            clearAttempted
+          ) {
             set((state) =>
               patch(state, id, {
                 ...(heartbeat || toolHeartbeat ? { lastOutputAt: now } : {}),
                 ...(advance ? { lastActiveAt: activeAt } : {}),
+                ...(clearAttempted ? { historyLoadAttempted: undefined } : {}),
                 ...(toolDeadline !== undefined && toolCallId !== undefined
                   ? {
                       toolDeadlineAt: {
@@ -2200,6 +2262,10 @@ export const useSessionsStore = create<SessionsState>()(
                   started: true,
                   sessionFile: event.sessionFile,
                   lastModelId: event.model.modelId,
+                  ...(canRetryHistoryLoad(conversation) &&
+                  event.sessionFile !== conversation.sessionFile
+                    ? { historyLoadAttempted: undefined }
+                    : {}),
                 }
               : {}),
             ...(event.type === 'session-rotated'
@@ -2208,6 +2274,10 @@ export const useSessionsStore = create<SessionsState>()(
                   compaction: undefined,
                   compactionNoticeAt: undefined,
                   occupancy: undefined,
+                  ...(canRetryHistoryLoad(conversation) &&
+                  event.sessionFile !== conversation.sessionFile
+                    ? { historyLoadAttempted: undefined }
+                    : {}),
                 }
               : {}),
             ...(event.type === 'child-ready'
@@ -2266,6 +2336,15 @@ export const useSessionsStore = create<SessionsState>()(
                   },
                 }
               : {}),
+            ...(event.type === 'status' &&
+            event.status === 'running' &&
+            isUpstreamWaitingSession(conversation)
+              ? { upstreamRetry: undefined }
+              : {}),
+            // 会话被释放时 Main 已撤掉等待：不留一个永远不会到点的重试时刻
+            ...(event.type === 'parent-ended' && isUpstreamWaitingSession(conversation)
+              ? { upstreamRetry: undefined }
+              : {}),
             // 会话已结束/被拒，或回退命令本身抛错（worker 只发 status failed）：rewind-done 不会再来
             ...(event.type === 'parent-ended' ||
             event.type === 'child-ended' ||
@@ -2302,11 +2381,71 @@ export const useSessionsStore = create<SessionsState>()(
             if (!isLeaderRenderer() || event.interrupted) return;
             const current = get().conversations[id];
             if (!current || current.driver === 'main') return;
-            const goal = current.goal;
-            const eligible = goal?.status === 'active' || isUpstreamWaitingGoal(goal);
-            if (!eligible || !goal) return;
             const report = window.electronAPI.agent.reportUpstreamFailure;
             if (!report) return;
+            const goal = current.goal;
+            const goalEligible = goal?.status === 'active' || isUpstreamWaitingGoal(goal);
+            if (goalEligible && goal) {
+              void report({
+                sessionId: id,
+                error: event.error,
+                ...((event.provider ?? current.lastProviderId)
+                  ? { provider: event.provider ?? current.lastProviderId }
+                  : {}),
+                ...(event.retryExhausted ? { retryExhausted: true } : {}),
+                ...(goal.retry
+                  ? { since: goal.retry.since, previousAttempt: goal.retry.attempt }
+                  : {}),
+              })
+                .then((decision) => {
+                  set((state) => {
+                    const latest = state.conversations[id];
+                    if (!latest || latest.abortRequested || !latest.goal) return state;
+                    if (latest.goal.status !== 'active' && !isUpstreamWaitingGoal(latest.goal)) {
+                      return state;
+                    }
+                    if (decision.action === 'wait') {
+                      return patch(state, id, {
+                        status: 'idle',
+                        error: undefined,
+                        goal: {
+                          ...latest.goal,
+                          status: 'waiting',
+                          note: undefined,
+                          retry: decision.retry,
+                        },
+                      });
+                    }
+                    const note =
+                      decision.action === 'exhausted'
+                        ? decision.note
+                        : decision.hint
+                          ? `${event.error}\n${decision.hint}`
+                          : event.error;
+                    return patch(state, id, {
+                      goal: {
+                        ...latest.goal,
+                        status: 'paused',
+                        note,
+                        retry: undefined,
+                      },
+                    });
+                  });
+                })
+                .catch(() => {});
+              return;
+            }
+            // 普通根会话（无活动 goal）：配额耗尽或限流时自动进入配额等待与恢复
+            const regularEligible =
+              !current.parentId &&
+              !current.btwParentId &&
+              (isUpstreamWaitingSession(current) ||
+                isRegularSessionQuotaWaitable({
+                  error: event.error,
+                  retryExhausted: event.retryExhausted,
+                }));
+            if (!regularEligible) return;
+            const existingRetry = current.upstreamRetry;
             void report({
               sessionId: id,
               error: event.error,
@@ -2314,42 +2453,30 @@ export const useSessionsStore = create<SessionsState>()(
                 ? { provider: event.provider ?? current.lastProviderId }
                 : {}),
               ...(event.retryExhausted ? { retryExhausted: true } : {}),
-              ...(goal.retry
-                ? { since: goal.retry.since, previousAttempt: goal.retry.attempt }
+              ...(existingRetry
+                ? { since: existingRetry.since, previousAttempt: existingRetry.attempt }
                 : {}),
             })
               .then((decision) => {
                 set((state) => {
                   const latest = state.conversations[id];
-                  if (!latest || latest.abortRequested || !latest.goal) return state;
-                  if (latest.goal.status !== 'active' && !isUpstreamWaitingGoal(latest.goal)) {
-                    return state;
-                  }
+                  if (!latest || latest.abortRequested || latest.status === 'running') return state;
                   if (decision.action === 'wait') {
                     return patch(state, id, {
                       status: 'idle',
                       error: undefined,
-                      goal: {
-                        ...latest.goal,
-                        status: 'waiting',
-                        note: undefined,
-                        retry: decision.retry,
-                      },
+                      upstreamRetry: decision.retry,
                     });
                   }
-                  const note =
+                  const nextError =
                     decision.action === 'exhausted'
                       ? decision.note
                       : decision.hint
                         ? `${event.error}\n${decision.hint}`
                         : event.error;
                   return patch(state, id, {
-                    goal: {
-                      ...latest.goal,
-                      status: 'paused',
-                      note,
-                      retry: undefined,
-                    },
+                    upstreamRetry: undefined,
+                    error: nextError,
                   });
                 });
               })
@@ -2357,20 +2484,26 @@ export const useSessionsStore = create<SessionsState>()(
             return;
           }
           // 探测/恢复成功：把 waiting(upstream) 还原为 active 并清掉 retry
-          const currentGoal = get().conversations[id]?.goal;
-          if (isUpstreamWaitingGoal(currentGoal)) {
-            set((state) =>
-              state.conversations[id]?.goal
-                ? patch(state, id, {
-                    goal: {
-                      ...state.conversations[id].goal!,
-                      status: 'active',
-                      note: undefined,
-                      retry: undefined,
-                    },
-                  })
-                : state
-            );
+          const currentConversation = get().conversations[id];
+          const currentGoal = currentConversation?.goal;
+          if (isUpstreamWaitingGoal(currentGoal) || isUpstreamWaitingSession(currentConversation)) {
+            set((state) => {
+              const latest = state.conversations[id];
+              if (!latest) return state;
+              return patch(state, id, {
+                ...(isUpstreamWaitingGoal(latest.goal)
+                  ? {
+                      goal: {
+                        ...latest.goal,
+                        status: 'active',
+                        note: undefined,
+                        retry: undefined,
+                      },
+                    }
+                  : {}),
+                ...(isUpstreamWaitingSession(latest) ? { upstreamRetry: undefined } : {}),
+              });
+            });
           }
           // 留下本轮摘要供侧栏红叹号的手动重试用；在发起滚动总结之前写，重试拿到的是最新一轮
           if (event.digest) {
@@ -2466,14 +2599,25 @@ export const useSessionsStore = create<SessionsState>()(
           restore:
             | { kind: 'draft'; text: string; workspaceNote?: string }
             | { kind: 'queue'; item: QueuedMessage }
-            | { kind: 'goal' };
+            | { kind: 'goal' }
+            | { kind: 'upstream' };
+          redirectApprovals?: true;
         }
       ): Promise<string | null> {
         const { restore } = rollback;
         // 出自排队消息的投递带上它的 id，Main 据此拒收别的驱动方已投过的同一条
         const queued = restore.kind === 'queue' ? ([restore.item.id] as const) : ([] as const);
         const result = await (mode === 'steer'
-          ? window.electronAPI.agent.steer(id, text, images, rollback.deliveryId, ...queued)
+          ? rollback.redirectApprovals
+            ? window.electronAPI.agent.steer(
+                id,
+                text,
+                images,
+                rollback.deliveryId,
+                undefined,
+                rollback.redirectApprovals
+              )
+            : window.electronAPI.agent.steer(id, text, images, rollback.deliveryId, ...queued)
           : window.electronAPI.agent.prompt(id, text, images, rollback.deliveryId, ...queued)
         ).catch(rejectedAction);
         if (result.ok) return null;
@@ -2518,6 +2662,7 @@ export const useSessionsStore = create<SessionsState>()(
             ...(restore.kind === 'goal' && current.goal
               ? { goal: { ...current.goal, status: 'paused' as const, note: error } }
               : {}),
+            ...(restore.kind === 'upstream' ? { upstreamRetry: undefined } : {}),
             started: false,
             status: 'failed',
             error,
@@ -3812,6 +3957,12 @@ export const useSessionsStore = create<SessionsState>()(
           if (conversation?.historyOnly) {
             return 'this Agent instance has ended — its history is read-only';
           }
+          if (isUpstreamWaitingSession(conversation)) {
+            void window.electronAPI.agent.cancelUpstreamWait?.(id);
+            set((state) =>
+              state.conversations[id] ? patch(state, id, { upstreamRetry: undefined }) : state
+            );
+          }
           if (compactCommand) {
             const usage = commandUsageError(text);
             if (usage) return rejectUsage(usage);
@@ -4558,18 +4709,21 @@ export const useSessionsStore = create<SessionsState>()(
           const conversation = get().conversations[id];
           if (!conversation) return;
           missedLeaderFlushIds.delete(id);
-          const waitingUpstream = isUpstreamWaitingGoal(conversation.goal);
+          const waitingGoalUpstream = isUpstreamWaitingGoal(conversation.goal);
+          const waitingSessionUpstream = isUpstreamWaitingSession(conversation);
+          const waitingUpstream = waitingGoalUpstream || waitingSessionUpstream;
           if (!conversation.started && !waitingUpstream) return;
           // 停止 = 用户接管：本轮收束不再自动续跑，活动目标一并暂停（可手动恢复），在跑的子代理一并停掉
           // 只有在跑的轮次会回流收束来消费中断标记；空闲压缩中停止不置，否则标记残留吞掉下一轮
           const goal = conversation.goal;
-          const pauseGoal = Boolean(goal && (goal.status === 'active' || waitingUpstream));
+          const pauseGoal = Boolean(goal && (goal.status === 'active' || waitingGoalUpstream));
           // 派出会话的目标归 Main：写回里的 goal 差量会被丢掉，暂停要走 goalAction
           const mainDriven = conversation.driver === 'main';
           if (mainDriven && pauseGoal) mainGoalAction(id, 'pause');
           set((state) =>
             patch(state, id, {
               ...(conversation.status === 'running' ? { abortRequested: true } : {}),
+              ...(waitingSessionUpstream ? { upstreamRetry: undefined } : {}),
               ...(goal && pauseGoal && !mainDriven
                 ? {
                     goal: {
@@ -4715,6 +4869,36 @@ export const useSessionsStore = create<SessionsState>()(
 
         async retryUpstreamNow(waiterId) {
           await window.electronAPI.agent.retryUpstreamNow?.(waiterId);
+        },
+
+        async cancelUpstreamWait(conversationId) {
+          const conversation = get().conversations[conversationId];
+          await window.electronAPI.agent.cancelUpstreamWait?.(conversationId);
+          if (!conversation) return;
+          const waitingGoal = isUpstreamWaitingGoal(conversation.goal);
+          const waitingRegular = isUpstreamWaitingSession(conversation);
+          if (!waitingGoal && !waitingRegular) return;
+          if (conversation.driver === 'main' && waitingGoal) {
+            mainGoalAction(conversationId, 'pause');
+            return;
+          }
+          set((state) => {
+            const latest = state.conversations[conversationId];
+            if (!latest) return state;
+            return patch(state, conversationId, {
+              ...(isUpstreamWaitingSession(latest) ? { upstreamRetry: undefined } : {}),
+              ...(isUpstreamWaitingGoal(latest.goal)
+                ? {
+                    goal: {
+                      ...latest.goal,
+                      status: 'paused' as const,
+                      note: 'cancelled by user',
+                      retry: undefined,
+                    },
+                  }
+                : {}),
+            });
+          });
         },
 
         selectTab(parentId, tabId) {
@@ -4979,6 +5163,14 @@ export const useSessionsStore = create<SessionsState>()(
           ) {
             return;
           }
+          if (isUpstreamWaitingSession(conversation)) {
+            void window.electronAPI.agent.cancelUpstreamWait?.(conversationId);
+            set((state) =>
+              state.conversations[conversationId]
+                ? patch(state, conversationId, { upstreamRetry: undefined })
+                : state
+            );
+          }
           void window.electronAPI.agent.retry(conversationId);
         },
 
@@ -5125,6 +5317,36 @@ export const useSessionsStore = create<SessionsState>()(
             deliveryId,
             restore: { kind: 'queue', item },
           });
+        },
+
+        redirectApproval(conversationId, text, images) {
+          const conversation = get().conversations[conversationId];
+          if (
+            !conversation?.started ||
+            conversation.status !== 'running' ||
+            (conversation.pendingApprovals ?? []).length === 0 ||
+            conversation.compaction ||
+            withdrawBlocked(conversation) ||
+            parseCompactCommand(text) ||
+            /^\/(?:plan|goal)(?:\s|$)/.test(text.trim())
+          )
+            return false;
+          const deliveryId = crypto.randomUUID();
+          set((state) =>
+            patch(state, conversationId, {
+              lastUserPromptAt: Date.now(),
+              messages: [
+                ...state.conversations[conversationId].messages,
+                optimisticUserMessage(text, images, deliveryId),
+              ],
+            })
+          );
+          void deliver(conversationId, text, images, 'steer', {
+            deliveryId,
+            restore: { kind: 'draft', text },
+            redirectApprovals: true,
+          });
+          return true;
         },
 
         steerQueued(conversationId) {
@@ -5727,6 +5949,23 @@ useSessionsStore.subscribe((state) => {
   // 没盖过章的不在这次清：同一次 set 可能刚写入，留给定时全量清。
   sweepExpiredStamps(state);
   armColdEvictTimer();
+});
+
+/**
+ * 开在屏幕上的会话被清掉 historyLoadAttempted 后不会再有「打开」动作来触发重读，时间线会一直显示
+ * 「正在读取历史…」。这里补读一次；两条读路径各自去重，与切换触发器撞上也不会重复发读。
+ */
+useSessionsStore.subscribe((state, previous) => {
+  const reread = (id: string) => {
+    const conversation = state.conversations[id];
+    if (!conversation || conversation.historyLoadAttempted) return;
+    if (!previous.conversations[id]?.historyLoadAttempted) return;
+    if (conversation.parentId) loadViewedChildHistory(id);
+    else hydrateViewedOnTransition(id, conversation);
+  };
+  const viewed = viewedFromState(state);
+  if (viewed) reread(viewed);
+  for (const id of peekedIds.keys()) reread(id);
 });
 
 /**

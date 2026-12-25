@@ -3,6 +3,7 @@ import os from 'node:os';
 import { promisify } from 'node:util';
 import { gzip } from 'node:zlib';
 import {
+  AdaptiveFlowController,
   attachHeartbeat,
   backoffDelay,
   buildPairLink,
@@ -31,15 +32,18 @@ import {
   REMOTE_GZIP_MIN_CHARS,
   type RemoteBinaryPartAssembler,
   type RemotePartAssembler,
+  type RevocationProof,
   revokePairing,
   sealFrame,
   sealFrameV2,
   shouldReplaceOnNudge,
+  signRevocationProof,
   splitRemoteBinaryFrame,
   splitRemoteFrame,
   startHostPairing,
   toBase64Url,
   toWebSocketUrl,
+  verifyRevocationProof,
 } from '@enso/pair';
 import { app, powerMonitor, powerSaveBlocker } from '@platform';
 import { hasPendingReminder, rootIdOfReminder } from '@shared/reminders';
@@ -88,7 +92,6 @@ import {
   sendPush,
   setPushSubscription,
 } from './pushNotifier';
-import { BulkWindow } from './remoteRenderer/bulkWindow';
 import {
   handleRemoteCommand,
   type RemoteLink,
@@ -149,8 +152,8 @@ interface Connection {
   remoteParts: RemotePartAssembler;
   /** 远程桌面/配对 v2 二进制大帧的分片重组 */
   remoteBinaryParts: RemoteBinaryPartAssembler;
-  /** 远程桌面下行大帧的流控窗口 */
-  remoteWindow: BulkWindow<HostToPhone>;
+  /** 远程桌面下行大帧的自适应滑动窗口流控 */
+  remoteWindow: AdaptiveFlowController<HostToPhone>;
   /** 浏览器声明能解 gzip：大帧压缩后再发（桌面上行常是瓶颈） */
   remoteGzip: boolean;
   /** 对端支持二进制加密帧 v2 */
@@ -440,6 +443,17 @@ export function renameDevice(pairId: string, deviceName: string): { ok: boolean;
 
 export async function revokeDevice(pairId: string): Promise<void> {
   const device = loadDevices().find((d) => d.pairId === pairId);
+  const conn = connections.get(pairId);
+  let proof: RevocationProof | undefined;
+  if (conn) {
+    const peerNonce = conn.replay.peerChallenge();
+    if (peerNonce) {
+      try {
+        proof = await signRevocationProof(conn.contentKey, pairId, peerNonce);
+        await send(conn, { type: 'revoked', proof });
+      } catch {}
+    }
+  }
   forgetDevice(pairId);
   if (device) {
     try {
@@ -447,7 +461,8 @@ export async function revokeDevice(pairId: string): Promise<void> {
         dialRelayUrl(device.relayUrl),
         pairId,
         device.token,
-        relayFetch(selfSignedOrigin())
+        relayFetch(selfSignedOrigin()),
+        proof
       );
     } catch {}
   }
@@ -513,7 +528,9 @@ function openConnection(device: PairedDevice): void {
     signalQueue: Promise.resolve(),
     remoteParts: createRemotePartAssembler(),
     remoteBinaryParts: createRemoteBinaryPartAssembler({ codec: nodeFrameCodec }),
-    remoteWindow: new BulkWindow((frame) => sendRemoteFrame(conn, frame)),
+    remoteWindow: new AdaptiveFlowController((frame) => sendRemoteFrame(conn, frame), {
+      initialWindowBytes: 512 * 1024,
+    }),
     remoteGzip: false,
     remoteV2: false,
     relayOnlyUntil: 0,
@@ -534,12 +551,14 @@ function openConnection(device: PairedDevice): void {
     onFrame: (frame) => enqueueFrame(conn, frame, conn.generation, conn.ioEpoch),
     onTransportChange: (transport) => {
       conn.rttMs = null;
+      conn.remoteWindow.forgetRtt();
       // 直连掉了且中继也不在：两条路都没了才算离线，转系统推送
       if (transport === 'relay' && conn.ws?.readyState !== 1) conn.phoneOnline = false;
       notifyStatus();
     },
     onRtt: (ms) => {
       conn.rttMs = ms;
+      conn.remoteWindow.noteRtt(ms);
       notifyStatus();
     },
     onResync: () => {
@@ -605,6 +624,10 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
       conn.phoneOnline = false;
       resetConnectionRuntime(conn);
     }
+    /*
+     * 1008 = 中继判定凭据已失效。三种中继在对端解绑后只发裸 1008（不带证明），凭据又只在这台中继上有效，
+     * 保留它没有用处；而每次重连都会先 open 再 1008，退避被清零，会变成零间隔重连风暴。
+     */
     if (code === 1008) {
       dropRevoked(conn);
       return;
@@ -622,6 +645,7 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
   conn.heartbeat = attachHeartbeat(ws, drop, (ms) => {
     if (conn.direct.transport() === 'relay') {
       conn.rttMs = ms;
+      conn.remoteWindow.noteRtt(ms);
       notifyStatus();
     }
   });
@@ -633,6 +657,7 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
     if (connectTimer) clearTimeout(connectTimer);
     openedAt = Date.now();
     conn.attempt = 0;
+    if (conn.direct.transport() === 'relay') conn.remoteWindow.forgetRtt();
     notifyStatus();
   };
 
@@ -658,7 +683,19 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
           if (conn.direct.transport() !== 'direct') resetConnectionRuntime(conn);
           notifyStatus();
         } else if (control.type === 'revoked') {
-          dropRevoked(conn);
+          void verifyRevocationProof(conn.contentKey, control, {
+            pairId: conn.device.pairId,
+            nonce: conn.replay.localChallenge(),
+          }).then((ok) => {
+            if (conn.closed || conn.generation !== generation) return;
+            if (ok) {
+              dropRevoked(conn);
+            } else {
+              console.warn(
+                `[pair] ${conn.device.deviceName}: rejected unauthenticated plaintext revoked frame`
+              );
+            }
+          });
         }
       } catch {}
       return;
@@ -793,6 +830,21 @@ async function handleFrame(
         console.log(formatLinkDropLog(conn.device.deviceName, drop));
       }
       break;
+    case 'revoked': {
+      const ok = await verifyRevocationProof(conn.contentKey, command.proof, {
+        pairId: conn.device.pairId,
+        nonce: conn.replay.localChallenge(),
+      });
+      if (!connectionCurrent(conn, generation, ioEpoch)) return;
+      if (ok) {
+        dropRevoked(conn);
+      } else {
+        console.warn(
+          `[pair] ${conn.device.deviceName}: rejected E2E revoked frame with invalid proof`
+        );
+      }
+      return;
+    }
     case 'rpc-hello':
       if (command.seq !== undefined) conn.remoteWindow.dropPrefix(`rpc:${command.cid}:`);
       conn.remoteWindow.unblock();
