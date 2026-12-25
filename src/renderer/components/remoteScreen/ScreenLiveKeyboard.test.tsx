@@ -1,0 +1,140 @@
+// @vitest-environment jsdom
+import type { RemoteScreenInputCommand, RemoteScreenModifier } from '@shared/computer/remoteScreen';
+import { act, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('@/i18n', () => ({
+  useI18n: () => ({ t: (key: string) => key, locale: 'en' }),
+}));
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+import { ScreenLiveKeyboard, usePhysicalRemoteKeyboard } from './ScreenLiveKeyboard';
+
+function setInputValue(input: HTMLInputElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  setter?.call(input, value);
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+}
+
+describe('ScreenLiveKeyboard', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  it('streams typed text, empty-box Backspace, IME composition, and sticky modifier chords in real time without a Send button', () => {
+    const sent: RemoteScreenInputCommand[] = [];
+
+    function Harness() {
+      const [modifiers, setModifiers] = useState<RemoteScreenModifier[]>([]);
+      return (
+        <ScreenLiveKeyboard
+          modifiers={modifiers}
+          onToggleModifier={(mod) =>
+            setModifiers((prev) =>
+              prev.includes(mod) ? prev.filter((item) => item !== mod) : [...prev, mod]
+            )
+          }
+          onClearModifiers={() => setModifiers([])}
+          onSendInput={(cmd) => sent.push(cmd)}
+          onSendSpecialKey={(key) => {
+            sent.push({ kind: 'key', key, ...(modifiers.length > 0 ? { modifiers } : {}) });
+            if (modifiers.length > 0) setModifiers([]);
+          }}
+        />
+      );
+    }
+
+    act(() => root.render(<Harness />));
+
+    const input = container.querySelector('[data-enso="screen-live-input"]') as HTMLInputElement;
+    expect(input).not.toBeNull();
+    expect(container.querySelector('button[type="submit"]')).toBeNull();
+
+    // Direct ASCII typing streams immediately without pressing Send
+    act(() => setInputValue(input, ' a'));
+    expect(sent).toEqual([{ kind: 'text', text: 'a' }]);
+    expect(input.value).toBe(' ');
+
+    // Deleting the sentinel character emits Backspace immediately
+    act(() => setInputValue(input, ''));
+    expect(sent.at(-1)).toEqual({ kind: 'key', key: 'Backspace' });
+    expect(input.value).toBe(' ');
+
+    // Chinese IME composition waits until compositionend, then commits once
+    act(() => {
+      input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      setInputValue(input, ' ni');
+    });
+    expect(sent).toHaveLength(2);
+    expect(container.textContent).toContain('ni');
+
+    act(() => {
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, ' 你好');
+      input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你好' }));
+    });
+    expect(sent.at(-1)).toEqual({ kind: 'text', text: '你好' });
+    expect(input.value).toBe(' ');
+
+    // Sticky Cmd modifier + typing 'c' emits key chord Cmd+C and clears modifier
+    const cmdBtn = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Cmd'
+    ) as HTMLButtonElement;
+    act(() => cmdBtn.click());
+    act(() => setInputValue(input, ' c'));
+    expect(sent.at(-1)).toEqual({ kind: 'key', key: 'c', modifiers: ['cmd'] });
+
+    // Next plain letter goes through as text without cmd modifier
+    act(() => setInputValue(input, ' x'));
+    expect(sent.at(-1)).toEqual({ kind: 'text', text: 'x' });
+  });
+
+  it('forwards physical keyboard keystrokes globally when active and ignores other inputs', () => {
+    const sent: RemoteScreenInputCommand[] = [];
+
+    function Harness() {
+      usePhysicalRemoteKeyboard({
+        enabled: true,
+        modifiers: [],
+        onClearModifiers: () => {},
+        onSendInput: (cmd) => sent.push(cmd),
+      });
+      return <input data-testid="other-input" type="text" />;
+    }
+
+    act(() => root.render(<Harness />));
+
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'h', bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'c', metaKey: true, bubbles: true })
+      );
+    });
+    expect(sent).toEqual([
+      { kind: 'text', text: 'h' },
+      { kind: 'key', key: 'Enter' },
+      { kind: 'key', key: 'c', modifiers: ['cmd'] },
+    ]);
+
+    // Typing inside another input (e.g. clipboard fallback) is not intercepted
+    const other = container.querySelector('[data-testid="other-input"]') as HTMLInputElement;
+    act(() => {
+      other.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', bubbles: true }));
+    });
+    expect(sent).toHaveLength(3);
+  });
+});

@@ -35,7 +35,6 @@ document.getElementById('btn').addEventListener('click', () => {
 export interface RemoteScreenBanner {
   show(onDisconnect: () => void, onGone?: (reason: string) => void): Promise<void>;
   hide(): void;
-  setIgnoreMouseEvents?(ignore: boolean): void;
   dispose(): void;
   /** 注入指针期间让点击穿透，避免手机点到采集画面里看不见的断开按钮 */
   setIgnoreMouseEvents(ignore: boolean): void;

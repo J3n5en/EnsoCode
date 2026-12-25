@@ -132,6 +132,8 @@ function makeMockApi(overrides: Partial<RemoteScreenSourceList> = {}) {
       fps: opts.fps ?? 24,
       quality: opts.quality ?? 90,
     })),
+    readClipboard: vi.fn(async () => ({ ok: true as const, text: 'from mac clipboard' })),
+    nudge: vi.fn(async () => ({ ok: true as const })),
     ack: vi.fn((sessionId: string, seq: number) => {
       acks.push({ sessionId, seq });
     }),
@@ -468,16 +470,13 @@ describe('ScreenLiveView', () => {
     act(() => minBtn.click());
     expect(onMinimize).toHaveBeenCalledTimes(1);
 
-    // Send text via compact keyboard input form
-    const inputEl = kbBar.querySelector('input[type="text"]') as HTMLInputElement;
-    const formEl = kbBar.querySelector('form') as HTMLFormElement;
+    // Stream text in real time via live keyboard bridge (no Send button needed)
+    const inputEl = kbBar.querySelector('[data-enso="screen-live-input"]') as HTMLInputElement;
+    expect(kbBar.querySelector('button[type="submit"]')).toBeNull();
     act(() => {
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
-      setter?.call(inputEl, 'hello remote');
+      setter?.call(inputEl, ' hello remote');
       inputEl.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    act(() => {
-      formEl.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     });
     expect(mock.inputs).toContainEqual({ kind: 'text', text: 'hello remote' });
 
@@ -542,5 +541,128 @@ describe('ScreenLiveView', () => {
     expect(container.textContent).toContain(
       'Remote screen control is only available on the desktop app.'
     );
+  });
+
+  it('supports scale menu Fit/Fill/1:1, freeze watch auto-nudge + manual refresh, and quick-row clipboard', async () => {
+    vi.useFakeTimers();
+    try {
+      const mock = makeMockApi();
+      window.electronAPI = {
+        remoteScreen: mock.api,
+      } as unknown as Window['electronAPI'];
+
+      mount();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Scale menu toggles between fit / fill / 1:1
+      const scaleToggle = container.querySelector(
+        '[data-enso="screen-scale-toggle"]'
+      ) as HTMLButtonElement;
+      act(() => scaleToggle.click());
+      const fillBtn = container.querySelector(
+        '[data-enso="screen-scale-mode-fill"]'
+      ) as HTMLButtonElement;
+      expect(fillBtn).not.toBeNull();
+      act(() => fillBtn.click());
+      expect(
+        container.querySelector('[data-enso="remote-screen-live"]')?.getAttribute('data-scale-mode')
+      ).toBe('fill');
+
+      // Quick row sends shortcut & reads desktop clipboard
+      const quickRow = container.querySelector('[data-enso="screen-quick-row"]') as HTMLDivElement;
+      expect(quickRow).not.toBeNull();
+      const pullBtn = container.querySelector(
+        '[data-enso="screen-clipboard-pull"]'
+      ) as HTMLButtonElement;
+      await act(async () => {
+        pullBtn.click();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mock.api.readClipboard).toHaveBeenCalledWith('sess-1');
+
+      // Freeze watch detects stalled JPEG (host pulses keep arriving every 1.5s ahead of drawn seq) and nudges host
+      for (let step = 0; step < 5; step++) {
+        act(() => {
+          mock.emitEvent({
+            kind: 'pulse',
+            sessionId: 'sess-1',
+            mode: 'jpeg',
+            jpegSeq: 5 + step,
+            videoFrames: 0,
+            ts: Date.now(),
+          });
+        });
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(1_500);
+        });
+      }
+      expect(container.querySelector('[data-enso="screen-freeze-banner"]')).not.toBeNull();
+      expect(mock.api.nudge).toHaveBeenCalledWith('sess-1');
+
+      // Manual refresh button calls nudge and clears banner
+      const refreshBtn = container.querySelector(
+        '[data-enso="screen-freeze-refresh"]'
+      ) as HTMLButtonElement;
+      const nudgesBefore = mock.api.nudge.mock.calls.length;
+      act(() => refreshBtn.click());
+      expect(mock.api.nudge.mock.calls.length).toBeGreaterThan(nudgesBefore);
+      expect(container.querySelector('[data-enso="screen-freeze-banner"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('triggers native OS picture-in-picture on the active WebRTC video stream', async () => {
+    const requestPip = vi.fn(async () => ({}) as PictureInPictureWindow);
+    Object.defineProperty(document, 'pictureInPictureEnabled', {
+      configurable: true,
+      value: true,
+    });
+    const origProtoReq = HTMLVideoElement.prototype.requestPictureInPicture;
+    HTMLVideoElement.prototype.requestPictureInPicture = requestPip;
+    try {
+      const mock = makeMockApi();
+      window.electronAPI = {
+        remoteScreen: mock.api,
+      } as unknown as Window['electronAPI'];
+
+      mount();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      // Upgrade to WebRTC so videoRef holds the live MediaStream
+      await act(async () => {
+        mock.emitEvent({ kind: 'webrtc-offer', sessionId: 'sess-1', sdp: 'v=0-offer' });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const video = container.querySelector('[data-enso="screen-video-layer"]') as HTMLVideoElement;
+      act(() => {
+        FakePeerConnection.instances[0]?.emitTrack();
+        video.dispatchEvent(new Event('playing'));
+      });
+
+      const pipBtn = container.querySelector(
+        '[data-enso="screen-system-pip"]'
+      ) as HTMLButtonElement;
+      expect(pipBtn).not.toBeNull();
+      await act(async () => {
+        pipBtn.click();
+        await Promise.resolve();
+      });
+      expect(requestPip).toHaveBeenCalledTimes(1);
+    } finally {
+      HTMLVideoElement.prototype.requestPictureInPicture = origProtoReq;
+      Object.defineProperty(document, 'pictureInPictureEnabled', {
+        configurable: true,
+        value: undefined,
+      });
+    }
   });
 });

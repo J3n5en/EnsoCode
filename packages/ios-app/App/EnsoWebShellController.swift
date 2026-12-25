@@ -47,6 +47,7 @@ final class EnsoWebShellController: NSObject, ObservableObject {
     override init() {
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
+        config.allowsPictureInPictureMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = []
         config.defaultWebpagePreferences.allowsContentJavaScript = true
         // 保持持久数据存储（IndexedDB / Cache API / localStorage），不受 iOS Safari 7 天清理影响

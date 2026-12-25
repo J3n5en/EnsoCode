@@ -364,7 +364,7 @@ describe('RemoteScreenController', () => {
         ],
       },
       { method: 'scroll', args: ['101', 600, 500, 0, -120, { delivery: 'foreground' }] },
-      { method: 'typeText', args: ['101', 'hello', { delivery: 'foreground' }] },
+      { method: 'typeText', args: ['101', 'hello', { delivery: 'foreground', verify: false }] },
       { method: 'keyChord', args: ['101', ['cmd', 'shift', 'c'], { delivery: 'foreground' }] },
     ]);
   });

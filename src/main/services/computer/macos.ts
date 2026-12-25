@@ -525,6 +525,10 @@ export class MacosDesktopBackend implements DesktopBackend {
   async typeText(target: string, text: string, opts?: PointerOptions): Promise<InputOutcome> {
     const native = await this.requireNative('input');
     if ((opts?.delivery ?? 'background') === 'foreground') {
+      if (opts?.verify === false) {
+        await native.typeText(text);
+        return {};
+      }
       const window =
         target !== 'desktop'
           ? (await this.windows()).find((item) => item.id === target)

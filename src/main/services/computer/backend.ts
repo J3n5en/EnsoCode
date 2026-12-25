@@ -12,6 +12,8 @@ export interface PointerOptions {
   count?: number;
   modifiers?: string[];
   delivery?: 'background' | 'foreground';
+  /** Skip post-typing AX verification sleep for interactive human input (default true). */
+  verify?: boolean;
 }
 
 /** 点击实际走的路径：可 press 的控件走 AXPress，其余为合成事件 */

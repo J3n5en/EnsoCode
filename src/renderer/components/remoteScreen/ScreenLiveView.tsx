@@ -1,42 +1,61 @@
 import {
   clamp01,
-  clientPointToNormalizedContain,
-  normalizedToContainPosition,
   parseRemoteScreenQualityOptions,
   REMOTE_SCREEN_DEFAULTS,
   REMOTE_SCREEN_QUALITY_PRESETS,
+  type RemoteScreenClipboardReadResult,
   type RemoteScreenEvent,
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
   type RemoteScreenMode,
   type RemoteScreenModifier,
   type RemoteScreenQualityOptions,
+  type RemoteScreenScaleMode,
   type RemoteScreenSource,
   type RemoteScreenSourceList,
 } from '@shared/computer/remoteScreen';
 import {
+  applyPanDelta,
+  applyPinchGesture,
+  canPanStage,
+  clientPointToNormalizedTransformed,
+  computeStageRenderedRect,
+  DEFAULT_STAGE_TRANSFORM,
+  normalizedToTransformedPosition,
+  type StageTransform,
+} from '@shared/computer/remoteScreenTransform';
+import {
+  createScreenFreezeWatch,
+  type FreezeWatchStatus,
+} from '@shared/computer/screenFreezeWatch';
+import {
+  computeAdaptiveStreamSize,
+  isPortraitViewport,
+  pickPortraitFocusWindow,
+  type StreamSizeBudget,
+  shouldNegotiateAdaptiveResize,
+} from '@shared/computer/screenViewportPlan';
+import {
+  AlertTriangle,
   ArrowDown,
-  ArrowLeft,
-  ArrowRight,
   ArrowUp,
   ChevronDown,
-  CornerDownLeft,
-  Delete,
   Keyboard,
   Loader2,
   Maximize2,
   Minimize2,
   Monitor,
   MousePointer2,
+  PictureInPicture2,
   RefreshCw,
-  Send,
+  Scan,
   Touchpad,
   Wifi,
   X,
 } from 'lucide-react';
 import {
-  type FormEvent,
   type PointerEvent as ReactPointerEvent,
+  type WheelEvent as ReactWheelEvent,
   useCallback,
   useEffect,
   useMemo,
@@ -46,6 +65,21 @@ import {
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { Z_INDEX } from '@/lib/z-index';
+import {
+  ScreenLiveKeyboard,
+  usePhysicalRemoteKeyboard,
+  useSoftKeyboardInset,
+} from './ScreenLiveKeyboard';
+import { ScreenQuickRow } from './ScreenQuickRow';
+import { ScreenScaleMenu } from './ScreenScaleMenu';
+import {
+  createJpegPipBridge,
+  enterSystemPip,
+  exitSystemPip,
+  isSystemPipSupported,
+  isVideoInSystemPip,
+  type JpegPipBridge,
+} from './screenSystemPip';
 
 export interface ScreenLiveViewProps {
   minimized: boolean;
@@ -77,7 +111,11 @@ const MOVE_THROTTLE_MS = 45;
 const SCROLL_THROTTLE_MS = 45;
 const WEBRTC_CONNECT_MS = 8_000;
 const WEBRTC_KEEPALIVE_MS = 30_000;
+const FREEZE_TICK_MS = 1_000;
+const ADAPTIVE_RESIZE_DEBOUNCE_MS = 260;
 const QUALITY_STORAGE_KEY = 'enso-remote-screen-quality';
+const SCALE_MODE_STORAGE_KEY = 'enso-remote-screen-scale-mode';
+const AUTO_VIEWPORT_STORAGE_KEY = 'enso-remote-screen-auto-viewport';
 
 const RESOLUTION_CHOICES: ReadonlyArray<{ label: string; maxWidth: number; maxHeight: number }> = [
   { label: '720p', maxWidth: 1280, maxHeight: 800 },
@@ -110,6 +148,34 @@ function saveStoredQuality(opts: RemoteScreenQualityOptions): void {
   } catch {}
 }
 
+function loadStoredScaleMode(): RemoteScreenScaleMode {
+  try {
+    const raw = localStorage.getItem(SCALE_MODE_STORAGE_KEY);
+    if (raw === 'fit' || raw === 'fill' || raw === 'original') return raw;
+  } catch {}
+  return 'fit';
+}
+
+function saveStoredScaleMode(mode: RemoteScreenScaleMode): void {
+  try {
+    localStorage.setItem(SCALE_MODE_STORAGE_KEY, mode);
+  } catch {}
+}
+
+function loadStoredAutoViewport(): boolean {
+  try {
+    const raw = localStorage.getItem(AUTO_VIEWPORT_STORAGE_KEY);
+    if (raw === 'false') return false;
+  } catch {}
+  return true;
+}
+
+function saveStoredAutoViewport(enabled: boolean): void {
+  try {
+    localStorage.setItem(AUTO_VIEWPORT_STORAGE_KEY, enabled ? 'true' : 'false');
+  } catch {}
+}
+
 function resolutionShortLabel(maxWidth: number): string {
   if (maxWidth >= 3200) return '4K';
   if (maxWidth >= 2200) return '2K';
@@ -117,12 +183,19 @@ function resolutionShortLabel(maxWidth: number): string {
   return '720p';
 }
 
-const MODIFIER_BUTTONS: Array<{ id: RemoteScreenModifier; label: string }> = [
-  { id: 'cmd', label: 'Cmd' },
-  { id: 'ctrl', label: 'Ctrl' },
-  { id: 'alt', label: 'Alt' },
-  { id: 'shift', label: 'Shift' },
-];
+function readDecodedVideoFrames(video: HTMLVideoElement | null): number | null {
+  if (!video) return null;
+  const quality = video.getVideoPlaybackQuality?.();
+  if (quality && Number.isFinite(quality.totalVideoFrames)) {
+    return quality.totalVideoFrames;
+  }
+  const webkitCount = (video as HTMLVideoElement & { webkitDecodedFrameCount?: number })
+    .webkitDecodedFrameCount;
+  if (typeof webkitCount === 'number' && Number.isFinite(webkitCount)) {
+    return webkitCount;
+  }
+  return null;
+}
 
 export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: ScreenLiveViewProps) {
   const { t } = useI18n();
@@ -132,7 +205,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [sources, setSources] = useState<RemoteScreenSourceList | null>(null);
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
+  const activeSourceIdRef = useRef<string | null>(null);
+  activeSourceIdRef.current = activeSourceId;
   const [mode, setMode] = useState<RemoteScreenMode>('idle');
+  const modeRef = useRef<RemoteScreenMode>('idle');
+  modeRef.current = mode;
   const [videoSize, setVideoSize] = useState<{ width: number; height: number } | null>(null);
   const [frameSize, setFrameSize] = useState<{ width: number; height: number }>({
     width: 1280,
@@ -141,18 +218,29 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [frameSrc, setFrameSrc] = useState<string | null>(null);
   const [latestSeq, setLatestSeq] = useState<number>(0);
 
-  // Interactive mobile control states
+  // Interactive control states
   const [trackpadMode, setTrackpadMode] = useState(false);
   const [cursor, setCursor] = useState<{ fx: number; fy: number }>({ fx: 0.5, fy: 0.5 });
   const cursorRef = useRef<{ fx: number; fy: number }>({ fx: 0.5, fy: 0.5 });
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
+  const [scaleMenuOpen, setScaleMenuOpen] = useState(false);
   const [qualityOpts, setQualityOpts] = useState<RemoteScreenQualityOptions>(loadStoredQuality);
   const qualityOptsRef = useRef<RemoteScreenQualityOptions>(qualityOpts);
   qualityOptsRef.current = qualityOpts;
+  const [autoViewport, setAutoViewport] = useState<boolean>(loadStoredAutoViewport);
+  const autoViewportRef = useRef<boolean>(autoViewport);
+  autoViewportRef.current = autoViewport;
+  const [transform, setTransform] = useState<StageTransform>(() => ({
+    ...DEFAULT_STAGE_TRANSFORM,
+    scaleMode: loadStoredScaleMode(),
+  }));
+  const transformRef = useRef<StageTransform>(transform);
+  transformRef.current = transform;
+  const [freezeStatus, setFreezeStatus] = useState<FreezeWatchStatus>('healthy');
+  const [systemPipActive, setSystemPipActive] = useState(false);
   const [modifiers, setModifiers] = useState<RemoteScreenModifier[]>([]);
-  const [textDraft, setTextDraft] = useState('');
   const [tapFeedback, setTapFeedback] = useState<TapFeedback | null>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 0,
@@ -160,7 +248,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   });
 
   const stageRef = useRef<HTMLDivElement | null>(null);
+  const imgRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const pipVideoRef = useRef<HTMLVideoElement | null>(null);
+  const jpegPipBridgeRef = useRef<JpegPipBridge | null>(null);
   const connectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -171,8 +262,22 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const ackFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const mountedRef = useRef(true);
+  const freezeWatchRef = useRef(createScreenFreezeWatch());
+  const prevDisplayIdRef = useRef<string | null>(null);
+  const lastNegotiatedSizeRef = useRef<StreamSizeBudget>({
+    maxWidth: qualityOpts.maxWidth,
+    maxHeight: qualityOpts.maxHeight,
+  });
 
-  // Gesture state refs
+  // Gesture state refs (single-finger tap/drag/pan + two-finger pinch)
+  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{
+    startTransform: StageTransform;
+    startDistance: number;
+    startMidX: number;
+    startMidY: number;
+  } | null>(null);
+  const pinchActiveRef = useRef(false);
   const pointerDownRef = useRef<{
     pointerId: number;
     startX: number;
@@ -182,15 +287,19 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     startFx: number;
     startFy: number;
     moved: boolean;
+    panning: boolean;
     longPressed: boolean;
     points: Array<{ fx: number; fy: number }>;
     timer: ReturnType<typeof setTimeout> | null;
   } | null>(null);
   const lastTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
   const lastMoveSentRef = useRef(0);
+  const lastWheelSentRef = useRef(0);
   const scrollDragRef = useRef<{ pointerId: number; lastY: number; lastSentAt: number } | null>(
     null
   );
+
+  const softKeyboardInset = useSoftKeyboardInset(!minimized && keyboardOpen);
 
   const sendInput = useCallback(
     (command: RemoteScreenInputCommand) => {
@@ -207,6 +316,73 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     },
     [api]
   );
+
+  const clearModifiers = useCallback(() => {
+    setModifiers([]);
+  }, []);
+
+  const toggleModifier = useCallback((mod: RemoteScreenModifier) => {
+    setModifiers((prev) =>
+      prev.includes(mod) ? prev.filter((item) => item !== mod) : [...prev, mod]
+    );
+  }, []);
+
+  const sendSpecialKey = useCallback(
+    (key: string) => {
+      sendInput({
+        kind: 'key',
+        key,
+        ...(modifiers.length > 0 ? { modifiers } : {}),
+      });
+      if (modifiers.length > 0) setModifiers([]);
+    },
+    [modifiers, sendInput]
+  );
+
+  const sendQuickKey = useCallback(
+    (key: string, mods?: RemoteScreenModifier[]) => {
+      sendInput({
+        kind: 'key',
+        key,
+        ...(mods && mods.length > 0 ? { modifiers: mods } : {}),
+      });
+    },
+    [sendInput]
+  );
+
+  const handleClipboardPaste = useCallback(
+    async (text: string, paste: boolean): Promise<boolean> => {
+      const sid = sessionIdRef.current;
+      if (!sid || !api) return false;
+      const res = await api
+        .input(sid, { kind: 'clipboardPaste', text, paste })
+        .catch(() => ({ ok: false as const, error: 'IPC error' }));
+      return res.ok;
+    },
+    [api]
+  );
+
+  const handleClipboardRead = useCallback(async (): Promise<RemoteScreenClipboardReadResult> => {
+    const sid = sessionIdRef.current;
+    if (!sid || !api?.readClipboard) {
+      return { ok: false, error: t('Failed to read desktop clipboard') };
+    }
+    try {
+      return await api.readClipboard(sid);
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : t('Failed to read desktop clipboard'),
+      };
+    }
+  }, [api, t]);
+
+  usePhysicalRemoteKeyboard({
+    enabled: !minimized && phase === 'live' && !switcherOpen && !qualityOpen && !scaleMenuOpen,
+    modifiers,
+    onClearModifiers: clearModifiers,
+    onSendInput: sendInput,
+  });
 
   const showRipple = useCallback((fx: number, fy: number, kind: 'tap' | 'rightClick') => {
     if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
@@ -235,7 +411,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (videoRef.current) {
         videoRef.current.srcObject = null;
       }
-      setMode((prev) => (prev === 'webrtc' ? 'jpeg' : prev));
+      setMode((prev) => {
+        if (prev === 'webrtc') {
+          freezeWatchRef.current.setMode('jpeg', Date.now());
+          return 'jpeg';
+        }
+        return prev;
+      });
       const sid = sessionIdRef.current;
       if (notifyHost && sid && api) {
         void api
@@ -255,6 +437,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     if (video && video.videoWidth > 0 && video.videoHeight > 0) {
       setVideoSize({ width: video.videoWidth, height: video.videoHeight });
     }
+    freezeWatchRef.current.setMode('webrtc', Date.now());
+    setFreezeStatus('healthy');
     setMode('webrtc');
     setPhase('live');
   }, []);
@@ -272,6 +456,21 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       teardownPeer(true, 'connect-timeout');
     }, WEBRTC_CONNECT_MS);
   }, [teardownPeer]);
+
+  const requestWebRtcUpgrade = useCallback(
+    (sessionId: string) => {
+      if (!api || typeof RTCPeerConnection === 'undefined') return;
+      armConnectTimer();
+      void api
+        .signal({
+          kind: 'request-offer',
+          sessionId,
+          iceServers: DEFAULT_ICE_SERVERS,
+        })
+        .catch(() => undefined);
+    },
+    [api, armConnectTimer]
+  );
 
   const ackFrame = useCallback(
     (sessionId: string, seq: number) => {
@@ -291,10 +490,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       setPhase('live');
       setMode((prev) => (prev === 'idle' ? 'jpeg' : prev));
       if (ackFallbackTimerRef.current) clearTimeout(ackFallbackTimerRef.current);
-      // Fallback ack timer so headless/non-decoding environments never stall backpressure
       ackFallbackTimerRef.current = setTimeout(() => {
         decodingRef.current = false;
         ackFrame(frame.sessionId, frame.seq);
+        freezeWatchRef.current.onJpegDrawn(frame.seq, Date.now());
+        setFreezeStatus('healthy');
         const queued = pendingFrameRef.current;
         if (queued) {
           pendingFrameRef.current = null;
@@ -311,8 +511,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       ackFallbackTimerRef.current = null;
     }
     decodingRef.current = false;
+    if (imgRef.current) {
+      jpegPipBridgeRef.current?.drawImage(imgRef.current);
+    }
     const sid = sessionIdRef.current;
-    if (sid && latestSeq > 0) ackFrame(sid, latestSeq);
+    if (sid && latestSeq > 0) {
+      ackFrame(sid, latestSeq);
+      freezeWatchRef.current.onJpegDrawn(latestSeq, Date.now());
+      setFreezeStatus('healthy');
+    }
     const queued = pendingFrameRef.current;
     if (queued) {
       pendingFrameRef.current = null;
@@ -409,6 +616,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       }
       setPhase('connecting');
       setErrorMessage(null);
+      setFreezeStatus('healthy');
       teardownPeer(false);
 
       if (sessionIdRef.current) {
@@ -440,10 +648,25 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
       try {
         const q = qualityOptsRef.current;
+        const stageEl = stageRef.current;
+        const initialBudget: StreamSizeBudget =
+          autoViewportRef.current && stageEl && stageEl.clientWidth > 0 && stageEl.clientHeight > 0
+            ? computeAdaptiveStreamSize({
+                viewportWidth: stageEl.clientWidth,
+                viewportHeight: stageEl.clientHeight,
+                dpr: window.devicePixelRatio || 1,
+                scaleMode: transformRef.current.scaleMode,
+                zoom: transformRef.current.zoom,
+                ceiling: { maxWidth: q.maxWidth, maxHeight: q.maxHeight },
+                sourceWidth: list.displays[0]?.width ?? q.maxWidth,
+                sourceHeight: list.displays[0]?.height ?? q.maxHeight,
+              })
+            : { maxWidth: q.maxWidth, maxHeight: q.maxHeight };
+
         const res = await api.start({
-          sourceId: requestedSourceId ?? activeSourceId ?? 'primary',
-          maxWidth: q.maxWidth,
-          maxHeight: q.maxHeight,
+          sourceId: requestedSourceId ?? activeSourceIdRef.current ?? 'primary',
+          maxWidth: initialBudget.maxWidth,
+          maxHeight: initialBudget.maxHeight,
           fps: q.fps,
           quality: q.quality,
           preferWebRtc: true,
@@ -466,29 +689,22 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         }
         sessionIdRef.current = res.sessionId;
         lastAckedSeqRef.current = 0;
+        lastNegotiatedSizeRef.current = initialBudget;
+        freezeWatchRef.current.reset(Date.now(), 'jpeg');
+        setFreezeStatus('healthy');
         setActiveSourceId(res.sourceId);
         setFrameSize({ width: res.width, height: res.height });
         setMode('jpeg');
         setPhase('live');
 
-        // Attempt WebRTC upgrade asynchronously while JPEG frames render immediately
-        if (typeof RTCPeerConnection !== 'undefined') {
-          armConnectTimer();
-          void api
-            .signal({
-              kind: 'request-offer',
-              sessionId: res.sessionId,
-              iceServers: [{ urls: 'stun:stun.l.google.com:19302' }],
-            })
-            .catch(() => undefined);
-        }
+        requestWebRtcUpgrade(res.sessionId);
       } catch (err) {
         if (!mountedRef.current) return;
         setPhase('error');
         setErrorMessage(err instanceof Error ? err.message : String(err));
       }
     },
-    [activeSourceId, api, armConnectTimer, refreshSources, t, teardownPeer]
+    [api, refreshSources, requestWebRtcUpgrade, t, teardownPeer]
   );
 
   const connectRef = useRef(connect);
@@ -499,6 +715,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   handleWebRtcOfferRef.current = handleWebRtcOffer;
   const teardownPeerRef = useRef(teardownPeer);
   teardownPeerRef.current = teardownPeer;
+  const requestWebRtcUpgradeRef = useRef(requestWebRtcUpgrade);
+  requestWebRtcUpgradeRef.current = requestWebRtcUpgrade;
 
   useEffect(() => {
     if (mode !== 'webrtc') return;
@@ -509,6 +727,61 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     }, WEBRTC_KEEPALIVE_MS);
     return () => clearInterval(timer);
   }, [api, mode]);
+
+  // Freeze watch tick loop: observes decoded video frames and triggers auto-recovery
+  useEffect(() => {
+    if (phase !== 'live') return;
+    const timer = setInterval(() => {
+      const sid = sessionIdRef.current;
+      if (!sid || !mountedRef.current) return;
+      const now = Date.now();
+      if (modeRef.current === 'webrtc') {
+        const decoded = readDecodedVideoFrames(videoRef.current);
+        if (decoded !== null) {
+          freezeWatchRef.current.onVideoFrameObserved(decoded, now);
+        }
+      }
+      const tick = freezeWatchRef.current.tick(now);
+      setFreezeStatus(tick.status);
+      if (tick.action === 'nudge-jpeg') {
+        void api?.nudge?.(sid).catch(() => undefined);
+      } else if (tick.action === 'rebuild-webrtc') {
+        teardownPeerRef.current(true, 'freeze-rebuild');
+        requestWebRtcUpgradeRef.current(sid);
+      } else if (tick.action === 'reconnect') {
+        void connectRef.current(activeSourceIdRef.current ?? 'primary');
+      }
+    }, FREEZE_TICK_MS);
+    return () => clearInterval(timer);
+  }, [api, phase]);
+
+  useEffect(() => {
+    const videos = [videoRef.current, pipVideoRef.current].filter(
+      (v): v is HTMLVideoElement => v !== null
+    );
+    if (videos.length === 0) return;
+    const syncPip = () => {
+      const active = videos.some((v) => isVideoInSystemPip(v));
+      setSystemPipActive(active);
+      if (!active && jpegPipBridgeRef.current) {
+        jpegPipBridgeRef.current.stop();
+        jpegPipBridgeRef.current = null;
+        if (pipVideoRef.current) pipVideoRef.current.srcObject = null;
+      }
+    };
+    for (const v of videos) {
+      v.addEventListener('enterpictureinpicture', syncPip);
+      v.addEventListener('leavepictureinpicture', syncPip);
+      v.addEventListener('webkitpresentationmodechanged', syncPip);
+    }
+    return () => {
+      for (const v of videos) {
+        v.removeEventListener('enterpictureinpicture', syncPip);
+        v.removeEventListener('leavepictureinpicture', syncPip);
+        v.removeEventListener('webkitpresentationmodechanged', syncPip);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -528,7 +801,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const tRef = useRef(t);
   tRef.current = t;
 
-  // Subscribe to host frames & lifecycle/WebRTC events
+  // Subscribe to host frames & lifecycle/WebRTC/pulse events
   useEffect(() => {
     mountedRef.current = true;
     const remoteScreenApi = window.electronAPI?.remoteScreen;
@@ -536,7 +809,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     const offFrame = remoteScreenApi.onFrame((frame) => {
       if (!mountedRef.current || frame.sessionId !== sessionIdRef.current) return;
       if (decodingRef.current) {
-        // Single-slot latest-frame-wins while previous JPEG is decoding
         pendingFrameRef.current = frame;
         return;
       }
@@ -577,10 +849,17 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           teardownPeerRef.current(false);
           setMode('jpeg');
           return;
+        case 'pulse':
+          freezeWatchRef.current.onPulse(
+            { mode: ev.mode, jpegSeq: ev.jpegSeq, videoFrames: ev.videoFrames },
+            Date.now()
+          );
+          return;
         case 'stopped':
           teardownPeerRef.current(false);
           sessionIdRef.current = null;
           setMode('idle');
+          setFreezeStatus('healthy');
           if (ev.reason === 'disabled') {
             setPhase('disabled');
           } else {
@@ -595,8 +874,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         case 'error':
           setErrorMessage(ev.message);
           return;
-        case 'pulse':
-          return;
       }
     });
 
@@ -608,6 +885,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       offEvent();
       if (ackFallbackTimerRef.current) clearTimeout(ackFallbackTimerRef.current);
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      void exitSystemPip(videoRef.current).catch(() => undefined);
+      void exitSystemPip(pipVideoRef.current).catch(() => undefined);
+      jpegPipBridgeRef.current?.stop();
+      jpegPipBridgeRef.current = null;
       teardownPeerRef.current(false);
       const sid = sessionIdRef.current;
       sessionIdRef.current = null;
@@ -615,7 +896,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     };
   }, []);
 
-  // Track stage box size for virtual cursor & ripple positioning
+  // Track stage box size for transform layout, adaptive viewport negotiation & cursor/ripple positioning
   useEffect(() => {
     const el = stageRef.current;
     if (!el) return;
@@ -627,17 +908,130 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     return () => observer.disconnect();
   }, []);
 
+  const contentDims = useMemo(() => {
+    if (mode === 'webrtc' && videoSize && videoSize.width > 0 && videoSize.height > 0) {
+      return videoSize;
+    }
+    return frameSize;
+  }, [frameSize, mode, videoSize]);
+
+  const activeSource = useMemo(() => {
+    if (!sources || !activeSourceId) return null;
+    return (
+      sources.displays.find((d) => d.id === activeSourceId) ??
+      sources.windows.find((w) => w.id === activeSourceId) ??
+      null
+    );
+  }, [activeSourceId, sources]);
+
+  // Adaptive viewport pixel sizing (debounced on resize / rotation / scaleMode / zoom)
+  useEffect(() => {
+    if (phase !== 'live' || minimized || !autoViewport) return;
+    if (stageSize.width <= 0 || stageSize.height <= 0) return;
+    const sid = sessionIdRef.current;
+    if (!sid || !api?.updateOptions) return;
+
+    const timer = setTimeout(() => {
+      if (!mountedRef.current || sessionIdRef.current !== sid) return;
+      const q = qualityOptsRef.current;
+      const budget = computeAdaptiveStreamSize({
+        viewportWidth: stageSize.width,
+        viewportHeight: stageSize.height,
+        dpr: window.devicePixelRatio || 1,
+        scaleMode: transform.scaleMode,
+        zoom: transform.zoom,
+        ceiling: { maxWidth: q.maxWidth, maxHeight: q.maxHeight },
+        sourceWidth: activeSource?.width ?? contentDims.width,
+        sourceHeight: activeSource?.height ?? contentDims.height,
+      });
+      if (!shouldNegotiateAdaptiveResize(lastNegotiatedSizeRef.current, budget)) return;
+      lastNegotiatedSizeRef.current = budget;
+      void api
+        .updateOptions(sid, {
+          ...q,
+          maxWidth: budget.maxWidth,
+          maxHeight: budget.maxHeight,
+        })
+        .then((res) => {
+          if (res?.ok && mountedRef.current) {
+            setFrameSize({ width: res.width, height: res.height });
+          }
+        })
+        .catch(() => undefined);
+    }, ADAPTIVE_RESIZE_DEBOUNCE_MS);
+
+    return () => clearTimeout(timer);
+  }, [
+    activeSource?.height,
+    activeSource?.width,
+    api,
+    autoViewport,
+    contentDims.height,
+    contentDims.width,
+    minimized,
+    phase,
+    stageSize.height,
+    stageSize.width,
+    transform.scaleMode,
+    transform.zoom,
+  ]);
+
   const handleClose = useCallback(() => {
     const sid = sessionIdRef.current;
     sessionIdRef.current = null;
+    void exitSystemPip(videoRef.current).catch(() => undefined);
+    void exitSystemPip(pipVideoRef.current).catch(() => undefined);
+    jpegPipBridgeRef.current?.stop();
+    jpegPipBridgeRef.current = null;
+    if (pipVideoRef.current) pipVideoRef.current.srcObject = null;
+    setSystemPipActive(false);
     teardownPeer(false);
     if (sid) void api?.stop(sid).catch(() => undefined);
     onClose();
   }, [api, onClose, teardownPeer]);
 
+  const handleToggleSystemPip = useCallback(async () => {
+    const mainVideo = videoRef.current;
+    const bridgeVideo = pipVideoRef.current;
+    if (isVideoInSystemPip(mainVideo) || isVideoInSystemPip(bridgeVideo) || systemPipActive) {
+      await exitSystemPip(mainVideo).catch(() => undefined);
+      await exitSystemPip(bridgeVideo).catch(() => undefined);
+      jpegPipBridgeRef.current?.stop();
+      jpegPipBridgeRef.current = null;
+      if (bridgeVideo) bridgeVideo.srcObject = null;
+      setSystemPipActive(false);
+      return;
+    }
+    try {
+      if (modeRef.current === 'webrtc' && mainVideo && mainVideo.srcObject) {
+        const entered = await enterSystemPip(mainVideo);
+        if (entered && mountedRef.current) setSystemPipActive(true);
+        return;
+      }
+      if (!bridgeVideo) return;
+      jpegPipBridgeRef.current ??= createJpegPipBridge(qualityOptsRef.current.fps);
+      const stream = jpegPipBridgeRef.current.ensureStream(
+        imgRef.current,
+        frameSize.width,
+        frameSize.height
+      );
+      if (!stream) return;
+      bridgeVideo.srcObject = stream;
+      await bridgeVideo.play().catch(() => undefined);
+      const entered = await enterSystemPip(bridgeVideo);
+      if (entered && mountedRef.current) setSystemPipActive(true);
+    } catch {
+      // System PiP requires a direct user gesture or OS support; ignore cancellation
+    }
+  }, [frameSize.height, frameSize.width, systemPipActive]);
+
   const handleSwitchSource = useCallback(
     async (source: RemoteScreenSource) => {
       setSwitcherOpen(false);
+      setScaleMenuOpen(false);
+      if (source.kind === 'window' && activeSourceIdRef.current?.startsWith('display:')) {
+        prevDisplayIdRef.current = activeSourceIdRef.current;
+      }
       const sid = sessionIdRef.current;
       if (!sid || !api) {
         await connect(source.id);
@@ -647,6 +1041,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (res.ok) {
         setActiveSourceId(res.sourceId);
         setFrameSize({ width: res.width, height: res.height });
+        setTransform((prev) => ({ ...prev, zoom: 1, panX: 0, panY: 0 }));
       }
     },
     [api, connect]
@@ -661,6 +1056,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       qualityOptsRef.current = next;
       setQualityOpts(next);
       saveStoredQuality(next);
+      lastNegotiatedSizeRef.current = { maxWidth: next.maxWidth, maxHeight: next.maxHeight };
       const sid = sessionIdRef.current;
       if (!sid || !api?.updateOptions) return;
       const res = await api.updateOptions(sid, next).catch(() => null);
@@ -671,51 +1067,98 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [api]
   );
 
-  const toggleModifier = useCallback((mod: RemoteScreenModifier) => {
-    setModifiers((prev) =>
-      prev.includes(mod) ? prev.filter((item) => item !== mod) : [...prev, mod]
-    );
+  const handleScaleModeChange = useCallback((scaleMode: RemoteScreenScaleMode) => {
+    saveStoredScaleMode(scaleMode);
+    setTransform({ scaleMode, zoom: 1, panX: 0, panY: 0 });
   }, []);
 
-  const sendSpecialKey = useCallback(
-    (key: string) => {
-      sendInput({
-        kind: 'key',
-        key,
-        ...(modifiers.length > 0 ? { modifiers } : {}),
-      });
-      if (modifiers.length > 0) setModifiers([]);
+  const handleResetZoom = useCallback(() => {
+    setTransform((prev) => ({ ...prev, zoom: 1, panX: 0, panY: 0 }));
+  }, []);
+
+  const handleToggleAutoViewport = useCallback(
+    (enabled: boolean) => {
+      autoViewportRef.current = enabled;
+      setAutoViewport(enabled);
+      saveStoredAutoViewport(enabled);
+      if (!enabled) {
+        // Turning off adaptive cap restores user's full quality ceiling immediately
+        const sid = sessionIdRef.current;
+        const q = qualityOptsRef.current;
+        lastNegotiatedSizeRef.current = { maxWidth: q.maxWidth, maxHeight: q.maxHeight };
+        if (sid && api?.updateOptions) {
+          void api
+            .updateOptions(sid, q)
+            .then((res) => {
+              if (res?.ok && mountedRef.current) {
+                setFrameSize({ width: res.width, height: res.height });
+              }
+            })
+            .catch(() => undefined);
+        }
+      }
     },
-    [modifiers, sendInput]
+    [api]
   );
 
-  const handleTextSubmit = useCallback(
-    (ev: FormEvent) => {
-      ev.preventDefault();
-      if (!textDraft) return;
-      sendInput({ kind: 'text', text: textDraft });
-      setTextDraft('');
-    },
-    [sendInput, textDraft]
+  const portraitTargetWindow = useMemo(
+    () => pickPortraitFocusWindow(sources?.windows ?? [], activeSourceId),
+    [activeSourceId, sources?.windows]
   );
+  const isPortrait = isPortraitViewport(stageSize.width, stageSize.height);
+  const isWindowSource = activeSourceId?.startsWith('window:') ?? false;
 
-  const contentDims = useMemo(() => {
-    if (mode === 'webrtc' && videoSize && videoSize.width > 0 && videoSize.height > 0) {
-      return videoSize;
+  const handleTogglePortraitFocus = useCallback(async () => {
+    setScaleMenuOpen(false);
+    const sid = sessionIdRef.current;
+    if (!sid || !api) return;
+    if (isWindowSource) {
+      const targetDisplay = prevDisplayIdRef.current ?? 'primary';
+      const res = await api.switchSource(sid, targetDisplay);
+      if (res.ok && mountedRef.current) {
+        setActiveSourceId(res.sourceId);
+        setFrameSize({ width: res.width, height: res.height });
+        setTransform((prev) => ({ ...prev, zoom: 1, panX: 0, panY: 0 }));
+      }
+      return;
     }
-    return frameSize;
-  }, [frameSize, mode, videoSize]);
+    if (!portraitTargetWindow) return;
+    if (activeSourceIdRef.current?.startsWith('display:')) {
+      prevDisplayIdRef.current = activeSourceIdRef.current;
+    }
+    const res = await api.switchSource(sid, portraitTargetWindow.id);
+    if (res.ok && mountedRef.current) {
+      setActiveSourceId(res.sourceId);
+      setFrameSize({ width: res.width, height: res.height });
+      setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+    }
+  }, [api, isWindowSource, portraitTargetWindow]);
+
+  const handleManualRefresh = useCallback(() => {
+    const sid = sessionIdRef.current;
+    if (!sid || !api) {
+      void connect(activeSourceIdRef.current ?? 'primary');
+      return;
+    }
+    setFreezeStatus('healthy');
+    if (modeRef.current === 'webrtc') {
+      teardownPeer(true, 'manual-refresh');
+      requestWebRtcUpgrade(sid);
+    }
+    void api.nudge?.(sid).catch(() => undefined);
+  }, [api, connect, requestWebRtcUpgrade, teardownPeer]);
 
   const mapPointer = useCallback(
     (clientX: number, clientY: number) => {
       const rect = stageRef.current?.getBoundingClientRect();
       if (!rect) return { fx: 0.5, fy: 0.5, inside: false };
-      return clientPointToNormalizedContain(
+      return clientPointToNormalizedTransformed(
         clientX,
         clientY,
         { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
         contentDims.width,
-        contentDims.height
+        contentDims.height,
+        transformRef.current
       );
     },
     [contentDims.height, contentDims.width]
@@ -729,7 +1172,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const handleStagePointerDown = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
-      if (phase !== 'live' || switcherOpen || qualityOpen) return;
+      if (phase !== 'live' || switcherOpen || qualityOpen || scaleMenuOpen) return;
       if (ev.button === 2) {
         const mapped = mapPointer(ev.clientX, ev.clientY);
         if (mapped.inside) {
@@ -746,6 +1189,23 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       try {
         ev.currentTarget.setPointerCapture?.(ev.pointerId);
       } catch {}
+
+      activePointersRef.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      if (activePointersRef.current.size === 2) {
+        clearPointerState();
+        const [p1, p2] = [...activePointersRef.current.values()];
+        const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
+        pinchRef.current = {
+          startTransform: transformRef.current,
+          startDistance: Math.max(1, dist),
+          startMidX: (p1.x + p2.x) / 2,
+          startMidY: (p1.y + p2.y) / 2,
+        };
+        pinchActiveRef.current = true;
+        return;
+      }
+      if (pinchActiveRef.current || activePointersRef.current.size > 1) return;
+
       const mapped = mapPointer(ev.clientX, ev.clientY);
       if (!trackpadMode && !mapped.inside) return;
 
@@ -776,6 +1236,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         startFx,
         startFy,
         moved: false,
+        panning: false,
         longPressed: false,
         points: [{ fx: startFx, fy: startFy }],
         timer,
@@ -786,18 +1247,44 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       mapPointer,
       modifiers,
       phase,
+      qualityOpen,
+      scaleMenuOpen,
       sendInput,
       showRipple,
       switcherOpen,
-      qualityOpen,
       trackpadMode,
     ]
   );
 
   const handleStagePointerMove = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
+      if (activePointersRef.current.has(ev.pointerId)) {
+        activePointersRef.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+      }
+      if (pinchRef.current && activePointersRef.current.size >= 2) {
+        const rect = stageRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const [p1, p2] = [...activePointersRef.current.values()];
+        const currentDistance = Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y));
+        const next = applyPinchGesture({
+          startTransform: pinchRef.current.startTransform,
+          container: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+          contentW: contentDims.width,
+          contentH: contentDims.height,
+          startDistance: pinchRef.current.startDistance,
+          currentDistance,
+          startMidX: pinchRef.current.startMidX,
+          startMidY: pinchRef.current.startMidY,
+          currentMidX: (p1.x + p2.x) / 2,
+          currentMidY: (p1.y + p2.y) / 2,
+        });
+        setTransform(next);
+        return;
+      }
+
       const cur = pointerDownRef.current;
       if (!cur || cur.pointerId !== ev.pointerId) return;
+
       const dist = Math.hypot(ev.clientX - cur.startX, ev.clientY - cur.startY);
       if (!cur.moved && dist >= DRAG_THRESHOLD_PX) {
         cur.moved = true;
@@ -805,8 +1292,43 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           clearTimeout(cur.timer);
           cur.timer = null;
         }
+        const rect = stageRef.current?.getBoundingClientRect();
+        if (
+          !trackpadMode &&
+          rect &&
+          canPanStage(
+            rect.width,
+            rect.height,
+            contentDims.width,
+            contentDims.height,
+            transformRef.current
+          )
+        ) {
+          cur.panning = true;
+        }
       }
       if (!cur.moved || cur.longPressed) return;
+
+      if (cur.panning) {
+        const rect = stageRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const dx = ev.clientX - cur.lastX;
+        const dy = ev.clientY - cur.lastY;
+        cur.lastX = ev.clientX;
+        cur.lastY = ev.clientY;
+        setTransform((prev) =>
+          applyPanDelta(
+            prev,
+            rect.width,
+            rect.height,
+            contentDims.width,
+            contentDims.height,
+            dx,
+            dy
+          )
+        );
+        return;
+      }
 
       if (trackpadMode) {
         const rect = stageRef.current?.getBoundingClientRect();
@@ -838,15 +1360,27 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         }
       }
     },
-    [mapPointer, sendInput, trackpadMode]
+    [contentDims.height, contentDims.width, mapPointer, sendInput, trackpadMode]
   );
 
   const handleStagePointerUp = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
+      activePointersRef.current.delete(ev.pointerId);
+      if (pinchActiveRef.current) {
+        if (activePointersRef.current.size < 2) {
+          pinchRef.current = null;
+        }
+        if (activePointersRef.current.size === 0) {
+          pinchActiveRef.current = false;
+        }
+        clearPointerState();
+        return;
+      }
+
       const cur = pointerDownRef.current;
       if (!cur || cur.pointerId !== ev.pointerId) return;
       clearPointerState();
-      if (cur.longPressed) return;
+      if (cur.longPressed || cur.panning) return;
 
       if (cur.moved) {
         if (trackpadMode) {
@@ -904,6 +1438,65 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [clearPointerState, mapPointer, modifiers, sendInput, showRipple, trackpadMode]
   );
 
+  const handleStagePointerCancel = useCallback(
+    (ev: ReactPointerEvent<HTMLDivElement>) => {
+      activePointersRef.current.delete(ev.pointerId);
+      if (activePointersRef.current.size < 2) pinchRef.current = null;
+      if (activePointersRef.current.size === 0) pinchActiveRef.current = false;
+      clearPointerState();
+    },
+    [clearPointerState]
+  );
+
+  const handleStageWheel = useCallback(
+    (ev: ReactWheelEvent<HTMLDivElement>) => {
+      if (phase !== 'live' || minimized || switcherOpen || qualityOpen || scaleMenuOpen) return;
+      const rect = stageRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      if (ev.ctrlKey || ev.metaKey) {
+        ev.preventDefault();
+        const factor = Math.exp(-ev.deltaY * 0.004);
+        const next = applyPinchGesture({
+          startTransform: transformRef.current,
+          container: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+          contentW: contentDims.width,
+          contentH: contentDims.height,
+          startDistance: 100,
+          currentDistance: 100 * factor,
+          startMidX: ev.clientX,
+          startMidY: ev.clientY,
+          currentMidX: ev.clientX,
+          currentMidY: ev.clientY,
+        });
+        setTransform(next);
+        return;
+      }
+      const now = Date.now();
+      if (now - lastWheelSentRef.current < SCROLL_THROTTLE_MS) return;
+      const mapped = mapPointer(ev.clientX, ev.clientY);
+      if (!mapped.inside) return;
+      lastWheelSentRef.current = now;
+      sendInput({
+        kind: 'scroll',
+        fx: mapped.fx,
+        fy: mapped.fy,
+        dx: Math.round(-ev.deltaX),
+        dy: Math.round(-ev.deltaY),
+      });
+    },
+    [
+      contentDims.height,
+      contentDims.width,
+      mapPointer,
+      minimized,
+      phase,
+      qualityOpen,
+      scaleMenuOpen,
+      sendInput,
+      switcherOpen,
+    ]
+  );
+
   const handleScrollPointerDown = useCallback((ev: ReactPointerEvent<HTMLDivElement>) => {
     ev.stopPropagation();
     ev.currentTarget.setPointerCapture?.(ev.pointerId);
@@ -940,53 +1533,98 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const activeSourceLabel = useMemo(() => {
     if (!sources || !activeSourceId) return t('Desktop');
-    const found =
-      sources.displays.find((d) => d.id === activeSourceId) ??
-      sources.windows.find((w) => w.id === activeSourceId);
-    return found?.name ?? t('Desktop');
-  }, [activeSourceId, sources, t]);
+    return activeSource?.name ?? t('Desktop');
+  }, [activeSource?.name, activeSourceId, sources, t]);
+
+  const renderedRect = useMemo(
+    () =>
+      computeStageRenderedRect(
+        stageSize.width,
+        stageSize.height,
+        contentDims.width,
+        contentDims.height,
+        transform
+      ),
+    [contentDims.height, contentDims.width, stageSize.height, stageSize.width, transform]
+  );
+
+  const mediaStyle = useMemo(
+    () =>
+      !minimized && renderedRect.width > 0 && renderedRect.height > 0
+        ? {
+            left: renderedRect.left,
+            top: renderedRect.top,
+            width: renderedRect.width,
+            height: renderedRect.height,
+          }
+        : undefined,
+    [minimized, renderedRect.height, renderedRect.left, renderedRect.top, renderedRect.width]
+  );
 
   const cursorPos = useMemo(
     () =>
-      normalizedToContainPosition(
+      normalizedToTransformedPosition(
         cursor.fx,
         cursor.fy,
         stageSize.width,
         stageSize.height,
         contentDims.width,
-        contentDims.height
+        contentDims.height,
+        transform
       ),
-    [contentDims.height, contentDims.width, cursor.fx, cursor.fy, stageSize.height, stageSize.width]
+    [
+      contentDims.height,
+      contentDims.width,
+      cursor.fx,
+      cursor.fy,
+      stageSize.height,
+      stageSize.width,
+      transform,
+    ]
   );
 
   const ripplePos = useMemo(
     () =>
       tapFeedback
-        ? normalizedToContainPosition(
+        ? normalizedToTransformedPosition(
             tapFeedback.fx,
             tapFeedback.fy,
             stageSize.width,
             stageSize.height,
             contentDims.width,
-            contentDims.height
+            contentDims.height,
+            transform
           )
         : null,
-    [contentDims.height, contentDims.width, stageSize.height, stageSize.width, tapFeedback]
+    [
+      contentDims.height,
+      contentDims.width,
+      stageSize.height,
+      stageSize.width,
+      tapFeedback,
+      transform,
+    ]
   );
 
   const videoVisible = mode === 'webrtc';
+  const showZoomBadge = !minimized && phase === 'live' && transform.zoom > 1.01;
+  const systemPipSupported = isSystemPipSupported(videoRef.current);
 
   return (
     <div
       data-enso="remote-screen-live"
       data-mode={mode}
+      data-scale-mode={transform.scaleMode}
       data-minimized={minimized ? 'true' : 'false'}
       className={cn(
         minimized
           ? 'fixed right-3 bottom-20 w-48 overflow-hidden rounded-xl border border-white/15 bg-black shadow-2xl'
           : 'fixed inset-0 flex flex-col bg-black text-white select-none'
       )}
-      style={{ zIndex: Z_INDEX.MODAL_CONTENT }}
+      style={{
+        zIndex: Z_INDEX.MODAL_CONTENT,
+        ...(!minimized && softKeyboardInset > 0 ? { paddingBottom: softKeyboardInset } : {}),
+      }}
     >
       {/* Top bar (full view) or compact PiP header */}
       {minimized ? (
@@ -1028,6 +1666,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             onClick={() => {
               void refreshSources();
               setQualityOpen(false);
+              setScaleMenuOpen(false);
               setSwitcherOpen((v) => !v);
             }}
             className="flex min-w-0 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/15"
@@ -1036,13 +1675,17 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               className={cn(
                 'h-2 w-2 shrink-0 rounded-full',
                 phase === 'live'
-                  ? mode === 'webrtc'
-                    ? 'bg-emerald-400'
-                    : 'bg-sky-400'
+                  ? freezeStatus === 'frozen'
+                    ? 'bg-red-400'
+                    : freezeStatus === 'suspected'
+                      ? 'bg-amber-400'
+                      : mode === 'webrtc'
+                        ? 'bg-emerald-400'
+                        : 'bg-sky-400'
                   : 'bg-amber-400'
               )}
             />
-            <span className="max-w-[140px] truncate">{activeSourceLabel}</span>
+            <span className="max-w-[120px] truncate">{activeSourceLabel}</span>
             <span className="rounded bg-white/10 px-1 py-0.5 font-mono text-[10px] uppercase text-white/80">
               {mode === 'webrtc' ? 'WebRTC' : 'JPEG'}
             </span>
@@ -1053,9 +1696,32 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           <div className="flex items-center gap-1">
             <button
               type="button"
+              data-enso="screen-scale-toggle"
+              onClick={() => {
+                setSwitcherOpen(false);
+                setQualityOpen(false);
+                setScaleMenuOpen((v) => !v);
+              }}
+              className={cn(
+                'flex h-8 items-center gap-1 rounded-md px-2 text-xs transition-colors',
+                scaleMenuOpen || transform.zoom > 1.01 || transform.scaleMode !== 'fit'
+                  ? 'bg-sky-500 text-white'
+                  : 'bg-white/10 text-white/85 hover:bg-white/15'
+              )}
+              aria-label={t('Display scale')}
+              title={t('Display scale')}
+            >
+              <Scan className="h-3.5 w-3.5" />
+              {transform.zoom > 1.01 && (
+                <span className="font-mono text-[10px]">{transform.zoom.toFixed(1)}×</span>
+              )}
+            </button>
+            <button
+              type="button"
               data-enso="screen-quality-toggle"
               onClick={() => {
                 setSwitcherOpen(false);
+                setScaleMenuOpen(false);
                 setQualityOpen((v) => !v);
               }}
               className={cn(
@@ -1103,6 +1769,32 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             >
               <Keyboard className="h-4 w-4" />
             </button>
+            {systemPipSupported && (
+              <button
+                type="button"
+                data-enso="screen-system-pip"
+                disabled={phase !== 'live'}
+                onClick={() => void handleToggleSystemPip()}
+                className={cn(
+                  'flex h-8 w-8 items-center justify-center rounded-md transition-colors disabled:opacity-40',
+                  systemPipActive
+                    ? 'bg-sky-500 text-white'
+                    : 'bg-white/10 text-white/80 hover:bg-white/15'
+                )}
+                aria-label={
+                  systemPipActive
+                    ? t('Exit system picture-in-picture')
+                    : t('System picture-in-picture')
+                }
+                title={
+                  systemPipActive
+                    ? t('Exit system picture-in-picture')
+                    : t('System picture-in-picture')
+                }
+              >
+                <PictureInPicture2 className="h-4 w-4" />
+              </button>
+            )}
             <button
               type="button"
               data-enso="screen-minimize"
@@ -1139,7 +1831,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         onPointerDown={minimized ? undefined : handleStagePointerDown}
         onPointerMove={minimized ? undefined : handleStagePointerMove}
         onPointerUp={minimized ? undefined : handleStagePointerUp}
-        onPointerCancel={minimized ? undefined : clearPointerState}
+        onPointerCancel={minimized ? undefined : handleStagePointerCancel}
+        onWheel={minimized ? undefined : handleStageWheel}
       >
         {minimized && (
           <button
@@ -1152,14 +1845,17 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         {/* Base JPEG layer (instant first frame + guaranteed relay fallback) */}
         {frameSrc && (
           <img
+            ref={imgRef}
             data-enso="screen-jpeg-layer"
             data-frame-seq={latestSeq}
             src={frameSrc}
             alt={t('Remote desktop screen')}
             draggable={false}
             onLoad={handleImageLoaded}
+            style={mediaStyle}
             className={cn(
-              'pointer-events-none absolute inset-0 h-full w-full object-contain',
+              'pointer-events-none absolute',
+              !mediaStyle && 'inset-0 h-full w-full object-contain',
               videoVisible && 'opacity-0'
             )}
           />
@@ -1172,8 +1868,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           autoPlay
           muted
           playsInline
+          style={mediaStyle}
           className={cn(
-            'pointer-events-none absolute inset-0 h-full w-full object-contain',
+            'pointer-events-none absolute',
+            !mediaStyle && 'inset-0 h-full w-full object-contain',
             // display:none 时浏览器不派发 playing，WebRTC 永远换不上去
             !videoVisible && 'opacity-0'
           )}
@@ -1198,6 +1896,44 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             )}
             style={{ left: ripplePos.x, top: ripplePos.y }}
           />
+        )}
+
+        {/* Tap-to-reset zoom pill */}
+        {showZoomBadge && (
+          <button
+            type="button"
+            data-enso="screen-zoom-badge"
+            onPointerDown={(ev) => ev.stopPropagation()}
+            onClick={handleResetZoom}
+            aria-label={t('Reset zoom')}
+            title={t('Reset zoom')}
+            className="absolute top-2 left-2 z-10 rounded-full border border-white/15 bg-neutral-950/85 px-2.5 py-1 font-mono text-[11px] font-medium text-white shadow backdrop-blur hover:bg-neutral-900"
+          >
+            {transform.zoom.toFixed(1)}×
+          </button>
+        )}
+
+        {/* Freeze warning & manual refresh pill */}
+        {!minimized && phase === 'live' && freezeStatus !== 'healthy' && (
+          <div
+            data-enso="screen-freeze-banner"
+            onPointerDown={(ev) => ev.stopPropagation()}
+            className="absolute top-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/35 bg-neutral-950/90 px-3 py-1 text-xs text-amber-200 shadow-lg backdrop-blur"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <span>
+              {freezeStatus === 'frozen' ? t('Recovering stream…') : t('Stream looks frozen')}
+            </span>
+            <button
+              type="button"
+              data-enso="screen-freeze-refresh"
+              onClick={handleManualRefresh}
+              className="flex items-center gap-1 rounded-full bg-amber-500/25 px-2 py-0.5 text-[11px] font-medium text-amber-100 hover:bg-amber-500/40"
+            >
+              <RefreshCw className="h-3 w-3" />
+              <span>{t('Refresh')}</span>
+            </button>
+          </div>
         )}
 
         {/* Right-edge vertical scroll strip */}
@@ -1278,6 +2014,23 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               </>
             )}
           </div>
+        )}
+
+        {/* Scale / zoom / adaptive viewport / portrait focus menu */}
+        {!minimized && scaleMenuOpen && (
+          <ScreenScaleMenu
+            className="absolute top-2 right-2 z-20"
+            scaleMode={transform.scaleMode}
+            zoom={transform.zoom}
+            autoViewport={autoViewport}
+            isPortrait={isPortrait}
+            isWindowSource={isWindowSource}
+            hasFocusWindow={portraitTargetWindow !== null}
+            onScaleModeChange={handleScaleModeChange}
+            onResetZoom={handleResetZoom}
+            onToggleAutoViewport={handleToggleAutoViewport}
+            onTogglePortraitFocus={() => void handleTogglePortraitFocus()}
+          />
         )}
 
         {/* Quality & FPS picker sheet */}
@@ -1466,116 +2219,35 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         )}
       </div>
 
-      {/* Compact virtual laptop keyboard / modifier toolbar */}
-      {!minimized && keyboardOpen && (
-        <div
-          data-enso="screen-keyboard-bar"
-          className="border-t border-white/10 bg-neutral-950/95 px-2 py-2"
-        >
-          <div className="flex flex-wrap items-center gap-1">
-            <button
-              type="button"
-              onClick={() => sendSpecialKey('Escape')}
-              className="rounded bg-white/10 px-2 py-1 text-xs font-medium hover:bg-white/20"
-            >
-              Esc
-            </button>
-            <button
-              type="button"
-              onClick={() => sendSpecialKey('Tab')}
-              className="rounded bg-white/10 px-2 py-1 text-xs font-medium hover:bg-white/20"
-            >
-              Tab
-            </button>
-            {MODIFIER_BUTTONS.map((mod) => {
-              const active = modifiers.includes(mod.id);
-              return (
-                <button
-                  key={mod.id}
-                  type="button"
-                  onClick={() => toggleModifier(mod.id)}
-                  className={cn(
-                    'rounded px-2 py-1 text-xs font-medium transition-colors',
-                    active ? 'bg-sky-500 text-white' : 'bg-white/10 text-white/85 hover:bg-white/20'
-                  )}
-                >
-                  {mod.label}
-                </button>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => sendSpecialKey('Backspace')}
-              className="rounded bg-white/10 px-2 py-1 text-xs hover:bg-white/20"
-              aria-label="Backspace"
-            >
-              <Delete className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => sendSpecialKey('Enter')}
-              className="rounded bg-white/10 px-2 py-1 text-xs hover:bg-white/20"
-              aria-label="Enter"
-            >
-              <CornerDownLeft className="h-3.5 w-3.5" />
-            </button>
-          </div>
-
-          <div className="mt-1.5 flex items-center gap-1.5">
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => sendSpecialKey('ArrowLeft')}
-                className="rounded bg-white/10 p-1.5 hover:bg-white/20"
-                aria-label="ArrowLeft"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => sendSpecialKey('ArrowUp')}
-                className="rounded bg-white/10 p-1.5 hover:bg-white/20"
-                aria-label="ArrowUp"
-              >
-                <ArrowUp className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => sendSpecialKey('ArrowDown')}
-                className="rounded bg-white/10 p-1.5 hover:bg-white/20"
-                aria-label="ArrowDown"
-              >
-                <ArrowDown className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => sendSpecialKey('ArrowRight')}
-                className="rounded bg-white/10 p-1.5 hover:bg-white/20"
-                aria-label="ArrowRight"
-              >
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-            <form onSubmit={handleTextSubmit} className="flex min-w-0 flex-1 items-center gap-1">
-              <input
-                type="text"
-                value={textDraft}
-                onChange={(ev) => setTextDraft(ev.target.value)}
-                placeholder={t('Type text to send…')}
-                className="h-8 min-w-0 flex-1 rounded-md border border-white/15 bg-white/10 px-2.5 text-xs text-white placeholder:text-white/45 focus:border-sky-400 focus:outline-none"
-              />
-              <button
-                type="submit"
-                disabled={!textDraft}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-sky-500 text-white disabled:opacity-40"
-                aria-label={t('Send text')}
-              >
-                <Send className="h-3.5 w-3.5" />
-              </button>
-            </form>
-          </div>
-        </div>
+      {/* Quick shortcut bar & bidirectional clipboard transfer */}
+      {!minimized && phase === 'live' && (
+        <ScreenQuickRow
+          platform={sources?.platform ?? 'darwin'}
+          onSendKey={sendQuickKey}
+          onClipboardPaste={handleClipboardPaste}
+          onClipboardRead={handleClipboardRead}
+        />
       )}
+
+      {/* Real-time live keyboard accessory bar (mobile soft keyboard sentinel + modifier strip) */}
+      {!minimized && keyboardOpen && (
+        <ScreenLiveKeyboard
+          modifiers={modifiers}
+          onToggleModifier={toggleModifier}
+          onClearModifiers={clearModifiers}
+          onSendInput={sendInput}
+          onSendSpecialKey={sendSpecialKey}
+        />
+      )}
+      {/* Offscreen video element for JPEG-mode OS picture-in-picture bridge */}
+      <video
+        ref={pipVideoRef}
+        data-enso="screen-pip-video"
+        autoPlay
+        muted
+        playsInline
+        className="pointer-events-none fixed -top-[9999px] -left-[9999px] h-px w-px opacity-0"
+      />
     </div>
   );
 }

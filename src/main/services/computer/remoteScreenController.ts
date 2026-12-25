@@ -730,7 +730,7 @@ export class RemoteScreenController {
           return;
         }
         case 'text': {
-          await backend.typeText(target, command.text, foreground);
+          await backend.typeText(target, command.text, { ...foreground, verify: false });
           return;
         }
         case 'key': {
