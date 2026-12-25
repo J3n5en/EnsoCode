@@ -878,7 +878,13 @@ export class MemoryV2Service {
 
     if (op === 'transcript_read') {
       const sessionId = asNonEmptyString(params.sessionId);
-      if (!sessionId) throw new Error('sessionId is required');
+      const toolCallId = asNonEmptyString(params.toolCallId);
+      if (!sessionId && !toolCallId) throw new Error('sessionId or toolCallId is required');
+      const includeTools = params.includeTools === true;
+      const offset =
+        typeof params.offset === 'number' && Number.isFinite(params.offset)
+          ? Math.max(0, Math.floor(params.offset))
+          : undefined;
       const entryId = asNonEmptyString(params.entryId);
       const fromSeq =
         typeof params.fromSeq === 'number' && Number.isFinite(params.fromSeq)
@@ -896,7 +902,10 @@ export class MemoryV2Service {
       return readSessionTranscriptWindow({
         sessionsDir: this.deps.sessionsDir(),
         allowedFiles: this.allowedSessionFiles(store, spaceIds),
-        sessionId,
+        ...(sessionId ? { sessionId } : {}),
+        ...(toolCallId ? { toolCallId } : {}),
+        ...(includeTools ? { includeTools } : {}),
+        ...(offset !== undefined ? { offset } : {}),
         ...(entryId ? { entryId } : {}),
         ...(fromSeq !== undefined ? { fromSeq } : {}),
         ...(limit !== undefined ? { limit } : {}),

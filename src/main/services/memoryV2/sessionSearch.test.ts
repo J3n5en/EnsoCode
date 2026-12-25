@@ -1936,4 +1936,125 @@ describe('readSessionTranscriptWindow 工具调用恢复与 includeTools 展开'
       }
     }
   });
+
+  it('forwards toolCallId, offset, and includeTools through MemoryV2Service.invokeTool(transcript_read)', async () => {
+    const root = makeTempDir('enso-memv2-tool-read-e2e-');
+    const memRoot = path.join(root, 'memory');
+    const sessionsDir = path.join(root, 'sessions');
+    const sessFile = path.join(sessionsDir, 'sess-tools-e2e.jsonl');
+    writeJsonl(
+      sessFile,
+      [
+        {
+          id: 'u1',
+          type: 'message',
+          timestamp: '2026-12-01T08:00:00Z',
+          message: { role: 'user', content: 'run the check' },
+        },
+        {
+          id: 'a1',
+          type: 'message',
+          timestamp: '2026-12-01T08:00:02Z',
+          message: {
+            role: 'assistant',
+            content: [
+              {
+                type: 'toolCall',
+                id: 'call_e2e_1',
+                name: 'bash',
+                arguments: { command: 'echo hello-world' },
+              },
+            ],
+          },
+        },
+        {
+          id: 't1',
+          type: 'message',
+          timestamp: '2026-12-01T08:00:03Z',
+          message: {
+            role: 'toolResult',
+            toolCallId: 'call_e2e_1',
+            toolName: 'bash',
+            content: [{ type: 'text', text: 'PREFIX-hello-world-output' }],
+          },
+        },
+        {
+          id: 'a2',
+          type: 'message',
+          timestamp: '2026-12-01T08:00:04Z',
+          message: { role: 'assistant', content: 'done' },
+        },
+      ],
+      '2026-12-01T08:00:04Z'
+    );
+
+    const svc = new MemoryV2Service({
+      memoryRoot: () => memRoot,
+      sessionsDir: () => sessionsDir,
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+
+    try {
+      const store = svc.getStore();
+      store.db
+        .prepare(
+          `INSERT INTO session_cursors (session_id, space_id, session_file, stage1_status, rollout_summary, updated_at)
+           VALUES (?, ?, ?, 'done', ?, ?)`
+        )
+        .run('sess-tools-e2e', 'proj:alpha', sessFile, 'tool output check', '2026-12-01T08:01:00Z');
+      const scope = { projectId: 'alpha' };
+
+      const byCallId = (await svc.invokeTool(
+        'transcript_read',
+        { toolCallId: 'call_e2e_1' },
+        scope
+      )) as {
+        found: boolean;
+        sessionId?: string;
+        toolCall?: {
+          toolCallId: string;
+          toolName: string;
+          output?: string;
+          offset?: number;
+        };
+      };
+      expect(byCallId.found).toBe(true);
+      expect(byCallId.sessionId).toBe('sess-tools-e2e');
+      expect(byCallId.toolCall?.toolCallId).toBe('call_e2e_1');
+      expect(byCallId.toolCall?.toolName).toBe('bash');
+      expect(byCallId.toolCall?.output).toBe('PREFIX-hello-world-output');
+
+      const withOffset = (await svc.invokeTool(
+        'transcript_read',
+        { toolCallId: 'call_e2e_1', offset: 7 },
+        scope
+      )) as { found: boolean; toolCall?: { offset?: number; output?: string } };
+      expect(withOffset.found).toBe(true);
+      expect(withOffset.toolCall?.offset).toBe(7);
+      expect(withOffset.toolCall?.output).toBe('hello-world-output');
+
+      const withTools = (await svc.invokeTool(
+        'transcript_read',
+        { sessionId: 'sess-tools-e2e', includeTools: true },
+        scope
+      )) as { found: boolean; turns?: { role: string }[] };
+      expect(withTools.found).toBe(true);
+      expect(withTools.turns?.map((t) => t.role)).toEqual([
+        'user',
+        'assistant',
+        'toolResult',
+        'assistant',
+      ]);
+
+      await expect(svc.invokeTool('transcript_read', {}, scope)).rejects.toThrow(
+        'sessionId or toolCallId is required'
+      );
+    } finally {
+      svc.close();
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
