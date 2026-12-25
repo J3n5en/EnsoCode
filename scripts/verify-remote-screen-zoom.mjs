@@ -3,7 +3,8 @@
 //   node scripts/verify-remote-screen-zoom.mjs                      Chromium 竖屏+横屏，WebRTC+JPEG
 //   node scripts/verify-remote-screen-zoom.mjs --simulator=<udid>   已启动的 iOS 模拟器 Safari（当前朝向）
 //   node scripts/verify-remote-screen-zoom.mjs --serve              只起页面，加 ?watch 可手动操作并打印测量值
-// 可选：--transport=webrtc|jpeg  --only=display:1/fit  --tag=before
+// 可选：--transport=webrtc|jpeg  --only=display:1/fit|gestures  --tag=before
+//   gestures 用 CDP 发真实触摸，只在 Chromium 里跑
 // 截图：/tmp/rs-zoom-<tag>-<引擎>-<朝向>-<传输>-3x-{display,window}.png。有失败项时退出码 1。
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -29,6 +30,7 @@ mkdirSync(path.join(REPO, 'node_modules/.cache'), { recursive: true });
 const WORK = mkdtempSync(path.join(REPO, 'node_modules/.cache/verify-remote-screen-zoom-'));
 let browser = null;
 let takeShot = async () => {};
+let touch = null;
 let onReport = () => {};
 let progress = '';
 
@@ -63,6 +65,7 @@ const hostApi = {
       if (!url.pathname.startsWith('/__')) return next();
       const text = await body(req);
       if (url.pathname === '/__shot') await takeShot(url.searchParams.get('name'));
+      if (url.pathname === '/__touch') await touch(JSON.parse(text));
       if (url.pathname === '/__log') console.log(text);
       if (url.pathname === '/__progress') progress = text;
       if (url.pathname === '/__report') onReport(JSON.parse(text));
@@ -188,7 +191,7 @@ if (SERVE) {
 } else {
   let failures = 0;
   const query = (transport, label) =>
-    `${page}?${new URLSearchParams({ transport, label, ...(ONLY ? { only: ONLY } : {}) })}`;
+    `${page}?${new URLSearchParams({ transport, label, ...(ONLY ? { only: ONLY } : {}), ...(touch ? { touch: '1' } : {}) })}`;
   if (SIMULATOR) {
     for (const transport of TRANSPORTS) {
       const label = `safari-${arg('orientation') ?? 'portrait'}-${transport}`;
@@ -203,6 +206,16 @@ if (SERVE) {
     }
   } else {
     const send = await startChromium();
+    await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    // 页面的往返会拖慢节奏，一串触摸在这边按时间发完
+    touch = async (steps) => {
+      const acks = [];
+      for (const { wait = 0, ...event } of steps) {
+        if (wait) await new Promise((r) => setTimeout(r, wait));
+        acks.push(send('Input.dispatchTouchEvent', event));
+      }
+      await Promise.all(acks);
+    };
     for (const [orientation, width, height] of [
       ['portrait', 440, 956],
       ['landscape', 956, 440],

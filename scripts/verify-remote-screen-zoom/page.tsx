@@ -376,12 +376,15 @@ async function pan(dx: number, dy: number) {
   const s = stage();
   const x = s.l + s.w / 2;
   const y = s.t + s.h / 2;
-  fire('pointerdown', 11, x, y);
+  fire('pointerdown', 11, x - 40, y);
+  fire('pointerdown', 12, x + 40, y);
   for (let i = 1; i <= 8; i++) {
-    fire('pointermove', 11, x + (dx * i) / 8, y + (dy * i) / 8);
+    fire('pointermove', 11, x - 40 + (dx * i) / 8, y + (dy * i) / 8);
+    fire('pointermove', 12, x + 40 + (dx * i) / 8, y + (dy * i) / 8);
     await frame();
   }
-  fire('pointerup', 11, x + dx, y + dy);
+  fire('pointerup', 11, x - 40 + dx, y + dy);
+  fire('pointerup', 12, x + 40 + dx, y + dy);
   await frame();
 }
 
@@ -607,9 +610,208 @@ async function reconnect() {
   await inputPoints('重连后');
 }
 
+// ---------- 真实触摸 ----------
+
+type Finger = { id: number; x: number; y: number };
+type TouchStep = {
+  type: 'touchStart' | 'touchMove' | 'touchEnd';
+  touchPoints: Finger[];
+  wait?: number;
+};
+/** start/move 传还按着的全部手指；end 传要抬起的那根，空数组是全部抬起 */
+async function touchSteps(steps: TouchStep[]) {
+  await fetch('/__touch', { method: 'POST', body: JSON.stringify(steps) });
+  await frame();
+}
+const touch = (type: TouchStep['type'], touchPoints: Finger[]) =>
+  touchSteps([{ type, touchPoints }]);
+const pair = (x: number, y: number, d: number): Finger[] => [
+  { id: 1, x: x - d / 2, y },
+  { id: 2, x: x + d / 2, y },
+];
+
+async function twoFingers(
+  from: { x: number; y: number; d: number },
+  to: { x: number; y: number; d: number }
+) {
+  await touch('touchStart', pair(from.x, from.y, from.d));
+  for (let i = 1; i <= 8; i++) {
+    const at = (a: number, b: number) => a + ((b - a) * i) / 8;
+    await touch('touchMove', pair(at(from.x, to.x), at(from.y, to.y), at(from.d, to.d)));
+  }
+  await touch('touchEnd', []);
+  await sleep(60);
+}
+
+async function oneFinger(from: Finger, dx: number, dy: number, hold = 0) {
+  await touch('touchStart', [from]);
+  await sleep(hold);
+  for (let i = 1; i <= 8 && (dx || dy); i++) {
+    await touch('touchMove', [{ ...from, x: from.x + (dx * i) / 8, y: from.y + (dy * i) / 8 }]);
+  }
+  await sleep(150);
+  await touch('touchEnd', []);
+  await sleep(500);
+}
+
+type InputMode = '触屏滚动' | '经典拖动' | '触控板';
+async function setInputMode(m: InputMode) {
+  const on = (name: string) => q(name)?.className.includes('bg-sky-500');
+  if (on('screen-trackpad-toggle') !== (m === '触控板'))
+    q<HTMLButtonElement>('screen-trackpad-toggle')?.click();
+  await frame();
+  if (m !== '触控板' && on('screen-touch-scroll-toggle') !== (m === '触屏滚动'))
+    q<HTMLButtonElement>('screen-touch-scroll-toggle')?.click();
+  await frame();
+}
+
+const same = (a: Box, b: Box) =>
+  near(a.l, b.l) && near(a.t, b.t) && near(a.w, b.w) && near(a.h, b.h);
+const sent = () => [...new Set(inputs.map((c) => c.kind))].join('+') || '无';
+
+async function gestures() {
+  const s = stage();
+  const cx = s.l + s.w / 2;
+  const cy = s.t + s.h / 2;
+  const finger = { id: 1, x: cx, y: cy };
+  const singles: [string, () => Promise<void>][] = [
+    ['轻点', () => oneFinger(finger, 0, 0)],
+    ['滑动', () => oneFinger(finger, 40, 60)],
+    ['长按', () => oneFinger(finger, 0, 0, 600)],
+    ['长按后拖', () => oneFinger(finger, 40, 60, 600)],
+  ];
+  const playSingles = async () => {
+    const out: string[] = [];
+    for (const [, play] of singles) {
+      inputs.length = 0;
+      await play();
+      out.push(sent());
+    }
+    return out;
+  };
+
+  for (const m of ['触屏滚动', '经典拖动', '触控板'] as const) {
+    await setInputMode(m);
+    const base = media();
+    const atFit = await playSingles();
+    inputs.length = 0;
+
+    await twoFingers({ x: cx, y: cy, d: 60 }, { x: cx, y: cy, d: 180 });
+    const zoomed = media();
+    check(`${m} 捏合到 3×`, near(zoomed.w, base.w * 3, 2), fmt(zoomed));
+
+    await twoFingers({ x: cx, y: cy, d: 100 }, { x: cx + 50, y: cy + 30, d: 100 });
+    const panned = media();
+    check(
+      `${m} 双指平移跟手`,
+      same(panned, { ...zoomed, l: zoomed.l + 50, t: Math.min(zoomed.t + 30, s.t) }),
+      `${fmt(zoomed)} → ${fmt(panned)}`
+    );
+    if (m === '触屏滚动') await shot('pan');
+
+    // 边捏边移：起始中点下的内容一直在两指中点下
+    await twoFingers({ x: cx, y: cy, d: 120 }, { x: cx - 30, y: cy, d: 150 });
+    const mixed = media();
+    const under = mixed.l + ((cx - panned.l) / panned.w) * mixed.w;
+    check(
+      `${m} 边捏边移中点跟手`,
+      near(mixed.w, panned.w * 1.25, 2) && near(under, cx - 30, 1.5),
+      `中点偏差 ${(under - cx + 30).toFixed(2)}px ${fmt(mixed)}`
+    );
+
+    await twoFingers({ x: cx, y: cy, d: 100 }, { x: cx + 3000, y: cy + 3000, d: 100 });
+    check(`${m} 拖过头不露黑边`, boundsOk(s, media()), fmt(media()));
+
+    // 第一根已经滑了 30px，第二根才落下；之后先抬一根，剩下那根继续滑
+    const downAt: number[] = [];
+    const onDown = (ev: PointerEvent) => downAt.push(ev.timeStamp);
+    addEventListener('pointerdown', onDown, true);
+    const y = cy - 30;
+    const late = { id: 2, x: cx + 100, y };
+    await touchSteps([
+      { type: 'touchStart', touchPoints: [finger] },
+      { type: 'touchMove', touchPoints: [{ ...finger, y: cy - 15 }], wait: 20 },
+      { type: 'touchMove', touchPoints: [{ ...finger, y }], wait: 20 },
+      { type: 'touchStart', touchPoints: [{ ...finger, y }, late], wait: 20 },
+    ]);
+    removeEventListener('pointerdown', onDown, true);
+    const gap = Math.round(downAt[1] - downAt[0]);
+    await touch('touchMove', [
+      { ...finger, x: cx - 40, y },
+      { ...late, x: cx + 60 },
+    ]);
+    await touch('touchEnd', [{ ...late, x: cx + 60 }]);
+    const held = media();
+    for (let i = 1; i <= 5; i++)
+      await touch('touchMove', [{ ...finger, x: cx - 40 - i * 15, y: cy - 30 - i * 15 }]);
+    await sleep(600);
+    await touch('touchEnd', []);
+    await sleep(500);
+    check(`${m} 剩下一根手指时画面不动`, same(held, media()), fmt(media()));
+    check(
+      `${m} 双指手势不向电脑发输入`,
+      inputs.length === 0 && downAt.length === 2,
+      `发出 ${sent()}，第二根晚 ${gap}ms`
+    );
+
+    const before = media();
+    const zoomedKinds = await playSingles();
+    check(
+      `${m} 放大后单指与未放大时一致`,
+      zoomedKinds.join() === atFit.join() && !zoomedKinds.includes('无'),
+      singles.map(([n], i) => `${n}=${zoomedKinds[i]}/${atFit[i]}`).join(' ')
+    );
+    check(`${m} 单指不移动画面`, same(before, media()), fmt(media()));
+
+    if (m !== '触控板') {
+      const off = (fx: number, fy: number, x: number, y: number) =>
+        Math.hypot(before.l + fx * before.w - x, before.t + fy * before.h - y);
+      inputs.length = 0;
+      await oneFinger({ id: 1, x: cx - 60, y: cy + 40 }, 0, 0);
+      const tap = inputs.find((c) => c.kind === 'tap');
+      const tapOff = tap?.kind === 'tap' ? off(tap.fx, tap.fy, cx - 60, cy + 40) : 999;
+      check(`${m} 平移后点击落点`, tapOff <= 1, `偏差 ${tapOff.toFixed(2)}px`);
+      inputs.length = 0;
+      await oneFinger(finger, 70, 40, m === '触屏滚动' ? 600 : 0);
+      const drag = inputs.find((c) => c.kind === 'drag');
+      const dragOff =
+        drag?.kind === 'drag'
+          ? Math.max(
+              off(drag.fromFx, drag.fromFy, cx, cy),
+              off(drag.toFx, drag.toFy, cx + 70, cy + 40)
+            )
+          : 999;
+      check(`${m} 平移后拖动落点`, dragOff <= 1, `偏差 ${dragOff.toFixed(2)}px`);
+    }
+    await resetByBadge(m, base);
+  }
+
+  await setInputMode('经典拖动');
+  for (const scale of ['fill', 'original'] as const) {
+    await setScale(scale);
+    const before = media();
+    inputs.length = 0;
+    await oneFinger(finger, -40, 0);
+    check(`${scale} 单指穿透且画面不动`, sent() === 'drag' && same(before, media()), sent());
+    inputs.length = 0;
+    await twoFingers({ x: cx, y: cy, d: 100 }, { x: cx - 40, y: cy - 20, d: 100 });
+    const after = media();
+    const wantL = before.w > s.w + 1 ? before.l - 40 : before.l;
+    const wantT = before.h > s.h + 1 ? before.t - 20 : before.t;
+    check(
+      `${scale} 双指平移且不发输入`,
+      same(after, { ...before, l: wantL, t: wantT }) && inputs.length === 0,
+      `${fmt(before)} → ${fmt(after)} 发出 ${sent()}`
+    );
+  }
+  await setInputMode('触屏滚动');
+  await setScale('fit');
+}
+
 async function suite() {
   await until(() => mode() === transport, `mode ${transport}`);
   await settleSource();
+  if (params.has('touch') && (!only || only === 'gestures')) await gestures();
   for (const id of ['display:1', 'window:7'] as const) {
     for (const m of ['fit', 'fill', 'original'] as const) {
       if (only && only !== `${id}/${m}`) continue;
