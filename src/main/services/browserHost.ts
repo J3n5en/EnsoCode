@@ -17,6 +17,14 @@ import { parseDesignBinding, sanitizeUiElementPayload } from '@shared/browser/de
 import { assertDevtoolsIdle } from '@shared/browser/devtools';
 import { pickFaviconUrl } from '@shared/browser/favicon';
 import {
+  type BrowserLiveInputAction,
+  type BrowserLiveInputResult,
+  type BrowserLiveTabSummary,
+  mapDomKeyToElectronKeyCode,
+  normalizedToViewportPoint,
+  toElectronModifiers,
+} from '@shared/browser/liveStream';
+import {
   DESIGN_MODE_BINDING,
   PAGE_COMPONENT_PROBE_SCRIPT,
   PAGE_DESIGN_MODE_COMPOSE_SCRIPT,
@@ -69,6 +77,7 @@ import { getWorkbenchView, raiseWindowCover } from '../windows/createAppWindow';
 import { pinnedWorkbenchBounds } from '../windows/win32Restore';
 import { assertBrowserUrl, resolveLocalCwdForBrowser } from './browserFileRoot';
 import { isBrowserPartition, partitionName } from './browserPartition';
+import type { BrowserLiveHostAdapter, BrowserLiveTabTarget } from './browserScreencast';
 import {
   BROWSER_TAB_CLOSED_NOTICE,
   BROWSER_TAKEOVER_NOTICE,
@@ -268,7 +277,7 @@ const CLAIMING_OPS = new Set<BrowserOp>([
 
 const USER_INPUT = new Set(['mouseDown', 'rawKeyDown', 'keyDown']);
 
-export class BrowserHost {
+export class BrowserHost implements BrowserLiveHostAdapter {
   private readonly tabs = new Map<string, Tab>();
   private readonly currentBySession = new Map<string, string>();
   private readonly tabClaims = new BrowserTabClaims({
@@ -306,6 +315,12 @@ export class BrowserHost {
   private readonly revealListeners = new Set<(sessionId: string, tabId: string) => void>();
   private readonly closeListeners = new Set<(sessionId: string, tabId: string) => void>();
   private readonly designListeners = new Set<(event: BrowserDesignModeEvent) => void>();
+  private readonly tabDestroyedListeners = new Set<(tabId: string) => void>();
+  private readonly devToolsChangedListeners = new Set<(tabId: string, open: boolean) => void>();
+  private readonly liveStateListeners = new Set<
+    (tabId: string, summary: BrowserLiveTabSummary) => void
+  >();
+  private readonly liveStreamTabs = new Set<string>();
   /** renderer 还没报矩形前先不关 tab，避免回合结束跑赢面板挂载 */
   private readonly pendingReveal = new Set<string>();
   /** 用户见过的 tab：切走 Terminal / 重启后仍恢复 */
@@ -342,6 +357,256 @@ export class BrowserHost {
   onDesignMode(listener: (event: BrowserDesignModeEvent) => void): () => void {
     this.designListeners.add(listener);
     return () => this.designListeners.delete(listener);
+  }
+
+  onTabDestroyed(listener: (tabId: string) => void): () => void {
+    this.tabDestroyedListeners.add(listener);
+    return () => this.tabDestroyedListeners.delete(listener);
+  }
+
+  onDevToolsChanged(listener: (tabId: string, open: boolean) => void): () => void {
+    this.devToolsChangedListeners.add(listener);
+    return () => this.devToolsChangedListeners.delete(listener);
+  }
+
+  onStateChanged(listener: (tabId: string, summary: BrowserLiveTabSummary) => void): () => void {
+    this.liveStateListeners.add(listener);
+    return () => this.liveStateListeners.delete(listener);
+  }
+
+  private liveSummaryOf(tab: Tab): BrowserLiveTabSummary {
+    const state = this.stateOf(tab);
+    return {
+      tabId: tab.id,
+      conversationId: tab.ownerSessionId,
+      url: state.url,
+      title: state.title,
+      loading: state.loading,
+      canGoBack: state.canGoBack,
+      canGoForward: state.canGoForward,
+      locked: state.locked,
+      devtoolsOpen: state.devtoolsOpen,
+      claimedBy: state.holder,
+      active: this.currentBySession.get(tab.ownerSessionId) === tab.id,
+    };
+  }
+
+  listLiveTabs(conversationId?: string): BrowserLiveTabSummary[] {
+    const list = conversationId
+      ? this.tabsForSession(conversationId)
+      : [...this.tabs.values()].sort((a, b) => a.createdAt - b.createdAt);
+    return list
+      .filter((tab) => !tab.view.webContents.isDestroyed())
+      .map((tab) => this.liveSummaryOf(tab));
+  }
+
+  async ensureLiveTab(
+    tabId: string,
+    conversationId?: string
+  ): Promise<BrowserLiveTabTarget | null> {
+    let tab = this.tabs.get(tabId);
+    if (!tab) {
+      this.loadPersisted();
+      if (this.persisted[tabId]) {
+        await this.restoreTab(tabId, conversationId);
+        tab = this.tabs.get(tabId);
+      } else if (conversationId) {
+        tab = this.createTab(conversationId, tabId);
+        this.userTabs.add(tabId);
+      }
+    }
+    if (!tab || tab.view.webContents.isDestroyed()) return null;
+    const targetTab = tab;
+    const contents = targetTab.view.webContents;
+    return {
+      tabId: targetTab.id,
+      conversationId: targetTab.ownerSessionId,
+      debugger: contents.debugger,
+      isReady: () => targetTab.ready,
+      isDestroyed: () => contents.isDestroyed(),
+      isDevToolsOpen: () => targetTab.devtoolsOpen,
+      getSummary: () => this.liveSummaryOf(targetTab),
+      getViewportSize: () => {
+        const bounds = targetTab.view.getBounds();
+        return bounds.width > 0 && bounds.height > 0
+          ? { width: bounds.width, height: bounds.height }
+          : { ...HEADLESS_BOUNDS };
+      },
+      onReady: (listener) => {
+        if (targetTab.ready) {
+          listener();
+          return () => {};
+        }
+        const onDomReady = () => listener();
+        contents.once('dom-ready', onDomReady);
+        return () => contents.removeListener('dom-ready', onDomReady);
+      },
+    };
+  }
+
+  setLiveStreamActive(tabId: string, active: boolean): void {
+    if (active) {
+      this.liveStreamTabs.add(tabId);
+      this.touch(tabId);
+    } else {
+      this.liveStreamTabs.delete(tabId);
+    }
+    const tab = this.tabs.get(tabId);
+    if (!tab) return;
+    this.syncBackgroundThrottling(tab);
+    if (active && this.shown?.tabId !== tab.id && !tab.devtoolsOpen && tab.ready) {
+      for (const cmd of hiddenTabCdpCommands()) void this.cdp(tab, cmd.method, cmd.params);
+    }
+  }
+
+  async dispatchLiveInput(
+    tabId: string,
+    conversationId: string | undefined,
+    action: BrowserLiveInputAction,
+    frameViewport?: { width: number; height: number }
+  ): Promise<BrowserLiveInputResult> {
+    if (action.kind === 'navigate') {
+      const existing = this.tabs.get(tabId);
+      const ownerSessionId = existing?.ownerSessionId ?? conversationId;
+      if (!ownerSessionId) return { ok: false, error: 'Conversation id is required to navigate.' };
+      try {
+        await this.userNavigate(tabId, ownerSessionId, action.url);
+        const tab = this.tabs.get(tabId);
+        return { ok: true, ...(tab ? { state: this.liveSummaryOf(tab) } : {}) };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      }
+    }
+
+    const tab = this.tabs.get(tabId);
+    if (!tab || tab.view.webContents.isDestroyed()) {
+      return { ok: false, error: 'Browser tab is not open.' };
+    }
+    this.touch(tab.id);
+
+    switch (action.kind) {
+      case 'back':
+        this.goBack(tab.id);
+        return { ok: true, state: this.liveSummaryOf(tab) };
+      case 'forward':
+        this.goForward(tab.id);
+        return { ok: true, state: this.liveSummaryOf(tab) };
+      case 'reload':
+        this.reload(tab.id);
+        return { ok: true, state: this.liveSummaryOf(tab) };
+      case 'takeover':
+        this.tabClaims.userTookOver(tab.id);
+        if (tab.locked) await this.setLocked(tab.ownerSessionId, false);
+        this.emitState(tab.ownerSessionId, tab.id);
+        return { ok: true, state: this.liveSummaryOf(tab) };
+      case 'release':
+        this.emitState(tab.ownerSessionId, tab.id);
+        return { ok: true, state: this.liveSummaryOf(tab) };
+      case 'tap':
+      case 'doubleTap':
+      case 'scroll':
+      case 'type':
+      case 'key':
+        break;
+      default: {
+        const _exhaustive: never = action;
+        return { ok: false, error: `Unsupported action: ${String(_exhaustive)}` };
+      }
+    }
+
+    if (tab.locked) {
+      return { ok: false, error: 'Browser tab is locked by Enso. Take control first.' };
+    }
+
+    this.tabClaims.userTookOver(tab.id);
+    const contents = tab.view.webContents;
+    const bounds = tab.view.getBounds();
+    const viewport =
+      bounds.width > 0 && bounds.height > 0
+        ? { width: bounds.width, height: bounds.height }
+        : frameViewport && frameViewport.width > 0 && frameViewport.height > 0
+          ? frameViewport
+          : HEADLESS_BOUNDS;
+
+    try {
+      switch (action.kind) {
+        case 'tap': {
+          const { x, y } = normalizedToViewportPoint(
+            action.fx,
+            action.fy,
+            viewport.width,
+            viewport.height
+          );
+          contents.focus?.();
+          contents.sendInputEvent({ type: 'mouseMove', x, y });
+          contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+          break;
+        }
+        case 'doubleTap': {
+          const { x, y } = normalizedToViewportPoint(
+            action.fx,
+            action.fy,
+            viewport.width,
+            viewport.height
+          );
+          contents.focus?.();
+          contents.sendInputEvent({ type: 'mouseMove', x, y });
+          contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+          contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 1 });
+          contents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 2 });
+          contents.sendInputEvent({ type: 'mouseUp', x, y, button: 'left', clickCount: 2 });
+          break;
+        }
+        case 'scroll': {
+          const { x, y } = normalizedToViewportPoint(
+            action.fx,
+            action.fy,
+            viewport.width,
+            viewport.height
+          );
+          contents.sendInputEvent({
+            type: 'mouseWheel',
+            x,
+            y,
+            deltaX: Math.round(-action.dx),
+            deltaY: Math.round(-action.dy),
+            canScroll: true,
+          });
+          break;
+        }
+        case 'type': {
+          contents.focus?.();
+          if (typeof contents.insertText === 'function') {
+            await contents.insertText(action.text);
+          } else {
+            for (const ch of action.text) {
+              contents.sendInputEvent({ type: 'char', keyCode: ch });
+            }
+          }
+          break;
+        }
+        case 'key': {
+          contents.focus?.();
+          const keyCode = mapDomKeyToElectronKeyCode(action.key);
+          const modifiers = toElectronModifiers(action.modifiers);
+          contents.sendInputEvent({ type: 'keyDown', keyCode, modifiers });
+          if (
+            action.key.length === 1 &&
+            !action.modifiers?.ctrl &&
+            !action.modifiers?.meta &&
+            !action.modifiers?.alt
+          ) {
+            contents.sendInputEvent({ type: 'char', keyCode: action.key, modifiers });
+          }
+          contents.sendInputEvent({ type: 'keyUp', keyCode, modifiers });
+          break;
+        }
+      }
+      return { ok: true, state: this.liveSummaryOf(tab) };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   private requestReveal(sessionId: string, tabId?: string): void {
@@ -389,6 +654,10 @@ export class BrowserHost {
     }
     if (tab && state.url.startsWith('file:')) this.forgetTab(tab.id);
     for (const listener of this.stateListeners) listener(sessionId, tab?.id ?? '', state);
+    if (tab && this.liveStateListeners.size > 0) {
+      const summary = this.liveSummaryOf(tab);
+      for (const listener of this.liveStateListeners) listener(tab.id, summary);
+    }
   }
 
   /** 渲染层：某个 dock tab 可见时报矩形；null = 该 tab 隐藏 */
@@ -437,6 +706,7 @@ export class BrowserHost {
     if (!tab) return EMPTY_STATE;
     if (open && tab.designMode) void this.setDesignMode(tabId, false);
     tab.devtoolsOpen = open;
+    for (const listener of this.devToolsChangedListeners) listener(tab.id, open);
     if (open) {
       this.detachDebugger(tab);
       this.ensureDevTools(tab);
@@ -578,7 +848,11 @@ export class BrowserHost {
   private syncBackgroundThrottling(tab: Tab): void {
     const contents = tab.view.webContents;
     if (contents.isDestroyed()) return;
-    const agentActive = tab.locked || Boolean(this.tabClaims.holder(tab.id)) || tab.activeOps > 0;
+    const agentActive =
+      tab.locked ||
+      Boolean(this.tabClaims.holder(tab.id)) ||
+      tab.activeOps > 0 ||
+      this.liveStreamTabs.has(tab.id);
     contents.setBackgroundThrottling?.(!agentActive);
   }
 
@@ -1897,7 +2171,9 @@ export class BrowserHost {
       this.tabs.delete(id);
       this.lastSeen.delete(id);
       this.userTabs.delete(id);
+      this.liveStreamTabs.delete(id);
       this.tabClaims.closeTab(id);
+      for (const listener of this.tabDestroyedListeners) listener(id);
       if (this.currentBySession.get(sessionId) === id) this.currentBySession.delete(sessionId);
       this.emitState(sessionId, id);
       if (this.tabs.size === 0) this.scheduleEmptyCacheClear();
@@ -1924,6 +2200,7 @@ export class BrowserHost {
           !tab.locked &&
           tab.id !== this.shown?.tabId &&
           !this.userTabs.has(tab.id) &&
+          !this.liveStreamTabs.has(tab.id) &&
           !this.tabClaims.holder(tab.id)
       )
       .sort((a, b) => a.createdAt - b.createdAt)[0];
@@ -1949,7 +2226,9 @@ export class BrowserHost {
   private async destroyTab(tab: Tab, opts?: { keepPersist?: boolean }): Promise<void> {
     this.tabs.delete(tab.id);
     this.lastSeen.delete(tab.id);
+    this.liveStreamTabs.delete(tab.id);
     this.tabClaims.closeTab(tab.id);
+    for (const listener of this.tabDestroyedListeners) listener(tab.id);
     if (this.currentBySession.get(tab.ownerSessionId) === tab.id) {
       this.currentBySession.delete(tab.ownerSessionId);
     }
@@ -2049,7 +2328,14 @@ export class BrowserHost {
   private async hibernateIdleTabs(): Promise<void> {
     const now = Date.now();
     for (const tab of [...this.tabs.values()]) {
-      if (tab.locked || tab.id === this.shown?.tabId || this.tabClaims.holder(tab.id)) continue;
+      if (
+        tab.locked ||
+        tab.id === this.shown?.tabId ||
+        this.liveStreamTabs.has(tab.id) ||
+        this.tabClaims.holder(tab.id)
+      ) {
+        continue;
+      }
       const seen = this.lastSeen.get(tab.id) ?? tab.createdAt;
       if (now - seen < IDLE_MS) continue;
       const state = this.stateOf(tab);

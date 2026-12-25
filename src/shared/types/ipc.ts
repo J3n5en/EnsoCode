@@ -635,6 +635,20 @@ export const IPC_CHANNELS = {
   BROWSER_READ_DESIGN_CSS: 'browser:read-design-css',
   /** renderer → main:实时预览 queue / draft 槽位的 CSS 修改 */
   BROWSER_PREVIEW_DESIGN_CSS: 'browser:preview-design-css',
+  /** renderer → main:订阅内嵌浏览器实时截屏流（远端可用） */
+  BROWSER_LIVE_SUBSCRIBE: 'browser:live-subscribe',
+  /** renderer → main:取消订阅内嵌浏览器实时流 */
+  BROWSER_LIVE_UNSUBSCRIBE: 'browser:live-unsubscribe',
+  /** renderer → main:确认已消费实时流帧（背压与 CDP screencastFrameAck） */
+  BROWSER_LIVE_ACK: 'browser:live-ack',
+  /** renderer → main:远端归一化坐标交互与接管控制 */
+  BROWSER_LIVE_INPUT: 'browser:live-input',
+  /** renderer → main:列出宿主当前可流式查看的浏览器标签 */
+  BROWSER_LIVE_LIST_TABS: 'browser:live-list-tabs',
+  /** main → renderer:推送实时浏览器画面帧 */
+  BROWSER_LIVE_FRAME: 'browser:live-frame',
+  /** main → renderer:推送实时流状态/停止事件 */
+  BROWSER_LIVE_STATUS: 'browser:live-status',
 
   // 自动更新
   COMPUTER_CAPABILITIES: 'computer:capabilities',

@@ -3,6 +3,16 @@ import type { AppIconResult, AppIconState } from '@shared/appIcon';
 import type { AppLogEntry, LogExportResult, LogSummaryLevel } from '@shared/appLog';
 import type { BotTemplateLibrary } from '@shared/bots/templateLibrary';
 import type {
+  BrowserLiveAckRequest,
+  BrowserLiveFrame,
+  BrowserLiveInputRequest,
+  BrowserLiveInputResult,
+  BrowserLiveStatusEvent,
+  BrowserLiveSubscribeRequest,
+  BrowserLiveSubscribeResult,
+  BrowserLiveTabSummary,
+} from '@shared/browser/liveStream';
+import type {
   BtwAbortRequest,
   BtwDisposeRequest,
   BtwPromptRequest,
@@ -2558,6 +2568,29 @@ const electronAPI = {
       const listener = (_: unknown, event: BrowserDesignModeEvent) => callback(event);
       ipcRenderer.on(IPC_CHANNELS.BROWSER_DESIGN_MODE_EVENT, listener);
       return () => ipcRenderer.removeListener(IPC_CHANNELS.BROWSER_DESIGN_MODE_EVENT, listener);
+    },
+    live: {
+      subscribe: (request: BrowserLiveSubscribeRequest): Promise<BrowserLiveSubscribeResult> =>
+        ipcRenderer.invoke(IPC_CHANNELS.BROWSER_LIVE_SUBSCRIBE, request),
+      unsubscribe: (tabId: string): Promise<void> =>
+        ipcRenderer.invoke(IPC_CHANNELS.BROWSER_LIVE_UNSUBSCRIBE, tabId),
+      ack: (request: BrowserLiveAckRequest): void => {
+        ipcRenderer.send(IPC_CHANNELS.BROWSER_LIVE_ACK, request);
+      },
+      input: (request: BrowserLiveInputRequest): Promise<BrowserLiveInputResult> =>
+        ipcRenderer.invoke(IPC_CHANNELS.BROWSER_LIVE_INPUT, request),
+      listTabs: (conversationId?: string): Promise<BrowserLiveTabSummary[]> =>
+        ipcRenderer.invoke(IPC_CHANNELS.BROWSER_LIVE_LIST_TABS, conversationId),
+      onFrame: (callback: (frame: BrowserLiveFrame) => void): (() => void) => {
+        const listener = (_: unknown, frame: BrowserLiveFrame) => callback(frame);
+        ipcRenderer.on(IPC_CHANNELS.BROWSER_LIVE_FRAME, listener);
+        return () => ipcRenderer.removeListener(IPC_CHANNELS.BROWSER_LIVE_FRAME, listener);
+      },
+      onStatus: (callback: (event: BrowserLiveStatusEvent) => void): (() => void) => {
+        const listener = (_: unknown, event: BrowserLiveStatusEvent) => callback(event);
+        ipcRenderer.on(IPC_CHANNELS.BROWSER_LIVE_STATUS, listener);
+        return () => ipcRenderer.removeListener(IPC_CHANNELS.BROWSER_LIVE_STATUS, listener);
+      },
     },
   },
 
