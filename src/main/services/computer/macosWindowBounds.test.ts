@@ -1,8 +1,15 @@
 import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { promisify } from 'node:util';
 import type { ComputerWindowInfo } from '@shared/computer/types';
 import { describe, expect, it, vi } from 'vitest';
-import { createMacosWindowBoundsSetter, PICK_WINDOW_HANDLER } from './macosWindowBounds';
+import {
+  createMacosWindowBoundsSetter,
+  PICK_WINDOW_HANDLER,
+  SET_BOUNDS_SCRIPT,
+} from './macosWindowBounds';
 
 const TARGET = { x: 1440, y: 25, width: 430, height: 900 };
 const finder: ComputerWindowInfo = {
@@ -56,6 +63,18 @@ describe.skipIf(process.platform !== 'darwin')('window picking script', () => {
     ]);
     return Number(stdout.trim());
   };
+
+  it('compiles the script that moves the window', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'window-bounds-'));
+    try {
+      await promisify(execFile)('/usr/bin/osacompile', [
+        ...['-o', path.join(dir, 'set.scpt')],
+        ...['-e', SET_BOUNDS_SCRIPT],
+      ]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
 
   it('picks the window at the live position, not another one with the same title', async () => {
     expect(

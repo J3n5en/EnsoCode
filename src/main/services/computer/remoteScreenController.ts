@@ -82,6 +82,7 @@ interface ActiveSession {
 export class RemoteScreenController {
   private active: ActiveSession | null = null;
   private driver: CaptureDriver | null = null;
+  private closingVirtualDisplay: Promise<void> | null = null;
   private bannerPassthroughDepth = 0;
   private bannerRestoreTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly idleTimeoutMs: number;
@@ -801,6 +802,24 @@ export class RemoteScreenController {
     }
   }
 
+  /** 撤屏还没完成时非空：应用退出要等它，窗口才来得及归位 */
+  get virtualDisplayClosing(): Promise<void> | null {
+    return this.closingVirtualDisplay;
+  }
+
+  private releaseVirtualDisplay(): Promise<void> {
+    const vd = this.deps.virtualDisplay;
+    if (!vd) return Promise.resolve();
+    const closing: Promise<void> = vd
+      .teardown()
+      .catch(() => undefined)
+      .then(() => {
+        if (this.closingVirtualDisplay === closing) this.closingVirtualDisplay = null;
+      });
+    this.closingVirtualDisplay = closing;
+    return closing;
+  }
+
   async recoverVirtualDisplay(): Promise<void> {
     await this.deps.virtualDisplay?.recoverOnStartup().catch(() => undefined);
   }
@@ -828,6 +847,8 @@ export class RemoteScreenController {
 
     const switched = await this.switchSource(viewerId, sessionId, created.sourceId);
     if (!switched.ok) {
+      // 会话已换人时，撤屏由旧会话的收尾负责；这里再撤会撤掉新会话的屏
+      if (this.active === session) await this.releaseVirtualDisplay();
       return { ok: false, error: switched.error };
     }
     return {
@@ -853,7 +874,7 @@ export class RemoteScreenController {
     if (vdSourceId && session.source.id === vdSourceId) {
       await this.switchSource(viewerId, sessionId, 'primary').catch(() => undefined);
     }
-    await vd.teardown();
+    await this.releaseVirtualDisplay();
     return { ok: true };
   }
 
@@ -871,8 +892,7 @@ export class RemoteScreenController {
       return { ok: false, error: 'Remote screen control is disabled.' };
     }
     const vd = this.deps.virtualDisplay;
-    const state = vd?.getState();
-    if (!vd || !state?.active || state.displayId === null) {
+    if (!vd?.getState().active) {
       return { ok: false, error: 'No active virtual display.' };
     }
     const rawWinId = sourceId.replace(/^window:/, '');
@@ -890,22 +910,13 @@ export class RemoteScreenController {
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : 'Sensitive target' };
     }
-    const displays = await backend.displays().catch(() => []);
-    const display = displays.find((d) => d.id === String(state.displayId));
-    const bounds: SourceRect = display
-      ? {
-          x: Math.round(display.x),
-          y: Math.round(display.y),
-          width: Math.round(display.width),
-          height: Math.round(display.height),
-        }
-      : {
-          x: 0,
-          y: 0,
-          width: state.spec?.logicalWidth ?? 430,
-          height: state.spec?.logicalHeight ?? 932,
-        };
-    const moved = await vd.moveWindowToVirtual(rawWinId, bounds);
+    // 窗口上的应用名是本地化的，敏感应用要再按 bundle id 认一次
+    const owner = await backend.appForTarget?.(rawWinId).catch(() => null);
+    const blocked = owner ? matchSensitiveTarget(owner) : null;
+    if (owner && blocked) {
+      return { ok: false, error: `Blocked moving ${owner.name}: ${blocked.reason}` };
+    }
+    const moved = await vd.moveWindowToVirtual(rawWinId);
     return moved.ok ? { ok: true } : { ok: false, error: moved.error };
   }
 
@@ -939,7 +950,7 @@ export class RemoteScreenController {
     if (this.active) {
       this.teardownActive('host-disconnected', undefined, false);
     }
-    void this.deps.virtualDisplay?.teardown().catch(() => undefined);
+    void this.releaseVirtualDisplay();
     this.driver?.dispose();
     this.driver = null;
     this.deps.banner.dispose();
@@ -978,7 +989,7 @@ export class RemoteScreenController {
     this.driver?.stop();
     this.deps.banner.hide();
     this.deps.releaseForegroundLease(session.leaseOwner);
-    void this.deps.virtualDisplay?.teardown().catch(() => undefined);
+    void this.releaseVirtualDisplay();
     if (notifyClient) {
       session.sink.sendEvent({
         kind: 'stopped',

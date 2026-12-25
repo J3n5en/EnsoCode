@@ -63,6 +63,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { Z_INDEX } from '@/lib/z-index';
@@ -242,6 +243,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [freezeStatus, setFreezeStatus] = useState<FreezeWatchStatus>('healthy');
   const [systemPipActive, setSystemPipActive] = useState(false);
   const [virtualDisplaySourceId, setVirtualDisplaySourceId] = useState<string | null>(null);
+  const virtualDisplaySourceIdRef = useRef<string | null>(null);
+  virtualDisplaySourceIdRef.current = virtualDisplaySourceId;
   const [virtualDisplayBusy, setVirtualDisplayBusy] = useState(false);
   const [modifiers, setModifiers] = useState<RemoteScreenModifier[]>([]);
   const [tapFeedback, setTapFeedback] = useState<TapFeedback | null>(null);
@@ -626,6 +629,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       setFreezeStatus('healthy');
       teardownPeer(false);
 
+      // 专属虚拟屏随旧会话一起撤掉，重连时不能再选它
+      const goneSourceId = virtualDisplaySourceIdRef.current;
+      if (goneSourceId && prevDisplayIdRef.current === goneSourceId) {
+        prevDisplayIdRef.current = null;
+      }
+      const wantedSourceId = requestedSourceId ?? activeSourceIdRef.current ?? 'primary';
+      const sourceId = wantedSourceId === goneSourceId ? 'primary' : wantedSourceId;
+
       if (sessionIdRef.current) {
         const prev = sessionIdRef.current;
         sessionIdRef.current = null;
@@ -671,7 +682,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             : { maxWidth: q.maxWidth, maxHeight: q.maxHeight };
 
         const res = await api.start({
-          sourceId: requestedSourceId ?? activeSourceIdRef.current ?? 'primary',
+          sourceId,
           maxWidth: initialBudget.maxWidth,
           maxHeight: initialBudget.maxHeight,
           fps: q.fps,
@@ -1168,13 +1179,19 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     const sid = sessionIdRef.current;
     if (!sid || !api || virtualDisplayBusy) return;
     setVirtualDisplayBusy(true);
+    const reportFailure = (error?: string) =>
+      addToast({ type: 'error', title: t('Dedicated virtual screen'), description: error });
     try {
       if (virtualDisplaySourceId) {
         const res = await api.destroyVirtualDisplay?.(sid);
-        if (res?.ok && mountedRef.current) {
-          setVirtualDisplaySourceId(null);
-          void refreshSources();
+        if (!mountedRef.current) return;
+        if (!res?.ok) {
+          reportFailure(res?.error);
+          return;
         }
+        if (prevDisplayIdRef.current === virtualDisplaySourceId) prevDisplayIdRef.current = null;
+        setVirtualDisplaySourceId(null);
+        void refreshSources();
         return;
       }
       const stageEl = stageRef.current;
@@ -1185,29 +1202,38 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         viewportHeight,
         dpr: window.devicePixelRatio || 1,
       });
-      if (res?.ok && mountedRef.current) {
-        setVirtualDisplaySourceId(res.sourceId);
-        setActiveSourceId(res.sourceId);
-        setFrameSize({ width: res.width, height: res.height });
-        setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
-        void refreshSources();
+      if (!mountedRef.current) return;
+      if (!res?.ok) {
+        reportFailure(res?.error);
+        return;
       }
+      setVirtualDisplaySourceId(res.sourceId);
+      setActiveSourceId(res.sourceId);
+      setFrameSize({ width: res.width, height: res.height });
+      setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+      void refreshSources();
+    } catch (err) {
+      if (mountedRef.current) reportFailure(err instanceof Error ? err.message : String(err));
     } finally {
       if (mountedRef.current) setVirtualDisplayBusy(false);
     }
-  }, [api, refreshSources, virtualDisplayBusy, virtualDisplaySourceId]);
+  }, [api, refreshSources, t, virtualDisplayBusy, virtualDisplaySourceId]);
 
   const handleMoveWindowToVirtual = useCallback(
     async (windowId: string) => {
       const sid = sessionIdRef.current;
       if (!sid || !api?.moveWindowToVirtualDisplay) return;
-      await api.moveWindowToVirtualDisplay(sid, windowId).catch(() => undefined);
-      if (mountedRef.current) {
-        setSwitcherOpen(false);
-        void refreshSources();
+      const res = await api
+        .moveWindowToVirtualDisplay(sid, windowId)
+        .catch((err) => ({ ok: false as const, error: String(err) }));
+      if (!mountedRef.current) return;
+      if (!res.ok) {
+        addToast({ type: 'error', title: t('Move to this screen'), description: res.error });
       }
+      setSwitcherOpen(false);
+      void refreshSources();
     },
-    [api, refreshSources]
+    [api, refreshSources, t]
   );
 
   const handleManualRefresh = useCallback(() => {
@@ -2298,7 +2324,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                         onClick={() => void handleMoveWindowToVirtual(win.id)}
                         className="shrink-0 rounded-md bg-sky-500/20 px-1.5 py-1 text-[10px] font-medium text-sky-200 hover:bg-sky-500/35"
                       >
-                        {t('Move here')}
+                        {t('Move to this screen')}
                       </button>
                     )}
                   </div>

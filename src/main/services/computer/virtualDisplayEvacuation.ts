@@ -36,6 +36,7 @@ export interface VirtualDisplayEvacuatorDeps {
   listWindows: () => Promise<readonly ComputerWindowInfo[]>;
   setWindowBounds: (windowId: string, rect: SourceRect) => Promise<boolean>;
   getPrimaryDisplayBounds: () => Promise<SourceRect>;
+  listDisplayBounds: () => Promise<readonly SourceRect[]>;
   readLedger: () => Promise<VirtualDisplayLedgerEntry[] | null>;
   writeLedger: (entries: readonly VirtualDisplayLedgerEntry[]) => Promise<void>;
   deleteLedger: () => Promise<void>;
@@ -44,7 +45,8 @@ export interface VirtualDisplayEvacuatorDeps {
 
 export interface VirtualDisplayEvacuator {
   recordAndMoveWindow(windowId: string, targetRect: SourceRect): Promise<MoveWindowToDisplayResult>;
-  evacuateDisplay(virtualDisplayBounds: SourceRect): Promise<EvacuateDisplayResult>;
+  /** Pass null when the virtual display bounds are unknown: only ledger windows are restored. */
+  evacuateDisplay(virtualDisplayBounds: SourceRect | null): Promise<EvacuateDisplayResult>;
   recoverStaleLedger(): Promise<RecoverLedgerResult>;
 }
 
@@ -116,11 +118,15 @@ export function parseVirtualDisplayLedgerJson(raw: string): VirtualDisplayLedger
   return entries;
 }
 
-export function createFileVirtualDisplayLedger(filePath: string): VirtualDisplayLedgerStore {
+export function createFileVirtualDisplayLedger(
+  location: string | (() => string)
+): VirtualDisplayLedgerStore {
+  // userData moves during startup, after this module is loaded, so callers may pass a getter.
+  const resolvePath = typeof location === 'string' ? () => location : location;
   return {
     async readLedger(): Promise<VirtualDisplayLedgerEntry[] | null> {
       try {
-        const raw = await readFile(filePath, 'utf8');
+        const raw = await readFile(resolvePath(), 'utf8');
         return parseVirtualDisplayLedgerJson(raw);
       } catch (err) {
         if ((err as NodeJS.ErrnoException).code === 'ENOENT') return null;
@@ -129,6 +135,7 @@ export function createFileVirtualDisplayLedger(filePath: string): VirtualDisplay
     },
 
     async writeLedger(entries: readonly VirtualDisplayLedgerEntry[]): Promise<void> {
+      const filePath = resolvePath();
       const dir = path.dirname(filePath);
       await mkdir(dir, { recursive: true });
       const payload: VirtualDisplayLedgerFile = { version: 1, entries: [...entries] };
@@ -143,7 +150,7 @@ export function createFileVirtualDisplayLedger(filePath: string): VirtualDisplay
     },
 
     async deleteLedger(): Promise<void> {
-      await rm(filePath, { force: true });
+      await rm(resolvePath(), { force: true });
     },
   };
 }
@@ -213,6 +220,39 @@ export function createVirtualDisplayEvacuator(
 ): VirtualDisplayEvacuator {
   const now = deps.now ?? Date.now;
 
+  const restoreEntries = async (
+    entries: readonly VirtualDisplayLedgerEntry[],
+    windows: readonly ComputerWindowInfo[],
+    displays: readonly SourceRect[],
+    primaryBounds: SourceRect
+  ) => {
+    const openById = new Map(windows.map((win) => [win.id, win]));
+    const restoredIds: string[] = [];
+    const skippedClosedIds: string[] = [];
+    const failed: VirtualDisplayLedgerEntry[] = [];
+    for (const entry of entries) {
+      // Window numbers are reused after a reboot, so the owning app must match too.
+      if (openById.get(entry.windowId)?.app !== entry.app) {
+        skippedClosedIds.push(entry.windowId);
+        continue;
+      }
+      const home =
+        displays.find((display) => isWindowCenterInsideRect(entry.originalRect, display)) ??
+        primaryBounds;
+      const res = await applyWindowBounds(
+        deps.setWindowBounds,
+        entry.windowId,
+        clampRectToDisplay(entry.originalRect, home)
+      );
+      if (res.ok) restoredIds.push(entry.windowId);
+      else failed.push(entry);
+    }
+    // Windows that could not be moved stay on record for the next teardown or startup.
+    if (failed.length > 0) await deps.writeLedger(failed);
+    else await deps.deleteLedger();
+    return { restoredIds, skippedClosedIds, failedIds: failed.map((entry) => entry.windowId) };
+  };
+
   return {
     async recordAndMoveWindow(
       windowId: string,
@@ -246,43 +286,32 @@ export function createVirtualDisplayEvacuator(
       return applyWindowBounds(deps.setWindowBounds, windowId, targetRect);
     },
 
-    async evacuateDisplay(virtualDisplayBounds: SourceRect): Promise<EvacuateDisplayResult> {
-      const [entries, windows, primaryBounds] = await Promise.all([
+    async evacuateDisplay(virtualDisplayBounds: SourceRect | null): Promise<EvacuateDisplayResult> {
+      const [entries, windows, primaryBounds, allDisplays] = await Promise.all([
         deps.readLedger(),
         deps.listWindows(),
         deps.getPrimaryDisplayBounds(),
+        deps.listDisplayBounds(),
       ]);
+      const displays = allDisplays.filter(
+        (display) => display.x !== virtualDisplayBounds?.x || display.y !== virtualDisplayBounds?.y
+      );
+      const tracked = entries ?? [];
+      const restored = await restoreEntries(tracked, windows, displays, primaryBounds);
 
-      const openById = new Map(windows.map((win) => [win.id, win]));
-      const trackedIds = new Set<string>();
-      const restoredIds: string[] = [];
+      const trackedIds = new Set(tracked.map((entry) => entry.windowId));
       const evacuatedUntrackedIds: string[] = [];
-      const skippedClosedIds: string[] = [];
-      const failedIds: string[] = [];
-
-      for (const entry of entries ?? []) {
-        trackedIds.add(entry.windowId);
-        if (!openById.has(entry.windowId)) {
-          skippedClosedIds.push(entry.windowId);
-          continue;
-        }
-        const restoredRect = clampRectToDisplay(entry.originalRect, primaryBounds);
-        const res = await applyWindowBounds(deps.setWindowBounds, entry.windowId, restoredRect);
-        if (res.ok) restoredIds.push(entry.windowId);
-        else failedIds.push(entry.windowId);
-      }
-
+      const failedIds = [...restored.failedIds];
       for (const win of windows) {
         if (trackedIds.has(win.id)) continue;
-        if (!isWindowCenterInsideRect(win, virtualDisplayBounds)) continue;
+        if (!virtualDisplayBounds || !isWindowCenterInsideRect(win, virtualDisplayBounds)) continue;
         const targetRect = fitRectCenteredInDisplay(win, primaryBounds);
         const res = await applyWindowBounds(deps.setWindowBounds, win.id, targetRect);
         if (res.ok) evacuatedUntrackedIds.push(win.id);
         else failedIds.push(win.id);
       }
 
-      await deps.deleteLedger();
-      return { restoredIds, evacuatedUntrackedIds, skippedClosedIds, failedIds };
+      return { ...restored, evacuatedUntrackedIds, failedIds };
     },
 
     async recoverStaleLedger(): Promise<RecoverLedgerResult> {
@@ -295,28 +324,15 @@ export function createVirtualDisplayEvacuator(
         return { recovered: false, restoredIds: [], skippedClosedIds: [], failedIds: [] };
       }
 
-      const [windows, primaryBounds] = await Promise.all([
+      const [windows, primaryBounds, displays] = await Promise.all([
         deps.listWindows(),
         deps.getPrimaryDisplayBounds(),
+        deps.listDisplayBounds(),
       ]);
-      const openById = new Map(windows.map((win) => [win.id, win]));
-      const restoredIds: string[] = [];
-      const skippedClosedIds: string[] = [];
-      const failedIds: string[] = [];
-
-      for (const entry of entries) {
-        if (!openById.has(entry.windowId)) {
-          skippedClosedIds.push(entry.windowId);
-          continue;
-        }
-        const restoredRect = clampRectToDisplay(entry.originalRect, primaryBounds);
-        const res = await applyWindowBounds(deps.setWindowBounds, entry.windowId, restoredRect);
-        if (res.ok) restoredIds.push(entry.windowId);
-        else failedIds.push(entry.windowId);
-      }
-
-      await deps.deleteLedger();
-      return { recovered: true, restoredIds, skippedClosedIds, failedIds };
+      return {
+        recovered: true,
+        ...(await restoreEntries(entries, windows, displays, primaryBounds)),
+      };
     },
   };
 }

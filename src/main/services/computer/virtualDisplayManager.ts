@@ -32,7 +32,8 @@ export type EnsureVirtualDisplayResult =
 export interface VirtualDisplayManagerDeps {
   loadNative: () => Promise<VirtualDisplayNative | null>;
   evacuator: VirtualDisplayEvacuator;
-  getDisplayBounds?: (displayId: number) => Promise<SourceRect | null>;
+  /** Live bounds as the desktop backend reports them; null when the display is not listed. */
+  getDisplayBounds: (displayId: number) => Promise<SourceRect | null>;
   assertWindowMovable?: (
     windowId: string
   ) => Promise<string | null | undefined> | string | null | undefined;
@@ -44,10 +45,7 @@ export interface VirtualDisplayManager {
   isAvailable(): Promise<boolean>;
   getState(): VirtualDisplayState;
   ensureDisplay(input: VirtualDisplayPlanInput): Promise<EnsureVirtualDisplayResult>;
-  moveWindowToVirtual(
-    windowId: string,
-    virtualBounds: SourceRect
-  ): Promise<MoveWindowToDisplayResult>;
+  moveWindowToVirtual(windowId: string): Promise<MoveWindowToDisplayResult>;
   teardown(): Promise<void>;
   recoverOnStartup(): Promise<RecoverLedgerResult>;
 }
@@ -61,6 +59,8 @@ interface ActiveVirtualDisplay {
 }
 
 const DEFAULT_TEARDOWN_SETTLE_MS = 150;
+const DISPLAY_LISTED_POLL_MS = 50;
+const DISPLAY_LISTED_ATTEMPTS = 40;
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
@@ -90,41 +90,35 @@ export function createVirtualDisplayManager(
     return supported ? native : null;
   };
 
-  const resolveVirtualBounds = async (current: ActiveVirtualDisplay): Promise<SourceRect> => {
-    if (deps.getDisplayBounds) {
-      try {
-        const bounds = await deps.getDisplayBounds(current.displayId);
-        if (bounds && bounds.width > 0 && bounds.height > 0) return bounds;
-      } catch {
-        // Fall back to logical display bounds if live lookup fails during teardown.
-      }
+  const lookupBounds = async (displayId: number): Promise<SourceRect | null> => {
+    const bounds = await deps.getDisplayBounds(displayId).catch(() => null);
+    return bounds && bounds.width > 0 && bounds.height > 0 ? bounds : null;
+  };
+
+  // The backend's display list catches up with CoreGraphics only after a reconfiguration event.
+  const waitUntilListed = async (displayId: number): Promise<boolean> => {
+    for (let attempt = 0; attempt < DISPLAY_LISTED_ATTEMPTS; attempt++) {
+      if (await lookupBounds(displayId)) return true;
+      await sleep(DISPLAY_LISTED_POLL_MS);
     }
-    return {
-      x: 0,
-      y: 0,
-      width: current.spec.logicalWidth,
-      height: current.spec.logicalHeight,
-    };
+    return false;
   };
 
   const teardownActive = async (): Promise<void> => {
     const current = active;
     if (!current) return;
+    // A display that is going away must no longer be offered as a source.
+    active = null;
 
     try {
-      const bounds = await resolveVirtualBounds(current);
-      try {
-        await deps.evacuator.evacuateDisplay(bounds);
-      } catch {
-        // Best-effort evacuation: still destroy the display handle so teardown never leaks.
-      }
-      if (teardownSettleMs > 0) {
-        await sleep(teardownSettleMs);
-      }
-      await current.native.destroy(current.handle);
-    } finally {
-      active = null;
+      await deps.evacuator.evacuateDisplay(await lookupBounds(current.displayId));
+    } catch {
+      // Best-effort evacuation: still destroy the display handle so teardown never leaks.
     }
+    if (teardownSettleMs > 0) {
+      await sleep(teardownSettleMs);
+    }
+    await current.native.destroy(current.handle);
   };
 
   return {
@@ -187,6 +181,10 @@ export function createVirtualDisplayManager(
         if (!created) {
           return { ok: false, error: 'Failed to create macOS virtual display' };
         }
+        if (!(await waitUntilListed(created.displayId))) {
+          await native.destroy(created.handle);
+          return { ok: false, error: 'The new virtual display did not come online' };
+        }
 
         const sourceId: `display:${number}` = `display:${created.displayId}`;
         active = {
@@ -207,26 +205,21 @@ export function createVirtualDisplayManager(
       });
     },
 
-    async moveWindowToVirtual(
-      windowId: string,
-      virtualBounds: SourceRect
-    ): Promise<MoveWindowToDisplayResult> {
-      if (!active) {
-        return { ok: false, error: 'No active virtual display' };
-      }
-
-      if (deps.assertWindowMovable) {
+    moveWindowToVirtual(windowId: string): Promise<MoveWindowToDisplayResult> {
+      return serialize(async () => {
+        if (!active) {
+          return { ok: false, error: 'No active virtual display' };
+        }
         try {
-          const rejection = await deps.assertWindowMovable(windowId);
-          if (rejection) {
-            return { ok: false, error: rejection };
-          }
+          const rejection = await deps.assertWindowMovable?.(windowId);
+          if (rejection) return { ok: false, error: rejection };
+          const bounds = await lookupBounds(active.displayId);
+          if (!bounds) return { ok: false, error: 'The virtual display is not online' };
+          return await deps.evacuator.recordAndMoveWindow(windowId, bounds);
         } catch (err) {
           return { ok: false, error: err instanceof Error ? err.message : String(err) };
         }
-      }
-
-      return deps.evacuator.recordAndMoveWindow(windowId, virtualBounds);
+      });
     },
 
     teardown(): Promise<void> {
@@ -234,7 +227,7 @@ export function createVirtualDisplayManager(
     },
 
     recoverOnStartup(): Promise<RecoverLedgerResult> {
-      return deps.evacuator.recoverStaleLedger();
+      return serialize(() => deps.evacuator.recoverStaleLedger());
     },
   };
 }
