@@ -3967,10 +3967,8 @@ describe('多语言无输出哨兵拦截', () => {
     '沒有輸出',
     '【无内容】',
     '「出力なし。」',
-  ])('巡检/定时回传收到哨兵回复 %s 时抑制渠道转发、清除未读并记录结构化审计', (reply) => {
-    const clearedUnread: string[] = [];
+  ])('巡检/定时回传收到哨兵回复 %s 时抑制渠道转发并记录结构化审计', (reply) => {
     const h = harness({ secretaryIds: ['sec1'] });
-    h.ports.clearUnread = (id) => clearedUnread.push(id);
     h.host.onAgentEvent(
       {
         type: 'turn-completed',
@@ -3987,7 +3985,6 @@ describe('多语言无输出哨兵拦截', () => {
     );
     expect(h.state.contact.replies).toEqual([]);
     expect(h.state.contact.silent).toEqual([{ conversationId: 'sec1' }]);
-    expect(clearedUnread).toEqual(['sec1']);
     expect(h.state.file.activity).toEqual([
       expect.objectContaining({ conversationId: 'c1', kind: 'seen', text: '秘书已查看' }),
     ]);
@@ -4000,7 +3997,6 @@ describe('多语言无输出哨兵拦截', () => {
   });
 
   it('在途投递无 userText 时同样拦截哨兵回复并抑制渠道转发', () => {
-    const clearedUnread: string[] = [];
     const h = harness({
       secretaryIds: ['sec1'],
       file: {
@@ -4023,7 +4019,6 @@ describe('多语言无输出哨兵拦截', () => {
         ],
       },
     });
-    h.ports.clearUnread = (id) => clearedUnread.push(id);
     h.host.onAgentEvent(
       {
         type: 'turn-completed',
@@ -4040,16 +4035,13 @@ describe('多语言无输出哨兵拦截', () => {
     );
     expect(h.state.contact.replies).toEqual([]);
     expect(h.state.contact.silent).toEqual([{ conversationId: 'sec1' }]);
-    expect(clearedUnread).toEqual(['sec1']);
     expect(h.state.file.inflight).toBeUndefined();
     const entry = h.state.audit.find((item) => item.op === 'update_silent');
     expect(JSON.parse(entry?.detail ?? '{}')).toEqual({ suppressed: 'no-output' });
   });
 
   it('包含实质内容的回复与用户主动对话不被误拦截', () => {
-    const clearedUnread: string[] = [];
     const h = harness({ secretaryIds: ['sec1'] });
-    h.ports.clearUnread = (id) => clearedUnread.push(id);
 
     h.host.onAgentEvent(
       {
@@ -4084,7 +4076,6 @@ describe('多语言无输出哨兵拦截', () => {
       '(no output)',
     ]);
     expect(h.state.contact.silent).toEqual([]);
-    expect(clearedUnread).toEqual([]);
     expect(h.state.audit).toEqual([]);
   });
 });

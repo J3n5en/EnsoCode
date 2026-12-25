@@ -6,6 +6,14 @@ export const NO_OUTPUT_SENTINEL = '(no output)';
 
 export const NO_OUTPUT_PROMPT_INSTRUCTION = `If nothing requires the user's attention, reply strictly with ${NO_OUTPUT_SENTINEL} and nothing else.`;
 
+/** 逐条附在定时 / 停滞条目末尾的写法 */
+export const NO_OUTPUT_ITEM_SUFFIX = ` · ${NO_OUTPUT_PROMPT_INSTRUCTION}`;
+
+/** 这句只写给模型：界面把回传画成卡片时去掉 */
+export function stripNoOutputInstruction(text: string): string {
+  return text.replaceAll(NO_OUTPUT_ITEM_SUFFIX, '');
+}
+
 const NO_OUTPUT_PHRASES: ReadonlySet<string> = new Set([
   'no output',
   'nothing to report',

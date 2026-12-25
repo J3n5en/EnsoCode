@@ -46,6 +46,7 @@ import {
 } from '@shared/types/secretary';
 import { type GoalUpstreamRetry, parseGoalUpstreamRetry } from '@shared/upstreamRecovery';
 import { redactSecrets } from '../memory/distill';
+import { appendNoOutputInstruction } from './patrol';
 import { secretaryProjectName } from './projectLabel';
 import type { SecretarySessionStatus } from './readers';
 import { todoSessionView, todoStatus } from './todoLifecycle';
@@ -296,7 +297,9 @@ function formatLine(update: SecretaryUpdate): string {
       : update.kind === 'pending'
         ? ` pending:${update.pendingId}`
         : '';
-  const head = `- [${update.kind}${marker}] ${update.text}`;
+  // 指令只加在交给秘书的正文里：update.text 还会进系统通知和手机推送
+  const text = update.kind === 'stalled' ? appendNoOutputInstruction(update.text) : update.text;
+  const head = `- [${update.kind}${marker}] ${text}`;
   const lines = [head];
   if (update.goalResult?.checks && update.goalResult.checks.length > 0) {
     lines.push(formatGoalResultChecks(update.goalResult));

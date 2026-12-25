@@ -1,3 +1,4 @@
+import { stripNoOutputInstruction } from '../noOutputSentinel';
 import type { SecretaryResultKind } from '../types/secretary';
 import { RESULT_KINDS } from './parse';
 import { unescapeUntrusted } from './transcript';
@@ -47,7 +48,7 @@ function parseBody(tag: string, body: string): SecretaryUpdateLine[] | null {
   let rest = body;
   while (rest) {
     const head = HEAD.exec(rest);
-    const line = head && lineOf(tag, head[1], head[2], head[3]);
+    const line = head && lineOf(tag, head[1], head[2], stripNoOutputInstruction(head[3]));
     if (!head || !line) return null;
     rest = rest.slice(head[0].length);
     const open = DETAIL.exec(rest);

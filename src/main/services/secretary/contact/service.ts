@@ -1692,7 +1692,7 @@ export class ContactService implements SecretaryContactPort, RemoteApprovalSink 
     this.prunePhoneChain(conversationId);
     const body = text.trim();
     if (!body) return;
-    if (options?.delivery === true && isNoOutputReply(body)) {
+    if (options?.delivery === true && fromPhone.length === 0 && isNoOutputReply(body)) {
       this.audit('contact_reply_suppressed', true, formatNoOutputAuditDetail(), conversationId);
       return;
     }

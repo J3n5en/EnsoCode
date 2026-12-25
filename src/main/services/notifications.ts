@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { shouldMuteCoworkerCompletionNotification } from '@shared/coworkerNotification';
 import { isNoOutputReply } from '@shared/noOutputSentinel';
 import { buildNotificationCopy, type NotificationLocale } from '@shared/notificationCopy';
-import { isPureSessionUpdate, shouldSilenceTurn } from '@shared/secretary/silence';
+import { shouldSilenceTurn } from '@shared/secretary/silence';
 import type { RendererAgentEvent, SessionIdentity } from '@shared/types/agent';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { app, BaseWindow, Notification } from 'electron';
@@ -359,7 +359,8 @@ export async function notifyBotChat(
   const { focusMainWindow } = await import('../windows/MainWindow');
   if (await localUiInFront()) return;
   const { title, body } = build(texts() === TEXTS.zh ? 'zh' : 'en');
-  if (isNoOutputReply(body) || body.trim().toLowerCase() === '[skip]') return;
+  // 例行任务的无输出哨兵在宿主收口时已换成 [skip]；这里按正文再认一次会吞掉给用户的回答
+  if (body.trim().toLowerCase() === '[skip]') return;
   notify(`bot-chat:${chatId}`, title, body, () => {
     sendToWindow(focusMainWindow(), IPC_CHANNELS.BOT_EVENT, { kind: 'open', chatId });
   });
@@ -435,9 +436,7 @@ export function maybeNotify(event: RendererAgentEvent): void {
 const ROUTINE_PROMPT_BLOCK_RE = /<routine\b[^>]*>[\s\S]*?<\/routine>/gu;
 const NOTES_UPDATED_BLOCK_RE = /<notes-updated>[\s\S]*?<\/notes-updated>/gu;
 
-function isBackgroundScheduledUserText(userText: string): boolean {
-  if (!userText) return false;
-  if (isPureSessionUpdate(userText)) return true;
+function isRoutineUserText(userText: string): boolean {
   if (!/<routine\b/.test(userText)) return false;
   return (
     userText.replace(NOTES_UPDATED_BLOCK_RE, '').replace(ROUTINE_PROMPT_BLOCK_RE, '').trim()
@@ -449,7 +448,7 @@ function isSuppressedNoOutputCompletion(
   event: Extract<RendererAgentEvent, { type: 'turn-completed' }>
 ): boolean {
   const userText = event.digest?.userText ?? '';
-  if (!isBackgroundScheduledUserText(userText)) return false;
+  if (!isRoutineUserText(userText)) return false;
   const summary = event.digest?.assistantText || event.report?.text || '';
   return isNoOutputReply(summary);
 }

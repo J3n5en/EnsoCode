@@ -3,21 +3,26 @@ import { describe, expect, it } from 'vitest';
 import {
   appendNoOutputInstruction,
   formatNoOutputAuditDetail,
-  formatPatrolDetail,
   isNoOutputSecretaryTurn,
 } from './patrol';
+import { formatSessionUpdates } from './results';
 
 describe('secretary patrol no-output helpers', () => {
-  it('injects NO_OUTPUT_PROMPT_INSTRUCTION into patrol stall detail on a single line', () => {
-    const detail = formatPatrolDetail({
-      reason: 'goal-idle-stalled',
-      idleMinutes: 5,
-      goalStatus: 'active',
-      backgroundRunning: false,
-    });
+  it('puts NO_OUTPUT_PROMPT_INSTRUCTION on the stalled line the secretary receives', () => {
+    const detail = formatSessionUpdates([
+      {
+        key: 'c1|stalled|1',
+        at: 1,
+        kind: 'stalled',
+        conversationId: 'c1',
+        secretaryConversationId: 'sec1',
+        text: '自动巡检：目标还没完成，会话却已空闲 5 分钟',
+      },
+    ])
+      .split('\n')
+      .find((line) => line.includes('session:c1'));
     expect(detail).toContain('自动巡检');
     expect(detail).toContain(NO_OUTPUT_PROMPT_INSTRUCTION);
-    expect(detail).not.toContain('\n');
   });
 
   it('appends NO_OUTPUT_PROMPT_INSTRUCTION idempotently', () => {

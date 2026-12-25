@@ -1,3 +1,4 @@
+import { isNoOutputReply } from '../noOutputSentinel';
 import { SILENCEABLE_BLOCK_TAGS } from './transcript';
 
 /** 回复只有这一句时，表示这批 session-updates 已处理、不用打扰用户。旧写法，新回合用 silence_turn。 */
@@ -34,6 +35,18 @@ const SILENCEABLE_BLOCK = new RegExp(`<(${SILENCEABLE})>[\\s\\S]*?</\\1>`, 'g');
 export function isPureSessionUpdate(text: string): boolean {
   if (!SILENCEABLE_OPEN.test(text)) return false;
   return text.replace(SILENCEABLE_BLOCK, '').trim().length === 0;
+}
+
+/**
+ * 秘书的系统回传，整条回复只有无输出哨兵。普通会话的 <agent-notification> 没和模型约定过哨兵，
+ * 「无输出」就是正常回答，不算。
+ */
+export function isNoOutputUpdateTurn(userText: string, assistantText: string): boolean {
+  return (
+    isPureSessionUpdate(userText) &&
+    !userText.includes('<agent-notification>') &&
+    isNoOutputReply(assistantText)
+  );
 }
 
 export function isSilentMarker(text: string): boolean {
@@ -74,7 +87,7 @@ export function turnCalledSilenceTurn(
 }
 
 /**
- * 只有系统注入的回传，并且本轮调用了 silence_turn 或回复只有静默标记，才折叠、不通知。
+ * 只有系统注入的回传，并且本轮调用了 silence_turn，或回复只有静默标记 / 无输出哨兵，才折叠、不通知。
  * 用户自己打的字即使调用了工具也不算。
  */
 export function shouldSilenceTurn(
@@ -82,7 +95,10 @@ export function shouldSilenceTurn(
   assistantText: string,
   calledSilence = false
 ): boolean {
-  return isPureSessionUpdate(userText) && (calledSilence || isSilentMarker(assistantText));
+  return (
+    (isPureSessionUpdate(userText) && (calledSilence || isSilentMarker(assistantText))) ||
+    isNoOutputUpdateTurn(userText, assistantText)
+  );
 }
 
 /** 从本轮消息判断该不该静默。用户文本取原始正文，不走标题清洗。 */

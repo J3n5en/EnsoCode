@@ -1273,6 +1273,9 @@ export class BotSessionHost {
         }
         const seen = this.pendingSteers.get(delivery);
         if (event.type === 'delivery-settled' && seen !== undefined) this.notesSeen.set(id, seen);
+        // 例行任务跑到一半有人插话：这一轮就是在回答人，不能再按例行任务静默
+        if (event.type === 'delivery-settled' && delivery.source !== 'background')
+          this.activeSources.set(id, delivery.source ?? 'bot');
         if (this.settleRedirect(delivery, event.type === 'delivery-settled')) {
           if (event.type === 'delivery-settled')
             this.rememberDelivery(id, event.deliveryId, 'started');

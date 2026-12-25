@@ -24,6 +24,7 @@ import {
   PATROL_INTERVAL_MS,
   type PatrolFacts,
   patrolAnomalies,
+  patrolStallDetail,
 } from '@shared/secretary/patrol';
 import type { DependencyFacts } from '@shared/secretary/pending';
 import { transitionProposal } from '@shared/secretary/policy';
@@ -80,7 +81,7 @@ import {
   summarizeCommand,
   taskIsPersistent,
 } from './leftover';
-import { formatNoOutputAuditDetail, formatPatrolDetail, isNoOutputSecretaryTurn } from './patrol';
+import { formatNoOutputAuditDetail, isNoOutputSecretaryTurn } from './patrol';
 import { secretaryProjectName } from './projectLabel';
 import type { SecretarySessionStatus } from './readers';
 import { closeRelayAsk, dropRelay, openRelayAsk, pendingRelay, sessionLabel } from './relay';
@@ -207,8 +208,6 @@ export interface SecretaryHostPorts extends DeliveryPorts {
   startPending?(pendingIds: readonly string[], now: number): void;
   /** 可能空出了名额：让排队会话的启动泵按先进先出补位；缺省表示没有排队会话 */
   drainQueued?(): void;
-  /** 清除/抑制未读关注徽标：后台巡检或定时以无输出哨兵收口时调用 */
-  clearUnread?(conversationId: string): void;
   audit?(entry: SecretaryAuditEntry): void;
   /** 追加一条按天回看用的结果记录；缺省表示不持久化 */
   recordDaily?(entry: SecretaryDailyRecord): void;
@@ -1131,7 +1130,7 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
         record,
         'stalled',
         now,
-        formatPatrolDetail({
+        patrolStallDetail({
           reason: anomaly.reason,
           idleMinutes: (now - record.lastEventAt) / 60_000,
           ...(goalStatus ? { goalStatus } : {}),
@@ -1167,7 +1166,7 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
       record,
       'stalled',
       now,
-      formatPatrolDetail({
+      patrolStallDetail({
         reason: 'goal-mismatch',
         idleMinutes: (now - record.lastEventAt) / 60_000,
         ...(goalStatus ? { goalStatus } : {}),
@@ -1975,9 +1974,6 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
             kind: 'seen',
             text: '秘书已查看',
           });
-        }
-        if (noOutputSuppressed && sessionId) {
-          ports.clearUnread?.(sessionId);
         }
         const detail = noOutputSuppressed
           ? formatNoOutputAuditDetail({ sessionIds: ids })

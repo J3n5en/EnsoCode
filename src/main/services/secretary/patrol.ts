@@ -1,10 +1,10 @@
 import {
   isNoOutputReply,
+  NO_OUTPUT_ITEM_SUFFIX,
   NO_OUTPUT_PROMPT_INSTRUCTION,
   NO_OUTPUT_SENTINEL,
 } from '@shared/noOutputSentinel';
-import { patrolStallDetail } from '@shared/secretary/patrol';
-import { isPureSessionUpdate } from '@shared/secretary/silence';
+import { isNoOutputUpdateTurn } from '@shared/secretary/silence';
 
 export const NO_OUTPUT_SUPPRESSED_REASON = 'no-output' as const;
 
@@ -16,12 +16,7 @@ export function appendNoOutputInstruction(text: string): string {
   const trimmed = text.trim();
   if (!trimmed) return NO_OUTPUT_PROMPT_INSTRUCTION;
   if (trimmed.includes(NO_OUTPUT_SENTINEL)) return trimmed;
-  return `${trimmed} · ${NO_OUTPUT_PROMPT_INSTRUCTION}`;
-}
-
-/** Background patrol anomaly prompt with explicit no-output sentinel guidance. */
-export function formatPatrolDetail(input: Parameters<typeof patrolStallDetail>[0]): string {
-  return appendNoOutputInstruction(patrolStallDetail(input));
+  return `${trimmed}${NO_OUTPUT_ITEM_SUFFIX}`;
 }
 
 /**
@@ -37,7 +32,7 @@ export function isNoOutputSecretaryTurn(input: {
   const assistantText = input.assistantText ?? '';
   if (!isNoOutputReply(assistantText)) return false;
   const userText = input.userText ?? '';
-  if (isPureSessionUpdate(userText)) return true;
+  if (isNoOutputUpdateTurn(userText, assistantText)) return true;
   return input.delivery === true && userText.trim().length === 0;
 }
 
