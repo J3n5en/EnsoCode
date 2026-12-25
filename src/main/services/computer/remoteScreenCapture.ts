@@ -235,7 +235,7 @@ function captureHtml(): string {
     return Math.round(base * fpsScale);
   }
 
-  // 每像素分到的码率低于 0.4 时，30 帧会把静止文字一直压在最低画质；先降帧率保清晰
+  // 带宽真的低、每像素又分不到 0.4 bit 时，30 帧会把静止文字一直压在最低画质；先降帧率保清晰
   async function watchBandwidth() {
     const sender = videoSender;
     if (!webrtcConnected || !sender) return;
@@ -247,8 +247,8 @@ function captureHtml(): string {
     } catch {}
     if (sender !== videoSender || !out || !out.targetBitrate || !out.frameWidth) return;
     const perPixel = out.targetBitrate / (out.frameWidth * out.frameHeight);
-    slowSamples = perPixel < 0.4 ? slowSamples + 1 : 0;
-    const next = slowLink ? perPixel < 0.5 : slowSamples >= 2;
+    slowSamples = out.targetBitrate < 1_500_000 && perPixel < 0.4 ? slowSamples + 1 : 0;
+    const next = slowLink ? out.targetBitrate < 2_000_000 && perPixel < 0.5 : slowSamples >= 2;
     if (next === slowLink) return;
     slowLink = next;
     await applySenderParams();

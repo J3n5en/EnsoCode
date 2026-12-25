@@ -264,6 +264,12 @@ describe('remote screen capture page', () => {
     expect(sentSize()).toEqual({ width: 1014, height: 1486 });
     expect(await framerateAt(700)).toBe(5);
     expect(await framerateAt(2000)).toBe(30);
+
+    // A 4K stream still ramping up on a good link is not a slow link
+    page.sourceSize = { width: 3840, height: 2160 };
+    await driver.updateOptions({ ...OPTS, fps: 30, maxWidth: 3840, maxHeight: 2160 });
+    expect(await framerateAt(2500)).toBe(30);
+    expect(await framerateAt(2500)).toBe(30);
   });
 
   it('keeps the resolution when bandwidth is short, and budgets bitrate by pixels', async () => {
