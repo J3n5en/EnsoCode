@@ -377,4 +377,98 @@ describe('SharedPluginHost', () => {
       { level: 'warn', message: 'unattributed warning' },
     ]);
   });
+
+  describe('槽位重启', () => {
+    const setup = (options: { handleHostCall?: () => Promise<unknown>; idleMs?: number } = {}) => {
+      const worker = new FakeSharedWorker();
+      const host = new SharedPluginHost({
+        fork: () => {
+          queueMicrotask(() => worker.emit('spawn'));
+          return worker;
+        },
+        hostPath: '/fake/host.js',
+        env: {},
+      });
+      const exits: boolean[] = [];
+      const slot = host.createSlot({
+        init: { pluginId: 'acme.a', pluginRoot: '/a', main: 'main.mjs', dataDir: '/data/a' },
+        handleHostCall: options.handleHostCall ?? (async () => null),
+        onExit: ({ unexpected }) => exits.push(unexpected),
+        ...(options.idleMs === undefined ? { resident: true } : { idleMs: options.idleMs }),
+      });
+      /** 宿主侧看到的每次 init 的路由 id */
+      const routes = () =>
+        worker.posted.flatMap((m) => (m.t === 'mux' && m.frame.t === 'init' ? [m.pluginId] : []));
+      const start = async () => {
+        const round = routes().length;
+        const ready = slot.ready();
+        await vi.waitFor(() => expect(routes()).toHaveLength(round + 1));
+        const route = routes()[round]!;
+        worker.reply({ t: 'mux', pluginId: route, frame: { t: 'ready', registered: emptyReg } });
+        await ready;
+        return route;
+      };
+      return { worker, slot, exits, routes, start };
+    };
+
+    it('加载期间崩溃时 ready 以加载失败结束，不会一直挂起', async () => {
+      const { worker, slot, exits, routes } = setup();
+      const outcome = slot.ready().then(
+        () => 'ready',
+        (error: { code?: string }) => error.code
+      );
+      await vi.waitFor(() => expect(routes()).toHaveLength(1));
+      worker.reply({
+        t: 'mux',
+        pluginId: routes()[0]!,
+        frame: { t: 'exited', unexpected: true },
+      });
+
+      const timeout = new Promise((r) => setTimeout(() => r('hung'), 200));
+      expect(await Promise.race([outcome, timeout])).toBe('PLUGIN_INIT_FAILED');
+      expect(exits).toEqual([true]);
+    });
+
+    it('停止超时后重启，旧世代迟到的 exited 不会停掉新实例', async () => {
+      vi.useFakeTimers();
+      const { worker, slot, exits, start } = setup({ idleMs: 100 });
+      const first = await start();
+      // 空闲停止后宿主一直没回 exited，宽限期满由 Main 自行收尾
+      await vi.advanceTimersByTimeAsync(100 + 3_000);
+      expect(exits).toEqual([false]);
+      await start();
+      worker.reply({ t: 'mux', pluginId: first, frame: { t: 'exited' } });
+
+      expect(slot.running).toBe(true);
+      expect(exits).toEqual([false]);
+    });
+
+    it('旧世代宿主调用的迟到应答不会发给新世代', async () => {
+      const finish: Array<(value: unknown) => void> = [];
+      const { worker, start } = setup({
+        handleHostCall: () => new Promise((resolve) => finish.push(resolve)),
+      });
+      const first = await start();
+      const call = { t: 'call', id: 'h1', api: 'config.get', args: {} } as const;
+      worker.reply({ t: 'mux', pluginId: first, frame: call });
+      worker.reply({ t: 'mux', pluginId: first, frame: { t: 'exited', unexpected: true } });
+      const second = await start();
+      worker.reply({ t: 'mux', pluginId: second, frame: call });
+
+      finish[0]!('old');
+      finish[1]!('new');
+      await vi.waitFor(() =>
+        expect(worker.posted).toContainEqual({
+          t: 'mux',
+          pluginId: second,
+          frame: { t: 'res', id: 'h1', ok: true, value: 'new' },
+        })
+      );
+      expect(worker.posted).not.toContainEqual({
+        t: 'mux',
+        pluginId: second,
+        frame: { t: 'res', id: 'h1', ok: true, value: 'old' },
+      });
+    });
+  });
 });

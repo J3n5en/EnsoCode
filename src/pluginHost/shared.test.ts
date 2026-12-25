@@ -1,12 +1,12 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
   MainToSharedPluginHost,
   SharedPluginHostToMain,
 } from '@shared/extensionPlugins/protocol';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { captureSharedConsole, runSharedPluginHost, type SharedHostTransport } from './shared';
 
 const temps: string[] = [];
@@ -444,7 +444,6 @@ describe('runSharedPluginHost', () => {
     expect(
       h.sent.filter((m) => m.t === 'mux' && m.pluginId === 'acme.deact' && m.frame.t === 'exited')
     ).toHaveLength(1);
-    const { readFileSync } = await import('node:fs');
     expect(readFileSync(countFile, 'utf8')).toBe('1');
   });
 
@@ -524,5 +523,127 @@ describe('runSharedPluginHost', () => {
     } finally {
       for (const pid of pids) if (alive(pid)) process.kill(pid, 'SIGKILL');
     }
+  });
+
+  describe('世代收尾', () => {
+    type Mux = Extract<SharedPluginHostToMain, { t: 'mux' }>;
+    const init = (id: string, dir: { root: string; dataDir: string }): MainToSharedPluginHost => ({
+      t: 'mux',
+      pluginId: id,
+      frame: {
+        t: 'init',
+        pluginId: id,
+        pluginRoot: dir.root,
+        main: 'main.mjs',
+        dataDir: dir.dataDir,
+      },
+    });
+    const frame =
+      (id: string, t: Mux['frame']['t']) =>
+      (m: SharedPluginHostToMain): m is Mux =>
+        m.t === 'mux' && m.pluginId === id && m.frame.t === t;
+    const crash = (h: ReturnType<typeof createHarness>, id: string) =>
+      h.scope.run(`${id}\x001`, () => h.host.failCurrentSlot(new Error('boom')));
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    it('崩溃后的 deactivate 能拿到宿主 API 的应答并做完收尾', async () => {
+      const h = createHarness();
+      const p = makePlugin(
+        'acme.save',
+        `import { writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        let api;
+        export function activate(enso) { api = enso; }
+        export async function deactivate() {
+          await api.config.get();
+          writeFileSync(join(api.dataDir, 'saved.txt'), 'saved');
+        }`
+      );
+      h.deliver(init('acme.save', p));
+      await h.waitFor(frame('acme.save', 'ready'));
+
+      crash(h, 'acme.save');
+      const call = await h.waitFor(frame('acme.save', 'call'));
+      h.deliver({
+        t: 'mux',
+        pluginId: 'acme.save',
+        frame: { t: 'res', id: (call.frame as { id: string }).id, ok: true, value: null },
+      });
+      await h.waitFor(frame('acme.save', 'exited'));
+
+      expect(existsSync(join(p.dataDir, 'saved.txt'))).toBe(true);
+    });
+
+    it('已退出世代的遗留定时器再拉起的子进程会被立即回收', async () => {
+      const h = createHarness();
+      const p = makePlugin(
+        'acme.late',
+        `import { spawn } from 'node:child_process';
+        import { writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        export function activate(enso) {
+          setTimeout(() => {
+            const child = spawn('sleep', ['30'], { stdio: 'ignore' });
+            writeFileSync(join(enso.dataDir, 'pid.txt'), String(child.pid));
+          }, 200);
+        }`
+      );
+      h.deliver(init('acme.late', p));
+      await h.waitFor(frame('acme.late', 'ready'));
+      h.deliver({ t: 'mux', pluginId: 'acme.late', frame: { t: 'shutdown' } });
+      await h.waitFor(frame('acme.late', 'exited'));
+
+      const pidFile = join(p.dataDir, 'pid.txt');
+      await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), 3000);
+      const pid = Number(readFileSync(pidFile, 'utf8'));
+      try {
+        await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), 2000);
+      } finally {
+        try {
+          process.kill(pid, 'SIGKILL');
+        } catch {}
+      }
+    });
+
+    it('入口模块还在加载时被停掉，之后不再执行 activate', async () => {
+      const h = createHarness();
+      const p = makePlugin(
+        'acme.slowload',
+        `import { writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        await new Promise((r) => setTimeout(r, 150));
+        export function activate(enso) {
+          writeFileSync(join(enso.dataDir, 'activated.txt'), '1');
+        }`
+      );
+      h.deliver(init('acme.slowload', p));
+      h.deliver({ t: 'mux', pluginId: 'acme.slowload', frame: { t: 'shutdown' } });
+      await h.waitFor(frame('acme.slowload', 'exited'));
+      await sleep(400);
+
+      expect(existsSync(join(p.dataDir, 'activated.txt'))).toBe(false);
+    });
+
+    it('activate 期间已崩溃的世代不再上报 ready', async () => {
+      const h = createHarness();
+      const p = makePlugin(
+        'acme.crashload',
+        `import { writeFileSync } from 'node:fs';
+        import { join } from 'node:path';
+        export async function activate(enso) {
+          writeFileSync(join(enso.dataDir, 'started.txt'), '1');
+          await new Promise((r) => setTimeout(r, 100));
+        }
+        export async function deactivate() {
+          await new Promise((r) => setTimeout(r, 300));
+        }`
+      );
+      h.deliver(init('acme.crashload', p));
+      await vi.waitFor(() => expect(existsSync(join(p.dataDir, 'started.txt'))).toBe(true), 3000);
+      crash(h, 'acme.crashload');
+      await h.waitFor(frame('acme.crashload', 'exited'));
+
+      expect(h.sent.some(frame('acme.crashload', 'ready'))).toBe(false);
+    });
   });
 });
