@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyMicrocompact,
+  formatMicrocompactPlaceholder,
+  isCleared,
   MICROCOMPACT_IDLE_MS,
   MICROCOMPACT_KEEP_RECENT,
   MICROCOMPACT_LOW_WATERMARK,
@@ -156,16 +158,19 @@ describe('applyMicrocompact', () => {
     expect(applyMicrocompact(messages, none)).toBe(messages);
     expect(applyMicrocompact(messages, new Map([['zz', 'read' as const]]))).toBe(messages);
     const out = applyMicrocompact(messages, new Map([['a', 'read' as const]]));
+    const expectedRead = formatMicrocompactPlaceholder('read', 'a');
     expect(out[1]).toMatchObject({
       role: 'toolResult',
       toolCallId: 'a',
-      content: [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }],
+      content: [{ type: 'text', text: expectedRead }],
     });
+    expect(expectedRead).toContain('call_id: a');
+    expect(expectedRead).toContain('transcript_read with toolCallId="a"');
     expect(out[2]).toBe(messages[2]);
     expect(messages[1].content).toEqual([{ type: 'text', text: 'x'.repeat(10) }]);
   });
 
-  it('可能写入的工具用不同占位，提示不要为找回输出而重跑', () => {
+  it('可能写入的工具用不同占位，提示不要为找回输出而重跑且保留 call_id', () => {
     const messages = [result('r', 10), result('w', 10, 'codemode')];
     const out = applyMicrocompact(
       messages,
@@ -175,18 +180,49 @@ describe('applyMicrocompact', () => {
       ])
     );
     expect(out.map((m) => m.content)).toEqual([
-      [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }],
-      [{ type: 'text', text: MICROCOMPACT_WRITE_PLACEHOLDER }],
+      [{ type: 'text', text: formatMicrocompactPlaceholder('read', 'r') }],
+      [{ type: 'text', text: formatMicrocompactPlaceholder('write', 'w') }],
     ]);
-    expect(MICROCOMPACT_WRITE_PLACEHOLDER).not.toBe(MICROCOMPACT_PLACEHOLDER);
-    expect(MICROCOMPACT_WRITE_PLACEHOLDER).toMatch(/do not re-run/i);
+    expect(formatMicrocompactPlaceholder('write', 'w')).not.toBe(
+      formatMicrocompactPlaceholder('read', 'w')
+    );
+    expect(formatMicrocompactPlaceholder('write', 'w')).toMatch(/do not re-run/i);
+    expect(formatMicrocompactPlaceholder('write', 'w')).toContain('call_id: w');
+    expect(formatMicrocompactPlaceholder('write', 'w')).toContain(
+      'transcript_read with toolCallId="w"'
+    );
     // 已是写入占位的结果视为已清，不再重复替换
     expect(applyMicrocompact(out, new Map([['w', 'write' as const]]))).toBe(out);
+  });
+
+  it('isCleared 同时识别旧版固定占位与新版带 toolCallId 的占位，且不误判普通正文', () => {
+    expect(isCleared([{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }])).toBe(true);
+    expect(isCleared([{ type: 'text', text: MICROCOMPACT_WRITE_PLACEHOLDER }])).toBe(true);
+    expect(
+      isCleared([{ type: 'text', text: formatMicrocompactPlaceholder('read', 'call_1') }])
+    ).toBe(true);
+    expect(
+      isCleared([{ type: 'text', text: formatMicrocompactPlaceholder('write', 'call_2') }])
+    ).toBe(true);
+    expect(
+      isCleared([{ type: 'text', text: formatMicrocompactPlaceholder('read', 'call(3)') }])
+    ).toBe(true);
+    expect(isCleared([{ type: 'text', text: 'ordinary tool output' }])).toBe(false);
+    expect(
+      isCleared([{ type: 'text', text: '[Tool output cleared (call_id: x); arbitrary]' }])
+    ).toBe(false);
+    expect(isCleared('not an array')).toBe(false);
+    expect(
+      isCleared([
+        { type: 'text', text: formatMicrocompactPlaceholder('read', 'call_1') },
+        { type: 'text', text: 'extra part' },
+      ])
+    ).toBe(false);
   });
 });
 
 describe('microcompactContextEdits', () => {
-  it('选中且投影里尚未替换的结果写成 context_edit，已替换的报告为已落盘', () => {
+  it('选中且投影里尚未替换的结果写成 context_edit，已替换（含旧版与新版占位）的报告为已落盘', () => {
     const entries = [
       {
         sourceEntry: { id: 'e1', type: 'message' },
@@ -203,7 +239,16 @@ describe('microcompactContextEdits', () => {
       },
       {
         sourceEntry: { id: 'e3', type: 'message' },
-        messages: [result('c', 10)],
+        messages: [
+          {
+            ...result('c', 0),
+            content: [{ type: 'text', text: formatMicrocompactPlaceholder('write', 'c') }],
+          },
+        ],
+      },
+      {
+        sourceEntry: { id: 'e4', type: 'message' },
+        messages: [result('d', 10)],
       },
     ];
     expect(
@@ -212,6 +257,7 @@ describe('microcompactContextEdits', () => {
         new Map([
           ['a', 'read' as const],
           ['b', 'read' as const],
+          ['c', 'write' as const],
         ])
       )
     ).toEqual({
@@ -220,11 +266,11 @@ describe('microcompactContextEdits', () => {
           type: 'context_edit',
           targetId: 'e1',
           replacement: {
-            content: [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }],
+            content: [{ type: 'text', text: formatMicrocompactPlaceholder('read', 'a') }],
           },
         },
       ],
-      settled: ['b'],
+      settled: ['b', 'c'],
     });
   });
 });
@@ -272,8 +318,8 @@ describe('microcompactExtension', () => {
       messages: typeof messages;
     };
     expect(small.messages.slice(2, 4).map((m) => m.content)).toEqual([
-      [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }],
-      [{ type: 'text', text: MICROCOMPACT_WRITE_PLACEHOLDER }],
+      [{ type: 'text', text: formatMicrocompactPlaceholder('read', 'ro') }],
+      [{ type: 'text', text: formatMicrocompactPlaceholder('write', 'rw') }],
     ]);
   });
 
@@ -287,7 +333,9 @@ describe('microcompactExtension', () => {
     const sent = handlers.get('context')?.({ messages }, {}) as {
       messages: typeof messages;
     };
-    expect(sent.messages[1].content).toEqual([{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }]);
+    expect(sent.messages[1].content).toEqual([
+      { type: 'text', text: formatMicrocompactPlaceholder('read', 'c0') },
+    ]);
     expect(sent.messages[2]).toBe(messages[2]);
 
     const entries = messages
@@ -309,7 +357,9 @@ describe('microcompactExtension', () => {
     const again = handlers.get('context')?.({ messages: next }, {}) as {
       messages: typeof next;
     };
-    expect(again.messages[1].content).toEqual([{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }]);
+    expect(again.messages[1].content).toEqual([
+      { type: 'text', text: formatMicrocompactPlaceholder('read', 'c0') },
+    ]);
   });
 
   it('只在回合结束真正清掉旧结果时通知一次', () => {

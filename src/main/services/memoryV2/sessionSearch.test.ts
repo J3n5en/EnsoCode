@@ -1497,3 +1497,443 @@ describe('sessionSearch: 会话原文落索引前脱敏', () => {
     }
   });
 });
+
+describe('readSessionTranscriptWindow 工具调用恢复与 includeTools 展开', () => {
+  const fakeApiKey = ['sk', 'proj', 'ToolRecoverySecret9876543210'].join('-');
+  const fakeGithubToken = ['ghp', 'ToolOutputSecret0123456789abcdef'].join('_');
+
+  it('按 toolCallId 直接从 .jsonl 恢复清理/压缩前的原始工具调用与输出，并对入参和输出脱敏', async () => {
+    const dir = makeTempDir();
+    const f1 = path.join(dir, 'sess-tools.jsonl');
+    writeJsonl(f1, [
+      {
+        id: 'u1',
+        type: 'message',
+        timestamp: '2026-12-10T10:00:00Z',
+        message: { role: 'user', content: 'Deploy the release build' },
+      },
+      {
+        id: 'a1',
+        type: 'message',
+        timestamp: '2026-12-10T10:00:05Z',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'Running deploy script now.' },
+            {
+              type: 'toolCall',
+              id: 'call_deploy_1',
+              name: 'bash',
+              arguments: {
+                command: `OPENAI_API_KEY=${fakeApiKey} ./deploy.sh --env staging`,
+              },
+            },
+          ],
+        },
+      },
+      {
+        id: 'tr1',
+        type: 'message',
+        timestamp: '2026-12-10T10:00:08Z',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'call_deploy_1',
+          toolName: 'bash',
+          isError: false,
+          content: [
+            {
+              type: 'text',
+              text: `<long_term_memory>injected</long_term_memory>Deploy OK: commit abc1234 GITHUB_TOKEN=${fakeGithubToken}`,
+            },
+            {
+              type: 'image',
+              mimeType: 'image/png',
+              data: 'AAAA_RAW_BASE64_SHOULD_NOT_LEAK',
+            },
+          ],
+        },
+      },
+      // 模拟 microcompact 事后落盘的 context_edit 占位与后续 compaction：不能覆盖原始输出恢复
+      {
+        id: 'ce1',
+        type: 'context_edit',
+        targetId: 'tr1',
+        replacement: {
+          content: [
+            {
+              type: 'text',
+              text: '[Tool output cleared (call_id: call_deploy_1); this call already ran and may have changed things — do not re-run it just to recover this output. Use transcript_read with toolCallId="call_deploy_1" to recover original output if needed.]',
+            },
+          ],
+        },
+      },
+      {
+        id: 'cmp1',
+        type: 'compaction',
+        summary: 'Compacted earlier deploy turn.',
+      },
+      {
+        id: 'a2',
+        type: 'message',
+        timestamp: '2026-12-10T10:01:00Z',
+        message: { role: 'assistant', content: 'Deployment succeeded on staging.' },
+      },
+    ]);
+
+    const allowed = [{ sessionId: 'sess-tools', projectId: 'proj-1', filePath: f1 }];
+
+    // 1. 按 sessionId + toolCallId 精确恢复（绕过 context_edit，完整保留工具名、入参、原始输出并脱敏）
+    const recovered = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 'sess-tools',
+      toolCallId: 'call_deploy_1',
+    });
+    expect(recovered.found).toBe(true);
+    if (recovered.found) {
+      expect(recovered.sessionId).toBe('sess-tools');
+      expect(recovered.projectId).toBe('proj-1');
+      expect(recovered.toolCall.toolCallId).toBe('call_deploy_1');
+      expect(recovered.toolCall.toolName).toBe('bash');
+      expect(recovered.toolCall.hasResult).toBe(true);
+      expect(recovered.toolCall.callEntryId).toBe('a1');
+      expect(recovered.toolCall.resultEntryId).toBe('tr1');
+      expect(recovered.toolCall.arguments).toContain('./deploy.sh --env staging');
+      expect(recovered.toolCall.arguments).not.toContain(fakeApiKey);
+      expect(recovered.toolCall.output).toContain('Deploy OK: commit abc1234');
+      expect(recovered.toolCall.output).toContain('[image: image/png]');
+      expect(recovered.toolCall.output).not.toContain(fakeGithubToken);
+      expect(recovered.toolCall.output).not.toContain('<long_term_memory>');
+      expect(recovered.toolCall.output).not.toContain('AAAA_RAW_BASE64_SHOULD_NOT_LEAK');
+      expect(recovered.toolCall.truncated).toBe(false);
+      expect(recovered.toolCall.nextOffset).toBeNull();
+    }
+
+    // 2. 省略 sessionId 时按 allowedFiles 检索命中同一调用
+    const withoutSessionId = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      toolCallId: 'call_deploy_1',
+    });
+    expect(withoutSessionId.found).toBe(true);
+    if (withoutSessionId.found) {
+      expect(withoutSessionId.sessionId).toBe('sess-tools');
+      expect(withoutSessionId.toolCall.toolName).toBe('bash');
+    }
+
+    // 3. 默认 transcript_read（不传 includeTools/toolCallId）与 session_search 行为保持不变：不含 toolResult
+    const defaultRead = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 'sess-tools',
+    });
+    expect(defaultRead.found).toBe(true);
+    if (defaultRead.found) {
+      expect(defaultRead.turns.map((t) => t.entryId)).toEqual(['u1', 'a1', 'a2']);
+      expect(defaultRead.turns.every((t) => t.role === 'user' || t.role === 'assistant')).toBe(
+        true
+      );
+    }
+
+    const searchRes = await searchSessionTranscripts({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      query: 'abc1234',
+    });
+    expect(searchRes.hits).toEqual([]);
+  });
+
+  it('toolCallId 超大输出支持 offset 分页与总字符上限，且不切裂 UTF-16 代理对', async () => {
+    const dir = makeTempDir();
+    const f1 = path.join(dir, 'sess-big-tool.jsonl');
+    const largeOutput = `${'A'.repeat(40)}😀${'B'.repeat(40)}TAIL_MARKER`;
+    writeJsonl(f1, [
+      {
+        id: 'a1',
+        type: 'message',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'toolCall', id: 'call_big', name: 'read', arguments: { path: 'x.log' } },
+          ],
+        },
+      },
+      {
+        id: 'tr1',
+        type: 'message',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'call_big',
+          toolName: 'read',
+          isError: true,
+          content: [{ type: 'text', text: largeOutput }],
+        },
+      },
+    ]);
+
+    const allowed = [{ sessionId: 'sess-big-tool', projectId: null, filePath: f1 }];
+    let offset = 0;
+    let reconstructed = '';
+    let pages = 0;
+
+    while (pages < 10) {
+      const page = await readSessionTranscriptWindow({
+        sessionsDir: dir,
+        allowedFiles: allowed,
+        sessionId: 'sess-big-tool',
+        toolCallId: 'call_big',
+        offset,
+        maxTotalChars: 41,
+      });
+      expect(page.found).toBe(true);
+      if (!page.found) break;
+      expect(page.toolCall.isError).toBe(true);
+      expect(page.toolCall.totalOutputChars).toBe(largeOutput.length);
+      expect(page.toolCall.output.length).toBeLessThanOrEqual(41);
+      // 确认没有出现孤立代理项
+      expect(page.toolCall.output).not.toMatch(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/);
+      expect(page.toolCall.output).not.toMatch(/(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/);
+      reconstructed += page.toolCall.output;
+      pages += 1;
+      if (!page.toolCall.truncated) {
+        expect(page.toolCall.nextOffset).toBeNull();
+        break;
+      }
+      expect(page.toolCall.nextOffset).toBeGreaterThan(offset);
+      offset = page.toolCall.nextOffset!;
+    }
+
+    expect(pages).toBeGreaterThan(1);
+    expect(reconstructed).toBe(largeOutput);
+  });
+
+  it('toolCallId 严格守住空间/隐身隔离、路径边界，并优雅处理未命中与无结果调用', async () => {
+    const dir = makeTempDir();
+    const visibleFile = path.join(dir, 'visible.jsonl');
+    const hiddenFile = path.join(dir, 'incognito.jsonl');
+    const outsideDir = makeTempDir('enso-outside-');
+    const outsideFile = path.join(outsideDir, 'escape.jsonl');
+
+    writeJsonl(visibleFile, [
+      {
+        id: 'a1',
+        type: 'message',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'toolCall', id: 'call_pending', name: 'bash', arguments: { cmd: 'ls' } },
+          ],
+        },
+      },
+    ]);
+    writeJsonl(hiddenFile, [
+      {
+        id: 'a-hidden',
+        type: 'message',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'toolCall', id: 'call_secret', name: 'bash', arguments: { cmd: 'id' } },
+          ],
+        },
+      },
+      {
+        id: 'tr-hidden',
+        type: 'message',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'call_secret',
+          toolName: 'bash',
+          content: [{ type: 'text', text: 'incognito output' }],
+        },
+      },
+    ]);
+    writeJsonl(outsideFile, [
+      {
+        id: 'tr-outside',
+        type: 'message',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'call_outside',
+          toolName: 'read',
+          content: [{ type: 'text', text: 'outside sessionsDir' }],
+        },
+      },
+    ]);
+
+    const allowed = [
+      { sessionId: 'visible', projectId: 'p1', filePath: visibleFile },
+      { sessionId: 'escape', projectId: 'p1', filePath: outsideFile },
+    ];
+
+    // 隐身/跨空间会话（不在 allowedFiles 中）：指定 sessionId 与省略 sessionId 都不可读
+    expect(
+      await readSessionTranscriptWindow({
+        sessionsDir: dir,
+        allowedFiles: allowed,
+        sessionId: 'incognito',
+        toolCallId: 'call_secret',
+      })
+    ).toEqual({ found: false, sessionId: 'incognito', reason: 'session_deleted' });
+
+    expect(
+      await readSessionTranscriptWindow({
+        sessionsDir: dir,
+        allowedFiles: allowed,
+        toolCallId: 'call_secret',
+      })
+    ).toEqual({ found: false, sessionId: '', reason: 'tool_call_not_found' });
+
+    // 目录外文件路径（即使混入 allowedFiles）被 sessionsDir 路径边界拒绝
+    expect(
+      await readSessionTranscriptWindow({
+        sessionsDir: dir,
+        allowedFiles: allowed,
+        sessionId: 'escape',
+        toolCallId: 'call_outside',
+      })
+    ).toEqual({ found: false, sessionId: 'escape', reason: 'session_deleted' });
+    expect(
+      await readSessionTranscriptWindow({
+        sessionsDir: dir,
+        allowedFiles: allowed,
+        toolCallId: 'call_outside',
+      })
+    ).toEqual({ found: false, sessionId: '', reason: 'tool_call_not_found' });
+
+    // 存在调用但尚无 toolResult：返回 hasResult: false 与调用入参
+    const pending = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 'visible',
+      toolCallId: 'call_pending',
+    });
+    expect(pending.found).toBe(true);
+    if (pending.found) {
+      expect(pending.toolCall.hasResult).toBe(false);
+      expect(pending.toolCall.output).toBe('');
+      expect(pending.toolCall.arguments).toBe('{"cmd":"ls"}');
+    }
+
+    // 会话存在但找不到对应 toolCallId
+    expect(
+      await readSessionTranscriptWindow({
+        sessionsDir: dir,
+        allowedFiles: allowed,
+        sessionId: 'visible',
+        toolCallId: 'call_nonexistent',
+      })
+    ).toEqual({ found: false, sessionId: 'visible', reason: 'tool_call_not_found' });
+  });
+
+  it('includeTools: true 返回带工具调用摘要与脱敏 toolResult 的分页窗口，并遵守字符预算', async () => {
+    const dir = makeTempDir();
+    const f1 = path.join(dir, 'sess-with-tools.jsonl');
+    writeJsonl(f1, [
+      {
+        id: 'u1',
+        type: 'message',
+        timestamp: '2026-12-10T11:00:00Z',
+        message: { role: 'user', content: 'Check package version' },
+      },
+      {
+        id: 'a1',
+        type: 'message',
+        timestamp: '2026-12-10T11:00:01Z',
+        // 纯 toolCall、无正文文本的 assistant 回合在 includeTools: true 时必须保留
+        message: {
+          role: 'assistant',
+          content: [
+            {
+              type: 'toolCall',
+              id: 'call_read_pkg',
+              name: 'read',
+              arguments: { path: 'package.json', apiKey: fakeApiKey },
+            },
+          ],
+        },
+      },
+      {
+        id: 'tr1',
+        type: 'message',
+        timestamp: '2026-12-10T11:00:02Z',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'call_read_pkg',
+          toolName: 'read',
+          content: [{ type: 'text', text: `version=2.0.0 token=${fakeGithubToken}` }],
+        },
+      },
+      {
+        id: 'ce1',
+        type: 'context_edit',
+        targetId: 'tr1',
+        replacement: { content: [{ type: 'text', text: 'cleared' }] },
+      },
+      {
+        id: 'a2',
+        type: 'message',
+        timestamp: '2026-12-10T11:00:05Z',
+        message: { role: 'assistant', content: 'Version is 2.0.0.' },
+      },
+    ]);
+
+    const allowed = [{ sessionId: 'sess-with-tools', projectId: 'p1', filePath: f1 }];
+
+    const page = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 'sess-with-tools',
+      includeTools: true,
+      fromSeq: 0,
+      limit: 10,
+    });
+    expect(page.found).toBe(true);
+    if (page.found) {
+      expect(page.totalTurns).toBe(4);
+      expect(page.turns.map((t) => t.role)).toEqual([
+        'user',
+        'assistant',
+        'toolResult',
+        'assistant',
+      ]);
+      expect(page.turns[1].toolCalls).toHaveLength(1);
+      expect(page.turns[1].toolCalls![0].toolCallId).toBe('call_read_pkg');
+      expect(page.turns[1].toolCalls![0].toolName).toBe('read');
+      expect(page.turns[1].toolCalls![0].arguments).not.toContain(fakeApiKey);
+      expect(page.turns[2].toolCallId).toBe('call_read_pkg');
+      expect(page.turns[2].toolName).toBe('read');
+      expect(page.turns[2].text).toContain('version=2.0.0');
+      expect(page.turns[2].text).not.toContain(fakeGithubToken);
+    }
+
+    // 默认模式仍跳过纯 toolCall 的 assistant 回合与 toolResult
+    const withoutTools = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 'sess-with-tools',
+    });
+    expect(withoutTools.found).toBe(true);
+    if (withoutTools.found) {
+      expect(withoutTools.turns.map((t) => t.entryId)).toEqual(['u1', 'a2']);
+    }
+
+    // 字符预算生效：超大 toolResult 被安全截断
+    const bounded = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 'sess-with-tools',
+      includeTools: true,
+      fromSeq: 0,
+      limit: 10,
+      maxTurnChars: 12,
+      maxTotalChars: 40,
+    });
+    expect(bounded.found).toBe(true);
+    if (bounded.found) {
+      for (const t of bounded.turns) {
+        expect(t.text.length).toBeLessThanOrEqual(12);
+      }
+    }
+  });
+});
