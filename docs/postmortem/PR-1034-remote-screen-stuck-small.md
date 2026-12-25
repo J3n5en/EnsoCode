@@ -1,6 +1,6 @@
-# PR-1032: Remote screen stayed blurry after picking 4K
+# PR-1034: Remote screen stayed blurry after picking 4K
 
-- **PR**: #1032
+- **PR**: #1034
 - **Date**: 2026-12-26
 - **Subsystem**: computer-use / remote screen
 
