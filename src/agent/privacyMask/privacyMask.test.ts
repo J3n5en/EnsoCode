@@ -650,4 +650,22 @@ describe('per-session vault isolation (runtime)', () => {
     await send('again Zx9kq77abc', 'root-1');
     expect(seen[2]).toMatch(/^again \{\{PASSWORD_[a-z2-7]{8}\}\}$/);
   });
+
+  it('大型 Base64 截图/附件在文本与工具参数中原样跳过，不被脱敏损坏', async () => {
+    const { seen, send } = scopedRuntime();
+    // 先让 vault 学到一个已知口令，确保既不会命中规则也不会命中 known 复用
+    await send('password="Zx9kq77abc"', 'b64-session');
+    const screenshotB64 = `iVBORw0KGgoAAAANSUhEUg${'AbCd1234EfGh5678'.repeat(35)}Zx9kq77abc${'IjKl9012MnOp3456'.repeat(20)}==`;
+    const dataUri = `data:image/png;base64,${screenshotB64}`;
+
+    // 1. 嵌入 data URI 与真实密钥同句：data URI 原样保留，真实密钥被脱敏
+    await send(`img=${dataUri} api_key=sk-RealSecretKey1234567890abcd`, 'b64-session');
+    expect(seen[1]).toContain(dataUri);
+    expect(seen[1]).not.toContain('sk-RealSecretKey1234567890abcd');
+    expect(seen[1]).toMatch(/\{\{API_KEY_[a-z2-7]{8}\}\}/);
+
+    // 2. 独立超长 Base64 载荷原样跳过
+    await send(screenshotB64, 'b64-session');
+    expect(seen[2]).toBe(screenshotB64);
+  });
 });

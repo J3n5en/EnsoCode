@@ -1,9 +1,29 @@
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { Api, AssistantMessageEventStream, Context, Model } from '@earendil-works/pi-ai';
 import { streamSimple as responsesStreamSimple } from '@earendil-works/pi-ai/api/openai-responses';
-import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { providerKeyFor } from '@shared/providers/providerKey';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { type MockLlmServer, startMockLlmServer } from '../testing/mockLlm';
+import {
+  registerCustomProviderModels,
+  resetCustomProviderRegistryForTests,
+} from './customProviderRegistry';
 import type { ContextMessage } from './imageContext';
-import { installModelContextCompat } from './modelContextCompat';
+import {
+  extractRejectedContextTokens,
+  getEffectiveContextWindow,
+  getLearnedContextWindow,
+  installModelContextCompat,
+  isImageRejectionError,
+  isRememberedTextOnlyModel,
+  recordModelContextRejection,
+  recordModelContextSuccess,
+  resetModelContextCompatForTests,
+  setExplicitModelContextWindow,
+} from './modelContextCompat';
 
 // 真实故障：signed thinking + toolCall、没有 text 的 assistant 在 xAI 的 openai-responses
 // 出口需要空 message 项，否则下一轮重放失败；同一段上下文给 Kimi 补空则 400
@@ -297,5 +317,199 @@ describe('Responses 出口的 incomplete length 截断', () => {
     const message = await complete(incompleteSse('response.incomplete', 'content_filter', 'x'));
     expect(message.stopReason).toBe('error');
     expect(message.errorMessage).toContain('content_filter');
+  });
+});
+
+describe('image-rejection detection & learned context window helpers', () => {
+  beforeEach(() => {
+    resetModelContextCompatForTests();
+  });
+
+  it('distinguishes capability image-rejection errors from image-size errors', () => {
+    expect(isImageRejectionError('Invalid content type: image_url is not supported')).toBe(true);
+    expect(isImageRejectionError('This model does not support image blocks.')).toBe(true);
+    expect(isImageRejectionError('该模型不支持图片输入')).toBe(true);
+    expect(isImageRejectionError('Image is too large: exceeds maximum file size 5MB')).toBe(false);
+    expect(isImageRejectionError('Rate limit exceeded')).toBe(false);
+  });
+
+  it('learns rejectedSize * 0.85 floored by last known successful size and honors explicit settings', () => {
+    expect(
+      extractRejectedContextTokens(
+        "This model's maximum context length is 32768 tokens. However, your messages resulted in 40,000 tokens."
+      )
+    ).toBe(40_000);
+    expect(extractRejectedContextTokens('prompt is too long: 213462 tokens > 200000 maximum')).toBe(
+      213_462
+    );
+
+    recordModelContextSuccess('p', 'auto', 20_000);
+    expect(recordModelContextRejection('p', 'auto', 40_000)).toBe(34_000);
+    expect(getLearnedContextWindow('p', 'auto')).toBe(34_000);
+
+    // Floored by last known successful size when rejectedSize * 0.85 drops below it
+    recordModelContextSuccess('p', 'floored', 36_000);
+    expect(recordModelContextRejection('p', 'floored', 40_000)).toBe(36_000);
+
+    // Explicit user-configured context window is never overridden
+    setExplicitModelContextWindow('p', 'explicit', 65_536);
+    expect(recordModelContextRejection('p', 'explicit', 40_000)).toBe(65_536);
+    expect(
+      getEffectiveContextWindow({ provider: 'p', id: 'explicit', contextWindow: 128_000 })
+    ).toBe(65_536);
+  });
+});
+
+describe('image-rejection self-healing & learned context window end-to-end against MockLlmServer', () => {
+  const servers: MockLlmServer[] = [];
+  const tempDirs: string[] = [];
+
+  beforeEach(() => {
+    resetModelContextCompatForTests();
+    resetCustomProviderRegistryForTests();
+  });
+
+  afterEach(async () => {
+    for (const server of servers.splice(0)) {
+      await server.close();
+    }
+    for (const dir of tempDirs.splice(0)) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  async function createRuntime(): Promise<ModelRuntime> {
+    const dir = mkdtempSync(path.join(tmpdir(), 'enso-compat-e2e-'));
+    tempDirs.push(dir);
+    mkdirSync(dir, { recursive: true });
+    const runtime = await ModelRuntime.create({
+      authPath: path.join(dir, 'auth.json'),
+      modelsPath: null,
+      refreshOnCreate: false,
+    });
+    installModelContextCompat(runtime);
+    return runtime;
+  }
+
+  it.each(['openai-completions', 'anthropic-messages'] as const)(
+    '%s: custom model defaults to image-capable, self-heals on image rejection, and remembers text-only',
+    async (api) => {
+      const server = await startMockLlmServer();
+      servers.push(server);
+      server.setResponder((req) => {
+        if (req.hasImage) return { kind: 'image-rejection' };
+        return {
+          kind: 'stream',
+          textChunks: ['recovered without image'],
+          usage: { input: 20, output: 5 },
+        };
+      });
+
+      const runtime = await createRuntime();
+      const endpoint = {
+        api,
+        baseUrl: api === 'anthropic-messages' ? server.anthropicBaseUrl : server.openaiBaseUrl,
+        apiKey: 'sk-test-compat',
+      };
+      registerCustomProviderModels(runtime, endpoint, [{ id: 'custom-text-model' }]);
+      const providerId = providerKeyFor(endpoint);
+      const registered = runtime.getModel(providerId, 'custom-text-model')!;
+
+      // Custom model starts image-capable (NOT stripped upfront)
+      expect(registered.input).toContain('image');
+      expect(isRememberedTextOnlyModel(providerId, 'custom-text-model')).toBe(false);
+
+      const imageContext: Context = {
+        messages: [
+          {
+            role: 'user',
+            content: [
+              { type: 'text', text: 'What is in this screenshot?' },
+              {
+                type: 'image',
+                data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+                mimeType: 'image/png',
+              },
+            ],
+            timestamp: 1,
+          },
+        ],
+      };
+
+      // Turn 1: sends image -> rejected -> remembers text-only -> retries without image -> succeeds
+      const first = await runtime
+        .streamSimple(registered, imageContext, { apiKey: 'sk-test-compat', maxRetries: 0 })
+        .result();
+      expect(first.stopReason).toBe('stop');
+      expect(first.content).toEqual([{ type: 'text', text: 'recovered without image' }]);
+      expect(server.requests).toHaveLength(2);
+      expect(server.requests[0]?.hasImage).toBe(true);
+      expect(server.requests[1]?.hasImage).toBe(false);
+      expect(isRememberedTextOnlyModel(providerId, 'custom-text-model')).toBe(true);
+
+      // Turn 2: already remembered as text-only -> strips image upfront in a single request
+      const second = await runtime
+        .streamSimple(registered, imageContext, { apiKey: 'sk-test-compat', maxRetries: 0 })
+        .result();
+      expect(second.stopReason).toBe('stop');
+      expect(server.requests).toHaveLength(3);
+      expect(server.requests[2]?.hasImage).toBe(false);
+    }
+  );
+
+  it('learns effective context window from context-length rejection (0.85x floored by last success) while honoring explicit user window', async () => {
+    const server = await startMockLlmServer();
+    servers.push(server);
+    server.enqueue(
+      { kind: 'stream', textChunks: ['ok1'], usage: { input: 20_000, output: 10 } },
+      { kind: 'context-window-exceeded', maxTokens: 32_768, requestedTokens: 40_000 },
+      { kind: 'stream', textChunks: ['ok2'], usage: { input: 36_000, output: 10 } },
+      { kind: 'context-window-exceeded', maxTokens: 32_768, requestedTokens: 40_000 },
+      { kind: 'context-window-exceeded', maxTokens: 32_768, requestedTokens: 40_000 }
+    );
+
+    const runtime = await createRuntime();
+    const endpoint = {
+      api: 'openai-completions' as const,
+      baseUrl: server.openaiBaseUrl,
+      apiKey: 'sk-test-ctx',
+    };
+    registerCustomProviderModels(runtime, endpoint, [
+      { id: 'auto-window-model' },
+      { id: 'explicit-window-model', contextWindow: 65_536 },
+    ]);
+    const providerId = providerKeyFor(endpoint);
+    const autoModel = runtime.getModel(providerId, 'auto-window-model')!;
+    const explicitModel = runtime.getModel(providerId, 'explicit-window-model')!;
+
+    const ctx: Context = { messages: [{ role: 'user', content: 'hi', timestamp: 1 }] };
+
+    // 1. Successful request at 20,000 input tokens
+    const ok1 = await runtime
+      .streamSimple(autoModel, ctx, { apiKey: 'sk-test-ctx', maxRetries: 0 })
+      .result();
+    expect(ok1.stopReason).toBe('stop');
+
+    // 2. Context-length rejection at 40,000 -> learns 40_000 * 0.85 = 34_000
+    const err1 = await runtime
+      .streamSimple(autoModel, ctx, { apiKey: 'sk-test-ctx', maxRetries: 0 })
+      .result();
+    expect(err1.stopReason).toBe('error');
+    expect(getEffectiveContextWindow(autoModel)).toBe(34_000);
+    expect(autoModel.contextWindow).toBe(34_000);
+
+    // 3. Larger success at 36,000 then rejection at 40,000 -> floored at 36,000 (not 34,000)
+    await runtime.streamSimple(autoModel, ctx, { apiKey: 'sk-test-ctx', maxRetries: 0 }).result();
+    await runtime.streamSimple(autoModel, ctx, { apiKey: 'sk-test-ctx', maxRetries: 0 }).result();
+    expect(getEffectiveContextWindow(autoModel)).toBe(36_000);
+    expect(autoModel.contextWindow).toBe(36_000);
+
+    // 4. Explicit user-configured contextWindow (65,536) is NOT overridden by rejection
+    const explicitErr = await runtime
+      .streamSimple(explicitModel, ctx, { apiKey: 'sk-test-ctx', maxRetries: 0 })
+      .result();
+    expect(explicitErr.stopReason).toBe('error');
+    expect(getEffectiveContextWindow(explicitModel)).toBe(65_536);
+    expect(explicitModel.contextWindow).toBe(65_536);
   });
 });

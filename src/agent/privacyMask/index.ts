@@ -9,6 +9,7 @@ import {
   type Tool,
 } from '@earendil-works/pi-ai';
 import { type MaskReport, MaskReportBuilder, type MaskWhere } from '@shared/privacyMask/report';
+import { isLargeBase64Payload } from '@shared/privacyMask/rules';
 import type { MaskOptions, PrivacyVault } from '@shared/privacyMask/vault';
 
 type Text = { type: 'text'; text: string };
@@ -20,7 +21,9 @@ export function maskDeep(
   where: MaskWhere = 'tool_args',
   options?: MaskOptions
 ): unknown {
-  if (typeof value === 'string') return v.mask(value, where, report, options);
+  if (typeof value === 'string') {
+    return isLargeBase64Payload(value) ? value : v.mask(value, where, report, options);
+  }
   const scopePrefix = options?.scopeKey;
   if (Array.isArray(value))
     return value.map((x, idx) =>
@@ -49,7 +52,8 @@ export function maskDeep(
 }
 
 function restoreDeep(v: PrivacyVault, value: unknown, report?: MaskReportBuilder): unknown {
-  if (typeof value === 'string') return v.restore(value, report);
+  if (typeof value === 'string')
+    return isLargeBase64Payload(value) ? value : v.restore(value, report);
   if (Array.isArray(value)) return value.map((x) => restoreDeep(v, x, report));
   if (value && typeof value === 'object')
     return Object.fromEntries(
