@@ -11,6 +11,12 @@ export const DEFAULT_MAX_HIDDEN_VIEWS = 4;
 export const DEFAULT_HIDDEN_TTL_MS = 10 * 60 * 1000;
 export const DEFAULT_SLEEP_SWEEP_INTERVAL_MS = 30_000;
 
+/** 前进/后退记录；pageState 带滚动位置与表单内容 */
+export interface TabHistory {
+  entries: Array<{ url: string; title: string; pageState?: string }>;
+  index: number;
+}
+
 export interface SleepingTabMetadata {
   id: string;
   ownerSessionId: string;
@@ -20,6 +26,9 @@ export interface SleepingTabMetadata {
   sleeping: true;
   sleptAt: number;
   lastVisibleAt: number;
+  /** 标签最初打开的时间：列表按它排序，休眠与唤醒不改变序号 */
+  createdAt?: number;
+  history?: TabHistory;
 }
 
 export interface TabSleepCandidate {
@@ -32,6 +41,10 @@ export interface TabSleepCandidate {
   visible: boolean;
   /** 正在播放音频（webContents.isCurrentlyAudible()） */
   audible: boolean;
+  /** 正在播放媒体（静音视频不算发声，也不能中断） */
+  playingMedia?: boolean;
+  loading?: boolean;
+  downloading?: boolean;
   /** 正在画中画 / 实时流镜像预览 */
   mirrored: boolean;
   /** 正被 agent 占用（browserTabClaims / locked / activeOps） */
@@ -54,7 +67,7 @@ const isRestorableHttpUrl = (url: string): boolean =>
 /**
  * 严格豁免判断：以下任一条件成立时绝不休眠。
  * - 当前可见/激活
- * - 正在播放声音
+ * - 正在播放声音或视频、正在加载、正在下载
  * - 正被 PiP / 实时预览镜像
  * - 正被 agent 占用或操作中
  * - 正在 DevTools / Design Mode 检查或录制中
@@ -62,7 +75,8 @@ const isRestorableHttpUrl = (url: string): boolean =>
  */
 export function isTabSleepExempt(candidate: TabSleepCandidate): boolean {
   if (candidate.visible) return true;
-  if (candidate.audible) return true;
+  if (candidate.audible || candidate.playingMedia) return true;
+  if (candidate.loading || candidate.downloading) return true;
   if (candidate.mirrored) return true;
   if (candidate.claimedByAgent) return true;
   if (candidate.inspectingOrRecording) return true;
@@ -133,6 +147,8 @@ export class BrowserTabSleepManager {
       url: string;
       title: string;
       favicon: string | null;
+      createdAt?: number;
+      history?: TabHistory;
     },
     at = this.now()
   ): SleepingTabMetadata {
@@ -146,6 +162,8 @@ export class BrowserTabSleepManager {
       sleeping: true,
       sleptAt: at,
       lastVisibleAt: lastVisible,
+      ...(input.createdAt !== undefined ? { createdAt: input.createdAt } : {}),
+      ...(input.history ? { history: input.history } : {}),
     };
     this.lastVisibleAt.delete(input.id);
     this.sleepingTabs.set(input.id, meta);

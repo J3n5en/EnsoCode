@@ -95,6 +95,7 @@ import {
   DEFAULT_SLEEP_SWEEP_INTERVAL_MS,
   isTabSleepExempt,
   type SleepingTabMetadata,
+  type TabHistory,
   type TabSleepCandidate,
 } from './browserTabSleep';
 
@@ -235,6 +236,10 @@ interface Tab {
   lastHolder?: string;
   /** CDP 截图改过页面视图尺寸，下次显示时要按容器重新对齐 */
   refit?: boolean;
+  playingMedia: boolean;
+  downloads: number;
+  /** 本页打开后有过键盘输入或代填：可能留着没提交的内容，休眠前要到页面里核对 */
+  typed: boolean;
 }
 
 const EMPTY_STATE: BrowserTabState = {
@@ -286,6 +291,45 @@ const CLAIMING_OPS = new Set<BrowserOp>([
 ]);
 
 const USER_INPUT = new Set(['mouseDown', 'rawKeyDown', 'keyDown']);
+const TYPING_INPUT = new Set(['rawKeyDown', 'keyDown', 'char']);
+const UNSAVED_INPUT_CHECK_MS = 1_000;
+
+/** 页面里是否还有没清掉的输入；跨源 iframe 看不进去，焦点在里面就按有算 */
+const UNSAVED_INPUT_SCRIPT = `(() => {
+  const SKIP = new Set(['hidden', 'button', 'submit', 'reset', 'image', 'checkbox', 'radio', 'range', 'color']);
+  const scan = (root) => {
+    for (const el of root.querySelectorAll('*')) {
+      if (el.shadowRoot && scan(el.shadowRoot)) return true;
+      if (el.tagName === 'TEXTAREA' && el.value.trim()) return true;
+      if (el.tagName === 'INPUT' && !SKIP.has(el.type) && el.value.trim()) return true;
+      if (el.isContentEditable && el.textContent.trim()) return true;
+      if (el.tagName === 'IFRAME') {
+        let doc = null;
+        try { doc = el.contentDocument; } catch {}
+        if (doc ? scan(doc) : root.activeElement === el) return true;
+      }
+    }
+    return false;
+  };
+  return scan(document);
+})()`;
+
+function historyOf(contents: WebContents): TabHistory | undefined {
+  const entries = contents.navigationHistory.getAllEntries();
+  if (entries.length === 0) return undefined;
+  return { entries, index: contents.navigationHistory.getActiveIndex() };
+}
+
+async function reopen(contents: WebContents, sleeping: SleepingTabMetadata): Promise<void> {
+  if (!sleeping.history) return contents.loadURL(sleeping.url);
+  try {
+    await contents.navigationHistory.restore(sleeping.history);
+  } catch (error) {
+    // 提交表单得到的页面没有缓存可恢复；其余失败重载一次也一样，还会打断用户刚发起的新导航
+    if ((error as { code?: string }).code !== 'ERR_CACHE_MISS') throw error;
+    await contents.loadURL(sleeping.url);
+  }
+}
 
 export class BrowserHost implements BrowserLiveHostAdapter {
   private readonly tabs = new Map<string, Tab>();
@@ -803,13 +847,18 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     }
     const owner = sleeping.ownerSessionId || sessionId || tabId;
     const tab = this.createTab(owner, tabId);
+    tab.createdAt = sleeping.createdAt ?? tab.createdAt;
     tab.favicon = sleeping.favicon;
     this.userTabs.add(tab.id);
     this.currentBySession.set(owner, tab.id);
     this.ensureSleepTimer();
     try {
       assertAllowedUrl(sleeping.url);
-      await tab.view.webContents.loadURL(sleeping.url).catch(() => {});
+      // 等待有界：页面一直转圈时不能把唤醒它的 agent 操作一起挂住
+      await Promise.race([
+        reopen(tab.view.webContents, sleeping).catch(() => {}),
+        sleep(NAVIGATE_TIMEOUT_MS),
+      ]);
     } catch {
       // 非法 URL 不加载
     }
@@ -1028,10 +1077,11 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     if (existing && existing.ownerSessionId !== sessionId)
       throw new Error('Browser tab owner mismatch.');
     if (!existing) {
-      const sleeping = this.sleepManager.takeSleeping(tabId);
+      const sleeping = this.sleepManager.getSleeping(tabId);
       if (sleeping && sleeping.ownerSessionId !== sessionId) {
         throw new Error('Browser tab owner mismatch.');
       }
+      this.sleepManager.takeSleeping(tabId);
       this.createTab(sessionId, tabId);
     }
     this.markUserTookOver(tabId);
@@ -1097,6 +1147,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       const sleeping = this.sleepManager.getSleeping(tabId);
       if (!sleeping) return;
       this.sleepManager.forget(tabId);
+      this.tabClaims.closeTab(tabId);
       this.userTabs.delete(tabId);
       this.forgetTab(tabId);
       if (this.currentBySession.get(sleeping.ownerSessionId) === tabId) {
@@ -1116,6 +1167,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     const live = [...this.tabs.values()].filter((tab) => tab.ownerSessionId === sessionId);
     for (const tab of live) await this.closeTab(tab.id);
     for (const sleepingId of this.sleepManager.forgetSession(sessionId)) {
+      this.tabClaims.closeTab(sleepingId);
       this.userTabs.delete(sleepingId);
       this.forgetTab(sleepingId);
       this.emitState(sessionId, sleepingId);
@@ -1740,6 +1792,14 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       this.guestSession.setPermissionCheckHandler(
         (_wc, permission) => permission === 'clipboard-sanitized-write'
       );
+      this.guestSession.on('will-download', (_event, item, contents) => {
+        const tab = [...this.tabs.values()].find((entry) => entry.view.webContents === contents);
+        if (!tab) return;
+        tab.downloads += 1;
+        item.once('done', () => {
+          tab.downloads -= 1;
+        });
+      });
       // 同时覆盖子 frame、子资源、重新加载以及走网络的历史记录加载。
       this.guestSession.webRequest.onBeforeRequest(
         { urls: ['file://*/*'] },
@@ -1995,7 +2055,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       }));
       const sleeping = this.sleepManager.listSleeping(sessionId).map((meta) => ({
         id: meta.id,
-        createdAt: meta.lastVisibleAt,
+        createdAt: meta.createdAt ?? meta.lastVisibleAt,
         state: this.sleepingStateOf(meta),
       }));
       return [...live, ...sleeping].sort((a, b) => a.createdAt - b.createdAt);
@@ -2105,6 +2165,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
 
   private async type(tab: Tab, ref: string, text: string, submit: boolean): Promise<PageInfo> {
     this.assertRef(tab, ref);
+    tab.typed = true;
     const outcome: unknown = await tab.view.webContents.executeJavaScript(
       pageTypeScript(ref, text, submit),
       true
@@ -2312,12 +2373,22 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       pickSeq: 0,
       synthetic: 0,
       activeOps: 0,
+      playingMedia: false,
+      downloads: 0,
+      typed: false,
     };
     const contents = view.webContents;
     const push = () => this.emitState(sessionId, id);
     // 用户本人点 / 敲进页面：不受锁限制，但占用者下一次操作要知道
     contents.on('input-event', (_event, input) => {
       if (tab.synthetic === 0 && USER_INPUT.has(input.type)) this.markUserTookOver(id);
+      if (TYPING_INPUT.has(input.type)) tab.typed = true;
+    });
+    contents.on('media-started-playing', () => {
+      tab.playingMedia = true;
+    });
+    contents.on('media-paused', () => {
+      tab.playingMedia = false;
     });
     contents.on('did-start-loading', push);
     contents.on('did-stop-loading', push);
@@ -2347,6 +2418,8 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       wasFilePage = isFilePage;
       tab.lastSnapshot = undefined;
       tab.favicon = null;
+      tab.playingMedia = false;
+      tab.typed = false;
       tab.pickSeq += 1;
       if (tab.designMode) {
         this.emitDesign({
@@ -2557,6 +2630,17 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     this.ensureSleepTimer();
   }
 
+  /** 页面 1 秒内答不上来也按有内容处理：宁可多占内存，不丢用户写了一半的东西 */
+  private hasUnsavedInput(tab: Tab): Promise<boolean> {
+    return Promise.race([
+      tab.view.webContents.executeJavaScript(UNSAVED_INPUT_SCRIPT).then(
+        (dirty) => dirty !== false,
+        () => true
+      ),
+      sleep(UNSAVED_INPUT_CHECK_MS).then(() => true),
+    ]);
+  }
+
   private toSleepCandidate(tab: Tab): TabSleepCandidate {
     const contents = tab.view.webContents;
     const url = contents.getURL();
@@ -2569,6 +2653,9 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       favicon: tab.favicon,
       visible: this.shown?.tabId === tab.id,
       audible: typeof audibleFn === 'function' ? Boolean(audibleFn.call(contents)) : false,
+      playingMedia: tab.playingMedia,
+      loading: contents.isLoading(),
+      downloading: tab.downloads > 0,
       mirrored: this.liveStreamTabs.has(tab.id) || this.pipTabs.has(tab.id),
       claimedByAgent: tab.locked || Boolean(this.tabClaims.holder(tab.id)) || tab.activeOps > 0,
       inspectingOrRecording: tab.devtoolsOpen || tab.designMode || this.recordingTabs.has(tab.id),
@@ -2588,7 +2675,9 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     for (const candidate of toSleep) {
       const tab = this.tabs.get(candidate.id);
       if (!tab) continue;
+      if (tab.typed && (await this.hasUnsavedInput(tab))) continue;
       // 再次检查竞态（如 await 期间用户切回、开始发声或 agent 刚占用）
+      if (this.tabs.get(tab.id) !== tab) continue;
       const fresh = this.toSleepCandidate(tab);
       if (isTabSleepExempt(fresh)) continue;
 
@@ -2598,6 +2687,8 @@ export class BrowserHost implements BrowserLiveHostAdapter {
         url: fresh.url,
         title: fresh.title,
         favicon: fresh.favicon,
+        createdAt: tab.createdAt,
+        history: historyOf(tab.view.webContents),
       });
       this.rememberTab(tab.id, {
         url: meta.url,
