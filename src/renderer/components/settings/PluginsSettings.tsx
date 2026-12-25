@@ -916,6 +916,16 @@ function InstalledPluginInspector({
 }) {
   const { t } = useI18n();
   const [pendingUninstall, setPendingUninstall] = React.useState(false);
+  const [approving, setApproving] = React.useState(false);
+  const approvePending = async () => {
+    setApproving(true);
+    try {
+      const res = await window.electronAPI.extensionPlugins.approvePending(plugin.id);
+      if (!res.ok) addToast({ type: 'error', title: res.error ?? t('Install failed') });
+    } finally {
+      setApproving(false);
+    }
+  };
   const canOpenPage =
     plugin.state === 'enabled' &&
     plugin.settingsPage !== undefined &&
@@ -1105,15 +1115,15 @@ function InstalledPluginInspector({
                     <SettingsButton
                       size="xs"
                       variant="default"
-                      onClick={() =>
-                        void window.electronAPI.extensionPlugins.approvePending(plugin.id)
-                      }
+                      disabled={approving}
+                      onClick={() => void approvePending()}
                     >
-                      {t('Allow')}
+                      {approving ? <Spinner /> : t('Allow')}
                     </SettingsButton>
                     <SettingsButton
                       size="xs"
                       variant="ghost"
+                      disabled={approving}
                       onClick={() =>
                         void window.electronAPI.extensionPlugins.rejectPending(plugin.id)
                       }

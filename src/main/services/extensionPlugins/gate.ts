@@ -254,7 +254,10 @@ export interface GateDeps {
     payload: Record<string, unknown>
   ): Promise<unknown>;
   /** 插件自己的配置值（含密钥）；只交给插件进程，不进渲染层 */
-  config(pluginId: string): Record<string, string | number | boolean>;
+  config(
+    pluginId: string,
+    manifest?: ExtensionPluginManifest
+  ): Record<string, string | number | boolean>;
   /** 写插件自己的配置；与设置页同路径落盘，键已按清单校验 */
   setConfig?(
     pluginId: string,
@@ -941,7 +944,7 @@ export class PluginHostGate {
         return this.deps.composer({ sessionId: inv.sessionId, origin: inv.origin ?? null }, op, a);
       }
       case 'config.get':
-        return this.deps.config(pluginId);
+        return this.deps.config(pluginId, options?.manifest);
       case 'config.set': {
         gestured('修改插件配置');
         const patch = parseConfigPatch(args, manifest);

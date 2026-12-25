@@ -269,8 +269,9 @@ describe('同意待授权更新', () => {
   it('试加载期间不能重复同意', async () => {
     let finish!: (result: { ok: boolean }) => void;
     harness.approvePending.mockReturnValue(new Promise((resolve) => (finish = resolve)));
-    await act(async () => allow().click());
-    await act(async () => allow().click());
+    const button = allow();
+    await act(async () => button.click());
+    await act(async () => button.click());
     expect(harness.approvePending).toHaveBeenCalledTimes(1);
     await act(async () => finish({ ok: true }));
     expect(harness.addToast).not.toHaveBeenCalled();

@@ -473,7 +473,7 @@ export class ExtensionPluginService {
     this.gate = new PluginHostGate({
       ...options.gate,
       manifest: (id) => this.enabledManifest(id),
-      config: (id) => this.pluginConfig(id),
+      config: (id, manifest) => this.pluginConfig(id, manifest),
       setConfig: (id, patch) => this.setConfig(id, patch),
       progress: (invocationId, text) => this.progressTaps.get(invocationId)?.(text),
       statusUpdate: (pluginId, id, patch) => {
@@ -1244,8 +1244,10 @@ export class ExtensionPluginService {
   }
 
   /** 给插件进程：类型化的当前值，缺省补上 default */
-  pluginConfig(id: string): Record<string, ConfigValue> {
-    const manifest = this.installedManifest(id);
+  pluginConfig(
+    id: string,
+    manifest: ExtensionPluginManifest | null = this.installedManifest(id)
+  ): Record<string, ConfigValue> {
     if (!manifest) return {};
     const stored = this.configValues(id);
     const out: Record<string, ConfigValue> = {};
@@ -2532,6 +2534,8 @@ export class ExtensionPluginService {
     ) => {
       const value = await this.gate.handle(manifest.id, api, args, invocationId, callOptions);
       if (api !== 'session.watchTurnEnd') return value;
+      // 试加载进程马上退出，登记它会顶掉运行中旧实例的订阅
+      if (trial) return null;
       if (value === true) this.turnEndWatchers.set(manifest.id, proc);
       else if (this.turnEndWatchers.get(manifest.id) === proc)
         this.turnEndWatchers.delete(manifest.id);
