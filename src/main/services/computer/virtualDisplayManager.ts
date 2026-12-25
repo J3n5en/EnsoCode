@@ -208,13 +208,19 @@ export function createVirtualDisplayManager(
     moveWindowToVirtual(windowId: string): Promise<MoveWindowToDisplayResult> {
       return serialize(async () => {
         if (!active) {
-          return { ok: false, error: 'No active virtual display' };
+          return { ok: false, error: 'No active virtual display', reason: 'no-virtual-display' };
         }
         try {
           const rejection = await deps.assertWindowMovable?.(windowId);
-          if (rejection) return { ok: false, error: rejection };
+          if (rejection) return { ok: false, error: rejection, reason: 'protected' };
           const bounds = await lookupBounds(active.displayId);
-          if (!bounds) return { ok: false, error: 'The virtual display is not online' };
+          if (!bounds) {
+            return {
+              ok: false,
+              error: 'The virtual display is not online',
+              reason: 'no-virtual-display',
+            };
+          }
           return await deps.evacuator.recordAndMoveWindow(windowId, bounds);
         } catch (err) {
           return { ok: false, error: err instanceof Error ? err.message : String(err) };

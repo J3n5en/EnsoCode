@@ -52,13 +52,13 @@ import type {
 } from './remoteScreenCapture';
 import {
   createFileLedgerStore,
-  createMacosSetWindowBounds,
   createWindowFitManager,
   type WindowFitManager,
   type WindowFitRestoreSummary,
   type WindowFitTargetIdentity,
 } from './remoteScreenWindowFit';
 import type { VirtualDisplayManager } from './virtualDisplayManager';
+import { placeWindow } from './windowMover';
 
 const SOURCE_RECT_CACHE_MS = 500;
 const TYPING_PAUSE_MS = 400;
@@ -577,7 +577,6 @@ export class RemoteScreenController {
       this.windowFitManager = this.deps.windowFitManager;
       return this.windowFitManager;
     }
-    const setBounds = createMacosSetWindowBounds();
     const findWindow = async (windowId: string) =>
       (await this.deps.getBackend().windows()).find((item) => item.id === windowId);
     this.windowFitManager = createWindowFitManager({
@@ -587,16 +586,10 @@ export class RemoteScreenController {
         return win ? { x: win.x, y: win.y, width: win.width, height: win.height } : null;
       },
       setWindowBounds: async (target, rect) => {
-        const win = await findWindow(target.windowId);
-        if (!win) throw new Error(`Window '${target.windowId}' is no longer open.`);
-        await setBounds(
-          {
-            ...target,
-            title: win.title,
-            rect: { x: win.x, y: win.y, width: win.width, height: win.height },
-          },
-          rect
-        );
+        const placed = await placeWindow(this.deps.getBackend(), target.windowId, rect, {
+          requireResize: true,
+        });
+        if (!placed.ok) throw new Error(`Could not move the window: ${placed.reason}`);
       },
       sendZoomChord: (target, keys) => this.sendZoomChord(target, keys),
       now: this.now,
@@ -1294,28 +1287,36 @@ export class RemoteScreenController {
     }
     const vd = this.deps.virtualDisplay;
     if (!vd?.getState().active) {
-      return { ok: false, error: 'No active virtual display.' };
+      return { ok: false, error: 'No active virtual display.', reason: 'no-virtual-display' };
     }
     const rawWinId = sourceId.replace(/^window:/, '');
     const backend = this.deps.getBackend();
     const windows = await backend.windows().catch(() => []);
     const win = windows.find((item) => item.id === rawWinId);
     if (!win) {
-      return { ok: false, error: `Window '${rawWinId}' not found.` };
+      return { ok: false, error: 'The window is no longer open.', reason: 'closed' };
     }
     if (win.pid === process.pid) {
-      return { ok: false, error: 'Refusing remote input into EnsoCode.' };
+      return { ok: false, error: 'Refusing remote input into EnsoCode.', reason: 'protected' };
     }
     try {
       assertWindowOwnerAllowed({ app: win.app, title: win.title });
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : 'Sensitive target' };
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : 'Sensitive target',
+        reason: 'protected',
+      };
     }
     // 窗口上的应用名是本地化的，敏感应用要再按 bundle id 认一次
     const owner = await backend.appForTarget?.(rawWinId).catch(() => null);
     const blocked = owner ? matchSensitiveTarget(owner) : null;
     if (owner && blocked) {
-      return { ok: false, error: `Blocked moving ${owner.name}: ${blocked.reason}` };
+      return {
+        ok: false,
+        error: `Blocked moving ${owner.name}: ${blocked.reason}`,
+        reason: 'protected',
+      };
     }
     // 虚拟屏账本要记真正的原位，不能记成适配后的样子
     if (this.windowFitManager?.getFittedEntry(rawWinId)) {
@@ -1323,7 +1324,7 @@ export class RemoteScreenController {
       if (!restored.ok) return restored;
     }
     const moved = await vd.moveWindowToVirtual(rawWinId);
-    return moved.ok ? { ok: true } : { ok: false, error: moved.error };
+    return moved;
   }
 
   stop(viewerId: number, sessionId?: string): void {

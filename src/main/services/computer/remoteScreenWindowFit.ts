@@ -1,8 +1,6 @@
-import { execFile as nodeExecFile } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { REMOTE_SCREEN_LIMITS, type SourceRect } from '@shared/computer/remoteScreen';
-import { buildWindowScript, windowScriptArgs } from './remoteScreenWindowScript';
 
 export const MENU_BAR_TOP_MARGIN = 28;
 export const DEFAULT_MIN_WINDOW_WIDTH = 360;
@@ -518,66 +516,5 @@ export function createWindowFitManager(deps: WindowFitManagerDeps): WindowFitMan
         fittedRect: cloneRect(entry.fittedRect),
       };
     },
-  };
-}
-
-export type ExecFileLike = (
-  file: string,
-  args: readonly string[],
-  options: { timeout: number }
-) => Promise<{ stdout: string; stderr: string }>;
-
-function defaultExecFile(
-  file: string,
-  args: readonly string[],
-  options: { timeout: number }
-): Promise<{ stdout: string; stderr: string }> {
-  return new Promise((resolve, reject) => {
-    nodeExecFile(
-      file,
-      [...args],
-      { timeout: options.timeout, encoding: 'utf8' },
-      (err, stdout, stderr) => {
-        if (err) {
-          reject(new Error(stderr?.trim() || err.message));
-          return;
-        }
-        resolve({ stdout: stdout ?? '', stderr: stderr ?? '' });
-      }
-    );
-  });
-}
-
-const MACOS_SET_BOUNDS_SCRIPT = buildWindowScript(
-  4,
-  `set position of targetWin to {(item 4 of argv) as integer, (item 5 of argv) as integer}
-      set size of targetWin to {(item 6 of argv) as integer, (item 7 of argv) as integer}`
-);
-
-const OSASCRIPT_TIMEOUT_MS = 4000;
-
-export function createMacosSetWindowBounds(opts?: {
-  platform?: NodeJS.Platform;
-  execFile?: ExecFileLike;
-}): WindowFitManagerDeps['setWindowBounds'] {
-  const platform = opts?.platform ?? process.platform;
-  const runExecFile = opts?.execFile ?? defaultExecFile;
-
-  return async (target, rect) => {
-    if (platform !== 'darwin') return;
-    await runExecFile(
-      '/usr/bin/osascript',
-      [
-        '-e',
-        MACOS_SET_BOUNDS_SCRIPT,
-        ...windowScriptArgs(target, [
-          String(Math.round(rect.x)),
-          String(Math.round(rect.y)),
-          String(Math.max(1, Math.round(rect.width))),
-          String(Math.max(1, Math.round(rect.height))),
-        ]),
-      ],
-      { timeout: OSASCRIPT_TIMEOUT_MS }
-    );
   };
 }

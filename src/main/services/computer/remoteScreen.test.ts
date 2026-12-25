@@ -24,7 +24,7 @@ import { createWindowFitManager, type WindowFitLedger } from './remoteScreenWind
 import type { VirtualDisplayManager } from './virtualDisplayManager';
 import { virtualDisplayQuitDrainStep } from './virtualDisplayQuitDrain';
 
-// 默认的窗口适配会跑 osascript；测试绝不能真的去动本机窗口
+// 关窗等操作会跑 osascript；测试绝不能真的去动本机窗口
 const execFile = vi.hoisted(() =>
   vi.fn(
     (
@@ -98,6 +98,7 @@ function makeFakeBackend() {
     keyChord: vi.fn(async (...args) => {
       calls.push({ method: 'keyChord', args });
     }),
+    placeWindow: vi.fn(async (_id, bounds) => ({ ok: true as const, bounds })),
     raise: vi.fn(async () => undefined),
     appForDesktopInput: vi.fn(async () => ({
       pid: 42,

@@ -1,5 +1,7 @@
 import type { AxTreeNode } from '@shared/computer/axTree';
+import type { SourceRect } from '@shared/computer/remoteScreen';
 import type { AxWorkerRequest } from './axWorkerClient';
+import type { WindowPlacementOptions, WindowPlacementResult } from './windowPlacement';
 
 export type AxJobBridge = {
   snapshot(pid: number, maxDepth: number): Promise<AxTreeNode[]>;
@@ -23,6 +25,12 @@ export type AxJobBridge = {
   pid?(handle: string): Promise<number | undefined>;
   enable?(pid: number, bundleId?: string): Promise<{ changed: string[] }>;
   restoreEnable?(pid: number, attrs: string[]): Promise<void>;
+  placeWindow?(
+    pid: number,
+    windowId: number,
+    rect: SourceRect,
+    opts?: WindowPlacementOptions
+  ): Promise<WindowPlacementResult>;
 };
 
 function unsupported(op: string): never {
@@ -60,6 +68,10 @@ export async function dispatchAxJob(ax: AxJobBridge, request: AxWorkerRequest): 
     case 'restoreEnable':
       return ax.restoreEnable
         ? ax.restoreEnable(request.pid, request.attrs)
+        : unsupported(request.op);
+    case 'placeWindow':
+      return ax.placeWindow
+        ? ax.placeWindow(request.pid, request.windowId, request.rect, request)
         : unsupported(request.op);
   }
 }

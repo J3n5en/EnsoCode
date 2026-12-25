@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { Worker } from 'node:worker_threads';
+import type { SourceRect } from '@shared/computer/remoteScreen';
 import { AX_WORKER_TIMEOUT_MS } from './axWalkBudget';
 
 const require = createRequire(import.meta.url);
@@ -28,7 +29,14 @@ export type AxWorkerRequest =
   | { op: 'focus'; handle: string }
   | { op: 'pid'; handle: string }
   | { op: 'enable'; pid: number; bundleId?: string }
-  | { op: 'restoreEnable'; pid: number; attrs: string[] };
+  | { op: 'restoreEnable'; pid: number; attrs: string[] }
+  | {
+      op: 'placeWindow';
+      pid: number;
+      windowId: number;
+      rect: SourceRect;
+      requireResize?: boolean;
+    };
 
 export type AxWorkerJob = AxWorkerRequest & { id: string };
 

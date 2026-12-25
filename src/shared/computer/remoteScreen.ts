@@ -201,7 +201,24 @@ export type RemoteScreenAppListResult =
   | { ok: true; apps: RemoteScreenAppEntry[] }
   | { ok: false; error: string };
 
-export type RemoteScreenSimpleResult = { ok: true } | { ok: false; error: string };
+/** 窗口移不动的原因；界面据此给出说明，error 只供日志与旧版客户端 */
+export type RemoteScreenWindowFailure =
+  | 'accessibility'
+  | 'closed'
+  | 'unreachable'
+  | 'fullscreen'
+  | 'minimized'
+  | 'fixed-position'
+  | 'fixed-size'
+  | 'refused'
+  | 'failed'
+  | 'unresponsive'
+  | 'protected'
+  | 'no-virtual-display';
+
+export type RemoteScreenSimpleResult =
+  | { ok: true }
+  | { ok: false; error: string; reason?: RemoteScreenWindowFailure };
 
 /** sensitive-target：落点或焦点属于密码管理器、钥匙串或系统密码框 */
 export type RemoteScreenInputErrorCode = 'sensitive-target';

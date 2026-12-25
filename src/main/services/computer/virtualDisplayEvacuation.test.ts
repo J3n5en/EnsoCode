@@ -77,7 +77,7 @@ describe('createVirtualDisplayEvacuator', () => {
         events.push(`move:${id}`);
         const win = windows.find((w) => w.id === id);
         if (win) Object.assign(win, rect);
-        return true;
+        return { ok: true, bounds: rect };
       },
       getPrimaryDisplayBounds: async () => PRIMARY_BOUNDS,
       listDisplayBounds: async () => [PRIMARY_BOUNDS, VIRTUAL_BOUNDS],
@@ -115,6 +115,31 @@ describe('createVirtualDisplayEvacuator', () => {
     expect(second).toEqual({ ok: true });
     expect(events).toEqual(['writeLedger', 'move:101', 'move:101']);
     expect(store.entries?.[0].originalRect).toEqual({ x: 120, y: 80, width: 700, height: 500 });
+  });
+
+  it('says why a window could not be moved and keeps its way home on record', async () => {
+    let entries: VirtualDisplayLedgerEntry[] | null = null;
+    const evacuator = createVirtualDisplayEvacuator({
+      listWindows: async () => [
+        { id: '29990', app: 'Notes', title: 'Scratch', x: 29, y: 33, width: 916, height: 842 },
+      ],
+      setWindowBounds: async () => ({ ok: false, reason: 'fullscreen', detail: 'AXFullScreen' }),
+      getPrimaryDisplayBounds: async () => PRIMARY_BOUNDS,
+      listDisplayBounds: async () => [PRIMARY_BOUNDS, VIRTUAL_BOUNDS],
+      readLedger: async () => entries,
+      writeLedger: async (next) => {
+        entries = [...next];
+      },
+      deleteLedger: async () => {
+        entries = null;
+      },
+    });
+    const moved = await evacuator.recordAndMoveWindow('29990', VIRTUAL_BOUNDS);
+    expect(moved).toMatchObject({ ok: false, reason: 'fullscreen' });
+    expect(JSON.stringify(moved)).not.toContain('29990');
+    expect(entries).toMatchObject([
+      { windowId: '29990', originalRect: { x: 29, y: 33, width: 916, height: 842 } },
+    ]);
   });
 
   it('does not move window if writing the ledger fails', async () => {
@@ -181,7 +206,7 @@ describe('createVirtualDisplayEvacuator', () => {
       listWindows: async () => windows,
       setWindowBounds: async (id, rect) => {
         moved.set(id, rect);
-        return true;
+        return { ok: true, bounds: rect };
       },
       getPrimaryDisplayBounds: async () => PRIMARY_BOUNDS,
       listDisplayBounds: async () => [PRIMARY_BOUNDS, VIRTUAL_BOUNDS],
@@ -224,7 +249,10 @@ describe('createVirtualDisplayEvacuator', () => {
         movedAt: 11,
       },
     ];
-    const setWindowBounds = vi.fn(async () => true);
+    const setWindowBounds = vi.fn(async (_id: string, rect: SourceRect) => ({
+      ok: true as const,
+      bounds: rect,
+    }));
 
     const evacuator = createVirtualDisplayEvacuator({
       listWindows: async () => [
@@ -290,9 +318,9 @@ describe('evacuator safety', () => {
     const evacuator = createVirtualDisplayEvacuator({
       listWindows: async () => input.windows,
       setWindowBounds: async (id, rect) => {
-        if (input.failing?.includes(id)) return false;
+        if (input.failing?.includes(id)) return { ok: false, reason: 'refused', detail: 'test' };
         moved.set(id, rect);
-        return true;
+        return { ok: true, bounds: rect };
       },
       getPrimaryDisplayBounds: async () => PRIMARY_BOUNDS,
       listDisplayBounds: async () => input.displays ?? [PRIMARY_BOUNDS, VIRTUAL_BOUNDS],

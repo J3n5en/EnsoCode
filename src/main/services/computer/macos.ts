@@ -8,6 +8,7 @@ import {
   PermissionError,
 } from '@shared/computer/errors';
 import { captureSourceRect, scaleCaptureSize } from '@shared/computer/frame';
+import type { SourceRect } from '@shared/computer/remoteScreen';
 import type {
   ComputerCapabilities,
   ComputerPermissionState,
@@ -48,6 +49,7 @@ import {
   skyPointerClickRecipe,
 } from './skyClick';
 import { type TypingProbeSnapshot, verifyTypingSettled } from './typingVerification';
+import type { WindowPlacementOptions } from './windowPlacement';
 import {
   findCapturerWindowSource,
   findCaptureWindow,
@@ -677,6 +679,11 @@ export class MacosDesktopBackend implements DesktopBackend {
   async raise(windowId: string) {
     const native = await this.requireNative('input');
     await native.raise(windowId);
+  }
+
+  async placeWindow(windowId: string, rect: SourceRect, opts?: WindowPlacementOptions) {
+    const native = await this.requireNative('ax');
+    return native.placeWindow(windowId, rect, opts);
   }
 
   private async ensureAxForTarget(native: MacosNative, target: string): Promise<void> {

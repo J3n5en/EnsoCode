@@ -1,7 +1,8 @@
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { SourceRect } from '@shared/computer/remoteScreen';
+import type { RemoteScreenWindowFailure, SourceRect } from '@shared/computer/remoteScreen';
 import type { ComputerWindowInfo } from '@shared/computer/types';
+import type { WindowPlacementResult } from './windowPlacement';
 
 export interface VirtualDisplayLedgerEntry {
   windowId: string;
@@ -16,7 +17,9 @@ export interface VirtualDisplayLedgerFile {
   entries: VirtualDisplayLedgerEntry[];
 }
 
-export type MoveWindowToDisplayResult = { ok: true } | { ok: false; error: string };
+export type MoveWindowToDisplayResult =
+  | { ok: true }
+  | { ok: false; error: string; reason?: RemoteScreenWindowFailure };
 
 export interface EvacuateDisplayResult {
   restoredIds: string[];
@@ -34,7 +37,7 @@ export interface RecoverLedgerResult {
 
 export interface VirtualDisplayEvacuatorDeps {
   listWindows: () => Promise<readonly ComputerWindowInfo[]>;
-  setWindowBounds: (windowId: string, rect: SourceRect) => Promise<boolean>;
+  setWindowBounds: (windowId: string, rect: SourceRect) => Promise<WindowPlacementResult>;
   getPrimaryDisplayBounds: () => Promise<SourceRect>;
   listDisplayBounds: () => Promise<readonly SourceRect[]>;
   readLedger: () => Promise<VirtualDisplayLedgerEntry[] | null>;
@@ -203,13 +206,15 @@ async function applyWindowBounds(
   setWindowBounds: VirtualDisplayEvacuatorDeps['setWindowBounds'],
   windowId: string,
   rect: SourceRect
-): Promise<{ ok: true } | { ok: false; error: string }> {
+): Promise<MoveWindowToDisplayResult> {
   try {
     const result = await setWindowBounds(windowId, rect);
-    if (result === false) {
-      return { ok: false, error: `Failed to set bounds for window '${windowId}'` };
-    }
-    return { ok: true };
+    if (result.ok) return { ok: true };
+    return {
+      ok: false,
+      error: `Could not move the window: ${result.reason}`,
+      reason: result.reason,
+    };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }
@@ -261,7 +266,7 @@ export function createVirtualDisplayEvacuator(
       const windows = await deps.listWindows();
       const target = windows.find((win) => win.id === windowId);
       if (!target) {
-        return { ok: false, error: `Window '${windowId}' not found` };
+        return { ok: false, error: 'The window is no longer open', reason: 'closed' };
       }
 
       const existing = (await deps.readLedger()) ?? [];
