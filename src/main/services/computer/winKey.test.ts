@@ -1,3 +1,4 @@
+import { screenKeyRows } from '@shared/computer/screenKeyLayout';
 import { describe, expect, it } from 'vitest';
 import { resolveWinKey, splitWinChord } from './winKey';
 
@@ -46,5 +47,25 @@ describe('splitWinChord', () => {
 
   it('不认识的键单独列出，不静默丢掉', () => {
     expect(splitWinChord(['ctrl', 'hyper']).unmapped).toEqual(['hyper']);
+  });
+});
+
+describe('手机电脑键盘', () => {
+  it('每个键都能在 Windows 上找到虚拟键码', () => {
+    for (const wide of [false, true]) {
+      for (const fn of [false, true]) {
+        for (const cap of screenKeyRows({ platform: 'win32', wide, fn }).flat()) {
+          if (cap.kind !== 'key' && cap.kind !== 'modifier') continue;
+          const name = cap.kind === 'key' ? cap.key : cap.modifier;
+          expect(resolveWinKey(name).code, name).toEqual(expect.any(Number));
+          expect(resolveWinKey(name).modifier, name).toBe(cap.kind === 'modifier');
+        }
+      }
+    }
+  });
+
+  it('Win+E 发 Win 键，不会变成 Ctrl', () => {
+    expect(splitWinChord(['win', 'e']).modifiers).toEqual([{ vk: 0x5b, extended: true }]);
+    expect(resolveWinKey('PrintScreen')).toEqual({ code: 0x2c, modifier: false, extended: true });
   });
 });

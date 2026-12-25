@@ -11,14 +11,17 @@ import type { PointerOptions } from './backend';
 import { decodeCfNumberAsFloat64, kCFNumberFloat64Type } from './cfNumber';
 import { EnglishLayoutLease } from './layoutLease';
 import {
+  layoutKeyFor,
   macClickCount,
   macKeyForAsciiChar,
+  macKeyIntrinsicFlags,
   macModifierFlag,
   macModifierFlags,
   macMouseButton,
   pickEnglishLayoutIndex,
   splitMacChord,
 } from './macKey';
+import { loadMacLayoutTranslate } from './macLayoutTranslate';
 import { withMacWindowFocus } from './macWindowFocus';
 import {
   SKY_CLICK_UNAVAILABLE,
@@ -426,7 +429,7 @@ async function load(): Promise<MacosNative | null> {
     const event = CGEventCreateKeyboardEvent(null, code, down);
     if (!event) throw new Error('CGEventCreateKeyboardEvent failed');
     try {
-      CGEventSetFlags(event, flags);
+      CGEventSetFlags(event, flags | macKeyIntrinsicFlags(code));
       CGEventPost(kCGHIDEventTap, event);
     } finally {
       CFRelease(event);
@@ -480,6 +483,22 @@ async function load(): Promise<MacosNative | null> {
       }
     }
     return TISCopyCurrentASCIICapableKeyboardLayoutInputSource();
+  };
+
+  const layoutTranslate = loadMacLayoutTranslate(koffi);
+  /** ABC / US 都没启用时（只装了法语、Dvorak 等布局），按当前布局找键，否则 ⌘A 会按成 ⌘Q */
+  const splitChordForLayout = (keys: string[]) => {
+    const source = TISCopyCurrentKeyboardInputSource();
+    try {
+      const english = pickEnglishLayoutIndex([inputSourceId(source)]) !== -1;
+      const translate = !source || english ? null : layoutTranslate?.(source);
+      return splitMacChord(
+        keys,
+        translate ? (char, flags) => layoutKeyFor(char, flags, translate) : undefined
+      );
+    } finally {
+      if (source) CFRelease(source);
+    }
   };
 
   /**
@@ -1018,9 +1037,10 @@ async function load(): Promise<MacosNative | null> {
       });
     },
     async keyChord(keys) {
-      const chord = splitMacChord(keys);
-      if (chord.modifiers.length + chord.keys.length === 0) throw new Error('unmapped key chord');
+      if (keys.length === 0) throw new Error('unmapped key chord');
+      splitMacChord(keys);
       await withEnglishLayout(() => {
+        const chord = splitChordForLayout(keys);
         const held: number[] = [];
         try {
           for (const code of chord.modifiers) {

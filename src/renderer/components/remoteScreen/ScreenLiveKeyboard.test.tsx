@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import type { RemoteScreenInputCommand, RemoteScreenModifier } from '@shared/computer/remoteScreen';
-import { act, useState } from 'react';
+import type { RemoteScreenInputCommand } from '@shared/computer/remoteScreen';
+import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -11,6 +11,15 @@ vi.mock('@/i18n', () => ({
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 import { ScreenLiveKeyboard, usePhysicalRemoteKeyboard } from './ScreenLiveKeyboard';
+import { type StickyModifiers, useStickyModifiers } from './stickyModifiers';
+
+const NO_MODIFIERS: StickyModifiers = {
+  active: [],
+  stateOf: () => 'off',
+  press: () => {},
+  release: () => {},
+  consume: () => {},
+};
 
 function setInputValue(input: HTMLInputElement, value: string) {
   const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
@@ -38,21 +47,13 @@ describe('ScreenLiveKeyboard', () => {
     const sent: RemoteScreenInputCommand[] = [];
 
     function Harness() {
-      const [modifiers, setModifiers] = useState<RemoteScreenModifier[]>([]);
+      const sticky = useStickyModifiers('ime');
       return (
         <ScreenLiveKeyboard
-          modifiers={modifiers}
-          onToggleModifier={(mod) =>
-            setModifiers((prev) =>
-              prev.includes(mod) ? prev.filter((item) => item !== mod) : [...prev, mod]
-            )
-          }
-          onClearModifiers={() => setModifiers([])}
+          platform="darwin"
+          sticky={sticky}
           onSendInput={(cmd) => sent.push(cmd)}
-          onSendSpecialKey={(key) => {
-            sent.push({ kind: 'key', key, ...(modifiers.length > 0 ? { modifiers } : {}) });
-            if (modifiers.length > 0) setModifiers([]);
-          }}
+          onSendSpecialKey={(key) => sent.push({ kind: 'key', key })}
         />
       );
     }
@@ -90,8 +91,8 @@ describe('ScreenLiveKeyboard', () => {
     expect(input.value).toBe(' ');
 
     // Sticky Cmd modifier + typing 'c' emits key chord Cmd+C and clears modifier
-    const cmdBtn = [...container.querySelectorAll('button')].find(
-      (b) => b.textContent === 'Cmd'
+    const cmdBtn = container.querySelector(
+      '[data-enso="screen-modifier-cmd"]'
     ) as HTMLButtonElement;
     act(() => cmdBtn.click());
     act(() => setInputValue(input, ' c'));
@@ -169,9 +170,8 @@ describe('ScreenLiveKeyboard', () => {
       act(() =>
         root.render(
           <ScreenLiveKeyboard
-            modifiers={[]}
-            onToggleModifier={() => {}}
-            onClearModifiers={() => {}}
+            platform="darwin"
+            sticky={NO_MODIFIERS}
             onSendInput={(cmd) => sent.push(cmd)}
             onSendSpecialKey={() => {}}
           />
@@ -209,6 +209,14 @@ describe('ScreenLiveKeyboard', () => {
     ]);
   });
 
+  it('forwards the physical Delete key as forward delete, not Backspace', () => {
+    const sent = renderPhysical();
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+    });
+    expect(sent).toEqual([{ kind: 'key', key: 'ForwardDelete' }]);
+  });
+
   it('types AltGr characters as text instead of a Ctrl+Alt chord', () => {
     const sent = renderPhysical();
     act(() => {
@@ -231,9 +239,8 @@ describe('ScreenLiveKeyboard', () => {
     act(() =>
       root.render(
         <ScreenLiveKeyboard
-          modifiers={[]}
-          onToggleModifier={() => {}}
-          onClearModifiers={() => {}}
+          platform="darwin"
+          sticky={NO_MODIFIERS}
           onSendInput={(cmd) => sent.push(cmd)}
           onSendSpecialKey={() => {}}
         />
