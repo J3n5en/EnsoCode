@@ -6,6 +6,12 @@ import {
   type ChatTypographyWeight,
 } from '@shared/chatTypography';
 import { liveActivityFoldDelaySec as normalizeLiveActivityFoldDelaySec } from '@shared/liveActivityFoldDelay';
+import {
+  PASTED_TEXT_FILE_MIN_CHARS,
+  PASTED_TEXT_FILE_MIN_CHARS_MAX,
+  PASTED_TEXT_FILE_MIN_CHARS_MIN,
+  parsePastedTextFileMinCharsDraft,
+} from '@shared/pastedText';
 import * as React from 'react';
 import { Input } from '@/components/ui/input';
 import {
@@ -238,6 +244,73 @@ function Toggle({
   );
 }
 
+function PastedTextMinCharsRow({
+  value,
+  onCommit,
+}: {
+  value: number;
+  onCommit: (value: number) => void;
+}) {
+  const { t } = useI18n();
+  const [draft, setDraft] = React.useState(String(value));
+  const [invalid, setInvalid] = React.useState(false);
+  React.useEffect(() => setDraft(String(value)), [value]);
+  const commit = () => {
+    const next = parsePastedTextFileMinCharsDraft(draft);
+    if (next === undefined) {
+      setInvalid(true);
+      setDraft(String(value));
+      return;
+    }
+    setInvalid(false);
+    onCommit(next);
+    setDraft(String(next));
+  };
+  return (
+    <SettingsRow
+      rowId="appearance.pastedTextFileMinChars"
+      label={t('Pasted text as file threshold')}
+      description={t(
+        'Plain text pasted with at least this many characters is saved as a txt attachment. Range {{min}}–{{max}}; default {{default}}. The upper limit matches the inline limit for sessions without the read tool.',
+        {
+          min: PASTED_TEXT_FILE_MIN_CHARS_MIN,
+          max: PASTED_TEXT_FILE_MIN_CHARS_MAX,
+          default: PASTED_TEXT_FILE_MIN_CHARS,
+        }
+      )}
+    >
+      <div className="flex flex-col items-end gap-1">
+        <Input
+          type="number"
+          min={PASTED_TEXT_FILE_MIN_CHARS_MIN}
+          max={PASTED_TEXT_FILE_MIN_CHARS_MAX}
+          step={1000}
+          value={draft}
+          aria-label={t('Pasted text as file threshold')}
+          aria-invalid={invalid || undefined}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            setInvalid(false);
+          }}
+          onBlur={commit}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter') {
+              commit();
+              event.currentTarget.blur();
+            }
+          }}
+          className="w-28 max-w-full"
+        />
+        {invalid && (
+          <p className="text-right text-[12px] text-destructive">
+            {t('Enter a whole number greater than 0.')}
+          </p>
+        )}
+      </div>
+    </SettingsRow>
+  );
+}
+
 export function ConversationSettings({ revealRowId }: { revealRowId?: string | null } = {}) {
   const { t } = useI18n();
   const openChangesOnFileEdit = useSettingsStore((s) => s.openChangesOnFileEdit);
@@ -258,6 +331,8 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
   const setLearnButtonEnabled = useSettingsStore((s) => s.setLearnButtonEnabled);
   const collapseCompletedActivity = useSettingsStore((s) => s.collapseCompletedActivity);
   const setCollapseCompletedActivity = useSettingsStore((s) => s.setCollapseCompletedActivity);
+  const pastedTextFileMinChars = useSettingsStore((s) => s.pastedTextFileMinChars);
+  const setPastedTextFileMinChars = useSettingsStore((s) => s.setPastedTextFileMinChars);
   const collapseLiveActivity = useSettingsStore((s) => s.collapseLiveActivity);
   const setCollapseLiveActivity = useSettingsStore((s) => s.setCollapseLiveActivity);
   const liveActivityFoldDelaySec = useSettingsStore((s) => s.liveActivityFoldDelaySec);
@@ -373,6 +448,10 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
           description={t(
             'Pin buttons in the composer More menu, drag to reorder, and use Edit mode to insert flexible spaces. Unpinned buttons fold into the More menu'
           )}
+        />
+        <PastedTextMinCharsRow
+          value={pastedTextFileMinChars}
+          onCommit={setPastedTextFileMinChars}
         />
         <Toggle
           rowId="appearance.collapseCompletedActivity"

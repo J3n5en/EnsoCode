@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  normalizePastedTextFileMinChars,
   PASTED_TEXT_FILE_MIN_CHARS,
+  PASTED_TEXT_FILE_MIN_CHARS_MAX,
+  PASTED_TEXT_FILE_MIN_CHARS_MIN,
+  parsePastedTextFileMinCharsDraft,
   pastedTextFileContent,
   splitPastedTextRefs,
   stripPastedTextRefs,
@@ -30,6 +34,52 @@ describe('pastedTextFileContent', () => {
     const padded = `  \n\t${'a'.repeat(49_999)}\n \r\n`;
     expect(pastedTextFileContent(padded)).toBeNull();
     expect(pastedTextFileContent(`\n ${'a'.repeat(50_000)} \n`)).toBe('a'.repeat(50_000));
+  });
+
+  it('自定义门槛按传入值判定：低于不触发，等于触发', () => {
+    expect(pastedTextFileContent('a'.repeat(1_999), 2_000)).toBeNull();
+    expect(pastedTextFileContent('a'.repeat(2_000), 2_000)).toBe('a'.repeat(2_000));
+    expect(pastedTextFileContent('a'.repeat(99_999), 100_000)).toBeNull();
+    expect(pastedTextFileContent('a'.repeat(100_000), 100_000)).toBe('a'.repeat(100_000));
+    // 自定义门槛下同样先归一化再计数
+    expect(pastedTextFileContent(`\r\n${'a'.repeat(1_999)}\r\n`, 2_000)).toBeNull();
+    expect(pastedTextFileContent(`\r\n${'a'.repeat(2_000)}\r\n`, 2_000)).toBe('a'.repeat(2_000));
+  });
+});
+
+describe('normalizePastedTextFileMinChars', () => {
+  it('缺省与非法值回落 50,000', () => {
+    expect(normalizePastedTextFileMinChars(undefined)).toBe(PASTED_TEXT_FILE_MIN_CHARS);
+    expect(normalizePastedTextFileMinChars(null)).toBe(PASTED_TEXT_FILE_MIN_CHARS);
+    expect(normalizePastedTextFileMinChars('50000')).toBe(PASTED_TEXT_FILE_MIN_CHARS);
+    expect(normalizePastedTextFileMinChars(Number.NaN)).toBe(PASTED_TEXT_FILE_MIN_CHARS);
+    expect(normalizePastedTextFileMinChars(Number.POSITIVE_INFINITY)).toBe(
+      PASTED_TEXT_FILE_MIN_CHARS
+    );
+    expect(normalizePastedTextFileMinChars(0)).toBe(PASTED_TEXT_FILE_MIN_CHARS);
+    expect(normalizePastedTextFileMinChars(-1)).toBe(PASTED_TEXT_FILE_MIN_CHARS);
+    expect(normalizePastedTextFileMinChars(50_000.5)).toBe(PASTED_TEXT_FILE_MIN_CHARS);
+  });
+
+  it('正整数越界夹到上下限', () => {
+    expect(normalizePastedTextFileMinChars(1)).toBe(PASTED_TEXT_FILE_MIN_CHARS_MIN);
+    expect(normalizePastedTextFileMinChars(2_000)).toBe(2_000);
+    expect(normalizePastedTextFileMinChars(100_000)).toBe(PASTED_TEXT_FILE_MIN_CHARS_MAX);
+    expect(normalizePastedTextFileMinChars(999_999)).toBe(PASTED_TEXT_FILE_MIN_CHARS_MAX);
+  });
+});
+
+describe('parsePastedTextFileMinCharsDraft', () => {
+  it('拒绝空白、0、负数、小数和非数字', () => {
+    for (const draft of ['', '   ', '0', '-1', '1.5', 'abc', '1e5', '50000px']) {
+      expect(parsePastedTextFileMinCharsDraft(draft)).toBeUndefined();
+    }
+  });
+
+  it('合法整数越界夹到上下限', () => {
+    expect(parsePastedTextFileMinCharsDraft(' 50000 ')).toBe(50_000);
+    expect(parsePastedTextFileMinCharsDraft('10')).toBe(PASTED_TEXT_FILE_MIN_CHARS_MIN);
+    expect(parsePastedTextFileMinCharsDraft('999999')).toBe(PASTED_TEXT_FILE_MIN_CHARS_MAX);
   });
 });
 

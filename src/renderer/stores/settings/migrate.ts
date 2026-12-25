@@ -3,6 +3,7 @@ import { normalizeChatTypography } from '@shared/chatTypography';
 import { resolveCompactStrategy } from '@shared/compactStrategy';
 import { normalizeContextMenuOpen, normalizeFileOpenRules } from '@shared/fileOpening';
 import { extractModelOverrides, referencedModelIds } from '@shared/modelDirectory';
+import { normalizePastedTextFileMinChars } from '@shared/pastedText';
 import { STATUS_LINE_PRESETS, STATUS_LINE_SEGMENT_IDS } from '@shared/statusLine';
 import { DEFAULT_THEME_KEY } from '@shared/theme/builtinThemes';
 import { parseThemeKey } from '@shared/theme/themeKey';
@@ -88,6 +89,10 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     'reminderBarVisible' in source
       ? { reminderBarVisible: normalizeReminderBarVisible(source.reminderBarVisible) }
       : {};
+  const pastedText =
+    'pastedTextFileMinChars' in source
+      ? { pastedTextFileMinChars: normalizePastedTextFileMinChars(source.pastedTextFileMinChars) }
+      : {};
   return {
     ...current,
     ...rest,
@@ -96,6 +101,7 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     ...contextMenuOpening,
     ...chatTypography,
     ...reminderBar,
+    ...pastedText,
     ...theme,
     ...('borderOpacity' in source
       ? {

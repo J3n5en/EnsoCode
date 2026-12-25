@@ -1167,7 +1167,9 @@ export function Composer({
               }}
               onKeyDown={handleKeyDown}
               onPasteText={(text) => {
-                if (!savePastedText || !pastedTextFileContent(text)) return applyPastedSkills(text);
+                const threshold = useSettingsStore.getState().pastedTextFileMinChars;
+                if (!savePastedText || !pastedTextFileContent(text, threshold))
+                  return applyPastedSkills(text);
                 void savePastedText(text)
                   .catch((): PastedTextFileResult => ({ ok: false, error: 'unavailable' }))
                   .then((result) => {

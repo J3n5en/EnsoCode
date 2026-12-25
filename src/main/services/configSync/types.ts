@@ -177,6 +177,8 @@ export interface ConfigSyncState {
   chatWide?: boolean;
   navRailSide?: 'left' | 'right' | 'off';
   chatTypography?: ChatTypography;
+  /** 粘贴纯文本转 txt 附件的字符门槛 */
+  pastedTextFileMinChars?: number;
   notifyMainAgentOnly?: boolean;
   maxActiveCoworkers?: number;
   subagentRequestBudget?: number;

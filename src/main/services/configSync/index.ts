@@ -165,6 +165,7 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   learnButtonEnabled: { mode: 'portable' },
   reminderBarVisible: { mode: 'portable' },
   composerToolbar: { mode: 'portable' },
+  pastedTextFileMinChars: { mode: 'portable' },
   collapseCompletedActivity: { mode: 'portable' },
   collapseLiveActivity: { mode: 'portable' },
   liveActivityFoldDelaySec: { mode: 'portable' },

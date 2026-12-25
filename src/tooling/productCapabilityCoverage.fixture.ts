@@ -161,6 +161,9 @@ export const SETTINGS_DATA_COVERAGE = {
   composerToolbar: excluded(
     'Renderer composer toolbar pin/order preference; not an Enso capability.'
   ),
+  pastedTextFileMinChars: excluded(
+    'Renderer paste-to-file threshold preference; not an Enso capability.'
+  ),
   collapseCompletedActivity: excluded(
     'Renderer timeline collapse preference; not an Enso capability.'
   ),
@@ -413,6 +416,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   ),
   setComposerToolbar: excluded(
     'Renderer composer toolbar pin/order preference; not an Enso capability.'
+  ),
+  setPastedTextFileMinChars: excluded(
+    'Renderer paste-to-file threshold preference; not an Enso capability.'
   ),
   setCollapseCompletedActivity: excluded(
     'Renderer timeline collapse preference; not an Enso capability.'

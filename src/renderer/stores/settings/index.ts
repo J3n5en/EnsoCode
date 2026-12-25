@@ -50,6 +50,7 @@ import {
   normalizeMemoryModelIdleMinutes,
 } from '@shared/memory/modelIdle';
 import { directorySectionForAccount, materializeProviders } from '@shared/modelDirectory';
+import { normalizePastedTextFileMinChars, PASTED_TEXT_FILE_MIN_CHARS } from '@shared/pastedText';
 import {
   DEFAULT_PRIVACY_MASK_SETTINGS,
   parsePrivacyMaskSettings,
@@ -289,6 +290,7 @@ const initialState = {
   learnButtonEnabled: true,
   reminderBarVisible: true,
   composerToolbar: normalizeComposerToolbar(undefined),
+  pastedTextFileMinChars: PASTED_TEXT_FILE_MIN_CHARS,
   collapseCompletedActivity: true,
   collapseLiveActivity: false,
   liveActivityFoldDelaySec: 5,
@@ -590,6 +592,8 @@ export const useSettingsStore = create<SettingsState>()(
       setLearnButtonEnabled: (learnButtonEnabled) => set({ learnButtonEnabled }),
       setReminderBarVisible: (reminderBarVisible) => set({ reminderBarVisible }),
       setComposerToolbar: (value) => set({ composerToolbar: normalizeComposerToolbar(value) }),
+      setPastedTextFileMinChars: (value) =>
+        set({ pastedTextFileMinChars: normalizePastedTextFileMinChars(value) }),
       setCollapseCompletedActivity: (collapseCompletedActivity) =>
         set({ collapseCompletedActivity }),
       setCollapseLiveActivity: (collapseLiveActivity) => set({ collapseLiveActivity }),
@@ -1392,6 +1396,10 @@ export const useSettingsStore = create<SettingsState>()(
         const accentColor = resolveAccentColor(s.accentColor);
         if (accentColor !== s.accentColor) {
           useSettingsStore.setState({ accentColor });
+        }
+        const pastedTextFileMinChars = normalizePastedTextFileMinChars(s.pastedTextFileMinChars);
+        if (pastedTextFileMinChars !== s.pastedTextFileMinChars) {
+          useSettingsStore.setState({ pastedTextFileMinChars });
         }
         const recentModels = parseRecentModels(s.recentModels);
         if (JSON.stringify(recentModels) !== JSON.stringify(s.recentModels)) {
