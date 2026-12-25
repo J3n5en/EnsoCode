@@ -5748,6 +5748,23 @@ useSessionsStore.subscribe((state) => {
 });
 
 /**
+ * 开在屏幕上的会话被清掉 historyLoadAttempted 后不会再有「打开」动作来触发重读，时间线会一直显示
+ * 「正在读取历史…」。这里补读一次；两条读路径各自去重，与切换触发器撞上也不会重复发读。
+ */
+useSessionsStore.subscribe((state, previous) => {
+  const reread = (id: string) => {
+    const conversation = state.conversations[id];
+    if (!conversation || conversation.historyLoadAttempted) return;
+    if (!previous.conversations[id]?.historyLoadAttempted) return;
+    if (conversation.parentId) loadViewedChildHistory(id);
+    else hydrateViewedOnTransition(id, conversation);
+  };
+  const viewed = viewedFromState(state);
+  if (viewed) reread(viewed);
+  for (const id of peekedIds.keys()) reread(id);
+});
+
+/**
  * 不切换会话地旁观一条会话（秘书弹窗）：期间正文保热、实时事件照常落地，
  * 打开时按「切进来」的口径补历史与快照。返回释放函数，释放时按离开盖章。
  * readOnly（已归档）只读 jsonl 历史，不向 worker 要快照。

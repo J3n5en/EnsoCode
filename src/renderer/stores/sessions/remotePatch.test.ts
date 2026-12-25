@@ -321,7 +321,11 @@ describe('会话补丁确认号与水合缓存', () => {
     expect(mod.conversationsAppliedSeq()).toBe(9);
   });
 
-  it('远端补丁推进空正文会话的活跃时间或 sessionFile 时清除旧的 historyLoadAttempted', () => {
+  it.each([
+    ['推进了活跃时间', { lastActiveAt: 200 }],
+    ['推进了最近一次提问时间', { lastUserPromptAt: 200 }],
+    ['换了会话文件', { sessionFile: '/tmp/b.jsonl' }],
+  ])('远端补丁%s：清除空正文会话旧的 historyLoadAttempted', (_name, set) => {
     const state = {
       conversations: {
         a: {
@@ -329,6 +333,7 @@ describe('会话补丁确认号与水合缓存', () => {
           messages: [],
           sessionFile: '/tmp/a.jsonl',
           lastActiveAt: 100,
+          lastUserPromptAt: 100,
           historyLoadAttempted: true,
         },
       },
@@ -336,7 +341,7 @@ describe('会话补丁确认号与水合缓存', () => {
       activeId: null,
     };
     const next = applyConversationsPatchToState(state, {
-      upserts: { a: { set: { lastActiveAt: 200 }, unset: [] } },
+      upserts: { a: { set, unset: [] } },
       removes: [],
     });
     expect(next.conversations.a.historyLoadAttempted).toBeUndefined();
