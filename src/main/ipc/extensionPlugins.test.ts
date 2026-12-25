@@ -244,6 +244,18 @@ describe('插件 IPC 入参', () => {
         expect(JSON.stringify(result)).not.toContain(secret);
       });
     });
+
+    it('超长日志在密钥中间被截断时，剩下的半截也不交给界面', async () => {
+      await withLogger(async (plugins) => {
+        const tail = new PluginLogTail();
+        const text = `${'x'.repeat(1970)}{"apiKey":"opaquevalue1234567890"}`;
+        tail.push('enso.example.notes', { at: 0, level: 'info', source: 'console', text });
+        plugins.logs = vi.fn(async (id: string) => tail.text(id));
+        const result = await readPluginLogs(plugins, 'enso.example.notes');
+        expect(result.ok && result.text).toContain('xxx{"apiKey":"[REDACTED]');
+        expect(JSON.stringify(result)).not.toContain('opaque');
+      });
+    });
   });
 
   it('配置写入把收窄后的补丁交给服务', async () => {

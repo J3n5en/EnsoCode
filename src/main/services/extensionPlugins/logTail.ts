@@ -1,3 +1,4 @@
+import { redactSecrets } from '@shared/redactSecrets';
 import type { PluginLogLevel } from './process';
 
 export type PluginLogSource = 'console' | 'stdout' | 'stderr' | 'lifecycle';
@@ -21,11 +22,11 @@ export const sourcedMessage = (source: PluginLogSource, text: string): string =>
 export class PluginLogTail {
   private readonly entries = new Map<string, PluginLogEntry[]>();
 
+  /** 其余日志在读取时才打码；要截断的先打码，否则切掉收尾引号的半截密钥就认不出来了 */
   push(id: string, entry: PluginLogEntry): void {
+    const full = entry.text.length > TAIL_MAX_CHARS ? redactSecrets(entry.text) : entry.text;
     const text =
-      entry.text.length > TAIL_MAX_CHARS
-        ? `${entry.text.slice(0, TAIL_MAX_CHARS)}${TRUNCATED}`
-        : entry.text;
+      full.length > TAIL_MAX_CHARS ? `${full.slice(0, TAIL_MAX_CHARS)}${TRUNCATED}` : full;
     let list = this.entries.get(id);
     if (!list) {
       list = [];

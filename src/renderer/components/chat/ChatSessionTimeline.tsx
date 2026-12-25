@@ -53,7 +53,7 @@ export function ChatSessionTimeline({
   emptyTitle: string;
   onSuggestion?: (prompt: string) => void;
   timelineRef: RefObject<MessageTimelineHandle | null>;
-  /** 弹窗旁观：不接全局查找、不因新编辑自动开 Changes */
+  /** 弹窗旁观：不接全局查找、不因新编辑自动开 Changes、不读写主视图的滚动位置 */
   peek?: boolean;
   /** 只读（已归档）：不给会拉起 worker 或要快照的重试 */
   readOnly?: boolean;
@@ -395,6 +395,7 @@ export function ChatSessionTimeline({
           activeHit={findOpen ? (findHits[findIndex] ?? null) : null}
           secretarySession={secretarySession}
           conversationId={conversationId}
+          rememberScroll={!peek}
           {...(secretaryFace ? { secretaryFace } : {})}
         />
       )}
