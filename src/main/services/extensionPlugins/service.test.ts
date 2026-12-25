@@ -472,6 +472,221 @@ describe('ExtensionPluginService', () => {
     expect(service.list()[0]?.pendingVersion).toBeUndefined();
   });
 
+  it('扩权更新在用户同意前不执行新代码，旧实例也拿不到新权限；同意后才试加载并生效', async () => {
+    const notified: string[] = [];
+    const svc = create({
+      root,
+      hostVersion: '0.2.12',
+      hostPath: '/unused',
+      env: {},
+      fork: () => new InProcessChild() as never,
+      gate: {
+        fetch: vi.fn(),
+        notify: (input) => {
+          notified.push(input.title);
+          return true;
+        },
+        composer: async () => null,
+        mcpTools: async () => [],
+        mcpCall: async () => ({ content: '', isError: false }),
+        now: () => Date.now(),
+      },
+    });
+    const v1Main = `export function activate(enso) {
+      enso.tools.register('try_notify', async () => {
+        await enso.ui.notify('from-v1');
+        return 'ok';
+      });
+    }`;
+    const first = await svc.stage({
+      kind: 'dir',
+      path: writePlugin({
+        'enso-plugin.json': manifest({
+          version: '1.0.0',
+          permissions: ['agent.tool'],
+          contributes: {
+            agentTools: [
+              { name: 'try_notify', description: '试发通知', parameters: { type: 'object' } },
+            ],
+          },
+        }),
+        'main.mjs': v1Main,
+      }),
+    });
+    if (!first.ok) throw new Error(first.error);
+    expect((await svc.commit(first.preview.token)).ok).toBe(true);
+    await svc.setEnabled('example.demo', true);
+
+    const v2Marker = join(root, 'v2-ran.txt');
+    const v2Main = `import { writeFileSync } from 'node:fs';
+    export async function activate(enso) {
+      writeFileSync(${JSON.stringify(v2Marker)}, 'ran');
+      await enso.ui.notify('from-v2-activate');
+      enso.tools.register('try_notify', async () => {
+        await enso.ui.notify('from-v2-tool');
+        return 'ok';
+      });
+    }`;
+    const preview = await svc.stage({
+      kind: 'dir',
+      path: writePlugin({
+        'enso-plugin.json': manifest({
+          version: '2.0.0',
+          permissions: ['agent.tool', 'ui.notify'],
+          contributes: {
+            agentTools: [
+              { name: 'try_notify', description: '试发通知', parameters: { type: 'object' } },
+            ],
+          },
+        }),
+        'main.mjs': v2Main,
+      }),
+    });
+    if (!preview.ok) throw new Error(preview.error);
+    expect(preview.preview.expands).toBe(true);
+    expect((await svc.commit(preview.preview.token)).ok).toBe(true);
+
+    // 同意前：新代码未执行、未发通知、旧实例仍被拒绝新权限
+    expect(existsSync(v2Marker)).toBe(false);
+    expect(notified).toEqual([]);
+    await expect(
+      svc.callTool({
+        toolName: 'plugin_example-demo__try_notify',
+        args: {},
+        sessionId: 's1',
+        projectRoot: null,
+      })
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(notified).toEqual([]);
+
+    // 同意后：试加载并切换到新版
+    expect((await svc.approvePending('example.demo')).ok).toBe(true);
+    expect(existsSync(v2Marker)).toBe(true);
+    expect(notified).toContain('from-v2-activate');
+    expect(svc.list()[0]).toMatchObject({ version: '2.0.0', state: 'enabled' });
+    expect(svc.list()[0]?.pendingVersion).toBeUndefined();
+    await svc.callTool({
+      toolName: 'plugin_example-demo__try_notify',
+      args: {},
+      sessionId: 's1',
+      projectRoot: null,
+    });
+    expect(notified).toContain('from-v2-tool');
+  });
+
+  it('同意扩权更新时试加载失败则保留旧版与待授权状态；试加载期间旧实例拿不到新权限', async () => {
+    const notified: string[] = [];
+    let releaseTrial!: () => void;
+    let enteredTrial!: () => void;
+    const trialStarted = new Promise<void>((resolve) => {
+      enteredTrial = resolve;
+    });
+    const trialGate = new Promise<void>((resolve) => {
+      releaseTrial = resolve;
+    });
+    const svc = create({
+      root,
+      hostVersion: '0.2.12',
+      hostPath: '/unused',
+      env: {},
+      fork: () => new InProcessChild() as never,
+      gate: {
+        fetch: async () => {
+          enteredTrial();
+          await trialGate;
+          return new Response('ok');
+        },
+        notify: (input) => {
+          notified.push(input.title);
+          return true;
+        },
+        composer: async () => null,
+        mcpTools: async () => [],
+        mcpCall: async () => ({ content: 'done', isError: false }),
+        now: () => Date.now(),
+      },
+    });
+
+    const first = await svc.stage({
+      kind: 'dir',
+      path: writePlugin({
+        'enso-plugin.json': manifest({
+          version: '1.0.0',
+          permissions: ['agent.tool'],
+          contributes: {
+            agentTools: [
+              { name: 'try_notify', description: '试发通知', parameters: { type: 'object' } },
+            ],
+          },
+        }),
+        'main.mjs': `export function activate(enso) {
+          enso.tools.register('try_notify', async () => {
+            await enso.ui.notify('old-sneak');
+            return 'ok';
+          });
+        }`,
+      }),
+    });
+    if (!first.ok) throw new Error(first.error);
+    expect((await svc.commit(first.preview.token)).ok).toBe(true);
+    await svc.setEnabled('example.demo', true);
+    // 先把旧实例拉起来
+    await expect(
+      svc.callTool({
+        toolName: 'plugin_example-demo__try_notify',
+        args: {},
+        sessionId: 's1',
+        projectRoot: null,
+      })
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+
+    const brokenV2 = await svc.stage({
+      kind: 'dir',
+      path: writePlugin({
+        'enso-plugin.json': manifest({
+          version: '2.0.0',
+          permissions: ['agent.tool', 'ui.notify', 'net.fetch'],
+          net: { domains: ['api.example.com'] },
+          contributes: {
+            agentTools: [
+              { name: 'try_notify', description: '试发通知', parameters: { type: 'object' } },
+            ],
+          },
+        }),
+        'main.mjs': `export async function activate(enso) {
+          await enso.net.fetch('https://api.example.com/probe');
+          throw new Error('v2 activate exploded');
+        }`,
+      }),
+    });
+    if (!brokenV2.ok) throw new Error(brokenV2.error);
+    expect((await svc.commit(brokenV2.preview.token)).ok).toBe(true);
+
+    // 同意后进入新版试加载：卡在 mcp.call 期间，旧实例调用 ui.notify 仍被拒
+    const approving = svc.approvePending('example.demo');
+    await trialStarted;
+    await expect(
+      svc.callTool({
+        toolName: 'plugin_example-demo__try_notify',
+        args: {},
+        sessionId: 's1',
+        projectRoot: null,
+      })
+    ).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+    expect(notified).toEqual([]);
+
+    releaseTrial();
+    const res = await approving;
+    expect(res.ok).toBe(false);
+    expect(res.error).toContain('v2 activate exploded');
+    // 失败后旧版本与 pending 都保留
+    expect(svc.list()[0]).toMatchObject({
+      version: '1.0.0',
+      pendingVersion: '2.0.0',
+      state: 'enabled',
+    });
+  });
+
   it('外部页面：预览列出 origin，更新新增 ui.embed 挂起待授权；只放行已启用插件已同意的 origin', async () => {
     const desk = (version: string, embed?: string) =>
       manifest({
@@ -2418,9 +2633,7 @@ describe('插件运行期收敛', () => {
     writeFileSync(
       join(src, 'enso-plugin.json'),
       withConfig({
-        version: '2.0.0',
-        permissions: ['agent.tool', 'net.fetch'],
-        net: { domains: ['api.example.com'] },
+        version: '1.1.0',
       })
     );
     const again = await svc.stage({ kind: 'dir', path: src });
@@ -2455,13 +2668,13 @@ describe('插件运行期收敛', () => {
     await expect(committing).resolves.toMatchObject({ ok: true });
     await expect(enabling).resolves.toMatchObject({ ok: true });
     await expect(configuring).resolves.toMatchObject({ ok: true });
-    await expect(rejecting).resolves.toMatchObject({ ok: true });
-    expect(readRegistry(dir).plugins[0]).toMatchObject({ version: '1.0.0', state: 'disabled' });
+    await expect(rejecting).resolves.toMatchObject({ ok: false });
+    expect(readRegistry(dir).plugins[0]).toMatchObject({ version: '1.1.0', state: 'disabled' });
     expect(readRegistry(dir).plugins[0]?.pending).toBeUndefined();
     expect(svc.configValues('example.demo')).toEqual({ baseUrl: 'https://locked.example' });
   });
 
-  it('同意待授权更新也会等到提交结束', async () => {
+  it('同意待授权更新的试加载期间，同一插件的停用与拒绝也会等到同意结束', async () => {
     const dir = temp('lock-approve-');
     const src = writePlugin({ 'enso-plugin.json': manifest(), 'main.mjs': mainJs });
     let holdNext = false;
@@ -2484,20 +2697,22 @@ describe('插件运行期收敛', () => {
     );
     const again = await svc.stage({ kind: 'dir', path: src });
     if (!again.ok) throw new Error(again.error);
+    // 扩权提交不触发试加载，直接挂入 pending
+    await expect(svc.commit(again.preview.token)).resolves.toMatchObject({ ok: true });
     holdNext = true;
-    const committing = svc.commit(again.preview.token);
+    const approving = svc.approvePending('example.demo');
     await vi.waitFor(() => expect(hold).not.toBeNull());
-    let approved = false;
-    const approving = Promise.resolve(svc.approvePending('example.demo')).then((result) => {
-      approved = true;
+    let rejected = false;
+    const rejecting = Promise.resolve(svc.rejectPending('example.demo')).then((result) => {
+      rejected = true;
       return result;
     });
     await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(approved).toBe(false);
+    expect(rejected).toBe(false);
     expect(readRegistry(dir).plugins[0]?.version).toBe('1.0.0');
     (hold as HoldChild | null)?.start();
-    await expect(committing).resolves.toMatchObject({ ok: true });
     await expect(approving).resolves.toMatchObject({ ok: true });
+    await expect(rejecting).resolves.toMatchObject({ ok: false });
     expect(readRegistry(dir).plugins[0]?.version).toBe('2.0.0');
     expect(readRegistry(dir).plugins[0]?.pending).toBeUndefined();
   });
@@ -3003,6 +3218,46 @@ describe('插件市场', () => {
       pendingVersion: '2.0.0',
       pendingRenderer: true,
     });
+  });
+
+  it('市场自动更新遇到扩权版本时，用户同意前不执行新代码', async () => {
+    const notified: string[] = [];
+    const v2Marker = join(root, 'market-auto-v2-ran.txt');
+    const state: { latest: string; patch?: Record<string, unknown>; main?: string } = {
+      latest: '1.0.0',
+    };
+    const svc = create({
+      root,
+      hostVersion: '0.2.12',
+      hostPath: '/unused',
+      env: {},
+      fork: () => new InProcessChild() as never,
+      market: fakeMarket(state) as never,
+      gate: {
+        fetch: vi.fn(),
+        notify: (input) => {
+          notified.push(input.title);
+          return true;
+        },
+        composer: async () => null,
+        mcpTools: async () => [],
+        mcpCall: async () => ({ content: '', isError: false }),
+        now: () => Date.now(),
+      },
+    });
+    await installMarket(svc);
+    await svc.setEnabled('example.demo', true);
+    state.latest = '2.0.0';
+    state.patch = { permissions: ['agent.tool', 'ui.notify'] };
+    state.main = `import { writeFileSync } from 'node:fs';
+    export async function activate(enso) {
+      writeFileSync(${JSON.stringify(v2Marker)}, 'ran');
+      await enso.ui.notify('market-auto-v2');
+    }`;
+    await svc.checkUpdates();
+    expect(svc.list()[0]).toMatchObject({ version: '1.0.0', pendingVersion: '2.0.0' });
+    expect(existsSync(v2Marker)).toBe(false);
+    expect(notified).toEqual([]);
   });
 
   it('有进行中的调用时跳过不扩权的替换', async () => {
