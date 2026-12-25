@@ -970,4 +970,75 @@ describe('RemoteScreenController', () => {
     expect(vi.mocked(h.backend.clipboardWrite).mock.calls.length).toBe(writeCallsBefore);
     expect(h.calls.filter((c) => c.method === 'keyChord')).toHaveLength(keyChordsBefore);
   });
+
+  it('keeps the banner clickable while the phone only moves the pointer', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(4, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    await h.controller.input(4, started.sessionId, { kind: 'move', fx: 0.5, fy: 0.02 });
+    await h.controller.input(4, started.sessionId, { kind: 'move', fx: 0.6, fy: 0.02 });
+    expect(h.calls.filter((call) => call.method === 'move')).toHaveLength(2);
+    expect(h.bannerIgnoreCalls).toEqual([]);
+  });
+
+  it('runs source switches and quality updates one at a time so a late reopen cannot bring back the old source', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(4, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    const order: string[] = [];
+    let finishUpdate = () => {};
+    vi.mocked(h.driver.updateOptions).mockImplementation(async () => {
+      order.push('update:start');
+      await new Promise<void>((resolve) => {
+        finishUpdate = resolve;
+      });
+      order.push('update:end');
+    });
+    vi.mocked(h.driver.switchSource).mockImplementation(async () => {
+      order.push('switch');
+    });
+
+    const update = h.controller.updateOptions(4, started.sessionId, {
+      maxWidth: 2560,
+      maxHeight: 1600,
+      fps: 30,
+      quality: 90,
+    });
+    const switched = h.controller.switchSource(4, started.sessionId, 'display:2');
+    await vi.waitFor(() => expect(order).toContain('update:start'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    finishUpdate();
+    expect((await update).ok).toBe(true);
+    expect((await switched).ok).toBe(true);
+    expect(order).toEqual(['update:start', 'update:end', 'switch']);
+    // 排在后面的切源要用刚调好的分辨率，不能退回旧值
+    expect(h.driver.switchSource).toHaveBeenCalledWith('screen:2:0', 2560, 1600);
+  });
+
+  it('does not run a queued quality update after the gate was turned off', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(4, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    let finishSwitch = () => {};
+    vi.mocked(h.driver.switchSource).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSwitch = resolve;
+        })
+    );
+    const switched = h.controller.switchSource(4, started.sessionId, 'display:2');
+    const update = h.controller.updateOptions(4, started.sessionId, {
+      maxWidth: 2560,
+      maxHeight: 1600,
+      fps: 30,
+      quality: 90,
+    });
+    await vi.waitFor(() => expect(h.driver.switchSource).toHaveBeenCalled());
+    h.setEnabled(false);
+    h.controller.onEnabledChanged(false);
+    finishSwitch();
+    expect((await switched).ok).toBe(false);
+    expect((await update).ok).toBe(false);
+    expect(h.driver.updateOptions).not.toHaveBeenCalled();
+  });
 });
