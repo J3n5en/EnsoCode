@@ -18,6 +18,7 @@ import {
   planKickoffText,
   planPhase,
 } from '@shared/planMode';
+import { type CreatePlanBlockInput, type CreatePlanInput, slugifyPlanId } from './planGraph';
 
 export interface PlanHost {
   state(): PlanState;
@@ -183,6 +184,7 @@ function executionDone(entries: readonly unknown[], planId: string): boolean {
 
 const DENIED_TOOLS = new Set(PLAN_DENIED_TOOLS);
 const SUBAGENT_PASSIVE_OPS = new Set(['wait', 'report', 'list', 'stop', 'dismiss']);
+const PLAN_GRAPH_READONLY_ACTIONS = new Set(['status', 'ready', 'list']);
 
 const denied = (reason: string) =>
   new Error(
@@ -218,6 +220,15 @@ export function withPlanGate(
       if (DENIED_TOOLS.has(name)) throw denied(`${name} is disabled while planning`);
       if (name === 'computer' && normalizeComputerParams(params)?.readOnly !== true) {
         throw denied('computer only runs with read_only: true while planning');
+      }
+      if (name === 'plan_graph') {
+        const action = typeof record.action === 'string' ? record.action : '';
+        if (!PLAN_GRAPH_READONLY_ACTIONS.has(action)) {
+          throw denied(`plan_graph action "${action || 'unknown'}" is disabled while planning`);
+        }
+      }
+      if (name === 'distill_asset' && record.save === true) {
+        throw denied('distill_asset with save: true is disabled while planning');
       }
       if (name === 'subagent') {
         const operation = record.operation;
@@ -290,5 +301,50 @@ export function createSubmitPlanTool(host: PlanHost, newId: () => string): ToolD
         terminate: true,
       };
     },
+  };
+}
+
+/**
+ * Bridges an approved PlanDoc (Markdown steps) into a file-backed planGraph CreatePlanInput.
+ * Numbered or bulleted steps become sequential blocks; falls back to a single execute block if unstructured.
+ */
+export function planDocToGraphInput(
+  doc: PlanDoc,
+  options: { reviewGate?: boolean } = {}
+): CreatePlanInput {
+  const reviewGate = options.reviewGate === true;
+  const lines = doc.text.split(/\r?\n/);
+  const extractedSteps: string[] = [];
+  for (const rawLine of lines) {
+    const match = /^\s*(?:\d+[.)]\s+|-\s+\[[ xX]\]\s+)(.{2,160})$/.exec(rawLine);
+    if (match) extractedSteps.push(match[1].trim());
+  }
+
+  const blocks: CreatePlanBlockInput[] =
+    extractedSteps.length > 0
+      ? extractedSteps.map((step, index) => ({
+          id: `step-${index + 1}`,
+          title: step.slice(0, 140),
+          description: step,
+          dependsOn: index === 0 ? [] : [`step-${index}`],
+          reviewGate,
+          acceptanceCriteria: [],
+        }))
+      : [
+          {
+            id: 'execute-plan',
+            title: doc.title.slice(0, 140),
+            description: doc.text,
+            dependsOn: [],
+            reviewGate,
+            acceptanceCriteria: [],
+          },
+        ];
+
+  return {
+    planId: slugifyPlanId(doc.planId || doc.title, 'plan'),
+    title: doc.title,
+    goal: doc.title,
+    blocks,
   };
 }
