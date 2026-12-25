@@ -900,7 +900,7 @@ describe('PluginHostGate', () => {
     await expect(gate.handle('a.b', 'config.get', {}, undefined)).resolves.toEqual({
       baseUrl: 'https://bce.example.com',
     });
-    expect(deps.config).toHaveBeenCalledWith('a.b');
+    expect(deps.config).toHaveBeenCalledWith('a.b', undefined);
   });
 
   describe('config.set', () => {
