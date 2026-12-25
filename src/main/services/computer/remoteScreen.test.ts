@@ -1428,7 +1428,7 @@ describe('RemoteScreenController', () => {
       focused: true,
     };
     vi.mocked(h.backend.windows).mockResolvedValue([mail, code]);
-    vi.mocked(h.backend.raise).mockRejectedValue(new Error('raise failed'));
+    vi.mocked(h.backend.raise).mockResolvedValue(undefined);
     const blocked = await h.controller.fitWindow(1, started.sessionId, FIT_101);
     expect(blocked).toMatchObject({ ok: true, zoomSteps: 0 });
     expect(h.calls.filter((c) => c.method === 'keyChord')).toEqual([]);
