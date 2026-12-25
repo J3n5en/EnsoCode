@@ -19,13 +19,11 @@ export interface VerifyTypingInput {
   targetPid?: number;
 }
 
-const TEXT_INPUT_ROLES = new Set([
+const SINGLE_LINE_ROLES = new Set([
   'axtextfield',
-  'axtextarea',
   'axsearchfield',
   'axcombobox',
   'textfield',
-  'textarea',
   'textbox',
   'searchfield',
   'searchbox',
@@ -33,6 +31,10 @@ const TEXT_INPUT_ROLES = new Set([
   'edit',
   'spinbutton',
 ]);
+const TEXT_INPUT_ROLES = new Set([...SINGLE_LINE_ROLES, 'axtextarea', 'textarea']);
+/** 值没变化时最多再等这么久：Chromium 系异步同步无障碍树，常比按键晚一百多毫秒 */
+const VALUE_REFRESH_TIMEOUT_MS = 600;
+const VALUE_REFRESH_POLL_MS = 60;
 
 function normalizeRole(role: string | undefined): string {
   return (role ?? '').trim().toLowerCase();
@@ -248,6 +250,17 @@ export function verifyTyping(input: VerifyTypingInput): TypingVerificationResult
       reason: 'text included newline/enter which may have submitted and cleared the field',
     };
   }
+  // 误报 failed 会让模型重打一遍，文字或命令就输了两次。多行控件常是终端或代码编辑器的输入代理：
+  // xterm / Monaco 的隐藏 textarea 恒为空，密码提示不回显；UIA 把它们也报成单行 Edit
+  if (
+    !SINGLE_LINE_ROLES.has(normalizeRole(afterEl.role)) ||
+    (input.delivery === 'foreground' && afterVal === '')
+  ) {
+    return {
+      status: 'unverifiable',
+      reason: `focused element (${afterEl.role}) did not reflect the typed text; terminals and code editors never do, so take a screenshot before typing it again`,
+    };
+  }
   return {
     status: 'failed',
     reason:
@@ -255,4 +268,17 @@ export function verifyTyping(input: VerifyTypingInput): TypingVerificationResult
         ? 'focused text element value did not change after background typing; keystrokes were silently dropped (target window may not be key)'
         : 'focused text element value did not change after typing; keystrokes did not land',
   };
+}
+
+/** 反复探测直到结果不再是 failed 或到点，避免把 AXValue 晚刷新误报成丢键 */
+export async function verifyTypingSettled(
+  input: Omit<VerifyTypingInput, 'after'>,
+  probe: () => Promise<TypingProbeSnapshot>
+): Promise<TypingVerificationResult> {
+  const deadline = Date.now() + VALUE_REFRESH_TIMEOUT_MS;
+  while (true) {
+    const result = verifyTyping({ ...input, after: await probe() });
+    if (result.status !== 'failed' || Date.now() >= deadline) return result;
+    await new Promise((resolve) => setTimeout(resolve, VALUE_REFRESH_POLL_MS));
+  }
 }

@@ -47,7 +47,7 @@ import {
   skyMouseButton,
   skyPointerClickRecipe,
 } from './skyClick';
-import { type TypingProbeSnapshot, verifyTyping } from './typingVerification';
+import { type TypingProbeSnapshot, verifyTypingSettled } from './typingVerification';
 import {
   findCapturerWindowSource,
   findCaptureWindow,
@@ -508,7 +508,8 @@ export class MacosDesktopBackend implements DesktopBackend {
     native: MacosNative,
     pid?: number
   ): Promise<TypingProbeSnapshot> {
-    if (axPermission() !== 'granted') return { axAvailable: false, element: null };
+    // 不带 pid 的探测会推进 desktop 作用域，作废模型手里 elementAt / focusedElement 的 ref
+    if (!pid || axPermission() !== 'granted') return { axAvailable: false, element: null };
     try {
       const element = await native.axFocused(pid);
       return { axAvailable: true, element };
@@ -524,31 +525,24 @@ export class MacosDesktopBackend implements DesktopBackend {
         target !== 'desktop'
           ? (await this.windows()).find((item) => item.id === target)
           : undefined;
-      const targetPid = window?.pid;
+      const probePid = window?.pid ?? native.frontPid();
       const parsedWinId = window ? Number(window.id) : Number.NaN;
       const targetWindowId =
         Number.isInteger(parsedWinId) && parsedWinId > 0 ? parsedWinId : undefined;
       const before =
         text.length > 0
-          ? await this.probeFocusedForTyping(native, targetPid)
+          ? await this.probeFocusedForTyping(native, probePid)
           : { axAvailable: true, element: null };
       await native.typeText(text);
       if (text.length > 0) {
         await new Promise((resolve) => setTimeout(resolve, TYPING_VERIFY_SETTLE_MS));
       }
-      const after =
-        text.length > 0
-          ? await this.probeFocusedForTyping(native, targetPid)
-          : { axAvailable: true, element: null };
+      // 探测本来就只查目标 app；元素报别的 pid 只说明它由代管进程渲染（保存对话框、网页内容），不是没落入
       return {
-        verification: verifyTyping({
-          text,
-          delivery: 'foreground',
-          before,
-          after,
-          targetPid,
-          targetWindowId,
-        }),
+        verification: await verifyTypingSettled(
+          { text, delivery: 'foreground', before, targetWindowId },
+          () => this.probeFocusedForTyping(native, probePid)
+        ),
       };
     }
     const { pid, windowId } = await this.backgroundTarget(native, target, 'typing');
@@ -562,18 +556,10 @@ export class MacosDesktopBackend implements DesktopBackend {
       if (text.length > 0) {
         await new Promise((resolve) => setTimeout(resolve, TYPING_VERIFY_SETTLE_MS));
       }
-      const after =
-        text.length > 0
-          ? await this.probeFocusedForTyping(native, pid)
-          : { axAvailable: true, element: null };
-      return verifyTyping({
-        text,
-        delivery: 'background',
-        before,
-        after,
-        targetPid: pid,
-        targetWindowId: windowId,
-      });
+      return verifyTypingSettled(
+        { text, delivery: 'background', before, targetWindowId: windowId },
+        () => this.probeFocusedForTyping(native, pid)
+      );
     });
     return {
       ...(plan.note ? { note: plan.note } : {}),

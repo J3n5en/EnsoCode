@@ -23,7 +23,7 @@ import type {
   InputOutcome,
   PointerOptions,
 } from './backend';
-import { type TypingProbeSnapshot, verifyTyping } from './typingVerification';
+import { type TypingProbeSnapshot, verifyTypingSettled } from './typingVerification';
 import { loadWin32Native, type Win32Native } from './win32Native';
 import { findCapturerWindowSource, thumbnailCropForWindow } from './windowSource';
 import { resolveWinLaunch, resolveWinSettingsPane } from './winLaunch';
@@ -257,18 +257,11 @@ export class WindowsDesktopBackend implements DesktopBackend {
     if (text.length > 0) {
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    const after =
-      text.length > 0
-        ? await this.probeFocusedForTyping(native, targetPid ?? 1)
-        : { axAvailable: true, element: null };
     return {
-      verification: verifyTyping({
-        text,
-        delivery: 'foreground',
-        before,
-        after,
-        targetPid,
-      }),
+      verification: await verifyTypingSettled(
+        { text, delivery: 'foreground', before, targetPid },
+        () => this.probeFocusedForTyping(native, targetPid ?? 1)
+      ),
     };
   }
 
@@ -356,6 +349,10 @@ export class WindowsDesktopBackend implements DesktopBackend {
   async axFocused() {
     const native = await this.requireNative();
     return this.registerDesktopNode(await withAxErrors(() => native.axFocused()));
+  }
+
+  targetForRef(ref: string): string {
+    return this.registry.targetOf(ref);
   }
 
   async axNode(ref: string) {

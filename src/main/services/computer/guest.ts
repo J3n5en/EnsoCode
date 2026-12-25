@@ -27,7 +27,7 @@ import { resolveMacKey } from './macKey';
 import { pointerPlacement } from './pointerPlacement';
 import { isProtectedAuthText, PROTECTED_SETTING_MESSAGE } from './protectedSetting';
 import { normalizeScrollDelta } from './scrollDelta';
-import { type TypingProbeSnapshot, verifyTyping } from './typingVerification';
+import { type TypingProbeSnapshot, verifyTypingSettled } from './typingVerification';
 import { matchWindow, resolveWindow } from './windowMatch';
 
 const require = createRequire(import.meta.url);
@@ -945,21 +945,22 @@ export async function runComputerGuest(input: {
             if (text.length === 0) {
               verification = { status: 'landed', reason: 'empty text' };
             } else if (beforeProbe) {
-              const afterProbe = await probeFocused();
               const targetWindow =
                 target && target !== 'desktop'
                   ? (await input.backend.windows()).find((item) => item.id === target)
                   : undefined;
               const parsedWinId = targetWindow ? Number(targetWindow.id) : Number.NaN;
-              verification = verifyTyping({
-                text,
-                delivery,
-                before: beforeProbe,
-                after: afterProbe,
-                targetPid: targetWindow?.pid,
-                targetWindowId:
-                  Number.isInteger(parsedWinId) && parsedWinId > 0 ? parsedWinId : undefined,
-              });
+              verification = await verifyTypingSettled(
+                {
+                  text,
+                  delivery,
+                  before: beforeProbe,
+                  targetPid: targetWindow?.pid,
+                  targetWindowId:
+                    Number.isInteger(parsedWinId) && parsedWinId > 0 ? parsedWinId : undefined,
+                },
+                probeFocused
+              );
             } else {
               verification = {
                 status: 'unverifiable',

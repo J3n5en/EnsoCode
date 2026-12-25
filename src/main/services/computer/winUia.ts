@@ -21,6 +21,8 @@ export type WinUiaRaw = {
   focused(): unknown | null;
   children(el: unknown): unknown[];
   describe(el: unknown): Omit<AxTreeNode, 'ref' | 'children'>;
+  /** 元素所属进程 */
+  pid?(el: unknown): number | undefined;
   invoke(el: unknown): void;
   toggle(el: unknown): void;
   expand(el: unknown): void;
@@ -192,7 +194,9 @@ export function createWinUiaBridge(raw: WinUiaRaw): AxJobBridge {
       }
     },
     async node(handle) {
-      return describe(handles.get(handle), handle);
+      const el = handles.get(handle);
+      const pid = raw.pid?.(el);
+      return { ...describe(el, handle), ...(pid ? { pid } : {}) };
     },
     async attributes(handle) {
       const node = describe(handles.get(handle), handle);

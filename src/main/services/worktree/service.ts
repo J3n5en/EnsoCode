@@ -383,9 +383,9 @@ export async function worktreeStatus(
       ) {
         ahead = 0;
       }
-    } catch (error) {
-      if (error instanceof GitTimeoutError || error instanceof GitOperationError) throw error;
-      // 极端引用缺失时保留原始 ahead 计数
+    } catch {
+      // 只是「能否算已合并」的附加判断：超时（大仓库 merge-tree）或引用缺失都保留已读到的
+      // dirty 与 ahead。整条报错会让删除 / 归档前的未提交、未合并提醒消失
     }
   }
   return { exists: true, dirty, ahead };
