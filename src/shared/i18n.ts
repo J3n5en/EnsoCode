@@ -5655,6 +5655,7 @@ export const zhTranslations: Record<string, string> = {
     '本次对话的 {{count}} 条记忆已全部撤回',
   'Open Memory': '打开记忆本',
   'No content to preview': '没有可预览的内容',
+  'No line changes': '0 行变动',
   '1 source session': '1 个来源会话',
   '{{count}} source sessions': '{{count}} 个来源会话',
 };

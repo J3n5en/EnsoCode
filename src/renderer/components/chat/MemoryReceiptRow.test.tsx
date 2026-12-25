@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addToast } from '@/components/ui/toast';
 import { extractMemoryWriteDiffIdsFromMessages, SessionMemoryReceiptRow } from './MemoryReceiptRow';
-import { ReleaseTimelineFollowContext } from './timelineFollow';
+import { HoldTimelinePositionContext } from './timelineFollow';
 
 const openSettingsMock = vi.fn();
 
@@ -32,9 +32,7 @@ vi.mock('./EditDiff', () => ({
   }: {
     snapshot: { oldText: string; newText: string };
     diffStyle?: string;
-  }) => (
-    <pre data-diff={diffStyle}>{`${snapshot.oldText}=>${snapshot.newText}`}</pre>
-  ),
+  }) => <pre data-diff={diffStyle}>{`${snapshot.oldText}=>${snapshot.newText}`}</pre>,
 }));
 
 describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation receipt)', () => {
@@ -237,7 +235,8 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
   const note = (abstract: string, body: string) =>
     `---\ntitle: "T"\nabstract: "${abstract}"\nkeywords: []\nsource: observed\n---\n\n${body}\n`;
 
-  const diffTexts = () => [...container.querySelectorAll('[data-diff]')].map((el) => el.textContent);
+  const diffTexts = () =>
+    [...container.querySelectorAll('[data-diff]')].map((el) => el.textContent);
   /** linkedom 不做布局，用固定值代替展开区的宽度 */
   const setPreviewWidth = (width: number) =>
     Object.defineProperty(window.HTMLElement.prototype, 'clientWidth', {
@@ -334,22 +333,20 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
     }
   });
 
-  it('展开前先让时间线停止贴底，收起时不调用', async () => {
-    const release = vi.fn();
+  it('展开和收起都先让时间线停止贴底', async () => {
+    const hold = vi.fn();
     await act(async () => {
       root!.render(
-        <ReleaseTimelineFollowContext.Provider value={release}>
+        <HoldTimelinePositionContext.Provider value={hold}>
           <SessionMemoryReceiptRow sessionId="sess-current" />
-        </ReleaseTimelineFollowContext.Provider>
+        </HoldTimelinePositionContext.Provider>
       );
     });
     await click('memory-receipt-view');
-    expect(release).toHaveBeenCalledTimes(1);
     await click('memory-receipt-item-toggle');
-    expect(release).toHaveBeenCalledTimes(2);
     await click('memory-receipt-item-toggle');
     await click('memory-receipt-view');
-    expect(release).toHaveBeenCalledTimes(2);
+    expect(hold).toHaveBeenCalledTimes(4);
   });
 
   it('点撤销只撤回，不展开条目', async () => {

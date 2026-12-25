@@ -85,6 +85,73 @@ export function computeMemoryDiffStats(
   return { added: midB.length - shared, removed: midA.length - shared };
 }
 
+/** 标题行的 +N -M 行数；设置页变更记录与对话记忆卡片共用 */
+export function MemoryDiffStats({
+  before,
+  after,
+  emptyLabel,
+}: {
+  before: string | null;
+  after: string | null;
+  emptyLabel: string;
+}) {
+  const stats = React.useMemo(() => computeMemoryDiffStats(before, after), [before, after]);
+  return (
+    <span
+      data-enso="memory-diff-stats"
+      className="ml-auto inline-flex shrink-0 items-center gap-1.5 font-mono text-[10.5px]"
+    >
+      {stats.added > 0 && (
+        <span className="text-emerald-700 dark:text-emerald-400">+{stats.added}</span>
+      )}
+      {stats.removed > 0 && (
+        <span className="text-red-600 dark:text-red-400">-{stats.removed}</span>
+      )}
+      {stats.added === 0 && stats.removed === 0 && (
+        <span className="text-muted-foreground">{emptyLabel}</span>
+      )}
+    </span>
+  );
+}
+
+/** 一次变更前后全文的逐行 diff，超高时在区域内滚动；设置页变更记录与对话记忆卡片共用 */
+export function MemoryDiffViewer({
+  relPath,
+  before,
+  after,
+  loadingLabel,
+  diffStyle,
+}: {
+  relPath: string;
+  before: string | null;
+  after: string | null;
+  loadingLabel: string;
+  diffStyle?: 'split' | 'unified';
+}) {
+  // EditDiff 按引用判断内容变化：每次渲染都换新对象会让它重新加载并丢掉滚动位置
+  const blocks = React.useMemo(
+    () => [{ oldText: before ?? '', newText: after ?? '' }],
+    [before, after]
+  );
+  return (
+    <div
+      data-enso="memory-diff-viewer"
+      className="max-h-[340px] overflow-auto bg-background text-xs"
+    >
+      <React.Suspense
+        fallback={
+          <div className="flex items-center gap-1.5 border-t border-border/60 px-3 py-2 text-[11px] text-muted-foreground">
+            <Loader2 className="h-3 w-3 animate-spin" />
+            {loadingLabel}
+          </div>
+        }
+      >
+        <LazyEditDiff path={relPath} blocks={blocks} snapshot={blocks[0]} diffStyle={diffStyle} />
+      </React.Suspense>
+    </div>
+  );
+}
+
 function opKey(diffId: string, op: MemoryV2DiffOp, index: number): string {
   return `${diffId}:${index}:${op.op}:${op.spaceId}:${op.relPath}`;
 }
@@ -191,13 +258,6 @@ export function MemoryDiffOperationsList({
             : op.sessionId
               ? [op.sessionId]
               : [];
-        const stats = hasSnapshot
-          ? computeMemoryDiffStats(op.beforeMarkdown, op.afterMarkdown)
-          : null;
-        const snapshot = {
-          oldText: op.beforeMarkdown ?? '',
-          newText: op.afterMarkdown ?? '',
-        };
 
         return (
           <div
@@ -255,20 +315,12 @@ export function MemoryDiffOperationsList({
                         : `${sourceSessions.length} 个来源会话`}
                     </span>
                   )}
-                  {stats && (
-                    <span className="ml-auto inline-flex shrink-0 items-center gap-1.5 font-mono text-[10.5px]">
-                      {stats.added > 0 && (
-                        <span className="text-emerald-700 dark:text-emerald-400">
-                          +{stats.added}
-                        </span>
-                      )}
-                      {stats.removed > 0 && (
-                        <span className="text-red-600 dark:text-red-400">-{stats.removed}</span>
-                      )}
-                      {stats.added === 0 && stats.removed === 0 && (
-                        <span className="text-muted-foreground">0 行变动</span>
-                      )}
-                    </span>
+                  {hasSnapshot && (
+                    <MemoryDiffStats
+                      before={op.beforeMarkdown}
+                      after={op.afterMarkdown}
+                      emptyLabel="0 行变动"
+                    />
                   )}
                 </div>
                 {op.reason && (
@@ -330,21 +382,12 @@ export function MemoryDiffOperationsList({
             )}
 
             {expanded && hasSnapshot && (
-              <div
-                data-enso="memory-diff-viewer"
-                className="max-h-[340px] overflow-auto bg-background text-xs"
-              >
-                <React.Suspense
-                  fallback={
-                    <div className="flex items-center gap-1.5 border-t border-border/60 px-3 py-2 text-[11px] text-muted-foreground">
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                      加载 Diff…
-                    </div>
-                  }
-                >
-                  <LazyEditDiff path={op.relPath} blocks={[snapshot]} snapshot={snapshot} />
-                </React.Suspense>
-              </div>
+              <MemoryDiffViewer
+                relPath={op.relPath}
+                before={op.beforeMarkdown}
+                after={op.afterMarkdown}
+                loadingLabel="加载 Diff…"
+              />
             )}
           </div>
         );

@@ -21,9 +21,7 @@ vi.mock('@pierre/diffs/react', () => ({
   }: {
     fileDiff: { oldText: string; newText: string };
     options: { diffStyle: string };
-  }) => (
-    <pre data-diff={options.diffStyle}>{`${fileDiff.oldText}=>${fileDiff.newText}`}</pre>
-  ),
+  }) => <pre data-diff={options.diffStyle}>{`${fileDiff.oldText}=>${fileDiff.newText}`}</pre>,
 }));
 vi.mock('./codeHighlighter', () => ({
   CODE_THEME: '',
