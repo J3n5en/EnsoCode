@@ -5663,6 +5663,26 @@ export const zhTranslations: Record<string, string> = {
   'No line changes': '0 行变动',
   '1 source session': '1 个来源会话',
   '{{count}} source sessions': '{{count}} 个来源会话',
+  'Multi-pick': '连续拾取',
+  'Pick multiple elements consecutively into the staged tray': '连续点击多个元素并暂存到托盘',
+  'Stage element chip': '暂存元素芯片',
+  'Attach to chat': '附加到对话',
+  'Remove {{label}}': '移除 {{label}}',
+  'Staged elements': '已暂存元素',
+  Sleeping: '休眠中',
+  'This tab is sleeping to save memory': '此标签页已休眠以节省内存',
+  'Wake tab': '唤醒标签页',
+  'Import cookies': '导入 Cookie',
+  'Import cookies for {{domain}}': '为 {{domain}} 导入 Cookie',
+  'No local browsers found': '未检测到本机浏览器',
+  'Loading browsers…': '正在扫描本机浏览器…',
+  'Imported {{count}} cookies from {{browser}}': '已从 {{browser}} 导入 {{count}} 条 Cookie',
+  'No cookies found for {{domain}} in {{browser}}': '在 {{browser}} 中未找到 {{domain}} 的 Cookie',
+  'Cookie import failed': 'Cookie 导入失败',
+  'Keychain permission denied': '钥匙串权限被拒绝',
+  'Browser cookie database is locked': '浏览器 Cookie 数据库被锁定',
+  'Could not read Safari cookies (Full Disk Access required)':
+    '无法读取 Safari Cookie（需要完全磁盘访问权限）',
 };
 
 export function normalizeLocale(input?: string): Locale {

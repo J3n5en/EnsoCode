@@ -5,7 +5,14 @@ import {
   parseBrowserLiveSubscribeRequest,
 } from '@shared/browser/liveStream';
 import { parseBrowserViewport, viewportToDip } from '@shared/browser/viewport';
-import type { BrowserDesignMoveDirection } from '@shared/types/browser';
+import {
+  BROWSER_IMPORT_COOKIES_CHANNEL,
+  BROWSER_LIST_COOKIE_SOURCES_CHANNEL,
+  BROWSER_WAKE_TAB_CHANNEL,
+  type BrowserCookieImportRequest,
+  type BrowserDesignMoveDirection,
+  type LocalBrowserKind,
+} from '@shared/types/browser';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { ipcMain, type WebContents } from 'electron';
 import { browserHost } from '../services/browserHost';
@@ -21,6 +28,38 @@ const MOVE_DIRECTIONS = new Set<BrowserDesignMoveDirection>([
   'next',
   'previous',
 ]);
+const LOCAL_BROWSER_KINDS = new Set<LocalBrowserKind>([
+  'chrome',
+  'chrome-beta',
+  'chrome-canary',
+  'edge',
+  'brave',
+  'arc',
+  'chromium',
+  'safari',
+]);
+
+function parseCookieImportRequest(value: unknown): BrowserCookieImportRequest | null {
+  if (!isRecord(value)) return null;
+  if (typeof value.domain !== 'string' || !value.domain.trim()) return null;
+  const req: BrowserCookieImportRequest = { domain: value.domain.trim() };
+  if (typeof value.sourceId === 'string' && value.sourceId.trim()) {
+    req.sourceId = value.sourceId.trim();
+  }
+  if (
+    typeof value.browser === 'string' &&
+    LOCAL_BROWSER_KINDS.has(value.browser as LocalBrowserKind)
+  ) {
+    req.browser = value.browser as LocalBrowserKind;
+  }
+  if (typeof value.profile === 'string' && value.profile.trim()) {
+    req.profile = value.profile.trim();
+  }
+  if (typeof value.includeSubdomains === 'boolean') {
+    req.includeSubdomains = value.includeSubdomains;
+  }
+  return req;
+}
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -333,5 +372,42 @@ export function registerBrowserHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.BROWSER_LIVE_LIST_TABS, (event, conversationId: unknown) => {
     if (!isMainWebContents(event.sender.id)) return [];
     return screencast.listTabs(isId(conversationId) ? conversationId : undefined);
+  });
+
+  ipcMain.handle(BROWSER_LIST_COOKIE_SOURCES_CHANNEL, (event) => {
+    if (!isMainWebContents(event.sender.id)) return [];
+    return browserHost.listLocalCookieSources();
+  });
+
+  ipcMain.handle(BROWSER_IMPORT_COOKIES_CHANNEL, async (event, raw: unknown) => {
+    if (!isMainWebContents(event.sender.id)) {
+      return {
+        ok: false,
+        imported: 0,
+        skipped: 0,
+        browser: '',
+        domain: '',
+        errorCode: 'unsupported-browser' as const,
+        error: 'Unauthorized sender',
+      };
+    }
+    const parsed = parseCookieImportRequest(raw);
+    if (!parsed) {
+      return {
+        ok: false,
+        imported: 0,
+        skipped: 0,
+        browser: '',
+        domain: '',
+        errorCode: 'invalid-domain' as const,
+        error: 'Invalid cookie import request',
+      };
+    }
+    return browserHost.importCookies(parsed);
+  });
+
+  ipcMain.handle(BROWSER_WAKE_TAB_CHANNEL, async (event, tabId: unknown) => {
+    if (!isMainWebContents(event.sender.id) || !isId(tabId)) return browserHost.state('');
+    return browserHost.wakeTab(tabId);
   });
 }

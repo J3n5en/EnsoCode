@@ -7,9 +7,11 @@ import {
   type BrowserPickedElementRef,
   beginRegionDrag,
   buildAnnotationsPrompt,
+  buildStagedInspectChipsPayload,
   type CssStageState,
   clampRegionToViewport,
   createCssStage,
+  createInspectElementChip,
   DESIGN_CSS_PROPERTIES,
   type DesignAnnotation,
   type DesignAnnotationImage,
@@ -44,6 +46,7 @@ import {
   resolveDesignEscapeAction,
   resolveDesignHintPhase,
   resolveNoteSubmitAction,
+  type StagedInspectElementChip,
   shapePaths,
   snapMarkupPoint,
   splitCommentCssBlock,
@@ -67,6 +70,7 @@ import {
   Circle,
   CornerLeftUp,
   ImagePlus,
+  Layers,
   MessageSquarePlus,
   Pencil,
   Pin,
@@ -79,6 +83,7 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  insertComposerText,
   insertUiElementMention,
   requestFocusComposer,
   submitComposerPayload,
@@ -279,6 +284,8 @@ export function DesignHintBar({
   pick,
   markupTool,
   editorOpen,
+  multiPick = false,
+  onMultiPickChange,
   onMarkupToolChange,
   onExit,
 }: {
@@ -286,9 +293,12 @@ export function DesignHintBar({
   pick: DraftPickState | null;
   markupTool: RegionMarkupTool | null;
   editorOpen: boolean;
+  multiPick?: boolean;
+  onMultiPickChange?: (next: boolean) => void;
   onMarkupToolChange: (tool: RegionMarkupTool | null) => void;
   onExit: () => void;
 }) {
+  const { t } = useI18n();
   const phase = resolveDesignHintPhase({
     drawing,
     pick: pick ? { region: pick.region } : null,
@@ -347,32 +357,185 @@ export function DesignHintBar({
           {renderTokens(currentHint)}
         </span>
       </div>
-      <div
-        role="toolbar"
-        aria-label="Screenshot markup tools"
-        className="flex shrink-0 items-center gap-0.5 rounded-md border bg-background/90 p-0.5 shadow-2xs"
-      >
-        {REGION_MARKUP_TOOLS.map((item) => {
-          const active = markupTool === item.tool;
+      <div className="flex shrink-0 items-center gap-1.5">
+        {onMultiPickChange && (
+          <button
+            type="button"
+            aria-label={t('Multi-pick')}
+            aria-pressed={multiPick}
+            title={t('Pick multiple elements consecutively into the staged tray')}
+            onClick={() => onMultiPickChange(!multiPick)}
+            className={cn(
+              'flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] font-medium transition-colors',
+              multiPick
+                ? 'border-[#3a96dd] bg-[#3a96dd] text-white'
+                : 'bg-background/90 text-muted-foreground hover:bg-muted hover:text-foreground'
+            )}
+          >
+            <Layers className="h-3 w-3" />
+            <span>{t('Multi-pick')}</span>
+          </button>
+        )}
+        <div
+          role="toolbar"
+          aria-label="Screenshot markup tools"
+          className="flex shrink-0 items-center gap-0.5 rounded-md border bg-background/90 p-0.5 shadow-2xs"
+        >
+          {REGION_MARKUP_TOOLS.map((item) => {
+            const active = markupTool === item.tool;
+            return (
+              <button
+                key={item.tool}
+                type="button"
+                aria-label={item.label}
+                aria-pressed={active}
+                title={item.label}
+                onClick={() => onMarkupToolChange(active ? null : item.tool)}
+                className={cn(
+                  'flex h-5 w-5 items-center justify-center rounded-sm transition-colors',
+                  active
+                    ? 'bg-[#3a96dd] text-white'
+                    : 'text-muted-foreground hover:bg-muted hover:text-foreground'
+                )}
+              >
+                {toolIcon(item.icon)}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * 将暂存的多元素 Inspect 芯片附加到聊天 Composer（不改动 Composer.tsx，复用现有 mention/draft 桥）
+ */
+export function attachStagedInspectChipsToComposer(
+  chips: readonly StagedInspectElementChip[]
+): boolean {
+  if (chips.length === 0) return false;
+  const payload = buildStagedInspectChipsPayload(chips);
+  let insertedAny = false;
+  payload.mentions.forEach((mention, idx) => {
+    const chip = chips[idx];
+    if (insertUiElementMention(mention, chip?.image)) {
+      insertedAny = true;
+    }
+  });
+  if (!insertedAny) {
+    insertedAny = insertComposerText(payload.text);
+  } else {
+    const notes = chips
+      .filter((chip) => chip.note && chip.note.trim().length > 0)
+      .map((chip) => `${chip.label}: ${chip.note!.trim()}`);
+    if (notes.length > 0) {
+      insertComposerText(`\n${notes.join('\n')}`);
+    }
+  }
+  if (insertedAny) requestFocusComposer();
+  return insertedAny;
+}
+
+/**
+ * 多元素 Inspect 拾取暂存芯片托盘：展示已拾取的 DOM 元素，可逐个移除、清空或一键附加到聊天输入框。
+ */
+export function StagedInspectChipsTray({
+  chips,
+  onRemove,
+  onClear,
+  onAttach,
+}: {
+  chips: readonly StagedInspectElementChip[];
+  onRemove: (chipId: string) => void;
+  onClear: () => void;
+  onAttach: () => void;
+}) {
+  const { t } = useI18n();
+  if (chips.length === 0) return null;
+
+  return (
+    <div
+      data-component="staged-inspect-chips-tray"
+      role="region"
+      aria-label={t('Staged elements')}
+      className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b bg-muted/35 px-2.5 py-1.5 text-xs"
+    >
+      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1">
+        {chips.map((chip, idx) => {
+          const hue =
+            PICKER_HUE_COLORS[(chip.hueIndex ?? idx) % PICKER_HUE_COLORS.length] ??
+            PICKER_HUE_COLORS[0]!;
+          const palette =
+            ANNOTATION_CANVAS_PALETTE[(chip.hueIndex ?? idx) % ANNOTATION_CANVAS_PALETTE.length] ??
+            ANNOTATION_CANVAS_PALETTE[0]!;
+          const bounds = `${chip.rect.width}×${chip.rect.height} @ ${chip.rect.left},${chip.rect.top}`;
+          const tooltip = [
+            chip.selector,
+            bounds,
+            chip.compactText ? `"${chip.compactText}"` : '',
+            chip.note ? chip.note : '',
+          ]
+            .filter(Boolean)
+            .join(' · ');
           return (
-            <button
-              key={item.tool}
-              type="button"
-              aria-label={item.label}
-              aria-pressed={active}
-              title={item.label}
-              onClick={() => onMarkupToolChange(active ? null : item.tool)}
-              className={cn(
-                'flex h-5 w-5 items-center justify-center rounded-sm transition-colors',
-                active
-                  ? 'bg-[#3a96dd] text-white'
-                  : 'text-muted-foreground hover:bg-muted hover:text-foreground'
-              )}
+            <span
+              key={chip.id}
+              data-staged-inspect-chip={chip.id}
+              title={tooltip}
+              style={{
+                backgroundColor: hue.bg,
+                borderColor: palette.stroke,
+                color: hue.border,
+              }}
+              className="inline-flex max-w-56 items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-medium"
             >
-              {toolIcon(item.icon)}
-            </button>
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                style={{ backgroundColor: hue.border }}
+              />
+              <span className="truncate font-mono">{chip.label}</span>
+              {chip.compactText && (
+                <span className="max-w-20 truncate text-[10px] opacity-75">
+                  “{chip.compactText}”
+                </span>
+              )}
+              {chip.note && (
+                <span className="max-w-20 truncate rounded bg-background/60 px-1 text-[10px] text-foreground">
+                  {chip.note}
+                </span>
+              )}
+              <button
+                type="button"
+                aria-label={t('Remove {{label}}', { label: chip.label })}
+                onClick={() => onRemove(chip.id)}
+                className="ml-0.5 flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-sm transition-colors hover:bg-black/10 dark:hover:bg-white/15"
+              >
+                <X className="h-2.5 w-2.5" />
+              </button>
+            </span>
           );
         })}
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <span className="text-[11px] text-muted-foreground tabular-nums">
+          {t('{{count}} selected', { count: chips.length })}
+        </span>
+        <button
+          type="button"
+          onClick={onClear}
+          className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-muted hover:text-destructive"
+        >
+          {t('Clear all')}
+        </button>
+        <button
+          type="button"
+          onClick={onAttach}
+          className="flex h-6 items-center gap-1 rounded-md bg-[#3a96dd] px-2 text-[11px] font-medium text-white shadow-2xs transition-opacity hover:opacity-90"
+        >
+          <MessageSquarePlus className="h-3 w-3" />
+          <span>{t('Attach to chat')}</span>
+        </button>
       </div>
     </div>
   );
@@ -1025,6 +1188,39 @@ export function BrowserAnnotateStageOverlay({
       ? NOTE_SUBMIT_LABELS[submitAction].css
       : NOTE_SUBMIT_LABELS[submitAction].note;
 
+  const handleStageElements = useCallback(() => {
+    const elements = activeElements;
+    if (elements.length === 0) return;
+    const store = useDesignAnnotationsStore.getState();
+    const pageUrl = store.pageKeyOf(tabId) ?? '';
+    const trimmedNote = commentText.trim();
+    const chips = elements.map((el, idx) =>
+      createInspectElementChip({
+        element: el,
+        browserId: tabId,
+        pageUrl,
+        note: trimmedNote || undefined,
+        image:
+          idx === 0 && draftPick?.description.image
+            ? {
+                data: draftPick.description.image.data,
+                mimeType: draftPick.description.image.mimeType,
+              }
+            : undefined,
+      })
+    );
+    store.stageInspectElements(conversationId, chips);
+    void window.electronAPI.browser.previewDesignCss(tabId, 'draft', {});
+    onCancelDraft();
+  }, [
+    activeElements,
+    commentText,
+    conversationId,
+    draftPick?.description.image,
+    onCancelDraft,
+    tabId,
+  ]);
+
   const handleAddToChat = useCallback(() => {
     const elements = activeElements;
     if (elements.length === 0) return;
@@ -1645,6 +1841,17 @@ export function BrowserAnnotateStageOverlay({
                 </button>
               </>
             )}
+            {activeElements.length > 0 && !isSavedPin && (
+              <button
+                type="button"
+                onClick={handleStageElements}
+                title={t('Stage element chip')}
+                aria-label={t('Stage element chip')}
+                className="flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-background/80 hover:text-foreground"
+              >
+                <Layers className="h-3 w-3" />
+              </button>
+            )}
             {activeElements.length > 0 && (
               <button
                 type="button"
@@ -1974,11 +2181,15 @@ export function useBrowserAnnotateSession({
   const [markupStrokeActive, setMarkupStrokeActive] = useState(false);
   const [warningShown, setWarningShown] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
+  const [multiPick, setMultiPick] = useState(false);
+  const multiPickRef = useRef(false);
+  multiPickRef.current = multiPick;
 
   const annotations = useDesignAnnotationsStore((s) => s.annotationsFor(conversationId, tabId));
   const allConversationAnnotations = useDesignAnnotationsStore((s) =>
     s.annotationsFor(conversationId)
   );
+  const stagedChips = useDesignAnnotationsStore((s) => s.stagedChipsFor(conversationId, tabId));
   const lastUrlRef = useRef(url);
 
   // 同步 URL 并在 store 中登记会话
@@ -2078,6 +2289,32 @@ export function useBrowserAnnotateSession({
         setDrawing(false);
         setOpenPin(null);
         setWarningShown(false);
+        if (
+          multiPickRef.current &&
+          !event.region &&
+          !event.addToChat &&
+          event.description.elements.length > 0
+        ) {
+          const store = useDesignAnnotationsStore.getState();
+          const pageUrl = store.pageKeyOf(tabId) ?? lastUrlRef.current;
+          const chips = event.description.elements.map((el, idx) =>
+            createInspectElementChip({
+              element: el,
+              browserId: tabId,
+              pageUrl,
+              image:
+                idx === 0 && event.description.image
+                  ? {
+                      data: event.description.image.data,
+                      mimeType: event.description.image.mimeType,
+                    }
+                  : undefined,
+            })
+          );
+          store.stageInspectElements(conversationId, chips);
+          void window.electronAPI.browser.clearSelection(tabId);
+          return;
+        }
         if (event.addToChat && event.description.elements.length > 0) {
           event.description.elements.forEach((el, idx) => {
             const id = `ui-${Date.now()}-${idx}`;
@@ -2124,7 +2361,7 @@ export function useBrowserAnnotateSession({
         });
       }
     });
-  }, [tabId]);
+  }, [tabId, conversationId]);
 
   const cancelDraft = useCallback(() => {
     setDraftPick(null);
@@ -2304,6 +2541,29 @@ export function useBrowserAnnotateSession({
     closeOpenPin,
   ]);
 
+  const removeStagedChip = useCallback(
+    (chipId: string) => {
+      useDesignAnnotationsStore.getState().removeInspectChip(conversationId, chipId);
+    },
+    [conversationId]
+  );
+
+  const clearStagedChips = useCallback(() => {
+    useDesignAnnotationsStore.getState().clearInspectChips(conversationId, tabId);
+  }, [conversationId, tabId]);
+
+  const attachStagedChips = useCallback(() => {
+    const store = useDesignAnnotationsStore.getState();
+    const current = store.stagedChipsFor(conversationId, tabId);
+    if (current.length === 0) return;
+    const ok = attachStagedInspectChipsToComposer(current);
+    if (!ok) {
+      addToast({ type: 'warning', title: t('No Composer for this selection') });
+      return;
+    }
+    store.clearInspectChips(conversationId, tabId);
+  }, [conversationId, tabId, t]);
+
   return {
     drawing,
     draftPick,
@@ -2311,8 +2571,11 @@ export function useBrowserAnnotateSession({
     markupTool,
     warningShown,
     queueOpen,
+    multiPick,
+    stagedChips,
     allConversationAnnotations,
     setQueueOpen,
+    setMultiPick,
     setWarningShown,
     setDraftPick,
     setDesignMode,
@@ -2323,5 +2586,8 @@ export function useBrowserAnnotateSession({
     openPinFromQueue,
     sendQueue,
     setMarkupStrokeActive,
+    removeStagedChip,
+    clearStagedChips,
+    attachStagedChips,
   };
 }

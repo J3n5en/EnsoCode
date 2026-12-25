@@ -7,9 +7,11 @@ import {
   type BrowserElementSnapshot,
   beginRegionDrag,
   buildAnnotationsPrompt,
+  buildStagedInspectChipsPayload,
   clampRegionToViewport,
   createAnnotationQueueReducer,
   createCssStage,
+  createInspectElementChip,
   DESIGN_CSS_PROPERTIES,
   DESIGN_MODE_HUES,
   type DesignAnnotation,
@@ -39,6 +41,7 @@ import {
   reduceMarquee,
   regionHandleAt,
   regionHandleCursor,
+  removeInspectChip,
   resolveDesignEscapeAction,
   resolveDesignHintPhase,
   resolveNoteSubmitAction,
@@ -46,11 +49,13 @@ import {
   shapePaths,
   snapMarkupPoint,
   splitCommentCssBlock,
+  stageInspectChip,
   stepCssValue,
   stepRegionDrag,
   stripBrowserElementBlocks,
   svgPathFromStroke,
   translateRegionMarkup,
+  updateInspectChipNote,
 } from './designAnnotation';
 
 const makeElement = (overrides: Partial<BrowserElementSnapshot> = {}): BrowserElementSnapshot => ({
@@ -655,5 +660,94 @@ describe('hint phase, escape hierarchy, familiarity, and prompt serialization', 
     expect(visibleOnly).not.toContain('The user selected this node in the browser preview.');
     expect(visibleOnly).toContain('Change button color to green');
     expect(visibleOnly).toContain('Align this card with the header');
+  });
+
+  it('stages multiple inspect element chips, deduplicates, removes, edits notes, and builds composer payload', () => {
+    const btn = makeElement({
+      uniqueId: 'el-1',
+      tagName: 'BUTTON',
+      id: 'submit-btn',
+      innerText: 'Save   changes',
+      path: 'main > form > button#submit-btn',
+      rect: { top: 20, left: 40, width: 120, height: 36 },
+      component: 'SubmitButton',
+    });
+    const heading = makeElement({
+      uniqueId: 'el-2',
+      tagName: 'H1',
+      id: 'hero-title',
+      innerText: 'Welcome back',
+      path: 'header > h1#hero-title',
+      rect: { top: 10, left: 16, width: 280, height: 42 },
+      component: undefined,
+    });
+
+    const chip1 = createInspectElementChip({
+      id: 'chip-1',
+      element: btn,
+      browserId: 'tab-1',
+      pageUrl: 'http://localhost:3000/settings',
+      note: 'Make primary blue',
+      image: { data: 'IMG1', mimeType: 'image/png' },
+      addedAt: 100,
+    });
+    const chip2 = createInspectElementChip({
+      id: 'chip-2',
+      element: heading,
+      browserId: 'tab-1',
+      pageUrl: 'http://localhost:3000/settings',
+      addedAt: 200,
+    });
+
+    let staged = stageInspectChip([], chip1);
+    staged = stageInspectChip(staged, chip2);
+    expect(staged).toHaveLength(2);
+    expect(staged[0]).toMatchObject({
+      id: 'chip-1',
+      tag: 'button',
+      selector: 'main > form > button#submit-btn',
+      compactText: 'Save changes',
+      rect: { top: 20, left: 40, width: 120, height: 36 },
+      note: 'Make primary blue',
+    });
+
+    // Re-picking same element updates without duplicating
+    const repicked = createInspectElementChip({
+      id: 'chip-1-dup',
+      element: btn,
+      browserId: 'tab-1',
+      pageUrl: 'http://localhost:3000/settings',
+      note: 'Use brand accent',
+      addedAt: 300,
+    });
+    staged = stageInspectChip(staged, repicked);
+    expect(staged).toHaveLength(2);
+    expect(staged[0]?.id).toBe('chip-1');
+    expect(staged[0]?.note).toBe('Use brand accent');
+
+    // Update note on chip-2
+    staged = updateInspectChipNote(staged, 'chip-2', 'Increase font weight');
+    expect(staged[1]?.note).toBe('Increase font weight');
+
+    // Build formatted prompt payload + mentions
+    const payload = buildStagedInspectChipsPayload(staged);
+    expect(payload.mentions).toHaveLength(2);
+    expect(payload.mentions[0]).toMatchObject({
+      kind: 'ui-element',
+      id: 'chip-1',
+      path: 'main > form > button#submit-btn',
+    });
+    expect(payload.mentions[0]?.text).toContain('120x36 @ 40,20');
+    expect(payload.mentions[0]?.text).toContain('Use brand accent');
+    expect(payload.images).toEqual([{ data: 'IMG1', mimeType: 'image/png' }]);
+    expect(payload.text).toContain('1. [Selected UI element');
+    expect(payload.text).toContain('2. [Selected UI element');
+    expect(payload.text).toContain('note: Use brand accent');
+    expect(payload.text).toContain('note: Increase font weight');
+    expect(payload.text).toContain('```browser_element');
+
+    // Individual chip removal
+    const afterRemove = removeInspectChip(staged, 'chip-1');
+    expect(afterRemove.map((c) => c.id)).toEqual(['chip-2']);
   });
 });

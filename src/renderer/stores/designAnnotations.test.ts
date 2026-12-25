@@ -1,3 +1,4 @@
+import { createInspectElementChip } from '@shared/browser/designAnnotation';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useDesignAnnotationsStore } from './designAnnotations';
 
@@ -139,5 +140,76 @@ describe('useDesignAnnotationsStore', () => {
     const snap2 = s.annotationsFor('conv-1', 'tab-1');
     expect(snap1).toBe(snap2);
     expect(snap1).toHaveLength(1);
+  });
+
+  it('manages multi-element staged inspect chips with reference-stable snapshots, removal, and clear-all', () => {
+    const store = useDesignAnnotationsStore.getState();
+    const chipA = createInspectElementChip({
+      id: 'chip-a',
+      element: sampleElement,
+      browserId: 'tab-1',
+      pageUrl: 'http://localhost:3000/',
+      note: 'Check padding',
+    });
+    const chipB = createInspectElementChip({
+      id: 'chip-b',
+      element: {
+        ...sampleElement,
+        tagName: 'H2',
+        id: 'section-title',
+        uniqueId: 'cursor-el-2',
+        innerText: 'Settings',
+        path: 'main > h2#section-title',
+      },
+      browserId: 'tab-1',
+      pageUrl: 'http://localhost:3000/',
+    });
+    const chipOtherTab = createInspectElementChip({
+      id: 'chip-c',
+      element: {
+        ...sampleElement,
+        uniqueId: 'cursor-el-3',
+        path: 'footer > a',
+      },
+      browserId: 'tab-2',
+      pageUrl: 'http://localhost:3000/about',
+    });
+
+    store.stageInspectElement('conv-1', chipA);
+    store.stageInspectElements('conv-1', [chipB, chipOtherTab]);
+
+    const s1 = useDesignAnnotationsStore.getState();
+    const snap1 = s1.stagedChipsFor('conv-1', 'tab-1');
+    const snap2 = s1.stagedChipsFor('conv-1', 'tab-1');
+    expect(snap1).toBe(snap2);
+    expect(snap1.map((c) => c.id)).toEqual(['chip-a', 'chip-b']);
+
+    // Update note & remove single chip
+    s1.updateInspectChipNote('conv-1', 'chip-b', 'Bold weight');
+    expect(useDesignAnnotationsStore.getState().stagedChipsFor('conv-1', 'tab-1')[1]?.note).toBe(
+      'Bold weight'
+    );
+
+    useDesignAnnotationsStore.getState().removeInspectChip('conv-1', 'chip-a');
+    expect(
+      useDesignAnnotationsStore
+        .getState()
+        .stagedChipsFor('conv-1', 'tab-1')
+        .map((c) => c.id)
+    ).toEqual(['chip-b']);
+
+    // Clear-all scoped to tab-1 preserves tab-2
+    useDesignAnnotationsStore.getState().clearInspectChips('conv-1', 'tab-1');
+    expect(useDesignAnnotationsStore.getState().stagedChipsFor('conv-1', 'tab-1')).toEqual([]);
+    expect(
+      useDesignAnnotationsStore
+        .getState()
+        .stagedChipsFor('conv-1', 'tab-2')
+        .map((c) => c.id)
+    ).toEqual(['chip-c']);
+
+    // Clear-all for conversation removes remaining tabs
+    useDesignAnnotationsStore.getState().clearInspectChips('conv-1');
+    expect(useDesignAnnotationsStore.getState().stagedChipsFor('conv-1')).toEqual([]);
   });
 });
