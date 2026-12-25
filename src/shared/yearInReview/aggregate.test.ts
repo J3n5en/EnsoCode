@@ -184,6 +184,19 @@ describe('person-facing numbers count only what the user did', () => {
     expect(withGone.daily.find((d) => d.day === '2026-10-25')?.sessions).toBe(1);
   });
 
+  it('counts a message once when a deleted session and its fork both recorded it', () => {
+    const shared = [at(18, 14), at(18, 14, 5)];
+    const forked = aggregateYearOverview([], [], {}, 2026, now, {
+      ownSessions: [
+        { sessionId: 'fork', project: 'side', sentAt: [...shared, at(18, 14, 10)] },
+        { sessionId: 'deleted-original', project: 'side', sentAt: shared },
+      ],
+      scannedSessionIds: ['fork', 'deleted-original'],
+    });
+    expect(forked.totals).toMatchObject({ messages: 3, activeMs: 10 * 60_000 });
+    expect(forked.hourlyMessages[14]).toBe(3);
+  });
+
   it('still counts all usage for tokens, and merges a model reached through a prefix', () => {
     expect(overview.totals.tokens).toBe(49 * 420_000);
     expect(overview.byModel.map((m) => m.model)).toEqual(['claude-sonnet-4']);

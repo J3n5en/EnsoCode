@@ -61,6 +61,15 @@ describe('sanitizeConversationText', () => {
     expect(cleaned).not.toContain('sk-ant-api03-1234567890');
     expect(cleaned).toContain('[code]');
   });
+
+  it.each([
+    ['a fence that was never closed', '看下这段\n```ts\nsecretCall()'],
+    ['a longer fence around a shorter one', '看下这段\n````md\n```ts\nsecretCall()\n```\n````'],
+  ])('leaves no code behind: %s', (_name, input) => {
+    const cleaned = sanitizeConversationText(input, 300);
+    expect(cleaned).toContain('看下这段');
+    expect(cleaned).not.toContain('secretCall');
+  });
 });
 
 describe('scanYearSessionArchive and read-only archivist tools', () => {
@@ -154,6 +163,67 @@ describe('only what the user typed counts as their words', () => {
 
     const around = await readAroundMoment(archive, 'dispatched', 0, 1800);
     expect(around.map((h) => h.role)).toEqual(['assistant']);
+  });
+});
+
+describe('text the host put in front of the user’s words', () => {
+  it.each([
+    ['one long skill', [25_000]],
+    ['several skills that are long together', [12_000, 12_000]],
+  ])('never quotes the skill body: %s', async (_name, sizes) => {
+    const dir = sessionsDir();
+    const skills = sizes.map(
+      (size, i) =>
+        `<skill name="s${i}" location="/Users/dev/s${i}/SKILL.md">\n${'技能正文 '.repeat(size / 5)}\n</skill>`
+    );
+    writeSession(dir, 'a', [`${skills.join('\n\n')}\n\n先跑一遍测试`]);
+    const archive = await scanYearSessionArchive(dir, 2026);
+    expect(archive.utterances.map((u) => u.text)).toEqual(['先跑一遍测试']);
+  });
+
+  it('keeps a message in which the user merely mentions such a tag', async () => {
+    const dir = sessionsDir();
+    writeSession(dir, 'a', ['<quote> 标签没渲染出来']);
+    const archive = await scanYearSessionArchive(dir, 2026);
+    expect(archive.utterances.map((u) => u.text)).toEqual(['<quote> 标签没渲染出来']);
+  });
+});
+
+describe('a subagent forked from the user’s conversation', () => {
+  it('is not the user’s session, and its task is not something the user said', async () => {
+    const dir = sessionsDir();
+    const message = (minute: number, role: string, content: string) => ({
+      type: 'message',
+      message: { role, timestamp: at(minute), content },
+    });
+    const parent = [message(0, 'user', '修一下登录'), message(1, 'assistant', '好')];
+    const write = (name: string, lines: object[]) =>
+      writeFileSync(
+        path.join(dir, `${name}.jsonl`),
+        [{ type: 'session', id: name, cwd: '/x/repo' }, ...lines]
+          .map((line) => JSON.stringify(line))
+          .join('\n')
+      );
+    // 文件名排在父会话前面，也不能把父会话的话算到它头上
+    write('a-child', [
+      ...parent,
+      { type: 'custom', customType: 'enso-fork-prefix', data: { count: 2 } },
+      message(
+        2,
+        'user',
+        '<role>\nscout\n</role>\n\n<fork_context>\ncopied\n</fork_context>\n\n模型写的任务'
+      ),
+      message(3, 'assistant', 'done'),
+      message(4, 'user', '主代理追加的任务'),
+    ]);
+    write('b-parent', parent);
+
+    const archive = await scanYearSessionArchive(dir, 2026);
+    expect(archive.utterances.map((u) => [u.sessionId, u.text])).toEqual([
+      ['b-parent', '修一下登录'],
+    ]);
+    expect(archive.extras.ownSessions?.map((s) => s.sessionId)).toEqual(['b-parent']);
+    expect(archive.extras.scannedSessionIds).toContain('a-child');
   });
 });
 

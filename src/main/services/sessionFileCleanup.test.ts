@@ -13,6 +13,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ensureSessionTempDir, sessionTempRoot } from '../../agent/sessionTempDir';
 import { recordChildRun } from './childRunCatalog';
 import { removeConversationSessionFiles, removeScratchWorkspace } from './sessionFileCleanup';
+import { loadArchiveFiles, yearArchiveCacheFile } from './yearInReview/archiveFileCache';
 
 const CONVERSATION_ID = '11111111-1111-4111-8111-111111111111';
 
@@ -217,6 +218,25 @@ describe('removeConversationSessionFiles', () => {
     expect(existsSync(own)).toBe(false);
     expect(existsSync(other)).toBe(true);
     expect(existsSync(path.join(systemTemp, 'foreign.txt'))).toBe(true);
+  });
+
+  it('删除父会话时，子代理会话在年度总结里的缓存也一起删', async () => {
+    const child = path.join(sessionDir, 'child.jsonl');
+    writeFileSync(child, JSON.stringify({ type: 'session', id: 'child', cwd: '/x/repo' }));
+    recordChildRun(sessionDir, CONVERSATION_ID, {
+      v: 1,
+      childId: `${CONVERSATION_ID}::cw-a`,
+      name: 'a',
+      file: 'child.jsonl',
+      startedAt: 1,
+    });
+    await loadArchiveFiles(sessionDir);
+    const cache = yearArchiveCacheFile(sessionDir, child);
+    expect(existsSync(cache)).toBe(true);
+
+    removeConversationSessionFiles({ sessionDir, conversationId: CONVERSATION_ID });
+    expect(existsSync(child)).toBe(false);
+    expect(existsSync(cache)).toBe(false);
   });
 
   it('删除父会话时连带删除 catalog 登记的普通子 pi jsonl', () => {

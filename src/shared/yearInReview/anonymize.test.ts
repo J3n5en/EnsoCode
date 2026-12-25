@@ -66,6 +66,13 @@ describe('anonymizeReview', () => {
     expect(mask('看 https://github.com/acme/x/pull/1，还有 /Users/jo/work/x 吧')).toBe(
       '看 [link]，还有 [path] 吧'
     );
+    expect(mask('见 github.com/acme/hush/pull/1 和 www.acme.io/hush。')).toBe(
+      '见 [link] 和 [link]。'
+    );
+    expect(mask('在 C:/Users/jo/hush、d:\\work\\hush 和 /workspace/hush 里')).toBe(
+      '在 [path]、[path] 和 [path] 里'
+    );
+    expect(mask('输入/输出 1/2，版本 v1.2/3')).toBe('输入/输出 1/2，版本 v1.2/3');
   });
 
   it('does not touch unrelated words, nor renumber its own labels', () => {
@@ -110,10 +117,13 @@ describe('hiding cost', () => {
     expect(hide('').posterReceiptLines[0]?.value).toBe('•••');
     expect(hide('省下 $1,204.50、¥99 和 $27.2k').closingLetter).toBe('省下 •••、••• 和 •••');
     expect(hide('大约 300 美元，或 12.5 USD。').closingLetter).toBe('大约 •••，或 •••。');
+    expect(hide('烧掉 1200 刀，合 8,500 元、1.2 万元，每天 30 块钱').closingLetter).toBe(
+      '烧掉 •••，合 •••、•••，每天 •••'
+    );
   });
 
   it('keeps other numbers, and leaves everything alone when not hiding', () => {
-    const text = '112 天、560 次对话、59.6B tokens、$HOME、第 3 幕，在 acme 里';
+    const text = '112 天、560 次对话、59.6B tokens、$HOME、第 3 幕，2 元组、3 块代码，在 acme 里';
     expect(hide(text).closingLetter).toBe(text);
     expect(hide('$5', false).closingLetter).toBe('$5');
   });

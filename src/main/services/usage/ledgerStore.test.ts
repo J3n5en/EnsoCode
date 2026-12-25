@@ -119,4 +119,26 @@ describe('usage ledger store', () => {
     const raw = fs.readFileSync(path.join(usageLedgerDir(sessionDir), 'mine.json'), 'utf8');
     expect(raw).not.toContain('私密内容');
   });
+
+  it('从用户对话分叉出的子代理：开头是父会话的原话，也不算用户的会话', async () => {
+    const ts = Date.parse('2026-09-03T00:00:00.000Z');
+    const user = (offset: number, content: string) => ({
+      type: 'message',
+      message: { role: 'user', timestamp: ts + offset, content },
+    });
+    const file = path.join(sessionDir, 'forked.jsonl');
+    const lines = [
+      { type: 'session', id: 'forked', cwd: '/p/demo' },
+      user(0, '父会话里用户的话'),
+      { type: 'custom', customType: 'enso-fork-prefix', data: { count: 1 } },
+      user(1, '<role>\nscout\n</role>\n\n<fork_context>\nx\n</fork_context>\n\n查一下'),
+      user(2, '再查一处'),
+    ];
+    fs.writeFileSync(
+      file,
+      [...lines.map((line) => JSON.stringify(line)), assistant('forked', 1)].join('\n')
+    );
+    await ingestSessionJsonl(sessionDir, file);
+    expect((await loadLedger(sessionDir))[0]?.ownSentAt).toEqual([]);
+  });
 });

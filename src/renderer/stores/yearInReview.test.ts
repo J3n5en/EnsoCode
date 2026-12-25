@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   closeYearInReview,
   isOuterYearNudgeVisible,
+  openYearInReview,
   reviewYearOf,
   runYearInReviewGeneration,
   shouldLoadYearNudge,
@@ -102,6 +103,19 @@ describe('startup cost', () => {
     useYearInReviewStore.setState(baseState({ dismissedYear: 2026 }));
     expect(shouldLoadYearNudge(inWindow)).toBe(false);
     expect(shouldLoadYearNudge(new Date(2027, 11, 20).getTime())).toBe(true);
+  });
+
+  it('a look from settings in the middle of the year does not use up the year-end nudge', () => {
+    const december = new Date(2027, 11, 20).getTime();
+    vi.useFakeTimers({ now: new Date(2027, 2, 10) });
+    useYearInReviewStore.setState(baseState({ nudge: null }));
+    openYearInReview(reviewYearOf(useYearInReviewStore.getState()));
+    expect(useYearInReviewStore.getState()).toMatchObject({ open: true, year: 2027 });
+    expect(shouldLoadYearNudge(december)).toBe(true);
+
+    vi.setSystemTime(december);
+    openYearInReview(2027);
+    expect(shouldLoadYearNudge(december)).toBe(false);
   });
 
   it('still opens last year in early January when nudge stats were skipped', () => {

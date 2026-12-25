@@ -247,6 +247,64 @@ describe('quotes shown as the user’s own words', () => {
     expect(bogus.chapters.map((c) => c.quote)).toEqual(['看看日志', undefined, undefined]);
   });
 
+  it('dates a scene without a moment from the session it names, never from the model', async () => {
+    const chapter = (title: string, momentId?: string) => ({
+      title,
+      summary: 's',
+      monthLabel: '01 月',
+      project: 'made-up',
+      ...(momentId ? { momentId } : {}),
+    });
+    let evidence = '';
+    const story = await runYearInReviewArchivist(
+      {
+        requestId: 'req-6',
+        overview: aggregateYearOverview([], [], {}, 2026, ts, archive.extras),
+        archive: {
+          ...archive,
+          sessions: [
+            {
+              sessionId: 's',
+              filePath: '/nonexistent/s.jsonl',
+              project: 'real-repo',
+              delegated: false,
+              startedAt: ts,
+              endedAt: ts,
+              durationMs: 60_000,
+              userMessages: 1,
+              assistantMessages: 1,
+              toolCalls: 0,
+              lateNight: true,
+              firstUserPreview: '',
+            },
+          ],
+        },
+        tone: 'roast',
+        allowHistory: true,
+        locale: 'zh',
+        modelId: 'm',
+        providerId: 'p',
+      },
+      {
+        complete: async ({ userText }) => {
+          evidence = userText;
+          const { longestSessions } = JSON.parse(userText.slice(userText.indexOf('{')));
+          return JSON.stringify({
+            type: 'submit',
+            story: {
+              movieTitle: '片名',
+              chapters: [chapter('有出处', longestSessions[0].id), chapter('没出处')],
+            },
+          });
+        },
+      }
+    );
+    expect(evidence).toContain('10/18 23:15');
+    expect(story.chapters[0]).toMatchObject({ monthLabel: '10/18 23:15', project: 'real-repo' });
+    expect(story.chapters[1]?.title).toBe('没出处');
+    expect(JSON.stringify(story.chapters)).not.toMatch(/made-up|01 月/);
+  });
+
   it('ignores any quiz the model writes', async () => {
     const story = await run({
       quiz: { question: '编的', options: ['a', 'b', 'c'], answerIndex: 0 },
