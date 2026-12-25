@@ -746,9 +746,28 @@ describe('actionable approval notifications & stale token rejection', () => {
     expect(notifications).toHaveLength(2);
   });
 
-  it('suppresses notifySecretary and notifyBotChat when body is a no-output sentinel or [skip]', async () => {
+  it('notifies when an ordinary session answers a finished background task with "no output"', () => {
+    maybeNotify({
+      type: 'turn-completed',
+      identity,
+      seq: 13,
+      turnId: 't-task',
+      digest: {
+        firstUserText: '跑一下脚本',
+        userText: '<agent-notification>\nBackground task finished.\n</agent-notification>',
+        assistantText: '无输出。',
+      },
+    } as unknown as RendererAgentEvent);
+    expect(notifications).toHaveLength(1);
+  });
+
+  it('delivers a bot reply to the user even when it reads like the sentinel', async () => {
+    await notifyBotChat('chat-1', () => ({ title: 'Alice · Replied', body: '(no output)' }));
+    expect(notifications).toHaveLength(1);
+  });
+
+  it('suppresses notifySecretary for the sentinel and notifyBotChat for [skip]', async () => {
     await notifySecretary(() => ({ title: '秘书', body: '（無輸出。）' }));
-    await notifyBotChat('chat-1', () => ({ title: 'Alice · Replied', body: '`(no output)`' }));
     await notifyBotChat('chat-1', () => ({ title: 'Alice · Replied', body: '[skip]' }));
     expect(notifications).toHaveLength(0);
 

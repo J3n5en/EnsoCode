@@ -207,4 +207,36 @@ describe('BotSessionHost background routine no-output suppression', () => {
     expect(finished[0]?.suppressed).toBeUndefined();
     expect(finished[0]?.text).toBe('(no output)');
   });
+
+  it('delivers the reply when the user speaks up in the middle of a routine', async () => {
+    const finished: BotTurnFinished[] = [];
+    host.onTurnFinished((event) => finished.push(event));
+    const { chatId, botId } = createDirectChat();
+    const sent = await host.deliver(chatId, botId, '<routine title="Health">Check</routine>', {
+      deliveryId: 'run-mixed',
+      queueIfBusy: true,
+      source: 'background',
+    });
+    if (!sent.ok) throw new Error(sent.error);
+    host.observe(ev({ type: 'status', status: 'running' }, sent.conversationId));
+    await host.deliver(chatId, botId, 'What did that command print?', {
+      deliveryId: 'human-steer',
+      source: 'human',
+    });
+    expect(runtime.steers).toHaveLength(1);
+    host.observe(ev({ type: 'delivery-settled', deliveryId: 'human-steer' }, sent.conversationId));
+    host.observe(
+      ev(
+        {
+          type: 'turn-completed',
+          turnId: 't-mixed',
+          digest: { firstUserText: '', userText: '', assistantText: 'No output.' },
+        },
+        sent.conversationId
+      )
+    );
+    expect(finished).toHaveLength(1);
+    expect(finished[0]).toMatchObject({ ok: true, text: 'No output.' });
+    expect(finished[0]?.suppressed).toBeUndefined();
+  });
 });

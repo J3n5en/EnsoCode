@@ -14,7 +14,7 @@ import type {
 import { describe, expect, it, vi } from 'vitest';
 import type { ObservedTask } from '../backgroundTaskTracker';
 import { createSecretaryHost, type SecretaryHost, type SecretaryHostPorts } from './host';
-import { buildBoard } from './results';
+import { buildBoard, formatSessionUpdates } from './results';
 
 const MINUTE = 60_000;
 const idle = { state: 'idle' as const, pendingAsks: 0, pendingApprovals: 0 };
@@ -3943,15 +3943,18 @@ describe('待办 gh 事件轮询', () => {
 });
 
 describe('多语言无输出哨兵拦截', () => {
-  it('后台巡检异常提示注入无输出哨兵指令', () => {
-    const h = harness({});
+  it('巡检提示只在交给秘书的正文里带哨兵指令，不进用户看到的通知', () => {
+    const h = harness({ notify: 'with-done' });
     h.state.statuses.c1 = idle;
     h.state.rows.c1 = { ...h.state.rows.c1, goal: { text: 'g', status: 'active' } };
     h.state.file.dispatched.c1.lastState = 'idle';
     h.host.tick(3 * MINUTE + 1);
     const stalled = h.state.file.outbox.filter((update) => update.kind === 'stalled');
     expect(stalled).toHaveLength(1);
-    expect(stalled[0].text).toContain(NO_OUTPUT_PROMPT_INSTRUCTION);
+    expect(formatSessionUpdates(stalled)).toContain(NO_OUTPUT_PROMPT_INSTRUCTION);
+    expect(stalled[0].text).not.toContain(NO_OUTPUT_PROMPT_INSTRUCTION);
+    expect(h.state.notifications.length).toBeGreaterThan(0);
+    expect(JSON.stringify(h.state.notifications)).not.toContain('If nothing');
   });
 
   it.each([
