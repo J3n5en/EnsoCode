@@ -97,6 +97,43 @@ describe('shouldAutoContinueDeferredTurn', () => {
     }
   });
 
+  it('普通的完成汇报、用法说明与等待外部结果都不续推', () => {
+    for (const text of [
+      // 完成汇报
+      '我修复了登录页的跳转问题。',
+      '我修改了三个文件，测试全部通过。',
+      '我运行了测试，全部通过。',
+      '我检查了配置，没有发现异常。',
+      '现在运行正常。',
+      '我没有运行测试，因为环境缺少依赖。',
+      '我要改的地方只有一处，就是第 12 行。',
+      'Fixing this requires a schema change.',
+      'Running the tests now passes.',
+      'The cause was reading the config twice.',
+      'The server restarts after updating the config.',
+      // 给用户的用法说明
+      '接下来运行 pnpm dev 就能看到效果。',
+      '先运行 pnpm install，再运行 pnpm dev。',
+      '建议先检查网络。',
+      'You can verify it by running the app.',
+      // 在等别的事：后台任务、CI、用户
+      '构建正在运行，完成后会自动通知。',
+      'CI 正在运行，等结果出来我再处理。',
+      '有问题我再改。',
+      "The build is running in the background; I'll check the results when it finishes.",
+      "I'll update you when CI finishes.",
+      'I will run the migration after you merge the PR.',
+      "Say the word and I'll implement it.",
+    ]) {
+      expect(shouldAutoContinueDeferredTurn(reply(text)), text).toBe(false);
+    }
+  });
+
+  it('末句才算数：前文的完成汇报不挡住末句的行动承诺，反过来也不误触发', () => {
+    expect(shouldAutoContinueDeferredTurn(reply('我修改了配置。接下来我来运行测试。'))).toBe(true);
+    expect(shouldAutoContinueDeferredTurn(reply('我先看一下日志。日志里没有报错。'))).toBe(false);
+  });
+
   it('Plan 模式下禁止自动续推', () => {
     expect(
       shouldAutoContinueDeferredTurn(reply('Let me check the files:'), { isPlanMode: true })

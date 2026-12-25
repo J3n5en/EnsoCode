@@ -312,4 +312,70 @@ describe('桌面会话上游故障自动恢复', () => {
     onUpstreamWake?.({ conversationId: 'parent', reason: 'recovered' });
     expect(agentPrompt).not.toHaveBeenCalled();
   });
+
+  const regularRetry = {
+    reason: 'upstream' as const,
+    kind: 'quota' as const,
+    provider: 'openai',
+    attempt: 1,
+    since: 1_000,
+    at: 301_000,
+    lastError: '配额已用尽',
+  };
+  const seedRegularWait = (over: Record<string, unknown> = {}) =>
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: {
+          ...state.conversations.parent,
+          started: true,
+          status: 'idle' as const,
+          goal: undefined,
+          archived: undefined,
+          upstreamRetry: regularRetry,
+          ...over,
+        },
+      },
+    }));
+
+  it('等配额期间会话被归档：到点不再自己跑起来，等待一并取消', async () => {
+    seedRegularWait({ archived: true });
+    onUpstreamWake?.({ conversationId: 'parent', reason: 'probe' });
+    await vi.waitFor(() => expect(cancelUpstreamWait).toHaveBeenCalledWith('parent'));
+    expect(agentPrompt).not.toHaveBeenCalled();
+    expect(
+      sessionsModule.useSessionsStore.getState().conversations.parent?.upstreamRetry
+    ).toBeUndefined();
+  });
+
+  it('到点时会话接不住（worker 已崩溃 / 投递被拒）：放开 Main 的探测槽位，不拖住同供应商的其它会话', async () => {
+    seedRegularWait({ status: 'failed' });
+    onUpstreamWake?.({ conversationId: 'parent', reason: 'probe' });
+    await vi.waitFor(() => expect(cancelUpstreamWait).toHaveBeenCalledWith('parent'));
+    expect(agentPrompt).not.toHaveBeenCalled();
+
+    cancelUpstreamWait.mockClear();
+    seedRegularWait();
+    agentPrompt.mockResolvedValueOnce({ ok: false, error: 'stale session' } as never);
+    onUpstreamWake?.({ conversationId: 'parent', reason: 'probe' });
+    await vi.waitFor(() => expect(cancelUpstreamWait).toHaveBeenCalledWith('parent'));
+    expect(sessionsModule.useSessionsStore.getState().conversations.parent).toMatchObject({
+      status: 'failed',
+      error: 'stale session',
+      upstreamRetry: undefined,
+    });
+  });
+
+  it('等配额期间会话被释放（Main 已撤掉等待）：不再显示一个永远不会到点的重试时刻', () => {
+    seedRegularWait();
+    onAgentEvent?.({
+      type: 'parent-ended',
+      identity: { sessionId: 'parent', generation: 'g1' },
+      seq: 9,
+      reason: 'released',
+    } as RendererAgentEvent);
+    expect(
+      sessionsModule.useSessionsStore.getState().conversations.parent?.upstreamRetry
+    ).toBeUndefined();
+  });
 });

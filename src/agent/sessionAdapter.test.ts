@@ -968,6 +968,17 @@ describe('Pi session adapter integration', () => {
     expect(hiddenNudges).toHaveLength(4);
   });
 
+  it('deferredContinueExtension：有后台任务会叫醒会话时不续推，免得空转轮询', async () => {
+    const onContinue = vi.fn();
+    const current = await harness(
+      [{ content: [{ type: 'text', text: 'Let me check the test output.' }] }],
+      { extensions: [deferredContinueExtension({ willBeWoken: () => true, onContinue })] }
+    );
+    await current.session.prompt('Run the suite in the background.');
+    expect(onContinue).not.toHaveBeenCalled();
+    expect(current.requests).toHaveLength(1);
+  });
+
   it('deferredContinueExtension：Plan 模式、问句或实际调用工具时不误触发', async () => {
     let planActive = true;
     const attempts: number[] = [];
@@ -1052,6 +1063,55 @@ describe('Pi session adapter integration', () => {
     const secondRequestText = contextText(current.requests[1]!);
     expect(secondRequestText).toContain(STEER_SKIPPED_TOOL_REASON);
     expect(secondRequestText).toContain('Stop and check README instead.');
+  });
+
+  it('steerSkipToolsExtension：插件 / 系统注入的 custom 消息入队时不谎称用户插话、不拦后续工具', async () => {
+    let sessionRef: Harness['session'] | undefined;
+    const executed: string[] = [];
+    const tool = (name: string, run?: () => Promise<void>): ToolDefinition => ({
+      name,
+      label: name,
+      description: name,
+      parameters: Type.Object({}),
+      executionMode: 'sequential',
+      execute: async () => {
+        executed.push(name);
+        await run?.();
+        return { content: [{ type: 'text', text: `${name} done` }], details: undefined };
+      },
+    });
+    const current = await harness(
+      [
+        {
+          content: [
+            { type: 'toolCall', id: 'c1', name: 'first_seq_tool', arguments: {} },
+            { type: 'toolCall', id: 'c2', name: 'second_seq_tool', arguments: {} },
+          ],
+          stopReason: 'toolUse',
+        },
+        { content: [{ type: 'text', text: 'Done.' }] },
+      ],
+      {
+        tools: [
+          tool('first_seq_tool', async () => {
+            await sessionRef?.sendCustomMessage(
+              { customType: 'plugin', content: 'CI finished', display: true },
+              { deliverAs: 'steer', triggerTurn: true }
+            );
+          }),
+          tool('second_seq_tool'),
+        ],
+        extensions: [
+          steerSkipToolsExtension({
+            hasQueuedSteer: () => Boolean(sessionRef && hasQueuedSteeringMessages(sessionRef)),
+          }),
+        ],
+      }
+    );
+    sessionRef = current.session;
+    await current.session.prompt('Run both tools.');
+    expect(executed).toEqual(['first_seq_tool', 'second_seq_tool']);
+    expect(contextText(current.requests[1]!)).toContain('CI finished');
   });
 
   it('steerSkipToolsExtension：enabled=false 时不拦后续工具', async () => {

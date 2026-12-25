@@ -333,9 +333,81 @@ describe('reseatUpstreamWaiters 重启重注册', () => {
       vi.useRealTimers();
     }
   });
+
+  it('等多天配额重置的会话隔天重启仍会登记；普通会话的等待同样登记，已读完的不登记', () => {
+    const start = 1_700_000_000_000;
+    const now = start + 2 * 24 * HOUR;
+    const resetAt = start + 5 * 24 * HOUR;
+    const retry = retryOf({ kind: 'quota', since: start, at: resetAt + 30_000, resetAt });
+    const service = createUpstreamRecoveryService({ now: () => now, onWake: () => true });
+    try {
+      const count = reseatUpstreamWaiters(
+        service,
+        {
+          goal: { goal: { text: 'g', status: 'waiting', retry } },
+          regular: { upstreamRetry: retry },
+          broken: { upstreamRetry: { reason: 'upstream' } },
+          expired: { upstreamRetry: retryOf({ kind: 'quota', since: start }) },
+        },
+        now
+      );
+      expect(count).toBe(2);
+      expect(service.getWaiter('goal')?.nextAt).toBe(resetAt + 30_000);
+      expect(service.getWaiter('regular')?.nextAt).toBe(resetAt + 30_000);
+      expect(service.getWaiter('regular')?.attempt).toBe(2);
+      expect(service.getWaiter('broken')).toBeUndefined();
+      expect(service.getWaiter('expired')).toBeUndefined();
+    } finally {
+      service.dispose();
+    }
+  });
 });
 
 describe('createUpstreamRecoveryService', () => {
+  it('等待超过 setTimeout 上限（约 24.8 天）时不空转，到点只唤醒一次', () => {
+    vi.useFakeTimers();
+    // 与 Node 一致：超过 2^31-1 毫秒的延时会被当成 1 毫秒
+    const fake = globalThis.setTimeout;
+    let armed = 0;
+    vi.stubGlobal('setTimeout', (fn: () => void, ms?: number) => {
+      armed += 1;
+      return fake(fn, (ms ?? 0) > 2 ** 31 - 1 ? 1 : ms);
+    });
+    try {
+      const start = 1_700_000_000_000;
+      vi.setSystemTime(start);
+      const resetAt = start + 30 * 24 * HOUR;
+      const wakes: UpstreamWakeEvent[] = [];
+      const service = createUpstreamRecoveryService({
+        now: () => Date.now(),
+        onWake: (event) => {
+          wakes.push(event);
+          return true;
+        },
+      });
+      service.reportFailure({
+        id: 's1',
+        kind: 'session',
+        provider: 'p1',
+        errorKind: 'quota',
+        lastError: 'monthly usage limit',
+        resetAt,
+      });
+      vi.advanceTimersByTime(1_000);
+      expect(armed).toBe(1);
+      expect(wakes).toHaveLength(0);
+
+      // 睡眠期间单调时钟不走：醒来后按墙钟补上，不再多等一个睡眠时长
+      vi.setSystemTime(resetAt + 30_000);
+      vi.advanceTimersByTime(HOUR);
+      expect(wakes.map((event) => event.waiter.id)).toEqual(['s1']);
+      service.dispose();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  });
+
   it('schedules timers, emits health snapshots, and invokes wake callback on due and recovery', () => {
     vi.useFakeTimers();
     try {

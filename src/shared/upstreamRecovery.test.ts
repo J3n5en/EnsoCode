@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   classifyUpstreamError,
+  formatRetryClock,
   isRegularSessionQuotaWaitable,
   nextPendingRetryDelayMs,
   nextRegularQuotaRetryAt,
@@ -119,7 +120,6 @@ describe('classifyUpstreamError', () => {
       '当前账号额度已用完',
       '本月配额已用尽',
       '请求超出配额限制',
-      '请求过于频繁，请稍后再试',
     ]) {
       const classified = classifyUpstreamError({ error });
       expect(classified.kind, error).toBe('quota');
@@ -136,6 +136,32 @@ describe('classifyUpstreamError', () => {
       false
     );
     expect(sessionUpstreamContinuationText()).toContain('<upstream-continuation>');
+  });
+
+  it('「请求过于频繁」是按分钟的限流：走 1 分钟起的瞬态退避，不当成配额用尽等半小时', () => {
+    const input = { statusCode: 429, error: '请求过于频繁，请稍后再试' };
+    expect(classifyUpstreamError(input).kind).toBe('transient');
+    expect(classifyUpstreamError({ error: input.error }).kind).toBe('transient');
+    expect(isRegularSessionQuotaWaitable({ error: input.error })).toBe(true);
+  });
+
+  it('钟点写法（14时30分）不当成还要等 14 小时 30 分', () => {
+    const now = Date.parse('2026-05-01T06:00:00Z');
+    expect(
+      classifyUpstreamError({ error: '配额已用尽，将于 14时30分 重置' }, now).resetAt
+    ).toBeUndefined();
+    expect(classifyUpstreamError({ error: '配额已用尽，3小时20分钟后重置' }, now).resetAt).toBe(
+      now + 200 * 60_000
+    );
+    expect(classifyUpstreamError({ error: '配额已用尽，3天5小时后重置' }, now).resetAt).toBe(
+      now + 77 * 60 * 60_000
+    );
+  });
+
+  it('等待跨天时重试时刻带上日期，不会被看成今天', () => {
+    const now = new Date(2026, 4, 1, 9, 0).getTime();
+    expect(formatRetryClock(new Date(2026, 4, 1, 14, 5).getTime(), now)).toBe('14:05');
+    expect(formatRetryClock(new Date(2026, 4, 6, 14, 5).getTime(), now)).toBe('05-06 14:05');
   });
 
   it('classifies real 403 IP recorded, 401 auth, 404 model, and 400 param errors as permanent with actionable hints', () => {
