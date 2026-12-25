@@ -89,8 +89,11 @@ setTimeout(() => abort('超过硬超时'), HARD_TIMEOUT_MS);
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => abort(signal));
 
 function launch(args, env = {}) {
-  const childEnv = { ...process.env, ...env };
-  delete childEnv.ELECTRON_RUN_AS_NODE;
+  // 从 EnsoCode 里运行时，继承来的 ENSO_* / PI_* 会指向用户真实的数据目录
+  const inherited = Object.entries(process.env).filter(
+    ([key]) => !/^(ENSO_|PI_|ELECTRON_|NODE_OPTIONS$)/u.test(key)
+  );
+  const childEnv = { ...Object.fromEntries(inherited), ...env };
   const child = spawn(ELECTRON, args, {
     cwd: work,
     detached: true,
@@ -154,6 +157,14 @@ const PAD = `(() => {
   return true;
 })()`;
 
+async function installPad(page) {
+  for (let i = 0; !(await page(`document.readyState === 'complete'`)); i++) {
+    if (i > 80) throw new Error('页面没有加载完');
+    await sleep(250);
+  }
+  await page(PAD);
+}
+
 async function startTarget() {
   const dir = path.join(work, 'target');
   mkdirSync(dir);
@@ -179,7 +190,7 @@ app.whenReady().then(() => {
   ]);
   const main = await connect(9571, () => true);
   const page = await connect(9572, (t) => t.type === 'page' && t.url.startsWith('data:'));
-  await page(PAD);
+  await installPad(page);
   return { pid: child.pid, main, page };
 }
 
@@ -211,7 +222,7 @@ async function startEnso(dir, index) {
     `${path.basename(dir)}：pid ${child.pid} 开关=${list.enabled} 录屏=${list.permissionGranted} 输入=${list.inputEnabled} 屏幕=${list.displays.map((d) => `${d.width}x${d.height}${d.primary ? '*' : ''}`)} 窗口=${windows}`
   );
   if (!list.enabled || !list.permissionGranted || !list.inputEnabled) throw new Error('权限不足');
-  await page(PAD);
+  await installPad(page);
   return { name: path.basename(dir), pid: child.pid, main, page };
 }
 
