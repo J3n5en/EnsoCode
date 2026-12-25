@@ -1,0 +1,142 @@
+import type { ProjectedMessage, ProjectedPart } from '@shared/types/agent';
+import { describe, expect, it } from 'vitest';
+import {
+  DEFERRED_CONTINUE_NUDGE,
+  MAX_DEFERRED_CONTINUES,
+  shouldAutoContinueDeferredTurn,
+} from './deferredContinue';
+
+function assistant(content: ProjectedPart[], stopReason?: string): ProjectedMessage {
+  return {
+    role: 'assistant',
+    content,
+    ...(stopReason ? { stopReason } : {}),
+  };
+}
+
+function reply(text: string, stopReason?: string): ProjectedMessage {
+  return assistant([{ type: 'text', text }], stopReason);
+}
+
+describe('shouldAutoContinueDeferredTurn', () => {
+  it('命中英文行动承诺短语时触发自动续推', () => {
+    for (const text of [
+      'Let me check the configuration file.',
+      "I'll inspect src/agent/supervisor.ts now.",
+      'I am going to read the failing test first.',
+      'Next, I will run the unit tests to verify.',
+      'Checking the error logs now...',
+      'Inspecting the workspace files.',
+      'Looking into the crash report.',
+      'On it.',
+      'Working on it.',
+      'Taking a look.',
+    ]) {
+      expect(shouldAutoContinueDeferredTurn(reply(text)), text).toBe(true);
+    }
+  });
+
+  it('命中中文行动承诺短语时触发自动续推', () => {
+    for (const text of [
+      '我来看一下这个文件。',
+      '我先查一下报错原因。',
+      '接下来我来修复这个问题。',
+      '下面我来运行测试确认结果。',
+      '让我先看一下日志。',
+      '我这就去排查一下。',
+      '正在查看配置文件。',
+    ]) {
+      expect(shouldAutoContinueDeferredTurn(reply(text)), text).toBe(true);
+    }
+  });
+
+  it('以行动前导冒号结尾时触发自动续推，但排除总结标题冒号与 URL', () => {
+    expect(shouldAutoContinueDeferredTurn(reply('Let me check these files:'))).toBe(true);
+    expect(shouldAutoContinueDeferredTurn(reply('我先看一下这几个文件：'))).toBe(true);
+    expect(shouldAutoContinueDeferredTurn(reply('Summary:'))).toBe(false);
+    expect(shouldAutoContinueDeferredTurn(reply('总结：'))).toBe(false);
+    expect(shouldAutoContinueDeferredTurn(reply('See https://'))).toBe(false);
+  });
+
+  it('严格排除问句与确认请求', () => {
+    for (const text of [
+      'Let me check — should I modify the file?',
+      'Would you like me to inspect the logs?',
+      '我先查一下可以吗？',
+      '需要我继续排查这个问题吗？',
+      '请确认是否要继续执行。',
+    ]) {
+      expect(shouldAutoContinueDeferredTurn(reply(text)), text).toBe(false);
+    }
+  });
+
+  it('严格排除条件式语句与依赖用户确认的提议', () => {
+    for (const text of [
+      "If you want, I'll check the configuration file.",
+      "Let me know if you'd like me to inspect the logs.",
+      'Once you confirm, I will run the migration.',
+      '如果你需要，我来看一下这个文件。',
+      '等你确认后我再修改配置。',
+      '如有需要，我可以帮你排查。',
+    ]) {
+      expect(shouldAutoContinueDeferredTurn(reply(text)), text).toBe(false);
+    }
+  });
+
+  it('严格排除明确收尾、移交、过去完成态与代码块结尾', () => {
+    for (const text of [
+      'All done! Feel free to reach out if you need anything else.',
+      'Changes are ready for your review.',
+      '已完成修改，请查看。',
+      '以上就是本次修复的全部内容。',
+      '我已经检查了配置文件，没有发现异常。',
+      '刚才查看了日志，确认已经修复。',
+      'Here is the snippet:\n```ts\nconsole.log("ok");\n```',
+    ]) {
+      expect(shouldAutoContinueDeferredTurn(reply(text)), text).toBe(false);
+    }
+  });
+
+  it('Plan 模式下禁止自动续推', () => {
+    expect(
+      shouldAutoContinueDeferredTurn(reply('Let me check the files:'), { isPlanMode: true })
+    ).toBe(false);
+    expect(
+      shouldAutoContinueDeferredTurn(reply('接下来我来修改代码。'), { isPlanMode: true })
+    ).toBe(false);
+  });
+
+  it('忽略空回复、工具调用、图片、错误/中止及非 assistant 消息', () => {
+    expect(shouldAutoContinueDeferredTurn(undefined)).toBe(false);
+    expect(
+      shouldAutoContinueDeferredTurn({
+        role: 'user',
+        content: [{ type: 'text', text: 'Let me check:' }],
+      })
+    ).toBe(false);
+    expect(shouldAutoContinueDeferredTurn(reply('   '))).toBe(false);
+    expect(
+      shouldAutoContinueDeferredTurn(
+        assistant([
+          { type: 'text', text: 'Let me check:' },
+          { type: 'toolCall', id: 'c1', name: 'read' },
+        ])
+      )
+    ).toBe(false);
+    expect(
+      shouldAutoContinueDeferredTurn(
+        assistant([
+          { type: 'text', text: 'Let me check:' },
+          { type: 'image', data: 'AAA', mimeType: 'image/png' },
+        ])
+      )
+    ).toBe(false);
+    expect(shouldAutoContinueDeferredTurn(reply('Let me check:', 'error'))).toBe(false);
+    expect(shouldAutoContinueDeferredTurn(reply('Let me check:', 'aborted'))).toBe(false);
+  });
+
+  it('导出合理的上限与简洁续推文案', () => {
+    expect(MAX_DEFERRED_CONTINUES).toBe(4);
+    expect(DEFERRED_CONTINUE_NUDGE).toMatch(/without invoking any tool/i);
+  });
+});
