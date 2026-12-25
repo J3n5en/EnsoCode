@@ -405,6 +405,154 @@ export function compileRules(settings: PrivacyMaskSettings): CompiledRules {
 }
 
 const PLACEHOLDER_SCAN = /\{\{[A-Z][A-Z_]*_[a-z2-7]{8}\}\}/g;
+const PEM_BLOCK_SCAN =
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g;
+const DATA_URI_BASE64_SCAN =
+  /data:[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:;[A-Za-z0-9_.+-]+=[A-Za-z0-9_.+-]+)*;base64,[A-Za-z0-9+/=_-]{64,}/g;
+const MULTILINE_BASE64_SCAN =
+  /(?:^|\n)(?:[A-Za-z0-9+/]{64,76}\r?\n){7,}[A-Za-z0-9+/]{4,76}={0,2}(?=\r?\n|$)/g;
+const BEARER_PREFIX_SCAN = /\bBearer[ \t]+$/i;
+const WHOLE_DATA_URI_BASE64 =
+  /^data:[A-Za-z0-9!#$&^_.+-]+\/[A-Za-z0-9!#$&^_.+-]+(?:;[A-Za-z0-9_.+-]+=[A-Za-z0-9_.+-]+)*;base64,[A-Za-z0-9+/=_-]{64,}$/;
+const WHOLE_SINGLE_LINE_BASE64 = /^[A-Za-z0-9+/]{512,}={0,2}$/;
+const WHOLE_MULTILINE_BASE64 = /^(?:[A-Za-z0-9+/]{64,76}\r?\n){7,}[A-Za-z0-9+/]{4,76}={0,2}$/;
+
+/** 嵌入 data URI 中跳过脱敏的最短 Base64 负载长度 */
+export const BASE64_DATA_URI_MIN_PAYLOAD = 64;
+/** 独立连续 Base64 块跳过脱敏的最短长度 */
+export const LARGE_BASE64_BLOCK_MIN_CHARS = 512;
+
+function isStdBase64Char(c: number): boolean {
+  return (
+    (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c === 43 || c === 47
+  );
+}
+
+function isBase64AdjacentChar(c: number): boolean {
+  return isStdBase64Char(c) || c === 61 || c === 95 || c === 45;
+}
+
+function hasBase64Diversity(sample: string): boolean {
+  let upper = false;
+  let lower = false;
+  let digit = false;
+  let symbol = false;
+  let checked = 0;
+  for (let i = 0; i < sample.length && checked < 256; i++) {
+    const c = sample.charCodeAt(i);
+    if (c === 10 || c === 13 || c === 32 || c === 9 || c === 61) continue;
+    checked++;
+    if (c >= 65 && c <= 90) upper = true;
+    else if (c >= 97 && c <= 122) lower = true;
+    else if (c >= 48 && c <= 57) digit = true;
+    else if (c === 43 || c === 47) symbol = true;
+    if (Number(upper) + Number(lower) + Number(digit) + Number(symbol) >= 2) return true;
+  }
+  return false;
+}
+
+/** 整段文本本身就是大体积 Base64 负载（如截图 data URI 或原始二进制编码块） */
+export function isLargeBase64Payload(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length < BASE64_DATA_URI_MIN_PAYLOAD + 16) return false;
+  if (trimmed.includes('PRIVATE KEY')) return false;
+  if (trimmed.startsWith('data:') && WHOLE_DATA_URI_BASE64.test(trimmed)) return true;
+  if (trimmed.length < LARGE_BASE64_BLOCK_MIN_CHARS) return false;
+  if (WHOLE_SINGLE_LINE_BASE64.test(trimmed) || WHOLE_MULTILINE_BASE64.test(trimmed)) {
+    return hasBase64Diversity(trimmed);
+  }
+  return false;
+}
+
+/** 找出文本中应跳过脱敏的 Base64 区间（保留 PEM 私钥不被误跳过）。 */
+export function findBase64SkipRanges(text: string): Array<[number, number]> {
+  if (text.length < BASE64_DATA_URI_MIN_PAYLOAD + 16) return [];
+  const pemRanges: Array<[number, number]> = [];
+  if (text.includes('PRIVATE KEY')) {
+    PEM_BLOCK_SCAN.lastIndex = 0;
+    for (let m = PEM_BLOCK_SCAN.exec(text); m; m = PEM_BLOCK_SCAN.exec(text)) {
+      pemRanges.push([m.index, m.index + m[0].length]);
+    }
+  }
+  const mergedPem = pemRanges.length > 0 ? mergeRanges(pemRanges) : [];
+  const ranges: Array<[number, number]> = [];
+
+  if (text.includes(';base64,')) {
+    DATA_URI_BASE64_SCAN.lastIndex = 0;
+    for (let m = DATA_URI_BASE64_SCAN.exec(text); m; m = DATA_URI_BASE64_SCAN.exec(text)) {
+      const start = m.index;
+      const end = start + m[0].length;
+      if (mergedPem.length > 0 && overlapsMerged(start, end, mergedPem)) continue;
+      ranges.push([start, end]);
+    }
+  }
+
+  if (text.length >= LARGE_BASE64_BLOCK_MIN_CHARS) {
+    // 线性扫描连续标准 Base64 字符段，避免正则负回看在长重复文本上产生开销
+    const len = text.length;
+    let i = 0;
+    while (i < len) {
+      if (!isStdBase64Char(text.charCodeAt(i))) {
+        i++;
+        continue;
+      }
+      const start = i;
+      while (i < len && isStdBase64Char(text.charCodeAt(i))) i++;
+      const bodyLen = i - start;
+      let end = i;
+      if (end < len && text.charCodeAt(end) === 61) end++;
+      if (end < len && text.charCodeAt(end) === 61) end++;
+      if (bodyLen >= LARGE_BASE64_BLOCK_MIN_CHARS) {
+        const leftOk = start === 0 || !isBase64AdjacentChar(text.charCodeAt(start - 1));
+        const rightOk = end === len || !isBase64AdjacentChar(text.charCodeAt(end));
+        if (
+          leftOk &&
+          rightOk &&
+          (mergedPem.length === 0 || !overlapsMerged(start, end, mergedPem))
+        ) {
+          const before = text.slice(Math.max(0, start - 16), start);
+          if (
+            !BEARER_PREFIX_SCAN.test(before) &&
+            hasBase64Diversity(text.slice(start, Math.min(end, start + 300)))
+          ) {
+            ranges.push([start, end]);
+          }
+        }
+      }
+      i = end;
+    }
+
+    if (text.includes('\n')) {
+      MULTILINE_BASE64_SCAN.lastIndex = 0;
+      for (let m = MULTILINE_BASE64_SCAN.exec(text); m; m = MULTILINE_BASE64_SCAN.exec(text)) {
+        const start = m[0].startsWith('\n') ? m.index + 1 : m.index;
+        const end = m.index + m[0].length;
+        if (mergedPem.length > 0 && overlapsMerged(start, end, mergedPem)) continue;
+        if (!hasBase64Diversity(text.slice(start, Math.min(end, start + 300)))) continue;
+        ranges.push([start, end]);
+      }
+    }
+  }
+
+  return ranges.length > 0 ? mergeRanges(ranges) : [];
+}
+
+/** 用等长空格遮住待跳过区间用于正则扫描，保持区间外所有字符下标 1:1 不变。 */
+export function blankRangesForScan(
+  text: string,
+  ranges: ReadonlyArray<readonly [number, number]>
+): string {
+  if (ranges.length === 0) return text;
+  let out = '';
+  let at = 0;
+  for (const [start, end] of ranges) {
+    if (start > at) out += text.slice(at, start);
+    out += ' '.repeat(end - start);
+    at = end;
+  }
+  if (at < text.length) out += text.slice(at);
+  return out;
+}
 
 export function findPlaceholderRanges(text: string): Array<[number, number]> {
   if (!text.includes('{{')) return [];
@@ -448,11 +596,13 @@ function locate(rule: Rule, m: RegExpExecArray): LocatedMatch | undefined {
 }
 
 export function collectRuleSpans(text: string, compiled: CompiledRules): MaskSpan[] {
-  if (!compiled.active || !text) return [];
+  if (!compiled.active || !text || isLargeBase64Payload(text)) return [];
+  const base64Ranges = findBase64SkipRanges(text);
+  const scanText = base64Ranges.length > 0 ? blankRangesForScan(text, base64Ranges) : text;
   const found: MaskSpan[] = [];
   for (const rule of compiled.rules) {
     rule.re.lastIndex = 0;
-    for (let m = rule.re.exec(text); m; m = rule.re.exec(text)) {
+    for (let m = rule.re.exec(scanText); m; m = rule.re.exec(scanText)) {
       if (m[0].length === 0) {
         rule.re.lastIndex++;
         continue;
@@ -460,10 +610,10 @@ export function collectRuleSpans(text: string, compiled: CompiledRules): MaskSpa
       const located = locate(rule, m);
       if (!located || located.end <= located.start) continue;
       const { start, end } = located;
-      const value = text.slice(start, end);
+      const value = scanText.slice(start, end);
       if (rule.validate) {
         const ctx: MatchContext = {
-          text,
+          text: scanText,
           start,
           end,
           key: located.key,
@@ -476,7 +626,7 @@ export function collectRuleSpans(text: string, compiled: CompiledRules): MaskSpa
             rule.rewindOnSpaceSpillover &&
             !located.quoted &&
             start > m.index &&
-            (text[start - 1] === ' ' || text[start - 1] === '\t')
+            (scanText[start - 1] === ' ' || scanText[start - 1] === '\t')
           ) {
             rule.re.lastIndex = start;
           }
@@ -556,8 +706,9 @@ export function resolveSpans(
   if (!text || candidates.length === 0) return [];
 
   const placeholders = findPlaceholderRanges(text);
-  const rawGuarded =
-    extraGuarded && extraGuarded.length > 0 ? [...placeholders, ...extraGuarded] : placeholders;
+  const base64Ranges = findBase64SkipRanges(text);
+  const rawGuarded: Array<readonly [number, number]> = [...placeholders, ...base64Ranges];
+  if (extraGuarded && extraGuarded.length > 0) rawGuarded.push(...extraGuarded);
   const guarded = rawGuarded.length > 0 ? mergeRanges(rawGuarded) : [];
 
   const unguarded =

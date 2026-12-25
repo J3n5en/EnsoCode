@@ -1,10 +1,13 @@
 import { isEligibleKnown, isStandaloneKnown } from './fieldValue';
 import type { MaskReportBuilder, MaskWhere } from './report';
 import {
+  blankRangesForScan,
   type CompiledRules,
   collectRuleSpans,
   compileRules,
   escapeRegExp,
+  findBase64SkipRanges,
+  isLargeBase64Payload,
   type MaskSpan,
   resolveSpans,
 } from './rules';
@@ -201,12 +204,12 @@ export class PrivacyVault {
   }
 
   findSpans(text: string): MaskSpan[] {
-    if (!this.compiled.active || !text) return [];
+    if (!this.compiled.active || !text || isLargeBase64Payload(text)) return [];
     return resolveSpans(text, collectRuleSpans(text, this.compiled), this.findFakeRanges(text));
   }
 
   mask(text: string, where: MaskWhere, report: MaskReportBuilder, options?: MaskOptions): string {
-    if (!this.compiled.active || !text) return text;
+    if (!this.compiled.active || !text || isLargeBase64Payload(text)) return text;
     const allowBlock = options?.allowBlock ?? true;
     const freezeHistory = options?.freezeHistory ?? false;
     const scopeKey = options?.scopeKey;
@@ -279,7 +282,7 @@ export class PrivacyVault {
 
   /** 只替换已出现过的值，不跑识别规则（thinking 等需要还原厂商原文的场景） */
   maskKnown(text: string, where?: MaskWhere, report?: MaskReportBuilder): string {
-    if (!text || !this.known.size) return text;
+    if (!text || !this.known.size || isLargeBase64Payload(text)) return text;
     const { spans: candidates } = this.collectKnownSpans(text, false, false, '');
     if (candidates.length === 0) return text;
     const spans = resolveSpans(text, candidates, this.findFakeRanges(text));
@@ -312,7 +315,7 @@ export class PrivacyVault {
   }
 
   restore(text: string, report?: MaskReportBuilder): string {
-    if (!text || !this.stands.size) return text;
+    if (!text || !this.stands.size || isLargeBase64Payload(text)) return text;
     let out = text.replace(PLACEHOLDER_ANY, (m, k1, h1, k2, h2, k3, h3) => {
       const kind = (k1 ?? k2 ?? k3) as string;
       const hash = (h1 ?? h2 ?? h3) as string;
@@ -524,8 +527,10 @@ export class PrivacyVault {
     if (this.known.size > 0) {
       const re = this.knownPattern();
       if (re) {
+        const base64Ranges = findBase64SkipRanges(text);
+        const scanText = base64Ranges.length > 0 ? blankRangesForScan(text, base64Ranges) : text;
         re.lastIndex = 0;
-        for (let m = re.exec(text); m; m = re.exec(text)) {
+        for (let m = re.exec(scanText); m; m = re.exec(scanText)) {
           if (m[0].length === 0) {
             re.lastIndex++;
             continue;
@@ -536,7 +541,7 @@ export class PrivacyVault {
           const start = m.index;
           const end = start + value.length;
           if (this.compiled.allow.has(value.toLowerCase())) continue;
-          if (!isStandaloneKnown(text, start, end, found.entry.kind)) continue;
+          if (!isStandaloneKnown(scanText, start, end, found.entry.kind)) continue;
           spans.push({
             start,
             end,

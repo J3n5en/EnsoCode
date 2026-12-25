@@ -24,6 +24,10 @@ const REPETITION_WINDOW = 16_384;
 const REPETITION_MIN_SPAN = 4_000;
 const REPETITION_MIN_REPEATS = 6;
 const REPETITION_CHECK_STEP = 1_024;
+/** 工具调用参数逐字复读检测的最大重复单元长度（字符） */
+export const TOOL_ARG_REPETITION_MAX_PERIOD = 256;
+/** 工具调用参数逐字复读检测的尾部窗口大小（字符） */
+export const TOOL_ARG_REPETITION_WINDOW = REPETITION_WINDOW;
 
 export interface RepetitionCycle {
   /** 重复单元长度 */
@@ -32,13 +36,31 @@ export interface RepetitionCycle {
   span: number;
 }
 
+export interface RepetitionCycleOptions {
+  /** 参与检测的尾部窗口长度，默认 16384 */
+  window?: number;
+  /** 末尾周期段的最小总长度，默认 4000 */
+  minSpan?: number;
+  /** 最小重复次数，默认 6 */
+  minRepeats?: number;
+  /** 限制最大重复单元长度（用于工具参数，避免误伤大段结构化数据） */
+  maxPeriod?: number;
+}
+
 /**
  * 文本末尾是否陷入逐字循环：末尾 span 个字符以 period 为周期，且 span 足够长、重复足够多次。
  * 对窗口逆序求前缀函数，前缀 m 的最小周期 = m - π[m-1]，取满足阈值的最长 m。
  */
-export function findRepetitionCycle(text: string): RepetitionCycle | undefined {
-  const n = Math.min(text.length, REPETITION_WINDOW);
-  if (n < REPETITION_MIN_SPAN) return undefined;
+export function findRepetitionCycle(
+  text: string,
+  options: RepetitionCycleOptions = {}
+): RepetitionCycle | undefined {
+  const window = options.window ?? REPETITION_WINDOW;
+  const minSpan = options.minSpan ?? REPETITION_MIN_SPAN;
+  const minRepeats = options.minRepeats ?? REPETITION_MIN_REPEATS;
+  const maxPeriod = options.maxPeriod;
+  const n = Math.min(text.length, window);
+  if (n < minSpan) return undefined;
   const reversed = new Array<number>(n);
   for (let i = 0; i < n; i++) reversed[i] = text.charCodeAt(text.length - 1 - i);
   const pi = new Int32Array(n);
@@ -48,9 +70,10 @@ export function findRepetitionCycle(text: string): RepetitionCycle | undefined {
     if (reversed[i] === reversed[k]) k++;
     pi[i] = k;
   }
-  for (let m = n; m >= REPETITION_MIN_SPAN; m--) {
+  for (let m = n; m >= minSpan; m--) {
     const period = m - pi[m - 1];
-    if (m >= period * REPETITION_MIN_REPEATS) return { period, span: m };
+    if (maxPeriod !== undefined && period > maxPeriod) continue;
+    if (m >= period * minRepeats) return { period, span: m };
   }
   return undefined;
 }
@@ -114,9 +137,26 @@ function withBlockText(message: AssistantMessage, index: number, text: string): 
   return { ...message, content };
 }
 
+function toolCallName(message: AssistantMessage | undefined, index: number): string | undefined {
+  const block = message?.content[index];
+  return block?.type === 'toolCall' && block.name ? block.name : undefined;
+}
+
+function withFailedToolCall(
+  message: AssistantMessage,
+  index: number,
+  reason: string
+): AssistantMessage {
+  const content = message.content.map((block, i) => {
+    if (i !== index || block.type !== 'toolCall') return block;
+    return { ...block, arguments: {}, argumentsError: reason };
+  });
+  return { ...message, content };
+}
+
 /**
  * 流守卫：事件间静默超时（先记卡顿日志，再中断并抛可重试错误）、远端总寿命上限（同为可重试错误）、
- * 正文 / 思考逐字复读检测（中断并抛不可重试错误）。
+ * 正文 / 思考 / 工具调用参数逐字复读检测（中断并抛不可重试错误；本机模型同样受复读保护）。
  * 守卫自己的中断通过派生 signal 传给上游；调用方的中断原样透传。
  */
 export function guardStream(inner: StreamMethod, guard: StreamGuardOptions = {}): StreamMethod {
@@ -138,6 +178,9 @@ export function guardStream(inner: StreamMethod, guard: StreamGuardOptions = {})
     let lifetimeTimer: ReturnType<typeof setTimeout> | undefined;
     const texts = new Map<number, string>();
     const checkedAt = new Map<number, number>();
+    const toolArgTails = new Map<number, string>();
+    const toolArgLengths = new Map<number, number>();
+    const toolArgCheckedAt = new Map<number, number>();
 
     const clear = () => {
       clearTimeout(idleTimer);
@@ -210,6 +253,35 @@ export function guardStream(inner: StreamMethod, guard: StreamGuardOptions = {})
                   'Model output entered an exact repetition loop, so the response was stopped.',
                   withBlockText(event.partial, index, kept)
                 );
+                break;
+              }
+            }
+          } else if (event.type === 'toolcall_start') {
+            toolArgTails.set(event.contentIndex, '');
+            toolArgLengths.set(event.contentIndex, 0);
+            toolArgCheckedAt.set(event.contentIndex, 0);
+          } else if (event.type === 'toolcall_delta') {
+            const index = event.contentIndex;
+            let tail = (toolArgTails.get(index) ?? '') + event.delta;
+            if (tail.length > TOOL_ARG_REPETITION_WINDOW * 2) {
+              tail = tail.slice(-TOOL_ARG_REPETITION_WINDOW);
+            }
+            toolArgTails.set(index, tail);
+            const totalLength = (toolArgLengths.get(index) ?? 0) + event.delta.length;
+            toolArgLengths.set(index, totalLength);
+            if (totalLength - (toolArgCheckedAt.get(index) ?? 0) >= REPETITION_CHECK_STEP) {
+              toolArgCheckedAt.set(index, totalLength);
+              const cycle = findRepetitionCycle(tail, {
+                window: TOOL_ARG_REPETITION_WINDOW,
+                maxPeriod: TOOL_ARG_REPETITION_MAX_PERIOD,
+              });
+              if (cycle) {
+                const name = toolCallName(event.partial, index);
+                const label = name ? `Tool call "${name}" arguments` : 'Tool call arguments';
+                const reason =
+                  `${label} entered an exact repetition loop (repeating ${cycle.period}-char unit over ${cycle.span} chars), ` +
+                  'so the stream was stopped. Re-issue a concise tool call without repeating arguments.';
+                fail(reason, withFailedToolCall(event.partial, index, reason));
                 break;
               }
             }

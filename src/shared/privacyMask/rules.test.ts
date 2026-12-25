@@ -496,5 +496,41 @@ describe('privacy mask rules', () => {
         expect(masked(text), text).toEqual([]);
       }
     });
+
+    it('跳过嵌入的 Base64 data URI 与超长连续/多行 Base64 负载，同时照常遮盖相邻真实密钥与 PEM 私钥', () => {
+      // data URI 内即使偶然包含手机号/IP/sk- 片段，也不能破坏图片载荷
+      const fakePngB64 = `iVBORw0KGgoAAAANSUhEUg${'A1b2C3d4E5f6'.repeat(20)}13812345678sk-AbCdEfGhIjKlMnOpQrSt${'Z9y8X7w6'.repeat(20)}==`;
+      const dataUri = `data:image/png;base64,${fakePngB64}`;
+      const mixed = `screenshot: ${dataUri} and real key sk-RealSecretKey1234567890abcd`;
+      expect(masked(mixed)).toEqual([['API_KEY', 'sk-RealSecretKey1234567890abcd']]);
+
+      // 独立超长连续 Base64 块（>= 512 字符）不误伤
+      const rawBlob =
+        `${'iVBORw0KGgoAAAANSUhEUgAA'.repeat(20)}13812345678${'QmFzZTY0UGF5bG9hZA=='.repeat(12)}`.replace(
+          /==/g,
+          'AA'
+        );
+      expect(masked(rawBlob)).toEqual([]);
+      expect(masked(`payload=${rawBlob} real_phone=13912345678`)).toEqual([
+        ['PHONE', '13912345678'],
+      ]);
+
+      // 多行折行 Base64 二进制块不误伤
+      const multiline = Array.from(
+        { length: 10 },
+        (_, i) =>
+          `AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWxYz012345${String(i).padStart(2, '0')}`
+      ).join('\n');
+      expect(masked(multiline)).toEqual([]);
+
+      // PEM 私钥（同样含多行 Base64 体）必须继续被遮盖
+      const pemBody = Array.from(
+        { length: 10 },
+        (_, i) =>
+          `MIIEpAIBAAKCAQEAv3n2xK9pQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWx${String(i).padStart(2, '0')}`
+      ).join('\n');
+      const pem = `-----BEGIN RSA PRIVATE KEY-----\n${pemBody}\n-----END RSA PRIVATE KEY-----`;
+      expect(masked(pem)).toEqual([['PRIVATE_KEY', pem]]);
+    });
   });
 });

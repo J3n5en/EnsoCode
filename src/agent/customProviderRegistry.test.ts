@@ -12,6 +12,11 @@ import {
   registerCustomProviderModels,
   resetCustomProviderRegistryForTests,
 } from './customProviderRegistry';
+import {
+  getEffectiveContextWindow,
+  recordModelContextRejection,
+  resetModelContextCompatForTests,
+} from './modelContextCompat';
 
 const snapshot: ModelDirectorySnapshot = { revision: 1, generatedAt: 1, providers: [] };
 
@@ -270,5 +275,77 @@ describe('自定义 provider 的独立代理', () => {
       providerKeyFor({ ...endpoint, proxy: { mode: 'none' } }),
     ]);
     expect(new Set(ids).size).toBe(2);
+  });
+});
+
+describe('自定义模型图片默认能力、显式上下文窗口保护与部分刷新不覆写', () => {
+  beforeEach(() => {
+    resetCustomProviderRegistryForTests();
+    resetModelContextCompatForTests();
+  });
+
+  it('自定义模型默认保留 image 输入能力（不提前剥离）', () => {
+    const { runtime, registerProvider } = mockRuntime();
+    const endpoint = {
+      api: 'openai-completions' as const,
+      baseUrl: 'https://gw.example/v1',
+      apiKey: 'sk-img',
+    };
+    registerCustomProviderModels(runtime, endpoint, [{ id: 'custom-vlm' }]);
+    const call = registerProvider.mock.calls.at(-1)?.[1] as {
+      models?: Array<{ id: string; input: string[] }>;
+    };
+    expect(call?.models?.[0]?.input).toEqual(['text', 'image']);
+  });
+
+  it('部分模型列表刷新缺少用户覆盖字段时，不冲掉用户显式配置的 contextWindow / maxTokens / reasoning', () => {
+    const { runtime, registerProvider } = mockRuntime();
+    const endpoint = {
+      api: 'openai-completions' as const,
+      baseUrl: 'https://gw.example/v1',
+      apiKey: 'sk-user-cfg',
+    };
+    registerCustomProviderModels(runtime, endpoint, [
+      { id: 'my-model', contextWindow: 65_536, maxTokens: 16_384, reasoning: 'on' },
+    ]);
+
+    // 模拟部分模型列表刷新（只带 id，没有用户覆盖字段）
+    registerCustomProviderModels(runtime, endpoint, [{ id: 'my-model' }, { id: 'added-model' }]);
+
+    const call = registerProvider.mock.calls.at(-1)?.[1] as {
+      models?: Array<{ id: string; contextWindow: number; maxTokens: number; reasoning: boolean }>;
+    };
+    const myModel = call?.models?.find((m) => m.id === 'my-model');
+    expect(myModel).toMatchObject({
+      id: 'my-model',
+      contextWindow: 65_536,
+      maxTokens: 16_384,
+      reasoning: true,
+    });
+
+    // 且已记录为显式用户配置，自动学习不会覆盖它
+    const providerId = providerKeyFor(endpoint);
+    recordModelContextRejection(providerId, 'my-model', 40_000);
+    expect(
+      getEffectiveContextWindow({ provider: providerId, id: 'my-model', contextWindow: 65_536 })
+    ).toBe(65_536);
+  });
+
+  it('未显式配置 contextWindow 的模型在刷新时保留已学到的有效上下文窗口', () => {
+    const { runtime, registerProvider } = mockRuntime();
+    const endpoint = {
+      api: 'openai-completions' as const,
+      baseUrl: 'https://gw.example/v1',
+      apiKey: 'sk-learned',
+    };
+    const providerId = providerKeyFor(endpoint);
+    registerCustomProviderModels(runtime, endpoint, [{ id: 'dynamic-model' }]);
+    recordModelContextRejection(providerId, 'dynamic-model', 40_000);
+
+    registerCustomProviderModels(runtime, endpoint, [{ id: 'dynamic-model' }]);
+    const call = registerProvider.mock.calls.at(-1)?.[1] as {
+      models?: Array<{ id: string; contextWindow: number }>;
+    };
+    expect(call?.models?.[0]?.contextWindow).toBe(34_000);
   });
 });
