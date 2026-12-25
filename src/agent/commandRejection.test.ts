@@ -37,6 +37,19 @@ describe('rejectUnparsableCommand', () => {
     }
   });
 
+  it('fork 解析失败回带 error 的 fork-done；目标 id 不合法时无从对应，不回发', () => {
+    const targetConversationId = '22222222-2222-4222-8222-222222222222';
+    const fork = { type: 'fork', identity: parent, targetConversationId, turnIndexFromEnd: 0.5 };
+    expect(rejectUnparsableCommand(fork)).toEqual({
+      type: 'fork-done',
+      identity: parent,
+      seq: 0,
+      targetConversationId,
+      error: expect.stringContaining('fork'),
+    });
+    expect(rejectUnparsableCommand({ ...fork, targetConversationId: 'nope' })).toBeNull();
+  });
+
   it('无会话身份、身份不合法或非会话命令不回发', () => {
     expect(rejectUnparsableCommand(null)).toBeNull();
     expect(rejectUnparsableCommand({ type: 'spawn-parent' })).toBeNull();
