@@ -50,14 +50,14 @@ export function NodeSwitcher() {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         data-enso="node-switcher"
-        className="flex h-8.5 min-w-0 flex-1 items-center gap-2 overflow-hidden rounded-lg px-2 text-left transition-colors hover:bg-foreground/5 data-popup-open:bg-foreground/5"
+        className="flex h-8.5 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left transition-colors hover:bg-foreground/5 data-popup-open:bg-foreground/5"
         title={t('Switch node')}
       >
         <span className="flex size-5.5 shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground shadow-xs ring-1 ring-border">
           <Icon className="size-3.5" />
         </span>
         <span className="flex min-w-0 flex-1 flex-col">
-          <span className="flex min-w-0 items-center gap-1.5 font-medium text-[0.9286rem] text-foreground leading-5">
+          <span className="flex min-w-0 items-center gap-1.5 font-medium text-[0.9286rem] text-foreground leading-4">
             <span className="truncate">{label}</span>
             {active && <NodeDot node={active} />}
           </span>

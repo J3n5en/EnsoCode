@@ -200,7 +200,7 @@ export function SettingsSection({
       {srOnlyTitle && title && <h2 className="sr-only">{title}</h2>}
       {hasVisibleHead && (
         <div className="mb-2 flex flex-wrap items-end gap-x-4 gap-y-2 px-1">
-          <div className="min-w-min max-w-full flex-1">
+          <div className="min-w-0 flex-1">
             {!srOnlyTitle && title && (
               <h2
                 className={cn(

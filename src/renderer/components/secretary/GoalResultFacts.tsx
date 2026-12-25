@@ -8,7 +8,7 @@ import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 
 const CHIP =
-  'inline-flex h-[calc(18*var(--ui-px))] max-w-full items-center gap-1 rounded-full bg-foreground/[0.06] px-1.5 font-medium';
+  'inline-flex h-[18px] max-w-full items-center gap-1 rounded-full bg-foreground/[0.06] px-1.5 font-medium';
 
 const STATUS_LABEL = {
   verified: 'Verified',

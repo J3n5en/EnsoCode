@@ -1672,7 +1672,7 @@ function AssetChecklist<T extends { id: string }>({
                       />
                       <span className="min-w-0 flex-1">
                         <span className="flex items-center justify-between gap-2">
-                          <span className="truncate font-medium text-[13px] leading-5">
+                          <span className="truncate font-medium text-[13px] leading-4">
                             {getName(item)}
                           </span>
                           <span className="shrink-0 text-[11px] text-muted-foreground">

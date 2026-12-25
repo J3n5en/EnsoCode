@@ -1680,7 +1680,7 @@ export function ReplyHeader({
             src={speaker.image}
             alt=""
             draggable={false}
-            className="size-[calc(22*var(--ui-px))] shrink-0 rounded-full object-cover"
+            className="size-[22px] shrink-0 rounded-full object-cover"
             style={{ backgroundColor: speaker.color }}
           />
         ) : secretaryMark ? (
@@ -1688,11 +1688,11 @@ export function ReplyHeader({
             name={speaker.name}
             color={speaker.color}
             enso="secretary-chat-avatar"
-            className="size-[calc(22*var(--ui-px))] rounded-full"
+            className="size-[22px] rounded-full"
           />
         ) : (
           <span
-            className="flex size-[calc(22*var(--ui-px))] shrink-0 items-center justify-center rounded-full font-semibold text-[11px] text-white"
+            className="flex size-[22px] shrink-0 items-center justify-center rounded-full font-semibold text-[11px] text-white"
             style={{ backgroundColor: speaker.color }}
           >
             {[...speaker.name.trim()][0]?.toUpperCase() ?? '?'}

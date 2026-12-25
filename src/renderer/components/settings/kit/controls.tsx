@@ -31,11 +31,7 @@ export interface SettingsOption<T extends string> {
   dataEnso?: string;
 }
 
-const WIDTH = {
-  compact: 'w-[calc(72*var(--ui-px))] min-w-0',
-  default: 'w-[220px]',
-  wide: 'w-[280px]',
-} as const;
+const WIDTH = { compact: 'w-[72px] min-w-0', default: 'w-[220px]', wide: 'w-[280px]' } as const;
 
 export function SettingsSwitch({
   checked,
@@ -294,7 +290,7 @@ export function SettingsInput({
       onBlur={() => commit(draft)}
       className={cn(
         WIDTH[width],
-        'max-w-full max-sm:[&>input]:h-[calc(42*var(--ui-px))] max-sm:[&>input]:leading-[42px]'
+        'max-w-full max-sm:[&>input]:h-[42px] max-sm:[&>input]:leading-[42px]'
       )}
     />
   );

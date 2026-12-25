@@ -400,7 +400,7 @@ const PROMPT_TYPOGRAPHY = {
   '--chat-h2-size': '1em',
   '--chat-h3-size': '1em',
   '--chat-h4-size': '1em',
-  '--chat-code-block-size': 'calc(11 * var(--ui-px))',
+  '--chat-code-block-size': '11px',
 } as CSSProperties;
 
 const PROMPT_PREVIEW_LINES = 4;

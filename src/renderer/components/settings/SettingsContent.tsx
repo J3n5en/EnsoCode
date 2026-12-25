@@ -480,7 +480,7 @@ export function SettingsContent({
                             type="button"
                             onClick={() => openCategory(category.id)}
                             className={cn(
-                              'flex w-full items-center gap-2 rounded-md px-3 text-left text-sm transition-colors',
+                              'flex w-full items-center gap-2 rounded-md px-3 text-sm transition-colors',
                               isMobile ? 'py-3' : 'py-1.5',
                               category.sub && 'pl-8',
                               activeCategory === category.id && !activePluginPage && !isMobile
@@ -488,7 +488,7 @@ export function SettingsContent({
                                 : 'text-muted-foreground hover:bg-background/60 hover:text-foreground'
                             )}
                           >
-                            <category.icon className="h-4 w-4 shrink-0" />
+                            <category.icon className="h-4 w-4" />
                             {t(category.label)}
                             {isMobile && <ChevronRight className="ml-auto h-4 w-4 opacity-60" />}
                           </button>
