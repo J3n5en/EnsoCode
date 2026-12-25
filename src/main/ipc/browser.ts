@@ -1,9 +1,15 @@
 import type { BrowserAnnotationPinSpec, DesignXyRect } from '@shared/browser/designAnnotation';
+import {
+  parseBrowserLiveAckRequest,
+  parseBrowserLiveInputRequest,
+  parseBrowserLiveSubscribeRequest,
+} from '@shared/browser/liveStream';
 import { parseBrowserViewport, viewportToDip } from '@shared/browser/viewport';
 import type { BrowserDesignMoveDirection } from '@shared/types/browser';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { ipcMain, type WebContents } from 'electron';
 import { browserHost } from '../services/browserHost';
+import { BrowserScreencastService } from '../services/browserScreencast';
 import { sendToAllWindows } from '../windows/createAppWindow';
 import { isMainWebContents } from '../windows/MainWindow';
 
@@ -123,8 +129,13 @@ const fromMainRenderer = (event: { sender: WebContents }): boolean => {
 const readViewport = (sender: WebContents, raw: unknown) =>
   raw === null ? null : viewportToDip(parseBrowserViewport(raw), sender.getZoomFactor());
 
+let liveScreencast: BrowserScreencastService | null = null;
+
 /** 右侧面板内嵌浏览器：矩形上报、地址栏动作、清数据。业务在 browserHost。 */
 export function registerBrowserHandlers(): void {
+  liveScreencast?.dispose();
+  const screencast = new BrowserScreencastService(browserHost);
+  liveScreencast = screencast;
   ipcMain.handle(
     IPC_CHANNELS.BROWSER_SET_VIEWPORT,
     (event, tabId: unknown, conversationId: unknown, raw: unknown, covered: unknown) => {
@@ -285,5 +296,42 @@ export function registerBrowserHandlers(): void {
   );
   browserHost.onDesignMode((event) => {
     sendToAllWindows(IPC_CHANNELS.BROWSER_DESIGN_MODE_EVENT, event);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.BROWSER_LIVE_SUBSCRIBE, async (event, raw: unknown) => {
+    if (!isMainWebContents(event.sender.id)) {
+      return { ok: false, code: 'invalid-request', error: 'Unauthorized sender' };
+    }
+    const parsed = parseBrowserLiveSubscribeRequest(raw);
+    if (!parsed) {
+      return { ok: false, code: 'invalid-request', error: 'Invalid subscribe request' };
+    }
+    return screencast.subscribe(event.sender, parsed);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.BROWSER_LIVE_UNSUBSCRIBE, (event, tabId: unknown) => {
+    if (!isMainWebContents(event.sender.id) || !isId(tabId)) return;
+    screencast.unsubscribe(tabId, event.sender.id);
+  });
+
+  ipcMain.on(IPC_CHANNELS.BROWSER_LIVE_ACK, (event, raw: unknown) => {
+    if (!isMainWebContents(event.sender.id)) return;
+    const parsed = parseBrowserLiveAckRequest(raw);
+    if (!parsed) return;
+    screencast.ack(parsed.tabId, event.sender.id, parsed.seq, parsed.sessionId);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.BROWSER_LIVE_INPUT, async (event, raw: unknown) => {
+    if (!isMainWebContents(event.sender.id)) {
+      return { ok: false, error: 'Unauthorized sender' };
+    }
+    const parsed = parseBrowserLiveInputRequest(raw);
+    if (!parsed) return { ok: false, error: 'Invalid input request' };
+    return screencast.input(parsed);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.BROWSER_LIVE_LIST_TABS, (event, conversationId: unknown) => {
+    if (!isMainWebContents(event.sender.id)) return [];
+    return screencast.listTabs(isId(conversationId) ? conversationId : undefined);
   });
 }

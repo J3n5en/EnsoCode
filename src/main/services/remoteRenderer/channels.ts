@@ -64,8 +64,20 @@ const HOST_UPDATE: ReadonlySet<string> = new Set([
   IPC_CHANNELS.UPDATER_RESTART,
 ]);
 
+/**
+ * 内嵌浏览器远端实时流：只开放流订阅/背压确认/归一化交互与标签查询；
+ * 其余 browser:*（原生 WebContentsView 布局、DevTools、清数据等）仍仅本机可用。
+ */
+const BROWSER_LIVE: ReadonlySet<string> = new Set([
+  IPC_CHANNELS.BROWSER_LIVE_SUBSCRIBE,
+  IPC_CHANNELS.BROWSER_LIVE_UNSUBSCRIBE,
+  IPC_CHANNELS.BROWSER_LIVE_ACK,
+  IPC_CHANNELS.BROWSER_LIVE_INPUT,
+  IPC_CHANNELS.BROWSER_LIVE_LIST_TABS,
+]);
+
 export function isRemoteChannelAllowed(channel: string, _leader?: boolean): boolean {
-  if (HOST_UPDATE.has(channel)) return true;
+  if (HOST_UPDATE.has(channel) || BROWSER_LIVE.has(channel)) return true;
   if (DENIED.has(channel)) return false;
   return !DENIED_PREFIXES.some((prefix) => channel.startsWith(prefix));
 }
