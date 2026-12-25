@@ -1,4 +1,5 @@
 import type { AxTreeNode } from '@shared/computer/axTree';
+import type { SourceRect } from '@shared/computer/remoteScreen';
 import type {
   ComputerAppIdentity,
   ComputerCapabilities,
@@ -6,6 +7,7 @@ import type {
   ComputerWindowInfo,
   TypingVerificationResult,
 } from '@shared/computer/types';
+import type { WindowPlacementOptions, WindowPlacementResult } from './windowPlacement';
 
 export interface PointerOptions {
   button?: string;
@@ -89,6 +91,12 @@ export interface DesktopBackend {
   // biome-ignore lint/suspicious/noConfusingVoidType: 同上
   keyChord(target: string, keys: string[], opts?: PointerOptions): Promise<InputOutcome | void>;
   raise(windowId: string): Promise<void>;
+  /** 移动并缩放指定窗口，落定后返回；仅 macOS 提供 */
+  placeWindow?(
+    windowId: string,
+    rect: SourceRect,
+    opts?: WindowPlacementOptions
+  ): Promise<WindowPlacementResult>;
   launchApp(name: string, opts?: { pane?: string }): Promise<void>;
   /** root 给定时只展开该 ref 的子树（target 取 root 登记的窗口） */
   axSnapshot(target: string, opts?: AxSnapshotOptions): Promise<AxTreeNode[]>;

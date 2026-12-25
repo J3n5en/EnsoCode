@@ -20,6 +20,7 @@ import {
 } from './axWalkBudget';
 import type { AxWorkerRequest } from './axWorkerClient';
 import { PRESS_ANCESTOR_DEPTH, PRESS_LABEL_ROLES, PRESSABLE_ROLES } from './clickRoute';
+import { placeAxWindow } from './windowPlacement';
 
 export interface AxHandleScope {
   scope: string;
@@ -164,6 +165,8 @@ async function loadAxBridge(): Promise<AxJobBridge | null> {
 }
 
 const AX_DESKTOP_SCOPE = 'desktop';
+/** 重排版面的应用回应改尺寸较慢，比读树放宽一些 */
+const WINDOW_PLACE_MESSAGING_TIMEOUT_SEC = 0.8;
 
 async function load(): Promise<AxJobBridge> {
   const koffi = (await import('koffi')).default as unknown as KoffiApi;
@@ -229,6 +232,7 @@ async function load(): Promise<AxJobBridge> {
     axRefOut,
   ]);
   const AXValueGetValue = ax.func('AXValueGetValue', 'bool', ['void *', 'uint32', 'void *']);
+  const AXValueCreate = ax.func('AXValueCreate', 'void *', ['uint32', 'void *']);
   const kCFStringEncodingUTF8 = 0x08000100;
   const withCfString = <R>(value: string, fn: (ref: unknown) => R): R => {
     const ref = CFStringCreateWithCString(null, value, kCFStringEncodingUTF8);
@@ -372,6 +376,26 @@ async function load(): Promise<AxJobBridge> {
       const buf = Buffer.alloc(16);
       if (!AXValueGetValue(value, type, buf)) return undefined;
       return { a: buf.readDoubleLE(0), b: buf.readDoubleLE(8) };
+    } finally {
+      CFRelease(value);
+    }
+  };
+  const writeAxCgPair = (
+    element: unknown,
+    name: string,
+    type: number,
+    a: number,
+    b: number
+  ): number => {
+    const buf = Buffer.alloc(16);
+    buf.writeDoubleLE(a, 0);
+    buf.writeDoubleLE(b, 8);
+    const value = AXValueCreate(type, buf);
+    if (!value) throw new Error('AXValueCreate failed');
+    try {
+      return withCfString(name, (attr) =>
+        Number(AXUIElementSetAttributeValue(element, attr, value))
+      );
     } finally {
       CFRelease(value);
     }
@@ -792,6 +816,37 @@ async function load(): Promise<AxJobBridge> {
         for (const attr of attrs) {
           if (attr !== 'AXManualAccessibility' && attr !== 'AXEnhancedUserInterface') continue;
           withCfString(attr, (name) => AXUIElementSetAttributeValue(app, name, kCFBooleanFalse));
+        }
+      });
+    },
+    async placeWindow(pid, windowId, rect, opts) {
+      return withApp(pid, async (app) => {
+        const { status, values } = copyArrayAttr(app, 'AXWindows');
+        try {
+          // 消息超时按元素各自生效，不会从 app 继承到窗口
+          for (const window of values) {
+            AXUIElementSetMessagingTimeout(window, WINDOW_PLACE_MESSAGING_TIMEOUT_SEC);
+          }
+          return await placeAxWindow<unknown>(
+            {
+              trusted: () => Boolean(AXIsProcessTrusted()),
+              windows: () => ({ status, values }),
+              windowId: elementWindowId,
+              bounds: readAxBounds,
+              flag: readAxBool,
+              settable: isSettable,
+              setPosition: (window, x, y) => writeAxCgPair(window, 'AXPosition', 1, x, y),
+              setSize: (window, width, height) => writeAxCgPair(window, 'AXSize', 2, width, height),
+            },
+            windowId,
+            rect,
+            {
+              requireResize: opts?.requireResize,
+              sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+            }
+          );
+        } finally {
+          releaseAll(values);
         }
       });
     },
