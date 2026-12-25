@@ -50,7 +50,7 @@ import {
 import { downloadFile } from './mermaidExport';
 
 /** linkedom 的 iframe 没有 contentWindow，伪造一个以便模拟壳页面 postMessage */
-function fakeFrameWindow(container: HTMLElement): object {
+function fakeFrameWindow(container: HTMLElement): { postMessage: ReturnType<typeof vi.fn> } {
   const frame = container.querySelector('iframe');
   if (!frame) throw new Error('iframe 未挂载');
   const win = { postMessage: vi.fn() };
@@ -154,6 +154,15 @@ describe('HtmlVizRenderer 超时降级与恢复', () => {
     // 同一围栏的 code 变化也不能换掉 iframe 实例（此前整段 code 当 key 会每 token 重挂）
     render({ code: '<p>abcd</p>', streaming: false, blockKey: 7 });
     expect(container.querySelector('iframe')).toBe(frame);
+    // 沿用的 iframe 必须换成新内容，不能停在旧文档上
+    act(() => postMessage(frameWindow, { type: 'enso-viz-ready' }));
+    expect(frameWindow.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'enso-viz-init',
+        srcdoc: expect.stringContaining('<p>abcd</p>'),
+      }),
+      '*'
+    );
   });
 
   it('正常路径：收到高度后按上报值定高', () => {

@@ -1079,6 +1079,7 @@ describe('patchStreamingTimeline', () => {
     const stopMessage = (text: string): ProjectedMessage => ({
       role: 'assistant',
       stopReason: 'stop',
+      timing: { stepStartMs: 1_000 },
       content: [{ type: 'text', text }],
     });
     const previous = buildTimeline([prefix, stopMessage('abc')], true);

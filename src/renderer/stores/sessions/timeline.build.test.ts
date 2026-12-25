@@ -774,6 +774,7 @@ describe('buildTimeline', () => {
       {
         role: 'assistant',
         stopReason: 'stop',
+        timing: { stepStartMs: 1_000 },
         content: [
           { type: 'thinking', text: '想' },
           { type: 'text', text: '答' },
@@ -789,6 +790,39 @@ describe('buildTimeline', () => {
       { kind: 'user' },
       { kind: 'thinking', streaming: false },
       { kind: 'text', streaming: false },
+    ]);
+  });
+
+  it('已写完的回复在 message_end 之后会话仍 running 时（压缩、收尾）不退回流式', () => {
+    const timeline = buildTimeline(
+      [
+        user('hi'),
+        {
+          role: 'assistant',
+          stopReason: 'stop',
+          timing: { stepStartMs: 1_000, completedMs: 2_000 },
+          content: [{ type: 'text', text: '答' }],
+        },
+      ],
+      true
+    );
+    expect(timeline).toMatchObject([{ kind: 'user' }, { kind: 'text', streaming: false }]);
+  });
+
+  it('发出新消息、只有本地气泡时，上一轮回复不退回流式', () => {
+    // 从会话文件载入的历史没有 timing
+    const timeline = buildTimeline(
+      [
+        user('hi'),
+        { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: '答' }] },
+        { ...user('继续'), optimistic: true },
+      ],
+      true
+    );
+    expect(timeline).toMatchObject([
+      { kind: 'user' },
+      { kind: 'text', text: '答', streaming: false },
+      { kind: 'user' },
     ]);
   });
 
