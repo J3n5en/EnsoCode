@@ -168,6 +168,7 @@ import { renderHighlighted, useChatSearchHighlight } from './highlightQuery';
 import { InboundImageList } from './InboundImageList';
 import { GOAL_FRAME, GoalIcon, NOTICE_BOX, NOTICE_FRAME, NOTICE_ICON } from './injectedVisual';
 import { LocalFileTrigger, Markdown } from './Markdown';
+import { extractMemoryWriteDiffIdsFromMessages, SessionMemoryReceiptRow } from './MemoryReceiptRow';
 import {
   MemoryCaptureResult,
   MemoryReadResult,
@@ -1778,7 +1779,14 @@ export const TimelineRow = memo(function TimelineRow({
       );
     }
     case 'text':
-      return <TextRow item={item} searchQuery={searchQuery} activeNth={activeNth} />;
+      return (
+        <TextRow
+          item={item}
+          conversationId={conversationId}
+          searchQuery={searchQuery}
+          activeNth={activeNth}
+        />
+      );
     case 'thinking':
       return (
         <ThinkingRow
@@ -2668,10 +2676,12 @@ export function TurnCollapseFooter({
 /** assistant 正文：markdown + hover 操作条（复制 / 时间 / 该轮耗时·TTFT·tok/s） */
 function TextRow({
   item,
+  conversationId,
   searchQuery = '',
   activeNth = -1,
 }: {
   item: Extract<TimelineItem, { kind: 'text' }>;
+  conversationId?: string;
   searchQuery?: string;
   activeNth?: number;
 }) {
@@ -2680,6 +2690,17 @@ function TextRow({
   const perfStr = item.perf ? formatPerf(item.perf, t, item.turnDurationMs !== undefined) : '';
   const localSessionId = useSessionsStore((state) => displayedConversation(state)?.id ?? null);
   const messageIndex = Number(item.key.split('-')[0]);
+  const effectiveSessionId = conversationId ?? (host ? host.sessionId : localSessionId);
+  // 只在最后一条 assistant 正文下显示记忆回执。返回字符串而不是消息数组：
+  // 数组引用随每个流式增量变化，会让所有已结束的回合跟着重渲染
+  const memoryReceiptDiffIds = useSessionsStore((state) => {
+    if (!item.turnEnd || item.streaming || !effectiveSessionId) return null;
+    const conv = state.conversations[effectiveSessionId] ?? displayedConversation(state);
+    if (conv?.id !== effectiveSessionId || !conv.messages) return null;
+    const lastAssistant = conv.messages.findLastIndex((message) => message.role === 'assistant');
+    if (lastAssistant !== messageIndex) return null;
+    return extractMemoryWriteDiffIdsFromMessages(conv.messages).join(',');
+  });
   const pluginActionProps = {
     text: item.text,
     messageIndex,
@@ -2698,6 +2719,12 @@ function TextRow({
         }}
       />
       {item.turnEnd && !item.streaming && host?.turnFooter?.(Number(item.key.split('-')[0]))}
+      {memoryReceiptDiffIds !== null && (
+        <SessionMemoryReceiptRow
+          sessionId={effectiveSessionId}
+          extraDiffIds={memoryReceiptDiffIds ? memoryReceiptDiffIds.split(',') : []}
+        />
+      )}
       {!item.streaming && (
         <div
           data-quote-skip=""

@@ -15,6 +15,7 @@ import {
   closeMemoryDb,
   configureMemoryDistill,
   extractTranscriptMessagesFromBranch,
+  forgetMemorySession,
   getMemoryHotSnapshot,
   getMemoryV2Service,
   IDLE_DREAM_CHECK_INTERVAL_MS,
@@ -26,6 +27,7 @@ import {
   syncMemoryDistillFromSettings,
 } from './memoryHost';
 import { markSessionPendingDream } from './memoryV2/dream';
+import { memorySnapshotSidecarPath } from './memoryV2/snapshotSidecar';
 
 describe('memoryHost (Memory v2 in-process)', () => {
   beforeEach(() => {
@@ -61,6 +63,19 @@ describe('memoryHost (Memory v2 in-process)', () => {
     expect(vi.getTimerCount()).toBe(1);
     closeMemoryDb();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('删会话时一并删掉它存下的记忆快照，其它会话的不动', () => {
+    const dataDir = path.join(tempUserData, 'agent');
+    const gone = memorySnapshotSidecarPath(dataDir, 'gone');
+    const kept = memorySnapshotSidecarPath(dataDir, 'kept');
+    fs.mkdirSync(path.dirname(gone), { recursive: true });
+    fs.writeFileSync(gone, '{}');
+    fs.writeFileSync(kept, '{}');
+    forgetMemorySession('gone');
+    forgetMemorySession('never-saved');
+    expect(fs.existsSync(gone)).toBe(false);
+    expect(fs.existsSync(kept)).toBe(true);
   });
 
   it('空闲定时器到点后整理已到门槛的待整理会话', async () => {

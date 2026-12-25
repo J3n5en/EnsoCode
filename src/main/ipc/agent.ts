@@ -3129,7 +3129,8 @@ export function registerAgentHandlers(): void {
         });
         return;
       }
-      void invokeMemory(op, params, memory.context).then(
+      const context = { ...memory.context, sessionId: rootSessionId(identity) };
+      void invokeMemory(op, params, context).then(
         (result) => sendMemoryResultToSession(identity, requestId, { ok: true, result }),
         (error: unknown) =>
           sendMemoryResultToSession(identity, requestId, {

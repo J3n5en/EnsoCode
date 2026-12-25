@@ -3029,6 +3029,23 @@ describe('压缩完成触发记忆整理', () => {
     expect(mocks.invokeMemory).toHaveBeenCalledTimes(2);
   });
 
+  it('memory-invoke 把发起会话 id 交给记忆服务：写入才有来源、按 toolCallId 取回才知道先看哪个会话', () => {
+    conversation();
+    mocks.readSettingsState.mockReturnValue({ disabledBuiltinTools: [] });
+    mocks.invokeMemory.mockClear();
+    emit({
+      type: 'memory-invoke',
+      requestId: 'r1',
+      op: 'transcript_read',
+      params: { toolCallId: 'call_0' },
+    });
+    expect(mocks.invokeMemory).toHaveBeenCalledWith(
+      'transcript_read',
+      { toolCallId: 'call_0' },
+      expect.objectContaining({ sessionId: identity.sessionId })
+    );
+  });
+
   it('切成隐身时把挂在它下面的 btw 旁路也清出记忆：旁路 id 与父会话没有前缀关系', async () => {
     const userData = mkdtempSync(path.join(os.tmpdir(), 'enso-memory-hidden-btw-'));
     vi.mocked(app.getPath).mockReturnValue(userData);

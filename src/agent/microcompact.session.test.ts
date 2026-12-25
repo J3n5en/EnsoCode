@@ -126,13 +126,15 @@ it('缓存冷却后的下一回合：旧读取结果在请求里换成占位，�
   skew = MICROCOMPACT_IDLE_MS + 1;
   await session.prompt('Back after lunch.');
 
+  // 这个会话没有 transcript_read，占位只提示重跑
+  const expectedPlaceholder = MICROCOMPACT_PLACEHOLDER;
   const sent = JSON.stringify(requests.at(-1)!.messages);
   expect(sent).not.toContain('OUT-f0');
   expect(sent).toContain('OUT-f1');
-  expect(sent).toContain(MICROCOMPACT_PLACEHOLDER);
+  expect(sent).toContain(JSON.stringify(expectedPlaceholder));
   const edits = manager.getBranch().filter((entry) => entry.type === 'context_edit');
   expect(edits).toHaveLength(1);
   const projected = JSON.stringify(manager.buildSessionProjection().messages);
   expect(projected).not.toContain('OUT-f0');
-  expect(projected).toContain(MICROCOMPACT_PLACEHOLDER);
+  expect(projected).toContain(JSON.stringify(expectedPlaceholder));
 });
