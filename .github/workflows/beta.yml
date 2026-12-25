@@ -209,6 +209,13 @@ jobs:
           need 'latest*.yml' 0
           ls -la assets
 
+      - name: Verify local release feeds and artifacts
+        run: |
+          node scripts/verify-release-feed.mjs \
+            --local-dir assets \
+            --channel beta \
+            --expected-version "$VERSION"
+
       - name: Release notes
         run: |
           PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true)
@@ -227,6 +234,7 @@ jobs:
           cat notes.md
 
       - name: Publish prerelease
+        id: publish
         run: |
           # 本组串行不取消：同基线已有不小于本次编号的 beta（重跑同一提交、旧提交乱序）就不再发
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
@@ -248,7 +256,16 @@ jobs:
           [ "$state" = "true false" ] || { echo "::error::$TAG prerelease/draft=$state"; exit 1; }
           latest=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
           case "$latest" in *-*) echo "::error::Latest 变成了预发布 $latest"; exit 1 ;; esac
+          echo "published=true" >> "$GITHUB_OUTPUT"
           echo "已发布 $TAG（预发布），Latest 仍为 $latest" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify published release feeds and artifacts
+        if: steps.publish.outputs.published == 'true'
+        run: |
+          node scripts/verify-release-feed.mjs \
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" \
+            --channel beta \
+            --expected-version "$VERSION"
 
       # 只动已发布的 vX.Y.Z-beta.N 预发布，正式版与草稿不动：
       # 最近 5 个完整保留；更早的只保留 .blockmap 供 electron-updater 做增量，

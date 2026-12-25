@@ -1411,6 +1411,25 @@ describe('agent IPC Main identity boundary', () => {
     });
   });
 
+  it('只有渲染器明确要求时 steer 才带上拒绝挂起审批的标记', async () => {
+    const parent = { sessionId: 'conv-1', generation: 'gen-1' };
+    mocks.currentIdentity.mockReturnValue(parent);
+    mocks.steerSession.mockReturnValue({ ok: true });
+    const steer = (...args: unknown[]) =>
+      mocks.handlers.get(IPC_CHANNELS.AGENT_STEER)?.(event, 'conv-1', 'hi', undefined, ...args);
+    await steer('d-1', undefined, true);
+    expect(mocks.steerSession).toHaveBeenLastCalledWith(
+      parent,
+      'hi',
+      undefined,
+      'd-1',
+      undefined,
+      true
+    );
+    await steer('d-2', undefined, 'yes');
+    expect(mocks.steerSession).toHaveBeenLastCalledWith(parent, 'hi', undefined, 'd-2');
+  });
+
   describe('同一条排队消息只投一次：渲染器与 headless 宿主共用投递账本', () => {
     const prompt = (...args: unknown[]) =>
       mocks.handlers.get(IPC_CHANNELS.AGENT_PROMPT)?.(event, ...args);

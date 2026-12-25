@@ -48,6 +48,11 @@ export function axSetValueRejection(input: {
   return `AX setValue unsupported: AXValue is not settable on ${input.role}${hint}`;
 }
 
+/** macOS 密码框的 AXRole 仍是 AXTextField，只有 AXSubrole 标明 AXSecureTextField */
+export function axFocusedRole(role: string, subrole: string): string {
+  return subrole === 'AXSecureTextField' ? subrole : role;
+}
+
 /**
  * worker 侧句柄表：每个句柄持有独立引用（add 时 retain），
  * 同 scope 只保留当前与上一代，与 Main 侧 AxRegistry 对齐。
@@ -686,16 +691,31 @@ async function load(): Promise<AxJobBridge> {
       }
       return withSystemWide(hit);
     },
-    async focused() {
-      return withSystemWide((sys) => {
-        const { value } = copyAttr(sys, 'AXFocusedUIElement');
+    async focused(pid) {
+      const readFocused = (root: unknown, scope: string) => {
+        const { value } = copyAttr(root, 'AXFocusedUIElement');
         if (!value) return null;
         try {
-          return describeNew(value, handles.begin(AX_DESKTOP_SCOPE));
+          const owner = elementPid(value);
+          const windowId = elementWindowId(value);
+          const node = describeNew(value, handles.begin(scope));
+          return {
+            ...node,
+            // 只改打字核验的探测；给模型的 ref 要和 node() 报同一角色，否则会被当成换了控件
+            ...(scope === AX_DESKTOP_SCOPE
+              ? {}
+              : { role: axFocusedRole(node.role, readAxString(value, 'AXSubrole')) }),
+            ...(owner ? { pid: owner } : {}),
+            ...(windowId ? { windowId } : {}),
+          };
         } finally {
           CFRelease(value);
         }
-      });
+      };
+      if (typeof pid === 'number' && pid > 0) {
+        return withApp(pid, async (app) => readFocused(app, `probe-focused:${pid}`));
+      }
+      return withSystemWide((sys) => readFocused(sys, AX_DESKTOP_SCOPE));
     },
     async node(handle) {
       const element = handles.get(handle);

@@ -11,7 +11,12 @@ import type {
 import type { ComputerOp } from '@shared/types/agent';
 import { readSettings } from '../ipc/settings';
 import { promptComputerAppAccess } from './computer/appApprovalPrompt';
-import { AppAuthorizer } from './computer/appAuthorization';
+import {
+  AppAuthorizer,
+  assertWindowOwnerAllowed,
+  matchSensitiveTarget,
+  SensitiveTargetError,
+} from './computer/appAuthorization';
 import { createAppPreview } from './computer/appPreview';
 import type { DesktopBackend } from './computer/backend';
 import {
@@ -188,15 +193,19 @@ export class ComputerHost {
         const labels: Record<string, string> = { [FOREGROUND_LEASE]: 'the mouse and keyboard' };
         if (request.delivery === 'foreground') keys.push(FOREGROUND_LEASE);
         if (app) {
+          const blocked = matchSensitiveTarget(app);
+          if (blocked) throw new SensitiveTargetError(app, blocked);
           await this.authorizer?.authorize(sessionId, app, controller.signal);
           const key = `app:${app.pid}`;
           keys.push(key);
           labels[key] = app.name;
         } else if (request.ref) {
-          // 后端给不出 app 身份（如 Windows）：AX 写操作退回全局串行
+          // 后端给不出 app 身份（如 Windows）：AX 写操作退回全局串行；敏感目标由后端在写之前判断
           keys.push(AX_WRITE_LEASE);
           labels[AX_WRITE_LEASE] = 'accessibility actions';
         } else if (!desktop && request.target) {
+          const targetWindow = (await backend.windows()).find((item) => item.id === request.target);
+          if (targetWindow) assertWindowOwnerAllowed(targetWindow);
           const key = `win:${request.target}`;
           keys.push(key);
           labels[key] = `window ${request.target}`;

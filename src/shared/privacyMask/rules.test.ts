@@ -496,5 +496,80 @@ describe('privacy mask rules', () => {
         expect(masked(text), text).toEqual([]);
       }
     });
+
+    it('跳过嵌入的 Base64 data URI 与超长连续/多行 Base64 负载，同时照常遮盖相邻真实密钥与 PEM 私钥', () => {
+      // data URI 内即使偶然包含手机号/IP/sk- 片段，也不能破坏图片载荷
+      const fakePngB64 = `iVBORw0KGgoAAAANSUhEUg${'A1b2C3d4E5f6'.repeat(20)}13812345678sk-AbCdEfGhIjKlMnOpQrSt${'Z9y8X7w6'.repeat(20)}==`;
+      const dataUri = `data:image/png;base64,${fakePngB64}`;
+      const mixed = `screenshot: ${dataUri} and real key sk-RealSecretKey1234567890abcd`;
+      expect(masked(mixed)).toEqual([['API_KEY', 'sk-RealSecretKey1234567890abcd']]);
+
+      // 独立超长连续 Base64 块（>= 512 字符）不误伤
+      const rawBlob =
+        `${'iVBORw0KGgoAAAANSUhEUgAA'.repeat(20)}13812345678${'QmFzZTY0UGF5bG9hZA=='.repeat(12)}`.replace(
+          /==/g,
+          'AA'
+        );
+      expect(masked(rawBlob)).toEqual([]);
+      expect(masked(`payload=${rawBlob} real_phone=13912345678`)).toEqual([
+        ['PHONE', '13912345678'],
+      ]);
+
+      // 多行折行 Base64 二进制块不误伤
+      const multiline = Array.from(
+        { length: 10 },
+        (_, i) =>
+          `AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWxYz012345${String(i).padStart(2, '0')}`
+      ).join('\n');
+      expect(masked(multiline)).toEqual([]);
+
+      // PEM 私钥（同样含多行 Base64 体）必须继续被遮盖
+      const pemBody = Array.from(
+        { length: 10 },
+        (_, i) =>
+          `MIIEpAIBAAKCAQEAv3n2xK9pQrStUvWxYz0123456789+/AbCdEfGhIjKlMnOpQrStUvWx${String(i).padStart(2, '0')}`
+      ).join('\n');
+      const pem = `-----BEGIN RSA PRIVATE KEY-----\n${pemBody}\n-----END RSA PRIVATE KEY-----`;
+      expect(masked(pem)).toEqual([['PRIVATE_KEY', pem]]);
+    });
+
+    it('长 Base64 片段本身就是密钥（或密钥的一段）时照常遮盖', () => {
+      const long = Array.from({ length: 80 }, (_, i) => `Ab${i}Cd${i * 7}xZ`).join('');
+      expect(long.length).toBeGreaterThan(512);
+
+      // Azure / OIDC 的 JWT payload 常超过 512 字符：整个 token 都要遮住，不能只遮 header
+      const jwt = `eyJhbGciOiJSUzI1NiJ9.eyJ${long}.c2lnbmF0dXJl${'Q1w2'.repeat(80)}`;
+      expect(masked(`Authorization: Bearer ${jwt}`)).toEqual([['TOKEN', jwt]]);
+      expect(masked(jwt)).toEqual([['TOKEN', jwt]]);
+
+      expect(masked(`client_secret="${long}"`)).toEqual([['SECRET', long]]);
+      expect(masked(`{"refresh_token":"${long}"}`)).toEqual([['TOKEN', long]]);
+      expect(masked(`private_key: ${long}+/${long}==`)).toEqual([['SECRET', `${long}+/${long}==`]]);
+      expect(masked(`https://bot:${long}@host.io/x`)).toEqual([['PASSWORD', long]]);
+
+      // 紧跟在 data URI 填充符后面的密钥不属于载荷
+      expect(
+        masked(`data:image/png;base64,${'A1b2C3d4'.repeat(12)}==sk-RealSecretKey1234567890abcd`)
+      ).toEqual([['API_KEY', 'sk-RealSecretKey1234567890abcd']]);
+
+      // 逐行列出的长 token：自定义规则命中整行，不是编码块里的巧合
+      const tokens = Array.from({ length: 10 }, (_, i) => `Tk${i}${long.slice(i, i + 61)}`);
+      const custom = on({ custom: { words: [], rules: ['/Tk[A-Za-z0-9]{62}/'], action: 'mask' } });
+      expect(values(tokens.join('\n'), custom).map(([, value]) => value)).toEqual(tokens);
+
+      // 编码块内部恰好以 `/` 为界的号码是巧合
+      expect(masked(`${long}/13912345678/${long}`)).toEqual([]);
+
+      // 用 `/` 连起来的号码不是 Base64
+      const phones = Array.from({ length: 50 }, (_, i) => `139123456${String(i).padStart(2, '0')}`);
+      expect(masked(phones.join('/')).map(([, value]) => value)).toEqual(phones);
+    });
+
+    it('数 MB 的 Base64 不会让扫描抛错（抛错会使请求发不出去）', () => {
+      const body = 'iVBORw0KGgoAAAANSUhEUgAA'.repeat(400_000);
+      expect(masked(body)).toEqual([]);
+      expect(masked(`data:image/png;base64,${body}`)).toEqual([]);
+      expect(masked(body.replace(/(.{76})/g, '$1\n'))).toEqual([]);
+    });
   });
 });

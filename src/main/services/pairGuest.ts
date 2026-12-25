@@ -19,12 +19,15 @@ import {
   parsePairUri,
   RELAY_CONNECT_TIMEOUT_MS,
   type RemoteToHost,
+  type RevocationProof,
   revokePairing,
   sealFrame,
   sealFrameV2,
   shouldReplaceOnNudge,
+  signRevocationProof,
   toBase64Url,
   toWebSocketUrl,
+  verifyRevocationProof,
 } from '@enso/pair';
 import { powerMonitor } from '@platform';
 import type {
@@ -254,16 +257,28 @@ export async function pairNode(inviteUri: string): Promise<NodePairResult> {
     : { ok: false, error: 'relay-unreachable', detail: 'status missing' };
 }
 
-/** 解绑：通知中继清房（对方重连即被拒）+ 本地清凭据 + 断连接 */
+/** 解绑：先尝试向在线对端发送签名的撤销证明，再通知中继清房 + 本地清凭据 + 断连接 */
 export async function removeNode(nodeId: string): Promise<NodeActionResult> {
   const node = loadNodes().find((n) => n.nodeId === nodeId);
   if (!node) return { ok: false, error: 'node not found' };
+  const conn = connections.get(nodeId);
+  let proof: RevocationProof | undefined;
+  if (conn) {
+    const peerNonce = conn.replay.peerChallenge();
+    if (peerNonce) {
+      try {
+        proof = await signRevocationProof(conn.contentKey, node.pairId, peerNonce);
+        await sendFrame(conn, { type: 'revoked', proof });
+      } catch {}
+    }
+  }
   try {
     await revokePairing(
       node.relayUrl,
       node.pairId,
       node.token,
-      relayFetch(selfSignedRelayOrigin(loadRelaySettings()))
+      relayFetch(selfSignedRelayOrigin(loadRelaySettings())),
+      proof
     );
   } catch {
     // 已被对端解绑或中继不可达：本地照样清
@@ -392,7 +407,10 @@ function attachGuestSocket(conn: Connection, ws: WebSocket, generation: number):
     conn.dropRelay = null;
     conn.hostOnline = false;
     remoteHooks?.online(conn.node.nodeId, false);
-    // 1008 = 中继明确告知凭据已失效（对方解绑）。网络波动不是 1008，仍需重连。
+    /*
+     * 1008 = 中继判定凭据已失效。三种中继在对端解绑后只发裸 1008（不带证明），凭据又只在这台中继上有效，
+     * 保留它没有用处；而每次重连都会先 open 再 1008，退避被清零，会变成零间隔重连风暴。
+     */
     if (code === 1008) {
       dropRevoked(conn);
       return;
@@ -443,7 +461,19 @@ function attachGuestSocket(conn: Connection, ws: WebSocket, generation: number):
           notifyStatus();
           remoteHooks?.online(conn.node.nodeId, false);
         } else if (control.type === 'revoked') {
-          dropRevoked(conn);
+          void verifyRevocationProof(conn.contentKey, control, {
+            pairId: conn.node.pairId,
+            nonce: conn.replay.localChallenge(),
+          }).then((ok) => {
+            if (conn.closed || conn.generation !== generation) return;
+            if (ok) {
+              dropRevoked(conn);
+            } else {
+              console.warn(
+                `[nodes] ${conn.node.label}: rejected unauthenticated plaintext revoked frame`
+              );
+            }
+          });
         }
       } catch {}
       return;
@@ -535,6 +565,19 @@ async function handleFrame(conn: Connection, frame: Uint8Array): Promise<void> {
         conn.probeSentAt = null;
       }
       return;
+    case 'revoked': {
+      const ok = await verifyRevocationProof(conn.contentKey, payload.proof, {
+        pairId: conn.node.pairId,
+        nonce: conn.replay.localChallenge(),
+      });
+      if (conn.closed) return;
+      if (ok) {
+        dropRevoked(conn);
+      } else {
+        console.warn(`[nodes] ${conn.node.label}: rejected E2E revoked frame with invalid proof`);
+      }
+      return;
+    }
   }
 }
 

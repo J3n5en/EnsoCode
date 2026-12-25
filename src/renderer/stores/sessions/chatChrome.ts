@@ -37,6 +37,7 @@ export interface ChatChrome {
   agentType?: Conversation['agentType'];
   parentHasRunningChild: boolean;
   retry: Conversation['retry'];
+  upstreamRetry?: Conversation['upstreamRetry'];
   pendingApprovals: Conversation['pendingApprovals'];
   pendingAsks: Conversation['pendingAsks'];
   backgroundTasks: Conversation['backgroundTasks'];
@@ -149,6 +150,7 @@ export function selectChatChrome(state: SessionsSlice): ChatChrome | null {
     agentType: displayed.agentType,
     parentHasRunningChild: conversationHasRunningChild(parent, state.conversations),
     retry: displayed.retry,
+    ...(displayed.upstreamRetry ? { upstreamRetry: displayed.upstreamRetry } : {}),
     pendingApprovals: displayed.pendingApprovals,
     pendingAsks: displayed.pendingAsks,
     backgroundTasks: displayed.backgroundTasks,

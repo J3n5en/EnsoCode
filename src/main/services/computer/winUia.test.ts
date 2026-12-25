@@ -34,6 +34,7 @@ function fakeRaw(root: FakeEl, extras: { at?: FakeEl; focused?: FakeEl } = {}): 
     elementFromPoint: () => extras.at?.id ?? null,
     focused: () => extras.focused?.id ?? null,
     children: (el) => (get(el).kids ?? []).map((kid) => kid.id),
+    pid: () => 4242,
     describe: (el) => {
       const node = get(el);
       return {
@@ -74,6 +75,12 @@ describe('createWinUiaBridge', () => {
       },
     ],
   };
+
+  it('node 带上元素所属进程，供宿主判断它属于哪个 app', async () => {
+    const ax = createWinUiaBridge(fakeRaw(tree, { at: tree.kids?.[0] }));
+    const hit = await ax.elementAt(1, 1);
+    expect(await ax.node(String(hit?.ref))).toMatchObject({ title: 'Save', pid: 4242 });
+  });
 
   it('snapshot 从 hwnd 走树并登记句柄', async () => {
     const ax = createWinUiaBridge(fakeRaw(tree));

@@ -15,19 +15,25 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { DEFERRED_CONTINUE_NUDGE } from './deferredContinue';
 import {
   abortedReplyEntryId,
   batchSteering,
   buildSessionDisplayMessages,
+  CRASH_INTERRUPTED_TOOL_RESULT,
   continueSessionActivity,
+  deferredContinueExtension,
   editLatestAssistantForRetry,
   editUnfinishedAssistantForResume,
+  hasQueuedSteeringMessages,
   INTERRUPTED_TOOL_RESULT,
   markRestartResumedReply,
+  STEER_SKIPPED_TOOL_REASON,
   settleInterruptedToolCalls,
   silentTurnRecoveryExtension,
   steerActiveSession,
   steerDetachable,
+  steerSkipToolsExtension,
   withdrawFollowUps,
 } from './sessionAdapter';
 import { POST_TOOL_EMPTY_NUDGE, SILENT_TURN_NUDGE } from './silentTurn';
@@ -924,5 +930,264 @@ describe('Pi session adapter integration', () => {
       .join('\n');
     expect(displayedText).toContain('old provider error response');
     expect(displayedText).toContain('Retry succeeded.');
+  });
+
+  it('deferredContinueExtension：承诺动手却无工具时最多连续续推 4 次，调工具后清零且不落盘 nudge', async () => {
+    const attempts: number[] = [];
+    const current = await harness(
+      [
+        { content: [{ type: 'text', text: 'Let me check the files:' }] },
+        { content: [{ type: 'text', text: '我先查一下配置文件。' }] },
+        { content: [{ type: 'text', text: "I'll inspect the logs now." }] },
+        { content: [{ type: 'text', text: '接下来我来运行测试。' }] },
+        { content: [{ type: 'text', text: 'Let me check one more thing:' }] },
+      ],
+      {
+        extensions: [
+          deferredContinueExtension({
+            onContinue: (attempt) => attempts.push(attempt),
+          }),
+        ],
+      }
+    );
+
+    await current.session.prompt('Check the repo.');
+
+    // 首次回复 + 最多 4 次连续自动续推 = 5 次模型请求
+    expect(attempts).toEqual([1, 2, 3, 4]);
+    expect(current.requests).toHaveLength(5);
+    expect(contextText(current.requests[1]!)).toContain(DEFERRED_CONTINUE_NUDGE);
+    // 引导消息以 display:false 隐藏条目进入模型上下文，不生成可见 user 消息
+    const branch = current.manager.getBranch();
+    const hiddenNudges = branch.filter(
+      (entry) =>
+        entry.type === 'custom_message' &&
+        entry.customType === 'deferred-continue' &&
+        entry.display === false
+    );
+    expect(hiddenNudges).toHaveLength(4);
+  });
+
+  it('deferredContinueExtension：有后台任务会叫醒会话时不续推，免得空转轮询', async () => {
+    const onContinue = vi.fn();
+    const current = await harness(
+      [{ content: [{ type: 'text', text: 'Let me check the test output.' }] }],
+      { extensions: [deferredContinueExtension({ willBeWoken: () => true, onContinue })] }
+    );
+    await current.session.prompt('Run the suite in the background.');
+    expect(onContinue).not.toHaveBeenCalled();
+    expect(current.requests).toHaveLength(1);
+  });
+
+  it('deferredContinueExtension：Plan 模式、问句或实际调用工具时不误触发', async () => {
+    let planActive = true;
+    const attempts: number[] = [];
+    const current = await harness(
+      [
+        { content: [{ type: 'text', text: 'Let me check the files:' }] },
+        { content: [{ type: 'text', text: 'Should I check the files?' }] },
+      ],
+      {
+        extensions: [
+          deferredContinueExtension({
+            isPlanMode: () => planActive,
+            onContinue: (attempt) => attempts.push(attempt),
+          }),
+        ],
+      }
+    );
+
+    await current.session.prompt('Plan first.');
+    expect(attempts).toEqual([]);
+    expect(current.requests).toHaveLength(1);
+
+    planActive = false;
+    await current.session.prompt('Ask me before editing.');
+    expect(attempts).toEqual([]);
+    expect(current.requests).toHaveLength(2);
+  });
+
+  it('steerSkipToolsExtension：多工具批次中有用户插话入队时短路尚未启动的后续工具', async () => {
+    let sessionRef: Harness['session'] | undefined;
+    const executed: string[] = [];
+    const firstTool: ToolDefinition = {
+      name: 'first_seq_tool',
+      label: 'First sequential tool',
+      description: 'Runs first and triggers a queued user steer.',
+      parameters: Type.Object({}),
+      executionMode: 'sequential',
+      execute: async () => {
+        executed.push('first');
+        await sessionRef?.steer('Stop and check README instead.');
+        return { content: [{ type: 'text', text: 'first done' }], details: undefined };
+      },
+    };
+    const secondTool: ToolDefinition = {
+      name: 'second_seq_tool',
+      label: 'Second sequential tool',
+      description: 'Should be skipped when steer is already queued.',
+      parameters: Type.Object({}),
+      executionMode: 'sequential',
+      execute: async () => {
+        executed.push('second');
+        return { content: [{ type: 'text', text: 'second done' }], details: undefined };
+      },
+    };
+
+    const current = await harness(
+      [
+        {
+          content: [
+            { type: 'toolCall', id: 'c1', name: 'first_seq_tool', arguments: {} },
+            { type: 'toolCall', id: 'c2', name: 'second_seq_tool', arguments: {} },
+          ],
+          stopReason: 'toolUse',
+        },
+        { content: [{ type: 'text', text: 'Reading your new steering message.' }] },
+      ],
+      {
+        tools: [firstTool, secondTool],
+        extensions: [
+          steerSkipToolsExtension({
+            hasQueuedSteer: () => Boolean(sessionRef && hasQueuedSteeringMessages(sessionRef)),
+          }),
+        ],
+      }
+    );
+    sessionRef = current.session;
+
+    await current.session.prompt('Run both tools.');
+
+    expect(executed).toEqual(['first']);
+    expect(current.requests).toHaveLength(2);
+    const secondRequestText = contextText(current.requests[1]!);
+    expect(secondRequestText).toContain(STEER_SKIPPED_TOOL_REASON);
+    expect(secondRequestText).toContain('Stop and check README instead.');
+  });
+
+  it('steerSkipToolsExtension：插件 / 系统注入的 custom 消息入队时不谎称用户插话、不拦后续工具', async () => {
+    let sessionRef: Harness['session'] | undefined;
+    const executed: string[] = [];
+    const tool = (name: string, run?: () => Promise<void>): ToolDefinition => ({
+      name,
+      label: name,
+      description: name,
+      parameters: Type.Object({}),
+      executionMode: 'sequential',
+      execute: async () => {
+        executed.push(name);
+        await run?.();
+        return { content: [{ type: 'text', text: `${name} done` }], details: undefined };
+      },
+    });
+    const current = await harness(
+      [
+        {
+          content: [
+            { type: 'toolCall', id: 'c1', name: 'first_seq_tool', arguments: {} },
+            { type: 'toolCall', id: 'c2', name: 'second_seq_tool', arguments: {} },
+          ],
+          stopReason: 'toolUse',
+        },
+        { content: [{ type: 'text', text: 'Done.' }] },
+      ],
+      {
+        tools: [
+          tool('first_seq_tool', async () => {
+            await sessionRef?.sendCustomMessage(
+              { customType: 'plugin', content: 'CI finished', display: true },
+              { deliverAs: 'steer', triggerTurn: true }
+            );
+          }),
+          tool('second_seq_tool'),
+        ],
+        extensions: [
+          steerSkipToolsExtension({
+            hasQueuedSteer: () => Boolean(sessionRef && hasQueuedSteeringMessages(sessionRef)),
+          }),
+        ],
+      }
+    );
+    sessionRef = current.session;
+    await current.session.prompt('Run both tools.');
+    expect(executed).toEqual(['first_seq_tool', 'second_seq_tool']);
+    expect(contextText(current.requests[1]!)).toContain('CI finished');
+  });
+
+  it('steerSkipToolsExtension：enabled=false 时不拦后续工具', async () => {
+    let sessionRef: Harness['session'] | undefined;
+    const executed: string[] = [];
+    const firstTool: ToolDefinition = {
+      name: 'first_seq_tool',
+      label: 'First sequential tool',
+      description: 'Runs first and queues a steer.',
+      parameters: Type.Object({}),
+      executionMode: 'sequential',
+      execute: async () => {
+        executed.push('first');
+        await sessionRef?.steer('User note');
+        return { content: [{ type: 'text', text: 'first done' }], details: undefined };
+      },
+    };
+    const secondTool: ToolDefinition = {
+      name: 'second_seq_tool',
+      label: 'Second sequential tool',
+      description: 'Runs even with queued steer when disabled.',
+      parameters: Type.Object({}),
+      executionMode: 'sequential',
+      execute: async () => {
+        executed.push('second');
+        return { content: [{ type: 'text', text: 'second done' }], details: undefined };
+      },
+    };
+
+    const current = await harness(
+      [
+        {
+          content: [
+            { type: 'toolCall', id: 'c1', name: 'first_seq_tool', arguments: {} },
+            { type: 'toolCall', id: 'c2', name: 'second_seq_tool', arguments: {} },
+          ],
+          stopReason: 'toolUse',
+        },
+        { content: [{ type: 'text', text: 'Done.' }] },
+      ],
+      {
+        tools: [firstTool, secondTool],
+        extensions: [
+          steerSkipToolsExtension({
+            enabled: false,
+            hasQueuedSteer: () => Boolean(sessionRef && hasQueuedSteeringMessages(sessionRef)),
+          }),
+        ],
+      }
+    );
+    sessionRef = current.session;
+
+    await current.session.prompt('Run both tools.');
+    expect(executed).toEqual(['first', 'second']);
+  });
+
+  it('崩溃续跑：settleInterruptedToolCalls(reason=crash) 为截断的在途工具写入明确崩溃桩结果', async () => {
+    const h = await harness([{ content: [{ type: 'text', text: 'Verified state after crash.' }] }]);
+    h.manager.appendMessage({ role: 'user', content: 'Edit file.', timestamp: Date.now() });
+    h.manager.appendMessage(
+      assistant(model, {
+        content: [
+          { type: 'toolCall', id: 'crashed-call', name: 'adapter_test_tool', arguments: {} },
+        ],
+        stopReason: 'toolUse',
+      })
+    );
+    h.session.refreshContext();
+
+    expect(settleInterruptedToolCalls(h.session, { reason: 'crash' })).toBe(1);
+    await continueSessionActivity(h.session);
+
+    const request = h.requests[0]!;
+    const toolResult = request.messages.find((message) => message.role === 'toolResult');
+    expect(toolResult).toMatchObject({ toolCallId: 'crashed-call', isError: true });
+    expect(textOf(toolResult)).toBe(CRASH_INTERRUPTED_TOOL_RESULT);
+    expect(textOf(toolResult)).toContain('result is unknown due to crash');
   });
 });

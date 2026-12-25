@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   Agent,
@@ -165,6 +165,13 @@ import { providerIdOfAccountKey } from '@shared/types/oauthProviders';
 import type { SecretaryToolDescriptor } from '@shared/types/secretary';
 import { classifyUpstreamError } from '@shared/upstreamRecovery';
 import {
+  AUXILIARY_USAGE_FILE,
+  extractAuxiliaryUsageRecord,
+  formatAuxiliaryUsageLine,
+  inferAuxiliaryPurpose,
+} from '@shared/usage/auxiliary';
+import type { AuxiliaryUsagePurpose, UsageRecord } from '@shared/usage/types';
+import {
   clampClassifierTimeoutMs,
   GLOBAL_CLASSIFIER_DEFAULT_TIMEOUT_MS,
   VIRTUAL_PROVIDER_ID,
@@ -194,6 +201,7 @@ import { applyPatchResultExtension } from './applyPatchResultExtension';
 import {
   ApprovalGate,
   type ApprovalReviewResult,
+  rejectPendingForRedirect,
   withApproval,
   withMandatoryApproval,
   withProtectedFloor,
@@ -260,6 +268,8 @@ import {
   isDeferredMcp,
   prepareCodemodeInput,
 } from './codemode';
+import { compactContinuityExtension } from './compactContinuity';
+import { CompactGate } from './compactGate';
 import {
   collectContextOccupancy,
   estimateConversationTokens,
@@ -394,13 +404,16 @@ import {
   batchSteering,
   buildSessionDisplayMessages,
   continueSessionActivity,
+  deferredContinueExtension,
   editLatestAssistantForRetry,
   editUnfinishedAssistantForResume,
+  hasQueuedSteeringMessages,
   markRestartResumedReply,
   settleInterruptedToolCalls,
   silentTurnRecoveryExtension,
   steerActiveSession,
   steerDetachable,
+  steerSkipToolsExtension,
   withdrawFollowUps,
 } from './sessionAdapter';
 import {
@@ -457,6 +470,7 @@ import {
   titleSummaryTimeoutMs,
 } from './titleSummary';
 import { createTodoTool, TodoStaleReminder } from './todo';
+import { installToolCallRepair } from './toolCallRepair';
 import { decorateSessionTools } from './toolDecorators';
 import { installStableToolOrder } from './toolOrder';
 import { ToolOutputBudget } from './toolOutputBudget';
@@ -793,6 +807,10 @@ export interface SupervisorOptions {
   userImageDirs?: readonly string[];
   /** 优雅重启拉起的新 worker：接管上一代留下的断点文件 */
   restartCheckpointFile?: string;
+  /** 用户插话已入队时是否短路尚未启动的后续工具调用（默认 true） */
+  steerSkipsUnstartedTools?: boolean;
+  /** 辅助模型调用（标题总结 / complete-text 等）产生非零用量时的观测回调 */
+  onAuxiliaryUsage?: (record: UsageRecord) => void;
 }
 
 /** 指令走 loader 覆盖：去掉 agentDir 里的共享 AGENTS.md，再按会话前置一份；开关打开时追加项目内其它 harness 的规则文件。 */
@@ -816,6 +834,8 @@ function sessionAgentsFilesOverride(
 function createSessionResourceLoader(options: {
   branchContext: InlineExtension;
   silentTurnRecovery: InlineExtension;
+  deferredContinue?: InlineExtension;
+  steerSkipTools?: InlineExtension;
   oauthPoolRecovery?: InlineExtension;
   autoThinking?: InlineExtension;
   cwd: string;
@@ -842,6 +862,8 @@ function createSessionResourceLoader(options: {
   reminders?: SystemReminderRegistry;
   /** codemode / tool_search 与按需 MCP；排在最前，mcp_servers 段先于 persona 强制提示词写入 */
   codemode?: InlineExtension;
+  /** 仅父会话：压缩连续性归档、缺口审计、防抖动门控与恢复提示 */
+  compactContinuity?: InlineExtension;
   /** 仅父会话：互斥压缩策略。 */
   compactStrategy?: CompactStrategy;
   smartCompactSummaryModel?: SpawnModelConfig;
@@ -955,6 +977,7 @@ function createSessionResourceLoader(options: {
             } satisfies InlineExtension,
           ]
         : []),
+      ...(options.compactContinuity ? [options.compactContinuity] : []),
       // 每种策略都包上 agy 兜底：Enso 处理器对 agy 会话给不出结果时不能落到 pi 原生摘要
       ...(!options.noExtensions && options.compactStrategy === 'continuous-memory'
         ? [
@@ -985,8 +1008,10 @@ function createSessionResourceLoader(options: {
             )
           : backgroundCompact(agyCompactGuardExtension, piCompactSummarizer)),
       ...(options.pluginEvents ? [createPluginEventsExtension(options.pluginEvents.invoker)] : []),
+      ...(options.steerSkipTools ? [options.steerSkipTools] : []),
       skillChainExtension(() => loader.getSkills().skills),
       options.silentTurnRecovery,
+      ...(options.deferredContinue ? [options.deferredContinue] : []),
       appendSystemPromptExtension('workspace-policy', WORKSPACE_POLICY_PROMPT),
       appendSystemPromptExtension('viz-guidance', VIZ_GUIDANCE_PROMPT),
       ...(options.childContract
@@ -2800,6 +2825,8 @@ export class SessionSupervisor {
           return;
         }
         await this.steerTracked(managed, command.text, images, command.deliveryId);
+        // 先入队再拒绝：被拒的工具一返回，同批后续工具和下一次请求就能看到这条插话；入队失败则审批保持原样
+        if (command.redirectApprovals) rejectPendingForRedirect(managed.gate, command.text);
         // 用户插话时长命令不阻塞投递：前台命令转后台（不杀），让 pi 在工具返回后读到插话
         this.bgTasks.backgroundAllForeground(managed.identity.sessionId, 'steer');
         return;
@@ -2830,8 +2857,10 @@ export class SessionSupervisor {
         }
         const agent = managed.session.agent;
         if (command.unfinishedOnly) {
-          // 子会话续跑：中断时还在跑的工具补上结果未知的结果，让模型先核对现状而不是原样重放
-          if (managed.childIdentity) settleInterruptedToolCalls(managed.session);
+          // 中断/崩溃续跑：中断时还在跑的工具补上结果未知的桩结果，让模型先核对现状而不是原样重放
+          settleInterruptedToolCalls(managed.session, {
+            reason: managed.childIdentity ? 'subagent' : 'crash',
+          });
           editUnfinishedAssistantForResume(managed.session);
         } else editLatestAssistantForRetry(managed.session);
         if (agent.state.messages.at(-1)?.role === 'assistant') {
@@ -3553,6 +3582,8 @@ export class SessionSupervisor {
       lastResolved:
         thinkingLevel && thinkingLevel !== 'auto' ? thinkingLevel : DEFAULT_AUTO_THINKING_FALLBACK,
     };
+    let budgetRef: ToolOutputBudget | undefined;
+    const compactGate = new CompactGate();
     const resourceLoader = createSessionResourceLoader({
       branchContext: this.branchContextExtension(() => managedRef),
       oauthPoolRecovery: this.oauthPoolRecovery(),
@@ -3585,6 +3616,15 @@ export class SessionSupervisor {
         managedRef.silentTurnNudgeUsed = true;
         managedRef.silentTurnKind = kind;
       }),
+      deferredContinue: deferredContinueExtension({
+        isPlanMode: () =>
+          Boolean(managedRef?.plan?.state().active || managedRef?.plan?.state().pending),
+        willBeWoken: () => this.hasOwnWakeups(sessionId),
+      }),
+      steerSkipTools: steerSkipToolsExtension({
+        enabled: () => this.options.steerSkipsUnstartedTools !== false,
+        hasQueuedSteer: () => Boolean(managedRef && hasQueuedSteeringMessages(managedRef.session)),
+      }),
       memoryDistillReady: throttledMemoryDistillSignal(() => {
         if (!managedRef || managedRef.childIdentity || managedRef.coworkerName) return;
         this.options.emit({ type: 'memory-distill-ready', identity: managedRef.identity });
@@ -3606,6 +3646,10 @@ export class SessionSupervisor {
       turnDiscard,
       reminders,
       codemode: codemodeHost.extension,
+      compactContinuity: compactContinuityExtension({
+        artifactStore: () => budgetRef,
+        gate: compactGate,
+      }),
       persona,
       systemPromptAppend,
       systemPromptBoost,
@@ -3726,6 +3770,7 @@ export class SessionSupervisor {
       rootDir: path.join(this.options.sessionDir, 'tool-output', sessionId),
       resolveTaskLog: (taskId) => this.bgTasks.accessibleLogPath(taskId, sessionId),
     });
+    budgetRef = budget;
     // 只读探索四件套(read/grep/find/ls,免审):readonly 子代理的全部工具,也是 base 的底座。
     // 远程会话经 operations 注入落到 ssh(grep 无注入点,换整个定义)
     const structuredById = new Map<string, unknown>();
@@ -4054,6 +4099,13 @@ export class SessionSupervisor {
         const subLoader = createSessionResourceLoader({
           branchContext,
           silentTurnRecovery,
+          deferredContinue: deferredContinueExtension({
+            willBeWoken: () => taskOwnerId !== undefined && this.hasOwnWakeups(taskOwnerId),
+          }),
+          steerSkipTools: steerSkipToolsExtension({
+            enabled: () => this.options.steerSkipsUnstartedTools !== false,
+            hasQueuedSteer: () => Boolean(session && hasQueuedSteeringMessages(session)),
+          }),
           oauthPoolRecovery: this.oauthPoolRecovery(),
           cwd,
           sessionDir: this.options.sessionDir,
@@ -6406,6 +6458,13 @@ export class SessionSupervisor {
     this.fireDueReminders(managed);
   }
 
+  /** 会话自己起的、没表态的后台任务还在跑，或挂着自定提醒：它们会叫醒会话 */
+  private hasOwnWakeups(sessionId: string): boolean {
+    return (
+      this.bgTasks.undeclared(sessionId).length > 0 || this.reminders.list(sessionId).length > 0
+    );
+  }
+
   /** 子代理还有自己起的、在跑、没表态的后台任务，或还有没交给它的完成通知 */
   private awaitsOwnTasks(managed: ManagedSession): boolean {
     return (
@@ -7796,6 +7855,10 @@ export class SessionSupervisor {
     const entry = managed.restartResume;
     managed.restartResume = undefined;
     if (entry?.nextStep !== 'model-request') return;
+    // 若重启前仍有截断的在途工具调用，先补“崩溃结果未知”桩结果，避免被误删重放
+    settleInterruptedToolCalls(managed.session, {
+      reason: managed.childIdentity ? 'subagent' : 'crash',
+    });
     // 上一代收尾时中止了写到一半的回复：先把它移出模型上下文（jsonl 原条目保留），再从它之前续跑
     const abortedEntryId = abortedReplyEntryId(managed.session);
     const abortedReply =
@@ -7947,6 +8010,8 @@ export class SessionSupervisor {
       // 须在启动发现之前：发现会先刷新订阅 token
       installAccountProxyRouting(runtime, accountProxyFor);
       await initializeWorkerRuntime(runtime);
+      // 必须先于脱敏安装（包在里层）：先修好参数，外层再还原占位符；反过来会拿未还原的原文去执行工具
+      installToolCallRepair(runtime);
       installPrivacyMasking(runtime, (report, model) =>
         this.options.emit({
           type: 'privacy-mask-ledger',
@@ -8252,16 +8317,35 @@ export class SessionSupervisor {
           const text = message.content
             .map((part) => (part.type === 'text' ? part.text : ''))
             .join('');
+          const purpose = inferAuxiliaryPurpose({
+            requestId: command.requestId,
+            systemPrompt: command.systemPrompt,
+            probe: command.probe,
+          });
           if (!text.trim()) {
             // 连通性探测只判「模型是否响应」：输出预算被思维链用尽（length）或只回了思考内容，
             // 都说明模型与配置是通的；判成不可用会连带把这条投递整轮拦下。
             if (command.probe) {
+              this.recordAuxiliaryUsage(message, {
+                id: `aux:${command.requestId}`,
+                model: model.id,
+                provider: model.provider,
+                purpose,
+                sessionId: command.sessionId ?? '',
+              });
               this.options.emit({ type: 'text-completed', requestId: command.requestId, text });
               return;
             }
             failures.push(`${label}: empty completion`);
             continue;
           }
+          this.recordAuxiliaryUsage(message, {
+            id: `aux:${command.requestId}`,
+            model: model.id,
+            provider: model.provider,
+            purpose,
+            sessionId: command.sessionId ?? '',
+          });
           this.options.emit({ type: 'text-completed', requestId: command.requestId, text });
           return;
         } catch (error) {
@@ -8459,6 +8543,13 @@ export class SessionSupervisor {
             `[title-summary] ${command.conversationId} titled by fallback ${label} after ${failures.length} candidate(s) failed`
           );
         }
+        this.recordAuxiliaryUsage(message, {
+          id: `title:${command.conversationId}:${Date.now()}`,
+          model: model.id,
+          provider: model.provider,
+          purpose: 'title-summary',
+          sessionId: command.conversationId,
+        });
         this.options.emit({
           type: 'title-generated',
           conversationId: command.conversationId,
@@ -8476,6 +8567,42 @@ export class SessionSupervisor {
       conversationId: command.conversationId,
       error: failures.at(-1) ?? 'no candidates',
     });
+  }
+
+  /** 将辅助模型调用（complete-text / summarize-title）的真实 token 用量带用途标签记入 usage-ledger。 */
+  private recordAuxiliaryUsage(
+    message: AssistantMessage,
+    meta: {
+      id: string;
+      model: string;
+      provider: string;
+      purpose: AuxiliaryUsagePurpose;
+      sessionId?: string;
+    }
+  ): void {
+    const record = extractAuxiliaryUsageRecord({
+      id: meta.id,
+      ts: typeof message.timestamp === 'number' ? message.timestamp : Date.now(),
+      model: meta.model,
+      provider: meta.provider,
+      purpose: meta.purpose,
+      sessionId: meta.sessionId,
+      usage: message.usage as unknown as Record<string, unknown> | undefined,
+    });
+    if (!record) return;
+    try {
+      this.options.onAuxiliaryUsage?.(record);
+    } catch {}
+    if (!this.options.sessionDir) return;
+    try {
+      const ledgerDir = path.join(path.dirname(this.options.sessionDir), 'usage-ledger');
+      mkdirSync(ledgerDir, { recursive: true });
+      appendFileSync(
+        path.join(ledgerDir, AUXILIARY_USAGE_FILE),
+        formatAuxiliaryUsageLine(record),
+        'utf8'
+      );
+    } catch {}
   }
 }
 

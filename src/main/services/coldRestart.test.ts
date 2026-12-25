@@ -8,11 +8,20 @@ import type { AgentRunLedgerEntry } from './agentRunLedger';
 import { AgentService, type AgentServiceRuntime } from './agentService';
 import {
   COLD_RESUME_OVERLAY_TIMEOUT_MS,
+  CRASH_LOOP_MAX_RECOVERIES,
+  CRASH_LOOP_WINDOW_MS,
+  CRASH_RESUME_RECENCY_WINDOW_MS,
+  CRASH_RESUME_SETTLE_DELAY_MS,
+  canAutoResumeAfterCrash,
   coldResumedSessionIds,
   coldResumeReady,
   failColdResume,
+  isCrashLoopTripped,
+  isWithinCrashResumeWindow,
   loadColdRestartPlan,
   onColdResumeFailed,
+  planCrashAutoResume,
+  recordCrashRecoveryAttempt,
   resumeColdRestartSessions,
   settleColdResume,
   trackColdResume,
@@ -401,6 +410,102 @@ describe('冷启动恢复提示', () => {
       expect(setResuming.mock.calls).toEqual([[true], [false]]);
     } finally {
       vi.useRealTimers();
+    }
+  });
+});
+
+describe('crash auto-resume recency window and anti-loop guard', () => {
+  const MIN = 60_000;
+  const HOUR = 60 * MIN;
+
+  it('仅允许 2 小时内异常中断的会话自动续跑，并校验 10s 静置延迟常量', () => {
+    const now = 1_750_000_000_000;
+    expect(CRASH_RESUME_RECENCY_WINDOW_MS).toBe(2 * HOUR);
+    expect(CRASH_RESUME_SETTLE_DELAY_MS).toBe(10_000);
+    expect(CRASH_LOOP_WINDOW_MS).toBe(10 * MIN);
+    expect(CRASH_LOOP_MAX_RECOVERIES).toBe(2);
+
+    expect(isWithinCrashResumeWindow(now - 30 * MIN, now)).toBe(true);
+    expect(isWithinCrashResumeWindow(now - 2 * HOUR, now)).toBe(true);
+    expect(isWithinCrashResumeWindow(now - 2 * HOUR - 1, now)).toBe(false);
+    expect(isWithinCrashResumeWindow(now + 10_000, now)).toBe(false);
+  });
+
+  it('同一会话 10 分钟内恢复 >= 2 次时触发崩溃循环保护，停止自动续跑', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'enso-crash-loop-'));
+    const t0 = 1_750_000_000_000;
+
+    expect(isCrashLoopTripped([t0 - 5 * MIN], t0)).toBe(false);
+    expect(isCrashLoopTripped([t0 - 9 * MIN, t0 - 2 * MIN], t0)).toBe(true);
+    expect(isCrashLoopTripped([t0 - 15 * MIN, t0 - 2 * MIN], t0)).toBe(false);
+
+    // 第 1 次恢复：允许
+    expect(recordCrashRecoveryAttempt(dir, 's1', t0)).toEqual({
+      allowed: true,
+      attemptsInWindow: 1,
+    });
+    // 3 分钟后第 2 次恢复：允许
+    expect(recordCrashRecoveryAttempt(dir, 's1', t0 + 3 * MIN)).toEqual({
+      allowed: true,
+      attemptsInWindow: 2,
+    });
+    // 6 分钟后第 3 次：10 分钟内已有 2 次 -> 熔断拒绝
+    expect(recordCrashRecoveryAttempt(dir, 's1', t0 + 6 * MIN)).toEqual({
+      allowed: false,
+      attemptsInWindow: 2,
+    });
+    expect(canAutoResumeAfterCrash(dir, 's1', t0 + 5 * MIN, t0 + 6 * MIN)).toEqual({
+      eligible: false,
+      reason: 'crash-loop',
+    });
+
+    // 11 分钟后首次记录滑出窗口，恢复配额重新可用
+    expect(canAutoResumeAfterCrash(dir, 's1', t0 + 10 * MIN, t0 + 11 * MIN)).toEqual({
+      eligible: true,
+    });
+  });
+
+  it('planCrashAutoResume 拆分可自动续跑与需降级为 interrupted 的会话', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'enso-crash-plan-'));
+    const now = 1_750_000_000_000;
+    recordCrashRecoveryAttempt(dir, 'looping', now - 4 * MIN);
+    recordCrashRecoveryAttempt(dir, 'looping', now - 1 * MIN);
+
+    const decision = planCrashAutoResume(
+      dir,
+      [
+        { sessionId: 'fresh', exitAt: now - 5 * MIN },
+        { sessionId: 'stale', exitAt: now - 3 * HOUR },
+        { sessionId: 'looping', exitAt: now - 10_000 },
+      ],
+      now
+    );
+
+    expect(decision.autoResume).toEqual(['fresh']);
+    expect(decision.interrupted).toEqual([
+      { sessionId: 'stale', reason: 'stale' },
+      { sessionId: 'looping', reason: 'crash-loop' },
+    ]);
+  });
+
+  it('resumeColdRestartSessions 开启 crashGuardDir 时拦下触发防循环保护的会话', async () => {
+    const dir = seed(500);
+    const plan = loadColdRestartPlan(dir)!;
+    const now = 1_750_000_000_000;
+    recordCrashRecoveryAttempt(dir, 'run', now - 4 * MIN);
+    recordCrashRecoveryAttempt(dir, 'run', now - 1 * MIN);
+
+    const resume = vi.fn(async () => ({ ok: true }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const failed: Array<[string, string]> = [];
+    const unsub = onColdResumeFailed((sessionId, error) => failed.push([sessionId, error]));
+    try {
+      await resumeColdRestartSessions(plan, resume, { crashGuardDir: dir, now });
+      expect(resume).not.toHaveBeenCalled();
+      expect(failed).toContainEqual(['run', 'crash loop protection triggered']);
+    } finally {
+      unsub();
+      warn.mockRestore();
     }
   });
 });

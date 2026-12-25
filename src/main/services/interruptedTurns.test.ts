@@ -186,6 +186,43 @@ describe('recoverInterruptedTurns', () => {
     expect(turn.suppressedError).toBe(STREAM_ERROR);
   });
 
+  it('最后一条回复是被中止的：标出来，供渲染层只提示、不自动续跑', async () => {
+    messages.stopped = [
+      assistant([{ type: 'text', text: 'half' }], {
+        stopReason: 'aborted',
+        errorMessage: 'Request was aborted',
+        timestamp: 1_990,
+      }),
+    ];
+    // 中止之后用户又说了话、模型在答：看的是最后一条回复
+    messages.running = [
+      assistant([], { stopReason: 'aborted', timestamp: 1_000 }),
+      { role: 'user', content: [{ type: 'text', text: 'go on' }] },
+      assistant([toolCall('call-1', 'bash')], { stopReason: 'toolUse', timestamp: 1_990 }),
+    ];
+    writeRunningAtExit(dir, {
+      pid: 4242,
+      kind: 'quit',
+      at: 2_000,
+      sessions: [
+        { conversationId: 'stopped', startedAt: 1_000 },
+        { conversationId: 'running', startedAt: 1_000 },
+      ],
+    });
+    const turns = await recoverInterruptedTurns({
+      agentDir: dir,
+      startupAt: 5_000,
+      now: 5_000,
+      pid: 9,
+      pidAlive: () => false,
+      readMessages,
+    });
+    expect(turns.map((turn) => [turn.conversationId, turn.replyAborted])).toEqual([
+      ['stopped', true],
+      ['running', undefined],
+    ]);
+  });
+
   it('窗口外的同一类错误仍留给会话按失败处理', async () => {
     messages.c1 = [
       assistant([{ type: 'text', text: 'half' }], {

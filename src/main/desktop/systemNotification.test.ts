@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
   isPackaged: false,
-  shown: [] as { title: string; body: string; icon?: string }[],
+  shown: [] as Record<string, unknown>[],
   execFile: [] as unknown[][],
 }));
 
@@ -15,7 +15,7 @@ vi.mock('node:child_process', () => ({
 vi.mock('electron', () => {
   class Notification {
     static isSupported = () => true;
-    constructor(private readonly options: { title: string; body: string; icon?: string }) {}
+    constructor(private readonly options: Record<string, unknown>) {}
     show() {
       mocks.shown.push(this.options);
     }
@@ -84,5 +84,52 @@ describe('showSystemNotification', () => {
     expect(mocks.execFile).toEqual([]);
     expect(mocks.shown).toHaveLength(1);
     expect(globalThis.__ensoVerifyNotifications).toBeUndefined();
+  });
+
+  it('透传审批操作按钮，仅在支持平台启用内联 reply', () => {
+    mocks.isPackaged = true;
+    showSystemNotification({
+      title: 'Approval',
+      body: 'bash · ls',
+      actions: [
+        { type: 'button', text: 'Allow' },
+        { type: 'button', text: 'Deny' },
+      ],
+      hasReply: true,
+      replyPlaceholder: 'Reply to redirect…',
+    });
+    expect(mocks.shown[0]).toEqual({
+      title: 'Approval',
+      body: 'bash · ls',
+      silent: false,
+      actions: [
+        { type: 'button', text: 'Allow' },
+        { type: 'button', text: 'Deny' },
+      ],
+      hasReply: true,
+      replyPlaceholder: 'Reply to redirect…',
+    });
+
+    mocks.shown.length = 0;
+    setPlatform('linux');
+    showSystemNotification({
+      title: 'Approval',
+      body: 'bash · ls',
+      actions: [
+        { type: 'button', text: 'Allow' },
+        { type: 'button', text: 'Deny' },
+      ],
+      hasReply: true,
+      replyPlaceholder: 'Reply to redirect…',
+    });
+    expect(mocks.shown[0]).toEqual({
+      title: 'Approval',
+      body: 'bash · ls',
+      silent: false,
+      actions: [
+        { type: 'button', text: 'Allow' },
+        { type: 'button', text: 'Deny' },
+      ],
+    });
   });
 });

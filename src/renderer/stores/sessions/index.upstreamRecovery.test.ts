@@ -216,4 +216,205 @@ describe('桌面会话上游故障自动恢复', () => {
     await sessionsModule.useSessionsStore.getState().retryUpstreamNow('parent');
     expect(retryUpstreamNow).toHaveBeenCalledWith('parent');
   });
+
+  it('普通会话（无 goal）遇到中文配额/限流错误自动进入等待并在唤醒时发送续跑提示，支持取消与立即重试', async () => {
+    const retryMeta = {
+      reason: 'upstream' as const,
+      kind: 'quota' as const,
+      provider: 'anthropic',
+      attempt: 1,
+      since: 1_000,
+      at: 301_000,
+      lastError: '余额不足，请稍后重试',
+    };
+    reportUpstreamFailure.mockResolvedValueOnce({ action: 'wait', retry: retryMeta });
+
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: {
+          ...state.conversations.parent,
+          started: true,
+          status: 'running' as const,
+          lastProviderId: 'anthropic',
+          goal: undefined,
+        },
+      },
+    }));
+
+    onAgentEvent?.({
+      type: 'turn-failed',
+      identity: { sessionId: 'parent', generation: 'g1' },
+      seq: 1,
+      turnId: 't1',
+      error: '余额不足，请稍后重试',
+      provider: 'anthropic',
+    } as RendererAgentEvent);
+
+    await vi.waitFor(() => {
+      const conv = sessionsModule.useSessionsStore.getState().conversations.parent;
+      expect(conv?.status).toBe('idle');
+      expect(conv?.upstreamRetry).toEqual(retryMeta);
+      expect(conv?.error).toBeUndefined();
+    });
+
+    // 支持手动立即重试
+    await sessionsModule.useSessionsStore.getState().retryUpstreamNow('parent');
+    expect(retryUpstreamNow).toHaveBeenCalledWith('parent');
+
+    // 上游唤醒：发送 <upstream-continuation>
+    onUpstreamWake?.({ conversationId: 'parent', reason: 'probe' });
+    await vi.waitFor(() => expect(agentPrompt).toHaveBeenCalledTimes(1));
+    const sentText = String((agentPrompt.mock.calls[0] as unknown[] | undefined)?.[1] ?? '');
+    expect(sentText).toContain('<upstream-continuation>');
+
+    // 开跑后立即清掉 upstreamRetry
+    onAgentEvent?.({
+      type: 'status',
+      identity: { sessionId: 'parent', generation: 'g1' },
+      seq: 2,
+      status: 'running',
+      turnId: 't2',
+    } as RendererAgentEvent);
+    expect(
+      sessionsModule.useSessionsStore.getState().conversations.parent?.upstreamRetry
+    ).toBeUndefined();
+  });
+
+  it('普通会话等待配额期间调用 cancelUpstreamWait 取消等待并阻止后续唤醒', async () => {
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: {
+          ...state.conversations.parent,
+          started: true,
+          status: 'idle' as const,
+          goal: undefined,
+          upstreamRetry: {
+            reason: 'upstream' as const,
+            kind: 'quota' as const,
+            provider: 'openai',
+            attempt: 1,
+            since: 1_000,
+            at: 301_000,
+            lastError: '配额已用尽',
+          },
+        },
+      },
+    }));
+
+    await sessionsModule.useSessionsStore.getState().cancelUpstreamWait('parent');
+    expect(cancelUpstreamWait).toHaveBeenCalledWith('parent');
+    expect(
+      sessionsModule.useSessionsStore.getState().conversations.parent?.upstreamRetry
+    ).toBeUndefined();
+
+    onUpstreamWake?.({ conversationId: 'parent', reason: 'recovered' });
+    expect(agentPrompt).not.toHaveBeenCalled();
+  });
+
+  const regularRetry = {
+    reason: 'upstream' as const,
+    kind: 'quota' as const,
+    provider: 'openai',
+    attempt: 1,
+    since: 1_000,
+    at: 301_000,
+    lastError: '配额已用尽',
+  };
+  const seedRegularWait = (over: Record<string, unknown> = {}) =>
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        parent: {
+          ...state.conversations.parent,
+          started: true,
+          status: 'idle' as const,
+          goal: undefined,
+          archived: undefined,
+          upstreamRetry: regularRetry,
+          ...over,
+        },
+      },
+    }));
+
+  it('等配额期间会话被归档：到点不再自己跑起来，等待一并取消', async () => {
+    seedRegularWait({ archived: true });
+    onUpstreamWake?.({ conversationId: 'parent', reason: 'probe' });
+    await vi.waitFor(() => expect(cancelUpstreamWait).toHaveBeenCalledWith('parent'));
+    expect(agentPrompt).not.toHaveBeenCalled();
+    expect(
+      sessionsModule.useSessionsStore.getState().conversations.parent?.upstreamRetry
+    ).toBeUndefined();
+  });
+
+  it.each(['cancel', 'send'] as const)(
+    '唤醒冷会话的几秒里用户自己接手（%s）：不再替他续跑，也不重复投递',
+    async (action) => {
+      const woken = Promise.withResolvers<void>();
+      const resumeConversation = vi.fn(() => woken.promise);
+      const original = sessionsModule.useSessionsStore.getState().resumeConversation;
+      sessionsModule.useSessionsStore.setState({ resumeConversation });
+      try {
+        seedRegularWait({ started: false, sessionFile: '/s/parent.jsonl' });
+        onUpstreamWake?.({ conversationId: 'parent', reason: 'probe' });
+        await vi.waitFor(() => expect(resumeConversation).toHaveBeenCalled());
+
+        // 会话已就绪，用户抢先一步
+        sessionsModule.useSessionsStore.setState((state) => ({
+          conversations: {
+            ...state.conversations,
+            parent: { ...state.conversations.parent, started: true, spawning: false },
+          },
+        }));
+        const store = sessionsModule.useSessionsStore.getState();
+        if (action === 'cancel') await store.cancelUpstreamWait('parent');
+        else
+          await store.send(
+            'mine',
+            { providerId: 'p', modelId: 'm', cwd: '/w' },
+            undefined,
+            'parent'
+          );
+        woken.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        const sent = agentPrompt.mock.calls.map((call) => (call as unknown[])[1]);
+        expect(sent).toEqual(action === 'send' ? ['mine'] : []);
+      } finally {
+        sessionsModule.useSessionsStore.setState({ resumeConversation: original });
+      }
+    }
+  );
+
+  it('到点时会话接不住（worker 已崩溃 / 投递被拒）：放开 Main 的探测槽位，不拖住同供应商的其它会话', async () => {
+    seedRegularWait({ status: 'failed' });
+    onUpstreamWake?.({ conversationId: 'parent', reason: 'probe' });
+    await vi.waitFor(() => expect(cancelUpstreamWait).toHaveBeenCalledWith('parent'));
+    expect(agentPrompt).not.toHaveBeenCalled();
+
+    cancelUpstreamWait.mockClear();
+    seedRegularWait();
+    agentPrompt.mockResolvedValueOnce({ ok: false, error: 'stale session' } as never);
+    onUpstreamWake?.({ conversationId: 'parent', reason: 'probe' });
+    await vi.waitFor(() => expect(cancelUpstreamWait).toHaveBeenCalledWith('parent'));
+    expect(sessionsModule.useSessionsStore.getState().conversations.parent).toMatchObject({
+      status: 'failed',
+      error: 'stale session',
+      upstreamRetry: undefined,
+    });
+  });
+
+  it('等配额期间会话被释放（Main 已撤掉等待）：不再显示一个永远不会到点的重试时刻', () => {
+    seedRegularWait();
+    onAgentEvent?.({
+      type: 'parent-ended',
+      identity: { sessionId: 'parent', generation: 'g1' },
+      seq: 9,
+      reason: 'released',
+    } as RendererAgentEvent);
+    expect(
+      sessionsModule.useSessionsStore.getState().conversations.parent?.upstreamRetry
+    ).toBeUndefined();
+  });
 });
