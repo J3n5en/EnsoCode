@@ -57,6 +57,33 @@ const SPECIAL_KEY_MAP: Readonly<Record<string, string>> = {
   F12: 'F12',
 };
 
+/** 按住 Shift/Option 时 ev.key 是变形后的字符（{、$、å），组合键要还原成物理键 */
+const CODE_BASE_KEYS: Readonly<Record<string, string>> = {
+  Minus: '-',
+  Equal: '=',
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Semicolon: ';',
+  Quote: "'",
+  Backquote: '`',
+  Comma: ',',
+  Period: '.',
+  Slash: '/',
+};
+
+function chordKey(key: string, code: string): string {
+  if (key === ' ') return 'space';
+  const lower = key.toLowerCase();
+  if (/^[a-z0-9]$/.test(lower)) return lower;
+  return /^(?:Key|Digit)([A-Z0-9])$/.exec(code)?.[1].toLowerCase() ?? CODE_BASE_KEYS[code] ?? lower;
+}
+
+/** Safari 在 compositionend 之后才派发确认候选的按键，此时 isComposing 已是 false，只剩 keyCode 229 */
+export function isImeKeyEvent(ev: Pick<KeyboardEvent, 'isComposing' | 'keyCode'>): boolean {
+  return ev.isComposing || ev.keyCode === 229;
+}
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
   if (target.dataset.enso === 'screen-live-input') return false;
@@ -81,11 +108,11 @@ function collectModifiers(
 }
 
 function mapKeyDownToCommand(
-  ev: Pick<KeyboardEvent, 'key' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey' | 'isComposing'>,
+  ev: KeyboardEvent,
   virtualModifiers: readonly RemoteScreenModifier[],
   allowPlainPrintable: boolean
 ): { command: RemoteScreenInputCommand; consumeVirtualModifiers: boolean } | null {
-  if (ev.isComposing) return null;
+  if (isImeKeyEvent(ev)) return null;
   const key = ev.key;
   if (
     !key ||
@@ -101,7 +128,9 @@ function mapKeyDownToCommand(
   }
 
   const special = SPECIAL_KEY_MAP[key];
-  const mods = collectModifiers(ev, virtualModifiers);
+  // AltGr 在 Windows 上报成 Ctrl+Alt，但它是在打字符（德语键盘的 @），不是组合键
+  const altGraph = key.length === 1 && !ev.metaKey && ev.getModifierState('AltGraph');
+  const mods = altGraph ? [...virtualModifiers] : collectModifiers(ev, virtualModifiers);
   const hasChordModifier = mods.some((m) => m === 'cmd' || m === 'ctrl' || m === 'alt');
 
   if (special) {
@@ -117,9 +146,8 @@ function mapKeyDownToCommand(
 
   if (key.length === 1) {
     if (hasChordModifier) {
-      const normalizedKey = key === ' ' ? 'space' : key.toLowerCase();
       return {
-        command: { kind: 'key', key: normalizedKey, modifiers: mods },
+        command: { kind: 'key', key: chordKey(key, ev.code), modifiers: mods },
         consumeVirtualModifiers: virtualModifiers.length > 0,
       };
     }
@@ -170,11 +198,13 @@ export function usePhysicalRemoteKeyboard(options: {
       const mapped = mapKeyDownToCommand(ev, modifiersRef.current, true);
       if (!mapped) return;
       ev.preventDefault();
+      // 已转发给桌面的按键不能再触发底下应用自己的快捷键（新会话、关标签……）
+      ev.stopImmediatePropagation();
       sendRef.current(mapped.command);
       if (mapped.consumeVirtualModifiers) clearRef.current();
     };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => window.removeEventListener('keydown', handleKeyDown, true);
   }, [enabled]);
 }
 
@@ -312,6 +342,7 @@ export function ScreenLiveKeyboard({
       const mapped = mapKeyDownToCommand(ev.nativeEvent, modifiers, false);
       if (!mapped) return;
       ev.preventDefault();
+      ev.stopPropagation();
       resetSentinel(ev.currentTarget);
       onSendInput(mapped.command);
       if (mapped.consumeVirtualModifiers) onClearModifiers();

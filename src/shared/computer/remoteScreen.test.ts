@@ -3,6 +3,7 @@ import {
   clamp01,
   clientPointToNormalizedContain,
   fitAspectSize,
+  isMissingHandlerError,
   mapNormalizedToSourcePoint,
   normalizedToContainPosition,
   parseRemoteScreenAck,
@@ -247,5 +248,13 @@ describe('remoteScreen shared protocol', () => {
   it('scales aspect size without upscaling', () => {
     expect(fitAspectSize(2560, 1440, 1280, 800)).toEqual({ width: 1280, height: 720 });
     expect(fitAspectSize(800, 600, 1280, 800)).toEqual({ width: 800, height: 600 });
+  });
+
+  it('treats only a missing handler as an unsupported host, not a dropped link', () => {
+    expect(
+      isMissingHandlerError(new Error("No handler registered for 'remote-screen:list-sources'"))
+    ).toBe(true);
+    expect(isMissingHandlerError(new Error('Request timed out'))).toBe(false);
+    expect(isMissingHandlerError(undefined)).toBe(false);
   });
 });

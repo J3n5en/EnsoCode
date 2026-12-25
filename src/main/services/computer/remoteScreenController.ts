@@ -74,6 +74,8 @@ interface ActiveSession {
   sink: RemoteScreenSink;
   mode: 'jpeg' | 'webrtc';
   inputTail: Promise<void>;
+  /** 切源与调画质都会重开采集流，必须逐个执行，否则后完成的会把旧源换回来 */
+  captureTail: Promise<unknown>;
   idleTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
@@ -284,6 +286,7 @@ export class RemoteScreenController {
       sink,
       mode: 'jpeg',
       inputTail: Promise.resolve(),
+      captureTail: Promise.resolve(),
       idleTimer: undefined,
     };
     this.active = session;
@@ -362,19 +365,44 @@ export class RemoteScreenController {
     };
   }
 
-  async switchSource(
+  /** 排到前一个采集改动之后再跑；会话与开关在真正执行时才检查 */
+  private changeCapture<T extends { ok: boolean }>(
+    viewerId: number,
+    sessionId: string,
+    change: (session: ActiveSession) => Promise<T>
+  ): Promise<T | { ok: false; error: string }> {
+    const run = async (): Promise<T | { ok: false; error: string }> => {
+      const session = this.active;
+      if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+        return { ok: false, error: 'No matching active remote screen session.' };
+      }
+      if (!this.deps.isEnabled()) {
+        this.teardownActive('disabled');
+        return { ok: false, error: 'Remote screen control is disabled.' };
+      }
+      return change(session);
+    };
+    const session = this.active;
+    if (!session || session.sessionId !== sessionId) return run();
+    const result = session.captureTail.then(run);
+    session.captureTail = result.catch(() => undefined);
+    return result;
+  }
+
+  switchSource(
     viewerId: number,
     sessionId: string,
     sourceId: string
   ): Promise<RemoteScreenSwitchResult> {
-    const session = this.active;
-    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
-      return { ok: false, error: 'No matching active remote screen session.' };
-    }
-    if (!this.deps.isEnabled()) {
-      this.teardownActive('disabled');
-      return { ok: false, error: 'Remote screen control is disabled.' };
-    }
+    return this.changeCapture(viewerId, sessionId, (session) =>
+      this.applySource(session, sourceId)
+    );
+  }
+
+  private async applySource(
+    session: ActiveSession,
+    sourceId: string
+  ): Promise<RemoteScreenSwitchResult> {
     const source = await this.resolveSource(sourceId);
     if (!source) {
       return { ok: false, error: `Screen source '${sourceId}' not found.` };
@@ -410,7 +438,7 @@ export class RemoteScreenController {
     );
     session.sink.sendEvent({
       kind: 'source-changed',
-      sessionId,
+      sessionId: session.sessionId,
       sourceId: source.id,
       width: scaled.width,
       height: scaled.height,
@@ -423,19 +451,18 @@ export class RemoteScreenController {
     };
   }
 
-  async updateOptions(
+  updateOptions(
     viewerId: number,
     sessionId: string,
     opts: RemoteScreenQualityOptions
   ): Promise<RemoteScreenUpdateOptionsResult> {
-    const session = this.active;
-    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
-      return { ok: false, error: 'No matching active remote screen session.' };
-    }
-    if (!this.deps.isEnabled()) {
-      this.teardownActive('disabled');
-      return { ok: false, error: 'Remote screen control is disabled.' };
-    }
+    return this.changeCapture(viewerId, sessionId, (session) => this.applyOptions(session, opts));
+  }
+
+  private async applyOptions(
+    session: ActiveSession,
+    opts: RemoteScreenQualityOptions
+  ): Promise<RemoteScreenUpdateOptionsResult> {
     try {
       await this.ensureDriver().updateOptions(opts);
     } catch (error) {
@@ -672,8 +699,8 @@ export class RemoteScreenController {
       const moved = await this.screenPoints(session, command);
       await this.assertTargetsAllowed(moved);
     }
-    const pointer =
-      command.kind !== 'text' && command.kind !== 'key' && command.kind !== 'clipboardPaste';
+    const typing =
+      command.kind === 'text' || command.kind === 'key' || command.kind === 'clipboardPaste';
     const runCommand = async () => {
       const target =
         session.source.kind === 'window' ? session.source.id.replace(/^window:/, '') : 'desktop';
@@ -758,7 +785,12 @@ export class RemoteScreenController {
         }
       }
     };
-    if (pointer) {
+    if (command.kind === 'move') {
+      // 移动不会点到横幅；连续移动时若一直穿透，桌面前的人就点不到「断开连接」
+      await runCommand();
+      return;
+    }
+    if (!typing) {
       await this.withBannerMousePassThrough(runCommand);
       return;
     }

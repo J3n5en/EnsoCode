@@ -506,6 +506,11 @@ export function parseRemoteScreenQualityOptions(
   return { maxWidth, maxHeight, fps, quality };
 }
 
+/** 对端根本没有这个 IPC（旧版或无界面宿主）；断线、超时等一时失败不算 */
+export function isMissingHandlerError(error: unknown): boolean {
+  return /no handler registered/i.test(error instanceof Error ? error.message : String(error));
+}
+
 export function parseRemoteScreenAck(
   sessionId: unknown,
   seq: unknown

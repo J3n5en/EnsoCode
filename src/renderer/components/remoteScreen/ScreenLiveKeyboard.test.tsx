@@ -137,4 +137,118 @@ describe('ScreenLiveKeyboard', () => {
     });
     expect(sent).toHaveLength(3);
   });
+
+  function renderPhysical() {
+    const sent: RemoteScreenInputCommand[] = [];
+    function Harness() {
+      usePhysicalRemoteKeyboard({
+        enabled: true,
+        modifiers: [],
+        onClearModifiers: () => {},
+        onSendInput: (cmd) => sent.push(cmd),
+      });
+      return null;
+    }
+    act(() => root.render(<Harness />));
+    return sent;
+  }
+
+  it('keeps a forwarded shortcut away from the app shortcuts underneath', () => {
+    const localShortcut = vi.fn();
+    window.addEventListener('keydown', localShortcut);
+    try {
+      const sent = renderPhysical();
+      act(() => {
+        document.body.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'n', metaKey: true, bubbles: true })
+        );
+      });
+      expect(sent).toEqual([{ kind: 'key', key: 'n', modifiers: ['cmd'] }]);
+      expect(localShortcut).not.toHaveBeenCalled();
+
+      act(() =>
+        root.render(
+          <ScreenLiveKeyboard
+            modifiers={[]}
+            onToggleModifier={() => {}}
+            onClearModifiers={() => {}}
+            onSendInput={(cmd) => sent.push(cmd)}
+            onSendSpecialKey={() => {}}
+          />
+        )
+      );
+      const input = container.querySelector('[data-enso="screen-live-input"]') as HTMLInputElement;
+      act(() => {
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'w', metaKey: true, bubbles: true, cancelable: true })
+        );
+      });
+      expect(sent.at(-1)).toEqual({ kind: 'key', key: 'w', modifiers: ['cmd'] });
+      expect(localShortcut).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', localShortcut);
+    }
+  });
+
+  it('sends the base key of a chord when Shift or Option changes the character', () => {
+    const sent = renderPhysical();
+    const press = (init: KeyboardEventInit) =>
+      act(() => {
+        window.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, ...init }));
+      });
+    press({ key: '{', code: 'BracketLeft', metaKey: true, shiftKey: true });
+    press({ key: '$', code: 'Digit4', metaKey: true, shiftKey: true });
+    press({ key: 'å', code: 'KeyA', altKey: true });
+    // 非 QWERTY 布局：字符本身是字母时以字符为准
+    press({ key: 'a', code: 'KeyQ', ctrlKey: true });
+    expect(sent).toEqual([
+      { kind: 'key', key: '[', modifiers: ['cmd', 'shift'] },
+      { kind: 'key', key: '4', modifiers: ['cmd', 'shift'] },
+      { kind: 'key', key: 'a', modifiers: ['alt'] },
+      { kind: 'key', key: 'a', modifiers: ['ctrl'] },
+    ]);
+  });
+
+  it('types AltGr characters as text instead of a Ctrl+Alt chord', () => {
+    const sent = renderPhysical();
+    act(() => {
+      window.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: '@',
+          code: 'KeyQ',
+          ctrlKey: true,
+          altKey: true,
+          modifierAltGraph: true,
+          bubbles: true,
+        })
+      );
+    });
+    expect(sent).toEqual([{ kind: 'text', text: '@' }]);
+  });
+
+  it('does not send Enter when it only confirms an IME candidate (Safari reports keyCode 229 after compositionend)', () => {
+    const sent: RemoteScreenInputCommand[] = [];
+    act(() =>
+      root.render(
+        <ScreenLiveKeyboard
+          modifiers={[]}
+          onToggleModifier={() => {}}
+          onClearModifiers={() => {}}
+          onSendInput={(cmd) => sent.push(cmd)}
+          onSendSpecialKey={() => {}}
+        />
+      )
+    );
+    const input = container.querySelector('[data-enso="screen-live-input"]') as HTMLInputElement;
+    act(() => {
+      input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+      setter?.call(input, ' 你好');
+      input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '你好' }));
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true })
+      );
+    });
+    expect(sent).toEqual([{ kind: 'text', text: '你好' }]);
+  });
 });
