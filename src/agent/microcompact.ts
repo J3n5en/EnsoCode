@@ -80,10 +80,22 @@ interface ProjectedEntry {
 }
 
 type PlaceholderContent = Array<{ type: 'text'; text: string }>;
-const PLACEHOLDER_CONTENT: Record<MicrocompactKind, PlaceholderContent> = {
-  read: [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }],
-  write: [{ type: 'text', text: MICROCOMPACT_WRITE_PLACEHOLDER }],
-};
+
+const CLEARED_PLACEHOLDER_RE =
+  /^\[Tool output cleared \(call_id: [^\r\n]+\); (?:use transcript_read with toolCallId="[^\r\n]+" to recover original output if needed\.|this call already ran and may have changed things — do not re-run it just to recover this output\. Use transcript_read with toolCallId="[^\r\n]+" to recover original output if needed\.)\]$/;
+
+export function formatMicrocompactPlaceholder(kind: MicrocompactKind, toolCallId?: string): string {
+  const id = toolCallId?.replace(/[\r\n]+/g, ' ').trim();
+  if (!id) return kind === 'read' ? MICROCOMPACT_PLACEHOLDER : MICROCOMPACT_WRITE_PLACEHOLDER;
+  if (kind === 'write') {
+    return `[Tool output cleared (call_id: ${id}); this call already ran and may have changed things — do not re-run it just to recover this output. Use transcript_read with toolCallId="${id}" to recover original output if needed.]`;
+  }
+  return `[Tool output cleared (call_id: ${id}); use transcript_read with toolCallId="${id}" to recover original output if needed.]`;
+}
+
+function placeholderContent(kind: MicrocompactKind, toolCallId?: string): PlaceholderContent {
+  return [{ type: 'text', text: formatMicrocompactPlaceholder(kind, toolCallId) }];
+}
 
 function textChars(content: unknown): number {
   if (typeof content === 'string') return content.length;
@@ -95,14 +107,15 @@ function textChars(content: unknown): number {
   return chars;
 }
 
-/** 内容是否已是 microcompact 占位 */
+/** 内容是否已是 microcompact 占位（兼容旧版固定文案与带 call_id 的可恢复占位） */
 export function isCleared(content: unknown): boolean {
+  if (!Array.isArray(content) || content.length !== 1) return false;
+  const part = content[0];
+  if (part?.type !== 'text' || typeof part.text !== 'string') return false;
   return (
-    Array.isArray(content) &&
-    content.length === 1 &&
-    content[0]?.type === 'text' &&
-    (content[0].text === MICROCOMPACT_PLACEHOLDER ||
-      content[0].text === MICROCOMPACT_WRITE_PLACEHOLDER)
+    part.text === MICROCOMPACT_PLACEHOLDER ||
+    part.text === MICROCOMPACT_WRITE_PLACEHOLDER ||
+    CLEARED_PLACEHOLDER_RE.test(part.text)
   );
 }
 
@@ -161,7 +174,7 @@ export function applyMicrocompact<T extends Message>(
     const kind = message.toolCallId ? selected.get(message.toolCallId) : undefined;
     if (message.role !== 'toolResult' || !kind || isCleared(message.content)) return message;
     changed = true;
-    return { ...message, content: PLACEHOLDER_CONTENT[kind] };
+    return { ...message, content: placeholderContent(kind, message.toolCallId) };
   });
   return changed ? out : messages;
 }
@@ -196,7 +209,7 @@ export function microcompactContextEdits(
       edits.push({
         type: 'context_edit' as const,
         targetId: entry.sourceEntry.id,
-        replacement: { content: PLACEHOLDER_CONTENT[kind] },
+        replacement: { content: placeholderContent(kind, message.toolCallId) },
       });
   }
   return { edits, settled };
