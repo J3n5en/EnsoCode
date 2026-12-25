@@ -1159,4 +1159,72 @@ describe('DeskTunnel', () => {
     expect(invokeMsg?.clientMsgId).toBe('cmsg-7');
     tunnel.stop();
   });
+
+  const readyTunnel = () => {
+    const tunnel = new DeskTunnel(
+      DEVICE,
+      () => {},
+      () => {}
+    );
+    const frame = tunnel.attach('main', () => {});
+    mockState.events?.onState('online');
+    const cid = hellos().at(-1)?.cid as string;
+    const ready = (resumed: boolean) =>
+      mockState.events?.onRemoteFrame?.({
+        type: 'rpc-ready',
+        cid,
+        ok: true,
+        resumed,
+        version: 'v1',
+        platform: 'darwin',
+        leader: true,
+        replay: true,
+      });
+    ready(false);
+    const invoked = (channel: string) =>
+      mockState.sent.filter((m) => m.type === 'rpc-invoke' && m.ch === channel);
+    return { tunnel, frame, ready, invoked };
+  };
+
+  it('断线期间的远程点按立即失败，重连后既不补发也不重发', async () => {
+    const { tunnel, frame, ready, invoked } = readyTunnel();
+    for (const channel of ['browser:live-input', 'remote-screen:input']) {
+      mockState.sent = [];
+      const inflight = frame.invoke(channel, '["a"]');
+      expect(invoked(channel)).toHaveLength(1);
+      mockState.events?.onState('offline');
+      const whileOffline = frame.invoke(channel, '["b"]');
+      await expect(whileOffline).rejects.toThrow('remote-offline');
+
+      mockState.sent = [];
+      mockState.events?.onState('online');
+      ready(true);
+      await expect(inflight).rejects.toThrow('remote-offline');
+      expect(invoked(channel)).toHaveLength(0);
+    }
+    // 对照：普通调用仍会在重连后补发
+    mockState.events?.onState('offline');
+    void frame.invoke('files:read', '["x"]').catch(() => {});
+    mockState.sent = [];
+    mockState.events?.onState('online');
+    ready(true);
+    expect(invoked('files:read')).toHaveLength(1);
+    tunnel.stop();
+  });
+
+  it('取消的调用在重连后不再发出', async () => {
+    const { tunnel, frame, ready, invoked } = readyTunnel();
+    mockState.events?.onState('offline');
+    const abort = new AbortController();
+    const call = frame.invoke('agent:approval-respond', '["s1","a1","allow"]', {
+      signal: abort.signal,
+    });
+    abort.abort();
+    await expect(call).rejects.toThrow('remote-invoke-cancelled');
+    mockState.sent = [];
+    mockState.events?.onState('online');
+    ready(true);
+    expect(invoked('agent:approval-respond')).toHaveLength(0);
+    tunnel.stop();
+  });
 });
