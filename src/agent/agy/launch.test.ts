@@ -227,6 +227,19 @@ describe('agy launch', () => {
     }
   });
 
+  it('Windows 启动不了 #! 脚本：npm 的无扩展名 shim 不挡住后面的 agy.exe', () => {
+    const dir = tempDir();
+    const home = path.join(dir, 'home');
+    const exe = path.join(home, '.local', 'bin', 'agy.exe');
+    const npmDir = path.join(dir, 'npm');
+    writeExecutable(path.join(npmDir, 'agy'), '#!/bin/sh\nexec node "$basedir/cli.js" "$@"\n');
+    writeExecutable(exe, PE_MZ_BIN);
+    expect(agyOnPath({ PATH: npmDir }, 'win32')).toBeUndefined();
+    expect(
+      locateAgyBinary({ env: { PATH: npmDir }, platform: 'win32', home, exists: existsSync })
+    ).toMatchObject({ ok: true, path: exe });
+  });
+
   it('falls back to ~/.local/bin/agy when PATH only has an IDE shim, and reports actionable error if only a shim exists', () => {
     const dir = tempDir();
     const shimDir = path.join(dir, 'shim-bin');

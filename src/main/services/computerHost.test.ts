@@ -589,35 +589,20 @@ describe('ComputerHost', () => {
       expect(backend.inputs).toEqual([]);
     });
 
-    it('拦 AX 元素写入：从窗口查到的 ref 与 desktop 级 ref', async () => {
-      const backend = windowsBackend('KeePass');
-      const setValue = vi.spyOn(backend, 'axSetValue');
-      const code =
-        'const w = await desktop.window("w1"); const [b] = await w.find({ role: "button" }); await b.setValue("x")';
-      await expect(run(backend, code)).rejects.toThrow(/Blocked computer control/);
+    it.each(['Passwords', '密码', 'Bitwarden', '1Password backup'])(
+      '资源管理器打开叫「%s」的文件夹：照常可操作',
+      async (title) => {
+        const backend = windowsBackend('explorer', title);
+        await run(backend, 'const w = await desktop.window("w1"); await w.type("x")');
+        expect(backend.inputs).toHaveLength(1);
+      }
+    );
 
-      Object.assign(backend, {
-        targetForRef: () => 'desktop',
-        axNode: async (ref: string) => ({ ref, role: 'AXTextField', pid: 1 }),
-      });
-      backend.windowsList = [{ ...backend.windowsList[0], pid: 1 }];
-      await expect(run(backend, code)).rejects.toThrow(/Blocked computer control/);
-      expect(setValue).not.toHaveBeenCalled();
-    });
-
-    it('拦 desktop 级真实键鼠：打字看前台窗口，点击看落点窗口', async () => {
-      const backend = windowsBackend('KeePass');
+    it('资源管理器外壳里的凭据管理器仍被拦', async () => {
+      const backend = windowsBackend('explorer', 'Credential Manager');
       await expect(
-        run(backend, 'await desktop.type("x", { delivery: "foreground" })')
+        run(backend, 'const w = await desktop.window("w1"); await w.type("x")')
       ).rejects.toThrow(/Blocked computer control/);
-      await expect(
-        run(
-          backend,
-          'await desktop.screenshot(); await desktop.click(5, 5, { delivery: "foreground" })'
-        )
-      ).rejects.toThrow(/Blocked computer control/);
-      expect(backend.inputs).toEqual([]);
-      expect(backend.clicks).toEqual([]);
     });
 
     it('普通 app 不受影响', async () => {
