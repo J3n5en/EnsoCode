@@ -7,6 +7,7 @@ describe('ComputerError retry 处置', () => {
     expect(new ReadOnlyError('click').retry).toBe('never');
     expect(new ComputerError('ax-worker-exited', 'x').retry).toBe('safe');
     expect(new ComputerError('lease-busy', 'x').retry).toBe('later');
+    expect(new ComputerError('app-blocked', 'x').retry).toBe('never');
     expect(computerErrorRetry('no-such-code')).toBeUndefined();
   });
 

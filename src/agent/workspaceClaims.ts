@@ -13,6 +13,8 @@ export interface ClaimOwner {
   id: string;
   label: string;
   ancestors: readonly string[];
+  /** 隔离 worktree 边界根路径；设置后该 owner 仅允许在此根内声明文件或执行独占命令 */
+  workspaceRoot?: string;
 }
 
 interface Blocker {
@@ -43,6 +45,12 @@ function canonical(target: string): string {
   }
 }
 
+/** 判断规范化路径是否落在根路径内（防止前缀串扰） */
+function isWithinRoot(target: string, root: string): boolean {
+  const rel = path.relative(root, target);
+  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel));
+}
+
 export class WorkspaceClaims {
   private readonly owners = new Map<string, ClaimOwner>();
   /** 真实文件路径 → 占用者与所属工作区 */
@@ -57,7 +65,24 @@ export class WorkspaceClaims {
   }
 
   register(owner: ClaimOwner): void {
-    this.owners.set(owner.id, owner);
+    const workspaceRoot = owner.workspaceRoot ? canonical(owner.workspaceRoot) : undefined;
+    this.owners.set(owner.id, {
+      ...owner,
+      ...(workspaceRoot ? { workspaceRoot } : {}),
+    });
+  }
+
+  /** 为隔离 worktree 子会话登记独立工作区边界，返回规范化边界根路径 */
+  registerIsolatedWorktree(
+    owner: Omit<ClaimOwner, 'workspaceRoot'> & { workspaceRoot: string }
+  ): string {
+    const root = canonical(owner.workspaceRoot);
+    this.owners.set(owner.id, { ...owner, workspaceRoot: root });
+    return root;
+  }
+
+  boundaryOf(ownerId: string): string | undefined {
+    return this.owners.get(ownerId)?.workspaceRoot;
   }
 
   /** 释放该会话本轮的全部文件占用 */
@@ -84,6 +109,7 @@ export class WorkspaceClaims {
   ): Promise<void> {
     const root = canonical(cwd);
     const files = targets.map((target) => canonical(path.resolve(cwd, target)));
+    this.assertBoundary(owner, root, files);
     await this.waitFor(root, options, () => {
       const ex = this.exclusive.get(root);
       if (ex && !this.related(owner, ex.owner)) return { owner: ex.owner };
@@ -103,6 +129,7 @@ export class WorkspaceClaims {
     options: ClaimWaitOptions = {}
   ): Promise<T> {
     const root = canonical(cwd);
+    this.assertBoundary(owner, root);
     await this.waitFor(root, options, () => {
       const ex = this.exclusive.get(root);
       if (ex && !this.related(owner, ex.owner)) return { owner: ex.owner };
@@ -121,6 +148,24 @@ export class WorkspaceClaims {
       if (current && current.depth > 1) current.depth -= 1;
       else this.exclusive.delete(root);
       this.wake();
+    }
+  }
+
+  private assertBoundary(owner: string, root: string, files?: readonly string[]): void {
+    const boundary = this.owners.get(owner)?.workspaceRoot;
+    if (!boundary) return;
+    if (!isWithinRoot(root, boundary)) {
+      throw new Error(
+        `Workspace boundary violation: working directory "${root}" is outside isolated worktree "${boundary}".`
+      );
+    }
+    if (!files) return;
+    for (const file of files) {
+      if (!isWithinRoot(file, boundary)) {
+        throw new Error(
+          `Workspace boundary violation: "${file}" is outside isolated worktree "${boundary}".`
+        );
+      }
     }
   }
 

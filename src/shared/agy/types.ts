@@ -88,6 +88,7 @@ export type PermissionResponse =
 export type UserPermissionDecision =
   | 'allow'
   | 'allowSession'
+  | 'allowAlways'
   | 'deny'
   | 'cancel'
   | 'block'

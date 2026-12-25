@@ -23,6 +23,7 @@ import {
   type CompleteMessage,
   looseParse,
   type TranscriptMessage,
+  toLocalIsoTimestamp,
 } from '../memory/distill';
 import { formatCodeAnchorDriftForDream, lintCodeAnchors } from './codeAnchorLint';
 import {
@@ -299,7 +300,8 @@ Strict rules:
 6. WIKI CROSS-LINKS: Actively link 1-3 closely related catalog notes with \`[[target/file.md]]\` using exact relative paths.
 7. Preserve exact commands, flags, and file paths verbatim. Include 4-6 clean bilingual (Chinese + English) keywords without 1-2 char truncated fragments.
 8. Be token-efficient: batch read/verify calls together using {"actions":[...]}, and call {"action":"finish","summary":"..."} as soon as consolidation is complete. If nothing needs changing, finish immediately.
-9. Output ONLY valid JSON — no prose outside JSON.`;
+9. TEMPORAL ANCHORING: Preserve explicit absolute dates (YYYY-MM-DD) anchored to source session/message timestamps whenever recording schedules, deadlines, or time-bound facts; never store unanchored relative expressions ("tomorrow", "next week", "yesterday").
+10. Output ONLY valid JSON — no prose outside JSON.`;
 }
 
 interface ParsedAgentAction {
@@ -892,7 +894,10 @@ export async function runAgenticDream(
           return {
             done: false,
             output: hits
-              .map((h) => `[${h.sessionId} · ${h.role}] ${redactSecrets(h.snippet)}`)
+              .map(
+                (h) =>
+                  `[${h.sessionId}${h.timestamp ? ` · ${toLocalIsoTimestamp(h.timestamp)}` : ''} · ${h.role}] ${redactSecrets(h.snippet)}`
+              )
               .join('\n'),
           };
         }

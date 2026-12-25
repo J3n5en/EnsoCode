@@ -19,7 +19,7 @@ export type AxWorkerRequest =
       limit: number;
     }
   | { op: 'elementAt'; x: number; y: number; pid?: number }
-  | { op: 'focused' }
+  | { op: 'focused'; pid?: number }
   | { op: 'node'; handle: string }
   | { op: 'attributes'; handle: string }
   | { op: 'children'; handle: string }

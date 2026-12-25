@@ -1,6 +1,6 @@
 import { AX_STALE_HANDLE, parseAxHandle } from '@shared/computer/axRegistry';
 import { describe, expect, it } from 'vitest';
-import { AxHandleTable, axAttributePairs, axSetValueRejection } from './axNative';
+import { AxHandleTable, axAttributePairs, axFocusedRole, axSetValueRejection } from './axNative';
 
 function table(epoch = 'e1') {
   const retained: string[] = [];
@@ -132,5 +132,13 @@ describe('axSetValueRejection', () => {
     expect(axSetValueRejection({ role: 'AXTextField', settable: true, actions: [] })).toBe(
       undefined
     );
+  });
+});
+
+describe('axFocusedRole', () => {
+  it('macOS 密码框的 AXRole 是普通文本框，靠 AXSubrole 才认得出来', () => {
+    expect(axFocusedRole('AXTextField', 'AXSecureTextField')).toBe('AXSecureTextField');
+    expect(axFocusedRole('AXTextField', 'AXSearchField')).toBe('AXTextField');
+    expect(axFocusedRole('AXTextField', '')).toBe('AXTextField');
   });
 });

@@ -363,8 +363,8 @@ function deliveryOutcome(
   return null;
 }
 
-function upstreamWaitingSummary(retry: GoalUpstreamRetry): string {
-  const clock = formatRetryClock(retry.at);
+function upstreamWaitingSummary(retry: GoalUpstreamRetry, now: number): string {
+  const clock = formatRetryClock(retry.at, now);
   return retry.kind === 'quota'
     ? `额度用完，自动重试中（下次 ${clock}）`
     : `上游不可用，自动重试中（下次 ${clock}）`;
@@ -1699,7 +1699,7 @@ export function createSecretaryHost(ports: SecretaryHostPorts): SecretaryHost {
           delete record.failurePending;
         }
         if (own && event.type === 'turn-failed' && upstreamRetry) {
-          record.lastText = upstreamWaitingSummary(upstreamRetry);
+          record.lastText = upstreamWaitingSummary(upstreamRetry, now);
           record.lastState = 'idle';
           changed = true;
         }

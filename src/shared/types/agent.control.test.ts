@@ -233,6 +233,17 @@ describe('agent control tool protocol', () => {
       expect(parseAgentCommand({ ...command, ...patch })).toBeNull();
   });
 
+  it('redirectApprovals 只允许取值 true 的 steer', () => {
+    const command = { type: 'steer', identity: parent, text: 'hi', redirectApprovals: true };
+    expect(parseAgentCommand(command)).toEqual(command);
+    for (const patch of [
+      { type: 'prompt', deliveryId: 'd' },
+      { redirectApprovals: false },
+      { redirectApprovals: 'true' },
+    ])
+      expect(parseAgentCommand({ ...command, ...patch })).toBeNull();
+  });
+
   it('resume 只允许取值 true 的 prompt，不能用于 steer', () => {
     const command = { type: 'prompt', identity: parent, text: 'hi', deliveryId: 'd', resume: true };
     expect(parseAgentCommand(command)).toEqual(command);

@@ -8,6 +8,7 @@ import type { UsageRangeDays, UsageSummaryResult } from '@shared/usage/types';
 import { getModelsDevModels } from '../modelsDevCatalog';
 import { getRuntime } from '../oauthProviders';
 import { loadUsageModelPricing, loadUsageProjectAliases } from './aliases';
+import { loadAuxiliaryUsage } from './auxiliaryStore';
 import { loadLedger } from './ledgerStore';
 import { loadParsedSession, pruneParseCache, usageCacheDir } from './parseCache';
 import type { ParsedSession } from './parseSession';
@@ -100,7 +101,11 @@ let pricingInflight: Promise<PricingTable> | null = null;
 
 /** catalog 原始单价表进程内复用；本地日期价格由每个调用者按自己的时间快照补充。 */
 function getPricingTable(now: number): Promise<PricingTable> {
-  if (pricingCache && now - pricingCache.loadedAt < PRICING_TTL_MS) {
+  if (
+    pricingCache &&
+    now >= pricingCache.loadedAt &&
+    now - pricingCache.loadedAt < PRICING_TTL_MS
+  ) {
     return Promise.resolve(supplementPricingTable(pricingCache.table, now));
   }
   pricingInflight ??= (async () => {
@@ -143,16 +148,19 @@ function loadSessionsOnce(): Promise<ParsedSession[]> {
 
 export async function loadMergedUsage(now = Date.now()) {
   const dir = sessionDir();
-  const [sessions, ledger, pricing] = await Promise.all([
+  const [sessions, ledger, auxiliary, pricing] = await Promise.all([
     loadSessionsOnce(),
     loadLedger(dir),
+    loadAuxiliaryUsage(dir),
     getPricingTable(now),
   ]);
   const aliases = loadUsageProjectAliases();
   const saved = ledger.map((session) => applyUsageProjectAliases(session, aliases));
+  const auxiliarySlice =
+    auxiliary.length > 0 ? [{ sessionId: '__auxiliary__', records: auxiliary, spans: [] }] : [];
   const merged = mergeUsageSources(
     sessions.map((session) => applyUsageProjectAliases(session, aliases)),
-    saved
+    [...saved, ...auxiliarySlice]
   );
   return {
     dir,

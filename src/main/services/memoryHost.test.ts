@@ -14,12 +14,14 @@ vi.mock('@platform', () => ({
 import {
   closeMemoryDb,
   configureMemoryDistill,
+  extractTranscriptMessagesFromBranch,
   getMemoryHotSnapshot,
   getMemoryV2Service,
   IDLE_DREAM_CHECK_INTERVAL_MS,
   invokeMemory,
   memoryServiceAlive,
   recallMemoriesForDispatch,
+  resolveTranscriptEntryTimestamp,
   setMemoryChangeListener,
   syncMemoryDistillFromSettings,
 } from './memoryHost';
@@ -143,5 +145,82 @@ describe('memoryHost (Memory v2 in-process)', () => {
       { projectId: 'enso-proj' }
     )) as { hits: unknown[] };
     expect(afterSearch.hits).toEqual([]);
+  });
+
+  it('会话条目的 UTC 时间换成用户当地时间：凌晨说的「今天」不会记成前一天', () => {
+    vi.stubEnv('TZ', 'Asia/Shanghai');
+    const [message] = extractTranscriptMessagesFromBranch(
+      [{ id: 'e1', timestamp: '2026-05-10T17:30:00.000Z' }],
+      () => [{ role: 'user', content: [{ type: 'text', text: '今天发版' }] }],
+      (raw) => raw as { role: string; content: unknown }
+    );
+    expect(message.timestamp).toBe('2026-05-11T01:30:00+08:00');
+    vi.stubEnv('TZ', 'America/New_York');
+    expect(resolveTranscriptEntryTimestamp('2026-05-11T02:00:00.000Z')).toBe(
+      '2026-05-10T22:00:00-04:00'
+    );
+    vi.unstubAllEnvs();
+  });
+
+  it('从会话条目提取源消息 ISO 时间戳（优先条目级 ISO，其次消息级 epoch ms）', () => {
+    vi.stubEnv('TZ', 'UTC');
+    expect(resolveTranscriptEntryTimestamp('2026-05-10T08:00:00.000Z', 1, 2)).toBe(
+      '2026-05-10T08:00:00.000Z'
+    );
+    expect(resolveTranscriptEntryTimestamp(undefined, Date.parse('2026-05-11T12:00:00.000Z'))).toBe(
+      '2026-05-11T12:00:00.000Z'
+    );
+    expect(resolveTranscriptEntryTimestamp(undefined, undefined, 'invalid')).toBeUndefined();
+
+    const branch = [
+      {
+        id: 'e1',
+        timestamp: '2026-05-10T10:15:00.000Z',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: 'Deploy tomorrow morning.' }],
+          timestamp: 1,
+        },
+      },
+      {
+        id: 'e2',
+        timestamp: undefined,
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Scheduled for tomorrow morning.' }],
+          timestamp: Date.parse('2026-05-10T10:16:00.000Z'),
+        },
+      },
+      {
+        id: 'e3',
+        timestamp: '2026-05-10T10:17:00.000Z',
+        message: {
+          role: 'toolResult',
+          content: [{ type: 'text', text: 'ignored tool output' }],
+        },
+      },
+    ];
+
+    const out = extractTranscriptMessagesFromBranch(
+      branch,
+      (entry: { message: unknown }) => [entry.message],
+      (raw) => raw as { role: string; content: unknown; timestamp?: unknown }
+    );
+
+    expect(out).toEqual([
+      {
+        role: 'user',
+        text: 'Deploy tomorrow morning.',
+        entryId: 'e1',
+        timestamp: '2026-05-10T10:15:00.000Z',
+      },
+      {
+        role: 'assistant',
+        text: 'Scheduled for tomorrow morning.',
+        entryId: 'e2',
+        timestamp: '2026-05-10T10:16:00.000Z',
+      },
+    ]);
+    vi.unstubAllEnvs();
   });
 });

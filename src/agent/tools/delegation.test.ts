@@ -201,3 +201,23 @@ it('retry_delegation 使用实际 schema 校验归一化后的参数，并拒绝
   ];
   for (const args of invalid) expect(() => validate(args)).toThrow();
 });
+
+it('Main 没有隔离 worktree 派发能力：delegate 不宣传 isolation，硬传会被拒绝而不是悄悄在共享目录里跑', () => {
+  const [delegate] = createDelegationTools(
+    new MemoryInvoker({ sessionId: 's', generation: 'g' }, () => {})
+  );
+  expect(delegate.description).not.toMatch(/isolat|worktree/i);
+  expect(JSON.stringify(delegate.parameters)).not.toMatch(/isolat|worktree/i);
+  expect(() =>
+    validateToolArguments(delegate, {
+      type: 'toolCall',
+      id: 'call-iso',
+      name: delegate.name,
+      arguments: delegate.prepareArguments!({
+        to: 'Bob',
+        task: 'refactor',
+        isolation: 'worktree',
+      }) as ToolCall['arguments'],
+    })
+  ).toThrow();
+});

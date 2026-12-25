@@ -2917,7 +2917,8 @@ export function steerSession(
   text: string,
   images?: AttachedImage[],
   deliveryId?: string,
-  activeOnly?: true
+  activeOnly?: true,
+  redirectApprovals?: true
 ): { ok: boolean; error?: string } {
   return sendAgentCommand({
     type: 'steer',
@@ -2926,6 +2927,7 @@ export function steerSession(
     ...(images?.length ? { images } : {}),
     ...(deliveryId ? { deliveryId } : {}),
     ...(activeOnly ? { activeOnly } : {}),
+    ...(redirectApprovals ? { redirectApprovals } : {}),
     ...instanceField(identity),
   });
 }

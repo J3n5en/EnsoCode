@@ -31,6 +31,10 @@ export interface FrameReplay {
   peerReset(): void;
   /** 刚知道对端质询：调用方补一帧，好让对端锁定。只触发一次 */
   takeHello(): boolean;
+  /** 本端当前会话握手质询（base64url），用于绑定认证撤销证明 */
+  localChallenge(): string;
+  /** 最近学到的对端会话握手质询（base64url），用于签发针对该对端的撤销证明 */
+  peerChallenge(): string | null;
 }
 
 export function isReplayHello(value: unknown): boolean {
@@ -145,6 +149,12 @@ export function createFrameReplay(seal: Seal = sealFrame, open: Open = openFrame
       if (!helloPending) return false;
       helloPending = false;
       return true;
+    },
+    localChallenge() {
+      return toBase64Url(challenge);
+    },
+    peerChallenge() {
+      return peerChallenge ? toBase64Url(peerChallenge) : null;
     },
   };
 }

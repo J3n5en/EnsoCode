@@ -2,13 +2,16 @@ import { join } from 'node:path';
 import { shouldMuteCoworkerCompletionNotification } from '@shared/coworkerNotification';
 import { buildNotificationCopy, type NotificationLocale } from '@shared/notificationCopy';
 import { shouldSilenceTurn } from '@shared/secretary/silence';
-import type { RendererAgentEvent } from '@shared/types/agent';
+import type { RendererAgentEvent, SessionIdentity } from '@shared/types/agent';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { app, BaseWindow, Notification } from 'electron';
-import { showSystemNotification } from '../desktop/systemNotification';
+import { showSystemNotification, supportsNotificationReply } from '../desktop/systemNotification';
 import { readSettings } from '../ipc/settings';
 import { getWindowWebContents, sendToWindow } from '../windows/createAppWindow';
-import { ApprovalNotificationGate } from './approvalNotificationGate';
+import {
+  ApprovalNotificationGate,
+  type ApprovalNotificationToken,
+} from './approvalNotificationGate';
 import { sendToRemoteRenderers } from './remoteRenderer/senders';
 import { isSessionMuted } from './sessionMuteGate';
 
@@ -17,6 +20,71 @@ const approvalNotifications = new ApprovalNotificationGate();
 /** 持有已弹出的通知：对象被 GC 后 macOS 点击只会激活 app，不再触发 click */
 const liveNotifications = new Set<Notification>();
 const MAX_LIVE_NOTIFICATIONS = 100;
+/** 仍在通知中心里等待响应的审批通知，按 sessionId\0requestId 索引以便审批结束后自动关闭 */
+const liveApprovalNotifications = new Map<string, Notification>();
+
+export interface ApprovalNotificationActionHandler {
+  respondApproval: (
+    identity: SessionIdentity,
+    requestId: string,
+    decision: 'allow' | 'deny'
+  ) => void;
+  replyApproval?: (identity: SessionIdentity, requestId: string, reply: string) => void;
+}
+
+const defaultApprovalActionHandler: ApprovalNotificationActionHandler = {
+  respondApproval(identity, requestId, decision) {
+    void import('./agentHost')
+      .then(({ respondApproval }) => respondApproval(identity, requestId, decision))
+      .catch(() => {});
+  },
+  replyApproval(identity, requestId, reply) {
+    void import('./agentHost')
+      .then(({ respondApproval, steerSession }) => {
+        // 先入队再拒绝：拒绝会立刻放行工具返回，后到的指令要晚一轮模型请求才被看到
+        steerSession(identity, reply);
+        respondApproval(identity, requestId, 'deny');
+      })
+      .catch(() => {});
+  },
+};
+
+let approvalActionHandler: ApprovalNotificationActionHandler = defaultApprovalActionHandler;
+
+/** 注入/重置桌面通知审批交互处理器（生产默认走 agentHost，单测可注入 spy） */
+export function setApprovalNotificationActionHandler(
+  handler?: ApprovalNotificationActionHandler
+): void {
+  approvalActionHandler = handler ?? defaultApprovalActionHandler;
+}
+
+function approvalNotificationKey(sessionId: string, requestId: string): string {
+  return `${sessionId}\u0000${requestId}`;
+}
+
+function closeResolvedApprovalNotifications(event: RendererAgentEvent): void {
+  if (event.type === 'worker-exited') {
+    for (const notification of liveApprovalNotifications.values()) notification.close();
+    liveApprovalNotifications.clear();
+    return;
+  }
+  if (event.type === 'parent-ended' || event.type === 'child-ended') {
+    const prefix = `${event.identity.sessionId}\u0000`;
+    for (const [key, notification] of [...liveApprovalNotifications.entries()]) {
+      if (!key.startsWith(prefix)) continue;
+      liveApprovalNotifications.delete(key);
+      notification.close();
+    }
+    return;
+  }
+  if (event.type === 'approval-resolved') {
+    const key = approvalNotificationKey(event.identity.sessionId, event.requestId);
+    const notification = liveApprovalNotifications.get(key);
+    if (!notification) return;
+    liveApprovalNotifications.delete(key);
+    notification.close();
+  }
+}
 
 // 文案本地内联：main 段引入 @shared/i18n 会触发 rollup 多入口 chunk 异常
 // （index.js 被打成 0 字节空产物），故不走共享 i18n
@@ -24,6 +92,9 @@ const TEXTS = {
   zh: {
     ask: '等你回答',
     approval: '需要审批',
+    allow: '允许',
+    deny: '拒绝',
+    replyPlaceholder: '输入指令以重定向审批…',
     turnDone: '回复完成',
     turnDoneBody: 'agent 已完成,等你查看。',
     failed: '会话失败',
@@ -31,6 +102,9 @@ const TEXTS = {
   en: {
     ask: 'Question for you',
     approval: 'Approval required',
+    allow: 'Allow',
+    deny: 'Deny',
+    replyPlaceholder: 'Reply to redirect approval…',
     turnDone: 'Turn completed',
     turnDoneBody: 'The agent finished and is waiting for you.',
     failed: 'Session failed',
@@ -117,16 +191,72 @@ function retain(notification: Notification, onClick: () => void): void {
   }
 }
 
+interface ApprovalActionContext {
+  identity: SessionIdentity;
+  token: ApprovalNotificationToken;
+}
+
 function notify(
   sessionId: string,
   title: string,
   body: string,
   onClick: () => void = () => void focusSession(sessionId),
-  icon?: string
+  icon?: string,
+  approval?: ApprovalActionContext
 ): void {
+  const copy = texts();
+  const replySupported = Boolean(approval) && supportsNotificationReply();
   // 未打包的 mac 走 osascript：无点击跳转，但至少可见（Electron 的 'failed' 事件只在 Windows 上有）
-  const notification = showSystemNotification({ title, body, icon, osascriptWhenUnsigned: true });
-  if (notification) retain(notification, onClick);
+  const notification = showSystemNotification({
+    title,
+    body,
+    icon,
+    osascriptWhenUnsigned: true,
+    ...(approval
+      ? {
+          actions: [
+            { type: 'button', text: copy.allow },
+            { type: 'button', text: copy.deny },
+          ],
+          ...(replySupported ? { hasReply: true, replyPlaceholder: copy.replyPlaceholder } : {}),
+        }
+      : {}),
+  });
+  if (!notification) return;
+  retain(notification, onClick);
+  if (!approval) return;
+
+  const key = approvalNotificationKey(approval.identity.sessionId, approval.token.requestId);
+  liveApprovalNotifications.get(key)?.close();
+  liveApprovalNotifications.set(key, notification);
+  const forget = () => {
+    if (liveApprovalNotifications.get(key) === notification) liveApprovalNotifications.delete(key);
+  };
+  notification.on('close', forget);
+  notification.on('click', forget);
+  notification.on('action', (details, legacyIndex) => {
+    forget();
+    const index = typeof details?.actionIndex === 'number' ? details.actionIndex : legacyIndex;
+    if (index !== 0 && index !== 1) return;
+    if (!approvalNotifications.consume(approval.token)) return;
+    approvalActionHandler.respondApproval(
+      approval.identity,
+      approval.token.requestId,
+      index === 0 ? 'allow' : 'deny'
+    );
+  });
+  notification.on('reply', (details, legacyReply) => {
+    forget();
+    const raw = typeof details?.reply === 'string' ? details.reply : legacyReply;
+    const reply = typeof raw === 'string' ? raw.trim() : '';
+    if (!reply) return;
+    if (!approvalNotifications.consume(approval.token)) return;
+    if (approvalActionHandler.replyApproval) {
+      approvalActionHandler.replyApproval(approval.identity, approval.token.requestId, reply);
+    } else {
+      approvalActionHandler.respondApproval(approval.identity, approval.token.requestId, 'deny');
+    }
+  });
 }
 
 /** 插件通知还在通知中心里的那条（按 tag）：同 tag 的新通知先关掉它。点开或关掉就忘，最多记 100 个 */
@@ -179,12 +309,21 @@ export async function maybeNotifyBot(
   event: RendererAgentEvent,
   bot: { enabled: boolean; chatId: string | null; name: string; conversationId: string }
 ): Promise<void> {
+  closeResolvedApprovalNotifications(event);
   const isCurrent = approvalNotifications.observe(event);
   if (!isCurrent) return;
   if (!bot.enabled) return;
   if (event.type !== 'approval-request' && event.type !== 'ask-request') return;
   if (event.type === 'ask-request' && event.ask.relay) return;
   if (isSessionMuted(event.identity.sessionId)) return;
+  const approvalToken =
+    event.type === 'approval-request'
+      ? approvalNotifications.tokenFor(
+          event.identity.sessionId,
+          event.identity.generation,
+          event.request.requestId
+        )
+      : null;
   const { focusMainWindow } = await import('../windows/MainWindow');
   const inFront = await localUiInFront();
   if (!isCurrent()) return;
@@ -194,14 +333,21 @@ export async function maybeNotifyBot(
     event.type === 'ask-request'
       ? event.ask.question
       : `${event.request.tool} · ${event.request.summary}`;
-  notify(event.identity.sessionId, title, body.slice(0, 100), () => {
-    const win = focusMainWindow();
-    sendToWindow(win, IPC_CHANNELS.BOT_EVENT, {
-      kind: 'open',
-      ...(bot.chatId ? { chatId: bot.chatId } : {}),
-      conversationId: bot.conversationId,
-    });
-  });
+  notify(
+    event.identity.sessionId,
+    title,
+    body.slice(0, 100),
+    () => {
+      const win = focusMainWindow();
+      sendToWindow(win, IPC_CHANNELS.BOT_EVENT, {
+        kind: 'open',
+        ...(bot.chatId ? { chatId: bot.chatId } : {}),
+        conversationId: bot.conversationId,
+      });
+    },
+    undefined,
+    approvalToken ? { identity: event.identity, token: approvalToken } : undefined
+  );
 }
 
 /** Bot 聊天的回合 / 接力批次 / 稍后提醒通知：主窗口聚焦时不弹，点击切到 Bot 模式打开该聊天 */
@@ -254,6 +400,7 @@ async function secretaryNotificationIcon(dir: string | undefined): Promise<strin
  * 挂在 main 的 agent 事件广播流上,与 renderer 转发互不影响。
  */
 export function maybeNotify(event: RendererAgentEvent): void {
+  closeResolvedApprovalNotifications(event);
   if (!approvalNotifications.observe(event)) return;
   const sessionId = (event as { identity?: { sessionId?: string } }).identity?.sessionId;
   if (sessionId && isSessionMuted(sessionId)) return;
@@ -262,7 +409,24 @@ export function maybeNotify(event: RendererAgentEvent): void {
   if (!content) return;
   sendToRemoteRenderers(IPC_CHANNELS.NOTIFICATION_SHOW, [content], undefined, 'settings');
   if (localLayerVisible && mainWindowFocused() && content.sessionId === viewedSessionId) return;
-  notify(content.sessionId, content.title, content.body);
+  const approvalToken =
+    event.type === 'approval-request'
+      ? approvalNotifications.tokenFor(
+          event.identity.sessionId,
+          event.identity.generation,
+          event.request.requestId
+        )
+      : null;
+  notify(
+    content.sessionId,
+    content.title,
+    content.body,
+    undefined,
+    undefined,
+    event.type === 'approval-request' && approvalToken
+      ? { identity: event.identity, token: approvalToken }
+      : undefined
+  );
 }
 
 function notificationContent(event: RendererAgentEvent): NotificationContent | null {

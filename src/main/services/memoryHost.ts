@@ -12,7 +12,14 @@ import type { MemoryEditPatch } from '@shared/memory/dto';
 import type { ForgettingSettings } from '@shared/memory/forgetting';
 import type { MemoryRecallHit } from '@shared/memory/recall';
 import type { MemoryOp } from '@shared/types/agent';
-import type { Complete, DistillJob, DistillPayload, TranscriptMessage } from './memory/distill';
+import {
+  type Complete,
+  type DistillJob,
+  type DistillPayload,
+  normalizeMessageTimestamp,
+  type TranscriptMessage,
+  toLocalIsoTimestamp,
+} from './memory/distill';
 import type { MemorySpaceContext } from './memory/space';
 import { MemoryV2Service } from './memoryV2/service';
 
@@ -108,6 +115,56 @@ function sessionsRoot(): string {
   return path.join(app.getPath('userData'), 'agent', 'sessions');
 }
 
+/** 从会话条目及投影消息中提取源消息的 ISO 时间戳，换成用户当地时间（优先条目级权威 ISO 字符串，其次消息级时间戳） */
+export function resolveTranscriptEntryTimestamp(
+  entryTimestamp: unknown,
+  projectedTimestamp?: unknown,
+  rawTimestamp?: unknown
+): string | undefined {
+  const timestamp =
+    normalizeMessageTimestamp(entryTimestamp) ??
+    normalizeMessageTimestamp(projectedTimestamp) ??
+    normalizeMessageTimestamp(rawTimestamp);
+  return timestamp && toLocalIsoTimestamp(timestamp);
+}
+
+export function extractTranscriptMessagesFromBranch(
+  branch: readonly { id?: string; timestamp?: unknown }[],
+  toContextMessages: (entry: never) => readonly unknown[],
+  project: (raw: unknown) => {
+    role: string;
+    content: unknown;
+    timestamp?: unknown;
+  } | null
+): TranscriptMessage[] {
+  const out: TranscriptMessage[] = [];
+  for (const entry of branch) {
+    const entryTs = entry.timestamp;
+    for (const raw of toContextMessages(entry as never)) {
+      const m = project(raw);
+      if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
+      const text = (m.content as { type: string; text?: string }[])
+        .filter((p) => p.type === 'text' && typeof p.text === 'string')
+        .map((p) => p.text as string)
+        .join('\n');
+      if (text.trim()) {
+        const timestamp = resolveTranscriptEntryTimestamp(
+          entryTs,
+          m.timestamp,
+          raw && typeof raw === 'object' ? (raw as { timestamp?: unknown }).timestamp : undefined
+        );
+        out.push({
+          role: m.role,
+          text,
+          entryId: entry.id,
+          ...(timestamp ? { timestamp } : {}),
+        });
+      }
+    }
+  }
+  return out;
+}
+
 async function readTranscriptMain(sessionFile: string): Promise<TranscriptMessage[]> {
   const [{ readSessionBranch }, { sessionEntryToContextMessages }, { projectMessage }] =
     await Promise.all([
@@ -119,19 +176,11 @@ async function readTranscriptMain(sessionFile: string): Promise<TranscriptMessag
   const resolved = path.resolve(sessionFile);
   if (!resolved.startsWith(`${root}${path.sep}`)) return [];
   const branch = readSessionBranch(resolved);
-  const out: TranscriptMessage[] = [];
-  for (const entry of branch) {
-    for (const raw of sessionEntryToContextMessages(entry)) {
-      const m = projectMessage(raw);
-      if (!m || (m.role !== 'user' && m.role !== 'assistant')) continue;
-      const text = (m.content as { type: string; text?: string }[])
-        .filter((p) => p.type === 'text' && typeof p.text === 'string')
-        .map((p) => p.text as string)
-        .join('\n');
-      if (text.trim()) out.push({ role: m.role, text, entryId: entry.id });
-    }
-  }
-  return out;
+  return extractTranscriptMessagesFromBranch(
+    branch,
+    sessionEntryToContextMessages as (entry: never) => readonly unknown[],
+    projectMessage
+  );
 }
 
 let serviceInstance: MemoryV2Service | null = null;

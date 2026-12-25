@@ -6,8 +6,11 @@ import {
   AppAuthorizer,
   type AppPromptAnswer,
   appIdentityKey,
+  isSensitiveTarget,
+  matchSensitiveTarget,
   normalizeAppIdentity,
   readAllowedApps,
+  SensitiveTargetError,
 } from './appAuthorization';
 
 const textEdit = {
@@ -231,5 +234,248 @@ describe('AppAuthorizer', () => {
     allowAll = false;
     await expect(auth.authorize('s2', textEdit)).rejects.toMatchObject({ code: 'app-denied' });
     expect(prompts).toEqual(['TextEdit', 'TextEdit']);
+  });
+});
+
+describe('敏感目标不可绕过黑名单', () => {
+  const sensitiveTargets = [
+    {
+      label: 'macOS SecurityAgent',
+      app: {
+        bundleId: 'com.apple.SecurityAgent',
+        name: 'SecurityAgent',
+        path: '/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent',
+      },
+      category: 'system-security',
+    },
+    {
+      label: 'macOS Keychain Access',
+      app: {
+        bundleId: 'com.apple.keychainaccess',
+        name: 'Keychain Access',
+        path: '/System/Applications/Utilities/Keychain Access.app',
+      },
+      category: 'credential-store',
+    },
+    {
+      label: 'macOS Passwords',
+      app: {
+        bundleId: 'com.apple.Passwords',
+        name: 'Passwords',
+        path: '/System/Applications/Passwords.app',
+      },
+      category: 'credential-store',
+    },
+    {
+      label: 'macOS coreauthd / LocalAuthentication',
+      app: {
+        bundleId: 'com.apple.CoreAuthUI',
+        name: 'CoreAuthUI',
+        path: '/System/Library/Frameworks/LocalAuthentication.framework/Support/CoreAuthUI.app',
+      },
+      category: 'system-security',
+    },
+    {
+      label: 'macOS coreauthd binary without bundleId',
+      app: {
+        bundleId: '',
+        name: 'coreauthd',
+        path: '/System/Library/Frameworks/LocalAuthentication.framework/Support/coreauthd',
+      },
+      category: 'system-security',
+    },
+    {
+      label: 'macOS TCC daemon',
+      app: {
+        bundleId: '',
+        name: 'tccd',
+        path: '/System/Library/PrivateFrameworks/TCC.framework/Support/tccd',
+      },
+      category: 'system-security',
+    },
+    {
+      label: '1Password (macOS)',
+      app: {
+        bundleId: 'com.1password.1password',
+        name: '1Password',
+        path: '/Applications/1Password.app',
+      },
+      category: 'password-manager',
+    },
+    {
+      label: 'Bitwarden',
+      app: {
+        bundleId: 'com.bitwarden.desktop',
+        name: 'Bitwarden',
+        path: '/Applications/Bitwarden.app',
+      },
+      category: 'password-manager',
+    },
+    {
+      label: 'KeePassXC',
+      app: {
+        bundleId: 'org.keepassxc.keepassxc',
+        name: 'KeePassXC',
+        path: '/Applications/KeePassXC.app',
+      },
+      category: 'password-manager',
+    },
+    {
+      label: 'Dashlane',
+      app: {
+        bundleId: 'com.dashlane.Dashlane',
+        name: 'Dashlane',
+        path: '/Applications/Dashlane.app',
+      },
+      category: 'password-manager',
+    },
+    {
+      label: 'LastPass',
+      app: {
+        bundleId: 'com.lastpass.LastPass',
+        name: 'LastPass',
+        path: '/Applications/LastPass.app',
+      },
+      category: 'password-manager',
+    },
+    {
+      label: 'Enpass',
+      app: {
+        bundleId: 'in.sinew.Enpass-Desktop',
+        name: 'Enpass',
+        path: '/Applications/Enpass.app',
+      },
+      category: 'password-manager',
+    },
+    {
+      label: 'Proton Pass',
+      app: {
+        bundleId: 'me.proton.pass.electron',
+        name: 'Proton Pass',
+        path: '/Applications/Proton Pass.app',
+      },
+      category: 'password-manager',
+    },
+    {
+      label: 'NordPass',
+      app: {
+        bundleId: 'com.nordpass.macos',
+        name: 'NordPass',
+        path: '/Applications/NordPass.app',
+      },
+      category: 'password-manager',
+    },
+    {
+      label: 'Windows UAC consent.exe',
+      app: {
+        bundleId: '',
+        name: 'User Account Control',
+        path: 'C:\\Windows\\System32\\consent.exe',
+      },
+      category: 'system-security',
+    },
+    {
+      label: 'Windows CredentialUIBroker',
+      app: {
+        bundleId: '',
+        name: 'Windows Security',
+        path: 'C:\\Windows\\System32\\CredentialUIBroker.exe',
+      },
+      category: 'system-security',
+    },
+    {
+      label: 'Windows Credential Manager',
+      app: {
+        bundleId: '',
+        name: 'Credential Manager',
+        path: 'C:\\Windows\\System32\\credwiz.exe',
+      },
+      category: 'credential-store',
+    },
+    {
+      label: 'Windows 1Password.exe',
+      app: {
+        bundleId: '',
+        name: '1Password',
+        path: 'C:\\Users\\user\\AppData\\Local\\1Password\\app\\8\\1Password.exe',
+      },
+      category: 'password-manager',
+    },
+  ] as const;
+
+  it.each(sensitiveTargets)(
+    'allowAll=true 时仍拒绝 $label，且不弹窗、返回结构化拒绝信息',
+    async ({ app, category }) => {
+      const file = tempFile();
+      const prompts: string[] = [];
+      const auth = new AppAuthorizer({
+        file,
+        allowAll: () => true,
+        prompt: async (target) => {
+          prompts.push(target.name);
+          return 'always';
+        },
+      });
+      await expect(auth.authorize('s1', app)).rejects.toSatisfy((error: unknown) => {
+        expect(error).toBeInstanceOf(SensitiveTargetError);
+        const blocked = error as SensitiveTargetError;
+        expect(blocked.code).toBe('app-blocked');
+        expect(blocked.retry).toBe('never');
+        expect(blocked.category).toBe(category);
+        expect(blocked.message).toMatch(/security-protected/i);
+        expect(blocked.message).toMatch(/allowAll/i);
+        return true;
+      });
+      expect(prompts).toEqual([]);
+      expect(isSensitiveTarget(app)).toBe(true);
+      expect(matchSensitiveTarget(app)?.category).toBe(category);
+    }
+  );
+
+  it('即使手动写入 allowed-apps.json 也无法绕过敏感目标黑名单', async () => {
+    const file = tempFile();
+    const keychain = {
+      bundleId: 'com.apple.keychainaccess',
+      name: 'Keychain Access',
+      path: '/System/Applications/Utilities/Keychain Access.app',
+    };
+    writeFileSync(
+      file,
+      JSON.stringify({ version: 1, apps: [{ ...keychain, grantedAt: 1000 }] }),
+      'utf8'
+    );
+    const auth = new AppAuthorizer({
+      file,
+      allowAll: () => true,
+      prompt: async () => 'always',
+    });
+    await expect(auth.authorize('s1', keychain)).rejects.toMatchObject({
+      code: 'app-blocked',
+      retry: 'never',
+      category: 'credential-store',
+    });
+  });
+
+  it('普通应用在 allowAll=true 与正常授权下均不受黑名单影响', async () => {
+    const normalApps = [
+      textEdit,
+      { bundleId: 'com.apple.Safari', name: 'Safari', path: '/Applications/Safari.app' },
+      { bundleId: 'com.apple.Notes', name: 'Notes', path: '/System/Applications/Notes.app' },
+      {
+        bundleId: 'com.microsoft.VSCode',
+        name: 'Visual Studio Code',
+        path: '/Applications/Visual Studio Code.app',
+      },
+      { bundleId: '', name: 'notepad', path: 'C:\\Windows\\System32\\notepad.exe' },
+    ];
+    const auth = new AppAuthorizer({
+      file: tempFile(),
+      allowAll: () => true,
+      prompt: async () => 'deny',
+    });
+    for (const app of normalApps) {
+      expect(isSensitiveTarget(app)).toBe(false);
+      await expect(auth.authorize('s1', app)).resolves.toBeUndefined();
+    }
   });
 });

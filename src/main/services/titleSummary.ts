@@ -48,3 +48,11 @@ export function botAssistantModelCandidates(
       ) === index
   );
 }
+
+/** 会话回归单行摘要：复用标题总结模型候选链（独立标题模型 → 全局默认 → 当前会话模型） */
+export function sessionRecapModelCandidates(
+  state: Record<string, unknown> | undefined,
+  sessionModel?: DefaultModelRef
+): DefaultModelRef[] {
+  return titleModelCandidates(state, sessionModel);
+}

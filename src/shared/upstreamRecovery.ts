@@ -63,14 +63,23 @@ export const TRANSIENT_BACKOFF_MS = [
 /** 瞬态错误总退避上限：6 小时 */
 export const TRANSIENT_MAX_WINDOW_MS = 6 * HOUR_MS;
 
-/** 配额错误探测间隔：30 分钟 */
+/** 普通会话配额错误无显式重置时间时的渐进退避：5、15、45 分钟 */
+export const QUOTA_BACKOFF_MS = [5 * MINUTE_MS, 15 * MINUTE_MS, 45 * MINUTE_MS] as const;
+
+/** 默认配额渐进退避（兼容既有 30 分钟首探约定，后续递增至 45 / 60 分钟） */
+export const QUOTA_DEFAULT_BACKOFF_MS = [30 * MINUTE_MS, 45 * MINUTE_MS, 60 * MINUTE_MS] as const;
+
+/** 配额错误默认首探间隔：30 分钟 */
 export const QUOTA_RETRY_INTERVAL_MS = 30 * MINUTE_MS;
 
-/** 配额错误总退避上限：24 小时 */
+/** 无显式重置时间时配额错误总退避上限：24 小时 */
 export const QUOTA_MAX_WINDOW_MS = 24 * HOUR_MS;
 
-/** Provider 给出重置时间时额外留 1 分钟缓冲，避免时钟偏差 */
-export const QUOTA_RESET_BUFFER_MS = 1 * MINUTE_MS;
+/** 已知显式重置时间（如周/月配额）时的安全退避上限：35 天 */
+export const QUOTA_EXPLICIT_RESET_MAX_WINDOW_MS = 35 * 24 * HOUR_MS;
+
+/** Provider 给出重置时间时额外留 30 秒缓冲，避免时钟偏差 */
+export const QUOTA_RESET_BUFFER_MS = 30_000;
 
 /** 待派发 / 排队启动瞬态失败最多重试 5 次 */
 export const PENDING_DISPATCH_MAX_RETRIES = 5;
@@ -89,6 +98,21 @@ const QUOTA_PATTERNS: readonly RegExp[] = [
   /\b(?:exceeded\s+your\s+current\s+quota|quota[_\s-]+exceeded)\b/i,
   /\bbilling[_\s-]+(?:hard[_\s-]+limit|not[_\s-]+active|limit|error)\b/i,
   /\b(?:credit\s+balance\s+is\s+too\s+low|out\s+of\s+credits?|payment\s+required)\b/i,
+  /余额不足/,
+  /额度已用完/,
+  /配额已用尽/,
+  /配额已用完/,
+  /超出配额/,
+  /配额不足/,
+  /额度不足/,
+  /超出(?:使用)?限额/,
+];
+
+const RATE_LIMIT_PATTERNS: readonly RegExp[] = [
+  /\btoo\s+many\s+requests\b/i,
+  /\brate[_\s-]+limit(?:ed|\s+exceeded)?\b/i,
+  /\bthrottl(?:ed|ing)\b/i,
+  /请求过于频繁/,
 ];
 
 const IP_BLOCKED_PATTERNS: readonly RegExp[] = [
@@ -134,6 +158,7 @@ const TRANSIENT_PATTERNS: readonly RegExp[] = [
   /\btoo\s+many\s+requests\b/i,
   /\brate[_\s-]+limit(?:ed|\s+exceeded)?\b/i,
   /\bthrottl(?:ed|ing)\b/i,
+  /请求过于频繁/,
   /\b(?:econnreset|etimedout|econnrefused|enotfound|eai_again|epipe|ehostunreach)\b/i,
   /\bsocket\s+hang\s+up\b/i,
   /\bfetch\s+failed\b/i,
@@ -199,6 +224,34 @@ function parseResetAt(text: string, now: number): number | undefined {
           : unit.startsWith('h')
             ? HOUR_MS
             : 24 * HOUR_MS;
+      return now + value * multiplier;
+    }
+  }
+  // 不带「天」时只认「小时」：「14时30分」是钟点，不是还要等多久
+  const zhCompound = /(?:(\d+)\s*天\s*(\d+)\s*(?:小时|时)|(\d+)\s*小时\s*(\d+)\s*分(?:钟)?)/.exec(
+    text
+  );
+  if (zhCompound) {
+    if (zhCompound[1] && zhCompound[2]) {
+      return now + Number(zhCompound[1]) * 24 * HOUR_MS + Number(zhCompound[2]) * HOUR_MS;
+    }
+    if (zhCompound[3] && zhCompound[4]) {
+      return now + Number(zhCompound[3]) * HOUR_MS + Number(zhCompound[4]) * MINUTE_MS;
+    }
+  }
+  const zhRel = /(\d+)\s*(秒|分钟|分|小时|天)(?:后|之后)/.exec(text);
+  if (zhRel) {
+    const value = Number(zhRel[1]);
+    const unit = zhRel[2]!;
+    if (Number.isFinite(value) && value > 0) {
+      const multiplier =
+        unit === '秒'
+          ? 1_000
+          : unit === '分钟' || unit === '分'
+            ? MINUTE_MS
+            : unit === '小时'
+              ? HOUR_MS
+              : 24 * HOUR_MS;
       return now + value * multiplier;
     }
   }
@@ -302,26 +355,68 @@ export function nextUpstreamRetryAt(input: {
   since: number;
   now: number;
   resetAt?: number;
+  /** 无显式 resetAt 时的配额渐进退避序列；缺省沿用 QUOTA_DEFAULT_BACKOFF_MS */
+  quotaBackoffMs?: readonly number[];
 }): number | null {
-  const { kind, attempt, since, now, resetAt } = input;
-  const maxWindow = kind === 'quota' ? QUOTA_MAX_WINDOW_MS : TRANSIENT_MAX_WINDOW_MS;
-  const deadline = since + maxWindow;
-  if (now >= deadline) return null;
+  const { kind, attempt, since, now, resetAt, quotaBackoffMs } = input;
 
-  let candidate: number;
   if (kind === 'quota') {
-    if (resetAt !== undefined && resetAt > now && resetAt + QUOTA_RESET_BUFFER_MS <= deadline) {
-      candidate = resetAt + QUOTA_RESET_BUFFER_MS;
-    } else {
-      candidate = now + QUOTA_RETRY_INTERVAL_MS;
+    const explicitDeadline = since + QUOTA_EXPLICIT_RESET_MAX_WINDOW_MS;
+    if (resetAt !== undefined && resetAt > now) {
+      const candidate = resetAt + QUOTA_RESET_BUFFER_MS;
+      return candidate <= explicitDeadline ? candidate : null;
     }
-  } else {
-    const idx = Math.max(0, Math.min(attempt - 1, TRANSIENT_BACKOFF_MS.length - 1));
-    candidate = now + TRANSIENT_BACKOFF_MS[idx]!;
+    // 无显式未来重置时间时走渐进退避；若刚跨过早先已知的 resetAt，给其后一个 24h 兜底窗口（不超过 35 天总上限）
+    const fallbackBase = resetAt !== undefined && resetAt > since ? resetAt : since;
+    const deadline = Math.min(fallbackBase + QUOTA_MAX_WINDOW_MS, explicitDeadline);
+    if (now >= deadline) return null;
+    const schedule =
+      quotaBackoffMs && quotaBackoffMs.length > 0 ? quotaBackoffMs : QUOTA_DEFAULT_BACKOFF_MS;
+    const idx = Math.max(0, Math.min(attempt - 1, schedule.length - 1));
+    const candidate = now + schedule[idx]!;
+    return candidate <= deadline ? candidate : null;
   }
 
+  const deadline = since + TRANSIENT_MAX_WINDOW_MS;
+  if (now >= deadline) return null;
+  const idx = Math.max(0, Math.min(attempt - 1, TRANSIENT_BACKOFF_MS.length - 1));
+  const candidate = now + TRANSIENT_BACKOFF_MS[idx]!;
   if (candidate > deadline) return null;
   return candidate;
+}
+
+/** 普通会话配额等待计算：无显式重置时间时采用 5m / 15m / 45m 渐进退避 */
+export function nextRegularQuotaRetryAt(input: {
+  attempt: number;
+  since: number;
+  now: number;
+  resetAt?: number;
+}): number | null {
+  return nextUpstreamRetryAt({
+    kind: 'quota',
+    ...input,
+    quotaBackoffMs: QUOTA_BACKOFF_MS,
+  });
+}
+
+/** 普通会话（非 goal）遇到配额耗尽或限流（429 / rate limit）时进入自动等待续跑 */
+export function isRegularSessionQuotaWaitable(
+  input: UpstreamErrorInput,
+  now = Date.now()
+): boolean {
+  const classified = classifyUpstreamError(input, now);
+  if (classified.kind === 'quota') return true;
+  if (classified.kind !== 'transient') return false;
+  const status = extractStatusCode(input);
+  if (status === 429) return true;
+  const text = input.error?.trim() ?? '';
+  return matchesAny(text, RATE_LIMIT_PATTERNS);
+}
+
+export function isUpstreamWaitingSession(
+  conversation: { upstreamRetry?: GoalUpstreamRetry } | undefined
+): conversation is { upstreamRetry: GoalUpstreamRetry } {
+  return conversation?.upstreamRetry?.reason === 'upstream';
 }
 
 export function nextPendingRetryDelayMs(attempt: number): number | null {
@@ -364,11 +459,14 @@ export function parseGoalUpstreamRetry(value: unknown): GoalUpstreamRetry | unde
   };
 }
 
-export function formatRetryClock(at: number): string {
+export function formatRetryClock(at: number, now = Date.now()): string {
   const d = new Date(at);
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm}`;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  // 周 / 月配额会等好几天：不是今天就带上日期
+  return d.toDateString() === new Date(now).toDateString()
+    ? clock
+    : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${clock}`;
 }
 
 export function upstreamContinuationText(objective: string): string {
@@ -376,5 +474,14 @@ export function upstreamContinuationText(objective: string): string {
     `<goal-continuation>\nUpstream recovered. Continue working toward the session goal: ${objective}\n` +
     'Inspect what was already completed before the interruption and take the next concrete step without repeating finished side effects. ' +
     'When done call goal_complete with evidence; if blocked call goal_blocked; if waiting on something external call goal_wait.\n</goal-continuation>'
+  );
+}
+
+/** 普通会话配额/限流恢复后的自动续跑提示 */
+export function sessionUpstreamContinuationText(): string {
+  return (
+    '<upstream-continuation>\n' +
+    'Upstream quota or rate limit recovered. Continue the interrupted task from where you stopped without repeating already completed side effects.\n' +
+    '</upstream-continuation>'
   );
 }

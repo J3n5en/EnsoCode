@@ -13,7 +13,13 @@ const h = vi.hoisted(() => {
       props[name] = next;
       return (next.toolbar as ReactNode) ?? null;
     },
-    state: { conversations: {}, chrome: null as Record<string, unknown> | null },
+    state: {
+      conversations: {},
+      chrome: null as Record<string, unknown> | null,
+      redirectApproval: vi.fn(() => true),
+      send: vi.fn(async () => null),
+      cancelUpstreamWait: vi.fn(async () => {}),
+    },
   };
 });
 
@@ -26,7 +32,10 @@ vi.mock('./ComposerToolbarItems', () => ({
   ComposerToolbarItems: ({ items }: { items: Record<string, ReactNode> }) => items['add-image'],
 }));
 vi.mock('@/stores/sessions', () => ({
-  useSessionsStore: (selector: (state: typeof h.state) => unknown) => selector(h.state),
+  useSessionsStore: Object.assign(
+    (selector: (state: typeof h.state) => unknown) => selector(h.state),
+    { getState: () => h.state }
+  ),
 }));
 vi.mock('@/stores/sessions/chatChrome', () => ({
   selectChatChrome: (state: typeof h.state) => state.chrome,
@@ -40,7 +49,7 @@ vi.mock('@/stores/settings', () => {
   const settings = {
     virtualModels: [],
     agentTypes: [],
-    projects: [],
+    projects: [{ id: 'p1', name: 'demo', path: '/w', kind: 'local' }],
     projectGroups: [],
     presets: [],
     skills: [],
@@ -51,14 +60,14 @@ vi.mock('@/stores/settings', () => {
 });
 vi.mock('@/stores/modelDirectory/useProviders', () => ({
   useMaterializedProviders: () => [],
-  useUsableProviders: () => [],
+  useUsableProviders: () => [{ id: 'pv', name: 'pv', models: [] }],
 }));
 vi.mock('@/stores/oauthCredentials', () => ({
   oauthCredentialContext: () => undefined,
   useOauthCredentialStore: () => undefined,
 }));
 vi.mock('@shared/defaultModel', () => ({
-  resolveChatModel: () => ({ source: 'none', reason: 'no-usable-model' }),
+  resolveChatModel: () => ({ source: 'session', providerId: 'pv', modelId: 'm' }),
   scopedDefaultModels: () => ({}),
 }));
 vi.mock('@/stores/sessionReminders', () => ({ usePendingReminder: () => ({ now: 0 }) }));
@@ -77,7 +86,6 @@ vi.mock('./composerMentionBridge', () => ({
   insertComposerText: vi.fn(),
   requestFocusComposer: vi.fn(),
 }));
-vi.mock('./composerRouting', () => ({ routeComposerPayload: vi.fn() }));
 vi.mock('@/components/secretary/SecretaryReturnButton', () => ({ SecretaryReturnButton: h.Null }));
 vi.mock('@/components/secretary/SecretaryTakeover', () => ({
   SecretaryTakeoverControl: h.Null,
@@ -102,7 +110,7 @@ vi.mock('./PlanModeToggle', () => ({ PlanModeToggle: h.Null }));
 vi.mock('./PresetPicker', () => ({ PresetPicker: h.Null }));
 vi.mock('./ProjectCodeTrustBar', () => ({ ProjectCodeTrustBar: h.Null }));
 vi.mock('./ReminderBar', () => ({ ReminderBar: h.Null }));
-vi.mock('./RetryBar', () => ({ RetryBar: h.Null }));
+vi.mock('./RetryBar', () => ({ RetryBar: h.record('RetryBar') }));
 vi.mock('./StatsLine', () => ({ StatsLine: h.Null }));
 vi.mock('./TaskBar', () => ({ TaskBar: h.Null }));
 vi.mock('./TodoBar', () => ({ TodoBar: h.Null }));
@@ -126,6 +134,9 @@ beforeEach(() => {
   document.body.appendChild(container);
   root = createRoot(container);
   for (const key of Object.keys(h.props)) delete h.props[key];
+  h.state.redirectApproval.mockClear();
+  h.state.send.mockClear();
+  h.state.cancelUpstreamWait.mockClear();
 });
 
 afterEach(() => {
@@ -138,6 +149,8 @@ async function renderWith(chrome: Record<string, unknown>) {
   h.state.chrome = {
     id: 'c1',
     parentId: 'c1',
+    projectId: 'p1',
+    parentProjectId: 'p1',
     status: 'running',
     started: true,
     commands: [],
@@ -172,5 +185,50 @@ describe('ChatView composer gate', () => {
   it('no pending approval leaves the composer unlocked and not awaiting', async () => {
     const { composer } = await renderWith({ pendingApprovals: [] });
     expect(composer).toMatchObject({ locked: false, awaitingApproval: false });
+  });
+
+  const payload = { text: 'use git diff instead', images: [], mentions: [] };
+
+  it('Composer 的重定向真的拒绝审批并插话；「审批后排队」仍走普通发送入队', async () => {
+    const { composer } = await renderWith({ pendingApprovals: [approval] });
+    expect(composer.approvalPromptKey).toBe('r1');
+
+    (composer.onRedirectApproval as (value: unknown) => unknown)(payload);
+    expect(h.state.redirectApproval).toHaveBeenCalledWith('c1', payload.text, []);
+    expect(h.state.send).not.toHaveBeenCalled();
+
+    (composer.onSend as (value: unknown) => unknown)(payload);
+    expect(h.state.redirectApproval).toHaveBeenCalledTimes(1);
+    expect(h.state.send).toHaveBeenCalledTimes(1);
+
+    // 审批恰好已经处理完：消息不丢，按普通消息发送
+    h.state.redirectApproval.mockReturnValueOnce(false);
+    (composer.onRedirectApproval as (value: unknown) => unknown)(payload);
+    expect(h.state.send).toHaveBeenCalledTimes(2);
+  });
+
+  it('助手代审进行中不算待用户审批：不切重定向文案，也不触发 1.5 秒防误触', async () => {
+    const { composer } = await renderWith({
+      pendingApprovals: [{ ...approval, phase: 'reviewing' }],
+    });
+    expect(composer).toMatchObject({ awaitingApproval: false });
+  });
+
+  it('普通会话等配额恢复时在输入框上方说明在等什么，并能取消', async () => {
+    const upstreamRetry = {
+      reason: 'upstream',
+      kind: 'quota',
+      provider: 'anthropic',
+      attempt: 1,
+      since: 1,
+      at: 2,
+      lastError: '余额不足',
+    };
+    await renderWith({ status: 'idle', pendingApprovals: [], upstreamRetry });
+    expect(h.props.RetryBar).toMatchObject({
+      retry: { attempt: 1, error: expect.stringMatching(/^Quota exhausted.*余额不足$/) },
+    });
+    (h.props.RetryBar.onCancel as () => void)();
+    expect(h.state.cancelUpstreamWait).toHaveBeenCalledWith('c1');
   });
 });

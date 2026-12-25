@@ -5,8 +5,10 @@ import {
   assemblePrompt,
   chunkSummaryPrompt,
   compactSummaryPrompt,
+  PREVIOUS_SUMMARY_MAX_CHARS,
   patchCompactSummary,
   SUMMARY_SECTIONS,
+  truncatePreviousSummary,
 } from './summarize';
 
 const facts = (partial: Partial<CompactFacts> = {}): CompactFacts => ({
@@ -108,5 +110,67 @@ describe('compact summary prompts', () => {
     );
     expect(result.match(/^## Goal/gm)).toHaveLength(1);
     expect(result).toContain('old');
+  });
+
+  it('回归测试：旧摘要超过 12000 字符时按段落保留 Active Work / Next Steps / Constraints / Critical Context（旧 slice(0,12000) 会丢弃）', () => {
+    const oldHistory = `## Progress\n### Done\n${Array.from({ length: 260 }, (_, i) => `- [x] historical step ${i}: ${'x'.repeat(42)}`).join('\n')}`;
+    const longPrevious = [
+      '## Goal\nComplete compaction overhaul',
+      oldHistory,
+      '## Active Work\n- Finish compactGate hysteresis verification',
+      '## Constraints & Preferences\n- MUST NOT push to remote repository',
+      '## Next Steps\n1. Run pnpm test:changed and inspect diff',
+      '## Critical Context\n- Branch feat/compaction-overhaul, error code E_COMPACT_LOOP, port 5173',
+    ].join('\n\n');
+
+    // 验证该夹具确实在旧的 slice(0, 12000) 行为下会丢失末尾关键段
+    expect(longPrevious.length).toBeGreaterThan(PREVIOUS_SUMMARY_MAX_CHARS);
+    const naiveHeadSlice = longPrevious.slice(0, PREVIOUS_SUMMARY_MAX_CHARS);
+    expect(naiveHeadSlice).not.toContain('Finish compactGate hysteresis verification');
+    expect(naiveHeadSlice).not.toContain('Run pnpm test:changed and inspect diff');
+    expect(naiveHeadSlice).not.toContain('E_COMPACT_LOOP');
+
+    // 修复后的段落感知截断必须严守长度上限，同时完整保留全部高优先级段
+    const truncated = truncatePreviousSummary(longPrevious, PREVIOUS_SUMMARY_MAX_CHARS);
+    expect(truncated.length).toBeLessThanOrEqual(PREVIOUS_SUMMARY_MAX_CHARS);
+    for (const preserved of [
+      'Complete compaction overhaul',
+      'Finish compactGate hysteresis verification',
+      'MUST NOT push to remote repository',
+      'Run pnpm test:changed and inspect diff',
+      'E_COMPACT_LOOP',
+    ]) {
+      expect(truncated).toContain(preserved);
+      expect(compactSummaryPrompt(facts(), 'T', longPrevious)).toContain(preserved);
+      expect(assemblePrompt(facts(), ['c'], longPrevious)).toContain(preserved);
+      expect(assembleFallback(facts(), [], longPrevious)).toContain(preserved);
+    }
+  });
+
+  it('SUMMARY_SECTIONS 与提示模板将 Active Work / Next Steps 排在 Progress 与历史文件列表之前', () => {
+    const idxActive = SUMMARY_SECTIONS.indexOf('## Active Work');
+    const idxNext = SUMMARY_SECTIONS.indexOf('## Next Steps');
+    const idxProgress = SUMMARY_SECTIONS.indexOf('## Progress');
+    const idxFilesRead = SUMMARY_SECTIONS.indexOf('## Files Read');
+    expect(idxActive).toBeGreaterThan(0);
+    expect(idxNext).toBeGreaterThan(idxActive);
+    expect(idxNext).toBeLessThan(idxProgress);
+    expect(idxProgress).toBeLessThan(idxFilesRead);
+  });
+
+  it('patchCompactSummary 通过缺口审计补回已有 Constraints 段中漏掉的规则与标识符', () => {
+    const f = facts({
+      constraints: ['MUST keep dark mode', 'NEVER push to remote'],
+      identifiers: ['feat/compaction-overhaul', 'ECONNREFUSED'],
+    });
+    const drafted = '## Goal\nship\n## Constraints & Preferences\n- MUST keep dark mode';
+    const patched = patchCompactSummary(drafted, f, [], {
+      sourceText:
+        'MUST keep dark mode. NEVER push to remote. branch feat/compaction-overhaul hit ECONNREFUSED.',
+    });
+    expect(patched).toContain('## Verified Omissions');
+    expect(patched).toContain('NEVER push to remote');
+    expect(patched).toContain('feat/compaction-overhaul');
+    expect(patched).toContain('ECONNREFUSED');
   });
 });

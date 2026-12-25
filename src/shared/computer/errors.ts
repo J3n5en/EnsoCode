@@ -10,6 +10,7 @@ const RETRY_BY_CODE: Record<string, ComputerRetry> = {
   'user-active': 'later',
   'focus-steal': 'later',
   'lease-deadlock': 'never',
+  'app-blocked': 'never',
   'app-denied': 'never',
   'app-prompt-dismissed': 'never',
   'app-unknown': 'never',
