@@ -19,6 +19,8 @@ export interface NativeNotificationAction {
   actionId?: string;
   text?: string;
   actionSummary?: string;
+  /** 用户点按钮的时刻：执行期限从这里算起 */
+  createdAt?: number;
 }
 
 export type NativeSystemAction = NativeNotificationAction | RemoteSystemAction;
@@ -107,6 +109,9 @@ export function parseNativeSystemAction(raw: unknown): NativeSystemAction | null
         ...(actionId ? { actionId } : {}),
         ...(text ? { text } : {}),
         ...(actionSummary ? { actionSummary } : {}),
+        ...(typeof raw.createdAt === 'number' && Number.isFinite(raw.createdAt)
+          ? { createdAt: raw.createdAt }
+          : {}),
       };
     }
 
@@ -122,6 +127,7 @@ export function parseNativeSystemAction(raw: unknown): NativeSystemAction | null
         intent: intent as RemoteAppIntentKind,
         ...(secretaryId ? { secretaryId } : {}),
         ...(text ? { text } : {}),
+        ...(raw.autoSend === true ? { autoSend: true as const } : {}),
       };
     }
 
@@ -153,41 +159,20 @@ export function parseNativeSystemAction(raw: unknown): NativeSystemAction | null
   }
 }
 
+export type SystemActionInvoker = (
+  channel: string,
+  payload: string,
+  opts?: { signal?: AbortSignal }
+) => Promise<string>;
+
 export interface NotificationActionExecutorDeps {
   nudge(reason: string): void;
-  waitForInvoker(
-    timeoutMs: number
-  ): Promise<((channel: string, payload: string) => Promise<string>) | null>;
+  waitForInvoker(timeoutMs: number): Promise<SystemActionInvoker | null>;
   createDeliveryId?(): string;
   timeoutMs?: number;
 }
 
 const DEFAULT_NOTIFICATION_ACTION_TIMEOUT_MS = 15_000;
-
-function withDeadline<T>(promise: Promise<T>, timeoutMs: number, fallback: T): Promise<T> {
-  return new Promise<T>((resolve) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      resolve(fallback);
-    }, timeoutMs);
-    void promise.then(
-      (value) => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(value);
-      },
-      () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(fallback);
-      }
-    );
-  });
-}
 
 function parseActionRpcResult(rawJson: string): SystemActionResult {
   try {
@@ -202,16 +187,22 @@ function parseActionRpcResult(rawJson: string): SystemActionResult {
   }
 }
 
-/** 经现有加密隧道执行通知快捷动作（带精确 actionId 校验与超时保护） */
+/**
+ * 经现有加密隧道执行通知快捷动作（带精确 actionId 校验与超时保护）。
+ * 期限从用户点按钮算起、短于原生侧的兜底时限；到点即取消还没送达的请求，
+ * 否则用户看到「未能发送」之后，断线期间排队的「允许」仍会在重连时生效。
+ */
 export async function executeNotificationAction(
   action: NativeNotificationAction,
   deps: NotificationActionExecutorDeps
 ): Promise<SystemActionResult> {
   const timeoutMs = deps.timeoutMs ?? DEFAULT_NOTIFICATION_ACTION_TIMEOUT_MS;
-  const startedAt = Date.now();
+  const expiresAt = Math.min(action.createdAt ?? Date.now(), Date.now()) + timeoutMs;
+  if (Date.now() >= expiresAt) return { ok: false, error: 'expired' };
   deps.nudge('notification-action');
 
-  const invoker = await deps.waitForInvoker(timeoutMs);
+  const invoker = await deps.waitForInvoker(expiresAt - Date.now());
+  if (Date.now() >= expiresAt) return { ok: false, error: 'expired' };
   if (!invoker) return { ok: false, error: 'tunnel-unavailable' };
 
   let channel: string;
@@ -239,16 +230,24 @@ export async function executeNotificationAction(
     return { ok: false, error: 'unsupported-action' };
   }
 
-  const remainingMs = Math.max(100, timeoutMs - (Date.now() - startedAt));
   const payload = JSON.stringify(encodeRemoteValue(args));
-  const rpcCall = invoker(channel, payload).then(
-    (raw) => parseActionRpcResult(raw),
-    (err: unknown) => ({
-      ok: false,
-      error: err instanceof Error ? err.message : 'rpc-failed',
-    })
-  );
-  return withDeadline(rpcCall, remainingMs, { ok: false, error: 'timeout' });
+  const abort = new AbortController();
+  return new Promise<SystemActionResult>((resolve) => {
+    const timer = setTimeout(() => {
+      resolve({ ok: false, error: 'timeout' });
+      abort.abort();
+    }, expiresAt - Date.now());
+    invoker(channel, payload, { signal: abort.signal }).then(
+      (raw) => {
+        clearTimeout(timer);
+        resolve(parseActionRpcResult(raw));
+      },
+      (err: unknown) => {
+        clearTimeout(timer);
+        resolve({ ok: false, error: err instanceof Error ? err.message : 'rpc-failed' });
+      }
+    );
+  });
 }
 
 export interface RemoteSystemActionQueue {

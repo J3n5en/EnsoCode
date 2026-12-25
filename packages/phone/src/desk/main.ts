@@ -59,6 +59,7 @@ import {
   createRemoteSystemActionQueue,
   executeNotificationAction,
   parseNativeSystemAction,
+  type SystemActionInvoker,
 } from '../systemActions';
 import { syncWakeLock } from '../wakeLock';
 import { DeskWidgetTracker, takeWidgetAvatarsToPush } from '../widgetState';
@@ -1001,19 +1002,13 @@ async function main(): Promise<void> {
   };
   if (urlSecretary) openSecretaryInDesk(urlSecretary);
 
-  const waitForMainInvoker = (
-    timeoutMs: number
-  ): Promise<((channel: string, payload: string) => Promise<string>) | null> => {
-    if (attached.main) {
-      const frame = attached.main;
-      return Promise.resolve((channel, payload) => frame.invoke(channel, payload));
-    }
+  /** 只在隧道真正接通后才交出调用口：断线时排进队列的审批会在用户已被告知失败后才生效 */
+  const waitForMainInvoker = (timeoutMs: number): Promise<SystemActionInvoker | null> => {
     const deadline = Date.now() + timeoutMs;
     return new Promise((resolve) => {
       const poll = () => {
-        if (attached.main) {
-          const frame = attached.main;
-          resolve((channel, payload) => frame.invoke(channel, payload));
+        if (attached.main && tunnel.isSlotReady('main')) {
+          resolve(attached.main.invoke);
           return;
         }
         if (Date.now() >= deadline) {

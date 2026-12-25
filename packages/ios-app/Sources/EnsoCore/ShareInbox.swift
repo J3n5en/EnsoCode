@@ -65,6 +65,39 @@ public struct ShareInboxItem: Codable, Equatable, Sendable {
     }
 }
 
+/// 分享扩展读文件前的体积把关：扩展进程内存上限很低，超限文件必须在读进内存之前拒掉。
+public final class ShareLoadBudget: @unchecked Sendable {
+    private let lock = NSLock()
+    private let maxFileBytes: Int
+    private var remainingBytes: Int
+    private var didExceed = false
+
+    public init(
+        maxFileBytes: Int = ShareInboxStore.maxAttachmentBytes,
+        maxTotalBytes: Int = ShareInboxStore.maxTotalBytes
+    ) {
+        self.maxFileBytes = maxFileBytes
+        self.remainingBytes = maxTotalBytes
+    }
+
+    public var exceeded: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return didExceed
+    }
+
+    public func load(_ url: URL) -> Data? {
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > 0 else {
+            return nil
+        }
+        lock.lock()
+        let fits = size <= maxFileBytes && size <= remainingBytes
+        if fits { remainingBytes -= size } else { didExceed = true }
+        lock.unlock()
+        return fits ? try? Data(contentsOf: url) : nil
+    }
+}
+
 /// Share Extension 与主 App 共享的 App Group 收件箱（`<AppGroup>/ShareInbox/<id>/`）。
 public final class ShareInboxStore: @unchecked Sendable {
     public static let appGroupId = SharedWidgetStore.appGroupId

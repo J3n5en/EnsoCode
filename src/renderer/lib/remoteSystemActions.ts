@@ -44,6 +44,8 @@ export function findPendingApprovalSession(
 }
 
 export interface RemoteSystemActionDeps {
+  /** 设置与会话列表是否已恢复：之前判断「有没有会话」都不可信 */
+  isReady(): boolean;
   showCodeView(): void;
   closeSettings(): void;
   getActiveConversationId(): string | null;
@@ -69,8 +71,45 @@ function bytesToBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
-async function waitForComposerTick(): Promise<void> {
-  await new Promise<void>((resolve) => setTimeout(resolve, 60));
+const READY_TIMEOUT_MS = 60_000;
+const COMPOSER_TIMEOUT_MS = 2_000;
+const POLL_MS = 100;
+
+async function waitUntil(check: () => boolean, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + timeoutMs;
+  while (!check()) {
+    if (Date.now() >= deadline) return false;
+    await new Promise<void>((resolve) => setTimeout(resolve, POLL_MS));
+  }
+  return true;
+}
+
+/** 选中要接收内容的会话：当前会话 → 秘书 → 新建 */
+async function selectTarget(
+  deps: RemoteSystemActionDeps,
+  secretaryId?: string
+): Promise<string | null> {
+  let targetId = secretaryId
+    ? await deps.openSecretary(secretaryId)
+    : deps.getActiveConversationId();
+  if (!targetId) {
+    targetId = (await deps.openSecretary()) ?? (await deps.startNewConversation());
+  }
+  if (targetId) {
+    deps.selectConversation(targetId);
+    await new Promise<void>((resolve) => setTimeout(resolve, 60));
+  }
+  return targetId;
+}
+
+/** 填进输入框；输入框还没挂上就写成该会话的草稿 */
+async function fillText(
+  deps: RemoteSystemActionDeps,
+  targetId: string,
+  text: string
+): Promise<void> {
+  if (await waitUntil(() => deps.insertText(text), COMPOSER_TIMEOUT_MS)) return;
+  deps.prefillDraft(targetId, text);
 }
 
 /** 执行父壳投递来的 App Intent / Share Extension 系统动作 */
@@ -78,6 +117,7 @@ export async function executeRemoteSystemAction(
   action: RemoteSystemAction,
   deps: RemoteSystemActionDeps
 ): Promise<{ ok: boolean; error?: string }> {
+  if (!(await waitUntil(deps.isReady, READY_TIMEOUT_MS))) return { ok: false, error: 'not-ready' };
   deps.showCodeView();
   deps.closeSettings();
 
@@ -99,66 +139,49 @@ export async function executeRemoteSystemAction(
       case 'send-message': {
         const text = action.text?.trim() ?? '';
         if (!text) return { ok: false, error: 'empty-text' };
-        let targetId = action.secretaryId
-          ? await deps.openSecretary(action.secretaryId)
-          : deps.getActiveConversationId();
-        if (!targetId) {
-          targetId = (await deps.openSecretary()) ?? (await deps.startNewConversation());
-        }
-        if (targetId) {
-          deps.selectConversation(targetId);
-          await waitForComposerTick();
-        }
-        if (deps.submitText(text)) return { ok: true };
-        if (deps.insertText(text)) {
-          deps.focusComposer();
+        const targetId = await selectTarget(deps, action.secretaryId);
+        if (!targetId) return { ok: false, error: 'no-target-session' };
+        if (
+          action.autoSend &&
+          (await waitUntil(() => deps.submitText(text), COMPOSER_TIMEOUT_MS))
+        ) {
           return { ok: true };
         }
-        if (targetId) {
-          deps.prefillDraft(targetId, text);
-          return { ok: true };
-        }
-        return { ok: false, error: 'no-target-session' };
+        await fillText(deps, targetId, text);
+        deps.focusComposer();
+        return { ok: true };
       }
     }
   }
 
-  // share-handoff：把共享文本、链接、图片与文件投递到当前活跃会话（无活跃会话则走秘书或新建）
-  let targetId = deps.getActiveConversationId();
-  if (!targetId) {
-    targetId = (await deps.openSecretary()) ?? (await deps.startNewConversation());
-  }
-  if (targetId) {
-    deps.selectConversation(targetId);
-    await waitForComposerTick();
-  }
-
-  const nonImageFiles: File[] = [];
+  // share-handoff：先把附件全部取到手，再动输入框；取不全就整份失败，留在收件箱下次再投
+  const images: AttachedImage[] = [];
+  const files: File[] = [];
   for (const att of action.attachments) {
     const blob = await deps.fetchAttachment(att);
-    if (!blob) continue;
-    const file = new File([blob], att.fileName, { type: att.mimeType || blob.type });
+    if (!blob) return { ok: false, error: 'attachment-unavailable' };
     if (att.isImage) {
-      const bytes = new Uint8Array(await blob.arrayBuffer());
-      const inserted = deps.insertImage({
-        data: bytesToBase64(bytes),
+      images.push({
+        data: bytesToBase64(new Uint8Array(await blob.arrayBuffer())),
         mimeType: att.mimeType || 'image/png',
       });
-      if (!inserted) nonImageFiles.push(file);
     } else {
-      nonImageFiles.push(file);
+      files.push(new File([blob], att.fileName, { type: att.mimeType || blob.type }));
     }
-  }
-  if (nonImageFiles.length > 0) {
-    deps.ingestFiles(nonImageFiles);
   }
 
-  const combinedText = composeShareText(action.text, action.urls);
-  if (combinedText) {
-    if (!deps.insertText(combinedText) && targetId) {
-      deps.prefillDraft(targetId, combinedText);
+  const targetId = await selectTarget(deps);
+  if (!targetId) return { ok: false, error: 'no-target-session' };
+  for (const image of images) {
+    if (!(await waitUntil(() => deps.insertImage(image), COMPOSER_TIMEOUT_MS))) {
+      return { ok: false, error: 'composer-unavailable' };
     }
   }
+  if (files.length > 0 && !(await waitUntil(() => deps.ingestFiles(files), COMPOSER_TIMEOUT_MS))) {
+    return { ok: false, error: 'composer-unavailable' };
+  }
+  const combinedText = composeShareText(action.text, action.urls);
+  if (combinedText) await fillText(deps, targetId, combinedText);
   deps.focusComposer();
   return { ok: true };
 }

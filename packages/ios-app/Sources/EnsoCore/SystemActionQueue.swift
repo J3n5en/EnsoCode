@@ -76,6 +76,8 @@ public struct PendingAppIntent: Codable, Equatable, Sendable {
     public let kind: EnsoAppIntentKind
     public let secretaryId: String?
     public let text: String?
+    /// 只有用户亲手运行的快捷指令为 true；`enso://` 链接任何网页和 App 都能打开，文字只能填进输入框。
+    public let autoSend: Bool
     public let createdAt: Double
 
     public init(
@@ -83,12 +85,14 @@ public struct PendingAppIntent: Codable, Equatable, Sendable {
         kind: EnsoAppIntentKind,
         secretaryId: String? = nil,
         text: String? = nil,
+        autoSend: Bool = false,
         createdAt: Double = Date().timeIntervalSince1970 * 1000
     ) {
         self.id = id
         self.kind = kind
         self.secretaryId = secretaryId?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
         self.text = text?.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
+        self.autoSend = autoSend
         self.createdAt = createdAt
     }
 
@@ -104,8 +108,9 @@ public struct PendingAppIntent: Codable, Equatable, Sendable {
         PendingAppIntent(kind: .openApprovals)
     }
 
-    public static func sendMessage(text: String, secretaryId: String? = nil) -> PendingAppIntent {
-        PendingAppIntent(kind: .sendMessage, secretaryId: secretaryId, text: text)
+    /// App 内「发消息给 Enso」快捷指令：用户已在系统界面确认内容，直接发送。
+    public static func shortcutMessage(text: String) -> PendingAppIntent {
+        PendingAppIntent(kind: .sendMessage, text: text, autoSend: true)
     }
 
     public static func fromDeepLinkURL(_ url: URL) -> PendingAppIntent? {
@@ -215,6 +220,7 @@ public enum NativeSystemAction: Equatable, Sendable {
             ]
             if let sec = p.secretaryId { dict["secretaryId"] = sec }
             if let text = p.text { dict["text"] = text }
+            if p.autoSend { dict["autoSend"] = true }
             obj = dict
         case .shareHandoff(let p):
             var dict: [String: Any] = [
@@ -263,6 +269,8 @@ public final class PendingSystemActionCoordinator: @unchecked Sendable {
     private var webReady = false
     private var deliveryHandler: ((NativeSystemAction) -> Void)?
     private var queue: [NativeSystemAction] = []
+    /// 已投给页面但还没回执：页面重载会丢掉它们，下次就绪时重投。审批类有时限，不在此列。
+    private var unacknowledged: [NativeSystemAction] = []
     private var ackCallbacks: [String: (SystemActionAckResult) -> Void] = [:]
 
     public init(maxQueued: Int = 32) {
@@ -284,6 +292,7 @@ public final class PendingSystemActionCoordinator: @unchecked Sendable {
         if webReady, let handler = deliveryHandler {
             toDeliver = action
             delivery = handler
+            trackUnacknowledged([action])
         } else {
             if !queue.contains(where: { $0.id == action.id }) {
                 if queue.count >= maxQueued {
@@ -329,6 +338,7 @@ public final class PendingSystemActionCoordinator: @unchecked Sendable {
         if webReady, handler != nil, !queue.isEmpty {
             toFlush = queue
             queue.removeAll()
+            trackUnacknowledged(toFlush)
         }
         lock.unlock()
 
@@ -347,6 +357,7 @@ public final class PendingSystemActionCoordinator: @unchecked Sendable {
         if let handler = deliveryHandler, !queue.isEmpty {
             toFlush = queue
             queue.removeAll()
+            trackUnacknowledged(toFlush)
             delivery = handler
         }
         lock.unlock()
@@ -361,12 +372,28 @@ public final class PendingSystemActionCoordinator: @unchecked Sendable {
     public func markWebUnloaded() {
         lock.lock()
         webReady = false
+        queue = unacknowledged + queue
+        unacknowledged.removeAll()
         lock.unlock()
     }
 
+    /// 调用方须持锁
+    private func trackUnacknowledged(_ actions: [NativeSystemAction]) {
+        for action in actions {
+            if case .notificationAction = action { continue }
+            unacknowledged.append(action)
+        }
+        if unacknowledged.count > maxQueued {
+            unacknowledged.removeFirst(unacknowledged.count - maxQueued)
+        }
+    }
+
+    /// 了结一个动作。超时了结的动作连同排队副本一起撤下：用户已被告知失败，之后不能再执行。
     @discardableResult
     public func acknowledge(id: String, ok: Bool, error: String? = nil) -> Bool {
         lock.lock()
+        queue.removeAll { $0.id == id }
+        unacknowledged.removeAll { $0.id == id }
         let callback = ackCallbacks.removeValue(forKey: id)
         lock.unlock()
         guard let callback else { return false }

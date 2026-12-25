@@ -388,6 +388,8 @@ export default function App() {
   useEffect(
     () =>
       bindRemoteSystemActions(window.electronAPI?.remote, {
+        isReady: () =>
+          useSessionsStore.persist.hasHydrated() && useSettingsStore.persist.hasHydrated(),
         showCodeView: showLocalCodeView,
         closeSettings,
         getActiveConversationId: () => useSessionsStore.getState().activeId,

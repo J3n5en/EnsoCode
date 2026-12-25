@@ -10,6 +10,7 @@ final class ShareViewController: UIViewController {
     private let spinner = UIActivityIndicatorView(style: .medium)
     private let closeButton = UIButton(type: .system)
     private var didStart = false
+    private let loadBudget = ShareLoadBudget()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -96,7 +97,7 @@ final class ShareViewController: UIViewController {
                 texts.append(attr)
             }
             for provider in item.attachments ?? [] {
-                if files.count >= ShareInboxStore.maxAttachments { break }
+                if files.count >= ShareInboxStore.maxAttachments || loadBudget.exceeded { break }
                 if let extracted = await extractAttachment(from: provider, index: files.count + 1) {
                     switch extracted {
                     case .text(let value):
@@ -108,6 +109,11 @@ final class ShareViewController: UIViewController {
                     }
                 }
             }
+        }
+
+        if loadBudget.exceeded {
+            showFailure(Self.tooLargeMessage)
+            return
         }
 
         // 去重文本（部分系统 App 会同时填 attributedContentText 与 plainText 附件）
@@ -122,11 +128,17 @@ final class ShareViewController: UIViewController {
                 files: files
             )
             let url = ShareInboxStore.deepLinkURL(itemId: saved.id)
-            openHostApp(url: url) { [weak self] _ in
-                self?.extensionContext?.completeRequest(returningItems: nil)
+            openHostApp(url: url) { [weak self] opened in
+                Task { @MainActor in
+                    if opened {
+                        self?.extensionContext?.completeRequest(returningItems: nil)
+                    } else {
+                        self?.showFailure("内容已保存，打开 EnsoCode 后会自动填入输入框。")
+                    }
+                }
             }
         } catch ShareInboxError.fileTooLarge, ShareInboxError.totalSizeExceeded {
-            showFailure("分享的内容超过大小限制（单文件 ≤ 20MB，总计 ≤ 32MB）。")
+            showFailure(Self.tooLargeMessage)
         } catch ShareInboxError.tooManyAttachments {
             showFailure("一次最多分享 10 个附件。")
         } catch ShareInboxError.emptyPayload {
@@ -135,6 +147,8 @@ final class ShareViewController: UIViewController {
             showFailure("保存分享内容失败，请重试。")
         }
     }
+
+    private static let tooLargeMessage = "分享的内容超过大小限制（单文件 ≤ 20MB，总计 ≤ 32MB）。"
 
     private enum ExtractedPayload {
         case text(String)
@@ -195,7 +209,8 @@ final class ShareViewController: UIViewController {
         typeIdentifier: String,
         index: Int
     ) async -> ShareInboxFileInput? {
-        await withCheckedContinuation { continuation in
+        let budget = loadBudget
+        return await withCheckedContinuation { continuation in
             provider.loadFileRepresentation(forTypeIdentifier: typeIdentifier) { url, _ in
                 guard let url else {
                     continuation.resume(returning: nil)
@@ -204,7 +219,7 @@ final class ShareViewController: UIViewController {
                 let mime = UTType(typeIdentifier)?.preferredMIMEType
                     ?? UTType(filenameExtension: url.pathExtension)?.preferredMIMEType
                     ?? "application/octet-stream"
-                guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+                guard let data = budget.load(url) else {
                     continuation.resume(returning: nil)
                     return
                 }
@@ -284,7 +299,7 @@ final class ShareViewController: UIViewController {
     ) -> ShareInboxFileInput? {
         let accessed = url.startAccessingSecurityScopedResource()
         defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
+        guard let data = loadBudget.load(url) else { return nil }
         let mime = UTType(filenameExtension: url.pathExtension)?.preferredMIMEType ?? fallbackMime
         let name = url.lastPathComponent.isEmpty ? "file-\(index)" : url.lastPathComponent
         return ShareInboxFileInput(fileName: name, mimeType: mime, data: data)

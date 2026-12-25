@@ -63,7 +63,7 @@ struct SendMessageIntent: AppIntent {
     func perform() async throws -> some IntentResult {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return .result() }
-        PendingSystemActionCoordinator.shared.enqueueIntent(.sendMessage(text: trimmed))
+        PendingSystemActionCoordinator.shared.enqueueIntent(.shortcutMessage(text: trimmed))
         return .result()
     }
 }

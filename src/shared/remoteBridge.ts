@@ -128,6 +128,8 @@ export type RemoteSystemAction =
       intent: RemoteAppIntentKind;
       secretaryId?: string;
       text?: string;
+      /** 仅用户亲手运行的系统快捷指令会带；链接等外部来源的文字只能填进输入框 */
+      autoSend?: true;
     }
   | {
       id: string;

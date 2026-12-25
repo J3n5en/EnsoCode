@@ -6,9 +6,8 @@ final class EnsoAppDelegate: NSObject, UIApplicationDelegate {
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
-        Task { @MainActor in
-            EnsoPushManager.shared.ensureDelegateInstalled()
-        }
+        // 必须在本方法返回前装好，否则点通知按钮冷启动时系统找不到处理者
+        EnsoPushManager.shared.ensureDelegateInstalled()
         return true
     }
 

@@ -332,11 +332,12 @@ extension EnsoPushManager: UNUserNotificationCenterDelegate {
             }
         }
 
-        if !actionResult.ok, UIApplication.shared.applicationState != .active {
+        if !actionResult.ok {
             await postFallbackLocalNotification(
                 sessionId: sessionId,
                 actionKind: actionKind,
-                summary: actionSummary
+                summary: actionSummary,
+                replyText: replyText
             )
         }
     }
@@ -359,7 +360,8 @@ extension EnsoPushManager: UNUserNotificationCenterDelegate {
     private func postFallbackLocalNotification(
         sessionId: String,
         actionKind: NativeNotificationActionKind?,
-        summary: String?
+        summary: String?,
+        replyText: String? = nil
     ) async {
         let content = UNMutableNotificationContent()
         content.title = "EnsoCode · 请打开 App 完成操作"
@@ -374,6 +376,10 @@ extension EnsoPushManager: UNUserNotificationCenterDelegate {
             content.body = "\(actionLabel)（\(summary)），轻点打开会话继续。"
         } else {
             content.body = "\(actionLabel)，轻点打开会话继续。"
+        }
+        // 用户打的字没送出去，原样带回来，免得重打
+        if let replyText, !replyText.isEmpty {
+            content.body += "\n你的回复：\(replyText)"
         }
         content.sound = .default
         content.threadIdentifier = sessionId

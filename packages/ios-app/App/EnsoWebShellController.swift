@@ -26,6 +26,7 @@ final class EnsoWebShellController: NSObject, ObservableObject {
     private var quicConnections: [String: QuicRelayConnection] = [:]
     private var wsConnections: [String: HedgedRelayWebSocket] = [:]
     private var pendingDeskFetches: [String: (LocalProxyAsset) -> Void] = [:]
+    private var activeShareIds: Set<String> = []
     private var deskFetchSeq: UInt64 = 0
     private var pendingScanCallbackId: String?
     private var backgroundedAt: Date?
@@ -245,6 +246,7 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         EnsoPiPController.shared.handleDidBecomeActive()
         EnsoPushManager.shared.clearBadge()
         evalJS("window.dispatchEvent(new Event('enso:foreground'));")
+        handOffPendingShares()
 
         // iOS 长时间挂起后台可能回收或冻结监听端口（NWListener 仍可能假报 ready）：
         // 在后台串行队列并行执行回环探活与必要时的重建，避免阻塞主线程或网络恢复。
@@ -346,10 +348,20 @@ final class EnsoWebShellController: NSObject, ObservableObject {
     }
 
     private func handleShareInboxHandoff(shareId: String) {
-        guard let item = ShareInboxStore.shared.load(id: shareId) else { return }
-        PendingSystemActionCoordinator.shared.enqueueShareHandoff(item: item) { _ in
-            ShareInboxStore.shared.remove(id: item.id)
+        guard !activeShareIds.contains(shareId),
+              let item = ShareInboxStore.shared.load(id: shareId)
+        else { return }
+        activeShareIds.insert(shareId)
+        PendingSystemActionCoordinator.shared.enqueueShareHandoff(item: item) { [weak self] result in
+            // 没放进输入框的留在收件箱，下次回到前台再投
+            if result.ok { ShareInboxStore.shared.remove(id: item.id) }
+            Task { @MainActor in self?.activeShareIds.remove(shareId) }
         }
+    }
+
+    /// 分享扩展没能拉起主 App，或上次没投递成功的内容
+    private func handOffPendingShares() {
+        for id in ShareInboxStore.shared.listItemIds() { handleShareInboxHandoff(shareId: id) }
     }
 
     private func deliverSystemAction(_ action: NativeSystemAction) {
