@@ -21,7 +21,7 @@ export function ProjectRowMark({
         projectId={projectId}
         displayName={displayName}
         size={PROJECT_ROW_ICON_SIZE}
-        className="transition-opacity group-hover:opacity-0 motion-reduce:transition-none"
+        className="size-[calc(20*var(--ui-px))]! text-[10px]! transition-opacity group-hover:opacity-0 motion-reduce:transition-none"
       />
       <span
         data-enso="tree-chevron"

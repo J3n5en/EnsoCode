@@ -728,7 +728,7 @@ export function SkillsSettings({ revealRowId = null }: { revealRowId?: string | 
       <div className="grid min-h-0 flex-1 grid-cols-1 md:grid-cols-[300px_minmax(0,1fr)] md:overflow-hidden xl:grid-cols-[320px_minmax(0,1fr)]">
         <div
           className={cn(
-            'flex min-h-0 flex-col overflow-y-auto bg-muted/20 md:border-border/60 md:border-r',
+            'flex min-h-0 flex-col bg-muted/20 md:overflow-y-auto md:border-border/60 md:border-r',
             mobileShowDetail && 'max-md:hidden'
           )}
         >
@@ -763,7 +763,7 @@ export function SkillsSettings({ revealRowId = null }: { revealRowId?: string | 
             </nav>
           </div>
 
-          <div className="min-h-32 flex-1 overflow-y-auto px-2 py-2">
+          <div className="min-h-0 flex-1 overflow-y-auto px-2 py-2 md:min-h-32">
             {filteredSkills.length === 0 ? (
               <p className="px-2.5 py-8 text-center text-[12px] text-muted-foreground">
                 {allSkills.length === 0 ||
