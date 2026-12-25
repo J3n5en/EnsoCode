@@ -407,4 +407,89 @@ describe('SessionSupervisor memory context channel integration (A1, B4, B5)', ()
 
     await supervisor.shutdown();
   });
+
+  async function spawnWithSidecar(options: {
+    snapshot: string;
+    latest: string;
+    delta: string;
+    disabledTools?: string[];
+  }) {
+    const dir = makeTempDir();
+    mkdirSync(path.join(dir, MEMORY_SNAPSHOT_SIDECAR_DIR), { recursive: true });
+    writeFileSync(
+      sidecarPath(dir, parent.sessionId),
+      JSON.stringify({
+        snapshot: options.snapshot,
+        latestSnapshot: options.latest,
+        pendingDelta: options.delta,
+        compactedEntryId: null,
+        turnRecallEnabled: false,
+        updatedAt: '2026-12-25T09:00:00Z',
+      })
+    );
+    let onReady!: () => void;
+    let onRejected!: (error: Error) => void;
+    const ready = new Promise<void>((resolve, reject) => {
+      onReady = resolve;
+      onRejected = reject;
+    });
+    const supervisor = new SessionSupervisor({
+      emit: (event) => {
+        if (event.type === 'parent-ready') onReady();
+        if (event.type === 'parent-rejected') onRejected(new Error(JSON.stringify(event)));
+      },
+      agentDir: path.join(dir, 'agent'),
+      sessionDir: path.join(dir, 'sessions'),
+      dataDir: dir,
+    });
+    const memoryOff = options.disabledTools?.includes('memory');
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd: dir,
+      model,
+      ...(memoryOff ? {} : { systemPromptAppend: options.snapshot }),
+      ...(options.disabledTools ? { disabledTools: options.disabledTools } : {}),
+    });
+    await ready;
+    const h = mountCaptured();
+    const startTurn = async () => {
+      const systemPromptOptions: { sections?: Record<string, string> } = {};
+      h.emitInput('interactive');
+      await h.emitBeforeAgentStart({
+        type: 'before_agent_start',
+        messageType: 'user',
+        prompt: 'hi',
+        systemPromptOptions,
+      });
+      return systemPromptOptions.sections?.preset_tail;
+    };
+    return { h, startTurn, supervisor };
+  }
+
+  it('压缩后换新快照时，正文里的 $ 记号原样保留', async () => {
+    const latest = "<long_term_memory>\nUse $'..' and $& and $$ in bash\n</long_term_memory>";
+    const { h, startTurn, supervisor } = await spawnWithSidecar({
+      snapshot: '<long_term_memory>\nold\n</long_term_memory>',
+      latest,
+      delta: 'DELTA',
+    });
+    await h.emitCompact('cmp-1');
+    expect(await startTurn()).toBe(latest);
+    await supervisor.shutdown();
+  });
+
+  it('会话停用记忆后，之前存下的记忆增量不再发给模型', async () => {
+    const { h, startTurn, supervisor } = await spawnWithSidecar({
+      snapshot: 'old',
+      latest: 'new',
+      delta: 'STALE_MEMORY_DELTA',
+      disabledTools: ['memory'],
+    });
+    await startTurn();
+    const sent = JSON.stringify(h.emitContext([{ role: 'user', content: 'hi', timestamp: 1 }]));
+    expect(sent).toContain('Current local time');
+    expect(sent).not.toContain('STALE_MEMORY_DELTA');
+    await supervisor.shutdown();
+  });
 });

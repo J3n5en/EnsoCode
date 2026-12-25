@@ -11,6 +11,7 @@ vi.mock('electron', () => ({
 }));
 
 const sessionRows = vi.hoisted(() => ({
+  hidden: new Set<string>(),
   rows: [] as Array<{
     session_id: string;
     space_id: string;
@@ -23,6 +24,17 @@ const sessionRows = vi.hoisted(() => ({
 vi.mock('./memoryHost', () => ({
   getMemoryHotSnapshot: vi.fn(() => ''),
   getMemoryV2Service: () => ({
+    // 与真实服务同口径：隐身会话不可见
+    sessionFilesFor: (spaceIds: string[]) =>
+      sessionRows.rows
+        .filter((row) => spaceIds.includes(row.space_id) && !sessionRows.hidden.has(row.session_id))
+        .map((row) => ({
+          sessionId: row.session_id,
+          projectId: 'p1',
+          filePath: row.session_file,
+          rolloutSummary: row.rollout_summary,
+          updatedAt: row.updated_at,
+        })),
     getStore: () => ({
       db: {
         prepare: () => ({
@@ -69,6 +81,7 @@ function snapshotWithDocs(
 
 afterEach(() => {
   sessionRows.rows = [];
+  sessionRows.hidden.clear();
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -188,7 +201,76 @@ describe('agentHost Memory B5 frozen snapshot reuse & compaction refresh', () =>
   });
 });
 
+describe('恢复会话时的记忆增量说的是真变化', () => {
+  const doc = (relPath: string, title: string) => ({
+    relPath,
+    title,
+    abstract: title,
+    updatedAt: '2026-12-20T00:00:00Z',
+  });
+
+  function resumeWith(
+    frozen: string,
+    fresh: string,
+    docActive?: (spaceId: string, relPath: string) => boolean
+  ) {
+    const dir = makeTempDir();
+    const resumeFile = path.join(dir, 'session.jsonl');
+    writeJsonl(resumeFile, [
+      { type: 'session', id: 's', version: 3 },
+      { type: 'message', id: 'm1', parentId: null, message: { role: 'user', content: 'Hi' } },
+    ]);
+    const base = { sessionId: 's', dataDir: dir };
+    resolveSessionMemorySnapshot({ ...base, freshSnapshot: frozen });
+    return resolveSessionMemorySnapshot({ ...base, resumeFile, freshSnapshot: fresh, docActive });
+  }
+
+  it('只是被挤出热索引的笔记不报成已删除，真删掉的才报', () => {
+    const frozen = snapshotWithDocs([
+      doc('decisions/kept.md', 'Kept'),
+      doc('decisions/squeezed.md', 'Squeezed'),
+      doc('decisions/gone.md', 'Gone'),
+    ]);
+    const fresh = snapshotWithDocs([doc('decisions/kept.md', 'Kept')]);
+    const res = resumeWith(frozen, fresh, (_space, relPath) => relPath !== 'decisions/gone.md');
+    expect(res.deltaText).toContain('decisions/gone.md');
+    expect(res.deltaText).not.toContain('decisions/squeezed.md');
+  });
+
+  it('内联在快照里的 profile 正文改了，即使标题没变也要提示重读', () => {
+    const withProfile = (profileBody: string) =>
+      buildFrozenMemorySnapshot([
+        {
+          spaceId: 'global',
+          label: 'Global',
+          profileBody,
+          indexMarkdown: renderIndexMarkdown('global', [
+            { ...doc('profile.md', 'User Profile'), category: 'profile', usageCount: 1 },
+          ]),
+        },
+      ]);
+    const frozen = withProfile('### Name\nAlice');
+    const res = resumeWith(frozen, withProfile('### Name\nBob'));
+    expect(res.snapshot).toBe(frozen);
+    expect(res.deltaText).toContain('Updated:\n- `profile.md` (global): User Profile');
+    expect(resumeWith(frozen, frozen).deltaText).toBeUndefined();
+  });
+});
+
 describe('agentHost Memory B6 recent project progress', () => {
+  it('隐身会话残留的摘要不会进入其它会话的启动快照', () => {
+    const row = (session_id: string) => ({
+      session_id,
+      space_id: 'proj:p1',
+      session_file: `/tmp/${session_id}.jsonl`,
+      rollout_summary: `summary of ${session_id}`,
+      updated_at: '2026-12-25T10:00:00Z',
+    });
+    sessionRows.rows = [row('open'), row('incognito')];
+    sessionRows.hidden.add('incognito');
+    expect(readRecentProjectProgress('p1').map((e) => e.sessionId)).toEqual(['open']);
+  });
+
   it('returns top 3 recent summaries for current project, excludes self, and creates no files', () => {
     const dir = makeTempDir();
     sessionRows.rows = [

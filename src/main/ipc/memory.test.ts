@@ -365,4 +365,23 @@ describe('memory IPC (Memory v2)', () => {
     };
     expect(stats.lastDreamRun).toMatchObject({ ok: false, reason: 'no_model' });
   });
+
+  it('撤回请求的 opIndex / relPath 不合法时拒绝，不会放大成撤回整批', async () => {
+    const service = getMemoryV2Service();
+    const written = (await service.invokeTool(
+      'write',
+      { path: 'context/keep.md', title: 'Keep', content: 'Keep this note.' },
+      null
+    )) as { diffId: string };
+    for (const bad of [{ opIndex: '0' }, { opIndex: 0.5 }, { opIndex: null }, { relPath: ' ' }]) {
+      expect(
+        await invoke(IPC_CHANNELS.MEMORY_V2_UNDO_DIFF, TRUSTED, {
+          diffId: written.diffId,
+          force: true,
+          ...bad,
+        })
+      ).toMatchObject({ ok: false, restored: 0 });
+    }
+    expect(service.readDoc('global', 'context/keep.md')?.body).toBe('Keep this note.');
+  });
 });

@@ -275,7 +275,10 @@ describe('microcompactContextEdits', () => {
   });
 });
 
-function mountExtension(tools: Array<{ name: string; annotations?: object }> = []) {
+function mountExtension(
+  tools: Array<{ name: string; annotations?: object }> = [],
+  activeTools: string[] = ['transcript_read']
+) {
   const handlers = new Map<string, (event: unknown, ctx?: unknown) => unknown>();
   const extension = microcompactExtension(() => NOW) as {
     factory: (pi: never) => void;
@@ -283,6 +286,7 @@ function mountExtension(tools: Array<{ name: string; annotations?: object }> = [
   extension.factory({
     on: (name: string, handler: (event: unknown) => unknown) => handlers.set(name, handler),
     getAllTools: () => tools,
+    getActiveTools: () => activeTools,
   } as never);
   return handlers;
 }
@@ -321,6 +325,34 @@ describe('microcompactExtension', () => {
       [{ type: 'text', text: formatMicrocompactPlaceholder('read', 'ro') }],
       [{ type: 'text', text: formatMicrocompactPlaceholder('write', 'rw') }],
     ]);
+  });
+
+  it('会话没有 transcript_read（子代理、秘书、记忆已停用）时，占位不提示去调用它', () => {
+    const handlers = mountExtension([], ['read', 'bash']);
+    const messages = [
+      assistant(NOW - MICROCOMPACT_IDLE_MS - 1),
+      result('ro', 10),
+      result('rw', 10, 'bash'),
+      ...Array.from({ length: MICROCOMPACT_KEEP_RECENT }, (_, i) => result(`k${i}`, 10)),
+      user,
+    ];
+    const sent = handlers.get('context')?.({ messages }, {}) as { messages: typeof messages };
+    const expected = [
+      [{ type: 'text', text: MICROCOMPACT_PLACEHOLDER }],
+      [{ type: 'text', text: MICROCOMPACT_WRITE_PLACEHOLDER }],
+    ];
+    expect(sent.messages.slice(1, 3).map((m) => (m as { content?: unknown }).content)).toEqual(
+      expected
+    );
+    const end = handlers.get('turn_end')?.({
+      entries: [],
+      context: {
+        contextEntries: messages
+          .filter((m) => m.role === 'toolResult')
+          .map((m, i) => ({ sourceEntry: { id: `e${i}`, type: 'message' }, messages: [m] })),
+      },
+    }) as { entries: Array<{ replacement: { content: unknown } }> };
+    expect(end.entries.map((e) => e.replacement.content)).toEqual(expected);
   });
 
   it('请求前替换并在回合结束落盘，落盘后的请求保持同一替换', () => {
@@ -375,6 +407,7 @@ describe('microcompactExtension', () => {
       on: (name: string, handler: (event: unknown, ctx?: unknown) => unknown) =>
         handlers.set(name, handler),
       getAllTools: () => [],
+      getActiveTools: () => [],
     } as never);
     const messages = [
       assistant(NOW - MICROCOMPACT_IDLE_MS - 1),

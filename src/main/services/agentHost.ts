@@ -53,7 +53,6 @@ import {
   appendRecentProgressToSnapshot,
   buildFrozenMemorySnapshot,
   diffMemorySnapshots,
-  MEMORY_SNAPSHOT_SIDECAR_DIR,
   MEMORY_V2_MAX_RECENT_PROGRESS_ITEMS,
   MEMORY_V2_STANDING_PROMPT,
   type PersistedMemorySnapshotState,
@@ -206,6 +205,7 @@ import { getMcpOAuthStore } from './mcpOAuthStore';
 import { getMcpToolCatalog } from './mcpToolCatalog';
 import { getMemoryHotSnapshot, getMemoryV2Service } from './memoryHost';
 import { sessionFilesInSpaces } from './memoryV2/sessionSearch';
+import { memorySnapshotSidecarPath } from './memoryV2/snapshotSidecar';
 import { getModelDirectorySnapshot, onModelDirectoryChanged } from './modelDirectory';
 import { OAUTH_POOL_EXHAUSTED } from './oauthAccountPool';
 import {
@@ -4354,12 +4354,6 @@ function settingsRevision(state: Record<string, unknown> | undefined): number {
     hash = (hash * 31 + serialized.charCodeAt(index)) >>> 0;
   }
   return hash;
-}
-
-/** 按 sessionId 生成安全侧车文件路径（B5 冻结快照与 B4 每轮召回开关跨进程共享） */
-export function memorySnapshotSidecarPath(dataDir: string, sessionId: string): string {
-  const digest = createHash('sha256').update(sessionId, 'utf8').digest('hex').slice(0, 32);
-  return path.join(dataDir, MEMORY_SNAPSHOT_SIDECAR_DIR, `${digest}.json`);
 }
 
 export function readPersistedMemorySnapshot(

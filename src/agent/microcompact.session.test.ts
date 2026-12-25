@@ -15,8 +15,8 @@ import {
 import { Type } from 'typebox';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
-  formatMicrocompactPlaceholder,
   MICROCOMPACT_IDLE_MS,
+  MICROCOMPACT_PLACEHOLDER,
   microcompactExtension,
 } from './microcompact';
 
@@ -126,7 +126,8 @@ it('缓存冷却后的下一回合：旧读取结果在请求里换成占位，�
   skew = MICROCOMPACT_IDLE_MS + 1;
   await session.prompt('Back after lunch.');
 
-  const expectedPlaceholder = formatMicrocompactPlaceholder('read', 'r0');
+  // 这个会话没有 transcript_read，占位只提示重跑
+  const expectedPlaceholder = MICROCOMPACT_PLACEHOLDER;
   const sent = JSON.stringify(requests.at(-1)!.messages);
   expect(sent).not.toContain('OUT-f0');
   expect(sent).toContain('OUT-f1');

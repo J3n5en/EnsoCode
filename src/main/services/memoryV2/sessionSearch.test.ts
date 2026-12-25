@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { markSessionPendingDream } from './dream';
 import { openMemoryV2IndexDb } from './indexDb';
 import { MemoryV2Service } from './service';
 import {
@@ -1824,6 +1825,91 @@ describe('readSessionTranscriptWindow 工具调用恢复与 includeTools 展开'
         toolCallId: 'call_nonexistent',
       })
     ).toEqual({ found: false, sessionId: 'visible', reason: 'tool_call_not_found' });
+  });
+
+  it('多个会话有相同 toolCallId 时取发起会话自己的输出，而不是最近改过的会话', async () => {
+    const dir = makeTempDir();
+    const toolResult = (text: string) => [
+      {
+        id: 'r1',
+        type: 'message',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'call_0',
+          toolName: 'read',
+          content: [{ type: 'text', text }],
+        },
+      },
+    ];
+    const mine = path.join(dir, 'mine.jsonl');
+    const other = path.join(dir, 'other.jsonl');
+    writeJsonl(mine, toolResult('MY OUTPUT'));
+    writeJsonl(other, toolResult('OTHER SESSION OUTPUT'));
+    fs.utimesSync(mine, new Date('2026-12-01'), new Date('2026-12-01'));
+    fs.utimesSync(other, new Date('2026-12-20'), new Date('2026-12-20'));
+
+    const svc = new MemoryV2Service({
+      memoryRoot: () => path.join(dir, 'mem'),
+      sessionsDir: () => dir,
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+    try {
+      for (const [sessionId, sessionFile] of [
+        ['mine', mine],
+        ['other', other],
+      ])
+        markSessionPendingDream(svc.getStore(), { sessionId, sessionFile, spaceId: 'proj:p1' });
+      const res = await svc.invokeTool(
+        'transcript_read',
+        { toolCallId: 'call_0' },
+        { projectId: 'p1', sessionId: 'mine' }
+      );
+      expect(res).toMatchObject({
+        found: true,
+        sessionId: 'mine',
+        toolCall: { output: 'MY OUTPUT' },
+      });
+    } finally {
+      svc.close();
+    }
+  });
+
+  it('省略 sessionId 的 toolCallId 查找受读取预算约束，并说明没有查完', async () => {
+    const dir = makeTempDir();
+    const allowedFiles = ['new', 'old'].map((sessionId, i) => {
+      const filePath = path.join(dir, `${sessionId}.jsonl`);
+      writeJsonl(filePath, [
+        {
+          id: 'r1',
+          type: 'message',
+          message: {
+            role: 'toolResult',
+            toolCallId: `call_${sessionId}`,
+            content: [{ type: 'text', text: sessionId }],
+          },
+        },
+      ]);
+      const at = new Date(Date.UTC(2026, 11, 20 - i));
+      fs.utimesSync(filePath, at, at);
+      return { sessionId, projectId: 'p1', filePath };
+    });
+    const read = (toolCallId: string) =>
+      readSessionTranscriptWindow({
+        sessionsDir: dir,
+        allowedFiles,
+        toolCallId,
+        budget: { maxBytes: 1 },
+      });
+    expect(await read('call_new')).toMatchObject({ found: true, sessionId: 'new' });
+    expect(await read('call_old')).toEqual({
+      found: false,
+      sessionId: '',
+      reason: 'tool_call_not_found',
+      truncated: true,
+    });
   });
 
   it('includeTools: true 返回带工具调用摘要与脱敏 toolResult 的分页窗口，并遵守字符预算', async () => {

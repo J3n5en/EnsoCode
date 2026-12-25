@@ -223,4 +223,32 @@ describe('TurnContextReplayChannel: KV-cache stability, deduplication & compacti
     });
     expect(onPersist).not.toHaveBeenCalled();
   });
+
+  it('上一轮在发请求前中断时，暂存的时间不会带进之后的轮次', () => {
+    let now = new Date('2026-12-25T10:00:00.000Z');
+    const { extension } = createTurnContextReplayExtension({ now: () => now, timeZone: 'UTC' });
+    const h = harness(extension);
+    const start = (source: string) => {
+      h.emitInput(source);
+      h.emitBeforeAgentStart({
+        type: 'before_agent_start',
+        messageType: 'user',
+        prompt: 'x',
+        systemPromptOptions: {},
+      });
+    };
+
+    start('interactive'); // 用户立刻按了停止，没有 context 事件
+    now = new Date('2026-12-26T18:30:00.000Z');
+    start('interactive');
+    const text = userText(h.emitContext([{ role: 'user', content: 'later', timestamp: 2 }])[0]);
+    expect(text).toContain('2026-12-26T18:30:00');
+    expect(text).not.toContain('2026-12-25');
+
+    start('interactive'); // 又一次中断，随后是插件触发的轮次
+    start('extension');
+    expect(
+      userText(h.emitContext([{ role: 'user', content: 'auto nudge', timestamp: 3 }])[0])
+    ).toBe('auto nudge');
+  });
 });

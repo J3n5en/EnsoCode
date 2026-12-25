@@ -2,6 +2,7 @@ import { parseHTML } from 'linkedom';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { addToast } from '@/components/ui/toast';
 import { extractMemoryWriteDiffIdsFromMessages, SessionMemoryReceiptRow } from './MemoryReceiptRow';
 
 const openSettingsMock = vi.fn();
@@ -185,6 +186,58 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
       await Promise.resolve();
     });
     expect(undoDiffMock).toHaveBeenLastCalledWith('diff-dream', { opIndex: 1, force: true });
+  });
+
+  it('整批撤回从最后一次改动往前撤，同一篇笔记被改两次也不会误判成冲突', async () => {
+    const op = (title: string) => ({
+      op: 'update',
+      spaceId: 'proj:demo',
+      relPath: 'decisions/port.md',
+      title,
+      beforeMarkdown: 'b',
+      afterMarkdown: 'a',
+      sourceSessionIds: ['sess-current'],
+    });
+    const diff = (id: string, operations: unknown[]) => ({
+      id,
+      spaceId: 'proj:demo',
+      trigger: 'dream',
+      createdAt: '2026-12-25T09:10:00.000Z',
+      revertedAt: null,
+      revertedOpIndices: [],
+      summary: id,
+      operations,
+    });
+    diffsMock.mockResolvedValue([
+      diff('newer', [op('first'), op('second')]),
+      diff('older', [op('origin')]),
+    ]);
+    await act(async () => {
+      root!.render(<SessionMemoryReceiptRow sessionId="sess-current" />);
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-enso="memory-receipt-undo-all"]')!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(undoDiffMock.mock.calls).toEqual([
+      ['newer', { opIndex: 1 }],
+      ['newer', { opIndex: 0 }],
+      ['older', { opIndex: 0 }],
+    ]);
+  });
+
+  it('整批撤回有条目没写回去时弹出失败提示', async () => {
+    undoDiffMock.mockResolvedValue({ ok: false, restored: 0, conflicts: [], error: 'disk full' });
+    await act(async () => {
+      root!.render(<SessionMemoryReceiptRow sessionId="sess-current" />);
+    });
+    await act(async () => {
+      container.querySelector<HTMLButtonElement>('[data-enso="memory-receipt-undo-all"]')!.click();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(addToast).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error', description: 'disk full' })
+    );
   });
 
   it('extractMemoryWriteDiffIdsFromMessages parses diffId from successful memory_write toolResult parts', () => {
