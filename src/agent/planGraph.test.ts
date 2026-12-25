@@ -97,6 +97,45 @@ describe('planGraph DAG validation & security', () => {
     expect(fs.existsSync(path.join(workspaceDir, '.enso', 'plans'))).toBe(false);
   });
 
+  it('never follows a symlink out of the workspace, for the store root or for a single report', () => {
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-plan-outside-'));
+    try {
+      const input = { title: 'T', goal: 'G', blocks: [{ id: 'a', title: 'A' }] };
+      fs.symlinkSync(outside, path.join(workspaceDir, '.enso'));
+      expect(() => createPlan(workspaceDir, { ...input, planId: 'p' })).toThrowError(
+        PlanGraphError
+      );
+      expect(fs.readdirSync(outside)).toEqual([]);
+
+      fs.unlinkSync(path.join(workspaceDir, '.enso'));
+      const { planDir } = createPlan(workspaceDir, { ...input, planId: 'p' });
+      const secret = path.join(outside, 'secret.txt');
+      fs.writeFileSync(secret, 'top secret');
+      const report = path.join(planDir, 'blocks', 'a.md');
+      fs.unlinkSync(report);
+      fs.symlinkSync(secret, report);
+      claimBlock(workspaceDir, 'p', 'a', 'me');
+      expect(() => submitBlock(workspaceDir, 'p', 'a', { report: 'done' })).toThrowError(
+        PlanGraphError
+      );
+      expect(() => readBlockReport(workspaceDir, 'p', 'a')).toThrowError(PlanGraphError);
+      expect(fs.readFileSync(secret, 'utf8')).toBe('top secret');
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true });
+    }
+  });
+
+  it('works when the workspace itself is reached through a symlink', () => {
+    const link = `${workspaceDir}-link`;
+    fs.symlinkSync(workspaceDir, link);
+    try {
+      createPlan(link, { planId: 'p', title: 'T', goal: 'G', blocks: [{ id: 'a', title: 'A' }] });
+      expect(loadPlan(workspaceDir, 'p').manifest.planId).toBe('p');
+    } finally {
+      fs.unlinkSync(link);
+    }
+  });
+
   it('rejects duplicate block IDs and duplicate plan IDs', () => {
     expect(() =>
       createPlan(workspaceDir, {

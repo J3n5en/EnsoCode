@@ -270,6 +270,44 @@ describe('schedule distillation & draft persistence', () => {
     );
   });
 
+  it('refuses to save through a linked .agents or .enso folder that leads out of the workspace', () => {
+    const outside = path.join(tmpDir, 'elsewhere');
+    fs.mkdirSync(outside, { recursive: true });
+    fs.mkdirSync(workspaceDir, { recursive: true });
+    for (const name of ['.agents', '.enso']) {
+      fs.rmSync(path.join(workspaceDir, name), { recursive: true, force: true });
+      fs.symlinkSync(outside, path.join(workspaceDir, name));
+    }
+    const base = {
+      name: 'nightly-check',
+      intent: 'Check the build every night and write a report',
+      materials: [{ kind: 'snippet' as const, source: 'note', content: 'Run the build' }],
+      schedule: { cron: '0 2 * * *' },
+    };
+    for (const target of ['skill', 'workflow', 'schedule'] as const) {
+      expect(() =>
+        saveDistilledAsset(distillAsset({ ...base, target }), { workspaceDir })
+      ).toThrowError(AssetDistillerError);
+    }
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
+  it.each([
+    { cron: '99 99 * * *' },
+    { cron: '*/0 * * * *' },
+    { interval: 'daily 25:00' },
+    { interval: 'weekdays 09:75' },
+  ])('blocks a schedule that can never fire: %o', (schedule) => {
+    const asset = distillAsset({
+      target: 'schedule',
+      name: 'nightly-check',
+      intent: 'Check the build every night and write a report',
+      materials: [{ kind: 'snippet', source: 'note', content: 'Run the build' }],
+      schedule,
+    });
+    expect(asset.readyToSave).toBe(false);
+  });
+
   it('rejects invalid cron expressions as blocking gaps', () => {
     const bad = distillAsset({
       target: 'schedule',

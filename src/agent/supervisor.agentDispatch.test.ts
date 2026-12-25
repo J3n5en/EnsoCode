@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ModelRuntime, ToolDefinition } from '@earendil-works/pi-coding-agent';
@@ -1382,6 +1382,107 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
     await settleUntil(() => events.some((event) => event.type === 'approval-request'));
     const request = events.find((event) => event.type === 'approval-request');
     expect(request).toMatchObject({ request: { tool: 'mcp__notes__read', kind: 'mcp' } });
+    await supervisor.shutdown();
+  });
+
+  it('plan_graph 与 distill_asset 写盘走写文件审批，只读操作不打扰', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const cwd = mkdtempSync(path.join(tmpdir(), 'enso-dispatch-assets-'));
+    // scope=personal 写家目录：测试里换成临时目录，审批失守时也不会碰到真实的 ~/.agents
+    vi.stubEnv('HOME', mkdtempSync(path.join(tmpdir(), 'enso-dispatch-assets-home-')));
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-dispatch-assets-sessions-')),
+    });
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd,
+      model,
+      approvalMode: 'supervised',
+    });
+    await waitFor(events, 'parent-ready');
+    const { customTools } = mocks.createAgentSession.mock.calls.at(-1)?.[0] as {
+      customTools: Array<ToolDefinition>;
+    };
+    const run = (name: string, params: unknown) =>
+      customTools
+        .find((tool) => tool.name === name)!
+        .execute(`${name}-1`, params as never, undefined, undefined, { cwd } as never);
+    const asset = {
+      target: 'skill',
+      name: 'release-audit',
+      intent: 'Audit a release and write a report',
+      materials: [{ kind: 'snippet', source: 'note', content: 'Check the tag' }],
+    };
+
+    await run('plan_graph', { action: 'list' });
+    await run('distill_asset', asset);
+    expect(events.some((event) => event.type === 'approval-request')).toBe(false);
+
+    const denied: Array<[string, unknown, string]> = [
+      ['distill_asset', { ...asset, save: true }, '.agents/skills/release-audit/SKILL.md'],
+      [
+        'distill_asset',
+        { ...asset, save: true, scope: 'personal' },
+        '~/.agents/skills/release-audit/SKILL.md',
+      ],
+      [
+        'plan_graph',
+        {
+          action: 'create',
+          plan_id: 'p',
+          title: 'T',
+          goal: 'G',
+          blocks: [{ id: 'a', title: 'A' }],
+        },
+        '.enso/plans/p',
+      ],
+    ];
+    for (const [name, params, target] of denied) {
+      events.length = 0;
+      const pending = run(name, params);
+      const outcome = expect(pending).rejects.toThrow('denied');
+      await settleUntil(() => events.some((event) => event.type === 'approval-request'));
+      const request = events.find((event) => event.type === 'approval-request');
+      if (request?.type !== 'approval-request') throw new Error('expected approval');
+      expect(request.request).toMatchObject({ tool: name, kind: 'file-write', summary: target });
+      supervisor.handleCommand({
+        type: 'approval-respond',
+        identity: parent,
+        requestId: request.request.requestId,
+        decision: 'deny',
+      });
+      await outcome;
+    }
+    expect(readdirSync(cwd)).toEqual([]);
+    vi.unstubAllEnvs();
+    await supervisor.shutdown();
+  });
+
+  it('关掉写工作区的会话拿不到会写工作区的 plan_graph 与 distill_asset', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-dispatch-readonly-')),
+    });
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: parent,
+      cwd: '/workspace',
+      model,
+      disabledTools: ['workspace_write'],
+    });
+    await waitFor(events, 'parent-ready');
+    const { customTools } = mocks.createAgentSession.mock.calls.at(-1)?.[0] as {
+      customTools: Array<ToolDefinition>;
+    };
+    const names = customTools.map((tool) => tool.name);
+    expect(names).not.toContain('write');
+    expect(names).not.toContain('plan_graph');
+    expect(names).not.toContain('distill_asset');
     await supervisor.shutdown();
   });
 
