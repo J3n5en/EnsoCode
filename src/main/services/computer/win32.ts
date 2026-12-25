@@ -215,7 +215,7 @@ export class WindowsDesktopBackend implements DesktopBackend {
       ...known,
       ...(known.length > 0 ? byProcess.map(({ app }) => ({ app, title: '' })) : byProcess),
     ];
-    if (!owners.some((owner) => owner.app)) {
+    if (owners.length === 0) {
       throw new ComputerError(
         'app-unknown',
         `Cannot identify the app that owns ${ref}; computer will not write to it.`
@@ -285,7 +285,7 @@ export class WindowsDesktopBackend implements DesktopBackend {
     if ((opts?.delivery ?? 'background') === 'background') {
       throw new BackgroundUnavailableError('Windows typing cannot run in background');
     }
-    const native = await this.inputNative();
+    const native = await this.requireNative();
     const window =
       target !== 'desktop' ? (await this.windows()).find((item) => item.id === target) : undefined;
     const targetPid = window?.pid;
@@ -293,6 +293,8 @@ export class WindowsDesktopBackend implements DesktopBackend {
       text.length > 0
         ? await this.probeFocusedForTyping(native, targetPid ?? 1)
         : { axAvailable: true, element: null };
+    // 探测可能等上几秒，期间会弹出别的窗口：放到发送前最后一步判断
+    await this.inputNative();
     await native.typeText(text);
     if (text.length > 0) {
       await new Promise((resolve) => setTimeout(resolve, 50));
