@@ -16,6 +16,7 @@ import {
   type RemoteScreenControllerDeps,
   type RemoteScreenSink,
 } from './remoteScreenController';
+import { createWindowFitManager, type WindowFitLedger } from './remoteScreenWindowFit';
 
 function makeFakeBackend() {
   const calls: Array<{ method: string; args: unknown[] }> = [];
@@ -969,5 +970,279 @@ describe('RemoteScreenController', () => {
     expect(blockedRes.ok).toBe(false);
     expect(vi.mocked(h.backend.clipboardWrite).mock.calls.length).toBe(writeCallsBefore);
     expect(h.calls.filter((c) => c.method === 'keyChord')).toHaveLength(keyChordsBefore);
+  });
+
+  it('fits a window to mobile aspect ratio, refreshes session rect, and auto-restores on switchSource and stop', async () => {
+    let ledger: WindowFitLedger | null = null;
+    const setBounds = vi.fn(async () => undefined);
+    const zoomChords: string[][] = [];
+    const windowFitManager = createWindowFitManager({
+      platform: 'darwin',
+      getWindowBounds: async () => ({ x: 100, y: 200, width: 1000, height: 600 }),
+      setWindowBounds: setBounds,
+      sendZoomChord: async (_target, keys) => {
+        zoomChords.push(keys);
+      },
+      readLedger: () => ledger,
+      writeLedger: (l) => {
+        ledger = structuredClone(l);
+      },
+      deleteLedger: () => {
+        ledger = null;
+      },
+    });
+
+    const h = makeHarness({ windowFitManager });
+    const started = await h.controller.start(
+      11,
+      { ...DEFAULT_START, sourceId: 'window:101' },
+      h.sink
+    );
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const fitted = await h.controller.fitWindow(11, started.sessionId, {
+      sourceId: 'window:101',
+      aspectWidth: 9,
+      aspectHeight: 19.5,
+      zoomSteps: 2,
+    });
+    expect(fitted.ok).toBe(true);
+    if (!fitted.ok) return;
+    expect(fitted.sourceId).toBe('window:101');
+    expect(fitted.zoomSteps).toBe(2);
+    expect(fitted.width).toBe(486);
+    expect(fitted.height).toBe(1052);
+    expect(zoomChords).toEqual([
+      ['cmd', '='],
+      ['cmd', '='],
+    ]);
+
+    // Input move uses the refreshed fitted rect immediately (x: 717, y: 28, w: 486, h: 1052)
+    await h.controller.input(11, started.sessionId, { kind: 'move', fx: 0, fy: 0 });
+    expect(h.calls.at(-1)).toEqual({
+      method: 'move',
+      args: ['101', 717, 28, { delivery: 'foreground' }],
+    });
+
+    // Switching source away from fitted window automatically restores it
+    const switched = await h.controller.switchSource(11, started.sessionId, 'display:1');
+    expect(switched.ok).toBe(true);
+    expect(windowFitManager.hasFittedWindows()).toBe(false);
+    expect(zoomChords.slice(-2)).toEqual([
+      ['cmd', '-'],
+      ['cmd', '-'],
+    ]);
+    expect(setBounds).toHaveBeenLastCalledWith(expect.objectContaining({ windowId: '101' }), {
+      x: 100,
+      y: 200,
+      width: 1000,
+      height: 600,
+    });
+
+    // Fit again then stop session -> teardownActive restores automatically
+    await h.controller.switchSource(11, started.sessionId, 'window:101');
+    const fittedAgain = await h.controller.fitWindow(11, started.sessionId, {
+      sourceId: 'window:101',
+      aspectWidth: 9,
+      aspectHeight: 16,
+      zoomSteps: 1,
+    });
+    expect(fittedAgain.ok).toBe(true);
+    expect(windowFitManager.hasFittedWindows()).toBe(true);
+
+    h.controller.stop(11, started.sessionId);
+    await vi.waitFor(() => {
+      expect(windowFitManager.hasFittedWindows()).toBe(false);
+    });
+    expect(ledger).toBeNull();
+  });
+
+  it('refuses fitWindow and closeWindow on EnsoCode or sensitive apps and clears fit ledger on graceful close', async () => {
+    let ledger: WindowFitLedger | null = null;
+    const windowFitManager = createWindowFitManager({
+      platform: 'darwin',
+      getWindowBounds: async () => ({ x: 100, y: 200, width: 1000, height: 600 }),
+      setWindowBounds: async () => undefined,
+      sendZoomChord: async () => undefined,
+      readLedger: () => ledger,
+      writeLedger: (l) => {
+        ledger = structuredClone(l);
+      },
+      deleteLedger: () => {
+        ledger = null;
+      },
+    });
+    const closeDesktopWindow = vi.fn(async () => ({ ok: true as const }));
+    const h = makeHarness({ windowFitManager, closeDesktopWindow });
+
+    vi.mocked(h.backend.windows).mockResolvedValue([
+      {
+        id: '101',
+        app: 'Code',
+        title: 'Project',
+        pid: 42,
+        x: 100,
+        y: 200,
+        width: 1000,
+        height: 600,
+        focused: true,
+      },
+      {
+        id: '103',
+        app: 'EnsoCode',
+        title: 'Main',
+        pid: process.pid,
+        x: 0,
+        y: 0,
+        width: 1200,
+        height: 800,
+      },
+      {
+        id: '104',
+        app: '1Password',
+        title: 'Vault',
+        pid: 88,
+        x: 50,
+        y: 50,
+        width: 600,
+        height: 500,
+      },
+    ]);
+
+    const started = await h.controller.start(12, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    // EnsoCode & 1Password refused for both fitWindow and closeWindow
+    expect(
+      (
+        await h.controller.fitWindow(12, started.sessionId, {
+          sourceId: 'window:103',
+          aspectWidth: 9,
+          aspectHeight: 16,
+          zoomSteps: 0,
+        })
+      ).ok
+    ).toBe(false);
+    expect(
+      (
+        await h.controller.fitWindow(12, started.sessionId, {
+          sourceId: 'window:104',
+          aspectWidth: 9,
+          aspectHeight: 16,
+          zoomSteps: 0,
+        })
+      ).ok
+    ).toBe(false);
+    expect((await h.controller.closeWindow(12, started.sessionId, 'window:103')).ok).toBe(false);
+    expect((await h.controller.closeWindow(12, started.sessionId, 'window:104')).ok).toBe(false);
+    expect(closeDesktopWindow).not.toHaveBeenCalled();
+
+    // Fit window 101 then close it -> ledger entry is cleared cleanly
+    const fitRes = await h.controller.fitWindow(12, started.sessionId, {
+      sourceId: 'window:101',
+      aspectWidth: 9,
+      aspectHeight: 16,
+      zoomSteps: 1,
+    });
+    expect(fitRes.ok).toBe(true);
+    expect(windowFitManager.hasFittedWindows()).toBe(true);
+
+    const closeRes = await h.controller.closeWindow(12, started.sessionId, 'window:101');
+    expect(closeRes).toEqual({ ok: true });
+    expect(closeDesktopWindow).toHaveBeenCalledWith('Code', 'Project', 'darwin', { targetPid: 42 });
+    expect(windowFitManager.hasFittedWindows()).toBe(false);
+    expect(ledger).toBeNull();
+  });
+
+  it('lists merged installed + running apps, launches allowed apps, and blocks sensitive targets', async () => {
+    const h = makeHarness({
+      listInstalledApps: async () => [
+        { name: 'Safari', path: '/Applications/Safari.app' },
+        { name: 'Code', path: '/Applications/Visual Studio Code.app' },
+      ],
+    });
+
+    const appsRes = await h.controller.listApps(1);
+    expect(appsRes).toEqual({
+      ok: true,
+      apps: [
+        { name: 'Code', path: '/Applications/Visual Studio Code.app', running: true },
+        { name: 'Safari', path: '/Applications/Safari.app' },
+        { name: 'Tiny', path: '', running: true },
+      ],
+    });
+
+    const launched = await h.controller.launchApp(1, 'Safari');
+    expect(launched).toEqual({ ok: true });
+    expect(h.backend.launchApp).toHaveBeenCalledWith('Safari');
+
+    const blockedLaunch = await h.controller.launchApp(1, '1Password');
+    expect(blockedLaunch.ok).toBe(false);
+    expect(h.backend.launchApp).not.toHaveBeenCalledWith('1Password');
+
+    const blockedKeychain = await h.controller.launchApp(1, 'Keychain Access');
+    expect(blockedKeychain.ok).toBe(false);
+
+    // Disabled gate blocks listApps & launchApp
+    h.setEnabled(false);
+    expect((await h.controller.listApps(1)).ok).toBe(false);
+    expect((await h.controller.launchApp(1, 'Safari')).ok).toBe(false);
+  });
+
+  it('restores windows explicitly via restoreWindows and recovers leftover ledger on startup', async () => {
+    const setBounds = vi.fn(async () => undefined);
+    let ledger: WindowFitLedger | null = {
+      version: 1,
+      entries: {
+        '101': {
+          windowId: '101',
+          app: 'Code',
+          title: 'EnsoCode',
+          pid: 42,
+          originalRect: { x: 100, y: 200, width: 1000, height: 600 },
+          fittedRect: { x: 700, y: 28, width: 486, height: 1052 },
+          zoomSteps: 1,
+          updatedAt: 1000,
+        },
+      },
+    };
+    const windowFitManager = createWindowFitManager({
+      platform: 'darwin',
+      getWindowBounds: async () => ({ x: 100, y: 200, width: 1000, height: 600 }),
+      setWindowBounds: setBounds,
+      sendZoomChord: async () => undefined,
+      readLedger: () => ledger,
+      writeLedger: (l) => {
+        ledger = structuredClone(l);
+      },
+      deleteLedger: () => {
+        ledger = null;
+      },
+    });
+    const h = makeHarness({ windowFitManager });
+
+    const recovered = await h.controller.recoverFittedWindows();
+    expect(recovered).toEqual({ restored: ['101'], failed: [] });
+    expect(ledger).toBeNull();
+
+    const started = await h.controller.start(
+      15,
+      { ...DEFAULT_START, sourceId: 'window:101' },
+      h.sink
+    );
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    await h.controller.fitWindow(15, started.sessionId, {
+      sourceId: 'window:101',
+      aspectWidth: 9,
+      aspectHeight: 16,
+      zoomSteps: 1,
+    });
+    const restored = await h.controller.restoreWindows(15, started.sessionId);
+    expect(restored).toEqual({ ok: true });
+    expect(windowFitManager.hasFittedWindows()).toBe(false);
   });
 });
