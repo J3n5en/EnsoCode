@@ -12,12 +12,37 @@ export interface BackgroundCompaction {
 
 export const MIN_BACKGROUND_COMPACTION_RATIO = 0.5;
 export const MAX_BACKGROUND_COMPACTION_RATIO = 0.9;
+/** 输出预留上限（32k tokens），避免超大 maxOutput 模型把触发阈值压得过低 */
+export const MAX_COMPACTION_OUTPUT_RESERVE = 32_768;
+export const DEFAULT_COMPACTION_OUTPUT_RESERVE = 16_384;
 
 export const DEFAULT_BACKGROUND_COMPACTION: BackgroundCompaction = {
   enabled: false,
   ratio: 0.65,
   claudeNative: false,
 };
+
+/**
+ * 计算上下文压缩触发阈值：min(window * ratio, window - min(outputReserve, 32k))。
+ * 在大窗口模型上按比例触发，在小窗口模型上由输出预留兜底，且输出预留封顶 32k。
+ */
+export function computeCompactionThreshold(
+  contextWindow: number,
+  ratio: number,
+  outputReserve: number = DEFAULT_COMPACTION_OUTPUT_RESERVE
+): number {
+  if (!Number.isFinite(contextWindow) || contextWindow <= 0) return 0;
+  const clampedRatio = Number.isFinite(ratio) ? Math.min(1, Math.max(0.1, ratio)) : 0.85;
+  const rawReserve =
+    Number.isFinite(outputReserve) && outputReserve >= 0
+      ? outputReserve
+      : DEFAULT_COMPACTION_OUTPUT_RESERVE;
+  const cappedReserve = Math.min(rawReserve, MAX_COMPACTION_OUTPUT_RESERVE);
+  return Math.max(
+    0,
+    Math.floor(Math.min(contextWindow * clampedRatio, contextWindow - cappedReserve))
+  );
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);

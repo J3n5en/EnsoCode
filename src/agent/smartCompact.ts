@@ -27,6 +27,7 @@ export function parseSmartCompactSummaryRef(
 type SmartCompactRoute = {
   summaryModel?: SpawnModelConfig | null;
   mode?: 'auto' | 'fast' | 'balanced' | 'thorough';
+  artifactStore?: EnsoCompactOptions['artifactStore'];
 } | null;
 
 /** 压缩处理器读的选项：共用的那份优先，否则按装载时的路线 */
@@ -40,6 +41,7 @@ export function smartCompactOptions(
       summaryModel: route?.summaryModel
         ? parseSmartCompactSummaryRef(formatSmartCompactSummaryModel(route.summaryModel))
         : undefined,
+      ...(route?.artifactStore ? { artifactStore: route.artifactStore } : {}),
     }
   );
 }

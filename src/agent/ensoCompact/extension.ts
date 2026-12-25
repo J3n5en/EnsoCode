@@ -5,6 +5,11 @@ import type {
 } from '@earendil-works/pi-coding-agent';
 import { AGY_API_ID, AGY_PROVIDER_ID } from '@shared/agy/constants';
 import { CURSOR_SDK_API_ID } from '@shared/cursorSdk/constants';
+import {
+  appendArchivePointer,
+  archivePreCompactionTranscript,
+  getPreparedContinuity,
+} from '../compactContinuity';
 import { directModelFor } from '../virtualModels';
 import {
   DEFAULT_CONTEXT_WINDOW,
@@ -230,9 +235,28 @@ export function createEnsoCompactHandler(
       return;
     }
     const { facts, transcript, chunks } = prepared;
+    // 若外层 compactContinuityExtension 已提前归档则直接复用 URI；独立调用时按 options.artifactStore 归档
+    const prePrepared = getPreparedContinuity(event.preparation as object);
+    const resolvedStore =
+      typeof options.artifactStore === 'function' ? options.artifactStore() : options.artifactStore;
+    const rawPreCompact = prePrepared
+      ? undefined
+      : [
+          ...messagesToSummarize(preparation.messagesToSummarize, branch, mode),
+          ...normalizeMessages(extra),
+        ];
+    const archiveUri =
+      prePrepared?.archiveUri ??
+      (rawPreCompact && resolvedStore
+        ? archivePreCompactionTranscript(rawPreCompact, resolvedStore).uri
+        : undefined);
+    const sourceText = prePrepared?.sourceText ?? transcript;
     const finish = (drafted: string) => ({
       compaction: {
-        summary: patchCompactSummary(drafted, facts, evicted),
+        summary: appendArchivePointer(
+          patchCompactSummary(drafted, facts, evicted, { sourceText }),
+          archiveUri
+        ),
         firstKeptEntryId: keptId,
         tokensBefore,
       },
