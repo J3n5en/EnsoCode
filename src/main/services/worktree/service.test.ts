@@ -14,13 +14,16 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setGitExecutablePath } from '../../../shared/gitExecutable';
 import {
+  clearSquashMergeCache,
   collectWorktreeStatuses,
   createSessionWorktree,
   deleteUntouchedSessionBranch,
+  isSquashMerged,
   probeDispatchBase,
   rebuildSessionWorktree,
   removeSessionWorktree,
   repoIsClean,
+  SquashMergeCache,
   worktreeStatus,
 } from './service';
 import { worktreeTrash } from './trash';
@@ -58,6 +61,7 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  clearSquashMergeCache();
   repo = mkdtempSync(join(tmpdir(), 'enso-wt-repo-'));
   rmSync(repo, { recursive: true, force: true });
   cpSync(templateRepo, repo, { recursive: true });
@@ -315,6 +319,187 @@ describe('worktreeStatus', () => {
       const startedAt = Date.now();
       await expect(worktreeStatus(record, { timeoutMs: 300 })).rejects.toThrow(/timed out/i);
       expect(Date.now() - startedAt).toBeLessThan(5_000);
+    });
+  });
+
+  describe('squash-merge 检测与 (head, base) 缓存', () => {
+    it('分支被 squash-merge 进 base 后（即使 base 前后有其他提交）ahead 归零；新增未合并提交后恢复 > 0', async () => {
+      const record = await createSessionWorktree({
+        repoPath: repo,
+        conversationId: 'c-squash',
+        projectId: 'p1',
+        root,
+      });
+      writeFileSync(join(record.path, 'feat.txt'), 'part1\n');
+      runGit(record.path, 'add', '.');
+      runGit(record.path, 'commit', '-q', '-m', 'feat 1');
+      writeFileSync(join(record.path, 'feat.txt'), 'part1\npart2\n');
+      runGit(record.path, 'add', '.');
+      runGit(record.path, 'commit', '-q', '-m', 'feat 2');
+
+      // 合并前：领先 2 个提交
+      expect(await worktreeStatus(record)).toEqual({ exists: true, dirty: false, ahead: 2 });
+
+      // main 先有一个无关提交，再 squash-merge 该分支，再跟一个无关提交
+      writeFileSync(join(repo, 'other-before.txt'), 'before\n');
+      runGit(repo, 'add', '.');
+      runGit(repo, 'commit', '-q', '-m', 'other before');
+      runGit(repo, 'merge', '--squash', record.branch);
+      runGit(repo, 'commit', '-q', '-m', 'squash feat');
+      writeFileSync(join(repo, 'other-after.txt'), 'after\n');
+      runGit(repo, 'add', '.');
+      runGit(repo, 'commit', '-q', '-m', 'other after');
+
+      // rev-list 仍然 > 0，但 merge-tree 判定树相等 → ahead 归零
+      expect(Number.parseInt(runGit(record.path, 'rev-list', '--count', 'main..HEAD'), 10)).toBe(2);
+      expect(await worktreeStatus(record)).toEqual({ exists: true, dirty: false, ahead: 0 });
+
+      // squash-merge 后 worktree 存在未提交改动时，dirty 仍为 true、ahead 仍为 0
+      writeFileSync(join(record.path, 'untracked.txt'), 'wip\n');
+      expect(await worktreeStatus(record)).toEqual({ exists: true, dirty: true, ahead: 0 });
+      rmSync(join(record.path, 'untracked.txt'));
+
+      // squash-merge 后再追加新提交 → headSha 变化，重新检出未合并提交
+      writeFileSync(join(record.path, 'follow-up.txt'), 'new\n');
+      runGit(record.path, 'add', '.');
+      runGit(record.path, 'commit', '-q', '-m', 'follow up');
+      expect(await worktreeStatus(record)).toEqual({ exists: true, dirty: false, ahead: 3 });
+    });
+
+    it('与 base 有冲突的未合并分支保持 ahead > 0', async () => {
+      const record = await createSessionWorktree({
+        repoPath: repo,
+        conversationId: 'c-conflict',
+        projectId: 'p1',
+        root,
+      });
+      writeFileSync(join(record.path, 'a.txt'), 'branch-change\n');
+      runGit(record.path, 'add', '.');
+      runGit(record.path, 'commit', '-q', '-m', 'branch change');
+      writeFileSync(join(repo, 'a.txt'), 'main-change\n');
+      runGit(repo, 'add', '.');
+      runGit(repo, 'commit', '-q', '-m', 'main change');
+
+      expect(await worktreeStatus(record)).toEqual({ exists: true, dirty: false, ahead: 1 });
+    });
+
+    it('命中 (headSha, baseSha) 缓存时不再重复执行 git merge-tree；head 或 base 变化才重新计算', async () => {
+      const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+      const wrapDir = mkdtempSync(join(tmpdir(), 'enso-wt-gitwrap-'));
+      const logFile = join(wrapDir, 'merge-tree.log');
+      const wrapper = join(wrapDir, 'git');
+      writeFileSync(
+        wrapper,
+        `#!/bin/sh\nif [ "$1" = "merge-tree" ]; then echo "$*" >> "${logFile}"; fi\nexec "${realGit}" "$@"\n`
+      );
+      chmodSync(wrapper, 0o755);
+
+      const countMergeTreeCalls = () =>
+        existsSync(logFile)
+          ? readFileSync(logFile, 'utf8')
+              .split('\n')
+              .filter((line) => line.trim().length > 0).length
+          : 0;
+
+      try {
+        const record = await createSessionWorktree({
+          repoPath: repo,
+          conversationId: 'c-cache',
+          projectId: 'p1',
+          root,
+        });
+        writeFileSync(join(record.path, 'feat.txt'), 'v1\n');
+        runGit(record.path, 'add', '.');
+        runGit(record.path, 'commit', '-q', '-m', 'feat');
+        runGit(repo, 'merge', '--squash', record.branch);
+        runGit(repo, 'commit', '-q', '-m', 'squash feat');
+
+        setGitExecutablePath(wrapper);
+
+        // 连续三次查询同一 (headSha, baseSha)：merge-tree 只调用 1 次
+        expect(await worktreeStatus(record)).toEqual({ exists: true, dirty: false, ahead: 0 });
+        expect(await worktreeStatus(record)).toEqual({ exists: true, dirty: false, ahead: 0 });
+        expect(await worktreeStatus(record)).toEqual({ exists: true, dirty: false, ahead: 0 });
+        expect(countMergeTreeCalls()).toBe(1);
+
+        // head 变化（追加新提交）：触发第 2 次 merge-tree，且再次刷新命中缓存
+        writeFileSync(join(record.path, 'extra.txt'), 'v2\n');
+        runGit(record.path, 'add', '.');
+        runGit(record.path, 'commit', '-q', '-m', 'extra');
+        expect(await worktreeStatus(record)).toEqual({ exists: true, dirty: false, ahead: 2 });
+        expect(await worktreeStatus(record)).toEqual({ exists: true, dirty: false, ahead: 2 });
+        expect(countMergeTreeCalls()).toBe(2);
+
+        // base 变化（main 前进）：触发第 3 次 merge-tree
+        writeFileSync(join(repo, 'main-extra.txt'), 'm\n');
+        runGit(repo, 'add', '.');
+        runGit(repo, 'commit', '-q', '-m', 'main extra');
+        expect(await worktreeStatus(record)).toEqual({ exists: true, dirty: false, ahead: 2 });
+        expect(countMergeTreeCalls()).toBe(3);
+      } finally {
+        setGitExecutablePath('');
+        rmSync(wrapDir, { recursive: true, force: true });
+      }
+    });
+
+    it('merge-tree 太慢超时：照常报未提交与领先提交数，不把整条状态变成未知', async () => {
+      const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
+      const wrapDir = mkdtempSync(join(tmpdir(), 'enso-wt-slowmerge-'));
+      const wrapper = join(wrapDir, 'git');
+      writeFileSync(
+        wrapper,
+        `#!/bin/sh\nif [ "$1" = "merge-tree" ]; then exec sleep 30; fi\nexec "${realGit}" "$@"\n`
+      );
+      chmodSync(wrapper, 0o755);
+      try {
+        const record = await createSessionWorktree({
+          repoPath: repo,
+          conversationId: 'c-slow-merge',
+          projectId: 'p1',
+          root,
+        });
+        writeFileSync(join(record.path, 'feat.txt'), 'v1\n');
+        runGit(record.path, 'add', '.');
+        runGit(record.path, 'commit', '-q', '-m', 'feat');
+        writeFileSync(join(record.path, 'wip.txt'), 'wip\n');
+        setGitExecutablePath(wrapper);
+        expect(await worktreeStatus(record, { timeoutMs: 1_500 })).toEqual({
+          exists: true,
+          dirty: true,
+          ahead: 1,
+        });
+      } finally {
+        setGitExecutablePath('');
+        rmSync(wrapDir, { recursive: true, force: true });
+      }
+    });
+
+    it('SquashMergeCache 按有界 LRU 淘汰最久未用条目，isSquashMerged 命中缓存不调用 runGit', async () => {
+      const cache = new SquashMergeCache(2);
+      const runner = vi.fn(async () => 'tree-base');
+
+      expect(await isSquashMerged(repo, 'h1', 'b1', 'tree-base', { cache, runGit: runner })).toBe(
+        true
+      );
+      // 同一对 (h1, b1) 再次查询命中缓存
+      expect(await isSquashMerged(repo, 'h1', 'b1', 'tree-base', { cache, runGit: runner })).toBe(
+        true
+      );
+      expect(runner).toHaveBeenCalledTimes(1);
+
+      // 写入第 2 条 (h2, b1)，访问 (h1, b1) 使其变热，再写入第 3 条 (h3, b1) 淘汰 (h2, b1)
+      expect(await isSquashMerged(repo, 'h2', 'b1', 'tree-other', { cache, runGit: runner })).toBe(
+        false
+      );
+      expect(cache.get('h1', 'b1')).toBe(true);
+      expect(await isSquashMerged(repo, 'h3', 'b1', 'tree-base', { cache, runGit: runner })).toBe(
+        true
+      );
+      expect(cache.size).toBe(2);
+      expect(cache.get('h2', 'b1')).toBeUndefined();
+      expect(cache.get('h1', 'b1')).toBe(true);
+      expect(cache.get('h3', 'b1')).toBe(true);
+      expect(runner).toHaveBeenCalledTimes(3);
     });
   });
 });

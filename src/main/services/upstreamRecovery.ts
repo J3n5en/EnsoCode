@@ -2,8 +2,7 @@ import {
   nextUpstreamRetryAt,
   type ProviderHealthSnapshot,
   parseGoalUpstreamRetry,
-  QUOTA_MAX_WINDOW_MS,
-  TRANSIENT_MAX_WINDOW_MS,
+  QUOTA_RESET_BUFFER_MS,
   type UpstreamErrorKind,
 } from '@shared/upstreamRecovery';
 
@@ -34,6 +33,8 @@ export interface ReportFailureInput {
   /** 如果会话行已有持久化状态（如恢复探针再次失败），可显式传入沿用 */
   since?: number;
   previousAttempt?: number;
+  /** 重启重登记：上次已排好的重试时刻，还没到就沿用，不重新计时 */
+  scheduledAt?: number;
 }
 
 export type ReportFailureResult =
@@ -66,6 +67,11 @@ interface ProviderBucket {
 const DEFAULT_WAKE_CONCURRENCY = 2;
 const DEFAULT_WAKE_BASE_JITTER_MS = 1_500;
 const DEFAULT_WAKE_STAGGER_MS = 3_000;
+/**
+ * 单次定时上限。延时超过 2^31-1 毫秒（约 24.8 天）时 Node 按 1 毫秒触发，长等待会空转；
+ * 系统睡眠期间定时器也不走。分段醒来按墙钟重算剩余时间，两者都不会出错。
+ */
+const MAX_TIMER_DELAY_MS = 15 * 60_000;
 
 /**
  * 按 provider 维度的上游健康闸门（纯状态机，无定时器）：
@@ -100,7 +106,7 @@ export class UpstreamHealthGate {
       bucket.state = 'degraded';
     }
 
-    const nextAt = nextUpstreamRetryAt({
+    const computedAt = nextUpstreamRetryAt({
       kind: input.errorKind,
       attempt,
       since,
@@ -108,11 +114,15 @@ export class UpstreamHealthGate {
       ...(resetAt !== undefined ? { resetAt } : {}),
     });
 
-    if (nextAt === null) {
+    if (computedAt === null) {
       this.waiters.delete(input.id);
       this.pruneEmptyProvider(input.provider);
       return { action: 'exhausted', attempt, since };
     }
+    const nextAt =
+      input.scheduledAt !== undefined && input.scheduledAt > now
+        ? Math.min(input.scheduledAt, computedAt)
+        : computedAt;
 
     const waiter: RecoveryWaiter = {
       id: input.id,
@@ -153,9 +163,21 @@ export class UpstreamHealthGate {
     if (remaining.length === 0) return;
     if (!hadDegraded && remaining.every((w) => w.recovering)) return;
 
+    // 限额常按模型算：别的会话跑通不代表这一条的配额提前恢复，重置时间没到的仍等到那时
+    const dueNow: RecoveryWaiter[] = [];
+    for (const waiter of remaining) {
+      if (waiter.errorKind !== 'quota' || waiter.resetAt === undefined || waiter.resetAt <= now) {
+        dueNow.push(waiter);
+        continue;
+      }
+      waiter.probing = false;
+      waiter.recovering = true;
+      waiter.nextAt = waiter.resetAt + QUOTA_RESET_BUFFER_MS;
+    }
+
     // 限并发 + 随机抖动错峰排期，避免恢复瞬间惊群
-    for (let index = 0; index < remaining.length; index++) {
-      const waiter = remaining[index]!;
+    for (let index = 0; index < dueNow.length; index++) {
+      const waiter = dueNow[index]!;
       const batch = Math.floor(index / this.wakeConcurrency);
       const jitter = Math.floor(this.random() * this.wakeBaseJitterMs);
       waiter.probing = false;
@@ -372,7 +394,7 @@ export function createUpstreamRecoveryService(
     }
     const deadline = gate.nextDeadline();
     if (deadline === null) return;
-    const delay = Math.max(0, deadline - now());
+    const delay = Math.min(MAX_TIMER_DELAY_MS, Math.max(0, deadline - now()));
     timer = setTimeout(() => {
       timer = undefined;
       const due = gate.takeDue(now());
@@ -438,7 +460,7 @@ export function createUpstreamRecoveryService(
 }
 
 /**
- * 重启后闸门内存是空的：把磁盘上还挂着 waiting(upstream) 目标的会话重新登记，
+ * 重启后闸门内存是空的：把磁盘上还挂着 waiting(upstream) 目标、或普通会话 upstreamRetry 的会话重新登记，
  * 沿用 since/attempt 退避进度，倒计时到点真正发起重试。
  * 已超出退避总窗口的会话不再登记（它们的 goal 会在下一次失败时按 exhausted 收敛）。
  * 返回重新登记的会话数。
@@ -451,14 +473,14 @@ export function reseatUpstreamWaiters(
   let count = 0;
   for (const [conversationId, row] of Object.entries(rows)) {
     if (!row || typeof row !== 'object') continue;
-    const goal = (row as Record<string, unknown>).goal;
-    if (!goal || typeof goal !== 'object') continue;
-    const record = goal as Record<string, unknown>;
-    if (record.status !== 'waiting') continue;
-    const retry = parseGoalUpstreamRetry(record.retry);
-    if (!retry) continue;
-    const maxWindow = retry.kind === 'quota' ? QUOTA_MAX_WINDOW_MS : TRANSIENT_MAX_WINDOW_MS;
-    if (now >= retry.since + maxWindow) continue;
+    const { goal, upstreamRetry } = row as Record<string, unknown>;
+    const waitingGoal =
+      goal && typeof goal === 'object' && (goal as Record<string, unknown>).status === 'waiting'
+        ? parseGoalUpstreamRetry((goal as Record<string, unknown>).retry)
+        : undefined;
+    const retry = waitingGoal ?? parseGoalUpstreamRetry(upstreamRetry);
+    // 总窗口随 resetAt 变（等周 / 月配额可达 35 天），与到点重试用同一个判定
+    if (!retry || nextUpstreamRetryAt({ ...retry, now }) === null) continue;
     const result = recovery.reportFailure({
       id: conversationId,
       kind: 'session',
@@ -468,6 +490,7 @@ export function reseatUpstreamWaiters(
       ...(retry.resetAt !== undefined ? { resetAt: retry.resetAt } : {}),
       since: retry.since,
       previousAttempt: retry.attempt - 1,
+      scheduledAt: retry.at,
     });
     if (result.action === 'wait') count += 1;
   }

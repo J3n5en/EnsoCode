@@ -52,6 +52,22 @@ jobs:
 
           echo -e "\n=== MERGED YML ===" && cat latest-mac.yml
 
+      - name: Verify release feeds and draft assets before publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${{ github.ref_name }}"
+          VERSION="${TAG#v}"
+          mkdir -p verify-feeds
+          gh release download "$TAG" -p 'latest.yml' -p 'latest-linux.yml' --dir verify-feeds
+          cp latest-mac.yml verify-feeds/latest-mac.yml
+          gh release view "$TAG" --json assets > verify-feeds/assets.json
+          node scripts/verify-release-feed.mjs \
+            --local-dir verify-feeds \
+            --assets-json verify-feeds/assets.json \
+            --expected-version "$VERSION"
+
       - name: Upload merged latest-mac.yml to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -170,3 +186,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release edit ${{ steps.tag.outputs.name }} --draft=false --notes-file release-notes.md --latest
+
+      - name: Verify published release feeds and artifacts
+        run: |
+          node scripts/verify-release-feed.mjs \
+            --base-url "https://github.com/${{ github.repository }}/releases/download/${{ steps.tag.outputs.name }}" \
+            --expected-version "${{ steps.tag.outputs.version }}"

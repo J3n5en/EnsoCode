@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../oauthProviders', () => ({ getRuntime: vi.fn() }));
 
@@ -174,13 +174,18 @@ describe('loadSessions', () => {
 
 describe('getUsageSummary — 时间一致性快照', () => {
   let tmp: string;
-  beforeEach(() => {
+  beforeAll(() => {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-usage-summary-'));
+  });
+  beforeEach(() => {
+    fs.rmSync(path.join(tmp, 'agent'), { recursive: true, force: true });
     vi.spyOn(app, 'getPath').mockReturnValue(tmp);
     vi.mocked(getRuntime).mockResolvedValue({ getModels: () => [] } as never);
   });
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+  afterAll(() => {
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
@@ -231,13 +236,59 @@ describe('getUsageSummary — 时间一致性快照', () => {
     );
 
     const result = await getUsageSummary(1);
-    expect(result.ok).toBe(true);
     if (!result.ok) throw new Error(result.error);
+    expect(result.ok).toBe(true);
 
     // 单次调用若以调用起点 t1 为唯一时间快照：
     // 1) 区间以 t1 当天为基准，该记录落在当天（messages === 1）；若以随后的 t2 聚合，当天已是 2027-01-01，该记录会变成昨天被排除（messages === 0）
     expect(result.summary.totals.messages).toBe(1);
     // 2) 计费使用 t1 时刻的促销价（$4.50），而非撕裂状态下的其它结果
     expect(result.summary.totals.cost).toBeCloseTo(4.5);
+  });
+
+  it('getUsageSummary 合并辅助模型用量并输出按用途分桶统计', async () => {
+    const now = Date.now();
+    vi.mocked(getRuntime).mockResolvedValue({
+      getModels: () => [
+        {
+          id: 'gpt-4o-mini',
+          cost: { input: 1, output: 2, cacheRead: 0.5, cacheWrite: 1 },
+        },
+      ],
+    } as never);
+
+    const sessionsDir = path.join(tmp, 'agent', 'sessions');
+    const ledgerDir = path.join(tmp, 'agent', 'usage-ledger');
+    fs.mkdirSync(sessionsDir, { recursive: true });
+    fs.mkdirSync(ledgerDir, { recursive: true });
+
+    const auxEntry = {
+      id: 'aux:dream-merge-1',
+      ts: now - 1_000,
+      model: 'gpt-4o-mini',
+      provider: 'openai',
+      project: '',
+      sessionId: '',
+      input: 500_000,
+      output: 500_000,
+      cacheRead: 0,
+      cacheWrite: 0,
+      reasoning: 0,
+      purpose: 'memory-distill',
+    };
+    fs.writeFileSync(
+      path.join(ledgerDir, 'auxiliary-usage.jsonl'),
+      `${JSON.stringify(auxEntry)}\n`,
+      'utf8'
+    );
+
+    const result = await getUsageSummary(1);
+    if (!result.ok) throw new Error(result.error);
+    expect(result.ok).toBe(true);
+    expect(result.summary.totals.tokens).toBe(1_000_000);
+    expect(result.summary.totals.cost).toBeCloseTo(1.5);
+    expect(result.summary.byPurpose).toEqual([
+      expect.objectContaining({ purpose: 'memory-distill', tokens: 1_000_000, messages: 1 }),
+    ]);
   });
 });

@@ -1,3 +1,6 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { streamSimple as anthropicStreamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
 import type { AgentWorkerEvent } from '@shared/types/agent';
@@ -576,5 +579,63 @@ describe('SessionSupervisor.completeText：推理模型的输出预算与失败�
     await vi.waitFor(() => expect(events).toHaveLength(1));
     expect(payloads).toHaveLength(1);
     expect(payloads[0]?.thinking).toMatchObject({ type: 'adaptive' });
+  });
+
+  it('complete-text 与 summarize-title 将真实 token 用量按用途标签记入辅助用量账本', async () => {
+    const recorded: unknown[] = [];
+    const auxDir = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-sup-aux-usage-'));
+    const sessionDir = path.join(auxDir, 'sessions');
+    fs.mkdirSync(sessionDir, { recursive: true });
+    const auxEvents: unknown[] = [];
+    const auxSupervisor = new SessionSupervisor({
+      emit: (event) => auxEvents.push(event),
+      agentDir: path.join(auxDir, 'agent'),
+      sessionDir,
+      onAuxiliaryUsage: (record) => recorded.push(record),
+    });
+
+    try {
+      mocks.completeSimple.mockResolvedValueOnce({
+        content: [{ type: 'text', text: '{"notes":[]}' }],
+        stopReason: 'stop',
+        timestamp: 1_750_000_000_000,
+        usage: { input: 400, output: 100, cacheRead: 50, cacheWrite: 0, totalTokens: 550 },
+      });
+      auxSupervisor.handleCommand({
+        type: 'complete-text',
+        requestId: 'dream-usage-1',
+        systemPrompt: 'Distill memory entries',
+        userText: 'transcript',
+        candidates: [candidate('mini')],
+        timeoutMs: 1_000,
+      });
+      await flush();
+
+      expect(auxEvents).toEqual([
+        { type: 'text-completed', requestId: 'dream-usage-1', text: '{"notes":[]}' },
+      ]);
+      expect(recorded).toHaveLength(1);
+      expect(recorded[0]).toMatchObject({
+        id: 'aux:dream-usage-1',
+        model: 'mini',
+        purpose: 'memory-distill',
+        input: 400,
+        output: 100,
+        cacheRead: 50,
+      });
+
+      const ledgerFile = path.join(auxDir, 'usage-ledger', 'auxiliary-usage.jsonl');
+      expect(fs.existsSync(ledgerFile)).toBe(true);
+      const savedLine = JSON.parse(fs.readFileSync(ledgerFile, 'utf8').trim());
+      expect(savedLine).toMatchObject({
+        id: 'aux:dream-usage-1',
+        purpose: 'memory-distill',
+        input: 400,
+        output: 100,
+      });
+    } finally {
+      await auxSupervisor.shutdown();
+      fs.rmSync(auxDir, { recursive: true, force: true });
+    }
   });
 });

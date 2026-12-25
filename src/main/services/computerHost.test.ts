@@ -501,6 +501,118 @@ describe('ComputerHost', () => {
     await expect(third).resolves.toMatchObject({ returnValue: 3 });
   });
 
+  describe('macOS 系统设置按普通 app 授权，认证代理仍不可操作', () => {
+    const click =
+      'const w = await desktop.window("w1"); await w.screenshot(); await w.click(1, 1); await w.type("x")';
+    const settings = {
+      bundleId: 'com.apple.systempreferences',
+      path: '/System/Applications/System Settings.app',
+    };
+    function setup(
+      app: { name: string; bundleId: string; path: string },
+      options: { answer?: 'once' | 'deny'; allowAll?: boolean } = {}
+    ) {
+      const backend = new FakeDesktopBackend();
+      backend.windowsList = [
+        { ...backend.windowsList[0], app: app.name, title: app.name, pid: 77 },
+      ];
+      backend.appForTarget = async () => ({ ...app, pid: 77 });
+      const prompts: string[] = [];
+      const host = new ComputerHost(() => backend, undefined, {
+        authorizer: new AppAuthorizer({
+          file: path.join(mkdtempSync(path.join(tmpdir(), 'enso-host-')), 'apps.json'),
+          allowAll: () => options.allowAll === true,
+          prompt: async (target) => {
+            prompts.push(target.bundleId);
+            return options.answer ?? 'deny';
+          },
+        }),
+      });
+      return { backend, prompts, run: () => host.invoke('s1', 'run', { code: click }) };
+    }
+
+    it.each(['System Settings', '系统设置'])('用户允许后可以点击和输入：%s', async (name) => {
+      const { backend, prompts, run } = setup({ ...settings, name }, { answer: 'once' });
+      await run();
+      expect(prompts).toEqual(['com.apple.systempreferences']);
+      expect(backend.clicks).toHaveLength(1);
+      expect(backend.inputs).toHaveLength(1);
+    });
+
+    it('没允许时先询问，拒绝就不操作；开了「允许所有应用」则不询问', async () => {
+      const denied = setup({ ...settings, name: 'System Settings' });
+      await expect(denied.run()).rejects.toThrow(/not allowed computer control of System Settings/);
+      expect(denied.prompts).toEqual(['com.apple.systempreferences']);
+      expect(denied.backend.clicks).toEqual([]);
+
+      const all = setup({ ...settings, name: 'System Settings' }, { allowAll: true });
+      await all.run();
+      expect(all.prompts).toEqual([]);
+      expect(all.backend.clicks).toHaveLength(1);
+    });
+
+    it('SecurityAgent 授权框：开了「允许所有应用」也拒绝，且不询问', async () => {
+      const agent = setup(
+        {
+          name: 'SecurityAgent',
+          bundleId: 'com.apple.SecurityAgent',
+          path: '/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle',
+        },
+        { allowAll: true }
+      );
+      await expect(agent.run()).rejects.toThrow(/Blocked computer control of SecurityAgent/);
+      expect(agent.prompts).toEqual([]);
+      expect(agent.backend.clicks).toEqual([]);
+    });
+  });
+
+  describe('Windows 后端（没有 app 身份）同样执行敏感目标黑名单', () => {
+    function windowsBackend(app: string, title = app) {
+      const backend = new FakeDesktopBackend();
+      Object.assign(backend, {
+        appIdentities: false,
+        appForTarget: undefined,
+        appForRef: undefined,
+        appForDesktopInput: undefined,
+      });
+      backend.windowsList = [{ ...backend.windowsList[0], app, title, focused: true }];
+      return backend;
+    }
+    const run = (backend: FakeDesktopBackend, code: string) =>
+      new ComputerHost(() => backend).invoke('s1', 'run', { code });
+
+    it.each(['KeePass', 'CredentialUIBroker', 'credwiz'])('按进程名拦窗口输入：%s', async (app) => {
+      const backend = windowsBackend(app);
+      await expect(
+        run(backend, 'const w = await desktop.window("w1"); await w.type("x")')
+      ).rejects.toThrow(/Blocked computer control/);
+      expect(backend.inputs).toEqual([]);
+    });
+
+    it.each(['Passwords', '密码', 'Bitwarden', '1Password backup'])(
+      '资源管理器打开叫「%s」的文件夹：照常可操作',
+      async (title) => {
+        const backend = windowsBackend('explorer', title);
+        await run(backend, 'const w = await desktop.window("w1"); await w.type("x")');
+        expect(backend.inputs).toHaveLength(1);
+      }
+    );
+
+    it('资源管理器外壳里的凭据管理器仍被拦', async () => {
+      const backend = windowsBackend('explorer', 'Credential Manager');
+      await expect(
+        run(backend, 'const w = await desktop.window("w1"); await w.type("x")')
+      ).rejects.toThrow(/Blocked computer control/);
+    });
+
+    it('普通 app 不受影响', async () => {
+      const backend = windowsBackend('notepad', 'Passwords - Notepad');
+      await run(backend, 'const w = await desktop.window("w1"); await w.type("x")');
+      await run(backend, 'await desktop.type("x", { delivery: "foreground" })');
+      expect(backend.inputs).toHaveLength(2);
+    });
+  });
+
   it('排队中的 run 遇到 close 不再执行', async () => {
     const backend = new FakeDesktopBackend();
     const host = new ComputerHost(() => backend);

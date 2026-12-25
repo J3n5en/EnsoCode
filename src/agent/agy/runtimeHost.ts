@@ -1,6 +1,6 @@
 import { existsSync } from 'node:fs';
 import os from 'node:os';
-import { agyChildEnv, agyCommandArgs, agyOnPath, resolveAgyBinary } from './launch';
+import { agyBinaryNotFoundError, agyChildEnv, agyCommandArgs, locateAgyBinary } from './launch';
 import { agySessionFor } from './registry';
 import { type AgyHostMcp, type AgySession, openAgySession } from './session';
 import { getAgyWorkerConfig } from './workerConfig';
@@ -22,14 +22,14 @@ export function openBoundAgySession(input: {
   systemAppend?: string;
 }): Promise<AgySession> {
   const config = getAgyWorkerConfig();
-  const binary = resolveAgyBinary({
+  const located = locateAgyBinary({
     configured: config.binaryPath,
-    pathHit: agyOnPath(),
+    env: process.env,
     home: os.homedir(),
     exists: existsSync,
   });
-  if (!binary)
-    throw new Error('agy is not installed. Install the Antigravity CLI and detect again.');
+  if (!located.ok) throw new Error(agyBinaryNotFoundError(located));
+  const binary = located.path;
   // agy 只在 session/new、session/resume 时拉一次 MCP 工具表：Enso 工具集一变就换进程 resume。
   // systemAppend 不进 key：中途变了由 session 随下一轮指令重发，不为它换进程
   const tools = input.hostMcp?.tools.join(',') ?? '';

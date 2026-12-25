@@ -125,6 +125,126 @@ async function steerPrompt(id, params) {
   });
 }
 
+const fullOptions = [
+  { optionId: 'allow_once_id', name: 'Allow once', kind: 'allow_once' },
+  { optionId: 'allow_always_id', name: 'Allow always', kind: 'allow_always' },
+  { optionId: 'reject_once_id', name: 'Deny', kind: 'reject_once' },
+];
+
+async function permissionsPrompt(id, params) {
+  const sessionId = params.sessionId;
+  promptId = id;
+  const text = (params.prompt ?? [])
+    .map((block) => (typeof block?.text === 'string' ? block.text : ''))
+    .join('\n');
+  const cwd = process.cwd();
+  const requests = [];
+  if (text.includes('run-ls-twice')) {
+    requests.push(
+      {
+        toolCall: {
+          toolCallId: 'ls-1',
+          name: 'run_command',
+          kind: 'execute',
+          title: 'ls',
+          rawInput: { CommandLine: 'ls' },
+        },
+        options: fullOptions,
+      },
+      {
+        toolCall: {
+          toolCallId: 'ls-2',
+          name: 'run_command',
+          kind: 'execute',
+          title: 'ls',
+          rawInput: { CommandLine: 'ls' },
+        },
+        options: fullOptions,
+      }
+    );
+  } else if (text.includes('run-ls')) {
+    requests.push({
+      toolCall: {
+        toolCallId: 'ls-next',
+        name: 'run_command',
+        kind: 'execute',
+        title: 'ls',
+        rawInput: { CommandLine: 'ls' },
+      },
+      options: fullOptions,
+    });
+  } else if (text.includes('run-rm-twice')) {
+    requests.push(
+      {
+        toolCall: {
+          toolCallId: 'rm-1',
+          name: 'run_command',
+          kind: 'execute',
+          title: 'rm -rf /tmp/demo',
+          rawInput: { CommandLine: 'rm -rf /tmp/demo' },
+        },
+        options: fullOptions,
+      },
+      {
+        toolCall: {
+          toolCallId: 'rm-2',
+          name: 'run_command',
+          kind: 'execute',
+          title: 'rm -rf /tmp/demo',
+          rawInput: { CommandLine: 'rm -rf /tmp/demo' },
+        },
+        options: fullOptions,
+      }
+    );
+  } else if (text.includes('edit-workspace')) {
+    requests.push(
+      {
+        toolCall: {
+          toolCallId: 'edit-1',
+          name: 'edit_file',
+          kind: 'edit',
+          title: 'edit a.ts',
+          rawInput: { path: path.join(cwd, 'a.ts') },
+        },
+        options: fullOptions,
+      },
+      {
+        toolCall: {
+          toolCallId: 'edit-2',
+          name: 'edit_file',
+          kind: 'edit',
+          title: 'edit b.ts',
+          rawInput: { path: path.join(cwd, 'b.ts') },
+        },
+        options: fullOptions,
+      }
+    );
+  } else if (text.includes('allow-always-only')) {
+    requests.push({
+      toolCall: {
+        toolCallId: 'always-only-1',
+        name: 'run_command',
+        kind: 'execute',
+        title: 'ls',
+        rawInput: { CommandLine: 'ls' },
+      },
+      options: fullOptions.filter((option) => option.kind !== 'allow_once'),
+    });
+  }
+  for (const item of requests) {
+    const result = await request('session/request_permission', {
+      sessionId,
+      toolCall: item.toolCall,
+      options: item.options,
+    });
+    log({ method: 'session/request_permission', toolCallId: item.toolCall.toolCallId, result });
+  }
+  say(sessionId, 'done');
+  usageUpdate(sessionId, 5);
+  promptId = null;
+  respond(id, { stopReason: 'end_turn', usage: fullUsage });
+}
+
 async function backgroundPrompt(id, params) {
   const sessionId = params.sessionId;
   cancelled = false;
@@ -367,6 +487,10 @@ function handle(message) {
     }
     if (script === 'background') {
       void backgroundPrompt(id, params ?? {});
+      return;
+    }
+    if (script === 'permissions') {
+      void permissionsPrompt(id, params ?? {});
       return;
     }
     void handlePrompt(id, params ?? {});

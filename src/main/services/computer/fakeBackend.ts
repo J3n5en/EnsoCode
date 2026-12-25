@@ -5,6 +5,7 @@ import type {
   AxSnapshotOptions,
   CaptureBytes,
   DesktopBackend,
+  InputOutcome,
   PointerOptions,
   TargetApp,
 } from './backend';
@@ -141,8 +142,23 @@ export class FakeDesktopBackend implements DesktopBackend {
   ) {
     this.inputs.push({ method: 'scroll', delivery: opts?.delivery });
   }
-  async typeText(_target: string, _text: string, opts?: PointerOptions) {
+  /** 模拟打字校验用的焦点元素；undefined 时不模拟 */
+  focusedInput?: AxTreeNode | null;
+  /** 模拟非 key 窗口静默丢弃按键：true 时 typeText 不更新 focusedInput.value */
+  dropTypedText = false;
+  async typeText(
+    _target: string,
+    text: string,
+    opts?: PointerOptions
+  ): Promise<InputOutcome | undefined> {
     this.inputs.push({ method: 'type', delivery: opts?.delivery });
+    if (this.focusedInput && !this.dropTypedText) {
+      this.focusedInput = {
+        ...this.focusedInput,
+        value: `${this.focusedInput.value ?? ''}${text}`,
+      };
+    }
+    return undefined;
   }
   async keyChord(_target: string, _keys: string[], opts?: PointerOptions) {
     this.inputs.push({ method: 'press', delivery: opts?.delivery });
@@ -240,6 +256,11 @@ export class FakeDesktopBackend implements DesktopBackend {
 
   async axFocused() {
     return flatten(this.snapshot('w1'))[1] ?? null;
+  }
+
+  async axFocusedForTarget() {
+    if (this.focusedInput !== undefined) return this.focusedInput;
+    return { ref: 'probe-btn', role: 'button', title: 'Save' };
   }
 
   async axNode(ref: string) {

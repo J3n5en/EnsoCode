@@ -266,6 +266,7 @@ async function loadWinUiaRawUncached(): Promise<WinUiaRaw | null> {
     },
     children: childrenOf,
     describe: (el) => describeInner(el, getInt(el, 21) ?? 0),
+    pid: (el) => getInt(el, 20),
     invoke(el) {
       withPattern(el, UIA_INVOKE, (p) => {
         if (failed(vcall(p, 3, P_Void))) throw new Error('invoke failed');
