@@ -17,7 +17,12 @@ import {
   useState,
   useSyncExternalStore,
 } from 'react';
-import { type ListProps, Virtuoso, type VirtuosoHandle } from 'react-virtuoso';
+import {
+  type IndexLocationWithAlign,
+  type ListProps,
+  Virtuoso,
+  type VirtuosoHandle,
+} from 'react-virtuoso';
 import { SecretaryAvatar } from '@/components/secretary/SecretaryAvatar';
 import type { SecretaryFaceModel } from '@/components/secretary/useSecretaryFace';
 import { useSecretaryFace } from '@/components/secretary/useSecretaryFace';
@@ -63,6 +68,14 @@ import {
   type TimelineRowAnchor,
   virtuosoScrollIndex,
 } from './timelineRowOrigin';
+import {
+  captureScrollAnchor,
+  readTimelineScrollState,
+  scrollTopForAnchor,
+  type TimelineScrollAnchor,
+  type TimelineScrollState,
+  writeTimelineScrollState,
+} from './timelineScrollMemory';
 import { type ToolHoldApi, ToolHoldProvider } from './toolHold';
 import { REPLY_ROW_KINDS } from './turnMeta';
 import { useFoldedTimeline } from './useFoldedTimeline';
@@ -267,10 +280,20 @@ export function MessageTimeline({
   const secretaryMark = !host && secretarySpeaker ? secretarySpeaker : null;
   const secretaryChat = secretarySession;
   const virtuosoRef = useRef<VirtuosoHandle>(null);
-  const [atBottom, setAtBottom] = useState(true);
+  const initialScrollState = useRef<TimelineScrollState | undefined>(
+    conversationId ? readTimelineScrollState(conversationId) : undefined
+  );
+  const savedScroll = initialScrollState.current;
+  const initialAtBottom = savedScroll ? savedScroll.atBottom : true;
+  const [atBottom, setAtBottom] = useState(initialAtBottom);
   const [fitsViewport, setFitsViewport] = useState(false);
   // ref 镜像：imperative handle 里读，避免闭包拿到旧值
-  const atBottomRef = useRef(true);
+  const atBottomRef = useRef(initialAtBottom);
+  const restorePendingRef = useRef(savedScroll ? !savedScroll.atBottom : false);
+  const restoreAnchorRef = useRef<TimelineScrollAnchor | null>(
+    savedScroll && !savedScroll.atBottom ? savedScroll.anchor : null
+  );
+  const initialPositionAppliedRef = useRef(false);
   const scrollerRef = useRef<HTMLElement | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
   const settleRef = useRef(0);
@@ -426,6 +449,42 @@ export function MessageTimeline({
     renderedStartRef.current = null;
   }
   const firstItemIndex = rowOrigin.firstItemIndex;
+  /*
+   * 虚拟化列表的初始定位：底部会话/首次打开仍用 LAST；从非底部位置切回时用锚点行
+   * （找不到锚点就退回保存的像素位置），避免 LAST 把用户拉回底部。
+   * 只在本次挂载首次有内容时算一次，后续 rowEpoch 重挂恢复默认 LAST。
+   */
+  const initialVirtualIndexRef = useRef<{
+    epoch: number;
+    value: IndexLocationWithAlign | number;
+  } | null>(null);
+  if (!initialVirtualIndexRef.current && folded.length > 0) {
+    const saved = initialScrollState.current;
+    if (saved && !saved.atBottom) {
+      const anchor = saved.anchor;
+      const anchorIndex = anchor ? folded.findIndex((item) => item.key === anchor.key) : -1;
+      initialVirtualIndexRef.current = {
+        epoch: rowEpoch.current,
+        value:
+          anchor && anchorIndex >= 0
+            ? {
+                index: virtuosoScrollIndex(firstItemIndex, anchorIndex),
+                align: 'start',
+                offset: -anchor.offset,
+              }
+            : { index: 0, align: 'start', offset: saved.scrollTop },
+      };
+    } else {
+      initialVirtualIndexRef.current = {
+        epoch: rowEpoch.current,
+        value: INITIAL_TOP_MOST_ITEM_INDEX,
+      };
+    }
+  }
+  const initialTopMostItemIndex =
+    initialVirtualIndexRef.current && initialVirtualIndexRef.current.epoch === rowEpoch.current
+      ? initialVirtualIndexRef.current.value
+      : INITIAL_TOP_MOST_ITEM_INDEX;
   /** 行 key → 轮次标识。折叠态按轮次标识存：老代轮次的行 key 会随上滑翻页重新编号 */
   const turnIdByRow = useMemo(() => {
     const map = new Map<string, string>();
@@ -487,6 +546,45 @@ export function MessageTimeline({
     }
   }, []);
 
+  const applySavedScroll = useCallback(
+    (
+      state: Extract<TimelineScrollState, { atBottom: false }>,
+      scrollerOverride?: HTMLElement | null
+    ): boolean => {
+      const scroller = scrollerOverride ?? scrollerRef.current;
+      if (!scroller) return false;
+      if (state.anchor) {
+        const target = scrollTopForAnchor(scroller, state.anchor);
+        if (target !== null) {
+          scroller.scrollTop = target;
+          restoreAnchorRef.current = state.anchor;
+          return true;
+        }
+      }
+      scroller.scrollTop = state.scrollTop;
+      restoreAnchorRef.current = null;
+      return true;
+    },
+    []
+  );
+
+  const saveScrollState = useCallback(() => {
+    if (!conversationId) return;
+    const scroller = scrollerRef.current;
+    // 内容还没挂载（加载态）时不要把之前记住的位置覆盖成默认值
+    if (!scroller) return;
+    if (atBottomRef.current) {
+      writeTimelineScrollState(conversationId, { atBottom: true });
+      return;
+    }
+    writeTimelineScrollState(conversationId, {
+      atBottom: false,
+      anchor: captureScrollAnchor(scroller),
+      scrollTop: scroller.scrollTop,
+    });
+  }, [conversationId]);
+  useLayoutEffect(() => () => saveScrollState(), [saveScrollState]);
+
   /*
    * 滚到底：Virtuoso 动态测高会在滚动后继续修正总高（窄屏换行远多于估算、iOS 测量更慢），
    * 一次写不到位，得持续纠正到高度稳定。三个约束缺一不可，否则表现为屏幕闪烁：
@@ -495,6 +593,8 @@ export function MessageTimeline({
    * 不混用 scrollToIndex——它算出的落点与直接写 scrollTop 不一致，同帧调用会来回拉扯。
    */
   const scrollToBottom = useCallback(() => {
+    restoreAnchorRef.current = null;
+    restorePendingRef.current = false;
     cancelAnimationFrame(settleRef.current);
     const deadline = Date.now() + 1200;
     // 用户一碰屏幕就交还控制权：真机上 iOS 的惯性滚动与我们的纠正会互相打架，
@@ -566,6 +666,8 @@ export function MessageTimeline({
 
   /** 用户滚动意图（滚轮/触摸/键盘/拖滚动条）：只有这期间的离底才算用户上滚，两条渲染路径共用 */
   const holdUserScroll = () => {
+    restoreAnchorRef.current = null;
+    restorePendingRef.current = false;
     userScrollingRef.current = true;
     window.clearTimeout(userScrollTimerRef.current);
   };
@@ -619,6 +721,8 @@ export function MessageTimeline({
   };
   /** 程序跳转（导航/搜索）主动离底：先解除跟随，否则离底会被当成内容收缩拉回底部 */
   const releaseFollow = () => {
+    restoreAnchorRef.current = null;
+    restorePendingRef.current = false;
     cancelAnimationFrame(settleRef.current);
     cancelAnimationFrame(followSettleRef.current);
     pinningRef.current = false;
@@ -639,7 +743,18 @@ export function MessageTimeline({
       observerRef.current = null;
       if (!el) return;
       const observer = new ResizeObserver(() => {
-        if (!atBottomRef.current && !pinningRef.current) return;
+        if (!atBottomRef.current && !pinningRef.current) {
+          // 恢复非底部位置后，上方内容（图片/markdown）异步撑高时按锚点补正，避免视口漂移
+          const anchor = restoreAnchorRef.current;
+          if (anchor && !userScrollingRef.current) {
+            const scroller = scrollerRef.current;
+            if (scroller) {
+              const target = scrollTopForAnchor(scroller, anchor);
+              if (target !== null) scroller.scrollTop = target;
+            }
+          }
+          return;
+        }
         /*
          * 末条 edit/write 默认展开时高度一次涨几百 px。overflow-anchor 会钉住工具头，
          * 单次写 scrollTop 又可能被 iOS 钳在半截；钳位 scroll 再把 atBottom 打成 false，
@@ -661,15 +776,29 @@ export function MessageTimeline({
       });
       observer.observe(el);
       observerRef.current = observer;
-      /*
-       * 内容挂载 = 换会话重挂或快照首次到达。此时必须用纠正循环而不是单次贴底：
-       * iOS 上大会话首帧写 scrollTop 时布局未完成会被钳位停在半截，钳位滚动
-       * 事件再把 atBottom 判成 false，跟随从此中断（表现为切会话跳到中间）。
-       */
-      scrollToBottom();
     },
     [pinToBottom, scrollToBottom]
   );
+  /*
+   * 内容挂载 = 换会话重挂或快照首次到达。放在 layout effect 而不是子 ref 回调：
+   * 此时父滚动容器 ref 已赋值，可直接定位；StrictMode 双调用时只执行一次。
+   * 非底部会话恢复原位置，其余仍用纠正循环贴底（iOS 首帧钳位后靠循环补到位）。
+   */
+  useLayoutEffect(() => {
+    if (virtualize || items.length === 0) {
+      initialPositionAppliedRef.current = false;
+      return;
+    }
+    if (initialPositionAppliedRef.current) return;
+    const saved = initialScrollState.current;
+    if (restorePendingRef.current && saved && !saved.atBottom) {
+      if (!applySavedScroll(saved, scrollerRef.current)) return;
+      restorePendingRef.current = false;
+    } else {
+      scrollToBottom();
+    }
+    initialPositionAppliedRef.current = true;
+  }, [virtualize, items.length, applySavedScroll, scrollToBottom]);
   useEffect(() => () => observerRef.current?.disconnect(), []);
   /** 目标藏在收起的一行里也定位得到：滚到那一行，展开就由 jumpTo 负责 */
   const foldedIndexOf = (key: string): number =>
@@ -1103,7 +1232,7 @@ export function MessageTimeline({
                   atBottomRef.current = value;
                 }}
                 increaseViewportBy={VIEWPORT_OVERSCAN}
-                initialTopMostItemIndex={INITIAL_TOP_MOST_ITEM_INDEX}
+                initialTopMostItemIndex={initialTopMostItemIndex}
                 // 可视范围起点附近的 user 轮次作为导航条高亮
                 rangeChanged={({ startIndex }) => {
                   renderedStartRef.current = startIndex;
