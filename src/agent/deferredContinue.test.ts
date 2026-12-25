@@ -129,6 +129,29 @@ describe('shouldAutoContinueDeferredTurn', () => {
     }
   });
 
+  it('受阻、做不了、以后再说、等用户指定对象：都不是马上要动手', () => {
+    for (const text of [
+      '我需要修改权限才能继续。',
+      '我要读取的文件不存在，所以跳过了。',
+      '今天先到这里，明天我继续排查。',
+      '我就查到这些。',
+      "Fixed. I'll open a follow-up issue later.",
+      "I'll read any file you point me to.",
+    ]) {
+      expect(shouldAutoContinueDeferredTurn(reply(text)), text).toBe(false);
+    }
+    for (const text of [
+      '我这就去改。',
+      '我来查一下原因：',
+      '让我检查一下配置文件。',
+      '我需要先读取配置文件，然后修改它。',
+      "I'll start by reading the config.",
+      'Now let me look at the config.',
+    ]) {
+      expect(shouldAutoContinueDeferredTurn(reply(text)), text).toBe(true);
+    }
+  });
+
   it('末句才算数：前文的完成汇报不挡住末句的行动承诺，反过来也不误触发', () => {
     expect(shouldAutoContinueDeferredTurn(reply('我修改了配置。接下来我来运行测试。'))).toBe(true);
     expect(shouldAutoContinueDeferredTurn(reply('我先看一下日志。日志里没有报错。'))).toBe(false);

@@ -127,6 +127,28 @@ describe('UpstreamHealthGate', () => {
     expect(gate.allWaiters()).toHaveLength(0);
   });
 
+  it('同供应商别的会话成功，不提前叫醒重置时间还没到的配额等待；没有重置时间的照旧错峰唤醒', () => {
+    const gate = new UpstreamHealthGate({ random: () => 0 });
+    const t0 = 1_700_000_000_000;
+    const resetAt = t0 + 3 * 24 * HOUR;
+    const wait = (id: string, extra: { resetAt?: number } = {}) =>
+      gate.reportFailure(
+        { id, kind: 'session', provider: 'p', errorKind: 'quota', lastError: 'limit', ...extra },
+        t0
+      );
+    wait('weekly', { resetAt });
+    wait('unknown');
+
+    for (let minute = 1; minute <= 20; minute++) {
+      gate.reportSuccess('p', 'other', t0 + minute * MIN);
+      const due = gate.takeDue(t0 + minute * MIN + 1);
+      expect(due.map((event) => event.waiter.id)).toEqual(minute === 1 ? ['unknown'] : []);
+    }
+    expect(gate.nextDeadline()).toBe(resetAt + 30_000);
+    expect(gate.takeDue(resetAt)).toEqual([]);
+    expect(gate.takeDue(resetAt + 30_000).map((event) => event.waiter.id)).toEqual(['weekly']);
+  });
+
   it('keeps different providers isolated', () => {
     const gate = new UpstreamHealthGate({ random: () => 0 });
     const t0 = 1_700_000_000_000;
@@ -331,6 +353,23 @@ describe('reseatUpstreamWaiters 重启重注册', () => {
       service.dispose();
     } finally {
       vi.useRealTimers();
+    }
+  });
+
+  it('重启不重新计时：还没到的重试时刻原样保留，与界面显示一致；已过的按退避重排', () => {
+    const now = 1_700_000_000_000;
+    const service = createUpstreamRecoveryService({ now: () => now, onWake: () => true });
+    try {
+      const wait = (at: number) => ({
+        upstreamRetry: retryOf({ kind: 'quota', attempt: 1, since: now - 25 * MIN, at }),
+      });
+      expect(
+        reseatUpstreamWaiters(service, { ahead: wait(now + 5 * MIN), past: wait(now - MIN) }, now)
+      ).toBe(2);
+      expect(service.getWaiter('ahead')?.nextAt).toBe(now + 5 * MIN);
+      expect(service.getWaiter('past')?.nextAt).toBe(now + 30 * MIN);
+    } finally {
+      service.dispose();
     }
   });
 

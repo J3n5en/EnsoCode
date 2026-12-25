@@ -348,6 +348,45 @@ describe('桌面会话上游故障自动恢复', () => {
     ).toBeUndefined();
   });
 
+  it.each(['cancel', 'send'] as const)(
+    '唤醒冷会话的几秒里用户自己接手（%s）：不再替他续跑，也不重复投递',
+    async (action) => {
+      const woken = Promise.withResolvers<void>();
+      const resumeConversation = vi.fn(() => woken.promise);
+      const original = sessionsModule.useSessionsStore.getState().resumeConversation;
+      sessionsModule.useSessionsStore.setState({ resumeConversation });
+      try {
+        seedRegularWait({ started: false, sessionFile: '/s/parent.jsonl' });
+        onUpstreamWake?.({ conversationId: 'parent', reason: 'probe' });
+        await vi.waitFor(() => expect(resumeConversation).toHaveBeenCalled());
+
+        // 会话已就绪，用户抢先一步
+        sessionsModule.useSessionsStore.setState((state) => ({
+          conversations: {
+            ...state.conversations,
+            parent: { ...state.conversations.parent, started: true, spawning: false },
+          },
+        }));
+        const store = sessionsModule.useSessionsStore.getState();
+        if (action === 'cancel') await store.cancelUpstreamWait('parent');
+        else
+          await store.send(
+            'mine',
+            { providerId: 'p', modelId: 'm', cwd: '/w' },
+            undefined,
+            'parent'
+          );
+        woken.resolve();
+        await new Promise((resolve) => setTimeout(resolve, 20));
+
+        const sent = agentPrompt.mock.calls.map((call) => (call as unknown[])[1]);
+        expect(sent).toEqual(action === 'send' ? ['mine'] : []);
+      } finally {
+        sessionsModule.useSessionsStore.setState({ resumeConversation: original });
+      }
+    }
+  );
+
   it('到点时会话接不住（worker 已崩溃 / 投递被拒）：放开 Main 的探测槽位，不拖住同供应商的其它会话', async () => {
     seedRegularWait({ status: 'failed' });
     onUpstreamWake?.({ conversationId: 'parent', reason: 'probe' });

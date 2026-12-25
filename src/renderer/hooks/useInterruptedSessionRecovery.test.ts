@@ -122,6 +122,18 @@ describe('useInterruptedSessionRecovery — planInterruptedTurnRecovery', () => 
     expect(plan.nextHistory.recovered).toEqual([now]);
   });
 
+  it('最后一条回复是被中止的（用户按了停止，应用随后被杀）：只提示，不自己跑起来', () => {
+    const plan = planInterruptedTurnRecovery(
+      [{ ...turn('stopped', now - 5_000), replyAborted: true }],
+      { stopped: { status: 'interrupted', sessionFile: '/sessions/stopped.jsonl' } },
+      {},
+      now
+    );
+    expect(plan.autoResumeIds).toEqual([]);
+    expect(plan.manualOnlyIds).toEqual(['stopped']);
+    expect(plan.nextHistory.stopped).toBeUndefined();
+  });
+
   it('缺少 sessionFile 或 main 驱动的会话不自动续跑，running 会话跳过', () => {
     const plan = planInterruptedTurnRecovery(
       [
