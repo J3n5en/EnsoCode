@@ -2,25 +2,14 @@ import { formatLinkSubtitle, linkTone } from '@shared/pair/linkLabel';
 import type { RemoteLinkStatus, RemotePushError } from '@shared/remoteBridge';
 import { subscribePush } from '@shared/webPush';
 import { Info, Laptop } from 'lucide-react';
-import { useEffect, useState } from 'react';
 import { Popover, PopoverPopup, PopoverTrigger } from '@/components/ui/popover';
 import { Switch } from '@/components/ui/switch';
+import { useRemoteLink } from '@/hooks/useRemoteLink';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 
 const ICON_BUTTON_CLASS =
   'flex size-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-foreground/5 hover:text-foreground disabled:opacity-40';
-
-function useRemoteLink(): RemoteLinkStatus | null {
-  const remote = window.electronAPI.remote;
-  const [status, setStatus] = useState<RemoteLinkStatus | null>(null);
-  useEffect(() => {
-    if (!remote?.linkStatus || !remote.onLinkStatus) return;
-    setStatus(remote.linkStatus());
-    return remote.onLinkStatus(setStatus);
-  }, [remote]);
-  return status;
-}
 
 function pushHint(status: RemoteLinkStatus, t: (key: string) => string): string {
   if (status.pushError) return t(PUSH_ERROR_KEY[status.pushError]);

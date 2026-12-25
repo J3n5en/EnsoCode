@@ -9,6 +9,8 @@ export interface FreezeWatchConfig {
   stallFreezeMs: number;
   recoveryCooldownMs: number;
   maxRecoveries: number;
+  notifyCooldownMs: number;
+  notifyPersistMs: number;
 }
 
 export interface FreezeWatchState {
@@ -25,11 +27,15 @@ export interface FreezeWatchPulse {
 
 export interface FreezeWatchTickResult extends FreezeWatchState {
   action: FreezeWatchAction;
+  /** 是否该打扰用户：冷却期内的新冻结先静默自愈，持续不好才再提示 */
+  notify: boolean;
 }
 
 export interface ScreenFreezeWatch {
   reset(now: number, mode: FreezeWatchMode): void;
   setMode(mode: FreezeWatchMode, now: number): void;
+  /** 有一段时间没在观察（切后台、锁屏、刚手动刷新）：从现在重新计时，不把空档算成卡顿 */
+  resume(now: number): void;
   onPulse(pulse: FreezeWatchPulse, now: number): void;
   onJpegDrawn(seq: number, now: number): void;
   onVideoFrameObserved(decodedFrames: number, now: number): void;
@@ -42,6 +48,8 @@ export const DEFAULT_FREEZE_WATCH_CONFIG: Readonly<FreezeWatchConfig> = Object.f
   stallFreezeMs: 5500,
   recoveryCooldownMs: 6000,
   maxRecoveries: 4,
+  notifyCooldownMs: 60_000,
+  notifyPersistMs: 15_000,
 });
 
 function sanitizeNonNegative(value: number | undefined, fallback: number): number {
@@ -78,6 +86,14 @@ function normalizeConfig(overrides?: Partial<FreezeWatchConfig>): FreezeWatchCon
     stallFreezeMs,
     recoveryCooldownMs,
     maxRecoveries,
+    notifyCooldownMs: sanitizeNonNegative(
+      overrides?.notifyCooldownMs,
+      DEFAULT_FREEZE_WATCH_CONFIG.notifyCooldownMs
+    ),
+    notifyPersistMs: sanitizeNonNegative(
+      overrides?.notifyPersistMs,
+      DEFAULT_FREEZE_WATCH_CONFIG.notifyPersistMs
+    ),
   };
 }
 
@@ -127,6 +143,26 @@ export function createScreenFreezeWatch(
   let lastDecodedVideoFrames: number | null = null;
   let lastVideoAdvanceAt: number | null = null;
   let videoStallSince: number | null = null;
+
+  // 自动恢复会 reset / 换模式，提示冷却要跨过它们
+  let frozenSince: number | null = null;
+  let lastNotifiedAt: number | null = null;
+  let notifying = false;
+
+  function updateNotify(now: number): boolean {
+    if (status !== 'frozen') {
+      frozenSince = null;
+      notifying = false;
+      return false;
+    }
+    frozenSince ??= now;
+    notifying ||=
+      lastNotifiedAt === null ||
+      now - lastNotifiedAt >= config.notifyCooldownMs ||
+      now - frozenSince >= config.notifyPersistMs;
+    if (notifying) lastNotifiedAt = now;
+    return notifying;
+  }
 
   function clearStallTracking(): void {
     jpegStallSince = null;
@@ -191,6 +227,8 @@ export function createScreenFreezeWatch(
       lastPulseAt = null;
       hostJpegSeq = 0;
       lastDrawnJpegSeq = 0;
+      frozenSince = null;
+      notifying = false;
       clearStallTracking();
     },
 
@@ -202,6 +240,16 @@ export function createScreenFreezeWatch(
       recoveryAttempts = 0;
       lastRecoveryAt = null;
       clearStallTracking();
+    },
+
+    resume(now: number): void {
+      status = 'healthy';
+      reason = null;
+      if (lastPulseAt !== null) lastPulseAt = now;
+      if (jpegStallSince !== null) jpegStallSince = now;
+      if (videoStallSince !== null) videoStallSince = now;
+      frozenSince = null;
+      notifying = false;
     },
 
     onPulse(pulse: FreezeWatchPulse, now: number): void {
@@ -238,11 +286,9 @@ export function createScreenFreezeWatch(
           lastVideoPulseAt !== null &&
           lastVideoAdvanceAt > lastVideoPulseAt;
 
-        if (hostGrew && !clientAdvancedInWindow) {
-          if (videoStallSince === null) {
-            videoStallSince = now;
-          }
-        } else if (clientAdvancedInWindow) {
+        if (hostGrew && !clientAdvancedInWindow && lastDecodedVideoFrames !== null) {
+          videoStallSince ??= now;
+        } else {
           videoStallSince = null;
         }
 
@@ -289,7 +335,7 @@ export function createScreenFreezeWatch(
 
     tick(now: number): FreezeWatchTickResult {
       if (!Number.isFinite(now)) {
-        return { status, reason, action: 'none', recoveryAttempts };
+        return { status, reason, action: 'none', recoveryAttempts, notify: notifying };
       }
 
       const diagnosis = evaluateDiagnosis(now);
@@ -312,6 +358,7 @@ export function createScreenFreezeWatch(
         reason,
         action,
         recoveryAttempts,
+        notify: updateNotify(now),
       };
     },
   };

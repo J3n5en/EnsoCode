@@ -141,6 +141,7 @@ describe('createVirtualDisplayManager', () => {
     expect(await manager.moveWindowToVirtual('101')).toEqual({
       ok: false,
       error: 'No active virtual display',
+      reason: 'no-virtual-display',
     });
     expect(evacuator.recordAndMoveWindow).not.toHaveBeenCalled();
 
@@ -150,6 +151,7 @@ describe('createVirtualDisplayManager', () => {
     expect(await manager.moveWindowToVirtual('ensocode-main')).toEqual({
       ok: false,
       error: 'Refusing to move EnsoCode or sensitive window',
+      reason: 'protected',
     });
     expect(evacuator.recordAndMoveWindow).not.toHaveBeenCalled();
 
@@ -319,7 +321,7 @@ describe('createVirtualDisplayManager', () => {
     expect(order).toEqual(
       ['recover', 'move-1', 'move-2', 'evacuate'].flatMap((n) => [`${n}:start`, `${n}:end`])
     );
-    expect(results[4]).toEqual({ ok: false, error: 'No active virtual display' });
+    expect(results[4]).toMatchObject({ ok: false, reason: 'no-virtual-display' });
   });
 
   it('stops offering the display as soon as teardown begins', async () => {

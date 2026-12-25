@@ -5588,7 +5588,10 @@ export const zhTranslations: Record<string, string> = {
   'Live typing active — keystrokes go straight to desktop': '实时输入已就绪 — 按键直达桌面',
   'Tap here to open keyboard for live typing': '轻触此处呼出键盘实时输入',
   'Live keyboard input': '实时键盘输入',
-  'Stream looks frozen': '画面疑似卡顿',
+  'Picture goes straight from the desktop to this device': '画面由电脑直接传到这台设备',
+  'Display {{index}}': '显示器 {{index}}',
+  'Display {{index}} (Primary)': '显示器 {{index}}（主屏）',
+  'Picture passes through the relay server': '画面经中继服务器转发',
   'Recovering stream…': '正在自动恢复画面…',
   'System picture-in-picture': '系统画中画',
   'Exit system picture-in-picture': '退出系统画中画',
@@ -5605,6 +5608,25 @@ export const zhTranslations: Record<string, string> = {
   'Drag to select': '拖选模式',
   'Dedicated virtual screen': '专属虚拟屏',
   'Move to this screen': '移至此屏',
+  'EnsoCode lacks the Accessibility permission. On the Mac, open System Settings → Privacy & Security → Accessibility, allow EnsoCode, then restart it.':
+    'EnsoCode 没有「辅助功能」权限。请在 Mac 上打开「系统设置 → 隐私与安全性 → 辅助功能」，允许 EnsoCode 后重启它。',
+  'This window is closed, minimized or on another desktop. Refresh the list and retry.':
+    '这个窗口已关闭、已最小化，或在别的桌面。请刷新列表后重试。',
+  'macOS cannot control this window. It may be on another desktop, or its app does not support being moved.':
+    '系统控制不了这个窗口。它可能在别的桌面，或者应用不支持被移动。',
+  'This window is in full screen. Exit full screen, then move it.':
+    '这个窗口正在全屏。请先退出全屏再移动。',
+  'This window is minimized. Open it from the Dock, then move it.':
+    '这个窗口已最小化。请先从程序坞打开它再移动。',
+  'This app did not let the window be moved. It is still where it was.':
+    '这个应用不允许移动窗口，窗口仍在原来的位置。',
+  'The app is not responding. Wait a moment and retry.': '应用没有响应。请稍等片刻再试。',
+  'For safety, this app’s windows cannot be moved remotely.':
+    '出于安全考虑，不能远程移动这个应用的窗口。',
+  'The dedicated virtual screen is off. Turn it on, then move the window.':
+    '专属虚拟屏没有开启。请先开启，再移动窗口。',
+  'The window could not be moved. Refresh the list and retry.':
+    '窗口没有移动成功。请刷新列表后重试。',
   'Create a 2× HiDPI screen matched to this viewport': '按当前视口比例创建 2× HiDPI 专属屏幕',
   'Last memory consolidation failed': '上次自动记忆整理失败',
   'No consolidation model is configured. Pick a model below or configure a default summary model.':
