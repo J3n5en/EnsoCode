@@ -1074,6 +1074,40 @@ describe('patchStreamingTimeline', () => {
     expect(patchStreamingTimeline(previous, messages, true)).toBe(previous);
   });
 
+  it('末条 assistant 流式中 stopReason=stop 也复用前缀行对象', () => {
+    const prefix = user('问');
+    const stopMessage = (text: string): ProjectedMessage => ({
+      role: 'assistant',
+      stopReason: 'stop',
+      content: [{ type: 'text', text }],
+    });
+    const previous = buildTimeline([prefix, stopMessage('abc')], true);
+    expect(previous[1]).toMatchObject({ kind: 'text', text: 'abc', streaming: true });
+    const next = patchStreamingTimeline(previous, [prefix, stopMessage('abcdef')], true);
+    expect(next).not.toBeNull();
+    expect(next![0]).toBe(previous[0]);
+    expect(next![1]).toMatchObject({ kind: 'text', text: 'abcdef', streaming: true });
+  });
+
+  it('末条 assistant 已是 toolUse 等终态时不走补丁', () => {
+    const prefix = user('问');
+    const previous = buildTimeline([prefix, pending('abc')], true);
+    expect(
+      patchStreamingTimeline(
+        previous,
+        [
+          prefix,
+          {
+            role: 'assistant',
+            stopReason: 'toolUse',
+            content: [{ type: 'thinking', text: 'abc' }],
+          },
+        ],
+        true
+      )
+    ).toBeNull();
+  });
+
   it('非 running、工具结果、新 part 出现时不走补丁', () => {
     const prefix = user('问');
     const thinking = pending('abc');

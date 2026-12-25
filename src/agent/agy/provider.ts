@@ -82,7 +82,7 @@ export function streamAgy(model: PiModel, context: PiContext, options?: PiStream
     provider: model.provider,
     model: model.id,
     usage: emptyUsage(),
-    stopReason: 'stop',
+    stopReason: 'pending',
     timestamp: Date.now(),
   };
   void (async () => {

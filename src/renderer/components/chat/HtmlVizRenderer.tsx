@@ -165,20 +165,31 @@ function nextFrame(): Promise<void> {
 export function HtmlVizRenderer({
   code,
   streaming = false,
+  blockKey,
 }: {
   code: string;
   streaming?: boolean;
+  /** 代码围栏在消息里的稳定身份，避免用整段 code 当 key 导致每个 token 重挂 */
+  blockKey?: string | number;
 }) {
   if (streaming) return <CodeBlock code={code} language="html" streaming />;
-  return <HtmlVizPreview key={code} code={code} />;
+  return <HtmlVizPreview key={blockKey} code={code} />;
 }
 
 function HtmlVizPreview({ code }: { code: string }) {
   const { t } = useI18n();
   const theme: VizTheme = useColorScheme() === 'dark' ? 'dark' : 'light';
   // 主题只用于首帧，之后靠消息切换；换主题不重建 srcdoc，iframe 不重载
-  const [srcdoc] = useState(() => buildHtmlVizDocument({ code, theme }));
+  const [doc, setDoc] = useState(() => ({
+    code,
+    srcdoc: buildHtmlVizDocument({ code, theme }),
+  }));
   const [viz, setViz] = useState<VizState>(VIZ_INITIAL_STATE);
+  if (doc.code !== code) {
+    setDoc({ code, srcdoc: buildHtmlVizDocument({ code, theme }) });
+    setViz(VIZ_INITIAL_STATE);
+  }
+  const srcdoc = doc.srcdoc;
   const [showSource, setShowSource] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
   // Windows 原生窗口按钮压在 web 内容之上且吃掉点击，全屏顶栏要让出那块占位
