@@ -1712,6 +1712,8 @@ export type AgentCommand =
           type: 'steer';
           /** renderer 乐观回显的投递标识；worker 在对应 user 消息上屏后以 delivery-settled 回执 */
           deliveryId?: string;
+          /** 用户在待审批时点了「重定向审批」：入队后拒绝挂起的审批。代理、秘书、Bot 的插话不带，不能替用户拒绝 */
+          redirectApprovals?: true;
         }
     ))
   | { type: 'set-model'; identity: SessionIdentity; model: SpawnModelConfig }
@@ -4418,6 +4420,7 @@ const parsePromptOrSteer = (value: Record<string, unknown>): AgentCommand | null
     'images',
     'deliveryId',
     'activeOnly',
+    'redirectApprovals',
     'resume',
     'rejectWhenBusy',
     'instanceId',
@@ -4428,6 +4431,8 @@ const parsePromptOrSteer = (value: Record<string, unknown>): AgentCommand | null
     (value.text.length > 0 || images.length > 0) &&
     (value.activeOnly === undefined ||
       (value.type === 'steer' && value.activeOnly === true && isDeliveryId(value.deliveryId))) &&
+    (value.redirectApprovals === undefined ||
+      (value.type === 'steer' && value.redirectApprovals === true)) &&
     (value.resume === undefined || (value.type === 'prompt' && value.resume === true)) &&
     (value.rejectWhenBusy === undefined ||
       (value.type === 'prompt' && value.rejectWhenBusy === true)) &&

@@ -2,8 +2,6 @@ import {
   nextUpstreamRetryAt,
   type ProviderHealthSnapshot,
   parseGoalUpstreamRetry,
-  QUOTA_MAX_WINDOW_MS,
-  TRANSIENT_MAX_WINDOW_MS,
   type UpstreamErrorKind,
 } from '@shared/upstreamRecovery';
 
@@ -66,6 +64,11 @@ interface ProviderBucket {
 const DEFAULT_WAKE_CONCURRENCY = 2;
 const DEFAULT_WAKE_BASE_JITTER_MS = 1_500;
 const DEFAULT_WAKE_STAGGER_MS = 3_000;
+/**
+ * 单次定时上限。延时超过 2^31-1 毫秒（约 24.8 天）时 Node 按 1 毫秒触发，长等待会空转；
+ * 系统睡眠期间定时器也不走。分段醒来按墙钟重算剩余时间，两者都不会出错。
+ */
+const MAX_TIMER_DELAY_MS = 15 * 60_000;
 
 /**
  * 按 provider 维度的上游健康闸门（纯状态机，无定时器）：
@@ -372,7 +375,7 @@ export function createUpstreamRecoveryService(
     }
     const deadline = gate.nextDeadline();
     if (deadline === null) return;
-    const delay = Math.max(0, deadline - now());
+    const delay = Math.min(MAX_TIMER_DELAY_MS, Math.max(0, deadline - now()));
     timer = setTimeout(() => {
       timer = undefined;
       const due = gate.takeDue(now());
@@ -438,7 +441,7 @@ export function createUpstreamRecoveryService(
 }
 
 /**
- * 重启后闸门内存是空的：把磁盘上还挂着 waiting(upstream) 目标的会话重新登记，
+ * 重启后闸门内存是空的：把磁盘上还挂着 waiting(upstream) 目标、或普通会话 upstreamRetry 的会话重新登记，
  * 沿用 since/attempt 退避进度，倒计时到点真正发起重试。
  * 已超出退避总窗口的会话不再登记（它们的 goal 会在下一次失败时按 exhausted 收敛）。
  * 返回重新登记的会话数。
@@ -451,14 +454,14 @@ export function reseatUpstreamWaiters(
   let count = 0;
   for (const [conversationId, row] of Object.entries(rows)) {
     if (!row || typeof row !== 'object') continue;
-    const goal = (row as Record<string, unknown>).goal;
-    if (!goal || typeof goal !== 'object') continue;
-    const record = goal as Record<string, unknown>;
-    if (record.status !== 'waiting') continue;
-    const retry = parseGoalUpstreamRetry(record.retry);
-    if (!retry) continue;
-    const maxWindow = retry.kind === 'quota' ? QUOTA_MAX_WINDOW_MS : TRANSIENT_MAX_WINDOW_MS;
-    if (now >= retry.since + maxWindow) continue;
+    const { goal, upstreamRetry } = row as Record<string, unknown>;
+    const waitingGoal =
+      goal && typeof goal === 'object' && (goal as Record<string, unknown>).status === 'waiting'
+        ? parseGoalUpstreamRetry((goal as Record<string, unknown>).retry)
+        : undefined;
+    const retry = waitingGoal ?? parseGoalUpstreamRetry(upstreamRetry);
+    // 总窗口随 resetAt 变（等周 / 月配额可达 35 天），与到点重试用同一个判定
+    if (!retry || nextUpstreamRetryAt({ ...retry, now }) === null) continue;
     const result = recovery.reportFailure({
       id: conversationId,
       kind: 'session',

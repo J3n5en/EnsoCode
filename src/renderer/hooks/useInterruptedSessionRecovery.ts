@@ -1,5 +1,5 @@
 import type { InterruptedTurn } from '@shared/exitInterrupt';
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { isLeaderRenderer } from '@/lib/rendererRole';
@@ -156,6 +156,9 @@ function hydrated(): boolean {
 export function useRecoverInterruptedTurns(options?: { settleDelayMs?: number }): void {
   const { t } = useI18n();
   const settleDelayMs = options?.settleDelayMs ?? CRASH_AUTO_RESUME_SETTLE_DELAY_MS;
+  // Main 只交一次中断事实：语言就绪时 t 会换引用，不能因此重跑 effect 把取到的事实丢掉
+  const tRef = useRef(t);
+  tRef.current = t;
 
   useEffect(() => {
     if (!isLeaderRenderer()) return;
@@ -205,7 +208,7 @@ export function useRecoverInterruptedTurns(options?: { settleDelayMs?: number })
       if (plan.manualOnlyIds.length > 0) {
         addToast({
           type: 'info',
-          title: t('{{count}} conversation(s) interrupted by app exit', {
+          title: tRef.current('{{count}} conversation(s) interrupted by app exit', {
             count: plan.manualOnlyIds.length,
           }),
         });
@@ -232,5 +235,5 @@ export function useRecoverInterruptedTurns(options?: { settleDelayMs?: number })
       cancelled = true;
       if (resumeTimer !== undefined) clearTimeout(resumeTimer);
     };
-  }, [t, settleDelayMs]);
+  }, [settleDelayMs]);
 }

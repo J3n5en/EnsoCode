@@ -210,6 +210,8 @@ export function silentTurnRecoveryExtension(
 export interface DeferredContinueExtensionOptions {
   /** Plan 模式激活时禁止自动续推 */
   isPlanMode?: () => boolean;
+  /** 会话有在跑的后台任务或自定提醒会叫醒它：说完「我来看结果」就停是正常收束，续推只会让它空转轮询 */
+  willBeWoken?: () => boolean;
   /** 单轮序列内最多连续续推次数（默认 4） */
   maxConsecutive?: number;
   /** 每次触发自动续推时的回调（attempt 从 1 起算） */
@@ -249,7 +251,7 @@ export function deferredContinueExtension(
           consecutiveCount = 0;
           return;
         }
-        if (options.isPlanMode?.()) {
+        if (options.isPlanMode?.() || options.willBeWoken?.()) {
           consecutiveCount = 0;
           return;
         }
@@ -287,7 +289,7 @@ export function deferredContinueExtension(
 export const STEER_SKIPPED_TOOL_REASON =
   "Skipped because the user sent a new steering message while tools were running. Read the user's new message first before continuing or retrying this tool.";
 
-/** 判断会话当前是否已有排队待送达的用户插话（兼容公开队列与底层 steeringQueue）。 */
+/** 判断会话当前是否已有排队待送达的用户插话；插件 / 系统注入的 custom 消息也走 steeringQueue，不算用户插话。 */
 export function hasQueuedSteeringMessages(session: AgentSession): boolean {
   if (
     typeof session.getSteeringMessages === 'function' &&
@@ -296,9 +298,9 @@ export function hasQueuedSteeringMessages(session: AgentSession): boolean {
     return true;
   }
   const queue = (
-    session.agent as unknown as { steeringQueue?: { messages?: unknown[] } } | undefined
+    session.agent as unknown as { steeringQueue?: { messages?: { role?: string }[] } } | undefined
   )?.steeringQueue;
-  return Array.isArray(queue?.messages) && queue.messages.length > 0;
+  return Array.isArray(queue?.messages) && queue.messages.some((item) => item.role === 'user');
 }
 
 export interface SteerSkipToolsOptions {

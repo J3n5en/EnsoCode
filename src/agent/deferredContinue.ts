@@ -39,24 +39,54 @@ const WRAPUP_COLON_PATTERNS: readonly RegExp[] = [
   /(?:总结|结论|结果|改动|变更|说明|建议|注意|下一步建议|可选方案)\s*[:：]\s*$/,
 ];
 
-/** 英文“承诺马上执行”尾部表达 */
+/**
+ * 要等别的事发生才动手（后台任务、CI、用户操作、某个条件）：这一轮就该停在这里，续推只会让模型空转轮询。
+ */
+const WAITING_PATTERNS: readonly RegExp[] = [
+  /\b(?:when|once|after|until|as soon as|whenever|if|unless|in the background|on request|tell me|say the word|let me know)\b/i,
+  /(?:等|待)[^。！？\n]{0,30}(?:后|再|就)|(?:完成|结束|通过|合并|部署|上线|跑完|出来)(?:之|以)?后|后(?:再|就|告诉|通知|汇报)|后台|如果|若|一旦|的话|有(?:问题|需要)/,
+];
+
+const EN_ACTION =
+  '(?:check|inspect|look(?:\\s+(?:at|into|up))?|read|search|find|examine|investigate|review|verify|run|test|execute|open|fetch|grep|scan|trace|debug|analy[sz]e|explore|dig\\s+into|pull\\s+up|grab|start|proceed|edit|update(?!\\s+you\\b)|fix|implement|create|write|modify|apply|patch|build|install)';
+
+/** 英文“承诺马上执行”：必须是第一人称将来式开头的分句，或整句就是进行时播报 */
 const EN_INTENT_PATTERNS: readonly RegExp[] = [
-  /\b(?:let me|i(?:'ll| will| am going to|'m going to)|now\s+(?:let me|i(?:'ll| will))|next(?:,)?\s+(?:let me|i(?:'ll| will)))\s+(?:first\s+|quickly\s+|now\s+)?(?:check|inspect|look(?:\s+(?:at|into|up))?|read|search|find|examine|investigate|review|verify|run|test|execute|open|fetch|grep|scan|trace|debug|analyze|analyse|explore|dig\s+into|pull\s+up|grab|start|proceed|edit|update|fix|implement|create|write|modify|apply|patch|build|install)\b/i,
-  /\b(?:checking|inspecting|looking\s+(?:at|into)|reading|searching|investigating|running|verifying|analyzing|analysing|fetching|opening|debugging|fixing|updating|implementing)\s+(?:the|this|that|your|now|it|them|for\b|into\b)[^.?!\n]{0,100}[.…]*$/i,
-  /\b(?:starting|proceeding)\s+(?:now|with|to)\b[^.?!\n]{0,100}[.…]*$/i,
-  /\b(?:on it|working on it|taking a look|having a look)\b[.!…]*$/i,
+  new RegExp(
+    `(?:^|[,.;:!—–-]\\s*|\\b(?:now|next|first|then|so|and|ok(?:ay)?|sure|great|alright)\\s+)(?:let me|i(?:['’]ll| will| am going to|['’]m going to))\\s+(?:(?:first|quickly|now|then|also|just)\\s+)*${EN_ACTION}\\b`,
+    'i'
+  ),
+  /^(?:ok(?:ay)?[,.]?\s+|sure[,.]?\s+|got it[,.]?\s+)?(?:on it|working on it|(?:i['’]?m\s+)?(?:taking|having) a look)[.!…]*$/i,
 ];
 
-/** 中文“承诺马上执行”尾部表达（显式避开过去完成态如“我已经检查了”） */
+const EN_PROGRESS_RE =
+  /^(?:now\s+)?(?:checking|inspecting|looking\s+(?:at|into)|reading|searching|investigating|running|verifying|analy[sz]ing|fetching|opening|debugging|fixing|updating|implementing|starting|proceeding)\s+\S[^.?!\n]{0,100}[.…]*$/i;
+/** 动名词作主语的陈述句（Fixing this requires …）不是进行时播报 */
+const EN_FINITE_VERB_RE =
+  /\b(?:is|are|was|were|will|would|should|can|could|may|might|must|has|have|had|does|did|\w+(?:[^s\W]s|sses|ishes|ches))\b\s+\S/i;
+const EN_PROGRESS_TAIL_RE = /(?:\bnow[.…]*|…|\.{3})$/i;
+
+const ZH_ACTION =
+  '(?:看|查|检查|查看|检索|搜索|读|阅读|读取|找|排查|分析|调试|测试|运行|执行|验证|核实|核对|打开|获取|改|修改|修复|实现|编写|更新|处理|跟进|试|跑|测)';
+
+const ZH_SOON = '(?:现在|马上|这就|就|接着|继续|需要|要|会|先|来|再|去)';
+
+/** 中文“承诺马上执行”：必须是第一人称，且带将来 / 即刻标记（我来、我先、让我…）或「一下 / 看看」 */
 const ZH_INTENT_PATTERNS: readonly RegExp[] = [
-  /(?:接下来|下面|现在|马上|这就|先)(?:我)?(?:来|去)?(?:看|查|检查|查看|检索|搜索|读|阅读|找|排查|分析|调试|测试|运行|执行|验证|核实|核对|打开|获取|改|修改|修复|实现|编写|更新|处理|试一下|跑一下|看一下|查一下|找一下|读一下|测一下|跑一遍)/,
-  /(?:我|让我)(?:先|来|这就|马上|现在|接着|继续|再去|去)?(?:来)?(?:看一下|查一下|找一下|读一下|测一下|跑一下|试一下|看下|查下|看看|查查|检查|查看|排查|分析|调试|验证|核实|打开|读取|搜索|检索|修改|修复|实现|运行|执行|处理|跟进)/,
-  /正在(?:查看|检查|排查|分析|读取|搜索|检索|运行|测试|验证|调试|修复|修改|处理)/,
+  new RegExp(`(?:让我(?!们)|我(?:们)?${ZH_SOON})${ZH_SOON}*${ZH_ACTION}(?!的)`),
+  new RegExp(`我(?:们)?${ZH_ACTION}(?:一下|下|看|查)`),
+  /^(?:我)?正在(?:查看|检查|排查|分析|读取|搜索|检索)/,
 ];
 
-/** 中文过去完成态守卫：避免把“我已检查完成”误判成即将行动 */
-const ZH_COMPLETED_TAIL_RE =
-  /(?:已经|已|刚才|刚刚)[^。！？\n]{0,24}(?:检查|查看|排查|分析|修改|修复|运行|测试|验证|处理|读取|搜索)(?:完|完毕|完成|好|过|了)/;
+/** 中文完成态：「我修复了…」「我已检查…」「…全部通过」是汇报结果，不是即将行动 */
+const ZH_COMPLETED_TAIL_RE = new RegExp(
+  `已|刚才|刚刚|${ZH_ACTION}(?:一下|一遍|一次)?(?:了|过|完|好)|(?:全部|都|均)(?:通过|正常|成功)`
+);
+
+function isEnglishProgress(sentence: string): boolean {
+  if (!EN_PROGRESS_RE.test(sentence)) return false;
+  return EN_PROGRESS_TAIL_RE.test(sentence) || !EN_FINITE_VERB_RE.test(sentence);
+}
 
 function visibleTextOf(message: ProjectedMessage): string {
   const chunks: string[] = [];
@@ -88,7 +118,8 @@ function lastSentence(text: string): string {
     .filter(Boolean);
   const lastLine = lines.at(-1) ?? '';
   const parts = lastLine
-    .split(/(?<=[.!?。！？])\s+/)
+    // 中文句号后通常没有空格，也要断句，否则前文的「我修改了…」会混进末句
+    .split(/(?<=[.!?])\s+|(?<=[。！？])\s*/)
     .map((part) => part.trim())
     .filter(Boolean);
   return parts.at(-1) ?? lastLine;
@@ -130,16 +161,15 @@ export function shouldAutoContinueDeferredTurn(
   if (CONDITIONAL_PATTERNS.some((pattern) => pattern.test(focus))) return false;
   if (WRAPUP_HANDOFF_PATTERNS.some((pattern) => pattern.test(sentence))) return false;
 
+  if (WAITING_PATTERNS.some((pattern) => pattern.test(sentence))) return false;
+
   if (endsWithActionColon(sentence)) return true;
 
   if (EN_INTENT_PATTERNS.some((pattern) => pattern.test(sentence))) return true;
+  if (isEnglishProgress(sentence)) return true;
 
-  if (
+  return (
     !ZH_COMPLETED_TAIL_RE.test(sentence) &&
     ZH_INTENT_PATTERNS.some((pattern) => pattern.test(sentence))
-  ) {
-    return true;
-  }
-
-  return false;
+  );
 }

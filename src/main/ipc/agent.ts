@@ -3858,7 +3858,8 @@ export function registerAgentHandlers(): void {
       text: unknown,
       images?: unknown,
       deliveryId?: unknown,
-      queuedId?: unknown
+      queuedId?: unknown,
+      redirectApprovals?: unknown
     ): AgentActionResult => {
       const rejected = botControlError(sessionId);
       if (rejected) return rejected;
@@ -3879,7 +3880,8 @@ export function registerAgentHandlers(): void {
           identity,
           withSecretaryImagePaths(identity.sessionId, text as string, typedImages),
           typedImages,
-          deliveryId
+          deliveryId,
+          ...(redirectApprovals === true ? ([undefined, true] as const) : [])
         )
       );
     }

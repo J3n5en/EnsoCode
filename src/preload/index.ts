@@ -1599,9 +1599,19 @@ const electronAPI = {
       text: string,
       images?: AttachedImage[],
       deliveryId?: string,
-      queuedId?: string
+      queuedId?: string,
+      /** 用户点了「重定向审批」：插话入队后拒绝该会话挂起的审批 */
+      redirectApprovals?: true
     ): Promise<AgentActionResult> =>
-      ipcRenderer.invoke(IPC_CHANNELS.AGENT_STEER, sessionId, text, images, deliveryId, queuedId),
+      ipcRenderer.invoke(
+        IPC_CHANNELS.AGENT_STEER,
+        sessionId,
+        text,
+        images,
+        deliveryId,
+        queuedId,
+        ...(redirectApprovals ? [redirectApprovals] : [])
+      ),
     withdrawSteer: (sessionId: string, deliveryId: string): Promise<AgentActionResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.AGENT_WITHDRAW_STEER, sessionId, deliveryId),
     /** 用户停止带 stopSubagents 与 cancelReminders：一并停子代理、取消会话自己定的提醒 */

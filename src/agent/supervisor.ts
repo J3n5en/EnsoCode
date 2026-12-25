@@ -2806,9 +2806,6 @@ export class SessionSupervisor {
       }
       case 'steer': {
         const managed = this.must(command.identity);
-        if (managed.gate.hasPendingApprovals()) {
-          rejectPendingForRedirect(managed.gate, command.text);
-        }
         if (command.activeOnly && command.deliveryId) {
           await this.steerActive(managed, command.text, command.images, command.deliveryId);
           return;
@@ -2828,6 +2825,8 @@ export class SessionSupervisor {
           return;
         }
         await this.steerTracked(managed, command.text, images, command.deliveryId);
+        // 先入队再拒绝：被拒的工具一返回，同批后续工具和下一次请求就能看到这条插话；入队失败则审批保持原样
+        if (command.redirectApprovals) rejectPendingForRedirect(managed.gate, command.text);
         // 用户插话时长命令不阻塞投递：前台命令转后台（不杀），让 pi 在工具返回后读到插话
         this.bgTasks.backgroundAllForeground(managed.identity.sessionId, 'steer');
         return;
@@ -3620,6 +3619,7 @@ export class SessionSupervisor {
       deferredContinue: deferredContinueExtension({
         isPlanMode: () =>
           Boolean(managedRef?.plan?.state().active || managedRef?.plan?.state().pending),
+        willBeWoken: () => this.hasOwnWakeups(sessionId),
       }),
       steerSkipTools: steerSkipToolsExtension({
         enabled: () => this.options.steerSkipsUnstartedTools !== false,
@@ -4099,7 +4099,9 @@ export class SessionSupervisor {
         const subLoader = createSessionResourceLoader({
           branchContext,
           silentTurnRecovery,
-          deferredContinue: deferredContinueExtension(),
+          deferredContinue: deferredContinueExtension({
+            willBeWoken: () => taskOwnerId !== undefined && this.hasOwnWakeups(taskOwnerId),
+          }),
           steerSkipTools: steerSkipToolsExtension({
             enabled: () => this.options.steerSkipsUnstartedTools !== false,
             hasQueuedSteer: () => Boolean(session && hasQueuedSteeringMessages(session)),
@@ -6456,6 +6458,13 @@ export class SessionSupervisor {
     this.fireDueReminders(managed);
   }
 
+  /** 会话自己起的、没表态的后台任务还在跑，或挂着自定提醒：它们会叫醒会话 */
+  private hasOwnWakeups(sessionId: string): boolean {
+    return (
+      this.bgTasks.undeclared(sessionId).length > 0 || this.reminders.list(sessionId).length > 0
+    );
+  }
+
   /** 子代理还有自己起的、在跑、没表态的后台任务，或还有没交给它的完成通知 */
   private awaitsOwnTasks(managed: ManagedSession): boolean {
     return (
@@ -8001,6 +8010,8 @@ export class SessionSupervisor {
       // 须在启动发现之前：发现会先刷新订阅 token
       installAccountProxyRouting(runtime, accountProxyFor);
       await initializeWorkerRuntime(runtime);
+      // 必须先于脱敏安装（包在里层）：先修好参数，外层再还原占位符；反过来会拿未还原的原文去执行工具
+      installToolCallRepair(runtime);
       installPrivacyMasking(runtime, (report, model) =>
         this.options.emit({
           type: 'privacy-mask-ledger',
@@ -8015,7 +8026,6 @@ export class SessionSupervisor {
       );
       installOauthPoolSelector(runtime, this.selectOauthPool);
       installStreamGuard(runtime);
-      installToolCallRepair(runtime);
       installStableToolOrder(runtime);
       installLongCacheRetention(runtime, (options) =>
         shouldUseLongCacheForSession(options?.sessionId, this.isLongCacheRetention())

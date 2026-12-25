@@ -106,13 +106,13 @@ const QUOTA_PATTERNS: readonly RegExp[] = [
   /配额不足/,
   /额度不足/,
   /超出(?:使用)?限额/,
-  /请求过于频繁/,
 ];
 
 const RATE_LIMIT_PATTERNS: readonly RegExp[] = [
   /\btoo\s+many\s+requests\b/i,
   /\brate[_\s-]+limit(?:ed|\s+exceeded)?\b/i,
   /\bthrottl(?:ed|ing)\b/i,
+  /请求过于频繁/,
 ];
 
 const IP_BLOCKED_PATTERNS: readonly RegExp[] = [
@@ -158,6 +158,7 @@ const TRANSIENT_PATTERNS: readonly RegExp[] = [
   /\btoo\s+many\s+requests\b/i,
   /\brate[_\s-]+limit(?:ed|\s+exceeded)?\b/i,
   /\bthrottl(?:ed|ing)\b/i,
+  /请求过于频繁/,
   /\b(?:econnreset|etimedout|econnrefused|enotfound|eai_again|epipe|ehostunreach)\b/i,
   /\bsocket\s+hang\s+up\b/i,
   /\bfetch\s+failed\b/i,
@@ -226,8 +227,10 @@ function parseResetAt(text: string, now: number): number | undefined {
       return now + value * multiplier;
     }
   }
-  const zhCompound =
-    /(?:(\d+)\s*天\s*(\d+)\s*(?:小时|时)|(\d+)\s*(?:小时|时)\s*(\d+)\s*分(?:钟)?)/.exec(text);
+  // 不带「天」时只认「小时」：「14时30分」是钟点，不是还要等多久
+  const zhCompound = /(?:(\d+)\s*天\s*(\d+)\s*(?:小时|时)|(\d+)\s*小时\s*(\d+)\s*分(?:钟)?)/.exec(
+    text
+  );
   if (zhCompound) {
     if (zhCompound[1] && zhCompound[2]) {
       return now + Number(zhCompound[1]) * 24 * HOUR_MS + Number(zhCompound[2]) * HOUR_MS;
@@ -456,11 +459,14 @@ export function parseGoalUpstreamRetry(value: unknown): GoalUpstreamRetry | unde
   };
 }
 
-export function formatRetryClock(at: number): string {
+export function formatRetryClock(at: number, now = Date.now()): string {
   const d = new Date(at);
-  const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  return `${hh}:${mm}`;
+  const pad = (value: number) => String(value).padStart(2, '0');
+  const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  // 周 / 月配额会等好几天：不是今天就带上日期
+  return d.toDateString() === new Date(now).toDateString()
+    ? clock
+    : `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${clock}`;
 }
 
 export function upstreamContinuationText(objective: string): string {

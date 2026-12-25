@@ -7,6 +7,7 @@ import { planPhase } from '@shared/planMode';
 import { projectDisplayName } from '@shared/projectName';
 import { formatReminderTooltip } from '@shared/reminders';
 import { isBuiltinToolEnabledForProject } from '@shared/types/builtinTools';
+import { formatRetryClock, type GoalUpstreamRetry } from '@shared/upstreamRecovery';
 import { isVirtualRef, modelDisplayName } from '@shared/virtualModels';
 import { Loader2, LocateFixed } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
@@ -56,6 +57,7 @@ import { MarkdownLinkContext } from './Markdown';
 import { MessageQueue } from './MessageQueue';
 import { CHAT_COL, type MessageTimelineHandle } from './MessageTimeline';
 import { ModelPicker } from './ModelPicker';
+import type { ComposerPayload } from './mentionComposer';
 import { PlanBar } from './PlanBar';
 import { PlanModeToggle } from './PlanModeToggle';
 import { PresetPicker } from './PresetPicker';
@@ -404,7 +406,69 @@ export function ChatView() {
   }
 
   const locked = Boolean(chrome.rewinding || chrome.restoringFiles);
-  const awaitingApproval = (chrome.pendingApprovals ?? []).length > 0;
+  // 助手代审中的请求没在等用户：不切重定向文案，发送照旧排队
+  const awaitingApprovals = (chrome.pendingApprovals ?? []).filter(
+    (item) => item.phase !== 'reviewing'
+  );
+  const awaitingApproval = awaitingApprovals.length > 0;
+
+  const upstreamWaitLabel = ({ kind, at }: GoalUpstreamRetry) =>
+    kind === 'quota'
+      ? t('Quota exhausted · next {{time}}', { time: formatRetryClock(at) })
+      : t('Waiting for upstream recovery · next {{time}}', { time: formatRetryClock(at) });
+
+  const submitComposer = (payload: ComposerPayload, redirect = false): boolean => {
+    if (!payload.recipient && !project) return false;
+    // 不会发给 worker 的用法错误要在 Composer 清空草稿之前拒绝
+    const usage = payload.recipient ? null : commandUsageError(payload.text);
+    if (usage) {
+      addToast({ type: 'error', title: t('Message not sent'), description: t(usage) });
+      return false;
+    }
+    if (
+      !payload.recipient &&
+      !chrome.displayedParentId &&
+      (!selectedProviderId || !effectiveModelId)
+    ) {
+      // 没有可用模型就明确报错，不悄悄改用别的模型
+      if (modelBlockMessage) addToast({ type: 'error', title: modelBlockMessage });
+      return false;
+    }
+    // 秘书会话里用户点名的会话先授权（独立 IPC，不改提示词）；失败不阻断发送
+    if (project?.kind === 'secretary' && !payload.recipient) {
+      const named = payload.mentions
+        .filter((mention) => mention.kind === 'chat')
+        .map((mention) => mention.id);
+      if (named.length > 0) {
+        void window.electronAPI.secretary
+          .referenceConversations(chrome.id, named)
+          .catch(() => undefined);
+      }
+    }
+    routeComposerPayload(payload, {
+      dispatchAgent: (typeKey, task) => {
+        void useSessionsStore.getState().dispatchAgent(typeKey, task, parentSelectedModel);
+      },
+      sendCoding: (text, images) => {
+        if (!project) return;
+        // 发送后强制回到跟随（ref-chat-b 的 post-submit scroll）
+        timelineRef.current?.scrollToBottom();
+        // 审批恰好已处理完等情况返回 false：消息照常发送，不丢
+        if (redirect && useSessionsStore.getState().redirectApproval(chrome.id, text, images))
+          return;
+        void useSessionsStore.getState().send(
+          text,
+          {
+            providerId: selectedProviderId,
+            modelId: effectiveModelId,
+            cwd: project.path,
+          },
+          images
+        );
+      },
+    });
+    return true;
+  };
 
   const statusDot = (
     <StatusDot
@@ -505,6 +569,19 @@ export function ChatView() {
             <RetryBar
               retry={chrome.retry}
               onCancel={() => void window.electronAPI.agent.abortRetry(chrome.id)}
+            />
+          )}
+          {/* 普通会话在等配额 / 限流恢复：复用重试条，说明等到几点、因为什么，并能取消 */}
+          {!chrome.retry && chrome.upstreamRetry && (
+            <RetryBar
+              retry={{
+                attempt: chrome.upstreamRetry.attempt,
+                maxAttempts: 0,
+                at: chrome.upstreamRetry.at,
+                delayMs: 0,
+                error: `${upstreamWaitLabel(chrome.upstreamRetry)} — ${chrome.upstreamRetry.lastError}`,
+              }}
+              onCancel={() => void useSessionsStore.getState().cancelUpstreamWait(chrome.id)}
             />
           )}
           {(chrome.rewinding || chrome.restoringFiles) && (
@@ -718,57 +795,9 @@ export function ChatView() {
               </>
             }
             onActivate={activateParent}
-            onSend={(payload) => {
-              if (!payload.recipient && !project) return false;
-              // 不会发给 worker 的用法错误要在 Composer 清空草稿之前拒绝
-              const usage = payload.recipient ? null : commandUsageError(payload.text);
-              if (usage) {
-                addToast({ type: 'error', title: t('Message not sent'), description: t(usage) });
-                return false;
-              }
-              if (
-                !payload.recipient &&
-                !chrome.displayedParentId &&
-                (!selectedProviderId || !effectiveModelId)
-              ) {
-                // 没有可用模型就明确报错，不悄悄改用别的模型
-                if (modelBlockMessage) addToast({ type: 'error', title: modelBlockMessage });
-                return false;
-              }
-              // 秘书会话里用户点名的会话先授权（独立 IPC，不改提示词）；失败不阻断发送
-              if (project?.kind === 'secretary' && !payload.recipient) {
-                const named = payload.mentions
-                  .filter((mention) => mention.kind === 'chat')
-                  .map((mention) => mention.id);
-                if (named.length > 0) {
-                  void window.electronAPI.secretary
-                    .referenceConversations(chrome.id, named)
-                    .catch(() => undefined);
-                }
-              }
-              routeComposerPayload(payload, {
-                dispatchAgent: (typeKey, task) => {
-                  void useSessionsStore
-                    .getState()
-                    .dispatchAgent(typeKey, task, parentSelectedModel);
-                },
-                sendCoding: (text, images) => {
-                  if (!project) return;
-                  // 发送后强制回到跟随（ref-chat-b 的 post-submit scroll）
-                  timelineRef.current?.scrollToBottom();
-                  void useSessionsStore.getState().send(
-                    text,
-                    {
-                      providerId: selectedProviderId,
-                      modelId: effectiveModelId,
-                      cwd: project.path,
-                    },
-                    images
-                  );
-                },
-              });
-              return true;
-            }}
+            approvalPromptKey={awaitingApprovals.at(-1)?.requestId}
+            onSend={(payload) => submitComposer(payload)}
+            onRedirectApproval={(payload) => submitComposer(payload, true)}
             onAbort={() => void useSessionsStore.getState().abort()}
           />
           <StatsLine conversationId={chrome.id} cwd={toolCwd} />

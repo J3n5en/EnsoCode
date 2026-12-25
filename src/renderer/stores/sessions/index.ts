@@ -659,6 +659,11 @@ interface SessionsState {
   updateQueuedMessage(conversationId: string, messageId: string, text: string): void;
   /** 立即发送队列中某条(running 时 steer 插入,否则直接 prompt) */
   sendQueuedNow(conversationId: string, messageId: string): void;
+  /**
+   * 待审批时用用户的新指令重定向：消息插入本轮，并拒绝该会话挂起的审批。
+   * 返回 false 表示此刻不该重定向（没有待审批 / 应用级命令 / 会话被锁），调用方按普通消息发送。
+   */
+  redirectApproval(conversationId: string, text: string, images?: AttachedImage[]): boolean;
   /** 运行中 steer 队首一条排队消息（输入框为空时按发送快捷键触发） */
   steerQueued(conversationId: string): void;
   /** 进入编辑态：标记该排队消息为 held，队列 runner 暂不取它 */
@@ -1399,10 +1404,22 @@ export const useSessionsStore = create<SessionsState>()(
         if (!isLeaderRenderer()) return;
         const conversation = get().conversations[conversationId];
         if (!conversation || conversation.driver === 'main') return;
-        if (conversation.abortRequested || conversation.status !== 'idle') return;
         const goal = conversation.goal;
         const waitingGoal = isUpstreamWaitingGoal(goal);
         const waitingRegular = !waitingGoal && isUpstreamWaitingSession(conversation);
+        // 普通会话接不住这次唤醒就撤掉等待：Main 的探测槽位不放开，同一供应商的其它会话会一直等下去
+        const giveUp = () => {
+          if (waitingRegular) void get().cancelUpstreamWait(conversationId);
+        };
+        // 用户已归档：普通会话没有要接着推进的目标，不能几小时后自己跑起来
+        if (
+          conversation.abortRequested ||
+          conversation.status !== 'idle' ||
+          (waitingRegular && conversation.archived)
+        ) {
+          giveUp();
+          return;
+        }
         if (!waitingGoal && !waitingRegular) return;
 
         const dispatchWake = async () => {
@@ -1410,12 +1427,14 @@ export const useSessionsStore = create<SessionsState>()(
           if (!latest || latest.abortRequested || latest.status !== 'idle') return;
           if (!latest.started) {
             // 跨长时配额等待（如多天周配额或重启后）：冷会话先按 jsonl 唤醒再续跑
-            if (!waitingRegular || !latest.sessionFile) return;
+            if (!waitingRegular || !latest.sessionFile) return giveUp();
             await get().resumeConversation(conversationId);
             const phase = await waitForWorkerReady(conversationId, latest.sessionFile);
-            if (phase !== 'ready') return;
             latest = get().conversations[conversationId];
-            if (!latest || latest.abortRequested || latest.status !== 'idle') return;
+            // 唤醒冷会话要几秒：期间用户自己发了消息或取消了等待，就不再替他续跑
+            if (!latest || !isUpstreamWaitingSession(latest)) return;
+            if (phase !== 'ready' || latest.abortRequested || latest.status !== 'idle')
+              return giveUp();
           }
           const text = waitingGoal
             ? upstreamContinuationText(goal!.text)
@@ -1432,7 +1451,7 @@ export const useSessionsStore = create<SessionsState>()(
                 })
               : state
           );
-          await deliver(
+          const error = await deliver(
             conversationId,
             text,
             undefined,
@@ -1441,6 +1460,9 @@ export const useSessionsStore = create<SessionsState>()(
               ? { deliveryId, restore: { kind: 'goal' } }
               : { deliveryId, restore: { kind: 'upstream' } }
           );
+          if (error && waitingRegular) {
+            void window.electronAPI.agent.cancelUpstreamWait?.(conversationId);
+          }
         };
         void dispatchWake();
       });
@@ -2319,6 +2341,10 @@ export const useSessionsStore = create<SessionsState>()(
             isUpstreamWaitingSession(conversation)
               ? { upstreamRetry: undefined }
               : {}),
+            // 会话被释放时 Main 已撤掉等待：不留一个永远不会到点的重试时刻
+            ...(event.type === 'parent-ended' && isUpstreamWaitingSession(conversation)
+              ? { upstreamRetry: undefined }
+              : {}),
             // 会话已结束/被拒，或回退命令本身抛错（worker 只发 status failed）：rewind-done 不会再来
             ...(event.type === 'parent-ended' ||
             event.type === 'child-ended' ||
@@ -2575,13 +2601,23 @@ export const useSessionsStore = create<SessionsState>()(
             | { kind: 'queue'; item: QueuedMessage }
             | { kind: 'goal' }
             | { kind: 'upstream' };
+          redirectApprovals?: true;
         }
       ): Promise<string | null> {
         const { restore } = rollback;
         // 出自排队消息的投递带上它的 id，Main 据此拒收别的驱动方已投过的同一条
         const queued = restore.kind === 'queue' ? ([restore.item.id] as const) : ([] as const);
         const result = await (mode === 'steer'
-          ? window.electronAPI.agent.steer(id, text, images, rollback.deliveryId, ...queued)
+          ? rollback.redirectApprovals
+            ? window.electronAPI.agent.steer(
+                id,
+                text,
+                images,
+                rollback.deliveryId,
+                undefined,
+                rollback.redirectApprovals
+              )
+            : window.electronAPI.agent.steer(id, text, images, rollback.deliveryId, ...queued)
           : window.electronAPI.agent.prompt(id, text, images, rollback.deliveryId, ...queued)
         ).catch(rejectedAction);
         if (result.ok) return null;
@@ -5281,6 +5317,36 @@ export const useSessionsStore = create<SessionsState>()(
             deliveryId,
             restore: { kind: 'queue', item },
           });
+        },
+
+        redirectApproval(conversationId, text, images) {
+          const conversation = get().conversations[conversationId];
+          if (
+            !conversation?.started ||
+            conversation.status !== 'running' ||
+            (conversation.pendingApprovals ?? []).length === 0 ||
+            conversation.compaction ||
+            withdrawBlocked(conversation) ||
+            parseCompactCommand(text) ||
+            /^\/(?:plan|goal)(?:\s|$)/.test(text.trim())
+          )
+            return false;
+          const deliveryId = crypto.randomUUID();
+          set((state) =>
+            patch(state, conversationId, {
+              lastUserPromptAt: Date.now(),
+              messages: [
+                ...state.conversations[conversationId].messages,
+                optimisticUserMessage(text, images, deliveryId),
+              ],
+            })
+          );
+          void deliver(conversationId, text, images, 'steer', {
+            deliveryId,
+            restore: { kind: 'draft', text },
+            redirectApprovals: true,
+          });
+          return true;
         },
 
         steerQueued(conversationId) {
