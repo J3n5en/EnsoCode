@@ -10,7 +10,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { PLAN_FEEDBACK_MAX, PLAN_FEEDBACK_TOO_LONG_ERROR } from '@shared/planMode';
-import { DUPLICATE_QUEUED_DELIVERY } from '@shared/types/agent';
+import { DUPLICATE_QUEUED_DELIVERY, STALE_SESSION_ERROR } from '@shared/types/agent';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -948,6 +948,12 @@ describe('agent IPC Main identity boundary', () => {
       reason: 'fork-failed',
       targetId: '55555555-5555-4555-8555-555555555551',
       done: { sessionFile: '/tmp/agent/sessions/fork-failed.jsonl', error: 'branch failed' },
+      ended: false,
+    },
+    {
+      reason: 'fork-failed',
+      targetId: '55555555-5555-4555-8555-555555555554',
+      done: { error: STALE_SESSION_ERROR },
       ended: false,
     },
     {
