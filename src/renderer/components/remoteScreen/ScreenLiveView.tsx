@@ -72,6 +72,7 @@ import {
   useState,
 } from 'react';
 import { addToast } from '@/components/ui/toast';
+import { useRemoteLink } from '@/hooks/useRemoteLink';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { Z_INDEX } from '@/lib/z-index';
@@ -83,6 +84,8 @@ import {
 } from './ScreenLiveKeyboard';
 import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
+import { readScreenPeerStats, type ScreenVideoRoute } from './screenPeerStats';
+import { screenSourceLabel } from './screenSourceLabel';
 import {
   createJpegPipBridge,
   enterSystemPip,
@@ -123,6 +126,7 @@ const SCROLL_THROTTLE_MS = 45;
 const WEBRTC_CONNECT_MS = 8_000;
 const WEBRTC_KEEPALIVE_MS = 30_000;
 const FREEZE_TICK_MS = 1_000;
+const FREEZE_UNOBSERVED_MS = 3_000;
 const ADAPTIVE_RESIZE_DEBOUNCE_MS = 260;
 const QUALITY_STORAGE_KEY = 'enso-remote-screen-quality';
 const SCALE_MODE_STORAGE_KEY = 'enso-remote-screen-scale-mode';
@@ -216,20 +220,6 @@ function resolutionShortLabel(maxWidth: number): string {
   return '720p';
 }
 
-function readDecodedVideoFrames(video: HTMLVideoElement | null): number | null {
-  if (!video) return null;
-  const quality = video.getVideoPlaybackQuality?.();
-  if (quality && Number.isFinite(quality.totalVideoFrames)) {
-    return quality.totalVideoFrames;
-  }
-  const webkitCount = (video as HTMLVideoElement & { webkitDecodedFrameCount?: number })
-    .webkitDecodedFrameCount;
-  if (typeof webkitCount === 'number' && Number.isFinite(webkitCount)) {
-    return webkitCount;
-  }
-  return null;
-}
-
 export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: ScreenLiveViewProps) {
   const { t } = useI18n();
   const api = window.electronAPI?.remoteScreen;
@@ -278,6 +268,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const transformRef = useRef<StageTransform>(transform);
   transformRef.current = transform;
   const [freezeStatus, setFreezeStatus] = useState<FreezeWatchStatus>('healthy');
+  const [freezeNotify, setFreezeNotify] = useState(false);
+  const [videoRoute, setVideoRoute] = useState<ScreenVideoRoute | null>(null);
+  const remoteLink = useRemoteLink();
   const [systemPipActive, setSystemPipActive] = useState(false);
   const [virtualDisplaySourceId, setVirtualDisplaySourceId] = useState<string | null>(null);
   const virtualDisplaySourceIdRef = useRef<string | null>(null);
@@ -445,6 +438,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       }
       const pc = pcRef.current;
       pcRef.current = null;
+      setVideoRoute(null);
       pendingRemoteIceRef.current = [];
       if (pc) {
         pc.ontrack = null;
@@ -796,18 +790,32 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   // Freeze watch tick loop: observes decoded video frames and triggers auto-recovery
   useEffect(() => {
     if (phase !== 'live') return;
-    const timer = setInterval(() => {
+    let disposed = false;
+    let lastTickAt = Date.now();
+    const check = async () => {
       const sid = sessionIdRef.current;
       if (!sid || !mountedRef.current) return;
+      const pc = modeRef.current === 'webrtc' ? pcRef.current : null;
+      const sample = pc ? await readScreenPeerStats(pc).catch(() => null) : null;
+      if (disposed || sessionIdRef.current !== sid) return;
+      if (pc && pcRef.current !== pc) return;
       const now = Date.now();
-      if (modeRef.current === 'webrtc') {
-        const decoded = readDecodedVideoFrames(videoRef.current);
-        if (decoded !== null) {
-          freezeWatchRef.current.onVideoFrameObserved(decoded, now);
-        }
+      const sinceLastTick = now - lastTickAt;
+      lastTickAt = now;
+      if (sample?.route) setVideoRoute(sample.route);
+      const watching =
+        !document.hidden ||
+        isVideoInSystemPip(videoRef.current) ||
+        isVideoInSystemPip(pipVideoRef.current);
+      if (!watching || sinceLastTick >= FREEZE_UNOBSERVED_MS) {
+        freezeWatchRef.current.resume(now);
+      }
+      if (sample && sample.decodedFrames !== null) {
+        freezeWatchRef.current.onVideoFrameObserved(sample.decodedFrames, now);
       }
       const tick = freezeWatchRef.current.tick(now);
       setFreezeStatus(tick.status);
+      setFreezeNotify(tick.notify);
       if (tick.action === 'nudge-jpeg') {
         void api?.nudge?.(sid).catch(() => undefined);
       } else if (tick.action === 'rebuild-webrtc') {
@@ -816,8 +824,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       } else if (tick.action === 'reconnect') {
         void connectRef.current(activeSourceIdRef.current ?? 'primary');
       }
-    }, FREEZE_TICK_MS);
-    return () => clearInterval(timer);
+    };
+    const timer = setInterval(() => void check(), FREEZE_TICK_MS);
+    return () => {
+      disposed = true;
+      clearInterval(timer);
+    };
   }, [api, phase]);
 
   useEffect(() => {
@@ -1396,6 +1408,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       void connect(activeSourceIdRef.current ?? 'primary');
       return;
     }
+    freezeWatchRef.current.resume(Date.now());
     setFreezeStatus('healthy');
     if (modeRef.current === 'webrtc') {
       teardownPeer(true, 'manual-refresh');
@@ -1976,8 +1989,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const activeSourceLabel = useMemo(() => {
     if (!sources || !activeSourceId) return t('Desktop');
-    return activeSource?.name ?? t('Desktop');
-  }, [activeSource?.name, activeSourceId, sources, t]);
+    return activeSource ? screenSourceLabel(activeSource, t) : t('Desktop');
+  }, [activeSource, activeSourceId, sources, t]);
 
   const renderedRect = useMemo(
     () =>
@@ -2050,6 +2063,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   );
 
   const videoVisible = mode === 'webrtc';
+  // WebRTC 视频自己连，和手机隧道各走各的；只有 JPEG 才跟着隧道走
+  const tunnelRoute = remoteLink?.state === 'online' ? remoteLink.transport : null;
+  const route = videoVisible ? videoRoute : tunnelRoute;
+  const protocolLabel = videoVisible ? 'WebRTC' : 'JPEG';
+  const routeLabel = route && (route === 'direct' ? t('Direct link') : t('Via relay'));
+  const routeHint =
+    route &&
+    (route === 'direct'
+      ? t('Picture goes straight from the desktop to this device')
+      : t('Picture passes through the relay server'));
   const showZoomBadge = !minimized && phase === 'live' && transform.zoom > 1.01;
   const systemPipSupported = isSystemPipSupported(videoRef.current);
 
@@ -2101,7 +2124,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           </button>
         </div>
       ) : (
-        <div className="flex items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/95 px-2.5 py-2">
+        <div
+          data-enso="screen-toolbar"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/95 px-2.5 py-2 sm:flex-nowrap"
+        >
           {/* Source switcher orb */}
           <button
             type="button"
@@ -2129,15 +2155,25 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   : 'bg-amber-400'
               )}
             />
-            <span className="max-w-[120px] truncate">{activeSourceLabel}</span>
-            <span className="rounded bg-white/10 px-1 py-0.5 font-mono text-[10px] uppercase text-white/80">
-              {mode === 'webrtc' ? 'WebRTC' : 'JPEG'}
+            <span className="min-w-0 max-w-[120px] truncate">{activeSourceLabel}</span>
+            <span
+              data-enso="screen-link-badge"
+              data-route={route ?? undefined}
+              title={routeHint ?? undefined}
+              className={cn(
+                'shrink-0 whitespace-nowrap rounded px-1 py-0.5 font-mono text-[10px]',
+                route === 'direct'
+                  ? 'bg-emerald-400/15 text-emerald-300'
+                  : 'bg-white/10 text-white/80'
+              )}
+            >
+              {routeLabel ? `${protocolLabel} · ${routeLabel}` : protocolLabel}
             </span>
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-white/70" />
           </button>
 
-          {/* Controls */}
-          <div className="flex items-center gap-1">
+          {/* Controls: own row on phones, inline from sm up */}
+          <div className="order-last flex w-full flex-wrap items-center gap-1 sm:order-none sm:ml-auto sm:w-auto sm:shrink-0 sm:flex-nowrap">
             <button
               type="button"
               data-enso="screen-scale-toggle"
@@ -2261,6 +2297,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                 <PictureInPicture2 className="h-4 w-4" />
               </button>
             )}
+          </div>
+
+          <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
               data-enso="screen-minimize"
@@ -2390,21 +2429,19 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         )}
 
         {/* Freeze warning & manual refresh pill */}
-        {!minimized && phase === 'live' && freezeStatus !== 'healthy' && (
+        {!minimized && phase === 'live' && freezeStatus === 'frozen' && freezeNotify && (
           <div
             data-enso="screen-freeze-banner"
             onPointerDown={(ev) => ev.stopPropagation()}
             className="absolute top-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/35 bg-neutral-950/90 px-3 py-1 text-xs text-amber-200 shadow-lg backdrop-blur"
           >
             <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
-            <span>
-              {freezeStatus === 'frozen' ? t('Recovering stream…') : t('Stream looks frozen')}
-            </span>
+            <span className="whitespace-nowrap">{t('Recovering stream…')}</span>
             <button
               type="button"
               data-enso="screen-freeze-refresh"
               onClick={handleManualRefresh}
-              className="flex items-center gap-1 rounded-full bg-amber-500/25 px-2 py-0.5 text-[11px] font-medium text-amber-100 hover:bg-amber-500/40"
+              className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded-full bg-amber-500/25 px-2 py-0.5 text-[11px] font-medium text-amber-100 hover:bg-amber-500/40"
             >
               <RefreshCw className="h-3 w-3" />
               <span>{t('Refresh')}</span>
