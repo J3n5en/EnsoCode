@@ -724,7 +724,8 @@ export function markdownUrlTransform(value: string, key?: string, allowLocal = t
   return allowLocal && classifyFileReference(value).classification.kind === 'local' ? value : '';
 }
 
-const P_CLASS = 'my-2 leading-[1.625] first:mt-0 last:mb-0';
+const P_CLASS =
+  'my-2 leading-[1.625] first:mt-0 last:mb-0 [li>&:has(+ul)]:mb-1 [li>&:has(+ol)]:mb-1';
 
 function InlineCode({ children }: { children?: ReactNode }) {
   const feedback = useFileLinkFeedback();
@@ -803,12 +804,13 @@ function InlineCode({ children }: { children?: ReactNode }) {
   );
 }
 const H1_CLASS =
-  'mt-4 mb-2 text-(length:--chat-h1-size) leading-tight [font-weight:var(--chat-h1-weight)]';
+  'mt-(--prose-h1-gap) mb-(--prose-heading-gap-below) first:mt-0 text-(length:--chat-h1-size) leading-tight [font-weight:var(--chat-h1-weight)]';
 const H2_CLASS =
-  'mt-4 mb-2 text-(length:--chat-h2-size) leading-tight [font-weight:var(--chat-h2-weight)]';
+  'mt-(--prose-h2-gap) mb-(--prose-heading-gap-below) first:mt-0 text-(length:--chat-h2-size) leading-tight [font-weight:var(--chat-h2-weight)]';
 const H3_CLASS =
-  'mt-3 mb-1.5 text-(length:--chat-h3-size) leading-tight [font-weight:var(--chat-h3-weight)]';
-const H4_CLASS = 'mt-3 mb-1 text-(length:--chat-h4-size) [font-weight:var(--chat-h4-weight)]';
+  'mt-(--prose-h3-gap) mb-(--prose-heading-gap-below) first:mt-0 text-(length:--chat-h3-size) leading-tight [font-weight:var(--chat-h3-weight)]';
+const H4_CLASS =
+  'mt-(--prose-h4-gap) mb-(--prose-heading-gap-below) first:mt-0 text-(length:--chat-h4-size) [font-weight:var(--chat-h4-weight)]';
 const TH_CLASS = 'border-b border-border px-2 py-1 text-left font-medium';
 const TD_CLASS = 'border-b border-border/50 px-2 py-1';
 
@@ -1029,7 +1031,7 @@ function MarkdownTable({ children, node }: { children?: ReactNode; node?: Elemen
   const toolClass =
     'rounded-md border bg-background/95 p-1.5 text-muted-foreground opacity-0 transition-opacity group-hover/table:opacity-100';
   const tableClass = cn(
-    'border-collapse text-(length:--chat-table-size) [font-weight:var(--chat-table-weight)] leading-[1.5]',
+    'border-collapse tabular-nums text-(length:--chat-table-size) [font-weight:var(--chat-table-weight)] leading-[1.5]',
     wrap
       ? 'w-full [overflow-wrap:anywhere] [&_th]:whitespace-normal [&_td]:whitespace-normal [&_td]:align-top'
       : 'w-max min-w-full [overflow-wrap:normal] [&_th]:whitespace-nowrap [&_td]:whitespace-nowrap'
@@ -1104,12 +1106,12 @@ export const markdownComponents: Components = {
   p: ({ children }) => <Paragraph className={P_CLASS}>{children}</Paragraph>,
   a: MarkdownAnchor,
   ul: ({ children }) => (
-    <ul className="my-2 list-disc space-y-1 pl-5 leading-[1.625] marker:text-muted-foreground [&_p]:leading-[1.625]">
+    <ul className="my-2 [li>&]:my-1 list-disc space-y-1 pl-5 leading-[1.625] marker:text-muted-foreground [&_p]:leading-[1.625]">
       {children}
     </ul>
   ),
   ol: ({ children }) => (
-    <ol className="my-2 list-decimal space-y-1 pl-5 leading-[1.625] marker:text-muted-foreground [&_p]:leading-[1.625]">
+    <ol className="my-2 [li>&]:my-1 list-decimal space-y-1 pl-5 leading-[1.625] marker:text-muted-foreground [&_p]:leading-[1.625]">
       {children}
     </ol>
   ),
@@ -1411,7 +1413,7 @@ function MarkdownView({
         <div
           ref={viewportRef}
           className={cn(
-            'md-math [font-weight:var(--chat-body-weight)]',
+            'md-math chat-prose [font-weight:var(--chat-body-weight)]',
             streaming && 't-stream-live'
           )}
         >
