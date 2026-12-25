@@ -287,7 +287,7 @@ describe('pairGuest 认证配对撤销防伪', () => {
     return payload.replay!.c!;
   }
 
-  it('拒绝未签名明文 revoked、伪造证明、错误会话 nonce 与裸 WS 1008，不抹除节点凭据', async () => {
+  it('拒绝未签名明文 revoked、伪造证明与错误会话 nonce，不抹除节点凭据', async () => {
     const socket = mocks.sockets[0]!;
     openSocket(socket);
     control(socket, 'host-online');
@@ -313,15 +313,21 @@ describe('pairGuest 认证配对撤销防伪', () => {
 
     expect(mocks.saveNodes).not.toHaveBeenCalled();
     expect(removedNodes).toEqual([]);
+  });
 
-    // 裸 WS 1008 关闭：保留凭据并重连
+  it('中继以 1008 拒绝凭据（对端已解绑）时移除节点，不再重连', async () => {
+    const socket = mocks.sockets[0]!;
+    openSocket(socket);
+
+    control(socket, 'revoked');
     socket.readyState = 3;
     socket.onclose?.({ code: 1008, reason: 'revoked' });
     await flush();
-    expect(mocks.saveNodes).not.toHaveBeenCalled();
-    expect(removedNodes).toEqual([]);
     await vi.advanceTimersByTimeAsync(2_000);
-    expect(mocks.sockets.length).toBeGreaterThanOrEqual(2);
+
+    expect(mocks.sockets).toHaveLength(1);
+    expect(mocks.saveNodes).toHaveBeenCalledWith([]);
+    expect(removedNodes).toEqual([NODE_ID]);
   });
 
   it('合法签名的控制帧与 WS 1008 Close Reason 均可解除节点配对', async () => {

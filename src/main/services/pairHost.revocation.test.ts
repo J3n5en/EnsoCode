@@ -148,7 +148,7 @@ describe('pairHost 认证配对撤销防伪', () => {
     stopPairHost();
   });
 
-  it('拒绝未签名明文 revoked、伪造证明、错误会话 nonce 与裸 WS 1008，不抹除本地配对', async () => {
+  it('拒绝未签名明文 revoked、伪造证明与错误会话 nonce，不抹除本地配对', async () => {
     const ws = mocks.sockets[0]!;
     const challenge = await extractHostChallenge(ws);
 
@@ -172,12 +172,18 @@ describe('pairHost 认证配对撤销防伪', () => {
 
     expect(mocks.saveDevices).not.toHaveBeenCalled();
     expect(mocks.linkRevoked).not.toHaveBeenCalled();
+  });
 
-    // 4. 裸 WS 1008 关闭：保留凭据并重连
+  it('中继以 1008 拒绝凭据（手机端解绑，中继只发裸 1008）时移除配对，不再重连', async () => {
+    const ws = mocks.sockets[0]!;
+
+    ws.onmessage?.({ data: JSON.stringify({ type: 'revoked' }) });
     ws.onclose?.({ code: 1008, reason: 'revoked' });
-    await vi.waitFor(() => expect(mocks.sockets.length).toBeGreaterThanOrEqual(2));
-    expect(mocks.saveDevices).not.toHaveBeenCalled();
-    expect(mocks.linkRevoked).not.toHaveBeenCalled();
+    await new Promise((r) => setTimeout(r, 120));
+
+    expect(mocks.sockets).toHaveLength(1);
+    expect(mocks.saveDevices).toHaveBeenCalledWith([]);
+    expect(mocks.linkRevoked).toHaveBeenCalledWith('pair-sec-1');
   });
 
   it('校验通过的签名 revoked 控制帧可合法解除配对并清凭据', async () => {

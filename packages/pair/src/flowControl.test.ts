@@ -139,6 +139,56 @@ describe('AdaptiveFlowController 自适应滑动窗口流控', () => {
     expect(flow.stats().windowBytes).toBe(ADAPTIVE_WINDOW_MIN_BYTES);
   });
 
+  /** 上行瓶颈 bytesPerMs、固定往返 rttMs 的链路：分片排队出网，到达后对端才回 ACK */
+  function transfer(bytesPerMs: number, rttMs: number, parts: number) {
+    const PART = 700_000;
+    let now = 1_000;
+    let linkFreeAt = now;
+    let received = 0;
+    let maxQueueDelay = 0;
+    const acks: Array<{ at: number; total: number }> = [];
+    const flow = new AdaptiveFlowController<number>(
+      (size) => {
+        linkFreeAt = Math.max(linkFreeAt, now) + size / bytesPerMs;
+        maxQueueDelay = Math.max(maxQueueDelay, linkFreeAt - now);
+        received += size;
+        acks.push({ at: linkFreeAt + rttMs, total: received });
+      },
+      { initialWindowBytes: 512 * 1024, enabled: true, now: () => now }
+    );
+    // 心跳只在空闲时发，传输期间一直有 ACK 进来，不会再有新的 RTT 样本
+    flow.noteRtt(rttMs);
+    for (let i = 0; i < parts; i += 1) flow.push(PART, PART);
+    while (acks.length > 0) {
+      const next = acks.shift()!;
+      now = Math.max(now, next.at);
+      flow.ack(next.total);
+    }
+    return { maxQueueDelay, elapsed: now - 1_000, windowBytes: flow.stats().windowBytes };
+  }
+
+  it('慢上行传大载荷时不随 ACK 无限扩窗：后发的审批与交互帧最多排在两片之后', () => {
+    // 300KB/s 上行、60ms 往返，一次 28MB
+    const slow = transfer(300, 60, 40);
+    const onePartMs = 700_000 / 300;
+    expect(slow.maxQueueDelay).toBeLessThanOrEqual(onePartMs * 2);
+  });
+
+  it('高延迟大带宽链路仍会扩窗，吞吐明显高于固定 512KB 窗口', () => {
+    // 20MB/s、300ms 往返，一次 70MB；固定窗口每个往返只能放一片
+    const fast = transfer(20_000, 300, 100);
+    expect(fast.windowBytes).toBeGreaterThan(2 * 1024 * 1024);
+    expect(fast.elapsed).toBeLessThan((100 * 300) / 3);
+  });
+
+  it('换链后忘掉旧链路的 RTT 基线，不把正常的中继延迟当成拥塞', () => {
+    const flow = new AdaptiveFlowController<number>(() => {}, { initialWindowBytes: 512 * 1024 });
+    flow.noteRtt(5);
+    flow.forgetRtt();
+    for (let i = 0; i < 5; i += 1) flow.noteRtt(300);
+    expect(flow.stats().windowBytes).toBe(512 * 1024);
+  });
+
   it('支持按 group/prefix 取消排队分片、unblock 解除陈旧阻塞及 reset 重置', () => {
     let now = 1_000;
     const sent: string[] = [];

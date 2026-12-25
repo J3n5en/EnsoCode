@@ -65,6 +65,11 @@ vi.mock('electron', () => {
   };
 });
 
+const agentCommands = vi.hoisted(() => [] as unknown[][]);
+vi.mock('./agentHost', () => ({
+  respondApproval: (...args: unknown[]) => void agentCommands.push(['approval-respond', ...args]),
+  steerSession: (...args: unknown[]) => void agentCommands.push(['steer', ...args]),
+}));
 vi.mock('../ipc/settings', () => ({ readSettings: () => settingsState.current }));
 vi.mock('../windows/MainWindow', () => ({
   getMainWindow: () => windows[0],
@@ -617,6 +622,19 @@ describe('actionable approval notifications & stale token rejection', () => {
     nReply.emit('reply', { reply: '  run unit tests instead  ' }, '  run unit tests instead  ');
     expect(replyApproval).toHaveBeenCalledTimes(1);
     expect(replyApproval).toHaveBeenCalledWith(identity, 'r-reply', 'run unit tests instead');
+  });
+
+  it('queues the notification reply before denying, so the resumed turn already sees the new instruction', async () => {
+    agentCommands.length = 0;
+    setApprovalNotificationActionHandler();
+    maybeNotify(approvalReq('r-redirect', 1));
+    instances.at(-1)!.emit('reply', { reply: 'use pnpm instead' }, 'use pnpm instead');
+
+    await vi.waitFor(() => expect(agentCommands).toHaveLength(2));
+    expect(agentCommands).toEqual([
+      ['steer', identity, 'use pnpm instead'],
+      ['approval-respond', identity, 'r-redirect', 'deny'],
+    ]);
   });
 
   it('rejects stale notification actions after resolution so a newer prompt is never answered', () => {

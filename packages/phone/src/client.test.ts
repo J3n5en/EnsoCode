@@ -226,7 +226,7 @@ describe('PairClient', () => {
     client.close();
   });
 
-  it('rejects unauthenticated bare WS 1008 and unsigned/forged revoked frames without wiping pairing', async () => {
+  it('rejects unsigned/forged revoked frames without wiping pairing', async () => {
     vi.useFakeTimers();
     const { client, states } = makeClient();
     client.connect();
@@ -258,15 +258,22 @@ describe('PairClient', () => {
     ws1.receiveControl({ type: 'revoked', proof: staleProof });
     await settle();
     expect(states).not.toContain('unauthorized');
+    client.close();
+  });
 
-    // 4. 裸 WS 1008 关闭不抹除凭据，降级为 offline 并继续重连
+  it('reports an invalid pairing and stops reconnecting when the relay rejects the token with 1008', async () => {
+    vi.useFakeTimers();
+    const { client, states } = makeClient();
+    client.connect();
+    const ws1 = Socket.all[0]!;
+    ws1.open();
+    // 桌面解绑时手机不在线：中继先接受连接再以裸 1008 关闭，没有任何签名证明
     ws1.close(1008, 'revoked');
     await settle();
-    expect(states).not.toContain('unauthorized');
-    expect(states).toContain('offline');
+    vi.advanceTimersByTime(60_000);
 
-    vi.advanceTimersByTime(2_000);
-    expect(Socket.all).toHaveLength(2);
+    expect(states.at(-1)).toBe('unauthorized');
+    expect(Socket.all).toHaveLength(1);
     client.close();
   });
 
