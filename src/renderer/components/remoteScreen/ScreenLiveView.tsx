@@ -240,6 +240,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   transformRef.current = transform;
   const [freezeStatus, setFreezeStatus] = useState<FreezeWatchStatus>('healthy');
   const [systemPipActive, setSystemPipActive] = useState(false);
+  const [virtualDisplaySourceId, setVirtualDisplaySourceId] = useState<string | null>(null);
+  const [virtualDisplayBusy, setVirtualDisplayBusy] = useState(false);
   const [modifiers, setModifiers] = useState<RemoteScreenModifier[]>([]);
   const [tapFeedback, setTapFeedback] = useState<TapFeedback | null>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
@@ -595,7 +597,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     if (!api) return { ok: false as const, unsupported: true };
     try {
       const list = await api.listSources();
-      if (mountedRef.current) setSources(list);
+      if (mountedRef.current) {
+        setSources(list);
+        if (list.virtualDisplaySourceId !== undefined) {
+          setVirtualDisplaySourceId(list.virtualDisplaySourceId);
+        }
+      }
       if (list.supported === false) {
         return { ok: false as const, unsupported: true };
       }
@@ -1133,6 +1140,52 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
     }
   }, [api, isWindowSource, portraitTargetWindow]);
+
+  const handleToggleVirtualDisplay = useCallback(async () => {
+    const sid = sessionIdRef.current;
+    if (!sid || !api || virtualDisplayBusy) return;
+    setVirtualDisplayBusy(true);
+    try {
+      if (virtualDisplaySourceId) {
+        const res = await api.destroyVirtualDisplay?.(sid);
+        if (res?.ok && mountedRef.current) {
+          setVirtualDisplaySourceId(null);
+          void refreshSources();
+        }
+        return;
+      }
+      const stageEl = stageRef.current;
+      const viewportWidth = stageEl?.clientWidth || window.innerWidth || 390;
+      const viewportHeight = stageEl?.clientHeight || window.innerHeight || 844;
+      const res = await api.ensureVirtualDisplay?.(sid, {
+        viewportWidth,
+        viewportHeight,
+        dpr: window.devicePixelRatio || 1,
+      });
+      if (res?.ok && mountedRef.current) {
+        setVirtualDisplaySourceId(res.sourceId);
+        setActiveSourceId(res.sourceId);
+        setFrameSize({ width: res.width, height: res.height });
+        setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+        void refreshSources();
+      }
+    } finally {
+      if (mountedRef.current) setVirtualDisplayBusy(false);
+    }
+  }, [api, refreshSources, virtualDisplayBusy, virtualDisplaySourceId]);
+
+  const handleMoveWindowToVirtual = useCallback(
+    async (windowId: string) => {
+      const sid = sessionIdRef.current;
+      if (!sid || !api?.moveWindowToVirtualDisplay) return;
+      await api.moveWindowToVirtualDisplay(sid, windowId).catch(() => undefined);
+      if (mountedRef.current) {
+        setSwitcherOpen(false);
+        void refreshSources();
+      }
+    },
+    [api, refreshSources]
+  );
 
   const handleManualRefresh = useCallback(() => {
     const sid = sessionIdRef.current;
@@ -2026,10 +2079,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             isPortrait={isPortrait}
             isWindowSource={isWindowSource}
             hasFocusWindow={portraitTargetWindow !== null}
+            virtualDisplaySupported={sources?.virtualDisplaySupported === true}
+            virtualDisplayActive={virtualDisplaySourceId !== null}
+            virtualDisplayBusy={virtualDisplayBusy}
             onScaleModeChange={handleScaleModeChange}
             onResetZoom={handleResetZoom}
             onToggleAutoViewport={handleToggleAutoViewport}
             onTogglePortraitFocus={() => void handleTogglePortraitFocus()}
+            onToggleVirtualDisplay={() => void handleToggleVirtualDisplay()}
           />
         )}
 
@@ -2199,19 +2256,30 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   {t('Windows')}
                 </p>
                 {sources?.windows.map((win) => (
-                  <button
-                    key={win.id}
-                    type="button"
-                    onClick={() => void handleSwitchSource(win)}
-                    className={cn(
-                      'flex w-full items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition-colors',
-                      activeSourceId === win.id
-                        ? 'bg-sky-500/25 text-sky-200'
-                        : 'text-white/85 hover:bg-white/10'
+                  <div key={win.id} className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => void handleSwitchSource(win)}
+                      className={cn(
+                        'flex min-w-0 flex-1 items-center justify-between rounded-lg px-2 py-1.5 text-left text-xs transition-colors',
+                        activeSourceId === win.id
+                          ? 'bg-sky-500/25 text-sky-200'
+                          : 'text-white/85 hover:bg-white/10'
+                      )}
+                    >
+                      <span className="truncate">{win.name}</span>
+                    </button>
+                    {virtualDisplaySourceId && (
+                      <button
+                        type="button"
+                        data-enso={`screen-move-to-virtual-${win.id}`}
+                        onClick={() => void handleMoveWindowToVirtual(win.id)}
+                        className="shrink-0 rounded-md bg-sky-500/20 px-1.5 py-1 text-[10px] font-medium text-sky-200 hover:bg-sky-500/35"
+                      >
+                        {t('Move here')}
+                      </button>
                     )}
-                  >
-                    <span className="truncate">{win.name}</span>
-                  </button>
+                  </div>
                 ))}
               </div>
             )}

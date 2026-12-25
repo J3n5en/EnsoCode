@@ -134,6 +134,15 @@ function makeMockApi(overrides: Partial<RemoteScreenSourceList> = {}) {
     })),
     readClipboard: vi.fn(async () => ({ ok: true as const, text: 'from mac clipboard' })),
     nudge: vi.fn(async () => ({ ok: true as const })),
+    ensureVirtualDisplay: vi.fn(async () => ({
+      ok: true as const,
+      displayId: 99,
+      sourceId: 'display:99',
+      width: 430,
+      height: 932,
+    })),
+    destroyVirtualDisplay: vi.fn(async () => ({ ok: true as const })),
+    moveWindowToVirtualDisplay: vi.fn(async () => ({ ok: true as const })),
     ack: vi.fn((sessionId: string, seq: number) => {
       acks.push({ sessionId, seq });
     }),
@@ -175,6 +184,7 @@ describe('ScreenLiveView', () => {
   const origRtc = globalThis.RTCPeerConnection;
 
   beforeEach(() => {
+    localStorage.clear();
     FakePeerConnection.instances = [];
     (globalThis as unknown as { RTCPeerConnection: unknown }).RTCPeerConnection =
       FakePeerConnection;
@@ -664,5 +674,56 @@ describe('ScreenLiveView', () => {
         value: undefined,
       });
     }
+  });
+
+  it('toggles macOS dedicated virtual display from scale menu and moves windows onto it', async () => {
+    const mock = makeMockApi({ virtualDisplaySupported: true });
+    window.electronAPI = {
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+
+    mount();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const scaleToggle = container.querySelector(
+      '[data-enso="screen-scale-toggle"]'
+    ) as HTMLButtonElement;
+    act(() => scaleToggle.click());
+
+    const vdToggle = container.querySelector(
+      '[data-enso="screen-virtual-display-toggle"]'
+    ) as HTMLButtonElement;
+    expect(vdToggle).not.toBeNull();
+    await act(async () => {
+      vdToggle.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(mock.api.ensureVirtualDisplay).toHaveBeenCalledWith(
+      'sess-1',
+      expect.objectContaining({
+        viewportWidth: expect.any(Number),
+        viewportHeight: expect.any(Number),
+      })
+    );
+
+    // Open source switcher and move Terminal window onto the active virtual display
+    const orb = container.querySelector('[data-enso="screen-source-orb"]') as HTMLButtonElement;
+    await act(async () => {
+      orb.click();
+      await Promise.resolve();
+    });
+    const moveBtn = container.querySelector(
+      '[data-enso="screen-move-to-virtual-window:42"]'
+    ) as HTMLButtonElement;
+    expect(moveBtn).not.toBeNull();
+    await act(async () => {
+      moveBtn.click();
+      await Promise.resolve();
+    });
+    expect(mock.api.moveWindowToVirtualDisplay).toHaveBeenCalledWith('sess-1', 'window:42');
   });
 });

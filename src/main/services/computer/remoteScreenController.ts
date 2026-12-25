@@ -19,6 +19,8 @@ import {
   type RemoteScreenStopReason,
   type RemoteScreenSwitchResult,
   type RemoteScreenUpdateOptionsResult,
+  type RemoteScreenVirtualDisplayEnsureOptions,
+  type RemoteScreenVirtualDisplayEnsureResult,
   type RemoteScreenWindow,
   type SourceRect,
 } from '@shared/computer/remoteScreen';
@@ -33,6 +35,7 @@ import type {
   CaptureFramePayload,
   CaptureSignalPayload,
 } from './remoteScreenCapture';
+import type { VirtualDisplayManager } from './virtualDisplayManager';
 
 const SOURCE_RECT_CACHE_MS = 500;
 const TYPING_PAUSE_MS = 400;
@@ -54,6 +57,7 @@ export interface RemoteScreenControllerDeps {
   resolveMediaSourceId: (source: RemoteScreenSource) => Promise<string | null>;
   createCaptureDriver: (callbacks: CaptureDriverCallbacks) => CaptureDriver;
   banner: RemoteScreenBanner;
+  virtualDisplay?: VirtualDisplayManager;
   idleTimeoutMs?: number;
   now?: () => number;
 }
@@ -99,12 +103,15 @@ export class RemoteScreenController {
   async listSources(): Promise<RemoteScreenSourceList> {
     const enabled = this.deps.isEnabled();
     const backend = this.deps.getBackend();
-    const [caps, rawDisplays, rawWindows, preflightOk] = await Promise.all([
-      backend.capabilities(),
-      backend.displays().catch(() => []),
-      backend.windows().catch(() => []),
-      this.deps.checkCapturePermission().catch(() => false),
-    ]);
+    const [caps, rawDisplays, rawWindows, preflightOk, virtualDisplaySupported] = await Promise.all(
+      [
+        backend.capabilities(),
+        backend.displays().catch(() => []),
+        backend.windows().catch(() => []),
+        this.deps.checkCapturePermission().catch(() => false),
+        this.deps.virtualDisplay?.isAvailable().catch(() => false) ?? Promise.resolve(false),
+      ]
+    );
     const permissionGranted =
       preflightOk ||
       caps.capturePermission === 'granted' ||
@@ -148,6 +155,8 @@ export class RemoteScreenController {
       platform: caps.platform,
       permissionGranted,
       inputEnabled: caps.input,
+      virtualDisplaySupported,
+      virtualDisplaySourceId: this.deps.virtualDisplay?.getState().sourceId ?? null,
       displays,
       windows,
     };
@@ -760,6 +769,114 @@ export class RemoteScreenController {
     }
   }
 
+  async recoverVirtualDisplay(): Promise<void> {
+    await this.deps.virtualDisplay?.recoverOnStartup().catch(() => undefined);
+  }
+
+  async ensureVirtualDisplay(
+    viewerId: number,
+    sessionId: string,
+    opts: RemoteScreenVirtualDisplayEnsureOptions
+  ): Promise<RemoteScreenVirtualDisplayEnsureResult> {
+    const session = this.active;
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
+    }
+    if (!this.deps.isEnabled()) {
+      this.teardownActive('disabled');
+      return { ok: false, error: 'Remote screen control is disabled.' };
+    }
+    const vd = this.deps.virtualDisplay;
+    if (!vd) {
+      return { ok: false, error: 'Virtual display is not supported on this host.' };
+    }
+    this.resetIdleTimer(session);
+    const created = await vd.ensureDisplay(opts);
+    if (!created.ok) return created;
+
+    const switched = await this.switchSource(viewerId, sessionId, created.sourceId);
+    if (!switched.ok) {
+      return { ok: false, error: switched.error };
+    }
+    return {
+      ok: true,
+      displayId: created.displayId,
+      sourceId: created.sourceId,
+      width: switched.width,
+      height: switched.height,
+    };
+  }
+
+  async destroyVirtualDisplay(
+    viewerId: number,
+    sessionId: string
+  ): Promise<RemoteScreenSimpleResult> {
+    const session = this.active;
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
+    }
+    const vd = this.deps.virtualDisplay;
+    if (!vd) return { ok: true };
+    const vdSourceId = vd.getState().sourceId;
+    if (vdSourceId && session.source.id === vdSourceId) {
+      await this.switchSource(viewerId, sessionId, 'primary').catch(() => undefined);
+    }
+    await vd.teardown();
+    return { ok: true };
+  }
+
+  async moveWindowToVirtualDisplay(
+    viewerId: number,
+    sessionId: string,
+    sourceId: string
+  ): Promise<RemoteScreenSimpleResult> {
+    const session = this.active;
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
+    }
+    if (!this.deps.isEnabled()) {
+      this.teardownActive('disabled');
+      return { ok: false, error: 'Remote screen control is disabled.' };
+    }
+    const vd = this.deps.virtualDisplay;
+    const state = vd?.getState();
+    if (!vd || !state?.active || state.displayId === null) {
+      return { ok: false, error: 'No active virtual display.' };
+    }
+    const rawWinId = sourceId.replace(/^window:/, '');
+    const backend = this.deps.getBackend();
+    const windows = await backend.windows().catch(() => []);
+    const win = windows.find((item) => item.id === rawWinId);
+    if (!win) {
+      return { ok: false, error: `Window '${rawWinId}' not found.` };
+    }
+    if (win.pid === process.pid) {
+      return { ok: false, error: 'Refusing remote input into EnsoCode.' };
+    }
+    try {
+      assertWindowOwnerAllowed({ app: win.app, title: win.title });
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : 'Sensitive target' };
+    }
+    const displays = await backend.displays().catch(() => []);
+    const display = displays.find((d) => d.id === String(state.displayId));
+    const bounds: SourceRect = display
+      ? {
+          x: Math.round(display.x),
+          y: Math.round(display.y),
+          width: Math.round(display.width),
+          height: Math.round(display.height),
+        }
+      : {
+          x: 0,
+          y: 0,
+          width: state.spec?.logicalWidth ?? 430,
+          height: state.spec?.logicalHeight ?? 932,
+        };
+    const moved = await vd.moveWindowToVirtual(rawWinId, bounds);
+    return moved.ok ? { ok: true } : { ok: false, error: moved.error };
+  }
+
   stop(viewerId: number, sessionId?: string): void {
     const session = this.active;
     if (!session || session.viewerId !== viewerId) {
@@ -790,6 +907,7 @@ export class RemoteScreenController {
     if (this.active) {
       this.teardownActive('host-disconnected', undefined, false);
     }
+    void this.deps.virtualDisplay?.teardown().catch(() => undefined);
     this.driver?.dispose();
     this.driver = null;
     this.deps.banner.dispose();
@@ -828,6 +946,7 @@ export class RemoteScreenController {
     this.driver?.stop();
     this.deps.banner.hide();
     this.deps.releaseForegroundLease(session.leaseOwner);
+    void this.deps.virtualDisplay?.teardown().catch(() => undefined);
     if (notifyClient) {
       session.sink.sendEvent({
         kind: 'stopped',

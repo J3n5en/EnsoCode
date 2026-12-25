@@ -7,6 +7,7 @@ import {
   parseRemoteScreenStartOptions,
   parseSessionId,
   parseSourceId,
+  parseVirtualDisplayEnsureOptions,
   type RemoteScreenEvent,
   type RemoteScreenFrame,
 } from '@shared/computer/remoteScreen';
@@ -68,6 +69,7 @@ export function registerRemoteScreenHandlers(): void {
   app.on('before-quit', () => {
     remoteScreenHost.dispose();
   });
+  void remoteScreenHost.recoverVirtualDisplay?.().catch(() => undefined);
 
   ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_LIST_SOURCES, (event) => {
     if (!allowedSender(event.sender.id)) {
@@ -155,6 +157,46 @@ export function registerRemoteScreenHandlers(): void {
     if (!sid) return { ok: false as const, error: 'Invalid session id.' };
     return remoteScreenHost.nudge(event.sender.id, sid);
   });
+
+  ipcMain.handle(
+    IPC_CHANNELS.REMOTE_SCREEN_VIRTUAL_DISPLAY_ENSURE,
+    (event, sessionId: unknown, opts: unknown) => {
+      if (!allowedSender(event.sender.id)) {
+        return { ok: false as const, error: 'Unauthorized sender.' };
+      }
+      const sid = parseSessionId(sessionId);
+      const parsed = parseVirtualDisplayEnsureOptions(opts);
+      if (!sid || !parsed) {
+        return { ok: false as const, error: 'Invalid virtual display options.' };
+      }
+      return remoteScreenHost.ensureVirtualDisplay(event.sender.id, sid, parsed);
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.REMOTE_SCREEN_VIRTUAL_DISPLAY_DESTROY,
+    (event, sessionId: unknown) => {
+      if (!allowedSender(event.sender.id)) {
+        return { ok: false as const, error: 'Unauthorized sender.' };
+      }
+      const sid = parseSessionId(sessionId);
+      if (!sid) return { ok: false as const, error: 'Invalid session id.' };
+      return remoteScreenHost.destroyVirtualDisplay(event.sender.id, sid);
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.REMOTE_SCREEN_VIRTUAL_DISPLAY_MOVE_WINDOW,
+    (event, sessionId: unknown, sourceId: unknown) => {
+      if (!allowedSender(event.sender.id)) {
+        return { ok: false as const, error: 'Unauthorized sender.' };
+      }
+      const sid = parseSessionId(sessionId);
+      const src = parseSourceId(sourceId);
+      if (!sid || !src) return { ok: false as const, error: 'Invalid window source.' };
+      return remoteScreenHost.moveWindowToVirtualDisplay(event.sender.id, sid, src);
+    }
+  );
 
   ipcMain.on(IPC_CHANNELS.REMOTE_SCREEN_ACK, (event, sessionId: unknown, seq: unknown) => {
     if (!allowedSender(event.sender.id)) return;

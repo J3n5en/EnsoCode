@@ -1419,6 +1419,15 @@ export const IPC_PRODUCT_COVERAGE = {
     'Remote screen live session host clipboard read for remote copy.'
   ),
   REMOTE_SCREEN_NUDGE: excluded('Remote screen live stream freeze-watch recovery frame nudge.'),
+  REMOTE_SCREEN_VIRTUAL_DISPLAY_ENSURE: excluded(
+    'Remote screen macOS dedicated virtual display creation and reshape.'
+  ),
+  REMOTE_SCREEN_VIRTUAL_DISPLAY_DESTROY: excluded(
+    'Remote screen macOS dedicated virtual display evacuation and teardown.'
+  ),
+  REMOTE_SCREEN_VIRTUAL_DISPLAY_MOVE_WINDOW: excluded(
+    'Remote screen move target window onto dedicated virtual display.'
+  ),
   REMOTE_SCREEN_ACK: excluded('Remote screen JPEG frame flow-control acknowledgement.'),
   REMOTE_SCREEN_INPUT: excluded('Remote screen normalized pointer and keyboard control.'),
   REMOTE_SCREEN_SIGNAL: excluded('Remote screen WebRTC signaling channel.'),

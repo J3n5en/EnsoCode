@@ -85,6 +85,8 @@ export interface RemoteScreenSourceList {
   platform: string;
   permissionGranted: boolean;
   inputEnabled: boolean;
+  virtualDisplaySupported?: boolean;
+  virtualDisplaySourceId?: string | null;
   displays: RemoteScreenDisplay[];
   windows: RemoteScreenWindow[];
 }
@@ -162,6 +164,24 @@ export type RemoteScreenClipboardReadResult =
   | { ok: false; error: string };
 
 export type RemoteScreenSimpleResult = { ok: true } | { ok: false; error: string };
+
+export interface RemoteScreenVirtualDisplayEnsureOptions {
+  viewportWidth: number;
+  viewportHeight: number;
+  dpr?: number;
+  deviceKind?: 'phone' | 'tablet' | 'desktop';
+  name?: string;
+}
+
+export type RemoteScreenVirtualDisplayEnsureResult =
+  | {
+      ok: true;
+      displayId: number;
+      sourceId: string;
+      width: number;
+      height: number;
+    }
+  | { ok: false; error: string };
 
 export interface RemoteScreenFrame {
   sessionId: string;
@@ -341,6 +361,58 @@ export function parseSourceId(value: unknown): string | null {
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > REMOTE_SCREEN_LIMITS.maxSourceIdChars) return null;
   return trimmed;
+}
+
+export function parseVirtualDisplayEnsureOptions(
+  input: unknown
+): RemoteScreenVirtualDisplayEnsureOptions | null {
+  if (!isRecord(input)) return null;
+  if (
+    typeof input.viewportWidth !== 'number' ||
+    !Number.isFinite(input.viewportWidth) ||
+    input.viewportWidth < 160 ||
+    input.viewportWidth > 7680
+  ) {
+    return null;
+  }
+  if (
+    typeof input.viewportHeight !== 'number' ||
+    !Number.isFinite(input.viewportHeight) ||
+    input.viewportHeight < 160 ||
+    input.viewportHeight > 7680
+  ) {
+    return null;
+  }
+  let dpr: number | undefined;
+  if (input.dpr !== undefined) {
+    if (typeof input.dpr !== 'number' || !Number.isFinite(input.dpr)) return null;
+    dpr = clampNumber(input.dpr, 1, 4);
+  }
+  let deviceKind: 'phone' | 'tablet' | 'desktop' | undefined;
+  if (input.deviceKind !== undefined) {
+    if (
+      input.deviceKind !== 'phone' &&
+      input.deviceKind !== 'tablet' &&
+      input.deviceKind !== 'desktop'
+    ) {
+      return null;
+    }
+    deviceKind = input.deviceKind;
+  }
+  let name: string | undefined;
+  if (input.name !== undefined) {
+    if (typeof input.name !== 'string') return null;
+    const trimmed = input.name.trim();
+    if (trimmed.length > 64) return null;
+    if (trimmed.length > 0) name = trimmed;
+  }
+  return {
+    viewportWidth: Math.round(input.viewportWidth),
+    viewportHeight: Math.round(input.viewportHeight),
+    ...(dpr !== undefined ? { dpr } : {}),
+    ...(deviceKind !== undefined ? { deviceKind } : {}),
+    ...(name !== undefined ? { name } : {}),
+  };
 }
 
 export function parseRemoteScreenStartOptions(input: unknown): NormalizedStartOptions | null {
