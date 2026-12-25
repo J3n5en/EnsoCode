@@ -258,8 +258,10 @@ const initialState = {
   memoryDecayStaleDays: DEFAULT_FORGETTING_SETTINGS.staleDays,
   memoryDecayMaxImportance: DEFAULT_FORGETTING_SETTINGS.maxImportance,
   memoryDecayIntervalDays: DEFAULT_FORGETTING_SETTINGS.intervalDays,
-  // 派发时注入相关记忆：缺省开；关掉后秘书派活不再检索记忆库
+  // 派发时注入相关记忆：缺省关；关掉后秘书派活不再检索记忆库
   memoryDispatchRecallEnabled: false,
+  // 每轮人类消息轻量记忆指针召回（Memory B4）：默认关闭，须显式开启
+  memoryTurnRecallEnabled: false,
   botModeEnabled: false,
   scratchSessionsEnabled: false,
   dropShelfEnabled: false,
