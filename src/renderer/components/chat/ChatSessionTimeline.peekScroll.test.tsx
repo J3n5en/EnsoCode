@@ -51,6 +51,7 @@ vi.mock('./TimelineRow', () => ({
 }));
 
 import { ChatSessionTimeline } from './ChatSessionTimeline';
+import type { MessageTimelineHandle } from './MessageTimeline';
 
 const LATEST = { index: 'LAST', align: 'end' };
 
@@ -81,7 +82,7 @@ async function visit(conversationId: string, peek: boolean, scrollUp: boolean): 
       createElement(ChatSessionTimeline, {
         conversationId,
         emptyTitle: 'Project',
-        timelineRef: createRef(),
+        timelineRef: createRef<MessageTimelineHandle>(),
         peek,
       })
     )

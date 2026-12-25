@@ -114,6 +114,11 @@ function SessionErrorText({ error, className }: { error: string; className: stri
 
 /** 贴底判定阈值（px）：与旧实现一致，离底 40px 内视为贴底 */
 const AT_BOTTOM_THRESHOLD = 40;
+/** 滚动纠正的最长时间（ms），与 Virtuoso 滚动重试的上限一致 */
+const SCROLL_SETTLE_MS = 1200;
+
+const isScrolledToEnd = (el: HTMLElement) =>
+  el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_THRESHOLD;
 
 // 稳定引用。库每次渲染都重发 props；按引用去重的输入不能每次都是新对象。
 const INITIAL_TOP_MOST_ITEM_INDEX = { index: 'LAST', align: 'end' } as const;
@@ -238,6 +243,8 @@ interface MessageTimelineProps {
   secretaryFace?: SecretaryFaceModel;
   /** 这条时间线正在渲染的会话，用来取所属秘书的脸 */
   conversationId?: string;
+  /** 按 conversationId 记住并恢复滚动位置；弹窗旁观关掉，免得和主视图互相改位置 */
+  rememberScroll?: boolean;
   /** 选中文字可引用到主输入框（只有带主 Composer 的会话视图开） */
   quotable?: boolean;
 }
@@ -271,6 +278,7 @@ export function MessageTimeline({
   secretarySession = false,
   secretaryFace,
   conversationId,
+  rememberScroll = true,
   quotable = false,
 }: MessageTimelineProps) {
   const { t } = useI18n();
@@ -280,8 +288,9 @@ export function MessageTimeline({
   const secretaryMark = !host && secretarySpeaker ? secretarySpeaker : null;
   const secretaryChat = secretarySession;
   const virtuosoRef = useRef<VirtuosoHandle>(null);
+  const scrollMemoryKey = rememberScroll ? conversationId : undefined;
   const initialScrollState = useRef<TimelineScrollState | undefined>(
-    conversationId ? readTimelineScrollState(conversationId) : undefined
+    readTimelineScrollState(scrollMemoryKey)
   );
   const savedScroll = initialScrollState.current;
   const initialAtBottom = savedScroll ? savedScroll.atBottom : true;
@@ -289,6 +298,7 @@ export function MessageTimeline({
   const [fitsViewport, setFitsViewport] = useState(false);
   // ref 镜像：imperative handle 里读，避免闭包拿到旧值
   const atBottomRef = useRef(initialAtBottom);
+  /** 还在恢复离开前的位置：此时 DOM 里的位置和贴底判定都不可信 */
   const restorePendingRef = useRef(savedScroll ? !savedScroll.atBottom : false);
   const restoreAnchorRef = useRef<TimelineScrollAnchor | null>(
     savedScroll && !savedScroll.atBottom ? savedScroll.anchor : null
@@ -569,20 +579,21 @@ export function MessageTimeline({
   );
 
   const saveScrollState = useCallback(() => {
-    if (!conversationId) return;
+    // 位置还没恢复完就又切走：之前记住的仍然有效
+    if (!scrollMemoryKey || restorePendingRef.current) return;
     const scroller = scrollerRef.current;
     // 内容还没挂载（加载态）时不要把之前记住的位置覆盖成默认值
     if (!scroller) return;
     if (atBottomRef.current) {
-      writeTimelineScrollState(conversationId, { atBottom: true });
+      writeTimelineScrollState(scrollMemoryKey, { atBottom: true });
       return;
     }
-    writeTimelineScrollState(conversationId, {
+    writeTimelineScrollState(scrollMemoryKey, {
       atBottom: false,
       anchor: captureScrollAnchor(scroller),
       scrollTop: scroller.scrollTop,
     });
-  }, [conversationId]);
+  }, [scrollMemoryKey]);
   useLayoutEffect(() => () => saveScrollState(), [saveScrollState]);
 
   /*
@@ -596,7 +607,7 @@ export function MessageTimeline({
     restoreAnchorRef.current = null;
     restorePendingRef.current = false;
     cancelAnimationFrame(settleRef.current);
-    const deadline = Date.now() + 1200;
+    const deadline = Date.now() + SCROLL_SETTLE_MS;
     // 用户一碰屏幕就交还控制权：真机上 iOS 的惯性滚动与我们的纠正会互相打架，
     // 表现为持续闪烁；有这道闸，最坏情况下一次触摸即可终止。
     // scroller 惰性读取：换会话重挂时子节点 ref 先于父级赋值，首帧可能还是 null。
@@ -794,11 +805,30 @@ export function MessageTimeline({
     if (restorePendingRef.current && saved && !saved.atBottom) {
       if (!applySavedScroll(saved, scrollerRef.current)) return;
       restorePendingRef.current = false;
+      // 锚点行没了、内容也变短：旧像素位置落到了底部，按贴底继续跟随
+      if (!restoreAnchorRef.current && scrollerRef.current && isScrolledToEnd(scrollerRef.current))
+        scrollToBottom();
     } else {
       scrollToBottom();
     }
     initialPositionAppliedRef.current = true;
   }, [virtualize, items.length, applySavedScroll, scrollToBottom]);
+  /*
+   * 虚拟列表自己分几帧定位，期间按估算行高算出的贴底不可信（见 atBottomStateChange）。
+   * 等它定位完再按真实高度判定一次。
+   */
+  const hasItems = items.length > 0;
+  useEffect(() => {
+    if (!virtualize || !hasItems || !restorePendingRef.current) return;
+    const timer = window.setTimeout(() => {
+      if (!restorePendingRef.current) return;
+      restorePendingRef.current = false;
+      const atEnd = !!scrollerRef.current && isScrolledToEnd(scrollerRef.current);
+      atBottomRef.current = atEnd;
+      setAtBottom(atEnd);
+    }, SCROLL_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [virtualize, hasItems]);
   useEffect(() => () => observerRef.current?.disconnect(), []);
   /** 目标藏在收起的一行里也定位得到：滚到那一行，展开就由 jumpTo 负责 */
   const foldedIndexOf = (key: string): number =>
@@ -1178,8 +1208,7 @@ export function MessageTimeline({
                     if (atBottomRef.current) pinToBottom();
                     return;
                   }
-                  const value =
-                    el.scrollHeight - el.scrollTop - el.clientHeight <= AT_BOTTOM_THRESHOLD;
+                  const value = isScrolledToEnd(el);
                   if (value !== atBottomRef.current) {
                     atBottomRef.current = value;
                     setAtBottom(value);
@@ -1215,6 +1244,8 @@ export function MessageTimeline({
                 followOutput={followChatOutput}
                 atBottomThreshold={AT_BOTTOM_THRESHOLD}
                 atBottomStateChange={(value) => {
+                  // 少量长消息按估算行高能装进视口，会先报贴底再报离底，照做就把用户拉回底部
+                  if (restorePendingRef.current) return;
                   /*
                    * 非用户滚动导致的离底 = 内容高度变化：流式思考单次增高超过阈值，或思考收起后
                    * 浏览器钳位 scrollTop、Virtuoso 再按「上滚」补偿一整段，视口落到本轮开头。
