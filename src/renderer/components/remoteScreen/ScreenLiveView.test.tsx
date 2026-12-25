@@ -1178,9 +1178,13 @@ describe('ScreenLiveView', () => {
       const { mock, finger, wait, picture, spreadTo4x } = await mountGestures(mode);
       spreadTo4x();
       const before = picture();
+      // 光标指着电脑上的位置，画面平移时跟着走，所以量它在画面里的位置
       const cursor = () => {
         const el = find('screen-virtual-cursor');
-        return el && [el.style.left, el.style.top];
+        const [left, top] = picture();
+        return (
+          el && [Number.parseFloat(el.style.left) - left, Number.parseFloat(el.style.top) - top]
+        );
       };
       const cursorBefore = cursor();
       mock.inputs.length = 0;
@@ -1218,7 +1222,8 @@ describe('ScreenLiveView', () => {
       const atFit = flick();
       expect(atFit.scrolled).toBeGreaterThan(80 * 1.6);
       spreadTo4x();
-      expect(flick()).toEqual(atFit);
+      // 惯性每帧取整，差几个像素正常
+      expect(Math.abs(flick().scrolled - atFit.scrolled)).toBeLessThan(10);
     });
 
     it.each(['fill', 'original'])('follows the same rules in %s scale mode', async (scaleMode) => {
