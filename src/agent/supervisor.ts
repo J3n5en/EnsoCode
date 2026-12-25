@@ -206,6 +206,7 @@ import {
   withApproval,
   withMandatoryApproval,
   withProtectedFloor,
+  withWriteApproval,
 } from './approval';
 import {
   APPROVAL_REVIEW_TIMEOUT_MS,
@@ -484,14 +485,18 @@ import { createGroupTasksTool } from './tools/groupTasks';
 import { confirmImageReference, createImageGenTool } from './tools/imageGen';
 import { createImageViewTool } from './tools/imageView';
 import { createMemoryTools, MemoryInvoker } from './tools/memory';
-import { createPlanGraphTool } from './tools/planGraph';
+import { createPlanGraphTool, planGraphWriteTarget } from './tools/planGraph';
 import { createPluginTools, PluginToolInvoker } from './tools/pluginTools';
 import { createRoutineProposeTool } from './tools/routinePropose';
 import { createSecretaryTools } from './tools/secretary';
 import { createSecretaryCustomTools } from './tools/secretaryCustomTools';
 import { confirmOutsideImage, createSendImageTool } from './tools/sendImage';
 import { createSilenceTurnTool } from './tools/silenceTurn';
-import { createDistillAssetTool, createSkillReadTool } from './tools/skills';
+import {
+  createDistillAssetTool,
+  createSkillReadTool,
+  distillAssetWriteTarget,
+} from './tools/skills';
 import { createWebTools } from './tools/web';
 import {
   createTurnContextReplayExtension,
@@ -4638,12 +4643,20 @@ export class SessionSupervisor {
       ...(secretaryMode || remote
         ? []
         : [createImageViewTool({ cwd, userImageDirs: this.options.userImageDirs })]),
-      // 本地工作区任务图与资产提炼工具：直接读写本机工作区文件，仅非远程会话注册
-      ...(remote
+      // 本地工作区任务图与资产提炼工具：直接读写本机文件，远程会话与只读会话不注册；写盘和 write 同一道审批
+      ...(remote || !toolEnabled(WORKSPACE_WRITE_TOOL_ID)
         ? []
         : [
-            createPlanGraphTool({ workspaceDir: cwd, defaultOwner: sessionId }),
-            createDistillAssetTool({ workspaceDir: cwd }),
+            withWriteApproval(
+              gate,
+              createPlanGraphTool({ workspaceDir: cwd, defaultOwner: sessionId }),
+              planGraphWriteTarget
+            ),
+            withWriteApproval(
+              gate,
+              createDistillAssetTool({ workspaceDir: cwd }),
+              distillAssetWriteTarget
+            ),
           ]),
       ...builtin(
         'browser',

@@ -9,6 +9,7 @@ import {
   PlanGraphError,
   type PlanReviewDecision,
   reviewBlock,
+  slugifyPlanId,
   submitBlock,
   summarizePlan,
 } from '../planGraph';
@@ -21,6 +22,15 @@ export interface PlanGraphToolDeps {
 
 const ACTIONS = ['create', 'status', 'ready', 'claim', 'submit', 'review', 'list'] as const;
 type PlanGraphAction = (typeof ACTIONS)[number];
+const READONLY_ACTIONS: ReadonlySet<unknown> = new Set(['status', 'ready', 'list']);
+
+/** 会改动计划文件时给出计划目录，只读操作返回 null */
+export function planGraphWriteTarget(params: unknown): string | null {
+  const record = isRecord(params) ? params : {};
+  if (READONLY_ACTIONS.has(record.action)) return null;
+  const planId = stringParam(record, 'plan_id', 'planId');
+  return `.enso/plans/${planId || slugifyPlanId(stringParam(record, 'title'))}`;
+}
 
 const PARAMETERS = {
   type: 'object',

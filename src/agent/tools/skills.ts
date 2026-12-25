@@ -10,6 +10,7 @@ import {
   type DistillWorkflowPhaseInput,
   distillAsset,
   type MaterialKind,
+  resolveAssetSlug,
   saveDistilledAsset,
 } from '../assetDistiller';
 
@@ -304,6 +305,21 @@ function parseScheduleParam(raw: unknown): DistillScheduleInput | undefined {
     ...(typeof raw.target === 'string' ? { target: raw.target } : {}),
     ...(typeof raw.timezone === 'string' ? { timezone: raw.timezone } : {}),
   };
+}
+
+/** save: true 时给出要写的文件，只预览返回 null；名字不合法时原样显示，执行阶段会拒绝 */
+export function distillAssetWriteTarget(params: unknown): string | null {
+  const record = isRecord(params) ? params : {};
+  if (record.save !== true) return null;
+  const name = typeof record.name === 'string' ? record.name : '';
+  let slug = name;
+  try {
+    slug = resolveAssetSlug(name);
+  } catch {}
+  const home = record.scope === 'personal' ? '~/' : '';
+  if (record.target === 'skill') return `${home}.agents/skills/${slug}/SKILL.md`;
+  if (record.target === 'workflow') return `${home}.agents/workflows/${slug}.js`;
+  return `${home}.enso/schedules/${slug}.json`;
 }
 
 /**

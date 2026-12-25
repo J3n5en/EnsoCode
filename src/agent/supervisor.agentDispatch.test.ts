@@ -1403,7 +1403,7 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
       approvalMode: 'supervised',
     });
     await waitFor(events, 'parent-ready');
-    const { customTools } = mocks.createAgentSession.mock.calls.at(-1)?.[0] as {
+    const { customTools } = mocks.createAgentSession.mock.calls.at(-1)![0] as {
       customTools: Array<ToolDefinition>;
     };
     const run = (name: string, params: unknown) =>
@@ -1476,7 +1476,7 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
       disabledTools: ['workspace_write'],
     });
     await waitFor(events, 'parent-ready');
-    const { customTools } = mocks.createAgentSession.mock.calls.at(-1)?.[0] as {
+    const { customTools } = mocks.createAgentSession.mock.calls.at(-1)![0] as {
       customTools: Array<ToolDefinition>;
     };
     const names = customTools.map((tool) => tool.name);

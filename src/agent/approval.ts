@@ -844,6 +844,29 @@ export function withApproval(
   };
 }
 
+/**
+ * 有的调用只读、有的写文件的工具：targetOf 给出写到哪里时按写文件审批，返回 null 直接放行。
+ * 审批卡显示的是目标路径，不是整份参数。
+ */
+export function withWriteApproval(
+  gate: ApprovalGate,
+  definition: ToolDefinition,
+  targetOf: (params: unknown) => string | null
+): ToolDefinition {
+  return {
+    ...definition,
+    execute(toolCallId, params, signal, onUpdate, ctx) {
+      const target = targetOf(params);
+      if (target === null) return definition.execute(toolCallId, params, signal, onUpdate, ctx);
+      const write = withApproval(gate, 'file-write', {
+        ...definition,
+        execute: (id, _shown, ...rest) => definition.execute(id, params, ...rest),
+      });
+      return write.execute(toolCallId, { path: target }, signal, onUpdate, ctx);
+    },
+  };
+}
+
 /** warn 命中写进结果 details，时间线工具行据此显示淡色提示；details 非对象时不写 */
 function withDcgWarning<T extends { details?: unknown }>(result: T, hit: CommandGuardHit): T {
   const details = result.details ?? {};

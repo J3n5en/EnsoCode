@@ -19,6 +19,7 @@ import {
   planPhase,
 } from '@shared/planMode';
 import { type CreatePlanBlockInput, type CreatePlanInput, slugifyPlanId } from './planGraph';
+import { planGraphWriteTarget } from './tools/planGraph';
 
 export interface PlanHost {
   state(): PlanState;
@@ -184,7 +185,6 @@ function executionDone(entries: readonly unknown[], planId: string): boolean {
 
 const DENIED_TOOLS = new Set(PLAN_DENIED_TOOLS);
 const SUBAGENT_PASSIVE_OPS = new Set(['wait', 'report', 'list', 'stop', 'dismiss']);
-const PLAN_GRAPH_READONLY_ACTIONS = new Set(['status', 'ready', 'list']);
 
 const denied = (reason: string) =>
   new Error(
@@ -221,11 +221,9 @@ export function withPlanGate(
       if (name === 'computer' && normalizeComputerParams(params)?.readOnly !== true) {
         throw denied('computer only runs with read_only: true while planning');
       }
-      if (name === 'plan_graph') {
+      if (name === 'plan_graph' && planGraphWriteTarget(record) !== null) {
         const action = typeof record.action === 'string' ? record.action : '';
-        if (!PLAN_GRAPH_READONLY_ACTIONS.has(action)) {
-          throw denied(`plan_graph action "${action || 'unknown'}" is disabled while planning`);
-        }
+        throw denied(`plan_graph action "${action || 'unknown'}" is disabled while planning`);
       }
       if (name === 'distill_asset' && record.save === true) {
         throw denied('distill_asset with save: true is disabled while planning');

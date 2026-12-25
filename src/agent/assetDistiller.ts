@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { nextRun, parseCron } from '@shared/bots/cron';
 import {
   isWorkflowPresetId,
   type WorkflowDesign,
@@ -12,6 +13,7 @@ import {
 } from '@shared/types/workflow';
 import { generateWorkflowScript, parseWorkflowDesign } from '@shared/workflowDesign';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { resolvesInside } from './containedPath';
 import {
   parseWorkflowPreset,
   parseWorkflowPresetDraft,
@@ -178,7 +180,6 @@ const UNRESOLVED_SENTINEL_RE =
 const OUTPUT_FORMAT_HINT_RE =
   /\b(?:markdown|json|yaml|csv|table|report|summary|checklist|diff|patch|html|text|file|artifact|skill|workflow)\b|输出|格式|报告|清单|摘要|表格/i;
 const PARAM_HINT_RE = /\b(?:target|branch|scope|module|file|directory|repo|path|pr|commit)\b/i;
-const CRON_FIELD_RE = /^[\d*/,-]+$/;
 const SIMPLE_INTERVAL_RE =
   /^(?:hourly|daily(?:\s+\d{1,2}:\d{2})?|weekdays(?:\s+\d{1,2}:\d{2})?|weekly(?:\s+[a-z]+)?(?:\s+\d{1,2}:\d{2})?|every\s+\d+\s*(?:m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days))$/i;
 
@@ -302,11 +303,15 @@ export function validateMaterials(materials: readonly DistillMaterial[]): {
 }
 
 export function isValidCronExpression(expr: string): boolean {
-  const parts = expr.trim().split(/\s+/);
-  if (parts.length !== 5) return false;
-  return parts.every(
-    (field) => field.length > 0 && field.length <= 32 && CRON_FIELD_RE.test(field)
-  );
+  const cron = parseCron(expr);
+  return cron !== undefined && nextRun(cron, Date.now()) !== undefined;
+}
+
+function isValidInterval(interval: string): boolean {
+  if (!SIMPLE_INTERVAL_RE.test(interval)) return false;
+  if (/^every\s+0+(?!\d)/i.test(interval)) return false;
+  const time = /(\d{1,2}):(\d{2})$/.exec(interval);
+  return !time || (Number(time[1]) <= 23 && Number(time[2]) <= 59);
 }
 
 export function normalizeIntervalToCron(interval: string): string | undefined {
@@ -496,7 +501,7 @@ export function detectDistillGaps(
           message: `Invalid 5-field cron expression: "${sched!.cron}".`,
         });
       }
-      if (hasInterval && !SIMPLE_INTERVAL_RE.test(sched!.interval!.trim())) {
+      if (hasInterval && !isValidInterval(sched!.interval!.trim())) {
         gaps.push({
           field: 'schedule.interval',
           severity: 'blocking',
@@ -847,7 +852,11 @@ export function distillAsset(input: DistillAssetInput): DistilledAsset {
   return buildScheduleArtifact(input, resolved, provenance, gaps);
 }
 
-function ensureSafeChildPath(rootDir: string, relativeChild: string): string {
+function ensureSafeChildPath(
+  rootDir: string,
+  relativeChild: string,
+  options: SaveAssetOptions
+): string {
   const resolvedRoot = path.resolve(rootDir);
   const resolvedTarget = path.resolve(resolvedRoot, relativeChild);
   const rel = path.relative(resolvedRoot, resolvedTarget);
@@ -860,16 +869,21 @@ function ensureSafeChildPath(rootDir: string, relativeChild: string): string {
   // Reject symlink escape if target or immediate directory already exists
   let cursor = resolvedTarget;
   while (cursor !== resolvedRoot && cursor !== path.dirname(cursor)) {
-    if (fs.existsSync(cursor)) {
-      const stat = fs.lstatSync(cursor);
-      if (stat.isSymbolicLink()) {
-        throw new AssetDistillerError(
-          'PATH_TRAVERSAL',
-          `Refusing to write through symbolic link: ${cursor}`
-        );
-      }
+    if (fs.lstatSync(cursor, { throwIfNoEntry: false })?.isSymbolicLink()) {
+      throw new AssetDistillerError(
+        'PATH_TRAVERSAL',
+        `Refusing to write through symbolic link: ${cursor}`
+      );
     }
     cursor = path.dirname(cursor);
+  }
+  // .agents / .enso 可能是仓库里带来的链接；个人目录是用户自己摆的，链到哪里都算数
+  const workspace = !options.rootDir && options.scope !== 'personal' && options.workspaceDir;
+  if (workspace && !resolvesInside(workspace, resolvedTarget)) {
+    throw new AssetDistillerError(
+      'PATH_TRAVERSAL',
+      `Refusing to write outside the workspace: ${resolvedRoot}`
+    );
   }
   return resolvedTarget;
 }
@@ -945,7 +959,7 @@ export function saveDistilledSkill(
     throw new AssetDistillerError('PATH_TRAVERSAL', `Unsafe skill slug "${artifact.slug}"`);
   }
   const rootDir = resolveTargetRoot('skills', options);
-  const skillFile = ensureSafeChildPath(rootDir, path.join(artifact.slug, 'SKILL.md'));
+  const skillFile = ensureSafeChildPath(rootDir, path.join(artifact.slug, 'SKILL.md'), options);
   const existed = fs.existsSync(skillFile);
   if (existed && options.overwrite !== true) {
     throw new AssetDistillerError(
@@ -967,7 +981,7 @@ export function saveDistilledWorkflow(
     throw new AssetDistillerError('PATH_TRAVERSAL', `Unsafe workflow id "${artifact.id}"`);
   }
   const rootDir = resolveTargetRoot('workflows', options);
-  const targetFile = ensureSafeChildPath(rootDir, `${artifact.id}.js`);
+  const targetFile = ensureSafeChildPath(rootDir, `${artifact.id}.js`, options);
   const existed = fs.existsSync(targetFile);
   const result = saveWorkflowPresetFile(rootDir, artifact.id, artifact.draft, {
     overwrite: options.overwrite === true,
@@ -992,7 +1006,7 @@ export function saveDistilledScheduleDraft(
     throw new AssetDistillerError('PATH_TRAVERSAL', `Unsafe schedule id "${artifact.id}"`);
   }
   const rootDir = resolveTargetRoot('schedules', options);
-  const targetFile = ensureSafeChildPath(rootDir, `${artifact.id}.json`);
+  const targetFile = ensureSafeChildPath(rootDir, `${artifact.id}.json`, options);
   const existed = fs.existsSync(targetFile);
   if (existed && options.overwrite !== true) {
     throw new AssetDistillerError(

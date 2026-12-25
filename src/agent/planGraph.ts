@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolvesInside } from './containedPath';
 
 export const PLAN_GRAPH_VERSION = 1 as const;
 export const PLAN_GRAPH_DIR_SEGMENTS = ['.enso', 'plans'] as const;
@@ -224,10 +225,19 @@ function ensureInside(root: string, target: string, label: string): string {
   return resolvedTarget;
 }
 
+/** .enso、plans 或计划目录可能是仓库里带来的符号链接：读写都不能跟着它走出工作区 */
+function assertInWorkspace(workspaceDir: string, target: string, label: string): string {
+  if (!resolvesInside(workspaceDir, target)) {
+    throw new PlanGraphError('INVALID_ID', `${label} resolves outside the workspace`, { label });
+  }
+  return target;
+}
+
 export function resolvePlanDir(workspaceDir: string, planId: string): string {
   assertValidId(planId, 'planId');
   const root = plansRoot(workspaceDir);
-  return ensureInside(root, path.join(root, planId), 'planId');
+  const planDir = ensureInside(root, path.join(root, planId), 'planId');
+  return assertInWorkspace(workspaceDir, planDir, 'planId');
 }
 
 export function resolveBlockReportPath(
@@ -238,7 +248,8 @@ export function resolveBlockReportPath(
   const planDir = resolvePlanDir(workspaceDir, planId);
   assertValidId(blockId, 'blockId');
   const blocksDir = path.join(planDir, 'blocks');
-  return ensureInside(blocksDir, path.join(blocksDir, `${blockId}.md`), 'blockId');
+  const reportPath = ensureInside(blocksDir, path.join(blocksDir, `${blockId}.md`), 'blockId');
+  return assertInWorkspace(workspaceDir, reportPath, 'blockId');
 }
 
 function isoNow(options?: PlanGraphOptions): string {
