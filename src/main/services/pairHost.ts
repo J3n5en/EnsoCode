@@ -58,7 +58,7 @@ import { PAIR_DIRECT_ENABLED, PAIR_STUN_SERVERS } from './pairDirectConfig';
 import { isDirectPeerAvailable, mainDirectPeerFactory, preloadDirectPeer } from './pairDirectPeer';
 import { nodeFrameCodec } from './pairFrameCodec';
 import { startPairNetworkWatch } from './pairNetworkWatch';
-import { parsePhoneCommand } from './pairPolicy';
+import { formatLinkDropLog, parsePhoneCommand } from './pairPolicy';
 import {
   applyPairPowerSubagentRuns,
   applyPairPowerTaskEvent,
@@ -787,6 +787,11 @@ async function handleFrame(
     case 'probe':
       // 测速必须走中继，走直连会测到 DC 而不是中继路径
       void enqueueSend(conn, { type: 'probe-ack', nonce: command.nonce }, true);
+      break;
+    case 'link-diagnostics':
+      for (const drop of command.drops) {
+        console.log(formatLinkDropLog(conn.device.deviceName, drop));
+      }
       break;
     case 'rpc-hello':
       if (command.seq !== undefined) conn.remoteWindow.dropPrefix(`rpc:${command.cid}:`);

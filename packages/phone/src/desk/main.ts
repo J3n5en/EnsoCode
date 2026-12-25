@@ -51,6 +51,7 @@ import {
   subscribePush,
 } from '../push';
 import { acceptPushSubscription, pushDeps, turnPushOff, turnPushOn } from '../pushToggle';
+import { buildOutboxReplayPayload, parseOutboxPromptPayload, SendOutbox } from '../sendOutbox';
 import { watchShellUpdate } from '../shellUpdate';
 import { loadActiveDeviceId, loadDevices, saveActiveDeviceId, saveDevices } from '../storage';
 import { hadPairing, requestPersistence, storageLossNotice, syncPairedMark } from '../storageGuard';
@@ -198,6 +199,7 @@ let coverSavedAt: number | null = null;
 /** 已在线但 renderer 还没续上（回前台换链后）：别让界面看着像卡死 */
 let resuming = false;
 let lastState: ConnState = 'connecting';
+let outboxBadgeText = '';
 /** 壳的设备抽屉建好后才有：之前的启动画面不给入口 */
 let openDevices: (() => void) | null = null;
 
@@ -221,7 +223,8 @@ function renderStatus(): void {
       : STATE_TEXT[lastState];
   const away =
     lastState === 'host-offline' ? '桌面不在线' : lastState === 'offline' ? '网络未连接' : null;
-  const shown = away && syncing ? offlineSnapshotNote(coverSavedAt, new Date(), away) : text;
+  const base = away && syncing ? offlineSnapshotNote(coverSavedAt, new Date(), away) : text;
+  const shown = base && outboxBadgeText ? `${base} · ${outboxBadgeText}` : base || outboxBadgeText;
   el.textContent = shown;
   el.style.display = shown && !loading ? 'block' : 'none';
 }
@@ -525,11 +528,82 @@ async function main(): Promise<void> {
   }
 
   let tunnel!: DeskTunnel;
+  const outbox = new SendOutbox(device.pairId);
+  const outboxWaiters = new Map<
+    string,
+    { resolve: (payload: string) => void; reject: (error: Error) => void }
+  >();
+  const syncOutboxBadge = () => {
+    const c = outbox.counts();
+    outboxBadgeText =
+      c.failed > 0
+        ? `${c.failed} 条发送失败`
+        : c.pending + c.sending > 0
+          ? `${c.pending + c.sending} 条待发送`
+          : '';
+    renderStatus();
+  };
+  outbox.subscribe(syncOutboxBadge);
+  syncOutboxBadge();
+  (window as Window & { __ensoOutbox?: SendOutbox }).__ensoOutbox = outbox;
+
+  const flushOutbox = () => {
+    if (!tunnel.isSlotReady('main') || !attached.main) return;
+    void outbox.flush(
+      async (entry) => {
+        const frame = attached.main;
+        if (!frame || !tunnel.isSlotReady('main')) {
+          return { ok: false, error: 'offline', retryable: true };
+        }
+        const ch = entry.channel ?? IPC_CHANNELS.AGENT_PROMPT;
+        const payload = buildOutboxReplayPayload(entry);
+        try {
+          const response = await frame.invoke(ch, payload, { clientMsgId: entry.clientMsgId });
+          const waiter = outboxWaiters.get(entry.clientMsgId);
+          if (waiter) {
+            outboxWaiters.delete(entry.clientMsgId);
+            waiter.resolve(response);
+          }
+          return { ok: true };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          const retryable =
+            msg === 'remote-session-lost' ||
+            msg === 'remote-invoke-timeout' ||
+            msg === 'remote-frame-closed';
+          if (!retryable) {
+            const waiter = outboxWaiters.get(entry.clientMsgId);
+            if (waiter) {
+              outboxWaiters.delete(entry.clientMsgId);
+              waiter.reject(err instanceof Error ? err : new Error(msg));
+            }
+          }
+          return { ok: false, error: msg, retryable };
+        }
+      },
+      { isOnline: () => tunnel.isSlotReady('main') && attached.main !== undefined }
+    );
+  };
+
+  const retryOutboxEntry = (clientMsgId: string) => {
+    if (outbox.retry(clientMsgId)) flushOutbox();
+  };
+
+  const discardOutboxEntry = (clientMsgId: string) => {
+    outbox.discard(clientMsgId);
+    const waiter = outboxWaiters.get(clientMsgId);
+    if (waiter) {
+      outboxWaiters.delete(clientMsgId);
+      waiter.reject(new Error('outbox-discarded'));
+    }
+  };
+
   const openRePair = () => {
     showPairOverlay({
       onCancel: () => {},
       onPaired: (paired) => {
         leaving = true;
+        outbox.dispose();
         tunnel.stop();
         commitPairedDevice(paired);
       },
@@ -537,6 +611,7 @@ async function main(): Promise<void> {
   };
   const removeCurrentDevice = () => {
     leaving = true;
+    outbox.dispose();
     tunnel.stop();
     const outcome = unpairStoredDevice(loadDevices(), device.pairId, device.pairId);
     clearDeskMeta(localStorage, device.pairId);
@@ -587,6 +662,10 @@ async function main(): Promise<void> {
       onResuming: (active) => {
         resuming = active;
         renderStatus();
+      },
+      onLinkDrop: (drop) => publishLink(reduceDeskLink(link, { type: 'link-drop', drop })),
+      onSlotReady: (kind) => {
+        if (kind === 'main') flushOutbox();
       },
       onBuild: (reported, platform) => {
         const next = upgradedBuild(version, reported, platform);
@@ -642,6 +721,7 @@ async function main(): Promise<void> {
       onCurrentLabel: (label) => publishLink(reduceDeskLink(link, { type: 'label', label })),
       stopCurrent: () => {
         leaving = true;
+        outbox.dispose();
         tunnel.stop();
       },
       forgetDesk: (pairId) => clearDeskMeta(localStorage, pairId),
@@ -680,9 +760,16 @@ async function main(): Promise<void> {
           ...tunnel.diagnostics(),
         },
         trace: tunnel.trace,
+        linkDrops: tunnel.linkDrops(),
       }),
     wide: () => matchMedia(DESKTOP_DRAWER_QUERY).matches,
     shellVersion: SHELL_VERSION,
+    outbox: {
+      list: () => outbox.list(),
+      onChange: (listener) => outbox.subscribe(() => listener()),
+      retry: retryOutboxEntry,
+      discard: discardOutboxEntry,
+    },
     pip:
       deskPip && pipMod
         ? {
@@ -773,6 +860,29 @@ async function main(): Promise<void> {
       }
       return {
         invoke: (channel, payload) => {
+          if (
+            kind === 'main' &&
+            (channel === IPC_CHANNELS.AGENT_PROMPT || channel === IPC_CHANNELS.AGENT_STEER)
+          ) {
+            const parsed = parseOutboxPromptPayload(payload);
+            if (parsed) {
+              if (deskPip && pipMod && channel === IPC_CHANNELS.AGENT_PROMPT) {
+                if (deskPip.setFocusedSession(parsed.sessionId)) schedulePipSync();
+              }
+              const entry = outbox.enqueue({
+                clientMsgId: parsed.deliveryId,
+                sessionId: parsed.sessionId,
+                text: parsed.text,
+                channel,
+                payload,
+              });
+              const pending = new Promise<string>((resolve, reject) => {
+                outboxWaiters.set(entry.clientMsgId, { resolve, reject });
+              });
+              flushOutbox();
+              return pending;
+            }
+          }
           const result = frame.invoke(channel, payload);
           if (deskPip && pipMod && kind === 'main') {
             if (
@@ -859,6 +969,12 @@ async function main(): Promise<void> {
         }
         syncNativeDeskWidget(true);
       },
+    },
+    outbox: {
+      list: (sessionId) => outbox.list(sessionId),
+      subscribe: (listener) => outbox.subscribe(listener),
+      retry: retryOutboxEntry,
+      discard: discardOutboxEntry,
     },
     openDevices: () => drawer.open(),
     linkStatus: () => toRemoteLinkStatus(link, pushAvailability()),

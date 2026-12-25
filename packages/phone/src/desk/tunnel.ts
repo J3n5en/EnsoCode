@@ -21,6 +21,7 @@ import {
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { type ConnState, PairClient } from '../client';
 import { attachPageLifecycle } from '../pageLifecycle';
+import { type LinkDropEntry, type LinkDropInput, LinkDropJournal } from './linkDropJournal';
 import { gapResyncDelay, needsRehello, stallDelay } from './stall';
 
 export interface DeskLinkHooks {
@@ -33,6 +34,12 @@ export interface DeskLinkHooks {
   onBuild?(version: string, platform: string): boolean;
   /** 冷启动时收集可附带在 rpc-hello 里的只读预校验请求 */
   getPrefetch?(): RemotePrefetchItem[];
+  /** renderer slot 就绪（冷接入或断线续连成功）时回调，供发件箱自动冲洗 */
+  onSlotReady?(kind: RemoteKind): void;
+  /** 记录到断链日志时通知上层状态模型 */
+  onLinkDrop?(entry: LinkDropEntry): void;
+  /** 可选注入自定义 LinkDropJournal（便于单测） */
+  journal?: LinkDropJournal;
 }
 
 export interface DeskAsset {
@@ -82,7 +89,7 @@ interface Slot {
 }
 
 export interface DeskFrame {
-  invoke(channel: string, payload: string): Promise<string>;
+  invoke(channel: string, payload: string, opts?: { clientMsgId?: string }): Promise<string>;
   send(channel: string, payload: string): void;
   on(channel: string, listener: (payload: string) => void): () => void;
   emit(channel: string, args: unknown[]): void;
@@ -203,10 +210,44 @@ export class DeskTunnel {
   /** 链路诊断：缺口、重新 hello、换链等关键时刻（壳挂到 window.__deskTrace，排查卡顿用） */
   readonly trace: string[] = [];
   readonly bornAt = Date.now();
+  private readonly journal: LinkDropJournal;
 
   note(text: string): void {
     this.trace.push(`${Date.now() - this.bornAt} ${text}`);
     if (this.trace.length > 300) this.trace.splice(0, this.trace.length - 300);
+  }
+
+  private recordLinkDrop(drop: LinkDropInput): void {
+    const entry = this.journal.record(drop);
+    const posix = entry.posixError !== undefined ? ` posix=${entry.posixError}` : '';
+    const detail = entry.detail ? ` ${entry.detail}` : '';
+    this.note(`drop ${entry.transport} ${entry.cause}${posix}${detail}`);
+    this.link.onLinkDrop?.(entry);
+  }
+
+  private flushLinkDrops(): void {
+    if (!this.online) return;
+    const pending = this.journal.pendingUpload();
+    if (pending.length === 0) return;
+    const reports = this.journal.toReports(pending);
+    this.client.send({ type: 'link-diagnostics', drops: reports });
+    this.journal.markUploaded(pending.map((entry) => entry.id));
+  }
+
+  linkDrops(): LinkDropEntry[] {
+    return this.journal.entries();
+  }
+
+  isOnline(): boolean {
+    return this.online;
+  }
+
+  isSlotReady(kind: RemoteKind): boolean {
+    if (!this.online) return false;
+    for (const slot of this.slots.values()) {
+      if (slot.kind === kind && slot.ready) return true;
+    }
+    return false;
   }
 
   constructor(
@@ -215,9 +256,11 @@ export class DeskTunnel {
     private onFatal: (error: string) => void,
     private link: DeskLinkHooks = {}
   ) {
+    this.journal = link.journal ?? new LinkDropJournal(device.pairId);
     this.client = new PairClient(device, {
       onState: (state) => this.setState(state),
       onRemoteFrame: (frame) => this.receive(frame),
+      onLinkDrop: (drop) => this.recordLinkDrop(drop),
       onTransport: (transport) => {
         this.transport = transport;
         this.note(`transport ${transport}`);
@@ -307,6 +350,7 @@ export class DeskTunnel {
     if (this.online && was) {
       // 已在线又收到 host-online：桌面到中继的连接重建过，之前发过去的请求、发过来的帧可能都丢在旧连接上。
       this.flushByes();
+      this.flushLinkDrops();
       this.resync();
       return;
     }
@@ -318,6 +362,7 @@ export class DeskTunnel {
         // 先声明会回报进度，宿主随即对大帧限流
         this.ack();
         this.flushByes();
+        this.flushLinkDrops();
         for (const slot of this.slots.values()) this.hello(slot);
         for (const { message } of this.assets.values()) this.post(message);
       }
@@ -377,6 +422,14 @@ export class DeskTunnel {
         ) {
           slot.pending.delete(oldestId);
           this.note(`timeout ${slot.cid.slice(0, 4)} ${oldest.message.ch} ${now - oldest.at}ms`);
+          const diag =
+            typeof this.client.diagnostics === 'function' ? this.client.diagnostics() : null;
+          this.recordLinkDrop({
+            cause: 'stalled',
+            transport:
+              this.transport === 'direct' ? 'direct' : diag?.relayKind === 'quic' ? 'quic' : 'wss',
+            detail: `invoke-timeout:${oldest.message.ch}(${now - oldest.at}ms)`,
+          });
           oldest.reject(new Error('remote-invoke-timeout'));
           continue;
         }
@@ -892,6 +945,7 @@ export class DeskTunnel {
           for (const message of queued) this.post(message);
         }
         this.reportResuming();
+        this.link.onSlotReady?.(slot.kind);
         return;
       }
       case 'rpc-result':
@@ -1043,7 +1097,7 @@ export class DeskTunnel {
     if (this.online) this.hello(slot);
     else this.armPrefetch(slot, PREFETCH_TIMEOUT_MS * 2);
     return {
-      invoke: (channel, payload) =>
+      invoke: (channel, payload, opts) =>
         new Promise<string>((resolve, reject) => {
           const message: Request = {
             type: 'rpc-invoke',
@@ -1051,6 +1105,7 @@ export class DeskTunnel {
             id: ++this.seq,
             ch: channel,
             args: JSON.parse(payload),
+            ...(opts?.clientMsgId ? { clientMsgId: opts.clientMsgId } : {}),
           };
           slot.pending.set(message.id as number, {
             message,

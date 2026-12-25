@@ -28,7 +28,13 @@ import {
   shouldReplaceOnNudge,
   toWebSocketUrl,
 } from '@enso/pair';
-import { createNativeOrBrowserRelaySocket } from './nativeBridge';
+import {
+  classifyLinkDrop,
+  isLinkDropCause,
+  type LinkDropInput,
+  type LinkDropTransport,
+} from './desk/linkDropJournal';
+import { createResilientRelaySocket } from './nativeBridge';
 
 /**
  * 与中继的长连接：自动重连（指数退避 + 抖动）、端到端加解密、防重放与 WebRTC 直连升级。
@@ -66,6 +72,8 @@ export interface ClientEvents {
   onCommandRejected?(command: string, error: string): void;
   /** 远程桌面隧道帧（rpc-* / asset / part） */
   onRemoteFrame?(frame: HostToRemote): void;
+  /** 结构化断链/回落/换链事件，供 LinkDropJournal 落盘与上报 */
+  onLinkDrop?(drop: LinkDropInput): void;
 }
 
 export class PairClient {
@@ -112,12 +120,13 @@ export class PairClient {
   private relayEpoch: string | null = null;
   private relaySeq = 0;
   private lastReplayedFrom: number | null = null;
+  private lastDirectTransport: DirectTransport = 'relay';
 
   constructor(
     private device: PairedDevice,
     private events: ClientEvents,
     directFactory: DirectPeerFactory | null = createBrowserDirectPeerFactory(),
-    private socketFactory: RelaySocketFactory = createNativeOrBrowserRelaySocket
+    private socketFactory: RelaySocketFactory = createResilientRelaySocket
   ) {
     this.contentKey = fromBase64Url(device.contentKey);
     this.direct = new DirectLink({
@@ -126,9 +135,18 @@ export class PairClient {
       sendSignal: (signal) => this.sendViaRelay(signal as PhoneToHost),
       onFrame: (frame) => this.enqueueFrame(frame),
       onTransportChange: (t) => {
+        const prev = this.lastDirectTransport;
+        this.lastDirectTransport = t;
         this.heartbeat?.setIntervalMs?.(
           t === 'direct' ? RELAY_HEARTBEAT_DIRECT_MS : RELAY_HEARTBEAT_NORMAL_MS
         );
+        if (prev === 'direct' && t === 'relay' && !this.closed && !this.revoked) {
+          this.events.onLinkDrop?.({
+            cause: 'route-switch',
+            transport: 'direct',
+            detail: 'direct-to-relay',
+          });
+        }
         if (t === 'relay' && this.ws?.readyState !== 1 && !this.revoked && !this.closed) {
           this.events.onState('offline');
         }
@@ -201,8 +219,22 @@ export class PairClient {
         ...(this.relayEpoch !== null
           ? { relayEpoch: this.relayEpoch, sinceRelaySeq: this.relaySeq }
           : {}),
+        onTransportEvent: (event) => {
+          this.events.onLinkDrop?.({
+            cause: isLinkDropCause(event.cause) ? event.cause : 'dial-failed',
+            transport: event.transport,
+            ...(event.code !== undefined ? { code: event.code } : {}),
+            ...(event.detail ? { detail: event.detail } : {}),
+            ...(event.posixError !== undefined ? { posixError: event.posixError } : {}),
+          });
+        },
       });
-    } catch {
+    } catch (error) {
+      this.events.onLinkDrop?.({
+        cause: 'dial-failed',
+        transport: 'wss',
+        detail: error instanceof Error ? error.message : String(error),
+      });
       this.scheduleReconnect();
       return;
     }
@@ -213,12 +245,20 @@ export class PairClient {
 
     // 半开死链的 close 事件可能永不到达：心跳判死后直接走关闭路径，幂等防双跑
     let settled = false;
+    let wasOpen = false;
+    let hadError = false;
     let connectTimer: ReturnType<typeof setTimeout> | undefined;
-    const closed = (code: number | null, reason = ''): void => {
+    const transportOf = (): LinkDropTransport => (ws.transportKind === 'quic' ? 'quic' : 'wss');
+    const closed = (
+      code: number | null,
+      reason = '',
+      overrideCause?: LinkDropInput['cause']
+    ): void => {
       if (settled) return;
       settled = true;
       if (connectTimer) clearTimeout(connectTimer);
       if (this.ws !== ws) return;
+      const transport = transportOf();
       this.heartbeat?.stop();
       this.heartbeat = null;
       this.ws = null;
@@ -227,15 +267,50 @@ export class PairClient {
       this.direct.peerOnline(false);
       // 4001 = 同角色被新连接顶替：另一个页面打开了同一配对
       if (code === 4001 || reason === 'replaced') {
+        this.events.onLinkDrop?.({
+          cause: 'server-closed',
+          transport,
+          code: 4001,
+          detail: reason || 'replaced',
+        });
         this.suspendReplaced();
         return;
       }
       // 1008 = 中继明确告知凭据已失效（解绑时下发，或带失效凭据重连时下发）
       if (code === 1008 || this.revoked) {
+        this.events.onLinkDrop?.({
+          cause: 'server-closed',
+          transport,
+          code: code ?? 1008,
+          detail: reason || 'revoked',
+        });
         this.revoke();
         return;
       }
       if (this.closed) return;
+      if (overrideCause) {
+        this.events.onLinkDrop?.({
+          cause: overrideCause,
+          transport,
+          ...(code !== null ? { code } : {}),
+          ...(reason ? { detail: reason } : {}),
+        });
+      } else {
+        const classified = classifyLinkDrop({
+          code,
+          reason,
+          transport,
+          wasOpen,
+          fallbackCause: hadError ? 'socket-error' : 'server-closed',
+        });
+        this.events.onLinkDrop?.({
+          cause: classified.cause,
+          transport,
+          ...(code !== null ? { code } : {}),
+          ...(classified.detail ? { detail: classified.detail } : {}),
+          ...(classified.posixError !== undefined ? { posixError: classified.posixError } : {}),
+        });
+      }
       if (this.direct.transport() !== 'direct') {
         this.events.onState('offline');
       }
@@ -244,10 +319,10 @@ export class PairClient {
     this.heartbeat = attachHeartbeat(
       ws as unknown as WebSocket,
       () => {
+        closed(null, 'heartbeat-timeout', 'heartbeat');
         try {
           ws.close();
         } catch {}
-        closed(null);
       },
       (ms) => {
         this.lastRelayRtt = ms;
@@ -262,15 +337,16 @@ export class PairClient {
     );
     connectTimer = setTimeout(() => {
       if (isConnectStuck(ws.readyState, RELAY_CONNECT_TIMEOUT_MS)) {
+        closed(null, `connect-timeout(${RELAY_CONNECT_TIMEOUT_MS}ms)`, 'handshake');
         try {
           ws.close();
         } catch {}
-        closed(null);
       }
     }, RELAY_CONNECT_TIMEOUT_MS);
 
     ws.onopen = () => {
       if (this.closed || this.revoked || this.ws !== ws) return;
+      wasOpen = true;
       clearTimeout(connectTimer);
       this.attempt = 0;
       if (this.direct.transport() !== 'direct') this.primeRoom();
@@ -338,6 +414,7 @@ export class PairClient {
     ws.onclose = (event) => closed(event.code, event.reason);
 
     ws.onerror = () => {
+      hadError = true;
       try {
         ws.close();
       } catch {}
@@ -374,7 +451,9 @@ export class PairClient {
       else this.direct.networkChange();
     }
     if (replace) {
-      this.replaceRelay();
+      const replaceCause: LinkDropInput['cause'] =
+        reason === 'online' || reason === 'network-change' ? 'network-change' : 'resume-check';
+      this.replaceRelay(replaceCause, stale ? `${reason}:stale(${hiddenMs}ms)` : reason);
     } else {
       const probeMs =
         foreground || kind === 'quic' ? adaptiveProbeTimeoutMs(this.lastRelayRtt) : undefined;
@@ -396,16 +475,24 @@ export class PairClient {
   }
 
   close(): void {
+    const active = this.ws;
     this.closed = true;
     this.pendingDirectRestart = false;
     this.relayEpoch = null;
     this.relaySeq = 0;
     if (this.timer) clearTimeout(this.timer);
+    if (active) {
+      this.events.onLinkDrop?.({
+        cause: 'client',
+        transport: active.transportKind === 'quic' ? 'quic' : 'wss',
+        detail: 'client-close',
+      });
+    }
     this.direct.close();
     this.heartbeat?.stop();
     this.heartbeat = null;
     try {
-      this.ws?.close();
+      active?.close();
     } catch {}
   }
 
@@ -415,13 +502,21 @@ export class PairClient {
     this.timer = setTimeout(() => this.connect(), backoffDelay(this.attempt++));
   }
 
-  private replaceRelay(): void {
+  private replaceRelay(
+    cause: LinkDropInput['cause'] = 'resume-check',
+    detail = 'replace-relay'
+  ): void {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.attempt = 0;
     this.direct.peerOnline(false);
     const old = this.ws;
     if (old) {
+      this.events.onLinkDrop?.({
+        cause,
+        transport: old.transportKind === 'quic' ? 'quic' : 'wss',
+        detail,
+      });
       this.heartbeat?.stop();
       this.heartbeat = null;
       this.ws = null;

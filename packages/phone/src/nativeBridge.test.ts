@@ -263,6 +263,60 @@ describe('nativeBridge (iOS 原生壳桥接 + QUIC Happy Eyeballs 回落)', () =
     sock2.close();
   });
 
+  it('QUIC 与 WSS 同时被代理卡死在 CONNECTING 时触发外层硬超时并上报结构化事件', async () => {
+    const wsClosed: boolean[] = [];
+    class HangingWS {
+      readyState = 0;
+      binaryType = '';
+      onopen: (() => void) | null = null;
+      onmessage: ((e: { data: unknown }) => void) | null = null;
+      onclose: ((e: { code: number; reason: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      send() {}
+      close() {
+        wsClosed.push(true);
+        this.readyState = 3;
+      }
+    }
+    (globalThis as Record<string, unknown>).WebSocket = HangingWS;
+    const nativeMock = {
+      platform: 'ios' as const,
+      quic: true,
+      deskProxy: true,
+      openQuic: vi.fn(),
+      closeQuic: vi.fn(),
+      onQuicOpen: () => {},
+      onQuicControl: () => {},
+      onQuicBinary: () => {},
+      onQuicClose: () => {},
+    };
+    (window as unknown as Record<string, unknown>).__ensoNative = nativeMock;
+    globalThis.fetch = vi.fn(
+      async () =>
+        new Response(JSON.stringify({ ok: true, quic: true, quicPort: 443, alpn: 'enso-pair/1' }), {
+          status: 200,
+        })
+    ) as unknown as typeof fetch;
+
+    const transportEvents: Array<{ cause: string; transport: string }> = [];
+    const closes: Array<{ code: number; reason: string }> = [];
+    const sock = createNativeOrBrowserRelaySocket({
+      relayUrl: 'https://proxy-hang.example.com',
+      wsUrl: 'wss://proxy-hang.example.com/v1/pair/p-hang?role=guest&token=t',
+      pairId: 'p-hang',
+      role: 'guest',
+      token: 't',
+      onTransportEvent: (ev) => transportEvents.push(ev),
+    });
+    sock.onclose = (ev) => closes.push(ev);
+
+    // 推进超过外层 8000ms 硬截止时间
+    await vi.advanceTimersByTimeAsync(8_100);
+    expect(closes).toEqual([{ code: 1006, reason: 'hedged-deadline(8000ms)' }]);
+    expect(wsClosed).toEqual([true]);
+    expect(transportEvents.map((e) => e.cause)).toEqual(['quic-fallback', 'handshake']);
+  });
+
   it('并行竞速期间 QUIC 先 open 时关闭并发 WSS，且 pending 态收到 revoked 不进冷却直接 1008', async () => {
     let openCb: ((id: string) => void) | null = null;
     let controlCb: ((id: string, text: string) => void) | null = null;

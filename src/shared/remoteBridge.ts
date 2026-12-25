@@ -33,6 +33,23 @@ export interface RemoteOptimisticController {
   onVerified?(channel: string, changed: boolean): void;
 }
 
+export interface RemoteOutboxEntry {
+  readonly clientMsgId: string;
+  readonly sessionId: string;
+  readonly text: string;
+  readonly createdAt: number;
+  readonly status: 'pending' | 'sending' | 'failed';
+  readonly attempts: number;
+  readonly lastError?: string;
+}
+
+export interface RemoteOutboxController {
+  list(sessionId?: string): RemoteOutboxEntry[];
+  subscribe(listener: (entries: readonly RemoteOutboxEntry[]) => void): () => void;
+  retry(clientMsgId: string): void;
+  discard(clientMsgId: string): void;
+}
+
 export interface RemoteBridge {
   /** 宿主平台（快捷键、路径展示随宿主） */
   platform: string;
@@ -42,6 +59,8 @@ export interface RemoteBridge {
   prefetch?: RemotePrefetchController;
   /** 乐观缓存水合控制：启动时先用本地缓存渲染，后台校对前禁止写回对应设置键 */
   optimistic?: RemoteOptimisticController;
+  /** 手机壳离线持久化发件箱：暴露待发送/失败消息供 UI 展示、手动重试或丢弃 */
+  outbox?: RemoteOutboxController;
   /** 打开壳里的「电脑与通知」抽屉（推送、已配对电脑）；只有手机壳提供 */
   openDevices?(): void;
   /**

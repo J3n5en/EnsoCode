@@ -30,6 +30,14 @@ export interface RelaySocketLike {
   readonly transportDetail?: string;
 }
 
+export interface RelayTransportEvent {
+  readonly cause: string;
+  readonly transport: 'quic' | 'wss';
+  readonly code?: number;
+  readonly detail?: string;
+  readonly posixError?: number;
+}
+
 export interface RelayConnectParams {
   /** 原始配对中继 HTTP(S) 基地址，如 https://relay.example.com */
   relayUrl: string;
@@ -40,6 +48,8 @@ export interface RelayConnectParams {
   token: string;
   relayEpoch?: string;
   sinceRelaySeq?: number;
+  /** 可选底层建连/回落诊断事件上报（如 QUIC 回落、对冲超时） */
+  onTransportEvent?: (event: RelayTransportEvent) => void;
 }
 
 export type RelaySocketFactory = (params: RelayConnectParams) => RelaySocketLike;
