@@ -4,9 +4,10 @@ import {
   type MemoryV2DiffRecordWithProvenance,
   type MemoryV2UndoConflict,
 } from '@shared/memory/trust';
+import { parseMemoryMarkdown } from '@shared/memory/v2';
 import type { ProjectedMessage } from '@shared/types/agent';
-import { AlertTriangle, Brain, ExternalLink, Loader2, RotateCcw } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { AlertTriangle, Brain, ChevronRight, ExternalLink, Loader2, RotateCcw } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
@@ -53,6 +54,174 @@ export interface MemoryReceiptBarProps {
   onUndoItem: (item: MemorySessionReceiptItem, opts?: { force?: boolean }) => void;
   onUndoAll: () => void;
   onOpenMemory: () => void;
+}
+
+function MemoryReceiptPreview({
+  item,
+  onOpenMemory,
+}: {
+  item: MemorySessionReceiptItem;
+  onOpenMemory: () => void;
+}) {
+  const { t } = useI18n();
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [clipped, setClipped] = useState(false);
+  const { abstract, body } = useMemo(() => {
+    if (!item.markdown?.trim()) return { abstract: '', body: '' };
+    const doc = parseMemoryMarkdown(item.markdown, item.relPath);
+    return { abstract: doc.frontmatter.abstract, body: doc.body };
+  }, [item.markdown, item.relPath]);
+
+  useLayoutEffect(() => {
+    const el = bodyRef.current;
+    if (!el || !body) return;
+    const measure = () => setClipped(el.scrollHeight > el.clientHeight + 1);
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [body]);
+
+  return (
+    <div
+      data-enso="memory-receipt-item-preview"
+      className="space-y-1.5 border-t border-border/50 px-2.5 py-2"
+    >
+      {abstract && (
+        <p
+          data-enso="memory-receipt-item-abstract"
+          className="text-[11px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]"
+        >
+          {abstract}
+        </p>
+      )}
+      {body && (
+        <div className="rounded-md bg-muted/40 px-2 py-1.5 ring-1 ring-inset ring-border/50">
+          <div
+            ref={bodyRef}
+            data-enso="memory-receipt-item-body"
+            className={cn(
+              'max-h-24 overflow-hidden whitespace-pre-wrap font-mono text-[10.5px] leading-4 text-foreground/85 [overflow-wrap:anywhere]',
+              clipped &&
+                '[mask-image:linear-gradient(to_bottom,#000_calc(100%_-_2rem),transparent)]'
+            )}
+          >
+            {body}
+          </div>
+        </div>
+      )}
+      {!abstract && !body && <p className="text-[11px]">{t('No content to preview')}</p>}
+      <button
+        type="button"
+        data-enso="memory-receipt-item-open-memory"
+        onClick={onOpenMemory}
+        className="inline-flex cursor-pointer items-center gap-1 text-[11px] font-medium text-teal-700 hover:underline dark:text-teal-300"
+      >
+        <span>{t('Open Memory')}</span>
+        <ExternalLink className="h-3 w-3" />
+      </button>
+    </div>
+  );
+}
+
+function MemoryReceiptItem({
+  item,
+  conflict,
+  isUndoing,
+  onUndoItem,
+  onOpenMemory,
+}: {
+  item: MemorySessionReceiptItem;
+  conflict: MemoryV2UndoConflict | undefined;
+  isUndoing: boolean;
+} & Pick<MemoryReceiptBarProps, 'onUndoItem' | 'onOpenMemory'>) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="overflow-hidden rounded-md bg-background/80 ring-1 ring-inset ring-border/60">
+      <div className="flex items-center">
+        <button
+          type="button"
+          data-enso="memory-receipt-item-toggle"
+          aria-expanded={open}
+          onClick={() => setOpen((prev) => !prev)}
+          className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5 px-2.5 py-1.5 text-left"
+        >
+          <ChevronRight
+            className={cn('h-3 w-3 shrink-0 transition-transform', open && 'rotate-90')}
+          />
+          <span
+            className={cn(
+              'shrink-0 rounded px-1 py-0.2 font-mono text-[9.5px] font-semibold',
+              item.op === 'add'
+                ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
+                : item.op === 'update'
+                  ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
+                  : 'bg-orange-500/12 text-orange-700 dark:text-orange-300'
+            )}
+          >
+            {item.op === 'add' ? '+' : item.op === 'update' ? '~' : '-'}
+          </span>
+          <span
+            className={cn(
+              'truncate font-medium text-foreground',
+              item.reverted && 'line-through opacity-60'
+            )}
+          >
+            {item.title}
+          </span>
+          <code className="hidden truncate font-mono text-[10px] text-muted-foreground sm:inline">
+            {item.relPath}
+          </code>
+        </button>
+
+        {item.reverted ? (
+          <span className="mr-2.5 shrink-0 rounded-full bg-muted px-1.5 py-0.2 text-[10px] text-muted-foreground">
+            {t('Reverted')}
+          </span>
+        ) : (
+          <button
+            type="button"
+            data-enso="memory-receipt-item-undo"
+            disabled={isUndoing}
+            onClick={() => onUndoItem(item)}
+            className="mr-2.5 inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground ring-1 ring-inset ring-border hover:bg-muted hover:text-foreground disabled:opacity-50"
+          >
+            {isUndoing ? (
+              <Loader2 className="h-3 w-3 animate-spin" />
+            ) : (
+              <RotateCcw className="h-3 w-3" />
+            )}
+            <span>{t('Undo')}</span>
+          </button>
+        )}
+      </div>
+
+      {conflict && !item.reverted && (
+        <div
+          data-enso="memory-receipt-item-conflict"
+          className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-500/25 bg-amber-500/8 px-2.5 py-1 text-[10.5px] text-amber-800 dark:text-amber-300"
+        >
+          <span className="inline-flex items-center gap-1">
+            <AlertTriangle className="h-3 w-3 shrink-0" />
+            <span>{t(conflictMessageKey(conflict.reason))}</span>
+          </span>
+          <button
+            type="button"
+            data-enso="memory-receipt-item-force-undo"
+            disabled={isUndoing}
+            onClick={() => onUndoItem(item, { force: true })}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 hover:bg-amber-500/25 disabled:opacity-50 dark:text-amber-200"
+          >
+            <RotateCcw className="h-2.5 w-2.5" />
+            <span>{t('Force undo')}</span>
+          </button>
+        </div>
+      )}
+      {open && <MemoryReceiptPreview item={item} onOpenMemory={onOpenMemory} />}
+    </div>
+  );
 }
 
 /**
@@ -147,81 +316,14 @@ export function MemoryReceiptBar({
             const conflict = conflictsByKey[key];
             const isUndoing = undoingAll || undoingKey === key;
             return (
-              <div
+              <MemoryReceiptItem
                 key={key}
-                className="overflow-hidden rounded-md bg-background/80 ring-1 ring-inset ring-border/60"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5">
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <span
-                      className={cn(
-                        'shrink-0 rounded px-1 py-0.2 font-mono text-[9.5px] font-semibold',
-                        item.op === 'add'
-                          ? 'bg-emerald-500/12 text-emerald-700 dark:text-emerald-300'
-                          : item.op === 'update'
-                            ? 'bg-amber-500/12 text-amber-700 dark:text-amber-300'
-                            : 'bg-orange-500/12 text-orange-700 dark:text-orange-300'
-                      )}
-                    >
-                      {item.op === 'add' ? '+' : item.op === 'update' ? '~' : '-'}
-                    </span>
-                    <span
-                      className={cn(
-                        'truncate font-medium text-foreground',
-                        item.reverted && 'line-through opacity-60'
-                      )}
-                    >
-                      {item.title}
-                    </span>
-                    <code className="hidden truncate font-mono text-[10px] text-muted-foreground sm:inline">
-                      {item.relPath}
-                    </code>
-                  </div>
-
-                  {item.reverted ? (
-                    <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.2 text-[10px] text-muted-foreground">
-                      {t('Reverted')}
-                    </span>
-                  ) : (
-                    <button
-                      type="button"
-                      data-enso="memory-receipt-item-undo"
-                      disabled={isUndoing}
-                      onClick={() => onUndoItem(item)}
-                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground ring-1 ring-inset ring-border hover:bg-muted hover:text-foreground disabled:opacity-50"
-                    >
-                      {isUndoing ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <RotateCcw className="h-3 w-3" />
-                      )}
-                      <span>{t('Undo')}</span>
-                    </button>
-                  )}
-                </div>
-
-                {conflict && !item.reverted && (
-                  <div
-                    data-enso="memory-receipt-item-conflict"
-                    className="flex flex-wrap items-center justify-between gap-2 border-t border-amber-500/25 bg-amber-500/8 px-2.5 py-1 text-[10.5px] text-amber-800 dark:text-amber-300"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      <AlertTriangle className="h-3 w-3 shrink-0" />
-                      <span>{t(conflictMessageKey(conflict.reason))}</span>
-                    </span>
-                    <button
-                      type="button"
-                      data-enso="memory-receipt-item-force-undo"
-                      disabled={isUndoing}
-                      onClick={() => onUndoItem(item, { force: true })}
-                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-900 hover:bg-amber-500/25 disabled:opacity-50 dark:text-amber-200"
-                    >
-                      <RotateCcw className="h-2.5 w-2.5" />
-                      <span>{t('Force undo')}</span>
-                    </button>
-                  </div>
-                )}
-              </div>
+                item={item}
+                conflict={conflict}
+                isUndoing={isUndoing}
+                onUndoItem={onUndoItem}
+                onOpenMemory={onOpenMemory}
+              />
             );
           })}
 
