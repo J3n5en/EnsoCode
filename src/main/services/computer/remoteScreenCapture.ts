@@ -96,6 +96,9 @@ function captureHtml(): string {
   let loopTimer = null;
   let pulseTimer = null;
   let webrtcConnected = false;
+  let slowLink = false;
+  let slowSamples = 0;
+  let senderTail = Promise.resolve();
   let seq = 0;
   let lastSentSeq = 0;
   let lastAckSeq = 0;
@@ -130,6 +133,8 @@ function captureHtml(): string {
     }
     pc = null;
     videoSender = null;
+    slowLink = false;
+    slowSamples = 0;
     const wasConnected = webrtcConnected;
     webrtcConnected = false;
     if (emitDowngrade && (hadPeer || wasConnected) && sessionId) {
@@ -150,6 +155,7 @@ function captureHtml(): string {
     stopPulse();
     pulseTimer = setInterval(() => {
       if (!sessionId || !stream) return;
+      void watchBandwidth();
       const videoFrames = video.getVideoPlaybackQuality
         ? video.getVideoPlaybackQuality().totalVideoFrames
         : seq;
@@ -229,13 +235,48 @@ function captureHtml(): string {
     return Math.round(base * fpsScale);
   }
 
-  async function applySenderParams() {
+  // 每像素分到的码率低于 0.4 时，30 帧会把静止文字一直压在最低画质；先降帧率保清晰
+  async function watchBandwidth() {
+    const sender = videoSender;
+    if (!webrtcConnected || !sender) return;
+    let out = null;
+    try {
+      (await sender.getStats()).forEach((entry) => {
+        if (entry.type === 'outbound-rtp') out = entry;
+      });
+    } catch {}
+    if (sender !== videoSender || !out || !out.targetBitrate || !out.frameWidth) return;
+    const perPixel = out.targetBitrate / (out.frameWidth * out.frameHeight);
+    slowSamples = perPixel < 0.4 ? slowSamples + 1 : 0;
+    const next = slowLink ? perPixel < 0.5 : slowSamples >= 2;
+    if (next === slowLink) return;
+    slowLink = next;
+    await applySenderParams();
+  }
+
+  /** 默认从 300 kbps 起步，大画面要多糊几秒；带宽不够时拥塞控制照常往下降 */
+  function withStartBitrate(sdp) {
+    const vp8 = /a=rtpmap:(\\d+) VP8\\/90000\\r\\n/.exec(sdp);
+    if (!vp8) return sdp;
+    const param = 'x-google-start-bitrate=2000';
+    const fmtp = 'a=fmtp:' + vp8[1] + ' ';
+    return sdp.includes(fmtp)
+      ? sdp.replace(fmtp, fmtp + param + ';')
+      : sdp.replace(vp8[0], vp8[0] + fmtp + param + '\\r\\n');
+  }
+
+  function applySenderParams() {
+    senderTail = senderTail.then(writeSenderParams);
+    return senderTail;
+  }
+
+  async function writeSenderParams() {
     if (!videoSender) return;
     try {
       const params = videoSender.getParameters();
       if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
       params.encodings[0].maxBitrate = computeMaxBitrate(opts.maxWidth, opts.maxHeight, opts.fps);
-      params.encodings[0].maxFramerate = Math.max(15, opts.fps);
+      params.encodings[0].maxFramerate = slowLink ? 5 : Math.max(15, opts.fps);
       params.encodings[0].scaleResolutionDownTo = { maxWidth: opts.maxWidth, maxHeight: opts.maxHeight };
       params.degradationPreference = 'maintain-resolution';
       await videoSender.setParameters(params);
@@ -485,7 +526,7 @@ function captureHtml(): string {
   window.__setAnswer = async (id, sdp) => {
     if (id !== sessionId || !pc) return { ok: false, error: 'no-peer' };
     try {
-      await pc.setRemoteDescription({ type: 'answer', sdp });
+      await pc.setRemoteDescription({ type: 'answer', sdp: withStartBitrate(sdp) });
       return { ok: true };
     } catch (err) {
       closePeer(true, 'answer-failed');

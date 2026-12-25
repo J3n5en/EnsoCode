@@ -12,6 +12,9 @@ const page = vi.hoisted(() => ({
   failNext: false,
   peers: [] as Array<{ replaceTrack: () => Promise<void>; params: SenderParams }>,
   sourceSize: { width: 1014, height: 1486 },
+  targetBitrate: 5_000_000,
+  answer: '',
+  pulse: () => {},
 }));
 
 interface Size {
@@ -21,6 +24,7 @@ interface Size {
 interface SenderParams {
   encodings: Array<{
     maxBitrate?: number;
+    maxFramerate?: number;
     scaleResolutionDownTo?: { maxWidth: number; maxHeight: number };
   }>;
   degradationPreference?: string;
@@ -86,6 +90,11 @@ function openPage(file: string): void {
         this.sender.params = structuredClone(params);
       },
       replaceTrack: async () => {},
+      getStats: async () => {
+        const { width, height } = sentSize();
+        const { targetBitrate } = page;
+        return [{ type: 'outbound-rtp', targetBitrate, frameWidth: width, frameHeight: height }];
+      },
     };
     constructor() {
       page.peers.push(this.sender);
@@ -95,6 +104,12 @@ function openPage(file: string): void {
     }
     createOffer = async () => ({ sdp: 'offer' });
     setLocalDescription = async () => {};
+    oniceconnectionstatechange: (() => void) | null = null;
+    setRemoteDescription = async (desc: { sdp: string }) => {
+      page.answer = desc.sdp;
+      this.iceConnectionState = 'connected';
+      this.oniceconnectionstatechange?.();
+    };
     close() {}
   }
   const context = {
@@ -135,7 +150,10 @@ function openPage(file: string): void {
       },
     },
     RTCPeerConnection: FakePeer,
-    setInterval: () => 1,
+    setInterval: (fn: () => void, ms: number) => {
+      if (ms === 1500) page.pulse = fn;
+      return 1;
+    },
     clearInterval: () => {},
     setTimeout,
     clearTimeout,
@@ -226,6 +244,26 @@ describe('remote screen capture page', () => {
     expect({ width: jpeg.width, height: jpeg.height }).toEqual({ width: 2160, height: 3840 });
     await driver.requestWebRtcOffer('s1');
     expect(sentSize()).toEqual({ width: 2160, height: 3840 });
+  });
+
+  it('trades frame rate for clarity on a slow link, and gives it back when the link recovers', async () => {
+    page.sourceSize = { width: 1014, height: 1486 };
+    const driver = await started();
+    await driver.requestWebRtcOffer('s1');
+    await driver.updateOptions({ ...OPTS, fps: 30, maxWidth: 1328, maxHeight: 1936 });
+    await driver.setWebRtcAnswer('s1', 'a=rtpmap:96 VP8/90000\r\n');
+    expect(page.answer).toBe('a=rtpmap:96 VP8/90000\r\na=fmtp:96 x-google-start-bitrate=2000\r\n');
+    const framerateAt = async (kbps: number) => {
+      page.targetBitrate = kbps * 1000;
+      page.pulse();
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return page.peers[0].params.encodings[0].maxFramerate;
+    };
+    expect(await framerateAt(500)).toBe(30);
+    expect(await framerateAt(500)).toBe(5);
+    expect(sentSize()).toEqual({ width: 1014, height: 1486 });
+    expect(await framerateAt(700)).toBe(5);
+    expect(await framerateAt(2000)).toBe(30);
   });
 
   it('keeps the resolution when bandwidth is short, and budgets bitrate by pixels', async () => {
