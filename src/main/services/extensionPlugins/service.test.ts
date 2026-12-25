@@ -1205,6 +1205,42 @@ describe('ExtensionPluginService', () => {
       marketSvc.dispose();
     });
 
+    it('崩溃停用写进 registry.json 的错误不含密钥原文', async () => {
+      const secret = 'sk-proj-secret1234567890';
+      await install({ 'enso-plugin.json': manifest(), 'main.mjs': mainJs });
+      await service.setEnabled('example.demo', true);
+      service.appendLog('example.demo', 'error', `auth failed ${secret}`);
+      for (let i = 0; i < 3; i++) service.recordCrash('example.demo');
+      const onDisk = readFileSync(join(root, 'registry.json'), 'utf8');
+      expect(onDisk).toContain('auth failed [REDACTED]');
+      expect(onDisk).not.toContain(secret);
+    });
+
+    it('安装或同意更新时试加载失败，返回给界面的错误不含密钥原文', async () => {
+      const secret = 'sk-proj-secret1234567890';
+      const broken = `export function activate() { throw new Error('auth failed ${secret}'); }`;
+      const failed = { ok: false, error: '插件加载失败：auth failed [REDACTED]' };
+      const stage = async (files: Record<string, string>) => {
+        const staged = await service.stage({ kind: 'dir', path: writePlugin(files) });
+        if (!staged.ok) throw new Error(staged.error);
+        return staged.preview.token;
+      };
+
+      const fresh = await stage({ 'enso-plugin.json': manifest(), 'main.mjs': broken });
+      expect(await service.commit(fresh)).toEqual(failed);
+
+      await install({ 'enso-plugin.json': manifest(), 'main.mjs': mainJs });
+      const expanding = await stage({
+        'enso-plugin.json': manifest({
+          version: '2.0.0',
+          permissions: ['agent.tool', 'ui.notify'],
+        }),
+        'main.mjs': broken,
+      });
+      expect(await service.commit(expanding)).toEqual({ ok: true });
+      expect(await service.approvePending('example.demo')).toEqual(failed);
+    });
+
     it('内存末尾与日志文件都能读，卸载时一起删除', async () => {
       pluginLogging = true;
       await install({ 'enso-plugin.json': manifest(), 'main.mjs': mainJs });
