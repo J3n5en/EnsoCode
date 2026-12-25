@@ -489,11 +489,9 @@ export class MemoryV2Service {
     } catch {}
   }
 
-  private allowedSessionFiles(
-    store: MemoryV2Store,
-    spaceIds: readonly string[]
-  ): SessionSearchFile[] {
-    const files = sessionFilesInSpaces(store, spaceIds);
+  /** 这些 space 里可供检索与注入的会话；隐身会话一律不含 */
+  sessionFilesFor(spaceIds: readonly string[]): SessionSearchFile[] {
+    const files = sessionFilesInSpaces(this.getStore(), spaceIds);
     const hidden = this.deps.memoryHiddenSessionKeys?.();
     if (!hidden || hidden.size === 0) return files;
     return files.filter((file) => !hidden.has(file.sessionId) && !hidden.has(file.filePath));
@@ -659,9 +657,7 @@ export class MemoryV2Service {
       const title = asNonEmptyString(params.title);
       const content = asNonEmptyString(params.content);
       const sessionId =
-        asNonEmptyString(params.sessionId) ??
-        asNonEmptyString((ctx as { sessionId?: unknown }).sessionId) ??
-        ctx.secretary?.sessionId;
+        asNonEmptyString(params.sessionId) ?? ctx.sessionId ?? ctx.secretary?.sessionId;
 
       if (action === 'delete') {
         const targetPath =
@@ -854,7 +850,7 @@ export class MemoryV2Service {
         ...(after ? { after } : {}),
         ...(before ? { before } : {}),
         ...(sessionId ? { sessionId } : {}),
-        allowedFiles: this.allowedSessionFiles(store, spaceIds),
+        allowedFiles: this.sessionFilesFor(spaceIds),
       });
       return { hits, total: hits.length, ...(truncated ? { truncated: true } : {}) };
     }
@@ -869,7 +865,7 @@ export class MemoryV2Service {
       const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
       return listSessionTranscripts({
         sessionsDir: this.deps.sessionsDir(),
-        allowedFiles: this.allowedSessionFiles(store, spaceIds),
+        allowedFiles: this.sessionFilesFor(spaceIds),
         limit,
         ...(after ? { after } : {}),
         ...(before ? { before } : {}),
@@ -901,9 +897,10 @@ export class MemoryV2Service {
       const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
       return readSessionTranscriptWindow({
         sessionsDir: this.deps.sessionsDir(),
-        allowedFiles: this.allowedSessionFiles(store, spaceIds),
+        allowedFiles: this.sessionFilesFor(spaceIds),
         ...(sessionId ? { sessionId } : {}),
         ...(toolCallId ? { toolCallId } : {}),
+        ...(ctx.sessionId ? { preferSessionId: ctx.sessionId } : {}),
         ...(includeTools ? { includeTools } : {}),
         ...(offset !== undefined ? { offset } : {}),
         ...(entryId ? { entryId } : {}),

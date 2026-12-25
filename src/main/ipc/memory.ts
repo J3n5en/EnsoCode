@@ -288,6 +288,13 @@ export function registerMemoryHandlers(): void {
       const opIndex =
         typeof req?.opIndex === 'number' && Number.isInteger(req.opIndex) ? req.opIndex : undefined;
       const relPath = asNonEmptyString(req?.relPath) ?? undefined;
+      // 给了单条目标却解析不出来时必须拒绝：丢掉它就变成撤回整批
+      if (
+        (req?.opIndex !== undefined && opIndex === undefined) ||
+        (req?.relPath !== undefined && relPath === undefined)
+      ) {
+        return { ok: false, error: 'Invalid opIndex or relPath.', restored: 0 };
+      }
       const force = req?.force === true;
       return getMemoryV2Service().undoDiff(diffId, {
         ...(opIndex !== undefined ? { opIndex } : {}),

@@ -5,6 +5,7 @@
  * 所有操作直接在 Main 进程以本地 Markdown 语义目录 + 内存 BM25F 倒排索引执行。
  * 同时保留原导出签名以兼容 main/index.ts、ipc/agent.ts、ipc/bots.ts 与 secretary/dispatchRecall.ts。
  */
+import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { app } from '@platform';
 import type { ChildSessionIdentity, SessionIdentity } from '@shared/builtinAgents';
@@ -22,6 +23,7 @@ import {
 } from './memory/distill';
 import type { MemorySpaceContext } from './memory/space';
 import { MemoryV2Service } from './memoryV2/service';
+import { memorySnapshotSidecarPath } from './memoryV2/snapshotSidecar';
 
 export interface MemoryDistillConfig {
   enabled?: boolean;
@@ -378,10 +380,11 @@ export function notifyMemoryChanged(): void {
   } catch {}
 }
 
-/** 删会话时同步清理 Memory v2 的 session_cursors 与搜索缓存（best-effort，不建空库） */
+/** 删会话时同步清理 Memory v2 的 session_cursors、搜索缓存与冻结快照侧车（best-effort，不建空库） */
 export function forgetMemorySession(sessionId: string): void {
   try {
     getMemoryV2Service().forgetSession(sessionId);
+    rmSync(memorySnapshotSidecarPath(path.dirname(sessionsRoot()), sessionId), { force: true });
   } catch (error) {
     // 索引没清掉时隐身会话仍可能被整理：留一条结构化 warn 便于定位，不落正文
     console.warn('[memory] forget session failed', {

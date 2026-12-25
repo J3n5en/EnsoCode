@@ -2691,23 +2691,16 @@ function TextRow({
   const localSessionId = useSessionsStore((state) => displayedConversation(state)?.id ?? null);
   const messageIndex = Number(item.key.split('-')[0]);
   const effectiveSessionId = conversationId ?? (host ? host.sessionId : localSessionId);
-  const conversationMessages = useSessionsStore((state) => {
-    if (!item.turnEnd || item.streaming || !effectiveSessionId) return undefined;
+  // 只在最后一条 assistant 正文下显示记忆回执。返回字符串而不是消息数组：
+  // 数组引用随每个流式增量变化，会让所有已结束的回合跟着重渲染
+  const memoryReceiptDiffIds = useSessionsStore((state) => {
+    if (!item.turnEnd || item.streaming || !effectiveSessionId) return null;
     const conv = state.conversations[effectiveSessionId] ?? displayedConversation(state);
-    return conv?.id === effectiveSessionId ? conv.messages : undefined;
+    if (conv?.id !== effectiveSessionId || !conv.messages) return null;
+    const lastAssistant = conv.messages.findLastIndex((message) => message.role === 'assistant');
+    if (lastAssistant !== messageIndex) return null;
+    return extractMemoryWriteDiffIdsFromMessages(conv.messages).join(',');
   });
-  const isLastAssistantMessage = (() => {
-    if (!conversationMessages || conversationMessages.length === 0) return false;
-    for (let i = conversationMessages.length - 1; i >= 0; i--) {
-      if (conversationMessages[i]?.role === 'assistant') {
-        return i === messageIndex;
-      }
-    }
-    return false;
-  })();
-  const memoryWriteDiffIds = isLastAssistantMessage
-    ? extractMemoryWriteDiffIdsFromMessages(conversationMessages)
-    : undefined;
   const pluginActionProps = {
     text: item.text,
     messageIndex,
@@ -2726,8 +2719,11 @@ function TextRow({
         }}
       />
       {item.turnEnd && !item.streaming && host?.turnFooter?.(Number(item.key.split('-')[0]))}
-      {item.turnEnd && !item.streaming && isLastAssistantMessage && effectiveSessionId && (
-        <SessionMemoryReceiptRow sessionId={effectiveSessionId} extraDiffIds={memoryWriteDiffIds} />
+      {memoryReceiptDiffIds !== null && (
+        <SessionMemoryReceiptRow
+          sessionId={effectiveSessionId}
+          extraDiffIds={memoryReceiptDiffIds ? memoryReceiptDiffIds.split(',') : []}
+        />
       )}
       {!item.streaming && (
         <div

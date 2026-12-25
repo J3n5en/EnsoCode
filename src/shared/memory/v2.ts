@@ -1169,6 +1169,30 @@ export function appendRecentProgressToSnapshot(
 
 const SNAPSHOT_INDEX_HEADING_RE = /^### .+ \(([^)]+)\) — Index$/;
 const SNAPSHOT_DOC_LINE_RE = /^- `([^`]+)`: (.+)$/;
+const SNAPSHOT_PROFILE_HEADING_RE = /^### .+ \(([^)]+)\) — Profile$/;
+
+/** 各空间内联在快照里的 profile 正文（正文自己也可能有 ### 小标题，只在下一个快照分节处截断） */
+function parseSnapshotProfiles(snapshot: string): Map<string, string> {
+  const profiles = new Map<string, string>();
+  let spaceId: string | null = null;
+  for (const line of snapshot.split(/\r?\n/)) {
+    const heading = SNAPSHOT_PROFILE_HEADING_RE.exec(line);
+    if (heading) {
+      spaceId = heading[1].trim();
+      profiles.set(spaceId, '');
+    } else if (
+      SNAPSHOT_INDEX_HEADING_RE.test(line) ||
+      line.startsWith('### Recent Progress (') ||
+      line === '</long_term_memory>'
+    ) {
+      spaceId = null;
+    } else if (spaceId) {
+      profiles.set(spaceId, `${profiles.get(spaceId)}${line}\n`);
+    }
+  }
+  for (const [id, body] of profiles) profiles.set(id, body.trim());
+  return profiles;
+}
 
 /** 从 Frozen Snapshot 文本中提取已索引的主题条目（供 B4 召回防重与 B5 恢复增量比对共用） */
 export function parseSnapshotIndexEntries(snapshot: string): SnapshotIndexEntry[] {
@@ -1215,10 +1239,12 @@ function formatDeltaEntryLine(entry: SnapshotIndexEntry): string {
 /**
  * 比对会话冻结快照与最新快照的索引目录变化（B5）：
  * 仅输出新增/变更/移除的主题标题与相对路径，绝不注入正文。无变化时 text 为空串。
+ * 热索引有行数上限，笔记会因权重变化被挤出去；docActive 说它还在时不算移除。
  */
 export function diffMemorySnapshots(
   frozenSnapshot: string,
-  freshSnapshot: string
+  freshSnapshot: string,
+  docActive?: (spaceId: string, relPath: string) => boolean
 ): MemorySnapshotDelta {
   const frozenEntries = parseSnapshotIndexEntries(frozenSnapshot);
   const freshEntries = parseSnapshotIndexEntries(freshSnapshot);
@@ -1238,7 +1264,23 @@ export function diffMemorySnapshots(
     }
   }
   for (const [key, prev] of frozenByKey) {
-    if (!freshByKey.has(key)) removed.push(prev);
+    if (!freshByKey.has(key) && !docActive?.(prev.spaceId, prev.relPath)) removed.push(prev);
+  }
+  // profile 正文整篇内联在快照里：标题没变也可能已经过时
+  const frozenProfiles = parseSnapshotProfiles(frozenSnapshot);
+  for (const [spaceId, body] of parseSnapshotProfiles(freshSnapshot)) {
+    const previous = frozenProfiles.get(spaceId);
+    if (previous === undefined || previous === body) continue;
+    const key = `${spaceId}/profile.md`;
+    if (updated.some((entry) => `${entry.spaceId}/${entry.relPath}` === key)) continue;
+    updated.push(
+      freshByKey.get(key) ?? {
+        spaceId,
+        relPath: 'profile.md',
+        title: 'Profile',
+        summary: 'Profile',
+      }
+    );
   }
 
   if (added.length === 0 && updated.length === 0 && removed.length === 0) {

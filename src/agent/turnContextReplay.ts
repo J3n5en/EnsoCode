@@ -437,6 +437,8 @@ export function createTurnContextReplayExtension(options: TurnContextReplayOptio
       pi.on('before_agent_start', (event) => {
         const inputSource = lastInputSource;
         lastInputSource = undefined;
+        // 上一轮可能在发请求前就中断：它暂存的时间与召回不属于这一轮
+        channel.discardStaged();
         if (event.messageType !== 'user') return;
         if (inputSource === 'extension') return;
         channel.stageHumanTurn();

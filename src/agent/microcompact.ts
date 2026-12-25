@@ -93,8 +93,18 @@ export function formatMicrocompactPlaceholder(kind: MicrocompactKind, toolCallId
   return `[Tool output cleared (call_id: ${id}); use transcript_read with toolCallId="${id}" to recover original output if needed.]`;
 }
 
-function placeholderContent(kind: MicrocompactKind, toolCallId?: string): PlaceholderContent {
-  return [{ type: 'text', text: formatMicrocompactPlaceholder(kind, toolCallId) }];
+/** 会话没有 transcript_read 时不带 call_id 提示，免得让模型去调不存在的工具 */
+function placeholderContent(
+  kind: MicrocompactKind,
+  toolCallId: string | undefined,
+  recoverable: boolean
+): PlaceholderContent {
+  return [
+    {
+      type: 'text',
+      text: formatMicrocompactPlaceholder(kind, recoverable ? toolCallId : undefined),
+    },
+  ];
 }
 
 function textChars(content: unknown): number {
@@ -166,7 +176,8 @@ export function selectMicrocompactTargets(
 /** 替换选中结果的正文；没有命中时返回原数组，保住请求前缀 */
 export function applyMicrocompact<T extends Message>(
   messages: T[],
-  selected: ReadonlyMap<string, MicrocompactKind>
+  selected: ReadonlyMap<string, MicrocompactKind>,
+  recoverable = true
 ): T[] {
   if (selected.size === 0) return messages;
   let changed = false;
@@ -174,7 +185,7 @@ export function applyMicrocompact<T extends Message>(
     const kind = message.toolCallId ? selected.get(message.toolCallId) : undefined;
     if (message.role !== 'toolResult' || !kind || isCleared(message.content)) return message;
     changed = true;
-    return { ...message, content: placeholderContent(kind, message.toolCallId) };
+    return { ...message, content: placeholderContent(kind, message.toolCallId, recoverable) };
   });
   return changed ? out : messages;
 }
@@ -182,7 +193,8 @@ export function applyMicrocompact<T extends Message>(
 /** 选中且投影尚未替换的结果 → context_edit；投影里已是占位的 → settled（已落盘，可从内存集合移除） */
 export function microcompactContextEdits(
   entries: readonly ProjectedEntry[],
-  selected: ReadonlyMap<string, MicrocompactKind>
+  selected: ReadonlyMap<string, MicrocompactKind>,
+  recoverable = true
 ): {
   edits: Array<{
     type: 'context_edit';
@@ -209,7 +221,7 @@ export function microcompactContextEdits(
       edits.push({
         type: 'context_edit' as const,
         targetId: entry.sourceEntry.id,
-        replacement: { content: placeholderContent(kind, message.toolCallId) },
+        replacement: { content: placeholderContent(kind, message.toolCallId, recoverable) },
       });
   }
   return { edits, settled };
@@ -224,6 +236,7 @@ export function microcompactExtension(
     hidden: true,
     factory: (pi) => {
       const selected = new Map<string, MicrocompactKind>();
+      const recoverable = () => pi.getActiveTools().includes('transcript_read');
       pi.on('context', (event, ctx) => {
         const messages = event.messages as unknown as Message[];
         const readOnlyMcp = new Set(
@@ -238,14 +251,19 @@ export function microcompactExtension(
         });
         for (const { id, kind } of targets) selected.set(id, kind);
         return {
-          messages: applyMicrocompact(messages, selected) as unknown as typeof event.messages,
+          messages: applyMicrocompact(
+            messages,
+            selected,
+            recoverable()
+          ) as unknown as typeof event.messages,
         };
       });
       pi.on('turn_end', (event) => {
         if (selected.size === 0) return;
         const { edits, settled } = microcompactContextEdits(
           event.context.contextEntries as unknown as ProjectedEntry[],
-          selected
+          selected,
+          recoverable()
         );
         for (const id of settled) selected.delete(id);
         if (edits.length === 0) return;

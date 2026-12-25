@@ -12,6 +12,7 @@ vi.mock('electron', () => ({
 
 const sessionRows = vi.hoisted(() => ({
   hidden: new Set<string>(),
+  docs: new Map<string, { status?: string }>(),
   rows: [] as Array<{
     session_id: string;
     space_id: string;
@@ -36,12 +37,8 @@ vi.mock('./memoryHost', () => ({
           updatedAt: row.updated_at,
         })),
     getStore: () => ({
-      db: {
-        prepare: () => ({
-          all: (...spaceIds: string[]) =>
-            sessionRows.rows.filter((row) => spaceIds.includes(row.space_id)),
-        }),
-      },
+      readDoc: (spaceId: string, relPath: string) =>
+        sessionRows.docs.get(`${spaceId}/${relPath}`) ?? null,
     }),
   }),
 }));
@@ -82,6 +79,7 @@ function snapshotWithDocs(
 afterEach(() => {
   sessionRows.rows = [];
   sessionRows.hidden.clear();
+  sessionRows.docs.clear();
   while (tempDirs.length > 0) {
     rmSync(tempDirs.pop()!, { recursive: true, force: true });
   }
@@ -209,11 +207,7 @@ describe('恢复会话时的记忆增量说的是真变化', () => {
     updatedAt: '2026-12-20T00:00:00Z',
   });
 
-  function resumeWith(
-    frozen: string,
-    fresh: string,
-    docActive?: (spaceId: string, relPath: string) => boolean
-  ) {
+  function resumeWith(frozen: string, fresh: string) {
     const dir = makeTempDir();
     const resumeFile = path.join(dir, 'session.jsonl');
     writeJsonl(resumeFile, [
@@ -222,18 +216,22 @@ describe('恢复会话时的记忆增量说的是真变化', () => {
     ]);
     const base = { sessionId: 's', dataDir: dir };
     resolveSessionMemorySnapshot({ ...base, freshSnapshot: frozen });
-    return resolveSessionMemorySnapshot({ ...base, resumeFile, freshSnapshot: fresh, docActive });
+    return resolveSessionMemorySnapshot({ ...base, resumeFile, freshSnapshot: fresh });
   }
 
-  it('只是被挤出热索引的笔记不报成已删除，真删掉的才报', () => {
+  it('只是被挤出热索引的笔记不报成已移除，删掉或废弃的才报', () => {
     const frozen = snapshotWithDocs([
       doc('decisions/kept.md', 'Kept'),
       doc('decisions/squeezed.md', 'Squeezed'),
       doc('decisions/gone.md', 'Gone'),
+      doc('decisions/old.md', 'Old'),
     ]);
     const fresh = snapshotWithDocs([doc('decisions/kept.md', 'Kept')]);
-    const res = resumeWith(frozen, fresh, (_space, relPath) => relPath !== 'decisions/gone.md');
+    sessionRows.docs.set('proj:p1/decisions/squeezed.md', {});
+    sessionRows.docs.set('proj:p1/decisions/old.md', { status: 'deprecated' });
+    const res = resumeWith(frozen, fresh);
     expect(res.deltaText).toContain('decisions/gone.md');
+    expect(res.deltaText).toContain('decisions/old.md');
     expect(res.deltaText).not.toContain('decisions/squeezed.md');
   });
 

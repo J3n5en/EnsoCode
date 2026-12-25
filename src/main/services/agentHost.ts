@@ -204,7 +204,6 @@ import { refreshMcpOAuthAccess } from './mcpOAuthRefresh';
 import { getMcpOAuthStore } from './mcpOAuthStore';
 import { getMcpToolCatalog } from './mcpToolCatalog';
 import { getMemoryHotSnapshot, getMemoryV2Service } from './memoryHost';
-import { sessionFilesInSpaces } from './memoryV2/sessionSearch';
 import { memorySnapshotSidecarPath } from './memoryV2/snapshotSidecar';
 import { getModelDirectorySnapshot, onModelDirectoryChanged } from './modelDirectory';
 import { OAUTH_POOL_EXHAUSTED } from './oauthAccountPool';
@@ -4410,8 +4409,7 @@ export function readRecentProjectProgress(
 ): SnapshotRecentProgressEntry[] {
   if (!projectId) return [];
   try {
-    const store = getMemoryV2Service().getStore();
-    const files = sessionFilesInSpaces(store, [`proj:${projectId}`]);
+    const files = getMemoryV2Service().sessionFilesFor([`proj:${projectId}`]);
     const entries: SnapshotRecentProgressEntry[] = [];
     for (const file of files) {
       if (excludeSessionId && file.sessionId === excludeSessionId) continue;
@@ -4434,6 +4432,12 @@ export function readRecentProjectProgress(
   } catch {
     return [];
   }
+}
+
+/** 笔记是否仍有效；用来区分“真删了”和“只是被挤出热索引” */
+function memoryDocActive(spaceId: string, relPath: string): boolean {
+  const doc = getMemoryV2Service().getStore().readDoc(spaceId, relPath);
+  return doc !== null && doc.status !== 'deprecated';
 }
 
 function inspectResumeHistory(resumeFile?: string): {
@@ -4484,7 +4488,7 @@ export function resolveSessionMemorySnapshot(params: {
     (persisted?.compactedEntryId ?? null) === lastCompactionId;
 
   if (canReuse && persisted) {
-    const delta = diffMemorySnapshots(persisted.snapshot, params.freshSnapshot);
+    const delta = diffMemorySnapshots(persisted.snapshot, params.freshSnapshot, memoryDocActive);
     const pendingDelta = delta.text || undefined;
     writePersistedMemorySnapshot(params.dataDir, params.sessionId, {
       snapshot: persisted.snapshot,

@@ -92,6 +92,10 @@ export interface ReadSessionTranscriptOptions {
   includeTools?: boolean;
   /** Retrieve a specific tool call invocation and its verbatim toolResult by toolCallId. */
   toolCallId?: string;
+  /** Without sessionId, look for toolCallId in this session first: some providers reuse ids (call_0) across sessions. */
+  preferSessionId?: string;
+  /** Read budget for the cross-session toolCallId lookup; the first file is always scanned. */
+  budget?: Partial<SessionSearchBudget>;
   /** 0-based character offset into toolResult output when reading by toolCallId (default 0). */
   offset?: number;
   maxTurnChars?: number;
@@ -147,6 +151,8 @@ export type SessionReadToolCallResult =
       found: false;
       sessionId: string;
       reason: 'session_deleted' | 'empty_session' | 'tool_call_not_found';
+      /** 预算耗尽提前停止：更旧的会话没有查 */
+      truncated?: true;
     };
 
 export type SessionReadWindowWithToolsResult =
@@ -2142,7 +2148,16 @@ async function readSessionToolCallById(
 
   // 未指定 sessionId 时仅在 allowedFiles（且位于 sessionsDir 内）里按 mtime 新→旧检索，严格守住空间与隐身隔离
   const targets = resolveAllowedTargets(root, opts.allowedFiles, undefined);
+  const own = targets.findIndex((target) => target.sessionId === opts.preferSessionId);
+  if (own > 0) targets.unshift(...targets.splice(own, 1));
+  const budget = { ...DEFAULT_BUDGET, ...opts.budget };
+  const startedAt = Date.now();
+  let bytesRead = 0;
   for (const target of targets) {
+    if (bytesRead > 0 && (bytesRead >= budget.maxBytes || Date.now() - startedAt >= budget.maxMs)) {
+      return { found: false, sessionId: '', reason: 'tool_call_not_found', truncated: true };
+    }
+    bytesRead += target.size;
     try {
       const rawMatch = await scanFileForToolCall(target.filePath, targetToolCallId);
       if (rawMatch) {

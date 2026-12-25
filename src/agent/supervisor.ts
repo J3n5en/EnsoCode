@@ -3618,9 +3618,11 @@ export class SessionSupervisor {
       lastResolved:
         thinkingLevel && thinkingLevel !== 'auto' ? thinkingLevel : DEFAULT_AUTO_THINKING_FALLBACK,
     };
-    let currentSidecar = this.options.dataDir
-      ? readMemorySnapshotSidecar(this.options.dataDir, sessionId)
-      : null;
+    // 停用记忆的会话不读侧车：Main 此时不更新它，里面是停用前的旧内容
+    let currentSidecar =
+      this.options.dataDir && toolEnabled('memory')
+        ? readMemorySnapshotSidecar(this.options.dataDir, sessionId)
+        : null;
     let activeMemorySnapshot = currentSidecar?.snapshot ?? '';
     const latestMemorySnapshot = currentSidecar?.latestSnapshot ?? activeMemorySnapshot;
     const systemPromptAppendRef =
@@ -3671,9 +3673,10 @@ export class SessionSupervisor {
                   latestMemorySnapshot !== activeMemorySnapshot &&
                   systemPromptAppendRef?.current.includes(activeMemorySnapshot)
                 ) {
+                  // 用函数形式：记忆正文里的 $& 、$' 等不能当替换模式解释
                   systemPromptAppendRef.current = systemPromptAppendRef.current.replace(
                     activeMemorySnapshot,
-                    latestMemorySnapshot
+                    () => latestMemorySnapshot
                   );
                   activeMemorySnapshot = latestMemorySnapshot;
                   turnContextReplay.channel.clearOnceBlock(TURN_CONTEXT_SNAPSHOT_DELTA_KEY);

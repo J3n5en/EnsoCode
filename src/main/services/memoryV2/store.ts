@@ -72,6 +72,8 @@ export interface WriteMemoryV2Input {
   derivedFrom?: string[];
   /** true 时直接替换 derivedFrom 而不与旧值合并（用于 undoDiff 精确恢复） */
   replaceDerivedFrom?: boolean;
+  /** 恢复旧版本时沿用它的创建时间；缺省沿用现有文件的，新建则取本次写入时间 */
+  createdAt?: string;
   /** 防漂移代码锚点（最多 5 条）；缺省沿用旧值，传数组时归一化覆盖 */
   codeAnchors?: MemoryV2CodeAnchor[];
   /** true 表示用户显式主动写入，可覆盖同名墓碑；后台异步整理必须传 false（默认） */
@@ -1707,7 +1709,7 @@ export class MemoryV2Store {
       ...(finalStatus ? { status: finalStatus } : {}),
       ...(finalSupersededBy ? { supersededBy: finalSupersededBy } : {}),
       ...(finalVerifiedAt ? { verifiedAt: finalVerifiedAt } : {}),
-      createdAt: prevParsed?.frontmatter.createdAt ?? nowIso,
+      createdAt: input.createdAt ?? prevParsed?.frontmatter.createdAt ?? nowIso,
       updatedAt: nowIso,
       ...(mergedDerived.length > 0 ? { derivedFrom: mergedDerived } : {}),
       ...(finalCodeAnchors.length > 0 ? { codeAnchors: finalCodeAnchors } : {}),
@@ -3384,7 +3386,8 @@ export class MemoryV2Store {
    * 安全撤销某次 Dream / Migration / memory_write 变更（支持整批撤销与单条 opIndex / relPath 撤销）：
    * - 默认（force !== true）先比对当前磁盘文件内容与 op.afterMarkdown：
    *   若用户在变更后手动修改、删除或重建了笔记，则跳过该条目并返回结构化 conflicts，绝不静默覆盖或删除用户编辑；
-   * - 记录已撤销的 opIndex 集合（reverted_ops_json），保证局部撤销完全幂等，且仅当全部操作均已撤销时才标记 reverted_at。
+   * - 记录已撤销的 opIndex 集合（reverted_ops_json），保证局部撤销完全幂等，且仅当全部操作均已撤销时才标记 reverted_at；
+   * - 写不回去的条目（被写护栏拒绝、磁盘错误）不算已撤销，返回 ok: false 并在 error 里列出。
    */
   undoDiff(diffId: string, opts?: MemoryV2UndoDiffOptions): MemoryV2UndoDiffResult {
     const row = this.stmts.getDiffById.get(diffId) as
@@ -3461,6 +3464,9 @@ export class MemoryV2Store {
     const force = opts?.force === true;
     let restored = 0;
     const conflicts: MemoryV2UndoConflict[] = [];
+    const failures: string[] = [];
+    const recordFailure = (relPath: string, reason: unknown) =>
+      failures.push(`${relPath}: ${reason instanceof Error ? reason.message : String(reason)}`);
 
     for (const opIndex of targetIndices) {
       // 局部撤销幂等：已撤销过的 op 直接跳过，不重复写盘也不报错
@@ -3472,7 +3478,8 @@ export class MemoryV2Store {
       let normRel: string;
       try {
         ({ absPath, normRel } = this.resolveDocPath(op.spaceId, op.relPath));
-      } catch {
+      } catch (error) {
+        recordFailure(op.relPath, error);
         continue;
       }
 
@@ -3543,36 +3550,43 @@ export class MemoryV2Store {
           this.refreshSpaceIndex(op.spaceId, { invalidateLinks: true });
           revertedSet.add(opIndex);
           restored += 1;
-        } catch {}
+        } catch (error) {
+          recordFailure(op.relPath, error);
+        }
       } else {
         // 恢复修改前/删除前的完整 Markdown
         const parsed = parseMemoryMarkdown(op.beforeMarkdown, op.relPath);
         const fm = parsed.frontmatter;
         const parsedUpdatedMs = Date.parse(fm.updatedAt);
         const restoreNow = Number.isFinite(parsedUpdatedMs) ? new Date(parsedUpdatedMs) : undefined;
-        const res = this.writeDoc({
-          spaceId: op.spaceId,
-          relPath: op.relPath,
-          title: fm.title,
-          abstract: fm.abstract,
-          keywords: fm.keywords,
-          aliases: fm.aliases,
-          body: parsed.body,
-          source: fm.source,
-          status: fm.status ?? 'active',
-          supersededBy: fm.supersededBy ?? null,
-          ...(isMemoryVerificationFresh(fm)
-            ? { verify: true }
-            : { verifiedAt: fm.verifiedAt ?? null }),
-          derivedFrom: fm.derivedFrom ?? [],
-          replaceDerivedFrom: true,
-          codeAnchors: fm.codeAnchors ?? [],
-          allowResurrect: true,
-          ...(restoreNow ? { now: restoreNow } : {}),
-        });
-        if (res.status === 'written') {
-          revertedSet.add(opIndex);
-          restored += 1;
+        try {
+          const res = this.writeDoc({
+            spaceId: op.spaceId,
+            relPath: op.relPath,
+            title: fm.title,
+            abstract: fm.abstract,
+            keywords: fm.keywords,
+            aliases: fm.aliases,
+            body: parsed.body,
+            source: fm.source,
+            status: fm.status ?? 'active',
+            supersededBy: fm.supersededBy ?? null,
+            verifiedAt: fm.verifiedAt ?? null,
+            createdAt: fm.createdAt,
+            derivedFrom: fm.derivedFrom ?? [],
+            replaceDerivedFrom: true,
+            codeAnchors: fm.codeAnchors ?? [],
+            allowResurrect: true,
+            ...(restoreNow ? { now: restoreNow } : {}),
+          });
+          if (res.status === 'written') {
+            revertedSet.add(opIndex);
+            restored += 1;
+          } else {
+            recordFailure(op.relPath, res.reason);
+          }
+        } catch (error) {
+          recordFailure(op.relPath, error);
         }
       }
     }
@@ -3582,10 +3596,18 @@ export class MemoryV2Store {
     const nextRevertedAt = fullyReverted ? (row.reverted_at ?? new Date().toISOString()) : null;
     this.stmts.updateDiffRevertedOps.run(JSON.stringify(revertedOpIndices), nextRevertedAt, diffId);
 
-    if (conflicts.length > 0) {
+    if (conflicts.length > 0 || failures.length > 0) {
+      const problems = [
+        ...(conflicts.length > 0
+          ? [`Skipped ${conflicts.length} modified note(s) to preserve edits made after this diff.`]
+          : []),
+        ...(failures.length > 0
+          ? [`Could not restore ${failures.length} note(s): ${failures.join('; ')}`]
+          : []),
+      ];
       return {
         ok: false,
-        error: `Skipped ${conflicts.length} modified note(s) to preserve edits made after this diff.`,
+        error: problems.join(' '),
         restored,
         skipped: conflicts.length,
         conflicts,

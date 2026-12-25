@@ -336,10 +336,18 @@ export function SessionMemoryReceiptRow({
   );
 
   const handleUndoAll = useCallback(async () => {
-    const active = items.filter((it) => !it.reverted);
+    // 从最后一次改动往前撤（diffs 已按新到旧排列），同一篇笔记被改多次时才对得上
+    const diffOrder = new Map(diffs.map((diff, index) => [diff.id, index]));
+    const active = items
+      .filter((it) => !it.reverted)
+      .sort(
+        (a, b) =>
+          (diffOrder.get(a.diffId) ?? 0) - (diffOrder.get(b.diffId) ?? 0) || b.opIndex - a.opIndex
+      );
     if (active.length === 0) return;
     setUndoingAll(true);
     let restoredTotal = 0;
+    const errors: string[] = [];
     const nextConflicts: Record<string, MemoryV2UndoConflict> = {};
     try {
       for (const item of active) {
@@ -350,7 +358,16 @@ export function SessionMemoryReceiptRow({
         restoredTotal += res.restored;
         if (res.conflicts && res.conflicts.length > 0) {
           nextConflicts[key] = res.conflicts[0];
+        } else if (!res.ok) {
+          errors.push(res.error ?? item.relPath);
         }
+      }
+      if (errors.length > 0) {
+        addToast({
+          type: 'error',
+          title: t('Undo failed'),
+          description: [...new Set(errors)].join('\n'),
+        });
       }
       if (Object.keys(nextConflicts).length > 0) {
         setConflictsByKey((prev) => ({ ...prev, ...nextConflicts }));
@@ -370,7 +387,7 @@ export function SessionMemoryReceiptRow({
     } finally {
       setUndoingAll(false);
     }
-  }, [items, refresh, t]);
+  }, [diffs, items, refresh, t]);
 
   if (items.length === 0) return null;
 
