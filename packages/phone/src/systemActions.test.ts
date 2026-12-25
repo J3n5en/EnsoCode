@@ -85,6 +85,14 @@ describe('parseNativeSystemAction', () => {
     ).toMatchObject({ action: 'reply', kind: 'turn_end', text: '继续下一步' });
   });
 
+  it('只有系统快捷指令标明 autoSend 的消息才带自动发送标记', () => {
+    const base = { id: 'int-3', type: 'app-intent', intent: 'send-message', text: 'hi' };
+    expect(parseNativeSystemAction({ ...base, autoSend: true })).toMatchObject({ autoSend: true });
+    for (const autoSend of [undefined, false, 'true', 1]) {
+      expect(parseNativeSystemAction({ ...base, autoSend })).not.toHaveProperty('autoSend');
+    }
+  });
+
   it('校验 app-intent 与 share-handoff 负载并拒绝路径穿越附件 URL', () => {
     expect(
       parseNativeSystemAction({
@@ -165,7 +173,8 @@ describe('executeNotificationAction', () => {
     expect(nudge).toHaveBeenCalledWith('notification-action');
     expect(invoke).toHaveBeenCalledWith(
       IPC_CHANNELS.AGENT_APPROVAL_RESPOND,
-      JSON.stringify(['sess-1', 'apr-123', 'allow'])
+      JSON.stringify(['sess-1', 'apr-123', 'allow']),
+      expect.anything()
     );
   });
 
@@ -186,7 +195,8 @@ describe('executeNotificationAction', () => {
     expect(askRes).toEqual({ ok: true });
     expect(invoke).toHaveBeenLastCalledWith(
       IPC_CHANNELS.AGENT_ASK_RESPOND,
-      JSON.stringify(['sess-2', 'ask-9', '同意'])
+      JSON.stringify(['sess-2', 'ask-9', '同意']),
+      expect.anything()
     );
 
     const turnRes = await executeNotificationAction(
@@ -205,7 +215,7 @@ describe('executeNotificationAction', () => {
       }
     );
     expect(turnRes).toEqual({ ok: true });
-    const [ch, rawPayload] = invoke.mock.calls[1] ?? [];
+    const [ch, rawPayload] = (invoke.mock.calls[1] ?? []) as unknown[];
     expect(ch).toBe(IPC_CHANNELS.AGENT_PROMPT);
     expect(decodeRemoteValue(JSON.parse(rawPayload as string))).toEqual([
       'sess-3',
@@ -245,6 +255,48 @@ describe('executeNotificationAction', () => {
       { nudge: () => {}, waitForInvoker: async () => null }
     );
     expect(offline).toEqual({ ok: false, error: 'tunnel-unavailable' });
+  });
+
+  it('超时即取消还没送达的请求；点按钮太久以前的动作不再执行', async () => {
+    vi.useFakeTimers();
+    try {
+      const allow = {
+        id: 'a6',
+        type: 'notification-action',
+        action: 'allow',
+        sessionId: 'sess-1',
+        kind: 'approval',
+        actionId: 'apr-1',
+        createdAt: Date.now(),
+      };
+      const parsed = parseNativeSystemAction(allow);
+      if (parsed?.type !== 'notification-action') throw new Error('unreachable');
+
+      let cancelled = false;
+      const run = executeNotificationAction(parsed, {
+        nudge: () => {},
+        waitForInvoker: async () => (_channel, _payload, opts) => {
+          opts?.signal?.addEventListener('abort', () => {
+            cancelled = true;
+          });
+          return new Promise<string>(() => {});
+        },
+      });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await run).toMatchObject({ ok: false });
+      expect(cancelled).toBe(true);
+
+      // 原生侧早已告诉用户失败（15 秒前点的），页面刚起来才收到：不能再放行
+      const invoke = vi.fn(async () => JSON.stringify({ ok: true }));
+      const late = await executeNotificationAction(parsed, {
+        nudge: () => {},
+        waitForInvoker: async () => invoke,
+      });
+      expect(late.ok).toBe(false);
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

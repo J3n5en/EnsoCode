@@ -243,4 +243,85 @@ final class SystemActionsTests: XCTestCase {
         XCTAssertEqual(wireObj["intent"] as? String, "new-chat")
         XCTAssertEqual(wireObj["id"] as? String, "i-2")
     }
+
+    func testTimedOutActionIsNeverDeliveredLater() {
+        let coord = PendingSystemActionCoordinator()
+        var delivered: [String] = []
+        var acks: [SystemActionAckResult] = []
+        coord.setDeliveryHandler { delivered.append($0.id) }
+        coord.enqueueNotificationAction(
+            NativeNotificationActionPayload(id: "allow-1", action: .allow, sessionId: "s1", kind: .approval, actionId: "apr-1")
+        ) { acks.append($0) }
+
+        // 超时后已告诉用户「未能允许」，页面随后就绪也不能再放行
+        coord.acknowledge(id: "allow-1", ok: false, error: "timeout")
+        coord.markWebReady()
+        XCTAssertEqual(acks, [SystemActionAckResult(ok: false, error: "timeout")])
+        XCTAssertEqual(delivered, [])
+    }
+
+    func testUnacknowledgedSharesAndIntentsAreRedeliveredAfterReloadButApprovalsAreNot() {
+        let coord = PendingSystemActionCoordinator()
+        var delivered: [String] = []
+        coord.setDeliveryHandler { delivered.append($0.id) }
+        coord.markWebReady()
+        coord.enqueueIntent(PendingAppIntent(id: "done", kind: .newChat))
+        coord.enqueueIntent(PendingAppIntent(id: "lost", kind: .openSecretary))
+        coord.enqueueNotificationAction(
+            NativeNotificationActionPayload(id: "allow-1", action: .allow, sessionId: "s1", kind: .approval, actionId: "apr-1")
+        )
+        coord.acknowledge(id: "done", ok: true)
+        delivered.removeAll()
+
+        coord.markWebUnloaded()
+        coord.markWebReady()
+        XCTAssertEqual(delivered, ["lost"])
+
+        coord.acknowledge(id: "lost", ok: true)
+        delivered.removeAll()
+        coord.markWebUnloaded()
+        coord.markWebReady()
+        XCTAssertEqual(delivered, [])
+    }
+
+    func testOnlyInProcessShortcutMayAutoSend() throws {
+        func wire(_ intent: PendingAppIntent) throws -> [String: Any] {
+            let json = try XCTUnwrap(NativeSystemAction.appIntent(intent).wireJSONString())
+            return try XCTUnwrap(JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any])
+        }
+        let link = try XCTUnwrap(
+            PendingAppIntent.fromDeepLinkURL(URL(string: "enso://intent?kind=send-message&text=hi&autoSend=true")!)
+        )
+        XCTAssertNil(try wire(link)["autoSend"])
+        XCTAssertEqual(try wire(.shortcutMessage(text: "hi"))["autoSend"] as? Bool, true)
+    }
+
+    func testShareLoadBudgetRejectsOversizedFilesWithoutReadingThem() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("enso-budget-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        func file(_ name: String, _ size: Int) throws -> URL {
+            let url = dir.appendingPathComponent(name)
+            try Data(repeating: 1, count: size).write(to: url)
+            return url
+        }
+
+        let perFile = ShareLoadBudget(maxFileBytes: 10, maxTotalBytes: 100)
+        XCTAssertEqual(perFile.load(try file("ok", 10))?.count, 10)
+        XCTAssertFalse(perFile.exceeded)
+        XCTAssertNil(perFile.load(try file("big", 11)))
+        XCTAssertTrue(perFile.exceeded)
+
+        let total = ShareLoadBudget(maxFileBytes: 10, maxTotalBytes: 15)
+        XCTAssertNotNil(total.load(try file("a", 10)))
+        XCTAssertNil(total.load(try file("b", 6)))
+        XCTAssertTrue(total.exceeded)
+
+        // 空文件或读不到的文件不算超限
+        let empty = ShareLoadBudget(maxFileBytes: 10, maxTotalBytes: 15)
+        XCTAssertNil(empty.load(try file("empty", 0)))
+        XCTAssertNil(empty.load(dir.appendingPathComponent("missing")))
+        XCTAssertFalse(empty.exceeded)
+    }
 }

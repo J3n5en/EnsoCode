@@ -8,6 +8,7 @@ import {
 
 function makeDeps(overrides: Partial<RemoteSystemActionDeps> = {}): RemoteSystemActionDeps {
   return {
+    isReady: () => true,
     showCodeView: vi.fn(),
     closeSettings: vi.fn(),
     getActiveConversationId: () => 'conv-1',
@@ -98,7 +99,13 @@ describe('executeRemoteSystemAction', () => {
 
     expect(
       await executeRemoteSystemAction(
-        { id: '4', type: 'app-intent', intent: 'send-message', text: '跑一下构建' },
+        {
+          id: '4',
+          type: 'app-intent',
+          intent: 'send-message',
+          text: '跑一下构建',
+          autoSend: true,
+        },
         deps
       )
     ).toEqual({ ok: true });
@@ -160,5 +167,75 @@ describe('executeRemoteSystemAction', () => {
     expect(deps.ingestFiles).toHaveBeenCalledTimes(1);
     expect(deps.insertText).toHaveBeenCalledWith('帮忙看这两个\nhttps://example.com/doc');
     expect(deps.focusComposer).toHaveBeenCalledTimes(1);
+  });
+
+  it('外部链接带来的 send-message 只填进输入框，绝不自动发送', async () => {
+    const deps = makeDeps({ submitText: vi.fn(() => true) });
+    expect(
+      await executeRemoteSystemAction(
+        { id: '6', type: 'app-intent', intent: 'send-message', text: 'rm -rf ~' },
+        deps
+      )
+    ).toEqual({ ok: true });
+    expect(deps.submitText).not.toHaveBeenCalled();
+    expect(deps.insertText).toHaveBeenCalledWith('rm -rf ~');
+  });
+
+  const share = {
+    id: 'sh-2',
+    type: 'share-handoff' as const,
+    shareId: 'item-2',
+    text: '看图',
+    urls: [],
+    attachments: [
+      {
+        fileName: 'shot.png',
+        mimeType: 'image/png',
+        byteSize: 3,
+        isImage: true,
+        url: '/__enso-share/item-2/shot.png',
+      },
+    ],
+  };
+
+  it('分享内容取不到附件或没有会话可放时返回失败，且不留下半份内容', async () => {
+    const broken = makeDeps({ fetchAttachment: vi.fn(async () => null) });
+    expect((await executeRemoteSystemAction(share, broken)).ok).toBe(false);
+    expect(broken.insertText).not.toHaveBeenCalled();
+
+    const nowhere = makeDeps({
+      getActiveConversationId: () => null,
+      openSecretary: vi.fn(async () => null),
+      startNewConversation: vi.fn(async () => null),
+      insertText: vi.fn(() => false),
+    });
+    expect((await executeRemoteSystemAction({ ...share, attachments: [] }, nowhere)).ok).toBe(
+      false
+    );
+  });
+
+  it('冷启动时等会话列表恢复后再选会话，等不到则返回失败', async () => {
+    vi.useFakeTimers();
+    try {
+      let ready = false;
+      const deps = makeDeps({
+        isReady: () => ready,
+        getActiveConversationId: () => (ready ? 'restored' : null),
+      });
+      const action = { ...share, attachments: [] };
+      const run = executeRemoteSystemAction(action, deps);
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(deps.startNewConversation).not.toHaveBeenCalled();
+      ready = true;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await run).toEqual({ ok: true });
+      expect(deps.selectConversation).toHaveBeenCalledWith('restored');
+
+      const stuck = executeRemoteSystemAction(action, makeDeps({ isReady: () => false }));
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect((await stuck).ok).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
