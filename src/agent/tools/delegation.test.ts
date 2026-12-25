@@ -42,6 +42,19 @@ it('normalizes optional nulls and boolean text before full typed schema validati
     to: 'Bob',
     task: 't',
   });
+  expect(normalizeDelegationParams({ to: 'Bob', task: 't', isolation: null })).toEqual({
+    to: 'Bob',
+    task: 't',
+  });
+  expect(normalizeDelegationParams({ to: 'Bob', task: 't', isolation: '   ' })).toEqual({
+    to: 'Bob',
+    task: 't',
+  });
+  expect(normalizeDelegationParams({ to: 'Bob', task: 't', isolation: ' worktree ' })).toEqual({
+    to: 'Bob',
+    task: 't',
+    isolation: 'worktree',
+  });
   const tools = createDelegationTools(
     new MemoryInvoker({ sessionId: 's', generation: 'g' }, () => {})
   );
@@ -57,6 +70,7 @@ it('normalizes optional nulls and boolean text before full typed schema validati
     'deadlineMinutes',
     'keep',
     'check',
+    'isolation',
   ]);
   for (const tool of tools) {
     const schema = tool.parameters as unknown as {
@@ -133,7 +147,7 @@ it('retry_delegation：完整类型的 schema，只要求 id；归一化在 sche
 });
 
 const BASE_DESCRIPTION =
-  "Delegate a task to another member by name or id. Returns immediately; results arrive asynchronously. Context is truncated to 8000 characters. The delegation fails with a timeout after deadlineMinutes (capped by the member's own limit, 240 minutes by default). If the user stops or interrupts your current turn, delegations started in it are canceled unless keep is true. With check, the delegation passes only if one of the member's final tool outputs contains check.text; otherwise it ends as failed with 'acceptance check failed'.";
+  "Delegate a task to another member by name or id. Returns immediately; results arrive asynchronously. Context is truncated to 8000 characters. The delegation fails with a timeout after deadlineMinutes (capped by the member's own limit, 240 minutes by default). If the user stops or interrupts your current turn, delegations started in it are canceled unless keep is true. With check, the delegation passes only if one of the member's final tool outputs contains check.text; otherwise it ends as failed with 'acceptance check failed'. Pass isolation:\"worktree\" to run the delegated task in an isolated git worktree and branch; unmerged commits are never auto-deleted.";
 const DISCUSS_SENTENCE =
   ' In a group chat, handle discussion openly in the group with @mentions; delegate only long-running execution tasks that need a separate session.';
 // 与 origin/main 群聊 delegate 看板说明逐字一致（讨论模式关时整段说明应与 main 相同）
@@ -200,4 +214,27 @@ it('retry_delegation 使用实际 schema 校验归一化后的参数，并拒绝
     { id: 'd1', note: 'x'.repeat(2001) },
   ];
   for (const args of invalid) expect(() => validate(args)).toThrow();
+});
+
+it('delegate 的 isolation 参数只接受 worktree 并透传给 Main', () => {
+  const [delegate] = createDelegationTools(
+    new MemoryInvoker({ sessionId: 's', generation: 'g' }, () => {})
+  );
+  const validate = (args: ToolCall['arguments']) =>
+    validateToolArguments(delegate, {
+      type: 'toolCall',
+      id: 'call-iso',
+      name: delegate.name,
+      arguments: delegate.prepareArguments!(args) as ToolCall['arguments'],
+    });
+  expect(validate({ to: 'Bob', task: 'refactor', isolation: ' worktree ' })).toEqual({
+    to: 'Bob',
+    task: 'refactor',
+    isolation: 'worktree',
+  });
+  expect(validate({ to: 'Bob', task: 'refactor', isolation: null })).toEqual({
+    to: 'Bob',
+    task: 'refactor',
+  });
+  expect(() => validate({ to: 'Bob', task: 'refactor', isolation: 'sandbox' })).toThrow();
 });
