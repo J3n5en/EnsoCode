@@ -21,7 +21,7 @@ export interface AdaptiveStreamSizeInput {
   sourceHeight: number;
 }
 
-const MAX_EFFECTIVE_DPR = 3;
+const MAX_EFFECTIVE_DPR = 4;
 const MACROBLOCK_ALIGNMENT = 16;
 const DEFAULT_RESIZE_THRESHOLD_RATIO = 0.12;
 const MIN_REASONABLE_WINDOW_WIDTH = 200;
@@ -33,14 +33,11 @@ function clampNumber(value: number, min: number, max: number): number {
 
 function alignDimension16(raw: number, min: number, max: number): number {
   const clamped = clampNumber(raw, min, max);
-  const rounded = Math.round(clamped / MACROBLOCK_ALIGNMENT) * MACROBLOCK_ALIGNMENT;
+  // 向上取整：流比显示区小一点就要放大，文字会发虚
+  const rounded = Math.ceil(clamped / MACROBLOCK_ALIGNMENT) * MACROBLOCK_ALIGNMENT;
   if (rounded > max) {
     const floored = Math.floor(max / MACROBLOCK_ALIGNMENT) * MACROBLOCK_ALIGNMENT;
     return floored >= min ? floored : Math.floor(max);
-  }
-  if (rounded < min) {
-    const ceiled = Math.ceil(min / MACROBLOCK_ALIGNMENT) * MACROBLOCK_ALIGNMENT;
-    return ceiled <= max ? ceiled : Math.ceil(min);
   }
   return rounded;
 }
@@ -115,9 +112,22 @@ export function computeAdaptiveStreamSize(input: AdaptiveStreamSizeInput): Strea
   const demandWidth = baseWidth * effectiveDpr * effectiveZoom;
   const demandHeight = baseHeight * effectiveDpr * effectiveZoom;
 
+  // 档位上限按横屏写的，竖向画面要把长短边对调，否则高度先被卡住
+  const portrait = demandHeight > demandWidth;
+  const longSide = Math.max(ceilW, ceilH);
+  const shortSide = Math.min(ceilW, ceilH);
+
   return {
-    maxWidth: alignDimension16(demandWidth, REMOTE_SCREEN_LIMITS.minWidth, ceilW),
-    maxHeight: alignDimension16(demandHeight, REMOTE_SCREEN_LIMITS.minHeight, ceilH),
+    maxWidth: alignDimension16(
+      demandWidth,
+      REMOTE_SCREEN_LIMITS.minWidth,
+      portrait ? shortSide : longSide
+    ),
+    maxHeight: alignDimension16(
+      demandHeight,
+      REMOTE_SCREEN_LIMITS.minHeight,
+      portrait ? longSide : shortSide
+    ),
   };
 }
 
@@ -145,12 +155,16 @@ export function shouldNegotiateAdaptiveResize(
   if (current.maxWidth === next.maxWidth && current.maxHeight === next.maxHeight) {
     return false;
   }
+  // 变大一点也要跟上，否则画面会被放大显示；只有变小才攒够幅度再调
+  if (next.maxWidth > current.maxWidth || next.maxHeight > current.maxHeight) {
+    return true;
+  }
   const threshold =
     Number.isFinite(thresholdRatio) && thresholdRatio >= 0
       ? thresholdRatio
       : DEFAULT_RESIZE_THRESHOLD_RATIO;
-  const widthDeltaRatio = Math.abs(next.maxWidth - current.maxWidth) / current.maxWidth;
-  const heightDeltaRatio = Math.abs(next.maxHeight - current.maxHeight) / current.maxHeight;
+  const widthDeltaRatio = (current.maxWidth - next.maxWidth) / current.maxWidth;
+  const heightDeltaRatio = (current.maxHeight - next.maxHeight) / current.maxHeight;
   return widthDeltaRatio >= threshold || heightDeltaRatio >= threshold;
 }
 

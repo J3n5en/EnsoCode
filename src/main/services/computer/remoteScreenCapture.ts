@@ -1,6 +1,6 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import type { RemoteScreenIceServer } from '@shared/computer/remoteScreen';
+import { REMOTE_SCREEN_LIMITS, type RemoteScreenIceServer } from '@shared/computer/remoteScreen';
 import { app, BrowserWindow, session, type WebContents } from 'electron';
 
 const PARTITION = 'remote-screen-capture';
@@ -188,13 +188,22 @@ function captureHtml(): string {
 
     const vw = video.videoWidth;
     const vh = video.videoHeight;
-    const scale = Math.min(1, opts.maxWidth / vw, opts.maxHeight / vh);
+    // 上限按画面朝向取，竖向窗口不会被横向的高度卡住；与 scaleResolutionDownTo 的规则一致
+    const longSide = Math.max(opts.maxWidth, opts.maxHeight);
+    const shortSide = Math.min(opts.maxWidth, opts.maxHeight);
+    const landscape = vw >= vh;
+    const scale = Math.min(
+      1,
+      (landscape ? longSide : shortSide) / vw,
+      (landscape ? shortSide : longSide) / vh
+    );
     const w = Math.max(1, Math.round(vw * scale));
     const h = Math.max(1, Math.round(vh * scale));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
     }
+    ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(video, 0, 0, w, h);
     const url = canvas.toDataURL('image/jpeg', opts.quality);
     const comma = url.indexOf(',');
@@ -213,8 +222,9 @@ function captureHtml(): string {
     notifyHost();
   }
 
-  function computeMaxBitrate(maxWidth, fps) {
-    const base = maxWidth >= 3200 ? 12_000_000 : maxWidth >= 2200 ? 8_000_000 : maxWidth >= 1600 ? 5_000_000 : 2_500_000;
+  function computeMaxBitrate(maxWidth, maxHeight, fps) {
+    const pixels = maxWidth * maxHeight;
+    const base = pixels >= 5_800_000 ? 12_000_000 : pixels >= 3_000_000 ? 8_000_000 : pixels >= 1_600_000 ? 5_000_000 : 2_500_000;
     const fpsScale = fps >= 45 ? 1.35 : fps >= 24 ? 1.15 : 1;
     return Math.round(base * fpsScale);
   }
@@ -224,8 +234,10 @@ function captureHtml(): string {
     try {
       const params = videoSender.getParameters();
       if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
-      params.encodings[0].maxBitrate = computeMaxBitrate(opts.maxWidth, opts.fps);
+      params.encodings[0].maxBitrate = computeMaxBitrate(opts.maxWidth, opts.maxHeight, opts.fps);
       params.encodings[0].maxFramerate = Math.max(15, opts.fps);
+      params.encodings[0].scaleResolutionDownTo = { maxWidth: opts.maxWidth, maxHeight: opts.maxHeight };
+      params.degradationPreference = 'maintain-resolution';
       await videoSender.setParameters(params);
     } catch {}
   }
@@ -236,19 +248,24 @@ function captureHtml(): string {
     loopTimer = setInterval(() => captureJpeg(false), intervalMs);
   }
 
-  async function openDesktopStream(mediaSourceId, maxWidth, maxHeight, fps) {
+  /**
+   * 同一个源还有流在跑时，Chromium 让新流共用已打开的采集设备，之后改尺寸和帧率都不生效。
+   * 所以一次按上限打开，画质只在编码和 JPEG 时缩。
+   */
+  async function openDesktopStream(mediaSourceId) {
     const next = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
         mandatory: {
           chromeMediaSource: 'desktop',
           chromeMediaSourceId: mediaSourceId,
-          maxFrameRate: Math.max(30, fps || 30),
-          maxWidth: Math.max(1280, maxWidth),
-          maxHeight: Math.max(800, maxHeight),
+          maxFrameRate: ${REMOTE_SCREEN_LIMITS.maxFps},
+          maxWidth: ${REMOTE_SCREEN_LIMITS.maxWidth},
+          maxHeight: ${REMOTE_SCREEN_LIMITS.maxHeight},
         },
       },
     });
+    for (const track of next.getVideoTracks()) track.contentHint = 'detail';
     return next;
   }
 
@@ -278,7 +295,7 @@ function captureHtml(): string {
       quality: Math.min(0.95, Math.max(0.2, params.quality / 100)),
     };
     try {
-      const next = await openDesktopStream(params.mediaSourceId, opts.maxWidth, opts.maxHeight, opts.fps);
+      const next = await openDesktopStream(params.mediaSourceId);
       if (sessionId !== params.sessionId) {
         for (const t of next.getTracks()) t.stop();
         return { ok: false, error: 'stale-session' };
@@ -305,7 +322,7 @@ function captureHtml(): string {
 
   /** 重开采集流并换下旧流；全部成功后才记住新源，失败时旧流原样保留 */
   async function replaceStream(mediaSourceId, activeId) {
-    const next = await openDesktopStream(mediaSourceId, opts.maxWidth, opts.maxHeight, opts.fps);
+    const next = await openDesktopStream(mediaSourceId);
     const newTrack = next.getVideoTracks()[0];
     if (sessionId === activeId && videoSender && newTrack) {
       await videoSender.replaceTrack(newTrack).catch(() => {});
@@ -354,26 +371,12 @@ function captureHtml(): string {
 
   window.__updateOptions = async (nextOpts) => {
     if (!sessionId) return { ok: false, error: 'no-active-session' };
-    const activeId = sessionId;
-    const prevOpts = opts;
-    const resolutionChanged =
-      nextOpts.maxWidth !== opts.maxWidth || nextOpts.maxHeight !== opts.maxHeight;
-    const fpsIncreased = nextOpts.fps > opts.fps && nextOpts.fps > 30;
     opts = {
       maxWidth: nextOpts.maxWidth,
       maxHeight: nextOpts.maxHeight,
       fps: nextOpts.fps,
       quality: Math.min(0.95, Math.max(0.2, nextOpts.quality / 100)),
     };
-    if ((resolutionChanged || fpsIncreased) && currentMediaSourceId) {
-      try {
-        await replaceStream(currentMediaSourceId, activeId);
-      } catch (err) {
-        if (sessionId === activeId) opts = prevOpts;
-        const message = err && err.message ? err.message : String(err);
-        return { ok: false, error: message };
-      }
-    }
     restartLoop();
     await applySenderParams();
     captureWhenReady();
