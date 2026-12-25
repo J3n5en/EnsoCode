@@ -438,7 +438,11 @@ async function inputPoints(name: string) {
   const still = near(media().l, m.l) && near(media().t, m.t);
   check(`${name} 长按拖选落点`, dragOff <= 1 && still, `偏差 ${dragOff.toFixed(2)}px`);
 
-  const w = spot(0.6, 0.4);
+  // Chromium 把滚轮事件的坐标截成整数，用整数点才量得准
+  const { x: wx, y: wy } = spot(0.6, 0.4);
+  const wheelX = Math.floor(wx);
+  const wheelY = Math.floor(wy);
+  const w = { x: wheelX, y: wheelY, fx: (wheelX - m.l) / m.w, fy: (wheelY - m.t) / m.h };
   inputs.length = 0;
   stageEl().dispatchEvent(
     new WheelEvent('wheel', {
