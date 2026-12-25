@@ -28,6 +28,7 @@ import { withGeminiToolSchema } from './geminiToolSchema';
 import { withHttpResilience } from './httpResilience';
 import {
   clearExplicitModelContextWindow,
+  getExplicitModelContextWindow,
   getLearnedContextWindow,
   setExplicitModelContextWindow,
 } from './modelContextCompat';
@@ -48,26 +49,14 @@ type CatalogModel = ReturnType<ModelRuntime['getModels']>[number];
 /** 每个自定义 provider 键已注册过的模型定义（worker 进程内，只增不删）。 */
 const registeredCustomModels = new Map<string, Map<string, CustomModelDefinition>>();
 
-interface ExplicitUserModelOverrides {
-  label?: string;
-  reasoning?: ModelReasoningOverride;
-  thinkingLevel?: ModelThinkingLevelOverride;
-  contextWindow?: number;
-  maxTokens?: number;
-}
-
-/** 用户显式配置过的模型能力覆盖：部分刷新缺省字段时不得冲掉用户设置。 */
-const explicitUserModelOverrides = new Map<string, Map<string, ExplicitUserModelOverrides>>();
-
 /** 测试隔离：生产路径没有「清空已注册模型」的语义。 */
 export function resetCustomProviderRegistryForTests(): void {
-  for (const [providerId, models] of explicitUserModelOverrides) {
+  for (const [providerId, models] of registeredCustomModels) {
     for (const modelId of models.keys()) {
       clearExplicitModelContextWindow(providerId, modelId);
     }
   }
   registeredCustomModels.clear();
-  explicitUserModelOverrides.clear();
 }
 
 export interface CustomProviderEndpoint {
@@ -292,16 +281,16 @@ function definitionFor(
   providerId: string,
   api: ModelApiKind,
   piBaseUrl: string,
-  entry: ModelEntry,
-  hasExplicitContextWindow: boolean
+  entry: ModelEntry
 ): CustomModelDefinition {
   const pi = findCatalogModelById(catalogModels, entry.id);
   const dev = findModelsDevModel(modelsDevModelsFromEnv(), entry.id);
   const catalog = mergeCatalogEntry(pi, dev);
   const resolved = resolveCustomModelCapabilities(catalog, entry);
-  const learnedContextWindow = hasExplicitContextWindow
-    ? undefined
-    : getLearnedContextWindow(providerId, entry.id);
+  const learnedContextWindow =
+    getExplicitModelContextWindow(providerId, entry.id) === undefined
+      ? getLearnedContextWindow(providerId, entry.id)
+      : undefined;
   const contextWindow = learnedContextWindow ?? resolved.contextWindow ?? 128_000;
   const maxTokens = resolved.maxTokens ?? 32_000;
   const compat = resolveCustomModelCompat(
@@ -323,56 +312,14 @@ function definitionFor(
   };
 }
 
-function mergeExplicitUserOverrides(
-  providerId: string,
-  entry: ModelEntry
-): { merged: ModelEntry; hasExplicitContextWindow: boolean } {
-  const byModel =
-    explicitUserModelOverrides.get(providerId) ?? new Map<string, ExplicitUserModelOverrides>();
-  explicitUserModelOverrides.set(providerId, byModel);
-  const prev = byModel.get(entry.id);
-  const next: ExplicitUserModelOverrides = { ...prev };
-
-  if (entry.label !== undefined) next.label = entry.label;
-  if (entry.reasoning !== undefined) next.reasoning = entry.reasoning;
-  if (entry.thinkingLevel !== undefined) next.thinkingLevel = entry.thinkingLevel;
-  if (entry.contextWindow !== undefined && entry.contextWindow > 0) {
-    next.contextWindow = Math.floor(entry.contextWindow);
-  }
-  if (entry.maxTokens !== undefined && entry.maxTokens > 0) {
-    next.maxTokens = Math.floor(entry.maxTokens);
-  }
-
-  const hasAny =
-    next.label !== undefined ||
-    next.reasoning !== undefined ||
-    next.thinkingLevel !== undefined ||
-    next.contextWindow !== undefined ||
-    next.maxTokens !== undefined;
-  if (hasAny) {
-    byModel.set(entry.id, next);
-  }
-
-  if (next.contextWindow !== undefined) {
-    setExplicitModelContextWindow(providerId, entry.id, next.contextWindow);
-  }
-
-  const merged: ModelEntry = {
-    ...entry,
-    ...(next.label !== undefined ? { label: next.label } : {}),
-    ...(next.reasoning !== undefined ? { reasoning: next.reasoning } : {}),
-    ...(next.thinkingLevel !== undefined ? { thinkingLevel: next.thinkingLevel } : {}),
-    ...(next.contextWindow !== undefined ? { contextWindow: next.contextWindow } : {}),
-    ...(next.maxTokens !== undefined ? { maxTokens: next.maxTokens } : {}),
-  };
-  return { merged, hasExplicitContextWindow: next.contextWindow !== undefined };
-}
-
 /**
  * 把自定义模型写入进程内累积表并 registerProvider 全量重注册。
- * 默认覆盖同 id（spawn 路径，与原先 known.set 一致），但保留用户显式配置的能力覆盖，
- * 避免部分模型列表刷新把用户的 contextWindow / maxTokens 等配置冲回默认值；
- * accumulateOnly 只追加尚未注册的 id，已有定义保持原对象。
+ * 默认覆盖同 id（spawn 路径）；spawn 配置总带着设置里的全部能力覆盖，字段缺省即用户选了「跟随」，
+ * 不得沿用旧值；accumulateOnly 只追加尚未注册的 id，已有定义保持原对象。
+ *
+ * 已知边界（目录推送路径）：能力覆盖的修改要等下次 spawn 的重解析才刷新到
+ * 已注册 id；settings 里删除的模型在 worker 进程内不注销（下次重启清理）。
+ * 两者对枚举/鉴权无害，故从简。
  */
 export function registerCustomProviderModels(
   runtime: ModelRuntime,
@@ -389,18 +336,12 @@ export function registerCustomProviderModels(
   for (const entry of models) {
     if (!entry.id) continue;
     if (accumulateOnly && known.has(entry.id)) continue;
-    const { merged, hasExplicitContextWindow } = mergeExplicitUserOverrides(providerId, entry);
-    known.set(
-      entry.id,
-      definitionFor(
-        catalogModels,
-        providerId,
-        provider.api,
-        piBaseUrl,
-        merged,
-        hasExplicitContextWindow
-      )
-    );
+    if (entry.contextWindow !== undefined && entry.contextWindow > 0) {
+      setExplicitModelContextWindow(providerId, entry.id, entry.contextWindow);
+    } else {
+      clearExplicitModelContextWindow(providerId, entry.id);
+    }
+    known.set(entry.id, definitionFor(catalogModels, providerId, provider.api, piBaseUrl, entry));
     wrote = true;
   }
   if (accumulateOnly && !wrote) return;

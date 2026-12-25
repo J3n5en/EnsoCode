@@ -28,6 +28,11 @@ const REPETITION_CHECK_STEP = 1_024;
 export const TOOL_ARG_REPETITION_MAX_PERIOD = 256;
 /** 工具调用参数逐字复读检测的尾部窗口大小（字符） */
 export const TOOL_ARG_REPETITION_WINDOW = REPETITION_WINDOW;
+/**
+ * 参数里的规整重复常是要写进文件的数据（全零矩阵、空地图、静音音频），误判会让这次写入永远做不成；
+ * 真复读没有尽头，等它几乎占满窗口再中断，只多花几千 token。
+ */
+const TOOL_ARG_REPETITION_MIN_SPAN = 16_000;
 
 export interface RepetitionCycle {
   /** 重复单元长度 */
@@ -273,6 +278,7 @@ export function guardStream(inner: StreamMethod, guard: StreamGuardOptions = {})
               toolArgCheckedAt.set(index, totalLength);
               const cycle = findRepetitionCycle(tail, {
                 window: TOOL_ARG_REPETITION_WINDOW,
+                minSpan: TOOL_ARG_REPETITION_MIN_SPAN,
                 maxPeriod: TOOL_ARG_REPETITION_MAX_PERIOD,
               });
               if (cycle) {

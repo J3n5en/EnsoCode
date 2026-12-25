@@ -237,19 +237,21 @@ function stripTrailingCommas(input: string): string {
 }
 
 /**
- * Extract the first top-level JSON object slice or balance missing closing brackets/braces
- * when all string literals are properly closed.
+ * Drop stray closing brackets after the complete root object (`{...}}` -> `{...}`).
+ * Missing closers are never added and trailing content is never dropped: both mean the
+ * arguments were cut off or hold several calls, and running a part of them is not what
+ * the model asked for.
  */
-function balanceObjectBraces(input: string): string {
-  const start = input.indexOf('{');
-  if (start < 0) return input;
+function dropStrayClosers(input: string): string {
+  const text = input.trim();
+  if (!text.startsWith('{')) return input;
 
   const stack: string[] = [];
   let inString = false;
   let escaped = false;
 
-  for (let i = start; i < input.length; i++) {
-    const ch = input[i]!;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
     if (inString) {
       if (escaped) escaped = false;
       else if (ch === '\\') escaped = true;
@@ -265,27 +267,19 @@ function balanceObjectBraces(input: string): string {
     } else if (ch === '[') {
       stack.push(']');
     } else if (ch === '}' || ch === ']') {
-      if (stack.length > 0 && stack[stack.length - 1] === ch) {
-        stack.pop();
-        if (stack.length === 0) {
-          // Drop any trailing stray tokens/braces after the balanced root object.
-          return input.slice(start, i + 1);
-        }
+      if (stack.pop() !== ch) return input;
+      if (stack.length === 0) {
+        return /^[\s}\]]*$/.test(text.slice(i + 1)) ? text.slice(0, i + 1) : input;
       }
     }
   }
-
-  if (inString) return input;
-  if (stack.length > 0 && stack.length <= 4) {
-    return input.slice(start) + stack.reverse().join('');
-  }
-  return input.slice(start);
+  return input;
 }
 
 /**
  * Lightweight deterministic repair for malformed JSON tool arguments.
  * Only accepts a repaired result when it parses into a plain JSON object without
- * guessing missing string contents from mid-string truncations.
+ * guessing anything the model did not send (truncated text is always rejected).
  */
 export function repairToolArgumentsJson(raw: string): RepairToolArgumentsResult {
   const trimmed = raw.trim();
@@ -315,10 +309,9 @@ export function repairToolArgumentsJson(raw: string): RepairToolArgumentsResult 
     return { ok: true, value: parsedNormalized, repaired: true };
   }
 
-  const balanced = stripTrailingCommas(balanceObjectBraces(noTrailing));
-  const parsedBalanced = tryParseObject(balanced);
-  if (parsedBalanced) {
-    return { ok: true, value: parsedBalanced, repaired: true };
+  const parsedTrimmed = tryParseObject(dropStrayClosers(noTrailing));
+  if (parsedTrimmed) {
+    return { ok: true, value: parsedTrimmed, repaired: true };
   }
 
   return { ok: false, error: 'Unable to deterministically repair malformed JSON tool arguments.' };
@@ -408,7 +401,8 @@ export function repairToolCall(
   let nextArgumentsError = toolCall.argumentsError;
   let argsRepaired = false;
 
-  if (toolCall.argumentsError && rawArgsText !== undefined) {
+  // Blank raw text next to a parse error means the deltas are not what the provider parsed.
+  if (toolCall.argumentsError && rawArgsText?.trim()) {
     const repaired = repairToolArgumentsJson(rawArgsText);
     if (repaired.ok) {
       nextArguments = repaired.value;

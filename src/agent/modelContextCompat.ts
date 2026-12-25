@@ -17,6 +17,10 @@ const IMAGE_OMITTED_TEXT = '[image omitted: model does not support image input]'
 const IMAGE_SIZE_ONLY_PATTERN =
   /image\s+(?:is\s+)?too\s+large|exceeds?\s+(?:the\s+)?(?:max(?:imum)?\s+)?(?:image\s+)?(?:file\s+)?size|max(?:imum)?\s+image\s+bytes|image\s+dimensions?\s+(?:too\s+large|exceed)/i;
 
+/** 报错针对的是这一张图（格式、损坏、尺寸）或生图，不说明模型不收图片 */
+const IMAGE_SPECIFIC_PATTERN =
+  /corrupt|malformed|invalid\s+(?:image|base64)|decod(?:e|ing)|animated|image\/(?!png|jpe?g)[a-z]|images?\s+(?:larger|bigger|wider|taller|over|above|exceeding|types?|formats?|files?|data|generation|editing|outputs?)\b/i;
+
 const IMAGE_REJECTION_PATTERNS: readonly RegExp[] = [
   /image_url\s+(?:is\s+)?(?:not\s+supported|only\s+supported)/i,
   /input_image\s+(?:is\s+)?not\s+supported/i,
@@ -25,7 +29,7 @@ const IMAGE_REJECTION_PATTERNS: readonly RegExp[] = [
   /unsupported\s+(?:content|block|input|media)\s+type\s*[:=]?\s*['"]?(?:image|image_url|input_image)/i,
   /invalid\s+content\s+type[^\n]*image/i,
   /(?:model|endpoint)\s+(?:is\s+)?(?:not\s+multimodal|text[- ]only|only\s+supports?\s+text)/i,
-  /cannot\s+(?:process|read|accept|handle)\s+(?:image|images)/i,
+  /cannot\s+(?:process|read|accept|handle)\s+(?:images|image\s+(?:inputs?|content|blocks?))\b/i,
   /no\s+vision\s+(?:support|capability)/i,
   /不支持(?:图片|图像|视觉|多模态)|仅支持文本/,
 ];
@@ -55,6 +59,8 @@ const CONTEXT_LEARN_SCALE = 0.85;
 
 interface LearnedContextState {
   lastSuccessTokens?: number;
+  /** 首次学习前目录里的窗口：学习只会调低，不会超过它 */
+  declaredContextWindow?: number;
   learnedContextWindow?: number;
 }
 
@@ -74,7 +80,9 @@ export function resetModelContextCompatForTests(): void {
 
 export function isImageRejectionError(errorMessage: string | undefined): boolean {
   if (!errorMessage) return false;
-  if (IMAGE_SIZE_ONLY_PATTERN.test(errorMessage)) return false;
+  if (IMAGE_SIZE_ONLY_PATTERN.test(errorMessage) || IMAGE_SPECIFIC_PATTERN.test(errorMessage)) {
+    return false;
+  }
   return IMAGE_REJECTION_PATTERNS.some((pattern) => pattern.test(errorMessage));
 }
 
@@ -135,13 +143,14 @@ export function recordModelContextSuccess(
 
 /**
  * Learn effective context window from a context-length rejection (`rejectedSize * 0.85`,
- * floored by last known successful size). Explicit user-configured context windows are
+ * floored by last known successful size, never above the declared window). Explicit user-configured context windows are
  * always honored and never overridden by auto-learning.
  */
 export function recordModelContextRejection(
   provider: string,
   modelId: string,
-  rejectedSize: number
+  rejectedSize: number,
+  declaredContextWindow?: number
 ): number | undefined {
   const key = modelKey(provider, modelId);
   const explicit = explicitContextWindows.get(key);
@@ -150,6 +159,7 @@ export function recordModelContextRejection(
     return learnedContextStates.get(key)?.learnedContextWindow;
   }
   const state = learnedContextStates.get(key) ?? {};
+  if (declaredContextWindow) state.declaredContextWindow ??= declaredContextWindow;
   const floor = state.lastSuccessTokens ?? 0;
   const scaled = Math.floor(rejectedSize * CONTEXT_LEARN_SCALE);
   const candidate = Math.max(1, scaled, floor);
@@ -157,9 +167,9 @@ export function recordModelContextRejection(
     state.learnedContextWindow !== undefined
       ? Math.max(1, Math.min(state.learnedContextWindow, candidate), floor)
       : candidate;
-  state.learnedContextWindow = next;
+  state.learnedContextWindow = Math.min(next, state.declaredContextWindow ?? next);
   learnedContextStates.set(key, state);
-  return next;
+  return state.learnedContextWindow;
 }
 
 export function getEffectiveContextWindow(
@@ -383,9 +393,16 @@ function observeTerminalMessage(
 ): void {
   if (message.stopReason === 'error') {
     if (isContextOverflow(message)) {
-      const rejectedSize =
-        extractRejectedContextTokens(message.errorMessage) ?? estimateContextTokens(context);
-      const learned = recordModelContextRejection(model.provider, model.id, rejectedSize);
+      // 没报 token 数的超限（413 字节上限、只说「太长」）学不到窗口：按字符估算对截图、中文会低估数倍，
+      // 学成的过小窗口在进程内不会恢复，会话从此反复压缩
+      const rejectedSize = extractRejectedContextTokens(message.errorMessage);
+      if (rejectedSize === undefined) return;
+      const learned = recordModelContextRejection(
+        model.provider,
+        model.id,
+        rejectedSize,
+        model.contextWindow
+      );
       if (learned !== undefined) {
         applyEffectiveContextWindow(runtime, model, learned);
       }
@@ -414,6 +431,23 @@ function wrapCompatStream(
     let emittedAny = false;
     let heldStart: AssistantMessageEvent | undefined;
     let finished = false;
+    let retriedWithoutImages = false;
+
+    const observe = (
+      activeModel: Model<Api>,
+      activeContext: Context,
+      message: AssistantMessage
+    ) => {
+      observeTerminalMessage(runtime, activeModel, activeContext, message);
+      // 去掉图片后真的走通了才记住，免得一次误判让后续所有会话都丢图
+      if (
+        retriedWithoutImages &&
+        message.stopReason !== 'error' &&
+        message.stopReason !== 'aborted'
+      ) {
+        rememberTextOnlyModel(activeModel.provider, activeModel.id);
+      }
+    };
 
     const flushHeldStart = () => {
       if (heldStart) {
@@ -440,7 +474,7 @@ function wrapCompatStream(
           isImageRejectionError(event.error.errorMessage)
         ) {
           heldStart = undefined;
-          rememberTextOnlyModel(activeModel.provider, activeModel.id);
+          retriedWithoutImages = true;
           const textOnlyModel = modelWithoutImageInput(activeModel);
           const strippedContext = stripImagesFromContext(activeContext);
           const retryStream = original(textOnlyModel, strippedContext, options);
@@ -452,13 +486,13 @@ function wrapCompatStream(
         emittedAny = true;
         out.push(event);
         if (event.type === 'done') {
-          observeTerminalMessage(runtime, activeModel, activeContext, event.message);
+          observe(activeModel, activeContext, event.message);
           finished = true;
           out.end(event.message);
           return;
         }
         if (event.type === 'error') {
-          observeTerminalMessage(runtime, activeModel, activeContext, event.error);
+          observe(activeModel, activeContext, event.error);
           finished = true;
           out.end(event.error);
           return;
@@ -475,7 +509,7 @@ function wrapCompatStream(
             isImageRejectionError(final.errorMessage)
           ) {
             heldStart = undefined;
-            rememberTextOnlyModel(activeModel.provider, activeModel.id);
+            retriedWithoutImages = true;
             const textOnlyModel = modelWithoutImageInput(activeModel);
             const strippedContext = stripImagesFromContext(activeContext);
             const retryStream = original(textOnlyModel, strippedContext, options);
@@ -483,7 +517,7 @@ function wrapCompatStream(
             return;
           }
           flushHeldStart();
-          observeTerminalMessage(runtime, activeModel, activeContext, final);
+          observe(activeModel, activeContext, final);
           finished = true;
           out.end(final);
         } else {
@@ -536,7 +570,7 @@ function wrapCompatStream(
             cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
           },
         };
-        observeTerminalMessage(runtime, model, context, message);
+        observe(model, context, message);
         out.push({ type: 'error', reason: 'error', error: message });
         out.end(message);
       }
