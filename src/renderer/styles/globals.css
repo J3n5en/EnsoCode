@@ -1,6 +1,5 @@
 @import "tailwindcss";
 @import "./shared.css";
-@plugin "./uiFontScale.ts";
 
 @theme {
   --color-background: var(--background);
@@ -62,8 +61,6 @@
     color-scheme: light;
     --font-family-mono: "JetBrains Mono", "Menlo", monospace;
     --font-size-base: 14px;
-    /* 默认界面字号下的 1px；写 px 的字号与行高都乘它，见 uiFontScale.ts */
-    --ui-px: calc(var(--font-size-base) / 14);
     --radius: 0.5rem;
   }
 
@@ -1145,13 +1142,13 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
   }
 }
 
-/* iOS Safari 对小于 16px 的输入框聚焦时会自动放大页面；界面字号更大时跟着放大 */
+/* iOS Safari 对小于 16px 的输入框聚焦时会自动放大页面 */
 @media (max-width: 767px) {
   input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
   textarea,
   select,
   [contenteditable="true"] {
-    font-size: max(16px, 1rem);
+    font-size: 16px;
   }
 }
 

@@ -447,8 +447,7 @@ export function MemoryTelemetry({
                   <text
                     x={st.x - 56}
                     y={47}
-                    fontSize={9}
-                    className="font-mono font-semibold"
+                    className="font-mono text-[9px] font-semibold"
                     fill={st.color}
                   >
                     STAGE {st.step}
@@ -458,8 +457,7 @@ export function MemoryTelemetry({
                     x={st.x}
                     y={70}
                     textAnchor="middle"
-                    fontSize={12}
-                    className="fill-foreground font-semibold"
+                    className="fill-foreground text-[12px] font-semibold"
                   >
                     {st.title}
                   </text>
@@ -467,8 +465,7 @@ export function MemoryTelemetry({
                     x={st.x}
                     y={87}
                     textAnchor="middle"
-                    fontSize={9.5}
-                    className="fill-muted-foreground"
+                    className="fill-muted-foreground text-[9.5px]"
                   >
                     {st.subtitle}
                   </text>
@@ -485,8 +482,7 @@ export function MemoryTelemetry({
                     x={st.x}
                     y={107}
                     textAnchor="middle"
-                    fontSize={9.5}
-                    className="font-mono font-medium"
+                    className="font-mono text-[9.5px] font-medium"
                     fill={st.color}
                   >
                     {st.metric}
@@ -524,7 +520,7 @@ export function MemoryTelemetry({
           </div>
 
           <div className="mt-3 flex items-center gap-4">
-            <div className="relative size-[calc(146*var(--ui-px))] shrink-0">
+            <div className="relative h-[146px] w-[146px] shrink-0">
               <svg
                 role="img"
                 aria-label="语义分类占比环图"
@@ -689,8 +685,7 @@ export function MemoryTelemetry({
                         x={pt.x}
                         y={chartH - 3}
                         textAnchor="middle"
-                        fontSize={9}
-                        className="fill-muted-foreground font-mono"
+                        className="fill-muted-foreground text-[9px] font-mono"
                       >
                         {pt.label}
                       </text>

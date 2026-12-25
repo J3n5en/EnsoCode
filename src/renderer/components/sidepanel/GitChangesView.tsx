@@ -333,7 +333,7 @@ export function GitChangesView({
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-col">
-      <div className="flex h-[max(36px,2.25rem)] shrink-0 items-center gap-1 border-b px-2">
+      <div className="flex h-[36px] shrink-0 items-center gap-1 border-b px-2">
         {status && !disabled && !unavailable && !readFailure && (
           <div
             className="flex shrink-0 items-center gap-1"

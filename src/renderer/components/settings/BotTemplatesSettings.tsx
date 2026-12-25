@@ -421,12 +421,7 @@ function TemplateRow<T>({
       className="flex flex-wrap items-center gap-3 px-4 py-3 max-sm:px-3"
       data-template-id={item.id}
     >
-      <div
-        className={cn(
-          'flex min-w-0 flex-1 basis-32 items-center gap-3',
-          item.hidden && 'opacity-50'
-        )}
-      >
+      <div className={cn('flex min-w-0 flex-1 items-center gap-3', item.hidden && 'opacity-50')}>
         {avatar}
         <div className="min-w-0 flex-1">
           <p className="flex items-center gap-2 text-sm font-medium">
