@@ -546,8 +546,9 @@ describe('ScreenLiveView', () => {
       await Promise.resolve();
     });
     expect(mock.api.updateOptions).toHaveBeenCalledWith('sess-1', {
-      maxWidth: 2560,
-      maxHeight: 1600,
+      // HD is a ceiling: the 1000x700 window only covers 400x280 pixels of this stage
+      maxWidth: 400,
+      maxHeight: 288,
       fps: 24,
       quality: 90,
     });
@@ -1217,8 +1218,9 @@ describe('ScreenLiveView', () => {
   it('keeps the stream as large as the picture on the phone across quality, zoom and stage changes', async () => {
     vi.useFakeTimers();
     const stage = { width: 440, height: 600 };
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => stage.width);
-    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockImplementation(() => stage.height);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      () => new DOMRect(0, 0, stage.width, stage.height)
+    );
     vi.stubGlobal('devicePixelRatio', 3);
     let resized = () => {};
     vi.stubGlobal(
@@ -1290,8 +1292,9 @@ describe('ScreenLiveView', () => {
 
   it('sizes a reconnect by the source it returns to, not by the first display', async () => {
     vi.useFakeTimers();
-    vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(400);
-    vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(800);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+      new DOMRect(0, 0, 400, 800)
+    );
     const mock = makeMockApi();
     window.electronAPI = { remoteScreen: mock.api } as unknown as Window['electronAPI'];
     mount();

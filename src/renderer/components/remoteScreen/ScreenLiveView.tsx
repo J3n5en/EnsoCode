@@ -452,13 +452,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       view: Pick<StageTransform, 'scaleMode' | 'zoom'>
     ): StreamSizeBudget => {
       const ceiling = { maxWidth: quality.maxWidth, maxHeight: quality.maxHeight };
-      const stageEl = stageRef.current;
-      if (!autoViewportRef.current || !stageEl?.clientWidth || !stageEl.clientHeight) {
-        return ceiling;
-      }
+      const stage = stageRef.current?.getBoundingClientRect();
+      if (!autoViewportRef.current || !stage?.width || !stage.height) return ceiling;
       return computeAdaptiveStreamSize({
-        viewportWidth: stageEl.clientWidth,
-        viewportHeight: stageEl.clientHeight,
+        viewportWidth: stage.width,
+        viewportHeight: stage.height,
         dpr: window.devicePixelRatio || 1,
         scaleMode: view.scaleMode,
         zoom: view.zoom,
