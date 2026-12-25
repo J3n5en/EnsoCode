@@ -1,4 +1,5 @@
 import type { SessionStatusPayload } from '@shared/extensionPlugins/events';
+import { NO_OUTPUT_PROMPT_INSTRUCTION } from '@shared/noOutputSentinel';
 import { parseProfile } from '@shared/secretary/parse';
 import type { RendererAgentEvent } from '@shared/types/agent';
 import type {
@@ -3938,5 +3939,149 @@ describe('待办 gh 事件轮询', () => {
     for (let i = 0; i < 20; i += 1) await Promise.resolve();
     expect(h.state.todos[0]?.firedAt).toBeUndefined();
     expect(h.state.file.outbox.some((update) => update.kind === 'todo')).toBe(false);
+  });
+});
+
+describe('多语言无输出哨兵拦截', () => {
+  it('后台巡检异常提示注入无输出哨兵指令', () => {
+    const h = harness({});
+    h.state.statuses.c1 = idle;
+    h.state.rows.c1 = { ...h.state.rows.c1, goal: { text: 'g', status: 'active' } };
+    h.state.file.dispatched.c1.lastState = 'idle';
+    h.host.tick(3 * MINUTE + 1);
+    const stalled = h.state.file.outbox.filter((update) => update.kind === 'stalled');
+    expect(stalled).toHaveLength(1);
+    expect(stalled[0].text).toContain(NO_OUTPUT_PROMPT_INSTRUCTION);
+  });
+
+  it.each([
+    '(no output)',
+    '**(no output).**',
+    'Nothing to report.',
+    '无输出',
+    '（無輸出。）',
+    '没有输出',
+    '沒有輸出',
+    '【无内容】',
+    '「出力なし。」',
+  ])('巡检/定时回传收到哨兵回复 %s 时抑制渠道转发、清除未读并记录结构化审计', (reply) => {
+    const clearedUnread: string[] = [];
+    const h = harness({ secretaryIds: ['sec1'] });
+    h.ports.clearUnread = (id) => clearedUnread.push(id);
+    h.host.onAgentEvent(
+      {
+        type: 'turn-completed',
+        identity: { sessionId: 'sec1', generation: 'g' },
+        seq: 1,
+        turnId: 't-sentinel',
+        digest: {
+          firstUserText: '',
+          userText: '<session-updates>\n- [stalled session:c1] 自动巡检\n</session-updates>',
+          assistantText: reply,
+        },
+      } as unknown as RendererAgentEvent,
+      []
+    );
+    expect(h.state.contact.replies).toEqual([]);
+    expect(h.state.contact.silent).toEqual([{ conversationId: 'sec1' }]);
+    expect(clearedUnread).toEqual(['sec1']);
+    expect(h.state.file.activity).toEqual([
+      expect.objectContaining({ conversationId: 'c1', kind: 'seen', text: '秘书已查看' }),
+    ]);
+    const entry = h.state.audit.find((item) => item.op === 'update_silent');
+    expect(entry).toBeDefined();
+    expect(JSON.parse(entry!.detail ?? '{}')).toEqual({
+      suppressed: 'no-output',
+      sessionIds: ['c1'],
+    });
+  });
+
+  it('在途投递无 userText 时同样拦截哨兵回复并抑制渠道转发', () => {
+    const clearedUnread: string[] = [];
+    const h = harness({
+      secretaryIds: ['sec1'],
+      file: {
+        inflight: {
+          deliveryId: 'd1',
+          secretaryConversationId: 'sec1',
+          keys: ['schedule:s1:1'],
+          attempt: 1,
+          nextAttemptAt: 30_000,
+          started: true,
+        },
+        outbox: [
+          {
+            key: 'schedule:s1:1',
+            at: 1,
+            kind: 'schedule',
+            scheduleId: 's1',
+            text: '巡检：检查磁盘',
+          },
+        ],
+      },
+    });
+    h.ports.clearUnread = (id) => clearedUnread.push(id);
+    h.host.onAgentEvent(
+      {
+        type: 'turn-completed',
+        identity: { sessionId: 'sec1', generation: 'g' },
+        seq: 1,
+        turnId: 't-inflight',
+        digest: {
+          firstUserText: '',
+          userText: '',
+          assistantText: '无输出。',
+        },
+      } as unknown as RendererAgentEvent,
+      []
+    );
+    expect(h.state.contact.replies).toEqual([]);
+    expect(h.state.contact.silent).toEqual([{ conversationId: 'sec1' }]);
+    expect(clearedUnread).toEqual(['sec1']);
+    expect(h.state.file.inflight).toBeUndefined();
+    const entry = h.state.audit.find((item) => item.op === 'update_silent');
+    expect(JSON.parse(entry?.detail ?? '{}')).toEqual({ suppressed: 'no-output' });
+  });
+
+  it('包含实质内容的回复与用户主动对话不被误拦截', () => {
+    const clearedUnread: string[] = [];
+    const h = harness({ secretaryIds: ['sec1'] });
+    h.ports.clearUnread = (id) => clearedUnread.push(id);
+
+    h.host.onAgentEvent(
+      {
+        type: 'turn-completed',
+        identity: { sessionId: 'sec1', generation: 'g' },
+        seq: 1,
+        turnId: 't-substantive',
+        digest: {
+          firstUserText: '',
+          userText: '<secretary-schedule>\n- [schedule] 巡检：检查磁盘\n</secretary-schedule>',
+          assistantText: '无输出，但是磁盘快满了',
+        },
+      } as unknown as RendererAgentEvent,
+      []
+    );
+    h.host.onAgentEvent(
+      {
+        type: 'turn-completed',
+        identity: { sessionId: 'sec1', generation: 'g' },
+        seq: 2,
+        turnId: 't-user',
+        digest: {
+          firstUserText: '',
+          userText: '测试为什么没输出？',
+          assistantText: '(no output)',
+        },
+      } as unknown as RendererAgentEvent,
+      []
+    );
+    expect(h.state.contact.replies.map((item) => item.text)).toEqual([
+      '无输出，但是磁盘快满了',
+      '(no output)',
+    ]);
+    expect(h.state.contact.silent).toEqual([]);
+    expect(clearedUnread).toEqual([]);
+    expect(h.state.audit).toEqual([]);
   });
 });

@@ -1,7 +1,8 @@
 import { join } from 'node:path';
 import { shouldMuteCoworkerCompletionNotification } from '@shared/coworkerNotification';
+import { isNoOutputReply } from '@shared/noOutputSentinel';
 import { buildNotificationCopy, type NotificationLocale } from '@shared/notificationCopy';
-import { shouldSilenceTurn } from '@shared/secretary/silence';
+import { isPureSessionUpdate, shouldSilenceTurn } from '@shared/secretary/silence';
 import type { RendererAgentEvent, SessionIdentity } from '@shared/types/agent';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { app, BaseWindow, Notification } from 'electron';
@@ -358,6 +359,7 @@ export async function notifyBotChat(
   const { focusMainWindow } = await import('../windows/MainWindow');
   if (await localUiInFront()) return;
   const { title, body } = build(texts() === TEXTS.zh ? 'zh' : 'en');
+  if (isNoOutputReply(body) || body.trim().toLowerCase() === '[skip]') return;
   notify(`bot-chat:${chatId}`, title, body, () => {
     sendToWindow(focusMainWindow(), IPC_CHANNELS.BOT_EVENT, { kind: 'open', chatId });
   });
@@ -372,6 +374,7 @@ export async function notifySecretary(
   const { focusMainWindow } = await import('../windows/MainWindow');
   if (await localUiInFront()) return;
   const { title, body } = build(texts() === TEXTS.zh ? 'zh' : 'en');
+  if (isNoOutputReply(body)) return;
   notify(
     'secretary',
     title,
@@ -429,6 +432,28 @@ export function maybeNotify(event: RendererAgentEvent): void {
   );
 }
 
+const ROUTINE_PROMPT_BLOCK_RE = /<routine\b[^>]*>[\s\S]*?<\/routine>/gu;
+const NOTES_UPDATED_BLOCK_RE = /<notes-updated>[\s\S]*?<\/notes-updated>/gu;
+
+function isBackgroundScheduledUserText(userText: string): boolean {
+  if (!userText) return false;
+  if (isPureSessionUpdate(userText)) return true;
+  if (!/<routine\b/.test(userText)) return false;
+  return (
+    userText.replace(NOTES_UPDATED_BLOCK_RE, '').replace(ROUTINE_PROMPT_BLOCK_RE, '').trim()
+      .length === 0
+  );
+}
+
+function isSuppressedNoOutputCompletion(
+  event: Extract<RendererAgentEvent, { type: 'turn-completed' }>
+): boolean {
+  const userText = event.digest?.userText ?? '';
+  if (!isBackgroundScheduledUserText(userText)) return false;
+  const summary = event.digest?.assistantText || event.report?.text || '';
+  return isNoOutputReply(summary);
+}
+
 function notificationContent(event: RendererAgentEvent): NotificationContent | null {
   const locale: NotificationLocale = texts() === TEXTS.zh ? 'zh' : 'en';
   // 审批/提问/失败文案与手机推送共用一套构造（@shared/notificationCopy），
@@ -444,7 +469,8 @@ function notificationContent(event: RendererAgentEvent): NotificationContent | n
     case 'turn-completed':
       if (
         event.silent === true ||
-        (event.digest && shouldSilenceTurn(event.digest.userText, event.digest.assistantText))
+        (event.digest && shouldSilenceTurn(event.digest.userText, event.digest.assistantText)) ||
+        isSuppressedNoOutputCompletion(event)
       ) {
         return null;
       }

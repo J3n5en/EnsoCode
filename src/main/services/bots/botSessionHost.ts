@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { normalizeBotMaxRunningTurns } from '../../../shared/bots/concurrency';
 import { wrapInterjection } from '../../../shared/bots/interject';
 import { type BotDeliverySource, enqueueByLane } from '../../../shared/bots/lane';
+import {
+  isNoOutputReply,
+  NO_OUTPUT_PROMPT_INSTRUCTION,
+  NO_OUTPUT_SENTINEL,
+} from '../../../shared/noOutputSentinel';
 import type {
   AgentWorkerEvent,
   AttachedImage,
@@ -210,6 +215,8 @@ export interface BotTurnFinished {
   model?: string;
   /** 失败是 pi 回合内自动重试用尽后的瞬态错误（网络 / 限流 / 5xx）；委派据此做外层自动重试 */
   transient?: true;
+  /** 后台定时例行任务返回多语言无输出哨兵时静默抑制：不刷群消息、不弹通知 */
+  suppressed?: 'no-output';
 }
 
 interface Delivery extends BotDeliverOptions {
@@ -241,6 +248,13 @@ interface Slot {
   instance?: string;
   prompt?: SentPrompt;
   held?: SentPrompt;
+}
+
+const ROUTINE_BLOCK_RE = /<routine\b[^>]*>[\s\S]*<\/routine>/u;
+
+function withRoutineNoOutputInstruction(text: string): string {
+  if (!ROUTINE_BLOCK_RE.test(text) || text.includes(NO_OUTPUT_SENTINEL)) return text;
+  return text.replace(/<\/routine>/u, `\n\n${NO_OUTPUT_PROMPT_INSTRUCTION}</routine>`);
 }
 
 function promptRejectedError(reason?: 'turn-stuck'): string {
@@ -296,6 +310,7 @@ export class BotSessionHost {
   /** live 会话 spawn 时采用的讨论模式；与当前开关不一致的群成员会话要换说明 */
   private readonly liveDiscuss = new Map<string, boolean>();
   private readonly activeDeliveries = new Map<string, string>();
+  private readonly activeSources = new Map<string, BotDeliverySource>();
   private readonly turnKeys = new Map<string, string>();
   private disposed = false;
   private readonly budgetChecks = new Set<string>();
@@ -1578,12 +1593,13 @@ export class BotSessionHost {
       delivery.epoch !== (this.epochs.get(delivery.conversationId) ?? 0)
     )
       return { ok: false, error: 'canceled' };
-    const notes = this.withNotesUpdate(
-      delivery,
+    const baseText =
       delivery.source === 'human'
         ? wrapInterjection(delivery.text, this.deps.language?.() ?? 'zh')
-        : delivery.text
-    );
+        : delivery.source === 'background'
+          ? withRoutineNoOutputInstruction(delivery.text)
+          : delivery.text;
+    const notes = this.withNotesUpdate(delivery, baseText);
     delivery.deliveryId ??= randomUUID();
     this.pendingSteers.set(delivery, notes.seen);
     this.rememberDelivery(delivery.conversationId, delivery.deliveryId, 'sent');
@@ -1633,11 +1649,14 @@ export class BotSessionHost {
     this.touch(conversationId);
     if (delivery.deliveryId) this.activeDeliveries.set(conversationId, delivery.deliveryId);
     else this.activeDeliveries.delete(conversationId);
+    if (delivery.source) this.activeSources.set(conversationId, delivery.source);
+    else this.activeSources.delete(conversationId);
     const fail = (error: string): Fail => {
       if (!this.stopping.has(conversationId)) {
         this.slots.delete(conversationId);
         this.turnKeys.delete(conversationId);
       }
+      this.activeSources.delete(conversationId);
       this.quiet(conversationId);
       return { ok: false, error };
     };
@@ -1686,7 +1705,11 @@ export class BotSessionHost {
       else if (probed.model) bot = { ...bot, engine: { ...bot.engine, ...probed.model } };
       if (fallback || probed.model) selected = bot;
     }
-    let notes: { text: string; seen?: string } = { text: delivery.text };
+    const baseText =
+      delivery.source === 'background'
+        ? withRoutineNoOutputInstruction(delivery.text)
+        : delivery.text;
+    let notes: { text: string; seen?: string } = { text: baseText };
     if (this.instructionsStale(conversationId)) {
       stage.failure = 'release-failed';
       const error = await this.releaseForInstructions(conversationId);
@@ -1701,7 +1724,7 @@ export class BotSessionHost {
       const error = await this.syncEngine(conversationId, selected);
       if (error) return fail(error);
       stage.failure = 'start-failed';
-      notes = this.withNotesUpdate(delivery);
+      notes = this.withNotesUpdate(delivery, baseText);
     }
     if (
       this.stopping.has(conversationId) ||
@@ -2054,12 +2077,12 @@ export class BotSessionHost {
         ...(conversation.sessionFile ? { resumeFile: conversation.sessionFile } : {}),
         bot,
         systemPrompt: buildBotSystemPrompt(bot, this.deps.bots.readPersona(bot.id)),
-        instructionText: buildBotModeInstruction({
+        instructionText: `${buildBotModeInstruction({
           self: bot,
           kind: chat.kind,
           roster,
           ...(discussMode ? { discussMode } : {}),
-        }),
+        })}\n- For scheduled background routines (<routine>), ${NO_OUTPUT_PROMPT_INSTRUCTION}`,
         ...(chat.kind === 'group' ? { groupTasks: true } : {}),
         ...(discussMode ? { discussMode: true } : {}),
         routines: true,
@@ -2073,6 +2096,7 @@ export class BotSessionHost {
     this.cancelSettle(conversationId);
     this.retrying.delete(conversationId);
     this.turnKeys.delete(conversationId);
+    this.activeSources.delete(conversationId);
     this.quiet(conversationId);
     if (this.slots.delete(conversationId)) {
       const botId = this.binding(conversationId)?.botId;
@@ -2400,6 +2424,9 @@ export class BotSessionHost {
   ): void {
     const binding = this.binding(conversationId);
     if (!binding) return;
+    const isActiveTurn = deliveryId === this.activeDeliveries.get(conversationId);
+    const source = isActiveTurn ? this.activeSources.get(conversationId) : undefined;
+    const noOutputSuppressed = ok && source === 'background' && isNoOutputReply(text);
     const turnKey = this.turnKeys.get(conversationId);
     const model = this.lastAssistant.get(conversationId)?.model;
     const event: BotTurnFinished = {
@@ -2408,7 +2435,7 @@ export class BotSessionHost {
       botId: binding.botId,
       conversationId,
       ...(turnId ? { turnId } : {}),
-      text,
+      text: noOutputSuppressed ? '[skip]' : text,
       ok,
       ...(error ? { error } : {}),
       ...(binding.delegationId ? { delegationId: binding.delegationId } : {}),
@@ -2417,9 +2444,12 @@ export class BotSessionHost {
       ...(estimated ? { estimated: true as const } : {}),
       ...(model ? { model } : {}),
       ...(transient ? { transient: true as const } : {}),
+      ...(noOutputSuppressed ? { suppressed: 'no-output' as const } : {}),
     };
-    if (deliveryId === this.activeDeliveries.get(conversationId))
+    if (isActiveTurn) {
       this.activeDeliveries.delete(conversationId);
+      this.activeSources.delete(conversationId);
+    }
     if (!ok && !stopped && isModelFailure(error)) {
       const bot =
         this.independentSpecs.get(conversationId)?.bot ?? this.deps.bots.get(binding.botId);
@@ -2481,6 +2511,7 @@ export class BotSessionHost {
     this.deferredListeners.clear();
     this.startedListeners.clear();
     this.deliveries.clear();
+    this.activeSources.clear();
     this.modelNotices.clear();
   }
 
@@ -2542,6 +2573,7 @@ export class BotSessionHost {
     this.lastAssistant.delete(id);
     this.quiet(id);
     this.activeDeliveries.delete(id);
+    this.activeSources.delete(id);
     this.bindings.delete(id);
     this.independentSpecs.delete(id);
     this.liveProfiles.delete(id);

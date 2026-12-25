@@ -1,3 +1,4 @@
+import { NO_OUTPUT_PROMPT_INSTRUCTION, NO_OUTPUT_SENTINEL } from '@shared/noOutputSentinel';
 import { SILENCEABLE_BLOCK_TAGS } from '@shared/secretary/transcript';
 import type { SecretaryProfile } from '@shared/types/secretary';
 import { describe, expect, it } from 'vitest';
@@ -145,6 +146,10 @@ describe('buildSecretarySystemPrompt', () => {
     expect(todos).toMatch(/do not call silence_turn when you actually triaged items/);
     const named = [...noise.matchAll(/<([a-z-]+)>/g)].map((match) => match[1]);
     for (const tag of named) expect(SILENCEABLE_BLOCK_TAGS).toContain(tag);
+    expect(noise).toContain(NO_OUTPUT_PROMPT_INSTRUCTION);
+    expect(noise).toContain(NO_OUTPUT_SENTINEL);
+    const patrol = lines.find((line) => line.startsWith('Patrol:')) ?? '';
+    expect(patrol).toContain(NO_OUTPUT_PROMPT_INSTRUCTION);
   });
 
   it('看图与清理规则写进提示词', () => {

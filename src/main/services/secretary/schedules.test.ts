@@ -1,3 +1,4 @@
+import { NO_OUTPUT_PROMPT_INSTRUCTION } from '@shared/noOutputSentinel';
 import { parseProfile } from '@shared/secretary/parse';
 import type {
   SecretaryAuditEntry,
@@ -15,6 +16,7 @@ import {
   nextRunAt,
   removeSchedule,
   type SchedulePorts,
+  scheduleContactLabel,
   skipMissedCron,
   syncSystemSchedules,
   todoReminderId,
@@ -245,6 +247,17 @@ describe('schedule_add', () => {
     expect(h.state.schedules[0]).toMatchObject({ secretaryConversationId: 'sec-b' });
     const fired = fireDue(h.state.schedules, at(10));
     expect(fired.updates[0]).toMatchObject({ secretaryConversationId: 'sec-b' });
+  });
+
+  it('到点定时注入无输出哨兵指令，且手机关注文案保持纯净', () => {
+    const schedule = cron({ name: '磁盘巡检', prompt: '检查剩余空间' });
+    const fired = fireDue([schedule], at(10));
+    expect(fired.updates).toHaveLength(1);
+    expect(fired.updates[0].text).toContain('磁盘巡检：检查剩余空间');
+    expect(fired.updates[0].text).toContain(NO_OUTPUT_PROMPT_INSTRUCTION);
+    expect(fired.updates[0].text).not.toContain('\n');
+    expect(scheduleContactLabel(schedule)).toBe('磁盘巡检：检查剩余空间');
+    expect(scheduleContactLabel(schedule)).not.toContain(NO_OUTPUT_PROMPT_INSTRUCTION);
   });
 
   it('没有会话 id 时不写入 secretaryConversationId', async () => {

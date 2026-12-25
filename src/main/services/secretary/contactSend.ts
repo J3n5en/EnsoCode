@@ -6,6 +6,7 @@
  * 渠道怎么发（Telegram 内置、插件渠道）由联系方式核心决定，这里不认识任何渠道。
  */
 import path from 'node:path';
+import { isNoOutputReply } from '@shared/noOutputSentinel';
 import { readImageFacts } from '@shared/secretary/imageBytes';
 import {
   IMAGE_VIEW_MAX_BYTES,
@@ -57,7 +58,8 @@ export function createContactSendFileHandler(ports: ContactSendHandlerPorts): Se
       return { ok: false, error: 'as must be "image" or "file"' };
     if (params.caption !== undefined && typeof params.caption !== 'string')
       return { ok: false, error: 'caption must be a string' };
-    const caption = typeof params.caption === 'string' ? params.caption.trim() : '';
+    const rawCaption = typeof params.caption === 'string' ? params.caption.trim() : '';
+    const caption = isNoOutputReply(rawCaption) ? '' : rawCaption;
     if (caption.length > SECRETARY_CONTACT_CAPTION_MAX)
       return {
         ok: false,
