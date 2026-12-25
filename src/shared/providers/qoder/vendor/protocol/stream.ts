@@ -548,7 +548,7 @@ export function streamQoder(
       totalTokens: 0,
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
     },
-    stopReason: "stop",
+    stopReason: "pending",
     timestamp: Date.now(),
   };
 
@@ -822,7 +822,7 @@ export function streamQoder(
         // finish_reason into the attempt that succeeds, or into the terminal
         // error when the next attempt fails at fetch/HTTP level.
         options?.signal?.throwIfAborted();
-        output.stopReason = "stop";
+        output.stopReason = "pending";
         output.errorMessage = undefined;
         output.responseId = undefined;
         output.responseModel = undefined;
@@ -1242,6 +1242,12 @@ export function streamQoder(
           } finally {
             reader.releaseLock();
           }
+        }
+
+        // 上游没给 finish_reason 时沿用终止语义 "stop"；流式中保持 "pending"，
+        // 与 pi-ai 内置 provider 一致，避免消费侧把中间态当成已完结。
+        if (output.stopReason === "pending") {
+          output.stopReason = "stop";
         }
 
         // Snapshot what the outer catch reports under QODER_DEBUG. `stopReason`

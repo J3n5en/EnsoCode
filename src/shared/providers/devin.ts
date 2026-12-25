@@ -699,7 +699,7 @@ function streamDevin(model: PiModel, context: PiContext, options?: PiStreamOptio
     provider: model.provider,
     model: model.id,
     usage: emptyUsage(),
-    stopReason: 'stop',
+    stopReason: 'pending',
     timestamp: Date.now(),
   };
 

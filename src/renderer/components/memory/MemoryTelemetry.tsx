@@ -3,12 +3,15 @@ import {
   countActionableLintIssues,
   lintMemoryWorkspace,
 } from '@shared/memory/lint';
+import type {
+  MemoryV2DiffRecordWithProvenance,
+  MemoryV2StatsWithTrust,
+  MemoryV2UndoConflict,
+} from '@shared/memory/trust';
 import {
   computeEffectiveMemoryWeight,
   isLowAdoptionNoiseDoc,
   type MemoryV2Category,
-  type MemoryV2DiffRecord,
-  type MemoryV2Stats,
 } from '@shared/memory/v2';
 import {
   Activity,
@@ -41,12 +44,15 @@ import {
 
 export interface MemoryTelemetryProps {
   docs: readonly SpaceDocSummary[];
-  stats: MemoryV2Stats | null;
-  diffs: readonly MemoryV2DiffRecord[];
+  stats: MemoryV2StatsWithTrust | null;
+  diffs: readonly MemoryV2DiffRecordWithProvenance[];
   undoingId: string | null;
+  undoingOpKey?: string | null;
+  undoConflictsByDiff?: Readonly<Record<string, MemoryV2UndoConflict[]>>;
   fixingLint?: boolean;
   cleaningBrokenLinks?: boolean;
-  onUndoDiff: (diffId: string) => void;
+  onUndoDiff: (diffId: string, opts?: { force?: boolean }) => void;
+  onUndoDiffOp?: (diffId: string, opIndex: number, opts?: { force?: boolean }) => void;
   onOpenDoc: (spaceId: string, relPath: string) => void;
   onSearchKeyword: (keyword: string) => void;
   onJumpCategory: (category: MemoryV2Category) => void;
@@ -88,9 +94,12 @@ export function MemoryTelemetry({
   stats,
   diffs,
   undoingId,
+  undoingOpKey = null,
+  undoConflictsByDiff = {},
   fixingLint = false,
   cleaningBrokenLinks = false,
   onUndoDiff,
+  onUndoDiffOp,
   onOpenDoc,
   onSearchKeyword,
   onJumpCategory,
@@ -1082,28 +1091,54 @@ export function MemoryTelemetry({
                         已撤回
                       </span>
                     ) : (
-                      <button
-                        type="button"
-                        disabled={undoingId === diff.id}
-                        onClick={() => onUndoDiff(diff.id)}
-                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-muted-foreground ring-1 ring-inset ring-border hover:bg-muted hover:text-foreground disabled:opacity-50"
-                      >
-                        {undoingId === diff.id ? (
-                          <Loader2 className="h-3 w-3 animate-spin" />
-                        ) : (
-                          <RotateCcw className="h-3 w-3" />
+                      <div className="flex items-center gap-1.5">
+                        {(undoConflictsByDiff[diff.id]?.length ?? 0) > 0 && (
+                          <button
+                            type="button"
+                            disabled={undoingId === diff.id}
+                            onClick={() => onUndoDiff(diff.id, { force: true })}
+                            className="inline-flex items-center gap-1 rounded-md bg-amber-500/15 px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-500/25 disabled:opacity-50 dark:text-amber-200"
+                          >
+                            <RotateCcw className="h-3 w-3" />
+                            强制撤回跳过项
+                          </button>
                         )}
-                        撤回
-                      </button>
+                        <button
+                          type="button"
+                          disabled={undoingId === diff.id}
+                          onClick={() => onUndoDiff(diff.id)}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] text-muted-foreground ring-1 ring-inset ring-border hover:bg-muted hover:text-foreground disabled:opacity-50"
+                        >
+                          {undoingId === diff.id ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <RotateCcw className="h-3 w-3" />
+                          )}
+                          撤回
+                        </button>
+                      </div>
                     )}
                   </div>
 
-                  {expanded && (
+                  {(expanded || (undoConflictsByDiff[diff.id]?.length ?? 0) > 0) && (
                     <div className="mt-2">
                       <MemoryDiffOperationsList
                         diffId={diff.id}
                         operations={diff.operations}
                         labels={{ add: '+新增', update: '~覆写', delete: '-遗忘' }}
+                        diffReverted={Boolean(diff.revertedAt)}
+                        revertedOpIndices={diff.revertedOpIndices}
+                        undoingOpIndex={
+                          undoingOpKey?.startsWith(`${diff.id}:`)
+                            ? Number(undoingOpKey.slice(diff.id.length + 1))
+                            : null
+                        }
+                        conflicts={undoConflictsByDiff[diff.id]}
+                        onUndoOp={
+                          onUndoDiffOp
+                            ? (opIndex, opts) => onUndoDiffOp(diff.id, opIndex, opts)
+                            : undefined
+                        }
                       />
                     </div>
                   )}

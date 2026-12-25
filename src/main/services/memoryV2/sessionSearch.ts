@@ -78,7 +78,8 @@ export interface ListSessionTranscriptsResult {
 export interface ReadSessionTranscriptOptions {
   sessionsDir: string;
   allowedFiles: readonly SessionSearchFile[];
-  sessionId: string;
+  /** Target session ID (required unless toolCallId is provided; when omitted with toolCallId, searches allowedFiles newest-first). */
+  sessionId?: string;
   /** Center window around this entryId (from session_search hit). */
   entryId?: string;
   /** 0-based turn index to start reading from (used when entryId is omitted). */
@@ -87,9 +88,95 @@ export interface ReadSessionTranscriptOptions {
   limit?: number;
   /** Radius of turns before/after entryId (default 3, max 10). */
   window?: number;
+  /** Include tool call summaries and verbatim toolResult turns in paginated transcript windows (default false). */
+  includeTools?: boolean;
+  /** Retrieve a specific tool call invocation and its verbatim toolResult by toolCallId. */
+  toolCallId?: string;
+  /** Without sessionId, look for toolCallId in this session first: some providers reuse ids (call_0) across sessions. */
+  preferSessionId?: string;
+  /** Read budget for the cross-session toolCallId lookup; the first file is always scanned. */
+  budget?: Partial<SessionSearchBudget>;
+  /** 0-based character offset into toolResult output when reading by toolCallId (default 0). */
+  offset?: number;
   maxTurnChars?: number;
   maxTotalChars?: number;
 }
+
+export interface SessionReadToolCallItem {
+  toolCallId: string;
+  toolName: string;
+  arguments?: string;
+  argumentsTruncated?: boolean;
+}
+
+export interface SessionReadTurnWithTools {
+  seq: number;
+  role: 'user' | 'assistant' | 'toolResult';
+  text: string;
+  entryId?: string;
+  timestamp?: string;
+  truncated?: boolean;
+  toolCalls?: SessionReadToolCallItem[];
+  toolCallId?: string;
+  toolName?: string;
+  isError?: boolean;
+}
+
+export interface SessionReadToolCallDetail {
+  toolCallId: string;
+  toolName?: string;
+  arguments?: string;
+  argumentsTruncated?: boolean;
+  hasResult: boolean;
+  isError?: boolean;
+  output: string;
+  totalOutputChars: number;
+  offset: number;
+  nextOffset: number | null;
+  truncated: boolean;
+  callEntryId?: string;
+  resultEntryId?: string;
+  callTimestamp?: string;
+  resultTimestamp?: string;
+}
+
+export type SessionReadToolCallResult =
+  | {
+      found: true;
+      sessionId: string;
+      projectId: string | null;
+      toolCall: SessionReadToolCallDetail;
+    }
+  | {
+      found: false;
+      sessionId: string;
+      reason: 'session_deleted' | 'empty_session' | 'tool_call_not_found';
+      /** 预算耗尽提前停止：更旧的会话没有查 */
+      truncated?: true;
+    };
+
+export type SessionReadWindowWithToolsResult =
+  | {
+      found: true;
+      sessionId: string;
+      projectId: string | null;
+      totalTurns: number;
+      fromSeq: number;
+      toSeq: number;
+      hasMoreBefore: boolean;
+      hasMoreAfter: boolean;
+      turns: SessionReadTurnWithTools[];
+    }
+  | {
+      found: false;
+      sessionId: string;
+      reason: 'session_deleted' | 'empty_session' | 'entry_not_found';
+    };
+
+export type SessionTranscriptReadResult =
+  | SessionReadResult
+  | SessionReadWindowWithToolsResult
+  | SessionReadToolCallResult;
 
 interface CachedMessageEntry {
   role: 'user' | 'assistant';
@@ -508,6 +595,68 @@ function stripLongTermMemoryBlock(text: string): string {
   return text.replace(LONG_TERM_MEMORY_RE, '').trim();
 }
 
+/** 条目文本与工具入参/输出的唯一脱敏出口：剥离记忆注入块并统一走 redactSecrets */
+function sanitizeTranscriptText(rawText: string): string {
+  return redactSecrets(stripLongTermMemoryBlock(rawText));
+}
+
+function extractContentText(content: unknown, fallbackText?: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (let i = 0; i < content.length; i++) {
+      const p = content[i];
+      if (!p || typeof p !== 'object') continue;
+      if (typeof (p as { text?: unknown }).text === 'string') {
+        parts.push((p as { text: string }).text);
+      } else if ((p as { type?: unknown }).type === 'image') {
+        const mime = (p as { mimeType?: unknown }).mimeType;
+        parts.push(typeof mime === 'string' && mime.trim() ? `[image: ${mime.trim()}]` : '[image]');
+      }
+    }
+    return parts.join('\n');
+  }
+  if (typeof fallbackText === 'string') return fallbackText;
+  return '';
+}
+
+function serializeSanitizedArguments(rawArgs: unknown): string | undefined {
+  if (rawArgs === undefined || rawArgs === null) return undefined;
+  if (typeof rawArgs === 'string') return sanitizeTranscriptText(rawArgs);
+  try {
+    return sanitizeTranscriptText(JSON.stringify(rawArgs));
+  } catch {
+    return undefined;
+  }
+}
+
+function extractToolCallsFromContent(content: unknown): SessionReadToolCallItem[] {
+  if (!Array.isArray(content)) return [];
+  const calls: SessionReadToolCallItem[] = [];
+  for (let i = 0; i < content.length; i++) {
+    const p = content[i];
+    if (!p || typeof p !== 'object') continue;
+    const rec = p as Record<string, unknown>;
+    if (rec.type !== 'toolCall' && rec.type !== 'tool_use') continue;
+    const id =
+      typeof rec.id === 'string' && rec.id.trim()
+        ? rec.id.trim()
+        : typeof rec.toolCallId === 'string' && rec.toolCallId.trim()
+          ? rec.toolCallId.trim()
+          : '';
+    if (!id) continue;
+    const toolName = typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : 'unknown';
+    const rawArgs = rec.arguments !== undefined ? rec.arguments : rec.input;
+    const argsStr = serializeSanitizedArguments(rawArgs);
+    calls.push({
+      toolCallId: id,
+      toolName,
+      ...(argsStr !== undefined ? { arguments: argsStr } : {}),
+    });
+  }
+  return calls;
+}
+
 function extractEntryFromJsonlLine(line: string): CachedMessageEntry | null {
   if (line.length < 10) return null;
   if (!line.includes('"user"') && !line.includes('"assistant"')) return null;
@@ -542,7 +691,7 @@ function extractEntryFromJsonlLine(line: string): CachedMessageEntry | null {
   }
 
   // 条目文本的唯一出口：FTS 落盘、内存扫描片段与原文窗口都从这里取，统一在此脱敏
-  const text = redactSecrets(stripLongTermMemoryBlock(rawText));
+  const text = sanitizeTranscriptText(rawText);
   if (!text) return null;
 
   const timestamp =
@@ -1084,6 +1233,10 @@ const DEFAULT_SESSION_READ_WINDOW = 3;
 const MAX_SESSION_READ_WINDOW = 10;
 const DEFAULT_SESSION_READ_TURN_CHARS = 2_000;
 const DEFAULT_SESSION_READ_TOTAL_CHARS = 10_000;
+const MAX_TOOL_OUTPUT_CHARS = 20_000;
+const DEFAULT_TOOL_CALL_ARGS_MAX_CHARS = 4_000;
+const MAX_TOOL_CALL_ARGS_CHARS = 8_000;
+const DEFAULT_TOOL_CALL_SUMMARY_ARGS_MAX_CHARS = 500;
 
 function clipTurnText(text: string, maxChars: number): { text: string; truncated: boolean } {
   if (text.length <= maxChars) return { text, truncated: false };
@@ -1091,6 +1244,40 @@ function clipTurnText(text: string, maxChars: number): { text: string; truncated
   const prev = text.charCodeAt(cut - 1);
   if (prev >= 0xd800 && prev <= 0xdbff) cut -= 1;
   return { text: `${text.slice(0, cut)}…`, truncated: true };
+}
+
+function sliceBoundedText(
+  text: string,
+  rawOffset: number,
+  maxChars: number
+): { text: string; offset: number; nextOffset: number | null; truncated: boolean } {
+  const total = text.length;
+  let start = Math.max(0, Math.min(total, Math.floor(rawOffset)));
+  if (start > 0 && start < total) {
+    const ch = text.charCodeAt(start);
+    if (ch >= 0xdc00 && ch <= 0xdfff) start -= 1;
+  }
+  if (start >= total || maxChars <= 0) {
+    return {
+      text: '',
+      offset: start,
+      nextOffset: start < total ? start : null,
+      truncated: start < total,
+    };
+  }
+  let end = Math.min(total, start + maxChars);
+  if (end < total && end > start) {
+    const prev = text.charCodeAt(end - 1);
+    if (prev >= 0xd800 && prev <= 0xdbff) end -= 1;
+    if (end === start) end = Math.min(total, start + 2);
+  }
+  const truncated = end < total;
+  return {
+    text: text.slice(start, end),
+    offset: start,
+    nextOffset: truncated ? end : null,
+    truncated,
+  };
 }
 
 const FTS_MAX_CANDIDATES = 200;
@@ -1666,16 +1853,360 @@ async function loadEntriesForRead(target: TargetFile): Promise<CachedMessageEntr
   return entries;
 }
 
+interface ParsedEntryWithTools {
+  role: 'user' | 'assistant' | 'toolResult';
+  text: string;
+  entryId?: string;
+  timestamp?: string;
+  toolCalls?: SessionReadToolCallItem[];
+  toolCallId?: string;
+  toolName?: string;
+  isError?: boolean;
+}
+
+function extractEntryWithToolsFromJsonlLine(line: string): ParsedEntryWithTools | null {
+  if (line.length < 10) return null;
+  if (!line.includes('"user"') && !line.includes('"assistant"') && !line.includes('"toolResult"')) {
+    return null;
+  }
+
+  let obj: Record<string, unknown>;
+  try {
+    obj = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+  // 跳过 context_edit / compaction / session 等元条目，确保恢复清理/压缩前的原始记录
+  if (typeof obj.type === 'string' && obj.type !== 'message') return null;
+
+  const msg =
+    obj.type === 'message' && obj.message && typeof obj.message === 'object'
+      ? (obj.message as Record<string, unknown>)
+      : obj;
+  const role = msg.role;
+  const entryId = typeof obj.id === 'string' ? obj.id : undefined;
+  const timestamp =
+    typeof obj.timestamp === 'string'
+      ? obj.timestamp
+      : typeof msg.timestamp === 'string'
+        ? msg.timestamp
+        : undefined;
+
+  if (role === 'user') {
+    const text = sanitizeTranscriptText(extractContentText(msg.content, obj.text));
+    if (!text) return null;
+    return { role: 'user', text, entryId, timestamp };
+  }
+
+  if (role === 'assistant') {
+    const text = sanitizeTranscriptText(extractContentText(msg.content, obj.text));
+    const toolCalls = extractToolCallsFromContent(msg.content);
+    if (!text && toolCalls.length === 0) return null;
+    return {
+      role: 'assistant',
+      text,
+      ...(toolCalls.length > 0 ? { toolCalls } : {}),
+      entryId,
+      timestamp,
+    };
+  }
+
+  if (role === 'toolResult') {
+    const toolCallId =
+      typeof msg.toolCallId === 'string' && msg.toolCallId.trim()
+        ? msg.toolCallId.trim()
+        : undefined;
+    const toolName =
+      typeof msg.toolName === 'string' && msg.toolName.trim() ? msg.toolName.trim() : undefined;
+    const isError = msg.isError === true ? true : undefined;
+    const text = sanitizeTranscriptText(extractContentText(msg.content, obj.text));
+    return {
+      role: 'toolResult',
+      text,
+      ...(toolCallId ? { toolCallId } : {}),
+      ...(toolName ? { toolName } : {}),
+      ...(isError ? { isError } : {}),
+      entryId,
+      timestamp,
+    };
+  }
+
+  return null;
+}
+
+async function loadEntriesWithToolsForRead(filePath: string): Promise<ParsedEntryWithTools[]> {
+  const entries: ParsedEntryWithTools[] = [];
+  const stream = fs.createReadStream(filePath, { encoding: 'utf8' });
+  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      const entry = extractEntryWithToolsFromJsonlLine(line);
+      if (entry) entries.push(entry);
+    }
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+  return entries;
+}
+
+interface RawToolCallMatch {
+  toolCallId: string;
+  toolName?: string;
+  arguments?: string;
+  hasResult: boolean;
+  isError?: boolean;
+  output: string;
+  callEntryId?: string;
+  resultEntryId?: string;
+  callTimestamp?: string;
+  resultTimestamp?: string;
+}
+
+async function scanFileForToolCall(
+  filePath: string,
+  targetToolCallId: string
+): Promise<RawToolCallMatch | null> {
+  const needle = JSON.stringify(targetToolCallId).slice(1, -1);
+  const hasNonAscii = NON_ASCII_RE.test(targetToolCallId);
+  let foundCall = false;
+  let foundResult = false;
+  let toolName: string | undefined;
+  let argsStr: string | undefined;
+  let output = '';
+  let isError: boolean | undefined;
+  let callEntryId: string | undefined;
+  let resultEntryId: string | undefined;
+  let callTimestamp: string | undefined;
+  let resultTimestamp: string | undefined;
+
+  const stream = fs.createReadStream(filePath, { encoding: 'utf8' });
+  const lines = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (line.length < 10) continue;
+      if (!line.includes(needle) && !(hasNonAscii && line.includes('\\u'))) continue;
+
+      let obj: Record<string, unknown>;
+      try {
+        obj = JSON.parse(line) as Record<string, unknown>;
+      } catch {
+        continue;
+      }
+      // 跳过 context_edit 等覆盖条目，始终读取 .jsonl 中的原始调用与输出
+      if (typeof obj.type === 'string' && obj.type !== 'message') continue;
+
+      const msg =
+        obj.type === 'message' && obj.message && typeof obj.message === 'object'
+          ? (obj.message as Record<string, unknown>)
+          : obj;
+      const entryId = typeof obj.id === 'string' ? obj.id : undefined;
+      const timestamp =
+        typeof obj.timestamp === 'string'
+          ? obj.timestamp
+          : typeof msg.timestamp === 'string'
+            ? msg.timestamp
+            : undefined;
+
+      if (!foundCall && msg.role === 'assistant' && Array.isArray(msg.content)) {
+        const calls = extractToolCallsFromContent(msg.content);
+        const match = calls.find((c) => c.toolCallId === targetToolCallId);
+        if (match) {
+          foundCall = true;
+          toolName = match.toolName;
+          argsStr = match.arguments;
+          callEntryId = entryId;
+          callTimestamp = timestamp;
+        }
+      } else if (
+        !foundResult &&
+        msg.role === 'toolResult' &&
+        typeof msg.toolCallId === 'string' &&
+        msg.toolCallId.trim() === targetToolCallId
+      ) {
+        foundResult = true;
+        if (!toolName && typeof msg.toolName === 'string' && msg.toolName.trim()) {
+          toolName = msg.toolName.trim();
+        }
+        if (msg.isError === true) isError = true;
+        output = sanitizeTranscriptText(extractContentText(msg.content, obj.text));
+        resultEntryId = entryId;
+        resultTimestamp = timestamp;
+      }
+
+      if (foundCall && foundResult) break;
+    }
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+
+  if (!foundCall && !foundResult) return null;
+  return {
+    toolCallId: targetToolCallId,
+    ...(toolName ? { toolName } : {}),
+    ...(argsStr !== undefined ? { arguments: argsStr } : {}),
+    hasResult: foundResult,
+    ...(isError ? { isError } : {}),
+    output,
+    ...(callEntryId ? { callEntryId } : {}),
+    ...(resultEntryId ? { resultEntryId } : {}),
+    ...(callTimestamp ? { callTimestamp } : {}),
+    ...(resultTimestamp ? { resultTimestamp } : {}),
+  };
+}
+
+function formatToolCallDetail(
+  raw: RawToolCallMatch,
+  offset: number,
+  maxOutputChars: number,
+  maxArgsChars: number
+): SessionReadToolCallDetail {
+  const sliced = sliceBoundedText(raw.output, offset, maxOutputChars);
+  let clippedArgs: { text: string; truncated: boolean } | undefined;
+  if (raw.arguments !== undefined) {
+    clippedArgs = clipTurnText(raw.arguments, maxArgsChars);
+  }
+  return {
+    toolCallId: raw.toolCallId,
+    ...(raw.toolName ? { toolName: raw.toolName } : {}),
+    ...(clippedArgs !== undefined ? { arguments: clippedArgs.text } : {}),
+    ...(clippedArgs?.truncated ? { argumentsTruncated: true } : {}),
+    hasResult: raw.hasResult,
+    ...(raw.isError ? { isError: true } : {}),
+    output: sliced.text,
+    totalOutputChars: raw.output.length,
+    offset: sliced.offset,
+    nextOffset: sliced.nextOffset,
+    truncated: sliced.truncated,
+    ...(raw.callEntryId ? { callEntryId: raw.callEntryId } : {}),
+    ...(raw.resultEntryId ? { resultEntryId: raw.resultEntryId } : {}),
+    ...(raw.callTimestamp ? { callTimestamp: raw.callTimestamp } : {}),
+    ...(raw.resultTimestamp ? { resultTimestamp: raw.resultTimestamp } : {}),
+  };
+}
+
+async function readSessionToolCallById(
+  opts: ReadSessionTranscriptOptions,
+  targetToolCallId: string
+): Promise<SessionReadToolCallResult> {
+  const root = path.resolve(opts.sessionsDir);
+  const requestedSessionId = opts.sessionId?.trim() ?? '';
+  const offset =
+    typeof opts.offset === 'number' && Number.isFinite(opts.offset)
+      ? Math.max(0, Math.floor(opts.offset))
+      : 0;
+  const maxOutputChars = Math.max(
+    1,
+    Math.min(
+      MAX_TOOL_OUTPUT_CHARS,
+      Math.floor(opts.maxTotalChars ?? DEFAULT_SESSION_READ_TOTAL_CHARS)
+    )
+  );
+  const maxArgsChars = Math.max(
+    1,
+    Math.min(
+      MAX_TOOL_CALL_ARGS_CHARS,
+      Math.floor(opts.maxTurnChars ?? DEFAULT_TOOL_CALL_ARGS_MAX_CHARS)
+    )
+  );
+
+  if (requestedSessionId) {
+    const matched = opts.allowedFiles.find((f) => f.sessionId === requestedSessionId);
+    if (!matched) {
+      return { found: false, sessionId: requestedSessionId, reason: 'session_deleted' };
+    }
+    const resolved = path.resolve(matched.filePath);
+    if (!resolved.startsWith(`${root}${path.sep}`)) {
+      return { found: false, sessionId: requestedSessionId, reason: 'session_deleted' };
+    }
+    let st: fs.Stats;
+    try {
+      st = fs.statSync(resolved);
+    } catch {
+      return { found: false, sessionId: requestedSessionId, reason: 'session_deleted' };
+    }
+    if (!st.isFile() || st.size === 0) {
+      return { found: false, sessionId: requestedSessionId, reason: 'empty_session' };
+    }
+    let rawMatch: RawToolCallMatch | null;
+    try {
+      rawMatch = await scanFileForToolCall(resolved, targetToolCallId);
+    } catch {
+      return { found: false, sessionId: requestedSessionId, reason: 'session_deleted' };
+    }
+    if (!rawMatch) {
+      return { found: false, sessionId: requestedSessionId, reason: 'tool_call_not_found' };
+    }
+    return {
+      found: true,
+      sessionId: matched.sessionId,
+      projectId: matched.projectId,
+      toolCall: formatToolCallDetail(rawMatch, offset, maxOutputChars, maxArgsChars),
+    };
+  }
+
+  // 未指定 sessionId 时仅在 allowedFiles（且位于 sessionsDir 内）里按 mtime 新→旧检索，严格守住空间与隐身隔离
+  const targets = resolveAllowedTargets(root, opts.allowedFiles, undefined);
+  const own = targets.findIndex((target) => target.sessionId === opts.preferSessionId);
+  if (own > 0) targets.unshift(...targets.splice(own, 1));
+  const budget = { ...DEFAULT_BUDGET, ...opts.budget };
+  const startedAt = Date.now();
+  let bytesRead = 0;
+  for (const target of targets) {
+    if (bytesRead > 0 && (bytesRead >= budget.maxBytes || Date.now() - startedAt >= budget.maxMs)) {
+      return { found: false, sessionId: '', reason: 'tool_call_not_found', truncated: true };
+    }
+    bytesRead += target.size;
+    try {
+      const rawMatch = await scanFileForToolCall(target.filePath, targetToolCallId);
+      if (rawMatch) {
+        return {
+          found: true,
+          sessionId: target.sessionId,
+          projectId: target.projectId,
+          toolCall: formatToolCallDetail(rawMatch, offset, maxOutputChars, maxArgsChars),
+        };
+      }
+    } catch {
+      // 单文件读取失败跳过，不泄露路径信息
+    }
+  }
+  return { found: false, sessionId: '', reason: 'tool_call_not_found' };
+}
+
 /**
  * L2 原始会话窗口展开（对齐 open/read 心智模型）：
  * - 严格按 allowedFiles + sessionsDir 校验空间权限与路径边界；
  * - 若会话已被用户删除或不在白名单，返回 `{ found: false, reason: 'session_deleted' }` 优雅降级；
+ * - 支持按 `toolCallId` 直接从 `.jsonl` 恢复清理/压缩前的原始工具调用与输出（带脱敏与偏移分页）；
+ * - 支持 `includeTools: true` 在分页窗口中附带工具调用摘要与工具结果；
  * - 自动剥离 `<long_term_memory>` 注入块并对单条/总返回字符做有界截断。
  */
+export function readSessionTranscriptWindow(
+  opts: ReadSessionTranscriptOptions & { toolCallId: string }
+): Promise<SessionReadToolCallResult>;
+export function readSessionTranscriptWindow(
+  opts: ReadSessionTranscriptOptions & { includeTools: true; toolCallId?: undefined }
+): Promise<SessionReadWindowWithToolsResult>;
+export function readSessionTranscriptWindow(
+  opts: ReadSessionTranscriptOptions & { toolCallId?: undefined; includeTools?: false }
+): Promise<SessionReadResult>;
+export function readSessionTranscriptWindow(
+  opts: ReadSessionTranscriptOptions
+): Promise<SessionTranscriptReadResult>;
 export async function readSessionTranscriptWindow(
   opts: ReadSessionTranscriptOptions
-): Promise<SessionReadResult> {
-  const sessionId = opts.sessionId.trim();
+): Promise<SessionTranscriptReadResult> {
+  const targetToolCallId = opts.toolCallId?.trim();
+  if (targetToolCallId) {
+    return readSessionToolCallById(opts, targetToolCallId);
+  }
+
+  const sessionId = opts.sessionId?.trim() ?? '';
+  if (!sessionId) {
+    return { found: false, sessionId: '', reason: 'session_deleted' };
+  }
   const root = path.resolve(opts.sessionsDir);
   const matched = opts.allowedFiles.find((f) => f.sessionId === sessionId);
   if (!matched) {
@@ -1693,6 +2224,115 @@ export async function readSessionTranscriptWindow(
   }
   if (!st.isFile() || st.size === 0) {
     return { found: false, sessionId, reason: 'empty_session' };
+  }
+
+  const maxTurnChars = opts.maxTurnChars ?? DEFAULT_SESSION_READ_TURN_CHARS;
+  const maxTotalChars = opts.maxTotalChars ?? DEFAULT_SESSION_READ_TOTAL_CHARS;
+
+  if (opts.includeTools) {
+    let entries: ParsedEntryWithTools[];
+    try {
+      entries = await loadEntriesWithToolsForRead(resolved);
+    } catch {
+      return { found: false, sessionId, reason: 'session_deleted' };
+    }
+    const totalTurns = entries.length;
+    if (totalTurns === 0) {
+      return { found: false, sessionId, reason: 'empty_session' };
+    }
+
+    let start = 0;
+    let end = totalTurns - 1;
+    const targetEntryId = opts.entryId?.trim();
+    if (targetEntryId) {
+      const idx = entries.findIndex((e) => e.entryId === targetEntryId);
+      if (idx < 0) {
+        return { found: false, sessionId, reason: 'entry_not_found' };
+      }
+      const radius = Math.max(
+        0,
+        Math.min(MAX_SESSION_READ_WINDOW, opts.window ?? DEFAULT_SESSION_READ_WINDOW)
+      );
+      start = Math.max(0, idx - radius);
+      end = Math.min(totalTurns - 1, idx + radius);
+    } else {
+      const limit = Math.max(
+        1,
+        Math.min(MAX_SESSION_READ_LIMIT, opts.limit ?? DEFAULT_SESSION_READ_LIMIT)
+      );
+      if (typeof opts.fromSeq === 'number' && Number.isFinite(opts.fromSeq)) {
+        start = Math.max(0, Math.min(totalTurns - 1, Math.floor(opts.fromSeq)));
+        end = Math.min(totalTurns - 1, start + limit - 1);
+      } else {
+        start = Math.max(0, totalTurns - limit);
+        end = totalTurns - 1;
+      }
+    }
+
+    const turns: SessionReadTurnWithTools[] = [];
+    let remainingChars = maxTotalChars;
+    let actualEnd = start - 1;
+
+    for (let i = start; i <= end; i++) {
+      if (remainingChars <= 0) break;
+      const e = entries[i];
+      const textBudget = Math.min(maxTurnChars, remainingChars);
+      const clipped = clipTurnText(e.text, textBudget);
+      remainingChars -= clipped.text.length;
+
+      let boundedToolCalls: SessionReadToolCallItem[] | undefined;
+      if (e.toolCalls && e.toolCalls.length > 0) {
+        boundedToolCalls = e.toolCalls.map((tc) => {
+          if (tc.arguments === undefined) return tc;
+          const argsBudget = Math.min(
+            DEFAULT_TOOL_CALL_SUMMARY_ARGS_MAX_CHARS,
+            maxTurnChars,
+            Math.max(0, remainingChars)
+          );
+          if (argsBudget <= 0) {
+            return {
+              toolCallId: tc.toolCallId,
+              toolName: tc.toolName,
+              argumentsTruncated: true,
+            };
+          }
+          const clippedArgs = clipTurnText(tc.arguments, argsBudget);
+          remainingChars -= clippedArgs.text.length;
+          return {
+            toolCallId: tc.toolCallId,
+            toolName: tc.toolName,
+            arguments: clippedArgs.text,
+            ...(clippedArgs.truncated ? { argumentsTruncated: true } : {}),
+          };
+        });
+      }
+
+      turns.push({
+        seq: i,
+        role: e.role,
+        text: clipped.text,
+        ...(e.entryId ? { entryId: e.entryId } : {}),
+        ...(e.timestamp ? { timestamp: e.timestamp } : {}),
+        ...(clipped.truncated ? { truncated: true } : {}),
+        ...(boundedToolCalls ? { toolCalls: boundedToolCalls } : {}),
+        ...(e.toolCallId ? { toolCallId: e.toolCallId } : {}),
+        ...(e.toolName ? { toolName: e.toolName } : {}),
+        ...(e.isError ? { isError: true } : {}),
+      });
+      actualEnd = i;
+    }
+
+    return {
+      found: true,
+      sessionId,
+      projectId: matched.projectId,
+      totalTurns,
+      fromSeq: start,
+      toSeq: Math.max(start, actualEnd),
+      hasMoreBefore: start > 0,
+      hasMoreAfter: actualEnd < totalTurns - 1,
+      turns,
+    };
   }
 
   let entries: CachedMessageEntry[];
@@ -1713,9 +2353,6 @@ export async function readSessionTranscriptWindow(
   if (totalTurns === 0) {
     return { found: false, sessionId, reason: 'empty_session' };
   }
-
-  const maxTurnChars = opts.maxTurnChars ?? DEFAULT_SESSION_READ_TURN_CHARS;
-  const maxTotalChars = opts.maxTotalChars ?? DEFAULT_SESSION_READ_TOTAL_CHARS;
 
   let start = 0;
   let end = totalTurns - 1;
