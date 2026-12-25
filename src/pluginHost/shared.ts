@@ -97,7 +97,8 @@ export function captureSharedConsole(
 
 interface SlotHandle {
   readonly pluginId: string;
-  readonly generationId: string;
+  /** 已崩溃、正在收尾：还能收到宿主应答，但日志与异常不再算作活跃实例的 */
+  readonly crashing: boolean;
   deliver(frame: MainToPluginHost): void;
   crash(message: string): void;
   done: Promise<void>;
@@ -125,11 +126,14 @@ export function runSharedPluginHost(
 ): SharedPluginHostControl {
   installChildProcessHooks();
   beginChildTracking();
-  setChildTrackingScopeResolver(() => scope.getStore());
 
   const slots = new Map<string, SlotHandle>();
-  const activeGenerations = new Map<string, SlotHandle>();
-  const pendingCleanup = new Set<Promise<void>>();
+  /** 尚未发出 exited 的世代，含正在收尾的 */
+  const generations = new Map<string, SlotHandle>();
+  setChildTrackingScopeResolver(
+    () => scope.getStore(),
+    (key) => generations.has(key)
+  );
   let nextGeneration = 0;
   let hostShuttingDown = false;
 
@@ -143,14 +147,11 @@ export function runSharedPluginHost(
     });
     let crashing = false;
     let exited = false;
-    const detachRoutes = () => {
-      if (slots.get(pluginId) === slot) slots.delete(pluginId);
-      activeGenerations.delete(generationId);
-    };
     const finish = (unexpected: boolean) => {
       if (exited) return;
       exited = true;
-      detachRoutes();
+      if (slots.get(pluginId) === slot) slots.delete(pluginId);
+      generations.delete(generationId);
       transport.send({
         t: 'mux',
         pluginId,
@@ -160,25 +161,20 @@ export function runSharedPluginHost(
     };
     const slot: SlotHandle = {
       pluginId,
-      generationId,
+      get crashing() {
+        return crashing;
+      },
       deliver: (frame) => {
-        if (!exited && !crashing) messageHandler?.(frame);
+        if (!exited) messageHandler?.(frame);
       },
       crash: (message) => {
         if (exited || crashing) return;
         crashing = true;
-        detachRoutes();
         transport.send({ t: 'mux', pluginId, frame: { t: 'log', level: 'error', message } });
-        const cleanup = (async () => {
-          try {
-            await hostCtrl.runDeactivate(CRASH_DEACTIVATE_MS);
-          } finally {
-            killTrackedChildrenFor(generationId);
-            finish(true);
-          }
-        })();
-        pendingCleanup.add(cleanup);
-        void cleanup.finally(() => pendingCleanup.delete(cleanup));
+        void hostCtrl.runDeactivate(CRASH_DEACTIVATE_MS).finally(() => {
+          killTrackedChildrenFor(generationId);
+          finish(true);
+        });
       },
       done,
     };
@@ -195,7 +191,7 @@ export function runSharedPluginHost(
       },
     };
     slots.set(pluginId, slot);
-    activeGenerations.set(generationId, slot);
+    generations.set(generationId, slot);
     hostCtrl = runPluginHost(slotTransport, {
       shared: true,
       runInScope: (fn) => scope.run(generationId, fn),
@@ -207,10 +203,10 @@ export function runSharedPluginHost(
   const shutdownHost = async (): Promise<void> => {
     if (hostShuttingDown) return;
     hostShuttingDown = true;
-    const active = [...slots.values()];
-    for (const slot of active) slot.deliver({ t: 'shutdown' });
+    const remaining = [...generations.values()];
+    for (const slot of remaining) slot.deliver({ t: 'shutdown' });
     await Promise.race([
-      Promise.allSettled([...active.map((slot) => slot.done), ...pendingCleanup]),
+      Promise.all(remaining.map((slot) => slot.done)),
       new Promise<void>((resolve) => setTimeout(resolve, HOST_SHUTDOWN_MS)),
     ]);
     killTrackedChildren();
@@ -242,14 +238,17 @@ export function runSharedPluginHost(
     slots.get(pluginId)?.deliver(frame);
   });
 
-  const isGenerationActive = (scopeKey: string): boolean => activeGenerations.has(scopeKey);
+  const activeSlot = (scopeKey: string): SlotHandle | undefined => {
+    const slot = generations.get(scopeKey);
+    return slot?.crashing ? undefined : slot;
+  };
 
   return {
     failCurrentSlot: (error) => {
       const scopeKey = scope.getStore();
       if (!scopeKey) return false;
       const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
-      const slot = activeGenerations.get(scopeKey);
+      const slot = activeSlot(scopeKey);
       if (slot) slot.crash(message);
       // 已退出或正在收尾的旧世代遗留异常：不打扰活跃新实例，改记宿主日志并带插件 id
       else
@@ -266,7 +265,7 @@ export function runSharedPluginHost(
         transport.send({ t: 'host-log', level, message });
         return;
       }
-      const slot = activeGenerations.get(scopeKey);
+      const slot = activeSlot(scopeKey);
       if (slot)
         transport.send({ t: 'mux', pluginId: slot.pluginId, frame: { t: 'log', level, message } });
       else
@@ -276,6 +275,6 @@ export function runSharedPluginHost(
           message: `${pluginIdFromScope(scopeKey)}: ${message}`,
         });
     },
-    isGenerationActive,
+    isGenerationActive: (scopeKey) => activeSlot(scopeKey) !== undefined,
   };
 }

@@ -810,12 +810,15 @@ export function runPluginHost(
         activate?: (api: unknown) => unknown;
         deactivate?: () => unknown;
       };
+      // 加载期间已停止或崩溃：不再执行插件代码，免得留下没人收尾的实例
+      if (shuttingDown) return;
       if (typeof mod.activate !== 'function') throw new Error('插件 main 未导出 activate');
       if (typeof mod.deactivate === 'function') deactivate = () => mod.deactivate?.();
       await inScope(() => mod.activate?.(enso(message.pluginId, message.dataDir)));
       const settled = await Promise.allSettled(pendingRegs);
       const failed = settled.find((item) => item.status === 'rejected');
       if (failed?.status === 'rejected') throw failed.reason;
+      if (shuttingDown) return;
       transport.send({
         t: 'ready',
         registered: {

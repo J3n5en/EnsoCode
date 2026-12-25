@@ -429,6 +429,21 @@ describe('SharedPluginHost', () => {
       expect(exits).toEqual([true]);
     });
 
+    it('加载期间被主动停掉时 ready 以已退出结束，不算加载失败', async () => {
+      const { worker, slot, exits, routes } = setup();
+      const outcome = slot.ready().then(
+        () => 'ready',
+        (error: { code?: string }) => error.code
+      );
+      await vi.waitFor(() => expect(routes()).toHaveLength(1));
+      slot.stop();
+      worker.reply({ t: 'mux', pluginId: routes()[0]!, frame: { t: 'exited' } });
+
+      const timeout = new Promise((r) => setTimeout(() => r('hung'), 200));
+      expect(await Promise.race([outcome, timeout])).toBe('PLUGIN_EXITED');
+      expect(exits).toEqual([false]);
+    });
+
     it('停止超时后重启，旧世代迟到的 exited 不会停掉新实例', async () => {
       vi.useFakeTimers();
       const { worker, slot, exits, start } = setup({ idleMs: 100 });
