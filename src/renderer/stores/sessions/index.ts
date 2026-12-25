@@ -124,6 +124,7 @@ import {
 import {
   bodyLastActiveAt,
   btwHotSessionIds,
+  canRetryHistoryLoad,
   chatTimelineActivity,
   evictColdMessages,
   evictStampedColdMessages,
@@ -2099,11 +2100,20 @@ export const useSessionsStore = create<SessionsState>()(
             currentConversation.status === 'running' &&
             (Boolean(event.ended) || event.output.trim() !== '') &&
             now - (currentConversation.lastOutputAt ?? 0) >= COLD_HEARTBEAT_INTERVAL_MS;
-          if (heartbeat || advance || toolHeartbeat || toolDeadline !== undefined) {
+          const clearAttempted =
+            event.type === 'message-upsert' && canRetryHistoryLoad(currentConversation);
+          if (
+            heartbeat ||
+            advance ||
+            toolHeartbeat ||
+            toolDeadline !== undefined ||
+            clearAttempted
+          ) {
             set((state) =>
               patch(state, id, {
                 ...(heartbeat || toolHeartbeat ? { lastOutputAt: now } : {}),
                 ...(advance ? { lastActiveAt: activeAt } : {}),
+                ...(clearAttempted ? { historyLoadAttempted: undefined } : {}),
                 ...(toolDeadline !== undefined && toolCallId !== undefined
                   ? {
                       toolDeadlineAt: {
@@ -2200,6 +2210,10 @@ export const useSessionsStore = create<SessionsState>()(
                   started: true,
                   sessionFile: event.sessionFile,
                   lastModelId: event.model.modelId,
+                  ...(canRetryHistoryLoad(conversation) &&
+                  event.sessionFile !== conversation.sessionFile
+                    ? { historyLoadAttempted: undefined }
+                    : {}),
                 }
               : {}),
             ...(event.type === 'session-rotated'
@@ -2208,6 +2222,10 @@ export const useSessionsStore = create<SessionsState>()(
                   compaction: undefined,
                   compactionNoticeAt: undefined,
                   occupancy: undefined,
+                  ...(canRetryHistoryLoad(conversation) &&
+                  event.sessionFile !== conversation.sessionFile
+                    ? { historyLoadAttempted: undefined }
+                    : {}),
                 }
               : {}),
             ...(event.type === 'child-ready'
@@ -5727,6 +5745,23 @@ useSessionsStore.subscribe((state) => {
   // 没盖过章的不在这次清：同一次 set 可能刚写入，留给定时全量清。
   sweepExpiredStamps(state);
   armColdEvictTimer();
+});
+
+/**
+ * 开在屏幕上的会话被清掉 historyLoadAttempted 后不会再有「打开」动作来触发重读，时间线会一直显示
+ * 「正在读取历史…」。这里补读一次；两条读路径各自去重，与切换触发器撞上也不会重复发读。
+ */
+useSessionsStore.subscribe((state, previous) => {
+  const reread = (id: string) => {
+    const conversation = state.conversations[id];
+    if (!conversation || conversation.historyLoadAttempted) return;
+    if (!previous.conversations[id]?.historyLoadAttempted) return;
+    if (conversation.parentId) loadViewedChildHistory(id);
+    else hydrateViewedOnTransition(id, conversation);
+  };
+  const viewed = viewedFromState(state);
+  if (viewed) reread(viewed);
+  for (const id of peekedIds.keys()) reread(id);
 });
 
 /**
