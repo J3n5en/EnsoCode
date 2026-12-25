@@ -180,6 +180,7 @@ describe('project authority IPC', () => {
     const userData = mkdtempSync(join(tmpdir(), 'enso-project-remove-'));
     const previousUserData = mocks.userData;
     mocks.userData = userData;
+    mocks.statSync.mockReturnValue({ isDirectory: () => true, size: 0 });
     try {
       const projectId = '11111111-1111-4111-8111-111111111111';
       mocks.projection.mockReturnValue({
