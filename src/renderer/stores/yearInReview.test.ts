@@ -155,6 +155,16 @@ describe('generation failures reach the user', () => {
       { code: 'model-error', message: 'ipc down' },
     ],
     ['cancelled', async () => ({ ok: false, code: 'aborted', error: 'aborted' }), null],
+    [
+      'model timeout',
+      async () => ({ ok: false, code: 'model-timeout', error: 'timed out' }),
+      { code: 'model-timeout', message: 'timed out' },
+    ],
+    [
+      'empty model output',
+      async () => ({ ok: false, code: 'empty-output', error: 'empty completion' }),
+      { code: 'empty-output', message: 'empty completion' },
+    ],
   ])('%s', async (_name, generate, expected) => {
     useYearInReviewStore.setState(baseState({ open: true }));
     stub(generate);

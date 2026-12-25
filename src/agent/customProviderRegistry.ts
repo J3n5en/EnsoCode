@@ -296,7 +296,8 @@ function definitionFor(
   const compat = resolveCustomModelCompat(
     api,
     piBaseUrl,
-    selectCatalogEntryForCompat(catalogModels, api, piBaseUrl, entry.id)
+    selectCatalogEntryForCompat(catalogModels, api, piBaseUrl, entry.id),
+    resolved.thinkingLevelMap?.off !== null
   );
   return {
     id: entry.id,

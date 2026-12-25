@@ -8374,13 +8374,37 @@ export class SessionSupervisor {
         const controller = new AbortController();
         const onAbort = () => controller.abort();
         userAbort.signal.addEventListener('abort', onAbort);
+        let idleTimedOut = false;
         const timer = setTimeout(() => controller.abort(), command.timeoutMs);
+        const idleTimeoutMs = command.idleTimeoutMs;
+        let idleTimer: ReturnType<typeof setTimeout> | undefined;
+        const resetIdle = () => {
+          if (!idleTimeoutMs) return;
+          if (idleTimer) clearTimeout(idleTimer);
+          idleTimer = setTimeout(() => {
+            idleTimedOut = true;
+            controller.abort();
+          }, idleTimeoutMs);
+        };
+        const timeoutFailure = () =>
+          idleTimedOut
+            ? `${label}: timed out after ${Math.round((idleTimeoutMs ?? 0) / 1000)}s without a provider response`
+            : `${label}: timed out after ${Math.round(command.timeoutMs / 1000)}s`;
         try {
           const resolved = await resolveBaseModelOrRefresh(runtime, candidate);
-          // 没显式给档位（或给的是 off）时按模型推理配置补：off 会让强制推理的模型断流
+          // 默认 auto：没显式给档位或给的是 off 时按模型推理配置补（Responses 下 off 会让强制推理的模型断流）。
+          // reasoningMode=explicit 时尊重调用方显式 off；目录标明关不掉思考的模型才保留档位。
           const requested = command.reasoning;
+          const canDisableThinking = resolved.thinkingLevelMap?.off !== null;
+          const explicitOff = command.reasoningMode === 'explicit' && requested === 'off';
           const reasoning =
-            requested && requested !== 'off' ? requested : auxiliaryReasoning(candidate);
+            requested && requested !== 'off'
+              ? requested
+              : !explicitOff
+                ? auxiliaryReasoning(candidate)
+                : canDisableThinking
+                  ? undefined
+                  : (candidate.thinkingLevel ?? 'medium');
           const model = reasoning ? withAuxiliaryAdaptiveThinking(resolved) : resolved;
           // 探测只判连通，截断也算通，不为它放大预算
           const maxTokens =
@@ -8425,7 +8449,9 @@ export class SessionSupervisor {
             ...(reasoning ? { reasoning } : {}),
             ...(command.sessionId ? { sessionId: command.sessionId } : {}),
             ...(command.cacheRetention ? { cacheRetention: command.cacheRetention } : {}),
+            ...(idleTimeoutMs ? { onProviderStreamEvent: resetIdle } : {}),
           };
+          resetIdle();
           const message = command.stream
             ? await this.readSimpleStream(
                 runtime,
@@ -8435,12 +8461,13 @@ export class SessionSupervisor {
                 command.requestId,
                 () => {
                   streamed = true;
-                }
+                },
+                idleTimeoutMs ? resetIdle : undefined
               )
             : await runtime.completeSimple(model, context, options);
           if (message.stopReason === 'aborted') {
             if (userAbort.signal.aborted) break;
-            failures.push(`${label}: timed out after ${Math.round(command.timeoutMs / 1000)}s`);
+            failures.push(controller.signal.aborted ? timeoutFailure() : `${label}: aborted`);
             continue;
           }
           if (message.stopReason === 'error') {
@@ -8469,7 +8496,20 @@ export class SessionSupervisor {
               this.options.emit({ type: 'text-completed', requestId: command.requestId, text });
               return;
             }
-            failures.push(`${label}: empty completion`);
+            const thinkingChars = message.content.reduce((sum, part) => {
+              if (part.type !== 'thinking') return sum;
+              const value =
+                (part as { thinking?: unknown; text?: unknown }).thinking ??
+                (part as { text?: unknown }).text;
+              return sum + (typeof value === 'string' ? value.length : 0);
+            }, 0);
+            const detail = [
+              message.stopReason ? `stop=${message.stopReason}` : '',
+              thinkingChars > 0 ? `thinking=${thinkingChars} chars` : '',
+            ]
+              .filter(Boolean)
+              .join(', ');
+            failures.push(`${label}: empty completion${detail ? ` (${detail})` : ''}`);
             continue;
           }
           this.recordAuxiliaryUsage(message, {
@@ -8482,10 +8522,14 @@ export class SessionSupervisor {
           this.options.emit({ type: 'text-completed', requestId: command.requestId, text });
           return;
         } catch (error) {
-          failures.push(`${label}: ${toErrorMessage(error)}`);
+          if (userAbort.signal.aborted) break;
+          failures.push(
+            controller.signal.aborted ? timeoutFailure() : `${label}: ${toErrorMessage(error)}`
+          );
         } finally {
           userAbort.signal.removeEventListener('abort', onAbort);
           clearTimeout(timer);
+          if (idleTimer) clearTimeout(idleTimer);
         }
       }
       if (userAbort.signal.aborted) {
@@ -8583,12 +8627,15 @@ export class SessionSupervisor {
       reasoning?: ThinkingLevel;
       sessionId?: string;
       cacheRetention?: 'none' | 'short' | 'long';
+      onProviderStreamEvent?: () => void;
     },
     requestId: string,
-    markStreamed: () => void
+    markStreamed: () => void,
+    onActivity?: () => void
   ) {
     const stream = runtime.streamSimple(model, context, options);
     for await (const event of stream) {
+      onActivity?.();
       if (options.signal.aborted) break;
       if (!event || typeof event !== 'object') continue;
       const type = (event as { type?: unknown }).type;

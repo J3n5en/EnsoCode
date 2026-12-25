@@ -2974,9 +2974,12 @@ export function completeText(input: {
   cacheRetention?: 'none' | 'short' | 'long';
   candidates: SpawnModelConfig[];
   timeoutMs: number;
+  /** 流式响应空闲超时（毫秒）；未给时只受每候选 timeoutMs 总上限约束 */
+  idleTimeoutMs?: number;
   maxTokens?: number;
   stream?: boolean;
   reasoning?: ThinkingLevel | 'off';
+  reasoningMode?: 'auto' | 'explicit';
   /** 连通性探测：模型已响应但正文为空（被预算截断 / 只输出思考）也算完成 */
   probe?: boolean;
   /** 流式进度：每次给到目前为止的全文；换候选重来时为空串。给了就自动走流式 */
@@ -2998,13 +3001,14 @@ export function completeText(input: {
       signal?.removeEventListener('abort', onAbort);
       fn();
     };
-    // 每个候选各自 timeoutMs，整体再留一点余量做兑底
+    // 每个候选各自受 timeoutMs 总上限与 idleTimeoutMs 空闲上限约束，整体再留一点余量做兜底
+    const perCandidateMs = Math.max(rest.timeoutMs, input.idleTimeoutMs ?? 0);
     const timer = setTimeout(
       () => {
         pendingCompletions.delete(requestId);
         finish(() => reject(new Error('completion timed out')));
       },
-      rest.timeoutMs * rest.candidates.length + 5_000
+      perCandidateMs * rest.candidates.length + 5_000
     );
     const onAbort = () => {
       if (!pendingCompletions.delete(requestId)) return;

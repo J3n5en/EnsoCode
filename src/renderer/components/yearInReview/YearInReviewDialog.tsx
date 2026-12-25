@@ -372,7 +372,15 @@ export function YearInReviewDialog() {
                           ? t(
                               'The model did not return a usable story. Try again, pick another model, or view stats only.'
                             )
-                          : generationError.message}
+                          : generationError.code === 'model-timeout'
+                            ? t(
+                                'The model timed out before finishing the story. Try again or pick another model.'
+                              )
+                            : generationError.code === 'empty-output'
+                              ? t(
+                                  'The model returned no story text. Try again or pick another model.'
+                                )
+                              : generationError.message}
                       </p>
                     </div>
                   )}

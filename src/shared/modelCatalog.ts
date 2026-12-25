@@ -303,8 +303,10 @@ function resolveThinkingLevelMap(
   source: CustomModelResolveSource;
 } {
   if (picked.thinkingLevel) {
+    const cap = thinkingLevelMapForCap(picked.thinkingLevel);
     return {
-      value: thinkingLevelMapForCap(picked.thinkingLevel),
+      // 最高档只限制上限，不改变模型「关不掉思考」这件事
+      value: catalog?.thinkingLevelMap?.off === null ? { ...cap, off: null } : cap,
       source: 'override',
     };
   }
