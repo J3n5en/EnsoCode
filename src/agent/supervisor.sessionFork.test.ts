@@ -1,8 +1,12 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
-import type { AgentWorkerEvent } from '@shared/types/agent';
+import {
+  type AgentWorkerEvent,
+  parseAgentWorkerEvent,
+  type SessionIdentity,
+} from '@shared/types/agent';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 type BranchEntry = {
@@ -142,6 +146,7 @@ const toolResult = (toolCallId: string) => ({
 });
 
 type Managed = {
+  identity: SessionIdentity;
   status: string;
   childIdentity?: unknown;
   session: { sessionManager: unknown };
@@ -239,11 +244,10 @@ describe('运行中从已完成轮次分叉', () => {
     });
     supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/workspace', model });
     await waitFor(events, 'parent-ready');
-    const managed = (supervisor as unknown as { sessions: Map<string, Managed> }).sessions.get(
-      parent.sessionId
-    );
+    const { sessions } = supervisor as unknown as { sessions: Map<string, Managed> };
+    const managed = sessions.get(parent.sessionId);
     if (!managed) throw new Error('missing parent');
-    return { events, supervisor, managed };
+    return { events, supervisor, managed, sessions };
   }
 
   async function forkFrom(
@@ -354,6 +358,92 @@ describe('运行中从已完成轮次分叉', () => {
       const failed = await forkFrom(ctx, { turnIndexFromEnd: 0 });
       expect(failed).toMatchObject({ error: 'source-not-idle' });
       expect(failed.sessionFile).toBeUndefined();
+    } finally {
+      await ctx.supervisor.shutdown();
+    }
+  });
+
+  it('源会话已不在 worker 时回带 error 的 fork-done', async () => {
+    const ctx = await spawnParent();
+    try {
+      ctx.supervisor.handleCommand({ type: 'release-parent', identity: parent });
+      await waitFor(ctx.events, 'parent-ended');
+      const done = await forkFrom(ctx, { turnIndexFromEnd: 0 });
+      expect(done).toMatchObject({ identity: parent, targetConversationId });
+      expect(done.error).toEqual(expect.any(String));
+      expect(done.sessionFile).toBeUndefined();
+      expect(parseAgentWorkerEvent(done)).not.toBeNull();
+    } finally {
+      await ctx.supervisor.shutdown();
+    }
+  });
+
+  it('源会话已换代时按命令里的旧 generation 回 error，不动新一代会话', async () => {
+    const ctx = await spawnParent();
+    try {
+      const next = { ...parent, generation: '33333333-3333-4333-8333-333333333333' };
+      ctx.managed.identity = next;
+      const done = await forkFrom(ctx, { turnIndexFromEnd: 0 });
+      expect(done.identity).toEqual(parent);
+      expect(done.error).toEqual(expect.any(String));
+      expect(done.sessionFile).toBeUndefined();
+      expect(ctx.managed.identity).toEqual(next);
+      expect(ctx.managed.status).toBe('idle');
+    } finally {
+      await ctx.supervisor.shutdown();
+    }
+  });
+
+  it('写分支文件抛错时回带 error 的 fork-done，源会话不被标 failed', async () => {
+    const ctx = await spawnParent();
+    try {
+      const manager = persisted([user('earlier'), assistant('done')]);
+      const file = manager.getSessionFile() as string;
+      rmSync(file);
+      mkdirSync(file);
+      ctx.managed.session.sessionManager = manager;
+      const done = await forkFrom(ctx, { turnIndexFromEnd: 0 });
+      expect(done).toMatchObject({ identity: parent, targetConversationId });
+      expect(done.error).toEqual(expect.any(String));
+      expect(done.sessionFile).toBeUndefined();
+      expect(parseAgentWorkerEvent(done)).not.toBeNull();
+      expect(ctx.managed.status).toBe('idle');
+
+      ctx.events.length = 0;
+      ctx.managed.session.sessionManager = persisted([user('earlier'), assistant('done')]);
+      const retried = await forkFrom(ctx, { turnIndexFromEnd: 0 });
+      expect(retried.error).toBeUndefined();
+      expect(retried.sessionFile).toEqual(expect.any(String));
+    } finally {
+      await ctx.supervisor.shutdown();
+    }
+  });
+
+  it('工作区锁期间延后的 fork，解锁时源会话已不在也回带 error 的 fork-done', async () => {
+    const ctx = await spawnParent();
+    try {
+      const lock = { requestId: 'lock-1', conversationIds: [parent.sessionId] };
+      for (let i = 0; i < 5; i++) await settle();
+      ctx.supervisor.handleCommand({ type: 'lock-workspace', ...lock });
+      expect(ctx.events).toContainEqual(
+        expect.objectContaining({ type: 'workspace-lock-result', ok: true })
+      );
+      ctx.supervisor.handleCommand({
+        type: 'fork',
+        identity: parent,
+        targetConversationId,
+        turnIndexFromEnd: 0,
+      });
+      ctx.sessions.delete(parent.sessionId);
+      ctx.supervisor.handleCommand({ type: 'unlock-workspace', ...lock });
+      await waitFor(ctx.events, 'fork-done');
+      expect(ctx.events.filter((event) => event.type === 'fork-done')).toEqual([
+        expect.objectContaining({
+          identity: parent,
+          targetConversationId,
+          error: expect.any(String),
+        }),
+      ]);
     } finally {
       await ctx.supervisor.shutdown();
     }

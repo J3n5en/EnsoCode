@@ -2429,7 +2429,14 @@ export class SessionSupervisor {
           : command.identity;
     const scopeId =
       command.type === 'spawn-child' ? command.identity.parent.sessionId : identity.sessionId;
-    if (this.workspaceSwitch.defer(scopeId, () => this.handleCommand(command))) return;
+    const deferred = this.workspaceSwitch.defer(
+      scopeId,
+      () => this.handleCommand(command),
+      () => {
+        if (command.type === 'fork') this.rejectFork(command, STALE_SESSION_ERROR);
+      }
+    );
+    if (deferred) return;
     const touched = this.sessions.get(identity.sessionId);
     if (touched) touched.lastActivityAt = Date.now();
     // abort 必须旁路串行门：它要打断的正是占着门的那一轮，排队等于永远等不到
@@ -2500,6 +2507,12 @@ export class SessionSupervisor {
           console.error(`[${command.type}] failed:`, message);
           return;
         }
+        if (command.type === 'fork') {
+          // 分叉写的是副本，失败不影响源会话，不能把它标成 failed
+          console.error('[fork] failed:', message);
+          this.rejectFork(command, message);
+          return;
+        }
         const managed = this.sessions.get(identity.sessionId);
         if (!managed || !isSameGeneration(managed.identity, identity)) {
           // 会话已不在 worker（驱逐 / 释放 / 换代）而 renderer 仍认为 started：静默丢弃会让
@@ -2534,6 +2547,18 @@ export class SessionSupervisor {
         managed.status = 'failed';
         this.emitStatus(managed, message);
       });
+  }
+
+  /** Main 的分叉占位只等 fork-done 才清，执行不了也必须回；identity 用命令自带的，占位按它对应 */
+  private rejectFork(command: Extract<AgentCommand, { type: 'fork' }>, error: string): void {
+    const managed = this.sessions.get(command.identity.sessionId);
+    this.options.emit({
+      type: 'fork-done',
+      identity: command.identity,
+      seq: managed && isSameGeneration(managed.identity, command.identity) ? ++managed.seq : 0,
+      targetConversationId: command.targetConversationId,
+      error,
+    });
   }
 
   private async execute(

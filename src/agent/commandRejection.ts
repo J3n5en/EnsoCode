@@ -1,3 +1,4 @@
+import { isUuid } from '@shared/builtinAgents';
 import {
   type AgentWorkerEvent,
   parseChildSessionIdentity,
@@ -13,7 +14,7 @@ const CHILD_TYPES = new Set(['spawn-child', 'prompt', 'steer', 'retry']);
  */
 export function rejectUnparsableCommand(data: unknown): AgentWorkerEvent | null {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
-  const { type, identity, instanceId } = data as Record<string, unknown>;
+  const { type, identity, instanceId, targetConversationId } = data as Record<string, unknown>;
   if (typeof type !== 'string') return null;
   const reason = `invalid ${type} command: rejected by worker contract`;
   const child = parseChildSessionIdentity(identity);
@@ -23,6 +24,8 @@ export function rejectUnparsableCommand(data: unknown): AgentWorkerEvent | null 
       : null;
   }
   const parent = parseSessionIdentity(identity);
+  if (parent && type === 'fork' && isUuid(targetConversationId))
+    return { type: 'fork-done', identity: parent, seq: 0, targetConversationId, error: reason };
   if (!parent || !PARENT_TYPES.has(type)) return null;
   return {
     type: 'parent-rejected',
