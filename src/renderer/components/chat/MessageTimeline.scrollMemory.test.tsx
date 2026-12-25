@@ -54,6 +54,7 @@ let scrollTops = new WeakMap<Element, number>();
 let roots: { root: Root; container: HTMLElement }[] = [];
 let rafId = 0;
 let rafQueue = new Map<number, FrameRequestCallback>();
+let resizeContent: () => void = () => {};
 
 async function runFrame() {
   const pending = [...rafQueue.values()];
@@ -143,6 +144,9 @@ beforeEach(() => {
   vi.stubGlobal(
     'ResizeObserver',
     class {
+      constructor(callback: () => void) {
+        resizeContent = callback;
+      }
       observe() {}
       disconnect() {}
     }
@@ -343,6 +347,31 @@ describe('MessageTimeline 会话滚动位置记忆（全量渲染）', () => {
     expect(again.scroller.scrollTop).toBe(300);
   });
 
+  it('离开期间内容变短、旧位置已在底部之外时，切回后贴底并继续跟随', async () => {
+    const props = {
+      busy: false,
+      running: false,
+      emptyTitle: 'Project',
+      virtualize: false,
+      conversationId: 'shrunk',
+    };
+    const first = await mountTimeline({ ...props, items: makeItems() });
+    if (!first.scroller) throw new Error('Missing scroller');
+    await swipeUp(first.scroller, 900);
+    await unmountTimeline(first);
+
+    // 锚点行 u3 被折叠掉，总高只剩 1000
+    geometry.scrollHeight = 1000;
+    const second = await mountTimeline({ ...props, items: makeItems(['u1', 'u2']) });
+    if (!second.scroller) throw new Error('Missing scroller');
+    expect(second.scroller.scrollTop).toBe(500);
+    expect(bottomButton(second.container)).toBeUndefined();
+
+    geometry.scrollHeight = 1600;
+    await act(async () => resizeContent());
+    expect(second.scroller.scrollTop).toBe(1100);
+  });
+
   it('StrictMode 下切回仍恢复非底部位置', async () => {
     const items = makeItems();
     const first = await mountTimeline({
@@ -451,6 +480,80 @@ describe('MessageTimeline 主会话 ↔ 子代理 tab 切换', () => {
 });
 
 describe('MessageTimeline 会话滚动位置记忆（虚拟化）', () => {
+  const props = (conversationId: string) => ({
+    items: makeItems(),
+    busy: false,
+    running: false,
+    emptyTitle: 'Project',
+    conversationId,
+  });
+  const anchorAt500 = { index: 1, align: 'start', offset: 100 };
+
+  const virtuoso = () => {
+    if (!virtuosoProps) throw new Error('Virtuoso not rendered');
+    return virtuosoProps;
+  };
+
+  async function attachVirtualScroller() {
+    const scroller = window.document.createElement('div') as unknown as HTMLElement;
+    scroller.classList.add('overflow-y-auto');
+    for (const key of ['u1', 'u2', 'u3']) {
+      const row = window.document.createElement('div');
+      row.setAttribute('data-nav-key', key);
+      scroller.appendChild(row);
+    }
+    await act(async () => virtuoso().scrollerRef(scroller));
+    return scroller;
+  }
+
+  /** 打开会话、上滚到 500 再切走 */
+  async function leaveAt500(conversationId: string) {
+    const entry = await mountTimeline(props(conversationId));
+    const scroller = await attachVirtualScroller();
+    scroller.scrollTop = 500;
+    await fire(entry.container.firstElementChild as Element, 'wheel');
+    await act(async () => virtuoso().atBottomStateChange(false));
+    await unmountTimeline(entry);
+  }
+
+  // 少量长消息：行高未测完时按估算高度算，整段装得进视口，Virtuoso 会先报一次贴底
+  it('切回后列表测高期间误报贴底，不会把用户拉回底部', async () => {
+    await leaveAt500('v-estimate');
+    const second = await mountTimeline(props('v-estimate'));
+    const scroller = await attachVirtualScroller();
+    await act(async () => virtuoso().atBottomStateChange(true));
+    scroller.scrollTop = 500;
+    await act(async () => virtuoso().atBottomStateChange(false));
+    await runFrame();
+    expect(scroller.scrollTop).toBe(500);
+    expect(bottomButton(second.container)).toBeDefined();
+  });
+
+  it('切回后还没定位完就又切走，不丢原来的位置', async () => {
+    await leaveAt500('v-quick');
+    const passing = await mountTimeline(props('v-quick'));
+    await attachVirtualScroller();
+    await unmountTimeline(passing);
+
+    await mountTimeline(props('v-quick'));
+    expect(virtuoso().initialTopMostItemIndex).toEqual(anchorAt500);
+  });
+
+  it('切回定位完成后确实停在底部时，收起回到底部按钮并恢复跟随', async () => {
+    await leaveAt500('v-now-bottom');
+    const second = await mountTimeline(props('v-now-bottom'));
+    const scroller = await attachVirtualScroller();
+    geometry.scrollHeight = 1000;
+    scroller.scrollTop = 500;
+    await act(async () => virtuoso().atBottomStateChange(true));
+    await act(async () => vi.advanceTimersByTime(1500));
+    expect(bottomButton(second.container)).toBeUndefined();
+
+    geometry.scrollHeight = 1600;
+    await act(async () => virtuoso().atBottomStateChange(false));
+    expect(scroller.scrollTop).toBe(1100);
+  });
+
   it('切回非底部会话时用锚点作为初始定位，而不是 LAST', async () => {
     const items = makeItems();
     const first = await mountTimeline({
