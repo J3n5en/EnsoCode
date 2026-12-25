@@ -2612,7 +2612,9 @@ export class ExtensionPluginService {
     } catch (error) {
       return {
         ok: false as const,
-        error: `插件加载失败：${error instanceof Error ? error.message : String(error)}`,
+        error: redactSecrets(
+          `插件加载失败：${error instanceof Error ? error.message : String(error)}`
+        ),
       };
     } finally {
       this.trialCounts.delete(manifest.id);
