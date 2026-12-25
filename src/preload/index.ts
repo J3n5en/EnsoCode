@@ -22,8 +22,11 @@ import type {
 import type { AgentTypeRegistrySnapshot } from '@shared/builtinAgents';
 import type { CaCertStatus } from '@shared/caCert';
 import type {
+  RemoteScreenAppListResult,
   RemoteScreenClipboardReadResult,
   RemoteScreenEvent,
+  RemoteScreenFitWindowOptions,
+  RemoteScreenFitWindowResult,
   RemoteScreenFrame,
   RemoteScreenInputCommand,
   RemoteScreenQualityOptions,
@@ -2660,6 +2663,19 @@ const electronAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_CLIPBOARD_READ, sessionId),
     nudge: (sessionId: string): Promise<RemoteScreenSimpleResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_NUDGE, sessionId),
+    fitWindow: (
+      sessionId: string,
+      opts: RemoteScreenFitWindowOptions
+    ): Promise<RemoteScreenFitWindowResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_FIT_WINDOW, sessionId, opts),
+    restoreWindows: (sessionId: string): Promise<RemoteScreenSimpleResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_RESTORE_WINDOWS, sessionId),
+    listApps: (): Promise<RemoteScreenAppListResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_LIST_APPS),
+    launchApp: (appName: string): Promise<RemoteScreenSimpleResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_LAUNCH_APP, appName),
+    closeWindow: (sessionId: string, sourceId: string): Promise<RemoteScreenSimpleResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_CLOSE_WINDOW, sessionId, sourceId),
     ack: (sessionId: string, seq: number): void => {
       ipcRenderer.send(IPC_CHANNELS.REMOTE_SCREEN_ACK, sessionId, seq);
     },

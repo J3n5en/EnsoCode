@@ -2,12 +2,16 @@ import { randomUUID } from 'node:crypto';
 import {
   fitAspectSize,
   mapNormalizedToSourcePoint,
+  type NormalizedFitWindowOptions,
   type NormalizedStartOptions,
   REMOTE_SCREEN_DEFAULTS,
   REMOTE_SCREEN_LIMITS,
+  type RemoteScreenAppEntry,
+  type RemoteScreenAppListResult,
   type RemoteScreenClipboardReadResult,
   type RemoteScreenDisplay,
   type RemoteScreenEvent,
+  type RemoteScreenFitWindowResult,
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
   type RemoteScreenQualityOptions,
@@ -26,6 +30,12 @@ import type { ComputerWindowInfo } from '@shared/computer/types';
 import { assertWindowOwnerAllowed, matchSensitiveTarget } from './appAuthorization';
 import type { DesktopBackend } from './backend';
 import { pointerPlacement } from './pointerPlacement';
+import {
+  type CloseDesktopWindowDeps,
+  closeDesktopWindow,
+  isEnsoCodeAppName,
+  listInstalledApps,
+} from './remoteScreenAppCatalog';
 import type { RemoteScreenBanner } from './remoteScreenBanner';
 import type {
   CaptureDriver,
@@ -33,6 +43,14 @@ import type {
   CaptureFramePayload,
   CaptureSignalPayload,
 } from './remoteScreenCapture';
+import {
+  createFileLedgerStore,
+  createMacosWindowBoundsOps,
+  createWindowFitManager,
+  defaultWindowFitLedgerPath,
+  type WindowFitManager,
+  type WindowFitRestoreSummary,
+} from './remoteScreenWindowFit';
 
 const SOURCE_RECT_CACHE_MS = 500;
 const TYPING_PAUSE_MS = 400;
@@ -56,6 +74,14 @@ export interface RemoteScreenControllerDeps {
   banner: RemoteScreenBanner;
   idleTimeoutMs?: number;
   now?: () => number;
+  windowFitManager?: WindowFitManager;
+  listInstalledApps?: () => Promise<RemoteScreenAppEntry[]>;
+  closeDesktopWindow?: (
+    appName: string,
+    windowTitle: string,
+    platform: string,
+    deps?: CloseDesktopWindowDeps
+  ) => Promise<RemoteScreenSimpleResult>;
 }
 
 interface ActiveSession {
@@ -76,6 +102,7 @@ interface ActiveSession {
 export class RemoteScreenController {
   private active: ActiveSession | null = null;
   private driver: CaptureDriver | null = null;
+  private windowFitManager: WindowFitManager | null = null;
   private bannerPassthroughDepth = 0;
   private bannerRestoreTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly idleTimeoutMs: number;
@@ -389,10 +416,18 @@ export class RemoteScreenController {
     if (this.active !== session) {
       return { ok: false, error: 'Session closed during source switch.' };
     }
+    const previousSource = session.source;
     session.source = source;
     session.rect = { x: source.x, y: source.y, width: source.width, height: source.height };
     session.rectUpdatedAt = this.now();
     this.resetIdleTimer(session);
+    if (
+      previousSource.kind === 'window' &&
+      previousSource.id !== source.id &&
+      this.windowFitManager?.hasFittedWindows()
+    ) {
+      await this.windowFitManager.restoreAll().catch(() => undefined);
+    }
     const scaled = fitAspectSize(
       source.width,
       source.height,
@@ -488,6 +523,307 @@ export class RemoteScreenController {
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
+  }
+
+  private getWindowFitManager(): WindowFitManager {
+    if (this.windowFitManager) return this.windowFitManager;
+    if (this.deps.windowFitManager) {
+      this.windowFitManager = this.deps.windowFitManager;
+      return this.windowFitManager;
+    }
+    const boundsOps = createMacosWindowBoundsOps();
+    const ledgerStore = createFileLedgerStore(defaultWindowFitLedgerPath());
+    this.windowFitManager = createWindowFitManager({
+      ...boundsOps,
+      ...ledgerStore,
+      sendZoomChord: async (target, keys) => {
+        const backend = this.deps.getBackend();
+        await backend.raise(target.windowId).catch(() => undefined);
+        await backend.keyChord(target.windowId, keys, { delivery: 'foreground' });
+      },
+      now: this.now,
+    });
+    return this.windowFitManager;
+  }
+
+  async recoverFittedWindows(): Promise<WindowFitRestoreSummary> {
+    const windows = await this.deps
+      .getBackend()
+      .windows()
+      .catch(() => [] as ComputerWindowInfo[]);
+    const openWindows = windows.map((win) => ({
+      windowId: win.id,
+      app: win.app,
+      title: win.title,
+      ...(win.pid !== undefined ? { pid: win.pid } : {}),
+    }));
+    return this.getWindowFitManager().recoverFromLedger(openWindows);
+  }
+
+  private async resolveDisplayBoundsForWindow(win: ComputerWindowInfo): Promise<SourceRect> {
+    const displays = await this.deps
+      .getBackend()
+      .displays()
+      .catch(() => []);
+    if (displays.length === 0) {
+      return { x: 0, y: 0, width: 1920, height: 1080 };
+    }
+    const centerX = win.x + win.width / 2;
+    const centerY = win.y + win.height / 2;
+    const containing = displays.find(
+      (d) => centerX >= d.x && centerX < d.x + d.width && centerY >= d.y && centerY < d.y + d.height
+    );
+    const primaryId = this.deps.primaryDisplayId();
+    const chosen = containing ?? displays.find((d) => d.id === primaryId) ?? displays[0];
+    return {
+      x: Math.round(chosen.x),
+      y: Math.round(chosen.y),
+      width: Math.max(1, Math.round(chosen.width)),
+      height: Math.max(1, Math.round(chosen.height)),
+    };
+  }
+
+  private async assertWindowMutationAllowed(win: ComputerWindowInfo): Promise<void> {
+    if (win.pid === process.pid || isEnsoCodeAppName(win.app)) {
+      throw new Error('Refusing remote window operation on EnsoCode.');
+    }
+    assertWindowOwnerAllowed({ app: win.app, title: win.title });
+    const backend = this.deps.getBackend();
+    if (backend.appForTarget) {
+      const app = await backend.appForTarget(win.id);
+      if (app?.pid === process.pid) {
+        throw new Error('Refusing remote window operation on EnsoCode.');
+      }
+      if (app) {
+        const blocked = matchSensitiveTarget(app);
+        if (blocked) {
+          throw new Error(`Blocked remote window operation on ${app.name}: ${blocked.reason}`);
+        }
+      }
+    }
+    const center = {
+      x: Math.round(win.x + win.width / 2),
+      y: Math.round(win.y + win.height / 2),
+    };
+    await this.assertTargetsAllowed([center]);
+  }
+
+  async fitWindow(
+    viewerId: number,
+    sessionId: string,
+    opts: NormalizedFitWindowOptions
+  ): Promise<RemoteScreenFitWindowResult> {
+    const session = this.active;
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
+    }
+    if (!this.deps.isEnabled()) {
+      this.teardownActive('disabled');
+      return { ok: false, error: 'Remote screen control is disabled.' };
+    }
+    this.resetIdleTimer(session);
+
+    if (
+      opts.sourceId.startsWith('display:') ||
+      opts.sourceId === 'primary' ||
+      opts.sourceId === 'desktop'
+    ) {
+      return { ok: false, error: 'Window fit requires a window source.' };
+    }
+    const rawId = opts.sourceId.replace(/^window:/, '');
+    const windows = await this.deps
+      .getBackend()
+      .windows()
+      .catch(() => [] as ComputerWindowInfo[]);
+    const win = windows.find((item) => item.id === rawId);
+    if (!win || win.width <= 0 || win.height <= 0) {
+      return { ok: false, error: `Window '${opts.sourceId}' not found.` };
+    }
+
+    try {
+      await this.assertWindowMutationAllowed(win);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+
+    const displayBounds = await this.resolveDisplayBoundsForWindow(win);
+    const result = await this.getWindowFitManager().fitWindow(
+      {
+        windowId: win.id,
+        app: win.app,
+        title: win.title,
+        ...(win.pid !== undefined ? { pid: win.pid } : {}),
+        rect: {
+          x: Math.round(win.x),
+          y: Math.round(win.y),
+          width: Math.round(win.width),
+          height: Math.round(win.height),
+        },
+      },
+      displayBounds,
+      {
+        aspectWidth: opts.aspectWidth,
+        aspectHeight: opts.aspectHeight,
+        zoomSteps: opts.zoomSteps,
+      }
+    );
+
+    if (!result.ok) {
+      return { ok: false, error: result.error };
+    }
+
+    if (
+      this.active === session &&
+      session.source.kind === 'window' &&
+      session.source.id === `window:${win.id}`
+    ) {
+      session.rect = { ...result.rect };
+      session.source = {
+        ...session.source,
+        x: result.rect.x,
+        y: result.rect.y,
+        width: result.rect.width,
+        height: result.rect.height,
+      };
+      session.rectUpdatedAt = this.now();
+    }
+
+    return {
+      ok: true,
+      sourceId: `window:${win.id}`,
+      width: result.rect.width,
+      height: result.rect.height,
+      zoomSteps: result.zoomSteps,
+      ...(result.restoredPrevious ? { restoredPrevious: true } : {}),
+    };
+  }
+
+  async restoreWindows(viewerId: number, sessionId: string): Promise<RemoteScreenSimpleResult> {
+    const session = this.active;
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
+    }
+    if (!this.deps.isEnabled()) {
+      this.teardownActive('disabled');
+      return { ok: false, error: 'Remote screen control is disabled.' };
+    }
+    this.resetIdleTimer(session);
+
+    const summary = await this.getWindowFitManager().restoreAll();
+    if (this.active === session && session.source.kind === 'window') {
+      session.rectUpdatedAt = 0;
+      await this.refreshSourceRect(session);
+    }
+    if (summary.failed.length > 0 && summary.restored.length === 0) {
+      return { ok: false, error: summary.failed.map((item) => item.error).join('; ') };
+    }
+    return { ok: true };
+  }
+
+  async listApps(_viewerId: number): Promise<RemoteScreenAppListResult> {
+    if (!this.deps.isEnabled()) {
+      return { ok: false, error: 'Remote screen control is disabled on the desktop host.' };
+    }
+    try {
+      const listAppsFn = this.deps.listInstalledApps ?? (() => listInstalledApps());
+      const [installed, windows] = await Promise.all([
+        listAppsFn().catch(() => [] as RemoteScreenAppEntry[]),
+        this.deps
+          .getBackend()
+          .windows()
+          .catch(() => [] as ComputerWindowInfo[]),
+      ]);
+      const runningNames = new Map<string, string>();
+      for (const win of windows) {
+        const trimmed = win.app.trim();
+        if (!trimmed) continue;
+        const key = trimmed.toLowerCase();
+        if (!runningNames.has(key)) runningNames.set(key, trimmed);
+      }
+
+      const merged = new Map<string, RemoteScreenAppEntry>();
+      for (const app of installed) {
+        const key = app.name.trim().toLowerCase();
+        if (!key) continue;
+        merged.set(key, {
+          name: app.name,
+          path: app.path,
+          ...(runningNames.has(key) || app.running ? { running: true } : {}),
+        });
+      }
+      for (const [key, name] of runningNames) {
+        if (!merged.has(key)) {
+          merged.set(key, { name, path: '', running: true });
+        }
+      }
+
+      const apps = [...merged.values()].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
+      );
+      return { ok: true, apps };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async launchApp(_viewerId: number, appName: string): Promise<RemoteScreenSimpleResult> {
+    if (!this.deps.isEnabled()) {
+      return { ok: false, error: 'Remote screen control is disabled on the desktop host.' };
+    }
+    try {
+      assertWindowOwnerAllowed({ app: appName, title: '' });
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+    try {
+      await this.deps.getBackend().launchApp(appName);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async closeWindow(
+    viewerId: number,
+    sessionId: string,
+    sourceId: string
+  ): Promise<RemoteScreenSimpleResult> {
+    const session = this.active;
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
+    }
+    if (!this.deps.isEnabled()) {
+      this.teardownActive('disabled');
+      return { ok: false, error: 'Remote screen control is disabled.' };
+    }
+    this.resetIdleTimer(session);
+
+    if (sourceId.startsWith('display:') || sourceId === 'primary' || sourceId === 'desktop') {
+      return { ok: false, error: 'Closing requires a window source.' };
+    }
+    const rawId = sourceId.replace(/^window:/, '');
+    const backend = this.deps.getBackend();
+    const windows = await backend.windows().catch(() => [] as ComputerWindowInfo[]);
+    const win = windows.find((item) => item.id === rawId);
+    if (!win) {
+      return { ok: false, error: `Window '${sourceId}' not found.` };
+    }
+
+    try {
+      await this.assertWindowMutationAllowed(win);
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+
+    const caps = await backend.capabilities();
+    const closeFn = this.deps.closeDesktopWindow ?? closeDesktopWindow;
+    const res = await closeFn(win.app, win.title, caps.platform, {
+      ...(win.pid !== undefined ? { targetPid: win.pid } : {}),
+    });
+    if (!res.ok) return res;
+
+    await this.windowFitManager?.forgetWindow(win.id).catch(() => undefined);
+    return { ok: true };
   }
 
   async readClipboard(
@@ -824,6 +1160,9 @@ export class RemoteScreenController {
       this.bannerRestoreTimer = undefined;
     }
     this.bannerPassthroughDepth = 0;
+    if (this.windowFitManager?.hasFittedWindows()) {
+      void this.windowFitManager.restoreAll().catch(() => undefined);
+    }
     session.leaseAbort.abort();
     this.driver?.stop();
     this.deps.banner.hide();

@@ -1419,6 +1419,21 @@ export const IPC_PRODUCT_COVERAGE = {
     'Remote screen live session host clipboard read for remote copy.'
   ),
   REMOTE_SCREEN_NUDGE: excluded('Remote screen live stream freeze-watch recovery frame nudge.'),
+  REMOTE_SCREEN_FIT_WINDOW: excluded(
+    'Remote screen portrait/mobile window auto-fit and optional dev app font zoom.'
+  ),
+  REMOTE_SCREEN_RESTORE_WINDOWS: excluded(
+    'Remote screen crash-safe restoration of fitted desktop window bounds and font zoom.'
+  ),
+  REMOTE_SCREEN_LIST_APPS: excluded(
+    'Remote screen desktop installed and running app discovery for remote app library.'
+  ),
+  REMOTE_SCREEN_LAUNCH_APP: excluded(
+    'Remote screen desktop app launcher guarded by sensitive target checks.'
+  ),
+  REMOTE_SCREEN_CLOSE_WINDOW: excluded(
+    'Remote screen graceful desktop window close guarded by sensitive target checks.'
+  ),
   REMOTE_SCREEN_ACK: excluded('Remote screen JPEG frame flow-control acknowledgement.'),
   REMOTE_SCREEN_INPUT: excluded('Remote screen normalized pointer and keyboard control.'),
   REMOTE_SCREEN_SIGNAL: excluded('Remote screen WebRTC signaling channel.'),
