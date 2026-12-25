@@ -55,6 +55,11 @@ export interface InterruptedTurn {
   unfinishedTools: string[];
   /** 被判定为「退出导致」而吞掉的模型错误原文 */
   suppressedError?: string;
+  /**
+   * 最后一条回复是被中止的：可能是用户按了停止、应用在下一次心跳前被杀。
+   * 与退出收尾的中止从记录上分不清，一律不自动续跑，由用户点重试。
+   */
+  replyAborted?: true;
 }
 
 function isFiniteNumber(value: unknown): value is number {
@@ -124,6 +129,7 @@ export function parseInterruptedTurn(value: unknown): InterruptedTurn | null {
     ...(typeof turn.suppressedError === 'string' && turn.suppressedError !== ''
       ? { suppressedError: turn.suppressedError }
       : {}),
+    ...(turn.replyAborted === true ? { replyAborted: true as const } : {}),
   };
 }
 

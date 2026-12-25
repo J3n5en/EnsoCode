@@ -21,6 +21,8 @@ export type WinUiaRaw = {
   focused(): unknown | null;
   children(el: unknown): unknown[];
   describe(el: unknown): Omit<AxTreeNode, 'ref' | 'children'>;
+  /** 元素所属进程 */
+  pid?(el: unknown): number | undefined;
   invoke(el: unknown): void;
   toggle(el: unknown): void;
   expand(el: unknown): void;
@@ -181,17 +183,20 @@ export function createWinUiaBridge(raw: WinUiaRaw): AxJobBridge {
         raw.release(el);
       }
     },
-    async focused() {
+    async focused(pid) {
       const el = raw.focused();
       if (!el) return null;
+      const scope = typeof pid === 'number' && pid > 0 ? `probe-focused:${pid}` : AX_DESKTOP_SCOPE;
       try {
-        return describeNew(el, handles.begin(AX_DESKTOP_SCOPE));
+        return describeNew(el, handles.begin(scope));
       } finally {
         raw.release(el);
       }
     },
     async node(handle) {
-      return describe(handles.get(handle), handle);
+      const el = handles.get(handle);
+      const pid = raw.pid?.(el);
+      return { ...describe(el, handle), ...(pid ? { pid } : {}) };
     },
     async attributes(handle) {
       const node = describe(handles.get(handle), handle);

@@ -24,6 +24,7 @@ final class EnsoWebShellController: NSObject, ObservableObject {
     /// 串行：连着两次切前台（Face ID、控制中心）时重建不能交叠，否则会漏监听或换端口（换 origin 丢 localStorage）
     private let serverMaintenanceQueue = DispatchQueue(label: "com.ensocode.webshell.server", qos: .userInitiated)
     private var quicConnections: [String: QuicRelayConnection] = [:]
+    private var wsConnections: [String: HedgedRelayWebSocket] = [:]
     private var pendingDeskFetches: [String: (LocalProxyAsset) -> Void] = [:]
     private var deskFetchSeq: UInt64 = 0
     private var pendingScanCallbackId: String?
@@ -36,6 +37,9 @@ final class EnsoWebShellController: NSObject, ObservableObject {
     private var pendingBinaryBatches: [String: [String]] = [:]
     private var pendingBinaryBytes: [String: Int] = [:]
     private var binaryFlushScheduled: Set<String> = []
+    private var pendingWsBinaryBatches: [String: [String]] = [:]
+    private var pendingWsBinaryBytes: [String: Int] = [:]
+    private var wsBinaryFlushScheduled: Set<String> = []
     private static let binaryBatchMaxFrames = 16
     private static let binaryBatchMaxChars = 256 * 1024
 
@@ -325,6 +329,7 @@ final class EnsoWebShellController: NSObject, ObservableObject {
       if (window.__ensoNative) return;
       const post = (msg) => window.webkit?.messageHandlers?.ensoNative?.postMessage(msg);
       let openCb = null, controlCb = null, binaryCb = null, binaryBatchCb = null, closeCb = null, diagCb = null;
+      let wsOpenCb = null, wsTextCb = null, wsBinaryCb = null, wsBinaryBatchCb = null, wsCloseCb = null, wsDiagCb = null;
       const scanResolvers = new Map();
       let scanSeq = 0;
       const pushResolvers = new Map();
@@ -346,6 +351,20 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         },
         onClose: (id, code, reason) => { try { closeCb && closeCb(id, code, reason); } catch {} },
         onDiag: (id, detail) => { try { diagCb && diagCb(id, detail); } catch {} },
+        onWsOpen: (id) => { try { wsOpenCb && wsOpenCb(id); } catch {} },
+        onWsText: (id, text) => { try { wsTextCb && wsTextCb(id, text); } catch {} },
+        onWsBinary: (id, b64) => { try { wsBinaryCb && wsBinaryCb(id, b64); } catch {} },
+        onWsBinaryBatch: (id, frames) => {
+          try {
+            if (wsBinaryBatchCb) {
+              wsBinaryBatchCb(id, frames);
+            } else if (wsBinaryCb && Array.isArray(frames)) {
+              for (let i = 0; i < frames.length; i += 1) wsBinaryCb(id, frames[i]);
+            }
+          } catch {}
+        },
+        onWsClose: (id, code, reason) => { try { wsCloseCb && wsCloseCb(id, code, reason); } catch {} },
+        onWsDiag: (id, detail) => { try { wsDiagCb && wsDiagCb(id, detail); } catch {} },
         resolveScan: (cbId, value) => {
           const fn = scanResolvers.get(cbId);
           scanResolvers.delete(cbId);
@@ -365,6 +384,7 @@ final class EnsoWebShellController: NSObject, ObservableObject {
       window.__ensoNative = {
         platform: 'ios',
         quic: true,
+        hedgedWs: true,
         deskProxy: true,
         push: true,
         liveActivity: true,
@@ -380,6 +400,16 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         onQuicBinaryBatch: (cb) => { binaryBatchCb = cb; },
         onQuicClose: (cb) => { closeCb = cb; },
         onQuicDiag: (cb) => { diagCb = cb; },
+        openWs: (params) => post({ type: 'ws-open', params }),
+        sendWsText: (id, text) => post({ type: 'ws-send-text', id, text }),
+        sendWsBinary: (id, base64) => post({ type: 'ws-send-binary', id, base64 }),
+        closeWs: (id, code, reason) => post({ type: 'ws-close', id, code: code ?? 1000, reason: reason ?? '' }),
+        onWsOpen: (cb) => { wsOpenCb = cb; },
+        onWsText: (cb) => { wsTextCb = cb; },
+        onWsBinary: (cb) => { wsBinaryCb = cb; },
+        onWsBinaryBatch: (cb) => { wsBinaryBatchCb = cb; },
+        onWsClose: (cb) => { wsCloseCb = cb; },
+        onWsDiag: (cb) => { wsDiagCb = cb; },
         scanQr: () => new Promise((resolve) => {
           const cbId = 's-' + (++scanSeq);
           scanResolvers.set(cbId, resolve);
@@ -486,6 +516,48 @@ extension EnsoWebShellController: WKScriptMessageHandler {
             let code = (body["code"] as? Int) ?? 1000
             let reason = (body["reason"] as? String) ?? ""
             if let conn = quicConnections.removeValue(forKey: id) {
+                conn.close(code: code, reason: reason)
+            }
+
+        case "ws-open":
+            guard let params = body["params"] as? [String: Any],
+                  let id = params["id"] as? String
+            else { return }
+            guard let url = params["url"] as? String, !url.isEmpty else {
+                if let idLit = Self.jsStringLiteral(id) {
+                    evalJS("window.__ensoNativeInternal?.onWsClose(\(idLit), 1006, \"bad-params\");")
+                }
+                return
+            }
+            let staggerMs = (params["staggerMs"] as? NSNumber)?.doubleValue
+            let deadlineMs = (params["deadlineMs"] as? NSNumber)?.doubleValue
+            let dialConfig = HedgedDialConfig(
+                staggerInterval: staggerMs.map { $0 / 1000.0 } ?? HedgedDialConfig.default.staggerInterval,
+                overallDeadline: deadlineMs.map { $0 / 1000.0 } ?? HedgedDialConfig.default.overallDeadline
+            )
+            let conn = HedgedRelayWebSocket(id: id, urlString: url, config: dialConfig, delegate: self)
+            wsConnections[id]?.close()
+            wsConnections[id] = conn
+            conn.start()
+
+        case "ws-send-text":
+            guard let id = body["id"] as? String,
+                  let text = body["text"] as? String
+            else { return }
+            wsConnections[id]?.sendText(text)
+
+        case "ws-send-binary":
+            guard let id = body["id"] as? String,
+                  let b64 = body["base64"] as? String,
+                  let data = Data(base64Encoded: b64)
+            else { return }
+            wsConnections[id]?.sendBinary(data)
+
+        case "ws-close":
+            guard let id = body["id"] as? String else { return }
+            let code = (body["code"] as? Int) ?? 1000
+            let reason = (body["reason"] as? String) ?? ""
+            if let conn = wsConnections.removeValue(forKey: id) {
                 conn.close(code: code, reason: reason)
             }
 
@@ -644,6 +716,86 @@ extension EnsoWebShellController: QuicRelayConnectionDelegate {
     }
 }
 
+extension EnsoWebShellController: HedgedRelayWebSocketDelegate {
+    private func flushWsBinaryBatchOnMain(for id: String) {
+        wsBinaryFlushScheduled.remove(id)
+        guard let frames = pendingWsBinaryBatches.removeValue(forKey: id), !frames.isEmpty else {
+            pendingWsBinaryBytes.removeValue(forKey: id)
+            return
+        }
+        pendingWsBinaryBytes.removeValue(forKey: id)
+        webView.callAsyncJavaScript(
+            "window.__ensoNativeInternal?.onWsBinaryBatch(id, frames);",
+            arguments: ["id": id, "frames": frames],
+            in: nil,
+            in: .page,
+            completionHandler: nil
+        )
+    }
+
+    nonisolated func hedgedWebSocketDidOpen(_ id: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let idLit = Self.jsStringLiteral(id) else { return }
+            self.evalJS("window.__ensoNativeInternal?.onWsOpen(\(idLit));")
+        }
+    }
+
+    nonisolated func hedgedWebSocket(_ id: String, didReceiveText text: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.flushWsBinaryBatchOnMain(for: id)
+            guard let idLit = Self.jsStringLiteral(id),
+                  let textLit = Self.jsStringLiteral(text)
+            else { return }
+            self.evalJS("window.__ensoNativeInternal?.onWsText(\(idLit), \(textLit));")
+        }
+    }
+
+    nonisolated func hedgedWebSocket(_ id: String, didReceiveBinary data: Data) {
+        let b64 = data.base64EncodedString()
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            var list = self.pendingWsBinaryBatches[id] ?? []
+            list.append(b64)
+            self.pendingWsBinaryBatches[id] = list
+            let totalChars = (self.pendingWsBinaryBytes[id] ?? 0) + b64.count
+            self.pendingWsBinaryBytes[id] = totalChars
+            if list.count >= Self.binaryBatchMaxFrames || totalChars >= Self.binaryBatchMaxChars {
+                self.flushWsBinaryBatchOnMain(for: id)
+                return
+            }
+            if !self.wsBinaryFlushScheduled.contains(id) {
+                self.wsBinaryFlushScheduled.insert(id)
+                DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(4)) { [weak self] in
+                    self?.flushWsBinaryBatchOnMain(for: id)
+                }
+            }
+        }
+    }
+
+    nonisolated func hedgedWebSocket(_ id: String, didCloseWithCode code: Int, reason: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.flushWsBinaryBatchOnMain(for: id)
+            self.wsConnections.removeValue(forKey: id)
+            guard let idLit = Self.jsStringLiteral(id),
+                  let reasonLit = Self.jsStringLiteral(reason)
+            else { return }
+            self.evalJS("window.__ensoNativeInternal?.onWsClose(\(idLit), \(code), \(reasonLit));")
+        }
+    }
+
+    nonisolated func hedgedWebSocket(_ id: String, didUpdateDiagnostic detail: String) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self,
+                  let idLit = Self.jsStringLiteral(id),
+                  let detailLit = Self.jsStringLiteral(detail)
+            else { return }
+            self.evalJS("window.__ensoNativeInternal?.onWsDiag(\(idLit), \(detailLit));")
+        }
+    }
+}
+
 extension EnsoWebShellController: WKNavigationDelegate, WKUIDelegate {
     private func isLocalAppURL(_ url: URL) -> Bool {
         guard let host = url.host?.lowercased() else { return true }
@@ -672,6 +824,15 @@ extension EnsoWebShellController: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         webPageLoaded = false
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        // 换了文档：上一页的连接再没有人收也没有人关（浏览器 WebSocket 会随页面自动关闭），留着会让桌面以为手机仍在线
+        let stale = wsConnections
+        wsConnections.removeAll()
+        for conn in stale.values {
+            conn.close(code: 1001, reason: "page-unloaded")
+        }
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

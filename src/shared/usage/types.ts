@@ -9,6 +9,19 @@ export function isUsageRangeDays(value: unknown): value is UsageRangeDays {
   return (USAGE_RANGE_DAYS as readonly number[]).includes(value as number);
 }
 
+/** 辅助/后台模型调用的用途标签，便于用量报表区分主对话与辅助消耗。 */
+export type AuxiliaryUsagePurpose =
+  | 'title-summary'
+  | 'memory-distill'
+  | 'btw'
+  | 'commit-message'
+  | 'intent-prediction'
+  | 'year-in-review'
+  | 'classifier'
+  | 'probe'
+  | 'text-completion'
+  | 'other';
+
 export interface UsageRecord {
   /** jsonl 行 id；fork 复制同一行时全局只计一次 */
   id: string;
@@ -26,6 +39,8 @@ export interface UsageRecord {
   cacheRead: number;
   cacheWrite: number;
   reasoning: number;
+  /** 辅助模型调用用途标签；主会话对话记录缺省 */
+  purpose?: AuxiliaryUsagePurpose;
 }
 
 export interface UsageTotals {
@@ -71,6 +86,15 @@ export interface UsageProjectRow {
   sessions: number;
 }
 
+export interface UsagePurposeRow {
+  purpose: AuxiliaryUsagePurpose | 'session';
+  cost: number | null;
+  tokens: number;
+  messages: number;
+  /** tokens 占比 0..1 */
+  share: number;
+}
+
 export interface UsageSummary {
   days: UsageRangeDays;
   /** [rangeStart, rangeEnd)，ms */
@@ -85,6 +109,8 @@ export interface UsageSummary {
   heatmap: number[][];
   byModel: UsageModelRow[];
   byProject: UsageProjectRow[];
+  /** 按用途分桶（含主对话 session 与各辅助模型调用）；仅在有辅助记录时附带或按需展示 */
+  byPurpose?: UsagePurposeRow[];
   /** 周期内有 token 消耗但无定价的模型 id */
   unpricedModels: string[];
   /** 本次估算用的有效单价表（catalog + 覆盖） */

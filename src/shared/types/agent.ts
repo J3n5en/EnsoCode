@@ -1712,6 +1712,8 @@ export type AgentCommand =
           type: 'steer';
           /** renderer 乐观回显的投递标识；worker 在对应 user 消息上屏后以 delivery-settled 回执 */
           deliveryId?: string;
+          /** 用户在待审批时点了「重定向审批」：入队后拒绝挂起的审批。代理、秘书、Bot 的插话不带，不能替用户拒绝 */
+          redirectApprovals?: true;
         }
     ))
   | { type: 'set-model'; identity: SessionIdentity; model: SpawnModelConfig }
@@ -1950,11 +1952,15 @@ export type AgentCommand =
       cacheRetention?: 'none' | 'short' | 'long';
       candidates: SpawnModelConfig[];
       timeoutMs: number;
+      /** 流式响应空闲超时（毫秒）：超过这段时间没有 provider 事件就中止本候选 */
+      idleTimeoutMs?: number;
       maxTokens?: number;
       /** 为 true 时额外推 text-delta；记忆蒸馏不设 */
       stream?: true;
       /** 透传 streamSimple/completeSimple 的思考档；off 表示关闭 */
       reasoning?: ThinkingLevel | 'off';
+      /** explicit：调用方显式给的 off 也照发（不按模型推理配置覆盖）；默认 auto 保持旧行为 */
+      reasoningMode?: 'auto' | 'explicit';
       /** 连通性探测：只判模型是否响应，被预算截断或只输出思考也算完成 */
       probe?: true;
     }
@@ -4418,6 +4424,7 @@ const parsePromptOrSteer = (value: Record<string, unknown>): AgentCommand | null
     'images',
     'deliveryId',
     'activeOnly',
+    'redirectApprovals',
     'resume',
     'rejectWhenBusy',
     'instanceId',
@@ -4428,6 +4435,8 @@ const parsePromptOrSteer = (value: Record<string, unknown>): AgentCommand | null
     (value.text.length > 0 || images.length > 0) &&
     (value.activeOnly === undefined ||
       (value.type === 'steer' && value.activeOnly === true && isDeliveryId(value.deliveryId))) &&
+    (value.redirectApprovals === undefined ||
+      (value.type === 'steer' && value.redirectApprovals === true)) &&
     (value.resume === undefined || (value.type === 'prompt' && value.resume === true)) &&
     (value.rejectWhenBusy === undefined ||
       (value.type === 'prompt' && value.rejectWhenBusy === true)) &&
@@ -4796,9 +4805,11 @@ const agentCommandParsers = {
       'cacheRetention',
       'candidates',
       'timeoutMs',
+      'idleTimeoutMs',
       'maxTokens',
       'stream',
       'reasoning',
+      'reasoningMode',
       'probe',
     ]) &&
       isNonEmptyString(value.requestId) &&
@@ -4813,6 +4824,10 @@ const agentCommandParsers = {
       typeof value.timeoutMs === 'number' &&
       Number.isFinite(value.timeoutMs) &&
       value.timeoutMs > 0 &&
+      (value.idleTimeoutMs === undefined ||
+        (typeof value.idleTimeoutMs === 'number' &&
+          Number.isFinite(value.idleTimeoutMs) &&
+          value.idleTimeoutMs > 0)) &&
       (value.maxTokens === undefined ||
         (typeof value.maxTokens === 'number' &&
           Number.isInteger(value.maxTokens) &&
@@ -4821,6 +4836,9 @@ const agentCommandParsers = {
       (value.reasoning === undefined ||
         value.reasoning === 'off' ||
         THINKING_LEVELS.includes(value.reasoning as ThinkingLevel)) &&
+      (value.reasoningMode === undefined ||
+        value.reasoningMode === 'auto' ||
+        value.reasoningMode === 'explicit') &&
       (value.probe === undefined || value.probe === true) &&
       Array.isArray(value.candidates) &&
       value.candidates.length >= 1 &&

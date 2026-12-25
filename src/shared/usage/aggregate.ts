@@ -1,8 +1,10 @@
 import { costOf, type PricingTable, resolvePricing } from './pricing';
 import type {
+  AuxiliaryUsagePurpose,
   UsageDailyPoint,
   UsageModelRow,
   UsageProjectRow,
+  UsagePurposeRow,
   UsageRangeDays,
   UsageRecord,
   UsageSummary,
@@ -93,8 +95,10 @@ function sumTotals(
     totals.cacheRead += r.cacheRead;
     totals.cacheWrite += r.cacheWrite;
     totals.tokens += tokensOf(r);
-    totals.messages += 1;
     totals.cost = addCost(totals.cost, costOf(r, pricing));
+    // 标题、意图预测等辅助调用只计用量，不算会话与消息
+    if (r.purpose) continue;
+    totals.messages += 1;
     sessions.add(r.sessionId);
   }
   totals.sessions = sessions.size;
@@ -135,6 +139,8 @@ export function aggregateUsage(
   const heatmap: number[][] = Array.from({ length: 7 }, () => new Array<number>(24).fill(0));
   const byModel = new Map<string, UsageModelRow>();
   const byProject = new Map<string, UsageProjectRow & { sessionIds: Set<string> }>();
+  const byPurpose = new Map<AuxiliaryUsagePurpose | 'session', UsagePurposeRow>();
+  let hasAuxiliaryPurpose = false;
   const unpriced = new Set<string>();
 
   for (const r of current) {
@@ -173,8 +179,22 @@ export function aggregateUsage(
     };
     projectRow.tokens += tokens;
     projectRow.cost = addCost(projectRow.cost, cost);
-    projectRow.sessionIds.add(r.sessionId);
+    if (!r.purpose) projectRow.sessionIds.add(r.sessionId);
     byProject.set(r.project, projectRow);
+
+    if (r.purpose) hasAuxiliaryPurpose = true;
+    const purposeKey: AuxiliaryUsagePurpose | 'session' = r.purpose ?? 'session';
+    const purposeRow = byPurpose.get(purposeKey) ?? {
+      purpose: purposeKey,
+      cost: null,
+      tokens: 0,
+      messages: 0,
+      share: 0,
+    };
+    purposeRow.tokens += tokens;
+    purposeRow.messages += 1;
+    purposeRow.cost = addCost(purposeRow.cost, cost);
+    byPurpose.set(purposeKey, purposeRow);
   }
 
   const modelRows = [...byModel.values()]
@@ -183,6 +203,11 @@ export function aggregateUsage(
   const projectRows = [...byProject.values()]
     .map(({ sessionIds, ...row }) => ({ ...row, sessions: sessionIds.size }))
     .sort((a, b) => b.tokens - a.tokens);
+  const purposeRows = hasAuxiliaryPurpose
+    ? [...byPurpose.values()]
+        .map((row) => ({ ...row, share: totals.tokens > 0 ? row.tokens / totals.tokens : 0 }))
+        .sort((a, b) => b.tokens - a.tokens)
+    : undefined;
 
   return {
     days: opts.days,
@@ -194,6 +219,7 @@ export function aggregateUsage(
     heatmap,
     byModel: modelRows,
     byProject: projectRows,
+    ...(purposeRows ? { byPurpose: purposeRows } : {}),
     unpricedModels: [...unpriced],
     pricing,
   };

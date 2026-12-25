@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeCompactionThreshold,
   DEFAULT_BACKGROUND_COMPACTION,
   MAX_BACKGROUND_COMPACTION_RATIO,
+  MAX_COMPACTION_OUTPUT_RESERVE,
   MIN_BACKGROUND_COMPACTION_RATIO,
   normalizeBackgroundCompaction,
   parseBackgroundCompaction,
@@ -89,5 +91,13 @@ describe('backgroundCompaction', () => {
     ).toBeNull();
     expect(parseAgentCommand({ type: 'set-background-compaction', settings, extra: 1 })).toBeNull();
     expect(parseAgentCommand({ type: 'set-background-compaction' })).toBeNull();
+  });
+
+  it('computeCompactionThreshold 按 min(window * ratio, window - min(reserve, 32k)) 计算', () => {
+    expect(MAX_COMPACTION_OUTPUT_RESERVE).toBe(32_768);
+    expect(computeCompactionThreshold(200_000, 0.85, 65_536)).toBe(167_232);
+    expect(computeCompactionThreshold(1_000_000, 0.85, 32_768)).toBe(850_000);
+    expect(computeCompactionThreshold(64_000, 0.85, 16_384)).toBe(47_616);
+    expect(computeCompactionThreshold(0, 0.85)).toBe(0);
   });
 });

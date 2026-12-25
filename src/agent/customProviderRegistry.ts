@@ -26,6 +26,12 @@ import { streamCursorSdk } from './cursorSdk/provider';
 import { resolveCustomModelCompat, selectCatalogEntryForCompat } from './customModelCompat';
 import { withGeminiToolSchema } from './geminiToolSchema';
 import { withHttpResilience } from './httpResilience';
+import {
+  clearExplicitModelContextWindow,
+  getExplicitModelContextWindow,
+  getLearnedContextWindow,
+  setExplicitModelContextWindow,
+} from './modelContextCompat';
 import { modelsDevModelsFromEnv } from './modelsDevCache';
 import { withOpenAIResponsesRouting } from './openaiResponsesRouting';
 import { runWithProviderProxy, withCallerHooks } from './proxyEnv';
@@ -45,6 +51,11 @@ const registeredCustomModels = new Map<string, Map<string, CustomModelDefinition
 
 /** 测试隔离：生产路径没有「清空已注册模型」的语义。 */
 export function resetCustomProviderRegistryForTests(): void {
+  for (const [providerId, models] of registeredCustomModels) {
+    for (const modelId of models.keys()) {
+      clearExplicitModelContextWindow(providerId, modelId);
+    }
+  }
   registeredCustomModels.clear();
 }
 
@@ -267,6 +278,7 @@ export function sameAccountProxies(
 
 function definitionFor(
   catalogModels: readonly CatalogModel[],
+  providerId: string,
   api: ModelApiKind,
   piBaseUrl: string,
   entry: ModelEntry
@@ -275,12 +287,17 @@ function definitionFor(
   const dev = findModelsDevModel(modelsDevModelsFromEnv(), entry.id);
   const catalog = mergeCatalogEntry(pi, dev);
   const resolved = resolveCustomModelCapabilities(catalog, entry);
-  const contextWindow = resolved.contextWindow ?? 128_000;
+  const learnedContextWindow =
+    getExplicitModelContextWindow(providerId, entry.id) === undefined
+      ? getLearnedContextWindow(providerId, entry.id)
+      : undefined;
+  const contextWindow = learnedContextWindow ?? resolved.contextWindow ?? 128_000;
   const maxTokens = resolved.maxTokens ?? 32_000;
   const compat = resolveCustomModelCompat(
     api,
     piBaseUrl,
-    selectCatalogEntryForCompat(catalogModels, api, piBaseUrl, entry.id)
+    selectCatalogEntryForCompat(catalogModels, api, piBaseUrl, entry.id),
+    resolved.thinkingLevelMap?.off !== null
   );
   return {
     id: entry.id,
@@ -298,8 +315,8 @@ function definitionFor(
 
 /**
  * 把自定义模型写入进程内累积表并 registerProvider 全量重注册。
- * 默认覆盖同 id（spawn 路径，与原先 known.set 一致）；
- * accumulateOnly 只追加尚未注册的 id，已有定义保持原对象。
+ * 默认覆盖同 id（spawn 路径）；spawn 配置总带着设置里的全部能力覆盖，字段缺省即用户选了「跟随」，
+ * 不得沿用旧值；accumulateOnly 只追加尚未注册的 id，已有定义保持原对象。
  *
  * 已知边界（目录推送路径）：能力覆盖的修改要等下次 spawn 的重解析才刷新到
  * 已注册 id；settings 里删除的模型在 worker 进程内不注销（下次重启清理）。
@@ -320,7 +337,12 @@ export function registerCustomProviderModels(
   for (const entry of models) {
     if (!entry.id) continue;
     if (accumulateOnly && known.has(entry.id)) continue;
-    known.set(entry.id, definitionFor(catalogModels, provider.api, piBaseUrl, entry));
+    if (entry.contextWindow !== undefined && entry.contextWindow > 0) {
+      setExplicitModelContextWindow(providerId, entry.id, entry.contextWindow);
+    } else {
+      clearExplicitModelContextWindow(providerId, entry.id);
+    }
+    known.set(entry.id, definitionFor(catalogModels, providerId, provider.api, piBaseUrl, entry));
     wrote = true;
   }
   if (accumulateOnly && !wrote) return;

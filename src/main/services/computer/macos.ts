@@ -34,7 +34,7 @@ import {
   pickWindowForElement,
   resolveClickRoute,
 } from './clickRoute';
-import { FocusRegistry } from './focusSession';
+import { createWorkspaceActivationObserver, FocusRegistry } from './focusSession';
 import { macClickCount, macModifierFlags } from './macKey';
 import { loadMacosNative, type MacosNative, type SkyPoint } from './macosNative';
 import { hidSecondsSinceLastEvent } from './occupancyHid';
@@ -47,6 +47,7 @@ import {
   skyMouseButton,
   skyPointerClickRecipe,
 } from './skyClick';
+import { type TypingProbeSnapshot, verifyTypingSettled } from './typingVerification';
 import {
   findCapturerWindowSource,
   findCaptureWindow,
@@ -66,6 +67,8 @@ async function capturePermission(): Promise<ComputerPermissionState> {
 const AX_DESKTOP_TARGET = 'desktop';
 /** 物理输入停顿超过该秒数才临时切换输入法布局，避免打乱用户正在进行的输入 */
 const USER_TYPING_IDLE_SECONDS = 1;
+/** 打字后等待目标控件刷新 AXValue 再核验的短暂间隔 */
+const TYPING_VERIFY_SETTLE_MS = 50;
 
 function axPermission(): ComputerPermissionState {
   return systemPreferences.isTrustedAccessibilityClient(false) ? 'granted' : 'denied';
@@ -254,6 +257,11 @@ export class MacosDesktopBackend implements DesktopBackend {
       setFront: (pid) => native.setFrontProcess(pid),
       hidIdleSeconds: hidSecondsSinceLastEvent,
       sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+      onFrontAppActivated: createWorkspaceActivationObserver({
+        frontPid: () => native.frontPid(),
+        workspace: systemPreferences,
+      }),
+      isAccessibilityTrusted: () => axPermission() === 'granted',
     });
     return this.focus;
   }
@@ -305,9 +313,19 @@ export class MacosDesktopBackend implements DesktopBackend {
     try {
       return await registry.session(pid).guard(windowId, fn);
     } catch (error) {
+      if (error instanceof PermissionError) {
+        registry.release(pid);
+        throw error;
+      }
       if (!isSkyClickUnavailable(error)) throw error;
       // 激活包被拒（1002 多见于辅助功能授权失效）：不要偷偷改成前台
       registry.release(pid);
+      if (axPermission() !== 'granted') {
+        throw new PermissionError(
+          'input',
+          `Accessibility permission (TCC) was lost while maintaining background focus (${error instanceof Error ? error.message : String(error)}). Re-enable Accessibility for EnsoCode in System Settings, then restart.`
+        );
+      }
       throw new BackgroundUnavailableError(
         `macOS refused background focus for this app (${error instanceof Error ? error.message : String(error)}); EnsoCode may have lost Accessibility permission`
       );
@@ -486,18 +504,67 @@ export class MacosDesktopBackend implements DesktopBackend {
     };
   }
 
+  private async probeFocusedForTyping(
+    native: MacosNative,
+    pid?: number
+  ): Promise<TypingProbeSnapshot> {
+    // 不带 pid 的探测会推进 desktop 作用域，作废模型手里 elementAt / focusedElement 的 ref
+    if (!pid || axPermission() !== 'granted') return { axAvailable: false, element: null };
+    try {
+      const element = await native.axFocused(pid);
+      return { axAvailable: true, element };
+    } catch {
+      return { axAvailable: false, element: null };
+    }
+  }
+
   async typeText(target: string, text: string, opts?: PointerOptions): Promise<InputOutcome> {
     const native = await this.requireNative('input');
     if ((opts?.delivery ?? 'background') === 'foreground') {
+      const window =
+        target !== 'desktop'
+          ? (await this.windows()).find((item) => item.id === target)
+          : undefined;
+      const probePid = window?.pid ?? native.frontPid();
+      const parsedWinId = window ? Number(window.id) : Number.NaN;
+      const targetWindowId =
+        Number.isInteger(parsedWinId) && parsedWinId > 0 ? parsedWinId : undefined;
+      const before =
+        text.length > 0
+          ? await this.probeFocusedForTyping(native, probePid)
+          : { axAvailable: true, element: null };
       await native.typeText(text);
-      return {};
+      if (text.length > 0) {
+        await new Promise((resolve) => setTimeout(resolve, TYPING_VERIFY_SETTLE_MS));
+      }
+      // 探测本来就只查目标 app；元素报别的 pid 只说明它由代管进程渲染（保存对话框、网页内容），不是没落入
+      return {
+        verification: await verifyTypingSettled(
+          { text, delivery: 'foreground', before, targetWindowId },
+          () => this.probeFocusedForTyping(native, probePid)
+        ),
+      };
     }
     const { pid, windowId } = await this.backgroundTarget(native, target, 'typing');
     const plan = this.layoutPlan(native);
-    await this.inFocus(native, pid, windowId, () =>
-      native.pidTypeText(pid, text, { englishLayout: plan.englishLayout })
-    );
-    return plan.note ? { note: plan.note } : {};
+    const verification = await this.inFocus(native, pid, windowId, async () => {
+      const before =
+        text.length > 0
+          ? await this.probeFocusedForTyping(native, pid)
+          : { axAvailable: true, element: null };
+      await native.pidTypeText(pid, text, { englishLayout: plan.englishLayout });
+      if (text.length > 0) {
+        await new Promise((resolve) => setTimeout(resolve, TYPING_VERIFY_SETTLE_MS));
+      }
+      return verifyTypingSettled(
+        { text, delivery: 'background', before, targetWindowId: windowId },
+        () => this.probeFocusedForTyping(native, pid)
+      );
+    });
+    return {
+      ...(plan.note ? { note: plan.note } : {}),
+      verification,
+    };
   }
 
   async keyChord(target: string, keys: string[], opts?: PointerOptions): Promise<InputOutcome> {

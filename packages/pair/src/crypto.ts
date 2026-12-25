@@ -1,4 +1,7 @@
-/** 业务帧的加密原语（Web Crypto AES-256-GCM）。三端（Electron main / PWA / 单测）共用同一实现。 */
+/** 业务帧的加密原语（Web Crypto AES-256-GCM / HMAC-SHA256）。三端（Electron main / PWA / 单测）共用同一实现。 */
+
+import { fromBase64Url, toBase64Url } from './encoding';
+import { extractRevocationProof, type RevocationProof } from './protocol';
 
 export class PairCryptoError extends Error {
   constructor(message: string) {
@@ -341,4 +344,143 @@ export async function openFrame(
   } catch {
     throw new PairCryptoError('decrypt ok but payload is not valid JSON');
   }
+}
+
+// ── 认证撤销证明（HMAC-SHA256，绑定 pairId 与会话/握手 nonce）──────────────
+
+const REVOCATION_DOMAIN = encoder.encode('enso-pair-revoke-v1');
+const REVOCATION_MAC_LEN = 32; // SHA-256
+const REVOCATION_CLOSE_PREFIX = 'revoked:';
+
+const hmacKeyCache = new WeakMap<Uint8Array, { bytes: Uint8Array; promise: Promise<CryptoKey> }>();
+
+async function importRevocationKey(contentKey: Uint8Array): Promise<CryptoKey> {
+  if (contentKey.length !== CONTENT_KEY_LEN) {
+    throw new PairCryptoError(`contentKey must be ${CONTENT_KEY_LEN} bytes`);
+  }
+  const cached = hmacKeyCache.get(contentKey);
+  if (cached && bytesEqual(cached.bytes, contentKey)) return cached.promise;
+  const bytes = contentKey.slice();
+  const promise = crypto.subtle.importKey(
+    'raw',
+    ab(bytes),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign', 'verify']
+  );
+  const entry = { bytes, promise };
+  hmacKeyCache.set(contentKey, entry);
+  void promise.catch(() => {
+    if (hmacKeyCache.get(contentKey) === entry) hmacKeyCache.delete(contentKey);
+  });
+  return promise;
+}
+
+function encodeLengthPrefixed(bytes: Uint8Array): Uint8Array {
+  const out = new Uint8Array(4 + bytes.byteLength);
+  const len = bytes.byteLength;
+  out[0] = (len >>> 24) & 0xff;
+  out[1] = (len >>> 16) & 0xff;
+  out[2] = (len >>> 8) & 0xff;
+  out[3] = len & 0xff;
+  out.set(bytes, 4);
+  return out;
+}
+
+function buildRevocationTranscript(pairId: string, nonce: string): Uint8Array {
+  const pairBytes = encoder.encode(pairId);
+  const nonceBytes = encoder.encode(nonce);
+  const p1 = encodeLengthPrefixed(pairBytes);
+  const p2 = encodeLengthPrefixed(nonceBytes);
+  return concatBytes(
+    [REVOCATION_DOMAIN, p1, p2],
+    REVOCATION_DOMAIN.byteLength + p1.byteLength + p2.byteLength
+  );
+}
+
+/** 用共享配对密钥对 (pairId, nonce) 签名，生成防伪配对撤销证明 */
+export async function signRevocationProof(
+  contentKey: Uint8Array,
+  pairId: string,
+  nonce: string
+): Promise<RevocationProof> {
+  if (!pairId || pairId.length > 128) {
+    throw new PairCryptoError('invalid pairId for revocation proof');
+  }
+  if (!nonce || nonce.length > 128) {
+    throw new PairCryptoError('invalid nonce for revocation proof');
+  }
+  const key = await importRevocationKey(contentKey);
+  const transcript = buildRevocationTranscript(pairId, nonce);
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, ab(transcript)));
+  return {
+    pairId,
+    nonce,
+    mac: toBase64Url(sig),
+  };
+}
+
+export interface VerifyRevocationExpected {
+  pairId: string;
+  /** 绑定当前会话/握手 nonce；传入时要求完全匹配 */
+  nonce?: string | null;
+  /** 可接受的会话/握手 nonce 集合（如本地 replay challenge 或 relayEpoch） */
+  acceptedNonces?: readonly string[];
+}
+
+/** 校验对端配对撤销证明：必须匹配 contentKey、pairId 与绑定的会话 nonce */
+export async function verifyRevocationProof(
+  contentKey: Uint8Array,
+  input: unknown,
+  expected: VerifyRevocationExpected
+): Promise<boolean> {
+  if (contentKey.length !== CONTENT_KEY_LEN || !expected.pairId) return false;
+  const proof = extractRevocationProof(input);
+  if (!proof) return false;
+  if (proof.pairId !== expected.pairId) return false;
+  if (expected.acceptedNonces !== undefined) {
+    if (expected.acceptedNonces.length === 0 || !expected.acceptedNonces.includes(proof.nonce)) {
+      return false;
+    }
+  } else if (expected.nonce !== undefined && expected.nonce !== null) {
+    if (proof.nonce !== expected.nonce) return false;
+  } else if (proof.nonce.length < 8) {
+    return false;
+  }
+  let macBytes: Uint8Array;
+  try {
+    macBytes = fromBase64Url(proof.mac);
+  } catch {
+    return false;
+  }
+  if (macBytes.byteLength !== REVOCATION_MAC_LEN || toBase64Url(macBytes) !== proof.mac) {
+    return false;
+  }
+  try {
+    const key = await importRevocationKey(contentKey);
+    const transcript = buildRevocationTranscript(proof.pairId, proof.nonce);
+    return await crypto.subtle.verify('HMAC', key, ab(macBytes), ab(transcript));
+  } catch {
+    return false;
+  }
+}
+
+/** 将撤销证明编码成可放入 WebSocket 1008 Close Reason（<= 123B）的紧凑格式 */
+export function encodeRevocationCloseReason(proof: RevocationProof): string {
+  return `${REVOCATION_CLOSE_PREFIX}${proof.nonce}:${proof.mac}`;
+}
+
+/** 从 WebSocket 1008 Close Reason 解析撤销证明；裸 "revoked" 或空串返回 null */
+export function parseRevocationCloseReason(
+  reason: string | undefined,
+  pairId: string
+): RevocationProof | null {
+  if (!reason || !pairId || !reason.startsWith(REVOCATION_CLOSE_PREFIX)) return null;
+  const rest = reason.slice(REVOCATION_CLOSE_PREFIX.length);
+  const sep = rest.indexOf(':');
+  if (sep <= 0) return null;
+  const nonce = rest.slice(0, sep);
+  const mac = rest.slice(sep + 1);
+  if (!nonce || !mac || mac.includes(':')) return null;
+  return extractRevocationProof({ pairId, nonce, mac });
 }

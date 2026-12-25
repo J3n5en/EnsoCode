@@ -300,15 +300,24 @@ const normalizeSessionListParams = (raw: unknown): Record<string, unknown> => {
   };
 };
 
+const asTrueFlag = (v: unknown): true | undefined =>
+  v === true || (typeof v === 'string' && v.trim().toLowerCase() === 'true') ? true : undefined;
+
 const normalizeSessionReadParams = (raw: unknown): Record<string, unknown> => {
   const o = asRecord(raw);
   const sessionId = trimStr(o.sessionId) ?? trimStr(o.session_id);
+  const toolCallId = trimStr(o.toolCallId) ?? trimStr(o.tool_call_id) ?? trimStr(o.call_id);
+  const includeTools = asTrueFlag(o.includeTools ?? o.include_tools);
+  const offset = asClampedInt(o.offset, 0, Number.MAX_SAFE_INTEGER);
   const entryId = trimStr(o.entryId) ?? trimStr(o.entry_id);
   const fromSeq = asClampedInt(o.fromSeq ?? o.from_seq, 0, 1_000_000);
   const limit = asClampedInt(o.limit, 1, 20);
   const window = asClampedInt(o.window, 0, 10);
   return {
     ...(sessionId ? { sessionId } : {}),
+    ...(toolCallId ? { toolCallId } : {}),
+    ...(includeTools ? { includeTools } : {}),
+    ...(offset !== undefined ? { offset } : {}),
     ...(entryId ? { entryId } : {}),
     ...(fromSeq !== undefined ? { fromSeq } : {}),
     ...(limit !== undefined ? { limit } : {}),
@@ -600,14 +609,33 @@ export function createMemoryTools(
           define(
             'transcript_read',
             'Transcript read',
-            'Read a bounded window of verbatim user/assistant turns from a past session transcript (L2). ' +
-              'Pass entryId (from session_search) to inspect turns around a match, or fromSeq + limit to page through a session (or derivedFrom sessionId from memory_read).',
+            'Read a bounded window of verbatim user/assistant turns from a past session transcript (L2), ' +
+              'or recover a cleared/pre-compaction tool call invocation and verbatim output by toolCallId. ' +
+              'Pass toolCallId (with optional offset from nextOffset) to recover a specific tool call and its output, ' +
+              'includeTools=true to include tool call summaries and tool results when paging turns, ' +
+              'entryId (from session_search) to inspect turns around a match, or fromSeq + limit to page through a session.',
             schema(
               {
                 sessionId: {
                   type: 'string',
                   description:
-                    'Session ID from transcript_list, session_search, or memory_read derivedFrom',
+                    'Session ID from transcript_list, session_search, or memory_read derivedFrom (optional when toolCallId is provided)',
+                },
+                toolCallId: {
+                  type: 'string',
+                  description:
+                    'Optional tool call ID (e.g. from a cleared tool output placeholder) to recover the original tool invocation and verbatim output',
+                },
+                includeTools: {
+                  type: 'boolean',
+                  description:
+                    'Optional flag (default false): when true, include tool call summaries and tool results in returned transcript turns',
+                },
+                offset: {
+                  type: 'integer',
+                  minimum: 0,
+                  description:
+                    'Optional 0-based character offset (from nextOffset) to continue reading a truncated tool output when using toolCallId',
                 },
                 entryId: {
                   type: 'string',
@@ -632,12 +660,14 @@ export function createMemoryTools(
                   description: 'Turns before and after entryId to include (default 3)',
                 },
               },
-              ['sessionId']
+              []
             ),
             'transcript_read',
             normalizeSessionReadParams,
             (p) => {
-              if (!p.sessionId) throw new Error('sessionId is required');
+              if (!p.sessionId && !p.toolCallId) {
+                throw new Error('sessionId or toolCallId is required');
+              }
             }
           ),
         ]),

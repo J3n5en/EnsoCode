@@ -13,6 +13,13 @@ import type {
 } from '@shared/memory/dto';
 import { lintMemoryWorkspace, stripBrokenMemoryLinks } from '@shared/memory/lint';
 import type { MemoryRecallHit } from '@shared/memory/recall';
+import type {
+  MemoryV2DiffRecordWithProvenance,
+  MemoryV2DreamTrigger,
+  MemoryV2StatsWithTrust,
+  MemoryV2UndoDiffOptions,
+  MemoryV2UndoDiffResult,
+} from '@shared/memory/trust';
 import {
   extractMarkdownHeadings,
   isDatedLogMemoryPath,
@@ -24,7 +31,6 @@ import {
   type MemoryV2Category,
   type MemoryV2CleanupModelsResult,
   type MemoryV2DiffOp,
-  type MemoryV2DiffRecord,
   type MemoryV2Doc,
   type MemoryV2DreamProgress,
   type MemoryV2DreamResult,
@@ -34,7 +40,6 @@ import {
   type MemoryV2RepairBrokenLinksResult,
   type MemoryV2SearchHit,
   type MemoryV2SpaceSummary,
-  type MemoryV2Stats,
   type MemoryV2Status,
   normalizeMemoryRelPath,
   slugifyTopic,
@@ -484,11 +489,9 @@ export class MemoryV2Service {
     } catch {}
   }
 
-  private allowedSessionFiles(
-    store: MemoryV2Store,
-    spaceIds: readonly string[]
-  ): SessionSearchFile[] {
-    const files = sessionFilesInSpaces(store, spaceIds);
+  /** 这些 space 里可供检索与注入的会话；隐身会话一律不含 */
+  sessionFilesFor(spaceIds: readonly string[]): SessionSearchFile[] {
+    const files = sessionFilesInSpaces(this.getStore(), spaceIds);
     const hidden = this.deps.memoryHiddenSessionKeys?.();
     if (!hidden || hidden.size === 0) return files;
     return files.filter((file) => !hidden.has(file.sessionId) && !hidden.has(file.filePath));
@@ -653,19 +656,44 @@ export class MemoryV2Service {
       const rawPath = asNonEmptyString(params.path);
       const title = asNonEmptyString(params.title);
       const content = asNonEmptyString(params.content);
+      const sessionId =
+        asNonEmptyString(params.sessionId) ?? ctx.sessionId ?? ctx.secretary?.sessionId;
 
       if (action === 'delete') {
         const targetPath =
           rawPath ??
           (asNonEmptyString(params.id) ? splitDocId(String(params.id))?.relPath : undefined);
         if (!targetPath) throw new Error('path is required for delete');
+        const prevDoc = store.readDoc(spaceId, targetPath);
         const del = store.deleteDoc(spaceId, targetPath, 'agent_forget');
-        if (del.deleted) this.notify();
+        let diffId: string | undefined;
+        if (del.deleted) {
+          const diff = store.recordDiff({
+            spaceId,
+            trigger: 'manual',
+            summary: `Forgot memory: ${prevDoc?.title ?? targetPath}`,
+            operations: [
+              {
+                op: 'delete',
+                spaceId,
+                relPath: prevDoc?.relPath ?? targetPath,
+                title: prevDoc?.title ?? targetPath,
+                beforeMarkdown: del.beforeMarkdown,
+                afterMarkdown: null,
+                reason: 'memory_write',
+                ...(sessionId ? { sessionId, sourceSessionIds: [sessionId] } : {}),
+              },
+            ],
+          });
+          diffId = diff.id;
+          this.notify();
+        }
         return {
           status: del.deleted ? 'deleted' : 'not_found',
           spaceId,
           path: targetPath,
           snapshotInvalidated: del.deleted,
+          ...(diffId ? { diffId } : {}),
         };
       }
 
@@ -735,16 +763,38 @@ export class MemoryV2Service {
         ...(explicitStatus ? { status: explicitStatus } : {}),
         ...(supersededBy ? { supersededBy } : {}),
         ...(verify ? { verify: true } : {}),
+        ...(sessionId ? { derivedFrom: [sessionId] } : {}),
         allowResurrect: explicitSource === 'user_stated',
       });
 
       if (res.status !== 'written') {
         return { status: res.status, error: res.reason };
       }
+      const diff = store.recordDiff({
+        spaceId: res.doc.spaceId,
+        trigger: 'manual',
+        summary:
+          res.beforeMarkdown === null
+            ? `Remembered: ${res.doc.title}`
+            : `Updated memory: ${res.doc.title}`,
+        operations: [
+          {
+            op: res.beforeMarkdown === null ? 'add' : 'update',
+            spaceId: res.doc.spaceId,
+            relPath: res.doc.relPath,
+            title: res.doc.title,
+            beforeMarkdown: res.beforeMarkdown,
+            afterMarkdown: res.afterMarkdown,
+            reason: 'memory_write',
+            ...(sessionId ? { sessionId, sourceSessionIds: [sessionId] } : {}),
+          },
+        ],
+      });
       this.notify();
       return {
         status: res.beforeMarkdown === null ? 'created' : 'updated',
         id: res.doc.id,
+        diffId: diff.id,
         spaceId: res.doc.spaceId,
         path: res.doc.relPath,
         title: res.doc.title,
@@ -800,7 +850,7 @@ export class MemoryV2Service {
         ...(after ? { after } : {}),
         ...(before ? { before } : {}),
         ...(sessionId ? { sessionId } : {}),
-        allowedFiles: this.allowedSessionFiles(store, spaceIds),
+        allowedFiles: this.sessionFilesFor(spaceIds),
       });
       return { hits, total: hits.length, ...(truncated ? { truncated: true } : {}) };
     }
@@ -815,7 +865,7 @@ export class MemoryV2Service {
       const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
       return listSessionTranscripts({
         sessionsDir: this.deps.sessionsDir(),
-        allowedFiles: this.allowedSessionFiles(store, spaceIds),
+        allowedFiles: this.sessionFilesFor(spaceIds),
         limit,
         ...(after ? { after } : {}),
         ...(before ? { before } : {}),
@@ -824,7 +874,13 @@ export class MemoryV2Service {
 
     if (op === 'transcript_read') {
       const sessionId = asNonEmptyString(params.sessionId);
-      if (!sessionId) throw new Error('sessionId is required');
+      const toolCallId = asNonEmptyString(params.toolCallId);
+      if (!sessionId && !toolCallId) throw new Error('sessionId or toolCallId is required');
+      const includeTools = params.includeTools === true;
+      const offset =
+        typeof params.offset === 'number' && Number.isFinite(params.offset)
+          ? Math.max(0, Math.floor(params.offset))
+          : undefined;
       const entryId = asNonEmptyString(params.entryId);
       const fromSeq =
         typeof params.fromSeq === 'number' && Number.isFinite(params.fromSeq)
@@ -841,8 +897,12 @@ export class MemoryV2Service {
       const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
       return readSessionTranscriptWindow({
         sessionsDir: this.deps.sessionsDir(),
-        allowedFiles: this.allowedSessionFiles(store, spaceIds),
-        sessionId,
+        allowedFiles: this.sessionFilesFor(spaceIds),
+        ...(sessionId ? { sessionId } : {}),
+        ...(toolCallId ? { toolCallId } : {}),
+        ...(ctx.sessionId ? { preferSessionId: ctx.sessionId } : {}),
+        ...(includeTools ? { includeTools } : {}),
+        ...(offset !== undefined ? { offset } : {}),
         ...(entryId ? { entryId } : {}),
         ...(fromSeq !== undefined ? { fromSeq } : {}),
         ...(limit !== undefined ? { limit } : {}),
@@ -909,7 +969,7 @@ export class MemoryV2Service {
 
     const decision = this.decidePendingDream(Date.now());
     if (decision.kind !== 'none' && !this.dreamRunning) {
-      void this.runDreamNow({ mode: decision.kind }).catch((err) => {
+      void this.runDreamNow({ mode: decision.kind, trigger: 'auto' }).catch((err) => {
         console.warn('[memory-v2] auto dream failed:', err);
       });
     }
@@ -928,7 +988,7 @@ export class MemoryV2Service {
     const count = used.day === day ? used.count : 0;
     if (count >= IDLE_DREAM_DAILY_CAP) return null;
     store.setMeta(IDLE_DREAM_RUNS_META_KEY, JSON.stringify({ day, count: count + 1 }));
-    return this.runDreamNow({ mode: decision.kind });
+    return this.runDreamNow({ mode: decision.kind, trigger: 'idle' });
   }
 
   private decidePendingDream(now: number): DreamRunDecision {
@@ -961,18 +1021,22 @@ export class MemoryV2Service {
   }
 
   async runDreamNow(
-    opts: { mode?: 'auto' | 'fast' | 'deep'; spaceId?: string } = {}
+    opts: { mode?: 'auto' | 'fast' | 'deep'; spaceId?: string; trigger?: MemoryV2DreamTrigger } = {}
   ): Promise<MemoryV2DreamResult> {
+    const requestedMode = opts.mode ?? 'auto';
+    const targetSpaceId = asNonEmptyString(opts.spaceId);
+    const useDeep =
+      Boolean(targetSpaceId) ||
+      requestedMode === 'deep' ||
+      (requestedMode === 'auto' && this.deps.isDeepDreamEnabled?.() === true);
+    const effectiveMode: 'fast' | 'deep' = useDeep ? 'deep' : 'fast';
+    const trigger: MemoryV2DreamTrigger = opts.trigger ?? 'manual';
+
     if (this.dreamRunning) {
-      const requestedMode = opts.mode ?? 'auto';
-      const useDeep =
-        Boolean(opts.spaceId) ||
-        requestedMode === 'deep' ||
-        (requestedMode === 'auto' && this.deps.isDeepDreamEnabled?.() === true);
       return {
         ok: false,
         error: '记忆整理正在进行中，请稍后再试。',
-        mode: useDeep ? 'deep' : 'fast',
+        mode: effectiveMode,
         sessionsScanned: 0,
         stage1Extracted: 0,
         stage1Noop: 0,
@@ -981,19 +1045,16 @@ export class MemoryV2Service {
         summary: 'Another consolidation is already running.',
       };
     }
+
     let trackedProgress = false;
+    const hadPreviousFailure = this.getStore().getLastDreamRun()?.ok === false;
     this.dreamRunning = (async () => {
-      const requestedMode = opts.mode ?? 'auto';
-      const targetSpaceId = asNonEmptyString(opts.spaceId);
-      const useDeep =
-        Boolean(targetSpaceId) ||
-        requestedMode === 'deep' ||
-        (requestedMode === 'auto' && this.deps.isDeepDreamEnabled?.() === true);
+      const store = this.getStore();
       const complete = await this.deps.llmResolver();
       if (!complete) {
-        return {
+        const res: MemoryV2DreamResult = {
           ok: false,
-          mode: useDeep ? 'deep' : 'fast',
+          mode: effectiveMode,
           error: 'No LLM model is configured for memory consolidation.',
           sessionsScanned: 0,
           stage1Extracted: 0,
@@ -1002,6 +1063,22 @@ export class MemoryV2Service {
           diffId: null,
           summary: 'No LLM model available.',
         };
+        store.recordDreamRun({
+          ok: false,
+          mode: effectiveMode,
+          trigger,
+          reason: 'no_model',
+          error: res.error ?? null,
+          summary: res.summary,
+          sessionsScanned: 0,
+          stage1Extracted: 0,
+          stage1Noop: 0,
+          stage2Applied: 0,
+          diffId: null,
+        });
+        this.recordDreamOutcome(false);
+        this.notify();
+        return res;
       }
       if (useDeep) {
         trackedProgress = true;
@@ -1020,7 +1097,7 @@ export class MemoryV2Service {
         this.notify();
       }
       const res = useDeep
-        ? await runAgenticDreamCycle(this.getStore(), this.deps.transcriptReader, complete, {
+        ? await runAgenticDreamCycle(store, this.deps.transcriptReader, complete, {
             sessionsDir: this.deps.sessionsDir(),
             projectRootResolver: this.deps.projectRootResolver,
             auditExistingWhenIdle: requestedMode === 'deep' || Boolean(targetSpaceId),
@@ -1030,19 +1107,48 @@ export class MemoryV2Service {
               this.notify();
             },
           })
-        : await runDreamCycle(this.getStore(), this.deps.transcriptReader, complete);
+        : await runDreamCycle(store, this.deps.transcriptReader, complete);
       if (useDeep && res.ok) {
-        this.getStore().setMeta('last_deep_dream_at', new Date().toISOString());
+        store.setMeta('last_deep_dream_at', new Date().toISOString());
       }
-      if (res.stage2Applied > 0 && !trackedProgress) this.notify();
+      store.recordDreamRun({
+        ok: res.ok,
+        mode: res.mode ?? effectiveMode,
+        trigger,
+        reason: res.ok ? null : 'error',
+        error: res.error ?? null,
+        summary: res.summary,
+        sessionsScanned: res.sessionsScanned,
+        stage1Extracted: res.stage1Extracted,
+        stage1Noop: res.stage1Noop,
+        stage2Applied: res.stage2Applied,
+        diffId: res.diffId,
+      });
+      this.recordDreamOutcome(res.ok);
+      if (!res.ok || hadPreviousFailure || (res.stage2Applied > 0 && !trackedProgress)) {
+        this.notify();
+      }
       return res;
     })();
     try {
-      const res = await this.dreamRunning;
-      this.recordDreamOutcome(res.ok);
-      return res;
+      return await this.dreamRunning;
     } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      this.getStore().recordDreamRun({
+        ok: false,
+        mode: effectiveMode,
+        trigger,
+        reason: 'error',
+        error: message,
+        summary: message,
+        sessionsScanned: 0,
+        stage1Extracted: 0,
+        stage1Noop: 0,
+        stage2Applied: 0,
+        diffId: null,
+      });
       this.recordDreamOutcome(false);
+      this.notify();
       throw err;
     } finally {
       this.dreamRunning = null;
@@ -1108,7 +1214,7 @@ export class MemoryV2Service {
     });
   }
 
-  getStats(): MemoryV2Stats {
+  getStats(): MemoryV2StatsWithTrust {
     const store = this.getStore();
     const docs = store.listDocs();
     const spaces = new Set(docs.map((d) => d.spaceId));
@@ -1131,17 +1237,31 @@ export class MemoryV2Service {
       hasV1Db: mig.hasV1Db,
       v1Migrated: mig.migrated,
       dreamProgress: this.dreamProgress,
+      lastDreamRun: store.getLastDreamRun(),
     };
   }
 
-  listDiffs(limit = 20): MemoryV2DiffRecord[] {
+  listDiffs(
+    limit = 20,
+    opts?: { sessionId?: string; diffIds?: readonly string[] }
+  ): MemoryV2DiffRecordWithProvenance[] {
+    if (opts?.sessionId || (opts?.diffIds && opts.diffIds.length > 0)) {
+      return this.getStore().listDiffsForSession(opts.sessionId ?? '', {
+        limit,
+        diffIds: opts.diffIds,
+      });
+    }
     return this.getStore().listDiffs(limit);
   }
 
-  undoDiff(diffId: string): { ok: boolean; error?: string; restored: number } {
-    const res = this.getStore().undoDiff(diffId);
-    if (res.ok) this.notify();
+  undoDiff(diffId: string, opts?: MemoryV2UndoDiffOptions): MemoryV2UndoDiffResult {
+    const res = this.getStore().undoDiff(diffId, opts);
+    if (res.restored > 0) this.notify();
     return res;
+  }
+
+  undoDiffOp(diffId: string, opIndex: number, opts?: { force?: boolean }): MemoryV2UndoDiffResult {
+    return this.undoDiff(diffId, { opIndex, force: opts?.force });
   }
 
   /**

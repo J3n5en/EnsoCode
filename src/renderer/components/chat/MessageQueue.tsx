@@ -77,7 +77,7 @@ export function MessageQueue({
     <div className="mb-1 flex flex-col gap-0.5">
       {awaitingApproval && (
         <span className="px-2.5 text-[10px] text-muted-foreground">
-          {t('Queued — sends after the approval is resolved')}
+          {t('Queued after approval — new messages redirect unless queued')}
         </span>
       )}
       {queued.map((message) => (
@@ -167,7 +167,12 @@ export function MessageQueue({
               </button>
               <button
                 type="button"
-                title={t('Interrupt and send now')}
+                title={
+                  awaitingApproval
+                    ? t('Redirect approval and send now')
+                    : t('Interrupt and send now')
+                }
+                data-approval-action={awaitingApproval ? 'redirect-queued' : undefined}
                 disabled={message.held}
                 onClick={() =>
                   void useSessionsStore

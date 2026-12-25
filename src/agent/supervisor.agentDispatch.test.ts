@@ -119,6 +119,7 @@ vi.mock('@earendil-works/pi-coding-agent', async (importOriginal) => {
   };
 });
 
+import type { ApprovalGate } from './approval';
 import type { BackgroundTaskManager } from './backgroundTasks';
 import {
   EXTENSION_UI_ABORT_GRACE_MS,
@@ -2947,6 +2948,76 @@ describe('SessionSupervisor deterministic child lifecycle', () => {
       supervisor.handleCommand({ type: 'withdraw-steer', identity: parent, deliveryId: 'zz' });
       await settle();
       expect(events.filter((event) => event.type === 'delivery-rejected')).toHaveLength(1);
+      await supervisor.shutdown();
+    });
+
+    function pendingApproval(supervisor: SessionSupervisor) {
+      const gate = (
+        supervisor as unknown as { sessions: Map<string, { gate: ApprovalGate }> }
+      ).sessions.get(parent.sessionId)!.gate;
+      const denied = vi.fn();
+      gate.ask('bash', 'command', 'git push', undefined, 'call-1').catch(denied);
+      return { gate, denied };
+    }
+
+    it('待审批时只有用户点名重定向的插话才拒绝审批；代理/秘书/竞态的普通插话不替用户拒绝', async () => {
+      const { supervisor, piSession } = await spawned();
+      piSession.isStreaming = true;
+      const { gate, denied } = pendingApproval(supervisor);
+      supervisor.handleCommand({ type: 'steer', identity: parent, text: 'status?' });
+      supervisor.handleCommand({
+        type: 'steer',
+        identity: parent,
+        text: 'secretary note',
+        deliveryId: 's0',
+      });
+      await settle();
+      expect(piSession.getSteeringMessages()).toEqual(['status?', 'secretary note']);
+      expect(gate.hasPendingApprovals()).toBe(true);
+      expect(denied).not.toHaveBeenCalled();
+
+      supervisor.handleCommand({
+        type: 'steer',
+        identity: parent,
+        text: 'open a PR instead',
+        deliveryId: 's1',
+        redirectApprovals: true,
+      });
+      await settle();
+      expect(gate.hasPendingApprovals()).toBe(false);
+      expect(String(denied.mock.calls[0]?.[0])).toContain('open a PR instead');
+      await supervisor.shutdown();
+    });
+
+    it('重定向先入队再拒绝审批：被拒的工具返回时后续工具已能看到插话；入队失败则审批保持待处理', async () => {
+      const { supervisor, piSession } = await spawned();
+      piSession.isStreaming = true;
+      const { gate, denied } = pendingApproval(supervisor);
+      piSession.steer.mockRejectedValueOnce(new Error('cannot queue'));
+      supervisor.handleCommand({
+        type: 'steer',
+        identity: parent,
+        text: 'lost',
+        deliveryId: 's1',
+        redirectApprovals: true,
+      });
+      await settle();
+      expect(piSession.getSteeringMessages()).toEqual([]);
+      expect(gate.hasPendingApprovals()).toBe(true);
+
+      let queuedAtDenial: readonly string[] | undefined;
+      denied.mockImplementation(() => {
+        queuedAtDenial = [...piSession.getSteeringMessages()];
+      });
+      supervisor.handleCommand({
+        type: 'steer',
+        identity: parent,
+        text: 'kept',
+        deliveryId: 's2',
+        redirectApprovals: true,
+      });
+      await settle();
+      expect(queuedAtDenial).toEqual(['kept']);
       await supervisor.shutdown();
     });
 

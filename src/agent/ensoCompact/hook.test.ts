@@ -468,4 +468,52 @@ describe('enso compact hook', () => {
     expect(result?.compaction?.summary).toContain('## Progress');
     expect(result?.compaction?.summary).not.toContain('model summary unavailable');
   });
+  it('配置 artifactStore 时归档无损压缩前原文并在摘要追加 enso-artifact:// 指针', async () => {
+    const saved = new Map<string, string>();
+    const handler = hookFor({
+      mode: 'fast',
+      summaryModel: { provider: 'enso-test', id: 'cheap' },
+      artifactStore: {
+        write(id: string, text: string) {
+          saved.set(id, text);
+          return `enso-artifact://${id}`;
+        },
+      },
+    })();
+    const branch = [
+      { type: 'message', message: { role: 'user', content: 'Goal: ship archive pointer' } },
+      {
+        type: 'message',
+        message: { role: 'assistant', content: 'working on feat/compaction-overhaul' },
+      },
+      { type: 'message', message: { role: 'user', content: 'continue' } },
+    ];
+    const result = (await handler?.(
+      {
+        reason: 'manual',
+        branchEntries: branch,
+        preparation: {
+          tokensBefore: 1000,
+          firstKeptEntryId: 'keep',
+          messagesToSummarize: [
+            { role: 'user', content: 'Goal: ship archive pointer on feat/compaction-overhaul' },
+          ],
+        },
+        signal: new AbortController().signal,
+      },
+      {
+        sessionManager: { getBranch: () => branch },
+        model: { id: 'session' },
+        modelRegistry: {
+          find: () => ({ id: 'cheap', provider: 'enso-test' }),
+          complete: async () => answer('## Goal\nship archive pointer\n## Progress'),
+        },
+      }
+    )) as Result;
+    expect(saved.size).toBe(1);
+    const [archivedId, archivedText] = [...saved.entries()][0];
+    expect(archivedText).toContain('feat/compaction-overhaul');
+    expect(result?.compaction?.summary).toContain(`enso-artifact://${archivedId}`);
+    expect(result?.compaction?.summary).toContain('This summary is lossy');
+  });
 });

@@ -7,12 +7,17 @@ import {
   isRetryableAssistantError,
   type Model,
 } from '@earendil-works/pi-ai';
+import { streamSimple as anthropicStreamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
+import { streamSimple as completionsStreamSimple } from '@earendil-works/pi-ai/api/openai-completions';
+import { streamSimple as responsesStreamSimple } from '@earendil-works/pi-ai/api/openai-responses';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { type MockLlmServer, startMockLlmServer } from '../testing/mockLlm';
 import {
   findRepetitionCycle,
   guardStream,
   STREAM_IDLE_TIMEOUT_MS,
   STREAM_MAX_LIFETIME_MS,
+  TOOL_ARG_REPETITION_MAX_PERIOD,
 } from './streamGuard';
 
 const model = (baseUrl = 'https://api.example.com/v1') =>
@@ -74,6 +79,18 @@ describe('findRepetitionCycle', () => {
     expect(findRepetitionCycle('ok. '.repeat(200))).toBeUndefined();
     const block = 'x'.repeat(1500);
     expect(findRepetitionCycle(`${block}\n${block}\n${block}`)).toBeUndefined();
+  });
+
+  it('支持 maxPeriod 限制（工具参数只拦 <= 256 字符的重复单元）', () => {
+    const shortUnit = '{"line":"repeat"},';
+    expect(
+      findRepetitionCycle(shortUnit.repeat(300), { maxPeriod: TOOL_ARG_REPETITION_MAX_PERIOD })
+    ).toMatchObject({ period: shortUnit.length });
+
+    const longUnit = `${'a'.repeat(270)}X`;
+    expect(
+      findRepetitionCycle(longUnit.repeat(20), { maxPeriod: TOOL_ARG_REPETITION_MAX_PERIOD })
+    ).toBeUndefined();
   });
 });
 
@@ -209,5 +226,157 @@ describe('guardStream', () => {
     expect(state.signal?.aborted).toBe(false);
     controller.abort();
     expect(state.signal?.aborted).toBe(true);
+  });
+
+  it('toolcall_delta 参数陷入复读：本机与远端模型都立即中断，不无限续命空闲计时器', async () => {
+    const { inner, state } = fakeInner();
+    // 使用本机地址（无 1h 总寿命上限），验证仍受工具参数复读保护
+    const out = guardStream(inner)(model('http://127.0.0.1:11434/v1'), { messages: [] }, {});
+    const done = collect(out);
+    const partialWithTool: AssistantMessage = {
+      ...message(),
+      content: [{ type: 'toolCall', id: 'call_1', name: 'write', arguments: {} }],
+    };
+    state.stream!.push({ type: 'start', partial: message() });
+    state.stream!.push({ type: 'toolcall_start', contentIndex: 0, partial: partialWithTool });
+    const unit = '\\n  "item": "loop_value",';
+    for (let i = 0; i < 800; i++) {
+      state.stream!.push({
+        type: 'toolcall_delta',
+        contentIndex: 0,
+        delta: unit,
+        partial: partialWithTool,
+      });
+    }
+    const events = await done;
+    expect(state.signal?.aborted).toBe(true);
+    expect(events.at(-1)?.type).toBe('error');
+    const error = (await out.result()) as AssistantMessage;
+    expect(error.errorMessage).toMatch(
+      /Tool call "write" arguments entered an exact repetition loop/
+    );
+    expect(isRetryableAssistantError(error)).toBe(false);
+    const block = error.content[0];
+    expect(block?.type === 'toolCall' && block.argumentsError).toMatch(/repetition loop/);
+  });
+
+  it('写出规整的重复数据（64×64 空地图、大段静音音频 Base64）不算复读，调用照常完成', async () => {
+    const row = `[${Array(64).fill('0').join(', ')}],\\n`;
+    for (const args of [
+      `{"path":"map.json","content":"[${row.repeat(64)}]"}`,
+      `{"path":"beep.txt","content":"UklGRiQAAABXQVZF${'A'.repeat(12_000)}"}`,
+    ]) {
+      const { inner, state } = fakeInner();
+      const out = guardStream(inner)(model(), { messages: [] }, {});
+      const done = collect(out);
+      const partial: AssistantMessage = {
+        ...message(),
+        content: [{ type: 'toolCall', id: 'call_map', name: 'write', arguments: {} }],
+      };
+      state.stream!.push({ type: 'start', partial });
+      state.stream!.push({ type: 'toolcall_start', contentIndex: 0, partial });
+      for (let i = 0; i < args.length; i += 20) {
+        state.stream!.push({
+          type: 'toolcall_delta',
+          contentIndex: 0,
+          delta: args.slice(i, i + 20),
+          partial,
+        });
+      }
+      state.stream!.push({ type: 'done', reason: 'toolUse', message: partial });
+      expect((await done).at(-1)?.type).toBe('done');
+      expect(state.signal?.aborted).toBe(false);
+    }
+  });
+
+  it('超大但非复读的 toolcall_delta（超过 32KB）正常完成，尾部进入复读后仍能检出', async () => {
+    const { inner, state } = fakeInner();
+    const out = guardStream(inner)(model('http://127.0.0.1:11434/v1'), { messages: [] }, {});
+    const done = collect(out);
+    const partialWithTool: AssistantMessage = {
+      ...message(),
+      content: [{ type: 'toolCall', id: 'call_2', name: 'write', arguments: {} }],
+    };
+    state.stream!.push({ type: 'start', partial: message() });
+    state.stream!.push({ type: 'toolcall_start', contentIndex: 0, partial: partialWithTool });
+    // 先推送 40KB 非重复代码参数
+    for (let i = 0; i < 800; i++) {
+      state.stream!.push({
+        type: 'toolcall_delta',
+        contentIndex: 0,
+        delta: `const line_${i} = ${(i * 7919) % 100000};\n`,
+        partial: partialWithTool,
+      });
+    }
+    expect(state.signal?.aborted).toBe(false);
+    // 然后在尾部进入复读
+    const loopUnit = 'retry_segment_loop_12345 ';
+    for (let i = 0; i < 800; i++) {
+      state.stream!.push({
+        type: 'toolcall_delta',
+        contentIndex: 0,
+        delta: loopUnit,
+        partial: partialWithTool,
+      });
+    }
+    await done;
+    expect(state.signal?.aborted).toBe(true);
+    expect((await out.result()).errorMessage).toMatch(/repetition loop/);
+  });
+});
+
+describe('guardStream end-to-end against MockLlmServer (incl. local model)', () => {
+  const servers: MockLlmServer[] = [];
+
+  afterEach(async () => {
+    for (const server of servers.splice(0)) {
+      await server.close();
+    }
+  });
+
+  it.each([
+    ['openai-completions', completionsStreamSimple] as const,
+    ['openai-responses', responsesStreamSimple] as const,
+    ['anthropic-messages', anthropicStreamSimple] as const,
+  ])('%s: 本机 loopback 端点工具参数无限复读会立即中断并向上游发 abort', async (api, streamFn) => {
+    const server = await startMockLlmServer();
+    servers.push(server);
+    server.enqueue({
+      kind: 'tool-arg-repetition',
+      toolName: 'write',
+      unit: 'stuck_arg_chunk_repeat_',
+      repeatCount: Number.POSITIVE_INFINITY,
+    });
+
+    const localModel = {
+      id: 'local-qwen',
+      name: 'local-qwen',
+      api,
+      provider: api === 'anthropic-messages' ? 'anthropic' : 'local',
+      baseUrl: api === 'anthropic-messages' ? server.anthropicBaseUrl : server.openaiBaseUrl,
+      reasoning: false,
+      input: ['text'],
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+      contextWindow: 32_768,
+      maxTokens: 4_096,
+    } as Model<Api>;
+
+    const guarded = guardStream(streamFn as unknown as Parameters<typeof guardStream>[0]);
+    const stream = guarded(
+      localModel,
+      { messages: [{ role: 'user', content: 'write a file', timestamp: 1 }] },
+      { apiKey: 'test-key' }
+    );
+    const final = await stream.result();
+
+    expect(final.stopReason).toBe('error');
+    expect(final.errorMessage).toMatch(
+      /Tool call "write" arguments entered an exact repetition loop/
+    );
+    expect(isRetryableAssistantError(final)).toBe(false);
+    // 等待服务端 socket close 事件落地
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    expect(server.requests).toHaveLength(1);
+    expect(server.requests[0]?.abortedByClient).toBe(true);
   });
 });

@@ -1064,6 +1064,47 @@ describe('插件能力', () => {
     expect(() => service.notifyTurnEnd('s1')).not.toThrow();
   });
 
+  it('session.onTurnEnd：同意扩权更新但新版加载失败后，旧版照常收到回合结束', async () => {
+    const { service } = createService(undefined, {
+      sessions: { list: () => [{ id: 's1', title: 's1', updatedAt: 1, state: 'idle' }] },
+    });
+    await install(service, {
+      'enso-plugin.json': manifest({ permissions: ['agent.tool', 'session.read'] }),
+      'main.mjs': `const seen = [];
+      export function activate(enso) {
+        enso.session.onTurnEnd((e) => seen.push(e.sessionId));
+        enso.tools.register('lookup', async () => seen.join(','));
+      }`,
+    });
+    await service.setEnabled('example.demo', true);
+    const seen = async () =>
+      (
+        await service.callTool({
+          toolName: 'plugin_example-demo__lookup',
+          args: {},
+          sessionId: 's1',
+          projectRoot: null,
+        })
+      ).content;
+    expect(await seen()).toBe('');
+
+    await install(service, {
+      'enso-plugin.json': manifest({
+        version: '2.0.0',
+        permissions: ['agent.tool', 'session.read', 'ui.notify'],
+      }),
+      'main.mjs': `export async function activate(enso) {
+        enso.session.onTurnEnd(() => {});
+        await enso.host.capabilities();
+        throw new Error('v2 broken');
+      }`,
+    });
+    expect(await service.approvePending('example.demo')).toMatchObject({ ok: false });
+
+    service.notifyTurnEnd('s1');
+    expect(await seen()).toBe('s1');
+  });
+
   it('session.onTurnEnd：插件进程意外退出后订阅随之清理', async () => {
     const children: InProcessChild[] = [];
     const info = (id: string) => ({ id, title: id, updatedAt: 1, state: 'idle' as const });
