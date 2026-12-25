@@ -87,4 +87,48 @@ describe('RemoteIdempotencyCache', () => {
     expect((await cache.execute('p2', 'm9', run)).deduplicated).toBe(true);
     expect((await cache.execute('p1', 'm2', run)).deduplicated).toBe(false);
   });
+
+  it('桌面重启后收到手机发件箱重发的同一条消息，仍不重复执行', async () => {
+    let now = 1_000;
+    let file = '[]';
+    const open = () =>
+      new RemoteIdempotencyCache({
+        now: () => now,
+        store: {
+          load: () => JSON.parse(file),
+          save: (entries) => {
+            file = JSON.stringify(entries);
+          },
+        },
+      });
+    const run = vi.fn(async () => ({ ok: true }));
+    await open().execute('p1', 'm1', run);
+
+    now += 7 * 24 * 60 * 60_000;
+    expect(await open().execute('p1', 'm1', run)).toEqual({
+      data: { ok: true },
+      deduplicated: true,
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+
+    // 失败的投递不落盘，重启后可以重试
+    await open().execute('p1', 'm2', async () => ({ ok: false }));
+    expect((await open().execute('p1', 'm2', run)).deduplicated).toBe(false);
+  });
+
+  it('落盘文件损坏时照常工作', async () => {
+    const cache = new RemoteIdempotencyCache({
+      store: {
+        load: () => {
+          throw new SyntaxError('bad json');
+        },
+        save: () => {
+          throw new Error('disk full');
+        },
+      },
+    });
+    const run = vi.fn(async () => ({ ok: true }));
+    await cache.execute('p1', 'm1', run);
+    expect((await cache.execute('p1', 'm1', run)).deduplicated).toBe(true);
+  });
 });

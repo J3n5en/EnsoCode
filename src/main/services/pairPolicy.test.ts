@@ -117,6 +117,15 @@ describe('直连信令帧校验', () => {
         type: 'link-diagnostics',
         drops: [{ id: 'd1', at: 1, cause: 'heartbeat', transport: 'tcp' }],
       },
+      // 超出 Date 范围的时间戳会让格式化日志抛错
+      {
+        type: 'link-diagnostics',
+        drops: [{ id: 'd1', at: 1e300, cause: 'heartbeat', transport: 'wss' }],
+      },
+      {
+        type: 'link-diagnostics',
+        drops: [{ id: 'd1', at: 1, cause: 'x\n[pair] forged', transport: 'wss' }],
+      },
       {
         type: 'link-diagnostics',
         drops: Array.from({ length: 51 }, (_, i) => ({

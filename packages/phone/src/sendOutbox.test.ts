@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   buildOutboxReplayPayload,
   OUTBOX_TTL_MS,
+  type OutboxEntry,
   outboxStorageKey,
   parseOutboxPromptPayload,
   SendOutbox,
@@ -57,25 +58,69 @@ describe('SendOutbox', () => {
     expect(other.list()).toEqual([]);
   });
 
-  it('自动清理超过 7 天的过期条目，并受 maxEntries 与 maxBytes 约束', () => {
+  it('超过 7 天没发出的消息转为失败等用户处理，不会悄悄消失，按重试后还能发出', async () => {
     const storage = memoryStorage();
     let now = 10_000;
-    const outbox1 = new SendOutbox('pair-a', {
-      storage,
-      now: () => now,
-      maxEntries: 3,
-      maxBytes: 2048,
+    new SendOutbox('pair-a', { storage, now: () => now }).enqueue({
+      clientMsgId: 'old',
+      sessionId: 's1',
+      text: 'expired',
     });
-    outbox1.enqueue({ clientMsgId: 'old', sessionId: 's1', text: 'expired' });
     now += OUTBOX_TTL_MS + 1;
-    outbox1.enqueue({ clientMsgId: 'k1', sessionId: 's1', text: 'a' });
-    outbox1.enqueue({ clientMsgId: 'k2', sessionId: 's1', text: 'b' });
-    outbox1.enqueue({ clientMsgId: 'k3', sessionId: 's1', text: 'c' });
-    outbox1.enqueue({ clientMsgId: 'k4', sessionId: 's1', text: 'd' });
 
-    // old 因超时被清，k1 因 maxEntries=3 被淘汰
-    expect(outbox1.list().map((e) => e.clientMsgId)).toEqual(['k2', 'k3', 'k4']);
-    expect(storage.raw.get(outboxStorageKey('pair-a'))).toBeDefined();
+    const reopened = new SendOutbox('pair-a', { storage, now: () => now });
+    const sent: string[] = [];
+    const sender = async (entry: { clientMsgId: string }) => {
+      sent.push(entry.clientMsgId);
+      return { ok: true as const };
+    };
+    await reopened.flush(sender);
+    expect(sent).toEqual([]);
+    expect(reopened.get('old')).toMatchObject({ status: 'failed', text: 'expired' });
+
+    reopened.retry('old');
+    await reopened.flush(sender);
+    expect(sent).toEqual(['old']);
+    reopened.dispose();
+  });
+
+  it('发件箱满时拒收新消息，已排队的一条都不少', async () => {
+    const outbox = new SendOutbox('pair-a', { storage: memoryStorage(), maxEntries: 2 });
+    outbox.enqueue({ clientMsgId: 'k1', sessionId: 's1', text: 'a' });
+    outbox.enqueue({ clientMsgId: 'k2', sessionId: 's1', text: 'b' });
+    expect(() => outbox.enqueue({ clientMsgId: 'k3', sessionId: 's1', text: 'c' })).toThrow();
+    const sent: string[] = [];
+    await outbox.flush(async (entry) => {
+      sent.push(entry.clientMsgId);
+      return { ok: true };
+    });
+    expect(sent).toEqual(['k1', 'k2']);
+    outbox.dispose();
+  });
+
+  it('多条大消息超出落盘上限或存储配额时，本次运行仍全部按完整内容发出', async () => {
+    for (const quota of [Number.POSITIVE_INFINITY, 3_000]) {
+      const storage = memoryStorage();
+      const save = storage.setItem;
+      storage.setItem = (key, value) => {
+        if (value.length > quota) throw new Error('QuotaExceededError');
+        save(key, value);
+      };
+      const outbox = new SendOutbox('pair-a', { storage, maxBytes: 8_000 });
+      const payloads = Array.from({ length: 6 }, (_, i) =>
+        JSON.stringify(['s1', `m${i}`, [{ data: 'A'.repeat(5_000) }], `id-${i}`])
+      );
+      payloads.forEach((payload, i) => {
+        outbox.enqueue({ clientMsgId: `id-${i}`, sessionId: 's1', text: `m${i}`, payload });
+      });
+      const sent: string[] = [];
+      await outbox.flush(async (entry) => {
+        sent.push(buildOutboxReplayPayload(entry));
+        return { ok: true };
+      });
+      expect(sent).toEqual(payloads);
+      outbox.dispose();
+    }
   });
 
   it('重连后按 FIFO 顺序自动冲洗，确认后删除，失败按退避重试直至上限转 failed 并支持手动重试与丢弃', async () => {
@@ -121,10 +166,14 @@ describe('SendOutbox', () => {
     await vi.advanceTimersByTimeAsync(1_000);
     expect(outbox.get('m1')).toMatchObject({ status: 'failed', attempts: 2 });
 
-    // 手动重试 m1 并让它成功 -> 随后 m2 按 FIFO 顺序紧跟着成功并清空存储
+    // m1 失败后不再拦着同会话的 m2
+    expect(attempts).toEqual(['m1', 'm3', 'm1', 'm2']);
+    expect(outbox.get('m2')).toBeUndefined();
+
+    // 手动重试 m1 并让它成功
     outbox.retry('m1');
     const summary = await outbox.flush(async () => ({ ok: true }), { isOnline: () => true });
-    expect(summary).toEqual({ sent: 2, failed: 0, deferred: 0, remaining: 0 });
+    expect(summary).toEqual({ sent: 1, failed: 0, deferred: 0, remaining: 0 });
     expect(outbox.list()).toEqual([]);
     expect(storage.raw.has(outboxStorageKey('pair-a'))).toBe(false);
 
@@ -156,7 +205,7 @@ describe('SendOutbox', () => {
     outbox.dispose();
   });
 
-  it('解析 agent:prompt 负载并在超限负载时退化为纯文本重放负载', () => {
+  it('解析 agent:prompt 负载', () => {
     const payload = JSON.stringify(['sess-1', 'hello', { $enso: 'undef' }, 'deliv-99']);
     expect(parseOutboxPromptPayload(payload)).toEqual({
       sessionId: 'sess-1',
@@ -165,22 +214,39 @@ describe('SendOutbox', () => {
     });
     expect(parseOutboxPromptPayload('not-json')).toBeNull();
     expect(parseOutboxPromptPayload(JSON.stringify(['', 'hi']))).toBeNull();
+  });
 
+  it('大图片没能落盘的消息：重启后标为失败而不是只发文字，用户按重试才发文字', async () => {
     const storage = memoryStorage();
-    const outbox = new SendOutbox('pair-a', { storage, maxEntryPayloadBytes: 600 });
-    const huge = outbox.enqueue({
+    const payload = JSON.stringify([
+      'sess-1',
+      'with big image',
+      [{ data: 'A'.repeat(200_000) }],
+      'm-big',
+    ]);
+    new SendOutbox('pair-a', { storage }).enqueue({
       clientMsgId: 'm-big',
       sessionId: 'sess-1',
       text: 'with big image',
       channel: 'agent:prompt',
-      payload: JSON.stringify(['sess-1', 'with big image', [{ data: 'A'.repeat(2000) }], 'm-big']),
+      payload,
     });
-    expect(huge.payload).toBeUndefined();
-    expect(JSON.parse(buildOutboxReplayPayload(huge))).toEqual([
-      'sess-1',
-      'with big image',
-      { $enso: 'undef' },
-      'm-big',
+
+    const reopened = new SendOutbox('pair-a', { storage });
+    const sent: string[] = [];
+    const sender = async (entry: OutboxEntry) => {
+      sent.push(buildOutboxReplayPayload(entry));
+      return { ok: true as const };
+    };
+    await reopened.flush(sender);
+    expect(sent).toEqual([]);
+    expect(reopened.get('m-big')).toMatchObject({ status: 'failed', text: 'with big image' });
+
+    reopened.retry('m-big');
+    await reopened.flush(sender);
+    expect(sent.map((item) => JSON.parse(item))).toEqual([
+      ['sess-1', 'with big image', { $enso: 'undef' }, 'm-big'],
     ]);
+    reopened.dispose();
   });
 });
