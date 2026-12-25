@@ -890,6 +890,19 @@ export const IPC_CHANNELS = {
   /** 侧栏会话徽标快照：invoke 取全量，changed 推全量 */
   EXTENSION_PLUGINS_SESSION_BADGES: 'extension-plugins:session-badges',
   EXTENSION_PLUGINS_SESSION_BADGES_CHANGED: 'extension-plugins:session-badges-changed',
+
+  // 远程桌面实时画面与操控（需宿主明确开启 remoteScreenEnabled）
+  REMOTE_SCREEN_LIST_SOURCES: 'remote-screen:list-sources',
+  REMOTE_SCREEN_START: 'remote-screen:start',
+  REMOTE_SCREEN_STOP: 'remote-screen:stop',
+  REMOTE_SCREEN_SWITCH_SOURCE: 'remote-screen:switch-source',
+  REMOTE_SCREEN_ACK: 'remote-screen:ack',
+  REMOTE_SCREEN_INPUT: 'remote-screen:input',
+  REMOTE_SCREEN_SIGNAL: 'remote-screen:signal',
+  /** Main → 远端/渲染层：JPEG 实时帧（ephemeral，不进断线保留队列） */
+  REMOTE_SCREEN_FRAME: 'remote-screen:frame',
+  /** Main → 远端/渲染层：会话生命周期与 WebRTC 信令事件 */
+  REMOTE_SCREEN_EVENT: 'remote-screen:event',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

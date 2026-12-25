@@ -11,6 +11,7 @@ import { motion, useMotionValue, useTransform } from 'framer-motion';
 import {
   FoldHorizontal,
   Menu,
+  Monitor,
   PanelLeft,
   PanelLeftClose,
   PanelRight,
@@ -56,6 +57,7 @@ import {
 import { ResizeHandle } from '@/components/chat/ResizeHandle';
 import { Sidebar } from '@/components/chat/Sidebar';
 import { OauthCredentialBootstrap } from '@/components/oauth/OauthCredentialBootstrap';
+import { ScreenLiveHost } from '@/components/remoteScreen/ScreenLiveHost';
 import { sidePanelCoversMain } from '@/components/sidepanel/sidePanelCover';
 import {
   AlertDialog,
@@ -84,6 +86,7 @@ import { effectiveKeybindings, eventToBinding, isEventInSidePanel } from '@/lib/
 import { bindMainSettingsRequests } from '@/lib/mainSettingsRequests';
 import { easeOutLayout, springStandard } from '@/lib/motion';
 import { openSecretary } from '@/lib/openSecretary';
+import { isRemoteClient } from '@/lib/remoteClient';
 import { bindRemoteSystemActions } from '@/lib/remoteSystemActions';
 import { latestSecretaryConversation } from '@/lib/secretaryEntry';
 import { bindSettingsHistory } from '@/lib/settingsHistory';
@@ -127,6 +130,7 @@ import {
   useBotModeActive,
 } from '@/stores/bots/mode';
 import { useRemoteNodesStore } from '@/stores/remoteNodes';
+import { openScreenLive, useRemoteScreenView } from '@/stores/remoteScreen';
 import { useSecretaryStore } from '@/stores/secretary';
 import { useSessionPeek } from '@/stores/sessionPeek';
 import { useSessionsStore } from '@/stores/sessions';
@@ -769,8 +773,27 @@ export default function App() {
       </span>
     </button>
   );
+  const remoteScreenView = useRemoteScreenView();
+  const remoteClient = isRemoteClient();
+  const remoteScreenToggle = remoteClient ? (
+    <button
+      type="button"
+      data-enso="remote-screen-toggle"
+      className={cn(
+        'flex items-center justify-center rounded-md transition-[background-color,color,scale,transform] duration-150 hover:bg-accent/50 active:scale-[0.95] motion-reduce:transition-none motion-reduce:active:scale-100',
+        isMobile ? 'h-9 w-9' : desktopShell ? TOOLBAR_BUTTON : 'h-7 w-7',
+        remoteScreenView !== 'closed' ? 'text-foreground' : 'text-muted-foreground'
+      )}
+      onClick={openScreenLive}
+      aria-label={t('Remote desktop screen')}
+      title={t('Remote desktop screen')}
+    >
+      <Monitor className="h-4 w-4" />
+    </button>
+  ) : null;
   const panelActions = (
     <>
+      {remoteScreenToggle}
       {chatWideToggle}
       {sideToggle}
     </>
@@ -850,13 +873,18 @@ export default function App() {
             desktopShell && (chromeKind === 'mac' || chromeKind === 'web') && 'pr-4'
           )}
           actions={
-            settingsOpen
-              ? undefined
-              : desktopShell
-                ? sideInTitleRow
-                  ? undefined
-                  : sideToggle
-                : panelActions
+            settingsOpen ? undefined : desktopShell ? (
+              sideInTitleRow ? (
+                remoteScreenToggle
+              ) : (
+                <>
+                  {remoteScreenToggle}
+                  {sideToggle}
+                </>
+              )
+            ) : (
+              panelActions
+            )
           }
         />
       ) : (
@@ -1092,6 +1120,7 @@ export default function App() {
         </AlertDialogPopup>
       </AlertDialog>
       <RestartWaitDialog />
+      <ScreenLiveHost />
     </div>
   );
 }

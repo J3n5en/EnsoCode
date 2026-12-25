@@ -577,6 +577,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     title: 'Relay server',
     description: 'The relay only forwards encrypted frames and cannot read your messages.',
   },
+  { id: 'phone.remote-screen-control', category: 'phone', title: 'Allow remote screen control' },
   {
     id: 'phone.root',
     category: 'phone',

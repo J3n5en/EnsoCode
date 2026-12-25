@@ -106,6 +106,7 @@ export const SETTINGS_STATE_FIELDS = [
   'agy',
   'computerPreview',
   'computerAllowAllApps',
+  'remoteScreenEnabled',
   'editMode',
   'openLinksInBuiltinBrowser',
   'hashlineEditEnabled',
@@ -267,6 +268,7 @@ const CONFIG_SYNC_EXCLUDED_STATE_FIELDS = new Set<SettingsStateField>([
   'windowsLocalShell',
   'computerPreview',
   'computerAllowAllApps',
+  'remoteScreenEnabled',
   'terminalShell',
   'openLinksInBuiltinBrowser',
   'worktreeRoot',
@@ -904,6 +906,39 @@ function objectRecord(value: unknown): Record<string, unknown> | null {
  * patchSettingsState，所以两条路都要同步一次，否则用户改完路径得重启 App 才生效。
  * 字段缺席（局部写）时不动，避免把已设置的值清掉。
  */
+let remoteScreenEnabledListener: ((enabled: boolean) => void) | undefined;
+
+export function setRemoteScreenEnabledListener(listener: (enabled: boolean) => void): void {
+  remoteScreenEnabledListener = listener;
+}
+
+function readRemoteScreenFlag(settingsValue: unknown): boolean {
+  const state = objectRecord(objectRecord(settingsValue)?.state);
+  return state?.remoteScreenEnabled === true;
+}
+
+/** 远端设备不能自己把 remoteScreenEnabled 打开；若宿主原本为 false，强制维持 false */
+function enforceRemoteScreenGate(
+  currentStore: unknown,
+  candidateStore: unknown,
+  remote: boolean
+): unknown {
+  if (!remote) return candidateStore;
+  const record = objectRecord(candidateStore);
+  const state = objectRecord(record?.state);
+  if (!record || !state) return candidateStore;
+  if (readRemoteScreenFlag(currentStore) || !readRemoteScreenFlag(candidateStore)) {
+    return candidateStore;
+  }
+  return {
+    ...record,
+    state: {
+      ...state,
+      remoteScreenEnabled: false,
+    },
+  };
+}
+
 function syncGitExecutablePath(settingsValue: unknown): void {
   const state = objectRecord(objectRecord(settingsValue)?.state);
   if (!state || !('gitExecutablePath' in state)) return;
@@ -1402,6 +1437,7 @@ export function registerSettingsHandlers(): void {
     IPC_CHANNELS.SETTINGS_WRITE_KEY,
     async (event, name: unknown, value: unknown, ackSeq: unknown) => {
       if (typeof name !== 'string') return false;
+      const isRemoteSender = Boolean(remoteSenderById(event.sender.id));
       const current = readSettings() ?? {};
       const next = { ...current };
       const settingsSync =
@@ -1411,14 +1447,19 @@ export function registerSettingsHandlers(): void {
               current[name],
               value,
               normalizeSettingsBaseRev(ackSeq),
-              { remote: Boolean(remoteSenderById(event.sender.id)) }
+              { remote: isRemoteSender }
             )
           : undefined;
       if (settingsSync?.rejected) {
         event.sender.send(IPC_CHANNELS.SETTINGS_CHANGED);
         return true;
       }
-      const candidate = settingsSync ? settingsSync.value : value;
+      const rawCandidate = settingsSync ? settingsSync.value : value;
+      const candidate =
+        name === SETTINGS_KEY
+          ? enforceRemoteScreenGate(current[name], rawCandidate, isRemoteSender)
+          : rawCandidate;
+      const gateDiverged = candidate !== rawCandidate;
       const kept =
         name === SETTINGS_KEY ? withRefreshedProviderModels(current, candidate) : undefined;
       const merged =
@@ -1428,23 +1469,31 @@ export function registerSettingsHandlers(): void {
       if (merged === undefined) delete next[name];
       else next[name] = merged;
       // 内容没变（流式中 renderer 的确认号写回、同值重写）：不重写整份 settings.json、不广播
-      if (!kept && isDeepStrictEqual(merged, current[name])) {
+      if (!kept && !gateDiverged && isDeepStrictEqual(merged, current[name])) {
         if (settingsSync?.mergedConcurrent) {
           settingsSync.commit(current[name]);
           event.sender.send(IPC_CHANNELS.SETTINGS_CHANGED);
         }
         return true;
       }
-      if (name === SETTINGS_KEY) syncGitExecutablePath(kept ?? merged);
+      if (name === SETTINGS_KEY) {
+        syncGitExecutablePath(kept ?? merged);
+        const nextRemoteScreen = readRemoteScreenFlag(kept ?? merged);
+        if (nextRemoteScreen !== readRemoteScreenFlag(current[name])) {
+          remoteScreenEnabledListener?.(nextRemoteScreen);
+        }
+      }
       // 补回了后台模型或触发了并发三路合并时 sender 也要重读，否则它的旧快照下次又会写回
       const written = scheduleWrite(
         next,
         event.sender,
-        kept || settingsSync?.mergedConcurrent ? 'all-renderers' : 'exclude-sender',
+        kept || gateDiverged || settingsSync?.mergedConcurrent ? 'all-renderers' : 'exclude-sender',
         name === CONVERSATIONS_KEY && value !== undefined
       );
       if (written && settingsSync) {
-        settingsSync.commit(cachedSettings?.[SETTINGS_KEY], { diverged: Boolean(kept) });
+        settingsSync.commit(cachedSettings?.[SETTINGS_KEY], {
+          diverged: Boolean(kept || gateDiverged),
+        });
       }
       return written;
     }
