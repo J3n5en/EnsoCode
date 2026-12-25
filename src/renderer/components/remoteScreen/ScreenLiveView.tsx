@@ -133,6 +133,8 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:193
 const LONG_PRESS_MS = 450;
 const DOUBLE_TAP_MS = 280;
 const DRAG_THRESHOLD_PX = 10;
+/** 放大时两指很少同时落下；这段时间里先不把单指移动发给电脑，等等看有没有第二根手指 */
+const SECOND_FINGER_WAIT_MS = 100;
 const MOVE_THROTTLE_MS = 45;
 const SCROLL_THROTTLE_MS = 45;
 const WEBRTC_CONNECT_MS = 8_000;
@@ -278,6 +280,13 @@ function resolutionShortLabel(maxWidth: number): string {
   return '720p';
 }
 
+interface PointerSample {
+  x: number;
+  y: number;
+  /** performance.now() */
+  at: number;
+}
+
 export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: ScreenLiveViewProps) {
   const { t } = useI18n();
   const api = window.electronAPI?.remoteScreen;
@@ -378,7 +387,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     maxHeight: qualityOpts.maxHeight,
   });
 
-  // Gesture state refs (single-finger tap/drag/pan + two-finger pinch)
+  // Gesture state refs (one finger drives the desktop, two fingers pinch and pan locally)
   const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{
     startTransform: StageTransform;
@@ -389,6 +398,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const pinchActiveRef = useRef(false);
   const pointerDownRef = useRef<{
     pointerId: number;
+    mouse: boolean;
     startX: number;
     startY: number;
     lastX: number;
@@ -400,6 +410,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     longPressed: boolean;
     points: Array<{ fx: number; fy: number }>;
     timer: ReturnType<typeof setTimeout> | null;
+    /** 等第二根手指期间攒下的移动；null 表示不用等 */
+    heldMoves: PointerSample[] | null;
+    holdTimer: ReturnType<typeof setTimeout> | null;
   } | null>(null);
   const lastTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
   const lastMoveSentRef = useRef(0);
@@ -1800,9 +1813,162 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const clearPointerState = useCallback(() => {
     const cur = pointerDownRef.current;
     if (cur?.timer) clearTimeout(cur.timer);
+    if (cur?.holdTimer) clearTimeout(cur.holdTimer);
     pointerDownRef.current = null;
     setLongPressDragReady(false);
   }, []);
+
+  const isPictureOverflowing = useCallback(() => {
+    const rect = stageRef.current?.getBoundingClientRect();
+    return (
+      rect !== undefined &&
+      canPanStage(
+        rect.width,
+        rect.height,
+        contentDims.width,
+        contentDims.height,
+        transformRef.current
+      )
+    );
+  }, [contentDims.height, contentDims.width]);
+
+  /** 以当前两指位置为起点；手指数量变了要重新取，否则画面会跳 */
+  const beginPinch = useCallback(() => {
+    const [p1, p2] = [...activePointersRef.current.values()];
+    pinchRef.current = {
+      startTransform: transformRef.current,
+      startDistance: Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
+      startMidX: (p1.x + p2.x) / 2,
+      startMidY: (p1.y + p2.y) / 2,
+    };
+    pinchActiveRef.current = true;
+  }, []);
+
+  const liftFinger = useCallback(
+    (pointerId: number) => {
+      if (!activePointersRef.current.delete(pointerId)) return;
+      const left = activePointersRef.current.size;
+      if (left >= 2) beginPinch();
+      else pinchRef.current = null;
+      if (left === 0) pinchActiveRef.current = false;
+    },
+    [beginPinch]
+  );
+
+  const applySinglePointerMove = useCallback(
+    (cur: NonNullable<typeof pointerDownRef.current>, { x, y, at }: PointerSample) => {
+      const dist = Math.hypot(x - cur.startX, y - cur.startY);
+      if (!cur.moved && dist >= DRAG_THRESHOLD_PX) {
+        cur.moved = true;
+        if (cur.timer) {
+          clearTimeout(cur.timer);
+          cur.timer = null;
+        }
+        // 鼠标没有第二根手指，放大后仍靠按住拖来平移
+        if (
+          cur.mouse &&
+          !trackpadMode &&
+          !touchGestureRef.current.getSnapshot().longPressActive &&
+          isPictureOverflowing()
+        ) {
+          cur.panning = true;
+          touchGestureRef.current.cancel();
+        }
+      }
+      if (!cur.moved || cur.longPressed) return;
+
+      if (cur.panning) {
+        const rect = stageRef.current?.getBoundingClientRect();
+        if (!rect) return;
+        const dx = x - cur.lastX;
+        const dy = y - cur.lastY;
+        cur.lastX = x;
+        cur.lastY = y;
+        setTransform((prev) =>
+          applyPanDelta(
+            prev,
+            dx,
+            dy,
+            rect.width,
+            rect.height,
+            contentDims.width,
+            contentDims.height
+          )
+        );
+        return;
+      }
+
+      if (!trackpadMode && touchScrollModeRef.current) {
+        const pointerId = Number.isFinite(cur.pointerId) ? cur.pointerId : 0;
+        const mapped = mapPointer(x, y);
+        cur.lastX = x;
+        cur.lastY = y;
+        const res = touchGestureRef.current.pointerMove({
+          pointerId,
+          x,
+          y,
+          fx: mapped.fx,
+          fy: mapped.fy,
+          now: at,
+        });
+        setLongPressDragReady(res.snapshot.longPressActive);
+        if (res.emitted.length > 0) {
+          dispatchGestureEmissions(res.emitted);
+        }
+        return;
+      }
+
+      if (trackpadMode) {
+        const rect = stageRef.current?.getBoundingClientRect();
+        const w = Math.max(1, rect?.width ?? 320);
+        const h = Math.max(1, rect?.height ?? 240);
+        const dx = ((x - cur.lastX) / w) * 1.4;
+        const dy = ((y - cur.lastY) / h) * 1.4;
+        cur.lastX = x;
+        cur.lastY = y;
+        const next = {
+          fx: clamp01(cursorRef.current.fx + dx),
+          fy: clamp01(cursorRef.current.fy + dy),
+        };
+        cursorRef.current = next;
+        setCursor(next);
+        const now = Date.now();
+        if (now - lastMoveSentRef.current >= MOVE_THROTTLE_MS) {
+          lastMoveSentRef.current = now;
+          sendInput({ kind: 'move', fx: next.fx, fy: next.fy });
+        }
+      } else {
+        const mapped = mapPointer(x, y);
+        cur.lastX = x;
+        cur.lastY = y;
+        if (cur.points.length < 16) {
+          cur.points.push({ fx: mapped.fx, fy: mapped.fy });
+        } else {
+          cur.points[cur.points.length - 1] = { fx: mapped.fx, fy: mapped.fy };
+        }
+      }
+    },
+    [
+      contentDims.height,
+      contentDims.width,
+      dispatchGestureEmissions,
+      isPictureOverflowing,
+      mapPointer,
+      sendInput,
+      trackpadMode,
+    ]
+  );
+
+  const releaseHeldMoves = useCallback(
+    (cur: NonNullable<typeof pointerDownRef.current>) => {
+      const held = cur.heldMoves;
+      cur.heldMoves = null;
+      if (cur.holdTimer) clearTimeout(cur.holdTimer);
+      cur.holdTimer = null;
+      for (const sample of held ?? []) applySinglePointerMove(cur, sample);
+    },
+    [applySinglePointerMove]
+  );
 
   const handleStagePointerDown = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
@@ -1829,15 +1995,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (activePointersRef.current.size === 2) {
         clearPointerState();
         touchGestureRef.current.cancel();
-        const [p1, p2] = [...activePointersRef.current.values()];
-        const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
-        pinchRef.current = {
-          startTransform: transformRef.current,
-          startDistance: Math.max(1, dist),
-          startMidX: (p1.x + p2.x) / 2,
-          startMidY: (p1.y + p2.y) / 2,
-        };
-        pinchActiveRef.current = true;
+        beginPinch();
         return;
       }
       if (pinchActiveRef.current || activePointersRef.current.size > 1) return;
@@ -1889,8 +2047,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         useTouchGesture ? DEFAULT_TOUCH_GESTURE_CONFIG.longPressMs : LONG_PRESS_MS
       );
 
-      pointerDownRef.current = {
+      const mouse = ev.pointerType === 'mouse';
+      const hold = !mouse && isPictureOverflowing();
+      const press: NonNullable<typeof pointerDownRef.current> = {
         pointerId: ev.pointerId,
+        mouse,
         startX: ev.clientX,
         startY: ev.clientY,
         lastX: ev.clientX,
@@ -1902,16 +2063,22 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         longPressed: false,
         points: [{ fx: startFx, fy: startFy }],
         timer,
+        heldMoves: hold ? [] : null,
+        holdTimer: hold ? setTimeout(() => releaseHeldMoves(press), SECOND_FINGER_WAIT_MS) : null,
       };
+      pointerDownRef.current = press;
     },
     [
+      beginPinch,
       clearPointerState,
       consumeModifiers,
       dispatchGestureEmissions,
+      isPictureOverflowing,
       mapPointer,
       modifiers,
       phase,
       qualityOpen,
+      releaseHeldMoves,
       scaleMenuOpen,
       sendInput,
       showRipple,
@@ -1943,130 +2110,25 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           currentMidX: (p1.x + p2.x) / 2,
           currentMidY: (p1.y + p2.y) / 2,
         });
+        transformRef.current = next;
         setTransform(next);
         return;
       }
 
       const cur = pointerDownRef.current;
       if (!cur || cur.pointerId !== ev.pointerId) return;
-
-      const dist = Math.hypot(ev.clientX - cur.startX, ev.clientY - cur.startY);
-      if (!cur.moved && dist >= DRAG_THRESHOLD_PX) {
-        cur.moved = true;
-        if (cur.timer) {
-          clearTimeout(cur.timer);
-          cur.timer = null;
-        }
-        const rect = stageRef.current?.getBoundingClientRect();
-        if (
-          !trackpadMode &&
-          !touchGestureRef.current.getSnapshot().longPressActive &&
-          rect &&
-          canPanStage(
-            rect.width,
-            rect.height,
-            contentDims.width,
-            contentDims.height,
-            transformRef.current
-          )
-        ) {
-          cur.panning = true;
-          touchGestureRef.current.cancel();
-        }
-      }
-      if (!cur.moved || cur.longPressed) return;
-
-      if (cur.panning) {
-        const rect = stageRef.current?.getBoundingClientRect();
-        if (!rect) return;
-        const dx = ev.clientX - cur.lastX;
-        const dy = ev.clientY - cur.lastY;
-        cur.lastX = ev.clientX;
-        cur.lastY = ev.clientY;
-        setTransform((prev) =>
-          applyPanDelta(
-            prev,
-            dx,
-            dy,
-            rect.width,
-            rect.height,
-            contentDims.width,
-            contentDims.height
-          )
-        );
-        return;
-      }
-
-      if (!trackpadMode && touchScrollModeRef.current) {
-        const pointerId = Number.isFinite(ev.pointerId) ? ev.pointerId : 0;
-        const mapped = mapPointer(ev.clientX, ev.clientY);
-        cur.lastX = ev.clientX;
-        cur.lastY = ev.clientY;
-        const res = touchGestureRef.current.pointerMove({
-          pointerId,
-          x: ev.clientX,
-          y: ev.clientY,
-          fx: mapped.fx,
-          fy: mapped.fy,
-          now: performance.now(),
-        });
-        setLongPressDragReady(res.snapshot.longPressActive);
-        if (res.emitted.length > 0) {
-          dispatchGestureEmissions(res.emitted);
-        }
-        return;
-      }
-
-      if (trackpadMode) {
-        const rect = stageRef.current?.getBoundingClientRect();
-        const w = Math.max(1, rect?.width ?? 320);
-        const h = Math.max(1, rect?.height ?? 240);
-        const dx = ((ev.clientX - cur.lastX) / w) * 1.4;
-        const dy = ((ev.clientY - cur.lastY) / h) * 1.4;
-        cur.lastX = ev.clientX;
-        cur.lastY = ev.clientY;
-        const next = {
-          fx: clamp01(cursorRef.current.fx + dx),
-          fy: clamp01(cursorRef.current.fy + dy),
-        };
-        cursorRef.current = next;
-        setCursor(next);
-        const now = Date.now();
-        if (now - lastMoveSentRef.current >= MOVE_THROTTLE_MS) {
-          lastMoveSentRef.current = now;
-          sendInput({ kind: 'move', fx: next.fx, fy: next.fy });
-        }
-      } else {
-        const mapped = mapPointer(ev.clientX, ev.clientY);
-        cur.lastX = ev.clientX;
-        cur.lastY = ev.clientY;
-        if (cur.points.length < 16) {
-          cur.points.push({ fx: mapped.fx, fy: mapped.fy });
-        } else {
-          cur.points[cur.points.length - 1] = { fx: mapped.fx, fy: mapped.fy };
-        }
-      }
+      const sample = { x: ev.clientX, y: ev.clientY, at: performance.now() };
+      if (cur.heldMoves) cur.heldMoves.push(sample);
+      else applySinglePointerMove(cur, sample);
     },
-    [
-      contentDims.height,
-      contentDims.width,
-      dispatchGestureEmissions,
-      mapPointer,
-      sendInput,
-      trackpadMode,
-    ]
+    [applySinglePointerMove, contentDims.height, contentDims.width]
   );
 
   const handleStagePointerUp = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
-      activePointersRef.current.delete(ev.pointerId);
-      if (pinchActiveRef.current) {
-        if (activePointersRef.current.size < 2) {
-          pinchRef.current = null;
-        }
-        if (activePointersRef.current.size === 0) {
-          pinchActiveRef.current = false;
-        }
+      const pinching = pinchActiveRef.current;
+      liftFinger(ev.pointerId);
+      if (pinching) {
         clearPointerState();
         touchGestureRef.current.cancel();
         return;
@@ -2074,6 +2136,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
       const cur = pointerDownRef.current;
       if (!cur || cur.pointerId !== ev.pointerId) return;
+      releaseHeldMoves(cur);
       clearPointerState();
       if (cur.longPressed || cur.panning) return;
 
@@ -2154,8 +2217,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       clearPointerState,
       consumeModifiers,
       dispatchGestureEmissions,
+      liftFinger,
       mapPointer,
       modifiers,
+      releaseHeldMoves,
       sendInput,
       showRipple,
       startInertiaLoop,
@@ -2165,13 +2230,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const handleStagePointerCancel = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
-      activePointersRef.current.delete(ev.pointerId);
-      if (activePointersRef.current.size < 2) pinchRef.current = null;
-      if (activePointersRef.current.size === 0) pinchActiveRef.current = false;
+      liftFinger(ev.pointerId);
       touchGestureRef.current.cancel();
       clearPointerState();
     },
-    [clearPointerState]
+    [clearPointerState, liftFinger]
   );
 
   const handleStageWheel = useCallback(
