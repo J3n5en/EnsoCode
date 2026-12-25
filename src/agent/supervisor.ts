@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
   Agent,
@@ -84,6 +84,7 @@ import { isHeadlessRun } from '@shared/headlessRun';
 import { HUMAN_REQUEST_TIMEOUT_MS } from '@shared/humanRequestTimeout';
 import type { ImageGenerationState } from '@shared/imageGeneration';
 import { DEFAULT_MAX_ACTIVE_COWORKERS } from '@shared/maxActiveCoworkers';
+import { MEMORY_SNAPSHOT_SIDECAR_DIR, type PersistedMemorySnapshotState } from '@shared/memory/v2';
 import { positiveContextWindow } from '@shared/modelCatalog';
 import type { ModelDirectorySnapshot } from '@shared/modelDirectory';
 import { cloneModelsDevOauthModel, findModelsDevModel } from '@shared/modelsDevCatalog';
@@ -336,6 +337,7 @@ import { applyDirectMcpBudget, mcpBudgetNoticeOnce } from './mcpDirectBudget';
 import { partitionMcpNamespaces, withoutMcpServers } from './mcpNames';
 import { MCP_SERVER_REGISTRY_DIR } from './mcpStdio';
 import { throttledMemoryDistillSignal } from './memoryDistillSignal';
+import { createMemoryTurnRecallExtension, type MemoryTurnRecallHit } from './memoryTurnRecall';
 import { createMessageCoworkerTool } from './messageCoworker';
 import { createMessageMainTool } from './messageMain';
 import { microcompactExtension } from './microcompact';
@@ -476,6 +478,12 @@ import { confirmOutsideImage, createSendImageTool } from './tools/sendImage';
 import { createSilenceTurnTool } from './tools/silenceTurn';
 import { createSkillReadTool } from './tools/skills';
 import { createWebTools } from './tools/web';
+import {
+  createTurnContextReplayExtension,
+  type ReplayMessage,
+  TURN_CONTEXT_REPLAY_ENTRY,
+  TURN_CONTEXT_SNAPSHOT_DELTA_KEY,
+} from './turnContextReplay';
 import {
   createTurnDiscardState,
   createTurnDiscardTools,
@@ -856,10 +864,18 @@ function createSessionResourceLoader(options: {
   claudeNative?: Omit<ClaudeNativeDeps, 'config'>;
   /** 仅父会话：会中出现可整理内容时通知 Main 登记长期记忆待整理（已节流） */
   memoryDistillReady?: () => void;
+  /** 仅父会话：缓存安全的用户侧每轮上下文重放通道（当前本地时间、恢复增量、按轮记忆指针） */
+  turnContextReplay?: InlineExtension;
+  /** 仅父会话：按轮轻量记忆指针召回（默认关闭，仅真实人类消息触发） */
+  memoryTurnRecall?: InlineExtension;
+  /** 仅父会话：压缩完成后刷新冻结记忆快照与增量状态 */
+  memorySnapshotCompaction?: InlineExtension;
   /** 仅普通 parent：替换 pi 默认提示词开头的角色段落；会强制整段提示词，故排在扩展最后。 */
   persona?: PersonaHolder;
   /** skills/cwd 之后的真尾 */
   systemPromptAppend?: string;
+  /** 可在压缩后刷新冻结快照的可变真尾引用（非压缩期间严格保持不变） */
+  systemPromptAppendRef?: { current: string };
   /** 真尾之后的短覆盖块 */
   systemPromptBoost?: string;
   /** 仅子会话：追加子代理行为合同到系统提示词（进 system prompt 才不会随压缩丢失） */
@@ -916,6 +932,9 @@ function createSessionResourceLoader(options: {
       ...(options.codemode ? [options.codemode] : []),
       ...(options.oauthPoolRecovery ? [options.oauthPoolRecovery] : []),
       ...(options.autoThinking ? [options.autoThinking] : []),
+      ...(options.turnContextReplay ? [options.turnContextReplay] : []),
+      ...(options.memoryTurnRecall ? [options.memoryTurnRecall] : []),
+      ...(options.memorySnapshotCompaction ? [options.memorySnapshotCompaction] : []),
       options.branchContext,
       applyPatchResultExtension,
       approvalReviewResultExtension,
@@ -1000,9 +1019,26 @@ function createSessionResourceLoader(options: {
             ),
           ]
         : []),
-      ...(options.systemPromptAppend
-        ? [tailSystemPromptSection('preset_tail', options.systemPromptAppend)]
-        : []),
+      ...(options.systemPromptAppendRef
+        ? [
+            {
+              name: 'preset_tail',
+              hidden: true,
+              factory: (pi) => {
+                pi.on('before_agent_start', (event) => {
+                  const text = options.systemPromptAppendRef!.current;
+                  if (!text) return;
+                  const opts = event.systemPromptOptions as { sections?: Record<string, string> };
+                  const sections = opts.sections ?? {};
+                  if (sections.preset_tail === text) return;
+                  opts.sections = { ...sections, preset_tail: text };
+                });
+              },
+            } satisfies InlineExtension,
+          ]
+        : options.systemPromptAppend
+          ? [tailSystemPromptSection('preset_tail', options.systemPromptAppend)]
+          : []),
       ...(options.systemPromptBoost
         ? [tailSystemPromptSection('preset_boost', options.systemPromptBoost)]
         : []),
@@ -3553,9 +3589,97 @@ export class SessionSupervisor {
       lastResolved:
         thinkingLevel && thinkingLevel !== 'auto' ? thinkingLevel : DEFAULT_AUTO_THINKING_FALLBACK,
     };
+    let currentSidecar = this.options.dataDir
+      ? readMemorySnapshotSidecar(this.options.dataDir, sessionId)
+      : null;
+    let activeMemorySnapshot = currentSidecar?.snapshot ?? '';
+    const latestMemorySnapshot = currentSidecar?.latestSnapshot ?? activeMemorySnapshot;
+    const systemPromptAppendRef =
+      systemPromptAppend !== undefined ? { current: systemPromptAppend } : undefined;
+    const turnContextReplay = createTurnContextReplayExtension();
+    if (currentSidecar?.pendingDelta) {
+      turnContextReplay.channel.setOnceBlock(
+        TURN_CONTEXT_SNAPSHOT_DELTA_KEY,
+        currentSidecar.pendingDelta
+      );
+    }
+    const memoryTurnRecallEnabled =
+      currentSidecar?.turnRecallEnabled === true ||
+      (currentSidecar?.turnRecallEnabled === undefined &&
+        process.env.ENSO_MEMORY_TURN_RECALL === '1');
+    let memoryRef: MemoryInvoker | undefined;
+    const memoryTurnRecall = toolEnabled('memory')
+      ? createMemoryTurnRecallExtension({
+          isEnabled: () => memoryTurnRecallEnabled,
+          replay: turnContextReplay.channel,
+          getSnapshotText: () => activeMemorySnapshot || systemPromptAppendRef?.current || '',
+          getMessages: () =>
+            (managedRef?.session.messages as unknown as readonly ReplayMessage[] | undefined) ?? [],
+          search: async (query, { limit, signal }) => {
+            if (!memoryRef) return [];
+            const raw = (await memoryRef.invoke('search', { query, limit }, signal)) as
+              | { hits?: unknown }
+              | null
+              | undefined;
+            return Array.isArray(raw?.hits) ? (raw.hits as MemoryTurnRecallHit[]) : [];
+          },
+        })
+      : undefined;
+    const memorySnapshotCompaction: InlineExtension | undefined =
+      toolEnabled('memory') && (currentSidecar || this.options.dataDir)
+        ? {
+            name: 'memory-snapshot-compaction',
+            hidden: true,
+            factory: (pi) => {
+              pi.on('session_compact', (event) => {
+                const compactedEntryId =
+                  typeof event.compactionEntry?.id === 'string'
+                    ? event.compactionEntry.id
+                    : undefined;
+                if (
+                  latestMemorySnapshot &&
+                  activeMemorySnapshot &&
+                  latestMemorySnapshot !== activeMemorySnapshot &&
+                  systemPromptAppendRef?.current.includes(activeMemorySnapshot)
+                ) {
+                  systemPromptAppendRef.current = systemPromptAppendRef.current.replace(
+                    activeMemorySnapshot,
+                    latestMemorySnapshot
+                  );
+                  activeMemorySnapshot = latestMemorySnapshot;
+                  turnContextReplay.channel.clearOnceBlock(TURN_CONTEXT_SNAPSHOT_DELTA_KEY);
+                  currentSidecar = {
+                    snapshot: activeMemorySnapshot,
+                    latestSnapshot: activeMemorySnapshot,
+                    compactedEntryId: compactedEntryId ?? null,
+                    turnRecallEnabled: memoryTurnRecallEnabled,
+                    updatedAt: new Date().toISOString(),
+                  };
+                  if (this.options.dataDir) {
+                    writeMemorySnapshotSidecar(this.options.dataDir, sessionId, currentSidecar);
+                  }
+                  return;
+                }
+                // 本进程未缓存更新快照：清除持久化 compactedEntryId 匹配，确保下次恢复时重新构建最新快照
+                if (this.options.dataDir && currentSidecar) {
+                  currentSidecar = {
+                    ...currentSidecar,
+                    pendingDelta: undefined,
+                    compactedEntryId: null,
+                    updatedAt: new Date().toISOString(),
+                  };
+                  writeMemorySnapshotSidecar(this.options.dataDir, sessionId, currentSidecar);
+                }
+              });
+            },
+          }
+        : undefined;
     const resourceLoader = createSessionResourceLoader({
       branchContext: this.branchContextExtension(() => managedRef),
       oauthPoolRecovery: this.oauthPoolRecovery(),
+      turnContextReplay: turnContextReplay.extension,
+      ...(memoryTurnRecall ? { memoryTurnRecall } : {}),
+      ...(memorySnapshotCompaction ? { memorySnapshotCompaction } : {}),
       autoThinking: createAutoThinkingExtension({
         getState: () => autoThinkingState,
         getClassifier: () => this.globalClassifier,
@@ -3608,6 +3732,7 @@ export class SessionSupervisor {
       codemode: codemodeHost.extension,
       persona,
       systemPromptAppend,
+      systemPromptAppendRef,
       systemPromptBoost,
       autoRejectApprovals,
       askRelay: Boolean(askRelay),
@@ -4319,6 +4444,7 @@ export class SessionSupervisor {
         params: request.params,
       });
     });
+    memoryRef = memory;
     const delegation = botMode
       ? new MemoryInvoker<DelegationOp>(
           identity,
@@ -4642,6 +4768,10 @@ export class SessionSupervisor {
       sessionManager: resumeFile
         ? SessionManager.open(resumeFile, this.options.sessionDir, cwd)
         : SessionManager.create(cwd, this.options.sessionDir),
+    });
+    turnContextReplay.channel.hydrate(session.sessionManager.getBranch());
+    turnContextReplay.channel.setPersistHandler((record) => {
+      session.sessionManager.appendCustomEntry(TURN_CONTEXT_REPLAY_ENTRY, record);
     });
     ownerGate.syncFromMessages(session.messages);
     const longCacheMode = secretaryMode
@@ -9238,4 +9368,52 @@ export function projectedMessageEqual(a: unknown, b: unknown): boolean {
     if (recB[key] !== undefined) countB++;
   }
   return countA === countB;
+}
+
+function memorySnapshotSidecarPath(dataDir: string, sessionId: string): string {
+  const digest = createHash('sha256').update(sessionId, 'utf8').digest('hex').slice(0, 32);
+  return path.join(dataDir, MEMORY_SNAPSHOT_SIDECAR_DIR, `${digest}.json`);
+}
+
+function readMemorySnapshotSidecar(
+  dataDir: string,
+  sessionId: string
+): PersistedMemorySnapshotState | null {
+  try {
+    const raw = readFileSync(memorySnapshotSidecarPath(dataDir, sessionId), 'utf8');
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const obj = parsed as Record<string, unknown>;
+    if (typeof obj.snapshot !== 'string') return null;
+    return {
+      snapshot: obj.snapshot,
+      ...(typeof obj.latestSnapshot === 'string' ? { latestSnapshot: obj.latestSnapshot } : {}),
+      ...(typeof obj.pendingDelta === 'string' && obj.pendingDelta
+        ? { pendingDelta: obj.pendingDelta }
+        : {}),
+      ...(obj.compactedEntryId === null || typeof obj.compactedEntryId === 'string'
+        ? { compactedEntryId: obj.compactedEntryId }
+        : {}),
+      ...(typeof obj.turnRecallEnabled === 'boolean'
+        ? { turnRecallEnabled: obj.turnRecallEnabled }
+        : {}),
+      updatedAt: typeof obj.updatedAt === 'string' ? obj.updatedAt : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeMemorySnapshotSidecar(
+  dataDir: string,
+  sessionId: string,
+  state: PersistedMemorySnapshotState
+): void {
+  try {
+    const filePath = memorySnapshotSidecarPath(dataDir, sessionId);
+    mkdirSync(path.dirname(filePath), { recursive: true });
+    writeFileSync(filePath, JSON.stringify(state), 'utf8');
+  } catch {
+    // 侧车写回失败不阻断压缩收尾
+  }
 }
