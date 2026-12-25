@@ -420,7 +420,9 @@ export function registerExtensionPluginHandlers(): void {
       });
       return { ok: true, value };
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      const message = error instanceof Error ? error.message : String(error);
+      // 命令失败由宿主弹提示；其余错误原样回给插件自己的界面
+      return { ok: false, error: raw.method === 'command.run' ? redactSecrets(message) : message };
     }
   });
 

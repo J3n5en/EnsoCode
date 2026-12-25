@@ -1103,6 +1103,144 @@ describe('ExtensionPluginService', () => {
       expect(readRegistry(root).plugins[0]?.lastError).toBeUndefined();
     });
 
+    it('lastError、定时任务错误、更新检查错误与来源 URL 查询参数均会脱敏', async () => {
+      const secret = 'sk-proj-secret1234567890';
+      const token = 'ghp_1234567890abcdefghij1234567890';
+      await install({
+        'enso-plugin.json': manifest({
+          permissions: ['agent.tool', 'process.background'],
+          contributes: {
+            agentTools: [{ name: 'lookup', description: '查询', parameters: { type: 'object' } }],
+            schedules: [{ id: 'tick', intervalSeconds: 60 }],
+          },
+        }),
+        'main.mjs': `export function activate(enso) {
+          enso.schedules.register('tick', async () => {
+            throw new Error('schedule failed token=${secret}');
+          });
+        }`,
+      });
+      await service.setEnabled('example.demo', true);
+
+      // 1) lastError 写入与持久化均脱敏（同时测试历史未打码 registry.json 读出脱敏）
+      service.recordError('example.demo', `auth failed Authorization: Bearer ${token} ${secret}`);
+      expect(service.list()[0]?.lastError?.message).not.toContain(secret);
+      expect(service.list()[0]?.lastError?.message).not.toContain(token);
+      expect(service.list()[0]?.lastError?.message).toContain('[REDACTED]');
+
+      // 写入含历史明文 lastError 与带 query/凭据的 URL 来源，验证 list() 脱敏
+      const reg = readRegistry(root);
+      reg.plugins = reg.plugins.map((p) => ({
+        ...p,
+        lastError: { at: 123, message: `legacy leak ${secret}` },
+        source: {
+          kind: 'url',
+          url: `https://user:pass@github.com/acme/demo?token=${secret}#frag`,
+        },
+      }));
+      writeFileSync(join(root, 'registry.json'), JSON.stringify(reg));
+      const reopened = create({
+        root,
+        hostVersion: '0.2.12',
+        hostPath: '/unused',
+        env: {},
+        fork: () => new InProcessChild() as never,
+        gate: {
+          fetch: async () => {
+            throw new Error(`network failed with ${secret}`);
+          },
+          notify: () => true,
+          composer: async () => null,
+          mcpTools: async () => [],
+          mcpCall: async () => ({ content: '', isError: false }),
+          now: () => Date.now(),
+        },
+      });
+      reopened.startBackground();
+      await vi.waitFor(() => {
+        expect(reopened.list()[0]?.schedules?.[0]?.lastError).toBeDefined();
+      });
+      await reopened.checkUpdates();
+      const item = reopened.list()[0];
+      expect(item?.lastError?.message).not.toContain(secret);
+      expect(item?.lastError?.message).toContain('[REDACTED]');
+      expect(item?.schedules?.[0]?.lastError).not.toContain(secret);
+      expect(item?.schedules?.[0]?.lastError).toContain('[REDACTED]');
+      expect(item?.source).toEqual({ kind: 'url', url: 'https://github.com/acme/demo' });
+      // 原始 registry 里的 source.url 不被破坏（仍可用于更新/重装）
+      expect(readRegistry(root).plugins[0]?.source).toEqual({
+        kind: 'url',
+        url: `https://user:pass@github.com/acme/demo?token=${secret}#frag`,
+      });
+      reopened.dispose();
+
+      // 2) market 更新检查错误带密钥时同样脱敏
+      const marketReg = readRegistry(root);
+      marketReg.plugins = marketReg.plugins.map((p) => ({
+        ...p,
+        source: { kind: 'market', id: 'example.demo' },
+      }));
+      writeFileSync(join(root, 'registry.json'), JSON.stringify(marketReg));
+      const marketSvc = create({
+        root,
+        hostVersion: '0.2.12',
+        hostPath: '/unused',
+        env: {},
+        fork: () => new InProcessChild() as never,
+        market: {
+          index: async () => ({ ok: false, error: `market failed Authorization: Bearer ${token}` }),
+        } as never,
+        gate: {
+          fetch: vi.fn(),
+          notify: () => true,
+          composer: async () => null,
+          mcpTools: async () => [],
+          mcpCall: async () => ({ content: '', isError: false }),
+          now: () => Date.now(),
+        },
+      });
+      await marketSvc.checkUpdates();
+      expect(marketSvc.list()[0]?.updateCheckError).not.toContain(token);
+      expect(marketSvc.list()[0]?.updateCheckError).toContain('[REDACTED]');
+      marketSvc.dispose();
+    });
+
+    it('崩溃停用写进 registry.json 的错误不含密钥原文', async () => {
+      const secret = 'sk-proj-secret1234567890';
+      await install({ 'enso-plugin.json': manifest(), 'main.mjs': mainJs });
+      await service.setEnabled('example.demo', true);
+      service.appendLog('example.demo', 'error', `auth failed ${secret}`);
+      for (let i = 0; i < 3; i++) service.recordCrash('example.demo');
+      const onDisk = readFileSync(join(root, 'registry.json'), 'utf8');
+      expect(onDisk).toContain('auth failed [REDACTED]');
+      expect(onDisk).not.toContain(secret);
+    });
+
+    it('安装或同意更新时试加载失败，返回给界面的错误不含密钥原文', async () => {
+      const secret = 'sk-proj-secret1234567890';
+      const broken = `export function activate() { throw new Error('auth failed ${secret}'); }`;
+      const failed = { ok: false, error: '插件加载失败：auth failed [REDACTED]' };
+      const stage = async (files: Record<string, string>) => {
+        const staged = await service.stage({ kind: 'dir', path: writePlugin(files) });
+        if (!staged.ok) throw new Error(staged.error);
+        return staged.preview.token;
+      };
+
+      const fresh = await stage({ 'enso-plugin.json': manifest(), 'main.mjs': broken });
+      expect(await service.commit(fresh)).toEqual(failed);
+
+      await install({ 'enso-plugin.json': manifest(), 'main.mjs': mainJs });
+      const expanding = await stage({
+        'enso-plugin.json': manifest({
+          version: '2.0.0',
+          permissions: ['agent.tool', 'ui.notify'],
+        }),
+        'main.mjs': broken,
+      });
+      expect(await service.commit(expanding)).toEqual({ ok: true });
+      expect(await service.approvePending('example.demo')).toEqual(failed);
+    });
+
     it('内存末尾与日志文件都能读，卸载时一起删除', async () => {
       pluginLogging = true;
       await install({ 'enso-plugin.json': manifest(), 'main.mjs': mainJs });
