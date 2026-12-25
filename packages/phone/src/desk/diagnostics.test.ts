@@ -36,4 +36,31 @@ describe('formatDiagnostics', () => {
     const unknown = formatDiagnostics(base).split('\n');
     expect(unknown[1]).toBe('host 0.3.15-beta.472-0b89a59f11d9 · phone - · visible');
   });
+
+  it('存在断链日志时附带 link drops 分段', () => {
+    const text = formatDiagnostics({
+      now: Date.UTC(2026, 10, 23, 5, 0, 10),
+      bornAt: Date.UTC(2026, 10, 23, 5, 0, 0),
+      build: '0.3.15',
+      userAgent: 'iPhone',
+      visibility: 'visible',
+      link: {},
+      trace: [],
+      linkDrops: [
+        {
+          id: 'd1',
+          at: Date.UTC(2026, 10, 23, 5, 0, 5),
+          cause: 'background-abort',
+          transport: 'quic',
+          code: 1006,
+          posixError: 53,
+          detail: 'ECONNABORTED',
+        },
+      ],
+    });
+    expect(text).toContain('--- link drops (UTC) ---');
+    expect(text).toContain(
+      '2026-11-23T05:00:05.000Z quic background-abort code=1006 posix=53 ECONNABORTED'
+    );
+  });
 });

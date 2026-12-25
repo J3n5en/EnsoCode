@@ -18,6 +18,36 @@ describe('parseRemoteCommand', () => {
     });
     expect(parseRemoteCommand({ type: 'rpc-hello', cid: 'abc', kind: 'main' }).ok).toBe(true);
     expect(parseRemoteCommand({ type: 'asset-get', id: 0, path: 'r/index.html' }).ok).toBe(true);
+    expect(
+      parseRemoteCommand({
+        type: 'rpc-invoke',
+        cid: 'c-1',
+        id: 4,
+        ch: 'agent:prompt',
+        args: ['s1', 'hi'],
+        clientMsgId: 'msg-abc_1',
+      })
+    ).toEqual({
+      ok: true,
+      command: {
+        type: 'rpc-invoke',
+        cid: 'c-1',
+        id: 4,
+        ch: 'agent:prompt',
+        args: ['s1', 'hi'],
+        clientMsgId: 'msg-abc_1',
+      },
+    });
+    expect(
+      parseRemoteCommand({
+        type: 'rpc-invoke',
+        cid: 'c-1',
+        id: 4,
+        ch: 'agent:prompt',
+        args: [],
+        clientMsgId: 'bad id!',
+      }).ok
+    ).toBe(false);
   });
 
   it('keeps resume position and send ids for replay/dedupe', () => {

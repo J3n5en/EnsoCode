@@ -55,10 +55,23 @@ export function parseRemoteCommand(v: Record<string, unknown>): Check {
       if (!isId(v.cid)) return { ok: false, error: 'invalid cid' };
       return ok({ type: 'rpc-bye', cid: v.cid });
     case 'rpc-invoke':
-      if (!isId(v.cid) || !isSeq(v.id) || !isChannel(v.ch) || !Array.isArray(v.args)) {
+      if (
+        !isId(v.cid) ||
+        !isSeq(v.id) ||
+        !isChannel(v.ch) ||
+        !Array.isArray(v.args) ||
+        (v.clientMsgId !== undefined && !isId(v.clientMsgId))
+      ) {
         return { ok: false, error: 'invalid rpc-invoke' };
       }
-      return ok({ type: 'rpc-invoke', cid: v.cid, id: v.id, ch: v.ch, args: v.args });
+      return ok({
+        type: 'rpc-invoke',
+        cid: v.cid,
+        id: v.id,
+        ch: v.ch,
+        args: v.args,
+        ...(v.clientMsgId !== undefined ? { clientMsgId: v.clientMsgId } : {}),
+      });
     case 'rpc-send':
       if (
         !isId(v.cid) ||

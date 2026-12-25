@@ -10,6 +10,8 @@ public struct EnsoQuicConfig: Sendable {
     public let hello: EnsoQuicHello
     /// 仅用于本机自签证书联调/单测；生产默认 false（严格系统信任链校验证书）
     public let allowInsecureSelfSigned: Bool
+    /// 建连硬截止时间（秒，<= 0 表示关闭）；防止代理/蜂窝将 QUIC 握手或流创建无限卡住
+    public let startupDeadline: TimeInterval
 
     public init(
         id: String,
@@ -17,7 +19,8 @@ public struct EnsoQuicConfig: Sendable {
         port: UInt16,
         alpn: String = QuicFrameCodec.alpn,
         hello: EnsoQuicHello,
-        allowInsecureSelfSigned: Bool = false
+        allowInsecureSelfSigned: Bool = false,
+        startupDeadline: TimeInterval = 5.0
     ) {
         self.id = id
         self.host = host
@@ -25,6 +28,7 @@ public struct EnsoQuicConfig: Sendable {
         self.alpn = alpn
         self.hello = hello
         self.allowInsecureSelfSigned = allowInsecureSelfSigned
+        self.startupDeadline = startupDeadline
     }
 }
 
@@ -63,6 +67,7 @@ public final class QuicRelayConnection: @unchecked Sendable {
     private var ctrlReady = false
     private var openedEmitted = false
     private var closed = false
+    private var startupDeadlineWork: DispatchWorkItem?
 
     public init(config: EnsoQuicConfig, delegate: QuicRelayConnectionDelegate? = nil) {
         self.config = config
@@ -119,7 +124,27 @@ public final class QuicRelayConnection: @unchecked Sendable {
             // 客户端主动发起全部三条双向流，忽略意外的远端入站流
             incoming.cancel()
         }
+        armStartupDeadline()
         connGroup.start(queue: queue)
+    }
+
+    private func armStartupDeadline() {
+        let deadlineSec = config.startupDeadline
+        guard deadlineSec > 0 else { return }
+        let deadlineMs = Int(deadlineSec * 1000)
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.closed, !self.openedEmitted else { return }
+            let reason = "startup-deadline:cause=handshake,detail=timeout(\(deadlineMs)ms)"
+            self.delegate?.quicConnection(self.config.id, didUpdateDiagnostic: reason)
+            self.finishClose(code: 1006, reason: reason)
+        }
+        startupDeadlineWork = work
+        queue.asyncAfter(deadline: .now() + deadlineSec, execute: work)
+    }
+
+    private func cancelStartupDeadline() {
+        startupDeadlineWork?.cancel()
+        startupDeadlineWork = nil
     }
 
     public func sendControlText(_ text: String) {
@@ -160,9 +185,23 @@ public final class QuicRelayConnection: @unchecked Sendable {
                 openAllStreams()
             }
         case .waiting(let error):
-            delegate?.quicConnection(config.id, didUpdateDiagnostic: "group-waiting:\(error)")
+            delegate?.quicConnection(
+                config.id,
+                didUpdateDiagnostic: QuicLinkDrop.formatReason(
+                    stage: "group-waiting",
+                    error: error,
+                    opened: openedEmitted
+                )
+            )
         case .failed(let error):
-            finishClose(code: 1006, reason: "quic-failed:\(error)")
+            finishClose(
+                code: 1006,
+                reason: QuicLinkDrop.formatReason(
+                    stage: "quic-failed",
+                    error: error,
+                    opened: openedEmitted
+                )
+            )
         case .cancelled:
             finishClose(code: 1000, reason: "cancelled")
         default:
@@ -203,7 +242,11 @@ public final class QuicRelayConnection: @unchecked Sendable {
             case .waiting(let error):
                 self.delegate?.quicConnection(
                     self.config.id,
-                    didUpdateDiagnostic: "stream-\(kind.rawValue)-waiting:\(error)"
+                    didUpdateDiagnostic: QuicLinkDrop.formatReason(
+                        stage: "stream-\(kind.rawValue)-waiting",
+                        error: error,
+                        opened: self.openedEmitted
+                    )
                 )
             case .ready:
                 switch kind {
@@ -218,7 +261,14 @@ public final class QuicRelayConnection: @unchecked Sendable {
                             if kind == .bulk {
                                 self.dropBulkStream()
                             } else {
-                                self.finishClose(code: 1006, reason: "stream-header:\(error)")
+                                self.finishClose(
+                                    code: 1006,
+                                    reason: QuicLinkDrop.formatReason(
+                                        stage: "stream-header",
+                                        error: error,
+                                        opened: self.openedEmitted
+                                    )
+                                )
                             }
                             return
                         }
@@ -235,7 +285,14 @@ public final class QuicRelayConnection: @unchecked Sendable {
                 if kind == .bulk {
                     self.dropBulkStream()
                 } else {
-                    self.finishClose(code: 1006, reason: "stream-failed:\(error)")
+                    self.finishClose(
+                        code: 1006,
+                        reason: QuicLinkDrop.formatReason(
+                            stage: "stream-failed",
+                            error: error,
+                            opened: self.openedEmitted
+                        )
+                    )
                 }
             case .cancelled:
                 if kind == .bulk {
@@ -259,7 +316,14 @@ public final class QuicRelayConnection: @unchecked Sendable {
             stream.send(content: combined, completion: .contentProcessed { [weak self] error in
                 guard let self, !self.closed else { return }
                 if let error {
-                    self.finishClose(code: 1006, reason: "hello-send:\(error)")
+                    self.finishClose(
+                        code: 1006,
+                        reason: QuicLinkDrop.formatReason(
+                            stage: "hello-send",
+                            error: error,
+                            opened: self.openedEmitted
+                        )
+                    )
                     return
                 }
                 self.controlReady = true
@@ -274,6 +338,7 @@ public final class QuicRelayConnection: @unchecked Sendable {
     private func maybeEmitOpen() {
         guard !closed, !openedEmitted, controlReady, ctrlReady else { return }
         openedEmitted = true
+        cancelStartupDeadline()
         delegate?.quicConnectionDidOpen(config.id)
     }
 
@@ -285,7 +350,14 @@ public final class QuicRelayConnection: @unchecked Sendable {
                 if isBulk {
                     self.dropBulkStream()
                 } else {
-                    self.finishClose(code: 1006, reason: "send-error:\(error)")
+                    self.finishClose(
+                        code: 1006,
+                        reason: QuicLinkDrop.formatReason(
+                            stage: "send-error",
+                            error: error,
+                            opened: self.openedEmitted
+                        )
+                    )
                 }
             })
         } catch {
@@ -301,7 +373,14 @@ public final class QuicRelayConnection: @unchecked Sendable {
                 if kind == .bulk {
                     self.dropBulkStream()
                 } else {
-                    self.finishClose(code: 1006, reason: "read-hdr:\(error)")
+                    self.finishClose(
+                        code: 1006,
+                        reason: QuicLinkDrop.formatReason(
+                            stage: "read-hdr",
+                            error: error,
+                            opened: self.openedEmitted
+                        )
+                    )
                 }
                 return
             }
@@ -348,7 +427,14 @@ public final class QuicRelayConnection: @unchecked Sendable {
                 if kind == .bulk {
                     self.dropBulkStream()
                 } else {
-                    self.finishClose(code: 1006, reason: "read-body:\(error)")
+                    self.finishClose(
+                        code: 1006,
+                        reason: QuicLinkDrop.formatReason(
+                            stage: "read-body",
+                            error: error,
+                            opened: self.openedEmitted
+                        )
+                    )
                 }
                 return
             }
@@ -400,6 +486,7 @@ public final class QuicRelayConnection: @unchecked Sendable {
         closed = true
         lock.unlock()
 
+        cancelStartupDeadline()
         controlStream?.cancel()
         ctrlStream?.cancel()
         bulkStream?.cancel()

@@ -30,6 +30,7 @@ import { bundleManifest, downloadEstimate, readRendererAsset, rendererBuildId } 
 import { isRemoteChannelAllowed } from './channels';
 import { withoutConversations } from './conversationSync';
 import { type RemoteLink, setRemoteHostHooks } from './hostHooks';
+import { RemoteIdempotencyCache } from './idempotency';
 import { shrinkRemoteAvatar } from './imageShrink';
 import { installIpcRegistry, registeredHandler, registeredListeners } from './ipcRegistry';
 import { resumeGrace } from './resumeGrace';
@@ -63,6 +64,8 @@ export type { RemoteLink };
 
 const graceTimers = new Map<number, NodeJS.Timeout>();
 const leaderSent = new Map<number, boolean>();
+/** 跨断连/强杀重连的 clientMsgId 幂等表（有界 LRU + TTL），防止重试造成重复用户回合 */
+const invokeIdempotency = new RemoteIdempotencyCache();
 
 const readHash = (json: string): string =>
   createHash('sha1').update(json).digest('base64url').slice(0, 22);
@@ -603,9 +606,15 @@ async function invoke(link: RemoteLink, command: Extract<RemoteToHost, { type: '
     }
   }
   const args = prepareArgs(command.ch, raw);
-  try {
+  const runHandler = async (): Promise<unknown> => {
     const rawResult = await handler(fakeEvent(sender), ...args);
     commit?.();
+    return rawResult;
+  };
+  try {
+    const rawResult = command.clientMsgId
+      ? (await invokeIdempotency.execute(link.pairId, command.clientMsgId, runHandler)).data
+      : await runHandler();
     sender.post({
       type: 'rpc-result',
       cid: command.cid,
@@ -749,6 +758,7 @@ function scheduleGrace(sender: RemoteSender, suspendedAt: number): void {
 
 /** 设备被解绑：立即销毁 */
 export function remoteLinkRevoked(pairId: string): void {
+  invokeIdempotency.clearPair(pairId);
   const senders = remoteSenders(pairId);
   for (const sender of senders) dispose(sender);
   if (senders.length > 0) refreshRemoteLeadership();

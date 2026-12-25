@@ -5,6 +5,13 @@ interface MockClientEvents {
   onState(state: 'connecting' | 'online' | 'offline' | 'host-offline'): void;
   onRemoteFrame?(frame: HostToRemote): void;
   onTransport?(transport: 'relay' | 'direct'): void;
+  onLinkDrop?(drop: {
+    cause: string;
+    transport: 'quic' | 'wss' | 'direct';
+    code?: number;
+    detail?: string;
+    posixError?: number;
+  }): void;
 }
 
 const mockState = vi.hoisted(() => ({
@@ -27,6 +34,7 @@ vi.mock('../client', () => ({
   },
 }));
 
+import { LinkDropJournal } from './linkDropJournal';
 import { DeskTunnel } from './tunnel';
 
 const DEVICE: PairedDevice = {
@@ -1079,5 +1087,76 @@ describe('DeskTunnel', () => {
       vi.stubGlobal('window', origWindow);
       vi.stubGlobal('document', origDocument);
     }
+  });
+
+  it('断链日志落盘并在下次上线时批量上传 link-diagnostics（不重复上传），rpc-invoke 透传 clientMsgId 且触发 onSlotReady', () => {
+    const raw = new Map<string, string>();
+    const journal = new LinkDropJournal(DEVICE.pairId, {
+      storage: {
+        getItem: (k) => raw.get(k) ?? null,
+        setItem: (k, v) => raw.set(k, v),
+        removeItem: (k) => raw.delete(k),
+      },
+    });
+    const readyKinds: string[] = [];
+    const tunnel = new DeskTunnel(
+      DEVICE,
+      () => {},
+      () => {},
+      { journal, onSlotReady: (kind) => readyKinds.push(kind) }
+    );
+    const frame = tunnel.attach('main', () => {});
+
+    // 离线期间记录断链事件
+    mockState.events?.onLinkDrop?.({
+      cause: 'background-abort',
+      transport: 'quic',
+      code: 1006,
+      posixError: 53,
+      detail: 'ECONNABORTED',
+    });
+    expect(tunnel.linkDrops()).toHaveLength(1);
+
+    // 上线时自动把未上报条目发给桌面
+    mockState.sent = [];
+    mockState.events?.onState('online');
+    const uploads = mockState.sent.filter(
+      (m): m is Extract<PhoneToHost, { type: 'link-diagnostics' }> => m.type === 'link-diagnostics'
+    );
+    expect(uploads).toHaveLength(1);
+    expect(uploads[0]?.drops).toHaveLength(1);
+    expect(uploads[0]?.drops[0]).toMatchObject({
+      cause: 'background-abort',
+      transport: 'quic',
+      posixError: 53,
+    });
+
+    // 再次上线不会重复上传已上报的同一批
+    mockState.sent = [];
+    mockState.events?.onState('online');
+    expect(mockState.sent.filter((m) => m.type === 'link-diagnostics')).toHaveLength(0);
+
+    // rpc-ready 触发 onSlotReady，invoke 透传 clientMsgId
+    const cid = hellos()[0]?.cid as string;
+    mockState.events?.onRemoteFrame?.({
+      type: 'rpc-ready',
+      cid,
+      ok: true,
+      resumed: false,
+      version: 'v1',
+      platform: 'darwin',
+      leader: true,
+      replay: true,
+    });
+    expect(readyKinds).toEqual(['main']);
+    expect(tunnel.isSlotReady('main')).toBe(true);
+
+    mockState.sent = [];
+    void frame.invoke('agent:prompt', JSON.stringify(['s1', 'hi']), { clientMsgId: 'cmsg-7' });
+    const invokeMsg = mockState.sent.find(
+      (m): m is Extract<PhoneToHost, { type: 'rpc-invoke' }> => m.type === 'rpc-invoke'
+    );
+    expect(invokeMsg?.clientMsgId).toBe('cmsg-7');
+    tunnel.stop();
   });
 });

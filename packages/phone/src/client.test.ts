@@ -474,5 +474,43 @@ describe('PairClient', () => {
       expect(client.diagnostics()).toMatchObject({ directRttMs: 17, relayRttMs: 150 });
       client.close();
     });
+
+    it('记录心跳超时、后台 POSIX 53 中止、网络切换与主动关闭等结构化断链事件', async () => {
+      vi.useFakeTimers();
+      const drops: Array<{ cause: string; transport: string; posixError?: number }> = [];
+      const { client } = makeClient({
+        onLinkDrop: (drop) => drops.push(drop),
+      });
+      client.connect();
+      const ws1 = Socket.all[0]!;
+      ws1.transportKind = 'quic';
+      ws1.open();
+
+      // 1. iOS 后台冻结 POSIX 53 ECONNABORTED
+      ws1.close(1006, 'read-hdr:cause=background-abort,posix=53,detail=ECONNABORTED');
+      expect(drops.at(-1)).toMatchObject({
+        cause: 'background-abort',
+        transport: 'quic',
+        posixError: 53,
+      });
+
+      // 2. 重连后心跳超时
+      await vi.advanceTimersByTimeAsync(2_000);
+      const ws2 = Socket.all[1]!;
+      ws2.open();
+      heartbeatMock.onDead?.();
+      expect(drops.at(-1)).toMatchObject({ cause: 'heartbeat', transport: 'wss' });
+
+      // 3. 重连后网络切换主动换链
+      await vi.advanceTimersByTimeAsync(3_000);
+      const ws3 = Socket.all[2]!;
+      ws3.open();
+      client.nudge('network-change');
+      expect(drops.at(-1)).toMatchObject({ cause: 'network-change', transport: 'wss' });
+
+      // 4. 主动关闭
+      client.close();
+      expect(drops.at(-1)).toMatchObject({ cause: 'client', transport: 'wss' });
+    });
   });
 });

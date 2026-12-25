@@ -47,7 +47,7 @@ export type RemoteToHost =
       prefetch?: RemotePrefetchItem[];
     }
   | { type: 'rpc-bye'; cid: string }
-  | { type: 'rpc-invoke'; cid: string; id: number; ch: string; args: unknown }
+  | { type: 'rpc-invoke'; cid: string; id: number; ch: string; args: unknown; clientMsgId?: string }
   /** id：续上后可能重发，宿主按 id 去重 */
   | { type: 'rpc-send'; cid: string; id?: number; ch: string; args: unknown }
   | { type: 'asset-get'; id: number; path: string }
