@@ -8,6 +8,8 @@ describe('toolLabel', () => {
   it('已命名工具显示本地化名，未命名工具回退原始 id', () => {
     expect(toolLabel('explore_mark', zh)).toBe('开始探索');
     expect(toolLabel('browser_navigate', zh)).toBe('浏览器 · 打开');
+    expect(toolLabel('plan_graph', zh)).toBe('任务图');
+    expect(toolLabel('distill_asset', zh)).toBe('提炼资产');
     expect(toolLabel('bash', zh)).toBe('bash');
   });
 

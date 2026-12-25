@@ -746,6 +746,12 @@ describe('hint phase, escape hierarchy, familiarity, and prompt serialization', 
     expect(payload.text).toContain('note: Increase font weight');
     expect(payload.text).toContain('```browser_element');
 
+    // The note reaches the prompt exactly as typed, "$" sequences included
+    const [priced] = updateInspectChipNote(staged, 'chip-1', "show $$5 and $& and $'");
+    expect(buildStagedInspectChipsPayload([priced!]).text).toContain(
+      "\nnote: show $$5 and $& and $'\n"
+    );
+
     // Individual chip removal
     const afterRemove = removeInspectChip(staged, 'chip-1');
     expect(afterRemove.map((c) => c.id)).toEqual(['chip-2']);
