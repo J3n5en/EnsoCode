@@ -65,6 +65,12 @@ function makeFakeBackend() {
       calls.push({ method: 'keyChord', args });
     }),
     raise: vi.fn(async () => undefined),
+    appForDesktopInput: vi.fn(async () => ({
+      pid: 42,
+      name: 'Code',
+      bundleId: 'com.microsoft.VSCode',
+      path: '/Applications/Visual Studio Code.app',
+    })),
     launchApp: vi.fn(async () => undefined),
     axSnapshot: vi.fn(async () => []),
     axQuery: vi.fn(async () => []),
@@ -122,7 +128,7 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
       return driver;
     },
     banner: {
-      show(onDisconnect) {
+      async show(onDisconnect) {
         bannerVisible = true;
         bannerDisconnect = onDisconnect;
       },
@@ -134,6 +140,8 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
         bannerVisible = false;
         bannerDisconnect = null;
       },
+      setIgnoreMouseEvents() {},
+      bounds: () => null,
     },
     idleTimeoutMs: 0,
     ...overrides,
@@ -418,5 +426,334 @@ describe('RemoteScreenController', () => {
     h.controller.disconnectViewer(3);
     expect(h.controller.getActiveSessionId()).toBeNull();
     expect(h.leases.holder('fg')).toBeUndefined();
+  });
+
+  it('does not deliver a tap when the app under the pointer is a password or auth prompt', async () => {
+    const h = makeHarness();
+    vi.mocked(h.backend.appForDesktopInput!).mockResolvedValue({
+      pid: 90,
+      name: 'SecurityAgent',
+      bundleId: 'com.apple.securityagent',
+      path: '/System/Library/CoreServices/SecurityAgent.app',
+    });
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const res = await h.controller.input(1, started.sessionId, { kind: 'tap', fx: 0.5, fy: 0.5 });
+    expect(res.ok).toBe(false);
+    expect(h.calls.filter((call) => call.method === 'click')).toEqual([]);
+  });
+
+  it('does not deliver a drag when either end is a sensitive app, or keys when the frontmost app is unknown', async () => {
+    const h = makeHarness();
+    vi.mocked(h.backend.appForDesktopInput!).mockImplementation(async (input) => {
+      if (input?.point && input.point.x > 1000) {
+        return {
+          pid: 91,
+          name: '1Password',
+          bundleId: 'com.1password.1password',
+          path: '/Applications/1Password.app',
+        };
+      }
+      return {
+        pid: 42,
+        name: 'Code',
+        bundleId: 'com.microsoft.VSCode',
+        path: '/Applications/Visual Studio Code.app',
+      };
+    });
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const drag = await h.controller.input(1, started.sessionId, {
+      kind: 'drag',
+      fromFx: 0,
+      fromFy: 0,
+      toFx: 1,
+      toFy: 1,
+    });
+    expect(drag.ok).toBe(false);
+    expect(h.calls.filter((call) => call.method === 'drag')).toEqual([]);
+
+    vi.mocked(h.backend.appForDesktopInput!).mockResolvedValue(null);
+    const key = await h.controller.input(1, started.sessionId, { kind: 'key', key: 'a' });
+    expect(key.ok).toBe(false);
+    expect(h.calls.filter((call) => call.method === 'keyChord')).toEqual([]);
+  });
+
+  it('does not deliver input into EnsoCode windows', async () => {
+    const h = makeHarness();
+    vi.mocked(h.backend.appForDesktopInput!).mockResolvedValue({
+      pid: process.pid,
+      name: 'EnsoCode',
+      bundleId: 'app.ensocode',
+      path: '/Applications/EnsoCode.app',
+    });
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const res = await h.controller.input(1, started.sessionId, { kind: 'text', text: 'secret' });
+    expect(res.ok).toBe(false);
+    expect(h.calls.filter((call) => call.method === 'typeText')).toEqual([]);
+  });
+
+  it('raises a covered window before clicking it, and sends nothing if that window is gone or stays behind', async () => {
+    const h = makeHarness();
+    const windows = [
+      {
+        id: '101',
+        app: 'Code',
+        title: 'EnsoCode',
+        pid: 42,
+        x: 100,
+        y: 200,
+        width: 1000,
+        height: 600,
+        focused: false,
+      },
+    ];
+    vi.mocked(h.backend.windows).mockImplementation(async () => windows.map((win) => ({ ...win })));
+    vi.mocked(h.backend.raise).mockImplementation(async () => {
+      windows[0].focused = true;
+    });
+    const started = await h.controller.start(
+      1,
+      { ...DEFAULT_START, sourceId: 'window:101' },
+      h.sink
+    );
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const tap = await h.controller.input(1, started.sessionId, { kind: 'tap', fx: 0.5, fy: 0.5 });
+    expect(tap.ok).toBe(true);
+    expect(h.backend.raise).toHaveBeenCalledWith('101');
+    expect(h.calls.at(-1)?.method).toBe('click');
+
+    windows.unshift({
+      id: '200',
+      app: 'Safari',
+      title: 'Page',
+      pid: 77,
+      x: 100,
+      y: 200,
+      width: 1000,
+      height: 600,
+      focused: false,
+    });
+    windows[1].focused = true;
+    const covered = await h.controller.input(1, started.sessionId, {
+      kind: 'tap',
+      fx: 0.5,
+      fy: 0.5,
+    });
+    expect(covered.ok).toBe(false);
+
+    windows.splice(0, 1);
+    windows[0].focused = false;
+    vi.mocked(h.backend.raise).mockImplementation(async () => undefined);
+    const behind = await h.controller.input(1, started.sessionId, {
+      kind: 'tap',
+      fx: 0.2,
+      fy: 0.2,
+    });
+    expect(behind.ok).toBe(false);
+
+    vi.mocked(h.backend.windows).mockResolvedValue([]);
+    const gone = await h.controller.input(1, started.sessionId, { kind: 'tap', fx: 0.2, fy: 0.2 });
+    expect(gone.ok).toBe(false);
+    expect(h.calls.filter((call) => call.method === 'click')).toHaveLength(1);
+  });
+
+  it('lets injected pointer events pass through the banner, then accepts a real click again', async () => {
+    const ignore = vi.fn();
+    const h = makeHarness({
+      banner: {
+        async show(onDisconnect) {
+          void onDisconnect;
+        },
+        hide() {},
+        dispose() {},
+        setIgnoreMouseEvents: ignore,
+      },
+    });
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    await h.controller.input(1, started.sessionId, { kind: 'tap', fx: 0.5, fy: 0.5 });
+    expect(ignore.mock.calls.map((call) => call[0])).toEqual([true, false]);
+    const clickAt = h.calls.findIndex((call) => call.method === 'click');
+    const ignoreAt = ignore.mock.invocationCallOrder[0] ?? 0;
+    const restoreAt = ignore.mock.invocationCallOrder[1] ?? 0;
+    expect(clickAt).toBeGreaterThanOrEqual(0);
+    expect(ignoreAt).toBeLessThan(restoreAt);
+  });
+
+  it('keeps the banner up when an earlier start fails after a newer session replaced it', async () => {
+    const h = makeHarness();
+    let failFirst: (error: Error) => void = () => {};
+    vi.mocked(h.driver.start).mockImplementationOnce(
+      () =>
+        new Promise<undefined>((_resolve, reject) => {
+          failFirst = reject;
+        })
+    );
+    const first = h.controller.start(1, DEFAULT_START, h.sink);
+    await vi.waitFor(() => expect(h.driver.start).toHaveBeenCalledTimes(1));
+    const second = await h.controller.start(1, DEFAULT_START, h.sink);
+    expect(second.ok).toBe(true);
+    failFirst(new Error('stopped'));
+    expect((await first).ok).toBe(false);
+    expect(h.getBannerVisible()).toBe(true);
+  });
+
+  it('does not open a session if the gate turns off or the phone leaves while the lease is waited for', async () => {
+    let releaseLease: () => void = () => {};
+    let released = false;
+    let waiting = 0;
+    const h = makeHarness({
+      acquireForegroundLease: () =>
+        new Promise<void>((resolve) => {
+          waiting += 1;
+          releaseLease = () => {
+            waiting -= 1;
+            resolve();
+          };
+        }),
+      releaseForegroundLease: () => {
+        released = true;
+      },
+    });
+    const pending = h.controller.start(4, DEFAULT_START, h.sink);
+    await vi.waitFor(() => expect(waiting).toBe(1));
+    h.setEnabled(false);
+    releaseLease();
+    const disabled = await pending;
+    expect(disabled).toMatchObject({ ok: false, code: 'disabled' });
+    expect(h.driver.start).not.toHaveBeenCalled();
+    expect(released).toBe(true);
+
+    released = false;
+    h.setEnabled(true);
+    const again = h.controller.start(4, DEFAULT_START, h.sink);
+    await vi.waitFor(() => expect(waiting).toBe(1));
+    h.controller.disconnectViewer(4);
+    releaseLease();
+    const left = await again;
+    expect(left.ok).toBe(false);
+    expect(h.driver.start).not.toHaveBeenCalled();
+    expect(released).toBe(true);
+  });
+
+  it('stops an already-open view when an ack arrives after the gate was turned off', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    h.setEnabled(false);
+    h.controller.ack(1, started.sessionId, 1);
+    expect(h.leases.holder('fg')).toBeUndefined();
+    expect(h.getBannerVisible()).toBe(false);
+    expect(h.events.at(-1)).toMatchObject({ kind: 'stopped', reason: 'disabled' });
+  });
+
+  it('shows the banner before capture starts, and does not capture if the banner fails to load', async () => {
+    let resolveBanner: () => void = () => {};
+    let bannerShown = false;
+    const h = makeHarness({
+      banner: {
+        show: () => {
+          bannerShown = true;
+          return new Promise<void>((resolve) => {
+            resolveBanner = resolve;
+          });
+        },
+        hide() {
+          bannerShown = false;
+        },
+        dispose() {
+          bannerShown = false;
+        },
+        setIgnoreMouseEvents() {},
+      } as unknown as RemoteScreenControllerDeps['banner'],
+    });
+    const pending = h.controller.start(1, DEFAULT_START, h.sink);
+    await vi.waitFor(() => expect(bannerShown).toBe(true));
+    expect(h.driver.start).not.toHaveBeenCalled();
+    resolveBanner();
+    const started = await pending;
+    expect(started.ok).toBe(true);
+    expect(h.driver.start).toHaveBeenCalledTimes(1);
+
+    const failed = makeHarness({
+      banner: {
+        show: async () => {
+          throw new Error('banner failed to load');
+        },
+        hide() {},
+        dispose() {},
+        setIgnoreMouseEvents() {},
+      } as unknown as RemoteScreenControllerDeps['banner'],
+    });
+    const res = await failed.controller.start(1, DEFAULT_START, failed.sink);
+    expect(res.ok).toBe(false);
+    expect(failed.driver.start).not.toHaveBeenCalled();
+    expect(failed.leases.holder('fg')).toBeUndefined();
+    expect(failed.events.some((event) => event.kind === 'started')).toBe(false);
+  });
+
+  it('restores the desktop input method when the session ends and after typing pauses', async () => {
+    const h = makeHarness();
+    h.backend.endRun = vi.fn(async () => undefined);
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    await h.controller.input(1, started.sessionId, { kind: 'text', text: '你好' });
+    expect(h.backend.endRun).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(h.backend.endRun).toHaveBeenCalledTimes(1), { timeout: 1000 });
+    h.controller.stop(1, started.sessionId);
+    expect(h.backend.endRun).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends a tap on the banner strip to the app underneath instead of EnsoCode', async () => {
+    const bannerBounds = { x: 510, y: 8, width: 420, height: 40 };
+    const h = makeHarness({
+      banner: {
+        async show() {},
+        hide() {},
+        dispose() {},
+        setIgnoreMouseEvents() {},
+        bounds: () => bannerBounds,
+      },
+    });
+    vi.mocked(h.backend.windows).mockResolvedValue([
+      {
+        id: 'banner',
+        app: 'EnsoCode',
+        title: '',
+        pid: process.pid,
+        ...bannerBounds,
+        focused: false,
+      },
+      {
+        id: '101',
+        app: 'Code',
+        title: 'Editor',
+        pid: 42,
+        x: 0,
+        y: 0,
+        width: 1920,
+        height: 1080,
+        focused: true,
+      },
+    ]);
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    const res = await h.controller.input(1, started.sessionId, {
+      kind: 'tap',
+      fx: 720 / 1919,
+      fy: 28 / 1079,
+    });
+    expect(res.ok).toBe(true);
+    expect(h.calls.filter((call) => call.method === 'click')).toHaveLength(1);
   });
 });

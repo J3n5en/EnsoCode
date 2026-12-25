@@ -1,0 +1,146 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const fake = vi.hoisted(() => {
+  type Handler = (...args: unknown[]) => void;
+  class FakeContents {
+    private listeners = new Map<string, Handler[]>();
+    executeJavaScript = vi.fn(async () => undefined as unknown);
+    setWindowOpenHandler(): void {}
+    on(event: string, fn: Handler): void {
+      const list = this.listeners.get(event) ?? [];
+      list.push(fn);
+      this.listeners.set(event, list);
+    }
+    once(event: string, fn: Handler): void {
+      const wrapped: Handler = (...args) => {
+        this.off(event, wrapped);
+        fn(...args);
+      };
+      this.on(event, wrapped);
+    }
+    off(event: string, fn: Handler): void {
+      const list = this.listeners.get(event) ?? [];
+      this.listeners.set(
+        event,
+        list.filter((item) => item !== fn)
+      );
+    }
+    emit(event: string, ...args: unknown[]): void {
+      for (const fn of [...(this.listeners.get(event) ?? [])]) fn(...args);
+    }
+  }
+  class FakeWindow {
+    static instances: FakeWindow[] = [];
+    static failLoad = false;
+    webContents = new FakeContents();
+    showInactive = vi.fn();
+    hide = vi.fn();
+    destroy = vi.fn();
+    setBounds = vi.fn();
+    setAlwaysOnTop = vi.fn();
+    setContentProtection = vi.fn();
+    setVisibleOnAllWorkspaces = vi.fn();
+    setIgnoreMouseEvents = vi.fn();
+    isDestroyed(): boolean {
+      return false;
+    }
+    isVisible(): boolean {
+      return false;
+    }
+    on(): void {}
+    once(): void {}
+    loadURL = vi.fn(async () => {
+      if (FakeWindow.failLoad) this.webContents.emit('did-fail-load');
+      else this.webContents.emit('did-finish-load');
+    });
+    loadFile = vi.fn(async () => {
+      if (FakeWindow.failLoad) this.webContents.emit('did-fail-load');
+      else this.webContents.emit('did-finish-load');
+    });
+    constructor() {
+      FakeWindow.instances.push(this);
+    }
+  }
+  return { FakeWindow };
+});
+
+vi.mock('electron', () => ({
+  app: {
+    getPath: () => '/tmp/enso-code-test',
+    getLocale: () => 'en',
+    isReady: () => true,
+    on: vi.fn(),
+  },
+  BrowserWindow: fake.FakeWindow,
+  screen: {
+    getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
+  },
+  session: {
+    fromPartition: () => ({
+      setPermissionRequestHandler: () => {},
+      setPermissionCheckHandler: () => {},
+    }),
+  },
+}));
+
+import { createElectronRemoteScreenBanner } from './remoteScreenBanner';
+import { createElectronCaptureDriver } from './remoteScreenCapture';
+
+describe('remote screen banner and capture windows', () => {
+  beforeEach(() => {
+    fake.FakeWindow.instances = [];
+    fake.FakeWindow.failLoad = false;
+  });
+
+  it('does not report the banner ready when its page fails, and ends the session if the page dies', async () => {
+    fake.FakeWindow.failLoad = true;
+    const banner = createElectronRemoteScreenBanner();
+    await expect(banner.show(() => {})).rejects.toThrow(/load/i);
+
+    fake.FakeWindow.failLoad = false;
+    const gone = vi.fn();
+    await banner.show(() => {}, gone);
+    expect(fake.FakeWindow.instances.at(-1)?.showInactive).toHaveBeenCalled();
+    fake.FakeWindow.instances
+      .at(-1)
+      ?.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(gone).toHaveBeenCalled();
+    banner.setIgnoreMouseEvents(true);
+    expect(fake.FakeWindow.instances.at(-1)?.setIgnoreMouseEvents).toHaveBeenCalledWith(true);
+  });
+
+  it('treats a capture script that returns nothing as failure, and ends the stream if the renderer dies', async () => {
+    const signals: Array<{ kind: string; reason?: string }> = [];
+    const driver = createElectronCaptureDriver({
+      onFrame: () => {},
+      onSignal: (signal) => {
+        if (signal.kind === 'stream-ended') signals.push(signal);
+      },
+    });
+    await expect(
+      driver.start({
+        sessionId: 'sess',
+        mediaSourceId: 'screen:1:0',
+        maxWidth: 1280,
+        maxHeight: 800,
+        fps: 8,
+        quality: 60,
+      })
+    ).rejects.toThrow();
+
+    const win = fake.FakeWindow.instances.at(-1);
+    expect(win).toBeDefined();
+    win!.webContents.executeJavaScript.mockResolvedValue({ ok: true });
+    await driver.start({
+      sessionId: 'sess',
+      mediaSourceId: 'screen:1:0',
+      maxWidth: 1280,
+      maxHeight: 800,
+      fps: 8,
+      quality: 60,
+    });
+    win!.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(signals).toHaveLength(1);
+    expect(signals[0]).toMatchObject({ kind: 'stream-ended', reason: 'crashed' });
+  });
+});

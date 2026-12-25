@@ -269,7 +269,17 @@ describe('ScreenLiveView', () => {
     });
 
     const rootEl = container.querySelector('[data-enso="remote-screen-live"]');
+    expect(rootEl?.getAttribute('data-mode')).toBe('jpeg');
+    const video = container.querySelector('[data-enso="screen-video-layer"]') as HTMLVideoElement;
+    // display:none 的 video 在真实浏览器里常常不进入 playing，JPEG 就会一直被盖住或永远换不上去
+    expect(video.className.split(/\s+/)).not.toContain('hidden');
+    expect(img.className).not.toContain('opacity-0');
+    act(() => {
+      video.dispatchEvent(new Event('playing'));
+    });
     expect(rootEl?.getAttribute('data-mode')).toBe('webrtc');
+    expect(img.className).toContain('opacity-0');
+    expect(video.className.split(/\s+/)).not.toContain('opacity-0');
 
     // ICE failure -> falls back cleanly to JPEG and notifies host
     act(() => {
@@ -277,6 +287,103 @@ describe('ScreenLiveView', () => {
     });
     expect(rootEl?.getAttribute('data-mode')).toBe('jpeg');
     expect(mock.signals.at(-1)).toMatchObject({ kind: 'downgrade', sessionId: 'sess-1' });
+  });
+
+  it('stays on JPEG when WebRTC does not start playing, and keeps a playing video from idling out', async () => {
+    vi.useFakeTimers();
+    const mock = makeMockApi();
+    window.electronAPI = {
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+    mount();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      mock.emitEvent({ kind: 'webrtc-offer', sessionId: 'sess-1', sdp: 'v=0-offer' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    act(() => {
+      FakePeerConnection.instances[0]?.emitTrack();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(8_000);
+    });
+    expect(
+      container.querySelector('[data-enso="remote-screen-live"]')?.getAttribute('data-mode')
+    ).toBe('jpeg');
+    expect(mock.signals.some((sig) => sig.kind === 'downgrade')).toBe(true);
+
+    await act(async () => {
+      mock.emitEvent({ kind: 'webrtc-offer', sessionId: 'sess-1', sdp: 'v=0-offer-2' });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const video = container.querySelector('[data-enso="screen-video-layer"]') as HTMLVideoElement;
+    act(() => {
+      FakePeerConnection.instances.at(-1)?.emitTrack();
+      video.dispatchEvent(new Event('playing'));
+    });
+    const acksBefore = mock.acks.length;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(mock.acks.length).toBeGreaterThan(acksBefore);
+    vi.useRealTimers();
+  });
+
+  it('maps a tap with the video size after the shared picture changes shape', async () => {
+    const mock = makeMockApi();
+    window.electronAPI = {
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+    mount();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      mock.emitEvent({ kind: 'webrtc-offer', sessionId: 'sess-1', sdp: 'v=0-offer' });
+      await Promise.resolve();
+    });
+    const video = container.querySelector('[data-enso="screen-video-layer"]') as HTMLVideoElement;
+    Object.defineProperty(video, 'videoWidth', { configurable: true, get: () => 1280 });
+    Object.defineProperty(video, 'videoHeight', { configurable: true, get: () => 720 });
+    act(() => {
+      FakePeerConnection.instances[0]?.emitTrack();
+      video.dispatchEvent(new Event('playing'));
+    });
+    const stage = container.querySelector('[data-enso="screen-stage"]') as HTMLDivElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 800,
+      width: 400,
+      height: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    Object.defineProperty(video, 'videoWidth', { configurable: true, get: () => 800 });
+    Object.defineProperty(video, 'videoHeight', { configurable: true, get: () => 600 });
+    act(() => {
+      video.dispatchEvent(new Event('resize'));
+    });
+    act(() => {
+      stage.dispatchEvent(
+        new MouseEvent('pointerdown', { clientX: 200, clientY: 300, bubbles: true })
+      );
+      stage.dispatchEvent(
+        new MouseEvent('pointerup', { clientX: 200, clientY: 300, bubbles: true })
+      );
+    });
+    const tap = mock.inputs.find((command) => command.kind === 'tap');
+    expect(tap).toEqual(
+      expect.objectContaining({ kind: 'tap', fx: 0.5, fy: expect.closeTo(1 / 6, 2) })
+    );
   });
 
   it('supports letterbox-aware tap, virtual keyboard toolbar, source switching, and PiP mode', async () => {

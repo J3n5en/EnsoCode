@@ -43,6 +43,7 @@ describe('configCli 字段策略', () => {
         'gitExecutablePath',
         'gitCommitPromptCustomized',
         'instructions',
+        'remoteScreenEnabled',
         'skills',
         'terminalShell',
         'updateChannel',
@@ -60,6 +61,15 @@ describe('configCli 字段策略', () => {
     expect(isSecretName('secretToken')).toBe(true);
   });
 
+  it('remoteScreenEnabled 不能经配置 CLI 打开或关闭', () => {
+    expect(
+      planSet({ remoteScreenEnabled: false }, 'remoteScreenEnabled', true, SETTINGS_FIELDS).ok
+    ).toBe(false);
+    expect(
+      planSet({ remoteScreenEnabled: true }, 'remoteScreenEnabled', false, SETTINGS_FIELDS).ok
+    ).toBe(false);
+  });
+
   it('schema 黑名单与改造前逐项一致', () => {
     const { blacklist, notes } = describeConfig({}, SETTINGS_FIELDS);
     expect([...blacklist.writeDeniedFields].sort()).toEqual(
@@ -70,6 +80,7 @@ describe('configCli 字段策略', () => {
         'contextMenuOpen',
         'fileOpenRules',
         'gitCommitPromptCustomized',
+        'remoteScreenEnabled',
         'terminalShell',
         'windowsLocalShell',
         'worktreeRoot',
