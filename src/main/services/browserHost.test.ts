@@ -9,6 +9,7 @@ const fakeTabs: Array<{
     isLoading: () => boolean;
     isDestroyed: () => boolean;
     isDevToolsOpened: () => boolean;
+    isCurrentlyAudible: ReturnType<typeof vi.fn<() => boolean>>;
     close: ReturnType<typeof vi.fn>;
     loadURL: ReturnType<typeof vi.fn>;
     executeJavaScript: ReturnType<typeof vi.fn>;
@@ -61,6 +62,7 @@ vi.mock('electron', () => {
         isLoading: () => false,
         isDestroyed: () => destroyed,
         isDevToolsOpened: () => false,
+        isCurrentlyAudible: vi.fn(() => false),
         setDevToolsWebContents: vi.fn(),
         openDevTools: vi.fn(),
         closeDevTools: vi.fn(),
@@ -370,7 +372,7 @@ describe('BrowserHost memory & lifecycle bounds', () => {
     await host.dispose();
   });
 
-  it('hibernates a hidden in-app http tab but keeps file previews and headless bot or agent tabs', async () => {
+  it('sleeps a hidden in-app http tab after 10 min TTL while preserving metadata, and keeps file previews and headless bot or agent tabs', async () => {
     vi.useFakeTimers();
     try {
       fakeTabs.length = 0;
@@ -380,9 +382,26 @@ describe('BrowserHost memory & lifecycle bounds', () => {
       const viewport = { x: 0, y: 0, width: 320, height: 240 };
       host.setViewport('tab-idle', 'session-idle', viewport);
       host.setViewport('tab-idle', 'session-idle', null);
-      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
+      // Not slept yet at 9 minutes
+      await vi.advanceTimersByTimeAsync(9 * 60 * 1000);
+      expect(httpContents.close).not.toHaveBeenCalled();
+
+      // Slept after 10 minutes TTL with metadata preserved
+      await vi.advanceTimersByTimeAsync(60 * 1000 + 30_000);
       expect(httpContents.close).toHaveBeenCalledOnce();
-      expect(host.state('tab-idle').tabId).toBeNull();
+      expect(host.state('tab-idle')).toMatchObject({
+        tabId: 'tab-idle',
+        url: 'https://example.com/',
+        title: 'Test',
+        sleeping: true,
+      });
+
+      // Switching back wakes the tab and reloads its preserved URL
+      host.setViewport('tab-idle', 'session-idle', viewport);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(fakeTabs).toHaveLength(2);
+      expect(fakeTabs[1]!.contents.loadURL).toHaveBeenCalledWith('https://example.com/');
+      expect(host.state('tab-idle').sleeping).toBe(false);
 
       fakeTabs.length = 0;
       const preview = new BrowserHost();
@@ -391,7 +410,7 @@ describe('BrowserHost memory & lifecycle bounds', () => {
       await (fileContents.loadURL as (url: string) => Promise<void>)('file:///tmp/preview.html');
       preview.setViewport('tab-file', 'session-file', viewport);
       preview.setViewport('tab-file', 'session-file', null);
-      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 30_000);
       expect(fileContents.close).not.toHaveBeenCalled();
       expect(preview.state('tab-file').url).toBe('file:///tmp/preview.html');
 
@@ -412,12 +431,80 @@ describe('BrowserHost memory & lifecycle bounds', () => {
         { sessionId: 'agent-1', name: 'Agent' }
       );
       const agentContents = fakeTabs[1]!.contents;
-      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 30_000);
+      await vi.advanceTimersByTimeAsync(10 * 60 * 1000 + 30_000);
       expect(botContents.close).not.toHaveBeenCalled();
       expect(agentContents.close).not.toHaveBeenCalled();
       await host.dispose();
       await preview.dispose();
       await headless.dispose();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('enforces maxHiddenViews=4 LRU sleeping, respects audible/PiP/agent/inspect exemptions, and wakes transparently for agents', async () => {
+    vi.useFakeTimers();
+    try {
+      fakeTabs.length = 0;
+      const host = new BrowserHost();
+      const viewport = { x: 0, y: 0, width: 640, height: 480 };
+
+      // Open and hide 5 tabs -> oldest (tab-1) should sleep via LRU while 4 newest stay alive
+      for (let i = 1; i <= 5; i++) {
+        const id = `tab-${i}`;
+        await host.userNavigate(id, `sess-${i}`, `https://example.com/${i}`);
+        host.setViewport(id, `sess-${i}`, viewport);
+        await vi.advanceTimersByTimeAsync(1_000);
+        host.setViewport(id, `sess-${i}`, null);
+      }
+      await vi.advanceTimersByTimeAsync(50);
+
+      expect(fakeTabs[0]!.contents.close).toHaveBeenCalledOnce();
+      expect(host.state('tab-1')).toMatchObject({
+        tabId: 'tab-1',
+        url: 'https://example.com/1',
+        sleeping: true,
+      });
+      for (let i = 2; i <= 5; i++) {
+        expect(host.state(`tab-${i}`).sleeping).toBe(false);
+      }
+
+      // Agent targeting sleeping tab-1 wakes it transparently and reloads its preserved URL
+      const prevCount = fakeTabs.length;
+      const selectRes = (await host.invoke('sess-1', 'tabs', {
+        action: 'select',
+        tabId: 'tab-1',
+      })) as { selected: string; tabs: Array<{ tabId: string; sleeping?: boolean }> };
+      expect(selectRes.selected).toBe('tab-1');
+      expect(fakeTabs.length).toBeGreaterThan(prevCount);
+      expect(fakeTabs.at(-1)!.contents.loadURL).toHaveBeenCalledWith('https://example.com/1');
+      expect(host.state('tab-1').sleeping).toBe(false);
+
+      // Exemptions: audible, PiP mirrored, DevTools inspecting, recording, agent-claimed never sleep
+      const exemptHost = new BrowserHost({
+        sleep: { maxHiddenViews: 0, hiddenTtlMs: 60_000, sweepIntervalMs: 10_000 },
+      });
+      fakeTabs.length = 0;
+      await exemptHost.userNavigate('aud', 's-ex', 'https://example.com/aud');
+      fakeTabs[0]!.contents.isCurrentlyAudible.mockReturnValue(true);
+      await exemptHost.userNavigate('pip', 's-ex', 'https://example.com/pip');
+      exemptHost.setPipActive('pip', true);
+      await exemptHost.userNavigate('rec', 's-ex', 'https://example.com/rec');
+      exemptHost.setRecordingActive('rec', true);
+      await exemptHost.userNavigate('dt', 's-ex', 'https://example.com/dt');
+      exemptHost.setDevTools('dt', true);
+
+      for (const id of ['aud', 'pip', 'rec', 'dt']) {
+        exemptHost.setViewport(id, 's-ex', viewport);
+        exemptHost.setViewport(id, 's-ex', null);
+      }
+      await vi.advanceTimersByTimeAsync(120_000);
+      for (const id of ['aud', 'pip', 'rec', 'dt']) {
+        expect(exemptHost.state(id).sleeping).toBe(false);
+      }
+
+      await host.dispose();
+      await exemptHost.dispose();
     } finally {
       vi.useRealTimers();
     }

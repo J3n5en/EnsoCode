@@ -1,8 +1,14 @@
+import { createInspectElementChip } from '@shared/browser/designAnnotation';
 import { parseHTML } from 'linkedom';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  registerComposerFocus,
+  registerComposerInsertText,
+  registerComposerInsertUiElement,
+} from '@/components/chat/composerMentionBridge';
 import { IS_MAC } from '@/lib/keybindings';
 import { useDesignAnnotationsStore } from '@/stores/designAnnotations';
 
@@ -16,9 +22,11 @@ vi.mock('@/i18n', () => ({
 import {
   ANNOTATE_SHORTCUT_LABEL,
   AnnotateToolbarControl,
+  attachStagedInspectChipsToComposer,
   BrowserAnnotateStageOverlay,
   DesignFrameRing,
   DesignHintBar,
+  StagedInspectChipsTray,
   useBrowserAnnotateSession,
 } from './BrowserAnnotateOverlay';
 
@@ -179,6 +187,112 @@ describe('BrowserAnnotateOverlay components', () => {
 
     const ringHtml = renderToStaticMarkup(<DesignFrameRing active={true} />);
     expect(ringHtml).toContain('data-component="design-frame-ring"');
+  });
+
+  it('renders StagedInspectChipsTray with multi-pick toggle and bridges chips to composer mention bridge', () => {
+    const hintWithMultiPick = renderToStaticMarkup(
+      <DesignHintBar
+        drawing={false}
+        pick={null}
+        markupTool={null}
+        editorOpen={false}
+        multiPick={true}
+        onMultiPickChange={vi.fn()}
+        onMarkupToolChange={vi.fn()}
+        onExit={vi.fn()}
+      />
+    );
+    expect(hintWithMultiPick).toContain('Multi-pick');
+    expect(hintWithMultiPick).toContain('aria-pressed="true"');
+
+    const chip1 = createInspectElementChip({
+      id: 'c-1',
+      browserId: 'tab-1',
+      pageUrl: 'http://localhost:3000/',
+      note: 'Fix spacing',
+      image: { data: 'PNG1', mimeType: 'image/png' },
+      element: {
+        tagName: 'BUTTON',
+        id: 'submit',
+        uniqueId: 'u-1',
+        className: 'btn',
+        innerText: 'Submit',
+        path: 'form > button#submit',
+        attributes: [],
+        rect: { top: 10, left: 20, width: 100, height: 32 },
+        styles: {
+          color: '#fff',
+          backgroundColor: '#000',
+          fontSize: '14px',
+          fontFamily: 'sans-serif',
+          display: 'inline-flex',
+          position: 'relative',
+        },
+        component: 'SubmitBtn',
+      },
+    });
+    const chip2 = createInspectElementChip({
+      id: 'c-2',
+      browserId: 'tab-1',
+      pageUrl: 'http://localhost:3000/',
+      element: {
+        tagName: 'INPUT',
+        id: 'email',
+        uniqueId: 'u-2',
+        className: 'input',
+        innerText: '',
+        path: 'form > input#email',
+        attributes: [],
+        rect: { top: 50, left: 20, width: 200, height: 36 },
+        styles: {
+          color: '#000',
+          backgroundColor: '#fff',
+          fontSize: '14px',
+          fontFamily: 'sans-serif',
+          display: 'block',
+          position: 'relative',
+        },
+      },
+    });
+
+    const trayHtml = renderToStaticMarkup(
+      <StagedInspectChipsTray
+        chips={[chip1, chip2]}
+        onRemove={vi.fn()}
+        onClear={vi.fn()}
+        onAttach={vi.fn()}
+      />
+    );
+    expect(trayHtml).toContain('data-component="staged-inspect-chips-tray"');
+    expect(trayHtml).toContain('SubmitBtn · button');
+    expect(trayHtml).toContain('input#email');
+    expect(trayHtml).toContain('Fix spacing');
+    expect(trayHtml).toContain('2 selected');
+    expect(trayHtml).toContain('Attach to chat');
+    expect(trayHtml).toContain('Clear all');
+
+    // Verify composer mention bridge integration without modifying Composer.tsx
+    const insertedMentions: unknown[] = [];
+    const insertedTexts: string[] = [];
+    let focused = false;
+    const offUi = registerComposerInsertUiElement((candidate, image) => {
+      insertedMentions.push({ candidate, image });
+    });
+    const offText = registerComposerInsertText((text) => insertedTexts.push(text));
+    const offFocus = registerComposerFocus(() => {
+      focused = true;
+    });
+    try {
+      const ok = attachStagedInspectChipsToComposer([chip1, chip2]);
+      expect(ok).toBe(true);
+      expect(insertedMentions).toHaveLength(2);
+      expect(insertedTexts.join('\n')).toContain('Fix spacing');
+      expect(focused).toBe(true);
+    } finally {
+      offUi();
+      offText();
+      offFocus();
+    }
   });
 });
 

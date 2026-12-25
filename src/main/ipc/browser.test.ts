@@ -30,6 +30,15 @@ const mocks = vi.hoisted(() => ({
     openAnnotationPin: vi.fn(async () => null),
     readDesignCss: vi.fn(async () => null),
     previewDesignCss: vi.fn(async () => null),
+    listLocalCookieSources: vi.fn(() => []),
+    importCookies: vi.fn(async () => ({
+      ok: true,
+      imported: 2,
+      skipped: 0,
+      browser: 'Google Chrome',
+      domain: 'example.com',
+    })),
+    wakeTab: vi.fn(async () => 'woken-state'),
   },
 }));
 
@@ -47,6 +56,11 @@ vi.mock('../services/browserHost', () => ({ browserHost: mocks.host }));
 vi.mock('../windows/createAppWindow', () => ({ sendToAllWindows: () => {} }));
 vi.mock('../windows/MainWindow', () => ({ isMainWebContents: (id: number) => id === 1 }));
 
+import {
+  BROWSER_IMPORT_COOKIES_CHANNEL,
+  BROWSER_LIST_COOKIE_SOURCES_CHANNEL,
+  BROWSER_WAKE_TAB_CHANNEL,
+} from '@shared/types/browser';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { registerBrowserHandlers } from './browser';
 
@@ -184,4 +198,37 @@ it('Browser Live IPC 校验来源与入参并转发给 screencast/browserHost', 
 
   listTabs({ sender: sender(1) }, 'conv-1');
   expect(mocks.host.listLiveTabs).toHaveBeenCalledWith('conv-1');
+});
+
+it('Cookie import 与 tab wake IPC 校验主窗口来源与参数并转发给 browserHost', async () => {
+  const listSources = mocks.handlers.get(BROWSER_LIST_COOKIE_SOURCES_CHANNEL)!;
+  const importCookies = mocks.handlers.get(BROWSER_IMPORT_COOKIES_CHANNEL)!;
+  const wakeTab = mocks.handlers.get(BROWSER_WAKE_TAB_CHANNEL)!;
+
+  expect(listSources({ sender: sender(2) })).toEqual([]);
+  expect(mocks.host.listLocalCookieSources).not.toHaveBeenCalled();
+  listSources({ sender: sender(1) });
+  expect(mocks.host.listLocalCookieSources).toHaveBeenCalledOnce();
+
+  await expect(
+    importCookies({ sender: sender(2) }, { domain: 'example.com' })
+  ).resolves.toMatchObject({ ok: false });
+  await expect(importCookies({ sender: sender(1) }, { domain: '' })).resolves.toMatchObject({
+    ok: false,
+    errorCode: 'invalid-domain',
+  });
+  await importCookies(
+    { sender: sender(1) },
+    { domain: 'example.com', browser: 'chrome', sourceId: 'chrome:Default' }
+  );
+  expect(mocks.host.importCookies).toHaveBeenCalledWith({
+    domain: 'example.com',
+    browser: 'chrome',
+    sourceId: 'chrome:Default',
+  });
+
+  await expect(wakeTab({ sender: sender(2) }, 'tab-1')).resolves.toBe('empty');
+  expect(mocks.host.wakeTab).not.toHaveBeenCalled();
+  await expect(wakeTab({ sender: sender(1) }, 'tab-1')).resolves.toBe('woken-state');
+  expect(mocks.host.wakeTab).toHaveBeenCalledWith('tab-1');
 });
