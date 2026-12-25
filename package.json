@@ -37,6 +37,7 @@
     "test:formal": "ENSO_FORMAL_FULL=1 vitest run src/renderer/stores/sessions/deliveryEcho.formal.test.ts src/agent/turnPhase.formal.test.ts src/main/services/agentService.formal.test.ts",
     "test:e2e:server": "ENSO_RUN_E2E=1 vitest run src/server/run/cli.e2e.test.ts",
     "test:watch": "vitest",
+    "verify:release": "node scripts/verify-release-feed.mjs",
     "format": "biome format --write .",
     "postinstall": "node node_modules/electron/install.js && node scripts/fix-node-pty-helper.mjs"
   },
