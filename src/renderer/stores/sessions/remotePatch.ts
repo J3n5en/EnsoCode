@@ -5,6 +5,7 @@ import {
   parseConversationsPatch,
   type SequencedConversationsPatch,
 } from '@shared/conversationsPatch';
+import { canRetryHistoryLoad, hasAuthoritativeMessages } from './messageCache';
 import { hydratePersistedConversation, RUNTIME_CONVERSATION_KEYS } from './persistSnapshot';
 
 const RUNTIME_KEYS: ReadonlySet<string> = new Set(RUNTIME_CONVERSATION_KEYS);
@@ -13,6 +14,17 @@ interface PatchTarget<C> {
   conversations: Record<string, C>;
   order: string[];
   activeId: string | null;
+}
+
+/** 换了会话文件，或活跃时间往前走了 */
+function hasNewContent(before: object, after: Record<string, unknown>): boolean {
+  const prev = before as Record<string, unknown>;
+  const time = (value: unknown) => (typeof value === 'number' ? value : 0);
+  return (
+    (Boolean(after.sessionFile) && after.sessionFile !== prev.sessionFile) ||
+    time(after.lastActiveAt) > time(prev.lastActiveAt) ||
+    time(after.lastUserPromptAt) > time(prev.lastUserPromptAt)
+  );
 }
 
 export function applyConversationsPatchToState<C extends object>(
@@ -37,6 +49,17 @@ export function applyConversationsPatchToState<C extends object>(
     for (const key of row.unset) if (!RUNTIME_KEYS.has(key)) delete merged[key];
     for (const [key, value] of Object.entries(row.set)) {
       if (!RUNTIME_KEYS.has(key)) merged[key] = value;
+    }
+    // 读空过的会话在别的窗口有了新内容：作废收口，下次打开重读
+    if (
+      canRetryHistoryLoad(merged) &&
+      !hasAuthoritativeMessages(
+        (merged.messages ?? []) as { optimistic?: boolean }[],
+        merged.priorGenerations as { pages: readonly unknown[] } | undefined
+      ) &&
+      hasNewContent(current, merged)
+    ) {
+      delete merged.historyLoadAttempted;
     }
     // 未读是写方按自己的 activeId 判的；本端正在看就是已读，写回会把 false 同步回去
     if (merged.unread === true && id === state.activeId) {
