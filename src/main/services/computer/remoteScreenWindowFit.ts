@@ -1,8 +1,8 @@
 import { execFile as nodeExecFile } from 'node:child_process';
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { REMOTE_SCREEN_LIMITS, type SourceRect } from '@shared/computer/remoteScreen';
+import { buildWindowScript, windowScriptArgs } from './remoteScreenWindowScript';
 
 export const MENU_BAR_TOP_MARGIN = 28;
 export const DEFAULT_MIN_WINDOW_WIDTH = 360;
@@ -97,6 +97,8 @@ export interface WindowFitTargetIdentity {
   app: string;
   title: string;
   pid?: number;
+  /** 窗口此刻的位置，用来在同一 app 的多个窗口里认准它 */
+  rect?: SourceRect;
 }
 
 export interface WindowFitTarget extends WindowFitTargetIdentity {
@@ -252,12 +254,6 @@ export function parseWindowFitLedger(raw: unknown): WindowFitLedger | null {
   return { version: 1, entries };
 }
 
-export function defaultWindowFitLedgerPath(): string {
-  const uid = process.getuid?.();
-  const suffix = uid !== undefined ? `-${uid}` : '';
-  return path.join(os.tmpdir(), `ensocode-remote-screen-window-fit-ledger${suffix}.json`);
-}
-
 export function createFileLedgerStore(
   filePath: string
 ): Pick<WindowFitManagerDeps, 'readLedger' | 'writeLedger' | 'deleteLedger'> {
@@ -291,6 +287,14 @@ export function createWindowFitManager(deps: WindowFitManagerDeps): WindowFitMan
   const now = deps.now ?? Date.now;
   const entries = new Map<string, WindowFitLedgerEntry>();
 
+  // 适配与恢复都要好几步，交错执行会把窗口留在适配后的样子，却已经删掉原位置
+  let tail: Promise<unknown> = Promise.resolve();
+  const serialize = <T>(run: () => Promise<T>): Promise<T> => {
+    const result = tail.then(run);
+    tail = result.catch(() => undefined);
+    return result;
+  };
+
   const persistEntries = async (): Promise<void> => {
     if (entries.size === 0) {
       await deps.deleteLedger();
@@ -310,13 +314,16 @@ export function createWindowFitManager(deps: WindowFitManagerDeps): WindowFitMan
   const restoreEntry = async (entry: WindowFitLedgerEntry): Promise<void> => {
     const mod = zoomModifierForPlatform(platform);
     const errors: string[] = [];
-    for (let i = 0; i < entry.zoomSteps; i += 1) {
+    while (entry.zoomSteps > 0) {
       try {
         await deps.sendZoomChord(entry, [mod, '-']);
       } catch (error) {
         errors.push(error instanceof Error ? error.message : String(error));
         break;
       }
+      // 每还原一步就记账：中途退出或失败后再恢复，不会多缩小
+      entry.zoomSteps -= 1;
+      await persistEntries().catch(() => undefined);
     }
     try {
       await deps.setWindowBounds(entry, entry.originalRect);
@@ -328,200 +335,175 @@ export function createWindowFitManager(deps: WindowFitManagerDeps): WindowFitMan
     }
   };
 
-  const restoreWindowInternal = async (
-    windowId: string
-  ): Promise<{ restored: boolean; error?: string }> => {
-    const entry = entries.get(windowId);
-    if (!entry) return { restored: false };
-    let errorMessage: string | undefined;
+  const isWindowGone = async (entry: WindowFitLedgerEntry): Promise<boolean> => {
     try {
-      await restoreEntry(entry);
-    } catch (error) {
-      errorMessage = error instanceof Error ? error.message : String(error);
-    } finally {
-      entries.delete(windowId);
-      await persistEntries();
+      return (await deps.getWindowBounds(entry)) === null;
+    } catch {
+      return false;
     }
-    return errorMessage ? { restored: false, error: errorMessage } : { restored: true };
+  };
+
+  /** 恢复失败但窗口还在的条目留在账本里，下次恢复再试；窗口没了才丢掉 */
+  const restoreEntries = async (ids: readonly string[]): Promise<WindowFitRestoreSummary> => {
+    const restored: string[] = [];
+    const failed: WindowFitRestoreSummary['failed'] = [];
+    for (const id of ids) {
+      const entry = entries.get(id);
+      if (!entry) continue;
+      try {
+        await restoreEntry(entry);
+        entries.delete(id);
+        restored.push(id);
+      } catch (error) {
+        if (await isWindowGone(entry)) entries.delete(id);
+        failed.push({
+          windowId: id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+    if (restored.length > 0 || failed.length > 0) await persistEntries();
+    return { restored, failed };
+  };
+
+  const applyFit: WindowFitManager['fitWindow'] = async (win, displayBounds, opts) => {
+    const others = await restoreEntries([...entries.keys()].filter((id) => id !== win.windowId));
+    const restoredPrevious = others.restored.length > 0;
+
+    const existing = entries.get(win.windowId);
+    const originalRect = existing
+      ? cloneRect(existing.originalRect)
+      : cloneRect((await deps.getWindowBounds(win).catch(() => null)) ?? win.rect);
+
+    const fittedRect = computeFittedWindowRect({
+      displayBounds,
+      originalRect,
+      aspectWidth: opts.aspectWidth,
+      aspectHeight: opts.aspectHeight,
+      minWidth: opts.minWidth,
+      minHeight: opts.minHeight,
+    });
+
+    const desiredZoomSteps = isZoomableDevApp(win.app) ? clampZoomSteps(opts.zoomSteps) : 0;
+    const previousZoomSteps = existing?.zoomSteps ?? 0;
+
+    // Crash-safety ("先记录，后改动"): persist original geometry BEFORE mutating the window.
+    const entry: WindowFitLedgerEntry = {
+      windowId: win.windowId,
+      app: win.app,
+      title: win.title,
+      ...(win.pid !== undefined ? { pid: win.pid } : {}),
+      originalRect,
+      fittedRect,
+      zoomSteps: previousZoomSteps,
+      updatedAt: now(),
+    };
+    entries.set(win.windowId, entry);
+    await persistEntries();
+
+    try {
+      await deps.setWindowBounds(win, fittedRect);
+    } catch (error) {
+      if (!existing) {
+        // 位置和大小分两步设置，可能只成功了一半
+        await deps.setWindowBounds(win, originalRect).catch(() => undefined);
+        entries.delete(win.windowId);
+        await persistEntries();
+      }
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+
+    const mod = zoomModifierForPlatform(platform);
+    let appliedZoom = previousZoomSteps;
+    const delta = desiredZoomSteps - previousZoomSteps;
+    if (delta > 0) {
+      for (let i = 0; i < delta; i += 1) {
+        entry.zoomSteps = appliedZoom + 1;
+        entry.updatedAt = now();
+        await persistEntries();
+        try {
+          await deps.sendZoomChord(win, [mod, '=']);
+          appliedZoom += 1;
+        } catch {
+          entry.zoomSteps = appliedZoom;
+          entry.updatedAt = now();
+          await persistEntries();
+          break;
+        }
+      }
+    } else if (delta < 0) {
+      for (let i = 0; i < Math.abs(delta); i += 1) {
+        try {
+          await deps.sendZoomChord(win, [mod, '-']);
+          appliedZoom -= 1;
+          entry.zoomSteps = appliedZoom;
+          entry.updatedAt = now();
+          await persistEntries();
+        } catch {
+          break;
+        }
+      }
+    }
+
+    entry.fittedRect = fittedRect;
+    entry.zoomSteps = appliedZoom;
+    entry.updatedAt = now();
+    await persistEntries();
+
+    return {
+      ok: true,
+      windowId: win.windowId,
+      rect: fittedRect,
+      zoomSteps: appliedZoom,
+      restoredPrevious,
+    };
   };
 
   return {
-    async fitWindow(win, displayBounds, opts): Promise<WindowFitApplyResult> {
-      let restoredPrevious = false;
-      const otherIds = [...entries.keys()].filter((id) => id !== win.windowId);
-      for (const otherId of otherIds) {
-        const res = await restoreWindowInternal(otherId);
-        if (res.restored) restoredPrevious = true;
-      }
+    fitWindow: (win, displayBounds, opts) => serialize(() => applyFit(win, displayBounds, opts)),
 
-      const existing = entries.get(win.windowId);
-      const originalRect = existing
-        ? cloneRect(existing.originalRect)
-        : cloneRect((await deps.getWindowBounds(win).catch(() => null)) ?? win.rect);
+    restoreWindow: (windowId) =>
+      serialize(async () => {
+        const { restored, failed } = await restoreEntries([windowId]);
+        const error = failed[0]?.error;
+        return { restored: restored.length > 0, ...(error !== undefined ? { error } : {}) };
+      }),
 
-      const fittedRect = computeFittedWindowRect({
-        displayBounds,
-        originalRect,
-        aspectWidth: opts.aspectWidth,
-        aspectHeight: opts.aspectHeight,
-        minWidth: opts.minWidth,
-        minHeight: opts.minHeight,
-      });
+    restoreAll: () => serialize(() => restoreEntries([...entries.keys()])),
 
-      const desiredZoomSteps = isZoomableDevApp(win.app) ? clampZoomSteps(opts.zoomSteps) : 0;
-      const previousZoomSteps = existing?.zoomSteps ?? 0;
+    forgetWindow: (windowId) =>
+      serialize(async () => {
+        if (entries.delete(windowId)) await persistEntries();
+      }),
 
-      // Crash-safety ("先记录，后改动"): persist original geometry BEFORE mutating the window.
-      const entry: WindowFitLedgerEntry = {
-        windowId: win.windowId,
-        app: win.app,
-        title: win.title,
-        ...(win.pid !== undefined ? { pid: win.pid } : {}),
-        originalRect,
-        fittedRect,
-        zoomSteps: previousZoomSteps,
-        updatedAt: now(),
-      };
-      entries.set(win.windowId, entry);
-      await persistEntries();
+    recoverFromLedger: (openWindows) =>
+      serialize(async () => {
+        const raw = await deps.readLedger();
+        const ledger = raw ? parseWindowFitLedger(raw) : null;
+        if (!ledger) return { restored: [], failed: [] };
 
-      try {
-        await deps.setWindowBounds(win, fittedRect);
-      } catch (error) {
-        if (!existing) {
-          entries.delete(win.windowId);
-          await persistEntries();
+        const ids: string[] = [];
+        for (const entry of Object.values(ledger.entries)) {
+          // 窗口 id 会被系统回收再分给别的 app，必须连 app 一起核对
+          const isOpen = openWindows
+            ? openWindows.some(
+                (w) =>
+                  w.windowId === entry.windowId &&
+                  w.app.toLowerCase() === entry.app.toLowerCase() &&
+                  (w.pid === undefined || entry.pid === undefined || w.pid === entry.pid)
+              )
+            : !(await isWindowGone(entry));
+          if (!isOpen || entries.has(entry.windowId)) continue;
+          entries.set(entry.windowId, entry);
+          ids.push(entry.windowId);
         }
-        return {
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
-      }
-
-      const mod = zoomModifierForPlatform(platform);
-      let appliedZoom = previousZoomSteps;
-      const delta = desiredZoomSteps - previousZoomSteps;
-      if (delta > 0) {
-        for (let i = 0; i < delta; i += 1) {
-          entry.zoomSteps = appliedZoom + 1;
-          entry.updatedAt = now();
-          await persistEntries();
-          try {
-            await deps.sendZoomChord(win, [mod, '=']);
-            appliedZoom += 1;
-          } catch {
-            entry.zoomSteps = appliedZoom;
-            entry.updatedAt = now();
-            await persistEntries();
-            break;
-          }
-        }
-      } else if (delta < 0) {
-        for (let i = 0; i < Math.abs(delta); i += 1) {
-          try {
-            await deps.sendZoomChord(win, [mod, '-']);
-            appliedZoom -= 1;
-            entry.zoomSteps = appliedZoom;
-            entry.updatedAt = now();
-            await persistEntries();
-          } catch {
-            break;
-          }
-        }
-      }
-
-      entry.fittedRect = fittedRect;
-      entry.zoomSteps = appliedZoom;
-      entry.updatedAt = now();
-      await persistEntries();
-
-      return {
-        ok: true,
-        windowId: win.windowId,
-        rect: fittedRect,
-        zoomSteps: appliedZoom,
-        restoredPrevious,
-      };
-    },
-
-    async restoreWindow(windowId: string): Promise<{ restored: boolean; error?: string }> {
-      return restoreWindowInternal(windowId);
-    },
-
-    async restoreAll(): Promise<WindowFitRestoreSummary> {
-      const ids = [...entries.keys()];
-      const restored: string[] = [];
-      const failed: Array<{ windowId: string; error: string }> = [];
-      for (const id of ids) {
-        const entry = entries.get(id);
-        if (!entry) continue;
-        try {
-          await restoreEntry(entry);
-          restored.push(id);
-        } catch (error) {
-          failed.push({
-            windowId: id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        } finally {
-          entries.delete(id);
-        }
-      }
-      await deps.deleteLedger();
-      return { restored, failed };
-    },
-
-    async forgetWindow(windowId: string): Promise<void> {
-      if (!entries.delete(windowId)) return;
-      await persistEntries();
-    },
-
-    async recoverFromLedger(
-      openWindows?: readonly WindowFitTargetIdentity[]
-    ): Promise<WindowFitRestoreSummary> {
-      const raw = await deps.readLedger();
-      const ledger = raw ? parseWindowFitLedger(raw) : null;
-      if (!ledger) return { restored: [], failed: [] };
-
-      const list = Object.values(ledger.entries);
-      if (list.length === 0) {
-        await deps.deleteLedger();
-        return { restored: [], failed: [] };
-      }
-
-      const restored: string[] = [];
-      const failed: Array<{ windowId: string; error: string }> = [];
-
-      for (const entry of list) {
-        let isOpen: boolean;
-        if (openWindows !== undefined) {
-          isOpen = openWindows.some(
-            (w) =>
-              w.windowId === entry.windowId ||
-              (entry.pid !== undefined &&
-                w.pid === entry.pid &&
-                w.app.toLowerCase() === entry.app.toLowerCase())
-          );
-        } else {
-          const current = await deps.getWindowBounds(entry).catch(() => null);
-          isOpen = current !== null;
-        }
-        if (!isOpen) continue;
-
-        try {
-          await restoreEntry(entry);
-          restored.push(entry.windowId);
-        } catch (error) {
-          failed.push({
-            windowId: entry.windowId,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
-
-      await deps.deleteLedger();
-      return { restored, failed };
-    },
+        const summary = await restoreEntries(ids);
+        await persistEntries();
+        return summary;
+      }),
 
     hasFittedWindows(): boolean {
       return entries.size > 0;
@@ -566,164 +548,36 @@ function defaultExecFile(
   });
 }
 
-const MACOS_GET_BOUNDS_SCRIPT = `
-on run argv
-  set targetPidStr to item 1 of argv
-  set targetApp to item 2 of argv
-  set targetTitle to item 3 of argv
-  tell application "System Events"
-    set proc to missing value
-    if targetPidStr is not "" then
-      try
-        set pidNum to targetPidStr as integer
-        set proc to first application process whose unix id is pidNum
-      end try
-    end if
-    if proc is missing value and targetApp is not "" then
-      if exists application process targetApp then
-        set proc to application process targetApp
-      end if
-    end if
-    if proc is missing value then
-      error "Application process not found"
-    end if
-    tell proc
-      if (count of windows) is 0 then
-        error "No open window"
-      end if
-      set targetWin to missing value
-      if targetTitle is not "" then
-        repeat with w in windows
-          try
-            if (name of w) is targetTitle then
-              set targetWin to w
-              exit repeat
-            end if
-          end try
-        end repeat
-      end if
-      if targetWin is missing value then
-        set targetWin to window 1
-      end if
-      set pos to position of targetWin
-      set sz to size of targetWin
-      return ((item 1 of pos) as text) & "," & ((item 2 of pos) as text) & "," & ((item 1 of sz) as text) & "," & ((item 2 of sz) as text)
-    end tell
-  end tell
-end run
-`.trim();
-
-const MACOS_SET_BOUNDS_SCRIPT = `
-on run argv
-  set targetPidStr to item 1 of argv
-  set targetApp to item 2 of argv
-  set targetTitle to item 3 of argv
-  set targetX to (item 4 of argv) as integer
-  set targetY to (item 5 of argv) as integer
-  set targetW to (item 6 of argv) as integer
-  set targetH to (item 7 of argv) as integer
-  tell application "System Events"
-    set proc to missing value
-    if targetPidStr is not "" then
-      try
-        set pidNum to targetPidStr as integer
-        set proc to first application process whose unix id is pidNum
-      end try
-    end if
-    if proc is missing value and targetApp is not "" then
-      if exists application process targetApp then
-        set proc to application process targetApp
-      end if
-    end if
-    if proc is missing value then
-      error "Application process not found"
-    end if
-    tell proc
-      if (count of windows) is 0 then
-        error "No open window"
-      end if
-      set targetWin to missing value
-      if targetTitle is not "" then
-        repeat with w in windows
-          try
-            if (name of w) is targetTitle then
-              set targetWin to w
-              exit repeat
-            end if
-          end try
-        end repeat
-      end if
-      if targetWin is missing value then
-        set targetWin to window 1
-      end if
-      set position of targetWin to {targetX, targetY}
-      set size of targetWin to {targetW, targetH}
-    end tell
-  end tell
-end run
-`.trim();
+const MACOS_SET_BOUNDS_SCRIPT = buildWindowScript(
+  4,
+  `set position of targetWin to {(item 4 of argv) as integer, (item 5 of argv) as integer}
+      set size of targetWin to {(item 6 of argv) as integer, (item 7 of argv) as integer}`
+);
 
 const OSASCRIPT_TIMEOUT_MS = 4000;
 
-export function createMacosWindowBoundsOps(opts?: {
+export function createMacosSetWindowBounds(opts?: {
   platform?: NodeJS.Platform;
   execFile?: ExecFileLike;
-}): Pick<WindowFitManagerDeps, 'getWindowBounds' | 'setWindowBounds'> {
+}): WindowFitManagerDeps['setWindowBounds'] {
   const platform = opts?.platform ?? process.platform;
   const runExecFile = opts?.execFile ?? defaultExecFile;
 
-  return {
-    async getWindowBounds(target: WindowFitTargetIdentity): Promise<SourceRect | null> {
-      if (platform !== 'darwin') return null;
-      const pidArg =
-        typeof target.pid === 'number' && Number.isInteger(target.pid) && target.pid > 0
-          ? String(target.pid)
-          : '';
-      try {
-        const { stdout } = await runExecFile(
-          '/usr/bin/osascript',
-          ['-e', MACOS_GET_BOUNDS_SCRIPT, pidArg, target.app, target.title],
-          { timeout: OSASCRIPT_TIMEOUT_MS }
-        );
-        const parts = stdout
-          .trim()
-          .split(',')
-          .map((part) => Number(part.trim()));
-        if (parts.length !== 4 || parts.some((n) => !Number.isFinite(n))) return null;
-        const [x, y, width, height] = parts;
-        if (width <= 0 || height <= 0) return null;
-        return {
-          x: Math.round(x),
-          y: Math.round(y),
-          width: Math.round(width),
-          height: Math.round(height),
-        };
-      } catch {
-        return null;
-      }
-    },
-
-    async setWindowBounds(target: WindowFitTargetIdentity, rect: SourceRect): Promise<void> {
-      if (platform !== 'darwin') return;
-      const pidArg =
-        typeof target.pid === 'number' && Number.isInteger(target.pid) && target.pid > 0
-          ? String(target.pid)
-          : '';
-      await runExecFile(
-        '/usr/bin/osascript',
-        [
-          '-e',
-          MACOS_SET_BOUNDS_SCRIPT,
-          pidArg,
-          target.app,
-          target.title,
+  return async (target, rect) => {
+    if (platform !== 'darwin') return;
+    await runExecFile(
+      '/usr/bin/osascript',
+      [
+        '-e',
+        MACOS_SET_BOUNDS_SCRIPT,
+        ...windowScriptArgs(target, [
           String(Math.round(rect.x)),
           String(Math.round(rect.y)),
           String(Math.max(1, Math.round(rect.width))),
           String(Math.max(1, Math.round(rect.height))),
-        ],
-        { timeout: OSASCRIPT_TIMEOUT_MS }
-      );
-    },
+        ]),
+      ],
+      { timeout: OSASCRIPT_TIMEOUT_MS }
+    );
   };
 }

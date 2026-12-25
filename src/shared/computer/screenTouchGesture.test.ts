@@ -325,9 +325,9 @@ describe('screenTouchGesture', () => {
       ctrl.pointerDown({ ...at, pointerId: 1, y: 200, mode: 'touch', now: 0 });
       ctrl.pointerMove({ ...at, pointerId: 1, y: 150, now: 16 });
       ctrl.pointerMove({ ...at, pointerId: 1, y: 100, now: 32 });
-      expect(
-        ctrl.pointerUp({ ...at, pointerId: 1, y: 100, now: 32 }).snapshot.inertiaActive
-      ).toBe(true);
+      expect(ctrl.pointerUp({ ...at, pointerId: 1, y: 100, now: 32 }).snapshot.inertiaActive).toBe(
+        true
+      );
 
       ctrl.pointerDown({ ...at, pointerId: 2, y: 200, mode: 'touch', now: 60 });
       expect(ctrl.pointerUp({ ...at, pointerId: 2, y: 200, now: 100 }).emitted).toEqual([]);

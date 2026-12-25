@@ -156,6 +156,8 @@ type GestureState =
       startFx: number;
       startFy: number;
       startedAt: number;
+      /** 这一下是用来按停惯性滚动的，松手不算点击 */
+      stoppedInertia: boolean;
     }
   | {
       phase: 'scrolling';
@@ -516,6 +518,7 @@ export function createTouchGestureController(
       startFx,
       startFy,
       startedAt: input.now,
+      stoppedInertia: cancelInertia,
     };
     return { cancelInertia, snapshot: getSnapshot() };
   }
@@ -723,6 +726,9 @@ export function createTouchGestureController(
 
     switch (prev.phase) {
       case 'pending': {
+        if (prev.stoppedInertia) {
+          return { emitted: [], snapshot: getSnapshot() };
+        }
         const isDoubleTap =
           lastTap !== null &&
           input.now >= lastTap.at &&

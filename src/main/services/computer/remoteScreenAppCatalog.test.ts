@@ -81,15 +81,7 @@ describe('closeDesktopWindow', () => {
     expect(args[0]).toBe('-e');
     expect(args[1]).not.toContain(untrustedTitle);
     expect(args[1]).toContain('AXCloseButton');
-    expect(args.slice(2)).toEqual([
-      '777',
-      'TextEdit',
-      untrustedTitle,
-      '10',
-      '-20',
-      '640',
-      '480',
-    ]);
+    expect(args.slice(2)).toEqual(['777', 'TextEdit', untrustedTitle, '10', '-20', '640', '480']);
   });
 
   it('refuses EnsoCode itself by app name or pid', async () => {

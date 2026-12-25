@@ -335,6 +335,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const lastWheelSentRef = useRef(0);
   const touchGestureRef = useRef(createTouchGestureController());
   const inertiaRafRef = useRef<number | null>(null);
+  const pendingScrollRef = useRef<{ fx: number; fy: number; dx: number; dy: number } | null>(null);
+  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollDragRef = useRef<{ pointerId: number; lastY: number; lastSentAt: number } | null>(
     null
   );
@@ -657,6 +659,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       setErrorMessage(null);
       setFreezeStatus('healthy');
       teardownPeer(false);
+      setFittedWindowId(null);
 
       if (sessionIdRef.current) {
         const prev = sessionIdRef.current;
@@ -745,6 +748,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     },
     [api, refreshSources, requestWebRtcUpgrade, t, teardownPeer]
   );
+
+  // 主机一切走画面源就会把适配过的窗口恢复原样
+  useEffect(() => {
+    setFittedWindowId((prev) => (prev === activeSourceId ? prev : null));
+  }, [activeSourceId]);
 
   const connectRef = useRef(connect);
   connectRef.current = connect;
@@ -924,6 +932,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       offEvent();
       if (ackFallbackTimerRef.current) clearTimeout(ackFallbackTimerRef.current);
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
       if (inertiaRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(inertiaRafRef.current);
         inertiaRafRef.current = null;
@@ -1117,12 +1126,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       const res = await api.switchSource(sid, source.id);
       if (res.ok) {
         setActiveSourceId(res.sourceId);
-        if (source.id !== fittedWindowId) setFittedWindowId(null);
         setFrameSize({ width: res.width, height: res.height });
         setTransform((prev) => ({ ...prev, zoom: 1, panX: 0, panY: 0 }));
       }
     },
-    [api, connect, fittedWindowId]
+    [api, connect]
   );
 
   const handleFitWindow = useCallback(
@@ -1140,6 +1148,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         if (mountedRef.current) {
           setActiveSourceId(switched.sourceId);
           setFrameSize({ width: switched.width, height: switched.height });
+          setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
         }
       }
       const stageEl = stageRef.current;
@@ -1155,17 +1164,19 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setFittedWindowId(win.id);
         setFrameSize({ width: res.width, height: res.height });
         setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+        // 自适应分辨率按画面源的长宽比算，窗口变形后要重新读尺寸，否则竖屏画面发糊
+        void refreshSources();
       }
     },
-    [api]
+    [api, refreshSources]
   );
 
   const handleRestoreWindows = useCallback(async () => {
     const sid = sessionIdRef.current;
     if (!sid || !api?.restoreWindows) return;
-    await api.restoreWindows(sid).catch(() => undefined);
+    const res = await api.restoreWindows(sid).catch(() => null);
     if (mountedRef.current) {
-      setFittedWindowId(null);
+      if (res?.ok) setFittedWindowId(null);
       void refreshSources();
     }
   }, [api, refreshSources]);
@@ -1176,7 +1187,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (!sid || !api?.closeWindow) return;
       const res = await api.closeWindow(sid, win.id).catch(() => null);
       if (!res?.ok || !mountedRef.current) return;
-      if (fittedWindowId === win.id) setFittedWindowId(null);
+      setFittedWindowId((prev) => (prev === win.id ? null : prev));
       if (activeSourceIdRef.current === win.id) {
         const back = await api.switchSource(sid, prevDisplayIdRef.current ?? 'primary');
         if (back.ok && mountedRef.current) {
@@ -1186,7 +1197,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       }
       void refreshSources();
     },
-    [api, fittedWindowId, refreshSources]
+    [api, refreshSources]
   );
 
   const handleLaunchApp = useCallback(
@@ -1264,6 +1275,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const isPortrait = isPortraitViewport(stageSize.width, stageSize.height);
   const isWindowSource = activeSourceId?.startsWith('window:') ?? false;
 
+  // 移动与关闭窗口走 macOS 辅助功能，其它主机只能切换画面
+  const canManageWindows = sources?.platform === 'darwin';
+
   const handleTogglePortraitFocus = useCallback(async () => {
     setScaleMenuOpen(false);
     const sid = sessionIdRef.current;
@@ -1282,7 +1296,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     if (activeSourceIdRef.current?.startsWith('display:')) {
       prevDisplayIdRef.current = activeSourceIdRef.current;
     }
-    if (typeof api.fitWindow === 'function') {
+    if (canManageWindows && typeof api.fitWindow === 'function') {
       await handleFitWindow(portraitTargetWindow);
       return;
     }
@@ -1292,7 +1306,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       setFrameSize({ width: res.width, height: res.height });
       setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
     }
-  }, [api, handleFitWindow, isWindowSource, portraitTargetWindow]);
+  }, [api, canManageWindows, handleFitWindow, isWindowSource, portraitTargetWindow]);
 
   const handleManualRefresh = useCallback(() => {
     const sid = sessionIdRef.current;
@@ -1324,7 +1338,31 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [contentDims.height, contentDims.width]
   );
 
+  // 主机逐条处理输入；每次移动或每帧都发会排起长队，松手后还在滚、点击也跟着迟到
+  const queueScroll = useCallback(
+    (scroll: { fx: number; fy: number; dx: number; dy: number }) => {
+      const queued = pendingScrollRef.current;
+      pendingScrollRef.current = {
+        ...scroll,
+        dx: scroll.dx + (queued?.dx ?? 0),
+        dy: scroll.dy + (queued?.dy ?? 0),
+      };
+      if (scrollTimerRef.current) return;
+      const flush = () => {
+        const next = pendingScrollRef.current;
+        pendingScrollRef.current = null;
+        scrollTimerRef.current = null;
+        if (!next) return;
+        sendInput({ kind: 'scroll', ...next });
+        scrollTimerRef.current = setTimeout(flush, SCROLL_THROTTLE_MS);
+      };
+      flush();
+    },
+    [sendInput]
+  );
+
   const stopInertiaLoop = useCallback(() => {
+    pendingScrollRef.current = null;
     if (inertiaRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(inertiaRafRef.current);
       inertiaRafRef.current = null;
@@ -1366,7 +1404,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             if (modifiers.length > 0) setModifiers([]);
             break;
           case 'scroll':
-            sendInput(item);
+            queueScroll({ fx: item.fx, fy: item.fy, dx: item.dx, dy: item.dy });
             break;
           case 'drag':
             sendInput(item);
@@ -1374,11 +1412,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         }
       }
     },
-    [modifiers, sendInput, showRipple]
+    [modifiers, queueScroll, sendInput, showRipple]
   );
 
   const startInertiaLoop = useCallback(() => {
-    stopInertiaLoop();
     if (typeof requestAnimationFrame !== 'function') return;
     const step = (ts: number) => {
       if (!mountedRef.current) {
@@ -1396,7 +1433,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       }
     };
     inertiaRafRef.current = requestAnimationFrame(step);
-  }, [dispatchGestureEmissions, stopInertiaLoop]);
+  }, [dispatchGestureEmissions]);
 
   const clearPointerState = useCallback(() => {
     const cur = pointerDownRef.current;
@@ -2519,7 +2556,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           <div
             data-enso="screen-source-picker"
             onPointerDown={(ev) => ev.stopPropagation()}
-            className="absolute top-2 left-2 z-20 max-h-[75%] w-[min(22rem,calc(100%-1rem))] sm:w-[min(32rem,calc(100%-1rem))]"
+            className="absolute top-2 left-2 z-20 flex max-h-[75%] flex-col w-[min(22rem,calc(100%-1rem))] sm:w-[min(32rem,calc(100%-1rem))]"
           >
             <ScreenAppLibrary
               displays={sources?.displays ?? []}
@@ -2530,7 +2567,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               isPortrait={isPortrait}
               onSelectSource={(source) => void handleSwitchSource(source)}
               onFitWindow={
-                typeof api?.fitWindow === 'function'
+                canManageWindows && typeof api?.fitWindow === 'function'
                   ? (win) => void handleFitWindow(win)
                   : undefined
               }
@@ -2540,7 +2577,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   : undefined
               }
               onCloseWindow={
-                typeof api?.closeWindow === 'function'
+                canManageWindows && typeof api?.closeWindow === 'function'
                   ? (win) => void handleCloseWindow(win)
                   : undefined
               }

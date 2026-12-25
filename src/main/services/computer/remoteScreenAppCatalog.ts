@@ -2,8 +2,13 @@ import { execFile as nodeExecFile } from 'node:child_process';
 import { readdir as nodeReaddir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { RemoteScreenAppEntry, RemoteScreenSimpleResult } from '@shared/computer/remoteScreen';
+import type {
+  RemoteScreenAppEntry,
+  RemoteScreenSimpleResult,
+  SourceRect,
+} from '@shared/computer/remoteScreen';
 import { assertWindowOwnerAllowed } from './appAuthorization';
+import { buildWindowScript, windowScriptArgs } from './remoteScreenWindowScript';
 
 export const APP_CATALOG_CACHE_TTL_MS = 30_000;
 const OSASCRIPT_TIMEOUT_MS = 4000;
@@ -135,41 +140,15 @@ function defaultExecFile(
   });
 }
 
-const MACOS_CLOSE_WINDOW_SCRIPT = `
-on run argv
-  set targetApp to item 1 of argv
-  set targetTitle to item 2 of argv
-  tell application "System Events"
-    if not (exists application process targetApp) then
-      error "Application process not found"
-    end if
-    tell application process targetApp
-      if (count of windows) is 0 then
-        error "No open window"
-      end if
-      set targetWin to missing value
-      if targetTitle is not "" then
-        repeat with w in windows
-          try
-            if (name of w) is targetTitle then
-              set targetWin to w
-              exit repeat
-            end if
-          end try
-        end repeat
-      end if
-      if targetWin is missing value then
-        set targetWin to window 1
-      end if
-      click (first button of targetWin whose subrole is "AXCloseButton")
-    end tell
-  end tell
-end run
-`.trim();
+const MACOS_CLOSE_WINDOW_SCRIPT = buildWindowScript(
+  0,
+  'click (first button of targetWin whose subrole is "AXCloseButton")'
+);
 
 export interface CloseDesktopWindowDeps {
   execFile?: ExecFileLike;
   targetPid?: number;
+  targetRect?: SourceRect;
   selfPid?: number;
 }
 
@@ -209,7 +188,16 @@ export async function closeDesktopWindow(
   try {
     await runExecFile(
       '/usr/bin/osascript',
-      ['-e', MACOS_CLOSE_WINDOW_SCRIPT, trimmedApp, windowTitle],
+      [
+        '-e',
+        MACOS_CLOSE_WINDOW_SCRIPT,
+        ...windowScriptArgs({
+          pid: deps?.targetPid,
+          app: trimmedApp,
+          title: windowTitle,
+          rect: deps?.targetRect,
+        }),
+      ],
       { timeout: OSASCRIPT_TIMEOUT_MS }
     );
     return { ok: true };

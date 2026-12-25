@@ -10,7 +10,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   computeFittedWindowRect,
   createFileLedgerStore,
-  createMacosWindowBoundsOps,
+  createMacosSetWindowBounds,
   createWindowFitManager,
   isZoomableDevApp,
   MENU_BAR_TOP_MARGIN,
@@ -591,34 +591,26 @@ describe('createFileLedgerStore', () => {
   });
 });
 
-describe('createMacosWindowBoundsOps', () => {
+describe('createMacosSetWindowBounds', () => {
   it('passes untrusted app and title exclusively via osascript argv without script interpolation', async () => {
-    const execFile = vi.fn(async () => ({ stdout: '120, 80, 1100, 700\n', stderr: '' }));
-    const ops = createMacosWindowBoundsOps({ platform: 'darwin', execFile });
-
+    const execFile = vi.fn(async () => ({ stdout: '', stderr: '' }));
+    const setWindowBounds = createMacosSetWindowBounds({ platform: 'darwin', execFile });
     const maliciousTitle = 'foo" & (do shell script "rm -rf /") & "bar';
-    const bounds = await ops.getWindowBounds({
-      windowId: '101',
-      app: 'Ghostty',
-      title: maliciousTitle,
-      pid: 4242,
-    });
-    expect(bounds).toEqual({ x: 120, y: 80, width: 1100, height: 700 });
-    expect(execFile).toHaveBeenCalledTimes(1);
+    await setWindowBounds(
+      {
+        windowId: '101',
+        app: 'Ghostty',
+        title: maliciousTitle,
+        pid: 4242,
+        rect: { x: 120, y: 80, width: 1100, height: 700 },
+      },
+      { x: 717, y: 28, width: 486, height: 1052 }
+    );
     const [bin, args] = execFile.mock.calls[0] as unknown as [string, readonly string[]];
     expect(bin).toBe('/usr/bin/osascript');
     expect(args[0]).toBe('-e');
-    // The AppleScript body must never contain the untrusted title!
     expect(args[1]).not.toContain(maliciousTitle);
-    expect(args.slice(2)).toEqual(['4242', 'Ghostty', maliciousTitle]);
-
-    await ops.setWindowBounds(
-      { windowId: '101', app: 'Ghostty', title: maliciousTitle, pid: 4242 },
-      { x: 717, y: 28, width: 486, height: 1052 }
-    );
-    const [, setArgs] = execFile.mock.calls[1] as unknown as [string, readonly string[]];
-    expect(setArgs[1]).not.toContain(maliciousTitle);
-    expect(setArgs.slice(2)).toEqual([
+    expect(args.slice(2)).toEqual([
       '4242',
       'Ghostty',
       maliciousTitle,
@@ -626,21 +618,20 @@ describe('createMacosWindowBoundsOps', () => {
       '28',
       '486',
       '1052',
+      '120',
+      '80',
+      '1100',
+      '700',
     ]);
   });
 
   it('is a safe no-op on non-darwin platforms', async () => {
     const execFile = vi.fn();
-    const ops = createMacosWindowBoundsOps({ platform: 'win32', execFile });
-    expect(
-      await ops.getWindowBounds({ windowId: '1', app: 'Code', title: 'Test', pid: 10 })
-    ).toBeNull();
-    await expect(
-      ops.setWindowBounds(
-        { windowId: '1', app: 'Code', title: 'Test', pid: 10 },
-        { x: 0, y: 0, width: 400, height: 800 }
-      )
-    ).resolves.toBeUndefined();
+    const setWindowBounds = createMacosSetWindowBounds({ platform: 'win32', execFile });
+    await setWindowBounds(
+      { windowId: '1', app: 'Code', title: 'Test', pid: 10 },
+      { x: 0, y: 0, width: 400, height: 800 }
+    );
     expect(execFile).not.toHaveBeenCalled();
   });
 });

@@ -1,5 +1,6 @@
+import path from 'node:path';
 import type { RemoteScreenSource } from '@shared/computer/remoteScreen';
-import { desktopCapturer, screen } from 'electron';
+import { app, desktopCapturer, screen } from 'electron';
 import { readSettings } from '../../ipc/settings';
 import { computerHost } from '../computerHost';
 import { createElectronRemoteScreenBanner } from './remoteScreenBanner';
@@ -61,4 +62,6 @@ export const remoteScreenHost = new RemoteScreenController({
   resolveMediaSourceId: resolveElectronMediaSourceId,
   createCaptureDriver: createElectronCaptureDriver,
   banner: createElectronRemoteScreenBanner(),
+  windowFitLedgerPath: () =>
+    path.join(app.getPath('userData'), 'computer', 'remote-screen-window-fit.json'),
 });

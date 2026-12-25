@@ -45,11 +45,11 @@ import type {
 } from './remoteScreenCapture';
 import {
   createFileLedgerStore,
-  createMacosWindowBoundsOps,
+  createMacosSetWindowBounds,
   createWindowFitManager,
-  defaultWindowFitLedgerPath,
   type WindowFitManager,
   type WindowFitRestoreSummary,
+  type WindowFitTargetIdentity,
 } from './remoteScreenWindowFit';
 
 const SOURCE_RECT_CACHE_MS = 500;
@@ -75,6 +75,8 @@ export interface RemoteScreenControllerDeps {
   idleTimeoutMs?: number;
   now?: () => number;
   windowFitManager?: WindowFitManager;
+  /** 每个 userData 一份：多个 EnsoCode 实例共用会互相恢复、删掉对方的账本 */
+  windowFitLedgerPath: () => string;
   listInstalledApps?: () => Promise<RemoteScreenAppEntry[]>;
   closeDesktopWindow?: (
     appName: string,
@@ -558,19 +560,50 @@ export class RemoteScreenController {
       this.windowFitManager = this.deps.windowFitManager;
       return this.windowFitManager;
     }
-    const boundsOps = createMacosWindowBoundsOps();
-    const ledgerStore = createFileLedgerStore(defaultWindowFitLedgerPath());
+    const setBounds = createMacosSetWindowBounds();
+    const findWindow = async (windowId: string) =>
+      (await this.deps.getBackend().windows()).find((item) => item.id === windowId);
     this.windowFitManager = createWindowFitManager({
-      ...boundsOps,
-      ...ledgerStore,
-      sendZoomChord: async (target, keys) => {
-        const backend = this.deps.getBackend();
-        await backend.raise(target.windowId).catch(() => undefined);
-        await backend.keyChord(target.windowId, keys, { delivery: 'foreground' });
+      ...createFileLedgerStore(this.deps.windowFitLedgerPath()),
+      getWindowBounds: async (target) => {
+        const win = await findWindow(target.windowId);
+        return win ? { x: win.x, y: win.y, width: win.width, height: win.height } : null;
       },
+      setWindowBounds: async (target, rect) => {
+        const win = await findWindow(target.windowId);
+        if (!win) throw new Error(`Window '${target.windowId}' is no longer open.`);
+        await setBounds(
+          {
+            ...target,
+            title: win.title,
+            rect: { x: win.x, y: win.y, width: win.width, height: win.height },
+          },
+          rect
+        );
+      },
+      sendZoomChord: (target, keys) => this.sendZoomChord(target, keys),
       now: this.now,
     });
     return this.windowFitManager;
+  }
+
+  /** 前台按键只会送给最前面的 app，不看 target：窗口没真正到前面就不能发 */
+  private async sendZoomChord(target: WindowFitTargetIdentity, keys: string[]): Promise<void> {
+    const backend = this.deps.getBackend();
+    const isFront = async () =>
+      (await backend.windows()).find((item) => item.id === target.windowId)?.focused === true;
+    if (!(await isFront())) {
+      await backend.raise(target.windowId);
+      if (!(await isFront())) {
+        throw new Error(`Window '${target.windowId}' could not be brought to the front.`);
+      }
+    }
+    await this.assertTargetsAllowed([]);
+    try {
+      await backend.keyChord(target.windowId, keys, { delivery: 'foreground' });
+    } finally {
+      this.scheduleEndRun();
+    }
   }
 
   async recoverFittedWindows(): Promise<WindowFitRestoreSummary> {
@@ -578,6 +611,8 @@ export class RemoteScreenController {
       .getBackend()
       .windows()
       .catch(() => [] as ComputerWindowInfo[]);
+    // 读不到窗口列表不等于窗口都关了：留着账本，下次启动再恢复
+    if (windows.length === 0) return { restored: [], failed: [] };
     const openWindows = windows.map((win) => ({
       windowId: win.id,
       app: win.app,
@@ -626,6 +661,8 @@ export class RemoteScreenController {
         if (blocked) {
           throw new Error(`Blocked remote window operation on ${app.name}: ${blocked.reason}`);
         }
+        // 操作按窗口而不是按坐标投递，盖在上面的是谁无关紧要
+        return;
       }
     }
     const center = {
@@ -635,19 +672,18 @@ export class RemoteScreenController {
     await this.assertTargetsAllowed([center]);
   }
 
-  async fitWindow(
+  fitWindow(
     viewerId: number,
     sessionId: string,
     opts: NormalizedFitWindowOptions
   ): Promise<RemoteScreenFitWindowResult> {
-    const session = this.active;
-    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
-      return { ok: false, error: 'No matching active remote screen session.' };
-    }
-    if (!this.deps.isEnabled()) {
-      this.teardownActive('disabled');
-      return { ok: false, error: 'Remote screen control is disabled.' };
-    }
+    return this.changeCapture(viewerId, sessionId, (session) => this.applyFit(session, opts));
+  }
+
+  private async applyFit(
+    session: ActiveSession,
+    opts: NormalizedFitWindowOptions
+  ): Promise<RemoteScreenFitWindowResult> {
     this.resetIdleTimer(session);
 
     if (
@@ -656,6 +692,9 @@ export class RemoteScreenController {
       opts.sourceId === 'desktop'
     ) {
       return { ok: false, error: 'Window fit requires a window source.' };
+    }
+    if ((await this.deps.getBackend().capabilities()).platform !== 'darwin') {
+      return { ok: false, error: 'Window fit is only supported on macOS.' };
     }
     const rawId = opts.sourceId.replace(/^window:/, '');
     const windows = await this.deps
@@ -674,7 +713,10 @@ export class RemoteScreenController {
     }
 
     const displayBounds = await this.resolveDisplayBoundsForWindow(win);
-    const result = await this.getWindowFitManager().fitWindow(
+    if (this.active !== session) {
+      return { ok: false, error: 'Session closed during window fit.' };
+    }
+    const fitting = this.getWindowFitManager().fitWindow(
       {
         windowId: win.id,
         app: win.app,
@@ -694,16 +736,19 @@ export class RemoteScreenController {
         zoomSteps: opts.zoomSteps,
       }
     );
+    const result = await fitting.catch((error: unknown) => ({
+      ok: false as const,
+      error: error instanceof Error ? error.message : String(error),
+    }));
 
     if (!result.ok) {
       return { ok: false, error: result.error };
     }
+    if (this.active !== session) {
+      return { ok: false, error: 'Session closed during window fit.' };
+    }
 
-    if (
-      this.active === session &&
-      session.source.kind === 'window' &&
-      session.source.id === `window:${win.id}`
-    ) {
+    if (session.source.kind === 'window' && session.source.id === `window:${win.id}`) {
       session.rect = { ...result.rect };
       session.source = {
         ...session.source,
@@ -725,21 +770,17 @@ export class RemoteScreenController {
     };
   }
 
-  async restoreWindows(viewerId: number, sessionId: string): Promise<RemoteScreenSimpleResult> {
-    const session = this.active;
-    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
-      return { ok: false, error: 'No matching active remote screen session.' };
-    }
-    if (!this.deps.isEnabled()) {
-      this.teardownActive('disabled');
-      return { ok: false, error: 'Remote screen control is disabled.' };
-    }
+  restoreWindows(viewerId: number, sessionId: string): Promise<RemoteScreenSimpleResult> {
+    return this.changeCapture(viewerId, sessionId, (session) => this.applyRestore(session));
+  }
+
+  private async applyRestore(session: ActiveSession): Promise<RemoteScreenSimpleResult> {
     this.resetIdleTimer(session);
 
     const summary = await this.getWindowFitManager().restoreAll();
     if (this.active === session && session.source.kind === 'window') {
       session.rectUpdatedAt = 0;
-      await this.refreshSourceRect(session);
+      session.source = { ...session.source, ...(await this.refreshSourceRect(session)) };
     }
     if (summary.failed.length > 0 && summary.restored.length === 0) {
       return { ok: false, error: summary.failed.map((item) => item.error).join('; ') };
@@ -793,9 +834,13 @@ export class RemoteScreenController {
     }
   }
 
-  async launchApp(_viewerId: number, appName: string): Promise<RemoteScreenSimpleResult> {
+  async launchApp(viewerId: number, appName: string): Promise<RemoteScreenSimpleResult> {
     if (!this.deps.isEnabled()) {
       return { ok: false, error: 'Remote screen control is disabled on the desktop host.' };
+    }
+    // 与适配、关窗同一道门：桌面上有横幅、能断开时才许改动主机
+    if (this.active?.viewerId !== viewerId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
     }
     try {
       assertWindowOwnerAllowed({ app: appName, title: '' });
@@ -846,6 +891,7 @@ export class RemoteScreenController {
     const closeFn = this.deps.closeDesktopWindow ?? closeDesktopWindow;
     const res = await closeFn(win.app, win.title, caps.platform, {
       ...(win.pid !== undefined ? { targetPid: win.pid } : {}),
+      targetRect: { x: win.x, y: win.y, width: win.width, height: win.height },
     });
     if (!res.ok) return res;
 
@@ -1192,13 +1238,19 @@ export class RemoteScreenController {
       this.bannerRestoreTimer = undefined;
     }
     this.bannerPassthroughDepth = 0;
-    if (this.windowFitManager?.hasFittedWindows()) {
-      void this.windowFitManager.restoreAll().catch(() => undefined);
-    }
     session.leaseAbort.abort();
     this.driver?.stop();
     this.deps.banner.hide();
-    this.deps.releaseForegroundLease(session.leaseOwner);
+    const releaseLease = () => this.deps.releaseForegroundLease(session.leaseOwner);
+    if (this.windowFitManager) {
+      // 还原字号要抢前台按键；等它做完再让出键鼠，否则会打进别人正在用的 app
+      void this.windowFitManager
+        .restoreAll()
+        .catch(() => undefined)
+        .finally(releaseLease);
+    } else {
+      releaseLease();
+    }
     if (notifyClient) {
       session.sink.sendEvent({
         kind: 'stopped',
