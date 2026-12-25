@@ -218,6 +218,64 @@ function listenControl(updater: ServerUpdater, web: WebConfig | null): void {
   });
 }
 
+/** 无界面服务端没有桌面屏幕和内嵌浏览器，注册明确返回不支持的兜底处理器，避免远端报 No handler registered */
+function registerRemoteScreenUnavailableHandlers(): void {
+  const unsupported = 'Remote screen control is only available on the desktop app.';
+  const browserUnsupported = 'Embedded browser is only available on the desktop app.';
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_LIST_SOURCES, () => ({
+    supported: false,
+    enabled: false,
+    platform: process.platform,
+    permissionGranted: false,
+    inputEnabled: false,
+    displays: [],
+    windows: [],
+  }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_START, () => ({
+    ok: false as const,
+    code: 'unsupported' as const,
+    error: unsupported,
+  }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_STOP, () => ({ ok: true as const }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_SWITCH_SOURCE, () => ({
+    ok: false as const,
+    error: unsupported,
+  }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_UPDATE_OPTIONS, () => ({
+    ok: false as const,
+    error: unsupported,
+  }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_CLIPBOARD_READ, () => ({
+    ok: false as const,
+    error: unsupported,
+  }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_NUDGE, () => ({
+    ok: false as const,
+    error: unsupported,
+  }));
+  ipcMain.on(IPC_CHANNELS.REMOTE_SCREEN_ACK, () => {});
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_INPUT, () => ({
+    ok: false as const,
+    error: unsupported,
+  }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, () => ({
+    ok: false as const,
+    error: unsupported,
+  }));
+  ipcMain.handle(IPC_CHANNELS.BROWSER_LIVE_LIST_TABS, () => []);
+  ipcMain.handle(IPC_CHANNELS.BROWSER_LIVE_SUBSCRIBE, () => ({
+    ok: false as const,
+    code: 'unavailable' as const,
+    error: browserUnsupported,
+  }));
+  ipcMain.handle(IPC_CHANNELS.BROWSER_LIVE_UNSUBSCRIBE, () => ({ ok: true as const }));
+  ipcMain.on(IPC_CHANNELS.BROWSER_LIVE_ACK, () => {});
+  ipcMain.handle(IPC_CHANNELS.BROWSER_LIVE_INPUT, () => ({
+    ok: false as const,
+    error: browserUnsupported,
+  }));
+}
+
 async function serve(web: WebConfig | null, pinned: ReadonlySet<string>): Promise<void> {
   await resolveStartupUpdate();
   // 先占端口：端口被占时直接失败，不留半启动的宿主
@@ -225,6 +283,7 @@ async function serve(web: WebConfig | null, pinned: ReadonlySet<string>): Promis
   await readySecureStores();
   setupRemoteRenderer();
   registerIpcHandlers();
+  registerRemoteScreenUnavailableHandlers();
   const updater = registerServerUpdater();
   const persisted = readSettings()?.['enso-settings'] as
     | { state?: Record<string, unknown> }

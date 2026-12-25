@@ -1,4 +1,8 @@
-import type { RemoteScreenEvent, RemoteScreenFrame } from '@shared/computer/remoteScreen';
+import {
+  REMOTE_SCREEN_LIMITS,
+  type RemoteScreenEvent,
+  type RemoteScreenFrame,
+} from '@shared/computer/remoteScreen';
 import { describe, expect, it, vi } from 'vitest';
 import type { DesktopBackend } from './backend';
 import { LeaseTable } from './leaseTable';
@@ -95,6 +99,7 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
   let permissionGranted = true;
   let bannerDisconnect: (() => void) | null = null;
   let bannerVisible = false;
+  const bannerIgnoreCalls: boolean[] = [];
   const leases = new LeaseTable({ waitMs: 50 });
   const { backend, calls } = makeFakeBackend();
 
@@ -102,7 +107,9 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
   const driver: CaptureDriver = {
     start: vi.fn(async (_params: CaptureStartParams) => undefined),
     switchSource: vi.fn(async () => undefined),
+    updateOptions: vi.fn(async () => undefined),
     ack: vi.fn(),
+    nudge: vi.fn(async () => undefined),
     requestWebRtcOffer: vi.fn(async () => undefined),
     setWebRtcAnswer: vi.fn(async () => undefined),
     addWebRtcIce: vi.fn(async () => undefined),
@@ -136,11 +143,13 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
         bannerVisible = false;
         bannerDisconnect = null;
       },
+      setIgnoreMouseEvents(ignore: boolean) {
+        bannerIgnoreCalls.push(ignore);
+      },
       dispose() {
         bannerVisible = false;
         bannerDisconnect = null;
       },
-      setIgnoreMouseEvents() {},
       bounds: () => null,
     },
     idleTimeoutMs: 0,
@@ -170,6 +179,7 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
       permissionGranted = v;
     },
     getBannerVisible: () => bannerVisible,
+    bannerIgnoreCalls,
     clickBannerDisconnect: () => bannerDisconnect?.(),
     getDriverCallbacks: () => driverCallbacks,
   };
@@ -354,7 +364,7 @@ describe('RemoteScreenController', () => {
         ],
       },
       { method: 'scroll', args: ['101', 600, 500, 0, -120, { delivery: 'foreground' }] },
-      { method: 'typeText', args: ['101', 'hello', { delivery: 'foreground' }] },
+      { method: 'typeText', args: ['101', 'hello', { delivery: 'foreground', verify: false }] },
       { method: 'keyChord', args: ['101', ['cmd', 'shift', 'c'], { delivery: 'foreground' }] },
     ]);
   });
@@ -579,7 +589,9 @@ describe('RemoteScreenController', () => {
     expect(started.ok).toBe(true);
     if (!started.ok) return;
     await h.controller.input(1, started.sessionId, { kind: 'tap', fx: 0.5, fy: 0.5 });
-    expect(ignore.mock.calls.map((call) => call[0])).toEqual([true, false]);
+    await vi.waitFor(() => {
+      expect(ignore.mock.calls.map((call) => call[0])).toEqual([true, false]);
+    });
     const clickAt = h.calls.findIndex((call) => call.method === 'click');
     const ignoreAt = ignore.mock.invocationCallOrder[0] ?? 0;
     const restoreAt = ignore.mock.invocationCallOrder[1] ?? 0;
@@ -755,5 +767,278 @@ describe('RemoteScreenController', () => {
     });
     expect(res.ok).toBe(true);
     expect(h.calls.filter((call) => call.method === 'click')).toHaveLength(1);
+  });
+
+  it('temporarily passes pointer events through the remote screen banner and restores mouse hits after delivery', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = makeHarness();
+      const started = await h.controller.start(4, DEFAULT_START, h.sink);
+      expect(started.ok).toBe(true);
+      if (!started.ok) return;
+
+      await h.controller.input(4, started.sessionId, { kind: 'tap', fx: 0.5, fy: 0.02 });
+      expect(h.bannerIgnoreCalls).toEqual([true]);
+
+      await vi.advanceTimersByTimeAsync(60);
+      expect(h.bannerIgnoreCalls).toEqual([true, false]);
+
+      // Non-pointer input (text/key) does not toggle banner mouse passthrough
+      await h.controller.input(4, started.sessionId, { kind: 'text', text: 'hi' });
+      expect(h.bannerIgnoreCalls).toEqual([true, false]);
+
+      // Live resolution / FPS / quality update forwards to capture driver
+      const updated = await h.controller.updateOptions(4, started.sessionId, {
+        maxWidth: 2560,
+        maxHeight: 1600,
+        fps: 30,
+        quality: 90,
+      });
+      expect(updated).toEqual({ ok: true, width: 1920, height: 1080, fps: 30, quality: 90 });
+      expect(h.driver.updateOptions).toHaveBeenCalledWith({
+        maxWidth: 2560,
+        maxHeight: 1600,
+        fps: 30,
+        quality: 90,
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('forwards freeze-watch pulse signals for the active session and ignores stale sessions', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(5, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const cb = h.getDriverCallbacks();
+    cb?.onSignal({
+      kind: 'pulse',
+      sessionId: 'stale-session',
+      mode: 'jpeg',
+      jpegSeq: 99,
+      videoFrames: 99,
+      ts: 1000,
+    });
+    expect(h.events.filter((e) => e.kind === 'pulse')).toEqual([]);
+
+    cb?.onSignal({
+      kind: 'pulse',
+      sessionId: started.sessionId,
+      mode: 'webrtc',
+      jpegSeq: 4,
+      videoFrames: 120,
+      ts: 2000,
+    });
+    expect(h.events.at(-1)).toEqual({
+      kind: 'pulse',
+      sessionId: started.sessionId,
+      mode: 'webrtc',
+      jpegSeq: 4,
+      videoFrames: 120,
+      ts: 2000,
+    });
+  });
+
+  it('forwards nudge to the capture driver and rejects mismatched viewers or disabled state', async () => {
+    const h = makeHarness();
+    const noSession = await h.controller.nudge(5, 'missing');
+    expect(noSession.ok).toBe(false);
+    expect(h.driver.nudge).not.toHaveBeenCalled();
+
+    const started = await h.controller.start(5, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const wrongViewer = await h.controller.nudge(99, started.sessionId);
+    expect(wrongViewer.ok).toBe(false);
+    const wrongSession = await h.controller.nudge(5, 'other-session');
+    expect(wrongSession.ok).toBe(false);
+    expect(h.driver.nudge).not.toHaveBeenCalled();
+
+    const ok = await h.controller.nudge(5, started.sessionId);
+    expect(ok).toEqual({ ok: true });
+    expect(h.driver.nudge).toHaveBeenCalledWith(started.sessionId);
+
+    h.setEnabled(false);
+    const disabled = await h.controller.nudge(5, started.sessionId);
+    expect(disabled.ok).toBe(false);
+    expect(h.controller.getActiveSessionId()).toBeNull();
+    expect(h.events.at(-1)).toMatchObject({ kind: 'stopped', reason: 'disabled' });
+  });
+
+  it('reads host clipboard for the active viewer, truncates to maxClipboardChars, and rejects unauthorized or disabled calls', async () => {
+    const h = makeHarness();
+    const beforeStart = await h.controller.readClipboard(6, 'none');
+    expect(beforeStart.ok).toBe(false);
+
+    const started = await h.controller.start(6, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const wrongViewer = await h.controller.readClipboard(7, started.sessionId);
+    expect(wrongViewer.ok).toBe(false);
+    const wrongSession = await h.controller.readClipboard(6, 'bad-session');
+    expect(wrongSession.ok).toBe(false);
+    expect(h.backend.clipboardRead).not.toHaveBeenCalled();
+
+    vi.mocked(h.backend.clipboardRead).mockResolvedValueOnce('hello clipboard');
+    const shortRes = await h.controller.readClipboard(6, started.sessionId);
+    expect(shortRes).toEqual({ ok: true, text: 'hello clipboard' });
+
+    const oversized = 'x'.repeat(REMOTE_SCREEN_LIMITS.maxClipboardChars + 500);
+    vi.mocked(h.backend.clipboardRead).mockResolvedValueOnce(oversized);
+    const truncatedRes = await h.controller.readClipboard(6, started.sessionId);
+    expect(truncatedRes.ok).toBe(true);
+    if (truncatedRes.ok) {
+      expect(truncatedRes.text.length).toBe(REMOTE_SCREEN_LIMITS.maxClipboardChars);
+      expect(truncatedRes.text).toBe('x'.repeat(REMOTE_SCREEN_LIMITS.maxClipboardChars));
+    }
+
+    h.setEnabled(false);
+    const disabled = await h.controller.readClipboard(6, started.sessionId);
+    expect(disabled.ok).toBe(false);
+    expect(h.controller.getActiveSessionId()).toBeNull();
+  });
+
+  it('handles clipboardPaste with cmd+v on darwin, ctrl+v on win32, paste:false, and blocks sensitive targets', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(8, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    // macOS default (paste omitted -> cmd+v)
+    const darwinRes = await h.controller.input(8, started.sessionId, {
+      kind: 'clipboardPaste',
+      text: 'paste-mac',
+    });
+    expect(darwinRes).toEqual({ ok: true });
+    expect(h.backend.clipboardWrite).toHaveBeenLastCalledWith('paste-mac');
+    expect(h.calls.at(-1)).toEqual({
+      method: 'keyChord',
+      args: ['desktop', ['cmd', 'v'], { delivery: 'foreground' }],
+    });
+
+    // Windows (ctrl+v)
+    vi.mocked(h.backend.capabilities).mockResolvedValue({
+      platform: 'win32',
+      capture: true,
+      input: true,
+      ax: true,
+      backgroundInput: true,
+      clipboard: true,
+      capturePermission: 'granted',
+      inputPermission: 'granted',
+      axPermission: 'granted',
+    });
+    const winRes = await h.controller.input(8, started.sessionId, {
+      kind: 'clipboardPaste',
+      text: 'paste-win',
+    });
+    expect(winRes).toEqual({ ok: true });
+    expect(h.backend.clipboardWrite).toHaveBeenLastCalledWith('paste-win');
+    expect(h.calls.at(-1)).toEqual({
+      method: 'keyChord',
+      args: ['desktop', ['ctrl', 'v'], { delivery: 'foreground' }],
+    });
+
+    // paste: false writes clipboard without sending paste shortcut
+    const keyChordsBefore = h.calls.filter((c) => c.method === 'keyChord').length;
+    const writeOnlyRes = await h.controller.input(8, started.sessionId, {
+      kind: 'clipboardPaste',
+      text: 'copy-only',
+      paste: false,
+    });
+    expect(writeOnlyRes).toEqual({ ok: true });
+    expect(h.backend.clipboardWrite).toHaveBeenLastCalledWith('copy-only');
+    expect(h.calls.filter((c) => c.method === 'keyChord')).toHaveLength(keyChordsBefore);
+
+    // Blocks sensitive / password-prompt focused app
+    vi.mocked(h.backend.appForDesktopInput!).mockResolvedValueOnce({
+      pid: 90,
+      name: 'SecurityAgent',
+      bundleId: 'com.apple.securityagent',
+      path: '/System/Library/CoreServices/SecurityAgent.app',
+    });
+    const writeCallsBefore = vi.mocked(h.backend.clipboardWrite).mock.calls.length;
+    const blockedRes = await h.controller.input(8, started.sessionId, {
+      kind: 'clipboardPaste',
+      text: 'secret-pass',
+    });
+    expect(blockedRes.ok).toBe(false);
+    expect(vi.mocked(h.backend.clipboardWrite).mock.calls.length).toBe(writeCallsBefore);
+    expect(h.calls.filter((c) => c.method === 'keyChord')).toHaveLength(keyChordsBefore);
+  });
+
+  it('keeps the banner clickable while the phone only moves the pointer', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(4, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    await h.controller.input(4, started.sessionId, { kind: 'move', fx: 0.5, fy: 0.02 });
+    await h.controller.input(4, started.sessionId, { kind: 'move', fx: 0.6, fy: 0.02 });
+    expect(h.calls.filter((call) => call.method === 'move')).toHaveLength(2);
+    expect(h.bannerIgnoreCalls).toEqual([]);
+  });
+
+  it('runs source switches and quality updates one at a time so a late reopen cannot bring back the old source', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(4, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    const order: string[] = [];
+    let finishUpdate = () => {};
+    vi.mocked(h.driver.updateOptions).mockImplementation(async () => {
+      order.push('update:start');
+      await new Promise<void>((resolve) => {
+        finishUpdate = resolve;
+      });
+      order.push('update:end');
+    });
+    vi.mocked(h.driver.switchSource).mockImplementation(async () => {
+      order.push('switch');
+    });
+
+    const update = h.controller.updateOptions(4, started.sessionId, {
+      maxWidth: 2560,
+      maxHeight: 1600,
+      fps: 30,
+      quality: 90,
+    });
+    const switched = h.controller.switchSource(4, started.sessionId, 'display:2');
+    await vi.waitFor(() => expect(order).toContain('update:start'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    finishUpdate();
+    expect((await update).ok).toBe(true);
+    expect((await switched).ok).toBe(true);
+    expect(order).toEqual(['update:start', 'update:end', 'switch']);
+    // 排在后面的切源要用刚调好的分辨率，不能退回旧值
+    expect(h.driver.switchSource).toHaveBeenCalledWith('screen:2:0', 2560, 1600);
+  });
+
+  it('does not run a queued quality update after the gate was turned off', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(4, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    let finishSwitch = () => {};
+    vi.mocked(h.driver.switchSource).mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSwitch = resolve;
+        })
+    );
+    const switched = h.controller.switchSource(4, started.sessionId, 'display:2');
+    const update = h.controller.updateOptions(4, started.sessionId, {
+      maxWidth: 2560,
+      maxHeight: 1600,
+      fps: 30,
+      quality: 90,
+    });
+    await vi.waitFor(() => expect(h.driver.switchSource).toHaveBeenCalled());
+    h.setEnabled(false);
+    h.controller.onEnabledChanged(false);
+    finishSwitch();
+    expect((await switched).ok).toBe(false);
+    expect((await update).ok).toBe(false);
+    expect(h.driver.updateOptions).not.toHaveBeenCalled();
   });
 });

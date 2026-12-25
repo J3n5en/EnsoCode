@@ -4,10 +4,13 @@ import {
   mapNormalizedToSourcePoint,
   type NormalizedStartOptions,
   REMOTE_SCREEN_DEFAULTS,
+  REMOTE_SCREEN_LIMITS,
+  type RemoteScreenClipboardReadResult,
   type RemoteScreenDisplay,
   type RemoteScreenEvent,
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
+  type RemoteScreenQualityOptions,
   type RemoteScreenSignalToHost,
   type RemoteScreenSimpleResult,
   type RemoteScreenSource,
@@ -15,6 +18,7 @@ import {
   type RemoteScreenStartResult,
   type RemoteScreenStopReason,
   type RemoteScreenSwitchResult,
+  type RemoteScreenUpdateOptionsResult,
   type RemoteScreenWindow,
   type SourceRect,
 } from '@shared/computer/remoteScreen';
@@ -33,6 +37,7 @@ import type {
 const SOURCE_RECT_CACHE_MS = 500;
 const TYPING_PAUSE_MS = 400;
 const FOREGROUND_LEASE_LABEL = 'remote screen control';
+const BANNER_PASSTHROUGH_RELEASE_MS = 50;
 
 export interface RemoteScreenSink {
   sendFrame(frame: RemoteScreenFrame): void;
@@ -65,12 +70,16 @@ interface ActiveSession {
   sink: RemoteScreenSink;
   mode: 'jpeg' | 'webrtc';
   inputTail: Promise<void>;
+  /** 切源与调画质都会重开采集流，必须逐个执行，否则后完成的会把旧源换回来 */
+  captureTail: Promise<unknown>;
   idleTimer: ReturnType<typeof setTimeout> | undefined;
 }
 
 export class RemoteScreenController {
   private active: ActiveSession | null = null;
   private driver: CaptureDriver | null = null;
+  private bannerPassthroughDepth = 0;
+  private bannerRestoreTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly idleTimeoutMs: number;
   private readonly now: () => number;
   private readonly viewerEpoch = new Map<number, number>();
@@ -136,6 +145,7 @@ export class RemoteScreenController {
       }));
 
     return {
+      supported: true,
       enabled,
       platform: caps.platform,
       permissionGranted,
@@ -267,6 +277,7 @@ export class RemoteScreenController {
       sink,
       mode: 'jpeg',
       inputTail: Promise.resolve(),
+      captureTail: Promise.resolve(),
       idleTimer: undefined,
     };
     this.active = session;
@@ -345,19 +356,44 @@ export class RemoteScreenController {
     };
   }
 
-  async switchSource(
+  /** 排到前一个采集改动之后再跑；会话与开关在真正执行时才检查 */
+  private changeCapture<T extends { ok: boolean }>(
+    viewerId: number,
+    sessionId: string,
+    change: (session: ActiveSession) => Promise<T>
+  ): Promise<T | { ok: false; error: string }> {
+    const run = async (): Promise<T | { ok: false; error: string }> => {
+      const session = this.active;
+      if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+        return { ok: false, error: 'No matching active remote screen session.' };
+      }
+      if (!this.deps.isEnabled()) {
+        this.teardownActive('disabled');
+        return { ok: false, error: 'Remote screen control is disabled.' };
+      }
+      return change(session);
+    };
+    const session = this.active;
+    if (!session || session.sessionId !== sessionId) return run();
+    const result = session.captureTail.then(run);
+    session.captureTail = result.catch(() => undefined);
+    return result;
+  }
+
+  switchSource(
     viewerId: number,
     sessionId: string,
     sourceId: string
   ): Promise<RemoteScreenSwitchResult> {
-    const session = this.active;
-    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
-      return { ok: false, error: 'No matching active remote screen session.' };
-    }
-    if (!this.deps.isEnabled()) {
-      this.teardownActive('disabled');
-      return { ok: false, error: 'Remote screen control is disabled.' };
-    }
+    return this.changeCapture(viewerId, sessionId, (session) =>
+      this.applySource(session, sourceId)
+    );
+  }
+
+  private async applySource(
+    session: ActiveSession,
+    sourceId: string
+  ): Promise<RemoteScreenSwitchResult> {
     const source = await this.resolveSource(sourceId);
     if (!source) {
       return { ok: false, error: `Screen source '${sourceId}' not found.` };
@@ -393,7 +429,7 @@ export class RemoteScreenController {
     );
     session.sink.sendEvent({
       kind: 'source-changed',
-      sessionId,
+      sessionId: session.sessionId,
       sourceId: source.id,
       width: scaled.width,
       height: scaled.height,
@@ -406,6 +442,52 @@ export class RemoteScreenController {
     };
   }
 
+  updateOptions(
+    viewerId: number,
+    sessionId: string,
+    opts: RemoteScreenQualityOptions
+  ): Promise<RemoteScreenUpdateOptionsResult> {
+    return this.changeCapture(viewerId, sessionId, (session) => this.applyOptions(session, opts));
+  }
+
+  private async applyOptions(
+    session: ActiveSession,
+    opts: RemoteScreenQualityOptions
+  ): Promise<RemoteScreenUpdateOptionsResult> {
+    try {
+      await this.ensureDriver().updateOptions(opts);
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+    if (this.active !== session) {
+      return { ok: false, error: 'Session closed during quality update.' };
+    }
+    session.opts = {
+      ...session.opts,
+      maxWidth: opts.maxWidth,
+      maxHeight: opts.maxHeight,
+      fps: opts.fps,
+      quality: opts.quality,
+    };
+    this.resetIdleTimer(session);
+    const scaled = fitAspectSize(
+      session.source.width,
+      session.source.height,
+      opts.maxWidth,
+      opts.maxHeight
+    );
+    return {
+      ok: true,
+      width: scaled.width,
+      height: scaled.height,
+      fps: opts.fps,
+      quality: opts.quality,
+    };
+  }
+
   ack(viewerId: number, sessionId: string, seq: number): void {
     const session = this.active;
     if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) return;
@@ -415,6 +497,49 @@ export class RemoteScreenController {
     }
     this.resetIdleTimer(session);
     this.driver?.ack(sessionId, seq);
+  }
+
+  async nudge(viewerId: number, sessionId: string): Promise<RemoteScreenSimpleResult> {
+    const session = this.active;
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
+    }
+    if (!this.deps.isEnabled()) {
+      this.teardownActive('disabled');
+      return { ok: false, error: 'Remote screen control is disabled.' };
+    }
+    this.resetIdleTimer(session);
+    try {
+      await this.ensureDriver().nudge(sessionId);
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  async readClipboard(
+    viewerId: number,
+    sessionId: string
+  ): Promise<RemoteScreenClipboardReadResult> {
+    const session = this.active;
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return { ok: false, error: 'No matching active remote screen session.' };
+    }
+    if (!this.deps.isEnabled()) {
+      this.teardownActive('disabled');
+      return { ok: false, error: 'Remote screen control is disabled.' };
+    }
+    this.resetIdleTimer(session);
+    try {
+      const raw = await this.deps.getBackend().clipboardRead();
+      const text =
+        raw.length > REMOTE_SCREEN_LIMITS.maxClipboardChars
+          ? raw.slice(0, REMOTE_SCREEN_LIMITS.maxClipboardChars)
+          : raw;
+      return { ok: true, text };
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+    }
   }
 
   async signal(
@@ -526,6 +651,32 @@ export class RemoteScreenController {
     return session.rect;
   }
 
+  private async withBannerMousePassThrough<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.bannerRestoreTimer) {
+      clearTimeout(this.bannerRestoreTimer);
+      this.bannerRestoreTimer = undefined;
+    }
+    this.bannerPassthroughDepth += 1;
+    if (this.bannerPassthroughDepth === 1) {
+      this.deps.banner.setIgnoreMouseEvents?.(true);
+    }
+    try {
+      return await fn();
+    } finally {
+      this.bannerPassthroughDepth = Math.max(0, this.bannerPassthroughDepth - 1);
+      if (this.bannerPassthroughDepth === 0) {
+        // Delay re-enabling banner mouse hits so WindowServer finishes routing the posted HID event
+        this.bannerRestoreTimer = setTimeout(() => {
+          this.bannerRestoreTimer = undefined;
+          if (this.bannerPassthroughDepth === 0 && this.active) {
+            this.deps.banner.setIgnoreMouseEvents?.(false);
+          }
+        }, BANNER_PASSTHROUGH_RELEASE_MS);
+        this.bannerRestoreTimer.unref?.();
+      }
+    }
+  }
+
   private async dispatchInput(
     session: ActiveSession,
     command: RemoteScreenInputCommand
@@ -539,9 +690,9 @@ export class RemoteScreenController {
       const moved = await this.screenPoints(session, command);
       await this.assertTargetsAllowed(moved);
     }
-    const pointer = command.kind !== 'text' && command.kind !== 'key';
-    if (pointer) this.deps.banner.setIgnoreMouseEvents(true);
-    try {
+    const typing =
+      command.kind === 'text' || command.kind === 'key' || command.kind === 'clipboardPaste';
+    const runCommand = async () => {
       const target =
         session.source.kind === 'window' ? session.source.id.replace(/^window:/, '') : 'desktop';
       const foreground = { delivery: 'foreground' as const };
@@ -606,7 +757,7 @@ export class RemoteScreenController {
           return;
         }
         case 'text': {
-          await backend.typeText(target, command.text, foreground);
+          await backend.typeText(target, command.text, { ...foreground, verify: false });
           return;
         }
         case 'key': {
@@ -614,10 +765,30 @@ export class RemoteScreenController {
           await backend.keyChord(target, keys, foreground);
           return;
         }
+        case 'clipboardPaste': {
+          await backend.clipboardWrite(command.text);
+          if (command.paste !== false) {
+            const caps = await backend.capabilities();
+            const mod = caps.platform === 'darwin' ? 'cmd' : 'ctrl';
+            await backend.keyChord(target, [mod, 'v'], foreground);
+          }
+          return;
+        }
       }
+    };
+    if (command.kind === 'move') {
+      // 移动不会点到横幅；连续移动时若一直穿透，桌面前的人就点不到「断开连接」
+      await runCommand();
+      return;
+    }
+    if (!typing) {
+      await this.withBannerMousePassThrough(runCommand);
+      return;
+    }
+    try {
+      await runCommand();
     } finally {
-      if (pointer) this.deps.banner.setIgnoreMouseEvents(false);
-      else this.scheduleEndRun();
+      this.scheduleEndRun();
     }
   }
 
@@ -680,6 +851,11 @@ export class RemoteScreenController {
       session.idleTimer = undefined;
     }
     this.finishInputRun();
+    if (this.bannerRestoreTimer) {
+      clearTimeout(this.bannerRestoreTimer);
+      this.bannerRestoreTimer = undefined;
+    }
+    this.bannerPassthroughDepth = 0;
     session.leaseAbort.abort();
     this.driver?.stop();
     this.deps.banner.hide();
@@ -757,7 +933,9 @@ export class RemoteScreenController {
     session: ActiveSession,
     command: RemoteScreenInputCommand
   ): Promise<Array<{ x: number; y: number }>> {
-    if (command.kind === 'text' || command.kind === 'key') return [];
+    if (command.kind === 'text' || command.kind === 'key' || command.kind === 'clipboardPaste') {
+      return [];
+    }
     const rect = await this.rectForInput(session);
     if (command.kind === 'drag') {
       const raw =
@@ -911,6 +1089,16 @@ export class RemoteScreenController {
         return;
       case 'stream-ended':
         this.teardownActive('error', signal.reason);
+        return;
+      case 'pulse':
+        session.sink.sendEvent({
+          kind: 'pulse',
+          sessionId: signal.sessionId,
+          mode: signal.mode,
+          jpegSeq: signal.jpegSeq,
+          videoFrames: signal.videoFrames,
+          ts: signal.ts,
+        });
         return;
       case 'error':
         session.sink.sendEvent({

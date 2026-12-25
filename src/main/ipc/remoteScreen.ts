@@ -2,6 +2,7 @@ import { app, ipcMain } from '@platform';
 import {
   parseRemoteScreenAck,
   parseRemoteScreenInputCommand,
+  parseRemoteScreenQualityOptions,
   parseRemoteScreenSignal,
   parseRemoteScreenStartOptions,
   parseSessionId,
@@ -121,6 +122,39 @@ export function registerRemoteScreenHandlers(): void {
       return remoteScreenHost.switchSource(event.sender.id, sid, src);
     }
   );
+
+  ipcMain.handle(
+    IPC_CHANNELS.REMOTE_SCREEN_UPDATE_OPTIONS,
+    (event, sessionId: unknown, opts: unknown) => {
+      if (!allowedSender(event.sender.id)) {
+        return { ok: false as const, error: 'Unauthorized sender.' };
+      }
+      const sid = parseSessionId(sessionId);
+      const parsed = parseRemoteScreenQualityOptions(opts ?? {});
+      if (!sid || !parsed) {
+        return { ok: false as const, error: 'Invalid quality options.' };
+      }
+      return remoteScreenHost.updateOptions(event.sender.id, sid, parsed);
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_CLIPBOARD_READ, (event, sessionId: unknown) => {
+    if (!allowedSender(event.sender.id)) {
+      return { ok: false as const, error: 'Unauthorized sender.' };
+    }
+    const sid = parseSessionId(sessionId);
+    if (!sid) return { ok: false as const, error: 'Invalid session id.' };
+    return remoteScreenHost.readClipboard(event.sender.id, sid);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_NUDGE, (event, sessionId: unknown) => {
+    if (!allowedSender(event.sender.id)) {
+      return { ok: false as const, error: 'Unauthorized sender.' };
+    }
+    const sid = parseSessionId(sessionId);
+    if (!sid) return { ok: false as const, error: 'Invalid session id.' };
+    return remoteScreenHost.nudge(event.sender.id, sid);
+  });
 
   ipcMain.on(IPC_CHANNELS.REMOTE_SCREEN_ACK, (event, sessionId: unknown, seq: unknown) => {
     if (!allowedSender(event.sender.id)) return;

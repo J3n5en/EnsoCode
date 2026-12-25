@@ -27,6 +27,14 @@ export type CaptureSignalPayload =
   | { kind: 'webrtc-connected'; sessionId: string }
   | { kind: 'webrtc-downgrade'; sessionId: string; reason: string }
   | { kind: 'stream-ended'; sessionId: string; reason: string }
+  | {
+      kind: 'pulse';
+      sessionId: string;
+      mode: 'jpeg' | 'webrtc';
+      jpegSeq: number;
+      videoFrames: number;
+      ts: number;
+    }
   | { kind: 'error'; sessionId: string; code: string; message: string };
 
 export interface CaptureDriverCallbacks {
@@ -46,7 +54,14 @@ export interface CaptureStartParams {
 export interface CaptureDriver {
   start(params: CaptureStartParams): Promise<void>;
   switchSource(mediaSourceId: string, maxWidth: number, maxHeight: number): Promise<void>;
+  updateOptions(params: {
+    maxWidth: number;
+    maxHeight: number;
+    fps: number;
+    quality: number;
+  }): Promise<void>;
   ack(sessionId: string, seq: number): void;
+  nudge(sessionId: string): Promise<void>;
   requestWebRtcOffer(sessionId: string, iceServers?: RemoteScreenIceServer[]): Promise<void>;
   setWebRtcAnswer(sessionId: string, sdp: string): Promise<void>;
   addWebRtcIce(
@@ -73,17 +88,19 @@ function captureHtml(): string {
   const ctx = canvas.getContext('2d', { alpha: false });
 
   let sessionId = null;
+  let currentMediaSourceId = null;
   let stream = null;
   let pc = null;
   let videoSender = null;
   let disconnectTimer = null;
   let loopTimer = null;
+  let pulseTimer = null;
   let webrtcConnected = false;
   let seq = 0;
   let lastSentSeq = 0;
   let lastAckSeq = 0;
   let lastSentAt = 0;
-  let opts = { maxWidth: 1280, maxHeight: 800, fps: 8, quality: 0.68 };
+  let opts = { maxWidth: 1920, maxHeight: 1200, fps: 15, quality: 0.82 };
   let latestFrame = null;
   let signals = [];
   let notifyTick = 0;
@@ -122,7 +139,33 @@ function captureHtml(): string {
     }
   }
 
+  function stopPulse() {
+    if (pulseTimer) {
+      clearInterval(pulseTimer);
+      pulseTimer = null;
+    }
+  }
+
+  function startPulse() {
+    stopPulse();
+    pulseTimer = setInterval(() => {
+      if (!sessionId || !stream) return;
+      const videoFrames = video.getVideoPlaybackQuality
+        ? video.getVideoPlaybackQuality().totalVideoFrames
+        : seq;
+      pushSignal({
+        kind: 'pulse',
+        sessionId,
+        mode: webrtcConnected ? 'webrtc' : 'jpeg',
+        jpegSeq: seq,
+        videoFrames,
+        ts: Date.now(),
+      });
+    }, 1500);
+  }
+
   function stopStream() {
+    stopPulse();
     if (loopTimer) {
       clearInterval(loopTimer);
       loopTimer = null;
@@ -170,20 +213,37 @@ function captureHtml(): string {
     notifyHost();
   }
 
+  function computeMaxBitrate(maxWidth, fps) {
+    const base = maxWidth >= 3200 ? 12_000_000 : maxWidth >= 2200 ? 8_000_000 : maxWidth >= 1600 ? 5_000_000 : 2_500_000;
+    const fpsScale = fps >= 45 ? 1.35 : fps >= 24 ? 1.15 : 1;
+    return Math.round(base * fpsScale);
+  }
+
+  async function applySenderParams() {
+    if (!videoSender) return;
+    try {
+      const params = videoSender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+      params.encodings[0].maxBitrate = computeMaxBitrate(opts.maxWidth, opts.fps);
+      params.encodings[0].maxFramerate = Math.max(15, opts.fps);
+      await videoSender.setParameters(params);
+    } catch {}
+  }
+
   function restartLoop() {
     if (loopTimer) clearInterval(loopTimer);
-    const intervalMs = Math.max(66, Math.round(1000 / Math.max(1, opts.fps)));
+    const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, opts.fps)));
     loopTimer = setInterval(() => captureJpeg(false), intervalMs);
   }
 
-  async function openDesktopStream(mediaSourceId, maxWidth, maxHeight) {
+  async function openDesktopStream(mediaSourceId, maxWidth, maxHeight, fps) {
     const next = await navigator.mediaDevices.getUserMedia({
       audio: false,
       video: {
         mandatory: {
           chromeMediaSource: 'desktop',
           chromeMediaSourceId: mediaSourceId,
-          maxFrameRate: 30,
+          maxFrameRate: Math.max(30, fps || 30),
           maxWidth: Math.max(1280, maxWidth),
           maxHeight: Math.max(800, maxHeight),
         },
@@ -205,6 +265,7 @@ function captureHtml(): string {
     closePeer(false);
     stopStream();
     sessionId = params.sessionId;
+    currentMediaSourceId = params.mediaSourceId;
     seq = 0;
     lastSentSeq = 0;
     lastAckSeq = 0;
@@ -217,7 +278,7 @@ function captureHtml(): string {
       quality: Math.min(0.95, Math.max(0.2, params.quality / 100)),
     };
     try {
-      const next = await openDesktopStream(params.mediaSourceId, opts.maxWidth, opts.maxHeight);
+      const next = await openDesktopStream(params.mediaSourceId, opts.maxWidth, opts.maxHeight, opts.fps);
       if (sessionId !== params.sessionId) {
         for (const t of next.getTracks()) t.stop();
         return { ok: false, error: 'stale-session' };
@@ -233,6 +294,7 @@ function captureHtml(): string {
         video.addEventListener('loadeddata', () => captureJpeg(true), { once: true });
       }
       restartLoop();
+      startPulse();
       return { ok: true };
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
@@ -241,46 +303,109 @@ function captureHtml(): string {
     }
   };
 
+  /** 重开采集流并换下旧流；全部成功后才记住新源，失败时旧流原样保留 */
+  async function replaceStream(mediaSourceId, activeId) {
+    const next = await openDesktopStream(mediaSourceId, opts.maxWidth, opts.maxHeight, opts.fps);
+    const newTrack = next.getVideoTracks()[0];
+    if (sessionId === activeId && videoSender && newTrack) {
+      await videoSender.replaceTrack(newTrack).catch(() => {});
+    }
+    // 等待期间会话可能已停止，此时接上新流会让屏幕继续被采集
+    if (sessionId !== activeId) {
+      for (const t of next.getTracks()) t.stop();
+      throw new Error('stale-session');
+    }
+    const prev = stream;
+    stream = next;
+    currentMediaSourceId = mediaSourceId;
+    attachTrackEnded(next, activeId);
+    video.srcObject = next;
+    await video.play().catch(() => {});
+    if (prev) {
+      for (const t of prev.getTracks()) {
+        try { t.stop(); } catch {}
+      }
+    }
+  }
+
+  function captureWhenReady() {
+    if (webrtcConnected) return;
+    if (video.readyState >= 2) captureJpeg(true);
+    else video.addEventListener('loadeddata', () => captureJpeg(true), { once: true });
+  }
+
   window.__switchSource = async (mediaSourceId, maxWidth, maxHeight) => {
     if (!sessionId) return { ok: false, error: 'no-active-session' };
     const activeId = sessionId;
     opts.maxWidth = maxWidth;
     opts.maxHeight = maxHeight;
     try {
-      const next = await openDesktopStream(mediaSourceId, maxWidth, maxHeight);
-      if (sessionId !== activeId) {
-        for (const t of next.getTracks()) t.stop();
-        return { ok: false, error: 'stale-session' };
-      }
-      const newTrack = next.getVideoTracks()[0];
-      if (videoSender && newTrack) {
-        await videoSender.replaceTrack(newTrack).catch(() => {});
-      }
-      const prev = stream;
-      stream = next;
-      attachTrackEnded(next, activeId);
-      video.srcObject = next;
-      await video.play().catch(() => {});
-      if (prev) {
-        for (const t of prev.getTracks()) {
-          try { t.stop(); } catch {}
-        }
-      }
-      if (!webrtcConnected) {
-        if (video.readyState >= 2) captureJpeg(true);
-        else video.addEventListener('loadeddata', () => captureJpeg(true), { once: true });
-      }
+      await replaceStream(mediaSourceId, activeId);
+      captureWhenReady();
       return { ok: true };
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
-      pushSignal({ kind: 'error', sessionId: activeId, code: 'switch-failed', message });
+      if (sessionId === activeId) {
+        pushSignal({ kind: 'error', sessionId: activeId, code: 'switch-failed', message });
+      }
       return { ok: false, error: message };
     }
+  };
+
+  window.__updateOptions = async (nextOpts) => {
+    if (!sessionId) return { ok: false, error: 'no-active-session' };
+    const activeId = sessionId;
+    const prevOpts = opts;
+    const resolutionChanged =
+      nextOpts.maxWidth !== opts.maxWidth || nextOpts.maxHeight !== opts.maxHeight;
+    const fpsIncreased = nextOpts.fps > opts.fps && nextOpts.fps > 30;
+    opts = {
+      maxWidth: nextOpts.maxWidth,
+      maxHeight: nextOpts.maxHeight,
+      fps: nextOpts.fps,
+      quality: Math.min(0.95, Math.max(0.2, nextOpts.quality / 100)),
+    };
+    if ((resolutionChanged || fpsIncreased) && currentMediaSourceId) {
+      try {
+        await replaceStream(currentMediaSourceId, activeId);
+      } catch (err) {
+        if (sessionId === activeId) opts = prevOpts;
+        const message = err && err.message ? err.message : String(err);
+        return { ok: false, error: message };
+      }
+    }
+    restartLoop();
+    await applySenderParams();
+    captureWhenReady();
+    return { ok: true };
   };
 
   window.__ack = (id, ackSeq) => {
     if (id !== sessionId) return;
     if (ackSeq > lastAckSeq) lastAckSeq = ackSeq;
+  };
+
+  window.__nudgeFrame = async (id) => {
+    if (id !== sessionId || !stream) return { ok: false, error: 'no-active-session' };
+    lastAckSeq = lastSentSeq;
+    const track = stream.getVideoTracks()[0];
+    if (webrtcConnected) {
+      await video.play().catch(() => {});
+      if (!track || track.readyState !== 'live') {
+        pushSignal({ kind: 'stream-ended', sessionId: id, reason: 'track-ended' });
+        return { ok: false, error: 'track-ended' };
+      }
+      return { ok: true };
+    }
+    if (track && track.readyState !== 'live') {
+      pushSignal({ kind: 'stream-ended', sessionId: id, reason: 'track-ended' });
+      return { ok: false, error: 'track-ended' };
+    }
+    if (video.paused) {
+      await video.play().catch(() => {});
+    }
+    captureJpeg(true);
+    return { ok: true };
   };
 
   window.__requestOffer = async (id, iceServers) => {
@@ -297,13 +422,7 @@ function captureHtml(): string {
       const peer = new RTCPeerConnection(config);
       pc = peer;
       videoSender = peer.addTrack(track, stream);
-      try {
-        const params = videoSender.getParameters();
-        if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
-        params.encodings[0].maxBitrate = 2_500_000;
-        params.encodings[0].maxFramerate = 30;
-        await videoSender.setParameters(params);
-      } catch {}
+      await applySenderParams();
 
       peer.onicecandidate = (ev) => {
         if (pc !== peer || sessionId !== id || !ev.candidate) return;
@@ -392,6 +511,7 @@ function captureHtml(): string {
     sessionId = null;
     latestFrame = null;
     signals = [];
+    stopPulse();
     closePeer(false);
     stopStream();
   };
@@ -573,9 +693,22 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
       );
       requireOk(result, 'Failed to switch capture source');
     },
+    async updateOptions(params) {
+      if (!win || win.isDestroyed()) return;
+      const result = await exec<{ ok: boolean; error?: string }>(
+        `window.__updateOptions(${JSON.stringify(params)})`
+      );
+      if (result && !result.ok) {
+        throw new Error(result.error ?? 'Failed to update stream quality options');
+      }
+    },
     ack(sessionId, seq) {
       if (!win || win.isDestroyed()) return;
       void exec(`window.__ack(${JSON.stringify(sessionId)}, ${Number(seq)})`);
+    },
+    async nudge(sessionId) {
+      if (!win || win.isDestroyed()) return;
+      await exec(`window.__nudgeFrame && window.__nudgeFrame(${JSON.stringify(sessionId)})`);
     },
     async requestWebRtcOffer(sessionId, iceServers) {
       if (!win || win.isDestroyed()) return;

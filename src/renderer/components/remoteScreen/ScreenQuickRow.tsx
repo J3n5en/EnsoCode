@@ -1,0 +1,557 @@
+import type {
+  RemoteScreenClipboardReadResult,
+  RemoteScreenModifier,
+} from '@shared/computer/remoteScreen';
+import {
+  AlertCircle,
+  Check,
+  ClipboardCopy,
+  ClipboardPaste,
+  Copy,
+  Loader2,
+  Send,
+  X,
+} from 'lucide-react';
+import {
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
+import { type TFunction, useI18n } from '@/i18n';
+import { cn } from '@/lib/utils';
+import { isImeKeyEvent } from './ScreenLiveKeyboard';
+
+export interface ScreenQuickRowProps {
+  platform: string; // 'darwin' | 'win32' | 'linux' | ...
+  onSendKey: (key: string, modifiers?: RemoteScreenModifier[]) => void;
+  onClipboardPaste: (text: string, paste: boolean) => Promise<boolean> | boolean;
+  onClipboardRead: () => Promise<RemoteScreenClipboardReadResult>;
+}
+
+interface QuickShortcut {
+  id: string;
+  label: string;
+  title: string;
+  key: string;
+  modifiers?: RemoteScreenModifier[];
+}
+
+type ClipboardPanel =
+  | { kind: 'closed' }
+  | { kind: 'paste-fallback' }
+  | { kind: 'pulled'; text: string; copiedToPhone: boolean };
+
+type ClipboardBusy = 'idle' | 'pasting' | 'pulling';
+
+interface ClipboardNotice {
+  id: number;
+  tone: 'success' | 'error';
+  message: string;
+}
+
+const NOTICE_TIMEOUT_MS = 2500;
+
+function buildQuickShortcuts(platform: string, t: TFunction): readonly QuickShortcut[] {
+  const isDarwin = platform === 'darwin';
+  const primaryMod: RemoteScreenModifier = isDarwin ? 'cmd' : 'ctrl';
+  const primaryPrefix = isDarwin ? '⌘' : 'Ctrl+';
+
+  return [
+    { id: 'esc', label: 'Esc', title: 'Esc', key: 'Escape' },
+    { id: 'tab', label: 'Tab', title: 'Tab', key: 'Tab' },
+    {
+      id: 'copy',
+      label: `${primaryPrefix}C`,
+      title: t('Copy'),
+      key: 'c',
+      modifiers: [primaryMod],
+    },
+    {
+      id: 'paste',
+      label: `${primaryPrefix}V`,
+      title: t('Paste'),
+      key: 'v',
+      modifiers: [primaryMod],
+    },
+    {
+      id: 'undo',
+      label: `${primaryPrefix}Z`,
+      title: t('Undo'),
+      key: 'z',
+      modifiers: [primaryMod],
+    },
+    isDarwin
+      ? {
+          id: 'search',
+          label: '⌘Space',
+          title: t('Spotlight'),
+          key: 'space',
+          modifiers: ['cmd'],
+        }
+      : {
+          id: 'search',
+          label: 'Ctrl+Esc',
+          title: t('Search'),
+          key: 'Escape',
+          modifiers: ['ctrl'],
+        },
+    {
+      id: 'interrupt',
+      label: '⌃C',
+      title: t('Interrupt'),
+      key: 'c',
+      modifiers: ['ctrl'],
+    },
+    isDarwin
+      ? { id: 'back', label: '⌘[', title: t('Back'), key: '[', modifiers: ['cmd'] }
+      : { id: 'back', label: 'Alt+←', title: t('Back'), key: 'ArrowLeft', modifiers: ['alt'] },
+    isDarwin
+      ? { id: 'forward', label: '⌘]', title: t('Forward'), key: ']', modifiers: ['cmd'] }
+      : {
+          id: 'forward',
+          label: 'Alt+→',
+          title: t('Forward'),
+          key: 'ArrowRight',
+          modifiers: ['alt'],
+        },
+    {
+      id: 'reload',
+      label: `${primaryPrefix}R`,
+      title: t('Reload'),
+      key: 'r',
+      modifiers: [primaryMod],
+    },
+  ];
+}
+
+async function readBrowserClipboard(): Promise<string | null> {
+  const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+  if (!clipboard || typeof clipboard.readText !== 'function') return null;
+  try {
+    return await clipboard.readText();
+  } catch {
+    return null;
+  }
+}
+
+async function writeBrowserClipboard(text: string): Promise<boolean> {
+  const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+  if (clipboard && typeof clipboard.writeText === 'function') {
+    try {
+      await clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to execCommand fallback for user-gesture copy clicks
+    }
+  }
+  if (typeof document === 'undefined' || typeof document.execCommand !== 'function') {
+    return false;
+  }
+  const textarea = document.createElement('textarea');
+  textarea.value = text;
+  textarea.setAttribute('readonly', '');
+  textarea.style.position = 'fixed';
+  textarea.style.opacity = '0';
+  document.body.appendChild(textarea);
+  textarea.select();
+  try {
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    textarea.remove();
+  }
+}
+
+export function ScreenQuickRow({
+  platform,
+  onSendKey,
+  onClipboardPaste,
+  onClipboardRead,
+}: ScreenQuickRowProps) {
+  const { t } = useI18n();
+  const isDarwin = platform === 'darwin';
+  const pasteShortcut = isDarwin ? '⌘V' : 'Ctrl+V';
+
+  const shortcuts = useMemo(() => buildQuickShortcuts(platform, t), [platform, t]);
+
+  const [panel, setPanel] = useState<ClipboardPanel>({ kind: 'closed' });
+  const [busy, setBusy] = useState<ClipboardBusy>('idle');
+  const [draft, setDraft] = useState('');
+  const [pasteAfterCopy, setPasteAfterCopy] = useState(true);
+  const [notice, setNotice] = useState<ClipboardNotice | null>(null);
+
+  const mountedRef = useRef(true);
+  const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fallbackInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (panel.kind === 'paste-fallback') {
+      fallbackInputRef.current?.focus();
+    }
+  }, [panel.kind]);
+
+  const showNotice = useCallback((tone: 'success' | 'error', message: string) => {
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current);
+    setNotice({ id: Date.now(), tone, message });
+    noticeTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) setNotice(null);
+    }, NOTICE_TIMEOUT_MS);
+  }, []);
+
+  const clearNotice = useCallback(() => {
+    if (noticeTimerRef.current) {
+      clearTimeout(noticeTimerRef.current);
+      noticeTimerRef.current = null;
+    }
+    setNotice(null);
+  }, []);
+
+  const submitClipboardText = useCallback(
+    async (text: string, paste: boolean): Promise<boolean> => {
+      setBusy('pasting');
+      try {
+        const ok = await onClipboardPaste(text, paste);
+        if (!mountedRef.current) return false;
+        if (ok) {
+          showNotice('success', paste ? t('Pasted to desktop') : t('Copied to desktop'));
+          return true;
+        }
+        showNotice('error', t('Clipboard transfer failed'));
+        return false;
+      } catch {
+        if (mountedRef.current) {
+          showNotice('error', t('Clipboard transfer failed'));
+        }
+        return false;
+      } finally {
+        if (mountedRef.current) setBusy('idle');
+      }
+    },
+    [onClipboardPaste, showNotice, t]
+  );
+
+  const handlePasteFromPhone = useCallback(async () => {
+    if (busy !== 'idle') return;
+    if (panel.kind === 'paste-fallback') {
+      setPanel({ kind: 'closed' });
+      return;
+    }
+    clearNotice();
+    const text = await readBrowserClipboard();
+    if (!mountedRef.current) return;
+    if (!text) {
+      setPanel({ kind: 'paste-fallback' });
+      return;
+    }
+    const ok = await submitClipboardText(text, true);
+    if (ok && mountedRef.current) {
+      setPanel({ kind: 'closed' });
+    }
+  }, [busy, clearNotice, panel.kind, submitClipboardText]);
+
+  const handleFallbackSubmit = useCallback(
+    async (ev?: FormEvent) => {
+      ev?.preventDefault();
+      if (!draft || busy !== 'idle') return;
+      const ok = await submitClipboardText(draft, pasteAfterCopy);
+      if (ok && mountedRef.current) {
+        setDraft('');
+        setPanel({ kind: 'closed' });
+      }
+    },
+    [busy, draft, pasteAfterCopy, submitClipboardText]
+  );
+
+  const handleFallbackKeyDown = useCallback(
+    (ev: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+      if (ev.key === 'Enter' && !ev.shiftKey && !isImeKeyEvent(ev.nativeEvent)) {
+        ev.preventDefault();
+        void handleFallbackSubmit();
+      }
+    },
+    [handleFallbackSubmit]
+  );
+
+  const handlePullDesktopClipboard = useCallback(async () => {
+    if (busy !== 'idle') return;
+    clearNotice();
+    setBusy('pulling');
+    try {
+      const res = await onClipboardRead();
+      if (!mountedRef.current) return;
+      if (!res.ok) {
+        showNotice('error', res.error || t('Failed to read desktop clipboard'));
+        return;
+      }
+      if (res.text.length === 0) {
+        setPanel({ kind: 'closed' });
+        showNotice('error', t('Desktop clipboard is empty'));
+        return;
+      }
+      const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+      let copiedToPhone = false;
+      if (clipboard && typeof clipboard.writeText === 'function') {
+        try {
+          await clipboard.writeText(res.text);
+          copiedToPhone = true;
+        } catch {
+          copiedToPhone = false;
+        }
+      }
+      if (!mountedRef.current) return;
+      setPanel({ kind: 'pulled', text: res.text, copiedToPhone });
+    } catch {
+      if (mountedRef.current) {
+        showNotice('error', t('Failed to read desktop clipboard'));
+      }
+    } finally {
+      if (mountedRef.current) setBusy('idle');
+    }
+  }, [busy, clearNotice, onClipboardRead, showNotice, t]);
+
+  const handleManualCopyPulled = useCallback(async () => {
+    if (panel.kind !== 'pulled') return;
+    const copied = await writeBrowserClipboard(panel.text);
+    if (!mountedRef.current) return;
+    if (copied) {
+      setPanel({ kind: 'pulled', text: panel.text, copiedToPhone: true });
+    } else {
+      showNotice('error', t('Clipboard transfer failed'));
+    }
+  }, [panel, showNotice, t]);
+
+  return (
+    <div
+      data-enso="screen-quick-row"
+      onPointerDown={(ev) => ev.stopPropagation()}
+      className="border-t border-white/10 bg-neutral-950/95 text-white backdrop-blur select-none"
+    >
+      {/* Inline paste fallback drawer */}
+      {panel.kind === 'paste-fallback' && (
+        <form
+          data-enso="screen-clipboard-fallback"
+          onSubmit={(ev) => void handleFallbackSubmit(ev)}
+          className="border-b border-white/10 bg-white/[0.04] px-2.5 py-2"
+        >
+          <div className="mb-1.5 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                data-enso="screen-clipboard-mode-paste"
+                aria-pressed={pasteAfterCopy}
+                onClick={() => setPasteAfterCopy(true)}
+                className={cn(
+                  'touch-manipulation rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                  pasteAfterCopy
+                    ? 'bg-sky-500 text-white'
+                    : 'bg-white/10 text-white/75 hover:bg-white/15'
+                )}
+              >
+                {t('Paste & {{shortcut}}', { shortcut: pasteShortcut })}
+              </button>
+              <button
+                type="button"
+                data-enso="screen-clipboard-mode-copy"
+                aria-pressed={!pasteAfterCopy}
+                onClick={() => setPasteAfterCopy(false)}
+                className={cn(
+                  'touch-manipulation rounded-md px-2 py-1 text-[11px] font-medium transition-colors',
+                  !pasteAfterCopy
+                    ? 'bg-sky-500 text-white'
+                    : 'bg-white/10 text-white/75 hover:bg-white/15'
+                )}
+              >
+                {t('Copy only')}
+              </button>
+            </div>
+            <button
+              type="button"
+              onClick={() => setPanel({ kind: 'closed' })}
+              className="flex h-6 w-6 items-center justify-center rounded text-white/60 hover:bg-white/10 hover:text-white"
+              aria-label={t('Dismiss')}
+              title={t('Dismiss')}
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+          <div className="flex items-end gap-1.5">
+            <textarea
+              ref={fallbackInputRef}
+              data-enso="screen-clipboard-fallback-input"
+              rows={2}
+              value={draft}
+              onChange={(ev) => setDraft(ev.target.value)}
+              onKeyDown={handleFallbackKeyDown}
+              placeholder={t('Paste text to send to desktop…')}
+              className="min-h-8 max-h-24 min-w-0 flex-1 resize-none rounded-md border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs text-white placeholder:text-white/45 focus:border-sky-400 focus:outline-none select-text"
+            />
+            <button
+              type="submit"
+              data-enso="screen-clipboard-fallback-send"
+              disabled={!draft || busy !== 'idle'}
+              className="flex h-8 shrink-0 touch-manipulation items-center gap-1 rounded-md bg-sky-500 px-2.5 text-xs font-medium text-white transition-colors hover:bg-sky-400 disabled:cursor-not-allowed disabled:opacity-40"
+              aria-label={t('Send')}
+            >
+              {busy === 'pasting' ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+              <span>{t('Send')}</span>
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Pulled desktop clipboard preview chip */}
+      {panel.kind === 'pulled' && (
+        <div
+          data-enso="screen-clipboard-preview"
+          className="flex items-center gap-2 border-b border-white/10 bg-white/[0.04] px-2.5 py-1.5 text-xs"
+        >
+          {panel.copiedToPhone ? (
+            <Check className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+          ) : (
+            <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+          )}
+          <div className="min-w-0 flex-1">
+            <p className="text-[10px] font-medium text-white/60">
+              {panel.copiedToPhone ? t('Copied to phone') : t('Tap Copy to save on this device')}
+            </p>
+            <p
+              data-enso="screen-clipboard-preview-text"
+              className="truncate font-mono text-[11px] text-white/90 select-text"
+            >
+              {panel.text}
+            </p>
+          </div>
+          {!panel.copiedToPhone && (
+            <button
+              type="button"
+              data-enso="screen-clipboard-preview-copy"
+              onClick={() => void handleManualCopyPulled()}
+              className="flex h-7 shrink-0 touch-manipulation items-center gap-1 rounded-md bg-sky-500 px-2 text-[11px] font-medium text-white hover:bg-sky-400"
+            >
+              <Copy className="h-3 w-3" />
+              <span>{t('Copy')}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            data-enso="screen-clipboard-preview-dismiss"
+            onClick={() => setPanel({ kind: 'closed' })}
+            className="flex h-7 w-7 shrink-0 touch-manipulation items-center justify-center rounded-md text-white/65 hover:bg-white/10 hover:text-white"
+            aria-label={t('Dismiss')}
+            title={t('Dismiss')}
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Brief inline status feedback */}
+      {notice && (
+        <div
+          data-enso="screen-clipboard-status"
+          data-tone={notice.tone}
+          role="status"
+          className={cn(
+            'flex items-center justify-between gap-2 border-b border-white/10 px-2.5 py-1 text-[11px]',
+            notice.tone === 'success'
+              ? 'bg-emerald-500/15 text-emerald-200'
+              : 'bg-amber-500/15 text-amber-200'
+          )}
+        >
+          <span className="truncate">{notice.message}</span>
+          <button
+            type="button"
+            onClick={clearNotice}
+            className="shrink-0 rounded p-0.5 text-current/75 hover:bg-white/10"
+            aria-label={t('Dismiss')}
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      )}
+
+      {/* Horizontal scrollable touch bar */}
+      <div className="flex items-center gap-1.5 overflow-x-auto px-2 py-1.5">
+        {shortcuts.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            data-enso={`screen-quick-key-${item.id}`}
+            onClick={() =>
+              item.modifiers ? onSendKey(item.key, item.modifiers) : onSendKey(item.key)
+            }
+            title={item.title}
+            aria-label={item.title}
+            className="flex h-8 shrink-0 touch-manipulation items-center justify-center rounded-lg border border-white/10 bg-white/10 px-2.5 font-mono text-xs font-medium text-white/90 transition-colors hover:bg-white/15 active:bg-white/25"
+          >
+            {item.label}
+          </button>
+        ))}
+
+        <div className="mx-0.5 h-5 w-px shrink-0 bg-white/15" aria-hidden="true" />
+
+        <button
+          type="button"
+          data-enso="screen-clipboard-paste"
+          disabled={busy !== 'idle'}
+          onClick={() => void handlePasteFromPhone()}
+          title={t('Paste from phone')}
+          aria-label={t('Paste from phone')}
+          aria-expanded={panel.kind === 'paste-fallback'}
+          className={cn(
+            'flex h-8 shrink-0 touch-manipulation items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50',
+            panel.kind === 'paste-fallback'
+              ? 'border-sky-400/50 bg-sky-500 text-white'
+              : 'border-white/10 bg-white/10 text-white/90 hover:bg-white/15 active:bg-white/25'
+          )}
+        >
+          {busy === 'pasting' ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+          ) : (
+            <ClipboardPaste className="h-3.5 w-3.5 shrink-0" />
+          )}
+          <span>{t('Paste from phone')}</span>
+        </button>
+
+        <button
+          type="button"
+          data-enso="screen-clipboard-pull"
+          disabled={busy !== 'idle'}
+          onClick={() => void handlePullDesktopClipboard()}
+          title={t('Pull desktop clipboard')}
+          aria-label={t('Pull desktop clipboard')}
+          className={cn(
+            'flex h-8 shrink-0 touch-manipulation items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50',
+            panel.kind === 'pulled'
+              ? 'border-sky-400/50 bg-sky-500/25 text-sky-100'
+              : 'border-white/10 bg-white/10 text-white/90 hover:bg-white/15 active:bg-white/25'
+          )}
+        >
+          {busy === 'pulling' ? (
+            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+          ) : (
+            <ClipboardCopy className="h-3.5 w-3.5 shrink-0" />
+          )}
+          <span>{t('Pull desktop clipboard')}</span>
+        </button>
+      </div>
+    </div>
+  );
+}

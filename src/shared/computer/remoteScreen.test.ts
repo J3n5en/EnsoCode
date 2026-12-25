@@ -3,10 +3,12 @@ import {
   clamp01,
   clientPointToNormalizedContain,
   fitAspectSize,
+  isMissingHandlerError,
   mapNormalizedToSourcePoint,
   normalizedToContainPosition,
   parseRemoteScreenAck,
   parseRemoteScreenInputCommand,
+  parseRemoteScreenQualityOptions,
   parseRemoteScreenSignal,
   parseRemoteScreenStartOptions,
   REMOTE_SCREEN_DEFAULTS,
@@ -29,7 +31,7 @@ describe('remoteScreen shared protocol', () => {
         sourceId: 'display:1',
         maxWidth: 9999,
         maxHeight: 100,
-        fps: 60,
+        fps: 120,
         quality: 10,
         preferWebRtc: false,
       })
@@ -40,6 +42,16 @@ describe('remoteScreen shared protocol', () => {
       fps: REMOTE_SCREEN_LIMITS.maxFps,
       quality: REMOTE_SCREEN_LIMITS.minQuality,
       preferWebRtc: false,
+    });
+
+    expect(
+      parseRemoteScreenQualityOptions({ maxWidth: 2560, maxHeight: 1600, fps: 30, quality: 90 })
+    ).toEqual({ maxWidth: 2560, maxHeight: 1600, fps: 30, quality: 90 });
+    expect(parseRemoteScreenQualityOptions({ fps: 999 })).toEqual({
+      maxWidth: REMOTE_SCREEN_DEFAULTS.maxWidth,
+      maxHeight: REMOTE_SCREEN_DEFAULTS.maxHeight,
+      fps: REMOTE_SCREEN_LIMITS.maxFps,
+      quality: REMOTE_SCREEN_DEFAULTS.quality,
     });
 
     expect(parseRemoteScreenStartOptions(null)).toBeNull();
@@ -236,5 +248,13 @@ describe('remoteScreen shared protocol', () => {
   it('scales aspect size without upscaling', () => {
     expect(fitAspectSize(2560, 1440, 1280, 800)).toEqual({ width: 1280, height: 720 });
     expect(fitAspectSize(800, 600, 1280, 800)).toEqual({ width: 800, height: 600 });
+  });
+
+  it('treats only a missing handler as an unsupported host, not a dropped link', () => {
+    expect(
+      isMissingHandlerError(new Error("No handler registered for 'remote-screen:list-sources'"))
+    ).toBe(true);
+    expect(isMissingHandlerError(new Error('Request timed out'))).toBe(false);
+    expect(isMissingHandlerError(undefined)).toBe(false);
   });
 });

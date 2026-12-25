@@ -160,6 +160,7 @@ export function createElectronRemoteScreenBanner(): RemoteScreenBanner {
       onDisconnectCb = onDisconnect;
       onGoneCb = onGone ?? null;
       const target = ensureWindow();
+      target.setIgnoreMouseEvents(false);
       layout(target);
       try {
         await ready;
@@ -179,6 +180,7 @@ export function createElectronRemoteScreenBanner(): RemoteScreenBanner {
       onDisconnectCb = null;
       onGoneCb = null;
       if (!win || win.isDestroyed()) return;
+      win.setIgnoreMouseEvents(false);
       win.hide();
       scheduleDestroy();
     },
