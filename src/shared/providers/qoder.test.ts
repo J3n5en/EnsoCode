@@ -603,3 +603,22 @@ it('CN 副账号用量标记为 qoder-cn', async () => {
   ).result();
   expect((result.usage as { qoder_provider?: string }).qoder_provider).toBe('qoder-cn');
 });
+
+it('流式中间态 stopReason 为 pending，结束才落定', async () => {
+  setupDir();
+  const config = qoderProviderConfig();
+  const body =
+    `${sse({ choices: [{ delta: { content: 'hi' } }] })}\n\n` +
+    `${sse({ choices: [{ delta: {}, finish_reason: 'stop' }] })}\n\ndata: [DONE]\n\n`;
+  const stream = config.streamSimple!(staticModels[0], normalizeContext({ messages: [] }), {
+    apiKey: chatKey(config),
+    fetch: (async () => new Response(body)) as typeof fetch,
+  });
+  let startStopReason: string | undefined;
+  for await (const event of stream) {
+    if (event.type === 'start') startStopReason = event.partial.stopReason;
+  }
+  const result = await stream.result();
+  expect(startStopReason).toBe('pending');
+  expect(result.stopReason).toBe('stop');
+});

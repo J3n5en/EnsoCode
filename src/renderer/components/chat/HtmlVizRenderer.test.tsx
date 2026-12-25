@@ -50,7 +50,7 @@ import {
 import { downloadFile } from './mermaidExport';
 
 /** linkedom 的 iframe 没有 contentWindow，伪造一个以便模拟壳页面 postMessage */
-function fakeFrameWindow(container: HTMLElement): object {
+function fakeFrameWindow(container: HTMLElement): { postMessage: ReturnType<typeof vi.fn> } {
   const frame = container.querySelector('iframe');
   if (!frame) throw new Error('iframe 未挂载');
   const win = { postMessage: vi.fn() };
@@ -126,6 +126,43 @@ describe('HtmlVizRenderer 超时降级与恢复', () => {
     });
     expect(container.querySelector('iframe')).toBeNull();
     expect(container.querySelector('[data-enso="code-block"]')).toBeTruthy();
+  });
+
+  it('流式增长只渲染代码块，完成后同一块重渲染不重挂 iframe', () => {
+    const render = (props: { code: string; streaming: boolean; blockKey: number }) =>
+      act(() => {
+        root.render(createElement(HtmlVizRenderer, props));
+      });
+    render({ code: '<p>a</p>', streaming: true, blockKey: 7 });
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(container.querySelector('[data-enso="code-block"]')?.textContent).toBe('<p>a</p>');
+    render({ code: '<p>ab</p>', streaming: true, blockKey: 7 });
+    expect(container.querySelector('iframe')).toBeNull();
+    expect(container.querySelector('[data-enso="code-block"]')?.textContent).toBe('<p>ab</p>');
+
+    render({ code: '<p>abc</p>', streaming: false, blockKey: 7 });
+    const frame = container.querySelector('iframe');
+    expect(frame).toBeTruthy();
+    const frameWindow = fakeFrameWindow(container);
+    act(() => postMessage(frameWindow, { type: 'enso-viz-height', height: 240 }));
+    expect(frame?.style.height).toBe('240px');
+
+    render({ code: '<p>abc</p>', streaming: false, blockKey: 7 });
+    expect(container.querySelector('iframe')).toBe(frame);
+    expect(frame?.style.height).toBe('240px');
+
+    // 同一围栏的 code 变化也不能换掉 iframe 实例（此前整段 code 当 key 会每 token 重挂）
+    render({ code: '<p>abcd</p>', streaming: false, blockKey: 7 });
+    expect(container.querySelector('iframe')).toBe(frame);
+    // 沿用的 iframe 必须换成新内容，不能停在旧文档上
+    act(() => postMessage(frameWindow, { type: 'enso-viz-ready' }));
+    expect(frameWindow.postMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'enso-viz-init',
+        srcdoc: expect.stringContaining('<p>abcd</p>'),
+      }),
+      '*'
+    );
   });
 
   it('正常路径：收到高度后按上报值定高', () => {

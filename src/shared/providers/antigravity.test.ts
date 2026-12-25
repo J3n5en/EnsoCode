@@ -891,9 +891,14 @@ describe('streamSimple（假 fetch，不发真实网络）', () => {
     if (!stream) throw new Error('streamSimple 未注册');
 
     const types: string[] = [];
-    for await (const event of stream) types.push(event.type);
+    let startStopReason: string | undefined;
+    for await (const event of stream) {
+      types.push(event.type);
+      if (event.type === 'start') startStopReason = event.partial.stopReason;
+    }
     const message = await stream.result();
 
+    expect(startStopReason).toBe('pending');
     expect(types).toEqual([
       'start',
       'thinking_start',

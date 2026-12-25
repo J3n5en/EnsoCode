@@ -49,7 +49,7 @@ export function streamCursorSdk(model: PiModel, context: PiContext, options?: Pi
     provider: model.provider,
     model: model.id,
     usage: emptyUsage(),
-    stopReason: 'stop',
+    stopReason: 'pending',
     timestamp: Date.now(),
   };
 
