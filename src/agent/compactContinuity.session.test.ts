@@ -84,10 +84,12 @@ async function openSession(root: string, options: { reserveTokens?: number; file
   let tokens = 1_000;
   let summary: () => AssistantMessage = () => reply('## Goal\nship it', 1);
   const requests: string[] = [];
+  const summaryPrompts: string[] = [];
   const respond = (_model: unknown, context: Context) => {
     const stream = createAssistantMessageEventStream();
     const all = `${context.systemPrompt ?? ''}\n${textOfContext(context)}`;
     if (all.includes('You are a context summarization assistant')) {
+      summaryPrompts.push(all);
       const message = summary();
       if (message.stopReason === 'error')
         stream.push({ type: 'error', reason: 'error', error: message });
@@ -141,6 +143,7 @@ async function openSession(root: string, options: { reserveTokens?: number; file
     manager,
     budget,
     requests,
+    summaryPrompts,
     archives: () => {
       try {
         return readdirSync(artifacts);
@@ -173,6 +176,40 @@ describe('compactContinuity 接在真实会话上', () => {
       await h.turn(long(`round ${round} b`), 60_000);
       await h.turn(long(`round ${round} c`), OVER);
       expect(h.compactions()).toHaveLength(round);
+    }
+  }, 30_000);
+
+  it('压缩确实腾出了空间：之后重新涨满照常再压，不用等到真溢出', async () => {
+    const h = await openSession(workspace());
+    await h.turn(long('a'), 20_000);
+    await h.turn(long('b'), OVER);
+    expect(h.compactions()).toHaveLength(1);
+    // 压到 10 万（底部大多是系统提示与工具声明）又慢慢涨回来
+    await h.turn(long('c'), 100_000);
+    await h.turn(long('d'), 106_000);
+    await h.turn(long('e'), OVER);
+    expect(h.compactions()).toHaveLength(2);
+  }, 30_000);
+
+  it('刚压完就贴进一大段：这不是压不动，下次触线照常压', async () => {
+    const h = await openSession(workspace());
+    await h.turn(long('a'), 20_000);
+    await h.turn(long('b'), OVER);
+    await h.turn(`paste ${'p'.repeat(360_000)}`, OVER + 4_000);
+    expect(h.compactions()).toHaveLength(2);
+  }, 30_000);
+
+  it('压了也降不下来：不再每轮重复压缩，剩余空间用掉一半时再试一次', async () => {
+    for (const [reserveTokens, floor] of [
+      [RESERVE, OVER],
+      [65_536, 70_000],
+    ]) {
+      const h = await openSession(workspace(), { reserveTokens });
+      for (let i = 0; i < 6; i++) await h.turn(long(`t${i}`), floor);
+      const settled = h.compactions().length;
+      expect(settled).toBeLessThanOrEqual(2);
+      await h.turn(long('grown'), WINDOW - 2_000);
+      expect(h.compactions()).toHaveLength(settled + 1);
     }
   }, 30_000);
 
@@ -252,5 +289,17 @@ describe('compactContinuity 接在真实会话上', () => {
     expect(hint).toContain('Follow the latest user message');
     expect(hint).not.toContain('Continue the active unfinished task');
     expect(hint).toContain('enso-artifact://compact-archive-');
+  }, 30_000);
+
+  it('重开后先手动压缩：摘要模型拿到的旧摘要含补回的约束', async () => {
+    const root = workspace();
+    const first = await openSession(root);
+    await first.turn(`MUST NOT push to main\n${long('a')}`, 20_000);
+    await first.turn(long('b'), OVER);
+    for (const text of ['c', 'd', 'e']) await first.turn(long(text), 60_000);
+    first.session.dispose();
+    const again = await openSession(root, { file: first.manager.getSessionFile() });
+    await again.session.compact();
+    expect(again.summaryPrompts.at(-1)).toContain('MUST NOT push to main');
   }, 30_000);
 });

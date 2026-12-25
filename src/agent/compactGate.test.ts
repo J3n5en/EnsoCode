@@ -107,7 +107,8 @@ describe('anti-thrash 状态机 (idle -> verify -> suspended)', () => {
     });
     expect(gate.snapshot().phase).toBe('verify');
 
-    // Turn 2：刚压完立刻又反弹回阈值之上 -> verify -> suspended，阻止连续抖动
+    // Turn 2：压后第一次真实读数几乎没降 -> verify -> suspended，阻止连续抖动
+    gate.observeContext(168_500);
     const d2 = gate.evaluate({
       reason: 'threshold',
       contextWindow: 200_000,
@@ -206,13 +207,11 @@ describe('anti-thrash 状态机 (idle -> verify -> suspended)', () => {
     expect(failed.phase).toBe('suspended');
   });
 
-  it('suspended 状态下若上下文显著回落则恢复 idle，若冷却后大幅增长则放行一次探测重试', () => {
+  it('suspended 状态下若上下文显著回落则恢复 idle，若剩余空间已用掉一半则放行重试', () => {
     const gate = new CompactGate(
       {
         thresholdRatio: 0.85,
         outputReserve: 32_768,
-        minSuspendedTurns: 2,
-        suspendEscapeGrowthRatio: 0.1,
       },
       model
     );
@@ -223,16 +222,16 @@ describe('anti-thrash 状态机 (idle -> verify -> suspended)', () => {
     });
     expect(gate.snapshot().phase).toBe('suspended');
 
-    // 未满冷却轮数即使增长也不放行
+    // 挂起时 168_000，剩余空间的一半在 184_000：没到之前不放行
     const cool1 = gate.evaluate({
       reason: 'threshold',
       contextWindow: 200_000,
-      estimatedTokens: 190_000,
+      estimatedTokens: 183_000,
       model,
     });
     expect(cool1.allow).toBe(false);
 
-    // 满冷却轮数且较挂起基线增长 >= 10% 阈值 -> 放行一次 escape_retry 进入 verify
+    // 过半 -> 放行；还没成功之前一直可重试，不会因一次失败又锁住
     const probe = gate.evaluate({
       reason: 'threshold',
       contextWindow: 200_000,
@@ -241,7 +240,7 @@ describe('anti-thrash 状态机 (idle -> verify -> suspended)', () => {
     });
     expect(probe.allow).toBe(true);
     expect(probe.reason).toBe('escape_retry');
-    expect(probe.phase).toBe('verify');
+    expect(probe.phase).toBe('suspended');
 
     // 若上下文大幅回落到健康水位以下 -> 恢复 idle
     gate.recordOutcome({ succeeded: false, tokensBefore: 190_000, threshold: 167_232 });

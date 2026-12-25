@@ -489,7 +489,7 @@ describe('HtmlVizRenderer 交互式跟进提示', () => {
       const frameWindow = fakeFrameWindow(container);
       focusFrame(container.querySelector('iframe'));
 
-      // fill 模式插入并聚焦 composer
+      // fill 模式只插入草稿，不把焦点交给 composer
       act(() => {
         postMessage(frameWindow, {
           type: 'enso-viz-followup',
@@ -498,7 +498,7 @@ describe('HtmlVizRenderer 交互式跟进提示', () => {
         });
       });
       expect(insertText).toHaveBeenCalledWith('Drill into stage 2');
-      expect(focus).toHaveBeenCalledTimes(1);
+      expect(focus).not.toHaveBeenCalled();
 
       // 从全屏帧发来 send 模式：同样只填入草稿，由用户自己按发送，并退出全屏
       const enter = container.querySelector('button[title="View fullscreen"]') as HTMLElement;
