@@ -1,3 +1,4 @@
+import { streamSimple as openaiStreamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 import { describe, expect, it } from 'vitest';
 import { resolveCustomModelCompat, selectCatalogEntryForCompat } from './customModelCompat';
 
@@ -97,6 +98,97 @@ describe('resolveCustomModelCompat', () => {
     expect(
       resolveCustomModelCompat('openai-completions', 'https://openrouter.ai/api/v1')
     ).toBeUndefined();
+  });
+
+  it('百炼兼容端点使用 max_tokens 与 enable_thinking 字段', () => {
+    const bailian = {
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: 'max_tokens',
+      thinkingFormat: 'qwen',
+    };
+    expect(
+      resolveCustomModelCompat(
+        'openai-completions',
+        'https://dashscope.aliyuncs.com/compatible-mode/v1'
+      )
+    ).toEqual(bailian);
+    expect(
+      resolveCustomModelCompat(
+        'openai-completions',
+        'https://ws-123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1'
+      )
+    ).toEqual(bailian);
+  });
+
+  it('百炼兼容端点保留 catalog 的其它 compat，但固定 max_tokens 与 qwen thinkingFormat', () => {
+    expect(
+      resolveCustomModelCompat(
+        'openai-completions',
+        'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        {
+          id: 'deepseek-v4.1-flash',
+          api: 'openai-completions',
+          compat: {
+            supportsReasoningEffort: false,
+            thinkingFormat: 'openai',
+            maxTokensField: 'max_completion_tokens',
+          },
+        }
+      )
+    ).toEqual({
+      supportsReasoningEffort: false,
+      supportsStore: false,
+      supportsDeveloperRole: false,
+      maxTokensField: 'max_tokens',
+      thinkingFormat: 'qwen',
+    });
+  });
+
+  it('非百炼的 aliyuncs host 不套百炼 compat', () => {
+    expect(
+      resolveCustomModelCompat(
+        'openai-completions',
+        'https://bucket.oss-cn-hangzhou.aliyuncs.com/v1'
+      )
+    ).toEqual({ supportsDeveloperRole: false });
+  });
+
+  it('百炼兼容配置让 pi 发出 max_tokens 与 enable_thinking:false', async () => {
+    const compat = resolveCustomModelCompat(
+      'openai-completions',
+      'https://dashscope.aliyuncs.com/compatible-mode/v1'
+    );
+    const payloads: Record<string, unknown>[] = [];
+    await openaiStreamSimple(
+      {
+        id: 'deepseek-v4.1-flash-1214',
+        name: 'deepseek-v4.1-flash-1214',
+        api: 'openai-completions',
+        provider: 'bailian',
+        baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+        reasoning: true,
+        thinkingLevelMap: { xhigh: 'xhigh', max: 'max' },
+        input: ['text'],
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+        contextWindow: 128_000,
+        maxTokens: 32_000,
+        compat,
+      } as never,
+      { systemPrompt: 'sys', messages: [{ role: 'user', content: 'hi', timestamp: 1 }] } as never,
+      {
+        apiKey: 'sk-fixture-not-a-real-secret',
+        maxTokens: 6_000,
+        onPayload: (payload) => {
+          payloads.push(payload as Record<string, unknown>);
+          throw new Error('payload captured');
+        },
+      }
+    ).result();
+    expect(payloads).toHaveLength(1);
+    expect(payloads[0]).toMatchObject({ max_tokens: 6_000, enable_thinking: false });
+    expect(payloads[0]).not.toHaveProperty('max_completion_tokens');
+    expect(payloads[0]).not.toHaveProperty('reasoning_effort');
   });
 
   it('Azure OpenAI host 不覆盖，交给 detectCompat', () => {

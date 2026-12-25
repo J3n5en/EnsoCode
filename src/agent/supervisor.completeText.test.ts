@@ -222,6 +222,21 @@ function hangingStream(prefix = 'hel') {
   };
 }
 
+function pacedStream(chunks: string[], intervalMs: number) {
+  const full = chunks.join('');
+  return (_model: unknown, _context: unknown, _options: { signal: AbortSignal }) => ({
+    async *[Symbol.asyncIterator]() {
+      let acc = '';
+      for (const delta of chunks) {
+        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+        acc += delta;
+        yield { type: 'text_delta', delta, partial: live(acc) };
+      }
+    },
+    result: async () => text(full),
+  });
+}
+
 describe('SessionSupervisor.completeText：stream 增量', () => {
   let events: AgentWorkerEvent[];
   let supervisor: SessionSupervisor;
@@ -245,14 +260,20 @@ describe('SessionSupervisor.completeText：stream 增量', () => {
 
   const complete = (
     candidates: ReturnType<typeof candidate>[],
-    extra: { requestId?: string; reasoning?: 'high' | 'off' } = {}
+    extra: {
+      requestId?: string;
+      reasoning?: 'high' | 'off';
+      idleTimeoutMs?: number;
+      timeoutMs?: number;
+    } = {}
   ) => ({
     type: 'complete-text' as const,
     requestId: extra.requestId ?? 'btw-1',
     systemPrompt: 'sys',
     userText: 'hi',
     candidates,
-    timeoutMs: 1_000,
+    timeoutMs: extra.timeoutMs ?? 1_000,
+    ...(extra.idleTimeoutMs ? { idleTimeoutMs: extra.idleTimeoutMs } : {}),
     stream: true as const,
     ...(extra.reasoning ? { reasoning: extra.reasoning } : {}),
   });
@@ -302,6 +323,37 @@ describe('SessionSupervisor.completeText：stream 增量', () => {
       { type: 'text-delta', requestId: 'btw-1', text: 'ok' },
       { type: 'text-completed', requestId: 'btw-1', text: 'ok' },
     ]);
+  });
+
+  it('持续收到流式事件会重置空闲计时，总耗时超过空闲阈值也能完成', async () => {
+    mocks.streamSimple.mockImplementationOnce(pacedStream(['a', 'b', 'c'], 600));
+    supervisor.handleCommand(
+      complete([candidate('slow')], { timeoutMs: 5_000, idleTimeoutMs: 1_000 })
+    );
+    await flush();
+    await vi.advanceTimersByTimeAsync(1_800);
+    await flush();
+    expect(events).toEqual([
+      { type: 'text-delta', requestId: 'btw-1', text: 'a' },
+      { type: 'text-delta', requestId: 'btw-1', text: 'ab' },
+      { type: 'text-delta', requestId: 'btw-1', text: 'abc' },
+      { type: 'text-completed', requestId: 'btw-1', text: 'abc' },
+    ]);
+  });
+
+  it('流式空闲超时会中止候选并报告响应超时', async () => {
+    mocks.streamSimple.mockImplementationOnce(hangingStream('hel'));
+    supervisor.handleCommand(
+      complete([candidate('slow')], { timeoutMs: 5_000, idleTimeoutMs: 1_000 })
+    );
+    await flush();
+    await vi.advanceTimersByTimeAsync(1_000);
+    await flush();
+    const failed = events.at(-1) as { type: string; error: string };
+    expect(failed.type).toBe('text-failed');
+    expect(failed.error).toContain(
+      'provider-slow/slow: timed out after 1s without a provider response'
+    );
   });
 });
 
@@ -406,6 +458,30 @@ describe('SessionSupervisor.completeText：连通性探测允许没有正文', (
     });
     await flush();
     expect(mocks.completeSimple.mock.calls[0]?.[2]).toMatchObject({ reasoning: 'medium' });
+  });
+
+  it('reasoningMode=explicit 时调用方显式 off 不被模型推理配置覆盖，也不放大 maxTokens', async () => {
+    mocks.completeSimple.mockResolvedValueOnce(text('ok'));
+    supervisor.handleCommand({
+      type: 'complete-text',
+      requestId: 'label-off',
+      systemPrompt: 'sys',
+      userText: 'hi',
+      candidates: [
+        {
+          ...candidate('reasoner'),
+          reasoning: 'on' as const,
+          thinkingLevel: 'high' as const,
+        },
+      ],
+      timeoutMs: 1_000,
+      maxTokens: 128,
+      reasoning: 'off',
+      reasoningMode: 'explicit',
+    });
+    await flush();
+    expect(mocks.completeSimple.mock.calls[0]?.[2]).not.toHaveProperty('reasoning');
+    expect(mocks.completeSimple.mock.calls[0]?.[2]).toMatchObject({ maxTokens: 128 });
   });
 
   it('候选模型没配推理时不注入推理档位', async () => {

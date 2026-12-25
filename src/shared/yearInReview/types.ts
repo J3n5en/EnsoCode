@@ -236,6 +236,12 @@ export type YearInReviewGenerateResult =
   | { ok: true; review: YearReview; fromCache: boolean }
   | {
       ok: false;
-      code: 'aborted' | 'model-error' | 'invalid-output' | 'invalid-request';
+      code:
+        | 'aborted'
+        | 'model-error'
+        | 'model-timeout'
+        | 'empty-output'
+        | 'invalid-output'
+        | 'invalid-request';
       error: string;
     };

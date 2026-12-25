@@ -139,8 +139,10 @@ describe('一次性文本补全命令', () => {
       userText: 'user',
       candidates: [model],
       timeoutMs: 1000,
+      idleTimeoutMs: 500,
       stream: true as const,
       reasoning: 'high' as const,
+      reasoningMode: 'explicit' as const,
     };
     expect(parseAgentCommand(command)).toEqual(command);
     expect(parseAgentCommand({ ...command, reasoning: 'off' })).toEqual({
@@ -149,6 +151,9 @@ describe('一次性文本补全命令', () => {
     });
     expect(parseAgentCommand({ ...command, stream: false })).toBeNull();
     expect(parseAgentCommand({ ...command, reasoning: 'nope' })).toBeNull();
+    expect(parseAgentCommand({ ...command, reasoningMode: 'nope' })).toBeNull();
+    for (const idleTimeoutMs of [0, -1, Number.NaN, '500'])
+      expect(parseAgentCommand({ ...command, idleTimeoutMs })).toBeNull();
   });
 
   it('探测调用只接受 probe: true', () => {

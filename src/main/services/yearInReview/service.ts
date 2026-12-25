@@ -36,9 +36,24 @@ interface YearInReviewCacheFile {
 }
 
 const CACHE_FILE = 'story-cache.json';
-/** 单次请求上限：终稿有几千 token，慢模型一分钟写不完 */
-const STORY_TIMEOUT_MS = 180_000;
+/** 单次请求总上限：终稿有几千 token，慢模型要留足时间，但不能无限等 */
+const STORY_TIMEOUT_MS = 300_000;
+/** 流式空闲上限：超过这么久没有任何模型事件就判定卡死，换候选/报超时 */
+const STORY_IDLE_TIMEOUT_MS = 90_000;
 const inflight = new Map<string, AbortController>();
+
+function classifyStoryError(error: unknown): {
+  code: 'invalid-output' | 'model-timeout' | 'empty-output' | 'model-error';
+  error: string;
+} {
+  const message = error instanceof Error ? error.message : String(error);
+  if (error instanceof UnusableStoryError) return { code: 'invalid-output', error: message };
+  if (/empty completion/i.test(message)) return { code: 'empty-output', error: message };
+  if (/timed out|timeout|no response for/i.test(message)) {
+    return { code: 'model-timeout', error: message };
+  }
+  return { code: 'model-error', error: message };
+}
 
 function dataDir(): string {
   return path.join(app.getPath('userData'), 'year-in-review');
@@ -281,8 +296,10 @@ export async function generateYearInReviewStory(
             messages,
             candidates: [resolved.selection.config],
             timeoutMs: STORY_TIMEOUT_MS,
+            idleTimeoutMs: STORY_IDLE_TIMEOUT_MS,
             maxTokens,
             reasoning: 'off',
+            reasoningMode: 'explicit',
             onText,
             signal,
           }),
@@ -307,11 +324,7 @@ export async function generateYearInReviewStory(
     if (controller.signal.aborted || (error instanceof Error && error.message === 'aborted')) {
       return { ok: false, code: 'aborted', error: 'aborted' };
     }
-    return {
-      ok: false,
-      code: error instanceof UnusableStoryError ? 'invalid-output' : 'model-error',
-      error: error instanceof Error ? error.message : String(error),
-    };
+    return { ok: false, ...classifyStoryError(error) };
   } finally {
     inflight.delete(req.requestId);
   }

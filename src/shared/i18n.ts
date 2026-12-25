@@ -5459,6 +5459,10 @@ export const zhTranslations: Record<string, string> = {
   '{{count}} characters on average': '平均 {{count}} 字',
   'The model did not return a usable story. Try again, pick another model, or view stats only.':
     '模型没有返回可用的内容。可以重试、换个模型，或只看统计数据。',
+  'The model timed out before finishing the story. Try again or pick another model.':
+    '模型响应超时，故事还没写完。可以重试，或换一个模型。',
+  'The model returned no story text. Try again or pick another model.':
+    '模型返回了空内容，没有生成故事。可以重试，或换一个模型。',
   'Prologue & First Message': '序幕与第一句话',
   'Yearly Rhythm': '全年节律',
   'Three Acts': '年度三幕剧',

@@ -59,6 +59,7 @@ export function resolveCustomModelCompat(
 ): CustomModelWireCompat | undefined {
   if (api !== 'openai-completions') return undefined;
   const fromCatalog = pickCatalogCompat(catalog);
+  if (isBailianBaseUrl(baseUrl)) return { ...fromCatalog, ...BAILIAN_COMPAT };
   if (leavesDetectCompat(baseUrl)) return fromCatalog;
   return { supportsDeveloperRole: false, ...fromCatalog };
 }
@@ -149,6 +150,30 @@ function pickCatalogCompat(catalog: unknown): CustomModelWireCompat | undefined 
   if (isPlainObject(entry.chatTemplateKwargs)) out.chatTemplateKwargs = entry.chatTemplateKwargs;
   return Object.keys(out).length > 0 ? out : undefined;
 }
+
+/** 阿里云百炼（DashScope / Model Studio）OpenAI 兼容端点。 */
+function isBailianBaseUrl(baseUrl: string): boolean {
+  try {
+    const url = new URL(baseUrl);
+    const host = url.hostname.toLowerCase();
+    if (host !== 'aliyuncs.com' && !host.endsWith('.aliyuncs.com')) return false;
+    return (
+      host.includes('dashscope') ||
+      host.endsWith('.maas.aliyuncs.com') ||
+      url.pathname.toLowerCase().includes('/compatible-mode')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** 百炼兼容层：只认 max_tokens，并用 enable_thinking 控制混合思考模型的开关。 */
+const BAILIAN_COMPAT: CustomModelWireCompat = {
+  supportsStore: false,
+  supportsDeveloperRole: false,
+  maxTokensField: 'max_tokens',
+  thinkingFormat: 'qwen',
+};
 
 function isThinkingFormat(value: unknown): value is ThinkingFormat {
   return typeof value === 'string' && (THINKING_FORMATS as readonly string[]).includes(value);
