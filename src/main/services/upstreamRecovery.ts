@@ -2,6 +2,7 @@ import {
   nextUpstreamRetryAt,
   type ProviderHealthSnapshot,
   parseGoalUpstreamRetry,
+  QUOTA_RESET_BUFFER_MS,
   type UpstreamErrorKind,
 } from '@shared/upstreamRecovery';
 
@@ -32,6 +33,8 @@ export interface ReportFailureInput {
   /** 如果会话行已有持久化状态（如恢复探针再次失败），可显式传入沿用 */
   since?: number;
   previousAttempt?: number;
+  /** 重启重登记：上次已排好的重试时刻，还没到就沿用，不重新计时 */
+  scheduledAt?: number;
 }
 
 export type ReportFailureResult =
@@ -103,7 +106,7 @@ export class UpstreamHealthGate {
       bucket.state = 'degraded';
     }
 
-    const nextAt = nextUpstreamRetryAt({
+    const computedAt = nextUpstreamRetryAt({
       kind: input.errorKind,
       attempt,
       since,
@@ -111,11 +114,15 @@ export class UpstreamHealthGate {
       ...(resetAt !== undefined ? { resetAt } : {}),
     });
 
-    if (nextAt === null) {
+    if (computedAt === null) {
       this.waiters.delete(input.id);
       this.pruneEmptyProvider(input.provider);
       return { action: 'exhausted', attempt, since };
     }
+    const nextAt =
+      input.scheduledAt !== undefined && input.scheduledAt > now
+        ? Math.min(input.scheduledAt, computedAt)
+        : computedAt;
 
     const waiter: RecoveryWaiter = {
       id: input.id,
@@ -156,9 +163,21 @@ export class UpstreamHealthGate {
     if (remaining.length === 0) return;
     if (!hadDegraded && remaining.every((w) => w.recovering)) return;
 
+    // 限额常按模型算：别的会话跑通不代表这一条的配额提前恢复，重置时间没到的仍等到那时
+    const dueNow: RecoveryWaiter[] = [];
+    for (const waiter of remaining) {
+      if (waiter.errorKind !== 'quota' || waiter.resetAt === undefined || waiter.resetAt <= now) {
+        dueNow.push(waiter);
+        continue;
+      }
+      waiter.probing = false;
+      waiter.recovering = true;
+      waiter.nextAt = waiter.resetAt + QUOTA_RESET_BUFFER_MS;
+    }
+
     // 限并发 + 随机抖动错峰排期，避免恢复瞬间惊群
-    for (let index = 0; index < remaining.length; index++) {
-      const waiter = remaining[index]!;
+    for (let index = 0; index < dueNow.length; index++) {
+      const waiter = dueNow[index]!;
       const batch = Math.floor(index / this.wakeConcurrency);
       const jitter = Math.floor(this.random() * this.wakeBaseJitterMs);
       waiter.probing = false;
@@ -471,6 +490,7 @@ export function reseatUpstreamWaiters(
       ...(retry.resetAt !== undefined ? { resetAt: retry.resetAt } : {}),
       since: retry.since,
       previousAttempt: retry.attempt - 1,
+      scheduledAt: retry.at,
     });
     if (result.action === 'wait') count += 1;
   }

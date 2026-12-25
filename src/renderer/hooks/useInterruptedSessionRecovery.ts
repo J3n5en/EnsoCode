@@ -72,7 +72,8 @@ export interface CrashRecoveryPlan {
  * 评估哪些被异常中断的会话可以自动续跑：
  * 1. 中断时间必须在 2 小时窗口内；
  * 2. 会话必须具备 sessionFile 且不由 main 驱动、未处于 running；
- * 3. 同一会话在最近 10 分钟内自动恢复次数必须 < 2（>= 2 触发防循环熔断，直接停留在 interrupted 状态）。
+ * 3. 最后一条回复不是被中止的（用户按过停止的不替他重新跑起来）；
+ * 4. 同一会话在最近 10 分钟内自动恢复次数必须 < 2（>= 2 触发防循环熔断，直接停留在 interrupted 状态）。
  */
 export function planInterruptedTurnRecovery(
   turns: readonly InterruptedTurn[],
@@ -108,7 +109,7 @@ export function planInterruptedTurnRecovery(
     const recentAttempts = pruneRecent(nextHistory[id] ?? [], now);
     const loopTripped = recentAttempts.length >= CRASH_LOOP_MAX_RECOVERIES;
 
-    if (withinWindow && resumableSession && !loopTripped) {
+    if (withinWindow && resumableSession && !turn.replyAborted && !loopTripped) {
       nextHistory[id] = [...recentAttempts, now];
       autoResumeIds.push(id);
     } else {

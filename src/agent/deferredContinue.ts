@@ -43,8 +43,8 @@ const WRAPUP_COLON_PATTERNS: readonly RegExp[] = [
  * 要等别的事发生才动手（后台任务、CI、用户操作、某个条件）：这一轮就该停在这里，续推只会让模型空转轮询。
  */
 const WAITING_PATTERNS: readonly RegExp[] = [
-  /\b(?:when|once|after|until|as soon as|whenever|if|unless|in the background|on request|tell me|say the word|let me know)\b/i,
-  /(?:等|待)[^。！？\n]{0,30}(?:后|再|就)|(?:完成|结束|通过|合并|部署|上线|跑完|出来)(?:之|以)?后|后(?:再|就|告诉|通知|汇报)|后台|如果|若|一旦|的话|有(?:问题|需要)/,
+  /\b(?:when|once|after|until|as soon as|whenever|if|unless|later|tomorrow|in the background|on request|tell me|say the word|let me know|you\s+(?:point|give|send|share|name|pick|choose))\b/i,
+  /(?:等|待)[^。！？\n]{0,30}(?:后|再|就)|(?:完成|结束|通过|合并|部署|上线|跑完|出来)(?:之|以)?后|后(?:再|就|告诉|通知|汇报)|才(?:能|可以|会)|明天|稍后|改天|以后|下次|后台|如果|若|一旦|的话|有(?:问题|需要)/,
 ];
 
 const EN_ACTION =
@@ -66,21 +66,22 @@ const EN_FINITE_VERB_RE =
   /\b(?:is|are|was|were|will|would|should|can|could|may|might|must|has|have|had|does|did|\w+(?:[^s\W]s|sses|ishes|ches))\b\s+\S/i;
 const EN_PROGRESS_TAIL_RE = /(?:\bnow[.…]*|…|\.{3})$/i;
 
+// 长词在前：后面的否定前瞻要看完整动词之后（「读取的」不能退成「读」+「取的」）
 const ZH_ACTION =
-  '(?:看|查|检查|查看|检索|搜索|读|阅读|读取|找|排查|分析|调试|测试|运行|执行|验证|核实|核对|打开|获取|改|修改|修复|实现|编写|更新|处理|跟进|试|跑|测)';
+  '(?:检查|查看|检索|搜索|阅读|读取|排查|分析|调试|测试|运行|执行|验证|核实|核对|打开|获取|修改|修复|实现|编写|更新|处理|跟进|看|查|读|找|改|试|跑|测)';
 
 const ZH_SOON = '(?:现在|马上|这就|就|接着|继续|需要|要|会|先|来|再|去)';
 
 /** 中文“承诺马上执行”：必须是第一人称，且带将来 / 即刻标记（我来、我先、让我…）或「一下 / 看看」 */
 const ZH_INTENT_PATTERNS: readonly RegExp[] = [
-  new RegExp(`(?:让我(?!们)|我(?:们)?${ZH_SOON})${ZH_SOON}*${ZH_ACTION}(?!的)`),
+  new RegExp(`(?:让我(?!们)|我(?:们)?${ZH_SOON})${ZH_SOON}*(?=(${ZH_ACTION}))\\1(?!的)`),
   new RegExp(`我(?:们)?${ZH_ACTION}(?:一下|下|看|查)`),
   /^(?:我)?正在(?:查看|检查|排查|分析|读取|搜索|检索)/,
 ];
 
 /** 中文完成态：「我修复了…」「我已检查…」「…全部通过」是汇报结果，不是即将行动 */
 const ZH_COMPLETED_TAIL_RE = new RegExp(
-  `已|刚才|刚刚|${ZH_ACTION}(?:一下|一遍|一次)?(?:了|过|完|好)|(?:全部|都|均)(?:通过|正常|成功)`
+  `已|刚才|刚刚|${ZH_ACTION}(?:一下|一遍|一次)?(?:了|过|完|好|到)|(?:全部|都|均)(?:通过|正常|成功)`
 );
 
 function isEnglishProgress(sentence: string): boolean {
