@@ -230,7 +230,7 @@ function McpServerListItem({
       <span className="min-w-0 flex-1">
         <span
           className={cn(
-            'block truncate font-medium text-[13px] leading-5',
+            'block truncate font-medium text-[13px] leading-4',
             !server.enabled && 'text-muted-foreground line-through',
             tone === 'error' && 'text-destructive'
           )}

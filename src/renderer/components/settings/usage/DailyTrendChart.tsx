@@ -155,8 +155,7 @@ export function DailyTrendChart({ daily }: { daily: UsageDailyPoint[] }) {
                     x={x + barW / 2}
                     y={H - 4}
                     textAnchor="middle"
-                    fontSize={10}
-                    className="fill-muted-foreground font-mono"
+                    className="fill-muted-foreground font-mono text-[10px]"
                   >
                     {dayLabel(p.day)}
                   </text>

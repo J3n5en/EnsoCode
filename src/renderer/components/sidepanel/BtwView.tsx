@@ -224,14 +224,14 @@ export function BtwView({
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       {learn ? (
-        <div className="flex h-[max(36px,2.25rem)] shrink-0 items-center gap-1 border-b px-2">
+        <div className="flex h-[36px] shrink-0 items-center gap-1 border-b px-2">
           <span className="text-xs font-medium">{t('Learn review')}</span>
           <span className="text-[11px] text-muted-foreground">
             {t('Reviewing this session in a side conversation')}
           </span>
         </div>
       ) : (
-        <div className="flex h-[max(36px,2.25rem)] shrink-0 items-center gap-1 border-b px-2">
+        <div className="flex h-[36px] shrink-0 items-center gap-1 border-b px-2">
           <ModeChip
             label={t('Contextual')}
             active={mode === 'contextual'}
