@@ -85,6 +85,7 @@ import {
 } from './ScreenLiveKeyboard';
 import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
+import { createInputRejectionNotice } from './screenInputNotice';
 import { readScreenPeerStats, type ScreenVideoRoute } from './screenPeerStats';
 import { screenSourceLabel } from './screenSourceLabel';
 import {
@@ -342,6 +343,20 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const softKeyboardInset = useSoftKeyboardInset(!minimized && keyboardOpen);
 
+  const reportRejectedInput = useMemo(
+    () =>
+      createInputRejectionNotice((code) =>
+        addToast({
+          type: 'error',
+          title:
+            code === 'sensitive-target'
+              ? t("Password and system security windows can't be controlled remotely")
+              : t("That didn't reach the desktop. Please try again"),
+        })
+      ),
+    [t]
+  );
+
   const sendInput = useCallback(
     (command: RemoteScreenInputCommand) => {
       const sid = sessionIdRef.current;
@@ -349,13 +364,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       void api
         .input(sid, command)
         .then((res) => {
-          if (res && !res.ok) {
-            console.warn('[remote-screen] input rejected:', command.kind, res.error);
-          }
+          if (!res || res.ok || sessionIdRef.current !== sid) return;
+          console.warn('[remote-screen] input rejected:', command.kind, res.error);
+          reportRejectedInput(command, res.code);
         })
-        .catch(() => undefined);
+        .catch(() => {
+          if (sessionIdRef.current === sid) reportRejectedInput(command, undefined);
+        });
     },
-    [api]
+    [api, reportRejectedInput]
   );
 
   const clearModifiers = useCallback(() => {

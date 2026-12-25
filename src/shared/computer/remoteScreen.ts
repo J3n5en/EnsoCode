@@ -220,6 +220,13 @@ export type RemoteScreenSimpleResult =
   | { ok: true }
   | { ok: false; error: string; reason?: RemoteScreenWindowFailure };
 
+/** sensitive-target：落点或焦点属于密码管理器、钥匙串或系统密码框 */
+export type RemoteScreenInputErrorCode = 'sensitive-target';
+
+export type RemoteScreenInputResult =
+  | { ok: true }
+  | { ok: false; error: string; code?: RemoteScreenInputErrorCode };
+
 export interface RemoteScreenVirtualDisplayEnsureOptions {
   viewportWidth: number;
   viewportHeight: number;

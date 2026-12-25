@@ -34,7 +34,7 @@ import {
   type WindowPlacementOptions,
   type WindowPlacementResult,
 } from './windowPlacement';
-import { isListedCgWindowLayer } from './windowSource';
+import { isListedCgWindowLayer, isOverlayCgWindowLayer } from './windowSource';
 
 /** 后台窗口事件的落点：屏幕坐标与窗口内坐标（含标题栏）同时给出 */
 export interface SkyPoint {
@@ -44,8 +44,14 @@ export interface SkyPoint {
   windowY: number;
 }
 
+export type OverlayWindow = Pick<ComputerWindowInfo, 'app' | 'x' | 'y' | 'width' | 'height'> & {
+  pid: number;
+};
+
 export interface MacosNative {
   windows(): Promise<ComputerWindowInfo[]>;
+  /** 层级高于普通窗口的可见窗口，从前到后 */
+  overlayWindows(): OverlayWindow[];
   click(x: number, y: number, opts?: PointerOptions & { pid?: number }): Promise<void>;
   /** SkyLight 私有通道是否可用（激活包与窗口事件都依赖它） */
   skyAvailable(): boolean;
@@ -113,6 +119,8 @@ export interface MacosNative {
   ): Promise<WindowPlacementResult>;
 }
 
+/** 接收方处理移动事件时读的是当时的按键状态：抬起太快，短拖拽的移动会被当成没按着键 */
+const DRAG_RELEASE_HOLD_MS = 60;
 const WINDOW_LIST_SYNC_ATTEMPTS = 10;
 const WINDOW_LIST_SYNC_MS = 50;
 
@@ -364,7 +372,9 @@ async function load(): Promise<MacosNative | null> {
     return { pid: found.pid, windowId: Number(found.id), title: found.title };
   };
 
-  const listWindows = async (): Promise<ComputerWindowInfo[]> => {
+  const readCgWindows = (
+    accept: (layer: number) => boolean
+  ): Array<ComputerWindowInfo & { pid: number }> => {
     const array = CGWindowListCopyWindowInfo(
       kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
       0
@@ -372,13 +382,13 @@ async function load(): Promise<MacosNative | null> {
     if (!array) return [];
     try {
       const count = Number(CFArrayGetCount(array));
-      const windows: ComputerWindowInfo[] = [];
+      const windows: Array<ComputerWindowInfo & { pid: number }> = [];
       for (let i = 0; i < count; i++) {
         const dict = CFArrayGetValueAtIndex(array, i);
         if (!dict || CFGetTypeID(dict) !== CFDictionaryGetTypeID()) continue;
         const bounds = dictGet(dict, 'kCGWindowBounds');
         const layer = readNumber(dictGet(dict, 'kCGWindowLayer'));
-        if (!isListedCgWindowLayer(layer)) continue;
+        if (!accept(layer)) continue;
         const id = String(Math.round(readNumber(dictGet(dict, 'kCGWindowNumber'))));
         windows.push({
           id,
@@ -404,11 +414,13 @@ async function load(): Promise<MacosNative | null> {
               : 0,
         });
       }
-      return withMacWindowFocus(windows, focusedWindow());
+      return windows;
     } finally {
       CFRelease(array);
     }
   };
+  const listWindows = async (): Promise<ComputerWindowInfo[]> =>
+    withMacWindowFocus(readCgWindows(isListedCgWindowLayer), focusedWindow());
 
   const postKey = (code: number, down: boolean, flags = 0) => {
     const event = CGEventCreateKeyboardEvent(null, code, down);
@@ -782,6 +794,7 @@ async function load(): Promise<MacosNative | null> {
 
   return {
     windows: listWindows,
+    overlayWindows: () => readCgWindows(isOverlayCgWindowLayer),
     async click(x, y, opts) {
       const pid = typeof opts?.pid === 'number' && opts.pid > 0 ? opts.pid : undefined;
       const button = macMouseButton(opts?.button);
@@ -974,6 +987,7 @@ async function load(): Promise<MacosNative | null> {
           last = point;
           await sleep(8);
         }
+        await sleep(DRAG_RELEASE_HOLD_MS);
       } finally {
         postMouse(LEFT.up, last.x, last.y, undefined, {
           button: LEFT.button,

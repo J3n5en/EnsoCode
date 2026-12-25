@@ -16,6 +16,8 @@ const native = vi.hoisted(() => ({
   frontPid: vi.fn(() => 501),
   axFocused: vi.fn(),
   typeText: vi.fn(async () => {}),
+  overlayWindows: vi.fn(),
+  appIdentity: vi.fn(),
 }));
 vi.mock('./macosNative', () => ({ loadMacosNative: async () => native }));
 
@@ -49,5 +51,33 @@ describe('MacosDesktopBackend 打字核验', () => {
       delivery: 'foreground',
     });
     expect(result.verification?.status).toBe('landed');
+  });
+});
+
+describe('MacosDesktopBackend 浮层归属', () => {
+  const agent = '/System/Library/Frameworks/Security.framework/SecurityAgent';
+  beforeEach(() => {
+    native.overlayWindows.mockReturnValue([
+      { pid: 11, app: 'SecurityAgent', x: 100, y: 100, width: 200, height: 100 },
+      { pid: 12, app: '程序坞', x: 0, y: 0, width: 1000, height: 1000 },
+    ]);
+    native.appIdentity.mockImplementation((pid: number) =>
+      pid === 11 ? { bundleId: '', name: 'SecurityAgent', path: agent } : null
+    );
+  });
+
+  it('只返回盖住落点的浮层，认不出路径的退回窗口上的应用名', async () => {
+    const backend = new MacosDesktopBackend();
+    expect((await backend.overlayApps({ x: 299, y: 199 })).map((app) => app.pid)).toEqual([11, 12]);
+    expect(await backend.overlayApps({ x: 300, y: 199 })).toEqual([
+      { pid: 12, name: '程序坞', bundleId: '', path: '' },
+    ]);
+  });
+
+  it('不带落点时返回屏幕上全部浮层', async () => {
+    expect((await new MacosDesktopBackend().overlayApps()).map((app) => app.path)).toEqual([
+      agent,
+      '',
+    ]);
   });
 });

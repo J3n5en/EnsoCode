@@ -5537,6 +5537,9 @@ export const zhTranslations: Record<string, string> = {
   'Remote screen control is only available on the desktop app.': '远程控屏仅在桌面端应用中可用。',
   'Disconnected by desktop host.': '桌面端已断开连接。',
   'Remote screen session ended.': '远程屏幕会话已结束。',
+  "Password and system security windows can't be controlled remotely":
+    '密码和系统安全窗口不能远程操作',
+  "That didn't reach the desktop. Please try again": '操作没有送达电脑，请重试',
   Desktop: '桌面',
   'Expand screen preview': '展开屏幕预览',
   'Disconnect remote screen': '断开远程屏幕',

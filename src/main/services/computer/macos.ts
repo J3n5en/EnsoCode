@@ -654,6 +654,28 @@ export class MacosDesktopBackend implements DesktopBackend {
     return this.identify(native, pid, (hit ?? windows.find((item) => item.pid === pid))?.app);
   }
 
+  async overlayApps(point?: { x: number; y: number }): Promise<TargetApp[]> {
+    const native = await this.nativeOrNull();
+    if (!native) return [];
+    return native
+      .overlayWindows()
+      .filter(
+        (item) =>
+          !point ||
+          (point.x >= item.x &&
+            point.y >= item.y &&
+            point.x < item.x + item.width &&
+            point.y < item.y + item.height)
+      )
+      .map((item) => ({
+        bundleId: '',
+        path: '',
+        ...native.appIdentity(item.pid),
+        name: item.app,
+        pid: item.pid,
+      }));
+  }
+
   async raise(windowId: string) {
     const native = await this.requireNative('input');
     await native.raise(windowId);

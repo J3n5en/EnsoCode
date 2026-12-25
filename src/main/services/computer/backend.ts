@@ -62,6 +62,8 @@ export interface DesktopBackend {
   targetForRef?(ref: string): string;
   /** desktop 级前台输入实际会落到的 app：有落点时取该点最上层窗口，否则取系统前台 */
   appForDesktopInput?(input: { point?: { x: number; y: number } }): Promise<TargetApp | null>;
+  /** windows() 不含的高层级浮层（系统密码框、菜单、程序坞）的归属；给落点时只取盖住该点的 */
+  overlayApps?(point?: { x: number; y: number }): Promise<TargetApp[]>;
   displays(): Promise<ComputerDisplayInfo[]>;
   windows(): Promise<ComputerWindowInfo[]>;
   capture(target: string, maxWidth: number, maxHeight: number): Promise<CaptureBytes>;

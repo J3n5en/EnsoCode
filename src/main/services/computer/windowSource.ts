@@ -2,6 +2,10 @@ export function isListedCgWindowLayer(layer: number): boolean {
   return layer >= 0 && layer <= 8;
 }
 
+export function isOverlayCgWindowLayer(layer: number): boolean {
+  return layer > 8;
+}
+
 export function findCapturerWindowSource<T extends { id: string }>(
   sources: T[],
   target: string
