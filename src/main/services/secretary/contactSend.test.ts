@@ -141,4 +141,13 @@ describe('contact_send_file', () => {
     const result = await h.call({ path: target });
     expect(!result.ok && result.error).toContain('telegram:failed');
   });
+
+  it('无输出哨兵 caption 自动剥离，避免把 (no output) 当配文发到外部渠道', async () => {
+    const h = setup();
+    const target = join(h.root, 'shot.png');
+    writeFileSync(target, PNG);
+    const result = await h.call({ path: target, caption: '  **(no output).**  ' });
+    expect(result).toMatchObject({ ok: true, result: { path: target, kind: 'image' } });
+    expect(h.sent[0]?.media.caption).toBeUndefined();
+  });
 });

@@ -2966,6 +2966,23 @@ describe('手机关注的任务', () => {
     expect(h.api.sent).toEqual([]);
   });
 
+  it('delivery 轮次返回多语言无输出哨兵时不转发到渠道并记录结构化审计，实质内容照常转发', async () => {
+    const h = harness();
+    await bound(h);
+    h.store.save({ ...h.store.file(), syncMirror: true });
+    h.service.onTurnReply('sec-1', '**(no output).**', { delivery: true, turnId: 't-no-1' });
+    h.service.onTurnReply('sec-1', '「出力なし。」', { delivery: true, turnId: 't-no-2' });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(h.api.sent).toEqual([]);
+    const suppressed = h.audits.filter((entry) => entry.op === 'contact_reply_suppressed');
+    expect(suppressed).toHaveLength(2);
+    expect(JSON.parse(suppressed[0]!.detail ?? '{}')).toEqual({ suppressed: 'no-output' });
+
+    h.service.onTurnReply('sec-1', '无输出，但是磁盘快满了', { delivery: true, turnId: 't-real' });
+    await waitFor(() => h.api.sent.length === 1, 'substantive reply');
+    expect(h.api.sent[0]?.text).toContain('磁盘快满了');
+  });
+
   it('链上的超长回复一样分条发，不因 4096 上限整条丢掉', async () => {
     const h = harness();
     await bound(h);
