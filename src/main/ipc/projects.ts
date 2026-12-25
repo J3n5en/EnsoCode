@@ -17,11 +17,13 @@ import { searchGithubRepos } from '../services/githubRepoSearch';
 import { searchHostDirs } from '../services/hostDirSearch';
 import { createHostDir, listHostDirs } from '../services/hostDirs';
 import { setProjectIconResolver } from '../services/localImageProtocol';
+import { forgetMemorySession } from '../services/memoryHost';
 import { openInApps } from '../services/openInApps';
 import { getProjectIconStore } from '../services/projectIconStore';
 import { getRecentProjects } from '../services/recentProjects';
 import { isMainRenderer } from '../services/renderers';
-import { unfollowTargetEverywhere } from '../services/secretary/following';
+import { followDepsFor, unfollowTarget } from '../services/secretary/following';
+import { secretaryContexts } from '../services/secretary/secretaries';
 import { removeConversationSessionFiles } from '../services/sessionFileCleanup';
 import { getSshConnectionStore, sshExecOptionsFromSecret } from '../services/sshConnectionStore';
 import { sshProbeDirectory } from '../services/sshProbe';
@@ -163,6 +165,21 @@ function resolveLocalCwd(parsed: {
     }
   }
   return isDirectory(cwd) ? { cwd } : { error: 'unavailable' };
+}
+
+/** 项目删了，会话也不在了：撤掉记忆索引与手机关注。放到下一轮事件循环，不拖慢删除的返回 */
+function forgetRemovedConversations(conversationIds: readonly string[]): void {
+  setImmediate(() => {
+    for (const conversationId of conversationIds) {
+      forgetMemorySession(conversationId);
+      try {
+        for (const secretary of secretaryContexts())
+          unfollowTarget(conversationId, followDepsFor(secretary.dir));
+      } catch (error) {
+        console.warn('[projects] unfollow removed conversation failed', { conversationId, error });
+      }
+    }
+  });
 }
 
 export function registerProjectHandlers(): void {
@@ -343,12 +360,8 @@ export function registerProjectHandlers(): void {
           conversationId: conversation.conversationId,
           ...(conversation.sessionFile ? { sessionFile: conversation.sessionFile } : {}),
         });
-        void import('../services/memoryHost')
-          .then((m) => m.forgetMemorySession(conversation.conversationId))
-          .catch(() => {});
-        // 项目删了，会话也不在了：手机关注里的这些一并移除
-        void unfollowTargetEverywhere(conversation.conversationId);
       }
+      forgetRemovedConversations(conversations.map((conversation) => conversation.conversationId));
     }
     return result;
   });
