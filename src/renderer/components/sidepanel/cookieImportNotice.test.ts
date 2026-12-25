@@ -1,10 +1,9 @@
-import { getTranslation } from '@shared/i18n';
+import { translate } from '@shared/i18n';
 import type { BrowserCookieImportResult } from '@shared/types/browser';
 import { expect, it } from 'vitest';
 import { cookieImportNotice } from './cookieImportNotice';
 
-const zh = (key: string, params?: Record<string, string | number>) =>
-  getTranslation('zh', key, params);
+const zh = (key: string, params?: Record<string, string | number>) => translate('zh', key, params);
 const result = (over: Partial<BrowserCookieImportResult>): BrowserCookieImportResult => ({
   ok: true,
   imported: 0,

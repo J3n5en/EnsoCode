@@ -1,8 +1,4 @@
-import type {
-  BrowserCookieImportErrorCode,
-  BrowserTabState,
-  LocalBrowserCookieSource,
-} from '@shared/types/browser';
+import type { BrowserTabState, LocalBrowserCookieSource } from '@shared/types/browser';
 import { ArrowLeft, ArrowRight, Bug, Cookie, Globe, Hand, Moon, RotateCw } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
@@ -27,6 +23,7 @@ import {
   useBrowserAnnotateSession,
 } from './BrowserAnnotateOverlay';
 import { BrowserLiveView } from './BrowserLiveView';
+import { type CookieImportNotice, cookieImportNotice } from './cookieImportNotice';
 import { isCoveredBy, overlayBoxes } from './overlayCover';
 import { usePanelHotkeyTarget } from './panelVisibility';
 
@@ -54,31 +51,8 @@ function currentHttpHostname(url: string): string | null {
   }
 }
 
-export function cookieImportErrorText(
-  code: BrowserCookieImportErrorCode | undefined,
-  t: (key: string) => string
-): string {
-  switch (code) {
-    case 'keychain-denied':
-      return t('Keychain permission denied');
-    case 'keychain-unavailable':
-      return t('Could not find this browser’s key in the keychain');
-    case 'db-locked':
-      return t('Browser cookie database is locked');
-    case 'safari-unreadable':
-      return t('Could not read Safari cookies (Full Disk Access required)');
-    case 'decrypt-failed':
-      return t('Cookies were found but could not be decrypted');
-    case 'unsupported-os':
-      return t('Reading encrypted cookies is not supported on this system');
-    case 'browser-not-found':
-    case 'profile-not-found':
-    case 'unsupported-browser':
-      return t('This browser profile is no longer available');
-    default:
-      return t('Could not read the browser’s cookies');
-  }
-}
+/** 导入结果在面板里显示的时长 */
+const COOKIE_NOTICE_MS = 8_000;
 
 type Rect = { x: number; y: number; width: number; height: number; radius?: number };
 
@@ -171,6 +145,7 @@ function DesktopBrowserView({ conversationId, panelApi, active }: BrowserViewPro
   const [cookieMenuOpen, setCookieMenuOpen] = useState(false);
   const [cookieSources, setCookieSources] = useState<LocalBrowserCookieSource[] | null>(null);
   const [importingCookies, setImportingCookies] = useState(false);
+  const [cookieNotice, setCookieNotice] = useState<CookieImportNotice | null>(null);
   const [devtoolsRatio, setDevtoolsRatio] = useState(DEFAULT_DEVTOOLS_RATIO);
   const [stageSize, setStageSize] = useState({ width: 800, height: 600 });
   const hostRef = useRef<HTMLDivElement>(null);
@@ -347,6 +322,12 @@ function DesktopBrowserView({ conversationId, panelApi, active }: BrowserViewPro
     setError(result.ok ? null : (result.error ?? t('Navigation failed')));
   };
 
+  useEffect(() => {
+    if (!cookieNotice) return;
+    const timer = setTimeout(() => setCookieNotice(null), COOKIE_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [cookieNotice]);
+
   const toggleCookieMenu = async () => {
     if (cookieMenuOpen) {
       setCookieMenuOpen(false);
@@ -365,38 +346,15 @@ function DesktopBrowserView({ conversationId, panelApi, active }: BrowserViewPro
   const handleImportCookies = async (source: LocalBrowserCookieSource) => {
     if (!currentDomain || importingCookies) return;
     setImportingCookies(true);
+    setCookieNotice(null);
     setCookieMenuOpen(false);
     try {
       const result = await window.electronAPI.browser.importCookies({
         domain: currentDomain,
         sourceId: source.id,
       });
-      if (result.ok) {
-        if (result.imported > 0) {
-          addToast({
-            type: 'success',
-            title: t('Imported {{count}} cookies from {{browser}}', {
-              count: result.imported,
-              browser: result.browser,
-            }),
-          });
-          void window.electronAPI.browser.reload(tabId);
-        } else {
-          addToast({
-            type: 'info',
-            title: t('No cookies found for {{domain}} in {{browser}}', {
-              domain: result.domain,
-              browser: result.browser,
-            }),
-          });
-        }
-      } else {
-        addToast({
-          type: 'warning',
-          title: t('Cookie import failed'),
-          description: cookieImportErrorText(result.errorCode, t),
-        });
-      }
+      setCookieNotice(cookieImportNotice(result, t));
+      if (result.imported > 0) void window.electronAPI.browser.reload(tabId);
     } finally {
       setImportingCookies(false);
     }
@@ -594,6 +552,19 @@ function DesktopBrowserView({ conversationId, panelApi, active }: BrowserViewPro
         onClear={annotate.clearStagedChips}
         onAttach={annotate.attachStagedChips}
       />
+      {cookieNotice && (
+        <div
+          role="status"
+          className={cn(
+            'border-b px-3 py-1 text-xs',
+            cookieNotice.failed
+              ? 'bg-destructive/10 text-destructive'
+              : 'bg-muted/50 text-foreground'
+          )}
+        >
+          {cookieNotice.text}
+        </div>
+      )}
       {error && (
         <div className="border-b bg-destructive/10 px-3 py-1 text-xs text-destructive">{error}</div>
       )}

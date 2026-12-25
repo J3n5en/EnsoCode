@@ -5680,7 +5680,7 @@ export const zhTranslations: Record<string, string> = {
   'Loading browsers…': '正在扫描本机浏览器…',
   'Imported {{count}} cookies from {{browser}}': '已从 {{browser}} 导入 {{count}} 条 Cookie',
   'No cookies found for {{domain}} in {{browser}}': '在 {{browser}} 中未找到 {{domain}} 的 Cookie',
-  'Cookie import failed': 'Cookie 导入失败',
+  'Cookie import failed: {{reason}}': 'Cookie 导入失败：{{reason}}',
   'Keychain permission denied': '钥匙串权限被拒绝',
   'Browser cookie database is locked': '浏览器 Cookie 数据库被锁定',
   'Could not read Safari cookies (Full Disk Access required)':
