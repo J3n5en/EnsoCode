@@ -31,6 +31,7 @@ import type {
   RemoteScreenInputCommand,
   RemoteScreenInputResult,
   RemoteScreenQualityOptions,
+  RemoteScreenRestoreResult,
   RemoteScreenSignalToHost,
   RemoteScreenSimpleResult,
   RemoteScreenSourceList,
@@ -2671,7 +2672,7 @@ const electronAPI = {
       opts: RemoteScreenFitWindowOptions
     ): Promise<RemoteScreenFitWindowResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_FIT_WINDOW, sessionId, opts),
-    restoreWindows: (sessionId: string): Promise<RemoteScreenSimpleResult> =>
+    restoreWindows: (sessionId: string): Promise<RemoteScreenRestoreResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_RESTORE_WINDOWS, sessionId),
     listApps: (): Promise<RemoteScreenAppListResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_LIST_APPS),

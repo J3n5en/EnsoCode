@@ -1,6 +1,10 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { REMOTE_SCREEN_LIMITS, type SourceRect } from '@shared/computer/remoteScreen';
+import {
+  REMOTE_SCREEN_LIMITS,
+  type RemoteScreenWindowFailure,
+  type SourceRect,
+} from '@shared/computer/remoteScreen';
 
 export const MENU_BAR_TOP_MARGIN = 28;
 export const DEFAULT_MIN_WINDOW_WIDTH = 360;
@@ -19,6 +23,20 @@ const ZOOMABLE_DEV_APPS: ReadonlySet<string> = new Set([
   'cursor',
   'zed',
 ]);
+
+/** setWindowBounds 抛出它，失败原因才能一路带到手机上 */
+export class WindowBoundsError extends Error {
+  constructor(readonly reason: RemoteScreenWindowFailure) {
+    super(`Could not move the window: ${reason}`);
+  }
+}
+
+function failureOf(error: unknown): { error: string; reason?: RemoteScreenWindowFailure } {
+  return {
+    error: error instanceof Error ? error.message : String(error),
+    ...(error instanceof WindowBoundsError ? { reason: error.reason } : {}),
+  };
+}
 
 export interface ComputeFittedWindowRectInput {
   displayBounds: SourceRect;
@@ -134,11 +152,12 @@ export type WindowFitApplyResult =
   | {
       ok: false;
       error: string;
+      reason?: RemoteScreenWindowFailure;
     };
 
 export interface WindowFitRestoreSummary {
   restored: string[];
-  failed: Array<{ windowId: string; error: string }>;
+  failed: Array<{ windowId: string; error: string; reason?: RemoteScreenWindowFailure }>;
 }
 
 export interface WindowFitManagerDeps {
@@ -311,12 +330,12 @@ export function createWindowFitManager(deps: WindowFitManagerDeps): WindowFitMan
 
   const restoreEntry = async (entry: WindowFitLedgerEntry): Promise<void> => {
     const mod = zoomModifierForPlatform(platform);
-    const errors: string[] = [];
+    const errors: unknown[] = [];
     while (entry.zoomSteps > 0) {
       try {
         await deps.sendZoomChord(entry, [mod, '-']);
       } catch (error) {
-        errors.push(error instanceof Error ? error.message : String(error));
+        errors.push(error);
         break;
       }
       // 每还原一步就记账：中途退出或失败后再恢复，不会多缩小
@@ -326,11 +345,13 @@ export function createWindowFitManager(deps: WindowFitManagerDeps): WindowFitMan
     try {
       await deps.setWindowBounds(entry, entry.originalRect);
     } catch (error) {
-      errors.push(error instanceof Error ? error.message : String(error));
+      errors.push(error);
     }
-    if (errors.length > 0) {
-      throw new Error(errors.join('; '));
-    }
+    if (errors.length === 0) return;
+    throw (
+      errors.find((error) => error instanceof WindowBoundsError) ??
+      new Error(errors.map((error) => failureOf(error).error).join('; '))
+    );
   };
 
   const isWindowGone = async (entry: WindowFitLedgerEntry): Promise<boolean> => {
@@ -354,10 +375,7 @@ export function createWindowFitManager(deps: WindowFitManagerDeps): WindowFitMan
         restored.push(id);
       } catch (error) {
         if (await isWindowGone(entry)) entries.delete(id);
-        failed.push({
-          windowId: id,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        failed.push({ windowId: id, ...failureOf(error) });
       }
     }
     if (restored.length > 0 || failed.length > 0) await persistEntries();
@@ -408,10 +426,7 @@ export function createWindowFitManager(deps: WindowFitManagerDeps): WindowFitMan
         entries.delete(win.windowId);
         await persistEntries();
       }
-      return {
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      };
+      return { ok: false, ...failureOf(error) };
     }
 
     const mod = zoomModifierForPlatform(platform);

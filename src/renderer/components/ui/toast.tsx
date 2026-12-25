@@ -71,10 +71,10 @@ function Toasts({ position = 'bottom-right' }: { position: ToastPosition }) {
           'fixed z-[9999] mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-[480px] [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]',
           // 垂直定位
           'data-[position*=top]:top-(--toast-inset)',
-          'data-[position*=bottom]:bottom-(--toast-inset)',
+          'data-[position*=bottom]:bottom-[calc(var(--toast-inset)+var(--toast-clear-bottom,0px))]',
           // 水平定位
           'data-[position*=left]:left-(--toast-inset)',
-          'data-[position*=right]:right-(--toast-inset)',
+          'data-[position*=right]:right-[calc(var(--toast-inset)+var(--toast-clear-right,0px))]',
           'data-[position*=center]:-translate-x-1/2 data-[position*=center]:left-1/2'
         )}
         data-position={position}

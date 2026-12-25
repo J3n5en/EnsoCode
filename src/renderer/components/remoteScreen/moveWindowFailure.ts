@@ -22,8 +22,9 @@ export function moveWindowFailureText(
       return t('This window is in full screen. Exit full screen, then move it.');
     case 'minimized':
       return t('This window is minimized. Open it from the Dock, then move it.');
-    case 'fixed-position':
     case 'fixed-size':
+      return t('This window has a fixed size, so it cannot be fitted to the screen.');
+    case 'fixed-position':
     case 'refused':
       return t('This app did not let the window be moved. It is still where it was.');
     case 'unresponsive':

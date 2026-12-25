@@ -195,7 +195,7 @@ export type RemoteScreenFitWindowResult =
       zoomSteps: number;
       restoredPrevious?: boolean;
     }
-  | { ok: false; error: string };
+  | { ok: false; error: string; reason?: RemoteScreenWindowFailure };
 
 export type RemoteScreenAppListResult =
   | { ok: true; apps: RemoteScreenAppEntry[] }
@@ -215,6 +215,11 @@ export type RemoteScreenWindowFailure =
   | 'unresponsive'
   | 'protected'
   | 'no-virtual-display';
+
+export type RemoteScreenRestoreResult =
+  /** incomplete：眼前的窗口已复原，但之前适配过的别的窗口没有 */
+  | { ok: true; incomplete?: RemoteScreenWindowFailure }
+  | { ok: false; error: string; reason?: RemoteScreenWindowFailure };
 
 export type RemoteScreenSimpleResult =
   | { ok: true }

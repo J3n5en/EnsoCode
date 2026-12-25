@@ -16,6 +16,7 @@ import {
   type RemoteScreenInputCommand,
   type RemoteScreenInputResult,
   type RemoteScreenQualityOptions,
+  type RemoteScreenRestoreResult,
   type RemoteScreenSignalToHost,
   type RemoteScreenSimpleResult,
   type RemoteScreenSource,
@@ -53,6 +54,7 @@ import type {
 import {
   createFileLedgerStore,
   createWindowFitManager,
+  WindowBoundsError,
   type WindowFitManager,
   type WindowFitRestoreSummary,
   type WindowFitTargetIdentity,
@@ -589,7 +591,7 @@ export class RemoteScreenController {
         const placed = await placeWindow(this.deps.getBackend(), target.windowId, rect, {
           requireResize: true,
         });
-        if (!placed.ok) throw new Error(`Could not move the window: ${placed.reason}`);
+        if (!placed.ok) throw new WindowBoundsError(placed.reason);
       },
       sendZoomChord: (target, keys) => this.sendZoomChord(target, keys),
       now: this.now,
@@ -713,13 +715,17 @@ export class RemoteScreenController {
       .catch(() => [] as ComputerWindowInfo[]);
     const win = windows.find((item) => item.id === rawId);
     if (!win || win.width <= 0 || win.height <= 0) {
-      return { ok: false, error: `Window '${opts.sourceId}' not found.` };
+      return { ok: false, error: `Window '${opts.sourceId}' not found.`, reason: 'closed' };
     }
 
     try {
       await this.assertWindowMutationAllowed(win);
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) };
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : String(error),
+        reason: 'protected',
+      };
     }
 
     const displayBounds = await this.resolveDisplayBoundsForWindow(win);
@@ -751,9 +757,7 @@ export class RemoteScreenController {
       error: error instanceof Error ? error.message : String(error),
     }));
 
-    if (!result.ok) {
-      return { ok: false, error: result.error };
-    }
+    if (!result.ok) return result;
     if (this.active !== session) {
       return { ok: false, error: 'Session closed during window fit.' };
     }
@@ -780,11 +784,11 @@ export class RemoteScreenController {
     };
   }
 
-  restoreWindows(viewerId: number, sessionId: string): Promise<RemoteScreenSimpleResult> {
+  restoreWindows(viewerId: number, sessionId: string): Promise<RemoteScreenRestoreResult> {
     return this.changeCapture(viewerId, sessionId, (session) => this.applyRestore(session));
   }
 
-  private async applyRestore(session: ActiveSession): Promise<RemoteScreenSimpleResult> {
+  private async applyRestore(session: ActiveSession): Promise<RemoteScreenRestoreResult> {
     this.resetIdleTimer(session);
 
     const summary = await this.getWindowFitManager().restoreAll();
@@ -792,10 +796,20 @@ export class RemoteScreenController {
       session.rectUpdatedAt = 0;
       session.source = { ...session.source, ...(await this.refreshSourceRect(session)) };
     }
-    if (summary.failed.length > 0 && summary.restored.length === 0) {
-      return { ok: false, error: summary.failed.map((item) => item.error).join('; ') };
+    const [failure] = summary.failed;
+    if (!failure) return { ok: true };
+    const shownFailed = summary.failed.some(
+      (item) => `window:${item.windowId}` === session.source.id
+    );
+    if (summary.restored.length > 0 && !shownFailed) {
+      return { ok: true, incomplete: failure.reason ?? 'failed' };
     }
-    return { ok: true };
+    const reason = summary.failed.find((item) => item.reason)?.reason;
+    return {
+      ok: false,
+      error: summary.failed.map((item) => item.error).join('; '),
+      ...(reason ? { reason } : {}),
+    };
   }
 
   async listApps(_viewerId: number): Promise<RemoteScreenAppListResult> {
@@ -1321,7 +1335,7 @@ export class RemoteScreenController {
     // 虚拟屏账本要记真正的原位，不能记成适配后的样子
     if (this.windowFitManager?.getFittedEntry(rawWinId)) {
       const restored = await this.restoreWindows(viewerId, sessionId);
-      if (!restored.ok) return restored;
+      if (!restored.ok && this.windowFitManager.getFittedEntry(rawWinId)) return restored;
     }
     const moved = await vd.moveWindowToVirtual(rawWinId);
     return moved;

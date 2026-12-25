@@ -5548,6 +5548,9 @@ export const zhTranslations: Record<string, string> = {
   'Toggle virtual keyboard': '切换虚拟键盘',
   'Minimize to floating preview': '缩小为悬浮小窗',
   'Scroll strip': '滚动条',
+  'Hide toolbars': '收起工具栏',
+  'Show toolbars': '展开工具栏',
+  'Show toolbars (drag to move)': '展开工具栏（可拖动）',
   'Connecting to desktop screen…': '正在连接桌面屏幕…',
   'Remote screen control is off': '远程屏幕控制未开启',
   'Enable "Allow remote screen control" in Settings → Devices on the desktop app first.':
@@ -5621,6 +5624,8 @@ export const zhTranslations: Record<string, string> = {
     '这个窗口正在全屏。请先退出全屏再移动。',
   'This window is minimized. Open it from the Dock, then move it.':
     '这个窗口已最小化。请先从程序坞打开它再移动。',
+  'This window has a fixed size, so it cannot be fitted to the screen.':
+    '这个窗口的大小是固定的，没法适配屏幕。',
   'This app did not let the window be moved. It is still where it was.':
     '这个应用不允许移动窗口，窗口仍在原来的位置。',
   'The app is not responding. Wait a moment and retry.': '应用没有响应。请稍等片刻再试。',
