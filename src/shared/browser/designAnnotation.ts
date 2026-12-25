@@ -3016,7 +3016,7 @@ function formatStagedChipBlock(chip: StagedInspectElementChip): string {
       pageUrl: chip.pageUrl || undefined,
     }).trim();
     if (!chip.note) return base;
-    return base.replace(/\n```$/, `\nnote: ${chip.note}\n\`\`\``);
+    return base.replace(/\n```$/, () => `\nnote: ${chip.note}\n\`\`\``);
   }
   const lines: string[] = [BROWSER_ELEMENT_HEADER, ''];
   appendBrowserContextLines(lines, {

@@ -51,6 +51,8 @@ export const TOOL_LABEL_KEYS: Partial<Record<string, string>> = {
   web_search: 'Web search',
   web_fetch: 'Web fetch',
   todo: 'Todos',
+  plan_graph: 'Plan graph',
+  distill_asset: 'Distill asset',
 };
 
 export function toolLabel(name: string, t: TFunction): string {
