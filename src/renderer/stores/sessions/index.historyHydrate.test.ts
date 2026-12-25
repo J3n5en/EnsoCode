@@ -1141,4 +1141,94 @@ describe('parent history tail hydrate', () => {
       expect(state.browseB).toBe(bBefore);
     });
   });
+
+  it('冷会话在 historyLoadAttempted 后收到 message-upsert，清除标记以便切回时重拉历史', () => {
+    sessionsModule.useSessionsStore.setState((state) => ({
+      conversations: {
+        ...state.conversations,
+        coldEmpty: {
+          ...state.conversations.parent,
+          id: 'coldEmpty',
+          parentId: undefined,
+          activeTabId: undefined,
+          started: true,
+          spawning: false,
+          status: 'running',
+          generation: 'g1',
+          lastSeq: 0,
+          sessionFile: '/tmp/coldEmpty.jsonl',
+          messages: [],
+          customEntries: [],
+          historyLoadAttempted: true,
+        },
+      },
+      order: ['parent', 'coldEmpty'],
+      activeId: 'parent',
+    }));
+
+    onAgentEvent?.({
+      type: 'message-upsert',
+      identity: { sessionId: 'coldEmpty', generation: 'g1' },
+      seq: 2,
+      index: 0,
+      message: {
+        role: 'user',
+        content: [{ type: 'text', text: '后台产生的新消息' }],
+        timestamp: 99_000,
+      },
+    });
+
+    const cold = sessionsModule.useSessionsStore.getState().conversations.coldEmpty;
+    expect(cold.messages).toEqual([]);
+    expect(cold.historyLoadAttempted).toBeUndefined();
+    readParentHistoryTail.mockClear();
+    sessionsModule.useSessionsStore.getState().selectConversation('coldEmpty');
+    expect(readParentHistoryTail).toHaveBeenCalledWith('coldEmpty');
+  });
+
+  it.each([
+    ['parent-ready', { type: 'parent-ready' as const, model: { providerId: 'p', modelId: 'm' } }],
+    [
+      'session-rotated',
+      { type: 'session-rotated' as const, previousSessionFile: '/tmp/old.jsonl', at: 10 },
+    ],
+  ])('读空过的会话经 %s 换了文件后，切回时读新文件；文件没变则不重读', (_name, event) => {
+    const seed = (id: string) =>
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          [id]: {
+            ...state.conversations.parent,
+            id,
+            started: true,
+            spawning: false,
+            status: 'idle',
+            generation: 'g1',
+            lastSeq: 0,
+            sessionFile: '/tmp/old.jsonl',
+            messages: [],
+            customEntries: [],
+            historyLoadAttempted: true,
+          },
+        },
+        order: ['parent', id],
+        activeId: 'parent',
+      }));
+    const attempted = (id: string) =>
+      sessionsModule.useSessionsStore.getState().conversations[id].historyLoadAttempted;
+    for (const [id, sessionFile] of [
+      ['moved', '/tmp/new.jsonl'],
+      ['same', '/tmp/old.jsonl'],
+    ]) {
+      seed(id);
+      onAgentEvent?.({
+        ...event,
+        identity: { sessionId: id, generation: 'g1' },
+        seq: 1,
+        sessionFile,
+      });
+    }
+    expect(attempted('moved')).toBeUndefined();
+    expect(attempted('same')).toBe(true);
+  });
 });

@@ -320,4 +320,43 @@ describe('会话补丁确认号与水合缓存', () => {
     expect(next).toBe(state);
     expect(mod.conversationsAppliedSeq()).toBe(9);
   });
+
+  it('远端补丁推进空正文会话的活跃时间或 sessionFile 时清除旧的 historyLoadAttempted', () => {
+    const state = {
+      conversations: {
+        a: {
+          ...row('a'),
+          messages: [],
+          sessionFile: '/tmp/a.jsonl',
+          lastActiveAt: 100,
+          historyLoadAttempted: true,
+        },
+      },
+      order: ['a'],
+      activeId: null,
+    };
+    const next = applyConversationsPatchToState(state, {
+      upserts: { a: { set: { lastActiveAt: 200 }, unset: [] } },
+      removes: [],
+    });
+    expect(next.conversations.a.historyLoadAttempted).toBeUndefined();
+  });
+
+  it.each([
+    ['回退进行中（正文刚被清空，靠标记挡住重读）', { rewinding: true }, { lastActiveAt: 200 }],
+    ['补丁没有带来新内容', {}, { title: '改个名' }],
+  ])('%s：保留 historyLoadAttempted', (_name, extra, set) => {
+    const state = {
+      conversations: {
+        a: { ...row('a'), messages: [], lastActiveAt: 100, historyLoadAttempted: true, ...extra },
+      },
+      order: ['a'],
+      activeId: null,
+    };
+    const next = applyConversationsPatchToState(state, {
+      upserts: { a: { set, unset: [] } },
+      removes: [],
+    });
+    expect(next.conversations.a.historyLoadAttempted).toBe(true);
+  });
 });
