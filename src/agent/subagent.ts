@@ -1,4 +1,10 @@
+import { execFile } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { AgentSession, ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { gitCommand } from '@shared/gitExecutable';
 import { toolParameters } from '@shared/tools/portableSchema';
 import type {
   AgentControlToolRequest,
@@ -16,6 +22,52 @@ import {
 } from '@shared/types/agent';
 import { type BlockingWait, detachedWaitNote } from './backgroundTasks';
 import { CHILD_THINKING_LEVELS, resolveChildThinkingInput } from './childReasoning';
+import type { WorkspaceClaims } from './workspaceClaims';
+
+export const SUBAGENT_ISOLATION_MODES = ['worktree'] as const;
+export type SubagentIsolationMode = (typeof SUBAGENT_ISOLATION_MODES)[number];
+
+export interface SubagentWorktreeHandle {
+  repoPath: string;
+  path: string;
+  branch: string;
+  baseBranch: string | null;
+  baseCommit: string;
+}
+
+export interface SubagentWorktreeReport {
+  path: string;
+  branch: string;
+  baseBranch: string | null;
+  baseCommit: string;
+  cleanupGuidance: string;
+}
+
+export interface SubagentInvokeOptions {
+  /** 隔离 worktree 的工作目录覆盖 */
+  cwd?: string;
+  /** 本次 spawn 创建的隔离 worktree 元信息 */
+  worktree?: SubagentWorktreeHandle;
+}
+
+export interface SubagentWorktreeIsolation {
+  /** 当前工作区路径（请求 isolation:"worktree" 时必须是 git 仓库） */
+  cwd: string;
+  /** 隔离 worktree 的托管根目录；缺省落在临时目录下独立目录 */
+  worktreeRoot?: string;
+  /** 可选自定义 worktree 工厂（默认走内置纯 git worktree 辅助函数） */
+  createWorktree?: (options: {
+    repoPath: string;
+    label: string;
+    worktreeRoot?: string;
+  }) => Promise<SubagentWorktreeHandle>;
+  /** 仅在 spawn 失败且 worktree 无任何提交/改动时执行的安全回滚 */
+  cleanupUntouchedWorktree?: (handle: SubagentWorktreeHandle) => Promise<void>;
+  /** 可选工作区写边界协调器：登记隔离 worktree 边界并在 dismiss 时释放 */
+  workspaceClaims?: WorkspaceClaims;
+  /** 父会话的 claim owner id */
+  parentOwnerId?: string;
+}
 
 export interface UnifiedSubagentDeps {
   agentTypes: AgentTypeSpawnConfig[];
@@ -23,10 +75,146 @@ export interface UnifiedSubagentDeps {
   invoke(
     request: AgentControlToolRequest,
     signal?: AbortSignal,
-    detach?: AbortSignal
+    detach?: AbortSignal,
+    options?: SubagentInvokeOptions
   ): Promise<AgentControlToolResponse>;
   /** 登记阻塞等待，供插话 / 用户「不等了」提前结束 */
   trackWait?(toolCallId: string): BlockingWait;
+  /** 可选工作区隔离配置：启用 spawn isolation:"worktree" */
+  worktreeIsolation?: SubagentWorktreeIsolation;
+}
+
+function runGit(cwd: string, args: string[]): Promise<string> {
+  return new Promise((resolve, reject) => {
+    execFile(gitCommand(), args, { cwd, encoding: 'utf8' }, (error, stdout, stderr) => {
+      if (!error) resolve(stdout.trim());
+      else reject(new Error(`git ${args[0]} failed: ${stderr.trim() || error.message}`));
+    });
+  });
+}
+
+function slugifyWorktreeLabel(label: string): string {
+  const slug = label
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 24)
+    .replace(/-+$/, '');
+  return slug || 'task';
+}
+
+/** 为子代理在 git 仓库中创建隔离 worktree 与独立分支，不触碰主工作树 */
+export async function createSubagentWorktree(options: {
+  repoPath: string;
+  label: string;
+  worktreeRoot?: string;
+}): Promise<SubagentWorktreeHandle> {
+  let repoPath: string;
+  try {
+    repoPath = await runGit(options.repoPath, ['rev-parse', '--show-toplevel']);
+  } catch {
+    throw new Error(`not a git repository: ${options.repoPath}`);
+  }
+  let baseCommit: string;
+  try {
+    baseCommit = await runGit(repoPath, ['rev-parse', 'HEAD^{commit}']);
+  } catch {
+    throw new Error('repository has no commits; create an initial commit first');
+  }
+  const baseBranch = (await runGit(repoPath, ['branch', '--show-current']).catch(() => '')) || null;
+  const slug = slugifyWorktreeLabel(options.label);
+  const root = options.worktreeRoot ?? join(tmpdir(), 'enso-subagent-worktrees');
+  await mkdir(root, { recursive: true });
+
+  let branch = '';
+  let worktreePath = '';
+  for (let attempt = 0; attempt < 8; attempt++) {
+    const token = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}${attempt ? `-${attempt}` : ''}`;
+    const candidateBranch = `enso/subagent-${slug}-${token}`;
+    const candidatePath = join(root, `${slug}-${token}`);
+    const existsBranch = Boolean(await runGit(repoPath, ['branch', '--list', candidateBranch]));
+    if (!existsBranch && !existsSync(candidatePath)) {
+      branch = candidateBranch;
+      worktreePath = candidatePath;
+      break;
+    }
+  }
+  if (!branch || !worktreePath) {
+    throw new Error('failed to allocate a unique worktree branch and directory');
+  }
+  await runGit(repoPath, ['worktree', 'add', '-b', branch, worktreePath, baseCommit]);
+  return {
+    repoPath,
+    path: worktreePath,
+    branch,
+    baseBranch,
+    baseCommit,
+  };
+}
+
+/** 仅当 worktree 完全干净且没有任何新提交时才清理，绝不自动销毁未合并提交或改动 */
+export async function removeSubagentWorktreeIfUntouched(
+  handle: SubagentWorktreeHandle
+): Promise<boolean> {
+  if (!existsSync(handle.path)) return false;
+  try {
+    const porcelain = await runGit(handle.path, ['status', '--porcelain']);
+    if (porcelain.length > 0) return false;
+    const head = await runGit(handle.path, ['rev-parse', 'HEAD']);
+    if (head !== handle.baseCommit) return false;
+    try {
+      await runGit(handle.repoPath, ['worktree', 'remove', handle.path]);
+    } catch {
+      await rm(handle.path, { recursive: true, force: true });
+      await runGit(handle.repoPath, ['worktree', 'prune']).catch(() => undefined);
+    }
+    await runGit(handle.repoPath, ['branch', '-D', handle.branch]).catch(() => undefined);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function formatSubagentWorktreeReport(
+  handle: SubagentWorktreeHandle
+): SubagentWorktreeReport {
+  const baseLabel = handle.baseBranch ?? handle.baseCommit.slice(0, 8);
+  return {
+    path: handle.path,
+    branch: handle.branch,
+    baseBranch: handle.baseBranch,
+    baseCommit: handle.baseCommit,
+    cleanupGuidance:
+      `Isolated worktree retained at "${handle.path}" on branch "${handle.branch}" (base: ${baseLabel}). ` +
+      `Unmerged commits are never auto-deleted. Inspect with \`git -C "${handle.path}" status\` and ` +
+      `\`git -C "${handle.path}" log ${baseLabel}..HEAD\`, then merge or cherry-pick before removing with ` +
+      `\`git worktree remove "${handle.path}"\`.`,
+  };
+}
+
+export function buildIsolatedWorktreePrompt(
+  prompt: string,
+  handle: SubagentWorktreeHandle
+): string {
+  return (
+    `[Isolated Git Worktree]\n` +
+    `Working directory: ${handle.path}\n` +
+    `Branch: ${handle.branch}\n` +
+    `Base: ${handle.baseBranch ?? handle.baseCommit}\n` +
+    `Do all file reads, edits, builds, and git commands strictly inside "${handle.path}". ` +
+    `Never modify files in the main repository ("${handle.repoPath}"). ` +
+    `Keep your changes on branch "${handle.branch}" so the caller can review and merge them safely.\n\n` +
+    prompt
+  );
+}
+
+function appendWorktreeSummary(text: string, report: SubagentWorktreeReport): string {
+  if (text.includes(report.branch) && text.includes(report.path)) return text;
+  const summary =
+    `Isolated worktree: ${report.path}\n` +
+    `Branch: ${report.branch}\n` +
+    `${report.cleanupGuidance}`;
+  return text.trim() ? `${text}\n\n---\n${summary}` : summary;
 }
 
 const WAIT_TIMEOUT_NOTE =
@@ -113,7 +301,7 @@ const REQUIRED_FIELDS: Partial<Record<string, string[]>> = {
 
 const SCHEMA_GATE_HINT = 'schema: object, gate: {commandRef: string}';
 const FIELD_HINTS: Partial<Record<string, string>> = {
-  spawn: `mode: task|coworker, name: non-empty string, seed_context: ${SUBAGENT_SEED_CONTEXTS.join('|')}, wait: boolean, ${SCHEMA_GATE_HINT}`,
+  spawn: `mode: task|coworker, name: non-empty string, seed_context: ${SUBAGENT_SEED_CONTEXTS.join('|')}, isolation: ${SUBAGENT_ISOLATION_MODES.join('|')}, wait: boolean, ${SCHEMA_GATE_HINT}`,
   send: `delivery: auto|steer|next, expectedRunId: non-empty string, wait: boolean, ${SCHEMA_GATE_HINT}`,
   wait: `until: all|any, timeoutMs: integer 0-${AGENT_WAIT_MAX_MS}`,
   list: 'status: creating|ready|active|parked|closed, cursor: non-empty string, limit: integer 1-100',
@@ -128,6 +316,9 @@ function describeInvalidSubagentParams(params: Record<string, unknown>): string 
   const op = operation as string;
   if (op !== 'spawn' && params.seed_context !== undefined) {
     return 'seed_context is only supported for operation:"spawn"';
+  }
+  if (op !== 'spawn' && params.isolation !== undefined) {
+    return 'isolation is only supported for operation:"spawn"';
   }
   const blank = (value: unknown) => typeof value !== 'string' || !value.trim();
   const missing = (REQUIRED_FIELDS[op] ?? []).filter((key) => blank(params[key]));
@@ -150,9 +341,17 @@ export function createUnifiedSubagentTool(deps: UnifiedSubagentDeps): ToolDefini
   const modelNames = deps.models.map((model) => model.name);
   const modelNotes = describeSubagentModels(deps.models);
   const typeNames = deps.agentTypes.map((agentType) => agentType.name);
+  const worktreeByAgentId = new Map<string, SubagentWorktreeHandle>();
+  const worktreeByRunId = new Map<string, SubagentWorktreeHandle>();
   const normalize = (params: Record<string, unknown>): AgentControlToolRequest | null => {
     const operation = params.operation;
     if (operation === 'spawn') {
+      if (
+        params.isolation !== undefined &&
+        !SUBAGENT_ISOLATION_MODES.includes(params.isolation as SubagentIsolationMode)
+      ) {
+        return null;
+      }
       const agentTypeName = typeof params.agent_type === 'string' ? params.agent_type : undefined;
       const agentType = agentTypeName
         ? deps.agentTypes.find((candidate) => candidate.name === agentTypeName)
@@ -213,7 +412,7 @@ export function createUnifiedSubagentTool(deps: UnifiedSubagentDeps): ToolDefini
       };
       return parseAgentControlToolRequest(candidate);
     }
-    if (params.seed_context !== undefined) {
+    if (params.seed_context !== undefined || params.isolation !== undefined) {
       return null;
     }
     if (operation === 'send') {
@@ -282,6 +481,7 @@ export function createUnifiedSubagentTool(deps: UnifiedSubagentDeps): ToolDefini
       'Default to doing the work yourself in this thread: a few reads, one search, a short edit, or a single check is faster inline than delegating. Do not fan out several subagents for one small task, do not spawn a subagent to review or re-check work you can verify yourself, and keep the count low — one well-briefed subagent beats several thin ones. When independent subagents should run in parallel, spawn them all in the same message.',
       'Brief a subagent like a smart colleague who just walked into the room: it has not seen this conversation. State the goal and why, what you already learned or ruled out, and the expected answer shape and length (e.g. "report in under 200 words").',
       'On spawn, seed_context controls parent context handoff (default "none"): use "prior_reads" when delegating implementation or targeted review after you already read the relevant files; use "fork_compact" to carry multi-turn decisions across models; use "fork" to hand over this conversation verbatim (same model/thinking only); keep "none" for independent or blind review.',
+      'On spawn, pass isolation:"worktree" when delegating code changes that should stay isolated from the main working tree: a dedicated git worktree and branch are created, the subagent runs inside that worktree, and receipts/completion reports include the branch name, worktree path, and safe cleanup guidance (unmerged commits are never auto-deleted).',
       'Subagents run in the background and you are notified automatically with a result summary when a Run finishes. Do not wait (wait operation or wait:true) unless your very next step cannot proceed without that result; keep working or reply to the user meanwhile. Do not sleep, poll, or call report/wait on a running Run just to check progress.',
       "Don't race: after launching a background Run you know nothing about its results. Never fabricate or predict them in any form — not as prose, summary, or structured output. The completion notification arrives in a later turn; it is never something you write yourself. If the user asks before it lands, say the subagent is still running — give status, not a guess.",
       'The user may not see the subagent result in full — relay what matters in your own reply.',
@@ -348,6 +548,12 @@ export function createUnifiedSubagentTool(deps: UnifiedSubagentDeps): ToolDefini
           description:
             'Parent context for first turn (spawn only, default "none"): "prior_reads" = fresh file slices you read + recent user constraints/images; "fork_compact" = that + cross-model recap of recent turns; "fork" = this conversation verbatim (same model/thinking only).',
         },
+        isolation: {
+          type: 'string',
+          enum: [...SUBAGENT_ISOLATION_MODES],
+          description:
+            'Optional workspace isolation (spawn only): "worktree" creates an isolated git worktree and branch for this subagent so its edits do not collide with the main working tree.',
+        },
         wait: { type: 'boolean', description: 'Default false. Only wait for this tool call.' },
         schema: { type: 'object' },
         gate: {
@@ -395,27 +601,94 @@ export function createUnifiedSubagentTool(deps: UnifiedSubagentDeps): ToolDefini
         request.operation === 'spawn' && request.model && typeof input.model !== 'string'
           ? request.model
           : undefined;
+      const wantsWorktree = request.operation === 'spawn' && input.isolation === 'worktree';
+      let isolatedWorktree: SubagentWorktreeHandle | undefined;
+      let effectiveRequest = request;
+      if (wantsWorktree) {
+        const isolationConfig = deps.worktreeIsolation;
+        if (!isolationConfig) {
+          throw new Error('isolation:"worktree" requires a configured local git workspace');
+        }
+        const create = isolationConfig.createWorktree ?? createSubagentWorktree;
+        isolatedWorktree = await create({
+          repoPath: isolationConfig.cwd,
+          label: request.name ?? request.description,
+          worktreeRoot: isolationConfig.worktreeRoot,
+        });
+        effectiveRequest = {
+          ...request,
+          prompt: buildIsolatedWorktreePrompt(request.prompt, isolatedWorktree),
+        };
+      }
       const waits =
-        request.operation === 'wait' ||
-        ((request.operation === 'spawn' || request.operation === 'send') && request.wait);
+        effectiveRequest.operation === 'wait' ||
+        ((effectiveRequest.operation === 'spawn' || effectiveRequest.operation === 'send') &&
+          effectiveRequest.wait);
       const blocking = waits ? deps.trackWait?.(toolCallId) : undefined;
       // spawn/send 被 abort 时 invoker 只让 Main 打断附带的等待，仍等权威 receipt，不丢 agentId/runId
       let response: AgentControlToolResponse;
       try {
-        response = blocking
-          ? await deps.invoke(request, signal, blocking.signal)
-          : await deps.invoke(request, signal);
+        response = isolatedWorktree
+          ? await deps.invoke(effectiveRequest, signal, blocking?.signal, {
+              cwd: isolatedWorktree.path,
+              worktree: isolatedWorktree,
+            })
+          : blocking
+            ? await deps.invoke(effectiveRequest, signal, blocking.signal)
+            : await deps.invoke(effectiveRequest, signal);
+      } catch (error) {
+        if (isolatedWorktree) {
+          const cleanup =
+            deps.worktreeIsolation?.cleanupUntouchedWorktree ?? removeSubagentWorktreeIfUntouched;
+          await cleanup(isolatedWorktree).catch(() => undefined);
+        }
+        throw error;
       } finally {
         blocking?.untrack();
       }
-      if (!response.ok) throw new Error(`${response.code}: ${response.error}`);
+      if (!response.ok) {
+        if (isolatedWorktree) {
+          const cleanup =
+            deps.worktreeIsolation?.cleanupUntouchedWorktree ?? removeSubagentWorktreeIfUntouched;
+          await cleanup(isolatedWorktree).catch(() => undefined);
+        }
+        throw new Error(`${response.code}: ${response.error}`);
+      }
+      const valueRecord =
+        response.value && typeof response.value === 'object' && !Array.isArray(response.value)
+          ? (response.value as Record<string, unknown>)
+          : undefined;
+      if (isolatedWorktree) {
+        const agentId = typeof valueRecord?.agentId === 'string' ? valueRecord.agentId : undefined;
+        const runId = typeof valueRecord?.runId === 'string' ? valueRecord.runId : undefined;
+        if (agentId) worktreeByAgentId.set(agentId, isolatedWorktree);
+        if (runId) worktreeByRunId.set(runId, isolatedWorktree);
+        const ownerId = agentId ?? runId ?? `subagent-wt-${toolCallId}`;
+        deps.worktreeIsolation?.workspaceClaims?.registerIsolatedWorktree({
+          id: ownerId,
+          label:
+            effectiveRequest.operation === 'spawn'
+              ? (effectiveRequest.name ?? effectiveRequest.description)
+              : ownerId,
+          ancestors: deps.worktreeIsolation.parentOwnerId
+            ? [deps.worktreeIsolation.parentOwnerId]
+            : [],
+          workspaceRoot: isolatedWorktree.path,
+        });
+      } else if (effectiveRequest.operation === 'send') {
+        const tracked = worktreeByAgentId.get(effectiveRequest.agentId);
+        const runId = typeof valueRecord?.runId === 'string' ? valueRecord.runId : undefined;
+        if (tracked && runId) worktreeByRunId.set(runId, tracked);
+      } else if (effectiveRequest.operation === 'dismiss') {
+        deps.worktreeIsolation?.workspaceClaims?.forget(effectiveRequest.agentId);
+      }
       const receipt = waits ? waitReceiptOf(response.value) : undefined;
       const detachedBy = blocking?.reason();
       const background =
         !waits &&
-        (request.operation === 'spawn' ||
-          request.operation === 'send' ||
-          request.operation === 'resume') &&
+        (effectiveRequest.operation === 'spawn' ||
+          effectiveRequest.operation === 'send' ||
+          effectiveRequest.operation === 'resume') &&
         (response.value as { status?: unknown } | undefined)?.status !== undefined;
       const note =
         receipt?.interrupted && detachedBy
@@ -428,10 +701,49 @@ export function createUnifiedSubagentTool(deps: UnifiedSubagentDeps): ToolDefini
       const modelNote = defaultedModel
         ? `No model was given; used ${defaultedModel}, the first configured subagent model. Pass model to choose another.`
         : undefined;
+      let worktreeExtras: Record<string, unknown> | undefined;
+      if (isolatedWorktree) {
+        const worktreeReport = formatSubagentWorktreeReport(isolatedWorktree);
+        worktreeExtras = {
+          worktree: worktreeReport,
+          ...(typeof valueRecord?.text === 'string'
+            ? { text: appendWorktreeSummary(valueRecord.text, worktreeReport) }
+            : {}),
+        };
+      } else if (effectiveRequest.operation === 'report') {
+        const tracked = worktreeByRunId.get(effectiveRequest.runId);
+        if (tracked) {
+          const worktreeReport = formatSubagentWorktreeReport(tracked);
+          worktreeExtras = {
+            worktree: worktreeReport,
+            ...(typeof valueRecord?.text === 'string'
+              ? { text: appendWorktreeSummary(valueRecord.text, worktreeReport) }
+              : {}),
+          };
+        }
+      } else if (effectiveRequest.operation === 'wait') {
+        const trackedEntries = effectiveRequest.runIds
+          .map((runId) => {
+            const tracked = worktreeByRunId.get(runId);
+            return tracked ? ([runId, formatSubagentWorktreeReport(tracked)] as const) : null;
+          })
+          .filter((entry): entry is readonly [string, SubagentWorktreeReport] => entry !== null);
+        if (trackedEntries.length === 1 && effectiveRequest.runIds.length === 1) {
+          worktreeExtras = { worktree: trackedEntries[0][1] };
+        } else if (trackedEntries.length > 0) {
+          worktreeExtras = { worktrees: Object.fromEntries(trackedEntries) };
+        }
+      } else if (effectiveRequest.operation === 'dismiss') {
+        const tracked = worktreeByAgentId.get(effectiveRequest.agentId);
+        if (tracked) {
+          worktreeExtras = { worktree: formatSubagentWorktreeReport(tracked) };
+        }
+      }
       const value =
-        (note || modelNote) && response.value && typeof response.value === 'object'
+        (note || modelNote || worktreeExtras) && valueRecord
           ? {
-              ...(response.value as Record<string, unknown>),
+              ...valueRecord,
+              ...(worktreeExtras ?? {}),
               ...(note ? { note } : {}),
               ...(modelNote ? { modelNote } : {}),
             }

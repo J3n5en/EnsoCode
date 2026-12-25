@@ -24,12 +24,18 @@ export function normalizeDelegationParams(raw: unknown): unknown {
     'keep',
     'waitFor',
     'note',
+    'isolation',
   ])
     if (params[key] === null) delete params[key];
   if (typeof params.note === 'string') {
     const note = params.note.trim();
     if (note) params.note = note;
     else delete params.note;
+  }
+  if (typeof params.isolation === 'string') {
+    const isolation = params.isolation.trim();
+    if (isolation) params.isolation = isolation;
+    else delete params.isolation;
   }
   for (const key of ['cancel', 'keep']) {
     if (params[key] === 'true') params[key] = true;
@@ -98,6 +104,7 @@ export function createDelegationTools(
       'delegate',
       "Delegate a task to another member by name or id. Returns immediately; results arrive asynchronously. Context is truncated to 8000 characters. The delegation fails with a timeout after deadlineMinutes (capped by the member's own limit, 240 minutes by default). If the user stops or interrupts your current turn, delegations started in it are canceled unless keep is true." +
         " With check, the delegation passes only if one of the member's final tool outputs contains check.text; otherwise it ends as failed with 'acceptance check failed'." +
+        ' Pass isolation:"worktree" to run the delegated task in an isolated git worktree and branch; unmerged commits are never auto-deleted.' +
         (options.groupTasks
           ? (options.discussMode === true
               ? ' In a group chat, handle discussion openly in the group with @mentions; delegate only long-running execution tasks that need a separate session.'
@@ -117,6 +124,12 @@ export function createDelegationTools(
         deadlineMinutes: { type: 'number', minimum: 1 },
         keep: { type: 'boolean' },
         check: CHECK_SCHEMA,
+        isolation: {
+          type: 'string',
+          enum: ['worktree'],
+          description:
+            'Optional workspace isolation: "worktree" runs the delegated task in a dedicated git worktree and branch instead of the shared working tree.',
+        },
       },
       ['to', 'task']
     ),

@@ -1,7 +1,18 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { SpawnModelConfig } from '@shared/types';
 import type { AgentControlToolRequest, AgentControlToolResponse } from '@shared/types/agent';
 import { describe, expect, it, vi } from 'vitest';
-import { CoworkerIdleReminder, createUnifiedSubagentTool } from './subagent';
+import {
+  CoworkerIdleReminder,
+  createSubagentWorktree,
+  createUnifiedSubagentTool,
+  removeSubagentWorktreeIfUntouched,
+  type UnifiedSubagentDeps,
+} from './subagent';
+import { WorkspaceClaims } from './workspaceClaims';
 
 const model: SpawnModelConfig = {
   api: 'openai-completions',
@@ -190,6 +201,208 @@ describe('subagent unified control', () => {
     expect(guidelines).toContain('seed_context');
     expect(guidelines).toContain('"prior_reads"');
     expect(guidelines).toContain('"fork_compact"');
+  });
+
+  it('isolation:"worktree" 校验 schema、仅支持 spawn，缺少本地工作区时报错', async () => {
+    const invoke = vi.fn();
+    const tool = createUnifiedSubagentTool({ agentTypes: [], models: [], invoke });
+    const run = (params: Record<string, unknown>) =>
+      tool.execute('call', params, undefined, undefined, {} as never);
+
+    const schema = tool.parameters as {
+      properties: { isolation?: { type: string; enum: string[] } };
+    };
+    expect(schema.properties.isolation).toMatchObject({ type: 'string', enum: ['worktree'] });
+
+    await expect(
+      run({ operation: 'spawn', description: 'd', prompt: 'p', isolation: 'container' })
+    ).rejects.toThrow(/isolation: worktree/);
+    await expect(
+      run({ operation: 'send', agentId: 'a1', message: 'hi', isolation: 'worktree' })
+    ).rejects.toThrow(/isolation is only supported for operation:"spawn"/);
+    await expect(
+      run({ operation: 'spawn', description: 'd', prompt: 'p', isolation: 'worktree' })
+    ).rejects.toThrow(/configured local git workspace/);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('isolation:"worktree" 创建隔离 git worktree、透传 cwd、登记写边界，并在回执/完成报告带分支路径与安全清理指引', async () => {
+    const runGit = (cwd: string, ...args: string[]) =>
+      execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), 'enso-subagent-repo-')));
+    const worktreeRoot = realpathSync(mkdtempSync(join(tmpdir(), 'enso-subagent-wt-')));
+    try {
+      runGit(repo, 'init', '-q', '-b', 'main');
+      runGit(repo, 'config', 'user.name', 'test');
+      runGit(repo, 'config', 'user.email', 'test@test');
+      writeFileSync(join(repo, 'README.md'), 'init\n');
+      runGit(repo, 'add', '.');
+      runGit(repo, 'commit', '-q', '-m', 'init');
+
+      const claims = new WorkspaceClaims();
+      claims.register({ id: 'parent-1', label: 'main', ancestors: [] });
+
+      const invoke = vi.fn<UnifiedSubagentDeps['invoke']>(async (request) => {
+        if (request.operation === 'spawn') {
+          return {
+            ok: true as const,
+            value: { agentId: 'a-wt', runId: 'r-wt', mode: 'task', status: 'running' },
+          };
+        }
+        if (request.operation === 'report') {
+          return {
+            ok: true as const,
+            value: {
+              run: { runId: 'r-wt', agentId: 'a-wt', status: 'succeeded' },
+              text: 'Implemented feature.',
+            },
+          };
+        }
+        if (request.operation === 'dismiss') {
+          return { ok: true as const, value: { agentId: 'a-wt', dismissed: true } };
+        }
+        return { ok: true as const, value: {} };
+      });
+
+      const tool = createUnifiedSubagentTool({
+        agentTypes: [],
+        models: [],
+        invoke,
+        worktreeIsolation: {
+          cwd: repo,
+          worktreeRoot,
+          workspaceClaims: claims,
+          parentOwnerId: 'parent-1',
+        },
+      });
+      const run = (params: Record<string, unknown>) =>
+        tool.execute('call-wt', params, undefined, undefined, {} as never);
+
+      const spawned = await run({
+        operation: 'spawn',
+        description: 'Fix parser bug',
+        prompt: 'Patch parser.ts',
+        isolation: 'worktree',
+      });
+
+      expect(invoke).toHaveBeenCalledTimes(1);
+      const [spawnReq, , , invokeOpts] = invoke.mock.calls[0];
+      expect(invokeOpts?.cwd).toBeTruthy();
+      expect(invokeOpts?.worktree?.branch).toMatch(/^enso\/subagent-fix-parser-bug-/);
+      expect(invokeOpts?.worktree?.path.startsWith(worktreeRoot)).toBe(true);
+      expect(existsSync(join(invokeOpts!.cwd!, 'README.md'))).toBe(true);
+      expect(runGit(invokeOpts!.cwd!, 'branch', '--show-current')).toBe(
+        invokeOpts!.worktree!.branch
+      );
+      expect(spawnReq.operation === 'spawn' && spawnReq.prompt).toContain(invokeOpts!.cwd!);
+      expect(spawnReq.operation === 'spawn' && spawnReq.prompt).toContain(
+        invokeOpts!.worktree!.branch
+      );
+
+      // spawn 回执包含分支名、worktree 路径与安全清理指引
+      expect(spawned.details).toMatchObject({
+        agentId: 'a-wt',
+        runId: 'r-wt',
+        worktree: {
+          path: invokeOpts!.worktree!.path,
+          branch: invokeOpts!.worktree!.branch,
+          baseBranch: 'main',
+          cleanupGuidance: expect.stringMatching(/never auto-deleted/i),
+        },
+      });
+
+      // 工作区边界已注册：允许在 worktree 内写文件，拒绝越界写主仓库
+      expect(claims.boundaryOf('a-wt')).toBe(realpathSync(invokeOpts!.worktree!.path));
+      await claims.claimFiles('a-wt', invokeOpts!.worktree!.path, ['src/parser.ts']);
+      await expect(claims.claimFiles('a-wt', repo, ['README.md'])).rejects.toThrow(
+        /Workspace boundary violation/
+      );
+
+      // 子代理在隔离 worktree 提交代码
+      writeFileSync(join(invokeOpts!.worktree!.path, 'fix.txt'), 'patched\n');
+      runGit(invokeOpts!.worktree!.path, 'add', '.');
+      runGit(invokeOpts!.worktree!.path, 'commit', '-q', '-m', 'fix parser');
+
+      // 完成报告附带分支名、worktree 路径与安全清理指引
+      const report = await run({ operation: 'report', runId: 'r-wt' });
+      expect(report.details).toMatchObject({
+        worktree: {
+          path: invokeOpts!.worktree!.path,
+          branch: invokeOpts!.worktree!.branch,
+        },
+        text: expect.stringContaining(invokeOpts!.worktree!.branch),
+      });
+      expect((report.details as { text: string }).text).toContain(invokeOpts!.worktree!.path);
+      expect((report.details as { text: string }).text).toMatch(/never auto-deleted/i);
+
+      // dismiss 释放写边界，但绝不销毁已有未合并提交的 worktree 与分支
+      const dismissed = await run({ operation: 'dismiss', agentId: 'a-wt' });
+      expect(claims.boundaryOf('a-wt')).toBeUndefined();
+      expect(existsSync(invokeOpts!.worktree!.path)).toBe(true);
+      expect(runGit(repo, 'branch', '--list', invokeOpts!.worktree!.branch)).toContain(
+        invokeOpts!.worktree!.branch
+      );
+      expect(dismissed.details).toMatchObject({
+        worktree: { branch: invokeOpts!.worktree!.branch },
+      });
+
+      // 有未合并提交时安全清理助手拒绝删除
+      expect(await removeSubagentWorktreeIfUntouched(invokeOpts!.worktree!)).toBe(false);
+      expect(existsSync(invokeOpts!.worktree!.path)).toBe(true);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(worktreeRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('spawn 失败时仅清理未改动且无提交的 worktree；非 git 目录直接拒绝', async () => {
+    const runGit = (cwd: string, ...args: string[]) =>
+      execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+    const repo = realpathSync(mkdtempSync(join(tmpdir(), 'enso-subagent-fail-')));
+    const worktreeRoot = realpathSync(mkdtempSync(join(tmpdir(), 'enso-subagent-fail-wt-')));
+    const plain = realpathSync(mkdtempSync(join(tmpdir(), 'enso-subagent-plain-')));
+    try {
+      runGit(repo, 'init', '-q', '-b', 'main');
+      runGit(repo, 'config', 'user.name', 'test');
+      runGit(repo, 'config', 'user.email', 'test@test');
+      writeFileSync(join(repo, 'a.txt'), 'init\n');
+      runGit(repo, 'add', '.');
+      runGit(repo, 'commit', '-q', '-m', 'init');
+
+      let createdPath = '';
+      let createdBranch = '';
+      const tool = createUnifiedSubagentTool({
+        agentTypes: [],
+        models: [],
+        invoke: vi.fn(async (_req, _sig, _detach, opts) => {
+          createdPath = opts?.worktree?.path ?? '';
+          createdBranch = opts?.worktree?.branch ?? '';
+          return { ok: false as const, code: 'mode-disabled' as const, error: 'disabled' };
+        }),
+        worktreeIsolation: { cwd: repo, worktreeRoot },
+      });
+      await expect(
+        tool.execute(
+          'call-fail',
+          { operation: 'spawn', description: 'fail', prompt: 'p', isolation: 'worktree' },
+          undefined,
+          undefined,
+          {} as never
+        )
+      ).rejects.toThrow(/mode-disabled/);
+      expect(createdPath).toBeTruthy();
+      expect(existsSync(createdPath)).toBe(false);
+      expect(runGit(repo, 'branch', '--list', createdBranch)).toBe('');
+
+      // 非 git 目录报错
+      await expect(
+        createSubagentWorktree({ repoPath: plain, label: 'x', worktreeRoot })
+      ).rejects.toThrow(/not a git repository/i);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(worktreeRoot, { recursive: true, force: true });
+      rmSync(plain, { recursive: true, force: true });
+    }
   });
 });
 

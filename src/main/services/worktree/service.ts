@@ -26,6 +26,95 @@ function git(cwd: string, ...args: string[]): Promise<string> {
 /** 只读状态查询的上限：一个卡住的 worktree 不能拖住整张状态表 */
 export const WORKTREE_STATUS_GIT_TIMEOUT_MS = 10_000;
 
+/** squash-merge 判定缓存上限：按 (headSha, baseSha) 做有界 LRU */
+export const MAX_SQUASH_MERGE_CACHE_ENTRIES = 256;
+
+export class SquashMergeCache {
+  private readonly entries = new Map<string, boolean>();
+
+  constructor(private readonly maxEntries = MAX_SQUASH_MERGE_CACHE_ENTRIES) {}
+
+  private key(headSha: string, baseSha: string): string {
+    return `${headSha}:${baseSha}`;
+  }
+
+  get(headSha: string, baseSha: string): boolean | undefined {
+    const key = this.key(headSha, baseSha);
+    const hit = this.entries.get(key);
+    if (hit === undefined) return undefined;
+    this.entries.delete(key);
+    this.entries.set(key, hit);
+    return hit;
+  }
+
+  set(headSha: string, baseSha: string, merged: boolean): void {
+    if (this.maxEntries <= 0) return;
+    const key = this.key(headSha, baseSha);
+    this.entries.delete(key);
+    this.entries.set(key, merged);
+    while (this.entries.size > this.maxEntries) {
+      const oldest = this.entries.keys().next().value;
+      if (oldest === undefined) break;
+      this.entries.delete(oldest);
+    }
+  }
+
+  clear(): void {
+    this.entries.clear();
+  }
+
+  get size(): number {
+    return this.entries.size;
+  }
+}
+
+const squashMergeCache = new SquashMergeCache();
+
+export function clearSquashMergeCache(): void {
+  squashMergeCache.clear();
+}
+
+export interface SquashMergeCheckOptions {
+  timeoutMs?: number;
+  cache?: SquashMergeCache;
+  runGit?: (cwd: string, args: string[], timeoutMs?: number) => Promise<string>;
+}
+
+/**
+ * 判断 headSha 的改动是否已 squash-merge 进 baseSha：
+ * `git merge-tree --write-tree --no-messages <baseSha> <headSha>` 产出的顶层 tree
+ * 与 `baseSha^{tree}` 相等即视为已合并。按 (headSha, baseSha) 记忆化，超时与环境错误不缓存。
+ */
+export async function isSquashMerged(
+  cwd: string,
+  headSha: string,
+  baseSha: string,
+  baseTree: string,
+  options: SquashMergeCheckOptions = {}
+): Promise<boolean> {
+  const cache = options.cache ?? squashMergeCache;
+  const cached = cache.get(headSha, baseSha);
+  if (cached !== undefined) return cached;
+
+  const run = options.runGit ?? gitRun;
+  const timeoutMs = options.timeoutMs ?? WORKTREE_STATUS_GIT_TIMEOUT_MS;
+  let merged = false;
+  try {
+    const output = await run(
+      cwd,
+      ['merge-tree', '--write-tree', '--no-messages', baseSha, headSha],
+      timeoutMs
+    );
+    const mergedTree = output.split(/\r?\n/, 1)[0]?.trim() ?? '';
+    merged = mergedTree.length > 0 && mergedTree === baseTree;
+  } catch (error) {
+    if (error instanceof GitTimeoutError || error instanceof GitOperationError) throw error;
+    merged = false;
+  }
+  cache.set(headSha, baseSha, merged);
+  return merged;
+}
+
 class GitTimeoutError extends Error {}
 
 function gitRun(cwd: string, args: string[], timeoutMs?: number): Promise<string> {
@@ -272,10 +361,34 @@ export async function worktreeStatus(
   try {
     ahead = Number.parseInt(await read(record.path, 'rev-list', '--count', `${base}..HEAD`), 10);
   } catch (error) {
-    if (error instanceof GitTimeoutError) throw error;
+    if (error instanceof GitTimeoutError || error instanceof GitOperationError) throw error;
     // base commit 被 GC 等极端情况：视为 0，不阻塞状态展示
   }
-  return { exists: true, dirty, ahead: Number.isFinite(ahead) ? ahead : 0 };
+  if (!Number.isFinite(ahead)) ahead = 0;
+  if (ahead > 0) {
+    try {
+      const resolved = await read(
+        record.path,
+        'rev-parse',
+        'HEAD',
+        `${base}^{commit}`,
+        `${base}^{tree}`
+      );
+      const [headSha, baseSha, baseTree] = resolved.split(/\r?\n/).map((line) => line.trim());
+      if (
+        headSha &&
+        baseSha &&
+        baseTree &&
+        (await isSquashMerged(record.path, headSha, baseSha, baseTree, { timeoutMs }))
+      ) {
+        ahead = 0;
+      }
+    } catch (error) {
+      if (error instanceof GitTimeoutError || error instanceof GitOperationError) throw error;
+      // 极端引用缺失时保留原始 ahead 计数
+    }
+  }
+  return { exists: true, dirty, ahead };
 }
 
 /**
