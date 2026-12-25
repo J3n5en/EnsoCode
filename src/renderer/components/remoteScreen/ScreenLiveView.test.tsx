@@ -681,28 +681,18 @@ describe('ScreenLiveView', () => {
     }
   });
 
-<<<<<<< HEAD
   it('supports touch inertia scroll mode and Snug App Library window fit / launch actions', async () => {
-=======
-  async function mountLive() {
->>>>>>> origin/main
     const mock = makeMockApi();
     window.electronAPI = {
       remoteScreen: mock.api,
     } as unknown as Window['electronAPI'];
-<<<<<<< HEAD
 
-=======
->>>>>>> origin/main
     mount();
     await act(async () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-<<<<<<< HEAD
 
-=======
->>>>>>> origin/main
     const stage = container.querySelector('[data-enso="screen-stage"]') as HTMLDivElement;
     vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
       left: 0,
@@ -715,7 +705,6 @@ describe('ScreenLiveView', () => {
       y: 0,
       toJSON: () => ({}),
     });
-<<<<<<< HEAD
 
     // Enable touch scroll mode -> single-finger swipe emits scroll instead of drag
     const touchToggle = container.querySelector(
@@ -757,7 +746,30 @@ describe('ScreenLiveView', () => {
       'sess-1',
       expect.objectContaining({ sourceId: 'window:42' })
     );
-=======
+  });
+
+  async function mountLive(overrides: Partial<RemoteScreenSourceList> = {}) {
+    const mock = makeMockApi(overrides);
+    window.electronAPI = {
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+    mount();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const stage = container.querySelector('[data-enso="screen-stage"]') as HTMLDivElement;
+    vi.spyOn(stage, 'getBoundingClientRect').mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 800,
+      width: 400,
+      height: 800,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
     return { mock, stage };
   }
 
@@ -843,6 +855,97 @@ describe('ScreenLiveView', () => {
         value: undefined,
       });
     }
->>>>>>> origin/main
+  });
+
+  async function settle() {
+    await act(async () => {
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+  }
+  const find = (name: string) =>
+    container.querySelector(`[data-enso="${name}"]`) as HTMLButtonElement | null;
+  async function press(name: string) {
+    act(() => find(name)?.click());
+    await settle();
+  }
+
+  it('merges fast finger moves into throttled scrolls without losing distance', async () => {
+    vi.useFakeTimers();
+    try {
+      localStorage.setItem('enso-remote-screen-touch-scroll', 'true');
+      const { mock, stage } = await mountLive();
+      const fire = (type: string, clientY: number) =>
+        act(() => {
+          stage.dispatchEvent(new MouseEvent(type, { clientX: 200, clientY, bubbles: true }));
+        });
+      fire('pointerdown', 400);
+      for (let i = 1; i <= 20; i += 1) fire('pointermove', 400 + i * 10);
+      act(() => {
+        vi.advanceTimersByTime(100);
+      });
+      const scrolls = mock.inputs.filter((cmd) => cmd.kind === 'scroll');
+      expect(scrolls.length).toBeGreaterThan(0);
+      expect(scrolls.length).toBeLessThanOrEqual(3);
+      expect(scrolls.reduce((sum, cmd) => sum + cmd.dy, 0)).toBe(200 * 1.6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('offers Fit again after leaving a fitted window, and re-reads window sizes after fitting', async () => {
+    const { mock } = await mountLive();
+    await press('screen-source-orb');
+    const listed = mock.api.listSources.mock.calls.length;
+    await press('app-library-fit-window:42');
+    expect(mock.api.listSources.mock.calls.length).toBeGreaterThan(listed);
+    await press('screen-source-orb');
+    expect(find('app-library-fit-window:42')?.textContent).toBe('Restore');
+
+    await press('app-library-display-display:1');
+    await press('screen-source-orb');
+    await press('app-library-window-window:42');
+    await press('screen-source-orb');
+    expect(find('app-library-fit-window:42')?.textContent).toBe('Fit');
+  });
+
+  it('forgets the fitted window when the session restarts on the same source', async () => {
+    const { mock } = await mountLive();
+    await press('screen-source-orb');
+    await press('app-library-fit-window:42');
+    mock.api.start.mockResolvedValue({
+      ok: true,
+      sessionId: 'sess-2',
+      sourceId: 'window:42',
+      width: 1000,
+      height: 700,
+    });
+    act(() => {
+      mock.emitEvent({ kind: 'stopped', sessionId: 'sess-1', reason: 'idle' });
+    });
+    const reconnect = [...container.querySelectorAll('button')].find(
+      (btn) => btn.textContent === 'Reconnect'
+    );
+    act(() => reconnect?.click());
+    await settle();
+    await press('screen-source-orb');
+    expect(find('app-library-fit-window:42')?.textContent).toBe('Fit');
+  });
+
+  it('keeps the Restore button when the host could not restore the window', async () => {
+    const { mock } = await mountLive();
+    await press('screen-source-orb');
+    await press('app-library-fit-window:42');
+    mock.api.restoreWindows.mockResolvedValue({ ok: false, error: 'busy' } as never);
+    await press('screen-source-orb');
+    await press('app-library-fit-window:42');
+    expect(find('app-library-fit-window:42')?.textContent).toBe('Restore');
+  });
+
+  it('hides window fit and close on hosts that do not support them', async () => {
+    await mountLive({ platform: 'win32' });
+    await press('screen-source-orb');
+    expect(find('app-library-window-window:42')).not.toBeNull();
+    expect(find('app-library-fit-window:42')).toBeNull();
+    expect(find('app-library-close-window:42')).toBeNull();
   });
 });

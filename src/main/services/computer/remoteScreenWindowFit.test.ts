@@ -392,6 +392,158 @@ describe('createWindowFitManager', () => {
     ]);
     expect(ledger).toBeNull();
   });
+
+  function makeStore(initial: WindowFitLedger | null = null) {
+    const store = { ledger: initial };
+    return {
+      store,
+      deps: {
+        platform: 'darwin' as const,
+        readLedger: () => store.ledger,
+        writeLedger: (ledger: WindowFitLedger) => {
+          store.ledger = structuredClone(ledger);
+        },
+        deleteLedger: () => {
+          store.ledger = null;
+        },
+      },
+    };
+  }
+
+  const leftover: WindowFitLedger = {
+    version: 1,
+    entries: {
+      '101': {
+        windowId: '101',
+        app: 'Ghostty',
+        title: 'zsh',
+        pid: 500,
+        originalRect: terminalWin.rect,
+        fittedRect: { x: 700, y: 28, width: 486, height: 1052 },
+        zoomSteps: 2,
+        updatedAt: 1000,
+      },
+    },
+  };
+
+  it('never touches another window when the fitted one was closed or its id now belongs to another app', async () => {
+    for (const open of [
+      { windowId: '303', app: 'Ghostty', title: 'other', pid: 500 },
+      { windowId: '101', app: 'Slack', title: 'general', pid: 900 },
+    ]) {
+      const { store, deps } = makeStore(structuredClone(leftover));
+      const setWindowBounds = vi.fn(async () => undefined);
+      const sendZoomChord = vi.fn(async () => undefined);
+      const manager = createWindowFitManager({
+        ...deps,
+        getWindowBounds: async () => null,
+        setWindowBounds,
+        sendZoomChord,
+      });
+      expect(await manager.recoverFromLedger([open])).toEqual({ restored: [], failed: [] });
+      expect(setWindowBounds).not.toHaveBeenCalled();
+      expect(sendZoomChord).not.toHaveBeenCalled();
+      expect(store.ledger).toBeNull();
+    }
+  });
+
+  it('restores a window whose fit was still running when the session ended', async () => {
+    const { store, deps } = makeStore();
+    let rect = terminalWin.rect;
+    let zoom = 0;
+    const manager = createWindowFitManager({
+      ...deps,
+      getWindowBounds: async () => rect,
+      setWindowBounds: async (_target, next) => {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        rect = next;
+      },
+      sendZoomChord: async (_target, keys) => {
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        zoom += keys[1] === '=' ? 1 : -1;
+      },
+    });
+    const fitting = manager.fitWindow(terminalWin, display, {
+      aspectWidth: 9,
+      aspectHeight: 16,
+      zoomSteps: 2,
+    });
+    const restoring = manager.restoreAll();
+    await Promise.all([fitting, restoring]);
+    expect(rect).toEqual(terminalWin.rect);
+    expect(zoom).toBe(0);
+    expect(manager.hasFittedWindows()).toBe(false);
+    expect(store.ledger).toBeNull();
+  });
+
+  it('keeps the original geometry when a restore fails, and does not undo zoom twice on retry', async () => {
+    const { store, deps } = makeStore();
+    let rect = terminalWin.rect;
+    let zoom = 0;
+    let failAfter = Number.POSITIVE_INFINITY;
+    const manager = createWindowFitManager({
+      ...deps,
+      getWindowBounds: async () => rect,
+      setWindowBounds: async (_target, next) => {
+        rect = next;
+      },
+      sendZoomChord: async (_target, keys) => {
+        if (failAfter-- <= 0) throw new Error('not in front');
+        zoom += keys[1] === '=' ? 1 : -1;
+      },
+    });
+    await manager.fitWindow(terminalWin, display, {
+      aspectWidth: 9,
+      aspectHeight: 16,
+      zoomSteps: 2,
+    });
+    expect(zoom).toBe(2);
+
+    failAfter = 1;
+    const first = await manager.restoreAll();
+    expect(first.failed).toHaveLength(1);
+    expect(zoom).toBe(1);
+    expect(store.ledger?.entries['101']).toMatchObject({
+      zoomSteps: 1,
+      originalRect: terminalWin.rect,
+    });
+
+    failAfter = Number.POSITIVE_INFINITY;
+    expect(await manager.restoreAll()).toEqual({ restored: ['101'], failed: [] });
+    expect(zoom).toBe(0);
+    expect(rect).toEqual(terminalWin.rect);
+    expect(store.ledger).toBeNull();
+  });
+
+  it('forgets a window that no longer exists after its restore fails', async () => {
+    const { store, deps } = makeStore();
+    let open = true;
+    const manager = createWindowFitManager({
+      ...deps,
+      getWindowBounds: async () => (open ? browserWin.rect : null),
+      setWindowBounds: async () => {
+        if (!open) throw new Error('No open window');
+      },
+      sendZoomChord: async () => undefined,
+    });
+    await manager.fitWindow(browserWin, display, { aspectWidth: 9, aspectHeight: 16 });
+    open = false;
+    expect((await manager.restoreAll()).failed).toHaveLength(1);
+    expect(manager.hasFittedWindows()).toBe(false);
+    expect(store.ledger).toBeNull();
+  });
+
+  it('does not delete a ledger that still waits for recovery when nothing is fitted', async () => {
+    const { store, deps } = makeStore(structuredClone(leftover));
+    const manager = createWindowFitManager({
+      ...deps,
+      getWindowBounds: async () => null,
+      setWindowBounds: async () => undefined,
+      sendZoomChord: async () => undefined,
+    });
+    await manager.restoreAll();
+    expect(store.ledger).toEqual(leftover);
+  });
 });
 
 describe('createFileLedgerStore', () => {

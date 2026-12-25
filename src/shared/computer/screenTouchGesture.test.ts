@@ -319,6 +319,25 @@ describe('screenTouchGesture', () => {
       expect(afterCancelStep.emitted).toEqual([]);
     });
 
+    it('only stops the page when a touch lands during inertia, without clicking under the finger', () => {
+      const ctrl = createTouchGestureController();
+      const at = { x: 0, fx: 0.5, fy: 0.5 };
+      ctrl.pointerDown({ ...at, pointerId: 1, y: 200, mode: 'touch', now: 0 });
+      ctrl.pointerMove({ ...at, pointerId: 1, y: 150, now: 16 });
+      ctrl.pointerMove({ ...at, pointerId: 1, y: 100, now: 32 });
+      expect(
+        ctrl.pointerUp({ ...at, pointerId: 1, y: 100, now: 32 }).snapshot.inertiaActive
+      ).toBe(true);
+
+      ctrl.pointerDown({ ...at, pointerId: 2, y: 200, mode: 'touch', now: 60 });
+      expect(ctrl.pointerUp({ ...at, pointerId: 2, y: 200, now: 100 }).emitted).toEqual([]);
+
+      ctrl.pointerDown({ ...at, pointerId: 3, y: 200, mode: 'touch', now: 150 });
+      expect(ctrl.pointerUp({ ...at, pointerId: 3, y: 200, now: 190 }).emitted).toEqual([
+        { kind: 'tap', fx: 0.5, fy: 0.5 },
+      ]);
+    });
+
     it('lets inertia decay naturally to a full stop without emitting zero deltas', () => {
       const ctrl = createTouchGestureController({
         scrollGain: 1.5,

@@ -72,6 +72,7 @@ describe('closeDesktopWindow', () => {
     const res = await closeDesktopWindow('TextEdit', untrustedTitle, 'darwin', {
       execFile,
       targetPid: 777,
+      targetRect: { x: 10, y: -20, width: 640, height: 480 },
     });
     expect(res).toEqual({ ok: true });
     expect(execFile).toHaveBeenCalledTimes(1);
@@ -80,7 +81,15 @@ describe('closeDesktopWindow', () => {
     expect(args[0]).toBe('-e');
     expect(args[1]).not.toContain(untrustedTitle);
     expect(args[1]).toContain('AXCloseButton');
-    expect(args.slice(2)).toEqual(['TextEdit', untrustedTitle]);
+    expect(args.slice(2)).toEqual([
+      '777',
+      'TextEdit',
+      untrustedTitle,
+      '10',
+      '-20',
+      '640',
+      '480',
+    ]);
   });
 
   it('refuses EnsoCode itself by app name or pid', async () => {

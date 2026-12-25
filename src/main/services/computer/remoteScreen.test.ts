@@ -1,9 +1,12 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   REMOTE_SCREEN_LIMITS,
   type RemoteScreenEvent,
   type RemoteScreenFrame,
 } from '@shared/computer/remoteScreen';
-import { describe, expect, it, vi } from 'vitest';
+import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DesktopBackend } from './backend';
 import { LeaseTable } from './leaseTable';
 import type {
@@ -17,6 +20,29 @@ import {
   type RemoteScreenSink,
 } from './remoteScreenController';
 import { createWindowFitManager, type WindowFitLedger } from './remoteScreenWindowFit';
+
+// 默认的窗口适配会跑 osascript；测试绝不能真的去动本机窗口
+const execFile = vi.hoisted(() =>
+  vi.fn(
+    (
+      _file: string,
+      _args: string[],
+      _options: unknown,
+      done: (error: Error | null, stdout: string, stderr: string) => void
+    ) => done(null, '', '')
+  )
+);
+vi.mock('node:child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:child_process')>()),
+  execFile,
+}));
+
+const ledgerDir = mkdtempSync(path.join(os.tmpdir(), 'remote-screen-test-'));
+beforeEach(() => {
+  execFile.mockClear();
+  rmSync(path.join(ledgerDir, 'ledger.json'), { force: true });
+});
+afterAll(() => rmSync(ledgerDir, { recursive: true, force: true }));
 
 function makeFakeBackend() {
   const calls: Array<{ method: string; args: unknown[] }> = [];
@@ -154,6 +180,7 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
       bounds: () => null,
     },
     idleTimeoutMs: 0,
+    windowFitLedgerPath: () => path.join(ledgerDir, 'ledger.json'),
     ...overrides,
   });
 
@@ -972,7 +999,6 @@ describe('RemoteScreenController', () => {
     expect(h.calls.filter((c) => c.method === 'keyChord')).toHaveLength(keyChordsBefore);
   });
 
-<<<<<<< HEAD
   it('fits a window to mobile aspect ratio, refreshes session rect, and auto-restores on switchSource and stop', async () => {
     let ledger: WindowFitLedger | null = null;
     const setBounds = vi.fn(async () => undefined);
@@ -1152,7 +1178,10 @@ describe('RemoteScreenController', () => {
 
     const closeRes = await h.controller.closeWindow(12, started.sessionId, 'window:101');
     expect(closeRes).toEqual({ ok: true });
-    expect(closeDesktopWindow).toHaveBeenCalledWith('Code', 'Project', 'darwin', { targetPid: 42 });
+    expect(closeDesktopWindow).toHaveBeenCalledWith('Code', 'Project', 'darwin', {
+      targetPid: 42,
+      targetRect: { x: 100, y: 200, width: 1000, height: 600 },
+    });
     expect(windowFitManager.hasFittedWindows()).toBe(false);
     expect(ledger).toBeNull();
   });
@@ -1174,6 +1203,12 @@ describe('RemoteScreenController', () => {
         { name: 'Tiny', path: '', running: true },
       ],
     });
+
+    const noSession = await h.controller.launchApp(1, 'Safari');
+    expect(noSession.ok).toBe(false);
+    expect(h.backend.launchApp).not.toHaveBeenCalled();
+    expect((await h.controller.start(1, DEFAULT_START, h.sink)).ok).toBe(true);
+    expect((await h.controller.launchApp(2, 'Safari')).ok).toBe(false);
 
     const launched = await h.controller.launchApp(1, 'Safari');
     expect(launched).toEqual({ ok: true });
@@ -1245,7 +1280,8 @@ describe('RemoteScreenController', () => {
     const restored = await h.controller.restoreWindows(15, started.sessionId);
     expect(restored).toEqual({ ok: true });
     expect(windowFitManager.hasFittedWindows()).toBe(false);
-=======
+  });
+
   it('keeps the banner clickable while the phone only moves the pointer', async () => {
     const h = makeHarness();
     const started = await h.controller.start(4, DEFAULT_START, h.sink);
@@ -1315,6 +1351,211 @@ describe('RemoteScreenController', () => {
     expect((await switched).ok).toBe(false);
     expect((await update).ok).toBe(false);
     expect(h.driver.updateOptions).not.toHaveBeenCalled();
->>>>>>> origin/main
+  });
+
+  function fakeFitManager(ledgerRef: { value: WindowFitLedger | null } = { value: null }) {
+    const setBounds = vi.fn(async () => undefined);
+    const chords: string[][] = [];
+    const manager = createWindowFitManager({
+      platform: 'darwin',
+      getWindowBounds: async () => ({ x: 100, y: 200, width: 1000, height: 600 }),
+      setWindowBounds: setBounds,
+      sendZoomChord: async (_target, keys) => {
+        chords.push(keys);
+      },
+      readLedger: () => ledgerRef.value,
+      writeLedger: (l) => {
+        ledgerRef.value = structuredClone(l);
+      },
+      deleteLedger: () => {
+        ledgerRef.value = null;
+      },
+    });
+    return { manager, setBounds, chords };
+  }
+
+  const FIT_101 = { sourceId: 'window:101', aspectWidth: 9, aspectHeight: 16, zoomSteps: 1 };
+
+  it('keeps the crash ledger when the window list cannot be read at startup', async () => {
+    const ledger: WindowFitLedger = {
+      version: 1,
+      entries: {
+        '101': {
+          windowId: '101',
+          app: 'Code',
+          title: 'EnsoCode',
+          pid: 42,
+          originalRect: { x: 100, y: 200, width: 1000, height: 600 },
+          fittedRect: { x: 700, y: 28, width: 486, height: 1052 },
+          zoomSteps: 1,
+          updatedAt: 1000,
+        },
+      },
+    };
+    const ref = { value: structuredClone(ledger) as WindowFitLedger | null };
+    const { manager } = fakeFitManager(ref);
+    const h = makeHarness({ windowFitManager: manager });
+    vi.mocked(h.backend.windows).mockRejectedValueOnce(new Error('not ready'));
+    await h.controller.recoverFittedWindows();
+    expect(ref.value).toEqual(ledger);
+    vi.mocked(h.backend.windows).mockResolvedValueOnce([]);
+    await h.controller.recoverFittedWindows();
+    expect(ref.value).toEqual(ledger);
+    expect((await h.controller.recoverFittedWindows()).restored).toEqual(['101']);
+  });
+
+  it('never sends the zoom shortcut unless the fitted window is really in front', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    const code = {
+      id: '101',
+      app: 'Code',
+      title: 'EnsoCode',
+      pid: 42,
+      x: 100,
+      y: 200,
+      width: 1000,
+      height: 600,
+    };
+    const mail = {
+      ...code,
+      id: '200',
+      app: 'Mail',
+      pid: 77,
+      x: 1200,
+      width: 500,
+      focused: true,
+    };
+    vi.mocked(h.backend.windows).mockResolvedValue([mail, code]);
+    vi.mocked(h.backend.raise).mockRejectedValue(new Error('raise failed'));
+    const blocked = await h.controller.fitWindow(1, started.sessionId, FIT_101);
+    expect(blocked).toMatchObject({ ok: true, zoomSteps: 0 });
+    expect(h.calls.filter((c) => c.method === 'keyChord')).toEqual([]);
+
+    vi.mocked(h.backend.raise).mockImplementation(async () => {
+      vi.mocked(h.backend.windows).mockResolvedValue([
+        { ...code, focused: true },
+        { ...mail, focused: false },
+      ]);
+    });
+    const allowed = await h.controller.fitWindow(1, started.sessionId, FIT_101);
+    expect(allowed).toMatchObject({ ok: true, zoomSteps: 1 });
+    expect(h.calls.filter((c) => c.method === 'keyChord')).toHaveLength(1);
+  });
+
+  it('fits a window that the EnsoCode window covers, judging the target by its owner', async () => {
+    const { manager } = fakeFitManager();
+    const h = makeHarness({ windowFitManager: manager });
+    h.backend.appForTarget = vi.fn(async () => ({
+      pid: 42,
+      name: 'Code',
+      bundleId: 'com.microsoft.VSCode',
+      path: '/Applications/Visual Studio Code.app',
+    }));
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    const own = {
+      id: '1',
+      app: 'EnsoCode',
+      title: 'Main',
+      pid: process.pid,
+      x: 0,
+      y: 0,
+      width: 1920,
+      height: 1080,
+      focused: true,
+    };
+    const [code] = await h.backend.windows();
+    vi.mocked(h.backend.windows).mockResolvedValue([own, { ...code, focused: false }]);
+    expect((await h.controller.fitWindow(1, started.sessionId, FIT_101)).ok).toBe(true);
+    vi.mocked(h.backend.appForTarget).mockResolvedValue({
+      pid: 42,
+      name: 'Vault',
+      bundleId: 'com.1password.1password',
+      path: '/Applications/Vault.app',
+    });
+    expect((await h.controller.fitWindow(1, started.sessionId, FIT_101)).ok).toBe(false);
+  });
+
+  it('refuses window fit on hosts that cannot move windows, without sending anything', async () => {
+    const { manager, setBounds, chords } = fakeFitManager();
+    const h = makeHarness({ windowFitManager: manager });
+    const caps = await h.backend.capabilities();
+    vi.mocked(h.backend.capabilities).mockResolvedValue({ ...caps, platform: 'win32' });
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    expect((await h.controller.fitWindow(1, started.sessionId, FIT_101)).ok).toBe(false);
+    expect(setBounds).not.toHaveBeenCalled();
+    expect(chords).toEqual([]);
+  });
+
+  it('leaves no fitted window behind when the session ends or switches while a fit is running', async () => {
+    const { manager, setBounds } = fakeFitManager();
+    const h = makeHarness({ windowFitManager: manager });
+    const start = async () => {
+      const started = await h.controller.start(
+        1,
+        { ...DEFAULT_START, sourceId: 'window:101' },
+        h.sink
+      );
+      if (!started.ok) throw new Error(started.error);
+      return started.sessionId;
+    };
+    const first = await start();
+    const fitting = h.controller.fitWindow(1, first, FIT_101);
+    h.controller.stop(1, first);
+    expect((await fitting).ok).toBe(false);
+    expect(manager.hasFittedWindows()).toBe(false);
+
+    const second = await start();
+    setBounds.mockImplementationOnce(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      return undefined;
+    });
+    const slowFit = h.controller.fitWindow(1, second, FIT_101);
+    const switched = h.controller.switchSource(1, second, 'display:1');
+    await Promise.all([slowFit, switched]);
+    expect(manager.hasFittedWindows()).toBe(false);
+  });
+
+  it('holds the foreground lease until the fitted window is back', async () => {
+    const { manager, setBounds } = fakeFitManager();
+    const h = makeHarness({ windowFitManager: manager });
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    await h.controller.fitWindow(1, started.sessionId, FIT_101);
+    let finish = () => {};
+    setBounds.mockImplementationOnce(
+      () =>
+        new Promise<undefined>((resolve) => {
+          finish = () => resolve(undefined);
+        })
+    );
+    h.controller.stop(1, started.sessionId);
+    await vi.waitFor(() => expect(setBounds).toHaveBeenCalledTimes(2));
+    expect(h.leases.holder('fg')).toBe(`remote-screen:${started.sessionId}`);
+    finish();
+    await vi.waitFor(() => expect(h.leases.holder('fg')).toBeUndefined());
+  });
+
+  it('reports the restored window size after an explicit restore', async () => {
+    const { manager } = fakeFitManager();
+    const h = makeHarness({ windowFitManager: manager });
+    const started = await h.controller.start(
+      1,
+      { ...DEFAULT_START, sourceId: 'window:101' },
+      h.sink
+    );
+    if (!started.ok) throw new Error(started.error);
+    await h.controller.fitWindow(1, started.sessionId, FIT_101);
+    await h.controller.restoreWindows(1, started.sessionId);
+    const updated = await h.controller.updateOptions(1, started.sessionId, {
+      maxWidth: 1000,
+      maxHeight: 1000,
+      fps: 8,
+      quality: 68,
+    });
+    expect(updated).toMatchObject({ ok: true, width: 1000, height: 600 });
   });
 });
