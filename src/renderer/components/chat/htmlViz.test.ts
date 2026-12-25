@@ -785,6 +785,14 @@ describe('parseVizFollowUpMessage 与密码脱敏', () => {
       hasAttribute: () => false,
       parentElement: null,
     };
+    const field = (name: string, type: string, value: string) => ({
+      ...tokenInput,
+      type,
+      name,
+      value,
+      getAttribute: (key: string) => (key === 'name' ? name : key === 'type' ? type : null),
+    });
+    const fields: unknown[] = [passwordInput, tokenInput];
     const nodeButton = {
       nodeType: 1,
       tagName: 'BUTTON',
@@ -809,7 +817,7 @@ describe('parseVizFollowUpMessage 与密码脱敏', () => {
           style: { colorScheme: '', setProperty: () => {} },
         },
         body: null,
-        querySelectorAll: () => [passwordInput, tokenInput],
+        querySelectorAll: () => fields,
         addEventListener: (type: string, fn: (event: unknown) => void) =>
           docListeners.set(type, [...(docListeners.get(type) ?? []), fn]),
       },
@@ -830,6 +838,21 @@ describe('parseVizFollowUpMessage 与密码脱敏', () => {
       prompt: 'Debug auth with [REDACTED] and [REDACTED]',
       mode: 'fill',
     });
+
+    // 滑块、数字框与 author 之类普通字段不是密钥：其取值不能把正文里的数字、名字一起抹掉
+    fields.splice(
+      0,
+      fields.length,
+      field('max-tokens', 'range', '8'),
+      field('token_budget', 'number', '80'),
+      field('tokens', 'text', '4'),
+      field('author', 'text', 'Bob')
+    );
+    api.followUp('Use 8 workers at 80% for 4 stages, as Bob asked');
+    expect(posted.pop()).toMatchObject({
+      prompt: 'Use 8 workers at 80% for 4 stages, as Bob asked',
+    });
+    fields.splice(0, fields.length, passwordInput, tokenInput);
 
     // 声明式点击节点触发 send 模式，同时出沙箱前已把密码输入与 Bearer token 脱敏
     for (const fn of docListeners.get('click') ?? []) fn({ target: nodeButton });

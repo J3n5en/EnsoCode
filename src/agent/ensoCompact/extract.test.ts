@@ -62,6 +62,21 @@ describe('extractCompactFacts', () => {
     }
   );
 
+  it('硬约束里的文件名、版本号不会在点号处截断', () => {
+    const facts = extractCompactFacts([
+      {
+        role: 'user',
+        content:
+          'MUST NOT edit package.json by hand. Never bump past v2.0 here.\nDo not touch src/shared/i18n.ts',
+      },
+    ] as AgentMessage[]);
+    expect(facts.constraints).toEqual([
+      'MUST NOT edit package.json by hand',
+      'Never bump past v2.0 here',
+      'Do not touch src/shared/i18n.ts',
+    ]);
+  });
+
   it('抽出硬约束、目标、错误和路径', () => {
     const facts = extractCompactFacts(entries);
     expect(facts.goal).toMatch(/checkout/i);

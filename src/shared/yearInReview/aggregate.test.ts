@@ -44,6 +44,31 @@ describe('isYearInReviewEligible', () => {
 });
 
 describe('aggregateYearOverview', () => {
+  it('后台辅助调用只计 token，不算进会话、活跃天数、连续天数与深夜', () => {
+    const at = (day: number, hour: number) => new Date(2026, 9, day, hour, 0).getTime();
+    const records = [
+      record({ id: 'chat', ts: at(17, 14), sessionId: 's1' }),
+      // 18、19 号凌晨只有记忆整理在跑，用户没用过
+      record({ id: 'aux:1', ts: at(18, 3), sessionId: '', project: '', purpose: 'memory-distill' }),
+      record({ id: 'aux:2', ts: at(19, 3), sessionId: '', project: '', purpose: 'memory-distill' }),
+    ];
+    const now = at(20, 12);
+    for (const extras of [
+      {},
+      {
+        ownSessions: [{ sessionId: 's1', project: 'enso-code', sentAt: [at(17, 14)] }],
+        scannedSessionIds: ['s1'],
+      },
+    ]) {
+      const overview = aggregateYearOverview(records, [], {}, 2026, now, extras);
+      expect(overview.totals).toMatchObject({ tokens: 420_000 * 3, sessions: 1, messages: 1 });
+      expect(overview.activeDays).toBe(1);
+      expect(overview.longestStreakDays).toBe(1);
+      expect(overview.lateNightSessions).toBe(0);
+      expect(overview.byProject.map((row) => row.project)).toEqual(['enso-code']);
+    }
+  });
+
   it('aggregates yearly metrics, streaks, late-night rank and cache savings', () => {
     const pricing = {
       'claude-sonnet-4': { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },

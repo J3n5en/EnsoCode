@@ -124,4 +124,27 @@ describe('auxiliary usage helpers', () => {
       expect.objectContaining({ purpose: 'memory-distill', tokens: 500_000, messages: 1 }),
     ]);
   });
+  it('标题、意图预测等后台调用只计 token 与费用，不算会话数与消息数', () => {
+    const now = new Date(2026, 8, 3, 15, 0, 0, 0).getTime();
+    const aux = (id: string, sessionId: string) =>
+      extractAuxiliaryUsageRecord({
+        id,
+        ts: now - 500,
+        model: 'gpt-4o-mini',
+        purpose: 'title-summary',
+        sessionId,
+        usage: { input: 100, output: 10 },
+      })!;
+    const { totals, byProject } = aggregateUsage(
+      [aux('a', 'old-session'), aux('b', '')],
+      [],
+      {},
+      {
+        days: 1,
+        now,
+      }
+    );
+    expect(totals).toMatchObject({ tokens: 220, sessions: 0, messages: 0 });
+    expect(byProject[0].sessions).toBe(0);
+  });
 });

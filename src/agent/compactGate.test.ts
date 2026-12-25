@@ -254,4 +254,22 @@ describe('anti-thrash 状态机 (idle -> verify -> suspended)', () => {
     expect(dropped.allow).toBe(false);
     expect(dropped.phase).toBe('idle');
   });
+
+  it('挂起后换到同家族但窗口更小的模型，立即放行，不沿用旧窗口的结论', () => {
+    const gate = new CompactGate({}, model);
+    gate.recordOutcome({
+      succeeded: true,
+      tokensBefore: 860_000,
+      tokensAfter: 840_000,
+      threshold: 850_000,
+    });
+    expect(gate.snapshot().phase).toBe('suspended');
+    const decision = gate.evaluate({
+      reason: 'threshold',
+      contextWindow: 200_000,
+      estimatedTokens: 190_000,
+      model: { provider: 'anthropic', id: 'claude-haiku-4' },
+    });
+    expect(decision.allow).toBe(true);
+  });
 });

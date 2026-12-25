@@ -147,7 +147,23 @@ describe('memoryHost (Memory v2 in-process)', () => {
     expect(afterSearch.hits).toEqual([]);
   });
 
+  it('会话条目的 UTC 时间换成用户当地时间：凌晨说的「今天」不会记成前一天', () => {
+    vi.stubEnv('TZ', 'Asia/Shanghai');
+    const [message] = extractTranscriptMessagesFromBranch(
+      [{ id: 'e1', timestamp: '2026-05-10T17:30:00.000Z' }],
+      () => [{ role: 'user', content: [{ type: 'text', text: '今天发版' }] }],
+      (raw) => raw as { role: string; content: unknown }
+    );
+    expect(message.timestamp).toBe('2026-05-11T01:30:00+08:00');
+    vi.stubEnv('TZ', 'America/New_York');
+    expect(resolveTranscriptEntryTimestamp('2026-05-11T02:00:00.000Z')).toBe(
+      '2026-05-10T22:00:00-04:00'
+    );
+    vi.unstubAllEnvs();
+  });
+
   it('从会话条目提取源消息 ISO 时间戳（优先条目级 ISO，其次消息级 epoch ms）', () => {
+    vi.stubEnv('TZ', 'UTC');
     expect(resolveTranscriptEntryTimestamp('2026-05-10T08:00:00.000Z', 1, 2)).toBe(
       '2026-05-10T08:00:00.000Z'
     );
@@ -205,5 +221,6 @@ describe('memoryHost (Memory v2 in-process)', () => {
         timestamp: '2026-05-10T10:16:00.000Z',
       },
     ]);
+    vi.unstubAllEnvs();
   });
 });

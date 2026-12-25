@@ -36,6 +36,7 @@ function mountExtension(ext: ReturnType<typeof compactContinuityExtension>) {
       list.push(fn);
       handlers.set(name, list);
     },
+    appendEntry() {},
   } as never);
   return {
     async emit(name: string, event: unknown, ctx: unknown = {}) {
@@ -150,7 +151,7 @@ describe('compactContinuity (standard + smart 共用连续性)', () => {
     expect(verbatim).toContain('ECONNREFUSED');
     expect(verbatim).toContain('Verify anti-thrash hysteresis state machine');
 
-    // 3. 压后第一次 context：一次性注入续作提示（包含“不要从头重来” + 活跃任务 + 归档指针）
+    // 3. 压后第一次 context：一次性注入续作提示（以用户最新消息为准 + 活跃任务 + 归档指针）
     const firstContext = (await harness.emit(
       'context',
       {
@@ -165,7 +166,7 @@ describe('compactContinuity (standard + smart 共用连续性)', () => {
     expect(firstContext).toBeDefined();
     expect(firstContext!.messages[1].content).toContain('<system-reminder>');
     expect(firstContext!.messages[1].content).toContain(
-      'Continue the active unfinished task; do not restart from scratch'
+      'Follow the latest user message; the items below are background'
     );
     expect(firstContext!.messages[1].content).toContain(
       'Verify anti-thrash hysteresis state machine'
@@ -289,6 +290,25 @@ describe('compactContinuity (standard + smart 共用连续性)', () => {
     )) as { messages: Array<{ role: string; summary?: string }> };
     expect(ctxResult.messages[0].summary).toContain('Add anti-thrash tests');
     expect(ctxResult.messages[0].summary).toContain('Run pnpm test:changed');
+  });
+
+  it('任务做到一半（尾消息是工具结果）被压缩：提示接着做未完成的任务', async () => {
+    const harness = mountExtension(compactContinuityExtension());
+    await harness.emit('session_compact', {
+      type: 'session_compact',
+      compactionEntry: { id: 'c1', summary: '## Next Steps\n1. Run tests' },
+    });
+    const result = (await harness.emit('context', {
+      type: 'context',
+      messages: [
+        { role: 'user', content: 'fix it' },
+        { role: 'assistant', content: [] },
+        { role: 'toolResult', content: [{ type: 'text', text: 'ok' }] },
+      ],
+    })) as { messages: Array<{ content: Array<{ text: string }> }> };
+    const hint = result.messages[2].content[1].text;
+    expect(hint).toContain('Continue the active unfinished task; do not restart from scratch');
+    expect(hint).toContain('Run tests');
   });
 
   it('压缩失败或取消时清空待注入提示，不会误注入续作提示', async () => {
