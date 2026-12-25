@@ -921,6 +921,35 @@ describe('ScreenLiveView', () => {
     ]);
   });
 
+  it('tells the phone user when the desktop refuses or loses a tap', async () => {
+    addToast.mockClear();
+    const { mock, stage } = await mountLive();
+    const tap = async () => {
+      await act(async () => {
+        for (const type of ['pointerdown', 'pointerup']) {
+          stage.dispatchEvent(new MouseEvent(type, { clientX: 200, clientY: 400, bubbles: true }));
+        }
+        await vi.advanceTimersByTimeAsync(400);
+      });
+    };
+    mock.api.input.mockResolvedValue({
+      ok: false,
+      error: 'Blocked remote input to 1Password',
+      code: 'sensitive-target',
+    } as never);
+    await tap();
+    expect(addToast).toHaveBeenLastCalledWith({
+      type: 'error',
+      title: "Password and system security windows can't be controlled remotely",
+    });
+    mock.api.input.mockRejectedValue(new Error('link lost'));
+    await tap();
+    expect(addToast).toHaveBeenLastCalledWith({
+      type: 'error',
+      title: "That didn't reach the desktop. Please try again",
+    });
+  });
+
   it('blocks the browser page zoom while Ctrl+wheel zooms the picture', async () => {
     const { stage } = await mountLive();
     const wheel = (init: WheelEventInit) => {

@@ -5,9 +5,10 @@ import {
   REMOTE_SCREEN_LIMITS,
   type RemoteScreenEvent,
   type RemoteScreenFrame,
+  type RemoteScreenInputCommand,
 } from '@shared/computer/remoteScreen';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { DesktopBackend } from './backend';
+import type { DesktopBackend, TargetApp } from './backend';
 import { LeaseTable } from './leaseTable';
 import type {
   CaptureDriver,
@@ -521,20 +522,151 @@ describe('RemoteScreenController', () => {
     expect(h.calls.filter((call) => call.method === 'keyChord')).toEqual([]);
   });
 
-  it('does not deliver input into EnsoCode windows', async () => {
-    const h = makeHarness();
-    vi.mocked(h.backend.appForDesktopInput!).mockResolvedValue({
+  describe('while EnsoCode is the frontmost app', () => {
+    const ENSO: TargetApp = {
       pid: process.pid,
       name: 'EnsoCode',
-      bundleId: 'app.ensocode',
+      bundleId: 'com.j3n5en.enso-code',
       path: '/Applications/EnsoCode.app',
+    };
+    const PROTECTED: TargetApp[] = [
+      {
+        pid: 91,
+        name: '1Password',
+        bundleId: 'com.1password.1password',
+        path: '/Applications/1Password.app',
+      },
+      {
+        pid: 92,
+        name: '钥匙串访问',
+        bundleId: 'com.apple.keychainaccess',
+        path: '/System/Library/CoreServices/Applications/Keychain Access.app',
+      },
+      {
+        pid: 93,
+        name: 'SecurityAgent',
+        bundleId: '',
+        path: '/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent',
+      },
+      {
+        pid: 94,
+        name: 'coreautha',
+        bundleId: '',
+        path: '/System/Library/Frameworks/LocalAuthentication.framework/Support/coreautha.bundle/Contents/MacOS/coreautha',
+      },
+    ];
+    const COMMANDS: Array<[string, RemoteScreenInputCommand]> = [
+      ['click', { kind: 'tap', fx: 0.5, fy: 0.5 }],
+      ['click', { kind: 'doubleTap', fx: 0.5, fy: 0.5 }],
+      ['click', { kind: 'rightClick', fx: 0.5, fy: 0.5 }],
+      ['drag', { kind: 'drag', fromFx: 0.4, fromFy: 0.5, toFx: 0.6, toFy: 0.5 }],
+      ['scroll', { kind: 'scroll', fx: 0.5, fy: 0.5, dx: 0, dy: -40 }],
+      ['typeText', { kind: 'text', text: 'hi' }],
+      ['keyChord', { kind: 'key', key: 'enter' }],
+    ];
+    const ensoWindow = {
+      id: '900',
+      app: 'EnsoCode',
+      title: 'EnsoCode',
+      pid: process.pid,
+      x: 0,
+      y: 33,
+      width: 1920,
+      height: 1000,
+      focused: true,
+    };
+
+    async function frontHarness() {
+      const h = makeHarness();
+      vi.mocked(h.backend.windows).mockResolvedValue([ensoWindow]);
+      vi.mocked(h.backend.appForDesktopInput!).mockResolvedValue(ENSO);
+      const started = await h.controller.start(1, DEFAULT_START, h.sink);
+      if (!started.ok) throw new Error(started.error);
+      return { ...h, sessionId: started.sessionId };
+    }
+
+    it.each(COMMANDS)('delivers %s for %o into its own window', async (method, command) => {
+      const h = await frontHarness();
+      expect(await h.controller.input(1, h.sessionId, command)).toEqual({ ok: true });
+      expect(h.calls.map((call) => call.method)).toEqual([method]);
     });
-    const started = await h.controller.start(1, DEFAULT_START, h.sink);
-    expect(started.ok).toBe(true);
-    if (!started.ok) return;
-    const res = await h.controller.input(1, started.sessionId, { kind: 'text', text: 'secret' });
-    expect(res.ok).toBe(false);
-    expect(h.calls.filter((call) => call.method === 'typeText')).toEqual([]);
+
+    it('delivers a tap on the menu bar, where no ordinary window is', async () => {
+      const h = await frontHarness();
+      expect(await h.controller.input(1, h.sessionId, { kind: 'tap', fx: 0.5, fy: 0.01 })).toEqual({
+        ok: true,
+      });
+      expect(h.calls.map((call) => call.method)).toEqual(['click']);
+    });
+
+    it('delivers input when the EnsoCode window itself is the shared source', async () => {
+      const h = makeHarness();
+      vi.mocked(h.backend.windows).mockResolvedValue([ensoWindow]);
+      vi.mocked(h.backend.appForDesktopInput!).mockResolvedValue(ENSO);
+      const started = await h.controller.start(
+        1,
+        { ...DEFAULT_START, sourceId: 'window:900' },
+        h.sink
+      );
+      if (!started.ok) throw new Error(started.error);
+      expect(
+        await h.controller.input(1, started.sessionId, { kind: 'tap', fx: 0.5, fy: 0.5 })
+      ).toEqual({ ok: true });
+      expect(h.calls.map((call) => call.method)).toEqual(['click']);
+    });
+
+    describe.each(PROTECTED)('and $name is under the point', (owner) => {
+      it.each(COMMANDS)('refuses %s for %o when it is an ordinary window', async (_m, command) => {
+        const h = await frontHarness();
+        vi.mocked(h.backend.windows).mockResolvedValue([
+          { ...ensoWindow, id: '901', app: owner.name, title: '', pid: owner.pid },
+          { ...ensoWindow, focused: false },
+        ]);
+        vi.mocked(h.backend.appForDesktopInput!).mockResolvedValue(owner);
+        const res = await h.controller.input(1, h.sessionId, command);
+        expect(res).toMatchObject({ ok: false, code: 'sensitive-target' });
+        expect(h.calls).toEqual([]);
+      });
+
+      it('refuses a tap when it floats above the EnsoCode window at a high layer', async () => {
+        const h = await frontHarness();
+        h.backend.overlayApps = vi.fn(async (point) => (point ? [owner] : []));
+        const res = await h.controller.input(1, h.sessionId, { kind: 'tap', fx: 0.5, fy: 0.5 });
+        expect(res).toMatchObject({ ok: false, code: 'sensitive-target' });
+        expect(h.calls).toEqual([]);
+      });
+    });
+
+    it('refuses typing while a system password prompt is on screen, but not for a password manager menu item', async () => {
+      const h = await frontHarness();
+      const overlay = vi.fn(async (_point?: { x: number; y: number }) => [PROTECTED[2]]);
+      h.backend.overlayApps = overlay;
+      const command: RemoteScreenInputCommand = { kind: 'text', text: 'hi' };
+      expect(await h.controller.input(1, h.sessionId, command)).toMatchObject({
+        ok: false,
+        code: 'sensitive-target',
+      });
+      expect(h.calls).toEqual([]);
+      overlay.mockResolvedValue([PROTECTED[0]]);
+      expect(await h.controller.input(1, h.sessionId, command)).toEqual({ ok: true });
+    });
+  });
+
+  it('logs a rejected input once instead of on every scroll tick', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const h = makeHarness();
+      const started = await h.controller.start(1, DEFAULT_START, h.sink);
+      if (!started.ok) throw new Error(started.error);
+      vi.mocked(h.backend.appForDesktopInput!).mockResolvedValue(null);
+      const scroll: RemoteScreenInputCommand = { kind: 'scroll', fx: 0.5, fy: 0.5, dx: 0, dy: 9 };
+      await h.controller.input(1, started.sessionId, scroll);
+      await h.controller.input(1, started.sessionId, scroll);
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0].join(' ')).toContain('scroll');
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('raises a covered window before clicking it, and sends nothing if that window is gone or stays behind', async () => {
