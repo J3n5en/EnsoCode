@@ -3,11 +3,13 @@
  * 手机在发送中途断连或强杀重启后，Outbox 会携同一 clientMsgId 重发（换了新的 cid/req id）。
  * - 正在处理中的同键并发请求合并复用同一执行结果，不重复投递；
  * - 已成功投递的请求在 TTL 窗口内直接返回缓存结果，避免重复生成用户回合；
+ * - 已送达的键落盘：手机发件箱会保留消息 7 天以上，桌面重启后重发也不能再执行一遍；
  * - 抛错或显式返回 { ok: false } 的失败结果不固化为已投递，允许后续合法重试。
  */
 
-export const DEFAULT_IDEMPOTENCY_MAX_ENTRIES = 512;
-export const DEFAULT_IDEMPOTENCY_TTL_MS = 10 * 60_000;
+export const DEFAULT_IDEMPOTENCY_MAX_ENTRIES = 2048;
+/** 必须长于手机发件箱保留消息的时间（7 天，过期后手动重试会再续） */
+export const DEFAULT_IDEMPOTENCY_TTL_MS = 30 * 24 * 60 * 60_000;
 
 interface CachedResult<T> {
   readonly data: T;
@@ -18,6 +20,11 @@ export interface IdempotencyCacheOptions {
   readonly maxEntries?: number;
   readonly ttlMs?: number;
   readonly now?: () => number;
+  /** 已送达键的落盘位置；不给则只在内存里去重 */
+  readonly store?: {
+    load(): unknown;
+    save(entries: readonly (readonly [key: string, at: number])[]): void;
+  };
 }
 
 function isFailedActionResult(value: unknown): boolean {
@@ -33,6 +40,7 @@ export class RemoteIdempotencyCache {
   private readonly maxEntries: number;
   private readonly ttlMs: number;
   private readonly now: () => number;
+  private readonly store: IdempotencyCacheOptions['store'];
   private readonly completed = new Map<string, CachedResult<unknown>>();
   private readonly inflight = new Map<string, Promise<unknown>>();
 
@@ -40,6 +48,29 @@ export class RemoteIdempotencyCache {
     this.maxEntries = Math.max(1, options.maxEntries ?? DEFAULT_IDEMPOTENCY_MAX_ENTRIES);
     this.ttlMs = Math.max(1, options.ttlMs ?? DEFAULT_IDEMPOTENCY_TTL_MS);
     this.now = options.now ?? Date.now;
+    this.store = options.store;
+    this.restore();
+  }
+
+  private restore(): void {
+    let saved: unknown;
+    try {
+      saved = this.store?.load();
+    } catch {}
+    if (!Array.isArray(saved)) return;
+    for (const item of saved) {
+      if (!Array.isArray(item) || typeof item[0] !== 'string' || !Number.isFinite(item[1]))
+        continue;
+      this.completed.set(item[0], { data: { ok: true }, at: item[1] });
+    }
+  }
+
+  private save(): void {
+    try {
+      this.store?.save([...this.completed].map(([k, entry]) => [k, entry.at] as const));
+    } catch (error) {
+      console.warn('[remote] failed to save delivered message ids', error);
+    }
   }
 
   private key(pairId: string, clientMsgId: string): string {
@@ -64,6 +95,7 @@ export class RemoteIdempotencyCache {
       if (oldest === undefined) break;
       this.completed.delete(oldest);
     }
+    this.save();
   }
 
   async execute<T>(
@@ -111,6 +143,7 @@ export class RemoteIdempotencyCache {
     for (const k of [...this.completed.keys()]) {
       if (k.startsWith(prefix)) this.completed.delete(k);
     }
+    this.save();
   }
 
   clear(): void {

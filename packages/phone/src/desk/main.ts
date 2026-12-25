@@ -51,7 +51,7 @@ import {
   subscribePush,
 } from '../push';
 import { acceptPushSubscription, pushDeps, turnPushOff, turnPushOn } from '../pushToggle';
-import { buildOutboxReplayPayload, parseOutboxPromptPayload, SendOutbox } from '../sendOutbox';
+import { SendOutbox } from '../sendOutbox';
 import { watchShellUpdate } from '../shellUpdate';
 import { loadActiveDeviceId, loadDevices, saveActiveDeviceId, saveDevices } from '../storage';
 import { hadPairing, requestPersistence, storageLossNotice, syncPairedMark } from '../storageGuard';
@@ -91,6 +91,7 @@ import {
   reduceDeskLink,
   toRemoteLinkStatus,
 } from './linkModel';
+import { createOutboxBridge } from './outboxBridge';
 import { takeInviteFromUrl } from './pairInvite';
 import { liveSidebarReady, mountSidebarPass, openLiveSidebar, sidebarZones } from './sidebarPass';
 import {
@@ -529,10 +530,6 @@ async function main(): Promise<void> {
 
   let tunnel!: DeskTunnel;
   const outbox = new SendOutbox(device.pairId);
-  const outboxWaiters = new Map<
-    string,
-    { resolve: (payload: string) => void; reject: (error: Error) => void }
-  >();
   const syncOutboxBadge = () => {
     const c = outbox.counts();
     outboxBadgeText =
@@ -547,56 +544,11 @@ async function main(): Promise<void> {
   syncOutboxBadge();
   (window as Window & { __ensoOutbox?: SendOutbox }).__ensoOutbox = outbox;
 
-  const flushOutbox = () => {
-    if (!tunnel.isSlotReady('main') || !attached.main) return;
-    void outbox.flush(
-      async (entry) => {
-        const frame = attached.main;
-        if (!frame || !tunnel.isSlotReady('main')) {
-          return { ok: false, error: 'offline', retryable: true };
-        }
-        const ch = entry.channel ?? IPC_CHANNELS.AGENT_PROMPT;
-        const payload = buildOutboxReplayPayload(entry);
-        try {
-          const response = await frame.invoke(ch, payload, { clientMsgId: entry.clientMsgId });
-          const waiter = outboxWaiters.get(entry.clientMsgId);
-          if (waiter) {
-            outboxWaiters.delete(entry.clientMsgId);
-            waiter.resolve(response);
-          }
-          return { ok: true };
-        } catch (err) {
-          const msg = err instanceof Error ? err.message : String(err);
-          const retryable =
-            msg === 'remote-session-lost' ||
-            msg === 'remote-invoke-timeout' ||
-            msg === 'remote-frame-closed';
-          if (!retryable) {
-            const waiter = outboxWaiters.get(entry.clientMsgId);
-            if (waiter) {
-              outboxWaiters.delete(entry.clientMsgId);
-              waiter.reject(err instanceof Error ? err : new Error(msg));
-            }
-          }
-          return { ok: false, error: msg, retryable };
-        }
-      },
-      { isOnline: () => tunnel.isSlotReady('main') && attached.main !== undefined }
-    );
-  };
-
-  const retryOutboxEntry = (clientMsgId: string) => {
-    if (outbox.retry(clientMsgId)) flushOutbox();
-  };
-
-  const discardOutboxEntry = (clientMsgId: string) => {
-    outbox.discard(clientMsgId);
-    const waiter = outboxWaiters.get(clientMsgId);
-    if (waiter) {
-      outboxWaiters.delete(clientMsgId);
-      waiter.reject(new Error('outbox-discarded'));
-    }
-  };
+  const outboxBridge = createOutboxBridge({
+    outbox,
+    isOnline: () => tunnel.isSlotReady('main') && attached.main !== undefined,
+    invoker: () => attached.main?.invoke ?? null,
+  });
 
   const openRePair = () => {
     showPairOverlay({
@@ -665,7 +617,7 @@ async function main(): Promise<void> {
       },
       onLinkDrop: (drop) => publishLink(reduceDeskLink(link, { type: 'link-drop', drop })),
       onSlotReady: (kind) => {
-        if (kind === 'main') flushOutbox();
+        if (kind === 'main') outboxBridge.flush();
       },
       onBuild: (reported, platform) => {
         const next = upgradedBuild(version, reported, platform);
@@ -767,8 +719,8 @@ async function main(): Promise<void> {
     outbox: {
       list: () => outbox.list(),
       onChange: (listener) => outbox.subscribe(() => listener()),
-      retry: retryOutboxEntry,
-      discard: discardOutboxEntry,
+      retry: outboxBridge.retry,
+      discard: outboxBridge.discard,
     },
     pip:
       deskPip && pipMod
@@ -816,6 +768,7 @@ async function main(): Promise<void> {
   const bridge: RemoteBridge = {
     platform: 'linux',
     attach(kind) {
+      if (kind === 'main') outboxBridge.resetWaiters();
       attached[kind]?.close();
       const frame = tunnel.attach(kind, () => {
         const iframe = iframes[kind];
@@ -860,30 +813,8 @@ async function main(): Promise<void> {
       }
       return {
         invoke: (channel, payload) => {
-          if (
-            kind === 'main' &&
-            (channel === IPC_CHANNELS.AGENT_PROMPT || channel === IPC_CHANNELS.AGENT_STEER)
-          ) {
-            const parsed = parseOutboxPromptPayload(payload);
-            if (parsed) {
-              if (deskPip && pipMod && channel === IPC_CHANNELS.AGENT_PROMPT) {
-                if (deskPip.setFocusedSession(parsed.sessionId)) schedulePipSync();
-              }
-              const entry = outbox.enqueue({
-                clientMsgId: parsed.deliveryId,
-                sessionId: parsed.sessionId,
-                text: parsed.text,
-                channel,
-                payload,
-              });
-              const pending = new Promise<string>((resolve, reject) => {
-                outboxWaiters.set(entry.clientMsgId, { resolve, reject });
-              });
-              flushOutbox();
-              return pending;
-            }
-          }
-          const result = frame.invoke(channel, payload);
+          const queued = kind === 'main' ? outboxBridge.invoke(channel, payload) : null;
+          const result = queued ?? frame.invoke(channel, payload);
           if (deskPip && pipMod && kind === 'main') {
             if (
               channel === IPC_CHANNELS.AGENT_PROMPT ||
@@ -973,8 +904,8 @@ async function main(): Promise<void> {
     outbox: {
       list: (sessionId) => outbox.list(sessionId),
       subscribe: (listener) => outbox.subscribe(listener),
-      retry: retryOutboxEntry,
-      discard: discardOutboxEntry,
+      retry: outboxBridge.retry,
+      discard: outboxBridge.discard,
     },
     openDevices: () => drawer.open(),
     linkStatus: () => toRemoteLinkStatus(link, pushAvailability()),

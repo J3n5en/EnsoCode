@@ -2,7 +2,8 @@
  * 持久化发送发件箱（Per-Device + Per-Session，localStorage 落盘）：
  * - 手机离线发送或在途断连/强杀 App 时消息不会丢失，重启或重连后按 FIFO 顺序自动补发；
  * - 携带稳定 clientMsgId，配合桌面端幂等表保证重发绝不产生重复用户回合；
- * - 自动清理超过 7 天的过期条目，严格限制总条数与存储体积；
+ * - 未发出的消息绝不悄悄丢弃：超过 7 天转为失败等用户处理，条数满了拒收新消息并报错；
+ * - 完整负载（含图片）始终留在内存里供本次发送；落盘有体积上限，放不下的重启后转为失败，不会只发文字；
  * - 支持重试退避与上限，失败条目暴露给 UI 手动重试或丢弃。
  */
 
@@ -12,13 +13,15 @@ export interface OutboxEntry {
   readonly clientMsgId: string;
   readonly sessionId: string;
   readonly text: string;
-  readonly createdAt: number;
+  createdAt: number;
   status: OutboxStatus;
   attempts: number;
   lastError?: string;
   readonly channel?: string;
   readonly payload?: string;
   nextRetryAt?: number;
+  /** 落盘时完整负载放不下（如带图片）：重启后只剩文字 */
+  incomplete?: true;
 }
 
 export interface OutboxEnqueueInput {
@@ -71,6 +74,8 @@ export const OUTBOX_MAX_ENTRIES = 100;
 export const OUTBOX_MAX_BYTES = 256 * 1024;
 export const OUTBOX_MAX_ENTRY_PAYLOAD_BYTES = 64 * 1024;
 export const OUTBOX_MAX_ATTEMPTS = 5;
+const EXPIRED_ERROR = '超过 7 天未能发送';
+const INCOMPLETE_ERROR = '附件未能保存，重试只会发送文字';
 
 export function outboxStorageKey(pairId: string): string {
   return `${OUTBOX_STORAGE_PREFIX}${pairId}`;
@@ -127,7 +132,7 @@ export function parseOutboxPromptPayload(payload: string): {
   }
 }
 
-/** 构造重放用的 JSON args：优先使用持久化下来的原负载，超限时退化为纯文本 + clientMsgId 重放 */
+/** 构造重放用的 JSON args：优先用原负载；只有用户对丢了附件的条目按重试时才退化为纯文本 */
 export function buildOutboxReplayPayload(entry: OutboxEntry): string {
   if (entry.payload) return entry.payload;
   return JSON.stringify([entry.sessionId, entry.text, { $enso: 'undef' }, entry.clientMsgId]);
@@ -161,7 +166,18 @@ function sanitizeStoredEntry(raw: unknown): OutboxEntry | null {
     return null;
   }
   // 上一次进程崩溃/强杀留下的 sending 状态在启动加载时恢复为 pending，确保能重新投递
-  const status: OutboxStatus = r.status === 'sending' ? 'pending' : r.status;
+  const incomplete = r.incomplete === true;
+  const status: OutboxStatus = incomplete
+    ? 'failed'
+    : r.status === 'sending'
+      ? 'pending'
+      : r.status;
+  const lastError =
+    typeof r.lastError === 'string' && r.lastError
+      ? r.lastError
+      : incomplete
+        ? INCOMPLETE_ERROR
+        : undefined;
   return {
     clientMsgId: r.clientMsgId,
     sessionId: r.sessionId,
@@ -169,12 +185,13 @@ function sanitizeStoredEntry(raw: unknown): OutboxEntry | null {
     createdAt: r.createdAt,
     status,
     attempts: r.attempts,
-    ...(typeof r.lastError === 'string' && r.lastError ? { lastError: r.lastError } : {}),
+    ...(lastError ? { lastError } : {}),
     ...(typeof r.channel === 'string' && r.channel ? { channel: r.channel } : {}),
     ...(typeof r.payload === 'string' && r.payload ? { payload: r.payload } : {}),
     ...(typeof r.nextRetryAt === 'number' && Number.isFinite(r.nextRetryAt)
       ? { nextRetryAt: r.nextRetryAt }
       : {}),
+    ...(incomplete ? { incomplete: true as const } : {}),
   };
 }
 
@@ -248,29 +265,47 @@ export class SendOutbox {
       loaded.push(entry);
     }
     this.entries = loaded;
-    const pruned = this.pruneInternal();
-    const bounded = this.enforceBounds();
-    if (dirty || pruned > 0 || bounded) this.persist();
+    const expired = this.expireInternal();
+    if (dirty || expired > 0) this.persist();
   }
 
-  private pruneInternal(): number {
-    const cutoff = this.now() - this.ttlMs;
+  /** 过期的待发消息转为失败，由用户决定重试或丢弃；失败条目再放一个周期后清掉 */
+  private expireInternal(): number {
+    const now = this.now();
+    let changed = 0;
+    for (const entry of this.entries) {
+      if (entry.status !== 'pending' || entry.createdAt >= now - this.ttlMs) continue;
+      entry.status = 'failed';
+      entry.lastError = EXPIRED_ERROR;
+      delete entry.nextRetryAt;
+      changed += 1;
+    }
     const before = this.entries.length;
-    this.entries = this.entries.filter((e) => e.createdAt >= cutoff);
-    return before - this.entries.length;
+    this.entries = this.entries.filter(
+      (e) => e.status !== 'failed' || e.createdAt >= now - 2 * this.ttlMs
+    );
+    return changed + before - this.entries.length;
   }
 
-  private enforceBounds(): boolean {
-    let changed = false;
-    if (this.entries.length > this.maxEntries) {
-      this.entries.splice(0, this.entries.length - this.maxEntries);
-      changed = true;
+  /** 在体积预算内从最早的条目起落盘；放不下的先去掉完整负载，再放不下就只留在内存里 */
+  private serialize(budget: number): string {
+    const parts: string[] = [];
+    let size = 2;
+    for (const entry of this.entries) {
+      const { payload, ...rest } = entry;
+      const variants = [
+        ...(payload === undefined || payload.length <= this.maxEntryPayloadBytes ? [entry] : []),
+        ...(payload === undefined ? [] : [{ ...rest, incomplete: true }]),
+      ];
+      for (const variant of variants) {
+        const json = JSON.stringify(variant);
+        if (size + json.length + 1 > budget) continue;
+        parts.push(json);
+        size += json.length + 1;
+        break;
+      }
     }
-    while (this.entries.length > 1 && JSON.stringify(this.entries).length > this.maxBytes) {
-      this.entries.shift();
-      changed = true;
-    }
-    return changed;
+    return `[${parts.join(',')}]`;
   }
 
   private persist(): void {
@@ -280,20 +315,14 @@ export class SendOutbox {
         this.storage.removeItem(this.storageKey);
         return;
       }
-      let serialized = JSON.stringify(this.entries);
-      while (this.entries.length > 1 && serialized.length > this.maxBytes) {
-        this.entries.shift();
-        serialized = JSON.stringify(this.entries);
-      }
-      this.storage.setItem(this.storageKey, serialized);
     } catch {
-      // 存储配额紧张时逐条淘汰最老条目再试一次
+      return;
+    }
+    // 存储配额紧张时缩小落盘体积重试；内存里的条目不动，本次运行仍会全部发出
+    for (let budget = this.maxBytes; budget >= 1024; budget = Math.floor(budget / 2)) {
       try {
-        while (this.entries.length > 1) {
-          this.entries.shift();
-          this.storage.setItem(this.storageKey, JSON.stringify(this.entries));
-          return;
-        }
+        this.storage.setItem(this.storageKey, this.serialize(budget));
+        return;
       } catch {}
     }
   }
@@ -341,24 +370,26 @@ export class SendOutbox {
   }
 
   prune(): number {
-    const removed = this.pruneInternal();
-    if (removed > 0) {
+    const changed = this.expireInternal();
+    if (changed > 0) {
       this.persist();
       this.notify();
     }
-    return removed;
+    return changed;
   }
 
+  /** 条数已满时抛错：由调用方把内容退回输入框，不挤掉还没发出的旧消息 */
   enqueue(input: OutboxEnqueueInput): OutboxEntry {
-    this.pruneInternal();
+    this.expireInternal();
     const clientMsgId = input.clientMsgId?.trim() || this.generateId();
     const existing = this.entries.find((e) => e.clientMsgId === clientMsgId);
-    if (existing) return cloneEntry(existing);
+    if (existing && existing.status !== 'failed') return cloneEntry(existing);
+    // 同一条失败后又由页面重新发起：以这次的内容为准
+    if (existing) this.entries = this.entries.filter((e) => e !== existing);
+    if (this.entries.length >= this.maxEntries) {
+      throw new Error('待发送消息已满，请联网发送或在设备抽屉里清理后再试');
+    }
 
-    const payload =
-      input.payload && input.payload.length <= this.maxEntryPayloadBytes
-        ? input.payload
-        : undefined;
     const entry: OutboxEntry = {
       clientMsgId,
       sessionId: input.sessionId,
@@ -367,10 +398,9 @@ export class SendOutbox {
       status: 'pending',
       attempts: 0,
       ...(input.channel ? { channel: input.channel } : {}),
-      ...(payload ? { payload } : {}),
+      ...(input.payload ? { payload: input.payload } : {}),
     };
     this.entries.push(entry);
-    this.enforceBounds();
     this.persist();
     this.notify();
     return cloneEntry(entry);
@@ -430,6 +460,8 @@ export class SendOutbox {
     if (!entry) return null;
     entry.status = 'pending';
     entry.attempts = 0;
+    entry.createdAt = this.now();
+    delete entry.incomplete;
     delete entry.lastError;
     delete entry.nextRetryAt;
     this.persist();
@@ -505,10 +537,7 @@ export class SendOutbox {
           if (!isOnline()) break;
           const live = this.entries.find((e) => e.clientMsgId === candidate.clientMsgId);
           if (!live) continue;
-          if (live.status === 'failed') {
-            blockedSessions.add(live.sessionId);
-            continue;
-          }
+          // 失败的条目等用户处理，不拦住同会话后面的消息
           if (live.status !== 'pending') continue;
           if (blockedSessions.has(live.sessionId)) {
             deferred += 1;
@@ -541,9 +570,12 @@ export class SendOutbox {
               retryable: result.retryable,
               offlineDrop,
             });
-            blockedSessions.add(live.sessionId);
-            if (updated?.status === 'failed') failed += 1;
-            else deferred += 1;
+            if (updated?.status === 'failed') {
+              failed += 1;
+            } else {
+              deferred += 1;
+              blockedSessions.add(live.sessionId);
+            }
             if (offlineDrop) break;
           }
         }

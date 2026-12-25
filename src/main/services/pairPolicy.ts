@@ -17,6 +17,8 @@ const isSignal = (v: unknown): v is string =>
   typeof v === 'string' && v.length > 0 && v.length <= DIRECT_SIGNAL_MAX_CHARS;
 
 const MAX_LINK_DIAGNOSTIC_DROPS = 50;
+/** Date 能表示的最大毫秒数，超过后 toISOString 会抛错 */
+const MAX_DATE_MS = 8.64e15;
 const VALID_DROP_TRANSPORTS = new Set(['quic', 'wss', 'direct']);
 
 function parseLinkDropReports(raw: unknown): LinkDropReport[] | null {
@@ -34,9 +36,9 @@ function parseLinkDropReports(raw: unknown): LinkDropReport[] | null {
       typeof r.at !== 'number' ||
       !Number.isFinite(r.at) ||
       r.at < 0 ||
+      r.at > MAX_DATE_MS ||
       typeof r.cause !== 'string' ||
-      r.cause.length === 0 ||
-      r.cause.length > 48 ||
+      !/^[a-z-]{1,48}$/.test(r.cause) ||
       typeof r.transport !== 'string' ||
       !VALID_DROP_TRANSPORTS.has(r.transport)
     ) {
