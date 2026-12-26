@@ -1,7 +1,9 @@
 /**
  * 量 Windows 上「点重启更新 → 新窗口出现」的分段耗时。只在 GitHub 托管的 Windows 上跑，会真的装、卸 EnsoCode：
- *   node scripts/win-update/bench.mjs --rounds 5 --out result.json 名字=<旧版安装包>,<新版安装包>…
+ *   node scripts/win-update/bench.mjs --rounds 5 --out result.json 名字=<旧版安装包>,<新版安装包>[,preextract]…
  *
+ * 第三个字段写 preextract 时，先按 PR 2 的做法在点击前跑一遍 `Setup.exe --enso-preextract /S`，
+ * 用它和同一条升级路径（不预解压）交替对比。
  * 安装包里没有任何计时代码，全部从外面看：每 15ms 扫一次进程表、几个关键文件和新进程的窗口。
  */
 import assert from 'node:assert/strict';
@@ -16,6 +18,8 @@ import {
   installSilently,
   killApp,
   launchWithUpdateReady,
+  preextract,
+  readStageRecord,
   serveUpdate,
   UNINSTALLER,
   uninstallSilently,
@@ -118,7 +122,7 @@ async function watchUpdate(app) {
   return { at, helpers };
 }
 
-async function measure({ from, to }) {
+async function measure({ from, to, pre }) {
   killApp();
   await sleep(1000);
   await uninstallSilently();
@@ -130,11 +134,26 @@ async function measure({ from, to }) {
   try {
     app = await launchWithUpdateReady(feed.url);
     assert.equal(app.version, TO_VERSION);
+    // PR 2 会在下载完成后、用户点重启之前跑这一遍；这里用同样的命令行模拟
+    let preextractMs;
+    if (pre) {
+      const started = Date.now();
+      assert.equal(await preextract(to), 0);
+      preextractMs = Date.now() - started;
+      assert.ok(readStageRecord(), 'pre-extraction left no record');
+    }
     await sleep(SETTLE_MS);
     const { at, helpers } = await watchUpdate(app);
     const toVersion = installedVersion();
     assert.equal(toVersion, TO_VERSION);
-    return { fromVersion, toVersion, phases: phaseDurations(at, helpers), at, helpers };
+    return {
+      fromVersion,
+      toVersion,
+      preextractMs,
+      phases: phaseDurations(at, helpers, { preextractMs }),
+      at,
+      helpers,
+    };
   } finally {
     app?.disconnect();
     feed.close();
@@ -151,11 +170,12 @@ const { values, positionals } = parseArgs({
 });
 const variants = positionals.map((item) => {
   const [label, installers = ''] = item.split('=');
-  const [from, to] = installers.split(',').map((file) => path.resolve(file));
-  if (!to) throw new Error(`expected name=old.exe,new.exe, got ${item}`);
+  const [from = '', to = '', mode = ''] = installers.split(',').map((file) => file.trim());
+  if (!from || !to) throw new Error(`expected name=old.exe,new.exe[,preextract], got ${item}`);
+  assert.equal(mode === '' || mode === 'preextract', true, `unknown variant flag ${mode}`);
   assert.equal(path.basename(from), `EnsoCode-Setup-${FROM_VERSION}.exe`);
   assert.equal(path.basename(to), `EnsoCode-Setup-${TO_VERSION}.exe`);
-  return { label, from, to };
+  return { label, from: path.resolve(from), to: path.resolve(to), pre: mode === 'preextract' };
 });
 const rounds = Number(values.rounds);
 if (!variants.length || !Number.isSafeInteger(rounds) || rounds < 1)

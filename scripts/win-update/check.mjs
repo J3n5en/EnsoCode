@@ -1,6 +1,6 @@
 /**
  * 真的装、更新、卸载 EnsoCode，核对结果。会改系统，只在 CI 的一次性 Windows 上跑：
- *   node scripts/win-update/check.mjs <改前的安装包> <改后的安装包>
+ *   node scripts/win-update/check.mjs <改前的安装包> <改后的安装包> <per-machine 安装包>
  */
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
@@ -12,6 +12,7 @@ import {
   readdirSync,
   readFileSync,
   rmdirSync,
+  rmSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -26,7 +27,10 @@ import {
   installSilently,
   killApp,
   powershell,
+  preextract,
+  readStageRecord,
   run,
+  STAGE_RECORD,
   UNINSTALLER,
   USER_DATA,
   uninstallSilently,
@@ -41,17 +45,25 @@ import {
   lockFile,
 } from './win32.mjs';
 
-const [before, after] = process.argv.slice(2).map((file) => path.resolve(file));
+const [before, after, perMachine] = process.argv.slice(2).map((file) => path.resolve(file));
 const parent = path.dirname(INSTALL_DIR);
+const STAGED_PREFIX = `${path.basename(INSTALL_DIR)}.staged-`;
 const neighbors = [
   `${INSTALL_DIR}.new`,
   `${INSTALL_DIR}.new-{12345678-1234-1234-1234-123456789abc}`,
+  // 名字和预解压暂存目录一模一样，但没有任何记录指名它：安装器绝不能碰
+  `${INSTALL_DIR}.staged-{deadbeef-dead-beef-dead-beefdeadbeef}`,
 ];
 const stages = () =>
   readdirSync(parent)
     .filter((name) => name.startsWith(`${path.basename(INSTALL_DIR)}.new-`))
     .sort();
+const staged = () =>
+  readdirSync(parent)
+    .filter((name) => name.startsWith(STAGED_PREFIX))
+    .sort();
 let expectedStages;
+let expectedStaged;
 const PATH_ENTRY = path.join(INSTALL_DIR, 'resources', 'bin');
 const OTHER_PATH = '%USERPROFILE%\\tools;C:\\中文 目录\\bin';
 const LONG_PATH = [
@@ -84,7 +96,7 @@ function setUserPath(value) {
 const installedProducts = () =>
   JSON.parse(
     powershell(
-      "ConvertTo-Json -Compress @(Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* | Where-Object DisplayName -like 'EnsoCode*' | Select-Object DisplayVersion, UninstallString)"
+      "ConvertTo-Json -Compress @(Get-ItemProperty HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\* | Where-Object DisplayName -like 'EnsoCode*' | Select-Object DisplayVersion, UninstallString, EstimatedSize)"
     ) || '[]'
   );
 
@@ -110,6 +122,13 @@ function assertService(installed) {
     );
   }
 }
+
+/** 安装目录里文件字节数合计（KB） */
+const installedKb = () =>
+  readdirSync(INSTALL_DIR, { recursive: true })
+    .map((name) => statSync(path.join(INSTALL_DIR, name)))
+    .filter((stat) => stat.isFile())
+    .reduce((sum, stat) => sum + stat.size, 0) / 1024;
 
 /** 安装目录里每个文件的相对路径和大小 */
 const listFiles = (dir) =>
@@ -139,6 +158,7 @@ const ASAR_MODULES = path.join(INSTALL_DIR, 'resources', 'app.asar', 'node_modul
 
 function assertPreserved() {
   assert.deepEqual(stages(), expectedStages);
+  assert.deepEqual(staged(), expectedStaged);
   for (const dir of neighbors)
     assert.equal(readFileSync(path.join(dir, 'mine.txt'), 'utf8'), 'mine');
   assert.equal(readFileSync(MARKER, 'utf8'), 'keep me');
@@ -151,6 +171,12 @@ function assertInstalled(installer) {
     [versionOf(installer)]
   );
   assert.equal(products[0].UninstallString, `"${UNINSTALLER}" /currentuser`);
+  // EstimatedSize 由安装器的编译期常量算出；偏太多说明「设置 → 应用」里的体积不对
+  const onDiskKb = installedKb();
+  assert.ok(
+    Math.abs(products[0].EstimatedSize - onDiskKb) / onDiskKb < 0.1,
+    `EstimatedSize ${products[0].EstimatedSize} KB vs ${onDiskKb.toFixed(0)} KB on disk`
+  );
   assert.ok(existsSync(UNINSTALLER));
   assertPreserved();
   assertAppRuns();
@@ -257,6 +283,7 @@ for (const dir of neighbors) {
   writeFileSync(path.join(dir, 'mine.txt'), 'mine');
 }
 expectedStages = stages();
+expectedStaged = staged();
 
 killApp();
 await uninstallSilently();
@@ -410,6 +437,165 @@ await test('killed while unpacking: the old version still works and the next upd
   assertService(true);
   await finishUpdate();
   assertService(true);
+});
+
+/**
+ * 让安装器必须走回退路径：既不能认领，也不能删掉预解压留下的目录。
+ * 断言完把这些目录清掉 —— 它们都是本用例自己造的，留着会把 CI 的盘吃满。
+ */
+function dropStaged() {
+  if (existsSync(STAGE_RECORD)) unlinkSync(STAGE_RECORD);
+  for (const name of staged()) {
+    if (neighbors.some((dir) => path.basename(dir) === name)) continue;
+    rmSync(path.join(parent, name), { recursive: true, force: true, maxRetries: 5 });
+  }
+  expectedStaged = staged();
+}
+
+async function expectFallback(tamper) {
+  assert.equal(await preextract(after), 0);
+  const record = readStageRecord();
+  assert.ok(record, 'pre-extraction wrote no record');
+  tamper(record);
+  expectedStaged = staged();
+  await finishUpdate();
+  assert.deepEqual(staged(), expectedStaged);
+}
+
+await test('a background pre-extraction is adopted on restart and the record is cleaned up', async () => {
+  assert.equal(await preextract(after), 0);
+  const record = readStageRecord();
+  assert.ok(record, 'pre-extraction wrote no record');
+  assert.equal(record.version, versionOf(after));
+  assert.equal(record.arch, '64');
+  assert.ok(record.bytes > 0 && record.files > 0, JSON.stringify(record));
+    // 时间戳来自 FILETIME 换算，跑偏一天以上说明这段算错了
+  assert.ok(
+    Math.abs(record.completedAt - Date.now() / 1000) < 86_400,
+    `completedAt ${record.completedAt}`
+  );
+  assert.equal(path.dirname(record.dir), parent);
+  assert.match(path.basename(record.dir), /^enso-code\.staged-\{[0-9a-f-]{36}\}$/i);
+  assert.deepEqual(staged(), [path.basename(record.dir), ...expectedStaged].sort());
+
+  // 认领会把目录改名就位：目录消失、记录消失，才算真的没走解压
+  expectedStaged = expectedStaged.filter((name) => name !== path.basename(record.dir));
+  await finishUpdate();
+  assert.equal(existsSync(STAGE_RECORD), false);
+  assert.deepEqual(staged(), expectedStaged);
+});
+
+await test('a truncated pre-extraction is neither adopted nor deleted', async () => {
+  let asar;
+  await expectFallback((record) => {
+    asar = path.join(record.dir, 'resources', 'app.asar');
+    assert.ok(existsSync(asar), 'the staged payload is missing a sentinel');
+    writeFileSync(asar, 'truncated');
+  });
+  // 认领一定要先做全量复验，否则截断的产物会被当成好的一起动过去
+  assert.equal(readFileSync(asar, 'utf8'), 'truncated');
+  dropStaged();
+});
+
+await test('a pre-extraction without a record falls back to the normal extraction path', async () => {
+  await expectFallback(() => unlinkSync(STAGE_RECORD));
+  dropStaged();
+});
+
+await test('a record for another version is ignored', async () => {
+  await expectFallback(() => {
+    const text = readFileSync(STAGE_RECORD, 'utf8');
+    const line = `"version": "${versionOf(after)}"`;
+    assert.ok(text.includes(line), text);
+    writeFileSync(STAGE_RECORD, text.replace(line, '"version": "1.0.0"'));
+  });
+  dropStaged();
+});
+
+await test('a record naming another volume or a missing directory is ignored', async () => {
+  await expectFallback((record) => {
+    const text = readFileSync(STAGE_RECORD, 'utf8');
+    const line = text.split('\r\n').find((item) => item.startsWith('  "dir": '));
+    assert.ok(line, text);
+    const other = 'D:\\nowhere\\enso-code.staged-{11111111-2222-3333-4444-555555555555}';
+    writeFileSync(STAGE_RECORD, text.replace(line, `  "dir": "${other.replaceAll('\\', '\\\\')}"`));
+    assert.ok(existsSync(record.dir), 'the real staging directory must stay untouched');
+  });
+  dropStaged();
+});
+
+await test('killing a pre-extraction leaves nothing to adopt and nothing to delete', async () => {
+  const child = spawn(after, ['--enso-preextract', '/S'], { stdio: 'ignore' });
+  const interrupted = await waitFor(
+    'staging directory',
+    () =>
+      staged().find(
+        (name) => !expectedStaged.includes(name) && readdirSync(path.join(parent, name)).length > 0
+      ),
+    120_000,
+    10
+  );
+  spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { timeout: 20_000 });
+  await waitFor(
+    'pre-extraction exit',
+    () => child.exitCode !== null || child.signalCode !== null,
+    60_000
+  );
+  // 强制终止没有写记录，旧版还能跑
+  assert.equal(existsSync(STAGE_RECORD), false);
+  assertAppRuns();
+
+  expectedStaged = [...expectedStaged, interrupted].sort();
+  await finishUpdate();
+  assert.deepEqual(staged(), expectedStaged);
+  dropStaged();
+});
+
+await test('pre-extraction refuses a per-machine installation', async () => {
+  assert.ok(perMachine, 'pass the per-machine installer as the third argument');
+  const installed = staged();
+  assert.equal(await run(perMachine, ['--enso-preextract', '/S']), 3);
+  assert.equal(existsSync(STAGE_RECORD), false);
+  assert.deepEqual(staged(), installed);
+  // 已安装的 per-user 版本一个字没动
+  assertInstalled(after);
+});
+
+await test('a restart-to-update is not aborted by a pre-extraction still running', async () => {
+  const child = spawn(after, ['--enso-preextract', '/S'], { stdio: 'ignore' });
+  let interrupted;
+  try {
+    interrupted = await waitFor(
+      'staging directory',
+      () =>
+        staged().find(
+          (name) =>
+            !expectedStaged.includes(name) && readdirSync(path.join(parent, name)).length > 0
+        ),
+      120_000,
+      10
+    );
+    assert.equal(child.exitCode, null, 'pre-extraction finished before the update started');
+    // 预解压正跑着，正式安装器必须能起来装完，而不是被单实例互斥 Abort
+    await withUpdate(after, async ({ until }) => {
+      await until('new window', appWindowVisible);
+      return 0;
+    });
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) {
+      spawnSync('taskkill', ['/F', '/T', '/PID', String(child.pid)], { timeout: 20_000 });
+    }
+    await waitFor(
+      'pre-extraction exit',
+      () => child.exitCode !== null || child.signalCode !== null,
+      60_000
+    );
+  }
+  expectedStaged = staged();
+  assert.ok(expectedStaged.includes(interrupted), 'the staging directory disappeared');
+  assertInstalled(after);
+  assertService(true);
+  dropStaged();
 });
 
 await test('uninstall by hand also removes the lock screen service', async () => {

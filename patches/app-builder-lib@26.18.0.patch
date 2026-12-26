@@ -1,5 +1,5 @@
 diff --git a/out/targets/nsis/NsisTarget.js b/out/targets/nsis/NsisTarget.js
-index 89b2dc8f7d728973ee3cfcc959d06137efa36071..d47a5bac83f37ddb0ded7e2f9a8a2328a4c1dd10 100644
+index 89b2dc8..9f2da6a 100644
 --- a/out/targets/nsis/NsisTarget.js
 +++ b/out/targets/nsis/NsisTarget.js
 @@ -322,6 +322,16 @@ class NsisTarget extends core_1.Target {
@@ -19,11 +19,40 @@ index 89b2dc8f7d728973ee3cfcc959d06137efa36071..d47a5bac83f37ddb0ded7e2f9a8a2328
                  // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
                  const defineNameKey = `${defineKey}_NAME`;
                  defines[defineNameKey] = path.basename(file);
+@@ -685,7 +695,7 @@ class NsisTarget extends core_1.Target {
+         scriptGenerator.include(path.join(nsisUtil_1.nsisTemplatesDir, "include", "StdUtils.nsh"));
+         const includeDir = path.join(nsisUtil_1.nsisTemplatesDir, "include");
+         scriptGenerator.addIncludeDir(includeDir);
+-        scriptGenerator.flags(["updated", "force-run", "keep-shortcuts", "no-desktop-shortcut", "delete-app-data", "allusers", "currentuser"]);
++        scriptGenerator.flags(["updated", "force-run", "keep-shortcuts", "no-desktop-shortcut", "delete-app-data", "allusers", "currentuser", "enso-preextract"]);
+         (0, nsisLang_1.createAddLangsMacro)(scriptGenerator, langConfigurator);
+         const taskManager = new builder_util_1.AsyncTaskManager(packager.info.cancellationToken);
+         const pluginArch = this.isUnicodeEnabled ? "x86-unicode" : "x86-ansi";
 diff --git a/templates/nsis/include/allowOnlyOneInstallerInstance.nsh b/templates/nsis/include/allowOnlyOneInstallerInstance.nsh
-index 7d08e55f5ddf70e51ebd965803d001561bca6d71..c5291fabf4746bd82ebe12c25e96ce2ec3165355 100644
+index 7d08e55..b1430cf 100644
 --- a/templates/nsis/include/allowOnlyOneInstallerInstance.nsh
 +++ b/templates/nsis/include/allowOnlyOneInstallerInstance.nsh
-@@ -63,7 +63,7 @@
+@@ -9,6 +9,11 @@
+ 
+ # http://nsis.sourceforge.net/Allow_only_one_installer_instance
+ !macro ALLOW_ONLY_ONE_INSTALLER_INSTANCE
++  # EnsoCode patch: the background pre-extractor must neither hold nor wait for this mutex, or a
++  # restart-to-update the user triggers meanwhile would be aborted by it (and vice versa).
++  ${if} ${isEnsoPreextract}
++    Goto ensoPreextractSkipInstanceCheck
++  ${endif}
+   BringToFront
+   !define /ifndef SYSTYPE_PTR p ; NSIS v3.0+
+   System::Call 'kernel32::CreateMutex(${SYSTYPE_PTR}0, i1, t"${APP_GUID}")?e'
+@@ -27,6 +32,7 @@
+     notfound:
+       Abort
+   launch:
++  ensoPreextractSkipInstanceCheck:
+ !macroend
+ 
+ !macro CHECK_APP_RUNNING
+@@ -63,7 +69,7 @@
  
  !macro FIND_PROCESS _FILE _RETURN
    ${if} $IsPowerShellAvailable == 0
@@ -32,7 +61,7 @@ index 7d08e55f5ddf70e51ebd965803d001561bca6d71..c5291fabf4746bd82ebe12c25e96ce2e
      Pop ${_RETURN}
    ${else}
      !ifdef INSTALL_MODE_PER_ALL_USERS
-@@ -91,7 +91,7 @@
+@@ -91,7 +97,7 @@
    ${endIf}
  
    ${if} $IsPowerShellAvailable == 0
@@ -42,10 +71,10 @@ index 7d08e55f5ddf70e51ebd965803d001561bca6d71..c5291fabf4746bd82ebe12c25e96ce2e
      !ifdef INSTALL_MODE_PER_ALL_USERS
        nsExec::Exec `taskkill /IM "${_FILE}" /FI "PID ne $pid"`
 diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/include/extractAppPackage.nsh
-index f5470bf52e923dc47266cea4684c76ef78ced451..c8cf619c8c069f52fef6478fde5b34fcb13f19a7 100644
+index f5470bf..e640760 100644
 --- a/templates/nsis/include/extractAppPackage.nsh
 +++ b/templates/nsis/include/extractAppPackage.nsh
-@@ -1,9 +1,29 @@
+@@ -1,34 +1,158 @@
 -!macro extractEmbeddedAppPackage
 +# EnsoCode patch: unpack next to $INSTDIR before the old version is removed, then rename it into place.
 +# Upstream unpacks into $PLUGINSDIR after the uninstall and copies everything a second time.
@@ -75,12 +104,31 @@ index f5470bf52e923dc47266cea4684c76ef78ced451..c8cf619c8c069f52fef6478fde5b34fc
 +  Var /GLOBAL stageBytes
    
    !insertmacro identify_package
-   !insertmacro compute_files_for_current_arch
-@@ -12,23 +32,104 @@
+-  !insertmacro compute_files_for_current_arch
++
++  # EnsoCode: `--enso-preextract` only materialises the payload; a normal install first tries to
++  # adopt the payload a previous pre-extraction run already unpacked and verified.
++  ${if} $ensoPreextractMode == 1
++    StrCpy $ensoStageSuffix "${ENSO_STAGE_MARK}"
++    !insertmacro ensoCheckStageSpace
++  ${else}
++    StrCpy $ensoStageSuffix ".new-"
++    !insertmacro ensoClaimStage
++  ${endif}
++
++  ${if} $stageDir == ""
++    !insertmacro compute_files_for_current_arch
++  ${endif}
+ 
+   !ifdef COMPRESS
      SetCompress "${COMPRESS}"
    !endif
  
 -  !insertmacro decompress
++  ${if} $stageDir != ""
++    Goto stageReady
++  ${endif}
++
 +  # Never adopt or clean up an existing sibling, including leftovers from an interrupted run.
 +  ${StdUtils.GetParentPath} $R0 "$INSTDIR"
 +  CreateDirectory "$R0"
@@ -88,12 +136,13 @@ index f5470bf52e923dc47266cea4684c76ef78ced451..c8cf619c8c069f52fef6478fde5b34fc
 +  StrCmp $R1 0 0 stageFailed
 +  StrLen $R1 $R0
 +  StrCmp $R1 38 0 stageFailed
-+  StrCpy $R1 "$INSTDIR.new-$R0"
++  StrCpy $R1 "$INSTDIR$ensoStageSuffix$R0"
 +  StrCpy $R2 $R1 38 -38
 +  StrCmp $R2 $R0 0 stageFailed
 +  System::Call 'kernel32::CreateDirectoryW(w R1, p 0) i .R2'
 +  StrCmp $R2 1 0 stageFailed
 +  StrCpy $stageDir $R1
++  StrCpy $ensoStageOwned 1
 +  ClearErrors
 +  SetOutPath "$stageDir"
 +  IfErrors stageFailed
@@ -110,7 +159,9 @@ index f5470bf52e923dc47266cea4684c76ef78ced451..c8cf619c8c069f52fef6478fde5b34fc
 +      ${if} $stageDir != ""
 +        RMDir /r "$stageDir"
 +      ${endif}
-+      MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
++      ${if} $ensoPreextractMode != 1
++        MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
++      ${endif}
 +      SetErrorLevel 2
 +      Quit
 +    ${endif}
@@ -160,6 +211,9 @@ index f5470bf52e923dc47266cea4684c76ef78ced451..c8cf619c8c069f52fef6478fde5b34fc
 +  ${loop}
 +  SetOutPath $INSTDIR
 +
++  # The record only describes a directory until its payload is in place.
++  Delete "${ENSO_STAGE_RECORD}"
++
    !insertmacro custom_files_post_decompression
  !macroend
  
@@ -183,7 +237,7 @@ index f5470bf52e923dc47266cea4684c76ef78ced451..c8cf619c8c069f52fef6478fde5b34fc
    !endif
  !macroend
 diff --git a/templates/nsis/include/installUtil.nsh b/templates/nsis/include/installUtil.nsh
-index 47367741632726ba0886ac516461dbe98b7aea58..07ab7aded6bef789aa046f094e3b517f1fc6d19e 100644
+index 4736774..dd911b2 100644
 --- a/templates/nsis/include/installUtil.nsh
 +++ b/templates/nsis/include/installUtil.nsh
 @@ -105,6 +105,8 @@ Var /GLOBAL isTryToKeepShortcuts
@@ -195,7 +249,7 @@ index 47367741632726ba0886ac516461dbe98b7aea58..07ab7aded6bef789aa046f094e3b517f
  Function handleUninstallResult
    Var /GLOBAL rootKey_uninstallResult
    Exch $rootKey_uninstallResult
-@@ -121,12 +123,16 @@ Function handleUninstallResult
+@@ -121,12 +123,18 @@ Function handleUninstallResult
      !endif
    ${endif}
  
@@ -209,14 +263,16 @@ index 47367741632726ba0886ac516461dbe98b7aea58..07ab7aded6bef789aa046f094e3b517f
  
    ${if} $R0 != 0
 -    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
++    # EnsoCode patch: an adopted staging directory is not this run's to delete.
 +    ${if} $stageDir != ""
++    ${andIf} $ensoStageOwned == 1
 +      RMDir /r "$stageDir"
 +    ${endif}
 +    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0" /SD IDOK
      DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
      SetErrorLevel 2
      Quit
-@@ -204,6 +210,9 @@ Function uninstallOldVersion
+@@ -204,6 +212,9 @@ Function uninstallOldVersion
    ${else}
      # always pass --updated flag - to ensure that if DELETE_APP_DATA_ON_UNINSTALL is defined, user data will be not removed
      StrCpy $0 "$0 --updated"
@@ -227,7 +283,7 @@ index 47367741632726ba0886ac516461dbe98b7aea58..07ab7aded6bef789aa046f094e3b517f
  
    StrCpy $uninstallerFileNameTemp "$PLUGINSDIR\old-uninstaller.exe"
 diff --git a/templates/nsis/installSection.nsh b/templates/nsis/installSection.nsh
-index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..dac7b24e25d8ae051ec46969e89948f3d0189b6e 100644
+index 053772f..ea0e96c 100644
 --- a/templates/nsis/installSection.nsh
 +++ b/templates/nsis/installSection.nsh
 @@ -8,6 +8,21 @@ ${endif}
@@ -252,19 +308,77 @@ index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..dac7b24e25d8ae051ec46969e89948f3
  # must be called before uninstallOldVersion
  !insertmacro setLinkVars
  
-@@ -49,6 +64,10 @@ ${if} $isTryToKeepShortcuts == "true"
+@@ -30,10 +45,14 @@ StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+     StrCpy $1 $hwndparent
+ 		System::Call 'user32::ShutdownBlockReasonCreate(${SYSTYPE_PTR}r1, w "$(installing)")'
+   ${endif}
+-  !insertmacro CHECK_APP_RUNNING
++  ${if} $ensoPreextractMode != 1
++    !insertmacro CHECK_APP_RUNNING
++  ${endif}
+ !else
+   ${ifNot} ${UAC_IsInnerInstance}
+-    !insertmacro CHECK_APP_RUNNING
++    ${if} $ensoPreextractMode != 1
++      !insertmacro CHECK_APP_RUNNING
++    ${endif}
+   ${endif}
+ !endif
+ 
+@@ -49,6 +68,14 @@ ${if} $isTryToKeepShortcuts == "true"
    ${endIf}
  ${endif}
  
 +!ifndef APP_PACKAGE_URL
 +  !insertmacro stageAppPackage
++  ${if} $ensoPreextractMode == 1
++    !insertmacro ensoWriteStageRecord
++    !insertmacro quitSuccess
++  ${endif}
 +!endif
 +
  !insertmacro uninstallOldVersion SHELL_CONTEXT
  !insertmacro handleUninstallResult SHELL_CONTEXT
  
+diff --git a/templates/nsis/installer.nsi b/templates/nsis/installer.nsi
+index 4b1f42e..dcf3820 100644
+--- a/templates/nsis/installer.nsi
++++ b/templates/nsis/installer.nsi
+@@ -49,7 +49,11 @@ Var oldMenuDirectory
+ Function .onInit
+   Call setInstallSectionSpaceRequired
+ 
+-  SetOutPath $INSTDIR
++  # EnsoCode patch: a pre-extraction run must not create the default $INSTDIR before the real one
++  # is known, because in that mode nothing else may touch the installed copy.
++  ${ifNot} ${isEnsoPreextract}
++    SetOutPath $INSTDIR
++  ${endif}
+   ${LogSet} on
+ 
+   !ifmacrodef preInit
+@@ -76,6 +80,19 @@ Function .onInit
+ 
+     !insertmacro initMultiUser
+ 
++    # EnsoCode patch: --enso-preextract only stages the payload for a per-user install.
++    # A per-machine install would need elevation and would stage next to a protected $INSTDIR,
++    # so it is refused before anything is written.
++    StrCpy $ensoPreextractMode 0
++    ${if} ${isEnsoPreextract}
++      ${if} $installMode != "CurrentUser"
++        SetErrorLevel 3
++        Quit
++      ${endif}
++      SetSilent silent
++      StrCpy $ensoPreextractMode 1
++    ${endif}
++
+     !ifmacrodef customInit
+       !insertmacro customInit
+     !endif
 diff --git a/templates/nsis/uninstaller.nsh b/templates/nsis/uninstaller.nsh
-index c3f4f11982689baa220de5051bbf144adbd9accc..eb36968a0776f25e4da86b46721f3633341f98b0 100644
+index c3f4f11..eb36968 100644
 --- a/templates/nsis/uninstaller.nsh
 +++ b/templates/nsis/uninstaller.nsh
 @@ -187,6 +187,10 @@ Section "un.${UNINSTALL_SECTION_NAME}"
