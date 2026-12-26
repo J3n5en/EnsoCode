@@ -3,7 +3,7 @@ mkdir -p fake/resources && cp /c/Windows/System32/whoami.exe fake/EnsoCode.exe &
 npx electron-builder --win nsis --x64 --prepackaged fake --publish never -c.directories.output=dist-fake > /dev/null
 CACHE=$(cygpath -u "$LOCALAPPDATA/electron-builder/Cache")
 MAKE=$(find "$CACHE" -iname makensis.exe -path '*Bin*' | head -1)
-PLUG=$(dirname "$(find "$CACHE" -iname nsis7z.dll | grep -i unicode | head -1)")
+PLUG=$(dirname "$(find "$CACHE" -iname nsis7z.dll | grep x86-unicode | head -1)")
 SZ=$(find "$CACHE" -iname 7za.exe | head -1)
 ls -la "$SZ"
 SETUP=installers/dist-before/EnsoCode-Setup-99.0.1.exe
