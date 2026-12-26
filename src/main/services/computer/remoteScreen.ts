@@ -3,6 +3,7 @@ import type { RemoteScreenSource } from '@shared/computer/remoteScreen';
 import { app, desktopCapturer, screen } from 'electron';
 import { readSettings } from '../../ipc/settings';
 import { computerHost } from '../computerHost';
+import { setRemoteScreenAwake } from '../pairHost';
 import { assertWindowOwnerAllowed } from './appAuthorization';
 import { createElectronRemoteScreenBanner } from './remoteScreenBanner';
 import { createElectronCaptureDriver } from './remoteScreenCapture';
@@ -130,4 +131,5 @@ export const remoteScreenHost = new RemoteScreenController({
   displayWorkArea: (displayId) =>
     screen.getAllDisplays().find((display) => String(display.id) === displayId)?.workArea ?? null,
   virtualDisplay: createHostVirtualDisplayManager(),
+  keepDisplayAwake: (on) => setRemoteScreenAwake(on),
 });

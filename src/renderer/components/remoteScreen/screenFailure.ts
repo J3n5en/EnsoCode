@@ -3,6 +3,8 @@ import type { RemoteScreenInputErrorCode } from '@shared/computer/remoteScreen';
 /** offline 由手机端判断，其余原因都来自电脑端的检查结果；新版电脑可能带来不认识的码 */
 export type ScreenFailureCode = RemoteScreenInputErrorCode | 'offline' | (string & {});
 
+export const HOST_LOCKED_TEXT = 'The computer is locked. The picture returns once it is unlocked';
+
 type Translate = (key: string) => string;
 
 const LINK_ERROR = /\bremote-(?:offline|invoke-timeout|session-lost|frame-closed)\b/;
@@ -52,4 +54,13 @@ export function connectFailureText(t: Translate, code: ScreenFailureCode | undef
     default:
       return t('The desktop screen could not be opened. Please retry');
   }
+}
+
+/** 缺屏幕录制权限另有一页说明怎么开 */
+export function resumeFailureText(t: Translate, detail: string | undefined): string {
+  return detail === 'source-not-found'
+    ? t(
+        'The computer is unlocked, but the display or window you were viewing is gone. Reconnect to see the main display'
+      )
+    : t('The computer is unlocked, but its picture could not be restored. Please reconnect');
 }

@@ -2214,9 +2214,9 @@ describe('when the computer is locked during remote control', () => {
     const picked = { maxWidth: 640, maxHeight: 480, fps: 24, quality: 90 };
     const relayLimit = REMOTE_SCREEN_RELAY_LIMIT;
     expect(await h.controller.switchSource(1, sessionId, 'window:101')).toMatchObject({ ok: true });
-    expect(
-      await h.controller.updateOptions(1, sessionId, { ...picked, relayLimit })
-    ).toMatchObject({ ok: true });
+    expect(await h.controller.updateOptions(1, sessionId, { ...picked, relayLimit })).toMatchObject(
+      { ok: true }
+    );
     expect(h.driver.switchSource).not.toHaveBeenCalled();
     h.controller.onScreenLockChanged(false);
     await later(0);

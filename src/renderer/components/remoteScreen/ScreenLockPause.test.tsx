@@ -57,6 +57,7 @@ describe('phone while the computer is locked', () => {
     const offersBefore = offersAsked();
     locked(true);
     expect(h.get('screen-locked-hint').textContent).toContain('电脑已锁屏，解锁后自动恢复');
+    expect(h.find('screen-jpeg-layer')).toBeNull();
     await wait(120_000);
     h.link({ transport: 'direct' });
     await wait(60_000);

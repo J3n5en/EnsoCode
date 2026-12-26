@@ -116,7 +116,13 @@ import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
 import { type CursorDotLook, createScreenCursorDot } from './screenCursorDot';
-import { connectFailureText, inputFailureText, isLinkFailure } from './screenFailure';
+import {
+  connectFailureText,
+  HOST_LOCKED_TEXT,
+  inputFailureText,
+  isLinkFailure,
+  resumeFailureText,
+} from './screenFailure';
 import { createInputRejectionNotice } from './screenInputNotice';
 import { type CursorPoint, createScreenMoveSender } from './screenMoveSender';
 import { jpegSnapshot, type PeerSnapshot, readPeerSnapshot } from './screenNetworkStats';
@@ -335,7 +341,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const [phase, setPhase] = useState<ConnectionPhase>('connecting');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  /** 电脑已锁屏或解锁后还没恢复画面：没有画面可等，也不发输入 */
   const [hostLocked, setHostLocked] = useState(false);
+  const hostLockedRef = useRef(false);
   const [sources, setSources] = useState<RemoteScreenSourceList | null>(null);
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
   const activeSourceIdRef = useRef<string | null>(null);
@@ -610,7 +618,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const sendNow = useCallback(
     async (command: RemoteScreenInputCommand): Promise<boolean> => {
       const sid = sessionIdRef.current;
-      if (!sid || !api) return false;
+      if (!sid || !api || hostLockedRef.current) return false;
       if (command.kind === 'drag') lastSpotRef.current = { fx: command.toFx, fy: command.toFy };
       else if ('fx' in command && command.kind !== 'move') {
         lastSpotRef.current = { fx: command.fx, fy: command.fy };
@@ -816,20 +824,26 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     setLongPressDragReady(false);
   }, [cursorDot, moveSender, stopFollowing]);
 
-  /** 放下当前会话，返回它的 id；之后到的旧回调、旧画面都对不上号 */
-  const dropSession = useCallback((): string | null => {
-    const sid = sessionIdRef.current;
-    sessionIdRef.current = null;
+  /** 这一路采集到此为止；下一路的画面从 1 重新编号 */
+  const dropPicture = useCallback(() => {
     teardownPeer(false);
     videoRetryRef.current.reset();
     if (ackFallbackTimerRef.current) clearTimeout(ackFallbackTimerRef.current);
     ackFallbackTimerRef.current = null;
     decodingRef.current = false;
     pendingFrameRef.current = null;
+    lastAckedSeqRef.current = 0;
     setLatestSeq(0);
     dropGestures();
-    return sid;
   }, [dropGestures, teardownPeer]);
+
+  /** 放下当前会话，返回它的 id；之后到的旧回调、旧画面都对不上号 */
+  const dropSession = useCallback((): string | null => {
+    const sid = sessionIdRef.current;
+    sessionIdRef.current = null;
+    dropPicture();
+    return sid;
+  }, [dropPicture]);
 
   const markVideoPlaying = useCallback(() => {
     const sid = sessionIdRef.current;
@@ -899,6 +913,27 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [api, armConnectTimer]
   );
 
+  const applyHostLock = useCallback(
+    (locked: boolean) => {
+      if (hostLockedRef.current === locked) return;
+      hostLockedRef.current = locked;
+      setHostLocked(locked);
+      freezeWatchRef.current.reset(Date.now(), 'jpeg');
+      setFreezeStatus('healthy');
+      setFreezeNotify(false);
+      const sid = sessionIdRef.current;
+      if (locked) {
+        dropPicture();
+        // 电脑都锁了，手机上也不留锁屏前的桌面
+        setFrameSrc(null);
+        setOpenPanel(null);
+      } else if (sid) {
+        requestWebRtcUpgrade(sid);
+      }
+    },
+    [dropPicture, requestWebRtcUpgrade]
+  );
+
   // 延迟要求在建视频时就定下，改了要换一路；还在连的等播出来再换，中途再要一次会收到两份
   useEffect(() => {
     const sid = sessionIdRef.current;
@@ -914,7 +949,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const retryVideoIfDue = useCallback(() => {
     const sid = sessionIdRef.current;
-    if (!sid || !isWatching() || linkDownRef.current) return;
+    if (!sid || !isWatching() || linkDownRef.current || hostLockedRef.current) return;
     // 还在等 offer：这次尝试没碰过旧网络，再要一次反而会收到两份
     if (connectTimerRef.current && !pcRef.current) return;
     if (!videoRetryRef.current.due(Date.now())) return;
@@ -1081,6 +1116,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       setFreezeStatus('healthy');
       if (ev.reason === 'disabled') {
         setPhase('disabled');
+      } else if (ev.reason === 'resume-failed' && ev.detail === 'permission-denied') {
+        setPhase('permission-denied');
       } else if (RECONNECTABLE_STOPS.has(ev.reason)) {
         setPhase('connecting');
         setErrorMessage(null);
@@ -1090,7 +1127,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setErrorMessage(
           ev.reason === 'host-disconnected'
             ? t('Disconnected by desktop host.')
-            : (ev.detail ?? t('Remote screen session ended.'))
+            : ev.reason === 'resume-failed'
+              ? resumeFailureText(t, ev.detail)
+              : (ev.detail ?? t('Remote screen session ended.'))
         );
       }
     },
@@ -1200,9 +1239,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           }
           return 'refused';
         }
+        let locked = false;
         for (const ev of earlyEventsRef.current) {
           if (ev.sessionId !== res.sessionId) continue;
-          if (ev.kind === 'screen-lock') setHostLocked(ev.locked);
+          if (ev.kind === 'screen-lock') locked = ev.locked;
           if (ev.kind !== 'stopped') continue;
           handleStopped(ev);
           return 'superseded';
@@ -1232,7 +1272,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         earlyFrameRef.current = null;
         if (early) applyFrame(early);
 
-        requestWebRtcUpgrade(res.sessionId);
+        if (locked) applyHostLock(true);
+        else requestWebRtcUpgrade(res.sessionId);
         return 'live';
       } catch (err) {
         if (superseded()) return 'superseded';
@@ -1245,6 +1286,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [
       api,
       applyFrame,
+      applyHostLock,
       handleStopped,
       planStreamSize,
       refreshSources,
@@ -1264,6 +1306,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       setReconnectPlan(null);
       setPhase('connecting');
       setErrorMessage(null);
+      hostLockedRef.current = false;
       setHostLocked(false);
       setFreezeStatus('healthy');
       setFittedWindowId(null);
@@ -1346,7 +1389,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     lastSpotRef.current = null;
   }, [activeSourceId]);
 
-  const pictureReady = phase === 'live' && (frameSrc !== null || mode === 'webrtc');
+  const pictureReady = phase === 'live' && !hostLocked && (frameSrc !== null || mode === 'webrtc');
   useEffect(() => {
     if (minimized) return;
     if (openPanel === 'touch') {
@@ -1373,6 +1416,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   dropSessionRef.current = dropSession;
   const applyFrameRef = useRef(applyFrame);
   applyFrameRef.current = applyFrame;
+  const applyHostLockRef = useRef(applyHostLock);
+  applyHostLockRef.current = applyHostLock;
   const handleWebRtcOfferRef = useRef(handleWebRtcOffer);
   handleWebRtcOfferRef.current = handleWebRtcOffer;
   const teardownPeerRef = useRef(teardownPeer);
@@ -1407,7 +1452,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   // Freeze watch tick loop: observes decoded video frames and triggers auto-recovery
   useEffect(() => {
-    if (phase !== 'live') return;
+    if (phase !== 'live' || hostLocked) return;
     let disposed = false;
     let lastTickAt = Date.now();
     const check = async () => {
@@ -1449,7 +1494,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       disposed = true;
       clearInterval(timer);
     };
-  }, [api, isWatching, phase, retryVideoIfDue, syncRelayLimit]);
+  }, [api, hostLocked, isWatching, phase, retryVideoIfDue, syncRelayLimit]);
 
   useEffect(() => {
     const video = pipVideoRef.current;
@@ -1469,12 +1514,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     if (phase === 'live') screenPipRef.current?.prepare();
     const notice =
       phase === 'live'
-        ? null
+        ? hostLocked
+          ? t(HOST_LOCKED_TEXT)
+          : null
         : phase === 'connecting' && !awaitingReturn
           ? t('Connecting to desktop screen…')
           : t('Remote screen disconnected. Return to the app to reconnect.');
     screenPipRef.current?.setNotice(notice);
-  }, [awaitingReturn, phase, t]);
+  }, [awaitingReturn, hostLocked, phase, t]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -1531,7 +1578,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           setFrameSize({ width: ev.width, height: ev.height });
           return;
         case 'screen-lock':
-          setHostLocked(ev.locked);
+          applyHostLockRef.current(ev.locked);
           return;
         case 'webrtc-offer':
           void handleWebRtcOfferRef.current(ev.sessionId, ev.sdp);
@@ -3060,18 +3107,20 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   // 时长要短于 ADAPTIVE_RESIZE_DEBOUNCE_MS，停稳后才换流尺寸
   const toolbarMotion =
     'transition-[translate,opacity,visibility] duration-200 ease-out motion-reduce:transition-none';
-  const keysReachDesktop = phase === 'live' && !linkDown;
+  const keysReachDesktop = phase === 'live' && !linkDown && !hostLocked;
   const stuck = phase === 'live' && freezeStatus === 'frozen';
   const compactLink: ScreenLinkState =
     !keysReachDesktop || stuck ? 'trouble' : (route ?? 'unknown');
   const compactLinkLabel =
     phase === 'connecting'
       ? t('Connecting…')
-      : !keysReachDesktop
-        ? t('Disconnected')
-        : stuck
-          ? t('Recovering stream…')
-          : linkLabel;
+      : phase === 'live' && hostLocked
+        ? t(HOST_LOCKED_TEXT)
+        : !keysReachDesktop
+          ? t('Disconnected')
+          : stuck
+            ? t('Recovering stream…')
+            : linkLabel;
   const qualityLabel = `${resolutionShortLabel(qualityOpts.maxWidth)}·${qualityOpts.fps}`;
   const scaleLabel = { fit: t('Fit'), fill: t('Fill'), original: '1:1' }[transform.scaleMode];
   const openSourcePanel = (toggle: () => void) => {
@@ -3091,7 +3140,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       .querySelector<HTMLInputElement>('[data-enso="screen-live-input"]')
       ?.focus({ preventScroll: true });
   };
-  const showZoomBadge = !minimized && phase === 'live' && transform.zoom > 1.01;
+  const showZoomBadge = !minimized && phase === 'live' && !hostLocked && transform.zoom > 1.01;
   const PointerModeIcon = TOUCH_MODES[pointerMode].icon;
   const systemPipSupported = isSystemPipSupported();
   const systemPipActive = systemPipState === 'active';
@@ -3183,8 +3232,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
             aria-label={t('Expand screen preview')}
           >
-            <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />
-            <span className="truncate font-medium">{activeSourceLabel}</span>
+            <span
+              className={cn(
+                'h-2 w-2 shrink-0 rounded-full',
+                hostLocked ? 'bg-amber-400' : 'bg-emerald-400'
+              )}
+            />
+            <span className="truncate font-medium">
+              {hostLocked ? t(HOST_LOCKED_TEXT) : activeSourceLabel}
+            </span>
           </button>
           <button
             type="button"
@@ -3557,20 +3613,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             </div>
           )}
 
-          {/* 只说明状态，不挡触摸：用户可能正要远程解锁 */}
-          {!minimized && phase === 'live' && hostLocked && (
-            <div
-              data-enso="screen-locked-hint"
-              role="status"
-              className="pointer-events-none absolute inset-x-3 bottom-2 z-20 flex justify-center"
-            >
-              <span className="flex items-center gap-2 rounded-full border border-white/20 bg-neutral-950/90 px-3 py-1 text-white/90 text-xs shadow-lg">
-                <Lock className="h-3.5 w-3.5 shrink-0" />
-                {inputFailureText(t, 'screen-locked')}
-              </span>
-            </div>
-          )}
-
           {/* Freeze warning & manual refresh pill */}
           {!minimized && phase === 'live' && freezeStatus === 'frozen' && freezeNotify && (
             <div
@@ -3631,8 +3673,18 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           )}
 
           {/* Status overlays */}
-          {!minimized && phase !== 'live' && (
+          {!minimized && (phase !== 'live' || hostLocked) && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center shadow-[0_0_0_100vmax_rgb(0_0_0/0.8)]">
+              {phase === 'live' && (
+                <div
+                  data-enso="screen-locked-hint"
+                  role="status"
+                  className="flex flex-col items-center gap-3"
+                >
+                  <Lock className="h-7 w-7 text-white/60" />
+                  <p className="text-sm font-medium">{t(HOST_LOCKED_TEXT)}</p>
+                </div>
+              )}
               {phase === 'connecting' && (
                 <>
                   <Loader2 className="h-7 w-7 animate-spin text-sky-400" />
@@ -4080,7 +4132,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               compact={compact}
             />
           )}
-          {compact && keyboardOpen && !keysReachDesktop && (
+          {compact && keyboardOpen && !keysReachDesktop && !hostLocked && (
             <div
               data-enso="screen-keyboard-offline"
               role="status"
