@@ -143,6 +143,14 @@ setInterval(async () => {
   });
 }, 1_000);
 
+/** 卡顿提示第一次出来的时刻 */
+let hintAt: number | null = null;
+new MutationObserver(() => {
+  if (hintAt === null && document.querySelector('[data-enso="screen-stutter-hint"]')) {
+    hintAt = wall();
+  }
+}).observe(document, { childList: true, subtree: true });
+
 function watchFrames(video: HTMLVideoElement) {
   const canvas = document.createElement('canvas');
   canvas.width = 12;
@@ -230,7 +238,7 @@ const bench = {
     });
     return out;
   },
-  log: () => ({ dots, frames, sends, arrivals, received }),
+  log: () => ({ dots, frames, sends, arrivals, received, hintAt }),
 };
 (window as unknown as { bench: typeof bench }).bench = bench;
 

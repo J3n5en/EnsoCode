@@ -341,6 +341,7 @@ for (let run = 0; run < RUNS; run += 1) {
         starts,
         arrivals: raw.arrivals,
         received: raw.received,
+        hintAfter: raw.hintAfter,
         stats: raw.stats,
         packets: raw.packets,
       });
@@ -379,6 +380,11 @@ for (const net of NETS) {
       `${net} ${fps} 帧：视频光标相邻两次移动间隔 p50 ${quantile(gaps, 0.5).toFixed(0)} p95 ${quantile(gaps, 0.95).toFixed(0)} 最长 ${Math.max(...gaps).toFixed(0)} ms，超过 100 ms 的每秒 ${(stalls / seconds).toFixed(2)} 次`
     );
   }
+}
+for (const r of all) {
+  console.log(
+    `${r.net} ${r.fps} 帧 第 ${r.run + 1} 轮：卡顿提示${r.hintAfter === null ? '没有出现' : `在开始划动 ${r.hintAfter.toFixed(0)} 秒后出现`}`
+  );
 }
 const out = `/tmp/trackpad-latency-${TAG}.json`;
 writeFileSync(out, JSON.stringify(all));

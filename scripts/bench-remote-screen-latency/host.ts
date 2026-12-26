@@ -286,6 +286,7 @@ async function main() {
     frames: unknown[];
     arrivals: unknown[];
     received: unknown[];
+    hintAt: number | null;
     sends: Array<{ t: number; fx: number }>;
   }>('window.bench.log()');
   const paints = await desk.webContents.executeJavaScript('window.paints');
@@ -310,6 +311,7 @@ async function main() {
       frames: phoneLog.frames,
       arrivals: phoneLog.arrivals,
       received: phoneLog.received,
+      hintAfter: phoneLog.hintAt && (phoneLog.hintAt - startedAt) / 1000,
       moves: moves.map((m, i) => ({ ...m, sent: phoneLog.sends[i].t, fx: phoneLog.sends[i].fx })),
       paints,
       captures,
