@@ -207,7 +207,7 @@ export function stripShellData(command: string): string {
   for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     const top = stack.at(-1);
-    const atWordStart = wordStart;
+    const atWordStart: boolean = wordStart;
     wordStart = false;
 
     if (arithmetic && text.startsWith('$((', i)) {
