@@ -15,6 +15,7 @@ import {
   type RemoteScreenScaleMode,
   type RemoteScreenSource,
   type RemoteScreenSourceList,
+  type RemoteScreenStopReason,
   type RemoteScreenWindow,
 } from '@shared/computer/remoteScreen';
 import {
@@ -36,6 +37,7 @@ import {
   DEFAULT_TOUCH_GESTURE_CONFIG,
   type TouchGestureEmit,
 } from '@shared/computer/screenTouchGesture';
+import { createScreenVideoRetry } from '@shared/computer/screenVideoRetry';
 import {
   computeAdaptiveStreamSize,
   isPortraitViewport,
@@ -124,6 +126,20 @@ type ConnectionPhase =
   | 'error'
   | 'stopped';
 
+type ConnectOutcome =
+  | 'live'
+  /** 电脑明确不让连，重试没有意义 */
+  | 'refused'
+  | 'failed'
+  /** 期间用户关掉了控屏，或又发起了一次连接 */
+  | 'superseded';
+
+interface ReconnectPlan {
+  /** 第几次自动重连，从 0 数 */
+  attempt: number;
+  sourceId?: string;
+}
+
 interface TapFeedback {
   id: number;
   fx: number;
@@ -141,6 +157,13 @@ const MOVE_THROTTLE_MS = 45;
 const SCROLL_THROTTLE_MS = 45;
 const WEBRTC_CONNECT_MS = 8_000;
 const WEBRTC_KEEPALIVE_MS = 30_000;
+/** 自动重连前各等多久；用完就停下，留给用户手动重连 */
+const RECONNECT_WAITS_MS = [0, 2_000, 5_000, 10_000] as const;
+/** 没人主动结束，只是手机离开了一阵：回来可以自己接上 */
+const RECONNECTABLE_STOPS: ReadonlySet<RemoteScreenStopReason> = new Set([
+  'client-stopped',
+  'idle',
+]);
 const FREEZE_TICK_MS = 1_000;
 const FREEZE_UNOBSERVED_MS = 3_000;
 const ADAPTIVE_RESIZE_DEBOUNCE_MS = 260;
@@ -225,6 +248,8 @@ function resolutionShortLabel(maxWidth: number): string {
   return '720p';
 }
 
+type StoppedEvent = Extract<RemoteScreenEvent, { kind: 'stopped' }>;
+
 interface PointerSample {
   x: number;
   y: number;
@@ -289,6 +314,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [videoRoute, setVideoRoute] = useState<ScreenVideoRoute | null>(null);
   const remoteLink = useRemoteLink();
   const linkDown = remoteLink !== null && remoteLink.state !== 'online';
+  const linkDownRef = useRef(linkDown);
+  linkDownRef.current = linkDown;
+  const [pageHidden, setPageHidden] = useState(() => document.hidden);
+  /** 等页面在前台、链路在线就执行；null 表示不自动重连 */
+  const [reconnectPlan, setReconnectPlan] = useState<ReconnectPlan | null>(null);
+  /** 切后台或断链的次数：连接期间变过，说明失败多半是离开造成的 */
+  const leftCountRef = useRef(0);
   const sticky = useStickyModifiers(
     keyboardOpen && !minimized && phase === 'live' && !linkDown ? keyboardMode : null
   );
@@ -323,6 +355,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const jpegPipBridgeRef = useRef<JpegPipBridge | null>(null);
   const connectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionIdRef = useRef<string | null>(null);
+  const connectIdRef = useRef(0);
+  const connectTailRef = useRef<Promise<unknown>>(Promise.resolve());
+  /** 开流结果还没处理完就收到的结束通知 */
+  const earlyStopRef = useRef<StoppedEvent | null>(null);
+  const videoRetryRef = useRef(createScreenVideoRetry());
   const pcRef = useRef<RTCPeerConnection | null>(null);
   const pendingRemoteIceRef = useRef<RTCIceCandidateInit[]>([]);
   const decodingRef = useRef(false);
@@ -621,6 +658,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         }
         return prev;
       });
+      if (notifyHost) videoRetryRef.current.ended(Date.now());
       const sid = sessionIdRef.current;
       if (notifyHost && sid && api) {
         void api
@@ -631,7 +669,45 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [api]
   );
 
+  /** 按着的手指、没发完的滚动都作废，不能带到回来之后或下一个会话里 */
+  const dropGestures = useCallback(() => {
+    const press = pointerDownRef.current;
+    if (press?.timer) clearTimeout(press.timer);
+    if (press?.holdTimer) clearTimeout(press.holdTimer);
+    pointerDownRef.current = null;
+    lastTapRef.current = null;
+    activePointersRef.current.clear();
+    pinchRef.current = null;
+    pinchActiveRef.current = false;
+    scrollDragRef.current = null;
+    pendingScrollRef.current = null;
+    if (inertiaRafRef.current !== null) cancelAnimationFrame(inertiaRafRef.current);
+    inertiaRafRef.current = null;
+    touchGestureRef.current.cancel();
+    setLongPressDragReady(false);
+  }, []);
+
+  /** 放下当前会话，返回它的 id；之后到的旧回调、旧画面都对不上号 */
+  const dropSession = useCallback((): string | null => {
+    const sid = sessionIdRef.current;
+    sessionIdRef.current = null;
+    teardownPeer(false);
+    videoRetryRef.current.reset();
+    if (ackFallbackTimerRef.current) clearTimeout(ackFallbackTimerRef.current);
+    ackFallbackTimerRef.current = null;
+    decodingRef.current = false;
+    pendingFrameRef.current = null;
+    setLatestSeq(0);
+    dropGestures();
+    return sid;
+  }, [dropGestures, teardownPeer]);
+
   const markVideoPlaying = useCallback(() => {
+    const sid = sessionIdRef.current;
+    if (!pcRef.current || !sid) return;
+    if (videoRetryRef.current.playing(Date.now())) {
+      void api?.signal({ kind: 'video-playing', sessionId: sid }).catch(() => undefined);
+    }
     if (connectTimerRef.current) {
       clearTimeout(connectTimerRef.current);
       connectTimerRef.current = null;
@@ -644,7 +720,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     setFreezeStatus('healthy');
     setMode('webrtc');
     setPhase('live');
-  }, []);
+  }, [api]);
 
   const rememberVideoSize = useCallback(() => {
     const video = videoRef.current;
@@ -663,6 +739,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const requestWebRtcUpgrade = useCallback(
     (sessionId: string) => {
       if (!api || typeof RTCPeerConnection === 'undefined') return;
+      videoRetryRef.current.started(Date.now());
       armConnectTimer();
       void api
         .signal({
@@ -674,6 +751,25 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     },
     [api, armConnectTimer]
   );
+
+  const isWatching = useCallback(
+    () =>
+      !document.hidden ||
+      isVideoInSystemPip(videoRef.current) ||
+      isVideoInSystemPip(pipVideoRef.current),
+    []
+  );
+
+  const retryVideoIfDue = useCallback(() => {
+    const sid = sessionIdRef.current;
+    if (!sid || !isWatching() || linkDownRef.current) return;
+    if (videoRetryRef.current.due(Date.now())) requestWebRtcUpgrade(sid);
+  }, [isWatching, requestWebRtcUpgrade]);
+
+  const retryVideoSoon = useCallback(() => {
+    videoRetryRef.current.trigger(Date.now());
+    retryVideoIfDue();
+  }, [retryVideoIfDue]);
 
   const ackFrame = useCallback(
     (sessionId: string, seq: number) => {
@@ -738,8 +834,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (sessionIdRef.current !== sessionId) return;
       teardownPeer(false);
       armConnectTimer();
+      videoRetryRef.current.started(Date.now());
+      let created: RTCPeerConnection | null = null;
       try {
         const pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
+        created = pc;
         pcRef.current = pc;
 
         pc.ontrack = (ev) => {
@@ -790,7 +889,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         if (pcRef.current !== pc || !answer.sdp) return;
         await api.signal({ kind: 'answer', sessionId, sdp: answer.sdp });
       } catch {
-        teardownPeer(true, 'answer-failed');
+        // 已被新连接换下的那条出错，不能连累新的
+        if (pcRef.current === created) teardownPeer(true, 'answer-failed');
       }
     },
     [api, armConnectTimer, teardownPeer]
@@ -816,18 +916,37 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     }
   }, [api]);
 
-  const connect = useCallback(
-    async (requestedSourceId?: string) => {
+  const handleStopped = useCallback(
+    (ev: StoppedEvent) => {
+      dropSession();
+      setMode('idle');
+      setFreezeStatus('healthy');
+      if (ev.reason === 'disabled') {
+        setPhase('disabled');
+      } else if (RECONNECTABLE_STOPS.has(ev.reason)) {
+        setPhase('connecting');
+        setErrorMessage(null);
+        setReconnectPlan({ attempt: 0 });
+      } else {
+        setPhase('stopped');
+        setErrorMessage(
+          ev.reason === 'host-disconnected'
+            ? t('Disconnected by desktop host.')
+            : (ev.detail ?? t('Remote screen session ended.'))
+        );
+      }
+    },
+    [dropSession, t]
+  );
+
+  const openSession = useCallback(
+    async (superseded: () => boolean, requestedSourceId?: string): Promise<ConnectOutcome> => {
+      if (superseded()) return 'superseded';
       if (!api) {
         setPhase('error');
         setErrorMessage(t('Remote screen streaming is unavailable on this host.'));
-        return;
+        return 'refused';
       }
-      setPhase('connecting');
-      setErrorMessage(null);
-      setFreezeStatus('healthy');
-      teardownPeer(false);
-      setFittedWindowId(null);
 
       // 专属虚拟屏随旧会话一起撤掉，重连时不能再选它
       const goneSourceId = virtualDisplaySourceIdRef.current;
@@ -840,14 +959,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         readScreenPref('display'),
       ].filter((id) => id && id !== goneSourceId);
 
-      if (sessionIdRef.current) {
-        const prev = sessionIdRef.current;
-        sessionIdRef.current = null;
-        await api.stop(prev).catch(() => undefined);
-      }
-
       const listed = await refreshSources();
-      if (!mountedRef.current) return;
+      if (superseded()) return 'superseded';
       if (!listed.ok) {
         setPhase('error');
         setErrorMessage(
@@ -855,16 +968,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             ? t('Remote screen control is only available on the desktop app.')
             : (listed.error ?? t('Remote screen streaming is unavailable on this host.'))
         );
-        return;
+        return listed.unsupported ? 'refused' : 'failed';
       }
       const list = listed.list;
       if (!list.enabled) {
         setPhase('disabled');
-        return;
+        return 'refused';
       }
       if (!list.permissionGranted) {
         setPhase('permission-denied');
-        return;
+        return 'refused';
       }
 
       try {
@@ -898,14 +1011,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         let res = await open(wanted?.id ?? 'primary');
         // 还在列表里却打不开：别每次进来都卡在它上面
         const unusable = !res.ok && (res.code === 'source-not-found' || res.code === 'error');
-        if (wanted && unusable && mountedRef.current) {
+        if (wanted && unusable && !superseded()) {
           source = primary;
           initialBudget = planStreamSize(q, sizeOf(source), transformRef.current);
           res = await open('primary');
         }
-        if (!mountedRef.current) {
+        if (superseded()) {
           if (res.ok) void api.stop(res.sessionId).catch(() => undefined);
-          return;
+          return 'superseded';
         }
         if (!res.ok) {
           if (res.code === 'disabled') setPhase('disabled');
@@ -916,8 +1029,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           } else {
             setPhase('error');
             setErrorMessage(res.error);
+            return 'failed';
           }
-          return;
+          return 'refused';
+        }
+        const early = earlyStopRef.current;
+        if (early?.sessionId === res.sessionId) {
+          handleStopped(early);
+          return 'superseded';
         }
         sessionIdRef.current = res.sessionId;
         lastAckedSeqRef.current = 0;
@@ -938,14 +1057,97 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         }
 
         requestWebRtcUpgrade(res.sessionId);
+        return 'live';
       } catch (err) {
-        if (!mountedRef.current) return;
+        if (superseded()) return 'superseded';
         setPhase('error');
         setErrorMessage(err instanceof Error ? err.message : String(err));
+        return 'failed';
       }
     },
-    [api, planStreamSize, refreshSources, requestWebRtcUpgrade, t, teardownPeer]
+    [api, handleStopped, planStreamSize, refreshSources, requestWebRtcUpgrade, t]
   );
+
+  /** autoAttempt 只在自动重连时给；用户点的连接失败就停在原因页 */
+  const connect = useCallback(
+    async (sourceId?: string, autoAttempt?: number) => {
+      connectIdRef.current += 1;
+      const id = connectIdRef.current;
+      const superseded = () => !mountedRef.current || connectIdRef.current !== id;
+      const leftBefore = leftCountRef.current;
+      setReconnectPlan(null);
+      setPhase('connecting');
+      setErrorMessage(null);
+      setFreezeStatus('healthy');
+      setFittedWindowId(null);
+      earlyStopRef.current = null;
+      const prev = dropSession();
+      if (prev) void api?.stop(prev).catch(() => undefined);
+
+      // 逐个来：电脑同时只留一个会话，两个开流交错会把后开的那个顶掉
+      const opening = connectTailRef.current.then(() => openSession(superseded, sourceId));
+      connectTailRef.current = opening;
+      const outcome = await opening;
+      if (outcome !== 'failed' || superseded()) return;
+      const left = leftCountRef.current !== leftBefore;
+      const attempt = left ? 0 : autoAttempt === undefined ? null : autoAttempt + 1;
+      if (attempt === null || attempt >= RECONNECT_WAITS_MS.length) return;
+      setPhase('connecting');
+      setReconnectPlan({ attempt, sourceId });
+    },
+    [api, dropSession, openSession]
+  );
+
+  useEffect(() => {
+    if (!reconnectPlan || pageHidden || linkDown) return;
+    const { attempt, sourceId } = reconnectPlan;
+    const timer = setTimeout(
+      () => void connectRef.current(sourceId, attempt),
+      RECONNECT_WAITS_MS[attempt]
+    );
+    return () => clearTimeout(timer);
+  }, [linkDown, pageHidden, reconnectPlan]);
+
+  // 配对没了或被别的页面占走，链路不会再回来
+  const linkGone = remoteLink?.state === 'unauthorized' || remoteLink?.state === 'replaced';
+  useEffect(() => {
+    if (!linkGone || !reconnectPlan) return;
+    setReconnectPlan(null);
+    setPhase('stopped');
+    setErrorMessage(null);
+  }, [linkGone, reconnectPlan]);
+
+  useEffect(() => {
+    if (linkDown) leftCountRef.current += 1;
+  }, [linkDown]);
+
+  // 重新在线、中继与直连互换，都说明网络变过
+  const linkPath = remoteLink?.state === 'online' ? remoteLink.transport : null;
+  useEffect(() => {
+    if (linkPath) retryVideoSoon();
+  }, [linkPath, retryVideoSoon]);
+
+  useEffect(() => {
+    const onVisibility = () => {
+      setPageHidden(document.hidden);
+      if (document.hidden) {
+        leftCountRef.current += 1;
+        dropGestures();
+      } else {
+        retryVideoSoon();
+      }
+    };
+    // iOS 没有 connection，换网时靠 online 和手机链路重连发现
+    const { connection } = navigator as { connection?: EventTarget };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('online', retryVideoSoon);
+    connection?.addEventListener?.('change', retryVideoSoon);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('online', retryVideoSoon);
+      connection?.removeEventListener?.('change', retryVideoSoon);
+    };
+  }, [dropGestures, retryVideoSoon]);
 
   // 主机一切走画面源就会把适配过的窗口恢复原样
   useEffect(() => {
@@ -954,6 +1156,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const connectRef = useRef(connect);
   connectRef.current = connect;
+  const handleStoppedRef = useRef(handleStopped);
+  handleStoppedRef.current = handleStopped;
+  const dropSessionRef = useRef(dropSession);
+  dropSessionRef.current = dropSession;
   const applyFrameRef = useRef(applyFrame);
   applyFrameRef.current = applyFrame;
   const handleWebRtcOfferRef = useRef(handleWebRtcOffer);
@@ -989,11 +1195,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       const sinceLastTick = now - lastTickAt;
       lastTickAt = now;
       if (sample?.route) setVideoRoute(sample.route);
-      const watching =
-        !document.hidden ||
-        isVideoInSystemPip(videoRef.current) ||
-        isVideoInSystemPip(pipVideoRef.current);
-      if (!watching || sinceLastTick >= FREEZE_UNOBSERVED_MS) {
+      if (!isWatching() || sinceLastTick >= FREEZE_UNOBSERVED_MS) {
         freezeWatchRef.current.resume(now);
       }
       if (sample && sample.decodedFrames !== null) {
@@ -1008,15 +1210,17 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         teardownPeerRef.current(true, 'freeze-rebuild');
         requestWebRtcUpgradeRef.current(sid);
       } else if (tick.action === 'reconnect') {
-        void connectRef.current();
+        void connectRef.current(undefined, 0);
+        return;
       }
+      retryVideoIfDue();
     };
     const timer = setInterval(() => void check(), FREEZE_TICK_MS);
     return () => {
       disposed = true;
       clearInterval(timer);
     };
-  }, [api, phase]);
+  }, [api, isWatching, phase, retryVideoIfDue]);
 
   useEffect(() => {
     const videos = [videoRef.current, pipVideoRef.current].filter(
@@ -1061,9 +1265,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     };
   }, [markVideoPlaying, rememberVideoSize]);
 
-  const tRef = useRef(t);
-  tRef.current = t;
-
   // Subscribe to host frames & lifecycle/WebRTC/pulse events
   useEffect(() => {
     mountedRef.current = true;
@@ -1079,7 +1280,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     });
     const offEvent = remoteScreenApi.onEvent((ev: RemoteScreenEvent) => {
       if (!mountedRef.current) return;
-      if (ev.sessionId && sessionIdRef.current && ev.sessionId !== sessionIdRef.current) return;
+      if (ev.sessionId && ev.sessionId !== sessionIdRef.current) {
+        if (ev.kind === 'stopped' && !sessionIdRef.current) earlyStopRef.current = ev;
+        return;
+      }
       switch (ev.kind) {
         case 'started':
           setActiveSourceId(ev.sourceId);
@@ -1109,8 +1313,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           return;
         }
         case 'webrtc-downgrade':
+          // 我们先断开时电脑也会回一条；此时手上没有连接，或已在等新的 offer
+          if (!pcRef.current) return;
+          videoRetryRef.current.ended(Date.now());
           teardownPeerRef.current(false);
-          setMode('jpeg');
           return;
         case 'pulse':
           freezeWatchRef.current.onPulse(
@@ -1119,20 +1325,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           );
           return;
         case 'stopped':
-          teardownPeerRef.current(false);
-          sessionIdRef.current = null;
-          setMode('idle');
-          setFreezeStatus('healthy');
-          if (ev.reason === 'disabled') {
-            setPhase('disabled');
-          } else {
-            setPhase('stopped');
-            setErrorMessage(
-              ev.reason === 'host-disconnected'
-                ? tRef.current('Disconnected by desktop host.')
-                : (ev.detail ?? tRef.current('Remote screen session ended.'))
-            );
-          }
+          handleStoppedRef.current(ev);
           return;
         case 'error':
           setErrorMessage(ev.message);
@@ -1146,21 +1339,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       mountedRef.current = false;
       offFrame();
       offEvent();
-      if (ackFallbackTimerRef.current) clearTimeout(ackFallbackTimerRef.current);
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
       if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
-      if (inertiaRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
-        cancelAnimationFrame(inertiaRafRef.current);
-        inertiaRafRef.current = null;
-      }
-      touchGestureRef.current.cancel();
       void exitSystemPip(videoRef.current).catch(() => undefined);
       void exitSystemPip(pipVideoRef.current).catch(() => undefined);
       jpegPipBridgeRef.current?.stop();
       jpegPipBridgeRef.current = null;
-      teardownPeerRef.current(false);
-      const sid = sessionIdRef.current;
-      sessionIdRef.current = null;
+      const sid = dropSessionRef.current();
       if (sid) void remoteScreenApi.stop(sid).catch(() => undefined);
     };
   }, []);
@@ -1277,18 +1462,18 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   ]);
 
   const handleClose = useCallback(() => {
-    const sid = sessionIdRef.current;
-    sessionIdRef.current = null;
+    connectIdRef.current += 1;
+    setReconnectPlan(null);
+    const sid = dropSession();
     void exitSystemPip(videoRef.current).catch(() => undefined);
     void exitSystemPip(pipVideoRef.current).catch(() => undefined);
     jpegPipBridgeRef.current?.stop();
     jpegPipBridgeRef.current = null;
     if (pipVideoRef.current) pipVideoRef.current.srcObject = null;
     setSystemPipActive(false);
-    teardownPeer(false);
     if (sid) void api?.stop(sid).catch(() => undefined);
     onClose();
-  }, [api, onClose, teardownPeer]);
+  }, [api, dropSession, onClose]);
 
   const handleToggleSystemPip = useCallback(async () => {
     const mainVideo = videoRef.current;
@@ -1681,9 +1866,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     if (modeRef.current === 'webrtc') {
       teardownPeer(true, 'manual-refresh');
       requestWebRtcUpgrade(sid);
+    } else {
+      retryVideoSoon();
     }
     void api.nudge?.(sid).catch(() => undefined);
-  }, [api, connect, requestWebRtcUpgrade, teardownPeer]);
+  }, [api, connect, requestWebRtcUpgrade, retryVideoSoon, teardownPeer]);
 
   const mapPointer = useCallback(
     (clientX: number, clientY: number) => {

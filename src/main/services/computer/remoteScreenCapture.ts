@@ -5,6 +5,8 @@ import { app, BrowserWindow, session, type WebContents } from 'electron';
 
 const PARTITION = 'remote-screen-capture';
 const IDLE_DESTROY_MS = 15_000;
+/** 没报首帧的观看端（旧页面）到点也停 JPEG；要长过手机端 8 秒的连接超时 */
+const VIDEO_CONFIRM_MS = 10_000;
 
 export interface CaptureFramePayload {
   sessionId: string;
@@ -70,6 +72,8 @@ export interface CaptureDriver {
     sdpMid?: string | null,
     sdpMLineIndex?: number | null
   ): Promise<void>;
+  /** 观看端看到了视频首帧，此后不必再发 JPEG */
+  confirmWebRtcVideo(sessionId: string): void;
   downgradeWebRtc(sessionId: string, reason?: string): void;
   stop(): void;
   dispose(): void;
@@ -96,6 +100,8 @@ function captureHtml(): string {
   let loopTimer = null;
   let pulseTimer = null;
   let webrtcConnected = false;
+  let videoShown = false;
+  let confirmTimer = null;
   let slowLink = false;
   let slowSamples = 0;
   let senderTail = Promise.resolve();
@@ -124,8 +130,15 @@ function captureHtml(): string {
     }
   }
 
+  /** 连上不等于看得到：首帧到手机之前 JPEG 要接着发，否则画面会停住 */
+  function jpegPaused() {
+    return webrtcConnected && videoShown;
+  }
+
   function closePeer(emitDowngrade, reason) {
     clearDisconnectTimer();
+    clearTimeout(confirmTimer);
+    videoShown = false;
     const hadPeer = Boolean(pc);
     if (pc) {
       try { pc.onicecandidate = null; pc.oniceconnectionstatechange = null; pc.onconnectionstatechange = null; } catch {}
@@ -162,7 +175,7 @@ function captureHtml(): string {
       pushSignal({
         kind: 'pulse',
         sessionId,
-        mode: webrtcConnected ? 'webrtc' : 'jpeg',
+        mode: jpegPaused() ? 'webrtc' : 'jpeg',
         jpegSeq: seq,
         videoFrames,
         ts: Date.now(),
@@ -186,7 +199,7 @@ function captureHtml(): string {
   }
 
   function captureJpeg(force) {
-    if (!sessionId || !stream || webrtcConnected) return;
+    if (!sessionId || !stream || jpegPaused()) return;
     if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
     const now = Date.now();
     // Backpressure: allow at most 1 unacked frame in flight, with 1500ms safety valve
@@ -387,7 +400,7 @@ function captureHtml(): string {
   }
 
   function captureWhenReady() {
-    if (webrtcConnected) return;
+    if (jpegPaused()) return;
     if (video.readyState >= 2) captureJpeg(true);
     else video.addEventListener('loadeddata', () => captureJpeg(true), { once: true });
   }
@@ -433,7 +446,7 @@ function captureHtml(): string {
     if (id !== sessionId || !stream) return { ok: false, error: 'no-active-session' };
     lastAckSeq = lastSentSeq;
     const track = stream.getVideoTracks()[0];
-    if (webrtcConnected) {
+    if (jpegPaused()) {
       await video.play().catch(() => {});
       if (!track || track.readyState !== 'live') {
         pushSignal({ kind: 'stream-ended', sessionId: id, reason: 'track-ended' });
@@ -487,6 +500,7 @@ function captureHtml(): string {
           clearDisconnectTimer();
           if (!webrtcConnected) {
             webrtcConnected = true;
+            confirmTimer = setTimeout(() => { videoShown = true; }, ${VIDEO_CONFIRM_MS});
             pushSignal({ kind: 'webrtc-connected', sessionId: id });
           }
           return;
@@ -544,6 +558,12 @@ function captureHtml(): string {
     } catch {
       return { ok: false };
     }
+  };
+
+  window.__videoPlaying = (id) => {
+    if (id !== sessionId || !pc) return;
+    clearTimeout(confirmTimer);
+    videoShown = true;
   };
 
   window.__downgrade = (id, reason) => {
@@ -769,6 +789,10 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
       await exec(
         `window.__addIce(${JSON.stringify(sessionId)}, ${JSON.stringify(candidate)}, ${JSON.stringify(sdpMid ?? null)}, ${JSON.stringify(sdpMLineIndex ?? null)})`
       );
+    },
+    confirmWebRtcVideo(sessionId) {
+      if (!win || win.isDestroyed()) return;
+      void exec(`window.__videoPlaying(${JSON.stringify(sessionId)})`);
     },
     downgradeWebRtc(sessionId, reason) {
       if (!win || win.isDestroyed()) return;

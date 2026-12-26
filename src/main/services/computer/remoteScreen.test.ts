@@ -148,6 +148,7 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
     requestWebRtcOffer: vi.fn(async () => undefined),
     setWebRtcAnswer: vi.fn(async () => undefined),
     addWebRtcIce: vi.fn(async () => undefined),
+    confirmWebRtcVideo: vi.fn(),
     downgradeWebRtc: vi.fn(),
     stop: vi.fn(),
     dispose: vi.fn(),
@@ -452,6 +453,8 @@ describe('RemoteScreenController', () => {
       sdpMLineIndex: 0,
     });
     expect(h.driver.addWebRtcIce).toHaveBeenCalledWith(started.sessionId, 'cand:1', '0', 0);
+    await h.controller.signal(3, { kind: 'video-playing', sessionId: started.sessionId });
+    expect(h.driver.confirmWebRtcVideo).toHaveBeenCalledWith(started.sessionId);
     cb?.onSignal({ kind: 'webrtc-downgrade', sessionId: started.sessionId, reason: 'ice-failed' });
     expect(h.events.at(-1)).toEqual({
       kind: 'webrtc-downgrade',

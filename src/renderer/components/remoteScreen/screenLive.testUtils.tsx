@@ -1,13 +1,16 @@
 import type {
   RemoteScreenDisplay,
   RemoteScreenEvent,
+  RemoteScreenFrame,
   RemoteScreenInputCommand,
   RemoteScreenQualityOptions,
+  RemoteScreenSignalToHost,
   RemoteScreenSourceList,
   RemoteScreenStartOptions,
   RemoteScreenStartResult,
 } from '@shared/computer/remoteScreen';
 import { REMOTE_LOCAL_IMAGE_PREFIX_KEY } from '@shared/localImage';
+import type { RemoteLinkStatus } from '@shared/remoteBridge';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { vi } from 'vitest';
@@ -61,6 +64,9 @@ export function createScreenHarness() {
   };
   const inputs: RemoteScreenInputCommand[] = [];
   let emitEvent: (event: RemoteScreenEvent) => void = () => {};
+  let emitFrame: (frame: RemoteScreenFrame) => void = () => {};
+  let emitLink: (status: RemoteLinkStatus) => void = () => {};
+  let linkStatus = { state: 'online', transport: 'relay' } as RemoteLinkStatus;
   let sessions = 0;
   const switched = async (_sid: string, sourceId: string) => ({
     ok: true as const,
@@ -103,18 +109,28 @@ export function createScreenHarness() {
       height: 932,
     })),
     ack: vi.fn(),
-    signal: vi.fn(ok),
+    signal: vi.fn(async (_signal: RemoteScreenSignalToHost) => ({ ok: true as const })),
     input: vi.fn(async (_sid: string, command: RemoteScreenInputCommand) => {
       inputs.push(command);
       return { ok: true as const };
     }),
-    onFrame: vi.fn(() => () => {}),
+    onFrame: vi.fn((cb: typeof emitFrame) => {
+      emitFrame = cb;
+      return () => {};
+    }),
     onEvent: vi.fn((cb: typeof emitEvent) => {
       emitEvent = cb;
       return () => {};
     }),
   };
-  window.electronAPI = { remoteScreen: api } as unknown as Window['electronAPI'];
+  const remote = {
+    linkStatus: () => linkStatus,
+    onLinkStatus: (cb: typeof emitLink) => {
+      emitLink = cb;
+      return () => {};
+    },
+  };
+  window.electronAPI = { remoteScreen: api, remote } as unknown as Window['electronAPI'];
 
   let container = document.createElement('div');
   let root: Root | null = null;
@@ -142,6 +158,12 @@ export function createScreenHarness() {
     get,
     leave,
     event: (event: RemoteScreenEvent) => act(() => emitEvent(event)),
+    frame: (frame: RemoteScreenFrame) => act(() => emitFrame(frame)),
+    /** 手机到电脑的链路变化 */
+    link(patch: Partial<RemoteLinkStatus>) {
+      linkStatus = { ...linkStatus, ...patch };
+      act(() => emitLink(linkStatus));
+    },
     /** 退出控屏后重新进来 */
     async enter() {
       leave();

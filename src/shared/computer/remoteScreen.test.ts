@@ -199,6 +199,10 @@ describe('remoteScreen shared protocol', () => {
       sessionId: 's1',
       reason: 'ice-failed',
     });
+    expect(parseRemoteScreenSignal({ kind: 'video-playing', sessionId: 's1' })).toEqual({
+      kind: 'video-playing',
+      sessionId: 's1',
+    });
 
     expect(parseRemoteScreenSignal({ kind: 'answer', sessionId: 's1', sdp: '' })).toBeNull();
     expect(parseRemoteScreenSignal({ kind: 'ice', sessionId: '', candidate: 'x' })).toBeNull();

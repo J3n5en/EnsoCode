@@ -982,6 +982,9 @@ export class RemoteScreenController {
           session.mode = 'jpeg';
           driver.downgradeWebRtc(signal.sessionId, signal.reason);
           return { ok: true };
+        case 'video-playing':
+          driver.confirmWebRtcVideo(signal.sessionId);
+          return { ok: true };
       }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
