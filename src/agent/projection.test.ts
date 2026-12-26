@@ -31,6 +31,14 @@ describe('projectMessage', () => {
     ).not.toHaveProperty('generatedImages');
   });
 
+  it('脚本里写入记忆的变更 id 只从 codemode 详情投影，形状不对的丢弃', () => {
+    const project = (toolName: string, memoryDiffIds: unknown) =>
+      projectMessage({ role: 'toolResult', toolName, content: [], details: { memoryDiffIds } });
+    expect(project('codemode', ['d1'])).toMatchObject({ memoryDiffIds: ['d1'] });
+    expect(project('codemode', ['d1', 2])).not.toHaveProperty('memoryDiffIds');
+    expect(project('read', ['d1'])).not.toHaveProperty('memoryDiffIds');
+  });
+
   it('托管判定记录从任意工具结果 details 白名单投影', () => {
     const approvalReview = { verdict: 'deny', model: 'jev', allow: 0.67, ask: 0.1, block: 0.23 };
     expect(

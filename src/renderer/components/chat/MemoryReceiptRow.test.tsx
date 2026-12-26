@@ -3,7 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { addToast } from '@/components/ui/toast';
-import { extractMemoryWriteDiffIdsFromMessages, SessionMemoryReceiptRow } from './MemoryReceiptRow';
+import { TurnMemoryReceiptRow } from './MemoryReceiptRow';
 import { HoldTimelinePositionContext } from './timelineFollow';
 
 const openSettingsMock = vi.fn();
@@ -35,7 +35,7 @@ vi.mock('./EditDiff', () => ({
   }) => <pre data-diff={diffStyle}>{`${snapshot.oldText}=>${snapshot.newText}`}</pre>,
 }));
 
-describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation receipt)', () => {
+describe('Memory A3 — TurnMemoryReceiptRow (display-only in-conversation receipt)', () => {
   let root: Root | null = null;
   let container: HTMLElement;
   const diffsMock = vi.fn();
@@ -60,15 +60,6 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
         revertedOpIndices: [],
         summary: 'Consolidated two sessions',
         operations: [
-          {
-            op: 'add',
-            spaceId: 'proj:demo',
-            relPath: 'decisions/other.md',
-            title: 'Other Session Note',
-            beforeMarkdown: null,
-            afterMarkdown: 'other',
-            sourceSessionIds: ['sess-other'],
-          },
           {
             op: 'update',
             spaceId: 'proj:demo',
@@ -127,21 +118,20 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
     vi.clearAllMocks();
   });
 
-  it('shows only this session items ("Remembered 2 items from this conversation · View · Undo") and wires safe per-op undo + conflict force undo', async () => {
+  it('queries by the turn diff ids only ("Updated 2 memory notes in this turn · View · Undo") and wires safe per-op undo + conflict force undo', async () => {
     await act(async () => {
-      root!.render(<SessionMemoryReceiptRow sessionId="sess-current" />);
+      root!.render(<TurnMemoryReceiptRow diffIds={['diff-dream', 'diff-write']} />);
     });
     await act(async () => {
       await Promise.resolve();
     });
 
-    expect(diffsMock).toHaveBeenCalledWith({ limit: 20, sessionId: 'sess-current' });
+    expect(diffsMock).toHaveBeenCalledWith({ diffIds: ['diff-dream', 'diff-write'] });
 
     const receipt = container.querySelector('[data-enso="memory-session-receipt"]');
     expect(receipt).toBeTruthy();
-    expect(receipt?.textContent).toContain('Remembered 2 items from this conversation');
+    expect(receipt?.textContent).toContain('Updated 2 memory notes in this turn');
 
-    // 点 View 展开明细，确认仅列出 sess-current 的 2 条而不包含 sess-other
     const viewBtn = container.querySelector<HTMLButtonElement>('[data-enso="memory-receipt-view"]');
     expect(viewBtn).toBeTruthy();
     await act(async () => {
@@ -150,7 +140,6 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
     const details = container.querySelector('[data-enso="memory-receipt-details"]');
     expect(details?.textContent).toContain('Use pnpm');
     expect(details?.textContent).toContain('Port 43123');
-    expect(details?.textContent).not.toContain('Other Session Note');
 
     // 点 Open Memory 打开记忆设置页
     const openBtn = container.querySelector<HTMLButtonElement>(
@@ -169,7 +158,7 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
       error: 'Skipped 1 modified note(s)',
       conflicts: [
         {
-          opIndex: 1,
+          opIndex: 0,
           spaceId: 'proj:demo',
           relPath: 'preferences/pnpm.md',
           reason: 'modified_since_diff',
@@ -184,7 +173,7 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
       itemUndoBtns[0].click();
       await Promise.resolve();
     });
-    expect(undoDiffMock).toHaveBeenCalledWith('diff-dream', { opIndex: 1 });
+    expect(undoDiffMock).toHaveBeenCalledWith('diff-dream', { opIndex: 0 });
     expect(container.querySelector('[data-enso="memory-receipt-item-conflict"]')).toBeTruthy();
 
     // 点击 Force undo -> 带 force: true 调用
@@ -196,7 +185,7 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
       forceBtn!.click();
       await Promise.resolve();
     });
-    expect(undoDiffMock).toHaveBeenLastCalledWith('diff-dream', { opIndex: 1, force: true });
+    expect(undoDiffMock).toHaveBeenLastCalledWith('diff-dream', { opIndex: 0, force: true });
   });
 
   const renderDetails = async (operations: object[]) => {
@@ -222,7 +211,7 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
       },
     ]);
     await act(async () => {
-      root!.render(<SessionMemoryReceiptRow sessionId="sess-current" />);
+      root!.render(<TurnMemoryReceiptRow diffIds={['d1']} />);
     });
     await click('memory-receipt-view');
   };
@@ -310,7 +299,7 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
       }))
     );
     await act(async () => {
-      root!.render(<SessionMemoryReceiptRow sessionId="sess-current" />);
+      root!.render(<TurnMemoryReceiptRow diffIds={['newer', 'older']} />);
     });
     await click('memory-receipt-view');
     await click('memory-receipt-item-toggle', 0);
@@ -338,7 +327,7 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
     await act(async () => {
       root!.render(
         <HoldTimelinePositionContext.Provider value={hold}>
-          <SessionMemoryReceiptRow sessionId="sess-current" />
+          <TurnMemoryReceiptRow diffIds={['diff-dream', 'diff-write']} />
         </HoldTimelinePositionContext.Provider>
       );
     });
@@ -399,7 +388,7 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
       diff('older', [op('origin')]),
     ]);
     await act(async () => {
-      root!.render(<SessionMemoryReceiptRow sessionId="sess-current" />);
+      root!.render(<TurnMemoryReceiptRow diffIds={['newer', 'older']} />);
     });
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-enso="memory-receipt-undo-all"]')!.click();
@@ -415,7 +404,7 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
   it('整批撤回有条目没写回去时弹出失败提示', async () => {
     undoDiffMock.mockResolvedValue({ ok: false, restored: 0, conflicts: [], error: 'disk full' });
     await act(async () => {
-      root!.render(<SessionMemoryReceiptRow sessionId="sess-current" />);
+      root!.render(<TurnMemoryReceiptRow diffIds={['diff-dream', 'diff-write']} />);
     });
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-enso="memory-receipt-undo-all"]')!.click();
@@ -426,26 +415,56 @@ describe('Memory A3 — SessionMemoryReceiptRow (display-only in-conversation re
     );
   });
 
-  it('extractMemoryWriteDiffIdsFromMessages parses diffId from successful memory_write toolResult parts', () => {
-    const ids = extractMemoryWriteDiffIdsFromMessages([
-      { role: 'user', content: [{ type: 'text', text: 'remember pnpm' }] },
-      {
-        role: 'toolResult',
-        toolName: 'memory_write',
-        content: [
-          {
-            type: 'text',
-            text: '{"status":"created","id":"global/preferences/pnpm.md","diffId":"diff-abc-123"}',
-          },
-        ],
-      },
-      {
-        role: 'toolResult',
-        toolName: 'memory_write',
-        isError: true,
-        content: [{ type: 'text', text: '{"diffId":"ignored-error"}' }],
-      },
-    ]);
-    expect(ids).toEqual(['diff-abc-123']);
+  it('同一篇改多次只算一篇，展开仍逐次列出；撤掉其中一次还算一篇，全撤后换文案', async () => {
+    const diff = (id: string, relPath: string, revertedAt: string | null) => ({
+      id,
+      spaceId: 'proj:demo',
+      trigger: 'manual',
+      createdAt: '2026-12-25T09:12:00.000Z',
+      revertedAt,
+      summary: '',
+      operations: [
+        {
+          op: 'update',
+          spaceId: 'proj:demo',
+          relPath,
+          title: relPath,
+          beforeMarkdown: 'a',
+          afterMarkdown: 'b',
+        },
+      ],
+    });
+    const headline = async (key: string, list: object[]) => {
+      diffsMock.mockResolvedValue(list);
+      await act(async () => {
+        root!.render(<TurnMemoryReceiptRow key={key} diffIds={['x', 'y', 'z']} />);
+      });
+      return container.querySelector('[data-enso="memory-session-receipt"]')?.textContent;
+    };
+    const day = '2026-12-25T10:00:00.000Z';
+    expect(
+      await headline('a', [
+        diff('x', 'p.md', null),
+        diff('y', 'p.md', null),
+        diff('z', 'q.md', null),
+      ])
+    ).toContain('Updated 2 memory notes in this turn');
+    await click('memory-receipt-view');
+    expect(all('memory-receipt-item-toggle').length).toBe(3);
+    expect(await headline('b', [diff('x', 'p.md', day), diff('y', 'p.md', null)])).toContain(
+      'Updated 1 memory note in this turn'
+    );
+    expect(await headline('c', [diff('x', 'p.md', day), diff('y', 'p.md', day)])).toContain(
+      'All memory updates from this turn undone (1 note(s))'
+    );
+    expect(all('memory-receipt-undo-all').length).toBe(0);
+  });
+
+  it('查不到变更记录时不显示', async () => {
+    diffsMock.mockResolvedValue([]);
+    await act(async () => {
+      root!.render(<TurnMemoryReceiptRow diffIds={['gone']} />);
+    });
+    expect(container.innerHTML).toBe('');
   });
 });

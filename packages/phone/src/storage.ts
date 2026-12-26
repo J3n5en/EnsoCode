@@ -1,4 +1,5 @@
 import type { PairedDevice } from '@enso/pair';
+import { SCREEN_PREFS, screenPrefKey } from '@shared/computer/screenPrefKeys';
 import { linkDropStorageKey } from './desk/linkDropJournal';
 import { migrateStore, type StoredDevice } from './deviceList';
 import { outboxStorageKey } from './sendOutbox';
@@ -41,13 +42,14 @@ export function saveActiveDeviceId(pairId: string | null): void {
   else localStorage.removeItem(ACTIVE_KEY);
 }
 
-/** 解绑某台：顺带清掉遗留的旧键、发件箱与断链诊断日志 */
+/** 解绑某台：顺带清掉遗留的旧键、发件箱、断链诊断日志与控屏选项 */
 export function clearDeviceData(pairId: string): void {
   localStorage.removeItem(`enso-phone-cursors:${pairId}`);
   localStorage.removeItem(`enso-phone-last-session:${pairId}`);
   localStorage.removeItem(`enso-phone-last-bot-chat:${pairId}`);
   localStorage.removeItem(outboxStorageKey(pairId));
   localStorage.removeItem(linkDropStorageKey(pairId));
+  for (const name of SCREEN_PREFS) localStorage.removeItem(screenPrefKey(name, pairId));
 }
 
 export type { PairedDevice, StoredDevice };

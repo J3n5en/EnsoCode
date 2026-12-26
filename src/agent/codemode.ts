@@ -7,6 +7,7 @@ import {
   type ToolDefinition,
 } from '@earendil-works/pi-coding-agent';
 import { imageGenerationPreviewPaths } from '@shared/imageGenerationResults';
+import { memoryWriteDiffId } from '@shared/memory/trust';
 import type { McpServerSpawnConfig } from '@shared/types/agent';
 import { looksLikeApplyPatchDocument } from './applyPatch/parser';
 import { mcpNamespaceName, oneLine } from './mcpNames';
@@ -323,6 +324,8 @@ export class CodemodeHost {
   private readonly nestedCounts = new Map<string, number>();
   private readonly generatedImages = new Map<string, string[]>();
   private readonly generatedImageAttachments = new Map<string, ImageContent[]>();
+  /** 脚本调用 id → 该脚本内 memory_write 成功写入的变更 id，供对话把记忆卡片归到这一轮 */
+  private readonly memoryDiffIds = new Map<string, string[]>();
   /** 脚本调用 id → 该脚本内嵌套 spawn 的回执句柄（脚本结束时随结果 echo 给模型） */
   private readonly nestedSpawns = new Map<string, NestedAgentReceipt[]>();
   /** 嵌套调用 id → 工具名（tool_call 记账）：二级嵌套（脚本内的脚本）不算直属句柄 */
@@ -468,6 +471,16 @@ export class CodemodeHost {
             receipt,
           ]);
       }
+      if (event.parentToolCallId && event.toolName === 'memory_write' && !event.isError) {
+        const diffId = memoryWriteDiffId(
+          event.content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
+        );
+        if (diffId)
+          this.memoryDiffIds.set(event.parentToolCallId, [
+            ...(this.memoryDiffIds.get(event.parentToolCallId) ?? []),
+            diffId,
+          ]);
+      }
       if (event.parentToolCallId && event.toolName === 'ImageGen') {
         const images = event.content.filter((part): part is ImageContent => part.type === 'image');
         if (images.length)
@@ -491,6 +504,8 @@ export class CodemodeHost {
         this.generatedImages.delete(event.toolCallId);
         this.generatedImageAttachments.delete(event.toolCallId);
         this.nestedSpawns.delete(event.toolCallId);
+        const memoryDiffIds = this.memoryDiffIds.get(event.toolCallId);
+        this.memoryDiffIds.delete(event.toolCallId);
         // spawn 句柄 echo：脚本有没有 await 都列出来。嵌套回执只在脚本文本里，
         // 没 await 或没 return 的句柄模型看不到，不 echo 子代理就成无法管理的孤儿。
         const spawnNote = spawns?.length
@@ -500,7 +515,7 @@ export class CodemodeHost {
               .join('\n') +
             '\nYou will be notified when each Run finishes; manage them with subagent list/report/stop/dismiss if needed.'
           : undefined;
-        if (paths?.length || images?.length || spawnNote)
+        if (paths?.length || images?.length || spawnNote || memoryDiffIds)
           return {
             content: [
               ...(Array.isArray(event.content) ? event.content : []),
@@ -525,6 +540,7 @@ export class CodemodeHost {
             details: {
               ...(isRecord(event.details) ? event.details : {}),
               ...(paths?.length ? { generatedImages: [...new Set(paths)] } : {}),
+              ...(memoryDiffIds ? { memoryDiffIds } : {}),
             },
           };
       }
