@@ -90,8 +90,11 @@ export interface LinkDropReport {
 
 // ── 上行：guest → host（加密 payload，白名单）──────────────────────────
 export type PhoneToHost =
-  /** 防重放握手回声：收到对端质询后回一帧，对端据此锁定收发前缀与计数窗口 */
-  | { type: 'replay-hello' }
+  /**
+   * 防重放握手回声：收到对端质询后回一帧，对端据此锁定收发前缀与计数窗口。
+   * drained = 桌面当前的质询：手机已改走直连，且能应答桌面发来的 probe。旧桌面忽略它
+   */
+  | { type: 'replay-hello'; drained?: string }
   /** 进房宣告：声明二进制帧 v2 能力并索取 host-info / push-config */
   | { type: 'snapshot'; desk?: true; v2?: true }
   /** 登记/解除 Web Push 订阅：手机离线时桌面用它发系统推送 */
@@ -109,6 +112,7 @@ export type PhoneToHost =
   | { type: 'direct-close'; gen: number }
   /** 经中继的端到端测速；必须走中继，不能走直连 */
   | { type: 'probe'; nonce: number }
+  | { type: 'probe-ack'; nonce: number }
   /** 手机端断链诊断日志上报 */
   | { type: 'link-diagnostics'; drops: readonly LinkDropReport[] }
   /** 端到端认证解绑：携带绑定对端握手 nonce 的 HMAC 撤销证明 */
@@ -126,6 +130,7 @@ export const PHONE_COMMAND_TYPES = [
   'direct-ice',
   'direct-close',
   'probe',
+  'probe-ack',
   'link-diagnostics',
   'revoked',
   'rpc-hello',
@@ -166,6 +171,8 @@ export type HostToPhone =
   | { type: 'direct-answer'; gen: number; sdp: string }
   | ({ type: 'direct-ice'; gen: number } & DirectCandidate)
   | { type: 'probe-ack'; nonce: number }
+  /** 切直连前的排空探测：只发给声明过 drained 的手机，手机立即回 probe-ack */
+  | { type: 'probe'; nonce: number }
   /** 端到端认证解绑：携带绑定对端握手 nonce 的 HMAC 撤销证明 */
   | { type: 'revoked'; proof: RevocationProof }
   | HostToRemote;
