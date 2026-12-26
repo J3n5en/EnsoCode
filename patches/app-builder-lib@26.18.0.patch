@@ -1,0 +1,98 @@
+diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/include/extractAppPackage.nsh
+index f5470bf52e923dc47266cea4684c76ef78ced451..188df5bca1097199572354d035edb3e50ae78584 100644
+--- a/templates/nsis/include/extractAppPackage.nsh
++++ b/templates/nsis/include/extractAppPackage.nsh
+@@ -1,4 +1,9 @@
+-!macro extractEmbeddedAppPackage
++# EnsoCode patch: unpack next to $INSTDIR before the old version is removed, then rename it into place.
++# Upstream unpacks into $PLUGINSDIR after the uninstall and copies everything a second time.
++# Not $PLUGINSDIR: for elevated installers its ACL admits administrators only, and a renamed directory keeps its ACL.
++!define STAGE_DIR "$INSTDIR.new"
++
++!macro stageAppPackage
+   !ifdef COMPRESS
+     SetCompress off
+   !endif
+@@ -12,7 +17,54 @@
+     SetCompress "${COMPRESS}"
+   !endif
+ 
+-  !insertmacro decompress
++  RMDir /r "${STAGE_DIR}"
++  # also moves the working directory out of $INSTDIR, otherwise it could not be replaced
++  SetOutPath "${STAGE_DIR}"
++  Nsis7z::Extract "$PLUGINSDIR\app-$packageArch.7z"
++  SetOutPath $PLUGINSDIR
++
++  # Nsis7z does not report errors; a full disk must not cost the user the installed version.
++  # GetSize rounds down and skips files that a virus scanner holds open for a moment
++  StrCpy $R3 0
++  ${do}
++    ${GetSize} "${STAGE_DIR}" "/S=0K" $R0 $R1 $R2
++    IntOp $R0 $R0 + 1
++    ${if} $R0 >= ${ESTIMATED_SIZE}
++      ${exitDo}
++    ${endif}
++    ${if} $R3 == 5
++      RMDir /r "${STAGE_DIR}"
++      MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
++      SetErrorLevel 2
++      Quit
++    ${endif}
++    Sleep 500
++    IntOp $R3 $R3 + 1
++  ${loop}
++!macroend
++
++!macro extractEmbeddedAppPackage
++  SetOutPath $PLUGINSDIR
++  StrCpy $R1 0
++  ${do}
++    # removes it only if empty
++    RMDir "$INSTDIR"
++    ClearErrors
++    Rename "${STAGE_DIR}" "$INSTDIR"
++    ${ifNot} ${errors}
++    ${orIf} $R1 == 10
++      ${exitDo}
++    ${endif}
++    # a virus scanner may still hold one of the new files
++    Sleep 100
++    IntOp $R1 $R1 + 1
++  ${loop}
++  SetOutPath $INSTDIR
++
++  ${if} ${FileExists} "${STAGE_DIR}\*.*"
++    RMDir /r "${STAGE_DIR}"
++    !insertmacro decompress
++  ${endif}
+   !insertmacro custom_files_post_decompression
+ !macroend
+ 
+diff --git a/templates/nsis/include/installUtil.nsh b/templates/nsis/include/installUtil.nsh
+index 47367741632726ba0886ac516461dbe98b7aea58..80aeedd4f5f575e4c94f946f03bb4e78b2aaeda9 100644
+--- a/templates/nsis/include/installUtil.nsh
++++ b/templates/nsis/include/installUtil.nsh
+@@ -126,6 +126,7 @@ Function handleUninstallResult
+   Return
+ 
+   ${if} $R0 != 0
++    RMDir /r "$INSTDIR.new"
+     MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
+     DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
+     SetErrorLevel 2
+diff --git a/templates/nsis/installSection.nsh b/templates/nsis/installSection.nsh
+index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..97efb325f292bd1b8aedfe7443dee8a478b6bc2d 100644
+--- a/templates/nsis/installSection.nsh
++++ b/templates/nsis/installSection.nsh
+@@ -49,6 +49,10 @@ ${if} $isTryToKeepShortcuts == "true"
+   ${endIf}
+ ${endif}
+ 
++!ifndef APP_PACKAGE_URL
++  !insertmacro stageAppPackage
++!endif
++
+ !insertmacro uninstallOldVersion SHELL_CONTEXT
+ !insertmacro handleUninstallResult SHELL_CONTEXT
+ 

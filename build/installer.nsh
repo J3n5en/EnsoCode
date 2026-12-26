@@ -137,6 +137,8 @@ Var pid
   DeleteRegKey SHCTX "Software\Classes\Directory\Background\shell\EnsoCode"
   # 更新紧接着就装新版，目录不变，PATH 留着不动
   ${ifNot} ${isUpdated}
+    # 更新在解压时被打断会留下它
+    RMDir /r "$INSTDIR.new"
     !insertmacro ensoUserPath remove
   ${endIf}
 !macroend
