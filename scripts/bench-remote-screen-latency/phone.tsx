@@ -346,7 +346,9 @@ const bench = {
     link.peerOnline(true);
     await until(() => direct, 'direct link');
     await until(
-      () => q('remote-screen-live')?.getAttribute('data-mode') === (transport === 'jpeg' ? 'jpeg' : 'webrtc'),
+      () =>
+        q('remote-screen-live')?.getAttribute('data-mode') ===
+        (transport === 'jpeg' ? 'jpeg' : 'webrtc'),
       'video'
     );
     if (transport === 'jpeg') {

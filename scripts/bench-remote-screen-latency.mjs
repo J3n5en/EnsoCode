@@ -4,6 +4,7 @@
 //   --content=scroll  划动时整屏文字跟着滚，每帧都很大
 //   --mode=scroll  改量单指滑动的滚动（默认量触控板光标）；--transport=jpeg 强制走逐帧图片
 //   --no-low-latency  关掉控屏面板里的「低延迟」（默认按应用的默认值打开）
+//   --save-raw  另存一份原始记录（注入、画面、发出的时刻），排查逐段数字用
 //   --probe=guard  只量电脑侧每条输入前的目标检查（能力/窗口/浮层/落点应用），不投递任何事件
 //   --repo=<另一份检出>  用同一份脚本量另一个版本（前后对比）
 // 全程隔离：桌面是一个不显示的网页窗口，鼠标指令发给假后端，不碰真实鼠标、屏幕和 userData。
@@ -429,7 +430,8 @@ function scrollChain(raw) {
     // 只往后找，免得把解码错的编号或更早的画面算进来
     const paint = take(raw.paints, paintAt, (e) => e.t >= inj.done && e.id >= inj.id);
     if (paint) paintAt = paint.at;
-    const captured = paint && take(raw.captures, captureAt, (e) => e.t >= paint.value.t && e.id >= inj.id);
+    const captured =
+      paint && take(raw.captures, captureAt, (e) => e.t >= paint.value.t && e.id >= inj.id);
     if (captured) captureAt = captured.at;
     const frame =
       captured &&
@@ -460,7 +462,7 @@ function scrollChain(raw) {
     const reach = fingers.filter((f) => f.handled >= stroke.firstMove && f.handled <= stroke.to);
     if (reach.length === 0) continue;
     const last = reach[reach.length - 1];
-    const tailSends = sends.filter((s) => s.t >= last.handled && s.t <= stroke.to + 300);
+    const tailSends = sends.filter((s) => s.t >= last.handled && s.t <= stroke.to);
     const tail = tailSends.length > 0 ? tailSends[tailSends.length - 1] : null;
     const tailInj = tail
       ? injects.find((i) => i.received >= tail.t - 1 && i.received <= tail.t + 500)
@@ -531,10 +533,12 @@ if (arg('probe') === 'guard') {
   process.exit(0);
 }
 const all = [];
+const rawRuns = [];
 for (let run = 0; run < RUNS; run += 1) {
   for (const net of NETS) {
     for (const fps of FPS) {
       const raw = await runOnce(fps, net);
+      if (process.argv.includes('--save-raw')) rawRuns.push({ net, fps, ...raw });
       const measured = MODE === 'scroll' ? scrollChain(raw) : chain(raw);
       const { rows, missed, gaps } = measured;
       all.push({
@@ -623,15 +627,15 @@ if (MODE === 'scroll') {
 }
 if (MODE !== 'scroll')
   for (const net of NETS) {
-  for (const fps of FPS) {
-    const gaps = all.filter((r) => r.net === net && r.fps === fps).flatMap((r) => r.gaps);
-    const seconds = gaps.reduce((sum, gap) => sum + gap, 0) / 1000;
-    const stalls = gaps.filter((gap) => gap > 100).length;
-    console.log(
-      `${net} ${fps} 帧：视频光标相邻两次移动间隔 p50 ${quantile(gaps, 0.5).toFixed(0)} p95 ${quantile(gaps, 0.95).toFixed(0)} 最长 ${Math.max(...gaps).toFixed(0)} ms，超过 100 ms 的每秒 ${(stalls / seconds).toFixed(2)} 次`
-    );
+    for (const fps of FPS) {
+      const gaps = all.filter((r) => r.net === net && r.fps === fps).flatMap((r) => r.gaps);
+      const seconds = gaps.reduce((sum, gap) => sum + gap, 0) / 1000;
+      const stalls = gaps.filter((gap) => gap > 100).length;
+      console.log(
+        `${net} ${fps} 帧：视频光标相邻两次移动间隔 p50 ${quantile(gaps, 0.5).toFixed(0)} p95 ${quantile(gaps, 0.95).toFixed(0)} 最长 ${Math.max(...gaps).toFixed(0)} ms，超过 100 ms 的每秒 ${(stalls / seconds).toFixed(2)} 次`
+      );
+    }
   }
-}
 for (const r of all) {
   console.log(
     `${r.net} ${r.fps} 帧 第 ${r.run + 1} 轮：卡顿提示${r.hintAfter === null ? '没有出现' : `在开始划动 ${r.hintAfter.toFixed(0)} 秒后出现`}`
@@ -639,5 +643,8 @@ for (const r of all) {
 }
 const out = `/tmp/remote-screen-${MODE}-${TRANSPORT}-latency-${TAG}.json`;
 writeFileSync(out, JSON.stringify(all));
+if (process.argv.includes('--save-raw')) {
+  writeFileSync(out.replace(/\.json$/, '-raw.json'), JSON.stringify(rawRuns));
+}
 console.log(`\n原始数据 ${out}`);
 process.exit(0);

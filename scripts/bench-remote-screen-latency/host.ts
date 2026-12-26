@@ -441,7 +441,7 @@ async function guardProbe(): Promise<void> {
   const { systemPreferences } = await import('electron');
   const backend = new MacosDesktopBackend();
   const point = { x: 640, y: 420 };
-  const time = async (label: string, run: () => Promise<unknown>, n = 30) => {
+  const time = async (_label: string, run: () => Promise<unknown>, n = 30) => {
     await run().catch(() => undefined);
     const samples: number[] = [];
     for (let i = 0; i < n; i += 1) {
