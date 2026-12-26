@@ -56,6 +56,11 @@ jobs:
       - name: Sync web bundle
         run: bash packages/ios-app/scripts/sync-web.sh
 
+      # 不需要模拟器：点通知 / 按通知按钮时，系统的完成回调必须在主线程，否则 App 直接 abort
+      - name: Verify notification delegate
+        timeout-minutes: 5
+        run: bash packages/ios-app/scripts/verify-notification-delegate.sh
+
       # 只在命令行关签名，project.yml 里本地 TestFlight 用的 team / profile 设置保持原样
       - name: Archive (unsigned)
         working-directory: packages/ios-app

@@ -1,5 +1,5 @@
 import Foundation
-#if canImport(ActivityKit) && !os(macOS)
+#if canImport(ActivityKit) && !os(macOS) && !targetEnvironment(macCatalyst)
 import ActivityKit
 #endif
 
@@ -456,7 +456,7 @@ public final class SharedWidgetStore: @unchecked Sendable {
     }
 }
 
-#if canImport(ActivityKit) && !os(macOS)
+#if canImport(ActivityKit) && !os(macOS) && !targetEnvironment(macCatalyst)
 /// iOS 灵动岛与锁屏实时活动（Live Activity）的共享状态契约。
 @available(iOS 16.1, *)
 public struct EnsoSessionActivityAttributes: ActivityAttributes {
