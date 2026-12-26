@@ -211,15 +211,15 @@ function AllowConnectionsSection() {
           <SettingsRow
             rowId="phone.remote-screen-lock-view"
             label={t('Show the lock screen on the phone')}
-            description={
-              isWindows
-                ? t(
-                    'Off by default. Turning this on installs a small Windows service, and turning it off removes it; Windows asks for administrator permission each time. While this computer is locked, paired phones can see a low-frame-rate picture of the lock screen, including notifications and the user name.'
-                  )
-                : t(
-                    'Off by default. On Mac, while this computer is locked, paired phones can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on the phone.'
-                  )
-            }
+            description={t(
+              'Off by default. On Mac, while this computer is locked, paired phones can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on the phone.'
+            )}
+            // 上面那句要保持静态，设置搜索靠它生成
+            {...(isWindows && {
+              description: t(
+                'Off by default. Turning this on installs a small Windows service, and turning it off removes it; Windows asks for administrator permission each time. While this computer is locked, paired phones can see a low-frame-rate picture of the lock screen, including notifications and the user name.'
+              ),
+            })}
           >
             {isWindows && lockService.busy && (
               <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />

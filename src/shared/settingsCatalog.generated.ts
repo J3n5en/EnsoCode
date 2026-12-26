@@ -596,6 +596,8 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     id: 'phone.remote-screen-lock-view',
     category: 'phone',
     title: 'Show the lock screen on the phone',
+    description:
+      'Off by default. On Mac, while this computer is locked, paired phones can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on the phone.',
   },
   {
     id: 'phone.root',
