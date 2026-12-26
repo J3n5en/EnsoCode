@@ -1626,7 +1626,7 @@ describe('ScreenLiveView', () => {
       await Promise.resolve();
       await Promise.resolve();
     });
-    expect(badge()?.textContent).toBe('JPEG · Via relay');
+    expect(badge()?.textContent).toBe('Relay · Saver');
     act(() => publish({ state: 'online', transport: 'direct' }));
     expect(badge()?.textContent).toBe('JPEG · Direct link');
     act(() => publish({ state: 'offline', transport: 'direct' }));

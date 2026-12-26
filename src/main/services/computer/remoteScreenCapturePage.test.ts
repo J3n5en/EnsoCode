@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import vm from 'node:vm';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 /** 采集页脚本跑在真实的 vm 里，只替换 DOM 与 getUserMedia，驱动照常走 executeJavaScript */
 const page = vi.hoisted(() => ({
@@ -15,6 +15,11 @@ const page = vi.hoisted(() => ({
   targetBitrate: 5_000_000,
   answer: '',
   pulse: () => {},
+  /** 采集页的时钟；null 用真实时间 */
+  now: null as number | null,
+  loop: { fn: () => {}, ms: 0 },
+  /** 当前画面编成 JPEG 后的 base64 */
+  jpeg: (_quality: number, _size: { width: number; height: number }): string => 'AAAA',
   timeouts: new Map<number, () => void>(),
 }));
 
@@ -79,7 +84,8 @@ function openPage(file: string): void {
     width: 0,
     height: 0,
     getContext: () => ({ drawImage: () => {} }),
-    toDataURL: () => 'data:image/jpeg;base64,AAAA',
+    toDataURL: (_type: string, quality: number) =>
+      `data:image/jpeg;base64,${page.jpeg(quality, canvas)}`,
   };
   class FakePeer {
     iceConnectionState = 'new';
@@ -153,6 +159,7 @@ function openPage(file: string): void {
     RTCPeerConnection: FakePeer,
     setInterval: (fn: () => void, ms: number) => {
       if (ms === 1500) page.pulse = fn;
+      else page.loop = { fn, ms };
       return 1;
     },
     clearInterval: () => {},
@@ -162,6 +169,7 @@ function openPage(file: string): void {
       return id;
     },
     clearTimeout: (id: number) => page.timeouts.set(id, () => {}),
+    performance: { now: () => page.now ?? performance.now() },
   };
   page.timeouts.clear();
   page.context = vm.createContext(Object.assign(context, { window: context }));
@@ -199,6 +207,11 @@ vi.mock('electron', () => {
   };
 });
 
+import {
+  REMOTE_SCREEN_RELAY_LIMIT,
+  type RemoteScreenRelayLimit,
+  raiseRelayLimit,
+} from '@shared/computer/remoteScreen';
 import { createElectronCaptureDriver } from './remoteScreenCapture';
 
 const OPTS = { maxWidth: 1920, maxHeight: 1200, fps: 15, quality: 82 };
@@ -354,5 +367,338 @@ describe('remote screen capture page', () => {
     finishReplace();
     await expect(update).rejects.toThrow('stale-session');
     expect(live()).toEqual([]);
+  });
+});
+
+describe('remote screen pictures sent through the relay', () => {
+  const USER = { maxWidth: 3840, maxHeight: 2160, fps: 60, quality: 94 };
+  const SAVER = REMOTE_SCREEN_RELAY_LIMIT;
+  const HIGH = raiseRelayLimit(SAVER, { fps: 60, maxWidth: 3840, maxHeight: 2160 });
+  let content = 0;
+  let frameBytes = 0;
+
+  beforeEach(() => {
+    page.userData ||= mkdtempSync(path.join(tmpdir(), 'enso-capture-page-'));
+    page.opened = [];
+    page.peers = [];
+    page.sourceSize = { width: 3840, height: 2160 };
+    page.now = 1_000_000;
+    content = 0;
+    frameBytes = 100_000;
+    page.jpeg = () => String(content).padStart((frameBytes / 3) * 4, '0');
+  });
+  afterEach(() => {
+    page.now = null;
+    page.jpeg = () => 'AAAA';
+  });
+
+  interface Sent {
+    at: number;
+    seq: number;
+    bytes: number;
+    width: number;
+    height: number;
+  }
+
+  async function open(relayLimit?: RemoteScreenRelayLimit) {
+    const driver = createElectronCaptureDriver({ onFrame: () => {}, onSignal: () => {} });
+    const sent: Sent[] = [];
+    const collect = () => {
+      const { frame } = vm.runInContext('window.__drain()', page.context as vm.Context);
+      if (!frame) return null;
+      const { seq, width, height, data } = frame;
+      sent.push({ at: page.now ?? 0, seq, width, height, bytes: (data.length / 4) * 3 });
+      return sent.at(-1) as Sent;
+    };
+    /** 往前走一段时间；ackMs 为手机多久后回确认，null 为不回；moving 为 false 时画面不变 */
+    const run = (
+      ms: number,
+      ackMs: number | ((frame: Sent) => number) | null,
+      moving: boolean | (() => void) = true
+    ) => {
+      const until = (page.now ?? 0) + ms;
+      const acks: Array<{ at: number; seq: number }> = [];
+      const note = (frame: Sent | null) => {
+        if (frame && ackMs !== null) {
+          const wait = typeof ackMs === 'function' ? ackMs(frame) : ackMs;
+          acks.push({ at: frame.at + wait, seq: frame.seq });
+        }
+      };
+      note(sent.at(-1) ?? null);
+      const from = sent.length;
+      let nextLoop = (page.now ?? 0) + page.loop.ms;
+      for (;;) {
+        const ack = acks[0]?.at ?? Number.POSITIVE_INFINITY;
+        const at = Math.min(ack, nextLoop);
+        if (at > until) break;
+        page.now = at;
+        if (typeof moving === 'function') moving();
+        else if (moving) content += 1;
+        if (ack <= nextLoop) {
+          driver.ack('s1', acks.shift()?.seq ?? 0);
+        } else {
+          nextLoop += page.loop.ms;
+          page.loop.fn();
+        }
+        note(collect());
+      }
+      page.now = until;
+      return sent.slice(from);
+    };
+    await driver.start({
+      sessionId: 's1',
+      mediaSourceId: 'screen:1',
+      ...USER,
+      ...(relayLimit ? { relayLimit } : {}),
+    });
+    collect();
+    return { driver, sent, run, collect };
+  }
+  const mbps = (frames: Sent[], ms: number) =>
+    (frames.reduce((sum, f) => sum + f.bytes, 0) * 8) / 1000 / ms;
+
+  it('sends at most 1080p and 10 frames a second by default, whatever the viewer chose', async () => {
+    const { sent, run } = await open(SAVER);
+    expect(sent).toHaveLength(1);
+    expect({ width: sent[0].width, height: sent[0].height }).toEqual({ width: 1920, height: 1080 });
+    frameBytes = 3_000;
+    expect(run(10_000, 50).length).toBeLessThanOrEqual(100);
+    expect(run(10_000, 50).length).toBeGreaterThan(90);
+  });
+
+  it('keeps a moving screen at 4 Mbps on average, and at 8 once the viewer asked for more', async () => {
+    for (const [limit, expected] of [
+      [SAVER, 4],
+      [HIGH, 8],
+    ] as const) {
+      const { run } = await open(limit);
+      const frames = run(60_000, 50);
+      expect(mbps(frames, 60_000)).toBeLessThanOrEqual(expected * 1.05);
+      expect(mbps(frames, 60_000)).toBeGreaterThan(expected * 0.85);
+    }
+  });
+
+  it('lets a pause pay for about one second of burst, then settles back', async () => {
+    const { run } = await open(SAVER);
+    run(30_000, 50);
+    run(10_000, 50, false);
+    const burst = mbps(run(2_000, 50), 2_000);
+    expect(burst).toBeGreaterThan(4.8);
+    expect(burst).toBeLessThanOrEqual((4 * 3) / 2 + 0.4);
+    expect(mbps(run(20_000, 50), 20_000)).toBeLessThanOrEqual(4.3);
+  });
+
+  it('sends nothing while the screen is still, then sends the next change at once', async () => {
+    const { run } = await open(SAVER);
+    run(1_000, 50, false);
+    expect(run(60_000, 50, false)).toEqual([]);
+    content += 1;
+    expect(run(200, 50, false)).toHaveLength(1);
+  });
+
+  it('still sends an unchanged picture until the phone confirms it', async () => {
+    const { run } = await open(SAVER);
+    expect(run(10_000, null, false).map((f) => f.at)).toEqual([1_004_000, 1_008_000]);
+  });
+
+  it('sends an unchanged picture after a switch, a refresh or a quality change', async () => {
+    const { driver, run, collect } = await open(SAVER);
+    const settled = () => expect(run(10_000, 50, false).length).toBeLessThanOrEqual(1);
+    settled();
+    await driver.nudge('s1');
+    expect(collect()).not.toBeNull();
+    settled();
+    await driver.switchSource('window:9', 1920, 1200);
+    expect(collect()).not.toBeNull();
+    settled();
+    await driver.updateOptions({ ...USER, quality: 68, relayLimit: SAVER });
+    expect(collect()).not.toBeNull();
+    settled();
+  });
+
+  it('does not take a refresh for proof that the phone has the picture', async () => {
+    const { driver, run, collect } = await open(SAVER);
+    await driver.nudge('s1');
+    expect(collect()).not.toBeNull();
+    driver.ack('s1', 1);
+    expect(run(4_100, null, false)).toHaveLength(1);
+  });
+
+  it('sends about one frame every 4 seconds when the phone stops confirming', async () => {
+    const { run } = await open(SAVER);
+    const at = run(20_000, null).map((f) => f.at);
+    expect(at.length).toBeGreaterThanOrEqual(4);
+    for (let n = 1; n < at.length; n++) expect(at[n] - at[n - 1]).toBeGreaterThanOrEqual(4_000);
+  });
+
+  it('does not let a burst of quality changes run past the budget', async () => {
+    const { driver, sent, run, collect } = await open(SAVER);
+    frameBytes = 600_000;
+    run(5_000, 50);
+    const from = sent.length;
+    for (let n = 0; n < 40; n++) {
+      await driver.updateOptions({ ...USER, relayLimit: SAVER });
+      collect();
+      run(250, 50);
+    }
+    expect(mbps(sent.slice(from), 10_000)).toBeLessThanOrEqual(4.8);
+  });
+
+  it('holds one frame to what the link can move before the next is due', async () => {
+    page.jpeg = (quality) => '0'.repeat(Math.round((5_000_000 * quality) / 3) * 4);
+    const { sent } = await open(HIGH);
+    expect(sent[0].bytes).toBeLessThanOrEqual(2_000_000);
+    expect(sent[0].bytes).toBeGreaterThan(1_000_000);
+  });
+
+  it('gives the viewer their own choice back on a direct link, and limits again on the relay', async () => {
+    const { driver, sent, run, collect } = await open(SAVER);
+    run(1_000, 5);
+    await driver.updateOptions(USER);
+    expect(collect()).toMatchObject({ width: 3840, height: 2160 });
+    expect(run(2_000, 5).length).toBeGreaterThan(100);
+    await driver.updateOptions({ ...USER, relayLimit: SAVER });
+    collect();
+    const relayed = run(10_000, 5);
+    expect(relayed.length).toBeLessThanOrEqual(65);
+    expect(Math.max(...relayed.map((f) => f.width))).toBeLessThanOrEqual(1920);
+    run(2_000, 5, false);
+    expect(sent.at(-1)).toMatchObject({ width: 1920, height: 1080 });
+  });
+
+  /** 文字页面：kb 为 1080p、82% 时一帧的大小；质量和像素越低越小 */
+  const textPage = (kb: number) => {
+    page.jpeg = (quality, size) => {
+      const pixels = (size.width * size.height) / (1920 * 1080);
+      const bytes = kb * 1000 * (0.25 + (0.75 * quality) / 0.82) * pixels;
+      return String(content).padStart(Math.round(bytes / 3) * 4, '0');
+    };
+  };
+
+  it.each([
+    [SAVER, 160],
+    [SAVER, 285],
+    [SAVER, 650],
+    [HIGH, 285],
+  ])('scrolls text at 5 frames a second or more within the budget (%#)', async (limit, kb) => {
+    textPage(kb);
+    const { run } = await open(limit);
+    run(3_000, 110);
+    const frames = run(20_000, 110);
+    expect(frames.length / 20).toBeGreaterThanOrEqual(5);
+    expect(mbps(frames, 20_000)).toBeLessThanOrEqual((limit.kbps / 1000) * 1.05);
+  });
+
+  it('gives up JPEG quality before resolution', async () => {
+    textPage(130);
+    const { run } = await open(SAVER);
+    expect(new Set(run(5_000, 110).map((f) => f.width))).toEqual(new Set([1920]));
+    textPage(650);
+    expect(run(5_000, 110).at(-1)?.width).toBeLessThan(1920);
+  });
+
+  it('follows a scroll with one full picture as soon as it stops, then goes quiet', async () => {
+    textPage(250);
+    const { run } = await open(SAVER);
+    const last = run(5_000, 110).at(-1) as Sent;
+    expect(last.bytes).toBeLessThan(150_000);
+    const after = run(1_500, 110, false);
+    expect(after.at(-1)?.width).toBe(1920);
+    expect(after.at(-1)?.bytes).toBeGreaterThan(245_000);
+    expect(run(60_000, 110, false)).toEqual([]);
+  });
+
+  it('sends a single change on a still screen in full', async () => {
+    textPage(250);
+    const { run } = await open(SAVER);
+    run(3_000, 110, false);
+    content += 1;
+    const [frame, ...more] = run(2_000, 110, false);
+    expect(frame.bytes).toBeGreaterThan(245_000);
+    expect(more).toEqual([]);
+  });
+
+  /** 带宽有限的链路：帧排队传完，再加往返 */
+  const link = (kbps: number) => {
+    let free = 0;
+    return (frame: Sent) => {
+      free = Math.max(free, frame.at) + (frame.bytes * 8) / kbps;
+      return free - frame.at + 95;
+    };
+  };
+
+  it.each([
+    ['a blinking caret', 530, 200],
+    ['a blinking caret on a dense page', 530, 300],
+    ['a clock', 1_000, 450],
+  ])('keeps the picture sharp around %s', async (_name, every, kb) => {
+    textPage(kb);
+    const { run } = await open(SAVER);
+    const from = page.now ?? 0;
+    const frames = run(30_000, link(4_000), () => {
+      content = Math.floor(((page.now ?? 0) - from) / every);
+    });
+    expect(frames.length).toBeGreaterThan(10);
+    expect(frames.filter((f) => f.width < 1920 || f.bytes < kb * 990)).toEqual([]);
+  });
+
+  it('stops resending a still picture that takes longer than 4 seconds to arrive', async () => {
+    textPage(300);
+    const { run } = await open(SAVER);
+    expect(run(120_000, link(500), false).length).toBeLessThanOrEqual(1);
+  });
+
+  it('starts sharp when a still direct picture moves to the relay', async () => {
+    textPage(300);
+    const { driver, run, sent, collect } = await open();
+    run(1_000, 5, false);
+    await driver.updateOptions({ ...USER, relayLimit: SAVER });
+    collect();
+    run(2_000, 110, false);
+    expect(sent.filter((f) => f.at > 1_000_900 && f.width < 1920)).toEqual([]);
+  });
+
+  it('waits for the phone on a slow link instead of stacking frames up', async () => {
+    textPage(250);
+    const { run } = await open(SAVER);
+    run(3_000, 700);
+    const at = run(20_000, 700).map((f) => f.at);
+    for (let n = 1; n < at.length; n++) expect(at[n] - at[n - 1]).toBeGreaterThanOrEqual(700);
+  });
+
+  it('does not lower a moving picture on a direct link', async () => {
+    textPage(650);
+    const { run } = await open();
+    expect(run(2_000, 5).every((f) => f.width === 3840 && f.bytes > 2_000_000)).toBe(true);
+  });
+
+  it("leaves WebRTC at the viewer's choice while the tunnel is on the relay", async () => {
+    const { driver, run } = await open(SAVER);
+    await driver.requestWebRtcOffer('s1');
+    await driver.setWebRtcAnswer('s1', 'sdp');
+    await driver.updateOptions({ ...USER, relayLimit: SAVER });
+    expect(page.peers[0].params.encodings[0]).toMatchObject({
+      maxFramerate: 60,
+      scaleResolutionDownTo: { maxWidth: 3840, maxHeight: 2160 },
+    });
+    // 视频还没在手机上出来，JPEG 接着发，仍按中继额度
+    const bridging = run(20_000, 50);
+    expect(bridging.length).toBeGreaterThan(0);
+    expect(mbps(bridging, 20_000)).toBeLessThanOrEqual(4.2);
+    driver.confirmWebRtcVideo('s1');
+    expect(run(1_000, 50)).toEqual([]);
+    driver.downgradeWebRtc('s1');
+    const again = run(20_000, 50);
+    expect(again.length).toBeGreaterThan(0);
+    expect(mbps(again, 20_000)).toBeLessThanOrEqual(4.3);
+  });
+
+  it('keeps sending as before for a phone that does not say which way it is connected', async () => {
+    const { sent, run } = await open();
+    expect(sent[0]).toMatchObject({ width: 3840, height: 2160 });
+    frameBytes = 900_000;
+    expect(run(2_000, 5, false).length).toBeGreaterThan(100);
+    run(100, 5);
+    expect(run(6_100, null)).toHaveLength(5);
   });
 });

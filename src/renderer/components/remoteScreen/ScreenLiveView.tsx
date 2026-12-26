@@ -4,6 +4,7 @@ import {
   parseRemoteScreenQualityOptions,
   REMOTE_SCREEN_DEFAULTS,
   REMOTE_SCREEN_QUALITY_PRESETS,
+  REMOTE_SCREEN_RELAY_LIMIT,
   type RemoteScreenAppEntry,
   type RemoteScreenClipboardReadResult,
   type RemoteScreenEvent,
@@ -114,6 +115,7 @@ import {
 } from './screenSystemPip';
 import { useStickyModifiers } from './stickyModifiers';
 import { usePanelDismiss } from './usePanelDismiss';
+import { useRelayLimit } from './useRelayLimit';
 
 export interface ScreenLiveViewProps {
   minimized: boolean;
@@ -162,7 +164,7 @@ const SECOND_FINGER_WAIT_MS = 100;
 const MOVE_THROTTLE_MS = 45;
 const SCROLL_THROTTLE_MS = 45;
 const WEBRTC_CONNECT_MS = 8_000;
-const WEBRTC_KEEPALIVE_MS = 30_000;
+const KEEPALIVE_MS = 30_000;
 /** 自动重连前各等多久；用完就停下，留给用户手动重连 */
 const RECONNECT_WAITS_MS = [0, 2_000, 5_000, 10_000] as const;
 /** 没人主动结束，只是手机离开了一阵：回来可以自己接上 */
@@ -320,12 +322,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   /** 这次控屏会话开始的时刻；换线路、换画面源仍是同一次 */
   const [connectedAt, setConnectedAt] = useState<number | null>(null);
   /** 真正收到的 JPEG；frameSize 会先填上电脑打算发的尺寸 */
-  const jpegReceivedRef = useRef<{ frames: number; size: PeerSnapshot['frameSize'] }>({
-    frames: 0,
-    size: null,
-  });
+  const jpegReceivedRef = useRef<{
+    frames: number;
+    size: PeerSnapshot['frameSize'];
+    sourceId: string | null;
+  }>({ frames: 0, size: null, sourceId: null });
   const remoteLink = useRemoteLink();
   const linkDown = remoteLink !== null && remoteLink.state !== 'online';
+  const relayLimit = useRelayLimit(remoteLink);
+  const relayLimitRef = useRef(relayLimit);
+  relayLimitRef.current = relayLimit;
   const linkDownRef = useRef(linkDown);
   linkDownRef.current = linkDown;
   const [pageHidden, setPageHidden] = useState(() => document.hidden);
@@ -377,6 +383,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const pendingRemoteIceRef = useRef<RTCIceCandidateInit[]>([]);
   const decodingRef = useRef(false);
   const pendingFrameRef = useRef<RemoteScreenFrame | null>(null);
+  const earlyFrameRef = useRef<RemoteScreenFrame | null>(null);
   const lastAckedSeqRef = useRef(0);
   const ackFallbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -748,6 +755,20 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     }, WEBRTC_CONNECT_MS);
   }, [teardownPeer]);
 
+  /** 改流的尺寸、帧率或画质都走这里：带上中继上限，没送到就让它稍后重发 */
+  const updateStream = useCallback(
+    async (sid: string, opts: RemoteScreenQualityOptions) => {
+      const relay = relayLimitRef.current;
+      try {
+        return (await api?.updateOptions?.(sid, relay.attach(opts))) ?? null;
+      } catch {
+        relayLimitRef.current.unsent();
+        return null;
+      }
+    },
+    [api]
+  );
+
   const requestWebRtcUpgrade = useCallback(
     (sessionId: string) => {
       if (!api || typeof RTCPeerConnection === 'undefined') return;
@@ -801,6 +822,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       jpegReceivedRef.current = {
         frames: jpegReceivedRef.current.frames + 1,
         size: { width: frame.width, height: frame.height },
+        sourceId: frame.sourceId,
       };
       setFrameSize({ width: frame.width, height: frame.height });
       setLatestSeq(frame.seq);
@@ -1022,14 +1044,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           item ?? { width: q.maxWidth, height: q.maxHeight };
         let initialBudget = planStreamSize(q, sizeOf(source), transformRef.current);
         const open = (sourceId: string) =>
-          api.start({
-            sourceId,
-            maxWidth: initialBudget.maxWidth,
-            maxHeight: initialBudget.maxHeight,
-            fps: q.fps,
-            quality: q.quality,
-            preferWebRtc: true,
-          });
+          api.start(
+            relayLimitRef.current.attach({
+              sourceId,
+              maxWidth: initialBudget.maxWidth,
+              maxHeight: initialBudget.maxHeight,
+              fps: q.fps,
+              quality: q.quality,
+              preferWebRtc: true,
+            })
+          );
 
         let res = await open(wanted?.id ?? 'primary');
         // 还在列表里却打不开：别每次进来都卡在它上面
@@ -1075,11 +1099,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
         // 开流期间改的画质当时没有会话可发，现在补上
         const latest = qualityOptsRef.current;
-        if (latest !== q || autoViewportRef.current !== auto) {
+        if (latest !== q || autoViewportRef.current !== auto || relayLimitRef.current.stale()) {
           const budget = planStreamSize(latest, sizeOf(source), transformRef.current);
           lastNegotiatedSizeRef.current = budget;
-          void api.updateOptions?.(res.sessionId, { ...latest, ...budget }).catch(() => undefined);
+          void updateStream(res.sessionId, { ...latest, ...budget });
         }
+
+        // 首帧可能比开流的回执先到；中继上静止画面不会很快再发一次
+        const early = earlyFrameRef.current;
+        earlyFrameRef.current = null;
+        if (early) applyFrame(early);
 
         requestWebRtcUpgrade(res.sessionId);
         return 'live';
@@ -1091,7 +1120,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         return 'failed';
       }
     },
-    [api, handleStopped, planStreamSize, refreshSources, requestWebRtcUpgrade, t]
+    [
+      api,
+      applyFrame,
+      handleStopped,
+      planStreamSize,
+      refreshSources,
+      requestWebRtcUpgrade,
+      t,
+      updateStream,
+    ]
   );
 
   /** autoAttempt 只在自动重连时给；用户点的连接失败就停在原因页 */
@@ -1108,6 +1146,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       setFreezeStatus('healthy');
       setFittedWindowId(null);
       earlyEventsRef.current = [];
+      earlyFrameRef.current = null;
+      relayLimitRef.current.reset();
       const prev = dropSession();
       if (prev) void api?.stop(prev).catch(() => undefined);
 
@@ -1176,10 +1216,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     };
   }, [dropGestures, retryVideoSoon]);
 
-  // 主机一切走画面源就会把适配过的窗口恢复原样；收到的画面也还是旧源的
+  // 主机一切走画面源就会把适配过的窗口恢复原样
   useEffect(() => {
     setFittedWindowId((prev) => (prev === activeSourceId ? prev : null));
-    jpegReceivedRef.current.size = null;
   }, [activeSourceId]);
 
   const connectRef = useRef(connect);
@@ -1195,15 +1234,32 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const teardownPeerRef = useRef(teardownPeer);
   teardownPeerRef.current = teardownPeer;
 
+  // WebRTC 不回确认，中继上的静止画面也不发帧：都要自己报平安，否则电脑按空闲断开
   useEffect(() => {
-    if (mode !== 'webrtc') return;
-    const timer = setInterval(() => {
+    if (mode === 'idle') return;
+    const report = () => {
       const sid = sessionIdRef.current;
       if (!sid) return;
+      // 切到后台又没开画中画就是离开了，让电脑照常到点断开
+      if (mode === 'jpeg' && document.hidden && !isVideoInSystemPip(pipVideoRef.current)) return;
       api?.ack(sid, Math.max(0, lastAckedSeqRef.current));
-    }, WEBRTC_KEEPALIVE_MS);
-    return () => clearInterval(timer);
+    };
+    const timer = setInterval(report, KEEPALIVE_MS);
+    document.addEventListener('visibilitychange', report);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', report);
+    };
   }, [api, mode]);
+
+  // 直连与中继之间切换：只换上限，用户选的画质原样再报一遍
+  const syncRelayLimit = useCallback(() => {
+    const sid = sessionIdRef.current;
+    if (!sid || !relayLimitRef.current.stale()) return;
+    void updateStream(sid, { ...qualityOptsRef.current, ...lastNegotiatedSizeRef.current });
+  }, [updateStream]);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 上限一变就同步
+  useEffect(syncRelayLimit, [syncRelayLimit, relayLimit.active]);
 
   // Freeze watch tick loop: observes decoded video frames and triggers auto-recovery
   useEffect(() => {
@@ -1213,6 +1269,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     const check = async () => {
       const sid = sessionIdRef.current;
       if (!sid || !mountedRef.current) return;
+      // 换线路时请求最容易丢，没送到就在这里补
+      syncRelayLimit();
       const pc = modeRef.current === 'webrtc' ? pcRef.current : null;
       const sample = pc ? await readScreenPeerStats(pc).catch(() => null) : null;
       if (disposed || sessionIdRef.current !== sid) return;
@@ -1247,7 +1305,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       disposed = true;
       clearInterval(timer);
     };
-  }, [api, isWatching, phase, retryVideoIfDue]);
+  }, [api, isWatching, phase, retryVideoIfDue, syncRelayLimit]);
 
   useEffect(() => {
     const video = pipVideoRef.current;
@@ -1295,7 +1353,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     const remoteScreenApi = window.electronAPI?.remoteScreen;
     if (!remoteScreenApi) return;
     const offFrame = remoteScreenApi.onFrame((frame) => {
-      if (!mountedRef.current || frame.sessionId !== sessionIdRef.current) return;
+      if (!mountedRef.current) return;
+      if (sessionIdRef.current === null) earlyFrameRef.current = frame;
+      if (frame.sessionId !== sessionIdRef.current) return;
       if (decodingRef.current) {
         pendingFrameRef.current = frame;
         return;
@@ -1436,7 +1496,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     if (phase !== 'live' || minimized || !autoViewport) return;
     if (stageSize.width <= 0 || stageSize.height <= 0) return;
     const sid = sessionIdRef.current;
-    if (!sid || !api?.updateOptions) return;
+    if (!sid) return;
 
     const sinceToggle = performance.now() - toolbarsToggledAtRef.current;
     const delay = Math.max(ADAPTIVE_RESIZE_DEBOUNCE_MS, TOOLBARS_STREAM_SETTLE_MS - sinceToggle);
@@ -1450,23 +1510,19 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       );
       if (!shouldNegotiateAdaptiveResize(lastNegotiatedSizeRef.current, budget)) return;
       lastNegotiatedSizeRef.current = budget;
-      void api
-        .updateOptions(sid, {
-          ...q,
-          maxWidth: budget.maxWidth,
-          maxHeight: budget.maxHeight,
-        })
-        .then((res) => {
-          if (res?.ok && mountedRef.current) {
-            setFrameSize({ width: res.width, height: res.height });
-          }
-        })
-        .catch(() => undefined);
+      void updateStream(sid, {
+        ...q,
+        maxWidth: budget.maxWidth,
+        maxHeight: budget.maxHeight,
+      }).then((res) => {
+        if (res?.ok && mountedRef.current) {
+          setFrameSize({ width: res.width, height: res.height });
+        }
+      });
     }, delay);
 
     return () => clearTimeout(timer);
   }, [
-    api,
     autoViewport,
     minimized,
     phase,
@@ -1477,6 +1533,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     contentDims.width,
     transform.scaleMode,
     transform.zoom,
+    updateStream,
   ]);
 
   const handleClose = useCallback(() => {
@@ -1696,16 +1753,17 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       qualityOptsRef.current = next;
       setQualityOpts(next);
       saveStoredQuality(patch);
+      if (modeRef.current !== 'webrtc') relayLimitRef.current.pick(patch);
       const budget = planStreamSize(next, contentDimsRef.current, transformRef.current);
       lastNegotiatedSizeRef.current = budget;
       const sid = sessionIdRef.current;
-      if (!sid || !api?.updateOptions) return;
-      const res = await api.updateOptions(sid, { ...next, ...budget }).catch(() => null);
+      if (!sid) return;
+      const res = await updateStream(sid, { ...next, ...budget });
       if (res?.ok && mountedRef.current) {
         setFrameSize({ width: res.width, height: res.height });
       }
     },
-    [api, planStreamSize]
+    [planStreamSize, updateStream]
   );
 
   const handleScaleModeChange = useCallback((scaleMode: RemoteScreenScaleMode) => {
@@ -1727,19 +1785,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         const sid = sessionIdRef.current;
         const q = qualityOptsRef.current;
         lastNegotiatedSizeRef.current = { maxWidth: q.maxWidth, maxHeight: q.maxHeight };
-        if (sid && api?.updateOptions) {
-          void api
-            .updateOptions(sid, q)
-            .then((res) => {
-              if (res?.ok && mountedRef.current) {
-                setFrameSize({ width: res.width, height: res.height });
-              }
-            })
-            .catch(() => undefined);
+        if (sid) {
+          void updateStream(sid, q).then((res) => {
+            if (res?.ok && mountedRef.current) {
+              setFrameSize({ width: res.width, height: res.height });
+            }
+          });
         }
       }
     },
-    [api]
+    [updateStream]
   );
 
   const portraitTargetWindow = useMemo(
@@ -2503,7 +2558,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       line: sid,
       snapshot: jpegSnapshot({
         frames: jpegReceivedRef.current.frames,
-        frameSize: jpegReceivedRef.current.size,
+        // 切源后手里可能还是旧源的画面；中继上静止时新画面只来一次，不能靠清空再等
+        frameSize:
+          jpegReceivedRef.current.sourceId === activeSourceIdRef.current
+            ? jpegReceivedRef.current.size
+            : null,
         link: remoteLink,
       }),
     };
@@ -2591,9 +2650,28 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   // WebRTC 视频自己连，和手机隧道各走各的；只有 JPEG 才跟着隧道走
   const tunnelRoute = remoteLink?.state === 'online' ? remoteLink.transport : null;
   const route = videoVisible ? videoRoute : tunnelRoute;
+  // 画面正经中继的 JPEG 才受限；WebRTC 自己直连时隧道走哪条都不影响
+  const relayed = route === 'relay' && !videoVisible ? relayLimit.active : undefined;
+  const relayRaised = relayed !== undefined && relayed.kbps > REMOTE_SCREEN_RELAY_LIMIT.kbps;
   const protocolLabel = videoVisible ? 'WebRTC' : 'JPEG';
   const routeLabel = route && (route === 'direct' ? t('Direct link') : t('Via relay'));
-  const linkLabel = routeLabel ? `${protocolLabel} · ${routeLabel}` : protocolLabel;
+  const relayNote =
+    relayed &&
+    t(
+      relayRaised
+        ? 'Going through the relay. Raised to at most {{resolution}}, {{fps}} fps and {{mbps}} Mbps on average, for this connection only.'
+        : 'Going through the relay. To save data it is held to {{resolution}}, {{fps}} fps and {{mbps}} Mbps on average. Your own choice comes back on a direct link.',
+      {
+        resolution: resolutionShortLabel(Math.min(qualityOpts.maxWidth, relayed.maxWidth)),
+        fps: Math.min(qualityOpts.fps, relayed.fps),
+        mbps: relayed.kbps / 1000,
+      }
+    );
+  const linkLabel = relayed
+    ? t(relayRaised ? 'Relay · High' : 'Relay · Saver')
+    : routeLabel
+      ? `${protocolLabel} · ${routeLabel}`
+      : protocolLabel;
   const routeHint =
     route &&
     (route === 'direct'
@@ -3144,7 +3222,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             <ScreenNetworkDetails
               className="absolute top-2 left-2 z-20"
               read={readNetwork}
-              targetFps={qualityOpts.fps}
+              targetFps={relayed ? Math.min(qualityOpts.fps, relayed.fps) : qualityOpts.fps}
               connectedAt={phase === 'live' ? connectedAt : null}
             />
           )}
@@ -3184,6 +3262,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   {qualityOpts.quality}%
                 </span>
               </div>
+              {relayNote && (
+                <p
+                  data-enso="screen-relay-note"
+                  className="mb-2 text-[11px] leading-snug text-white/70"
+                >
+                  {relayNote}
+                </p>
+              )}
               <div className="mb-2.5 grid grid-cols-4 gap-1">
                 {REMOTE_SCREEN_QUALITY_PRESETS.map((preset) => {
                   const active =

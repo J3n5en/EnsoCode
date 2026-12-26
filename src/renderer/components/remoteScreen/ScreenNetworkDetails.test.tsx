@@ -243,11 +243,11 @@ describe('remote screen network details', () => {
   });
 
   it('shows no JPEG size until a picture of this source and session arrives', async () => {
-    const picture = (sessionId: string, seq: number) =>
+    const picture = (sessionId: string, seq: number, sourceId = 'display:1') =>
       phone.frame({
         sessionId,
         seq,
-        sourceId: 'display:1',
+        sourceId,
         mimeType: 'image/jpeg',
         data: 'AAAA',
         width: 1280,
@@ -271,7 +271,7 @@ describe('remote screen network details', () => {
     });
     await wait(1_000);
     expect(row('resolution')).toBe('—');
-    picture('s1', 2);
+    picture('s1', 2, 'display:2');
     await wait(1_000);
     expect(row('resolution')).toBe('1280×720');
 

@@ -3,11 +3,11 @@ import type {
   RemoteScreenEvent,
   RemoteScreenFrame,
   RemoteScreenInputCommand,
-  RemoteScreenQualityOptions,
   RemoteScreenSignalToHost,
   RemoteScreenSourceList,
   RemoteScreenStartOptions,
   RemoteScreenStartResult,
+  RemoteScreenStreamOptions,
 } from '@shared/computer/remoteScreen';
 import { REMOTE_LOCAL_IMAGE_PREFIX_KEY } from '@shared/localImage';
 import type { RemoteLinkStatus } from '@shared/remoteBridge';
@@ -83,7 +83,7 @@ export function createScreenHarness() {
     }),
     stop: vi.fn(ok),
     switchSource: vi.fn(switched),
-    updateOptions: vi.fn(async (_sid: string, opts: RemoteScreenQualityOptions) => ({
+    updateOptions: vi.fn(async (_sid: string, opts: RemoteScreenStreamOptions) => ({
       ok: true as const,
       width: 1280,
       height: 720,

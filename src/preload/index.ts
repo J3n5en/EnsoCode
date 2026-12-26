@@ -30,13 +30,13 @@ import type {
   RemoteScreenFrame,
   RemoteScreenInputCommand,
   RemoteScreenInputResult,
-  RemoteScreenQualityOptions,
   RemoteScreenRestoreResult,
   RemoteScreenSignalToHost,
   RemoteScreenSimpleResult,
   RemoteScreenSourceList,
   RemoteScreenStartOptions,
   RemoteScreenStartResult,
+  RemoteScreenStreamOptions,
   RemoteScreenSwitchResult,
   RemoteScreenUpdateOptionsResult,
   RemoteScreenVirtualDisplayEnsureOptions,
@@ -2669,7 +2669,7 @@ const electronAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_SWITCH_SOURCE, sessionId, sourceId),
     updateOptions: (
       sessionId: string,
-      opts: Partial<RemoteScreenQualityOptions>
+      opts: Partial<RemoteScreenStreamOptions>
     ): Promise<RemoteScreenUpdateOptionsResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_UPDATE_OPTIONS, sessionId, opts),
     readClipboard: (sessionId: string): Promise<RemoteScreenClipboardReadResult> =>

@@ -14,6 +14,7 @@ const host = vi.hoisted(() => ({
   })),
   stop: vi.fn(),
   switchSource: vi.fn(),
+  updateOptions: vi.fn(),
   ack: vi.fn(),
   input: vi.fn(),
   signal: vi.fn(),
@@ -74,5 +75,23 @@ describe('remote screen phone link', () => {
     await vi.advanceTimersByTimeAsync(5_000);
     expect(host.disconnectViewer).toHaveBeenCalledWith(42, true);
     vi.useRealTimers();
+  });
+
+  it('hands the relay limit on with new picture options, and refuses a broken one', async () => {
+    const update = (opts: unknown) =>
+      handlers.get(IPC_CHANNELS.REMOTE_SCREEN_UPDATE_OPTIONS)?.(
+        { sender: new Sender(7) },
+        's',
+        opts
+      );
+    await update({ fps: 60, relayLimit: { fps: 10, kbps: 4000 } });
+    expect(host.updateOptions).toHaveBeenLastCalledWith(
+      7,
+      's',
+      expect.objectContaining({ fps: 60, relayLimit: expect.objectContaining({ fps: 10 }) })
+    );
+    host.updateOptions.mockClear();
+    expect(await update({ fps: 60, relayLimit: 'yes' })).toMatchObject({ ok: false });
+    expect(host.updateOptions).not.toHaveBeenCalled();
   });
 });
