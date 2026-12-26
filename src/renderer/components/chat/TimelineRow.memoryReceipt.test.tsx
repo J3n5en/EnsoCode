@@ -27,10 +27,9 @@ vi.mock('./Markdown', () => ({
   },
 }));
 
-vi.mock('./MemoryReceiptRow', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./MemoryReceiptRow')>()),
-  SessionMemoryReceiptRow: ({ extraDiffIds }: { extraDiffIds: string[] }) => (
-    <i data-receipt={extraDiffIds.join('|')} />
+vi.mock('./MemoryReceiptRow', () => ({
+  TurnMemoryReceiptRow: ({ diffIds }: { diffIds: string[] }) => (
+    <i data-receipt={diffIds.join('|')} />
   ),
 }));
 
@@ -72,25 +71,17 @@ it('后面的回复流式更新时，已结束的回合不跟着重渲染', asyn
   await act(async () => root.unmount());
 });
 
-it('记忆回执只出现在最后一条回复下，并带上本会话写入的变更 id', () => {
-  const write = {
-    role: 'toolResult',
-    toolName: 'memory_write',
-    content: [{ type: 'text', text: '{"diffId":"d1"}' }],
-  } as ProjectedMessage;
+it('记忆卡片只画在自己那一行，最后一条回复下不再附带', () => {
   useSessionsStore.current = create(() => ({
     activeId: 's1',
-    conversations: {
-      s1: { id: 's1', messages: [text('assistant', 'a0'), write, text('assistant', 'a1')] },
-    },
+    conversations: { s1: { id: 's1', messages: [text('assistant', 'a')] } },
   }));
-  const html = (index: number) =>
-    renderToStaticMarkup(
-      <TimelineRow
-        item={{ kind: 'text', key: `${index}-0`, text: 'a', streaming: false, turnEnd: true }}
-        conversationId="s1"
-      />
-    );
-  expect(html(2)).toContain('data-receipt="d1"');
-  expect(html(0)).not.toContain('data-receipt');
+  const html = (item: TimelineItem) =>
+    renderToStaticMarkup(<TimelineRow item={item} conversationId="s1" />);
+  expect(html({ kind: 'memory-receipt', key: '3-memory', diffIds: ['d1', 'd2'] })).toContain(
+    'data-receipt="d1|d2"'
+  );
+  expect(
+    html({ kind: 'text', key: '0-0', text: 'a', streaming: false, turnEnd: true })
+  ).not.toContain('data-receipt');
 });

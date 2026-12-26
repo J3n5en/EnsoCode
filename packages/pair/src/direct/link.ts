@@ -185,6 +185,11 @@ export class DirectLink {
     return true;
   }
 
+  /** 额外测一次直连往返，结果走 onRtt；没回音不判死 */
+  ping(): void {
+    if (this.transport() === 'direct' && this.peer) this.sendPing(this.peer);
+  }
+
   /** 中继业务 probe 往返（ms）；仅 guest 比速窗口消费 */
   noteRelayRtt(ms: number): void {
     if (!Number.isFinite(ms) || ms < 0) return;

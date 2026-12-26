@@ -55,7 +55,7 @@ describe('storage', () => {
     expect(loadActiveDeviceId()).toBe('legacy-1');
   });
 
-  it('clears legacy per-device keys, outbox, and link-drop journal on unpair without touching other devices', () => {
+  it('clears legacy per-device keys, outbox, link-drop journal, and remote screen options on unpair without touching other devices', () => {
     localStorage.setItem('enso-phone-cursors:p1', '{}');
     localStorage.setItem('enso-phone-last-session:p1', 's1');
     localStorage.setItem('enso-phone-last-bot-chat:p1', 'g1');
@@ -63,7 +63,11 @@ describe('storage', () => {
     localStorage.setItem('enso-phone-link-drops:p1', '[{"id":"d1"}]');
     localStorage.setItem('enso-phone-last-session:p2', 's2');
     localStorage.setItem('enso-phone-outbox:p2', '[{"clientMsgId":"m2"}]');
+    localStorage.setItem('enso-remote-screen-quality:p1', '{"fps":60}');
+    localStorage.setItem('enso-remote-screen-quality:p2', '{"fps":30}');
     clearDeviceData('p1');
+    expect(localStorage.getItem('enso-remote-screen-quality:p1')).toBeNull();
+    expect(localStorage.getItem('enso-remote-screen-quality:p2')).toBe('{"fps":30}');
     expect(localStorage.getItem('enso-phone-cursors:p1')).toBeNull();
     expect(localStorage.getItem('enso-phone-last-session:p1')).toBeNull();
     expect(localStorage.getItem('enso-phone-last-bot-chat:p1')).toBeNull();

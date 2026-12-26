@@ -5659,10 +5659,10 @@ export const zhTranslations: Record<string, string> = {
     '已跳过 {{count}} 篇被修改的笔记以保留你的编辑',
   'Restored {{restored}}, skipped {{skipped}} modified note(s)':
     '已恢复 {{restored}} 篇，跳过 {{skipped}} 篇被修改的笔记',
-  'Remembered {{count}} item from this conversation': '本次对话记住了 {{count}} 条记忆',
-  'Remembered {{count}} items from this conversation': '本次对话记住了 {{count}} 条记忆',
-  'All {{count}} memory item(s) from this conversation undone':
-    '本次对话的 {{count}} 条记忆已全部撤回',
+  'Updated {{count}} memory note in this turn': '这一轮更新了 {{count}} 篇记忆',
+  'Updated {{count}} memory notes in this turn': '这一轮更新了 {{count}} 篇记忆',
+  'All memory updates from this turn undone ({{count}} note(s))':
+    '这一轮更新的 {{count}} 篇记忆已全部撤回',
   'Open Memory': '打开记忆本',
   'No content to preview': '没有可预览的内容',
   'No line changes': '0 行变动',

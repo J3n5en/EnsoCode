@@ -136,7 +136,7 @@ describe('pairHost peer-joined 防重放中继期与大帧 gzip', () => {
     vi.useRealTimers();
   });
 
-  it('peer-joined 后 3s 内即使直连已通也走中继，过后恢复走直连', async () => {
+  it('手机没报告排空：peer-joined 后 3s 内即使直连已通也走中继，过后恢复走直连', async () => {
     let link: RemoteLink | null = null;
     setRemoteHostHooks({
       command: async (currentLink) => {
@@ -159,6 +159,9 @@ describe('pairHost peer-joined 防重放中继期与大帧 gzip', () => {
     await deliverFromPhone({ type: 'rpc-hello', cid: 'c1', kind: 'main' });
     await vi.waitFor(() => expect(link).not.toBeNull());
 
+    // 旧手机不报 drained；针对上一次质询的过期报告也不算数
+    await deliverFromPhone({ type: 'replay-hello' });
+    await deliverFromPhone({ type: 'replay-hello', drained: 'c3RhbGUtbm8' });
     link!.send({ type: 'rpc-event', cid: 'c1', ch: 'early', args: [], seq: 1 } as never);
     await vi.waitFor(async () => expect(await relayed()).toContainEqual(eventOn('early')));
     expect(await openAll(mocks.directSent)).not.toContainEqual(eventOn('early'));

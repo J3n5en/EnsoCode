@@ -44,6 +44,7 @@ export interface MemoryV2DiffRecordWithProvenance extends Omit<MemoryV2DiffRecor
 export interface MemoryV2DiffsQuery {
   limit?: number;
   sessionId?: string;
+  /** 给了就只按这些变更 id 查，忽略 limit 与 sessionId */
   diffIds?: string[];
 }
 
@@ -82,6 +83,11 @@ export interface MemorySessionReceiptItem {
   /** 这次变更前后的笔记全文（含 frontmatter），不是笔记当前内容；新增没有前者，删除没有后者 */
   beforeMarkdown: string | null;
   afterMarkdown: string | null;
+}
+
+/** 从 memory_write 的结果文本里取变更 id；被拒绝、没写成的结果没有 */
+export function memoryWriteDiffId(resultText: string): string | null {
+  return /"diffId"\s*:\s*"([^"]+)"/.exec(resultText)?.[1] ?? null;
 }
 
 export function isDiffOpReverted(

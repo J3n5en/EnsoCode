@@ -979,6 +979,8 @@ export function MessageTimeline({
     const next = folded[index + 1];
     // 相邻的工具行贴紧，连成一段日志
     if (next !== undefined && isToolStepRow(item) && isToolStepRow(next)) return 'pb-0';
+    // 正文自带的操作条已占一行，记忆卡片紧跟其后
+    if (item.kind === 'text' && next?.kind === 'memory-receipt') return 'pb-0';
     if (!compact) return 'pb-4';
     const nextCompact = next !== undefined && isCompactRow(next);
     if (isCompactRow(item)) return nextCompact ? 'pb-1' : 'pb-2';
@@ -1010,6 +1012,8 @@ export function MessageTimeline({
         className={cn(
           CHAT_COL,
           rowGap(item, index),
+          // 卡片查到变更前没有内容，不留空隙；Virtuoso 不接受零高行
+          item.kind === 'memory-receipt' && 'empty:h-px empty:pb-0',
           revealing && 't-fold-reveal',
           '[overflow-wrap:anywhere]'
         )}

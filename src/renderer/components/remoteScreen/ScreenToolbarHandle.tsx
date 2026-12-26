@@ -2,6 +2,7 @@ import { ChevronsUpDown } from 'lucide-react';
 import { type PointerEvent as ReactPointerEvent, useLayoutEffect, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { readScreenPref, writeScreenPref } from './screenPrefs';
 import type { ScreenInsets } from './screenSafeArea';
 
 const SIZE = 44;
@@ -13,7 +14,6 @@ const DRAG_THRESHOLD_PX = 8;
 const TOAST_BAND_PX = 240;
 /** 通知自带至少 16 的底边距，留一半当间隔 */
 const TOAST_OVERLAP_PX = 8;
-const STORAGE_KEY = 'enso-remote-screen-toolbar-handle';
 
 /** 在可放范围里的比例位置：屏幕旋转、键盘弹出后仍落在可见处 */
 interface HandlePosition {
@@ -27,7 +27,7 @@ const clamp01 = (value: number) => Math.min(1, Math.max(0, value));
 
 function loadPosition(): HandlePosition {
   try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null') as HandlePosition | null;
+    const raw = JSON.parse(readScreenPref('toolbar-handle') ?? 'null') as HandlePosition | null;
     if (raw && Number.isFinite(raw.x) && Number.isFinite(raw.y)) {
       return { x: clamp01(raw.x), y: clamp01(raw.y) };
     }
@@ -36,9 +36,7 @@ function loadPosition(): HandlePosition {
 }
 
 function savePosition(position: HandlePosition): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(position));
-  } catch {}
+  writeScreenPref('toolbar-handle', JSON.stringify(position));
 }
 
 export interface ScreenToolbarHandleProps {

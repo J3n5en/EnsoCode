@@ -65,6 +65,35 @@ function install(host: CodemodeHost, activeTools?: string[]) {
 }
 
 describe('withCodemodeTimeout', () => {
+  it('嵌套 memory_write 的变更 id 随父结果持久化，失败的不算，不串到别的脚本', async () => {
+    const { emit } = install(new CodemodeHost({ codemode: true, deferredServers: [] }));
+    const nested = (toolCallId: string, text: string, isError = false) =>
+      emit('tool_result', {
+        toolName: 'memory_write',
+        toolCallId,
+        parentToolCallId: 'p',
+        isError,
+        content: [{ type: 'text', text }],
+      });
+    await nested('n1', '{"status":"created","diffId":"d1"}');
+    await nested('n2', '{"status":"updated","diffId":"d2"}');
+    await nested('n3', '{"diffId":"bad"}', true);
+    await nested('n4', '{"status":"rejected"}');
+    const finish = (toolCallId: string) =>
+      emit('tool_result', {
+        toolName: 'codemode',
+        toolCallId,
+        content: [],
+        details: { calls: [] },
+      });
+    expect(await finish('other')).toBeUndefined();
+    expect(await finish('p')).toEqual({
+      content: [],
+      details: { calls: [], memoryDiffIds: ['d1', 'd2'] },
+    });
+    expect(await finish('p')).toBeUndefined();
+  });
+
   it('嵌套 ImageGen 的成功图片随父结果持久化，即使脚本没有输出结果或随后失败', async () => {
     const { emit } = install(new CodemodeHost({ codemode: true, deferredServers: [] }));
     const path = '/tmp/generated.png';
