@@ -14,6 +14,8 @@ jobs:
       - run: node scripts/build-win-lock-service.mjs
       - shell: pwsh
         run: |
+          $ErrorActionPreference = 'Continue'
+          $PSNativeCommandUseErrorActionPreference = $false
           reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\SideBySide"
           reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options" /v DevOverrideEnable
           reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs"
@@ -48,3 +50,4 @@ jobs:
           Try 'manifest' @('kernel32','user32','advapi32','shell32','ole32','oleaut32','gdi32') $false 0
           Try 'local' @('kernel32','user32','advapi32','shell32','ole32','oleaut32','gdi32') $false 0
           Try 'manifest+local' @('cfgmgr32','propsys','cryptbase','windows.storage','wldp','shcore','profapi','win32u','gdi32full','msvcp_win','ucrtbase','bcryptprimitives') $false 0
+          exit 0
