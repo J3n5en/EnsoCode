@@ -309,6 +309,7 @@ export type ProtectedActionCategory = (typeof PROTECTED_ACTION_CATEGORIES)[numbe
 /** 内嵌浏览器操作闭集：worker 只能发这些，raw CDP 永不进协议。 */
 export const BROWSER_OPS = [
   'navigate',
+  'reload',
   'snapshot',
   'click',
   'type',

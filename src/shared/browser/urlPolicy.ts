@@ -6,6 +6,8 @@ const HAS_SCHEME = /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:javascript|data|blob|mailto|ab
 export interface AssertAllowedUrlOptions {
   /** 本地工作区根。传入后允许该根之内的 file:// */
   fileRoot?: string;
+  /** 协议被拒时附在文案末尾；默认文案会原样显示在面板地址栏，工具名只能由模型入口补上 */
+  hint?: string;
 }
 
 function posixNorm(p: string): string {
@@ -57,17 +59,18 @@ export function assertAllowedUrl(raw: string, opts?: AssertAllowedUrlOptions): U
   if (url.username || url.password) {
     throw new Error('URLs with embedded credentials are not allowed.');
   }
+  const hint = opts?.hint ? ` ${opts.hint}` : '';
   if (url.protocol === 'file:') {
     if (!opts?.fileRoot || !isFileInsideRoot(url, opts.fileRoot)) {
       throw new Error(
-        'Security restriction: file: URLs are not allowed. Only http:// and https:// can be opened.'
+        `Security restriction: file: URLs are not allowed. Only http:// and https:// can be opened.${hint}`
       );
     }
     return url;
   }
   if (!ALLOWED_PROTOCOLS.has(url.protocol)) {
     throw new Error(
-      `Security restriction: ${url.protocol} URLs are not allowed. Only http:// and https:// can be opened.`
+      `Security restriction: ${url.protocol} URLs are not allowed. Only http:// and https:// can be opened.${hint}`
     );
   }
   if (!url.hostname) throw new Error(`Invalid URL: ${trimmed}`);

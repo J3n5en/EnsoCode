@@ -182,7 +182,7 @@ export function preflightCodemodeScript(code: string): { code: string } | { erro
   const timer = /\b(setTimeout|setInterval|setImmediate)\s*\(/.exec(bare);
   if (timer) {
     return {
-      error: `codemode has no timers (${timer[1]}). Nothing was run. To wait for something, run it with bash (background: true notifies you when it ends) instead of sleeping in a script.`,
+      error: `codemode has no timers (${timer[1]}). Nothing was run. To wait inside the script, use \`await tools.bash({command:"sleep 20", wait_ms:25000})\` (without a wait_ms longer than the sleep, bash moves it to the background and returns early), \`await tools.task_output({taskId, timeout_ms:30000})\` for a background task, or browser_cdp \`Runtime.evaluate\` with \`awaitPromise: true\` for something in the page. \`tools.bash({command, background:true})\` returns immediately and does not wait.`,
     };
   }
   for (const name of SCRIPT_PARAMS) {

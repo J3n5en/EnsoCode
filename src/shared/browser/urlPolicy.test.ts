@@ -26,6 +26,17 @@ describe('assertAllowedUrl', () => {
     }
   });
 
+  it('拒绝文案也会显示在面板地址栏，不带工具名', () => {
+    let message = '';
+    try {
+      assertAllowedUrl('about:blank');
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toMatch(/about: URLs are not allowed/);
+    expect(message).not.toContain('browser_');
+  });
+
   it('fileRoot 下允许工作区内 file://，仍拒绝逃出与其它协议', () => {
     const fileRoot = '/repo';
     const inside = assertAllowedUrl('file:///repo/docs/INSTALL.md', { fileRoot });

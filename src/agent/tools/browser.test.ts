@@ -59,6 +59,7 @@ describe('createBrowserTools', () => {
     const tools = createBrowserTools(new BrowserInvoker(identity, emit));
     expect(tools.map((tool) => tool.name)).toEqual([
       'browser_navigate',
+      'browser_reload',
       'browser_snapshot',
       'browser_click',
       'browser_type',
@@ -80,6 +81,51 @@ describe('createBrowserTools', () => {
       /ref/
     );
     expect(emit).not.toHaveBeenCalled();
+  });
+
+  it('browser_reload 把 ignoreCache 传给 invoke，默认 false', async () => {
+    const emit = vi.fn();
+    const invoker = new BrowserInvoker(identity, emit);
+    const reload = createBrowserTools(invoker).find((tool) => tool.name === 'browser_reload')!;
+    const hard = reload.execute(
+      'c1',
+      { ignoreCache: true },
+      undefined,
+      undefined,
+      undefined as never
+    );
+    expect(emit.mock.calls[0]?.[0]).toMatchObject({
+      op: 'reload',
+      params: { ignoreCache: true },
+    });
+    invoker.resolve({
+      requestId: emit.mock.calls[0]?.[0]?.requestId as string,
+      ok: true,
+      result: { url: 'https://example.com' },
+    });
+    await hard;
+    const soft = reload.execute('c2', {}, undefined, undefined, undefined as never);
+    expect(emit.mock.calls[1]?.[0]).toMatchObject({
+      op: 'reload',
+      params: { ignoreCache: false },
+    });
+    invoker.resolve({
+      requestId: emit.mock.calls[1]?.[0]?.requestId as string,
+      ok: true,
+      result: { url: 'https://example.com' },
+    });
+    await soft;
+  });
+
+  it('browser_cdp 描述写明 allowlist、browser_reload 与先 navigate 的要求', () => {
+    const tools = createBrowserTools(new BrowserInvoker(identity, () => {}));
+    const description = tools.find((tool) => tool.name === 'browser_cdp')!.description;
+    expect(description).toContain('Runtime.*');
+    expect(description).toContain('Page.captureScreenshot');
+    expect(description).toContain('Page.addScriptToEvaluateOnNewDocument');
+    expect(description).toContain('browser_reload');
+    expect(description).toContain('does not create a tab');
+    expect(description).toContain('browser_navigate');
   });
 
   it('screenshot 结果回图片块，其它回文本', async () => {

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { CDP_ALLOWED_SUMMARY } from '@shared/browser/cdpPolicy';
 import { assertAllowedUrl, isLoopbackHost } from '@shared/browser/urlPolicy';
 import type { ChildSessionIdentity } from '@shared/builtinAgents';
 import type { BrowserOp, SessionIdentity } from '@shared/types/agent';
@@ -170,6 +171,19 @@ export function createBrowserTools(invoker: BrowserInvoker): ToolDefinition[] {
           { url: requireStr(params, 'url'), newTab: params.newTab === true },
           signal
         )
+    ),
+    define(
+      'browser_reload',
+      'Browser reload',
+      'Reload the current browser tab. Set ignoreCache=true to bypass the HTTP cache (hard reload). Returns the reloaded page title and URL after dom-ready.',
+      schema({
+        ignoreCache: {
+          type: 'boolean',
+          description: 'Bypass the HTTP cache (default false)',
+        },
+      }),
+      (params, signal) =>
+        invoker.invoke('reload', { ignoreCache: params.ignoreCache === true }, signal)
     ),
     define(
       'browser_snapshot',
@@ -383,8 +397,11 @@ export function createBrowserTools(invoker: BrowserInvoker): ToolDefinition[] {
     define(
       'browser_cdp',
       'Browser CDP',
-      'Send a Chrome DevTools Protocol command for debugging (Runtime.evaluate, DOM, CSS, Profiler, Performance, Network.enable). ' +
-        'Do not use Input.*, cookies, Page.navigate, downloads, or Target.* — use dedicated browser tools instead.',
+      'Send an allowed Chrome DevTools Protocol command for debugging. ' +
+        `Allowed: ${CDP_ALLOWED_SUMMARY}. ` +
+        'Call Page.enable before Page.addScriptToEvaluateOnNewDocument, otherwise the script never runs. ' +
+        'Cookies, Input.*, Browser.*, Target.*, Storage.*, navigation, and downloads are denied — use browser_click/type/fill/scroll, browser_navigate, and browser_reload instead. ' +
+        'browser_cdp does not create a tab: call browser_navigate with an http(s) URL first and wait for dom-ready.',
       schema(
         {
           method: { type: 'string', description: 'CDP method such as Runtime.evaluate' },

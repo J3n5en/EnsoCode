@@ -3315,6 +3315,7 @@ export const zhTranslations: Record<string, string> = {
   'Memory crystallize': '提炼记忆',
   'Memory delete': '删除记忆',
   'Browser navigate': '浏览器 · 打开',
+  'Browser reload': '浏览器 · 重载',
   'Browser snapshot': '浏览器 · 快照',
   'Browser click': '浏览器 · 点击',
   'Browser type': '浏览器 · 输入',

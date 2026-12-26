@@ -271,11 +271,22 @@ const paramString = (params: unknown, key: string): string => {
   return value;
 };
 
+const noTabError = (op?: BrowserOp): Error =>
+  new Error(
+    op === 'cdp'
+      ? 'browser_cdp does not create a tab. Call browser_navigate with an http:// or https:// URL first, then wait for dom-ready before calling browser_cdp.'
+      : 'No browser tab is open. Call browser_navigate first.'
+  );
+
+const NAVIGATE_URL_HINT =
+  'Use browser_tabs action:new to open a blank tab, then browser_navigate to an http:// or https:// URL; a fresh tab is not CDP-ready until its first load reaches dom-ready.';
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** 会改页面或改 ref 标记的动作：成员第一次做就占用该标签 */
 const CLAIMING_OPS = new Set<BrowserOp>([
   'navigate',
+  'reload',
   'snapshot',
   'click',
   'type',
@@ -1043,24 +1054,22 @@ export class BrowserHost implements BrowserLiveHostAdapter {
 
   private async cdp(tab: Tab, method: string, params: Record<string, unknown>): Promise<unknown> {
     if (tab.devtoolsOpen) return undefined;
-    const contents = tab.view.webContents;
-    if (!tab.ready || contents.isDestroyed()) return undefined;
-    const dbg = contents.debugger;
-    if (!dbg.isAttached()) {
-      // 与 sendCommand 失败同样按「无结果」处理：layout() 等处是 void 调用，抛出会成为未处理的 rejection
-      try {
-        dbg.attach('1.3');
-      } catch (error) {
-        console.warn(
-          `[browser] ${method} failed: debugger attach: ${error instanceof Error ? error.message : error}`
-        );
-        return undefined;
-      }
-    }
-    return dbg.sendCommand(method, params).catch((error: unknown) => {
+    if (!tab.ready || tab.view.webContents.isDestroyed()) return undefined;
+    // 失败按「无结果」处理：layout() 等处是 void 调用，抛出会成为未处理的 rejection
+    return this.sendCdp(tab, method, params).catch((error: unknown) => {
       console.warn(`[browser] ${method} failed: ${error instanceof Error ? error.message : error}`);
       return undefined;
     });
+  }
+
+  private async sendCdp(
+    tab: Tab,
+    method: string,
+    params: Record<string, unknown>
+  ): Promise<unknown> {
+    const dbg = tab.view.webContents.debugger;
+    if (!dbg.isAttached()) dbg.attach('1.3');
+    return dbg.sendCommand(method, params);
   }
 
   private fileRootFor(sessionId: string): string | undefined {
@@ -1839,7 +1848,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       ) {
         await this.wakeTab(currentId, sessionId);
       }
-      return this.run(sessionId, op, params, () => this.mustTab(sessionId));
+      return this.run(sessionId, op, params, () => this.mustTab(sessionId, op));
     }
     if (this.tabClaims.takeClosed(actor.sessionId)) throw new Error(BROWSER_TAB_CLOSED_NOTICE);
     if (op === 'tabs')
@@ -1871,7 +1880,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       ? undefined
       : ((pointed ? this.tabs.get(pointed) : undefined) ?? this.tabFor(sessionId));
     if (!tab && op === 'navigate') tab = this.createTab(sessionId);
-    if (!tab) throw new Error('No browser tab is open. Call browser_navigate first.');
+    if (!tab) throw noTabError(op);
     const target = tab;
     let notice = false;
     if (CLAIMING_OPS.has(op)) {
@@ -1939,6 +1948,8 @@ export class BrowserHost implements BrowserLiveHostAdapter {
           isRecord(params) && params.newTab === true,
           navigateTab
         );
+      case 'reload':
+        return this.reloadTab(mustTab(), isRecord(params) && params.ignoreCache === true);
       case 'snapshot':
         return this.snapshot(mustTab());
       case 'click':
@@ -2127,7 +2138,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
   }
 
   async navigate(sessionId: string, raw: string, newTab = false, target?: Tab): Promise<PageInfo> {
-    const url = assertAllowedUrl(raw);
+    const url = assertAllowedUrl(raw, { hint: NAVIGATE_URL_HINT });
     const tab =
       target ??
       (newTab ? this.createTab(sessionId) : (this.tabFor(sessionId) ?? this.createTab(sessionId)));
@@ -2141,6 +2152,79 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     ]);
     this.requestReveal(sessionId, tab.id);
     return this.pageInfo(contents);
+  }
+
+  private async reloadTab(tab: Tab, ignoreCache: boolean): Promise<PageInfo> {
+    const contents = tab.view.webContents;
+    if (contents.isDestroyed()) {
+      throw new Error('Browser tab is closed. Call browser_navigate first.');
+    }
+    const url = contents.getURL();
+    if (!this.canNavigate(tab, url)) {
+      throw new Error(
+        `Cannot reload ${url || 'the current page'}. Navigate to an http:// or https:// URL first with browser_navigate.`
+      );
+    }
+    tab.lastSnapshot = undefined;
+    await this.reloadUntilReady(contents, url, ignoreCache);
+    return this.pageInfo(contents);
+  }
+
+  /**
+   * 旧文档还在解析时，它的 dom-ready 会在重载开始之后才到；加载失败的错误页也会发 dom-ready。
+   * 所以只认新文档提交（did-navigate）之后的 dom-ready。
+   */
+  private reloadUntilReady(
+    contents: WebContents,
+    url: string,
+    ignoreCache: boolean
+  ): Promise<void> {
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    let committed = false;
+    const onCommit = () => {
+      committed = true;
+    };
+    const onReady = () => {
+      if (committed) resolve();
+    };
+    const onFail = (
+      _event: unknown,
+      _code: number,
+      description: string,
+      _url: string,
+      isMainFrame: boolean
+    ) => {
+      if (isMainFrame) reject(new Error(`Reload of ${url} failed: ${description}`));
+    };
+    const onStop = () => {
+      if (committed) return;
+      reject(
+        new Error(
+          `Reload of ${url} did not load a new page (the page blocked leaving, was opened by a form submission, or the server returned a download or no content). The previous page is still open; to load the URL again, use browser_navigate with newTab: true.`
+        )
+      );
+    };
+    const onDestroyed = () =>
+      reject(new Error('Browser tab was closed during the reload. Call browser_navigate first.'));
+    const timer = setTimeout(
+      () => reject(new Error(`Reload of ${url} timed out`)),
+      NAVIGATE_TIMEOUT_MS
+    );
+    contents.on('did-navigate', onCommit);
+    contents.on('dom-ready', onReady);
+    contents.on('did-fail-provisional-load', onFail);
+    contents.on('did-stop-loading', onStop);
+    contents.on('destroyed', onDestroyed);
+    if (ignoreCache) contents.reloadIgnoringCache();
+    else contents.reload();
+    return promise.finally(() => {
+      clearTimeout(timer);
+      contents.off('did-navigate', onCommit);
+      contents.off('dom-ready', onReady);
+      contents.off('did-fail-provisional-load', onFail);
+      contents.off('did-stop-loading', onStop);
+      contents.off('destroyed', onDestroyed);
+    });
   }
 
   private async snapshot(tab: Tab): Promise<string> {
@@ -2252,15 +2336,25 @@ export class BrowserHost implements BrowserLiveHostAdapter {
   ): Promise<unknown> {
     assertDevtoolsIdle(tab.devtoolsOpen);
     assertAllowedCdpMethod(method);
+    if (tab.view.webContents.isDestroyed()) {
+      throw new Error('Browser tab is closed. Call browser_navigate first.');
+    }
+    if (!tab.ready) {
+      throw new Error(
+        'Tab is not ready yet; navigate to an http:// or https:// URL and wait for dom-ready before calling browser_cdp.'
+      );
+    }
     tab.synthetic += 1;
-    const result = await this.cdp(tab, method, params).finally(() => {
+    try {
+      return await this.sendCdp(tab, method, params);
+    } catch (error) {
+      throw new Error(
+        `CDP method ${method} failed: ${error instanceof Error ? error.message : String(error)}`
+      );
+    } finally {
       tab.synthetic -= 1;
       if (method === 'Page.captureScreenshot') this.refitGuest(tab);
-    });
-    if (result === undefined) {
-      throw new Error(`CDP method ${method} returned no result`);
     }
-    return result;
   }
 
   /**
@@ -2340,9 +2434,9 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     return id ? this.tabs.get(id) : undefined;
   }
 
-  private mustTab(sessionId: string): Tab {
+  private mustTab(sessionId: string, op?: BrowserOp): Tab {
     const tab = this.tabFor(sessionId);
-    if (!tab) throw new Error('No browser tab is open. Call browser_navigate first.');
+    if (!tab) throw noTabError(op);
     return tab;
   }
 

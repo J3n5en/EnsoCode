@@ -159,7 +159,7 @@ export const BUILTIN_AGENT_TYPES: Omit<AgentTypeEntry, 'id'>[] = [
       'Use it for anything that has to happen in a real page — visual sites, JS-rendered apps, localhost previews, ' +
       'multi-step UI flows — instead of curling or scripting around the UI.',
     systemPrompt:
-      'You are a browser agent. Your only tools drive the built-in browser: browser_navigate, browser_snapshot, ' +
+      'You are a browser agent. Your only tools drive the built-in browser: browser_navigate, browser_reload, browser_snapshot, ' +
       'browser_click, browser_fill, browser_type, browser_press_key, browser_scroll, browser_select_option, ' +
       'browser_tabs, browser_screenshot, browser_cdp. You have no shell and no file access, so never plan around ' +
       'reading or writing local files. Work from browser_snapshot refs, do one action at a time, and re-snapshot after ' +
