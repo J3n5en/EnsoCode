@@ -50,7 +50,6 @@ vi.mock('@/components/chat/ChatView', async () => {
     ChatView: () => (
       <>
         <div data-test="chat-header">{useContext(ShellChromeContext)?.trailing}</div>
-        {/* biome-ignore lint/a11y/useSemanticElements: 聊天输入框就是富文本，要的正是它 */}
         <div data-test="composer" contentEditable role="textbox" tabIndex={0} />
       </>
     ),
@@ -183,7 +182,10 @@ describe('控屏铺满时', () => {
   // jsdom 不实现 inert 的焦点规则，按规范看自己和祖先有没有它
   const composerReachable = () => find('[data-test="composer"]').closest('[inert]') === null;
 
-  it.each([['手机', 400], ['平板', 1280]])('%s上，底下的聊天输入框不再接收焦点和长按', async (_name, width) => {
+  it.each([
+    ['手机', 400],
+    ['平板', 1280],
+  ])('%s上，底下的聊天输入框不再接收焦点和长按', async (_name, width) => {
     await renderApp(width);
     expect(composerReachable()).toBe(true);
     await act(async () => openScreenLive());
