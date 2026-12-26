@@ -18,6 +18,7 @@ const host = vi.hoisted(() => ({
   ack: vi.fn(),
   input: vi.fn(),
   signal: vi.fn(),
+  tappedInput: vi.fn(async () => ({ editable: true })),
   onEnabledChanged: vi.fn(),
   dispose: vi.fn(),
   listSources: vi.fn(),
@@ -93,5 +94,13 @@ describe('remote screen phone link', () => {
     host.updateOptions.mockClear();
     expect(await update({ fps: 60, relayLimit: 'yes' })).toMatchObject({ ok: false });
     expect(host.updateOptions).not.toHaveBeenCalled();
+  });
+
+  it('answers whether the tap hit an input box with a yes or no only', async () => {
+    const ask = (sid: unknown) =>
+      handlers.get(IPC_CHANNELS.REMOTE_SCREEN_TAPPED_INPUT)?.({ sender: new Sender(7) }, sid);
+    expect(await ask('s')).toEqual({ editable: true });
+    expect(host.tappedInput).toHaveBeenLastCalledWith(7, 's');
+    expect(await ask(undefined)).toEqual({ editable: false });
   });
 });

@@ -256,6 +256,8 @@ describe('stutter hint', () => {
         clock += 60_000;
         phone.event({ kind: 'screen-lock', sessionId: 's1', locked: false });
         await phone.settle();
+        // Unlocking brings a new video
+        await playVideo();
       },
     ],
   ])('starts counting afresh after %s', async (_what, happen) => {

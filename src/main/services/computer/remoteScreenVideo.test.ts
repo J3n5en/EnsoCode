@@ -109,6 +109,7 @@ async function setup(lookup?: (name: string) => Promise<string[]>) {
     page,
     ice: (candidate: string) => phone({ kind: 'ice', candidate, sdpMid: '0', sdpMLineIndex: 0 }),
     stop: () => controller.stop(1, sessionId),
+    lock: (locked: boolean) => controller.onScreenLockChanged(locked),
     reopen: async () => {
       sessionId = await open();
     },
@@ -309,6 +310,69 @@ describe('video log', () => {
     await h.phone({ kind: 'request-offer' });
     h.stop();
     expect(lines()[1]).toMatch(/attempt=1 result=stopped/);
+  });
+
+  describe('while the computer is locked', () => {
+    it('does not call a playing video or an unfinished attempt a failure', async () => {
+      const playing = await setup();
+      await playing.phone({ kind: 'request-offer' });
+      await playing.phone({ kind: 'video-playing' });
+      playing.page({ kind: 'webrtc-path', path: { codec: 'VP8' } });
+      playing.lock(true);
+      // 手机还没收到锁屏通知，先发现连接断了
+      await playing.phone({ kind: 'downgrade', reason: 'ice-failed' });
+      expect(lines()).toEqual([expect.stringContaining('attempt=1 result=playing')]);
+
+      logged = [];
+      const connecting = await setup();
+      await connecting.phone({ kind: 'request-offer' });
+      connecting.lock(true);
+      await connecting.phone({ kind: 'downgrade', reason: 'connect-timeout' });
+      expect(lines()).toEqual([
+        expect.stringMatching(/attempt=1 result=stopped reason=screen-locked/),
+      ]);
+    });
+
+    it('does not count what the phone sent before it heard about the lock', async () => {
+      const h = await setup();
+      h.lock(true);
+      await h.phone({ kind: 'downgrade', reason: 'no-webrtc' });
+      await h.phone({ kind: 'request-offer' });
+      expect(h.attempt()).toBe(0);
+      h.lock(false);
+      await settle();
+      expect(lines()).toEqual([]);
+      await h.phone({ kind: 'request-offer' });
+      await h.phone({ kind: 'video-playing' });
+      h.page({ kind: 'webrtc-path' });
+      expect(lines()).toEqual([expect.stringContaining('attempt=1 result=playing')]);
+    });
+
+    it('numbers the video reopened after unlock as the next attempt and records its own result', async () => {
+      const h = await setup();
+      await h.phone({ kind: 'request-offer' });
+      await h.phone({ kind: 'video-playing' });
+      h.page({ kind: 'webrtc-path' });
+      h.lock(true);
+      h.lock(false);
+      await settle();
+      await h.phone({ kind: 'request-offer' });
+      expect(h.attempt()).toBe(2);
+      await h.phone({ kind: 'downgrade', reason: 'connect-timeout no-offer' });
+      expect(lines()).toEqual([
+        expect.stringContaining('attempt=1 result=playing'),
+        expect.stringMatching(/attempt=2 result=failed by=phone reason=connect-timeout/),
+      ]);
+    });
+
+    it('does not pass the closed connection on to the phone', async () => {
+      const h = await setup();
+      await h.phone({ kind: 'request-offer' });
+      h.lock(true);
+      h.page({ kind: 'webrtc-offer', sdp: 'v=0' });
+      h.page({ kind: 'webrtc-ice', candidate: SRFLX, sdpMid: '0', sdpMLineIndex: 0 });
+      expect(h.events.filter((event) => event.kind.startsWith('webrtc'))).toEqual([]);
+    });
   });
 
   it('never repeats free text from the other side', async () => {

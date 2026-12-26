@@ -21,6 +21,7 @@ export type AxWorkerRequest =
     }
   | { op: 'elementAt'; x: number; y: number; pid?: number }
   | { op: 'focused'; pid?: number }
+  | { op: 'typingFocus'; pid: number }
   | { op: 'node'; handle: string }
   | { op: 'attributes'; handle: string }
   | { op: 'children'; handle: string }

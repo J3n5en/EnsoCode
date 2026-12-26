@@ -281,6 +281,11 @@ export type RemoteScreenInputResult =
   | { ok: true }
   | { ok: false; error: string; code?: RemoteScreenInputErrorCode };
 
+/** 手机点完问一句。只有是不是，不带内容、标题和应用名 */
+export interface RemoteScreenTappedInput {
+  editable: boolean;
+}
+
 export interface RemoteScreenVirtualDisplayEnsureOptions {
   viewportWidth: number;
   viewportHeight: number;
@@ -317,7 +322,11 @@ export type RemoteScreenStopReason =
   | 'disabled'
   | 'replaced'
   | 'idle'
+  /** 解锁后没能恢复画面；detail 是 RemoteScreenResumeFailure */
+  | 'resume-failed'
   | 'error';
+
+export type RemoteScreenResumeFailure = 'permission-denied' | 'source-not-found' | 'error';
 
 export type RemoteScreenEvent =
   | {
@@ -342,6 +351,7 @@ export type RemoteScreenEvent =
       height: number;
     }
   | {
+      /** locked=false 在画面恢复后才发，不是解锁那一刻 */
       kind: 'screen-lock';
       sessionId: string;
       locked: boolean;
