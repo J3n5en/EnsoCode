@@ -17,7 +17,10 @@ bash packages/ios-app/scripts/sync-web.sh
 # 2. 跑 Swift 核心库单测（EnsoCore）
 (cd packages/ios-app && swift test)
 
-# 3. 打开 Xcode 运行到模拟器或真机
+# 3. 检查通知点击与按钮的系统回调（Mac Catalyst，不需要模拟器）
+bash packages/ios-app/scripts/verify-notification-delegate.sh
+
+# 4. 打开 Xcode 运行到模拟器或真机
 open packages/ios-app/EnsoCode.xcodeproj
 ```
 
