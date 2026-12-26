@@ -119,6 +119,7 @@ function harness(
   const diagnostics: string[] = [];
   const rtts: number[] = [];
   let resyncs = 0;
+  let onPeer = (_peer: ReturnType<typeof fakePeer>): void => {};
   const link = new DirectLink({
     role,
     onDiagnostic: (line) => diagnostics.push(line),
@@ -128,6 +129,7 @@ function harness(
       if (factoryNull) return null;
       const p = fakePeer();
       peers.push(p);
+      onPeer(p);
       return p.peer;
     },
     iceServers: [{ urls: ['stun:example'] }],
@@ -149,6 +151,9 @@ function harness(
     diagnostics,
     rtts,
     resyncs: () => resyncs,
+    onPeer: (cb: typeof onPeer) => {
+      onPeer = cb;
+    },
   };
 }
 
@@ -610,6 +615,85 @@ describe('DirectLink host', () => {
     expect(h.link.transport()).toBe('relay');
     h.peers[1].fire.open();
     expect(h.link.transport()).toBe('direct');
+  });
+
+  it('协商中页面重开：新的 gen=1 提议立刻得到应答，不等上一轮 15s 超时', async () => {
+    const h = harness('host');
+    h.link.handleSignal({ type: 'direct-offer', gen: 1, sdp: 'a' });
+    await flush();
+    h.link.handleSignal({ type: 'direct-offer', gen: 1, sdp: 'b' });
+    await flush();
+    expect(h.peers[0].isClosed()).toBe(true);
+    expect(h.peers[1].calls).toEqual(['acceptOffer:b']);
+    expect(h.signals).toHaveLength(2);
+    // 上一轮的超时不能带走新一轮
+    await vi.advanceTimersByTimeAsync(DIRECT_NEGOTIATE_TIMEOUT_MS - 1);
+    expect(h.peers[1].isClosed()).toBe(false);
+  });
+
+  it('同一提议重复投递只处理一次：协商中、已连接、页面重开之后都一样', async () => {
+    const h = harness('host');
+    const old = { type: 'direct-offer', gen: 1, sdp: 'a' } as const;
+    const oldRetry = { type: 'direct-offer', gen: 2, sdp: 'a2' } as const;
+    const fresh = { type: 'direct-offer', gen: 1, sdp: 'b' } as const;
+    h.link.handleSignal(old);
+    h.link.handleSignal(old);
+    h.link.handleSignal(oldRetry);
+    h.link.handleSignal(fresh);
+    await flush();
+    expect(h.peers).toHaveLength(3);
+    for (const late of [old, oldRetry, fresh]) h.link.handleSignal(late);
+    h.peers[2].fire.open();
+    for (const late of [old, oldRetry, fresh]) h.link.handleSignal(late);
+    await flush();
+    expect(h.peers).toHaveLength(3);
+    expect(h.link.transport()).toBe('direct');
+  });
+
+  it('页面重开后，旧连接迟到的应答、候选、失败和关闭都不影响新连接', async () => {
+    const h = harness('host');
+    const settle: { resolve(sdp: string): void; reject(error: Error): void }[] = [];
+    h.onPeer((p) => {
+      p.peer.acceptOffer = () =>
+        new Promise((resolve, reject) => {
+          settle.push({ resolve, reject });
+        });
+    });
+    for (const sdp of ['a', 'b', 'c']) {
+      h.link.handleSignal({ type: 'direct-offer', gen: 1, sdp });
+    }
+    settle[0].resolve('answer-a');
+    settle[1].reject(new Error('local description timeout'));
+    h.peers[0].fire.ice({ candidate: HOST_6, sdpMid: '0' });
+    h.peers[0].fire.open();
+    h.peers[0].fire.close();
+    await flush();
+    expect(h.signals).toEqual([]);
+    expect(h.link.transport()).toBe('relay');
+    expect(h.peers[2].isClosed()).toBe(false);
+
+    settle[2].resolve('answer-c');
+    await flush();
+    expect(h.signals).toEqual([{ type: 'direct-answer', gen: 1, sdp: 'answer-c' }]);
+  });
+
+  it('候选按 ufrag 归属当前提议：旧页面的丢掉，没带 ufrag 的照收', async () => {
+    const h = harness('host');
+    const offer = (ufrag: string) => `v=0\r\na=ice-ufrag:${ufrag}\r\na=ice-pwd:x\r\n`;
+    const ice = (candidate: string) =>
+      h.link.handleSignal({ type: 'direct-ice', gen: 1, candidate, sdpMid: '0' });
+    h.link.handleSignal({ type: 'direct-offer', gen: 1, sdp: offer('OLD1') });
+    h.link.handleSignal({ type: 'direct-offer', gen: 1, sdp: offer('NEW1') });
+    ice(`${HOST_6} generation 0 ufrag OLD1 network-cost 999`);
+    ice(`${HOST_6} generation 0 ufrag NEW1 network-cost 999`);
+    ice(HOST_6);
+    await flush();
+    expect(h.peers[1].calls.filter((c) => c.startsWith('ice:'))).toEqual([
+      `ice:${HOST_6} generation 0 ufrag NEW1 network-cost 999`,
+      `ice:${HOST_6}`,
+    ]);
+    h.peers[1].fire.open();
+    expect(h.diagnostics).toEqual(['direct open gen=1 local[none] remote[host×2 v6 nat=none]']);
   });
 
   it('更新的 offer 顶掉旧代；direct-close 释放', async () => {

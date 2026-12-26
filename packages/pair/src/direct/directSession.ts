@@ -1,7 +1,8 @@
 /**
  * 直连协商状态机（纯 reducer，三端共用）。guest 发起并驱动重试，host 只应答；
  * `gen` 每轮递增，不等于当前代的信令/事件一律丢弃，防网络切换后迟到的候选污染新一轮。
- * 例外：访客进程重启从 gen=1 再发 offer，主机即使当前代更高也接受（杀 PWA 后不必空等 15s）。
+ * 例外：访客页面重开后从 gen=1 再发 offer，与上一页的 gen=1 同号。主机不看自己处在哪个阶段，
+ * 只看 offer 内容见没见过（duplicate）：见过的是重复投递，没见过的 gen=1 就是新页面，立刻接受。
  * 中继侧断开（peer-online false / ws close）不拆已连通的直连：直连生死只看自身与本机网络变化。
  * 但协商中的一代靠中继传信令，中继断了就中止，等中继回来（peer-online true）立刻重来，不空等 15s。
  * guest 回前台（resume）：冷却中立刻重连；之后短窗口内的断开视为后台挂起所致，不计失败、不退避。
@@ -28,7 +29,8 @@ export interface DirectState {
 export type DirectEvent =
   | { type: 'peer-capable'; capable: boolean }
   | { type: 'peer-online'; online: boolean }
-  | { type: 'offer'; gen: number }
+  /** duplicate：内容与已受理过的 offer 相同，由 DirectLink 判断 */
+  | { type: 'offer'; gen: number; duplicate: boolean }
   | { type: 'answer'; gen: number }
   | { type: 'ice'; gen: number }
   | { type: 'remote-close'; gen: number }
@@ -232,11 +234,7 @@ function reduceHost(state: DirectState, event: DirectEvent): DirectStep {
     case 'peer-online':
       return noop({ ...state, peerOnline: event.online });
     case 'offer': {
-      // 杀 PWA / 刷新会新建 DirectLink，访客从 gen=1 再发。主机代次不复位，
-      // 旧规则丢掉首轮 offer，直连要等 15s 超时后 gen=2 才接上。
-      const duplicateGen1 = event.gen === 1 && state.gen === 1 && state.phase === 'negotiating';
-      const guestRestart = event.gen === 1 && state.gen >= 1 && !duplicateGen1;
-      if (!guestRestart && event.gen <= state.gen) return noop(state);
+      if (event.duplicate || (event.gen !== 1 && event.gen <= state.gen)) return noop(state);
       return {
         state: { ...state, phase: 'negotiating', gen: event.gen },
         actions: [

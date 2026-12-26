@@ -62,6 +62,14 @@ const RESUME_PROBE_MIN_MS = 200;
 const RESUME_WINDOW_MS = 10_000;
 /** 恢复结果（ok/fail）最多追踪这么久：覆盖 15s 协商超时 */
 const RESUME_TRACE_MS = 20_000;
+const MAX_ACCEPTED_OFFERS = 16;
+
+/** 候选自带 ufrag（浏览器都带）且与当前 offer 对不上：来自页面重开前的旧连接，gen 相同也不能用 */
+function isFromOtherOffer(candidate: string, offer: string | undefined): boolean {
+  const ufrag = /\sufrag\s+(\S+)/.exec(candidate)?.[1];
+  const offered = offer?.match(/^a=ice-ufrag:\S+/gm);
+  return Boolean(ufrag && offered && !offered.includes(`a=ice-ufrag:${ufrag}`));
+}
 
 /**
  * 状态机 + peer 生命周期 + 定时器 + 分片 + 心跳的胶水，三端共用。
@@ -120,7 +128,11 @@ export class DirectLink {
     switch (signal.type) {
       case 'direct-offer':
         this.pendingOffer = signal.sdp;
-        this.dispatch({ type: 'offer', gen: signal.gen });
+        this.dispatch({
+          type: 'offer',
+          gen: signal.gen,
+          duplicate: this.acceptedOffers.includes(signal.sdp),
+        });
         break;
       case 'direct-answer':
         if (signal.gen === this.state.gen && this.state.phase === 'negotiating') {
@@ -130,6 +142,7 @@ export class DirectLink {
         this.dispatch({ type: 'answer', gen: signal.gen });
         break;
       case 'direct-ice':
+        if (isFromOtherOffer(signal.candidate, this.acceptedOffers.at(-1))) break;
         if (signal.gen === this.state.gen) this.remoteCandidates.push(signal.candidate);
         this.pendingIce = { candidate: signal.candidate, sdpMid: signal.sdpMid };
         this.dispatch({ type: 'ice', gen: signal.gen });
@@ -262,6 +275,8 @@ export class DirectLink {
   // ── 内部：状态机驱动 ──────────────────────────────────────────────
 
   private pendingOffer = '';
+  /** host 最近受理过的 offer，末尾是当前这条。每条的 ICE 凭据都是新生成的，内容相同就是重复投递 */
+  private acceptedOffers: string[] = [];
   private pendingAnswer = '';
   private pendingIce: { candidate: string; sdpMid: string | null } | null = null;
   private localCandidates: string[] = [];
@@ -343,7 +358,7 @@ export class DirectLink {
         this.clearRetry();
         this.spawnPeer(action.gen, (peer) =>
           peer.createOffer().then((sdp) => {
-            if (this.peerGen === action.gen && !this.closed) {
+            if (this.peer === peer) {
               this.deps.sendSignal({ type: 'direct-offer', gen: action.gen, sdp });
               this.traceResumeStage(`offer gen=${action.gen}`);
             }
@@ -352,9 +367,10 @@ export class DirectLink {
         break;
       case 'accept-offer': {
         const offer = this.pendingOffer;
+        this.acceptedOffers = [...this.acceptedOffers.slice(1 - MAX_ACCEPTED_OFFERS), offer];
         this.spawnPeer(action.gen, (peer) =>
           peer.acceptOffer(offer).then((sdp) => {
-            if (this.peerGen === action.gen && !this.closed) {
+            if (this.peer === peer) {
               this.deps.sendSignal({ type: 'direct-answer', gen: action.gen, sdp });
             }
           })
@@ -408,6 +424,7 @@ export class DirectLink {
       else this.dispatch({ type: 'dc-close', gen });
       return;
     }
+    // 页面重开后 gen 会重复，迟到的回调按 peer 本身认，不按 gen
     this.peer = peer;
     this.peerGen = gen;
     this.reassembler = createReassembler();
@@ -415,7 +432,7 @@ export class DirectLink {
     this.localCandidates = [];
     this.remoteCandidates = [];
     peer.onIceCandidate((c) => {
-      if (this.peerGen !== gen) return;
+      if (this.peer !== peer) return;
       this.localCandidates.push(c.candidate);
       if (!isAllowedCandidate(c.candidate)) return;
       this.deps.sendSignal({
@@ -426,7 +443,7 @@ export class DirectLink {
       });
     });
     peer.onOpen(() => {
-      if (this.peerGen !== gen) return;
+      if (this.peer !== peer) return;
       this.dcOpen = true;
       this.clearNegotiateTimer();
       this.startHeartbeat(peer, gen);
@@ -446,7 +463,7 @@ export class DirectLink {
       this.dispatch({ type: 'dc-open', gen });
     });
     peer.onMessage((bytes, channel?: DirectChannelKind) => {
-      if (this.peerGen !== gen) return;
+      if (this.peer !== peer) return;
       this.alive();
       if (channel === 'bulk') {
         const frame = this.bulkReassembler.push(bytes);
@@ -465,9 +482,11 @@ export class DirectLink {
       if (frame) this.deps.onFrame(frame);
     });
     peer.onClose(() => {
-      if (this.peerGen === gen) this.dcClose(gen);
+      if (this.peer === peer) this.dcClose(gen);
     });
-    void start(peer).catch(() => this.failGen(gen));
+    void start(peer).catch(() => {
+      if (this.peer === peer) this.dcClose(gen);
+    });
   }
 
   /** 建 peer / SDP 阶段抛错：等价于本代通道关闭 */

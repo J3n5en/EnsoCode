@@ -5,6 +5,7 @@ import {
   type RemoteScreenIceServer,
   type RemoteScreenStreamOptions,
 } from '@shared/computer/remoteScreen';
+import { SCREEN_STUN_SERVERS } from '@shared/pair/stunServers';
 import { app, BrowserWindow, session, type WebContents } from 'electron';
 
 const PARTITION = 'remote-screen-capture';
@@ -613,7 +614,7 @@ function captureHtml(): string {
       const config = {
         iceServers: Array.isArray(iceServers) && iceServers.length > 0
           ? iceServers
-          : [{ urls: 'stun:stun.l.google.com:19302' }],
+          : ${JSON.stringify(SCREEN_STUN_SERVERS)},
       };
       const peer = new RTCPeerConnection(config);
       pc = peer;

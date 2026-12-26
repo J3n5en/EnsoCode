@@ -5,6 +5,7 @@ import type {
   RemoteScreenStartResult,
   RemoteScreenStopReason,
 } from '@shared/computer/remoteScreen';
+import { SCREEN_STUN_SERVERS } from '@shared/pair/stunServers';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -23,7 +24,7 @@ class FakePeer {
   closed = false;
   ontrack: ((ev: unknown) => void) | null = null;
   oniceconnectionstatechange: (() => void) | null = null;
-  constructor() {
+  constructor(readonly config: RTCConfiguration) {
     FakePeer.all.push(this);
   }
   setRemoteDescription = async (desc: unknown) => {
@@ -136,6 +137,14 @@ describe('remote screen recovery', () => {
     }
     await wait(400);
   };
+
+  it('uses the shared STUN list on the phone and asks the computer to use it too', async () => {
+    await phone.enter();
+    expect(sent('request-offer')).toEqual([
+      { kind: 'request-offer', sessionId: 's1', iceServers: SCREEN_STUN_SERVERS },
+    ]);
+    expect((await offer()).config.iceServers).toEqual(SCREEN_STUN_SERVERS);
+  });
 
   describe('going back from pictures to video', () => {
     /** 视频断了、电脑已经知道，此刻停在图片上 */

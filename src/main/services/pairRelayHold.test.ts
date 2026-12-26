@@ -51,6 +51,9 @@ class FakeRelay {
   downlinkFrames = 0;
   /** peer-joined 在桌面那段路上多耽搁的时间；后面的手机帧排在它后面 */
   hostLagMs = 0;
+  /** 手机发出的每一帧；holdUplink 时只记不送，之后由测试补投，模拟迟到 */
+  uplink: ArrayBuffer[] = [];
+  holdUplink = false;
 
   private toHost(data: string | ArrayBuffer): void {
     const target = this.host;
@@ -72,6 +75,8 @@ class FakeRelay {
   joinGuest(): RelayEnd {
     const end = new RelayEnd((data) => {
       this.uplinkFrames++;
+      this.uplink.push(data);
+      if (this.holdUplink) return;
       setTimeout(() => this.toHost(data), RELAY_LEG_MS);
     });
     setTimeout(() => {
@@ -145,6 +150,8 @@ class FakePeer implements DirectPeer {
   close = (): void => {
     if (this.closed) return;
     this.closed = true;
+    // 没打通之前对面收不到关闭，只能等自己的协商超时
+    if (!this.opened) return;
     const target = this.remote;
     setTimeout(() => target?.drop(), DIRECT_LEG_MS);
   };
@@ -272,7 +279,18 @@ describe('中继重连后的直连切换（真实手机端 ↔ 真实电脑端�
       linkRevoked: vi.fn(),
     });
     startPairHost();
-    client = new PairClient(
+    client = openPage();
+  });
+
+  afterEach(() => {
+    client.close();
+    stopPairHost();
+    vi.restoreAllMocks();
+  });
+
+  /** 打开一次手机页面：协商代次从 1 重新开始 */
+  function openPage(): PairClient {
+    const page = new PairClient(
       {
         pairId: PAIR_ID,
         token: 'token-2',
@@ -295,14 +313,9 @@ describe('中继重连后的直连切换（真实手机端 ↔ 真实电脑端�
       direct.factory,
       (() => relay.joinGuest()) as unknown as RelaySocketFactory
     );
-    client.connect();
-  });
-
-  afterEach(() => {
-    client.close();
-    stopPairHost();
-    vi.restoreAllMocks();
-  });
+    page.connect();
+    return page;
+  }
 
   function post(): number {
     const id = nextId++;
@@ -443,5 +456,33 @@ describe('中继重连后的直连切换（真实手机端 ↔ 真实电脑端�
     });
     for (let i = 0; i < 5; i++) expect((await request()).viaRelay).toBe(true);
     expect(hostReceived).toEqual(sequence(5));
+  }, 10_000);
+
+  it('协商到一半页面重开：新页面立刻直连，旧页面迟到的帧影响不了它', async () => {
+    direct.openMs = 60_000;
+    await vi.waitFor(() => expect(direct.peers.size).toBe(2), { interval: 1 });
+    // 旧页面又换了一次网：关闭 gen=1 与 gen=2 的 offer 卡在路上，电脑没见过
+    relay.holdUplink = true;
+    const seen = relay.uplink.length;
+    client['direct'].networkChange();
+    await vi.waitFor(() => expect(relay.uplink).toHaveLength(seen + 2), { interval: 1 });
+    client.close();
+    const late = [...relay.uplink];
+    relay.holdUplink = false;
+
+    direct.openMs = DIRECT_OPEN_MS;
+    const at = performance.now();
+    client = openPage();
+    await vi.waitFor(() => expect(client.transport()).toBe('direct'), {
+      interval: 1,
+      timeout: 2_000,
+    });
+    expect(performance.now() - at).toBeLessThan(PROMPT_MS);
+
+    const peers = direct.peers.size;
+    for (const frame of late) relay.host?.deliver(frame);
+    await sleep(100);
+    expect(direct.peers.size).toBe(peers);
+    expect(client.transport()).toBe('direct');
   }, 10_000);
 });

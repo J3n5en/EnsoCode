@@ -9,6 +9,7 @@ const page = vi.hoisted(() => ({
   userData: '',
   context: null as object | null,
   opened: [] as Array<{ sourceId: string; stopped: boolean; device: Size }>,
+  iceServers: null as unknown,
   failNext: false,
   peers: [] as Array<{ replaceTrack: () => Promise<void>; params: SenderParams }>,
   sourceSize: { width: 1014, height: 1486 },
@@ -104,7 +105,8 @@ function openPage(file: string): void {
         return [{ type: 'outbound-rtp', targetBitrate, frameWidth: width, frameHeight: height }];
       },
     };
-    constructor() {
+    constructor(config: { iceServers: unknown }) {
+      page.iceServers = structuredClone(config.iceServers);
       page.peers.push(this.sender);
     }
     addTrack() {
@@ -213,6 +215,7 @@ import {
   type RemoteScreenRelayLimit,
   raiseRelayLimit,
 } from '@shared/computer/remoteScreen';
+import { SCREEN_STUN_SERVERS } from '@shared/pair/stunServers';
 import { createElectronCaptureDriver } from './remoteScreenCapture';
 
 const OPTS = { maxWidth: 1920, maxHeight: 1200, fps: 15, quality: 82 };
@@ -234,6 +237,15 @@ describe('remote screen capture page', () => {
     expect(live()).toEqual(['screen:1']);
     return driver;
   }
+
+  it('uses the shared STUN list unless the viewer sends its own', async () => {
+    const driver = await started();
+    await driver.requestWebRtcOffer('s1');
+    expect(page.iceServers).toEqual(SCREEN_STUN_SERVERS);
+    const google = [{ urls: 'stun:stun.l.google.com:19302' }];
+    await driver.requestWebRtcOffer('s1', google);
+    expect(page.iceServers).toEqual(google);
+  });
 
   it('stays on the current source when a switch failed and the resolution then changes', async () => {
     const driver = await started();

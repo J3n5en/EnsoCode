@@ -56,6 +56,7 @@ import {
   type StreamSizeBudget,
   shouldNegotiateAdaptiveResize,
 } from '@shared/computer/screenViewportPlan';
+import { SCREEN_STUN_SERVERS } from '@shared/pair/stunServers';
 import {
   AlertTriangle,
   ArrowDown,
@@ -204,7 +205,7 @@ interface TwoFingerGesture {
   tap: (FingerPoint & { at: number }) | null;
 }
 
-const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
+const DEFAULT_ICE_SERVERS: RTCIceServer[] = SCREEN_STUN_SERVERS;
 const LONG_PRESS_MS = 450;
 const DOUBLE_TAP_MS = 280;
 const DRAG_THRESHOLD_PX = 10;
