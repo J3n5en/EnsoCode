@@ -105,6 +105,7 @@ import {
   ScreenKeyboardSwitch,
   ScreenKeyboardTabs,
 } from './ScreenComputerKeyboard';
+import { ScreenKeyboardHint, useKeyboardHint } from './ScreenKeyboardHint';
 import {
   ScreenAccessoryKeys,
   ScreenLiveKeyboard,
@@ -632,6 +633,18 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [t]
   );
 
+  const keyboardHint = useKeyboardHint({
+    enabled:
+      !minimized &&
+      phase === 'live' &&
+      !linkDown &&
+      !hostLocked &&
+      !keyboardOpen &&
+      openPanel === null,
+    ask: () => (sessionIdRef.current ? api?.tappedInput?.(sessionIdRef.current) : undefined),
+  });
+  const { track: trackKeyboardHint, hide: hideKeyboardHint } = keyboardHint;
+
   const sendNow = useCallback(
     async (command: RemoteScreenInputCommand): Promise<boolean> => {
       const sid = sessionIdRef.current;
@@ -640,20 +653,23 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       else if ('fx' in command && command.kind !== 'move') {
         lastSpotRef.current = { fx: command.fx, fy: command.fy };
       }
+      const tapDone = trackKeyboardHint(command);
       try {
         const res = await api.input(sid, command);
         if (sessionIdRef.current !== sid) return false;
+        tapDone?.(!res || res.ok);
         if (!res || res.ok) return true;
         console.warn('[remote-screen] input rejected:', command.kind, res.error);
         reportRejectedInput(command, res.code);
       } catch (error) {
+        tapDone?.(false);
         if (sessionIdRef.current === sid) {
           reportRejectedInput(command, isLinkFailure(error) ? 'offline' : undefined);
         }
       }
       return false;
     },
-    [api, reportRejectedInput]
+    [api, reportRejectedInput, trackKeyboardHint]
   );
 
   const sendNowRef = useRef(sendNow);
@@ -2468,6 +2484,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       currentMidX: middle.x,
       currentMidY: middle.y,
     });
+    hideKeyboardHint();
     transformRef.current = next;
     setTransform(next);
   }, [
@@ -2475,6 +2492,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     contentDims.width,
     currentPair,
     dispatchGestureEmissions,
+    hideKeyboardHint,
     isPictureOverflowing,
     startPairScroll,
   ]);
@@ -2540,6 +2558,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       const dist = Math.hypot(x - cur.startX, y - cur.startY);
       if (!cur.moved && dist >= DRAG_THRESHOLD_PX) {
         cur.moved = true;
+        hideKeyboardHint();
         if (cur.timer) {
           clearTimeout(cur.timer);
           cur.timer = null;
@@ -2638,6 +2657,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       contentDims.width,
       dispatchGestureEmissions,
       followCursor,
+      hideKeyboardHint,
       isPictureOverflowing,
       mapPointer,
       moveCursor,
@@ -3102,6 +3122,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       transform,
     ]
   );
+
+  const hintY = keyboardHint.at && renderedRect.top + keyboardHint.at.fy * renderedRect.height;
 
   const videoVisible = mode === 'webrtc';
   // WebRTC 视频自己连，和手机隧道各走各的；只有 JPEG 才跟着隧道走
@@ -3642,6 +3664,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             >
               {t('Lift to right-click, slide to drag')}
             </div>
+          )}
+
+          {hintY !== null && (
+            <ScreenKeyboardHint tapY={hintY} stageHeight={stageSize.height} onOpen={openKeyboard} />
           )}
 
           {/* Freeze warning & manual refresh pill */}

@@ -1,6 +1,7 @@
 import type { AxTreeNode } from '@shared/computer/axTree';
 import type { SourceRect } from '@shared/computer/remoteScreen';
 import type { AxWorkerRequest } from './axWorkerClient';
+import type { FocusProbe } from './typingTarget';
 import type { WindowPlacementOptions, WindowPlacementResult } from './windowPlacement';
 
 export type AxJobBridge = {
@@ -15,6 +16,8 @@ export type AxJobBridge = {
   elementAt(x: number, y: number, pid?: number): Promise<AxTreeNode | null>;
   /** pid 给定时查询该进程内当前焦点元素（不推进 desktop 作用域，供打字核验） */
   focused(pid?: number): Promise<AxTreeNode | null>;
+  /** 仅 macOS：该进程的焦点元素能不能打字；不读内容和标题 */
+  typingFocus?(pid: number): Promise<FocusProbe>;
   node(handle: string): Promise<AxTreeNode>;
   attributes(handle: string): Promise<Array<[string, string]>>;
   children(handle: string): Promise<AxTreeNode[]>;
@@ -49,6 +52,8 @@ export async function dispatchAxJob(ax: AxJobBridge, request: AxWorkerRequest): 
       return ax.elementAt(request.x, request.y, request.pid);
     case 'focused':
       return ax.focused(request.pid);
+    case 'typingFocus':
+      return ax.typingFocus ? ax.typingFocus(request.pid) : unsupported(request.op);
     case 'node':
       return ax.node(request.handle);
     case 'attributes':

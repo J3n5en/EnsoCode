@@ -290,6 +290,7 @@ function registerRemoteScreenUnavailableHandlers(): void {
     ok: false as const,
     error: unsupported,
   }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_TAPPED_INPUT, () => ({ editable: false }));
   ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, () => ({
     ok: false as const,
     error: unsupported,

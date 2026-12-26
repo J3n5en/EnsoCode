@@ -22,6 +22,7 @@ import {
   splitMacChord,
 } from './macKey';
 import { loadMacLayoutTranslate } from './macLayoutTranslate';
+import { loadTextCursorProbe } from './macTextCursor';
 import { withMacWindowFocus } from './macWindowFocus';
 import {
   SKY_CLICK_UNAVAILABLE,
@@ -32,6 +33,7 @@ import {
   skyLightKeyWindowRecords,
   skyMouseButtonNumber,
 } from './skyClick';
+import type { FocusProbe } from './typingTarget';
 import {
   sameWindowRect,
   type WindowPlacementOptions,
@@ -105,6 +107,9 @@ export interface MacosNative {
   ): Promise<AxTreeNode[]>;
   axElementAt(x: number, y: number, pid?: number): Promise<AxTreeNode | null>;
   axFocused(pid?: number): Promise<AxTreeNode | null>;
+  typingFocus(pid: number): Promise<FocusProbe>;
+  /** 返回的函数读系统光标现在是不是 I 形 */
+  textCursor(): Promise<() => boolean>;
   axNode(handle: string): Promise<AxTreeNode>;
   axAttributes(handle: string): Promise<Array<[string, string]>>;
   axChildren(handle: string): Promise<AxTreeNode[]>;
@@ -535,6 +540,7 @@ async function load(): Promise<MacosNative | null> {
     return fn();
   };
 
+  let textCursorProbe: ReturnType<typeof loadTextCursorProbe> | undefined;
   let axClient: ReturnType<typeof createAxWorkerClient> | undefined;
   const axCall = async (request: AxWorkerRequest) => {
     if (!axClient) {
@@ -1102,6 +1108,13 @@ async function load(): Promise<MacosNative | null> {
     },
     async axFocused(pid) {
       return (await axCall({ op: 'focused', ...(pid ? { pid } : {}) })) as AxTreeNode | null;
+    },
+    async typingFocus(pid) {
+      return (await axCall({ op: 'typingFocus', pid })) as FocusProbe;
+    },
+    textCursor() {
+      textCursorProbe ??= loadTextCursorProbe().catch(() => () => false);
+      return textCursorProbe;
     },
     async axNode(handle) {
       return (await axCall({ op: 'node', handle })) as AxTreeNode;

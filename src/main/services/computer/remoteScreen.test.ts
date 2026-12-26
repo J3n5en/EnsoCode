@@ -2437,3 +2437,146 @@ describe('when the computer is locked during remote control', () => {
     expect(log).not.toContain('secret');
   });
 });
+
+describe('RemoteScreenController tapped input', () => {
+  const NO = { editable: false };
+  const YES = { editable: true };
+  const TAP = { kind: 'tap', fx: 0.5, fy: 0.5 } as const;
+
+  async function live(inputAt?: DesktopBackend['inputAt'], viewer = 7) {
+    const h = makeHarness();
+    h.backend.inputAt = inputAt;
+    const started = await h.controller.start(viewer, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    return {
+      ...h,
+      send: (command: RemoteScreenInputCommand) =>
+        h.controller.input(viewer, started.sessionId, command),
+      ask: (who = viewer, sid = started.sessionId) => h.controller.tappedInput(who, sid),
+    };
+  }
+
+  it('checks the spot the phone tapped, and only says yes or no', async () => {
+    const inputAt = vi.fn(async () => true);
+    const h = await live(inputAt);
+    await h.send(TAP);
+    expect(await h.ask()).toEqual(YES);
+    expect(inputAt).toHaveBeenCalledWith({ x: 960, y: 540 });
+    await h.send({ ...TAP, kind: 'doubleTap' });
+    expect(await h.ask()).toEqual(YES);
+  });
+
+  it('ignores focus the phone did not cause', async () => {
+    const inputAt = vi.fn(async () => true);
+    const h = await live(inputAt);
+    expect(await h.ask()).toEqual(NO);
+    for (const command of [
+      { kind: 'rightClick', fx: 0.5, fy: 0.5 },
+      { kind: 'scroll', fx: 0.5, fy: 0.5, dx: 0, dy: 10 },
+      { kind: 'move', fx: 0.5, fy: 0.5 },
+      { kind: 'key', key: 'Tab' },
+    ] as const) {
+      await h.send(TAP);
+      await h.send(command);
+      expect(await h.ask(), command.kind).toEqual(NO);
+    }
+    expect(inputAt).not.toHaveBeenCalled();
+  });
+
+  it('does not count a tap the computer refused', async () => {
+    const h = await live(vi.fn(async () => true));
+    vi.mocked(h.backend.click).mockRejectedValueOnce(new Error('refused'));
+    expect(await h.send(TAP)).toMatchObject({ ok: false });
+    expect(await h.ask()).toEqual(NO);
+  });
+
+  it('answers only the phone that is in control', async () => {
+    const h = await live(vi.fn(async () => true));
+    await h.send(TAP);
+    expect(await h.ask(8)).toEqual(NO);
+    expect(await h.ask(7, 'someone-else')).toEqual(NO);
+    h.setEnabled(false);
+    expect(await h.ask()).toEqual(NO);
+  });
+
+  it('stays quiet when the computer cannot tell', async () => {
+    const windows = await live(undefined);
+    await windows.send(TAP);
+    expect(await windows.ask()).toEqual(NO);
+
+    const failing = await live(async () => {
+      throw new Error('no permission');
+    });
+    await failing.send(TAP);
+    expect(await failing.ask()).toEqual(NO);
+  });
+
+  it('gives up on a stuck app quickly, without piling up checks or holding back taps', async () => {
+    vi.useFakeTimers();
+    try {
+      const inputAt = vi.fn(() => new Promise<boolean>(() => {}));
+      const h = await live(inputAt);
+      await h.send(TAP);
+      const answers = Promise.all([h.ask(), h.ask()]);
+      expect(await h.send({ kind: 'text', text: 'a' })).toEqual({ ok: true });
+      await h.send(TAP);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await answers).toEqual([NO, NO]);
+      expect(inputAt).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('checks nothing from the lock until the picture is back, then works again', async () => {
+    const inputAt = vi.fn(async () => true);
+    const h = await live(inputAt);
+    let clicked: () => void = () => {};
+    vi.mocked(h.backend.click).mockImplementationOnce(
+      () => new Promise((resolve) => (clicked = () => resolve(undefined)))
+    );
+    const slowTap = h.send(TAP);
+    await vi.waitFor(() => expect(h.backend.click).toHaveBeenCalled());
+    h.controller.onScreenLockChanged(true);
+    clicked();
+    await slowTap;
+    expect(await h.ask()).toEqual(NO);
+
+    let reopened: () => void = () => {};
+    vi.mocked(h.driver.start).mockImplementationOnce(
+      () => new Promise((resolve) => (reopened = () => resolve(undefined)))
+    );
+    h.controller.onScreenLockChanged(false);
+    await vi.waitFor(() => expect(h.driver.start).toHaveBeenCalledTimes(2));
+    expect(await h.ask()).toEqual(NO);
+    expect(inputAt).not.toHaveBeenCalled();
+
+    reopened();
+    await vi.waitFor(() =>
+      expect(h.events.at(-1)).toMatchObject({ kind: 'screen-lock', locked: false })
+    );
+    await h.send(TAP);
+    expect(await h.ask()).toEqual(YES);
+  });
+
+  it('forgets a tap made before the lock', async () => {
+    const h = await live(async () => true);
+    await h.send(TAP);
+    h.controller.onScreenLockChanged(true);
+    h.controller.onScreenLockChanged(false);
+    await vi.waitFor(() =>
+      expect(h.events.at(-1)).toMatchObject({ kind: 'screen-lock', locked: false })
+    );
+    expect(await h.ask()).toEqual(NO);
+  });
+
+  it('drops an answer that arrives after the phone moved on', async () => {
+    let answer: (value: boolean) => void = () => {};
+    const h = await live(() => new Promise((resolve) => (answer = resolve)));
+    await h.send(TAP);
+    const asked = h.ask();
+    await h.send({ kind: 'scroll', fx: 0.5, fy: 0.5, dx: 0, dy: 10 });
+    answer(true);
+    expect(await asked).toEqual(NO);
+  });
+});

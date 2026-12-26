@@ -167,6 +167,8 @@ async function loadAxBridge(): Promise<AxJobBridge | null> {
 const AX_DESKTOP_SCOPE = 'desktop';
 /** 重排版面的应用回应改尺寸较慢，比读树放宽一些 */
 const WINDOW_PLACE_MESSAGING_TIMEOUT_SEC = 0.8;
+/** 应用在响应，只是没有焦点元素 */
+const AX_NO_VALUE = -25212;
 
 async function load(): Promise<AxJobBridge> {
   const koffi = (await import('koffi')).default as unknown as KoffiApi;
@@ -740,6 +742,28 @@ async function load(): Promise<AxJobBridge> {
         return withApp(pid, async (app) => readFocused(app, `probe-focused:${pid}`));
       }
       return withSystemWide((sys) => readFocused(sys, AX_DESKTOP_SCOPE));
+    },
+    async typingFocus(pid) {
+      return withApp(pid, async (app) => {
+        const { status, value } = copyAttr(app, 'AXFocusedUIElement');
+        if (!value && status !== AX_NO_VALUE) throw new Error(`AX_STATUS_${status}`);
+        const manualSettable = isSettable(app, 'AXManualAccessibility');
+        if (!value) return { field: null, manualSettable };
+        try {
+          // 超时不从 app 继承；不设的话卡住的应用会拖到 worker 被杀，agent 手里的 ref 也跟着作废
+          AXUIElementSetMessagingTimeout(value, AX_MESSAGING_TIMEOUT_SEC);
+          return {
+            field: {
+              role: readAxString(value, 'AXRole'),
+              writable: isSettable(value, 'AXValue'),
+              bounds: readAxBounds(value),
+            },
+            manualSettable,
+          };
+        } finally {
+          CFRelease(value);
+        }
+      });
     },
     async node(handle) {
       const element = handles.get(handle);

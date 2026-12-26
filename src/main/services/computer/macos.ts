@@ -48,6 +48,7 @@ import {
   skyMouseButton,
   skyPointerClickRecipe,
 } from './skyClick';
+import { isTypingTarget } from './typingTarget';
 import { type TypingProbeSnapshot, verifyTypingSettled } from './typingVerification';
 import type { WindowPlacementOptions } from './windowPlacement';
 import {
@@ -652,6 +653,16 @@ export class MacosDesktopBackend implements DesktopBackend {
     const pid = hit?.pid ?? native.frontPid();
     if (!pid) return null;
     return this.identify(native, pid, (hit ?? windows.find((item) => item.pid === pid))?.app);
+  }
+
+  async inputAt(point: { x: number; y: number }): Promise<boolean> {
+    if (axPermission() !== 'granted') return false;
+    const native = await this.nativeOrNull();
+    const app = await this.appForDesktopInput({ point });
+    if (!native || !app) return false;
+    const probe = await native.typingFocus(app.pid);
+    const textCursor = await native.textCursor();
+    return isTypingTarget({ probe, bundleId: app.bundleId, point, textCursor });
   }
 
   async overlayApps(point?: { x: number; y: number }): Promise<TargetApp[]> {

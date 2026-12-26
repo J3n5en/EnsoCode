@@ -51,6 +51,15 @@ describe('dispatchAxJob', () => {
     ).rejects.toThrow(/not supported/);
   });
 
+  it('typingFocus 交给桥；桥不支持时报不支持', async () => {
+    const probe = { field: null, manualSettable: true };
+    const ax = fakeBridge({ typingFocus: async () => probe });
+    await expect(dispatchAxJob(ax, { op: 'typingFocus', pid: 7 })).resolves.toEqual(probe);
+    await expect(dispatchAxJob(fakeBridge(), { op: 'typingFocus', pid: 7 })).rejects.toThrow(
+      /not supported/
+    );
+  });
+
   it('未知 handle 的 expired 原样抛出（perform）', async () => {
     await expect(
       dispatchAxJob(fakeBridge(), { op: 'perform', handle: 'ax9', action: 'press' })
