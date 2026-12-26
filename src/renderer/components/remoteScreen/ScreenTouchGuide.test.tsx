@@ -240,11 +240,17 @@ describe('holding a finger in touch scroll mode', () => {
     await wait(400);
     finger('move', [212, 400]);
     expect(badge()).toBeUndefined();
+    // 手指还按着，电脑就已经按下并跟着走
+    expect(phone.inputs[0]).toEqual({ kind: 'dragStart', ...AT_CENTER });
     finger('move', [240, 400]);
+    await wait(16);
+    expect(phone.inputs.at(-1)).toEqual({
+      kind: 'dragMove',
+      fx: expect.closeTo(0.6, 5),
+      fy: 0.5,
+    });
     finger('up', [240, 400]);
-    expect(phone.inputs).toEqual([
-      expect.objectContaining({ kind: 'drag', fromFx: 0.5, toFx: expect.closeTo(0.6, 5) }),
-    ]);
+    expect(phone.inputs.at(-1)).toMatchObject({ kind: 'dragEnd', fx: expect.closeTo(0.6, 5) });
   });
 });
 

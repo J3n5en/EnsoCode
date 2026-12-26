@@ -34,6 +34,7 @@ let hostPeer: RTCPeerConnection | null = null;
 let onFrame: ((frame: RemoteScreenFrame) => void) | null = null;
 let onEvent: ((event: RemoteScreenEvent) => void) | null = null;
 const inputs: RemoteScreenInputCommand[] = [];
+const inputTimes: number[] = [];
 /** 手指事件产生到移动指令发出隔了多久 */
 const moveLags: number[] = [];
 let lastTouchAt = 0;
@@ -223,6 +224,7 @@ const api = {
   ack: () => undefined,
   input: async (_sid: string, command: RemoteScreenInputCommand) => {
     inputs.push(command);
+    inputTimes.push(performance.now());
     if (command.kind === 'move') {
       mouse = { fx: command.fx, fy: command.fy };
       moveLags.push(performance.now() - lastTouchAt);
@@ -476,15 +478,11 @@ async function inputPoints(name: string) {
   }
   fire('pointerup', 11, to.x, to.y);
   await sleep(80);
-  const drag = inputs.find((c) => c.kind === 'drag') as
-    | { fromFx: number; fromFy: number; toFx: number; toFy: number }
-    | undefined;
-  const dragOff = drag
-    ? Math.max(
-        off({ fx: drag.fromFx, fy: drag.fromFy }, from),
-        off({ fx: drag.toFx, fy: drag.toFy }, to)
-      )
-    : Number.POSITIVE_INFINITY;
+  const [pressed, released] = dragEnds();
+  const dragOff =
+    pressed && released
+      ? Math.max(off(pressed, from), off(released, to))
+      : Number.POSITIVE_INFINITY;
   const still = near(media().l, m.l) && near(media().t, m.t);
   check(`${name} 长按拖选落点`, dragOff <= 1 && still, `偏差 ${dragOff.toFixed(2)}px`);
 
@@ -713,6 +711,69 @@ async function setInputMode(m: InputMode) {
 const same = (a: Box, b: Box) =>
   near(a.l, b.l) && near(a.t, b.t) && near(a.w, b.w) && near(a.h, b.h);
 const sent = () => [...new Set(inputs.map((c) => c.kind))].join('+') || '无';
+const LIVE_DRAG = 'dragStart+dragMove+dragEnd';
+/** 实时拖动在哪按下、在哪松开 */
+const dragEnds = () =>
+  (['dragStart', 'dragEnd'] as const).map(
+    (kind) => inputs.find((c) => c.kind === kind) as { fx: number; fy: number } | undefined
+  );
+
+type MouseStep = {
+  type: 'mouseMoved' | 'mousePressed' | 'mouseReleased';
+  x: number;
+  y: number;
+  buttons?: number;
+  wait?: number;
+};
+async function mouseSteps(steps: MouseStep[]) {
+  await fetch('/__mouse', { method: 'POST', body: JSON.stringify(steps) });
+  await frame();
+}
+
+/** 浏览器里的真实鼠标：悬停要带着电脑光标走，按住拖要边走边发，出了窗口松开也要让电脑松开 */
+async function realMouse() {
+  for (const m of ['触屏滚动', '经典拖动', '触控板'] as const) {
+    await setInputMode(m);
+    const box = media();
+    const y = box.t + box.h / 2;
+    const at = (part: number) => box.l + box.w * part;
+    inputs.length = 0;
+    await mouseSteps([0.2, 0.3, 0.4].map((p) => ({ type: 'mouseMoved', x: at(p), y, wait: 30 })));
+    await sleep(60);
+    check(`${m} 悬停带着光标走`, sent() === 'move' && inputs.length >= 3, `${inputs.length} 条`);
+
+    inputs.length = 0;
+    inputTimes.length = 0;
+    await mouseSteps([
+      { type: 'mousePressed', x: at(0.3), y },
+      ...Array.from({ length: 12 }, (_, i) => ({
+        type: 'mouseMoved' as const,
+        x: at(0.3 + (i + 1) * 0.04),
+        y,
+        buttons: 1,
+        wait: 40,
+      })),
+    ]);
+    await sleep(60);
+    const moves = inputs.filter((c) => c.kind === 'dragMove').length;
+    const span = Math.round((inputTimes.at(-1) ?? 0) - (inputTimes[0] ?? 0));
+    check(
+      `${m} 松手前已按下并跟着走`,
+      sent() === 'dragStart+dragMove' && moves >= 10,
+      `${sent()} 移动 ${moves} 条，铺开 ${span}ms`
+    );
+    await mouseSteps([
+      { type: 'mouseMoved', x: innerWidth + 200, y, buttons: 1, wait: 30 },
+      { type: 'mouseReleased', x: innerWidth + 200, y, wait: 30 },
+    ]);
+    const [, released] = dragEnds();
+    check(
+      `${m} 出了窗口松开，停在画面边缘`,
+      released?.fx === 1 && inputs.filter((c) => c.kind === 'dragEnd').length === 1,
+      JSON.stringify(released)
+    );
+  }
+}
 
 async function gestures() {
   const s = stage();
@@ -821,12 +882,12 @@ async function gestures() {
       check(`${m} 平移后点击落点`, tapOff <= 1, `偏差 ${tapOff.toFixed(2)}px`);
       inputs.length = 0;
       await oneFinger(finger, 70, 40, m === '触屏滚动' ? 600 : 0);
-      const drag = inputs.find((c) => c.kind === 'drag');
+      const [pressed, released] = dragEnds();
       const dragOff =
-        drag?.kind === 'drag'
+        pressed && released
           ? Math.max(
-              off(drag.fromFx, drag.fromFy, cx, cy),
-              off(drag.toFx, drag.toFy, cx + 70, cy + 40)
+              off(pressed.fx, pressed.fy, cx, cy),
+              off(released.fx, released.fy, cx + 70, cy + 40)
             )
           : 999;
       check(`${m} 平移后拖动落点`, dragOff <= 1, `偏差 ${dragOff.toFixed(2)}px`);
@@ -840,7 +901,7 @@ async function gestures() {
     const before = media();
     inputs.length = 0;
     await oneFinger(finger, -40, 0);
-    check(`${scale} 单指穿透且画面不动`, sent() === 'drag' && same(before, media()), sent());
+    check(`${scale} 单指穿透且画面不动`, sent() === LIVE_DRAG && same(before, media()), sent());
     inputs.length = 0;
     await twoFingers({ x: cx, y: cy, d: 100 }, { x: cx - 40, y: cy - 20, d: 100 });
     const after = media();
@@ -1393,6 +1454,7 @@ async function suite() {
   if (params.has('touch') && only === 'follow') return follow();
   if (params.has('touch') && only === 'dot') return dot();
   if (params.has('touch') && only === 'guide') return guide();
+  if (params.has('touch') && only === 'mouse') return realMouse();
   if (params.has('touch') && (!only || only === 'gestures')) await gestures();
   for (const id of ['display:1', 'window:7'] as const) {
     for (const m of ['fit', 'fill', 'original'] as const) {

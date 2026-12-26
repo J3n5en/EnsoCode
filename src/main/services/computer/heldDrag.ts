@@ -76,7 +76,8 @@ export class HeldDrag {
   }
 
   private async moveTo(point: ScreenPoint): Promise<void> {
-    if (point.x === this.at.x && point.y === this.at.y) return;
+    // 按下被拒绝（如落在密码管理器上）时，后面的移动也不能发
+    if (!this.down || (point.x === this.at.x && point.y === this.at.y)) return;
     await this.backend.dragStep('move', point.x, point.y);
     this.at = point;
   }

@@ -2,7 +2,7 @@ import type { RemoteScreenEvent } from '@shared/computer/remoteScreen';
 import { parseRemoteScreenInputCommand } from '@shared/computer/remoteScreen';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-/** 1000×1000 的 Windows 桌面；记下 SendInput 真正收到的鼠标事件 */
+/** 1001×1001 的 Windows 桌面，归一化坐标乘 1000 正好是像素；记下 SendInput 真正收到的鼠标事件 */
 const os = vi.hoisted(() => ({
   windows: [] as Array<{ hwnd: number; pid: number; title: string; rect: number[] }>,
   processes: new Map<number, string>(),
@@ -15,7 +15,7 @@ vi.mock('electron', () => ({
   desktopCapturer: { getSources: async () => [] },
   screen: {
     getAllDisplays: () => [
-      { id: 1, bounds: { x: 0, y: 0, width: 1000, height: 1000 }, scaleFactor: 1 },
+      { id: 1, bounds: { x: 0, y: 0, width: 1001, height: 1001 }, scaleFactor: 1 },
     ],
     dipToScreenRect: (_window: unknown, rect: unknown) => rect,
   },
@@ -25,7 +25,7 @@ vi.mock('electron', () => ({
 vi.mock('./axWorkerThread?modulePath', () => ({ default: '/tmp/ax-worker.js' }));
 vi.mock('koffi', () => {
   const at = (hwnd: number) => os.windows.find((item) => item.hwnd === Number(hwnd));
-  const METRICS: Record<number, number> = { 78: 1000, 79: 1000 };
+  const METRICS: Record<number, number> = { 78: 1001, 79: 1001 };
   const fns: Record<string, (...args: never[]) => unknown> = {
     EnumWindows: (cb: (hwnd: number) => number) => {
       for (const { hwnd } of os.windows) cb(hwnd);
@@ -69,8 +69,8 @@ vi.mock('koffi', () => {
         os.mouse.push({
           at: Date.now(),
           what: flags & 2 ? 'down' : flags & 4 ? 'up' : 'move',
-          x: Math.round((buf.readInt32LE(i + 8) * 999) / 65535),
-          y: Math.round((buf.readInt32LE(i + 12) * 999) / 65535),
+          x: Math.round((buf.readInt32LE(i + 8) * 1000) / 65535),
+          y: Math.round((buf.readInt32LE(i + 12) * 1000) / 65535),
         });
       }
       return count;
@@ -174,7 +174,7 @@ beforeEach(() => {
     [5, 'C:/Windows/notepad.exe'],
     [6, 'C:/apps/KeePass.exe'],
   ]);
-  os.windows = [{ hwnd: NOTEPAD, pid: 5, title: 'notes.txt', rect: [0, 0, 800, 1000] }];
+  os.windows = [{ hwnd: NOTEPAD, pid: 5, title: 'notes.txt', rect: [0, 0, 801, 1001] }];
   os.mouse = [];
   os.blocked = false;
 });
@@ -236,7 +236,7 @@ describe('dragging with a mouse on a Windows computer', () => {
     void pc.send('dragMove', 600, 10);
     await pass(100);
     // 窗口跟着走了 80 像素；同一个位置再报一次，电脑上的鼠标不能再走
-    os.windows[0].rect = [80, 0, 880, 1000];
+    os.windows[0].rect = [80, 0, 881, 1001];
     await pass(1_000);
     void pc.send('dragMove', 600, 10);
     await pass(100);
@@ -321,7 +321,7 @@ describe('never leaving the button held', () => {
 });
 
 it('neither presses in nor drops onto a password manager', async () => {
-  os.windows.unshift({ hwnd: 300, pid: 6, title: 'db.kdbx', rect: [600, 0, 800, 1000] });
+  os.windows.unshift({ hwnd: 300, pid: 6, title: 'db.kdbx', rect: [600, 0, 801, 1001] });
   const pc = await connect();
   const refused = pc.send('dragStart', 700, 500);
   await pass(100);
