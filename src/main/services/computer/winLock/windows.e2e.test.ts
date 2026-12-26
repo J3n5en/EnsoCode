@@ -86,7 +86,7 @@ async function hungUp(pipe: NativePipe): Promise<boolean> {
 
 describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
   '真实 Windows 上的锁屏服务',
-  { timeout: 120_000 },
+  { timeout: 180_000 },
   () => {
     let dir: string;
     let exe: string;
@@ -360,6 +360,14 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       const shots = process.env.ENSO_WIN_LOCK_SHOTS;
       const password = `Zq7!${Math.random().toString(36).slice(2, 10)}Ab#`;
       expect(run('net.exe', 'user', process.env.USERNAME ?? '', password).code).toBe(0);
+      console.log(
+        run('query.exe', 'user').text,
+        run(
+          'reg.exe',
+          'query',
+          'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System'
+        ).text
+      );
       run('reg.exe', 'delete', KEY, '/v', 'Attempts', '/f');
       // 服务器版默认要先按 Ctrl+Alt+Del 才出密码框，Win11 默认不用
       const policy = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
@@ -376,6 +384,10 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
           { sessionId: 's', maxWidth: 1280, maxHeight: 800, quality: 80 },
           {
             onFrame: (frame) => {
+              if (shots && frame.data !== last) {
+                const name = `change-${String(frames.length).padStart(3, '0')}.jpg`;
+                writeFileSync(path.join(shots, name), Buffer.from(frame.data, 'base64'));
+              }
               frames.push({ at: Date.now(), data: frame.data });
               last = frame.data;
             },
@@ -413,11 +425,11 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       expect(await press({ kind: 'key', key: 'space' })).toMatchObject({ sent: true });
       await sleep(3_000);
       shot('2-uncovered');
-      // 这台机器第一次显示密码框可能很慢；没等到也接着往下走，截图留着看
-      const uncovered = last;
-      for (let i = 0; i < 60 && last === uncovered; i += 1) await sleep(500);
-      console.log(`password page changed: ${last !== uncovered}`);
-      await sleep(2_000);
+      // 退格不会提交，隔几秒按一次，免得退回封面
+      for (let i = 0; i < 12; i += 1) {
+        await press({ kind: 'key', key: 'Backspace' });
+        await sleep(5_000);
+      }
       shot('2-password');
       const empty = last;
       // 掀封面的空格若已落进密码框，先清掉
