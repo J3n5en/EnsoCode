@@ -129,6 +129,7 @@ import { SubagentMarker } from '@/components/chat/SubagentMarker';
 import { NodeSwitcher } from '@/components/nodes/NodeSwitcher';
 import { PhoneDeviceChip, PhoneLinkStatus } from '@/components/nodes/PhoneLinkStatus';
 import { phoneLinkEntry } from '@/components/nodes/phoneLinkEntry';
+import { RemoteScreenButton } from '@/components/remoteScreen/RemoteScreenButton';
 import { SecretaryOriginBadge, showsMutedBell } from '@/components/secretary/SecretaryOriginBadge';
 import { SecretaryResetDialog } from '@/components/secretary/SecretaryResetDialog';
 import {
@@ -322,6 +323,8 @@ interface SidebarProps {
   /** 拖拽调宽进行中：宽度瞬时跟手，弹簧不追手抖 */
   resizing?: boolean;
   collapsed: boolean;
+  /** 在底栏与折叠栏显示远程控屏入口；窄屏入口在标题栏，不传 */
+  remoteScreenAvailable?: boolean;
   onToggleCollapse: () => void;
   onOpenSearch?: () => void;
   /** 用户点了某个会话（窄屏抽屉据此收起，即使点的是当前会话） */
@@ -332,6 +335,7 @@ export function Sidebar({
   width,
   resizing,
   collapsed,
+  remoteScreenAvailable,
   onToggleCollapse,
   onOpenSearch,
   onNavigate,
@@ -1630,6 +1634,7 @@ export function Sidebar({
           <div className="flex-1" />
           {phoneEntry === 'devices' && <PhoneDeviceChip compact />}
           {phoneEntry === 'info' && <PhoneLinkStatus />}
+          {remoteScreenAvailable && <RemoteScreenButton className={ICON_BUTTON_CLASS} />}
           <BackgroundTasksButton className={ICON_BUTTON_CLASS} />
           <SidebarYearInReviewIcon className={ICON_BUTTON_CLASS} />
           <ArchiveEntryButton
@@ -2694,7 +2699,14 @@ export function Sidebar({
 
         <SidebarYearInReviewCard />
 
-        <div className="flex shrink-0 items-center gap-0.5 p-1.5">
+        <div
+          className={cn(
+            'flex shrink-0 items-center gap-0.5 p-1.5',
+            // 多一颗按钮后最窄侧栏放不下：电脑名先截断、再收成图标；字号大时仍不够，整排按钮才收窄
+            remoteScreenAvailable &&
+              '@container/sidebar-footer *:@max-[240px]/sidebar-footer:shrink'
+          )}
+        >
           {phoneEntry === 'devices' ? (
             <>
               <PhoneDeviceChip />
@@ -2708,6 +2720,7 @@ export function Sidebar({
           ) : (
             <NodeSwitcher />
           )}
+          {remoteScreenAvailable && <RemoteScreenButton className={ICON_BUTTON_CLASS} />}
           <button
             type="button"
             data-enso="add-project-footer"

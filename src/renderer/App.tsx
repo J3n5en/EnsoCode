@@ -12,7 +12,6 @@ import { motion, useMotionValue, useTransform } from 'framer-motion';
 import {
   FoldHorizontal,
   Menu,
-  Monitor,
   PanelLeft,
   PanelLeftClose,
   PanelRight,
@@ -58,6 +57,7 @@ import {
 import { ResizeHandle } from '@/components/chat/ResizeHandle';
 import { Sidebar } from '@/components/chat/Sidebar';
 import { OauthCredentialBootstrap } from '@/components/oauth/OauthCredentialBootstrap';
+import { RemoteScreenButton } from '@/components/remoteScreen/RemoteScreenButton';
 import { ScreenLiveHost } from '@/components/remoteScreen/ScreenLiveHost';
 import { sidePanelCoversMain } from '@/components/sidepanel/sidePanelCover';
 import {
@@ -131,7 +131,6 @@ import {
   useBotModeActive,
 } from '@/stores/bots/mode';
 import { useRemoteNodesStore } from '@/stores/remoteNodes';
-import { openScreenLive, useRemoteScreenView } from '@/stores/remoteScreen';
 import { useSecretaryStore } from '@/stores/secretary';
 import { useSessionPeek } from '@/stores/sessionPeek';
 import { useSessionsStore } from '@/stores/sessions';
@@ -776,7 +775,6 @@ export default function App() {
       </span>
     </button>
   );
-  const remoteScreenView = useRemoteScreenView();
   const remoteClient = isRemoteClient();
   const [remoteScreenSupported, setRemoteScreenSupported] = useState(remoteClient);
   useEffect(() => {
@@ -802,44 +800,24 @@ export default function App() {
       cancelled = true;
     };
   }, [remoteClient]);
-  const remoteScreenToggle =
-    remoteClient && remoteScreenSupported ? (
-      <button
-        type="button"
-        data-enso="remote-screen-toggle"
-        className={cn(
-          'flex items-center justify-center rounded-md transition-[background-color,color,scale,transform] duration-150 hover:bg-accent/50 active:scale-[0.95] motion-reduce:transition-none motion-reduce:active:scale-100',
-          isMobile ? 'h-9 w-9' : 'h-7 w-7',
-          remoteScreenView !== 'closed' ? 'text-foreground' : 'text-muted-foreground'
-        )}
-        onClick={openScreenLive}
-        aria-label={t('Remote desktop screen')}
-        title={t('Remote desktop screen')}
-      >
-        <Monitor className="h-4 w-4" />
-      </button>
-    ) : null;
+  const remoteScreenAvailable = remoteClient && remoteScreenSupported;
   const panelActions = (
     <>
-      {remoteScreenToggle}
+      {remoteScreenAvailable && (
+        <RemoteScreenButton
+          className={cn(
+            'flex items-center justify-center rounded-md text-muted-foreground transition-[background-color,color,scale,transform] duration-150 hover:bg-accent/50 active:scale-[0.95] motion-reduce:transition-none motion-reduce:active:scale-100',
+            isMobile ? 'h-9 w-9' : 'h-7 w-7'
+          )}
+        />
+      )}
       {chatWideToggle}
       {sideToggle}
     </>
   );
   // 桌面外壳：右侧面板开关在窗口顶栏（面板升进顶栏时由面板 tab 条右端接管），
-  // 卡片顶栏放铺满开关与远程控屏按钮，避免与顶栏右侧面板折叠按钮重叠
-  const shellChrome: ShellChrome | null = desktopShell
-    ? {
-        trailing: remoteScreenToggle ? (
-          <div className="flex items-center gap-0.5">
-            {remoteScreenToggle}
-            {chatWideToggle}
-          </div>
-        ) : (
-          chatWideToggle
-        ),
-      }
-    : null;
+  // 卡片顶栏只放铺满开关；远程控屏针对整台电脑，入口在侧栏底部
+  const shellChrome: ShellChrome | null = desktopShell ? { trailing: chatWideToggle } : null;
 
   return (
     <div
@@ -1020,6 +998,7 @@ export default function App() {
                     width={collapsed ? undefined : width}
                     resizing={sidebarResizing}
                     collapsed={collapsed}
+                    remoteScreenAvailable={remoteScreenAvailable}
                     onToggleCollapse={toggleSidebar}
                     onOpenSearch={() => setSearchOpen(true)}
                   />
