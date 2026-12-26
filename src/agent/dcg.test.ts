@@ -672,8 +672,8 @@ describe('deletesTempRoot', () => {
       );
       expectAll(
         [
-          "echo '$(cd /tmp && rm -rf *)'",
-          "echo '`cd /tmp && rm -rf *`'",
+          "echo '$(cd /tmp)'; rm -rf *",
+          "echo '`cd /tmp`'; rm -rf *",
           'echo $(cd /tmp && ls); rm -rf *',
           'echo $(ls; cd /tmp; ls); rm -rf *',
           'echo "$(ls; cd /tmp; ls)"; rm -rf *',
@@ -736,10 +736,12 @@ describe('deletesTempRoot', () => {
         [
           'git commit -m "$(cat <<\'EOF\'\nfix: 不再执行 rm -rf /tmp/*\n\n- it\'s "quoted" `rm -rf /tmp/*` $(rm -rf /tmp/*)\nEOF\n)"',
           'git commit -m "$(cat <<EOF\nuse rm -rf /tmp/* never\nEOF\n)"',
+          'git commit -m "$(cat <<\'EOF\'\n1) avoid rm -rf /tmp/*\n2) run `ls`\nEOF\n)"',
           'git commit -m "$(cat <<EOF\n\\$(rm -rf /tmp/*) \\`rm -rf /tmp/*\\`\nEOF\n)"',
           'cd /srv/app && git add -A && git commit -m "$(cat <<\'EOF\'\nrm -rf /tmp/*\nEOF\n)" 2>&1 | tail -3',
           'git -C /srv/app commit --amend -m "$(cat <<\'EOF\'\nrm -rf /tmp/*\nEOF\n)"',
           'gh pr create --title x \\\n  --body "$(cat <<\'EOF\'\nrm -rf /tmp/*\nEOF\n)"',
+          'url="$(cd /srv/app && gh pr create --body "$(cat <<\'EOF\'\nrm -rf /tmp/*\nEOF\n)")"',
         ],
         false
       );
@@ -750,6 +752,11 @@ describe('deletesTempRoot', () => {
           'git commit -m "$(cat <<EOF\n$(cd /tmp && rm -rf *)\nEOF\n)"',
           'git commit -m "$(cat <<\'EOF\'\nx\nEOF\n)" && rm -rf /tmp/*',
           'git commit -m "$(rm -rf /tmp/*)"',
+          'git commit -m "$(cat <<EOF\n`echo \\`echo \\\\\\`rm -rf /tmp/*\\\\\\`\\``\nEOF\n)"',
+          'url="$(gh pr create --body "$(cat <<EOF\n$(rm -rf /tmp/*)\nEOF\n)")"',
+          // macOS 自带的 bash 3.2 会在正文多出的 ) 处提前结束替换，后面的反引号真的会执行
+          'git commit -m "$(cat <<\'EOF\'\n1) avoid `rm -rf /tmp/*`\nEOF\n)"',
+          'git commit -m "$(cat <<\'EOF\'\n1) say "hi; rm -rf /tmp/*\nEOF\n)"',
           // 替换的输出被当成脚本执行
           'bash -c "$(cat <<\'EOF\'\nrm -rf /tmp/*\nEOF\n)"',
           'eval "$(cat <<\'EOF\'\nrm -rf /tmp/*\nEOF\n)"',
@@ -770,6 +777,7 @@ describe('deletesTempRoot', () => {
         'cat <<A \\\n'.repeat(10_000),
         'cat <<A\n'.repeat(20_000),
         "echo '\n<<A\n'\n".repeat(10_000),
+        '$(cat <<A\n) '.repeat(5_000) + '\nA\n)'.repeat(5_000),
       ]) {
         const start = performance.now();
         deletesTempRoot(command);
