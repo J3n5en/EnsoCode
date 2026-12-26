@@ -6,13 +6,13 @@ const SETTLE_MS = 5_000;
 const MOVING_GAP_MS = 150;
 /**
  * 一帧比该到的时间晚多少算卡一下。下面四个数用 scripts/bench-remote-screen-latency.mjs 定：
- * 任意 10 秒里，局域网最多 2 次，周期停顿 90 毫秒的 Wi-Fi 至少 8 次。
+ * 任意 10 秒里，局域网最多 2 次，周期停顿 90 毫秒的 Wi-Fi 最少的一档（15 帧）也有 5 次。
  */
 const LATE_MS = 60;
 /** 比这还久就不是攒点缓冲能盖住的，关掉低延迟也没用 */
 const TOO_LATE_MS = 500;
 const WINDOW_MS = 10_000;
-const STALLS = 6;
+const STALLS = 5;
 
 export interface StutterWatch {
   /**

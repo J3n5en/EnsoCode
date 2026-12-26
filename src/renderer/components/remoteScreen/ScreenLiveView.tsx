@@ -115,6 +115,7 @@ import { ScreenMenuRow } from './ScreenMenuRow';
 import { ScreenNetworkDetails } from './ScreenNetworkDetails';
 import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
+import { ScreenStutterHint } from './ScreenStutterHint';
 import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
 import { type CursorDotLook, createScreenCursorDot } from './screenCursorDot';
@@ -138,6 +139,7 @@ import { useStickyModifiers } from './stickyModifiers';
 import { isTouchGuideSeen, markTouchGuideSeen } from './touchGuideSeen';
 import { usePanelDismiss } from './usePanelDismiss';
 import { useRelayLimit } from './useRelayLimit';
+import { useStutterHint } from './useStutterHint';
 
 export interface ScreenLiveViewProps {
   minimized: boolean;
@@ -3121,6 +3123,23 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       .querySelector<HTMLInputElement>('[data-enso="screen-live-input"]')
       ?.focus({ preventScroll: true });
   };
+  const chooseLowLatency = (next: boolean) => {
+    setLowLatency(next);
+    writeScreenPref('low-latency', String(next));
+  };
+  const stutter = useStutterHint({
+    videoRef,
+    watching:
+      lowLatency &&
+      mode === 'webrtc' &&
+      phase === 'live' &&
+      !minimized &&
+      !pageHidden &&
+      !linkDown &&
+      !hostLocked,
+    blocked: openPanel !== null || longPressDragReady || freezeNotify,
+    stream: JSON.stringify([qualityOpts, activeSourceId, videoSize]),
+  });
   const showZoomBadge = !minimized && phase === 'live' && transform.zoom > 1.01;
   const PointerModeIcon = TOUCH_MODES[pointerMode].icon;
   const systemPipSupported = isSystemPipSupported();
@@ -3602,6 +3621,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             </div>
           )}
 
+          {stutter.shown && (
+            <ScreenStutterHint
+              onTurnOff={() => chooseLowLatency(false)}
+              onDismiss={stutter.dismiss}
+            />
+          )}
+
           {/* Freeze warning & manual refresh pill */}
           {!minimized && phase === 'live' && freezeStatus === 'frozen' && freezeNotify && (
             <div
@@ -3994,8 +4020,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   aria-checked={lowLatency}
                   data-enso="screen-low-latency"
                   onClick={() => {
-                    setLowLatency(!lowLatency);
-                    writeScreenPref('low-latency', String(!lowLatency));
+                    chooseLowLatency(!lowLatency);
                   }}
                   className="flex w-full touch-manipulation items-center justify-between gap-3 border-t border-white/10 pt-2 text-left"
                 >
