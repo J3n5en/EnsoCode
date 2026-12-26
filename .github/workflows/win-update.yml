@@ -3,6 +3,7 @@ name: Windows Update
 on:
   push:
     branches: [feat/windows-update-speed]
+    paths-ignore: ['scripts/win-update/diag.nsi', '.github/workflows/win-update-diag.yml']
 
 permissions:
   contents: read

@@ -1,0 +1,53 @@
+name: Windows Update Diag
+on:
+  push:
+    branches: [feat/windows-update-speed]
+    paths: ['scripts/win-update/diag.nsi', '.github/workflows/win-update-diag.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  diag:
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        defender: ['off', 'on']
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v7
+        with:
+          name: win-update-installers
+          path: installers
+          run-id: 51949801300
+          github-token: ${{ github.token }}
+      - shell: pwsh
+        run: ./scripts/win-update/environment.ps1 -Defender ${{ matrix.defender }}
+      - shell: bash
+        run: |
+          mkdir -p fake/resources && cp /c/Windows/System32/whoami.exe fake/EnsoCode.exe && echo x > fake/resources/app.asar
+          npx electron-builder --win nsis --x64 --prepackaged fake --publish never -c.directories.output=dist-fake | tail -3
+          CACHE="$LOCALAPPDATA/electron-builder/Cache"
+          find "$CACHE" -maxdepth 3 | head -30
+          MAKE=$(find "$CACHE" -iname makensis.exe -path '*Bin*' | head -1); PLUG=$(dirname "$(find "$CACHE" -iname nsis7z.dll -path '*unicode*' | head -1)")
+          SZ=$(find node_modules/.pnpm "$CACHE" -iname '7za.exe' -path '*x64*' | head -1); echo "7za: $SZ"; "$SZ" | head -3
+          powershell -Command "Get-Process explorer -ErrorAction SilentlyContinue | Format-Table Id,SessionId,StartTime"
+          ./installers/dist-before/EnsoCode-Setup-99.0.1.exe //S
+          cd scripts/win-update
+          mkdir -p x && "$(cygpath -u "$GITHUB_WORKSPACE")/$SZ" e -y -ox -t# "$(cygpath -w $GITHUB_WORKSPACE/installers/dist-before/EnsoCode-Setup-99.0.1.exe)" '*.7z' || true
+          ls -la x
+          ARC=$(ls -S x/*.7z | head -1)
+          "$GITHUB_WORKSPACE/$SZ" l "$ARC" | tail -3; "$GITHUB_WORKSPACE/$SZ" l -slt "$ARC" | grep '^Method' | sort | uniq -c
+          "$GITHUB_WORKSPACE/$SZ" l -slt "$ARC" | grep -E '^(Path|Size)' | paste - - | awk '{print $NF, $0}' | sort -rn | head -12
+          export NSISDIR=$(cygpath -w "$(dirname "$(dirname "$MAKE")")")
+          "$MAKE" "-DARCHIVE=$(cygpath -w "$PWD/$ARC")" "-DPLUGINS=$(cygpath -w "$PLUG")" "-DSEVENZIP=$(cygpath -w "$GITHUB_WORKSPACE/$SZ")" diag.nsi | tail -5
+          for i in 1 2 3; do
+            rm -rf "$LOCALAPPDATA/Programs/diag-move" "$LOCALAPPDATA/Programs/diag-7za"
+            ./diag.exe; echo "== round $i"; cat diag.txt
+            sleep 3; taskkill //F //IM EnsoCode.exe //T > /dev/null || true
+          done
+          icacls "$(cygpath -w "$LOCALAPPDATA/Programs/enso-code/EnsoCode.exe")"
+          icacls "$(cygpath -w "$LOCALAPPDATA/Programs/diag-move/EnsoCode.exe")"
+          icacls "$(cygpath -w "$LOCALAPPDATA/Programs/diag-move")"
