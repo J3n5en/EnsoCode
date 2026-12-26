@@ -121,6 +121,14 @@ function captureHtml(): string {
   let confirmTimer = null;
   let slowLink = false;
   let slowSamples = 0;
+  /** 视频优先 H.264（多数平台有硬编）：协商失败、手机不认或编码明显跟不上时，这一场退回 VP8 */
+  let preferH264 = true;
+  let codecSlowSamples = 0;
+  let encodedFrames = null;
+  let encodedAt = 0;
+  let connectedAt = 0;
+  let lastIceServers = null;
+  let lastLowLatency = false;
   let senderTail = Promise.resolve();
   let seq = 0;
   let lastSentSeq = 0;
@@ -206,6 +214,7 @@ function captureHtml(): string {
     pulseTimer = setInterval(() => {
       if (!sessionId || !stream) return;
       void watchBandwidth();
+      void watchCodec();
       const videoFrames = video.getVideoPlaybackQuality
         ? video.getVideoPlaybackQuality().totalVideoFrames
         : seq;
@@ -218,6 +227,76 @@ function captureHtml(): string {
         ts: Date.now(),
       });
     }, 1500);
+  }
+
+  /** 把某个编码的 payload type 挪到 m=video 最前面，答案端就会先选它；没有这个编码就原样返回 */
+  function moveCodecFirst(sdp, name) {
+    const lines = sdp.split('\\r\\n');
+    let videoLine = -1;
+    const nameOf = {};
+    for (let i = 0; i < lines.length; i += 1) {
+      if (lines[i].indexOf('m=video ') === 0) videoLine = i;
+      if (lines[i].indexOf('a=rtpmap:') !== 0) continue;
+      const rest = lines[i].slice(9).split(' ');
+      if (rest.length < 2) continue;
+      nameOf[rest[0]] = rest[1].split('/')[0].toUpperCase();
+    }
+    if (videoLine < 0) return sdp;
+    const parts = lines[videoLine].split(' ');
+    const head = parts.slice(0, 3);
+    const payloads = parts.slice(3);
+    const wanted = payloads.filter((pt) => nameOf[pt] === name);
+    if (!wanted.length) return sdp;
+    const rest = payloads.filter((pt) => wanted.indexOf(pt) < 0);
+    lines[videoLine] = head.concat(wanted, rest).join(' ');
+    return lines.join('\\r\\n');
+  }
+
+  /** H.264 这条路走不通：这一场剩下都用 VP8，避免反复重连 */
+  function dropH264() {
+    preferH264 = false;
+    codecSlowSamples = 0;
+  }
+
+  function renegotiateOnVp8() {
+    if (!sessionId || !stream) return;
+    // 新报价会先关掉旧连接，中间用 JPEG 顶住，手机收到报价后换 VP8 重连
+    void window.__requestOffer(sessionId, lastIceServers, lastLowLatency, attempt + 1)
+      .then(() => captureJpeg(true))
+      .catch(() => {});
+  }
+
+  /** H.264 谈成了却编码不出来，或掉到目标的一小半：换成 VP8 再谈一次 */
+  async function watchCodec() {
+    const sender = videoSender;
+    if (!preferH264 || !webrtcConnected || !videoShown || !sender) return;
+    let out = null;
+    const codecs = new Map();
+    try {
+      (await sender.getStats()).forEach((entry) => {
+        if (entry.type === 'outbound-rtp') out = entry;
+        if (entry.type === 'codec') codecs.set(entry.id, entry.mimeType || '');
+      });
+    } catch {}
+    if (sender !== videoSender || !out) return;
+    if (!/H264/i.test(codecs.get(out.codecId) || '')) return;
+    const frames = typeof out.framesEncoded === 'number' ? out.framesEncoded : null;
+    const at = Date.now();
+    const fps =
+      typeof out.framesPerSecond === 'number'
+        ? out.framesPerSecond
+        : frames === null || encodedFrames === null || at <= encodedAt
+          ? null
+          : ((frames - encodedFrames) * 1000) / (at - encodedAt);
+    encodedFrames = frames;
+    encodedAt = at;
+    // 链路不够交给降帧率处理；这里只在编码端明显跟不上时换编码
+    const congested = slowLink || (typeof out.targetBitrate === 'number' && out.targetBitrate < 1_500_000);
+    const floor = Math.max(5, frameRate() * 0.25);
+    codecSlowSamples = fps !== null && fps < floor && !congested ? codecSlowSamples + 1 : 0;
+    if (codecSlowSamples < 3) return;
+    dropH264();
+    renegotiateOnVp8();
   }
 
   function stopStream() {
@@ -481,6 +560,13 @@ function captureHtml(): string {
     confirmedSeq = 0;
     pictureSeq = 0;
     resetMotion();
+    preferH264 = true;
+    codecSlowSamples = 0;
+    encodedFrames = null;
+    encodedAt = 0;
+    connectedAt = 0;
+    lastIceServers = null;
+    lastLowLatency = false;
     latestFrame = null;
     useOptions(params);
     try {
@@ -638,6 +724,8 @@ function captureHtml(): string {
     if (!track) return { ok: false, error: 'no-video-track' };
     closePeer(false);
     attempt = number;
+    lastIceServers = iceServers;
+    lastLowLatency = lowLatency === true;
     try {
       const config = {
         iceServers: Array.isArray(iceServers) && iceServers.length > 0
@@ -674,6 +762,7 @@ function captureHtml(): string {
           clearDisconnectTimer();
           if (!webrtcConnected) {
             webrtcConnected = true;
+            connectedAt = Date.now();
             confirmTimer = setTimeout(() => { videoShown = true; }, ${VIDEO_CONFIRM_MS});
             pushSignal({ kind: 'webrtc-connected', sessionId: id });
           }
@@ -701,9 +790,13 @@ function captureHtml(): string {
       peer.onconnectionstatechange = handleState;
 
       const offer = await peer.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
-      await peer.setLocalDescription(offer);
+      // 把 H.264 挪到最前；它不在报价里（这个平台编不了）就完全按 Chromium 原本的顺序
+      const local = preferH264
+        ? { type: 'offer', sdp: moveCodecFirst(offer.sdp || '', 'H264') }
+        : offer;
+      await peer.setLocalDescription(local);
       if (pc !== peer || sessionId !== id) return { ok: false, error: 'aborted' };
-      const sdp = offer.sdp || '';
+      const sdp = local.sdp || '';
       pushSignal({
         kind: 'webrtc-offer',
         sessionId: id,
@@ -723,6 +816,8 @@ function captureHtml(): string {
       await pc.setRemoteDescription({ type: 'answer', sdp: withStartBitrate(sdp) });
       return { ok: true };
     } catch (err) {
+      // 手机不认这次报价（H.264 解不了 / 没有共同编码）：下一次直接用 VP8
+      dropH264();
       closePeer(true, 'answer-failed');
       return { ok: false, error: err && err.message ? err.message : String(err) };
     }
@@ -754,6 +849,8 @@ function captureHtml(): string {
 
   window.__downgrade = (id, reason) => {
     if (id !== sessionId) return;
+    // 刚接上就被手机退回来：多半是 H.264 这条走得不对，下一次用 VP8
+    if (preferH264 && webrtcConnected && Date.now() - connectedAt < 15000) dropH264();
     closePeer(true, reason || 'client-downgrade');
   };
 
