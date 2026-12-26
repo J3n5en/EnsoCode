@@ -36,6 +36,7 @@ vi.mock('electron', () => ({
 }));
 
 vi.mock('../services/computer/remoteScreen', () => ({ remoteScreenHost: host }));
+vi.mock('../services/computer/screenLock', () => ({ watchScreenLock: vi.fn() }));
 vi.mock('../services/renderers', () => ({ isMainRenderer: () => true }));
 vi.mock('./settings', () => ({ setRemoteScreenEnabledListener: vi.fn() }));
 

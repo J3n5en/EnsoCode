@@ -52,6 +52,7 @@ import {
   Hand,
   Keyboard,
   Loader2,
+  Lock,
   Maximize2,
   Minimize2,
   Monitor,
@@ -93,6 +94,7 @@ import {
 import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { ScreenToolbarHandle } from './ScreenToolbarHandle';
+import { connectFailureText, inputFailureText, isLinkFailure } from './screenFailure';
 import { createInputRejectionNotice } from './screenInputNotice';
 import { readScreenPeerStats, type ScreenVideoRoute } from './screenPeerStats';
 import { readScreenPref, writeScreenPref } from './screenPrefs';
@@ -238,6 +240,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const [phase, setPhase] = useState<ConnectionPhase>('connecting');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [hostLocked, setHostLocked] = useState(false);
   const [sources, setSources] = useState<RemoteScreenSourceList | null>(null);
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
   const activeSourceIdRef = useRef<string | null>(null);
@@ -476,13 +479,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const reportRejectedInput = useMemo(
     () =>
       createInputRejectionNotice((code) =>
-        addToast({
-          type: 'error',
-          title:
-            code === 'sensitive-target'
-              ? t("Password and system security windows can't be controlled remotely")
-              : t("That didn't reach the desktop. Please try again"),
-        })
+        addToast({ type: 'error', title: inputFailureText(t, code) })
       ),
     [t]
   );
@@ -497,8 +494,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         if (!res || res.ok) return true;
         console.warn('[remote-screen] input rejected:', command.kind, res.error);
         reportRejectedInput(command, res.code);
-      } catch {
-        if (sessionIdRef.current === sid) reportRejectedInput(command, undefined);
+      } catch (error) {
+        if (sessionIdRef.current === sid) {
+          reportRejectedInput(command, isLinkFailure(error) ? 'offline' : undefined);
+        }
       }
       return false;
     },
@@ -532,12 +531,17 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     async (text: string, paste: boolean): Promise<boolean> => {
       const sid = sessionIdRef.current;
       if (!sid || !api) return false;
-      const res = await api
-        .input(sid, { kind: 'clipboardPaste', text, paste })
-        .catch(() => ({ ok: false as const, error: 'IPC error' }));
-      return res.ok;
+      const command = { kind: 'clipboardPaste', text, paste } as const;
+      const res = await api.input(sid, command).catch((error: unknown) => ({
+        ok: false as const,
+        code: isLinkFailure(error) ? 'offline' : undefined,
+      }));
+      if (res.ok) return true;
+      // 面板自己会说粘贴失败；查得出原因时再补充
+      if (res.code && sessionIdRef.current === sid) reportRejectedInput(command, res.code);
+      return false;
     },
-    [api]
+    [api, reportRejectedInput]
   );
 
   const handleClipboardRead = useCallback(async (): Promise<RemoteScreenClipboardReadResult> => {
@@ -811,8 +815,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       }
       return { ok: true as const, list };
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      return { ok: false as const, unsupported: isMissingHandlerError(err), error: msg };
+      return { ok: false as const, unsupported: isMissingHandlerError(err), error: err };
     }
   }, [api]);
 
@@ -825,6 +828,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       }
       setPhase('connecting');
       setErrorMessage(null);
+      setHostLocked(false);
       setFreezeStatus('healthy');
       teardownPeer(false);
       setFittedWindowId(null);
@@ -853,7 +857,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setErrorMessage(
           listed.unsupported
             ? t('Remote screen control is only available on the desktop app.')
-            : (listed.error ?? t('Remote screen streaming is unavailable on this host.'))
+            : connectFailureText(t, isLinkFailure(listed.error) ? 'offline' : undefined)
         );
         return;
       }
@@ -862,8 +866,17 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setPhase('disabled');
         return;
       }
+      // 旧版电脑在 Windows、Linux 上也会报缺权限，那里没有这项权限可开
+      const denyCapture = () => {
+        if (list.platform === 'darwin') {
+          setPhase('permission-denied');
+          return;
+        }
+        setPhase('error');
+        setErrorMessage(t('Remote screen streaming is unavailable on this host.'));
+      };
       if (!list.permissionGranted) {
-        setPhase('permission-denied');
+        denyCapture();
         return;
       }
 
@@ -909,13 +922,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         }
         if (!res.ok) {
           if (res.code === 'disabled') setPhase('disabled');
-          else if (res.code === 'permission-denied') setPhase('permission-denied');
-          else if (res.code === 'unsupported') {
+          else if (res.code === 'permission-denied') denyCapture();
+          else {
+            console.warn('[remote-screen] could not start:', res.code, res.error);
             setPhase('error');
-            setErrorMessage(t('Remote screen control is only available on the desktop app.'));
-          } else {
-            setPhase('error');
-            setErrorMessage(res.error);
+            setErrorMessage(connectFailureText(t, res.code));
           }
           return;
         }
@@ -940,8 +951,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         requestWebRtcUpgrade(res.sessionId);
       } catch (err) {
         if (!mountedRef.current) return;
+        console.warn('[remote-screen] could not start:', err);
         setPhase('error');
-        setErrorMessage(err instanceof Error ? err.message : String(err));
+        setErrorMessage(connectFailureText(t, isLinkFailure(err) ? 'offline' : undefined));
       }
     },
     [api, planStreamSize, refreshSources, requestWebRtcUpgrade, t, teardownPeer]
@@ -1090,6 +1102,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         case 'source-changed':
           setActiveSourceId(ev.sourceId);
           setFrameSize({ width: ev.width, height: ev.height });
+          return;
+        case 'screen-lock':
+          setHostLocked(ev.locked);
           return;
         case 'webrtc-offer':
           void handleWebRtcOfferRef.current(ev.sessionId, ev.sdp);
@@ -2813,6 +2828,20 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             </div>
           )}
 
+          {/* 只说明状态，不挡触摸：用户可能正要远程解锁 */}
+          {!minimized && phase === 'live' && hostLocked && (
+            <div
+              data-enso="screen-locked-hint"
+              role="status"
+              className="pointer-events-none absolute inset-x-3 bottom-2 z-20 flex justify-center"
+            >
+              <span className="flex items-center gap-2 rounded-full border border-white/20 bg-neutral-950/90 px-3 py-1 text-white/90 text-xs shadow-lg">
+                <Lock className="h-3.5 w-3.5 shrink-0" />
+                {inputFailureText(t, 'screen-locked')}
+              </span>
+            </div>
+          )}
+
           {/* Freeze warning & manual refresh pill */}
           {!minimized && phase === 'live' && freezeStatus === 'frozen' && freezeNotify && (
             <div
@@ -2887,7 +2916,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   <p className="text-sm font-semibold">{t('Screen Recording permission needed')}</p>
                   <p className="max-w-xs text-xs text-white/70">
                     {t(
-                      'Grant Screen Recording permission to EnsoCode in System Settings on the desktop host.'
+                      'On the Mac, allow EnsoCode in System Settings → Privacy & Security → Screen Recording, then restart EnsoCode.'
                     )}
                   </p>
                   <button
