@@ -428,6 +428,62 @@ describe('SettingsSegmented', () => {
     pill = container.querySelector('[data-slot="segmented-indicator"]') as HTMLElement | null;
     expect(pill?.className).not.toContain('transition-[transform,width]');
   });
+
+  it('fullWidth 轨道不滚动、选项等分，指示器按亚像素矩形定位不越出轨道', async () => {
+    const options = [
+      { value: 'a', label: 'A' },
+      { value: 'b', label: 'B' },
+    ] as const;
+    function SegHarness() {
+      const [val, setVal] = React.useState<'a' | 'b'>('a');
+      return <SettingsSegmented fullWidth value={val} onValueChange={setVal} options={options} />;
+    }
+
+    await render(<SegHarness />);
+    const group = container.querySelector('[role="radiogroup"]') as HTMLElement;
+    const track = group.firstElementChild as HTMLElement;
+    expect(track.className).toContain('overflow-hidden');
+    expect(track.className).not.toContain('overflow-x-auto');
+    const radios = [...container.querySelectorAll('[role="radio"]')] as HTMLElement[];
+    for (const radio of radios) {
+      expect(radio.className).toContain('flex-1');
+      expect(radio.className).toContain('min-w-0');
+      expect(radio.className).not.toContain('shrink-0');
+    }
+
+    const rect = (left: number, width: number) => () =>
+      ({
+        left,
+        top: 0,
+        right: left + width,
+        bottom: 21,
+        width,
+        height: 21,
+        x: left,
+        y: 0,
+        toJSON: () => ({}),
+      }) as DOMRect;
+    Object.defineProperty(track, 'getBoundingClientRect', {
+      configurable: true,
+      value: rect(0, 291),
+    });
+    Object.defineProperty(radios[0], 'getBoundingClientRect', {
+      configurable: true,
+      value: rect(0, 144.5),
+    });
+    Object.defineProperty(radios[1], 'getBoundingClientRect', {
+      configurable: true,
+      value: rect(146.5, 144.5),
+    });
+    // 旧实现取整为 offsetLeft=147 / offsetWidth=145，指示器右缘 292 > 轨道 291
+    Object.defineProperty(radios[1], 'offsetLeft', { configurable: true, value: 147 });
+    Object.defineProperty(radios[1], 'offsetWidth', { configurable: true, value: 145 });
+
+    await act(async () => radios[1].click());
+    const pill = container.querySelector('[data-slot="segmented-indicator"]') as HTMLElement | null;
+    expect(pill?.style.width).toBe('144.5px');
+    expect(pill?.style.transform).toBe('translateX(146.5px)');
+  });
 });
 
 describe('SettingsEmptyState & SettingsSection', () => {
