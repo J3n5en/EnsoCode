@@ -94,6 +94,7 @@ import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { createInputRejectionNotice } from './screenInputNotice';
+import { type CursorPoint, createScreenMoveSender } from './screenMoveSender';
 import { readScreenPeerStats, type ScreenVideoRoute } from './screenPeerStats';
 import { NO_INSETS, type ScreenInsets, useScreenSafeArea } from './screenSafeArea';
 import { screenSourceLabel } from './screenSourceLabel';
@@ -135,7 +136,6 @@ const DOUBLE_TAP_MS = 280;
 const DRAG_THRESHOLD_PX = 10;
 /** 放大时两指很少同时落下；这段时间里先不把单指移动发给电脑，等等看有没有第二根手指 */
 const SECOND_FINGER_WAIT_MS = 100;
-const MOVE_THROTTLE_MS = 45;
 const SCROLL_THROTTLE_MS = 45;
 const WEBRTC_CONNECT_MS = 8_000;
 const WEBRTC_KEEPALIVE_MS = 30_000;
@@ -316,8 +316,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [longPressDragReady, setLongPressDragReady] = useState(false);
   const [installedApps, setInstalledApps] = useState<RemoteScreenAppEntry[]>([]);
   const [fittedWindowId, setFittedWindowId] = useState<string | null>(null);
-  const [cursor, setCursor] = useState<{ fx: number; fy: number }>({ fx: 0.5, fy: 0.5 });
-  const cursorRef = useRef<{ fx: number; fy: number }>({ fx: 0.5, fy: 0.5 });
+  const cursorRef = useRef<CursorPoint>({ fx: 0.5, fy: 0.5 });
+  const cursorDotRef = useRef<HTMLDivElement | null>(null);
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [keyboardMode, setKeyboardMode] = useState<ScreenKeyboardMode>(loadStoredKeyboardMode);
   const [switcherOpen, setSwitcherOpen] = useState(false);
@@ -412,10 +412,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     timer: ReturnType<typeof setTimeout> | null;
     /** 等第二根手指期间攒下的移动；null 表示不用等 */
     heldMoves: PointerSample[] | null;
+    /** 触控板模式等第二根手指时光标照走，只是先不告诉电脑；真是双指就退回这里 */
+    cursorBefore: CursorPoint | null;
     holdTimer: ReturnType<typeof setTimeout> | null;
   } | null>(null);
   const lastTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
-  const lastMoveSentRef = useRef(0);
   const lastWheelSentRef = useRef(0);
   const touchGestureRef = useRef(createTouchGestureController());
   const inertiaRafRef = useRef<number | null>(null);
@@ -520,7 +521,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [t]
   );
 
-  const sendInput = useCallback(
+  const sendNow = useCallback(
     async (command: RemoteScreenInputCommand): Promise<boolean> => {
       const sid = sessionIdRef.current;
       if (!sid || !api) return false;
@@ -536,6 +537,21 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       return false;
     },
     [api, reportRejectedInput]
+  );
+
+  const sendNowRef = useRef(sendNow);
+  sendNowRef.current = sendNow;
+  const [moveSender] = useState(() =>
+    createScreenMoveSender((point) => sendNowRef.current({ kind: 'move', ...point }))
+  );
+  useEffect(() => () => moveSender.cancel(), [moveSender]);
+
+  const sendInput = useCallback(
+    (command: RemoteScreenInputCommand): Promise<boolean> => {
+      moveSender.flush();
+      return sendNow(command);
+    },
+    [moveSender, sendNow]
   );
 
   const sendSpecialKey = useCallback(
@@ -565,12 +581,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     async (text: string, paste: boolean): Promise<boolean> => {
       const sid = sessionIdRef.current;
       if (!sid || !api) return false;
+      moveSender.flush();
       const res = await api
         .input(sid, { kind: 'clipboardPaste', text, paste })
         .catch(() => ({ ok: false as const, error: 'IPC error' }));
       return res.ok;
     },
-    [api]
+    [api, moveSender]
   );
 
   const handleClipboardRead = useCallback(async (): Promise<RemoteScreenClipboardReadResult> => {
@@ -1810,13 +1827,40 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     inertiaRafRef.current = requestAnimationFrame(step);
   }, [dispatchGestureEmissions]);
 
+  // 每次触摸移动都重渲染整个控屏界面会让光标晚一帧，所以直接改它的位置
+  const placeCursor = useCallback(() => {
+    const dot = cursorDotRef.current;
+    if (!dot) return;
+    const { x, y } = normalizedToTransformedPosition(
+      cursorRef.current.fx,
+      cursorRef.current.fy,
+      stageSize.width,
+      stageSize.height,
+      contentDims.width,
+      contentDims.height,
+      transform
+    );
+    dot.style.left = `${x}px`;
+    dot.style.top = `${y}px`;
+  }, [contentDims.height, contentDims.width, stageSize.height, stageSize.width, transform]);
+  useLayoutEffect(placeCursor);
+
+  const moveCursor = useCallback(
+    (point: CursorPoint) => {
+      cursorRef.current = point;
+      placeCursor();
+    },
+    [placeCursor]
+  );
+
   const clearPointerState = useCallback(() => {
     const cur = pointerDownRef.current;
+    if (cur?.cursorBefore) moveCursor(cur.cursorBefore);
     if (cur?.timer) clearTimeout(cur.timer);
     if (cur?.holdTimer) clearTimeout(cur.holdTimer);
     pointerDownRef.current = null;
     setLongPressDragReady(false);
-  }, []);
+  }, [moveCursor]);
 
   const isPictureOverflowing = useCallback(() => {
     const rect = stageRef.current?.getBoundingClientRect();
@@ -1930,13 +1974,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           fx: clamp01(cursorRef.current.fx + dx),
           fy: clamp01(cursorRef.current.fy + dy),
         };
-        cursorRef.current = next;
-        setCursor(next);
-        const now = Date.now();
-        if (now - lastMoveSentRef.current >= MOVE_THROTTLE_MS) {
-          lastMoveSentRef.current = now;
-          sendInput({ kind: 'move', fx: next.fx, fy: next.fy });
-        }
+        moveCursor(next);
+        if (!cur.cursorBefore) moveSender.push(next);
       } else {
         const mapped = mapPointer(x, y);
         cur.lastX = x;
@@ -1954,7 +1993,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       dispatchGestureEmissions,
       isPictureOverflowing,
       mapPointer,
-      sendInput,
+      moveCursor,
+      moveSender,
       trackpadMode,
     ]
   );
@@ -1966,8 +2006,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (cur.holdTimer) clearTimeout(cur.holdTimer);
       cur.holdTimer = null;
       for (const sample of held ?? []) applySinglePointerMove(cur, sample);
+      const cursorHeld = cur.cursorBefore !== null;
+      cur.cursorBefore = null;
+      if (cursorHeld && cur.moved) moveSender.push(cursorRef.current);
     },
-    [applySinglePointerMove]
+    [applySinglePointerMove, moveSender]
   );
 
   const handleStagePointerDown = useCallback(
@@ -2063,7 +2106,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         longPressed: false,
         points: [{ fx: startFx, fy: startFy }],
         timer,
-        heldMoves: hold ? [] : null,
+        heldMoves: hold && !trackpadMode ? [] : null,
+        cursorBefore: hold && trackpadMode ? cursorRef.current : null,
         holdTimer: hold ? setTimeout(() => releaseHeldMoves(press), SECOND_FINGER_WAIT_MS) : null,
       };
       pointerDownRef.current = press;
@@ -2162,7 +2206,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
       if (cur.moved) {
         if (trackpadMode) {
-          sendInput({ kind: 'move', fx: cursorRef.current.fx, fy: cursorRef.current.fy });
+          moveSender.flush();
         } else {
           const mapped = mapPointer(ev.clientX, ev.clientY);
           const pts =
@@ -2220,6 +2264,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       liftFinger,
       mapPointer,
       modifiers,
+      moveSender,
       releaseHeldMoves,
       sendInput,
       showRipple,
@@ -2304,13 +2349,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       drag.lastSentAt = now;
       sendInput({
         kind: 'scroll',
-        fx: cursor.fx,
-        fy: cursor.fy,
+        ...cursorRef.current,
         dx: 0,
         dy: Math.round(deltaY * 3),
       });
     },
-    [cursor.fx, cursor.fy, sendInput]
+    [sendInput]
   );
 
   const handleScrollPointerUp = useCallback((ev: ReactPointerEvent<HTMLDivElement>) => {
@@ -2350,28 +2394,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           }
         : undefined,
     [minimized, renderedRect.height, renderedRect.left, renderedRect.top, renderedRect.width]
-  );
-
-  const cursorPos = useMemo(
-    () =>
-      normalizedToTransformedPosition(
-        cursor.fx,
-        cursor.fy,
-        stageSize.width,
-        stageSize.height,
-        contentDims.width,
-        contentDims.height,
-        transform
-      ),
-    [
-      contentDims.height,
-      contentDims.width,
-      cursor.fx,
-      cursor.fy,
-      stageSize.height,
-      stageSize.width,
-      transform,
-    ]
   );
 
   const ripplePos = useMemo(
@@ -2767,9 +2789,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           {/* Trackpad virtual cursor */}
           {!minimized && trackpadMode && phase === 'live' && (
             <div
+              ref={cursorDotRef}
               data-enso="screen-virtual-cursor"
               className="pointer-events-none absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-sky-500/80 shadow"
-              style={{ left: cursorPos.x, top: cursorPos.y }}
             />
           )}
 

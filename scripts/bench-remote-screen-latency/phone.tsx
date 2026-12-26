@@ -1,0 +1,198 @@
+// bench-remote-screen-latency.mjs 的手机端：挂真实 ScreenLiveView，记下圆点、发出的移动和视频里的光标各在什么时候出现。
+import {
+  createBrowserDirectPeerFactory,
+  createFrameReplay,
+  DirectLink,
+  type DirectSignal,
+} from '@enso/pair';
+import type { RemoteScreenInputCommand } from '@shared/computer/remoteScreen';
+import { createRoot } from 'react-dom/client';
+import { ScreenLiveView } from '@/components/remoteScreen/ScreenLiveView';
+
+type Ipc = {
+  send(channel: string, value: unknown): void;
+  invoke(channel: string, ...args: unknown[]): Promise<unknown>;
+  on(channel: string, listener: (event: unknown, value: never) => void): void;
+};
+const { ipcRenderer } = (
+  window as unknown as { require(name: string): { ipcRenderer: Ipc } }
+).require('electron');
+
+const fps = Number(new URLSearchParams(location.search).get('fps'));
+localStorage.setItem(
+  'enso-remote-screen-quality',
+  JSON.stringify({ maxWidth: 3840, maxHeight: 2160, fps, quality: 82 })
+);
+const wall = (t = performance.now()) => performance.timeOrigin + t;
+
+let peer: RTCPeerConnection | null = null;
+const RealPeer = window.RTCPeerConnection;
+const linkPeers = createBrowserDirectPeerFactory();
+
+// ---------- 直连通道：与 PairClient 同样的发送队列、防重放与封帧 ----------
+
+const key = new Uint8Array(32).fill(7);
+const replay = createFrameReplay();
+const waiting = new Map<number, (data: unknown) => void>();
+let sendQueue = Promise.resolve();
+let receiveQueue = Promise.resolve();
+let rpcId = 0;
+let direct = false;
+const link = new DirectLink({
+  role: 'guest',
+  factory: linkPeers,
+  sendSignal: (signal) => ipcRenderer.send('pair', signal),
+  onFrame: (frame) => {
+    receiveQueue = receiveQueue.then(async () => {
+      const message = (await replay.open(key, frame)) as { id: number; data: unknown } | undefined;
+      if (!message) return;
+      waiting.get(message.id)?.(message.data);
+      waiting.delete(message.id);
+    });
+  },
+  onTransportChange: (transport) => {
+    direct = transport === 'direct';
+  },
+  onResync: () => {},
+});
+ipcRenderer.on('pair', (_event, signal: DirectSignal) => link.handleSignal(signal));
+
+const sends: Array<{ t: number; fx: number }> = [];
+const call =
+  (name: string) =>
+  (...args: unknown[]) =>
+    ipcRenderer.invoke('screen', name, args);
+const api = {
+  ...Object.fromEntries(
+    ['listSources', 'start', 'stop', 'updateOptions', 'nudge', 'ack', 'signal'].map((name) => [
+      name,
+      call(name),
+    ])
+  ),
+  listApps: async () => ({ ok: true, apps: [] }),
+  input: (sessionId: string, command: RemoteScreenInputCommand) =>
+    new Promise((resolve) => {
+      if (command.kind === 'move') sends.push({ t: wall(), fx: command.fx });
+      rpcId += 1;
+      const id = rpcId;
+      waiting.set(id, resolve);
+      sendQueue = sendQueue.then(async () => {
+        const frame = await replay.seal(key, {
+          type: 'rpc-invoke',
+          cid: 'bench',
+          id,
+          ch: 'remote-screen:input',
+          args: [sessionId, command],
+        });
+        if (!link.send(frame)) throw new Error('direct link refused a frame');
+      });
+    }),
+  onFrame: (cb: (frame: never) => void) => {
+    ipcRenderer.on('screen-frame', (_event, frame) => cb(frame));
+    return () => undefined;
+  },
+  onEvent: (cb: (event: never) => void) => {
+    ipcRenderer.on('screen-event', (_event, event) => cb(event));
+    return () => undefined;
+  },
+};
+(window as unknown as { electronAPI: unknown }).electronAPI = { remoteScreen: api };
+window.RTCPeerConnection = function Peer(config: RTCConfiguration) {
+  peer = new RealPeer({ ...config, iceServers: [] });
+  return peer;
+} as unknown as typeof RTCPeerConnection;
+
+// ---------- 记录 ----------
+
+const q = <T extends Element>(name: string) => document.querySelector<T>(`[data-enso="${name}"]`);
+const until = async (ready: () => unknown, what: string) => {
+  const end = Date.now() + 15_000;
+  while (!ready()) {
+    if (Date.now() > end) throw new Error(`timeout: ${what}`);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+};
+const dots: Array<{ event: number; painted: number; fx: number }> = [];
+const frames: Array<{ id: number; received: number; composed: number; shown: number }> = [];
+
+function watchFrames(video: HTMLVideoElement) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 12;
+  canvas.height = 1;
+  const g = canvas.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D;
+  const read = (_now: number, meta: VideoFrameCallbackMetadata & { receiveTime?: number }) => {
+    const k = video.videoWidth / 1512;
+    g.drawImage(video, 0, 12 * k, 576 * k, 24 * k, 0, 0, 12, 1);
+    const d = g.getImageData(0, 0, 12, 1).data;
+    let id = 0;
+    let ones = 0;
+    for (let i = 0; i < 11; i += 1) {
+      if (d[i * 4] > 127) {
+        id |= 1 << i;
+        ones += 1;
+      }
+    }
+    if (d[44] > 127 === (ones % 2 === 0)) {
+      frames.push({
+        id,
+        received: wall(meta.receiveTime),
+        composed: wall(meta.presentationTime),
+        shown: wall(meta.expectedDisplayTime),
+      });
+    }
+    video.requestVideoFrameCallback(read);
+  };
+  video.requestVideoFrameCallback(read);
+}
+
+function watchDot() {
+  const surface = q<HTMLElement>('screen-surface') as HTMLElement;
+  const read = () => {
+    const dot = q('screen-virtual-cursor')?.getBoundingClientRect();
+    const picture = q('screen-video-layer')?.getBoundingClientRect();
+    if (!dot || !picture) return null;
+    return (dot.left + dot.width / 2 - picture.left) / picture.width;
+  };
+  let last = read();
+  surface.addEventListener('pointermove', (ev) => {
+    const event = wall(ev.timeStamp);
+    // 圆点在这个事件之后的下一帧里画出来
+    requestAnimationFrame((at) => {
+      const fx = read();
+      if (fx === null || fx === last) return;
+      last = fx;
+      dots.push({ event, painted: wall(at), fx });
+    });
+  });
+}
+
+const bench = {
+  async start() {
+    link.hostInfo({ capabilities: ['direct-v1'], iceServers: [] });
+    link.peerOnline(true);
+    await until(() => direct, 'direct link');
+    await until(() => q('remote-screen-live')?.getAttribute('data-mode') === 'webrtc', 'video');
+    q<HTMLButtonElement>('screen-trackpad-toggle')?.click();
+    await until(() => q('screen-virtual-cursor'), 'cursor');
+    watchFrames(q<HTMLVideoElement>('screen-video-layer') as HTMLVideoElement);
+    watchDot();
+  },
+  async stats() {
+    const out: Record<string, number> = {};
+    (await peer?.getStats())?.forEach((e) => {
+      if (e.type !== 'inbound-rtp') return;
+      out.jitter = e.jitterBufferDelay;
+      out.jitterMin = e.jitterBufferMinimumDelay;
+      out.emitted = e.jitterBufferEmittedCount;
+      out.decode = e.totalDecodeTime;
+      out.decoded = e.framesDecoded;
+    });
+    return out;
+  },
+  log: () => ({ dots, frames, sends }),
+};
+(window as unknown as { bench: typeof bench }).bench = bench;
+
+createRoot(document.getElementById('root') as HTMLElement).render(
+  <ScreenLiveView minimized={false} onMinimize={() => {}} onExpand={() => {}} onClose={() => {}} />
+);
