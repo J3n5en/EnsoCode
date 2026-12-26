@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { CDP_ALLOWED_SUMMARY } from '@shared/browser/cdpPolicy';
 import { assertAllowedUrl, isLoopbackHost } from '@shared/browser/urlPolicy';
 import type { ChildSessionIdentity } from '@shared/builtinAgents';
 import type { BrowserOp, SessionIdentity } from '@shared/types/agent';
@@ -397,7 +398,8 @@ export function createBrowserTools(invoker: BrowserInvoker): ToolDefinition[] {
       'browser_cdp',
       'Browser CDP',
       'Send an allowed Chrome DevTools Protocol command for debugging. ' +
-        'Allowed: Runtime.*, DOM.*, CSS.*, Profiler.*, Performance.*, Log.*, Network.enable, Page.captureScreenshot, Page.addScriptToEvaluateOnNewDocument. ' +
+        `Allowed: ${CDP_ALLOWED_SUMMARY}. ` +
+        'Call Page.enable before Page.addScriptToEvaluateOnNewDocument, otherwise the script never runs. ' +
         'Cookies, Input.*, Browser.*, Target.*, Storage.*, navigation, and downloads are denied — use browser_click/type/fill/scroll, browser_navigate, and browser_reload instead. ' +
         'browser_cdp does not create a tab: call browser_navigate with an http(s) URL first and wait for dom-ready.',
       schema(

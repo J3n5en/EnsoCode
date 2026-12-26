@@ -1,13 +1,13 @@
 /** 内嵌浏览器允许导航的协议：默认只放 http(s)。file 仅在给定 fileRoot 且路径落在其内时放行。 */
 const ALLOWED_PROTOCOLS = new Set(['http:', 'https:']);
-const NAVIGATION_HINT =
-  'Use browser_tabs action:new to open a blank tab, then browser_navigate to an http:// or https:// URL; a fresh tab is not CDP-ready until its first load reaches dom-ready.';
 // `localhost:3000` 会被 URL 当成 scheme=localhost；只有 `xx://` 或已知的无斜杠协议才算带 scheme
 const HAS_SCHEME = /^(?:[a-z][a-z0-9+.-]*:\/\/|(?:javascript|data|blob|mailto|about):)/i;
 
 export interface AssertAllowedUrlOptions {
   /** 本地工作区根。传入后允许该根之内的 file:// */
   fileRoot?: string;
+  /** 协议被拒时附在文案末尾；默认文案会原样显示在面板地址栏，工具名只能由模型入口补上 */
+  hint?: string;
 }
 
 function posixNorm(p: string): string {
@@ -59,17 +59,18 @@ export function assertAllowedUrl(raw: string, opts?: AssertAllowedUrlOptions): U
   if (url.username || url.password) {
     throw new Error('URLs with embedded credentials are not allowed.');
   }
+  const hint = opts?.hint ? ` ${opts.hint}` : '';
   if (url.protocol === 'file:') {
     if (!opts?.fileRoot || !isFileInsideRoot(url, opts.fileRoot)) {
       throw new Error(
-        `Security restriction: file: URLs are not allowed. Only http:// and https:// can be opened. ${NAVIGATION_HINT}`
+        `Security restriction: file: URLs are not allowed. Only http:// and https:// can be opened.${hint}`
       );
     }
     return url;
   }
   if (!ALLOWED_PROTOCOLS.has(url.protocol)) {
     throw new Error(
-      `Security restriction: ${url.protocol} URLs are not allowed. Only http:// and https:// can be opened. ${NAVIGATION_HINT}`
+      `Security restriction: ${url.protocol} URLs are not allowed. Only http:// and https:// can be opened.${hint}`
     );
   }
   if (!url.hostname) throw new Error(`Invalid URL: ${trimmed}`);

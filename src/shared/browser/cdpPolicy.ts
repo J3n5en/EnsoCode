@@ -2,9 +2,21 @@ const ALLOWED_PREFIXES = ['Runtime.', 'DOM.', 'CSS.', 'Profiler.', 'Performance.
 
 const ALLOWED_EXACT = new Set([
   'Network.enable',
+  // addScriptToEvaluateOnNewDocument 只有先 Page.enable 才会真的执行
+  'Page.enable',
   'Page.captureScreenshot',
   'Page.addScriptToEvaluateOnNewDocument',
+  'Emulation.setDeviceMetricsOverride',
+  'Emulation.clearDeviceMetricsOverride',
+  'Emulation.setEmulatedMedia',
+  'Emulation.setCPUThrottlingRate',
 ]);
+
+/** 工具描述和拒绝文案共用，给模型看 */
+export const CDP_ALLOWED_SUMMARY = [
+  ...ALLOWED_PREFIXES.map((prefix) => `${prefix}*`),
+  ...ALLOWED_EXACT,
+].join(', ');
 
 const DENY_PREFIX = [
   'Input.',
@@ -44,7 +56,7 @@ function isNetworkCookieMethod(name: string): boolean {
 }
 
 /**
- * 显式白名单：只放行调试域和少数 Page/Network 方法，
+ * 显式白名单：只放行调试域和少数 Page/Network/Emulation 方法，
  * 不给点击/Cookie/导航/标签管理；未列出的方法默认拒绝。
  */
 export function assertAllowedCdpMethod(method: string): void {
@@ -66,7 +78,7 @@ export function assertAllowedCdpMethod(method: string): void {
     ALLOWED_EXACT.has(name) || ALLOWED_PREFIXES.some((prefix) => name.startsWith(prefix));
   if (!allowed) {
     throw new Error(
-      `CDP method ${name} is not allowed (not in the allowlist). Allowed: Runtime.*, DOM.*, CSS.*, Profiler.*, Performance.*, Log.*, Network.enable, Page.captureScreenshot, Page.addScriptToEvaluateOnNewDocument.`
+      `CDP method ${name} is not allowed (not in the allowlist). Allowed: ${CDP_ALLOWED_SUMMARY}.`
     );
   }
 }
