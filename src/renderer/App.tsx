@@ -286,9 +286,22 @@ export default function App() {
   }, []);
   // macOS 透明窗口的点击形状按已绘制内容缓存，侧栏折叠动画让顶栏按钮换位后
   // 命中区可能停在旧位置，按钮点上去没反应；动画结束后重算一次。
+  const dragRegionTimers = useRef(new Set<number>());
   const refreshDragRegions = useCallback(() => {
     if (window.electronAPI.env.platform !== 'darwin') return;
-    window.setTimeout(() => window.electronAPI.window.refreshDragRegions(), 400);
+    const timers = dragRegionTimers.current;
+    const timer = window.setTimeout(() => {
+      timers.delete(timer);
+      void window.electronAPI.window.refreshDragRegions();
+    }, 400);
+    timers.add(timer);
+  }, []);
+  useEffect(() => {
+    const timers = dragRegionTimers.current;
+    return () => {
+      for (const timer of timers) window.clearTimeout(timer);
+      timers.clear();
+    };
   }, []);
   const toggleSidebar = useCallback(() => {
     toggleSidebarView();
