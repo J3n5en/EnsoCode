@@ -127,7 +127,15 @@ async function connect() {
     stop: () => {},
     dispose: () => {},
   };
+  /** 锁屏服务收到的按键 */
+  const lockKeys: unknown[] = [];
   const controller = new RemoteScreenController({
+    isLockViewEnabled: () => true,
+    isLockInputEnabled: () => true,
+    pressLockKey: async (command, stillLocked) => {
+      if (stillLocked()) lockKeys.push(command);
+      return { sent: stillLocked() };
+    },
     isEnabled: () => true,
     getBackend: () => backend,
     acquireForegroundLease: async (owner) => void leases.add(owner),
@@ -157,7 +165,7 @@ async function connect() {
     if (!command) throw new Error(`The computer does not understand ${kind}`);
     return controller.input(7, sessionId, command);
   };
-  return { controller, sessionId, send, open, leases, events };
+  return { controller, sessionId, send, open, leases, events, lockKeys };
 }
 
 const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms);
@@ -301,6 +309,28 @@ describe('never leaving the button held', () => {
     const count = os.mouse.length;
     await pass(5_000);
     expect(os.mouse).toHaveLength(count);
+  });
+
+  it('still types the password through the lock service while the release is waiting', async () => {
+    const pc = await holding();
+    os.blocked = true;
+    pc.controller.onScreenLockChanged(true);
+    await pass(2_000);
+    const password = [
+      { kind: 'text', text: 'a' },
+      { kind: 'key', key: 'Enter' },
+    ] as const;
+    for (const key of password) {
+      expect(await pc.controller.lockInput(7, pc.sessionId, key)).toMatchObject({ ok: true });
+      await pass(700);
+    }
+    expect(pc.lockKeys).toEqual(password);
+    // 锁屏期间送来的拖动作废，解锁后也不补发
+    expect(await pc.send('dragStart', 600, 600)).toMatchObject({ code: 'screen-locked' });
+    os.blocked = false;
+    pc.controller.onScreenLockChanged(false);
+    await pass(2_000);
+    expect(os.mouse.at(-1)).toMatchObject({ what: 'up', x: 300, y: 500 });
   });
 
   it('never stays pressed for someone who leaves while the press is being checked', async () => {
