@@ -1887,17 +1887,18 @@ describe('RemoteScreenController', () => {
     const h = makeHarness({ windowFitManager: manager });
     const started = await h.controller.start(1, DEFAULT_START, h.sink);
     if (!started.ok) throw new Error(started.error);
-    const fit = (aspectHeight: number) =>
+    // biome 的 noFocusedTests 会把 fit(…) 当成 f(it(…))，所以改名
+    const fitHeight = (aspectHeight: number) =>
       h.controller.fitWindow(1, started.sessionId, { ...FIT_101, aspectHeight });
 
-    const first = await fit(16);
-    const second = await fit(20);
+    const first = await fitHeight(16);
+    const second = await fitHeight(20);
     if (!first.ok || !second.ok) throw new Error('fit failed');
     expect(second.width).toBeLessThan(first.width);
     expect(chords).toEqual([['cmd', '=']]);
 
     setBounds.mockRejectedValueOnce(new WindowBoundsError('fullscreen'));
-    expect(await fit(18)).toMatchObject({ ok: false, reason: 'fullscreen' });
+    expect(await fitHeight(18)).toMatchObject({ ok: false, reason: 'fullscreen' });
     setBounds.mockRejectedValueOnce(new WindowBoundsError('unresponsive'));
     expect(await h.controller.restoreWindows(1, started.sessionId)).toMatchObject({
       ok: false,

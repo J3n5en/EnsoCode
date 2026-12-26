@@ -10,6 +10,7 @@ export const SCREEN_PREFS = [
   'display',
   'toolbars',
   'toolbar-handle',
+  'pip-position',
   'keyboard',
   'pinned-apps',
 ] as const;
