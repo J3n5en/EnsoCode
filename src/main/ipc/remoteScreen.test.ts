@@ -17,9 +17,12 @@ const host = vi.hoisted(() => ({
   updateOptions: vi.fn(),
   ack: vi.fn(),
   input: vi.fn(),
+  lockInput: vi.fn(async () => ({ ok: true as const, attemptsRemaining: 2 })),
   signal: vi.fn(),
   tappedInput: vi.fn(async () => ({ editable: true })),
   onEnabledChanged: vi.fn(),
+  onLockViewEnabledChanged: vi.fn(),
+  onLockInputEnabledChanged: vi.fn(),
   dispose: vi.fn(),
   listSources: vi.fn(),
 }));
@@ -40,7 +43,14 @@ vi.mock('electron', () => ({
 vi.mock('../services/computer/remoteScreen', () => ({ remoteScreenHost: host }));
 vi.mock('../services/computer/screenLock', () => ({ watchScreenLock: vi.fn() }));
 vi.mock('../services/renderers', () => ({ isMainRenderer: () => true }));
-vi.mock('./settings', () => ({ setRemoteScreenEnabledListener: vi.fn() }));
+vi.mock('../services/remoteRenderer/senders', () => ({
+  remoteSenderById: (id: number) => (id === 77 ? { id } : undefined),
+}));
+vi.mock('./settings', () => ({
+  setRemoteScreenEnabledListener: vi.fn(),
+  setRemoteScreenLockViewListener: vi.fn(),
+  setRemoteScreenLockInputListener: vi.fn(),
+}));
 
 import { registerRemoteScreenHandlers } from './remoteScreen';
 
@@ -102,5 +112,25 @@ describe('remote screen phone link', () => {
     expect(await ask('s')).toEqual({ editable: true });
     expect(host.tappedInput).toHaveBeenLastCalledWith(7, 's');
     expect(await ask(undefined)).toEqual({ editable: false });
+  });
+
+  it('only accepts lock screen keys from a paired remote viewer, never from the local desktop or a broken command', async () => {
+    const lockInput = (senderId: number, command: unknown) =>
+      handlers.get(IPC_CHANNELS.REMOTE_SCREEN_LOCK_INPUT)?.(
+        { sender: new Sender(senderId) },
+        's',
+        command
+      );
+    expect(await lockInput(42, { kind: 'text', text: 'a' })).toMatchObject({ ok: false });
+    expect(host.lockInput).not.toHaveBeenCalled();
+
+    expect(await lockInput(77, { kind: 'text', text: 'ab' })).toMatchObject({ ok: false });
+    expect(host.lockInput).not.toHaveBeenCalled();
+
+    expect(await lockInput(77, { kind: 'text', text: 'a' })).toMatchObject({
+      ok: true,
+      attemptsRemaining: 2,
+    });
+    expect(host.lockInput).toHaveBeenCalledWith(77, 's', { kind: 'text', text: 'a' });
   });
 });

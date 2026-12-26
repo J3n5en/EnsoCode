@@ -898,3 +898,113 @@ describe('remote screen gate', () => {
     expect(seen).toEqual([true, false, true, false]);
   });
 });
+
+describe('remote screen lock screen switches', () => {
+  it('defaults off, only lets this computer turn them on, and input requires picture', async () => {
+    const settings = await import('./settings');
+    settings.registerSettingsHandlers();
+    expect(settings.readSettingsState().remoteScreenLockView).toBeUndefined();
+    expect(settings.readSettingsState().remoteScreenLockInput).toBeUndefined();
+
+    expect(settings.patchSettingsState('remoteScreenLockView', true).ok).toBe(true);
+    expect(settings.readSettingsState().remoteScreenLockView).toBe(true);
+    expect(settings.patchSettingsState('remoteScreenLockInput', true).ok).toBe(true);
+    expect(settings.readSettingsState().remoteScreenLockInput).toBe(true);
+
+    expect(settings.patchSettingsState('remoteScreenLockView', false).ok).toBe(true);
+    expect(settings.readSettingsState().remoteScreenLockView).toBe(false);
+    expect(settings.readSettingsState().remoteScreenLockInput).toBe(false);
+
+    expect(settings.patchSettingsState('remoteScreenLockInput', true).ok).toBe(false);
+    expect(settings.readSettingsState().remoteScreenLockInput).toBe(false);
+
+    expect(settings.patchSettingsState('remoteScreenLockView', true).ok).toBe(true);
+    expect(settings.patchSettingsState('remoteScreenLockInput', true).ok).toBe(true);
+  });
+
+  it('ignores remote attempts to change either lock switch, through whole-store or per-key writes', async () => {
+    const settings = await import('./settings');
+    settings.registerSettingsHandlers();
+    settings.patchSettingsState('remoteScreenEnabled', true);
+    settings.patchSettingsState('remoteScreenLockView', false);
+    settings.patchSettingsState('remoteScreenLockInput', false);
+    const senders = await import('../services/remoteRenderer/senders');
+    const sender = new senders.RemoteSender('pair-lock', 'cid-lock', 'main', () => {});
+    senders.addRemoteSender(sender);
+    const write = mocks.handlers.get(IPC_CHANNELS.SETTINGS_WRITE);
+    const writeKey = mocks.handlers.get(IPC_CHANNELS.SETTINGS_WRITE_KEY);
+    const current = settings.readSettings() ?? {};
+    const store = current['enso-settings'] as { state?: Record<string, unknown> };
+    try {
+      await write?.(
+        { sender },
+        {
+          ...current,
+          'enso-settings': {
+            ...store,
+            state: {
+              ...store?.state,
+              remoteScreenLockView: true,
+              remoteScreenLockInput: true,
+            },
+          },
+        }
+      );
+      expect(settings.readSettingsState().remoteScreenLockView).toBe(false);
+      expect(settings.readSettingsState().remoteScreenLockInput).toBe(false);
+
+      await writeKey?.(
+        { sender },
+        'enso-settings',
+        {
+          ...store,
+          state: { ...store?.state, remoteScreenLockView: true, remoteScreenLockInput: true },
+        },
+        0
+      );
+      expect(settings.readSettingsState().remoteScreenLockView).toBe(false);
+      expect(settings.readSettingsState().remoteScreenLockInput).toBe(false);
+
+      expect(settings.patchSettingsState('remoteScreenLockView', true).ok).toBe(true);
+      expect(settings.patchSettingsState('remoteScreenLockInput', true).ok).toBe(true);
+      const enabledStore = settings.readSettings()?.['enso-settings'] as {
+        state?: Record<string, unknown>;
+      };
+      await write?.(
+        { sender },
+        {
+          ...current,
+          'enso-settings': {
+            ...enabledStore,
+            state: {
+              ...enabledStore.state,
+              remoteScreenLockView: false,
+              remoteScreenLockInput: false,
+            },
+          },
+        }
+      );
+      expect(settings.readSettingsState().remoteScreenLockView).toBe(true);
+      expect(settings.readSettingsState().remoteScreenLockInput).toBe(true);
+    } finally {
+      sender.destroy();
+    }
+  });
+
+  it('does not turn on either lock switch when settings.json is edited and reloaded', async () => {
+    const settings = await import('./settings');
+    settings.patchSettingsState('remoteScreenLockView', false);
+    settings.patchSettingsState('remoteScreenLockInput', false);
+    settings.flushSettings();
+    const file = path.join(userData, 'settings.json');
+    const disk = JSON.parse(readFileSync(file, 'utf8')) as {
+      'enso-settings': { state: Record<string, unknown> };
+    };
+    disk['enso-settings'].state.remoteScreenLockView = true;
+    disk['enso-settings'].state.remoteScreenLockInput = true;
+    writeFileSync(file, JSON.stringify(disk));
+    expect(settings.reloadSettingsFromDisk()).toBe(true);
+    expect(settings.readSettingsState().remoteScreenLockView).toBe(false);
+    expect(settings.readSettingsState().remoteScreenLockInput).toBe(false);
+  });
+});

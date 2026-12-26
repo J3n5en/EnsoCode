@@ -291,6 +291,11 @@ function registerRemoteScreenUnavailableHandlers(): void {
     error: unsupported,
   }));
   ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_TAPPED_INPUT, () => ({ editable: false }));
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_LOCK_INPUT, () => ({
+    ok: false as const,
+    code: 'disabled' as const,
+    error: unsupported,
+  }));
   ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, () => ({
     ok: false as const,
     error: unsupported,

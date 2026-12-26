@@ -232,6 +232,8 @@ const initialState = {
   computerPreview: true,
   computerAllowAllApps: false,
   remoteScreenEnabled: false,
+  remoteScreenLockView: false,
+  remoteScreenLockInput: false,
   openLinksInBuiltinBrowser: true,
   protectedActionsInCode: false,
   dcgEnabled: false,
@@ -504,6 +506,15 @@ export const useSettingsStore = create<SettingsState>()(
       setComputerPreview: (computerPreview) => set({ computerPreview }),
       setComputerAllowAllApps: (computerAllowAllApps) => set({ computerAllowAllApps }),
       setRemoteScreenEnabled: (remoteScreenEnabled) => set({ remoteScreenEnabled }),
+      setRemoteScreenLockView: (remoteScreenLockView) =>
+        set(() => ({
+          remoteScreenLockView,
+          ...(remoteScreenLockView ? {} : { remoteScreenLockInput: false }),
+        })),
+      setRemoteScreenLockInput: (remoteScreenLockInput) =>
+        set((state) =>
+          state.remoteScreenLockView || !remoteScreenLockInput ? { remoteScreenLockInput } : {}
+        ),
       setOpenLinksInBuiltinBrowser: (openLinksInBuiltinBrowser) =>
         set({ openLinksInBuiltinBrowser }),
       setProtectedActionsInCode: (protectedActionsInCode) => set({ protectedActionsInCode }),

@@ -111,6 +111,7 @@ const MAX_RECENT_SENDS = 200;
 const LIVE_INPUT_CHANNELS: ReadonlySet<string> = new Set([
   IPC_CHANNELS.BROWSER_LIVE_INPUT,
   IPC_CHANNELS.REMOTE_SCREEN_INPUT,
+  IPC_CHANNELS.REMOTE_SCREEN_LOCK_INPUT,
 ]);
 const WATCH_MS = 2_000;
 /** 连续多少轮 rehello-watch 后仍无回包的挂死请求直接超时收口，避免每 60s 无限空转 */

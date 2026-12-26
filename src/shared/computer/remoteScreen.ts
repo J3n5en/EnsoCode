@@ -35,6 +35,10 @@ export const REMOTE_SCREEN_LIMITS = {
   maxIceServers: 8,
 } as const;
 
+/** 锁屏密码每轮最多先给几次提交；之后每次提交都要等冷却，计数只在电脑真正解锁时清零 */
+export const REMOTE_SCREEN_LOCK_INPUT_MAX_ATTEMPTS = 3;
+export const REMOTE_SCREEN_LOCK_INPUT_COOLDOWN_MS = 5 * 60_000;
+
 export interface RemoteScreenQualityOptions {
   maxWidth: number;
   maxHeight: number;
@@ -285,6 +289,25 @@ export type RemoteScreenInputResult =
 export interface RemoteScreenTappedInput {
   editable: boolean;
 }
+export type RemoteScreenLockInputErrorCode =
+  | 'disabled'
+  | 'lock-input-limited'
+  /** 没发出去就作废，不重发 */
+  | 'lock-input-dropped';
+
+export type RemoteScreenLockInputResult =
+  | {
+      ok: true;
+      attemptsRemaining: number;
+      retryAfterMs?: number;
+    }
+  | {
+      ok: false;
+      error: string;
+      code?: RemoteScreenLockInputErrorCode;
+      attemptsRemaining?: number;
+      retryAfterMs?: number;
+    };
 
 export interface RemoteScreenVirtualDisplayEnsureOptions {
   viewportWidth: number;
@@ -355,6 +378,20 @@ export type RemoteScreenEvent =
       kind: 'screen-lock';
       sessionId: string;
       locked: boolean;
+    }
+  | {
+      /** 锁屏期间的 JPEG 预览；active=false 后手机回到锁屏提示，锁屏帧走现有 frame 通道 */
+      kind: 'screen-lock-preview';
+      sessionId: string;
+      active: boolean;
+    }
+  | {
+      /** 锁屏期间的密码输入是否可用，以及主进程记着的剩余次数/冷却 */
+      kind: 'screen-lock-input';
+      sessionId: string;
+      enabled: boolean;
+      attemptsRemaining: number;
+      retryAfterMs?: number;
     }
   | {
       kind: 'error';
@@ -439,6 +476,11 @@ export type RemoteScreenInputCommand =
   | { kind: 'text'; text: string }
   | { kind: 'key'; key: string; modifiers?: RemoteScreenModifier[] }
   | { kind: 'clipboardPaste'; text: string; paste?: boolean };
+
+export type RemoteScreenLockInputCommand = Extract<
+  RemoteScreenInputCommand,
+  { kind: 'text' | 'key' }
+>;
 
 export interface SourceRect {
   x: number;
@@ -827,6 +869,25 @@ export function parseRemoteScreenInputCommand(input: unknown): RemoteScreenInput
     default:
       return null;
   }
+}
+
+/** 锁屏时只转发键盘：一次一个字符或一个按键。鼠标、粘贴和整段文字不收 */
+export function parseRemoteScreenLockInputCommand(
+  input: unknown
+): RemoteScreenLockInputCommand | null {
+  const command = parseRemoteScreenInputCommand(input);
+  if (command?.kind === 'key') return command;
+  if (command?.kind !== 'text') return null;
+  const [char, ...rest] = command.text;
+  return rest.length === 0 && char >= ' ' && char !== '\u007f' ? command : null;
+}
+
+/** 会提交密码的按键：回车的各种写法，以及等同回车的 Ctrl+M、Ctrl+J */
+export function isLockInputSubmit(command: RemoteScreenLockInputCommand): boolean {
+  if (command.kind !== 'key') return false;
+  const key = command.key.trim().toLowerCase();
+  if (key === 'enter' || key === 'return') return true;
+  return (key === 'm' || key === 'j') && command.modifiers?.includes('ctrl') === true;
 }
 
 function parseIceServers(value: unknown): RemoteScreenIceServer[] | undefined | null {

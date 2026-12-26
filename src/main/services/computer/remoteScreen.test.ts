@@ -7,6 +7,7 @@ import {
   type RemoteScreenEvent,
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
+  type RemoteScreenLockInputCommand,
   type SourceRect,
 } from '@shared/computer/remoteScreen';
 import type { ComputerCapabilities } from '@shared/computer/types';
@@ -2578,5 +2579,531 @@ describe('RemoteScreenController tapped input', () => {
     await h.send({ kind: 'scroll', fx: 0.5, fy: 0.5, dx: 0, dy: 10 });
     answer(true);
     expect(await asked).toEqual(NO);
+  });
+});
+
+describe('lock screen picture while the computer is locked', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const later = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+  function makeFakePreview() {
+    let handlers:
+      | {
+          onFrame: (frame: {
+            seq: number;
+            data: string;
+            width: number;
+            height: number;
+            ts: number;
+          }) => void;
+          onUnavailable: () => void;
+        }
+      | undefined;
+    let seq = 0;
+    const source = {
+      start: vi.fn((_opts: unknown, next: typeof handlers) => {
+        handlers = next;
+        seq = 0;
+      }),
+      stop: vi.fn(() => {
+        handlers = undefined;
+      }),
+    };
+    return {
+      source,
+      frame(data = 'LOCKFRAME', width = 1280, height = 800) {
+        seq += 1;
+        handlers?.onFrame({ seq, data, width, height, ts: 1 });
+      },
+      fail() {
+        handlers?.onUnavailable();
+      },
+      started: () => handlers !== undefined,
+    };
+  }
+
+  async function lockedConnection(
+    options: {
+      lockView?: boolean;
+      preview?: ReturnType<typeof makeFakePreview>;
+      withPreview?: boolean;
+      overrides?: Partial<RemoteScreenControllerDeps>;
+    } = {}
+  ) {
+    let lockView = options.lockView ?? true;
+    let awake = false;
+    const preview = options.preview ?? makeFakePreview();
+    const createLockPreview = vi.fn(() => preview.source);
+    const h = makeHarness({
+      isLockViewEnabled: () => lockView,
+      ...(options.withPreview === false ? {} : { createLockPreview }),
+      keepDisplayAwake: (on) => (awake = on),
+      ...options.overrides,
+    });
+    const start = async (viewerId = 1, opts: Partial<typeof DEFAULT_START> = {}) => {
+      const pending = h.controller.start(viewerId, { ...DEFAULT_START, ...opts }, h.sink);
+      await later(2_000);
+      const res = await pending;
+      if (!res.ok) throw new Error(res.error);
+      return res.sessionId;
+    };
+    const lock = (value: boolean) => {
+      h.controller.onScreenLockChanged(value);
+    };
+    return {
+      ...h,
+      preview,
+      createLockPreview,
+      start,
+      lock,
+      setLockView: (value: boolean) => {
+        lockView = value;
+        h.controller.onLockViewEnabledChanged(value);
+      },
+      previewEvents: () => h.events.filter((event) => event.kind === 'screen-lock-preview'),
+      previewFrames: () => h.frames.filter((frame) => frame.data.startsWith('LOCKFRAME')),
+      lockEvents: () => h.events.filter((event) => event.kind === 'screen-lock'),
+      captures: () => vi.mocked(h.driver.start).mock.calls.map(([params]) => params),
+      isAwake: () => awake,
+    };
+  }
+
+  it('streams lock screen frames on the existing frame channel and restores the normal stream after unlock', async () => {
+    const h = await lockedConnection();
+    const sessionId = await h.start(1, { sourceId: 'display:2' });
+    h.lock(true);
+    expect(h.lockEvents().at(-1)).toMatchObject({ locked: true });
+    expect(h.createLockPreview).toHaveBeenCalledTimes(1);
+    expect(h.preview.source.start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        sessionId,
+        displayId: '2',
+        maxWidth: DEFAULT_START.maxWidth,
+        maxHeight: DEFAULT_START.maxHeight,
+        quality: DEFAULT_START.quality,
+      }),
+      expect.any(Object)
+    );
+
+    h.preview.frame('LOCKFRAME-1');
+    expect(h.previewEvents()).toEqual([{ kind: 'screen-lock-preview', sessionId, active: true }]);
+    expect(h.previewFrames()).toEqual([
+      expect.objectContaining({
+        sessionId,
+        seq: 1,
+        sourceId: 'display:2',
+        mimeType: 'image/jpeg',
+        data: 'LOCKFRAME-1',
+        width: 1280,
+        height: 800,
+      }),
+    ]);
+    // 慢网：上一张没确认就不发下一张；手机一直不确认也不会停死
+    h.preview.frame('LOCKFRAME-2');
+    expect(h.previewFrames()).toHaveLength(1);
+    h.controller.ack(1, sessionId, 1);
+    h.preview.frame('LOCKFRAME-3');
+    await later(4_000);
+    h.preview.frame('LOCKFRAME-4');
+    expect(h.previewFrames().map((frame) => frame.seq)).toEqual([1, 3, 4]);
+    expect(h.captures()).toHaveLength(1);
+
+    h.lock(false);
+    expect(h.preview.source.stop).toHaveBeenCalledTimes(1);
+    expect(h.previewEvents().at(-1)).toEqual({
+      kind: 'screen-lock-preview',
+      sessionId,
+      active: false,
+    });
+    h.preview.frame('LOCKFRAME-late');
+    expect(h.previewFrames()).toHaveLength(3);
+    await later(0);
+    expect(h.captures()).toHaveLength(2);
+    expect(h.lockEvents().at(-1)).toMatchObject({ locked: false });
+    expect(h.isAwake()).toBe(true);
+  });
+
+  it('keeps the plain locked notice when the switch is off, on hosts without a preview, or before opening a session', async () => {
+    const off = await lockedConnection({ lockView: false });
+    await off.start();
+    off.lock(true);
+    off.preview.frame('LOCKFRAME-1');
+    expect(off.createLockPreview).not.toHaveBeenCalled();
+    expect(off.previewFrames()).toEqual([]);
+    expect(off.previewEvents()).toEqual([]);
+    expect(off.lockEvents().at(-1)).toMatchObject({ locked: true });
+
+    const unsupported = await lockedConnection({ withPreview: false });
+    await unsupported.start();
+    unsupported.lock(true);
+    expect(unsupported.previewFrames()).toEqual([]);
+    expect(unsupported.previewEvents()).toEqual([]);
+    expect(unsupported.lockEvents().at(-1)).toMatchObject({ locked: true });
+  });
+
+  it('starts the lock picture for a phone that connects while the computer is already locked', async () => {
+    const h = await lockedConnection();
+    h.lock(true);
+    const sessionId = await h.start();
+    expect(h.preview.source.start).toHaveBeenCalledTimes(1);
+    expect(h.lockEvents().at(-1)).toMatchObject({ locked: true });
+    h.preview.frame('LOCKFRAME-1');
+    expect(h.previewEvents().at(-1)).toEqual({
+      kind: 'screen-lock-preview',
+      sessionId,
+      active: true,
+    });
+    expect(h.previewFrames()).toHaveLength(1);
+  });
+
+  it('falls back to the locked notice when capture fails, and stops on a late frame after failure', async () => {
+    const h = await lockedConnection();
+    const sessionId = await h.start();
+    h.lock(true);
+    h.preview.frame('LOCKFRAME-1');
+    h.preview.fail();
+    expect(h.preview.source.stop).toHaveBeenCalledTimes(1);
+    expect(h.previewEvents()).toEqual([
+      { kind: 'screen-lock-preview', sessionId, active: true },
+      { kind: 'screen-lock-preview', sessionId, active: false },
+    ]);
+    expect(h.controller.getActiveSessionId()).toBe(sessionId);
+    expect(h.lockEvents().at(-1)).toMatchObject({ locked: true });
+    h.preview.frame('LOCKFRAME-after');
+    expect(h.previewFrames()).toHaveLength(1);
+
+    const beforeFirst = await lockedConnection();
+    await beforeFirst.start();
+    beforeFirst.lock(true);
+    beforeFirst.preview.fail();
+    expect(beforeFirst.previewEvents()).toEqual([]);
+    expect(beforeFirst.controller.getActiveSessionId()).not.toBeNull();
+  });
+
+  it('turns the lock picture off and on when the setting changes while locked', async () => {
+    const h = await lockedConnection();
+    const sessionId = await h.start();
+    h.lock(true);
+    h.preview.frame('LOCKFRAME-1');
+    h.setLockView(false);
+    expect(h.preview.source.stop).toHaveBeenCalledTimes(1);
+    expect(h.previewEvents().at(-1)).toEqual({
+      kind: 'screen-lock-preview',
+      sessionId,
+      active: false,
+    });
+    h.preview.frame('LOCKFRAME-off');
+    expect(h.previewFrames()).toHaveLength(1);
+
+    h.setLockView(true);
+    expect(h.preview.source.start).toHaveBeenCalledTimes(2);
+    h.preview.frame('LOCKFRAME-2');
+    expect(h.previewFrames().map((frame) => frame.seq)).toEqual([1, 1]);
+    expect(h.previewEvents().at(-1)).toEqual({
+      kind: 'screen-lock-preview',
+      sessionId,
+      active: true,
+    });
+  });
+
+  it('never logs or stores the lock picture', async () => {
+    const h = await lockedConnection();
+    await h.start();
+    h.lock(true);
+    h.preview.frame('LOCKFRAME-secret-picture');
+    const log = vi.mocked(console.log).mock.calls.flat().join('\n');
+    expect(log).not.toContain('LOCKFRAME-secret-picture');
+    expect(JSON.stringify(h.events)).not.toContain('LOCKFRAME-secret-picture');
+  });
+});
+
+describe('lock screen password input', () => {
+  beforeEach(() => {
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    rmSync(path.join(ledgerDir, 'lock-input.json'), { force: true });
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  function makeLockHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
+    let inputEnabled = true;
+    let viewEnabled = true;
+    let now = 1_000_000;
+    let previewHandlers:
+      | {
+          onFrame: (frame: {
+            seq: number;
+            data: string;
+            width: number;
+            height: number;
+            ts: number;
+          }) => void;
+        }
+      | undefined;
+    const previewSource = {
+      start: vi.fn((_opts: unknown, next: typeof previewHandlers) => {
+        previewHandlers = next;
+      }),
+      stop: vi.fn(() => {
+        previewHandlers = undefined;
+      }),
+    };
+    const h = makeHarness({
+      isLockViewEnabled: () => viewEnabled,
+      isLockInputEnabled: () => inputEnabled,
+      createLockPreview: () => previewSource,
+      lockInputLedgerPath: () => path.join(ledgerDir, 'lock-input.json'),
+      now: () => now,
+      keepDisplayAwake: () => {},
+      ...overrides,
+    });
+    const start = async (viewerId = 1) => {
+      const res = await h.controller.start(viewerId, DEFAULT_START, h.sink);
+      if (!res.ok) throw new Error(res.error);
+      return res.sessionId;
+    };
+    const lock = (announce = true) => {
+      h.controller.onScreenLockChanged(true);
+      if (announce) {
+        previewHandlers?.onFrame({ seq: 1, data: 'LOCK', width: 1280, height: 800, ts: 1 });
+      }
+    };
+    const unlock = () => h.controller.onScreenLockChanged(false);
+    const input = (
+      command: RemoteScreenLockInputCommand,
+      viewerId = 1,
+      sessionId = h.controller.getActiveSessionId()
+    ) => {
+      if (!sessionId) throw new Error('No active session');
+      return h.controller.lockInput(viewerId, sessionId, command);
+    };
+    return {
+      ...h,
+      previewSource,
+      start,
+      lock,
+      unlock,
+      input,
+      announce: () =>
+        previewHandlers?.onFrame({ seq: 1, data: 'LOCK', width: 1280, height: 800, ts: 1 }),
+      setInputEnabled: (on: boolean) => {
+        inputEnabled = on;
+        h.controller.onLockInputEnabledChanged();
+      },
+      setViewEnabled: (on: boolean) => {
+        viewEnabled = on;
+      },
+      setNow: (next: number) => {
+        now = next;
+      },
+      lockInputEvents: () => h.events.filter((event) => event.kind === 'screen-lock-input'),
+    };
+  }
+
+  it('passes every key on as pressed, without asking what has the focus', async () => {
+    const h = makeLockHarness();
+    await h.start();
+    h.lock();
+    for (const command of [
+      { kind: 'key', key: 'Escape' },
+      { kind: 'text', text: 'a' },
+      { kind: 'key', key: 'b', modifiers: ['shift'] },
+      { kind: 'key', key: 'Backspace' },
+      { kind: 'key', key: 'Enter' },
+    ] satisfies RemoteScreenLockInputCommand[]) {
+      expect(await h.input(command)).toMatchObject({ ok: true });
+    }
+    expect(vi.mocked(h.backend.typeText).mock.calls.map(([, text]) => text)).toEqual(['a']);
+    expect(vi.mocked(h.backend.keyChord).mock.calls.map(([, keys]) => keys)).toEqual([
+      ['Escape'],
+      ['shift', 'b'],
+      ['Backspace'],
+      ['Enter'],
+    ]);
+    expect(h.backend.axFocused).not.toHaveBeenCalled();
+    expect(h.backend.appForDesktopInput).not.toHaveBeenCalled();
+  });
+
+  it('sends nothing when a switch is off, the screen is not locked, or someone else asks', async () => {
+    const h = makeLockHarness();
+    const sessionId = await h.start();
+    const key = { kind: 'text', text: 'a' } as const;
+    expect(await h.input(key)).toMatchObject({ ok: false, code: 'lock-input-dropped' });
+    h.lock();
+    h.setInputEnabled(false);
+    expect(await h.input(key)).toMatchObject({ ok: false, code: 'disabled' });
+    h.setInputEnabled(true);
+    h.setViewEnabled(false);
+    expect(await h.input(key)).toMatchObject({ ok: false, code: 'disabled' });
+    h.setViewEnabled(true);
+    expect(await h.input(key, 2, sessionId)).toMatchObject({ ok: false });
+    expect(await h.input(key, 1, 'other')).toMatchObject({ ok: false });
+    h.unlock();
+    expect(await h.input(key)).toMatchObject({ ok: false, code: 'lock-input-dropped' });
+    expect(h.backend.typeText).not.toHaveBeenCalled();
+  });
+
+  it.each(['unlocks', 'unlocks and locks again'])(
+    'drops a key still on its way when the computer %s',
+    async (how) => {
+      const h = makeLockHarness();
+      await h.start();
+      h.lock();
+      const delivered: string[] = [];
+      let deliver = () => {};
+      vi.mocked(h.backend.typeText).mockImplementation(async (_target, text, opts) => {
+        await new Promise<void>((resolve) => (deliver = resolve));
+        if (!opts?.onlyWhileLocked?.()) throw new Error(`not locked: ${text}`);
+        delivered.push(text);
+      });
+      const late = h.input({ kind: 'text', text: 'a' });
+      expect(await h.input({ kind: 'text', text: 'b' })).toMatchObject({ ok: false });
+      h.unlock();
+      if (how === 'unlocks and locks again') h.lock();
+      deliver();
+      expect(await late).toMatchObject({ ok: false, code: 'lock-input-dropped' });
+      expect(delivered).toEqual([]);
+    }
+  );
+
+  it.each([
+    { kind: 'key', key: 'return' },
+    { kind: 'key', key: ' ENTER ' },
+    { kind: 'key', key: 'Enter', modifiers: ['shift'] },
+    { kind: 'key', key: 'm', modifiers: ['ctrl'] },
+  ] satisfies RemoteScreenLockInputCommand[])(
+    'counts $key $modifiers as Enter',
+    async (command) => {
+      const h = makeLockHarness();
+      await h.start();
+      h.lock();
+      expect(await h.input(command)).toMatchObject({ ok: true, attemptsRemaining: 2 });
+    }
+  );
+
+  it('forgets an old count when the computer is found unlocked at startup', async () => {
+    const before = makeLockHarness();
+    await before.start();
+    before.lock();
+    for (let i = 0; i < 3; i += 1) await before.input({ kind: 'key', key: 'Enter' });
+    const after = makeLockHarness();
+    after.unlock();
+    await after.start();
+    after.lock();
+    expect(await after.input({ kind: 'text', text: 'a' })).toMatchObject({ attemptsRemaining: 3 });
+  });
+
+  it('limits submissions in the main process, cools down, keeps the count across reconnects and restarts, and clears only on unlock', async () => {
+    const h = makeLockHarness();
+    const sessionId = await h.start();
+    h.lock();
+    for (const remaining of [2, 1, 0]) {
+      expect(await h.input({ kind: 'key', key: 'Enter' })).toMatchObject({
+        ok: true,
+        attemptsRemaining: remaining,
+      });
+    }
+    const limited = await h.input({ kind: 'text', text: 'x' });
+    expect(limited).toMatchObject({ ok: false, code: 'lock-input-limited', attemptsRemaining: 0 });
+    if (!limited.ok) {
+      expect(limited.retryAfterMs).toBeGreaterThan(299_000);
+      expect(limited.retryAfterMs).toBeLessThanOrEqual(300_000);
+    }
+    expect(await h.input({ kind: 'key', key: 'Enter' })).toMatchObject({
+      ok: false,
+      code: 'lock-input-limited',
+    });
+    expect(h.backend.typeText).not.toHaveBeenCalled();
+    expect(vi.mocked(h.backend.keyChord).mock.calls).toHaveLength(3);
+
+    // 重连/换观看端不能清零
+    h.controller.disconnectViewer(1, true);
+    const session2 = await h.start(2);
+    h.announce();
+    expect(await h.input({ kind: 'text', text: 'x' }, 2, session2)).toMatchObject({
+      ok: false,
+      code: 'lock-input-limited',
+    });
+
+    // 主进程重启后也不能清零
+    const restarted = makeLockHarness();
+    await restarted.start(3);
+    restarted.lock();
+    expect(await restarted.input({ kind: 'text', text: 'x' }, 3)).toMatchObject({
+      ok: false,
+      code: 'lock-input-limited',
+    });
+
+    // 冷却结束后可以再试一次，但计数不清零，下一次提交再次进入冷却
+    h.setNow(1_000_000 + 300_001);
+    expect(await h.input({ kind: 'text', text: 'x' }, 2, session2)).toMatchObject({ ok: true });
+    const afterCooldown = await h.input({ kind: 'key', key: 'Enter' }, 2, session2);
+    expect(afterCooldown).toMatchObject({ ok: true, attemptsRemaining: 0 });
+    if (afterCooldown.ok) expect(afterCooldown.retryAfterMs).toBeGreaterThan(299_000);
+    expect(await h.input({ kind: 'text', text: 'y' }, 2, session2)).toMatchObject({
+      ok: false,
+      code: 'lock-input-limited',
+    });
+
+    // 只有电脑真正解锁才清零
+    h.unlock();
+    const fresh = makeLockHarness();
+    await fresh.start(4);
+    fresh.lock();
+    expect(await fresh.input({ kind: 'key', key: 'Enter' }, 4)).toMatchObject({
+      ok: true,
+      attemptsRemaining: 2,
+    });
+    expect(sessionId).toBeTruthy();
+  });
+
+  it('never puts the typed key in results or logs', async () => {
+    const h = makeLockHarness();
+    await h.start();
+    h.lock();
+    const secret = '§';
+    expect(await h.input({ kind: 'text', text: secret })).toMatchObject({ ok: true });
+    vi.mocked(h.backend.typeText).mockRejectedValueOnce(new Error(`failed ${secret}secret`));
+    const failed = await h.input({ kind: 'text', text: secret });
+    expect(failed.ok).toBe(false);
+    if (!failed.ok) expect(failed.error).not.toContain(secret);
+    const log = [
+      ...vi.mocked(console.log).mock.calls.flat(),
+      ...vi.mocked(console.warn).mock.calls.flat(),
+    ].join('\n');
+    expect(log).not.toContain(secret);
+  });
+
+  it('tells the phone when lock input is available and how many attempts remain', async () => {
+    const h = makeLockHarness();
+    const sessionId = await h.start();
+    h.lock();
+    expect(h.lockInputEvents()).toEqual([
+      {
+        kind: 'screen-lock-input',
+        sessionId,
+        enabled: true,
+        attemptsRemaining: 3,
+      },
+    ]);
+    h.setInputEnabled(false);
+    expect(h.lockInputEvents().at(-1)).toMatchObject({ enabled: false });
+    h.setInputEnabled(true);
+    expect(h.lockInputEvents().at(-1)).toMatchObject({ enabled: true });
+    await h.input({ kind: 'key', key: 'Enter' });
+    expect(h.lockInputEvents().at(-1)).toMatchObject({
+      enabled: true,
+      attemptsRemaining: 2,
+    });
   });
 });

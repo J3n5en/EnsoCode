@@ -44,6 +44,8 @@ describe('configCli 字段策略', () => {
         'gitCommitPromptCustomized',
         'instructions',
         'remoteScreenEnabled',
+        'remoteScreenLockInput',
+        'remoteScreenLockView',
         'skills',
         'terminalShell',
         'updateChannel',
@@ -70,6 +72,15 @@ describe('configCli 字段策略', () => {
     ).toBe(false);
   });
 
+  it('remote screen lock picture cannot be changed from the config CLI', () => {
+    expect(
+      planSet({ remoteScreenLockView: false }, 'remoteScreenLockView', true, SETTINGS_FIELDS).ok
+    ).toBe(false);
+    expect(
+      planSet({ remoteScreenLockInput: false }, 'remoteScreenLockInput', true, SETTINGS_FIELDS).ok
+    ).toBe(false);
+  });
+
   it('schema 黑名单与改造前逐项一致', () => {
     const { blacklist, notes } = describeConfig({}, SETTINGS_FIELDS);
     expect([...blacklist.writeDeniedFields].sort()).toEqual(
@@ -81,6 +92,8 @@ describe('configCli 字段策略', () => {
         'fileOpenRules',
         'gitCommitPromptCustomized',
         'remoteScreenEnabled',
+        'remoteScreenLockInput',
+        'remoteScreenLockView',
         'terminalShell',
         'windowsLocalShell',
         'worktreeRoot',

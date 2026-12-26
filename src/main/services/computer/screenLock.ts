@@ -42,7 +42,7 @@ export function watchScreenLock(
   void deps
     .readMacLocked()
     .then((locked) => {
-      if (known === undefined && locked) update(true);
+      if (known === undefined) update(locked);
     })
     .catch(() => undefined);
 }

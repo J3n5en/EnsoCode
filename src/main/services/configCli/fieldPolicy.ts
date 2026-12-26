@@ -50,6 +50,8 @@ export const CLI_FIELD_POLICY = {
   computerPreview: 'default',
   computerAllowAllApps: 'default',
   remoteScreenEnabled: 'read-only',
+  remoteScreenLockView: 'read-only',
+  remoteScreenLockInput: 'read-only',
   editMode: 'default',
   openLinksInBuiltinBrowser: 'default',
   hashlineEditEnabled: 'default',
