@@ -3,7 +3,7 @@ mkdir -p fake/resources && cp /c/Windows/System32/whoami.exe fake/EnsoCode.exe &
 npx electron-builder --win nsis --x64 --prepackaged fake --publish never -c.directories.output=dist-fake > /dev/null
 CACHE=$(cygpath -u "$LOCALAPPDATA/electron-builder/Cache")
 MAKE=$(find "$CACHE" -iname makensis.exe -path '*Bin*' | head -1)
-PLUG=$(dirname "$(find "$CACHE" -iname nsis7z.dll -path '*unicode*' | head -1)")
+PLUG=$(dirname "$(find "$CACHE" -iname nsis7z.dll | grep -i unicode | head -1)")
 SZ=$(find "$CACHE" -iname 7za.exe | head -1)
 ls -la "$SZ"
 SETUP=installers/dist-before/EnsoCode-Setup-99.0.1.exe
@@ -16,6 +16,7 @@ fs.writeFileSync('app.7z',b.subarray(i,i+n));console.log('7z at',i,'bytes',n);"
 "$SZ" l app.7z | tail -2
 "$SZ" l -slt app.7z | grep '^Method' | sort | uniq -c
 "$SZ" l app.7z | sort -k4 -rn | head -12
+echo "plugins: $PLUG"; ls "$PLUG"; find "$CACHE" -iname nsis7z.dll
 export NSISDIR=$(cygpath -w "$(dirname "$(dirname "$MAKE")")")
 "$MAKE" "-DARCHIVE=$(cygpath -w "$PWD/app.7z")" "-DPLUGINS=$(cygpath -w "$PLUG")" "-DSEVENZIP=$(cygpath -w "$SZ")" scripts/win-update/diag.nsi | tail -3
 cd scripts/win-update
