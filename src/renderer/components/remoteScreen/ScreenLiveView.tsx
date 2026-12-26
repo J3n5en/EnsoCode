@@ -3624,6 +3624,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
           {stutter.shown && (
             <ScreenStutterHint
+              style={captionTop}
               onTurnOff={() => chooseLowLatency(false)}
               onDismiss={stutter.dismiss}
             />

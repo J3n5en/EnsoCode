@@ -9,8 +9,7 @@ vi.mock('@/i18n', () => ({
 }));
 vi.mock('@/components/ui/toast', () => ({ addToast: vi.fn() }));
 
-import { createScreenHarness, openComputer } from './screenLive.testUtils';
-import { markTouchGuideSeen } from './touchGuideSeen';
+import { createScreenHarness, openComputer, skipTouchGuides } from './screenLive.testUtils';
 
 class FakePeer {
   static last: FakePeer | null = null;
@@ -58,8 +57,7 @@ describe('stutter hint', () => {
     clock = 0;
     FakePeer.traffic = {};
     localStorage.clear();
-    // 首次进来的触控说明会盖在画面上，这里当作看过了
-    for (const mode of ['touch', 'pointer', 'trackpad']) markTouchGuideSeen(mode as never);
+    skipTouchGuides();
     openComputer('mac-a');
     phone = createScreenHarness();
     phone.link({ transport: 'direct' });
@@ -278,6 +276,13 @@ describe('stutter hint', () => {
     phone.event({ kind: 'screen-lock', sessionId: 's1', locked: false });
     await phone.settle();
     expect(hint()).toBeNull();
+  });
+
+  it('stays clear of the window buttons Windows draws over the top right corner', async () => {
+    Object.assign(window.electronAPI.remote ?? {}, { nativePlatform: 'win32' });
+    await start();
+    await stutterUntilHint();
+    expect(Number.parseFloat(hint()?.style.top ?? '')).toBeGreaterThanOrEqual(44);
   });
 
   it('says nothing while whole screens are scrolling by', async () => {

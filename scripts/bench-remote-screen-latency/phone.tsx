@@ -100,7 +100,10 @@ const api = {
     return () => undefined;
   },
 };
-(window as unknown as { electronAPI: unknown }).electronAPI = { remoteScreen: api };
+(window as unknown as { electronAPI: unknown }).electronAPI = {
+  remoteScreen: api,
+  remote: {},
+};
 window.RTCPeerConnection = function Peer(config: RTCConfiguration) {
   peer = new RealPeer({ ...config, iceServers: [] });
   return peer;

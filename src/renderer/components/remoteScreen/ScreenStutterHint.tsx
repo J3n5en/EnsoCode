@@ -1,4 +1,5 @@
 import { X } from 'lucide-react';
+import type { CSSProperties } from 'react';
 import { useI18n } from '@/i18n';
 
 /**
@@ -6,9 +7,11 @@ import { useI18n } from '@/i18n';
  * 只有两个按钮接触摸，其余照样落到画面上。
  */
 export function ScreenStutterHint({
+  style,
   onTurnOff,
   onDismiss,
 }: {
+  style?: CSSProperties;
   onTurnOff: () => void;
   onDismiss: () => void;
 }) {
@@ -17,6 +20,7 @@ export function ScreenStutterHint({
     <div
       data-enso="screen-stutter-hint"
       role="status"
+      style={style}
       className="pointer-events-none absolute inset-x-14 top-1 z-20 flex justify-center"
     >
       <div className="flex min-w-0 items-center rounded-full border border-white/20 bg-neutral-950/90 pl-3 text-xs text-white/90 shadow-lg">
