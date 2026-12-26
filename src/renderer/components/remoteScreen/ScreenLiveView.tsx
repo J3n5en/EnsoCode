@@ -354,7 +354,7 @@ function lockSetupText(t: Translate, setup: RemoteScreenLockSetup | undefined): 
   const place = settingsPlace(t);
   if (setup === 'reinstall') {
     return t(
-      'The lock screen component on the computer is not working. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.',
+      'The lock screen component on the remote computer is not working. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.',
       { button: t('Install again'), place }
     );
   }
@@ -366,11 +366,11 @@ function lockSetupText(t: Translate, setup: RemoteScreenLockSetup | undefined): 
   };
   return setup === 'turn-on'
     ? t(
-        'To see the lock screen and unlock from the phone next time, unlock the computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there.',
+        'To see the lock screen and unlock from the local device next time, unlock the remote computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there.',
         names
       )
     : t(
-        'To see the lock screen and unlock from the phone next time, unlock the computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there. Windows asks for permission on the computer the first time.',
+        'To see the lock screen and unlock from the local device next time, unlock the remote computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there. Windows asks for permission on the remote computer the first time.',
         names
       );
 }
@@ -4108,7 +4108,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   className="max-w-[94%] text-balance rounded-xl border border-white/15 bg-neutral-950/80 px-3 py-1.5 text-center text-xs text-white/85 shadow backdrop-blur"
                 >
                   {t(
-                    'To type the password here, turn on “{{input}}” under {{place}} on the computer',
+                    'To type the password here, turn on “{{input}}” under {{place}} on the remote computer',
                     {
                       input: t('Allow typing the lock screen password on the phone'),
                       place: settingsPlace(t),

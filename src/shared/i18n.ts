@@ -5572,14 +5572,14 @@ export const zhTranslations: Record<string, string> = {
     '电脑还没解锁，回车还能按 {{count}} 次',
   'Locked. Type the password with the keyboard, then press Enter':
     '电脑已锁屏，打开键盘输入密码后按回车',
-  'To see the lock screen and unlock from the phone next time, unlock the computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there.':
-    '想在手机上看锁屏、输密码解锁？先解锁电脑，再到电脑端 EnsoCode「{{place}}」打开「{{view}}」和「{{input}}」。',
-  'To see the lock screen and unlock from the phone next time, unlock the computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there. Windows asks for permission on the computer the first time.':
-    '想在手机上看锁屏、输密码解锁？先解锁电脑，再到电脑端 EnsoCode「{{place}}」打开「{{view}}」和「{{input}}」。首次打开需要在电脑上授权。',
-  'The lock screen component on the computer is not working. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.':
-    '电脑上的锁屏组件不能用了。解锁后到电脑端 EnsoCode「{{place}}」点「{{button}}」。',
-  'To type the password here, turn on “{{input}}” under {{place}} on the computer':
-    '想在这里输密码，请到电脑端「{{place}}」打开「{{input}}」',
+  'To see the lock screen and unlock from the local device next time, unlock the remote computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there.':
+    '想在本地看锁屏、输密码解锁？先解锁远程电脑，再到远程电脑的 EnsoCode「{{place}}」打开「{{view}}」和「{{input}}」。',
+  'To see the lock screen and unlock from the local device next time, unlock the remote computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there. Windows asks for permission on the remote computer the first time.':
+    '想在本地看锁屏、输密码解锁？先解锁远程电脑，再到远程电脑的 EnsoCode「{{place}}」打开「{{view}}」和「{{input}}」。首次打开需要在远程电脑上授权。',
+  'The lock screen component on the remote computer is not working. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.':
+    '远程电脑上的锁屏组件不能用了。解锁后到远程电脑的 EnsoCode「{{place}}」点「{{button}}」。',
+  'To type the password here, turn on “{{input}}” under {{place}} on the remote computer':
+    '想在这里输密码，请到远程电脑的「{{place}}」打开「{{input}}」',
   'Lock screen password goes straight to the computer': '锁屏密码只逐键发送到电脑，不显示也不保存',
   '{{minutes}} min': '{{minutes}} 分钟',
   '{{seconds}} s': '{{seconds}} 秒',
