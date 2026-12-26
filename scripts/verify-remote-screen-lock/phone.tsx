@@ -35,7 +35,10 @@ const api = {
   onFrame: listen('screen-frame'),
   onEvent: listen('screen-event'),
 };
-(window as unknown as { electronAPI: unknown }).electronAPI = { remoteScreen: api };
+(window as unknown as { electronAPI: unknown }).electronAPI = {
+  env: { platform: 'darwin' },
+  remoteScreen: api,
+};
 const RealPeer = window.RTCPeerConnection;
 window.RTCPeerConnection = function Peer(config: RTCConfiguration) {
   return new RealPeer({ ...config, iceServers: [] });
