@@ -109,6 +109,14 @@ describe('remoteScreen shared protocol', () => {
   });
 
   it('validates and clamps input commands', () => {
+    for (const kind of ['dragStart', 'dragMove', 'dragEnd']) {
+      expect(parseRemoteScreenInputCommand({ kind, fx: 1.5, fy: 0.75 })).toEqual({
+        kind,
+        fx: 1,
+        fy: 0.75,
+      });
+      expect(parseRemoteScreenInputCommand({ kind, fx: 0.5 })).toBeNull();
+    }
     expect(parseRemoteScreenInputCommand({ kind: 'move', fx: 0.25, fy: 0.75 })).toEqual({
       kind: 'move',
       fx: 0.25,

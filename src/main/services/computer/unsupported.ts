@@ -38,6 +38,9 @@ export class UnsupportedDesktopBackend implements DesktopBackend {
   async drag(): Promise<never> {
     return this.click();
   }
+  async dragStep(): Promise<never> {
+    return this.click();
+  }
   async scroll(): Promise<never> {
     return this.click();
   }

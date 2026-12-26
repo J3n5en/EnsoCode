@@ -127,6 +127,7 @@ import { ScreenStutterHint } from './ScreenStutterHint';
 import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
 import { type CursorDotLook, createScreenCursorDot } from './screenCursorDot';
+import { createScreenDragSender } from './screenDragSender';
 import {
   connectFailureText,
   HOST_LOCKED_TEXT,
@@ -235,6 +236,8 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = SCREEN_STUN_SERVERS;
 const LONG_PRESS_MS = 450;
 const DOUBLE_TAP_MS = 280;
 const DRAG_THRESHOLD_PX = 10;
+/** 鼠标比手指稳，选一两个字也只走几像素 */
+const MOUSE_DRAG_THRESHOLD_PX = 3;
 /** 触控板模式下手指划 1 像素，光标在手机画面上走几像素 */
 const TRACKPAD_GAIN = 1.4;
 /** 放大时两指很少同时落下；这段时间里先不把单指移动发给电脑，等等看有没有第二根手指 */
@@ -354,7 +357,7 @@ function lockSetupText(t: Translate, setup: RemoteScreenLockSetup | undefined): 
   const place = settingsPlace(t);
   if (setup === 'reinstall') {
     return t(
-      'The lock screen component on the computer is not working. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.',
+      'The lock screen component on the remote computer is not working. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.',
       { button: t('Install again'), place }
     );
   }
@@ -366,11 +369,11 @@ function lockSetupText(t: Translate, setup: RemoteScreenLockSetup | undefined): 
   };
   return setup === 'turn-on'
     ? t(
-        'To see the lock screen and unlock from the phone next time, unlock the computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there.',
+        'To see the lock screen and unlock from the local device next time, unlock the remote computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there.',
         names
       )
     : t(
-        'To see the lock screen and unlock from the phone next time, unlock the computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there. Windows asks for permission on the computer the first time.',
+        'To see the lock screen and unlock from the local device next time, unlock the remote computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there. Windows asks for permission on the remote computer the first time.',
         names
       );
 }
@@ -429,7 +432,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   // Interactive control states
   const [pointerMode, setPointerMode] = useState(loadStoredPointerMode);
   const trackpadMode = pointerMode === 'trackpad';
-  const touchScrollMode = pointerMode === 'touch';
   const [longPressDragReady, setLongPressDragReady] = useState(false);
   const [installedApps, setInstalledApps] = useState<RemoteScreenAppEntry[]>([]);
   const [fittedWindowId, setFittedWindowId] = useState<string | null>(null);
@@ -555,6 +557,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const pointerDownRef = useRef<{
     pointerId: number;
     mouse: boolean;
+    /** 这一下按哪种方式算；真鼠标不套用触摸手势，总是 pointer */
+    pointerMode: RemoteScreenPointerMode;
     startX: number;
     startY: number;
     lastX: number;
@@ -564,7 +568,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     moved: boolean;
     panning: boolean;
     longPressed: boolean;
-    points: Array<{ fx: number; fy: number }>;
     timer: ReturnType<typeof setTimeout> | null;
     /** 等第二根手指期间攒下的移动；null 表示不用等 */
     heldMoves: PointerSample[] | null;
@@ -832,8 +835,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         lockInputTailRef.current = run.catch(() => false);
         return run;
       }
-      if (command.kind === 'drag') lastSpotRef.current = { fx: command.toFx, fy: command.toFy };
-      else if ('fx' in command && command.kind !== 'move') {
+      if ('fx' in command && command.kind !== 'move') {
         lastSpotRef.current = { fx: command.fx, fy: command.fy };
       }
       const tapDone = trackKeyboardHint(command);
@@ -859,6 +861,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   sendNowRef.current = sendNow;
   const [moveSender] = useState(() =>
     createScreenMoveSender((point) => sendNowRef.current({ kind: 'move', ...point }))
+  );
+  const [dragSender] = useState(() =>
+    createScreenDragSender((command) => {
+      moveSender.flush();
+      return sendNowRef.current(command);
+    })
   );
 
   const sendInput = useCallback(
@@ -913,14 +921,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const handleClipboardRead = useCallback(async (): Promise<RemoteScreenClipboardReadResult> => {
     const sid = sessionIdRef.current;
     if (!sid || !api?.readClipboard) {
-      return { ok: false, error: t('Failed to read desktop clipboard') };
+      return { ok: false, error: t('Failed to read remote clipboard') };
     }
     try {
       return await api.readClipboard(sid);
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : t('Failed to read desktop clipboard'),
+        error: err instanceof Error ? err.message : t('Failed to read remote clipboard'),
       };
     }
   }, [api, t]);
@@ -1007,13 +1015,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     if (followRafRef.current !== null) cancelAnimationFrame(followRafRef.current);
     followRafRef.current = null;
   }, []);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 换触控方式、收成小窗时停下
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 换触控方式、收成小窗、退出时停下
   useEffect(
     () => () => {
       stopFollowing();
+      dragSender.cancel();
       cursorDot.reset();
     },
-    [cursorDot, minimized, stopFollowing, trackpadMode]
+    [cursorDot, dragSender, minimized, stopFollowing, trackpadMode]
   );
 
   /** 按着的手指、没发完的滚动都作废，不能带到回来之后或下一个会话里 */
@@ -1024,6 +1033,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     if (press?.holdTimer) clearTimeout(press.holdTimer);
     if (press?.cursorBefore) moveCursorRef.current(press.cursorBefore);
     moveSender.cancel();
+    dragSender.cancel();
     pointerDownRef.current = null;
     lastTapRef.current = null;
     for (const id of activePointersRef.current.keys()) staleFingersRef.current.add(id);
@@ -1038,7 +1048,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     cursorDot.reset();
     touchGestureRef.current.cancel();
     setLongPressDragReady(false);
-  }, [cursorDot, moveSender, stopFollowing]);
+  }, [cursorDot, dragSender, moveSender, stopFollowing]);
 
   /** 这一路采集到此为止；下一路的画面从 1 重新编号 */
   const dropPicture = useCallback(() => {
@@ -1055,11 +1065,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   /** 放下当前会话，返回它的 id；之后到的旧回调、旧画面都对不上号 */
   const dropSession = useCallback((): string | null => {
+    dragSender.cancel();
     const sid = sessionIdRef.current;
     sessionIdRef.current = null;
     dropPicture();
     return sid;
-  }, [dropPicture]);
+  }, [dragSender, dropPicture]);
 
   const markVideoPlaying = useCallback(() => {
     const sid = sessionIdRef.current;
@@ -1393,7 +1404,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setPhase('stopped');
         setErrorMessage(
           ev.reason === 'host-disconnected'
-            ? t('Disconnected by desktop host.')
+            ? t('Disconnected by the remote computer.')
             : ev.reason === 'resume-failed'
               ? resumeFailureText(t, ev.detail)
               : (ev.detail ?? t('Remote screen session ended.'))
@@ -1823,7 +1834,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           ? t(HOST_LOCKED_TEXT)
           : null
         : phase === 'connecting' && !awaitingReturn
-          ? t('Connecting to desktop screen…')
+          ? t('Connecting to remote screen…')
           : t('Remote screen disconnected. Return to the app to reconnect.');
     screenPipRef.current?.setNotice(notice);
   }, [awaitingReturn, hostLocked, phase, t]);
@@ -2545,13 +2556,19 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           case 'scroll':
             queueScroll({ fx: item.fx, fy: item.fy, dx: item.dx, dy: item.dy });
             break;
-          case 'drag':
-            sendInput(item);
+          case 'dragStart':
+            dragSender.start(item);
+            break;
+          case 'dragMove':
+            dragSender.move(item);
+            break;
+          case 'dragEnd':
+            dragSender.end(item);
             break;
         }
       }
     },
-    [consumeModifiers, modifiers, queueScroll, sendInput, showRipple]
+    [consumeModifiers, dragSender, modifiers, queueScroll, sendInput, showRipple]
   );
 
   const startInertiaLoop = useCallback(() => {
@@ -2659,7 +2676,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [stepTowardCursor]
   );
 
-  const clearPointerState = useCallback(() => {
+  const forgetPress = useCallback(() => {
     const cur = pointerDownRef.current;
     if (cur?.cursorBefore) moveCursor(cur.cursorBefore);
     if (cur?.timer) clearTimeout(cur.timer);
@@ -2667,6 +2684,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     pointerDownRef.current = null;
     setLongPressDragReady(false);
   }, [moveCursor]);
+
+  /** 这次按下作废：电脑上按着的键也一起松开 */
+  const clearPointerState = useCallback(() => {
+    dragSender.cancel();
+    forgetPress();
+  }, [dragSender, forgetPress]);
 
   const isPictureOverflowing = useCallback(() => {
     const rect = stageRef.current?.getBoundingClientRect();
@@ -2829,7 +2852,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const applySinglePointerMove = useCallback(
     (cur: NonNullable<typeof pointerDownRef.current>, { x, y, at }: PointerSample) => {
       const dist = Math.hypot(x - cur.startX, y - cur.startY);
-      if (!cur.moved && dist >= DRAG_THRESHOLD_PX) {
+      const threshold = cur.mouse ? MOUSE_DRAG_THRESHOLD_PX : DRAG_THRESHOLD_PX;
+      const firstMove = !cur.moved && dist >= threshold;
+      if (firstMove) {
         cur.moved = true;
         hideKeyboardHint();
         if (cur.timer) {
@@ -2839,7 +2864,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         // 鼠标没有第二根手指，放大后仍靠按住拖来平移
         if (
           cur.mouse &&
-          !trackpadMode &&
+          cur.pointerMode !== 'trackpad' &&
           !touchGestureRef.current.getSnapshot().longPressActive &&
           isPictureOverflowing()
         ) {
@@ -2847,7 +2872,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           touchGestureRef.current.cancel();
         }
       }
-      if (touchScrollMode && !cur.panning) {
+      if (cur.pointerMode === 'touch' && !cur.panning) {
         const pointerId = Number.isFinite(cur.pointerId) ? cur.pointerId : 0;
         const mapped = mapPointer(x, y);
         cur.lastX = x;
@@ -2889,7 +2914,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         return;
       }
 
-      if (trackpadMode) {
+      if (cur.pointerMode === 'trackpad') {
         const rect = stageRef.current?.getBoundingClientRect();
         // 按画面在手机上的实际大小换算：横竖一样快，放大后也不会更快
         const picture = computeStageRenderedRect(
@@ -2918,25 +2943,21 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         const mapped = mapPointer(x, y);
         cur.lastX = x;
         cur.lastY = y;
-        if (cur.points.length < 16) {
-          cur.points.push({ fx: mapped.fx, fy: mapped.fy });
-        } else {
-          cur.points[cur.points.length - 1] = { fx: mapped.fx, fy: mapped.fy };
-        }
+        if (firstMove) dragSender.start({ fx: cur.startFx, fy: cur.startFy });
+        dragSender.move(mapped);
       }
     },
     [
       contentDims.height,
       contentDims.width,
       dispatchGestureEmissions,
+      dragSender,
       followCursor,
       hideKeyboardHint,
       isPictureOverflowing,
       mapPointer,
       moveCursor,
       moveSender,
-      touchScrollMode,
-      trackpadMode,
     ]
   );
 
@@ -2964,7 +2985,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         staleFingersRef.current.add(ev.pointerId);
         return;
       }
-      if (trackpadMode) cursorDot.touch(ev.clientX, ev.clientY);
+      const mouse = ev.pointerType === 'mouse';
+      // 放大后的画面要靠鼠标按住拖来平移，那时仍按所选的触控方式
+      const pressMode = mouse && !isPictureOverflowing() ? 'pointer' : pointerMode;
+      if (pressMode === 'trackpad') cursorDot.touch(ev.clientX, ev.clientY);
       const stoppedInertia = inertiaRafRef.current !== null;
       stopInertiaLoop();
       if (ev.button === 2) {
@@ -3019,15 +3043,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       }
 
       const mapped = mapPointer(ev.clientX, ev.clientY);
-      const onBorder = !trackpadMode && !mapped.inside;
-      if (onBorder && !touchScrollMode) return;
+      const onBorder = pressMode !== 'trackpad' && !mapped.inside;
+      if (onBorder && pressMode !== 'touch') return;
 
-      const { fx: startFx, fy: startFy } = trackpadMode || onBorder ? offPictureSpot() : mapped;
+      const { fx: startFx, fy: startFy } =
+        pressMode === 'trackpad' || onBorder ? offPictureSpot() : mapped;
 
       const pointerId = Number.isFinite(ev.pointerId) ? ev.pointerId : 0;
       clearPointerState();
       const now = performance.now();
-      if (touchScrollMode) {
+      if (pressMode === 'touch') {
         touchGestureRef.current.pointerDown({
           pointerId,
           x: ev.clientX,
@@ -3044,7 +3069,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         () => {
           const cur = pointerDownRef.current;
           if (!cur || cur.pointerId !== ev.pointerId || cur.moved) return;
-          if (touchScrollMode) {
+          // 鼠标有右键，按久了只是还没开始拖
+          if (mouse && pressMode === 'pointer') return;
+          if (pressMode === 'touch') {
             const res = touchGestureRef.current.onLongPressElapsed(pointerId, performance.now());
             setLongPressDragReady(res.snapshot.longPressActive);
             if (res.emitted.length > 0) {
@@ -3062,14 +3089,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           showRipple(cur.startFx, cur.startFy, 'rightClick');
           if (modifiers.length > 0) consumeModifiers();
         },
-        touchScrollMode ? DEFAULT_TOUCH_GESTURE_CONFIG.longPressMs : LONG_PRESS_MS
+        pressMode === 'touch' ? DEFAULT_TOUCH_GESTURE_CONFIG.longPressMs : LONG_PRESS_MS
       );
 
-      const mouse = ev.pointerType === 'mouse';
-      const hold = !mouse && isPictureOverflowing();
+      // 拖拽方式一动就会让电脑按下左键，也要先等等看是不是双指
+      const hold = !mouse && (pressMode === 'pointer' || isPictureOverflowing());
       const press: NonNullable<typeof pointerDownRef.current> = {
         pointerId: ev.pointerId,
         mouse,
+        pointerMode: pressMode,
         startX: ev.clientX,
         startY: ev.clientY,
         lastX: ev.clientX,
@@ -3079,10 +3107,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         moved: false,
         panning: false,
         longPressed: false,
-        points: [{ fx: startFx, fy: startFy }],
         timer,
-        heldMoves: hold && !trackpadMode ? [] : null,
-        cursorBefore: hold && trackpadMode ? cursorRef.current : null,
+        heldMoves: hold && pressMode !== 'trackpad' ? [] : null,
+        cursorBefore: hold && pressMode === 'trackpad' ? cursorRef.current : null,
         holdTimer: hold ? setTimeout(() => releaseHeldMoves(press), SECOND_FINGER_WAIT_MS) : null,
       };
       pointerDownRef.current = press;
@@ -3099,28 +3126,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       offPictureSpot,
       openPanel,
       phase,
+      pointerMode,
       releaseHeldMoves,
       sendInput,
       showRipple,
       stopFollowing,
       stopInertiaLoop,
-      touchScrollMode,
-      trackpadMode,
     ]
-  );
-
-  const handleStagePointerMove = useCallback(
-    (ev: ReactPointerEvent<HTMLDivElement>) => {
-      moveFinger(ev.pointerId, ev.clientX, ev.clientY);
-      if (trackpadMode && twoFingerRef.current) cursorDot.busy();
-      const cur = pointerDownRef.current;
-      if (!cur || cur.pointerId !== ev.pointerId) return;
-      const sample = { x: ev.clientX, y: ev.clientY, at: performance.now() };
-      if (cur.heldMoves) cur.heldMoves.push(sample);
-      else applySinglePointerMove(cur, sample);
-      if (trackpadMode) cursorDot.move(sample.x, sample.y);
-    },
-    [applySinglePointerMove, cursorDot, moveFinger, trackpadMode]
   );
 
   const handleStagePointerUp = useCallback(
@@ -3132,10 +3144,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       const cur = pointerDownRef.current;
       if (!cur || cur.pointerId !== ev.pointerId) return;
       releaseHeldMoves(cur);
-      clearPointerState();
+      forgetPress();
       if (cur.longPressed || cur.panning) return;
 
-      if (touchScrollMode) {
+      if (cur.pointerMode === 'touch') {
         const pointerId = Number.isFinite(ev.pointerId) ? ev.pointerId : 0;
         const mapped = mapPointer(ev.clientX, ev.clientY);
         const res = touchGestureRef.current.pointerUp({
@@ -3156,32 +3168,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       }
 
       if (cur.moved) {
-        if (trackpadMode) {
-          moveSender.flush();
-        } else {
-          const mapped = mapPointer(ev.clientX, ev.clientY);
-          const pts =
-            cur.points.length >= 2
-              ? [...cur.points.slice(0, -1), { fx: mapped.fx, fy: mapped.fy }]
-              : [
-                  { fx: cur.startFx, fy: cur.startFy },
-                  { fx: mapped.fx, fy: mapped.fy },
-                ];
-          sendInput({
-            kind: 'drag',
-            fromFx: cur.startFx,
-            fromFy: cur.startFy,
-            toFx: mapped.fx,
-            toFy: mapped.fy,
-            points: pts,
-          });
-        }
+        if (cur.pointerMode === 'trackpad') moveSender.flush();
+        else dragSender.end(mapPointer(ev.clientX, ev.clientY));
         return;
       }
 
       if (firstTouchRef.current.stoppedInertia) return;
-      const fx = trackpadMode ? cursorRef.current.fx : cur.startFx;
-      const fy = trackpadMode ? cursorRef.current.fy : cur.startFy;
+      const fx = cur.pointerMode === 'trackpad' ? cursorRef.current.fx : cur.startFx;
+      const fy = cur.pointerMode === 'trackpad' ? cursorRef.current.fy : cur.startFy;
       const now = Date.now();
       const prevTap = lastTapRef.current;
       const isDouble =
@@ -3210,9 +3204,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (modifiers.length > 0) consumeModifiers();
     },
     [
-      clearPointerState,
       consumeModifiers,
       dispatchGestureEmissions,
+      dragSender,
+      forgetPress,
       liftFinger,
       mapPointer,
       modifiers,
@@ -3221,7 +3216,44 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       sendInput,
       showRipple,
       startInertiaLoop,
-      touchScrollMode,
+    ]
+  );
+
+  const handleStagePointerMove = useCallback(
+    (ev: ReactPointerEvent<HTMLDivElement>) => {
+      moveFinger(ev.pointerId, ev.clientX, ev.clientY);
+      if (trackpadMode && twoFingerRef.current) cursorDot.busy();
+      const cur = pointerDownRef.current;
+      const mouseUp = ev.pointerType === 'mouse' && ev.buttons === 0;
+      if (!cur) {
+        if (!mouseUp || phase !== 'live' || openPanel !== null) return;
+        const { inside, fx, fy } = mapPointer(ev.clientX, ev.clientY);
+        if (!inside) return;
+        if (trackpadMode) moveCursor({ fx, fy });
+        moveSender.push({ fx, fy });
+        return;
+      }
+      if (cur.pointerId !== ev.pointerId) return;
+      if (mouseUp) {
+        // 松开时浏览器没告诉我们（如被系统弹窗截走）
+        handleStagePointerUp(ev);
+        return;
+      }
+      const sample = { x: ev.clientX, y: ev.clientY, at: performance.now() };
+      if (cur.heldMoves) cur.heldMoves.push(sample);
+      else applySinglePointerMove(cur, sample);
+      if (cur.pointerMode === 'trackpad') cursorDot.move(sample.x, sample.y);
+    },
+    [
+      applySinglePointerMove,
+      cursorDot,
+      handleStagePointerUp,
+      mapPointer,
+      moveCursor,
+      moveFinger,
+      moveSender,
+      openPanel,
+      phase,
       trackpadMode,
     ]
   );
@@ -3427,7 +3459,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const routeHint =
     route &&
     (route === 'direct'
-      ? t('Picture goes straight from the desktop to this device')
+      ? t('Picture goes straight from the remote computer to this device')
       : t('Picture passes through the relay server'));
   // 时长要短于 ADAPTIVE_RESIZE_DEBOUNCE_MS，停稳后才换流尺寸
   const toolbarMotion =
@@ -4108,7 +4140,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   className="max-w-[94%] text-balance rounded-xl border border-white/15 bg-neutral-950/80 px-3 py-1.5 text-center text-xs text-white/85 shadow backdrop-blur"
                 >
                   {t(
-                    'To type the password here, turn on “{{input}}” under {{place}} on the computer',
+                    'To type the password here, turn on “{{input}}” under {{place}} on the remote computer',
                     {
                       input: t('Allow typing the lock screen password on the phone'),
                       place: settingsPlace(t),
@@ -4143,7 +4175,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               {phase === 'connecting' && (
                 <>
                   <Loader2 className="h-7 w-7 animate-spin text-sky-400" />
-                  <p className="text-sm font-medium">{t('Connecting to desktop screen…')}</p>
+                  <p className="text-sm font-medium">{t('Connecting to remote screen…')}</p>
                 </>
               )}
               {phase === 'disabled' && (
@@ -4152,7 +4184,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   <p className="text-sm font-semibold">{t('Remote screen control is off')}</p>
                   <p className="max-w-xs text-xs text-white/70">
                     {t(
-                      'Enable "Allow remote screen control" in Settings → Devices on the desktop app first.'
+                      'Enable "Allow remote screen control" in EnsoCode Settings → Devices on the remote computer first.'
                     )}
                   </p>
                   <button

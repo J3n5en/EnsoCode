@@ -708,7 +708,7 @@ describe('ScreenLiveView', () => {
       );
     });
     expect(mock.inputs.some((cmd) => cmd.kind === 'scroll' && cmd.dy > 0)).toBe(true);
-    expect(mock.inputs.some((cmd) => cmd.kind === 'drag')).toBe(false);
+    expect(mock.inputs.some((cmd) => cmd.kind.startsWith('drag'))).toBe(false);
 
     // Open App Library -> fit window & switch to All Apps to launch Safari
     const orb = container.querySelector('[data-enso="screen-source-orb"]') as HTMLButtonElement;
@@ -1113,15 +1113,16 @@ describe('ScreenLiveView', () => {
       spreadTo4x();
       mock.inputs.length = 0;
       swipe(80, 45);
-      expect(mock.inputs).toEqual([
-        expect.objectContaining({
-          kind: 'drag',
-          fromFx: expect.closeTo(0.5, 5),
-          fromFy: expect.closeTo(0.5, 5),
-          toFx: expect.closeTo(0.5 + 80 / 1600, 5),
-          toFy: expect.closeTo(0.5 + 45 / 900, 5),
-        }),
-      ]);
+      expect(mock.inputs[0]).toEqual({
+        kind: 'dragStart',
+        fx: expect.closeTo(0.5, 5),
+        fy: expect.closeTo(0.5, 5),
+      });
+      expect(mock.inputs.at(-1)).toEqual({
+        kind: 'dragEnd',
+        fx: expect.closeTo(0.5 + 80 / 1600, 5),
+        fy: expect.closeTo(0.5 + 45 / 900, 5),
+      });
     });
 
     it.each(MODES)(
@@ -1246,7 +1247,7 @@ describe('ScreenLiveView', () => {
       const before = picture();
       expect(before[2]).toBeGreaterThan(400);
       swipe(60, 0);
-      expect(mock.inputs.map((cmd) => cmd.kind)).toEqual(['drag']);
+      expect(summary(mock.inputs).kinds).toEqual(['dragStart', 'dragMove', 'dragEnd']);
       expect(picture()).toEqual(before);
       mock.inputs.length = 0;
       finger('down', 1, 150, 400);
@@ -1281,16 +1282,17 @@ describe('ScreenLiveView', () => {
     it('still pans with a mouse, which has no second finger', async () => {
       const { mock, stage, picture } = await mountGestures('classic drag', 'fill');
       const before = picture();
-      for (const [type, clientX] of [
-        ['pointerdown', 200],
-        ['pointermove', 250],
-        ['pointerup', 250],
+      for (const [type, clientX, buttons] of [
+        ['pointerdown', 200, 1],
+        ['pointermove', 250, 1],
+        ['pointerup', 250, 0],
       ] as const) {
         act(() => {
           stage.dispatchEvent(
             new PointerEvent(type, {
               pointerId: 1,
               pointerType: 'mouse',
+              buttons,
               clientX,
               clientY: 400,
               bubbles: true,
@@ -1329,7 +1331,7 @@ describe('ScreenLiveView', () => {
     await tap();
     expect(addToast).toHaveBeenLastCalledWith({
       type: 'error',
-      title: "That didn't reach the desktop. Please try again",
+      title: "That didn't reach the remote computer. Please try again",
     });
   });
 
@@ -1434,7 +1436,9 @@ describe('ScreenLiveView', () => {
       const sent = moves();
       expect(sent.length).toBeLessThanOrEqual(8 + Math.ceil((92 * 16) / 45) + 1);
       finger('up', 300);
-      expect(moves()).toEqual(sent);
+      // 停发时攒着的最后位置，松手时补上
+      expect(moves().length).toBeLessThanOrEqual(sent.length + 1);
+      expect(moves().at(-1)).toBe(1);
     });
 
     it('sends the latest position before a key pressed mid-move', async () => {

@@ -49,7 +49,7 @@ describe('phone screen control explains what went wrong', () => {
     await pressEscape();
     expect(titles()).toHaveLength(2);
     expect(titles()[0]).toContain('网络');
-    expect(titles()[1]).toBe('操作没有送达电脑，请重试');
+    expect(titles()[1]).toBe('操作没有送达远程电脑，请重试');
   });
 
   it('names Screen Recording only when the computer is a Mac', async () => {
@@ -74,7 +74,7 @@ describe('phone screen control explains what went wrong', () => {
       error: 'Secret report.docx failed',
     } as never);
     await h.enter();
-    expect(text()).toContain('没能打开电脑画面，请重试');
+    expect(text()).toContain('没能打开远程画面，请重试');
     expect(text()).not.toContain('Secret');
   });
 });

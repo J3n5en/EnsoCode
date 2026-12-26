@@ -86,6 +86,10 @@ vi.mock('koffi', () => {
       down,
       flags: 0,
     }),
+    CGEventCreateMouseEvent: (_source: unknown, type: number, point: object) => ({
+      type,
+      ...point,
+    }),
     CGEventSetFlags: (event: Posted, flags: number) => {
       event.flags = flags;
     },
@@ -210,5 +214,32 @@ describe('Mac：人在手机上打的字交给电脑的输入法', () => {
       { code: 11, shift: true, source: ABC.id },
       { code: 36, shift: false, source: ABC.id },
     ]);
+  });
+});
+
+describe('Mac：按住左键拖动', () => {
+  it('按着时发的是「拖动」而不是「移动」，应用才会边拖边选', async () => {
+    vi.useFakeTimers();
+    os.posted = [];
+    const desktop = new MacosDesktopBackend();
+    const [MOVED, DOWN, DRAGGED, UP] = [5, 1, 6, 2];
+    for (const [step, x] of [
+      ['press', 10],
+      ['move', 20],
+      ['move', 30],
+      ['release', 30],
+    ] as const) {
+      const done = desktop.dragStep(step, x, 40);
+      await vi.advanceTimersByTimeAsync(50);
+      await done;
+    }
+    expect(os.posted).toMatchObject([
+      { type: MOVED, x: 10, y: 40 },
+      { type: DOWN, x: 10, y: 40 },
+      { type: DRAGGED, x: 20, y: 40 },
+      { type: DRAGGED, x: 30, y: 40 },
+      { type: UP, x: 30, y: 40 },
+    ]);
+    vi.useRealTimers();
   });
 });

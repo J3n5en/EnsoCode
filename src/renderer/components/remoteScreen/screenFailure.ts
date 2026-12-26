@@ -30,7 +30,7 @@ export function inputFailureText(t: Translate, code: ScreenFailureCode | undefin
       return t('The computer is locked. Unlock it before you continue');
     case 'disabled':
       return t(
-        'Enable "Allow remote screen control" in Settings → Devices on the desktop app first.'
+        'Enable "Allow remote screen control" in EnsoCode Settings → Devices on the remote computer first.'
       );
     case 'sensitive-target':
       return t(
@@ -39,7 +39,7 @@ export function inputFailureText(t: Translate, code: ScreenFailureCode | undefin
     case 'offline':
       return linkFailureText(t);
     default:
-      return t("That didn't reach the desktop. Please try again");
+      return t("That didn't reach the remote computer. Please try again");
   }
 }
 
@@ -52,7 +52,7 @@ export function connectFailureText(t: Translate, code: ScreenFailureCode | undef
     case 'unsupported':
       return t('Remote screen control is only available on the desktop app.');
     default:
-      return t('The desktop screen could not be opened. Please retry');
+      return t('The remote screen could not be opened. Please retry');
   }
 }
 

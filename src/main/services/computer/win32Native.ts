@@ -44,6 +44,7 @@ export interface Win32Native {
   click(x: number, y: number, opts?: WinClickOptions): Promise<void>;
   move(x: number, y: number): Promise<void>;
   drag(points: Array<{ x: number; y: number }>): Promise<void>;
+  dragStep(step: 'press' | 'move' | 'release', x: number, y: number): void;
   scroll(x: number, y: number, dx: number, dy: number): Promise<void>;
   typeText(text: string): Promise<void>;
   /** 在前台窗口的布局上按出这个字符，由它的输入法处理；一个键打不出时返回 false，什么都不发 */
@@ -451,6 +452,12 @@ async function load(): Promise<Win32Native | null> {
       } finally {
         sendMouse([{ ...last, flags: button.up }]);
       }
+    },
+    dragStep(step, x, y) {
+      if (step === 'press') sendMouse([{ x, y, flags: 0 }]);
+      const button = mouseButtonFlags();
+      const flags = { press: button.down, move: 0, release: button.up }[step];
+      sendMouse([{ x, y, flags }]);
     },
     async scroll(x, y, dx, dy) {
       sendMouse([{ x, y, flags: 0 }]);

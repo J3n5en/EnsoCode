@@ -46,6 +46,7 @@ import {
   SensitiveTargetError,
 } from './appAuthorization';
 import type { DesktopBackend } from './backend';
+import { HeldDrag } from './heldDrag';
 import { LockInputLimiter } from './lockInputLimiter';
 import type { MdnsCandidateResolver } from './mdnsCandidate';
 import { pointerPlacement } from './pointerPlacement';
@@ -91,6 +92,13 @@ const RESUME_WAITS_MS = [0, 500, 1_500, 3_000, 5_000] as const;
 /** 可能由锁屏造成的结束原因；采集页崩溃等其它原因与锁屏无关 */
 const TRACK_ENDED_REASONS: ReadonlySet<string> = new Set(['source-ended', 'track-ended']);
 const TAPPED_INPUT_TIMEOUT_MS = 800;
+const PRESSING_KINDS: ReadonlySet<RemoteScreenInputCommand['kind']> = new Set([
+  'tap',
+  'doubleTap',
+  'rightClick',
+  'drag',
+  'dragStart',
+]);
 
 export interface RemoteScreenSink {
   sendFrame(frame: RemoteScreenFrame): void;
@@ -188,6 +196,10 @@ interface ActiveSession {
   /** 这次尝试里还在等系统解析的候选 */
   mdnsPending: Set<Promise<void>>;
   inputTail: Promise<void>;
+  /** 正按着的左键 */
+  drag: HeldDrag | null;
+  /** 最近收到的一条按着移动；排在它前面还没执行的都过时了 */
+  newestDragMove?: RemoteScreenInputCommand;
   /** 手机刚点的那一下；之后又做了别的就清掉，焦点再变也不算它的 */
   tap: { point: { x: number; y: number } } | null;
   /** 还没回来的焦点查询：应用卡住时不再叠加新的 */
@@ -212,6 +224,8 @@ export class RemoteScreenController {
   private typingTimer: ReturnType<typeof setTimeout> | undefined;
   private screenLocked = false;
   private lockInputBusy = false;
+  /** 上一次拖动；锁屏时没能松开的话还在重试 */
+  private lastDrag: HeldDrag | null = null;
   private lockInputLimiter: LockInputLimiter | null = null;
   private readonly newVideoAttempt: (number: number) => VideoAttempt;
 
@@ -422,6 +436,7 @@ export class RemoteScreenController {
       capture: { kind: mediaSourceId && !this.screenLocked ? 'opening' : 'locked' },
       mdnsPending: new Set(),
       inputTail: Promise.resolve(),
+      drag: null,
       tap: null,
       tapQuery: null,
       captureTail: Promise.resolve(),
@@ -547,6 +562,7 @@ export class RemoteScreenController {
   private pauseCapture(session: ActiveSession): void {
     if (session.capture.kind === 'locked') return;
     session.capture = { kind: 'locked' };
+    void this.endDrag(session).catch(() => undefined);
     session.video?.stopped('screen-locked');
     this.driver?.stop();
     session.mode = 'jpeg';
@@ -775,6 +791,7 @@ export class RemoteScreenController {
       return { ok: false, error: 'Session closed during source switch.' };
     }
     const previousSource = session.source;
+    void this.endDrag(session).catch(() => undefined);
     session.source = source;
     if (session.lockPreview) this.startLockPreview(session);
     session.rect = { x: source.x, y: source.y, width: source.width, height: source.height };
@@ -1362,6 +1379,7 @@ export class RemoteScreenController {
       return { ok: false, code: 'disabled', error: 'Remote screen control is disabled.' };
     }
     this.resetIdleTimer(session);
+    if (command.kind === 'dragMove') session.newestDragMove = command;
 
     let outcome: RemoteScreenInputResult = { ok: true };
     const { capture } = session;
@@ -1383,6 +1401,7 @@ export class RemoteScreenController {
         outcome = { ok: false, code: 'disabled', error: 'Remote screen control is disabled.' };
         return;
       }
+      if (command.kind === 'dragMove' && session.newestDragMove !== command) return;
       session.tap = null;
       try {
         await this.dispatchInput(session, command);
@@ -1390,7 +1409,8 @@ export class RemoteScreenController {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         // 手机不提示悬停失败，而悬停每秒二十多次，不值得查原因
-        const code = command.kind === 'move' ? undefined : await this.inputFailureCode(error);
+        const moving = command.kind === 'move' || command.kind === 'dragMove';
+        const code = moving ? undefined : await this.inputFailureCode(error);
         outcome = { ok: false, error: message, ...(code ? { code } : {}) };
         if (session.lastInputError !== message) {
           session.lastInputError = message;
@@ -1584,10 +1604,50 @@ export class RemoteScreenController {
     }
   }
 
+  private async startDrag(session: ActiveSession, fx: number, fy: number): Promise<void> {
+    const rect = await this.refreshSourceRect(session);
+    // 查落点的工夫里可能已经结束或锁屏，这时再按下就没人来松开了
+    if (this.active !== session || session.capture.kind !== 'running') {
+      throw new Error('Session closed.');
+    }
+    this.lastDrag?.forget();
+    const drag = new HeldDrag(
+      this.deps.getBackend(),
+      mapNormalizedToSourcePoint(fx, fy, rect),
+      rect,
+      (point) =>
+        this.assertTargetsAllowed([point]).then(
+          () => true,
+          () => false
+        )
+    );
+    session.drag = drag;
+    this.lastDrag = drag;
+    await drag.press();
+  }
+
+  /** 松开正按着的左键。不给 point 就在原地松开 */
+  private endDrag(session: ActiveSession, point?: { x: number; y: number }): Promise<void> {
+    const { drag } = session;
+    session.drag = null;
+    return drag?.drop(point) ?? Promise.resolve();
+  }
+
   private async dispatchInput(
     session: ActiveSession,
     command: RemoteScreenInputCommand
   ): Promise<void> {
+    if (command.kind === 'dragMove' || command.kind === 'dragEnd') {
+      const { drag } = session;
+      // 电脑已经自己松开了，迟到的不再执行
+      if (!drag) return;
+      const point = mapNormalizedToSourcePoint(command.fx, command.fy, drag.rect);
+      if (command.kind === 'dragMove') await drag.move(point);
+      else await this.withBannerMousePassThrough(() => this.endDrag(session, point));
+      return;
+    }
+    // 上一次的松开没送到
+    if (PRESSING_KINDS.has(command.kind)) await this.endDrag(session);
     const backend = this.deps.getBackend();
     // 只移动指针不会触发任何操作，且每秒二十多次：不做目标检查，也不把窗口抢到前面
     const points = command.kind === 'move' ? null : await this.screenPoints(session, command);
@@ -1646,6 +1706,9 @@ export class RemoteScreenController {
           });
           return;
         }
+        case 'dragStart':
+          await this.startDrag(session, command.fx, command.fy);
+          return;
         case 'drag': {
           const rect = await this.refreshSourceRect(session);
           const rawPoints =
@@ -1919,6 +1982,7 @@ export class RemoteScreenController {
       session.idleTimer = undefined;
     }
     this.finishInputRun();
+    const letGo = session.drag && this.endDrag(session).catch(() => undefined);
     if (this.bannerRestoreTimer) {
       clearTimeout(this.bannerRestoreTimer);
       this.bannerRestoreTimer = undefined;
@@ -1934,8 +1998,8 @@ export class RemoteScreenController {
     );
     void this.releaseVirtualDisplay(restoring);
     const releaseLease = () => this.deps.releaseForegroundLease(session.leaseOwner);
-    // 还原字号要抢前台按键；等它做完再让出键鼠，否则会打进别人正在用的 app
-    if (restoring) void restoring.then(releaseLease);
+    // 还原字号要抢前台按键，按着的左键也要先松开；都做完再让出键鼠，否则会落进别人正在用的 app
+    if (restoring || letGo) void Promise.all([restoring, letGo]).then(releaseLease);
     else releaseLease();
     if (notifyClient) {
       session.sink.sendEvent({

@@ -1,4 +1,4 @@
-import { clamp01, REMOTE_SCREEN_LIMITS } from './remoteScreen';
+import { clamp01 } from './remoteScreen';
 
 export type RemoteScreenPointerMode = 'touch' | 'pointer' | 'trackpad';
 export type TouchGestureActiveMode = Exclude<RemoteScreenPointerMode, 'trackpad'>;
@@ -15,12 +15,6 @@ export interface TouchGestureConfig {
   inertiaMinVelocityPxPerMs: number;
   inertiaDecayPer16ms: number;
   inertiaMaxDurationMs: number;
-  maxDragPoints: number;
-}
-
-export interface TouchGesturePoint {
-  fx: number;
-  fy: number;
 }
 
 export type TouchGestureEmit =
@@ -28,14 +22,8 @@ export type TouchGestureEmit =
   | { kind: 'doubleTap'; fx: number; fy: number }
   | { kind: 'rightClick'; fx: number; fy: number }
   | { kind: 'scroll'; fx: number; fy: number; dx: number; dy: number }
-  | {
-      kind: 'drag';
-      fromFx: number;
-      fromFy: number;
-      toFx: number;
-      toFy: number;
-      points: TouchGesturePoint[];
-    };
+  /** 按下在手指落点；拖动期间实时发，不等松手 */
+  | { kind: 'dragStart' | 'dragMove' | 'dragEnd'; fx: number; fy: number };
 
 export interface TouchGestureSnapshot {
   phase: TouchGesturePhase;
@@ -133,7 +121,6 @@ export const INERTIA_STOP_SPEED_PX_PER_MS = 0.04;
 const MAX_SCROLL_DELTA = 2000;
 const MIN_INERTIA_DECAY = 0.01;
 const MAX_INERTIA_DECAY = 0.99;
-const MIN_DRAG_POINTS = 2;
 
 export const DEFAULT_TOUCH_GESTURE_CONFIG: Readonly<TouchGestureConfig> = Object.freeze({
   dragThresholdPx: 10,
@@ -145,7 +132,6 @@ export const DEFAULT_TOUCH_GESTURE_CONFIG: Readonly<TouchGestureConfig> = Object
   inertiaMinVelocityPxPerMs: 0.15,
   inertiaDecayPer16ms: 0.92,
   inertiaMaxDurationMs: 1800,
-  maxDragPoints: 16,
 });
 
 type GestureState =
@@ -200,7 +186,6 @@ type GestureState =
       lastY: number;
       startFx: number;
       startFy: number;
-      points: TouchGesturePoint[];
     };
 
 interface InertiaState {
@@ -250,10 +235,6 @@ function sanitizeDecay(value: number | undefined, fallback: number): number {
 export function normalizeTouchGestureConfig(
   overrides?: Partial<TouchGestureConfig>
 ): TouchGestureConfig {
-  const rawMaxDragPoints = sanitizePositive(
-    overrides?.maxDragPoints,
-    DEFAULT_TOUCH_GESTURE_CONFIG.maxDragPoints
-  );
   return {
     dragThresholdPx: sanitizeNonNegative(
       overrides?.dragThresholdPx,
@@ -287,11 +268,6 @@ export function normalizeTouchGestureConfig(
     inertiaMaxDurationMs: sanitizeNonNegative(
       overrides?.inertiaMaxDurationMs,
       DEFAULT_TOUCH_GESTURE_CONFIG.inertiaMaxDurationMs
-    ),
-    maxDragPoints: clampNumber(
-      Math.floor(rawMaxDragPoints),
-      MIN_DRAG_POINTS,
-      REMOTE_SCREEN_LIMITS.maxDragPoints
     ),
   };
 }
@@ -426,51 +402,6 @@ export function stepInertiaVelocity(input: TouchInertiaStepInput): TouchInertiaS
     dy,
     active,
   };
-}
-
-function appendDragPoint(
-  points: readonly TouchGesturePoint[],
-  point: TouchGesturePoint,
-  maxDragPoints: number
-): TouchGesturePoint[] {
-  const next = points.slice();
-  const last = next[next.length - 1];
-  if (last && last.fx === point.fx && last.fy === point.fy) {
-    return next;
-  }
-  if (next.length < maxDragPoints) {
-    next.push(point);
-  } else if (next.length > 0) {
-    next[next.length - 1] = point;
-  }
-  return next;
-}
-
-function finalizeDragPoints(
-  points: readonly TouchGesturePoint[],
-  startFx: number,
-  startFy: number,
-  endFx: number,
-  endFy: number,
-  maxDragPoints: number
-): TouchGesturePoint[] {
-  if (points.length === 0) {
-    return [
-      { fx: startFx, fy: startFy },
-      { fx: endFx, fy: endFy },
-    ];
-  }
-  if (points.length === 1) {
-    return [points[0], { fx: endFx, fy: endFy }];
-  }
-  const last = points[points.length - 1];
-  if (last.fx === endFx && last.fy === endFy) {
-    return points.slice(0, maxDragPoints);
-  }
-  if (points.length < maxDragPoints) {
-    return [...points, { fx: endFx, fy: endFy }];
-  }
-  return [...points.slice(0, maxDragPoints - 1), { fx: endFx, fy: endFy }];
 }
 
 function isFinitePointerInput(input: {
@@ -646,13 +577,14 @@ export function createTouchGestureController(
           lastY: input.y,
           startFx: state.startFx,
           startFy: state.startFy,
-          points: appendDragPoint(
-            [{ fx: state.startFx, fy: state.startFy }],
-            { fx, fy },
-            config.maxDragPoints
-          ),
         };
-        return { emitted: [], snapshot: getSnapshot() };
+        return {
+          emitted: [
+            { kind: 'dragStart', fx: state.startFx, fy: state.startFy },
+            { kind: 'dragMove', fx, fy },
+          ],
+          snapshot: getSnapshot(),
+        };
       }
 
       case 'scrolling': {
@@ -701,20 +633,20 @@ export function createTouchGestureController(
           lastY: input.y,
           startFx: state.startFx,
           startFy: state.startFy,
-          points: appendDragPoint(
-            [{ fx: state.startFx, fy: state.startFy }],
-            { fx, fy },
-            config.maxDragPoints
-          ),
         };
-        return { emitted: [], snapshot: getSnapshot() };
+        return {
+          emitted: [
+            { kind: 'dragStart', fx: state.startFx, fy: state.startFy },
+            { kind: 'dragMove', fx, fy },
+          ],
+          snapshot: getSnapshot(),
+        };
       }
 
       case 'dragging': {
         state.lastX = input.x;
         state.lastY = input.y;
-        state.points = appendDragPoint(state.points, { fx, fy }, config.maxDragPoints);
-        return { emitted: [], snapshot: getSnapshot() };
+        return { emitted: [{ kind: 'dragMove', fx, fy }], snapshot: getSnapshot() };
       }
 
       default: {
@@ -771,27 +703,7 @@ export function createTouchGestureController(
 
       case 'dragging': {
         lastTap = null;
-        const points = finalizeDragPoints(
-          prev.points,
-          prev.startFx,
-          prev.startFy,
-          fx,
-          fy,
-          config.maxDragPoints
-        );
-        return {
-          emitted: [
-            {
-              kind: 'drag',
-              fromFx: prev.startFx,
-              fromFy: prev.startFy,
-              toFx: fx,
-              toFy: fy,
-              points,
-            },
-          ],
-          snapshot: getSnapshot(),
-        };
+        return { emitted: [{ kind: 'dragEnd', fx, fy }], snapshot: getSnapshot() };
       }
 
       case 'scrolling': {

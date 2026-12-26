@@ -492,6 +492,11 @@ export type RemoteScreenSignalToHost =
   /** 手机已经看到视频首帧，电脑可以停发 JPEG */
   | { kind: 'video-playing'; sessionId: string };
 
+/** 按着左键没动时，隔这么久也要报一次平安 */
+export const REMOTE_SCREEN_DRAG_HEARTBEAT_MS = 1_000;
+/** 电脑这么久没收到拖动的消息，就当对方断线，自己松开左键 */
+export const REMOTE_SCREEN_DRAG_SILENCE_MS = 3_000;
+
 export type RemoteScreenInputCommand =
   | { kind: 'move'; fx: number; fy: number }
   | { kind: 'tap'; fx: number; fy: number; modifiers?: RemoteScreenModifier[] }
@@ -505,6 +510,8 @@ export type RemoteScreenInputCommand =
       toFy: number;
       points?: Array<{ fx: number; fy: number }>;
     }
+  /** 实时拖动：按下左键、按着走、松开。`drag` 是松手后才发来的整段，只有旧页面还在用 */
+  | { kind: 'dragStart' | 'dragMove' | 'dragEnd'; fx: number; fy: number }
   | { kind: 'scroll'; fx: number; fy: number; dx: number; dy: number }
   /** typed：在键盘上逐个打出的字符，电脑按真实按键处理；其余文字原样上屏 */
   | { kind: 'text'; text: string; typed?: true }
@@ -808,11 +815,14 @@ export function parseRemoteScreenAck(
 export function parseRemoteScreenInputCommand(input: unknown): RemoteScreenInputCommand | null {
   if (!isRecord(input) || typeof input.kind !== 'string') return null;
   switch (input.kind) {
-    case 'move': {
+    case 'move':
+    case 'dragStart':
+    case 'dragMove':
+    case 'dragEnd': {
       const fx = parseNormalizedCoord(input.fx);
       const fy = parseNormalizedCoord(input.fy);
       if (fx === null || fy === null) return null;
-      return { kind: 'move', fx, fy };
+      return { kind: input.kind, fx, fy };
     }
     case 'tap':
     case 'doubleTap':

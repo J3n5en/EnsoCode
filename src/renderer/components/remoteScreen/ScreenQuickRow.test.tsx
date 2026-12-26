@@ -183,7 +183,7 @@ describe('ScreenQuickRow', () => {
     expect(onClipboardPaste).toHaveBeenCalledWith('hello from phone', true);
     expect(container.querySelector('[data-enso="screen-clipboard-fallback"]')).toBeNull();
     expect(container.querySelector('[data-enso="screen-clipboard-status"]')?.textContent).toContain(
-      'Pasted to desktop'
+      'Pasted to remote computer'
     );
   });
 
@@ -266,10 +266,10 @@ describe('ScreenQuickRow', () => {
 
     expect(onClipboardPaste).toHaveBeenLastCalledWith('copy only payload', false);
     expect(container.querySelector('[data-enso="screen-clipboard-status"]')?.textContent).toContain(
-      'Copied to desktop'
+      'Copied to remote clipboard'
     );
 
-    // Tapping Paste from phone toggles fallback closed when already open
+    // Tapping Paste local clipboard toggles fallback closed when already open
     await act(async () => {
       pasteBtn.click();
       await Promise.resolve();
@@ -336,7 +336,7 @@ describe('ScreenQuickRow', () => {
     expect(writeText).toHaveBeenCalledWith('from desktop host');
     const preview = container.querySelector('[data-enso="screen-clipboard-preview"]');
     expect(preview).not.toBeNull();
-    expect(preview?.textContent).toContain('Copied to phone');
+    expect(preview?.textContent).toContain('Copied to local clipboard');
     expect(
       container.querySelector('[data-enso="screen-clipboard-preview-text"]')?.textContent
     ).toBe('from desktop host');
@@ -381,7 +381,7 @@ describe('ScreenQuickRow', () => {
     });
 
     expect(writeText).toHaveBeenCalledTimes(2);
-    expect(preview?.textContent).toContain('Copied to phone');
+    expect(preview?.textContent).toContain('Copied to local clipboard');
     expect(container.querySelector('[data-enso="screen-clipboard-preview-copy"]')).toBeNull();
   });
 
@@ -412,7 +412,7 @@ describe('ScreenQuickRow', () => {
       await Promise.resolve();
     });
     expect(container.querySelector('[data-enso="screen-clipboard-status"]')?.textContent).toContain(
-      'Desktop clipboard is empty'
+      'Remote clipboard is empty'
     );
   });
 
