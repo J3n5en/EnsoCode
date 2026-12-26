@@ -1,0 +1,50 @@
+name: tmp dll probe
+on:
+  push:
+    branches: [feat/remote-screen-win-lock-service]
+    paths: ['.github/workflows/tmp-dll-probe.yml']
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env: { RUSTUP_TOOLCHAIN: 1.101.0 }
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.101.0 --profile minimal
+      - run: node scripts/build-win-lock-service.mjs
+      - shell: pwsh
+        run: |
+          reg query "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\SideBySide"
+          reg query "HKLM\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options" /v DevOverrideEnable
+          reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs"
+          $src = "native\win-lock-service\dist\enso-lock-screen.exe"
+          $names = 'wtsapi32','dxgi','d3d11','bcrypt'
+          function Try($what, $dlls, $warm, $delay) {
+            $codes = @()
+            foreach ($i in 1..6) {
+              $d = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid())
+              New-Item -ItemType Directory $d | Out-Null
+              $exe = "$d\enso-lock-screen.exe"; Copy-Item $src $exe
+              if ($warm) { & $exe version | Out-Null }
+              if ($what -match 'manifest') {
+                $f = ($dlls | % { "<file name=`"$_.dll`"/>" }) -join ''
+                Set-Content "$exe.manifest" "<?xml version=`"1.0`" encoding=`"UTF-8`" standalone=`"yes`"?><assembly xmlns=`"urn:schemas-microsoft-com:asm.v1`" manifestVersion=`"1.0`">$f</assembly>"
+              }
+              if ($what -match 'local') { New-Item -ItemType Directory "$exe.local" | Out-Null }
+              if ($what -match 'filelocal') { Remove-Item "$exe.local"; Set-Content "$exe.local" '' }
+              foreach ($n in $dlls) {
+                Set-Content "$d\$n.dll" 'not a dll'
+                if ($what -match 'local' -and $what -notmatch 'filelocal') { Set-Content "$exe.local\$n.dll" 'not a dll' }
+              }
+              Start-Sleep -Milliseconds $delay
+              & $exe version | Out-Null
+              $codes += ('{0:x}' -f $LASTEXITCODE)
+            }
+            "RESULT $what [$($dlls -join ',')] warm=$warm delay=$delay -> $($codes -join ' ')"
+          }
+          foreach ($warm in $false,$true) { foreach ($w in 'plain','manifest','local','filelocal','manifest+local') { Try $w $names $warm 0 } }
+          foreach ($n in $names) { Try 'manifest' @($n) $false 0; Try 'local' @($n) $false 0 }
+          Try 'manifest' $names $true 2000
+          Try 'manifest' @('kernel32','user32','advapi32','shell32','ole32','oleaut32','gdi32') $false 0
+          Try 'local' @('kernel32','user32','advapi32','shell32','ole32','oleaut32','gdi32') $false 0
+          Try 'manifest+local' @('cfgmgr32','propsys','cryptbase','windows.storage','wldp','shcore','profapi','win32u','gdi32full','msvcp_win','ucrtbase','bcryptprimitives') $false 0
