@@ -4,6 +4,7 @@ import { app, desktopCapturer, screen } from 'electron';
 import { readSettings } from '../../ipc/settings';
 import { computerHost } from '../computerHost';
 import { assertWindowOwnerAllowed } from './appAuthorization';
+import { createMdnsCandidateResolver } from './mdnsCandidate';
 import { createElectronRemoteScreenBanner } from './remoteScreenBanner';
 import { createElectronCaptureDriver } from './remoteScreenCapture';
 import { RemoteScreenController } from './remoteScreenController';
@@ -124,6 +125,7 @@ export const remoteScreenHost = new RemoteScreenController({
   },
   resolveMediaSourceId: resolveElectronMediaSourceId,
   createCaptureDriver: createElectronCaptureDriver,
+  resolveMdnsCandidate: createMdnsCandidateResolver(),
   banner: createElectronRemoteScreenBanner(),
   windowFitLedgerPath: () =>
     join(app.getPath('userData'), 'computer', 'remote-screen-window-fit.json'),

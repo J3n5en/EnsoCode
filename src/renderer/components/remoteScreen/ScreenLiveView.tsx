@@ -455,6 +455,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const earlyEventsRef = useRef<RemoteScreenEvent[]>([]);
   const videoRetryRef = useRef(createScreenVideoRetry());
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const playBlockedRef = useRef(false);
   const pendingRemoteIceRef = useRef<RTCIceCandidateInit[]>([]);
   const decodingRef = useRef(false);
   const pendingFrameRef = useRef<RemoteScreenFrame | null>(null);
@@ -878,7 +879,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     if (connectTimerRef.current) clearTimeout(connectTimerRef.current);
     connectTimerRef.current = setTimeout(() => {
       connectTimerRef.current = null;
-      teardownPeer(true, 'connect-timeout');
+      // 电脑靠这几个词记下卡在哪，格式见 remoteScreenVideoLog.ts
+      const pc = pcRef.current;
+      const seen = pc ? `ice-${pc.iceConnectionState}` : 'no-offer';
+      const blocked = pc && playBlockedRef.current ? ' play-blocked' : '';
+      teardownPeer(true, `connect-timeout ${seen}${blocked}`);
     }, WEBRTC_CONNECT_MS);
   }, [teardownPeer]);
 
@@ -898,7 +903,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const requestWebRtcUpgrade = useCallback(
     (sessionId: string) => {
-      if (!api || typeof RTCPeerConnection === 'undefined') return;
+      if (!api) return;
+      if (typeof RTCPeerConnection === 'undefined') {
+        void api
+          .signal({ kind: 'downgrade', sessionId, reason: 'no-webrtc' })
+          .catch(() => undefined);
+        return;
+      }
       videoRetryRef.current.started(Date.now());
       armConnectTimer();
       const wanted = lowLatencyRef.current;
@@ -1015,6 +1026,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         const pc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
         created = pc;
         pcRef.current = pc;
+        playBlockedRef.current = false;
 
         pc.ontrack = (ev) => {
           if (pcRef.current !== pc || !mountedRef.current) return;
@@ -1022,7 +1034,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           const video = videoRef.current;
           if (video) {
             video.srcObject = stream;
-            void video.play().catch(() => undefined);
+            void video.play().catch((error?: { name?: string }) => {
+              if (pcRef.current === pc) playBlockedRef.current = error?.name === 'NotAllowedError';
+            });
           }
         };
 

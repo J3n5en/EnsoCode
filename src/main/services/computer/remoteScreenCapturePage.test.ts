@@ -114,6 +114,15 @@ function openPage(file: string): void {
     }
     createOffer = async () => ({ sdp: page.offer });
     setLocalDescription = async () => {};
+    getStats = async () =>
+      new Map<string, object>([
+        ['T', { type: 'transport', selectedCandidatePairId: 'P' }],
+        ['P', { type: 'candidate-pair', localCandidateId: 'L', remoteCandidateId: 'R' }],
+        ['L', { type: 'local-candidate', candidateType: 'host', address: '192.168.1.5' }],
+        ['R', { type: 'remote-candidate', candidateType: 'prflx', address: '2408::9' }],
+        ['O', { type: 'outbound-rtp', codecId: 'C' }],
+        ['C', { type: 'codec', mimeType: 'video/VP8' }],
+      ]);
     oniceconnectionstatechange: (() => void) | null = null;
     setRemoteDescription = async (desc: { sdp: string }) => {
       page.answer = desc.sdp;
@@ -245,6 +254,36 @@ describe('remote screen capture page', () => {
     const google = [{ urls: 'stun:stun.l.google.com:19302' }];
     await driver.requestWebRtcOffer('s1', google);
     expect(page.iceServers).toEqual(google);
+  });
+
+  it('reports the ICE state and the route of the attempt it belongs to, without addresses', async () => {
+    const driver = await started();
+    const signals = () =>
+      vm.runInContext('window.__drain()', page.context as vm.Context).signals as object[];
+    await driver.requestWebRtcOffer('s1', undefined, false, 4);
+    await driver.setWebRtcAnswer('s1', 'answer');
+    driver.confirmWebRtcVideo('s1');
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const seen = signals();
+    expect(seen).toContainEqual({
+      kind: 'webrtc-state',
+      sessionId: 's1',
+      attempt: 4,
+      ice: 'connected',
+    });
+    expect(seen).toContainEqual({
+      kind: 'webrtc-path',
+      sessionId: 's1',
+      attempt: 4,
+      path: { local: 'host/v4', remote: 'prflx/v6', codec: 'VP8' },
+    });
+    driver.downgradeWebRtc('s1', 'ice-failed');
+    expect(signals()).toContainEqual({
+      kind: 'webrtc-downgrade',
+      sessionId: 's1',
+      attempt: 4,
+      reason: 'ice-failed',
+    });
   });
 
   it('stays on the current source when a switch failed and the resolution then changes', async () => {

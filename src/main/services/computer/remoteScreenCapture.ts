@@ -7,6 +7,7 @@ import {
 } from '@shared/computer/remoteScreen';
 import { SCREEN_STUN_SERVERS } from '@shared/pair/stunServers';
 import { app, BrowserWindow, session, type WebContents } from 'electron';
+import type { VideoPath } from './remoteScreenVideoLog';
 
 const PARTITION = 'remote-screen-capture';
 const IDLE_DESTROY_MS = 15_000;
@@ -32,17 +33,21 @@ export interface CaptureFramePayload {
   ts: number;
 }
 
+/** attempt 是要 offer 时给的序号，旧连接迟到的消息靠它分辨 */
 export type CaptureSignalPayload =
-  | { kind: 'webrtc-offer'; sessionId: string; sdp: string }
+  | { kind: 'webrtc-offer'; sessionId: string; attempt?: number; sdp: string }
   | {
       kind: 'webrtc-ice';
       sessionId: string;
+      attempt?: number;
       candidate: string;
       sdpMid: string | null;
       sdpMLineIndex: number | null;
     }
   | { kind: 'webrtc-connected'; sessionId: string }
-  | { kind: 'webrtc-downgrade'; sessionId: string; reason: string }
+  | { kind: 'webrtc-state'; sessionId: string; attempt?: number; ice: string }
+  | { kind: 'webrtc-path'; sessionId: string; attempt?: number; path?: VideoPath }
+  | { kind: 'webrtc-downgrade'; sessionId: string; attempt?: number; reason: string }
   | { kind: 'stream-ended'; sessionId: string; reason: string }
   | {
       kind: 'pulse';
@@ -73,7 +78,8 @@ export interface CaptureDriver {
   requestWebRtcOffer(
     sessionId: string,
     iceServers?: RemoteScreenIceServer[],
-    lowLatency?: boolean
+    lowLatency?: boolean,
+    attempt?: number
   ): Promise<void>;
   setWebRtcAnswer(sessionId: string, sdp: string): Promise<void>;
   addWebRtcIce(
@@ -105,6 +111,7 @@ function captureHtml(): string {
   let currentMediaSourceId = null;
   let stream = null;
   let pc = null;
+  let attempt = 0;
   let videoSender = null;
   let disconnectTimer = null;
   let loopTimer = null;
@@ -181,7 +188,7 @@ function captureHtml(): string {
     const wasConnected = webrtcConnected;
     webrtcConnected = false;
     if (emitDowngrade && (hadPeer || wasConnected) && sessionId) {
-      pushSignal({ kind: 'webrtc-downgrade', sessionId, reason: reason || 'ice-disconnected' });
+      pushSignal({ kind: 'webrtc-downgrade', sessionId, attempt, reason: reason || 'ice-disconnected' });
       // Immediately emit a fresh JPEG frame so the viewer sees zero black gap
       captureJpeg(true);
     }
@@ -605,11 +612,32 @@ function captureHtml(): string {
     return sdp.replace(/a=extmap:.*playout-delay\\r\\n/g, '');
   }
 
-  window.__requestOffer = async (id, iceServers, lowLatency) => {
+  /** 只报类型和地址族，地址不出这个页面 */
+  async function readPath(peer) {
+    const stats = new Map();
+    (await peer.getStats()).forEach((entry, id) => stats.set(id, entry));
+    const find = (type) => [...stats.values()].find((entry) => entry.type === type);
+    const pair = stats.get(find('transport')?.selectedCandidatePairId);
+    const describe = (id) => {
+      const entry = stats.get(id);
+      if (!entry) return undefined;
+      const address = entry.address || '';
+      const family = address.includes(':') ? '/v6' : address.includes('.') ? '/v4' : '';
+      return entry.candidateType + family;
+    };
+    return {
+      local: describe(pair?.localCandidateId),
+      remote: describe(pair?.remoteCandidateId),
+      codec: stats.get(find('outbound-rtp')?.codecId)?.mimeType?.replace('video/', ''),
+    };
+  }
+
+  window.__requestOffer = async (id, iceServers, lowLatency, number) => {
     if (id !== sessionId || !stream) return { ok: false, error: 'no-stream' };
     const track = stream.getVideoTracks()[0];
     if (!track) return { ok: false, error: 'no-video-track' };
     closePeer(false);
+    attempt = number;
     try {
       const config = {
         iceServers: Array.isArray(iceServers) && iceServers.length > 0
@@ -626,15 +654,21 @@ function captureHtml(): string {
         pushSignal({
           kind: 'webrtc-ice',
           sessionId: id,
+          attempt: number,
           candidate: ev.candidate.candidate,
           sdpMid: ev.candidate.sdpMid ?? null,
           sdpMLineIndex: ev.candidate.sdpMLineIndex ?? null,
         });
       };
 
+      let reportedIce = 'new';
       const handleState = () => {
         if (pc !== peer || sessionId !== id) return;
         const ice = peer.iceConnectionState;
+        if (ice !== reportedIce) {
+          reportedIce = ice;
+          pushSignal({ kind: 'webrtc-state', sessionId: id, attempt: number, ice });
+        }
         const conn = peer.connectionState;
         if (ice === 'connected' || ice === 'completed' || conn === 'connected') {
           clearDisconnectTimer();
@@ -673,11 +707,12 @@ function captureHtml(): string {
       pushSignal({
         kind: 'webrtc-offer',
         sessionId: id,
+        attempt: number,
         sdp: lowLatency ? sdp : withoutPlayoutDelay(sdp),
       });
       return { ok: true };
     } catch (err) {
-      closePeer(true, err && err.message ? err.message : 'offer-failed');
+      closePeer(true, 'offer-failed');
       return { ok: false, error: err && err.message ? err.message : String(err) };
     }
   };
@@ -709,6 +744,12 @@ function captureHtml(): string {
     if (id !== sessionId || !pc) return;
     clearTimeout(confirmTimer);
     videoShown = true;
+    const number = attempt;
+    void readPath(pc)
+      .catch(() => undefined)
+      .then((path) => {
+        if (id === sessionId) pushSignal({ kind: 'webrtc-path', sessionId: id, attempt: number, path });
+      });
   };
 
   window.__downgrade = (id, reason) => {
@@ -919,10 +960,10 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
       if (!win || win.isDestroyed()) return;
       await exec(`window.__nudgeFrame && window.__nudgeFrame(${JSON.stringify(sessionId)})`);
     },
-    async requestWebRtcOffer(sessionId, iceServers, lowLatency) {
+    async requestWebRtcOffer(sessionId, iceServers, lowLatency, attempt) {
       if (!win || win.isDestroyed()) return;
       await exec(
-        `window.__requestOffer(${JSON.stringify(sessionId)}, ${JSON.stringify(iceServers ?? [])}, ${lowLatency === true})`
+        `window.__requestOffer(${JSON.stringify(sessionId)}, ${JSON.stringify(iceServers ?? [])}, ${lowLatency === true}, ${Number(attempt ?? 0)})`
       );
     },
     async setWebRtcAnswer(sessionId, sdp) {
