@@ -201,18 +201,30 @@ final class EnsoPushManager: NSObject {
     }
 }
 
+// 这两个方法不能写成 `nonisolated ... async`：那样系统的完成回调会在 Swift 并发的后台线程上被调用，
+// 而 UIKit 在 didReceive 的回调里同步做状态快照，断言必须在主线程，点通知就会 abort。
 extension EnsoPushManager: UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        willPresent notification: UNNotification
-    ) async -> UNNotificationPresentationOptions {
-        return [.banner, .sound, .list]
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .sound, .list])
     }
 
     nonisolated func userNotificationCenter(
         _ center: UNUserNotificationCenter,
-        didReceive response: UNNotificationResponse
-    ) async {
+        didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping () -> Void
+    ) {
+        Task { @MainActor in
+            await self.handleResponse(response)
+            completionHandler()
+        }
+    }
+
+    @MainActor
+    private func handleResponse(_ response: UNNotificationResponse) async {
         let content = response.notification.request.content
         let userInfo = content.userInfo
         let sessionId = userInfo["sessionId"] as? String
@@ -224,7 +236,7 @@ extension EnsoPushManager: UNUserNotificationCenterDelegate {
         let actionSummary = userInfo["actionSummary"] as? String
 
         if actionIdentifier == UNNotificationDismissActionIdentifier {
-            await MainActor.run { self.clearBadge() }
+            clearBadge()
             return
         }
 
@@ -241,14 +253,12 @@ extension EnsoPushManager: UNUserNotificationCenterDelegate {
             return
         }
 
-        await MainActor.run {
-            self.clearBadge()
-            guard let sessionId, !sessionId.isEmpty else { return }
-            if let handler = self.onOpenSession {
-                handler(sessionId)
-            } else {
-                self.pendingSessionId = sessionId
-            }
+        clearBadge()
+        guard let sessionId, !sessionId.isEmpty else { return }
+        if let handler = onOpenSession {
+            handler(sessionId)
+        } else {
+            pendingSessionId = sessionId
         }
     }
 
