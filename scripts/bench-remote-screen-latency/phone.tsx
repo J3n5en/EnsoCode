@@ -119,12 +119,18 @@ const until = async (ready: () => unknown, what: string) => {
 const dots: Array<{ event: number; handled: number; painted: number; fx: number }> = [];
 const frames: Array<{ id: number; received: number; composed: number; shown: number }> = [];
 
+/** 每帧的发送端时间戳（90 kHz）和到达时刻，给卡顿识别定阈值用 */
+const arrivals: Array<[rtp: number, at: number]> = [];
+
 function watchFrames(video: HTMLVideoElement) {
   const canvas = document.createElement('canvas');
   canvas.width = 12;
   canvas.height = 1;
   const g = canvas.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D;
-  const read = (_now: number, meta: VideoFrameCallbackMetadata & { receiveTime?: number }) => {
+  const read = (_now: number, meta: VideoFrameCallbackMetadata) => {
+    if (meta.rtpTimestamp !== undefined && meta.receiveTime !== undefined) {
+      arrivals.push([meta.rtpTimestamp, Math.round(wall(meta.receiveTime) * 10) / 10]);
+    }
     const k = video.videoWidth / 1512;
     g.drawImage(video, 0, 12 * k, 576 * k, 24 * k, 0, 0, 12, 1);
     const d = g.getImageData(0, 0, 12, 1).data;
@@ -203,7 +209,7 @@ const bench = {
     });
     return out;
   },
-  log: () => ({ dots, frames, sends }),
+  log: () => ({ dots, frames, sends, arrivals }),
 };
 (window as unknown as { bench: typeof bench }).bench = bench;
 
