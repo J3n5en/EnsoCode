@@ -32,7 +32,14 @@
     Push $0
     ReadRegStr $0 HKLM "SOFTWARE\EnsoCodeLockScreen" "Client"
     ${if} $0 == "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
-      ExecWait '"$INSTDIR\resources\win-lock-service\enso-lock-screen.exe" setup-uninstall'
+    ensoRemoveLockService:
+      ExecWait '"$INSTDIR\resources\win-lock-service\enso-lock-screen.exe" setup-uninstall' $0
+      ${if} $0 != 0
+        # 不能把一个 SYSTEM 服务丢在那里：要么重试，要么先不卸载 EnsoCode
+        MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "EnsoCode 的锁屏服务还没有卸载。请在 Windows 弹窗里点「是」再试；取消则暂不卸载 EnsoCode。$\r$\n$\r$\nThe EnsoCode lock screen service is still installed. Retry and choose Yes in the Windows prompt, or cancel to keep EnsoCode." IDRETRY ensoRemoveLockService
+        SetErrorLevel 1
+        Quit
+      ${endIf}
     ${endIf}
     Pop $0
   ${endIf}

@@ -24,9 +24,7 @@ use windows::Win32::Security::{
     PROTECTED_DACL_SECURITY_INFORMATION, PSID, TOKEN_ADJUST_DEFAULT, TOKEN_ELEVATION, TOKEN_OWNER,
     TOKEN_QUERY,
 };
-use windows::Win32::Storage::FileSystem::{
-    CreateDirectoryW, MoveFileExW, FILE_SHARE_READ, MOVEFILE_DELAY_UNTIL_REBOOT,
-};
+use windows::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_SHARE_READ};
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetKeySecurity, RegSetKeyValueW,
@@ -286,13 +284,13 @@ fn put_in_place(bytes: &[u8], client: &str, user: &str) -> Result<()> {
 
 fn remove_all() -> Result<()> {
     remove_service()?;
-    remove_dir(&install_dir()?)?;
+    let files = install_dir().and_then(|dir| remove_dir(&dir));
     let key = wide(REGISTRY_KEY);
     let gone = unsafe { RegDeleteTreeW(HKEY_LOCAL_MACHINE, PCWSTR(key.as_ptr())) };
     if gone.is_err() && gone != ERROR_FILE_NOT_FOUND {
         return Err(gone.into());
     }
-    Ok(())
+    files
 }
 
 /// 服务报告已停止之后，进程可能还占着 exe 一小会儿
@@ -303,21 +301,8 @@ fn remove_dir(dir: &Path) -> Result<()> {
         match std::fs::remove_dir_all(dir) {
             Ok(()) => return Ok(()),
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(()),
-            Err(e) if Instant::now() >= give_up => {
-                // 从安装目录里直接运行 uninstall 时删不掉自己，重启时再删
-                let exe = wide(dir.join("enso-lock-screen.exe"));
-                let dir = wide(dir);
-                for path in [&exe, &dir] {
-                    let _ = unsafe {
-                        MoveFileExW(
-                            PCWSTR(path.as_ptr()),
-                            PCWSTR::null(),
-                            MOVEFILE_DELAY_UNTIL_REBOOT,
-                        )
-                    };
-                }
-                return Err(e.into());
-            }
+            // 不留「重启后再删」：那会删掉这期间重新装好的那份
+            Err(e) if Instant::now() >= give_up => return Err(e.into()),
             Err(_) => std::thread::sleep(Duration::from_millis(200)),
         }
     }

@@ -54,7 +54,7 @@ impl TokenInfo {
     }
 }
 
-fn image_of(process: &Handle) -> Option<String> {
+pub fn image_of(process: &Handle) -> Option<String> {
     let mut buf = vec![0u16; 32_768];
     let mut len = buf.len() as u32;
     unsafe {

@@ -32,6 +32,8 @@ pub struct Seen {
     pub input: Option<Desk>,
     /// 当前线程绑着的桌面
     pub bound: Option<Desk>,
+    /// 最前面的窗口是系统的锁屏封面。只看得到自己绑着的那个桌面，所以换绑之后才作数
+    pub cover: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +72,9 @@ impl Gate {
             Verdict::Hold
         } else if seen.bound != Some(input) {
             Verdict::Rebind
+        } else if input == Desk::Default && !seen.cover {
+            // 封面和用户的桌面同名：前面不是封面，就可能已经是用户的窗口了
+            Verdict::Hold
         } else {
             Verdict::Act
         }
@@ -86,7 +91,24 @@ mod tests {
             locked: true,
             input: Some(desk),
             bound: Some(desk),
+            cover: desk == Default,
         }
+    }
+
+    #[test]
+    fn without_the_cover_in_front_the_default_desktop_is_off_limits() {
+        let mut g = Gate::default();
+        g.check(0, on(Default));
+        assert_eq!(g.check(5_000, on(Default)), Verdict::Act);
+        // 指纹解锁没经过密码页，锁屏标志也还没变；或者有程序把管理员窗口弄到了前面
+        let bare = Seen {
+            cover: false,
+            ..on(Default)
+        };
+        for t in [5_001, 6_500, 60_000] {
+            assert_eq!(g.check(t, bare), Verdict::Hold);
+        }
+        assert_eq!(g.check(60_001, on(Default)), Verdict::Act);
     }
 
     #[test]

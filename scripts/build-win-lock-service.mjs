@@ -17,6 +17,7 @@ execFileSync('cargo', process.platform === 'win32' ? build : ['xwin', ...build],
 });
 const bytes = readFileSync(path.join(crate, 'target', TARGET, 'release', EXE_NAME));
 if (!isX64Exe(bytes)) throw new Error('cargo did not produce a Windows x64 program');
+if (!bytes.includes('requestedExecutionLevel')) throw new Error('the service has no manifest');
 
 const dist = path.join(crate, 'dist');
 rmSync(dist, { recursive: true, force: true });

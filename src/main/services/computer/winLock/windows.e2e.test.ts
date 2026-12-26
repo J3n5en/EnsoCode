@@ -91,6 +91,10 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
     let dir: string;
     let exe: string;
     let hash: string;
+    const printServiceLog = () => {
+      const log = path.join(INSTALLED, 'service.log');
+      if (existsSync(log)) console.log(readFileSync(log, 'utf8'));
+    };
     const setup = () =>
       createLockServiceSetup({ resourcesPath: dir, appPath: dir, client: process.execPath });
 
@@ -108,8 +112,6 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       expect(installed()).toEqual(NOTHING);
     });
     afterAll(() => {
-      const log = path.join(INSTALLED, 'service.log');
-      if (existsSync(log)) console.log(readFileSync(log, 'utf8'));
       run(exe, 'uninstall');
       rmSync(dir, { recursive: true, force: true });
     });
@@ -146,6 +148,32 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
         expect(code).toBe(0);
       } finally {
         for (const name of planted) rmSync(path.join(path.dirname(exe), `${name}.dll`));
+      }
+    });
+
+    it('ignores a manifest and a .local folder planted next to the installer', () => {
+      const names = ['wtsapi32', 'dxgi', 'd3d11', 'bcrypt'];
+      const manifest = `${exe}.manifest`;
+      const local = `${exe}.local`;
+      const files = names.map((name) => `<file name="${name}.dll"/>`).join('');
+      writeFileSync(
+        manifest,
+        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">${files}</assembly>`
+      );
+      mkdirSync(local);
+      const planted = names.flatMap((name) => [
+        path.join(path.dirname(exe), `${name}.dll`),
+        path.join(local, `${name}.dll`),
+      ]);
+      for (const file of planted) writeFileSync(file, 'not a dll');
+      try {
+        expect(run(exe, 'version')).toMatchObject({
+          code: 0,
+          text: expect.stringContaining('protocol 1'),
+        });
+      } finally {
+        for (const file of [...planted, manifest]) rmSync(file);
+        rmSync(local, { recursive: true });
       }
     });
 
@@ -325,11 +353,17 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
     });
 
     // 这台机器的控制台会话真的登录着，所以能真锁屏、真输密码。系统是 Windows Server 2022，不等于 Win11
-    it('locks this computer, shows the lock screen, and unlocks it by typing the password', async () => {
+    it('locks this computer, shows the lock screen, and unlocks it by typing the password', async ({
+      onTestFinished,
+    }) => {
+      onTestFinished(printServiceLog);
       const shots = process.env.ENSO_WIN_LOCK_SHOTS;
       const password = `Zq7!${Math.random().toString(36).slice(2, 10)}Ab#`;
       expect(run('net.exe', 'user', process.env.USERNAME ?? '', password).code).toBe(0);
       run('reg.exe', 'delete', KEY, '/v', 'Attempts', '/f');
+      // 服务器版默认要先按 Ctrl+Alt+Del 才出密码框，Win11 默认不用
+      const policy = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
+      run('reg.exe', 'add', policy, '/v', 'DisableCAD', '/t', 'REG_DWORD', '/d', '1', '/f');
       expect(await setup()?.change(true)).toEqual({ ok: true });
 
       const client = new LockServiceClient();

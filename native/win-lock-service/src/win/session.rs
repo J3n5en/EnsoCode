@@ -1,6 +1,7 @@
 //! 会话、锁屏状态和桌面。
 
-use super::from_wide;
+use super::caller::image_of;
+use super::{from_wide, Handle};
 use crate::logic::core::Console;
 use crate::logic::gate::{Desk, Seen};
 use windows::core::PWSTR;
@@ -14,7 +15,11 @@ use windows::Win32::System::StationsAndDesktops::{
     CloseDesktop, GetThreadDesktop, GetUserObjectInformationW, OpenInputDesktop, SetThreadDesktop,
     DESKTOP_ACCESS_FLAGS, DESKTOP_CONTROL_FLAGS, DESKTOP_READOBJECTS, HDESK, UOI_NAME,
 };
-use windows::Win32::System::Threading::GetCurrentThreadId;
+use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+use windows::Win32::System::Threading::{
+    GetCurrentThreadId, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
 const GENERIC_ALL: u32 = 0x1000_0000;
 
@@ -83,6 +88,27 @@ fn open_input(access: u32) -> Option<HDESK> {
     .ok()
 }
 
+/// 系统自带的 LockApp。它的目录只有 TrustedInstaller 能写，别的程序冒充不了
+fn cover_in_front() -> bool {
+    let mut pid = 0u32;
+    let mut windows = [0u16; 260];
+    let image = unsafe {
+        GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid));
+        GetSystemWindowsDirectoryW(Some(&mut windows));
+        if pid == 0 {
+            return false;
+        }
+        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+            .ok()
+            .and_then(|p| image_of(&Handle(p)))
+    };
+    let folder = format!("{}\\SystemApps\\Microsoft.LockApp_", from_wide(&windows)).to_lowercase();
+    image.is_some_and(|image| {
+        let image = image.to_lowercase();
+        image.starts_with(&folder) && image.ends_with("\\lockapp.exe")
+    })
+}
+
 /// 在 worker 的干活线程上调用
 pub fn look(me: u32) -> Seen {
     let input = open_input(DESKTOP_READOBJECTS.0).and_then(|desk| {
@@ -97,6 +123,7 @@ pub fn look(me: u32) -> Seen {
         locked: console() == Console::Locked(me),
         input,
         bound,
+        cover: cover_in_front(),
     }
 }
 

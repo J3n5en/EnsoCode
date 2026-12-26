@@ -3,4 +3,6 @@ rustflags = [
   "-C", "target-feature=+crt-static",
   # 安装时这个 exe 从用户可写目录提权启动：所有 DLL 只从 System32 找，旁边放一个假 dxgi.dll 不会被加载
   "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
+  # 自带清单。没有它的话，Windows 会去认旁边的 .exe.manifest 和 .exe.local，照样能被换 DLL
+  "-C", "link-arg=/MANIFEST:EMBED",
 ]

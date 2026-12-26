@@ -5,8 +5,10 @@ use super::keys::{Key, VK_RETURN, VK_SPACE, VK_TAB};
 
 pub const MAX_ATTEMPTS: u32 = 3;
 pub const COOLDOWN_MS: u64 = 5 * 60_000;
-/// 数字 PIN 输满位数会自动提交，不用按回车。所以没按回车也最多打这么多字，再打就先记一次
+/// 数字 PIN 输满位数会自动提交，不用按回车。所以没按回车也最多打这么多，再打就先记一次。
+/// 数字按 4 个字符算：4 位 PIN 刚好用完一轮
 const FREE_CHARS: u32 = 16;
+const DIGIT_COST: u32 = 4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Saved {
@@ -47,7 +49,7 @@ pub enum Decision {
 
 pub struct Limiter {
     saved: Saved,
-    /// 上次提交或记账之后打了几个字
+    /// 上次提交或记账之后打了多少，数字更贵
     typed: u32,
     /// 这一轮已经因为字打得多记过一次，接下来那次回车不再记
     paid: bool,
@@ -56,7 +58,7 @@ pub struct Limiter {
 
 enum Kind {
     Submit,
-    Printable,
+    Printable(u32),
     Other,
 }
 
@@ -95,7 +97,7 @@ impl Limiter {
         let kind = self.kind(key);
         let charge = match kind {
             Kind::Submit => !self.paid,
-            Kind::Printable => self.typed >= FREE_CHARS,
+            Kind::Printable(cost) => self.typed + cost > FREE_CHARS,
             Kind::Other => false,
         };
         if self.cooling(now_ms) > 0 && (charge || !self.paid) {
@@ -107,11 +109,11 @@ impl Limiter {
                 self.paid = false;
                 self.focus_moved = false;
             }
-            Kind::Printable if charge => {
-                self.typed = 1;
+            Kind::Printable(cost) if charge => {
+                self.typed = cost;
                 self.paid = true;
             }
-            Kind::Printable => self.typed += 1,
+            Kind::Printable(cost) => self.typed += cost,
             Kind::Other => {}
         }
         if !charge {
@@ -129,7 +131,11 @@ impl Limiter {
         match key {
             // 焦点移到「提交」按钮上时，空格就是提交
             Key::Char(' ') | Key::Vk { vk: VK_SPACE, .. } if self.focus_moved => Kind::Submit,
-            Key::Char(_) => Kind::Printable,
+            Key::Char(c) if c.is_numeric() => Kind::Printable(DIGIT_COST),
+            Key::Vk {
+                vk: 0x30..=0x39, ..
+            } => Kind::Printable(DIGIT_COST),
+            Key::Char(_) => Kind::Printable(1),
             Key::Vk { vk: VK_RETURN, .. } => Kind::Submit,
             // Ctrl+M、Ctrl+J 等同回车
             Key::Vk {
@@ -143,7 +149,7 @@ impl Limiter {
                 self.focus_moved = true;
                 Kind::Other
             }
-            Key::Vk { vk, .. } if vk == VK_SPACE || vk >= 0x30 => Kind::Printable,
+            Key::Vk { vk, .. } if vk == VK_SPACE || vk >= 0x30 => Kind::Printable(1),
             Key::Vk { .. } => Kind::Other,
         }
     }
@@ -237,12 +243,22 @@ mod tests {
 
     #[test]
     fn pins_that_submit_themselves_still_run_out() {
-        let mut l = Limiter::new(Saved::default());
-        let sent = (0..1_000)
-            .filter(|_| l.before_key(Key::Char('1'), 1, T0) != Decision::Refuse)
-            .count();
-        assert_eq!(sent, 4 * FREE_CHARS as usize);
-        assert_eq!(l.before_key(vk(0x31), 1, T0), Decision::Refuse);
+        // 夹不夹回车、夹不夹字母都一样：4 位 PIN 最多猜 6 次就要等
+        for filler in [None, Some(vk(VK_RETURN)), Some(Key::Char('a'))] {
+            for every in 1..=12 {
+                let mut l = Limiter::new(Saved::default());
+                let mut digits = 0;
+                for i in 0..1_000 {
+                    if let Some(key) = filler.filter(|_| i % every == 0) {
+                        l.before_key(key, 1, T0);
+                    }
+                    if l.before_key(vk(0x31), 1, T0) != Decision::Refuse {
+                        digits += 1;
+                    }
+                }
+                assert!(digits <= 24, "{digits} digits, filler every {every}");
+            }
+        }
     }
 
     #[test]
@@ -258,6 +274,20 @@ mod tests {
             if attempt >= MAX_ATTEMPTS {
                 assert_eq!(l.before_key(Key::Char('x'), 1, now), Decision::Refuse);
                 now += COOLDOWN_MS;
+            }
+        }
+    }
+
+    #[test]
+    fn everyday_passwords_and_pins_cost_exactly_one_attempt() {
+        for text in ["123456", "20261226", "hunter2026!", "Correct-Horse-1984"] {
+            let mut l = Limiter::new(Saved::default());
+            for attempt in 1..=3 {
+                for c in text.chars() {
+                    assert_ne!(l.before_key(Key::Char(c), 1, T0), Decision::Refuse);
+                }
+                l.before_key(vk(VK_RETURN), 1, T0);
+                assert_eq!(l.saved.attempts, attempt, "{text}");
             }
         }
     }

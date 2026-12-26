@@ -10,7 +10,10 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThre
 pub fn plan(key: Key) -> Vec<INPUT> {
     unsafe {
         let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
-        let caps_lock = GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0;
+        // 没有消息循环的线程看到的键盘状态停在它启动那一刻，所以每次用新线程问
+        let caps_lock = std::thread::spawn(|| GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0)
+            .join()
+            .unwrap_or(false);
         let on_layout = |c: char| {
             let unit = u16::try_from(c as u32).ok()?;
             let found = VkKeyScanExW(unit, layout) as u16;
