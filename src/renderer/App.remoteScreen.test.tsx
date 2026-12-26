@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const harness = vi.hoisted(() => {
+  const refreshDragRegions = vi.fn(async () => {});
   const sources = { list: (): Promise<unknown> => Promise.resolve({ supported: true }) };
   // 订阅返回退订函数，其余 IPC 一直不返回
   const namespace = (overrides: Record<string, unknown> = {}) =>
@@ -19,7 +20,10 @@ const harness = vi.hoisted(() => {
   const api: Record<string, unknown> = {
     env: { platform: 'darwin' },
     remote: undefined,
-    window: namespace({ setTitleBarAppearance: async () => ({ ok: true }) }),
+    window: namespace({
+      setTitleBarAppearance: async () => ({ ok: true }),
+      refreshDragRegions,
+    }),
     remoteScreen: namespace({ listSources: () => sources.list() }),
   };
   window.electronAPI = new Proxy(api, {
@@ -38,7 +42,7 @@ const harness = vi.hoisted(() => {
     unobserve() {}
     disconnect() {}
   };
-  return { sources, none: () => null };
+  return { sources, refreshDragRegions, none: () => null };
 });
 
 vi.mock('@/components/app/appTransientDialogs', () => ({ AppTransientDialogs: harness.none }));
@@ -202,5 +206,38 @@ describe('控屏铺满时', () => {
     expect(composerReachable()).toBe(false);
     await act(async () => closeScreenLive());
     expect(composerReachable()).toBe(true);
+  });
+});
+
+describe('侧栏折叠后重算 macOS 拖拽区', () => {
+  const toggleSidebar = () => click(find('[data-enso="title-bar"] [data-enso="sidebar-toggle"]'));
+
+  beforeEach(async () => {
+    await renderApp(1280);
+    harness.refreshDragRegions.mockClear();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('每次折叠都在 400ms 后重算一次', async () => {
+    await toggleSidebar();
+    await act(async () => vi.advanceTimersByTime(200));
+    await toggleSidebar();
+    await act(async () => vi.advanceTimersByTime(199));
+    expect(harness.refreshDragRegions).not.toHaveBeenCalled();
+    await act(async () => vi.advanceTimersByTime(1));
+    expect(harness.refreshDragRegions).toHaveBeenCalledTimes(1);
+    await act(async () => vi.advanceTimersByTime(200));
+    expect(harness.refreshDragRegions).toHaveBeenCalledTimes(2);
+  });
+
+  it('卸载后不再重算', async () => {
+    await toggleSidebar();
+    await toggleSidebar();
+    await act(async () => root.unmount());
+    vi.advanceTimersByTime(1000);
+    expect(harness.refreshDragRegions).not.toHaveBeenCalled();
   });
 });
