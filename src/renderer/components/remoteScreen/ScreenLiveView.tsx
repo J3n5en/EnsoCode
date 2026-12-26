@@ -139,6 +139,17 @@ import { createInputRejectionNotice } from './screenInputNotice';
 import { type CursorPoint, createScreenMoveSender } from './screenMoveSender';
 import { jpegSnapshot, type PeerSnapshot, readPeerSnapshot } from './screenNetworkStats';
 import { readScreenPeerStats, type ScreenVideoRoute } from './screenPeerStats';
+import {
+  boxToPlacement,
+  dockedPlacement,
+  loadPipPlacement,
+  PIP_FALLBACK_HEIGHT,
+  PIP_WIDTH,
+  type PipPlacement,
+  pipBounds,
+  placementToBox,
+  savePipPlacement,
+} from './screenPipPlacement';
 import { readScreenPref, writeScreenPref } from './screenPrefs';
 import { isCompactScreen, NO_INSETS, type ScreenInsets, useScreenSafeArea } from './screenSafeArea';
 import { screenSourceLabel } from './screenSourceLabel';
@@ -511,6 +522,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [toolbarsMoving, setToolbarsMoving] = useState(false);
   const [barHeights, setBarHeights] = useState({ top: 0, bottom: 0 });
   const [toastClearance, setToastClearance] = useState(0);
+  /** 收起的小窗拖到哪；null = 还没拖过，贴在右下角 */
+  const [pipPlacement, setPipPlacement] = useState<PipPlacement | null>(loadPipPlacement);
+  const [pipSize, setPipSize] = useState({ width: PIP_WIDTH, height: PIP_FALLBACK_HEIGHT });
+  const [pipViewport, setPipViewport] = useState(() => ({
+    width: window.innerWidth,
+    height: window.innerHeight,
+  }));
 
   const surfaceRef = useRef<HTMLDivElement | null>(null);
   const topBarRef = useRef<HTMLDivElement | null>(null);
@@ -522,6 +540,17 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenPipRef = useRef<ScreenPip | null>(null);
+  const pipWindowRef = useRef<HTMLDivElement | null>(null);
+  const pipDragRef = useRef<{
+    id: number;
+    x: number;
+    y: number;
+    from: PipPlacement;
+    moved: boolean;
+    next: PipPlacement | null;
+  } | null>(null);
+  /** 手指在标题栏上拖动过：浏览器补的那个 click 不算点标题 */
+  const pipDraggedRef = useRef(false);
   const connectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const connectIdRef = useRef(0);
@@ -644,6 +673,26 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       style.removeProperty('--toast-clear-right');
     };
   }, [toastBottom, toastRight]);
+
+  // 收起的小窗：量出它真正占多大，旋转后可视区变了也跟着换
+  useLayoutEffect(() => {
+    if (!minimized) return;
+    const measure = () => {
+      const rect = pipWindowRef.current?.getBoundingClientRect();
+      const width = rect && rect.width > 0 ? rect.width : PIP_WIDTH;
+      const height = rect && rect.height > 0 ? rect.height : PIP_FALLBACK_HEIGHT;
+      setPipSize((prev) =>
+        prev.width === width && prev.height === height ? prev : { width, height }
+      );
+      const next = { width: window.innerWidth, height: window.innerHeight };
+      setPipViewport((prev) =>
+        prev.width === next.width && prev.height === next.height ? prev : next
+      );
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [minimized]);
 
   const keyboardModeRef = useRef(keyboardMode);
   keyboardModeRef.current = keyboardMode;
@@ -2063,6 +2112,50 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     if (sid) void api?.stop(sid).catch(() => undefined);
     onClose();
   }, [api, dropSession, onClose]);
+
+  // 收起的小窗：只从标题栏起拖，跟在手指下面走，松手停在原处
+  const pipRoom = pipBounds(pipViewport, pipSize);
+  const pipBox = pipPlacement ? placementToBox(pipPlacement, pipRoom) : null;
+  const handlePipPointerDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    if (ev.isPrimary === false) return;
+    pipDraggedRef.current = false;
+    pipDragRef.current = {
+      id: ev.pointerId,
+      x: ev.clientX,
+      y: ev.clientY,
+      from: pipPlacement ?? dockedPlacement(pipViewport, pipSize),
+      moved: false,
+      next: null,
+    };
+  };
+  const handlePipPointerMove = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = pipDragRef.current;
+    if (!drag || drag.id !== ev.pointerId) return;
+    const dx = ev.clientX - drag.x;
+    const dy = ev.clientY - drag.y;
+    if (!drag.moved) {
+      if (Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+      drag.moved = true;
+      pipDraggedRef.current = true;
+      // 拖起来才抓指针：只是点一下标题时浏览器还能把 click 交给那个按钮
+      try {
+        ev.currentTarget.setPointerCapture(ev.pointerId);
+      } catch {}
+    }
+    const next = boxToPlacement(
+      pipRoom.minLeft + drag.from.x * (pipRoom.maxLeft - pipRoom.minLeft) + dx,
+      pipRoom.minTop + drag.from.y * (pipRoom.maxTop - pipRoom.minTop) + dy,
+      pipRoom
+    );
+    drag.next = next;
+    setPipPlacement(next);
+  };
+  const endPipDrag = (ev: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = pipDragRef.current;
+    if (!drag || drag.id !== ev.pointerId) return;
+    pipDragRef.current = null;
+    if (drag.next) savePipPlacement(drag.next);
+  };
 
   const handleToggleSystemPip = useCallback(async () => {
     const pip = screenPipRef.current;
@@ -3607,6 +3700,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   return (
     <div
       {...panelDismiss}
+      ref={pipWindowRef}
       data-enso="remote-screen-live"
       data-mode={mode}
       data-scale-mode={transform.scaleMode}
@@ -3614,18 +3708,38 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       data-toolbars={toolbarsCollapsed ? 'collapsed' : 'expanded'}
       className={cn(
         minimized
-          ? 'fixed right-3 bottom-20 w-48 overflow-hidden rounded-xl border border-white/15 bg-black shadow-2xl'
+          ? // 拖过就按记住的位置摆，没拖过才贴在右下角让开输入框
+            cn(
+              'fixed w-48 overflow-hidden rounded-xl border border-white/15 bg-black shadow-2xl',
+              !pipBox && 'right-3 bottom-20'
+            )
           : // 标题栏的拖拽区不看遮挡，不豁免的话点顶栏按钮会变成拖窗口
             'no-drag fixed inset-0 overflow-hidden bg-black text-white select-none'
       )}
-      style={{ zIndex: Z_INDEX.MODAL_CONTENT }}
+      style={{ zIndex: Z_INDEX.MODAL_CONTENT, ...pipBox }}
     >
       {/* Top bar (full view) or compact PiP header */}
       {minimized ? (
-        <div className="flex items-center justify-between gap-1 bg-neutral-950/90 px-2 py-1 text-[11px] text-white">
+        <div
+          data-enso="screen-pip-header"
+          onPointerDown={handlePipPointerDown}
+          onPointerMove={handlePipPointerMove}
+          onPointerUp={endPipDrag}
+          onPointerCancel={endPipDrag}
+          onMouseDown={(ev) => ev.preventDefault()}
+          onContextMenu={(ev) => ev.preventDefault()}
+          className="flex touch-none cursor-grab select-none items-center justify-between gap-1 bg-neutral-950/90 px-2 py-1 text-[11px] text-white active:cursor-grabbing"
+        >
           <button
             type="button"
-            onClick={onExpand}
+            data-enso="screen-pip-title"
+            onClick={() => {
+              if (pipDraggedRef.current) {
+                pipDraggedRef.current = false;
+                return;
+              }
+              onExpand();
+            }}
             className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
             aria-label={t('Expand screen preview')}
           >
@@ -3641,6 +3755,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           </button>
           <button
             type="button"
+            onPointerDown={(ev) => ev.stopPropagation()}
             onClick={onExpand}
             className="rounded p-1 text-white/75 hover:bg-white/10 hover:text-white"
             aria-label={t('Expand screen preview')}
@@ -3650,6 +3765,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           </button>
           <button
             type="button"
+            data-enso="screen-pip-close"
+            onPointerDown={(ev) => ev.stopPropagation()}
             onClick={handleClose}
             className="rounded p-1 text-white/75 hover:bg-white/10 hover:text-white"
             aria-label={t('Disconnect remote screen')}
