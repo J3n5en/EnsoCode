@@ -590,6 +590,48 @@ describe('Memory Trust Loop: F1 safe undo, F4 dream run persistence, A3 provenan
       }
     });
 
+    it('给了变更 id 就直接按 id 查：200 条之后的旧轮次、一轮超过 20 条都查得全，撤销只动本轮', async () => {
+      const svc = new MemoryV2Service({
+        memoryRoot: () => path.join(rootDir, 'mem'),
+        sessionsDir: () => path.join(rootDir, 'sessions'),
+        llmResolver: async () => null,
+        transcriptReader: async () => [],
+        onChanged: () => {},
+        isAutoDreamEnabled: () => false,
+      });
+      const write = async (notePath: string, content: string) =>
+        (
+          (await svc.invokeTool(
+            'write',
+            { path: notePath, title: notePath, content, sessionId: 'conv-1' },
+            { projectId: 'demo' }
+          )) as { diffId: string }
+        ).diffId;
+      try {
+        const first: string[] = [];
+        for (let i = 0; i < 25; i++) first.push(await write(`decisions/first-${i}.md`, `v1 ${i}`));
+        for (let i = 0; i < 205; i++) await write('decisions/busy.md', `body ${i}`);
+        const second = await write('decisions/first-0.md', 'v2 later turn');
+
+        const found = svc.listDiffs(20, { diffIds: [...first, 'missing'] });
+        expect(found.map((diff) => diff.id)).toEqual([...first].reverse());
+        // 同时带会话 id（旧版手机端）也只认变更 id
+        expect(
+          svc.listDiffs(20, { sessionId: 'conv-1', diffIds: [first[3]] }).map((diff) => diff.id)
+        ).toEqual([first[3]]);
+
+        const results = found.map((diff) => svc.undoDiff(diff.id, { opIndex: 0 }));
+        expect(results.filter((res) => res.ok)).toHaveLength(24);
+        expect(results.at(-1)?.conflicts?.[0]?.reason).toBe('modified_since_diff');
+        expect(svc.readDoc('proj:demo', 'decisions/first-0.md')?.body).toContain('v2 later turn');
+        expect(svc.readDoc('proj:demo', 'decisions/first-1.md')).toBeNull();
+        expect(svc.readDoc('proj:demo', 'decisions/busy.md')?.body).toContain('body 204');
+        expect(svc.listDiffs(20, { diffIds: [second] })[0].revertedAt).toBeNull();
+      } finally {
+        svc.close();
+      }
+    });
+
     it('records a lightweight diff with session provenance on memory_write and supports safe undo', async () => {
       const svc = new MemoryV2Service({
         memoryRoot: () => path.join(rootDir, 'mem'),
