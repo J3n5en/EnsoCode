@@ -30,6 +30,8 @@ import type {
   RemoteScreenFrame,
   RemoteScreenInputCommand,
   RemoteScreenInputResult,
+  RemoteScreenLockInputCommand,
+  RemoteScreenLockInputResult,
   RemoteScreenRestoreResult,
   RemoteScreenSignalToHost,
   RemoteScreenSimpleResult,
@@ -2716,6 +2718,11 @@ const electronAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_INPUT, sessionId, command),
     tappedInput: (sessionId: string): Promise<RemoteScreenTappedInput> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_TAPPED_INPUT, sessionId),
+    lockInput: (
+      sessionId: string,
+      command: RemoteScreenLockInputCommand
+    ): Promise<RemoteScreenLockInputResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_LOCK_INPUT, sessionId, command),
     signal: (signal: RemoteScreenSignalToHost): Promise<RemoteScreenSimpleResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, signal),
     onFrame: (callback: (frame: RemoteScreenFrame) => void): (() => void) => {

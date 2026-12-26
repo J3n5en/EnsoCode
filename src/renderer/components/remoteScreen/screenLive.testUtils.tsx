@@ -3,6 +3,7 @@ import type {
   RemoteScreenEvent,
   RemoteScreenFrame,
   RemoteScreenInputCommand,
+  RemoteScreenLockInputResult,
   RemoteScreenSignalToHost,
   RemoteScreenSourceList,
   RemoteScreenStartOptions,
@@ -70,6 +71,7 @@ export function createScreenHarness() {
     ],
   };
   const inputs: RemoteScreenInputCommand[] = [];
+  const lockInputs: RemoteScreenInputCommand[] = [];
   let emitEvent: (event: RemoteScreenEvent) => void = () => {};
   let emitFrame: (frame: RemoteScreenFrame) => void = () => {};
   let emitLink: (status: RemoteLinkStatus) => void = () => {};
@@ -121,6 +123,15 @@ export function createScreenHarness() {
       inputs.push(command);
       return { ok: true as const };
     }),
+    lockInput: vi.fn(
+      async (
+        _sid: string,
+        command: RemoteScreenInputCommand
+      ): Promise<RemoteScreenLockInputResult> => {
+        lockInputs.push(command);
+        return { ok: true, attemptsRemaining: 2 };
+      }
+    ),
     onFrame: vi.fn((cb: typeof emitFrame) => {
       emitFrame = cb;
       return () => {};
@@ -164,6 +175,7 @@ export function createScreenHarness() {
     onClose,
     sources,
     inputs,
+    lockInputs,
     settle,
     find,
     get,

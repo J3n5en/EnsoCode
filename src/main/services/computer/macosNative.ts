@@ -94,8 +94,11 @@ export interface MacosNative {
   move(x: number, y: number): Promise<void>;
   drag(points: Array<{ x: number; y: number }>): Promise<void>;
   scroll(x: number, y: number, dx: number, dy: number): Promise<void>;
-  typeText(text: string): Promise<void>;
-  keyChord(keys: string[]): Promise<void>;
+  /** 直接问系统，不等锁屏通知；读不到按未锁屏算 */
+  sessionLocked(): boolean;
+  /** guard 在每个键投递前同步执行，抛错就不发 */
+  typeText(text: string, guard?: () => void): Promise<void>;
+  keyChord(keys: string[], guard?: () => void): Promise<void>;
   /** run 结束：等已投递的键盘事件被消费后恢复用户原输入法 */
   endInput(): Promise<void>;
   raise(windowId: string): Promise<void>;
@@ -256,6 +259,8 @@ async function load(): Promise<MacosNative | null> {
     'uint32',
     'uint32',
   ]);
+  const CGSessionCopyCurrentDictionary = cg.func('CGSessionCopyCurrentDictionary', 'void *', []);
+  const CFBooleanGetValue = cf.func('CFBooleanGetValue', 'bool', ['void *']);
   const CFArrayGetCount = cf.func('CFArrayGetCount', 'long', ['void *']);
   const CFArrayGetValueAtIndex = cf.func('CFArrayGetValueAtIndex', 'void *', ['void *', 'long']);
   const CFDictionaryGetValue = cf.func('CFDictionaryGetValue', 'void *', ['void *', 'void *']);
@@ -1031,22 +1036,24 @@ async function load(): Promise<MacosNative | null> {
         CFRelease(event);
       }
     },
-    async typeText(text) {
+    async typeText(text, guard) {
       if (!text) return;
       // 整段（含非 ASCII）都在英文布局下注入，避免拼音输入法拦截 keycode 0 的 Unicode 事件
       await withEnglishLayout(() => {
         for (const char of text) {
+          guard?.();
           const mapped = macKeyForAsciiChar(char);
           if (mapped) tapKey(mapped.code, mapped.flags);
           else postUnicodeChar(char);
         }
       });
     },
-    async keyChord(keys) {
+    async keyChord(keys, guard) {
       if (keys.length === 0) throw new Error('unmapped key chord');
       splitMacChord(keys);
       await withEnglishLayout(() => {
         const chord = splitChordForLayout(keys);
+        guard?.();
         const held: number[] = [];
         try {
           for (const code of chord.modifiers) {
@@ -1058,6 +1065,16 @@ async function load(): Promise<MacosNative | null> {
           for (const code of held.reverse()) releaseKey(code);
         }
       });
+    },
+    sessionLocked() {
+      const session = CGSessionCopyCurrentDictionary();
+      if (!session) return false;
+      try {
+        const locked = dictGet(session, 'CGSSessionScreenIsLocked');
+        return Boolean(locked && CFBooleanGetValue(locked));
+      } finally {
+        CFRelease(session);
+      }
     },
     async endInput() {
       inputEpoch += 1;

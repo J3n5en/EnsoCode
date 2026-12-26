@@ -83,6 +83,14 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   computerPreview: { mode: 'excluded', reason: 'macOS-only desktop display preference' },
   computerAllowAllApps: { mode: 'excluded', reason: 'device-local computer control trust' },
   remoteScreenEnabled: { mode: 'excluded', reason: 'device-local remote screen control trust' },
+  remoteScreenLockView: {
+    mode: 'excluded',
+    reason: 'device-local lock screen picture trust',
+  },
+  remoteScreenLockInput: {
+    mode: 'excluded',
+    reason: 'device-local lock screen keyboard input trust',
+  },
   openLinksInBuiltinBrowser: { mode: 'excluded', reason: 'desktop link-opening preference' },
   editMode: { mode: 'portable' },
   hashlineEditEnabled: { mode: 'excluded', reason: 'legacy read-only edit mode migration' },

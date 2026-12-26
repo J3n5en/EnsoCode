@@ -4,6 +4,7 @@ import {
   parseRemoteScreenAck,
   parseRemoteScreenFitWindowOptions,
   parseRemoteScreenInputCommand,
+  parseRemoteScreenLockInputCommand,
   parseRemoteScreenSignal,
   parseRemoteScreenStartOptions,
   parseRemoteScreenStreamOptions,
@@ -16,8 +17,13 @@ import {
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { remoteScreenHost } from '../services/computer/remoteScreen';
 import { watchScreenLock } from '../services/computer/screenLock';
+import { remoteSenderById } from '../services/remoteRenderer/senders';
 import { isMainRenderer } from '../services/renderers';
-import { setRemoteScreenEnabledListener } from './settings';
+import {
+  setRemoteScreenEnabledListener,
+  setRemoteScreenLockInputListener,
+  setRemoteScreenLockViewListener,
+} from './settings';
 
 function allowedSender(senderId: number): boolean {
   return isMainRenderer(senderId);
@@ -74,6 +80,10 @@ export function registerRemoteScreenHandlers(): void {
   setRemoteScreenEnabledListener((enabled) => {
     remoteScreenHost.onEnabledChanged(enabled);
   });
+  setRemoteScreenLockViewListener((enabled) => {
+    remoteScreenHost.onLockViewEnabledChanged(enabled);
+  });
+  setRemoteScreenLockInputListener(() => remoteScreenHost.onLockInputEnabledChanged());
   watchScreenLock((locked) => remoteScreenHost.onScreenLockChanged(locked));
   app.on('before-quit', () => {
     remoteScreenHost.dispose();
@@ -284,6 +294,28 @@ export function registerRemoteScreenHandlers(): void {
     if (!allowedSender(event.sender.id) || !sid) return { editable: false };
     return remoteScreenHost.tappedInput(event.sender.id, sid);
   });
+  ipcMain.handle(
+    IPC_CHANNELS.REMOTE_SCREEN_LOCK_INPUT,
+    (event, sessionId: unknown, command: unknown) => {
+      if (!allowedSender(event.sender.id) || !remoteSenderById(event.sender.id)) {
+        return {
+          ok: false as const,
+          code: 'lock-input-dropped' as const,
+          error: 'Unauthorized sender.',
+        };
+      }
+      const sid = parseSessionId(sessionId);
+      const parsed = parseRemoteScreenLockInputCommand(command);
+      if (!sid || !parsed) {
+        return {
+          ok: false as const,
+          code: 'lock-input-dropped' as const,
+          error: 'Invalid lock screen key command.',
+        };
+      }
+      return remoteScreenHost.lockInput(event.sender.id, sid, parsed);
+    }
+  );
 
   ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, (event, signal: unknown) => {
     if (!allowedSender(event.sender.id)) {

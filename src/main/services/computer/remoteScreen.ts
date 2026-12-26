@@ -9,6 +9,7 @@ import { createMdnsCandidateResolver } from './mdnsCandidate';
 import { createElectronRemoteScreenBanner } from './remoteScreenBanner';
 import { createElectronCaptureDriver } from './remoteScreenCapture';
 import { RemoteScreenController } from './remoteScreenController';
+import { createElectronLockPreview } from './remoteScreenLockPreview';
 import { preflightScreenCaptureAccess } from './screenCaptureAccess';
 import {
   createFileVirtualDisplayLedger,
@@ -30,6 +31,20 @@ function readRemoteScreenEnabled(): boolean {
     readSettings()?.['enso-settings'] as { state?: { remoteScreenEnabled?: boolean } } | undefined
   )?.state;
   return state?.remoteScreenEnabled === true;
+}
+
+function readRemoteScreenLockViewEnabled(): boolean {
+  const state = (
+    readSettings()?.['enso-settings'] as { state?: { remoteScreenLockView?: boolean } } | undefined
+  )?.state;
+  return state?.remoteScreenLockView === true;
+}
+
+function readRemoteScreenLockInputEnabled(): boolean {
+  const state = (
+    readSettings()?.['enso-settings'] as { state?: { remoteScreenLockInput?: boolean } } | undefined
+  )?.state;
+  return state?.remoteScreenLockInput === true;
 }
 
 async function resolveElectronMediaSourceId(source: RemoteScreenSource): Promise<string | null> {
@@ -134,4 +149,13 @@ export const remoteScreenHost = new RemoteScreenController({
     screen.getAllDisplays().find((display) => String(display.id) === displayId)?.workArea ?? null,
   virtualDisplay: createHostVirtualDisplayManager(),
   keepDisplayAwake: (on) => setRemoteScreenAwake(on),
+  isLockViewEnabled: readRemoteScreenLockViewEnabled,
+  isLockInputEnabled: readRemoteScreenLockInputEnabled,
+  lockInputLedgerPath: () =>
+    join(app.getPath('userData'), 'computer', 'remote-screen-lock-input.json'),
+  ...(process.platform === 'darwin'
+    ? {
+        createLockPreview: createElectronLockPreview,
+      }
+    : {}),
 });

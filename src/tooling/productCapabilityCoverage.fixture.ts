@@ -52,6 +52,12 @@ export const SETTINGS_DATA_COVERAGE = {
   remoteScreenEnabled: excluded(
     'Remote screen control trust is a device-local security preference.'
   ),
+  remoteScreenLockView: excluded(
+    'Lock screen picture while the computer is locked is a device-local security preference.'
+  ),
+  remoteScreenLockInput: excluded(
+    'Lock screen password input is a device-local security preference.'
+  ),
   openLinksInBuiltinBrowser: excluded(
     'Chat link opening target is a desktop UI preference, not an Enso capability.'
   ),
@@ -299,6 +305,12 @@ export const SETTINGS_ACTION_COVERAGE = {
   setComputerAllowAllApps: excluded('Computer app trust is a device-local security preference.'),
   setRemoteScreenEnabled: excluded(
     'Remote screen control trust is a device-local security preference.'
+  ),
+  setRemoteScreenLockView: excluded(
+    'Lock screen picture while the computer is locked is a device-local security preference.'
+  ),
+  setRemoteScreenLockInput: excluded(
+    'Lock screen password input is a device-local security preference.'
   ),
   setOpenLinksInBuiltinBrowser: excluded(
     'Chat link opening target is a desktop UI preference, not an Enso capability.'
@@ -1453,6 +1465,9 @@ export const IPC_PRODUCT_COVERAGE = {
   REMOTE_SCREEN_ACK: excluded('Remote screen JPEG frame flow-control acknowledgement.'),
   REMOTE_SCREEN_TAPPED_INPUT: excluded('Remote screen yes/no check for the open-keyboard hint.'),
   REMOTE_SCREEN_INPUT: excluded('Remote screen normalized pointer and keyboard control.'),
+  REMOTE_SCREEN_LOCK_INPUT: excluded(
+    'Remote screen single-key password input during a locked screen preview.'
+  ),
   REMOTE_SCREEN_SIGNAL: excluded('Remote screen WebRTC signaling channel.'),
   REMOTE_SCREEN_FRAME: excluded('Remote screen ephemeral JPEG frame delivery.'),
   REMOTE_SCREEN_EVENT: excluded('Remote screen session status and WebRTC signaling push.'),

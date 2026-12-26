@@ -320,6 +320,8 @@ export interface ScreenLiveKeyboardProps {
   onSendSpecialKey: (key: string) => void;
   /** 只留输入框：按键在辅助条里，提示浮在它上方，准备好了就不显示 */
   compact?: boolean;
+  /** 锁屏密码：逐键发送，不回显、不保留任何输入内容 */
+  lockMode?: boolean;
 }
 
 export function ScreenLiveKeyboard({
@@ -328,6 +330,7 @@ export function ScreenLiveKeyboard({
   onSendInput,
   onSendSpecialKey,
   compact,
+  lockMode = false,
 }: ScreenLiveKeyboardProps) {
   const { active: modifiers, consume: onClearModifiers } = sticky;
   const { t } = useI18n();
@@ -358,6 +361,8 @@ export function ScreenLiveKeyboard({
   const emitInsertedText = useCallback(
     (inserted: string) => {
       if (!inserted) return;
+      // 一次来好几个字的是自动填充，不是用户按的
+      if (lockMode && [...inserted].length !== 1) return;
       const hasChordModifier = modifiers.some((m) => m === 'cmd' || m === 'ctrl' || m === 'alt');
       if (hasChordModifier && inserted.length === 1) {
         const key = inserted === ' ' ? 'space' : inserted.toLowerCase();
@@ -368,7 +373,7 @@ export function ScreenLiveKeyboard({
       onSendInput({ kind: 'text', text: inserted });
       if (modifiers.length > 0) onClearModifiers();
     },
-    [modifiers, onClearModifiers, onSendInput]
+    [lockMode, modifiers, onClearModifiers, onSendInput]
   );
 
   const handleCompositionStart = useCallback(() => {
@@ -376,9 +381,17 @@ export function ScreenLiveKeyboard({
     setComposingText('');
   }, []);
 
-  const handleCompositionUpdate = useCallback((ev: CompositionEvent<HTMLInputElement>) => {
-    setComposingText(ev.data || stripSentinel(ev.currentTarget.value));
-  }, []);
+  const handleCompositionUpdate = useCallback(
+    (ev: CompositionEvent<HTMLInputElement>) => {
+      if (lockMode) {
+        resetSentinel(ev.currentTarget);
+        setComposingText('');
+        return;
+      }
+      setComposingText(ev.data || stripSentinel(ev.currentTarget.value));
+    },
+    [lockMode, resetSentinel]
+  );
 
   const handleCompositionEnd = useCallback(
     (ev: CompositionEvent<HTMLInputElement>) => {
@@ -397,6 +410,10 @@ export function ScreenLiveKeyboard({
     (ev: ChangeEvent<HTMLInputElement>) => {
       const value = ev.currentTarget.value;
       if (composingRef.current) {
+        if (lockMode) {
+          resetSentinel(ev.currentTarget);
+          return;
+        }
         setComposingText(stripSentinel(value));
         return;
       }
@@ -412,7 +429,7 @@ export function ScreenLiveKeyboard({
         emitInsertedText(inserted);
       }
     },
-    [emitInsertedText, onSendSpecialKey, resetSentinel]
+    [emitInsertedText, lockMode, onSendSpecialKey, resetSentinel]
   );
 
   const handleKeyDown = useCallback(
@@ -431,11 +448,12 @@ export function ScreenLiveKeyboard({
     [modifiers, onClearModifiers, onSendInput, resetSentinel]
   );
 
-  const hint =
-    composingText ||
-    (focused
-      ? t('Live typing active — keystrokes go straight to desktop')
-      : t('Tap here to open keyboard for live typing'));
+  const hint = lockMode
+    ? t('Lock screen password goes straight to the computer')
+    : composingText ||
+      (focused
+        ? t('Live typing active — keystrokes go straight to desktop')
+        : t('Tap here to open keyboard for live typing'));
   const showHint = !compact || !focused || composingText !== '';
 
   return (
@@ -484,14 +502,15 @@ export function ScreenLiveKeyboard({
         )}
         <input
           ref={inputRef}
-          type="text"
+          // 密码框没有联想和组字，系统也不回显；安卓只有这样才会逐键上报
+          type={lockMode ? 'password' : 'text'}
           data-enso="screen-live-input"
           defaultValue={SENTINEL}
           autoComplete="off"
           autoCorrect="off"
           autoCapitalize="off"
           spellCheck={false}
-          enterKeyHint="send"
+          enterKeyHint={lockMode ? 'go' : 'send'}
           aria-label={t('Live keyboard input')}
           onFocus={() => {
             setFocused(true);

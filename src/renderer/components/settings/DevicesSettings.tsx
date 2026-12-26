@@ -50,7 +50,12 @@ function AllowConnectionsSection() {
   const { t } = useI18n();
   const remoteScreenEnabled = useSettingsStore((s) => s.remoteScreenEnabled);
   const setRemoteScreenEnabled = useSettingsStore((s) => s.setRemoteScreenEnabled);
+  const remoteScreenLockView = useSettingsStore((s) => s.remoteScreenLockView);
+  const remoteScreenLockInput = useSettingsStore((s) => s.remoteScreenLockInput);
+  const setRemoteScreenLockView = useSettingsStore((s) => s.setRemoteScreenLockView);
+  const setRemoteScreenLockInput = useSettingsStore((s) => s.setRemoteScreenLockInput);
   const remote = isRemoteClient();
+  const showLockScreenSwitches = !remote && window.electronAPI.env?.platform === 'darwin';
   const [status, setStatus] = React.useState<PairStatus | null>(null);
   const [qrDataUrl, setQrDataUrl] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -197,6 +202,36 @@ function AllowConnectionsSection() {
           onCheckedChange={setRemoteScreenEnabled}
         />
       </SettingsRow>
+      {showLockScreenSwitches && (
+        <>
+          <SettingsRow
+            rowId="phone.remote-screen-lock-view"
+            label={t('Show the lock screen on the phone')}
+            description={t(
+              'Off by default. On Mac, while this computer is locked, paired phones can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on the phone.'
+            )}
+          >
+            <SettingsSwitch
+              checked={remoteScreenLockView}
+              disabled={!remoteScreenEnabled}
+              onCheckedChange={setRemoteScreenLockView}
+            />
+          </SettingsRow>
+          <SettingsRow
+            rowId="phone.remote-screen-lock-input"
+            label={t('Allow typing the lock screen password on the phone')}
+            description={t(
+              'Off by default and requires the lock screen picture switch. When on, anyone with a paired phone that is unlocked can see the lock screen and try to guess the password. Keys are sent one by one and the password is never saved or logged.'
+            )}
+          >
+            <SettingsSwitch
+              checked={remoteScreenLockInput}
+              disabled={!remoteScreenEnabled || !remoteScreenLockView}
+              onCheckedChange={setRemoteScreenLockInput}
+            />
+          </SettingsRow>
+        </>
+      )}
       {!remote && <RemoteScreenPermissions />}
       <p className="px-4 py-3 font-medium text-[13px] max-sm:px-3">{t('Paired devices')}</p>
       {devices.length === 0 ? (

@@ -5536,6 +5536,21 @@ export const zhTranslations: Record<string, string> = {
     '默认关闭。需在桌面端开启后，已配对手机才能查看并控制此屏幕。',
   'Off by default. Lets paired phones view this desktop live and send pointer and keyboard input. A banner stays visible on screen with one-click Disconnect while active.':
     '默认关闭。开启后，已配对手机可实时查看此桌面并发送鼠标与键盘操作；活跃期间屏幕顶部会持续显示状态横幅，支持一键断开。',
+  'Show the lock screen on the phone': '锁屏时查看画面',
+  'Off by default. On Mac, while this computer is locked, paired phones can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on the phone.':
+    '默认关闭，仅 Mac。开启后，电脑锁屏时已配对手机能看到低帧率的锁屏画面；锁屏上的通知和用户名会显示在手机上。',
+  'Allow typing the lock screen password on the phone': '锁屏时输入密码',
+  'Off by default and requires the lock screen picture switch. When on, anyone with a paired phone that is unlocked can see the lock screen and try to guess the password. Keys are sent one by one and the password is never saved or logged.':
+    '默认关闭，需先打开「锁屏时查看画面」。开启后，拿到已配对且未锁手机的人可以看到锁屏并尝试输入密码。密码只逐键发送，不保存、不进日志。',
+  'Too many password attempts. Unlock on the computer, or wait {{time}} before trying again':
+    '尝试次数已用完，请在电脑上解锁，或等 {{time}}再试',
+  'Still locked. Enter can be pressed {{count}} more times':
+    '电脑还没解锁，回车还能按 {{count}} 次',
+  'Locked. Type the password with the keyboard, then press Enter':
+    '电脑已锁屏，打开键盘输入密码后按回车',
+  'Lock screen password goes straight to the computer': '锁屏密码只逐键发送到电脑，不显示也不保存',
+  '{{minutes}} min': '{{minutes}} 分钟',
+  '{{seconds}} s': '{{seconds}} 秒',
   'Remote desktop screen': '远程桌面屏幕',
   'Remote screen streaming is unavailable on this host.': '当前宿主不支持远程屏幕实时查看。',
   'Remote screen control is only available on the desktop app.': '远程控屏仅在桌面端应用中可用。',

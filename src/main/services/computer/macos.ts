@@ -77,6 +77,15 @@ function axPermission(): ComputerPermissionState {
   return systemPreferences.isTrustedAccessibilityClient(false) ? 'granted' : 'denied';
 }
 
+/** 解锁通知可能晚到，所以投递前还要直接问系统 */
+function lockGuard(native: MacosNative, opts?: PointerOptions): (() => void) | undefined {
+  const allowed = opts?.onlyWhileLocked;
+  if (!allowed) return undefined;
+  return () => {
+    if (!allowed() || !native.sessionLocked()) throw new Error('The screen is no longer locked.');
+  };
+}
+
 export class MacosDesktopBackend implements DesktopBackend {
   private native: MacosNative | null | undefined;
   private readonly registry = new AxRegistry<string>(axHandleEpoch);
@@ -529,7 +538,7 @@ export class MacosDesktopBackend implements DesktopBackend {
     const native = await this.requireNative('input');
     if ((opts?.delivery ?? 'background') === 'foreground') {
       if (opts?.verify === false) {
-        await native.typeText(text);
+        await native.typeText(text, lockGuard(native, opts));
         return {};
       }
       const window =
@@ -581,7 +590,7 @@ export class MacosDesktopBackend implements DesktopBackend {
   async keyChord(target: string, keys: string[], opts?: PointerOptions): Promise<InputOutcome> {
     const native = await this.requireNative('input');
     if ((opts?.delivery ?? 'background') === 'foreground') {
-      await native.keyChord(keys);
+      await native.keyChord(keys, lockGuard(native, opts));
       return {};
     }
     const { pid, windowId } = await this.backgroundTarget(native, target, 'key chords');

@@ -1,8 +1,11 @@
 import {
   clamp01,
+  isLockInputSubmit,
   isMissingHandlerError,
+  parseRemoteScreenLockInputCommand,
   parseRemoteScreenQualityOptions,
   REMOTE_SCREEN_DEFAULTS,
+  REMOTE_SCREEN_LOCK_INPUT_MAX_ATTEMPTS,
   REMOTE_SCREEN_QUALITY_PRESETS,
   REMOTE_SCREEN_RELAY_LIMIT,
   type RemoteScreenAppEntry,
@@ -10,6 +13,7 @@ import {
   type RemoteScreenEvent,
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
+  type RemoteScreenLockInputCommand,
   type RemoteScreenMode,
   type RemoteScreenModifier,
   type RemoteScreenQualityOptions,
@@ -174,6 +178,9 @@ type ConnectionPhase =
   | 'error'
   | 'stopped';
 
+/** unlocked=正常；locked=只有锁屏提示；locked-preview=锁屏提示位置换成低帧率锁屏画面 */
+type HostLockState = 'unlocked' | 'locked' | 'locked-preview';
+
 type ConnectOutcome =
   | 'live'
   /** 电脑明确不让连，重试没有意义 */
@@ -333,6 +340,10 @@ function resolutionShortLabel(maxWidth: number): string {
   return '720p';
 }
 
+type LockNotice = { kind: 'wrong'; remaining: number } | { kind: 'limited'; until: number };
+
+const LOCK_WRONG_NOTICE_DELAY_MS = 1_500;
+
 type StoppedEvent = Extract<RemoteScreenEvent, { kind: 'stopped' }>;
 
 interface PointerSample {
@@ -350,8 +361,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [phase, setPhase] = useState<ConnectionPhase>('connecting');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   /** 电脑已锁屏或解锁后还没恢复画面：没有画面可等，也不发输入 */
-  const [hostLocked, setHostLocked] = useState(false);
-  const hostLockedRef = useRef(false);
+  const [hostLockState, setHostLockState] = useState<HostLockState>('unlocked');
+  const hostLockStateRef = useRef<HostLockState>('unlocked');
+  const hostLocked = hostLockState !== 'unlocked';
   const [sources, setSources] = useState<RemoteScreenSourceList | null>(null);
   const [activeSourceId, setActiveSourceId] = useState<string | null>(null);
   const activeSourceIdRef = useRef<string | null>(null);
@@ -366,6 +378,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   });
   const [frameSrc, setFrameSrc] = useState<string | null>(null);
   const [latestSeq, setLatestSeq] = useState<number>(0);
+  const lockPreviewVisible = hostLockState === 'locked-preview' && frameSrc !== null;
+  const [lockInputEnabled, setLockInputEnabled] = useState(false);
+  const lockInputEnabledRef = useRef(false);
+  const lockAttemptsRemainingRef = useRef(REMOTE_SCREEN_LOCK_INPUT_MAX_ATTEMPTS);
+  const [lockNotice, setLockNotice] = useState<LockNotice | null>(null);
+  const [lockNow, setLockNow] = useState(() => Date.now());
+  const lockLimitedUntilRef = useRef(0);
+  const lockInputTailRef = useRef<Promise<boolean>>(Promise.resolve(true));
+  const lockWrongTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
 
   // Interactive control states
   const [pointerMode, setPointerMode] = useState(loadStoredPointerMode);
@@ -646,11 +667,128 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     ask: () => (sessionIdRef.current ? api?.tappedInput?.(sessionIdRef.current) : undefined),
   });
   const { track: trackKeyboardHint, hide: hideKeyboardHint } = keyboardHint;
+  const showLockLimited = useCallback((retryAfterMs: number) => {
+    const until = Date.now() + Math.max(1, retryAfterMs);
+    lockLimitedUntilRef.current = until;
+    if (lockWrongTimerRef.current) {
+      clearTimeout(lockWrongTimerRef.current);
+      lockWrongTimerRef.current = undefined;
+    }
+    setLockNotice({ kind: 'limited', until });
+    setLockNow(Date.now());
+  }, []);
+
+  const clearLockInput = useCallback(() => {
+    if (lockWrongTimerRef.current) {
+      clearTimeout(lockWrongTimerRef.current);
+      lockWrongTimerRef.current = undefined;
+    }
+    lockLimitedUntilRef.current = 0;
+    lockInputTailRef.current = Promise.resolve(true);
+    lockInputEnabledRef.current = false;
+    setLockInputEnabled(false);
+    setLockNotice(null);
+  }, []);
+
+  const applyLockInput = useCallback(
+    (enabled: boolean, attemptsRemaining: number, retryAfterMs?: number) => {
+      lockInputEnabledRef.current = enabled;
+      setLockInputEnabled(enabled);
+      lockAttemptsRemainingRef.current = attemptsRemaining;
+      if (enabled && retryAfterMs && retryAfterMs > 0) {
+        showLockLimited(retryAfterMs);
+      } else if (!enabled) {
+        if (lockWrongTimerRef.current) {
+          clearTimeout(lockWrongTimerRef.current);
+          lockWrongTimerRef.current = undefined;
+        }
+        lockLimitedUntilRef.current = 0;
+        setLockNotice(null);
+      }
+    },
+    [showLockLimited]
+  );
+
+  useEffect(() => {
+    if (lockNotice?.kind !== 'limited') return;
+    const until = lockNotice.until;
+    const tick = () => {
+      const now = Date.now();
+      setLockNow(now);
+      if (now >= until) {
+        lockLimitedUntilRef.current = 0;
+        setLockNotice((current) =>
+          current?.kind === 'limited' && current.until === until ? null : current
+        );
+      }
+    };
+    tick();
+    const timer = setInterval(tick, 1_000);
+    return () => clearInterval(timer);
+  }, [lockNotice]);
+
+  const sendLockCommand = useCallback(
+    async (sid: string, command: RemoteScreenLockInputCommand): Promise<boolean> => {
+      const lockInput = api?.lockInput;
+      if (!lockInput) return false;
+      // 排队时解锁了：剩下的作废
+      if (hostLockStateRef.current !== 'locked-preview') return false;
+      if (lockLimitedUntilRef.current > Date.now()) return false;
+      try {
+        const res = await lockInput(sid, command);
+        if (sessionIdRef.current !== sid || !res) return false;
+        if (typeof res.attemptsRemaining === 'number') {
+          lockAttemptsRemainingRef.current = res.attemptsRemaining;
+        }
+        if (!res.ok) {
+          if (res.code === 'lock-input-limited' && res.retryAfterMs && res.retryAfterMs > 0) {
+            showLockLimited(res.retryAfterMs);
+          } else if (hostLockStateRef.current === 'locked-preview') {
+            // 少一个字符密码就不对，得让用户知道
+            reportRejectedInput(command, undefined);
+          }
+          return false;
+        }
+        if (isLockInputSubmit(command)) {
+          if (lockWrongTimerRef.current) clearTimeout(lockWrongTimerRef.current);
+          const remaining = res.attemptsRemaining ?? lockAttemptsRemainingRef.current;
+          const retryAfterMs = res.retryAfterMs ?? 0;
+          lockWrongTimerRef.current = setTimeout(() => {
+            lockWrongTimerRef.current = undefined;
+            if (hostLockStateRef.current !== 'locked-preview') return;
+            if (retryAfterMs > 0) showLockLimited(retryAfterMs);
+            else setLockNotice({ kind: 'wrong', remaining });
+          }, LOCK_WRONG_NOTICE_DELAY_MS);
+        }
+        return true;
+      } catch (error) {
+        if (sessionIdRef.current === sid && hostLockStateRef.current === 'locked-preview') {
+          reportRejectedInput(command, isLinkFailure(error) ? 'offline' : undefined);
+        }
+        return false;
+      }
+    },
+    [api, reportRejectedInput, showLockLimited]
+  );
 
   const sendNow = useCallback(
     async (command: RemoteScreenInputCommand): Promise<boolean> => {
       const sid = sessionIdRef.current;
-      if (!sid || !api || hostLockedRef.current) return false;
+      if (!sid || !api) return false;
+      if (hostLockStateRef.current !== 'unlocked') {
+        if (
+          hostLockStateRef.current !== 'locked-preview' ||
+          !lockInputEnabledRef.current ||
+          lockLimitedUntilRef.current > Date.now()
+        ) {
+          return false;
+        }
+        const lockCommand = parseRemoteScreenLockInputCommand(command);
+        if (!lockCommand) return false;
+        const run = lockInputTailRef.current.then(() => sendLockCommand(sid, lockCommand));
+        lockInputTailRef.current = run.catch(() => false);
+        return run;
+      }
       if (command.kind === 'drag') lastSpotRef.current = { fx: command.toFx, fy: command.toFy };
       else if ('fx' in command && command.kind !== 'move') {
         lastSpotRef.current = { fx: command.fx, fy: command.fy };
@@ -671,7 +809,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       }
       return false;
     },
-    [api, reportRejectedInput, trackKeyboardHint]
+    [api, reportRejectedInput, sendLockCommand, trackKeyboardHint]
   );
 
   const sendNowRef = useRef(sendNow);
@@ -960,23 +1098,59 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const applyHostLock = useCallback(
     (locked: boolean) => {
-      if (hostLockedRef.current === locked) return;
-      hostLockedRef.current = locked;
-      setHostLocked(locked);
+      const next: HostLockState = locked
+        ? hostLockStateRef.current === 'locked-preview'
+          ? 'locked-preview'
+          : 'locked'
+        : 'unlocked';
+      if (hostLockStateRef.current === next) return;
+      hostLockStateRef.current = next;
+      setHostLockState(next);
       freezeWatchRef.current.reset(Date.now(), 'jpeg');
       setFreezeStatus('healthy');
       setFreezeNotify(false);
       const sid = sessionIdRef.current;
       if (locked) {
+        clearLockInput();
         dropPicture();
         // 电脑都锁了，手机上也不留锁屏前的桌面
         setFrameSrc(null);
         setOpenPanel(null);
-      } else if (sid) {
-        requestWebRtcUpgrade(sid);
+      } else {
+        clearLockInput();
+        if (sid) requestWebRtcUpgrade(sid);
       }
     },
-    [dropPicture, requestWebRtcUpgrade]
+    [clearLockInput, dropPicture, requestWebRtcUpgrade]
+  );
+
+  const applyLockPreview = useCallback(
+    (active: boolean) => {
+      const current = hostLockStateRef.current;
+      if (active) {
+        if (current === 'locked-preview') return;
+        hostLockStateRef.current = 'locked-preview';
+        setHostLockState('locked-preview');
+        freezeWatchRef.current.reset(Date.now(), 'jpeg');
+        setFreezeStatus('healthy');
+        setFreezeNotify(false);
+        dropPicture();
+        setFrameSrc(null);
+        setOpenPanel(null);
+        return;
+      }
+      if (current !== 'locked-preview') return;
+      hostLockStateRef.current = 'locked';
+      setHostLockState('locked');
+      clearLockInput();
+      freezeWatchRef.current.reset(Date.now(), 'jpeg');
+      setFreezeStatus('healthy');
+      setFreezeNotify(false);
+      dropPicture();
+      setFrameSrc(null);
+      setOpenPanel(null);
+    },
+    [clearLockInput, dropPicture]
   );
 
   // 延迟要求在建视频时就定下，改了要换一路；还在连的等播出来再换，中途再要一次会收到两份
@@ -994,7 +1168,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const retryVideoIfDue = useCallback(() => {
     const sid = sessionIdRef.current;
-    if (!sid || !isWatching() || linkDownRef.current || hostLockedRef.current) return;
+    if (!sid || !isWatching() || linkDownRef.current || hostLockStateRef.current !== 'unlocked')
+      return;
     // 还在等 offer：这次尝试没碰过旧网络，再要一次反而会收到两份
     if (connectTimerRef.current && !pcRef.current) return;
     if (!videoRetryRef.current.due(Date.now())) return;
@@ -1288,9 +1463,27 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           return 'refused';
         }
         let locked = false;
+        let lockPreview = false;
+        let lockInputState: {
+          enabled: boolean;
+          attemptsRemaining: number;
+          retryAfterMs?: number;
+        } | null = null;
         for (const ev of earlyEventsRef.current) {
           if (ev.sessionId !== res.sessionId) continue;
           if (ev.kind === 'screen-lock') locked = ev.locked;
+          if (ev.kind === 'screen-lock-preview') {
+            lockPreview = ev.active;
+            if (ev.active) locked = true;
+          }
+          if (ev.kind === 'screen-lock-input') {
+            lockInputState = {
+              enabled: ev.enabled,
+              attemptsRemaining: ev.attemptsRemaining,
+              ...(ev.retryAfterMs !== undefined ? { retryAfterMs: ev.retryAfterMs } : {}),
+            };
+            if (ev.enabled) locked = true;
+          }
           if (ev.kind !== 'stopped') continue;
           handleStopped(ev);
           return 'superseded';
@@ -1315,13 +1508,21 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           void updateStream(res.sessionId, { ...latest, ...budget });
         }
 
+        if (locked) applyHostLock(true);
+        if (lockPreview) applyLockPreview(true);
+        if (lockInputState) {
+          applyLockInput(
+            lockInputState.enabled,
+            lockInputState.attemptsRemaining,
+            lockInputState.retryAfterMs
+          );
+        }
         // 首帧可能比开流的回执先到；中继上静止画面不会很快再发一次
         const early = earlyFrameRef.current;
         earlyFrameRef.current = null;
         if (early) applyFrame(early);
 
-        if (locked) applyHostLock(true);
-        else requestWebRtcUpgrade(res.sessionId);
+        if (!locked) requestWebRtcUpgrade(res.sessionId);
         return 'live';
       } catch (err) {
         if (superseded()) return 'superseded';
@@ -1335,6 +1536,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       api,
       applyFrame,
       applyHostLock,
+      applyLockInput,
+      applyLockPreview,
       handleStopped,
       planStreamSize,
       refreshSources,
@@ -1354,8 +1557,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       setReconnectPlan(null);
       setPhase('connecting');
       setErrorMessage(null);
-      hostLockedRef.current = false;
-      setHostLocked(false);
+      hostLockStateRef.current = 'unlocked';
+      setHostLockState('unlocked');
+      clearLockInput();
       setFreezeStatus('healthy');
       setFittedWindowId(null);
       earlyEventsRef.current = [];
@@ -1375,7 +1579,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       setPhase('connecting');
       setReconnectPlan({ attempt, sourceId });
     },
-    [api, dropSession, openSession]
+    [api, clearLockInput, dropSession, openSession]
   );
 
   useEffect(() => {
@@ -1466,6 +1670,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   applyFrameRef.current = applyFrame;
   const applyHostLockRef = useRef(applyHostLock);
   applyHostLockRef.current = applyHostLock;
+  const applyLockPreviewRef = useRef(applyLockPreview);
+  applyLockPreviewRef.current = applyLockPreview;
+  const applyLockInputRef = useRef(applyLockInput);
+  applyLockInputRef.current = applyLockInput;
   const handleWebRtcOfferRef = useRef(handleWebRtcOffer);
   handleWebRtcOfferRef.current = handleWebRtcOffer;
   const teardownPeerRef = useRef(teardownPeer);
@@ -1628,6 +1836,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         case 'screen-lock':
           applyHostLockRef.current(ev.locked);
           return;
+        case 'screen-lock-preview':
+          applyLockPreviewRef.current(ev.active);
+          return;
+        case 'screen-lock-input':
+          applyLockInputRef.current(ev.enabled, ev.attemptsRemaining, ev.retryAfterMs);
+          return;
         case 'webrtc-offer':
           void handleWebRtcOfferRef.current(ev.sessionId, ev.sdp);
           return;
@@ -1674,6 +1888,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       offEvent();
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
       if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+      if (lockWrongTimerRef.current) {
+        clearTimeout(lockWrongTimerRef.current);
+        lockWrongTimerRef.current = undefined;
+      }
       const sid = dropSessionRef.current();
       if (sid) void remoteScreenApi.stop(sid).catch(() => undefined);
     };
@@ -3222,6 +3440,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     : systemPipPreparing
       ? t('Preparing picture-in-picture…')
       : t('System picture-in-picture');
+  const lockLimitedRemainingMs =
+    lockNotice?.kind === 'limited' ? Math.max(0, lockNotice.until - lockNow) : 0;
+  const lockLimitedTimeText =
+    lockLimitedRemainingMs >= 60_000
+      ? t('{{minutes}} min', { minutes: Math.ceil(lockLimitedRemainingMs / 60_000) })
+      : t('{{seconds}} s', { seconds: Math.max(1, Math.ceil(lockLimitedRemainingMs / 1_000)) });
 
   const sourcePicker = (
     <div
@@ -3633,7 +3857,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           />
 
           {/* Trackpad virtual cursor */}
-          {!minimized && trackpadMode && phase === 'live' && (
+          {!minimized && trackpadMode && phase === 'live' && !hostLocked && (
             <div
               ref={cursorDotRef}
               data-enso="screen-virtual-cursor"
@@ -3721,7 +3945,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           )}
 
           {/* 收起工具栏后也要留着：触控板和拖拽模式只能靠它滚 */}
-          {!minimized && phase === 'live' && (
+          {!minimized && phase === 'live' && !hostLocked && (
             <div
               data-enso="screen-scroll-strip"
               title={t('Scroll strip')}
@@ -3758,8 +3982,46 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             </div>
           )}
 
+          {!minimized && lockPreviewVisible && (lockNotice || lockInputEnabled) && (
+            <div className="pointer-events-none absolute inset-x-0 top-2 z-20 flex flex-col items-center gap-2 px-3">
+              {lockNotice?.kind === 'limited' ? (
+                <div
+                  data-enso="screen-lock-input-limited"
+                  role="alert"
+                  className="flex max-w-[94%] items-center gap-2 rounded-full border border-amber-400/40 bg-neutral-950/92 px-3 py-1.5 text-xs font-medium text-amber-200 shadow-lg backdrop-blur"
+                >
+                  <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  <span>
+                    {t(
+                      'Too many password attempts. Unlock on the computer, or wait {{time}} before trying again',
+                      { time: lockLimitedTimeText }
+                    )}
+                  </span>
+                </div>
+              ) : lockNotice?.kind === 'wrong' ? (
+                <div
+                  data-enso="screen-lock-input-wrong"
+                  role="status"
+                  className="rounded-full border border-amber-400/35 bg-neutral-950/90 px-3 py-1 text-xs text-amber-200 shadow backdrop-blur"
+                >
+                  {t('Still locked. Enter can be pressed {{count}} more times', {
+                    count: lockNotice.remaining,
+                  })}
+                </div>
+              ) : lockInputEnabled ? (
+                <div
+                  data-enso="screen-lock-input-hint"
+                  role="status"
+                  className="rounded-full border border-white/15 bg-neutral-950/80 px-3 py-1 text-xs text-white/85 shadow backdrop-blur"
+                >
+                  {t('Locked. Type the password with the keyboard, then press Enter')}
+                </div>
+              ) : null}
+            </div>
+          )}
+
           {/* Status overlays */}
-          {!minimized && (phase !== 'live' || hostLocked) && (
+          {!minimized && (phase !== 'live' || (hostLocked && !lockPreviewVisible)) && (
             <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-black/80 px-6 text-center shadow-[0_0_0_100vmax_rgb(0_0_0/0.8)]">
               {phase === 'live' && (
                 <div
@@ -4220,6 +4482,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               onSendInput={sendInput}
               onSendSpecialKey={sendSpecialKey}
               compact={compact}
+              lockMode={hostLockState === 'locked-preview' && lockInputEnabled}
             />
           )}
           {compact && keyboardOpen && !keysReachDesktop && !hostLocked && (

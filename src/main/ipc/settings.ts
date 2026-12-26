@@ -108,6 +108,8 @@ export const SETTINGS_STATE_FIELDS = [
   'computerPreview',
   'computerAllowAllApps',
   'remoteScreenEnabled',
+  'remoteScreenLockView',
+  'remoteScreenLockInput',
   'editMode',
   'openLinksInBuiltinBrowser',
   'hashlineEditEnabled',
@@ -271,6 +273,8 @@ const CONFIG_SYNC_EXCLUDED_STATE_FIELDS = new Set<SettingsStateField>([
   'computerPreview',
   'computerAllowAllApps',
   'remoteScreenEnabled',
+  'remoteScreenLockView',
+  'remoteScreenLockInput',
   'terminalShell',
   'openLinksInBuiltinBrowser',
   'worktreeRoot',
@@ -555,7 +559,7 @@ function scheduleWrite(
       data = { ...data, 'enso-settings': { ...store, state: normalized } };
     }
     const previous = readSettings();
-    notifyRemoteScreenFlag(
+    notifyRemoteScreenFlags(
       remoteScreenBaseline !== undefined ? remoteScreenBaseline : previous,
       data
     );
@@ -875,6 +879,8 @@ export function patchSettingsState(
     const settings = parseBackgroundCompaction(value);
     if (!settings) return { ok: false, error: 'Invalid background compaction' };
     targetValue = settings;
+  } else if (targetField === 'remoteScreenLockView' || targetField === 'remoteScreenLockInput') {
+    if (typeof value !== 'boolean') return { ok: false, error: 'Invalid lock screen switch' };
   }
   const current = readSettings() ?? {};
   const persisted =
@@ -886,7 +892,17 @@ export function patchSettingsState(
       ? (persisted.state as Record<string, unknown>)
       : {};
   const previous = state[targetField];
+  if (
+    targetField === 'remoteScreenLockInput' &&
+    targetValue === true &&
+    state.remoteScreenLockView !== true
+  ) {
+    return { ok: false, error: 'Turn on the lock screen picture switch first' };
+  }
   const nextState = { ...state, [targetField]: targetValue };
+  if (targetField === 'remoteScreenLockView' && targetValue === false) {
+    nextState.remoteScreenLockInput = false;
+  }
   if (targetField === 'editMode') delete nextState.hashlineEditEnabled;
   const next = {
     ...current,
@@ -920,31 +936,64 @@ export function setRemoteScreenEnabledListener(listener: (enabled: boolean) => v
   remoteScreenEnabledListener = listener;
 }
 
+let remoteScreenLockViewListener: ((enabled: boolean) => void) | undefined;
+
+export function setRemoteScreenLockViewListener(listener: (enabled: boolean) => void): void {
+  remoteScreenLockViewListener = listener;
+}
+
+let remoteScreenLockInputListener: ((enabled: boolean) => void) | undefined;
+
+export function setRemoteScreenLockInputListener(listener: (enabled: boolean) => void): void {
+  remoteScreenLockInputListener = listener;
+}
+
 function readRemoteScreenFlag(settingsValue: unknown): boolean {
   const state = objectRecord(objectRecord(settingsValue)?.state);
   return state?.remoteScreenEnabled === true;
 }
 
-/** 远端设备不能自己把 remoteScreenEnabled 打开；若宿主原本为 false，强制维持 false */
+function readRemoteScreenLockFlag(
+  settingsValue: unknown,
+  field: 'remoteScreenLockView' | 'remoteScreenLockInput'
+): boolean {
+  const state = objectRecord(objectRecord(settingsValue)?.state);
+  return state?.[field] === true;
+}
+
+/**
+ * 远端设备不能自己把 remoteScreenEnabled 或两个锁屏开关打开；若宿主原本为 false，强制维持 false。
+ * 本机写入时锁屏输入依赖锁屏画面：画面关掉时输入一起关。
+ */
 function enforceRemoteScreenGate(
   currentStore: unknown,
   candidateStore: unknown,
   remote: boolean
 ): unknown {
-  if (!remote) return candidateStore;
   const record = objectRecord(candidateStore);
   const state = objectRecord(record?.state);
   if (!record || !state) return candidateStore;
-  if (readRemoteScreenFlag(currentStore) || !readRemoteScreenFlag(candidateStore)) {
-    return candidateStore;
+  let nextState = state;
+  if (remote) {
+    const currentState = objectRecord(objectRecord(currentStore)?.state);
+    const keepEnabled = readRemoteScreenFlag(currentStore) || !readRemoteScreenFlag(candidateStore);
+    const lockView = currentState?.remoteScreenLockView === true;
+    const lockInput = currentState?.remoteScreenLockInput === true;
+    const updates: Record<string, unknown> = {};
+    if (!keepEnabled) updates.remoteScreenEnabled = false;
+    if ((nextState.remoteScreenLockView === true) !== lockView) {
+      updates.remoteScreenLockView = lockView;
+    }
+    if ((nextState.remoteScreenLockInput === true) !== lockInput) {
+      updates.remoteScreenLockInput = lockInput;
+    }
+    if (Object.keys(updates).length > 0) nextState = { ...nextState, ...updates };
   }
-  return {
-    ...record,
-    state: {
-      ...state,
-      remoteScreenEnabled: false,
-    },
-  };
+  if (nextState.remoteScreenLockInput === true && nextState.remoteScreenLockView !== true) {
+    nextState = { ...nextState, remoteScreenLockInput: false };
+  }
+  if (nextState === state) return candidateStore;
+  return { ...record, state: nextState };
 }
 
 function syncGitExecutablePath(settingsValue: unknown): void {
@@ -953,24 +1002,44 @@ function syncGitExecutablePath(settingsValue: unknown): void {
   setGitExecutablePath(state.gitExecutablePath);
 }
 
-function notifyRemoteScreenFlag(
+function notifyRemoteScreenFlags(
   previous: Record<string, unknown> | null,
   next: Record<string, unknown>
 ): void {
   const prev = readRemoteScreenFlag(previous?.[SETTINGS_KEY]);
   const nextFlag = readRemoteScreenFlag(next[SETTINGS_KEY]);
   if (prev !== nextFlag) remoteScreenEnabledListener?.(nextFlag);
+  const prevLockView = readRemoteScreenLockFlag(previous?.[SETTINGS_KEY], 'remoteScreenLockView');
+  const nextLockView = readRemoteScreenLockFlag(next[SETTINGS_KEY], 'remoteScreenLockView');
+  if (prevLockView !== nextLockView) remoteScreenLockViewListener?.(nextLockView);
+  const prevLockInput = readRemoteScreenLockFlag(previous?.[SETTINGS_KEY], 'remoteScreenLockInput');
+  const nextLockInput = readRemoteScreenLockFlag(next[SETTINGS_KEY], 'remoteScreenLockInput');
+  if (prevLockInput !== nextLockInput) remoteScreenLockInputListener?.(nextLockInput);
 }
 
-/** reload 不能把关着的远程屏幕打开：手机可以直接改 settings.json，再 reload 不得生效 */
-function forceRemoteScreenOff(data: Record<string, unknown>): void {
+/** reload 不能把关着的远程屏幕与锁屏开关打开：手机可以直接改 settings.json，再 reload 不得生效 */
+function forceRemoteScreenOff(
+  data: Record<string, unknown>,
+  previous: { enabled: boolean; view: boolean; input: boolean }
+): void {
   const store = objectRecord(data[SETTINGS_KEY]);
   const state = objectRecord(store?.state);
-  if (!store || !state || state.remoteScreenEnabled !== true) return;
-  data[SETTINGS_KEY] = {
-    ...store,
-    state: { ...state, remoteScreenEnabled: false },
-  };
+  if (!store || !state) return;
+  let nextState = state;
+  if (state.remoteScreenEnabled === true && !previous.enabled) {
+    nextState = { ...nextState, remoteScreenEnabled: false };
+  }
+  if (!previous.view && nextState.remoteScreenLockView === true) {
+    nextState = { ...nextState, remoteScreenLockView: false };
+  }
+  if (!previous.input && nextState.remoteScreenLockInput === true) {
+    nextState = { ...nextState, remoteScreenLockInput: false };
+  }
+  if (nextState.remoteScreenLockInput === true && nextState.remoteScreenLockView !== true) {
+    nextState = { ...nextState, remoteScreenLockInput: false };
+  }
+  if (nextState === state) return;
+  data[SETTINGS_KEY] = { ...store, state: nextState };
 }
 
 /** 当前设置 state 快照（本机配置 CLI 读取用） */
@@ -1018,6 +1087,8 @@ function withRefreshedProviderModels(
 export function reloadSettingsFromDisk(): boolean {
   const previous = readSettings();
   const wasEnabled = readRemoteScreenFlag(previous?.[SETTINGS_KEY]);
+  const wasLockView = readRemoteScreenLockFlag(previous?.[SETTINGS_KEY], 'remoteScreenLockView');
+  const wasLockInput = readRemoteScreenLockFlag(previous?.[SETTINGS_KEY], 'remoteScreenLockInput');
   if (pendingWrite) clearTimeout(pendingWrite);
   if (maxWaitTimer) clearTimeout(maxWaitTimer);
   pendingWrite = null;
@@ -1027,7 +1098,7 @@ export function reloadSettingsFromDisk(): boolean {
   settingsRev++;
   const data = readSettings();
   if (data !== null) {
-    if (!wasEnabled) forceRemoteScreenOff(data);
+    forceRemoteScreenOff(data, { enabled: wasEnabled, view: wasLockView, input: wasLockInput });
     return scheduleWrite(data, undefined, 'all-renderers', false, previous);
   }
   providerModelRefresh?.sync();
@@ -1534,9 +1605,13 @@ export function registerSettingsHandlers(): void {
     if (!record) return false;
     const isRemoteSender = Boolean(remoteSenderById(event.sender.id));
     let nextRecord = record;
-    if (isRemoteSender && SETTINGS_KEY in record) {
+    if (SETTINGS_KEY in record) {
       const current = readSettings() ?? {};
-      const gated = enforceRemoteScreenGate(current[SETTINGS_KEY], record[SETTINGS_KEY], true);
+      const gated = enforceRemoteScreenGate(
+        current[SETTINGS_KEY],
+        record[SETTINGS_KEY],
+        isRemoteSender
+      );
       if (gated !== record[SETTINGS_KEY]) {
         nextRecord = { ...record, [SETTINGS_KEY]: gated };
       }

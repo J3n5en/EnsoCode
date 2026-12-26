@@ -28,6 +28,12 @@ describe('watchScreenLock', () => {
     expect(seen).toEqual([true]);
   });
 
+  it('also reports a Mac found unlocked at startup', async () => {
+    const { seen } = watch('darwin');
+    await Promise.resolve();
+    expect(seen).toEqual([false]);
+  });
+
   it('trusts a live event over a slower startup reading', async () => {
     let finish: (locked: boolean) => void = () => {};
     const { monitor, seen } = watch('darwin', new Promise((resolve) => (finish = resolve)));

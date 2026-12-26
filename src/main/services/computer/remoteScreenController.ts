@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   fitAspectSize,
+  isLockInputSubmit,
   mapNormalizedToSourcePoint,
   type NormalizedFitWindowOptions,
   type NormalizedStartOptions,
@@ -16,6 +17,9 @@ import {
   type RemoteScreenInputCommand,
   type RemoteScreenInputErrorCode,
   type RemoteScreenInputResult,
+  type RemoteScreenLockInputCommand,
+  type RemoteScreenLockInputErrorCode,
+  type RemoteScreenLockInputResult,
   type RemoteScreenRestoreResult,
   type RemoteScreenResumeFailure,
   type RemoteScreenSignalToHost,
@@ -40,6 +44,7 @@ import {
   SensitiveTargetError,
 } from './appAuthorization';
 import type { DesktopBackend } from './backend';
+import { LockInputLimiter } from './lockInputLimiter';
 import type { MdnsCandidateResolver } from './mdnsCandidate';
 import { pointerPlacement } from './pointerPlacement';
 import {
@@ -55,6 +60,7 @@ import type {
   CaptureFramePayload,
   CaptureSignalPayload,
 } from './remoteScreenCapture';
+import type { LockPreviewSource } from './remoteScreenLockPreview';
 import { createVideoLog, type VideoAttempt } from './remoteScreenVideoLog';
 import {
   createFileLedgerStore,
@@ -71,6 +77,8 @@ const SOURCE_RECT_CACHE_MS = 500;
 const MENU_BAR_HEIGHT = 28;
 const TYPING_PAUSE_MS = 400;
 const SCREEN_LOCKED_ERROR = 'The computer is locked.';
+/** 手机没确认上一张锁屏画面时，最多等这么久再发下一张 */
+const LOCK_PREVIEW_ACK_MS = 4_000;
 const FOREGROUND_LEASE_LABEL = 'remote screen control';
 const BANNER_PASSTHROUGH_RELEASE_MS = 50;
 /** 锁屏时 Chromium 会掐断采集，而锁屏通知可能比「采集结束」晚到，等这么久再认定是真出错 */
@@ -108,6 +116,14 @@ export interface RemoteScreenControllerDeps {
   displayWorkArea: (displayId: string) => SourceRect | null;
   /** 控屏期间不让显示器自动熄灭；用户手动锁屏不受影响 */
   keepDisplayAwake?: (on: boolean) => void;
+  /** Mac 本机开关：锁屏时用低帧率缩略图代替视频 */
+  isLockViewEnabled?: () => boolean;
+  /** 不提供（非 Mac）时锁屏只发 #1063 的提示 */
+  createLockPreview?: () => LockPreviewSource;
+  /** Mac 本机开关：允许在手机上逐键输入锁屏密码 */
+  isLockInputEnabled?: () => boolean;
+  /** 提交次数账本；不提供时只存在内存里 */
+  lockInputLedgerPath?: () => string;
   listInstalledApps?: () => Promise<RemoteScreenAppEntry[]>;
   closeDesktopWindow?: (
     appName: string,
@@ -135,6 +151,13 @@ function delay(ms: number): Promise<void> {
   });
 }
 
+interface LockPreview {
+  source: LockPreviewSource;
+  announced: boolean;
+  /** 手机还没确认的那一帧；慢网下等它，不让旧画面越积越多 */
+  unacked: { seq: number; at: number } | null;
+}
+
 interface ActiveSession {
   sessionId: string;
   viewerId: number;
@@ -147,6 +170,7 @@ interface ActiveSession {
   sink: RemoteScreenSink;
   mode: 'jpeg' | 'webrtc';
   capture: CaptureState;
+  lockPreview?: LockPreview;
   video?: VideoAttempt;
   /** 这次尝试里还在等系统解析的候选 */
   mdnsPending: Set<Promise<void>>;
@@ -174,6 +198,8 @@ export class RemoteScreenController {
   private readonly viewerEpoch = new Map<number, number>();
   private typingTimer: ReturnType<typeof setTimeout> | undefined;
   private screenLocked = false;
+  private lockInputBusy = false;
+  private lockInputLimiter: LockInputLimiter | null = null;
   private readonly newVideoAttempt: (number: number) => VideoAttempt;
 
   constructor(private readonly deps: RemoteScreenControllerDeps) {
@@ -453,6 +479,7 @@ export class RemoteScreenController {
     });
     if (this.isCapturePaused(session)) {
       sink.sendEvent({ kind: 'screen-lock', sessionId, locked: true });
+      this.startLockPreview(session);
       // 开流途中就解锁了，那次解锁通知没有会话可恢复
       if (session.capture.kind === 'locked' && !this.screenLocked) this.resumeCapture(session);
     }
@@ -512,10 +539,105 @@ export class RemoteScreenController {
     session.mode = 'jpeg';
     session.sink.sendEvent({ kind: 'screen-lock', sessionId: session.sessionId, locked: true });
     console.log('[remote-screen] paused: screen locked');
+    this.startLockPreview(session);
+  }
+
+  private startLockPreview(session: ActiveSession): void {
+    this.stopLockPreview(session, true);
+    if (!this.screenLocked || session.capture.kind !== 'locked' || this.active !== session) return;
+    if (!this.deps.isLockViewEnabled?.() || !this.deps.createLockPreview) return;
+    const source = this.deps.createLockPreview();
+    const preview: LockPreview = { source, announced: false, unacked: null };
+    const { maxWidth, maxHeight, quality, relayLimit } = session.opts;
+    session.lockPreview = preview;
+    const displayId =
+      session.source.kind === 'display'
+        ? session.source.id.replace(/^display:/, '')
+        : this.deps.primaryDisplayId();
+    try {
+      source.start(
+        {
+          sessionId: session.sessionId,
+          displayId,
+          maxWidth: Math.min(maxWidth, relayLimit?.maxWidth ?? maxWidth),
+          maxHeight: Math.min(maxHeight, relayLimit?.maxHeight ?? maxHeight),
+          quality: Math.min(quality, relayLimit?.quality ?? quality),
+        },
+        {
+          onFrame: (frame) => {
+            if (this.active !== session || session.lockPreview !== preview) return;
+            if (session.capture.kind !== 'locked' || !this.screenLocked) return;
+            if (!this.deps.isLockViewEnabled?.()) {
+              this.stopLockPreview(session, true);
+              return;
+            }
+            const { unacked } = preview;
+            if (unacked && this.now() - unacked.at < LOCK_PREVIEW_ACK_MS) return;
+            preview.unacked = { seq: frame.seq, at: this.now() };
+            if (!preview.announced) {
+              preview.announced = true;
+              session.sink.sendEvent({
+                kind: 'screen-lock-preview',
+                sessionId: session.sessionId,
+                active: true,
+              });
+              this.emitLockInputState(session);
+            }
+            session.sink.sendFrame({
+              sessionId: session.sessionId,
+              seq: frame.seq,
+              sourceId: session.source.id,
+              mimeType: 'image/jpeg',
+              data: frame.data,
+              width: frame.width,
+              height: frame.height,
+              ts: frame.ts,
+            });
+          },
+          onUnavailable: () => {
+            if (this.active !== session || session.lockPreview !== preview) return;
+            this.stopLockPreview(session, true);
+            console.log('[remote-screen] lock picture unavailable');
+          },
+        }
+      );
+    } catch {
+      this.stopLockPreview(session, true);
+      console.log('[remote-screen] lock picture unavailable');
+    }
+  }
+
+  private stopLockPreview(session: ActiveSession, announce: boolean): void {
+    const preview = session.lockPreview;
+    if (!preview) return;
+    session.lockPreview = undefined;
+    preview.source.stop();
+    if (announce && preview.announced) {
+      session.sink.sendEvent({
+        kind: 'screen-lock-preview',
+        sessionId: session.sessionId,
+        active: false,
+      });
+    }
+  }
+
+  onLockViewEnabledChanged(enabled: boolean): void {
+    const session = this.active;
+    if (!session) return;
+    if (!enabled) {
+      this.stopLockPreview(session, true);
+      return;
+    }
+    if (session.capture.kind === 'locked' && this.screenLocked) this.startLockPreview(session);
+  }
+
+  onLockInputEnabledChanged(): void {
+    if (this.active?.lockPreview?.announced) this.emitLockInputState(this.active);
   }
 
   /** 解锁后按会话当前的画面源和画质重开；试满次数仍不行才结束会话 */
   private resumeCapture(session: ActiveSession): void {
+    this.stopLockPreview(session, true);
     const resuming: CaptureState = { kind: 'resuming' };
     session.capture = resuming;
     const current = () => this.active === session && session.capture === resuming;
@@ -629,6 +751,7 @@ export class RemoteScreenController {
     }
     const previousSource = session.source;
     session.source = source;
+    if (session.lockPreview) this.startLockPreview(session);
     session.rect = { x: source.x, y: source.y, width: source.width, height: source.height };
     session.rectUpdatedAt = this.now();
     this.resetIdleTimer(session);
@@ -715,6 +838,11 @@ export class RemoteScreenController {
       return;
     }
     this.resetIdleTimer(session);
+    const preview = session.lockPreview;
+    if (preview) {
+      if (preview.unacked && seq >= preview.unacked.seq) preview.unacked = null;
+      return;
+    }
     this.driver?.ack(sessionId, seq);
   }
 
@@ -1279,6 +1407,81 @@ export class RemoteScreenController {
     return { editable: editable && this.active === session && session.tap === tap };
   }
 
+  /** 锁屏时把用户按的键原样交给锁屏界面。不排队：赶不上的直接丢，不会留到解锁后 */
+  async lockInput(
+    viewerId: number,
+    sessionId: string,
+    command: RemoteScreenLockInputCommand
+  ): Promise<RemoteScreenLockInputResult> {
+    const session = this.active;
+    const limiter = this.getLockInputLimiter();
+    const refuse = (code: RemoteScreenLockInputErrorCode): RemoteScreenLockInputResult => ({
+      ok: false,
+      code,
+      error: 'The key was not sent to the lock screen.',
+      ...limiter.allowance(),
+    });
+    if (!session || session.viewerId !== viewerId || session.sessionId !== sessionId) {
+      return refuse('lock-input-dropped');
+    }
+    if (!this.lockInputEnabled()) return refuse('disabled');
+    const { capture } = session;
+    const stillLocked = () =>
+      this.active === session &&
+      this.screenLocked &&
+      capture.kind === 'locked' &&
+      session.capture === capture &&
+      this.lockInputEnabled();
+    if (!stillLocked() || this.lockInputBusy) return refuse('lock-input-dropped');
+    if (limiter.allowance().retryAfterMs) return refuse('lock-input-limited');
+
+    this.resetIdleTimer(session);
+    const submit = isLockInputSubmit(command);
+    // 先记后发：发到一半崩溃也不会少算
+    if (submit) limiter.submitted();
+    this.lockInputBusy = true;
+    try {
+      const backend = this.deps.getBackend();
+      const opts = { delivery: 'foreground', onlyWhileLocked: stillLocked } as const;
+      if (command.kind === 'text') {
+        await backend.typeText('desktop', command.text, { ...opts, verify: false });
+      } else {
+        await backend.keyChord('desktop', [...(command.modifiers ?? []), command.key], opts);
+      }
+    } catch {
+      // 原因里可能带按键，不记也不回传
+      console.warn('[remote-screen] lock screen key not sent');
+      return refuse('lock-input-dropped');
+    } finally {
+      this.lockInputBusy = false;
+      this.scheduleEndRun();
+      if (submit && this.active === session) this.emitLockInputState(session);
+    }
+    return { ok: true, ...limiter.allowance() };
+  }
+
+  private lockInputEnabled(): boolean {
+    return (
+      this.deps.isEnabled() &&
+      this.deps.isLockViewEnabled?.() === true &&
+      this.deps.isLockInputEnabled?.() === true
+    );
+  }
+
+  private getLockInputLimiter(): LockInputLimiter {
+    this.lockInputLimiter ??= new LockInputLimiter(this.deps.lockInputLedgerPath?.(), this.now);
+    return this.lockInputLimiter;
+  }
+
+  private emitLockInputState(session: ActiveSession): void {
+    session.sink.sendEvent({
+      kind: 'screen-lock-input',
+      sessionId: session.sessionId,
+      enabled: this.lockInputEnabled(),
+      ...this.getLockInputLimiter().allowance(),
+    });
+  }
+
   private async inputFailureCode(error: unknown): Promise<RemoteScreenInputErrorCode | undefined> {
     if (error instanceof SensitiveTargetError) return 'sensitive-target';
     const caps = await this.deps
@@ -1622,6 +1825,7 @@ export class RemoteScreenController {
   /** 手机上的锁屏提示留到画面真的恢复为止，不在解锁那一刻撤 */
   onScreenLockChanged(locked: boolean): void {
     this.screenLocked = locked;
+    if (!locked) this.getLockInputLimiter().reset();
     const session = this.active;
     if (!session) return;
     session.tap = null;
@@ -1662,6 +1866,7 @@ export class RemoteScreenController {
   ): void {
     const session = this.active;
     if (!session) return;
+    this.stopLockPreview(session, false);
     this.active = null;
     // 错误原文可能带路径或窗口标题，只记固定格式的原因码
     const code = detail && /^[a-z][a-z-]*$/.test(detail) ? ` (${detail})` : '';
