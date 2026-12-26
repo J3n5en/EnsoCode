@@ -357,6 +357,9 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
     }) => {
       onTestFinished(printServiceLog);
       run('reg.exe', 'delete', KEY, '/v', 'Attempts', '/f');
+      // 服务器版默认要先按 Ctrl+Alt+Del 才掀得开封面，Win11 默认不用
+      const policy = 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Policies\\System';
+      run('reg.exe', 'add', policy, '/v', 'DisableCAD', '/t', 'REG_DWORD', '/d', '1', '/f');
       expect(await setup()?.change(true)).toEqual({ ok: true });
       const client = new LockServiceClient();
       onTestFinished(() => client.keepConnected(false));
@@ -388,11 +391,7 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       const always = () => true;
       const space = await client.press({ kind: 'key', key: 'space' }, always);
       expect(space).toMatchObject({ sent: true });
-      // 这台机器掀封面有时很慢，退格不计次数，隔一会儿补按一次
-      for (let i = 0; i < 25 && frames.at(-1) === cover; i += 1) {
-        await client.press({ kind: 'key', key: 'Backspace' }, always);
-        await sleep(2_000);
-      }
+      for (let i = 0; i < 200 && frames.at(-1) === cover; i += 1) await sleep(50);
       expect(frames.at(-1) === cover, 'the cover never lifted').toBe(false);
 
       const enter = { kind: 'key', key: 'Enter' } as const;
