@@ -1,8 +1,8 @@
 diff --git a/dist/utils/retry.js b/dist/utils/retry.js
-index ddbcc38..0db53cd 100644
+index a13de0654d99dc1abda9591513853fab05f8ba1d..a29ae6497f7ea626ead81ccd372a47fbf8691315 100644
 --- a/dist/utils/retry.js
 +++ b/dist/utils/retry.js
-@@ -120,6 +120,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
+@@ -123,6 +123,7 @@ const RETRYABLE_PROVIDER_ERROR_PATTERN = buildProviderErrorPattern([
      "ended without",
      "stream ended before message_stop",
      "stream ended before a terminal response event",

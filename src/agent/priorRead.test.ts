@@ -62,10 +62,10 @@ describe('ReadLedger', () => {
 
     const byRel = await ledger.getMeta('a.txt');
     const byAbs = await ledger.getMeta(file);
-    const byAt = await ledger.getMeta('@a.txt');
     expect(byRel).toBeDefined();
     expect(byAbs).toEqual(byRel);
-    expect(byAt).toEqual(byRel);
+    // pi 1.11 起文件工具按所写路径访问，前导 @ 不再剥除：@a.txt 是另一个文件，账本不认
+    expect(await ledger.getMeta('@a.txt')).toBeUndefined();
     if (hasSymlink) {
       expect(await ledger.getMeta('link.txt')).toEqual(byRel);
     }

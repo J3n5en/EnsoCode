@@ -196,12 +196,11 @@ function globTargetsSecrets(glob: string): boolean {
   );
 }
 
-const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
-
 /**
  * 按 pi 内置文件工具（read/grep/edit/write 的 resolveToCwd）的规则展开路径，不拼 cwd：
- * Unicode 空格转半角、去一个前导 @、Windows 下转换 Git Bash 盘符路径、展开 ~、file:// 转本地路径。
- * 安全判定必须和工具真实访问的路径同源，否则 @.env、~/x 这类写法按字面判定会被绕过；
+ * 原样保留（pi 1.11 起文件工具按所写路径访问，不再去前导 @、不再折 Unicode 空格）、
+ * Windows 下转换 Git Bash 盘符路径、展开 ~、file:// 转本地路径。
+ * 安全判定必须和工具真实访问的路径同源，否则 ~/x 这类写法按字面判定会被绕过；
  * pi 包入口没导出这组函数，只能对照 pi-coding-agent 的 dist/utils/paths.js 复刻，升级 pi 时要一起核对。
  */
 export function expandPiToolPath(
@@ -209,8 +208,7 @@ export function expandPiToolPath(
   platform: NodeJS.Platform = process.platform
 ): string {
   const win = platform === 'win32';
-  let normalized = input.replace(UNICODE_SPACES, ' ');
-  if (normalized.startsWith('@')) normalized = normalized.slice(1);
+  let normalized = input;
   if (win) normalized = windowsShellPath(normalized);
   const home = os.homedir();
   if (normalized === '~') return home;

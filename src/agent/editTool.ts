@@ -193,7 +193,7 @@ async function editFailureHint(
   const args = params as { path?: unknown; edits?: Array<{ oldText?: unknown }> } | undefined;
   const oldText = args?.edits?.[Number(match?.[1] ?? 0)]?.oldText;
   if (!match || typeof args?.path !== 'string' || typeof oldText !== 'string') return '';
-  const requested = args.path.replace(/^@/, '').replace(/^~(?=$|\/)/, os.homedir());
+  const requested = args.path.replace(/^~(?=$|\/)/, os.homedir());
   const text = (await read(nodePath.resolve(cwd, requested)))
     .toString('utf8')
     .replace(/\r\n/g, '\n');
