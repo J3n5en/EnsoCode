@@ -19,7 +19,7 @@ const page = vi.hoisted(() => ({
   now: null as number | null,
   loop: { fn: () => {}, ms: 0 },
   /** 当前画面编成 JPEG 后的 base64 */
-  jpeg: (_quality: number): string => 'AAAA',
+  jpeg: (_quality: number, _size: { width: number; height: number }): string => 'AAAA',
 }));
 
 interface Size {
@@ -83,7 +83,8 @@ function openPage(file: string): void {
     width: 0,
     height: 0,
     getContext: () => ({ drawImage: () => {} }),
-    toDataURL: (_type: string, quality: number) => `data:image/jpeg;base64,${page.jpeg(quality)}`,
+    toDataURL: (_type: string, quality: number) =>
+      `data:image/jpeg;base64,${page.jpeg(quality, canvas)}`,
   };
   class FakePeer {
     iceConnectionState = 'new';
@@ -359,20 +360,36 @@ describe('remote screen pictures sent through the relay', () => {
       sent.push({ at: page.now ?? 0, seq, width, height, bytes: (data.length / 4) * 3 });
       return sent.at(-1) as Sent;
     };
-    /** 往前走一段时间；ackMs 为手机多久后回确认，null 为不回 */
-    const run = (ms: number, ackMs: number | null, moving = true) => {
+    /** 往前走一段时间；ackMs 为手机多久后回确认，null 为不回；moving 为 false 时画面不变 */
+    const run = (
+      ms: number,
+      ackMs: number | ((frame: Sent) => number) | null,
+      moving: boolean | (() => void) = true
+    ) => {
       const until = (page.now ?? 0) + ms;
       const acks: Array<{ at: number; seq: number }> = [];
       const note = (frame: Sent | null) => {
-        if (frame && ackMs !== null) acks.push({ at: frame.at + ackMs, seq: frame.seq });
+        if (frame && ackMs !== null) {
+          const wait = typeof ackMs === 'function' ? ackMs(frame) : ackMs;
+          acks.push({ at: frame.at + wait, seq: frame.seq });
+        }
       };
       note(sent.at(-1) ?? null);
       const from = sent.length;
-      while ((page.now ?? 0) + page.loop.ms <= until) {
-        page.now = (page.now ?? 0) + page.loop.ms;
-        while (acks[0] && acks[0].at <= page.now) driver.ack('s1', acks.shift()?.seq ?? 0);
-        if (moving) content += 1;
-        page.loop.fn();
+      let nextLoop = (page.now ?? 0) + page.loop.ms;
+      for (;;) {
+        const ack = acks[0]?.at ?? Number.POSITIVE_INFINITY;
+        const at = Math.min(ack, nextLoop);
+        if (at > until) break;
+        page.now = at;
+        if (typeof moving === 'function') moving();
+        else if (moving) content += 1;
+        if (ack <= nextLoop) {
+          driver.ack('s1', acks.shift()?.seq ?? 0);
+        } else {
+          nextLoop += page.loop.ms;
+          page.loop.fn();
+        }
         note(collect());
       }
       page.now = until;
@@ -415,8 +432,9 @@ describe('remote screen pictures sent through the relay', () => {
     const { run } = await open(SAVER);
     run(30_000, 50);
     run(10_000, 50, false);
-    expect(mbps(run(1_000, 50), 1_000)).toBeGreaterThan(5);
-    expect(mbps(run(1_000, 50), 1_000)).toBeLessThanOrEqual(4.9);
+    const burst = mbps(run(2_000, 50), 2_000);
+    expect(burst).toBeGreaterThan(4.8);
+    expect(burst).toBeLessThanOrEqual((4 * 3) / 2 + 0.4);
     expect(mbps(run(20_000, 50), 20_000)).toBeLessThanOrEqual(4.3);
   });
 
@@ -456,9 +474,11 @@ describe('remote screen pictures sent through the relay', () => {
     expect(run(4_100, null, false)).toHaveLength(1);
   });
 
-  it('sends one frame every 4 seconds when the phone stops confirming', async () => {
+  it('sends about one frame every 4 seconds when the phone stops confirming', async () => {
     const { run } = await open(SAVER);
-    expect(run(20_000, null)).toHaveLength(5);
+    const at = run(20_000, null).map((f) => f.at);
+    expect(at.length).toBeGreaterThanOrEqual(4);
+    for (let n = 1; n < at.length; n++) expect(at[n] - at[n - 1]).toBeGreaterThanOrEqual(4_000);
   });
 
   it('does not let a burst of quality changes run past the budget', async () => {
@@ -491,7 +511,115 @@ describe('remote screen pictures sent through the relay', () => {
     collect();
     const relayed = run(10_000, 5);
     expect(relayed.length).toBeLessThanOrEqual(65);
+    expect(Math.max(...relayed.map((f) => f.width))).toBeLessThanOrEqual(1920);
+    run(2_000, 5, false);
     expect(sent.at(-1)).toMatchObject({ width: 1920, height: 1080 });
+  });
+
+  /** 文字页面：kb 为 1080p、82% 时一帧的大小；质量和像素越低越小 */
+  const textPage = (kb: number) => {
+    page.jpeg = (quality, size) => {
+      const pixels = (size.width * size.height) / (1920 * 1080);
+      const bytes = kb * 1000 * (0.25 + (0.75 * quality) / 0.82) * pixels;
+      return String(content).padStart(Math.round(bytes / 3) * 4, '0');
+    };
+  };
+
+  it.each([
+    [SAVER, 160],
+    [SAVER, 285],
+    [SAVER, 650],
+    [HIGH, 285],
+  ])('scrolls text at 5 frames a second or more within the budget (%#)', async (limit, kb) => {
+    textPage(kb);
+    const { run } = await open(limit);
+    run(3_000, 110);
+    const frames = run(20_000, 110);
+    expect(frames.length / 20).toBeGreaterThanOrEqual(5);
+    expect(mbps(frames, 20_000)).toBeLessThanOrEqual((limit.kbps / 1000) * 1.05);
+  });
+
+  it('gives up JPEG quality before resolution', async () => {
+    textPage(130);
+    const { run } = await open(SAVER);
+    expect(new Set(run(5_000, 110).map((f) => f.width))).toEqual(new Set([1920]));
+    textPage(650);
+    expect(run(5_000, 110).at(-1)?.width).toBeLessThan(1920);
+  });
+
+  it('follows a scroll with one full picture as soon as it stops, then goes quiet', async () => {
+    textPage(250);
+    const { run } = await open(SAVER);
+    const last = run(5_000, 110).at(-1) as Sent;
+    expect(last.bytes).toBeLessThan(150_000);
+    const after = run(1_500, 110, false);
+    expect(after.at(-1)?.width).toBe(1920);
+    expect(after.at(-1)?.bytes).toBeGreaterThan(245_000);
+    expect(run(60_000, 110, false)).toEqual([]);
+  });
+
+  it('sends a single change on a still screen in full', async () => {
+    textPage(250);
+    const { run } = await open(SAVER);
+    run(3_000, 110, false);
+    content += 1;
+    const [frame, ...more] = run(2_000, 110, false);
+    expect(frame.bytes).toBeGreaterThan(245_000);
+    expect(more).toEqual([]);
+  });
+
+  /** 带宽有限的链路：帧排队传完，再加往返 */
+  const link = (kbps: number) => {
+    let free = 0;
+    return (frame: Sent) => {
+      free = Math.max(free, frame.at) + (frame.bytes * 8) / kbps;
+      return free - frame.at + 95;
+    };
+  };
+
+  it.each([
+    ['a blinking caret', 530, 200],
+    ['a blinking caret on a dense page', 530, 300],
+    ['a clock', 1_000, 450],
+  ])('keeps the picture sharp around %s', async (_name, every, kb) => {
+    textPage(kb);
+    const { run } = await open(SAVER);
+    const from = page.now ?? 0;
+    const frames = run(30_000, link(4_000), () => {
+      content = Math.floor(((page.now ?? 0) - from) / every);
+    });
+    expect(frames.length).toBeGreaterThan(10);
+    expect(frames.filter((f) => f.width < 1920 || f.bytes < kb * 990)).toEqual([]);
+  });
+
+  it('stops resending a still picture that takes longer than 4 seconds to arrive', async () => {
+    textPage(300);
+    const { run } = await open(SAVER);
+    expect(run(120_000, link(500), false).length).toBeLessThanOrEqual(1);
+  });
+
+  it('starts sharp when a still direct picture moves to the relay', async () => {
+    textPage(300);
+    const { driver, run, sent, collect } = await open();
+    run(1_000, 5, false);
+    await driver.updateOptions({ ...USER, relayLimit: SAVER });
+    collect();
+    run(2_000, 110, false);
+    expect(sent.filter((f) => f.at > 1_000_900 && f.width < 1920)).toEqual([]);
+  });
+
+  it('waits for the phone on a slow link instead of stacking frames up', async () => {
+    textPage(250);
+    const { run } = await open(SAVER);
+    run(3_000, 700);
+    const at = run(20_000, 700).map((f) => f.at);
+    for (let n = 1; n < at.length; n++) expect(at[n] - at[n - 1]).toBeGreaterThanOrEqual(700);
+  });
+
+  it('does not lower a moving picture on a direct link', async () => {
+    textPage(650);
+    const { run } = await open();
+    expect(run(2_000, 5).every((f) => f.width === 3840 && f.bytes > 2_000_000)).toBe(true);
   });
 
   it("leaves WebRTC at the viewer's choice while the tunnel is on the relay", async () => {
@@ -514,6 +642,6 @@ describe('remote screen pictures sent through the relay', () => {
     frameBytes = 900_000;
     expect(run(2_000, 5, false).length).toBeGreaterThan(100);
     run(100, 5);
-    expect(run(6_100, null)).toHaveLength(4);
+    expect(run(6_100, null)).toHaveLength(5);
   });
 });
