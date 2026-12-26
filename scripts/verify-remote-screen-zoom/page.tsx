@@ -473,11 +473,13 @@ async function shot(name: string) {
 }
 
 async function setScale(m: RemoteScreenScaleMode) {
+  q<HTMLButtonElement>('screen-more-toggle')?.click();
+  await until(() => q('screen-scale-toggle'), 'more menu');
   q<HTMLButtonElement>('screen-scale-toggle')?.click();
   await until(() => q(`screen-scale-mode-${m}`), 'scale menu');
   q<HTMLButtonElement>(`screen-scale-mode-${m}`)?.click();
   await frame();
-  q<HTMLButtonElement>('screen-scale-toggle')?.click();
+  q<HTMLButtonElement>('screen-more-toggle')?.click();
   await until(() => !q('screen-scale-menu'), 'scale menu closed');
   await sleep(900);
 }
@@ -704,9 +706,11 @@ async function gestures() {
 
     await twoFingers({ x: cx, y: cy, d: 100 }, { x: cx + 50, y: cy + 30, d: 100 });
     const panned = media();
+    // 这一轴放得下就居中不动
+    const pannedT = zoomed.h > s.h ? Math.min(zoomed.t + 30, s.t) : zoomed.t;
     check(
       `${m} 双指平移跟手`,
-      same(panned, { ...zoomed, l: zoomed.l + 50, t: Math.min(zoomed.t + 30, s.t) }),
+      same(panned, { ...zoomed, l: zoomed.l + 50, t: pannedT }),
       `${fmt(zoomed)} → ${fmt(panned)}`
     );
     if (m === '触屏滚动') await shot('pan');
