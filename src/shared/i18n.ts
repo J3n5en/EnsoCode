@@ -5678,18 +5678,23 @@ export const zhTranslations: Record<string, string> = {
   'Move the picture': '移动画面',
   'Tap. Tap twice to double-click': '轻点，连点两下是双击',
   'Tap anywhere. It clicks at the cursor': '在任意位置轻点，点的是光标处',
-  'Hold for half a second, then lift once the hint appears': '按住约半秒，出现提示后原地松手',
-  'Hold still for half a second. The menu opens at the cursor': '手指不动按住约半秒，在光标处弹出',
-  'Hold for half a second. The menu opens before you lift': '按住约半秒，不用松手就会弹出',
-  'Slide one finger. The black border works too': '单指滑动，在黑边上滑也可以',
-  'Drag the scroll strip to the right of the picture': '上下拖画面右侧的滚动条',
+  'Tap with two fingers, or hold until the hint appears and lift':
+    '双指轻点，或按住约半秒，出现提示后松手',
+  'Tap with two fingers or hold still. The menu opens at the cursor':
+    '双指轻点，或按住约半秒，在光标处弹出',
+  'Tap with two fingers, or hold until the menu opens': '双指轻点，或按住约半秒，不用松手就会弹出',
+  'Slide one finger, black border included, or two before enlarging':
+    '单指滑动，黑边上也行；没放大时双指滑也行',
+  'Slide two fingers before enlarging, or drag the strip on the right':
+    '没放大时双指一起滑动，或拖右侧滚动条',
   'Hold for half a second, then keep sliding once the hint appears':
     '按住约半秒，出现提示后别松手，接着滑',
   'Slide one finger. The computer follows once you lift': '单指直接滑，松手后电脑才执行',
   'Not available here. Use touch scroll or drag instead': '这个模式不支持，请换触屏或拖拽',
   'Slide one finger': '单指滑动',
   'Spread two fingers. Pinch to shrink': '双指张开，捏合缩小',
-  'Once enlarged, slide two fingers together': '放大后，双指一起滑动',
+  'Once it no longer fits, two fingers only move the picture':
+    '画面放大或铺满后，双指滑动只移动画面，不滚动电脑',
   'To see this again, tap': '以后点工具栏的',
   'in the toolbar': '可再次查看',
   'Dedicated virtual screen': '专属虚拟屏',
