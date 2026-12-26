@@ -550,6 +550,11 @@ describe('deletesTempRoot', () => {
       // 反斜杠本身被转义、反斜杠续行
       'cat <<EOF\n\\\\$(rm -rf /tmp/*)\nEOF',
       'cat <<EOF\n$\\\n(rm -rf /tmp/*)\nEOF',
+      "cat <<A <<'B'\ntext \\\nA\n$(rm -rf /tmp/*)\nA\ntext\nB",
+      'cat <<EOF\n`rm -rf /tmp/*` \\\nEOF\necho done',
+      "cat <<A <<'B'\ntext \\\nA\n`rm -rf /tmp/*`\nB",
+      'cat <<EOF\n`rm -rf /tmp/*`',
+      'cat <<EOF\n$(echo "`echo ")"; rm -rf /tmp/*`")\nEOF',
       // 同一条命令有多个 heredoc
       'cat <<A <<B\n$(rm -rf /tmp/*)\nA\ntext\nB',
       'cat <<A <<B\ntext\nA\n$(rm -rf /tmp/*)\nB',
@@ -578,6 +583,7 @@ describe('deletesTempRoot', () => {
       'cat <<EOF\n\\$(rm -rf /tmp/*)\nEOF',
       'cat <<EOF\n\\`rm -rf /tmp/*\\`\nEOF',
       'cat <<EOF\nrm -rf /tmp/*\nEOF',
+      'cat <<EOF\nrm -rf /tmp/* \\\nEOF\necho done',
       'cat <<EOF\n(rm -rf /tmp/*)\nEOF',
       'cat <<EOF\n$(date)\nrm -rf /tmp/*\n`date` $((1 + 2))\nEOF',
       'cat <<EOF\n$(rm -rf /tmp/enso-x)\nEOF',

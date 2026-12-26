@@ -1530,6 +1530,8 @@ describe('shellBackgroundEscape', () => {
       'cat <<EOF\n`sleep 1 &`\nEOF',
       "cat <<-EOF\n\t'$(echo $(sleep 1 &))'\n\tEOF",
       "cat <<'A' <<B\na & b\nA\n$(sleep 1 &)\nB",
+      "cat <<A <<'B'\ntext \\\nA\n$(sleep 1 &)\nA\ntext\nB",
+      "cat <<A <<'B'\ntext \\\nA\n$(sleep 1 &)\nB",
       'cat <<EOF\\n$(sleep 1 &)\\nEOF',
     ]) {
       expect(shellBackgroundEscape(command), command).toBe('a shell "&"');
