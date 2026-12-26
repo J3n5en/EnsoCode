@@ -523,6 +523,62 @@ describe('remote screen recovery', () => {
       expect(phone.api.start).toHaveBeenCalledTimes(2);
     });
 
+    const finger = (type: 'down' | 'move' | 'up', x: number, id = 1) =>
+      act(() => {
+        const ev = new MouseEvent(`pointer${type}`, { bubbles: true, clientX: x, clientY: 450 });
+        phone
+          .get('screen-surface')
+          .dispatchEvent(Object.assign(ev, { pointerId: id, pointerType: 'touch' }));
+      });
+    const useTrackpad = async () => {
+      vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(
+        new DOMRect(0, 0, 1600, 900)
+      );
+      await phone.enter();
+      act(() => phone.get('screen-trackpad-toggle').click());
+    };
+
+    it.each(['the app goes to the background', 'the session ends'])(
+      'never sends the last bit of a trackpad move once %s',
+      async (left) => {
+        await useTrackpad();
+        finger('down', 400);
+        finger('move', 440);
+        finger('move', 480);
+        const before = phone.api.input.mock.calls.length;
+        expect(before).toBe(1);
+        if (left === 'the session ends') await stopped('client-stopped');
+        else await show(false);
+        await wait(1_000);
+        await show(true);
+        await wait(3_000);
+        finger('move', 700);
+        finger('up', 700);
+        await wait(1_000);
+        expect(phone.api.input.mock.calls.length).toBe(before);
+      }
+    );
+
+    it('puts the trackpad cursor back when the app is left while waiting for a second finger', async () => {
+      await useTrackpad();
+      finger('down', 700, 1);
+      finger('down', 900, 2);
+      finger('move', 500, 1);
+      finger('move', 1100, 2);
+      finger('up', 500, 1);
+      finger('up', 1100, 2);
+      await wait(500);
+      const cursorX = () => phone.get('screen-virtual-cursor').style.left;
+      const before = cursorX();
+      finger('down', 400);
+      finger('move', 480);
+      expect(cursorX()).not.toBe(before);
+      await show(false);
+      expect(cursorX()).toBe(before);
+      await wait(1_000);
+      expect(phone.api.input).not.toHaveBeenCalled();
+    });
+
     it('sends nothing while reconnecting, and never replays what was pressed before', async () => {
       await phone.enter();
       let open: (res: RemoteScreenStartResult) => void = () => {};

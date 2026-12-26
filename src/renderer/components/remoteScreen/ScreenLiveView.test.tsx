@@ -1156,6 +1156,31 @@ describe('ScreenLiveView', () => {
       expect(cursor()).toEqual(cursorBefore);
     });
 
+    it('moves the trackpad cursor at once while waiting to see if a second finger lands', async () => {
+      const { mock, finger, wait, spreadTo4x } = await mountGestures('trackpad');
+      spreadTo4x();
+      mock.inputs.length = 0;
+      const cursorX = () => Number.parseFloat(find('screen-virtual-cursor')?.style.left ?? '');
+      const before = cursorX();
+      finger('down', 1, 200, 400);
+      wait(16);
+      finger('move', 1, 215, 400);
+      const first = cursorX();
+      expect(first).toBeGreaterThan(before);
+      wait(16);
+      finger('move', 1, 230, 400);
+      expect(cursorX()).toBeGreaterThan(first);
+      expect(mock.inputs).toEqual([]);
+      wait(100);
+      finger('up', 1, 230, 400);
+      wait(500);
+      finger('down', 1, 200, 400);
+      finger('up', 1, 200, 400);
+      expect(mock.inputs.map((cmd) => cmd.kind)).toEqual(['move', 'tap']);
+      const [move, tap] = mock.inputs as Array<{ fx: number; fy: number }>;
+      expect([move.fx, move.fy]).toEqual([tap.fx, tap.fy]);
+    });
+
     it('does not lose a flick that ends before a second finger could land', async () => {
       const { mock, finger, wait, spreadTo4x } = await mountGestures('touch scroll');
       const flick = () => {
@@ -1299,6 +1324,96 @@ describe('ScreenLiveView', () => {
     act(() => find(name)?.click());
     await settle();
   }
+
+  describe('trackpad moves', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+
+    async function mountTrackpad() {
+      const { mock, stage } = await mountLive();
+      await press('screen-trackpad-toggle');
+      const finger = (type: 'down' | 'move' | 'up', x: number) =>
+        act(() => {
+          stage.dispatchEvent(
+            new PointerEvent(`pointer${type}`, {
+              pointerId: 1,
+              pointerType: 'touch',
+              clientX: x,
+              clientY: 400,
+              bubbles: true,
+            })
+          );
+        });
+      const wait = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+      const moves = () =>
+        mock.inputs.flatMap((cmd) => (cmd.kind === 'move' ? [Number(cmd.fx.toFixed(6))] : []));
+      return { mock, finger, wait, moves };
+    }
+
+    it('brings the desktop cursor all the way when the finger stops without lifting', async () => {
+      const { mock, finger, wait, moves } = await mountTrackpad();
+      finger('down', 100);
+      for (let i = 1; i <= 7; i += 1) {
+        finger('move', 100 + i * 11);
+        await wait(5);
+      }
+      await wait(100);
+      const resting = moves().at(-1);
+      finger('up', 177);
+      await wait(400);
+      finger('down', 100);
+      finger('up', 100);
+      const tap = mock.inputs.find((cmd) => cmd.kind === 'tap');
+      expect(tap).toBeDefined();
+      expect(resting).toBeCloseTo((tap as { fx: number }).fx, 6);
+    });
+
+    it('sends every screen refresh, so the desktop is at most one refresh behind', async () => {
+      const { finger, wait, moves } = await mountTrackpad();
+      finger('down', 100);
+      for (let i = 1; i <= 12; i += 1) {
+        finger('move', 100 + i * 12);
+        await wait(16);
+      }
+      expect(moves()).toHaveLength(12);
+    });
+
+    it('does not pile up moves while the desktop is not answering', async () => {
+      const { mock, finger, wait, moves } = await mountTrackpad();
+      mock.api.input.mockImplementation((_sid: string, cmd: RemoteScreenInputCommand) => {
+        mock.inputs.push(cmd);
+        return new Promise(() => {}) as never;
+      });
+      finger('down', 100);
+      for (let i = 1; i <= 100; i += 1) {
+        finger('move', 100 + i * 2);
+        await wait(16);
+      }
+      await wait(100);
+      const sent = moves();
+      expect(sent.length).toBeLessThanOrEqual(8 + Math.ceil((92 * 16) / 45) + 1);
+      finger('up', 300);
+      expect(moves()).toEqual(sent);
+    });
+
+    it('sends the latest position before a key pressed mid-move', async () => {
+      const { mock, finger, wait } = await mountTrackpad();
+      await press('screen-keyboard-toggle');
+      finger('down', 100);
+      finger('move', 120);
+      await wait(4);
+      finger('move', 160);
+      mock.inputs.length = 0;
+      const esc = [...container.querySelectorAll('button')].find(
+        (b) => b.textContent?.trim() === 'Esc'
+      ) as HTMLButtonElement;
+      act(() => esc.click());
+      expect(mock.inputs.map((cmd) => cmd.kind)).toEqual(['move', 'key']);
+      await wait(100);
+      expect(mock.inputs).toHaveLength(2);
+    });
+  });
 
   it('merges fast finger moves into throttled scrolls without losing distance', async () => {
     vi.useFakeTimers();
