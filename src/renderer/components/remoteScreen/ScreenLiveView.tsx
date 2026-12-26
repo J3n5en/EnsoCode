@@ -70,6 +70,7 @@ import {
   ChevronDown,
   ChevronsUp,
   ChevronsUpDown,
+  Expand,
   Gauge,
   Keyboard,
   Loader2,
@@ -80,6 +81,7 @@ import {
   PictureInPicture2,
   RefreshCw,
   Scan,
+  Shrink,
   Wifi,
   X,
 } from 'lucide-react';
@@ -148,6 +150,7 @@ import {
 } from './screenSystemPip';
 import { useStickyModifiers } from './stickyModifiers';
 import { isTouchGuideSeen, markTouchGuideSeen } from './touchGuideSeen';
+import { useBrowserFullscreen } from './useBrowserFullscreen';
 import { usePanelDismiss } from './usePanelDismiss';
 import { useRelayLimit } from './useRelayLimit';
 import { useStutterHint } from './useStutterHint';
@@ -2026,6 +2029,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     });
   }, [systemPipState, t]);
 
+  const fullscreen = useBrowserFullscreen(!minimized, () =>
+    addToast({ type: 'error', title: t("The browser didn't go fullscreen. Please tap again") })
+  );
+
   const refreshApps = useCallback(async () => {
     if (!api?.listApps) return;
     try {
@@ -3440,6 +3447,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     : systemPipPreparing
       ? t('Preparing picture-in-picture…')
       : t('System picture-in-picture');
+  const FullscreenIcon = fullscreen.on ? Shrink : Expand;
+  const fullscreenLabel = fullscreen.on ? t('Exit fullscreen') : t('Enter fullscreen');
+  const fullscreenRow = fullscreen.available && (
+    <ScreenMenuRow
+      name="screen-fullscreen"
+      icon={FullscreenIcon}
+      label={fullscreenLabel}
+      onSelect={fromMenu(fullscreen.toggle)}
+    />
+  );
   const lockLimitedRemainingMs =
     lockNotice?.kind === 'limited' ? Math.max(0, lockNotice.until - lockNow) : 0;
   const lockLimitedTimeText =
@@ -3743,6 +3760,23 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                     ) : (
                       <PictureInPicture2 className="h-4 w-4" />
                     )}
+                  </button>
+                )}
+                {fullscreen.available && (
+                  <button
+                    type="button"
+                    data-enso="screen-fullscreen"
+                    onClick={fullscreen.toggle}
+                    className={cn(
+                      'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
+                      fullscreen.on
+                        ? 'bg-sky-500 text-white'
+                        : 'bg-white/10 text-white/80 hover:bg-white/15'
+                    )}
+                    aria-label={fullscreenLabel}
+                    title={fullscreenLabel}
+                  >
+                    <FullscreenIcon className="h-4 w-4" />
                   </button>
                 )}
                 <button
@@ -4182,6 +4216,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   onSelect={fromMenu(() => void handleToggleSystemPip())}
                 />
               )}
+              {fullscreenRow}
               <ScreenMenuRow
                 name="screen-minimize"
                 icon={Minimize2}
@@ -4524,6 +4559,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   onToggle: () => togglePanel('menu'),
                   onClose: closePanels,
                   onHold: fromMenu(openKeyboard),
+                  rows: fullscreen.available ? 7 : 6,
                   children: (
                     <>
                       <ScreenMenuRow
@@ -4543,6 +4579,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                           onSelect={fromMenu(() => choosePointerMode(id))}
                         />
                       ))}
+                      {fullscreenRow}
                       <ScreenMenuRow
                         name="screen-toolbars-show"
                         icon={ChevronsUpDown}

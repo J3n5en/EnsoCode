@@ -1,0 +1,97 @@
+import { isStandalone } from '@shared/webPush';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useWindowChromeKind } from '@/components/app/WindowChrome';
+
+/** 只有 Chrome 系浏览器有；没有它时 Esc 归浏览器，按一下就退出全屏 */
+interface KeyboardLock {
+  lock?(keys: string[]): Promise<void>;
+  unlock?(): void;
+}
+
+const keyboardOf = (view: Window) =>
+  (view.navigator as Navigator & { keyboard?: KeyboardLock }).keyboard;
+
+/**
+ * 全屏的是最外层页面的 <html>。手机页面把界面放在 iframe 里，安全区和软键盘避让由外层负责；
+ * 只全屏 iframe 或控屏那一块，键盘会盖住输入条，挂在 body 上的通知也看不见。
+ */
+function outerPage(): Window {
+  try {
+    return window.frameElement?.ownerDocument.defaultView ?? window;
+  } catch {
+    return window;
+  }
+}
+
+const isOn = ({ document: doc }: Window) => doc.fullscreenElement === doc.documentElement;
+
+function leave(page: Window): void {
+  keyboardOf(page)?.unlock?.();
+  if (isOn(page)) void page.document.exitFullscreen().catch(() => undefined);
+}
+
+export interface BrowserFullscreen {
+  /** 浏览器不支持，或本来就没有地址栏（装到主屏幕、手机 App、桌面端）时为 false */
+  available: boolean;
+  on: boolean;
+  /** 必须在点击里直接调用，否则浏览器会拒绝 */
+  toggle: () => void;
+}
+
+/** 用浏览器全屏藏掉地址栏；active 变 false 或页面被换掉时一并退出 */
+export function useBrowserFullscreen(active: boolean, onRefused: () => void): BrowserFullscreen {
+  const inBrowser = useWindowChromeKind() === 'web';
+  const [page] = useState(outerPage);
+  const [supported] = useState(
+    () =>
+      page.document.fullscreenEnabled === true &&
+      typeof page.document.documentElement.requestFullscreen === 'function' &&
+      // 装好的 PWA 自己全屏后 display-mode 会变，所以只在进入控屏时判断一次
+      !isStandalone()
+  );
+  const available = inBrowser && supported;
+
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      page.document.addEventListener('fullscreenchange', changed);
+      return () => page.document.removeEventListener('fullscreenchange', changed);
+    },
+    [page]
+  );
+  const on = useSyncExternalStore(subscribe, () => isOn(page));
+
+  const activeRef = useRef(false);
+  useEffect(() => {
+    if (!active || !available) return;
+    activeRef.current = true;
+    const end = () => {
+      activeRef.current = false;
+      leave(page);
+    };
+    // 手机页面重连时直接换掉整个 iframe，不会走 React 卸载
+    window.addEventListener('pagehide', end);
+    return () => {
+      window.removeEventListener('pagehide', end);
+      end();
+    };
+  }, [active, available, page]);
+
+  const enter = async () => {
+    try {
+      await page.document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    } catch {
+      if (activeRef.current) onRefused();
+      return;
+    }
+    // 浏览器答应得晚，控屏可能已经关了
+    if (!activeRef.current) {
+      leave(page);
+      return;
+    }
+    void keyboardOf(page)
+      ?.lock?.(['Escape'])
+      .catch(() => undefined);
+  };
+
+  return { available, on, toggle: () => (on ? leave(page) : void enter()) };
+}
