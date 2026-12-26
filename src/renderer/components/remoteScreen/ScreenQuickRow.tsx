@@ -235,7 +235,10 @@ export function ScreenQuickRow({
         const ok = await onClipboardPaste(text, paste);
         if (!mountedRef.current) return false;
         if (ok) {
-          showNotice('success', paste ? t('Pasted to desktop') : t('Copied to desktop'));
+          showNotice(
+            'success',
+            paste ? t('Pasted to remote computer') : t('Copied to remote clipboard')
+          );
           return true;
         }
         showNotice('error', t('Clipboard transfer failed'));
@@ -302,12 +305,12 @@ export function ScreenQuickRow({
       const res = await onClipboardRead();
       if (!mountedRef.current) return;
       if (!res.ok) {
-        showNotice('error', res.error || t('Failed to read desktop clipboard'));
+        showNotice('error', res.error || t('Failed to read remote clipboard'));
         return;
       }
       if (res.text.length === 0) {
         setPanel({ kind: 'closed' });
-        showNotice('error', t('Desktop clipboard is empty'));
+        showNotice('error', t('Remote clipboard is empty'));
         return;
       }
       const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
@@ -324,7 +327,7 @@ export function ScreenQuickRow({
       setPanel({ kind: 'pulled', text: res.text, copiedToPhone });
     } catch {
       if (mountedRef.current) {
-        showNotice('error', t('Failed to read desktop clipboard'));
+        showNotice('error', t('Failed to read remote clipboard'));
       }
     } finally {
       if (mountedRef.current) setBusy('idle');
@@ -404,7 +407,7 @@ export function ScreenQuickRow({
               value={draft}
               onChange={(ev) => setDraft(ev.target.value)}
               onKeyDown={handleFallbackKeyDown}
-              placeholder={t('Paste text to send to desktop…')}
+              placeholder={t('Paste text to send to the remote computer…')}
               className="min-h-8 max-h-24 min-w-0 flex-1 resize-none rounded-md border border-white/15 bg-white/10 px-2.5 py-1.5 text-xs text-white placeholder:text-white/45 focus:border-sky-400 focus:outline-none select-text"
             />
             <button
@@ -438,7 +441,9 @@ export function ScreenQuickRow({
           )}
           <div className="min-w-0 flex-1">
             <p className="text-[10px] font-medium text-white/60">
-              {panel.copiedToPhone ? t('Copied to phone') : t('Tap Copy to save on this device')}
+              {panel.copiedToPhone
+                ? t('Copied to local clipboard')
+                : t('Tap Copy to save on this device')}
             </p>
             <p
               data-enso="screen-clipboard-preview-text"
@@ -538,8 +543,8 @@ export function ScreenQuickRow({
             data-enso="screen-clipboard-paste"
             disabled={busy !== 'idle'}
             onClick={() => void handlePasteFromPhone()}
-            title={t('Paste from phone')}
-            aria-label={t('Paste from phone')}
+            title={t('Paste local clipboard')}
+            aria-label={t('Paste local clipboard')}
             aria-expanded={panel.kind === 'paste-fallback'}
             className={cn(
               keySize,
@@ -554,7 +559,7 @@ export function ScreenQuickRow({
             ) : (
               <ClipboardPaste className="h-3.5 w-3.5 shrink-0" />
             )}
-            <span>{t('Paste from phone')}</span>
+            <span>{t('Paste local clipboard')}</span>
           </button>
 
           <button
@@ -562,8 +567,8 @@ export function ScreenQuickRow({
             data-enso="screen-clipboard-pull"
             disabled={busy !== 'idle'}
             onClick={() => void handlePullDesktopClipboard()}
-            title={t('Pull desktop clipboard')}
-            aria-label={t('Pull desktop clipboard')}
+            title={t('Pull remote clipboard')}
+            aria-label={t('Pull remote clipboard')}
             className={cn(
               keySize,
               'flex shrink-0 touch-manipulation items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50',
@@ -577,7 +582,7 @@ export function ScreenQuickRow({
             ) : (
               <ClipboardCopy className="h-3.5 w-3.5 shrink-0" />
             )}
-            <span>{t('Pull desktop clipboard')}</span>
+            <span>{t('Pull remote clipboard')}</span>
           </button>
         </div>
         {keyboard?.end}

@@ -229,8 +229,8 @@ describe('remote screen on a phone', () => {
         'Back',
         'Forward',
         'Reload',
-        'Paste from phone',
-        'Pull desktop clipboard',
+        'Paste local clipboard',
+        'Pull remote clipboard',
         'Close keyboard',
       ]);
       expect(phone.get('screen-quick-row').contains(phone.get('screen-keyboard-close'))).toBe(true);

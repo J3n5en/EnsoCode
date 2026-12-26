@@ -3,8 +3,8 @@ import { translate } from '../../../shared/i18n';
 import { connectFailureText, inputFailureText, isLinkFailure } from './screenFailure';
 
 const zh = (key: string) => translate('zh', key);
-const GENERIC_INPUT = '操作没有送达电脑，请重试';
-const GENERIC_CONNECT = '没能打开电脑画面，请重试';
+const GENERIC_INPUT = '操作没有送达远程电脑，请重试';
+const GENERIC_CONNECT = '没能打开远程画面，请重试';
 
 describe('screen failure text', () => {
   it.each([

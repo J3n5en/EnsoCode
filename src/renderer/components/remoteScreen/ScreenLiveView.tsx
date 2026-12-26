@@ -354,7 +354,7 @@ function lockSetupText(t: Translate, setup: RemoteScreenLockSetup | undefined): 
   const place = settingsPlace(t);
   if (setup === 'reinstall') {
     return t(
-      'The lock screen component on the computer is not working. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.',
+      'The lock screen component on the remote computer is not working. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.',
       { button: t('Install again'), place }
     );
   }
@@ -366,11 +366,11 @@ function lockSetupText(t: Translate, setup: RemoteScreenLockSetup | undefined): 
   };
   return setup === 'turn-on'
     ? t(
-        'To see the lock screen and unlock from the phone next time, unlock the computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there.',
+        'To see the lock screen and unlock from the local device next time, unlock the remote computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there.',
         names
       )
     : t(
-        'To see the lock screen and unlock from the phone next time, unlock the computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there. Windows asks for permission on the computer the first time.',
+        'To see the lock screen and unlock from the local device next time, unlock the remote computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there. Windows asks for permission on the remote computer the first time.',
         names
       );
 }
@@ -913,14 +913,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const handleClipboardRead = useCallback(async (): Promise<RemoteScreenClipboardReadResult> => {
     const sid = sessionIdRef.current;
     if (!sid || !api?.readClipboard) {
-      return { ok: false, error: t('Failed to read desktop clipboard') };
+      return { ok: false, error: t('Failed to read remote clipboard') };
     }
     try {
       return await api.readClipboard(sid);
     } catch (err) {
       return {
         ok: false,
-        error: err instanceof Error ? err.message : t('Failed to read desktop clipboard'),
+        error: err instanceof Error ? err.message : t('Failed to read remote clipboard'),
       };
     }
   }, [api, t]);
@@ -1393,7 +1393,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setPhase('stopped');
         setErrorMessage(
           ev.reason === 'host-disconnected'
-            ? t('Disconnected by desktop host.')
+            ? t('Disconnected by the remote computer.')
             : ev.reason === 'resume-failed'
               ? resumeFailureText(t, ev.detail)
               : (ev.detail ?? t('Remote screen session ended.'))
@@ -1823,7 +1823,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           ? t(HOST_LOCKED_TEXT)
           : null
         : phase === 'connecting' && !awaitingReturn
-          ? t('Connecting to desktop screen…')
+          ? t('Connecting to remote screen…')
           : t('Remote screen disconnected. Return to the app to reconnect.');
     screenPipRef.current?.setNotice(notice);
   }, [awaitingReturn, hostLocked, phase, t]);
@@ -3427,7 +3427,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const routeHint =
     route &&
     (route === 'direct'
-      ? t('Picture goes straight from the desktop to this device')
+      ? t('Picture goes straight from the remote computer to this device')
       : t('Picture passes through the relay server'));
   // 时长要短于 ADAPTIVE_RESIZE_DEBOUNCE_MS，停稳后才换流尺寸
   const toolbarMotion =
@@ -4108,7 +4108,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   className="max-w-[94%] text-balance rounded-xl border border-white/15 bg-neutral-950/80 px-3 py-1.5 text-center text-xs text-white/85 shadow backdrop-blur"
                 >
                   {t(
-                    'To type the password here, turn on “{{input}}” under {{place}} on the computer',
+                    'To type the password here, turn on “{{input}}” under {{place}} on the remote computer',
                     {
                       input: t('Allow typing the lock screen password on the phone'),
                       place: settingsPlace(t),
@@ -4143,7 +4143,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               {phase === 'connecting' && (
                 <>
                   <Loader2 className="h-7 w-7 animate-spin text-sky-400" />
-                  <p className="text-sm font-medium">{t('Connecting to desktop screen…')}</p>
+                  <p className="text-sm font-medium">{t('Connecting to remote screen…')}</p>
                 </>
               )}
               {phase === 'disabled' && (
@@ -4152,7 +4152,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   <p className="text-sm font-semibold">{t('Remote screen control is off')}</p>
                   <p className="max-w-xs text-xs text-white/70">
                     {t(
-                      'Enable "Allow remote screen control" in Settings → Devices on the desktop app first.'
+                      'Enable "Allow remote screen control" in EnsoCode Settings → Devices on the remote computer first.'
                     )}
                   </p>
                   <button

@@ -1329,7 +1329,7 @@ describe('ScreenLiveView', () => {
     await tap();
     expect(addToast).toHaveBeenLastCalledWith({
       type: 'error',
-      title: "That didn't reach the desktop. Please try again",
+      title: "That didn't reach the remote computer. Please try again",
     });
   });
 
