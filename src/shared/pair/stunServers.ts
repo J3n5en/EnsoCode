@@ -1,6 +1,6 @@
 /**
  * 配对隧道的公共 STUN。Cloudflare 与中继同信任域，且是三家里唯一有 IPv6 的；
- * 国内两家为社区公开地址、无 SLA。电脑端的 libdatachannel 每次只随机用其中一个。
+ * 国内两家为社区公开地址、无 SLA。电脑端隧道每次只用一个，顺序就是优先级（见 pairStunPicker）。
  * 不配 TURN：中继本身就是兜底。
  */
 export const STUN_SERVERS: { urls: string[] }[] = [
