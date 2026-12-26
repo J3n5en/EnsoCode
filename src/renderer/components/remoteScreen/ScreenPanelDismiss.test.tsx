@@ -14,6 +14,7 @@ const PANELS = [
   ['quality', 'screen-quality-toggle', 'screen-quality-picker'],
   ['scale', 'screen-scale-toggle', 'screen-scale-menu'],
   ['source', 'screen-source-orb', 'screen-source-picker'],
+  ['network', 'screen-link-badge', 'screen-network-details'],
 ] as const;
 
 describe('closing remote screen panels by touching outside', () => {
@@ -225,6 +226,16 @@ describe('closing remote screen panels by touching outside', () => {
       expect(openPanels()).toEqual([name]);
       await tap(toggle, [300, 20]);
       expect(openPanels()).toEqual([]);
+    });
+
+    it('scrolling inside the network details does not reach the computer', async () => {
+      await tap('screen-link-badge', [200, 20]);
+      pointer('down', 'screen-network-details', [200, 400]);
+      pointer('move', 'screen-network-details', [200, 200]);
+      pointer('up', 'screen-network-details', [200, 200]);
+      await settleGesture();
+      expect(openPanels()).toEqual(['network']);
+      expect(phone.inputs).toEqual([]);
     });
 
     it('switches straight to another panel from its button', async () => {

@@ -1,6 +1,7 @@
 import type {
   RemoteScreenDisplay,
   RemoteScreenEvent,
+  RemoteScreenFrame,
   RemoteScreenInputCommand,
   RemoteScreenQualityOptions,
   RemoteScreenSourceList,
@@ -61,6 +62,7 @@ export function createScreenHarness() {
   };
   const inputs: RemoteScreenInputCommand[] = [];
   let emitEvent: (event: RemoteScreenEvent) => void = () => {};
+  let emitFrame: (frame: RemoteScreenFrame) => void = () => {};
   let sessions = 0;
   const switched = async (_sid: string, sourceId: string) => ({
     ok: true as const,
@@ -108,7 +110,10 @@ export function createScreenHarness() {
       inputs.push(command);
       return { ok: true as const };
     }),
-    onFrame: vi.fn(() => () => {}),
+    onFrame: vi.fn((cb: typeof emitFrame) => {
+      emitFrame = cb;
+      return () => {};
+    }),
     onEvent: vi.fn((cb: typeof emitEvent) => {
       emitEvent = cb;
       return () => {};
@@ -142,6 +147,7 @@ export function createScreenHarness() {
     get,
     leave,
     event: (event: RemoteScreenEvent) => act(() => emitEvent(event)),
+    frame: (frame: RemoteScreenFrame) => act(() => emitFrame(frame)),
     /** 退出控屏后重新进来 */
     async enter() {
       leave();
