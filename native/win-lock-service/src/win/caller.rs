@@ -4,6 +4,7 @@
 
 use super::{from_wide, pwstr, session, setup, Handle};
 use crate::logic::core::Console;
+use crate::logic::protocol::HelloStatus;
 use std::path::Path;
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
@@ -84,14 +85,18 @@ pub fn canonical(path: &str) -> Option<String> {
 }
 
 /// 通过时返回对方的会话号
-pub fn verify(pid: u32) -> Option<u32> {
-    let session = session::of_process(pid)?;
-    let (Console::Locked(console) | Console::Unlocked(console)) = session::console() else {
-        return None;
-    };
-    if session != console {
-        return None;
+pub fn verify(pid: u32) -> Result<u32, HelloStatus> {
+    let session = session::of_process(pid).ok_or(HelloStatus::Refused)?;
+    match session::console() {
+        Console::Locked(id) | Console::Unlocked(id) if id == session => {}
+        _ => return Err(HelloStatus::Away),
     }
+    is_registered(pid, session)
+        .map(|()| session)
+        .ok_or(HelloStatus::Refused)
+}
+
+fn is_registered(pid: u32, session: u32) -> Option<()> {
     unsafe {
         let process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
         // 系统给的已经是解析过联接的真实路径，直接比字符串。
@@ -115,5 +120,5 @@ pub fn verify(pid: u32) -> Option<u32> {
             return None;
         }
     }
-    Some(session)
+    Some(())
 }

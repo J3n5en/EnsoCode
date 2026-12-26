@@ -129,6 +129,14 @@ describe('锁屏服务客户端', () => {
     expect(service.got.some((m) => m.startsWith('04'))).toBe(false);
   });
 
+  it('does not blame the component while someone else is in front of the computer', async () => {
+    service.hello = '0400000081020002';
+    expect(await client.state()).toBe('away');
+    const onUnavailable = vi.fn();
+    client.createPreview().start(START, { onFrame: vi.fn(), onUnavailable });
+    await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledWith(false));
+  });
+
   it('returns what the service says about a key', async () => {
     await showing();
     service.answer = (id) => `0b00000083${id}000200000000`;

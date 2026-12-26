@@ -64,7 +64,7 @@ describe('核实管道对端', () => {
 
   it.each(IMPOSTORS)('never writes a byte to %s', async (_name, facts) => {
     const { native, open } = fakePipe(() => facts);
-    const client = new LockServiceClient(open, noService);
+    const client = new LockServiceClient(open, noService, 0);
     expect(await client.state()).toBe('untrusted');
     expect(await client.press({ kind: 'text', text: 'a' }, () => true)).toEqual({ sent: false });
     expect(native.write).not.toHaveBeenCalled();
@@ -75,8 +75,21 @@ describe('核实管道对端', () => {
     const { native, open } = fakePipe(() => {
       throw new Error('cannot ask Windows');
     });
-    expect(await new LockServiceClient(open, noService).state()).toBe('untrusted');
+    expect(await new LockServiceClient(open, noService, 0).state()).toBe('untrusted');
     expect(native.write).not.toHaveBeenCalled();
+  });
+
+  it('waits out the moments when the real service is only just starting or leaving', async () => {
+    let asked = 0;
+    const { native, inbox, open } = fakePipe(() => {
+      asked += 1;
+      return asked < 4 ? service({ running: false }) : REAL;
+    });
+    native.write.mockImplementation(() => {
+      expect(asked).toBe(4);
+      inbox.push(Buffer.from('0400000081020000', 'hex'));
+    });
+    expect(await new LockServiceClient(open, noService).state()).toBe('ready');
   });
 
   it('talks to the real service on the very handle it checked', async () => {
@@ -84,7 +97,7 @@ describe('核实管道对端', () => {
     native.write.mockImplementationOnce(() => {
       inbox.push(Buffer.from('0400000081020000', 'hex'));
     });
-    const client = new LockServiceClient(open, noService);
+    const client = new LockServiceClient(open, noService, 0);
     expect(await client.state()).toBe('ready');
     client.keepConnected(false);
     await vi.waitFor(() => expect(native.close).toHaveBeenCalledTimes(1));

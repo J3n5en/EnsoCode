@@ -11,7 +11,7 @@ const MAX_MESSAGE = 8 * 1024 * 1024;
 const MODIFIER_BITS: Readonly<Record<string, number>> = { shift: 1, ctrl: 2, cmd: 2, alt: 4 };
 
 export type LockServiceEvent =
-  | { kind: 'hello'; protocol: number; accepted: boolean }
+  | { kind: 'hello'; protocol: number; answer: 'ready' | 'refused' | 'away' }
   | { kind: 'frame'; width: number; height: number; jpeg: Buffer }
   | {
       kind: 'key-result';
@@ -73,10 +73,16 @@ export function encodeKey(id: number, command: RemoteScreenLockInputCommand): Bu
   return message(4, content);
 }
 
+const ANSWERS = ['ready', 'refused', 'away'] as const;
+
 function decode(body: Buffer): LockServiceEvent {
   switch (body[0]) {
     case 0x81:
-      return { kind: 'hello', protocol: body.readUInt16LE(1), accepted: body.readUInt8(3) === 0 };
+      return {
+        kind: 'hello',
+        protocol: body.readUInt16LE(1),
+        answer: ANSWERS[body.readUInt8(3)] ?? 'refused',
+      };
     case 0x82:
       return {
         kind: 'frame',

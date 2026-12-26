@@ -27,7 +27,10 @@ const RECONNECT_MS = 1_000;
 /** 连不上时隔多久再试；要去设置里处理的情况不必勤试 */
 const RETRY_MS = 10_000;
 const RETRY_SETTLED_MS = 60_000;
-/** 拉起服务并连上最多等这么久。服务恰好在退出时，要等它退完才能再启动 */
+/**
+ * 拉起服务并连上最多等这么久。服务恰好在退出时，要等它退完才能再启动；
+ * 刚启动和正退出的瞬间也核实不了身份（untrusted），这时什么都没发出去，可以放心再试
+ */
 const CONNECT_MS = 10_000;
 /** 刚重开的 EnsoCode 可能赶上服务还在收拾上一条连接 */
 const BUSY_MS = 3_000;
@@ -40,8 +43,15 @@ export interface LockKeyResult {
   allowance?: LockInputAllowance;
 }
 
-/** absent 是管道不存在，broken 是连上又断了；这两种可能只是服务没起来，值得再试 */
+/** absent 是管道不存在，broken 是连上又断了 */
 type DialOutcome = LockServiceState | 'absent' | 'broken';
+
+const RETRY_FOR: Partial<Record<DialOutcome, number>> = {
+  absent: CONNECT_MS,
+  broken: CONNECT_MS,
+  untrusted: CONNECT_MS,
+  busy: BUSY_MS,
+};
 
 const OUTCOME_OF_ERROR: Readonly<Record<PipeErrorCode, DialOutcome>> = {
   ENOENT: 'absent',
@@ -51,8 +61,9 @@ const OUTCOME_OF_ERROR: Readonly<Record<PipeErrorCode, DialOutcome>> = {
   EUNTRUSTED: 'untrusted',
 };
 
-/** 连不上或版本不合才要重装。busy 是别的程序暂时连着，不是组件坏了 */
-const needsReinstall = (state: LockServiceState) => state !== 'ready' && state !== 'busy';
+/** 重装也没用的情况：别的程序暂时连着，或屏幕前的不是这个会话 */
+const PASSING: ReadonlySet<LockServiceState> = new Set(['busy', 'away']);
+const needsReinstall = (state: LockServiceState) => state !== 'ready' && !PASSING.has(state);
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -79,8 +90,15 @@ export class LockServiceClient {
 
   constructor(
     private readonly open: () => Duplex = () => openLockServicePipe(),
-    private readonly startService: typeof startInstalledService = startInstalledService
+    private readonly startService: typeof startInstalledService = startInstalledService,
+    /** 测试用：最多重试多久 */
+    private readonly patience = CONNECT_MS
   ) {}
+
+  /** 开关开着 */
+  get active(): boolean {
+    return this.wanted;
+  }
 
   /** 跟随「锁屏时查看画面」开关 */
   keepConnected(on: boolean): void {
@@ -113,10 +131,8 @@ export class LockServiceClient {
         return 'missing';
       }
       const waited = Date.now() - began;
-      const again =
-        outcome === 'absent' || outcome === 'broken'
-          ? waited < CONNECT_MS
-          : outcome === 'busy' && waited < BUSY_MS;
+      const limit = RETRY_FOR[outcome];
+      const again = limit !== undefined && waited < Math.min(limit, this.patience);
       if (!again) {
         const state = outcome === 'absent' || outcome === 'broken' ? 'missing' : outcome;
         return this.settled(state, socket);
@@ -140,7 +156,7 @@ export class LockServiceClient {
       return state;
     }
     this.connecting = null;
-    this.reconnectAfter(state === 'missing' || state === 'busy' ? RETRY_MS : RETRY_SETTLED_MS);
+    this.reconnectAfter(state === 'missing' || PASSING.has(state) ? RETRY_MS : RETRY_SETTLED_MS);
     return state === 'ready' ? 'missing' : state;
   }
 
@@ -170,7 +186,7 @@ export class LockServiceClient {
           for (const event of reader.push(chunk)) {
             if (event.kind === 'hello') {
               const current = event.protocol === LOCK_SERVICE_PROTOCOL;
-              settle(!current ? 'outdated' : event.accepted ? 'ready' : 'refused');
+              settle(current ? event.answer : 'outdated');
             } else if (this.socket === socket) {
               this.receive(event);
             }

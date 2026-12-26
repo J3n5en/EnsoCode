@@ -56,6 +56,7 @@ pub enum Decision {
     AllowAfterSaving(Saved),
 }
 
+#[derive(Clone, Copy)]
 pub struct Limiter {
     saved: Saved,
     /// 上次提交或记账之后打了多少，数字更贵
@@ -73,16 +74,13 @@ enum Kind {
 
 impl Limiter {
     pub fn new(saved: Saved) -> Self {
+        let midway = saved.attempts > 0 || saved.typing;
         Self {
             saved,
-            // 重启不能白得一轮免费的字数
-            typed: if saved.attempts > 0 || saved.typing {
-                FREE_CHARS
-            } else {
-                0
-            },
+            // 重启后不知道之前打了几个字、焦点在哪，一律按最坏的算
+            typed: if midway { FREE_CHARS } else { 0 },
             paid: false,
-            focus_moved: false,
+            focus_moved: midway,
         }
     }
 
@@ -397,5 +395,34 @@ mod tests {
             })
         );
         assert_eq!(l.unlocked(1), None);
+    }
+
+    fn press(l: &mut Limiter, disk: &mut Saved, key: Key) -> bool {
+        match l.before_key(key, 1, T0) {
+            Decision::Refuse => false,
+            Decision::Allow => true,
+            Decision::AllowAfterSaving(saved) => {
+                *disk = saved;
+                true
+            }
+        }
+    }
+
+    /// 打完字按 Tab 到「提交」按钮，重启服务，再按空格：空格仍是提交
+    #[test]
+    fn a_restart_does_not_forget_where_the_focus_went() {
+        let mut disk = Saved::default();
+        let mut submissions = 0;
+        for _ in 0..20 {
+            let mut l = Limiter::new(disk);
+            press(&mut l, &mut disk, Key::Char('a'));
+            press(&mut l, &mut disk, vk(VK_TAB));
+            let mut l = Limiter::new(disk);
+            for key in [vk(VK_SPACE), Key::Char('b'), vk(VK_RETURN)] {
+                let sent = press(&mut l, &mut disk, key);
+                submissions += (sent && key != Key::Char('b')) as u32;
+            }
+        }
+        assert!(submissions <= MAX_ATTEMPTS, "{submissions} submissions");
     }
 }

@@ -311,9 +311,17 @@ export type RemoteScreenLockInputResult =
 
 /**
  * Windows 锁屏组件的状态：busy 是另一个程序连着它，refused 是它登记的不是这个用户或这个 EnsoCode，
- * untrusted 是管道对面不是已安装的服务，什么都没发给它。
+ * untrusted 是管道对面不是已安装的服务，什么都没发给它；
+ * away 是屏幕前的不是这个会话（如正用远程桌面）。
  */
-export type LockServiceState = 'ready' | 'missing' | 'outdated' | 'refused' | 'busy' | 'untrusted';
+export type LockServiceState =
+  | 'ready'
+  | 'missing'
+  | 'outdated'
+  | 'refused'
+  | 'busy'
+  | 'away'
+  | 'untrusted';
 
 /** 只有 Windows 安装包带锁屏组件；unsupported 时界面不显示开关 */
 export type LockServiceStatus = LockServiceState | 'unsupported';

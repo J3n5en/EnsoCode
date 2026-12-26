@@ -29,8 +29,10 @@ pub enum Command {
 #[repr(u8)]
 pub enum HelloStatus {
     Ready = 0,
-    /// 连上来的不是安装时登记的那个 EnsoCode，或不在当前控制台会话里
+    /// 连上来的不是安装时登记的那个 EnsoCode，
     Refused = 1,
+    /// 现在屏幕前的不是连接者的会话，比如在用远程桌面，或切到了别的用户
+    Away = 2,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -205,7 +205,7 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
         writeFileSync(path.join(path.dirname(exe), `${name}.dll`), 'not a dll');
       try {
         const { code, text } = run(exe, 'version');
-        expect(text).toContain('protocol 1');
+        expect(text).toContain('protocol 2');
         expect(code).toBe(0);
       } finally {
         for (const name of planted) rmSync(path.join(path.dirname(exe), `${name}.dll`));
@@ -314,7 +314,7 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
           break;
         }
         if (data) events.push(...reader.push(data));
-        if (!sent && events[0]?.kind === 'hello' && events[0].accepted) {
+        if (!sent && events[0]?.kind === 'hello' && events[0].answer === 'ready') {
           sent = true;
           pipe.write(encodeStart({ maxWidth: 1920, maxHeight: 1200, quality: 80 }));
           pipe.write(encodeKey(1, { kind: 'text', text: 'a' }) as Buffer);
@@ -323,7 +323,7 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       }
       pipe.close();
       console.log('unlocked session:', JSON.stringify(events));
-      expect(events[0]).toMatchObject({ kind: 'hello', protocol: 1 });
+      expect(events[0]).toMatchObject({ kind: 'hello', protocol: 2 });
       expect(events.some((e) => e.kind === 'frame')).toBe(false);
       expect(events.some((e) => e.kind === 'key-result' && e.sent)).toBe(false);
       if (sent) expect(events.at(-1)).toEqual({ kind: 'unavailable' });
@@ -425,6 +425,8 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
         squat,
         `const s = require('net').createServer();
          s.on('error', (e) => { console.log('squat ' + e.code); });
+         const free = require('net').createServer();
+         free.listen('\\\\\\\\.\\\\pipe\\\\enso-e2e-free', () => { console.log('ordinary name ok'); free.close(); });
          s.listen(${JSON.stringify(LOCK_SERVICE_PIPE)}, () => { console.log('squat succeeded'); s.close(); });`
       );
       const node = `"${process.execPath}"`;
@@ -434,7 +436,7 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       writeFileSync(
         batch,
         [
-          step('whoami', 'whoami /groups'),
+          step('whoami', 'C:\\Windows\\System32\\whoami.exe /groups'),
           // 服务没在运行时，抢不到它的管道名
           step('squat', `${node} "${squat}"`),
           step('config', `sc.exe config ${SERVICE} start= auto`),
@@ -461,8 +463,11 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       console.log(text.slice(text.indexOf('== squat')));
       const part = (name: string) => text.split(`== ${name}`)[1].split('\n== ')[0];
       // 先确认真的没有管理员权限
-      expect(part('whoami')).toMatch(/S-1-5-32-544.*deny only/i);
-      expect(part('squat')).toContain('squat EACCES');
+      expect(part('whoami')).toMatch(/S-1-5-32-544.*deny/i);
+      // Node 把「拒绝访问」报成 EADDRINUSE；此时服务没在运行，普通名字也建得成，所以拦下它的是受保护的前缀
+      expect(part('squat')).toMatch(/squat (EACCES|EADDRINUSE)/);
+      expect(part('squat')).toContain('ordinary name ok');
+      expect(part('squat')).not.toContain('succeeded');
       for (const name of ['config', 'binpath', 'failure', 'sdset', 'delete', 'stop']) {
         expect(part(name), name).toMatch(/FAILED 5/);
       }
@@ -483,7 +488,8 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       expect(run('sc.exe', 'sdset', SERVICE, old).code).toBe(0);
       expect(await setup()?.change(true)).toEqual({ ok: true });
       expect(run('sc.exe', 'qc', SERVICE).text).toContain('DEMAND_START');
-      const access = run('sc.exe', 'sdshow', SERVICE).text;
+      // 后半段是审计规则，不是权限
+      const access = run('sc.exe', 'sdshow', SERVICE).text.split('S:')[0];
       const user = powershell('[Security.Principal.WindowsIdentity]::GetCurrent().User.Value');
       // CC 查配置、LC 查状态、RP 启动；sdshow 把内置 Administrator 写成 LA
       expect(access).toMatch(new RegExp(`\\(A;;CCLCRP;;;(${user}|LA)\\)`));
@@ -532,13 +538,13 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       });
       await new Promise<void>((resolve) => impostor.listen(LOCK_SERVICE_PIPE, resolve));
       try {
-        const client = new LockServiceClient();
+        const client = new LockServiceClient(undefined, undefined, 1_000);
         expect(await client.state()).toBe('untrusted');
         expect(await client.press({ kind: 'text', text: 'a' }, () => true)).toEqual({
           sent: false,
         });
         await sleep(500);
-        expect(connections).toBe(1);
+        expect(connections).toBeGreaterThan(0);
         expect(received).toEqual([]);
         // 真服务也不肯和它共用名字
         expect(run('sc.exe', 'start', SERVICE).code === 0 && running()).toBe(false);

@@ -27,7 +27,7 @@ describe('锁屏服务协议', () => {
       'hex'
     );
     const expected = [
-      { kind: 'hello', protocol: 2, accepted: false },
+      { kind: 'hello', protocol: 2, answer: 'refused' },
       { kind: 'frame', width: 2, height: 1, jpeg: Buffer.from([0xff, 0xd8]) },
       { kind: 'key-result', id: 7, sent: false, attemptsRemaining: 0, retryAfterMs: 300_000 },
       { kind: 'unavailable' },

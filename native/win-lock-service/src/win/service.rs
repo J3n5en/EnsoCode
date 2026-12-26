@@ -5,7 +5,7 @@ use super::spawn::{self, Worker};
 use super::{caller, log, pwstr, session, setup, wide, Access};
 use crate::logic::cli::EXIT_FAILED;
 use crate::logic::core::{Core, Effect, Input, Now};
-use crate::logic::protocol::{Command, MAX_COMMAND};
+use crate::logic::protocol::{Command, HelloStatus, MAX_COMMAND};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, Sender, SyncSender};
@@ -200,12 +200,15 @@ fn listen(pipe: &Pipe, inbox: &SyncSender<Message>) {
             std::thread::sleep(Duration::from_millis(200));
             continue;
         }
-        let session = pipe.client_pid().and_then(caller::verify);
-        if session.is_none() {
+        let caller = pipe
+            .client_pid()
+            .ok_or(HelloStatus::Refused)
+            .and_then(caller::verify);
+        if caller.is_err() {
             log("refused a caller");
         }
         if inbox
-            .send(Message::Core(Input::Connected { session }))
+            .send(Message::Core(Input::Connected { caller }))
             .is_err()
         {
             return;

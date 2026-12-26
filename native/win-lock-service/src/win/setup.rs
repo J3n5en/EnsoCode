@@ -16,8 +16,7 @@ use std::time::{Duration, Instant};
 use windows::core::{Result, PCWSTR};
 use windows::Win32::Foundation::{
     ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_SERVICE_ALREADY_RUNNING,
-    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE,
-    E_FAIL, HANDLE,
+    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE, E_FAIL, HANDLE,
 };
 use windows::Win32::Security::{
     CreateWellKnownSid, GetTokenInformation, SetTokenInformation, TokenElevation, TokenOwner,
@@ -362,13 +361,11 @@ fn remove_service() -> Result<()> {
         Err(e) if win32(&e) != ERROR_SERVICE_MARKED_FOR_DELETE.0 => return Err(e),
         _ => {}
     }
-    let mut ignored = SERVICE_STATUS::default();
-    match unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut ignored) } {
-        Err(e) if win32(&e) != ERROR_SERVICE_NOT_ACTIVE.0 => return Err(e),
-        _ => {}
-    }
     let give_up = Instant::now() + WAIT;
     while status(&service)?.dwCurrentState != SERVICE_STOPPED {
+        // 正在启动的服务不收停止命令，等它起来再发一次
+        let mut ignored = SERVICE_STATUS::default();
+        let _ = unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut ignored) };
         if Instant::now() >= give_up {
             return Err(E_FAIL.into());
         }

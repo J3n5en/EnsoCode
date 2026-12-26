@@ -30,9 +30,9 @@ pub struct Now {
 }
 
 pub enum Input {
-    /// 会话号来自连接方的进程；没通过校验时是 None
+    /// 通过校验时是对方的会话号
     Connected {
-        session: Option<u32>,
+        caller: Result<u32, HelloStatus>,
     },
     Disconnected,
     Client(Command),
@@ -60,7 +60,7 @@ pub enum Effect {
 enum Peer {
     None,
     /// 还没说 Hello
-    New(Option<u32>),
+    New(Result<u32, HelloStatus>),
     Ready(u32),
 }
 
@@ -89,7 +89,7 @@ impl Core {
             stream: None,
             limiter: Limiter::new(saved),
             serial: 0,
-            alone_since: None,
+            alone_since: Some(0),
         }
     }
 
@@ -116,9 +116,9 @@ impl Core {
             }
         }
         match input {
-            Input::Connected { session } => {
+            Input::Connected { caller } => {
                 self.stop(&mut out);
-                self.peer = Peer::New(session);
+                self.peer = Peer::New(caller);
             }
             Input::Disconnected => {
                 self.stop(&mut out);
@@ -146,18 +146,14 @@ impl Core {
         out: &mut Vec<Effect>,
     ) {
         match (&self.peer, command) {
-            (Peer::New(session), Command::Hello { protocol }) => {
-                let session = *session;
-                let status = match session {
-                    Some(_) => HelloStatus::Ready,
-                    None => HelloStatus::Refused,
-                };
+            (Peer::New(caller), Command::Hello { protocol }) => {
+                let caller = *caller;
                 out.push(Effect::Send(Event::Hello {
                     protocol: PROTOCOL,
-                    status,
+                    status: caller.err().unwrap_or(HelloStatus::Ready),
                 }));
-                match session {
-                    Some(id) if protocol == PROTOCOL => self.peer = Peer::Ready(id),
+                match caller {
+                    Ok(id) if protocol == PROTOCOL => self.peer = Peer::Ready(id),
                     _ => out.push(Effect::Hangup),
                 }
             }
@@ -185,9 +181,12 @@ impl Core {
                     return;
                 }
                 // 先记后发：发到一半崩溃也不会少算
+                let unchanged = self.limiter;
                 match self.limiter.before_key(key, session, now.ms) {
                     Decision::Refuse => return self.reply(id, KeyOutcome::Limited, now, out),
                     Decision::AllowAfterSaving(saved) if !save(saved) => {
+                        // 没存好就当没按过，下一个键还得先存
+                        self.limiter = unchanged;
                         return self.reply(id, KeyOutcome::Dropped, now, out);
                     }
                     Decision::Allow | Decision::AllowAfterSaving(_) => {}
@@ -333,7 +332,7 @@ mod tests {
         fn step(&mut self, input: Input) -> Vec<String> {
             let now = Now {
                 ms: self.ms,
-                up_ms: self.ms,
+                up_ms: self.ms - 1_000_000,
                 console: self.console,
             };
             let mut log = Vec::new();
@@ -383,7 +382,7 @@ mod tests {
         /// 已锁屏、已连上、已经在出画面
         fn showing() -> Self {
             let mut r = Self::new(Console::Locked(1));
-            r.step(Input::Connected { session: Some(1) });
+            r.step(Input::Connected { caller: Ok(1) });
             assert_eq!(r.hello(), ["hello Ready"]);
             assert_eq!(
                 r.step(Input::Client(Command::Start(OPTIONS))),
@@ -439,7 +438,7 @@ mod tests {
     #[test]
     fn no_worker_runs_while_unlocked_and_waiting_gives_up() {
         let mut r = Rig::new(Console::Unlocked(1));
-        r.step(Input::Connected { session: Some(1) });
+        r.step(Input::Connected { caller: Ok(1) });
         r.hello();
         assert!(r.step(Input::Client(Command::Start(OPTIONS))).is_empty());
         assert_eq!(r.key(1, A), ["key 1 Dropped"]);
@@ -452,7 +451,7 @@ mod tests {
     #[test]
     fn a_lock_notice_that_beats_the_system_flag_still_starts() {
         let mut r = Rig::new(Console::Unlocked(1));
-        r.step(Input::Connected { session: Some(1) });
+        r.step(Input::Connected { caller: Ok(1) });
         r.hello();
         r.step(Input::Client(Command::Start(OPTIONS)));
         r.ms += 300;
@@ -464,7 +463,7 @@ mod tests {
     fn login_screen_and_other_peoples_sessions_are_off_limits() {
         for console in [Console::Empty, Console::Locked(2), Console::Unlocked(2)] {
             let mut r = Rig::new(console);
-            r.step(Input::Connected { session: Some(1) });
+            r.step(Input::Connected { caller: Ok(1) });
             r.hello();
             assert!(r.step(Input::Client(Command::Start(OPTIONS))).is_empty());
         }
@@ -476,7 +475,9 @@ mod tests {
     #[test]
     fn strangers_old_versions_and_out_of_order_callers_are_hung_up() {
         let mut r = Rig::new(Console::Locked(1));
-        r.step(Input::Connected { session: None });
+        r.step(Input::Connected {
+            caller: Err(HelloStatus::Refused),
+        });
         assert_eq!(r.hello(), ["hello Refused", "hangup"]);
         assert_eq!(
             r.step(Input::Client(Command::Start(OPTIONS))),
@@ -484,21 +485,21 @@ mod tests {
             "refused callers stay refused"
         );
 
-        r.step(Input::Connected { session: Some(1) });
+        r.step(Input::Connected { caller: Ok(1) });
         let old = Command::Hello {
             protocol: PROTOCOL + 1,
         };
         assert_eq!(r.step(Input::Client(old)), ["hello Ready", "hangup"]);
         assert_eq!(r.step(Input::Client(Command::Start(OPTIONS))), ["hangup"]);
 
-        r.step(Input::Connected { session: Some(1) });
+        r.step(Input::Connected { caller: Ok(1) });
         assert_eq!(r.key(1, A), ["hangup"], "no hello yet");
     }
 
     #[test]
     fn one_key_at_a_time_and_only_after_a_picture() {
         let mut r = Rig::new(Console::Locked(1));
-        r.step(Input::Connected { session: Some(1) });
+        r.step(Input::Connected { caller: Ok(1) });
         r.hello();
         r.step(Input::Client(Command::Start(OPTIONS)));
         assert_eq!(r.key(1, A), ["key 1 Dropped"], "nothing on screen yet");
@@ -518,7 +519,7 @@ mod tests {
         }
         assert_eq!(r.key(4, A), ["key 4 Limited"]);
         r.step(Input::Disconnected);
-        r.step(Input::Connected { session: Some(1) });
+        r.step(Input::Connected { caller: Ok(1) });
         r.hello();
         r.step(Input::Client(Command::Start(OPTIONS)));
         r.frame(2);
@@ -544,7 +545,7 @@ mod tests {
     #[test]
     fn a_worker_that_keeps_dying_ends_in_the_plain_notice() {
         let mut r = Rig::new(Console::Locked(1));
-        r.step(Input::Connected { session: Some(1) });
+        r.step(Input::Connected { caller: Ok(1) });
         r.hello();
         r.step(Input::Client(Command::Start(OPTIONS)));
         assert_eq!(r.step(Input::WorkerGone(1)), ["stop", "start 2 in 1"]);
@@ -574,9 +575,13 @@ mod tests {
     fn a_guess_that_cannot_be_recorded_is_not_sent() {
         let mut r = Rig::showing();
         r.disk_ok = false;
-        assert_eq!(r.key(1, enter()), ["save 1", "key 1 Dropped"]);
+        for id in 1..=20 {
+            let key = if id % 3 == 0 { enter() } else { A };
+            let sent = r.key(id, key);
+            assert_eq!(sent.last(), Some(&format!("key {id} Dropped")), "{sent:?}");
+        }
         r.disk_ok = true;
-        assert_eq!(r.key(2, A), ["press 2"]);
+        assert_eq!(r.key(21, A), ["save 0", "press 21"]);
     }
 
     #[test]
@@ -598,7 +603,7 @@ mod tests {
                 jpeg: vec![],
             };
             for input in [
-                Input::Connected { session: Some(1) },
+                Input::Connected { caller: Ok(1) },
                 Input::Client(Command::Hello { protocol: PROTOCOL }),
                 Input::Client(Command::Start(options)),
                 Input::Worker(1, frame),
@@ -647,7 +652,9 @@ mod tests {
                 let key = if random.below(3) == 0 { enter() } else { A };
                 let input = match random.below(12) {
                     0 => Input::Connected {
-                        session: (random.below(4) != 0).then_some(1),
+                        caller: (random.below(4) != 0)
+                            .then_some(1)
+                            .ok_or(HelloStatus::Refused),
                     },
                     1 => Input::Disconnected,
                     2 | 3 => Input::Client(Command::Hello {
@@ -719,7 +726,7 @@ mod tests {
         for _ in 0..5 {
             r.step(Input::Disconnected);
             r.ms += ALONE_MS - 1;
-            r.step(Input::Connected { session: Some(1) });
+            r.step(Input::Connected { caller: Ok(1) });
             assert_eq!(r.hello(), ["hello Ready"]);
             r.ms += ALONE_MS;
             assert!(r.step(Input::Tick).is_empty());
@@ -729,18 +736,21 @@ mod tests {
     #[test]
     fn started_by_hand_or_kept_busy_by_strangers_it_still_leaves() {
         let mut r = Rig::new(Console::Unlocked(1));
+        r.ms += ALONE_MS - 1;
         assert!(r.step(Input::Tick).is_empty());
-        r.ms += ALONE_MS;
+        r.ms += 1;
         assert_eq!(r.step(Input::Tick), ["exit"]);
 
         let mut r = Rig::new(Console::Locked(1));
         r.step(Input::Tick);
         let mut left = false;
         for _ in 0..ALONE_MS / 1_000 {
-            r.step(Input::Connected { session: None });
+            r.step(Input::Connected {
+                caller: Err(HelloStatus::Refused),
+            });
             r.hello();
             r.step(Input::Disconnected);
-            r.step(Input::Connected { session: Some(1) });
+            r.step(Input::Connected { caller: Ok(1) });
             r.ms += 1_000;
             left |= r.step(Input::Disconnected).contains(&"exit".to_string());
         }

@@ -27,7 +27,8 @@ export function hasLockService(): boolean {
 
 export async function lockServiceStatus(): Promise<LockServiceStatus> {
   if (!lockServiceClient || !hasLockService()) return 'unsupported';
-  return lockServiceClient.state();
+  // 开关没开就不去启动服务
+  return lockServiceClient.active ? lockServiceClient.state() : 'missing';
 }
 
 /** 装或卸锁屏服务；会弹一次 UAC */
