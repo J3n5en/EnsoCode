@@ -254,6 +254,7 @@ describe('ScreenLiveView', () => {
   it('shows disabled guidance when host has remoteScreenEnabled off', async () => {
     const mock = makeMockApi({ enabled: false });
     window.electronAPI = {
+      env: { platform: 'darwin' },
       remoteScreen: mock.api,
     } as unknown as Window['electronAPI'];
 
@@ -270,6 +271,7 @@ describe('ScreenLiveView', () => {
   it('renders JPEG immediately, upgrades to WebRTC video, and falls back to JPEG on ICE failure', async () => {
     const mock = makeMockApi();
     window.electronAPI = {
+      env: { platform: 'darwin' },
       remoteScreen: mock.api,
     } as unknown as Window['electronAPI'];
 
@@ -348,6 +350,7 @@ describe('ScreenLiveView', () => {
     vi.useFakeTimers();
     const mock = makeMockApi();
     window.electronAPI = {
+      env: { platform: 'darwin' },
       remoteScreen: mock.api,
     } as unknown as Window['electronAPI'];
     mount();
@@ -392,6 +395,7 @@ describe('ScreenLiveView', () => {
   it('maps a tap with the video size after the shared picture changes shape', async () => {
     const mock = makeMockApi();
     window.electronAPI = {
+      env: { platform: 'darwin' },
       remoteScreen: mock.api,
     } as unknown as Window['electronAPI'];
     mount();
@@ -444,6 +448,7 @@ describe('ScreenLiveView', () => {
   it('supports letterbox-aware tap, virtual keyboard toolbar, source switching, and PiP mode', async () => {
     const mock = makeMockApi();
     window.electronAPI = {
+      env: { platform: 'darwin' },
       remoteScreen: mock.api,
     } as unknown as Window['electronAPI'];
 
@@ -573,6 +578,7 @@ describe('ScreenLiveView', () => {
       windows: [],
     });
     window.electronAPI = {
+      env: { platform: 'darwin' },
       remoteScreen: mock.api,
     } as unknown as Window['electronAPI'];
 
@@ -592,6 +598,7 @@ describe('ScreenLiveView', () => {
     try {
       const mock = makeMockApi();
       window.electronAPI = {
+        env: { platform: 'darwin' },
         remoteScreen: mock.api,
       } as unknown as Window['electronAPI'];
 
@@ -663,6 +670,7 @@ describe('ScreenLiveView', () => {
   it('supports touch inertia scroll mode and Snug App Library window fit / launch actions', async () => {
     const mock = makeMockApi();
     window.electronAPI = {
+      env: { platform: 'darwin' },
       remoteScreen: mock.api,
     } as unknown as Window['electronAPI'];
 
@@ -727,6 +735,7 @@ describe('ScreenLiveView', () => {
   it('toggles macOS dedicated virtual display from scale menu and moves windows onto it', async () => {
     const mock = makeMockApi({ virtualDisplaySupported: true });
     window.electronAPI = {
+      env: { platform: 'darwin' },
       remoteScreen: mock.api,
     } as unknown as Window['electronAPI'];
 
@@ -779,6 +788,7 @@ describe('ScreenLiveView', () => {
     vi.useFakeTimers();
     const mock = makeMockApi({ virtualDisplaySupported: true });
     window.electronAPI = {
+      env: { platform: 'darwin' },
       remoteScreen: mock.api,
     } as unknown as Window['electronAPI'];
     mount();
@@ -859,6 +869,7 @@ describe('ScreenLiveView', () => {
   async function mountLive(overrides: Partial<RemoteScreenSourceList> = {}) {
     const mock = makeMockApi(overrides);
     window.electronAPI = {
+      env: { platform: 'darwin' },
       remoteScreen: mock.api,
     } as unknown as Window['electronAPI'];
     mount();
@@ -1597,7 +1608,10 @@ describe('ScreenLiveView', () => {
       new DOMRect(0, 0, 400, 800)
     );
     const mock = makeMockApi();
-    window.electronAPI = { remoteScreen: mock.api } as unknown as Window['electronAPI'];
+    window.electronAPI = {
+      env: { platform: 'darwin' },
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
     mount();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -1647,7 +1661,10 @@ describe('ScreenLiveView', () => {
   }
 
   async function mountLiveVideo(mock: ReturnType<typeof makeMockApi>) {
-    window.electronAPI = { remoteScreen: mock.api } as unknown as Window['electronAPI'];
+    window.electronAPI = {
+      env: { platform: 'darwin' },
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
     mount();
     await act(async () => {
       await vi.advanceTimersByTimeAsync(0);
@@ -1756,6 +1773,7 @@ describe('ScreenLiveView', () => {
     const mock = makeMockApi();
     let publish: (status: unknown) => void = () => {};
     window.electronAPI = {
+      env: { platform: 'darwin' },
       remoteScreen: mock.api,
       remote: {
         linkStatus: () => ({ state: 'online', transport: 'relay' }),

@@ -241,7 +241,10 @@ describe('remote screen over the relay', () => {
   });
 
   it('says nothing about a limit outside the phone app', async () => {
-    window.electronAPI = { remoteScreen: phone.api } as unknown as Window['electronAPI'];
+    window.electronAPI = {
+      env: { platform: 'darwin' },
+      remoteScreen: phone.api,
+    } as unknown as Window['electronAPI'];
     await phone.enter();
     expect(phone.lastStart()).not.toHaveProperty('relayLimit');
     expect(badge()).toBe('JPEG');
