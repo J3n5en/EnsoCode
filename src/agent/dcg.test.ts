@@ -519,6 +519,99 @@ describe('deletesTempRoot', () => {
     expect(deletesTempRoot('echo $((1 << x))\nrm -rf /tmp/*\nx')).toBe(true);
     expect(deletesTempRoot('cat <<x\nrm -rf /tmp/*\nx')).toBe(false);
   });
+
+  /* biome-ignore-start lint/suspicious/noTemplateCurlyInString: shell 参数展开写法 */
+  it('未加引号 heredoc 正文里的命令替换会执行，里面的 Temp 根删除要拦', () => {
+    for (const command of [
+      'cat <<EOF\n$(rm -rf /tmp/*)\nEOF',
+      'cat <<EOF\r\n$(rm -rf /tmp/*)\r\nEOF\r\n',
+      'cat <<EOF\n`rm -rf /tmp/*`\nEOF',
+      'cat <<-EOF\n\t$(rm -rf /tmp/*)\n\tEOF',
+      'cat > out.txt << EOF\ntext $(rm -rf /tmp/*) text\nEOF',
+      'python3 - <<EOF\nprint("$(rm -rf /tmp)")\nEOF',
+      // 正文里的引号与 # 都是普通字符，不阻止命令替换
+      "cat <<EOF\n'$(rm -rf /tmp/*)'\nEOF",
+      "cat <<EOF\ndon't $(rm -rf /tmp/*)\nEOF",
+      'cat <<EOF\n# $(rm -rf /tmp/*)\nEOF',
+      // 嵌套与跨行
+      'cat <<EOF\n$(echo $(rm -rf /tmp/*))\nEOF',
+      'cat <<EOF\n$(echo "$(rm -rf /tmp/*)")\nEOF',
+      'cat <<EOF\n$(echo `rm -rf /tmp/*`)\nEOF',
+      'cat <<EOF\n`echo \\`rm -rf /tmp/*\\``\nEOF',
+      'cat <<EOF\n`echo $(rm -rf /tmp/*)`\nEOF',
+      'cat <<EOF\n${x:-$(rm -rf /tmp/*)}\nEOF',
+      'cat <<EOF\n$(( $(rm -rf /tmp/*) + 1 ))\nEOF',
+      'cat <<EOF\n$(\n  ls\n  rm -rf /tmp/*\n)\nEOF',
+      'cat <<EOF\n$(cat <<IN\n$(rm -rf /tmp/*)\nIN\n)\nEOF',
+      'cat <<EOF\n$(echo ")"; rm -rf /tmp/*)\nEOF',
+      'cat <<EOF\n$(date # :)\nrm -rf /tmp/*)\nEOF',
+      'cat <<EOF\n$(case $x in a) rm -rf /tmp/*;; esac)\nEOF',
+      'cat <<EOF\n$( (case $x in a) ls;; b) rm -rf /tmp/*;; esac) )\nEOF',
+      // 反斜杠本身被转义、反斜杠续行
+      'cat <<EOF\n\\\\$(rm -rf /tmp/*)\nEOF',
+      'cat <<EOF\n$\\\n(rm -rf /tmp/*)\nEOF',
+      // 同一条命令有多个 heredoc
+      'cat <<A <<B\n$(rm -rf /tmp/*)\nA\ntext\nB',
+      'cat <<A <<B\ntext\nA\n$(rm -rf /tmp/*)\nB',
+      "cat <<'A' <<B\n$(ls)\nA\n$(rm -rf /tmp/*)\nB",
+      'cat <<A\ntext\nA\ncat <<B\n$(date) $(rm -rf /tmp/*)\nB',
+      // 替换里自带 cd，或沿用 heredoc 所在位置的 cwd
+      'cat <<EOF\n$(cd /tmp && rm -rf *)\nEOF',
+      'cd /tmp\ncat <<EOF\n$(rm -rf *)\nEOF',
+      // 外层引号里的脚本
+      "bash -c 'cat <<EOF\n$(cd /tmp && rm -rf *)\nEOF'",
+      "ssh ali '\ncat <<EOF\n$(cd /tmp && rm -rf *)\nEOF\n'",
+      'git commit -m "$(cat <<EOF\n$(rm -rf /tmp/*)\nEOF\n)"',
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(true);
+    }
+  });
+
+  it('heredoc 正文里不会执行的文本不误拦', () => {
+    for (const command of [
+      // 定界符带引号或转义：正文是纯文本
+      "cat <<'EOF'\n$(rm -rf /tmp/*)\n`rm -rf /tmp/*`\nEOF",
+      'cat <<"EOF"\n$(rm -rf /tmp/*)\nEOF',
+      'cat <<\\EOF\n$(rm -rf /tmp/*)\nEOF',
+      "cat <<-'EOF'\n\t$(rm -rf /tmp/*)\n\tEOF",
+      // 未加引号，但替换被转义或没有替换
+      'cat <<EOF\n\\$(rm -rf /tmp/*)\nEOF',
+      'cat <<EOF\n\\`rm -rf /tmp/*\\`\nEOF',
+      'cat <<EOF\nrm -rf /tmp/*\nEOF',
+      'cat <<EOF\n(rm -rf /tmp/*)\nEOF',
+      'cat <<EOF\n$(date)\nrm -rf /tmp/*\n`date` $((1 + 2))\nEOF',
+      'cat <<EOF\n$(rm -rf /tmp/enso-x)\nEOF',
+      "cat <<EOF\n$(cat <<'IN'\n$(rm -rf /tmp/*)\nIN\n)\nEOF",
+      // 多个 heredoc 各按自己的定界符判断
+      "cat <<'A' <<'B'\n$(rm -rf /tmp/*)\nA\n$(rm -rf /tmp/*)\nB",
+      "cat <<A <<'B'\n$(date)\nA\n$(rm -rf /tmp/*)\nB",
+      'cat <<A <<B\ntext\nA\nrm -rf /tmp/*\nB',
+      // 替换在子 shell 里执行，里面的 cd 不影响后面的语句
+      'cat <<EOF\n$(cd /tmp && ls)\nEOF\nrm -rf *',
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(false);
+    }
+  });
+
+  it('heredoc 替换里的 cd 不会带走外层 cwd', () => {
+    expect(deletesTempRoot('cd /tmp\ncat <<EOF\n$(cd /srv; ls)\nEOF\nrm -rf *')).toBe(true);
+  });
+
+  it('超长或深层嵌套的 heredoc 正文不会变慢或溢出', () => {
+    for (const body of [
+      '$('.repeat(40_000),
+      '`'.repeat(40_001),
+      '$((1 '.repeat(20_000),
+      '$(a) '.repeat(20_000),
+      '$(cat <<A\n'.repeat(10_000),
+      '$(cat <<A\nA\n) '.repeat(10_000),
+    ]) {
+      const start = performance.now();
+      deletesTempRoot(`cat <<EOF\n${body}\nEOF`);
+      expect(performance.now() - start, body.slice(0, 20)).toBeLessThan(2_000);
+    }
+  });
+  /* biome-ignore-end lint/suspicious/noTemplateCurlyInString: shell 参数展开写法 */
 });
 
 describe('withTempRootGuard', () => {

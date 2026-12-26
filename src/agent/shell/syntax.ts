@@ -1,10 +1,12 @@
 /** shell 语法扫描：heredoc / 注释 / 引号 / 转义 / 算术展开，供命令分类、后台逃逸判断与 dcg 共用 */
 const HEREDOC_START =
-  /<<(-)?(?!<)[^\S\n]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([A-Za-z_][A-Za-z0-9_-]*))/y;
+  /<<(-)?(?!<)[^\S\n]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\)?([A-Za-z_][A-Za-z0-9_-]*))/y;
 
 export interface HeredocStart {
   stripTabs: boolean;
   delim: string;
+  /** 定界符没有引号或转义：shell 会执行正文里的命令替换 */
+  expands: boolean;
 }
 
 function heredocAt(text: string, index: number): (HeredocStart & { end: number }) | null {
@@ -14,13 +16,15 @@ function heredocAt(text: string, index: number): (HeredocStart & { end: number }
   if (!match) return null;
   return {
     stripTabs: match[1] === '-',
-    delim: match[2] ?? match[3] ?? match[4],
+    delim: match[2] ?? match[3] ?? match[5],
+    expands: match[5] !== undefined && match[4] === undefined,
     end: HEREDOC_START.lastIndex,
   };
 }
 
-/** 在单行引号外查找 heredoc 起点（忽略字符串、注释与算术移位里的 <<） */
-export function findUnquotedHeredoc(line: string): HeredocStart | null {
+/** 按出现顺序列出单行引号外的 heredoc 起点（忽略字符串、注释与算术移位里的 <<） */
+export function findUnquotedHeredocs(line: string): HeredocStart[] {
+  const found: HeredocStart[] = [];
   let quote: "'" | '"' | null = null;
   let arithmetic = true;
   for (let i = 0; i < line.length; i++) {
@@ -52,9 +56,12 @@ export function findUnquotedHeredoc(line: string): HeredocStart | null {
       arithmetic = false;
     }
     const heredoc = heredocAt(line, i);
-    if (heredoc) return { stripTabs: heredoc.stripTabs, delim: heredoc.delim };
+    if (heredoc) {
+      found.push(heredoc);
+      i = heredoc.end - 1;
+    }
   }
-  return null;
+  return found;
 }
 
 /** 剥离引号外的 # 行注释，保留换行作为语句分隔。只认空白后的 #：dcg 用它，宁可少剥也不能吞掉命令 */
@@ -96,8 +103,8 @@ export function stripShellComments(text: string): string {
   return out;
 }
 
-function findClosingQuote(text: string, start: number, quote: "'" | '"'): number {
-  const allowEscapes = quote === '"' || text[start - 1] === '$';
+function findClosingQuote(text: string, start: number, quote: "'" | '"' | '`'): number {
+  const allowEscapes = quote !== "'" || text[start - 1] === '$';
   for (let i = start + 1; i < text.length; i++) {
     if (allowEscapes && text[i] === '\\') i++;
     else if (text[i] === quote) return i;
@@ -128,15 +135,18 @@ function findArithmeticEnd(text: string, start: number): number {
 class HeredocBodies {
   private readonly starts: number[] = [];
   private readonly lines = new Map<string, number[]>();
+  /** 整条命令没有真实换行时，heredoc 之后的字面量 \n 按换行处理（模型把多行脚本写成了一行） */
+  readonly newline: '\n' | '\\n';
 
-  constructor(
-    private readonly text: string,
-    newline: string
-  ) {
+  constructor(private readonly text: string) {
+    this.newline = text.includes('\n') ? '\n' : '\\n';
+  }
+
+  private index(): void {
     let start = 0;
-    for (const line of text.split(newline)) {
+    for (const line of this.text.split(this.newline)) {
       const index = this.starts.push(start) - 1;
-      start += line.length + newline.length;
+      start += line.length + this.newline.length;
       this.add(`exact:${line}`, index);
       this.add(`tabs:${line.replace(/^\t+/, '')}`, index);
       const trimmed = line.trim();
@@ -158,16 +168,22 @@ class HeredocBodies {
     return found[lowerBound(found, from)] ?? -1;
   }
 
-  /** offset 是第一段正文的开头；返回最后一个结束行之后的位置，任何一个未闭合都返回 -1 */
-  skip(heredocs: readonly HeredocStart[], offset: number): number {
+  /** offset 是第一段正文的开头；返回最后一个结束行之后的位置与会展开的正文，任何一个未闭合都返回 null */
+  skip(
+    heredocs: readonly HeredocStart[],
+    offset: number
+  ): { end: number; expanding: string[] } | null {
+    if (this.starts.length === 0) this.index();
     let line = lowerBound(this.starts, offset);
-    for (const { stripTabs, delim } of heredocs) {
+    const expanding: string[] = [];
+    for (const { stripTabs, delim, expands } of heredocs) {
       let end = this.next(`${stripTabs ? 'tabs' : 'exact'}:${delim}`, line);
       if (end === -1) end = this.next(`loose:${delim}`, line);
-      if (end === -1) return -1;
+      if (end === -1) return null;
+      if (expands) expanding.push(this.text.slice(this.starts[line], this.starts[end]));
       line = end + 1;
     }
-    return this.starts[line] ?? this.text.length;
+    return { end: this.starts[line] ?? this.text.length, expanding };
   }
 }
 
@@ -182,20 +198,88 @@ function lowerBound(sorted: readonly number[], value: number): number {
   return low;
 }
 
+/** 替换里的 heredoc 正文又带替换时的展开层数上限；更深的正文原样保留 */
+const MAX_BODY_DEPTH = 3;
+const CASE_START = /case\s[\s\S]{1,200}?\sin(?=\s)/y;
+const CASE_END = /esac(?![\w-])/y;
+
+function matchesWordAt(pattern: RegExp, text: string, index: number): boolean {
+  pattern.lastIndex = index;
+  return pattern.test(text) && !/[\w$./-]/.test(text[index - 1] ?? '');
+}
+
 /**
- * 去掉不会被当前 shell 当成命令执行的文本：heredoc 正文、注释、引号内容、算术展开与转义字符。
+ * 列出未加引号 heredoc 正文里会被 shell 执行的 $(…) 与反引号脚本（不含嵌套在脚本内部的替换）。
+ * 正文里的引号与 # 是普通字符，只有反斜杠能阻止替换；没有收尾的替换取到正文末尾。
+ */
+export function heredocSubstitutions(body: string): string[] {
+  // 反斜杠加换行是续行，shell 读正文时就会接起来
+  const text = body.replace(/\\([\s\S])/g, (pair, next) => (next === '\n' ? '' : pair));
+  const bodies = new HeredocBodies(text);
+  const scripts: string[] = [];
+  let arithmetic = true;
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '\\') {
+      i++;
+      continue;
+    }
+    if (text[i] === '`') {
+      const close = findClosingQuote(text, i, '`');
+      const end = close === -1 ? text.length : close;
+      scripts.push(text.slice(i + 1, end).replace(/\\([\\`$])/g, '$1'));
+      i = end;
+      continue;
+    }
+    if (text[i] !== '$' || text[i + 1] !== '(') continue;
+    if (arithmetic && text[i + 2] === '(') {
+      const end = findArithmeticEnd(text, i);
+      if (end !== -1) {
+        i = end;
+        continue;
+      }
+      arithmetic = false;
+    }
+    const { end } = scanShell(text, bodies, { substitutionAt: i + 2 });
+    scripts.push(text.slice(i + 2, end));
+    i = end;
+  }
+  return scripts;
+}
+
+/**
+ * 去掉不会被当前 shell 当成命令执行的文本：heredoc 正文（会执行的命令替换除外）、注释、引号内容、算术展开与转义字符。
  * 未闭合的 heredoc 或引号原样保留，宁可误报也不吞掉后面的命令。
  */
 export function stripShellData(command: string): string {
-  const text = command.replace(/\r\n?/g, '\n');
-  // 整条命令没有真实换行时，heredoc 之后的字面量 \n 按换行处理（模型把多行脚本写成了一行）
-  const newline = text.includes('\n') ? '\n' : '\\n';
-  // 未闭合的语法层：" 双引号，( 命令替换或子 shell，{ 参数展开
-  const stack: Array<'"' | '(' | '{'> = [];
+  return stripData(command.replace(/\r\n?/g, '\n'), 0);
+}
+
+function stripData(text: string, bodyDepth: number): string {
+  return scanShell(text, new HeredocBodies(text), { bodyDepth }).bare;
+}
+
+function expandBody(body: string, depth: number): string {
+  if (depth >= MAX_BODY_DEPTH) return body;
+  return heredocSubstitutions(body)
+    .map((script) => `$(${stripData(script, depth + 1)})\n`)
+    .join('');
+}
+
+/**
+ * 扫描整段命令得到剥离后的文本；给了 substitutionAt 就只从那里扫到替换的收尾括号，end 是它的下标（没有收尾为文本末尾）。
+ */
+function scanShell(
+  text: string,
+  bodies: HeredocBodies,
+  options: { bodyDepth: number } | { substitutionAt: number }
+): { bare: string; end: number } {
+  const { newline } = bodies;
+  const start = 'substitutionAt' in options ? options.substitutionAt : null;
+  // 未闭合的语法层：" 双引号，( 命令替换或子 shell，{ 参数展开，case 里模式的 ) 不收尾任何括号
+  const stack: Array<'"' | '(' | '{' | 'case'> = start === null ? [] : ['('];
   let quoteDepth = 0;
   let outerQuote = 0;
   let pending: HeredocStart[] = [];
-  let bodies: HeredocBodies | null = null;
   let arithmetic = true;
   let backtick = false;
   let wordStart = true;
@@ -204,7 +288,7 @@ export function stripShellData(command: string): string {
     if (quoteDepth === 0) out += value;
   };
 
-  for (let i = 0; i < text.length; i++) {
+  for (let i = start ?? 0; i < text.length; i++) {
     const ch = text[i];
     const top = stack.at(-1);
     const atWordStart: boolean = wordStart;
@@ -239,13 +323,14 @@ export function stripShellData(command: string): string {
       continue;
     }
     if (pending.length > 0 && top !== '"' && text.startsWith(newline, i)) {
-      bodies ??= new HeredocBodies(text, newline);
-      const end = bodies.skip(pending, i + newline.length);
+      const skipped = bodies.skip(pending, i + newline.length);
       pending = [];
-      if (end !== -1) {
+      if (skipped) {
         emit('\n');
+        if ('bodyDepth' in options && quoteDepth === 0)
+          for (const body of skipped.expanding) emit(expandBody(body, options.bodyDepth));
         wordStart = true;
-        i = end - 1;
+        i = skipped.end - 1;
         continue;
       }
     }
@@ -258,7 +343,8 @@ export function stripShellData(command: string): string {
     if (top === '"') continue;
     if (ch === "'") {
       const end = findClosingQuote(text, i, ch);
-      if (end === -1) return out + text.slice(quoteDepth > 0 ? outerQuote : i);
+      if (end === -1)
+        return { bare: out + text.slice(quoteDepth > 0 ? outerQuote : i), end: text.length };
       emit(' ');
       i = end;
       continue;
@@ -288,11 +374,16 @@ export function stripShellData(command: string): string {
       continue;
     }
     if (ch === '(') stack.push('(');
-    else if (ch === ')' && top === '(') stack.pop();
+    else if (ch === ')' && top === '(') {
+      stack.pop();
+      if (start !== null && stack.length === 0) return { bare: out, end: i };
+    } else if (start !== null && ch === 'c' && matchesWordAt(CASE_START, text, i)) {
+      stack.push('case');
+    } else if (top === 'case' && ch === 'e' && matchesWordAt(CASE_END, text, i)) stack.pop();
     wordStart = /[\s;&]/.test(ch);
     emit(ch);
   }
-  return quoteDepth > 0 ? out + text.slice(outerQuote) : out;
+  return { bare: quoteDepth > 0 ? out + text.slice(outerQuote) : out, end: text.length };
 }
 
 /** 只把 shell 控制符位置的裸 & 判为后台符，排除 &&、|&、;&、;;&、>&、<&、&>、&>> */

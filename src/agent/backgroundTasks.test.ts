@@ -1524,6 +1524,28 @@ describe('shellBackgroundEscape', () => {
     ).toBe('a shell "&"');
   });
 
+  it('未加引号 heredoc 正文里的命令替换照常判断，纯文本与转义不误报', () => {
+    for (const command of [
+      'cat <<EOF\n$(sleep 1 >/dev/null 2>&1 &)\nEOF',
+      'cat <<EOF\n`sleep 1 &`\nEOF',
+      "cat <<-EOF\n\t'$(echo $(sleep 1 &))'\n\tEOF",
+      "cat <<'A' <<B\na & b\nA\n$(sleep 1 &)\nB",
+      'cat <<EOF\\n$(sleep 1 &)\\nEOF',
+    ]) {
+      expect(shellBackgroundEscape(command), command).toBe('a shell "&"');
+    }
+    for (const command of [
+      "cat <<'EOF'\n$(sleep 1 &)\nEOF",
+      'cat <<"EOF"\n$(sleep 1 &)\nEOF',
+      'cat <<\\EOF\n$(sleep 1 &)\nEOF',
+      'cat <<EOF\n\\$(sleep 1 &) \\`sleep 1 &\\`\nEOF',
+      'cat <<EOF\na & b $(date) c & d $((1 & 2))\nEOF',
+      'cat <<EOF\n$(echo "a & b")\nEOF',
+    ]) {
+      expect(shellBackgroundEscape(command), command).toBeNull();
+    }
+  });
+
   it('超长的重复片段不随长度平方变慢', () => {
     const cost = (command: string) => {
       const start = performance.now();
