@@ -1,0 +1,127 @@
+name: Windows Update
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'build/installer.nsh'
+      - 'patches/app-builder-lib@26.18.0.patch'
+      - 'scripts/win-update/**'
+      - 'electron-builder.yml'
+      - '.github/workflows/win-update.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: win-update-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - run: pnpm build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+      - uses: actions/upload-artifact@v6
+        with:
+          name: win-update-app
+          path: out/
+          retention-days: 1
+
+  # 每个版本的改前、改后包共用一份 win-unpacked，只有 NSIS 脚本与模板补丁不同。
+  installers:
+    needs: app
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ''
+      BASE_REF: origin/main
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v7
+        with:
+          name: win-update-app
+          path: out/
+      - uses: ./.github/actions/setup
+      - name: Pack both app versions
+        shell: bash
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          RUSTUP_TOOLCHAIN=1.101.0 node scripts/build-win-lock-service.mjs
+          for version in 99.0.1 99.0.2; do
+            npx electron-builder --win dir --x64 --publish never -c.extraMetadata.version="$version" -c.directories.output="dist-$version"
+          done
+      - name: Build both installers for each app version
+        shell: bash
+        run: |
+          git fetch origin main
+          git worktree add --detach ../base "$BASE_REF"
+          (cd ../base && pnpm install --frozen-lockfile --ignore-scripts)
+          for version in 99.0.1 99.0.2; do
+            args=(--win nsis --x64 --prepackaged "$GITHUB_WORKSPACE/dist-$version/win-unpacked" --publish never -c.extraMetadata.version="$version")
+            npx electron-builder "${args[@]}" -c.directories.output=dist-after
+            (cd ../base && npx electron-builder "${args[@]}" -c.directories.output="$GITHUB_WORKSPACE/dist-before")
+          done
+      - uses: actions/upload-artifact@v6
+        with:
+          name: win-update-installers
+          path: |
+            dist-before/EnsoCode-Setup-*.exe
+            dist-after/EnsoCode-Setup-*.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  bench:
+    needs: installers
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        defender: ['off', 'on']
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v7
+        with:
+          name: win-update-installers
+          path: installers
+      - name: Set Defender real-time protection ${{ matrix.defender }}
+        shell: pwsh
+        run: ./scripts/win-update/environment.ps1 -Defender ${{ matrix.defender }}
+      - name: Measure
+        shell: bash
+        run: |
+          BEFORE=installers/dist-before/EnsoCode-Setup-99.0
+          AFTER=installers/dist-after/EnsoCode-Setup-99.0
+          node scripts/win-update/bench.mjs --rounds 5 --title "Defender 实时扫描 ${{ matrix.defender }}" --out bench-${{ matrix.defender }}.json \
+            改前=$BEFORE.1.exe,$BEFORE.2.exe 改后=$AFTER.1.exe,$AFTER.2.exe 从改前升到改后=$BEFORE.1.exe,$AFTER.2.exe
+          cat bench-${{ matrix.defender }}.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: win-update-bench-${{ matrix.defender }}
+          path: bench-*
+          retention-days: 30
+
+  check:
+    needs: installers
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v7
+        with:
+          name: win-update-installers
+          path: installers
+      - name: Install, update and uninstall for real
+        run: node scripts/win-update/check.mjs installers/dist-before/EnsoCode-Setup-99.0.1.exe installers/dist-after/EnsoCode-Setup-99.0.2.exe
