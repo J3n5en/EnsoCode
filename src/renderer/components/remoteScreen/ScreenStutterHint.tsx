@@ -34,7 +34,7 @@ export function ScreenStutterHint({
           onMouseDown={(ev) => ev.preventDefault()}
           onPointerDown={(ev) => ev.stopPropagation()}
           onClick={onTurnOff}
-          className="pointer-events-auto h-10 shrink-0 touch-manipulation whitespace-nowrap px-2 font-medium text-sky-300 active:text-sky-200"
+          className="pointer-events-auto h-[40px] shrink-0 touch-manipulation whitespace-nowrap px-2 font-medium text-sky-300 active:text-sky-200"
         >
           {t('Turn off low latency')}
         </button>
@@ -45,7 +45,7 @@ export function ScreenStutterHint({
           onMouseDown={(ev) => ev.preventDefault()}
           onPointerDown={(ev) => ev.stopPropagation()}
           onClick={onDismiss}
-          className="pointer-events-auto flex h-10 w-10 shrink-0 touch-manipulation items-center justify-center text-white/60 active:text-white"
+          className="pointer-events-auto flex h-[40px] w-[40px] shrink-0 touch-manipulation items-center justify-center text-white/60 active:text-white"
         >
           <X className="h-3.5 w-3.5" />
         </button>
