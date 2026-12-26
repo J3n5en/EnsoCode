@@ -50,13 +50,13 @@ export function NodeSwitcher() {
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
         data-enso="node-switcher"
-        className="flex h-8.5 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left transition-colors hover:bg-foreground/5 data-popup-open:bg-foreground/5"
+        className="flex h-8.5 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 text-left transition-colors hover:bg-foreground/5 data-popup-open:bg-foreground/5 @max-[256px]/sidebar-footer:min-w-7.5 @max-[256px]/sidebar-footer:px-1"
         title={t('Switch node')}
       >
         <span className="flex size-5.5 shrink-0 items-center justify-center rounded-md bg-background text-muted-foreground shadow-xs ring-1 ring-border">
           <Icon className="size-3.5" />
         </span>
-        <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex min-w-0 flex-1 flex-col @max-[256px]/sidebar-footer:hidden">
           <span className="flex min-w-0 items-center gap-1.5 font-medium text-[0.9286rem] text-foreground leading-4">
             <span className="truncate">{label}</span>
             {active && <NodeDot node={active} />}
@@ -67,7 +67,7 @@ export function NodeSwitcher() {
             </span>
           )}
         </span>
-        <ChevronsUpDown className="size-3.5 shrink-0 text-subtle-foreground" />
+        <ChevronsUpDown className="size-3.5 shrink-0 text-subtle-foreground @max-[256px]/sidebar-footer:hidden" />
       </PopoverTrigger>
       <PopoverPopup side="top" align="start" className="w-60 [&_[data-slot=popover-viewport]]:p-1">
         <NodeOption

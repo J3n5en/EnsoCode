@@ -97,7 +97,7 @@ export function PhoneDeviceChip({ compact = false }: { compact?: boolean }) {
       className={
         compact
           ? cn(ICON_BUTTON_CLASS, 'relative')
-          : 'flex h-8 min-w-0 max-w-40 items-center gap-1.5 rounded-lg px-2 text-foreground text-sm transition-colors hover:bg-foreground/5'
+          : 'relative flex h-8 min-w-0 max-w-40 items-center gap-1.5 rounded-lg px-2 text-foreground text-sm transition-colors hover:bg-foreground/5'
       }
     >
       <Laptop className="size-4 shrink-0 text-muted-foreground" />
@@ -105,8 +105,13 @@ export function PhoneDeviceChip({ compact = false }: { compact?: boolean }) {
         <span className={cn(dot, 'absolute top-1.5 right-1.5')} />
       ) : (
         <>
-          <span className="truncate">{status.deviceLabel}</span>
-          <span className={dot} />
+          <span className="truncate @max-[240px]/sidebar-footer:hidden">{status.deviceLabel}</span>
+          <span
+            className={cn(
+              dot,
+              '@max-[240px]/sidebar-footer:absolute @max-[240px]/sidebar-footer:top-1.5 @max-[240px]/sidebar-footer:right-1.5'
+            )}
+          />
         </>
       )}
     </button>
