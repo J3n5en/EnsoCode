@@ -39,6 +39,15 @@ import {
   type RemoteScreenPointerMode,
   type TouchGestureEmit,
 } from '@shared/computer/screenTouchGesture';
+import {
+  type FingerPair,
+  type FingerPoint,
+  fingerDistance,
+  fingerMiddle,
+  isTwoFingerTap,
+  judgeTwoFingers,
+  TWO_FINGER_SLOP_PX,
+} from '@shared/computer/screenTwoFingerGesture';
 import { createScreenVideoRetry } from '@shared/computer/screenVideoRetry';
 import {
   computeAdaptiveStreamSize,
@@ -160,6 +169,26 @@ const PICTURE_CENTER: CursorPoint = { fx: 0.5, fy: 0.5 };
 /** 滚动条拖这么远才算滚，免得碰一下就动 */
 const SCROLL_STRIP_START_PX = 3;
 const SCROLL_STRIP_GAIN = 3;
+/** 双指滚动按两指中点算成一根手指，交给单指滚动那套去滚；编号不会和真手指撞上 */
+const PAIR_POINTER_ID = -1;
+
+interface ActiveFinger extends FingerPoint {
+  downX: number;
+  downY: number;
+  /** 离开落点最远到过多少像素 */
+  travelPx: number;
+}
+
+/** 从第二根手指落下，到全部抬起 */
+interface TwoFingerGesture {
+  /** 定下来后不再变；local 只动手机上的画面 */
+  kind: 'undecided' | 'scroll' | 'local';
+  travelPx: number;
+  /** 上次判定后又动过的手指 */
+  moved: Set<number>;
+  /** 第一根手指落在哪；null 表示已经不可能是轻点 */
+  tap: (FingerPoint & { at: number }) | null;
+}
 
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 const LONG_PRESS_MS = 450;
@@ -404,15 +433,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     maxHeight: qualityOpts.maxHeight,
   });
 
-  // Gesture state refs (one finger drives the desktop, two fingers pinch and pan locally)
-  const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-  const pinchRef = useRef<{
-    startTransform: StageTransform;
-    startDistance: number;
-    startMidX: number;
-    startMidY: number;
-  } | null>(null);
-  const pinchActiveRef = useRef(false);
+  const activePointersRef = useRef<Map<number, ActiveFinger>>(new Map());
+  /** 手势作废时还按着的手指；它们全部抬起前，新落下的手指也不算 */
+  const staleFingersRef = useRef(new Set<number>());
+  /** 屏幕上第一根手指何时落下，是不是用来按停惯性滚动的 */
+  const firstTouchRef = useRef({ at: 0, stoppedInertia: false });
+  const twoFingerRef = useRef<TwoFingerGesture | null>(null);
+  /** 现在这两根手指的起点；手指数量一变就重取，否则画面会跳 */
+  const pairRef = useRef<{ start: FingerPair; startTransform: StageTransform } | null>(null);
   const pointerDownRef = useRef<{
     pointerId: number;
     mouse: boolean;
@@ -721,9 +749,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     moveSender.cancel();
     pointerDownRef.current = null;
     lastTapRef.current = null;
+    for (const id of activePointersRef.current.keys()) staleFingersRef.current.add(id);
     activePointersRef.current.clear();
-    pinchRef.current = null;
-    pinchActiveRef.current = false;
+    twoFingerRef.current = null;
+    pairRef.current = null;
     scrollDragRef.current = null;
     pendingScrollRef.current = null;
     if (inertiaRafRef.current !== null) cancelAnimationFrame(inertiaRafRef.current);
@@ -2161,27 +2190,146 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     );
   }, [contentDims.height, contentDims.width]);
 
-  /** 以当前两指位置为起点；手指数量变了要重新取，否则画面会跳 */
-  const beginPinch = useCallback(() => {
-    const [p1, p2] = [...activePointersRef.current.values()];
-    pinchRef.current = {
-      startTransform: transformRef.current,
-      startDistance: Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y)),
-      startMidX: (p1.x + p2.x) / 2,
-      startMidY: (p1.y + p2.y) / 2,
-    };
-    pinchActiveRef.current = true;
+  const currentPair = useCallback((): FingerPair | null => {
+    const [first, second] = activePointersRef.current.values();
+    return first && second ? [{ ...first }, { ...second }] : null;
   }, []);
 
+  const startPairScroll = useCallback(() => {
+    const pair = pairRef.current;
+    if (!pair) return;
+    const middle = fingerMiddle(pair.start);
+    const mapped = mapPointer(middle.x, middle.y);
+    const { fx, fy } = trackpadMode || !mapped.inside ? offPictureSpot() : mapped;
+    touchGestureRef.current.pointerDown({
+      pointerId: PAIR_POINTER_ID,
+      ...middle,
+      fx,
+      fy,
+      mode: 'touch',
+      now: performance.now(),
+      scrollOnly: true,
+    });
+  }, [mapPointer, offPictureSpot, trackpadMode]);
+
+  const beginPair = useCallback(() => {
+    const start = currentPair();
+    if (!start) return;
+    pairRef.current = { start, startTransform: transformRef.current };
+    if (twoFingerRef.current?.kind === 'scroll') startPairScroll();
+  }, [currentPair, startPairScroll]);
+
+  const applyPairMove = useCallback(() => {
+    const gesture = twoFingerRef.current;
+    const pair = pairRef.current;
+    const now = currentPair();
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (!gesture || !pair || !now || !rect) return;
+    const middle = fingerMiddle(now);
+
+    if (gesture.kind === 'undecided') {
+      gesture.moved.clear();
+      if (isPictureOverflowing()) {
+        if (gesture.travelPx < TWO_FINGER_SLOP_PX) return;
+        gesture.kind = 'local';
+      } else {
+        const verdict = judgeTwoFingers(pair.start, now);
+        if (!verdict) return;
+        gesture.kind = verdict === 'slide' ? 'scroll' : 'local';
+        if (gesture.kind === 'scroll') startPairScroll();
+      }
+    }
+
+    if (gesture.kind === 'scroll') {
+      const { emitted } = touchGestureRef.current.pointerMove({
+        pointerId: PAIR_POINTER_ID,
+        ...middle,
+        fx: 0,
+        fy: 0,
+        now: performance.now(),
+      });
+      dispatchGestureEmissions(emitted);
+      return;
+    }
+
+    const startMiddle = fingerMiddle(pair.start);
+    const next = applyPinchGesture({
+      startTransform: pair.startTransform,
+      container: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+      contentW: contentDims.width,
+      contentH: contentDims.height,
+      startDistance: Math.max(1, fingerDistance(pair.start)),
+      currentDistance: Math.max(1, fingerDistance(now)),
+      startMidX: startMiddle.x,
+      startMidY: startMiddle.y,
+      currentMidX: middle.x,
+      currentMidY: middle.y,
+    });
+    transformRef.current = next;
+    setTransform(next);
+  }, [
+    contentDims.height,
+    contentDims.width,
+    currentPair,
+    dispatchGestureEmissions,
+    isPictureOverflowing,
+    startPairScroll,
+  ]);
+
+  const moveFinger = useCallback(
+    (pointerId: number, x: number, y: number) => {
+      const finger = activePointersRef.current.get(pointerId);
+      if (!finger) return;
+      const gesture = twoFingerRef.current;
+      // 浏览器逐根手指报移动，只到了一根时间距是假的。等两根都报过再判定；
+      // 同一根又报一次，说明另一根这一轮没动
+      if (gesture?.kind === 'undecided' && gesture.moved.has(pointerId)) applyPairMove();
+      finger.x = x;
+      finger.y = y;
+      finger.travelPx = Math.max(finger.travelPx, Math.hypot(x - finger.downX, y - finger.downY));
+      if (!gesture) return;
+      gesture.travelPx = Math.max(gesture.travelPx, finger.travelPx);
+      gesture.moved.add(pointerId);
+      if (gesture.kind !== 'undecided' || gesture.moved.size >= 2) applyPairMove();
+    },
+    [applyPairMove]
+  );
+
+  const tapWithTwoFingers = useCallback(
+    ({ tap, travelPx }: TwoFingerGesture) => {
+      if (!tap || !isTwoFingerTap({ travelPx, heldMs: performance.now() - tap.at })) return;
+      const at = trackpadMode ? { ...cursorRef.current, inside: true } : mapPointer(tap.x, tap.y);
+      if (at.inside) dispatchGestureEmissions([{ kind: 'rightClick', fx: at.fx, fy: at.fy }]);
+    },
+    [dispatchGestureEmissions, mapPointer, trackpadMode]
+  );
+
   const liftFinger = useCallback(
-    (pointerId: number) => {
+    (pointerId: number, cancelled = false) => {
+      staleFingersRef.current.delete(pointerId);
+      const pair = currentPair();
       if (!activePointersRef.current.delete(pointerId)) return;
       const left = activePointersRef.current.size;
-      if (left >= 2) beginPinch();
-      else pinchRef.current = null;
-      if (left === 0) pinchActiveRef.current = false;
+      const gesture = twoFingerRef.current;
+      if (!gesture) return;
+      if (cancelled) gesture.tap = null;
+      if (gesture.kind === 'scroll' && pair && left < 2 && !cancelled) {
+        const { snapshot } = touchGestureRef.current.pointerUp({
+          pointerId: PAIR_POINTER_ID,
+          ...fingerMiddle(pair),
+          fx: 0,
+          fy: 0,
+          now: performance.now(),
+        });
+        if (snapshot.inertiaActive) startInertiaLoop();
+      }
+      if (left >= 2) beginPair();
+      else pairRef.current = null;
+      if (left > 0) return;
+      twoFingerRef.current = null;
+      if (gesture.kind === 'undecided') tapWithTwoFingers(gesture);
     },
-    [beginPinch]
+    [beginPair, currentPair, startInertiaLoop, tapWithTwoFingers]
   );
 
   const applySinglePointerMove = useCallback(
@@ -2300,7 +2448,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const handleStagePointerDown = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
-      if (phase !== 'live' || openPanel !== null) return;
+      if (ev.isPrimary !== false) staleFingersRef.current.clear();
+      if (phase !== 'live' || openPanel !== null || staleFingersRef.current.size > 0) {
+        staleFingersRef.current.add(ev.pointerId);
+        return;
+      }
+      const stoppedInertia = inertiaRafRef.current !== null;
       stopInertiaLoop();
       if (ev.button === 2) {
         const mapped = mapPointer(ev.clientX, ev.clientY);
@@ -2319,14 +2472,38 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         ev.currentTarget.setPointerCapture?.(ev.pointerId);
       } catch {}
 
-      activePointersRef.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-      if (activePointersRef.current.size === 2) {
-        clearPointerState();
-        touchGestureRef.current.cancel();
-        beginPinch();
+      const at = performance.now();
+      const fingers = activePointersRef.current;
+      if (fingers.size === 0) firstTouchRef.current = { at, stoppedInertia };
+      fingers.set(ev.pointerId, {
+        x: ev.clientX,
+        y: ev.clientY,
+        downX: ev.clientX,
+        downY: ev.clientY,
+        travelPx: 0,
+      });
+      const gesture = twoFingerRef.current;
+      if (gesture) {
+        // 第三根手指，或抬起后又落下的：手势不变，但不会是双指轻点了
+        gesture.tap = null;
+        if (fingers.size === 2) beginPair();
         return;
       }
-      if (pinchActiveRef.current || activePointersRef.current.size > 1) return;
+      if (fingers.size === 2) {
+        clearPointerState();
+        touchGestureRef.current.cancel();
+        lastTapRef.current = null;
+        const [first] = fingers.values();
+        const { at: startedAt, stoppedInertia: stopped } = firstTouchRef.current;
+        twoFingerRef.current = {
+          kind: 'undecided',
+          travelPx: first.travelPx,
+          moved: new Set(),
+          tap: stopped ? null : { x: first.downX, y: first.downY, at: startedAt },
+        };
+        beginPair();
+        return;
+      }
 
       const mapped = mapPointer(ev.clientX, ev.clientY);
       const onBorder = !trackpadMode && !mapped.inside;
@@ -2398,7 +2575,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       pointerDownRef.current = press;
     },
     [
-      beginPinch,
+      beginPair,
       clearPointerState,
       consumeModifiers,
       dispatchGestureEmissions,
@@ -2419,49 +2596,21 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const handleStagePointerMove = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
-      if (activePointersRef.current.has(ev.pointerId)) {
-        activePointersRef.current.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
-      }
-      if (pinchRef.current && activePointersRef.current.size >= 2) {
-        const rect = stageRef.current?.getBoundingClientRect();
-        if (!rect) return;
-        const [p1, p2] = [...activePointersRef.current.values()];
-        const currentDistance = Math.max(1, Math.hypot(p2.x - p1.x, p2.y - p1.y));
-        const next = applyPinchGesture({
-          startTransform: pinchRef.current.startTransform,
-          container: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
-          contentW: contentDims.width,
-          contentH: contentDims.height,
-          startDistance: pinchRef.current.startDistance,
-          currentDistance,
-          startMidX: pinchRef.current.startMidX,
-          startMidY: pinchRef.current.startMidY,
-          currentMidX: (p1.x + p2.x) / 2,
-          currentMidY: (p1.y + p2.y) / 2,
-        });
-        transformRef.current = next;
-        setTransform(next);
-        return;
-      }
-
+      moveFinger(ev.pointerId, ev.clientX, ev.clientY);
       const cur = pointerDownRef.current;
       if (!cur || cur.pointerId !== ev.pointerId) return;
       const sample = { x: ev.clientX, y: ev.clientY, at: performance.now() };
       if (cur.heldMoves) cur.heldMoves.push(sample);
       else applySinglePointerMove(cur, sample);
     },
-    [applySinglePointerMove, contentDims.height, contentDims.width]
+    [applySinglePointerMove, moveFinger]
   );
 
   const handleStagePointerUp = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
-      const pinching = pinchActiveRef.current;
+      const twoFingers = twoFingerRef.current !== null;
       liftFinger(ev.pointerId);
-      if (pinching) {
-        clearPointerState();
-        touchGestureRef.current.cancel();
-        return;
-      }
+      if (twoFingers) return;
 
       const cur = pointerDownRef.current;
       if (!cur || cur.pointerId !== ev.pointerId) return;
@@ -2513,6 +2662,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         return;
       }
 
+      if (firstTouchRef.current.stoppedInertia) return;
       const fx = trackpadMode ? cursorRef.current.fx : cur.startFx;
       const fy = trackpadMode ? cursorRef.current.fy : cur.startFy;
       const now = Date.now();
@@ -2561,7 +2711,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const handleStagePointerCancel = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
-      liftFinger(ev.pointerId);
+      liftFinger(ev.pointerId, true);
       touchGestureRef.current.cancel();
       clearPointerState();
     },

@@ -40,10 +40,14 @@ const drag = (hint: string): GestureRow => ({
   hint,
 });
 const DOUBLE_CLICK_HINT = 'Tap. Tap twice to double-click';
-const SCROLL_STRIP_HINT = 'Drag the scroll strip to the right of the picture';
+const SCROLL_HINT = 'Slide two fingers before enlarging, or drag the strip on the right';
 const LOCAL_PICTURE: readonly GestureRow[] = [
   { icon: ZoomIn, title: 'Enlarge the picture', hint: 'Spread two fingers. Pinch to shrink' },
-  { icon: Move, title: 'Move the picture', hint: 'Once enlarged, slide two fingers together' },
+  {
+    icon: Move,
+    title: 'Move the picture',
+    hint: 'Once it no longer fits, two fingers only move the picture',
+  },
 ];
 
 export const TOUCH_MODES: Record<RemoteScreenPointerMode, TouchMode> = {
@@ -52,8 +56,8 @@ export const TOUCH_MODES: Record<RemoteScreenPointerMode, TouchMode> = {
     label: 'Touch scroll',
     gestures: [
       click(DOUBLE_CLICK_HINT),
-      rightClick('Hold for half a second, then lift once the hint appears'),
-      scroll('Slide one finger. The black border works too'),
+      rightClick('Tap with two fingers, or hold until the hint appears and lift'),
+      scroll('Slide one finger, black border included, or two before enlarging'),
       drag('Hold for half a second, then keep sliding once the hint appears'),
       ...LOCAL_PICTURE,
     ],
@@ -64,8 +68,8 @@ export const TOUCH_MODES: Record<RemoteScreenPointerMode, TouchMode> = {
     gestures: [
       { icon: MousePointer2, title: 'Move the cursor', hint: 'Slide one finger' },
       click('Tap anywhere. It clicks at the cursor'),
-      rightClick('Hold still for half a second. The menu opens at the cursor'),
-      scroll(SCROLL_STRIP_HINT),
+      rightClick('Tap with two fingers or hold still. The menu opens at the cursor'),
+      scroll(SCROLL_HINT),
       {
         icon: Ban,
         title: 'Drag things',
@@ -79,8 +83,8 @@ export const TOUCH_MODES: Record<RemoteScreenPointerMode, TouchMode> = {
     label: 'Direct drag',
     gestures: [
       click(DOUBLE_CLICK_HINT),
-      rightClick('Hold for half a second. The menu opens before you lift'),
-      scroll(SCROLL_STRIP_HINT),
+      rightClick('Tap with two fingers, or hold until the menu opens'),
+      scroll(SCROLL_HINT),
       drag('Slide one finger. The computer follows once you lift'),
       ...LOCAL_PICTURE,
     ],

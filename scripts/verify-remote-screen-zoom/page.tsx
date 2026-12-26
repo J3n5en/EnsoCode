@@ -324,11 +324,14 @@ async function pinch(name: string, base: Box, from: number, to: number, fx = 0.6
   const start = media();
   fire('pointerdown', 11, x - d0 / 2, y);
   fire('pointerdown', 12, x + d0 / 2, y);
+  // 头 10px 用来分辨张合、滑动和轻点，画面还不动；先越过去，再从起始间距量起
+  fire('pointermove', 11, x - d0 / 2 - 12, y);
+  fire('pointermove', 12, x + d0 / 2 + 12, y);
   let worst = 0;
   let boundsBad = '';
   let anchorBad = '';
   const steps = 8;
-  for (let i = 1; i <= steps; i++) {
+  for (let i = 0; i <= steps; i++) {
     const z = from + ((to - from) * i) / steps;
     const d = (d0 * z) / from;
     fire('pointermove', 11, x - d / 2, y);
@@ -868,6 +871,39 @@ async function guide() {
     sent() === 'scroll' && total() === 80 && nearSpot(),
     `${sent()} ${total()}`
   );
+
+  const mid = { x: m.l + m.w * 0.5, y: m.t + m.h * 0.5 };
+  for (const [name, inputMode] of Object.entries(INPUT_MODES)) {
+    await setInputMode(name as InputMode);
+    inputs.length = 0;
+    await twoFingers({ ...mid, d: 100 }, { x: mid.x, y: mid.y + 60, d: 100 });
+    await sleep(700);
+    const at = scrolls()[0];
+    const centered = at && Math.abs(at.fx - 0.5) < 0.01 && Math.abs(at.fy - 0.5) < 0.01;
+    check(
+      `${name} 没放大时双指滑动只滚动电脑`,
+      sent() === 'scroll' && total() >= 90 && centered && same(m, media()),
+      `${sent()} ${total()}`
+    );
+    inputs.length = 0;
+    await touchSteps([
+      { type: 'touchStart', touchPoints: [pair(mid.x, mid.y, 100)[0]] },
+      { type: 'touchStart', touchPoints: pair(mid.x, mid.y, 100), wait: 25 },
+      { type: 'touchEnd', touchPoints: [pair(mid.x, mid.y, 100)[0]], wait: 60 },
+      { type: 'touchEnd', touchPoints: [], wait: 20 },
+    ]);
+    await sleep(500);
+    const click = inputs[0];
+    const wantFx = inputMode === 'trackpad' ? 0.5 : (mid.x - 50 - m.l) / m.w;
+    check(
+      `${name} 双指轻点是右键`,
+      inputs.length === 1 && click.kind === 'rightClick' && Math.abs(click.fx - wantFx) < 0.01,
+      JSON.stringify(inputs)
+    );
+  }
+  await setInputMode('触屏滚动');
+  // 双指操作换过「上次的位置」，点回去
+  await oneFinger(spot, 0, 0);
 
   for (const bars of ['展开', '收起']) {
     if (bars === '收起') {

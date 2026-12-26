@@ -112,7 +112,7 @@ describe('touch controls guide', () => {
     expect(guide()).toBeNull();
     picture();
     expect(guide()?.dataset.mode).toBe('touch');
-    expect(guide()?.textContent).toContain('按住约半秒，出现提示后原地松手');
+    expect(guide()?.textContent).toContain('双指轻点，或按住约半秒，出现提示后松手');
     await tap(MIDDLE, 'screen-touch-guide-done');
     expect(guide()).toBeNull();
     expect(phone.inputs).toEqual([]);
@@ -151,7 +151,7 @@ describe('touch controls guide', () => {
     await phone.click('screen-touch-mode-trackpad');
     expect(guide()?.dataset.mode).toBe('trackpad');
     expect(guide()?.textContent).toContain('在任意位置轻点，点的是光标处');
-    expect(guide()?.textContent).not.toContain('出现提示后原地松手');
+    expect(guide()?.textContent).not.toContain('出现提示后松手');
     expect(phone.find('screen-virtual-cursor')).not.toBeNull();
     await phone.click('screen-touch-guide-done');
 
