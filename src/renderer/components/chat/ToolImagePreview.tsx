@@ -3,6 +3,7 @@ import { useMemo, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { formatBytes } from '@/lib/toolCards/render';
 import { parseImageViewFacts, type ToolImage, toolImageSrc } from '@/lib/toolImage';
+import { ImageViewBulkMenu } from './ImageViewBulkMenu';
 import { ZoomableImage } from './ZoomableImage';
 
 function baseName(target: string): string {
@@ -41,23 +42,25 @@ export function ImageViewPlaceholder({
 }) {
   const { t } = useI18n();
   return (
-    <button
-      type="button"
-      data-enso="image-view-placeholder"
-      title={title}
-      onClick={onExpand}
-      className="flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
-    >
-      <ImageIcon className="h-3.5 w-3.5 shrink-0" />
-      <span className="min-w-0 truncate font-mono text-foreground">{name || t('Not set')}</span>
-      {meta.length > 0 ? (
-        <span className="min-w-0 truncate tabular-nums">{meta.join(' · ')}</span>
-      ) : null}
-      <span className="ml-auto inline-flex shrink-0 items-center gap-1">
-        {t('Show image')}
-        <ChevronRight className="h-3 w-3" />
-      </span>
-    </button>
+    <ImageViewBulkMenu>
+      <button
+        type="button"
+        data-enso="image-view-placeholder"
+        title={title}
+        onClick={onExpand}
+        className="flex min-h-7 w-full min-w-0 items-center gap-2 rounded-md border border-border/60 bg-muted/30 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground"
+      >
+        <ImageIcon className="h-3.5 w-3.5 shrink-0" />
+        <span className="min-w-0 truncate font-mono text-foreground">{name || t('Not set')}</span>
+        {meta.length > 0 ? (
+          <span className="min-w-0 truncate tabular-nums">{meta.join(' · ')}</span>
+        ) : null}
+        <span className="ml-auto inline-flex shrink-0 items-center gap-1">
+          {t('Show image')}
+          <ChevronRight className="h-3 w-3" />
+        </span>
+      </button>
+    </ImageViewBulkMenu>
   );
 }
 

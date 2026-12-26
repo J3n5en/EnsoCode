@@ -55,21 +55,22 @@ export function imageViewCollapseTargets(
   return targets;
 }
 
-/** 所有成功 image_view 结果图是否都不可见（分组外层收起时组内卡片一律算收起） */
-export function allImageViewCollapsed(
+/** 还有没有收起 / 展开着的成功 image_view 结果图（分组外层收起时组内卡片一律算收起） */
+export function imageViewBulkState(
   targets: readonly ImageViewCollapseTarget[],
   overrides: Readonly<Record<string, boolean>> | undefined
-): boolean {
-  const leaves = targets.filter((target) => !target.container);
-  if (leaves.length === 0) return false;
-  const containers = new Map(
-    targets.filter((target) => target.container).map((target) => [target.id, target])
+): { canExpand: boolean; canCollapse: boolean } {
+  const collapsedIds = new Set(
+    targets
+      .filter((target) => overrides?.[target.id] ?? target.defaultCollapsed)
+      .map((target) => target.id)
   );
-  const collapsed = (target: ImageViewCollapseTarget) =>
-    (overrides?.[target.id] ?? target.defaultCollapsed) === true;
-  return leaves.every((leaf) => {
-    if (collapsed(leaf)) return true;
-    const parent = leaf.parentId ? containers.get(leaf.parentId) : undefined;
-    return parent !== undefined && collapsed(parent);
-  });
+  const hidden = targets
+    .filter((target) => !target.container)
+    .map(
+      (leaf) =>
+        collapsedIds.has(leaf.id) ||
+        (leaf.parentId !== undefined && collapsedIds.has(leaf.parentId))
+    );
+  return { canExpand: hidden.includes(true), canCollapse: hidden.includes(false) };
 }
