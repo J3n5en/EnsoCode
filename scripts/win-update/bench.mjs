@@ -1,10 +1,10 @@
 /**
  * 量 Windows 上「点重启更新 → 新窗口出现」的分段耗时。只能在 Windows 上跑，会真的装、卸 EnsoCode：
- *   node scripts/win-update/bench.mjs --rounds 5 --out result.json before=<安装包> after=<安装包>
+ *   node scripts/win-update/bench.mjs --rounds 5 --out result.json 名字=<旧版安装包>,<新版安装包>…
  *
  * 安装包里没有任何计时代码，全部从外面看：每 15ms 扫一次进程表、几个关键文件和新进程的窗口。
  */
-import { existsSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -16,7 +16,6 @@ import {
   launchWithUpdateReady,
   serveUpdate,
   UNINSTALLER,
-  UPDATER_CACHE,
   uninstallSilently,
 } from './app.mjs';
 import { PHASES, phaseDurations, renderMarkdown } from './report.mjs';
@@ -25,15 +24,6 @@ import { hasVisibleWindow, listProcesses } from './win32.mjs';
 const POLL_MS = 15;
 const UPDATE_TIMEOUT_MS = 240_000;
 const SETTLE_MS = 5_000;
-const CACHED_INSTALLER = path.join(UPDATER_CACHE, 'installer.exe');
-
-function changeTime(file) {
-  try {
-    return statSync(file).ctimeMs;
-  } catch {
-    return null;
-  }
-}
 
 function hasEntries(dir) {
   try {
@@ -60,7 +50,6 @@ async function watchUpdate(restartToUpdate) {
   const oldApp = new Set(before.filter((p) => p.name === 'EnsoCode.exe').map((p) => p.pid));
   const knownPids = new Set(before.map((p) => p.pid));
   const knownTemp = new Set(readdirSync(tmpdir()));
-  const cacheBefore = changeTime(CACHED_INSTALLER);
   /** @type {Map<number, { name: string, parent: number, start: number, end: number | null }>} */
   const spawned = new Map();
 
@@ -98,10 +87,9 @@ async function watchUpdate(restartToUpdate) {
       if (uninstaller[1].end) mark('uninstallEnd', uninstaller[1].end);
     }
     for (const dir of newPluginDirs(knownTemp)) {
-      if (existsSync(path.join(dir, '7z-out'))) mark('extractStart', now);
+      if (existsSync(path.join(dir, 'app-64.7z'))) mark('extractStart', now);
     }
     if (at.uninstallEnd && hasEntries(INSTALL_DIR)) mark('placeStart', now);
-    if (at.placeStart && changeTime(CACHED_INSTALLER) !== cacheBefore) mark('cacheStart', now);
     if (at.placeStart && existsSync(UNINSTALLER)) mark('filesReady', now);
 
     const newApp = [...spawned].filter(
@@ -124,12 +112,12 @@ async function watchUpdate(restartToUpdate) {
   return { at, helpers };
 }
 
-async function measure(installer) {
+async function measure({ from, to }) {
   killApp();
   await sleep(1000);
   await uninstallSilently();
-  await installSilently(installer);
-  const feed = await serveUpdate(installer);
+  await installSilently(from);
+  const feed = await serveUpdate(to);
   try {
     const app = await launchWithUpdateReady(feed.url);
     await sleep(SETTLE_MS);
@@ -150,20 +138,22 @@ const { values, positionals } = parseArgs({
   },
 });
 const variants = positionals.map((item) => {
-  const split = item.indexOf('=');
-  return { label: item.slice(0, split), installer: path.resolve(item.slice(split + 1)) };
+  const [label, installers = ''] = item.split('=');
+  const [from, to] = installers.split(',').map((file) => path.resolve(file));
+  if (!to) throw new Error(`expected name=old.exe,new.exe, got ${item}`);
+  return { label, from, to };
 });
 const rounds = Number(values.rounds);
 if (!variants.length || !(rounds > 0))
-  throw new Error('usage: bench.mjs --rounds N label=installer…');
+  throw new Error('usage: bench.mjs --rounds N name=old.exe,new.exe…');
 
 const runs = [];
 for (let round = 1; round <= rounds; round += 1) {
   // 奇偶轮换先后，免得总是同一个包吃到冷缓存
   for (const variant of round % 2 ? variants : [...variants].reverse()) {
-    const result = await measure(variant.installer);
+    const result = await measure(variant);
     runs.push({ round, label: variant.label, ...result });
-    const line = PHASES.map(({ key }) => `${key}=${result.phases[key] ?? '-'}`).join(' ');
+    const line = PHASES.map(({ key }) => `${key}=${result.phases[key]}`).join(' ');
     console.log(`#${round} ${variant.label}: ${line}`);
   }
 }

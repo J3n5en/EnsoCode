@@ -92,8 +92,10 @@ jobs:
       - name: Measure
         shell: bash
         run: |
+          BEFORE=installers/dist-before/EnsoCode-Setup-99.0.1.exe
+          AFTER=installers/dist-after/EnsoCode-Setup-99.0.2.exe
           node scripts/win-update/bench.mjs --rounds 5 --title "Defender 实时扫描 ${{ matrix.defender }}" --out bench-${{ matrix.defender }}.json \
-            before=installers/dist-before/EnsoCode-Setup-99.0.1.exe after=installers/dist-after/EnsoCode-Setup-99.0.2.exe
+            改前=$BEFORE,$BEFORE 改后=$AFTER,$AFTER 从改前升到改后=$BEFORE,$AFTER
           cat bench-${{ matrix.defender }}.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v6
         if: always()
@@ -101,3 +103,17 @@ jobs:
           name: win-update-bench-${{ matrix.defender }}
           path: bench-*
           retention-days: 30
+
+  check:
+    needs: installers
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v7
+        with:
+          name: win-update-installers
+          path: installers
+      - name: Install, update and uninstall for real
+        run: node scripts/win-update/check.mjs installers/dist-before/EnsoCode-Setup-99.0.1.exe installers/dist-after/EnsoCode-Setup-99.0.2.exe
