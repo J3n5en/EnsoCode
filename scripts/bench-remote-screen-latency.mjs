@@ -260,13 +260,14 @@ function chain(raw) {
       const paint = byId(raw.paints);
       const captured = byId(raw.captures);
       const frame = byId(raw.frames);
-      if (!paint || !captured || !frame) {
+      if (!paint || !captured || !frame || !Number.isFinite(dot.painted)) {
         missed += 1;
         continue;
       }
       rows.push({
         dot: dot.painted - dot.event,
-        wait: move.sent - dot.event,
+        input: dot.handled - dot.event,
+        wait: move.sent - dot.handled,
         up: move.received - move.sent,
         inject: move.done - move.received,
         paint: paint.t - move.done,
@@ -287,7 +288,8 @@ function chain(raw) {
 }
 
 const SEGMENTS = [
-  ['dot', '本地圆点跟手'],
+  ['dot', '本地圆点跟手（与下面各段并行）'],
+  ['input', '触摸送到页面'],
   ['wait', '攒着等发送'],
   ['up', '上行（加密+直连）'],
   ['inject', '电脑控制器'],

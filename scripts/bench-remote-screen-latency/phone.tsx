@@ -112,7 +112,7 @@ const until = async (ready: () => unknown, what: string) => {
     await new Promise((r) => setTimeout(r, 50));
   }
 };
-const dots: Array<{ event: number; painted: number; fx: number }> = [];
+const dots: Array<{ event: number; handled: number; painted: number; fx: number }> = [];
 const frames: Array<{ id: number; received: number; composed: number; shown: number }> = [];
 
 function watchFrames(video: HTMLVideoElement) {
@@ -145,24 +145,35 @@ function watchFrames(video: HTMLVideoElement) {
   video.requestVideoFrameCallback(read);
 }
 
+/** 手指该把光标带到哪，按手指坐标推算，不读圆点：圆点自己会晚，拿它当准会少算它晚的那一段 */
 function watchDot() {
   const surface = q<HTMLElement>('screen-surface') as HTMLElement;
   const read = () => {
     const dot = q('screen-virtual-cursor')?.getBoundingClientRect();
     const picture = q('screen-video-layer')?.getBoundingClientRect();
-    if (!dot || !picture) return null;
+    if (!dot || !picture) return Number.NaN;
     return (dot.left + dot.width / 2 - picture.left) / picture.width;
   };
-  let last = read();
+  let start = { x: 0, fx: 0 };
+  surface.addEventListener('pointerdown', (ev) => {
+    start = { x: ev.clientX, fx: read() };
+  });
   surface.addEventListener('pointermove', (ev) => {
-    const event = wall(ev.timeStamp);
-    // 圆点在这个事件之后的下一帧里画出来
-    requestAnimationFrame((at) => {
-      const fx = read();
-      if (fx === null || fx === last) return;
-      last = fx;
-      dots.push({ event, painted: wall(at), fx });
-    });
+    const dx = ev.clientX - start.x;
+    if (Math.abs(dx) < 10) return;
+    const width = q('screen-stage')?.getBoundingClientRect().width ?? 1;
+    const dot = {
+      event: wall(ev.timeStamp),
+      handled: wall(),
+      painted: Number.NaN,
+      fx: start.fx + (dx / width) * 1.4,
+    };
+    dots.push(dot);
+    const check = (at: number) => {
+      if ((read() - dot.fx) * Math.sign(dx) >= -1e-4) dot.painted = wall(at);
+      else if (wall(at) - dot.event < 300) requestAnimationFrame(check);
+    };
+    requestAnimationFrame(check);
   });
 }
 
