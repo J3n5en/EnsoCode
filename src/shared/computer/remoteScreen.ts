@@ -365,7 +365,9 @@ export type RemoteScreenSignalToHost =
       kind: 'downgrade';
       sessionId: string;
       reason?: string;
-    };
+    }
+  /** 手机已经看到视频首帧，电脑可以停发 JPEG */
+  | { kind: 'video-playing'; sessionId: string };
 
 export type RemoteScreenInputCommand =
   | { kind: 'move'; fx: number; fy: number }
@@ -831,6 +833,8 @@ export function parseRemoteScreenSignal(input: unknown): RemoteScreenSignalToHos
         ? { kind: 'downgrade', sessionId, reason: input.reason.slice(0, 200) }
         : { kind: 'downgrade', sessionId };
     }
+    case 'video-playing':
+      return { kind: 'video-playing', sessionId };
     default:
       return null;
   }
