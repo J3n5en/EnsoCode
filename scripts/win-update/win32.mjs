@@ -154,16 +154,28 @@ export function describeWindows(pid) {
   });
 }
 
-/** NSIS 进度窗也是 #32770，必须同时匹配可见且可用的按钮，避免误点进度窗的取消。 */
+/** NSIS 进度窗也是 #32770，按可用的按钮区分；NSIS 的 MB_OK 按钮控件 ID 是 2，不是 Win32 的 IDOK。 */
 export function dialogButton(pid, button) {
   for (const hwnd of visibleWindows(new Set([pid]))) {
     if (windowString(hwnd, GetClassNameW) !== '#32770' || !IsWindowEnabled(hwnd)) continue;
-    const item = GetDlgItem(hwnd, button);
-    if (!item || !IsWindowVisible(item) || !IsWindowEnabled(item)) continue;
-    if (button === BUTTON.cancel && !IsWindowVisible(GetDlgItem(hwnd, BUTTON.retry))) continue;
+    const buttons = [];
+    for (let child = GetWindow(hwnd, 5); child; child = GetWindow(child, 2)) {
+      if (windowString(child, GetClassNameW) !== 'Button') continue;
+      if (!IsWindowVisible(child) || !IsWindowEnabled(child)) continue;
+      buttons.push({ hwnd: child, id: GetDlgCtrlID(child) });
+    }
+    let target;
+    if (button === BUTTON.ok) {
+      if (buttons.length === 1) target = buttons[0];
+    } else if (button === BUTTON.retry) {
+      target = buttons.find((item) => item.id === 4);
+    } else if (buttons.some((item) => item.id === 4)) {
+      target = buttons.find((item) => item.id === 2);
+    }
+    if (!target) continue;
     return () => {
-      if (!PostMessageW(hwnd, WM_COMMAND, button, item))
-        throw new Error(`Cannot post button ${button}`);
+      if (!PostMessageW(hwnd, WM_COMMAND, target.id, target.hwnd))
+        throw new Error(`Cannot post button ${target.id}`);
     };
   }
 }
