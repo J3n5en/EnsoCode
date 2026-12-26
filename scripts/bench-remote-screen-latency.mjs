@@ -340,6 +340,7 @@ for (let run = 0; run < RUNS; run += 1) {
         gaps,
         starts,
         arrivals: raw.arrivals,
+        received: raw.received,
         stats: raw.stats,
         packets: raw.packets,
       });

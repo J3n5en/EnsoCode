@@ -122,6 +122,27 @@ const frames: Array<{ id: number; received: number; composed: number; shown: num
 /** 每帧的发送端时间戳（90 kHz）和到达时刻，给卡顿识别定阈值用 */
 const arrivals: Array<[rtp: number, at: number]> = [];
 
+/** 每秒一次的接收统计：帧有多大、一帧的包陆续到了多久 */
+const received: Array<Record<string, number>> = [];
+const RECEIVED_FIELDS = [
+  'bytesReceived',
+  'framesDecoded',
+  'totalAssemblyTime',
+  'framesAssembledFromMultiplePackets',
+  'jitter',
+  'packetsLost',
+  'packetsReceived',
+  'nackCount',
+  'retransmittedPacketsReceived',
+  'freezeCount',
+] as const;
+setInterval(async () => {
+  (await peer?.getStats())?.forEach((e) => {
+    if (e.type !== 'inbound-rtp') return;
+    received.push({ t: wall(), ...Object.fromEntries(RECEIVED_FIELDS.map((f) => [f, e[f]])) });
+  });
+}, 1_000);
+
 function watchFrames(video: HTMLVideoElement) {
   const canvas = document.createElement('canvas');
   canvas.width = 12;
@@ -209,7 +230,7 @@ const bench = {
     });
     return out;
   },
-  log: () => ({ dots, frames, sends, arrivals }),
+  log: () => ({ dots, frames, sends, arrivals, received }),
 };
 (window as unknown as { bench: typeof bench }).bench = bench;
 
