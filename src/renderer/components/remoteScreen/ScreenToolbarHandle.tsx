@@ -78,6 +78,8 @@ export interface ScreenQuickMenu {
 
 export interface ScreenToolbarHandleProps {
   insets: ScreenInsets;
+  /** 屏幕顶上这么高的一条不能放：Windows 的系统按钮在那里 */
+  topClear?: number;
   screen: { width: number; height: number };
   onShow: () => void;
   /** 通知要抬高多少才不盖住圆钮；离底部够远时为 0 */
@@ -89,6 +91,7 @@ export interface ScreenToolbarHandleProps {
 /** 工具栏收起后唯一留下的按钮，挡住画面时可以拖开 */
 export function ScreenToolbarHandle({
   insets,
+  topClear = 0,
   screen,
   onShow,
   onToastClearance,
@@ -113,7 +116,7 @@ export function ScreenToolbarHandle({
   const minLeft = insets.left + EDGE_GAP;
   const floor = screen.height - insets.bottom - SIZE;
   // 横屏开着键盘时画面很矮，宁可挡住顶部提示也不能掉到键盘下面
-  const minTop = Math.max(insets.top, Math.min(insets.top + TOP_GAP, floor));
+  const minTop = Math.max(insets.top, topClear, Math.min(insets.top + TOP_GAP, floor));
   const rangeX = Math.max(0, screen.width - insets.right - EDGE_GAP - SIZE - minLeft);
   const rangeY = Math.max(0, floor - EDGE_GAP - minTop);
   const top = minTop + position.y * rangeY;
@@ -211,7 +214,7 @@ export function ScreenToolbarHandle({
     ? `${t('Quick menu')} · ${t(TOUCH_MODES[quickMenu.mode].label)}`
     : t('Show toolbars');
 
-  const menuTop = insets.top + MENU_GAP;
+  const menuTop = Math.max(insets.top, topClear) + MENU_GAP;
   const menuRoom = Math.max(0, screen.height - insets.bottom - MENU_GAP - menuTop);
   // 一列放不下（横屏开着键盘）就排两列
   const twoColumns = menuRoom < MENU_HEIGHT;

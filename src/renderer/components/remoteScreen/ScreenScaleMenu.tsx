@@ -1,5 +1,6 @@
 import type { RemoteScreenScaleMode } from '@shared/computer/remoteScreen';
 import { Focus, Monitor, RotateCcw } from 'lucide-react';
+import type { CSSProperties } from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 
@@ -19,6 +20,7 @@ export interface ScreenScaleMenuProps {
   onTogglePortraitFocus: () => void;
   onToggleVirtualDisplay?: () => void;
   className?: string;
+  style?: CSSProperties;
 }
 
 const MIN_ZOOM = 1.0;
@@ -46,6 +48,7 @@ export function ScreenScaleMenu({
   onTogglePortraitFocus,
   onToggleVirtualDisplay,
   className,
+  style,
 }: ScreenScaleMenuProps) {
   const { t } = useI18n();
 
@@ -66,6 +69,7 @@ export function ScreenScaleMenu({
     <div
       data-enso="screen-scale-menu"
       onPointerDown={(ev) => ev.stopPropagation()}
+      style={style}
       className={cn(
         'w-64 rounded-xl border border-white/15 bg-neutral-950/95 p-3 text-white shadow-2xl backdrop-blur select-none',
         className

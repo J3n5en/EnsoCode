@@ -476,7 +476,8 @@ describe('RemoteScreenController', () => {
     expect(h.driver.requestWebRtcOffer).toHaveBeenLastCalledWith(
       started.sessionId,
       undefined,
-      false
+      false,
+      1
     );
     await h.controller.signal(3, {
       kind: 'request-offer',
@@ -486,7 +487,8 @@ describe('RemoteScreenController', () => {
     expect(h.driver.requestWebRtcOffer).toHaveBeenLastCalledWith(
       started.sessionId,
       undefined,
-      true
+      true,
+      2
     );
     cb?.onSignal({ kind: 'webrtc-offer', sessionId: started.sessionId, sdp: 'v=0-offer' });
     await h.controller.signal(3, { kind: 'answer', sessionId: started.sessionId, sdp: 'v=0-ans' });

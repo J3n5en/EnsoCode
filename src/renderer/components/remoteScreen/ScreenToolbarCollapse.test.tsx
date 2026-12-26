@@ -114,7 +114,10 @@ describe('collapsible remote screen toolbars', () => {
         return () => {};
       }),
     };
-    window.electronAPI = { remoteScreen: api } as unknown as Window['electronAPI'];
+    window.electronAPI = {
+      env: { platform: 'darwin' },
+      remoteScreen: api,
+    } as unknown as Window['electronAPI'];
     vi.spyOn(HTMLMediaElement.prototype, 'play').mockResolvedValue(undefined);
     // 440×956 的手机；展开时上栏 100、下栏 50
     vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(440);

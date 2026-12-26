@@ -70,6 +70,8 @@ export interface RemoteBridge {
   local?: Omit<RemoteBridgeFrame, 'close'>;
   /** 与 local 同时提供：所在电脑的平台（窗口外观随它） */
   localPlatform?: string;
+  /** 与 local 同时提供：节点层当前的页面缩放倍数；旧版本没有 */
+  zoomFactor?(): number;
   /**
    * 手机壳专属：手机到桌面的链路与浏览器推送。桌面远程节点层同样实现本接口，
    * 但那侧没有这条链路，因此这组方法与 RemoteApi 一致按可选处理。
@@ -99,6 +101,8 @@ export interface RemoteApi {
   openDevices?(): void;
   /** 跑在另一台桌面的原生窗口里（远程节点层）：所在电脑的平台；窗口按钮与节点切换器可用 */
   nativePlatform?: string;
+  /** 与 nativePlatform 同时提供：页面缩放倍数；所在电脑是旧版本时没有 */
+  zoomFactor?(): number;
   /** 旧壳没有这组方法：renderer 据此保留原来的节点切换器 */
   linkStatus?(): RemoteLinkStatus;
   onLinkStatus?(callback: (status: RemoteLinkStatus) => void): () => void;
