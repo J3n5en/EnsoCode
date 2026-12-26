@@ -101,10 +101,12 @@ function captureHtml(): string {
 </head><body>
 <video id="v" autoplay muted playsinline></video>
 <canvas id="c"></canvas>
+<canvas id="p"></canvas>
 <script>
 (() => {
   const video = document.getElementById('v');
   const canvas = document.getElementById('c');
+  const primeCanvas = document.getElementById('p');
   const ctx = canvas.getContext('2d', { alpha: false });
 
   let sessionId = null;
@@ -113,6 +115,20 @@ function captureHtml(): string {
   let pc = null;
   let attempt = 0;
   let videoSender = null;
+  /**
+   * 顶住首帧用：屏幕不动时采集源不出新帧，视频通道连上了也没有画面可发，
+   * 用户只能先看 JPEG，等到桌面下一次重绘（桌面时钟常常要一秒）才切过去。
+   */
+  let primeStream = null;
+  let primeTrack = null;
+  /** 顶帧不是一帧：按节拍重画，编码器什么时候就绪都能拿到帧 */
+  const PRIME_FPS = 10;
+  const PRIME_DRAW_MS = 50;
+  let primeLastAt = -Infinity;
+  /** 发送端上现在是不是顶帧轨道 */
+  let primeAttached = false;
+  /** 换上顶帧那一刻已经解码的帧数：它涨了才说明桌面真的变了 */
+  let primedFrames = 0;
   let disconnectTimer = null;
   let loopTimer = null;
   let pulseTimer = null;
@@ -180,10 +196,89 @@ function captureHtml(): string {
     return webrtcConnected && videoShown;
   }
 
+  /** 把眼下这幅画面做成一路持续出帧的轨道，顶上视频首帧 */
+  function primePicture() {
+    if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return false;
+    const width = video.videoWidth;
+    const height = video.videoHeight;
+    if (primeCanvas.width !== width || primeCanvas.height !== height) {
+      primeCanvas.width = width;
+      primeCanvas.height = height;
+    }
+    primeCanvas.getContext('2d', { alpha: false }).drawImage(video, 0, 0, width, height);
+    if (!primeTrack) {
+      try {
+        primeStream = primeCanvas.captureStream(PRIME_FPS);
+      } catch {
+        primeStream = null;
+      }
+      // 这条轨道不要设 contentHint='detail'：屏幕共享编码模式会把画布的首帧整帧丢掉
+      primeTrack = primeStream ? primeStream.getVideoTracks()[0] || null : null;
+    }
+    primeLastAt = -Infinity;
+    primedFrames = decodedFrames();
+    return Boolean(primeTrack);
+  }
+
+  /** 按节拍重画同一幅画面；对方看到视频之前一直补，屏幕不动也不会断粮 */
+  function keepPrimed(now) {
+    if (!primeAttached || !primeTrack || videoShown) return;
+    if (now - primeLastAt < PRIME_DRAW_MS) return;
+    if (!primeCanvas.width || !primeCanvas.height) return;
+    primeLastAt = now;
+    try {
+      primeCanvas
+        .getContext('2d', { alpha: false })
+        .drawImage(video, 0, 0, primeCanvas.width, primeCanvas.height);
+    } catch {}
+  }
+
+  /** 只丢引用，不停轨道：这一拍刚换回桌面，下一拍不能再把顶帧换回去 */
+  function dropPrime() {
+    primeTrack = null;
+    primeStream = null;
+    primeLastAt = -Infinity;
+    primeAttached = false;
+  }
+
+  function releasePrime() {
+    const track = primeTrack;
+    dropPrime();
+    if (track) {
+      try {
+        track.stop();
+      } catch {}
+    }
+  }
+
+  /** 播放质量里的总帧数；元素播放 MediaStream 时会重复呈现同一帧，只有真的解码新帧它才涨 */
+  function decodedFrames() {
+    const quality = video.getVideoPlaybackQuality ? video.getVideoPlaybackQuality() : null;
+    return quality && quality.totalVideoFrames ? quality.totalVideoFrames : 0;
+  }
+
+  /** 采集源真出了新帧：换回桌面轨道，画面从这一帧接着走 */
+  function swapToDesktop() {
+    if (!primeAttached || !primeTrack || !videoSender || !stream) return;
+    if (decodedFrames() <= primedFrames) return;
+    const track = stream.getVideoTracks()[0];
+    if (!track) return;
+    const primed = primeTrack;
+    dropPrime();
+    Promise.resolve(videoSender.replaceTrack(track))
+      .catch(() => undefined)
+      .then(() => {
+        try {
+          primed.stop();
+        } catch {}
+      });
+  }
+
   function closePeer(emitDowngrade, reason) {
     clearDisconnectTimer();
     clearTimeout(confirmTimer);
     videoShown = false;
+    releasePrime();
     const hadPeer = Boolean(pc);
     if (pc) {
       try { pc.onicecandidate = null; pc.oniceconnectionstatechange = null; pc.onconnectionstatechange = null; } catch {}
@@ -515,7 +610,11 @@ function captureHtml(): string {
     if (loopTimer) clearInterval(loopTimer);
     // 16ms 的下限会把画面卡在 62 帧，90 帧目标下让循环真正跑到 11ms
     const intervalMs = Math.max(8, Math.round(1000 / frameRate()));
-    loopTimer = setInterval(() => captureJpeg(false), intervalMs);
+    loopTimer = setInterval(() => {
+      swapToDesktop();
+      keepPrimed(performance.now());
+      captureJpeg(false);
+    }, intervalMs);
   }
 
   /**
@@ -736,7 +835,9 @@ function captureHtml(): string {
       };
       const peer = new RTCPeerConnection(config);
       pc = peer;
-      videoSender = peer.addTrack(track, stream);
+      const primed = primePicture();
+      primeAttached = primed;
+      videoSender = peer.addTrack(primed ? primeTrack : track, primed ? primeStream : stream);
       await applySenderParams();
 
       peer.onicecandidate = (ev) => {
