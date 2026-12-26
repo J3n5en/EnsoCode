@@ -1,6 +1,6 @@
-# PR-NNNN: Fitted window left black bars on the phone
+# PR-1045: Fitted window left black bars on the phone
 
-- **PR**: #NNNN
+- **PR**: #1045
 - **Date**: 2026-12-26
 - **Subsystem**: computer-use / remote screen
 
