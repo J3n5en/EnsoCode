@@ -47,7 +47,12 @@ vi.mock('@/components/chat/ChatView', async () => {
   const { useContext } = await import('react');
   const { ShellChromeContext } = await import('@/components/app/WindowChrome');
   return {
-    ChatView: () => <div data-test="chat-header">{useContext(ShellChromeContext)?.trailing}</div>,
+    ChatView: () => (
+      <>
+        <div data-test="chat-header">{useContext(ShellChromeContext)?.trailing}</div>
+        <div data-test="composer" contentEditable role="textbox" tabIndex={0} />
+      </>
+    ),
   };
 });
 vi.mock('@/components/oauth/OauthCredentialBootstrap', () => ({
@@ -60,7 +65,7 @@ vi.mock('@/components/sidepanel/SidePanel', () => ({ SidePanel: harness.none }))
 vi.mock('@/plugins/PluginNotices', () => ({ PluginNotices: harness.none }));
 vi.mock('@/plugins/PluginUiHost', () => ({ PluginUiHost: harness.none }));
 
-import { closeScreenLive } from '@/stores/remoteScreen';
+import { closeScreenLive, minimizeScreenLive, openScreenLive } from '@/stores/remoteScreen';
 import App from './App';
 
 const remoteBrowser: RemoteApi = {
@@ -170,5 +175,32 @@ describe('窄屏的远程控屏入口', () => {
     expect(toggles).toHaveLength(1);
     expect(find('[data-enso="title-bar"]').contains(toggles[0])).toBe(true);
     await expectOpensScreen(toggles[0]);
+  });
+});
+
+describe('控屏铺满时', () => {
+  // jsdom 不实现 inert 的焦点规则，按规范看自己和祖先有没有它
+  const composerReachable = () => find('[data-test="composer"]').closest('[inert]') === null;
+
+  it.each([
+    ['手机', 400],
+    ['平板', 1280],
+  ])('%s上，底下的聊天输入框不再接收焦点和长按', async (_name, width) => {
+    await renderApp(width);
+    expect(composerReachable()).toBe(true);
+    await act(async () => openScreenLive());
+    expect(composerReachable()).toBe(false);
+    expect(find('[data-test="screen-live"]').closest('[inert]')).toBeNull();
+  });
+
+  it('缩成小窗或关掉后，聊天输入框照常可用', async () => {
+    await renderApp(400);
+    await act(async () => openScreenLive());
+    await act(async () => minimizeScreenLive());
+    expect(composerReachable()).toBe(true);
+    await act(async () => openScreenLive());
+    expect(composerReachable()).toBe(false);
+    await act(async () => closeScreenLive());
+    expect(composerReachable()).toBe(true);
   });
 });

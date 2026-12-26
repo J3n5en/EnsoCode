@@ -131,6 +131,7 @@ import {
   useBotModeActive,
 } from '@/stores/bots/mode';
 import { useRemoteNodesStore } from '@/stores/remoteNodes';
+import { useRemoteScreenView } from '@/stores/remoteScreen';
 import { useSecretaryStore } from '@/stores/secretary';
 import { useSessionPeek } from '@/stores/sessionPeek';
 import { useSessionsStore } from '@/stores/sessions';
@@ -635,6 +636,8 @@ export default function App() {
     animating: viewMotion !== null,
   });
   useWorkspaceCovered(settingsMounted);
+  // 控屏铺满时底下的输入框还能拿到焦点，iOS 会在画面上弹出它的编辑菜单（粘贴、格式）
+  const screenCovers = useRemoteScreenView() === 'expanded';
   useEffect(() => {
     if (settingsOpen) setDrawerOpen(false);
   }, [settingsOpen]);
@@ -661,7 +664,7 @@ export default function App() {
     <div
       ref={settingsLayerRef}
       data-enso="settings-view"
-      inert={!settingsOpen}
+      inert={!settingsOpen || screenCovers}
       className={cn(
         'absolute inset-0 flex',
         isMobile && 'bg-background',
@@ -939,7 +942,7 @@ export default function App() {
         <div
           ref={workbenchRef}
           data-enso="workbench"
-          inert={workbenchHidden}
+          inert={workbenchHidden || screenCovers}
           className={cn(
             'flex min-h-0 min-w-0 flex-1',
             workbenchHidden && 'invisible',
