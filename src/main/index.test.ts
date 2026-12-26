@@ -396,6 +396,13 @@ describe('验收实例不碰系统钥匙串', () => {
     expect(mocks.switchesAtReady).toContainEqual(['use-mock-keychain']);
   });
 
+  it('控屏画面不按码率匀速排队发送，开关赶在 app ready 前设好', async () => {
+    mocks.isPackaged = true;
+    await import('./index');
+    const trials = mocks.switchesAtReady.find(([name]) => name === 'force-fieldtrials')?.[1];
+    expect(trials).toMatch(/(^|\/)WebRTC-ProbingScreenshareBwe\/2\.5,/);
+  });
+
   it('普通 dev 不追加 use-mock-keychain', async () => {
     await import('./index');
     await settle();

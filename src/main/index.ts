@@ -145,6 +145,12 @@ applyWindowsChromiumSwitches(app.commandLine);
 // 限制 Chromium 磁盘与 GPU shader 缓存上限，避免长期运行后缓存目录无限膨胀
 app.commandLine.appendSwitch('disk-cache-size', String(50 * 1024 * 1024));
 app.commandLine.appendSwitch('gpu-program-cache-size-kb', '16384');
+// WebRTC 发屏幕画面默认严格按码率匀速发送，光标一动帧就排长队，Wi-Fi 上能多等几百毫秒。
+// 只把第一项（发送速度是码率的几倍）从 1.0 提到 2.5，其余是默认值；总码率和画质不变
+app.commandLine.appendSwitch(
+  'force-fieldtrials',
+  'WebRTC-ProbingScreenshareBwe/2.5,2875,80,40,-60,3/'
+);
 
 // 验收实例 app ready 前就降为 accessory：不进 Dock、不会被激活成前台应用
 if (isVerifyLaunch() && process.platform === 'darwin') app.setActivationPolicy('accessory');
