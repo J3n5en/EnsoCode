@@ -58,6 +58,7 @@
       "!**/node_modules",
       "!**/out",
       "!**/dist",
+      "!native/**/target",
       "!**/.wrangler",
       "!**/.vite",
       "!**/*.min.js",

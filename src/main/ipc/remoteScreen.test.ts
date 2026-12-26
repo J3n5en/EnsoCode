@@ -42,6 +42,12 @@ vi.mock('electron', () => ({
 
 vi.mock('../services/computer/remoteScreen', () => ({ remoteScreenHost: host }));
 vi.mock('../services/computer/screenLock', () => ({ watchScreenLock: vi.fn() }));
+const lockService = vi.hoisted(() => ({
+  lockServiceClient: { keepConnected: vi.fn() },
+  lockServiceStatus: vi.fn(async () => 'missing' as const),
+  changeLockService: vi.fn(async () => ({ ok: true as const })),
+}));
+vi.mock('../services/computer/winLock', () => lockService);
 vi.mock('../services/renderers', () => ({ isMainRenderer: () => true }));
 vi.mock('../services/remoteRenderer/senders', () => ({
   remoteSenderById: (id: number) => (id === 77 ? { id } : undefined),
@@ -112,6 +118,26 @@ describe('remote screen phone link', () => {
     expect(await ask('s')).toEqual({ editable: true });
     expect(host.tappedInput).toHaveBeenLastCalledWith(7, 's');
     expect(await ask(undefined)).toEqual({ editable: false });
+  });
+
+  it('only someone sitting at the computer can install or remove the lock screen service', async () => {
+    const change = (senderId: number, on: unknown) =>
+      handlers.get(IPC_CHANNELS.REMOTE_SCREEN_LOCK_SERVICE_CHANGE)?.(
+        { sender: new Sender(senderId) },
+        on
+      );
+    const status = (senderId: number) =>
+      handlers.get(IPC_CHANNELS.REMOTE_SCREEN_LOCK_SERVICE_STATUS)?.({
+        sender: new Sender(senderId),
+      });
+    expect(await change(77, true)).toEqual({ ok: false, reason: 'failed' });
+    expect(await change(42, 'yes')).toEqual({ ok: false, reason: 'failed' });
+    expect(await status(77)).toBe('unsupported');
+    expect(lockService.changeLockService).not.toHaveBeenCalled();
+    expect(lockService.lockServiceStatus).not.toHaveBeenCalled();
+    expect(await change(42, false)).toEqual({ ok: true });
+    expect(lockService.changeLockService).toHaveBeenCalledWith(false);
+    expect(await status(42)).toBe('missing');
   });
 
   it('only accepts lock screen keys from a paired remote viewer, never from the local desktop or a broken command', async () => {

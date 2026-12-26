@@ -49,6 +49,13 @@ export class LockInputLimiter {
     this.save();
   }
 
+  /** Windows 上由锁屏服务计数并落盘，这里照抄它的结果给手机看 */
+  adopt({ attemptsRemaining, retryAfterMs = 0 }: LockInputAllowance): void {
+    this.count.attempts = REMOTE_SCREEN_LOCK_INPUT_MAX_ATTEMPTS - attemptsRemaining;
+    this.count.cooldownUntil = retryAfterMs > 0 ? this.now() + retryAfterMs : 0;
+    this.save();
+  }
+
   /** 只在电脑真正解锁时调用 */
   reset(): void {
     if (this.count.attempts === 0 && this.count.cooldownUntil === 0) return;

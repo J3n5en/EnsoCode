@@ -31,6 +31,7 @@ import {
 } from './remoteScreenWindowFit';
 import type { VirtualDisplayManager } from './virtualDisplayManager';
 import { virtualDisplayQuitDrainStep } from './virtualDisplayQuitDrain';
+import type { LockKeyResult } from './winLock/client';
 
 // 关窗等操作会跑 osascript；测试绝不能真的去动本机窗口
 const execFile = vi.hoisted(() =>
@@ -2646,7 +2647,7 @@ describe('lock screen picture while the computer is locked', () => {
             height: number;
             ts: number;
           }) => void;
-          onUnavailable: () => void;
+          onUnavailable: (needsReinstall?: boolean) => void;
         }
       | undefined;
     let seq = 0;
@@ -2665,8 +2666,8 @@ describe('lock screen picture while the computer is locked', () => {
         seq += 1;
         handlers?.onFrame({ seq, data, width, height, ts: 1 });
       },
-      fail() {
-        handlers?.onUnavailable();
+      fail(needsReinstall?: boolean) {
+        handlers?.onUnavailable(needsReinstall);
       },
       started: () => handlers !== undefined,
     };
@@ -2789,6 +2790,76 @@ describe('lock screen picture while the computer is locked', () => {
     expect(unsupported.previewFrames()).toEqual([]);
     expect(unsupported.previewEvents()).toEqual([]);
     expect(unsupported.lockEvents().at(-1)).toMatchObject({ locked: true });
+  });
+
+  describe('tells the phone what to set up on the computer', () => {
+    const windows = { lockViewSetup: () => 'turn-on-approve' as const };
+
+    it.each(['turn-on', 'turn-on-approve'] as const)(
+      'switch off: %s, whether the phone was there before the lock or comes later',
+      async (setup) => {
+        for (const lockedFirst of [false, true]) {
+          const h = await lockedConnection({
+            lockView: false,
+            overrides: { lockViewSetup: () => setup },
+          });
+          if (lockedFirst) h.lock(true);
+          const sessionId = await h.start();
+          if (!lockedFirst) h.lock(true);
+          expect(h.lockEvents()).toEqual([{ kind: 'screen-lock', sessionId, locked: true, setup }]);
+          h.lock(false);
+          await later(0);
+          expect(h.lockEvents().at(-1)).toEqual({ kind: 'screen-lock', sessionId, locked: false });
+        }
+      }
+    );
+
+    it('says to reinstall only when the component needs it, not when a picture just fails', async () => {
+      const h = await lockedConnection({ overrides: windows });
+      const sessionId = await h.start();
+      h.lock(true);
+      expect(h.lockEvents()).toEqual([{ kind: 'screen-lock', sessionId, locked: true }]);
+      h.preview.fail(true);
+      expect(h.lockEvents().at(-1)).toEqual({
+        kind: 'screen-lock',
+        sessionId,
+        locked: true,
+        setup: 'reinstall',
+      });
+
+      const flaky = await lockedConnection({ overrides: windows });
+      await flaky.start();
+      flaky.lock(true);
+      flaky.preview.fail();
+      expect(flaky.lockEvents()).toHaveLength(1);
+      expect(flaky.lockEvents()[0]).not.toHaveProperty('setup');
+    });
+
+    it('says nothing on computers that cannot show the lock screen', async () => {
+      const linux = await lockedConnection({ lockView: false, withPreview: false });
+      await linux.start();
+      linux.lock(true);
+      // 没带组件的 Windows 版：设置里没有开关，也没有「重新安装」
+      const bare = await lockedConnection({ overrides: { lockViewSetup: () => undefined } });
+      await bare.start();
+      bare.lock(true);
+      bare.preview.fail(true);
+      for (const h of [linux, bare]) {
+        expect(h.lockEvents()).toHaveLength(1);
+        expect(h.lockEvents()[0]).not.toHaveProperty('setup');
+      }
+    });
+
+    it('follows the switch while the computer stays locked', async () => {
+      const h = await lockedConnection({ overrides: windows });
+      await h.start();
+      h.lock(true);
+      h.preview.frame('LOCKFRAME-1');
+      h.setLockView(false);
+      expect(h.lockEvents().at(-1)).toMatchObject({ locked: true, setup: 'turn-on-approve' });
+      h.setLockView(true);
+      expect(h.lockEvents().at(-1)).not.toHaveProperty('setup');
+    });
   });
 
   it('starts the lock picture for a phone that connects while the computer is already locked', async () => {
@@ -2951,6 +3022,76 @@ describe('lock screen password input', () => {
       lockInputEvents: () => h.events.filter((event) => event.kind === 'screen-lock-input'),
     };
   }
+
+  describe('with the Windows lock screen service', () => {
+    const enter = { kind: 'key', key: 'Enter' } as const;
+    const a = { kind: 'text', text: 'a' } as const;
+    function windows(answer: () => LockKeyResult | Promise<LockKeyResult>) {
+      const pressLockKey = vi.fn(async () => answer());
+      return { ...makeLockHarness({ pressLockKey }), pressLockKey };
+    }
+
+    it('keys go only to the service, never through the backend the AI tools use', async () => {
+      const h = windows(() => ({ sent: true, allowance: { attemptsRemaining: 2 } }));
+      await h.start();
+      h.lock();
+      expect(await h.input(a)).toEqual({ ok: true, attemptsRemaining: 2 });
+      expect(await h.input(enter)).toEqual({ ok: true, attemptsRemaining: 2 });
+      expect(h.pressLockKey).toHaveBeenCalledTimes(2);
+      expect(h.backend.typeText).not.toHaveBeenCalled();
+      expect(h.backend.keyChord).not.toHaveBeenCalled();
+    });
+
+    it('the phone sees the count the service keeps, until the computer unlocks', async () => {
+      const h = windows(() => ({
+        sent: false,
+        allowance: { attemptsRemaining: 0, retryAfterMs: 120_000 },
+      }));
+      await h.start();
+      h.lock();
+      expect(await h.input(a)).toMatchObject({
+        ok: false,
+        code: 'lock-input-limited',
+        attemptsRemaining: 0,
+        retryAfterMs: 120_000,
+      });
+      // 冷却中不再去问服务
+      expect(await h.input(enter)).toMatchObject({ code: 'lock-input-limited' });
+      expect(h.pressLockKey).toHaveBeenCalledTimes(1);
+      h.unlock();
+      h.lock();
+      await h.input(enter);
+      expect(h.pressLockKey).toHaveBeenCalledTimes(2);
+    });
+
+    it('an answer that arrives after the unlock does not bring the old count back', async () => {
+      let answer: (result: LockKeyResult) => void = () => {};
+      const h = windows(
+        () =>
+          new Promise<LockKeyResult>((resolve) => {
+            answer = resolve;
+          })
+      );
+      await h.start();
+      h.lock();
+      const pressed = h.input(enter);
+      await vi.waitFor(() => expect(h.pressLockKey).toHaveBeenCalled());
+      h.unlock();
+      answer({ sent: true, allowance: { attemptsRemaining: 0, retryAfterMs: 300_000 } });
+      expect(await pressed).toEqual({ ok: true, attemptsRemaining: 3 });
+    });
+
+    it('reports a dropped key instead of pretending it arrived', async () => {
+      const h = windows(() => ({ sent: false }));
+      await h.start();
+      h.lock();
+      expect(await h.input(a)).toMatchObject({
+        ok: false,
+        code: 'lock-input-dropped',
+        attemptsRemaining: 3,
+      });
+    });
+  });
 
   it('passes every key on as pressed, without asking what has the focus', async () => {
     const h = makeLockHarness();

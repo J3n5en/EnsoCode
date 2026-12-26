@@ -19,6 +19,7 @@ import { createVirtualDisplayManager, type VirtualDisplayManager } from './virtu
 import { loadMacosVirtualDisplayNative } from './virtualDisplayNative';
 import { placeWindow } from './windowMover';
 import { findCapturerWindowSource } from './windowSource';
+import { hasLockService, lockServiceClient } from './winLock';
 
 export {
   RemoteScreenController,
@@ -124,6 +125,8 @@ function createHostVirtualDisplayManager(): VirtualDisplayManager | undefined {
   });
 }
 
+const lockService = lockServiceClient;
+
 export const remoteScreenHost = new RemoteScreenController({
   isEnabled: readRemoteScreenEnabled,
   getBackend: () => computerHost.getBackend(),
@@ -154,8 +157,15 @@ export const remoteScreenHost = new RemoteScreenController({
   lockInputLedgerPath: () =>
     join(app.getPath('userData'), 'computer', 'remote-screen-lock-input.json'),
   ...(process.platform === 'darwin'
+    ? { createLockPreview: createElectronLockPreview, lockViewSetup: () => 'turn-on' as const }
+    : {}),
+  ...(lockService
     ? {
-        createLockPreview: createElectronLockPreview,
+        createLockPreview: () => lockService.createPreview(),
+        lockViewSetup: () => (hasLockService() ? ('turn-on-approve' as const) : undefined),
+        pressLockKey: (command, stillLocked) => lockService.press(command, stillLocked),
       }
     : {}),
 });
+
+if (readRemoteScreenLockViewEnabled()) lockService?.keepConnected(true);

@@ -1468,6 +1468,12 @@ export const IPC_PRODUCT_COVERAGE = {
   REMOTE_SCREEN_LOCK_INPUT: excluded(
     'Remote screen single-key password input during a locked screen preview.'
   ),
+  REMOTE_SCREEN_LOCK_SERVICE_STATUS: excluded(
+    'Windows lock screen component state for the local settings page.'
+  ),
+  REMOTE_SCREEN_LOCK_SERVICE_CHANGE: excluded(
+    'Installs or removes the Windows lock screen component behind a UAC prompt; local user only.'
+  ),
   REMOTE_SCREEN_SIGNAL: excluded('Remote screen WebRTC signaling channel.'),
   REMOTE_SCREEN_FRAME: excluded('Remote screen ephemeral JPEG frame delivery.'),
   REMOTE_SCREEN_EVENT: excluded('Remote screen session status and WebRTC signaling push.'),

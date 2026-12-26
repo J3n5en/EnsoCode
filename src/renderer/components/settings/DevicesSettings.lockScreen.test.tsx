@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { LockServiceChangeResult, LockServiceStatus } from '@shared/computer/remoteScreen';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -15,6 +16,8 @@ const store = vi.hoisted(() => ({
   },
 }));
 
+const toast = vi.hoisted(() => vi.fn());
+vi.mock('@/components/ui/toast', () => ({ addToast: toast }));
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, string | number>) => translate('zh', key, params),
@@ -44,10 +47,18 @@ const pairStatus = {
   secureStorage: true,
 };
 
+const lockService = {
+  lockServiceStatus: vi.fn(async (): Promise<LockServiceStatus> => 'unsupported'),
+  changeLockService: vi.fn(
+    async (_on: boolean): Promise<LockServiceChangeResult> => ({ ok: true })
+  ),
+};
+
 async function mount(options: { platform?: string; remote?: boolean } = {}) {
   window.electronAPI = {
     env: { platform: options.platform ?? 'darwin' },
     ...(options.remote ? { remote: {} } : {}),
+    remoteScreen: lockService,
     pair: { status: async () => pairStatus, onStatusChanged: () => () => {} },
     computer: {
       capabilities: async () => ({
@@ -82,6 +93,7 @@ const isDisabled = (el: HTMLElement | null) =>
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.clearAllMocks();
+  lockService.lockServiceStatus.mockResolvedValue('unsupported');
   store.state.remoteScreenEnabled = true;
   store.state.remoteScreenLockView = false;
   store.state.remoteScreenLockInput = false;
@@ -125,11 +137,82 @@ describe('设置 → 设备：锁屏画面与锁屏输入开关', () => {
 
   it.each([
     ['phone and other remote screens', { platform: 'darwin', remote: true }],
-    ['Windows', { platform: 'win32' }],
+    ['a Windows build without the component', { platform: 'win32' }],
     ['Linux', { platform: 'linux' }],
   ])('does not offer either switch on %s', async (_name, options) => {
     await mount(options);
     expect(row('phone.remote-screen-lock-view')).toBeNull();
     expect(row('phone.remote-screen-lock-input')).toBeNull();
+  });
+
+  describe('Windows', () => {
+    const windows = async (status: LockServiceStatus) => {
+      lockService.lockServiceStatus.mockResolvedValue(status);
+      await mount({ platform: 'win32' });
+      return switchOf('phone.remote-screen-lock-view');
+    };
+    const button = (text: string) =>
+      [...document.querySelectorAll('button')].find((b) => b.textContent === text);
+
+    it('turns the switch only after Windows has installed or removed the service', async () => {
+      let finish: (result: LockServiceChangeResult) => void = () => {};
+      lockService.changeLockService.mockImplementation(
+        () =>
+          new Promise((resolve) => {
+            finish = resolve;
+          })
+      );
+      const view = await windows('missing');
+      expect(row('phone.remote-screen-lock-view')?.textContent).toContain(
+        '安装一个小的 Windows 服务'
+      );
+      expect(button('重新安装')).toBeUndefined();
+      await act(async () => view?.click());
+      expect(lockService.changeLockService).toHaveBeenLastCalledWith(true);
+      expect(store.state.setRemoteScreenLockView).not.toHaveBeenCalled();
+      expect(isDisabled(view)).toBe(true);
+      await act(async () => finish({ ok: true }));
+      expect(store.state.setRemoteScreenLockView).toHaveBeenLastCalledWith(true);
+      expect(toast).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['cancelled', '没有得到管理员授权'],
+      ['blocked', 'Windows 拦下了锁屏组件'],
+      ['tampered', '对不上'],
+      ['failed', '没有装卸成功'],
+    ] as const)('keeps the switch where it was when the change is %s', async (reason, text) => {
+      lockService.changeLockService.mockResolvedValue({ ok: false, reason });
+      store.state.remoteScreenLockView = true;
+      const view = await windows('ready');
+      await act(async () => view?.click());
+      expect(lockService.changeLockService).toHaveBeenLastCalledWith(false);
+      expect(store.state.setRemoteScreenLockView).not.toHaveBeenCalled();
+      expect(toast.mock.calls[0][0].title).toContain(text);
+    });
+
+    it.each([
+      ['missing', '没有在运行'],
+      ['outdated', '需要更新锁屏组件'],
+      ['refused', '另一个 Windows 用户'],
+      ['busy', '另一个程序'],
+      ['untrusted', '没有发送任何按键'],
+    ] as const)('explains a %s service and offers to install it again', async (status, text) => {
+      store.state.remoteScreenLockView = true;
+      lockService.changeLockService.mockResolvedValue({ ok: true });
+      await windows(status);
+      expect(document.body.textContent).toContain(text);
+      await act(async () => button('重新安装')?.click());
+      expect(lockService.changeLockService).toHaveBeenLastCalledWith(true);
+    });
+
+    it('can still be removed after remote screen control was turned off', async () => {
+      store.state.remoteScreenEnabled = false;
+      expect(isDisabled(await windows('missing'))).toBe(true);
+      await act(async () => root.unmount());
+      root = createRoot(document.getElementById('root') as HTMLElement);
+      store.state.remoteScreenLockView = true;
+      expect(isDisabled(await windows('ready'))).toBe(false);
+    });
   });
 });
