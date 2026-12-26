@@ -115,6 +115,7 @@ import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
+import { type CursorDotLook, createScreenCursorDot } from './screenCursorDot';
 import { connectFailureText, inputFailureText, isLinkFailure } from './screenFailure';
 import { createInputRejectionNotice } from './screenInputNotice';
 import { type CursorPoint, createScreenMoveSender } from './screenMoveSender';
@@ -359,6 +360,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [fittedWindowId, setFittedWindowId] = useState<string | null>(null);
   const cursorRef = useRef<CursorPoint>({ fx: 0.5, fy: 0.5 });
   const cursorDotRef = useRef<HTMLDivElement | null>(null);
+  const [cursorLook, setCursorLook] = useState<CursorDotLook>('hidden');
+  const [cursorDot] = useState(() => createScreenCursorDot(setCursorLook));
   const [keyboardOpen, setKeyboardOpen] = useState(false);
   const [keyboardMode, setKeyboardMode] = useState<ScreenKeyboardMode>(() =>
     readScreenPref('keyboard') === 'computer' ? 'computer' : 'ime'
@@ -781,7 +784,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     followRafRef.current = null;
   }, []);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 换触控方式、收成小窗时停下
-  useEffect(() => stopFollowing, [minimized, stopFollowing, trackpadMode]);
+  useEffect(
+    () => () => {
+      stopFollowing();
+      cursorDot.reset();
+    },
+    [cursorDot, minimized, stopFollowing, trackpadMode]
+  );
 
   /** 按着的手指、没发完的滚动都作废，不能带到回来之后或下一个会话里 */
   const moveCursorRef = useRef<(point: CursorPoint) => void>(() => {});
@@ -802,9 +811,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     if (inertiaRafRef.current !== null) cancelAnimationFrame(inertiaRafRef.current);
     inertiaRafRef.current = null;
     stopFollowing();
+    cursorDot.reset();
     touchGestureRef.current.cancel();
     setLongPressDragReady(false);
-  }, [moveSender, stopFollowing]);
+  }, [cursorDot, moveSender, stopFollowing]);
 
   /** 放下当前会话，返回它的 id；之后到的旧回调、旧画面都对不上号 */
   const dropSession = useCallback((): string | null => {
@@ -2584,6 +2594,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         staleFingersRef.current.add(ev.pointerId);
         return;
       }
+      if (trackpadMode) cursorDot.touch(ev.clientX, ev.clientY);
       const stoppedInertia = inertiaRafRef.current !== null;
       stopInertiaLoop();
       if (ev.button === 2) {
@@ -2710,6 +2721,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       beginPair,
       clearPointerState,
       consumeModifiers,
+      cursorDot,
       dispatchGestureEmissions,
       isPictureOverflowing,
       mapPointer,
@@ -2730,13 +2742,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const handleStagePointerMove = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
       moveFinger(ev.pointerId, ev.clientX, ev.clientY);
+      if (trackpadMode && twoFingerRef.current) cursorDot.busy();
       const cur = pointerDownRef.current;
       if (!cur || cur.pointerId !== ev.pointerId) return;
       const sample = { x: ev.clientX, y: ev.clientY, at: performance.now() };
       if (cur.heldMoves) cur.heldMoves.push(sample);
       else applySinglePointerMove(cur, sample);
+      if (trackpadMode) cursorDot.move(sample.x, sample.y);
     },
-    [applySinglePointerMove, moveFinger]
+    [applySinglePointerMove, cursorDot, moveFinger, trackpadMode]
   );
 
   const handleStagePointerUp = useCallback(
@@ -3494,7 +3508,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             <div
               ref={cursorDotRef}
               data-enso="screen-virtual-cursor"
-              className="pointer-events-none absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-sky-500/80 shadow"
+              data-look={cursorLook}
+              className={cn(
+                'pointer-events-none absolute h-4 w-4 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-sky-500/80 shadow motion-reduce:transition-none',
+                // 出现不等过渡，只有淡出和放大缩回是慢慢变的
+                cursorLook === 'hidden'
+                  ? 'opacity-0 transition-opacity duration-500'
+                  : 'transition-[scale] duration-200 ease-out',
+                cursorLook === 'big' && 'scale-175 motion-reduce:scale-100'
+              )}
             />
           )}
 

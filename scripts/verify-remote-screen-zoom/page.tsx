@@ -1310,11 +1310,76 @@ async function follow() {
 
   await tapOn('screen-toolbars-hide');
   await sleep(700);
-  for (let i = 0; i < 2; i++) await glide(20, 20, 25);
-  check('工具条收起后光标看得见', inView() || boundsOk(stage(), media()), `画面区 ${fmt(stage())}`);
+  await glide(-20, -14, 25);
+  for (let i = 0; i < 2; i++) await glide(20, 0, 25);
+  check('工具条收起后光标看得见', inView(), `画面区 ${fmt(stage())}`);
   check('收起后发出的位置也对', sentOff() <= 1, `偏差 ${sentOff().toFixed(2)}px`);
   await sleep(400);
   await shot('5-collapsed');
+}
+
+/** 触控板的蓝色圆点：刚上手和来回晃动时出现，其余时候只看画面里的真光标 */
+async function dot() {
+  const seen = () => {
+    const el = q<HTMLElement>('screen-virtual-cursor') as HTMLElement;
+    const style = getComputedStyle(el);
+    return {
+      opacity: Number(style.opacity),
+      size: box(el).w,
+      transition: style.transitionProperty,
+    };
+  };
+  const say = () => JSON.stringify(seen());
+  const s = stage();
+  const from = { id: 1, x: s.l + s.w * 0.35, y: s.t + s.h / 2 };
+  const slide = (steps: number, x: (i: number) => number): TouchStep[] =>
+    Array.from({ length: steps }, (_, i) => ({
+      type: 'touchMove',
+      wait: 16,
+      touchPoints: [{ ...from, x: from.x + x(i + 1) }],
+    }));
+  const down: TouchStep = { type: 'touchStart', touchPoints: [from] };
+  const up: TouchStep = { type: 'touchEnd', touchPoints: [], wait: 16 };
+  /** 每趟 70px、80ms 地来回晃，停手那一刻看一眼。截图时触摸坐标会被缩小，不能边晃边截 */
+  const shake = async (peek: () => Promise<void>) => {
+    const wave = slide(42, (i) => 70 * (1 - Math.abs(((i / 5) % 2) - 1)));
+    await touchSteps([down, ...wave]);
+    await peek();
+    await touch('touchEnd', []);
+  };
+
+  await setInputMode('触控板');
+  const normal = seen().size;
+  check('还没碰时没有圆点', seen().opacity === 0, say());
+  await touchSteps([down, ...slide(12, (i) => i * 4)]);
+  check('一碰就出现，平常大小', seen().opacity === 1 && near(seen().size, normal), say());
+  await sleep(250);
+  await shot('1-appear');
+  await touchSteps(slide(110, (i) => 48 + (i % 2)));
+  await sleep(900);
+  check('两秒后淡出，手指还按着', seen().opacity === 0, say());
+  await touch('touchEnd', []);
+  await shot('2-faded');
+  await touchSteps([down, ...slide(8, (i) => i * 15), up]);
+  await sleep(60);
+  check('接着快速单向滑不出现', seen().opacity === 0, say());
+  await shake(async () => {
+    check('来回晃时出现并放大', seen().opacity === 1 && near(seen().size, normal * 1.75), say());
+    await shot('3-shake');
+  });
+  await sleep(600);
+  check('停下后缩回', seen().opacity === 1 && near(seen().size, normal), say());
+  await sleep(1200);
+  check('再淡出', seen().opacity === 0, say());
+  await fetch('/__calm', { method: 'POST', body: 'on' });
+  await shake(async () =>
+    check(
+      '减弱动态效果时只出现，不放大也没有过渡',
+      seen().opacity === 1 && near(seen().size, normal) && seen().transition === 'none',
+      say()
+    )
+  );
+  await fetch('/__calm', { method: 'POST', body: 'off' });
 }
 
 async function suite() {
@@ -1322,6 +1387,7 @@ async function suite() {
   await settleSource();
   if (params.has('touch') && only === 'slim') return slim();
   if (params.has('touch') && only === 'follow') return follow();
+  if (params.has('touch') && only === 'dot') return dot();
   if (params.has('touch') && only === 'guide') return guide();
   if (params.has('touch') && (!only || only === 'gestures')) await gestures();
   for (const id of ['display:1', 'window:7'] as const) {

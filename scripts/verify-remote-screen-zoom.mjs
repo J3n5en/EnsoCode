@@ -3,9 +3,9 @@
 //   node scripts/verify-remote-screen-zoom.mjs                      Chromium 竖屏+横屏，WebRTC+JPEG
 //   node scripts/verify-remote-screen-zoom.mjs --simulator=<udid>   已启动的 iOS 模拟器 Safari（当前朝向）
 //   node scripts/verify-remote-screen-zoom.mjs --serve              只起页面，加 ?watch 可手动操作并打印测量值
-// 可选：--transport=webrtc|jpeg  --only=display:1/fit|gestures|guide|slim|follow  --tag=before  --max-seconds=180
-//   gestures、guide、slim、follow 用 CDP 发真实触摸，只在 Chromium 里跑；截图在 /tmp/touch-guide-<朝向>-<名>.png
-//   、/tmp/slim-toolbar-<朝向>-<名>.png 和 /tmp/follow-cursor-<朝向>-<名>.png
+// 可选：--transport=webrtc|jpeg  --only=display:1/fit|gestures|guide|slim|follow|dot  --tag=before  --max-seconds=180
+//   gestures、guide、slim、follow、dot 用 CDP 发真实触摸，只在 Chromium 里跑；截图在 /tmp/touch-guide-<朝向>-<名>.png
+//   、/tmp/slim-toolbar-<朝向>-<名>.png 和 /tmp/follow-cursor-[dot-]<朝向>-<名>.png
 // 截图：/tmp/rs-zoom-<tag>-<引擎>-<朝向>-<传输>-3x-{display,window}.png。有失败项时退出码 1。
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -32,12 +32,13 @@ const WORK = mkdtempSync(path.join(REPO, 'node_modules/.cache/verify-remote-scre
 let browser = null;
 let takeShot = async () => {};
 let touch = null;
+let reduceMotion = async () => {};
 let onReport = () => {};
 let progress = '';
 
 process.on('exit', () => {
   browser?.kill('SIGKILL');
-  rmSync(WORK, { recursive: true, force: true });
+  rmSync(WORK, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(1));
 const MAX_SECONDS = Number(arg('max-seconds'));
@@ -74,6 +75,7 @@ const hostApi = {
       const text = await body(req);
       if (url.pathname === '/__shot') await takeShot(url.searchParams.get('name'));
       if (url.pathname === '/__touch') await touch(JSON.parse(text));
+      if (url.pathname === '/__calm') await reduceMotion(text === 'on');
       if (url.pathname === '/__log') console.log(text);
       if (url.pathname === '/__progress') progress = text;
       if (url.pathname === '/__report') onReport(JSON.parse(text));
@@ -215,6 +217,10 @@ if (SERVE) {
   } else {
     const send = await startChromium();
     await send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    reduceMotion = (on) =>
+      send('Emulation.setEmulatedMedia', {
+        features: [{ name: 'prefers-reduced-motion', value: on ? 'reduce' : '' }],
+      });
     // 页面的往返会拖慢节奏，一串触摸在这边按时间发完
     touch = async (steps) => {
       const acks = [];
@@ -243,8 +249,8 @@ if (SERVE) {
               ? `/tmp/touch-guide-${orientation}-${name}.png`
               : ONLY === 'slim'
                 ? `/tmp/slim-toolbar-${arg('tag') ? `${TAG}-` : ''}${orientation}-${name}.png`
-                : ONLY === 'follow'
-                  ? `/tmp/follow-cursor-${orientation}-${name}.png`
+                : ONLY === 'follow' || ONLY === 'dot'
+                  ? `/tmp/follow-cursor-${ONLY === 'dot' ? 'dot-' : ''}${orientation}-${name}.png`
                   : `/tmp/rs-zoom-${TAG}-${label}-${name}.png`;
           writeFileSync(file, Buffer.from(data, 'base64'));
           console.log(`截图 ${file}`);
