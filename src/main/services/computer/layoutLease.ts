@@ -1,3 +1,6 @@
+/** 已投递的按键多久后算被目标 app 处理完：按处理那一刻的输入源解释 */
+export const KEYS_CONSUMED_MS = 150;
+
 /** 输入源原语；current/english 返回的引用由 release 归还 */
 export interface LayoutDeps<S> {
   current(): S | null;
@@ -16,6 +19,8 @@ export class EnglishLayoutLease<S> {
   private users = 0;
   private original: S | null = null;
   private switching: Promise<void> | undefined;
+  private restoring: Promise<void> | undefined;
+  private restoredSettle: Promise<void> | undefined;
 
   constructor(
     private readonly deps: LayoutDeps<S>,
@@ -55,13 +60,25 @@ export class EnglishLayoutLease<S> {
     if (this.users === 0) return;
     this.users -= 1;
     if (this.users > 0 || this.original === null) return;
+    this.restoring = this.restore();
+    await this.restoring;
+  }
+
+  /** 正在切回的原输入源已在目标 app 里生效；没在切就立即返回 */
+  async restored(): Promise<void> {
+    await this.restoring;
+    await this.restoredSettle;
+  }
+
+  private async restore(): Promise<void> {
     // 等目标 app 消费完已投递的按键；期间若有新使用者进来，就留给它结束时恢复
-    await this.deps.sleep(150);
+    await this.deps.sleep(KEYS_CONSUMED_MS);
     if (this.users > 0 || this.original === null) return;
     const original = this.original;
     this.original = null;
     try {
       this.deps.select(original);
+      this.restoredSettle = this.deps.sleep(this.settleMs);
     } finally {
       this.deps.release(original);
     }

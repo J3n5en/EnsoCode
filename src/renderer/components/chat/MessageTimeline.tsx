@@ -3,7 +3,7 @@ import {
   matchGoogleAiUltraMonthlyQuotaError,
 } from '@shared/providers/googleAiUltra';
 import { withoutQuoteBlocks } from '@shared/quoteBlock';
-import { ArrowDown, ChevronsDown, ChevronsUp, LoaderCircle } from 'lucide-react';
+import { ArrowDown, LoaderCircle } from 'lucide-react';
 import type { CSSProperties, KeyboardEvent, ReactNode, Ref } from 'react';
 import {
   Component,
@@ -50,8 +50,12 @@ import { EnsoMark } from './EnsoMark';
 import { diffFoldMotion, EMPTY_FOLD_MOTION } from './foldMotion';
 import { generationElapsedOrigin } from './generationElapsed';
 import { ChatSearchHighlightContext } from './highlightQuery';
-import { ImageViewBulkContext } from './ImageViewBulkMenu';
-import { imageViewBulkState, imageViewCollapseTargets } from './imageViewCollapse';
+import { ImageViewBulkButton, ImageViewBulkContext } from './ImageViewBulkMenu';
+import {
+  imageViewBulkState,
+  imageViewCollapseTargets,
+  imageViewGroupEnds,
+} from './imageViewCollapse';
 import { NavRail } from './NavRail';
 import { QuoteSelectionButton } from './QuoteSelectionButton';
 import {
@@ -430,13 +434,20 @@ export function MessageTimeline({
     },
     [conversationId, imageViewTargets]
   );
-  // 手机上浮动按钮会挡正文，改由占位条和标题行的长按菜单提供
+  // 手机由占位条和标题行的长按菜单提供，宽屏由每组图片下面的按钮提供
   const imageBulkActions = useMemo(
     () =>
       isMobile && conversationId
         ? { canExpand, canCollapse, setAllCollapsed: setAllImagesCollapsed }
         : null,
     [isMobile, conversationId, canExpand, canCollapse, setAllImagesCollapsed]
+  );
+  const imageGroupEnds = useMemo(
+    () =>
+      isMobile || !conversationId
+        ? null
+        : imageViewGroupEnds(folded, imageDefaultCollapsed, toolRowOverrides),
+    [isMobile, conversationId, folded, imageDefaultCollapsed, toolRowOverrides]
   );
   // 探后折叠组动效：渲染期读上一帧 DOM 量折前跨度（提交后旧行已卸载）
   const foldMotionRef = useRef({
@@ -999,6 +1010,15 @@ export function MessageTimeline({
     if (isCompactRow(item)) return nextCompact ? 'pb-1' : 'pb-2';
     return item.kind === 'text' && nextCompact ? 'pb-1' : 'pb-4';
   };
+  const scrollRowBottomTo = (index: number, bottom: number) => {
+    const scroller = scrollerRef.current;
+    if (!scroller) return;
+    virtuosoRef.current?.scrollToIndex({
+      index: virtuosoScrollIndex(firstItemIndex, index),
+      align: 'end',
+      offset: scroller.getBoundingClientRect().top + scroller.clientHeight - bottom,
+    });
+  };
   const renderRow = (item: TimelineItem, index: number) => {
     const prev = folded[index - 1];
     const replyHead =
@@ -1010,6 +1030,7 @@ export function MessageTimeline({
     const revealAt = child && foldMotionRef.current.reveal.get(child.group);
     const revealing = child && revealAt !== undefined && now - revealAt < FOLD_MOTION_MS;
     const endOfTurn = turnSpans.ends.get(item.key);
+    const imagesCollapsed = imageGroupEnds?.get(item.key);
     return (
       <div
         key={item.key}
@@ -1052,6 +1073,13 @@ export function MessageTimeline({
                 onToggleTurn={setTurnCollapsed}
               />
             </ImageViewBulkContext.Provider>
+            {imagesCollapsed !== undefined && (
+              <ImageViewBulkButton
+                collapsed={imagesCollapsed}
+                setAllCollapsed={setAllImagesCollapsed}
+                restoreRow={(bottom) => scrollRowBottomTo(index, bottom)}
+              />
+            )}
           </HoldTimelinePositionContext.Provider>
         </RowErrorBoundary>
         {endOfTurn && (
@@ -1129,21 +1157,6 @@ export function MessageTimeline({
           >
             <NavRail items={navItems} activeKey={activeNavKey} onJump={jumpTo} />
             {quotable && <QuoteSelectionButton containerRef={rootRef} />}
-            {!isMobile && conversationId && imageViewTargets.length > 0 && (
-              <button
-                type="button"
-                data-enso="image-view-toggle-all"
-                onClick={() => setAllImagesCollapsed(canCollapse)}
-                className="absolute top-3 right-3 z-10 inline-flex h-7 items-center gap-1 rounded-full border bg-card px-2.5 text-xs text-muted-foreground shadow-float transition-colors hover:text-foreground"
-              >
-                {canCollapse ? (
-                  <ChevronsUp className="h-3 w-3" />
-                ) : (
-                  <ChevronsDown className="h-3 w-3" />
-                )}
-                {t(canCollapse ? 'Collapse all images' : 'Expand all images')}
-              </button>
-            )}
             {items.length === 0 && !busy ? (
               <EmptyReveal className="flex h-full flex-col items-center justify-center gap-2 overflow-y-auto px-4 text-center">
                 <span className="t-stagger-line t-stagger-line--1 mb-3">

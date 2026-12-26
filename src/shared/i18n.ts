@@ -1678,8 +1678,6 @@ export const zhTranslations: Record<string, string> = {
   'Thought process': '思考过程',
   'Collapse thinking': '收起思考过程',
   'Collapse all thinking': '收起全部思考过程',
-  'Collapse all images': '全部收起',
-  'Expand all images': '全部展开',
   'Show image': '查看图片',
   'Show all images': '展开全部图片',
   'Hide all images': '收起全部图片',
@@ -1731,6 +1729,8 @@ export const zhTranslations: Record<string, string> = {
   'Fit to original size': '适应初始大小',
   'View fullscreen': '全屏查看',
   'Exit fullscreen': '退出全屏',
+  'Enter fullscreen': '进入全屏',
+  "The browser didn't go fullscreen. Please tap again": '浏览器没有进入全屏，请再点一次',
   'Save image': '保存图片',
   'Export SVG': '导出 SVG',
   'Export PNG': '导出 PNG',
@@ -5741,6 +5741,11 @@ export const zhTranslations: Record<string, string> = {
     '单指滑动，黑边上也行；没放大时双指滑也行',
   'Slide two fingers before enlarging, or drag the strip on the right':
     '没放大时双指一起滑动，或拖右侧滚动条',
+  'Slide two fingers before enlarging': '没放大时双指一起滑动',
+  'Scroll strip on the right': '右侧滚动条',
+  'When off, one finger still scrolls': '关掉后仍可单指滑动滚动',
+  'When off, shrink an enlarged picture back before scrolling':
+    '关掉后，画面放大时要先缩回才能滚动',
   'Hold for half a second, then keep sliding once the hint appears':
     '按住约半秒，出现提示后别松手，接着滑',
   'Slide one finger. The computer follows once you lift': '单指直接滑，松手后电脑才执行',

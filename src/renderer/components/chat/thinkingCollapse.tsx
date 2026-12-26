@@ -85,10 +85,12 @@ export function captureThinkingCollapseAnchor(
  * 补偿必须和每次高度变化落在同一帧，否则中间态会被画出来。rAF 跑在布局之前、天然落后一帧，
  * 所以另挂 ResizeObserver（布局之后、paint 之前回调）在同帧补一次，rAF 只作兜底。
  * 用户一动（滚轮 / 触摸）就交还控制权。
+ * relocate：上方一次长高很多时被点的行会被虚拟化短暂收走再重建，按它找回新节点继续校准。
  */
 export function settleThinkingCollapseAnchor(
   anchor: ThinkingCollapseAnchor,
-  head: HTMLElement
+  head: HTMLElement,
+  relocate?: () => HTMLElement | null
 ): void {
   const { scroller } = anchor;
   const deadline = Date.now() + SETTLE_MS;
@@ -107,14 +109,16 @@ export function settleThinkingCollapseAnchor(
   /** 落一次值；返回「还要不要继续跟」 */
   const apply = (): boolean => {
     if (finished) return false;
-    // 被点的行可能已经被虚拟化收走：行头没了就无从校准，收手交回给 Virtuoso
-    if (!head.isConnected || Date.now() > deadline) {
+    const current = head.isConnected ? head : (relocate?.() ?? null);
+    // 被点的行可能已经被虚拟化收走：行头没了又找不回来就无从校准，收手交回给 Virtuoso
+    if ((!current && !relocate) || Date.now() > deadline) {
       stop();
       return false;
     }
+    if (!current) return true;
     const target = thinkingCollapseScrollTop({
       offset: anchor.offset,
-      currentOffset: head.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+      currentOffset: current.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
       pinned: anchor.pinned,
       scrollTop: scroller.scrollTop,
       scrollHeight: scroller.scrollHeight,

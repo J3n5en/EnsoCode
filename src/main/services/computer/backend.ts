@@ -16,6 +16,8 @@ export interface PointerOptions {
   delivery?: 'background' | 'foreground';
   /** Skip post-typing AX verification sleep for interactive human input (default true). */
   verify?: boolean;
+  /** 人在键盘上打的：按真实按键交给电脑当前的输入法；当前布局打不出的字符仍按文字发 */
+  keepInputMethod?: boolean;
   /** 只许落在锁屏界面：投递那一刻不满足、或系统已解锁就抛错，不发出 */
   onlyWhileLocked?: () => boolean;
 }

@@ -180,6 +180,38 @@ describe('settleThinkingCollapseAnchor', () => {
     expect(headOffset).toBe(200);
     expect(writes).toEqual([400]);
   });
+
+  it('被点的行被虚拟化收走又重建：找到新节点后仍放回原位', async () => {
+    const { window } = parseHTML(
+      '<html><body><div data-virtuoso-scroller><div id="row"><button>head</button></div></div></body></html>'
+    );
+    vi.stubGlobal('window', window);
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => frames.push(cb));
+    const runFrames = () => {
+      for (const run of frames.splice(0)) run(0);
+    };
+    const scroller = window.document.querySelector('[data-virtuoso-scroller]') as HTMLElement;
+    const row = window.document.querySelector('#row') as HTMLElement;
+    Object.assign(scroller, { scrollTop: 1000, scrollHeight: 4000, clientHeight: 600 });
+    scroller.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+    const head = row.querySelector('button') as HTMLElement;
+    head.remove();
+    settleThinkingCollapseAnchor({ scroller, offset: 200, pinned: false }, head, () =>
+      row.querySelector('button')
+    );
+    await vi.waitFor(() => expect(frames).not.toHaveLength(0));
+    runFrames();
+    expect(scroller.scrollTop).toBe(1000);
+
+    const rebuilt = window.document.createElement('button') as unknown as HTMLElement;
+    rebuilt.getBoundingClientRect = () => ({ top: 2000 - scroller.scrollTop }) as DOMRect;
+    row.append(rebuilt);
+    await vi.waitFor(() => {
+      runFrames();
+      expect(rebuilt.getBoundingClientRect().top).toBe(200);
+    });
+  });
 });
 
 describe('ThinkingToggleStore', () => {

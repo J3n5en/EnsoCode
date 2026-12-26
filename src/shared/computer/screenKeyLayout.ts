@@ -1,4 +1,4 @@
-import type { RemoteScreenModifier } from './remoteScreen';
+import type { RemoteScreenInputCommand, RemoteScreenModifier } from './remoteScreen';
 
 /** 手机上「电脑键盘」的一格；units 是占宽，同一布局里每行总宽相等 */
 export type ScreenKeyCap =
@@ -75,6 +75,18 @@ const SHIFTED: Readonly<Record<string, string>> = {
   '.': '>',
   '/': '?',
 };
+
+/** 这条命令是在键盘上打出哪个字符；组合键、功能键和整段文字返回 null */
+export function typedCharacter(command: RemoteScreenInputCommand): string | null {
+  if (command.kind === 'text') return command.typed ? command.text : null;
+  if (command.kind !== 'key' || command.modifiers?.some((item) => item !== 'shift')) return null;
+  const key = command.key.toLowerCase();
+  const shift = Boolean(command.modifiers?.length);
+  if (key === 'space') return shift ? null : ' ';
+  if (/^[a-z]$/.test(key)) return shift ? key.toUpperCase() : key;
+  if (!SHIFTED[key]) return null;
+  return shift ? SHIFTED[key] : key;
+}
 
 const LABELS: Readonly<Record<string, string>> = {
   Escape: 'Esc',

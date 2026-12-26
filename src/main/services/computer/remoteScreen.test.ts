@@ -436,7 +436,49 @@ describe('RemoteScreenController', () => {
       },
       { method: 'scroll', args: ['101', 600, 500, 0, -120, { delivery: 'foreground' }] },
       { method: 'typeText', args: ['101', 'hello', { delivery: 'foreground', verify: false }] },
-      { method: 'keyChord', args: ['101', ['cmd', 'shift', 'c'], { delivery: 'foreground' }] },
+      {
+        method: 'keyChord',
+        args: ['101', ['cmd', 'shift', 'c'], { delivery: 'foreground', keepInputMethod: true }],
+      },
+    ]);
+  });
+
+  it('hands typed characters to the computer input method in order, and pasted text around it', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    const sent = (
+      [
+        { kind: 'text', text: 'n', typed: true },
+        { kind: 'text', text: '!', typed: true },
+        { kind: 'text', text: ' ', typed: true },
+        // 电脑键盘：按键帽算出字符，布局不同也不会打错
+        { kind: 'key', key: 'i' },
+        { kind: 'key', key: 'n', modifiers: ['shift'] },
+        { kind: 'key', key: '1', modifiers: ['shift'] },
+        { kind: 'key', key: 'space' },
+        { kind: 'key', key: 'space', modifiers: ['shift'] },
+        { kind: 'key', key: 'Backspace' },
+        { kind: 'text', text: 'the' },
+        { kind: 'text', text: '你好' },
+      ] satisfies RemoteScreenInputCommand[]
+    ).map((command) => h.controller.input(1, started.sessionId, command));
+    expect((await Promise.all(sent)).every((result) => result.ok)).toBe(true);
+    const text = { delivery: 'foreground', verify: false };
+    const typed = { ...text, keepInputMethod: true };
+    const key = { delivery: 'foreground', keepInputMethod: true };
+    expect(h.calls.map(({ method, args }) => [method, args[1], args[2]])).toEqual([
+      ['typeText', 'n', typed],
+      ['typeText', '!', typed],
+      ['typeText', ' ', typed],
+      ['typeText', 'i', typed],
+      ['typeText', 'N', typed],
+      ['typeText', '!', typed],
+      ['typeText', ' ', typed],
+      ['keyChord', ['shift', 'space'], key],
+      ['keyChord', ['Backspace'], key],
+      ['typeText', 'the', text],
+      ['typeText', '你好', text],
     ]);
   });
 
