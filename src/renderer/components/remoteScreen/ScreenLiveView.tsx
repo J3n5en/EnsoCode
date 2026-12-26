@@ -165,6 +165,8 @@ const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:193
 const LONG_PRESS_MS = 450;
 const DOUBLE_TAP_MS = 280;
 const DRAG_THRESHOLD_PX = 10;
+/** 触控板模式下手指划 1 像素，光标在手机画面上走几像素 */
+const TRACKPAD_GAIN = 1.4;
 /** 放大时两指很少同时落下；这段时间里先不把单指移动发给电脑，等等看有没有第二根手指 */
 const SECOND_FINGER_WAIT_MS = 100;
 const SCROLL_THROTTLE_MS = 45;
@@ -2248,10 +2250,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
       if (trackpadMode) {
         const rect = stageRef.current?.getBoundingClientRect();
-        const w = Math.max(1, rect?.width ?? 320);
-        const h = Math.max(1, rect?.height ?? 240);
-        const dx = ((x - cur.lastX) / w) * 1.4;
-        const dy = ((y - cur.lastY) / h) * 1.4;
+        // 按画面在手机上的实际大小换算：横竖一样快，放大后也不会更快
+        const picture = computeStageRenderedRect(
+          Math.max(1, rect?.width ?? 320),
+          Math.max(1, rect?.height ?? 240),
+          contentDims.width,
+          contentDims.height,
+          transformRef.current
+        );
+        const dx = ((x - cur.lastX) * TRACKPAD_GAIN) / Math.max(1, picture.width);
+        const dy = ((y - cur.lastY) * TRACKPAD_GAIN) / Math.max(1, picture.height);
         cur.lastX = x;
         cur.lastY = y;
         const next = {

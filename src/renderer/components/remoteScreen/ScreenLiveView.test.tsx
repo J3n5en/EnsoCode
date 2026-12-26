@@ -1072,6 +1072,28 @@ describe('ScreenLiveView', () => {
       expect(picture()).toEqual(before);
     });
 
+    it('moves the trackpad cursor equally fast in both directions and at any zoom', async () => {
+      const { finger, wait, spreadTo4x } = await mountGestures('trackpad');
+      const cursor = () => {
+        const { left, top } = (find('screen-virtual-cursor') as HTMLElement).style;
+        return [Number.parseFloat(left), Number.parseFloat(top)];
+      };
+      const travel = (dx: number, dy: number) => {
+        const [x, y] = cursor();
+        finger('down', 1, 200, 400);
+        finger('move', 1, 200 + dx, 400 + dy);
+        finger('up', 1, 200 + dx, 400 + dy);
+        wait(500);
+        const [toX, toY] = cursor();
+        return [Math.round(toX - x), Math.round(toY - y)];
+      };
+      expect(travel(50, 0)).toEqual([70, 0]);
+      expect(travel(0, 50)).toEqual([0, 70]);
+      spreadTo4x();
+      expect(travel(50, 0)).toEqual([70, 0]);
+      expect(travel(0, 50)).toEqual([0, 70]);
+    });
+
     it('drags between the points under the finger on an enlarged picture', async () => {
       const { mock, spreadTo4x, swipe } = await mountGestures('classic drag');
       spreadTo4x();
