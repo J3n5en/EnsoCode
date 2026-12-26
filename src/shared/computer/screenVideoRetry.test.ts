@@ -48,11 +48,15 @@ describe('screen video retry', () => {
     expect(retry.due(now)).toBe(true);
   });
 
-  it('tries again right after the running attempt when the network changed under it', () => {
+  it('does not wait for the running attempt to time out when the network changed under it', () => {
     retry.started(0);
     retry.trigger(1_000);
-    retry.ended(8_000);
-    expect(retry.due(8_000)).toBe(true);
+    expect(retry.due(2_000)).toBe(false);
+    expect(retry.due(3_000)).toBe(true);
+    retry.ended(3_000);
+    expect(retry.due(3_000)).toBe(true);
+    retry.started(3_000);
+    expect(retry.due(10_000)).toBe(false);
   });
 
   it('holds a bounded pace on a network that keeps flapping', () => {
@@ -62,7 +66,7 @@ describe('screen video retry', () => {
     for (const from of tries) {
       expect(tries.filter((at) => at >= from && at < from + 600).length).toBeLessThanOrEqual(12);
     }
-    expect(tries[1] - tries[0]).toBeGreaterThanOrEqual(5);
+    expect(tries[1] - tries[0]).toBeGreaterThanOrEqual(3);
   });
 
   it('keeps backing off when the video comes up and drops again at once', () => {

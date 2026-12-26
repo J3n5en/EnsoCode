@@ -9,6 +9,7 @@ export interface ScreenVideoRetry {
   ended(now: number): void;
   /** 网络变了、回到前台、用户点刷新：之前的失败不再作数 */
   trigger(now: number): void;
+  /** 该开始一次新尝试了；网络在尝试途中变过时，旧的那次还没结束也算 */
   due(now: number): boolean;
 }
 
@@ -17,7 +18,7 @@ const RETRY_DELAYS_MS = [2_000, 10_000, 30_000, 60_000, 120_000, 300_000] as con
 /** 视频至少稳住这么久才算恢复，否则刚连上就断会一直按最短间隔重试 */
 const STABLE_VIDEO_MS = 60_000;
 /** 网络来回抖时，相邻两次尝试至少隔这么久 */
-const MIN_GAP_MS = 5_000;
+const MIN_GAP_MS = 3_000;
 const BUDGET_WINDOW_MS = 600_000;
 const BUDGET_ATTEMPTS = 12;
 
@@ -70,7 +71,14 @@ export function createScreenVideoRetry(): ScreenVideoRetry {
       else if (state.kind === 'waiting') state = soon(now);
     },
     due(now) {
-      if (state.kind !== 'waiting' || state.at === null || now < state.at) return false;
+      // 途中换了网，旧地址上的尝试多半连不上，不等它超时
+      const at =
+        state.kind === 'waiting'
+          ? state.at
+          : state.kind === 'trying' && state.retrigger
+            ? (starts.at(-1) ?? now) + MIN_GAP_MS
+            : null;
+      if (at === null || now < at) return false;
       return starts.filter((at) => now - at < BUDGET_WINDOW_MS).length < BUDGET_ATTEMPTS;
     },
   };

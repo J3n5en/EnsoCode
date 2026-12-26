@@ -250,6 +250,20 @@ describe('remote screen recovery', () => {
       expect(sent('request-offer')).toHaveLength(1);
     });
 
+    it('starts afresh when the network changes in the middle of an attempt', async () => {
+      await droppedToPictures();
+      await wait(3_000);
+      const stuck = await offer();
+      act(() => void window.dispatchEvent(new Event('online')));
+      await wait(4_000);
+      expect(stuck.closed).toBe(true);
+      expect(sent('request-offer')).toHaveLength(2);
+      phone.event({ kind: 'webrtc-downgrade', sessionId: 's1', reason: 'network-changed' });
+      await playVideo();
+      expect(mode()).toBe('webrtc');
+      expect(sent('request-offer')).toHaveLength(2);
+    });
+
     it('slows down too when the video keeps coming up and then freezes', async () => {
       await phone.enter();
       let hostFrames = 0;

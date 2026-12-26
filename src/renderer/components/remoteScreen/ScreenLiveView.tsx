@@ -768,8 +768,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const retryVideoIfDue = useCallback(() => {
     const sid = sessionIdRef.current;
     if (!sid || !isWatching() || linkDownRef.current) return;
-    if (videoRetryRef.current.due(Date.now())) requestWebRtcUpgrade(sid);
-  }, [isWatching, requestWebRtcUpgrade]);
+    // 还在等 offer：这次尝试没碰过旧网络，再要一次反而会收到两份
+    if (connectTimerRef.current && !pcRef.current) return;
+    if (!videoRetryRef.current.due(Date.now())) return;
+    if (pcRef.current) teardownPeer(true, 'network-changed');
+    requestWebRtcUpgrade(sid);
+  }, [isWatching, requestWebRtcUpgrade, teardownPeer]);
 
   const retryVideoSoon = useCallback(() => {
     videoRetryRef.current.trigger(Date.now());
