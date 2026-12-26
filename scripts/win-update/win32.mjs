@@ -112,6 +112,7 @@ function windowString(hwnd, read) {
 }
 
 const GetDlgCtrlID = user32.func('int __stdcall GetDlgCtrlID(intptr_t hwnd)');
+const GetWindowLongW = user32.func('int __stdcall GetWindowLongW(intptr_t hwnd, int index)');
 const GetWindowLongPtrW = user32.func(
   'intptr_t __stdcall GetWindowLongPtrW(intptr_t hwnd, int index)'
 );
@@ -129,6 +130,18 @@ export function describeWindows(pid) {
           style: Number(GetWindowLongPtrW(item, -16)).toString(16),
         };
     }
+    const children = [];
+    for (let child = GetWindow(hwnd, 5); child; child = GetWindow(child, 2)) {
+      children.push({
+        hwnd: Number(child).toString(16),
+        id: GetDlgCtrlID(child),
+        class: windowString(child, GetClassNameW),
+        text: windowString(child, GetWindowTextW),
+        visible: IsWindowVisible(child),
+        enabled: IsWindowEnabled(child),
+        style: Number(GetWindowLongW(child, -16)).toString(16),
+      });
+    }
     return {
       hwnd: Number(hwnd).toString(16),
       title: windowString(hwnd, GetWindowTextW),
@@ -136,6 +149,7 @@ export function describeWindows(pid) {
       enabled: IsWindowEnabled(hwnd),
       style: Number(GetWindowLongPtrW(hwnd, -16)).toString(16),
       buttons,
+      children,
     };
   });
 }

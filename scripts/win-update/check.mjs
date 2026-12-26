@@ -304,7 +304,12 @@ async function cancelLockedUpdate(installer) {
       const cancel = await until('retry/cancel dialog', () =>
         dialogButton(child.pid, BUTTON.cancel)
       );
+      console.log('before cancel', JSON.stringify(describeWindows(child.pid)));
       cancel();
+      for (const ms of [500, 1500, 4000]) {
+        await sleep(ms);
+        console.log(`after cancel ${ms}ms`, JSON.stringify(describeWindows(child.pid)));
+      }
       const ok = await until('failure dialog', () => dialogButton(child.pid, BUTTON.ok), 30_000);
       ok();
       return 2;
