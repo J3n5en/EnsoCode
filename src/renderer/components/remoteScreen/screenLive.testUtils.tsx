@@ -148,19 +148,7 @@ export function createScreenHarness() {
     get,
     leave,
     event: (event: RemoteScreenEvent) => act(() => emitEvent(event)),
-    frame: (sessionId: string, seq: number) =>
-      act(() =>
-        emitFrame({
-          sessionId,
-          seq,
-          sourceId: 'display:1',
-          mimeType: 'image/jpeg',
-          data: 'AAAA',
-          width: 1600,
-          height: 900,
-          ts: 0,
-        })
-      ),
+    frame: (frame: RemoteScreenFrame) => act(() => emitFrame(frame)),
     /** 从手机壳里打开，手机和电脑之间走这条线路；进入控屏前调用 */
     openInShell(transport: 'relay' | 'direct') {
       let status = { state: 'online', transport: transport as string };

@@ -163,7 +163,16 @@ describe('remote screen over the relay', () => {
 
   it('shows a first picture that arrives before the computer has answered', async () => {
     phone.api.start.mockImplementationOnce(async (): Promise<RemoteScreenStartResult> => {
-      phone.frame('s1', 1);
+      phone.frame({
+        sessionId: 's1',
+        seq: 1,
+        sourceId: 'display:1',
+        mimeType: 'image/jpeg',
+        data: 'AAAA',
+        width: 1600,
+        height: 900,
+        ts: 0,
+      });
       return { ok: true, sessionId: 's1', sourceId: 'display:1', width: 1600, height: 900 };
     });
     await phone.enter();
