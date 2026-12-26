@@ -116,6 +116,8 @@ export interface DesktopBackend {
   axFocused(): Promise<AxTreeNode | null>;
   /** 供打字三态校验探测目标当前焦点元素（不推进外部 ref 代，不改变焦点） */
   axFocusedForTarget?(target: string): Promise<AxTreeNode | null>;
+  /** 刚点的这一点是不是落进了能打字的地方；仅 macOS 提供 */
+  inputAt?(point: { x: number; y: number }): Promise<boolean>;
   axNode(ref: string): Promise<AxTreeNode>;
   axAttributes(ref: string): Promise<Array<[string, string]>>;
   axChildren(ref: string): Promise<AxTreeNode[]>;

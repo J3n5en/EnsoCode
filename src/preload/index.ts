@@ -38,6 +38,7 @@ import type {
   RemoteScreenStartResult,
   RemoteScreenStreamOptions,
   RemoteScreenSwitchResult,
+  RemoteScreenTappedInput,
   RemoteScreenUpdateOptionsResult,
   RemoteScreenVirtualDisplayEnsureOptions,
   RemoteScreenVirtualDisplayEnsureResult,
@@ -2713,6 +2714,8 @@ const electronAPI = {
       command: RemoteScreenInputCommand
     ): Promise<RemoteScreenInputResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_INPUT, sessionId, command),
+    tappedInput: (sessionId: string): Promise<RemoteScreenTappedInput> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_TAPPED_INPUT, sessionId),
     signal: (signal: RemoteScreenSignalToHost): Promise<RemoteScreenSimpleResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, signal),
     onFrame: (callback: (frame: RemoteScreenFrame) => void): (() => void) => {

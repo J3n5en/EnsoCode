@@ -915,6 +915,7 @@ export const IPC_CHANNELS = {
   REMOTE_SCREEN_VIRTUAL_DISPLAY_MOVE_WINDOW: 'remote-screen:virtual-display-move-window',
   REMOTE_SCREEN_ACK: 'remote-screen:ack',
   REMOTE_SCREEN_INPUT: 'remote-screen:input',
+  REMOTE_SCREEN_TAPPED_INPUT: 'remote-screen:tapped-input',
   REMOTE_SCREEN_SIGNAL: 'remote-screen:signal',
   /** Main → 远端/渲染层：JPEG 实时帧（ephemeral，不进断线保留队列） */
   REMOTE_SCREEN_FRAME: 'remote-screen:frame',

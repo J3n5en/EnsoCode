@@ -26,6 +26,7 @@ import {
   type RemoteScreenStopReason,
   type RemoteScreenStreamOptions,
   type RemoteScreenSwitchResult,
+  type RemoteScreenTappedInput,
   type RemoteScreenUpdateOptionsResult,
   type RemoteScreenVirtualDisplayEnsureOptions,
   type RemoteScreenVirtualDisplayEnsureResult,
@@ -78,6 +79,7 @@ const LOCK_NOTICE_GRACE_MS = 1_000;
 const RESUME_WAITS_MS = [0, 500, 1_500, 3_000, 5_000] as const;
 /** 可能由锁屏造成的结束原因；采集页崩溃等其它原因与锁屏无关 */
 const TRACK_ENDED_REASONS: ReadonlySet<string> = new Set(['source-ended', 'track-ended']);
+const TAPPED_INPUT_TIMEOUT_MS = 800;
 
 export interface RemoteScreenSink {
   sendFrame(frame: RemoteScreenFrame): void;
@@ -149,6 +151,10 @@ interface ActiveSession {
   /** 这次尝试里还在等系统解析的候选 */
   mdnsPending: Set<Promise<void>>;
   inputTail: Promise<void>;
+  /** 手机刚点的那一下；之后又做了别的就清掉，焦点再变也不算它的 */
+  tap: { point: { x: number; y: number } } | null;
+  /** 还没回来的焦点查询：应用卡住时不再叠加新的 */
+  tapQuery: { tap: ActiveSession['tap']; result: Promise<boolean> } | null;
   /** 同一原因连续被拒只记一次日志 */
   lastInputError?: string;
   /** 切源与调画质都会重开采集流，必须逐个执行，否则后完成的会把旧源换回来 */
@@ -377,6 +383,8 @@ export class RemoteScreenController {
       capture: { kind: mediaSourceId && !this.screenLocked ? 'opening' : 'locked' },
       mdnsPending: new Set(),
       inputTail: Promise.resolve(),
+      tap: null,
+      tapQuery: null,
       captureTail: Promise.resolve(),
       idleTimer: undefined,
     };
@@ -1222,6 +1230,7 @@ export class RemoteScreenController {
         outcome = { ok: false, code: 'disabled', error: 'Remote screen control is disabled.' };
         return;
       }
+      session.tap = null;
       try {
         await this.dispatchInput(session, command);
         session.lastInputError = undefined;
@@ -1239,6 +1248,35 @@ export class RemoteScreenController {
     session.inputTail = run.catch(() => undefined);
     await run;
     return outcome;
+  }
+
+  /** 手机刚点的那一下是不是落进了能打字的地方。查不出一律答「不是」，也不记日志 */
+  async tappedInput(viewerId: number, sessionId: string): Promise<RemoteScreenTappedInput> {
+    const session = this.active;
+    const mine = session?.viewerId === viewerId && session.sessionId === sessionId;
+    const watching = mine && this.deps.isEnabled() && session.capture.kind === 'running';
+    const tap = watching ? session.tap : null;
+    if (!session || !tap) return { editable: false };
+    if (!session.tapQuery) {
+      const query = {
+        tap,
+        result: Promise.resolve(this.deps.getBackend().inputAt?.(tap.point) ?? false)
+          .catch(() => false)
+          .finally(() => {
+            if (session.tapQuery === query) session.tapQuery = null;
+          }),
+      };
+      session.tapQuery = query;
+    }
+    const { tapQuery } = session;
+    if (tapQuery.tap !== tap) return { editable: false };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tooLate = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), TAPPED_INPUT_TIMEOUT_MS);
+    });
+    const editable = await Promise.race([tapQuery.result, tooLate]);
+    clearTimeout(timer);
+    return { editable: editable && this.active === session && session.tap === tap };
   }
 
   private async inputFailureCode(error: unknown): Promise<RemoteScreenInputErrorCode | undefined> {
@@ -1345,6 +1383,7 @@ export class RemoteScreenController {
             count: 1,
             modifiers: command.modifiers,
           });
+          session.tap = { point: pt };
           return;
         }
         case 'doubleTap': {
@@ -1356,6 +1395,7 @@ export class RemoteScreenController {
             count: 2,
             modifiers: command.modifiers,
           });
+          session.tap = { point: pt };
           return;
         }
         case 'rightClick': {
@@ -1584,6 +1624,7 @@ export class RemoteScreenController {
     this.screenLocked = locked;
     const session = this.active;
     if (!session) return;
+    session.tap = null;
     if (locked) this.pauseCapture(session);
     else if (session.capture.kind === 'locked') this.resumeCapture(session);
   }

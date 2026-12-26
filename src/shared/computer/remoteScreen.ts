@@ -281,6 +281,11 @@ export type RemoteScreenInputResult =
   | { ok: true }
   | { ok: false; error: string; code?: RemoteScreenInputErrorCode };
 
+/** 手机点完问一句。只有是不是，不带内容、标题和应用名 */
+export interface RemoteScreenTappedInput {
+  editable: boolean;
+}
+
 export interface RemoteScreenVirtualDisplayEnsureOptions {
   viewportWidth: number;
   viewportHeight: number;

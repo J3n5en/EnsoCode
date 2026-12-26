@@ -5571,6 +5571,7 @@ export const zhTranslations: Record<string, string> = {
   'Show toolbars': '展开工具栏',
   'Show toolbars (drag to move)': '展开工具栏（可拖动）',
   'Quick menu': '快捷菜单',
+  'Open keyboard': '打开键盘',
   'Tap for the menu, hold for the keyboard, drag to move': '轻点打开菜单，长按打开键盘，拖动可移动',
   'More controls': '更多控制',
   Keyboard: '键盘',

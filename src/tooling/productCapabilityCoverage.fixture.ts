@@ -1451,6 +1451,7 @@ export const IPC_PRODUCT_COVERAGE = {
     'Remote screen move target window onto dedicated virtual display.'
   ),
   REMOTE_SCREEN_ACK: excluded('Remote screen JPEG frame flow-control acknowledgement.'),
+  REMOTE_SCREEN_TAPPED_INPUT: excluded('Remote screen yes/no check for the open-keyboard hint.'),
   REMOTE_SCREEN_INPUT: excluded('Remote screen normalized pointer and keyboard control.'),
   REMOTE_SCREEN_SIGNAL: excluded('Remote screen WebRTC signaling channel.'),
   REMOTE_SCREEN_FRAME: excluded('Remote screen ephemeral JPEG frame delivery.'),
