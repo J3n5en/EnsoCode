@@ -271,11 +271,19 @@ const paramString = (params: unknown, key: string): string => {
   return value;
 };
 
+const noTabError = (op?: BrowserOp): Error =>
+  new Error(
+    op === 'cdp'
+      ? 'browser_cdp does not create a tab. Call browser_navigate with an http:// or https:// URL first, then wait for dom-ready before calling browser_cdp.'
+      : 'No browser tab is open. Call browser_navigate first.'
+  );
+
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** 会改页面或改 ref 标记的动作：成员第一次做就占用该标签 */
 const CLAIMING_OPS = new Set<BrowserOp>([
   'navigate',
+  'reload',
   'snapshot',
   'click',
   'type',
@@ -1839,7 +1847,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       ) {
         await this.wakeTab(currentId, sessionId);
       }
-      return this.run(sessionId, op, params, () => this.mustTab(sessionId));
+      return this.run(sessionId, op, params, () => this.mustTab(sessionId, op));
     }
     if (this.tabClaims.takeClosed(actor.sessionId)) throw new Error(BROWSER_TAB_CLOSED_NOTICE);
     if (op === 'tabs')
@@ -1871,7 +1879,7 @@ export class BrowserHost implements BrowserLiveHostAdapter {
       ? undefined
       : ((pointed ? this.tabs.get(pointed) : undefined) ?? this.tabFor(sessionId));
     if (!tab && op === 'navigate') tab = this.createTab(sessionId);
-    if (!tab) throw new Error('No browser tab is open. Call browser_navigate first.');
+    if (!tab) throw noTabError(op);
     const target = tab;
     let notice = false;
     if (CLAIMING_OPS.has(op)) {
@@ -1939,6 +1947,8 @@ export class BrowserHost implements BrowserLiveHostAdapter {
           isRecord(params) && params.newTab === true,
           navigateTab
         );
+      case 'reload':
+        return this.reloadTab(mustTab(), isRecord(params) && params.ignoreCache === true);
       case 'snapshot':
         return this.snapshot(mustTab());
       case 'click':
@@ -2143,6 +2153,30 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     return this.pageInfo(contents);
   }
 
+  private async reloadTab(tab: Tab, ignoreCache: boolean): Promise<PageInfo> {
+    const contents = tab.view.webContents;
+    if (contents.isDestroyed()) {
+      throw new Error('Browser tab is closed. Call browser_navigate first.');
+    }
+    const url = contents.getURL();
+    if (!this.canNavigate(tab, url)) {
+      throw new Error(
+        `Cannot reload ${url || 'the current page'}. Navigate to an http:// or https:// URL first with browser_navigate.`
+      );
+    }
+    tab.lastSnapshot = undefined;
+    const ready = new Promise<void>((resolve) => contents.once('dom-ready', () => resolve()));
+    if (ignoreCache) contents.reloadIgnoringCache();
+    else contents.reload();
+    await Promise.race([
+      ready,
+      sleep(NAVIGATE_TIMEOUT_MS).then(() => {
+        throw new Error(`Reload of ${url} timed out`);
+      }),
+    ]);
+    return this.pageInfo(contents);
+  }
+
   private async snapshot(tab: Tab): Promise<string> {
     const contents = tab.view.webContents;
     const raw: unknown = await contents.executeJavaScript(PAGE_SNAPSHOT_SCRIPT, true);
@@ -2252,13 +2286,23 @@ export class BrowserHost implements BrowserLiveHostAdapter {
   ): Promise<unknown> {
     assertDevtoolsIdle(tab.devtoolsOpen);
     assertAllowedCdpMethod(method);
+    if (tab.view.webContents.isDestroyed()) {
+      throw new Error('Browser tab is closed. Call browser_navigate first.');
+    }
+    if (!tab.ready) {
+      throw new Error(
+        'Tab is not ready yet; navigate to an http:// or https:// URL and wait for dom-ready before calling browser_cdp.'
+      );
+    }
     tab.synthetic += 1;
     const result = await this.cdp(tab, method, params).finally(() => {
       tab.synthetic -= 1;
       if (method === 'Page.captureScreenshot') this.refitGuest(tab);
     });
     if (result === undefined) {
-      throw new Error(`CDP method ${method} returned no result`);
+      throw new Error(
+        `CDP method ${method} returned no result (the tab may not be ready or the page closed the debugger). Navigate to an http:// or https:// URL and wait for dom-ready, then retry.`
+      );
     }
     return result;
   }
@@ -2340,9 +2384,9 @@ export class BrowserHost implements BrowserLiveHostAdapter {
     return id ? this.tabs.get(id) : undefined;
   }
 
-  private mustTab(sessionId: string): Tab {
+  private mustTab(sessionId: string, op?: BrowserOp): Tab {
     const tab = this.tabFor(sessionId);
-    if (!tab) throw new Error('No browser tab is open. Call browser_navigate first.');
+    if (!tab) throw noTabError(op);
     return tab;
   }
 

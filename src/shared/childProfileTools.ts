@@ -15,6 +15,7 @@ export const WEB_TOOL_IDS = ['web_search', 'web_fetch'] as const;
  */
 export const BROWSER_AGENT_TOOL_IDS = [
   'browser_navigate',
+  'browser_reload',
   'browser_snapshot',
   'browser_click',
   'browser_type',

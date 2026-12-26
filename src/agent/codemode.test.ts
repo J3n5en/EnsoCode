@@ -362,9 +362,16 @@ describe('CodemodeHost', () => {
     expect(blocked('await tools["task_output"]({taskId:"x"})')).toEqual({
       code: 'await tools["task_output"]({taskId:"x"})',
     });
-    expect(blocked('const sleep = (ms) => new Promise((r) => setTimeout(r, ms));')).toMatchObject({
-      error: expect.stringContaining('setTimeout'),
-    });
+    const timerError = blocked('const sleep = (ms) => new Promise((r) => setTimeout(r, ms));');
+    expect(timerError).toMatchObject({ error: expect.stringContaining('setTimeout') });
+    if ('error' in timerError) {
+      expect(timerError.error).toContain('await tools.bash({command:"sleep N"})');
+      expect(timerError.error).toContain('task_output');
+      expect(timerError.error).toContain('Runtime.evaluate');
+      expect(timerError.error).toContain('awaitPromise');
+      expect(timerError.error).toContain('returns immediately');
+      expect(timerError.error).not.toContain('background: true notifies');
+    }
     expect(blocked('const tools = ALL_TOOLS;')).toMatchObject({
       error: expect.stringContaining('`tools`'),
     });

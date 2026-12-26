@@ -26,6 +26,19 @@ describe('assertAllowedUrl', () => {
     }
   });
 
+  it('about: 拒绝时提示 browser_tabs action:new、http(s) 与 dom-ready', () => {
+    let message = '';
+    try {
+      assertAllowedUrl('about:blank');
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+    expect(message).toMatch(/about: URLs are not allowed/);
+    expect(message).toContain('browser_tabs action:new');
+    expect(message).toContain('http:// or https://');
+    expect(message).toMatch(/dom-ready/i);
+  });
+
   it('fileRoot 下允许工作区内 file://，仍拒绝逃出与其它协议', () => {
     const fileRoot = '/repo';
     const inside = assertAllowedUrl('file:///repo/docs/INSTALL.md', { fileRoot });

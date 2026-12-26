@@ -12,8 +12,21 @@ describe('assertAllowedCdpMethod', () => {
       'Log.enable',
       'Network.enable',
       'Page.captureScreenshot',
+      'Page.addScriptToEvaluateOnNewDocument',
     ]) {
       expect(() => assertAllowedCdpMethod(method)).not.toThrow();
+    }
+  });
+
+  it('rejects methods outside the explicit allowlist', () => {
+    for (const method of [
+      'Fetch.enable',
+      'DOMSnapshot.captureSnapshot',
+      'Page.getResourceContent',
+      'Network.getResponseBody',
+      'RuntimeDefinitelyFake.evaluate',
+    ]) {
+      expect(() => assertAllowedCdpMethod(method)).toThrow(/not allowed.*allowlist/i);
     }
   });
 
@@ -31,6 +44,10 @@ describe('assertAllowedCdpMethod', () => {
     ]) {
       expect(() => assertAllowedCdpMethod(method)).toThrow(/not allowed/i);
     }
+  });
+
+  it('points Page.reload at browser_reload', () => {
+    expect(() => assertAllowedCdpMethod('Page.reload')).toThrow(/browser_reload/);
   });
 
   // 所有会话共用同一个浏览器分区：任何 cookie 读写方法都能导出/篡改全部站点的登录态（含 HttpOnly）

@@ -16,6 +16,8 @@ const fakeTabs: Array<{
     isCurrentlyAudible: ReturnType<typeof vi.fn<() => boolean>>;
     close: ReturnType<typeof vi.fn>;
     loadURL: ReturnType<typeof vi.fn>;
+    reload: ReturnType<typeof vi.fn>;
+    reloadIgnoringCache: ReturnType<typeof vi.fn>;
     executeJavaScript: ReturnType<typeof vi.fn>;
     setWindowOpenHandler: ReturnType<typeof vi.fn>;
     navigationHistory: {
@@ -84,6 +86,8 @@ vi.mock('electron', () => {
           hangNextLoad = false;
           await new Promise(() => {});
         }),
+        reload: vi.fn(),
+        reloadIgnoringCache: vi.fn(),
         executeJavaScript: vi.fn(async () => true),
         setWindowOpenHandler: vi.fn(),
         navigationHistory: {
@@ -466,6 +470,46 @@ describe('BrowserHost CDP 连接失败', () => {
     } finally {
       process.off('unhandledRejection', onUnhandled);
     }
+  });
+});
+
+describe('BrowserHost browser_reload 与 browser_cdp 报错', () => {
+  it('browser_cdp 无 tab 时明确指出它不建 tab，需先 browser_navigate', async () => {
+    fakeTabs.length = 0;
+    const host = new BrowserHost();
+    await expect(
+      host.invoke('s1', 'cdp', { method: 'Runtime.evaluate', params: { expression: '1' } })
+    ).rejects.toThrow(/browser_cdp does not create a tab.*browser_navigate/i);
+  });
+
+  it('browser_cdp 在 tab 尚未 dom-ready 时给出明确提示', async () => {
+    fakeTabs.length = 0;
+    const host = new BrowserHost();
+    await host.invoke('s1', 'navigate', { url: 'https://example.com/' });
+    await expect(
+      host.invoke('s1', 'cdp', { method: 'Runtime.evaluate', params: { expression: '1' } })
+    ).rejects.toThrow(/Tab is not ready yet.*dom-ready/i);
+    await host.dispose();
+  });
+
+  it('browser_reload 支持普通重载与 ignoreCache，并等待 dom-ready', async () => {
+    fakeTabs.length = 0;
+    const host = new BrowserHost();
+    await host.invoke('s1', 'navigate', { url: 'https://example.com/reload' });
+    const contents = fakeTabs[0]!.contents;
+    contents.reload.mockImplementation(() => contents.emit('dom-ready'));
+    contents.reloadIgnoringCache.mockImplementation(() => contents.emit('dom-ready'));
+
+    await expect(host.invoke('s1', 'reload', {})).resolves.toMatchObject({
+      url: 'https://example.com/reload',
+    });
+    expect(contents.reload).toHaveBeenCalledTimes(1);
+
+    await expect(host.invoke('s1', 'reload', { ignoreCache: true })).resolves.toMatchObject({
+      url: 'https://example.com/reload',
+    });
+    expect(contents.reloadIgnoringCache).toHaveBeenCalledTimes(1);
+    await host.dispose();
   });
 });
 
