@@ -5,7 +5,7 @@ use super::keys::{Key, Mods};
 
 /// 与 `src/main/services/computer/winLock/protocol.ts` 一起改；不一致时 EnsoCode 退回锁屏提示。
 /// 修安全问题时也要加一：已装好的旧服务不会自己更新，只有版本不合才会提示重装
-pub const PROTOCOL: u16 = 1;
+pub const PROTOCOL: u16 = 2;
 
 pub const MAX_COMMAND: usize = 32;
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
@@ -229,8 +229,8 @@ mod tests {
     fn bytes_match_the_typescript_side() {
         let hex = |v: Vec<u8>| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
         assert_eq!(
-            hex(Command::Hello { protocol: 1 }.encode()),
-            "03000000010100"
+            hex(Command::Hello { protocol: 2 }.encode()),
+            "03000000010200"
         );
         let start = Command::Start(StreamOptions {
             max_width: 1920,
@@ -250,10 +250,10 @@ mod tests {
         };
         assert_eq!(hex(ctrl_a.encode()), "0b0000000408000000010241000000");
         let hello = Event::Hello {
-            protocol: 1,
+            protocol: 2,
             status: HelloStatus::Refused,
         };
-        assert_eq!(hex(hello.encode()), "0400000081010001");
+        assert_eq!(hex(hello.encode()), "0400000081020001");
         let frame = Event::Frame {
             width: 2,
             height: 1,

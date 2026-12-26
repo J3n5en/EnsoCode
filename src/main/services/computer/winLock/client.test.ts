@@ -8,7 +8,7 @@ import { LockServiceClient } from './client';
 /** 假服务：真的套接字、真的字节。收到的每条消息记成十六进制 */
 class FakeService {
   readonly got: string[] = [];
-  hello = '0400000081010000';
+  hello = '0400000081020000';
   /** 收到按键后怎么答；null 表示不答 */
   answer: ((id: string) => string | null) | null = null;
   socket: Socket | null = null;
@@ -53,6 +53,7 @@ const A = { kind: 'text', text: 'a' } as const;
 let dir: string;
 let service: FakeService;
 let client: LockServiceClient;
+const startService = vi.fn(async (): Promise<'started' | 'missing' | 'refused'> => 'missing');
 
 beforeEach(async () => {
   dir = mkdtempSync(path.join(tmpdir(), 'wl-'));
@@ -61,7 +62,8 @@ beforeEach(async () => {
     process.platform === 'win32' ? `\\\\.\\pipe\\${path.basename(dir)}` : path.join(dir, 's');
   service = new FakeService(name);
   await service.listen();
-  client = new LockServiceClient(() => connect(service.file));
+  startService.mockReset().mockResolvedValue('missing');
+  client = new LockServiceClient(() => connect(service.file), startService);
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
 });
 
@@ -105,14 +107,14 @@ describe('锁屏服务客户端', () => {
       'speaking another protocol version',
       'outdated',
       () => {
-        service.hello = '0400000081020000';
+        service.hello = '0400000081010000';
       },
     ],
     [
       'registered for another program',
       'refused',
       () => {
-        service.hello = '0400000081010001';
+        service.hello = '0400000081020001';
       },
     ],
   ])('falls back to the plain lock notice when the service is %s', async (_n, state, arrange) => {
@@ -200,5 +202,98 @@ describe('锁屏服务客户端', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  describe('服务跟着 EnsoCode 起停', () => {
+    /** 服务没在运行；启动后过一会儿才听管道 */
+    const installedButStopped = async (startupMs = 0) => {
+      service.close();
+      startService.mockImplementation(async () => {
+        const next = new FakeService(service.file);
+        setTimeout(() => {
+          service = next;
+          void next.listen();
+        }, startupMs);
+        return 'started';
+      });
+    };
+
+    it('starts the installed service when it is not running, then connects', async () => {
+      await installedButStopped(300);
+      expect(await client.state()).toBe('ready');
+      expect(startService).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not start a service that is already there', async () => {
+      expect(await client.state()).toBe('ready');
+      expect(startService).not.toHaveBeenCalled();
+    });
+
+    it('reports a service this user may not start', async () => {
+      service.close();
+      startService.mockResolvedValue('refused');
+      expect(await client.state()).toBe('refused');
+    });
+
+    it('gets through when the old service is still on its way out', async () => {
+      // 第一次启动撞上正在退出的旧进程，等于没启动
+      service.close();
+      startService.mockResolvedValueOnce('started').mockImplementation(async () => {
+        service = new FakeService(service.file);
+        await service.listen();
+        return 'started';
+      });
+      expect(await client.state()).toBe('ready');
+      expect(startService).toHaveBeenCalledTimes(2);
+    });
+
+    it('comes back by itself after the connection drops, and only while wanted', async () => {
+      client.keepConnected(true);
+      expect(await client.state()).toBe('ready');
+      const first = service.socket;
+      first?.destroy();
+      await vi.waitFor(() => expect(service.socket).not.toBe(first), { timeout: 5_000 });
+      client.keepConnected(false);
+      const last = service.socket;
+      await new Promise((resolve) => setTimeout(resolve, 1_500));
+      expect(service.socket).toBe(last);
+      expect(last?.destroyed).toBe(true);
+    });
+
+    it('a short drop during the lock screen picture is picked up again, without a wrong notice', async () => {
+      client.keepConnected(true);
+      const { handlers } = await showing();
+      const pressed = client.press(A, () => true);
+      service.socket?.destroy();
+      expect(await pressed).toEqual({ sent: false });
+      await vi.waitFor(
+        () => expect(service.got.filter((m) => m === '028007b00452')).toHaveLength(2),
+        { timeout: 5_000 }
+      );
+      service.send(FRAME);
+      await vi.waitFor(() => expect(handlers.onFrame).toHaveBeenCalledTimes(2));
+      expect(handlers.onFrame.mock.calls.map(([frame]) => frame.seq)).toEqual([1, 2]);
+      expect(handlers.onUnavailable).not.toHaveBeenCalled();
+      // 断线时的那个键没有补发
+      expect(service.got.filter((m) => m.startsWith('04')).length).toBeLessThanOrEqual(1);
+    });
+
+    it('stops trying when the service dies before showing anything', async () => {
+      client.keepConnected(true);
+      const onUnavailable = vi.fn();
+      client.createPreview().start(START, { onFrame: vi.fn(), onUnavailable });
+      await vi.waitFor(() => expect(service.got).toContain('028007b00452'));
+      service.socket?.destroy();
+      await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledWith(false));
+    });
+
+    it('turning the switch off while the service is starting leaves nothing connected', async () => {
+      await installedButStopped(300);
+      client.keepConnected(true);
+      await vi.waitFor(() => expect(startService).toHaveBeenCalled());
+      client.keepConnected(false);
+      await new Promise((resolve) => setTimeout(resolve, 1_000));
+      expect(service.socket).toBeNull();
+    });
   });
 });

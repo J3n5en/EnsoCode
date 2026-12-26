@@ -10,6 +10,8 @@ const ARM_MS: u64 = 5_000;
 /// worker 最多这么久要给按键一个答复，不答就杀掉它，免得按键晚到
 pub const KEY_REPLY_MS: u64 = 2_000;
 const MAX_WORKER_FAILURES: u32 = 3;
+/// 没有通过校验的 EnsoCode 连着这么久，服务就自己退出。够 EnsoCode 断开后马上重连
+pub const ALONE_MS: u64 = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Console {
@@ -22,6 +24,8 @@ pub enum Console {
 #[derive(Clone, Copy, Debug)]
 pub struct Now {
     pub ms: u64,
+    /// 只增不减，改系统时间不影响它
+    pub up_ms: u64,
     pub console: Console,
 }
 
@@ -49,6 +53,8 @@ pub enum Effect {
     },
     StopWorker,
     ToWorker(Command),
+    /// EnsoCode 不在了，服务退出
+    Exit,
 }
 
 enum Peer {
@@ -73,6 +79,7 @@ pub struct Core {
     stream: Option<Stream>,
     limiter: Limiter,
     serial: u32,
+    alone_since: Option<u64>,
 }
 
 impl Core {
@@ -82,7 +89,13 @@ impl Core {
             stream: None,
             limiter: Limiter::new(saved),
             serial: 0,
+            alone_since: None,
         }
+    }
+
+    /// 没有 EnsoCode 连着，正在等退出
+    pub fn alone(&self) -> bool {
+        self.alone_since.is_some()
     }
 
     pub fn streaming(&self) -> bool {
@@ -117,6 +130,11 @@ impl Core {
             Input::Tick => {}
         }
         self.settle(now, &mut out);
+        if matches!(self.peer, Peer::Ready(_)) {
+            self.alone_since = None;
+        } else if now.up_ms - *self.alone_since.get_or_insert(now.up_ms) >= ALONE_MS {
+            out.push(Effect::Exit);
+        }
         out
     }
 
@@ -189,7 +207,9 @@ impl Core {
             return;
         };
         match event {
-            Event::Frame { .. } if matches!(now.console, Console::Locked(_)) => {
+            // 必须是连接者自己的会话：同一刻可能刚切到另一个也锁着的用户
+            Event::Frame { .. } if matches!(self.peer, Peer::Ready(id) if now.console == Console::Locked(id)) =>
+            {
                 stream.shown = true;
                 stream.failures = 0;
                 out.push(Effect::Send(event));
@@ -313,6 +333,7 @@ mod tests {
         fn step(&mut self, input: Input) -> Vec<String> {
             let now = Now {
                 ms: self.ms,
+                up_ms: self.ms,
                 console: self.console,
             };
             let mut log = Vec::new();
@@ -336,6 +357,7 @@ mod tests {
                 Effect::StopWorker => "stop".into(),
                 Effect::ToWorker(Command::Key { id, .. }) => format!("press {id}"),
                 Effect::ToWorker(_) => "to worker".into(),
+                Effect::Exit => "exit".into(),
             }));
             log
         }
@@ -380,9 +402,12 @@ mod tests {
     #[test]
     fn a_key_goes_to_the_worker_and_its_answer_comes_back() {
         let mut r = Rig::showing();
-        assert_eq!(r.key(1, A), ["press 1"]);
+        // 第一个字先记下「有人在打字」，之后不再写盘
+        assert_eq!(r.key(1, A), ["save 0", "press 1"]);
         assert_eq!(r.done(1, 1), ["key 1 Sent"]);
-        assert_eq!(r.key(2, enter()), ["save 1", "press 2"]);
+        assert_eq!(r.key(2, A), ["press 2"]);
+        assert_eq!(r.done(1, 2), ["key 2 Sent"]);
+        assert_eq!(r.key(3, enter()), ["save 1", "press 3"]);
     }
 
     #[test]
@@ -550,6 +575,7 @@ mod tests {
         let mut r = Rig::showing();
         r.disk_ok = false;
         assert_eq!(r.key(1, enter()), ["save 1", "key 1 Dropped"]);
+        r.disk_ok = true;
         assert_eq!(r.key(2, A), ["press 2"]);
     }
 
@@ -558,6 +584,7 @@ mod tests {
         let mut saved = Saved::default();
         let now = Now {
             ms: 1_000_000,
+            up_ms: 0,
             console: Console::Locked(1),
         };
         let options = OPTIONS;
@@ -642,7 +669,15 @@ mod tests {
                     _ => Input::Tick,
                 };
                 let trusted = matches!(core.peer, Peer::Ready(1));
-                for effect in core.step(input, Now { ms, console }, &mut |_| true) {
+                for effect in core.step(
+                    input,
+                    Now {
+                        ms,
+                        up_ms: ms,
+                        console,
+                    },
+                    &mut |_| true,
+                ) {
                     match effect {
                         Effect::ToWorker(Command::Key { key, .. }) => {
                             assert!(trusted && console == Console::Locked(1));
@@ -661,5 +696,54 @@ mod tests {
                 assert!(recent <= 3, "{recent} guesses within one cooldown");
             }
         }
+    }
+
+    #[test]
+    fn leaves_soon_after_ensocode_is_gone_and_takes_the_worker_along() {
+        let mut r = Rig::showing();
+        r.ms += 60 * 60_000;
+        assert!(
+            r.step(Input::Tick).is_empty(),
+            "stays while EnsoCode is there"
+        );
+        assert_eq!(r.step(Input::Disconnected), ["stop"]);
+        r.ms += ALONE_MS - 1;
+        assert!(r.step(Input::Tick).is_empty());
+        r.ms += 1;
+        assert_eq!(r.step(Input::Tick), ["exit"]);
+    }
+
+    #[test]
+    fn a_short_break_does_not_end_it() {
+        let mut r = Rig::showing();
+        for _ in 0..5 {
+            r.step(Input::Disconnected);
+            r.ms += ALONE_MS - 1;
+            r.step(Input::Connected { session: Some(1) });
+            assert_eq!(r.hello(), ["hello Ready"]);
+            r.ms += ALONE_MS;
+            assert!(r.step(Input::Tick).is_empty());
+        }
+    }
+
+    #[test]
+    fn started_by_hand_or_kept_busy_by_strangers_it_still_leaves() {
+        let mut r = Rig::new(Console::Unlocked(1));
+        assert!(r.step(Input::Tick).is_empty());
+        r.ms += ALONE_MS;
+        assert_eq!(r.step(Input::Tick), ["exit"]);
+
+        let mut r = Rig::new(Console::Locked(1));
+        r.step(Input::Tick);
+        let mut left = false;
+        for _ in 0..ALONE_MS / 1_000 {
+            r.step(Input::Connected { session: None });
+            r.hello();
+            r.step(Input::Disconnected);
+            r.step(Input::Connected { session: Some(1) });
+            r.ms += 1_000;
+            left |= r.step(Input::Disconnected).contains(&"exit".to_string());
+        }
+        assert!(left);
     }
 }

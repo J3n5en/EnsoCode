@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use windows::core::{Result, PCWSTR};
 use windows::Win32::Foundation::{
-    ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_SERVICE_DOES_NOT_EXIST,
-    ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE, E_FAIL, HANDLE,
+    ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_SERVICE_ALREADY_RUNNING,
+    ERROR_SERVICE_DOES_NOT_EXIST, ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE,
+    E_FAIL, HANDLE,
 };
 use windows::Win32::Security::{
     CreateWellKnownSid, GetTokenInformation, SetTokenInformation, TokenElevation, TokenOwner,
@@ -32,11 +33,10 @@ use windows::Win32::System::Registry::{
 };
 use windows::Win32::System::Services::{
     ChangeServiceConfig2W, CloseServiceHandle, ControlService, CreateServiceW, DeleteService,
-    OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, StartServiceW, SC_ACTION,
-    SC_ACTION_RESTART, SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE,
-    SC_STATUS_PROCESS_INFO, SERVICE_ALL_ACCESS, SERVICE_AUTO_START, SERVICE_CONFIG_DESCRIPTION,
-    SERVICE_CONFIG_FAILURE_ACTIONS, SERVICE_CONTROL_STOP, SERVICE_DESCRIPTIONW,
-    SERVICE_ERROR_NORMAL, SERVICE_FAILURE_ACTIONSW, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
+    OpenSCManagerW, OpenServiceW, QueryServiceStatusEx, SetServiceObjectSecurity, StartServiceW,
+    SC_HANDLE, SC_MANAGER_CONNECT, SC_MANAGER_CREATE_SERVICE, SC_STATUS_PROCESS_INFO,
+    SERVICE_ALL_ACCESS, SERVICE_CONFIG_DESCRIPTION, SERVICE_CONTROL_STOP, SERVICE_DEMAND_START,
+    SERVICE_DESCRIPTIONW, SERVICE_ERROR_NORMAL, SERVICE_QUERY_STATUS, SERVICE_RUNNING,
     SERVICE_STATUS, SERVICE_STATUS_PROCESS, SERVICE_STOP, SERVICE_STOPPED,
     SERVICE_WIN32_OWN_PROCESS,
 };
@@ -281,7 +281,7 @@ fn put_in_place(bytes: &[u8], client: &str, user: &str) -> Result<()> {
     protect_key()?;
     write_value(CLIENT_VALUE, client)?;
     write_value(USER_VALUE, user)?;
-    create_service(&exe)
+    create_service(&exe, user)
 }
 
 fn remove_all() -> Result<()> {
@@ -357,6 +357,11 @@ fn remove_service() -> Result<()> {
         .then(|| unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }.ok())
         .flatten()
         .map(Handle);
+    // 先删再停：删了之后就启动不了。反过来的话，正开着的 EnsoCode 会在停下的空档把它拉起来
+    match unsafe { DeleteService(service.0) } {
+        Err(e) if win32(&e) != ERROR_SERVICE_MARKED_FOR_DELETE.0 => return Err(e),
+        _ => {}
+    }
     let mut ignored = SERVICE_STATUS::default();
     match unsafe { ControlService(service.0, SERVICE_CONTROL_STOP, &mut ignored) } {
         Err(e) if win32(&e) != ERROR_SERVICE_NOT_ACTIVE.0 => return Err(e),
@@ -372,13 +377,16 @@ fn remove_service() -> Result<()> {
     if let Some(process) = process {
         unsafe { WaitForSingleObject(process.raw(), WAIT.as_millis() as u32) };
     }
-    match unsafe { DeleteService(service.0) } {
-        Err(e) if win32(&e) != ERROR_SERVICE_MARKED_FOR_DELETE.0 => Err(e),
-        _ => Ok(()),
-    }
+    Ok(())
 }
 
-fn create_service(exe: &Path) -> Result<()> {
+/// 安装它的那个用户只能查询和启动（0x1 查配置、0x4 查状态、0x10 启动），EnsoCode 才不用再弹 UAC。
+/// 不能停止、改配置、改权限或删除；别的用户什么都不能做
+fn service_access(user: &str) -> String {
+    format!("D:P(A;;0xf01ff;;;SY)(A;;0xf01ff;;;BA)(A;;0x15;;;{user})")
+}
+
+fn create_service(exe: &Path, user: &str) -> Result<()> {
     let manager = manager(SC_MANAGER_CONNECT | SC_MANAGER_CREATE_SERVICE)?;
     let name = wide(SERVICE_NAME);
     let title = wide("EnsoCode Lock Screen");
@@ -393,7 +401,8 @@ fn create_service(exe: &Path) -> Result<()> {
                 PCWSTR(title.as_ptr()),
                 SERVICE_ALL_ACCESS,
                 SERVICE_WIN32_OWN_PROCESS,
-                SERVICE_AUTO_START,
+                // EnsoCode 需要时自己来启动；没人连着时服务自己退出
+                SERVICE_DEMAND_START,
                 SERVICE_ERROR_NORMAL,
                 PCWSTR(command.as_ptr()),
                 PCWSTR::null(),
@@ -421,28 +430,19 @@ fn create_service(exe: &Path) -> Result<()> {
     let description = SERVICE_DESCRIPTIONW {
         lpDescription: pwstr(&mut text),
     };
-    let mut restart = [SC_ACTION {
-        Type: SC_ACTION_RESTART,
-        Delay: 5_000,
-    }; 3];
-    let failure = SERVICE_FAILURE_ACTIONSW {
-        dwResetPeriod: 24 * 60 * 60,
-        cActions: restart.len() as u32,
-        lpsaActions: restart.as_mut_ptr(),
-        ..Default::default()
-    };
+    let access = Access::new(&service_access(user))?;
     unsafe {
         ChangeServiceConfig2W(
             service.0,
             SERVICE_CONFIG_DESCRIPTION,
             Some((&raw const description).cast::<c_void>()),
         )?;
-        ChangeServiceConfig2W(
-            service.0,
-            SERVICE_CONFIG_FAILURE_ACTIONS,
-            Some((&raw const failure).cast::<c_void>()),
-        )?;
-        StartServiceW(service.0, None)?;
+        SetServiceObjectSecurity(service.0, DACL_SECURITY_INFORMATION, access.descriptor())?;
+        match StartServiceW(service.0, None) {
+            // 正开着的 EnsoCode 可能抢先启动了它
+            Err(e) if win32(&e) != ERROR_SERVICE_ALREADY_RUNNING.0 => return Err(e),
+            _ => {}
+        }
     }
     let give_up = Instant::now() + WAIT;
     loop {

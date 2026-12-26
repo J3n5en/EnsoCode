@@ -1,7 +1,9 @@
 import { Duplex } from 'node:stream';
 import { LOCK_SERVICE_PIPE } from './protocol';
 
-type NativeFunction = (...args: unknown[]) => unknown;
+type NativeFunction = ((...args: unknown[]) => unknown) & {
+  async(...args: unknown[]): void;
+};
 
 interface KoffiApi {
   load(path: string): { func(signature: string): NativeFunction };
@@ -124,6 +126,7 @@ const SECURITY_IDENTIFICATION = 0x0011_0000;
 const SE_KERNEL_OBJECT = 6;
 const OWNER_INFORMATION = 1;
 const SERVICE_RUNNING = 4;
+const SERVICE_START = 0x10;
 const PROGRAM_FILES = Buffer.from('b6635e90bfc14e49b29c65b732d3d21a', 'hex');
 
 type Native = Awaited<ReturnType<typeof loadNative>>;
@@ -164,6 +167,9 @@ async function loadNative() {
   );
   const openService = advapi32.func(
     'intptr __stdcall OpenServiceW(intptr manager, str16 name, uint32 access)'
+  );
+  const startService = advapi32.func(
+    'int __stdcall StartServiceW(intptr service, uint32 count, void *args)'
   );
   const closeService = advapi32.func('int __stdcall CloseServiceHandle(intptr handle)');
   const serviceStatus = advapi32.func(
@@ -258,6 +264,18 @@ async function loadNative() {
   }
 
   return {
+    async startService(): Promise<'started' | 'missing' | 'refused'> {
+      const manager = Number(openManager(null, null, 1));
+      if (!manager) return 'missing';
+      const service = Number(openService(manager, SERVICE_NAME, SERVICE_START));
+      const code = service ? 0 : Number(lastError());
+      closeService(manager);
+      if (!service) return code === 5 ? 'refused' : 'missing';
+      // 正在运行或正在退出也算：有没有起来看管道通不通，调用方会接着重试
+      await new Promise<void>((resolve) => startService.async(service, 0, null, () => resolve()));
+      closeService(service);
+      return 'started';
+    },
     open,
     close: (handle: number) => void closeHandle(handle),
     facts(handle: number): PipeServerFacts {
@@ -289,6 +307,12 @@ async function loadNative() {
       if (!ok || count.readUInt32LE(0) !== data.length) throw pipeError('EIO');
     },
   };
+}
+
+/** 启动已安装的服务。安装时给了这个用户启动它的权限，所以不弹 UAC */
+export async function startInstalledService(): Promise<'started' | 'missing' | 'refused'> {
+  native ??= loadNative();
+  return (await native).startService();
 }
 
 export async function connectNative(name: string): Promise<NativePipe> {

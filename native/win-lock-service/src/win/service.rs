@@ -10,7 +10,7 @@ use std::ffi::c_void;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, Sender, SyncSender};
 use std::sync::{Arc, OnceLock};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{ERROR_CALL_NOT_IMPLEMENTED, NO_ERROR};
 use windows::Win32::System::Services::{
@@ -135,9 +135,14 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     let mut core = Core::new(setup::load_attempts());
     let mut worker: Option<Worker> = None;
     let mut failed_start: Option<u32> = None;
-    while !STOPPING.load(Ordering::SeqCst) {
+    let started = Instant::now();
+    'serve: while !STOPPING.load(Ordering::SeqCst) {
         // 会话变化有通知；在出画面时另外勤查，解锁标志与通知谁先到不一定
-        let wait = Duration::from_millis(if core.streaming() { 100 } else { 5_000 });
+        let wait = Duration::from_millis(match (core.streaming(), core.alone()) {
+            (true, _) => 100,
+            (_, true) => 500,
+            _ => 5_000,
+        });
         let (input, gone) = match failed_start.take() {
             Some(serial) => (Input::WorkerGone(serial), None),
             None => match messages.recv_timeout(wait) {
@@ -149,6 +154,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
         };
         let now = Now {
             ms: unix_ms(),
+            up_ms: started.elapsed().as_millis() as u64,
             console: session::console(),
         };
         for effect in core.step(input, now, &mut setup::save_attempts) {
@@ -156,6 +162,10 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
                 Effect::Send(event) => pipe.write(&event.encode()),
                 Effect::Hangup => pipe.close(),
                 Effect::StopWorker => worker = None,
+                Effect::Exit => {
+                    log("EnsoCode is gone");
+                    break 'serve;
+                }
                 Effect::ToWorker(command) => {
                     if let Some(worker) = &worker {
                         worker.send(command);

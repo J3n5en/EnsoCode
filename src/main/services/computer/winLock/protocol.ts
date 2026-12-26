@@ -2,7 +2,7 @@ import type { RemoteScreenLockInputCommand } from '@shared/computer/remoteScreen
 import { resolveWinKey } from '../winKey';
 
 /** 与 native/win-lock-service/src/logic/protocol.rs 一起改 */
-export const LOCK_SERVICE_PROTOCOL = 1;
+export const LOCK_SERVICE_PROTOCOL = 2;
 /** 这个前缀下只有管理员能建管道，别的程序没法冒充服务来骗按键 */
 export const LOCK_SERVICE_PIPE =
   '\\\\.\\pipe\\ProtectedPrefix\\Administrators\\EnsoCode\\LockScreen';

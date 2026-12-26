@@ -15,11 +15,18 @@ pub struct Saved {
     pub attempts: u32,
     pub cooldown_until: u64,
     pub session: u32,
+    /// 打过字、还没记账。普通用户能反复启停服务，不存下来的话每次启动都白得一轮免费的字数。
+    /// 只存有没有，不存几个：这个值别的用户读得到
+    pub typing: bool,
 }
 
 impl Saved {
     pub fn to_text(self) -> String {
-        format!("{} {} {}", self.attempts, self.cooldown_until, self.session)
+        let typing = self.typing as u8;
+        format!(
+            "{} {} {} {typing}",
+            self.attempts, self.cooldown_until, self.session
+        )
     }
 
     pub fn from_text(text: &str) -> Option<Self> {
@@ -28,6 +35,8 @@ impl Saved {
             attempts: parts.next()?.parse().ok()?,
             cooldown_until: parts.next()?.parse().ok()?,
             session: parts.next()?.parse().ok()?,
+            // 旧版没有这一项
+            typing: parts.next().is_some_and(|t| t != "0"),
         };
         parts.next().is_none().then_some(saved)
     }
@@ -67,7 +76,11 @@ impl Limiter {
         Self {
             saved,
             // 重启不能白得一轮免费的字数
-            typed: if saved.attempts > 0 { FREE_CHARS } else { 0 },
+            typed: if saved.attempts > 0 || saved.typing {
+                FREE_CHARS
+            } else {
+                0
+            },
             paid: false,
             focus_moved: false,
         }
@@ -117,8 +130,15 @@ impl Limiter {
             Kind::Other => {}
         }
         if !charge {
-            return Decision::Allow;
+            let first = matches!(kind, Kind::Printable(_)) && self.saved.attempts == 0;
+            if !first || self.saved.typing {
+                return Decision::Allow;
+            }
+            self.saved.typing = true;
+            self.saved.session = session;
+            return Decision::AllowAfterSaving(self.saved);
         }
+        self.saved.typing = false;
         self.saved.attempts = self.saved.attempts.saturating_add(1);
         self.saved.session = session;
         if self.saved.attempts >= MAX_ATTEMPTS {
@@ -156,18 +176,18 @@ impl Limiter {
 
     /// 只有被猜的那个会话真的解锁了才清零
     pub fn unlocked(&mut self, session: u32) -> Option<Saved> {
-        if self.saved.session != session && self.saved.attempts > 0 {
+        let dirty = self.saved.attempts > 0 || self.saved.typing;
+        if self.saved.session != session && dirty {
             return None;
         }
         self.typed = 0;
         self.paid = false;
         self.focus_moved = false;
-        let had_count = self.saved.attempts > 0;
         self.saved = Saved {
             session,
             ..Saved::default()
         };
-        had_count.then_some(self.saved)
+        dirty.then_some(self.saved)
     }
 }
 
@@ -186,7 +206,11 @@ mod tests {
     }
     fn count(limiter: &mut Limiter, keys: &[Key]) -> usize {
         keys.iter()
-            .filter(|&&k| matches!(limiter.before_key(k, 1, T0), Decision::AllowAfterSaving(_)))
+            .filter(|&&k| {
+                let before = limiter.saved.attempts;
+                limiter.before_key(k, 1, T0);
+                limiter.saved.attempts > before
+            })
             .count()
     }
 
@@ -298,6 +322,7 @@ mod tests {
             attempts: 1,
             cooldown_until: 0,
             session: 1,
+            typing: false,
         };
         let mut l = Limiter::new(used);
         assert!(matches!(
@@ -330,8 +355,47 @@ mod tests {
         let l = Limiter::new(Saved::from_text(&saved.to_text()).unwrap());
         assert_eq!(l.allowance(T0 + 1_000).retry_after_ms, 299_000);
         assert_eq!(l.allowance(0).retry_after_ms, 300_000);
-        for bad in ["", "1", "1 2", "1 2 3 4", "-1 2 3", "x y z"] {
+        let old_format = Saved::from_text("3 99 7").unwrap();
+        assert_eq!((old_format.attempts, old_format.typing), (3, false));
+        for bad in ["", "1", "1 2", "1 2 3 1 5", "-1 2 3", "x y z"] {
             assert_eq!(Saved::from_text(bad), None, "{bad:?}");
         }
+    }
+
+    /// 攻击者能随时让服务退出再拉起来：按几个键就重启一次，也不能多猜
+    #[test]
+    fn restarting_after_every_few_keys_buys_nothing() {
+        for every in 1..=20 {
+            let mut disk = Saved::default();
+            let mut l = Limiter::new(disk);
+            let mut digits = 0;
+            for i in 0..1_000 {
+                if i % every == 0 {
+                    l = Limiter::new(Saved::from_text(&disk.to_text()).unwrap());
+                }
+                match l.before_key(Key::Char('1'), 1, T0) {
+                    Decision::Refuse => continue,
+                    Decision::Allow => {}
+                    Decision::AllowAfterSaving(saved) => disk = saved,
+                }
+                digits += 1;
+            }
+            assert!(digits <= 24, "{digits} digits, restart every {every}");
+        }
+    }
+
+    #[test]
+    fn unlocking_also_forgets_that_someone_was_typing() {
+        let mut l = Limiter::new(Saved::default());
+        l.before_key(Key::Char('a'), 1, T0);
+        assert!(l.saved.typing);
+        assert_eq!(
+            l.unlocked(1),
+            Some(Saved {
+                session: 1,
+                ..Saved::default()
+            })
+        );
+        assert_eq!(l.unlocked(1), None);
     }
 }

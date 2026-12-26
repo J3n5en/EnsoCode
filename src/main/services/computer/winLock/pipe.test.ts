@@ -43,6 +43,8 @@ const IMPOSTORS: Array<[string, PipeServerFacts]> = [
   ],
 ];
 
+const noService = async () => 'missing' as const;
+
 function fakePipe(facts: () => PipeServerFacts) {
   const inbox: Buffer[] = [];
   const native = {
@@ -62,7 +64,7 @@ describe('核实管道对端', () => {
 
   it.each(IMPOSTORS)('never writes a byte to %s', async (_name, facts) => {
     const { native, open } = fakePipe(() => facts);
-    const client = new LockServiceClient(open);
+    const client = new LockServiceClient(open, noService);
     expect(await client.state()).toBe('untrusted');
     expect(await client.press({ kind: 'text', text: 'a' }, () => true)).toEqual({ sent: false });
     expect(native.write).not.toHaveBeenCalled();
@@ -73,16 +75,16 @@ describe('核实管道对端', () => {
     const { native, open } = fakePipe(() => {
       throw new Error('cannot ask Windows');
     });
-    expect(await new LockServiceClient(open).state()).toBe('untrusted');
+    expect(await new LockServiceClient(open, noService).state()).toBe('untrusted');
     expect(native.write).not.toHaveBeenCalled();
   });
 
   it('talks to the real service on the very handle it checked', async () => {
     const { native, inbox, open } = fakePipe(() => REAL);
     native.write.mockImplementationOnce(() => {
-      inbox.push(Buffer.from('0400000081010000', 'hex'));
+      inbox.push(Buffer.from('0400000081020000', 'hex'));
     });
-    const client = new LockServiceClient(open);
+    const client = new LockServiceClient(open, noService);
     expect(await client.state()).toBe('ready');
     client.keepConnected(false);
     await vi.waitFor(() => expect(native.close).toHaveBeenCalledTimes(1));
@@ -92,11 +94,13 @@ describe('核实管道对端', () => {
     ['ENOENT', 'missing'],
     ['EBUSY', 'busy'],
     ['EACCES', 'refused'],
-  ] as const)('%s means %s', async (code, state) => {
-    const client = new LockServiceClient(() =>
-      openLockServicePipe(async () => {
-        throw pipeError(code);
-      })
+  ] as const)('%s means %s', { timeout: 10_000 }, async (code, state) => {
+    const client = new LockServiceClient(
+      () =>
+        openLockServicePipe(async () => {
+          throw pipeError(code);
+        }),
+      noService
     );
     expect(await client.state()).toBe(state);
     const onUnavailable = vi.fn();
@@ -108,7 +112,9 @@ describe('核实管道对端', () => {
       }
     );
     // 别的程序暂时连着不是组件坏了
-    await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledWith(code !== 'EBUSY'));
+    await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledWith(code !== 'EBUSY'), {
+      timeout: 5_000,
+    });
   });
 
   it('closes when the service goes away', async () => {
