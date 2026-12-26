@@ -215,10 +215,21 @@ describe('remembered remote screen options', () => {
       JSON.stringify({ maxWidth: 2560, maxHeight: 1600, fps: 120, quality: 'best' })
     );
     await phone.enter();
-    expect(phone.lastStart()).toMatchObject({ maxWidth: 2560, fps: 60, quality: 82 });
+    expect(phone.lastStart()).toMatchObject({ maxWidth: 2560, fps: 90, quality: 82 });
     await phone.click('screen-quality-toggle');
     await phone.clickText('screen-quality-picker', '4K');
     expect(JSON.parse(localStorage.getItem(key) ?? '')).toMatchObject({ maxWidth: 3840, fps: 120 });
+  });
+
+  it('offers 90 and asks for it again after leaving and coming back', async () => {
+    await phone.enter();
+    await pickFps(90);
+    expect(JSON.parse(localStorage.getItem('enso-remote-screen-quality:mac-a') ?? '')).toMatchObject({
+      fps: 90,
+    });
+    await phone.enter();
+    expect(phone.lastStart().fps).toBe(90);
+    expect(phone.get('screen-quality-toggle').textContent).toContain('90');
   });
 
   it.each(['{oops', 'null', '[]', '"60"', ''])('ignores damaged storage: %s', async (raw) => {

@@ -8,7 +8,12 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 const page = vi.hoisted(() => ({
   userData: '',
   context: null as object | null,
-  opened: [] as Array<{ sourceId: string; stopped: boolean; device: Size }>,
+  opened: [] as Array<{
+    sourceId: string;
+    stopped: boolean;
+    device: Size;
+    frameRate: number;
+  }>,
   iceServers: null as unknown,
   failNext: false,
   peers: [] as Array<{ replaceTrack: () => Promise<void>; params: SenderParams }>,
@@ -140,7 +145,12 @@ function openPage(file: string): void {
       mediaDevices: {
         getUserMedia: async (req: {
           video: {
-            mandatory: { chromeMediaSourceId: string; maxWidth: number; maxHeight: number };
+            mandatory: {
+              chromeMediaSourceId: string;
+              maxWidth: number;
+              maxHeight: number;
+              maxFrameRate: number;
+            };
           };
         }) => {
           if (page.failNext) {
@@ -155,6 +165,7 @@ function openPage(file: string): void {
             sourceId,
             stopped: false,
             device: shared?.device ?? { width: wanted.maxWidth, height: wanted.maxHeight },
+            frameRate: wanted.maxFrameRate,
           };
           page.opened.push(entry);
           const track = {
@@ -419,6 +430,21 @@ describe('remote screen capture page', () => {
     expect(page.peers[0].params.degradationPreference).toBe('maintain-resolution');
   });
 
+  it('captures at up to 90 frames when the viewer asks for 90, on the device and in the encoder', async () => {
+    const driver = await started();
+    await driver.updateOptions({ ...OPTS, fps: 90 });
+    expect(page.opened.at(-1)?.frameRate).toBe(90);
+    await driver.requestWebRtcOffer('s1');
+    expect(page.peers[0].params.encodings[0].maxFramerate).toBe(90);
+  });
+
+  it('raises the bitrate budget for 90 fps instead of squeezing the same bits into more frames', async () => {
+    const driver = await started();
+    await driver.requestWebRtcOffer('s1');
+    await driver.updateOptions({ ...OPTS, fps: 90, maxWidth: 1920, maxHeight: 1200 });
+    expect(page.peers[0].params.encodings[0].maxBitrate).toBe(8_500_000);
+  });
+
   it('leaves no capture running when the session stops while the WebRTC track is being replaced', async () => {
     const driver = await started();
     await driver.requestWebRtcOffer('s1');
@@ -469,7 +495,7 @@ describe('remote screen pictures sent through the relay', () => {
     height: number;
   }
 
-  async function open(relayLimit?: RemoteScreenRelayLimit) {
+  async function open(relayLimit?: RemoteScreenRelayLimit, extra?: { fps?: number }) {
     const driver = createElectronCaptureDriver({ onFrame: () => {}, onSignal: () => {} });
     const sent: Sent[] = [];
     const collect = () => {
@@ -518,6 +544,7 @@ describe('remote screen pictures sent through the relay', () => {
       sessionId: 's1',
       mediaSourceId: 'screen:1',
       ...USER,
+      ...extra,
       ...(relayLimit ? { relayLimit } : {}),
     });
     collect();
@@ -733,6 +760,11 @@ describe('remote screen pictures sent through the relay', () => {
     run(3_000, 700);
     const at = run(20_000, 700).map((f) => f.at);
     for (let n = 1; n < at.length; n++) expect(at[n] - at[n - 1]).toBeGreaterThanOrEqual(700);
+  });
+
+  it('sends pictures faster than 60 a second on a fast direct link when 90 is chosen', async () => {
+    const { run } = await open(undefined, { fps: 90 });
+    expect(run(1_000, 3).length).toBeGreaterThan(75);
   });
 
   it('does not lower a moving picture on a direct link', async () => {
