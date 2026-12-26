@@ -18,6 +18,22 @@ describe('assertAllowedCdpMethod', () => {
     }
   });
 
+  // 真机验证：不先 Page.enable，addScriptToEvaluateOnNewDocument 会成功返回但脚本不执行
+  it('allows Page.enable and the display/CPU emulation methods', () => {
+    for (const method of [
+      'Page.enable',
+      'Emulation.setDeviceMetricsOverride',
+      'Emulation.clearDeviceMetricsOverride',
+      'Emulation.setEmulatedMedia',
+      'Emulation.setCPUThrottlingRate',
+    ]) {
+      expect(() => assertAllowedCdpMethod(method)).not.toThrow();
+    }
+    for (const method of ['Emulation.setGeolocationOverride', 'Emulation.setUserAgentOverride']) {
+      expect(() => assertAllowedCdpMethod(method)).toThrow(/not allowed/i);
+    }
+  });
+
   it('rejects methods outside the explicit allowlist', () => {
     for (const method of [
       'Fetch.enable',

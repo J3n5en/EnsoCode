@@ -365,8 +365,9 @@ describe('CodemodeHost', () => {
     const timerError = blocked('const sleep = (ms) => new Promise((r) => setTimeout(r, ms));');
     expect(timerError).toMatchObject({ error: expect.stringContaining('setTimeout') });
     if ('error' in timerError) {
-      expect(timerError.error).toContain('await tools.bash({command:"sleep N"})');
-      expect(timerError.error).toContain('task_output');
+      // 只写 command 时 bash 约 15 秒就转后台返回；task_output 不带 timeout_ms 只给快照
+      expect(timerError.error).toMatch(/tools\.bash\(\{command:"sleep \d+", ?wait_ms:\d+\}\)/);
+      expect(timerError.error).toMatch(/tools\.task_output\(\{taskId, ?timeout_ms:\d+\}\)/);
       expect(timerError.error).toContain('Runtime.evaluate');
       expect(timerError.error).toContain('awaitPromise');
       expect(timerError.error).toContain('returns immediately');

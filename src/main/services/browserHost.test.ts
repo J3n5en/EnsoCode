@@ -497,8 +497,12 @@ describe('BrowserHost browser_reload 与 browser_cdp 报错', () => {
     const host = new BrowserHost();
     await host.invoke('s1', 'navigate', { url: 'https://example.com/reload' });
     const contents = fakeTabs[0]!.contents;
-    contents.reload.mockImplementation(() => contents.emit('dom-ready'));
-    contents.reloadIgnoringCache.mockImplementation(() => contents.emit('dom-ready'));
+    const commit = () => {
+      contents.emit('did-navigate');
+      contents.emit('dom-ready');
+    };
+    contents.reload.mockImplementation(commit);
+    contents.reloadIgnoringCache.mockImplementation(commit);
 
     await expect(host.invoke('s1', 'reload', {})).resolves.toMatchObject({
       url: 'https://example.com/reload',
@@ -509,6 +513,139 @@ describe('BrowserHost browser_reload 与 browser_cdp 报错', () => {
       url: 'https://example.com/reload',
     });
     expect(contents.reloadIgnoringCache).toHaveBeenCalledTimes(1);
+    await host.dispose();
+  });
+
+  const openTab = async () => {
+    fakeTabs.length = 0;
+    const host = new BrowserHost();
+    await host.invoke('s1', 'navigate', { url: 'https://example.com/reload' });
+    const contents = fakeTabs[0]!.contents;
+    contents.emit('dom-ready');
+    return { host, contents };
+  };
+  const outcomeOf = (pending: Promise<unknown>) => {
+    const outcome = { state: 'pending', message: '' };
+    pending.then(
+      () => {
+        outcome.state = 'resolved';
+      },
+      (error: Error) => {
+        outcome.state = 'rejected';
+        outcome.message = error.message;
+      }
+    );
+    return outcome;
+  };
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 5));
+
+  // 以下事件顺序取自真实 Electron 的记录
+  it('旧文档还在解析时重载：旧文档的 dom-ready 不算重载完成', async () => {
+    const { host, contents } = await openTab();
+    const outcome = outcomeOf(host.invoke('s1', 'reload', {}));
+    contents.emit('dom-ready');
+    await tick();
+    expect(outcome.state).toBe('pending');
+    contents.emit('did-navigate');
+    contents.emit('dom-ready');
+    await tick();
+    expect(outcome.state).toBe('resolved');
+    await host.dispose();
+  });
+
+  it('重载失败时报出网络错误，不把错误页当成功', async () => {
+    const { host, contents } = await openTab();
+    const outcome = outcomeOf(host.invoke('s1', 'reload', {}));
+    contents.emit(
+      'did-fail-provisional-load',
+      {},
+      -102,
+      'ERR_CONNECTION_REFUSED',
+      'https://example.com/reload',
+      true
+    );
+    contents.emit('dom-ready');
+    await tick();
+    expect(outcome).toMatchObject({
+      state: 'rejected',
+      message: expect.stringContaining('ERR_CONNECTION_REFUSED'),
+    });
+    await host.dispose();
+  });
+
+  it('子 frame 加载失败不影响重载结果', async () => {
+    const { host, contents } = await openTab();
+    const outcome = outcomeOf(host.invoke('s1', 'reload', {}));
+    contents.emit('did-fail-provisional-load', {}, -102, 'ERR_FAILED', 'https://ads.test/', false);
+    contents.emit('did-navigate');
+    contents.emit('dom-ready');
+    await tick();
+    expect(outcome.state).toBe('resolved');
+    await host.dispose();
+  });
+
+  it('页面没换成新文档就停止加载（204 / 下载 / 离开确认）时立即报错', async () => {
+    const { host, contents } = await openTab();
+    const outcome = outcomeOf(host.invoke('s1', 'reload', {}));
+    contents.emit('did-stop-loading');
+    await tick();
+    expect(outcome).toMatchObject({
+      state: 'rejected',
+      message: expect.stringContaining('did not load a new page'),
+    });
+    await host.dispose();
+  });
+
+  it('重载途中 tab 被关闭时立即报错', async () => {
+    const { host, contents } = await openTab();
+    const outcome = outcomeOf(host.invoke('s1', 'reload', {}));
+    contents.emit('destroyed');
+    await tick();
+    expect(outcome).toMatchObject({
+      state: 'rejected',
+      message: expect.stringContaining('closed'),
+    });
+    await host.dispose();
+  });
+
+  it('重载超时后报错，并且不在页面上留下监听器', async () => {
+    const { host, contents } = await openTab();
+    const emitter = contents as unknown as EventEmitter;
+    const count = () =>
+      emitter.eventNames().reduce((sum, name) => sum + emitter.listenerCount(name), 0);
+    const before = count();
+    vi.useFakeTimers();
+    try {
+      const outcome = outcomeOf(host.invoke('s1', 'reload', {}));
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(outcome).toMatchObject({
+        state: 'rejected',
+        message: expect.stringContaining('timed out'),
+      });
+      expect(count()).toBe(before);
+    } finally {
+      vi.useRealTimers();
+    }
+    await host.dispose();
+  });
+
+  it('browser_cdp 把 CDP 返回的真实错误告诉模型', async () => {
+    const { host, contents } = await openTab();
+    contents.debugger.sendCommand.mockRejectedValue(new Error('Could not find node with given id'));
+    await expect(
+      host.invoke('s1', 'cdp', { method: 'DOM.describeNode', params: { nodeId: 999 } })
+    ).rejects.toThrow('Could not find node with given id');
+    await host.dispose();
+  });
+
+  it('about: 被拒时只给模型补上工具建议，面板地址栏不带工具名', async () => {
+    const { host } = await openTab();
+    await expect(host.invoke('s1', 'navigate', { url: 'about:blank' })).rejects.toThrow(
+      /about: URLs are not allowed.*browser_tabs action:new.*dom-ready/
+    );
+    await expect(host.userNavigate('tab-user', 's1', 'about:blank')).rejects.toThrow(
+      /^(?!.*browser_).*about: URLs are not allowed/
+    );
     await host.dispose();
   });
 });

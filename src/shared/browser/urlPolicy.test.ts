@@ -26,7 +26,7 @@ describe('assertAllowedUrl', () => {
     }
   });
 
-  it('about: 拒绝时提示 browser_tabs action:new、http(s) 与 dom-ready', () => {
+  it('拒绝文案也会显示在面板地址栏，不带工具名', () => {
     let message = '';
     try {
       assertAllowedUrl('about:blank');
@@ -34,9 +34,7 @@ describe('assertAllowedUrl', () => {
       message = error instanceof Error ? error.message : String(error);
     }
     expect(message).toMatch(/about: URLs are not allowed/);
-    expect(message).toContain('browser_tabs action:new');
-    expect(message).toContain('http:// or https://');
-    expect(message).toMatch(/dom-ready/i);
+    expect(message).not.toContain('browser_');
   });
 
   it('fileRoot 下允许工作区内 file://，仍拒绝逃出与其它协议', () => {
