@@ -131,7 +131,8 @@ class FakePeer implements DirectPeer {
     const target = this.remote;
     if (!this.net.silent) {
       setTimeout(() => {
-        if (!target?.closed) target?.message(bytes);
+        if (target && !target.closed) target.message(bytes);
+        else this.net.lost++;
       }, DIRECT_LEG_MS);
     }
     return true;
@@ -154,6 +155,8 @@ class FakeDirectNet {
   openMs = DIRECT_OPEN_MS;
   /** 半开：通道显示打开，但什么都送不到对面 */
   silent = false;
+  /** 已交给通道、但通道断开而没送到的帧数 */
+  lost = 0;
   factory: DirectPeerFactory = () => {
     const peer = new FakePeer(this, `sdp-${this.peers.size + 1}`);
     this.peers.set(peer.id, peer);
@@ -228,7 +231,7 @@ vi.mock('./pushNotifier', () => ({
 }));
 
 import { startPairHost, stopPairHost } from './pairHost';
-import { setRemoteHostHooks } from './remoteRenderer/hostHooks';
+import { type RemoteLink, setRemoteHostHooks } from './remoteRenderer/hostHooks';
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -241,6 +244,8 @@ describe('中继重连后的直连切换（真实手机端 ↔ 真实电脑端�
   let phoneReceived: number[];
   let results: Map<number, () => void>;
   let nextId: number;
+  let hostLink: RemoteLink | null;
+  let eventsReceived: number[];
 
   beforeEach(() => {
     vi.spyOn(console, 'info').mockImplementation(() => {});
@@ -254,8 +259,11 @@ describe('中继重连后的直连切换（真实手机端 ↔ 真实电脑端�
     phoneReceived = [];
     results = new Map();
     nextId = 1;
+    hostLink = null;
+    eventsReceived = [];
     setRemoteHostHooks({
       command: async (link, command: RemoteToHost) => {
+        hostLink = link;
         if (command.type !== 'rpc-invoke') return;
         hostReceived.push(command.id);
         link.send({ type: 'rpc-result', cid: command.cid, id: command.id, ok: true, data: null });
@@ -278,6 +286,7 @@ describe('中继重连后的直连切换（真实手机端 ↔ 真实电脑端�
           if (state === 'online') online++;
         },
         onRemoteFrame: (frame: HostToRemote) => {
+          if (frame.type === 'rpc-event') eventsReceived.push((frame.args as number[])[0]!);
           if (frame.type !== 'rpc-result') return;
           phoneReceived.push(frame.id);
           results.get(frame.id)?.();
@@ -352,24 +361,55 @@ describe('中继重连后的直连切换（真实手机端 ↔ 真实电脑端�
     expect(phoneReceived).toEqual(hostReceived);
   }, 10_000);
 
+  it('重连那一刻桌面正在发大帧：不会被切换用的回执越过而丢掉', async () => {
+    await vi.waitFor(() => expect(client.transport()).toBe('direct'), { interval: 1 });
+    await untilDirect(4_000);
+    const pad = toBase64Url(crypto.getRandomValues(new Uint8Array(60_000)));
+    let pushed = 0;
+    const push = () =>
+      hostLink?.send({ type: 'rpc-event', cid: 'c1', ch: 'push', args: [++pushed, pad] });
+    const pump = setInterval(push, 3);
+    await sleep(20);
+    await relayReconnect();
+    await sleep(300);
+    clearInterval(pump);
+    push();
+    await vi.waitFor(() => expect(eventsReceived).toContain(pushed), { timeout: 3_000 });
+    expect(eventsReceived).toEqual(sequence(pushed));
+  }, 10_000);
+
   it.each([0, 120])(
     '来回切换时一直有在途请求：不丢、不重、不乱序（电脑端晚 %ims 收到进房通知）',
     async (hostLagMs) => {
       await vi.waitFor(() => expect(client.transport()).toBe('direct'), { interval: 1 });
       await untilDirect(4_000);
       relay.hostLagMs = hostLagMs;
-      const pump = setInterval(post, 4);
+      let pushed = 0;
+      const push = () =>
+        hostLink?.send({ type: 'rpc-event', cid: 'c1', ch: 'push', args: [++pushed] });
+      const pump = setInterval(() => {
+        post();
+        push();
+      }, 4);
       await sleep(50);
       await relayReconnect();
       await sleep(PROMPT_MS);
       clearInterval(pump);
       const relayed = relay.uplinkFrames + relay.downlinkFrames;
       const total = post();
-      await vi.waitFor(() => expect(phoneReceived).toContain(total), { timeout: 3_000 });
+      push();
+      await vi.waitFor(
+        () => {
+          expect(phoneReceived).toContain(total);
+          expect(eventsReceived).toContain(pushed);
+        },
+        { timeout: 3_000 }
+      );
 
-      expect(relay.uplinkFrames + relay.downlinkFrames).toBe(relayed);
       expect(hostReceived).toEqual(sequence(total));
       expect(phoneReceived).toEqual(sequence(total));
+      expect(eventsReceived).toEqual(sequence(pushed));
+      expect(relay.uplinkFrames + relay.downlinkFrames).toBe(relayed);
     },
     10_000
   );
@@ -381,15 +421,16 @@ describe('中继重连后的直连切换（真实手机端 ↔ 真实电脑端�
       const pump = setInterval(post, 4);
       await vi.waitFor(() => expect(client.transport()).toBe('direct'), { interval: 1 });
       await sleep(aliveMs);
-      clearInterval(pump);
-      // 停发后等直连上的在途帧落地：这里只考察本端扣下、排队的请求，丢在断掉的通道里的由隧道层重发
-      await sleep(DIRECT_LEG_MS * 4);
       direct.breakAll();
+      clearInterval(pump);
       const total = post();
       await vi.waitFor(() => expect(phoneReceived).toContain(total), { timeout: 1_000 });
       expect(client.transport()).toBe('relay');
-      expect(hostReceived).toEqual(sequence(total));
-      expect(phoneReceived).toEqual(sequence(total));
+      // 断开瞬间还在直连线路上的帧由隧道层按 id 重发；本端扣下、排队的一个都不能少
+      for (const received of [hostReceived, phoneReceived]) {
+        expect(received).toEqual([...new Set(received)].sort((a, b) => a - b));
+        expect(total - received.length).toBeLessThanOrEqual(direct.lost);
+      }
     },
     10_000
   );

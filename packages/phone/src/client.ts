@@ -21,6 +21,8 @@ import {
   type PairedDevice,
   type PhoneToHost,
   RELAY_CONNECT_TIMEOUT_MS,
+  RELAY_DRAIN_LIMIT_MS,
+  RelayDrain,
   type RelaySocketFactory,
   type RelaySocketLike,
   sealFrame,
@@ -52,7 +54,7 @@ export type ConnState =
 
 /** 与 pairHost / pairGuest 同口径的单帧预检，留出中继 1MB 上限的余量（直连拼帧同限） */
 const RELAY_FRAME_LIMIT = 1_000_000;
-/** host 处理 peer-joined 最多落后中继这么久 */
+/** host 处理 peer-joined 最多落后中继这么久；直连可用时由 releaseRelayOnly 提前结束，这里只兜底 */
 const RESET_RELAY_ONLY_MS = 3_000;
 const RELAY_HEARTBEAT_NORMAL_MS = 15_000;
 const RELAY_HEARTBEAT_DIRECT_MS = 35_000;
@@ -90,9 +92,14 @@ export class PairClient {
   );
   /**
    * 防重放刚因 host-online 重置：此时发的帧不带锁定前缀。经直连会先于中继的 peer-joined
-   * 到达 host，被它仍锁定的旧前缀静默丢弃；这几秒改走中继，保证排在 peer-joined 之后。
+   * 到达 host，被它仍锁定的旧前缀静默丢弃；这段时间改走中继，保证排在 peer-joined 之后。
    */
   private relayOnlyUntil = 0;
+  /** 最近一次 host-online 的时刻，及那之后桌面多久回了 replay-hello、直连是否应答过 */
+  private relayOnlySince = 0;
+  private relayOnlyRtt: number | null = null;
+  private directAlive = false;
+  private drain = new RelayDrain();
   private attempt = 0;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private closed = false;
@@ -138,6 +145,12 @@ export class PairClient {
       onTransportChange: (t) => {
         const prev = this.lastDirectTransport;
         this.lastDirectTransport = t;
+        if (t === 'relay') {
+          this.directAlive = false;
+          this.drain.cancel();
+        } else {
+          this.releaseRelayOnly();
+        }
         this.heartbeat?.setIntervalMs?.(
           t === 'direct' ? RELAY_HEARTBEAT_DIRECT_MS : RELAY_HEARTBEAT_NORMAL_MS
         );
@@ -161,7 +174,14 @@ export class PairClient {
         console.info(`[pair] ${line}`);
         this.events.onDirectDiagnostic?.(line);
       },
-      onRtt: (ms) => this.events.onRtt?.(ms),
+      onRtt: (ms) => {
+        // 只认 host-online 之后发出的 ping：更早的应答不能证明通道现在还通
+        if (Date.now() - ms >= this.relayOnlySince) {
+          this.directAlive = true;
+          this.releaseRelayOnly();
+        }
+        this.events.onRtt?.(ms);
+      },
       onNeedRelayProbe: () => this.sendRelayProbe(),
     });
   }
@@ -282,6 +302,7 @@ export class PairClient {
       this.heartbeat = null;
       this.ws = null;
       this.roomPrimed = false;
+      this.drain.cancel();
       // 信令通道没了：协商中的一代中止，等新中继 host-online 再发起
       this.direct.peerOnline(false);
       // 4001 = 同角色被新连接顶替：另一个页面打开了同一配对
@@ -406,12 +427,17 @@ export class PairClient {
               this.lastReplayedFrom = null;
             }
             this.replay.peerReset();
-            this.relayOnlyUntil = Date.now() + RESET_RELAY_ONLY_MS;
+            this.relayOnlySince = Date.now();
+            this.relayOnlyUntil = this.relayOnlySince + RESET_RELAY_ONLY_MS;
+            this.relayOnlyRtt = null;
+            this.directAlive = false;
+            this.drain.cancel();
             this.events.onState('online');
             this.flushDirectRestart();
             // 先落待办的网络变化再置在线：只发起一代协商
             this.direct.peerOnline(true);
             this.primeRoom();
+            this.direct.ping();
           } else if (control.type === 'host-offline') {
             this.roomStatusSeen = true;
             this.relayEpoch = null;
@@ -498,6 +524,8 @@ export class PairClient {
   /** 退后台瞬间记下时刻，回前台判断是否该直接换链 */
   conceal(): void {
     this.hiddenAt ??= Date.now();
+    // 页面随时会被冻结：别扣着排队的帧，紧接着的 presence / rpc-bye 要立刻发出去
+    this.drain.cancel();
   }
 
   close(): void {
@@ -514,6 +542,7 @@ export class PairClient {
         detail: 'client-close',
       });
     }
+    this.drain.cancel();
     this.direct.close();
     this.heartbeat?.stop();
     this.heartbeat = null;
@@ -547,6 +576,7 @@ export class PairClient {
       this.heartbeat = null;
       this.ws = null;
       this.roomPrimed = false;
+      this.drain.cancel();
       try {
         old.close();
       } catch {}
@@ -574,7 +604,13 @@ export class PairClient {
     }
     if (this.closed || this.revoked || (socket && socket !== this.ws)) return;
     if (this.replay.takeHello()) this.send({ type: 'replay-hello' } as PhoneToHost);
-    if (isReplayHello(payload)) return;
+    if (isReplayHello(payload)) {
+      if (socket) {
+        this.relayOnlyRtt ??= Date.now() - this.relayOnlySince;
+        this.releaseRelayOnly();
+      }
+      return;
+    }
     if (isHostRemoteFrame(payload)) {
       this.events.onRemoteFrame?.(payload);
       return;
@@ -595,9 +631,14 @@ export class PairClient {
         break;
       case 'probe-ack':
         if (payload.nonce === this.probeNonce && this.probeSentAt !== null) {
-          this.direct.noteRelayRtt(Date.now() - this.probeSentAt);
+          const rtt = Date.now() - this.probeSentAt;
           this.probeSentAt = null;
+          if (this.drain.ack(payload.nonce)) this.relayOnlyUntil = 0;
+          this.direct.noteRelayRtt(rtt);
         }
+        break;
+      case 'probe':
+        this.send({ type: 'probe-ack', nonce: payload.nonce });
         break;
       case 'revoked':
         if (await this.verifyRevocation(payload.proof)) {
@@ -626,18 +667,42 @@ export class PairClient {
   /** bulk：直连具备独立 pair-bulk DataChannel 时优先走直连 bulk，否则走中继 bulk 车道避免堵主通道 */
   send(command: PhoneToHost, opts?: { bulk?: boolean }): void {
     if (!this.canSend()) return;
-    const bulk = opts?.bulk === true;
-    const relayOnly = Date.now() < this.relayOnlyUntil;
-    if ((relayOnly || (bulk && !this.direct.hasBulk())) && this.ws?.readyState === 1) {
-      this.sendViaRelay(command, bulk ? 'bulk' : 'ctrl');
-      return;
-    }
-    this.enqueueSend(async () => {
-      if (this.closed || this.revoked) return;
-      const frame = await this.replay.seal(this.contentKey, command);
-      if (this.closed || this.revoked || this.overRelayLimit(frame, command)) return;
+    this.enqueueSend(() => this.transmit(command, opts?.bulk === true));
+  }
+
+  private async transmit(command: PhoneToHost, bulk: boolean): Promise<void> {
+    if (this.closed || this.revoked) return;
+    const frame = await this.replay.seal(this.contentKey, command);
+    if (this.closed || this.revoked || this.overRelayLimit(frame, command)) return;
+    // 出口在封好之后才定：排队期间防重放可能刚重置，或刚允许走直连
+    const relayOnly = this.inRelayOnly() || (bulk && !this.direct.hasBulk());
+    if (!(relayOnly && this.ws?.readyState === 1)) {
       if (this.direct.send(frame, bulk ? { bulk: true } : undefined)) return;
-      this.sendFrameViaRelay(frame, bulk ? 'bulk' : 'ctrl');
+    }
+    this.sendFrameViaRelay(frame, bulk ? 'bulk' : 'ctrl');
+  }
+
+  private inRelayOnly(): boolean {
+    return Date.now() < this.relayOnlyUntil;
+  }
+
+  /**
+   * 直连已通时提前结束仅走中继：桌面的 replay-hello 和直连的应答都到了，就排空中继、改走直连，
+   * 并告诉桌面它也可以切。任何一步没等到就维持到 relayOnlyUntil。
+   * 必须先等 replay-hello：它排在桌面重置后未带锁定前缀的帧后面，而 probe-ack 会插队，
+   * 先收到 probe-ack 会提前锁定、丢掉那些帧。
+   */
+  private releaseRelayOnly(): void {
+    if (!this.inRelayOnly() || this.ws?.readyState !== 1 || this.drain.pending) return;
+    if (this.direct.transport() !== 'direct') return;
+    if (this.relayOnlyRtt === null || this.relayOnlyRtt > RELAY_DRAIN_LIMIT_MS) return;
+    if (!this.directAlive) return;
+    this.sendRelayProbe();
+    const drained = this.drain.start(this.probeNonce);
+    this.enqueueSend(async () => {
+      if (!(await drained)) return;
+      const challenge = this.replay.peerChallenge();
+      if (challenge) await this.transmit({ type: 'replay-hello', drained: challenge }, false);
     });
   }
 
@@ -691,6 +756,7 @@ export class PairClient {
     this.pendingDirectRestart = false;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    this.drain.cancel();
     this.direct.close();
     this.heartbeat?.stop();
     this.heartbeat = null;
@@ -704,6 +770,7 @@ export class PairClient {
     this.relayEpoch = null;
     this.relaySeq = 0;
     if (this.timer) clearTimeout(this.timer);
+    this.drain.cancel();
     this.direct.close();
     this.heartbeat?.stop();
     this.heartbeat = null;

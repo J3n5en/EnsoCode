@@ -440,6 +440,62 @@ describe('PairClient', () => {
     const offers = (socket: Socket, gen: number) =>
       socket.sent.filter((item) => item.type === 'direct-offer' && item.gen === gen);
 
+    const presence = { type: 'presence', visible: true } as const;
+    /** 直连还在时中继重连；桌面侧的 replay-hello 由用例决定给不给 */
+    async function relayRejoin(
+      { socket, peers }: Awaited<ReturnType<typeof directClient>>,
+      hello: boolean
+    ) {
+      socket.receiveControl({ type: 'host-online' });
+      peers[0]!.fireMessage(new Uint8Array([0x03]));
+      if (hello) socket.receive({ type: 'replay-hello' });
+      await settle();
+    }
+
+    it('桌面没回 replay-hello：不扣留请求，保护期内照旧走中继，3s 后走直连', async () => {
+      const setup = await directClient(true);
+      const { client, socket } = setup;
+      await relayRejoin(setup, false);
+      client.send(presence);
+      await settle();
+      expect(socket.sent).toContainEqual(presence);
+
+      await vi.advanceTimersByTimeAsync(3_000);
+      const relayed = socket.sent.length;
+      client.send(presence);
+      await settle();
+      expect(socket.sent).toHaveLength(relayed);
+      client.close();
+    });
+
+    it('切换前的回执丢了：扣下的请求半秒后按原路从中继发出', async () => {
+      const setup = await directClient(true);
+      const { client, socket } = setup;
+      await relayRejoin(setup, true);
+      client.send(presence);
+      await settle();
+      expect(socket.sent).not.toContainEqual(presence);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(socket.sent.filter((item) => item.type === 'presence')).toEqual([presence]);
+      client.close();
+    });
+
+    it('切换途中退后台：扣下的请求与紧接着的不可见上报立即按序发出', async () => {
+      const setup = await directClient(true);
+      const { client, socket } = setup;
+      await relayRejoin(setup, true);
+      client.send(presence);
+      await settle();
+      client.conceal();
+      client.send({ type: 'presence', visible: false });
+      await settle();
+      expect(socket.sent.filter((item) => item.type === 'presence')).toEqual([
+        presence,
+        { type: 'presence', visible: false },
+      ]);
+      client.close();
+    });
+
     it('中继在重拨时直连断开：新中继 host-online 当下就发 offer，不再等 1.4–2.6s 退避', async () => {
       const { client, socket, peers, onState } = await directClient(false);
       onState.mockClear();

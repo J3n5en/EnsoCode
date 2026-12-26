@@ -129,6 +129,7 @@ export {
   revokePairing,
   toWebSocketUrl,
 } from './relay';
+export { RELAY_DRAIN_LIMIT_MS, RelayDrain } from './relayDrain';
 export {
   batchRemoteFrames,
   createRemoteBinaryPartAssembler,
