@@ -25,6 +25,7 @@ import {
   canPanStage,
   clientPointToNormalizedTransformed,
   computeStageRenderedRect,
+  cursorFollowGap,
   DEFAULT_STAGE_TRANSFORM,
   normalizedToTransformedPosition,
   type StageTransform,
@@ -213,6 +214,12 @@ const DRAG_THRESHOLD_PX = 10;
 const TRACKPAD_GAIN = 1.4;
 /** 放大时两指很少同时落下；这段时间里先不把单指移动发给电脑，等等看有没有第二根手指 */
 const SECOND_FINGER_WAIT_MS = 100;
+/** 光标离画面区边缘这么近，放大的画面就跟着移；比右侧滚动条宽，光标不会钻到它下面 */
+const CURSOR_FOLLOW_MARGIN_PX = 56;
+/** 光标已经在外面时画面滑过去的快慢：每过这么久，剩下的路少掉约三分之二 */
+const CURSOR_FOLLOW_GLIDE_MS = 80;
+/** 离得再远也不会一下甩过去 */
+const CURSOR_FOLLOW_MAX_PX_PER_MS = 3;
 const SCROLL_THROTTLE_MS = 45;
 const WEBRTC_CONNECT_MS = 8_000;
 const KEEPALIVE_MS = 30_000;
@@ -490,6 +497,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const touchGestureRef = useRef(createTouchGestureController());
   const inertiaRafRef = useRef<number | null>(null);
   const pendingScrollRef = useRef<{ fx: number; fy: number; dx: number; dy: number } | null>(null);
+  const followRafRef = useRef<number | null>(null);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollDragRef = useRef<{ pointerId: number; lastY: number; started: boolean } | null>(null);
 
@@ -768,6 +776,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [api]
   );
 
+  const stopFollowing = useCallback(() => {
+    if (followRafRef.current !== null) cancelAnimationFrame(followRafRef.current);
+    followRafRef.current = null;
+  }, []);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 换触控方式、收成小窗时停下
+  useEffect(() => stopFollowing, [minimized, stopFollowing, trackpadMode]);
+
   /** 按着的手指、没发完的滚动都作废，不能带到回来之后或下一个会话里 */
   const moveCursorRef = useRef<(point: CursorPoint) => void>(() => {});
   const dropGestures = useCallback(() => {
@@ -786,9 +801,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     pendingScrollRef.current = null;
     if (inertiaRafRef.current !== null) cancelAnimationFrame(inertiaRafRef.current);
     inertiaRafRef.current = null;
+    stopFollowing();
     touchGestureRef.current.cancel();
     setLongPressDragReady(false);
-  }, [moveSender]);
+  }, [moveSender, stopFollowing]);
 
   /** 放下当前会话，返回它的 id；之后到的旧回调、旧画面都对不上号 */
   const dropSession = useCallback((): string | null => {
@@ -1558,6 +1574,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     };
   }, []);
 
+  const stageSizeRef = useRef(stageSize);
+  stageSizeRef.current = stageSize;
   // Track stage box size for transform layout, adaptive viewport negotiation & cursor/ripple positioning
   useEffect(() => {
     const el = stageRef.current;
@@ -2187,15 +2205,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     const { x, y } = normalizedToTransformedPosition(
       cursorRef.current.fx,
       cursorRef.current.fy,
-      stageSize.width,
-      stageSize.height,
-      contentDims.width,
-      contentDims.height,
-      transform
+      stageSizeRef.current.width,
+      stageSizeRef.current.height,
+      contentDimsRef.current.width,
+      contentDimsRef.current.height,
+      transformRef.current
     );
     dot.style.left = `${x}px`;
     dot.style.top = `${y}px`;
-  }, [contentDims.height, contentDims.width, stageSize.height, stageSize.width, transform]);
+  }, []);
   useLayoutEffect(placeCursor);
 
   const moveCursor = useCallback(
@@ -2206,6 +2224,64 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [placeCursor]
   );
   moveCursorRef.current = moveCursor;
+
+  /** 画面朝光标移一步，返回是否还差一段。每轴走 reach 像素，或 elapsedMs 里该滑的那么多，取大的 */
+  const stepTowardCursor = useCallback(
+    (elapsedMs: number, reachX = 0, reachY = 0) => {
+      const stage = stageSizeRef.current;
+      const content = contentDimsRef.current;
+      const size = [stage.width, stage.height, content.width, content.height] as const;
+      const { dx, dy } = cursorFollowGap(
+        cursorRef.current,
+        CURSOR_FOLLOW_MARGIN_PX,
+        ...size,
+        transformRef.current
+      );
+      if (dx === 0 && dy === 0) return false;
+      const step = (gap: number, reach: number) => {
+        const far = Math.abs(gap);
+        if (far <= 0.5) return gap;
+        const slid = Math.min(
+          far * (1 - Math.exp(-elapsedMs / CURSOR_FOLLOW_GLIDE_MS)),
+          elapsedMs * CURSOR_FOLLOW_MAX_PX_PER_MS
+        );
+        return Math.sign(gap) * Math.min(far, Math.max(reach, slid));
+      };
+      const stepX = step(dx, reachX);
+      const stepY = step(dy, reachY);
+      if (stepX !== 0 || stepY !== 0) {
+        const next = applyPanDelta(transformRef.current, stepX, stepY, ...size);
+        transformRef.current = next;
+        // 和光标在同一帧里动；等 React 重渲染会晚一帧，光标看着就在抖
+        const { left, top } = computeStageRenderedRect(...size, next);
+        for (const layer of [imgRef.current, videoRef.current]) {
+          if (!layer) continue;
+          layer.style.left = `${left}px`;
+          layer.style.top = `${top}px`;
+        }
+        placeCursor();
+        setTransform((prev) => ({ ...prev, panX: next.panX, panY: next.panY }));
+      }
+      return stepX !== dx || stepY !== dy;
+    },
+    [placeCursor]
+  );
+
+  /** 光标刚走了这么多像素：画面跟着走同样多，还不够的（光标本来就在外面）再滑过去 */
+  const followCursor = useCallback(
+    (movedX = 0, movedY = 0) => {
+      const short = stepTowardCursor(0, Math.abs(movedX), Math.abs(movedY));
+      if (!short || followRafRef.current !== null) return;
+      let last = performance.now();
+      const glide = (now: number) => {
+        const elapsedMs = Math.max(0, now - last);
+        last = now;
+        followRafRef.current = stepTowardCursor(elapsedMs) ? requestAnimationFrame(glide) : null;
+      };
+      followRafRef.current = requestAnimationFrame(glide);
+    },
+    [stepTowardCursor]
+  );
 
   const clearPointerState = useCallback(() => {
     const cur = pointerDownRef.current;
@@ -2452,8 +2528,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           fx: clamp01(cursorRef.current.fx + dx),
           fy: clamp01(cursorRef.current.fy + dy),
         };
+        const { fx: fromFx, fy: fromFy } = cursorRef.current;
         moveCursor(next);
-        if (!cur.cursorBefore) moveSender.push(next);
+        // 还在等第二根手指时画面先不动，免得和双指手势抢
+        if (!cur.cursorBefore) {
+          moveSender.push(next);
+          followCursor((next.fx - fromFx) * picture.width, (next.fy - fromFy) * picture.height);
+        }
       } else {
         const mapped = mapPointer(x, y);
         cur.lastX = x;
@@ -2469,6 +2550,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       contentDims.height,
       contentDims.width,
       dispatchGestureEmissions,
+      followCursor,
       isPictureOverflowing,
       mapPointer,
       moveCursor,
@@ -2487,9 +2569,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       for (const sample of held ?? []) applySinglePointerMove(cur, sample);
       const cursorHeld = cur.cursorBefore !== null;
       cur.cursorBefore = null;
-      if (cursorHeld && cur.moved) moveSender.push(cursorRef.current);
+      if (cursorHeld && cur.moved) {
+        moveSender.push(cursorRef.current);
+        followCursor();
+      }
     },
-    [applySinglePointerMove, moveSender]
+    [applySinglePointerMove, followCursor, moveSender]
   );
 
   const handleStagePointerDown = useCallback(
@@ -2536,6 +2621,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         return;
       }
       if (fingers.size === 2) {
+        stopFollowing();
         clearPointerState();
         touchGestureRef.current.cancel();
         lastTapRef.current = null;
@@ -2634,6 +2720,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       releaseHeldMoves,
       sendInput,
       showRipple,
+      stopFollowing,
       stopInertiaLoop,
       touchScrollMode,
       trackpadMode,
@@ -2770,6 +2857,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       const rect = stageRef.current?.getBoundingClientRect();
       if (!rect) return;
       if (ev.ctrlKey || ev.metaKey) {
+        stopFollowing();
         const factor = Math.exp(-ev.deltaY * 0.004);
         const next = applyPinchGesture({
           startTransform: transformRef.current,
@@ -2799,7 +2887,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         dy: Math.round(-ev.deltaY),
       });
     },
-    [contentDims.height, contentDims.width, mapPointer, minimized, openPanel, phase, sendInput]
+    [
+      contentDims.height,
+      contentDims.width,
+      mapPointer,
+      minimized,
+      openPanel,
+      phase,
+      sendInput,
+      stopFollowing,
+    ]
   );
 
   const handleScrollPointerDown = useCallback((ev: ReactPointerEvent<HTMLDivElement>) => {

@@ -1069,14 +1069,17 @@ describe('ScreenLiveView', () => {
       const before = picture();
       expect(before[2]).toBeCloseTo(1600, 3);
       expect(play()).toEqual(atFit);
-      expect(picture()).toEqual(before);
+      // 触控板光标走到边上时画面会跟，见 ScreenCursorFollow.test.tsx
+      if (mode !== 'trackpad') expect(picture()).toEqual(before);
     });
 
     it('moves the trackpad cursor equally fast in both directions and at any zoom', async () => {
-      const { finger, wait, spreadTo4x } = await mountGestures('trackpad');
+      const { finger, wait, picture, spreadTo4x } = await mountGestures('trackpad');
+      // 画面会跟着光标平移，所以量光标在画面里走了多远
       const cursor = () => {
         const { left, top } = (find('screen-virtual-cursor') as HTMLElement).style;
-        return [Number.parseFloat(left), Number.parseFloat(top)];
+        const [x, y] = picture();
+        return [Number.parseFloat(left) - x, Number.parseFloat(top) - y];
       };
       const travel = (dx: number, dy: number) => {
         const [x, y] = cursor();
