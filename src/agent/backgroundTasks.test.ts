@@ -1489,6 +1489,56 @@ describe('shellBackgroundEscape', () => {
     expect(shellBackgroundEscape("cat <<'EOF'\nbody\nEOF\nnohup node app.js")).toBe('nohup/setsid');
     expect(shellBackgroundEscape('echo $((1 << x))\necho ok &\nx')).toBe('a shell "&"');
   });
+
+  it('不是注释、算术或 heredoc 正文的内容照常判断', () => {
+    for (const command of [
+      'echo $(date)#x; sleep 1 &',
+      'echo \\;# ; sleep 1 &',
+      'echo ${x//;#/}; sleep 1 &',
+      'echo $((sleep 1 &) )',
+      'echo $((sleep 1 &); echo x)',
+      'echo $(( $(sleep 1 & echo 2) + 1 ))',
+      "cat <<EOF | tr '\\n' ' '\nbody\nEOF\nsleep 1 & echo 'x'",
+      "cat <<'PY'\nPY;\ncat <<'X'\nPY\nsleep 1 &\nX",
+      'cat <<<EOF\nsleep 1 &\nEOF',
+      'sleep 1 &# note',
+      'sleep 1 &\r\necho ok',
+      'sleep 1 \\\n  &',
+    ]) {
+      expect(shellBackgroundEscape(command), command).toBe('a shell "&"');
+    }
+  });
+
+  it('命令替换里的 heredoc 与跨行引号之后的 heredoc 正文不误报', () => {
+    for (const command of [
+      `git commit -m "$(cat <<'EOF'\nsay "a & b" now\nEOF\n)"`,
+      `git commit -m "x\ndon't" && cat > f <<'EOF'\na & b\nEOF`,
+      "cat <<'PY'\nPY;\na & b\nPY",
+      'echo \\; nohup',
+    ]) {
+      expect(shellBackgroundEscape(command), command).toBeNull();
+    }
+    expect(
+      shellBackgroundEscape(`git commit -m "$(cat <<'EOF'\nsay "hi"\nEOF\n)"\nsleep 1 &`)
+    ).toBe('a shell "&"');
+  });
+
+  it('超长的重复片段不随长度平方变慢', () => {
+    const cost = (command: string) => {
+      const start = performance.now();
+      shellBackgroundEscape(command);
+      return performance.now() - start;
+    };
+    for (const command of [
+      '$(('.repeat(40_000),
+      'cat <<A\n'.repeat(40_000),
+      Array.from({ length: 40_000 }, (_, i) => `cat <<D${i}`).join('\n'),
+      'cat <<A\nA\n'.repeat(40_000),
+      '"$('.repeat(40_000),
+    ]) {
+      expect(cost(command), command.slice(0, 20)).toBeLessThan(2_000);
+    }
+  });
 });
 
 describe('shellReadHint', () => {
