@@ -9,14 +9,18 @@ export const HoldTimelinePositionContext = createContext<() => void>(() => {});
  * 展开/收起一段内容时让被点的按钮留在原位。
  * 贴底跟随会在长高后把它拉走；收起时 Virtuoso 又会多补一段滚动，按点击前的位置校正回来。
  */
-export function useAnchoredToggle(): (head: HTMLElement, update: () => void) => void {
+export function useAnchoredToggle(): (
+  head: HTMLElement,
+  update: () => void,
+  relocate?: () => HTMLElement | null
+) => void {
   const holdPosition = useContext(HoldTimelinePositionContext);
   return useCallback(
-    (head, update) => {
+    (head, update, relocate) => {
       const anchor = captureThinkingCollapseAnchor(head, head);
       holdPosition();
       flushSync(update);
-      if (anchor) settleThinkingCollapseAnchor({ ...anchor, pinned: false }, head);
+      if (anchor) settleThinkingCollapseAnchor({ ...anchor, pinned: false }, head, relocate);
     },
     [holdPosition]
   );

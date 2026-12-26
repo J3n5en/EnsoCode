@@ -8,7 +8,10 @@ import { useTurnCollapseStore } from '@/stores/turnCollapse';
 import { imageViewCollapseTargets } from './imageViewCollapse';
 import { MessageTimeline } from './MessageTimeline';
 
-const viewport = vi.hoisted(() => ({ mobile: false }));
+const viewport = { width: 1280, coarse: false };
+const DESKTOP = { width: 1280, coarse: false };
+const PHONE = { width: 390, coarse: true };
+const PHONE_LANDSCAPE = { width: 844, coarse: true };
 const settings = {
   autoCollapseTurns: false,
   expandLiveReasoning: true,
@@ -31,7 +34,6 @@ vi.mock('@/components/ui/button', () => ({
   Button: (props: ComponentProps<'button'>) =>
     createElement('button', { type: 'button', ...props }),
 }));
-vi.mock('@/hooks/useViewport', () => ({ useIsMobile: () => viewport.mobile }));
 // Base UI 的弹层定位在 linkedom 里跑不起来：保留触发器的事件约定（contextmenu 打开、touchstart 不外传）
 vi.mock('@/components/ui/context-menu', async () => {
   const { cloneElement, createContext, useContext, useState } = await import('react');
@@ -188,9 +190,16 @@ let root: Root;
 let container: HTMLElement;
 
 beforeEach(() => {
-  viewport.mobile = false;
+  Object.assign(viewport, DESKTOP);
   settings.autoExpandImageViews = true;
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
+  Object.defineProperty(window, 'innerWidth', { configurable: true, get: () => viewport.width });
+  Object.assign(window, {
+    matchMedia: (query: string) => ({ matches: query === '(pointer: coarse)' && viewport.coarse }),
+    getComputedStyle: (node: Element) => ({
+      overflowY: node.classList.contains('overflow-y-auto') ? 'auto' : 'visible',
+    }),
+  });
   vi.stubGlobal('window', window);
   vi.stubGlobal('document', window.document);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -240,86 +249,184 @@ const render = (rows: TimelineItem[] = items, secretarySession = false) =>
 const imgs = () => container.querySelectorAll('img').length;
 const placeholders = () =>
   container.querySelectorAll('[data-enso="image-view-placeholder"]').length;
-const toggleAll = () =>
-  container.querySelector('[data-enso="image-view-toggle-all"]') as HTMLButtonElement | null;
+const bulkButtons = () =>
+  [...container.querySelectorAll('button')].filter((node) =>
+    /^(Show|Hide) all images$/.test(node.textContent ?? '')
+  );
+const bulkLabels = () => bulkButtons().map((node) => node.textContent);
+const clickBulk = (index = 0) => act(async () => bulkButtons()[index]?.click());
+/** b 在文档里排在 a 后面 */
+const follows = (a: Element | null | undefined, b: Element | null | undefined) => {
+  const order = [...container.querySelectorAll('*')];
+  return !!a && !!b && order.indexOf(b) > order.indexOf(a);
+};
 
-describe('MessageTimeline 全部收起 / 全部展开 image_view 结果图', () => {
-  it('默认自动展开时显示「全部收起」，点击全部收起/全部展开并写回覆盖', async () => {
+/** 滚动校正分几帧落定：默认的空 rAF 换成会执行的 */
+const runAnimationFrames = () =>
+  vi.stubGlobal('requestAnimationFrame', (run: () => void) => setTimeout(run, 0));
+
+type Step = 'image' | 'denied' | 'thinking' | 'text' | 'bash';
+/** 按步骤拼一条回复：image 成功看图、denied 看图失败、其余是夹在中间的行 */
+const replyWith = (...steps: Step[]) => {
+  const rows: object[] = [{ role: 'user', content: [{ type: 'text', text: '看图' }] }];
+  steps.forEach((step, index) => {
+    if (step === 'text' || step === 'thinking') {
+      rows.push({
+        role: 'assistant',
+        content: [
+          step === 'text' ? { type: 'text', text: '说明' } : { type: step, thinking: '想' },
+        ],
+        stopReason: 'stop',
+      });
+      return;
+    }
+    const id = `step-${index}`;
+    const name = step === 'bash' ? 'bash' : 'image_view';
+    rows.push(
+      {
+        role: 'assistant',
+        content: [{ type: 'toolCall', id, name, arguments: { path: '/tmp/a.png', command: 'ls' } }],
+        stopReason: 'toolUse',
+      },
+      {
+        role: 'toolResult',
+        toolCallId: id,
+        toolName: name,
+        isError: step === 'denied',
+        content:
+          step === 'image'
+            ? [{ type: 'text', text: facts('/tmp/a.png') }, IMAGE]
+            : [{ type: 'text', text: 'x' }],
+      }
+    );
+  });
+  return buildTimeline(rows as unknown as ProjectedMessage[], false);
+};
+
+describe('宽屏：图片下面的「收起 / 展开全部图片」', () => {
+  it('连续两张图只在最后一张下面有一个按钮，点击收起、再点展开', async () => {
     expect(rowIds).toHaveLength(2);
     await render();
     expect(imgs()).toBe(2);
-    expect(toggleAll()?.textContent).toContain('Collapse all images');
+    expect(bulkLabels()).toEqual(['Hide all images']);
+    expect(follows(container.querySelectorAll('img')[1], bulkButtons()[0])).toBe(true);
 
-    await act(async () => toggleAll()?.click());
+    await clickBulk();
     expect(imgs()).toBe(0);
     expect(placeholders()).toBe(2);
-    expect(toggleAll()?.textContent).toContain('Expand all images');
+    expect(bulkLabels()).toEqual(['Show all images']);
+    const last = container.querySelectorAll('[data-enso="image-view-placeholder"]')[1];
+    expect(follows(last, bulkButtons()[0])).toBe(true);
     expect(useTurnCollapseStore.getState().toolRowsByConversation.c1).toEqual({
       [rowIds[0] ?? '']: true,
       [rowIds[1] ?? '']: true,
     });
 
-    await act(async () => toggleAll()?.click());
+    await clickBulk();
     expect(imgs()).toBe(2);
-    expect(placeholders()).toBe(0);
-    expect(toggleAll()?.textContent).toContain('Collapse all images');
+    expect(bulkLabels()).toEqual(['Hide all images']);
     expect(useTurnCollapseStore.getState().toolRowsByConversation.c1).toBeUndefined();
   });
 
-  it('关闭自动展开后默认全部收起为占位，按钮初始是「全部展开」', async () => {
+  it('关闭自动展开后初始是「展开全部图片」，来回切换并写回覆盖', async () => {
     settings.autoExpandImageViews = false;
     await render();
     expect(imgs()).toBe(0);
-    expect(placeholders()).toBe(2);
-    expect(toggleAll()?.textContent).toContain('Expand all images');
+    expect(bulkLabels()).toEqual(['Show all images']);
 
-    await act(async () => toggleAll()?.click());
+    await clickBulk();
     expect(imgs()).toBe(2);
     expect(placeholders()).toBe(0);
-    expect(toggleAll()?.textContent).toContain('Collapse all images');
+    expect(bulkLabels()).toEqual(['Hide all images']);
     expect(useTurnCollapseStore.getState().toolRowsByConversation.c1).toEqual({
       [rowIds[0] ?? '']: false,
       [rowIds[1] ?? '']: false,
     });
 
-    await act(async () => toggleAll()?.click());
+    await clickBulk();
     expect(imgs()).toBe(0);
-    expect(placeholders()).toBe(2);
-    expect(toggleAll()?.textContent).toContain('Expand all images');
-    expect(useTurnCollapseStore.getState().toolRowsByConversation.c1).toBeUndefined();
+    expect(bulkLabels()).toEqual(['Show all images']);
   });
 
-  it('秘书会话：连续 image_view 并成卡片组时、「全部展开」要打开组内每张图，再点全部收起', async () => {
+  it('按钮跟着它上面那张图：最后一张收起后就是「展开全部图片」', async () => {
+    await render();
+    const lastRow = container.querySelectorAll('[data-enso="tool-row"]')[1];
+    await act(async () => lastRow?.querySelector('button')?.click());
+    expect(imgs()).toBe(1);
+    expect(bulkLabels()).toEqual(['Show all images']);
+    await clickBulk();
+    expect(imgs()).toBe(2);
+  });
+
+  it('只有一张图时不显示', async () => {
+    await render(replyWith('image', 'text'));
+    expect(imgs()).toBe(1);
+    expect(bulkLabels()).toEqual([]);
+    settings.autoExpandImageViews = false;
+    await render(replyWith('image', 'denied', 'text'));
+    expect(bulkLabels()).toEqual([]);
+  });
+
+  it('思考和看图失败不拆开一组，正文和其它工具会', async () => {
+    await render(replyWith('image', 'thinking', 'image', 'denied', 'text'));
+    expect(imgs()).toBe(2);
+    expect(bulkButtons()).toHaveLength(1);
+    await render(replyWith('image', 'image', 'text', 'image'));
+    expect(bulkButtons()).toHaveLength(2);
+    await render(replyWith('image', 'bash', 'image'));
+    expect(bulkButtons()).toHaveLength(2);
+    await clickBulk(0);
+    expect(imgs()).toBe(0);
+    expect(bulkLabels()).toEqual(['Show all images', 'Show all images']);
+  });
+
+  it('秘书会话的图片组同样只有一个，整组收起时仍能展开', async () => {
     settings.autoExpandImageViews = false;
     await render(foldedSecretary(false), true);
     expect(imgs()).toBe(0);
-    expect(toggleAll()?.textContent).toContain('Expand all images');
+    expect(bulkLabels()).toEqual(['Show all images']);
 
-    await act(async () => toggleAll()?.click());
+    await clickBulk();
     expect(imgs()).toBe(2);
-    expect(placeholders()).toBe(0);
-    expect(toggleAll()?.textContent).toContain('Collapse all images');
+    expect(bulkLabels()).toEqual(['Hide all images']);
+    expect(follows(container.querySelectorAll('img')[1], bulkButtons()[0])).toBe(true);
 
-    await act(async () => toggleAll()?.click());
+    await clickBulk();
     expect(imgs()).toBe(0);
-    expect(toggleAll()?.textContent).toContain('Expand all images');
+    expect(bulkLabels()).toEqual(['Show all images']);
   });
 
-  it('秘书会话：失败与成功 image_view 并组时，成功那张默认也收成占位并可全部展开', async () => {
+  it('秘书会话：一张失败一张成功算一张图，不显示', async () => {
     settings.autoExpandImageViews = false;
     await render(foldedSecretary(true), true);
-    expect(imgs()).toBe(0);
     expect(placeholders()).toBe(1);
-    expect(toggleAll()?.textContent).toContain('Expand all images');
+    expect(bulkLabels()).toEqual([]);
+  });
 
-    await act(async () => toggleAll()?.click());
-    expect(imgs()).toBe(1);
-    expect(placeholders()).toBe(0);
-    expect(toggleAll()?.textContent).toContain('Collapse all images');
+  it('收起后被点的按钮留在屏幕原处', async () => {
+    runAnimationFrames();
+    await render();
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    const height = () => 1200 + imgs() * 300;
+    Object.defineProperties(scroller, {
+      scrollHeight: { get: height },
+      clientHeight: { value: 500 },
+      scrollTop: { value: 900, writable: true },
+    });
+    const rect = (top: () => number) => () => ({ top: top() }) as DOMRect;
+    scroller.getBoundingClientRect = rect(() => 0);
+    const button = bulkButtons()[0] as HTMLButtonElement;
+    // 按钮前面有 600px 固定内容，每张展开的图再占 300px
+    button.getBoundingClientRect = rect(() => 600 + imgs() * 300 - scroller.scrollTop);
+    const before = button.getBoundingClientRect().top;
+    await clickBulk();
+    expect(imgs()).toBe(0);
+    expect(button.isConnected).toBe(true);
+    await vi.waitFor(() => expect(button.getBoundingClientRect().top).toBe(before));
   });
 });
 
-describe('手机端：长按菜单代替浮动按钮', () => {
+describe('手机端：长按菜单，没有行内按钮', () => {
   const fire = async (node: Element | null | undefined, type: string) => {
     if (!node) throw new Error(`没有可触发 ${type} 的元素`);
     const event = new window.Event(type, { bubbles: true, cancelable: true });
@@ -342,24 +449,55 @@ describe('手机端：长按菜单代替浮动按钮', () => {
     );
 
   beforeEach(() => {
-    viewport.mobile = true;
+    Object.assign(viewport, PHONE);
     settings.autoExpandImageViews = false;
   });
 
-  it('普通会话和秘书会话都不渲染浮动按钮', async () => {
+  it('普通会话和秘书会话都没有批量按钮', async () => {
     await render();
     expect(placeholders()).toBe(2);
-    expect(toggleAll()).toBeNull();
+    expect(bulkLabels()).toEqual([]);
     await render(foldedSecretary(false), true);
-    expect(toggleAll()).toBeNull();
+    expect(bulkLabels()).toEqual([]);
   });
 
-  it('桌面端没有长按菜单，浮动按钮仍在', async () => {
-    viewport.mobile = false;
+  it('触屏手机横屏也按手机处理：没有按钮，长按菜单可用', async () => {
+    Object.assign(viewport, PHONE_LANDSCAPE);
     await render();
-    expect(toggleAll()).not.toBeNull();
+    expect(bulkLabels()).toEqual([]);
+    await fire(placeholder(), 'contextmenu');
+    expect(menuItems()).toEqual(['Show all images']);
+    await choose('Show all images');
+    expect(imgs()).toBe(2);
+    expect(bulkLabels()).toEqual([]);
+  });
+
+  it('桌面端没有长按菜单', async () => {
+    Object.assign(viewport, DESKTOP);
+    await render();
     await fire(placeholder(), 'contextmenu');
     expect(menuItems()).toEqual([]);
+  });
+
+  it('从菜单收起全部后，长按的那一行留在屏幕原处', async () => {
+    runAnimationFrames();
+    settings.autoExpandImageViews = true;
+    await render();
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    Object.defineProperties(scroller, {
+      scrollHeight: { get: () => 1200 + imgs() * 300 },
+      clientHeight: { value: 500 },
+      scrollTop: { value: 700, writable: true },
+    });
+    scroller.getBoundingClientRect = () => ({ top: 0 }) as DOMRect;
+    const row = container.querySelectorAll('[data-enso="tool-row"]')[1] as HTMLElement;
+    // 第二行上面有 600px 固定内容，外加第一张图
+    row.getBoundingClientRect = () =>
+      ({ top: 600 + (imgs() ? 300 : 0) - scroller.scrollTop }) as DOMRect;
+    await fire(row.querySelector('button'), 'contextmenu');
+    await choose('Hide all images');
+    expect(imgs()).toBe(0);
+    await vi.waitFor(() => expect(row.getBoundingClientRect().top).toBe(200));
   });
 
   it('长按占位条展开全部，再长按标题行收起全部', async () => {

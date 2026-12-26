@@ -3,9 +3,10 @@
 // 返回图片块的历史，证明普通会话与秘书会话里看到的图默认摆在工具行/卡片下面、
 // 失败调用只显示错误、点行头可以收起。不发模型请求。隔离逻辑复制自 verify-ask-card-layout.mjs。
 //
-//   node scripts/verify-image-view-timeline.mjs [--root <repo>] [--keep] [--phone-menu]
+//   node scripts/verify-image-view-timeline.mjs [--root <repo>] [--keep] [--phone-menu | --bulk-inline]
 //
 // --phone-menu：只验手机端（390×844、真触摸事件）长按菜单展开/收起全部图片，桌面各场景不跑。
+// --bulk-inline：只验宽屏图片下面的批量按钮、点击后位置不跳，以及触屏手机横屏没有它。
 //
 // 截图写到 SHOTS 里的路径。断言失败非零退出。--keep 保留临时 userData。
 import assert from 'node:assert/strict';
@@ -20,6 +21,7 @@ import { mergeOwnedPids, ownedProcessGroups } from './verify-secretary-isolation
 const argv = process.argv.slice(2);
 const KEEP = argv.includes('--keep');
 const PHONE_MENU = argv.includes('--phone-menu');
+const BULK_INLINE = argv.includes('--bulk-inline');
 const ROOT = path.resolve(flag('--root') ?? path.resolve(import.meta.dirname, '..'));
 
 const SHOTS = {
@@ -33,9 +35,17 @@ const SHOTS = {
   'menu-collapsed': '/tmp/phone-image-menu-collapsed.png',
   'menu-open': '/tmp/phone-image-menu-open.png',
   'menu-expanded': '/tmp/phone-image-menu-expanded.png',
+  'inline-expanded': '/tmp/image-bulk-inline-desktop-expanded.png',
+  'inline-collapsed': '/tmp/image-bulk-inline-desktop-collapsed.png',
+  'inline-secretary-expanded': '/tmp/image-bulk-inline-secretary-expanded.png',
+  'inline-secretary-collapsed': '/tmp/image-bulk-inline-secretary-collapsed.png',
+  'inline-landscape': '/tmp/image-bulk-inline-phone-landscape.png',
+  'inline-landscape-menu': '/tmp/image-bulk-inline-phone-landscape-menu.png',
 };
 const DESKTOP = { width: 1440, height: 900 };
 const PHONE = { width: 390, height: 844 };
+const PHONE_LANDSCAPE = { width: 844, height: 390 };
+const BULK_BUTTON = '[data-enso="image-view-bulk"]';
 const DENIED = '/Users/someone/Desktop/private.png';
 const SHOT = '/tmp/login-shot.png';
 
@@ -381,6 +391,16 @@ async function applyViewport(cdp, viewport) {
   );
 }
 
+async function emulateTouch(cdp) {
+  await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+  await cdp.send('Emulation.setEmulatedMedia', {
+    features: [
+      { name: 'hover', value: 'none' },
+      { name: 'pointer', value: 'coarse' },
+    ],
+  });
+}
+
 async function shoot(cdp, file, viewport) {
   const { data } = await cdp.send('Page.captureScreenshot', {
     format: 'png',
@@ -569,6 +589,33 @@ function phoneMenuHistory(data) {
   ];
 }
 
+/** 两轮看图：第一轮连续三张，第二轮连续两张，前后都有够长的正文 */
+function bulkInlineHistory(data) {
+  const [user, , , , , call, result, , , reply] = history(data);
+  const as = (message, id) => JSON.parse(JSON.stringify(message).replaceAll('iv-ok', id));
+  const say = (title) => ({
+    ...reply,
+    content: [
+      {
+        type: 'text',
+        text: [title, ...Array.from({ length: 12 }, (_, i) => `${i + 1}. 登录页检查项`)].join('\n'),
+      },
+    ],
+  });
+  const look = (id) => [as(call, id), as(result, id)];
+  return [
+    user,
+    ...look('iv-a'),
+    ...look('iv-b'),
+    ...look('iv-c'),
+    say('第一轮：三张截图都看过了。'),
+    { ...user, content: [{ type: 'text', text: '再看两张' }] },
+    ...look('iv-d'),
+    ...look('iv-e'),
+    say('第二轮：按钮仍被 Cookie 横幅挡住一半。'),
+  ];
+}
+
 async function injectScenes(cdp, projectPath, messages) {
   const payload = JSON.stringify({ projectPath, messages });
   const raw = await cdp.eval(`(async () => {
@@ -720,7 +767,7 @@ async function collapseAndRestore(cdp) {
   await waitFor(() => cdp.eval(`${count} === 2`), { timeout: 5_000, label: '再展开后图回来' });
 }
 
-/** 关闭自动展开后的整条链路：占位元信息、点占位单张展开、全部收起/全部展开、恢复默认 */
+/** 关闭自动展开后的整条链路：占位元信息、点占位单张展开、恢复默认；只有一张 image_view，没有批量按钮 */
 async function verifySettingCollapse(cdp, scope, shotName) {
   const state = () =>
     cdp.eval(`(() => {
@@ -728,12 +775,11 @@ async function verifySettingCollapse(cdp, scope, shotName) {
       const placeholders = [...document.querySelectorAll('[data-enso="image-view-placeholder"]')].filter(
         (node) => node.closest('[data-enso="' + scope + '"]')
       );
-      const toggle = document.querySelector('[data-enso="image-view-toggle-all"]');
       return {
         placeholders: placeholders.length,
         text: placeholders.map((node) => node.textContent ?? '').join('|'),
         titles: placeholders.map((node) => node.getAttribute('title') ?? ''),
-        toggle: toggle?.textContent ?? null,
+        bulk: document.querySelectorAll(${JSON.stringify(BULK_BUTTON)}).length,
         imgs: document.querySelectorAll('img[src^="data:image/png"]').length,
       };
     })()`);
@@ -744,7 +790,7 @@ async function verifySettingCollapse(cdp, scope, shotName) {
         if (
           current.placeholders === want.placeholders &&
           current.imgs === want.imgs &&
-          current.toggle?.includes(want.toggle)
+          current.bulk === 0
         )
           return current;
         return null;
@@ -754,16 +800,15 @@ async function verifySettingCollapse(cdp, scope, shotName) {
   const click = (selector) =>
     cdp.eval(`(() => {
       const scope = ${JSON.stringify(scope)};
-      const global = ${JSON.stringify(selector)} === '[data-enso="image-view-toggle-all"]';
       const node = [...document.querySelectorAll(${JSON.stringify(selector)})].find(
-        (entry) => global || entry.closest('[data-enso="' + scope + '"]')
+        (entry) => entry.closest('[data-enso="' + scope + '"]')
       );
       node?.click();
       return Boolean(node);
     })()`);
 
   await cdp.eval('window.__stores.settings.getState().setAutoExpandImageViews(false)');
-  const collapsed = await settled({ placeholders: 1, imgs: 1, toggle: '全部展开' });
+  const collapsed = await settled({ placeholders: 1, imgs: 1 });
   assert.ok(collapsed.text.includes('login-shot.png'), `占位缺文件名: ${collapsed.text}`);
   assert.ok(collapsed.text.includes('1280 × 720'), `占位缺尺寸: ${collapsed.text}`);
   assert.ok(/\d+(?:\.\d+)?\s?(?:KB|MB|B)/.test(collapsed.text), `占位缺大小: ${collapsed.text}`);
@@ -776,11 +821,7 @@ async function verifySettingCollapse(cdp, scope, shotName) {
   log(`${SHOTS[shotName]} ${png.width}x${png.height}`);
 
   assert.equal(await click('[data-enso="image-view-placeholder"]'), true);
-  await settled({ placeholders: 0, imgs: 2, toggle: '全部收起' });
-  assert.equal(await click('[data-enso="image-view-toggle-all"]'), true);
-  await settled({ placeholders: 1, imgs: 1, toggle: '全部展开' });
-  assert.equal(await click('[data-enso="image-view-toggle-all"]'), true);
-  await settled({ placeholders: 0, imgs: 2, toggle: '全部收起' });
+  await settled({ placeholders: 0, imgs: 2 });
   await cdp.eval('window.__stores.settings.getState().setAutoExpandImageViews(true)');
   await waitFor(
     async () => {
@@ -791,14 +832,14 @@ async function verifySettingCollapse(cdp, scope, shotName) {
   );
 }
 
-/** 手机端：没有浮动按钮，长按菜单展开/收起全部；轻点、滚动、点图放大互不干扰 */
+/** 手机端：没有批量按钮，长按菜单展开/收起全部；轻点、滚动、点图放大互不干扰 */
 async function verifyPhoneMenu(cdp, scope) {
   const secretary = scope === 'tool-card';
   const HEADER = `[data-enso="${scope}"] button`;
   const PLACEHOLDER = '[data-enso="image-view-placeholder"]';
   const state = () =>
     cdp.eval(`(() => ({
-      toggle: Boolean(document.querySelector('[data-enso="image-view-toggle-all"]')),
+      bulk: Boolean(document.querySelector('${BULK_BUTTON}')),
       placeholders: document.querySelectorAll('${PLACEHOLDER}').length,
       imgs: document.querySelectorAll('[data-enso="timeline"] img[src^="data:image/png"]').length,
       menu: [...document.querySelectorAll('[data-slot="context-menu-item"]')].map((n) => n.textContent),
@@ -852,7 +893,7 @@ async function verifyPhoneMenu(cdp, scope) {
   const choose = async (label) => tap(await center('[data-slot="context-menu-item"]', 0, label));
 
   const closed = { placeholders: secretary ? 0 : 2, imgs: 0 };
-  await expectState({ toggle: false, ...closed, menu: [] }, '全收起且没有浮动按钮');
+  await expectState({ bulk: false, ...closed, menu: [] }, '全收起且没有批量按钮');
   await sleep(200);
   if (!secretary) {
     await center(PLACEHOLDER);
@@ -904,6 +945,132 @@ async function verifyPhoneMenu(cdp, scope) {
   await expectState({ ...closed, menu: [] }, '收起全部');
 }
 
+/** 宽屏：每组图片下面一个按钮；在第二组点收起/展开，按钮留在屏幕原处 */
+async function verifyBulkInline(cdp, scope, shots) {
+  const state = () =>
+    cdp.eval(`(() => {
+      const root = document.querySelector('[data-enso="timeline"]');
+      const buttons = [...root.querySelectorAll('${BULK_BUTTON}')];
+      const last = buttons.at(-1);
+      const row = last?.closest('[data-nav-key]');
+      const box = last?.getBoundingClientRect();
+      return {
+        labels: buttons.map((node) => node.textContent),
+        top: box ? Math.round(box.top) : null,
+        x: box ? box.x + box.width / 2 : null,
+        y: box ? box.y + box.height / 2 : null,
+        belowRow: Boolean(last && row?.querySelector('[data-enso="${scope}"]') &&
+          row.querySelector('[data-enso="${scope}"]').getBoundingClientRect().bottom <= box.top + 1),
+        rowImgs: row?.querySelectorAll('img[src^="data:image/png"]').length ?? 0,
+        floating: [...root.querySelectorAll('button')].filter(
+          (node) => /全部图片/.test(node.textContent) && getComputedStyle(node).position === 'absolute'
+        ).length,
+      };
+    })()`);
+  const until = (label, text, shown) =>
+    waitFor(
+      async () => {
+        const now = await state();
+        if (now.labels.at(-1) === text && now.rowImgs > 0 === shown) return now;
+        throw new Error(JSON.stringify(now));
+      },
+      { timeout: 5_000, label: `${scope} ${label}` }
+    );
+  const click = async ({ x, y }) => {
+    for (const type of ['mousePressed', 'mouseReleased'])
+      await cdp.send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+    await sleep(1_300);
+  };
+  await until('初始展开', '收起全部图片', true);
+  await cdp.eval(`(() => {
+    const node = [...document.querySelectorAll('${BULK_BUTTON}')].at(-1);
+    node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -1 }));
+    node.scrollIntoView({ block: 'center' });
+    // 按钮放到输入框上方一点，两张图都露在屏幕里
+    node.closest('[data-virtuoso-scroller]').scrollTop -= 720 - node.getBoundingClientRect().top;
+  })()`);
+  await sleep(1_000);
+  const open = await state();
+  assert.equal(open.floating, 0);
+  assert.equal(open.belowRow, true, '按钮不在图片行下面');
+  await shoot(cdp, SHOTS[shots.expanded], DESKTOP);
+  await click(open);
+  const closed = await until('收起全部', '展开全部图片', false);
+  log(`  ${scope} 收起：按钮 y ${open.top} → ${closed.top}`);
+  await shoot(cdp, SHOTS[shots.collapsed], DESKTOP);
+  assert.ok(Math.abs(closed.top - open.top) <= 2, `收起后按钮从 ${open.top} 跳到 ${closed.top}`);
+  assert.deepEqual([...new Set(closed.labels)], ['展开全部图片']);
+  await click(closed);
+  const again = await until('展开全部', '收起全部图片', true);
+  log(`  ${scope} 展开：按钮 y ${closed.top} → ${again.top}`);
+  assert.ok(Math.abs(again.top - closed.top) <= 2, `展开后按钮从 ${closed.top} 跳到 ${again.top}`);
+  // 按钮在屏幕中间再来一轮：上方展开的高度不同，走的虚拟化路径也不同
+  await cdp.eval(`(() => {
+    const node = [...document.querySelectorAll('${BULK_BUTTON}')].at(-1);
+    node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -1 }));
+    node.scrollIntoView({ block: 'center' });
+  })()`);
+  await sleep(1_000);
+  const middle = await state();
+  await click(middle);
+  const middleClosed = await until('中间收起', '展开全部图片', false);
+  await click(middleClosed);
+  const middleOpen = await until('中间展开', '收起全部图片', true);
+  log(`  ${scope} 屏幕中间：按钮 y ${middle.top} → ${middleClosed.top} → ${middleOpen.top}`);
+  assert.ok(Math.abs(middleClosed.top - middle.top) <= 2, '中间收起后跳动');
+  assert.ok(Math.abs(middleOpen.top - middle.top) <= 2, '中间展开后跳动');
+  // 收起后滚到顶，两轮都在渲染范围内：第一轮在屏幕外时也一起收起了，每组各一个按钮
+  await click(middleOpen);
+  await cdp.eval(`(() => {
+    const scroller = document.querySelector('[data-enso="timeline"] [data-virtuoso-scroller]');
+    scroller.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -1 }));
+    scroller.scrollTop = 0;
+  })()`);
+  await waitFor(async () => (await state()).labels.join() === '展开全部图片,展开全部图片', {
+    timeout: 5_000,
+    label: `${scope} 两组图片各有一个按钮`,
+  });
+  await cdp.eval(`document.querySelector('${BULK_BUTTON}').click()`);
+  await sleep(1_300);
+}
+
+/** 触屏手机横屏（844×390）：图片下面没有按钮，长按标题行菜单可用 */
+async function verifyLandscape(cdp) {
+  await applyViewport(cdp, PHONE_LANDSCAPE);
+  await sleep(1_500);
+  const point = await cdp.eval(`(async () => {
+    const node = [...document.querySelectorAll('[data-enso="tool-row"] button')].find((n) =>
+      n.textContent.includes('login-shot')
+    );
+    node.dispatchEvent(new WheelEvent('wheel', { bubbles: true, deltaY: -1 }));
+    node.scrollIntoView({ block: 'center' });
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    const box = node.getBoundingClientRect();
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+  })()`);
+  const find = () =>
+    cdp.eval(`(() => ({
+      width: innerWidth,
+      imgs: document.querySelectorAll('[data-enso="timeline"] img[src^="data:image/png"]').length,
+      bulk: [...document.querySelectorAll('[data-enso="timeline"] button')].filter((n) =>
+        /全部图片|全部收起|全部展开/.test(n.textContent)
+      ).length,
+      menu: [...document.querySelectorAll('[data-slot="context-menu-item"]')].map((n) => n.textContent),
+    }))()`);
+  const before = await find();
+  assert.ok(before.imgs > 0, '横屏没出图');
+  assert.equal(before.bulk, 0, '横屏手机不该有批量按钮');
+  await shoot(cdp, SHOTS['inline-landscape'], PHONE_LANDSCAPE);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [point] });
+  await sleep(800);
+  await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  await sleep(500);
+  const opened = await find();
+  assert.deepEqual(opened.menu, ['收起全部图片']);
+  await shoot(cdp, SHOTS['inline-landscape-menu'], PHONE_LANDSCAPE);
+  log(`  ok 横屏 ${before.width}px：无按钮，长按菜单 ${opened.menu}`);
+}
+
 async function main() {
   if (!existsSync(path.join(ROOT, 'package.json'))) throw new Error(`找不到仓库 ${ROOT}`);
   if (!existsSync(path.join(ROOT, 'node_modules/.bin/electron-vite'))) {
@@ -946,18 +1113,32 @@ async function main() {
     const ids = await injectScenes(
       cdp,
       projectPath,
-      PHONE_MENU ? phoneMenuHistory(data) : history(data)
+      BULK_INLINE ? bulkInlineHistory(data) : PHONE_MENU ? phoneMenuHistory(data) : history(data)
     );
     log(`会话 ${JSON.stringify(ids)}，图 ${data.length} 个 base64 字符`);
+    if (BULK_INLINE) {
+      await applyViewport(cdp, DESKTOP);
+      await activate(cdp, ids.plain);
+      await sleep(1_500);
+      await verifyBulkInline(cdp, 'tool-row', {
+        expanded: 'inline-expanded',
+        collapsed: 'inline-collapsed',
+      });
+      await activate(cdp, ids.secretary);
+      await sleep(1_500);
+      await verifyBulkInline(cdp, 'tool-card', {
+        expanded: 'inline-secretary-expanded',
+        collapsed: 'inline-secretary-collapsed',
+      });
+      await emulateTouch(cdp);
+      await activate(cdp, ids.plain);
+      await verifyLandscape(cdp);
+      log('PASS');
+      return;
+    }
     if (PHONE_MENU) {
       await applyViewport(cdp, PHONE);
-      await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
-      await cdp.send('Emulation.setEmulatedMedia', {
-        features: [
-          { name: 'hover', value: 'none' },
-          { name: 'pointer', value: 'coarse' },
-        ],
-      });
+      await emulateTouch(cdp);
       await cdp.eval('window.__stores.settings.getState().setAutoExpandImageViews(false)');
       await activate(cdp, ids.plain);
       await verifyPhoneMenu(cdp, 'tool-row');
@@ -972,13 +1153,13 @@ async function main() {
     await collapseAndRestore(cdp);
     rows.push(await capture(cdp, 'phone', PHONE, 'tool-row'));
     await applyViewport(cdp, DESKTOP);
-    log('普通会话：关闭自动展开 → 占位 / 单张展开 / 全部收起 / 全部展开');
+    log('普通会话：关闭自动展开 → 占位 / 单张展开');
     await verifySettingCollapse(cdp, 'tool-row', 'setting-collapsed');
     log(`秘书会话项目 kind=${await activate(cdp, ids.secretary)}`);
     rows.push(await capture(cdp, 'secretary-desktop', DESKTOP, 'tool-card'));
     rows.push(await capture(cdp, 'secretary-phone', PHONE, 'tool-card'));
     await applyViewport(cdp, DESKTOP);
-    log('秘书会话：关闭自动展开 → 占位 / 单张展开 / 全部收起 / 全部展开');
+    log('秘书会话：关闭自动展开 → 占位 / 单张展开');
     await verifySettingCollapse(cdp, 'tool-card', 'secretary-setting-collapsed');
     console.table(
       rows.map((row) => ({
