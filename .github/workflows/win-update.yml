@@ -1,8 +1,14 @@
 name: Windows Update
 
 on:
-  push:
-    branches: [feat/windows-update-speed]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'build/installer.nsh'
+      - 'patches/app-builder-lib@26.18.0.patch'
+      - 'scripts/win-update/**'
+      - 'electron-builder.yml'
+      - '.github/workflows/win-update.yml'
 
 permissions:
   contents: read
@@ -55,6 +61,7 @@ jobs:
       - name: Build both installers for each app version
         shell: bash
         run: |
+          git fetch origin main
           git worktree add --detach ../base "$BASE_REF"
           (cd ../base && pnpm install --frozen-lockfile --ignore-scripts)
           for version in 99.0.1 99.0.2; do
