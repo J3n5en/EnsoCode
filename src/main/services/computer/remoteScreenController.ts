@@ -38,6 +38,7 @@ import {
   SensitiveTargetError,
 } from './appAuthorization';
 import type { DesktopBackend } from './backend';
+import type { MdnsCandidateResolver } from './mdnsCandidate';
 import { pointerPlacement } from './pointerPlacement';
 import {
   type CloseDesktopWindowDeps,
@@ -52,6 +53,7 @@ import type {
   CaptureFramePayload,
   CaptureSignalPayload,
 } from './remoteScreenCapture';
+import { createVideoLog, type VideoAttempt } from './remoteScreenVideoLog';
 import {
   createFileLedgerStore,
   createWindowFitManager,
@@ -83,6 +85,8 @@ export interface RemoteScreenControllerDeps {
   primaryDisplayId: () => string | null;
   resolveMediaSourceId: (source: RemoteScreenSource) => Promise<string | null>;
   createCaptureDriver: (callbacks: CaptureDriverCallbacks) => CaptureDriver;
+  /** 只有 Windows 有；没有时手机的候选原样交给采集页 */
+  resolveMdnsCandidate?: MdnsCandidateResolver;
   banner: RemoteScreenBanner;
   virtualDisplay?: VirtualDisplayManager;
   idleTimeoutMs?: number;
@@ -116,6 +120,9 @@ interface ActiveSession {
   opts: NormalizedStartOptions;
   sink: RemoteScreenSink;
   mode: 'jpeg' | 'webrtc';
+  video?: VideoAttempt;
+  /** 这次尝试里还在等系统解析的候选 */
+  mdnsPending: Set<Promise<void>>;
   inputTail: Promise<void>;
   /** 同一原因连续被拒只记一次日志 */
   lastInputError?: string;
@@ -136,10 +143,12 @@ export class RemoteScreenController {
   private readonly viewerEpoch = new Map<number, number>();
   private typingTimer: ReturnType<typeof setTimeout> | undefined;
   private screenLocked = false;
+  private readonly newVideoAttempt: (number: number) => VideoAttempt;
 
   constructor(private readonly deps: RemoteScreenControllerDeps) {
     this.idleTimeoutMs = deps.idleTimeoutMs ?? REMOTE_SCREEN_DEFAULTS.idleTimeoutMs;
     this.now = deps.now ?? Date.now;
+    this.newVideoAttempt = createVideoLog(this.now, Boolean(deps.resolveMdnsCandidate));
   }
 
   private ensureDriver(): CaptureDriver {
@@ -340,6 +349,7 @@ export class RemoteScreenController {
       opts,
       sink,
       mode: 'jpeg',
+      mdnsPending: new Set(),
       inputTail: Promise.resolve(),
       captureTail: Promise.resolve(),
       idleTimer: undefined,
@@ -978,35 +988,70 @@ export class RemoteScreenController {
     const driver = this.ensureDriver();
     try {
       switch (signal.kind) {
-        case 'request-offer':
+        case 'request-offer': {
+          session.video?.ended('computer', 'superseded');
+          session.video = this.newVideoAttempt((session.video?.number ?? 0) + 1);
+          session.mdnsPending = new Set();
           await driver.requestWebRtcOffer(
             signal.sessionId,
             signal.iceServers,
-            signal.lowLatency === true
+            signal.lowLatency === true,
+            session.video.number
           );
           return { ok: true };
+        }
         case 'answer':
+          session.video?.answered();
           await driver.setWebRtcAnswer(signal.sessionId, signal.sdp);
           return { ok: true };
         case 'ice':
-          await driver.addWebRtcIce(
-            signal.sessionId,
-            signal.candidate,
-            signal.sdpMid,
-            signal.sdpMLineIndex
-          );
+          await this.addPhoneCandidate(session, driver, signal);
           return { ok: true };
         case 'downgrade':
           session.mode = 'jpeg';
+          (session.video ?? this.newVideoAttempt(0)).ended('phone', signal.reason);
           driver.downgradeWebRtc(signal.sessionId, signal.reason);
           return { ok: true };
         case 'video-playing':
+          session.video?.firstFrame();
           driver.confirmWebRtcVideo(signal.sessionId);
           return { ok: true };
       }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
+  }
+
+  private addPhoneCandidate(
+    session: ActiveSession,
+    driver: CaptureDriver,
+    { sessionId, candidate, sdpMid, sdpMLineIndex }: RemoteScreenSignalToHost & { kind: 'ice' }
+  ): Promise<void> {
+    const { video, mdnsPending } = session;
+    const add = (text: string) => driver.addWebRtcIce(sessionId, text, sdpMid, sdpMLineIndex);
+    // 等的时候可能换了一次尝试或结束了会话，旧候选不能进新连接
+    const addLater = async (text: string) => {
+      if (this.active === session && session.video === video) await add(text);
+    };
+    video?.candidate('remote', candidate);
+    // 空候选表示「没有更多了」，要排在还没解析完的后面
+    if (!candidate && mdnsPending.size > 0) {
+      void Promise.all(mdnsPending)
+        .then(() => addLater(candidate))
+        .catch(() => undefined);
+      return Promise.resolve();
+    }
+    const resolving = this.deps.resolveMdnsCandidate?.(candidate);
+    if (!resolving) return add(candidate);
+    const pending = resolving
+      .then((found) => {
+        video?.mdns(found.outcome, found.ms);
+        return addLater(found.candidate);
+      })
+      .catch(() => undefined)
+      .finally(() => mdnsPending.delete(pending));
+    mdnsPending.add(pending);
+    return Promise.resolve();
   }
 
   async input(
@@ -1433,6 +1478,7 @@ export class RemoteScreenController {
     const session = this.active;
     if (!session) return;
     this.active = null;
+    session.video?.stopped(reason);
     if (session.idleTimer) {
       clearTimeout(session.idleTimer);
       session.idleTimer = undefined;
@@ -1657,8 +1703,17 @@ export class RemoteScreenController {
   private handleDriverSignal(signal: CaptureSignalPayload): void {
     const session = this.active;
     if (!session || session.sessionId !== signal.sessionId) return;
+    const video =
+      'attempt' in signal && signal.attempt === session.video?.number ? session.video : undefined;
     switch (signal.kind) {
+      case 'webrtc-state':
+        video?.iceState(signal.ice);
+        return;
+      case 'webrtc-path':
+        video?.playing(signal.path);
+        return;
       case 'webrtc-offer':
+        video?.offered();
         session.sink.sendEvent({
           kind: 'webrtc-offer',
           sessionId: signal.sessionId,
@@ -1666,6 +1721,7 @@ export class RemoteScreenController {
         });
         return;
       case 'webrtc-ice':
+        video?.candidate('local', signal.candidate);
         session.sink.sendEvent({
           kind: 'webrtc-ice',
           sessionId: signal.sessionId,
@@ -1680,6 +1736,7 @@ export class RemoteScreenController {
         return;
       case 'webrtc-downgrade':
         session.mode = 'jpeg';
+        video?.ended('computer', signal.reason);
         session.sink.sendEvent({
           kind: 'webrtc-downgrade',
           sessionId: signal.sessionId,

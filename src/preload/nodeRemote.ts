@@ -1,7 +1,7 @@
 import { nodeMainRendererPath, nodeShellRoute } from '@shared/nodeSettings';
 import type { RemoteBridge, RemoteBridgeFrame, RemoteFrameKind } from '@shared/remoteBridge';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webFrame } from 'electron';
 
 /**
  * 远程节点界面（主窗口节点层）的 preload：只暴露 `__ensoRemote`，
@@ -138,6 +138,7 @@ if (route?.kind === 'main') {
     ...remoteBridge(route.platform),
     local: nativeLocal(),
     localPlatform: process.platform,
+    zoomFactor: () => webFrame.getZoomFactor(),
   });
 } else if (route?.kind === 'shell') {
   window.addEventListener('DOMContentLoaded', () => void runShell());

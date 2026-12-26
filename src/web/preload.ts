@@ -27,6 +27,7 @@ const {
   ackSystemAction,
   local,
   localPlatform,
+  zoomFactor,
 } = remoteBridge;
 
 const remote: RemoteApi = {
@@ -50,7 +51,7 @@ const remote: RemoteApi = {
   ...(ackSystemAction
     ? { ackSystemAction: (id, ok, error) => ackSystemAction(id, ok, error) }
     : {}),
-  ...(local && localPlatform ? { nativePlatform: localPlatform } : {}),
+  ...(local && localPlatform ? { nativePlatform: localPlatform, zoomFactor } : {}),
   ...(linkStatus && onLinkStatus && vapidPublicKey && setPushSubscription && setPushPending
     ? { linkStatus, onLinkStatus, vapidPublicKey, setPushSubscription, setPushPending }
     : {}),

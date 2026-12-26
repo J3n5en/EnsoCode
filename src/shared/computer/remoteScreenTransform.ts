@@ -360,6 +360,28 @@ export function applyPanDelta(
   };
 }
 
+/** 光标离画面区边缘不足 margin 时，画面还要平移多少才够；画面到头就只移到头 */
+export function cursorFollowGap(
+  cursor: { fx: number; fy: number },
+  margin: number,
+  containerW: number,
+  containerH: number,
+  contentW: number,
+  contentH: number,
+  transform: StageTransform
+): { dx: number; dy: number } {
+  const size = [containerW, containerH, contentW, contentH] as const;
+  const { x, y } = normalizedToTransformedPosition(cursor.fx, cursor.fy, ...size, transform);
+  const missing = (at: number, length: number) => {
+    // 键盘开着的横屏画面区很矮，两边都留满就没有中间了
+    const inset = Math.min(margin, length / 4);
+    return clampNumber(at, inset, length - inset) - at;
+  };
+  const from = applyPanDelta(transform, 0, 0, ...size);
+  const to = applyPanDelta(from, missing(x, containerW), missing(y, containerH), ...size);
+  return { dx: to.panX - from.panX, dy: to.panY - from.panY };
+}
+
 export function canPanStage(
   containerW: number,
   containerH: number,
