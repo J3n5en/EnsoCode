@@ -10,13 +10,13 @@ jobs:
     env: { RUSTUP_TOOLCHAIN: 1.101.0 }
     steps:
       - uses: actions/checkout@v5
-        with: { fetch-depth: 5 }
+        with: { fetch-depth: 20 }
       - run: rustup toolchain install 1.101.0 --profile minimal
       - shell: bash
         run: |
           node scripts/build-win-lock-service.mjs
           cp native/win-lock-service/dist/enso-lock-screen.exe "$RUNNER_TEMP/new.exe"
-          git show HEAD~1:native/win-lock-service/.cargo/config.toml > native/win-lock-service/.cargo/config.toml
+          git show f57519af6:native/win-lock-service/.cargo/config.toml > native/win-lock-service/.cargo/config.toml
           node scripts/build-win-lock-service.mjs
           cp native/win-lock-service/dist/enso-lock-screen.exe "$RUNNER_TEMP/old.exe"
       - shell: bash
@@ -29,29 +29,31 @@ jobs:
           const T = process.env.RUNNER_TEMP;
           const sys = fs.readdirSync('C:/Windows/System32').filter((f) => /\.dll$/i.test(f)).map((f) => f.slice(0, -4));
           const four = ['wtsapi32', 'dxgi', 'd3d11', 'bcrypt'];
+          const known = ['kernel32', 'gdi32', 'advapi32', 'user32', 'ole32', 'oleaut32', 'shell32', 'ntdll'];
+          const deps = ['win32u', 'gdi32full', 'msvcp_win', 'ucrtbase', 'combase', 'rpcrt4', 'sechost', 'msvcrt', 'kernelbase', 'bcryptprimitives', 'cryptbase', 'imm32', 'dxcore', 'cfgmgr32'];
           function probe(which, what, names, label, n) {
             const codes = {};
-            const d = fs.mkdtempSync(path.join(T, 'p-'));
-            const exe = path.join(d, 'enso-lock-screen.exe');
-            fs.copyFileSync(path.join(T, `${which}.exe`), exe);
-            if (what.includes('manifest')) fs.writeFileSync(`${exe}.manifest`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">${names.map((x) => `<file name="${x}.dll"/>`).join('')}</assembly>`);
-            if (what.includes('local')) fs.mkdirSync(`${exe}.local`);
-            for (const x of names) {
-              fs.writeFileSync(path.join(d, `${x}.dll`), 'not a dll');
-              if (what.includes('local')) fs.writeFileSync(path.join(`${exe}.local`, `${x}.dll`), 'not a dll');
-            }
             for (let i = 0; i < n; i++) {
+              const d = fs.mkdtempSync(path.join(T, 'p-'));
+              const exe = path.join(d, 'enso-lock-screen.exe');
+              fs.copyFileSync(path.join(T, `${which}.exe`), exe);
+              if (what === 'manifest') fs.writeFileSync(`${exe}.manifest`, `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">${names.map((x) => `<file name="${x}.dll"/>`).join('')}</assembly>`);
+              if (what === 'local') fs.mkdirSync(`${exe}.local`);
+              for (const x of names) {
+                fs.writeFileSync(path.join(d, `${x}.dll`), 'not a dll');
+                if (what === 'local') fs.writeFileSync(path.join(`${exe}.local`, `${x}.dll`), 'not a dll');
+              }
               const c = (spawnSync(exe, ['version']).status ?? -1).toString(16);
               codes[c] = (codes[c] ?? 0) + 1;
+              fs.rmSync(d, { recursive: true, force: true, maxRetries: 5 });
             }
-            console.log(`RESULT ${which} ${what} ${label} -> ${JSON.stringify(codes)}`);
+            console.log(`RESULT ${which} fresh ${what} ${label} -> ${JSON.stringify(codes)}`);
           }
-          for (const which of ['old', 'new']) {
-            for (const what of ['plain', 'manifest', 'local', 'manifest+local']) {
-              probe(which, what, four, 'four', 1500);
-              probe(which, what, sys, `all ${sys.length}`, 400);
+          for (const what of ['manifest', 'plain', 'local']) {
+            for (const which of ['old', 'new']) {
+              probe(which, what, four, 'four', what === 'manifest' ? 4000 : 1500);
+              probe(which, what, [...four, ...known, ...deps], 'four+known+deps', what === 'manifest' ? 2000 : 800);
             }
-            for (const x of four) probe(which, 'plain', [x], x, 800);
           }
           JS
           node "$RUNNER_TEMP/probe.mjs"

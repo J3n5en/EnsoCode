@@ -54,15 +54,4 @@ jobs:
         shell: bash
         env:
           ENSO_WIN_LOCK_E2E: '1'
-          ENSO_WIN_LOCK_SHOTS: ${{ runner.temp }}
         run: pnpm exec vitest run src/main/services/computer/winLock
-
-      # 一次性机器的锁屏，没有个人信息
-      - name: Upload lock screen pictures
-        if: always()
-        uses: actions/upload-artifact@v6
-        with:
-          name: win-lock-screen-pictures
-          path: ${{ runner.temp }}/*.jpg
-          if-no-files-found: ignore
-          retention-days: 7
