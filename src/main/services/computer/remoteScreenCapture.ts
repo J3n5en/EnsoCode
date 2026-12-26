@@ -1,10 +1,26 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { REMOTE_SCREEN_LIMITS, type RemoteScreenIceServer } from '@shared/computer/remoteScreen';
+import {
+  REMOTE_SCREEN_LIMITS,
+  type RemoteScreenIceServer,
+  type RemoteScreenStreamOptions,
+} from '@shared/computer/remoteScreen';
 import { app, BrowserWindow, session, type WebContents } from 'electron';
 
 const PARTITION = 'remote-screen-capture';
 const IDLE_DESTROY_MS = 15_000;
+const ACK_TIMEOUT_MS = 1_500;
+/** 中继慢，放行太早旧帧会越积越多 */
+const RELAY_ACK_TIMEOUT_MS = 4_000;
+const RELAY_BURST_MS = 1_000;
+/** 画面停这么久才补清晰的一帧 */
+const MOTION_SETTLE_MS = 300;
+const MOTION_PROBE_MS = 80;
+const MOTION_MAX_FPS = 10;
+/** 按 4 Mbps 刚好 4 秒传完，和放行时间一致 */
+const RELAY_MAX_FRAME_BYTES = 2_000_000;
+/** 没报首帧的观看端（旧页面）到点也停 JPEG；要长过手机端 8 秒的连接超时 */
+const VIDEO_CONFIRM_MS = 10_000;
 
 export interface CaptureFramePayload {
   sessionId: string;
@@ -42,24 +58,15 @@ export interface CaptureDriverCallbacks {
   onSignal(signal: CaptureSignalPayload): void;
 }
 
-export interface CaptureStartParams {
+export interface CaptureStartParams extends RemoteScreenStreamOptions {
   sessionId: string;
   mediaSourceId: string;
-  maxWidth: number;
-  maxHeight: number;
-  fps: number;
-  quality: number;
 }
 
 export interface CaptureDriver {
   start(params: CaptureStartParams): Promise<void>;
   switchSource(mediaSourceId: string, maxWidth: number, maxHeight: number): Promise<void>;
-  updateOptions(params: {
-    maxWidth: number;
-    maxHeight: number;
-    fps: number;
-    quality: number;
-  }): Promise<void>;
+  updateOptions(params: RemoteScreenStreamOptions): Promise<void>;
   ack(sessionId: string, seq: number): void;
   nudge(sessionId: string): Promise<void>;
   requestWebRtcOffer(sessionId: string, iceServers?: RemoteScreenIceServer[]): Promise<void>;
@@ -70,6 +77,8 @@ export interface CaptureDriver {
     sdpMid?: string | null,
     sdpMLineIndex?: number | null
   ): Promise<void>;
+  /** 观看端看到了视频首帧，此后不必再发 JPEG */
+  confirmWebRtcVideo(sessionId: string): void;
   downgradeWebRtc(sessionId: string, reason?: string): void;
   stop(): void;
   dispose(): void;
@@ -96,6 +105,8 @@ function captureHtml(): string {
   let loopTimer = null;
   let pulseTimer = null;
   let webrtcConnected = false;
+  let videoShown = false;
+  let confirmTimer = null;
   let slowLink = false;
   let slowSamples = 0;
   let senderTail = Promise.resolve();
@@ -104,6 +115,26 @@ function captureHtml(): string {
   let lastAckSeq = 0;
   let lastSentAt = 0;
   let opts = { maxWidth: 1920, maxHeight: 1200, fps: 15, quality: 0.82 };
+  /** 只在手机说画面走中继时有值；只管 JPEG，WebRTC 一律按 opts */
+  let relay = null;
+  /** 已发字节按中继码率折算，付清到什么时刻 */
+  let relayPaidUntil = 0;
+  let lastSentUrl = '';
+  /** 手机真正确认过的序号；lastAckSeq 会被 nudge 直接推前，不能当作已收到 */
+  let confirmedSeq = 0;
+  /** 眼下这幅画面第一次发出时的序号；重发的也算同一幅，确认其中任何一帧就够 */
+  let pictureSeq = 0;
+  /** 中继上画面在动时逐级降：[JPEG 质量上限, 尺寸比例]，先降质量再降尺寸 */
+  const MOTION_STEPS = [
+    [1, 1], [0.7, 1], [0.55, 1], [0.4, 1],
+    [0.4, 0.8], [0.4, 0.65], [0.35, 0.5], [0.35, 0.4], [0.3, 0.3],
+  ];
+  let motionStep = 0;
+  /** 上一帧用的级别；moving 表示发出那帧之后画面还没停稳 */
+  let sentStep = 0;
+  let moving = false;
+  /** 清晰帧之后看到的第一次变化，用来分辨是变一下还是一直在动 */
+  let probe = null;
   let latestFrame = null;
   let signals = [];
   let notifyTick = 0;
@@ -124,8 +155,15 @@ function captureHtml(): string {
     }
   }
 
+  /** 连上不等于看得到：首帧到手机之前 JPEG 要接着发，否则画面会停住 */
+  function jpegPaused() {
+    return webrtcConnected && videoShown;
+  }
+
   function closePeer(emitDowngrade, reason) {
     clearDisconnectTimer();
+    clearTimeout(confirmTimer);
+    videoShown = false;
     const hadPeer = Boolean(pc);
     if (pc) {
       try { pc.onicecandidate = null; pc.oniceconnectionstatechange = null; pc.onconnectionstatechange = null; } catch {}
@@ -162,7 +200,7 @@ function captureHtml(): string {
       pushSignal({
         kind: 'pulse',
         sessionId,
-        mode: webrtcConnected ? 'webrtc' : 'jpeg',
+        mode: jpegPaused() ? 'webrtc' : 'jpeg',
         jpegSeq: seq,
         videoFrames,
         ts: Date.now(),
@@ -186,23 +224,47 @@ function captureHtml(): string {
   }
 
   function captureJpeg(force) {
-    if (!sessionId || !stream || webrtcConnected) return;
+    if (!sessionId || !stream || jpegPaused()) return;
     if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
-    const now = Date.now();
-    // Backpressure: allow at most 1 unacked frame in flight, with 1500ms safety valve
-    if (!force && lastSentSeq > lastAckSeq && now - lastSentAt < 1500) return;
+    // 不用系统时钟：它往回调时，额度和放行会跟着卡住
+    const now = performance.now();
+    // Backpressure: allow at most 1 unacked frame in flight, with a safety valve
+    const ackTimeout = relay ? ${RELAY_ACK_TIMEOUT_MS} : ${ACK_TIMEOUT_MS};
+    if (!force && lastSentSeq > lastAckSeq && now - lastSentAt < ackTimeout) return;
+    if (relay) {
+      if (!force && (now < relayPaidUntil || now - lastSentAt < 1000 / frameRate() - 8)) return;
+      const shot = pickRelayShot(force, now);
+      if (!shot) return;
+      const cost = (shot.bytes * 8) / relay.kbps;
+      relayPaidUntil = Math.max(relayPaidUntil, now - ${RELAY_BURST_MS}) + cost;
+      if (force || shot.url !== lastSentUrl) pictureSeq = seq + 1;
+      sendShot(shot, now);
+      return;
+    }
+    const shot = encodeShot(0);
+    if (shot) sendShot(shot, now);
+  }
 
+  function frameRate() {
+    return Math.max(1, relay ? Math.min(opts.fps, relay.fps) : opts.fps);
+  }
+
+  /** step 为 MOTION_STEPS 的下标；0 是用户所选的清晰度 */
+  function encodeShot(step) {
+    const [stepQuality, stepScale] = MOTION_STEPS[step];
     const vw = video.videoWidth;
     const vh = video.videoHeight;
     // 上限按画面朝向取，竖向窗口不会被横向的高度卡住；与 scaleResolutionDownTo 的规则一致
-    const longSide = Math.max(opts.maxWidth, opts.maxHeight);
-    const shortSide = Math.min(opts.maxWidth, opts.maxHeight);
+    const limits = relay ? [opts, relay] : [opts];
+    const longSide = Math.min(...limits.map((o) => Math.max(o.maxWidth, o.maxHeight)));
+    const shortSide = Math.min(...limits.map((o) => Math.min(o.maxWidth, o.maxHeight)));
     const landscape = vw >= vh;
-    const scale = Math.min(
-      1,
-      (landscape ? longSide : shortSide) / vw,
-      (landscape ? shortSide : longSide) / vh
-    );
+    const scale =
+      Math.min(
+        1,
+        (landscape ? longSide : shortSide) / vw,
+        (landscape ? shortSide : longSide) / vh
+      ) * stepScale;
     const w = Math.max(1, Math.round(vw * scale));
     const h = Math.max(1, Math.round(vh * scale));
     if (canvas.width !== w || canvas.height !== h) {
@@ -211,19 +273,74 @@ function captureHtml(): string {
     }
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(video, 0, 0, w, h);
-    const url = canvas.toDataURL('image/jpeg', opts.quality);
-    const comma = url.indexOf(',');
-    if (comma === -1) return;
+    let quality = Math.min(stepQuality, ...limits.map((o) => o.quality));
+    for (;;) {
+      const url = canvas.toDataURL('image/jpeg', quality);
+      const comma = url.indexOf(',');
+      if (comma === -1) return null;
+      const bytes = (url.length - comma - 1) * 0.75;
+      if (!relay || bytes <= ${RELAY_MAX_FRAME_BYTES} || quality <= 0.2) {
+        return { url, data: url.slice(comma + 1), bytes, w, h, step };
+      }
+      quality = Math.max(0.2, quality - 0.15);
+    }
+  }
+
+  /** 中继上这一次发什么：静止不发，画面在动时压到额度够用，停下补一张清晰的 */
+  function pickRelayShot(force, now) {
+    if (force) return encodeShot(0);
+    const current = encodeShot(sentStep);
+    if (!current) return null;
+    if (current.url === lastSentUrl) {
+      probe = null;
+      if (confirmedSeq < pictureSeq) return current;
+      if (now - lastSentAt < ${MOTION_SETTLE_MS}) return null;
+      if (sentStep > 0) return encodeShot(0);
+      moving = false;
+      return null;
+    }
+    if (!moving) return current;
+    const target = (relay.kbps * 125) / Math.min(${MOTION_MAX_FPS}, frameRate() * 0.6);
+    const fits = current.bytes <= target * 1.1;
+    if (sentStep === 0 && !fits) {
+      // 光标闪、时钟跳只变一下，照样发清晰的；连着两拍都在变才算在滚
+      if (!probe) {
+        probe = { url: current.url, at: now, changes: 0 };
+        return null;
+      }
+      if (now - probe.at < ${MOTION_PROBE_MS}) return null;
+      if (probe.url === current.url) return current;
+      if (probe.changes === 0) {
+        probe = { url: current.url, at: now, changes: 1 };
+        return null;
+      }
+    }
+    let step = motionStep;
+    let shot = step === sentStep ? current : encodeShot(step);
+    while (shot && shot.bytes > target * 1.1 && step < MOTION_STEPS.length - 1) {
+      step += 1;
+      shot = encodeShot(step);
+    }
+    // 画面变简单了就一级一级往回升
+    motionStep = shot && shot.bytes < target * 0.6 ? Math.max(0, step - 1) : step;
+    return shot;
+  }
+
+  function sendShot(shot, now) {
     seq += 1;
+    lastSentUrl = shot.url;
+    sentStep = shot.step;
+    moving = true;
+    probe = null;
     lastSentSeq = seq;
     lastSentAt = now;
     latestFrame = {
       sessionId,
       seq,
-      data: url.slice(comma + 1),
-      width: w,
-      height: h,
-      ts: now,
+      data: shot.data,
+      width: shot.w,
+      height: shot.h,
+      ts: Date.now(),
     };
     notifyHost();
   }
@@ -283,9 +400,28 @@ function captureHtml(): string {
     } catch {}
   }
 
+  function resetMotion() {
+    motionStep = 0;
+    sentStep = 0;
+    moving = false;
+    probe = null;
+  }
+
+  function useOptions(next) {
+    const read = (o) => ({
+      maxWidth: o.maxWidth,
+      maxHeight: o.maxHeight,
+      fps: o.fps,
+      quality: Math.min(0.95, Math.max(0.2, o.quality / 100)),
+    });
+    opts = read(next);
+    if (!relay) resetMotion();
+    relay = next.relayLimit ? { ...read(next.relayLimit), kbps: next.relayLimit.kbps } : null;
+  }
+
   function restartLoop() {
     if (loopTimer) clearInterval(loopTimer);
-    const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, opts.fps)));
+    const intervalMs = Math.max(16, Math.round(1000 / frameRate()));
     loopTimer = setInterval(() => captureJpeg(false), intervalMs);
   }
 
@@ -328,13 +464,13 @@ function captureHtml(): string {
     lastSentSeq = 0;
     lastAckSeq = 0;
     lastSentAt = 0;
+    relayPaidUntil = 0;
+    lastSentUrl = '';
+    confirmedSeq = 0;
+    pictureSeq = 0;
+    resetMotion();
     latestFrame = null;
-    opts = {
-      maxWidth: params.maxWidth,
-      maxHeight: params.maxHeight,
-      fps: params.fps,
-      quality: Math.min(0.95, Math.max(0.2, params.quality / 100)),
-    };
+    useOptions(params);
     try {
       const next = await openDesktopStream(params.mediaSourceId);
       if (sessionId !== params.sessionId) {
@@ -387,7 +523,7 @@ function captureHtml(): string {
   }
 
   function captureWhenReady() {
-    if (webrtcConnected) return;
+    if (jpegPaused()) return;
     if (video.readyState >= 2) captureJpeg(true);
     else video.addEventListener('loadeddata', () => captureJpeg(true), { once: true });
   }
@@ -412,28 +548,35 @@ function captureHtml(): string {
 
   window.__updateOptions = async (nextOpts) => {
     if (!sessionId) return { ok: false, error: 'no-active-session' };
-    opts = {
-      maxWidth: nextOpts.maxWidth,
-      maxHeight: nextOpts.maxHeight,
-      fps: nextOpts.fps,
-      quality: Math.min(0.95, Math.max(0.2, nextOpts.quality / 100)),
-    };
+    useOptions(nextOpts);
     restartLoop();
     await applySenderParams();
-    captureWhenReady();
+    if (relay) {
+      // 双指缩放会连着改尺寸：中继上一定重发一次，但仍等额度，不插队
+      lastSentUrl = '';
+      captureJpeg(false);
+    } else {
+      captureWhenReady();
+    }
     return { ok: true };
   };
 
   window.__ack = (id, ackSeq) => {
     if (id !== sessionId) return;
-    if (ackSeq > lastAckSeq) lastAckSeq = ackSeq;
+    const seen = Math.min(ackSeq, lastSentSeq);
+    if (seen > lastAckSeq) lastAckSeq = seen;
+    if (seen > confirmedSeq) {
+      confirmedSeq = seen;
+      // 中继往返长，等下一拍会白白少发一半
+      if (relay) captureJpeg(false);
+    }
   };
 
   window.__nudgeFrame = async (id) => {
     if (id !== sessionId || !stream) return { ok: false, error: 'no-active-session' };
     lastAckSeq = lastSentSeq;
     const track = stream.getVideoTracks()[0];
-    if (webrtcConnected) {
+    if (jpegPaused()) {
       await video.play().catch(() => {});
       if (!track || track.readyState !== 'live') {
         pushSignal({ kind: 'stream-ended', sessionId: id, reason: 'track-ended' });
@@ -487,6 +630,7 @@ function captureHtml(): string {
           clearDisconnectTimer();
           if (!webrtcConnected) {
             webrtcConnected = true;
+            confirmTimer = setTimeout(() => { videoShown = true; }, ${VIDEO_CONFIRM_MS});
             pushSignal({ kind: 'webrtc-connected', sessionId: id });
           }
           return;
@@ -544,6 +688,12 @@ function captureHtml(): string {
     } catch {
       return { ok: false };
     }
+  };
+
+  window.__videoPlaying = (id) => {
+    if (id !== sessionId || !pc) return;
+    clearTimeout(confirmTimer);
+    videoShown = true;
   };
 
   window.__downgrade = (id, reason) => {
@@ -769,6 +919,10 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
       await exec(
         `window.__addIce(${JSON.stringify(sessionId)}, ${JSON.stringify(candidate)}, ${JSON.stringify(sdpMid ?? null)}, ${JSON.stringify(sdpMLineIndex ?? null)})`
       );
+    },
+    confirmWebRtcVideo(sessionId) {
+      if (!win || win.isDestroyed()) return;
+      void exec(`window.__videoPlaying(${JSON.stringify(sessionId)})`);
     },
     downgradeWebRtc(sessionId, reason) {
       if (!win || win.isDestroyed()) return;

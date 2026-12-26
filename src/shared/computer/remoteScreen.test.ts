@@ -11,9 +11,50 @@ import {
   parseRemoteScreenQualityOptions,
   parseRemoteScreenSignal,
   parseRemoteScreenStartOptions,
+  parseRemoteScreenStreamOptions,
   REMOTE_SCREEN_DEFAULTS,
   REMOTE_SCREEN_LIMITS,
+  REMOTE_SCREEN_RELAY_LIMIT,
+  raiseRelayLimit,
 } from './remoteScreen';
+
+describe('relay limit', () => {
+  const opts = { maxWidth: 3840, maxHeight: 2160, fps: 60, quality: 94 };
+
+  it('is accepted next to the picture options, and stays out of them when missing', () => {
+    const relayLimit = REMOTE_SCREEN_RELAY_LIMIT;
+    expect(parseRemoteScreenStartOptions({ ...opts, relayLimit })?.relayLimit).toEqual(relayLimit);
+    expect(parseRemoteScreenStreamOptions({ ...opts, relayLimit })).toEqual({
+      ...opts,
+      relayLimit,
+    });
+    expect(parseRemoteScreenStreamOptions(opts)).toEqual(opts);
+  });
+
+  it('is refused when malformed and held to 8 Mbps', () => {
+    for (const relayLimit of [null, true, 'saver', [], { kbps: Number.NaN }, { fps: '10' }]) {
+      expect(parseRemoteScreenStreamOptions({ ...opts, relayLimit })).toBeNull();
+      expect(parseRemoteScreenStartOptions({ ...opts, relayLimit })).toBeNull();
+    }
+    const kbps = (value?: number) =>
+      parseRemoteScreenStreamOptions({ relayLimit: { kbps: value } })?.relayLimit?.kbps;
+    expect(kbps(900_000)).toBe(8_000);
+    expect(kbps(-1)).toBeGreaterThan(0);
+    expect(kbps()).toBe(4_000);
+  });
+
+  it('is raised only for what the viewer turned up, and lowered again with it', () => {
+    const base = REMOTE_SCREEN_RELAY_LIMIT;
+    expect(raiseRelayLimit(base, { fps: 8 })).toEqual(base);
+    expect(raiseRelayLimit(base, { maxWidth: 1280, maxHeight: 800, fps: 10, quality: 70 })).toEqual(
+      base
+    );
+    const fast = raiseRelayLimit(base, { fps: 30 });
+    expect(fast).toEqual({ ...base, fps: 30, kbps: 8_000 });
+    expect(raiseRelayLimit(fast, { quality: 92 })).toEqual({ ...fast, quality: 92 });
+    expect(raiseRelayLimit(fast, { fps: 8 })).toEqual(base);
+  });
+});
 
 describe('remoteScreen shared protocol', () => {
   it('normalizes and bounds start options', () => {
@@ -198,6 +239,10 @@ describe('remoteScreen shared protocol', () => {
       kind: 'downgrade',
       sessionId: 's1',
       reason: 'ice-failed',
+    });
+    expect(parseRemoteScreenSignal({ kind: 'video-playing', sessionId: 's1' })).toEqual({
+      kind: 'video-playing',
+      sessionId: 's1',
     });
 
     expect(parseRemoteScreenSignal({ kind: 'answer', sessionId: 's1', sdp: '' })).toBeNull();

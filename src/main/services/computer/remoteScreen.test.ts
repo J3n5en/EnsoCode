@@ -3,10 +3,13 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   REMOTE_SCREEN_LIMITS,
+  REMOTE_SCREEN_RELAY_LIMIT,
   type RemoteScreenEvent,
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
+  type SourceRect,
 } from '@shared/computer/remoteScreen';
+import type { ComputerCapabilities } from '@shared/computer/types';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DesktopBackend, TargetApp } from './backend';
 import { LeaseTable } from './leaseTable';
@@ -148,6 +151,7 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
     requestWebRtcOffer: vi.fn(async () => undefined),
     setWebRtcAnswer: vi.fn(async () => undefined),
     addWebRtcIce: vi.fn(async () => undefined),
+    confirmWebRtcVideo: vi.fn(),
     downgradeWebRtc: vi.fn(),
     stop: vi.fn(),
     dispose: vi.fn(),
@@ -189,6 +193,7 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
     },
     idleTimeoutMs: 0,
     windowFitLedgerPath: () => path.join(ledgerDir, 'ledger.json'),
+    displayWorkArea: () => null,
     ...overrides,
   });
 
@@ -271,6 +276,34 @@ describe('RemoteScreenController', () => {
     });
     const deniedRes = await h.controller.start(1, DEFAULT_START, h.sink);
     expect(deniedRes).toMatchObject({ ok: false, code: 'permission-denied' });
+  });
+
+  it('passes the relay limit to the capture, and drops it when the phone stops sending it', async () => {
+    const h = makeHarness();
+    const relayLimit = REMOTE_SCREEN_RELAY_LIMIT;
+    const started = await h.controller.start(1, { ...DEFAULT_START, relayLimit }, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    expect(h.driver.start).toHaveBeenCalledWith(expect.objectContaining({ relayLimit }));
+    const opts = { maxWidth: 1920, maxHeight: 1200, fps: 30, quality: 82 };
+    await h.controller.updateOptions(1, started.sessionId, { ...opts, relayLimit });
+    expect(h.driver.updateOptions).toHaveBeenLastCalledWith({ ...opts, relayLimit });
+    await h.controller.updateOptions(1, started.sessionId, opts);
+    expect(h.driver.updateOptions).toHaveBeenLastCalledWith(opts);
+  });
+
+  it('ends a session five minutes after its last confirmation, even one that repeats', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ idleTimeoutMs: 300_000 });
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    for (let n = 0; n < 20; n++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      h.controller.ack(1, started.sessionId, 1);
+    }
+    expect(h.driver.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(h.events.at(-1)).toMatchObject({ kind: 'stopped', reason: 'idle' });
+    vi.useRealTimers();
   });
 
   it('acquires foreground lease, shows banner, and releases both on host disconnect or disable', async () => {
@@ -452,6 +485,8 @@ describe('RemoteScreenController', () => {
       sdpMLineIndex: 0,
     });
     expect(h.driver.addWebRtcIce).toHaveBeenCalledWith(started.sessionId, 'cand:1', '0', 0);
+    await h.controller.signal(3, { kind: 'video-playing', sessionId: started.sessionId });
+    expect(h.driver.confirmWebRtcVideo).toHaveBeenCalledWith(started.sessionId);
     cb?.onSignal({ kind: 'webrtc-downgrade', sessionId: started.sessionId, reason: 'ice-failed' });
     expect(h.events.at(-1)).toEqual({
       kind: 'webrtc-downgrade',
@@ -672,6 +707,89 @@ describe('RemoteScreenController', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  describe('explains why an input failed', () => {
+    const tap: RemoteScreenInputCommand = { kind: 'tap', fx: 0.5, fy: 0.5 };
+    async function failing(caps: Partial<ComputerCapabilities>) {
+      const h = makeHarness();
+      const started = await h.controller.start(1, DEFAULT_START, h.sink);
+      if (!started.ok) throw new Error(started.error);
+      const base = await h.backend.capabilities();
+      const setCaps = (next: Partial<ComputerCapabilities>) =>
+        vi.mocked(h.backend.capabilities).mockResolvedValue({ ...base, ...next });
+      setCaps(caps);
+      vi.mocked(h.backend.click).mockRejectedValue(new Error('Secret report.docx refused it'));
+      return { ...h, setCaps, send: () => h.controller.input(1, started.sessionId, tap) };
+    }
+
+    it('names Accessibility only while the Mac really lacks it', async () => {
+      const h = await failing({ axPermission: 'denied', input: false });
+      expect(await h.send()).toMatchObject({ ok: false, code: 'accessibility' });
+      h.setCaps({ axPermission: 'granted', input: true });
+      expect(await h.send()).not.toHaveProperty('code');
+      vi.mocked(h.backend.click).mockResolvedValue(undefined);
+      expect(await h.send()).toEqual({ ok: true });
+    });
+
+    it.each(['win32', 'linux'])('never names a Mac permission on %s', async (platform) => {
+      const h = await failing({ platform, axPermission: 'denied', input: false });
+      expect(await h.send()).not.toHaveProperty('code');
+    });
+
+    it('keeps refusing a password app as such even when Accessibility is missing', async () => {
+      const h = await failing({ axPermission: 'denied' });
+      vi.mocked(h.backend.appForDesktopInput!).mockResolvedValue({
+        pid: 7,
+        name: '1Password',
+        bundleId: 'com.1password.1password',
+        path: '/Applications/1Password.app',
+      });
+      expect(await h.send()).toMatchObject({ ok: false, code: 'sensitive-target' });
+    });
+
+    it('does not block input on a locked computer, and says so only when input fails', async () => {
+      const h = await failing({});
+      h.controller.onScreenLockChanged(true);
+      expect(await h.send()).toMatchObject({ ok: false, code: 'screen-locked' });
+      vi.mocked(h.backend.click).mockResolvedValue(undefined);
+      expect(await h.send()).toEqual({ ok: true });
+    });
+
+    it('says the switch is off', async () => {
+      const h = await failing({});
+      h.setEnabled(false);
+      expect(await h.send()).toMatchObject({ ok: false, code: 'disabled' });
+    });
+  });
+
+  it('tells the phone about locking, including a computer locked before it connected', async () => {
+    const h = makeHarness();
+    h.controller.onScreenLockChanged(true);
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    h.controller.onScreenLockChanged(false);
+    const { sessionId } = started;
+    expect(h.events.filter((event) => event.kind === 'screen-lock')).toEqual([
+      { kind: 'screen-lock', sessionId, locked: true },
+      { kind: 'screen-lock', sessionId, locked: false },
+    ]);
+  });
+
+  it('asks for Screen Recording on a Mac, and calls other systems unsupported', async () => {
+    const h = makeHarness();
+    h.setPermissionGranted(false);
+    const base = await h.backend.capabilities();
+    const start = (caps: Partial<ComputerCapabilities>) => {
+      vi.mocked(h.backend.capabilities).mockResolvedValue({ ...base, capture: false, ...caps });
+      return h.controller.start(1, DEFAULT_START, h.sink);
+    };
+    expect(await start({ capturePermission: 'denied' })).toMatchObject({
+      code: 'permission-denied',
+    });
+    expect(await start({ platform: 'linux', capturePermission: 'unsupported' })).toMatchObject({
+      code: 'unsupported',
+    });
   });
 
   it('raises a covered window before clicking it, and sends nothing if that window is gone or stays behind', async () => {
@@ -1140,7 +1258,7 @@ describe('RemoteScreenController', () => {
 
   it('fits a window to mobile aspect ratio, refreshes session rect, and auto-restores on switchSource and stop', async () => {
     let ledger: WindowFitLedger | null = null;
-    const setBounds = vi.fn(async () => undefined);
+    const setBounds = vi.fn(async (_target: unknown, rect: SourceRect) => rect);
     const zoomChords: string[][] = [];
     const windowFitManager = createWindowFitManager({
       platform: 'darwin',
@@ -1224,12 +1342,117 @@ describe('RemoteScreenController', () => {
     expect(ledger).toBeNull();
   });
 
+  describe('fitting on a Mac whose menu bar and Dock take space', () => {
+    // 1470×956 的 MacBook：菜单栏到 33，程序坞从 876 开始；系统把更高的窗口截到这段里
+    const WORK_AREA = { x: 0, y: 33, width: 1470, height: 843 };
+    const HOME = { x: 503, y: 80, width: 916, height: 700 };
+    // 440×956 的 iPhone：安全区上 62、下 34
+    const COLLAPSED = { aspectWidth: 440, aspectHeight: 860 };
+
+    async function fitOnMac(
+      app: { minWidth?: number; minHeight?: number } = {},
+      workArea: SourceRect | null = WORK_AREA
+    ) {
+      const h = makeHarness({ displayWorkArea: () => workArea });
+      let rect: SourceRect = HOME;
+      vi.mocked(h.backend.displays).mockResolvedValue([
+        { id: '1', x: 0, y: 0, width: 1470, height: 956, scaleFactor: 2 },
+      ]);
+      vi.mocked(h.backend.windows).mockImplementation(async () => [
+        { id: '101', app: 'Chat', title: 'Room', pid: 42, focused: true, ...rect },
+      ]);
+      const place = vi.fn(async (_id: string, asked: SourceRect) => {
+        const y = Math.max(asked.y, WORK_AREA.y);
+        const width = Math.max(asked.width, app.minWidth ?? 0);
+        const height = Math.max(Math.min(asked.height, 876 - y), app.minHeight ?? 0);
+        rect = { x: asked.x, y, width, height };
+        return { ok: true as const, bounds: rect };
+      });
+      h.backend.placeWindow = place;
+      const started = await h.controller.start(
+        21,
+        { ...DEFAULT_START, sourceId: 'window:101' },
+        h.sink
+      );
+      if (!started.ok) throw new Error(started.error);
+      const fit = async (aspect: { aspectWidth: number; aspectHeight: number }) => {
+        const res = await h.controller.fitWindow(21, started.sessionId, {
+          sourceId: 'window:101',
+          zoomSteps: 0,
+          ...aspect,
+        });
+        if (!res.ok) throw new Error(res.error);
+        return res;
+      };
+      return { h, fit, place, sessionId: started.sessionId, rect: () => rect };
+    }
+
+    /** 画面顶满一边后，另一边总共还空多少 pt */
+    const spare = (
+      win: { width: number; height: number },
+      phone: { aspectWidth: number; aspectHeight: number }
+    ) => {
+      const scale = Math.min(phone.aspectWidth / win.width, phone.aspectHeight / win.height);
+      return Math.max(
+        phone.aspectWidth - win.width * scale,
+        phone.aspectHeight - win.height * scale
+      );
+    };
+
+    it('narrows the window instead of leaving bars when the Dock limits its height', async () => {
+      const mac = await fitOnMac();
+      const res = await mac.fit(COLLAPSED);
+      expect(spare(mac.rect(), COLLAPSED)).toBeLessThan(2);
+      expect(res).toMatchObject({ width: mac.rect().width, height: mac.rect().height });
+      expect(mac.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('measures the window and corrects it once when the work area is unknown', async () => {
+      const mac = await fitOnMac({}, null);
+      await mac.fit(COLLAPSED);
+      expect(spare(mac.rect(), COLLAPSED)).toBeLessThan(2);
+      expect(mac.place).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the closest size without moving the window again when the app has a minimum width', async () => {
+      const mac = await fitOnMac({ minWidth: 500 });
+      const res = await mac.fit(COLLAPSED);
+      expect(res).toMatchObject({ width: 500, height: 843 });
+      expect(mac.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('fills a phone held sideways too', async () => {
+      const landscape = { aspectWidth: 832, aspectHeight: 419 };
+      const mac = await fitOnMac();
+      await mac.fit(landscape);
+      expect(spare(mac.rect(), landscape)).toBeLessThan(2);
+      const tall = await fitOnMac({ minHeight: 800 });
+      expect(await tall.fit(landscape)).toMatchObject({ width: 1470, height: 800 });
+    });
+
+    it('refits after the toolbars go away, taps the right spot, and restores the original size', async () => {
+      const mac = await fitOnMac();
+      await mac.fit({ aspectWidth: 440, aspectHeight: 700 });
+      await mac.fit(COLLAPSED);
+      expect(spare(mac.rect(), COLLAPSED)).toBeLessThan(2);
+      await mac.h.controller.input(21, mac.sessionId, { kind: 'move', fx: 0, fy: 0 });
+      const { x, y } = mac.rect();
+      expect(y).toBe(33);
+      expect(mac.h.calls.at(-1)).toMatchObject({
+        method: 'move',
+        args: ['101', x, y, { delivery: 'foreground' }],
+      });
+      expect(await mac.h.controller.restoreWindows(21, mac.sessionId)).toEqual({ ok: true });
+      expect(mac.rect()).toEqual(HOME);
+    });
+  });
+
   it('refuses fitWindow and closeWindow on EnsoCode or sensitive apps and clears fit ledger on graceful close', async () => {
     let ledger: WindowFitLedger | null = null;
     const windowFitManager = createWindowFitManager({
       platform: 'darwin',
       getWindowBounds: async () => ({ x: 100, y: 200, width: 1000, height: 600 }),
-      setWindowBounds: async () => undefined,
+      setWindowBounds: async (_target, rect) => rect,
       sendZoomChord: async () => undefined,
       readLedger: () => ledger,
       writeLedger: (l) => {
@@ -1367,7 +1590,7 @@ describe('RemoteScreenController', () => {
   });
 
   it('restores windows explicitly via restoreWindows and recovers leftover ledger on startup', async () => {
-    const setBounds = vi.fn(async () => undefined);
+    const setBounds = vi.fn(async (_target: unknown, rect: SourceRect) => rect);
     let ledger: WindowFitLedger | null = {
       version: 1,
       entries: {
@@ -1493,7 +1716,7 @@ describe('RemoteScreenController', () => {
   });
 
   function fakeFitManager(ledgerRef: { value: WindowFitLedger | null } = { value: null }) {
-    const setBounds = vi.fn(async () => undefined);
+    const setBounds = vi.fn(async (_target: unknown, rect: SourceRect) => rect);
     const chords: string[][] = [];
     const manager = createWindowFitManager({
       platform: 'darwin',
@@ -1707,9 +1930,9 @@ describe('RemoteScreenController', () => {
     expect(manager.hasFittedWindows()).toBe(false);
 
     const second = await start();
-    setBounds.mockImplementationOnce(async () => {
+    setBounds.mockImplementationOnce(async (_target, rect) => {
       await new Promise((resolve) => setTimeout(resolve, 5));
-      return undefined;
+      return rect;
     });
     const slowFit = h.controller.fitWindow(1, second, FIT_101);
     const switched = h.controller.switchSource(1, second, 'display:1');
@@ -1725,9 +1948,9 @@ describe('RemoteScreenController', () => {
     await h.controller.fitWindow(1, started.sessionId, FIT_101);
     let finish = () => {};
     setBounds.mockImplementationOnce(
-      () =>
-        new Promise<undefined>((resolve) => {
-          finish = () => resolve(undefined);
+      (_target, rect) =>
+        new Promise((resolve) => {
+          finish = () => resolve(rect);
         })
     );
     h.controller.stop(1, started.sessionId);
@@ -1741,10 +1964,10 @@ describe('RemoteScreenController', () => {
     async function setup() {
       const steps: string[] = [];
       const { manager, setBounds } = fakeFitManager();
-      setBounds.mockImplementation(async () => {
+      setBounds.mockImplementation(async (_target, rect) => {
         await new Promise((resolve) => setTimeout(resolve, 2));
         steps.push('bounds');
-        return undefined;
+        return rect;
       });
       const virtualDisplay = {
         isAvailable: async () => true,

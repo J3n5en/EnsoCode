@@ -42,6 +42,45 @@ export interface RemoteScreenQualityOptions {
   quality: number;
 }
 
+/**
+ * 画面经中继转发时 JPEG 的上限，只由手机在走中继时附带；没有它就按用户所选原样发。
+ * 画面走 WebRTC 时不看它。
+ */
+export interface RemoteScreenRelayLimit extends RemoteScreenQualityOptions {
+  /** 平均码率上限 */
+  kbps: number;
+}
+
+export interface RemoteScreenStreamOptions extends RemoteScreenQualityOptions {
+  relayLimit?: RemoteScreenRelayLimit;
+}
+
+export const REMOTE_SCREEN_RELAY_LIMIT: Readonly<RemoteScreenRelayLimit> = Object.freeze({
+  maxWidth: 1920,
+  maxHeight: 1200,
+  fps: 10,
+  quality: 82,
+  kbps: 4_000,
+});
+const RELAY_RAISED_KBPS = 8_000;
+const RELAY_MIN_KBPS = 500;
+
+/** 用户在中继上改了画质：只放开他亲手调高的那几项，调回去就收回 */
+export function raiseRelayLimit(
+  limit: RemoteScreenRelayLimit,
+  picked: Partial<RemoteScreenQualityOptions>
+): RemoteScreenRelayLimit {
+  const next = { ...limit };
+  let raised = false;
+  for (const key of ['maxWidth', 'maxHeight', 'fps', 'quality'] as const) {
+    const base = REMOTE_SCREEN_RELAY_LIMIT[key];
+    next[key] = Math.max(base, picked[key] ?? limit[key]);
+    raised ||= next[key] > base;
+  }
+  next.kbps = raised ? RELAY_RAISED_KBPS : REMOTE_SCREEN_RELAY_LIMIT.kbps;
+  return next;
+}
+
 export interface RemoteScreenQualityPreset extends RemoteScreenQualityOptions {
   id: 'eco' | 'balanced' | 'hd' | 'ultra';
   label: string;
@@ -102,6 +141,7 @@ export interface RemoteScreenStartOptions {
   fps?: number;
   quality?: number;
   preferWebRtc?: boolean;
+  relayLimit?: RemoteScreenRelayLimit;
 }
 
 export interface NormalizedStartOptions {
@@ -111,6 +151,7 @@ export interface NormalizedStartOptions {
   fps: number;
   quality: number;
   preferWebRtc: boolean;
+  relayLimit?: RemoteScreenRelayLimit;
 }
 
 export type RemoteScreenMode = 'idle' | 'jpeg' | 'webrtc';
@@ -226,8 +267,15 @@ export type RemoteScreenSimpleResult =
   | { ok: true }
   | { ok: false; error: string; reason?: RemoteScreenWindowFailure };
 
-/** sensitive-target：落点或焦点属于密码管理器、钥匙串或系统密码框 */
-export type RemoteScreenInputErrorCode = 'sensitive-target';
+/**
+ * 操作失败的原因，都是电脑端实际查到的；查不出就不带 code。
+ * sensitive-target：落点或焦点属于密码管理器、钥匙串或系统密码框
+ */
+export type RemoteScreenInputErrorCode =
+  | 'sensitive-target'
+  | 'accessibility'
+  | 'screen-locked'
+  | 'disabled';
 
 export type RemoteScreenInputResult =
   | { ok: true }
@@ -294,6 +342,11 @@ export type RemoteScreenEvent =
       height: number;
     }
   | {
+      kind: 'screen-lock';
+      sessionId: string;
+      locked: boolean;
+    }
+  | {
       kind: 'error';
       sessionId?: string;
       code: string;
@@ -353,7 +406,9 @@ export type RemoteScreenSignalToHost =
       kind: 'downgrade';
       sessionId: string;
       reason?: string;
-    };
+    }
+  /** 手机已经看到视频首帧，电脑可以停发 JPEG */
+  | { kind: 'video-playing'; sessionId: string };
 
 export type RemoteScreenInputCommand =
   | { kind: 'move'; fx: number; fy: number }
@@ -577,6 +632,8 @@ export function parseRemoteScreenStartOptions(input: unknown): NormalizedStartOp
   );
   if (maxWidth === null || maxHeight === null || fps === null || quality === null) return null;
   if (input.preferWebRtc !== undefined && typeof input.preferWebRtc !== 'boolean') return null;
+  const relayLimit = parseRelayLimit(input.relayLimit);
+  if (relayLimit === null) return null;
 
   return {
     sourceId,
@@ -585,6 +642,7 @@ export function parseRemoteScreenStartOptions(input: unknown): NormalizedStartOp
     fps,
     quality,
     preferWebRtc: input.preferWebRtc ?? true,
+    ...(relayLimit ? { relayLimit } : {}),
   };
 }
 
@@ -624,6 +682,24 @@ export function parseRemoteScreenQualityOptions(
   );
   if (maxWidth === null || maxHeight === null || fps === null || quality === null) return null;
   return { maxWidth, maxHeight, fps, quality };
+}
+
+/** undefined：手机没带（旧版，或没走中继）；null：格式不对 */
+function parseRelayLimit(value: unknown): RemoteScreenRelayLimit | undefined | null {
+  if (value === undefined) return undefined;
+  const opts = parseRemoteScreenQualityOptions(value, REMOTE_SCREEN_RELAY_LIMIT);
+  if (!opts || !isRecord(value)) return null;
+  const { kbps = REMOTE_SCREEN_RELAY_LIMIT.kbps } = value;
+  if (typeof kbps !== 'number' || !Number.isFinite(kbps)) return null;
+  return { ...opts, kbps: Math.round(clampNumber(kbps, RELAY_MIN_KBPS, RELAY_RAISED_KBPS)) };
+}
+
+export function parseRemoteScreenStreamOptions(input: unknown): RemoteScreenStreamOptions | null {
+  const opts = parseRemoteScreenQualityOptions(input);
+  if (!opts || !isRecord(input)) return null;
+  const relayLimit = parseRelayLimit(input.relayLimit);
+  if (relayLimit === null) return null;
+  return relayLimit ? { ...opts, relayLimit } : opts;
 }
 
 /** 对端根本没有这个 IPC（旧版或无界面宿主）；断线、超时等一时失败不算 */
@@ -819,6 +895,8 @@ export function parseRemoteScreenSignal(input: unknown): RemoteScreenSignalToHos
         ? { kind: 'downgrade', sessionId, reason: input.reason.slice(0, 200) }
         : { kind: 'downgrade', sessionId };
     }
+    case 'video-playing':
+      return { kind: 'video-playing', sessionId };
     default:
       return null;
   }

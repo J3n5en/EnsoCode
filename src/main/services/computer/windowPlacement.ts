@@ -96,7 +96,9 @@ export async function placeAxWindow<W>(
     await opts.sleep(SETTLE_MS);
     const now = ax.bounds(target);
     if (!now) continue;
-    const settled = round > 0 && arrived(now) && sameWindowRect(now, last);
+    // 适配屏幕要拿到改完的大小：应用改得慢时，一直是旧大小不算停稳
+    const pending = opts.requireResize === true && sameWindowSize(now, before);
+    const settled = round > 0 && !pending && arrived(now) && sameWindowRect(now, last);
     last = now;
     if (sameWindowRect(now, rect) || settled) break;
   }

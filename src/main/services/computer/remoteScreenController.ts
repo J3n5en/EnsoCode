@@ -14,8 +14,8 @@ import {
   type RemoteScreenFitWindowResult,
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
+  type RemoteScreenInputErrorCode,
   type RemoteScreenInputResult,
-  type RemoteScreenQualityOptions,
   type RemoteScreenRestoreResult,
   type RemoteScreenSignalToHost,
   type RemoteScreenSimpleResult,
@@ -23,6 +23,7 @@ import {
   type RemoteScreenSourceList,
   type RemoteScreenStartResult,
   type RemoteScreenStopReason,
+  type RemoteScreenStreamOptions,
   type RemoteScreenSwitchResult,
   type RemoteScreenUpdateOptionsResult,
   type RemoteScreenVirtualDisplayEnsureOptions,
@@ -63,6 +64,7 @@ import type { VirtualDisplayManager } from './virtualDisplayManager';
 import { placeWindow } from './windowMover';
 
 const SOURCE_RECT_CACHE_MS = 500;
+const MENU_BAR_HEIGHT = 28;
 const TYPING_PAUSE_MS = 400;
 const FOREGROUND_LEASE_LABEL = 'remote screen control';
 const BANNER_PASSTHROUGH_RELEASE_MS = 50;
@@ -88,6 +90,8 @@ export interface RemoteScreenControllerDeps {
   windowFitManager?: WindowFitManager;
   /** 每个 userData 一份：多个 EnsoCode 实例共用会互相恢复、删掉对方的账本 */
   windowFitLedgerPath: () => string;
+  /** 屏幕除去菜单栏和程序坞的部分；查不到时返回 null */
+  displayWorkArea: (displayId: string) => SourceRect | null;
   listInstalledApps?: () => Promise<RemoteScreenAppEntry[]>;
   closeDesktopWindow?: (
     appName: string,
@@ -95,6 +99,10 @@ export interface RemoteScreenControllerDeps {
     platform: string,
     deps?: CloseDesktopWindowDeps
   ) => Promise<RemoteScreenSimpleResult>;
+}
+
+function belowMenuBar({ x, y, width, height }: SourceRect): SourceRect {
+  return { x, y: y + MENU_BAR_HEIGHT, width, height: height - MENU_BAR_HEIGHT };
 }
 
 interface ActiveSession {
@@ -127,6 +135,7 @@ export class RemoteScreenController {
   private readonly now: () => number;
   private readonly viewerEpoch = new Map<number, number>();
   private typingTimer: ReturnType<typeof setTimeout> | undefined;
+  private screenLocked = false;
 
   constructor(private readonly deps: RemoteScreenControllerDeps) {
     this.idleTimeoutMs = deps.idleTimeoutMs ?? REMOTE_SCREEN_DEFAULTS.idleTimeoutMs;
@@ -252,6 +261,13 @@ export class RemoteScreenController {
     const list = await this.listSources();
     const left = live();
     if (left) return left;
+    if (!list.permissionGranted && list.platform !== 'darwin') {
+      return {
+        ok: false,
+        code: 'unsupported',
+        error: 'Screen capture is not available on the desktop host.',
+      };
+    }
     if (!list.permissionGranted) {
       return {
         ok: false,
@@ -361,6 +377,7 @@ export class RemoteScreenController {
         maxHeight: opts.maxHeight,
         fps: opts.fps,
         quality: opts.quality,
+        ...(opts.relayLimit ? { relayLimit: opts.relayLimit } : {}),
       });
     } catch (error) {
       if (this.active === session) {
@@ -394,6 +411,7 @@ export class RemoteScreenController {
       height: scaled.height,
       mode: 'jpeg',
     });
+    if (this.screenLocked) sink.sendEvent({ kind: 'screen-lock', sessionId, locked: true });
 
     return {
       ok: true,
@@ -501,14 +519,14 @@ export class RemoteScreenController {
   updateOptions(
     viewerId: number,
     sessionId: string,
-    opts: RemoteScreenQualityOptions
+    opts: RemoteScreenStreamOptions
   ): Promise<RemoteScreenUpdateOptionsResult> {
     return this.changeCapture(viewerId, sessionId, (session) => this.applyOptions(session, opts));
   }
 
   private async applyOptions(
     session: ActiveSession,
-    opts: RemoteScreenQualityOptions
+    opts: RemoteScreenStreamOptions
   ): Promise<RemoteScreenUpdateOptionsResult> {
     try {
       await this.ensureDriver().updateOptions(opts);
@@ -592,6 +610,7 @@ export class RemoteScreenController {
           requireResize: true,
         });
         if (!placed.ok) throw new WindowBoundsError(placed.reason);
+        return placed.bounds;
       },
       sendZoomChord: (target, keys) => this.sendZoomChord(target, keys),
       now: this.now,
@@ -634,13 +653,13 @@ export class RemoteScreenController {
     return this.getWindowFitManager().recoverFromLedger(openWindows);
   }
 
-  private async resolveDisplayBoundsForWindow(win: ComputerWindowInfo): Promise<SourceRect> {
+  private async resolveWorkAreaForWindow(win: ComputerWindowInfo): Promise<SourceRect> {
     const displays = await this.deps
       .getBackend()
       .displays()
       .catch(() => []);
     if (displays.length === 0) {
-      return { x: 0, y: 0, width: 1920, height: 1080 };
+      return belowMenuBar({ x: 0, y: 0, width: 1920, height: 1080 });
     }
     const centerX = win.x + win.width / 2;
     const centerY = win.y + win.height / 2;
@@ -649,12 +668,7 @@ export class RemoteScreenController {
     );
     const primaryId = this.deps.primaryDisplayId();
     const chosen = containing ?? displays.find((d) => d.id === primaryId) ?? displays[0];
-    return {
-      x: Math.round(chosen.x),
-      y: Math.round(chosen.y),
-      width: Math.max(1, Math.round(chosen.width)),
-      height: Math.max(1, Math.round(chosen.height)),
-    };
+    return this.deps.displayWorkArea(chosen.id) ?? belowMenuBar(chosen);
   }
 
   private async assertWindowMutationAllowed(win: ComputerWindowInfo): Promise<void> {
@@ -728,7 +742,7 @@ export class RemoteScreenController {
       };
     }
 
-    const displayBounds = await this.resolveDisplayBoundsForWindow(win);
+    const workArea = await this.resolveWorkAreaForWindow(win);
     if (this.active !== session) {
       return { ok: false, error: 'Session closed during window fit.' };
     }
@@ -745,7 +759,7 @@ export class RemoteScreenController {
           height: Math.round(win.height),
         },
       },
-      displayBounds,
+      workArea,
       {
         aspectWidth: opts.aspectWidth,
         aspectHeight: opts.aspectHeight,
@@ -982,6 +996,9 @@ export class RemoteScreenController {
           session.mode = 'jpeg';
           driver.downgradeWebRtc(signal.sessionId, signal.reason);
           return { ok: true };
+        case 'video-playing':
+          driver.confirmWebRtcVideo(signal.sessionId);
+          return { ok: true };
       }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -999,7 +1016,7 @@ export class RemoteScreenController {
     }
     if (!this.deps.isEnabled()) {
       this.teardownActive('disabled');
-      return { ok: false, error: 'Remote screen control is disabled.' };
+      return { ok: false, code: 'disabled', error: 'Remote screen control is disabled.' };
     }
     this.resetIdleTimer(session);
 
@@ -1011,7 +1028,7 @@ export class RemoteScreenController {
       }
       if (!this.deps.isEnabled()) {
         this.teardownActive('disabled');
-        outcome = { ok: false, error: 'Remote screen control is disabled.' };
+        outcome = { ok: false, code: 'disabled', error: 'Remote screen control is disabled.' };
         return;
       }
       try {
@@ -1019,11 +1036,9 @@ export class RemoteScreenController {
         session.lastInputError = undefined;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
-        outcome = {
-          ok: false,
-          error: message,
-          ...(error instanceof SensitiveTargetError ? { code: 'sensitive-target' as const } : {}),
-        };
+        // 手机不提示悬停失败，而悬停每秒二十多次，不值得查原因
+        const code = command.kind === 'move' ? undefined : await this.inputFailureCode(error);
+        outcome = { ok: false, error: message, ...(code ? { code } : {}) };
         if (session.lastInputError !== message) {
           session.lastInputError = message;
           console.warn(`[remote-screen] ${command.kind} rejected: ${message}`);
@@ -1033,6 +1048,16 @@ export class RemoteScreenController {
     session.inputTail = run.catch(() => undefined);
     await run;
     return outcome;
+  }
+
+  private async inputFailureCode(error: unknown): Promise<RemoteScreenInputErrorCode | undefined> {
+    if (error instanceof SensitiveTargetError) return 'sensitive-target';
+    const caps = await this.deps
+      .getBackend()
+      .capabilities()
+      .catch(() => null);
+    if (caps?.platform === 'darwin' && caps.axPermission === 'denied') return 'accessibility';
+    return this.screenLocked ? 'screen-locked' : undefined;
   }
 
   private async refreshSourceRect(session: ActiveSession): Promise<SourceRect> {
@@ -1361,6 +1386,13 @@ export class RemoteScreenController {
     if (!enabled && this.active) {
       this.teardownActive('disabled');
     }
+  }
+
+  /** 锁屏只告诉手机，不拦输入：用户可能正要远程解锁 */
+  onScreenLockChanged(locked: boolean): void {
+    this.screenLocked = locked;
+    const session = this.active;
+    session?.sink.sendEvent({ kind: 'screen-lock', sessionId: session.sessionId, locked });
   }
 
   getActiveSessionId(): string | null {

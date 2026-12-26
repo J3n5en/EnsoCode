@@ -127,5 +127,7 @@ export const remoteScreenHost = new RemoteScreenController({
   banner: createElectronRemoteScreenBanner(),
   windowFitLedgerPath: () =>
     join(app.getPath('userData'), 'computer', 'remote-screen-window-fit.json'),
+  displayWorkArea: (displayId) =>
+    screen.getAllDisplays().find((display) => String(display.id) === displayId)?.workArea ?? null,
   virtualDisplay: createHostVirtualDisplayManager(),
 });

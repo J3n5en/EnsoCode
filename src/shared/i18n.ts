@@ -5539,8 +5539,20 @@ export const zhTranslations: Record<string, string> = {
   'Remote screen control is only available on the desktop app.': '远程控屏仅在桌面端应用中可用。',
   'Disconnected by desktop host.': '桌面端已断开连接。',
   'Remote screen session ended.': '远程屏幕会话已结束。',
-  "Password and system security windows can't be controlled remotely":
-    '密码和系统安全窗口不能远程操作',
+  "Password and system security windows can't be controlled remotely. Use the computer directly":
+    '密码和系统安全窗口不能远程操作，请到电脑上处理',
+  'The Mac has not granted EnsoCode Accessibility. Allow it there in System Settings → Privacy & Security → Accessibility, and restart EnsoCode if it still fails':
+    '电脑没有给 EnsoCode「辅助功能」权限，请在电脑的「系统设置 → 隐私与安全性 → 辅助功能」里允许，仍不行就重启 EnsoCode',
+  'The computer is locked. Unlock it before you continue': '电脑已锁屏，请先解锁再操作',
+  'The connection to the computer dropped. Check your network, then retry the last action':
+    '和电脑的连接断开了，请检查网络后重试刚才的操作',
+  'Another task is using the mouse and keyboard. Wait for it to finish, then retry':
+    '电脑上有别的任务正在使用鼠标键盘，请等它结束后重试',
+  'The desktop screen could not be opened. Please retry': '没能打开电脑画面，请重试',
+  'Phones cannot see this screen yet: Screen Recording is not allowed. Restart EnsoCode after you allow it.':
+    '缺少「屏幕录制」权限，手机看不到画面。允许后需重启 EnsoCode。',
+  'Phones cannot control this computer yet: Accessibility is not allowed.':
+    '缺少「辅助功能」权限，手机点击和打字不会生效。',
   "That didn't reach the desktop. Please try again": '操作没有送达电脑，请重试',
   Desktop: '桌面',
   'Expand screen preview': '展开屏幕预览',
@@ -5558,8 +5570,8 @@ export const zhTranslations: Record<string, string> = {
   'Enable "Allow remote screen control" in Settings → Devices on the desktop app first.':
     '请先在桌面端「设置 → 设备」中开启「允许远程屏幕控制」。',
   'Screen Recording permission needed': '需要屏幕录制权限',
-  'Grant Screen Recording permission to EnsoCode in System Settings on the desktop host.':
-    '请在桌面端系统设置中为 EnsoCode 授予「屏幕录制」权限。',
+  'On the Mac, allow EnsoCode in System Settings → Privacy & Security → Screen Recording, then restart EnsoCode.':
+    '请在电脑的「系统设置 → 隐私与安全性 → 屏幕录制」里允许 EnsoCode，然后重启 EnsoCode。',
   Reconnect: '重新连接',
   'Displays & Windows': '显示器与窗口',
   'Refresh sources': '刷新画面源',
@@ -5626,9 +5638,23 @@ export const zhTranslations: Record<string, string> = {
   'Display {{index}}': '显示器 {{index}}',
   'Display {{index}} (Primary)': '显示器 {{index}}（主屏）',
   'Picture passes through the relay server': '画面经中继服务器转发',
+  'Relay · Saver': '中继 · 省流',
+  'Relay · High': '中继 · 高画质',
+  'Going through the relay. To save data it is held to {{resolution}}, {{fps}} fps and {{mbps}} Mbps on average. Your own choice comes back on a direct link.':
+    '画面正经中继转发，为省流量最高 {{resolution}}、{{fps}} 帧，平均 {{mbps}} Mbps。换回直连后恢复你选的画质。',
+  'Going through the relay. Raised to at most {{resolution}}, {{fps}} fps and {{mbps}} Mbps on average, for this connection only.':
+    '画面正经中继转发，已按你的选择放宽到最高 {{resolution}}、{{fps}} 帧，平均 {{mbps}} Mbps。仅本次连接有效。',
   'Recovering stream…': '正在自动恢复画面…',
   'System picture-in-picture': '系统画中画',
   'Exit system picture-in-picture': '退出系统画中画',
+  'Preparing picture-in-picture…': '正在准备画中画…',
+  "Picture-in-picture didn't open": '画中画没有打开',
+  'The picture is still being prepared. Please try again in a moment': '画面还没准备好，请稍后再点',
+  'The system declined the request. Please tap again': '系统没有接受这次请求，请再点一次',
+  "This device or app version doesn't support it. Update the app and try again":
+    '这台设备或当前 App 版本不支持，请更新 App 后再试',
+  "The system couldn't open the window. Please try again": '系统没能打开小窗，请再试一次',
+  'Remote screen disconnected. Return to the app to reconnect.': '控屏已断开，请回到 App 重新连接',
   'All Apps': '全部应用',
   'Close window': '关闭窗口',
   'Fit to screen': '适配屏幕',

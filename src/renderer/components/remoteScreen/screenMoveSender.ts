@@ -13,6 +13,7 @@ export interface ScreenMoveSender {
   push(point: CursorPoint): void;
   /** 立刻发出还攒着的位置。发点击、按键等其它操作前必须先调用 */
   flush(): void;
+  /** 手势作废或换了会话：没发的不再发，旧会话没回音的也不再算数 */
   cancel(): void;
 }
 
@@ -23,7 +24,7 @@ export function createScreenMoveSender(
   let pending: CursorPoint | null = null;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let sentAt = Number.NEGATIVE_INFINITY;
-  let unanswered = 0;
+  let unanswered = new Set<symbol>();
 
   const clearTimer = () => {
     if (timer) clearTimeout(timer);
@@ -35,10 +36,9 @@ export function createScreenMoveSender(
     if (!point) return;
     pending = null;
     sentAt = performance.now();
-    unanswered += 1;
-    const answered = () => {
-      unanswered -= 1;
-    };
+    const id = Symbol();
+    unanswered.add(id);
+    const answered = () => unanswered.delete(id);
     send(point).then(answered, answered);
   };
 
@@ -46,7 +46,8 @@ export function createScreenMoveSender(
     push(point) {
       pending = point;
       if (timer) return;
-      const interval = unanswered < MAX_UNANSWERED_MOVES ? MOVE_INTERVAL_MS : SLOW_MOVE_INTERVAL_MS;
+      const interval =
+        unanswered.size < MAX_UNANSWERED_MOVES ? MOVE_INTERVAL_MS : SLOW_MOVE_INTERVAL_MS;
       const wait = sentAt + interval - performance.now();
       // 手指事件与屏幕刷新同步，间隔会有不到 1 毫秒的抖动；差这一点不值得再等一轮
       if (wait <= 1) flush();
@@ -56,6 +57,7 @@ export function createScreenMoveSender(
     cancel() {
       clearTimer();
       pending = null;
+      unanswered = new Set();
     },
   };
 }

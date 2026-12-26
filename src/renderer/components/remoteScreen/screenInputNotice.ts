@@ -1,20 +1,20 @@
-import type {
-  RemoteScreenInputCommand,
-  RemoteScreenInputErrorCode,
-} from '@shared/computer/remoteScreen';
+import type { RemoteScreenInputCommand } from '@shared/computer/remoteScreen';
+import type { ScreenFailureCode } from './screenFailure';
 
-const REPEAT_AFTER_MS = 3_000;
+const QUIET_MS = 10_000;
 
-/** 悬停每秒二十多次，被拒也没有后果，不提示；滚动等连发操作同一原因 3 秒内只提示一次 */
+/** 悬停每秒二十多次，被拒也没有后果，不提示；同一原因接连发生只提示一次，停歇一阵后再犯才重提 */
 export function createInputRejectionNotice(
-  notify: (code: RemoteScreenInputErrorCode | undefined) => void,
+  notify: (code: ScreenFailureCode | undefined) => void,
   now: () => number = Date.now
-): (command: RemoteScreenInputCommand, code: RemoteScreenInputErrorCode | undefined) => void {
-  let last: { code: RemoteScreenInputErrorCode | undefined; at: number } | null = null;
+): (command: RemoteScreenInputCommand, code: ScreenFailureCode | undefined) => void {
+  const lastAt = new Map<ScreenFailureCode | undefined, number>();
   return (command, code) => {
     if (command.kind === 'move') return;
-    if (last && last.code === code && now() - last.at < REPEAT_AFTER_MS) return;
-    last = { code, at: now() };
+    const at = now();
+    const previous = lastAt.get(code);
+    lastAt.set(code, at);
+    if (previous !== undefined && at - previous < QUIET_MS) return;
     notify(code);
   };
 }

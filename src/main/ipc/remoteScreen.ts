@@ -4,9 +4,9 @@ import {
   parseRemoteScreenAck,
   parseRemoteScreenFitWindowOptions,
   parseRemoteScreenInputCommand,
-  parseRemoteScreenQualityOptions,
   parseRemoteScreenSignal,
   parseRemoteScreenStartOptions,
+  parseRemoteScreenStreamOptions,
   parseSessionId,
   parseSourceId,
   parseVirtualDisplayEnsureOptions,
@@ -15,6 +15,7 @@ import {
 } from '@shared/computer/remoteScreen';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { remoteScreenHost } from '../services/computer/remoteScreen';
+import { watchScreenLock } from '../services/computer/screenLock';
 import { isMainRenderer } from '../services/renderers';
 import { setRemoteScreenEnabledListener } from './settings';
 
@@ -73,6 +74,7 @@ export function registerRemoteScreenHandlers(): void {
   setRemoteScreenEnabledListener((enabled) => {
     remoteScreenHost.onEnabledChanged(enabled);
   });
+  watchScreenLock((locked) => remoteScreenHost.onScreenLockChanged(locked));
   app.on('before-quit', () => {
     remoteScreenHost.dispose();
   });
@@ -138,7 +140,7 @@ export function registerRemoteScreenHandlers(): void {
         return { ok: false as const, error: 'Unauthorized sender.' };
       }
       const sid = parseSessionId(sessionId);
-      const parsed = parseRemoteScreenQualityOptions(opts ?? {});
+      const parsed = parseRemoteScreenStreamOptions(opts ?? {});
       if (!sid || !parsed) {
         return { ok: false as const, error: 'Invalid quality options.' };
       }
