@@ -148,7 +148,7 @@ app.commandLine.appendSwitch('gpu-program-cache-size-kb', '16384');
 // WebRTC 发屏幕画面默认严格按码率匀速发送，光标一动帧就排长队，Wi-Fi 上能多等几百毫秒。
 // 只把第一项（发送速度是码率的几倍）从 1.0 提到 2.5，其余是默认值；总码率和画质不变
 // 第二项让对方收到画面就显示，不攒缓冲。它没有按页面设置的入口，只能在这里开；
-// 只有双方协商了 playout-delay 扩展的视频才受影响，控屏默认不协商（见 remoteScreenCapture）
+// 只有双方协商了 playout-delay 扩展的视频才受影响，控屏只在手机要求低延迟时才协商（见 remoteScreenCapture）
 app.commandLine.appendSwitch(
   'force-fieldtrials',
   'WebRTC-ProbingScreenshareBwe/2.5,2875,80,40,-60,3/WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/'

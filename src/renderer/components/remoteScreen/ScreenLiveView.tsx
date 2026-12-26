@@ -365,7 +365,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   );
   const autoViewportRef = useRef<boolean>(autoViewport);
   autoViewportRef.current = autoViewport;
-  const [lowLatency, setLowLatency] = useState(() => readScreenPref('low-latency') === 'true');
+  const [lowLatency, setLowLatency] = useState(() => readScreenPref('low-latency') !== 'false');
   const lowLatencyRef = useRef(lowLatency);
   lowLatencyRef.current = lowLatency;
   /** 眼下这路视频是按哪种要求建的 */
