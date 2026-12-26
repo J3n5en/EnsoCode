@@ -1006,8 +1006,16 @@ async function slim() {
   big('screen-quality-picker');
   await shot('quality');
   await outside('画质', 'screen-quality-picker');
+  await tapOn('screen-more-toggle');
+  await tapOn('screen-scale-toggle');
+  visible('screen-scale-menu');
+  big('screen-scale-menu');
+  await tapOn('screen-touch-toggle');
+  visible('screen-touch-guide');
+  big('screen-touch-guide');
   await tapOn('screen-source-orb');
   visible('screen-source-sheet');
+  big('screen-source-sheet');
   await shot('source');
   await tapOn('screen-link-badge');
   visible('screen-network-details');

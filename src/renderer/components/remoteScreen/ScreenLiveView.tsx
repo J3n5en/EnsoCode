@@ -147,7 +147,8 @@ type ScreenPanel = 'source' | 'network' | 'scale' | 'quality' | 'touch' | 'more'
 const SOURCE_PANELS: readonly ScreenPanel[] = ['source', 'network'];
 const MORE_PANELS: readonly ScreenPanel[] = ['more', 'scale', 'quality'];
 /** 面板里现成的按钮只有 28 上下，手机上撑到手指点得准的高度 */
-const COMPACT_PANEL = 'max-h-[calc(100%-1rem)] overflow-y-auto [&_button]:min-h-[40px]';
+const COMPACT_PANEL =
+  'max-h-[calc(100%-1rem)] overflow-y-auto [&_button]:min-h-[40px] [&_button]:min-w-[40px]';
 
 type ConnectionPhase =
   | 'connecting'
@@ -2980,7 +2981,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       className={cn(
         'flex flex-col',
         compact
-          ? 'min-h-0'
+          ? 'min-h-0 [&_button]:min-h-[40px] [&_button]:min-w-[40px]'
           : 'absolute top-2 left-2 z-20 max-h-[75%] w-[min(22rem,calc(100%-1rem))] sm:w-[min(32rem,calc(100%-1rem))]'
       )}
     >
