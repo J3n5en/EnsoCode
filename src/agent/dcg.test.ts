@@ -970,6 +970,7 @@ describe('deletesTempRoot', () => {
         '('.repeat(40_000),
         ')'.repeat(40_000),
         'case x in x) '.repeat(20_000),
+        'cd $('.repeat(20_000),
         '{ '.repeat(40_000),
         `cd /tmp/a; f0() { cd b; }; ${calls.join('; ')}; f200`,
       ]) {
