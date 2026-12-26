@@ -1,0 +1,57 @@
+name: Windows Lock Screen Service
+
+on:
+  pull_request:
+    paths:
+      - 'native/win-lock-service/**'
+      - 'src/main/services/computer/winLock/**'
+      - 'scripts/*win-lock-service*'
+      - '.github/workflows/win-lock-service.yml'
+  push:
+    branches: [main, feat/remote-screen-win-lock-service]
+    paths:
+      - 'native/win-lock-service/**'
+      - 'src/main/services/computer/winLock/**'
+      - 'scripts/*win-lock-service*'
+      - '.github/workflows/win-lock-service.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: win-lock-service-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup
+
+      - name: Install Rust
+        run: rustup toolchain install 1.101.0 --profile minimal --component clippy --component rustfmt
+
+      - name: Rust tests and lints
+        working-directory: native/win-lock-service
+        run: |
+          cargo fmt --check
+          if ($LASTEXITCODE) { exit 1 }
+          cargo clippy --locked --all-targets -- -D warnings
+          if ($LASTEXITCODE) { exit 1 }
+          cargo test --locked
+
+      - name: Build
+        run: node scripts/build-win-lock-service.mjs
+
+      # 真的装、真的连、真的卸
+      - name: Install, attack and remove the real service
+        shell: bash
+        env:
+          ENSO_WIN_LOCK_E2E: '1'
+        run: pnpm exec vitest run src/main/services/computer/winLock

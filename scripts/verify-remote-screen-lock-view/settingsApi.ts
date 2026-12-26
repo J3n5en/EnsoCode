@@ -7,8 +7,20 @@ const pairStatus = {
   secureStorage: true,
 };
 const off = () => () => {};
+const mode = new URLSearchParams(location.search).get('settings') ?? '';
+const platform = mode.startsWith('windows') ? 'win32' : 'darwin';
+const setup = window as unknown as { __setupResult?: string };
+let installed = mode.endsWith('outdated') ? 'outdated' : 'missing';
 (window as unknown as { electronAPI: unknown }).electronAPI = {
-  env: { platform: 'darwin' },
+  env: { platform },
+  remoteScreen: {
+    lockServiceStatus: async () => installed,
+    changeLockService: async (on: boolean) => {
+      if (setup.__setupResult === 'cancelled') return { ok: false, reason: 'cancelled' };
+      installed = on ? 'ready' : 'missing';
+      return { ok: true };
+    },
+  },
   settings: { read: async () => null, writeKey: async () => true, onChanged: off },
   sourceAuthority: { read: async () => ({ projects: [], conversations: [] }), onChanged: off },
   pair: { status: async () => pairStatus, onStatusChanged: off },
@@ -16,7 +28,7 @@ const off = () => () => {};
     capabilities: async () => ({
       ok: true,
       capabilities: {
-        platform: 'darwin',
+        platform,
         capturePermission: 'granted',
         axPermission: 'granted',
       },

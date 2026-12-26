@@ -14,6 +14,7 @@ import {
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
   type RemoteScreenLockInputCommand,
+  type RemoteScreenLockSetup,
   type RemoteScreenMode,
   type RemoteScreenModifier,
   type RemoteScreenQualityOptions,
@@ -346,6 +347,37 @@ function resolutionShortLabel(maxWidth: number): string {
   return '720p';
 }
 
+type Translate = ReturnType<typeof useI18n>['t'];
+
+/** 开关和按钮在电脑设置里的位置 */
+const settingsPlace = (t: Translate) => `${t('Settings')} → ${t('Devices')}`;
+
+/** 锁屏提示下面那行：去电脑上怎么弄好。不认识的取值当没有 */
+function lockSetupText(t: Translate, setup: RemoteScreenLockSetup | undefined): string | null {
+  const place = settingsPlace(t);
+  if (setup === 'reinstall') {
+    return t(
+      'The lock screen component on the computer is not working. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.',
+      { button: t('Install again'), place }
+    );
+  }
+  if (setup !== 'turn-on' && setup !== 'turn-on-approve') return null;
+  const names = {
+    view: t('Show the lock screen on the phone'),
+    input: t('Allow typing the lock screen password on the phone'),
+    place,
+  };
+  return setup === 'turn-on'
+    ? t(
+        'To see the lock screen and unlock from the phone next time, unlock the computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there.',
+        names
+      )
+    : t(
+        'To see the lock screen and unlock from the phone next time, unlock the computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there. Windows asks for permission on the computer the first time.',
+        names
+      );
+}
+
 type LockNotice = { kind: 'wrong'; remaining: number } | { kind: 'limited'; until: number };
 
 const LOCK_WRONG_NOTICE_DELAY_MS = 1_500;
@@ -385,7 +417,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [frameSrc, setFrameSrc] = useState<string | null>(null);
   const [latestSeq, setLatestSeq] = useState<number>(0);
   const lockPreviewVisible = hostLockState === 'locked-preview' && frameSrc !== null;
+  const [lockSetup, setLockSetup] = useState<RemoteScreenLockSetup>();
   const [lockInputEnabled, setLockInputEnabled] = useState(false);
+  /** 电脑明说没开输入；没说过就不提示 */
+  const [lockInputOff, setLockInputOff] = useState(false);
   const lockInputEnabledRef = useRef(false);
   const lockAttemptsRemainingRef = useRef(REMOTE_SCREEN_LOCK_INPUT_MAX_ATTEMPTS);
   const [lockNotice, setLockNotice] = useState<LockNotice | null>(null);
@@ -696,6 +731,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     lockInputTailRef.current = Promise.resolve(true);
     lockInputEnabledRef.current = false;
     setLockInputEnabled(false);
+    setLockInputOff(false);
     setLockNotice(null);
   }, []);
 
@@ -703,6 +739,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     (enabled: boolean, attemptsRemaining: number, retryAfterMs?: number) => {
       lockInputEnabledRef.current = enabled;
       setLockInputEnabled(enabled);
+      setLockInputOff(!enabled);
       lockAttemptsRemainingRef.current = attemptsRemaining;
       if (enabled && retryAfterMs && retryAfterMs > 0) {
         showLockLimited(retryAfterMs);
@@ -1114,7 +1151,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   );
 
   const applyHostLock = useCallback(
-    (locked: boolean) => {
+    (locked: boolean, setup?: RemoteScreenLockSetup) => {
+      setLockSetup(locked ? setup : undefined);
       const next: HostLockState = locked
         ? hostLockStateRef.current === 'locked-preview'
           ? 'locked-preview'
@@ -1480,6 +1518,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           return 'refused';
         }
         let locked = false;
+        let setup: RemoteScreenLockSetup | undefined;
         let lockPreview = false;
         let lockInputState: {
           enabled: boolean;
@@ -1488,7 +1527,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         } | null = null;
         for (const ev of earlyEventsRef.current) {
           if (ev.sessionId !== res.sessionId) continue;
-          if (ev.kind === 'screen-lock') locked = ev.locked;
+          if (ev.kind === 'screen-lock') {
+            locked = ev.locked;
+            setup = ev.setup;
+          }
           if (ev.kind === 'screen-lock-preview') {
             lockPreview = ev.active;
             if (ev.active) locked = true;
@@ -1525,7 +1567,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           void updateStream(res.sessionId, { ...latest, ...budget });
         }
 
-        if (locked) applyHostLock(true);
+        if (locked) applyHostLock(true, setup);
         if (lockPreview) applyLockPreview(true);
         if (lockInputState) {
           applyLockInput(
@@ -1658,6 +1700,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     lastSpotRef.current = null;
   }, [activeSourceId]);
 
+  const lockSetupLine = lockSetupText(t, lockSetup);
   const pictureReady = phase === 'live' && !hostLocked && (frameSrc !== null || mode === 'webrtc');
   useEffect(() => {
     if (minimized) return;
@@ -1851,7 +1894,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           setFrameSize({ width: ev.width, height: ev.height });
           return;
         case 'screen-lock':
-          applyHostLockRef.current(ev.locked);
+          applyHostLockRef.current(ev.locked, ev.setup);
           return;
         case 'screen-lock-preview':
           applyLockPreviewRef.current(ev.active);
@@ -4056,7 +4099,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             </div>
           )}
 
-          {!minimized && lockPreviewVisible && (lockNotice || lockInputEnabled) && (
+          {!minimized && lockPreviewVisible && (lockNotice || lockInputEnabled || lockInputOff) && (
             <div className="pointer-events-none absolute inset-x-0 top-2 z-20 flex flex-col items-center gap-2 px-3">
               {lockNotice?.kind === 'limited' ? (
                 <div
@@ -4090,7 +4133,21 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                 >
                   {t('Locked. Type the password with the keyboard, then press Enter')}
                 </div>
-              ) : null}
+              ) : (
+                <div
+                  data-enso="screen-lock-input-off"
+                  role="status"
+                  className="max-w-[94%] text-balance rounded-xl border border-white/15 bg-neutral-950/80 px-3 py-1.5 text-center text-xs text-white/85 shadow backdrop-blur"
+                >
+                  {t(
+                    'To type the password here, turn on “{{input}}” under {{place}} on the computer',
+                    {
+                      input: t('Allow typing the lock screen password on the phone'),
+                      place: settingsPlace(t),
+                    }
+                  )}
+                </div>
+              )}
             </div>
           )}
 
@@ -4105,6 +4162,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                 >
                   <Lock className="h-7 w-7 text-white/60" />
                   <p className="text-sm font-medium">{t(HOST_LOCKED_TEXT)}</p>
+                  {lockSetupLine && (
+                    <p
+                      data-enso="screen-lock-setup"
+                      className="max-w-md text-balance text-xs leading-5 text-white/70"
+                    >
+                      {lockSetupLine}
+                    </p>
+                  )}
                 </div>
               )}
               {phase === 'connecting' && (

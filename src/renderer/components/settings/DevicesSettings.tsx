@@ -26,6 +26,7 @@ import { cn } from '@/lib/utils';
 import { useRemoteNodesStore } from '@/stores/remoteNodes';
 import { useSettingsStore } from '@/stores/settings';
 import { SettingsButton, SettingsPage, SettingsRow, SettingsSection, SettingsSwitch } from './kit';
+import { useWindowsLockService } from './useWindowsLockService';
 
 const ICON_BUTTON = 'text-muted-foreground';
 
@@ -55,7 +56,10 @@ function AllowConnectionsSection() {
   const setRemoteScreenLockView = useSettingsStore((s) => s.setRemoteScreenLockView);
   const setRemoteScreenLockInput = useSettingsStore((s) => s.setRemoteScreenLockInput);
   const remote = isRemoteClient();
-  const showLockScreenSwitches = !remote && window.electronAPI.env?.platform === 'darwin';
+  const isWindows = window.electronAPI.env?.platform === 'win32';
+  const lockService = useWindowsLockService(!remote && isWindows);
+  const showLockScreenSwitches =
+    !remote && (window.electronAPI.env?.platform === 'darwin' || lockService.supported);
   const [status, setStatus] = React.useState<PairStatus | null>(null);
   const [qrDataUrl, setQrDataUrl] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false);
@@ -210,13 +214,40 @@ function AllowConnectionsSection() {
             description={t(
               'Off by default. On Mac, while this computer is locked, paired phones can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on the phone.'
             )}
+            // 上面那句要保持静态，设置搜索靠它生成
+            {...(isWindows && {
+              description: t(
+                'Off by default. Turning this on installs a small Windows service, and turning it off removes it; Windows asks for administrator permission each time. While this computer is locked, paired phones can see a low-frame-rate picture of the lock screen, including notifications and the user name.'
+              ),
+            })}
           >
+            {isWindows && lockService.busy && (
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />
+            )}
             <SettingsSwitch
               checked={remoteScreenLockView}
-              disabled={!remoteScreenEnabled}
-              onCheckedChange={setRemoteScreenLockView}
+              // Windows 上关掉它才会卸载服务，所以远程控屏关了也要能关
+              disabled={
+                lockService.busy || (!remoteScreenEnabled && !(isWindows && remoteScreenLockView))
+              }
+              onCheckedChange={isWindows ? lockService.change : setRemoteScreenLockView}
             />
           </SettingsRow>
+          {isWindows && remoteScreenLockView && lockService.problem && (
+            <SettingsRow
+              label={lockService.problem}
+              description={t(
+                'Until this is fixed, the phone shows only a notice while this computer is locked.'
+              )}
+            >
+              <SettingsButton
+                disabled={lockService.busy}
+                onClick={() => void lockService.change(true)}
+              >
+                {t('Install again')}
+              </SettingsButton>
+            </SettingsRow>
+          )}
           <SettingsRow
             rowId="phone.remote-screen-lock-input"
             label={t('Allow typing the lock screen password on the phone')}

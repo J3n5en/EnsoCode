@@ -7,7 +7,13 @@ import { createRoot } from 'react-dom/client';
 import { DevicesSettings } from '@/components/settings/DevicesSettings';
 import { useSettingsStore } from '@/stores/settings';
 
-useSettingsStore.setState({ remoteScreenEnabled: true, language: 'zh' });
+useSettingsStore.setState({
+  remoteScreenEnabled: true,
+  language: 'zh',
+  ...(location.search.endsWith('outdated')
+    ? { remoteScreenLockView: true, remoteScreenLockInput: true }
+    : {}),
+});
 const style = document.createElement('style');
 style.textContent = themeTokensCss(BUILTIN_THEMES[0], DEFAULT_ACCENT_COLOR);
 document.head.append(style);

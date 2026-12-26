@@ -5540,6 +5540,29 @@ export const zhTranslations: Record<string, string> = {
   'Show the lock screen on the phone': '锁屏时查看画面',
   'Off by default. On Mac, while this computer is locked, paired phones can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on the phone.':
     '默认关闭，仅 Mac。开启后，电脑锁屏时已配对手机能看到低帧率的锁屏画面；锁屏上的通知和用户名会显示在手机上。',
+  'Off by default. Turning this on installs a small Windows service, and turning it off removes it; Windows asks for administrator permission each time. While this computer is locked, paired phones can see a low-frame-rate picture of the lock screen, including notifications and the user name.':
+    '默认关闭。打开时会安装一个小的 Windows 服务，关闭时把它卸载，两次都要在 Windows 弹窗里授权。开启后，电脑锁屏时已配对手机能看到低帧率的锁屏画面，包括通知和用户名。',
+  'The lock screen component is not running': '锁屏组件没有在运行',
+  'This version of EnsoCode needs an updated lock screen component':
+    '这个版本的 EnsoCode 需要更新锁屏组件',
+  'The lock screen component was set up for another Windows user or another copy of EnsoCode':
+    '锁屏组件是给另一个 Windows 用户或另一份 EnsoCode 装的',
+  'The program answering is not the installed lock screen component, so no keys were sent to it':
+    '对面应答的不是已安装的锁屏组件，没有发送任何按键',
+  'Another program is connected to the lock screen component': '另一个程序正连着锁屏组件',
+  'Until this is fixed, the phone shows only a notice while this computer is locked.':
+    '修好之前，电脑锁屏时手机上只有锁屏提示。',
+  'Install again': '重新安装',
+  'Nothing changed, because administrator permission was not given':
+    '没有得到管理员授权，设置没有变',
+  'Windows blocked the lock screen component': 'Windows 拦下了锁屏组件',
+  'Smart App Control, security software or a company policy may not allow it.':
+    '可能是智能应用控制、安全软件或公司策略不允许它运行。',
+  'The lock screen component does not match this version of EnsoCode':
+    '锁屏组件和这个版本的 EnsoCode 对不上',
+  'Its file may have been changed. Reinstall EnsoCode and try again.':
+    '它的文件可能被改过。请重装 EnsoCode 后再试。',
+  'Could not change the lock screen component': '锁屏组件没有装卸成功',
   'Allow typing the lock screen password on the phone': '锁屏时输入密码',
   'Off by default and requires the lock screen picture switch. When on, anyone with a paired phone that is unlocked can see the lock screen and try to guess the password. Keys are sent one by one and the password is never saved or logged.':
     '默认关闭，需先打开「锁屏时查看画面」。开启后，拿到已配对且未锁手机的人可以看到锁屏并尝试输入密码。密码只逐键发送，不保存、不进日志。',
@@ -5549,6 +5572,14 @@ export const zhTranslations: Record<string, string> = {
     '电脑还没解锁，回车还能按 {{count}} 次',
   'Locked. Type the password with the keyboard, then press Enter':
     '电脑已锁屏，打开键盘输入密码后按回车',
+  'To see the lock screen and unlock from the phone next time, unlock the computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there.':
+    '想在手机上看锁屏、输密码解锁？先解锁电脑，再到电脑端 EnsoCode「{{place}}」打开「{{view}}」和「{{input}}」。',
+  'To see the lock screen and unlock from the phone next time, unlock the computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there. Windows asks for permission on the computer the first time.':
+    '想在手机上看锁屏、输密码解锁？先解锁电脑，再到电脑端 EnsoCode「{{place}}」打开「{{view}}」和「{{input}}」。首次打开需要在电脑上授权。',
+  'The lock screen component on the computer is not working. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.':
+    '电脑上的锁屏组件不能用了。解锁后到电脑端 EnsoCode「{{place}}」点「{{button}}」。',
+  'To type the password here, turn on “{{input}}” under {{place}} on the computer':
+    '想在这里输密码，请到电脑端「{{place}}」打开「{{input}}」',
   'Lock screen password goes straight to the computer': '锁屏密码只逐键发送到电脑，不显示也不保存',
   '{{minutes}} min': '{{minutes}} 分钟',
   '{{seconds}} s': '{{seconds}} 秒',
