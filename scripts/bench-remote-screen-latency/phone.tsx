@@ -100,7 +100,10 @@ const api = {
     return () => undefined;
   },
 };
-(window as unknown as { electronAPI: unknown }).electronAPI = { remoteScreen: api };
+(window as unknown as { electronAPI: unknown }).electronAPI = {
+  remoteScreen: api,
+  remote: {},
+};
 window.RTCPeerConnection = function Peer(config: RTCConfiguration) {
   peer = new RealPeer({ ...config, iceServers: [] });
   return peer;
@@ -119,12 +122,47 @@ const until = async (ready: () => unknown, what: string) => {
 const dots: Array<{ event: number; handled: number; painted: number; fx: number }> = [];
 const frames: Array<{ id: number; received: number; composed: number; shown: number }> = [];
 
+/** 每帧的发送端时间戳（90 kHz）和到达时刻，给卡顿识别定阈值用 */
+const arrivals: Array<[rtp: number, at: number]> = [];
+
+/** 每秒一次的接收统计：帧有多大、一帧的包陆续到了多久 */
+const received: Array<Record<string, number>> = [];
+const RECEIVED_FIELDS = [
+  'bytesReceived',
+  'framesDecoded',
+  'totalAssemblyTime',
+  'framesAssembledFromMultiplePackets',
+  'jitter',
+  'packetsLost',
+  'packetsReceived',
+  'nackCount',
+  'retransmittedPacketsReceived',
+  'freezeCount',
+] as const;
+setInterval(async () => {
+  (await peer?.getStats())?.forEach((e) => {
+    if (e.type !== 'inbound-rtp') return;
+    received.push({ t: wall(), ...Object.fromEntries(RECEIVED_FIELDS.map((f) => [f, e[f]])) });
+  });
+}, 1_000);
+
+/** 卡顿提示第一次出来的时刻 */
+let hintAt: number | null = null;
+new MutationObserver(() => {
+  if (hintAt === null && document.querySelector('[data-enso="screen-stutter-hint"]')) {
+    hintAt = wall();
+  }
+}).observe(document, { childList: true, subtree: true });
+
 function watchFrames(video: HTMLVideoElement) {
   const canvas = document.createElement('canvas');
   canvas.width = 12;
   canvas.height = 1;
   const g = canvas.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D;
-  const read = (_now: number, meta: VideoFrameCallbackMetadata & { receiveTime?: number }) => {
+  const read = (_now: number, meta: VideoFrameCallbackMetadata) => {
+    if (meta.rtpTimestamp !== undefined && meta.receiveTime !== undefined) {
+      arrivals.push([meta.rtpTimestamp, Math.round(wall(meta.receiveTime) * 10) / 10]);
+    }
     const k = video.videoWidth / 1512;
     g.drawImage(video, 0, 12 * k, 576 * k, 24 * k, 0, 0, 12, 1);
     const d = g.getImageData(0, 0, 12, 1).data;
@@ -203,7 +241,7 @@ const bench = {
     });
     return out;
   },
-  log: () => ({ dots, frames, sends }),
+  log: () => ({ dots, frames, sends, arrivals, received, hintAt }),
 };
 (window as unknown as { bench: typeof bench }).bench = bench;
 

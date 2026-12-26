@@ -5610,6 +5610,8 @@ export const zhTranslations: Record<string, string> = {
   'Focus active window': '聚焦当前窗口',
   Interrupt: '中断',
   'Low latency': '低延迟',
+  'Unsteady network, choppy video': '网络不稳，画面有点卡',
+  'Turn off low latency': '关闭低延迟',
   'Shows frames on arrival, may stutter on a shaky network': '收到就显示，网络抖动时可能更卡',
   'Match screen pixels': '匹配屏幕像素',
   'Paste & {{shortcut}}': '粘贴并 {{shortcut}}',

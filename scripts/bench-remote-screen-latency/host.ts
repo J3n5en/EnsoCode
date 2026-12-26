@@ -59,6 +59,7 @@ document.getElementById('text').textContent = Array.from({length:110},(_,i)=>'co
 const cells=[...document.querySelectorAll('#code i')], arrow=document.getElementById('arrow');
 window.paints=[];
 window.move=(id,x,y)=>{
+  if (${env.BENCH_CONTENT === 'scroll'}) document.getElementById('text').style.transform='translateY('+(-(id*23%1200))+'px)';
   let ones=0;
   cells.forEach((c,i)=>{ if(i<11){const b=(id>>i)&1; ones+=b; c.style.background=b?'#fff':'#000'} });
   cells[11].style.background=ones%2?'#000':'#fff';
@@ -283,6 +284,9 @@ async function main() {
   const phoneLog = await run<{
     dots: unknown[];
     frames: unknown[];
+    arrivals: unknown[];
+    received: unknown[];
+    hintAt: number | null;
     sends: Array<{ t: number; fx: number }>;
   }>('window.bench.log()');
   const paints = await desk.webContents.executeJavaScript('window.paints');
@@ -305,6 +309,9 @@ async function main() {
       strokes: log,
       dots: phoneLog.dots,
       frames: phoneLog.frames,
+      arrivals: phoneLog.arrivals,
+      received: phoneLog.received,
+      hintAfter: phoneLog.hintAt && (phoneLog.hintAt - startedAt) / 1000,
       moves: moves.map((m, i) => ({ ...m, sent: phoneLog.sends[i].t, fx: phoneLog.sends[i].fx })),
       paints,
       captures,

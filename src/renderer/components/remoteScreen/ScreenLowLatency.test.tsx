@@ -74,27 +74,50 @@ describe('low latency switch', () => {
     return on;
   };
 
-  it('is off until the user turns it on', async () => {
+  const saved = (value: string, computer = 'mac-a') =>
+    localStorage.setItem(`enso-remote-screen-low-latency:${computer}`, value);
+  const isOn = async () => {
+    await phone.click('screen-quality-toggle');
+    const on = phone.get('screen-low-latency').getAttribute('aria-checked');
+    await phone.click('screen-quality-toggle');
+    return on;
+  };
+
+  it('is on from the first video when the user never touched the switch', async () => {
+    await phone.enter();
+    expect(asked()).toEqual([true]);
+    await playVideo();
+    expect(await isOn()).toBe('true');
+    // One video, asked for once: no second round trip to switch it over
+    expect(asked()).toEqual([true]);
+    expect(FakePeer.all).toHaveLength(1);
+    expect(localStorage.getItem('enso-remote-screen-low-latency:mac-a')).toBeNull();
+  });
+
+  it.each([
+    ['true', true],
+    ['false', false],
+  ])('keeps the choice "%s" made before it was on by default', async (value, on) => {
+    saved(value);
     await phone.enter();
     await playVideo();
-    await phone.click('screen-quality-toggle');
-    expect(phone.get('screen-low-latency').getAttribute('aria-checked')).toBe('false');
-    expect(asked()).toEqual([false]);
+    expect(asked()).toEqual([on]);
+    expect(await isOn()).toBe(value);
   });
 
   it('swaps the video both ways without leaving the session', async () => {
     await phone.enter();
     await playVideo();
     const first = FakePeer.all[0];
-    expect(await flip()).toBe('true');
-    expect(asked()).toEqual([false, true]);
+    expect(await flip()).toBe('false');
+    expect(asked()).toEqual([true, false]);
     expect(first.closed).toBe(true);
     await playVideo();
     expect(mode()).toBe('webrtc');
-    expect(await flip()).toBe('false');
-    expect(asked()).toEqual([false, true, false]);
+    expect(await flip()).toBe('true');
+    expect(asked()).toEqual([true, false, true]);
     await playVideo();
-    expect(asked()).toEqual([false, true, false]);
+    expect(asked()).toEqual([true, false, true]);
     expect(phone.api.start).toHaveBeenCalledTimes(1);
     expect(phone.api.stop).not.toHaveBeenCalled();
   });
@@ -102,13 +125,13 @@ describe('low latency switch', () => {
   it('catches up once the video plays when it was changed while connecting', async () => {
     await phone.enter();
     await flip();
-    expect(asked()).toEqual([false]);
+    expect(asked()).toEqual([true]);
     await playVideo();
-    expect(asked()).toEqual([false, true]);
+    expect(asked()).toEqual([true, false]);
     await flip();
     await flip();
     await playVideo();
-    expect(asked()).toEqual([false, true]);
+    expect(asked()).toEqual([true, false]);
     expect(mode()).toBe('webrtc');
   });
 
@@ -117,19 +140,19 @@ describe('low latency switch', () => {
     await playVideo();
     phone.link({ state: 'offline' });
     await flip();
-    expect(asked()).toEqual([false]);
+    expect(asked()).toEqual([true]);
     expect(FakePeer.all[0].closed).toBe(false);
     phone.link({ state: 'online' });
     await phone.settle();
-    expect(asked().at(-1)).toBe(true);
+    expect(asked().at(-1)).toBe(false);
   });
 
-  it('stays on after leaving, reconnecting and a rebuilt video, for this computer only', async () => {
+  it('stays off after leaving, reconnecting and a rebuilt video, for this computer only', async () => {
     await phone.enter();
     await playVideo();
     await flip();
     await phone.enter();
-    expect(asked().at(-1)).toBe(true);
+    expect(asked().at(-1)).toBe(false);
     await playVideo('s2');
     phone.event({ kind: 'stopped', sessionId: 's2', reason: 'client-stopped' });
     await act(async () => {
@@ -137,7 +160,7 @@ describe('low latency switch', () => {
     });
     await phone.settle();
     expect(phone.api.start).toHaveBeenCalledTimes(3);
-    expect(asked().at(-1)).toBe(true);
+    expect(asked().at(-1)).toBe(false);
     await playVideo('s3');
     const before = asked().length;
     phone.event({ kind: 'webrtc-downgrade', sessionId: 's3', reason: 'ice-failed' });
@@ -147,9 +170,9 @@ describe('low latency switch', () => {
       });
     }
     expect(asked().length).toBeGreaterThan(before);
-    expect(asked().at(-1)).toBe(true);
+    expect(asked().at(-1)).toBe(false);
     openComputer('mac-b');
     await phone.enter();
-    expect(asked().at(-1)).toBe(false);
+    expect(asked().at(-1)).toBe(true);
   });
 });

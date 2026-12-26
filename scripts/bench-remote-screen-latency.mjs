@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 手机远程控屏触控板模式的逐段延迟：手指移动 → 本地光标 → 发出 → 电脑收到 → 电脑画出 → 采到 → 手机收到 → 手机显示。
 //   node scripts/bench-remote-screen-latency.mjs --fps=15,30,60 --net=lan,wifi --runs=3 --tag=after
+//   --content=scroll  划动时整屏文字跟着滚，每帧都很大
 //   --low-latency  打开控屏面板里的「低延迟」
 //   --repo=<另一份检出>  用同一份脚本量另一个版本（前后对比）
 // 全程隔离：桌面是一个不显示的网页窗口，鼠标指令发给假后端，不碰真实鼠标、屏幕和 userData。
@@ -36,6 +37,7 @@ const NETWORKS = {
   none: { delay: 0, jitter: 0, loss: 0, mbps: 1000 },
   lan: { delay: 2, jitter: 1, loss: 0, mbps: 100 },
   wifi: { delay: 12, jitter: 8, loss: 0.02, mbps: 10 },
+  '5g': { delay: 20, jitter: 8, loss: 0.001, mbps: 60 },
   // 苹果设备的 Wi-Fi 每 524 ms 离开信道约 90 ms，包攒着一起到（WebKit bug 333767）
   jitter: { delay: 4, jitter: 3, loss: 0, mbps: 50, pauseEvery: 524, pauseFor: 90 },
 };
@@ -207,6 +209,7 @@ function runOnce(fps, netName) {
         BENCH_USER_DATA: userData,
         BENCH_PHONE: path.join(WORK, 'dist/index.html'),
         BENCH_FPS: String(fps),
+        BENCH_CONTENT: arg('content', 'cursor'),
         BENCH_LOW_LATENCY: process.argv.includes('--low-latency') ? 'true' : 'false',
         BENCH_STROKES: String(STROKES),
         BENCH_LANDSCAPE: LANDSCAPE ? '1' : '',
@@ -336,6 +339,9 @@ for (let run = 0; run < RUNS; run += 1) {
         missed,
         gaps,
         starts,
+        arrivals: raw.arrivals,
+        received: raw.received,
+        hintAfter: raw.hintAfter,
         stats: raw.stats,
         packets: raw.packets,
       });
@@ -374,6 +380,11 @@ for (const net of NETS) {
       `${net} ${fps} 帧：视频光标相邻两次移动间隔 p50 ${quantile(gaps, 0.5).toFixed(0)} p95 ${quantile(gaps, 0.95).toFixed(0)} 最长 ${Math.max(...gaps).toFixed(0)} ms，超过 100 ms 的每秒 ${(stalls / seconds).toFixed(2)} 次`
     );
   }
+}
+for (const r of all) {
+  console.log(
+    `${r.net} ${r.fps} 帧 第 ${r.run + 1} 轮：卡顿提示${r.hintAfter === null ? '没有出现' : `在开始划动 ${r.hintAfter.toFixed(0)} 秒后出现`}`
+  );
 }
 const out = `/tmp/trackpad-latency-${TAG}.json`;
 writeFileSync(out, JSON.stringify(all));
