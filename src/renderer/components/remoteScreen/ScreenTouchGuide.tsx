@@ -12,6 +12,7 @@ import {
   Touchpad,
   ZoomIn,
 } from 'lucide-react';
+import type { CSSProperties } from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 
@@ -103,6 +104,7 @@ export interface ScreenTouchGuideProps {
   /** 工具栏收起时，要先展开才看得到那个按钮 */
   toolbarsHidden?: boolean;
   className?: string;
+  style?: CSSProperties;
 }
 
 /** 选触控方式，下面是当前这种方式的手势说明 */
@@ -112,6 +114,7 @@ export function ScreenTouchGuide({
   onClose,
   toolbarsHidden,
   className,
+  style,
 }: ScreenTouchGuideProps) {
   const { t } = useI18n();
   const { icon: ModeIcon, gestures } = TOUCH_MODES[mode];
@@ -121,6 +124,7 @@ export function ScreenTouchGuide({
       data-enso="screen-touch-guide"
       data-mode={mode}
       onPointerDown={(ev) => ev.stopPropagation()}
+      style={style}
       className={cn(
         'max-h-[calc(100%-1rem)] w-[19rem] max-w-[calc(100%-1rem)] touch-pan-y overflow-y-auto overscroll-contain rounded-xl border border-white/15 bg-neutral-950/95 p-3 text-white shadow-2xl backdrop-blur select-none sm:w-[38rem]',
         className

@@ -50,7 +50,8 @@ function BarButton({ name, icon: Icon, label, expanded, active, danger, onClick 
       aria-label={label}
       title={label}
       className={cn(
-        'flex h-[40px] w-[40px] shrink-0 touch-manipulation items-center justify-center rounded-lg transition-colors',
+        // 窄窗口给 Windows 系统按钮让位后可能放不下，宁可都窄一点，不能把退出按钮挤到系统按钮下面
+        'flex h-[40px] w-[40px] min-w-0 touch-manipulation items-center justify-center rounded-lg transition-colors',
         danger
           ? 'bg-red-500/85 text-white hover:bg-red-500'
           : (active ?? expanded)
@@ -101,7 +102,7 @@ export function ScreenCompactToolbar({
       onMouseDown={(ev) => ev.preventDefault()}
       className="flex items-center gap-1 border-b border-white/10 bg-neutral-950/95 px-1.5 py-1"
     >
-      <div className="flex min-w-0 flex-1">
+      <div className="flex min-w-[32px] flex-1">
         <button
           type="button"
           data-enso="screen-source-orb"
@@ -111,7 +112,7 @@ export function ScreenCompactToolbar({
           aria-label={`${sourceLabel} · ${linkLabel}`}
           title={`${sourceLabel} · ${linkLabel}`}
           className={cn(
-            'flex h-[40px] min-w-0 touch-manipulation items-center gap-1.5 rounded-lg px-2 text-sm font-medium text-white transition-colors',
+            'flex h-[40px] min-w-0 touch-manipulation items-center gap-1.5 overflow-hidden rounded-lg px-2 text-sm font-medium text-white transition-colors',
             open === 'source' ? 'bg-white/15' : 'hover:bg-white/10'
           )}
         >
