@@ -90,10 +90,12 @@ import {
   usePhysicalRemoteKeyboard,
   useSoftKeyboardInset,
 } from './ScreenLiveKeyboard';
+import { ScreenNetworkDetails } from './ScreenNetworkDetails';
 import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { createInputRejectionNotice } from './screenInputNotice';
+import { jpegSnapshot, type PeerSnapshot, readPeerSnapshot } from './screenNetworkStats';
 import { readScreenPeerStats, type ScreenVideoRoute } from './screenPeerStats';
 import { readScreenPref, writeScreenPref } from './screenPrefs';
 import { NO_INSETS, type ScreenInsets, useScreenSafeArea } from './screenSafeArea';
@@ -115,6 +117,8 @@ export interface ScreenLiveViewProps {
   onExpand: () => void;
   onClose: () => void;
 }
+
+type ScreenPanel = 'source' | 'network' | 'scale' | 'quality';
 
 type ConnectionPhase =
   | 'connecting'
@@ -267,9 +271,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [keyboardMode, setKeyboardMode] = useState<ScreenKeyboardMode>(() =>
     readScreenPref('keyboard') === 'computer' ? 'computer' : 'ime'
   );
-  const [switcherOpen, setSwitcherOpen] = useState(false);
-  const [qualityOpen, setQualityOpen] = useState(false);
-  const [scaleMenuOpen, setScaleMenuOpen] = useState(false);
+  const [openPanel, setOpenPanel] = useState<ScreenPanel | null>(null);
   const [qualityOpts, setQualityOpts] = useState<RemoteScreenQualityOptions>(loadStoredQuality);
   const qualityOptsRef = useRef<RemoteScreenQualityOptions>(qualityOpts);
   qualityOptsRef.current = qualityOpts;
@@ -287,6 +289,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [freezeStatus, setFreezeStatus] = useState<FreezeWatchStatus>('healthy');
   const [freezeNotify, setFreezeNotify] = useState(false);
   const [videoRoute, setVideoRoute] = useState<ScreenVideoRoute | null>(null);
+  /** 这次控屏会话开始的时刻；换线路、换画面源仍是同一次 */
+  const [connectedAt, setConnectedAt] = useState<number | null>(null);
+  /** 真正收到的 JPEG；frameSize 会先填上电脑打算发的尺寸 */
+  const jpegReceivedRef = useRef<{ frames: number; size: PeerSnapshot['frameSize'] }>({
+    frames: 0,
+    size: null,
+  });
   const remoteLink = useRemoteLink();
   const linkDown = remoteLink !== null && remoteLink.state !== 'online';
   const sticky = useStickyModifiers(
@@ -439,15 +448,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     writeScreenPref('trackpad', String(next));
   };
 
-  const closePanels = useCallback(() => {
-    setSwitcherOpen(false);
-    setQualityOpen(false);
-    setScaleMenuOpen(false);
-  }, []);
-  const panelDismiss = usePanelDismiss(
-    !minimized && (switcherOpen || qualityOpen || scaleMenuOpen),
-    closePanels
-  );
+  const closePanels = useCallback(() => setOpenPanel(null), []);
+  const togglePanel = (panel: ScreenPanel) =>
+    setOpenPanel((open) => (open === panel ? null : panel));
+  const panelDismiss = usePanelDismiss(!minimized && openPanel !== null, closePanels);
 
   const setToolbars = useCallback(
     (collapsed: boolean) => {
@@ -557,7 +561,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   }, [api, t]);
 
   usePhysicalRemoteKeyboard({
-    enabled: !minimized && phase === 'live' && !switcherOpen && !qualityOpen && !scaleMenuOpen,
+    enabled: !minimized && phase === 'live' && openPanel === null,
     modifiers,
     onClearModifiers: consumeModifiers,
     onSendInput: sendInput,
@@ -690,6 +694,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       // 断线后才轮到的旧帧会把界面拉回「已连接」，盖掉重连页
       if (frame.sessionId !== sessionIdRef.current) return;
       decodingRef.current = true;
+      jpegReceivedRef.current = {
+        frames: jpegReceivedRef.current.frames + 1,
+        size: { width: frame.width, height: frame.height },
+      };
       setFrameSize({ width: frame.width, height: frame.height });
       setLatestSeq(frame.seq);
       setFrameSrc(`data:${frame.mimeType};base64,${frame.data}`);
@@ -921,6 +929,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           return;
         }
         sessionIdRef.current = res.sessionId;
+        setConnectedAt(Date.now());
+        jpegReceivedRef.current.size = null;
         lastAckedSeqRef.current = 0;
         lastNegotiatedSizeRef.current = initialBudget;
         freezeWatchRef.current.reset(Date.now(), 'jpeg');
@@ -948,9 +958,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [api, planStreamSize, refreshSources, requestWebRtcUpgrade, t, teardownPeer]
   );
 
-  // 主机一切走画面源就会把适配过的窗口恢复原样
+  // 主机一切走画面源就会把适配过的窗口恢复原样；收到的画面也还是旧源的
   useEffect(() => {
     setFittedWindowId((prev) => (prev === activeSourceId ? prev : null));
+    jpegReceivedRef.current.size = null;
   }, [activeSourceId]);
 
   const connectRef = useRef(connect);
@@ -1338,8 +1349,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const handleSwitchSource = useCallback(
     async (source: RemoteScreenSource) => {
-      setSwitcherOpen(false);
-      setScaleMenuOpen(false);
+      closePanels();
       if (source.kind === 'window' && activeSourceIdRef.current?.startsWith('display:')) {
         prevDisplayIdRef.current = activeSourceIdRef.current;
       }
@@ -1363,7 +1373,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setTransform((prev) => ({ ...prev, zoom: 1, panX: 0, panY: 0 }));
       }
     },
-    [api, connect]
+    [api, closePanels, connect]
   );
 
   const fitWindowTo = useCallback(
@@ -1416,8 +1426,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const handleFitWindow = useCallback(
     async (win: RemoteScreenWindow) => {
-      setSwitcherOpen(false);
-      setScaleMenuOpen(false);
+      closePanels();
       const sid = sessionIdRef.current;
       if (!sid || !api) return;
       if (activeSourceIdRef.current?.startsWith('display:')) {
@@ -1451,7 +1460,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
       }
     },
-    [api, fitWindowTo, t]
+    [api, closePanels, fitWindowTo, t]
   );
 
   const handleRestoreWindows = useCallback(async () => {
@@ -1574,7 +1583,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const canManageWindows = sources?.platform === 'darwin';
 
   const handleTogglePortraitFocus = useCallback(async () => {
-    setScaleMenuOpen(false);
+    closePanels();
     const sid = sessionIdRef.current;
     if (!sid || !api) return;
     if (isWindowSource) {
@@ -1601,7 +1610,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       setFrameSize({ width: res.width, height: res.height });
       setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
     }
-  }, [api, canManageWindows, handleFitWindow, isWindowSource, portraitTargetWindow]);
+  }, [api, canManageWindows, closePanels, handleFitWindow, isWindowSource, portraitTargetWindow]);
 
   const handleToggleVirtualDisplay = useCallback(async () => {
     const sid = sessionIdRef.current;
@@ -1665,7 +1674,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       } else {
         setFittedWindowId((prev) => (prev === windowId ? null : prev));
       }
-      setSwitcherOpen(false);
+      setOpenPanel((open) => (open === 'source' ? null : open));
       void refreshSources();
     },
     [api, refreshSources, t]
@@ -1975,7 +1984,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const handleStagePointerDown = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
-      if (phase !== 'live' || switcherOpen || qualityOpen || scaleMenuOpen) return;
+      if (phase !== 'live' || openPanel !== null) return;
       stopInertiaLoop();
       if (ev.button === 2) {
         const mapped = mapPointer(ev.clientX, ev.clientY);
@@ -2079,14 +2088,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       isPictureOverflowing,
       mapPointer,
       modifiers,
+      openPanel,
       phase,
-      qualityOpen,
       releaseHeldMoves,
-      scaleMenuOpen,
       sendInput,
       showRipple,
       stopInertiaLoop,
-      switcherOpen,
       trackpadMode,
     ]
   );
@@ -2242,7 +2249,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   const handleStageWheel = useCallback(
     (ev: ReactWheelEvent<HTMLDivElement>) => {
-      if (phase !== 'live' || minimized || switcherOpen || qualityOpen || scaleMenuOpen) return;
+      if (phase !== 'live' || minimized || openPanel !== null) return;
       const rect = stageRef.current?.getBoundingClientRect();
       if (!rect) return;
       if (ev.ctrlKey || ev.metaKey) {
@@ -2275,17 +2282,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         dy: Math.round(-ev.deltaY),
       });
     },
-    [
-      contentDims.height,
-      contentDims.width,
-      mapPointer,
-      minimized,
-      phase,
-      qualityOpen,
-      scaleMenuOpen,
-      sendInput,
-      switcherOpen,
-    ]
+    [contentDims.height, contentDims.width, mapPointer, minimized, openPanel, phase, sendInput]
   );
 
   const handleScrollPointerDown = useCallback((ev: ReactPointerEvent<HTMLDivElement>) => {
@@ -2321,6 +2318,21 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       scrollDragRef.current = null;
     }
   }, []);
+
+  const readNetwork = async () => {
+    const sid = sessionIdRef.current;
+    if (phase !== 'live' || !sid) return null;
+    const pc = mode === 'webrtc' ? pcRef.current : null;
+    if (pc) return { line: pc, snapshot: await readPeerSnapshot(pc) };
+    return {
+      line: sid,
+      snapshot: jpegSnapshot({
+        frames: jpegReceivedRef.current.frames,
+        frameSize: jpegReceivedRef.current.size,
+        link: remoteLink,
+      }),
+    };
+  };
 
   const activeSourceLabel = useMemo(() => {
     if (!sources || !activeSourceId) return t('Desktop');
@@ -2406,6 +2418,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const route = videoVisible ? videoRoute : tunnelRoute;
   const protocolLabel = videoVisible ? 'WebRTC' : 'JPEG';
   const routeLabel = route && (route === 'direct' ? t('Direct link') : t('Via relay'));
+  const linkLabel = routeLabel ? `${protocolLabel} · ${routeLabel}` : protocolLabel;
   const routeHint =
     route &&
     (route === 'direct'
@@ -2487,63 +2500,70 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             data-enso="screen-toolbar"
             className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/95 px-2.5 py-2 sm:flex-nowrap"
           >
-            {/* Source switcher orb */}
-            <button
-              type="button"
-              data-enso="screen-source-orb"
-              onClick={() => {
-                void refreshSources();
-                void refreshApps();
-                setQualityOpen(false);
-                setScaleMenuOpen(false);
-                setSwitcherOpen((v) => !v);
-              }}
-              className="flex min-w-0 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/15"
-            >
-              <span
-                className={cn(
-                  'h-2 w-2 shrink-0 rounded-full',
-                  phase === 'live'
-                    ? freezeStatus === 'frozen'
-                      ? 'bg-red-400'
-                      : freezeStatus === 'suspected'
-                        ? 'bg-amber-400'
-                        : mode === 'webrtc'
-                          ? 'bg-emerald-400'
-                          : 'bg-sky-400'
-                    : 'bg-amber-400'
-                )}
-              />
-              <span className="min-w-0 max-w-[120px] truncate">{activeSourceLabel}</span>
-              <span
+            <div className="flex min-w-0 items-center gap-1.5">
+              {/* Source switcher orb */}
+              <button
+                type="button"
+                data-enso="screen-source-orb"
+                onClick={() => {
+                  void refreshSources();
+                  void refreshApps();
+                  togglePanel('source');
+                }}
+                className="flex min-w-0 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/15"
+              >
+                <span
+                  className={cn(
+                    'h-2 w-2 shrink-0 rounded-full',
+                    phase === 'live'
+                      ? freezeStatus === 'frozen'
+                        ? 'bg-red-400'
+                        : freezeStatus === 'suspected'
+                          ? 'bg-amber-400'
+                          : mode === 'webrtc'
+                            ? 'bg-emerald-400'
+                            : 'bg-sky-400'
+                      : 'bg-amber-400'
+                  )}
+                />
+                <span className="min-w-0 max-w-[120px] truncate">{activeSourceLabel}</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-white/70" />
+              </button>
+              {/* 触摸区要满 44px：根字号是 14px，rem 类算出来不够；负边距让它伸进上下留白 */}
+              <button
+                type="button"
                 data-enso="screen-link-badge"
                 data-route={route ?? undefined}
+                onClick={() => togglePanel('network')}
+                aria-expanded={openPanel === 'network'}
+                aria-label={`${t('Network details')} · ${linkLabel}`}
                 title={routeHint ?? undefined}
-                className={cn(
-                  'shrink-0 whitespace-nowrap rounded px-1 py-0.5 font-mono text-[10px]',
-                  route === 'direct'
-                    ? 'bg-emerald-400/15 text-emerald-300'
-                    : 'bg-white/10 text-white/80'
-                )}
+                className="-my-[6px] flex h-[44px] min-w-[44px] shrink-0 touch-manipulation items-center justify-center"
               >
-                {routeLabel ? `${protocolLabel} · ${routeLabel}` : protocolLabel}
-              </span>
-              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-white/70" />
-            </button>
+                <span
+                  className={cn(
+                    'whitespace-nowrap rounded px-1.5 py-1 font-mono text-[10px] transition-colors',
+                    openPanel === 'network'
+                      ? 'bg-sky-500 text-white'
+                      : route === 'direct'
+                        ? 'bg-emerald-400/15 text-emerald-300'
+                        : 'bg-white/10 text-white/80'
+                  )}
+                >
+                  {linkLabel}
+                </span>
+              </button>
+            </div>
 
             {/* Controls: own row on phones, inline from sm up */}
             <div className="order-last flex w-full flex-wrap items-center gap-1 sm:order-none sm:ml-auto sm:w-auto sm:shrink-0 sm:flex-nowrap">
               <button
                 type="button"
                 data-enso="screen-scale-toggle"
-                onClick={() => {
-                  setSwitcherOpen(false);
-                  setQualityOpen(false);
-                  setScaleMenuOpen((v) => !v);
-                }}
+                onClick={() => togglePanel('scale')}
                 className={cn(
                   'flex h-8 items-center gap-1 rounded-md px-2 text-xs transition-colors',
-                  scaleMenuOpen || transform.zoom > 1.01 || transform.scaleMode !== 'fit'
+                  openPanel === 'scale' || transform.zoom > 1.01 || transform.scaleMode !== 'fit'
                     ? 'bg-sky-500 text-white'
                     : 'bg-white/10 text-white/85 hover:bg-white/15'
                 )}
@@ -2558,14 +2578,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               <button
                 type="button"
                 data-enso="screen-quality-toggle"
-                onClick={() => {
-                  setSwitcherOpen(false);
-                  setScaleMenuOpen(false);
-                  setQualityOpen((v) => !v);
-                }}
+                onClick={() => togglePanel('quality')}
                 className={cn(
                   'flex h-8 items-center gap-1 rounded-md px-2 font-mono text-[11px] transition-colors',
-                  qualityOpen
+                  openPanel === 'quality'
                     ? 'bg-sky-500 text-white'
                     : 'bg-white/10 text-white/85 hover:bg-white/15'
                 )}
@@ -2931,8 +2947,17 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             </div>
           )}
 
+          {!minimized && openPanel === 'network' && (
+            <ScreenNetworkDetails
+              className="absolute top-2 left-2 z-20"
+              read={readNetwork}
+              targetFps={qualityOpts.fps}
+              connectedAt={phase === 'live' ? connectedAt : null}
+            />
+          )}
+
           {/* Scale / zoom / adaptive viewport / portrait focus menu */}
-          {!minimized && scaleMenuOpen && (
+          {!minimized && openPanel === 'scale' && (
             <ScreenScaleMenu
               className="absolute top-2 right-2 z-20"
               scaleMode={transform.scaleMode}
@@ -2953,7 +2978,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           )}
 
           {/* Quality & FPS picker sheet */}
-          {!minimized && qualityOpen && (
+          {!minimized && openPanel === 'quality' && (
             <div
               data-enso="screen-quality-picker"
               onPointerDown={(ev) => ev.stopPropagation()}
@@ -3077,7 +3102,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           )}
 
           {/* Snug-style App Library & source switcher sheet */}
-          {!minimized && switcherOpen && (
+          {!minimized && openPanel === 'source' && (
             <div
               data-enso="screen-source-picker"
               onPointerDown={(ev) => ev.stopPropagation()}
@@ -3120,7 +3145,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   void refreshSources();
                   void refreshApps();
                 }}
-                onClose={() => setSwitcherOpen(false)}
+                onClose={closePanels}
               />
             </div>
           )}
