@@ -1,9 +1,9 @@
 import { type MouseEvent, type PointerEvent, useRef } from 'react';
 
 const PANELS =
-  '[data-enso="screen-quality-picker"],[data-enso="screen-scale-menu"],[data-enso="screen-source-picker"]';
+  '[data-enso="screen-quality-picker"],[data-enso="screen-scale-menu"],[data-enso="screen-source-picker"],[data-enso="screen-network-details"]';
 const PANEL_TOGGLES =
-  '[data-enso="screen-quality-toggle"],[data-enso="screen-scale-toggle"],[data-enso="screen-source-orb"]';
+  '[data-enso="screen-quality-toggle"],[data-enso="screen-scale-toggle"],[data-enso="screen-source-orb"],[data-enso="screen-link-badge"]';
 const KEYBOARDS =
   '[data-enso="screen-keyboard-tabs"],[data-enso="screen-keyboard-bar"],[data-enso="screen-computer-keyboard"]';
 
