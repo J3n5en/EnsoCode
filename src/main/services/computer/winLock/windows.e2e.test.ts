@@ -351,8 +351,8 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
     });
 
     // 控制台会话真的登录着，所以能真锁屏。但这台 Windows Server 掀开封面后不显示密码框，
-    // 输密码解锁只能在真机上验证；这里用系统工具解锁，看服务是不是马上停下
-    it('shows the lock screen, passes keys on, limits guesses, and stops the moment it unlocks', async ({
+    // 输密码解锁只能在真机上验证；这里用系统工具把会话从屏幕上拿走、再解锁着接回来
+    it('shows the lock screen, passes keys on, limits guesses, and stops once the lock screen is gone', async ({
       onTestFinished,
     }) => {
       onTestFinished(printServiceLog);
@@ -423,21 +423,19 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
         '/st',
         '00:00',
         '/tr',
-        `tscon.exe ${id} /dest:console`
+        `cmd.exe /c tsdiscon ${id} & ping -n 4 127.0.0.1 & tscon ${id} /dest:console`
       );
       console.log(made.text, run('schtasks.exe', '/run', '/tn', task).text);
       onTestFinished(() => void run('schtasks.exe', '/delete', '/f', '/tn', task));
-      await sleep(3_000);
-      console.log(
-        run('schtasks.exe', '/query', '/tn', task, '/v', '/fo', 'list').text,
-        run('query.exe', 'user').text
-      );
-      await until('the unlock', () => ended);
+      await until('the picture to stop', () => ended);
       const seen = frames.length;
       expect(await client.press({ kind: 'text', text: 'x' }, always)).toEqual({ sent: false });
       await sleep(2_000);
       expect(frames.length).toBe(seen);
-      // 真解锁了，次数清零
+      // 接回来的会话是解锁的，次数清零
+      await sleep(8_000);
+      console.log(run('schtasks.exe', '/query', '/tn', task, '/v', '/fo', 'list').text);
+      console.log(run('query.exe', 'user').text);
       expect(run('reg.exe', 'query', KEY, '/v', 'Attempts').text).toMatch(/ 0 0 \d+/);
     });
 
