@@ -16,7 +16,7 @@ const page = vi.hoisted(() => ({
   }>,
   iceServers: null as unknown,
   failNext: false,
-  peers: [] as Array<{ replaceTrack: () => Promise<void>; params: SenderParams }>,
+  peers: [] as Array<{ replaceTrack: (track?: unknown) => Promise<void>; params: SenderParams }>,
   sourceSize: { width: 1014, height: 1486 },
   targetBitrate: 5_000_000,
   offer: 'offer',
@@ -32,6 +32,22 @@ const page = vi.hoisted(() => ({
   /** 当前画面编成 JPEG 后的 base64 */
   jpeg: (_quality: number, _size: { width: number; height: number }): string => 'AAAA',
   timeouts: new Map<number, () => void>(),
+  /** 采集页里真的接上的视频轨、换轨结果，以及采集源自己的轨道 */
+  addedTrack: null as { contentHint?: string } | null,
+  replacedWith: null as unknown,
+  primeTrack: null as { contentHint?: string; stop: () => void } | null,
+  desktopTrack: null as unknown,
+  primeFrames: 0,
+  /** 编码器真正收到的帧数：屏幕共享编码模式会丢掉画布的首帧 */
+  encodedFrames: 0,
+  /** 采集源到这一刻为止解出来的帧数；不涨就是屏幕一直没动 */
+  decodedFrames: 0,
+  peer: null as {
+    iceConnectionState: string;
+    connectionState: string;
+    oniceconnectionstatechange: (() => void) | null;
+    onconnectionstatechange: (() => void) | null;
+  } | null,
 }));
 
 interface Size {
@@ -90,6 +106,7 @@ function openPage(file: string): void {
     srcObject: null,
     play: async () => {},
     addEventListener: () => {},
+    getVideoPlaybackQuality: () => ({ totalVideoFrames: page.decodedFrames }),
   };
   const canvas = {
     width: 0,
@@ -97,6 +114,27 @@ function openPage(file: string): void {
     getContext: () => ({ drawImage: () => {} }),
     toDataURL: (_type: string, quality: number) =>
       `data:image/jpeg;base64,${page.jpeg(quality, canvas)}`,
+  };
+  /** 采集页用来顶第一帧的画面：按需出帧的入口在轨道上，和 canvas.captureStream(0) 一致 */
+  const primeTrack = {
+    contentHint: '',
+    stop: () => {},
+  };
+  page.primeTrack = primeTrack;
+  page.primeFrames = 0;
+  page.encodedFrames = 0;
+  const primeCanvas = {
+    width: 0,
+    height: 0,
+    getContext: () => ({
+      drawImage: () => {
+        // captureStream(5) 的画布每重画一次就出一帧，编码器就绪后直接编
+        if (primeTrack.contentHint === 'detail') return;
+        page.primeFrames += 1;
+        page.encodedFrames += 1;
+      },
+    }),
+    captureStream: (_fps: number) => ({ getVideoTracks: () => [primeTrack] }),
   };
   class FakePeer {
     iceConnectionState = 'new';
@@ -107,7 +145,9 @@ function openPage(file: string): void {
       setParameters: async (params: SenderParams) => {
         this.sender.params = structuredClone(params);
       },
-      replaceTrack: async () => {},
+      replaceTrack: async (track: unknown) => {
+        page.replacedWith = track;
+      },
       getStats: async () => {
         const { width, height } = sentSize();
         const { targetBitrate } = page;
@@ -127,8 +167,10 @@ function openPage(file: string): void {
     constructor(config: { iceServers: unknown }) {
       page.iceServers = structuredClone(config.iceServers);
       page.peers.push(this.sender);
+      page.peer = this as unknown as typeof page.peer;
     }
-    addTrack() {
+    addTrack(track: { contentHint?: string }) {
+      page.addedTrack = track;
       return this.sender;
     }
     createOffer = async () => ({ sdp: page.offer });
@@ -154,7 +196,7 @@ function openPage(file: string): void {
   const context = {
     document: {
       title: '',
-      getElementById: (id: string) => (id === 'v' ? video : canvas),
+      getElementById: (id: string) => (id === 'v' ? video : id === 'p' ? primeCanvas : canvas),
     },
     navigator: {
       mediaDevices: {
@@ -190,6 +232,7 @@ function openPage(file: string): void {
               entry.stopped = true;
             },
           };
+          page.desktopTrack = track;
           return { getTracks: () => [track], getVideoTracks: () => [track] };
         },
       },
@@ -265,6 +308,10 @@ describe('remote screen capture page', () => {
     page.failAnswer = false;
     page.codec = 'video/VP8';
     page.encodedFps = null;
+    page.addedTrack = null;
+    page.replacedWith = undefined;
+    page.decodedFrames = 0;
+    page.encodedFrames = 0;
     page.sourceSize = { width: 1014, height: 1486 };
   });
   afterAll(() => rmSync(page.userData, { recursive: true, force: true }));
@@ -515,6 +562,30 @@ describe('remote screen capture page', () => {
     await driver.updateOptions({ ...OPTS, fps: 30, maxWidth: 3840, maxHeight: 2160 });
     expect(await framerateAt(2500)).toBe(30);
     expect(await framerateAt(2500)).toBe(30);
+  });
+
+  it('starts the video from the picture already on screen instead of waiting for the desktop to change', async () => {
+    const driver = await started();
+    await driver.requestWebRtcOffer('s1', undefined, false, 1);
+
+    // 屏幕一直不动时采集源不出新帧：先拿眼下这幅画面顶上
+    expect(page.addedTrack).toBe(page.primeTrack);
+
+    // 顶上之后按节拍重画，编码器就绪后就有帧可编
+    const before = page.encodedFrames;
+    page.loop.fn();
+    expect(page.encodedFrames).toBeGreaterThan(before);
+
+    // 屏幕还是没动：不能换回桌面，否则又要等下一次重绘
+    page.loop.fn();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(page.replacedWith).not.toBe(page.desktopTrack);
+
+    // 采集源真的出了新帧：换回桌面轨道，画面从这一帧接着走
+    page.decodedFrames += 1;
+    page.loop.fn();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(page.replacedWith).toBe(page.desktopTrack);
   });
 
   it('keeps sending pictures until the viewer has seen the first video frame', async () => {
