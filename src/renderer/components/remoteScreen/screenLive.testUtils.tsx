@@ -147,22 +147,7 @@ export function createScreenHarness() {
     get,
     leave,
     event: (event: RemoteScreenEvent) => act(() => emitEvent(event)),
-    /** 电脑发来一张 JPEG，并在手机上解码完 */
-    frame(seq: number) {
-      act(() =>
-        emitFrame({
-          sessionId: `s${sessions}`,
-          seq,
-          width: 1600,
-          height: 900,
-          mimeType: 'image/jpeg',
-          data: `frame${seq}`,
-        } as RemoteScreenFrame)
-      );
-      act(() => {
-        get('screen-jpeg-layer').dispatchEvent(new Event('load'));
-      });
-    },
+    frame: (frame: RemoteScreenFrame) => act(() => emitFrame(frame)),
     /** 退出控屏后重新进来 */
     async enter() {
       leave();

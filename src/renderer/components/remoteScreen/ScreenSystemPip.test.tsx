@@ -191,6 +191,22 @@ describe('system picture-in-picture', () => {
   let webkit: ReturnType<typeof installWebKit>;
   let screen: ReturnType<typeof createScreenHarness>;
   const button = () => screen.get('screen-system-pip');
+  /** 电脑发来一张 JPEG，并在手机上解码完 */
+  const jpegArrives = () => {
+    screen.frame({
+      sessionId: `s${screen.api.start.mock.calls.length}`,
+      seq: 1,
+      sourceId: 'display:1',
+      width: 1600,
+      height: 900,
+      mimeType: 'image/jpeg',
+      data: 'frame',
+      ts: 0,
+    });
+    act(() => {
+      screen.get('screen-jpeg-layer').dispatchEvent(new Event('load'));
+    });
+  };
   const wait = (ms: number) =>
     act(async () => {
       await vi.advanceTimersByTimeAsync(ms);
@@ -214,7 +230,7 @@ describe('system picture-in-picture', () => {
 
   it('opens on the first press while the desktop is still and no new JPEG arrives', async () => {
     await screen.enter();
-    screen.frame(1);
+    jpegArrives();
     await wait(8_000);
 
     webkit.press(button());
@@ -227,7 +243,7 @@ describe('system picture-in-picture', () => {
 
   it('asks the system inside the click itself, so the tap still counts', async () => {
     await screen.enter();
-    screen.frame(1);
+    jpegArrives();
     await wait(1_000);
     const request = vi.spyOn(HTMLVideoElement.prototype, 'requestPictureInPicture');
 
@@ -240,7 +256,7 @@ describe('system picture-in-picture', () => {
   it('says the picture is not ready instead of doing nothing, then works once it is', async () => {
     webkit.holdCanvas(true);
     await screen.enter();
-    screen.frame(1);
+    jpegArrives();
     await wait(1_000);
     expect(button().getAttribute('aria-busy')).toBe('true');
 
@@ -261,7 +277,7 @@ describe('system picture-in-picture', () => {
     'gives a reason when the system refuses with %s',
     async (name) => {
       await screen.enter();
-      screen.frame(1);
+      jpegArrives();
       await wait(1_000);
       webkit.refuse(name);
 
@@ -277,7 +293,7 @@ describe('system picture-in-picture', () => {
 
   it('keeps one window with a live picture through WebRTC, a new peer and back to JPEG', async () => {
     await screen.enter();
-    screen.frame(1);
+    jpegArrives();
     await wait(1_000);
     webkit.press(button());
     await wait(0);
@@ -311,7 +327,7 @@ describe('system picture-in-picture', () => {
 
   it('keeps the window when the toolbars are hidden', async () => {
     await screen.enter();
-    screen.frame(1);
+    jpegArrives();
     await wait(1_000);
     webkit.press(button());
     await wait(0);
@@ -324,7 +340,7 @@ describe('system picture-in-picture', () => {
 
   it('can be opened again after the system window is closed', async () => {
     await screen.enter();
-    screen.frame(1);
+    jpegArrives();
     await wait(1_000);
     webkit.press(button());
     await wait(0);
@@ -359,7 +375,7 @@ describe('system picture-in-picture', () => {
 
   it('closes the window when leaving remote screen', async () => {
     await screen.enter();
-    screen.frame(1);
+    jpegArrives();
     await wait(1_000);
     webkit.press(button());
     await wait(0);
@@ -381,7 +397,7 @@ describe('system picture-in-picture', () => {
         },
       };
       await screen.enter();
-      screen.frame(1);
+      jpegArrives();
       await wait(1_000);
     });
 
@@ -401,7 +417,7 @@ describe('system picture-in-picture', () => {
       expect(chatAuto).toBe(true);
 
       await screen.enter();
-      screen.frame(1);
+      jpegArrives();
       await wait(1_000);
       webkit.closeWindow();
       webkit.refuse('NotAllowedError');
