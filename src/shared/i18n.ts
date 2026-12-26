@@ -5546,6 +5546,11 @@ export const zhTranslations: Record<string, string> = {
   'The Mac has not granted EnsoCode Accessibility. Allow it there in System Settings → Privacy & Security → Accessibility, and restart EnsoCode if it still fails':
     '电脑没有给 EnsoCode「辅助功能」权限，请在电脑的「系统设置 → 隐私与安全性 → 辅助功能」里允许，仍不行就重启 EnsoCode',
   'The computer is locked. Unlock it before you continue': '电脑已锁屏，请先解锁再操作',
+  'The computer is locked. The picture returns once it is unlocked': '电脑已锁屏，解锁后自动恢复',
+  'The computer is unlocked, but the display or window you were viewing is gone. Reconnect to see the main display':
+    '电脑已解锁，但刚才看的显示器或窗口已经不在了，重新连接会显示主屏幕',
+  'The computer is unlocked, but its picture could not be restored. Please reconnect':
+    '电脑已解锁，但没能恢复画面，请重新连接',
   'The connection to the computer dropped. Check your network, then retry the last action':
     '和电脑的连接断开了，请检查网络后重试刚才的操作',
   'Another task is using the mouse and keyboard. Wait for it to finish, then retry':

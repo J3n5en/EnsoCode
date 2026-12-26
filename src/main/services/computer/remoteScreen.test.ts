@@ -10,7 +10,7 @@ import {
   type SourceRect,
 } from '@shared/computer/remoteScreen';
 import type { ComputerCapabilities } from '@shared/computer/types';
-import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DesktopBackend, TargetApp } from './backend';
 import { LeaseTable } from './leaseTable';
 import type {
@@ -764,32 +764,11 @@ describe('RemoteScreenController', () => {
       expect(await h.send()).toMatchObject({ ok: false, code: 'sensitive-target' });
     });
 
-    it('does not block input on a locked computer, and says so only when input fails', async () => {
-      const h = await failing({});
-      h.controller.onScreenLockChanged(true);
-      expect(await h.send()).toMatchObject({ ok: false, code: 'screen-locked' });
-      vi.mocked(h.backend.click).mockResolvedValue(undefined);
-      expect(await h.send()).toEqual({ ok: true });
-    });
-
     it('says the switch is off', async () => {
       const h = await failing({});
       h.setEnabled(false);
       expect(await h.send()).toMatchObject({ ok: false, code: 'disabled' });
     });
-  });
-
-  it('tells the phone about locking, including a computer locked before it connected', async () => {
-    const h = makeHarness();
-    h.controller.onScreenLockChanged(true);
-    const started = await h.controller.start(1, DEFAULT_START, h.sink);
-    if (!started.ok) throw new Error(started.error);
-    h.controller.onScreenLockChanged(false);
-    const { sessionId } = started;
-    expect(h.events.filter((event) => event.kind === 'screen-lock')).toEqual([
-      { kind: 'screen-lock', sessionId, locked: true },
-      { kind: 'screen-lock', sessionId, locked: false },
-    ]);
   });
 
   it('asks for Screen Recording on a Mac, and calls other systems unsupported', async () => {
@@ -2158,5 +2137,303 @@ describe('RemoteScreenController virtual display', () => {
     expect(step.shouldWait()).toBe(true);
     vd.finishTeardown();
     await vi.waitFor(() => expect(step.shouldWait()).toBe(false));
+  });
+});
+
+describe('when the computer is locked during remote control', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  const HOUR = 3_600_000;
+  const later = (ms: number) => vi.advanceTimersByTimeAsync(ms);
+
+  async function connected(overrides: Partial<RemoteScreenControllerDeps> = {}) {
+    let awake = false;
+    const h = makeHarness({ keepDisplayAwake: (on) => (awake = on), ...overrides });
+    const start = async (viewerId = 1, opts: Partial<typeof DEFAULT_START> = {}) => {
+      const pending = h.controller.start(viewerId, { ...DEFAULT_START, ...opts }, h.sink);
+      await later(2_000);
+      const res = await pending;
+      if (!res.ok) throw new Error(res.error);
+      return res.sessionId;
+    };
+    return {
+      ...h,
+      start,
+      isAwake: () => awake,
+      captures: () => vi.mocked(h.driver.start).mock.calls.map(([params]) => params),
+      captureEnds: (sessionId: string, reason = 'source-ended') =>
+        h.getDriverCallbacks()?.onSignal({ kind: 'stream-ended', sessionId, reason }),
+      /** 手机眼下看到的状态 */
+      phoneSees: () => {
+        const last = h.events
+          .filter((e) => e.kind === 'screen-lock' || e.kind === 'stopped' || e.kind === 'started')
+          .at(-1);
+        if (last?.kind === 'screen-lock') return last.locked ? 'locked' : 'live';
+        return last?.kind === 'started' ? 'live' : last;
+      },
+    };
+  }
+
+  it.each(['the lock notice', 'the end of capture'])(
+    'keeps the session when %s comes first, and picks the picture up after unlock',
+    async (first) => {
+      const h = await connected();
+      const sessionId = await h.start(1, { sourceId: 'display:2' });
+      if (first === 'the lock notice') {
+        h.controller.onScreenLockChanged(true);
+        h.captureEnds(sessionId);
+      } else {
+        h.captureEnds(sessionId);
+        await later(300);
+        h.controller.onScreenLockChanged(true);
+      }
+      await later(HOUR);
+      expect(h.phoneSees()).toBe('locked');
+      expect(h.controller.getActiveSessionId()).toBe(sessionId);
+      expect(h.captures()).toHaveLength(1);
+
+      h.controller.onScreenLockChanged(false);
+      await later(0);
+      expect(h.captures()).toHaveLength(2);
+      expect(h.captures()[1]).toEqual(h.captures()[0]);
+      expect(h.phoneSees()).toBe('live');
+      await later(HOUR);
+      expect(h.captures()).toHaveLength(2);
+    }
+  );
+
+  it('reopens with the source and quality chosen while it was locked', async () => {
+    const h = await connected();
+    const sessionId = await h.start(1);
+    h.controller.onScreenLockChanged(true);
+    const picked = { maxWidth: 640, maxHeight: 480, fps: 24, quality: 90 };
+    const relayLimit = REMOTE_SCREEN_RELAY_LIMIT;
+    expect(await h.controller.switchSource(1, sessionId, 'window:101')).toMatchObject({ ok: true });
+    expect(await h.controller.updateOptions(1, sessionId, { ...picked, relayLimit })).toMatchObject(
+      { ok: true }
+    );
+    expect(h.driver.switchSource).not.toHaveBeenCalled();
+    h.controller.onScreenLockChanged(false);
+    await later(0);
+    expect(h.captures()[1]).toEqual({
+      sessionId,
+      mediaSourceId: 'window:101:0',
+      ...picked,
+      relayLimit,
+    });
+  });
+
+  it('tries again when the first captures after unlock are refused', async () => {
+    const h = await connected();
+    await h.start();
+    h.controller.onScreenLockChanged(true);
+    vi.mocked(h.driver.start).mockRejectedValueOnce(new Error('NotReadableError'));
+    vi.mocked(h.driver.start).mockRejectedValueOnce(new Error('NotReadableError'));
+    h.controller.onScreenLockChanged(false);
+    await later(0);
+    expect(h.phoneSees()).toBe('locked');
+    await later(20_000);
+    expect(h.phoneSees()).toBe('live');
+    expect(h.captures()).toHaveLength(4);
+  });
+
+  it('gives up after a few tries and says why', async () => {
+    const h = await connected();
+    await h.start();
+    h.controller.onScreenLockChanged(true);
+    vi.mocked(h.driver.start).mockRejectedValue(new Error('/Users/someone/secret'));
+    h.controller.onScreenLockChanged(false);
+    await later(HOUR);
+    expect(h.phoneSees()).toMatchObject({ reason: 'resume-failed', detail: 'error' });
+    expect(h.captures().length).toBeLessThanOrEqual(6);
+    expect(h.isAwake()).toBe(false);
+  });
+
+  it('names a window that was closed or a permission that was taken away meanwhile', async () => {
+    const h = await connected();
+    await h.start(1, { sourceId: 'window:101' });
+    h.controller.onScreenLockChanged(true);
+    vi.mocked(h.backend.windows).mockResolvedValue([]);
+    h.controller.onScreenLockChanged(false);
+    await later(HOUR);
+    expect(h.phoneSees()).toMatchObject({ reason: 'resume-failed', detail: 'source-not-found' });
+
+    await h.start();
+    h.controller.onScreenLockChanged(true);
+    const caps = await h.backend.capabilities();
+    vi.mocked(h.backend.capabilities).mockResolvedValue({
+      ...caps,
+      capture: false,
+      capturePermission: 'denied',
+    });
+    h.setPermissionGranted(false);
+    h.controller.onScreenLockChanged(false);
+    await later(HOUR);
+    expect(h.phoneSees()).toMatchObject({ reason: 'resume-failed', detail: 'permission-denied' });
+  });
+
+  it('stops trying when it is locked again before the picture is back', async () => {
+    const h = await connected();
+    await h.start();
+    h.controller.onScreenLockChanged(true);
+    vi.mocked(h.driver.start).mockRejectedValueOnce(new Error('denied'));
+    h.controller.onScreenLockChanged(false);
+    await later(0);
+    h.controller.onScreenLockChanged(true);
+    await later(HOUR);
+    expect(h.captures()).toHaveLength(2);
+    expect(h.phoneSees()).toBe('locked');
+    h.controller.onScreenLockChanged(false);
+    await later(0);
+    expect(h.phoneSees()).toBe('live');
+  });
+
+  it('lets a phone in while locked without asking for a capture, then starts after unlock', async () => {
+    const resolveMediaSourceId = vi.fn(async () => 'screen:1:0');
+    const h = await connected({ resolveMediaSourceId });
+    h.controller.onScreenLockChanged(true);
+    await h.start();
+    expect(h.phoneSees()).toBe('locked');
+    // 断线重连：旧观看端走了，新的一条连上来
+    h.controller.disconnectViewer(1, true);
+    await h.start(2, { sourceId: 'display:2' });
+    expect(h.phoneSees()).toBe('locked');
+    await later(HOUR);
+    expect(h.captures()).toHaveLength(0);
+    expect(resolveMediaSourceId).not.toHaveBeenCalled();
+
+    h.controller.onScreenLockChanged(false);
+    await later(0);
+    expect(h.phoneSees()).toBe('live');
+    expect(h.captures()).toHaveLength(1);
+  });
+
+  it('treats a start refused by the lock as locked, whichever is noticed first', async () => {
+    const h = await connected();
+    vi.mocked(h.driver.start).mockRejectedValueOnce(new Error('denied'));
+    const pending = h.controller.start(1, DEFAULT_START, h.sink);
+    await later(300);
+    h.controller.onScreenLockChanged(true);
+    await later(2_000);
+    expect(await pending).toMatchObject({ ok: true });
+    expect(h.phoneSees()).toBe('locked');
+    h.controller.onScreenLockChanged(false);
+    await later(0);
+    expect(h.phoneSees()).toBe('live');
+  });
+
+  it.each(['the user disconnects', 'the desktop disconnects it', 'control is switched off'])(
+    'does not come back after unlock once %s',
+    async (how) => {
+      const h = await connected();
+      const sessionId = await h.start();
+      h.controller.onScreenLockChanged(true);
+      if (how === 'the user disconnects') h.controller.stop(1, sessionId);
+      else if (how === 'the desktop disconnects it') h.clickBannerDisconnect();
+      else h.controller.onEnabledChanged(false);
+      h.controller.onScreenLockChanged(false);
+      await later(HOUR);
+      expect(h.captures()).toHaveLength(1);
+      expect(h.controller.getActiveSessionId()).toBeNull();
+    }
+  );
+
+  it.each(['source-ended', 'track-ended', 'crashed'])(
+    'still reports a real capture failure (%s) as an error',
+    async (reason) => {
+      const h = await connected();
+      const sessionId = await h.start();
+      h.captureEnds(sessionId, reason);
+      await later(2_000);
+      expect(h.phoneSees()).toMatchObject({ reason: 'error', detail: reason });
+      h.controller.onScreenLockChanged(true);
+      h.controller.onScreenLockChanged(false);
+      await later(HOUR);
+      expect(h.captures()).toHaveLength(1);
+    }
+  );
+
+  it('sends no input while locked, and never replays it after unlock', async () => {
+    const h = await connected();
+    const sessionId = await h.start();
+    let finishFirst = () => {};
+    vi.mocked(h.backend.typeText).mockImplementationOnce(
+      () => new Promise<void>((resolve) => (finishFirst = resolve))
+    );
+    const type = (text: string) => h.controller.input(1, sessionId, { kind: 'text', text });
+    const first = type('a');
+    const queued = type('b');
+    await later(0);
+    h.controller.onScreenLockChanged(true);
+    expect(await Promise.race([type('c'), later(1).then(() => 'waiting')])).toBe('waiting');
+    h.controller.onScreenLockChanged(false);
+    await later(0);
+    finishFirst();
+    await first;
+    expect(await queued).toMatchObject({ ok: false, code: 'screen-locked' });
+    await later(HOUR);
+    expect(vi.mocked(h.backend.typeText).mock.calls.map(([, text]) => text)).toEqual(['a']);
+    expect(await type('d')).toEqual({ ok: true });
+  });
+
+  it('presses no keys to undo a fitted window when the session ends while locked', async () => {
+    const h = await connected();
+    const sessionId = await h.start(1, { sourceId: 'window:101' });
+    const fit = { sourceId: 'window:101', aspectWidth: 9, aspectHeight: 16, zoomSteps: 1 };
+    expect(await h.controller.fitWindow(1, sessionId, fit)).toMatchObject({ zoomSteps: 1 });
+    const pressed = vi.mocked(h.backend.keyChord).mock.calls.length;
+    expect(pressed).toBe(1);
+    h.controller.onScreenLockChanged(true);
+    h.controller.stop(1, sessionId);
+    await later(HOUR);
+    expect(h.backend.keyChord).toHaveBeenCalledTimes(pressed);
+  });
+
+  it('keeps the display awake only for as long as a session lasts', async () => {
+    const h = await connected({ idleTimeoutMs: 300_000 });
+    expect(h.isAwake()).toBe(false);
+    const sessionId = await h.start();
+    expect(h.isAwake()).toBe(true);
+    h.controller.stop(1, sessionId);
+    expect(h.isAwake()).toBe(false);
+
+    await h.start();
+    h.controller.disconnectViewer(1, true);
+    expect(h.isAwake()).toBe(false);
+
+    await h.start();
+    h.controller.onScreenLockChanged(true);
+    expect(h.isAwake()).toBe(true);
+    await later(300_000);
+    expect(h.isAwake()).toBe(false);
+    h.controller.onScreenLockChanged(false);
+
+    await h.start();
+    h.controller.dispose();
+    expect(h.isAwake()).toBe(false);
+
+    vi.mocked(h.driver.start).mockRejectedValueOnce(new Error('no'));
+    await expect(h.start()).rejects.toThrow('no');
+    expect(h.isAwake()).toBe(false);
+  });
+
+  it('logs why a session paused or ended, without the raw error', async () => {
+    const h = await connected();
+    await h.start();
+    h.controller.onScreenLockChanged(true);
+    vi.mocked(h.driver.start).mockRejectedValue(new Error('/Users/someone/secret'));
+    h.controller.onScreenLockChanged(false);
+    await later(HOUR);
+    const log = vi.mocked(console.log).mock.calls.flat().join('\n');
+    expect(log).toContain('paused');
+    expect(log).toContain('resume-failed');
+    expect(log).not.toContain('secret');
   });
 });

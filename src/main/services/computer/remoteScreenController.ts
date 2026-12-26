@@ -17,6 +17,7 @@ import {
   type RemoteScreenInputErrorCode,
   type RemoteScreenInputResult,
   type RemoteScreenRestoreResult,
+  type RemoteScreenResumeFailure,
   type RemoteScreenSignalToHost,
   type RemoteScreenSimpleResult,
   type RemoteScreenSource,
@@ -68,8 +69,15 @@ import { placeWindow } from './windowMover';
 const SOURCE_RECT_CACHE_MS = 500;
 const MENU_BAR_HEIGHT = 28;
 const TYPING_PAUSE_MS = 400;
+const SCREEN_LOCKED_ERROR = 'The computer is locked.';
 const FOREGROUND_LEASE_LABEL = 'remote screen control';
 const BANNER_PASSTHROUGH_RELEASE_MS = 50;
+/** 锁屏时 Chromium 会掐断采集，而锁屏通知可能比「采集结束」晚到，等这么久再认定是真出错 */
+const LOCK_NOTICE_GRACE_MS = 1_000;
+/** 解锁后每次重开采集前各等多久：Chromium 可能稍晚才知道已解锁，屏幕唤醒也要时间 */
+const RESUME_WAITS_MS = [0, 500, 1_500, 3_000, 5_000] as const;
+/** 可能由锁屏造成的结束原因；采集页崩溃等其它原因与锁屏无关 */
+const TRACK_ENDED_REASONS: ReadonlySet<string> = new Set(['source-ended', 'track-ended']);
 
 export interface RemoteScreenSink {
   sendFrame(frame: RemoteScreenFrame): void;
@@ -96,6 +104,8 @@ export interface RemoteScreenControllerDeps {
   windowFitLedgerPath: () => string;
   /** 屏幕除去菜单栏和程序坞的部分；查不到时返回 null */
   displayWorkArea: (displayId: string) => SourceRect | null;
+  /** 控屏期间不让显示器自动熄灭；用户手动锁屏不受影响 */
+  keepDisplayAwake?: (on: boolean) => void;
   listInstalledApps?: () => Promise<RemoteScreenAppEntry[]>;
   closeDesktopWindow?: (
     appName: string,
@@ -109,6 +119,20 @@ function belowMenuBar({ x, y, width, height }: SourceRect): SourceRect {
   return { x, y: y + MENU_BAR_HEIGHT, width, height: height - MENU_BAR_HEIGHT };
 }
 
+/**
+ * ended：采集断了，还不知道是不是锁屏；locked：没有采集，等解锁；resuming：解锁后正在重开。
+ * 每次变化都换新对象，异步流程拿旧对象比一下就知道自己是否过时。
+ */
+interface CaptureState {
+  readonly kind: 'opening' | 'running' | 'ended' | 'locked' | 'resuming';
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms).unref?.();
+  });
+}
+
 interface ActiveSession {
   sessionId: string;
   viewerId: number;
@@ -120,6 +144,7 @@ interface ActiveSession {
   opts: NormalizedStartOptions;
   sink: RemoteScreenSink;
   mode: 'jpeg' | 'webrtc';
+  capture: CaptureState;
   video?: VideoAttempt;
   /** 这次尝试里还在等系统解析的候选 */
   mdnsPending: Set<Promise<void>>;
@@ -302,10 +327,10 @@ export class RemoteScreenController {
       };
     }
 
-    const mediaSourceId = await this.deps.resolveMediaSourceId(source);
+    const mediaSourceId = this.screenLocked ? null : await this.deps.resolveMediaSourceId(source);
     const leftAfterSource = live();
     if (leftAfterSource) return leftAfterSource;
-    if (!mediaSourceId) {
+    if (!mediaSourceId && !this.screenLocked) {
       return {
         ok: false,
         code: 'source-not-found',
@@ -349,6 +374,7 @@ export class RemoteScreenController {
       opts,
       sink,
       mode: 'jpeg',
+      capture: { kind: mediaSourceId && !this.screenLocked ? 'opening' : 'locked' },
       mdnsPending: new Set(),
       inputTail: Promise.resolve(),
       captureTail: Promise.resolve(),
@@ -356,6 +382,7 @@ export class RemoteScreenController {
     };
     this.active = session;
     this.resetIdleTimer(session);
+    this.deps.keepDisplayAwake?.(true);
 
     try {
       await this.deps.banner.show(
@@ -379,16 +406,11 @@ export class RemoteScreenController {
           }
         );
       }
-      const driver = this.ensureDriver();
-      await driver.start({
-        sessionId,
-        mediaSourceId,
-        maxWidth: opts.maxWidth,
-        maxHeight: opts.maxHeight,
-        fps: opts.fps,
-        quality: opts.quality,
-        ...(opts.relayLimit ? { relayLimit: opts.relayLimit } : {}),
-      });
+      if (mediaSourceId && session.capture.kind === 'opening') {
+        const opened = this.openCapture(session, mediaSourceId);
+        session.captureTail = opened.catch(() => undefined);
+        await opened;
+      }
     } catch (error) {
       if (this.active === session) {
         this.teardownActive('error', error instanceof Error ? error.message : String(error), false);
@@ -421,7 +443,11 @@ export class RemoteScreenController {
       height: scaled.height,
       mode: 'jpeg',
     });
-    if (this.screenLocked) sink.sendEvent({ kind: 'screen-lock', sessionId, locked: true });
+    if (this.isCapturePaused(session)) {
+      sink.sendEvent({ kind: 'screen-lock', sessionId, locked: true });
+      // 开流途中就解锁了，那次解锁通知没有会话可恢复
+      if (session.capture.kind === 'locked' && !this.screenLocked) this.resumeCapture(session);
+    }
 
     return {
       ok: true,
@@ -430,6 +456,103 @@ export class RemoteScreenController {
       width: scaled.width,
       height: scaled.height,
     };
+  }
+
+  private isCapturePaused(session: ActiveSession): boolean {
+    return session.capture.kind === 'locked' || session.capture.kind === 'resuming';
+  }
+
+  private startDriver(session: ActiveSession, mediaSourceId: string): Promise<void> {
+    const { maxWidth, maxHeight, fps, quality, relayLimit } = session.opts;
+    return this.ensureDriver().start({
+      sessionId: session.sessionId,
+      mediaSourceId,
+      maxWidth,
+      maxHeight,
+      fps,
+      quality,
+      ...(relayLimit ? { relayLimit } : {}),
+    });
+  }
+
+  /** 首次开采集。途中锁屏不算失败，会话停在「已锁屏」等解锁 */
+  private async openCapture(session: ActiveSession, mediaSourceId: string): Promise<void> {
+    const opening = session.capture;
+    try {
+      await this.startDriver(session, mediaSourceId);
+    } catch (error) {
+      if (session.capture === opening) await delay(LOCK_NOTICE_GRACE_MS);
+      if (session.capture === opening) throw error;
+      return;
+    }
+    if (session.capture === opening) session.capture = { kind: 'running' };
+    else this.dropLateCapture(session);
+  }
+
+  /** 开成功时会话已经又锁屏或结束了：别让屏幕继续被采集 */
+  private dropLateCapture(session: ActiveSession): void {
+    if (!this.active || (this.active === session && session.capture.kind === 'locked')) {
+      this.driver?.stop();
+    }
+  }
+
+  private pauseCapture(session: ActiveSession): void {
+    if (session.capture.kind === 'locked') return;
+    session.capture = { kind: 'locked' };
+    session.video?.stopped('screen-locked');
+    this.driver?.stop();
+    session.mode = 'jpeg';
+    session.sink.sendEvent({ kind: 'screen-lock', sessionId: session.sessionId, locked: true });
+    console.log('[remote-screen] paused: screen locked');
+  }
+
+  /** 解锁后按会话当前的画面源和画质重开；试满次数仍不行才结束会话 */
+  private resumeCapture(session: ActiveSession): void {
+    const resuming: CaptureState = { kind: 'resuming' };
+    session.capture = resuming;
+    const current = () => this.active === session && session.capture === resuming;
+    const run = async (): Promise<void> => {
+      let failure: RemoteScreenResumeFailure = 'error';
+      for (const wait of RESUME_WAITS_MS) {
+        if (wait > 0) await delay(wait);
+        if (!current()) return;
+        const result = await this.reopenCapture(session, current).catch(() => 'error' as const);
+        if (!current()) {
+          if (result === 'opened') this.dropLateCapture(session);
+          return;
+        }
+        if (result === 'opened') {
+          session.capture = { kind: 'running' };
+          this.resetIdleTimer(session);
+          session.sink.sendEvent({
+            kind: 'screen-lock',
+            sessionId: session.sessionId,
+            locked: false,
+          });
+          console.log('[remote-screen] resumed: screen unlocked');
+          return;
+        }
+        failure = result;
+      }
+      this.teardownActive('resume-failed', failure);
+    };
+    session.captureTail = session.captureTail.then(run);
+  }
+
+  private async reopenCapture(
+    session: ActiveSession,
+    current: () => boolean
+  ): Promise<'opened' | RemoteScreenResumeFailure> {
+    const list = await this.listSources();
+    if (!list.permissionGranted) return 'permission-denied';
+    const source = [...list.displays, ...list.windows].find(
+      (item) => item.id === session.source.id
+    );
+    const mediaSourceId = source ? await this.deps.resolveMediaSourceId(source) : null;
+    if (!mediaSourceId) return 'source-not-found';
+    if (!current()) return 'error';
+    await this.startDriver(session, mediaSourceId);
+    return 'opened';
   }
 
   /** 排到前一个采集改动之后再跑；会话与开关在真正执行时才检查 */
@@ -474,21 +597,24 @@ export class RemoteScreenController {
     if (!source) {
       return { ok: false, error: `Screen source '${sourceId}' not found.` };
     }
-    const mediaSourceId = await this.deps.resolveMediaSourceId(source);
-    if (!mediaSourceId) {
-      return { ok: false, error: `Unable to resolve capture stream for '${source.id}'.` };
-    }
-    try {
-      await this.ensureDriver().switchSource(
-        mediaSourceId,
-        session.opts.maxWidth,
-        session.opts.maxHeight
-      );
-    } catch (error) {
-      return {
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      };
+    // 锁屏时只记下选了哪个，解锁后按它重开
+    if (session.capture.kind !== 'locked') {
+      const mediaSourceId = await this.deps.resolveMediaSourceId(source);
+      if (!mediaSourceId) {
+        return { ok: false, error: `Unable to resolve capture stream for '${source.id}'.` };
+      }
+      try {
+        await this.ensureDriver().switchSource(
+          mediaSourceId,
+          session.opts.maxWidth,
+          session.opts.maxHeight
+        );
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
+      }
     }
     if (this.active !== session) {
       return { ok: false, error: 'Session closed during source switch.' };
@@ -539,7 +665,7 @@ export class RemoteScreenController {
     opts: RemoteScreenStreamOptions
   ): Promise<RemoteScreenUpdateOptionsResult> {
     try {
-      await this.ensureDriver().updateOptions(opts);
+      if (session.capture.kind !== 'locked') await this.ensureDriver().updateOptions(opts);
     } catch (error) {
       return {
         ok: false,
@@ -555,6 +681,7 @@ export class RemoteScreenController {
       maxHeight: opts.maxHeight,
       fps: opts.fps,
       quality: opts.quality,
+      relayLimit: opts.relayLimit,
     };
     this.resetIdleTimer(session);
     const scaled = fitAspectSize(
@@ -630,6 +757,7 @@ export class RemoteScreenController {
 
   /** 前台按键只会送给最前面的 app，不看 target：窗口没真正到前面就不能发 */
   private async sendZoomChord(target: WindowFitTargetIdentity, keys: string[]): Promise<void> {
+    if (this.screenLocked) throw new Error(SCREEN_LOCKED_ERROR);
     const backend = this.deps.getBackend();
     const isFront = async () =>
       (await backend.windows()).find((item) => item.id === target.windowId)?.focused === true;
@@ -721,6 +849,8 @@ export class RemoteScreenController {
     opts: NormalizedFitWindowOptions
   ): Promise<RemoteScreenFitWindowResult> {
     this.resetIdleTimer(session);
+    // 改窗口字号要发按键
+    if (session.capture.kind === 'locked') return { ok: false, error: SCREEN_LOCKED_ERROR };
 
     if (
       opts.sourceId.startsWith('display:') ||
@@ -814,6 +944,7 @@ export class RemoteScreenController {
 
   private async applyRestore(session: ActiveSession): Promise<RemoteScreenRestoreResult> {
     this.resetIdleTimer(session);
+    if (session.capture.kind === 'locked') return { ok: false, error: SCREEN_LOCKED_ERROR };
 
     const summary = await this.getWindowFitManager().restoreAll();
     if (this.active === session && session.source.kind === 'window') {
@@ -985,6 +1116,8 @@ export class RemoteScreenController {
       return { ok: false, error: 'Remote screen control is disabled.' };
     }
     this.resetIdleTimer(session);
+    // 没有采集就没有视频：手机得知锁屏之前发出的都作废，恢复后它会重新要
+    if (this.isCapturePaused(session)) return { ok: true };
     const driver = this.ensureDriver();
     try {
       switch (signal.kind) {
@@ -1070,9 +1203,18 @@ export class RemoteScreenController {
     this.resetIdleTimer(session);
 
     let outcome: RemoteScreenInputResult = { ok: true };
+    const { capture } = session;
     const run = session.inputTail.then(async () => {
       if (this.active !== session) {
         outcome = { ok: false, error: 'Session closed.' };
+        return;
+      }
+      // 排队期间锁过屏的也作废，不能留到解锁后补发
+      if (session.capture !== capture || capture.kind !== 'running') {
+        outcome =
+          session.capture.kind === 'ended'
+            ? { ok: false, error: 'Screen capture has ended.' }
+            : { ok: false, code: 'screen-locked', error: SCREEN_LOCKED_ERROR };
         return;
       }
       if (!this.deps.isEnabled()) {
@@ -1437,11 +1579,13 @@ export class RemoteScreenController {
     }
   }
 
-  /** 锁屏只告诉手机，不拦输入：用户可能正要远程解锁 */
+  /** 手机上的锁屏提示留到画面真的恢复为止，不在解锁那一刻撤 */
   onScreenLockChanged(locked: boolean): void {
     this.screenLocked = locked;
     const session = this.active;
-    session?.sink.sendEvent({ kind: 'screen-lock', sessionId: session.sessionId, locked });
+    if (!session) return;
+    if (locked) this.pauseCapture(session);
+    else if (session.capture.kind === 'locked') this.resumeCapture(session);
   }
 
   getActiveSessionId(): string | null {
@@ -1478,6 +1622,10 @@ export class RemoteScreenController {
     const session = this.active;
     if (!session) return;
     this.active = null;
+    // 错误原文可能带路径或窗口标题，只记固定格式的原因码
+    const code = detail && /^[a-z][a-z-]*$/.test(detail) ? ` (${detail})` : '';
+    console.log(`[remote-screen] ended: ${reason}${code}, screenLocked=${this.screenLocked}`);
+    this.deps.keepDisplayAwake?.(false);
     session.video?.stopped(reason);
     if (session.idleTimer) {
       clearTimeout(session.idleTimer);
@@ -1688,6 +1836,7 @@ export class RemoteScreenController {
   private handleDriverFrame(frame: CaptureFramePayload): void {
     const session = this.active;
     if (!session || session.sessionId !== frame.sessionId) return;
+    if (session.capture.kind === 'locked') return;
     session.sink.sendFrame({
       sessionId: frame.sessionId,
       seq: frame.seq,
@@ -1700,9 +1849,25 @@ export class RemoteScreenController {
     });
   }
 
+  private handleStreamEnded(session: ActiveSession, reason: string): void {
+    if (session.capture.kind === 'locked' || session.capture.kind === 'ended') return;
+    if (!TRACK_ENDED_REASONS.has(reason)) {
+      this.teardownActive('error', reason);
+      return;
+    }
+    const ended: CaptureState = { kind: 'ended' };
+    session.capture = ended;
+    void delay(LOCK_NOTICE_GRACE_MS).then(() => {
+      if (this.active === session && session.capture === ended) {
+        this.teardownActive('error', reason);
+      }
+    });
+  }
+
   private handleDriverSignal(signal: CaptureSignalPayload): void {
     const session = this.active;
     if (!session || session.sessionId !== signal.sessionId) return;
+    if (this.isCapturePaused(session) && signal.kind.startsWith('webrtc-')) return;
     const video =
       'attempt' in signal && signal.attempt === session.video?.number ? session.video : undefined;
     switch (signal.kind) {
@@ -1744,7 +1909,7 @@ export class RemoteScreenController {
         });
         return;
       case 'stream-ended':
-        this.teardownActive('error', signal.reason);
+        this.handleStreamEnded(session, signal.reason);
         return;
       case 'pulse':
         session.sink.sendEvent({
