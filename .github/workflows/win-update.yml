@@ -1,0 +1,102 @@
+name: Windows Update
+
+on:
+  push:
+    branches: [feat/windows-update-speed]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: win-update-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - run: pnpm build
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+      - uses: actions/upload-artifact@v6
+        with:
+          name: win-update-app
+          path: out/
+          retention-days: 1
+
+  # 两个安装包装的是同一份 win-unpacked，差别只在 NSIS 脚本与模板补丁
+  installers:
+    needs: app
+    runs-on: windows-2022
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ''
+      BASE_REF: origin/main
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v7
+        with:
+          name: win-update-app
+          path: out/
+      - uses: ./.github/actions/setup
+      - name: Pack the app once
+        shell: bash
+        run: |
+          rustup toolchain install 1.101.0 --profile minimal
+          RUSTUP_TOOLCHAIN=1.101.0 node scripts/build-win-lock-service.mjs
+          npx electron-builder --win dir --x64 --publish never
+      - name: Build the installer from this branch
+        shell: bash
+        run: npx electron-builder --win nsis --x64 --prepackaged dist/win-unpacked --publish never -c.extraMetadata.version=99.0.2 -c.directories.output=dist-after
+      - name: Build the installer from the base branch
+        shell: bash
+        run: |
+          git worktree add --detach ../base "$BASE_REF"
+          cd ../base
+          pnpm install --frozen-lockfile --ignore-scripts
+          npx electron-builder --win nsis --x64 --prepackaged "$GITHUB_WORKSPACE/dist/win-unpacked" --publish never -c.extraMetadata.version=99.0.1 -c.directories.output="$GITHUB_WORKSPACE/dist-before"
+      - uses: actions/upload-artifact@v6
+        with:
+          name: win-update-installers
+          path: |
+            dist-before/EnsoCode-Setup-*.exe
+            dist-after/EnsoCode-Setup-*.exe
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  bench:
+    needs: installers
+    runs-on: windows-2022
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        defender: ['off', 'on']
+    steps:
+      - uses: actions/checkout@v5
+      - uses: ./.github/actions/setup
+      - uses: actions/download-artifact@v7
+        with:
+          name: win-update-installers
+          path: installers
+      - name: Set Defender real-time protection ${{ matrix.defender }}
+        shell: pwsh
+        run: ./scripts/win-update/environment.ps1 -Defender ${{ matrix.defender }}
+      - name: Measure
+        shell: bash
+        run: |
+          node scripts/win-update/bench.mjs --rounds 5 --title "Defender 实时扫描 ${{ matrix.defender }}" --out bench-${{ matrix.defender }}.json \
+            before=installers/dist-before/EnsoCode-Setup-99.0.1.exe after=installers/dist-after/EnsoCode-Setup-99.0.2.exe
+          cat bench-${{ matrix.defender }}.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: win-update-bench-${{ matrix.defender }}
+          path: bench-*
+          retention-days: 30
