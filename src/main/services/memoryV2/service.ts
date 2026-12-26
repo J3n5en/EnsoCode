@@ -1245,12 +1245,8 @@ export class MemoryV2Service {
     limit = 20,
     opts?: { sessionId?: string; diffIds?: readonly string[] }
   ): MemoryV2DiffRecordWithProvenance[] {
-    if (opts?.sessionId || (opts?.diffIds && opts.diffIds.length > 0)) {
-      return this.getStore().listDiffsForSession(opts.sessionId ?? '', {
-        limit,
-        diffIds: opts.diffIds,
-      });
-    }
+    if (opts?.diffIds?.length) return this.getStore().listDiffsByIds(opts.diffIds);
+    if (opts?.sessionId) return this.getStore().listDiffsForSession(opts.sessionId, { limit });
     return this.getStore().listDiffs(limit);
   }
 

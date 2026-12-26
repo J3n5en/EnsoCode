@@ -10,6 +10,7 @@ import { parseMaskReport } from '@shared/privacyMask/report';
 import { parseRtkToolStats } from '@shared/rtk';
 import {
   isBackgroundTaskId,
+  isStringArray,
   type ProjectedCodemodeCall,
   type ProjectedMessage,
   type ProjectedPart,
@@ -327,6 +328,8 @@ export function projectMessage(value: unknown): ProjectedMessage | null {
   if (value.role === 'toolResult' && value.toolName === 'codemode' && isRecord(value.details)) {
     const calls = projectCodemodeCalls(value.details.calls);
     if (calls) projected.codemodeCalls = calls;
+    if (isStringArray(value.details.memoryDiffIds))
+      projected.memoryDiffIds = value.details.memoryDiffIds;
   }
   if (value.role === 'toolResult' && value.toolName === 'subagent' && isRecord(value.details)) {
     const details = value.details as { modelId?: unknown; outputTokens?: unknown; steps?: unknown };

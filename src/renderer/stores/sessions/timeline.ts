@@ -3,6 +3,7 @@ import type { ExitKind } from '@shared/exitInterrupt';
 import type { PluginArtifactInfo } from '@shared/extensionPlugins/protocol';
 import { liveActivityFoldDelayMs } from '@shared/liveActivityFoldDelay';
 import { IMAGE_EXTENSIONS, mediaExtension } from '@shared/localImage';
+import { memoryWriteDiffId } from '@shared/memory/trust';
 import { type MaskReport, mergeMaskReports } from '@shared/privacyMask/report';
 import { firstProgram, isReadOnlyCommand } from '@shared/readOnlyCommand';
 import {
@@ -196,6 +197,8 @@ export type TimelineItem =
       children: TimelineItem[];
     }
   | { kind: 'error'; key: string; text: string }
+  /** 一轮末尾的记忆卡片：本轮成功写入的变更 id，没写的轮次没有这一行 */
+  | { kind: 'memory-receipt'; key: string; diffIds: string[] }
   /** pi 的 compaction 摘要：之前的历史已被压缩出 LLM 上下文，渲染为分隔行 */
   | {
       kind: 'compaction';
@@ -1005,6 +1008,24 @@ function nestedPendingCount(
   ).length;
 }
 
+/** 一条工具结果里成功写入记忆的变更 id；脚本里嵌套写的由 worker 随结果带出 */
+function writtenMemoryDiffIds(message: ProjectedMessage): string[] {
+  if (message.memoryDiffIds) return message.memoryDiffIds;
+  if (message.toolName !== 'memory_write' || message.isError) return [];
+  const diffId = memoryWriteDiffId(partText(message));
+  return diffId ? [diffId] : [];
+}
+
+/** 运行中，末条权威消息是否已经收口本轮：刚发出的新消息还没落地时，上一轮不能退回「进行中」 */
+function isTurnClosedBy(message: TimelineMessage | undefined): boolean {
+  return (
+    message?.role === 'assistant' &&
+    !isUnsettledAssistant(message) &&
+    message.stopReason !== 'toolUse' &&
+    message.stopReason !== 'error'
+  );
+}
+
 function buildMessageTimeline(
   messages: TimelineMessage[],
   running: boolean,
@@ -1098,9 +1119,22 @@ function buildMessageTimeline(
   let turnUserTimestamp: number | undefined;
   let turnHadAskUser = false;
   let currentTurnUserItem: Extract<TimelineItem, { kind: 'user' }> | undefined;
+  const turnMemoryDiffIds = new Set<string>();
+  let turnEndIndex = -1;
+  const closeTurnMemory = () => {
+    if (turnMemoryDiffIds.size === 0) return;
+    items.push({
+      kind: 'memory-receipt',
+      key: `${turnEndIndex}-memory`,
+      diffIds: [...turnMemoryDiffIds],
+    });
+    turnMemoryDiffIds.clear();
+  };
   messages.forEach((message, messageIndex) => {
     const isLastMessage = messageIndex === lastMessageIndex;
     const absIndex = historyBaseIndex + messageIndex;
+    if (isTurnInput(message)) closeTurnMemory();
+    else if (message.role === 'assistant' || message.role === 'toolResult') turnEndIndex = absIndex;
     // 本地气泡不是 worker 的新轮次，不能截断前一轮的计时、流式和工具状态。
     if (message.role === 'user' && message.optimistic) {
       items.push({
@@ -1191,6 +1225,7 @@ function buildMessageTimeline(
       return;
     }
     if (message.role === 'toolResult') {
+      for (const id of writtenMemoryDiffIds(message)) turnMemoryDiffIds.add(id);
       // ask_user 的执行期本质是等用户，不属于任务活跃用时；其余工具采用 worker 实测时长。
       if (message.toolName === 'ask_user') turnHadAskUser = true;
       if (
@@ -1480,6 +1515,7 @@ function buildMessageTimeline(
       }
     }
   });
+  if (!running || isTurnClosedBy(messages[turnEndIndex - historyBaseIndex])) closeTurnMemory();
   return items;
 }
 
@@ -2842,6 +2878,9 @@ function foldSecretaryTurn(
   if (live || user?.kind !== 'user') return turn;
   const rest = turn.slice(1).filter((item) => !isMarkerText(item));
   if (!foldToolOnly || rest.some(isSubstantialReply)) return turn;
+  // 后台轮次的记忆卡片随组收起；用户自己发起的留在组外
+  const keepReceipts = !isPureSessionUpdate(user.text);
+  const isKept = (item: TimelineItem) => keepReceipts && item.kind === 'memory-receipt';
   let failed = false;
   let viewedImage = false;
   let count = 0;
@@ -2853,10 +2892,21 @@ function foldSecretaryTurn(
   // 看过的图要留在时间线上给用户看，这一轮不收成纯工具组
   if (failed || viewedImage || count < 1) return turn;
   const foreign = rest.some(
-    (item) => item.kind !== 'tool' && item.kind !== 'thinking' && item.kind !== 'tool-group'
+    (item) =>
+      item.kind !== 'tool' &&
+      item.kind !== 'thinking' &&
+      item.kind !== 'tool-group' &&
+      item.kind !== 'memory-receipt'
   );
   if (foreign) return turn;
-  return [{ ...user, canCollapse: false }, ...toolOnlyGroup(rest, expandedKeys)];
+  return [
+    { ...user, canCollapse: false },
+    ...toolOnlyGroup(
+      rest.filter((item) => !isKept(item)),
+      expandedKeys
+    ),
+    ...rest.filter(isKept),
+  ];
 }
 
 export function foldTimeline(

@@ -2169,6 +2169,8 @@ export interface ProjectedMessage {
   pluginArtifacts?: PluginArtifactInfo[];
   /** ImageGen 已落盘的本地图片，含 codemode 嵌套生成的产物。 */
   generatedImages?: string[];
+  /** codemode 脚本里 memory_write 成功写入的变更 id */
+  memoryDiffIds?: string[];
   /** 插件注入的消息（role=custom）的来源 */
   pluginSource?: PluginMessageSource;
   role: string;
@@ -3382,6 +3384,9 @@ function isProjectedCodemodeCalls(value: unknown): value is ProjectedCodemodeCal
   );
 }
 
+export const isStringArray = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.every((entry) => typeof entry === 'string');
+
 function hasValidProjectedMetadata(value: Record<string, unknown>): boolean {
   if (value.content !== undefined) {
     if (!Array.isArray(value.content)) return false;
@@ -3393,6 +3398,7 @@ function hasValidProjectedMetadata(value: Record<string, unknown>): boolean {
   }
   if (value.generatedImages !== undefined && !parseGeneratedImagePaths(value.generatedImages))
     return false;
+  if (value.memoryDiffIds !== undefined && !isStringArray(value.memoryDiffIds)) return false;
   if (value.rtk !== undefined && !parseRtkToolStats(value.rtk)) return false;
   if (value.approvalReview !== undefined && !parseApprovalReviewRecord(value.approvalReview))
     return false;
