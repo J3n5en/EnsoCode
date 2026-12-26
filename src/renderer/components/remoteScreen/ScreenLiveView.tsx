@@ -97,7 +97,7 @@ import {
 import { ScreenNetworkDetails } from './ScreenNetworkDetails';
 import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
-import { ScreenToolbarHandle } from './ScreenToolbarHandle';
+import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { connectFailureText, inputFailureText, isLinkFailure } from './screenFailure';
 import { createInputRejectionNotice } from './screenInputNotice';
 import { jpegSnapshot, type PeerSnapshot, readPeerSnapshot } from './screenNetworkStats';
@@ -2677,9 +2677,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     (route === 'direct'
       ? t('Picture goes straight from the desktop to this device')
       : t('Picture passes through the relay server'));
-  // 触屏模式单指就能滚；另两种模式只有这条能滚，收起后也留着
-  const showScrollStrip =
-    !minimized && phase === 'live' && (!toolbarsCollapsed || trackpadMode || !touchScrollMode);
   // 时长要短于 ADAPTIVE_RESIZE_DEBOUNCE_MS，停稳后才换流尺寸
   const toolbarMotion =
     'transition-[translate,opacity,visibility] duration-200 ease-out motion-reduce:transition-none';
@@ -3122,8 +3119,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             </div>
           )}
 
-          {/* Right-edge vertical scroll strip */}
-          {showScrollStrip && (
+          {/* 触屏模式收起后也要留着：单指只有落在画面上才能滚，竖屏看整屏时大半是黑边 */}
+          {!minimized && phase === 'live' && (
             <div
               data-enso="screen-scroll-strip"
               title={t('Scroll strip')}
@@ -3131,14 +3128,32 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               onPointerMove={handleScrollPointerMove}
               onPointerUp={handleScrollPointerUp}
               onPointerCancel={handleScrollPointerUp}
+              style={toolbarsCollapsed ? COLLAPSED_SCROLL_STRIP : undefined}
               className={cn(
-                'absolute right-1 flex w-8 touch-none flex-col items-center justify-center rounded-full border border-white/10 bg-white/5 text-white/45 active:bg-white/15',
-                toolbarsCollapsed ? 'inset-y-16' : 'inset-y-12'
+                'group absolute touch-none',
+                toolbarsCollapsed ? 'px-2.5' : 'inset-y-12 right-1 w-8'
               )}
             >
-              <ArrowUp className="h-3 w-3" />
-              <div className="my-1.5 h-8 w-1 rounded-full bg-white/30" />
-              <ArrowDown className="h-3 w-3" />
+              <div
+                className={cn(
+                  'flex h-full flex-col items-center justify-center rounded-full border',
+                  toolbarsCollapsed
+                    ? 'border-white/15 bg-black/10 text-white/85 group-active:bg-black/25'
+                    : 'border-white/10 bg-white/5 text-white/45 group-active:bg-white/15'
+                )}
+              >
+                <div
+                  className={cn(
+                    'flex flex-col items-center',
+                    // 收起后画面会垫在下面，深色底才能在白色窗口上看得见
+                    toolbarsCollapsed && 'rounded-full bg-black/40 px-1 py-2.5'
+                  )}
+                >
+                  <ArrowUp className="h-3 w-3" />
+                  <div className="my-1.5 h-8 w-1 rounded-full bg-white/30" />
+                  <ArrowDown className="h-3 w-3" />
+                </div>
+              </div>
             </div>
           )}
 
