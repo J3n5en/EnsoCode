@@ -144,7 +144,7 @@ async function connect() {
     primaryDisplayId: () => '1',
     resolveMediaSourceId: async (source) => source.id,
     createCaptureDriver: () => driver,
-    banner: { show: nothing, hide: () => {}, dispose: () => {} },
+    banner: { show: nothing, hide: () => {}, dispose: () => {}, setIgnoreMouseEvents: () => {} },
     idleTimeoutMs: 0,
     windowFitLedgerPath: () => '/nonexistent/ledger.json',
     displayWorkArea: () => null,
