@@ -64,6 +64,7 @@ import type { VirtualDisplayManager } from './virtualDisplayManager';
 import { placeWindow } from './windowMover';
 
 const SOURCE_RECT_CACHE_MS = 500;
+const MENU_BAR_HEIGHT = 28;
 const TYPING_PAUSE_MS = 400;
 const FOREGROUND_LEASE_LABEL = 'remote screen control';
 const BANNER_PASSTHROUGH_RELEASE_MS = 50;
@@ -89,6 +90,8 @@ export interface RemoteScreenControllerDeps {
   windowFitManager?: WindowFitManager;
   /** 每个 userData 一份：多个 EnsoCode 实例共用会互相恢复、删掉对方的账本 */
   windowFitLedgerPath: () => string;
+  /** 屏幕除去菜单栏和程序坞的部分；查不到时返回 null */
+  displayWorkArea: (displayId: string) => SourceRect | null;
   listInstalledApps?: () => Promise<RemoteScreenAppEntry[]>;
   closeDesktopWindow?: (
     appName: string,
@@ -96,6 +99,10 @@ export interface RemoteScreenControllerDeps {
     platform: string,
     deps?: CloseDesktopWindowDeps
   ) => Promise<RemoteScreenSimpleResult>;
+}
+
+function belowMenuBar({ x, y, width, height }: SourceRect): SourceRect {
+  return { x, y: y + MENU_BAR_HEIGHT, width, height: height - MENU_BAR_HEIGHT };
 }
 
 interface ActiveSession {
@@ -602,6 +609,7 @@ export class RemoteScreenController {
           requireResize: true,
         });
         if (!placed.ok) throw new WindowBoundsError(placed.reason);
+        return placed.bounds;
       },
       sendZoomChord: (target, keys) => this.sendZoomChord(target, keys),
       now: this.now,
@@ -644,13 +652,13 @@ export class RemoteScreenController {
     return this.getWindowFitManager().recoverFromLedger(openWindows);
   }
 
-  private async resolveDisplayBoundsForWindow(win: ComputerWindowInfo): Promise<SourceRect> {
+  private async resolveWorkAreaForWindow(win: ComputerWindowInfo): Promise<SourceRect> {
     const displays = await this.deps
       .getBackend()
       .displays()
       .catch(() => []);
     if (displays.length === 0) {
-      return { x: 0, y: 0, width: 1920, height: 1080 };
+      return belowMenuBar({ x: 0, y: 0, width: 1920, height: 1080 });
     }
     const centerX = win.x + win.width / 2;
     const centerY = win.y + win.height / 2;
@@ -659,12 +667,7 @@ export class RemoteScreenController {
     );
     const primaryId = this.deps.primaryDisplayId();
     const chosen = containing ?? displays.find((d) => d.id === primaryId) ?? displays[0];
-    return {
-      x: Math.round(chosen.x),
-      y: Math.round(chosen.y),
-      width: Math.max(1, Math.round(chosen.width)),
-      height: Math.max(1, Math.round(chosen.height)),
-    };
+    return this.deps.displayWorkArea(chosen.id) ?? belowMenuBar(chosen);
   }
 
   private async assertWindowMutationAllowed(win: ComputerWindowInfo): Promise<void> {
@@ -738,7 +741,7 @@ export class RemoteScreenController {
       };
     }
 
-    const displayBounds = await this.resolveDisplayBoundsForWindow(win);
+    const workArea = await this.resolveWorkAreaForWindow(win);
     if (this.active !== session) {
       return { ok: false, error: 'Session closed during window fit.' };
     }
@@ -755,7 +758,7 @@ export class RemoteScreenController {
           height: Math.round(win.height),
         },
       },
-      displayBounds,
+      workArea,
       {
         aspectWidth: opts.aspectWidth,
         aspectHeight: opts.aspectHeight,

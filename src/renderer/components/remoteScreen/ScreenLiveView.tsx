@@ -393,7 +393,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const safeInsets = safeArea.insets;
   const fullScreenSizeRef = useRef(safeArea.size);
   fullScreenSizeRef.current = safeArea.size;
-  const fullScreenKnown = safeArea.size !== null;
+  const fullScreenShape =
+    safeArea.size && (safeArea.size.width > safeArea.size.height ? 'landscape' : 'portrait');
   const bottomEdge = Math.max(safeInsets.bottom, softKeyboardInset);
   // 键盘条是软键盘的输入框所在，收起时留着，否则键盘会跟着关掉
   const bottomBarHidden = toolbarsCollapsed && !keyboardOpen;
@@ -1423,9 +1424,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const fitWindowToRef = useRef(fitWindowTo);
   fitWindowToRef.current = fitWindowTo;
 
-  // 只在收起时按整屏重新适配：展开时窗口等比缩小即可，来回收放不会反复改它的大小
+  // 只在收起时按整屏重新适配（收起后转屏也算）：展开时窗口等比缩小即可，来回收放不会反复改它的大小
   useEffect(() => {
-    if (!toolbarsCollapsed || minimized || !fittedWindowId || !fullScreenKnown) return;
+    if (!toolbarsCollapsed || minimized || !fittedWindowId || !fullScreenShape) return;
     const timer = setTimeout(() => {
       const sid = sessionIdRef.current;
       const size = fullScreenSizeRef.current;
@@ -1436,7 +1437,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       void fitWindowToRef.current(sid, fittedWindowId, width, height);
     }, ADAPTIVE_RESIZE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [fittedWindowId, fullScreenKnown, minimized, toolbarsCollapsed]);
+  }, [fittedWindowId, fullScreenShape, minimized, toolbarsCollapsed]);
 
   const handleFitWindow = useCallback(
     async (win: RemoteScreenWindow) => {
