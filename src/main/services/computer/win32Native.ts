@@ -46,6 +46,8 @@ export interface Win32Native {
   drag(points: Array<{ x: number; y: number }>): Promise<void>;
   scroll(x: number, y: number, dx: number, dy: number): Promise<void>;
   typeText(text: string): Promise<void>;
+  /** 在前台窗口的布局上按出这个字符，由它的输入法处理；一个键打不出时返回 false，什么都不发 */
+  typeKey(char: string): Promise<boolean>;
   keyChord(keys: string[]): Promise<void>;
   raise(windowId: string): Promise<void>;
   /** 一次 run 结束：让尚未发完的逐字输入立刻停下 */
@@ -96,6 +98,9 @@ const DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 const DWMWA_CLOAKED = 14;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
 const TYPE_CHUNK_EVENTS = 32;
+const VK_SHIFT = 0x10;
+const VK_CAPITAL = 0x14;
+const TOUNICODE_KEEP_STATE = 0x4;
 
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
@@ -141,6 +146,18 @@ async function load(): Promise<Win32Native | null> {
   const SendInput = user32.func('SendInput', 'uint32', ['uint32', 'void *', 'int']);
   const GetSystemMetrics = user32.func('GetSystemMetrics', 'int', ['int']);
   const MapVirtualKeyW = user32.func('MapVirtualKeyW', 'uint32', ['uint32', 'uint32']);
+  const GetKeyboardLayout = user32.func('GetKeyboardLayout', 'intptr', ['uint32']);
+  const GetKeyState = user32.func('GetKeyState', 'int16', ['int']);
+  const VkKeyScanExW = user32.func('VkKeyScanExW', 'int16', ['uint16', 'intptr']);
+  const ToUnicodeEx = user32.func('ToUnicodeEx', 'int', [
+    'uint32',
+    'uint32',
+    'void *',
+    'void *',
+    'int',
+    'uint32',
+    'intptr',
+  ]);
   const GetCurrentThreadId = kernel32.func('GetCurrentThreadId', 'uint32', []);
   const OpenProcess = kernel32.func('OpenProcess', 'intptr', ['uint32', 'int', 'uint32']);
   const CloseHandle = kernel32.func('CloseHandle', 'int', ['intptr']);
@@ -291,6 +308,25 @@ async function load(): Promise<Win32Native | null> {
     flags: (key.extended ? KEYEVENTF_EXTENDEDKEY : 0) | (up ? KEYEVENTF_KEYUP : 0),
   });
 
+  const layoutStroke = (char: string): { vk: number; shift: boolean } | null => {
+    const thread = num(GetWindowThreadProcessId(num(GetForegroundWindow()), null));
+    const layout = num(GetKeyboardLayout(thread));
+    if (!layout) return null;
+    const found = num(VkKeyScanExW(char.charCodeAt(0), layout));
+    // 高字节是要按住的修饰键：1 = Shift；带 Ctrl/Alt 的是 AltGr 字符
+    if (found < 0 || found >> 8 > 1) return null;
+    const vk = found & 0xff;
+    const shift = found >> 8 === 1;
+    // 再正着查一遍：死键、开着的大写锁定都会让这个键打出别的字符
+    const state = Buffer.alloc(256);
+    if (shift) state[VK_SHIFT] = 0x80;
+    state[VK_CAPITAL] = num(GetKeyState(VK_CAPITAL)) & 1;
+    const out = Buffer.alloc(8);
+    const scan = num(MapVirtualKeyW(vk, 0));
+    const units = num(ToUnicodeEx(vk, scan, state, out, 4, TOUNICODE_KEEP_STATE, layout));
+    return units === 1 && out.toString('utf16le', 0, 2) === char ? { vk, shift } : null;
+  };
+
   const chordOf = (keys: string[]) => {
     const chord = splitWinChord(keys);
     if (chord.unmapped.length > 0) throw new Error(`unmapped key: ${chord.unmapped.join(', ')}`);
@@ -432,6 +468,15 @@ async function load(): Promise<Win32Native | null> {
         sendKeys(events.slice(i, i + TYPE_CHUNK_EVENTS));
         await sleep(4);
       }
+    },
+    async typeKey(char) {
+      const stroke = layoutStroke(char);
+      if (!stroke) return false;
+      const key = { vk: stroke.vk, extended: false };
+      await withModifiers(stroke.shift ? [{ vk: VK_SHIFT, extended: false }] : [], () => {
+        sendKeys([vkEvent(key, false), vkEvent(key, true)]);
+      });
+      return true;
     },
     async keyChord(keys) {
       const chord = chordOf(keys);

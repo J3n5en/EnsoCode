@@ -285,6 +285,7 @@ export class WindowsDesktopBackend implements DesktopBackend {
     if ((opts?.delivery ?? 'background') === 'background') {
       throw new BackgroundUnavailableError('Windows typing cannot run in background');
     }
+    if (opts?.keepInputMethod && (await (await this.inputNative()).typeKey(text))) return {};
     const native = await this.requireNative();
     const window =
       target !== 'desktop' ? (await this.windows()).find((item) => item.id === target) : undefined;

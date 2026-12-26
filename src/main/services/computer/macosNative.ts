@@ -9,7 +9,7 @@ import { createAxWorkerClient, spawnAxWorker } from './axWorkerClient';
 import axWorkerPath from './axWorkerThread?modulePath';
 import type { PointerOptions } from './backend';
 import { decodeCfNumberAsFloat64, kCFNumberFloat64Type } from './cfNumber';
-import { EnglishLayoutLease } from './layoutLease';
+import { EnglishLayoutLease, KEYS_CONSUMED_MS } from './layoutLease';
 import {
   layoutKeyFor,
   macClickCount,
@@ -98,7 +98,10 @@ export interface MacosNative {
   sessionLocked(): boolean;
   /** guard 在每个键投递前同步执行，抛错就不发 */
   typeText(text: string, guard?: () => void): Promise<void>;
-  keyChord(keys: string[], guard?: () => void): Promise<void>;
+  /** 在当前布局上按出这个字符，由当前输入法处理；布局上没有对应的键时返回 false，什么都不发 */
+  typeKey(char: string): Promise<boolean>;
+  /** keepInputMethod：不切英文布局 */
+  keyChord(keys: string[], guard?: () => void, keepInputMethod?: boolean): Promise<void>;
   /** run 结束：等已投递的键盘事件被消费后恢复用户原输入法 */
   endInput(): Promise<void>;
   raise(windowId: string): Promise<void>;
@@ -195,6 +198,11 @@ async function load(): Promise<MacosNative | null> {
   const CFRetain = cf.func('CFRetain', 'void *', ['void *']);
   const TISCopyCurrentKeyboardInputSource = carbon.func(
     'TISCopyCurrentKeyboardInputSource',
+    'void *',
+    []
+  );
+  const TISCopyCurrentKeyboardLayoutInputSource = carbon.func(
+    'TISCopyCurrentKeyboardLayoutInputSource',
     'void *',
     []
   );
@@ -511,6 +519,30 @@ async function load(): Promise<MacosNative | null> {
     }
   };
 
+  /** 当前布局上的键位；输入法激活时取它底下的布局（输入法自己没有布局数据） */
+  const withCurrentLayout = <T>(
+    fn: (find: (char: string, flags: number) => ReturnType<typeof layoutKeyFor>) => T
+  ): T => {
+    const source = TISCopyCurrentKeyboardLayoutInputSource();
+    try {
+      const translate = source ? layoutTranslate?.(source) : null;
+      return fn((char, flags) => (translate ? layoutKeyFor(char, flags, translate) : undefined));
+    } finally {
+      if (source) CFRelease(source);
+    }
+  };
+  /** 有的键在当前布局上找不到时返回 null */
+  const splitChordInPlace = (keys: string[]) =>
+    withCurrentLayout((find) => {
+      let missing = false;
+      const chord = splitMacChord(keys, (char, flags) => {
+        const stroke = find(char, flags);
+        missing ||= !stroke;
+        return stroke;
+      });
+      return missing ? null : chord;
+    });
+
   /**
    * 键盘事件按目标 App 处理时的输入源解释，而不是投递时：每次输入后立刻切回会让拼音等
    * 输入法吞进组字缓冲并乱序上屏。所以整次 run 内首次输入时切到英文布局并确认生效，
@@ -533,7 +565,10 @@ async function load(): Promise<MacosNative | null> {
   );
   /** 前台 run 持有声明直到 endInput（键盘事件按处理时的输入源解释，不能每次输入后立刻切回） */
   let foregroundLayoutHeld = false;
+  let keysConsumed: Promise<void> | undefined;
   const ensureEnglishLayout = async (): Promise<void> => {
+    // 刚交给输入法的键还没处理完就切走，会漏掉它们
+    await keysConsumed;
     if (foregroundLayoutHeld) return;
     foregroundLayoutHeld = true;
     await layoutLease.acquire();
@@ -543,6 +578,20 @@ async function load(): Promise<MacosNative | null> {
     await ensureEnglishLayout();
     if (epoch !== inputEpoch) throw new Error('Computer action aborted');
     return fn();
+  };
+
+  /** 先把之前整段文字切走的输入法切回来，再查键位、发按键；post 返回 false 表示没发 */
+  const withUserInputMethod = async (post: () => boolean): Promise<boolean> => {
+    const epoch = inputEpoch;
+    if (foregroundLayoutHeld) {
+      foregroundLayoutHeld = false;
+      await layoutLease.release();
+    }
+    await layoutLease.restored();
+    if (epoch !== inputEpoch) throw new Error('Computer action aborted');
+    const posted = post();
+    if (posted) keysConsumed = sleep(KEYS_CONSUMED_MS);
+    return posted;
   };
 
   let textCursorProbe: ReturnType<typeof loadTextCursorProbe> | undefined;
@@ -1048,11 +1097,17 @@ async function load(): Promise<MacosNative | null> {
         }
       });
     },
-    async keyChord(keys, guard) {
+    async typeKey(char) {
+      return withUserInputMethod(() => {
+        const stroke = withCurrentLayout((find) => find(char, 0));
+        if (stroke) tapKey(stroke.code, stroke.flags);
+        return Boolean(stroke);
+      });
+    },
+    async keyChord(keys, guard, keepInputMethod) {
       if (keys.length === 0) throw new Error('unmapped key chord');
       splitMacChord(keys);
-      await withEnglishLayout(() => {
-        const chord = splitChordForLayout(keys);
+      const press = (chord: ReturnType<typeof splitMacChord>) => {
         guard?.();
         const held: number[] = [];
         try {
@@ -1064,7 +1119,15 @@ async function load(): Promise<MacosNative | null> {
         } finally {
           for (const code of held.reverse()) releaseKey(code);
         }
-      });
+      };
+      const pressed =
+        keepInputMethod &&
+        (await withUserInputMethod(() => {
+          const chord = splitChordInPlace(keys);
+          if (chord) press(chord);
+          return Boolean(chord);
+        }));
+      if (!pressed) await withEnglishLayout(() => press(splitChordForLayout(keys)));
     },
     sessionLocked() {
       const session = CGSessionCopyCurrentDictionary();

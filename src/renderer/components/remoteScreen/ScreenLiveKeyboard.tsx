@@ -1,4 +1,8 @@
-import type { RemoteScreenInputCommand, RemoteScreenModifier } from '@shared/computer/remoteScreen';
+import {
+  isTypedCharacter,
+  type RemoteScreenInputCommand,
+  type RemoteScreenModifier,
+} from '@shared/computer/remoteScreen';
 import { screenModifierCaps } from '@shared/computer/screenKeyLayout';
 import {
   ArrowDown,
@@ -105,6 +109,10 @@ function collectModifiers(
   return mods;
 }
 
+function typedText(text: string): RemoteScreenInputCommand {
+  return isTypedCharacter(text) ? { kind: 'text', text, typed: true } : { kind: 'text', text };
+}
+
 function mapKeyDownToCommand(
   ev: KeyboardEvent,
   virtualModifiers: readonly RemoteScreenModifier[],
@@ -151,7 +159,7 @@ function mapKeyDownToCommand(
     }
     if (allowPlainPrintable) {
       return {
-        command: { kind: 'text', text: key },
+        command: typedText(key),
         consumeVirtualModifiers: virtualModifiers.length > 0,
       };
     }
@@ -359,7 +367,7 @@ export function ScreenLiveKeyboard({
   }, [focusLiveInput]);
 
   const emitInsertedText = useCallback(
-    (inserted: string) => {
+    (inserted: string, typed = false) => {
       if (!inserted) return;
       // 一次来好几个字的是自动填充，不是用户按的
       if (lockMode && [...inserted].length !== 1) return;
@@ -370,7 +378,7 @@ export function ScreenLiveKeyboard({
         onClearModifiers();
         return;
       }
-      onSendInput({ kind: 'text', text: inserted });
+      onSendInput(typed && !lockMode ? typedText(inserted) : { kind: 'text', text: inserted });
       if (modifiers.length > 0) onClearModifiers();
     },
     [lockMode, modifiers, onClearModifiers, onSendInput]
@@ -426,7 +434,8 @@ export function ScreenLiveKeyboard({
       const inserted = stripSentinel(value);
       resetSentinel(ev.currentTarget);
       if (inserted) {
-        emitInsertedText(inserted);
+        // 粘贴、听写、更正替换各有自己的 inputType，只有逐字输入是 insertText
+        emitInsertedText(inserted, (ev.nativeEvent as InputEvent).inputType === 'insertText');
       }
     },
     [emitInsertedText, lockMode, onSendSpecialKey, resetSentinel]

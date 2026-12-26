@@ -8,6 +8,7 @@ import {
   normalizedToContainPosition,
   parseRemoteScreenAck,
   parseRemoteScreenInputCommand,
+  parseRemoteScreenLockInputCommand,
   parseRemoteScreenQualityOptions,
   parseRemoteScreenSignal,
   parseRemoteScreenStartOptions,

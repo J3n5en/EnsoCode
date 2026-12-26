@@ -37,6 +37,7 @@ import {
   type RemoteScreenWindow,
   type SourceRect,
 } from '@shared/computer/remoteScreen';
+import { typedCharacter } from '@shared/computer/screenKeyLayout';
 import type { ComputerWindowInfo } from '@shared/computer/types';
 import {
   assertWindowOwnerAllowed,
@@ -1631,13 +1632,18 @@ export class RemoteScreenController {
           await backend.scroll(target, pt.x, pt.y, command.dx, command.dy, foreground);
           return;
         }
-        case 'text': {
-          await backend.typeText(target, command.text, { ...foreground, verify: false });
-          return;
-        }
+        case 'text':
         case 'key': {
-          const keys = [...(command.modifiers ?? []), command.key];
-          await backend.keyChord(target, keys, foreground);
+          const char = typedCharacter(command);
+          if (char !== null) {
+            const opts = { ...foreground, verify: false, keepInputMethod: true };
+            await backend.typeText(target, char, opts);
+          } else if (command.kind === 'text') {
+            await backend.typeText(target, command.text, { ...foreground, verify: false });
+          } else {
+            const keys = [...(command.modifiers ?? []), command.key];
+            await backend.keyChord(target, keys, { ...foreground, keepInputMethod: true });
+          }
           return;
         }
         case 'clipboardPaste': {
@@ -1660,6 +1666,8 @@ export class RemoteScreenController {
       await this.withBannerMousePassThrough(runCommand);
       return;
     }
+    // 上一次输入留下的收尾不能落在这次输入中间，会让它中止
+    clearTimeout(this.typingTimer);
     try {
       await runCommand();
     } finally {

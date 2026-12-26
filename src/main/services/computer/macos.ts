@@ -537,6 +537,7 @@ export class MacosDesktopBackend implements DesktopBackend {
   async typeText(target: string, text: string, opts?: PointerOptions): Promise<InputOutcome> {
     const native = await this.requireNative('input');
     if ((opts?.delivery ?? 'background') === 'foreground') {
+      if (opts?.keepInputMethod && (await native.typeKey(text))) return {};
       if (opts?.verify === false) {
         await native.typeText(text, lockGuard(native, opts));
         return {};
@@ -590,7 +591,7 @@ export class MacosDesktopBackend implements DesktopBackend {
   async keyChord(target: string, keys: string[], opts?: PointerOptions): Promise<InputOutcome> {
     const native = await this.requireNative('input');
     if ((opts?.delivery ?? 'background') === 'foreground') {
-      await native.keyChord(keys, lockGuard(native, opts));
+      await native.keyChord(keys, lockGuard(native, opts), opts?.keepInputMethod);
       return {};
     }
     const { pid, windowId } = await this.backgroundTarget(native, target, 'key chords');
