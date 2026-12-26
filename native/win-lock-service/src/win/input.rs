@@ -1,0 +1,45 @@
+use crate::logic::keys::{events, CharOnLayout, Key, KeyEvent, Mods};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyState, GetKeyboardLayout, MapVirtualKeyExW, SendInput, VkKeyScanExW, INPUT, INPUT_0,
+    INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CAPITAL,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+/// 按锁屏界面当前的键盘布局把一个键拆成事件；先拆好，送之前才好再查一次锁屏
+pub fn plan(key: Key) -> Vec<INPUT> {
+    unsafe {
+        let layout = GetKeyboardLayout(GetWindowThreadProcessId(GetForegroundWindow(), None));
+        let caps_lock = GetKeyState(VK_CAPITAL.0 as i32) & 1 != 0;
+        let on_layout = |c: char| {
+            let unit = u16::try_from(c as u32).ok()?;
+            let found = VkKeyScanExW(unit, layout) as u16;
+            if found == u16::MAX {
+                return None;
+            }
+            Some(CharOnLayout {
+                vk: found & 0xff,
+                mods: Mods::from_bits((found >> 8) as u8)?,
+            })
+        };
+        let scan = |vk: u16| MapVirtualKeyExW(vk as u32, MAPVK_VK_TO_VSC, Some(layout)) as u16;
+        events(key, caps_lock, on_layout, scan)
+            .into_iter()
+            .map(|KeyEvent { vk, scan, flags }| INPUT {
+                r#type: INPUT_KEYBOARD,
+                Anonymous: INPUT_0 {
+                    ki: KEYBDINPUT {
+                        wVk: VIRTUAL_KEY(vk),
+                        wScan: scan,
+                        dwFlags: KEYBD_EVENT_FLAGS(flags),
+                        time: 0,
+                        dwExtraInfo: 0,
+                    },
+                },
+            })
+            .collect()
+    }
+}
+
+pub fn send(inputs: &[INPUT]) -> bool {
+    unsafe { SendInput(inputs, size_of::<INPUT>() as i32) as usize == inputs.len() }
+}

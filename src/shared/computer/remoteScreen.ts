@@ -309,6 +309,23 @@ export type RemoteScreenLockInputResult =
       retryAfterMs?: number;
     };
 
+/**
+ * Windows 锁屏组件的状态：busy 是另一个程序连着它，refused 是它登记的不是这个用户或这个 EnsoCode，
+ * untrusted 是管道对面不是已安装的服务，什么都没发给它。
+ */
+export type LockServiceState = 'ready' | 'missing' | 'outdated' | 'refused' | 'busy' | 'untrusted';
+
+/** 只有 Windows 安装包带锁屏组件；unsupported 时界面不显示开关 */
+export type LockServiceStatus = LockServiceState | 'unsupported';
+
+export type LockServiceChangeResult =
+  | { ok: true }
+  | {
+      ok: false;
+      /** cancelled：用户在 UAC 里点了否；blocked：系统不让这个程序运行；tampered：组件文件被改过 */
+      reason: 'cancelled' | 'blocked' | 'tampered' | 'failed';
+    };
+
 export interface RemoteScreenVirtualDisplayEnsureOptions {
   viewportWidth: number;
   viewportHeight: number;

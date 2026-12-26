@@ -17,6 +17,11 @@ import {
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { remoteScreenHost } from '../services/computer/remoteScreen';
 import { watchScreenLock } from '../services/computer/screenLock';
+import {
+  changeLockService,
+  lockServiceClient,
+  lockServiceStatus,
+} from '../services/computer/winLock';
 import { remoteSenderById } from '../services/remoteRenderer/senders';
 import { isMainRenderer } from '../services/renderers';
 import {
@@ -81,6 +86,7 @@ export function registerRemoteScreenHandlers(): void {
     remoteScreenHost.onEnabledChanged(enabled);
   });
   setRemoteScreenLockViewListener((enabled) => {
+    lockServiceClient?.keepConnected(enabled);
     remoteScreenHost.onLockViewEnabledChanged(enabled);
   });
   setRemoteScreenLockInputListener(() => remoteScreenHost.onLockInputEnabledChanged());
@@ -315,6 +321,18 @@ export function registerRemoteScreenHandlers(): void {
       }
       return remoteScreenHost.lockInput(event.sender.id, sid, parsed);
     }
+  );
+
+  // 装卸锁屏组件会弹 UAC，只认坐在电脑前的人
+  const atThisComputer = (senderId: number) =>
+    allowedSender(senderId) && !remoteSenderById(senderId);
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_LOCK_SERVICE_STATUS, (event) =>
+    atThisComputer(event.sender.id) ? lockServiceStatus() : 'unsupported'
+  );
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_LOCK_SERVICE_CHANGE, (event, on: unknown) =>
+    atThisComputer(event.sender.id) && typeof on === 'boolean'
+      ? changeLockService(on)
+      : { ok: false as const, reason: 'failed' as const }
   );
 
   ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, (event, signal: unknown) => {

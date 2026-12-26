@@ -72,6 +72,7 @@ import {
 } from './remoteScreenWindowFit';
 import type { VirtualDisplayManager } from './virtualDisplayManager';
 import { placeWindow } from './windowMover';
+import type { LockKeyResult } from './winLock/client';
 
 const SOURCE_RECT_CACHE_MS = 500;
 const MENU_BAR_HEIGHT = 28;
@@ -116,12 +117,20 @@ export interface RemoteScreenControllerDeps {
   displayWorkArea: (displayId: string) => SourceRect | null;
   /** 控屏期间不让显示器自动熄灭；用户手动锁屏不受影响 */
   keepDisplayAwake?: (on: boolean) => void;
-  /** Mac 本机开关：锁屏时用低帧率缩略图代替视频 */
+  /** 本机开关：锁屏时用低帧率图片代替视频 */
   isLockViewEnabled?: () => boolean;
-  /** 不提供（非 Mac）时锁屏只发 #1063 的提示 */
+  /** 不提供（Mac、Windows 以外）时锁屏只发 #1063 的提示 */
   createLockPreview?: () => LockPreviewSource;
-  /** Mac 本机开关：允许在手机上逐键输入锁屏密码 */
+  /** 本机开关：允许在手机上逐键输入锁屏密码 */
   isLockInputEnabled?: () => boolean;
+  /**
+   * Windows 的锁屏界面只有锁屏服务碰得到。单独走这里，不进 DesktopBackend：
+   * 那是 AI 工具也在用的接口。不提供时按键走 DesktopBackend（Mac）。
+   */
+  pressLockKey?: (
+    command: RemoteScreenLockInputCommand,
+    stillLocked: () => boolean
+  ) => Promise<LockKeyResult>;
   /** 提交次数账本；不提供时只存在内存里 */
   lockInputLedgerPath?: () => string;
   listInstalledApps?: () => Promise<RemoteScreenAppEntry[]>;
@@ -1438,9 +1447,18 @@ export class RemoteScreenController {
     this.resetIdleTimer(session);
     const submit = isLockInputSubmit(command);
     // 先记后发：发到一半崩溃也不会少算
-    if (submit) limiter.submitted();
+    if (submit && !this.deps.pressLockKey) limiter.submitted();
     this.lockInputBusy = true;
     try {
+      if (this.deps.pressLockKey) {
+        const { sent, allowance } = await this.deps.pressLockKey(command, stillLocked);
+        // 等结果时可能已经解锁清零，不能把旧次数写回去
+        if (allowance && stillLocked()) limiter.adopt(allowance);
+        if (!sent) {
+          return refuse(allowance?.retryAfterMs ? 'lock-input-limited' : 'lock-input-dropped');
+        }
+        return { ok: true, ...limiter.allowance() };
+      }
       const backend = this.deps.getBackend();
       const opts = { delivery: 'foreground', onlyWhileLocked: stillLocked } as const;
       if (command.kind === 'text') {

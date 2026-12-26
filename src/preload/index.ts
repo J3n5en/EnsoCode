@@ -22,6 +22,8 @@ import type {
 import type { AgentTypeRegistrySnapshot } from '@shared/builtinAgents';
 import type { CaCertStatus } from '@shared/caCert';
 import type {
+  LockServiceChangeResult,
+  LockServiceStatus,
   RemoteScreenAppListResult,
   RemoteScreenClipboardReadResult,
   RemoteScreenEvent,
@@ -2723,6 +2725,10 @@ const electronAPI = {
       command: RemoteScreenLockInputCommand
     ): Promise<RemoteScreenLockInputResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_LOCK_INPUT, sessionId, command),
+    lockServiceStatus: (): Promise<LockServiceStatus> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_LOCK_SERVICE_STATUS),
+    changeLockService: (on: boolean): Promise<LockServiceChangeResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_LOCK_SERVICE_CHANGE, on),
     signal: (signal: RemoteScreenSignalToHost): Promise<RemoteScreenSimpleResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, signal),
     onFrame: (callback: (frame: RemoteScreenFrame) => void): (() => void) => {

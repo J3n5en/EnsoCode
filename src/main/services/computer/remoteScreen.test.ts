@@ -31,6 +31,7 @@ import {
 } from './remoteScreenWindowFit';
 import type { VirtualDisplayManager } from './virtualDisplayManager';
 import { virtualDisplayQuitDrainStep } from './virtualDisplayQuitDrain';
+import type { LockKeyResult } from './winLock/client';
 
 // 关窗等操作会跑 osascript；测试绝不能真的去动本机窗口
 const execFile = vi.hoisted(() =>
@@ -2909,6 +2910,76 @@ describe('lock screen password input', () => {
       lockInputEvents: () => h.events.filter((event) => event.kind === 'screen-lock-input'),
     };
   }
+
+  describe('with the Windows lock screen service', () => {
+    const enter = { kind: 'key', key: 'Enter' } as const;
+    const a = { kind: 'text', text: 'a' } as const;
+    function windows(answer: () => LockKeyResult | Promise<LockKeyResult>) {
+      const pressLockKey = vi.fn(async () => answer());
+      return { ...makeLockHarness({ pressLockKey }), pressLockKey };
+    }
+
+    it('keys go only to the service, never through the backend the AI tools use', async () => {
+      const h = windows(() => ({ sent: true, allowance: { attemptsRemaining: 2 } }));
+      await h.start();
+      h.lock();
+      expect(await h.input(a)).toEqual({ ok: true, attemptsRemaining: 2 });
+      expect(await h.input(enter)).toEqual({ ok: true, attemptsRemaining: 2 });
+      expect(h.pressLockKey).toHaveBeenCalledTimes(2);
+      expect(h.backend.typeText).not.toHaveBeenCalled();
+      expect(h.backend.keyChord).not.toHaveBeenCalled();
+    });
+
+    it('the phone sees the count the service keeps, until the computer unlocks', async () => {
+      const h = windows(() => ({
+        sent: false,
+        allowance: { attemptsRemaining: 0, retryAfterMs: 120_000 },
+      }));
+      await h.start();
+      h.lock();
+      expect(await h.input(a)).toMatchObject({
+        ok: false,
+        code: 'lock-input-limited',
+        attemptsRemaining: 0,
+        retryAfterMs: 120_000,
+      });
+      // 冷却中不再去问服务
+      expect(await h.input(enter)).toMatchObject({ code: 'lock-input-limited' });
+      expect(h.pressLockKey).toHaveBeenCalledTimes(1);
+      h.unlock();
+      h.lock();
+      await h.input(enter);
+      expect(h.pressLockKey).toHaveBeenCalledTimes(2);
+    });
+
+    it('an answer that arrives after the unlock does not bring the old count back', async () => {
+      let answer: (result: LockKeyResult) => void = () => {};
+      const h = windows(
+        () =>
+          new Promise<LockKeyResult>((resolve) => {
+            answer = resolve;
+          })
+      );
+      await h.start();
+      h.lock();
+      const pressed = h.input(enter);
+      await vi.waitFor(() => expect(h.pressLockKey).toHaveBeenCalled());
+      h.unlock();
+      answer({ sent: true, allowance: { attemptsRemaining: 0, retryAfterMs: 300_000 } });
+      expect(await pressed).toEqual({ ok: true, attemptsRemaining: 3 });
+    });
+
+    it('reports a dropped key instead of pretending it arrived', async () => {
+      const h = windows(() => ({ sent: false }));
+      await h.start();
+      h.lock();
+      expect(await h.input(a)).toMatchObject({
+        ok: false,
+        code: 'lock-input-dropped',
+        attemptsRemaining: 3,
+      });
+    });
+  });
 
   it('passes every key on as pressed, without asking what has the focus', async () => {
     const h = makeLockHarness();

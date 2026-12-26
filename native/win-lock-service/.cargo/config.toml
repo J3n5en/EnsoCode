@@ -1,0 +1,6 @@
+[target.x86_64-pc-windows-msvc]
+rustflags = [
+  "-C", "target-feature=+crt-static",
+  # 安装时这个 exe 从用户可写目录提权启动：所有 DLL 只从 System32 找，旁边放一个假 dxgi.dll 不会被加载
+  "-C", "link-arg=/DEPENDENTLOADFLAG:0x800",
+]

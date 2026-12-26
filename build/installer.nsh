@@ -27,6 +27,15 @@
 !macroend
 
 !macro customUnInstall
+  # 卸载 EnsoCode 时带走锁屏服务（弹一次 UAC）；更新时不动它，别的用户或别处的 EnsoCode 装的也不动
+  ${ifNot} ${isUpdated}
+    Push $0
+    ReadRegStr $0 HKLM "SOFTWARE\EnsoCodeLockScreen" "Client"
+    ${if} $0 == "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+      ExecWait '"$INSTDIR\resources\win-lock-service\enso-lock-screen.exe" setup-uninstall'
+    ${endIf}
+    Pop $0
+  ${endIf}
   DeleteRegKey SHCTX "Software\Classes\Directory\shell\EnsoCode"
   DeleteRegKey SHCTX "Software\Classes\Directory\Background\shell\EnsoCode"
   !insertmacro ensoUserPath remove

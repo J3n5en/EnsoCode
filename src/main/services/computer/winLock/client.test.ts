@@ -1,0 +1,199 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { connect, createServer, type Server, type Socket } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { LockServiceClient } from './client';
+
+/** 假服务：真的套接字、真的字节。收到的每条消息记成十六进制 */
+class FakeService {
+  readonly got: string[] = [];
+  hello = '0400000081010000';
+  /** 收到按键后怎么答；null 表示不答 */
+  answer: ((id: string) => string | null) | null = null;
+  socket: Socket | null = null;
+  private server: Server;
+
+  constructor(readonly file: string) {
+    this.server = createServer((socket) => {
+      this.socket = socket;
+      let pending = '';
+      socket.on('error', () => undefined);
+      socket.on('data', (chunk) => {
+        pending += chunk.toString('hex');
+        while (pending.length >= 8) {
+          const end = 8 + Buffer.from(pending.slice(0, 8), 'hex').readUInt32LE(0) * 2;
+          if (pending.length < end) return;
+          const message = pending.slice(8, end);
+          pending = pending.slice(end);
+          this.got.push(message);
+          if (message.startsWith('01')) this.send(this.hello);
+          if (message.startsWith('04')) {
+            const reply = this.answer?.(message.slice(2, 10));
+            if (reply) this.send(reply);
+          }
+        }
+      });
+    });
+  }
+  listen = () => new Promise<void>((resolve) => this.server.listen(this.file, resolve));
+  send(hex: string) {
+    this.socket?.write(Buffer.from(hex, 'hex'));
+  }
+  close() {
+    this.socket?.destroy();
+    this.server.close();
+  }
+}
+
+const FRAME = '070000008202000100ffd8';
+const START = { sessionId: 's', maxWidth: 1920, maxHeight: 1200, quality: 82 };
+const A = { kind: 'text', text: 'a' } as const;
+
+let dir: string;
+let service: FakeService;
+let client: LockServiceClient;
+
+beforeEach(async () => {
+  dir = mkdtempSync(path.join(tmpdir(), 'wl-'));
+  service = new FakeService(path.join(dir, 's'));
+  await service.listen();
+  client = new LockServiceClient(() => connect(service.file));
+  vi.spyOn(console, 'log').mockImplementation(() => undefined);
+});
+
+afterEach(() => {
+  client.keepConnected(false);
+  service.close();
+  rmSync(dir, { recursive: true, force: true });
+  vi.restoreAllMocks();
+});
+
+async function showing() {
+  const handlers = { onFrame: vi.fn(), onUnavailable: vi.fn() };
+  const source = client.createPreview();
+  source.start(START, handlers);
+  await vi.waitFor(() => expect(service.got).toContain('028007b00452'));
+  service.send(FRAME);
+  await vi.waitFor(() => expect(handlers.onFrame).toHaveBeenCalled());
+  return { handlers, source };
+}
+
+describe('锁屏服务客户端', () => {
+  it('shows pictures from the service and stops asking when the preview stops', async () => {
+    const { handlers, source } = await showing();
+    expect(handlers.onFrame.mock.calls[0][0]).toMatchObject({
+      seq: 1,
+      width: 2,
+      height: 1,
+      data: Buffer.from([0xff, 0xd8]).toString('base64'),
+    });
+    source.stop();
+    await vi.waitFor(() => expect(service.got.at(-1)).toBe('03'));
+    service.send(FRAME);
+    await client.state();
+    expect(handlers.onFrame).toHaveBeenCalledTimes(1);
+    expect(handlers.onUnavailable).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['not installed', 'missing', () => service.close()],
+    [
+      'speaking another protocol version',
+      'outdated',
+      () => {
+        service.hello = '0400000081020000';
+      },
+    ],
+    [
+      'registered for another program',
+      'refused',
+      () => {
+        service.hello = '0400000081010001';
+      },
+    ],
+  ])('falls back to the plain lock notice when the service is %s', async (_n, state, arrange) => {
+    arrange();
+    expect(await client.state()).toBe(state);
+    const onUnavailable = vi.fn();
+    client.createPreview().start(START, { onFrame: vi.fn(), onUnavailable });
+    await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledTimes(1));
+    expect(service.got.some((m) => m.startsWith('02'))).toBe(false);
+    expect(await client.press(A, () => true)).toEqual({ sent: false });
+    expect(service.got.some((m) => m.startsWith('04'))).toBe(false);
+  });
+
+  it('returns what the service says about a key', async () => {
+    await showing();
+    service.answer = (id) => `0b00000083${id}000200000000`;
+    expect(await client.press(A, () => true)).toEqual({
+      sent: true,
+      allowance: { attemptsRemaining: 2 },
+    });
+    service.answer = (id) => `0b00000083${id}0200e0930400`;
+    expect(await client.press(A, () => true)).toEqual({
+      sent: false,
+      allowance: { attemptsRemaining: 0, retryAfterMs: 300_000 },
+    });
+  });
+
+  it('sends no key once unlocked, without a picture, or for keys the lock screen must not get', async () => {
+    await client.state();
+    expect(await client.press(A, () => true)).toEqual({ sent: false });
+    const { source } = await showing();
+    expect(await client.press(A, () => false)).toEqual({ sent: false });
+    expect(await client.press({ kind: 'key', key: 'u', modifiers: ['win'] }, () => true)).toEqual({
+      sent: false,
+    });
+    source.stop();
+    expect(await client.press(A, () => true)).toEqual({ sent: false });
+    await vi.waitFor(() => expect(service.got.at(-1)).toBe('03'));
+    expect(service.got.some((m) => m.startsWith('04'))).toBe(false);
+  });
+
+  it('a service that goes away drops the key and the picture', async () => {
+    const { handlers } = await showing();
+    const pressed = client.press(A, () => true);
+    await vi.waitFor(() => expect(service.got.some((m) => m.startsWith('04'))).toBe(true));
+    service.close();
+    expect(await pressed).toEqual({ sent: false });
+    expect(handlers.onUnavailable).toHaveBeenCalledTimes(1);
+  });
+
+  it('the service saying "unavailable" ends the preview but keeps the connection', async () => {
+    const { handlers } = await showing();
+    service.send('020000008400');
+    await vi.waitFor(() => expect(handlers.onUnavailable).toHaveBeenCalledTimes(1));
+    expect(await client.state()).toBe('ready');
+    await showing();
+  });
+
+  it('stopping an old preview does not stop the one that replaced it', async () => {
+    const first = await showing();
+    const second = client.createPreview();
+    const onFrame = vi.fn();
+    second.start(START, { onFrame, onUnavailable: vi.fn() });
+    first.source.stop();
+    await client.state();
+    service.send(FRAME);
+    await vi.waitFor(() => expect(onFrame).toHaveBeenCalled());
+    expect(service.got).not.toContain('03');
+  });
+
+  it('gives up on a service that answers with garbage', async () => {
+    service.hello = 'ffffffff00';
+    expect(await client.state()).toBe('outdated');
+  });
+
+  it('gives up when the connection is accepted but nobody answers', async () => {
+    service.hello = '';
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const state = client.state();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(await state).toBe('missing');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
