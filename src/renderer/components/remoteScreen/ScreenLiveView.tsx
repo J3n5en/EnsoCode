@@ -363,8 +363,8 @@ function lockSetupText(t: Translate, setup: RemoteScreenLockSetup | undefined): 
   }
   if (setup !== 'turn-on' && setup !== 'turn-on-approve') return null;
   const names = {
-    view: t('Show the lock screen on the phone'),
-    input: t('Allow typing the lock screen password on the phone'),
+    view: t('Show the lock screen on paired devices'),
+    input: t('Allow typing the lock screen password on paired devices'),
     place,
   };
   return setup === 'turn-on'
@@ -4142,7 +4142,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   {t(
                     'To type the password here, turn on “{{input}}” under {{place}} on the remote computer',
                     {
-                      input: t('Allow typing the lock screen password on the phone'),
+                      input: t('Allow typing the lock screen password on paired devices'),
                       place: settingsPlace(t),
                     }
                   )}

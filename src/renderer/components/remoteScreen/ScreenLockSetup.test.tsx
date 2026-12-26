@@ -133,7 +133,7 @@ describe('what to set up on the computer, under the locked notice', () => {
     await h.enter();
     locked('turn-on-approve');
     expect(setupText()).toContain('Settings → Devices');
-    expect(setupText()).toContain('“Show the lock screen on the phone”');
-    expect(setupText()).toContain('“Allow typing the lock screen password on the phone”');
+    expect(setupText()).toContain('“Show the lock screen on paired devices”');
+    expect(setupText()).toContain('“Allow typing the lock screen password on paired devices”');
   });
 });

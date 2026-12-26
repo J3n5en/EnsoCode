@@ -3491,13 +3491,12 @@ export const zhTranslations: Record<string, string> = {
   // 设置 → 设备（原「手机」页扩充）
   Devices: '设备',
   'Allow connections': '允许连入',
-  'Let your phone or another EnsoCode desktop connect to this computer. Keep this app running.':
-    '让手机或另一台 EnsoCode 桌面连到这台电脑。需保持本应用运行。',
+  'Let your phone and other devices connect to this computer. Keep this app running.':
+    '让手机和其他设备连到这台电脑。需保持本应用运行。',
   'Generate pairing code': '生成配对码',
   'On another EnsoCode desktop, paste the link below into Settings → Devices → Connect to a node.':
     '在另一台 EnsoCode 桌面，把下方链接粘到「设置 → 设备 → 连接到节点」。',
-  'Generate a pairing code to let a phone or another desktop connect.':
-    '生成配对码，让手机或另一台桌面连入。',
+  'Generate a pairing code to let another device connect.': '生成配对码，让其他设备连入。',
   'Waiting for device': '等待设备',
   'Direct link': '直连',
   'Via relay': '中继',
@@ -5533,15 +5532,15 @@ export const zhTranslations: Record<string, string> = {
   'Stamp {{year}} seal': '加盖 {{year}} 完结印章',
   Stamped: '已封存',
   'Allow remote screen control': '允许远程屏幕控制',
-  'Off by default. Turn this on from the desktop app to let paired phones view and control this screen.':
-    '默认关闭。需在桌面端开启后，已配对手机才能查看并控制此屏幕。',
-  'Off by default. Lets paired phones view this desktop live and send pointer and keyboard input. A banner stays visible on screen with one-click Disconnect while active.':
-    '默认关闭。开启后，已配对手机可实时查看此桌面并发送鼠标与键盘操作；活跃期间屏幕顶部会持续显示状态横幅，支持一键断开。',
-  'Show the lock screen on the phone': '锁屏时查看画面',
-  'Off by default. On Mac, while this computer is locked, paired phones can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on the phone.':
-    '默认关闭，仅 Mac。开启后，电脑锁屏时已配对手机能看到低帧率的锁屏画面；锁屏上的通知和用户名会显示在手机上。',
-  'Off by default. Turning this on installs a small Windows service, and turning it off removes it; Windows asks for administrator permission each time. While this computer is locked, paired phones can see a low-frame-rate picture of the lock screen, including notifications and the user name.':
-    '默认关闭。打开时会安装一个小的 Windows 服务，关闭时把它卸载，两次都要在 Windows 弹窗里授权。开启后，电脑锁屏时已配对手机能看到低帧率的锁屏画面，包括通知和用户名。',
+  'Off by default. Turn this on from the desktop app to let paired devices view and control this screen.':
+    '默认关闭。需在桌面端开启后，已配对设备才能查看并控制此屏幕。',
+  'Off by default. Lets paired devices view this desktop live and send pointer and keyboard input. A banner stays visible on screen with one-click Disconnect while active.':
+    '默认关闭。开启后，已配对设备可实时查看此桌面并发送鼠标与键盘操作；活跃期间屏幕顶部会持续显示状态横幅，支持一键断开。',
+  'Show the lock screen on paired devices': '锁屏时查看画面',
+  'Off by default. On Mac, while this computer is locked, paired devices can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on those devices.':
+    '默认关闭，仅 Mac。开启后，电脑锁屏时已配对设备能看到低帧率的锁屏画面；锁屏上的通知和用户名会显示在这些设备上。',
+  'Off by default. Turning this on installs a small Windows service, and turning it off removes it; Windows asks for administrator permission each time. While this computer is locked, paired devices can see a low-frame-rate picture of the lock screen, including notifications and the user name.':
+    '默认关闭。打开时会安装一个小的 Windows 服务，关闭时把它卸载，两次都要在 Windows 弹窗里授权。开启后，电脑锁屏时已配对设备能看到低帧率的锁屏画面，包括通知和用户名。',
   'The lock screen component is not running': '锁屏组件没有在运行',
   'This version of EnsoCode needs an updated lock screen component':
     '这个版本的 EnsoCode 需要更新锁屏组件',
@@ -5550,8 +5549,8 @@ export const zhTranslations: Record<string, string> = {
   'The program answering is not the installed lock screen component, so no keys were sent to it':
     '对面应答的不是已安装的锁屏组件，没有发送任何按键',
   'Another program is connected to the lock screen component': '另一个程序正连着锁屏组件',
-  'Until this is fixed, the phone shows only a notice while this computer is locked.':
-    '修好之前，电脑锁屏时手机上只有锁屏提示。',
+  'Until this is fixed, paired devices show only a notice while this computer is locked.':
+    '修好之前，电脑锁屏时已配对设备上只有锁屏提示。',
   'Install again': '重新安装',
   'Nothing changed, because administrator permission was not given':
     '没有得到管理员授权，设置没有变',
@@ -5563,9 +5562,9 @@ export const zhTranslations: Record<string, string> = {
   'Its file may have been changed. Reinstall EnsoCode and try again.':
     '它的文件可能被改过。请重装 EnsoCode 后再试。',
   'Could not change the lock screen component': '锁屏组件没有装卸成功',
-  'Allow typing the lock screen password on the phone': '锁屏时输入密码',
-  'Off by default and requires the lock screen picture switch. When on, anyone with a paired phone that is unlocked can see the lock screen and try to guess the password. Keys are sent one by one and the password is never saved or logged.':
-    '默认关闭，需先打开「锁屏时查看画面」。开启后，拿到已配对且未锁手机的人可以看到锁屏并尝试输入密码。密码只逐键发送，不保存、不进日志。',
+  'Allow typing the lock screen password on paired devices': '锁屏时输入密码',
+  'Off by default and requires the lock screen picture switch. When on, anyone with a paired device that is unlocked can see the lock screen and try to guess the password. Keys are sent one by one and the password is never saved or logged.':
+    '默认关闭，需先打开「锁屏时查看画面」。开启后，拿到已配对且未锁屏设备的人可以看到锁屏并尝试输入密码。密码只逐键发送，不保存、不进日志。',
   'Too many password attempts. Unlock on the computer, or wait {{time}} before trying again':
     '尝试次数已用完，请在电脑上解锁，或等 {{time}}再试',
   'Still locked. Enter can be pressed {{count}} more times':
@@ -5603,10 +5602,10 @@ export const zhTranslations: Record<string, string> = {
   'Another task is using the mouse and keyboard. Wait for it to finish, then retry':
     '电脑上有别的任务正在使用鼠标键盘，请等它结束后重试',
   'The remote screen could not be opened. Please retry': '没能打开远程画面，请重试',
-  'Phones cannot see this screen yet: Screen Recording is not allowed. Restart EnsoCode after you allow it.':
-    '缺少「屏幕录制」权限，手机看不到画面。允许后需重启 EnsoCode。',
-  'Phones cannot control this computer yet: Accessibility is not allowed.':
-    '缺少「辅助功能」权限，手机点击和打字不会生效。',
+  'Paired devices cannot see this screen yet: Screen Recording is not allowed. Restart EnsoCode after you allow it.':
+    '缺少「屏幕录制」权限，已配对设备看不到画面。允许后需重启 EnsoCode。',
+  'Paired devices cannot control this computer yet: Accessibility is not allowed.':
+    '缺少「辅助功能」权限，已配对设备的点击和打字不会生效。',
   "That didn't reach the remote computer. Please try again": '操作没有送达远程电脑，请重试',
   Desktop: '桌面',
   'Expand screen preview': '展开屏幕预览',

@@ -116,7 +116,7 @@ describe('设置 → 设备：锁屏画面与锁屏输入开关', () => {
     expect(view?.getAttribute('aria-checked')).toBe('false');
     expect(input?.getAttribute('aria-checked')).toBe('false');
     expect(isDisabled(input)).toBe(true);
-    expect(row('phone.remote-screen-lock-input')?.textContent).toContain('已配对且未锁手机');
+    expect(row('phone.remote-screen-lock-input')?.textContent).toContain('已配对且未锁屏设备');
     expect(row('phone.remote-screen-lock-input')?.textContent).toContain('尝试输入密码');
 
     await act(async () => view?.click());
