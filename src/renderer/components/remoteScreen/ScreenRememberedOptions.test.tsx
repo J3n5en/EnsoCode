@@ -26,6 +26,7 @@ describe('remembered remote screen options', () => {
     localStorage.clear();
     openComputer('mac-a');
     phone = createScreenHarness();
+    phone.link({ transport: 'direct' });
   });
   afterEach(() => {
     phone.leave();

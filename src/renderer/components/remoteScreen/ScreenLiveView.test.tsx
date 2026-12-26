@@ -653,56 +653,6 @@ describe('ScreenLiveView', () => {
     }
   });
 
-  it('triggers native OS picture-in-picture on the active WebRTC video stream', async () => {
-    const requestPip = vi.fn(async () => ({}) as PictureInPictureWindow);
-    Object.defineProperty(document, 'pictureInPictureEnabled', {
-      configurable: true,
-      value: true,
-    });
-    const origProtoReq = HTMLVideoElement.prototype.requestPictureInPicture;
-    HTMLVideoElement.prototype.requestPictureInPicture = requestPip;
-    try {
-      const mock = makeMockApi();
-      window.electronAPI = {
-        remoteScreen: mock.api,
-      } as unknown as Window['electronAPI'];
-
-      mount();
-      await act(async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-
-      // Upgrade to WebRTC so videoRef holds the live MediaStream
-      await act(async () => {
-        mock.emitEvent({ kind: 'webrtc-offer', sessionId: 'sess-1', sdp: 'v=0-offer' });
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-      const video = container.querySelector('[data-enso="screen-video-layer"]') as HTMLVideoElement;
-      act(() => {
-        FakePeerConnection.instances[0]?.emitTrack();
-        video.dispatchEvent(new Event('playing'));
-      });
-
-      const pipBtn = container.querySelector(
-        '[data-enso="screen-system-pip"]'
-      ) as HTMLButtonElement;
-      expect(pipBtn).not.toBeNull();
-      await act(async () => {
-        pipBtn.click();
-        await Promise.resolve();
-      });
-      expect(requestPip).toHaveBeenCalledTimes(1);
-    } finally {
-      HTMLVideoElement.prototype.requestPictureInPicture = origProtoReq;
-      Object.defineProperty(document, 'pictureInPictureEnabled', {
-        configurable: true,
-        value: undefined,
-      });
-    }
-  });
-
   it('supports touch inertia scroll mode and Snug App Library window fit / launch actions', async () => {
     const mock = makeMockApi();
     window.electronAPI = {
@@ -1307,7 +1257,8 @@ describe('ScreenLiveView', () => {
     await tap();
     expect(addToast).toHaveBeenLastCalledWith({
       type: 'error',
-      title: "Password and system security windows can't be controlled remotely",
+      title:
+        "Password and system security windows can't be controlled remotely. Use the computer directly",
     });
     mock.api.input.mockRejectedValue(new Error('link lost'));
     await tap();
@@ -1335,52 +1286,6 @@ describe('ScreenLiveView', () => {
     };
     expect(wheel({ ctrlKey: true }).defaultPrevented).toBe(true);
     expect(container.querySelector('[data-enso="screen-zoom-badge"]')?.textContent).toBe('1.5×');
-  });
-
-  it('keeps system PiP live when the stream upgrades from JPEG to WebRTC', async () => {
-    const jpegStream = { getTracks: () => [] } as unknown as MediaStream;
-    const proto = HTMLCanvasElement.prototype as unknown as {
-      captureStream?: () => MediaStream;
-    };
-    proto.captureStream = () => jpegStream;
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
-    Object.defineProperty(document, 'pictureInPictureEnabled', { configurable: true, value: true });
-    const origReq = HTMLVideoElement.prototype.requestPictureInPicture;
-    HTMLVideoElement.prototype.requestPictureInPicture = vi.fn(
-      async () => ({}) as PictureInPictureWindow
-    );
-    try {
-      const { mock } = await mountLive();
-      await act(async () => {
-        (container.querySelector('[data-enso="screen-system-pip"]') as HTMLButtonElement).click();
-        await Promise.resolve();
-      });
-      const pip = container.querySelector('[data-enso="screen-pip-video"]') as HTMLVideoElement;
-      const main = container.querySelector('[data-enso="screen-video-layer"]') as HTMLVideoElement;
-      expect(pip.srcObject).toBe(jpegStream);
-
-      await act(async () => {
-        mock.emitEvent({ kind: 'webrtc-offer', sessionId: 'sess-1', sdp: 'v=0-offer' });
-        await Promise.resolve();
-        await Promise.resolve();
-      });
-      act(() => {
-        FakePeerConnection.instances[0]?.emitTrack();
-        main.dispatchEvent(new Event('playing'));
-      });
-      expect(main.srcObject).not.toBeNull();
-      expect(pip.srcObject).toBe(main.srcObject);
-
-      act(() => FakePeerConnection.instances[0]?.failIce());
-      expect(pip.srcObject).toBe(jpegStream);
-    } finally {
-      HTMLVideoElement.prototype.requestPictureInPicture = origReq;
-      delete proto.captureStream;
-      Object.defineProperty(document, 'pictureInPictureEnabled', {
-        configurable: true,
-        value: undefined,
-      });
-    }
   });
 
   async function settle() {

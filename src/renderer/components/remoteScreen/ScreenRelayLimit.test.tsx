@@ -5,6 +5,7 @@ import {
   type RemoteScreenStartResult,
 } from '@shared/computer/remoteScreen';
 import { translate } from '@shared/i18n';
+import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('@/i18n', () => ({
@@ -30,7 +31,7 @@ describe('remote screen over the relay', () => {
     localStorage.setItem(SAVED_KEY, JSON.stringify(SAVED));
     openComputer('mac-a');
     phone = createScreenHarness();
-    phone.openInShell('relay');
+    phone.link({ transport: 'relay' });
   });
   afterEach(() => {
     phone.leave();
@@ -101,13 +102,15 @@ describe('remote screen over the relay', () => {
     await pick('60');
     const saved = localStorage.getItem(SAVED_KEY);
 
-    await phone.link('direct');
+    phone.link({ transport: 'direct', state: 'online' });
+    await phone.settle();
     expect(lastOptions()).toMatchObject(SAVED);
     expect(lastOptions()).not.toHaveProperty('relayLimit');
     expect(badge()).toBe('JPEG · 直连');
     expect(await note()).toBeUndefined();
 
-    await phone.link('relay');
+    phone.link({ transport: 'relay', state: 'online' });
+    await phone.settle();
     expect(lastOptions()).toMatchObject({ ...SAVED, relayLimit: SAVER });
     expect(localStorage.getItem(SAVED_KEY)).toBe(saved);
     expect(saved).not.toMatch(/relay|kbps/);
@@ -115,18 +118,22 @@ describe('remote screen over the relay', () => {
 
   it('does not repeat itself while only the delay changes or the line is briefly down', async () => {
     await phone.enter();
-    await phone.link('relay');
+    phone.link({ transport: 'relay', state: 'online' });
+    await phone.settle();
     const calls = phone.api.updateOptions.mock.calls.length;
-    await phone.link('relay', 'offline');
-    await phone.link('relay');
+    phone.link({ transport: 'relay', state: 'offline' });
+    await phone.settle();
+    phone.link({ transport: 'relay', state: 'online' });
+    await phone.settle();
     expect(phone.api.updateOptions.mock.calls.length).toBe(calls);
   });
 
   it('tries again when the limit is lost along with the direct link', async () => {
-    phone.openInShell('direct');
+    phone.link({ transport: 'direct' });
     await phone.enter();
     phone.api.updateOptions.mockRejectedValueOnce(new Error('link lost'));
-    await phone.link('relay');
+    phone.link({ transport: 'relay', state: 'online' });
+    await phone.settle();
     expect(phone.api.updateOptions).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(3_000);
     expect(phone.api.updateOptions).toHaveBeenCalledTimes(2);
@@ -145,7 +152,7 @@ describe('remote screen over the relay', () => {
   });
 
   it('applies the limit when the line changes while the computer is opening the stream', async () => {
-    phone.openInShell('direct');
+    phone.link({ transport: 'direct' });
     let open = () => {};
     phone.api.start.mockImplementationOnce(async (): Promise<RemoteScreenStartResult> => {
       await new Promise<void>((resolve) => {
@@ -155,7 +162,8 @@ describe('remote screen over the relay', () => {
     });
     await phone.enter();
     expect(phone.lastStart()).not.toHaveProperty('relayLimit');
-    await phone.link('relay');
+    phone.link({ transport: 'relay', state: 'online' });
+    await phone.settle();
     open();
     await phone.settle();
     expect(lastOptions()?.relayLimit).toEqual(SAVER);
@@ -191,6 +199,44 @@ describe('remote screen over the relay', () => {
     hidden = false;
     document.dispatchEvent(new Event('visibilitychange'));
     expect(phone.api.ack.mock.calls.length).toBe(3);
+  });
+
+  it('holds pictures sent during a video attempt, then hands the choice back on a direct link', async () => {
+    class Peer {
+      iceConnectionState = 'new';
+      connectionState = 'new';
+      remoteDescription: unknown = null;
+      setRemoteDescription = async (desc: unknown) => {
+        this.remoteDescription = desc;
+      };
+      createAnswer = async () => ({ type: 'answer', sdp: 'answer' });
+      setLocalDescription = async () => {};
+      addIceCandidate = async () => {};
+      getStats = async () => new Map();
+      close() {}
+    }
+    vi.stubGlobal('RTCPeerConnection', Peer);
+    HTMLMediaElement.prototype.play = async () => {};
+    await phone.enter();
+    phone.event({ kind: 'webrtc-offer', sessionId: 's1', sdp: 'offer' });
+    await phone.settle();
+    expect(badge()).toBe('中继 · 省流');
+    expect(inForce()).toMatchObject({ ...SAVED, relayLimit: SAVER });
+
+    phone.link({ transport: 'direct', state: 'online' });
+    await phone.settle();
+    phone.event({ kind: 'webrtc-offer', sessionId: 's1', sdp: 'offer' });
+    await phone.settle();
+    act(() => {
+      phone.get('screen-video-layer').dispatchEvent(new Event('playing'));
+    });
+    await phone.settle();
+    expect(phone.get('remote-screen-live').dataset.mode).toBe('webrtc');
+    expect(lastOptions()).toMatchObject(SAVED);
+    expect(lastOptions()).not.toHaveProperty('relayLimit');
+    expect(badge()).toContain('WebRTC');
+    expect(JSON.parse(localStorage.getItem(SAVED_KEY) ?? '')).toEqual(SAVED);
+    vi.unstubAllGlobals();
   });
 
   it('says nothing about a limit outside the phone app', async () => {

@@ -147,6 +147,7 @@ beforeEach(() => {
         setRelayUrl: async () => pairStatus(),
         setRelayTrust: async () => pairStatus(),
       },
+      computer: { capabilities: async () => ({ ok: false, error: 'unavailable' }) },
       nodes: {
         remove: harness.removeNode,
         rename: async () => ({ ok: true }),

@@ -1,3 +1,4 @@
+import { NATIVE_PIP_AUTO_KEY } from '@shared/nativePip';
 import { type PairSessionActivity, pairSessionActivity } from '@shared/pair/sessionActivity';
 import type { ProjectedMessage, ProjectedPart } from '@shared/types/agent';
 import type {
@@ -19,7 +20,6 @@ import { DeskWidgetTracker } from './widgetState';
  * - 保留更长的 Markdown 正文与代码块，并提取最新未完成 todo 清单与审批/提问详情
  */
 
-export const NATIVE_PIP_AUTO_KEY = 'enso-native-pip-auto';
 export const NATIVE_PIP_ASPECT_KEY = 'enso-native-pip-aspect';
 export const NATIVE_PIP_FOLLOW_KEY = 'enso-native-pip-follow';
 export const PIP_MAX_MESSAGES = 18;

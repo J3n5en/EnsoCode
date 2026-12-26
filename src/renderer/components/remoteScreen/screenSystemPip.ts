@@ -1,22 +1,11 @@
+import { NATIVE_PIP_AUTO_KEY } from '@shared/nativePip';
+
 export type WebKitPresentationMode = 'inline' | 'fullscreen' | 'picture-in-picture';
 
 export interface WebKitVideoElement extends HTMLVideoElement {
   webkitPresentationMode?: WebKitPresentationMode;
   webkitSupportsPresentationMode?: (mode: WebKitPresentationMode) => boolean;
   webkitSetPresentationMode?: (mode: WebKitPresentationMode) => void;
-}
-
-export interface JpegPipBridge {
-  /** Prepare or refresh the canvas MediaStream from the latest decoded JPEG image. */
-  ensureStream(
-    image: HTMLImageElement | null,
-    fallbackWidth: number,
-    fallbackHeight: number
-  ): MediaStream | null;
-  /** Draw a newly loaded JPEG image onto the active PiP canvas. */
-  drawImage(image: HTMLImageElement): void;
-  /** Release canvas stream tracks when system PiP ends or view unmounts. */
-  stop(): void;
 }
 
 export function isStandardPipSupported(video?: HTMLVideoElement | null): boolean {
@@ -89,66 +78,206 @@ export async function exitSystemPip(video?: HTMLVideoElement | null): Promise<bo
   return false;
 }
 
-export function createJpegPipBridge(fps = 15): JpegPipBridge {
-  let canvas: HTMLCanvasElement | null = null;
-  let stream: MediaStream | null = null;
+export type ScreenPipState = 'preparing' | 'ready' | 'active';
+export type ScreenPipFailure = 'not-ready' | 'denied' | 'unsupported' | 'failed';
 
-  const draw = (image: HTMLImageElement) => {
-    if (!canvas) return;
-    const width = image.naturalWidth || canvas.width;
-    const height = image.naturalHeight || canvas.height;
-    if (width > 0 && height > 0 && (canvas.width !== width || canvas.height !== height)) {
+export interface ScreenPip {
+  /** 开始备画面；备好后状态变成 ready，之后点一下就能开 */
+  prepare(): void;
+  /** WebRTC 视频流；null 表示现在走 JPEG */
+  setLive(stream: MediaStream | null): void;
+  /** 新的 JPEG 帧已解码 */
+  drawFrame(): void;
+  /** 断线或重连时盖在画面上的字；null 表示画面正常 */
+  setNotice(text: string | null): void;
+  /** 必须在点击回调里直接调用：请求前不能有 await，否则 iOS 认为不是用户点的 */
+  enter(): Promise<ScreenPipFailure | null>;
+  exit(): Promise<void>;
+  dispose(): void;
+}
+
+const PRIME_RETRY_MS = 200;
+const HAVE_METADATA = 1;
+
+interface NativePipShell {
+  setPipAuto?: (enabled: boolean) => void;
+}
+
+/** iOS 同时只留一个小窗：会话画中画设成自动时，切后台会把控屏小窗顶掉，控屏小窗开着时先停用它 */
+function setChatAutoPip(enabled: boolean): void {
+  try {
+    if (localStorage.getItem(NATIVE_PIP_AUTO_KEY) !== 'on') return;
+    (window as { __ensoNative?: NativePipShell }).__ensoNative?.setPipAuto?.(enabled);
+  } catch {}
+}
+
+function failureOf(error: unknown): ScreenPipFailure {
+  const name = error instanceof Error || error instanceof DOMException ? error.name : '';
+  if (name === 'NotAllowedError') return 'denied';
+  if (name === 'NotSupportedError') return 'unsupported';
+  if (name === 'InvalidStateError') return 'not-ready';
+  return 'failed';
+}
+
+/**
+ * 控屏的系统画中画。小窗始终用同一个 video：平时放一张画布流备着，
+ * 打开后再换成 WebRTC 流；切换通道只换流，不换元素，小窗不会关。
+ */
+export function createScreenPip(
+  video: HTMLVideoElement,
+  options: {
+    picture: () => HTMLImageElement | HTMLVideoElement | null;
+    onState: (state: ScreenPipState) => void;
+  }
+): ScreenPip {
+  const canvas = document.createElement('canvas');
+  let still: MediaStream | null = null;
+  let live: MediaStream | null = null;
+  let notice: string | null = null;
+  let chatHeld = false;
+  let entering = false;
+  let disposed = false;
+  let primeTimer: ReturnType<typeof setInterval> | null = null;
+
+  const active = () => isVideoInSystemPip(video);
+  const ready = () => video.readyState >= HAVE_METADATA;
+
+  const draw = () => {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const picture = options.picture();
+    const isVideo = picture instanceof HTMLVideoElement;
+    const width = isVideo ? picture.videoWidth : (picture?.naturalWidth ?? 0);
+    const height = isVideo ? picture.videoHeight : (picture?.naturalHeight ?? 0);
+    const hasPicture = picture !== null && width > 0 && height > 0;
+    if (hasPicture && (canvas.width !== width || canvas.height !== height)) {
       canvas.width = width;
       canvas.height = height;
     }
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    if (hasPicture) {
+      ctx.drawImage(picture, 0, 0, canvas.width, canvas.height);
+    } else {
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+    }
+    if (notice === null) return;
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.7)';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#fff';
+    ctx.font = `${Math.round(canvas.height / 14)}px sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(notice, canvas.width / 2, canvas.height / 2, canvas.width * 0.9);
   };
 
+  const stopPriming = () => {
+    if (primeTimer) clearInterval(primeTimer);
+    primeTimer = null;
+  };
+
+  // 画布流只在画布被画时才出帧，桌面静止就一直没有画面：反复画到 video 收到第一帧
+  const prime = () => {
+    stopPriming();
+    draw();
+    if (ready()) return;
+    primeTimer = setInterval(() => {
+      if (ready()) stopPriming();
+      else draw();
+    }, PRIME_RETRY_MS);
+  };
+
+  const sync = () => {
+    if (entering || !still) return;
+    const next = active() && live && notice === null ? live : still;
+    if (video.srcObject !== next) {
+      video.srcObject = next;
+      void video.play().catch(() => undefined);
+      stopPriming();
+      if (next === still) prime();
+    }
+    options.onState(active() ? 'active' : ready() ? 'ready' : 'preparing');
+  };
+
+  const releaseChat = () => {
+    if (!chatHeld) return;
+    chatHeld = false;
+    setChatAutoPip(true);
+  };
+
+  const onPipChange = () => {
+    if (!active() && !entering) releaseChat();
+    sync();
+  };
+  const pipEvents = [
+    'enterpictureinpicture',
+    'leavepictureinpicture',
+    'webkitpresentationmodechanged',
+  ];
+  for (const name of pipEvents) video.addEventListener(name, onPipChange);
+  video.addEventListener('loadedmetadata', sync);
+  window.addEventListener('pagehide', releaseChat);
+
   return {
-    ensureStream(image, fallbackWidth, fallbackHeight) {
-      if (typeof document === 'undefined') return null;
-      if (!canvas) {
-        canvas = document.createElement('canvas');
-      }
-      const width = Math.max(2, Math.round(image?.naturalWidth || fallbackWidth || 1280));
-      const height = Math.max(2, Math.round(image?.naturalHeight || fallbackHeight || 720));
-      if (canvas.width !== width || canvas.height !== height) {
-        canvas.width = width;
-        canvas.height = height;
-      }
-      if (image) {
-        draw(image);
-      } else {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.fillStyle = '#000';
-          ctx.fillRect(0, 0, canvas.width, canvas.height);
-        }
-      }
-      if (!stream) {
-        if (typeof canvas.captureStream !== 'function') return null;
-        stream = canvas.captureStream(fps);
-      }
-      return stream;
+    prepare() {
+      if (still) return;
+      if (typeof canvas.captureStream !== 'function') return;
+      canvas.width = 1280;
+      canvas.height = 720;
+      still = canvas.captureStream();
+      sync();
     },
-
-    drawImage(image) {
-      if (!stream) return;
-      draw(image);
+    setLive(stream) {
+      if (live === stream) return;
+      live = stream;
+      sync();
     },
-
-    stop() {
-      if (stream) {
-        for (const track of stream.getTracks()) {
-          try {
-            track.stop();
-          } catch {}
-        }
-        stream = null;
+    drawFrame() {
+      if (primeTimer || (active() && video.srcObject === still)) draw();
+    },
+    setNotice(text) {
+      if (notice === text) return;
+      notice = text;
+      sync();
+      if (active() && video.srcObject === still) draw();
+    },
+    async enter() {
+      if (entering) return null;
+      if (!ready()) return 'not-ready';
+      draw();
+      void video.play().catch(() => undefined);
+      entering = true;
+      chatHeld = true;
+      setChatAutoPip(false);
+      let failure: ScreenPipFailure | null = null;
+      try {
+        if (!(await enterSystemPip(video))) failure = 'unsupported';
+      } catch (error) {
+        failure = failureOf(error);
       }
-      canvas = null;
+      entering = false;
+      if (disposed) {
+        void exitSystemPip(video).catch(() => undefined);
+        releaseChat();
+        return null;
+      }
+      if (failure || !active()) releaseChat();
+      sync();
+      return failure;
+    },
+    async exit() {
+      await exitSystemPip(video).catch(() => undefined);
+    },
+    dispose() {
+      disposed = true;
+      stopPriming();
+      for (const name of pipEvents) video.removeEventListener(name, onPipChange);
+      video.removeEventListener('loadedmetadata', sync);
+      window.removeEventListener('pagehide', releaseChat);
+      void exitSystemPip(video).catch(() => undefined);
+      releaseChat();
+      video.srcObject = null;
+      for (const track of still?.getTracks() ?? []) track.stop();
+      still = null;
     },
   };
 }

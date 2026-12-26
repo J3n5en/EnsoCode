@@ -267,8 +267,15 @@ export type RemoteScreenSimpleResult =
   | { ok: true }
   | { ok: false; error: string; reason?: RemoteScreenWindowFailure };
 
-/** sensitive-target：落点或焦点属于密码管理器、钥匙串或系统密码框 */
-export type RemoteScreenInputErrorCode = 'sensitive-target';
+/**
+ * 操作失败的原因，都是电脑端实际查到的；查不出就不带 code。
+ * sensitive-target：落点或焦点属于密码管理器、钥匙串或系统密码框
+ */
+export type RemoteScreenInputErrorCode =
+  | 'sensitive-target'
+  | 'accessibility'
+  | 'screen-locked'
+  | 'disabled';
 
 export type RemoteScreenInputResult =
   | { ok: true }
@@ -335,6 +342,11 @@ export type RemoteScreenEvent =
       height: number;
     }
   | {
+      kind: 'screen-lock';
+      sessionId: string;
+      locked: boolean;
+    }
+  | {
       kind: 'error';
       sessionId?: string;
       code: string;
@@ -394,7 +406,9 @@ export type RemoteScreenSignalToHost =
       kind: 'downgrade';
       sessionId: string;
       reason?: string;
-    };
+    }
+  /** 手机已经看到视频首帧，电脑可以停发 JPEG */
+  | { kind: 'video-playing'; sessionId: string };
 
 export type RemoteScreenInputCommand =
   | { kind: 'move'; fx: number; fy: number }
@@ -881,6 +895,8 @@ export function parseRemoteScreenSignal(input: unknown): RemoteScreenSignalToHos
         ? { kind: 'downgrade', sessionId, reason: input.reason.slice(0, 200) }
         : { kind: 'downgrade', sessionId };
     }
+    case 'video-playing':
+      return { kind: 'video-playing', sessionId };
     default:
       return null;
   }

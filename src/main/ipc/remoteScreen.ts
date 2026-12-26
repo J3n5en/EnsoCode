@@ -15,6 +15,7 @@ import {
 } from '@shared/computer/remoteScreen';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { remoteScreenHost } from '../services/computer/remoteScreen';
+import { watchScreenLock } from '../services/computer/screenLock';
 import { isMainRenderer } from '../services/renderers';
 import { setRemoteScreenEnabledListener } from './settings';
 
@@ -73,6 +74,7 @@ export function registerRemoteScreenHandlers(): void {
   setRemoteScreenEnabledListener((enabled) => {
     remoteScreenHost.onEnabledChanged(enabled);
   });
+  watchScreenLock((locked) => remoteScreenHost.onScreenLockChanged(locked));
   app.on('before-quit', () => {
     remoteScreenHost.dispose();
   });

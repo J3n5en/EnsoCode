@@ -20,6 +20,7 @@ const page = vi.hoisted(() => ({
   loop: { fn: () => {}, ms: 0 },
   /** 当前画面编成 JPEG 后的 base64 */
   jpeg: (_quality: number, _size: { width: number; height: number }): string => 'AAAA',
+  timeouts: new Map<number, () => void>(),
 }));
 
 interface Size {
@@ -162,10 +163,15 @@ function openPage(file: string): void {
       return 1;
     },
     clearInterval: () => {},
-    setTimeout,
-    clearTimeout,
+    setTimeout: (fn: () => void) => {
+      const id = page.timeouts.size + 1;
+      page.timeouts.set(id, fn);
+      return id;
+    },
+    clearTimeout: (id: number) => page.timeouts.set(id, () => {}),
     performance: { now: () => page.now ?? performance.now() },
   };
+  page.timeouts.clear();
   page.context = vm.createContext(Object.assign(context, { window: context }));
   vm.runInContext(script, page.context);
 }
@@ -283,6 +289,50 @@ describe('remote screen capture page', () => {
     await driver.updateOptions({ ...OPTS, fps: 30, maxWidth: 3840, maxHeight: 2160 });
     expect(await framerateAt(2500)).toBe(30);
     expect(await framerateAt(2500)).toBe(30);
+  });
+
+  it('keeps sending pictures until the viewer has seen the first video frame', async () => {
+    const driver = await started();
+    const drain = () => vm.runInContext('window.__drain()', page.context as vm.Context);
+    const sendsPicture = async () => {
+      drain();
+      await driver.nudge('s1');
+      return drain().frame !== null;
+    };
+    const connect = async () => {
+      await driver.requestWebRtcOffer('s1');
+      await driver.setWebRtcAnswer('s1', 'answer');
+    };
+    const pulseMode = () => {
+      drain();
+      page.pulse();
+      return drain().signals.find((s: { kind: string }) => s.kind === 'pulse').mode;
+    };
+
+    await connect();
+    expect(await sendsPicture()).toBe(true);
+    expect(pulseMode()).toBe('jpeg');
+    driver.confirmWebRtcVideo('old-session');
+    expect(await sendsPicture()).toBe(true);
+    driver.confirmWebRtcVideo('s1');
+    expect(await sendsPicture()).toBe(false);
+    expect(pulseMode()).toBe('webrtc');
+
+    // A new attempt must not inherit the confirmation of the previous one
+    await connect();
+    expect(await sendsPicture()).toBe(true);
+    driver.downgradeWebRtc('s1', 'connect-timeout');
+    expect(await sendsPicture()).toBe(true);
+  });
+
+  it('stops the pictures on its own when a connected viewer never confirms', async () => {
+    const driver = await started();
+    await driver.requestWebRtcOffer('s1');
+    await driver.setWebRtcAnswer('s1', 'answer');
+    for (const fire of page.timeouts.values()) fire();
+    vm.runInContext('window.__drain()', page.context as vm.Context);
+    await driver.nudge('s1');
+    expect(vm.runInContext('window.__drain()', page.context as vm.Context).frame).toBeNull();
   });
 
   it('keeps the resolution when bandwidth is short, and budgets bitrate by pixels', async () => {
@@ -631,9 +681,16 @@ describe('remote screen pictures sent through the relay', () => {
       maxFramerate: 60,
       scaleResolutionDownTo: { maxWidth: 3840, maxHeight: 2160 },
     });
+    // 视频还没在手机上出来，JPEG 接着发，仍按中继额度
+    const bridging = run(20_000, 50);
+    expect(bridging.length).toBeGreaterThan(0);
+    expect(mbps(bridging, 20_000)).toBeLessThanOrEqual(4.2);
+    driver.confirmWebRtcVideo('s1');
     expect(run(1_000, 50)).toEqual([]);
     driver.downgradeWebRtc('s1');
-    expect(run(200, 50).length).toBeGreaterThan(0);
+    const again = run(20_000, 50);
+    expect(again.length).toBeGreaterThan(0);
+    expect(mbps(again, 20_000)).toBeLessThanOrEqual(4.3);
   });
 
   it('keeps sending as before for a phone that does not say which way it is connected', async () => {
