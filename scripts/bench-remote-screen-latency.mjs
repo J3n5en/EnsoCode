@@ -195,10 +195,33 @@ const TRIALS = arg('trials', APP_TRIALS);
 
 const electron = createRequire(path.join(REPO, 'package.json'))('electron');
 
+/** 采集页里的时间线：报价、应答、ICE 状态各在什么时候发生 */
+const CONNECT_PATCH = [
+  'window.__marks = [];',
+  'const mrk = (w) => window.__marks.push({ at: Date.now(), what: w });',
+  'const PrevPeer = window.RTCPeerConnection;',
+  'window.RTCPeerConnection = function (...a) {',
+  '  const pc = new PrevPeer(...a);',
+  '  mrk("capture pc created");',
+  '  pc.addEventListener("iceconnectionstatechange", () => mrk("host ice " + pc.iceConnectionState));',
+  '  pc.addEventListener("connectionstatechange", () => mrk("host conn " + pc.connectionState));',
+  '  return pc;',
+  '};',
+  'const realOffer = window.__requestOffer;',
+  'window.__requestOffer = async (...a) => { mrk("__requestOffer enter"); const r = await realOffer(...a); mrk("__requestOffer done"); return r; };',
+  'const realAnswer = window.__setAnswer;',
+  'window.__setAnswer = async (...a) => { mrk("__setAnswer enter"); const r = await realAnswer(...a); mrk("__setAnswer done"); return r; };',
+  'const realIce = window.__addIce;',
+  'window.__addIce = async (...a) => { mrk("__addIce"); return realIce(...a); };',
+  'const realPlaying = window.__videoPlaying;',
+  'window.__videoPlaying = (...a) => { mrk("__videoPlaying"); return realPlaying(...a); };',
+].join('\n');
+
 function runOnce(fps, netName) {
   const proxy = createProxy(NETWORKS[netName]);
   return new Promise((resolve, reject) => {
     const userData = mkdtempSync(path.join(WORK, 'user-'));
+    const connect = process.argv.includes('--connect');
     const proc = spawn(electron, [path.join(WORK, 'host/host.cjs')], {
       stdio: ['ignore', 'inherit', process.env.BENCH_DEBUG ? 'inherit' : 'ignore', 'ipc'],
       env: {
@@ -211,11 +234,13 @@ function runOnce(fps, netName) {
         BENCH_FPS: String(fps),
         BENCH_CONTENT: arg('content', 'cursor'),
         BENCH_LOW_LATENCY: process.argv.includes('--low-latency') ? 'true' : 'false',
-        BENCH_STROKES: String(STROKES),
+        BENCH_STROKES: connect ? '0' : String(STROKES),
         BENCH_LANDSCAPE: LANDSCAPE ? '1' : '',
         BENCH_SHOT: arg('shot', ''),
         BENCH_TRIALS: TRIALS,
-        BENCH_CAPTURE_PATCH: arg('capture-patch', ''),
+        BENCH_CONNECT: connect ? '1' : '',
+        BENCH_DESK_ANIMATE: process.argv.includes('--animate') ? '1' : '',
+        BENCH_CAPTURE_PATCH: connect ? CONNECT_PATCH : arg('capture-patch', ''),
       },
     });
     child = proc;
@@ -325,6 +350,28 @@ const SEGMENTS = [
 
 console.error('构建中…');
 await buildAll();
+if (process.argv.includes('--connect')) {
+  const raw = await runOnce(FPS[0] ?? 30, NETS[0] ?? 'lan');
+  const marks = [
+    ...raw.timeline.phone.map((m) => ({ ...m, src: 'phone' })),
+    ...raw.timeline.host.map((m) => ({ ...m, src: 'host ' })),
+    ...raw.timeline.capture.map((m) => ({ ...m, src: 'cap  ' })),
+  ].sort((a, b) => a.at - b.at);
+  const base = marks.find((m) => m.what === 'start sent')?.at ?? marks[0]?.at ?? Date.now();
+  console.log(`\n### ${TAG} 连接时间线（ms，0 = 手机发出连接请求）  ice=${raw.timeline.ice}`);
+  console.log(
+    `host conn=${raw.timeline.conn} sent=${JSON.stringify(raw.timeline.sent)} recv=${JSON.stringify(raw.timeline.recv)}`
+  );
+  for (const m of marks) console.log(`${String(m.at - base).padStart(6)}  ${m.src}  ${m.what}`);
+  const jpeg = marks.find((m) => m.what === 'jpeg painted');
+  const video = marks.find((m) => m.what === 'ui mode webrtc');
+  if (jpeg && video) {
+    console.log(
+      `\nJPEG 首帧 ${jpeg.at - base}ms → WebRTC 画面 ${video.at - base}ms：JPEG 独占 ${video.at - jpeg.at}ms`
+    );
+  }
+  process.exit(0);
+}
 const all = [];
 for (let run = 0; run < RUNS; run += 1) {
   for (const net of NETS) {
