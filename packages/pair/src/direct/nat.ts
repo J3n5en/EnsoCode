@@ -14,6 +14,12 @@ interface Parsed {
   base: string | null;
 }
 
+/** mdns：浏览器用 .local 名字隐藏了的本机地址 */
+function familyOf(address: string): 'v4' | 'v6' | 'mdns' {
+  if (address.endsWith('.local')) return 'mdns';
+  return address.includes(':') ? 'v6' : 'v4';
+}
+
 function parse(candidate: string): Parsed | null {
   const parts = normalizeCandidate(candidate).split(/\s+/);
   const typIdx = parts.indexOf('typ');
@@ -24,7 +30,11 @@ function parse(candidate: string): Parsed | null {
     typ: parts[typIdx + 1],
     address: parts[4],
     port: parts[5],
-    base: raddr > 0 && rport > 0 ? `${parts[raddr + 1]}:${parts[rport + 1]}` : null,
+    // libdatachannel 的 raddr 恒为 0.0.0.0：不带地址族的话，一个 IPv4 加一个 IPv6 会被当成对称 NAT
+    base:
+      raddr > 0 && rport > 0
+        ? `${familyOf(parts[4])} ${parts[raddr + 1]}:${parts[rport + 1]}`
+        : null,
   };
 }
 
@@ -42,19 +52,16 @@ export function classifyNatMapping(candidates: string[]): NatMapping {
   return 'cone';
 }
 
-/** 一行摘要供日志：`host×2 srflx×1 v6 nat=cone`；无候选为 `none` */
+/** 一行摘要供日志，只有数量：`host v4×2 v6×3 srflx v4×1 v6×0 nat=cone`；无候选为 `none` */
 export function describeCandidates(candidates: string[]): string {
-  const counts = new Map<string, number>();
-  let v6 = false;
-  for (const c of candidates) {
-    const p = parse(c);
-    if (!p) continue;
-    counts.set(p.typ, (counts.get(p.typ) ?? 0) + 1);
-    if (p.address.includes(':')) v6 = true;
-  }
-  if (counts.size === 0) return 'none';
-  const parts = [...counts].map(([typ, n]) => `${typ}×${n}`);
-  if (v6) parts.push('v6');
-  parts.push(`nat=${classifyNatMapping(candidates)}`);
-  return parts.join(' ');
+  const parsed = candidates.flatMap((c) => parse(c) ?? []);
+  if (parsed.length === 0) return 'none';
+  const count = (typ: string, family: string): number =>
+    parsed.filter((p) => p.typ === typ && familyOf(p.address) === family).length;
+  const mdns = count('host', 'mdns');
+  return [
+    `host v4×${count('host', 'v4')} v6×${count('host', 'v6')}${mdns ? ` mdns×${mdns}` : ''}`,
+    `srflx v4×${count('srflx', 'v4')} v6×${count('srflx', 'v6')}`,
+    `nat=${classifyNatMapping(candidates)}`,
+  ].join(' ');
 }

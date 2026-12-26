@@ -6,6 +6,7 @@ import type {
   IceServerEntry,
 } from '@enso/pair';
 import { app } from '@platform';
+import { noteStun, pickStun, STUN_ANSWER_MS, stunName } from './pairStunPicker';
 
 /**
  * Electron main 侧的 WebRTC 对端：node-datachannel（libdatachannel N-API 绑定）。
@@ -40,20 +41,20 @@ export function isDirectPeerAvailable(): boolean {
   return Boolean(ndc);
 }
 
-function toNdcIceServers(entries: IceServerEntry[]): string[] {
-  return entries.flatMap((e) => e.urls);
-}
-
 export const mainDirectPeerFactory: DirectPeerFactory = (iceServers) => {
   if (!ndc) return null;
   return createPeer(ndc, iceServers);
 };
 
 function createPeer(mod: Ndc, iceServers: IceServerEntry[]): DirectPeer {
+  // libdatachannel 收到多个 STUN 也只随机用一个，不如自己选
+  const stun = pickStun(iceServers.flatMap((e) => e.urls));
   const pc = new mod.PeerConnection('pair', {
-    iceServers: toNdcIceServers(iceServers),
+    iceServers: stun ? [stun] : [],
     iceTransportPolicy: 'all',
   });
+  const stunTimer = setTimeout(() => stun && noteStun(stun, false), STUN_ANSWER_MS);
+  stunTimer.unref?.();
   let dc: NdcChannel | null = null;
   let bulkDc: NdcChannel | null = null;
   let bulkOpened = false;
@@ -124,6 +125,10 @@ function createPeer(mod: Ndc, iceServers: IceServerEntry[]): DirectPeer {
 
   pc.onLocalCandidate((candidate, mid) => {
     if (closed) return;
+    if (stun && / typ srflx\b/.test(candidate)) {
+      clearTimeout(stunTimer);
+      noteStun(stun, true);
+    }
     for (const cb of iceCbs) cb({ candidate, sdpMid: mid });
   });
   pc.onStateChange((state) => {
@@ -161,6 +166,7 @@ function createPeer(mod: Ndc, iceServers: IceServerEntry[]): DirectPeer {
     });
 
   return {
+    stun: stun && stunName(stun),
     async createOffer() {
       const pending = waitLocalDescription();
       attach(pc.createDataChannel('pair'), 'ctrl');
@@ -230,6 +236,7 @@ function createPeer(mod: Ndc, iceServers: IceServerEntry[]): DirectPeer {
     close() {
       if (closed) return;
       closed = true;
+      clearTimeout(stunTimer);
       bulkOpened = false;
       try {
         bulkDc?.close();

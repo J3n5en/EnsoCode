@@ -13,6 +13,14 @@ export function nativeCaptionInsetCss(gap = '0px'): string {
   return `calc(100% - env(titlebar-area-width, calc(100% - ${WINDOWS_CAPTION_BUTTONS_WIDTH}px)) + ${gap})`;
 }
 
+/** 原生窗口按钮在页面里占多大（CSS 像素）：系统按 DIP 画，页面缩小时它在页面里反而更大 */
+export function nativeCaptionSize(zoomFactor = 1): { width: number; height: number } {
+  return {
+    width: WINDOWS_CAPTION_BUTTONS_WIDTH / zoomFactor,
+    height: WINDOW_TITLE_BAR_HEIGHT / zoomFactor,
+  };
+}
+
 export interface TitleBarAppearance {
   /** `#rrggbb`，或带 alpha 的 `#rrggbbaa`（壁纸透过原生按钮区） */
   color: string;

@@ -58,6 +58,7 @@ describe('computer keyboard on the phone', () => {
     platform = 'darwin';
     const ok = { ok: true };
     window.electronAPI = {
+      env: { platform: 'darwin' },
       remoteScreen: {
         listSources: vi.fn(async () => ({ ...SOURCES, platform })),
         start: vi.fn(async () => ({

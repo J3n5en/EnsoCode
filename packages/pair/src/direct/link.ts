@@ -3,6 +3,7 @@ import { createReassembler, encodeChunks, type Reassembler } from './chunk';
 import {
   DIRECT_NEGOTIATE_TIMEOUT_MS,
   type DirectAction,
+  type DirectEvent,
   type DirectRole,
   type DirectState,
   type DirectTransport,
@@ -281,14 +282,18 @@ export class DirectLink {
   private pendingIce: { candidate: string; sdpMid: string | null } | null = null;
   private localCandidates: string[] = [];
   private remoteCandidates: string[] = [];
+  private attempt = { trigger: '', startedAt: 0 };
+  private lastEnd = 'none';
 
-  private dispatch(event: Parameters<typeof reduceDirect>[1]): void {
+  private dispatch(event: DirectEvent): void {
     if (this.closed) return;
     const prev = this.state;
     const wasDirect = this.transport() === 'direct';
     const { state, actions } = reduceDirect(this.state, event);
     this.state = state;
-    this.diagnose(prev, event);
+    const restarted = actions.some((a) => a.type === 'create-offer' || a.type === 'accept-offer');
+    this.diagnose(prev, event, restarted);
+    if (restarted) this.attempt = { trigger: this.triggerOf(event), startedAt: Date.now() };
     for (const action of actions) this.run(action);
     this.traceResume(prev, wasDirect, event);
   }
@@ -306,11 +311,7 @@ export class DirectLink {
   }
 
   /** 恢复路径的结果打点：开始见 resume()，这里补 ok / fail / slower 与距回前台的耗时 */
-  private traceResume(
-    prev: DirectState,
-    wasDirect: boolean,
-    event: Parameters<typeof reduceDirect>[1]
-  ): void {
+  private traceResume(prev: DirectState, wasDirect: boolean, event: DirectEvent): void {
     if (!this.resuming()) return;
     const ms = Date.now() - this.resumeAt!;
     let outcome: string | null = null;
@@ -332,23 +333,39 @@ export class DirectLink {
     this.deps.onDiagnostic?.(`direct-resume ${stage} +${Date.now() - this.resumeAt!}ms`);
   }
 
-  private diagnose(prev: DirectState, event: Parameters<typeof reduceDirect>[1]): void {
-    if (!this.deps.onDiagnostic || prev.phase !== 'negotiating') return;
-    const outcome =
-      this.state.phase === 'connected'
-        ? 'open'
-        : event.type === 'negotiate-timeout' || event.type === 'dc-close'
-          ? 'failed'
-          : null;
-    if (!outcome) return;
-    this.deps.onDiagnostic(
-      `direct ${outcome} gen=${prev.gen} local[${describeCandidates(this.localCandidates)}] remote[${describeCandidates(this.remoteCandidates)}]`
-    );
-    if (outcome !== 'open') return;
+  /** 每次协商结束恰好记一行；被对端关闭、被新一代顶替的也记，否则日志里只剩一半失败 */
+  private diagnose(prev: DirectState, event: DirectEvent, restarted: boolean): void {
+    const active = prev.phase === 'negotiating' || prev.phase === 'connected';
+    if (!active || (this.state.phase === prev.phase && !restarted)) return;
+    const { trigger, startedAt } = this.attempt;
+    const end = event.type === 'offer' ? 'superseded' : event.type;
+    this.lastEnd = end;
     const onDiagnostic = this.deps.onDiagnostic;
+    if (!onDiagnostic || prev.phase !== 'negotiating') return;
+    const open = this.state.phase === 'connected';
+    const failed = end === 'negotiate-timeout' || end === 'dc-close';
+    onDiagnostic(
+      [
+        `direct ${open ? 'open' : failed ? 'failed' : 'aborted'} gen=${prev.gen}`,
+        ...(open ? [] : [`end=${end}`]),
+        `trigger=${trigger}`,
+        `start=${new Date(startedAt).toISOString()}`,
+        `took=${Date.now() - startedAt}ms`,
+        ...(this.peer?.stun ? [`stun=${this.peer.stun}`] : []),
+        `local[${describeCandidates(this.localCandidates)}]`,
+        `remote[${describeCandidates(this.remoteCandidates)}]`,
+      ].join(' ')
+    );
+    if (!open) return;
     void this.peer?.describePath?.().then((path) => {
       if (path) onDiagnostic(`direct path gen=${prev.gen} ${path}`);
     });
+  }
+
+  /** host 只看得到对端发来 offer，看不到对端为什么发；写明是新页面，还是上一次怎么结束之后又来的 */
+  private triggerOf(event: DirectEvent): string {
+    if (event.type !== 'offer') return event.type;
+    return event.gen === 1 ? 'page-open' : `after:${this.lastEnd}`;
   }
 
   private run(action: DirectAction): void {

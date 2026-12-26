@@ -182,6 +182,34 @@ describe('remote screen recovery', () => {
       expect(phone.api.start).toHaveBeenCalledTimes(1);
     });
 
+    it('tells the computer what it saw when video never showed up', async () => {
+      const reasons = () =>
+        sent('downgrade').map((s) => (s.kind === 'downgrade' ? s.reason : undefined));
+      await phone.enter();
+      await wait(9_000);
+      expect(reasons()).toEqual(['connect-timeout no-offer']);
+
+      phone.api.signal.mockClear();
+      await wait(3_000);
+      const peer = await offer();
+      HTMLMediaElement.prototype.play = async () => {
+        throw new DOMException('', 'NotAllowedError');
+      };
+      peer.iceConnectionState = 'connected';
+      act(() => peer.ontrack?.({ streams: [{}], track: {} }));
+      await wait(9_000);
+      expect(reasons()).toEqual(['connect-timeout ice-connected play-blocked']);
+    });
+
+    it('tells the computer when this phone has no WebRTC at all', async () => {
+      vi.stubGlobal('RTCPeerConnection', undefined);
+      await phone.enter();
+      expect(sent('request-offer')).toHaveLength(0);
+      expect(sent('downgrade')).toEqual([
+        { kind: 'downgrade', sessionId: 's1', reason: 'no-webrtc' },
+      ]);
+    });
+
     it('keeps the pictures and slows down while video cannot get through', async () => {
       await droppedToPictures();
       const requests: number[] = [];
