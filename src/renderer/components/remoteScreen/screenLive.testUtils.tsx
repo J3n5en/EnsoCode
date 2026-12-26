@@ -169,6 +169,17 @@ export function createScreenHarness() {
   };
   const onMinimize = vi.fn();
   const onClose = vi.fn();
+  const render = (minimized: boolean) =>
+    act(() =>
+      root?.render(
+        <ScreenLiveView
+          minimized={minimized}
+          onMinimize={onMinimize}
+          onExpand={() => {}}
+          onClose={onClose}
+        />
+      )
+    );
   return {
     api,
     onMinimize,
@@ -193,16 +204,12 @@ export function createScreenHarness() {
       container = document.createElement('div');
       document.body.appendChild(container);
       root = createRoot(container);
-      act(() =>
-        root?.render(
-          <ScreenLiveView
-            minimized={false}
-            onMinimize={onMinimize}
-            onExpand={() => {}}
-            onClose={onClose}
-          />
-        )
-      );
+      render(false);
+      await settle();
+    },
+    /** 收成右下角小窗 */
+    async minimize() {
+      render(true);
       await settle();
     },
     async click(name: string) {

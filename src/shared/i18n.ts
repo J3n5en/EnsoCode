@@ -1729,6 +1729,8 @@ export const zhTranslations: Record<string, string> = {
   'Fit to original size': '适应初始大小',
   'View fullscreen': '全屏查看',
   'Exit fullscreen': '退出全屏',
+  'Enter fullscreen': '进入全屏',
+  "The browser didn't go fullscreen. Please tap again": '浏览器没有进入全屏，请再点一次',
   'Save image': '保存图片',
   'Export SVG': '导出 SVG',
   'Export PNG': '导出 PNG',

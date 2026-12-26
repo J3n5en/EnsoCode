@@ -24,8 +24,8 @@ const DRAG_THRESHOLD_PX = 8;
 const HOLD_MS = 450;
 const FADE_AFTER_MS = 3_000;
 const MENU_GAP = 8;
-/** 6 行各 44，加上下内边距和边框 */
-const MENU_HEIGHT = 6 * 44 + 10;
+/** 每行 44，加上下内边距和边框 */
+const menuHeightOf = (rows: number) => rows * 44 + 10;
 /** 通知贴着屏幕底部弹，这个高度以内的圆钮会被它盖住 */
 const TOAST_BAND_PX = 240;
 /** 通知自带至少 16 的底边距，留一半当间隔 */
@@ -73,6 +73,8 @@ export interface ScreenQuickMenu {
   onClose: () => void;
   /** 长按后松手 */
   onHold: () => void;
+  /** 菜单有几行，用来算高度 */
+  rows: number;
   children: ReactNode;
 }
 
@@ -217,8 +219,9 @@ export function ScreenToolbarHandle({
   const menuTop = Math.max(insets.top, topClear) + MENU_GAP;
   const menuRoom = Math.max(0, screen.height - insets.bottom - MENU_GAP - menuTop);
   // 一列放不下（横屏开着键盘）就排两列
-  const twoColumns = menuRoom < MENU_HEIGHT;
-  const menuHeight = Math.min(menuRoom, twoColumns ? MENU_HEIGHT / 2 + 5 : MENU_HEIGHT);
+  const rows = quickMenu?.rows ?? 0;
+  const twoColumns = menuRoom < menuHeightOf(rows);
+  const menuHeight = Math.min(menuRoom, menuHeightOf(twoColumns ? Math.ceil(rows / 2) : rows));
   const menuStyle = {
     top: Math.max(menuTop, Math.min(top, menuTop + menuRoom - menuHeight)),
     maxHeight: menuHeight,
