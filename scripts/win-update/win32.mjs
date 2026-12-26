@@ -111,13 +111,33 @@ function windowString(hwnd, read) {
   return buffer.toString('utf16le', 0, length * 2);
 }
 
+const GetDlgCtrlID = user32.func('int __stdcall GetDlgCtrlID(intptr_t hwnd)');
+const GetWindowLongPtrW = user32.func(
+  'intptr_t __stdcall GetWindowLongPtrW(intptr_t hwnd, int index)'
+);
+
 export function describeWindows(pid) {
-  return Array.from(visibleWindows(new Set([pid])), (hwnd) => ({
-    title: windowString(hwnd, GetWindowTextW),
-    className: windowString(hwnd, GetClassNameW),
-    enabled: IsWindowEnabled(hwnd),
-    buttons: Object.keys(BUTTON).filter((key) => IsWindowVisible(GetDlgItem(hwnd, BUTTON[key]))),
-  }));
+  return Array.from(visibleWindows(new Set([pid])), (hwnd) => {
+    const buttons = {};
+    for (const [key, id] of Object.entries(BUTTON)) {
+      const item = GetDlgItem(hwnd, id);
+      if (item)
+        buttons[key] = {
+          id: GetDlgCtrlID(item),
+          visible: IsWindowVisible(item),
+          enabled: IsWindowEnabled(item),
+          style: Number(GetWindowLongPtrW(item, -16)).toString(16),
+        };
+    }
+    return {
+      hwnd: Number(hwnd).toString(16),
+      title: windowString(hwnd, GetWindowTextW),
+      className: windowString(hwnd, GetClassNameW),
+      enabled: IsWindowEnabled(hwnd),
+      style: Number(GetWindowLongPtrW(hwnd, -16)).toString(16),
+      buttons,
+    };
+  });
 }
 
 /** NSIS 进度窗也是 #32770，必须同时匹配可见且可用的按钮，避免误点进度窗的取消。 */

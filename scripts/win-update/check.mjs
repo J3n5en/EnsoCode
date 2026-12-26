@@ -104,7 +104,10 @@ function assertService(installed) {
   });
   assert.equal(result.status, installed ? 0 : 1060, result.stdout || String(result.error));
   if (installed) {
-    assert.equal(powershell(`(Get-ItemProperty HKLM:\\SOFTWARE\\${LOCK_SERVICE}).Client`), APP_EXE);
+    assert.equal(
+      powershell(`(Get-ItemProperty HKLM:\\SOFTWARE\\${LOCK_SERVICE}).Client`).toLowerCase(),
+      APP_EXE.toLowerCase()
+    );
   }
 }
 
@@ -202,14 +205,16 @@ async function withUpdate(installer, exercise) {
     await until('installer exit', exited, 30_000);
     if (expectedCode !== null) assert.equal(child.exitCode, expectedCode);
   } catch (error) {
-    console.error({
-      pid: child.pid,
-      code: child.exitCode,
-      signal: child.signalCode,
-      windows: describeWindows(child.pid),
-      children: listProcesses().filter((p) => p.parent === child.pid),
-      stages: stages(),
-    });
+    console.error(
+      JSON.stringify({
+        pid: child.pid,
+        code: child.exitCode,
+        signal: child.signalCode,
+        windows: describeWindows(child.pid),
+        children: listProcesses().filter((p) => p.parent === child.pid),
+        stages: stages(),
+      })
+    );
     throw error;
   } finally {
     if (child.pid && !exited()) {
