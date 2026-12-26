@@ -5,8 +5,8 @@ import {
   type RemoteScreenWindowFailure,
   type SourceRect,
 } from '@shared/computer/remoteScreen';
+import { sameWindowSize } from './windowPlacement';
 
-export const MENU_BAR_TOP_MARGIN = 28;
 export const DEFAULT_MIN_WINDOW_WIDTH = 360;
 export const DEFAULT_MIN_WINDOW_HEIGHT = 320;
 
@@ -39,27 +39,25 @@ function failureOf(error: unknown): { error: string; reason?: RemoteScreenWindow
 }
 
 export interface ComputeFittedWindowRectInput {
-  displayBounds: SourceRect;
+  /** 屏幕上除去菜单栏和程序坞、窗口真正能占的部分 */
+  workArea: SourceRect;
   originalRect: SourceRect;
   aspectWidth: number;
   aspectHeight: number;
   minWidth?: number;
   minHeight?: number;
+  maxWidth?: number;
+  maxHeight?: number;
 }
 
 /**
- * Pure calculation for fitting a desktop window inside `displayBounds`
- * (respecting the macOS menu bar margin at the top) to match a target
- * mobile/portrait aspect ratio while honoring minimum dimensions and centering.
+ * Pure calculation for fitting a desktop window inside `workArea` to match a
+ * target mobile/portrait aspect ratio while honoring size limits and centering.
  */
 export function computeFittedWindowRect(input: ComputeFittedWindowRectInput): SourceRect {
-  const displayWidth = Math.max(1, Math.round(input.displayBounds.width));
-  const displayHeight = Math.max(1, Math.round(input.displayBounds.height));
-  const topMargin = Math.min(MENU_BAR_TOP_MARGIN, Math.max(0, displayHeight - 1));
-  const usableX = Math.round(input.displayBounds.x);
-  const usableY = Math.round(input.displayBounds.y) + topMargin;
-  const usableWidth = displayWidth;
-  const usableHeight = Math.max(1, displayHeight - topMargin);
+  const area = cloneRect(input.workArea);
+  const usableWidth = Math.max(1, Math.min(area.width, input.maxWidth ?? area.width));
+  const usableHeight = Math.max(1, Math.min(area.height, input.maxHeight ?? area.height));
 
   const minWidth = Math.min(
     usableWidth,
@@ -94,10 +92,30 @@ export function computeFittedWindowRect(input: ComputeFittedWindowRectInput): So
   width = Math.min(usableWidth, Math.max(minWidth, width));
   height = Math.min(usableHeight, Math.max(minHeight, height));
 
-  const x = usableX + Math.round((usableWidth - width) / 2);
-  const y = usableY + Math.round((usableHeight - height) / 2);
+  const x = area.x + Math.round((area.width - width) / 2);
+  const y = area.y + Math.round((area.height - height) / 2);
 
   return { x, y, width, height };
+}
+
+/**
+ * 系统或应用没给到要的尺寸时，把实际尺寸当成上下限再算一次，用另一边去凑比例。
+ * 只改一次；算出来还是现在这个大小，说明已经最接近，返回 null 不再动窗口。
+ */
+function correctFittedRect(
+  request: ComputeFittedWindowRectInput,
+  asked: SourceRect,
+  actual: SourceRect
+): SourceRect | null {
+  if (sameWindowSize(asked, actual)) return null;
+  const next = computeFittedWindowRect({
+    ...request,
+    ...(actual.width > asked.width ? { minWidth: actual.width } : {}),
+    ...(actual.width < asked.width ? { maxWidth: actual.width } : {}),
+    ...(actual.height > asked.height ? { minHeight: actual.height } : {}),
+    ...(actual.height < asked.height ? { maxHeight: actual.height } : {}),
+  });
+  return sameWindowSize(next, actual) ? null : { ...next, y: actual.y };
 }
 
 export function isZoomableDevApp(appName: string): boolean {
@@ -163,7 +181,8 @@ export interface WindowFitRestoreSummary {
 export interface WindowFitManagerDeps {
   platform?: NodeJS.Platform;
   getWindowBounds: (target: WindowFitTargetIdentity) => Promise<SourceRect | null>;
-  setWindowBounds: (target: WindowFitTargetIdentity, rect: SourceRect) => Promise<void>;
+  /** 返回窗口实际落定的位置和大小，系统或应用可能没有照给的来 */
+  setWindowBounds: (target: WindowFitTargetIdentity, rect: SourceRect) => Promise<SourceRect>;
   sendZoomChord: (target: WindowFitTargetIdentity, keys: string[]) => Promise<void>;
   readLedger: () => Promise<WindowFitLedger | null> | WindowFitLedger | null;
   writeLedger: (ledger: WindowFitLedger) => Promise<void> | void;
@@ -174,7 +193,7 @@ export interface WindowFitManagerDeps {
 export interface WindowFitManager {
   fitWindow(
     win: WindowFitTarget,
-    displayBounds: SourceRect,
+    workArea: SourceRect,
     opts: WindowFitOptions
   ): Promise<WindowFitApplyResult>;
   restoreWindow(windowId: string): Promise<{ restored: boolean; error?: string }>;
@@ -382,7 +401,7 @@ export function createWindowFitManager(deps: WindowFitManagerDeps): WindowFitMan
     return { restored, failed };
   };
 
-  const applyFit: WindowFitManager['fitWindow'] = async (win, displayBounds, opts) => {
+  const applyFit: WindowFitManager['fitWindow'] = async (win, workArea, opts) => {
     const others = await restoreEntries([...entries.keys()].filter((id) => id !== win.windowId));
     const restoredPrevious = others.restored.length > 0;
 
@@ -391,14 +410,15 @@ export function createWindowFitManager(deps: WindowFitManagerDeps): WindowFitMan
       ? cloneRect(existing.originalRect)
       : cloneRect((await deps.getWindowBounds(win).catch(() => null)) ?? win.rect);
 
-    const fittedRect = computeFittedWindowRect({
-      displayBounds,
+    const request: ComputeFittedWindowRectInput = {
+      workArea,
       originalRect,
       aspectWidth: opts.aspectWidth,
       aspectHeight: opts.aspectHeight,
       minWidth: opts.minWidth,
       minHeight: opts.minHeight,
-    });
+    };
+    let fittedRect = computeFittedWindowRect(request);
 
     const desiredZoomSteps = isZoomableDevApp(win.app) ? clampZoomSteps(opts.zoomSteps) : 0;
     const previousZoomSteps = existing?.zoomSteps ?? 0;
@@ -418,7 +438,10 @@ export function createWindowFitManager(deps: WindowFitManagerDeps): WindowFitMan
     await persistEntries();
 
     try {
-      await deps.setWindowBounds(win, fittedRect);
+      const asked = fittedRect;
+      fittedRect = await deps.setWindowBounds(win, asked);
+      const corrected = correctFittedRect(request, asked, fittedRect);
+      if (corrected) fittedRect = await deps.setWindowBounds(win, corrected);
     } catch (error) {
       if (!existing) {
         // 位置和大小分两步设置，可能只成功了一半
@@ -476,7 +499,7 @@ export function createWindowFitManager(deps: WindowFitManagerDeps): WindowFitMan
   };
 
   return {
-    fitWindow: (win, displayBounds, opts) => serialize(() => applyFit(win, displayBounds, opts)),
+    fitWindow: (win, workArea, opts) => serialize(() => applyFit(win, workArea, opts)),
 
     restoreWindow: (windowId) =>
       serialize(async () => {
