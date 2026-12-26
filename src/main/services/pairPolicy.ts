@@ -128,7 +128,6 @@ export function parsePhoneCommand(value: unknown): CommandCheck {
       if (!isGen(v.gen)) return { ok: false, error: 'invalid gen' };
       return { ok: true, command: value as PhoneToHost };
     case 'probe':
-    case 'probe-ack':
       if (!isGen(v.nonce)) return { ok: false, error: 'invalid nonce' };
       return { ok: true, command: value as PhoneToHost };
     case 'link-diagnostics': {

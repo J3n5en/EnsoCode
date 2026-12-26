@@ -158,10 +158,8 @@ interface Connection {
   remoteGzip: boolean;
   /** 对端支持二进制加密帧 v2 */
   remoteV2: boolean;
-  /** peer-joined 后短时间内仅走中继，避开直连抢先于重放重置到达；手机报告已排空后提前结束 */
+  /** peer-joined 后短时间内仅走中继，避开直连抢先于重放重置到达 */
   relayOnlyUntil: number;
-  drain: RelayDrain;
-  drainNonce: number;
   /** 直连和中继共用：一帧只封一次 */
   replay: FrameReplay;
 }
@@ -536,8 +534,6 @@ function openConnection(device: PairedDevice): void {
     remoteGzip: false,
     remoteV2: false,
     relayOnlyUntil: 0,
-    drain: new RelayDrain(),
-    drainNonce: 0,
     replay: createFrameReplay(
       (key, payload, nonce) =>
         conn.remoteV2
@@ -556,7 +552,6 @@ function openConnection(device: PairedDevice): void {
     onTransportChange: (transport) => {
       conn.rttMs = null;
       conn.remoteWindow.forgetRtt();
-      if (transport === 'relay') conn.drain.cancel();
       // 直连掉了且中继也不在：两条路都没了才算离线，转系统推送
       if (transport === 'relay' && conn.ws?.readyState !== 1) conn.phoneOnline = false;
       notifyStatus();
@@ -625,7 +620,6 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
     conn.heartbeat = null;
     conn.ws = null;
     conn.dropRelay = null;
-    conn.drain.cancel();
     if (conn.direct.transport() !== 'direct') {
       conn.phoneOnline = false;
       resetConnectionRuntime(conn);
@@ -675,7 +669,6 @@ function attachHostSocket(conn: Connection, ws: WebSocket, generation: number): 
         if (control.type === 'peer-joined') {
           conn.replay.peerReset();
           conn.relayOnlyUntil = Date.now() + RESET_RELAY_ONLY_MS;
-          conn.drain.cancel();
           conn.phoneOnline = true;
           conn.phoneVisible = true;
           conn.direct.peerOnline(true);
@@ -789,11 +782,7 @@ async function handleFrame(
   if (payload === undefined) return;
   if (!connectionCurrent(conn, generation, ioEpoch)) return;
   if (conn.replay.takeHello()) void send(conn, { type: 'replay-hello' } as HostToPhone);
-  if (isReplayHello(payload)) {
-    if ((payload as { drained?: unknown }).drained === conn.replay.localChallenge())
-      releaseRelayOnly(conn);
-    return;
-  }
+  if (isReplayHello(payload)) return;
   if (!conn.phoneOnline) {
     conn.phoneOnline = true;
     notifyStatus();
@@ -835,9 +824,6 @@ async function handleFrame(
     case 'probe':
       // 测速必须走中继，走直连会测到 DC 而不是中继路径
       void enqueueSend(conn, { type: 'probe-ack', nonce: command.nonce }, true);
-      break;
-    case 'probe-ack':
-      if (conn.drain.ack(command.nonce)) conn.relayOnlyUntil = 0;
       break;
     case 'link-diagnostics':
       for (const drop of command.drops) {
@@ -943,18 +929,6 @@ function enqueueSend(
     () => undefined
   );
   return task;
-}
-
-/** 手机已改走直连：下行同样先排空中继再切，避免后发的帧越过还在中继上的帧 */
-function releaseRelayOnly(conn: Connection): void {
-  if (Date.now() >= conn.relayOnlyUntil || conn.ws?.readyState !== 1) return;
-  if (conn.direct.transport() !== 'direct' || conn.drain.pending) return;
-  const nonce = ++conn.drainNonce;
-  void enqueueSend(conn, { type: 'probe', nonce }, true);
-  const drained = conn.drain.start(nonce);
-  conn.sendQueue = conn.sendQueue.then(async () => {
-    await drained;
-  });
 }
 
 function send(conn: Connection, message: HostToPhone): Promise<boolean> {
