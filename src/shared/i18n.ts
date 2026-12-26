@@ -5603,6 +5603,8 @@ export const zhTranslations: Record<string, string> = {
   Fill: '铺满',
   'Focus active window': '聚焦当前窗口',
   Interrupt: '中断',
+  'Low latency': '低延迟',
+  'Shows frames on arrival, may stutter on a shaky network': '收到就显示，网络抖动时可能更卡',
   'Match screen pixels': '匹配屏幕像素',
   'Paste & {{shortcut}}': '粘贴并 {{shortcut}}',
   'Paste from phone': '粘贴手机剪贴板',

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // 手机远程控屏触控板模式的逐段延迟：手指移动 → 本地光标 → 发出 → 电脑收到 → 电脑画出 → 采到 → 手机收到 → 手机显示。
 //   node scripts/bench-remote-screen-latency.mjs --fps=15,30,60 --net=lan,wifi --runs=3 --tag=after
+//   --low-latency  打开控屏面板里的「低延迟」
 //   --repo=<另一份检出>  用同一份脚本量另一个版本（前后对比）
 // 全程隔离：桌面是一个不显示的网页窗口，鼠标指令发给假后端，不碰真实鼠标、屏幕和 userData。
 // 手机界面、直连通道、加密、控屏控制器、采集页和 WebRTC 都是真代码；网络延迟与丢包由本进程的 UDP 代理模拟。
@@ -35,6 +36,8 @@ const NETWORKS = {
   none: { delay: 0, jitter: 0, loss: 0, mbps: 1000 },
   lan: { delay: 2, jitter: 1, loss: 0, mbps: 100 },
   wifi: { delay: 12, jitter: 8, loss: 0.02, mbps: 10 },
+  // 苹果设备的 Wi-Fi 每 524 ms 离开信道约 90 ms，包攒着一起到（WebKit bug 333767）
+  jitter: { delay: 4, jitter: 3, loss: 0, mbps: 50, pauseEvery: 524, pauseFor: 90 },
 };
 
 mkdirSync(path.join(REPO, 'node_modules/.cache'), { recursive: true });
@@ -84,6 +87,8 @@ function createProxy(net) {
         nextFree = Math.max(now, nextFree) + (data.length * 8) / (net.mbps * 1000);
         const wait = net.delay - net.jitter * Math.log(1 - Math.random());
         lastAt = Math.max(lastAt, nextFree + wait);
+        const intoCycle = lastAt % (net.pauseEvery ?? Number.POSITIVE_INFINITY);
+        if (intoCycle < (net.pauseFor ?? 0)) lastAt += net.pauseFor - intoCycle;
         queue.push({
           at: lastAt,
           go: () =>
@@ -202,6 +207,7 @@ function runOnce(fps, netName) {
         BENCH_USER_DATA: userData,
         BENCH_PHONE: path.join(WORK, 'dist/index.html'),
         BENCH_FPS: String(fps),
+        BENCH_LOW_LATENCY: process.argv.includes('--low-latency') ? 'true' : 'false',
         BENCH_STROKES: String(STROKES),
         BENCH_LANDSCAPE: LANDSCAPE ? '1' : '',
         BENCH_SHOT: arg('shot', ''),
@@ -280,11 +286,23 @@ function chain(raw) {
       });
     }
   }
+  // 划动期间光标每帧都在走，视频里隔了多久才看到它又动一次
+  const gaps = raw.strokes.flatMap((stroke) => {
+    let id = 0;
+    const shown = [];
+    for (const frame of raw.frames) {
+      const moving = frame.shown > stroke.firstMove + 300 && frame.shown < stroke.firstMove + 800;
+      if (!moving || frame.id <= id) continue;
+      id = frame.id;
+      shown.push(frame.shown);
+    }
+    return shown.slice(1).map((at, i) => at - shown[i]);
+  });
   const starts = raw.strokes.map((s) => {
     const first = raw.dots.find((d) => d.event >= s.from && d.event < s.to);
     return first ? first.painted - s.firstMove : Number.NaN;
   });
-  return { rows, missed, starts: starts.filter(Number.isFinite) };
+  return { rows, missed, gaps, starts: starts.filter(Number.isFinite) };
 }
 
 const SEGMENTS = [
@@ -309,8 +327,18 @@ for (let run = 0; run < RUNS; run += 1) {
   for (const net of NETS) {
     for (const fps of FPS) {
       const raw = await runOnce(fps, net);
-      const { rows, missed, starts } = chain(raw);
-      all.push({ run, net, fps, rows, missed, starts, stats: raw.stats, packets: raw.packets });
+      const { rows, missed, gaps, starts } = chain(raw);
+      all.push({
+        run,
+        net,
+        fps,
+        rows,
+        missed,
+        gaps,
+        starts,
+        stats: raw.stats,
+        packets: raw.packets,
+      });
       console.error(
         `run ${run + 1} ${net} ${fps}fps  样本 ${rows.length} 漏 ${missed}  合计 p50 ${quantile(
           rows.map((r) => r.total),
@@ -335,6 +363,16 @@ for (const net of NETS) {
       return `${quantile(values, 0.5).toFixed(0)} / ${quantile(values, 0.9).toFixed(0)}`;
     });
     console.log(`| ${name} | ${cells.join(' | ')} |`);
+  }
+}
+for (const net of NETS) {
+  for (const fps of FPS) {
+    const gaps = all.filter((r) => r.net === net && r.fps === fps).flatMap((r) => r.gaps);
+    const seconds = gaps.reduce((sum, gap) => sum + gap, 0) / 1000;
+    const stalls = gaps.filter((gap) => gap > 100).length;
+    console.log(
+      `${net} ${fps} 帧：视频光标相邻两次移动间隔 p50 ${quantile(gaps, 0.5).toFixed(0)} p95 ${quantile(gaps, 0.95).toFixed(0)} 最长 ${Math.max(...gaps).toFixed(0)} ms，超过 100 ms 的每秒 ${(stalls / seconds).toFixed(2)} 次`
+    );
   }
 }
 const out = `/tmp/trackpad-latency-${TAG}.json`;

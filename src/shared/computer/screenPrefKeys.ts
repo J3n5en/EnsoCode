@@ -3,6 +3,7 @@ export const SCREEN_PREFS = [
   'quality',
   'scale-mode',
   'auto-viewport',
+  'low-latency',
   'touch-scroll',
   'trackpad',
   'display',

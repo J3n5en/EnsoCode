@@ -201,6 +201,19 @@ describe('remoteScreen shared protocol', () => {
     expect(parseRemoteScreenInputCommand({ kind: 'unknown' })).toBeNull();
   });
 
+  it('reads low latency from a video request, and treats anything else as off', () => {
+    const ask = (extra: object) =>
+      parseRemoteScreenSignal({ kind: 'request-offer', sessionId: 's1', ...extra });
+    expect(ask({ lowLatency: true })).toEqual({
+      kind: 'request-offer',
+      sessionId: 's1',
+      lowLatency: true,
+    });
+    for (const extra of [{}, { lowLatency: false }, { lowLatency: 'true' }, { lowLatency: 1 }]) {
+      expect(ask(extra)).toEqual({ kind: 'request-offer', sessionId: 's1' });
+    }
+  });
+
   it('validates WebRTC signaling payloads', () => {
     expect(
       parseRemoteScreenSignal({
