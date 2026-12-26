@@ -5604,8 +5604,7 @@ export const zhTranslations: Record<string, string> = {
   'Focus active window': '聚焦当前窗口',
   Interrupt: '中断',
   'Low latency': '低延迟',
-  'Shows each frame on arrival. May stutter more on an unsteady network.':
-    '收到画面就显示，网络不稳时可能更卡。',
+  'Shows frames on arrival, may stutter on a shaky network': '收到就显示，网络抖动时可能更卡',
   'Match screen pixels': '匹配屏幕像素',
   'Paste & {{shortcut}}': '粘贴并 {{shortcut}}',
   'Paste from phone': '粘贴手机剪贴板',

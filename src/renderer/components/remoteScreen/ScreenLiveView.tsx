@@ -3847,7 +3847,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                       {t('Low latency')}
                     </span>
                     <span className="block text-[10px] leading-snug text-white/55">
-                      {t('Shows each frame on arrival. May stutter more on an unsteady network.')}
+                      {t('Shows frames on arrival, may stutter on a shaky network')}
                     </span>
                   </span>
                   <span
