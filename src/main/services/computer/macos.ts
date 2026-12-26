@@ -457,6 +457,12 @@ export class MacosDesktopBackend implements DesktopBackend {
     );
   }
 
+  async dragStep(step: 'press' | 'move' | 'release', screenX: number, screenY: number) {
+    const native =
+      step === 'release' ? await this.nativeOrNull() : await this.requireNative('input');
+    await native?.dragStep(step, screenX, screenY);
+  }
+
   async drag(target: string, points: Array<{ x: number; y: number }>, opts?: PointerOptions) {
     if (points.length === 0) return;
     const native = await this.requireNative('input');

@@ -3,8 +3,8 @@
 //   node scripts/verify-remote-screen-zoom.mjs                      Chromium 竖屏+横屏，WebRTC+JPEG
 //   node scripts/verify-remote-screen-zoom.mjs --simulator=<udid>   已启动的 iOS 模拟器 Safari（当前朝向）
 //   node scripts/verify-remote-screen-zoom.mjs --serve              只起页面，加 ?watch 可手动操作并打印测量值
-// 可选：--transport=webrtc|jpeg  --only=display:1/fit|gestures|guide|slim|follow|dot  --tag=before  --max-seconds=180
-//   gestures、guide、slim、follow、dot 用 CDP 发真实触摸，只在 Chromium 里跑；截图在 /tmp/touch-guide-<朝向>-<名>.png
+// 可选：--transport=webrtc|jpeg  --only=display:1/fit|gestures|guide|slim|follow|dot|mouse  --tag=before  --max-seconds=180
+//   mouse 用 CDP 发浏览器鼠标事件；gestures、guide、slim、follow、dot 发真实触摸，只在 Chromium 里跑；截图在 /tmp/touch-guide-<朝向>-<名>.png
 //   、/tmp/slim-toolbar-<朝向>-<名>.png 和 /tmp/follow-cursor-[dot-]<朝向>-<名>.png
 // 截图：/tmp/rs-zoom-<tag>-<引擎>-<朝向>-<传输>-3x-{display,window}.png。有失败项时退出码 1。
 import { execFileSync, spawn } from 'node:child_process';
@@ -32,6 +32,7 @@ const WORK = mkdtempSync(path.join(REPO, 'node_modules/.cache/verify-remote-scre
 let browser = null;
 let takeShot = async () => {};
 let touch = null;
+let mouse = null;
 let reduceMotion = async () => {};
 let onReport = () => {};
 let progress = '';
@@ -75,6 +76,7 @@ const hostApi = {
       const text = await body(req);
       if (url.pathname === '/__shot') await takeShot(url.searchParams.get('name'));
       if (url.pathname === '/__touch') await touch(JSON.parse(text));
+      if (url.pathname === '/__mouse') await mouse(JSON.parse(text));
       if (url.pathname === '/__calm') await reduceMotion(text === 'on');
       if (url.pathname === '/__log') console.log(text);
       if (url.pathname === '/__progress') progress = text;
@@ -221,15 +223,25 @@ if (SERVE) {
       send('Emulation.setEmulatedMedia', {
         features: [{ name: 'prefers-reduced-motion', value: on ? 'reduce' : '' }],
       });
-    // 页面的往返会拖慢节奏，一串触摸在这边按时间发完
-    touch = async (steps) => {
+    // 页面的往返会拖慢节奏，一串操作在这边按时间发完
+    const play = async (method, steps) => {
       const acks = [];
       for (const { wait = 0, ...event } of steps) {
         if (wait) await new Promise((r) => setTimeout(r, wait));
-        acks.push(send('Input.dispatchTouchEvent', event));
+        acks.push(send(method, event));
       }
       await Promise.all(acks);
     };
+    touch = (steps) => play('Input.dispatchTouchEvent', steps);
+    mouse = (steps) =>
+      play(
+        'Input.dispatchMouseEvent',
+        steps.map((step) => ({
+          button: step.type === 'mouseMoved' && !step.buttons ? 'none' : 'left',
+          clickCount: step.type === 'mouseMoved' ? 0 : 1,
+          ...step,
+        }))
+      );
     for (const [orientation, width, height] of [
       ['portrait', 440, 956],
       ['landscape', 956, 440],

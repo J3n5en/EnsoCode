@@ -93,6 +93,7 @@ export interface MacosNative {
   pidTypeText(pid: number, text: string, opts?: { englishLayout?: boolean }): Promise<void>;
   move(x: number, y: number): Promise<void>;
   drag(points: Array<{ x: number; y: number }>): Promise<void>;
+  dragStep(step: 'press' | 'move' | 'release', x: number, y: number): Promise<void>;
   scroll(x: number, y: number, dx: number, dy: number): Promise<void>;
   /** 直接问系统，不等锁屏通知；读不到按未锁屏算 */
   sessionLocked(): boolean;
@@ -1044,6 +1045,15 @@ async function load(): Promise<MacosNative | null> {
     },
     async move(x, y) {
       postMouse(kCGEventMouseMoved, x, y);
+    },
+    async dragStep(step, x, y) {
+      if (step === 'press') {
+        postMouse(kCGEventMouseMoved, x, y, undefined, { flags: 0 });
+        await sleep(12);
+      }
+      // 按着时必须发 dragged：应用收到普通的 mouseMoved 不会更新选区
+      const type = { press: LEFT.down, move: LEFT.dragged, release: LEFT.up }[step];
+      postMouse(type, x, y, undefined, { button: LEFT.button, clickState: 1, flags: 0 });
     },
     async drag(points) {
       if (points.length === 0) return;

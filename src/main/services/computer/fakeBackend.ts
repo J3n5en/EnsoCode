@@ -132,6 +132,9 @@ export class FakeDesktopBackend implements DesktopBackend {
   async drag(_target: string, _points: unknown, opts?: PointerOptions) {
     this.inputs.push({ method: 'drag', delivery: opts?.delivery });
   }
+  async dragStep(step: 'press' | 'move' | 'release') {
+    this.inputs.push({ method: `drag-${step}` });
+  }
   async scroll(
     _target: string,
     _x: number,

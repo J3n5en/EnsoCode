@@ -162,28 +162,38 @@ describe('typing the computer password on the phone while it is locked', () => {
     expect(JSON.stringify(addToast.mock.calls)).not.toContain('§');
   });
 
-  it('does not send mouse gestures while the lock keyboard is usable', async () => {
-    await lockedWithInput();
-    await openKeyboard();
-    const surface = h.get('screen-surface');
-    act(() => {
-      for (const type of ['pointerdown', 'pointerup']) {
-        surface.dispatchEvent(
-          new PointerEvent(type, {
-            bubbles: true,
-            pointerId: 1,
-            pointerType: 'touch',
-            clientX: 100,
-            clientY: 100,
-          })
-        );
-      }
-    });
-    expect(h.inputs).toEqual([]);
-    expect(h.lockInputs.some((command) => command.kind !== 'text' && command.kind !== 'key')).toBe(
-      false
-    );
-  });
+  it.each(['touch', 'mouse'])(
+    'does not send %s gestures while the lock keyboard is usable',
+    async (pointerType) => {
+      await lockedWithInput();
+      await openKeyboard();
+      const surface = h.get('screen-surface');
+      act(() => {
+        for (const [type, x, buttons] of [
+          ['pointermove', 90, 0],
+          ['pointerdown', 100, 1],
+          ['pointermove', 200, 1],
+          ['pointerup', 200, 0],
+        ] as const) {
+          surface.dispatchEvent(
+            new PointerEvent(type, {
+              bubbles: true,
+              pointerId: 1,
+              pointerType,
+              buttons,
+              clientX: x,
+              clientY: 100,
+            })
+          );
+        }
+      });
+      await wait(200);
+      expect(h.inputs).toEqual([]);
+      expect(
+        h.lockInputs.some((command) => command.kind !== 'text' && command.kind !== 'key')
+      ).toBe(false);
+    }
+  );
 
   it('says it is still locked after Enter, how many tries remain, and clears the hint after unlock', async () => {
     await lockedWithInput();

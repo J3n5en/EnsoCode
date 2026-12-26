@@ -98,6 +98,9 @@ function makeFakeBackend() {
     drag: vi.fn(async (...args) => {
       calls.push({ method: 'drag', args });
     }),
+    dragStep: vi.fn(async (...args) => {
+      calls.push({ method: 'dragStep', args });
+    }),
     scroll: vi.fn(async (...args) => {
       calls.push({ method: 'scroll', args });
     }),

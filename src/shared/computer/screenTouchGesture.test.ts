@@ -28,7 +28,6 @@ describe('screenTouchGesture', () => {
         inertiaMinVelocityPxPerMs: -0.5,
         inertiaDecayPer16ms: 1.2,
         inertiaMaxDurationMs: Number.NaN,
-        maxDragPoints: 999,
       });
 
       expect(normalized.dragThresholdPx).toBe(DEFAULT_TOUCH_GESTURE_CONFIG.dragThresholdPx);
@@ -44,8 +43,6 @@ describe('screenTouchGesture', () => {
       expect(normalized.inertiaMaxDurationMs).toBe(
         DEFAULT_TOUCH_GESTURE_CONFIG.inertiaMaxDurationMs
       );
-      expect(normalized.maxDragPoints).toBe(64);
-      expect(normalizeTouchGestureConfig({ maxDragPoints: 1 }).maxDragPoints).toBe(2);
     });
 
     it('clamps velocity vectors while preserving direction and rejects non-finite values', () => {
@@ -438,56 +435,31 @@ describe('screenTouchGesture', () => {
       });
     });
 
-    it('long-press + drag in touch mode emits drag without firing rightClick', () => {
-      const ctrl = createTouchGestureController({ dragThresholdPx: 10, maxDragPoints: 5 });
+    it('long-press + drag in touch mode drags live without firing rightClick', () => {
+      const ctrl = createTouchGestureController({ dragThresholdPx: 10 });
 
       ctrl.pointerDown({ pointerId: 9, x: 50, y: 50, fx: 0.1, fy: 0.1, mode: 'touch', now: 0 });
       const lp = ctrl.onLongPressElapsed(9, 450);
       expect(lp.emitted).toEqual([]);
       expect(lp.snapshot.phase).toBe('long-press-ready');
 
-      const m1 = ctrl.pointerMove({
-        pointerId: 9,
-        x: 70,
-        y: 50,
-        fx: 0.2,
-        fy: 0.1,
-        now: 480,
-      });
-      expect(m1.emitted).toEqual([]);
+      const at = { pointerId: 9, y: 50, fy: 0.1 };
+      const m1 = ctrl.pointerMove({ ...at, x: 70, fx: 0.2, now: 480 });
+      expect(m1.emitted).toEqual([
+        { kind: 'dragStart', fx: 0.1, fy: 0.1 },
+        { kind: 'dragMove', fx: 0.2, fy: 0.1 },
+      ]);
       expect(m1.snapshot).toEqual({
         phase: 'dragging',
         longPressActive: false,
         inertiaActive: false,
       });
-
-      ctrl.pointerMove({ pointerId: 9, x: 100, y: 60, fx: 0.35, fy: 0.15, now: 500 });
-      ctrl.pointerMove({ pointerId: 9, x: 130, y: 70, fx: 0.5, fy: 0.2, now: 520 });
-
-      const up = ctrl.pointerUp({
-        pointerId: 9,
-        x: 150,
-        y: 80,
-        fx: 0.6,
-        fy: 0.25,
-        now: 540,
-      });
-      expect(up.emitted).toEqual([
-        {
-          kind: 'drag',
-          fromFx: 0.1,
-          fromFy: 0.1,
-          toFx: 0.6,
-          toFy: 0.25,
-          points: [
-            { fx: 0.1, fy: 0.1 },
-            { fx: 0.2, fy: 0.1 },
-            { fx: 0.35, fy: 0.15 },
-            { fx: 0.5, fy: 0.2 },
-            { fx: 0.6, fy: 0.25 },
-          ],
-        },
+      expect(ctrl.pointerMove({ ...at, x: 100, fx: 0.35, now: 500 }).emitted).toEqual([
+        { kind: 'dragMove', fx: 0.35, fy: 0.1 },
       ]);
+
+      const up = ctrl.pointerUp({ ...at, x: 150, fx: 0.6, now: 540 });
+      expect(up.emitted).toEqual([{ kind: 'dragEnd', fx: 0.6, fy: 0.1 }]);
       expect(up.snapshot.phase).toBe('idle');
     });
   });
@@ -542,31 +514,17 @@ describe('screenTouchGesture', () => {
   });
 
   describe('pointer mode', () => {
-    it('single-finger swipe drags directly and caps sampled points at maxDragPoints', () => {
-      const ctrl = createTouchGestureController({ dragThresholdPx: 8, maxDragPoints: 4 });
+    it('single-finger swipe drags directly from where the finger landed', () => {
+      const ctrl = createTouchGestureController({ dragThresholdPx: 8 });
 
       ctrl.pointerDown({ pointerId: 3, x: 10, y: 10, fx: 0.1, fy: 0.1, mode: 'pointer', now: 0 });
       const m1 = ctrl.pointerMove({ pointerId: 3, x: 25, y: 15, fx: 0.2, fy: 0.15, now: 16 });
-      expect(m1.emitted).toEqual([]);
-      expect(m1.snapshot.phase).toBe('dragging');
-
-      ctrl.pointerMove({ pointerId: 3, x: 40, y: 20, fx: 0.3, fy: 0.2, now: 32 });
-      ctrl.pointerMove({ pointerId: 3, x: 55, y: 25, fx: 0.4, fy: 0.25, now: 48 });
-      ctrl.pointerMove({ pointerId: 3, x: 70, y: 30, fx: 0.5, fy: 0.3, now: 64 });
-
+      expect(m1.emitted).toEqual([
+        { kind: 'dragStart', fx: 0.1, fy: 0.1 },
+        { kind: 'dragMove', fx: 0.2, fy: 0.15 },
+      ]);
       const up = ctrl.pointerUp({ pointerId: 3, x: 85, y: 35, fx: 0.6, fy: 0.35, now: 80 });
-      expect(up.emitted).toHaveLength(1);
-      const drag = up.emitted[0];
-      expect(drag.kind).toBe('drag');
-      if (drag.kind === 'drag') {
-        expect(drag.fromFx).toBe(0.1);
-        expect(drag.fromFy).toBe(0.1);
-        expect(drag.toFx).toBe(0.6);
-        expect(drag.toFy).toBe(0.35);
-        expect(drag.points).toHaveLength(4);
-        expect(drag.points[0]).toEqual({ fx: 0.1, fy: 0.1 });
-        expect(drag.points[3]).toEqual({ fx: 0.6, fy: 0.35 });
-      }
+      expect(up.emitted).toEqual([{ kind: 'dragEnd', fx: 0.6, fy: 0.35 }]);
     });
 
     it('emits rightClick immediately on long-press and ignores subsequent move/up', () => {
