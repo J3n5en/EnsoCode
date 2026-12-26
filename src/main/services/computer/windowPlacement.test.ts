@@ -17,6 +17,8 @@ interface FakeWindow {
   stubborn?: boolean;
   /** 前几次改尺寸被原屏高度截断 */
   clampedResizes?: number;
+  /** 应用过这么多次改尺寸才真正变 */
+  slowResizes?: number;
 }
 
 function setup(windows: FakeWindow[], state: { trusted?: boolean; status?: number } = {}) {
@@ -35,6 +37,10 @@ function setup(windows: FakeWindow[], state: { trusted?: boolean; status?: numbe
     },
     setSize(win, width, height) {
       writes.push(win.id);
+      if ((win.slowResizes ?? 0) > 0) {
+        win.slowResizes = (win.slowResizes ?? 0) - 1;
+        return 0;
+      }
       const clamped = (win.clampedResizes ?? 0) > 0;
       if (clamped) win.clampedResizes = (win.clampedResizes ?? 0) - 1;
       Object.assign(win.rect, {
@@ -109,5 +115,11 @@ describe('placeAxWindow', () => {
     expect(await place(2, SCREEN, true)).toMatchObject({ ok: false, reason: 'fixed-size' });
     expect(writes).toEqual([]);
     expect((await place(2, { ...HOME, x: 40 }, true)).ok).toBe(true);
+  });
+
+  it('waits for an app that resizes late instead of reporting its old size', async () => {
+    const target = { id: 2, rect: { ...HOME }, slowResizes: 4 };
+    const asked = { x: 519, y: 33, width: 431, height: 843 };
+    expect(await setup([target]).place(2, asked, true)).toEqual({ ok: true, bounds: asked });
   });
 });

@@ -6,6 +6,7 @@ import {
   type RemoteScreenEvent,
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
+  type SourceRect,
 } from '@shared/computer/remoteScreen';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DesktopBackend, TargetApp } from './backend';
@@ -190,6 +191,7 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
     },
     idleTimeoutMs: 0,
     windowFitLedgerPath: () => path.join(ledgerDir, 'ledger.json'),
+    displayWorkArea: () => null,
     ...overrides,
   });
 
@@ -1143,7 +1145,7 @@ describe('RemoteScreenController', () => {
 
   it('fits a window to mobile aspect ratio, refreshes session rect, and auto-restores on switchSource and stop', async () => {
     let ledger: WindowFitLedger | null = null;
-    const setBounds = vi.fn(async () => undefined);
+    const setBounds = vi.fn(async (_target: unknown, rect: SourceRect) => rect);
     const zoomChords: string[][] = [];
     const windowFitManager = createWindowFitManager({
       platform: 'darwin',
@@ -1227,12 +1229,117 @@ describe('RemoteScreenController', () => {
     expect(ledger).toBeNull();
   });
 
+  describe('fitting on a Mac whose menu bar and Dock take space', () => {
+    // 1470×956 的 MacBook：菜单栏到 33，程序坞从 876 开始；系统把更高的窗口截到这段里
+    const WORK_AREA = { x: 0, y: 33, width: 1470, height: 843 };
+    const HOME = { x: 503, y: 80, width: 916, height: 700 };
+    // 440×956 的 iPhone：安全区上 62、下 34
+    const COLLAPSED = { aspectWidth: 440, aspectHeight: 860 };
+
+    async function fitOnMac(
+      app: { minWidth?: number; minHeight?: number } = {},
+      workArea: SourceRect | null = WORK_AREA
+    ) {
+      const h = makeHarness({ displayWorkArea: () => workArea });
+      let rect: SourceRect = HOME;
+      vi.mocked(h.backend.displays).mockResolvedValue([
+        { id: '1', x: 0, y: 0, width: 1470, height: 956, scaleFactor: 2 },
+      ]);
+      vi.mocked(h.backend.windows).mockImplementation(async () => [
+        { id: '101', app: 'Chat', title: 'Room', pid: 42, focused: true, ...rect },
+      ]);
+      const place = vi.fn(async (_id: string, asked: SourceRect) => {
+        const y = Math.max(asked.y, WORK_AREA.y);
+        const width = Math.max(asked.width, app.minWidth ?? 0);
+        const height = Math.max(Math.min(asked.height, 876 - y), app.minHeight ?? 0);
+        rect = { x: asked.x, y, width, height };
+        return { ok: true as const, bounds: rect };
+      });
+      h.backend.placeWindow = place;
+      const started = await h.controller.start(
+        21,
+        { ...DEFAULT_START, sourceId: 'window:101' },
+        h.sink
+      );
+      if (!started.ok) throw new Error(started.error);
+      const fit = async (aspect: { aspectWidth: number; aspectHeight: number }) => {
+        const res = await h.controller.fitWindow(21, started.sessionId, {
+          sourceId: 'window:101',
+          zoomSteps: 0,
+          ...aspect,
+        });
+        if (!res.ok) throw new Error(res.error);
+        return res;
+      };
+      return { h, fit, place, sessionId: started.sessionId, rect: () => rect };
+    }
+
+    /** 画面顶满一边后，另一边总共还空多少 pt */
+    const spare = (
+      win: { width: number; height: number },
+      phone: { aspectWidth: number; aspectHeight: number }
+    ) => {
+      const scale = Math.min(phone.aspectWidth / win.width, phone.aspectHeight / win.height);
+      return Math.max(
+        phone.aspectWidth - win.width * scale,
+        phone.aspectHeight - win.height * scale
+      );
+    };
+
+    it('narrows the window instead of leaving bars when the Dock limits its height', async () => {
+      const mac = await fitOnMac();
+      const res = await mac.fit(COLLAPSED);
+      expect(spare(mac.rect(), COLLAPSED)).toBeLessThan(2);
+      expect(res).toMatchObject({ width: mac.rect().width, height: mac.rect().height });
+      expect(mac.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('measures the window and corrects it once when the work area is unknown', async () => {
+      const mac = await fitOnMac({}, null);
+      await mac.fit(COLLAPSED);
+      expect(spare(mac.rect(), COLLAPSED)).toBeLessThan(2);
+      expect(mac.place).toHaveBeenCalledTimes(2);
+    });
+
+    it('keeps the closest size without moving the window again when the app has a minimum width', async () => {
+      const mac = await fitOnMac({ minWidth: 500 });
+      const res = await mac.fit(COLLAPSED);
+      expect(res).toMatchObject({ width: 500, height: 843 });
+      expect(mac.place).toHaveBeenCalledTimes(1);
+    });
+
+    it('fills a phone held sideways too', async () => {
+      const landscape = { aspectWidth: 832, aspectHeight: 419 };
+      const mac = await fitOnMac();
+      await mac.fit(landscape);
+      expect(spare(mac.rect(), landscape)).toBeLessThan(2);
+      const tall = await fitOnMac({ minHeight: 800 });
+      expect(await tall.fit(landscape)).toMatchObject({ width: 1470, height: 800 });
+    });
+
+    it('refits after the toolbars go away, taps the right spot, and restores the original size', async () => {
+      const mac = await fitOnMac();
+      await mac.fit({ aspectWidth: 440, aspectHeight: 700 });
+      await mac.fit(COLLAPSED);
+      expect(spare(mac.rect(), COLLAPSED)).toBeLessThan(2);
+      await mac.h.controller.input(21, mac.sessionId, { kind: 'move', fx: 0, fy: 0 });
+      const { x, y } = mac.rect();
+      expect(y).toBe(33);
+      expect(mac.h.calls.at(-1)).toMatchObject({
+        method: 'move',
+        args: ['101', x, y, { delivery: 'foreground' }],
+      });
+      expect(await mac.h.controller.restoreWindows(21, mac.sessionId)).toEqual({ ok: true });
+      expect(mac.rect()).toEqual(HOME);
+    });
+  });
+
   it('refuses fitWindow and closeWindow on EnsoCode or sensitive apps and clears fit ledger on graceful close', async () => {
     let ledger: WindowFitLedger | null = null;
     const windowFitManager = createWindowFitManager({
       platform: 'darwin',
       getWindowBounds: async () => ({ x: 100, y: 200, width: 1000, height: 600 }),
-      setWindowBounds: async () => undefined,
+      setWindowBounds: async (_target, rect) => rect,
       sendZoomChord: async () => undefined,
       readLedger: () => ledger,
       writeLedger: (l) => {
@@ -1370,7 +1477,7 @@ describe('RemoteScreenController', () => {
   });
 
   it('restores windows explicitly via restoreWindows and recovers leftover ledger on startup', async () => {
-    const setBounds = vi.fn(async () => undefined);
+    const setBounds = vi.fn(async (_target: unknown, rect: SourceRect) => rect);
     let ledger: WindowFitLedger | null = {
       version: 1,
       entries: {
@@ -1496,7 +1603,7 @@ describe('RemoteScreenController', () => {
   });
 
   function fakeFitManager(ledgerRef: { value: WindowFitLedger | null } = { value: null }) {
-    const setBounds = vi.fn(async () => undefined);
+    const setBounds = vi.fn(async (_target: unknown, rect: SourceRect) => rect);
     const chords: string[][] = [];
     const manager = createWindowFitManager({
       platform: 'darwin',
@@ -1710,9 +1817,9 @@ describe('RemoteScreenController', () => {
     expect(manager.hasFittedWindows()).toBe(false);
 
     const second = await start();
-    setBounds.mockImplementationOnce(async () => {
+    setBounds.mockImplementationOnce(async (_target, rect) => {
       await new Promise((resolve) => setTimeout(resolve, 5));
-      return undefined;
+      return rect;
     });
     const slowFit = h.controller.fitWindow(1, second, FIT_101);
     const switched = h.controller.switchSource(1, second, 'display:1');
@@ -1728,9 +1835,9 @@ describe('RemoteScreenController', () => {
     await h.controller.fitWindow(1, started.sessionId, FIT_101);
     let finish = () => {};
     setBounds.mockImplementationOnce(
-      () =>
-        new Promise<undefined>((resolve) => {
-          finish = () => resolve(undefined);
+      (_target, rect) =>
+        new Promise((resolve) => {
+          finish = () => resolve(rect);
         })
     );
     h.controller.stop(1, started.sessionId);
@@ -1744,10 +1851,10 @@ describe('RemoteScreenController', () => {
     async function setup() {
       const steps: string[] = [];
       const { manager, setBounds } = fakeFitManager();
-      setBounds.mockImplementation(async () => {
+      setBounds.mockImplementation(async (_target, rect) => {
         await new Promise((resolve) => setTimeout(resolve, 2));
         steps.push('bounds');
-        return undefined;
+        return rect;
       });
       const virtualDisplay = {
         isAvailable: async () => true,
