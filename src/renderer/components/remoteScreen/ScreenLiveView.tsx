@@ -95,7 +95,7 @@ import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { createInputRejectionNotice } from './screenInputNotice';
-import { jpegSnapshot, readPeerSnapshot } from './screenNetworkStats';
+import { jpegSnapshot, type PeerSnapshot, readPeerSnapshot } from './screenNetworkStats';
 import { readScreenPeerStats, type ScreenVideoRoute } from './screenPeerStats';
 import { readScreenPref, writeScreenPref } from './screenPrefs';
 import { NO_INSETS, type ScreenInsets, useScreenSafeArea } from './screenSafeArea';
@@ -291,7 +291,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [videoRoute, setVideoRoute] = useState<ScreenVideoRoute | null>(null);
   /** 这次控屏会话开始的时刻；换线路、换画面源仍是同一次 */
   const [connectedAt, setConnectedAt] = useState<number | null>(null);
-  const jpegFramesRef = useRef(0);
+  /** 真正收到的 JPEG；frameSize 会先填上电脑打算发的尺寸 */
+  const jpegReceivedRef = useRef<{ frames: number; size: PeerSnapshot['frameSize'] }>({
+    frames: 0,
+    size: null,
+  });
   const remoteLink = useRemoteLink();
   const linkDown = remoteLink !== null && remoteLink.state !== 'online';
   const sticky = useStickyModifiers(
@@ -689,7 +693,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       // 断线后才轮到的旧帧会把界面拉回「已连接」，盖掉重连页
       if (frame.sessionId !== sessionIdRef.current) return;
       decodingRef.current = true;
-      jpegFramesRef.current += 1;
+      jpegReceivedRef.current = {
+        frames: jpegReceivedRef.current.frames + 1,
+        size: { width: frame.width, height: frame.height },
+      };
       setFrameSize({ width: frame.width, height: frame.height });
       setLatestSeq(frame.seq);
       setFrameSrc(`data:${frame.mimeType};base64,${frame.data}`);
@@ -922,6 +929,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         }
         sessionIdRef.current = res.sessionId;
         setConnectedAt(Date.now());
+        jpegReceivedRef.current.size = null;
         lastAckedSeqRef.current = 0;
         lastNegotiatedSizeRef.current = initialBudget;
         freezeWatchRef.current.reset(Date.now(), 'jpeg');
@@ -949,9 +957,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [api, planStreamSize, refreshSources, requestWebRtcUpgrade, t, teardownPeer]
   );
 
-  // 主机一切走画面源就会把适配过的窗口恢复原样
+  // 主机一切走画面源就会把适配过的窗口恢复原样；收到的画面也还是旧源的
   useEffect(() => {
     setFittedWindowId((prev) => (prev === activeSourceId ? prev : null));
+    jpegReceivedRef.current.size = null;
   }, [activeSourceId]);
 
   const connectRef = useRef(connect);
@@ -2317,8 +2326,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     return {
       line: sid,
       snapshot: jpegSnapshot({
-        frames: jpegFramesRef.current,
-        frameSize: jpegFramesRef.current > 0 ? frameSize : null,
+        frames: jpegReceivedRef.current.frames,
+        frameSize: jpegReceivedRef.current.size,
         link: remoteLink,
       }),
     };

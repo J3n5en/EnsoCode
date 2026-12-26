@@ -242,6 +242,45 @@ describe('remote screen network details', () => {
     });
   });
 
+  it('shows no JPEG size until a picture of this source and session arrives', async () => {
+    const picture = (sessionId: string, seq: number) =>
+      phone.frame({
+        sessionId,
+        seq,
+        sourceId: 'display:1',
+        mimeType: 'image/jpeg',
+        data: 'AAAA',
+        width: 1280,
+        height: 720,
+        ts: Date.now(),
+      });
+    await phone.enter();
+    await phone.click('screen-link-badge');
+    await wait(1_000);
+    expect(row('resolution')).toBe('—');
+    picture('s1', 1);
+    await wait(1_000);
+    expect(row('resolution')).toBe('1280×720');
+
+    phone.event({
+      kind: 'source-changed',
+      sessionId: 's1',
+      sourceId: 'display:2',
+      width: 1600,
+      height: 900,
+    });
+    await wait(1_000);
+    expect(row('resolution')).toBe('—');
+    picture('s1', 2);
+    await wait(1_000);
+    expect(row('resolution')).toBe('1280×720');
+
+    phone.event({ kind: 'stopped', sessionId: 's1', reason: 'host-disconnected' });
+    await phone.clickText('screen-stage', 'Reconnect');
+    await wait(1_000);
+    expect(row('resolution')).toBe('—');
+  });
+
   it('does not pass off the latency to the relay as the latency to the computer', async () => {
     useTunnel({ transport: 'relay' });
     await phone.enter();

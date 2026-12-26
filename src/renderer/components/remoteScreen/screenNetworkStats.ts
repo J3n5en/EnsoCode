@@ -78,6 +78,8 @@ function ipv6Groups(ip: string): number[] {
   return [...start, ...Array(Math.max(0, 8 - start.length - end.length)).fill(0), ...end];
 }
 
+const sameV4 = (a: string, b: string, parts: number) =>
+  a.split('.', parts).join() === b.split('.', parts).join();
 const samePrefix = (a: string, b: string, groups: number) => {
   const other = ipv6Groups(b);
   return ipv6Groups(a)
@@ -127,19 +129,16 @@ function pathEnd(entry: StatsEntry | undefined, sdp: string | undefined): PathEn
   };
 }
 
+/** 只有两端地址都拿得到才能分清；同一网段算局域网，两个公网地址又离得远才算公网 */
 function classify(local: PathEnd, remote: PathEnd): 'lan' | 'public' | 'direct' {
   if (local.type === 'srflx' || remote.type === 'srflx') return 'public';
   if (local.tunnel || remote.tunnel) return 'direct';
-  if (local.ip && remote.ip && isV6(local.ip) === isV6(remote.ip)) {
-    if (isV6(local.ip)) {
-      if (samePrefix(local.ip, remote.ip, 4)) return 'lan';
-      const far = !samePrefix(local.ip, remote.ip, 3);
-      return far && isGlobalV6(local.ip) && isGlobalV6(remote.ip) ? 'public' : 'direct';
-    }
-    const network = (ip: string) => ip.slice(0, ip.lastIndexOf('.'));
-    if (network(local.ip) === network(remote.ip)) return 'lan';
-  }
-  return [local.ip, remote.ip].some((ip) => ip && isPublicV4(ip)) ? 'public' : 'direct';
+  if (!local.ip || !remote.ip || isV6(local.ip) !== isV6(remote.ip)) return 'direct';
+  const [near, far, isPublic] = isV6(local.ip)
+    ? [samePrefix(local.ip, remote.ip, 4), !samePrefix(local.ip, remote.ip, 3), isGlobalV6]
+    : [sameV4(local.ip, remote.ip, 3), !sameV4(local.ip, remote.ip, 2), isPublicV4];
+  if (near) return 'lan';
+  return far && isPublic(local.ip) && isPublic(remote.ip) ? 'public' : 'direct';
 }
 
 function pathOf(report: PeerReport, pc: RTCPeerConnection): NetworkPath | null {
