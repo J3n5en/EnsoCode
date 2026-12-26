@@ -5,7 +5,7 @@ use super::service::Message;
 use super::{pwstr, setup, wide, Access, Handle};
 use crate::logic::core::Input;
 use crate::logic::protocol::{Command, Event, StreamOptions, MAX_FRAME};
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 use std::sync::Arc;
 use std::time::Duration;
 use windows::core::PCWSTR;
@@ -48,7 +48,7 @@ pub fn start(
     serial: u32,
     session: u32,
     options: StreamOptions,
-    events: Sender<Message>,
+    events: SyncSender<Message>,
 ) -> windows::core::Result<Worker> {
     // 匿名管道的句柄不能跨会话继承，所以用只有 SYSTEM 能开的命名管道
     let name = format!(

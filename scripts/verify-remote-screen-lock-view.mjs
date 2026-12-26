@@ -3,6 +3,7 @@
 // 桌面是隐藏网页，锁屏事件和锁屏画面都是假的，不碰真实屏幕。
 //   node scripts/verify-remote-screen-lock-view.mjs                 跑完打印每项结果，失败退出码 1
 //   node scripts/verify-remote-screen-lock-view.mjs --shots         顺便把截图写到 /tmp/remote-screen-mac-lock-view-*.png
+//                                                                   和 /tmp/remote-screen-win-lock-*.png（Windows 设置页）
 // 总时长硬超时 3 分钟，退出时清理 Electron 和临时目录。
 import { spawn } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -46,7 +47,7 @@ write(
 );
 write(
   'main.tsx',
-  `import './style.css';\nif (location.search === '?settings') void import('./page/settings.tsx');\nelse void import('./page/phone.tsx');\n`
+  `import './style.css';\nif (location.search.startsWith('?settings')) void import('./page/settings.tsx');\nelse void import('./page/phone.tsx');\n`
 );
 write('platform.ts', `export { app } from 'electron';\n`);
 

@@ -76,12 +76,8 @@ pub fn user_of(token: &Handle) -> Option<String> {
     }
 }
 
-/// 统一成同一种写法再比：同一个文件可能有短文件名、联接等多种路径
+/// 安装时把 EnsoCode 的路径换成系统报告进程时用的那种写法：短文件名、联接都展开
 pub fn canonical(path: &str) -> Option<String> {
-    // 只碰本机盘符路径：以 SYSTEM 身份去开网络路径会把机器账户的凭据送出去
-    if path.as_bytes().get(1..3) != Some(b":\\") {
-        return None;
-    }
     let full = std::fs::canonicalize(Path::new(path)).ok()?;
     let full = full.to_str()?.strip_prefix(r"\\?\")?;
     (full.as_bytes().get(1..3) == Some(b":\\")).then(|| full.to_lowercase())
@@ -98,7 +94,9 @@ pub fn verify(pid: u32) -> Option<u32> {
     }
     unsafe {
         let process = Handle(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?);
-        if canonical(&image_of(&process)?)? != setup::registered_client()? {
+        // 系统给的已经是解析过联接的真实路径，直接比字符串。
+        // 不去打开它：那等于让 SYSTEM 去碰对方摆好的路径
+        if image_of(&process)?.to_lowercase() != setup::registered_client()? {
             return None;
         }
         let mut token = HANDLE::default();

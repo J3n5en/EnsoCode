@@ -204,11 +204,11 @@ const check = (name: string, pass: boolean, detail: unknown = '') => {
   );
 };
 
-async function screenshot(win: BrowserWindow, name: string) {
+async function screenshot(win: BrowserWindow, name: string, group = 'mac-lock-view') {
   if (!SHOTS) return;
   await sleep(300);
   const image = await win.webContents.capturePage();
-  writeFileSync(`/tmp/remote-screen-mac-lock-view-${name}.png`, image.toPNG());
+  writeFileSync(`/tmp/remote-screen-${group}-${name}.png`, image.toPNG());
 }
 
 async function main() {
@@ -351,6 +351,38 @@ async function main() {
   const after = await switches();
   check('两个开关都能在电脑上打开', after.join() === 'true,true', after);
   await screenshot(settings, 'settings');
+
+  // Windows：开关要等装卸锁屏组件的结果；装卸和状态都是假的，不碰系统
+  const windowsUrl = `${pathToFileURL(env.VERIFY_PHONE as string).href}?settings=windows`;
+  await settings.loadURL(windowsUrl);
+  const windowsReady = await waitFor(
+    settings,
+    `!!document.querySelector('[data-settings-row="phone.remote-screen-lock-view"]')`,
+    5_000
+  );
+  check('Windows 设置页有同样的两个开关', windowsReady);
+  await screenshot(settings, 'settings-off', 'win-lock');
+  await settings.webContents.executeJavaScript(`window.__setupResult = 'cancelled'`);
+  await switches('view');
+  await sleep(300);
+  const refused = await switches();
+  check('Windows 上取消授权时开关不动', refused.join() === 'false,false:disabled', refused);
+  await settings.webContents.executeJavaScript(`window.__setupResult = 'ok'`);
+  await switches('view');
+  await sleep(300);
+  await switches('input');
+  await sleep(300);
+  const allowed = await switches();
+  check('Windows 上授权后两个开关都能打开', allowed.join() === 'true,true', allowed);
+  await screenshot(settings, 'settings-on', 'win-lock');
+  await settings.loadURL(`${windowsUrl}-outdated`);
+  const outdated = await waitFor(
+    settings,
+    `document.body.textContent.includes('需要更新锁屏组件') && document.body.textContent.includes('重新安装')`,
+    5_000
+  );
+  check('Windows 上组件版本不合时提示重新安装', outdated);
+  await screenshot(settings, 'settings-outdated', 'win-lock');
 
   const run = <T>(code: string) => phone.webContents.executeJavaScript(code) as Promise<T>;
   interface PhoneState {

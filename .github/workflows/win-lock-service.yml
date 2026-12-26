@@ -55,8 +55,3 @@ jobs:
         env:
           ENSO_WIN_LOCK_E2E: '1'
         run: pnpm exec vitest run src/main/services/computer/winLock
-
-      - name: Service log
-        if: always()
-        shell: bash
-        run: cat "$RUNNER_TEMP/enso-lock-screen.log" || true

@@ -7,8 +7,9 @@ use crate::logic::cli::EXIT_FAILED;
 use crate::logic::core::{Core, Effect, Input, Now};
 use crate::logic::protocol::{Command, MAX_COMMAND};
 use std::ffi::c_void;
-use std::sync::mpsc::{channel, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, sync_channel, RecvTimeoutError, Sender, SyncSender};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::core::PWSTR;
 use windows::Win32::Foundation::{ERROR_CALL_NOT_IMPLEMENTED, NO_ERROR};
@@ -36,10 +37,14 @@ pub enum Message {
     Core(Input),
     /// 处理完再回信，免得发给上一位的内容落到下一位手里
     Gone(Sender<()>),
+    /// 只用来叫醒主循环；停不停看 STOPPING，这样队列再长也能马上停
     Stop,
 }
 
-static INBOX: OnceLock<Mutex<Sender<Message>>> = OnceLock::new();
+/// 有上限：对方发得再快，也只是卡住它自己的那条读线程
+const INBOX_SIZE: usize = 32;
+static INBOX: OnceLock<SyncSender<Message>> = OnceLock::new();
+static STOPPING: AtomicBool = AtomicBool::new(false);
 
 pub fn unix_ms() -> u64 {
     SystemTime::now()
@@ -69,13 +74,17 @@ unsafe extern "system" fn on_control(
     _context: *mut c_void,
 ) -> u32 {
     let message = match control {
-        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => Message::Stop,
+        SERVICE_CONTROL_STOP | SERVICE_CONTROL_SHUTDOWN => {
+            STOPPING.store(true, Ordering::SeqCst);
+            Message::Stop
+        }
         SERVICE_CONTROL_SESSIONCHANGE => Message::Core(Input::Tick),
         SERVICE_CONTROL_INTERROGATE => return NO_ERROR.0,
         _ => return ERROR_CALL_NOT_IMPLEMENTED.0,
     };
-    if let Some(Ok(inbox)) = INBOX.get().map(|m| m.lock()) {
-        let _ = inbox.send(message);
+    // 队列满时主循环本来就醒着，不用等
+    if let Some(inbox) = INBOX.get() {
+        let _ = inbox.try_send(message);
     }
     NO_ERROR.0
 }
@@ -96,8 +105,8 @@ fn report(handle: SERVICE_STATUS_HANDLE, state: SERVICE_STATUS_CURRENT_STATE, ex
 }
 
 unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
-    let (inbox, messages) = channel();
-    let _ = INBOX.set(Mutex::new(inbox.clone()));
+    let (inbox, messages) = sync_channel(INBOX_SIZE);
+    let _ = INBOX.set(inbox.clone());
     let name = wide(SERVICE_NAME);
     let Ok(handle) =
         RegisterServiceCtrlHandlerExW(windows::core::PCWSTR(name.as_ptr()), Some(on_control), None)
@@ -125,14 +134,18 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
 
     let mut core = Core::new(setup::load_attempts());
     let mut worker: Option<Worker> = None;
-    loop {
+    let mut failed_start: Option<u32> = None;
+    while !STOPPING.load(Ordering::SeqCst) {
         // 会话变化有通知；在出画面时另外勤查，解锁标志与通知谁先到不一定
         let wait = Duration::from_millis(if core.streaming() { 100 } else { 5_000 });
-        let (input, gone) = match messages.recv_timeout(wait) {
-            Ok(Message::Core(input)) => (input, None),
-            Ok(Message::Gone(ack)) => (Input::Disconnected, Some(ack)),
-            Err(RecvTimeoutError::Timeout) => (Input::Tick, None),
-            Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+        let (input, gone) = match failed_start.take() {
+            Some(serial) => (Input::WorkerGone(serial), None),
+            None => match messages.recv_timeout(wait) {
+                Ok(Message::Core(input)) => (input, None),
+                Ok(Message::Gone(ack)) => (Input::Disconnected, Some(ack)),
+                Err(RecvTimeoutError::Timeout) => (Input::Tick, None),
+                Ok(Message::Stop) | Err(RecvTimeoutError::Disconnected) => break,
+            },
         };
         let now = Now {
             ms: unix_ms(),
@@ -156,7 +169,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
                     Ok(started) => worker = Some(started),
                     Err(e) => {
                         log(&format!("cannot start the worker: {:#x}", e.code().0));
-                        let _ = inbox.send(Message::Core(Input::WorkerGone(serial)));
+                        failed_start = Some(serial);
                     }
                 },
             }
@@ -170,7 +183,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
     report(handle, SERVICE_STOPPED, 0);
 }
 
-fn listen(pipe: &Pipe, inbox: &Sender<Message>) {
+fn listen(pipe: &Pipe, inbox: &SyncSender<Message>) {
     loop {
         if pipe.accept(None).is_err() {
             pipe.recycle();

@@ -106,6 +106,10 @@ impl Access {
         })
     }
 
+    pub fn descriptor(&self) -> PSECURITY_DESCRIPTOR {
+        PSECURITY_DESCRIPTOR(self.attributes.lpSecurityDescriptor)
+    }
+
     pub fn as_ptr(&self) -> *const SECURITY_ATTRIBUTES {
         &self.attributes
     }

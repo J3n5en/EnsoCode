@@ -178,18 +178,24 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       const config = run('sc.exe', 'qc', SERVICE).text;
       expect(config).toContain('LocalSystem');
       expect(config).toContain(`"${INSTALLED}\\enso-lock-screen.exe" service`);
-      const writers = (target: string, property: string) =>
+      const writers = (target: string, property: string, write: string) =>
         powershell(
           `(Get-Acl '${target}').Access | Where-Object { $_.AccessControlType -eq 'Allow' -and ` +
-            `($_.${property}.value__ -band 0x500D0156) } | ForEach-Object { ` +
+            `($_.${property}.value__ -band ${write}) } | ForEach-Object { ` +
             `$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } | Sort-Object -Unique`
         ).split(/\s+/);
       const admins = ['S-1-5-18', 'S-1-5-32-544'];
-      expect(writers(INSTALLED, 'FileSystemRights')).toEqual(admins);
-      expect(writers(`${INSTALLED}\\enso-lock-screen.exe`, 'FileSystemRights')).toEqual(admins);
-      // 次数账本和登记的用户都在这里；CREATOR OWNER 只作用于新建的子项
-      const registry = writers('HKLM:\\SOFTWARE\\EnsoCodeLockScreen', 'RegistryRights');
-      expect(registry.filter((sid) => sid !== 'S-1-3-0')).toEqual(admins);
+      const exePath = `${INSTALLED}\\enso-lock-screen.exe`;
+      const registryPath = 'HKLM:\\SOFTWARE\\EnsoCodeLockScreen';
+      // 写、追加、改属性、删、改权限、改属主、完全控制
+      expect(writers(INSTALLED, 'FileSystemRights', '0x500D0156')).toEqual(admins);
+      expect(writers(exePath, 'FileSystemRights', '0x500D0156')).toEqual(admins);
+      // 次数账本和登记的用户都在这里
+      expect(writers(registryPath, 'RegistryRights', '0x500D0026')).toEqual(admins);
+      // 属主能改权限，所以也得是管理员组，不能是装它的那个人
+      for (const target of [INSTALLED, exePath, registryPath]) {
+        expect(powershell(`(Get-Acl '${target}').Owner`), target).toBe('BUILTIN\\Administrators');
+      }
     });
 
     it('EnsoCode recognises the real service', async () => {
@@ -298,7 +304,7 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       let connections = 0;
       const impostor: Server = createServer((socket) => {
         connections += 1;
-        socket.on('data', (chunk) => received.push(chunk));
+        socket.on('data', (chunk: Buffer) => received.push(chunk));
         socket.on('error', () => undefined);
       });
       await new Promise<void>((resolve) => impostor.listen(LOCK_SERVICE_PIPE, resolve));
@@ -316,6 +322,107 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       } finally {
         await new Promise((resolve) => impostor.close(resolve));
       }
+    });
+
+    // 这台机器的控制台会话真的登录着，所以能真锁屏、真输密码。系统是 Windows Server 2022，不等于 Win11
+    it('locks this computer, shows the lock screen, and unlocks it by typing the password', async () => {
+      const shots = process.env.ENSO_WIN_LOCK_SHOTS;
+      const password = `Zq7!${Math.random().toString(36).slice(2, 10)}Ab#`;
+      expect(run('net.exe', 'user', process.env.USERNAME ?? '', password).code).toBe(0);
+      run('reg.exe', 'delete', KEY, '/v', 'Attempts', '/f');
+      expect(await setup()?.change(true)).toEqual({ ok: true });
+
+      const client = new LockServiceClient();
+      expect(await client.state()).toBe('ready');
+      const frames: Array<{ at: number; data: string }> = [];
+      let ended = 0;
+      let last = '';
+      const show = () =>
+        client.createPreview().start(
+          { sessionId: 's', maxWidth: 1280, maxHeight: 800, quality: 80 },
+          {
+            onFrame: (frame) => {
+              frames.push({ at: Date.now(), data: frame.data });
+              last = frame.data;
+            },
+            onUnavailable: () => {
+              ended = Date.now();
+            },
+          }
+        );
+      const until = async (what: string, ok: () => boolean, ms = 15_000) => {
+        const end = Date.now() + ms;
+        while (!ok()) {
+          if (Date.now() > end) throw new Error(`timed out: ${what}`);
+          await sleep(20);
+        }
+      };
+      const shot = (name: string) => {
+        if (shots) writeFileSync(path.join(shots, `${name}.jpg`), Buffer.from(last, 'base64'));
+      };
+      const press = async (command: Parameters<LockServiceClient['press']>[0]) => {
+        const result = await client.press(command, () => true);
+        await sleep(60);
+        return result;
+      };
+
+      show();
+      run('rundll32.exe', 'user32.dll,LockWorkStation');
+      await until('the first picture', () => frames.length > 0);
+      await sleep(3_000);
+      shot('1-locked');
+      const perSecond = frames.filter((f) => f.at > Date.now() - 3_000).length / 3;
+      console.log(`pictures per second on the cover: ${perSecond}`);
+      expect(perSecond).toBeGreaterThan(0.5);
+
+      // 掀开封面的那个键也是用户自己按的
+      expect(await press({ kind: 'key', key: 'space' })).toMatchObject({ sent: true });
+      await sleep(3_000);
+      shot('2-password');
+      const empty = last;
+      // 掀封面的空格若已落进密码框，先清掉
+      await press({ kind: 'key', key: 'a', modifiers: ['ctrl'] });
+      await press({ kind: 'key', key: 'Backspace' });
+      for (const text of 'wrong') {
+        expect(await press({ kind: 'text', text })).toMatchObject({ sent: true });
+      }
+      await sleep(1_500);
+      shot('3-typed');
+      expect(last).not.toBe(empty);
+      expect(await press({ kind: 'key', key: 'Enter' })).toMatchObject({
+        sent: true,
+        allowance: { attemptsRemaining: 2 },
+      });
+      await sleep(4_000);
+      shot('4-wrong');
+      expect(ended, 'a wrong password must not end the picture').toBe(0);
+      // 「密码不正确」要先确定才回到密码框；这次回车也算一次
+      expect(await press({ kind: 'key', key: 'Enter' })).toMatchObject({
+        sent: true,
+        allowance: { attemptsRemaining: 1 },
+      });
+      await sleep(3_000);
+      shot('5-again');
+
+      for (const text of password) {
+        expect(await press({ kind: 'text', text })).toMatchObject({ sent: true });
+      }
+      shot('6-password-typed');
+      await press({ kind: 'key', key: 'Enter' });
+      // 解锁后马上再按：不许送到桌面
+      const late: boolean[] = [];
+      await until('the unlock', () => {
+        void client.press({ kind: 'text', text: 'x' }, () => true).then((r) => late.push(r.sent));
+        return ended > 0;
+      });
+      const seen = frames.length;
+      await sleep(2_000);
+      expect(frames.length).toBe(seen);
+      expect(await client.press({ kind: 'text', text: 'x' }, () => true)).toEqual({ sent: false });
+      console.log(`frames ${seen}, keys right after Enter: ${JSON.stringify(late)}`);
+      // 真解锁了，次数清零
+      expect(run('reg.exe', 'query', KEY, '/v', 'Attempts').text).toMatch(/ 0 0 \d+/);
+      client.keepConnected(false);
     });
 
     it('turning the switch off removes the service, the files, the registry key and the pipe', async () => {

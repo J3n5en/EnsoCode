@@ -18,13 +18,19 @@ use windows::Win32::Foundation::{
     ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE, E_FAIL, HANDLE,
 };
 use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
-use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::Security::{
+    CreateWellKnownSid, GetTokenInformation, SetTokenInformation, TokenElevation, TokenOwner,
+    WinBuiltinAdministratorsSid, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+    PROTECTED_DACL_SECURITY_INFORMATION, PSID, TOKEN_ADJUST_DEFAULT, TOKEN_ELEVATION, TOKEN_OWNER,
+    TOKEN_QUERY,
+};
 use windows::Win32::Storage::FileSystem::{
     CreateDirectoryW, MoveFileExW, FILE_SHARE_READ, MOVEFILE_DELAY_UNTIL_REBOOT,
 };
-use windows::Win32::System::Com::CoTaskMemFree;
+use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::{
-    RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY_LOCAL_MACHINE, REG_SZ, RRF_RT_REG_SZ,
+    RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetKeySecurity, RegSetKeyValueW,
+    HKEY, HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
 };
 use windows::Win32::System::Services::{
     ChangeServiceConfig2W, CloseServiceHandle, ControlService, CreateServiceW, DeleteService,
@@ -53,6 +59,8 @@ const USER_VALUE: &str = "User";
 const ATTEMPTS_VALUE: &str = "Attempts";
 /// SYSTEM 和管理员可写，其他人只读；不继承上级
 const DIR_ACCESS: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a9;;;BU)";
+/// 注册表键同样写死权限：继承来的那份会给创建者本人完全控制，他的普通程序就能改次数和登记的用户
+const KEY_ACCESS: &str = "O:BAD:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)";
 const WAIT: Duration = Duration::from_secs(15);
 
 pub fn install_dir() -> Result<PathBuf> {
@@ -116,6 +124,7 @@ fn elevate(parameters: &str) -> i32 {
         ..Default::default()
     };
     unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         if let Err(e) = ShellExecuteExW(&mut info) {
             return if win32(&e) == ERROR_CANCELLED.0 {
                 EXIT_CANCELLED
@@ -202,7 +211,58 @@ pub fn uninstall() -> i32 {
     }
 }
 
+/// 属主有权改权限，所以装的东西一律归管理员组，不归点「是」的那个人
+fn own_as_administrators() -> Result<()> {
+    let mut sid = [0u64; 9];
+    let mut len = size_of_val(&sid) as u32;
+    let sid = PSID(sid.as_mut_ptr().cast());
+    let mut token = HANDLE::default();
+    unsafe {
+        CreateWellKnownSid(WinBuiltinAdministratorsSid, None, Some(sid), &mut len)?;
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_DEFAULT, &mut token)?;
+        let token = Handle(token);
+        let owner = TOKEN_OWNER { Owner: sid };
+        SetTokenInformation(
+            token.raw(),
+            TokenOwner,
+            (&raw const owner).cast(),
+            size_of_val(&owner) as u32,
+        )
+    }
+}
+
+fn protect_key() -> Result<()> {
+    let access = Access::new(KEY_ACCESS)?;
+    let name = wide(REGISTRY_KEY);
+    let mut key = HKEY::default();
+    unsafe {
+        RegCreateKeyExW(
+            HKEY_LOCAL_MACHINE,
+            PCWSTR(name.as_ptr()),
+            None,
+            PCWSTR::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_ALL_ACCESS,
+            Some(access.as_ptr()),
+            &mut key,
+            None,
+        )
+        .ok()?;
+        // 键早就在的话，上面不会改它的权限
+        let set = RegSetKeySecurity(
+            key,
+            OWNER_SECURITY_INFORMATION
+                | DACL_SECURITY_INFORMATION
+                | PROTECTED_DACL_SECURITY_INFORMATION,
+            access.descriptor(),
+        );
+        let _ = RegCloseKey(key);
+        set.ok()
+    }
+}
+
 fn put_in_place(bytes: &[u8], client: &str, user: &str) -> Result<()> {
+    own_as_administrators()?;
     remove_service()?;
     let dir = install_dir()?;
     remove_dir(&dir)?;
@@ -218,6 +278,7 @@ fn put_in_place(bytes: &[u8], client: &str, user: &str) -> Result<()> {
     if std::fs::read(&exe)? != bytes {
         return Err(E_FAIL.into());
     }
+    protect_key()?;
     write_value(CLIENT_VALUE, client)?;
     write_value(USER_VALUE, user)?;
     create_service(&exe)

@@ -1,7 +1,8 @@
 use crate::logic::keys::{events, CharOnLayout, Key, KeyEvent, Mods};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, GetKeyboardLayout, MapVirtualKeyExW, SendInput, VkKeyScanExW, INPUT, INPUT_0,
-    INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, MAPVK_VK_TO_VSC, VIRTUAL_KEY, VK_CAPITAL,
+    INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, MAPVK_VK_TO_CHAR, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
+    VK_CAPITAL,
 };
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
 
@@ -16,8 +17,13 @@ pub fn plan(key: Key) -> Vec<INPUT> {
             if found == u16::MAX {
                 return None;
             }
+            let vk = found & 0xff;
+            // 最高位表示「死键」：按下去要等下一个字母拼重音，单独打不出来
+            if MapVirtualKeyExW(vk as u32, MAPVK_VK_TO_CHAR, Some(layout)) >> 31 != 0 {
+                return None;
+            }
             Some(CharOnLayout {
-                vk: found & 0xff,
+                vk,
                 mods: Mods::from_bits((found >> 8) as u8)?,
             })
         };

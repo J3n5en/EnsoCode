@@ -56,7 +56,10 @@ let client: LockServiceClient;
 
 beforeEach(async () => {
   dir = mkdtempSync(path.join(tmpdir(), 'wl-'));
-  service = new FakeService(path.join(dir, 's'));
+  // Windows 上的本地套接字只能是命名管道
+  const name =
+    process.platform === 'win32' ? `\\\\.\\pipe\\${path.basename(dir)}` : path.join(dir, 's');
+  service = new FakeService(name);
   await service.listen();
   client = new LockServiceClient(() => connect(service.file));
   vi.spyOn(console, 'log').mockImplementation(() => undefined);
