@@ -27,6 +27,7 @@ import { SecretaryAvatar } from '@/components/secretary/SecretaryAvatar';
 import type { SecretaryFaceModel } from '@/components/secretary/useSecretaryFace';
 import { useSecretaryFace } from '@/components/secretary/useSecretaryFace';
 import { Button } from '@/components/ui/button';
+import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
 import { overlayGuardActive } from '@/lib/overlayGuard';
 import { cn } from '@/lib/utils';
@@ -49,7 +50,8 @@ import { EnsoMark } from './EnsoMark';
 import { diffFoldMotion, EMPTY_FOLD_MOTION } from './foldMotion';
 import { generationElapsedOrigin } from './generationElapsed';
 import { ChatSearchHighlightContext } from './highlightQuery';
-import { allImageViewCollapsed, imageViewCollapseTargets } from './imageViewCollapse';
+import { ImageViewBulkContext } from './ImageViewBulkMenu';
+import { imageViewBulkState, imageViewCollapseTargets } from './imageViewCollapse';
 import { NavRail } from './NavRail';
 import { QuoteSelectionButton } from './QuoteSelectionButton';
 import {
@@ -409,22 +411,33 @@ export function MessageTimeline({
     () => imageViewCollapseTargets(folded, imageDefaultCollapsed),
     [folded, imageDefaultCollapsed]
   );
-  const allImagesCollapsed = allImageViewCollapsed(imageViewTargets, toolRowOverrides);
-  const toggleAllImages = useCallback(() => {
-    if (!conversationId || imageViewTargets.length === 0) return;
-    const targetCollapsed = !allImagesCollapsed;
-    const byOverride = new Map<boolean | null, string[]>();
-    for (const target of imageViewTargets) {
-      const override = targetCollapsed === target.defaultCollapsed ? null : targetCollapsed;
-      const ids = byOverride.get(override) ?? [];
-      ids.push(target.id);
-      byOverride.set(override, ids);
-    }
-    const store = useTurnCollapseStore.getState();
-    for (const [override, ids] of byOverride) {
-      store.setToolRowsCollapsed(conversationId, ids, override);
-    }
-  }, [allImagesCollapsed, conversationId, imageViewTargets]);
+  const isMobile = useIsMobile();
+  const { canExpand, canCollapse } = imageViewBulkState(imageViewTargets, toolRowOverrides);
+  const setAllImagesCollapsed = useCallback(
+    (targetCollapsed: boolean) => {
+      if (!conversationId || imageViewTargets.length === 0) return;
+      const byOverride = new Map<boolean | null, string[]>();
+      for (const target of imageViewTargets) {
+        const override = targetCollapsed === target.defaultCollapsed ? null : targetCollapsed;
+        const ids = byOverride.get(override) ?? [];
+        ids.push(target.id);
+        byOverride.set(override, ids);
+      }
+      const store = useTurnCollapseStore.getState();
+      for (const [override, ids] of byOverride) {
+        store.setToolRowsCollapsed(conversationId, ids, override);
+      }
+    },
+    [conversationId, imageViewTargets]
+  );
+  // 手机上浮动按钮会挡正文，改由占位条和标题行的长按菜单提供
+  const imageBulkActions = useMemo(
+    () =>
+      isMobile && conversationId
+        ? { canExpand, canCollapse, setAllCollapsed: setAllImagesCollapsed }
+        : null,
+    [isMobile, conversationId, canExpand, canCollapse, setAllImagesCollapsed]
+  );
   // 探后折叠组动效：渲染期读上一帧 DOM 量折前跨度（提交后旧行已卸载）
   const foldMotionRef = useRef({
     state: EMPTY_FOLD_MOTION,
@@ -1030,13 +1043,15 @@ export function MessageTimeline({
         )}
         <RowErrorBoundary itemKey={item.key}>
           <HoldTimelinePositionContext.Provider value={holdPosition}>
-            <TimelineRow
-              item={item}
-              secretarySession={secretaryChat}
-              conversationId={conversationId}
-              onToggleGroup={toggleGroup}
-              onToggleTurn={setTurnCollapsed}
-            />
+            <ImageViewBulkContext.Provider value={imageBulkActions}>
+              <TimelineRow
+                item={item}
+                secretarySession={secretaryChat}
+                conversationId={conversationId}
+                onToggleGroup={toggleGroup}
+                onToggleTurn={setTurnCollapsed}
+              />
+            </ImageViewBulkContext.Provider>
           </HoldTimelinePositionContext.Provider>
         </RowErrorBoundary>
         {endOfTurn && (
@@ -1099,7 +1114,8 @@ export function MessageTimeline({
               markUserScroll();
               collapseTurnOnEscape(e);
             }}
-            onTouchStart={(e) => {
+            // 捕获阶段：行内长按菜单的触发器会拦下 touchstart 冒泡
+            onTouchStartCapture={(e) => {
               // 只认落在滚动容器内的触摸；点「回到底部」等浮层按钮不算，否则纠正循环首帧即中止
               if (scrollerRef.current?.contains(e.target as Node)) holdUserScroll();
             }}
@@ -1113,19 +1129,19 @@ export function MessageTimeline({
           >
             <NavRail items={navItems} activeKey={activeNavKey} onJump={jumpTo} />
             {quotable && <QuoteSelectionButton containerRef={rootRef} />}
-            {conversationId && imageViewTargets.length > 0 && (
+            {!isMobile && conversationId && imageViewTargets.length > 0 && (
               <button
                 type="button"
                 data-enso="image-view-toggle-all"
-                onClick={toggleAllImages}
+                onClick={() => setAllImagesCollapsed(canCollapse)}
                 className="absolute top-3 right-3 z-10 inline-flex h-7 items-center gap-1 rounded-full border bg-card px-2.5 text-xs text-muted-foreground shadow-float transition-colors hover:text-foreground"
               >
-                {allImagesCollapsed ? (
-                  <ChevronsDown className="h-3 w-3" />
-                ) : (
+                {canCollapse ? (
                   <ChevronsUp className="h-3 w-3" />
+                ) : (
+                  <ChevronsDown className="h-3 w-3" />
                 )}
-                {t(allImagesCollapsed ? 'Expand all images' : 'Collapse all images')}
+                {t(canCollapse ? 'Collapse all images' : 'Expand all images')}
               </button>
             )}
             {items.length === 0 && !busy ? (
