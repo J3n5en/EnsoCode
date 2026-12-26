@@ -19,6 +19,10 @@ const PHONE = landscape ? { width: 956, height: 440 } : { width: 440, height: 95
 const DESK = { width: 1512, height: 982 };
 const now = () => performance.timeOrigin + performance.now();
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+/** 连接时间线：电脑侧各阶段，和手机端共用 Date.now() 这个钟 */
+const timeline: Array<{ at: number; what: string }> = [];
+const mark = (what: string) => timeline.push({ at: Date.now(), what });
+let firstFrameSeen = false;
 
 app.setPath('userData', env.BENCH_USER_DATA as string);
 app.commandLine.appendSwitch('use-mock-keychain');
@@ -67,6 +71,7 @@ window.move=(id,x,y)=>{
   requestAnimationFrame(()=>window.paints.push({id,t:performance.timeOrigin+performance.now()}));
 };
 window.move(0,756,491);
+${env.BENCH_DESK_ANIMATE === '1' ? 'setInterval(() => window.move(0, 756 + (Date.now() % 2), 491), 80);' : ''}
 </script>`;
 
 /** 采集页里旁听采到的每一帧，读出编号 */
@@ -201,23 +206,39 @@ async function main() {
 
   const methods: Record<string, (...args: never[]) => unknown> = {
     listSources: () => controller.listSources(),
-    start: (opts: Parameters<RemoteScreenController['start']>[1]) =>
-      controller.start(1, opts, {
-        sendFrame: (frame) => toPhone('screen-frame', frame),
+    start: async (opts: Parameters<RemoteScreenController['start']>[1]) => {
+      mark('start enter');
+      const result = await controller.start(1, opts, {
+        sendFrame: (frame) => {
+          if (!firstFrameSeen) {
+            firstFrameSeen = true;
+            mark('first jpeg sent');
+          }
+          toPhone('screen-frame', frame);
+        },
         sendEvent: (event) => {
+          if (event.kind !== 'webrtc-ice') mark(`event ${event.kind}`);
           if (event.kind !== 'webrtc-ice') return toPhone('screen-event', event);
           void rewrite(event.candidate).then(
             (candidate) => candidate && toPhone('screen-event', { ...event, candidate })
           );
         },
-      }),
+      });
+      mark('start returned');
+      return result;
+    },
     stop: () => ({ ok: true }),
     updateOptions: (id: string, opts: Parameters<RemoteScreenController['updateOptions']>[2]) =>
       controller.updateOptions(1, id, opts),
     nudge: (id: string) => controller.nudge(1, id),
     ack: (id: string, seq: number) => controller.ack(1, id, seq),
     signal: async (signal: RemoteScreenSignalToHost) => {
-      if (signal.kind !== 'ice') return controller.signal(1, signal);
+      mark(`signal ${signal.kind} enter`);
+      if (signal.kind !== 'ice') {
+        const res = await controller.signal(1, signal);
+        mark(`signal ${signal.kind} done`);
+        return res;
+      }
       const candidate = await rewrite(signal.candidate);
       return candidate ? controller.signal(1, { ...signal, candidate }) : { ok: true };
     },
@@ -236,6 +257,41 @@ async function main() {
   });
   await cdp.sendCommand('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
   const run = <T>(code: string) => phone.webContents.executeJavaScript(code) as Promise<T>;
+  if (env.BENCH_CONNECT === '1') {
+    // 视频没上来也要把时间线打出来，否则只知道超时不知道卡在哪一段
+    await run('window.bench.start()').catch(() => undefined);
+    // 只看一次连接：手机、电脑、采集页三处时间线合在一起，谁也替不了别人
+    const phoneTimeline = await run<Array<{ at: number; what: string }>>('window.bench.timeline()');
+    const captureMarks = (await captureContents!.executeJavaScript(
+      'window.__marks || []'
+    )) as Array<{ at: number; what: string }>;
+    const ice = (await captureContents!.executeJavaScript(
+      'window.__pc ? window.__pc.iceConnectionState : "none"'
+    )) as string;
+    const conn = (await captureContents!.executeJavaScript(
+      'window.__pc ? window.__pc.connectionState : "none"'
+    )) as string;
+    const sent = (await captureContents!.executeJavaScript(
+      `(async()=>{const out={};if(!window.__pc)return out;(await window.__pc.getStats()).forEach((e)=>{if(e.type==='outbound-rtp'&&e.kind==='video'){out.frames=e.framesEncoded;out.key=e.keyFramesEncoded;out.packets=e.packetsSent;out.bytes=e.bytesSent;}});return out})()`
+    )) as Record<string, number>;
+    const recv = await run<Record<string, unknown>>('window.bench.peerStats()').catch(() => ({}));
+    process.send?.({
+      type: 'result',
+      data: {
+        timeline: {
+          phone: phoneTimeline,
+          host: timeline,
+          capture: captureMarks,
+          ice,
+          conn,
+          sent,
+          recv,
+        },
+      },
+    });
+    setTimeout(() => app.exit(0), 200);
+    return;
+  }
   await run('window.bench.start()');
   await sleep(5000);
 

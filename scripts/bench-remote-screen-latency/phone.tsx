@@ -62,17 +62,32 @@ const link = new DirectLink({
 ipcRenderer.on('pair', (_event, signal: DirectSignal) => link.handleSignal(signal));
 
 const sends: Array<{ t: number; fx: number }> = [];
+/** 连接时间线：手机侧各阶段，和电脑端共用 Date.now() 这个钟 */
+const timeline: Array<{ at: number; what: string }> = [];
+const mark = (what: string, at = Date.now()) => timeline.push({ at, what });
+let firstJpegSeen = false;
 const call =
   (name: string) =>
   (...args: unknown[]) =>
     ipcRenderer.invoke('screen', name, args);
 const api = {
   ...Object.fromEntries(
-    ['listSources', 'start', 'stop', 'updateOptions', 'nudge', 'ack', 'signal'].map((name) => [
-      name,
-      call(name),
-    ])
+    ['listSources', 'stop', 'updateOptions', 'nudge', 'ack'].map((name) => [name, call(name)])
   ),
+  start: (opts: unknown) => {
+    mark('start sent');
+    return call('start')(opts).then((res) => {
+      mark('start returned');
+      return res;
+    });
+  },
+  signal: (signal: { kind: string }) => {
+    mark(`signal ${signal.kind} sent`);
+    return call('signal')(signal).then((res) => {
+      mark(`signal ${signal.kind} returned`);
+      return res;
+    });
+  },
   listApps: async () => ({ ok: true, apps: [] }),
   input: (sessionId: string, command: RemoteScreenInputCommand) =>
     new Promise((resolve) => {
@@ -92,11 +107,21 @@ const api = {
       });
     }),
   onFrame: (cb: (frame: never) => void) => {
-    ipcRenderer.on('screen-frame', (_event, frame) => cb(frame));
+    ipcRenderer.on('screen-frame', (_event, frame) => {
+      if (!firstJpegSeen) {
+        firstJpegSeen = true;
+        mark('first jpeg received');
+      }
+      cb(frame);
+    });
     return () => undefined;
   },
   onEvent: (cb: (event: never) => void) => {
-    ipcRenderer.on('screen-event', (_event, event) => cb(event));
+    ipcRenderer.on('screen-event', (_event, event) => {
+      const kind = (event as { kind?: string }).kind;
+      if (kind && kind !== 'pulse' && kind !== 'webrtc-ice') mark(`event ${kind}`);
+      cb(event);
+    });
     return () => undefined;
   },
 };
@@ -106,8 +131,47 @@ const api = {
 };
 window.RTCPeerConnection = function Peer(config: RTCConfiguration) {
   peer = new RealPeer({ ...config, iceServers: [] });
+  mark('video pc created');
+  peer.addEventListener('iceconnectionstatechange', () =>
+    mark(`phone ice ${peer?.iceConnectionState}`)
+  );
+  peer.addEventListener('connectionstatechange', () => mark(`phone conn ${peer?.connectionState}`));
+  peer.addEventListener('track', () => mark('phone track'));
   return peer;
 } as unknown as typeof RTCPeerConnection;
+
+/** 画面模式与视频首帧：界面自己切到 webrtc 的时刻就是用户看到视频的时刻 */
+function watchConnect() {
+  const attach = () => {
+    const video = q<HTMLVideoElement>('screen-video-layer');
+    if (video && video.dataset.benchWatched !== '1') {
+      video.dataset.benchWatched = '1';
+      video.addEventListener('loadeddata', () => mark('video loadeddata'));
+      video.addEventListener('playing', () => mark('video playing'));
+      video.addEventListener('resize', () =>
+        mark(`video size ${video.videoWidth}x${video.videoHeight}`)
+      );
+    }
+    const img = q<HTMLImageElement>('screen-jpeg-layer');
+    if (img && img.dataset.benchWatched !== '1') {
+      img.dataset.benchWatched = '1';
+      img.addEventListener('load', () => mark('jpeg painted'));
+    }
+    const live = q('remote-screen-live');
+    if (live && live.getAttribute('data-mode') === 'webrtc' && !shownWebrtc) {
+      shownWebrtc = true;
+      mark('ui mode webrtc');
+    }
+  };
+  let shownWebrtc = false;
+  new MutationObserver(attach).observe(document.body, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ['data-mode', 'src'],
+  });
+  attach();
+}
 
 // ---------- 记录 ----------
 
@@ -242,8 +306,31 @@ const bench = {
     return out;
   },
   log: () => ({ dots, frames, sends, arrivals, received, hintAt }),
+  timeline: () => timeline,
+  /** 视频那一路收到了什么：没收到包还是收到了解不出，故障排查用 */
+  peerStats: async () => {
+    const out: Record<string, number | string> = {};
+    const stats = await peer?.getStats();
+    stats?.forEach((e) => {
+      if (e.type === 'inbound-rtp' && e.kind === 'video') {
+        for (const key of [
+          'packetsReceived',
+          'framesReceived',
+          'framesDecoded',
+          'keyFramesDecoded',
+          'freezeCount',
+          'jitterBufferEmittedCount',
+        ]) {
+          out[key] = e[key] as number;
+        }
+      }
+    });
+    out.connectionState = peer?.connectionState ?? 'none';
+    return out;
+  },
 };
 (window as unknown as { bench: typeof bench }).bench = bench;
+watchConnect();
 
 createRoot(document.getElementById('root') as HTMLElement).render(
   <ScreenLiveView minimized={false} onMinimize={() => {}} onExpand={() => {}} onClose={() => {}} />
