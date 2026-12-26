@@ -107,7 +107,11 @@ export function renderMarkdown(title, runs) {
       .join(' | ')} |`,
     `| 重启时认领了预解压产物 | ${byLabel
       .map((own) =>
-        [...new Set(own.map((run) => (run.phases.adopted === null ? '—' : run.phases.adopted ? '是' : '否')))].join('/')
+        [
+          ...new Set(
+            own.map((run) => (run.phases.adopted === null ? '—' : run.phases.adopted ? '是' : '否'))
+          ),
+        ].join('/')
       )
       .join(' | ')} |`,
     '',

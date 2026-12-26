@@ -469,7 +469,7 @@ await test('a background pre-extraction is adopted on restart and the record is 
   assert.equal(record.version, versionOf(after));
   assert.equal(record.arch, '64');
   assert.ok(record.bytes > 0 && record.files > 0, JSON.stringify(record));
-    // 时间戳来自 FILETIME 换算，跑偏一天以上说明这段算错了
+  // 时间戳来自 FILETIME 换算，跑偏一天以上说明这段算错了
   assert.ok(
     Math.abs(record.completedAt - Date.now() / 1000) < 86_400,
     `completedAt ${record.completedAt}`
@@ -591,8 +591,10 @@ await test('a restart-to-update is not aborted by a pre-extraction still running
       60_000
     );
   }
+  // 预解压可能在这期间跑完、被认领走，也可能还留着目录：两种都行，这条用例只证明
+  // 正式安装器没有被单实例互斥 Abort，而且装完是对的。
+  assert.ok(interrupted);
   expectedStaged = staged();
-  assert.ok(expectedStaged.includes(interrupted), 'the staging directory disappeared');
   assertInstalled(after);
   assertService(true);
   dropStaged();
