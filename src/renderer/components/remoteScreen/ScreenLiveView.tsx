@@ -99,12 +99,12 @@ import { readScreenPref, writeScreenPref } from './screenPrefs';
 import { NO_INSETS, type ScreenInsets, useScreenSafeArea } from './screenSafeArea';
 import { screenSourceLabel } from './screenSourceLabel';
 import {
-  createJpegPipBridge,
-  enterSystemPip,
-  exitSystemPip,
+  createScreenPip,
   isSystemPipSupported,
   isVideoInSystemPip,
-  type JpegPipBridge,
+  type ScreenPip,
+  type ScreenPipFailure,
+  type ScreenPipState,
 } from './screenSystemPip';
 import { useStickyModifiers } from './stickyModifiers';
 import { usePanelDismiss } from './usePanelDismiss';
@@ -293,7 +293,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     keyboardOpen && !minimized && phase === 'live' && !linkDown ? keyboardMode : null
   );
   const { active: modifiers, consume: consumeModifiers } = sticky;
-  const [systemPipActive, setSystemPipActive] = useState(false);
+  const [systemPipState, setSystemPipState] = useState<ScreenPipState>('preparing');
   const [virtualDisplaySourceId, setVirtualDisplaySourceId] = useState<string | null>(null);
   const virtualDisplaySourceIdRef = useRef<string | null>(null);
   virtualDisplaySourceIdRef.current = virtualDisplaySourceId;
@@ -320,7 +320,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const imgRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
-  const jpegPipBridgeRef = useRef<JpegPipBridge | null>(null);
+  const screenPipRef = useRef<ScreenPip | null>(null);
   const connectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const sessionIdRef = useRef<string | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
@@ -614,6 +614,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (videoRef.current) {
         videoRef.current.srcObject = null;
       }
+      screenPipRef.current?.setLive(null);
       setMode((prev) => {
         if (prev === 'webrtc') {
           freezeWatchRef.current.setMode('jpeg', Date.now());
@@ -640,6 +641,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     if (video && video.videoWidth > 0 && video.videoHeight > 0) {
       setVideoSize({ width: video.videoWidth, height: video.videoHeight });
     }
+    screenPipRef.current?.setLive((video?.srcObject as MediaStream | null) ?? null);
     freezeWatchRef.current.setMode('webrtc', Date.now());
     setFreezeStatus('healthy');
     setMode('webrtc');
@@ -716,9 +718,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       ackFallbackTimerRef.current = null;
     }
     decodingRef.current = false;
-    if (imgRef.current) {
-      jpegPipBridgeRef.current?.drawImage(imgRef.current);
-    }
+    screenPipRef.current?.drawFrame();
     const sid = sessionIdRef.current;
     if (sid && latestSeq > 0) {
       ackFrame(sid, latestSeq);
@@ -989,10 +989,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       const sinceLastTick = now - lastTickAt;
       lastTickAt = now;
       if (sample?.route) setVideoRoute(sample.route);
-      const watching =
-        !document.hidden ||
-        isVideoInSystemPip(videoRef.current) ||
-        isVideoInSystemPip(pipVideoRef.current);
+      const watching = !document.hidden || isVideoInSystemPip(pipVideoRef.current);
       if (!watching || sinceLastTick >= FREEZE_UNOBSERVED_MS) {
         freezeWatchRef.current.resume(now);
       }
@@ -1019,32 +1016,29 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   }, [api, phase]);
 
   useEffect(() => {
-    const videos = [videoRef.current, pipVideoRef.current].filter(
-      (v): v is HTMLVideoElement => v !== null
-    );
-    if (videos.length === 0) return;
-    const syncPip = () => {
-      const active = videos.some((v) => isVideoInSystemPip(v));
-      setSystemPipActive(active);
-      if (!active && jpegPipBridgeRef.current) {
-        jpegPipBridgeRef.current.stop();
-        jpegPipBridgeRef.current = null;
-        if (pipVideoRef.current) pipVideoRef.current.srcObject = null;
-      }
-    };
-    for (const v of videos) {
-      v.addEventListener('enterpictureinpicture', syncPip);
-      v.addEventListener('leavepictureinpicture', syncPip);
-      v.addEventListener('webkitpresentationmodechanged', syncPip);
-    }
+    const video = pipVideoRef.current;
+    if (!video || !isSystemPipSupported()) return;
+    const pip = createScreenPip(video, {
+      picture: () => (modeRef.current === 'webrtc' ? videoRef.current : imgRef.current),
+      onState: setSystemPipState,
+    });
+    screenPipRef.current = pip;
     return () => {
-      for (const v of videos) {
-        v.removeEventListener('enterpictureinpicture', syncPip);
-        v.removeEventListener('leavepictureinpicture', syncPip);
-        v.removeEventListener('webkitpresentationmodechanged', syncPip);
-      }
+      screenPipRef.current = null;
+      pip.dispose();
     };
   }, []);
+
+  useEffect(() => {
+    if (phase === 'live') screenPipRef.current?.prepare();
+    const notice =
+      phase === 'live'
+        ? null
+        : phase === 'connecting'
+          ? t('Connecting to desktop screen…')
+          : t('Remote screen disconnected. Return to the app to reconnect.');
+    screenPipRef.current?.setNotice(notice);
+  }, [phase, t]);
 
   useEffect(() => {
     const video = videoRef.current;
@@ -1154,10 +1148,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         inertiaRafRef.current = null;
       }
       touchGestureRef.current.cancel();
-      void exitSystemPip(videoRef.current).catch(() => undefined);
-      void exitSystemPip(pipVideoRef.current).catch(() => undefined);
-      jpegPipBridgeRef.current?.stop();
-      jpegPipBridgeRef.current = null;
       teardownPeerRef.current(false);
       const sid = sessionIdRef.current;
       sessionIdRef.current = null;
@@ -1191,18 +1181,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     el.addEventListener('wheel', blockPageZoom, { passive: false });
     return () => el.removeEventListener('wheel', blockPageZoom);
   }, []);
-
-  // 桌面端升到 WebRTC 后不再发 JPEG，画中画要跟着换源，否则一直停在旧画面
-  useEffect(() => {
-    const pip = pipVideoRef.current;
-    const bridge = jpegPipBridgeRef.current;
-    if (!pip || !bridge) return;
-    const next =
-      mode === 'webrtc' ? videoRef.current?.srcObject : bridge.ensureStream(imgRef.current, 0, 0);
-    if (!next || pip.srcObject === next) return;
-    pip.srcObject = next;
-    void pip.play().catch(() => undefined);
-  }, [mode]);
 
   const activeSource = useMemo(() => {
     if (!sources || !activeSourceId) return null;
@@ -1279,51 +1257,33 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const handleClose = useCallback(() => {
     const sid = sessionIdRef.current;
     sessionIdRef.current = null;
-    void exitSystemPip(videoRef.current).catch(() => undefined);
-    void exitSystemPip(pipVideoRef.current).catch(() => undefined);
-    jpegPipBridgeRef.current?.stop();
-    jpegPipBridgeRef.current = null;
-    if (pipVideoRef.current) pipVideoRef.current.srcObject = null;
-    setSystemPipActive(false);
+    void screenPipRef.current?.exit();
     teardownPeer(false);
     if (sid) void api?.stop(sid).catch(() => undefined);
     onClose();
   }, [api, onClose, teardownPeer]);
 
   const handleToggleSystemPip = useCallback(async () => {
-    const mainVideo = videoRef.current;
-    const bridgeVideo = pipVideoRef.current;
-    if (isVideoInSystemPip(mainVideo) || isVideoInSystemPip(bridgeVideo) || systemPipActive) {
-      await exitSystemPip(mainVideo).catch(() => undefined);
-      await exitSystemPip(bridgeVideo).catch(() => undefined);
-      jpegPipBridgeRef.current?.stop();
-      jpegPipBridgeRef.current = null;
-      if (bridgeVideo) bridgeVideo.srcObject = null;
-      setSystemPipActive(false);
+    const pip = screenPipRef.current;
+    if (!pip) return;
+    if (systemPipState === 'active') {
+      await pip.exit();
       return;
     }
-    try {
-      if (modeRef.current === 'webrtc' && mainVideo && mainVideo.srcObject) {
-        const entered = await enterSystemPip(mainVideo);
-        if (entered && mountedRef.current) setSystemPipActive(true);
-        return;
-      }
-      if (!bridgeVideo) return;
-      jpegPipBridgeRef.current ??= createJpegPipBridge(qualityOptsRef.current.fps);
-      const stream = jpegPipBridgeRef.current.ensureStream(
-        imgRef.current,
-        frameSize.width,
-        frameSize.height
-      );
-      if (!stream) return;
-      bridgeVideo.srcObject = stream;
-      await bridgeVideo.play().catch(() => undefined);
-      const entered = await enterSystemPip(bridgeVideo);
-      if (entered && mountedRef.current) setSystemPipActive(true);
-    } catch {
-      // System PiP requires a direct user gesture or OS support; ignore cancellation
-    }
-  }, [frameSize.height, frameSize.width, systemPipActive]);
+    const failure = await pip.enter();
+    if (!failure || !mountedRef.current) return;
+    const reasons: Record<ScreenPipFailure, string> = {
+      'not-ready': t('The picture is still being prepared. Please try again in a moment'),
+      denied: t('The system declined the request. Please tap again'),
+      unsupported: t("This device or app version doesn't support it. Update the app and try again"),
+      failed: t("The system couldn't open the window. Please try again"),
+    };
+    addToast({
+      type: failure === 'not-ready' ? 'info' : 'error',
+      title: t("Picture-in-picture didn't open"),
+      description: reasons[failure],
+    });
+  }, [systemPipState, t]);
 
   const refreshApps = useCallback(async () => {
     if (!api?.listApps) return;
@@ -2417,7 +2377,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const toolbarMotion =
     'transition-[translate,opacity,visibility] duration-200 ease-out motion-reduce:transition-none';
   const showZoomBadge = !minimized && phase === 'live' && transform.zoom > 1.01;
-  const systemPipSupported = isSystemPipSupported(videoRef.current);
+  const systemPipSupported = isSystemPipSupported();
+  const systemPipActive = systemPipState === 'active';
+  const systemPipPreparing = phase === 'live' && systemPipState === 'preparing';
+  const systemPipLabel = systemPipActive
+    ? t('Exit system picture-in-picture')
+    : systemPipPreparing
+      ? t('Preparing picture-in-picture…')
+      : t('System picture-in-picture');
 
   return (
     <div
@@ -2635,7 +2602,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                 <button
                   type="button"
                   data-enso="screen-system-pip"
-                  disabled={phase !== 'live'}
+                  disabled={phase !== 'live' && !systemPipActive}
                   onClick={() => void handleToggleSystemPip()}
                   className={cn(
                     'flex h-8 w-8 items-center justify-center rounded-md transition-colors disabled:opacity-40',
@@ -2643,18 +2610,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                       ? 'bg-sky-500 text-white'
                       : 'bg-white/10 text-white/80 hover:bg-white/15'
                   )}
-                  aria-label={
-                    systemPipActive
-                      ? t('Exit system picture-in-picture')
-                      : t('System picture-in-picture')
-                  }
-                  title={
-                    systemPipActive
-                      ? t('Exit system picture-in-picture')
-                      : t('System picture-in-picture')
-                  }
+                  aria-busy={systemPipPreparing}
+                  aria-label={systemPipLabel}
+                  title={systemPipLabel}
                 >
-                  <PictureInPicture2 className="h-4 w-4" />
+                  {systemPipPreparing ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <PictureInPicture2 className="h-4 w-4" />
+                  )}
                 </button>
               )}
               <button
@@ -3195,14 +3159,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           onToastClearance={setToastClearance}
         />
       )}
-      {/* Offscreen video element for JPEG-mode OS picture-in-picture bridge */}
+      {/* 系统画中画专用。必须留在屏幕范围内：移到屏幕外时 iOS 不给它画面，小窗是黑的 */}
       <video
         ref={pipVideoRef}
         data-enso="screen-pip-video"
         autoPlay
         muted
         playsInline
-        className="pointer-events-none fixed -top-[9999px] -left-[9999px] h-px w-px opacity-0"
+        className="pointer-events-none fixed top-0 left-0 h-px w-px opacity-0"
       />
     </div>
   );
