@@ -18,7 +18,9 @@ const { ipcRenderer } = (
   window as unknown as { require(name: string): { ipcRenderer: Ipc } }
 ).require('electron');
 
-const fps = Number(new URLSearchParams(location.search).get('fps'));
+const params = new URLSearchParams(location.search);
+const fps = Number(params.get('fps'));
+localStorage.setItem('enso-remote-screen-low-latency', params.get('lowLatency') ?? 'false');
 localStorage.setItem(
   'enso-remote-screen-quality',
   JSON.stringify({ maxWidth: 3840, maxHeight: 2160, fps, quality: 82 })

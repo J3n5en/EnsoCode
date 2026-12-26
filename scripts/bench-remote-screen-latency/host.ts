@@ -223,7 +223,9 @@ async function main() {
   };
   ipcMain.handle('screen', (_event, name: string, args: never[]) => methods[name]?.(...args));
 
-  await phone.loadFile(env.BENCH_PHONE as string, { query: { fps: String(fps) } });
+  await phone.loadFile(env.BENCH_PHONE as string, {
+    query: { fps: String(fps), lowLatency: env.BENCH_LOW_LATENCY ?? 'false' },
+  });
   const cdp = phone.webContents.debugger;
   cdp.attach();
   await cdp.sendCommand('Emulation.setDeviceMetricsOverride', {
