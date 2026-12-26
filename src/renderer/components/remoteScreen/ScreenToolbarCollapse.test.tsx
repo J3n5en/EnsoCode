@@ -267,17 +267,126 @@ describe('collapsible remote screen toolbars', () => {
     expect(collapsed()).toBe(false);
   });
 
-  it('hides the scroll strip only when a finger can scroll without it', async () => {
-    if (find('screen-touch-scroll-toggle')?.getAttribute('aria-label') === 'Classic drag mode') {
-      await press('screen-touch-scroll-toggle');
+  describe('scroll strip', () => {
+    const MODES = {
+      'touch scroll': { 'touch-scroll': 'true', trackpad: 'false' },
+      'classic drag': { 'touch-scroll': 'false', trackpad: 'false' },
+      trackpad: { 'touch-scroll': 'false', trackpad: 'true' },
+    };
+    const MODE_NAMES = Object.keys(MODES) as (keyof typeof MODES)[];
+    const CASES = MODE_NAMES.flatMap((mode) =>
+      (['expanded', 'collapsed'] as const).map((toolbars) => ({ mode, toolbars }))
+    );
+
+    async function reopen(mode: keyof typeof MODES, toolbars: 'expanded' | 'collapsed') {
+      act(() => root.unmount());
+      for (const [key, value] of Object.entries({ ...MODES[mode], toolbars })) {
+        localStorage.setItem(`enso-remote-screen-${key}`, value);
+      }
+      root = createRoot(container);
+      await mount();
+      inputs.length = 0;
     }
-    expect(find('screen-scroll-strip')).not.toBeNull();
-    await press('screen-toolbars-hide');
-    expect(find('screen-scroll-strip')).toBeNull();
-    await press('screen-toolbars-show');
-    await press('screen-trackpad-toggle');
-    await press('screen-toolbars-hide');
-    expect(find('screen-scroll-strip')).not.toBeNull();
+
+    async function dragStrip() {
+      const strip = find('screen-scroll-strip');
+      fire(strip, 'pointerdown', 420, 400);
+      for (let y = 410; y <= 500; y += 10) {
+        await settle(50);
+        fire(strip, 'pointermove', 420, y);
+      }
+      fire(strip, 'pointerup', 420, 500);
+      // 长按和双击的计时都走完，确认没有别的操作漏出去
+      await settle(1000);
+    }
+
+    const cursorStyle = () => find('screen-virtual-cursor')?.style.cssText;
+    const pictureStyle = () => find('screen-video-layer')?.style.cssText;
+
+    it.each(CASES)('only scrolls the desktop in $mode mode, $toolbars', async (c) => {
+      await reopen(c.mode, c.toolbars);
+      const cursor = cursorStyle();
+      expect(cursor !== undefined).toBe(c.mode === 'trackpad');
+      await dragStrip();
+      expect(new Set(inputs.map((cmd) => cmd.kind))).toEqual(new Set(['scroll']));
+      expect(inputs.reduce((sum, cmd) => sum + (cmd.kind === 'scroll' ? cmd.dy : 0), 0)).toBe(300);
+      expect(cursorStyle()).toBe(cursor);
+    });
+
+    it.each(MODE_NAMES)('leaves an enlarged picture alone in %s mode', async (mode) => {
+      await reopen(mode, 'collapsed');
+      const atFit = pictureStyle();
+      act(() => {
+        find('screen-surface')?.dispatchEvent(
+          new WheelEvent('wheel', {
+            deltaY: -300,
+            ctrlKey: true,
+            clientX: 220,
+            clientY: 478,
+            bubbles: true,
+          })
+        );
+      });
+      const enlarged = pictureStyle();
+      expect(enlarged).not.toBe(atFit);
+      await dragStrip();
+      expect(new Set(inputs.map((cmd) => cmd.kind))).toEqual(new Set(['scroll']));
+      expect(pictureStyle()).toBe(enlarged);
+    });
+
+    it('takes no room from the picture', async () => {
+      await reopen('touch scroll', 'collapsed');
+      expect(find('screen-scroll-strip')).not.toBeNull();
+      expect(stageBox()).toEqual([0, 0, 0, 0]);
+    });
+
+    it.each([
+      ['portrait', 440, 956],
+      ['landscape', 956, 440],
+    ])('never sits under the show button in %s', async (_name, screenWidth, screenHeight) => {
+      vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(screenWidth);
+      vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(screenHeight);
+      await reopen('touch scroll', 'collapsed');
+      const box = (name: string) => {
+        const { left, right, top, bottom, width, height } = (find(name) as HTMLElement).style;
+        const px = (value: string) => Number.parseFloat(value);
+        const x = left ? px(left) : screenWidth - px(right) - px(width);
+        const y = px(top);
+        return {
+          left: x,
+          top: y,
+          right: x + px(width),
+          bottom: height ? y + px(height) : screenHeight - px(bottom),
+        };
+      };
+      const strip = box('screen-scroll-strip');
+      expect(strip.right - strip.left).toBeGreaterThanOrEqual(44);
+      expect(strip.bottom - strip.top).toBeGreaterThan(200);
+
+      const show = find('screen-toolbars-show');
+      const seen = new Set<number>();
+      // 从右下角沿右边一路拖到顶，手指一直在屏幕最右侧
+      fire(show, 'pointerdown', screenWidth - 34, screenHeight - 34);
+      for (let y = screenHeight - 34; y >= 0; y -= 4) {
+        fire(show, 'pointermove', screenWidth - 34, y);
+        const button = box('screen-toolbars-show');
+        const apart =
+          button.right <= strip.left || button.top >= strip.bottom || button.bottom <= strip.top;
+        expect(apart, `button ${JSON.stringify(button)}`).toBe(true);
+        seen.add(button.left);
+      }
+      fire(show, 'pointerup', screenWidth - 34, 0);
+      // 滚动条下方的角落还能停，贴到滚动条时让到它左边
+      expect(seen.size).toBe(2);
+
+      // 让开后往左拖立刻跟手，不用先走完被挤开的那段
+      const from = box('screen-toolbars-show');
+      fire(show, 'pointerdown', from.left + 22, from.top + 22);
+      fire(show, 'pointermove', from.left + 2, from.top + 22);
+      expect(box('screen-toolbars-show').left).toBeCloseTo(from.left - 20, 3);
+      fire(show, 'pointerup', from.left + 2, from.top + 22);
+      expect(inputs).toEqual([]);
+    });
   });
 
   it('keeps the keyboard open and focused when the toolbars go away', async () => {
