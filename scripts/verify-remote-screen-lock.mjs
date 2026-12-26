@@ -3,7 +3,7 @@
 //   node scripts/verify-remote-screen-lock.mjs          跑完打印每项结果，有失败时退出码 1
 //   node scripts/verify-remote-screen-lock.mjs --hold   手机窗口显示出来（不抢焦点），每一步停下等截图：
 //                                                       touch /tmp/remote-screen-lock-next 继续
-// 不碰真实屏幕：桌面是一个隐藏网页，锁屏和解锁只是往 powerMonitor 上补发事件，采集中断靠关掉那个网页。
+// 不碰真实屏幕：桌面是一个隐藏网页，锁屏和解锁是脚本自己发的假事件，采集中断靠关掉那个网页。
 // 手机界面、控屏控制器、锁屏监听、采集页和 WebRTC 都是真代码。
 import { spawn } from 'node:child_process';
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

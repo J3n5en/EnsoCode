@@ -1,10 +1,11 @@
 // verify-remote-screen-lock.mjs 的电脑端：真的控屏控制器、锁屏监听和采集页，桌面是一个隐藏网页。
+import { EventEmitter } from 'node:events';
 import { existsSync, rmSync } from 'node:fs';
 import { FakeDesktopBackend } from '@main/services/computer/fakeBackend';
 import { createElectronCaptureDriver } from '@main/services/computer/remoteScreenCapture';
 import { RemoteScreenController } from '@main/services/computer/remoteScreenController';
 import { watchScreenLock } from '@main/services/computer/screenLock';
-import { app, BrowserWindow, ipcMain, powerMonitor, type WebContents } from 'electron';
+import { app, BrowserWindow, ipcMain, type WebContents } from 'electron';
 
 const env = process.env;
 const HOLD = env.VERIFY_HOLD === '1';
@@ -111,14 +112,15 @@ async function main() {
       awake = on;
     },
   });
-  // 只补发事件，不会真的锁屏
+  // 不接系统的 powerMonitor：跑的时候有人真锁屏或解锁，会混进来
+  const monitor = new EventEmitter();
   watchScreenLock((locked) => controller.onScreenLockChanged(locked), {
     platform: 'win32',
-    monitor: powerMonitor,
+    monitor,
     readMacLocked: async () => false,
   });
-  const lock = () => powerMonitor.emit('lock-screen');
-  const unlock = () => powerMonitor.emit('unlock-screen');
+  const lock = () => monitor.emit('lock-screen');
+  const unlock = () => monitor.emit('unlock-screen');
 
   const phone = new BrowserWindow({
     width: 440,

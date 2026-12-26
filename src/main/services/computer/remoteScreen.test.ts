@@ -2381,6 +2381,19 @@ describe('when the computer is locked during remote control', () => {
     expect(await type('d')).toEqual({ ok: true });
   });
 
+  it('presses no keys to undo a fitted window when the session ends while locked', async () => {
+    const h = await connected();
+    const sessionId = await h.start(1, { sourceId: 'window:101' });
+    const fit = { sourceId: 'window:101', aspectWidth: 9, aspectHeight: 16, zoomSteps: 1 };
+    expect(await h.controller.fitWindow(1, sessionId, fit)).toMatchObject({ zoomSteps: 1 });
+    const pressed = vi.mocked(h.backend.keyChord).mock.calls.length;
+    expect(pressed).toBe(1);
+    h.controller.onScreenLockChanged(true);
+    h.controller.stop(1, sessionId);
+    await later(HOUR);
+    expect(h.backend.keyChord).toHaveBeenCalledTimes(pressed);
+  });
+
   it('keeps the display awake only for as long as a session lasts', async () => {
     const h = await connected({ idleTimeoutMs: 300_000 });
     expect(h.isAwake()).toBe(false);

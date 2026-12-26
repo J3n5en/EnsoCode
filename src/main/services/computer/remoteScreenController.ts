@@ -746,6 +746,7 @@ export class RemoteScreenController {
 
   /** 前台按键只会送给最前面的 app，不看 target：窗口没真正到前面就不能发 */
   private async sendZoomChord(target: WindowFitTargetIdentity, keys: string[]): Promise<void> {
+    if (this.screenLocked) throw new Error(SCREEN_LOCKED_ERROR);
     const backend = this.deps.getBackend();
     const isFront = async () =>
       (await backend.windows()).find((item) => item.id === target.windowId)?.focused === true;

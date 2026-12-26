@@ -3499,7 +3499,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           toolbarsMoving && 'pointer-events-none'
         )}
         onContextMenu={(ev) => ev.preventDefault()}
-        onPointerDown={minimized ? undefined : handleStagePointerDown}
+        onPointerDown={minimized || hostLocked ? undefined : handleStagePointerDown}
         onPointerMove={minimized ? undefined : handleStagePointerMove}
         onPointerUp={minimized ? undefined : handleStagePointerUp}
         onPointerCancel={minimized ? undefined : handleStagePointerCancel}
