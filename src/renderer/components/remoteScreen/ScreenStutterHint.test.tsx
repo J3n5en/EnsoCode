@@ -109,6 +109,13 @@ describe('stutter hint', () => {
     await phone.settle();
   };
   const hint = () => phone.find('screen-stutter-hint');
+  /** 提示几秒就自己消失，只在最后看一眼会漏掉 */
+  const noHintFor = async (seconds: number, pauses: boolean, bytes?: number) => {
+    for (let left = seconds; left > 0; left -= 1) {
+      await watch(Math.min(1, left), pauses, bytes);
+      expect(hint()).toBeNull();
+    }
+  };
   /** 一直卡到提示出来；它几秒后会自己消失，不能多等 */
   const stutterUntilHint = async () => {
     for (let i = 0; i < 40 && !hint(); i += 1) await watch(0.5, true);
@@ -133,8 +140,7 @@ describe('stutter hint', () => {
 
   it('offers to turn low latency off, does it in one tap and remembers it', async () => {
     await start();
-    await watch(30, false);
-    expect(hint()).toBeNull();
+    await noHintFor(30, false);
     await watch(10, true);
     expect(hint()?.textContent).toContain('Unsteady network, choppy video');
 
@@ -162,8 +168,7 @@ describe('stutter hint', () => {
     localStorage.setItem('enso-remote-screen-low-latency:mac-a', 'false');
     await start();
     expect(callbacks.size).toBe(0);
-    await watch(60, true);
-    expect(hint()).toBeNull();
+    await noHintFor(60, true);
   });
 
   it('goes away by itself, then leaves the user alone for five minutes', async () => {
@@ -175,8 +180,7 @@ describe('stutter hint', () => {
     expect(hint()).toBeNull();
     expect(callbacks.size).toBe(0);
     await pass(4 * 60_000);
-    await watch(30, true);
-    expect(hint()).toBeNull();
+    await noHintFor(30, true);
     await pass(60_000);
     await stutterUntilHint();
   });
@@ -188,8 +192,7 @@ describe('stutter hint', () => {
     expect(hint()).toBeNull();
     expect(callbacks.size).toBe(0);
     await pass(20 * 60_000);
-    await watch(30, true);
-    expect(hint()).toBeNull();
+    await noHintFor(30, true);
     // Closing the hint is not a choice about low latency
     expect(localStorage.getItem('enso-remote-screen-low-latency:mac-a')).toBeNull();
     await start('s2');
@@ -260,11 +263,9 @@ describe('stutter hint', () => {
   ])('starts counting afresh after %s', async (_what, happen) => {
     await start();
     await watch(5, false);
-    await watch(2.5, true);
-    expect(hint()).toBeNull();
+    await noHintFor(2.5, true);
     await happen();
-    await watch(4.9, true);
-    expect(hint()).toBeNull();
+    await noHintFor(4.9, true);
     await stutterUntilHint();
   });
 
@@ -281,16 +282,14 @@ describe('stutter hint', () => {
 
   it('says nothing while whole screens are scrolling by', async () => {
     await start();
-    await watch(40, true, 40_000);
-    expect(hint()).toBeNull();
+    await noHintFor(40, true, 40_000);
     await stutterUntilHint();
   });
 
   it('waits until an open panel is closed', async () => {
     await start();
     await phone.click('screen-quality-toggle');
-    await watch(20, true);
-    expect(hint()).toBeNull();
+    await noHintFor(20, true);
     await phone.click('screen-quality-toggle');
     await watch(2, true);
     expect(hint()).not.toBeNull();

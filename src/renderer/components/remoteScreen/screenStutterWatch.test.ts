@@ -51,6 +51,12 @@ describe('stutter watch', () => {
     expect(play(createStutterWatch(), { seconds: 120, gap: 1_000, late: pausing })).toBeNull();
   });
 
+  it('ignores a picture that only changes now and then', () => {
+    const late = (sent: number) => (sent % 600 === 0 ? 100 : 0);
+    expect(play(createStutterWatch(), { seconds: 60, gap: 200, late })).toBeNull();
+    expect(play(createStutterWatch(), { seconds: 60, gap: 50, late })).not.toBeNull();
+  });
+
   it('ignores the computer itself making no frames for a while', () => {
     const watch = createStutterWatch();
     let sent = 0;
@@ -80,7 +86,8 @@ describe('stutter watch', () => {
 
   it('does not count the first seconds of a new video', () => {
     const watch = createStutterWatch();
-    expect(play(watch, { seconds: 4.5, gap: 33, late: pausing })).toBeNull();
+    const rough = (sent: number) => (sent % 330 === 0 ? 100 : 0);
+    expect(play(watch, { seconds: 4.5, gap: 33, late: rough })).toBeNull();
     expect(play(watch, { from: 4_500, seconds: 10, gap: 33 })).toBeNull();
   });
 
