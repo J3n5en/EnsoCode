@@ -4,7 +4,6 @@ import type {
   RemoteScreenSource,
   RemoteScreenWindow,
 } from '@shared/computer/remoteScreen';
-import { screenPrefKey } from '@shared/computer/screenPrefKeys';
 import {
   AppWindow,
   LayoutGrid,
@@ -21,8 +20,6 @@ import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { readScreenPref, writeScreenPref } from './screenPrefs';
 import { screenSourceLabel } from './screenSourceLabel';
-
-export const PINNED_APPS_STORAGE_KEY = screenPrefKey('pinned-apps', null);
 
 const CLOSE_CONFIRM_TIMEOUT_MS = 3000;
 

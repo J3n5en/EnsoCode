@@ -127,10 +127,9 @@ describe('closing remote screen panels by touching outside', () => {
         expect(openPanels()).toEqual([]);
         expect(phone.inputs).toEqual([]);
 
-        pointer('down', 'screen-stage', mid);
-        await wait(1_000);
-        pointer('up', 'screen-stage', mid);
-        expect(phone.inputs.length + Number(mode === 'touch scroll')).toBeGreaterThan(0);
+        await tap('screen-stage', mid);
+        await settleGesture();
+        expect(phone.inputs.map((input) => input.kind)).toEqual(['tap']);
       });
 
       it('swallows both fingers until the last one is up', async () => {

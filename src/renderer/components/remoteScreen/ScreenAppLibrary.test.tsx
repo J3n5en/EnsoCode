@@ -15,7 +15,6 @@ vi.mock('@/i18n', () => ({
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 import {
-  PINNED_APPS_STORAGE_KEY,
   ScreenAppLibrary,
   type ScreenAppLibraryAppItem,
   type ScreenAppLibraryProps,
@@ -228,9 +227,9 @@ describe('ScreenAppLibrary', () => {
 
     act(() => pinFinder.click());
     expect(getCardOrder()).toEqual(['Finder', '终端', '备忘录']);
-    expect(JSON.parse(window.localStorage.getItem(PINNED_APPS_STORAGE_KEY) ?? '[]')).toEqual([
-      'Finder',
-    ]);
+    expect(
+      JSON.parse(window.localStorage.getItem('enso-remote-screen-pinned-apps') ?? '[]')
+    ).toEqual(['Finder']);
 
     // Remount picks up persisted pinned apps from localStorage
     act(() => root.unmount());
@@ -248,7 +247,7 @@ describe('ScreenAppLibrary', () => {
   });
 
   it('recovers cleanly when localStorage contains corrupt pinned apps JSON', () => {
-    window.localStorage.setItem(PINNED_APPS_STORAGE_KEY, '{not-valid-json');
+    window.localStorage.setItem('enso-remote-screen-pinned-apps', '{not-valid-json');
     renderLibrary();
     const cards = container.querySelectorAll('[data-enso^="app-library-app-card-"]');
     expect(cards.length).toBe(3);
@@ -336,7 +335,7 @@ describe('ScreenAppLibrary', () => {
   });
 
   it('switches to All Apps tab, shows running dots, respects pinned order, filters by Pinyin, and launches app on click', () => {
-    window.localStorage.setItem(PINNED_APPS_STORAGE_KEY, JSON.stringify(['系统设置']));
+    window.localStorage.setItem('enso-remote-screen-pinned-apps', JSON.stringify(['系统设置']));
     const { onLaunchApp } = renderLibrary();
 
     const allTab = container.querySelector(
