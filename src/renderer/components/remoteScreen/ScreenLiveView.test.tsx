@@ -23,6 +23,7 @@ const { addToast } = vi.hoisted(() => ({ addToast: vi.fn() }));
 vi.mock('@/components/ui/toast', () => ({ addToast }));
 
 import { ScreenLiveView } from './ScreenLiveView';
+import { skipTouchGuides } from './screenLive.testUtils';
 
 class FakePeerConnection {
   static instances: FakePeerConnection[] = [];
@@ -210,6 +211,7 @@ describe('ScreenLiveView', () => {
 
   beforeEach(() => {
     localStorage.clear();
+    skipTouchGuides();
     FakePeerConnection.instances = [];
     (globalThis as unknown as { RTCPeerConnection: unknown }).RTCPeerConnection =
       FakePeerConnection;
@@ -239,6 +241,14 @@ describe('ScreenLiveView', () => {
         />
       );
     });
+  }
+
+  function chooseTouchMode(mode: 'touch' | 'pointer' | 'trackpad') {
+    for (const name of ['touch-toggle', `touch-mode-${mode}`, 'touch-guide-done']) {
+      act(() => {
+        container.querySelector<HTMLElement>(`[data-enso="screen-${name}"]`)?.click();
+      });
+    }
   }
 
   it('shows disabled guidance when host has remoteScreenEnabled off', async () => {
@@ -517,10 +527,7 @@ describe('ScreenLiveView', () => {
     expect(mock.inputs).toContainEqual({ kind: 'text', text: 'hello remote' });
 
     // Toggle trackpad mode -> shows virtual cursor
-    const trackpadToggle = container.querySelector(
-      '[data-enso="screen-trackpad-toggle"]'
-    ) as HTMLButtonElement;
-    act(() => trackpadToggle.click());
+    chooseTouchMode('trackpad');
     expect(container.querySelector('[data-enso="screen-virtual-cursor"]')).not.toBeNull();
 
     // Right-edge scroll strip emits scroll command
@@ -679,10 +686,7 @@ describe('ScreenLiveView', () => {
     });
 
     // Enable touch scroll mode -> single-finger swipe emits scroll instead of drag
-    const touchToggle = container.querySelector(
-      '[data-enso="screen-touch-scroll-toggle"]'
-    ) as HTMLButtonElement;
-    act(() => touchToggle.click());
+    chooseTouchMode('touch');
 
     act(() => {
       stage.dispatchEvent(
@@ -980,7 +984,7 @@ describe('ScreenLiveView', () => {
       localStorage.setItem('enso-remote-screen-touch-scroll', String(mode === 'touch scroll'));
       localStorage.setItem('enso-remote-screen-scale-mode', scaleMode);
       const { mock, stage } = await mountMeasured();
-      if (mode === 'trackpad') act(() => find('screen-trackpad-toggle')?.click());
+      if (mode === 'trackpad') chooseTouchMode('trackpad');
       const finger = (type: 'down' | 'move' | 'up', id: number, x: number, y: number) =>
         act(() => {
           stage.dispatchEvent(

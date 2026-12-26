@@ -3,8 +3,8 @@
 //   node scripts/verify-remote-screen-zoom.mjs                      Chromium 竖屏+横屏，WebRTC+JPEG
 //   node scripts/verify-remote-screen-zoom.mjs --simulator=<udid>   已启动的 iOS 模拟器 Safari（当前朝向）
 //   node scripts/verify-remote-screen-zoom.mjs --serve              只起页面，加 ?watch 可手动操作并打印测量值
-// 可选：--transport=webrtc|jpeg  --only=display:1/fit|gestures  --tag=before
-//   gestures 用 CDP 发真实触摸，只在 Chromium 里跑
+// 可选：--transport=webrtc|jpeg  --only=display:1/fit|gestures|guide  --tag=before  --max-seconds=180
+//   gestures、guide 用 CDP 发真实触摸，只在 Chromium 里跑；guide 的截图在 /tmp/touch-guide-<朝向>-<名>.png
 // 截图：/tmp/rs-zoom-<tag>-<引擎>-<朝向>-<传输>-3x-{display,window}.png。有失败项时退出码 1。
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -39,6 +39,13 @@ process.on('exit', () => {
   rmSync(WORK, { recursive: true, force: true });
 });
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(1));
+const MAX_SECONDS = Number(arg('max-seconds'));
+if (MAX_SECONDS > 0) {
+  setTimeout(() => {
+    console.error(`超过 ${MAX_SECONDS} 秒，中止；最后进度：${progress}`);
+    process.exit(1);
+  }, MAX_SECONDS * 1000);
+}
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -230,7 +237,10 @@ if (SERVE) {
         const label = `chromium-${orientation}-${transport}`;
         takeShot = async (name) => {
           const { data } = await send('Page.captureScreenshot', { format: 'png' });
-          const file = `/tmp/rs-zoom-${TAG}-${label}-${name}.png`;
+          const file =
+            ONLY === 'guide'
+              ? `/tmp/touch-guide-${orientation}-${name}.png`
+              : `/tmp/rs-zoom-${TAG}-${label}-${name}.png`;
           writeFileSync(file, Buffer.from(data, 'base64'));
           console.log(`截图 ${file}`);
         };

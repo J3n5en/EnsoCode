@@ -16,7 +16,7 @@ vi.mock('@/i18n', () => ({
 }));
 vi.mock('@/components/ui/toast', () => ({ addToast: vi.fn() }));
 
-import { createScreenHarness, openComputer } from './screenLive.testUtils';
+import { createScreenHarness, openComputer, skipTouchGuides } from './screenLive.testUtils';
 
 const SAVED_KEY = 'enso-remote-screen-quality:mac-a';
 const SAVED = { maxWidth: 3840, maxHeight: 2160, fps: 60, quality: 92 };
@@ -28,6 +28,7 @@ describe('remote screen over the relay', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.clear();
+    skipTouchGuides();
     localStorage.setItem(SAVED_KEY, JSON.stringify(SAVED));
     openComputer('mac-a');
     phone = createScreenHarness();

@@ -2,7 +2,7 @@
 import { NATIVE_PIP_AUTO_KEY } from '@shared/nativePip';
 import { act } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { createScreenHarness } from './screenLive.testUtils';
+import { createScreenHarness, skipTouchGuides } from './screenLive.testUtils';
 
 const { toasts, t } = vi.hoisted(() => ({
   toasts: [] as Array<{ title: string; description?: string }>,
@@ -216,6 +216,7 @@ describe('system picture-in-picture', () => {
     vi.useFakeTimers();
     toasts.length = 0;
     localStorage.clear();
+    skipTouchGuides();
     webkit = installWebKit();
     screen = createScreenHarness();
   });

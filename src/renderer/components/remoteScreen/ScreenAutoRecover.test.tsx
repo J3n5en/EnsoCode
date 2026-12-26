@@ -13,7 +13,7 @@ vi.mock('@/i18n', () => ({
 }));
 vi.mock('@/components/ui/toast', () => ({ addToast: vi.fn() }));
 
-import { createScreenHarness, openComputer } from './screenLive.testUtils';
+import { createScreenHarness, openComputer, skipTouchGuides } from './screenLive.testUtils';
 
 class FakePeer {
   static all: FakePeer[] = [];
@@ -54,6 +54,7 @@ describe('remote screen recovery', () => {
     hidden = false;
     FakePeer.all = [];
     localStorage.clear();
+    skipTouchGuides();
     openComputer('mac-a');
     phone = createScreenHarness();
   });

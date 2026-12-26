@@ -20,6 +20,7 @@ describe('screenTouchGesture', () => {
 
       const normalized = normalizeTouchGestureConfig({
         dragThresholdPx: Number.NaN,
+        holdDragThresholdPx: -1,
         longPressMs: -10,
         doubleTapMs: Number.POSITIVE_INFINITY,
         doubleTapMaxDistPx: -1,
@@ -31,6 +32,7 @@ describe('screenTouchGesture', () => {
       });
 
       expect(normalized.dragThresholdPx).toBe(DEFAULT_TOUCH_GESTURE_CONFIG.dragThresholdPx);
+      expect(normalized.holdDragThresholdPx).toBe(20);
       expect(normalized.longPressMs).toBe(DEFAULT_TOUCH_GESTURE_CONFIG.longPressMs);
       expect(normalized.doubleTapMs).toBe(DEFAULT_TOUCH_GESTURE_CONFIG.doubleTapMs);
       expect(normalized.doubleTapMaxDistPx).toBe(DEFAULT_TOUCH_GESTURE_CONFIG.doubleTapMaxDistPx);
@@ -487,6 +489,55 @@ describe('screenTouchGesture', () => {
         },
       ]);
       expect(up.snapshot.phase).toBe('idle');
+    });
+  });
+
+  describe('after the long-press hint', () => {
+    const held = (jitterX = 0) => {
+      const ctrl = createTouchGestureController();
+      const at = { pointerId: 1, y: 100, fx: 0.5, fy: 0.5 };
+      ctrl.pointerDown({ ...at, x: 100, mode: 'touch', now: 0 });
+      ctrl.pointerMove({ ...at, x: 100 + jitterX, now: 200 });
+      ctrl.onLongPressElapsed(1, 450);
+      return { ctrl, at };
+    };
+
+    it.each([
+      [0, 119.9, 'long-press-ready'],
+      [0, 120, 'dragging'],
+      [9, 128.9, 'long-press-ready'],
+      [9, 129, 'dragging'],
+      [-9, 110.9, 'long-press-ready'],
+      [-9, 111, 'dragging'],
+    ])('after a %ipx wobble, x=%f is %s', (jitter, x, phase) => {
+      const { ctrl, at } = held(jitter);
+      expect(ctrl.pointerMove({ ...at, x, now: 500 }).snapshot.phase).toBe(phase);
+    });
+  });
+
+  describe('scroll-only touches', () => {
+    const down = () => {
+      const ctrl = createTouchGestureController();
+      const at = { pointerId: 1, x: 100, fx: 0.2, fy: 0.3 };
+      ctrl.pointerDown({ ...at, y: 100, mode: 'touch', now: 0, scrollOnly: true });
+      return { ctrl, at };
+    };
+
+    it('never taps, right-clicks or drags', () => {
+      const { ctrl, at } = down();
+      expect(ctrl.onLongPressElapsed(1, 450)).toEqual({
+        emitted: [],
+        snapshot: { phase: 'pending', longPressActive: false, inertiaActive: false },
+      });
+      expect(ctrl.pointerMove({ ...at, y: 109.9, now: 460 }).emitted).toEqual([]);
+      expect(ctrl.pointerUp({ ...at, y: 109.9, now: 470 }).emitted).toEqual([]);
+    });
+
+    it('scrolls from 10px on, at the point it was given', () => {
+      const { ctrl, at } = down();
+      expect(ctrl.pointerMove({ ...at, y: 110, fx: 0.9, now: 16 }).emitted).toEqual([
+        { kind: 'scroll', fx: 0.2, fy: 0.3, dx: 0, dy: 16 },
+      ]);
     });
   });
 

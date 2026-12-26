@@ -1,0 +1,178 @@
+import type { RemoteScreenPointerMode } from '@shared/computer/screenTouchGesture';
+import {
+  Ban,
+  Hand,
+  type LucideIcon,
+  Mouse,
+  MousePointer2,
+  Move,
+  MoveVertical,
+  Pointer,
+  SquareDashedText,
+  Touchpad,
+  ZoomIn,
+} from 'lucide-react';
+import { useI18n } from '@/i18n';
+import { cn } from '@/lib/utils';
+
+interface GestureRow {
+  icon: LucideIcon;
+  title: string;
+  hint: string;
+}
+
+interface TouchMode {
+  icon: LucideIcon;
+  label: string;
+  gestures: readonly GestureRow[];
+}
+
+const click = (hint: string): GestureRow => ({ icon: Pointer, title: 'Left click', hint });
+const rightClick = (hint: string): GestureRow => ({ icon: Mouse, title: 'Right click', hint });
+const scroll = (hint: string): GestureRow => ({
+  icon: MoveVertical,
+  title: 'Scroll the page',
+  hint,
+});
+const drag = (hint: string): GestureRow => ({
+  icon: SquareDashedText,
+  title: 'Drag or select text',
+  hint,
+});
+const DOUBLE_CLICK_HINT = 'Tap. Tap twice to double-click';
+const SCROLL_STRIP_HINT = 'Drag the scroll strip to the right of the picture';
+const LOCAL_PICTURE: readonly GestureRow[] = [
+  { icon: ZoomIn, title: 'Enlarge the picture', hint: 'Spread two fingers. Pinch to shrink' },
+  { icon: Move, title: 'Move the picture', hint: 'Once enlarged, slide two fingers together' },
+];
+
+export const TOUCH_MODES: Record<RemoteScreenPointerMode, TouchMode> = {
+  touch: {
+    icon: Hand,
+    label: 'Touch scroll',
+    gestures: [
+      click(DOUBLE_CLICK_HINT),
+      rightClick('Hold for half a second, then lift once the hint appears'),
+      scroll('Slide one finger. The black border works too'),
+      drag('Hold for half a second, then keep sliding once the hint appears'),
+      ...LOCAL_PICTURE,
+    ],
+  },
+  trackpad: {
+    icon: Touchpad,
+    label: 'Trackpad',
+    gestures: [
+      { icon: MousePointer2, title: 'Move the cursor', hint: 'Slide one finger' },
+      click('Tap anywhere. It clicks at the cursor'),
+      rightClick('Hold still for half a second. The menu opens at the cursor'),
+      scroll(SCROLL_STRIP_HINT),
+      {
+        icon: Ban,
+        title: 'Drag things',
+        hint: 'Not available here. Use touch scroll or drag instead',
+      },
+      ...LOCAL_PICTURE,
+    ],
+  },
+  pointer: {
+    icon: MousePointer2,
+    label: 'Direct drag',
+    gestures: [
+      click(DOUBLE_CLICK_HINT),
+      rightClick('Hold for half a second. The menu opens before you lift'),
+      scroll(SCROLL_STRIP_HINT),
+      drag('Slide one finger. The computer follows once you lift'),
+      ...LOCAL_PICTURE,
+    ],
+  },
+};
+const MODE_ORDER: readonly RemoteScreenPointerMode[] = ['touch', 'trackpad', 'pointer'];
+
+export interface ScreenTouchGuideProps {
+  mode: RemoteScreenPointerMode;
+  onModeChange: (mode: RemoteScreenPointerMode) => void;
+  onClose: () => void;
+  className?: string;
+}
+
+/** 选触控方式，下面是当前这种方式的手势说明 */
+export function ScreenTouchGuide({
+  mode,
+  onModeChange,
+  onClose,
+  className,
+}: ScreenTouchGuideProps) {
+  const { t } = useI18n();
+  const { icon: ModeIcon, gestures } = TOUCH_MODES[mode];
+
+  return (
+    <div
+      data-enso="screen-touch-guide"
+      data-mode={mode}
+      onPointerDown={(ev) => ev.stopPropagation()}
+      className={cn(
+        'max-h-[calc(100%-1rem)] w-[19rem] max-w-[calc(100%-1rem)] touch-pan-y overflow-y-auto overscroll-contain rounded-xl border border-white/15 bg-neutral-950/95 p-3 text-white shadow-2xl backdrop-blur select-none sm:w-[38rem]',
+        className
+      )}
+    >
+      <div className="sm:flex sm:items-center sm:gap-3">
+        <p className="mb-2 shrink-0 text-xs font-semibold text-white/85 sm:mb-0">
+          {t('Touch controls')}
+        </p>
+        <div className="grid flex-1 grid-cols-3 gap-1">
+          {MODE_ORDER.map((id) => {
+            const { icon: Icon, label } = TOUCH_MODES[id];
+            return (
+              <button
+                key={id}
+                type="button"
+                data-enso={`screen-touch-mode-${id}`}
+                aria-pressed={id === mode}
+                onClick={() => onModeChange(id)}
+                className={cn(
+                  'flex h-9 touch-manipulation items-center justify-center gap-1 rounded-md text-xs font-medium transition-colors',
+                  id === mode
+                    ? 'bg-sky-500 text-white'
+                    : 'bg-white/10 text-white/80 hover:bg-white/15'
+                )}
+              >
+                <Icon className="h-3.5 w-3.5 shrink-0" />
+                {t(label)}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      <ul className="mt-2.5 grid gap-2.5 border-t border-white/10 pt-2.5 sm:grid-cols-2 sm:gap-x-5">
+        {gestures.map(({ icon: Icon, title, hint }) => (
+          <li key={title} className="flex items-start gap-2.5">
+            <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-white/10 text-white/80">
+              <Icon className="h-3.5 w-3.5" />
+            </span>
+            <div className="min-w-0">
+              <p className="text-xs font-medium text-white/90">{t(title)}</p>
+              <p className="text-[11px] leading-snug text-white/65">{t(hint)}</p>
+            </div>
+          </li>
+        ))}
+      </ul>
+
+      <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
+        <p className="text-[11px] text-white/60">
+          {t('To see this again, tap')}
+          <ModeIcon className="mx-1 inline h-3.5 w-3.5" />
+          {t('in the toolbar')}
+        </p>
+        <button
+          type="button"
+          data-enso="screen-touch-guide-done"
+          onClick={onClose}
+          className="h-8 shrink-0 touch-manipulation rounded-md bg-sky-500 px-3 text-xs font-medium text-white hover:bg-sky-600"
+        >
+          {t('Got it')}
+        </button>
+      </div>
+    </div>
+  );
+}
