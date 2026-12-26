@@ -362,9 +362,17 @@ describe('CodemodeHost', () => {
     expect(blocked('await tools["task_output"]({taskId:"x"})')).toEqual({
       code: 'await tools["task_output"]({taskId:"x"})',
     });
-    expect(blocked('const sleep = (ms) => new Promise((r) => setTimeout(r, ms));')).toMatchObject({
-      error: expect.stringContaining('setTimeout'),
-    });
+    const timerError = blocked('const sleep = (ms) => new Promise((r) => setTimeout(r, ms));');
+    expect(timerError).toMatchObject({ error: expect.stringContaining('setTimeout') });
+    if ('error' in timerError) {
+      // 只写 command 时 bash 约 15 秒就转后台返回；task_output 不带 timeout_ms 只给快照
+      expect(timerError.error).toMatch(/tools\.bash\(\{command:"sleep \d+", ?wait_ms:\d+\}\)/);
+      expect(timerError.error).toMatch(/tools\.task_output\(\{taskId, ?timeout_ms:\d+\}\)/);
+      expect(timerError.error).toContain('Runtime.evaluate');
+      expect(timerError.error).toContain('awaitPromise');
+      expect(timerError.error).toContain('returns immediately');
+      expect(timerError.error).not.toContain('background: true notifies');
+    }
     expect(blocked('const tools = ALL_TOOLS;')).toMatchObject({
       error: expect.stringContaining('`tools`'),
     });
