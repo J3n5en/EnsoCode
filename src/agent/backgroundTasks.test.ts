@@ -1428,6 +1428,7 @@ describe('shellBackgroundEscape', () => {
       'nohup node server.js > /tmp/out.log 2>&1',
       'setsid ./run.sh',
       'sleep 5 & disown',
+      "cat <<'EOF' &\nbody\nEOF",
     ]) {
       expect(shellBackgroundEscape(command), command).not.toBeNull();
     }
@@ -1439,7 +1440,18 @@ describe('shellBackgroundEscape', () => {
       'pnpm build && pnpm test',
       'echo "a & b"',
       "echo 'x && y'",
+      'echo "a \\" & b"',
       'cat file > out.txt',
+      'cmd >&2',
+      'cmd &> log.txt',
+      'cmd |& tail -20',
+      'case "$x" in a) echo a ;& b) echo b ;;& esac',
+      'echo a \\& b',
+      'echo $((1 & 2))',
+      'echo $(( (1 & 2) | 3 ))',
+      'echo $((1 << x))',
+      'echo hi # a & b',
+      'echo hi;# a & b',
     ]) {
       expect(shellBackgroundEscape(command), command).toBeNull();
     }
@@ -1451,6 +1463,82 @@ describe('shellBackgroundEscape', () => {
     expect(shellBackgroundEscape('cd app && nohup npm start > /tmp/a.log 2>&1')).toBe(
       'nohup/setsid'
     );
+  });
+
+  it('heredoc 剥离支持重定向、CRLF、结束行注释/分号、含 - 定界符、前导 tab、多个 heredoc 与字面量 \\n', () => {
+    for (const command of [
+      "python - <<'PY' 2>&1\nprint(1 & 2)\nPY",
+      "python - <<'PY'\r\nprint(1 & 2)\r\nPY",
+      "python - <<'PY'\nprint(1 & 2)\nPY # comment",
+      "python - <<'PY'\nprint(1 & 2)\nPY;",
+      "python - <<'EOF-1'\nprint(1 & 2)\nEOF-1",
+      "python - <<-'PY'\n\tprint(1 & 2)\n\tPY",
+      "cat <<'A' 2>&1 <<'B'\na & b\nA\nc & d\nB",
+      "python - <<'PY'\\nprint(1 & 2)\\nPY",
+      "python - <<'PY' 2>&1\nprint(\"a & b)\nPY",
+    ]) {
+      expect(shellBackgroundEscape(command), command).toBeNull();
+    }
+  });
+
+  it('未闭合 heredoc 保守不吞后续命令，heredoc 之后的逃逸仍要拦', () => {
+    expect(shellBackgroundEscape("cat <<'EOF'\necho hi &")).toBe('a shell "&"');
+    expect(shellBackgroundEscape("python - <<'PY' 2>&1\nprint(1)\nPY\necho done &")).toBe(
+      'a shell "&"'
+    );
+    expect(shellBackgroundEscape("cat <<'EOF'\nbody\nEOF\nnohup node app.js")).toBe('nohup/setsid');
+    expect(shellBackgroundEscape('echo $((1 << x))\necho ok &\nx')).toBe('a shell "&"');
+  });
+
+  it('不是注释、算术或 heredoc 正文的内容照常判断', () => {
+    for (const command of [
+      'echo $(date)#x; sleep 1 &',
+      'echo \\;# ; sleep 1 &',
+      'echo ${x//;#/}; sleep 1 &',
+      'echo $((sleep 1 &) )',
+      'x=`date # now`; sleep 1 &',
+      'echo $((sleep 1 &); echo x)',
+      'echo $(( $(sleep 1 & echo 2) + 1 ))',
+      "cat <<EOF | tr '\\n' ' '\nbody\nEOF\nsleep 1 & echo 'x'",
+      "cat <<'PY'\nPY;\ncat <<'X'\nPY\nsleep 1 &\nX",
+      'cat <<<EOF\nsleep 1 &\nEOF',
+      'sleep 1 &# note',
+      'sleep 1 &\r\necho ok',
+      'sleep 1 \\\n  &',
+    ]) {
+      expect(shellBackgroundEscape(command), command).toBe('a shell "&"');
+    }
+  });
+
+  it('命令替换里的 heredoc 与跨行引号之后的 heredoc 正文不误报', () => {
+    for (const command of [
+      `git commit -m "$(cat <<'EOF'\nsay "a & b" now\nEOF\n)"`,
+      `git commit -m "x\ndon't" && cat > f <<'EOF'\na & b\nEOF`,
+      "cat <<'PY'\nPY;\na & b\nPY",
+      'echo \\; nohup',
+    ]) {
+      expect(shellBackgroundEscape(command), command).toBeNull();
+    }
+    expect(
+      shellBackgroundEscape(`git commit -m "$(cat <<'EOF'\nsay "hi"\nEOF\n)"\nsleep 1 &`)
+    ).toBe('a shell "&"');
+  });
+
+  it('超长的重复片段不随长度平方变慢', () => {
+    const cost = (command: string) => {
+      const start = performance.now();
+      shellBackgroundEscape(command);
+      return performance.now() - start;
+    };
+    for (const command of [
+      '$(('.repeat(40_000),
+      'cat <<A\n'.repeat(40_000),
+      Array.from({ length: 40_000 }, (_, i) => `cat <<D${i}`).join('\n'),
+      'cat <<A\nA\n'.repeat(40_000),
+      '"$('.repeat(40_000),
+    ]) {
+      expect(cost(command), command.slice(0, 20)).toBeLessThan(2_000);
+    }
   });
 });
 

@@ -87,6 +87,22 @@ describe('classifyCommand', () => {
     expect(classifyCommand(heredoc).class).toBe('default');
   });
 
+  it('heredoc 剥离与逃逸判断一致：重定向、CRLF、结束行注释/分号、字面量换行与多个 heredoc 的正文不参与分类', () => {
+    for (const command of [
+      ["cat > run.sh <<'EOF' 2>&1", 'pnpm dev', 'EOF'].join('\n'),
+      ["cat > run.sh <<'EOF'", 'pnpm dev', 'EOF # comment'].join('\n'),
+      ["cat > run.sh <<'EOF'", 'pnpm dev', 'EOF;'].join('\n'),
+      "cat > run.sh <<'EOF'\r\npnpm dev\r\nEOF",
+      "cat > run.sh <<'EOF'\\npnpm dev\\nEOF",
+      "cat <<'A' 2>&1 <<'B'\npnpm dev\nA\npnpm build\nB",
+    ]) {
+      expect(classifyCommand(command).class, command).toBe('default');
+    }
+    expect(
+      classifyCommand(["cat > run.sh <<'EOF'", 'echo hi', 'EOF', 'pnpm dev'].join('\n')).class
+    ).toBe('server');
+  });
+
   it('脏输入按 default 处理', () => {
     expect(classifyCommand('').class).toBe('default');
     expect(classifyCommand(undefined as unknown as string).class).toBe('default');

@@ -67,6 +67,7 @@ import {
   yieldFailedText,
   yieldReceiptText,
 } from './shell/receipts';
+import { hasShellBackgroundAmp, stripShellData } from './shell/syntax';
 import { classifyFailure, type FailureVerdict } from './shell/taxonomy';
 import { sessionBashConfig } from './shell/windowsBash';
 import {
@@ -1313,22 +1314,15 @@ export class BackgroundTaskManager {
   }
 }
 
-/** 引号内的文本不参与 shell 后台化判断（避免误伤 echo "a & b"） */
-const QUOTED_SEGMENT = /'[^']*'|"(?:[^"\\]|\\.)*"/g;
-/** heredoc 正文同样不参与（写脚本时正文里常有 &） */
-const HEREDOC_BODY = /<<-?\s*(['"]?)([A-Za-z_]\w*)\1[ \t]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g;
-/** 裸 & ：排除 && 、&> 、>& */
-const SHELL_AMP = /(^|[^&>])&(?![&>])/;
-
 /**
  * 用 shell 语法把命令丢到后台的写法；命中即拒绝，引导改用 background 参数。
  * 这类写法逃出任务跟踪，命令既不进后台任务列表，也不会在结束时唤醒模型。
  */
 export function shellBackgroundEscape(command: string): string | null {
-  const bare = command.replace(HEREDOC_BODY, ' ').replace(QUOTED_SEGMENT, ' ');
-  if (/(?:^|[;&|])\s*(?:nohup|setsid)\b/.test(bare)) return 'nohup/setsid';
-  if (/(?:^|[;|])\s*disown\b/.test(bare)) return 'disown';
-  if (SHELL_AMP.test(bare)) return 'a shell "&"';
+  const bare = stripShellData(command);
+  if (/(?:^|[;&|\n])\s*(?:nohup|setsid)\b/.test(bare)) return 'nohup/setsid';
+  if (/(?:^|[;|\n])\s*disown\b/.test(bare)) return 'disown';
+  if (hasShellBackgroundAmp(bare)) return 'a shell "&"';
   return null;
 }
 
@@ -1356,7 +1350,7 @@ const SLEEP_HINT_MIN_SEC = 20;
  * 改成后台条件等待，结束时通知，一次就够。
  */
 export function shellSleepHint(command: string): string {
-  const bare = command.replace(HEREDOC_BODY, ' ').replace(QUOTED_SEGMENT, ' ');
+  const bare = stripShellData(command);
   const sleeps = [...bare.matchAll(/(?:^|[;&|(\s])sleep\s+(\d+(?:\.\d+)?)([smh]?)\b/g)].map(
     (match) => Number(match[1]) * (SLEEP_UNIT_SEC[match[2]] ?? 1)
   );

@@ -502,6 +502,23 @@ describe('deletesTempRoot', () => {
       expect(deletesTempRoot(command), command).toBe(false);
     }
   });
+
+  it('词中间或转义分隔符后的 # 不是注释，后面的删除仍要拦', () => {
+    for (const command of [
+      'echo $(date)#x; rm -rf /tmp/*',
+      'echo \\;# ; rm -rf /tmp/*',
+      'echo ${x//;#/}; rm -rf /tmp/*',
+      '[[ $x == @(#b) ]]; rm -rf /tmp/*',
+      'echo a#b ${x#y} $#; rm -rf /tmp/*',
+    ]) {
+      expect(deletesTempRoot(command), command).toBe(true);
+    }
+  });
+
+  it('算术移位不是 heredoc 起点，后面的删除不会被当成正文', () => {
+    expect(deletesTempRoot('echo $((1 << x))\nrm -rf /tmp/*\nx')).toBe(true);
+    expect(deletesTempRoot('cat <<x\nrm -rf /tmp/*\nx')).toBe(false);
+  });
 });
 
 describe('withTempRootGuard', () => {

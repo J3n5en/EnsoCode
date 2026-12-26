@@ -11,6 +11,7 @@ import {
   type DcgSeverity,
   TEMP_ROOT_RULE_ID,
 } from '@shared/types/dcg';
+import { findUnquotedHeredoc, stripShellComments } from './shell/syntax';
 
 export { TEMP_ROOT_RULE_ID };
 export type CommandGuardHit = DcgGuardHit;
@@ -184,7 +185,6 @@ const DELETE_VERB =
   /(?:^|[\s;|&({'"])(?:Remove-Item|ri|rm|rmdir|rd|del|erase)(?=\s|$)|\.Delete\s*\(|(?:^|[\s;|&({'"])find\s+[\s\S]*(?:-delete(?=\s|$)|-exec(?:dir)?\s+(?:rm|unlink|shred)\b)/i;
 const SHELL_INTERPRETER =
   /(?:^|[\s;|&({'"])(?:(?:[A-Za-z]:)?[\\/][^\s;|&({'"]*[\\/])?(?:sh|bash|zsh|dash|fish|ksh|pwsh|powershell|cmd)(?:\.exe)?(?=\s|$)/i;
-const HEREDOC_START = /^<<(-)?(?!<)\s*(?:'([^']+)'|"([^"]+)"|\\?([A-Za-z_][A-Za-z0-9_-]*))/;
 const CD_STMT = /^(?:cd|pushd|Set-Location|sl)(?:\s+([\s\S]+))?$/i;
 const TEMP_ENV_MUTATION =
   /(?:^|[\s;|&({'"])(?:(?:export|declare|local|typeset|readonly)\s+[^;\n]*\b(?:TMPDIR|TEMP|TMP|LOCALAPPDATA)\b|(?:TMPDIR|TEMP|TMP|LOCALAPPDATA)=|unset\s+[^;\n]*\b(?:TMPDIR|TEMP|TMP|LOCALAPPDATA)\b|\$env:(?:TEMP|TMP|LOCALAPPDATA)\s*=|(?:Set-Item|Remove-Item|Clear-Item|si|ri|del)\s+(?:[^;\n]*[\s'"])?(?<![$])Env:[\\/]?(?:TEMP|TMP|LOCALAPPDATA)\b)/i;
@@ -298,40 +298,6 @@ function buildTempRootMatcher(tmpDir?: string | null): TempRootMatcher {
   return { rootRef, tempPath, tempPathInWord, rootPrefix };
 }
 
-/** 在单行引号外查找 heredoc 起点（忽略 echo "<<EOF" 等字符串里的伪 heredoc） */
-function findUnquotedHeredoc(line: string): { stripTabs: boolean; delim: string } | null {
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < line.length; i++) {
-    const ch = line[i];
-    if (quote === "'") {
-      if (ch === "'") quote = null;
-      continue;
-    }
-    if (quote === '"') {
-      if (ch === '\\' && i + 1 < line.length) i++;
-      else if (ch === '"') quote = null;
-      continue;
-    }
-    if (ch === '\\' && i + 1 < line.length) {
-      i++;
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      continue;
-    }
-    if (ch === '#' && (i === 0 || /\s/.test(line[i - 1]))) break;
-    if (ch === '<' && line[i + 1] === '<' && line[i - 1] !== '<') {
-      const match = HEREDOC_START.exec(line.slice(i));
-      if (match) {
-        const delim = match[2] ?? match[3] ?? match[4];
-        if (delim) return { stripTabs: match[1] === '-', delim };
-      }
-    }
-  }
-  return null;
-}
-
 /** 剥离非 shell 解释器的 heredoc 数据正文（如 python3 / cat），保留命令头；shell heredoc 原样保留 */
 function stripNonShellHeredocs(command: string): string {
   const lines = command.split(/\r?\n/);
@@ -353,45 +319,6 @@ function stripNonShellHeredocs(command: string): string {
     if (end !== -1) i = end;
   }
   return out.join('\n');
-}
-
-/** 剥离引号外的 # 行注释，保留换行作为语句分隔 */
-function stripShellComments(text: string): string {
-  let out = '';
-  let quote: "'" | '"' | null = null;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i];
-    if (quote === "'") {
-      out += ch;
-      if (ch === "'") quote = null;
-      continue;
-    }
-    if (quote === '"') {
-      out += ch;
-      if (ch === '\\' && i + 1 < text.length) {
-        out += text[++i];
-      } else if (ch === '"') {
-        quote = null;
-      }
-      continue;
-    }
-    if (ch === '\\' && i + 1 < text.length) {
-      out += ch + text[++i];
-      continue;
-    }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
-      out += ch;
-      continue;
-    }
-    if (ch === '#' && (i === 0 || /\s/.test(text[i - 1]))) {
-      while (i < text.length && text[i] !== '\n') i++;
-      if (i < text.length) out += '\n';
-      continue;
-    }
-    out += ch;
-  }
-  return out;
 }
 
 /** 按引号外 ; / && / || / 后台 & / 换行 拆分为独立语句；管道 | 默认保持在同一语句内，pipes 为 true 时也按 | 拆 */
