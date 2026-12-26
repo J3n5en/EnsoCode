@@ -499,6 +499,7 @@ export class RemoteScreenController {
   private pauseCapture(session: ActiveSession): void {
     if (session.capture.kind === 'locked') return;
     session.capture = { kind: 'locked' };
+    session.video?.stopped('screen-locked');
     this.driver?.stop();
     session.mode = 'jpeg';
     session.sink.sendEvent({ kind: 'screen-lock', sessionId: session.sessionId, locked: true });
@@ -1115,6 +1116,8 @@ export class RemoteScreenController {
       return { ok: false, error: 'Remote screen control is disabled.' };
     }
     this.resetIdleTimer(session);
+    // 没有采集就没有视频：手机得知锁屏之前发出的都作废，恢复后它会重新要
+    if (this.isCapturePaused(session)) return { ok: true };
     const driver = this.ensureDriver();
     try {
       switch (signal.kind) {
@@ -1864,6 +1867,7 @@ export class RemoteScreenController {
   private handleDriverSignal(signal: CaptureSignalPayload): void {
     const session = this.active;
     if (!session || session.sessionId !== signal.sessionId) return;
+    if (this.isCapturePaused(session) && signal.kind.startsWith('webrtc-')) return;
     const video =
       'attempt' in signal && signal.attempt === session.video?.number ? session.video : undefined;
     switch (signal.kind) {
