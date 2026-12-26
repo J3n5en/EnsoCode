@@ -11,6 +11,7 @@ import {
   type DcgSeverity,
   TEMP_ROOT_RULE_ID,
 } from '@shared/types/dcg';
+import { type ShellStatement, type ShellStep, shellSteps } from './shell/compound';
 import { restoreSubstitutions, splitSubshells, substitutionsIn } from './shell/syntax';
 
 export { TEMP_ROOT_RULE_ID };
@@ -185,6 +186,8 @@ const DELETE_VERB =
   /(?:^|[\s;|&({'"])(?:Remove-Item|ri|rm|rmdir|rd|del|erase)(?=\s|$)|\.Delete\s*\(|(?:^|[\s;|&({'"])find\s+[\s\S]*(?:-delete(?=\s|$)|-exec(?:dir)?\s+(?:rm|unlink|shred)\b)/i;
 const SHELL_INTERPRETER =
   /(?:^|[\s;|&({'"])(?:(?:[A-Za-z]:)?[\\/][^\s;|&({'"]*[\\/])?(?:sh|bash|zsh|dash|fish|ksh|pwsh|powershell|cmd)(?:\.exe)?(?=\s|$)/i;
+const MAX_CD_LENGTH = 1_024;
+const STARTS_WITH_CD = /^[({\s]*(?:cd|pushd|Set-Location|sl)(?![^\s)}])/i;
 const CD_STMT = /^(?:cd|pushd|Set-Location|sl)(?:\s+([\s\S]+))?$/i;
 const TEMP_ENV_MUTATION =
   /(?:^|[\s;|&({'"])(?:(?:export|declare|local|typeset|readonly)\s+[^;\n]*\b(?:TMPDIR|TEMP|TMP|LOCALAPPDATA)\b|(?:TMPDIR|TEMP|TMP|LOCALAPPDATA)=|unset\s+[^;\n]*\b(?:TMPDIR|TEMP|TMP|LOCALAPPDATA)\b|\$env:(?:TEMP|TMP|LOCALAPPDATA)\s*=|(?:Set-Item|Remove-Item|Clear-Item|si|ri|del)\s+(?:[^;\n]*[\s'"])?(?<![$])Env:[\\/]?(?:TEMP|TMP|LOCALAPPDATA)\b)/i;
@@ -300,12 +303,16 @@ function buildTempRootMatcher(tmpDir?: string | null): TempRootMatcher {
 
 /** 按引号外 ; / && / || / 后台 & / 换行 拆分为独立语句；管道 | 默认保持在同一语句内，pipes 为 true 时也按 | 拆 */
 function splitShellStatements(text: string, pipes = false): string[] {
-  const statements: string[] = [];
+  return readShellStatements(text, pipes).flatMap(({ text: stmt }) => (stmt ? [stmt] : []));
+}
+
+/** 同 splitShellStatements，并带上每条语句后面的分隔符；连续分隔符之间的空语句也保留 */
+function readShellStatements(text: string, pipes = false): ShellStatement[] {
+  const statements: ShellStatement[] = [];
   let current = '';
   let quote: "'" | '"' | null = null;
-  const flush = () => {
-    const trimmed = current.trim();
-    if (trimmed) statements.push(trimmed);
+  const flush = (end: string) => {
+    statements.push({ text: current.trim(), end });
     current = '';
   };
   for (let i = 0; i < text.length; i++) {
@@ -331,26 +338,28 @@ function splitShellStatements(text: string, pipes = false): string[] {
       continue;
     }
     if (ch === '\n' || ch === ';') {
-      flush();
+      const end = ch === ';' ? (/^;(?:;&|[;&|])?/.exec(text.slice(i, i + 3))?.[0] ?? ch) : ch;
+      flush(end);
+      i += end.length - 1;
       continue;
     }
     if ((ch === '&' && text[i + 1] === '&') || (ch === '|' && text[i + 1] === '|')) {
-      flush();
+      flush(ch + ch);
       i++;
       continue;
     }
     if (pipes && ch === '|') {
-      flush();
+      flush(ch);
       continue;
     }
     // 后台执行符号 &（排除重定向 >&、<&、&>）同样作为语句分隔
     if (ch === '&' && text[i - 1] !== '>' && text[i - 1] !== '<' && text[i + 1] !== '>') {
-      flush();
+      flush(ch);
       continue;
     }
     current += ch;
   }
-  flush();
+  flush('');
   return statements;
 }
 
@@ -422,7 +431,9 @@ function stripOuterGroup(stmt: string): string {
 }
 
 function cdTargetOf(stmt: string): string | null {
-  const match = CD_STMT.exec(stripOuterGroup(stmt));
+  if (!STARTS_WITH_CD.test(stmt)) return null;
+  // 目标就在开头，不必读完整段；否则层层嵌套的 cd $(cd $(… 每层都要重读余下全文
+  const match = CD_STMT.exec(stripOuterGroup(stmt.slice(0, MAX_CD_LENGTH)));
   if (!match) return null;
   const rest = match[1]?.trim();
   if (!rest) return '~';
@@ -597,16 +608,17 @@ function scanTempRootDeletes(command: string, scope: ScanScope): boolean {
     extract: nestable && dialect === 'posix',
     runsBody: (head) => SHELL_INTERPRETER.test(head),
   });
-  let { tempDepth } = scope;
-  // 未闭合 heredoc 之后的替换会读到两次，同一脚本只判一次
-  const scanned = new Set<string>();
-  for (const stmt of splitShellStatements(text)) {
-    const inner = substitutionsIn(stmt, substitutions);
+  const checked = new Set<string>();
+  const statements = readShellStatements(text);
+  const steps = dialect === 'posix' ? shellSteps(statements) : linearSteps(statements);
+  return walkTempDepth(steps, matcher, scope.tempDepth, (statement, stmt, tempDepth) => {
+    const inner = substitutionsIn(statement, substitutions);
     // 替换在子 shell 里执行：沿用当前 cwd，里面的 cd 不带出来
     for (const { script } of inner) {
+      // 循环体、函数体与未闭合 heredoc 之后的替换会读到多次，同一脚本只判一次
       const key = `${tempDepth}:${script}`;
-      if (scanned.has(key)) continue;
-      scanned.add(key);
+      if (checked.has(key)) continue;
+      checked.add(key);
       if (scanTempRootDeletes(script, { ...scope, tempDepth, depth: depth + 1 })) return true;
     }
     const full = restoreSubstitutions(stmt, substitutions);
@@ -616,8 +628,7 @@ function scanTempRootDeletes(command: string, scope: ScanScope): boolean {
       const target = nested.remote
         ? { matcher: REMOTE_TEMP_ROOT_MATCHER, tempDepth: null }
         : { matcher, tempDepth };
-      if (scanTempRootDeletes(nested.script, { dialect, ...target, depth: depth + 1 })) return true;
-      continue;
+      return scanTempRootDeletes(nested.script, { dialect, ...target, depth: depth + 1 });
     }
     // 替换的输出可能成为删除目标或被当成脚本执行时，连同替换原文一起判
     const usesOutput =
@@ -627,14 +638,141 @@ function scanTempRootDeletes(command: string, scope: ScanScope): boolean {
         ({ quoted, breaksOut, script }) =>
           quoted && (breaksOut || !(TEXT_ARGUMENT_CMD.test(stmt) || TEXT_ARGUMENT_CMD.test(script)))
       );
-    if (usesOutput && DELETE_VERB.test(full)) {
-      if (matcher.rootRef.test(full)) return true;
-      if (hasBroadTempRootPath(full, matcher)) return true;
-      if (tempDepth !== null && deletesTempRootFromCwd(full, tempDepth)) return true;
-    }
-    const target = cdTargetOf(stmt);
-    if (target !== null) {
-      tempDepth = cdTempDepth(target, matcher, tempDepth);
+    if (!usesOutput || !DELETE_VERB.test(full)) return false;
+    if (matcher.rootRef.test(full) || hasBroadTempRootPath(full, matcher)) return true;
+    return tempDepth !== null && deletesTempRootFromCwd(full, tempDepth);
+  });
+}
+
+/** PowerShell 没有 POSIX 的关键字与子 shell：逐条语句顺序看 */
+function linearSteps(statements: readonly ShellStatement[]): ShellStep[] {
+  return statements.flatMap(({ text }): ShellStep[] =>
+    text
+      ? [
+          { op: 'command', name: '', text, piped: false },
+          { op: 'end', statement: text, text },
+        ]
+      : []
+  );
+}
+
+/** 两种可能的 cwd 取离 Temp 根更近的；不在 Temp 里（null）不构成危险 */
+function nearerRoot(a: number | null, b: number | null): number | null {
+  if (a === null || b === null) return a ?? b;
+  return Math.min(a, b);
+}
+
+interface CwdFrame {
+  kind: Extract<ShellStep, { op: 'open' }>['kind'];
+  at: number;
+  /** 进入时的 cwd */
+  entry: number | null;
+  /** 外层当前命令开始时的 cwd */
+  element: number | null;
+  /** 换到下一个分支、或一个分支都不执行时的 cwd */
+  alternative: number | null;
+  /** 已读完的分支结束时的 cwd */
+  finished: number | null;
+  optional: boolean;
+  defines?: string;
+  bodyAt?: number;
+  /** 函数调用：执行完回到哪一步 */
+  call?: { returnTo: number; seen: number | null | undefined };
+}
+
+/**
+ * 按执行顺序跟踪 cwd 在 Temp 根下第几层，对每条语句调用 check，返回是否有一条命中。
+ * 分支与循环体不一定执行，取各种可能里离根最近的；循环体最多走两遍，函数体在定义处与每次调用处各走一遍。
+ */
+function walkTempDepth(
+  steps: readonly ShellStep[],
+  matcher: TempRootMatcher,
+  startDepth: number | null,
+  check: (statement: string, text: string, tempDepth: number | null) => boolean
+): boolean {
+  const frames: CwdFrame[] = [];
+  const functions = new Map<string, number>();
+  const active = new Set<number>();
+  const checked = new Set<string>();
+  // 重走循环体与函数体的总步数上限，防止互相调用的函数指数级展开
+  let budget = steps.length * 4 + 1_000;
+  let cwd = startDepth;
+  let element = startDepth;
+  // 当前语句里各条命令开始时的 cwd；undefined 表示还没有命令
+  let seen: number | null | undefined;
+  let call: (CwdFrame['call'] & { optional: boolean }) | undefined;
+
+  for (let i = 0; i < steps.length; i++) {
+    const step = steps[i];
+    const frame = frames.at(-1);
+    budget--;
+    if (step.op === 'command') {
+      seen = seen === undefined ? cwd : nearerRoot(seen, cwd);
+      element = cwd;
+      const target = cdTargetOf(step.text);
+      if (target !== null) {
+        const next = cdTempDepth(target, matcher, cwd);
+        cwd = step.piped ? nearerRoot(cwd, next) : next;
+        continue;
+      }
+      const body = functions.get(step.name);
+      if (body === undefined || active.has(body) || budget <= 0) continue;
+      active.add(body);
+      call = { returnTo: i, seen, optional: step.piped };
+      i = body - 1;
+    } else if (step.op === 'open') {
+      const plain = step.kind === 'subshell' || step.kind === 'group';
+      frames.push({
+        kind: step.kind,
+        at: i,
+        entry: cwd,
+        element,
+        alternative: plain ? null : cwd,
+        finished: null,
+        optional: call ? call.optional : step.optional,
+        defines: call ? undefined : step.defines,
+        call,
+      });
+      call = undefined;
+    } else if (step.op === 'pipe') {
+      cwd = nearerRoot(cwd, element);
+    } else if (step.op === 'end') {
+      const depth = seen === undefined ? cwd : seen;
+      seen = undefined;
+      const key = `${i}:${depth}`;
+      if (checked.has(key)) continue;
+      checked.add(key);
+      if (check(step.statement, step.text, depth)) return true;
+    } else if (!frame) {
+    } else if (step.op === 'body') {
+      frame.alternative = cwd;
+      frame.bodyAt ??= i;
+    } else if (step.op === 'next') {
+      frame.finished = nearerRoot(frame.finished, cwd);
+      cwd = step.falls ? nearerRoot(frame.alternative, cwd) : frame.alternative;
+      if (step.last) frame.alternative = null;
+    } else {
+      const { kind, bodyAt, entry } = frame;
+      const again = nearerRoot(frame.alternative, cwd);
+      if (kind === 'loop' && bodyAt !== undefined && again !== frame.alternative && budget > 0) {
+        frame.alternative = again;
+        frame.bodyAt = undefined;
+        cwd = again;
+        i = bodyAt;
+        continue;
+      }
+      frames.pop();
+      cwd = kind === 'subshell' ? entry : nearerRoot(frame.finished, again);
+      if (frame.optional) cwd = nearerRoot(cwd, entry);
+      element = kind === 'subshell' ? frame.element : entry;
+      if (frame.defines !== undefined) {
+        functions.set(frame.defines, frame.at);
+        cwd = entry;
+      }
+      if (frame.call) {
+        active.delete(frame.at);
+        ({ returnTo: i, seen } = frame.call);
+      }
     }
   }
   return false;
