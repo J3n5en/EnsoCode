@@ -21,6 +21,10 @@ const page = vi.hoisted(() => ({
   targetBitrate: 5_000_000,
   offer: 'offer',
   answer: '',
+  /** 编码器实际用的编码；watchCodec 用它判断要不要回退 */
+  codec: 'video/VP8',
+  encodedFps: null as number | null,
+  failAnswer: false,
   pulse: () => {},
   /** 采集页的时钟；null 用真实时间 */
   now: null as number | null,
@@ -107,7 +111,17 @@ function openPage(file: string): void {
       getStats: async () => {
         const { width, height } = sentSize();
         const { targetBitrate } = page;
-        return [{ type: 'outbound-rtp', targetBitrate, frameWidth: width, frameHeight: height }];
+        return [
+          {
+            type: 'outbound-rtp',
+            targetBitrate,
+            frameWidth: width,
+            frameHeight: height,
+            codecId: 'C',
+            framesPerSecond: page.encodedFps,
+          },
+          { type: 'codec', id: 'C', mimeType: page.codec },
+        ];
       },
     };
     constructor(config: { iceServers: unknown }) {
@@ -130,6 +144,7 @@ function openPage(file: string): void {
       ]);
     oniceconnectionstatechange: (() => void) | null = null;
     setRemoteDescription = async (desc: { sdp: string }) => {
+      if (page.failAnswer) throw new Error('unsupported-answer');
       page.answer = desc.sdp;
       this.iceConnectionState = 'connected';
       this.oniceconnectionstatechange?.();
@@ -247,6 +262,9 @@ describe('remote screen capture page', () => {
     page.opened = [];
     page.peers = [];
     page.failNext = false;
+    page.failAnswer = false;
+    page.codec = 'video/VP8';
+    page.encodedFps = null;
     page.sourceSize = { width: 1014, height: 1486 };
   });
   afterAll(() => rmSync(page.userData, { recursive: true, force: true }));
@@ -303,6 +321,134 @@ describe('remote screen capture page', () => {
     await expect(driver.switchSource('window:9', 1920, 1200)).rejects.toThrow('source gone');
     await driver.updateOptions({ ...OPTS, maxWidth: 2560, maxHeight: 1600 });
     expect(live()).toEqual(['screen:1']);
+  });
+
+  const BOTH_CODECS = [
+    'v=0',
+    'm=video 9 UDP/TLS/RTP/SAVPF 96 97 102 103',
+    'a=rtpmap:96 VP8/90000',
+    'a=rtpmap:97 rtx/90000',
+    'a=fmtp:97 apt=96',
+    'a=rtpmap:102 H264/90000',
+    'a=fmtp:102 profile-level-id=42e01f;packetization-mode=1',
+    'a=rtpmap:103 rtx/90000',
+    'a=fmtp:103 apt=102',
+    '',
+  ].join('\r\n');
+  const VP8_ONLY = [
+    'v=0',
+    'm=video 9 UDP/TLS/RTP/SAVPF 96 97',
+    'a=rtpmap:96 VP8/90000',
+    'a=rtpmap:97 rtx/90000',
+    'a=fmtp:97 apt=96',
+    '',
+  ].join('\r\n');
+
+  const payloadsOf = (sdp: string) => {
+    const line = /^m=video [^\r\n]*$/m.exec(sdp)?.[0] ?? '';
+    return line.split(' ').slice(3);
+  };
+  const drainSignals = () =>
+    vm.runInContext('window.__drain()', page.context as vm.Context).signals as Array<{
+      kind: string;
+      attempt?: number;
+      reason?: string;
+      sdp?: string;
+    }>;
+  /** 轮询并收集信号：异步的重新协商可能比一次等待晚到 */
+  const collectSignals = async (into: Array<{ kind: string; attempt?: number; sdp?: string }>) => {
+    for (let i = 0; i < 12; i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      into.push(...drainSignals());
+    }
+    return into;
+  };
+
+  it('offers H.264 ahead of VP8 without taking VP8 out of the offer', async () => {
+    page.offer = BOTH_CODECS;
+    const driver = await started();
+    drainSignals();
+    await driver.requestWebRtcOffer('s1');
+    const offer = drainSignals().find((signal) => signal.kind === 'webrtc-offer');
+    expect(payloadsOf(offer?.sdp ?? '')[0]).toBe('102');
+    expect(payloadsOf(offer?.sdp ?? '')).toContain('96');
+  });
+
+  it('leaves an offer that has no H.264 exactly as Chromium built it', async () => {
+    page.offer = VP8_ONLY;
+    const driver = await started();
+    drainSignals();
+    await driver.requestWebRtcOffer('s1');
+    const offer = drainSignals().find((signal) => signal.kind === 'webrtc-offer');
+    expect(offer?.sdp).toBe(VP8_ONLY);
+  });
+
+  it('goes back to VP8 on the next attempt when the phone cannot take the H.264 answer', async () => {
+    page.offer = BOTH_CODECS;
+    const driver = await started();
+    await driver.requestWebRtcOffer('s1');
+    const first = drainSignals().find((signal) => signal.kind === 'webrtc-offer');
+    expect(payloadsOf(first?.sdp ?? '')[0]).toBe('102');
+    page.failAnswer = true;
+    await driver.setWebRtcAnswer('s1', 'a=rtpmap:102 H264/90000\r\n');
+    expect(drainSignals()).toContainEqual({
+      kind: 'webrtc-downgrade',
+      sessionId: 's1',
+      attempt: 0,
+      reason: 'answer-failed',
+    });
+    await driver.requestWebRtcOffer('s1', undefined, false, 1);
+    const retry = drainSignals().find((signal) => signal.kind === 'webrtc-offer');
+    expect(payloadsOf(retry?.sdp ?? '')[0]).toBe('96');
+  });
+
+  it('renegotiates on VP8 when H.264 is encoding far below the target', async () => {
+    page.offer = BOTH_CODECS;
+    const driver = createElectronCaptureDriver({ onFrame: () => {}, onSignal: () => {} });
+    await driver.start({ sessionId: 's1', mediaSourceId: 'screen:1', ...OPTS, fps: 60 });
+    await driver.requestWebRtcOffer('s1');
+    await driver.setWebRtcAnswer('s1', 'answer');
+    driver.confirmWebRtcVideo('s1');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    drainSignals();
+    const seen: Array<{ kind: string; attempt?: number; sdp?: string }> = [];
+    page.codec = 'video/H264';
+    page.encodedFps = 8;
+    for (let i = 0; i < 3; i += 1) {
+      page.pulse();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await collectSignals(seen);
+    const offers = seen.filter((signal) => signal.kind === 'webrtc-offer');
+    expect(offers).toHaveLength(1);
+    expect(offers[0]?.attempt).toBe(1);
+    expect(payloadsOf(offers[0]?.sdp ?? '')[0]).toBe('96');
+
+    // 回退只发生一次，之后不再反复重连
+    page.pulse();
+    await collectSignals(seen);
+    expect(seen.filter((signal) => signal.kind === 'webrtc-offer')).toHaveLength(1);
+  });
+
+  it('keeps H.264 when the link, not the encoder, is the limit', async () => {
+    page.offer = BOTH_CODECS;
+    const driver = createElectronCaptureDriver({ onFrame: () => {}, onSignal: () => {} });
+    await driver.start({ sessionId: 's1', mediaSourceId: 'screen:1', ...OPTS, fps: 60 });
+    await driver.requestWebRtcOffer('s1');
+    await driver.setWebRtcAnswer('s1', 'answer');
+    driver.confirmWebRtcVideo('s1');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    drainSignals();
+    const seen: Array<{ kind: string; attempt?: number; sdp?: string }> = [];
+    page.codec = 'video/H264';
+    page.encodedFps = 8;
+    page.targetBitrate = 800_000;
+    for (let i = 0; i < 4; i += 1) {
+      page.pulse();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await collectSignals(seen);
+    expect(seen.filter((signal) => signal.kind === 'webrtc-offer')).toHaveLength(0);
   });
 
   it('offers show-on-arrival playback only when the viewer asked for low latency', async () => {
