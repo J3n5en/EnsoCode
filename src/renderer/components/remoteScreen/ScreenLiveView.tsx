@@ -57,6 +57,7 @@ import {
   shouldNegotiateAdaptiveResize,
 } from '@shared/computer/screenViewportPlan';
 import { SCREEN_STUN_SERVERS } from '@shared/pair/stunServers';
+import { nativeCaptionInsetCss } from '@shared/windowControls';
 import {
   AlertTriangle,
   ArrowDown,
@@ -87,6 +88,7 @@ import {
   useRef,
   useState,
 } from 'react';
+import { useWindowChromeKind } from '@/components/app/WindowChrome';
 import { addToast } from '@/components/ui/toast';
 import { useRemoteLink } from '@/hooks/useRemoteLink';
 import { useI18n } from '@/i18n';
@@ -324,6 +326,7 @@ interface PointerSample {
 export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: ScreenLiveViewProps) {
   const { t } = useI18n();
   const api = window.electronAPI?.remoteScreen;
+  const windowsChrome = useWindowChromeKind() === 'windows';
 
   const [phase, setPhase] = useState<ConnectionPhase>('connecting');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -496,6 +499,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const softKeyboardInset = useSoftKeyboardInset(!minimized && keyboardOpen);
   const safeArea = useScreenSafeArea(!minimized);
   const safeInsets = safeArea.insets;
+  // Windows 原生最小化/最大化/关闭按钮压在 web 内容之上且收不到 DOM 事件；全屏控屏的顶栏和
+  // 右上角浮层必须按它让位，否则控屏自己的红色关闭按钮会落在系统关闭按钮下面，点下去关的是整个窗口。
+  const captionInsetRight = (gap: string) =>
+    nativeCaptionInsetCss(`calc(${gap} + ${safeInsets.right}px)`);
+  const topRightCaptionStyle = windowsChrome ? { right: captionInsetRight('0.5rem') } : undefined;
   const compact = isCompactScreen(safeArea.screen.width);
   const fullScreenSizeRef = useRef(safeArea.size);
   fullScreenSizeRef.current = safeArea.size;
@@ -3102,7 +3110,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           style={{
             paddingTop: safeInsets.top,
             paddingLeft: safeInsets.left,
-            paddingRight: safeInsets.right,
+            paddingRight: windowsChrome ? captionInsetRight('0.5rem') : safeInsets.right,
           }}
           className={cn(
             'absolute inset-x-0 top-0 z-10 bg-black',
@@ -3577,6 +3585,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   type="button"
                   data-enso="screen-overlay-disconnect"
                   onClick={handleClose}
+                  style={topRightCaptionStyle}
                   className="absolute top-2 right-2 flex h-11 w-11 items-center justify-center rounded-md bg-red-500/85 text-white hover:bg-red-500"
                   aria-label={t('Disconnect remote screen')}
                   title={t('Disconnect remote screen')}
@@ -3633,6 +3642,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             <div
               data-enso="screen-more-menu"
               onPointerDown={(ev) => ev.stopPropagation()}
+              style={topRightCaptionStyle}
               className="absolute top-2 right-2 z-20 w-[248px] rounded-xl border border-white/15 bg-neutral-950/95 p-1 text-white shadow-2xl backdrop-blur select-none"
             >
               <ScreenMenuRow
@@ -3673,6 +3683,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           {/* Scale / zoom / adaptive viewport / portrait focus menu */}
           {!minimized && openPanel === 'scale' && (
             <ScreenScaleMenu
+              style={topRightCaptionStyle}
               className={cn('absolute top-2 right-2 z-20', compact && COMPACT_PANEL)}
               scaleMode={transform.scaleMode}
               zoom={transform.zoom}
@@ -3693,6 +3704,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
           {!minimized && openPanel === 'touch' && (
             <ScreenTouchGuide
+              style={topRightCaptionStyle}
               className={cn('absolute top-2 right-2 z-20', compact && COMPACT_PANEL)}
               toolbarsHidden={toolbarsCollapsed}
               mode={pointerMode}
@@ -3706,6 +3718,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             <div
               data-enso="screen-quality-picker"
               onPointerDown={(ev) => ev.stopPropagation()}
+              style={topRightCaptionStyle}
               className={cn(
                 'absolute top-2 right-2 z-20 w-72 rounded-xl border border-white/15 bg-neutral-950/95 p-3 shadow-2xl backdrop-blur',
                 compact && COMPACT_PANEL

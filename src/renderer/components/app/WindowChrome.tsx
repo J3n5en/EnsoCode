@@ -14,9 +14,9 @@ import { cn } from '@/lib/utils';
 export type WindowChromeKind = 'web' | 'mac' | 'windows' | 'linux';
 
 export function useWindowChromeKind(): WindowChromeKind {
-  const remote = window.electronAPI.remote;
+  const remote = window.electronAPI?.remote;
   if (remote && !remote.nativePlatform) return 'web';
-  const platform = remote?.nativePlatform ?? window.electronAPI.env.platform;
+  const platform = remote?.nativePlatform ?? window.electronAPI?.env?.platform;
   return platform === 'darwin' ? 'mac' : platform === 'win32' ? 'windows' : 'linux';
 }
 
