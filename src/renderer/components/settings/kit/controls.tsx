@@ -129,12 +129,23 @@ export function SettingsSegmented<T extends string>({
     (shouldAnimate: boolean) => {
       const activeIndex = options.findIndex((option) => option.value === value);
       const btn = activeIndex >= 0 ? buttonRefs.current[activeIndex] : null;
-      if (!btn || btn.offsetWidth === 0) {
+      const track = trackRef.current;
+      if (!btn || !track) {
         setIndicator(null);
         return;
       }
-      const left = btn.offsetLeft;
-      const width = btn.offsetWidth;
+      // 指示器用亚像素矩形定位：offsetLeft/offsetWidth 取整后可能比轨道宽 1px，在 overflow 容器里撑出滚动条
+      const btnRect = btn.getBoundingClientRect();
+      const trackRect = track.getBoundingClientRect();
+      const hasLayout = btnRect.width > 0 && trackRect.width > 0;
+      const width = hasLayout ? btnRect.width : btn.offsetWidth;
+      if (width === 0) {
+        setIndicator(null);
+        return;
+      }
+      const left = hasLayout
+        ? btnRect.left - trackRect.left - (track.clientLeft ?? 0) + (track.scrollLeft ?? 0)
+        : btn.offsetLeft;
       setAnimate(shouldAnimate && hasMeasuredRef.current);
       setIndicator({ left, width });
       hasMeasuredRef.current = true;
@@ -179,8 +190,8 @@ export function SettingsSegmented<T extends string>({
       <div
         ref={trackRef}
         className={cn(
-          'relative flex min-w-0 items-center gap-0.5 overflow-x-auto pointer-coarse:-my-[12px] pointer-coarse:py-[12px]',
-          fullWidth && 'w-full'
+          'relative flex min-w-0 items-center gap-0.5 pointer-coarse:-my-[12px] pointer-coarse:py-[12px]',
+          fullWidth ? 'w-full overflow-hidden' : 'overflow-x-auto'
         )}
       >
         {indicator && (
@@ -218,8 +229,8 @@ export function SettingsSegmented<T extends string>({
               onClick={() => onValueChange(option.value)}
               onKeyDown={(event) => move(event, index)}
               className={cn(
-                'relative z-10 inline-flex h-6 shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 text-[12px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-w-[44px]',
-                fullWidth && 'min-w-0 flex-1',
+                'relative z-10 inline-flex h-6 items-center justify-center gap-1.5 whitespace-nowrap rounded-[6px] px-2.5 text-[12px] outline-none transition-colors duration-150 focus-visible:ring-2 focus-visible:ring-ring pointer-coarse:min-w-[44px]',
+                fullWidth ? 'min-w-0 flex-1' : 'shrink-0',
                 on
                   ? cn(
                       'font-medium text-foreground',
