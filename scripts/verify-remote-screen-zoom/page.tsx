@@ -266,7 +266,11 @@ const api = {
     };
   },
 };
-(window as unknown as { electronAPI: unknown }).electronAPI = { remoteScreen: api };
+(window as unknown as { electronAPI: unknown }).electronAPI = {
+  remoteScreen: api,
+  // 手机页没有原生平台，按网页处理
+  remote: {},
+};
 
 // ---------- 测量 ----------
 
