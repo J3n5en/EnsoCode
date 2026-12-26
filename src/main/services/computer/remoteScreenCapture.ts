@@ -360,7 +360,8 @@ function captureHtml(): string {
   function computeMaxBitrate(maxWidth, maxHeight, fps) {
     const pixels = maxWidth * maxHeight;
     const base = pixels >= 5_800_000 ? 12_000_000 : pixels >= 3_000_000 ? 8_000_000 : pixels >= 1_600_000 ? 5_000_000 : 2_500_000;
-    const fpsScale = fps >= 45 ? 1.35 : fps >= 24 ? 1.15 : 1;
+    // 90 帧要在同样的网络上限里多塞一半的帧，按像素预算抬高上限，拥塞控制仍会往下压
+    const fpsScale = fps >= 90 ? 1.7 : fps >= 45 ? 1.35 : fps >= 24 ? 1.15 : 1;
     return Math.round(base * fpsScale);
   }
 
@@ -433,7 +434,8 @@ function captureHtml(): string {
 
   function restartLoop() {
     if (loopTimer) clearInterval(loopTimer);
-    const intervalMs = Math.max(16, Math.round(1000 / frameRate()));
+    // 16ms 的下限会把画面卡在 62 帧，90 帧目标下让循环真正跑到 11ms
+    const intervalMs = Math.max(8, Math.round(1000 / frameRate()));
     loopTimer = setInterval(() => captureJpeg(false), intervalMs);
   }
 

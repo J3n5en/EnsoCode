@@ -278,7 +278,7 @@ const RESOLUTION_CHOICES: ReadonlyArray<{ label: string; maxWidth: number; maxHe
   { label: '2K', maxWidth: 2560, maxHeight: 1600 },
   { label: '4K', maxWidth: 3840, maxHeight: 2160 },
 ];
-const FPS_CHOICES = [8, 15, 24, 30, 60] as const;
+const FPS_CHOICES = [8, 15, 24, 30, 60, 90] as const;
 const JPEG_QUALITY_CHOICES = [68, 82, 92] as const;
 
 const DEFAULT_QUALITY: RemoteScreenQualityOptions = {
@@ -4454,7 +4454,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                 </div>
                 <div>
                   <p className="mb-1 text-[10px] font-medium text-white/55">{t('Frame rate')}</p>
-                  <div className="grid grid-cols-5 gap-1">
+                  <div className="grid grid-cols-6 gap-1">
                     {FPS_CHOICES.map((fps) => {
                       const active = qualityOpts.fps === fps;
                       return (

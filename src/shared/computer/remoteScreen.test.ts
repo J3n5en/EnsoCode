@@ -101,6 +101,12 @@ describe('remoteScreen shared protocol', () => {
     expect(parseRemoteScreenStartOptions({ preferWebRtc: 'yes' })).toBeNull();
   });
 
+  it('keeps a 90 fps choice instead of rounding it down to 60', () => {
+    expect(parseRemoteScreenQualityOptions({ fps: 90 })).toMatchObject({ fps: 90 });
+    expect(parseRemoteScreenStartOptions({ fps: 90 })).toMatchObject({ fps: 90 });
+    expect(parseRemoteScreenStreamOptions({ fps: 90 })).toMatchObject({ fps: 90 });
+  });
+
   it('validates ack payloads', () => {
     expect(parseRemoteScreenAck('sess-1', 42)).toEqual({ sessionId: 'sess-1', seq: 42 });
     expect(parseRemoteScreenAck('', 1)).toBeNull();
