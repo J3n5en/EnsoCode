@@ -11,12 +11,7 @@ import {
   type DcgSeverity,
   TEMP_ROOT_RULE_ID,
 } from '@shared/types/dcg';
-import {
-  continuesNextLine,
-  findUnquotedHeredocs,
-  heredocSubstitutions,
-  stripShellComments,
-} from './shell/syntax';
+import { restoreSubstitutions, splitSubshells, substitutionsIn } from './shell/syntax';
 
 export { TEMP_ROOT_RULE_ID };
 export type CommandGuardHit = DcgGuardHit;
@@ -303,67 +298,6 @@ function buildTempRootMatcher(tmpDir?: string | null): TempRootMatcher {
   return { rootRef, tempPath, tempPathInWord, rootPrefix };
 }
 
-/** heredoc 正文里抽出的替换在命令文本中的占位：私用区字符加 scripts 下标，不会出现在正常命令里 */
-const SUBSTITUTION_MARK = '\uE000';
-const SUBSTITUTION_REF = new RegExp(`${SUBSTITUTION_MARK}(\\d+)`, 'g');
-
-/**
- * 剥离非 shell 解释器的 heredoc 数据正文（如 python3 / cat），保留命令头；shell heredoc 原样保留。
- * 未加引号的正文里会执行的替换收进 scripts，原处留占位；嵌套到上限时正文原样保留。
- */
-function stripNonShellHeredocs(command: string, scripts: string[], depth: number): string {
-  const lines = command.split(/\r?\n/);
-  const out: string[] = [];
-  const collect = (body: string) => {
-    for (const script of heredocSubstitutions(body))
-      out.push(`${SUBSTITUTION_MARK}${scripts.push(script) - 1}`);
-  };
-  // shell 会把没有结束行的 heredoc 之后的全部内容当正文展开；只需收一次
-  let restCollected = false;
-  const collectRest = (from: number) => {
-    if (!restCollected) collect(lines.slice(from).join('\n'));
-    restCollected = true;
-  };
-  const unclosed = new Set<string>();
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    out.push(line);
-    if (SHELL_INTERPRETER.test(line)) continue;
-    for (const heredoc of findUnquotedHeredocs(line)) {
-      const key = `${heredoc.stripTabs}:${heredoc.delim}`;
-      let end = -1;
-      let joined = false;
-      for (let j = i + 1; j < lines.length && !unclosed.has(key); j++) {
-        const candidate = heredoc.stripTabs ? lines[j].replace(/^\t+/, '') : lines[j];
-        if (candidate.trimEnd() !== heredoc.delim) continue;
-        joined = heredoc.expands && continuesNextLine(lines[j - 1]);
-        // 被续行接走的定界符不是结束行；后面没有真正的结束行时才退回用第一个
-        if (end === -1 || !joined) end = j;
-        if (!joined) break;
-      }
-      const expands = heredoc.expands && depth < MAX_NESTED_SCRIPT_DEPTH;
-      // 未闭合 heredoc 保守不吞，防止畸形输入掩盖后续命令
-      if (end === -1) {
-        if (expands) collectRest(i + 1);
-        unclosed.add(key);
-        break;
-      }
-      if (joined) {
-        if (expands) collectRest(i + 1);
-        i = end;
-        break;
-      }
-      if (heredoc.expands) {
-        const body = lines.slice(i + 1, end).join('\n');
-        if (expands) collect(body);
-        else out.push(body);
-      }
-      i = end;
-    }
-  }
-  return out.join('\n');
-}
-
 /** 按引号外 ; / && / || / 后台 & / 换行 拆分为独立语句；管道 | 默认保持在同一语句内，pipes 为 true 时也按 | 拆 */
 function splitShellStatements(text: string, pipes = false): string[] {
   const statements: string[] = [];
@@ -598,7 +532,7 @@ function deletesTempRootFromCwd(stmt: string, depth: number): boolean {
 
 const SSH_OPTS_WITH_ARG = new Set('BbcDEeFIiJLlmOopQRSWw');
 const POSIX_SHELL_CMD = /^(?:\S*\/)?(?:sh|bash|zsh|dash|ksh)$/;
-const MAX_NESTED_SCRIPT_DEPTH = 3;
+const MAX_NESTED_SCRIPT_DEPTH = 6;
 
 /** ssh 的远端命令或 sh -c 的脚本：拆出来按独立脚本判定，不让同段脚本里别的命令的路径算到 rm 头上 */
 function nestedScriptOf(stmt: string): { script: string; remote: boolean } | null {
@@ -641,34 +575,62 @@ function nestedScriptOf(stmt: string): { script: string; remote: boolean } | nul
 
 const REMOTE_TEMP_ROOT_MATCHER = buildTempRootMatcher(null);
 
-function scanTempRootDeletes(
-  command: string,
-  matcher: TempRootMatcher,
-  startTempDepth: number | null,
-  depth: number,
-  scripts: string[]
-): boolean {
-  const cleaned = stripShellComments(stripNonShellHeredocs(command, scripts, depth));
-  const statements = splitShellStatements(cleaned);
-  let tempDepth = startTempDepth;
-  for (const stmt of statements) {
-    const nested = depth < MAX_NESTED_SCRIPT_DEPTH ? nestedScriptOf(stmt) : null;
+/** 整条替换就是命令本身：它的输出会被当成命令执行 */
+const RUNS_SUBSTITUTION_OUTPUT = /^[({\s]*"?\$\(/;
+/** 只把参数当文字记下来的命令：提交说明、PR 与 issue 正文；写在替换里时前面可以先 cd */
+const TEXT_ARGUMENT_CMD =
+  /^[({\s]*(?:cd\s[^;&|\n]+(?:&&|;)\s*)?(?:[A-Za-z_]\w*=\S*\s+)*(?:git(?:\s+(?:-[Cc]\s+\S+|--?[a-z][\w=./-]*))*\s+(?:commit|tag|notes|merge)|(?:gh|glab)\s+(?:pr|mr|issue|release))\s/;
+
+interface ScanScope {
+  matcher: TempRootMatcher;
+  dialect: DcgDialect;
+  /** cwd 在 Temp 根下第几层，见 cdTempDepth */
+  tempDepth: number | null;
+  /** 嵌套脚本层数 */
+  depth: number;
+}
+
+function scanTempRootDeletes(command: string, scope: ScanScope): boolean {
+  const { matcher, dialect, depth } = scope;
+  const nestable = depth < MAX_NESTED_SCRIPT_DEPTH;
+  const { text, substitutions } = splitSubshells(command, {
+    extract: nestable && dialect === 'posix',
+    runsBody: (head) => SHELL_INTERPRETER.test(head),
+  });
+  let { tempDepth } = scope;
+  // 未闭合 heredoc 之后的替换会读到两次，同一脚本只判一次
+  const scanned = new Set<string>();
+  for (const stmt of splitShellStatements(text)) {
+    const inner = substitutionsIn(stmt, substitutions);
+    // 替换在子 shell 里执行：沿用当前 cwd，里面的 cd 不带出来
+    for (const { script } of inner) {
+      const key = `${tempDepth}:${script}`;
+      if (scanned.has(key)) continue;
+      scanned.add(key);
+      if (scanTempRootDeletes(script, { ...scope, tempDepth, depth: depth + 1 })) return true;
+    }
+    const full = restoreSubstitutions(stmt, substitutions);
+    const nested = nestable ? nestedScriptOf(full) : null;
     if (nested) {
       // 远端路径属于远端机器：按 POSIX 共享 Temp 根判，不套本机 Temp 路径与本机 cwd
-      const hit = nested.remote
-        ? scanTempRootDeletes(nested.script, REMOTE_TEMP_ROOT_MATCHER, null, depth + 1, scripts)
-        : scanTempRootDeletes(nested.script, matcher, tempDepth, depth + 1, scripts);
-      if (hit) return true;
+      const target = nested.remote
+        ? { matcher: REMOTE_TEMP_ROOT_MATCHER, tempDepth: null }
+        : { matcher, tempDepth };
+      if (scanTempRootDeletes(nested.script, { dialect, ...target, depth: depth + 1 })) return true;
       continue;
     }
-    for (const [, index] of stmt.matchAll(SUBSTITUTION_REF)) {
-      if (scanSubstitution(scripts[Number(index)] ?? '', matcher, tempDepth, depth + 1, scripts))
-        return true;
-    }
-    if (DELETE_VERB.test(stmt)) {
-      if (matcher.rootRef.test(stmt)) return true;
-      if (hasBroadTempRootPath(stmt, matcher)) return true;
-      if (tempDepth !== null && deletesTempRootFromCwd(stmt, tempDepth)) return true;
+    // 替换的输出可能成为删除目标或被当成脚本执行时，连同替换原文一起判
+    const usesOutput =
+      DELETE_VERB.test(stmt) ||
+      RUNS_SUBSTITUTION_OUTPUT.test(stmt) ||
+      inner.some(
+        ({ quoted, breaksOut, script }) =>
+          quoted && (breaksOut || !(TEXT_ARGUMENT_CMD.test(stmt) || TEXT_ARGUMENT_CMD.test(script)))
+      );
+    if (usesOutput && DELETE_VERB.test(full)) {
+      if (matcher.rootRef.test(full)) return true;
+      if (hasBroadTempRootPath(full, matcher)) return true;
+      if (tempDepth !== null && deletesTempRootFromCwd(full, tempDepth)) return true;
     }
     const target = cdTargetOf(stmt);
     if (target !== null) {
@@ -678,26 +640,17 @@ function scanTempRootDeletes(
   return false;
 }
 
-/** heredoc 正文里的替换在子 shell 里执行：按独立脚本判，再逐层判脚本里嵌套的替换 */
-function scanSubstitution(
-  script: string,
-  matcher: TempRootMatcher,
-  tempDepth: number | null,
-  depth: number,
-  scripts: string[]
-): boolean {
-  if (scanTempRootDeletes(script, matcher, tempDepth, depth, scripts)) return true;
-  if (depth >= MAX_NESTED_SCRIPT_DEPTH) return false;
-  const cleaned = stripShellComments(stripNonShellHeredocs(script, scripts, depth));
-  return heredocSubstitutions(cleaned).some((nested) =>
-    scanSubstitution(nested, matcher, tempDepth, depth + 1, scripts)
-  );
-}
-
 /** 命令里有删除动作且作用于系统 Temp 根：按语句判定，不跨无关命令误拼，也不吞掉 cd /tmp && rm -rf * */
-export function deletesTempRoot(command: string, opts?: { tmpDir?: string }): boolean {
-  const text = command.replaceAll(SUBSTITUTION_MARK, '');
-  return scanTempRootDeletes(text, buildTempRootMatcher(opts?.tmpDir), null, 0, []);
+export function deletesTempRoot(
+  command: string,
+  opts?: { tmpDir?: string; dialect?: DcgDialect }
+): boolean {
+  return scanTempRootDeletes(command, {
+    matcher: buildTempRootMatcher(opts?.tmpDir),
+    dialect: opts?.dialect ?? 'posix',
+    tempDepth: null,
+    depth: 0,
+  });
 }
 
 const TEMP_SUBPATH_GENERAL_RULES: ReadonlySet<string> = new Set([
@@ -825,8 +778,14 @@ export function stripSafeTempSubpathDeletes(
   opts?: SafeTempStripOptions
 ): { remaining: string } | null {
   const dialect = dcgDialect(tool);
-  if (!dialect || deletesTempRoot(command, opts)) return null;
-  if (command.split(/\r?\n/).some((line) => findUnquotedHeredocs(line).length > 0)) return null;
+  if (!dialect || deletesTempRoot(command, { ...opts, dialect })) return null;
+  if (command.includes('<<')) {
+    const { hasHeredoc, substitutions } = splitSubshells(command, {
+      extract: dialect === 'posix',
+      runsBody: () => false,
+    });
+    if (hasHeredoc || substitutions.some(({ raw }) => raw.includes('<<'))) return null;
+  }
   if (TEMP_ENV_MUTATION.test(command) || SYMLINK_CREATION.test(command)) return null;
   const statements = splitShellStatements(command);
   const remaining: string[] = [];
@@ -846,7 +805,8 @@ export function stripSafeTempSubpathDeletes(
 /** 内置 Temp 根删除规则先于 dcg 判定；仅在开启受保护操作确认或 dcg 时挂载 */
 export function withTempRootGuard(inner: CommandGuard | undefined): CommandGuard {
   return (tool, command, signal, options) => {
-    if ((options?.dialect ?? dcgDialect(tool)) && deletesTempRoot(command)) {
+    const dialect = options?.dialect ?? dcgDialect(tool);
+    if (dialect && deletesTempRoot(command, { dialect })) {
       return Promise.resolve({ ruleId: TEMP_ROOT_RULE_ID, reason: TEMP_ROOT_REASON });
     }
     return inner ? inner(tool, command, signal, options) : Promise.resolve(null);
