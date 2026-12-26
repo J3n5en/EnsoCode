@@ -34,6 +34,10 @@ let hostPeer: RTCPeerConnection | null = null;
 let onFrame: ((frame: RemoteScreenFrame) => void) | null = null;
 let onEvent: ((event: RemoteScreenEvent) => void) | null = null;
 const inputs: RemoteScreenInputCommand[] = [];
+/** 手指事件产生到移动指令发出隔了多久 */
+const moveLags: number[] = [];
+let lastTouchAt = 0;
+addEventListener('pointermove', (ev) => (lastTouchAt = ev.timeStamp), true);
 
 // 与桌面端一致：不超过源的物理像素，也不超过协商上限；上限的长短边跟着画面朝向走
 function resizeCapture() {
@@ -51,6 +55,34 @@ function pointSize() {
   const s = SOURCES[sourceId];
   const k = Math.min(1, budget.maxWidth / s.width, budget.maxHeight / s.height);
   return { width: Math.round(s.width * k), height: Math.round(s.height * k) };
+}
+
+/** 真电脑的画面里带着系统光标 */
+let mouse: { fx: number; fy: number } | null = null;
+function paintMouse(w: number, h: number) {
+  if (!mouse) return;
+  const k = w / SOURCES[sourceId].width;
+  g.save();
+  g.translate(mouse.fx * w, mouse.fy * h);
+  g.scale(k, k);
+  g.beginPath();
+  for (const [x, y] of [
+    [0, 0],
+    [0, 17],
+    [4, 13],
+    [7, 20],
+    [10, 19],
+    [7, 12],
+    [12, 12],
+  ])
+    g.lineTo(x, y);
+  g.closePath();
+  g.fillStyle = '#000';
+  g.strokeStyle = '#fff';
+  g.lineWidth = 1.5;
+  g.fill();
+  g.stroke();
+  g.restore();
 }
 
 let tick = 0;
@@ -81,6 +113,7 @@ function paint() {
   tick += 1;
   g.fillStyle = tick % 2 ? '#fff' : '#f00';
   g.fillRect(w * 0.02, h * 0.02, w * 0.01, w * 0.01);
+  paintMouse(w, h);
 }
 
 function sendJpeg() {
@@ -190,6 +223,10 @@ const api = {
   ack: () => undefined,
   input: async (_sid: string, command: RemoteScreenInputCommand) => {
     inputs.push(command);
+    if (command.kind === 'move') {
+      mouse = { fx: command.fx, fy: command.fy };
+      moveLags.push(performance.now() - lastTouchAt);
+    }
     return ok;
   },
   signal: async (sig: {
@@ -767,7 +804,8 @@ async function gestures() {
       zoomedKinds.join() === atFit.join() && !zoomedKinds.includes('无'),
       singles.map(([n], i) => `${n}=${zoomedKinds[i]}/${atFit[i]}`).join(' ')
     );
-    check(`${m} 单指不移动画面`, same(before, media()), fmt(media()));
+    // 触控板光标走到边上时画面会跟，见 follow
+    if (m !== '触控板') check(`${m} 单指不移动画面`, same(before, media()), fmt(media()));
 
     if (m !== '触控板') {
       const off = (fx: number, fy: number, x: number, y: number) =>
@@ -1133,10 +1171,223 @@ async function slim() {
   check('之后点画面照常是单击', sent() === 'tap', sent());
 }
 
+/** 触控板放大后画面跟着光标走：真实触摸，逐帧量画面和光标 */
+async function follow() {
+  const el = (name: string) => q<HTMLElement>(name) as HTMLElement;
+  const tapOn = async (name: string) => {
+    const b = box(el(name));
+    await oneFinger({ id: 1, x: b.l + b.w / 2, y: b.t + b.h / 2 }, 0, 0);
+  };
+  const dot = () => {
+    const b = box(el('screen-virtual-cursor'));
+    return { x: b.l + b.w / 2, y: b.t + b.h / 2 };
+  };
+  const inView = () => {
+    const s = stage();
+    const { x, y } = dot();
+    return x >= s.l + 8 && x <= s.l + s.w - 8 && y >= s.t + 8 && y <= s.t + s.h - 8;
+  };
+  /** 发给电脑的位置要和光标在画面里的位置一致；按屏幕像素算 */
+  const sentOff = () => {
+    const move = inputs.filter((c) => c.kind === 'move').at(-1);
+    const m = media();
+    const { x, y } = dot();
+    if (move?.kind !== 'move') return Number.POSITIVE_INFINITY;
+    return Math.hypot(m.l + move.fx * m.w - x, m.t + move.fy * m.h - y);
+  };
+  type Look = { m: Box; x: number; y: number; at: number };
+  /** 从画面区中间匀速滑一次，每 16ms 一步；返回每一帧画出来的位置 */
+  async function glide(dx: number, dy: number, steps: number) {
+    const frames: Look[] = [];
+    let on = true;
+    const watchFrame = (at: number) => {
+      if (!on) return;
+      frames.push({ m: media(), ...dot(), at });
+      requestAnimationFrame(watchFrame);
+    };
+    requestAnimationFrame(watchFrame);
+    const s = stage();
+    const from = { id: 1, x: s.l + s.w / 2, y: s.t + s.h / 2 };
+    const step = (want: number, room: number) =>
+      Math.sign(want) * Math.min(Math.abs(want), (room / 2 - 12) / steps);
+    const stepX = step(dx, s.w);
+    const stepY = step(dy, s.h);
+    inputs.length = 0;
+    moveLags.length = 0;
+    await touchSteps([
+      { type: 'touchStart', touchPoints: [from] },
+      ...Array.from({ length: steps }, (_, i) => ({
+        type: 'touchMove' as const,
+        wait: 16,
+        touchPoints: [{ ...from, x: from.x + stepX * (i + 1), y: from.y + stepY * (i + 1) }],
+      })),
+      { type: 'touchEnd', touchPoints: [], wait: 16 },
+    ]);
+    await sleep(450);
+    on = false;
+    return frames;
+  }
+  const smooth = (name: string, frames: Look[], axis: 'l' | 't', sign: number) => {
+    const steps = frames.slice(1).map((f, i) => (f.m[axis] - frames[i].m[axis]) * sign);
+    const back = Math.min(...steps);
+    // 按速度算：机器忙时一帧会顶好几帧
+    const speed = Math.max(
+      ...steps.map((px, i) => px / Math.max(16, frames[i + 1].at - frames[i].at))
+    );
+    check(
+      `${name}，不往回抖、不突跳`,
+      back >= -0.1 && speed < 4,
+      `${frames.length} 帧，最多往回 ${Math.max(0, -back).toFixed(2)}px，最快 ${(speed * 16).toFixed(1)}px/16ms`
+    );
+  };
+  const lag = () => {
+    const sorted = [...moveLags].sort((a, b) => a - b);
+    const at = (p: number) => sorted[Math.floor((sorted.length - 1) * p)]?.toFixed(1);
+    return `${sorted.length} 次，中位 ${at(0.5)}ms，p95 ${at(0.95)}ms`;
+  };
+
+  await setInputMode('触控板');
+  const fit = media();
+  await glide(6, 0, 10);
+  check('未放大时画面不动', same(fit, media()), fmt(media()));
+  await glide(-6, 0, 10);
+
+  const start = stage();
+  const mid = { x: start.l + start.w / 2, y: start.t + start.h / 2 };
+  await twoFingers({ ...mid, d: 60 }, { ...mid, d: 200 });
+  const zoomed = media();
+  await glide(4, 3, 20);
+  check('光标在中间时画面不动', same(zoomed, media()), fmt(media()));
+  check('画面不动时，手指到发出', moveLags.length > 5, lag());
+  await sleep(400);
+  await shot('1-before');
+  let frames = await glide(18, 0, 25);
+  check('往右走，光标一直看得见', inView() && media().l < zoomed.l - 30, fmt(media()));
+  smooth('往右走', frames, 'l', -1);
+  check('画面跟着动时，手指到发出', moveLags.length > 5, lag());
+  check('发给电脑的位置就是光标的位置', sentOff() <= 1, `偏差 ${sentOff().toFixed(2)}px`);
+  await sleep(400);
+  await shot('2-after');
+  for (let i = 0; i < 8; i++) await glide(20, 0, 25);
+  check(
+    '到右边界停住，光标到电脑屏幕尽头',
+    near(media().l + media().w, start.l + start.w) && near(dot().x, start.l + start.w),
+    `${fmt(media())} 光标 ${dot().x.toFixed(1)}`
+  );
+  await glide(-6, 0, 10);
+  await sleep(400);
+  await shot('3-edge');
+
+  // 双指把光标移出可见区：松手后画面留在原处，光标一动才滑回来
+  for (let i = 0; i < 2; i++) {
+    const reach = start.w * 0.3;
+    await twoFingers({ ...mid, x: mid.x - reach, d: 60 }, { ...mid, x: mid.x + reach, d: 60 });
+  }
+  const parked = media();
+  await sleep(800);
+  check('双指平移后画面不被拉回', same(parked, media()) && !inView(), fmt(media()));
+  frames = await glide(-4, 0, 8);
+  check('光标再动时画面滑回来', inView(), fmt(media()));
+  smooth('滑回来', frames, 'l', -1);
+
+  await tapOn('screen-keyboard-toggle');
+  showSoftKeyboard(softKeyboardHeight());
+  await sleep(700);
+  for (let i = 0; i < 4; i++) await glide(-20, -14, 25);
+  for (let i = 0; i < 2; i++) frames = await glide(4, 14, 20);
+  const floor = box(el('screen-bottom-bar')).t;
+  check(
+    '键盘开着时光标在键盘条上面',
+    inView() && dot().y < floor,
+    `光标 ${dot().y.toFixed(1)}，键盘条从 ${floor.toFixed(1)} 开始，画面区 ${fmt(stage())}`
+  );
+  smooth('键盘开着往下走', frames, 't', -1);
+  await sleep(400);
+  await shot('4-keyboard');
+  await tapOn('screen-keyboard-close');
+  showSoftKeyboard(0);
+  await sleep(500);
+
+  await tapOn('screen-toolbars-hide');
+  await sleep(700);
+  await glide(-20, -14, 25);
+  for (let i = 0; i < 2; i++) await glide(20, 0, 25);
+  check('工具条收起后光标看得见', inView(), `画面区 ${fmt(stage())}`);
+  check('收起后发出的位置也对', sentOff() <= 1, `偏差 ${sentOff().toFixed(2)}px`);
+  await sleep(400);
+  await shot('5-collapsed');
+}
+
+/** 触控板的蓝色圆点：刚上手和来回晃动时出现，其余时候只看画面里的真光标 */
+async function dot() {
+  const seen = () => {
+    const el = q<HTMLElement>('screen-virtual-cursor') as HTMLElement;
+    const style = getComputedStyle(el);
+    return {
+      opacity: Number(style.opacity),
+      size: box(el).w,
+      transition: style.transitionProperty,
+    };
+  };
+  const say = () => JSON.stringify(seen());
+  const s = stage();
+  const from = { id: 1, x: s.l + s.w * 0.35, y: s.t + s.h / 2 };
+  const slide = (steps: number, x: (i: number) => number): TouchStep[] =>
+    Array.from({ length: steps }, (_, i) => ({
+      type: 'touchMove',
+      wait: 16,
+      touchPoints: [{ ...from, x: from.x + x(i + 1) }],
+    }));
+  const down: TouchStep = { type: 'touchStart', touchPoints: [from] };
+  const up: TouchStep = { type: 'touchEnd', touchPoints: [], wait: 16 };
+  /** 每趟 70px、80ms 地来回晃，停手那一刻看一眼。截图时触摸坐标会被缩小，不能边晃边截 */
+  const shake = async (peek: () => Promise<void>) => {
+    const wave = slide(42, (i) => 70 * (1 - Math.abs(((i / 5) % 2) - 1)));
+    await touchSteps([down, ...wave]);
+    await peek();
+    await touch('touchEnd', []);
+  };
+
+  await setInputMode('触控板');
+  const normal = seen().size;
+  check('还没碰时没有圆点', seen().opacity === 0, say());
+  await touchSteps([down, ...slide(12, (i) => i * 4)]);
+  check('一碰就出现，平常大小', seen().opacity === 1 && near(seen().size, normal), say());
+  await sleep(250);
+  await shot('1-appear');
+  await touchSteps(slide(110, (i) => 48 + (i % 2)));
+  await sleep(900);
+  check('两秒后淡出，手指还按着', seen().opacity === 0, say());
+  await touch('touchEnd', []);
+  await shot('2-faded');
+  await touchSteps([down, ...slide(8, (i) => i * 15), up]);
+  await sleep(60);
+  check('接着快速单向滑不出现', seen().opacity === 0, say());
+  await shake(async () => {
+    check('来回晃时出现并放大', seen().opacity === 1 && near(seen().size, normal * 1.75), say());
+    await shot('3-shake');
+  });
+  await sleep(600);
+  check('停下后缩回', seen().opacity === 1 && near(seen().size, normal), say());
+  await sleep(1200);
+  check('再淡出', seen().opacity === 0, say());
+  await fetch('/__calm', { method: 'POST', body: 'on' });
+  await shake(async () =>
+    check(
+      '减弱动态效果时只出现，不放大也没有过渡',
+      seen().opacity === 1 && near(seen().size, normal) && seen().transition === 'none',
+      say()
+    )
+  );
+  await fetch('/__calm', { method: 'POST', body: 'off' });
+}
+
 async function suite() {
   await until(() => mode() === transport, `mode ${transport}`);
   await settleSource();
   if (params.has('touch') && only === 'slim') return slim();
+  if (params.has('touch') && only === 'follow') return follow();
+  if (params.has('touch') && only === 'dot') return dot();
   if (params.has('touch') && only === 'guide') return guide();
   if (params.has('touch') && (!only || only === 'gestures')) await gestures();
   for (const id of ['display:1', 'window:7'] as const) {
