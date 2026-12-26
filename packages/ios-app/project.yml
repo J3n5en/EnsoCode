@@ -41,6 +41,8 @@ targets:
       path: App/Info.plist
       properties:
         AppIdentifierPrefix: "$(DEVELOPMENT_TEAM)."
+        # 120Hz ProMotion 屏上的 WKWebView 默认被压在 60 帧，90 帧画面需要放开这个开关
+        CADisableMinimumFrameDurationOnPhone: true
         CFBundleDisplayName: EnsoCode
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
