@@ -62,6 +62,8 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronsUp,
+  ChevronsUpDown,
+  Gauge,
   Keyboard,
   Loader2,
   Lock,
@@ -91,28 +93,33 @@ import { cn } from '@/lib/utils';
 import { Z_INDEX } from '@/lib/z-index';
 import { moveWindowFailureText } from './moveWindowFailure';
 import { ScreenAppLibrary } from './ScreenAppLibrary';
+import { ScreenCompactToolbar, ScreenLinkMark, type ScreenLinkState } from './ScreenCompactToolbar';
 import {
   ScreenComputerKeyboard,
+  ScreenKeyboardClose,
   type ScreenKeyboardMode,
+  ScreenKeyboardSwitch,
   ScreenKeyboardTabs,
 } from './ScreenComputerKeyboard';
 import {
+  ScreenAccessoryKeys,
   ScreenLiveKeyboard,
   usePhysicalRemoteKeyboard,
   useSoftKeyboardInset,
 } from './ScreenLiveKeyboard';
+import { ScreenMenuRow } from './ScreenMenuRow';
 import { ScreenNetworkDetails } from './ScreenNetworkDetails';
 import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
-import { ScreenTouchGuide, TOUCH_MODES } from './ScreenTouchGuide';
+import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
 import { connectFailureText, inputFailureText, isLinkFailure } from './screenFailure';
 import { createInputRejectionNotice } from './screenInputNotice';
 import { type CursorPoint, createScreenMoveSender } from './screenMoveSender';
 import { jpegSnapshot, type PeerSnapshot, readPeerSnapshot } from './screenNetworkStats';
 import { readScreenPeerStats, type ScreenVideoRoute } from './screenPeerStats';
 import { readScreenPref, writeScreenPref } from './screenPrefs';
-import { NO_INSETS, type ScreenInsets, useScreenSafeArea } from './screenSafeArea';
+import { isCompactScreen, NO_INSETS, type ScreenInsets, useScreenSafeArea } from './screenSafeArea';
 import { screenSourceLabel } from './screenSourceLabel';
 import {
   createScreenPip,
@@ -134,7 +141,14 @@ export interface ScreenLiveViewProps {
   onClose: () => void;
 }
 
-type ScreenPanel = 'source' | 'network' | 'scale' | 'quality' | 'touch';
+/** more、menu 只在手机布局里有 */
+type ScreenPanel = 'source' | 'network' | 'scale' | 'quality' | 'touch' | 'more' | 'menu';
+/** 手机上同一个工具栏按钮管的几块面板：开着任何一块，再点就是关 */
+const SOURCE_PANELS: readonly ScreenPanel[] = ['source', 'network'];
+const MORE_PANELS: readonly ScreenPanel[] = ['more', 'scale', 'quality'];
+/** 面板里现成的按钮只有 28 上下，手机上撑到手指点得准的高度 */
+const COMPACT_PANEL =
+  'max-h-[calc(100%-1rem)] overflow-y-auto [&_button]:min-h-[40px] [&_button]:min-w-[40px]';
 
 type ConnectionPhase =
   | 'connecting'
@@ -476,6 +490,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const softKeyboardInset = useSoftKeyboardInset(!minimized && keyboardOpen);
   const safeArea = useScreenSafeArea(!minimized);
   const safeInsets = safeArea.insets;
+  const compact = isCompactScreen(safeArea.screen.width);
   const fullScreenSizeRef = useRef(safeArea.size);
   fullScreenSizeRef.current = safeArea.size;
   const fullScreenShape =
@@ -534,7 +549,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const closePanels = useCallback(() => setOpenPanel(null), []);
   const togglePanel = (panel: ScreenPanel) =>
     setOpenPanel((open) => (open === panel ? null : panel));
-  const panelDismiss = usePanelDismiss(!minimized && openPanel !== null, closePanels);
+  const toggleGroup = (panels: readonly ScreenPanel[]) =>
+    setOpenPanel((open) => (open && panels.includes(open) ? null : panels[0]));
+  const panelDismiss = usePanelDismiss(
+    !minimized && openPanel !== null,
+    closePanels,
+    openPanel !== 'menu' && openPanel !== 'more'
+  );
 
   const setToolbars = useCallback(
     (collapsed: boolean) => {
@@ -2911,6 +2932,37 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   // 时长要短于 ADAPTIVE_RESIZE_DEBOUNCE_MS，停稳后才换流尺寸
   const toolbarMotion =
     'transition-[translate,opacity,visibility] duration-200 ease-out motion-reduce:transition-none';
+  const keysReachDesktop = phase === 'live' && !linkDown;
+  const stuck = phase === 'live' && freezeStatus === 'frozen';
+  const compactLink: ScreenLinkState =
+    !keysReachDesktop || stuck ? 'trouble' : (route ?? 'unknown');
+  const compactLinkLabel =
+    phase === 'connecting'
+      ? t('Connecting…')
+      : !keysReachDesktop
+        ? t('Disconnected')
+        : stuck
+          ? t('Recovering stream…')
+          : linkLabel;
+  const qualityLabel = `${resolutionShortLabel(qualityOpts.maxWidth)}·${qualityOpts.fps}`;
+  const scaleLabel = { fit: t('Fit'), fill: t('Fill'), original: '1:1' }[transform.scaleMode];
+  const openSourcePanel = (toggle: () => void) => {
+    void refreshSources();
+    void refreshApps();
+    toggle();
+  };
+  /** 小菜单里的一项：先收菜单，再做事 */
+  const fromMenu = (run: () => void) => () => {
+    closePanels();
+    run();
+  };
+  const openKeyboard = () => {
+    setKeyboardOpen(true);
+    // 键盘条已经在，只是软键盘被系统收掉了：iOS 只认手指抬起时的聚焦
+    document
+      .querySelector<HTMLInputElement>('[data-enso="screen-live-input"]')
+      ?.focus({ preventScroll: true });
+  };
   const showZoomBadge = !minimized && phase === 'live' && transform.zoom > 1.01;
   const PointerModeIcon = TOUCH_MODES[pointerMode].icon;
   const systemPipSupported = isSystemPipSupported();
@@ -2921,6 +2973,63 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     : systemPipPreparing
       ? t('Preparing picture-in-picture…')
       : t('System picture-in-picture');
+
+  const sourcePicker = (
+    <div
+      data-enso="screen-source-picker"
+      onPointerDown={(ev) => ev.stopPropagation()}
+      className={cn(
+        'flex flex-col',
+        compact
+          ? 'min-h-0 [&_button]:min-h-[40px] [&_button]:min-w-[40px]'
+          : 'absolute top-2 left-2 z-20 max-h-[75%] w-[min(22rem,calc(100%-1rem))] sm:w-[min(32rem,calc(100%-1rem))]'
+      )}
+    >
+      <ScreenAppLibrary
+        displays={sources?.displays ?? []}
+        windows={sources?.windows ?? []}
+        apps={installedApps}
+        activeSourceId={activeSourceId}
+        fittedWindowId={fittedWindowId}
+        isPortrait={isPortrait}
+        onSelectSource={(source) => void handleSwitchSource(source)}
+        onFitWindow={
+          canManageWindows && typeof api?.fitWindow === 'function'
+            ? (win) => void handleFitWindow(win)
+            : undefined
+        }
+        onRestoreWindows={
+          typeof api?.restoreWindows === 'function' ? () => void handleRestoreWindows() : undefined
+        }
+        onCloseWindow={
+          canManageWindows && typeof api?.closeWindow === 'function'
+            ? (win) => void handleCloseWindow(win)
+            : undefined
+        }
+        onLaunchApp={
+          typeof api?.launchApp === 'function'
+            ? (appName) => void handleLaunchApp(appName)
+            : undefined
+        }
+        onMoveWindowToVirtual={
+          virtualDisplaySourceId ? (win) => void handleMoveWindowToVirtual(win.id) : undefined
+        }
+        onRefresh={() => {
+          void refreshSources();
+          void refreshApps();
+        }}
+        onClose={closePanels}
+      />
+    </div>
+  );
+  const networkDetails = (
+    <ScreenNetworkDetails
+      className={compact ? 'min-h-0 w-full sm:w-full' : 'absolute top-2 left-2 z-20'}
+      read={readNetwork}
+      targetFps={relayed ? Math.min(qualityOpts.fps, relayed.fps) : qualityOpts.fps}
+      connectedAt={phase === 'live' ? connectedAt : null}
+    />
+  );
 
   return (
     <div
@@ -2985,191 +3094,214 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             toolbarsCollapsed && 'invisible -translate-y-full opacity-0'
           )}
         >
-          <div
-            data-enso="screen-toolbar"
-            className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/95 px-2.5 py-2 sm:flex-nowrap"
-          >
-            <div className="flex min-w-0 items-center gap-1.5">
-              {/* Source switcher orb */}
-              <button
-                type="button"
-                data-enso="screen-source-orb"
-                onClick={() => {
-                  void refreshSources();
-                  void refreshApps();
-                  togglePanel('source');
-                }}
-                className="flex min-w-0 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/15"
-              >
-                <span
-                  className={cn(
-                    'h-2 w-2 shrink-0 rounded-full',
-                    phase === 'live'
-                      ? freezeStatus === 'frozen'
-                        ? 'bg-red-400'
-                        : freezeStatus === 'suspected'
-                          ? 'bg-amber-400'
-                          : mode === 'webrtc'
-                            ? 'bg-emerald-400'
-                            : 'bg-sky-400'
-                      : 'bg-amber-400'
-                  )}
-                />
-                <span className="min-w-0 max-w-[120px] truncate">{activeSourceLabel}</span>
-                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-white/70" />
-              </button>
-              {/* 触摸区要满 44px：根字号是 14px，rem 类算出来不够；负边距让它伸进上下留白 */}
-              <button
-                type="button"
-                data-enso="screen-link-badge"
-                data-route={route ?? undefined}
-                onClick={() => togglePanel('network')}
-                aria-expanded={openPanel === 'network'}
-                aria-label={`${t('Network details')} · ${linkLabel}`}
-                title={routeHint ?? undefined}
-                className="-my-[6px] flex h-[44px] min-w-[44px] shrink-0 touch-manipulation items-center justify-center"
-              >
-                <span
-                  className={cn(
-                    'whitespace-nowrap rounded px-1.5 py-1 font-mono text-[10px] transition-colors',
-                    openPanel === 'network'
-                      ? 'bg-sky-500 text-white'
-                      : route === 'direct'
-                        ? 'bg-emerald-400/15 text-emerald-300'
-                        : 'bg-white/10 text-white/80'
-                  )}
-                >
-                  {linkLabel}
-                </span>
-              </button>
-            </div>
-
-            {/* Controls: own row on phones, inline from sm up */}
-            <div className="order-last flex w-full flex-wrap items-center gap-1 sm:order-none sm:ml-auto sm:w-auto sm:shrink-0 sm:flex-nowrap">
-              <button
-                type="button"
-                data-enso="screen-scale-toggle"
-                onClick={() => togglePanel('scale')}
-                className={cn(
-                  'flex h-8 items-center gap-1 rounded-md px-2 text-xs transition-colors',
-                  openPanel === 'scale' || transform.zoom > 1.01 || transform.scaleMode !== 'fit'
-                    ? 'bg-sky-500 text-white'
-                    : 'bg-white/10 text-white/85 hover:bg-white/15'
-                )}
-                aria-label={t('Display scale')}
-                title={t('Display scale')}
-              >
-                <Scan className="h-3.5 w-3.5" />
-                {transform.zoom > 1.01 && (
-                  <span className="font-mono text-[10px]">{transform.zoom.toFixed(1)}×</span>
-                )}
-              </button>
-              <button
-                type="button"
-                data-enso="screen-quality-toggle"
-                onClick={() => togglePanel('quality')}
-                className={cn(
-                  'flex h-8 items-center gap-1 rounded-md px-2 font-mono text-[11px] transition-colors',
-                  openPanel === 'quality'
-                    ? 'bg-sky-500 text-white'
-                    : 'bg-white/10 text-white/85 hover:bg-white/15'
-                )}
-                aria-label={t('Stream quality')}
-                title={t('Stream quality')}
-              >
-                {resolutionShortLabel(qualityOpts.maxWidth)}·{qualityOpts.fps}
-              </button>
-              <button
-                type="button"
-                data-enso="screen-touch-toggle"
-                onClick={() => togglePanel('touch')}
-                aria-expanded={openPanel === 'touch'}
-                className={cn(
-                  'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
-                  openPanel === 'touch'
-                    ? 'bg-sky-500 text-white'
-                    : 'bg-white/10 text-white/80 hover:bg-white/15'
-                )}
-                aria-label={t('Touch controls')}
-                title={t('Touch controls')}
-              >
-                <PointerModeIcon className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                data-enso="screen-keyboard-toggle"
-                onClick={() => setKeyboardOpen((v) => !v)}
-                className={cn(
-                  'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
-                  keyboardOpen
-                    ? 'bg-sky-500 text-white'
-                    : 'bg-white/10 text-white/80 hover:bg-white/15'
-                )}
-                aria-label={t('Toggle virtual keyboard')}
-                title={t('Toggle virtual keyboard')}
-              >
-                <Keyboard className="h-4 w-4" />
-              </button>
-              {systemPipSupported && (
+          {compact ? (
+            <ScreenCompactToolbar
+              sourceLabel={activeSourceLabel}
+              link={compactLink}
+              linkLabel={compactLinkLabel}
+              modeIcon={PointerModeIcon}
+              open={
+                openPanel === null
+                  ? null
+                  : SOURCE_PANELS.includes(openPanel)
+                    ? 'source'
+                    : MORE_PANELS.includes(openPanel)
+                      ? 'more'
+                      : openPanel === 'touch'
+                        ? 'touch'
+                        : null
+              }
+              keyboardOpen={keyboardOpen}
+              onSource={() => openSourcePanel(() => toggleGroup(SOURCE_PANELS))}
+              onTouch={() => togglePanel('touch')}
+              onKeyboard={() => setKeyboardOpen((v) => !v)}
+              onMore={() => toggleGroup(MORE_PANELS)}
+              onHide={() => setToolbars(true)}
+              onDisconnect={handleClose}
+            />
+          ) : (
+            <div
+              data-enso="screen-toolbar"
+              className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/95 px-2.5 py-2 sm:flex-nowrap"
+            >
+              <div className="flex min-w-0 items-center gap-1.5">
+                {/* Source switcher orb */}
                 <button
                   type="button"
-                  data-enso="screen-system-pip"
-                  disabled={phase !== 'live' && !systemPipActive}
-                  onClick={() => void handleToggleSystemPip()}
+                  data-enso="screen-source-orb"
+                  onClick={() => openSourcePanel(() => togglePanel('source'))}
+                  className="flex min-w-0 items-center gap-1.5 rounded-full border border-white/15 bg-white/10 px-2.5 py-1 text-xs font-medium text-white hover:bg-white/15"
+                >
+                  <span
+                    className={cn(
+                      'h-2 w-2 shrink-0 rounded-full',
+                      phase === 'live'
+                        ? freezeStatus === 'frozen'
+                          ? 'bg-red-400'
+                          : freezeStatus === 'suspected'
+                            ? 'bg-amber-400'
+                            : mode === 'webrtc'
+                              ? 'bg-emerald-400'
+                              : 'bg-sky-400'
+                        : 'bg-amber-400'
+                    )}
+                  />
+                  <span className="min-w-0 max-w-[120px] truncate">{activeSourceLabel}</span>
+                  <ChevronDown className="h-3.5 w-3.5 shrink-0 text-white/70" />
+                </button>
+                {/* 触摸区要满 44px：根字号是 14px，rem 类算出来不够；负边距让它伸进上下留白 */}
+                <button
+                  type="button"
+                  data-enso="screen-link-badge"
+                  data-route={route ?? undefined}
+                  onClick={() => togglePanel('network')}
+                  aria-expanded={openPanel === 'network'}
+                  aria-label={`${t('Network details')} · ${linkLabel}`}
+                  title={routeHint ?? undefined}
+                  className="-my-[6px] flex h-[44px] min-w-[44px] shrink-0 touch-manipulation items-center justify-center"
+                >
+                  <span
+                    className={cn(
+                      'whitespace-nowrap rounded px-1.5 py-1 font-mono text-[10px] transition-colors',
+                      openPanel === 'network'
+                        ? 'bg-sky-500 text-white'
+                        : route === 'direct'
+                          ? 'bg-emerald-400/15 text-emerald-300'
+                          : 'bg-white/10 text-white/80'
+                    )}
+                  >
+                    {linkLabel}
+                  </span>
+                </button>
+              </div>
+
+              {/* Controls: own row on phones, inline from sm up */}
+              <div className="order-last flex w-full flex-wrap items-center gap-1 sm:order-none sm:ml-auto sm:w-auto sm:shrink-0 sm:flex-nowrap">
+                <button
+                  type="button"
+                  data-enso="screen-scale-toggle"
+                  onClick={() => togglePanel('scale')}
                   className={cn(
-                    'flex h-8 w-8 items-center justify-center rounded-md transition-colors disabled:opacity-40',
-                    systemPipActive
+                    'flex h-8 items-center gap-1 rounded-md px-2 text-xs transition-colors',
+                    openPanel === 'scale' || transform.zoom > 1.01 || transform.scaleMode !== 'fit'
+                      ? 'bg-sky-500 text-white'
+                      : 'bg-white/10 text-white/85 hover:bg-white/15'
+                  )}
+                  aria-label={t('Display scale')}
+                  title={t('Display scale')}
+                >
+                  <Scan className="h-3.5 w-3.5" />
+                  {transform.zoom > 1.01 && (
+                    <span className="font-mono text-[10px]">{transform.zoom.toFixed(1)}×</span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  data-enso="screen-quality-toggle"
+                  onClick={() => togglePanel('quality')}
+                  className={cn(
+                    'flex h-8 items-center gap-1 rounded-md px-2 font-mono text-[11px] transition-colors',
+                    openPanel === 'quality'
+                      ? 'bg-sky-500 text-white'
+                      : 'bg-white/10 text-white/85 hover:bg-white/15'
+                  )}
+                  aria-label={t('Stream quality')}
+                  title={t('Stream quality')}
+                >
+                  {qualityLabel}
+                </button>
+                <button
+                  type="button"
+                  data-enso="screen-touch-toggle"
+                  onClick={() => togglePanel('touch')}
+                  aria-expanded={openPanel === 'touch'}
+                  className={cn(
+                    'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
+                    openPanel === 'touch'
                       ? 'bg-sky-500 text-white'
                       : 'bg-white/10 text-white/80 hover:bg-white/15'
                   )}
-                  aria-busy={systemPipPreparing}
-                  aria-label={systemPipLabel}
-                  title={systemPipLabel}
+                  aria-label={t('Touch controls')}
+                  title={t('Touch controls')}
                 >
-                  {systemPipPreparing ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
-                  ) : (
-                    <PictureInPicture2 className="h-4 w-4" />
-                  )}
+                  <PointerModeIcon className="h-4 w-4" />
                 </button>
-              )}
-              <button
-                type="button"
-                data-enso="screen-toolbars-hide"
-                // 不抢焦点，键盘开着时不会被收掉
-                onMouseDown={(ev) => ev.preventDefault()}
-                onClick={() => setToolbars(true)}
-                className="ml-auto flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/80 transition-colors hover:bg-white/15"
-                aria-label={t('Hide toolbars')}
-                title={t('Hide toolbars')}
-              >
-                <ChevronsUp className="h-4 w-4" />
-              </button>
-            </div>
+                <button
+                  type="button"
+                  data-enso="screen-keyboard-toggle"
+                  onClick={() => setKeyboardOpen((v) => !v)}
+                  className={cn(
+                    'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
+                    keyboardOpen
+                      ? 'bg-sky-500 text-white'
+                      : 'bg-white/10 text-white/80 hover:bg-white/15'
+                  )}
+                  aria-label={t('Toggle virtual keyboard')}
+                  title={t('Toggle virtual keyboard')}
+                >
+                  <Keyboard className="h-4 w-4" />
+                </button>
+                {systemPipSupported && (
+                  <button
+                    type="button"
+                    data-enso="screen-system-pip"
+                    disabled={phase !== 'live' && !systemPipActive}
+                    onClick={() => void handleToggleSystemPip()}
+                    className={cn(
+                      'flex h-8 w-8 items-center justify-center rounded-md transition-colors disabled:opacity-40',
+                      systemPipActive
+                        ? 'bg-sky-500 text-white'
+                        : 'bg-white/10 text-white/80 hover:bg-white/15'
+                    )}
+                    aria-busy={systemPipPreparing}
+                    aria-label={systemPipLabel}
+                    title={systemPipLabel}
+                  >
+                    {systemPipPreparing ? (
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                    ) : (
+                      <PictureInPicture2 className="h-4 w-4" />
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  data-enso="screen-toolbars-hide"
+                  // 不抢焦点，键盘开着时不会被收掉
+                  onMouseDown={(ev) => ev.preventDefault()}
+                  onClick={() => setToolbars(true)}
+                  className="ml-auto flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/80 transition-colors hover:bg-white/15"
+                  aria-label={t('Hide toolbars')}
+                  title={t('Hide toolbars')}
+                >
+                  <ChevronsUp className="h-4 w-4" />
+                </button>
+              </div>
 
-            <div className="flex shrink-0 items-center gap-1">
-              <button
-                type="button"
-                data-enso="screen-minimize"
-                onClick={onMinimize}
-                className="flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/80 hover:bg-white/15"
-                aria-label={t('Minimize to floating preview')}
-                title={t('Minimize to floating preview')}
-              >
-                <Minimize2 className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                data-enso="screen-disconnect"
-                onClick={handleClose}
-                className="flex h-8 w-8 items-center justify-center rounded-md bg-red-500/85 text-white hover:bg-red-500"
-                aria-label={t('Disconnect remote screen')}
-                title={t('Disconnect remote screen')}
-              >
-                <X className="h-4 w-4" />
-              </button>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  data-enso="screen-minimize"
+                  onClick={onMinimize}
+                  className="flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/80 hover:bg-white/15"
+                  aria-label={t('Minimize to floating preview')}
+                  title={t('Minimize to floating preview')}
+                >
+                  <Minimize2 className="h-4 w-4" />
+                </button>
+                <button
+                  type="button"
+                  data-enso="screen-disconnect"
+                  onClick={handleClose}
+                  className="flex h-8 w-8 items-center justify-center rounded-md bg-red-500/85 text-white hover:bg-red-500"
+                  aria-label={t('Disconnect remote screen')}
+                  title={t('Disconnect remote screen')}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
       )}
 
@@ -3438,19 +3570,93 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             </div>
           )}
 
-          {!minimized && openPanel === 'network' && (
-            <ScreenNetworkDetails
-              className="absolute top-2 left-2 z-20"
-              read={readNetwork}
-              targetFps={relayed ? Math.min(qualityOpts.fps, relayed.fps) : qualityOpts.fps}
-              connectedAt={phase === 'live' ? connectedAt : null}
-            />
+          {!minimized && compact && openPanel !== null && SOURCE_PANELS.includes(openPanel) && (
+            <div
+              data-enso="screen-source-sheet"
+              onPointerDown={(ev) => ev.stopPropagation()}
+              className="absolute top-2 left-2 z-20 flex max-h-[calc(100%-1rem)] w-[min(22rem,calc(100%-1rem))] flex-col gap-1.5"
+            >
+              <div className="flex shrink-0 rounded-xl border border-white/15 bg-neutral-950/95 p-1 shadow-2xl">
+                <button
+                  type="button"
+                  data-enso="screen-source-tab"
+                  aria-pressed={openPanel === 'source'}
+                  onClick={() => setOpenPanel('source')}
+                  className={cn(
+                    'h-[40px] min-w-0 flex-1 touch-manipulation truncate rounded-lg px-2 text-xs font-medium',
+                    openPanel === 'source' ? 'bg-white/15 text-white' : 'text-white/70'
+                  )}
+                >
+                  {t('Displays & Windows')}
+                </button>
+                <button
+                  type="button"
+                  data-enso="screen-link-badge"
+                  data-route={route ?? undefined}
+                  aria-pressed={openPanel === 'network'}
+                  aria-label={`${t('Network details')} · ${compactLinkLabel}`}
+                  title={routeHint ?? undefined}
+                  onClick={() => setOpenPanel('network')}
+                  className={cn(
+                    'flex h-[40px] min-w-0 flex-1 touch-manipulation items-center justify-center gap-1.5 rounded-lg px-2 text-xs font-medium',
+                    openPanel === 'network' ? 'bg-white/15 text-white' : 'text-white/70'
+                  )}
+                >
+                  <ScreenLinkMark link={compactLink} />
+                  <span className="truncate">{compactLinkLabel}</span>
+                </button>
+              </div>
+              {openPanel === 'source' ? sourcePicker : networkDetails}
+            </div>
+          )}
+
+          {!minimized && !compact && openPanel === 'network' && networkDetails}
+
+          {!minimized && compact && openPanel === 'more' && (
+            <div
+              data-enso="screen-more-menu"
+              onPointerDown={(ev) => ev.stopPropagation()}
+              className="absolute top-2 right-2 z-20 w-[248px] rounded-xl border border-white/15 bg-neutral-950/95 p-1 text-white shadow-2xl backdrop-blur select-none"
+            >
+              <ScreenMenuRow
+                name="screen-scale-toggle"
+                icon={Scan}
+                label={t('Display scale')}
+                value={
+                  transform.zoom > 1.01 ? `${scaleLabel} ${transform.zoom.toFixed(1)}×` : scaleLabel
+                }
+                onSelect={() => setOpenPanel('scale')}
+              />
+              <ScreenMenuRow
+                name="screen-quality-toggle"
+                icon={Gauge}
+                label={t('Stream quality')}
+                value={qualityLabel}
+                onSelect={() => setOpenPanel('quality')}
+              />
+              {systemPipSupported && (
+                <ScreenMenuRow
+                  name="screen-system-pip"
+                  icon={systemPipPreparing ? Loader2 : PictureInPicture2}
+                  iconClassName={cn(systemPipPreparing && 'animate-spin')}
+                  label={systemPipLabel}
+                  disabled={phase !== 'live' && !systemPipActive}
+                  onSelect={fromMenu(() => void handleToggleSystemPip())}
+                />
+              )}
+              <ScreenMenuRow
+                name="screen-minimize"
+                icon={Minimize2}
+                label={t('Minimize to floating preview')}
+                onSelect={fromMenu(onMinimize)}
+              />
+            </div>
           )}
 
           {/* Scale / zoom / adaptive viewport / portrait focus menu */}
           {!minimized && openPanel === 'scale' && (
             <ScreenScaleMenu
-              className="absolute top-2 right-2 z-20"
+              className={cn('absolute top-2 right-2 z-20', compact && COMPACT_PANEL)}
               scaleMode={transform.scaleMode}
               zoom={transform.zoom}
               autoViewport={autoViewport}
@@ -3470,7 +3676,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
           {!minimized && openPanel === 'touch' && (
             <ScreenTouchGuide
-              className="absolute top-2 right-2 z-20"
+              className={cn('absolute top-2 right-2 z-20', compact && COMPACT_PANEL)}
+              toolbarsHidden={toolbarsCollapsed}
               mode={pointerMode}
               onModeChange={choosePointerMode}
               onClose={closePanels}
@@ -3482,7 +3689,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             <div
               data-enso="screen-quality-picker"
               onPointerDown={(ev) => ev.stopPropagation()}
-              className="absolute top-2 right-2 z-20 w-72 rounded-xl border border-white/15 bg-neutral-950/95 p-3 shadow-2xl backdrop-blur"
+              className={cn(
+                'absolute top-2 right-2 z-20 w-72 rounded-xl border border-white/15 bg-neutral-950/95 p-3 shadow-2xl backdrop-blur',
+                compact && COMPACT_PANEL
+              )}
             >
               <div className="mb-2 flex items-center justify-between">
                 <span className="text-xs font-semibold text-white/85">{t('Stream quality')}</span>
@@ -3610,53 +3820,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           )}
 
           {/* Snug-style App Library & source switcher sheet */}
-          {!minimized && openPanel === 'source' && (
-            <div
-              data-enso="screen-source-picker"
-              onPointerDown={(ev) => ev.stopPropagation()}
-              className="absolute top-2 left-2 z-20 flex max-h-[75%] flex-col w-[min(22rem,calc(100%-1rem))] sm:w-[min(32rem,calc(100%-1rem))]"
-            >
-              <ScreenAppLibrary
-                displays={sources?.displays ?? []}
-                windows={sources?.windows ?? []}
-                apps={installedApps}
-                activeSourceId={activeSourceId}
-                fittedWindowId={fittedWindowId}
-                isPortrait={isPortrait}
-                onSelectSource={(source) => void handleSwitchSource(source)}
-                onFitWindow={
-                  canManageWindows && typeof api?.fitWindow === 'function'
-                    ? (win) => void handleFitWindow(win)
-                    : undefined
-                }
-                onRestoreWindows={
-                  typeof api?.restoreWindows === 'function'
-                    ? () => void handleRestoreWindows()
-                    : undefined
-                }
-                onCloseWindow={
-                  canManageWindows && typeof api?.closeWindow === 'function'
-                    ? (win) => void handleCloseWindow(win)
-                    : undefined
-                }
-                onLaunchApp={
-                  typeof api?.launchApp === 'function'
-                    ? (appName) => void handleLaunchApp(appName)
-                    : undefined
-                }
-                onMoveWindowToVirtual={
-                  virtualDisplaySourceId
-                    ? (win) => void handleMoveWindowToVirtual(win.id)
-                    : undefined
-                }
-                onRefresh={() => {
-                  void refreshSources();
-                  void refreshApps();
-                }}
-                onClose={closePanels}
-              />
-            </div>
-          )}
+          {!minimized && !compact && openPanel === 'source' && sourcePicker}
         </div>
       </div>
 
@@ -3672,25 +3836,61 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           }}
           className={cn(
             'absolute inset-x-0 bottom-0 z-10 bg-black',
-            toolbarMotion,
+            // 收起时打开键盘要立刻露出来：过渡的第一帧仍算隐藏，输入框拿不到焦点，软键盘就弹不出
+            (toolbarsMoving || !compact) && toolbarMotion,
             toolbarsMoving && 'pointer-events-none',
             bottomBarHidden && 'invisible translate-y-full opacity-0'
           )}
         >
           {/* Quick shortcut bar & bidirectional clipboard transfer */}
           {/* 横屏时和键盘切换排成一行，少占一行高度 */}
-          <div className={cn(wideKeyboard && 'flex flex-row-reverse')}>
-            {phase === 'live' && (
-              <div className={cn('min-w-0 flex-1', toolbarsCollapsed && keyboardOpen && 'hidden')}>
+          <div
+            data-enso={compact && keyboardOpen ? 'screen-accessory-bar' : undefined}
+            className={cn(!compact && wideKeyboard && 'flex flex-row-reverse')}
+          >
+            {(phase === 'live' || (compact && keyboardOpen)) && (
+              <div
+                className={cn(
+                  'min-w-0 flex-1',
+                  !compact && toolbarsCollapsed && keyboardOpen && 'hidden'
+                )}
+              >
                 <ScreenQuickRow
                   platform={hostPlatform}
                   onSendKey={sendQuickKey}
                   onClipboardPaste={handleClipboardPaste}
                   onClipboardRead={handleClipboardRead}
+                  compact={compact}
+                  keyboard={
+                    compact && keyboardOpen
+                      ? {
+                          start: (
+                            <ScreenKeyboardSwitch
+                              compact
+                              mode={keyboardMode}
+                              onModeChange={handleKeyboardMode}
+                            />
+                          ),
+                          // 横屏的电脑键盘上方向键也有了，一个都不用补
+                          keys: !(keyboardMode === 'computer' && wideKeyboard) && (
+                            <ScreenAccessoryKeys
+                              compact
+                              arrowsOnly={keyboardMode === 'computer'}
+                              platform={hostPlatform}
+                              sticky={sticky}
+                              onSendSpecialKey={sendSpecialKey}
+                            />
+                          ),
+                          end: (
+                            <ScreenKeyboardClose compact onClose={() => setKeyboardOpen(false)} />
+                          ),
+                        }
+                      : undefined
+                  }
                 />
               </div>
             )}
-            {keyboardOpen && (
+            {keyboardOpen && !compact && (
               <ScreenKeyboardTabs
                 mode={keyboardMode}
                 onModeChange={handleKeyboardMode}
@@ -3707,7 +3907,20 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               sticky={sticky}
               onSendInput={sendInput}
               onSendSpecialKey={sendSpecialKey}
+              compact={compact}
             />
+          )}
+          {compact && keyboardOpen && !keysReachDesktop && (
+            <div
+              data-enso="screen-keyboard-offline"
+              role="status"
+              className="pointer-events-none absolute inset-x-3 bottom-full mb-2 flex justify-center"
+            >
+              <span className="flex min-h-[40px] items-center gap-2 rounded-full border border-amber-400/35 bg-neutral-950 px-4 text-amber-200 text-xs shadow-lg">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                {t('Not connected. Keys are not reaching the computer')}
+              </span>
+            </div>
           )}
           {keyboardOpen && keyboardMode === 'computer' && phase === 'live' && !linkDown && (
             <ScreenComputerKeyboard
@@ -3727,6 +3940,51 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           screen={safeArea.screen}
           onShow={() => setToolbars(false)}
           onToastClearance={setToastClearance}
+          quickMenu={
+            compact
+              ? {
+                  mode: pointerMode,
+                  open: openPanel === 'menu',
+                  onToggle: () => togglePanel('menu'),
+                  onClose: closePanels,
+                  onHold: fromMenu(openKeyboard),
+                  children: (
+                    <>
+                      <ScreenMenuRow
+                        name="screen-quick-keyboard"
+                        icon={Keyboard}
+                        label={t('Keyboard')}
+                        checked={keyboardOpen}
+                        onSelect={fromMenu(() => setKeyboardOpen((v) => !v))}
+                      />
+                      {TOUCH_MODE_ORDER.map((id) => (
+                        <ScreenMenuRow
+                          key={id}
+                          name={`screen-quick-mode-${id}`}
+                          icon={TOUCH_MODES[id].icon}
+                          label={t(TOUCH_MODES[id].label)}
+                          checked={id === pointerMode}
+                          onSelect={fromMenu(() => choosePointerMode(id))}
+                        />
+                      ))}
+                      <ScreenMenuRow
+                        name="screen-toolbars-show"
+                        icon={ChevronsUpDown}
+                        label={t('Show toolbars')}
+                        onSelect={() => setToolbars(false)}
+                      />
+                      <ScreenMenuRow
+                        name="screen-quick-disconnect"
+                        icon={X}
+                        label={t('Disconnect')}
+                        danger
+                        onSelect={fromMenu(handleClose)}
+                      />
+                    </>
+                  ),
+                }
+              : undefined
+          }
         />
       )}
       {/* 系统画中画专用。必须留在屏幕范围内：移到屏幕外时 iOS 不给它画面，小窗是黑的 */}

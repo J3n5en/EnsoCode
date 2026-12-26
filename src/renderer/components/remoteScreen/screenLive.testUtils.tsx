@@ -156,8 +156,12 @@ export function createScreenHarness() {
     root = null;
     container.remove();
   };
+  const onMinimize = vi.fn();
+  const onClose = vi.fn();
   return {
     api,
+    onMinimize,
+    onClose,
     sources,
     inputs,
     settle,
@@ -181,9 +185,9 @@ export function createScreenHarness() {
         root?.render(
           <ScreenLiveView
             minimized={false}
-            onMinimize={() => {}}
+            onMinimize={onMinimize}
             onExpand={() => {}}
-            onClose={() => {}}
+            onClose={onClose}
           />
         )
       );

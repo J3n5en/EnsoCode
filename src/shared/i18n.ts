@@ -5565,6 +5565,12 @@ export const zhTranslations: Record<string, string> = {
   'Hide toolbars': '收起工具栏',
   'Show toolbars': '展开工具栏',
   'Show toolbars (drag to move)': '展开工具栏（可拖动）',
+  'Quick menu': '快捷菜单',
+  'Tap for the menu, hold for the keyboard, drag to move': '轻点打开菜单，长按打开键盘，拖动可移动',
+  'More controls': '更多控制',
+  Keyboard: '键盘',
+  Disconnected: '已断开',
+  'Not connected. Keys are not reaching the computer': '未连接，按键没有传到电脑',
   'Connecting to desktop screen…': '正在连接桌面屏幕…',
   'Remote screen control is off': '远程屏幕控制未开启',
   'Enable "Allow remote screen control" in Settings → Devices on the desktop app first.':
@@ -5697,6 +5703,7 @@ export const zhTranslations: Record<string, string> = {
     '画面放大或铺满后，双指滑动只移动画面，不滚动电脑',
   'To see this again, tap': '以后点工具栏的',
   'in the toolbar': '可再次查看',
+  'To see this again, show the toolbars and tap': '再次查看：先展开工具栏，再点',
   'Dedicated virtual screen': '专属虚拟屏',
   'Move to this screen': '移至此屏',
   'EnsoCode lacks the Accessibility permission. On the Mac, open System Settings → Privacy & Security → Accessibility, allow EnsoCode, then restart it.':

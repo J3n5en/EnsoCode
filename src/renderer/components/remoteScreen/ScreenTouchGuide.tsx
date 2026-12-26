@@ -90,12 +90,18 @@ export const TOUCH_MODES: Record<RemoteScreenPointerMode, TouchMode> = {
     ],
   },
 };
-const MODE_ORDER: readonly RemoteScreenPointerMode[] = ['touch', 'trackpad', 'pointer'];
+export const TOUCH_MODE_ORDER: readonly RemoteScreenPointerMode[] = [
+  'touch',
+  'trackpad',
+  'pointer',
+];
 
 export interface ScreenTouchGuideProps {
   mode: RemoteScreenPointerMode;
   onModeChange: (mode: RemoteScreenPointerMode) => void;
   onClose: () => void;
+  /** 工具栏收起时，要先展开才看得到那个按钮 */
+  toolbarsHidden?: boolean;
   className?: string;
 }
 
@@ -104,6 +110,7 @@ export function ScreenTouchGuide({
   mode,
   onModeChange,
   onClose,
+  toolbarsHidden,
   className,
 }: ScreenTouchGuideProps) {
   const { t } = useI18n();
@@ -124,7 +131,7 @@ export function ScreenTouchGuide({
           {t('Touch controls')}
         </p>
         <div className="grid flex-1 grid-cols-3 gap-1">
-          {MODE_ORDER.map((id) => {
+          {TOUCH_MODE_ORDER.map((id) => {
             const { icon: Icon, label } = TOUCH_MODES[id];
             return (
               <button
@@ -164,9 +171,11 @@ export function ScreenTouchGuide({
 
       <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
         <p className="text-[11px] text-white/60">
-          {t('To see this again, tap')}
+          {toolbarsHidden
+            ? t('To see this again, show the toolbars and tap')
+            : t('To see this again, tap')}
           <ModeIcon className="mx-1 inline h-3.5 w-3.5" />
-          {t('in the toolbar')}
+          {!toolbarsHidden && t('in the toolbar')}
         </p>
         <button
           type="button"

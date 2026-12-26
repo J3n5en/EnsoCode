@@ -8,6 +8,7 @@ import {
   CornerDownLeft,
   Delete,
   Keyboard,
+  type LucideIcon,
 } from 'lucide-react';
 import {
   type ChangeEvent,
@@ -231,11 +232,94 @@ export function useSoftKeyboardInset(enabled: boolean): number {
   return inset;
 }
 
+const ACCESSORY_KEYS: ReadonlyArray<{ key: string; icon: LucideIcon }> = [
+  { key: 'ArrowLeft', icon: ArrowLeft },
+  { key: 'ArrowUp', icon: ArrowUp },
+  { key: 'ArrowDown', icon: ArrowDown },
+  { key: 'ArrowRight', icon: ArrowRight },
+  { key: 'Backspace', icon: Delete },
+  { key: 'Enter', icon: CornerDownLeft },
+];
+
+export interface ScreenAccessoryKeysProps {
+  platform: string;
+  sticky: StickyModifiers;
+  onSendSpecialKey: (key: string) => void;
+  compact?: boolean;
+  /** 电脑键盘上已经有别的键，只补方向键（手机上它们藏在 Fn 里） */
+  arrowsOnly?: boolean;
+}
+
+/** 手机输入法上没有的键：Esc、Tab、修饰键、方向键 */
+export function ScreenAccessoryKeys({
+  platform,
+  sticky,
+  onSendSpecialKey,
+  compact,
+  arrowsOnly,
+}: ScreenAccessoryKeysProps) {
+  const keyClass = cn(
+    'flex shrink-0 touch-manipulation items-center justify-center rounded bg-white/10 text-white/85 hover:bg-white/20',
+    compact ? 'h-[40px] min-w-[40px] rounded-lg' : 'h-7 min-w-7'
+  );
+  const textKeys = [
+    { key: 'Escape', label: 'Esc' },
+    { key: 'Tab', label: 'Tab' },
+  ];
+  return (
+    <>
+      {!arrowsOnly && (
+        <>
+          {textKeys.map(({ key, label }) => (
+            <button
+              key={key}
+              type="button"
+              data-enso={`screen-accessory-${key}`}
+              onMouseDown={(ev) => ev.preventDefault()}
+              onClick={() => onSendSpecialKey(key)}
+              className={cn(keyClass, 'px-2 text-xs font-medium text-white/90')}
+            >
+              {label}
+            </button>
+          ))}
+          {screenModifierCaps(platform).map((cap) => (
+            <ScreenModifierKey
+              key={cap.modifier}
+              modifier={cap.modifier}
+              label={cap.label}
+              symbol={cap.symbol}
+              face="symbol"
+              sticky={sticky}
+              className={cn('shrink-0', compact ? 'h-[40px] w-[40px]' : 'h-7 w-10')}
+            />
+          ))}
+          <div className="mx-0.5 h-4 w-px shrink-0 bg-white/15" aria-hidden="true" />
+        </>
+      )}
+      {ACCESSORY_KEYS.slice(0, arrowsOnly ? 4 : undefined).map(({ key, icon: Icon }) => (
+        <button
+          key={key}
+          type="button"
+          data-enso={`screen-accessory-${key}`}
+          onMouseDown={(ev) => ev.preventDefault()}
+          onClick={() => onSendSpecialKey(key)}
+          className={keyClass}
+          aria-label={key}
+        >
+          <Icon className={compact ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
+        </button>
+      ))}
+    </>
+  );
+}
+
 export interface ScreenLiveKeyboardProps {
   platform: string;
   sticky: StickyModifiers;
   onSendInput: (command: RemoteScreenInputCommand) => void;
   onSendSpecialKey: (key: string) => void;
+  /** 只留输入框：按键在辅助条里，提示浮在它上方，准备好了就不显示 */
+  compact?: boolean;
 }
 
 export function ScreenLiveKeyboard({
@@ -243,6 +327,7 @@ export function ScreenLiveKeyboard({
   sticky,
   onSendInput,
   onSendSpecialKey,
+  compact,
 }: ScreenLiveKeyboardProps) {
   const { active: modifiers, consume: onClearModifiers } = sticky;
   const { t } = useI18n();
@@ -346,110 +431,57 @@ export function ScreenLiveKeyboard({
     [modifiers, onClearModifiers, onSendInput, resetSentinel]
   );
 
+  const hint =
+    composingText ||
+    (focused
+      ? t('Live typing active — keystrokes go straight to desktop')
+      : t('Tap here to open keyboard for live typing'));
+  const showHint = !compact || !focused || composingText !== '';
+
   return (
     <div
       data-enso="screen-keyboard-bar"
       onPointerDown={(ev) => ev.stopPropagation()}
-      className="border-t border-white/10 bg-neutral-950/95 px-2 py-1.5"
+      className={cn(
+        compact
+          ? 'absolute bottom-full left-1/2 mb-2 w-max max-w-[60%] -translate-x-1/2'
+          : 'border-t border-white/10 bg-neutral-950/95 px-2 py-1.5',
+        !showHint && 'pointer-events-none opacity-0'
+      )}
     >
-      {/* Hidden/slim real-time soft keyboard sentinel input (no Send button needed) */}
-      <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
-        <button
-          type="button"
-          onMouseDown={(ev) => ev.preventDefault()}
-          onClick={() => onSendSpecialKey('Escape')}
-          className="h-7 shrink-0 rounded bg-white/10 px-2 text-xs font-medium text-white/90 hover:bg-white/20"
-        >
-          Esc
-        </button>
-        <button
-          type="button"
-          onMouseDown={(ev) => ev.preventDefault()}
-          onClick={() => onSendSpecialKey('Tab')}
-          className="h-7 shrink-0 rounded bg-white/10 px-2 text-xs font-medium text-white/90 hover:bg-white/20"
-        >
-          Tab
-        </button>
-        {screenModifierCaps(platform).map((cap) => (
-          <ScreenModifierKey
-            key={cap.modifier}
-            modifier={cap.modifier}
-            label={cap.label}
-            symbol={cap.symbol}
-            face="symbol"
+      {!compact && (
+        <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <ScreenAccessoryKeys
+            platform={platform}
             sticky={sticky}
-            className="h-7 w-10 shrink-0"
+            onSendSpecialKey={onSendSpecialKey}
           />
-        ))}
-        <div className="mx-0.5 h-4 w-px shrink-0 bg-white/15" aria-hidden="true" />
-        <button
-          type="button"
-          onMouseDown={(ev) => ev.preventDefault()}
-          onClick={() => onSendSpecialKey('ArrowLeft')}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/10 text-white/85 hover:bg-white/20"
-          aria-label="ArrowLeft"
-        >
-          <ArrowLeft className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onMouseDown={(ev) => ev.preventDefault()}
-          onClick={() => onSendSpecialKey('ArrowUp')}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/10 text-white/85 hover:bg-white/20"
-          aria-label="ArrowUp"
-        >
-          <ArrowUp className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onMouseDown={(ev) => ev.preventDefault()}
-          onClick={() => onSendSpecialKey('ArrowDown')}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/10 text-white/85 hover:bg-white/20"
-          aria-label="ArrowDown"
-        >
-          <ArrowDown className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onMouseDown={(ev) => ev.preventDefault()}
-          onClick={() => onSendSpecialKey('ArrowRight')}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/10 text-white/85 hover:bg-white/20"
-          aria-label="ArrowRight"
-        >
-          <ArrowRight className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onMouseDown={(ev) => ev.preventDefault()}
-          onClick={() => onSendSpecialKey('Backspace')}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/10 text-white/85 hover:bg-white/20"
-          aria-label="Backspace"
-        >
-          <Delete className="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          onMouseDown={(ev) => ev.preventDefault()}
-          onClick={() => onSendSpecialKey('Enter')}
-          className="flex h-7 w-7 shrink-0 items-center justify-center rounded bg-white/10 text-white/85 hover:bg-white/20"
-          aria-label="Enter"
-        >
-          <CornerDownLeft className="h-3.5 w-3.5" />
-        </button>
-      </div>
+        </div>
+      )}
 
       {/* Tap-to-focus real-time input bridge pill */}
-      <div className="relative mt-1 flex items-center gap-2 rounded-md border border-white/10 bg-white/5 px-2.5 py-1">
+      <div
+        className={cn(
+          'relative flex items-center gap-2 border border-white/10',
+          compact
+            ? 'min-h-[40px] rounded-full bg-neutral-950/90 px-4 shadow-lg'
+            : 'mt-1 rounded-md bg-white/5 px-2.5 py-1'
+        )}
+      >
         <Keyboard
           className={cn('h-3.5 w-3.5 shrink-0', focused ? 'text-sky-400' : 'text-white/45')}
         />
-        <span className="min-w-0 flex-1 truncate text-[11px] text-white/70">
-          {composingText
-            ? composingText
-            : focused
-              ? t('Live typing active — keystrokes go straight to desktop')
-              : t('Tap here to open keyboard for live typing')}
-        </span>
+        {showHint && (
+          <span
+            data-enso="screen-live-hint"
+            className={cn(
+              'min-w-0 flex-1 truncate text-white/70',
+              compact ? 'text-xs' : 'text-[11px]'
+            )}
+          >
+            {hint}
+          </span>
+        )}
         <input
           ref={inputRef}
           type="text"
