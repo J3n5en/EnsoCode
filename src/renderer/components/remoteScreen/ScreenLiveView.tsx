@@ -1166,8 +1166,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   handleWebRtcOfferRef.current = handleWebRtcOffer;
   const teardownPeerRef = useRef(teardownPeer);
   teardownPeerRef.current = teardownPeer;
-  const requestWebRtcUpgradeRef = useRef(requestWebRtcUpgrade);
-  requestWebRtcUpgradeRef.current = requestWebRtcUpgrade;
 
   useEffect(() => {
     if (mode !== 'webrtc') return;
@@ -1204,11 +1202,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       const tick = freezeWatchRef.current.tick(now);
       setFreezeStatus(tick.status);
       setFreezeNotify(tick.notify);
+      // 断链时什么都送不到；会话留着，才对得上电脑补发的结束原因
+      if (linkDownRef.current) return;
       if (tick.action === 'nudge-jpeg') {
         void api?.nudge?.(sid).catch(() => undefined);
       } else if (tick.action === 'rebuild-webrtc') {
         teardownPeerRef.current(true, 'freeze-rebuild');
-        requestWebRtcUpgradeRef.current(sid);
       } else if (tick.action === 'reconnect') {
         void connectRef.current(undefined, 0);
         return;
@@ -1281,7 +1280,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     const offEvent = remoteScreenApi.onEvent((ev: RemoteScreenEvent) => {
       if (!mountedRef.current) return;
       if (ev.sessionId && ev.sessionId !== sessionIdRef.current) {
-        if (ev.kind === 'stopped' && !sessionIdRef.current) earlyStopRef.current = ev;
+        if (ev.kind !== 'stopped' || sessionIdRef.current) return;
+        if (ev.reason === 'host-disconnected') {
+          // 电脑前的人在接上之前点了断开：这次连接作废，也不再自动连
+          connectIdRef.current += 1;
+          handleStoppedRef.current(ev);
+        } else {
+          earlyStopRef.current = ev;
+        }
         return;
       }
       switch (ev.kind) {

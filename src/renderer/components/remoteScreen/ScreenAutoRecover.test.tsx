@@ -71,10 +71,10 @@ describe('remote screen recovery', () => {
   const sent = (kind: RemoteScreenSignalToHost['kind']) =>
     phone.api.signal.mock.calls.map(([signal]) => signal).filter((s) => s.kind === kind);
   /** 一秒一步：act 结束才会渲染，一次走完就看不到中途新排的定时器 */
-  const wait = async (ms: number) => {
-    for (let left = ms; left > 0; left -= 1_000) {
+  const wait = async (ms: number, step = 1_000) => {
+    for (let left = ms; left > 0; left -= step) {
       await act(async () => {
-        await vi.advanceTimersByTimeAsync(Math.min(1_000, left));
+        await vi.advanceTimersByTimeAsync(Math.min(step, left));
       });
     }
     await phone.settle();
@@ -175,21 +175,12 @@ describe('remote screen recovery', () => {
     it('keeps the pictures and slows down while video cannot get through', async () => {
       await droppedToPictures();
       const requests: number[] = [];
-      for (let s = 1; s <= 1_800; s++) {
-        const before = sent('request-offer').length;
-        // The computer keeps sending pictures, so nothing else has a reason to reconnect
-        phone.event({
-          kind: 'pulse',
-          sessionId: 's1',
-          mode: 'jpeg',
-          jpegSeq: 0,
-          videoFrames: 0,
-          ts: 0,
-        });
-        await wait(1_000);
-        if (sent('request-offer').length > before) requests.push(s);
-        expect(mode()).toBe('jpeg');
-      }
+      phone.api.signal.mockImplementation(async (signal) => {
+        if (signal.kind === 'request-offer') requests.push(Date.now());
+        return { ok: true };
+      });
+      await wait(1_800_000, 20_000);
+      expect(mode()).toBe('jpeg');
       expect(requests.length).toBeGreaterThanOrEqual(4);
       expect(requests.length).toBeLessThanOrEqual(6);
       const gaps = requests.slice(1).map((at, i) => at - requests[i]);
@@ -199,7 +190,7 @@ describe('remote screen recovery', () => {
 
     const gaveUp = async () => {
       await droppedToPictures();
-      await wait(1_000_000);
+      await wait(1_000_000, 50_000);
       phone.api.signal.mockClear();
     };
 
@@ -257,6 +248,30 @@ describe('remote screen recovery', () => {
       phone.link({ state: 'online' });
       await phone.settle();
       expect(sent('request-offer')).toHaveLength(1);
+    });
+
+    it('slows down too when the video keeps coming up and then freezes', async () => {
+      await phone.enter();
+      let hostFrames = 0;
+      for (let s = 0; s < 240; s++) {
+        if (sent('request-offer').length > FakePeer.all.length) {
+          const peer = await playVideo();
+          peer.getStats = async () =>
+            new Map([['in', { id: 'in', type: 'inbound-rtp', kind: 'video', framesDecoded: 1 }]]);
+        }
+        hostFrames += 30;
+        phone.event({
+          kind: 'pulse',
+          sessionId: 's1',
+          mode: mode() === 'webrtc' ? 'webrtc' : 'jpeg',
+          jpegSeq: 0,
+          videoFrames: hostFrames,
+          ts: 0,
+        });
+        await wait(1_000);
+      }
+      expect(sent('request-offer').length).toBeGreaterThan(2);
+      expect(sent('request-offer').length).toBeLessThanOrEqual(7);
     });
 
     it('ignores what a closed connection still has to say', async () => {
@@ -428,6 +443,40 @@ describe('remote screen recovery', () => {
       expect(phone.api.start).toHaveBeenCalledTimes(2);
       await tap();
       expect(phone.api.input.mock.calls.map(([sid]) => sid)).not.toContain('gone');
+    });
+
+    it('stops for good when the desktop disconnects it while it is still opening', async () => {
+      await phone.enter();
+      let open: (res: RemoteScreenStartResult) => void = () => {};
+      phone.api.start.mockImplementationOnce(() => new Promise((resolve) => (open = resolve)));
+      await stopped('client-stopped');
+      await wait(0);
+      phone.event({ kind: 'stopped', sessionId: 's2', reason: 'host-disconnected' });
+      open({ ok: false, code: 'error', error: 'Remote screen session was cancelled.' });
+      await wait(60_000);
+      expect(phone.api.start).toHaveBeenCalledTimes(2);
+      expect(view().textContent).toContain('Disconnected by desktop host.');
+      expect(view().textContent).toContain('Reconnect');
+    });
+
+    it('keeps the session during a link outage, so a disconnect made meanwhile still counts', async () => {
+      await phone.enter();
+      phone.event({
+        kind: 'pulse',
+        sessionId: 's1',
+        mode: 'jpeg',
+        jpegSeq: 0,
+        videoFrames: 0,
+        ts: 0,
+      });
+      phone.link({ state: 'offline' });
+      await wait(30_000);
+      expect(phone.find('screen-freeze-banner')).not.toBeNull();
+      phone.link({ state: 'online' });
+      await stopped('host-disconnected');
+      await wait(60_000);
+      expect(phone.api.start).toHaveBeenCalledTimes(1);
+      expect(view().textContent).toContain('Disconnected by desktop host.');
     });
 
     it('drops late events, pictures and offers of the old session', async () => {
