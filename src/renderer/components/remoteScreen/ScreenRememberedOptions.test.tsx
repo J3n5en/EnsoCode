@@ -224,7 +224,9 @@ describe('remembered remote screen options', () => {
   it('offers 90 and asks for it again after leaving and coming back', async () => {
     await phone.enter();
     await pickFps(90);
-    expect(JSON.parse(localStorage.getItem('enso-remote-screen-quality:mac-a') ?? '')).toMatchObject({
+    expect(
+      JSON.parse(localStorage.getItem('enso-remote-screen-quality:mac-a') ?? '')
+    ).toMatchObject({
       fps: 90,
     });
     await phone.enter();
