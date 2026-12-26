@@ -20,6 +20,7 @@ import {
   type RemoteScreenLockInputCommand,
   type RemoteScreenLockInputErrorCode,
   type RemoteScreenLockInputResult,
+  type RemoteScreenLockSetup,
   type RemoteScreenRestoreResult,
   type RemoteScreenResumeFailure,
   type RemoteScreenSignalToHost,
@@ -122,6 +123,8 @@ export interface RemoteScreenControllerDeps {
   isLockViewEnabled?: () => boolean;
   /** 不提供（Mac、Windows 以外）时锁屏只发 #1063 的提示 */
   createLockPreview?: () => LockPreviewSource;
+  /** 开关没开时让手机提示怎么打开；电脑的设置里没有这个开关就返回 undefined */
+  lockViewSetup?: () => RemoteScreenLockSetup | undefined;
   /** 本机开关：允许在手机上逐键输入锁屏密码 */
   isLockInputEnabled?: () => boolean;
   /**
@@ -488,7 +491,7 @@ export class RemoteScreenController {
       mode: 'jpeg',
     });
     if (this.isCapturePaused(session)) {
-      sink.sendEvent({ kind: 'screen-lock', sessionId, locked: true });
+      this.emitLocked(session);
       this.startLockPreview(session);
       // 开流途中就解锁了，那次解锁通知没有会话可恢复
       if (session.capture.kind === 'locked' && !this.screenLocked) this.resumeCapture(session);
@@ -547,9 +550,21 @@ export class RemoteScreenController {
     session.video?.stopped('screen-locked');
     this.driver?.stop();
     session.mode = 'jpeg';
-    session.sink.sendEvent({ kind: 'screen-lock', sessionId: session.sessionId, locked: true });
+    this.emitLocked(session);
     console.log('[remote-screen] paused: screen locked');
     this.startLockPreview(session);
+  }
+
+  private emitLocked(session: ActiveSession, needsReinstall = false): void {
+    const turnOn = this.deps.lockViewSetup?.();
+    const viewOn = this.deps.isLockViewEnabled?.() === true;
+    const setup = viewOn ? needsReinstall && turnOn && 'reinstall' : turnOn;
+    session.sink.sendEvent({
+      kind: 'screen-lock',
+      sessionId: session.sessionId,
+      locked: true,
+      ...(setup ? { setup } : {}),
+    });
   }
 
   private startLockPreview(session: ActiveSession): void {
@@ -604,9 +619,10 @@ export class RemoteScreenController {
               ts: frame.ts,
             });
           },
-          onUnavailable: () => {
+          onUnavailable: (needsReinstall) => {
             if (this.active !== session || session.lockPreview !== preview) return;
             this.stopLockPreview(session, true);
+            if (needsReinstall && this.deps.lockViewSetup?.()) this.emitLocked(session, true);
             console.log('[remote-screen] lock picture unavailable');
           },
         }
@@ -634,11 +650,10 @@ export class RemoteScreenController {
   onLockViewEnabledChanged(enabled: boolean): void {
     const session = this.active;
     if (!session) return;
-    if (!enabled) {
-      this.stopLockPreview(session, true);
-      return;
-    }
-    if (session.capture.kind === 'locked' && this.screenLocked) this.startLockPreview(session);
+    if (!enabled) this.stopLockPreview(session, true);
+    if (session.capture.kind !== 'locked' || !this.screenLocked) return;
+    this.emitLocked(session);
+    if (enabled) this.startLockPreview(session);
   }
 
   onLockInputEnabledChanged(): void {

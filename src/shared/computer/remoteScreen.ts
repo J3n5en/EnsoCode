@@ -368,6 +368,12 @@ export type RemoteScreenStopReason =
 
 export type RemoteScreenResumeFailure = 'permission-denied' | 'source-not-found' | 'error';
 
+/**
+ * 锁屏时手机看不到画面，而用户去电脑的设置里能解决：
+ * turn-on 是开关没开，turn-on-approve 是没开且打开时要在电脑上授权，reinstall 是要重装锁屏组件。
+ */
+export type RemoteScreenLockSetup = 'turn-on' | 'turn-on-approve' | 'reinstall';
+
 export type RemoteScreenEvent =
   | {
       kind: 'started';
@@ -395,6 +401,8 @@ export type RemoteScreenEvent =
       kind: 'screen-lock';
       sessionId: string;
       locked: boolean;
+      /** 没有就只显示锁屏提示；锁屏期间情况变了会再发一次 */
+      setup?: RemoteScreenLockSetup;
     }
   | {
       /** 锁屏期间的 JPEG 预览；active=false 后手机回到锁屏提示，锁屏帧走现有 frame 通道 */

@@ -20,8 +20,13 @@ function getSetup(): LockServiceSetup | null {
   return setup;
 }
 
+/** 这个安装包带不带锁屏组件 */
+export function hasLockService(): boolean {
+  return getSetup() !== null;
+}
+
 export async function lockServiceStatus(): Promise<LockServiceStatus> {
-  if (!lockServiceClient || !getSetup()) return 'unsupported';
+  if (!lockServiceClient || !hasLockService()) return 'unsupported';
   return lockServiceClient.state();
 }
 

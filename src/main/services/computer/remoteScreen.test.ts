@@ -2647,7 +2647,7 @@ describe('lock screen picture while the computer is locked', () => {
             height: number;
             ts: number;
           }) => void;
-          onUnavailable: () => void;
+          onUnavailable: (needsReinstall?: boolean) => void;
         }
       | undefined;
     let seq = 0;
@@ -2666,8 +2666,8 @@ describe('lock screen picture while the computer is locked', () => {
         seq += 1;
         handlers?.onFrame({ seq, data, width, height, ts: 1 });
       },
-      fail() {
-        handlers?.onUnavailable();
+      fail(needsReinstall?: boolean) {
+        handlers?.onUnavailable(needsReinstall);
       },
       started: () => handlers !== undefined,
     };
@@ -2790,6 +2790,76 @@ describe('lock screen picture while the computer is locked', () => {
     expect(unsupported.previewFrames()).toEqual([]);
     expect(unsupported.previewEvents()).toEqual([]);
     expect(unsupported.lockEvents().at(-1)).toMatchObject({ locked: true });
+  });
+
+  describe('tells the phone what to set up on the computer', () => {
+    const windows = { lockViewSetup: () => 'turn-on-approve' as const };
+
+    it.each(['turn-on', 'turn-on-approve'] as const)(
+      'switch off: %s, whether the phone was there before the lock or comes later',
+      async (setup) => {
+        for (const lockedFirst of [false, true]) {
+          const h = await lockedConnection({
+            lockView: false,
+            overrides: { lockViewSetup: () => setup },
+          });
+          if (lockedFirst) h.lock(true);
+          const sessionId = await h.start();
+          if (!lockedFirst) h.lock(true);
+          expect(h.lockEvents()).toEqual([{ kind: 'screen-lock', sessionId, locked: true, setup }]);
+          h.lock(false);
+          await later(0);
+          expect(h.lockEvents().at(-1)).toEqual({ kind: 'screen-lock', sessionId, locked: false });
+        }
+      }
+    );
+
+    it('says to reinstall only when the component needs it, not when a picture just fails', async () => {
+      const h = await lockedConnection({ overrides: windows });
+      const sessionId = await h.start();
+      h.lock(true);
+      expect(h.lockEvents()).toEqual([{ kind: 'screen-lock', sessionId, locked: true }]);
+      h.preview.fail(true);
+      expect(h.lockEvents().at(-1)).toEqual({
+        kind: 'screen-lock',
+        sessionId,
+        locked: true,
+        setup: 'reinstall',
+      });
+
+      const flaky = await lockedConnection({ overrides: windows });
+      await flaky.start();
+      flaky.lock(true);
+      flaky.preview.fail();
+      expect(flaky.lockEvents()).toHaveLength(1);
+      expect(flaky.lockEvents()[0]).not.toHaveProperty('setup');
+    });
+
+    it('says nothing on computers that cannot show the lock screen', async () => {
+      const linux = await lockedConnection({ lockView: false, withPreview: false });
+      await linux.start();
+      linux.lock(true);
+      // 没带组件的 Windows 版：设置里没有开关，也没有「重新安装」
+      const bare = await lockedConnection({ overrides: { lockViewSetup: () => undefined } });
+      await bare.start();
+      bare.lock(true);
+      bare.preview.fail(true);
+      for (const h of [linux, bare]) {
+        expect(h.lockEvents()).toHaveLength(1);
+        expect(h.lockEvents()[0]).not.toHaveProperty('setup');
+      }
+    });
+
+    it('follows the switch while the computer stays locked', async () => {
+      const h = await lockedConnection({ overrides: windows });
+      await h.start();
+      h.lock(true);
+      h.preview.frame('LOCKFRAME-1');
+      h.setLockView(false);
+      expect(h.lockEvents().at(-1)).toMatchObject({ locked: true, setup: 'turn-on-approve' });
+      h.setLockView(true);
+      expect(h.lockEvents().at(-1)).not.toHaveProperty('setup');
+    });
   });
 
   it('starts the lock picture for a phone that connects while the computer is already locked', async () => {

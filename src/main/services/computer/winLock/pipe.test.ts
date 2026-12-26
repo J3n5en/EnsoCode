@@ -99,6 +99,16 @@ describe('核实管道对端', () => {
       })
     );
     expect(await client.state()).toBe(state);
+    const onUnavailable = vi.fn();
+    client.createPreview().start(
+      { sessionId: 's', maxWidth: 1920, maxHeight: 1200, quality: 80 },
+      {
+        onFrame: vi.fn(),
+        onUnavailable,
+      }
+    );
+    // 别的程序暂时连着不是组件坏了
+    await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledWith(code !== 'EBUSY'));
   });
 
   it('closes when the service goes away', async () => {

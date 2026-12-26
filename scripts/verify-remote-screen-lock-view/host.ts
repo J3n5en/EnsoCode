@@ -186,11 +186,11 @@ function makeFakePreview(picture: { data: string; width: number; height: number 
     source,
     starts,
     stops: () => stops,
-    failNow() {
+    failNow(needsReinstall?: boolean) {
       running = false;
       if (timer) clearInterval(timer);
       timer = undefined;
-      handlers?.onUnavailable();
+      handlers?.onUnavailable(needsReinstall);
       handlers = undefined;
     },
   };
@@ -208,7 +208,10 @@ async function screenshot(win: BrowserWindow, name: string, group = 'mac-lock-vi
   if (!SHOTS) return;
   await sleep(300);
   const image = await win.webContents.capturePage();
-  writeFileSync(`/tmp/remote-screen-${group}-${name}.png`, image.toPNG());
+  writeFileSync(
+    `/tmp/remote-${group === 'lock-hint' ? '' : 'screen-'}${group}-${name}.png`,
+    image.toPNG()
+  );
 }
 
 async function main() {
@@ -241,6 +244,7 @@ async function main() {
   const backend = new Backend();
   let awake = false;
   let lockViewEnabled = true;
+  let lockInputEnabled = true;
   const preview = makeFakePreview(picture);
   const controller = new RemoteScreenController({
     isEnabled: () => true,
@@ -252,7 +256,8 @@ async function main() {
     resolveMediaSourceId: async () => 'fake-desktop',
     createCaptureDriver: createElectronCaptureDriver,
     isLockViewEnabled: () => lockViewEnabled,
-    isLockInputEnabled: () => true,
+    isLockInputEnabled: () => lockInputEnabled,
+    lockViewSetup: () => 'turn-on-approve',
     lockInputLedgerPath: () => `${env.VERIFY_USER_DATA}/lock-input.json`,
     createLockPreview: () => preview.source,
     banner: { show: async () => {}, hide() {}, dispose() {}, setIgnoreMouseEvents() {} },
@@ -563,6 +568,46 @@ async function main() {
       frameSrc: offState.frameSrc,
     }
   );
+  check(
+    '开关关闭时提示去电脑设置里打开',
+    offHint.hint?.includes('锁屏时查看画面') === true,
+    offHint
+  );
+
+  // 6. 提示放不放得下：竖屏和横屏都不能溢出，也不能盖住工具条
+  const fits = () =>
+    run<boolean>(`(() => {
+      const box = (name) => document.querySelector('[data-enso="' + name + '"]')?.getBoundingClientRect();
+      const hint = box('screen-locked-hint');
+      const stage = document.querySelector('[data-enso="screen-locked-hint"]').parentElement.getBoundingClientRect();
+      return hint.top >= stage.top && hint.bottom <= stage.bottom && hint.left >= 0 && hint.right <= innerWidth;
+    })()`);
+  phone.setContentSize(390, 844);
+  await sleep(500);
+  check('竖屏放得下', await fits());
+  await screenshot(phone, 'turn-on', 'lock-hint');
+  phone.setContentSize(844, 390);
+  await sleep(500);
+  check('横屏放得下', await fits());
+  await screenshot(phone, 'landscape', 'lock-hint');
+  phone.setContentSize(390, 844);
+  lockViewEnabled = true;
+  controller.onLockViewEnabledChanged(true);
+  await until(showsLockPicture, 5_000);
+  check('打开后换成锁屏画面', showsLockPicture(await state()));
+  lockInputEnabled = false;
+  controller.onLockInputEnabledChanged();
+  await sleep(300);
+  check(
+    '只开查看时提示怎么打开输入',
+    await run<boolean>(`!!document.querySelector('[data-enso="screen-lock-input-off"]')`)
+  );
+  await screenshot(phone, 'input-off', 'lock-hint');
+  preview.failNow(true);
+  const reinstall = await until((s) => s.hint?.includes('重新安装') === true, 2_000);
+  check('组件坏了时提示重新安装', reinstall.hint?.includes('重新安装') === true, reinstall.hint);
+  await screenshot(phone, 'reinstall', 'lock-hint');
+
   await openDesk();
   unlock();
   check('关闭开关后解锁仍自动恢复', await plays(), await state());

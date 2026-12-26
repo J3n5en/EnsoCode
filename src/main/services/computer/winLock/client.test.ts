@@ -121,6 +121,7 @@ describe('锁屏服务客户端', () => {
     const onUnavailable = vi.fn();
     client.createPreview().start(START, { onFrame: vi.fn(), onUnavailable });
     await vi.waitFor(() => expect(onUnavailable).toHaveBeenCalledTimes(1));
+    expect(onUnavailable).toHaveBeenCalledWith(true);
     expect(service.got.some((m) => m.startsWith('02'))).toBe(false);
     expect(await client.press(A, () => true)).toEqual({ sent: false });
     expect(service.got.some((m) => m.startsWith('04'))).toBe(false);
@@ -167,6 +168,7 @@ describe('锁屏服务客户端', () => {
     const { handlers } = await showing();
     service.send('020000008400');
     await vi.waitFor(() => expect(handlers.onUnavailable).toHaveBeenCalledTimes(1));
+    expect(handlers.onUnavailable).toHaveBeenCalledWith(false);
     expect(await client.state()).toBe('ready');
     await showing();
   });

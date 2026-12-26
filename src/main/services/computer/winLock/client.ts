@@ -43,6 +43,11 @@ const STATE_OF_ERROR: Readonly<Record<PipeErrorCode, LockServiceState>> = {
   EUNTRUSTED: 'untrusted',
 };
 
+/** 连不上或版本不合才要重装。busy 是别的程序暂时连着，不是组件坏了 */
+function needsReinstall(state: LockServiceState | undefined): boolean {
+  return state !== undefined && state !== 'ready' && state !== 'busy';
+}
+
 /** 到锁屏服务的唯一一条连接。服务同时只接一个，所以开关打开期间一直占着它 */
 export class LockServiceClient {
   private connection: Connection | null = null;
@@ -72,10 +77,10 @@ export class LockServiceClient {
     const socket = this.open();
     const reader = new LockServiceReader();
     const state = new Promise<LockServiceState>((resolve) => {
-      let settled = false;
+      let outcome: LockServiceState | undefined;
       const settle = (found: LockServiceState) => {
-        if (settled) return;
-        settled = true;
+        if (outcome) return;
+        outcome = found;
         clearTimeout(timer);
         resolve(found);
         if (found !== 'ready') socket.destroy();
@@ -101,7 +106,7 @@ export class LockServiceClient {
       );
       socket.on('close', () => {
         settle('missing');
-        if (this.connection === connection) this.disconnected();
+        if (this.connection === connection) this.disconnected(outcome);
       });
       // 流会先核实对端，核实过了才真的写出去
       socket.write(encodeHello());
@@ -110,10 +115,10 @@ export class LockServiceClient {
     return connection;
   }
 
-  private disconnected(): void {
+  private disconnected(outcome: LockServiceState | undefined): void {
     this.connection = null;
     for (const done of [...this.keys.values()]) done({ sent: false });
-    this.previewLost();
+    this.previewLost(needsReinstall(outcome));
     clearTimeout(this.retry);
     if (!this.wanted) return;
     this.retry = setTimeout(() => void this.state(), RECONNECT_MS);
@@ -159,11 +164,11 @@ export class LockServiceClient {
     this.watchdog.unref?.();
   }
 
-  private previewLost(): void {
+  private previewLost(reinstall = false): void {
     clearTimeout(this.watchdog);
     const { preview } = this;
     this.preview = null;
-    preview?.handlers.onUnavailable();
+    preview?.handlers.onUnavailable(reinstall);
   }
 
   createPreview(): LockPreviewSource {
@@ -177,7 +182,7 @@ export class LockServiceClient {
           if (this.preview !== current) return;
           if (state !== 'ready') {
             console.log(`[remote-screen] lock screen service: ${state}`);
-            this.previewLost();
+            this.previewLost(needsReinstall(state));
             return;
           }
           this.connection?.socket.write(encodeStart(opts));
