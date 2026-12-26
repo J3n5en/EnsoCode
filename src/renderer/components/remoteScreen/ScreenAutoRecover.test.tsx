@@ -526,7 +526,7 @@ describe('remote screen recovery', () => {
       open({ ok: false, code: 'error', error: 'Remote screen session was cancelled.' });
       await wait(60_000);
       expect(phone.api.start).toHaveBeenCalledTimes(2);
-      expect(view().textContent).toContain('Disconnected by desktop host.');
+      expect(view().textContent).toContain('Disconnected by the remote computer.');
       expect(view().textContent).toContain('Reconnect');
     });
 
@@ -547,7 +547,7 @@ describe('remote screen recovery', () => {
       await stopped('host-disconnected');
       await wait(60_000);
       expect(phone.api.start).toHaveBeenCalledTimes(1);
-      expect(view().textContent).toContain('Disconnected by desktop host.');
+      expect(view().textContent).toContain('Disconnected by the remote computer.');
     });
 
     it('drops late events, pictures and offers of the old session', async () => {

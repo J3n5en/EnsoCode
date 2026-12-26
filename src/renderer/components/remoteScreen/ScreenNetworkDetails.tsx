@@ -140,7 +140,7 @@ export function ScreenNetworkDetails({
           </Row>
           <p className="pb-1 text-[10px] leading-snug text-white/50">
             {t(
-              'From the first data received to decoded on this device. Leaves out capture and encoding on the computer, and the network.'
+              'From the first data received to decoded on the local device. Leaves out capture and encoding on the remote computer, and the network.'
             )}
           </p>
           <Row name="fps" label={t('Frame rate')}>
@@ -168,20 +168,20 @@ export function ScreenNetworkDetails({
           <Row name="channel" label={t('Channel')}>
             {path ? [direct?.protocol, t(PATH_LABELS[path.kind])].filter(Boolean).join(' ') : NONE}
           </Row>
-          <Row name="computer-ip" label={t('Computer IP')}>
+          <Row name="computer-ip" label={t('Remote IP')}>
             {ipText(direct?.desktopIp)}
           </Row>
-          <Row name="phone-ip" label={t('Phone IP')}>
+          <Row name="phone-ip" label={t('Local IP')}>
             {ipText(direct?.phoneIp)}
           </Row>
-          <Row name="computer-version" label={t('Computer version')}>
+          <Row name="computer-version" label={t('Remote version')}>
             {APP_VERSION ?? NONE}
           </Row>
           {/* 手机壳没有把自己的版本交给界面 */}
-          <Row name="phone-version" label={t('Phone version')}>
+          <Row name="phone-version" label={t('Local version')}>
             {NONE}
           </Row>
-          <Row name="phone-system" label={t('Phone system')}>
+          <Row name="phone-system" label={t('Local system')}>
             {phoneSystem(navigator.userAgent, navigator.maxTouchPoints) ?? NONE}
           </Row>
         </dl>

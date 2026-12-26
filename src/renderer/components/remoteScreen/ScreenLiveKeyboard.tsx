@@ -461,7 +461,7 @@ export function ScreenLiveKeyboard({
     ? t('Lock screen password goes straight to the computer')
     : composingText ||
       (focused
-        ? t('Live typing active — keystrokes go straight to desktop')
+        ? t('Live typing active — keystrokes go straight to the remote computer')
         : t('Tap here to open keyboard for live typing'));
   const showHint = !compact || !focused || composingText !== '';
 
