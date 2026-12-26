@@ -2,6 +2,8 @@ const MOVE_INTERVAL_MS = 16;
 const SLOW_MOVE_INTERVAL_MS = 45;
 /** 这么多条移动还没回音，说明链路或电脑跟不上，放慢发送免得越堆越多 */
 const MAX_UNANSWERED_MOVES = 8;
+/** 再多就先停发，有回音了才发当时最新的位置；链路堵住时不会越积越多 */
+const STALLED_MOVES = 24;
 
 export interface CursorPoint {
   fx: number;
@@ -38,20 +40,26 @@ export function createScreenMoveSender(
     sentAt = performance.now();
     const id = Symbol();
     unanswered.add(id);
-    const answered = () => unanswered.delete(id);
+    const answered = () => {
+      if (unanswered.delete(id)) schedule();
+    };
     send(point).then(answered, answered);
+  };
+
+  const schedule = () => {
+    if (!pending || timer || unanswered.size >= STALLED_MOVES) return;
+    const interval =
+      unanswered.size < MAX_UNANSWERED_MOVES ? MOVE_INTERVAL_MS : SLOW_MOVE_INTERVAL_MS;
+    const wait = sentAt + interval - performance.now();
+    // 手指事件与屏幕刷新同步，间隔会有不到 1 毫秒的抖动；差这一点不值得再等一轮
+    if (wait <= 1) flush();
+    else timer = setTimeout(flush, wait);
   };
 
   return {
     push(point) {
       pending = point;
-      if (timer) return;
-      const interval =
-        unanswered.size < MAX_UNANSWERED_MOVES ? MOVE_INTERVAL_MS : SLOW_MOVE_INTERVAL_MS;
-      const wait = sentAt + interval - performance.now();
-      // 手指事件与屏幕刷新同步，间隔会有不到 1 毫秒的抖动；差这一点不值得再等一轮
-      if (wait <= 1) flush();
-      else timer = setTimeout(flush, wait);
+      schedule();
     },
     flush,
     cancel() {

@@ -254,6 +254,14 @@ export class WindowsDesktopBackend implements DesktopBackend {
     await native.drag(points);
   }
 
+  async dragStep(step: 'press' | 'move' | 'release', screenX: number, screenY: number) {
+    const native =
+      step === 'release'
+        ? await this.requireNative()
+        : await this.inputNative([{ x: screenX, y: screenY }]);
+    native.dragStep(step, screenX, screenY);
+  }
+
   async scroll(
     _target: string,
     screenX: number,

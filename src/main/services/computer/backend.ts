@@ -84,6 +84,8 @@ export interface DesktopBackend {
     points: Array<{ x: number; y: number }>,
     opts?: PointerOptions
   ): Promise<void>;
+  /** 真人按住左键拖动的一步，走真实鼠标。`release` 不检查落点，也不因权限抛错：什么时候都要能松开 */
+  dragStep(step: 'press' | 'move' | 'release', screenX: number, screenY: number): Promise<void>;
   scroll(
     target: string,
     screenX: number,
