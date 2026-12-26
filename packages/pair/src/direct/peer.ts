@@ -13,6 +13,8 @@ export type DirectChannelKind = 'ctrl' | 'bulk';
 export const DIRECT_BULK_THRESHOLD_BYTES = 16_384;
 
 export interface DirectPeer {
+  /** 只用一个 STUN 的实现写明用了哪个，供日志；同时问全部的（浏览器）不填 */
+  readonly stun?: string;
   /** guest：内部创建 ordered DataChannel，返回 offer SDP */
   createOffer(): Promise<string>;
   /** host：接受 offer，等待 ondatachannel，返回 answer SDP */

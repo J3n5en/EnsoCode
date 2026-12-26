@@ -28,14 +28,27 @@ describe('NAT 映射类型推断（同一本地端口经不同 STUN 的 srflx �
     expect(classifyNatMapping([srflxA, srflxOtherBase])).toBe('cone');
   });
 
+  it('同一台 STUN 给出一个 IPv4 和一个 IPv6 映射，不算对称', () => {
+    const mapped = (address: string) =>
+      `candidate:7 1 UDP 1686 ${address} 61000 typ srflx raddr 0.0.0.0 rport 0`;
+    expect(classifyNatMapping([mapped('203.0.113.9'), mapped('2001:db8::9')])).toBe('cone');
+  });
+
   it('容忍 a= 前缀与非法行', () => {
     expect(classifyNatMapping([`a=${srflxA}`, 'garbage', `a=${srflxOtherPort}`])).toBe('symmetric');
   });
 });
 
 describe('候选摘要文案', () => {
-  it('统计类型、地址族与 NAT 类型', () => {
-    expect(describeCandidates([host4, host6, srflxA])).toBe('host×2 srflx×1 v6 nat=cone');
+  it('host 与 srflx 各按地址族计数：有 IPv4 公网地址不等于有 IPv6', () => {
+    expect(describeCandidates([host4, host6, srflxA])).toBe(
+      'host v4×1 v6×1 srflx v4×1 v6×0 nat=cone'
+    );
+  });
+
+  it('浏览器隐藏的本机地址单独计数', () => {
+    const mdns = 'candidate:9 1 UDP 2122 0f8a-1.local 51234 typ host';
+    expect(describeCandidates([mdns])).toBe('host v4×0 v6×0 mdns×1 srflx v4×0 v6×0 nat=none');
   });
 
   it('无候选', () => {

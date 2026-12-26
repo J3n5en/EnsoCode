@@ -162,6 +162,56 @@ const SRFLX_B = 'candidate:5 1 UDP 1686 203.0.113.9 61777 typ srflx raddr 192.16
 const HOST_6 = 'candidate:2 1 UDP 2122 2409:8a00:1:2::10 51234 typ host';
 
 describe('DirectLink 诊断', () => {
+  beforeEach(() => vi.setSystemTime(new Date('2026-01-01T00:00:00Z')));
+
+  /** 每行诊断的前几个字段：结果、代次、结束原因、触发原因、耗时 */
+  const summary = (lines: string[]) =>
+    lines.map((line) => line.replace(/ start=\S+/, '').replace(/ local\[.*/, ''));
+
+  it('电脑端每次协商恰好留一行：超时、被手机关闭、被新请求顶替、打通、换网', async () => {
+    const h = harness('host');
+    const offer = (gen: number, sdp: string) =>
+      h.link.handleSignal({ type: 'direct-offer', gen, sdp });
+    offer(1, 'a');
+    await vi.advanceTimersByTimeAsync(400);
+    offer(1, 'b');
+    offer(1, 'b');
+    await vi.advanceTimersByTimeAsync(DIRECT_NEGOTIATE_TIMEOUT_MS);
+    offer(2, 'c');
+    await vi.advanceTimersByTimeAsync(14_990);
+    h.link.handleSignal({ type: 'direct-close', gen: 2 });
+    h.link.handleSignal({ type: 'direct-close', gen: 2 });
+    offer(3, 'd');
+    await vi.advanceTimersByTimeAsync(120);
+    h.peers[3].fire.open();
+    h.peers[3].fire.close();
+    offer(4, 'e');
+    await vi.advanceTimersByTimeAsync(50);
+    h.link.networkChange();
+    expect(summary(h.diagnostics)).toEqual([
+      'direct aborted gen=1 end=superseded trigger=page-open took=400ms',
+      'direct failed gen=1 end=negotiate-timeout trigger=page-open took=15000ms',
+      'direct aborted gen=2 end=remote-close trigger=after:negotiate-timeout took=14990ms',
+      'direct open gen=3 trigger=after:remote-close took=120ms',
+      'direct aborted gen=4 end=network-change trigger=after:dc-close took=50ms',
+    ]);
+  });
+
+  it('写明用了哪个 STUN；不管收到多少候选，一行长度有界，也不含地址和端口', async () => {
+    const h = harness('host');
+    h.onPeer((p) => Object.assign(p.peer, { stun: 'stun.example.com' }));
+    h.link.handleSignal({ type: 'direct-offer', gen: 1, sdp: 'a' });
+    for (let i = 0; i < 500; i++) {
+      h.link.handleSignal({ type: 'direct-ice', gen: 1, candidate: SRFLX_A, sdpMid: '0' });
+      h.peers[0].fire.ice({ candidate: HOST_6, sdpMid: '0' });
+    }
+    await vi.advanceTimersByTimeAsync(DIRECT_NEGOTIATE_TIMEOUT_MS);
+    expect(h.diagnostics).toHaveLength(1);
+    expect(h.diagnostics[0]).toContain(' stun=stun.example.com ');
+    expect(h.diagnostics[0].length).toBeLessThan(400);
+    expect(h.diagnostics[0]).not.toMatch(/203\.0|192\.168|2409|61000|51234/);
+  });
+
   it('直连建立：汇报本代双方候选摘要', async () => {
     const h = harness('guest');
     h.link.peerOnline(true);
@@ -172,7 +222,7 @@ describe('DirectLink 诊断', () => {
     h.link.handleSignal({ type: 'direct-ice', gen: 1, candidate: HOST_6, sdpMid: '0' });
     h.peers[0].fire.open();
     expect(h.diagnostics).toEqual([
-      'direct open gen=1 local[srflx×2 nat=symmetric] remote[host×1 v6 nat=none]',
+      'direct open gen=1 trigger=peer-capable start=2026-01-01T00:00:00.000Z took=0ms local[host v4×0 v6×0 srflx v4×2 v6×0 nat=symmetric] remote[host v4×0 v6×1 srflx v4×0 v6×0 nat=none]',
     ]);
   });
 
@@ -186,7 +236,7 @@ describe('DirectLink 诊断', () => {
     h.peers[0].fire.open();
     await flush();
     expect(h.diagnostics).toEqual([
-      'direct open gen=1 local[none] remote[host×1 v6 nat=none]',
+      'direct open gen=1 trigger=peer-capable start=2026-01-01T00:00:00.000Z took=0ms local[none] remote[host v4×0 v6×1 srflx v4×0 v6×0 nat=none]',
       'direct path gen=1 local=host/v4 remote=host/v4 boost=hit',
     ]);
   });
@@ -198,7 +248,9 @@ describe('DirectLink 诊断', () => {
     await flush();
     h.peers[0].fire.ice({ candidate: SRFLX_A, sdpMid: '0' });
     await vi.advanceTimersByTimeAsync(DIRECT_NEGOTIATE_TIMEOUT_MS + 1);
-    expect(h.diagnostics).toEqual(['direct failed gen=1 local[srflx×1 nat=cone] remote[none]']);
+    expect(h.diagnostics).toEqual([
+      'direct failed gen=1 end=negotiate-timeout trigger=peer-capable start=2026-01-01T00:00:00.000Z took=15000ms local[host v4×0 v6×0 srflx v4×1 v6×0 nat=cone] remote[none]',
+    ]);
   });
 });
 
@@ -693,7 +745,12 @@ describe('DirectLink host', () => {
       `ice:${HOST_6}`,
     ]);
     h.peers[1].fire.open();
-    expect(h.diagnostics).toEqual(['direct open gen=1 local[none] remote[host×2 v6 nat=none]']);
+    expect(h.diagnostics).toEqual([
+      expect.stringContaining('direct aborted gen=1 end=superseded'),
+      expect.stringMatching(
+        /^direct open gen=1 .* remote\[host v4×0 v6×2 srflx v4×0 v6×0 nat=none\]$/
+      ),
+    ]);
   });
 
   it('更新的 offer 顶掉旧代；direct-close 释放', async () => {
