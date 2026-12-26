@@ -19,6 +19,7 @@ const { addToast } = vi.hoisted(() => ({ addToast: vi.fn() }));
 vi.mock('@/components/ui/toast', () => ({ addToast }));
 
 import { ScreenLiveView } from './ScreenLiveView';
+import { skipTouchGuides } from './screenLive.testUtils';
 
 const SOURCES: RemoteScreenSourceList = {
   enabled: true,
@@ -65,6 +66,7 @@ describe('collapsible remote screen toolbars', () => {
   beforeEach(async () => {
     vi.useFakeTimers();
     localStorage.clear();
+    skipTouchGuides();
     addToast.mockClear();
     inputs = [];
     onClose = vi.fn();

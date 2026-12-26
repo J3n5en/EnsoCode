@@ -13,7 +13,7 @@ vi.mock('@/i18n', () => ({
 }));
 vi.mock('@/components/ui/toast', () => ({ addToast: vi.fn() }));
 
-import { createScreenHarness, openComputer } from './screenLive.testUtils';
+import { createScreenHarness, openComputer, skipTouchGuides } from './screenLive.testUtils';
 
 class FakePeer {
   static all: FakePeer[] = [];
@@ -54,6 +54,7 @@ describe('remote screen recovery', () => {
     hidden = false;
     FakePeer.all = [];
     localStorage.clear();
+    skipTouchGuides();
     openComputer('mac-a');
     phone = createScreenHarness();
   });
@@ -535,7 +536,7 @@ describe('remote screen recovery', () => {
         new DOMRect(0, 0, 1600, 900)
       );
       await phone.enter();
-      act(() => phone.get('screen-trackpad-toggle').click());
+      await phone.touchMode('trackpad');
     };
 
     it.each(['the app goes to the background', 'the session ends'])(

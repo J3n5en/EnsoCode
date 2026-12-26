@@ -23,6 +23,8 @@ localStorage.setItem(
   'enso-remote-screen-quality',
   JSON.stringify({ maxWidth: 3840, maxHeight: 2160, fps, quality: 82 })
 );
+localStorage.setItem('enso-remote-screen-trackpad', 'true');
+localStorage.setItem('enso-touch-guide-seen:trackpad', '1');
 const wall = (t = performance.now()) => performance.timeOrigin + t;
 
 let peer: RTCPeerConnection | null = null;
@@ -183,7 +185,6 @@ const bench = {
     link.peerOnline(true);
     await until(() => direct, 'direct link');
     await until(() => q('remote-screen-live')?.getAttribute('data-mode') === 'webrtc', 'video');
-    q<HTMLButtonElement>('screen-trackpad-toggle')?.click();
     await until(() => q('screen-virtual-cursor'), 'cursor');
     watchFrames(q<HTMLVideoElement>('screen-video-layer') as HTMLVideoElement);
     watchDot();

@@ -6,6 +6,8 @@ export type TouchGesturePhase = 'idle' | 'pending' | 'scrolling' | 'long-press-r
 
 export interface TouchGestureConfig {
   dragThresholdPx: number;
+  /** 长按出提示后，离出提示的位置多远才算开始拖选 */
+  holdDragThresholdPx: number;
   longPressMs: number;
   doubleTapMs: number;
   doubleTapMaxDistPx: number;
@@ -76,6 +78,8 @@ export interface TouchGesturePointerDownInput {
   fy: number;
   mode: TouchGestureActiveMode;
   now: number;
+  /** 只认滑动：轻点和长按都不算操作 */
+  scrollOnly?: boolean;
 }
 
 export interface TouchGesturePointerMoveInput {
@@ -133,6 +137,7 @@ const MIN_DRAG_POINTS = 2;
 
 export const DEFAULT_TOUCH_GESTURE_CONFIG: Readonly<TouchGestureConfig> = Object.freeze({
   dragThresholdPx: 10,
+  holdDragThresholdPx: 20,
   longPressMs: 450,
   doubleTapMs: 280,
   doubleTapMaxDistPx: 24,
@@ -158,6 +163,7 @@ type GestureState =
       startedAt: number;
       /** 这一下是用来按停惯性滚动的，松手不算点击 */
       stoppedInertia: boolean;
+      scrollOnly: boolean;
     }
   | {
       phase: 'scrolling';
@@ -252,6 +258,10 @@ export function normalizeTouchGestureConfig(
     dragThresholdPx: sanitizeNonNegative(
       overrides?.dragThresholdPx,
       DEFAULT_TOUCH_GESTURE_CONFIG.dragThresholdPx
+    ),
+    holdDragThresholdPx: sanitizeNonNegative(
+      overrides?.holdDragThresholdPx,
+      DEFAULT_TOUCH_GESTURE_CONFIG.holdDragThresholdPx
     ),
     longPressMs: sanitizeNonNegative(
       overrides?.longPressMs,
@@ -519,6 +529,7 @@ export function createTouchGestureController(
       startFy,
       startedAt: input.now,
       stoppedInertia: cancelInertia,
+      scrollOnly: input.scrollOnly === true,
     };
     return { cancelInertia, snapshot: getSnapshot() };
   }
@@ -527,7 +538,7 @@ export function createTouchGestureController(
     if (!Number.isFinite(pointerId) || !Number.isFinite(now)) {
       return { emitted: [], snapshot: getSnapshot() };
     }
-    if (state.phase !== 'pending' || state.pointerId !== pointerId) {
+    if (state.phase !== 'pending' || state.pointerId !== pointerId || state.scrollOnly) {
       return { emitted: [], snapshot: getSnapshot() };
     }
 
@@ -546,8 +557,8 @@ export function createTouchGestureController(
           phase: 'long-press-ready',
           pointerId: state.pointerId,
           mode: 'touch',
-          startX: state.startX,
-          startY: state.startY,
+          startX: state.lastX,
+          startY: state.lastY,
           lastX: state.lastX,
           lastY: state.lastY,
           startFx: state.startFx,
@@ -577,6 +588,8 @@ export function createTouchGestureController(
       case 'pending': {
         const dist = Math.hypot(input.x - state.startX, input.y - state.startY);
         if (dist < config.dragThresholdPx) {
+          state.lastX = input.x;
+          state.lastY = input.y;
           return { emitted: [], snapshot: getSnapshot() };
         }
         lastTap = null;
@@ -675,7 +688,7 @@ export function createTouchGestureController(
 
       case 'long-press-ready': {
         const dist = Math.hypot(input.x - state.startX, input.y - state.startY);
-        if (dist < config.dragThresholdPx) {
+        if (dist < config.holdDragThresholdPx) {
           return { emitted: [], snapshot: getSnapshot() };
         }
         state = {
@@ -726,7 +739,7 @@ export function createTouchGestureController(
 
     switch (prev.phase) {
       case 'pending': {
-        if (prev.stoppedInertia) {
+        if (prev.stoppedInertia || prev.scrollOnly) {
           return { emitted: [], snapshot: getSnapshot() };
         }
         const isDoubleTap =

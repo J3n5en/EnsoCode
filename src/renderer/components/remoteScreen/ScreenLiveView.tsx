@@ -36,6 +36,7 @@ import {
 import {
   createTouchGestureController,
   DEFAULT_TOUCH_GESTURE_CONFIG,
+  type RemoteScreenPointerMode,
   type TouchGestureEmit,
 } from '@shared/computer/screenTouchGesture';
 import { createScreenVideoRetry } from '@shared/computer/screenVideoRetry';
@@ -52,18 +53,15 @@ import {
   ArrowUp,
   ChevronDown,
   ChevronsUp,
-  Hand,
   Keyboard,
   Loader2,
   Lock,
   Maximize2,
   Minimize2,
   Monitor,
-  MousePointer2,
   PictureInPicture2,
   RefreshCw,
   Scan,
-  Touchpad,
   Wifi,
   X,
 } from 'lucide-react';
@@ -98,6 +96,7 @@ import { ScreenNetworkDetails } from './ScreenNetworkDetails';
 import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
+import { ScreenTouchGuide, TOUCH_MODES } from './ScreenTouchGuide';
 import { connectFailureText, inputFailureText, isLinkFailure } from './screenFailure';
 import { createInputRejectionNotice } from './screenInputNotice';
 import { type CursorPoint, createScreenMoveSender } from './screenMoveSender';
@@ -115,6 +114,7 @@ import {
   type ScreenPipState,
 } from './screenSystemPip';
 import { useStickyModifiers } from './stickyModifiers';
+import { isTouchGuideSeen, markTouchGuideSeen } from './touchGuideSeen';
 import { usePanelDismiss } from './usePanelDismiss';
 import { useRelayLimit } from './useRelayLimit';
 
@@ -125,7 +125,7 @@ export interface ScreenLiveViewProps {
   onClose: () => void;
 }
 
-type ScreenPanel = 'source' | 'network' | 'scale' | 'quality';
+type ScreenPanel = 'source' | 'network' | 'scale' | 'quality' | 'touch';
 
 type ConnectionPhase =
   | 'connecting'
@@ -155,6 +155,11 @@ interface TapFeedback {
   fy: number;
   kind: 'tap' | 'rightClick';
 }
+
+const PICTURE_CENTER: CursorPoint = { fx: 0.5, fy: 0.5 };
+/** 滚动条拖这么远才算滚，免得碰一下就动 */
+const SCROLL_STRIP_START_PX = 3;
+const SCROLL_STRIP_GAIN = 3;
 
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = [{ urls: 'stun:stun.l.google.com:19302' }];
 const LONG_PRESS_MS = 450;
@@ -230,7 +235,12 @@ function loadStoredScaleMode(): RemoteScreenScaleMode {
   return raw === 'fill' || raw === 'original' ? raw : 'fit';
 }
 
-function loadStoredTouchScrollMode(): boolean {
+function loadStoredPointerMode(): RemoteScreenPointerMode {
+  if (readScreenPref('trackpad') === 'true') return 'trackpad';
+  return prefersTouchScroll() ? 'touch' : 'pointer';
+}
+
+function prefersTouchScroll(): boolean {
   const raw = readScreenPref('touch-scroll');
   if (raw === 'true') return true;
   if (raw === 'false') return false;
@@ -288,10 +298,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [latestSeq, setLatestSeq] = useState<number>(0);
 
   // Interactive control states
-  const [trackpadMode, setTrackpadMode] = useState(() => readScreenPref('trackpad') === 'true');
-  const [touchScrollMode, setTouchScrollMode] = useState<boolean>(loadStoredTouchScrollMode);
-  const touchScrollModeRef = useRef<boolean>(touchScrollMode);
-  touchScrollModeRef.current = touchScrollMode;
+  const [pointerMode, setPointerMode] = useState(loadStoredPointerMode);
+  const trackpadMode = pointerMode === 'trackpad';
+  const touchScrollMode = pointerMode === 'touch';
   const [longPressDragReady, setLongPressDragReady] = useState(false);
   const [installedApps, setInstalledApps] = useState<RemoteScreenAppEntry[]>([]);
   const [fittedWindowId, setFittedWindowId] = useState<string | null>(null);
@@ -424,15 +433,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     cursorBefore: CursorPoint | null;
     holdTimer: ReturnType<typeof setTimeout> | null;
   } | null>(null);
+  /** 上次在画面里点过或滑过的位置；手指没落在画面上时从这里滚 */
+  const lastSpotRef = useRef<CursorPoint | null>(null);
   const lastTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
   const lastWheelSentRef = useRef(0);
   const touchGestureRef = useRef(createTouchGestureController());
   const inertiaRafRef = useRef<number | null>(null);
   const pendingScrollRef = useRef<{ fx: number; fy: number; dx: number; dy: number } | null>(null);
   const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const scrollDragRef = useRef<{ pointerId: number; lastY: number; lastSentAt: number } | null>(
-    null
-  );
+  const scrollDragRef = useRef<{ pointerId: number; lastY: number; started: boolean } | null>(null);
 
   const softKeyboardInset = useSoftKeyboardInset(!minimized && keyboardOpen);
   const safeArea = useScreenSafeArea(!minimized);
@@ -492,11 +501,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     writeScreenPref('keyboard', next);
   }, []);
 
-  const chooseTrackpadMode = (next: boolean) => {
-    setTrackpadMode(next);
-    writeScreenPref('trackpad', String(next));
-  };
-
   const closePanels = useCallback(() => setOpenPanel(null), []);
   const togglePanel = (panel: ScreenPanel) =>
     setOpenPanel((open) => (open === panel ? null : panel));
@@ -539,6 +543,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     async (command: RemoteScreenInputCommand): Promise<boolean> => {
       const sid = sessionIdRef.current;
       if (!sid || !api) return false;
+      if (command.kind === 'drag') lastSpotRef.current = { fx: command.toFx, fy: command.toFy };
+      else if ('fx' in command && command.kind !== 'move') {
+        lastSpotRef.current = { fx: command.fx, fy: command.fy };
+      }
       try {
         const res = await api.input(sid, command);
         if (sessionIdRef.current !== sid) return false;
@@ -1204,8 +1212,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   }, [linkGone, reconnectPlan]);
 
   useEffect(() => {
-    if (linkDown) leftCountRef.current += 1;
-  }, [linkDown]);
+    if (!linkDown) return;
+    leftCountRef.current += 1;
+    dropGestures();
+  }, [dropGestures, linkDown]);
 
   // 重新在线、中继与直连互换，都说明网络变过
   const linkPath = remoteLink?.state === 'online' ? remoteLink.transport : null;
@@ -1238,7 +1248,27 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   // 主机一切走画面源就会把适配过的窗口恢复原样
   useEffect(() => {
     setFittedWindowId((prev) => (prev === activeSourceId ? prev : null));
+    lastSpotRef.current = null;
   }, [activeSourceId]);
+
+  const pictureReady = phase === 'live' && (frameSrc !== null || mode === 'webrtc');
+  useEffect(() => {
+    if (minimized) return;
+    if (openPanel === 'touch') {
+      markTouchGuideSeen(pointerMode);
+    } else if (openPanel === null && pictureReady && !isTouchGuideSeen(pointerMode)) {
+      // 弹出时可能正按着画面，这根手指松开不能算点击
+      dropGestures();
+      setOpenPanel('touch');
+    }
+  }, [dropGestures, minimized, openPanel, pictureReady, pointerMode]);
+
+  const choosePointerMode = (next: RemoteScreenPointerMode) => {
+    dropGestures();
+    setPointerMode(next);
+    writeScreenPref('trackpad', String(next === 'trackpad'));
+    if (next !== 'trackpad') writeScreenPref('touch-scroll', String(next === 'touch'));
+  };
 
   const connectRef = useRef(connect);
   connectRef.current = connect;
@@ -1975,6 +2005,19 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   );
 
   // 主机逐条处理输入；每次移动或每帧都发会排起长队，松手后还在滚、点击也跟着迟到
+  const flushScroll = useCallback(
+    function flush() {
+      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+      scrollTimerRef.current = null;
+      const next = pendingScrollRef.current;
+      if (!next) return;
+      pendingScrollRef.current = null;
+      sendInput({ kind: 'scroll', ...next });
+      scrollTimerRef.current = setTimeout(flush, SCROLL_THROTTLE_MS);
+    },
+    [sendInput]
+  );
+
   const queueScroll = useCallback(
     (scroll: { fx: number; fy: number; dx: number; dy: number }) => {
       const queued = pendingScrollRef.current;
@@ -1983,18 +2026,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         dx: scroll.dx + (queued?.dx ?? 0),
         dy: scroll.dy + (queued?.dy ?? 0),
       };
-      if (scrollTimerRef.current) return;
-      const flush = () => {
-        const next = pendingScrollRef.current;
-        pendingScrollRef.current = null;
-        scrollTimerRef.current = null;
-        if (!next) return;
-        sendInput({ kind: 'scroll', ...next });
-        scrollTimerRef.current = setTimeout(flush, SCROLL_THROTTLE_MS);
-      };
-      flush();
+      if (!scrollTimerRef.current) flushScroll();
     },
-    [sendInput]
+    [flushScroll]
+  );
+
+  /** 手指没落在画面上时往哪滚 */
+  const offPictureSpot = useCallback(
+    () => (trackpadMode ? cursorRef.current : (lastSpotRef.current ?? PICTURE_CENTER)),
+    [trackpadMode]
   );
 
   const stopInertiaLoop = useCallback(() => {
@@ -2164,6 +2204,25 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           touchGestureRef.current.cancel();
         }
       }
+      if (touchScrollMode && !cur.panning) {
+        const pointerId = Number.isFinite(cur.pointerId) ? cur.pointerId : 0;
+        const mapped = mapPointer(x, y);
+        cur.lastX = x;
+        cur.lastY = y;
+        const res = touchGestureRef.current.pointerMove({
+          pointerId,
+          x,
+          y,
+          fx: mapped.fx,
+          fy: mapped.fy,
+          now: at,
+        });
+        setLongPressDragReady(res.snapshot.longPressActive);
+        if (res.emitted.length > 0) {
+          dispatchGestureEmissions(res.emitted);
+        }
+        return;
+      }
       if (!cur.moved || cur.longPressed) return;
 
       if (cur.panning) {
@@ -2184,26 +2243,6 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             contentDims.height
           )
         );
-        return;
-      }
-
-      if (!trackpadMode && touchScrollModeRef.current) {
-        const pointerId = Number.isFinite(cur.pointerId) ? cur.pointerId : 0;
-        const mapped = mapPointer(x, y);
-        cur.lastX = x;
-        cur.lastY = y;
-        const res = touchGestureRef.current.pointerMove({
-          pointerId,
-          x,
-          y,
-          fx: mapped.fx,
-          fy: mapped.fy,
-          now: at,
-        });
-        setLongPressDragReady(res.snapshot.longPressActive);
-        if (res.emitted.length > 0) {
-          dispatchGestureEmissions(res.emitted);
-        }
         return;
       }
 
@@ -2240,6 +2279,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       mapPointer,
       moveCursor,
       moveSender,
+      touchScrollMode,
       trackpadMode,
     ]
   );
@@ -2289,16 +2329,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (pinchActiveRef.current || activePointersRef.current.size > 1) return;
 
       const mapped = mapPointer(ev.clientX, ev.clientY);
-      if (!trackpadMode && !mapped.inside) return;
+      const onBorder = !trackpadMode && !mapped.inside;
+      if (onBorder && !touchScrollMode) return;
 
-      const startFx = trackpadMode ? cursorRef.current.fx : mapped.fx;
-      const startFy = trackpadMode ? cursorRef.current.fy : mapped.fy;
+      const { fx: startFx, fy: startFy } = trackpadMode || onBorder ? offPictureSpot() : mapped;
 
       const pointerId = Number.isFinite(ev.pointerId) ? ev.pointerId : 0;
       clearPointerState();
-      const useTouchGesture = !trackpadMode && touchScrollModeRef.current;
       const now = performance.now();
-      if (useTouchGesture) {
+      if (touchScrollMode) {
         touchGestureRef.current.pointerDown({
           pointerId,
           x: ev.clientX,
@@ -2307,6 +2346,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           fy: startFy,
           mode: 'touch',
           now,
+          scrollOnly: onBorder,
         });
       }
 
@@ -2314,7 +2354,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         () => {
           const cur = pointerDownRef.current;
           if (!cur || cur.pointerId !== ev.pointerId || cur.moved) return;
-          if (useTouchGesture) {
+          if (touchScrollMode) {
             const res = touchGestureRef.current.onLongPressElapsed(pointerId, performance.now());
             setLongPressDragReady(res.snapshot.longPressActive);
             if (res.emitted.length > 0) {
@@ -2332,7 +2372,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           showRipple(cur.startFx, cur.startFy, 'rightClick');
           if (modifiers.length > 0) consumeModifiers();
         },
-        useTouchGesture ? DEFAULT_TOUCH_GESTURE_CONFIG.longPressMs : LONG_PRESS_MS
+        touchScrollMode ? DEFAULT_TOUCH_GESTURE_CONFIG.longPressMs : LONG_PRESS_MS
       );
 
       const mouse = ev.pointerType === 'mouse';
@@ -2365,12 +2405,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       isPictureOverflowing,
       mapPointer,
       modifiers,
+      offPictureSpot,
       openPanel,
       phase,
       releaseHeldMoves,
       sendInput,
       showRipple,
       stopInertiaLoop,
+      touchScrollMode,
       trackpadMode,
     ]
   );
@@ -2427,7 +2469,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       clearPointerState();
       if (cur.longPressed || cur.panning) return;
 
-      if (!trackpadMode && touchScrollModeRef.current) {
+      if (touchScrollMode) {
         const pointerId = Number.isFinite(ev.pointerId) ? ev.pointerId : 0;
         const mapped = mapPointer(ev.clientX, ev.clientY);
         const res = touchGestureRef.current.pointerUp({
@@ -2512,6 +2554,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       sendInput,
       showRipple,
       startInertiaLoop,
+      touchScrollMode,
       trackpadMode,
     ]
   );
@@ -2566,7 +2609,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const handleScrollPointerDown = useCallback((ev: ReactPointerEvent<HTMLDivElement>) => {
     ev.stopPropagation();
     ev.currentTarget.setPointerCapture?.(ev.pointerId);
-    scrollDragRef.current = { pointerId: ev.pointerId, lastY: ev.clientY, lastSentAt: 0 };
+    scrollDragRef.current = { pointerId: ev.pointerId, lastY: ev.clientY, started: false };
   }, []);
 
   const handleScrollPointerMove = useCallback(
@@ -2575,25 +2618,30 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (!drag || drag.pointerId !== ev.pointerId) return;
       ev.stopPropagation();
       const deltaY = ev.clientY - drag.lastY;
-      if (Math.abs(deltaY) < 3) return;
-      const now = Date.now();
-      if (now - drag.lastSentAt < SCROLL_THROTTLE_MS) return;
-      drag.lastY = ev.clientY;
-      drag.lastSentAt = now;
-      sendInput({
-        kind: 'scroll',
-        ...cursorRef.current,
-        dx: 0,
-        dy: Math.round(deltaY * 3),
-      });
+      if (!drag.started && Math.abs(deltaY) < SCROLL_STRIP_START_PX) return;
+      drag.started = true;
+      const dy = Math.round(deltaY * SCROLL_STRIP_GAIN);
+      if (dy === 0) return;
+      drag.lastY += dy / SCROLL_STRIP_GAIN;
+      queueScroll({ ...offPictureSpot(), dx: 0, dy });
     },
-    [sendInput]
+    [offPictureSpot, queueScroll]
   );
 
-  const handleScrollPointerUp = useCallback((ev: ReactPointerEvent<HTMLDivElement>) => {
-    if (scrollDragRef.current?.pointerId === ev.pointerId) {
+  const handleScrollPointerUp = useCallback(
+    (ev: ReactPointerEvent<HTMLDivElement>) => {
+      if (scrollDragRef.current?.pointerId !== ev.pointerId) return;
+      handleScrollPointerMove(ev);
       scrollDragRef.current = null;
-    }
+      flushScroll();
+    },
+    [flushScroll, handleScrollPointerMove]
+  );
+
+  const handleScrollPointerCancel = useCallback((ev: ReactPointerEvent<HTMLDivElement>) => {
+    if (scrollDragRef.current?.pointerId !== ev.pointerId) return;
+    scrollDragRef.current = null;
+    pendingScrollRef.current = null;
   }, []);
 
   const readNetwork = async () => {
@@ -2706,6 +2754,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const toolbarMotion =
     'transition-[translate,opacity,visibility] duration-200 ease-out motion-reduce:transition-none';
   const showZoomBadge = !minimized && phase === 'live' && transform.zoom > 1.01;
+  const PointerModeIcon = TOUCH_MODES[pointerMode].icon;
   const systemPipSupported = isSystemPipSupported();
   const systemPipActive = systemPipState === 'active';
   const systemPipPreparing = phase === 'live' && systemPipState === 'preparing';
@@ -2874,46 +2923,19 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               </button>
               <button
                 type="button"
-                data-enso="screen-touch-scroll-toggle"
-                onClick={() => {
-                  chooseTrackpadMode(false);
-                  setTouchScrollMode((prev) => {
-                    const next = !prev;
-                    writeScreenPref('touch-scroll', String(next));
-                    return next;
-                  });
-                }}
+                data-enso="screen-touch-toggle"
+                onClick={() => togglePanel('touch')}
+                aria-expanded={openPanel === 'touch'}
                 className={cn(
                   'flex h-8 w-8 items-center justify-center rounded-md transition-colors',
-                  !trackpadMode && touchScrollMode
+                  openPanel === 'touch'
                     ? 'bg-sky-500 text-white'
                     : 'bg-white/10 text-white/80 hover:bg-white/15'
                 )}
-                aria-label={touchScrollMode ? t('Touch scroll mode') : t('Classic drag mode')}
-                title={touchScrollMode ? t('Touch scroll mode') : t('Classic drag mode')}
+                aria-label={t('Touch controls')}
+                title={t('Touch controls')}
               >
-                <Hand className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                data-enso="screen-trackpad-toggle"
-                onClick={() => chooseTrackpadMode(!trackpadMode)}
-                className={cn(
-                  'flex h-8 items-center gap-1 rounded-md px-2 text-xs transition-colors',
-                  trackpadMode
-                    ? 'bg-sky-500 text-white'
-                    : 'bg-white/10 text-white/80 hover:bg-white/15'
-                )}
-                aria-label={
-                  trackpadMode ? t('Switch to direct touch') : t('Switch to trackpad mode')
-                }
-                title={trackpadMode ? t('Switch to direct touch') : t('Switch to trackpad mode')}
-              >
-                {trackpadMode ? (
-                  <Touchpad className="h-4 w-4" />
-                ) : (
-                  <MousePointer2 className="h-4 w-4" />
-                )}
+                <PointerModeIcon className="h-4 w-4" />
               </button>
               <button
                 type="button"
@@ -3103,9 +3125,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           {!minimized && longPressDragReady && (
             <div
               data-enso="screen-longpress-drag-badge"
-              className="pointer-events-none absolute top-2 left-1/2 z-20 -translate-x-1/2 rounded-full border border-sky-400/40 bg-sky-500/25 px-3 py-1 text-xs font-medium text-sky-100 shadow backdrop-blur"
+              className="pointer-events-none absolute top-2 left-1/2 z-20 -translate-x-1/2 whitespace-nowrap rounded-full border border-sky-400/40 bg-sky-500/25 px-3 py-1 text-xs font-medium text-sky-100 shadow backdrop-blur"
             >
-              {t('Drag to select')}
+              {t('Lift to right-click, slide to drag')}
             </div>
           )}
 
@@ -3144,7 +3166,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             </div>
           )}
 
-          {/* 触屏模式收起后也要留着：单指只有落在画面上才能滚，竖屏看整屏时大半是黑边 */}
+          {/* 收起工具栏后也要留着：触控板和拖拽模式只能靠它滚 */}
           {!minimized && phase === 'live' && (
             <div
               data-enso="screen-scroll-strip"
@@ -3152,7 +3174,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               onPointerDown={handleScrollPointerDown}
               onPointerMove={handleScrollPointerMove}
               onPointerUp={handleScrollPointerUp}
-              onPointerCancel={handleScrollPointerUp}
+              onPointerCancel={handleScrollPointerCancel}
               style={toolbarsCollapsed ? COLLAPSED_SCROLL_STRIP : undefined}
               className={cn(
                 'group absolute touch-none',
@@ -3285,6 +3307,15 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               onToggleAutoViewport={handleToggleAutoViewport}
               onTogglePortraitFocus={() => void handleTogglePortraitFocus()}
               onToggleVirtualDisplay={() => void handleToggleVirtualDisplay()}
+            />
+          )}
+
+          {!minimized && openPanel === 'touch' && (
+            <ScreenTouchGuide
+              className="absolute top-2 right-2 z-20"
+              mode={pointerMode}
+              onModeChange={choosePointerMode}
+              onClose={closePanels}
             />
           )}
 

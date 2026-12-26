@@ -8,6 +8,7 @@ import type {
 } from '@shared/computer/remoteScreen';
 import { createRoot } from 'react-dom/client';
 import { ScreenLiveView } from '@/components/remoteScreen/ScreenLiveView';
+import { markTouchGuideSeen } from '@/components/remoteScreen/touchGuideSeen';
 
 const params = new URLSearchParams(location.search);
 const transport = params.get('transport') === 'jpeg' ? 'jpeg' : 'webrtc';
@@ -654,15 +655,13 @@ async function oneFinger(from: Finger, dx: number, dy: number, hold = 0) {
   await sleep(500);
 }
 
-type InputMode = '触屏滚动' | '经典拖动' | '触控板';
+const INPUT_MODES = { 触屏滚动: 'touch', 经典拖动: 'pointer', 触控板: 'trackpad' } as const;
+type InputMode = keyof typeof INPUT_MODES;
 async function setInputMode(m: InputMode) {
-  const on = (name: string) => q(name)?.className.includes('bg-sky-500');
-  if (on('screen-trackpad-toggle') !== (m === '触控板'))
-    q<HTMLButtonElement>('screen-trackpad-toggle')?.click();
-  await frame();
-  if (m !== '触控板' && on('screen-touch-scroll-toggle') !== (m === '触屏滚动'))
-    q<HTMLButtonElement>('screen-touch-scroll-toggle')?.click();
-  await frame();
+  for (const name of ['touch-toggle', `touch-mode-${INPUT_MODES[m]}`, 'touch-guide-done']) {
+    q<HTMLButtonElement>(`screen-${name}`)?.click();
+    await frame();
+  }
 }
 
 const same = (a: Box, b: Box) =>
@@ -808,9 +807,91 @@ async function gestures() {
   await setScale('fit');
 }
 
+/** 「触控方式」面板和单指手势：全程真实触摸，浏览器会照常补发 click */
+async function guide() {
+  const middle = (name: string) => {
+    const b = box(q(name) as Element);
+    return { id: 1, x: b.l + b.w / 2, y: b.t + b.h / 2 };
+  };
+  const tapOn = (name: string) => oneFinger(middle(name), 0, 0);
+  const open = () => q('screen-touch-guide');
+  const scrolls = () => inputs.flatMap((c) => (c.kind === 'scroll' ? [c] : []));
+  const total = () => scrolls().reduce((sum, c) => sum + c.dy, 0);
+
+  await until(open, '说明自动打开');
+  await sleep(500);
+  const panel = box(open() as Element);
+  const around = stage();
+  check(
+    '说明整块都在画面区里',
+    panel.l >= around.l && panel.t >= around.t && panel.t + panel.h <= around.t + around.h,
+    `${fmt(panel)} 画面区 ${fmt(around)}`
+  );
+  await shot('first-run');
+  await tapOn('screen-touch-guide-done');
+  check('点「知道了」只关说明', !open() && inputs.length === 0, sent());
+
+  for (const [mode, name] of [
+    ['trackpad', 'trackpad'],
+    ['pointer', 'drag'],
+  ]) {
+    await tapOn('screen-touch-toggle');
+    await tapOn(`screen-touch-mode-${mode}`);
+    await shot(name);
+    await oneFinger({ id: 1, x: around.l + 8, y: around.t + around.h / 2 }, 0, 40);
+    check(`${name} 点外面关说明，不传到电脑`, !open() && inputs.length === 0, sent());
+  }
+  await setInputMode('触屏滚动');
+
+  const m = media();
+  const spot = { id: 1, x: m.l + m.w * 0.3, y: m.t + m.h * 0.6 };
+  await touch('touchStart', [spot]);
+  await sleep(600);
+  await shot('holding');
+  await touch('touchMove', [{ ...spot, x: spot.x + 15 }]);
+  await touch('touchEnd', []);
+  await sleep(100);
+  check('出提示后偏 15px 松手是右键', sent() === 'rightClick', sent());
+
+  // 竖屏黑边在上下，横屏在左右
+  const border = { id: 1, x: m.l > 60 ? m.l / 2 : m.l + m.w / 2, y: m.t + m.h / 2 };
+  if (m.l <= 60) border.y = (around.t + m.t) / 2;
+  const nearSpot = () =>
+    scrolls().every((c) => Math.abs(c.fx - 0.3) < 0.01 && Math.abs(c.fy - 0.6) < 0.01);
+  inputs.length = 0;
+  await oneFinger(border, 0, 0);
+  await oneFinger(border, 0, 0, 600);
+  check('黑边轻点、长按不发操作', inputs.length === 0, sent());
+  await oneFinger(border, 0, 50);
+  check(
+    '黑边滑动在上次位置滚',
+    sent() === 'scroll' && total() === 80 && nearSpot(),
+    `${sent()} ${total()}`
+  );
+
+  for (const bars of ['展开', '收起']) {
+    if (bars === '收起') {
+      await tapOn('screen-toolbars-hide');
+      await sleep(600);
+    }
+    inputs.length = 0;
+    const strip = middle('screen-scroll-strip');
+    await touchSteps([
+      { type: 'touchStart', touchPoints: [strip] },
+      { type: 'touchMove', touchPoints: [{ ...strip, y: strip.y + 20 }], wait: 16 },
+      { type: 'touchMove', touchPoints: [{ ...strip, y: strip.y + 100 }], wait: 16 },
+      { type: 'touchEnd', touchPoints: [] },
+    ]);
+    await sleep(300);
+    check(`工具栏${bars}，滚动条快甩 100px`, total() === 300 && nearSpot(), String(total()));
+  }
+  await shot('collapsed');
+}
+
 async function suite() {
   await until(() => mode() === transport, `mode ${transport}`);
   await settleSource();
+  if (params.has('touch') && only === 'guide') return guide();
   if (params.has('touch') && (!only || only === 'gestures')) await gestures();
   for (const id of ['display:1', 'window:7'] as const) {
     for (const m of ['fit', 'fill', 'original'] as const) {
@@ -837,6 +918,9 @@ async function watch() {
 
 localStorage.clear();
 localStorage.setItem('enso-remote-screen-touch-scroll', 'true');
+if (only !== 'guide') {
+  for (const m of Object.values(INPUT_MODES)) markTouchGuideSeen(m);
+}
 if (params.get('scale'))
   localStorage.setItem('enso-remote-screen-scale-mode', params.get('scale') as string);
 createRoot(document.getElementById('root') as HTMLElement).render(

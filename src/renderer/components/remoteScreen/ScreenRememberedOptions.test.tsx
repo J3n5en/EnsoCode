@@ -92,10 +92,10 @@ describe('remembered remote screen options', () => {
 
   it('comes back in trackpad mode, and in direct touch once that is chosen again', async () => {
     await phone.enter();
-    await phone.click('screen-trackpad-toggle');
+    await phone.touchMode('trackpad');
     await phone.enter();
     expect(phone.find('screen-virtual-cursor')).not.toBeNull();
-    await phone.click('screen-touch-scroll-toggle');
+    await phone.touchMode('touch');
     await phone.enter();
     expect(phone.find('screen-virtual-cursor')).toBeNull();
   });
@@ -180,7 +180,7 @@ describe('remembered remote screen options', () => {
   it('keeps every computer its own options', async () => {
     await phone.enter();
     await pickFps(60);
-    await phone.click('screen-trackpad-toggle');
+    await phone.touchMode('trackpad');
     await pickDisplay('display:2');
 
     openComputer('mac-b');
@@ -240,7 +240,7 @@ describe('remembered remote screen options', () => {
     openComputer('mac-full');
     await phone.enter();
     await pickFps(60);
-    await phone.click('screen-trackpad-toggle');
+    await phone.touchMode('trackpad');
     await phone.enter();
     expect(phone.lastStart().fps).toBe(60);
     expect(phone.find('screen-virtual-cursor')).not.toBeNull();

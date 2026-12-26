@@ -8,13 +8,14 @@ vi.mock('@/i18n', () => ({
 }));
 vi.mock('@/components/ui/toast', () => ({ addToast: vi.fn() }));
 
-import { createScreenHarness } from './screenLive.testUtils';
+import { createScreenHarness, skipTouchGuides } from './screenLive.testUtils';
 
 const PANELS = [
   ['quality', 'screen-quality-toggle', 'screen-quality-picker'],
   ['scale', 'screen-scale-toggle', 'screen-scale-menu'],
   ['source', 'screen-source-orb', 'screen-source-picker'],
   ['network', 'screen-link-badge', 'screen-network-details'],
+  ['touch', 'screen-touch-toggle', 'screen-touch-guide'],
 ] as const;
 
 describe('closing remote screen panels by touching outside', () => {
@@ -24,6 +25,7 @@ describe('closing remote screen panels by touching outside', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.clear();
+    skipTouchGuides();
     size = { width: 400, height: 800 };
     vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
       () => new DOMRect(0, 0, size.width, size.height)
@@ -86,7 +88,7 @@ describe('closing remote screen panels by touching outside', () => {
         size = box;
         localStorage.setItem('enso-remote-screen-touch-scroll', String(mode === 'touch scroll'));
         await phone.enter();
-        if (mode === 'trackpad') await phone.click('screen-trackpad-toggle');
+        if (mode === 'trackpad') await phone.touchMode('trackpad');
       });
 
       it.each(PANELS)(
@@ -247,9 +249,9 @@ describe('closing remote screen panels by touching outside', () => {
 
     it('lets other toolbar buttons work and closes the panel', async () => {
       await phone.click('screen-quality-toggle');
-      await tap('screen-trackpad-toggle', [300, 20]);
+      await tap('screen-keyboard-toggle', [300, 20]);
       expect(openPanels()).toEqual([]);
-      expect(phone.find('screen-virtual-cursor')).not.toBeNull();
+      expect(phone.find('screen-keyboard-bar')).not.toBeNull();
     });
 
     it('works again after the toolbars were hidden and shown', async () => {

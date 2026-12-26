@@ -9,12 +9,14 @@ import type {
   RemoteScreenStartResult,
   RemoteScreenStreamOptions,
 } from '@shared/computer/remoteScreen';
+import type { RemoteScreenPointerMode } from '@shared/computer/screenTouchGesture';
 import { REMOTE_LOCAL_IMAGE_PREFIX_KEY } from '@shared/localImage';
 import type { RemoteLinkStatus } from '@shared/remoteBridge';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { vi } from 'vitest';
 import { ScreenLiveView } from './ScreenLiveView';
+import { markTouchGuideSeen } from './touchGuideSeen';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -37,6 +39,11 @@ export function openComputer(pairId: string | null): void {
   const scope = globalThis as Record<string, unknown>;
   if (pairId === null) delete scope[REMOTE_LOCAL_IMAGE_PREFIX_KEY];
   else scope[REMOTE_LOCAL_IMAGE_PREFIX_KEY] = `/desk/li/${encodeURIComponent(pairId)}/`;
+}
+
+/** 三种触控方式的说明都看过了，进控屏时不会自动弹出来 */
+export function skipTouchGuides(): void {
+  for (const mode of ['touch', 'trackpad', 'pointer'] as const) markTouchGuideSeen(mode);
 }
 
 /** 一台假电脑加一部手机：记下电脑收到的开流、改画质和输入 */
@@ -193,6 +200,13 @@ export function createScreenHarness() {
       if (!button) throw new Error(`No "${text}" button in ${inside}`);
       act(() => button.click());
       await settle();
+    },
+    /** 从工具栏的「触控方式」换模式，再点「知道了」 */
+    async touchMode(mode: RemoteScreenPointerMode) {
+      for (const name of ['touch-toggle', `touch-mode-${mode}`, 'touch-guide-done']) {
+        act(() => get(`screen-${name}`).click());
+        await settle();
+      }
     },
     lastStart(): RemoteScreenStartOptions {
       const call = api.start.mock.lastCall;

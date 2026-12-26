@@ -13,7 +13,7 @@ vi.mock('@/i18n', () => ({
 }));
 vi.mock('@/components/ui/toast', () => ({ addToast: vi.fn() }));
 
-import { createScreenHarness } from './screenLive.testUtils';
+import { createScreenHarness, skipTouchGuides } from './screenLive.testUtils';
 
 type Entry = Record<string, unknown>;
 
@@ -92,6 +92,7 @@ describe('remote screen network details', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     localStorage.clear();
+    skipTouchGuides();
     FakePeer.all = [];
     FakePeer.reads = 0;
     vi.stubGlobal('RTCPeerConnection', FakePeer);
