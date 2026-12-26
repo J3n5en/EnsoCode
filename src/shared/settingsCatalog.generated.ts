@@ -588,23 +588,23 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   {
     id: 'phone.remote-screen-lock-input',
     category: 'phone',
-    title: 'Allow typing the lock screen password on the phone',
+    title: 'Allow typing the lock screen password on paired devices',
     description:
-      'Off by default and requires the lock screen picture switch. When on, anyone with a paired phone that is unlocked can see the lock screen and try to guess the password. Keys are sent one by one and the password is never saved or logged.',
+      'Off by default and requires the lock screen picture switch. When on, anyone with a paired device that is unlocked can see the lock screen and try to guess the password. Keys are sent one by one and the password is never saved or logged.',
   },
   {
     id: 'phone.remote-screen-lock-view',
     category: 'phone',
-    title: 'Show the lock screen on the phone',
+    title: 'Show the lock screen on paired devices',
     description:
-      'Off by default. On Mac, while this computer is locked, paired phones can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on the phone.',
+      'Off by default. On Mac, while this computer is locked, paired devices can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on those devices.',
   },
   {
     id: 'phone.root',
     category: 'phone',
     title: 'Allow connections',
     description:
-      'Let your phone or another EnsoCode desktop connect to this computer. Keep this app running.',
+      'Let your phone and other devices connect to this computer. Keep this app running.',
   },
   {
     id: 'plugins.enso',

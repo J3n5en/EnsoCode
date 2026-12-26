@@ -125,7 +125,7 @@ function AllowConnectionsSection() {
       rowId="phone.root"
       title={t('Allow connections')}
       description={t(
-        'Let your phone or another EnsoCode desktop connect to this computer. Keep this app running.'
+        'Let your phone and other devices connect to this computer. Keep this app running.'
       )}
       actions={
         status?.pairing ? (
@@ -193,10 +193,10 @@ function AllowConnectionsSection() {
         description={
           remote
             ? t(
-                'Off by default. Turn this on from the desktop app to let paired phones view and control this screen.'
+                'Off by default. Turn this on from the desktop app to let paired devices view and control this screen.'
               )
             : t(
-                'Off by default. Lets paired phones view this desktop live and send pointer and keyboard input. A banner stays visible on screen with one-click Disconnect while active.'
+                'Off by default. Lets paired devices view this desktop live and send pointer and keyboard input. A banner stays visible on screen with one-click Disconnect while active.'
               )
         }
       >
@@ -210,14 +210,14 @@ function AllowConnectionsSection() {
         <>
           <SettingsRow
             rowId="phone.remote-screen-lock-view"
-            label={t('Show the lock screen on the phone')}
+            label={t('Show the lock screen on paired devices')}
             description={t(
-              'Off by default. On Mac, while this computer is locked, paired phones can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on the phone.'
+              'Off by default. On Mac, while this computer is locked, paired devices can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on those devices.'
             )}
             // 上面那句要保持静态，设置搜索靠它生成
             {...(isWindows && {
               description: t(
-                'Off by default. Turning this on installs a small Windows service, and turning it off removes it; Windows asks for administrator permission each time. While this computer is locked, paired phones can see a low-frame-rate picture of the lock screen, including notifications and the user name.'
+                'Off by default. Turning this on installs a small Windows service, and turning it off removes it; Windows asks for administrator permission each time. While this computer is locked, paired devices can see a low-frame-rate picture of the lock screen, including notifications and the user name.'
               ),
             })}
           >
@@ -237,7 +237,7 @@ function AllowConnectionsSection() {
             <SettingsRow
               label={lockService.problem}
               description={t(
-                'Until this is fixed, the phone shows only a notice while this computer is locked.'
+                'Until this is fixed, paired devices show only a notice while this computer is locked.'
               )}
             >
               <SettingsButton
@@ -250,9 +250,9 @@ function AllowConnectionsSection() {
           )}
           <SettingsRow
             rowId="phone.remote-screen-lock-input"
-            label={t('Allow typing the lock screen password on the phone')}
+            label={t('Allow typing the lock screen password on paired devices')}
             description={t(
-              'Off by default and requires the lock screen picture switch. When on, anyone with a paired phone that is unlocked can see the lock screen and try to guess the password. Keys are sent one by one and the password is never saved or logged.'
+              'Off by default and requires the lock screen picture switch. When on, anyone with a paired device that is unlocked can see the lock screen and try to guess the password. Keys are sent one by one and the password is never saved or logged.'
             )}
           >
             <SettingsSwitch
@@ -270,7 +270,7 @@ function AllowConnectionsSection() {
           <Smartphone className="mx-auto h-5 w-5 text-muted-foreground" />
           <p className="mt-3 font-medium text-sm">{t('No paired devices')}</p>
           <p className="mt-1 text-muted-foreground text-xs">
-            {t('Generate a pairing code to let a phone or another desktop connect.')}
+            {t('Generate a pairing code to let another device connect.')}
           </p>
         </div>
       ) : (
@@ -321,7 +321,7 @@ function RemoteScreenPermissions() {
       {needsScreen && (
         <MissingPermission
           text={t(
-            'Phones cannot see this screen yet: Screen Recording is not allowed. Restart EnsoCode after you allow it.'
+            'Paired devices cannot see this screen yet: Screen Recording is not allowed. Restart EnsoCode after you allow it.'
           )}
           action={t('Open Screen Recording settings')}
           onOpen={() => void window.electronAPI.computer.openPermissions('screen')}
@@ -329,7 +329,7 @@ function RemoteScreenPermissions() {
       )}
       {needsAccessibility && (
         <MissingPermission
-          text={t('Phones cannot control this computer yet: Accessibility is not allowed.')}
+          text={t('Paired devices cannot control this computer yet: Accessibility is not allowed.')}
           action={t('Open Accessibility settings')}
           onOpen={() => void window.electronAPI.computer.openPermissions('accessibility')}
         />
