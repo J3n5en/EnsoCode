@@ -142,7 +142,7 @@ describe('remote screen network details', () => {
       rows('frame-delay', 'fps', 'resolution', 'bandwidth', 'loss', 'codec', 'channel')
     ).toEqual({
       'frame-delay': '30ms',
-      fps: '28 · target 30',
+      fps: '28 · target 15',
       resolution: '1920×1200',
       bandwidth: '2.0 Mbps',
       loss: '0.0%',
@@ -207,7 +207,7 @@ describe('remote screen network details', () => {
     ]) {
       expect(row(name), name).toBe('—');
     }
-    expect(row('fps')).toBe('— · target 30');
+    expect(row('fps')).toBe('— · target 15');
     expect(phone.get('screen-network-latency').dataset.level).toBe('unknown');
   });
 
@@ -232,7 +232,7 @@ describe('remote screen network details', () => {
     expect(
       rows('fps', 'resolution', 'codec', 'channel', 'bandwidth', 'loss', 'frame-delay')
     ).toEqual({
-      fps: '4 · target 30',
+      fps: '4 · target 15',
       resolution: '1280×720',
       codec: 'JPEG',
       channel: 'Direct link',
@@ -265,21 +265,19 @@ describe('remote screen network details', () => {
       peer.startFrames = 90_000;
     });
     await wait(500);
-    expect(row('fps')).toMatch(/^(—|28) · target 30$/);
+    expect(row('fps')).toMatch(/^(—|28) · target 15$/);
     await wait(2_500);
-    expect(row('fps')).toBe('28 · target 30');
+    expect(row('fps')).toBe('28 · target 15');
     expect(row('duration')).toBe('00:01:03');
 
     await phone.click('screen-source-orb');
-    act(() =>
-      phone.event({
-        kind: 'source-changed',
-        sessionId: 's1',
-        sourceId: 'display:2',
-        width: 1,
-        height: 1,
-      })
-    );
+    phone.event({
+      kind: 'source-changed',
+      sessionId: 's1',
+      sourceId: 'display:2',
+      width: 1600,
+      height: 900,
+    });
     await phone.click('screen-link-badge');
     await wait(1_000);
     expect(row('duration')).toBe('00:01:04');
