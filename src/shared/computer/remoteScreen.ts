@@ -387,6 +387,8 @@ export interface RemoteScreenIceServer {
 export type RemoteScreenSignalToHost =
   | {
       kind: 'request-offer';
+      /** 手机收到画面就显示，不攒缓冲；缺省为关 */
+      lowLatency?: boolean;
       sessionId: string;
       iceServers?: RemoteScreenIceServer[];
     }
@@ -850,9 +852,12 @@ export function parseRemoteScreenSignal(input: unknown): RemoteScreenSignalToHos
     case 'request-offer': {
       const iceServers = parseIceServers(input.iceServers);
       if (iceServers === null) return null;
-      return iceServers
-        ? { kind: 'request-offer', sessionId, iceServers }
-        : { kind: 'request-offer', sessionId };
+      return {
+        kind: 'request-offer',
+        sessionId,
+        ...(iceServers ? { iceServers } : {}),
+        ...(input.lowLatency === true ? { lowLatency: true } : {}),
+      };
     }
     case 'answer': {
       if (

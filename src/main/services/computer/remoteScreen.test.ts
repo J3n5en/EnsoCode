@@ -473,7 +473,21 @@ describe('RemoteScreenController', () => {
 
     // WebRTC signaling
     await h.controller.signal(3, { kind: 'request-offer', sessionId: started.sessionId });
-    expect(h.driver.requestWebRtcOffer).toHaveBeenCalledWith(started.sessionId, undefined);
+    expect(h.driver.requestWebRtcOffer).toHaveBeenLastCalledWith(
+      started.sessionId,
+      undefined,
+      false
+    );
+    await h.controller.signal(3, {
+      kind: 'request-offer',
+      sessionId: started.sessionId,
+      lowLatency: true,
+    });
+    expect(h.driver.requestWebRtcOffer).toHaveBeenLastCalledWith(
+      started.sessionId,
+      undefined,
+      true
+    );
     cb?.onSignal({ kind: 'webrtc-offer', sessionId: started.sessionId, sdp: 'v=0-offer' });
     await h.controller.signal(3, { kind: 'answer', sessionId: started.sessionId, sdp: 'v=0-ans' });
     expect(h.driver.setWebRtcAnswer).toHaveBeenCalledWith(started.sessionId, 'v=0-ans');

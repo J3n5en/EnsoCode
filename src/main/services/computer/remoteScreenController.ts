@@ -979,7 +979,11 @@ export class RemoteScreenController {
     try {
       switch (signal.kind) {
         case 'request-offer':
-          await driver.requestWebRtcOffer(signal.sessionId, signal.iceServers);
+          await driver.requestWebRtcOffer(
+            signal.sessionId,
+            signal.iceServers,
+            signal.lowLatency === true
+          );
           return { ok: true };
         case 'answer':
           await driver.setWebRtcAnswer(signal.sessionId, signal.sdp);

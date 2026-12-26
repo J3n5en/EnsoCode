@@ -401,6 +401,7 @@ describe('验收实例不碰系统钥匙串', () => {
     await import('./index');
     const trials = mocks.switchesAtReady.find(([name]) => name === 'force-fieldtrials')?.[1];
     expect(trials).toMatch(/(^|\/)WebRTC-ProbingScreenshareBwe\/2\.5,/);
+    expect(trials).toContain('/WebRTC-ForceSendPlayoutDelay/min_ms:0,max_ms:0/');
   });
 
   it('普通 dev 不追加 use-mock-keychain', async () => {

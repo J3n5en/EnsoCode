@@ -13,6 +13,7 @@ const page = vi.hoisted(() => ({
   peers: [] as Array<{ replaceTrack: () => Promise<void>; params: SenderParams }>,
   sourceSize: { width: 1014, height: 1486 },
   targetBitrate: 5_000_000,
+  offer: 'offer',
   answer: '',
   pulse: () => {},
   /** 采集页的时钟；null 用真实时间 */
@@ -109,7 +110,7 @@ function openPage(file: string): void {
     addTrack() {
       return this.sender;
     }
-    createOffer = async () => ({ sdp: 'offer' });
+    createOffer = async () => ({ sdp: page.offer });
     setLocalDescription = async () => {};
     oniceconnectionstatechange: (() => void) | null = null;
     setRemoteDescription = async (desc: { sdp: string }) => {
@@ -240,6 +241,23 @@ describe('remote screen capture page', () => {
     await expect(driver.switchSource('window:9', 1920, 1200)).rejects.toThrow('source gone');
     await driver.updateOptions({ ...OPTS, maxWidth: 2560, maxHeight: 1600 });
     expect(live()).toEqual(['screen:1']);
+  });
+
+  it('offers show-on-arrival playback only when the viewer asked for low latency', async () => {
+    const others = 'v=0\r\na=extmap:4 urn:ietf:params:rtp-hdrext:sdes:mid\r\n';
+    const playout = 'a=extmap:5 http://www.webrtc.org/experiments/rtp-hdrext/playout-delay\r\n';
+    page.offer = `${others}${playout}a=rtcp-mux\r\n`;
+    const driver = await started();
+    const offered = async (lowLatency?: boolean) => {
+      vm.runInContext('window.__drain()', page.context as vm.Context);
+      await driver.requestWebRtcOffer('s1', undefined, lowLatency);
+      const { signals } = vm.runInContext('window.__drain()', page.context as vm.Context);
+      return signals.find((s: { kind: string }) => s.kind === 'webrtc-offer').sdp;
+    };
+    expect(await offered()).toBe(`${others}a=rtcp-mux\r\n`);
+    expect(await offered(true)).toBe(page.offer);
+    expect(await offered(false)).toBe(`${others}a=rtcp-mux\r\n`);
+    page.offer = 'offer';
   });
 
   it('sends more pixels once the viewer asks for a larger picture of the same source', async () => {

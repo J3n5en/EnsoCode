@@ -69,7 +69,11 @@ export interface CaptureDriver {
   updateOptions(params: RemoteScreenStreamOptions): Promise<void>;
   ack(sessionId: string, seq: number): void;
   nudge(sessionId: string): Promise<void>;
-  requestWebRtcOffer(sessionId: string, iceServers?: RemoteScreenIceServer[]): Promise<void>;
+  requestWebRtcOffer(
+    sessionId: string,
+    iceServers?: RemoteScreenIceServer[],
+    lowLatency?: boolean
+  ): Promise<void>;
   setWebRtcAnswer(sessionId: string, sdp: string): Promise<void>;
   addWebRtcIce(
     sessionId: string,
@@ -595,7 +599,12 @@ function captureHtml(): string {
     return { ok: true };
   };
 
-  window.__requestOffer = async (id, iceServers) => {
+  /** 应用启动时已让 WebRTC 要求对方收到就显示；报价里不提这个扩展，它就不会发出去 */
+  function withoutPlayoutDelay(sdp) {
+    return sdp.replace(/a=extmap:.*playout-delay\\r\\n/g, '');
+  }
+
+  window.__requestOffer = async (id, iceServers, lowLatency) => {
     if (id !== sessionId || !stream) return { ok: false, error: 'no-stream' };
     const track = stream.getVideoTracks()[0];
     if (!track) return { ok: false, error: 'no-video-track' };
@@ -659,7 +668,12 @@ function captureHtml(): string {
       const offer = await peer.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
       await peer.setLocalDescription(offer);
       if (pc !== peer || sessionId !== id) return { ok: false, error: 'aborted' };
-      pushSignal({ kind: 'webrtc-offer', sessionId: id, sdp: offer.sdp || '' });
+      const sdp = offer.sdp || '';
+      pushSignal({
+        kind: 'webrtc-offer',
+        sessionId: id,
+        sdp: lowLatency ? sdp : withoutPlayoutDelay(sdp),
+      });
       return { ok: true };
     } catch (err) {
       closePeer(true, err && err.message ? err.message : 'offer-failed');
@@ -904,10 +918,10 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
       if (!win || win.isDestroyed()) return;
       await exec(`window.__nudgeFrame && window.__nudgeFrame(${JSON.stringify(sessionId)})`);
     },
-    async requestWebRtcOffer(sessionId, iceServers) {
+    async requestWebRtcOffer(sessionId, iceServers, lowLatency) {
       if (!win || win.isDestroyed()) return;
       await exec(
-        `window.__requestOffer(${JSON.stringify(sessionId)}, ${JSON.stringify(iceServers ?? [])})`
+        `window.__requestOffer(${JSON.stringify(sessionId)}, ${JSON.stringify(iceServers ?? [])}, ${lowLatency === true})`
       );
     },
     async setWebRtcAnswer(sessionId, sdp) {

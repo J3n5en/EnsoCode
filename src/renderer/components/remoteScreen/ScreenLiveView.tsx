@@ -364,6 +364,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   );
   const autoViewportRef = useRef<boolean>(autoViewport);
   autoViewportRef.current = autoViewport;
+  const [lowLatency, setLowLatency] = useState(() => readScreenPref('low-latency') === 'true');
+  const lowLatencyRef = useRef(lowLatency);
+  lowLatencyRef.current = lowLatency;
+  /** 眼下这路视频是按哪种要求建的 */
+  const videoLowLatencyRef = useRef(lowLatency);
   const [transform, setTransform] = useState<StageTransform>(() => ({
     ...DEFAULT_STAGE_TRANSFORM,
     scaleMode: loadStoredScaleMode(),
@@ -853,16 +858,27 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (!api || typeof RTCPeerConnection === 'undefined') return;
       videoRetryRef.current.started(Date.now());
       armConnectTimer();
+      const wanted = lowLatencyRef.current;
+      videoLowLatencyRef.current = wanted;
       void api
         .signal({
           kind: 'request-offer',
           sessionId,
           iceServers: DEFAULT_ICE_SERVERS,
+          ...(wanted ? { lowLatency: true } : {}),
         })
         .catch(() => undefined);
     },
     [api, armConnectTimer]
   );
+
+  // 延迟要求在建视频时就定下，改了要换一路；还在连的等播出来再换，中途再要一次会收到两份
+  useEffect(() => {
+    const sid = sessionIdRef.current;
+    if (mode !== 'webrtc' || linkDown || !sid || videoLowLatencyRef.current === lowLatency) return;
+    teardownPeer(true, 'latency-changed');
+    requestWebRtcUpgrade(sid);
+  }, [linkDown, lowLatency, mode, requestWebRtcUpgrade, teardownPeer]);
 
   const isWatching = useCallback(
     () => !document.hidden || isVideoInSystemPip(pipVideoRef.current),
@@ -3815,6 +3831,40 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                     })}
                   </div>
                 </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={lowLatency}
+                  data-enso="screen-low-latency"
+                  onClick={() => {
+                    setLowLatency(!lowLatency);
+                    writeScreenPref('low-latency', String(!lowLatency));
+                  }}
+                  className="flex w-full touch-manipulation items-center justify-between gap-3 border-t border-white/10 pt-2 text-left"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-xs font-medium text-white/90">
+                      {t('Low latency')}
+                    </span>
+                    <span className="block text-[10px] leading-snug text-white/55">
+                      {t('Shows each frame on arrival. May stutter more on an unsteady network.')}
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+                      lowLatency ? 'bg-sky-500' : 'bg-white/20'
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
+                        lowLatency ? 'translate-x-4.5' : 'translate-x-1'
+                      )}
+                    />
+                  </span>
+                </button>
               </div>
             </div>
           )}
