@@ -1,11 +1,12 @@
 import type {
   RemoteScreenDisplay,
   RemoteScreenEvent,
+  RemoteScreenFrame,
   RemoteScreenInputCommand,
-  RemoteScreenQualityOptions,
   RemoteScreenSourceList,
   RemoteScreenStartOptions,
   RemoteScreenStartResult,
+  RemoteScreenStreamOptions,
 } from '@shared/computer/remoteScreen';
 import { REMOTE_LOCAL_IMAGE_PREFIX_KEY } from '@shared/localImage';
 import { act } from 'react';
@@ -61,6 +62,8 @@ export function createScreenHarness() {
   };
   const inputs: RemoteScreenInputCommand[] = [];
   let emitEvent: (event: RemoteScreenEvent) => void = () => {};
+  let emitFrame: (frame: RemoteScreenFrame) => void = () => {};
+  let emitLink: (status: { state: string; transport: string }) => void = () => {};
   let sessions = 0;
   const switched = async (_sid: string, sourceId: string) => ({
     ok: true as const,
@@ -77,7 +80,7 @@ export function createScreenHarness() {
     }),
     stop: vi.fn(ok),
     switchSource: vi.fn(switched),
-    updateOptions: vi.fn(async (_sid: string, opts: RemoteScreenQualityOptions) => ({
+    updateOptions: vi.fn(async (_sid: string, opts: RemoteScreenStreamOptions) => ({
       ok: true as const,
       width: 1280,
       height: 720,
@@ -108,7 +111,10 @@ export function createScreenHarness() {
       inputs.push(command);
       return { ok: true as const };
     }),
-    onFrame: vi.fn(() => () => {}),
+    onFrame: vi.fn((cb: typeof emitFrame) => {
+      emitFrame = cb;
+      return () => {};
+    }),
     onEvent: vi.fn((cb: typeof emitEvent) => {
       emitEvent = cb;
       return () => {};
@@ -142,6 +148,40 @@ export function createScreenHarness() {
     get,
     leave,
     event: (event: RemoteScreenEvent) => act(() => emitEvent(event)),
+    frame: (sessionId: string, seq: number) =>
+      act(() =>
+        emitFrame({
+          sessionId,
+          seq,
+          sourceId: 'display:1',
+          mimeType: 'image/jpeg',
+          data: 'AAAA',
+          width: 1600,
+          height: 900,
+          ts: 0,
+        })
+      ),
+    /** 从手机壳里打开，手机和电脑之间走这条线路；进入控屏前调用 */
+    openInShell(transport: 'relay' | 'direct') {
+      let status = { state: 'online', transport: transport as string };
+      emitLink = (next) => {
+        status = next;
+      };
+      window.electronAPI = {
+        remoteScreen: api,
+        remote: {
+          linkStatus: () => status,
+          onLinkStatus: (cb: typeof emitLink) => {
+            emitLink = cb;
+            return () => {};
+          },
+        },
+      } as unknown as Window['electronAPI'];
+    },
+    async link(transport: 'relay' | 'direct', state = 'online') {
+      act(() => emitLink({ state, transport }));
+      await settle();
+    },
     /** 退出控屏后重新进来 */
     async enter() {
       leave();

@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   REMOTE_SCREEN_LIMITS,
+  REMOTE_SCREEN_RELAY_LIMIT,
   type RemoteScreenEvent,
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
@@ -271,6 +272,34 @@ describe('RemoteScreenController', () => {
     });
     const deniedRes = await h.controller.start(1, DEFAULT_START, h.sink);
     expect(deniedRes).toMatchObject({ ok: false, code: 'permission-denied' });
+  });
+
+  it('passes the relay limit to the capture, and drops it when the phone stops sending it', async () => {
+    const h = makeHarness();
+    const relayLimit = REMOTE_SCREEN_RELAY_LIMIT;
+    const started = await h.controller.start(1, { ...DEFAULT_START, relayLimit }, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    expect(h.driver.start).toHaveBeenCalledWith(expect.objectContaining({ relayLimit }));
+    const opts = { maxWidth: 1920, maxHeight: 1200, fps: 30, quality: 82 };
+    await h.controller.updateOptions(1, started.sessionId, { ...opts, relayLimit });
+    expect(h.driver.updateOptions).toHaveBeenLastCalledWith({ ...opts, relayLimit });
+    await h.controller.updateOptions(1, started.sessionId, opts);
+    expect(h.driver.updateOptions).toHaveBeenLastCalledWith(opts);
+  });
+
+  it('ends a session five minutes after its last confirmation, even one that repeats', async () => {
+    vi.useFakeTimers();
+    const h = makeHarness({ idleTimeoutMs: 300_000 });
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    for (let n = 0; n < 20; n++) {
+      await vi.advanceTimersByTimeAsync(30_000);
+      h.controller.ack(1, started.sessionId, 1);
+    }
+    expect(h.driver.stop).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(h.events.at(-1)).toMatchObject({ kind: 'stopped', reason: 'idle' });
+    vi.useRealTimers();
   });
 
   it('acquires foreground lease, shows banner, and releases both on host disconnect or disable', async () => {

@@ -15,7 +15,6 @@ import {
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
   type RemoteScreenInputResult,
-  type RemoteScreenQualityOptions,
   type RemoteScreenRestoreResult,
   type RemoteScreenSignalToHost,
   type RemoteScreenSimpleResult,
@@ -23,6 +22,7 @@ import {
   type RemoteScreenSourceList,
   type RemoteScreenStartResult,
   type RemoteScreenStopReason,
+  type RemoteScreenStreamOptions,
   type RemoteScreenSwitchResult,
   type RemoteScreenUpdateOptionsResult,
   type RemoteScreenVirtualDisplayEnsureOptions,
@@ -361,6 +361,7 @@ export class RemoteScreenController {
         maxHeight: opts.maxHeight,
         fps: opts.fps,
         quality: opts.quality,
+        ...(opts.relayLimit ? { relayLimit: opts.relayLimit } : {}),
       });
     } catch (error) {
       if (this.active === session) {
@@ -501,14 +502,14 @@ export class RemoteScreenController {
   updateOptions(
     viewerId: number,
     sessionId: string,
-    opts: RemoteScreenQualityOptions
+    opts: RemoteScreenStreamOptions
   ): Promise<RemoteScreenUpdateOptionsResult> {
     return this.changeCapture(viewerId, sessionId, (session) => this.applyOptions(session, opts));
   }
 
   private async applyOptions(
     session: ActiveSession,
-    opts: RemoteScreenQualityOptions
+    opts: RemoteScreenStreamOptions
   ): Promise<RemoteScreenUpdateOptionsResult> {
     try {
       await this.ensureDriver().updateOptions(opts);

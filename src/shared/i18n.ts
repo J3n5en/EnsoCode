@@ -5603,6 +5603,12 @@ export const zhTranslations: Record<string, string> = {
   'Display {{index}}': '显示器 {{index}}',
   'Display {{index}} (Primary)': '显示器 {{index}}（主屏）',
   'Picture passes through the relay server': '画面经中继服务器转发',
+  'Relay · Saver': '中继 · 省流',
+  'Relay · High': '中继 · 高画质',
+  'Going through the relay. To save data it is held to {{resolution}}, {{fps}} fps and {{mbps}} Mbps on average. Your own choice comes back on a direct link.':
+    '画面正经中继转发，为省流量最高 {{resolution}}、{{fps}} 帧，平均 {{mbps}} Mbps。换回直连后恢复你选的画质。',
+  'Going through the relay. Raised to at most {{resolution}}, {{fps}} fps and {{mbps}} Mbps on average, for this connection only.':
+    '画面正经中继转发，已按你的选择放宽到最高 {{resolution}}、{{fps}} 帧，平均 {{mbps}} Mbps。仅本次连接有效。',
   'Recovering stream…': '正在自动恢复画面…',
   'System picture-in-picture': '系统画中画',
   'Exit system picture-in-picture': '退出系统画中画',

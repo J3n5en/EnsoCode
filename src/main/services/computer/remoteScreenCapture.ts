@@ -1,10 +1,20 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { REMOTE_SCREEN_LIMITS, type RemoteScreenIceServer } from '@shared/computer/remoteScreen';
+import {
+  REMOTE_SCREEN_LIMITS,
+  type RemoteScreenIceServer,
+  type RemoteScreenStreamOptions,
+} from '@shared/computer/remoteScreen';
 import { app, BrowserWindow, session, type WebContents } from 'electron';
 
 const PARTITION = 'remote-screen-capture';
 const IDLE_DESTROY_MS = 15_000;
+const ACK_TIMEOUT_MS = 1_500;
+/** 中继慢，放行太早旧帧会越积越多 */
+const RELAY_ACK_TIMEOUT_MS = 4_000;
+const RELAY_BURST_MS = 1_000;
+/** 按 4 Mbps 刚好 4 秒传完，和放行时间一致；1080p 文字画面到不了这么大 */
+const RELAY_MAX_FRAME_BYTES = 2_000_000;
 
 export interface CaptureFramePayload {
   sessionId: string;
@@ -42,24 +52,15 @@ export interface CaptureDriverCallbacks {
   onSignal(signal: CaptureSignalPayload): void;
 }
 
-export interface CaptureStartParams {
+export interface CaptureStartParams extends RemoteScreenStreamOptions {
   sessionId: string;
   mediaSourceId: string;
-  maxWidth: number;
-  maxHeight: number;
-  fps: number;
-  quality: number;
 }
 
 export interface CaptureDriver {
   start(params: CaptureStartParams): Promise<void>;
   switchSource(mediaSourceId: string, maxWidth: number, maxHeight: number): Promise<void>;
-  updateOptions(params: {
-    maxWidth: number;
-    maxHeight: number;
-    fps: number;
-    quality: number;
-  }): Promise<void>;
+  updateOptions(params: RemoteScreenStreamOptions): Promise<void>;
   ack(sessionId: string, seq: number): void;
   nudge(sessionId: string): Promise<void>;
   requestWebRtcOffer(sessionId: string, iceServers?: RemoteScreenIceServer[]): Promise<void>;
@@ -104,6 +105,13 @@ function captureHtml(): string {
   let lastAckSeq = 0;
   let lastSentAt = 0;
   let opts = { maxWidth: 1920, maxHeight: 1200, fps: 15, quality: 0.82 };
+  /** 只在手机说画面走中继时有值；只管 JPEG，WebRTC 一律按 opts */
+  let relay = null;
+  /** 已发字节按中继码率折算，付清到什么时刻 */
+  let relayPaidUntil = 0;
+  let lastSentUrl = '';
+  /** 手机真正确认过的序号；lastAckSeq 会被 nudge 直接推前，不能当作已收到 */
+  let confirmedSeq = 0;
   let latestFrame = null;
   let signals = [];
   let notifyTick = 0;
@@ -188,15 +196,19 @@ function captureHtml(): string {
   function captureJpeg(force) {
     if (!sessionId || !stream || webrtcConnected) return;
     if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
-    const now = Date.now();
-    // Backpressure: allow at most 1 unacked frame in flight, with 1500ms safety valve
-    if (!force && lastSentSeq > lastAckSeq && now - lastSentAt < 1500) return;
+    // 不用系统时钟：它往回调时，额度和放行会跟着卡住
+    const now = performance.now();
+    // Backpressure: allow at most 1 unacked frame in flight, with a safety valve
+    const ackTimeout = relay ? ${RELAY_ACK_TIMEOUT_MS} : ${ACK_TIMEOUT_MS};
+    if (!force && lastSentSeq > lastAckSeq && now - lastSentAt < ackTimeout) return;
+    if (!force && relay && now < relayPaidUntil) return;
 
     const vw = video.videoWidth;
     const vh = video.videoHeight;
     // 上限按画面朝向取，竖向窗口不会被横向的高度卡住；与 scaleResolutionDownTo 的规则一致
-    const longSide = Math.max(opts.maxWidth, opts.maxHeight);
-    const shortSide = Math.min(opts.maxWidth, opts.maxHeight);
+    const limits = relay ? [opts, relay] : [opts];
+    const longSide = Math.min(...limits.map((o) => Math.max(o.maxWidth, o.maxHeight)));
+    const shortSide = Math.min(...limits.map((o) => Math.min(o.maxWidth, o.maxHeight)));
     const landscape = vw >= vh;
     const scale = Math.min(
       1,
@@ -211,9 +223,21 @@ function captureHtml(): string {
     }
     ctx.imageSmoothingQuality = 'high';
     ctx.drawImage(video, 0, 0, w, h);
-    const url = canvas.toDataURL('image/jpeg', opts.quality);
+    let quality = Math.min(...limits.map((o) => o.quality));
+    let url = canvas.toDataURL('image/jpeg', quality);
     const comma = url.indexOf(',');
     if (comma === -1) return;
+    const sizeOf = (dataUrl) => (dataUrl.length - comma - 1) * 0.75;
+    if (relay) {
+      while (sizeOf(url) > ${RELAY_MAX_FRAME_BYTES} && quality > 0.2) {
+        quality = Math.max(0.2, quality - 0.15);
+        url = canvas.toDataURL('image/jpeg', quality);
+      }
+      if (!force && url === lastSentUrl && confirmedSeq === lastSentSeq) return;
+      const cost = (sizeOf(url) * 8) / relay.kbps;
+      relayPaidUntil = Math.max(relayPaidUntil, now - ${RELAY_BURST_MS}) + cost;
+    }
+    lastSentUrl = url;
     seq += 1;
     lastSentSeq = seq;
     lastSentAt = now;
@@ -223,7 +247,7 @@ function captureHtml(): string {
       data: url.slice(comma + 1),
       width: w,
       height: h,
-      ts: now,
+      ts: Date.now(),
     };
     notifyHost();
   }
@@ -283,9 +307,21 @@ function captureHtml(): string {
     } catch {}
   }
 
+  function useOptions(next) {
+    const read = (o) => ({
+      maxWidth: o.maxWidth,
+      maxHeight: o.maxHeight,
+      fps: o.fps,
+      quality: Math.min(0.95, Math.max(0.2, o.quality / 100)),
+    });
+    opts = read(next);
+    relay = next.relayLimit ? { ...read(next.relayLimit), kbps: next.relayLimit.kbps } : null;
+  }
+
   function restartLoop() {
     if (loopTimer) clearInterval(loopTimer);
-    const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, opts.fps)));
+    const fps = relay ? Math.min(opts.fps, relay.fps) : opts.fps;
+    const intervalMs = Math.max(16, Math.round(1000 / Math.max(1, fps)));
     loopTimer = setInterval(() => captureJpeg(false), intervalMs);
   }
 
@@ -328,13 +364,11 @@ function captureHtml(): string {
     lastSentSeq = 0;
     lastAckSeq = 0;
     lastSentAt = 0;
+    relayPaidUntil = 0;
+    lastSentUrl = '';
+    confirmedSeq = 0;
     latestFrame = null;
-    opts = {
-      maxWidth: params.maxWidth,
-      maxHeight: params.maxHeight,
-      fps: params.fps,
-      quality: Math.min(0.95, Math.max(0.2, params.quality / 100)),
-    };
+    useOptions(params);
     try {
       const next = await openDesktopStream(params.mediaSourceId);
       if (sessionId !== params.sessionId) {
@@ -412,21 +446,24 @@ function captureHtml(): string {
 
   window.__updateOptions = async (nextOpts) => {
     if (!sessionId) return { ok: false, error: 'no-active-session' };
-    opts = {
-      maxWidth: nextOpts.maxWidth,
-      maxHeight: nextOpts.maxHeight,
-      fps: nextOpts.fps,
-      quality: Math.min(0.95, Math.max(0.2, nextOpts.quality / 100)),
-    };
+    useOptions(nextOpts);
     restartLoop();
     await applySenderParams();
-    captureWhenReady();
+    if (relay) {
+      // 双指缩放会连着改尺寸：中继上一定重发一次，但仍等额度，不插队
+      lastSentUrl = '';
+      captureJpeg(false);
+    } else {
+      captureWhenReady();
+    }
     return { ok: true };
   };
 
   window.__ack = (id, ackSeq) => {
     if (id !== sessionId) return;
-    if (ackSeq > lastAckSeq) lastAckSeq = ackSeq;
+    const seen = Math.min(ackSeq, lastSentSeq);
+    if (seen > lastAckSeq) lastAckSeq = seen;
+    if (seen > confirmedSeq) confirmedSeq = seen;
   };
 
   window.__nudgeFrame = async (id) => {
