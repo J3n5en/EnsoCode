@@ -1,3 +1,4 @@
+import { NATIVE_PIP_AUTO_KEY } from '@shared/nativePip';
 import type { ProjectedMessage } from '@shared/types/agent';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -7,7 +8,6 @@ import {
   loadNativePipAspect,
   loadNativePipAuto,
   loadNativePipFollow,
-  NATIVE_PIP_AUTO_KEY,
   parseInvokeSessionId,
   projectMessagesForPip,
   saveNativePipAspect,

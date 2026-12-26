@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  createJpegPipBridge,
   enterSystemPip,
   exitSystemPip,
   isSystemPipSupported,
@@ -76,38 +75,5 @@ describe('screenSystemPip', () => {
     expect(await exitSystemPip(video)).toBe(true);
     expect(video.webkitSetPresentationMode).toHaveBeenCalledWith('inline');
     expect(isVideoInSystemPip(video)).toBe(false);
-  });
-
-  it('bridges JPEG frames through canvas.captureStream and stops tracks on cleanup', () => {
-    const stopTrack = vi.fn();
-    const fakeStream = {
-      getTracks: () => [{ stop: stopTrack }],
-    } as unknown as MediaStream;
-    const drawImage = vi.fn();
-    const fillRect = vi.fn();
-    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-      drawImage,
-      fillRect,
-      fillStyle: '#000',
-    } as unknown as CanvasRenderingContext2D);
-    Object.defineProperty(HTMLCanvasElement.prototype, 'captureStream', {
-      configurable: true,
-      value: vi.fn(() => fakeStream),
-    });
-
-    const img = document.createElement('img');
-    Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 1280 });
-    Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 720 });
-
-    const bridge = createJpegPipBridge(15);
-    const stream = bridge.ensureStream(img, 1280, 720);
-    expect(stream).toBe(fakeStream);
-    expect(drawImage).toHaveBeenCalledTimes(1);
-
-    bridge.drawImage(img);
-    expect(drawImage).toHaveBeenCalledTimes(2);
-
-    bridge.stop();
-    expect(stopTrack).toHaveBeenCalledTimes(1);
   });
 });
