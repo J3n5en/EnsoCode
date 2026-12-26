@@ -1681,6 +1681,8 @@ export const zhTranslations: Record<string, string> = {
   'Collapse all images': '全部收起',
   'Expand all images': '全部展开',
   'Show image': '查看图片',
+  'Show all images': '展开全部图片',
+  'Hide all images': '收起全部图片',
   'Thought for {{duration}}': '思考了 {{duration}}',
   'Working…': '生成中…',
   'Map the project': '梳理项目结构',

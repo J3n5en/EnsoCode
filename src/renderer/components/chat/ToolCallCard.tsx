@@ -17,6 +17,7 @@ import { useSessionsStore } from '@/stores/sessions';
 import type { TimelineItem } from '@/stores/sessions/timeline';
 import { useSettingsStore } from '@/stores/settings';
 import { CopyButton } from './CopyButton';
+import { ImageViewBulkMenu } from './ImageViewBulkMenu';
 import { Markdown } from './Markdown';
 import { StepDot } from './StepNode';
 import { ImageViewPlaceholder, ToolImagePreview } from './ToolImagePreview';
@@ -27,6 +28,9 @@ type ToolItem = Extract<TimelineItem, { kind: 'tool' }>;
 /** 看图卡片默认展开，图直接摆在时间线上；点卡片头收起 */
 const showsImage = (card: ToolCardView): boolean =>
   card.blocks.some((block) => block.kind === 'image');
+
+const isViewedImage = (card: ToolCardView): boolean =>
+  card.name === 'image_view' && showsImage(card);
 
 /** 秘书卡片里 image_view 收起占位：文件名来自图块，尺寸/大小来自 kv 行（路径行只做 title） */
 function imageViewCardPlaceholderInfo(card: ToolCardView): {
@@ -161,29 +165,28 @@ export function ToolCallCards({
       data-count={present.cards.length}
       className="my-0.5 w-full min-w-0 text-[13px]"
     >
-      <button
-        type="button"
-        data-enso="tool-card-expand"
-        aria-expanded={open}
-        onClick={toggleOpen}
-        className="group/step flex min-h-6 w-full min-w-0 items-center gap-2 text-left text-[13px] text-muted-foreground"
-      >
-        <StepDot state={state} />
-        <span className="min-w-0 flex-1 truncate">
-          {present.grouped ? present.title : single?.title}
-        </span>
-        {single?.status ? <StatusBadge status={single.status} /> : null}
-        <ChevronRight
-          className={cn(
-            'h-3 w-3 shrink-0 opacity-0 transition-[opacity,transform] group-hover/step:opacity-100',
-            open && 'rotate-90 opacity-100'
-          )}
-        />
-      </button>
-      {!open &&
-      single &&
-      single.name === 'image_view' &&
-      single.blocks.some((block) => block.kind === 'image') ? (
+      <ImageViewBulkMenu enabled={present.cards.some(isViewedImage)}>
+        <button
+          type="button"
+          data-enso="tool-card-expand"
+          aria-expanded={open}
+          onClick={toggleOpen}
+          className="group/step flex min-h-6 w-full min-w-0 items-center gap-2 text-left text-[13px] text-muted-foreground"
+        >
+          <StepDot state={state} />
+          <span className="min-w-0 flex-1 truncate">
+            {present.grouped ? present.title : single?.title}
+          </span>
+          {single?.status ? <StatusBadge status={single.status} /> : null}
+          <ChevronRight
+            className={cn(
+              'h-3 w-3 shrink-0 opacity-0 transition-[opacity,transform] group-hover/step:opacity-100',
+              open && 'rotate-90 opacity-100'
+            )}
+          />
+        </button>
+      </ImageViewBulkMenu>
+      {!open && single && isViewedImage(single) ? (
         <div className={cn('mt-1 mb-1.5', framed ? 'ml-5' : 'pl-5')}>
           <ImageViewPlaceholder {...imageViewCardPlaceholderInfo(single)} onExpand={toggleOpen} />
         </div>
@@ -253,25 +256,27 @@ function NestedCard({
   const [open, toggleOpen] = useOpenWhen(showsImage(card), conversationId, rowId, defaultCollapsed);
   return (
     <div className="pl-5">
-      <button
-        type="button"
-        data-enso="tool-card-expand"
-        aria-expanded={open}
-        onClick={toggleOpen}
-        className="group/step flex min-h-6 w-full min-w-0 items-center gap-2 text-left text-[13px] text-muted-foreground"
-      >
-        <span className="min-w-0 flex-1 truncate">{card.title}</span>
-        {card.status ? <StatusBadge status={card.status} /> : null}
-        <ChevronRight
-          className={cn(
-            'h-3 w-3 shrink-0 opacity-0 transition-[opacity,transform] group-hover/step:opacity-100',
-            open && 'rotate-90 opacity-100'
-          )}
-        />
-      </button>
+      <ImageViewBulkMenu enabled={isViewedImage(card)}>
+        <button
+          type="button"
+          data-enso="tool-card-expand"
+          aria-expanded={open}
+          onClick={toggleOpen}
+          className="group/step flex min-h-6 w-full min-w-0 items-center gap-2 text-left text-[13px] text-muted-foreground"
+        >
+          <span className="min-w-0 flex-1 truncate">{card.title}</span>
+          {card.status ? <StatusBadge status={card.status} /> : null}
+          <ChevronRight
+            className={cn(
+              'h-3 w-3 shrink-0 opacity-0 transition-[opacity,transform] group-hover/step:opacity-100',
+              open && 'rotate-90 opacity-100'
+            )}
+          />
+        </button>
+      </ImageViewBulkMenu>
       {open ? (
         <CardDetails card={card} known={known} onOpen={onOpen} framed={framed} nested />
-      ) : card.name === 'image_view' && card.blocks.some((block) => block.kind === 'image') ? (
+      ) : isViewedImage(card) ? (
         <div className="mt-1 mb-1.5">
           <ImageViewPlaceholder {...imageViewCardPlaceholderInfo(card)} onExpand={toggleOpen} />
         </div>

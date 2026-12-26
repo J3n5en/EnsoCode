@@ -165,6 +165,7 @@ import { useChatHost } from './chatHost';
 import { CollapsibleMessageBody, MessageSearchHitContext } from './collapsibleMessage';
 import { compactionFreedPercent } from './contextBreakdown';
 import { renderHighlighted, useChatSearchHighlight } from './highlightQuery';
+import { ImageViewBulkMenu } from './ImageViewBulkMenu';
 import { InboundImageList } from './InboundImageList';
 import { GOAL_FRAME, GoalIcon, NOTICE_BOX, NOTICE_FRAME, NOTICE_ICON } from './injectedVisual';
 import { LocalFileTrigger, Markdown } from './Markdown';
@@ -3527,91 +3528,93 @@ function ToolRow({
       data-user-open={userOpened ? 'true' : undefined}
     >
       <div className="flex items-center gap-1">
-        <button
-          type="button"
-          disabled={!expandable}
-          onClick={toggleExpanded}
-          className={cn(
-            'group/step flex min-h-6 min-w-0 flex-1 items-center gap-2 text-left text-[13px]',
-            SUBTLE_TEXT,
-            expandable && 'cursor-pointer'
-          )}
-        >
-          <StepDot state={item.state} />
-          <span
+        <ImageViewBulkMenu enabled={isImageView}>
+          <button
+            type="button"
+            disabled={!expandable}
+            onClick={toggleExpanded}
             className={cn(
-              'shrink-0 text-muted-foreground transition-colors group-hover/step:text-foreground',
-              item.state === 'running' && cn(BREATHE, 'text-foreground')
+              'group/step flex min-h-6 min-w-0 flex-1 items-center gap-2 text-left text-[13px]',
+              SUBTLE_TEXT,
+              expandable && 'cursor-pointer'
             )}
           >
-            {labelKey ? t(labelKey) : (mcp?.tool ?? item.name)}
-          </span>
-          <span
-            className={cn(
-              'min-w-0 flex-1 truncate font-mono text-[12px]',
-              item.state === 'error' ? 'text-destructive' : 'text-muted-foreground',
-              item.state === 'running' && BREATHE
-            )}
-          >
-            {item.state === 'error' && item.output
-              ? summary && item.name === 'apply_patch' && hasFileChanges
-                ? `${headerSummary} · ${firstLine(item.output)}`
-                : subagentError
-                  ? t(subagentError)
-                  : shellFailureHeadline(stripAnsi(item.output))
-              : summary
-                ? headerSummary
-                : null}
-          </span>
-          {item.backgroundTaskId && (
+            <StepDot state={item.state} />
             <span
-              className="shrink-0 text-[11px] text-muted-foreground"
-              title={item.backgroundTaskId}
-            >
-              {t('Moved to background')}
-            </span>
-          )}
-          {item.shellFailure && item.state !== 'running' && (
-            <ShellFailureBadge failure={item.shellFailure} />
-          )}
-          {item.dcgWarning && <DcgWarningBadge warning={item.dcgWarning} />}
-          {item.state === 'reviewing' ? (
-            <span className={cn('shrink-0 text-[11px] text-foreground', BREATHE)}>
-              {t('Assistant reviewing…')}
-            </span>
-          ) : item.state === 'running' && item.startedAt !== null ? (
-            <>
-              {item.callId && (item.name === 'bash' || item.name === 'powershell') && (
-                <ShellRunStatusLive
-                  callId={item.callId}
-                  startedAt={item.startedAt}
-                  output={item.output ?? ''}
-                />
-              )}
-              <RunningElapsed itemKey={item.key} since={item.startedAt ?? undefined} />
-            </>
-          ) : (
-            (item.agentMeta || item.durationMs !== null) && (
-              <span className="shrink-0 font-mono text-[10px] text-muted-foreground/70 tabular-nums">
-                {[
-                  item.agentMeta?.modelId,
-                  item.agentMeta?.outputTokens ? `${item.agentMeta.outputTokens} tok` : null,
-                  item.durationMs !== null ? formatDuration(item.durationMs) : null,
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-              </span>
-            )
-          )}
-          {expandable && (
-            <ChevronRight
               className={cn(
-                'h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-[opacity,transform] group-hover/step:opacity-100',
-                expanded && 'rotate-90 opacity-100'
+                'shrink-0 text-muted-foreground transition-colors group-hover/step:text-foreground',
+                item.state === 'running' && cn(BREATHE, 'text-foreground')
               )}
-            />
-          )}
-        </button>
+            >
+              {labelKey ? t(labelKey) : (mcp?.tool ?? item.name)}
+            </span>
+            <span
+              className={cn(
+                'min-w-0 flex-1 truncate font-mono text-[12px]',
+                item.state === 'error' ? 'text-destructive' : 'text-muted-foreground',
+                item.state === 'running' && BREATHE
+              )}
+            >
+              {item.state === 'error' && item.output
+                ? summary && item.name === 'apply_patch' && hasFileChanges
+                  ? `${headerSummary} · ${firstLine(item.output)}`
+                  : subagentError
+                    ? t(subagentError)
+                    : shellFailureHeadline(stripAnsi(item.output))
+                : summary
+                  ? headerSummary
+                  : null}
+            </span>
+            {item.backgroundTaskId && (
+              <span
+                className="shrink-0 text-[11px] text-muted-foreground"
+                title={item.backgroundTaskId}
+              >
+                {t('Moved to background')}
+              </span>
+            )}
+            {item.shellFailure && item.state !== 'running' && (
+              <ShellFailureBadge failure={item.shellFailure} />
+            )}
+            {item.dcgWarning && <DcgWarningBadge warning={item.dcgWarning} />}
+            {item.state === 'reviewing' ? (
+              <span className={cn('shrink-0 text-[11px] text-foreground', BREATHE)}>
+                {t('Assistant reviewing…')}
+              </span>
+            ) : item.state === 'running' && item.startedAt !== null ? (
+              <>
+                {item.callId && (item.name === 'bash' || item.name === 'powershell') && (
+                  <ShellRunStatusLive
+                    callId={item.callId}
+                    startedAt={item.startedAt}
+                    output={item.output ?? ''}
+                  />
+                )}
+                <RunningElapsed itemKey={item.key} since={item.startedAt ?? undefined} />
+              </>
+            ) : (
+              (item.agentMeta || item.durationMs !== null) && (
+                <span className="shrink-0 font-mono text-[10px] text-muted-foreground/70 tabular-nums">
+                  {[
+                    item.agentMeta?.modelId,
+                    item.agentMeta?.outputTokens ? `${item.agentMeta.outputTokens} tok` : null,
+                    item.durationMs !== null ? formatDuration(item.durationMs) : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              )
+            )}
+            {expandable && (
+              <ChevronRight
+                className={cn(
+                  'h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-[opacity,transform] group-hover/step:opacity-100',
+                  expanded && 'rotate-90 opacity-100'
+                )}
+              />
+            )}
+          </button>
+        </ImageViewBulkMenu>
         {item.state === 'running' && item.callId && !host && (
           <MoveToBackgroundButton callId={item.callId} waiting={Boolean(item.waiting)} />
         )}

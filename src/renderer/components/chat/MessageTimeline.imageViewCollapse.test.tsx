@@ -1,6 +1,6 @@
 import type { ProjectedMessage } from '@shared/types/agent';
 import { parseHTML } from 'linkedom';
-import { act, type ComponentProps, createElement } from 'react';
+import { act, type ComponentProps, createElement, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildTimeline, foldTimeline, type TimelineItem } from '@/stores/sessions/timeline';
@@ -8,6 +8,7 @@ import { useTurnCollapseStore } from '@/stores/turnCollapse';
 import { imageViewCollapseTargets } from './imageViewCollapse';
 import { MessageTimeline } from './MessageTimeline';
 
+const viewport = vi.hoisted(() => ({ mobile: false }));
 const settings = {
   autoCollapseTurns: false,
   expandLiveReasoning: true,
@@ -30,6 +31,67 @@ vi.mock('@/components/ui/button', () => ({
   Button: (props: ComponentProps<'button'>) =>
     createElement('button', { type: 'button', ...props }),
 }));
+vi.mock('@/hooks/useViewport', () => ({ useIsMobile: () => viewport.mobile }));
+// Base UI 的弹层定位在 linkedom 里跑不起来：保留触发器的事件约定（contextmenu 打开、touchstart 不外传）
+vi.mock('@/components/ui/context-menu', async () => {
+  const { cloneElement, createContext, useContext, useState } = await import('react');
+  const Menu = createContext<{ open: boolean; setOpen: (open: boolean) => void }>({
+    open: false,
+    setOpen: () => {},
+  });
+  return {
+    ContextMenu: ({
+      children,
+      onOpenChange,
+    }: {
+      children: ReactNode;
+      onOpenChange?: (open: boolean) => void;
+    }) => {
+      const [open, set] = useState(false);
+      const setOpen = (next: boolean) => {
+        set(next);
+        onOpenChange?.(next);
+      };
+      return <Menu.Provider value={{ open, setOpen }}>{children}</Menu.Provider>;
+    },
+    ContextMenuTrigger: ({
+      render: element,
+      onContextMenu,
+      onTouchStart,
+      onTouchEnd,
+    }: ComponentProps<'button'> & { render: ReactElement<ComponentProps<'button'>> }) => {
+      const { setOpen } = useContext(Menu);
+      return cloneElement(element, {
+        onContextMenu: (event) => {
+          onContextMenu?.(event);
+          setOpen(true);
+        },
+        onTouchStart: (event) => {
+          onTouchStart?.(event);
+          event.stopPropagation();
+        },
+        onTouchEnd,
+      });
+    },
+    ContextMenuPopup: ({ children }: { children: ReactNode }) =>
+      useContext(Menu).open ? <div role="menu">{children}</div> : null,
+    ContextMenuItem: ({ children, onClick }: ComponentProps<'button'>) => {
+      const { setOpen } = useContext(Menu);
+      return (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={(event) => {
+            onClick?.(event);
+            setOpen(false);
+          }}
+        >
+          {children}
+        </button>
+      );
+    },
+  };
+});
 vi.mock('react-virtuoso', () => ({ Virtuoso: () => null }));
 vi.mock('./chatHost', () => ({ useChatHost: () => null }));
 vi.mock('./NavRail', () => ({ NavRail: () => null }));
@@ -126,6 +188,7 @@ let root: Root;
 let container: HTMLElement;
 
 beforeEach(() => {
+  viewport.mobile = false;
   settings.autoExpandImageViews = true;
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   vi.stubGlobal('window', window);
@@ -253,5 +316,121 @@ describe('MessageTimeline 全部收起 / 全部展开 image_view 结果图', () 
     expect(imgs()).toBe(1);
     expect(placeholders()).toBe(0);
     expect(toggleAll()?.textContent).toContain('Collapse all images');
+  });
+});
+
+describe('手机端：长按菜单代替浮动按钮', () => {
+  const fire = async (node: Element | null | undefined, type: string) => {
+    if (!node) throw new Error(`没有可触发 ${type} 的元素`);
+    const event = new window.Event(type, { bubbles: true, cancelable: true });
+    await act(async () => {
+      node.dispatchEvent(event);
+    });
+    return event;
+  };
+  const placeholder = () => container.querySelector('[data-enso="image-view-placeholder"]');
+  const toolRowHeader = () => container.querySelector('[data-enso="tool-row"] button');
+  const cardHeader = () => container.querySelector('[data-enso="tool-card-expand"]');
+  const menuItems = () =>
+    [...container.querySelectorAll('[role="menuitem"]')].map((node) => node.textContent);
+  const choose = (label: string) =>
+    fire(
+      [...container.querySelectorAll('[role="menuitem"]')].find(
+        (node) => node.textContent === label
+      ),
+      'click'
+    );
+
+  beforeEach(() => {
+    viewport.mobile = true;
+    settings.autoExpandImageViews = false;
+  });
+
+  it('普通会话和秘书会话都不渲染浮动按钮', async () => {
+    await render();
+    expect(placeholders()).toBe(2);
+    expect(toggleAll()).toBeNull();
+    await render(foldedSecretary(false), true);
+    expect(toggleAll()).toBeNull();
+  });
+
+  it('桌面端没有长按菜单，浮动按钮仍在', async () => {
+    viewport.mobile = false;
+    await render();
+    expect(toggleAll()).not.toBeNull();
+    await fire(placeholder(), 'contextmenu');
+    expect(menuItems()).toEqual([]);
+  });
+
+  it('长按占位条展开全部，再长按标题行收起全部', async () => {
+    await render();
+    await fire(placeholder(), 'contextmenu');
+    expect(menuItems()).toEqual(['Show all images']);
+    await choose('Show all images');
+    expect(imgs()).toBe(2);
+    expect(placeholders()).toBe(0);
+
+    await fire(toolRowHeader(), 'contextmenu');
+    expect(menuItems()).toEqual(['Hide all images']);
+    await choose('Hide all images');
+    expect(imgs()).toBe(0);
+    expect(placeholders()).toBe(2);
+  });
+
+  it('轻点占位条只展开这一张，此时菜单两项都给', async () => {
+    await render();
+    const touchEnd = await fire(placeholder(), 'touchend');
+    expect(touchEnd.defaultPrevented).toBe(false);
+    await fire(placeholder(), 'click');
+    expect(imgs()).toBe(1);
+    expect(placeholders()).toBe(1);
+    await fire(placeholder(), 'contextmenu');
+    expect(menuItems()).toEqual(['Show all images', 'Hide all images']);
+  });
+
+  it('长按打开菜单后松手，取消系统补发的点击；下一次轻点不受影响', async () => {
+    await render();
+    await fire(placeholder(), 'touchstart');
+    await fire(placeholder(), 'contextmenu');
+    expect((await fire(placeholder(), 'touchend')).defaultPrevented).toBe(true);
+    await fire(placeholder(), 'touchstart');
+    expect((await fire(placeholder(), 'touchend')).defaultPrevented).toBe(false);
+  });
+
+  it('秘书会话分组卡片：外层收起时从组标题展开全部，再从组内标题收起', async () => {
+    await render(foldedSecretary(false), true);
+    expect(placeholders()).toBe(0);
+    await fire(cardHeader(), 'contextmenu');
+    expect(menuItems()).toEqual(['Show all images']);
+    await choose('Show all images');
+    expect(imgs()).toBe(2);
+
+    const nested = container.querySelectorAll('[data-enso="tool-card-expand"]')[1];
+    await fire(nested, 'contextmenu');
+    expect(menuItems()).toEqual(['Hide all images']);
+    await choose('Hide all images');
+    expect(imgs()).toBe(0);
+  });
+
+  it('秘书会话分组卡片：组内占位条的菜单同样有效', async () => {
+    await render(foldedSecretary(true), true);
+    await fire(placeholder(), 'contextmenu');
+    expect(menuItems()).toEqual(['Show all images']);
+    await choose('Show all images');
+    expect(imgs()).toBe(1);
+    expect(placeholders()).toBe(0);
+  });
+
+  it('从占位条开始上滑也算用户滚动，停止跟随到底', async () => {
+    await render();
+    const scroller = container.querySelector('.overflow-y-auto') as HTMLElement;
+    Object.defineProperties(scroller, {
+      scrollHeight: { value: 2000 },
+      clientHeight: { value: 500 },
+      scrollTop: { value: 0, writable: true },
+    });
+    await fire(placeholder(), 'touchstart');
+    await fire(scroller, 'scroll');
+    expect(container.textContent).toContain('Scroll to bottom');
   });
 });
