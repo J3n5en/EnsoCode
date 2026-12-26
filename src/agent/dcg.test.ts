@@ -618,9 +618,175 @@ describe('deletesTempRoot', () => {
     }
   });
   /* biome-ignore-end lint/suspicious/noTemplateCurlyInString: shell 参数展开写法 */
+
+  /* biome-ignore-start lint/suspicious/noTemplateCurlyInString: shell 参数展开写法 */
+  describe('命令替换、续行与跨行引号', () => {
+    const expectAll = (commands: string[], hit: boolean) => {
+      for (const command of commands) expect(deletesTempRoot(command), command).toBe(hit);
+    };
+
+    it('heredoc 之外的反引号会执行', () => {
+      expectAll(
+        [
+          'echo `rm -rf /tmp/*`',
+          'echo "`rm -rf /tmp/*`"',
+          'x=`ls; rm -rf /tmp/*`',
+          'echo `echo \\`rm -rf /tmp/*\\``',
+          'echo $(echo `rm -rf /tmp/*`)',
+          'echo "it\'s `rm -rf /tmp/*`"',
+          'echo "${x:-`rm -rf /tmp/*`}"',
+          "bash -c 'echo `rm -rf /tmp/*`'",
+          'rm -rf `echo /tmp/*`',
+        ],
+        true
+      );
+      expectAll(
+        [
+          "echo '`rm -rf /tmp/*`'",
+          "git commit -m 'avoid `rm -rf /tmp/*`'",
+          'echo \\`rm -rf /tmp/*\\`',
+          'echo "\\`rm -rf /tmp/*\\`"',
+          'echo `rm -rf /tmp/enso-x`',
+          'echo `date` # `rm -rf /tmp/*`',
+          'echo `rm -rf /tmp/enso-x`; ls /tmp/a*',
+        ],
+        false
+      );
+    });
+
+    it('命令替换里的 cd 只影响该子 shell', () => {
+      expectAll(
+        [
+          'echo $(cd /tmp && rm -rf *)',
+          'echo "$(cd /tmp && rm -rf *)"',
+          'echo `cd /tmp && rm -rf *`',
+          'echo $(echo $(cd /tmp; rm -rf *))',
+          'echo $(cd /tmp; echo $(rm -rf *))',
+          'cd /tmp && echo $(rm -rf *)',
+          'cd /tmp; echo $(cd /srv; ls); rm -rf *',
+          'cd /tmp; echo $(ls; cd /srv; ls); rm -rf *',
+          'x=$(case $y in a) cd /tmp;; esac; cd /tmp; rm -rf *)',
+          'ssh ali "echo $(cd /tmp && rm -rf *)"',
+        ],
+        true
+      );
+      expectAll(
+        [
+          "echo '$(cd /tmp && rm -rf *)'",
+          "echo '`cd /tmp && rm -rf *`'",
+          'echo $(cd /tmp && ls); rm -rf *',
+          'echo $(ls; cd /tmp; ls); rm -rf *',
+          'echo "$(ls; cd /tmp; ls)"; rm -rf *',
+          'echo `ls; cd /tmp; ls`; rm -rf *',
+          'echo $(cd /tmp/enso-x && rm -rf *)',
+          'cd /tmp; echo $(cd /srv/app; rm -rf *)',
+          'dir=$(cd /tmp && pwd); rm -rf ./build',
+          'x=$(rm -rf /tmp/enso-x; ls /tmp/a*)',
+        ],
+        false
+      );
+    });
+
+    it('heredoc 命令头续行时，续行仍是命令', () => {
+      expectAll(
+        [
+          'cat <<EOF && \\\nrm -rf /tmp/*\nbody\nEOF',
+          "cat <<'EOF' > /srv/x && \\\n  cd /tmp && \\\n  rm -rf *\nbody\nEOF",
+          'cat \\\n  <<EOF \\\n  && rm -rf /tmp/*\nbody\nEOF',
+          'cat <<EOF \\\n  | grep x\n$(rm -rf /tmp/*)\nEOF',
+          "cat <<'EOF' | \\\n  sh\nrm -rf /tmp/*\nEOF",
+          'cd \\\n  /tmp && rm -rf *',
+        ],
+        true
+      );
+      expectAll(
+        [
+          "cat <<'EOF' > /srv/x && \\\n  echo ok\nrm -rf /tmp/*\n$(rm -rf /tmp/*)\nEOF",
+          'cat <<EOF \\\n  | grep x\nrm -rf /tmp/*\nEOF',
+          "cat <<'EOF' && \\\nrm -rf /tmp/enso-x\nrm -rf /tmp/*\nEOF",
+        ],
+        false
+      );
+    });
+
+    it('引号里的 << 不是 heredoc 起点', () => {
+      expectAll(
+        [
+          'echo "\ncat <<EOF\n"\nrm -rf /tmp/*\nEOF',
+          "echo '\ncat <<EOF\n'\nrm -rf /tmp/*\nEOF",
+          "echo 'usage:\n  cat <<EOF'\ncd /tmp\nrm -rf *\nEOF",
+          'echo "a\n\\"\ncat <<EOF"\nrm -rf /tmp/*\nEOF',
+          'echo "\ncat <<EOF\n$(rm -rf /tmp/*)\nEOF\n"',
+        ],
+        true
+      );
+      expectAll(
+        [
+          "echo 'a\nb' && cat <<'EOF'\nrm -rf /tmp/*\nEOF",
+          'echo "it\'s\nfine" && cat <<EOF\nrm -rf /tmp/*\nEOF',
+          'echo "\ncat <<EOF\n"\nrm -rf /tmp/enso-x\nEOF',
+          "# don't\ncat <<'EOF'\nrm -rf /tmp/*\nEOF",
+        ],
+        false
+      );
+    });
+
+    it('提交说明与 PR 正文里的 heredoc 只是文字，会执行的替换仍要拦', () => {
+      expectAll(
+        [
+          'git commit -m "$(cat <<\'EOF\'\nfix: 不再执行 rm -rf /tmp/*\n\n- it\'s "quoted" `rm -rf /tmp/*` $(rm -rf /tmp/*)\nEOF\n)"',
+          'git commit -m "$(cat <<EOF\nuse rm -rf /tmp/* never\nEOF\n)"',
+          'git commit -m "$(cat <<EOF\n\\$(rm -rf /tmp/*) \\`rm -rf /tmp/*\\`\nEOF\n)"',
+          'cd /srv/app && git add -A && git commit -m "$(cat <<\'EOF\'\nrm -rf /tmp/*\nEOF\n)" 2>&1 | tail -3',
+          'git -C /srv/app commit --amend -m "$(cat <<\'EOF\'\nrm -rf /tmp/*\nEOF\n)"',
+          'gh pr create --title x \\\n  --body "$(cat <<\'EOF\'\nrm -rf /tmp/*\nEOF\n)"',
+        ],
+        false
+      );
+      expectAll(
+        [
+          'git commit -m "$(cat <<EOF\n$(rm -rf /tmp/*)\nEOF\n)"',
+          'git commit -m "$(cat <<EOF\nnote `rm -rf /tmp/*`\nEOF\n)"',
+          'git commit -m "$(cat <<EOF\n$(cd /tmp && rm -rf *)\nEOF\n)"',
+          'git commit -m "$(cat <<\'EOF\'\nx\nEOF\n)" && rm -rf /tmp/*',
+          'git commit -m "$(rm -rf /tmp/*)"',
+          // 替换的输出被当成脚本执行
+          'bash -c "$(cat <<\'EOF\'\nrm -rf /tmp/*\nEOF\n)"',
+          'eval "$(cat <<\'EOF\'\nrm -rf /tmp/*\nEOF\n)"',
+          'ssh ali "$(cat <<\'EOF\'\nrm -rf /tmp/*\nEOF\n)"',
+          'git rebase --exec "$(cat <<\'EOF\'\nrm -rf /tmp/*\nEOF\n)" main',
+        ],
+        true
+      );
+    });
+
+    it('超长输入不随长度平方变慢', () => {
+      for (const command of [
+        '`a` '.repeat(30_000),
+        '$(a) '.repeat(30_000),
+        'echo "$('.repeat(20_000),
+        '$(('.repeat(40_000),
+        '${'.repeat(40_000),
+        'cat <<A \\\n'.repeat(10_000),
+        'cat <<A\n'.repeat(20_000),
+        "echo '\n<<A\n'\n".repeat(10_000),
+      ]) {
+        const start = performance.now();
+        deletesTempRoot(command);
+        expect(performance.now() - start, command.slice(0, 20)).toBeLessThan(2_000);
+      }
+    });
+  });
+  /* biome-ignore-end lint/suspicious/noTemplateCurlyInString: shell 参数展开写法 */
 });
 
 describe('withTempRootGuard', () => {
+  it('PowerShell 的反引号是转义，不当成命令替换', async () => {
+    const guard = withTempRootGuard(undefined);
+    const command = 'Get-ChildItem $env:TEMP -Filter `[x] | Remove-Item -Filter `[y]';
+    expect((await guard('powershell', command))?.ruleId).toBe(TEMP_ROOT_RULE_ID);
+  });
+
   it('Temp 根删除先于 dcg 命中，其余交给内层守卫', async () => {
     const inner = async (_tool: string, command: string) =>
       command === 'git reset --hard' ? { ruleId: 'core.git:reset-hard', reason: 'x' } : null;
