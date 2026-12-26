@@ -473,7 +473,8 @@ export type RemoteScreenInputCommand =
       points?: Array<{ fx: number; fy: number }>;
     }
   | { kind: 'scroll'; fx: number; fy: number; dx: number; dy: number }
-  | { kind: 'text'; text: string }
+  /** typed：在键盘上逐个打出的字符，电脑按真实按键处理；其余文字原样上屏 */
+  | { kind: 'text'; text: string; typed?: true }
   | { kind: 'key'; key: string; modifiers?: RemoteScreenModifier[] }
   | { kind: 'clipboardPaste'; text: string; paste?: boolean };
 
@@ -843,7 +844,9 @@ export function parseRemoteScreenInputCommand(input: unknown): RemoteScreenInput
       ) {
         return null;
       }
-      return { kind: 'text', text: input.text };
+      return input.typed === true && isTypedCharacter(input.text)
+        ? { kind: 'text', text: input.text, typed: true }
+        : { kind: 'text', text: input.text };
     }
     case 'key': {
       if (typeof input.key !== 'string') return null;
@@ -871,6 +874,11 @@ export function parseRemoteScreenInputCommand(input: unknown): RemoteScreenInput
   }
 }
 
+/** 键盘上一个键能打出的可见字符（含空格） */
+export function isTypedCharacter(text: string): boolean {
+  return /^[ -~]$/.test(text);
+}
+
 /** 锁屏时只转发键盘：一次一个字符或一个按键。鼠标、粘贴和整段文字不收 */
 export function parseRemoteScreenLockInputCommand(
   input: unknown
@@ -879,7 +887,9 @@ export function parseRemoteScreenLockInputCommand(
   if (command?.kind === 'key') return command;
   if (command?.kind !== 'text') return null;
   const [char, ...rest] = command.text;
-  return rest.length === 0 && char >= ' ' && char !== '\u007f' ? command : null;
+  return rest.length === 0 && char >= ' ' && char !== '\u007f'
+    ? { kind: 'text', text: char }
+    : null;
 }
 
 /** 会提交密码的按键：回车的各种写法，以及等同回车的 Ctrl+M、Ctrl+J */

@@ -8,6 +8,7 @@ import {
   normalizedToContainPosition,
   parseRemoteScreenAck,
   parseRemoteScreenInputCommand,
+  parseRemoteScreenLockInputCommand,
   parseRemoteScreenQualityOptions,
   parseRemoteScreenSignal,
   parseRemoteScreenStartOptions,
@@ -177,6 +178,19 @@ describe('remoteScreen shared protocol', () => {
     expect(parseRemoteScreenInputCommand({ kind: 'text', text: '你好 hello' })).toEqual({
       kind: 'text',
       text: '你好 hello',
+    });
+    const typed = (text: string) =>
+      parseRemoteScreenInputCommand({ kind: 'text', text, typed: true });
+    expect(['a', ' ', '~'].map(typed)).toEqual(
+      ['a', ' ', '~'].map((text) => ({ kind: 'text', text, typed: true }))
+    );
+    // 不是单个可见 ASCII 字符的，只当普通文字
+    expect(['ab', '你', '\n', '\u007f'].map(typed)).toEqual(
+      ['ab', '你', '\n', '\u007f'].map((text) => ({ kind: 'text', text }))
+    );
+    expect(parseRemoteScreenLockInputCommand({ kind: 'text', text: 'a', typed: true })).toEqual({
+      kind: 'text',
+      text: 'a',
     });
     expect(
       parseRemoteScreenInputCommand({ kind: 'key', key: 'Escape', modifiers: ['ctrl'] })

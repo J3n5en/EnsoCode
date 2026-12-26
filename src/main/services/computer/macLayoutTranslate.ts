@@ -1,7 +1,6 @@
 const CARBON = '/System/Library/Frameworks/Carbon.framework/Carbon';
 const CORE_FOUNDATION = '/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation';
-const kUCKeyActionDisplay = 3;
-const kUCKeyTranslateNoDeadKeysMask = 1;
+const kUCKeyActionDown = 0;
 
 interface KoffiApi {
   load(path: string): {
@@ -11,7 +10,7 @@ interface KoffiApi {
   decode(value: unknown, type: string): unknown;
 }
 
-/** 键码 + 修饰状态（1 = ⌘，2 = ⇧）→ 这个布局打出的字符 */
+/** 键码 + 修饰状态（1 = ⌘，2 = ⇧）→ 这个布局打出的字符；死键打不出字符，返回空串 */
 export type LayoutTranslate = (code: number, state: number) => string;
 
 /**
@@ -52,10 +51,10 @@ export function loadMacLayoutTranslate(
         const status = translate(
           layout,
           code,
-          kUCKeyActionDisplay,
+          kUCKeyActionDown,
           state,
           type,
-          kUCKeyTranslateNoDeadKeysMask,
+          0,
           deadKeys,
           chars.length / 2,
           length,

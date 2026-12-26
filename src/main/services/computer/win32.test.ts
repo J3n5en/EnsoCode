@@ -23,7 +23,14 @@ const os = vi.hoisted(() => ({
   processes: new Map<number, string>(),
   foreground: 0,
   sent: 0,
+  /** SendInput 收到的键盘事件 */
+  keys: [] as Array<{ vk: number; text?: string; up: boolean }>,
+  layout: 0x0804_0804,
+  capsLock: false,
 }));
+
+/** 德语布局里与美式不同的几个键：Z/Y 对调，@ 要 AltGr，^ 是死键 */
+const GERMAN = 0x0407_0407;
 
 vi.mock('koffi', () => {
   const at = (hwnd: number) => os.windows.get(Number(hwnd));
@@ -67,9 +74,48 @@ vi.mock('koffi', () => {
       size.writeUInt32LE(name.length, 0);
       return 1;
     },
-    SendInput: (count: number) => {
+    SendInput: (count: number, buf: Buffer) => {
       os.sent += count;
+      for (let at = 0; at < count * 40; at += 40) {
+        if (buf.readUInt32LE(at) !== 1) continue;
+        const flags = buf.readUInt32LE(at + 12);
+        os.keys.push({
+          vk: buf.readUInt16LE(at + 8),
+          ...(flags & 4 ? { text: String.fromCharCode(buf.readUInt16LE(at + 10)) } : {}),
+          up: (flags & 2) !== 0,
+        });
+      }
       return count;
+    },
+    GetKeyboardLayout: () => os.layout,
+    GetKeyState: (vk: number) => (vk === 0x14 && os.capsLock ? 1 : 0),
+    VkKeyScanExW: (unit: number, layout: number) => {
+      const char = String.fromCharCode(unit);
+      if (layout === GERMAN && char === '@') return 0x0651;
+      if (layout === GERMAN && char === '^') return 0x00dc;
+      if (/[a-z0-9 ]/.test(char)) return char.toUpperCase().charCodeAt(0);
+      if (/[A-Z]/.test(char)) return 0x0100 | unit;
+      return char === '!' ? 0x0131 : -1;
+    },
+    ToUnicodeEx: (
+      vk: number,
+      _scan: number,
+      state: Buffer,
+      out: Buffer,
+      _size: number,
+      _flags: number,
+      layout: number
+    ) => {
+      if (layout === GERMAN && vk === 0xdc) return -1;
+      const shift = state[0x10] === 0x80;
+      const char = String.fromCharCode(vk);
+      const letter = /[A-Z]/.test(char);
+      const upper = shift !== (letter && state[0x14] === 1);
+      out.write(
+        letter && !upper ? char.toLowerCase() : vk === 0x31 && shift ? '!' : char,
+        'utf16le'
+      );
+      return 1;
     },
     GetSystemMetrics: () => 1000,
   };
@@ -272,5 +318,79 @@ describe('Windows：输入前按真正收到输入的窗口判断敏感目标', 
       code: 'app-unknown',
     });
     expect(element.writes).toEqual([]);
+  });
+});
+
+describe('Windows：人在手机上打的字交给电脑的输入法', () => {
+  const TYPED = { ...FG, verify: false, keepInputMethod: true } as const;
+  const VK_SHIFT = 0x10;
+  const tap = (vk: number) => [
+    { vk, up: false },
+    { vk, up: true },
+  ];
+  const textOf = (text: string) => [
+    { vk: 0, text, up: false },
+    { vk: 0, text, up: true },
+  ];
+
+  beforeEach(() => {
+    os.windows.clear();
+    os.processes.clear();
+    os.processes.set(5, 'C:/apps/myapp.exe');
+    os.windows.set(MY_APP, { pid: 5, title: 'My App', rect: [0, 0, 400, 400] });
+    os.foreground = MY_APP;
+    os.keys = [];
+    os.layout = 0x0804_0804;
+    os.capsLock = false;
+    element.node = { role: 'AXTextField', pid: 5 };
+    element.onFocused = undefined;
+  });
+
+  it('逐个打出的字母、大写、数字、符号、空格都是真实按键', async () => {
+    const desktop = await backend();
+    for (const char of 'nN1! ') await desktop.typeText('desktop', char, TYPED);
+    const shifted = (vk: number) => [
+      { vk: VK_SHIFT, up: false },
+      ...tap(vk),
+      { vk: VK_SHIFT, up: true },
+    ];
+    expect(os.keys).toEqual([
+      ...tap(0x4e),
+      ...shifted(0x4e),
+      ...tap(0x31),
+      ...shifted(0x31),
+      ...tap(0x20),
+    ]);
+  });
+
+  it('要 AltGr 的字符、死键、没有的字符、开着大写锁定的字母退回文字', async () => {
+    const desktop = await backend();
+    os.layout = GERMAN;
+    for (const char of '@^~') await desktop.typeText('desktop', char, TYPED);
+    expect(os.keys).toEqual([...textOf('@'), ...textOf('^'), ...textOf('~')]);
+    os.keys = [];
+    os.capsLock = true;
+    await desktop.typeText('desktop', 'n', TYPED);
+    expect(os.keys).toEqual(textOf('n'));
+  });
+
+  it('整段文字仍按原文发送，不经过输入法', async () => {
+    const desktop = await backend();
+    await desktop.typeText('desktop', '你a', FG);
+    expect(os.keys).toEqual([...textOf('你'), ...textOf('a')]);
+  });
+
+  it('凭据框在前台时，真实按键同样不发', async () => {
+    const desktop = await backend();
+    os.processes.set(6, 'C:/Windows/System32/CredentialUIBroker.exe');
+    os.windows = new Map([
+      [DIALOG, { pid: 6, title: '', owner: MY_APP, rect: [100, 100, 300, 300] }],
+      ...os.windows,
+    ]);
+    os.foreground = DIALOG;
+    await expect(desktop.typeText('desktop', 'x', TYPED)).rejects.toThrow(
+      /Blocked computer control/
+    );
+    expect(os.keys).toEqual([]);
   });
 });

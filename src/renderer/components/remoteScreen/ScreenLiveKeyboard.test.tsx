@@ -27,6 +27,13 @@ function setInputValue(input: HTMLInputElement, value: string) {
   input.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+/** 浏览器收到输入时的样子：先改值，再带着 inputType 发 input 事件 */
+function insert(input: HTMLInputElement, text: string, inputType = 'insertText') {
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
+  setter?.call(input, input.value + text);
+  input.dispatchEvent(new InputEvent('input', { bubbles: true, data: text, inputType }));
+}
+
 describe('ScreenLiveKeyboard', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -126,7 +133,7 @@ describe('ScreenLiveKeyboard', () => {
       );
     });
     expect(sent).toEqual([
-      { kind: 'text', text: 'h' },
+      { kind: 'text', text: 'h', typed: true },
       { kind: 'key', key: 'Enter' },
       { kind: 'key', key: 'c', modifiers: ['cmd'] },
     ]);
@@ -231,7 +238,7 @@ describe('ScreenLiveKeyboard', () => {
         })
       );
     });
-    expect(sent).toEqual([{ kind: 'text', text: '@' }]);
+    expect(sent).toEqual([{ kind: 'text', text: '@', typed: true }]);
   });
 
   it('does not send Enter when it only confirms an IME candidate (Safari reports keyCode 229 after compositionend)', () => {
@@ -257,5 +264,79 @@ describe('ScreenLiveKeyboard', () => {
       );
     });
     expect(sent).toEqual([{ kind: 'text', text: '你好' }]);
+  });
+
+  function renderLive(lockMode = false) {
+    const sent: RemoteScreenInputCommand[] = [];
+    act(() =>
+      root.render(
+        <ScreenLiveKeyboard
+          platform="win32"
+          sticky={NO_MODIFIERS}
+          lockMode={lockMode}
+          onSendInput={(cmd) => sent.push(cmd)}
+          onSendSpecialKey={(key) => sent.push({ kind: 'key', key })}
+        />
+      )
+    );
+    const input = container.querySelector('[data-enso="screen-live-input"]') as HTMLInputElement;
+    return { sent, input };
+  }
+  const typed = (text: string) => ({ kind: 'text', text, typed: true });
+
+  it('marks characters typed one by one so the computer can press real keys, in order', () => {
+    const { sent, input } = renderLive();
+    act(() => {
+      for (const char of 'niHao1! ') insert(input, char);
+    });
+    expect(sent).toEqual([...'niHao1! '].map(typed));
+  });
+
+  it('leaves pasted, dictated, swiped and non-ASCII text unmarked', () => {
+    const { sent, input } = renderLive();
+    act(() => {
+      insert(input, 'hello');
+      insert(input, 'a', 'insertFromPaste');
+      insert(input, 'b', 'insertFromDictation');
+      insert(input, 'c', 'insertReplacementText');
+      insert(input, '，');
+      insert(input, '😀');
+    });
+    expect(sent).toEqual(
+      ['hello', 'a', 'b', 'c', '，', '😀'].map((text) => ({ kind: 'text', text }))
+    );
+  });
+
+  it('sends only what the phone IME commits, even when that is a single letter', () => {
+    const { sent, input } = renderLive();
+    act(() => {
+      input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+      insert(input, 'a', 'insertCompositionText');
+      input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: 'a' }));
+    });
+    expect(sent).toEqual([{ kind: 'text', text: 'a' }]);
+  });
+
+  it('replays an autocorrect as Backspaces followed by the replacement as text', () => {
+    const { sent, input } = renderLive();
+    act(() => {
+      for (const char of 'teh') insert(input, char);
+      for (let i = 0; i < 3; i++) setInputValue(input, '');
+      insert(input, 'the', 'insertReplacementText');
+    });
+    const back = { kind: 'key', key: 'Backspace' };
+    expect(sent).toEqual([
+      ...[...'teh'].map(typed),
+      back,
+      back,
+      back,
+      { kind: 'text', text: 'the' },
+    ]);
+  });
+
+  it('keeps lock screen characters as they were', () => {
+    const { sent, input } = renderLive(true);
+    act(() => insert(input, 'P'));
+    expect(sent).toEqual([{ kind: 'text', text: 'P' }]);
   });
 });
