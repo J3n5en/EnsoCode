@@ -924,9 +924,207 @@ async function guide() {
   await shot('collapsed');
 }
 
+/** 无头浏览器没有软键盘：把可视区压矮，再画一块灰底占住键盘的位置 */
+function showSoftKeyboard(height: number) {
+  const viewport = window.visualViewport as VisualViewport;
+  Object.defineProperty(viewport, 'height', {
+    configurable: true,
+    get: () => innerHeight - height,
+  });
+  viewport.dispatchEvent(new Event('resize'));
+  document.getElementById('fake-keyboard')?.remove();
+  const board = document.createElement('div');
+  board.id = 'fake-keyboard';
+  board.style.cssText = `position:fixed;inset:auto 0 0;height:${height}px;background:#b9bec4;z-index:2147483647`;
+  document.body.append(board);
+}
+const softKeyboardHeight = () => (innerHeight > innerWidth ? 336 : 200);
+const barHeights = (keyboard = 0) => {
+  const top = box(q('screen-top-bar') as Element).h;
+  const bottom = box(q('screen-bottom-bar') as Element).h - keyboard;
+  return `上 ${top} + 下 ${bottom} = ${top + bottom}px`;
+};
+
+const overlaps = (a: Box, b: Box) =>
+  a.l < b.l + b.w && b.l < a.l + a.w && a.t < b.t + b.h && b.t < a.t + a.h;
+
+/** 一排的工具栏、键盘辅助条、收起后的圆钮：全程真实触摸 */
+async function slim() {
+  const el = (name: string) => q<HTMLElement>(name) as HTMLElement;
+  const middle = (name: string) => {
+    const b = box(el(name));
+    return { id: 1, x: b.l + b.w / 2, y: b.t + b.h / 2 };
+  };
+  const tapOn = (name: string) => oneFinger(middle(name), 0, 0);
+  const quiet = (name: string) => check(`${name}，什么都没传到电脑`, inputs.length === 0, sent());
+  const outside = async (name: string, panel: string) => {
+    const s = stage();
+    await oneFinger({ id: 1, x: s.l + s.w * 0.4, y: s.t + s.h - 12 }, 0, -30);
+    check(`点外面关掉${name}`, !q(panel) && inputs.length === 0, sent());
+  };
+  /** 整块都露在工具栏和键盘之间 */
+  const visible = (name: string, keyboard = 0) => {
+    const b = box(el(name));
+    const floor = innerHeight - keyboard;
+    check(
+      `${name} 整个看得见`,
+      b.l >= 0 && b.t >= 0 && b.l + b.w <= innerWidth && b.t + b.h <= floor,
+      `${fmt(b)}，可见区到 ${floor}`
+    );
+  };
+  const smallTargets = (inside: string) =>
+    [...el(inside).querySelectorAll('button')].flatMap((button) => {
+      const b = box(button);
+      return b.w < 40 || b.h < 40 ? [`${button.dataset.enso} ${b.w}x${b.h}`] : [];
+    });
+  const big = (inside: string) => {
+    const small = smallTargets(inside);
+    check(`${inside} 按钮都不小于 40`, small.length === 0, small.join('，') || 'ok');
+  };
+  const oneRow = (inside: string) => {
+    const tops = new Set(
+      [...el(inside).querySelectorAll('button')].map((b) => {
+        const r = box(b);
+        return Math.round(r.t + r.h / 2);
+      })
+    );
+    check(`${inside} 只有一排`, tops.size === 1, [...tops].join());
+  };
+
+  inputs.length = 0;
+  check('键盘关着的上下高度', true, barHeights());
+  oneRow('screen-toolbar');
+  big('screen-toolbar');
+  big('screen-quick-row');
+  await shot('expanded');
+
+  await tapOn('screen-more-toggle');
+  big('screen-more-menu');
+  await shot('more');
+  await tapOn('screen-quality-toggle');
+  visible('screen-quality-picker');
+  big('screen-quality-picker');
+  await shot('quality');
+  await outside('画质', 'screen-quality-picker');
+  await tapOn('screen-source-orb');
+  visible('screen-source-sheet');
+  await shot('source');
+  await tapOn('screen-link-badge');
+  visible('screen-network-details');
+  await shot('network');
+  await outside('网络详情', 'screen-network-details');
+  quiet('翻看面板');
+
+  const keyboard = softKeyboardHeight();
+  await tapOn('screen-keyboard-toggle');
+  showSoftKeyboard(keyboard);
+  await sleep(500);
+  check('键盘开着的上下高度', true, barHeights(keyboard));
+  oneRow('screen-accessory-bar');
+  big('screen-accessory-bar');
+  check(
+    '输入框有焦点，不显示提示',
+    document.activeElement === q('screen-live-input') && !q('screen-live-hint'),
+    ''
+  );
+  await shot('keyboard');
+  await tapOn('screen-modifier-cmd');
+  await tapOn('screen-accessory-Tab');
+  check(
+    '⌘ 加 Tab',
+    JSON.stringify(inputs) === '[{"kind":"key","key":"Tab","modifiers":["cmd"]}]',
+    JSON.stringify(inputs)
+  );
+  check('点辅助键后键盘还开着', document.activeElement === q('screen-live-input'), '');
+  inputs.length = 0;
+  const strip = el('screen-accessory-ArrowLeft').parentElement as HTMLElement;
+  await oneFinger(middle('screen-accessory-ArrowLeft'), -150, 0);
+  check('辅助条能横滑', strip.scrollLeft > 50, `滑了 ${strip.scrollLeft}px`);
+  quiet('横滑辅助条');
+  strip.scrollLeft = 0;
+  await tapOn('screen-keyboard-tab-computer');
+  showSoftKeyboard(0);
+  await sleep(400);
+  await shot('computer-keyboard');
+  await tapOn('screen-keyboard-tab-ime');
+  await tapOn('screen-keyboard-close');
+
+  await tapOn('screen-toolbars-hide');
+  await sleep(500);
+  await shot('collapsed');
+  const strips = () =>
+    check(
+      '圆钮不压滚动条',
+      !overlaps(box(el('screen-quick-handle')), box(el('screen-scroll-strip'))),
+      `${fmt(box(el('screen-quick-handle')))} / ${fmt(box(el('screen-scroll-strip')))}`
+    );
+  strips();
+  await tapOn('screen-quick-handle');
+  visible('screen-quick-menu');
+  big('screen-quick-menu');
+  await shot('menu');
+  await outside('快捷菜单', 'screen-quick-menu');
+  await tapOn('screen-quick-handle');
+  await tapOn('screen-quick-mode-trackpad');
+  check('菜单里换触控方式', el('screen-quick-handle').dataset.mode === 'trackpad', '');
+  await tapOn('screen-quick-handle');
+  await tapOn('screen-quick-mode-touch');
+
+  // 拖到左边、右边，松手贴边
+  for (const [name, x] of [
+    ['左', innerWidth * 0.3],
+    ['右', innerWidth * 0.7],
+  ] as const) {
+    const from = middle('screen-quick-handle');
+    await oneFinger(from, x - from.x, innerHeight * 0.45 - from.y);
+    const b = box(el('screen-quick-handle'));
+    const gap = name === '左' ? b.l : innerWidth - b.l - b.w;
+    check(`拖动后贴${name}边`, gap <= 64 && !q('screen-quick-menu'), fmt(b));
+    strips();
+    await tapOn('screen-quick-handle');
+    visible('screen-quick-menu');
+    await tapOn('screen-quick-handle');
+  }
+  quiet('点、拖圆钮');
+
+  await oneFinger(middle('screen-quick-handle'), 0, 0, 700);
+  showSoftKeyboard(keyboard);
+  await sleep(500);
+  check(
+    '长按开键盘，工具栏仍收起',
+    document.activeElement === q('screen-live-input') &&
+      q('remote-screen-live')?.getAttribute('data-toolbars') === 'collapsed' &&
+      !q('screen-quick-menu'),
+    `焦点 ${(document.activeElement as HTMLElement).dataset.enso ?? document.activeElement?.tagName}，菜单 ${q('screen-quick-menu') ? '开' : '关'}，输入框 ${q('screen-live-input') ? '在' : '没有'}`
+  );
+  visible('screen-quick-handle', keyboard);
+  await shot('collapsed-keyboard');
+  await tapOn('screen-quick-handle');
+  visible('screen-quick-menu', keyboard);
+  await shot('collapsed-keyboard-menu');
+  await tapOn('screen-quick-handle');
+  quiet('长按圆钮');
+  await sleep(3500);
+  check('闲置后变淡', el('screen-quick-handle').dataset.faded === 'true', '');
+  await tapOn('screen-keyboard-close');
+  showSoftKeyboard(0);
+  await tapOn('screen-quick-handle');
+  await tapOn('screen-toolbars-show');
+  await sleep(500);
+  check(
+    '菜单里展开工具栏',
+    q('remote-screen-live')?.getAttribute('data-toolbars') === 'expanded',
+    ''
+  );
+  const s = stage();
+  await oneFinger({ id: 1, x: s.l + s.w / 2, y: s.t + s.h / 2 }, 0, 0);
+  check('之后点画面照常是单击', sent() === 'tap', sent());
+}
+
 async function suite() {
   await until(() => mode() === transport, `mode ${transport}`);
   await settleSource();
+  if (params.has('touch') && only === 'slim') return slim();
   if (params.has('touch') && only === 'guide') return guide();
   if (params.has('touch') && (!only || only === 'gestures')) await gestures();
   for (const id of ['display:1', 'window:7'] as const) {

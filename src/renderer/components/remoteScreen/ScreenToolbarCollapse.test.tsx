@@ -186,6 +186,12 @@ describe('collapsible remote screen toolbars', () => {
       await vi.advanceTimersByTimeAsync(0);
     });
   };
+  /** 手机上点圆钮出菜单，再选展开；宽屏的圆钮直接展开 */
+  const handle = () => find('screen-quick-handle') ?? find('screen-toolbars-show');
+  const showToolbars = async () => {
+    await press('screen-quick-handle');
+    await press('screen-toolbars-show');
+  };
   const fire = (el: HTMLElement | null, type: string, clientX: number, clientY: number) =>
     act(() => {
       el?.dispatchEvent(
@@ -200,14 +206,14 @@ describe('collapsible remote screen toolbars', () => {
 
   it('hands the whole screen to the picture and comes back with one tap', async () => {
     expect(stageBox()).toEqual([100, 0, 50, 0]);
-    expect(find('screen-toolbars-show')).toBeNull();
+    expect(handle()).toBeNull();
 
     await press('screen-toolbars-hide');
     expect(stageBox()).toEqual([0, 0, 0, 0]);
     expect(find('screen-top-bar')?.hasAttribute('inert')).toBe(true);
     expect(find('screen-bottom-bar')?.hasAttribute('inert')).toBe(true);
 
-    await press('screen-toolbars-show');
+    await showToolbars();
     expect(stageBox()).toEqual([100, 0, 50, 0]);
     expect(find('screen-top-bar')?.hasAttribute('inert')).toBe(false);
     expect(find('screen-bottom-bar')?.hasAttribute('inert')).toBe(false);
@@ -219,7 +225,7 @@ describe('collapsible remote screen toolbars', () => {
     root = createRoot(container);
     await mount();
     expect(collapsed()).toBe(true);
-    await press('screen-toolbars-show');
+    await showToolbars();
     act(() => root.unmount());
     root = createRoot(container);
     await mount();
@@ -244,7 +250,7 @@ describe('collapsible remote screen toolbars', () => {
 
   it('drags the button away without opening the toolbars or touching the desktop', async () => {
     await press('screen-toolbars-hide');
-    const button = find('screen-toolbars-show') as HTMLElement;
+    const button = handle() as HTMLElement;
     const before = button.style.cssText;
     fire(button, 'pointerdown', 400, 900);
     fire(button, 'pointermove', 250, 500);
@@ -258,15 +264,15 @@ describe('collapsible remote screen toolbars', () => {
     act(() => root.unmount());
     root = createRoot(container);
     await mount();
-    expect(find('screen-toolbars-show')?.style.cssText).toBe(moved);
+    expect(handle()?.style.cssText).toBe(moved);
 
     // 手指按下总会抖几个像素，仍然算点一下
-    const again = find('screen-toolbars-show');
+    const again = handle();
     fire(again, 'pointerdown', 250, 500);
     fire(again, 'pointermove', 253, 502);
     fire(again, 'pointerup', 253, 502);
     fire(again, 'click', 253, 502);
-    expect(collapsed()).toBe(false);
+    expect(find('screen-quick-menu')).not.toBeNull();
   });
 
   describe('scroll strip', () => {
@@ -349,8 +355,8 @@ describe('collapsible remote screen toolbars', () => {
       vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(screenWidth);
       vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(screenHeight);
       await reopen('touch scroll', 'collapsed');
-      const box = (name: string) => {
-        const { left, right, top, bottom, width, height } = (find(name) as HTMLElement).style;
+      const box = (el: HTMLElement | null) => {
+        const { left, right, top, bottom, width, height } = (el as HTMLElement).style;
         const px = (value: string) => Number.parseFloat(value);
         const x = left ? px(left) : screenWidth - px(right) - px(width);
         const y = px(top);
@@ -361,17 +367,17 @@ describe('collapsible remote screen toolbars', () => {
           bottom: height ? y + px(height) : screenHeight - px(bottom),
         };
       };
-      const strip = box('screen-scroll-strip');
+      const strip = box(find('screen-scroll-strip'));
       expect(strip.right - strip.left).toBeGreaterThanOrEqual(44);
       expect(strip.bottom - strip.top).toBeGreaterThan(200);
 
-      const show = find('screen-toolbars-show');
+      const show = handle();
       const seen = new Set<number>();
       // 从右下角沿右边一路拖到顶，手指一直在屏幕最右侧
       fire(show, 'pointerdown', screenWidth - 34, screenHeight - 34);
       for (let y = screenHeight - 34; y >= 0; y -= 4) {
         fire(show, 'pointermove', screenWidth - 34, y);
-        const button = box('screen-toolbars-show');
+        const button = box(handle());
         const apart =
           button.right <= strip.left || button.top >= strip.bottom || button.bottom <= strip.top;
         expect(apart, `button ${JSON.stringify(button)}`).toBe(true);
@@ -382,10 +388,10 @@ describe('collapsible remote screen toolbars', () => {
       expect(seen.size).toBe(2);
 
       // 让开后往左拖立刻跟手，不用先走完被挤开的那段
-      const from = box('screen-toolbars-show');
+      const from = box(handle());
       fire(show, 'pointerdown', from.left + 22, from.top + 22);
       fire(show, 'pointermove', from.left + 2, from.top + 22);
-      expect(box('screen-toolbars-show').left).toBeCloseTo(from.left - 20, 3);
+      expect(box(handle()).left).toBeCloseTo(from.left - 20, 3);
       fire(show, 'pointerup', from.left + 2, from.top + 22);
       expect(inputs).toEqual([]);
     });
@@ -469,7 +475,7 @@ describe('collapsible remote screen toolbars', () => {
         zoomSteps: 2,
       })
     );
-    await press('screen-toolbars-show');
+    await showToolbars();
     await settle(500);
     await press('screen-toolbars-hide');
     await settle(500);
@@ -548,12 +554,12 @@ describe('collapsible remote screen toolbars', () => {
     // 来回收放：每次都停稳了，但人还没停手
     api.updateOptions.mockClear();
     for (let i = 0; i < 8; i++) {
-      await press(collapsed() ? 'screen-toolbars-show' : 'screen-toolbars-hide');
+      await (collapsed() ? showToolbars() : press('screen-toolbars-hide'));
       reportSizes();
       await settle(450);
     }
     expect(api.updateOptions).not.toHaveBeenCalled();
-    await press('screen-toolbars-show');
+    await showToolbars();
     reportSizes();
     await settle(1000);
     expect(api.updateOptions).toHaveBeenCalledTimes(1);

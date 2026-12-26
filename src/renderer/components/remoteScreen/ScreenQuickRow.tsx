@@ -15,6 +15,7 @@ import {
 import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
   useCallback,
   useEffect,
   useMemo,
@@ -30,6 +31,10 @@ export interface ScreenQuickRowProps {
   onSendKey: (key: string, modifiers?: RemoteScreenModifier[]) => void;
   onClipboardPaste: (text: string, paste: boolean) => Promise<boolean> | boolean;
   onClipboardRead: () => Promise<RemoteScreenClipboardReadResult>;
+  /** 手机上按键要够大，手指才点得准 */
+  compact?: boolean;
+  /** 键盘开着时和它的按键排成一行：start、end 固定在两头，keys 接替 Esc、Tab */
+  keyboard?: { start: ReactNode; keys: ReactNode; end: ReactNode };
 }
 
 interface QuickShortcut {
@@ -172,12 +177,16 @@ export function ScreenQuickRow({
   onSendKey,
   onClipboardPaste,
   onClipboardRead,
+  compact,
+  keyboard,
 }: ScreenQuickRowProps) {
   const { t } = useI18n();
   const isDarwin = platform === 'darwin';
   const pasteShortcut = isDarwin ? '⌘V' : 'Ctrl+V';
 
   const shortcuts = useMemo(() => buildQuickShortcuts(platform, t), [platform, t]);
+  const shownShortcuts = keyboard ? shortcuts.filter((item) => item.modifiers) : shortcuts;
+  const keySize = compact ? 'h-[40px] min-w-[40px]' : 'h-8';
 
   const [panel, setPanel] = useState<ClipboardPanel>({ kind: 'closed' });
   const [busy, setBusy] = useState<ClipboardBusy>('idle');
@@ -488,69 +497,90 @@ export function ScreenQuickRow({
       )}
 
       {/* Horizontal scrollable touch bar */}
-      <div className="flex items-center gap-1.5 overflow-x-auto px-2 py-1.5">
-        {shortcuts.map((item) => (
+      <div
+        // 点快捷键不能让输入框失焦，否则软键盘会收掉
+        onMouseDown={keyboard && ((ev) => ev.preventDefault())}
+        className={cn('flex items-center', compact ? 'gap-1.5 px-1.5 py-1' : 'contents')}
+      >
+        {keyboard?.start}
+        <div
+          className={cn(
+            'flex min-w-0 flex-1 items-center overflow-x-auto',
+            compact
+              ? 'gap-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden'
+              : 'gap-1.5 px-2 py-1.5'
+          )}
+        >
+          {keyboard?.keys}
+          {shownShortcuts.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              data-enso={`screen-quick-key-${item.id}`}
+              onClick={() =>
+                item.modifiers ? onSendKey(item.key, item.modifiers) : onSendKey(item.key)
+              }
+              title={item.title}
+              aria-label={item.title}
+              className={cn(
+                'flex shrink-0 touch-manipulation items-center justify-center rounded-lg border border-white/10 bg-white/10 px-2.5 font-mono text-xs font-medium text-white/90 transition-colors hover:bg-white/15 active:bg-white/25',
+                keySize
+              )}
+            >
+              {item.label}
+            </button>
+          ))}
+
+          <div className="mx-0.5 h-5 w-px shrink-0 bg-white/15" aria-hidden="true" />
+
           <button
-            key={item.id}
             type="button"
-            data-enso={`screen-quick-key-${item.id}`}
-            onClick={() =>
-              item.modifiers ? onSendKey(item.key, item.modifiers) : onSendKey(item.key)
-            }
-            title={item.title}
-            aria-label={item.title}
-            className="flex h-8 shrink-0 touch-manipulation items-center justify-center rounded-lg border border-white/10 bg-white/10 px-2.5 font-mono text-xs font-medium text-white/90 transition-colors hover:bg-white/15 active:bg-white/25"
+            data-enso="screen-clipboard-paste"
+            disabled={busy !== 'idle'}
+            onClick={() => void handlePasteFromPhone()}
+            title={t('Paste from phone')}
+            aria-label={t('Paste from phone')}
+            aria-expanded={panel.kind === 'paste-fallback'}
+            className={cn(
+              keySize,
+              'flex shrink-0 touch-manipulation items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50',
+              panel.kind === 'paste-fallback'
+                ? 'border-sky-400/50 bg-sky-500 text-white'
+                : 'border-white/10 bg-white/10 text-white/90 hover:bg-white/15 active:bg-white/25'
+            )}
           >
-            {item.label}
+            {busy === 'pasting' ? (
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+            ) : (
+              <ClipboardPaste className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span>{t('Paste from phone')}</span>
           </button>
-        ))}
 
-        <div className="mx-0.5 h-5 w-px shrink-0 bg-white/15" aria-hidden="true" />
-
-        <button
-          type="button"
-          data-enso="screen-clipboard-paste"
-          disabled={busy !== 'idle'}
-          onClick={() => void handlePasteFromPhone()}
-          title={t('Paste from phone')}
-          aria-label={t('Paste from phone')}
-          aria-expanded={panel.kind === 'paste-fallback'}
-          className={cn(
-            'flex h-8 shrink-0 touch-manipulation items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50',
-            panel.kind === 'paste-fallback'
-              ? 'border-sky-400/50 bg-sky-500 text-white'
-              : 'border-white/10 bg-white/10 text-white/90 hover:bg-white/15 active:bg-white/25'
-          )}
-        >
-          {busy === 'pasting' ? (
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-          ) : (
-            <ClipboardPaste className="h-3.5 w-3.5 shrink-0" />
-          )}
-          <span>{t('Paste from phone')}</span>
-        </button>
-
-        <button
-          type="button"
-          data-enso="screen-clipboard-pull"
-          disabled={busy !== 'idle'}
-          onClick={() => void handlePullDesktopClipboard()}
-          title={t('Pull desktop clipboard')}
-          aria-label={t('Pull desktop clipboard')}
-          className={cn(
-            'flex h-8 shrink-0 touch-manipulation items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50',
-            panel.kind === 'pulled'
-              ? 'border-sky-400/50 bg-sky-500/25 text-sky-100'
-              : 'border-white/10 bg-white/10 text-white/90 hover:bg-white/15 active:bg-white/25'
-          )}
-        >
-          {busy === 'pulling' ? (
-            <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
-          ) : (
-            <ClipboardCopy className="h-3.5 w-3.5 shrink-0" />
-          )}
-          <span>{t('Pull desktop clipboard')}</span>
-        </button>
+          <button
+            type="button"
+            data-enso="screen-clipboard-pull"
+            disabled={busy !== 'idle'}
+            onClick={() => void handlePullDesktopClipboard()}
+            title={t('Pull desktop clipboard')}
+            aria-label={t('Pull desktop clipboard')}
+            className={cn(
+              keySize,
+              'flex shrink-0 touch-manipulation items-center gap-1.5 rounded-lg border px-2.5 text-xs font-medium transition-colors disabled:opacity-50',
+              panel.kind === 'pulled'
+                ? 'border-sky-400/50 bg-sky-500/25 text-sky-100'
+                : 'border-white/10 bg-white/10 text-white/90 hover:bg-white/15 active:bg-white/25'
+            )}
+          >
+            {busy === 'pulling' ? (
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+            ) : (
+              <ClipboardCopy className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span>{t('Pull desktop clipboard')}</span>
+          </button>
+        </div>
+        {keyboard?.end}
       </div>
     </div>
   );

@@ -8,6 +8,8 @@ import {
   ChevronDown,
   CornerDownLeft,
   Delete,
+  Keyboard,
+  Languages,
   Lock,
   type LucideIcon,
 } from 'lucide-react';
@@ -180,6 +182,70 @@ export function ScreenModifierKey({
   );
 }
 
+export interface ScreenKeyboardSwitchProps {
+  mode: ScreenKeyboardMode;
+  onModeChange: (mode: ScreenKeyboardMode) => void;
+  /** 只留图标，和快捷键挤在一行 */
+  compact?: boolean;
+}
+
+export function ScreenKeyboardSwitch({ mode, onModeChange, compact }: ScreenKeyboardSwitchProps) {
+  const { t } = useI18n();
+  const tabs = [
+    { id: 'ime', label: t('Input method'), icon: Languages },
+    { id: 'computer', label: t('Computer keyboard'), icon: Keyboard },
+  ] as const;
+  return (
+    <div className={cn('flex shrink-0 rounded-lg bg-white/10', !compact && 'p-0.5')}>
+      {tabs.map(({ id, label, icon: Icon }) => (
+        <button
+          key={id}
+          type="button"
+          data-enso={`screen-keyboard-tab-${id}`}
+          aria-pressed={mode === id}
+          aria-label={compact ? label : undefined}
+          title={compact ? label : undefined}
+          onMouseDown={(ev) => ev.preventDefault()}
+          onClick={() => onModeChange(id)}
+          className={cn(
+            'touch-manipulation rounded-md text-xs font-medium whitespace-nowrap transition-colors',
+            compact ? 'flex h-[40px] w-[40px] items-center justify-center' : 'h-7 px-3',
+            mode === id ? 'bg-sky-500 text-white' : 'text-white/75 hover:text-white'
+          )}
+        >
+          {compact ? <Icon className="h-4 w-4" /> : label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+export function ScreenKeyboardClose({
+  onClose,
+  compact,
+}: {
+  onClose: () => void;
+  compact?: boolean;
+}) {
+  const { t } = useI18n();
+  return (
+    <button
+      type="button"
+      data-enso="screen-keyboard-close"
+      onMouseDown={(ev) => ev.preventDefault()}
+      onClick={onClose}
+      className={cn(
+        'flex shrink-0 touch-manipulation items-center justify-center rounded-md bg-white/10 text-white/80 transition-colors hover:bg-white/15',
+        compact ? 'h-[40px] w-[40px]' : 'h-8 w-8'
+      )}
+      aria-label={t('Close keyboard')}
+      title={t('Close keyboard')}
+    >
+      <ChevronDown className="h-4 w-4" />
+    </button>
+  );
+}
+
 export interface ScreenKeyboardTabsProps {
   mode: ScreenKeyboardMode;
   onModeChange: (mode: ScreenKeyboardMode) => void;
@@ -193,11 +259,6 @@ export function ScreenKeyboardTabs({
   onClose,
   className,
 }: ScreenKeyboardTabsProps) {
-  const { t } = useI18n();
-  const tabs = [
-    { id: 'ime', label: t('Input method') },
-    { id: 'computer', label: t('Computer keyboard') },
-  ] as const;
   return (
     <div
       data-enso="screen-keyboard-tabs"
@@ -206,35 +267,8 @@ export function ScreenKeyboardTabs({
         className
       )}
     >
-      <div className="flex rounded-lg bg-white/10 p-0.5">
-        {tabs.map((tab) => (
-          <button
-            key={tab.id}
-            type="button"
-            data-enso={`screen-keyboard-tab-${tab.id}`}
-            aria-pressed={mode === tab.id}
-            onMouseDown={(ev) => ev.preventDefault()}
-            onClick={() => onModeChange(tab.id)}
-            className={cn(
-              'h-7 touch-manipulation rounded-md px-3 text-xs font-medium whitespace-nowrap transition-colors',
-              mode === tab.id ? 'bg-sky-500 text-white' : 'text-white/75 hover:text-white'
-            )}
-          >
-            {tab.label}
-          </button>
-        ))}
-      </div>
-      <button
-        type="button"
-        data-enso="screen-keyboard-close"
-        onMouseDown={(ev) => ev.preventDefault()}
-        onClick={onClose}
-        className="flex h-8 w-8 touch-manipulation items-center justify-center rounded-md bg-white/10 text-white/80 transition-colors hover:bg-white/15"
-        aria-label={t('Close keyboard')}
-        title={t('Close keyboard')}
-      >
-        <ChevronDown className="h-4 w-4" />
-      </button>
+      <ScreenKeyboardSwitch mode={mode} onModeChange={onModeChange} />
+      <ScreenKeyboardClose onClose={onClose} />
     </div>
   );
 }

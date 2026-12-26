@@ -17,6 +17,19 @@ export interface ScreenSafeArea {
 
 export const NO_INSETS: ScreenInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 
+const COMPACT_MAX_PX = 640;
+
+/**
+ * 手机（横竖屏都算）和窄窗口用省地方的布局。横屏手机看设备短边，不看当前高度：
+ * 软键盘会把平板的窗口压矮，这时换布局会重建输入框，键盘跟着关掉。
+ */
+export function isCompactScreen(viewportWidth: number): boolean {
+  const deviceShortSide = Math.min(window.screen.width, window.screen.height);
+  return (
+    viewportWidth < COMPACT_MAX_PX || (deviceShortSide > 0 && deviceShortSide < COMPACT_MAX_PX)
+  );
+}
+
 const EXPANDED_CLASS = 'enso-edge-to-edge';
 const STYLE_ID = 'enso-edge-to-edge-style';
 
