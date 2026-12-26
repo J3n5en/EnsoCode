@@ -1,6 +1,7 @@
 import type {
   RemoteScreenDisplay,
   RemoteScreenEvent,
+  RemoteScreenFrame,
   RemoteScreenInputCommand,
   RemoteScreenQualityOptions,
   RemoteScreenSourceList,
@@ -61,6 +62,7 @@ export function createScreenHarness() {
   };
   const inputs: RemoteScreenInputCommand[] = [];
   let emitEvent: (event: RemoteScreenEvent) => void = () => {};
+  let emitFrame: (frame: RemoteScreenFrame) => void = () => {};
   let sessions = 0;
   const switched = async (_sid: string, sourceId: string) => ({
     ok: true as const,
@@ -108,7 +110,10 @@ export function createScreenHarness() {
       inputs.push(command);
       return { ok: true as const };
     }),
-    onFrame: vi.fn(() => () => {}),
+    onFrame: vi.fn((cb: typeof emitFrame) => {
+      emitFrame = cb;
+      return () => {};
+    }),
     onEvent: vi.fn((cb: typeof emitEvent) => {
       emitEvent = cb;
       return () => {};
@@ -142,6 +147,22 @@ export function createScreenHarness() {
     get,
     leave,
     event: (event: RemoteScreenEvent) => act(() => emitEvent(event)),
+    /** 电脑发来一张 JPEG，并在手机上解码完 */
+    frame(seq: number) {
+      act(() =>
+        emitFrame({
+          sessionId: `s${sessions}`,
+          seq,
+          width: 1600,
+          height: 900,
+          mimeType: 'image/jpeg',
+          data: `frame${seq}`,
+        } as RemoteScreenFrame)
+      );
+      act(() => {
+        get('screen-jpeg-layer').dispatchEvent(new Event('load'));
+      });
+    },
     /** 退出控屏后重新进来 */
     async enter() {
       leave();
