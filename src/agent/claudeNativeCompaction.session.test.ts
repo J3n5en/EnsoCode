@@ -502,6 +502,29 @@ it('a second native compaction replays the first block inside its own request', 
   expect((after.body.messages as Json[])[0]).toEqual({ role: 'assistant', content: [second] });
 }, 30_000);
 
+// pi 1.11 起新增的 Claude Opus/Sonnet 5.6：直连时也应走原生压缩，不能静默退回普通摘要
+it.each(['claude-opus-5-6', 'claude-sonnet-5-6'] as const)(
+  '%s 直连走原生压缩，不退回普通摘要',
+  async (id) => {
+    const catalog = getModel('anthropic', id);
+    expect(catalog).toBeDefined();
+    const h = await nativeSession({
+      model: { ...catalog!, contextWindow: 128_000 } as Model<Api>,
+    });
+    await compactNatively(h);
+    expect(h.server.compactionRequests().length).toBeGreaterThan(0);
+    const [entry] = h.compactions();
+    expect(entry.details).toMatchObject({ claudeNative: { model: id, block: BLOCK } });
+    expect(h.server.summaryRequests()).toHaveLength(0);
+    await h.turn('after', 2_000);
+    expect((h.server.chatRequests().at(-1)!.body.messages as Json[])[0]).toEqual({
+      role: 'assistant',
+      content: [BLOCK],
+    });
+  },
+  30_000
+);
+
 it('another model, or the same model behind a proxy base URL, gets the plain text summary', async () => {
   const h = await nativeSession();
   await compactNatively(h);
