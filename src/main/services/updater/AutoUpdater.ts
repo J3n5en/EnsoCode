@@ -40,6 +40,7 @@ import {
   writeUpdateRetry,
 } from './retryBackoff';
 import { ensureFallbackUpdateConfig } from './updateFeed';
+import { updatePreextract } from './updatePreextract';
 
 const { autoUpdater, CancellationToken } = electronUpdater;
 
@@ -112,6 +113,8 @@ class AutoUpdaterService {
   private retryDueAt = 0;
   /** 安装前复查发出的那次检查还没落地（超时后照装时它可能还在跑） */
   private revalidateCheckPending = false;
+  /** Windows 后台预解压：空闲触发与 stage 清理（其他平台与 per-machine 安装下全是 no-op） */
+  private readonly preextract = updatePreextract;
 
   init(
     window: BaseWindow,
@@ -123,6 +126,10 @@ class AutoUpdaterService {
     this.autoRestartMode = autoRestartMode;
     applyUpdateChannel(autoUpdater, channel);
     this.loadPersistedRetry();
+    // 上次运行留下的后台预解压记录：已经装上或比当前版本旧就清掉（只删记录指名的精确路径）
+    void this.preextract.cleanupOnStartup();
+    // 正常退出（autoInstallOnAppQuit）时预解压可能还在跑：先等一小会儿再放行退出
+    this.preextract.attachQuitHold();
 
     if (is.dev) {
       autoUpdater.logger = console;
@@ -196,6 +203,8 @@ class AutoUpdaterService {
       // 用户点「重启更新」时 install() 仍会先复查一次，不会装上过期的包
       this.downloadedInfo = projectInfo(info);
       this.sendStatus({ status: 'downloaded', info: this.downloadedInfo });
+      // 新包下载完成：等应用空闲再静默预解压（换版本时先清掉旧 stage）
+      void this.preextract.noteDownload(info.version, info.downloadedFile);
       this.notifyIdleStateChanged();
     });
     autoUpdater.on('error', (error, message?: string) => {
@@ -216,6 +225,8 @@ class AutoUpdaterService {
       }
       this.clearStallWatchdog();
       this.cancelToken = null;
+      // 出错时不再继续占用磁盘：停掉预解压，需要时由随后的 drop 清掉 stage
+      this.preextract.cancel('updater error');
       const installing = this.quittingForUpdate;
       const errorKind = classifyUpdateCheckError(error);
       const manualInstall =
@@ -351,6 +362,8 @@ class AutoUpdaterService {
     autoUpdater.autoInstallOnAppQuit = false;
     this.idleGate.markFailed();
     this.clearIdleTimer();
+    this.preextract.cancel('update dropped');
+    void this.preextract.cleanupStage('update dropped');
     // 撤掉已下载状态后要接上常规检查，否则只剩手动检查和窗口聚焦能找到修好的新版
     if (this.autoUpdateEnabled && !this.checkIntervalId) {
       this.startCheckTimer(CHECK_INTERVAL_MS);
@@ -588,6 +601,8 @@ class AutoUpdaterService {
     autoUpdater.autoInstallOnAppQuit = false;
     this.idleGate.reset();
     this.clearIdleTimer();
+    this.preextract.cancel('update superseded');
+    void this.preextract.cleanupStage('update superseded');
     if (!autoUpdater.autoDownload || this.manualInstallOnly) {
       this.superseded = undefined;
       this.sendStatus({ status: 'available', info: { version: latest } });
@@ -804,6 +819,8 @@ class AutoUpdaterService {
       })
     );
     try {
+      // 预解压还在跑：最多等 3 秒（刚好完成就能直接吃到产物），超时安全终止，不拖住安装
+      await this.preextract.settleForQuit();
       quitWatchdog.step('等 Squirrel 接手安装');
       autoUpdater.quitAndInstall();
     } catch (error) {
@@ -862,6 +879,11 @@ class AutoUpdaterService {
   }
 
   notifyIdleStateChanged(): void {
+    // 预解压只关心「用户在不在使用」：窗口不在前台、近期没有输入才算空闲
+    if (this.preextract.pendingVersion() !== null) {
+      const { windowFocused, userActive } = currentIdleRestartObservation();
+      this.preextract.noteIdleState({ windowFocused, userActive });
+    }
     if (this.installingIdleRestart || this.quittingForUpdate || !this.updateDownloaded) {
       this.clearIdleTimer();
       return;

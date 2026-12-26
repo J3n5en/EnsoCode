@@ -27,6 +27,17 @@ const m = vi.hoisted(() => ({
   leaveServerMode: vi.fn(),
   showMessageBox: vi.fn(async () => ({ response: 0 })),
   flush: vi.fn(async () => {}),
+  preextract: {
+    noteDownload: vi.fn(async (_version: string, _installer: string | undefined) => {}),
+    noteIdleState: vi.fn(),
+    cancel: vi.fn(),
+    cleanupStage: vi.fn(async (_reason: string) => {}),
+    cleanupOnStartup: vi.fn(async () => {}),
+    settleForQuit: vi.fn(async (): Promise<'idle' | 'exited' | 'killed'> => 'idle'),
+    attachQuitHold: vi.fn(),
+    pendingVersion: vi.fn((): string | null => null),
+    isRunning: vi.fn(() => false),
+  },
 }));
 vi.mock('node:fs', async (importActual) => {
   const fs = await importActual<typeof import('node:fs')>();
@@ -96,6 +107,7 @@ vi.mock('../appServerMode', () => ({
   isServerMode: () => false,
   leaveServerMode: m.leaveServerMode,
 }));
+vi.mock('./updatePreextract', () => ({ updatePreextract: m.preextract }));
 
 import { existsSync, rmSync } from 'node:fs';
 import path from 'node:path';
@@ -116,6 +128,14 @@ beforeEach(() => {
   m.sent.length = 0;
   m.observation = {};
   m.cancel.mockReset().mockImplementation(() => m.order.push('cancel'));
+  m.preextract.noteDownload.mockClear();
+  m.preextract.noteIdleState.mockClear();
+  m.preextract.cancel.mockClear();
+  m.preextract.cleanupStage.mockClear();
+  m.preextract.cleanupOnStartup.mockClear();
+  m.preextract.attachQuitHold.mockClear();
+  m.preextract.settleForQuit.mockReset().mockResolvedValue('idle');
+  m.preextract.pendingVersion.mockReset().mockReturnValue(null);
 });
 
 describe('安装更新走优雅重启的安全点', () => {
@@ -1139,5 +1159,76 @@ describe('缓存命中交给 Squirrel 解档不误判停滞', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+});
+
+// Windows 安装包的「后台预解压」：应用侧只负责什么时候跑、失败怎么退。
+// 具体行为在 updatePreextract.test.ts；这里守住五个生命周期钩子都接上了。
+describe('Windows 后台预解压的生命周期钩子', () => {
+  async function downloaded(downloadedFile?: string) {
+    vi.resetModules();
+    const { autoUpdaterService: service } = await import('./AutoUpdater');
+    m.prepare.mockReset().mockResolvedValue('checkpointed');
+    service.init({ on: vi.fn(), once: vi.fn() } as never, true, 'off');
+    m.handlers.get('update-downloaded')?.({ version: '9.9.9', downloadedFile });
+    return service;
+  }
+
+  it('启动初始化：清理过期 stage 并挂上退出兜底', async () => {
+    await downloaded();
+    expect(m.preextract.cleanupOnStartup).toHaveBeenCalledOnce();
+    expect(m.preextract.attachQuitHold).toHaveBeenCalledOnce();
+  });
+
+  it('下载完成：把 downloadedFile 交给预解压，并把空闲信号转发过去', async () => {
+    vi.resetModules();
+    const { autoUpdaterService: service } = await import('./AutoUpdater');
+    const windowStub = { on: vi.fn(), once: vi.fn() };
+    service.init(windowStub as never, true, 'off');
+    m.handlers.get('update-downloaded')?.({
+      version: '9.9.9',
+      downloadedFile: 'C:\\Users\\me\\AppData\\Local\\enso-code-updater\\EnsoCode-Setup-9.9.9.exe',
+    });
+    expect(m.preextract.noteDownload).toHaveBeenCalledWith(
+      '9.9.9',
+      'C:\\Users\\me\\AppData\\Local\\enso-code-updater\\EnsoCode-Setup-9.9.9.exe'
+    );
+    // 有待跑的版本时，窗口 focus/blur 才会把「用户空闲了吗」送过去
+    m.preextract.pendingVersion.mockReturnValue('9.9.9');
+    m.observation = { windowFocused: false, userActive: false };
+    // 第一个 focus 监听是周期检查，第二个才是转发空闲状态
+    const onFocus = windowStub.on.mock.calls.filter(([event]) => event === 'focus').at(-1)?.[1];
+    onFocus?.();
+    expect(m.preextract.noteIdleState).toHaveBeenCalledWith({
+      windowFocused: false,
+      userActive: false,
+    });
+  });
+
+  it('撤掉待重启（远端已更高）：停掉预解压并清掉 stage', async () => {
+    const service = await downloaded();
+    m.handlers.get('update-downloaded')?.({ version: '0.3.16-beta.34' });
+    m.check.mockResolvedValue({ updateInfo: { version: '0.3.16-beta.36' } });
+    await expect(service.requestRestart()).resolves.toEqual({ ok: false, reason: 'superseded' });
+    expect(m.preextract.cancel).toHaveBeenCalledWith(expect.stringContaining('superseded'));
+    expect(m.preextract.cleanupStage).toHaveBeenCalledWith(expect.stringContaining('superseded'));
+  });
+
+  it('原生安装器拒装（已下好时收到 error）：停掉预解压并清掉 stage', async () => {
+    await downloaded();
+    m.handlers.get('update-downloaded')?.({ version: '9.9.9' });
+    m.handlers.get('error')?.(new Error('installer rejected the package'));
+    expect(m.preextract.cancel).toHaveBeenCalled();
+    expect(m.preextract.cleanupStage).toHaveBeenCalled();
+  });
+
+  it('退出安装前先等预解压收尾（wait-or-kill），再交给 electron-updater', async () => {
+    const service = await downloaded();
+    m.preextract.settleForQuit.mockImplementation(async () => {
+      m.order.push('settle');
+      return 'killed';
+    });
+    await expect(service.requestRestart()).resolves.toEqual({ ok: true });
+    expect(m.order).toEqual(['dialog-close:update', 'settle', 'quitAndInstall']);
   });
 });
