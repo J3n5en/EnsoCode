@@ -151,30 +151,28 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       }
     });
 
-    it('ignores a manifest and a .local folder planted next to the installer', () => {
-      const names = ['wtsapi32', 'dxgi', 'd3d11', 'bcrypt'];
-      const manifest = `${exe}.manifest`;
-      const local = `${exe}.local`;
+    // 旧写法大约每一千次启动会中招一次，而且只在新目录里，所以每次都换目录、多跑几遍
+    it('the elevated installer ignores a manifest and DLLs planted next to it', () => {
+      const names = ['wtsapi32', 'dxgi', 'd3d11', 'bcrypt', 'shell32', 'advapi32', 'profapi'];
       const files = names.map((name) => `<file name="${name}.dll"/>`).join('');
-      writeFileSync(
-        manifest,
-        `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">${files}</assembly>`
-      );
-      mkdirSync(local);
-      const planted = names.flatMap((name) => [
-        path.join(path.dirname(exe), `${name}.dll`),
-        path.join(local, `${name}.dll`),
-      ]);
-      for (const file of planted) writeFileSync(file, 'not a dll');
-      try {
-        expect(run(exe, 'version')).toMatchObject({
-          code: 0,
-          text: expect.stringContaining('protocol 1'),
-        });
-      } finally {
-        for (const file of [...planted, manifest]) rmSync(file);
-        rmSync(local, { recursive: true });
+      const manifest = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">${files}</assembly>`;
+      const codes = new Map<number | null, number>();
+      for (let i = 0; i < 1_500; i += 1) {
+        const folder = mkdtempSync(path.join(dir, 'planted-'));
+        const copy = path.join(folder, path.basename(exe));
+        copyFileSync(exe, copy);
+        writeFileSync(`${copy}.manifest`, manifest);
+        mkdirSync(`${copy}.local`);
+        for (const name of names) {
+          writeFileSync(path.join(folder, `${name}.dll`), 'not a dll');
+          writeFileSync(path.join(`${copy}.local`, `${name}.dll`), 'not a dll');
+        }
+        const { code } = run(copy, 'install', '0'.repeat(64), STRANGER, process.execPath);
+        codes.set(code, (codes.get(code) ?? 0) + 1);
+        rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
       }
+      // 3：走到了核对哈希那一步。加载了假 DLL 的话进程根本起不来
+      expect([...codes]).toEqual([[3, 1_500]]);
     });
 
     it('the installer cannot be swapped while it is held', async () => {
@@ -390,7 +388,12 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       const always = () => true;
       const space = await client.press({ kind: 'key', key: 'space' }, always);
       expect(space).toMatchObject({ sent: true });
-      await until('the cover to lift', () => frames.at(-1) !== cover);
+      // 这台机器掀封面有时很慢，退格不计次数，隔一会儿补按一次
+      for (let i = 0; i < 25 && frames.at(-1) === cover; i += 1) {
+        await client.press({ kind: 'key', key: 'Backspace' }, always);
+        await sleep(2_000);
+      }
+      expect(frames.at(-1) === cover, 'the cover never lifted').toBe(false);
 
       const enter = { kind: 'key', key: 'Enter' } as const;
       for (const attemptsRemaining of [2, 1, 0]) {

@@ -8,7 +8,6 @@ rustflags = [
   # 启动时只依赖系统登记过的 KnownDLLs，它们永远来自 System32。下面几个不在其中，
   # 推迟到 main 锁定搜索目录之后再加载；上面的参数管不到系统 DLL 自己带进来的依赖
   "-C", "link-arg=delayimp.lib",
-  "-C", "link-arg=/DELAYLOAD:bcrypt.dll",
   "-C", "link-arg=/DELAYLOAD:dxgi.dll",
   "-C", "link-arg=/DELAYLOAD:d3d11.dll",
   "-C", "link-arg=/DELAYLOAD:wtsapi32.dll",

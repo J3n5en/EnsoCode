@@ -6,6 +6,7 @@ use crate::logic::cli::{
     is_sid, InstallArgs, EXIT_CANCELLED, EXIT_FAILED, EXIT_NOT_ADMIN, EXIT_TAMPERED,
 };
 use crate::logic::limiter::Saved;
+use sha2::{Digest, Sha256};
 use std::ffi::c_void;
 use std::fs::{File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
@@ -17,7 +18,6 @@ use windows::Win32::Foundation::{
     ERROR_CANCELLED, ERROR_FILE_NOT_FOUND, ERROR_SERVICE_DOES_NOT_EXIST,
     ERROR_SERVICE_MARKED_FOR_DELETE, ERROR_SERVICE_NOT_ACTIVE, E_FAIL, HANDLE,
 };
-use windows::Win32::Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE};
 use windows::Win32::Security::{
     CreateWellKnownSid, GetTokenInformation, SetTokenInformation, TokenElevation, TokenOwner,
     WinBuiltinAdministratorsSid, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
@@ -25,7 +25,7 @@ use windows::Win32::Security::{
     TOKEN_QUERY,
 };
 use windows::Win32::Storage::FileSystem::{CreateDirectoryW, FILE_SHARE_READ};
-use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_APARTMENTTHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED};
 use windows::Win32::System::Registry::{
     RegCloseKey, RegCreateKeyExW, RegDeleteTreeW, RegGetValueW, RegSetKeySecurity, RegSetKeyValueW,
     HKEY, HKEY_LOCAL_MACHINE, KEY_ALL_ACCESS, REG_OPTION_NON_VOLATILE, REG_SZ, RRF_RT_REG_SZ,
@@ -45,8 +45,7 @@ use windows::Win32::System::Threading::{
     INFINITE, PROCESS_SYNCHRONIZE,
 };
 use windows::Win32::UI::Shell::{
-    FOLDERID_ProgramFiles, SHGetKnownFolderPath, ShellExecuteExW, KF_FLAG_DEFAULT,
-    SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
+    ShellExecuteExW, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 
@@ -61,12 +60,16 @@ const DIR_ACCESS: &str = "O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1200a
 const KEY_ACCESS: &str = "O:BAD:P(A;CI;KA;;;SY)(A;CI;KA;;;BA)(A;CI;KR;;;BU)";
 const WAIT: Duration = Duration::from_secs(15);
 
+/// 不读 %ProgramFiles%：环境变量能被普通用户改。也不问 shell32：它会临时加载别的 DLL，
+/// 而提权安装时旁边可能放着假的清单和 DLL
 pub fn install_dir() -> Result<PathBuf> {
-    // 不读 %ProgramFiles%：环境变量能被普通用户改
-    let path = unsafe { SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None) }?;
-    let text = unsafe { path.to_string() };
-    unsafe { CoTaskMemFree(Some(path.0.cast())) };
-    Ok(PathBuf::from(text.map_err(|_| E_FAIL)?).join("EnsoCode Lock Screen"))
+    let folder = read_from(
+        r"SOFTWARE\Microsoft\Windows\CurrentVersion",
+        "ProgramFilesDir",
+    )
+    .filter(|path| path.as_bytes().get(1..3) == Some(b":\\"))
+    .ok_or(E_FAIL)?;
+    Ok(PathBuf::from(folder).join("EnsoCode Lock Screen"))
 }
 
 pub fn install_exe() -> Result<PathBuf> {
@@ -139,8 +142,7 @@ fn elevate(parameters: &str) -> i32 {
 }
 
 fn sha256(bytes: &[u8]) -> String {
-    let mut hash = [0u8; 32];
-    let _ = unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, bytes, &mut hash) };
+    let hash = Sha256::digest(bytes);
     hash.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -471,7 +473,11 @@ fn write_value(name: &str, value: &str) -> Result<()> {
 }
 
 fn read_value(name: &str) -> Option<String> {
-    let (key, name) = (wide(REGISTRY_KEY), wide(name));
+    read_from(REGISTRY_KEY, name)
+}
+
+fn read_from(key: &str, name: &str) -> Option<String> {
+    let (key, name) = (wide(key), wide(name));
     let mut buf = vec![0u16; 32_768];
     let mut bytes = (buf.len() * 2) as u32;
     unsafe {
