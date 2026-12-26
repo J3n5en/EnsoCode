@@ -54,6 +54,10 @@ describe('isClaudeNativeModel', () => {
     ]) {
       expect(isClaudeNativeModel(official(id))).toBe(true);
     }
+    // pi 1.11 起新增的 Claude Opus/Sonnet 5.6，与 5.5 同一条命名规则
+    for (const id of ['claude-opus-5-6', 'claude-sonnet-5-6', 'claude-opus-5-6-20260101']) {
+      expect(isClaudeNativeModel(official(id))).toBe(true);
+    }
     expect(isClaudeNativeModel(official('claude-opus-5-5', 'https://api.anthropic.com/v1'))).toBe(
       true
     );
