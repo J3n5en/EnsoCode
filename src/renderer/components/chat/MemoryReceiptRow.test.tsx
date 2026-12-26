@@ -443,7 +443,11 @@ describe('Memory A3 — TurnMemoryReceiptRow (display-only in-conversation recei
     };
     const day = '2026-12-25T10:00:00.000Z';
     expect(
-      await headline('a', [diff('x', 'p.md', null), diff('y', 'p.md', null), diff('z', 'q.md', null)])
+      await headline('a', [
+        diff('x', 'p.md', null),
+        diff('y', 'p.md', null),
+        diff('z', 'q.md', null),
+      ])
     ).toContain('Updated 2 memory notes in this turn');
     await click('memory-receipt-view');
     expect(all('memory-receipt-item-toggle').length).toBe(3);

@@ -753,6 +753,7 @@ export class MemoryV2Store {
     insertDiff: Database.Statement;
     listDiffs: Database.Statement;
     getDiffById: Database.Statement;
+    listDiffsByIds: Database.Statement;
     markDiffReverted: Database.Statement;
     updateDiffRevertedOps: Database.Statement;
     insertDreamRun: Database.Statement;
@@ -885,6 +886,9 @@ export class MemoryV2Store {
         'SELECT * FROM memory_diffs ORDER BY created_at DESC, rowid DESC LIMIT ?'
       ),
       getDiffById: this.db.prepare('SELECT * FROM memory_diffs WHERE id = ?'),
+      listDiffsByIds: this.db.prepare(
+        'SELECT * FROM memory_diffs WHERE id IN (SELECT value FROM json_each(?)) ORDER BY created_at DESC, rowid DESC'
+      ),
       markDiffReverted: this.db.prepare('UPDATE memory_diffs SET reverted_at = ? WHERE id = ?'),
       updateDiffRevertedOps: this.db.prepare(
         'UPDATE memory_diffs SET reverted_ops_json = ?, reverted_at = ? WHERE id = ?'
@@ -3340,41 +3344,36 @@ export class MemoryV2Store {
   }
 
   listDiffs(limit = 20): MemoryV2DiffRecordWithProvenance[] {
-    const rows = this.stmts.listDiffs.all(limit) as {
-      id: string;
-      space_id: string;
-      trigger: MemoryV2DiffRecord['trigger'];
-      created_at: string;
-      reverted_at: string | null;
-      reverted_ops_json?: string | null;
-      summary: string;
-      operations_json: string;
-    }[];
+    const rows = this.stmts.listDiffs.all(limit) as Parameters<typeof this.parseDiffRow>[0][];
     return rows.map((r) => this.parseDiffRow(r));
   }
 
-  /** 按会话 ID（及可选显式 diffIds）查询与该会话关联的记忆变更记录 */
+  /** 按变更 id 查询，新到旧；不受最近条数限制，查不到的 id 忽略 */
+  listDiffsByIds(diffIds: readonly string[]): MemoryV2DiffRecordWithProvenance[] {
+    const rows = this.stmts.listDiffsByIds.all(JSON.stringify(diffIds)) as Parameters<
+      typeof this.parseDiffRow
+    >[0][];
+    return rows.map((r) => this.parseDiffRow(r));
+  }
+
+  /** 按会话 ID 查询与该会话关联的记忆变更记录 */
   listDiffsForSession(
     sessionId: string,
-    opts?: { limit?: number; diffIds?: readonly string[] }
+    opts?: { limit?: number }
   ): MemoryV2DiffRecordWithProvenance[] {
     const trimmed = sessionId.trim();
     const limit = Math.max(1, Math.min(50, opts?.limit ?? 20));
-    const extraIds = new Set((opts?.diffIds ?? []).map((id) => id.trim()).filter(Boolean));
-    if (!trimmed && extraIds.size === 0) return [];
+    if (!trimmed) return [];
     const scanLimit = Math.max(200, limit * 10);
     const all = this.listDiffs(scanLimit);
     const matched: MemoryV2DiffRecordWithProvenance[] = [];
     for (const diff of all) {
-      const byId = extraIds.has(diff.id);
-      const bySession =
-        Boolean(trimmed) &&
-        diff.operations.some(
-          (op) =>
-            op.sessionId === trimmed ||
-            (Array.isArray(op.sourceSessionIds) && op.sourceSessionIds.includes(trimmed))
-        );
-      if (byId || bySession) {
+      const bySession = diff.operations.some(
+        (op) =>
+          op.sessionId === trimmed ||
+          (Array.isArray(op.sourceSessionIds) && op.sourceSessionIds.includes(trimmed))
+      );
+      if (bySession) {
         matched.push(diff);
         if (matched.length >= limit) break;
       }

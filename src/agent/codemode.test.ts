@@ -80,7 +80,12 @@ describe('withCodemodeTimeout', () => {
     await nested('n3', '{"diffId":"bad"}', true);
     await nested('n4', '{"status":"rejected"}');
     const finish = (toolCallId: string) =>
-      emit('tool_result', { toolName: 'codemode', toolCallId, content: [], details: { calls: [] } });
+      emit('tool_result', {
+        toolName: 'codemode',
+        toolCallId,
+        content: [],
+        details: { calls: [] },
+      });
     expect(await finish('other')).toBeUndefined();
     expect(await finish('p')).toEqual({
       content: [],

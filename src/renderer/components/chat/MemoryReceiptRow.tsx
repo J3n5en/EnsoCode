@@ -5,7 +5,6 @@ import {
   type MemoryV2UndoConflict,
 } from '@shared/memory/trust';
 import { parseMemoryMarkdown } from '@shared/memory/v2';
-import type { ProjectedMessage } from '@shared/types/agent';
 import { AlertTriangle, Brain, ChevronRight, ExternalLink, Loader2, RotateCcw } from 'lucide-react';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MemoryDiffStats, MemoryDiffViewer } from '@/components/memory/MemoryDiffOperationsList';
@@ -27,26 +26,6 @@ function conflictMessageKey(reason: MemoryV2UndoConflict['reason']): string {
   return 'Note was modified after this change; undo skipped to preserve your edits.';
 }
 
-/**
- * 从会话消息的 memory_write 工具结果中提取 diffId（只读展示用途，绝不修改消息或注入模型上下文）。
- */
-export function extractMemoryWriteDiffIdsFromMessages(
-  messages: readonly ProjectedMessage[] | undefined
-): string[] {
-  if (!messages || messages.length === 0) return [];
-  const ids = new Set<string>();
-  for (const msg of messages) {
-    if (msg.role !== 'toolResult' || msg.toolName !== 'memory_write' || msg.isError) continue;
-    for (const part of msg.content) {
-      if (part.type !== 'text' || typeof part.text !== 'string') continue;
-      if (!part.text.includes('"diffId"')) continue;
-      const match = /"diffId"\s*:\s*"([^"]+)"/.exec(part.text);
-      if (match?.[1]) ids.add(match[1]);
-    }
-  }
-  return [...ids];
-}
-
 export interface MemoryReceiptBarProps {
   items: readonly MemorySessionReceiptItem[];
   conflictsByKey?: Readonly<Record<string, MemoryV2UndoConflict>>;
@@ -60,6 +39,11 @@ export interface MemoryReceiptBarProps {
 
 /** 双栏 diff 每栏还能放下约 30 个等宽字的最小宽度（px），再窄就改单栏 */
 const SPLIT_DIFF_MIN_WIDTH = 560;
+
+/** 同一篇笔记改了几次都只算一篇 */
+function countNotes(items: readonly MemorySessionReceiptItem[]): number {
+  return new Set(items.map((item) => `${item.spaceId}\n${item.relPath}`)).size;
+}
 
 function hasPreview(item: MemorySessionReceiptItem): boolean {
   return Boolean(item.beforeMarkdown?.trim() || item.afterMarkdown?.trim());
@@ -240,7 +224,7 @@ function MemoryReceiptItem({
 }
 
 /**
- * 对话内纯展示记忆回执条（"Remembered N items from this conversation · View · Undo"）。
+ * 对话内纯展示记忆回执条（"Updated N memory notes in this turn · View · Undo"）。
  * 仅用于渲染层可见性与一键安全撤回，永远不会进入 LLM 上下文。
  */
 export function MemoryReceiptBar({
@@ -269,12 +253,13 @@ export function MemoryReceiptBar({
 
   if (items.length === 0) return null;
 
-  const headline =
-    activeItems.length > 0
-      ? activeItems.length === 1
-        ? t('Remembered {{count}} item from this conversation', { count: 1 })
-        : t('Remembered {{count}} items from this conversation', { count: activeItems.length })
-      : t('All {{count}} memory item(s) from this conversation undone', { count: items.length });
+  const allUndone = activeItems.length === 0;
+  const count = countNotes(allUndone ? items : activeItems);
+  const headline = allUndone
+    ? t('All memory updates from this turn undone ({{count}} note(s))', { count })
+    : count === 1
+      ? t('Updated {{count}} memory note in this turn', { count })
+      : t('Updated {{count}} memory notes in this turn', { count });
 
   return (
     <aside
@@ -361,46 +346,32 @@ export function MemoryReceiptBar({
 }
 
 /**
- * 会话级记忆回执连接器：按 sessionId（及本会话 memory_write 产出的 diffIds）拉取记忆变更，
- * 订阅 memory:changed 实时刷新，并接入 F1 安全单条撤回。
+ * 单轮记忆回执连接器：只按本轮写入的变更 id 拉取记录，订阅 memory:changed 实时刷新，
+ * 并接入 F1 安全单条撤回。
  */
-export function SessionMemoryReceiptRow({
-  sessionId,
-  extraDiffIds = [],
-}: {
-  sessionId: string | null | undefined;
-  extraDiffIds?: readonly string[];
-}) {
+export function TurnMemoryReceiptRow({ diffIds }: { diffIds: readonly string[] }) {
   const { t } = useI18n();
   const [diffs, setDiffs] = useState<MemoryV2DiffRecordWithProvenance[]>([]);
   const [conflictsByKey, setConflictsByKey] = useState<Record<string, MemoryV2UndoConflict>>({});
   const [undoingKey, setUndoingKey] = useState<string | null>(null);
   const [undoingAll, setUndoingAll] = useState(false);
 
-  const extraDiffKey = extraDiffIds.join(',');
-  const extraDiffSet = useMemo(
-    () => new Set(extraDiffKey ? extraDiffKey.split(',') : []),
-    [extraDiffKey]
-  );
+  const diffKey = diffIds.join(',');
+  const diffIdSet = useMemo(() => new Set(diffKey.split(',')), [diffKey]);
 
   const refresh = useCallback(async () => {
-    const trimmed = sessionId?.trim() ?? '';
     const v2 = window.electronAPI?.memory?.v2;
-    if ((!trimmed && extraDiffSet.size === 0) || typeof v2?.diffs !== 'function') {
+    if (typeof v2?.diffs !== 'function') {
       setDiffs([]);
       return;
     }
     try {
-      const list = await v2.diffs({
-        limit: 20,
-        ...(trimmed ? { sessionId: trimmed } : {}),
-        ...(extraDiffSet.size > 0 ? { diffIds: [...extraDiffSet] } : {}),
-      });
+      const list = await v2.diffs({ diffIds: [...diffIdSet] });
       setDiffs(Array.isArray(list) ? list : []);
     } catch {
       setDiffs([]);
     }
-  }, [sessionId, extraDiffSet]);
+  }, [diffIdSet]);
 
   useEffect(() => {
     void refresh();
@@ -412,10 +383,7 @@ export function SessionMemoryReceiptRow({
     };
   }, [refresh]);
 
-  const items = useMemo(
-    () => extractSessionReceiptItems(diffs, sessionId ?? '', extraDiffSet),
-    [diffs, sessionId, extraDiffSet]
-  );
+  const items = useMemo(() => extractSessionReceiptItems(diffs, '', diffIdSet), [diffs, diffIdSet]);
 
   const handleUndoItem = useCallback(
     async (item: MemorySessionReceiptItem, opts?: { force?: boolean }) => {
