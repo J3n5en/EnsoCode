@@ -141,7 +141,12 @@ describe('remote screen recovery', () => {
   it('uses the shared STUN list on the phone and asks the computer to use it too', async () => {
     await phone.enter();
     expect(sent('request-offer')).toEqual([
-      { kind: 'request-offer', sessionId: 's1', iceServers: SCREEN_STUN_SERVERS },
+      {
+        kind: 'request-offer',
+        sessionId: 's1',
+        iceServers: SCREEN_STUN_SERVERS,
+        lowLatency: true,
+      },
     ]);
     expect((await offer()).config.iceServers).toEqual(SCREEN_STUN_SERVERS);
   });
