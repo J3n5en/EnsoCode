@@ -21,7 +21,7 @@ jobs:
           reg query "HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\KnownDLLs"
           $src = "native\win-lock-service\dist\enso-lock-screen.exe"
           $names = 'wtsapi32','dxgi','d3d11','bcrypt'
-          function Try($what, $dlls, $warm, $delay) {
+          function Probe($what, $dlls, $warm, $delay) {
             $codes = @()
             foreach ($i in 1..6) {
               $d = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid())
@@ -44,10 +44,10 @@ jobs:
             }
             "RESULT $what [$($dlls -join ',')] warm=$warm delay=$delay -> $($codes -join ' ')"
           }
-          foreach ($warm in $false,$true) { foreach ($w in 'plain','manifest','local','filelocal','manifest+local') { Try $w $names $warm 0 } }
-          foreach ($n in $names) { Try 'manifest' @($n) $false 0; Try 'local' @($n) $false 0 }
-          Try 'manifest' $names $true 2000
-          Try 'manifest' @('kernel32','user32','advapi32','shell32','ole32','oleaut32','gdi32') $false 0
-          Try 'local' @('kernel32','user32','advapi32','shell32','ole32','oleaut32','gdi32') $false 0
-          Try 'manifest+local' @('cfgmgr32','propsys','cryptbase','windows.storage','wldp','shcore','profapi','win32u','gdi32full','msvcp_win','ucrtbase','bcryptprimitives') $false 0
+          foreach ($warm in $false,$true) { foreach ($w in 'plain','manifest','local','filelocal','manifest+local') { Probe $w $names $warm 0 } }
+          foreach ($n in $names) { Probe 'manifest' @($n) $false 0; Probe 'local' @($n) $false 0 }
+          Probe 'manifest' $names $true 2000
+          Probe 'manifest' @('kernel32','user32','advapi32','shell32','ole32','oleaut32','gdi32') $false 0
+          Probe 'local' @('kernel32','user32','advapi32','shell32','ole32','oleaut32','gdi32') $false 0
+          Probe 'manifest+local' @('cfgmgr32','propsys','cryptbase','windows.storage','wldp','shcore','profapi','win32u','gdi32full','msvcp_win','ucrtbase','bcryptprimitives') $false 0
           exit 0
