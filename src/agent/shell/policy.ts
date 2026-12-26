@@ -1,4 +1,5 @@
 import { SHELL_LIMITS, type ShellLimits } from '@shared/shellLimits';
+import { stripShellData } from './syntax';
 
 /**
  * 命令分类：决定前台让位时长。只用于「等多久」，不决定杀不杀（杀只看模型显式 timeout）。
@@ -13,11 +14,6 @@ export interface ShellPolicy {
   /** 连续无输出多久算静默 */
   quietMs: number;
 }
-
-/** 引号内的文本不参与 shell 语法判断（避免误伤 echo "a & b"） */
-const QUOTED_SEGMENT = /'[^']*'|"(?:[^"\\]|\\.)*"/g;
-/** heredoc 正文同样不参与（写脚本时正文里常有 & 或命令名） */
-const HEREDOC_BODY = /<<-?\s*(['"]?)([A-Za-z_]\w*)\1[ \t]*\n[\s\S]*?\n[ \t]*\2[ \t]*(?=\n|$)/g;
 
 const PKG = '(?:npm|pnpm|yarn|bun)';
 /** 包管理器全局选项：--filter x / -C dir / -r 等夹在脚本名前面 */
@@ -98,7 +94,7 @@ function segmentClass(segment: string): CommandClass {
 export function classifyCommand(command: string, limits: ShellLimits = SHELL_LIMITS): ShellPolicy {
   let cls: CommandClass = 'default';
   if (typeof command === 'string' && command) {
-    const bare = command.replace(HEREDOC_BODY, ' ').replace(QUOTED_SEGMENT, ' ');
+    const bare = stripShellData(command);
     for (const segment of bare.split(/&&|\|\||[;|\n]/)) {
       const next = segmentClass(segment);
       if (next === 'server') {

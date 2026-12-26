@@ -1428,6 +1428,7 @@ describe('shellBackgroundEscape', () => {
       'nohup node server.js > /tmp/out.log 2>&1',
       'setsid ./run.sh',
       'sleep 5 & disown',
+      "cat <<'EOF' &\nbody\nEOF",
     ]) {
       expect(shellBackgroundEscape(command), command).not.toBeNull();
     }
@@ -1439,7 +1440,18 @@ describe('shellBackgroundEscape', () => {
       'pnpm build && pnpm test',
       'echo "a & b"',
       "echo 'x && y'",
+      'echo "a \\" & b"',
       'cat file > out.txt',
+      'cmd >&2',
+      'cmd &> log.txt',
+      'cmd |& tail -20',
+      'case "$x" in a) echo a ;& b) echo b ;;& esac',
+      'echo a \\& b',
+      'echo $((1 & 2))',
+      'echo $(( (1 & 2) | 3 ))',
+      'echo $((1 << x))',
+      'echo hi # a & b',
+      'echo hi;# a & b',
     ]) {
       expect(shellBackgroundEscape(command), command).toBeNull();
     }
@@ -1451,6 +1463,31 @@ describe('shellBackgroundEscape', () => {
     expect(shellBackgroundEscape('cd app && nohup npm start > /tmp/a.log 2>&1')).toBe(
       'nohup/setsid'
     );
+  });
+
+  it('heredoc 剥离支持重定向、CRLF、结束行注释/分号、含 - 定界符、前导 tab、多个 heredoc 与字面量 \\n', () => {
+    for (const command of [
+      "python - <<'PY' 2>&1\nprint(1 & 2)\nPY",
+      "python - <<'PY'\r\nprint(1 & 2)\r\nPY",
+      "python - <<'PY'\nprint(1 & 2)\nPY # comment",
+      "python - <<'PY'\nprint(1 & 2)\nPY;",
+      "python - <<'EOF-1'\nprint(1 & 2)\nEOF-1",
+      "python - <<-'PY'\n\tprint(1 & 2)\n\tPY",
+      "cat <<'A' 2>&1 <<'B'\na & b\nA\nc & d\nB",
+      "python - <<'PY'\\nprint(1 & 2)\\nPY",
+      "python - <<'PY' 2>&1\nprint(\"a & b)\nPY",
+    ]) {
+      expect(shellBackgroundEscape(command), command).toBeNull();
+    }
+  });
+
+  it('未闭合 heredoc 保守不吞后续命令，heredoc 之后的逃逸仍要拦', () => {
+    expect(shellBackgroundEscape("cat <<'EOF'\necho hi &")).toBe('a shell "&"');
+    expect(shellBackgroundEscape("python - <<'PY' 2>&1\nprint(1)\nPY\necho done &")).toBe(
+      'a shell "&"'
+    );
+    expect(shellBackgroundEscape("cat <<'EOF'\nbody\nEOF\nnohup node app.js")).toBe('nohup/setsid');
+    expect(shellBackgroundEscape('echo $((1 << x))\necho ok &\nx')).toBe('a shell "&"');
   });
 });
 
