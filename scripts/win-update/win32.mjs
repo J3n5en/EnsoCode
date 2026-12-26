@@ -27,6 +27,18 @@ const Process32NextW = kernel32.func(
   'bool __stdcall Process32NextW(intptr_t snapshot, _Inout_ PROCESSENTRY32W *entry)'
 );
 const CloseHandle = kernel32.func('bool __stdcall CloseHandle(intptr_t handle)');
+const CreateFileW = kernel32.func(
+  'intptr_t __stdcall CreateFileW(str16 name, uint32 access, uint32 share, intptr_t security, uint32 creation, uint32 flags, intptr_t templateFile)'
+);
+
+/** GENERIC_READ + 不共享 + OPEN_EXISTING。句柄随测试进程退出关闭，无需子进程或管道。 */
+export function lockFile(file) {
+  const handle = CreateFileW(file, 0x80000000, 0, 0, 3, 0, 0);
+  if (Number(handle) === -1) throw new Error(`CreateFileW failed to lock ${file}`);
+  return () => {
+    if (!CloseHandle(handle)) throw new Error(`CloseHandle failed for ${file}`);
+  };
+}
 const GetTopWindow = user32.func('intptr_t __stdcall GetTopWindow(intptr_t parent)');
 const GetWindow = user32.func('intptr_t __stdcall GetWindow(intptr_t hwnd, uint32 cmd)');
 const IsWindowVisible = user32.func('bool __stdcall IsWindowVisible(intptr_t hwnd)');
@@ -42,6 +54,10 @@ const PostMessageW = user32.func(
   'bool __stdcall PostMessageW(intptr_t hwnd, uint32 message, uintptr_t wparam, intptr_t lparam)'
 );
 const GetDlgItem = user32.func('intptr_t __stdcall GetDlgItem(intptr_t dialog, int id)');
+const IsWindowEnabled = user32.func('bool __stdcall IsWindowEnabled(intptr_t hwnd)');
+const GetWindowTextW = user32.func(
+  'int __stdcall GetWindowTextW(intptr_t hwnd, _Out_ char16_t *text, int length)'
+);
 
 const TH32CS_SNAPPROCESS = 0x2;
 const GW_HWNDNEXT = 2;
@@ -68,8 +84,11 @@ export function listProcesses() {
 
 function* visibleWindows(pids) {
   const owner = [0];
+  const seen = new Set();
   for (let hwnd = GetTopWindow(0); hwnd; hwnd = GetWindow(hwnd, GW_HWNDNEXT)) {
-    GetWindowThreadProcessId(hwnd, owner);
+    if (seen.has(hwnd)) break;
+    seen.add(hwnd);
+    if (!GetWindowThreadProcessId(hwnd, owner)) continue;
     if (pids.has(owner[0]) && IsWindowVisible(hwnd)) yield hwnd;
   }
 }
@@ -86,13 +105,31 @@ export function hasVisibleWindow(pids, minWidth) {
 
 export const BUTTON = { ok: 1, cancel: 2, retry: 4 };
 
-/** 按下这个进程弹出的消息框里的按钮；没有带这个按钮的消息框就返回 false */
-export function pressDialogButton(pid, button) {
+function windowString(hwnd, read) {
+  const buffer = Buffer.alloc(512);
+  const length = read(hwnd, buffer, buffer.length / 2);
+  return buffer.toString('utf16le', 0, length * 2);
+}
+
+export function describeWindows(pid) {
+  return Array.from(visibleWindows(new Set([pid])), (hwnd) => ({
+    title: windowString(hwnd, GetWindowTextW),
+    className: windowString(hwnd, GetClassNameW),
+    enabled: IsWindowEnabled(hwnd),
+    buttons: Object.keys(BUTTON).filter((key) => IsWindowVisible(GetDlgItem(hwnd, BUTTON[key]))),
+  }));
+}
+
+/** NSIS 进度窗也是 #32770，必须同时匹配可见且可用的按钮，避免误点进度窗的取消。 */
+export function dialogButton(pid, button) {
   for (const hwnd of visibleWindows(new Set([pid]))) {
-    const name = Buffer.alloc(64);
-    GetClassNameW(hwnd, name, 32);
-    if (!name.toString('utf16le').startsWith('#32770\0') || !GetDlgItem(hwnd, button)) continue;
-    return PostMessageW(hwnd, WM_COMMAND, button, 0);
+    if (windowString(hwnd, GetClassNameW) !== '#32770' || !IsWindowEnabled(hwnd)) continue;
+    const item = GetDlgItem(hwnd, button);
+    if (!item || !IsWindowVisible(item) || !IsWindowEnabled(item)) continue;
+    if (button === BUTTON.cancel && !IsWindowVisible(GetDlgItem(hwnd, BUTTON.retry))) continue;
+    return () => {
+      if (!PostMessageW(hwnd, WM_COMMAND, button, item))
+        throw new Error(`Cannot post button ${button}`);
+    };
   }
-  return false;
 }

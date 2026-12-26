@@ -1,40 +1,115 @@
+diff --git a/out/targets/nsis/NsisTarget.js b/out/targets/nsis/NsisTarget.js
+index 89b2dc8f7d728973ee3cfcc959d06137efa36071..d47a5bac83f37ddb0ded7e2f9a8a2328a4c1dd10 100644
+--- a/out/targets/nsis/NsisTarget.js
++++ b/out/targets/nsis/NsisTarget.js
+@@ -322,6 +322,16 @@ class NsisTarget extends core_1.Target {
+                 const file = fileInfo.path;
+                 const defineKey = arch === builder_util_1.Arch.x64 ? "APP_64" : arch === builder_util_1.Arch.arm64 ? "APP_ARM64" : "APP_32";
+                 defines[defineKey] = file;
++                // Include injected files (elevate.exe), and exclude anything filtered out by 7za.
++                if (!isPortable && !this.isWebInstaller && !options.useZip) {
++                    const listing = await builder_util_1.exec(await require("../../toolsets/7zip").getPath7za(), ["l", file], { maxBuffer: 64 * 1024 * 1024 });
++                    const totals = /\s+(\d+)\s+\d+\s+(\d+) files?(?:, \d+ folders?)?\s*$/.exec(listing);
++                    if (!totals || Number(totals[2]) === 0) {
++                        throw new Error(`Missing archive totals for ${file}`);
++                    }
++                    defines[`${defineKey}_BYTES`] = totals[1];
++                    defines[`${defineKey}_FILES`] = totals[2];
++                }
+                 // eslint-disable-next-line @typescript-eslint/no-unnecessary-type-assertion
+                 const defineNameKey = `${defineKey}_NAME`;
+                 defines[defineNameKey] = path.basename(file);
+diff --git a/templates/nsis/include/allowOnlyOneInstallerInstance.nsh b/templates/nsis/include/allowOnlyOneInstallerInstance.nsh
+index 7d08e55f5ddf70e51ebd965803d001561bca6d71..c5291fabf4746bd82ebe12c25e96ce2ec3165355 100644
+--- a/templates/nsis/include/allowOnlyOneInstallerInstance.nsh
++++ b/templates/nsis/include/allowOnlyOneInstallerInstance.nsh
+@@ -63,7 +63,7 @@
+ 
+ !macro FIND_PROCESS _FILE _RETURN
+   ${if} $IsPowerShellAvailable == 0
+-    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "if ((Get-CimInstance -ClassName Win32_Process | ? {$$_.Path -and $$_.Path.StartsWith('$INSTDIR', 'CurrentCultureIgnoreCase')}).Count -gt 0) { exit 0 } else { exit 1 }"`
++    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "if ((Get-CimInstance -ClassName Win32_Process | ? {$$_.Path -and $$_.Path.StartsWith($$env:ENSO_PROCESS_ROOT, 'OrdinalIgnoreCase')}).Count -gt 0) { exit 0 } else { exit 1 }"`
+     Pop ${_RETURN}
+   ${else}
+     !ifdef INSTALL_MODE_PER_ALL_USERS
+@@ -91,7 +91,7 @@
+   ${endIf}
+ 
+   ${if} $IsPowerShellAvailable == 0
+-    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "Get-CimInstance -ClassName Win32_Process | ? {$$_.Path -and $$_.Path.StartsWith('$INSTDIR', 'CurrentCultureIgnoreCase')} | % { Stop-Process -Id $$_.ProcessId $0 }"`
++    nsExec::Exec `"$PowerShellPath" -NoProfile -NonInteractive -C "Get-CimInstance -ClassName Win32_Process | ? {$$_.Path -and $$_.Path.StartsWith($$env:ENSO_PROCESS_ROOT, 'OrdinalIgnoreCase')} | % { Stop-Process -Id $$_.ProcessId $0 }"`
+   ${else}
+     !ifdef INSTALL_MODE_PER_ALL_USERS
+       nsExec::Exec `taskkill /IM "${_FILE}" /FI "PID ne $pid"`
 diff --git a/templates/nsis/include/extractAppPackage.nsh b/templates/nsis/include/extractAppPackage.nsh
-index f5470bf52e923dc47266cea4684c76ef78ced451..188df5bca1097199572354d035edb3e50ae78584 100644
+index f5470bf52e923dc47266cea4684c76ef78ced451..c8cf619c8c069f52fef6478fde5b34fcb13f19a7 100644
 --- a/templates/nsis/include/extractAppPackage.nsh
 +++ b/templates/nsis/include/extractAppPackage.nsh
-@@ -1,4 +1,9 @@
+@@ -1,9 +1,29 @@
 -!macro extractEmbeddedAppPackage
 +# EnsoCode patch: unpack next to $INSTDIR before the old version is removed, then rename it into place.
 +# Upstream unpacks into $PLUGINSDIR after the uninstall and copies everything a second time.
 +# Not $PLUGINSDIR: for elevated installers its ACL admits administrators only, and a renamed directory keeps its ACL.
-+!define STAGE_DIR "$INSTDIR.new"
++!macro stageTotals ARCH
++  StrCpy $stageBytes "${APP_${ARCH}_BYTES}"
++  StrCpy $stageFiles "${APP_${ARCH}_FILES}"
++!macroend
++
++!macro verifyPackage DIR SUCCESS
++  ${GetSize} "${DIR}" "/S=0:B" $R0 $R1 $R2
++  ${if} $R0 S== $stageBytes
++  ${andIf} $R1 == $stageFiles
++  ${andIf} ${FileExists} "${DIR}\${APP_EXECUTABLE_FILENAME}"
++  ${andIf} ${FileExists} "${DIR}\resources\app.asar"
++    Goto ${SUCCESS}
++  ${endif}
++!macroend
 +
 +!macro stageAppPackage
    !ifdef COMPRESS
      SetCompress off
    !endif
-@@ -12,7 +17,54 @@
+ 
+   Var /GLOBAL packageArch
++  Var /GLOBAL stageFiles
++  Var /GLOBAL stageBytes
+   
+   !insertmacro identify_package
+   !insertmacro compute_files_for_current_arch
+@@ -12,23 +32,104 @@
      SetCompress "${COMPRESS}"
    !endif
  
 -  !insertmacro decompress
-+  RMDir /r "${STAGE_DIR}"
-+  # also moves the working directory out of $INSTDIR, otherwise it could not be replaced
-+  SetOutPath "${STAGE_DIR}"
++  # Never adopt or clean up an existing sibling, including leftovers from an interrupted run.
++  ${StdUtils.GetParentPath} $R0 "$INSTDIR"
++  CreateDirectory "$R0"
++  System::Call 'ole32::CoCreateGuid(g .R0) i .R1'
++  StrCmp $R1 0 0 stageFailed
++  StrLen $R1 $R0
++  StrCmp $R1 38 0 stageFailed
++  StrCpy $R1 "$INSTDIR.new-$R0"
++  StrCpy $R2 $R1 38 -38
++  StrCmp $R2 $R0 0 stageFailed
++  System::Call 'kernel32::CreateDirectoryW(w R1, p 0) i .R2'
++  StrCmp $R2 1 0 stageFailed
++  StrCpy $stageDir $R1
++  ClearErrors
++  SetOutPath "$stageDir"
++  IfErrors stageFailed
 +  Nsis7z::Extract "$PLUGINSDIR\app-$packageArch.7z"
 +  SetOutPath $PLUGINSDIR
 +
 +  # Nsis7z does not report errors; a full disk must not cost the user the installed version.
-+  # GetSize rounds down and skips files that a virus scanner holds open for a moment
++  # Retry if a virus scanner briefly prevents GetSize from opening a file.
 +  StrCpy $R3 0
 +  ${do}
-+    ${GetSize} "${STAGE_DIR}" "/S=0K" $R0 $R1 $R2
-+    IntOp $R0 $R0 + 1
-+    ${if} $R0 >= ${ESTIMATED_SIZE}
-+      ${exitDo}
-+    ${endif}
++    !insertmacro verifyPackage "$stageDir" stageReady
 +    ${if} $R3 == 5
-+      RMDir /r "${STAGE_DIR}"
++      stageFailed:
++      ${if} $stageDir != ""
++        RMDir /r "$stageDir"
++      ${endif}
 +      MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)" /SD IDOK
 +      SetErrorLevel 2
 +      Quit
@@ -42,6 +117,7 @@ index f5470bf52e923dc47266cea4684c76ef78ced451..188df5bca1097199572354d035edb3e5
 +    Sleep 500
 +    IntOp $R3 $R3 + 1
 +  ${loop}
++  stageReady:
 +!macroend
 +
 +!macro extractEmbeddedAppPackage
@@ -51,10 +127,32 @@ index f5470bf52e923dc47266cea4684c76ef78ced451..188df5bca1097199572354d035edb3e5
 +    # removes it only if empty
 +    RMDir "$INSTDIR"
 +    ClearErrors
-+    Rename "${STAGE_DIR}" "$INSTDIR"
++    Rename "$stageDir" "$INSTDIR"
 +    ${ifNot} ${errors}
-+    ${orIf} $R1 == 10
 +      ${exitDo}
++    ${endif}
++    ${if} $R1 == 10
++      # A scanner may block renaming but allow copying. Only copy into a fresh directory.
++      System::Call 'kernel32::CreateDirectoryW(w "$INSTDIR", p 0) i .R0'
++      ${if} $R0 == 1
++        ClearErrors
++        CopyFiles /SILENT "$stageDir\*" "$INSTDIR"
++        ${ifNot} ${errors}
++          !insertmacro verifyPackage "$INSTDIR" copiedStage
++        ${endif}
++        MessageBox MB_OK|MB_ICONEXCLAMATION "$(decompressionFailed)$\n$stageDir" /SD IDOK
++        SetErrorLevel 2
++        Quit
++        copiedStage:
++        RMDir /r "$stageDir"
++        ${exitDo}
++      ${endif}
++      # Leave the verified copy alone if the destination is occupied.
++      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(appCannotBeClosed)$\n$stageDir" /SD IDCANCEL IDRETRY retryStageRename
++      SetErrorLevel 2
++      Quit
++      retryStageRename:
++      StrCpy $R1 0
 +    ${endif}
 +    # a virus scanner may still hold one of the new files
 +    Sleep 100
@@ -62,30 +160,99 @@ index f5470bf52e923dc47266cea4684c76ef78ced451..188df5bca1097199572354d035edb3e5
 +  ${loop}
 +  SetOutPath $INSTDIR
 +
-+  ${if} ${FileExists} "${STAGE_DIR}\*.*"
-+    RMDir /r "${STAGE_DIR}"
-+    !insertmacro decompress
-+  ${endif}
    !insertmacro custom_files_post_decompression
  !macroend
  
+ !macro identify_package 
+   !ifdef APP_32
+     StrCpy $packageArch "32"
++    !insertmacro stageTotals 32
+   !endif
+   !ifdef APP_64
+     ${if} ${RunningX64}
+     ${OrIf} ${IsNativeARM64}
+       StrCpy $packageArch "64"
++      !insertmacro stageTotals 64
+     ${endif}
+   !endif
+   !ifdef APP_ARM64
+     ${if} ${IsNativeARM64}
+       StrCpy $packageArch "ARM64"
++      !insertmacro stageTotals ARM64
+     ${endif}
+   !endif
+ !macroend
 diff --git a/templates/nsis/include/installUtil.nsh b/templates/nsis/include/installUtil.nsh
-index 47367741632726ba0886ac516461dbe98b7aea58..80aeedd4f5f575e4c94f946f03bb4e78b2aaeda9 100644
+index 47367741632726ba0886ac516461dbe98b7aea58..07ab7aded6bef789aa046f094e3b517f1fc6d19e 100644
 --- a/templates/nsis/include/installUtil.nsh
 +++ b/templates/nsis/include/installUtil.nsh
-@@ -126,6 +126,7 @@ Function handleUninstallResult
-   Return
+@@ -105,6 +105,8 @@ Var /GLOBAL isTryToKeepShortcuts
+   ${endif}
+ !macroend
+ 
++Var /GLOBAL stageDir
++
+ Function handleUninstallResult
+   Var /GLOBAL rootKey_uninstallResult
+   Exch $rootKey_uninstallResult
+@@ -121,12 +123,16 @@ Function handleUninstallResult
+     !endif
+   ${endif}
+ 
+-  IfErrors 0 +3
+-  DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
+-  Return
++  ${if} ${errors}
++    DetailPrint `Uninstall was not successful. Not able to launch uninstaller!`
++    StrCpy $R0 2
++  ${endif}
  
    ${if} $R0 != 0
-+    RMDir /r "$INSTDIR.new"
-     MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
+-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0"
++    ${if} $stageDir != ""
++      RMDir /r "$stageDir"
++    ${endif}
++    MessageBox MB_OK|MB_ICONEXCLAMATION "$(uninstallFailed): $R0" /SD IDOK
      DetailPrint `Uninstall was not successful. Uninstaller error code: $R0.`
      SetErrorLevel 2
+     Quit
+@@ -204,6 +210,9 @@ Function uninstallOldVersion
+   ${else}
+     # always pass --updated flag - to ensure that if DELETE_APP_DATA_ON_UNINSTALL is defined, user data will be not removed
+     StrCpy $0 "$0 --updated"
++    ${if} $installationDir == $INSTDIR
++      StrCpy $0 "$0 --enso-same-dir"
++    ${endif}
+   ${endif}
+ 
+   StrCpy $uninstallerFileNameTemp "$PLUGINSDIR\old-uninstaller.exe"
 diff --git a/templates/nsis/installSection.nsh b/templates/nsis/installSection.nsh
-index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..97efb325f292bd1b8aedfe7443dee8a478b6bc2d 100644
+index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..dac7b24e25d8ae051ec46969e89948f3d0189b6e 100644
 --- a/templates/nsis/installSection.nsh
 +++ b/templates/nsis/installSection.nsh
-@@ -49,6 +49,10 @@ ${if} $isTryToKeepShortcuts == "true"
+@@ -8,6 +8,21 @@ ${endif}
+ 
+ StrCpy $appExe "$INSTDIR\${APP_EXECUTABLE_FILENAME}"
+ 
++# Merging into a foreign directory would make the next uninstall delete its contents.
++${if} ${FileExists} "$INSTDIR\*.*"
++  System::Call 'shlwapi::PathIsDirectoryEmptyW(w "$INSTDIR") i .R0'
++  ${if} $R0 == 0
++    ReadRegStr $R0 SHELL_CONTEXT "${INSTALL_REGISTRY_KEY}" InstallLocation
++    ReadRegStr $R1 SHELL_CONTEXT "${UNINSTALL_REGISTRY_KEY}" UninstallString
++    ${if} $R0 != $INSTDIR
++    ${orIf} $R1 == ""
++      MessageBox MB_OK|MB_ICONEXCLAMATION "安装目录非空，请先移走其中的文件。$\nPlease move the existing files out of the installation folder first.$\n$INSTDIR" /SD IDOK
++      SetErrorLevel 2
++      Quit
++    ${endif}
++  ${endif}
++${endif}
++
+ # must be called before uninstallOldVersion
+ !insertmacro setLinkVars
+ 
+@@ -49,6 +64,10 @@ ${if} $isTryToKeepShortcuts == "true"
    ${endIf}
  ${endif}
  
@@ -95,4 +262,19 @@ index 053772f55ca6ece52f0a34c4fa0f05c9a5f07bd2..97efb325f292bd1b8aedfe7443dee8a4
 +
  !insertmacro uninstallOldVersion SHELL_CONTEXT
  !insertmacro handleUninstallResult SHELL_CONTEXT
+ 
+diff --git a/templates/nsis/uninstaller.nsh b/templates/nsis/uninstaller.nsh
+index c3f4f11982689baa220de5051bbf144adbd9accc..eb36968a0776f25e4da86b46721f3633341f98b0 100644
+--- a/templates/nsis/uninstaller.nsh
++++ b/templates/nsis/uninstaller.nsh
+@@ -187,6 +187,10 @@ Section "un.${UNINSTALL_SECTION_NAME}"
+     RMDir /r $INSTDIR
+   !endif
+ 
++  !ifmacrodef ensoAfterRemoveFiles
++    !insertmacro ensoAfterRemoveFiles
++  !endif
++
+   ${ifNot} ${isKeepShortcuts}
+     WinShell::UninstAppUserModelId "${APP_ID}"
  

@@ -10,6 +10,7 @@ export const PHASES = [
     span: (at) => [at.oldAppGone, at.newWindow],
   },
   { key: 'handover', label: '点击 → 安装器启动', span: (at) => [at.click, at.installerStart] },
+  { key: 'progress', label: '点击 → 安装进度窗', span: (at) => [at.click, at.progressWindow] },
   { key: 'oldExit', label: '点击 → 旧进程全部退出', span: (at) => [at.click, at.oldAppGone] },
   {
     key: 'precheck',

@@ -3,7 +3,6 @@ name: Windows Update
 on:
   push:
     branches: [feat/windows-update-speed]
-    paths-ignore: ['scripts/win-update/diag.*', '.github/workflows/win-update-diag.yml']
 
 permissions:
   contents: read
@@ -28,7 +27,7 @@ jobs:
           path: out/
           retention-days: 1
 
-  # 两个安装包装的是同一份 win-unpacked，差别只在 NSIS 脚本与模板补丁
+  # 每个版本的改前、改后包共用一份 win-unpacked，只有 NSIS 脚本与模板补丁不同。
   installers:
     needs: app
     runs-on: windows-2022
@@ -45,22 +44,24 @@ jobs:
           name: win-update-app
           path: out/
       - uses: ./.github/actions/setup
-      - name: Pack the app once
+      - name: Pack both app versions
         shell: bash
         run: |
           rustup toolchain install 1.101.0 --profile minimal
           RUSTUP_TOOLCHAIN=1.101.0 node scripts/build-win-lock-service.mjs
-          npx electron-builder --win dir --x64 --publish never
-      - name: Build the installer from this branch
-        shell: bash
-        run: npx electron-builder --win nsis --x64 --prepackaged dist/win-unpacked --publish never -c.extraMetadata.version=99.0.2 -c.directories.output=dist-after
-      - name: Build the installer from the base branch
+          for version in 99.0.1 99.0.2; do
+            npx electron-builder --win dir --x64 --publish never -c.extraMetadata.version="$version" -c.directories.output="dist-$version"
+          done
+      - name: Build both installers for each app version
         shell: bash
         run: |
           git worktree add --detach ../base "$BASE_REF"
-          cd ../base
-          pnpm install --frozen-lockfile --ignore-scripts
-          npx electron-builder --win nsis --x64 --prepackaged "$GITHUB_WORKSPACE/dist/win-unpacked" --publish never -c.extraMetadata.version=99.0.1 -c.directories.output="$GITHUB_WORKSPACE/dist-before"
+          (cd ../base && pnpm install --frozen-lockfile --ignore-scripts)
+          for version in 99.0.1 99.0.2; do
+            args=(--win nsis --x64 --prepackaged "$GITHUB_WORKSPACE/dist-$version/win-unpacked" --publish never -c.extraMetadata.version="$version")
+            npx electron-builder "${args[@]}" -c.directories.output=dist-after
+            (cd ../base && npx electron-builder "${args[@]}" -c.directories.output="$GITHUB_WORKSPACE/dist-before")
+          done
       - uses: actions/upload-artifact@v6
         with:
           name: win-update-installers
@@ -92,10 +93,10 @@ jobs:
       - name: Measure
         shell: bash
         run: |
-          BEFORE=installers/dist-before/EnsoCode-Setup-99.0.1.exe
-          AFTER=installers/dist-after/EnsoCode-Setup-99.0.2.exe
+          BEFORE=installers/dist-before/EnsoCode-Setup-99.0
+          AFTER=installers/dist-after/EnsoCode-Setup-99.0
           node scripts/win-update/bench.mjs --rounds 5 --title "Defender 实时扫描 ${{ matrix.defender }}" --out bench-${{ matrix.defender }}.json \
-            改前=$BEFORE,$BEFORE 改后=$AFTER,$AFTER 从改前升到改后=$BEFORE,$AFTER
+            改前=$BEFORE.1.exe,$BEFORE.2.exe 改后=$AFTER.1.exe,$AFTER.2.exe 从改前升到改后=$BEFORE.1.exe,$AFTER.2.exe
           cat bench-${{ matrix.defender }}.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v6
         if: always()

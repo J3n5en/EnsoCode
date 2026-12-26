@@ -1,6 +1,11 @@
 # 切换 Defender 实时扫描并记下机器情况。GitHub 的 runner 默认关着实时扫描，还排除了整个盘
 param([ValidateSet('on', 'off')][string]$Defender)
 
+if (-not $IsWindows -or $env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {
+  throw 'Defender changes require a disposable GitHub-hosted Windows runner'
+}
+$ErrorActionPreference = 'Stop'
+
 if ($Defender -eq 'on') {
   $preference = Get-MpPreference
   foreach ($path in $preference.ExclusionPath) { Remove-MpPreference -ExclusionPath $path }

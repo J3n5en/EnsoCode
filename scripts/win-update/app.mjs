@@ -6,6 +6,14 @@ import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import WebSocket from 'ws';
 
+if (
+  process.platform !== 'win32' ||
+  process.env.GITHUB_ACTIONS !== 'true' ||
+  process.env.RUNNER_ENVIRONMENT !== 'github-hosted'
+) {
+  throw new Error('Windows install tests require a disposable GitHub-hosted Windows runner');
+}
+
 const LOCAL = process.env.LOCALAPPDATA;
 export const INSTALL_DIR = path.join(LOCAL, 'Programs', 'enso-code');
 export const APP_EXE = path.join(INSTALL_DIR, 'EnsoCode.exe');
@@ -19,7 +27,7 @@ export function powershell(command) {
   return execFileSync(
     'powershell.exe',
     ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', command],
-    { encoding: 'utf8' }
+    { encoding: 'utf8', timeout: 30_000 }
   ).trim();
 }
 
@@ -40,17 +48,23 @@ export async function waitFor(what, probe, timeoutMs, everyMs = 200) {
 
 export function run(file, args) {
   return new Promise((resolve, reject) => {
-    const child = spawn(file, args, { stdio: 'ignore' });
+    const child = spawn(file, args, { stdio: 'ignore', timeout: 180_000 });
     child.on('error', reject);
-    child.on('exit', (code) => resolve(code));
+    child.on('exit', (code, signal) => {
+      if (signal) reject(new Error(`${file} terminated by ${signal}`));
+      else resolve(code);
+    });
   });
 }
 
 export function killApp() {
   try {
-    execFileSync('taskkill', ['/F', '/T', '/IM', 'EnsoCode.exe'], { stdio: 'ignore' });
-  } catch {
-    // 没有在跑
+    execFileSync('taskkill', ['/F', '/T', '/IM', 'EnsoCode.exe'], {
+      stdio: 'ignore',
+      timeout: 30_000,
+    });
+  } catch (error) {
+    if (error.status !== 128) throw error; // 128：没有在跑
   }
 }
 
@@ -63,20 +77,31 @@ export async function installSilently(installer) {
 /** NSIS 卸载程序会把自己复制到临时目录再跑，所以要等注册表项消失 */
 export async function uninstallSilently() {
   if (!existsSync(UNINSTALLER)) return;
-  await run(UNINSTALLER, ['/currentuser', '/S']);
+  const code = await run(UNINSTALLER, ['/currentuser', '/S']);
+  if (code !== 0) throw new Error(`uninstall exited with ${code}`);
   await waitFor('uninstall', () => !existsSync(UNINSTALLER), 60_000);
   await sleep(1000);
 }
 
-/** 本机更新源：把给定安装包当成更高版本发给应用 */
-export async function serveUpdate(installer) {
+/** 从已安装的 app.asar 读取 Electron 实际使用的版本。 */
+export function installedVersion() {
+  return execFileSync(APP_EXE, ['-e', "console.log(require('./app.asar/package.json').version)"], {
+    cwd: path.join(INSTALL_DIR, 'resources'),
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+    encoding: 'utf8',
+    timeout: 30_000,
+  }).trim();
+}
+
+/** 本机更新源：按实际安装包名称和版本发布。 */
+export async function serveUpdate(installer, version) {
   const hash = createHash('sha512');
   for await (const chunk of createReadStream(installer)) hash.update(chunk);
   const sha512 = hash.digest('base64');
   const { size } = statSync(installer);
-  const name = 'EnsoCode-Setup-999.0.0.exe';
+  const name = path.basename(installer);
   const feed = JSON.stringify({
-    version: '999.0.0',
+    version,
     files: [{ url: name, sha512, size }],
     path: name,
     sha512,
@@ -98,7 +123,7 @@ export async function serveUpdate(installer) {
 }
 
 async function attach(url) {
-  const socket = new WebSocket(url);
+  const socket = new WebSocket(url, { handshakeTimeout: 5000 });
   await new Promise((resolve, reject) => {
     socket.once('open', resolve);
     socket.once('error', reject);
@@ -109,9 +134,14 @@ async function attach(url) {
     new Promise((resolve, reject) => {
       lastId += 1;
       const id = lastId;
+      const timeout = setTimeout(() => {
+        socket.off('message', onMessage);
+        reject(new Error(`CDP timed out: ${expression}`));
+      }, 10_000).unref();
       const onMessage = (data) => {
         const message = JSON.parse(data);
         if (message.id !== id) return;
+        clearTimeout(timeout);
         socket.off('message', onMessage);
         const failure = message.error ?? message.result.exceptionDetails;
         if (failure) reject(new Error(JSON.stringify(failure)));
@@ -126,11 +156,13 @@ async function attach(url) {
 
 /** 主窗口里不止一个页面，要的是带 electronAPI 的那个 */
 async function findAppPage() {
-  const targets = await (await fetch(`http://127.0.0.1:${CDP_PORT}/json`)).json();
+  const targets = await (
+    await fetch(`http://127.0.0.1:${CDP_PORT}/json`, { signal: AbortSignal.timeout(5000) })
+  ).json();
   for (const target of targets) {
     if (target.type !== 'page' || !target.webSocketDebuggerUrl) continue;
     const page = await attach(target.webSocketDebuggerUrl);
-    if (await page.evaluate('Boolean(window.electronAPI?.updater)')) return page;
+    if (await page.evaluate('Boolean(window.electronAPI?.updater)').catch(() => false)) return page;
     page.close();
   }
   return null;
@@ -153,17 +185,18 @@ export async function launchWithUpdateReady(feedUrl) {
   child.unref();
   const page = await waitFor('app page', findAppPage, 120_000);
   await page.evaluate('void window.electronAPI.updater.checkForUpdates()');
-  await waitFor(
+  const downloaded = await waitFor(
     'downloaded update',
     async () => {
       const state = await page.evaluate('window.electronAPI.updater.getState()');
-      return state.status?.status === 'downloaded';
+      return state.status?.status === 'downloaded' && state.status;
     },
     180_000,
     500
   );
   return {
     pid: child.pid,
+    version: downloaded.info?.version,
     restartToUpdate: () => {
       page.evaluate('window.electronAPI.updater.quitAndInstall()').catch(() => {});
     },
