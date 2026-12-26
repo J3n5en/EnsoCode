@@ -473,8 +473,9 @@ describe('withWriteScope', () => {
     }
   });
 
-  // 审计实测：pi 的 write 会剥掉前导 @，按字面检查时 @../outside.md 被当成 cwd 内路径、实际写到上级目录
-  it('真实 write 工具的 @../ 路径剥掉 @ 后越出 cwd，拒绝且不落盘', async () => {
+  // 审计实测：pi 1.11 起 write 按所写路径落盘，不再剥前导 @。
+  // @../outside.md 里的 ".." 只是名字的一部分（目录名 @..），落点仍在 cwd 内，不会写到上级目录
+  it('真实 write 工具的 @../ 路径按字面落在 cwd 内，不越出', async () => {
     const root = await mkdtemp(path.join(tmpdir(), 'enso-write-scope-at-'));
     const cwd = path.join(root, 'repo');
     try {
@@ -484,23 +485,22 @@ describe('withWriteScope', () => {
         cwd,
         ['**/*.md']
       );
-      await expect(
-        tool.execute(
-          'at',
-          { path: '@../outside.md', content: 'x\n' },
-          undefined,
-          undefined,
-          {} as never
-        )
-      ).rejects.toThrow(/write scope/);
+      await tool.execute(
+        'at',
+        { path: '@../outside.md', content: 'x\n' },
+        undefined,
+        undefined,
+        {} as never
+      );
+      expect(await readFile(path.join(cwd, '@../outside.md'), 'utf8')).toBe('x\n');
       await expect(readFile(path.join(root, 'outside.md'), 'utf8')).rejects.toThrow();
     } finally {
       await rm(root, { recursive: true, force: true });
     }
   });
 
-  // 反例：判定与真实落点同源，@ 前缀的范围内路径剥掉 @ 后照常放行
-  it('真实 write 工具的 @docs/ 路径按 pi 规则落在范围内时放行并写入', async () => {
+  // 反例：判定与真实落点同源。pi 1.11 起 @docs/a.md 落在 cwd/@docs/a.md，不在 docs/** 范围内，照常拒绝
+  it('真实 write 工具的 @docs/ 路径按字面落在 docs/** 之外时拒绝', async () => {
     const cwd = await mkdtemp(path.join(tmpdir(), 'enso-write-scope-at-in-'));
     try {
       const tool = withWriteScope(
@@ -508,14 +508,15 @@ describe('withWriteScope', () => {
         cwd,
         ['docs/**']
       );
-      await tool.execute(
-        'at-in',
-        { path: '@docs/a.md', content: 'ok\n' },
-        undefined,
-        undefined,
-        {} as never
-      );
-      expect(await readFile(path.join(cwd, 'docs/a.md'), 'utf8')).toBe('ok\n');
+      await expect(
+        tool.execute(
+          'at-in',
+          { path: '@docs/a.md', content: 'ok\n' },
+          undefined,
+          undefined,
+          {} as never
+        )
+      ).rejects.toThrow(/write scope/);
     } finally {
       await rm(cwd, { recursive: true, force: true });
     }

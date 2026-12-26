@@ -7,7 +7,8 @@ import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
  * 改前须读（借鉴 qwen-code priorReadEnforcement / Claude Code readFileState）：
  * write 覆盖已存在文件前，本会话必须读过它且磁盘未在读后变动；挡住模型凭记忆整文件盲写。
  * edit / apply_patch 靠原文匹配天然防陈旧，不拦，只在成功后刷新记录。
- * 按 realpath 建键，相对 / 绝对 / @ 前缀 / 软链接都归到同一文件；任何读取都算数（大文件不可能全读）。
+ * 按 realpath 建键，相对 / 绝对 / 软链接都归到同一文件（pi 1.11 起文件工具按所写路径访问，前导 @ 不再剥除）；
+ * 任何读取都算数（大文件不可能全读）。
  */
 export interface ReadLedgerMeta {
   readonly mtimeMs: number;
@@ -20,7 +21,7 @@ export class ReadLedger {
   constructor(private readonly cwd: string) {}
 
   private resolve(filePath: string, cwd = this.cwd): string {
-    let p = filePath.trim().replace(/^@/, '');
+    let p = filePath.trim();
     if (p === '~' || p.startsWith('~/')) p = path.join(homedir(), p.slice(1));
     return path.resolve(cwd, p);
   }

@@ -229,6 +229,7 @@ describe('isSecretFilePath', () => {
 
 describe('expandPiToolPath', () => {
   // 复刻的是 pi 未导出的 resolveToCwd：以 pi write 工具实际落盘的绝对路径为准，升级 pi 后规则漂移时这里先红
+  // pi 1.11 起文件工具按所写路径访问：前导 @ 不再剥除、Unicode 空格不再折成半角，@x.md 就是名为 @x.md 的文件
   it.each([
     '@.env',
     '@../outside.md',
@@ -256,7 +257,8 @@ describe('expandPiToolPath', () => {
 
   // Windows 上 pi 还会展开 ~\ 并把 Git Bash 盘符路径转成 C:\…，漏掉 ~\ 时 writeScope 在 Windows 上照样能被绕过
   it.each([
-    ['@~\\notes.md', path.win32.join(os.homedir(), 'notes.md')],
+    ['~\\notes.md', path.win32.join(os.homedir(), 'notes.md')],
+    ['@~\\notes.md', '@~\\notes.md'],
     ['/c/repo/a.md', 'C:\\repo\\a.md'],
     ['/mnt/d/data/x.md', 'D:\\data\\x.md'],
   ])('Windows 下 %j 按 pi 规则展开为 %j', (input, expected) => {
@@ -398,15 +400,20 @@ describe('classifyProtectedTool', () => {
     expect(classifyProtectedTool('read', 'read', { path: 'src/index.ts' })).toBeNull();
   });
 
-  // 审计实测：pi 的 read 先剥前导 @、把 file:// 解码成本地路径再读，按字面判定时 read {path:"@.env"} 直接读到 .env
-  it.each(['@.env', '@id_ed25519', 'file:///Users/me/.ssh/id%5Frsa'])(
-    'read 路径 %s 按 pi 规则归一后仍判为读取密钥',
-    (path) => expect(classifyProtectedTool('read', 'read', { path })).toBe('secret')
+  // 审计实测：pi 的 read 把 file:// 解码成本地路径再读，按字面判定时 read {path:"file:///…/.ssh/id_rsa"} 直接读到私钥
+  it('read 的 file:// 路径按 pi 规则解码后判为读取密钥', () =>
+    expect(classifyProtectedTool('read', 'read', { path: 'file:///Users/me/.ssh/id%5Frsa' })).toBe(
+      'secret'
+    ));
+
+  // pi 1.11 起 read 按所写路径访问，不再剥前导 @：@.env 读的是名为 @.env 的文件，不是 .env
+  it.each(['@.env', '@id_ed25519'])('read 路径 %s 指向字面文件，不当作密钥文件', (path) =>
+    expect(classifyProtectedTool('read', 'read', { path })).toBeNull()
   );
 
   // 审计实测：pi 的 grep 带 --hidden，显式文件路径与 --glob 都越过 .gitignore，直接返回 .env 里的密钥行
   it.each([
-    { pattern: 'API_KEY', path: '@.env' },
+    { pattern: 'API_KEY', path: '.env' },
     { pattern: 'API_KEY', glob: '.env' },
     { pattern: 'BEGIN', path: '~/.ssh', glob: 'id_ed25519' },
   ])('grep 显式指向密钥文件 %j 判为读取密钥', (params) =>
@@ -520,7 +527,7 @@ describe('classifyProtectedTool', () => {
     '~/.docker',
     '~/.kube/cache',
     '~/.gnupg',
-    '@~/.ssh/known_hosts',
+    '~/.ssh/known_hosts',
   ])('路径 %s 落在家目录的凭据目录（或其下）判为读取密钥', (path) => {
     expect(classifyProtectedTool('grep', 'read', { pattern: 'x', path })).toBe('secret');
     expect(classifyProtectedTool('read', 'read', { path })).toBe('secret');
