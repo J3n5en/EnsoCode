@@ -303,12 +303,17 @@ describe('never leaving the button held', () => {
     expect(os.mouse).toHaveLength(count);
   });
 
-  it('does not press for someone who left while the press was being checked', async () => {
-    const pc = await connect();
-    void pc.send('dragStart', 100, 500);
-    pc.controller.disconnectViewer(7);
-    await pass(5_000);
-    expect(held()).toBe(false);
+  it('never stays pressed for someone who leaves while the press is being checked', async () => {
+    for (let ticks = 0; ticks < 40; ticks += 1) {
+      const pc = await connect();
+      void pc.send('dragStart', 100, 500);
+      for (let i = 0; i < ticks; i += 1) await Promise.resolve();
+      pc.controller.disconnectViewer(7);
+      await pass(200);
+      expect(held(), `left after ${ticks} ticks`).toBe(false);
+    }
+    // 有的早走、有的晚走：晚走的确实按下过
+    expect(os.mouse.some(({ what }) => what === 'down')).toBe(true);
   });
 
   it('releases a forgotten press before the next click', async () => {
