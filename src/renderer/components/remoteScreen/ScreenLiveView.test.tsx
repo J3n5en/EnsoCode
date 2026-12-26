@@ -478,7 +478,7 @@ describe('ScreenLiveView', () => {
     expect(kbBar).not.toBeNull();
 
     const buttons = [...kbBar.querySelectorAll('button')];
-    const cmdBtn = buttons.find((b) => b.textContent === 'Cmd') as HTMLButtonElement;
+    const cmdBtn = kbBar.querySelector('[data-enso="screen-modifier-cmd"]') as HTMLButtonElement;
     const escBtn = buttons.find((b) => b.textContent === 'Esc') as HTMLButtonElement;
     act(() => cmdBtn.click());
     act(() => escBtn.click());

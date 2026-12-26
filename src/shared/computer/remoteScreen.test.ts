@@ -144,6 +144,11 @@ describe('remoteScreen shared protocol', () => {
       key: 'Escape',
       modifiers: ['ctrl'],
     });
+    expect(parseRemoteScreenInputCommand({ kind: 'key', key: 'e', modifiers: ['win'] })).toEqual({
+      kind: 'key',
+      key: 'e',
+      modifiers: ['win'],
+    });
 
     // Reject malformed inputs
     expect(parseRemoteScreenInputCommand({ kind: 'tap', fx: Number.NaN, fy: 0.5 })).toBeNull();

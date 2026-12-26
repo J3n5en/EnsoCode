@@ -124,6 +124,24 @@ const MODIFIER_FLAG = new Map<number, number>([
   [59, MAC_EVENT_FLAG.control],
 ]);
 
+const FUNCTION_FLAG = 0x0080_0000;
+const NUMERIC_PAD_FLAG = 0x0020_0000;
+const FUNCTION_KEYS = new Set(
+  'f1 f2 f3 f4 f5 f6 f7 f8 f9 f10 f11 f12 home end pageup pagedown forwarddelete'
+    .split(' ')
+    .map((name) => KEYS.get(name))
+);
+const ARROW_KEYS = new Set(['left', 'right', 'up', 'down'].map((name) => KEYS.get(name)));
+
+/**
+ * 系统给这些键的真实事件自带的标志位。CGEventSetFlags 会整个覆盖它们，
+ * 少了之后系统快捷键认不出：⌃→ 切不了桌面，⌃F2 到不了菜单栏。
+ */
+export function macKeyIntrinsicFlags(code: number): number {
+  if (ARROW_KEYS.has(code)) return FUNCTION_FLAG | NUMERIC_PAD_FLAG;
+  return FUNCTION_KEYS.has(code) ? FUNCTION_FLAG : 0;
+}
+
 /** 修饰键键码对应的事件标志位；非修饰键为 0 */
 export function macModifierFlag(code: number): number {
   return MODIFIER_FLAG.get(code) ?? 0;
@@ -183,20 +201,60 @@ export function pickEnglishLayoutIndex(inputSourceIds: string[]): number {
   return -1;
 }
 
-export function splitMacChord(keys: string[]): {
+interface MacKeyStroke {
+  code: number;
+  flags: number;
+}
+
+const LAYOUT_KEY_CODES = 51;
+const UC_COMMAND = 1;
+const UC_SHIFT = 2;
+
+/**
+ * 在当前键盘布局里找出打出 char 的键。translate 是 UCKeyTranslate：键码 + 修饰状态 → 字符。
+ * 有些布局按着 ⌘ 时换一套键位，所以要带着 ⌘ 查；找不到时返回 undefined，沿用美式键码。
+ */
+export function layoutKeyFor(
+  char: string,
+  flags: number,
+  translate: (code: number, state: number) => string
+): MacKeyStroke | undefined {
+  const find = (state: number) => {
+    for (let code = 0; code < LAYOUT_KEY_CODES; code++) {
+      if (translate(code, state) === char) return code;
+    }
+    return undefined;
+  };
+  const base = find(flags & MAC_EVENT_FLAG.command ? UC_COMMAND : 0);
+  if (base !== undefined) return { code: base, flags };
+  if (flags & ~MAC_EVENT_FLAG.shift) return undefined;
+  const shifted = find(UC_SHIFT);
+  return shifted === undefined ? undefined : { code: shifted, flags: flags | MAC_EVENT_FLAG.shift };
+}
+
+export function splitMacChord(
+  keys: string[],
+  layoutKey?: (char: string, flags: number) => MacKeyStroke | undefined
+): {
   modifiers: number[];
   keys: number[];
   flags: number;
 } {
   const modifiers: number[] = [];
   const codes: number[] = [];
+  let flags = macEventFlags(keys);
   for (const key of keys) {
     const resolved = resolveMacKey(key);
     if (resolved.code === undefined) throw new Error(`unmapped key: ${key}`);
-    if (resolved.modifier) modifiers.push(resolved.code);
-    else codes.push(resolved.code);
+    if (resolved.modifier) {
+      modifiers.push(resolved.code);
+      continue;
+    }
+    const placed = key.length === 1 ? layoutKey?.(key.toLowerCase(), flags) : undefined;
+    codes.push(placed?.code ?? resolved.code);
+    flags = placed?.flags ?? flags;
   }
-  return { modifiers, keys: codes, flags: macEventFlags(keys) };
+  return { modifiers, keys: codes, flags };
 }
 
 export function splitTypeSegments(

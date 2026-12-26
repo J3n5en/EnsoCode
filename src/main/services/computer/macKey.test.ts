@@ -1,9 +1,12 @@
+import { screenKeyRows } from '@shared/computer/screenKeyLayout';
 import { describe, expect, it } from 'vitest';
 import {
+  layoutKeyFor,
   MAC_EVENT_FLAG,
   macClickCount,
   macEventFlags,
   macKeyForAsciiChar,
+  macKeyIntrinsicFlags,
   macModifierFlag,
   macModifierFlags,
   macMouseButton,
@@ -196,5 +199,68 @@ describe('pickEnglishLayoutIndex', () => {
     ).toBe(2);
     expect(pickEnglishLayoutIndex(['com.apple.keylayout.US'])).toBe(0);
     expect(pickEnglishLayoutIndex(['com.apple.keylayout.USExtended', 'x'])).toBe(-1);
+  });
+});
+
+describe('手机电脑键盘', () => {
+  it('每个键都能在 Mac 上找到键码', () => {
+    for (const wide of [false, true]) {
+      for (const fn of [false, true]) {
+        for (const cap of screenKeyRows({ platform: 'darwin', wide, fn }).flat()) {
+          if (cap.kind !== 'key' && cap.kind !== 'modifier') continue;
+          const name = cap.kind === 'key' ? cap.key : cap.modifier;
+          expect(resolveMacKey(name), name).toEqual({
+            code: expect.any(Number),
+            modifier: cap.kind === 'modifier',
+          });
+        }
+      }
+    }
+  });
+});
+
+describe('macKeyIntrinsicFlags', () => {
+  it('与系统给真实按键事件带的标志位一致（⌃→ 切桌面、⌃F2 靠它认键）', () => {
+    const flags = (key: string) => macKeyIntrinsicFlags(resolveMacKey(key).code ?? -1);
+    for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown']) {
+      expect(flags(key), key).toBe(0x00a00000);
+    }
+    for (const key of ['F1', 'F12', 'Home', 'End', 'PageUp', 'PageDown', 'ForwardDelete']) {
+      expect(flags(key), key).toBe(0x00800000);
+    }
+    for (const key of ['a', '4', 'Escape', 'Tab', 'space', 'Backspace', 'Enter', 'cmd']) {
+      expect(flags(key), key).toBe(0);
+    }
+  });
+});
+
+describe('layoutKeyFor', () => {
+  // 系统 French 布局 0-50 号键的实际输出
+  const BASE = 'qsdfhgwxcv@bazeryt&é"\'§(-çè)!à$ou^ip\rljùkm`;=n,:\t <';
+  const SHIFT = 'QSDFHGWXCV#BAZERYT123465_97°80*OU¨IP\rLJ%KM£.+N?/\t >';
+  const french = (code: number, state: number) => [...(state & 2 ? SHIFT : BASE)][code] ?? '';
+  const CMD = MAC_EVENT_FLAG.command;
+
+  it('只启用法语布局时，⌘A 按到 A 键而不是退出用的 Q 键', () => {
+    expect(layoutKeyFor('a', CMD, french)).toEqual({ code: 12, flags: CMD });
+    expect(splitMacChord(['cmd', 'a'], (key, flags) => layoutKeyFor(key, flags, french))).toEqual({
+      modifiers: [55],
+      keys: [12],
+      flags: CMD,
+    });
+  });
+
+  it('要按 Shift 才有的字符：单独输入补 Shift，组合键退回原物理键', () => {
+    expect(layoutKeyFor('1', 0, french)).toEqual({ code: 18, flags: MAC_EVENT_FLAG.shift });
+    expect(layoutKeyFor('1', CMD, french)).toBeUndefined();
+    expect(
+      splitMacChord(['cmd', '1'], (key, flags) => layoutKeyFor(key, flags, french)).keys
+    ).toEqual([18]);
+  });
+
+  it('具名键不受布局影响', () => {
+    expect(splitMacChord(['ctrl', 'ArrowRight'], () => ({ code: 0, flags: 0 })).keys).toEqual([
+      124,
+    ]);
   });
 });

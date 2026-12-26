@@ -1,4 +1,5 @@
-export const REMOTE_SCREEN_MODIFIERS = ['cmd', 'ctrl', 'alt', 'shift'] as const;
+/** win 只在 Windows 主机上用；那边 cmd 按 Ctrl 处理，和 macOS 习惯的快捷键一致 */
+export const REMOTE_SCREEN_MODIFIERS = ['cmd', 'ctrl', 'alt', 'shift', 'win'] as const;
 export type RemoteScreenModifier = (typeof REMOTE_SCREEN_MODIFIERS)[number];
 
 const MODIFIER_SET: ReadonlySet<string> = new Set(REMOTE_SCREEN_MODIFIERS);

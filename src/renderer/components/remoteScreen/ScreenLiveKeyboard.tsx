@@ -1,4 +1,5 @@
 import type { RemoteScreenInputCommand, RemoteScreenModifier } from '@shared/computer/remoteScreen';
+import { screenModifierCaps } from '@shared/computer/screenKeyLayout';
 import {
   ArrowDown,
   ArrowLeft,
@@ -19,21 +20,17 @@ import {
 } from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { ScreenModifierKey } from './ScreenComputerKeyboard';
+import type { StickyModifiers } from './stickyModifiers';
 
 const SENTINEL = ' ';
-
-const MODIFIER_BUTTONS: ReadonlyArray<{ id: RemoteScreenModifier; label: string }> = [
-  { id: 'cmd', label: 'Cmd' },
-  { id: 'ctrl', label: 'Ctrl' },
-  { id: 'alt', label: 'Alt' },
-  { id: 'shift', label: 'Shift' },
-];
 
 const SPECIAL_KEY_MAP: Readonly<Record<string, string>> = {
   Escape: 'Escape',
   Tab: 'Tab',
   Backspace: 'Backspace',
-  Delete: 'Delete',
+  // 电脑端的 Delete 在 Mac 上是退格
+  Delete: 'ForwardDelete',
   Enter: 'Enter',
   ArrowUp: 'ArrowUp',
   ArrowDown: 'ArrowDown',
@@ -235,20 +232,19 @@ export function useSoftKeyboardInset(enabled: boolean): number {
 }
 
 export interface ScreenLiveKeyboardProps {
-  modifiers: readonly RemoteScreenModifier[];
-  onToggleModifier: (mod: RemoteScreenModifier) => void;
-  onClearModifiers: () => void;
+  platform: string;
+  sticky: StickyModifiers;
   onSendInput: (command: RemoteScreenInputCommand) => void;
   onSendSpecialKey: (key: string) => void;
 }
 
 export function ScreenLiveKeyboard({
-  modifiers,
-  onToggleModifier,
-  onClearModifiers,
+  platform,
+  sticky,
   onSendInput,
   onSendSpecialKey,
 }: ScreenLiveKeyboardProps) {
+  const { active: modifiers, consume: onClearModifiers } = sticky;
   const { t } = useI18n();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const composingRef = useRef(false);
@@ -357,7 +353,7 @@ export function ScreenLiveKeyboard({
       className="border-t border-white/10 bg-neutral-950/95 px-2 py-1.5"
     >
       {/* Hidden/slim real-time soft keyboard sentinel input (no Send button needed) */}
-      <div className="flex items-center gap-1 overflow-x-auto pb-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+      <div className="flex items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
         <button
           type="button"
           onMouseDown={(ev) => ev.preventDefault()}
@@ -374,23 +370,17 @@ export function ScreenLiveKeyboard({
         >
           Tab
         </button>
-        {MODIFIER_BUTTONS.map((mod) => {
-          const active = modifiers.includes(mod.id);
-          return (
-            <button
-              key={mod.id}
-              type="button"
-              onMouseDown={(ev) => ev.preventDefault()}
-              onClick={() => onToggleModifier(mod.id)}
-              className={cn(
-                'h-7 shrink-0 rounded px-2 text-xs font-medium transition-colors',
-                active ? 'bg-sky-500 text-white' : 'bg-white/10 text-white/85 hover:bg-white/20'
-              )}
-            >
-              {mod.label}
-            </button>
-          );
-        })}
+        {screenModifierCaps(platform).map((cap) => (
+          <ScreenModifierKey
+            key={cap.modifier}
+            modifier={cap.modifier}
+            label={cap.label}
+            symbol={cap.symbol}
+            face="symbol"
+            sticky={sticky}
+            className="h-7 w-10 shrink-0"
+          />
+        ))}
         <div className="mx-0.5 h-4 w-px shrink-0 bg-white/15" aria-hidden="true" />
         <button
           type="button"
@@ -449,7 +439,7 @@ export function ScreenLiveKeyboard({
       </div>
 
       {/* Tap-to-focus real-time input bridge pill */}
-      <div className="relative flex items-center gap-2 rounded-md border border-white/10 bg-white/5 px-2.5 py-1">
+      <div className="relative mt-1 flex items-center gap-2 rounded-md border border-white/10 bg-white/5 px-2.5 py-1">
         <Keyboard
           className={cn('h-3.5 w-3.5 shrink-0', focused ? 'text-sky-400' : 'text-white/45')}
         />

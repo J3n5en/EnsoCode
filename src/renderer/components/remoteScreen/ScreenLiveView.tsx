@@ -81,6 +81,11 @@ import { Z_INDEX } from '@/lib/z-index';
 import { moveWindowFailureText } from './moveWindowFailure';
 import { ScreenAppLibrary } from './ScreenAppLibrary';
 import {
+  ScreenComputerKeyboard,
+  type ScreenKeyboardMode,
+  ScreenKeyboardTabs,
+} from './ScreenComputerKeyboard';
+import {
   ScreenLiveKeyboard,
   usePhysicalRemoteKeyboard,
   useSoftKeyboardInset,
@@ -100,6 +105,7 @@ import {
   isVideoInSystemPip,
   type JpegPipBridge,
 } from './screenSystemPip';
+import { useStickyModifiers } from './stickyModifiers';
 
 export interface ScreenLiveViewProps {
   minimized: boolean;
@@ -141,6 +147,9 @@ const SCALE_MODE_STORAGE_KEY = 'enso-remote-screen-scale-mode';
 const AUTO_VIEWPORT_STORAGE_KEY = 'enso-remote-screen-auto-viewport';
 const TOUCH_SCROLL_STORAGE_KEY = 'enso-remote-screen-touch-scroll';
 const TOOLBARS_STORAGE_KEY = 'enso-remote-screen-toolbars';
+const KEYBOARD_MODE_STORAGE_KEY = 'enso-remote-screen-keyboard';
+/** 横屏手机和平板的宽度，够一屏排下整块电脑键盘 */
+const WIDE_KEYBOARD_MIN_PX = 600;
 /** 连点两下收放按钮，第二下会落在换出来的按钮或画面上；这段时间不接受触摸 */
 const TOOLBARS_TAP_GUARD_MS = 400;
 /** 收放后至少隔这么久才换流尺寸，来回收放时只在停手后换一次 */
@@ -244,6 +253,26 @@ function saveStoredToolbarsCollapsed(collapsed: boolean): void {
   } catch {}
 }
 
+function loadStoredKeyboardMode(): ScreenKeyboardMode {
+  try {
+    return localStorage.getItem(KEYBOARD_MODE_STORAGE_KEY) === 'computer' ? 'computer' : 'ime';
+  } catch {
+    return 'ime';
+  }
+}
+
+function saveStoredKeyboardMode(mode: ScreenKeyboardMode): void {
+  try {
+    localStorage.setItem(KEYBOARD_MODE_STORAGE_KEY, mode);
+  } catch {}
+}
+
+/** 横屏高度紧张，压低键高给画面留地方 */
+function computerKeyRowHeight(wide: boolean, screenHeight: number): number {
+  if (wide) return screenHeight < 500 ? 36 : 48;
+  return screenHeight < 700 ? 40 : 46;
+}
+
 function resolutionShortLabel(maxWidth: number): string {
   if (maxWidth >= 3200) return '4K';
   if (maxWidth >= 2200) return '2K';
@@ -290,6 +319,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [cursor, setCursor] = useState<{ fx: number; fy: number }>({ fx: 0.5, fy: 0.5 });
   const cursorRef = useRef<{ fx: number; fy: number }>({ fx: 0.5, fy: 0.5 });
   const [keyboardOpen, setKeyboardOpen] = useState(false);
+  const [keyboardMode, setKeyboardMode] = useState<ScreenKeyboardMode>(loadStoredKeyboardMode);
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
   const [scaleMenuOpen, setScaleMenuOpen] = useState(false);
@@ -309,12 +339,16 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [freezeNotify, setFreezeNotify] = useState(false);
   const [videoRoute, setVideoRoute] = useState<ScreenVideoRoute | null>(null);
   const remoteLink = useRemoteLink();
+  const linkDown = remoteLink !== null && remoteLink.state !== 'online';
+  const sticky = useStickyModifiers(
+    keyboardOpen && !minimized && phase === 'live' && !linkDown ? keyboardMode : null
+  );
+  const { active: modifiers, consume: consumeModifiers } = sticky;
   const [systemPipActive, setSystemPipActive] = useState(false);
   const [virtualDisplaySourceId, setVirtualDisplaySourceId] = useState<string | null>(null);
   const virtualDisplaySourceIdRef = useRef<string | null>(null);
   virtualDisplaySourceIdRef.current = virtualDisplaySourceId;
   const [virtualDisplayBusy, setVirtualDisplayBusy] = useState(false);
-  const [modifiers, setModifiers] = useState<RemoteScreenModifier[]>([]);
   const [tapFeedback, setTapFeedback] = useState<TapFeedback | null>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 0,
@@ -437,13 +471,28 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     };
   }, [toastBottom, toastRight]);
 
+  const keyboardModeRef = useRef(keyboardMode);
+  keyboardModeRef.current = keyboardMode;
+  const handleKeyboardMode = useCallback((next: ScreenKeyboardMode) => {
+    // 先让输入框失焦，系统键盘才会收起；切回来时输入框挂载即聚焦
+    if (next === 'computer' && document.activeElement instanceof HTMLInputElement) {
+      document.activeElement.blur();
+    }
+    setKeyboardMode(next);
+    saveStoredKeyboardMode(next);
+  }, []);
+
   const setToolbars = useCallback((collapsed: boolean) => {
     setToolbarsCollapsed(collapsed);
     saveStoredToolbarsCollapsed(collapsed);
     setToolbarsMoving(true);
     toolbarsToggledAtRef.current = performance.now();
     // 软键盘已经用系统按钮收掉时，剩下的键盘条也一起收走
-    if (collapsed && document.activeElement?.getAttribute('data-enso') !== 'screen-live-input') {
+    if (
+      collapsed &&
+      keyboardModeRef.current === 'ime' &&
+      document.activeElement?.getAttribute('data-enso') !== 'screen-live-input'
+    ) {
       setKeyboardOpen(false);
     }
     setSwitcherOpen(false);
@@ -472,32 +521,22 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   );
 
   const sendInput = useCallback(
-    (command: RemoteScreenInputCommand) => {
+    async (command: RemoteScreenInputCommand): Promise<boolean> => {
       const sid = sessionIdRef.current;
-      if (!sid || !api) return;
-      void api
-        .input(sid, command)
-        .then((res) => {
-          if (!res || res.ok || sessionIdRef.current !== sid) return;
-          console.warn('[remote-screen] input rejected:', command.kind, res.error);
-          reportRejectedInput(command, res.code);
-        })
-        .catch(() => {
-          if (sessionIdRef.current === sid) reportRejectedInput(command, undefined);
-        });
+      if (!sid || !api) return false;
+      try {
+        const res = await api.input(sid, command);
+        if (sessionIdRef.current !== sid) return false;
+        if (!res || res.ok) return true;
+        console.warn('[remote-screen] input rejected:', command.kind, res.error);
+        reportRejectedInput(command, res.code);
+      } catch {
+        if (sessionIdRef.current === sid) reportRejectedInput(command, undefined);
+      }
+      return false;
     },
     [api, reportRejectedInput]
   );
-
-  const clearModifiers = useCallback(() => {
-    setModifiers([]);
-  }, []);
-
-  const toggleModifier = useCallback((mod: RemoteScreenModifier) => {
-    setModifiers((prev) =>
-      prev.includes(mod) ? prev.filter((item) => item !== mod) : [...prev, mod]
-    );
-  }, []);
 
   const sendSpecialKey = useCallback(
     (key: string) => {
@@ -506,9 +545,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         key,
         ...(modifiers.length > 0 ? { modifiers } : {}),
       });
-      if (modifiers.length > 0) setModifiers([]);
+      if (modifiers.length > 0) consumeModifiers();
     },
-    [modifiers, sendInput]
+    [consumeModifiers, modifiers, sendInput]
   );
 
   const sendQuickKey = useCallback(
@@ -552,7 +591,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   usePhysicalRemoteKeyboard({
     enabled: !minimized && phase === 'live' && !switcherOpen && !qualityOpen && !scaleMenuOpen,
     modifiers,
-    onClearModifiers: clearModifiers,
+    onClearModifiers: consumeModifiers,
     onSendInput: sendInput,
   });
 
@@ -1525,6 +1564,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const isPortrait = isPortraitViewport(stageSize.width, stageSize.height);
   const isWindowSource = activeSourceId?.startsWith('window:') ?? false;
 
+  const hostPlatform = sources?.platform ?? 'darwin';
+  const wideKeyboard =
+    safeArea.screen.width - safeInsets.left - safeInsets.right >= WIDE_KEYBOARD_MIN_PX;
   // 移动与关闭窗口走 macOS 辅助功能，其它主机只能切换画面
   const canManageWindows = sources?.platform === 'darwin';
 
@@ -1714,7 +1756,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               ...(modifiers.length > 0 ? { modifiers } : {}),
             });
             showRipple(item.fx, item.fy, 'tap');
-            if (modifiers.length > 0) setModifiers([]);
+            if (modifiers.length > 0) consumeModifiers();
             break;
           case 'doubleTap':
             sendInput({
@@ -1724,7 +1766,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               ...(modifiers.length > 0 ? { modifiers } : {}),
             });
             showRipple(item.fx, item.fy, 'tap');
-            if (modifiers.length > 0) setModifiers([]);
+            if (modifiers.length > 0) consumeModifiers();
             break;
           case 'rightClick':
             sendInput({
@@ -1734,7 +1776,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               ...(modifiers.length > 0 ? { modifiers } : {}),
             });
             showRipple(item.fx, item.fy, 'rightClick');
-            if (modifiers.length > 0) setModifiers([]);
+            if (modifiers.length > 0) consumeModifiers();
             break;
           case 'scroll':
             queueScroll({ fx: item.fx, fy: item.fy, dx: item.dx, dy: item.dy });
@@ -1745,7 +1787,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         }
       }
     },
-    [modifiers, queueScroll, sendInput, showRipple]
+    [consumeModifiers, modifiers, queueScroll, sendInput, showRipple]
   );
 
   const startInertiaLoop = useCallback(() => {
@@ -2000,7 +2042,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             ...(modifiers.length > 0 ? { modifiers } : {}),
           });
           showRipple(cur.startFx, cur.startFy, 'rightClick');
-          if (modifiers.length > 0) setModifiers([]);
+          if (modifiers.length > 0) consumeModifiers();
         },
         useTouchGesture ? DEFAULT_TOUCH_GESTURE_CONFIG.longPressMs : LONG_PRESS_MS
       );
@@ -2029,6 +2071,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [
       beginPinch,
       clearPointerState,
+      consumeModifiers,
       dispatchGestureEmissions,
       isPictureOverflowing,
       mapPointer,
@@ -2168,10 +2211,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         });
       }
       showRipple(fx, fy, 'tap');
-      if (modifiers.length > 0) setModifiers([]);
+      if (modifiers.length > 0) consumeModifiers();
     },
     [
       clearPointerState,
+      consumeModifiers,
       dispatchGestureEmissions,
       liftFinger,
       mapPointer,
@@ -3097,25 +3141,44 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           )}
         >
           {/* Quick shortcut bar & bidirectional clipboard transfer */}
-          {phase === 'live' && (
-            <div className={cn(toolbarsCollapsed && keyboardOpen && 'hidden')}>
-              <ScreenQuickRow
-                platform={sources?.platform ?? 'darwin'}
-                onSendKey={sendQuickKey}
-                onClipboardPaste={handleClipboardPaste}
-                onClipboardRead={handleClipboardRead}
+          {/* 横屏时和键盘切换排成一行，少占一行高度 */}
+          <div className={cn(wideKeyboard && 'flex flex-row-reverse')}>
+            {phase === 'live' && (
+              <div className={cn('min-w-0 flex-1', toolbarsCollapsed && keyboardOpen && 'hidden')}>
+                <ScreenQuickRow
+                  platform={hostPlatform}
+                  onSendKey={sendQuickKey}
+                  onClipboardPaste={handleClipboardPaste}
+                  onClipboardRead={handleClipboardRead}
+                />
+              </div>
+            )}
+            {keyboardOpen && (
+              <ScreenKeyboardTabs
+                mode={keyboardMode}
+                onModeChange={handleKeyboardMode}
+                onClose={() => setKeyboardOpen(false)}
+                className={cn(toolbarsCollapsed && 'flex-1')}
               />
-            </div>
-          )}
+            )}
+          </div>
 
           {/* Real-time live keyboard accessory bar (mobile soft keyboard sentinel + modifier strip) */}
-          {keyboardOpen && (
+          {keyboardOpen && keyboardMode === 'ime' && (
             <ScreenLiveKeyboard
-              modifiers={modifiers}
-              onToggleModifier={toggleModifier}
-              onClearModifiers={clearModifiers}
+              platform={hostPlatform}
+              sticky={sticky}
               onSendInput={sendInput}
               onSendSpecialKey={sendSpecialKey}
+            />
+          )}
+          {keyboardOpen && keyboardMode === 'computer' && phase === 'live' && !linkDown && (
+            <ScreenComputerKeyboard
+              platform={hostPlatform}
+              wide={wideKeyboard}
+              rowHeight={computerKeyRowHeight(wideKeyboard, safeArea.screen.height)}
+              sticky={sticky}
+              onSendInput={sendInput}
             />
           )}
         </div>
