@@ -1142,7 +1142,7 @@ describe('RemoteScreenController', () => {
 
   it('fits a window to mobile aspect ratio, refreshes session rect, and auto-restores on switchSource and stop', async () => {
     let ledger: WindowFitLedger | null = null;
-    const setBounds = vi.fn(async () => undefined);
+    const setBounds = vi.fn(async (_target: unknown, rect: SourceRect) => rect);
     const zoomChords: string[][] = [];
     const windowFitManager = createWindowFitManager({
       platform: 'darwin',
@@ -1248,7 +1248,7 @@ describe('RemoteScreenController', () => {
       const place = vi.fn(async (_id: string, asked: SourceRect) => {
         const y = Math.max(asked.y, WORK_AREA.y);
         const width = Math.max(asked.width, app.minWidth ?? 0);
-        const height = Math.min(Math.max(asked.height, app.minHeight ?? 0), 876 - y);
+        const height = Math.max(Math.min(asked.height, 876 - y), app.minHeight ?? 0);
         rect = { x: asked.x, y, width, height };
         return { ok: true as const, bounds: rect };
       });
@@ -1322,7 +1322,10 @@ describe('RemoteScreenController', () => {
       await mac.h.controller.input(21, mac.sessionId, { kind: 'move', fx: 0, fy: 0 });
       const { x, y } = mac.rect();
       expect(y).toBe(33);
-      expect(mac.h.calls.at(-1)).toMatchObject({ method: 'move', args: ['101', x, y, { delivery: 'foreground' }] });
+      expect(mac.h.calls.at(-1)).toMatchObject({
+        method: 'move',
+        args: ['101', x, y, { delivery: 'foreground' }],
+      });
       expect(await mac.h.controller.restoreWindows(21, mac.sessionId)).toEqual({ ok: true });
       expect(mac.rect()).toEqual(HOME);
     });
@@ -1333,7 +1336,7 @@ describe('RemoteScreenController', () => {
     const windowFitManager = createWindowFitManager({
       platform: 'darwin',
       getWindowBounds: async () => ({ x: 100, y: 200, width: 1000, height: 600 }),
-      setWindowBounds: async () => undefined,
+      setWindowBounds: async (_target, rect) => rect,
       sendZoomChord: async () => undefined,
       readLedger: () => ledger,
       writeLedger: (l) => {
@@ -1471,7 +1474,7 @@ describe('RemoteScreenController', () => {
   });
 
   it('restores windows explicitly via restoreWindows and recovers leftover ledger on startup', async () => {
-    const setBounds = vi.fn(async () => undefined);
+    const setBounds = vi.fn(async (_target: unknown, rect: SourceRect) => rect);
     let ledger: WindowFitLedger | null = {
       version: 1,
       entries: {
@@ -1597,7 +1600,7 @@ describe('RemoteScreenController', () => {
   });
 
   function fakeFitManager(ledgerRef: { value: WindowFitLedger | null } = { value: null }) {
-    const setBounds = vi.fn(async () => undefined);
+    const setBounds = vi.fn(async (_target: unknown, rect: SourceRect) => rect);
     const chords: string[][] = [];
     const manager = createWindowFitManager({
       platform: 'darwin',
@@ -1811,9 +1814,9 @@ describe('RemoteScreenController', () => {
     expect(manager.hasFittedWindows()).toBe(false);
 
     const second = await start();
-    setBounds.mockImplementationOnce(async () => {
+    setBounds.mockImplementationOnce(async (_target, rect) => {
       await new Promise((resolve) => setTimeout(resolve, 5));
-      return undefined;
+      return rect;
     });
     const slowFit = h.controller.fitWindow(1, second, FIT_101);
     const switched = h.controller.switchSource(1, second, 'display:1');
@@ -1829,9 +1832,9 @@ describe('RemoteScreenController', () => {
     await h.controller.fitWindow(1, started.sessionId, FIT_101);
     let finish = () => {};
     setBounds.mockImplementationOnce(
-      () =>
-        new Promise<undefined>((resolve) => {
-          finish = () => resolve(undefined);
+      (_target, rect) =>
+        new Promise((resolve) => {
+          finish = () => resolve(rect);
         })
     );
     h.controller.stop(1, started.sessionId);
@@ -1845,10 +1848,10 @@ describe('RemoteScreenController', () => {
     async function setup() {
       const steps: string[] = [];
       const { manager, setBounds } = fakeFitManager();
-      setBounds.mockImplementation(async () => {
+      setBounds.mockImplementation(async (_target, rect) => {
         await new Promise((resolve) => setTimeout(resolve, 2));
         steps.push('bounds');
-        return undefined;
+        return rect;
       });
       const virtualDisplay = {
         isAvailable: async () => true,

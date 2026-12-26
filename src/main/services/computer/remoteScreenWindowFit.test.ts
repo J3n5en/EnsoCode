@@ -12,7 +12,6 @@ import {
   createFileLedgerStore,
   createWindowFitManager,
   isZoomableDevApp,
-  MENU_BAR_TOP_MARGIN,
   type WindowFitLedger,
   type WindowFitTarget,
 } from './remoteScreenWindowFit';
@@ -101,30 +100,23 @@ describe('shared boundary parsers for window fit & app catalog', () => {
 });
 
 describe('computeFittedWindowRect', () => {
-  const mainDisplay: SourceRect = { x: 0, y: 0, width: 1920, height: 1080 };
+  const workArea: SourceRect = { x: 0, y: 33, width: 1920, height: 967 };
   const originalRect: SourceRect = { x: 100, y: 100, width: 1200, height: 800 };
 
-  it('fits a mobile portrait aspect ratio inside displayBounds respecting the macOS menu bar margin', () => {
+  it('fits a mobile portrait aspect ratio inside the work area', () => {
     const fitted = computeFittedWindowRect({
-      displayBounds: mainDisplay,
+      workArea,
       originalRect,
       aspectWidth: 9,
       aspectHeight: 19.5,
     });
 
-    const usableHeight = mainDisplay.height - MENU_BAR_TOP_MARGIN;
-    expect(fitted.y).toBe(MENU_BAR_TOP_MARGIN);
-    expect(fitted.height).toBe(usableHeight);
-    expect(fitted.width).toBe(Math.round((usableHeight * 9) / 19.5));
-    expect(fitted.x).toBe(Math.round((mainDisplay.width - fitted.width) / 2));
-    expect(fitted.x).toBeGreaterThanOrEqual(mainDisplay.x);
-    expect(fitted.x + fitted.width).toBeLessThanOrEqual(mainDisplay.x + mainDisplay.width);
-    expect(fitted.y + fitted.height).toBeLessThanOrEqual(mainDisplay.y + mainDisplay.height);
+    expect(fitted).toEqual({ x: 737, y: 33, width: 446, height: 967 });
   });
 
-  it('centers ultrawide ratios vertically inside usable display area', () => {
+  it('centers ultrawide ratios vertically inside the work area', () => {
     const fitted = computeFittedWindowRect({
-      displayBounds: mainDisplay,
+      workArea,
       originalRect,
       aspectWidth: 21,
       aspectHeight: 9,
@@ -133,23 +125,21 @@ describe('computeFittedWindowRect', () => {
     expect(fitted.width).toBe(1920);
     expect(fitted.height).toBe(Math.round((1920 * 9) / 21));
     expect(fitted.x).toBe(0);
-    expect(fitted.y).toBe(
-      MENU_BAR_TOP_MARGIN + Math.round((1080 - MENU_BAR_TOP_MARGIN - fitted.height) / 2)
-    );
+    expect(fitted.y).toBe(33 + Math.round((967 - fitted.height) / 2));
   });
 
-  it('clamps extreme ratios to minimum width and height without exceeding displayBounds', () => {
+  it('clamps extreme ratios to minimum width and height without leaving the work area', () => {
     const skinny = computeFittedWindowRect({
-      displayBounds: mainDisplay,
+      workArea,
       originalRect,
       aspectWidth: 1,
       aspectHeight: 20,
     });
     expect(skinny.width).toBe(360);
-    expect(skinny.height).toBe(1080 - MENU_BAR_TOP_MARGIN);
+    expect(skinny.height).toBe(967);
 
     const flat = computeFittedWindowRect({
-      displayBounds: mainDisplay,
+      workArea,
       originalRect,
       aspectWidth: 20,
       aspectHeight: 1,
@@ -158,16 +148,16 @@ describe('computeFittedWindowRect', () => {
     expect(flat.height).toBe(320);
 
     // Secondary display with negative x origin
-    const leftDisplay: SourceRect = { x: -1280, y: 0, width: 1280, height: 720 };
+    const leftWorkArea: SourceRect = { x: -1280, y: 28, width: 1280, height: 692 };
     const secondary = computeFittedWindowRect({
-      displayBounds: leftDisplay,
+      workArea: leftWorkArea,
       originalRect,
       aspectWidth: 9,
       aspectHeight: 16,
     });
     expect(secondary.x).toBeGreaterThanOrEqual(-1280);
     expect(secondary.x + secondary.width).toBeLessThanOrEqual(0);
-    expect(secondary.y).toBe(MENU_BAR_TOP_MARGIN);
+    expect(secondary.y).toBe(28);
   });
 });
 
@@ -197,7 +187,7 @@ describe('isZoomableDevApp', () => {
 });
 
 describe('createWindowFitManager', () => {
-  const display: SourceRect = { x: 0, y: 0, width: 1920, height: 1080 };
+  const workArea: SourceRect = { x: 0, y: 28, width: 1920, height: 1052 };
   const terminalWin: WindowFitTarget = {
     windowId: '101',
     app: 'Ghostty',
@@ -227,6 +217,7 @@ describe('createWindowFitManager', () => {
         // Ledger must already contain originalRect before bounds are mutated
         expect(store.ledger?.entries[target.windowId]?.originalRect).toEqual(terminalWin.rect);
         boundsSet.push({ windowId: target.windowId, rect });
+        return rect;
       },
       sendZoomChord: async (_target, keys) => {
         timeline.push(`zoom:${keys.join('+')}`);
@@ -243,7 +234,7 @@ describe('createWindowFitManager', () => {
       },
     });
 
-    const fit = await manager.fitWindow(terminalWin, display, {
+    const fit = await manager.fitWindow(terminalWin, workArea, {
       aspectWidth: 9,
       aspectHeight: 19.5,
       zoomSteps: 2,
@@ -261,7 +252,7 @@ describe('createWindowFitManager', () => {
     expect(store.ledger?.entries['101']?.zoomSteps).toBe(2);
 
     // Re-fitting the same window preserves originalRect and only applies zoom delta
-    const refit = await manager.fitWindow(terminalWin, display, {
+    const refit = await manager.fitWindow(terminalWin, workArea, {
       aspectWidth: 9,
       aspectHeight: 16,
       zoomSteps: 1,
@@ -292,7 +283,7 @@ describe('createWindowFitManager', () => {
     const manager = createWindowFitManager({
       platform: 'linux',
       getWindowBounds: async () => null,
-      setWindowBounds: async () => undefined,
+      setWindowBounds: async (_target, rect) => rect,
       sendZoomChord: async (_target, keys) => {
         chords.push(keys);
       },
@@ -305,7 +296,7 @@ describe('createWindowFitManager', () => {
       },
     });
 
-    const safariFit = await manager.fitWindow(browserWin, display, {
+    const safariFit = await manager.fitWindow(browserWin, workArea, {
       aspectWidth: 9,
       aspectHeight: 16,
       zoomSteps: 3,
@@ -314,7 +305,7 @@ describe('createWindowFitManager', () => {
     expect(chords).toEqual([]);
 
     // Fitting Ghostty automatically restores previous Safari window and uses ctrl+= on linux
-    const ghosttyFit = await manager.fitWindow(terminalWin, display, {
+    const ghosttyFit = await manager.fitWindow(terminalWin, workArea, {
       aspectWidth: 9,
       aspectHeight: 16,
       zoomSteps: 2,
@@ -367,6 +358,7 @@ describe('createWindowFitManager', () => {
       getWindowBounds: async () => null,
       setWindowBounds: async (target, rect) => {
         restoredBounds.push({ windowId: target.windowId, rect });
+        return rect;
       },
       sendZoomChord: async (target, keys) => {
         chords.push({ windowId: target.windowId, keys });
@@ -431,7 +423,7 @@ describe('createWindowFitManager', () => {
       { windowId: '101', app: 'Slack', title: 'general', pid: 900 },
     ]) {
       const { store, deps } = makeStore(structuredClone(leftover));
-      const setWindowBounds = vi.fn(async () => undefined);
+      const setWindowBounds = vi.fn(async (_target: unknown, rect: SourceRect) => rect);
       const sendZoomChord = vi.fn(async () => undefined);
       const manager = createWindowFitManager({
         ...deps,
@@ -456,13 +448,14 @@ describe('createWindowFitManager', () => {
       setWindowBounds: async (_target, next) => {
         await new Promise((resolve) => setTimeout(resolve, 5));
         rect = next;
+        return next;
       },
       sendZoomChord: async (_target, keys) => {
         await new Promise((resolve) => setTimeout(resolve, 1));
         zoom += keys[1] === '=' ? 1 : -1;
       },
     });
-    const fitting = manager.fitWindow(terminalWin, display, {
+    const fitting = manager.fitWindow(terminalWin, workArea, {
       aspectWidth: 9,
       aspectHeight: 16,
       zoomSteps: 2,
@@ -485,13 +478,14 @@ describe('createWindowFitManager', () => {
       getWindowBounds: async () => rect,
       setWindowBounds: async (_target, next) => {
         rect = next;
+        return next;
       },
       sendZoomChord: async (_target, keys) => {
         if (failAfter-- <= 0) throw new Error('not in front');
         zoom += keys[1] === '=' ? 1 : -1;
       },
     });
-    await manager.fitWindow(terminalWin, display, {
+    await manager.fitWindow(terminalWin, workArea, {
       aspectWidth: 9,
       aspectHeight: 16,
       zoomSteps: 2,
@@ -520,12 +514,13 @@ describe('createWindowFitManager', () => {
     const manager = createWindowFitManager({
       ...deps,
       getWindowBounds: async () => (open ? browserWin.rect : null),
-      setWindowBounds: async () => {
+      setWindowBounds: async (_target, rect) => {
         if (!open) throw new Error('No open window');
+        return rect;
       },
       sendZoomChord: async () => undefined,
     });
-    await manager.fitWindow(browserWin, display, { aspectWidth: 9, aspectHeight: 16 });
+    await manager.fitWindow(browserWin, workArea, { aspectWidth: 9, aspectHeight: 16 });
     open = false;
     expect((await manager.restoreAll()).failed).toHaveLength(1);
     expect(manager.hasFittedWindows()).toBe(false);
@@ -537,7 +532,7 @@ describe('createWindowFitManager', () => {
     const manager = createWindowFitManager({
       ...deps,
       getWindowBounds: async () => null,
-      setWindowBounds: async () => undefined,
+      setWindowBounds: async (_target, rect) => rect,
       sendZoomChord: async () => undefined,
     });
     await manager.restoreAll();
