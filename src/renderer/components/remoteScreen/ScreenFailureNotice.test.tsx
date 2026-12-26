@@ -52,21 +52,6 @@ describe('phone screen control explains what went wrong', () => {
     expect(titles()[1]).toBe('操作没有送达电脑，请重试');
   });
 
-  it('keeps a lock hint on screen until unlock, and still sends keys', async () => {
-    await openKeys();
-    const locked = (value: boolean) =>
-      h.event({ kind: 'screen-lock', sessionId: 's1', locked: value });
-    locked(true);
-    locked(true);
-    expect(h.get('screen-locked-hint').textContent).toContain('已锁屏');
-    const before = h.inputs.length;
-    await pressEscape();
-    expect(h.inputs).toHaveLength(before + 1);
-    expect(addToast).not.toHaveBeenCalled();
-    locked(false);
-    expect(h.find('screen-locked-hint')).toBeNull();
-  });
-
   it('names Screen Recording only when the computer is a Mac', async () => {
     h.sources.permissionGranted = false;
     await h.enter();

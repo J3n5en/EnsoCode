@@ -63,6 +63,18 @@ describe('Windows 系统按钮压在控屏右上角时', () => {
     expect(screen.onClose).toHaveBeenCalledTimes(1);
   });
 
+  it.each([0.5, 1])('页面缩放 %s 倍，锁屏提示页的退出按钮也在系统按钮左边', async (zoom) => {
+    screen = openOn('win32', { zoom });
+    writeScreenPref('toolbars', 'collapsed');
+    await screen.enter();
+    screen.event({ kind: 'screen-lock', sessionId: 's1', locked: true });
+    expect(screen.find('screen-locked-hint')).not.toBeNull();
+    const exit = screen.get('screen-overlay-disconnect');
+    expect(px(exit.style.right)).toBeGreaterThanOrEqual(CAPTION.width / zoom);
+    await screen.click('screen-overlay-disconnect');
+    expect(screen.onClose).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     { zoom: 0.5, width: 1280, handle: 'screen-toolbars-show' },
     { zoom: 1, width: 1280, handle: 'screen-toolbars-show' },

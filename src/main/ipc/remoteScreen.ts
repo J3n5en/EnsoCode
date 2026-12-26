@@ -279,6 +279,12 @@ export function registerRemoteScreenHandlers(): void {
     }
   );
 
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_TAPPED_INPUT, (event, sessionId: unknown) => {
+    const sid = parseSessionId(sessionId);
+    if (!allowedSender(event.sender.id) || !sid) return { editable: false };
+    return remoteScreenHost.tappedInput(event.sender.id, sid);
+  });
+
   ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, (event, signal: unknown) => {
     if (!allowedSender(event.sender.id)) {
       return { ok: false as const, error: 'Unauthorized sender.' };

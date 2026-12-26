@@ -202,14 +202,17 @@ let powerBlockerId: number | null = null;
 let powerBlockerKind: ReturnType<typeof powerSaveBlockerKind> | null = null;
 const macosSystemSleepAssertion = new MacosSystemSleepAssertion();
 let runningTaskIds = new Set<string>();
+let remoteScreenAwake = false;
 
 /**
  * 按托盘休眠策略持锁。默认屏幕仍可熄；打开「不休眠时阻止息屏」后改挡息屏。
  * macOS 再加 caffeinate -i -s（阻止息屏时含 -d）。合盖仍可能被系统强制睡。
+ * 手机控屏期间一律挡息屏，结束后回到用户的设置。
  */
 function syncPowerBlocker(): void {
-  const preventDisplaySleep = readTrayPreventDisplaySleep();
-  const shouldBlock = shouldHoldPairPowerKeepAlive(readTraySleepPolicy(), runningTaskIds.size);
+  const preventDisplaySleep = remoteScreenAwake || readTrayPreventDisplaySleep();
+  const shouldBlock =
+    remoteScreenAwake || shouldHoldPairPowerKeepAlive(readTraySleepPolicy(), runningTaskIds.size);
   if (shouldBlock) {
     const kind = powerSaveBlockerKind(preventDisplaySleep);
     if (powerBlockerId !== null && powerBlockerKind !== kind) {
@@ -233,6 +236,11 @@ function syncPowerBlocker(): void {
 }
 
 export function refreshPowerKeepAlive(): void {
+  syncPowerBlocker();
+}
+
+export function setRemoteScreenAwake(on: boolean): void {
+  remoteScreenAwake = on;
   syncPowerBlocker();
 }
 
