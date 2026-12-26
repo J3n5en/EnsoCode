@@ -394,13 +394,17 @@ describe('remote screen recovery', () => {
 
     it('tries a few times, then shows the reason and the button', async () => {
       await phone.enter();
-      phone.api.start.mockResolvedValue({ ok: false, code: 'busy', error: 'Mouse is busy' });
+      phone.api.start.mockResolvedValue({
+        ok: false,
+        code: 'busy',
+        error: 'Desktop mouse is busy.',
+      });
       await stopped('client-stopped');
       await wait(0);
-      expect(view().textContent).not.toContain('Mouse is busy');
+      expect(view().textContent).not.toContain('Reconnect');
       await wait(300_000);
       expect(phone.api.start).toHaveBeenCalledTimes(5);
-      expect(view().textContent).toContain('Mouse is busy');
+      expect(view().textContent).toContain('Another task is using the mouse');
       phone.api.start.mockClear();
       await phone.clickText('remote-screen-live', 'Reconnect');
       expect(phone.api.start).toHaveBeenCalledTimes(1);
@@ -444,7 +448,7 @@ describe('remote screen recovery', () => {
       open({ ok: false, code: 'error', error: 'Remote screen viewer disconnected.' });
       await wait(0);
       expect(phone.api.start).toHaveBeenCalledTimes(2);
-      expect(view().textContent).not.toContain('viewer disconnected');
+      expect(view().textContent).not.toContain('Reconnect');
     });
 
     it('notices a stop that arrives together with the answer to its own start', async () => {
@@ -457,6 +461,16 @@ describe('remote screen recovery', () => {
       expect(phone.api.start).toHaveBeenCalledTimes(2);
       await tap();
       expect(phone.api.input.mock.calls.map(([sid]) => sid)).not.toContain('gone');
+    });
+
+    it('still learns that the screen is locked when that arrives before the start answer', async () => {
+      let open: (res: RemoteScreenStartResult) => void = () => {};
+      phone.api.start.mockImplementationOnce(() => new Promise((resolve) => (open = resolve)));
+      await phone.enter();
+      phone.event({ kind: 'screen-lock', sessionId: 'mine', locked: true });
+      open({ ok: true, sessionId: 'mine', sourceId: 'display:1', width: 1600, height: 900 });
+      await phone.settle();
+      expect(phone.find('screen-locked-hint')).not.toBeNull();
     });
 
     it('stops for good when the desktop disconnects it while it is still opening', async () => {

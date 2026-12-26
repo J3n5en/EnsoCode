@@ -226,8 +226,15 @@ export type RemoteScreenSimpleResult =
   | { ok: true }
   | { ok: false; error: string; reason?: RemoteScreenWindowFailure };
 
-/** sensitive-target：落点或焦点属于密码管理器、钥匙串或系统密码框 */
-export type RemoteScreenInputErrorCode = 'sensitive-target';
+/**
+ * 操作失败的原因，都是电脑端实际查到的；查不出就不带 code。
+ * sensitive-target：落点或焦点属于密码管理器、钥匙串或系统密码框
+ */
+export type RemoteScreenInputErrorCode =
+  | 'sensitive-target'
+  | 'accessibility'
+  | 'screen-locked'
+  | 'disabled';
 
 export type RemoteScreenInputResult =
   | { ok: true }
@@ -292,6 +299,11 @@ export type RemoteScreenEvent =
       sourceId: string;
       width: number;
       height: number;
+    }
+  | {
+      kind: 'screen-lock';
+      sessionId: string;
+      locked: boolean;
     }
   | {
       kind: 'error';

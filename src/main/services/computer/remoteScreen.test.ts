@@ -8,6 +8,7 @@ import {
   type RemoteScreenInputCommand,
   type SourceRect,
 } from '@shared/computer/remoteScreen';
+import type { ComputerCapabilities } from '@shared/computer/types';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DesktopBackend, TargetApp } from './backend';
 import { LeaseTable } from './leaseTable';
@@ -677,6 +678,89 @@ describe('RemoteScreenController', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  describe('explains why an input failed', () => {
+    const tap: RemoteScreenInputCommand = { kind: 'tap', fx: 0.5, fy: 0.5 };
+    async function failing(caps: Partial<ComputerCapabilities>) {
+      const h = makeHarness();
+      const started = await h.controller.start(1, DEFAULT_START, h.sink);
+      if (!started.ok) throw new Error(started.error);
+      const base = await h.backend.capabilities();
+      const setCaps = (next: Partial<ComputerCapabilities>) =>
+        vi.mocked(h.backend.capabilities).mockResolvedValue({ ...base, ...next });
+      setCaps(caps);
+      vi.mocked(h.backend.click).mockRejectedValue(new Error('Secret report.docx refused it'));
+      return { ...h, setCaps, send: () => h.controller.input(1, started.sessionId, tap) };
+    }
+
+    it('names Accessibility only while the Mac really lacks it', async () => {
+      const h = await failing({ axPermission: 'denied', input: false });
+      expect(await h.send()).toMatchObject({ ok: false, code: 'accessibility' });
+      h.setCaps({ axPermission: 'granted', input: true });
+      expect(await h.send()).not.toHaveProperty('code');
+      vi.mocked(h.backend.click).mockResolvedValue(undefined);
+      expect(await h.send()).toEqual({ ok: true });
+    });
+
+    it.each(['win32', 'linux'])('never names a Mac permission on %s', async (platform) => {
+      const h = await failing({ platform, axPermission: 'denied', input: false });
+      expect(await h.send()).not.toHaveProperty('code');
+    });
+
+    it('keeps refusing a password app as such even when Accessibility is missing', async () => {
+      const h = await failing({ axPermission: 'denied' });
+      vi.mocked(h.backend.appForDesktopInput!).mockResolvedValue({
+        pid: 7,
+        name: '1Password',
+        bundleId: 'com.1password.1password',
+        path: '/Applications/1Password.app',
+      });
+      expect(await h.send()).toMatchObject({ ok: false, code: 'sensitive-target' });
+    });
+
+    it('does not block input on a locked computer, and says so only when input fails', async () => {
+      const h = await failing({});
+      h.controller.onScreenLockChanged(true);
+      expect(await h.send()).toMatchObject({ ok: false, code: 'screen-locked' });
+      vi.mocked(h.backend.click).mockResolvedValue(undefined);
+      expect(await h.send()).toEqual({ ok: true });
+    });
+
+    it('says the switch is off', async () => {
+      const h = await failing({});
+      h.setEnabled(false);
+      expect(await h.send()).toMatchObject({ ok: false, code: 'disabled' });
+    });
+  });
+
+  it('tells the phone about locking, including a computer locked before it connected', async () => {
+    const h = makeHarness();
+    h.controller.onScreenLockChanged(true);
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    h.controller.onScreenLockChanged(false);
+    const { sessionId } = started;
+    expect(h.events.filter((event) => event.kind === 'screen-lock')).toEqual([
+      { kind: 'screen-lock', sessionId, locked: true },
+      { kind: 'screen-lock', sessionId, locked: false },
+    ]);
+  });
+
+  it('asks for Screen Recording on a Mac, and calls other systems unsupported', async () => {
+    const h = makeHarness();
+    h.setPermissionGranted(false);
+    const base = await h.backend.capabilities();
+    const start = (caps: Partial<ComputerCapabilities>) => {
+      vi.mocked(h.backend.capabilities).mockResolvedValue({ ...base, capture: false, ...caps });
+      return h.controller.start(1, DEFAULT_START, h.sink);
+    };
+    expect(await start({ capturePermission: 'denied' })).toMatchObject({
+      code: 'permission-denied',
+    });
+    expect(await start({ platform: 'linux', capturePermission: 'unsupported' })).toMatchObject({
+      code: 'unsupported',
+    });
   });
 
   it('raises a covered window before clicking it, and sends nothing if that window is gone or stays behind', async () => {
