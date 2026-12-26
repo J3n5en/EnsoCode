@@ -20,13 +20,16 @@ const { ipcRenderer } = (
 
 const params = new URLSearchParams(location.search);
 const fps = Number(params.get('fps'));
+const mode = params.get('mode') ?? 'mouse';
+const transport = params.get('transport') ?? 'webrtc';
 localStorage.setItem('enso-remote-screen-low-latency', params.get('lowLatency') ?? 'false');
 localStorage.setItem(
   'enso-remote-screen-quality',
   JSON.stringify({ maxWidth: 3840, maxHeight: 2160, fps, quality: 82 })
 );
-localStorage.setItem('enso-remote-screen-trackpad', 'true');
-localStorage.setItem('enso-touch-guide-seen:trackpad', '1');
+localStorage.setItem('enso-remote-screen-trackpad', mode === 'scroll' ? 'false' : 'true');
+localStorage.setItem('enso-remote-screen-touch-scroll', 'true');
+localStorage.setItem(`enso-touch-guide-seen:${mode === 'scroll' ? 'touch' : 'trackpad'}`, '1');
 const wall = (t = performance.now()) => performance.timeOrigin + t;
 
 let peer: RTCPeerConnection | null = null;
@@ -66,6 +69,9 @@ const sends: Array<{ t: number; fx: number }> = [];
 const timeline: Array<{ at: number; what: string }> = [];
 const mark = (what: string, at = Date.now()) => timeline.push({ at, what });
 let firstJpegSeen = false;
+const scrollSends: Array<{ t: number; dx: number; dy: number }> = [];
+/** 最近一帧图片到达页面的时刻 */
+let lastFrameAt = 0;
 const call =
   (name: string) =>
   (...args: unknown[]) =>
@@ -92,6 +98,8 @@ const api = {
   input: (sessionId: string, command: RemoteScreenInputCommand) =>
     new Promise((resolve) => {
       if (command.kind === 'move') sends.push({ t: wall(), fx: command.fx });
+      if (command.kind === 'scroll')
+        scrollSends.push({ t: wall(), dx: command.dx, dy: command.dy });
       rpcId += 1;
       const id = rpcId;
       waiting.set(id, resolve);
@@ -112,6 +120,7 @@ const api = {
         firstJpegSeen = true;
         mark('first jpeg received');
       }
+      lastFrameAt = wall();
       cb(frame);
     });
     return () => undefined;
@@ -185,6 +194,8 @@ const until = async (ready: () => unknown, what: string) => {
 };
 const dots: Array<{ event: number; handled: number; painted: number; fx: number }> = [];
 const frames: Array<{ id: number; received: number; composed: number; shown: number }> = [];
+/** 手指每次移动的事件时刻和页面处理时刻，滚动时用来量「手指→发出」 */
+const fingers: Array<{ event: number; handled: number; y: number }> = [];
 
 /** 每帧的发送端时间戳（90 kHz）和到达时刻，给卡顿识别定阈值用 */
 const arrivals: Array<[rtp: number, at: number]> = [];
@@ -283,15 +294,73 @@ function watchDot() {
   });
 }
 
+function watchFingers() {
+  const surface = q<HTMLElement>('screen-surface') as HTMLElement;
+  surface.addEventListener(
+    'pointermove',
+    (ev) => {
+      fingers.push({ event: wall(ev.timeStamp), handled: wall(), y: ev.clientY });
+    },
+    { passive: true }
+  );
+}
+
+/** JPEG 对照：每张图解码、上屏的时刻，编号从图里的格子读 */
+function watchJpeg() {
+  const canvas = document.createElement('canvas');
+  canvas.width = 12;
+  canvas.height = 1;
+  const g = canvas.getContext('2d', { willReadFrequently: true }) as CanvasRenderingContext2D;
+  let img: HTMLImageElement | null = null;
+  const hook = () => {
+    const found = q<HTMLImageElement>('screen-jpeg-layer');
+    if (!found || found === img) return;
+    img = found;
+    found.addEventListener('load', () => {
+      const arrived = lastFrameAt;
+      const composed = wall();
+      const k = found.naturalWidth / 1512;
+      if (!(k > 0)) return;
+      g.drawImage(found, 0, 12 * k, 576 * k, 24 * k, 0, 0, 12, 1);
+      const d = g.getImageData(0, 0, 12, 1).data;
+      let id = 0;
+      let ones = 0;
+      for (let i = 0; i < 11; i += 1) {
+        if (d[i * 4] > 127) {
+          id |= 1 << i;
+          ones += 1;
+        }
+      }
+      if (d[44] > 127 !== (ones % 2 === 0)) return;
+      requestAnimationFrame(() => frames.push({ id, received: arrived, composed, shown: wall() }));
+    });
+  };
+  const timer = setInterval(hook, 50);
+  hook();
+  return () => clearInterval(timer);
+}
+
 const bench = {
   async start() {
     link.hostInfo({ capabilities: ['direct-v1'], iceServers: [] });
     link.peerOnline(true);
     await until(() => direct, 'direct link');
-    await until(() => q('remote-screen-live')?.getAttribute('data-mode') === 'webrtc', 'video');
-    await until(() => q('screen-virtual-cursor'), 'cursor');
-    watchFrames(q<HTMLVideoElement>('screen-video-layer') as HTMLVideoElement);
-    watchDot();
+    await until(
+      () => q('remote-screen-live')?.getAttribute('data-mode') === (transport === 'jpeg' ? 'jpeg' : 'webrtc'),
+      'video'
+    );
+    if (transport === 'jpeg') {
+      await until(() => q('screen-jpeg-layer'), 'jpeg frame');
+      watchJpeg();
+    } else {
+      watchFrames(q<HTMLVideoElement>('screen-video-layer') as HTMLVideoElement);
+    }
+    if (mode === 'scroll') {
+      watchFingers();
+    } else {
+      await until(() => q('screen-virtual-cursor'), 'cursor');
+      watchDot();
+    }
   },
   async stats() {
     const out: Record<string, number> = {};
@@ -305,7 +374,7 @@ const bench = {
     });
     return out;
   },
-  log: () => ({ dots, frames, sends, arrivals, received, hintAt }),
+  log: () => ({ dots, frames, sends, scrollSends, fingers, arrivals, received, hintAt }),
   timeline: () => timeline,
   /** 视频那一路收到了什么：没收到包还是收到了解不出，故障排查用 */
   peerStats: async () => {

@@ -2,7 +2,9 @@
 // 手机远程控屏触控板模式的逐段延迟：手指移动 → 本地光标 → 发出 → 电脑收到 → 电脑画出 → 采到 → 手机收到 → 手机显示。
 //   node scripts/bench-remote-screen-latency.mjs --fps=15,30,60 --net=lan,wifi --runs=3 --tag=after
 //   --content=scroll  划动时整屏文字跟着滚，每帧都很大
-//   --low-latency  打开控屏面板里的「低延迟」
+//   --mode=scroll  改量单指滑动的滚动（默认量触控板光标）；--transport=jpeg 强制走逐帧图片
+//   --no-low-latency  关掉控屏面板里的「低延迟」（默认按应用的默认值打开）
+//   --probe=guard  只量电脑侧每条输入前的目标检查（能力/窗口/浮层/落点应用），不投递任何事件
 //   --repo=<另一份检出>  用同一份脚本量另一个版本（前后对比）
 // 全程隔离：桌面是一个不显示的网页窗口，鼠标指令发给假后端，不碰真实鼠标、屏幕和 userData。
 // 手机界面、直连通道、加密、控屏控制器、采集页和 WebRTC 都是真代码；网络延迟与丢包由本进程的 UDP 代理模拟。
@@ -29,6 +31,8 @@ const NETS = arg('net', 'lan').split(',');
 const RUNS = Number(arg('runs', '1'));
 const TAG = arg('tag', 'run');
 const STROKES = Number(arg('strokes', '8'));
+const MODE = arg('mode', 'mouse');
+const TRANSPORT = arg('transport', 'webrtc');
 const LANDSCAPE = process.argv.includes('--landscape');
 const RUN_TIMEOUT_MS = 90_000;
 
@@ -164,6 +168,20 @@ async function buildAll() {
     import('@tailwindcss/vite'),
   ]);
   const common = { configFile: false, root: WORK, logLevel: 'error', resolve: { alias } };
+  // 应用把 worker 入口写成 `?modulePath`；这里只给 SSR 构建补同样的解析，冒烟用不到 worker
+  const modulePath = {
+    name: 'enso:module-path',
+    enforce: 'pre',
+    resolveId(id) {
+      if (!id.endsWith('?modulePath')) return null;
+      return `\0module-path:${id.slice(0, -'?modulePath'.length)}`;
+    },
+    load(id) {
+      if (!id.startsWith('\0module-path:')) return null;
+      const file = id.slice('\0module-path:'.length);
+      return `export default ${JSON.stringify(path.isAbsolute(file) ? file : path.join(REPO, file))};`;
+    },
+  };
   await build({
     ...common,
     base: './',
@@ -172,6 +190,7 @@ async function buildAll() {
   });
   await build({
     ...common,
+    plugins: [modulePath],
     build: {
       outDir: path.join(WORK, 'host'),
       minify: false,
@@ -233,14 +252,17 @@ function runOnce(fps, netName) {
         BENCH_PHONE: path.join(WORK, 'dist/index.html'),
         BENCH_FPS: String(fps),
         BENCH_CONTENT: arg('content', 'cursor'),
-        BENCH_LOW_LATENCY: process.argv.includes('--low-latency') ? 'true' : 'false',
+        BENCH_LOW_LATENCY: process.argv.includes('--no-low-latency') ? 'false' : 'true',
         BENCH_STROKES: connect ? '0' : String(STROKES),
         BENCH_LANDSCAPE: LANDSCAPE ? '1' : '',
         BENCH_SHOT: arg('shot', ''),
         BENCH_TRIALS: TRIALS,
+        BENCH_MODE: MODE,
+        BENCH_TRANSPORT: TRANSPORT,
         BENCH_CONNECT: connect ? '1' : '',
         BENCH_DESK_ANIMATE: process.argv.includes('--animate') ? '1' : '',
         BENCH_CAPTURE_PATCH: connect ? CONNECT_PATCH : arg('capture-patch', ''),
+        BENCH_GUARD_PROBE: arg('probe') === 'guard' ? '1' : '',
       },
     });
     child = proc;
@@ -348,6 +370,137 @@ const SEGMENTS = [
   ['behind', '视频光标落后本地圆点'],
 ];
 
+const SCROLL_SEGMENTS = [
+  ['handle', '触摸送到页面'],
+  ['send', '手指→发出（攒着的那段）'],
+  ['up', '上行（加密+直连）'],
+  ['inject', '电脑排队+注入'],
+  ['paint', '电脑画出'],
+  ['capture', '采集'],
+  ['down', '编码+发送+下行'],
+  ['play', '手机抖动缓冲+解码'],
+  ['display', '手机上屏'],
+  ['host', '合计：最早的手指→电脑画面'],
+  ['total', '合计：最早的手指→手机画面'],
+  ['behind', '画面落后最新手指'],
+];
+
+/** 从 from 开始往后找第一个满足条件的，返回下标和值 */
+function take(list, from, ok) {
+  for (let i = from; i < list.length; i += 1) if (ok(list[i])) return { at: i, value: list[i] };
+  return null;
+}
+
+/**
+ * 滚动：每次注入装的是「上次注入之后、这次注入之前」发出的那些位移。
+ * 取它里面最老的一段位移，追到那幅画面什么时候上屏；再单独量手停之后还剩多少。
+ */
+function scrollChain(raw) {
+  const fingers = [...raw.fingers].sort((a, b) => a.handled - b.handled);
+  const sends = raw.scrollSends;
+  const injects = raw.scrolls;
+  const rows = [];
+  const stops = [];
+  let missed = 0;
+  let sendCursor = 0;
+  let paintAt = 0;
+  let captureAt = 0;
+  let frameAt = 0;
+  let covered = Number.NEGATIVE_INFINITY;
+  for (const inj of injects) {
+    let lastSend = null;
+    while (sendCursor < sends.length && sends[sendCursor].t <= inj.received) {
+      lastSend = sends[sendCursor];
+      sendCursor += 1;
+    }
+    if (!lastSend || lastSend.t <= covered) {
+      missed += 1;
+      continue;
+    }
+    const window = fingers.filter((f) => f.handled > covered && f.handled <= lastSend.t);
+    covered = lastSend.t;
+    if (window.length === 0) {
+      missed += 1;
+      continue;
+    }
+    const oldest = window[0];
+    const newest = window[window.length - 1];
+    // 第一幅「已经不早于这次注入」的画面就是这段位移上屏的地方；
+    // 只往后找，免得把解码错的编号或更早的画面算进来
+    const paint = take(raw.paints, paintAt, (e) => e.t >= inj.done && e.id >= inj.id);
+    if (paint) paintAt = paint.at;
+    const captured = paint && take(raw.captures, captureAt, (e) => e.t >= paint.value.t && e.id >= inj.id);
+    if (captured) captureAt = captured.at;
+    const frame =
+      captured &&
+      take(raw.frames, frameAt, (e) => e.received >= captured.value.t && e.id >= inj.id);
+    if (frame) frameAt = frame.at;
+    if (!paint || !captured || !frame) {
+      missed += 1;
+      continue;
+    }
+    rows.push({
+      handle: oldest.handled - oldest.event,
+      send: lastSend.t - oldest.handled,
+      up: inj.received - lastSend.t,
+      inject: inj.done - inj.received,
+      paint: paint.value.t - inj.done,
+      capture: captured.value.t - paint.value.t,
+      down: frame.value.received - captured.value.t,
+      play: frame.value.composed - frame.value.received,
+      display: frame.value.shown - frame.value.composed,
+      host: paint.value.t - oldest.event,
+      total: frame.value.shown - oldest.event,
+      behind: frame.value.shown - newest.event,
+      samples: window.length,
+    });
+  }
+  // 手停之后：最后一条发出、还排在队里的注入、画面停住各晚了多久
+  for (const stroke of raw.strokes) {
+    const reach = fingers.filter((f) => f.handled >= stroke.firstMove && f.handled <= stroke.to);
+    if (reach.length === 0) continue;
+    const last = reach[reach.length - 1];
+    const tailSends = sends.filter((s) => s.t >= last.handled && s.t <= stroke.to + 300);
+    const tail = tailSends.length > 0 ? tailSends[tailSends.length - 1] : null;
+    const tailInj = tail
+      ? injects.find((i) => i.received >= tail.t - 1 && i.received <= tail.t + 500)
+      : null;
+    const tailFrame = tailInj
+      ? take(raw.frames, 0, (f) => f.received >= tailInj.done && f.id >= tailInj.id)?.value
+      : null;
+    const queuedAtStop = injects.filter((i) => i.received <= last.handled && i.done > last.handled);
+    stops.push({
+      stopToSend: tail ? tail.t - last.handled : Number.NaN,
+      stopToInject: tailInj ? tailInj.done - last.handled : Number.NaN,
+      stopToShown: tailFrame ? tailFrame.shown - last.handled : Number.NaN,
+      queued: queuedAtStop.length,
+      lateDy: queuedAtStop.reduce((sum, i) => sum + Math.abs(i.dy), 0),
+      tailDy: tail ? Math.abs(tail.dy) : Number.NaN,
+    });
+  }
+  // 滚动期间画面每个新状态之间隔多久
+  const gaps = [];
+  let previous = Number.NaN;
+  for (const frame of raw.frames) {
+    const scrolling = raw.strokes.some((s) => frame.shown >= s.firstMove && frame.shown <= s.to);
+    if (!scrolling) {
+      previous = Number.NaN;
+      continue;
+    }
+    if (Number.isFinite(previous)) gaps.push(frame.shown - previous);
+    previous = frame.shown;
+  }
+  return {
+    rows,
+    missed,
+    stops,
+    gaps,
+    sends: sends.length,
+    injects: injects.length,
+    strokes: raw.strokes,
+  };
+}
+
 console.error('构建中…');
 await buildAll();
 if (process.argv.includes('--connect')) {
@@ -372,12 +525,18 @@ if (process.argv.includes('--connect')) {
   }
   process.exit(0);
 }
+if (arg('probe') === 'guard') {
+  const result = await runOnce(0, 'none');
+  console.log(JSON.stringify(result, null, 2));
+  process.exit(0);
+}
 const all = [];
 for (let run = 0; run < RUNS; run += 1) {
   for (const net of NETS) {
     for (const fps of FPS) {
       const raw = await runOnce(fps, net);
-      const { rows, missed, gaps, starts } = chain(raw);
+      const measured = MODE === 'scroll' ? scrollChain(raw) : chain(raw);
+      const { rows, missed, gaps } = measured;
       all.push({
         run,
         net,
@@ -385,10 +544,14 @@ for (let run = 0; run < RUNS; run += 1) {
         rows,
         missed,
         gaps,
-        starts,
+        starts: measured.starts,
+        stops: measured.stops,
+        sendCount: measured.sends,
+        injectCount: measured.injects,
         arrivals: raw.arrivals,
         received: raw.received,
         hintAfter: raw.hintAfter,
+        strokes: measured.strokes,
         stats: raw.stats,
         packets: raw.packets,
       });
@@ -408,7 +571,7 @@ for (const net of NETS) {
   console.log(`\n### ${TAG} ${net} ${JSON.stringify(NETWORKS[net])} p50 / p90 (ms)`);
   console.log(`| 段 | ${FPS.map((f) => `${f} 帧`).join(' | ')} |`);
   console.log(`|---|${FPS.map(() => '---|').join('')}`);
-  for (const [key, name] of SEGMENTS) {
+  for (const [key, name] of MODE === 'scroll' ? SCROLL_SEGMENTS : SEGMENTS) {
     const cells = FPS.map((fps) => {
       const values = all
         .filter((r) => r.net === net && r.fps === fps)
@@ -418,7 +581,48 @@ for (const net of NETS) {
     console.log(`| ${name} | ${cells.join(' | ')} |`);
   }
 }
-for (const net of NETS) {
+if (MODE === 'scroll') {
+  const cell = (values) =>
+    Number.isFinite(values[0] ?? Number.NaN)
+      ? `${quantile(values, 0.5).toFixed(0)} / ${quantile(values, 0.9).toFixed(0)}`
+      : '—';
+  console.log(`\n### 手停之后（p50 / p90，ms）`);
+  console.log(`| 项 | ${FPS.map((f) => `${f} 帧`).join(' | ')} |`);
+  console.log(`|---|${FPS.map(() => '---|').join('')}`);
+  for (const [key, name] of [
+    ['stopToSend', '手停→最后一条发出'],
+    ['stopToInject', '手停→最后一条注入完成'],
+    ['stopToShown', '手停→画面停住'],
+    ['queued', '手停时还在队里的注入条数'],
+    ['lateDy', '手停后仍注入的位移（像素）'],
+    ['tailDy', '停在最后一条里的位移（像素）'],
+  ]) {
+    const cells = FPS.map((fps) => {
+      const values = all
+        .filter((r) => r.net === NETS[0] && r.fps === fps)
+        .flatMap((r) => (r.stops ?? []).map((x) => x[key]))
+        .filter(Number.isFinite);
+      return cell(values);
+    });
+    console.log(`| ${name} | ${cells.join(' | ')} |`);
+  }
+  for (const fps of FPS) {
+    const rows = all.filter((r) => r.net === NETS[0] && r.fps === fps);
+    const sends = rows.reduce((sum, r) => sum + (r.sendCount ?? 0), 0);
+    const injects = rows.reduce((sum, r) => sum + (r.injectCount ?? 0), 0);
+    const gaps = rows.flatMap((r) => r.gaps);
+    console.log(
+      `\n${NETS[0]} ${fps} 帧：发出 ${sends} 条、注入 ${injects} 次；画面新状态间隔 p50 ${quantile(gaps, 0.5).toFixed(0)} p95 ${quantile(gaps, 0.95).toFixed(0)} 最长 ${gaps.length > 0 ? Math.max(...gaps).toFixed(0) : '—'} ms`
+    );
+    for (const r of rows) {
+      console.log(
+        `  第 ${r.run + 1} 轮：样本 ${r.rows.length} 漏 ${r.missed}，手停后还注入 ${r.stops.reduce((sum, s) => sum + s.queued, 0)} 条`
+      );
+    }
+  }
+}
+if (MODE !== 'scroll')
+  for (const net of NETS) {
   for (const fps of FPS) {
     const gaps = all.filter((r) => r.net === net && r.fps === fps).flatMap((r) => r.gaps);
     const seconds = gaps.reduce((sum, gap) => sum + gap, 0) / 1000;
@@ -433,7 +637,7 @@ for (const r of all) {
     `${r.net} ${r.fps} 帧 第 ${r.run + 1} 轮：卡顿提示${r.hintAfter === null ? '没有出现' : `在开始划动 ${r.hintAfter.toFixed(0)} 秒后出现`}`
   );
 }
-const out = `/tmp/trackpad-latency-${TAG}.json`;
+const out = `/tmp/remote-screen-${MODE}-${TRANSPORT}-latency-${TAG}.json`;
 writeFileSync(out, JSON.stringify(all));
 console.log(`\n原始数据 ${out}`);
 process.exit(0);
