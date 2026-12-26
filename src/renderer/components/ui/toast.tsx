@@ -160,7 +160,7 @@ function Toasts({ position = 'bottom-right' }: { position: ToastPosition }) {
                   )}
 
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <Toast.Title className="font-medium" data-slot="toast-title" />
+                    <Toast.Title className="pr-3.5 font-medium" data-slot="toast-title" />
                     <Toast.Description
                       className="max-h-24 overflow-y-auto whitespace-pre-wrap break-words pr-3.5 text-muted-foreground"
                       data-slot="toast-description"
