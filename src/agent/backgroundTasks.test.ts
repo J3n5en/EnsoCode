@@ -1496,6 +1496,7 @@ describe('shellBackgroundEscape', () => {
       'echo \\;# ; sleep 1 &',
       'echo ${x//;#/}; sleep 1 &',
       'echo $((sleep 1 &) )',
+      'x=`date # now`; sleep 1 &',
       'echo $((sleep 1 &); echo x)',
       'echo $(( $(sleep 1 & echo 2) + 1 ))',
       "cat <<EOF | tr '\\n' ' '\nbody\nEOF\nsleep 1 & echo 'x'",
