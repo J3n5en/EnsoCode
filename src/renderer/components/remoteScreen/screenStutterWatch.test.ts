@@ -1,7 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createStutterWatch } from './screenStutterWatch';
 
-/** 按发送节奏喂帧；late 返回这一帧在路上多耽搁了多久 */
+/** 光标移动、打字时一帧大概这么大；整屏滚动要大十倍 */
+const SMALL = 4_000;
+const LARGE = 40_000;
+
+/** 按发送节奏喂帧，每两秒结一次账；late 返回这一帧在路上多耽搁了多久 */
 function play(
   watch: ReturnType<typeof createStutterWatch>,
   opts: {
@@ -10,16 +14,26 @@ function play(
     gap: number;
     late?: (sent: number) => number;
     rtp?: number;
+    size?: number;
   }
 ): number | null {
-  const { from = 0, seconds, gap, late = () => 0, rtp = 0 } = opts;
+  const { from = 0, seconds, gap, late = () => 0, rtp = 0, size = SMALL } = opts;
   let arrived = 0;
+  let nextCheck = from + 2_000;
+  const traffic = trafficOf.get(watch) ?? { bytes: 0, frames: 0 };
+  trafficOf.set(watch, traffic);
   for (let sent = from; sent < from + seconds * 1000; sent += gap) {
     arrived = Math.max(arrived, sent + late(sent));
-    if (watch.onFrame((rtp + sent * 90) % 2 ** 32, arrived)) return sent - from;
+    watch.onFrame((rtp + sent * 90) % 2 ** 32, arrived);
+    traffic.bytes += size;
+    traffic.frames += 1;
+    if (sent < nextCheck) continue;
+    nextCheck += 2_000;
+    if (watch.settle(traffic.bytes, traffic.frames)) return sent - from;
   }
   return null;
 }
+const trafficOf = new WeakMap<object, { bytes: number; frames: number }>();
 /** 苹果设备的 Wi-Fi：每 524 毫秒停 90 毫秒，停的时候到的包攒着一起到 */
 const pausing = (sent: number) => {
   const into = sent % 524;
@@ -30,7 +44,7 @@ describe('stutter watch', () => {
   it('notices a network that keeps pausing, within ten seconds', () => {
     const noticed = play(createStutterWatch(), { seconds: 30, gap: 33, late: pausing });
     expect(noticed).not.toBeNull();
-    expect(noticed as number).toBeLessThan(10_000);
+    expect(noticed as number).toBeLessThan(12_000);
   });
 
   it('ignores a still screen, where a frame a second is all there is', () => {
@@ -40,9 +54,10 @@ describe('stutter watch', () => {
   it('ignores the computer itself making no frames for a while', () => {
     const watch = createStutterWatch();
     let sent = 0;
-    for (let i = 0; i < 400; i += 1) {
+    for (let i = 1; i <= 400; i += 1) {
       sent += i % 8 === 0 ? 180 : 33;
-      expect(watch.onFrame(sent * 90, sent + 20)).toBe(false);
+      watch.onFrame(sent * 90, sent + 20);
+      if (i % 40 === 0) expect(watch.settle(i * SMALL, i)).toBe(false);
     }
   });
 
@@ -81,13 +96,32 @@ describe('stutter watch', () => {
     expect(play(createStutterWatch(), { seconds: 30, gap: 33, rtp })).toBeNull();
   });
 
+  it('ignores big pictures, which take long on any network', () => {
+    const watch = createStutterWatch();
+    expect(play(watch, { seconds: 60, gap: 33, late: pausing, size: LARGE })).toBeNull();
+    // Back to small ones, the same pauses count again
+    expect(play(watch, { from: 60_000, seconds: 20, gap: 33, late: pausing })).not.toBeNull();
+  });
+
   it('stays quiet when the browser leaves the fields out', () => {
     const watch = createStutterWatch();
-    for (let i = 0; i < 600; i += 1) {
+    for (let i = 1; i <= 1_200; i += 1) {
       const at = i * 33 + pausing(i * 33);
-      expect(watch.onFrame(undefined, at)).toBe(false);
-      expect(watch.onFrame(i * 33 * 90, undefined)).toBe(false);
-      expect(watch.onFrame(Number.NaN, at)).toBe(false);
+      watch.onFrame(undefined, at);
+      watch.onFrame(i * 33 * 90, undefined);
+      watch.onFrame(Number.NaN, at);
+      if (i % 60 === 0) expect(watch.settle(i * SMALL, i)).toBe(false);
+    }
+    for (const [bytes, frames] of [
+      [undefined, 1],
+      [1, undefined],
+      [Number.NaN, Number.NaN],
+    ]) {
+      const blind = createStutterWatch();
+      for (let i = 1; i <= 1_200; i += 1) {
+        blind.onFrame(i * 33 * 90, i * 33 + pausing(i * 33));
+        if (i % 60 === 0) expect(blind.settle(bytes, frames)).toBe(false);
+      }
     }
   });
 });

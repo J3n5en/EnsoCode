@@ -3129,6 +3129,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   };
   const stutter = useStutterHint({
     videoRef,
+    peerRef: pcRef,
     watching:
       lowLatency &&
       mode === 'webrtc' &&

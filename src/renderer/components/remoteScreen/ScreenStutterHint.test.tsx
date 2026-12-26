@@ -14,6 +14,7 @@ import { markTouchGuideSeen } from './touchGuideSeen';
 
 class FakePeer {
   static last: FakePeer | null = null;
+  static traffic: { bytesReceived?: number; framesDecoded?: number } = {};
   iceConnectionState = 'new';
   connectionState = 'new';
   ontrack: ((ev: unknown) => void) | null = null;
@@ -24,7 +25,8 @@ class FakePeer {
   createAnswer = async () => ({ type: 'answer', sdp: 'answer' });
   setLocalDescription = async () => {};
   addIceCandidate = async () => {};
-  getStats = async () => new Map();
+  getStats = async () =>
+    new Map([['v', { id: 'v', type: 'inbound-rtp', kind: 'video', ...FakePeer.traffic }]]);
   close() {}
 }
 
@@ -54,6 +56,7 @@ describe('stutter hint', () => {
     });
     hidden = false;
     clock = 0;
+    FakePeer.traffic = {};
     localStorage.clear();
     // 首次进来的触控说明会盖在画面上，这里当作看过了
     for (const mode of ['touch', 'pointer', 'trackpad']) markTouchGuideSeen(mode as never);
@@ -85,14 +88,20 @@ describe('stutter hint', () => {
     callbacks.clear();
     for (const cb of waiting) cb(0, frame);
   };
-  /** 放这么久视频；pauses 为真时网络每半秒停 90 毫秒 */
-  const watch = (seconds: number, pauses: boolean) =>
-    act(() => {
-      for (const end = clock + seconds * 1_000; clock < end; clock += 33) {
-        const late = pauses && clock % 524 < 33 ? 90 : 0;
-        showFrame({ rtpTimestamp: clock * 90, receiveTime: clock + late });
-      }
-    });
+  /** 放这么久视频；pauses 为真时网络每半秒停 90 毫秒，bytes 是一帧多大 */
+  const watch = async (seconds: number, pauses: boolean, bytes = 4_000) => {
+    for (const end = clock + seconds * 1_000; clock < end; clock += 33) {
+      const late = pauses && clock % 524 < 33 ? 90 : 0;
+      showFrame({ rtpTimestamp: clock * 90, receiveTime: clock + late });
+      FakePeer.traffic = {
+        bytesReceived: (FakePeer.traffic.bytesReceived ?? 0) + bytes,
+        framesDecoded: (FakePeer.traffic.framesDecoded ?? 0) + 1,
+      };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(33);
+      });
+    }
+  };
   const pass = async (ms: number) => {
     await act(async () => {
       await vi.advanceTimersByTimeAsync(ms);
@@ -100,6 +109,11 @@ describe('stutter hint', () => {
     await phone.settle();
   };
   const hint = () => phone.find('screen-stutter-hint');
+  /** 一直卡到提示出来；它几秒后会自己消失，不能多等 */
+  const stutterUntilHint = async () => {
+    for (let i = 0; i < 40 && !hint(); i += 1) await watch(0.5, true);
+    expect(hint()).not.toBeNull();
+  };
   const start = async (sessionId = 's1') => {
     await phone.enter();
     await playVideo(sessionId);
@@ -119,9 +133,9 @@ describe('stutter hint', () => {
 
   it('offers to turn low latency off, does it in one tap and remembers it', async () => {
     await start();
-    watch(30, false);
+    await watch(30, false);
     expect(hint()).toBeNull();
-    watch(10, true);
+    await watch(10, true);
     expect(hint()?.textContent).toContain('Unsteady network, choppy video');
 
     const button = phone.get('screen-stutter-turn-off');
@@ -148,41 +162,38 @@ describe('stutter hint', () => {
     localStorage.setItem('enso-remote-screen-low-latency:mac-a', 'false');
     await start();
     expect(callbacks.size).toBe(0);
-    watch(60, true);
+    await watch(60, true);
     expect(hint()).toBeNull();
   });
 
   it('goes away by itself, then leaves the user alone for five minutes', async () => {
     await start();
-    watch(20, true);
-    expect(hint()).not.toBeNull();
+    await stutterUntilHint();
     await pass(7_000);
     expect(hint()).not.toBeNull();
     await pass(1_500);
     expect(hint()).toBeNull();
     expect(callbacks.size).toBe(0);
     await pass(4 * 60_000);
-    watch(30, true);
+    await watch(30, true);
     expect(hint()).toBeNull();
     await pass(60_000);
-    watch(30, true);
-    expect(hint()).not.toBeNull();
+    await stutterUntilHint();
   });
 
   it('stays away for the rest of this visit once closed', async () => {
     await start();
-    watch(20, true);
+    await stutterUntilHint();
     await phone.click('screen-stutter-dismiss');
     expect(hint()).toBeNull();
     expect(callbacks.size).toBe(0);
     await pass(20 * 60_000);
-    watch(30, true);
+    await watch(30, true);
     expect(hint()).toBeNull();
     // Closing the hint is not a choice about low latency
     expect(localStorage.getItem('enso-remote-screen-low-latency:mac-a')).toBeNull();
     await start('s2');
-    watch(20, true);
-    expect(hint()).not.toBeNull();
+    await stutterUntilHint();
   });
 
   /** 每种都是：快要提示了，中间插一件事，之后不能接着原来的次数算 */
@@ -248,20 +259,18 @@ describe('stutter hint', () => {
     ],
   ])('starts counting afresh after %s', async (_what, happen) => {
     await start();
-    watch(5, false);
-    watch(2.5, true);
+    await watch(5, false);
+    await watch(2.5, true);
     expect(hint()).toBeNull();
     await happen();
-    watch(4.9, true);
+    await watch(4.9, true);
     expect(hint()).toBeNull();
-    watch(10, true);
-    expect(hint()).not.toBeNull();
+    await stutterUntilHint();
   });
 
   it('takes the hint down when the computer locks or the video falls back to pictures', async () => {
     await start();
-    watch(20, true);
-    expect(hint()).not.toBeNull();
+    await stutterUntilHint();
     phone.event({ kind: 'screen-lock', sessionId: 's1', locked: true });
     await phone.settle();
     expect(hint()).toBeNull();
@@ -270,13 +279,20 @@ describe('stutter hint', () => {
     expect(hint()).toBeNull();
   });
 
+  it('says nothing while whole screens are scrolling by', async () => {
+    await start();
+    await watch(40, true, 40_000);
+    expect(hint()).toBeNull();
+    await stutterUntilHint();
+  });
+
   it('waits until an open panel is closed', async () => {
     await start();
     await phone.click('screen-quality-toggle');
-    watch(20, true);
+    await watch(20, true);
     expect(hint()).toBeNull();
     await phone.click('screen-quality-toggle');
-    watch(2, true);
+    await watch(2, true);
     expect(hint()).not.toBeNull();
   });
 
