@@ -280,7 +280,7 @@ describe('主机端直连会话', () => {
   it('接受首次提议并启动协商超时', () => {
     const state = initialDirectState('host');
 
-    expect(reduceDirect(state, { type: 'offer', gen: 1 })).toEqual({
+    expect(reduceDirect(state, { type: 'offer', gen: 1, duplicate: false })).toEqual({
       state: { ...state, phase: 'negotiating', gen: 1 },
       actions: [
         { type: 'accept-offer', gen: 1 },
@@ -292,18 +292,40 @@ describe('主机端直连会话', () => {
   it('忽略代次不高于主机当前代的提议', () => {
     const state = { ...initialDirectState('host'), gen: 2 };
 
-    expect(reduceDirect(state, { type: 'offer', gen: 2 })).toEqual({ state, actions: [] });
-    expect(reduceDirect(state, { type: 'offer', gen: 0 })).toEqual({ state, actions: [] });
+    expect(reduceDirect(state, { type: 'offer', gen: 2, duplicate: false })).toEqual({
+      state,
+      actions: [],
+    });
+    expect(reduceDirect(state, { type: 'offer', gen: 0, duplicate: false })).toEqual({
+      state,
+      actions: [],
+    });
   });
 
-  it('协商中重复的 gen=1 提议仍忽略', () => {
-    const state = {
-      ...initialDirectState('host'),
-      phase: 'negotiating' as const,
-      gen: 1,
-    };
+  it.each(['negotiating', 'connected', 'idle'] as const)(
+    '%s 时重复投递的提议一律忽略，不论代次',
+    (phase) => {
+      const state = { ...initialDirectState('host'), phase, gen: 1 };
+      for (const gen of [1, 3]) {
+        expect(reduceDirect(state, { type: 'offer', gen, duplicate: true })).toEqual({
+          state,
+          actions: [],
+        });
+      }
+    }
+  );
 
-    expect(reduceDirect(state, { type: 'offer', gen: 1 })).toEqual({ state, actions: [] });
+  it('协商中的 gen=1 被页面重开后的另一个 gen=1 顶掉', () => {
+    const state = { ...initialDirectState('host'), phase: 'negotiating' as const, gen: 1 };
+
+    expect(reduceDirect(state, { type: 'offer', gen: 1, duplicate: false })).toEqual({
+      state,
+      actions: [
+        { type: 'destroy-peer' },
+        { type: 'accept-offer', gen: 1 },
+        { type: 'start-timeout', gen: 1 },
+      ],
+    });
   });
 
   it('已连接的 gen=1 被访客重启的 gen=1 顶掉', () => {
@@ -314,7 +336,7 @@ describe('主机端直连会话', () => {
       peerOnline: true,
     };
 
-    expect(reduceDirect(state, { type: 'offer', gen: 1 })).toEqual({
+    expect(reduceDirect(state, { type: 'offer', gen: 1, duplicate: false })).toEqual({
       state: { ...state, phase: 'negotiating', gen: 1 },
       actions: [
         { type: 'destroy-peer' },
@@ -333,7 +355,7 @@ describe('主机端直连会话', () => {
       gen: 2,
       peerOnline: true,
     };
-    expect(reduceDirect(connected, { type: 'offer', gen: 1 })).toEqual({
+    expect(reduceDirect(connected, { type: 'offer', gen: 1, duplicate: false })).toEqual({
       state: { ...connected, phase: 'negotiating', gen: 1 },
       actions: [
         { type: 'destroy-peer' },
@@ -345,7 +367,7 @@ describe('主机端直连会话', () => {
     });
 
     const idle = { ...initialDirectState('host'), phase: 'idle' as const, gen: 4 };
-    expect(reduceDirect(idle, { type: 'offer', gen: 1 })).toEqual({
+    expect(reduceDirect(idle, { type: 'offer', gen: 1, duplicate: false })).toEqual({
       state: { ...idle, phase: 'negotiating', gen: 1 },
       actions: [
         { type: 'accept-offer', gen: 1 },
@@ -362,7 +384,7 @@ describe('主机端直连会话', () => {
       peerOnline: true,
     };
 
-    expect(reduceDirect(state, { type: 'offer', gen: 3 })).toEqual({
+    expect(reduceDirect(state, { type: 'offer', gen: 3, duplicate: false })).toEqual({
       state: { ...state, phase: 'negotiating', gen: 3 },
       actions: [
         { type: 'destroy-peer' },
