@@ -416,6 +416,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const autoViewportRef = useRef<boolean>(autoViewport);
   autoViewportRef.current = autoViewport;
   const [lowLatency, setLowLatency] = useState(() => readScreenPref('low-latency') !== 'false');
+  const [scrollStripOn, setScrollStripOn] = useState(
+    () => readScreenPref('scroll-strip') !== 'false'
+  );
   const lowLatencyRef = useRef(lowLatency);
   lowLatencyRef.current = lowLatency;
   /** 眼下这路视频是按哪种要求建的 */
@@ -3419,6 +3422,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       .querySelector<HTMLInputElement>('[data-enso="screen-live-input"]')
       ?.focus({ preventScroll: true });
   };
+  const scrollStripAvailable = phase === 'live' && !hostLocked;
+  const chooseScrollStrip = (next: boolean) => {
+    setScrollStripOn(next);
+    writeScreenPref('scroll-strip', String(next));
+  };
   const chooseLowLatency = (next: boolean) => {
     setLowLatency(next);
     writeScreenPref('low-latency', String(next));
@@ -3978,8 +3986,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
             </div>
           )}
 
-          {/* 收起工具栏后也要留着：触控板和拖拽模式只能靠它滚 */}
-          {!minimized && phase === 'live' && !hostLocked && (
+          {/* 收起工具栏后也要留着：触控板和拖拽模式放大画面后只能靠它滚 */}
+          {!minimized && scrollStripAvailable && scrollStripOn && (
             <div
               data-enso="screen-scroll-strip"
               title={t('Scroll strip')}
@@ -4255,6 +4263,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               toolbarsHidden={toolbarsCollapsed}
               mode={pointerMode}
               onModeChange={choosePointerMode}
+              scrollStrip={scrollStripOn}
+              onScrollStripChange={scrollStripAvailable ? chooseScrollStrip : undefined}
               onClose={closePanels}
             />
           )}
@@ -4548,6 +4558,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         <ScreenToolbarHandle
           insets={stageInsets}
           topClear={caption?.height}
+          scrollStrip={scrollStripOn}
           screen={safeArea.screen}
           onShow={() => setToolbars(false)}
           onToastClearance={setToastClearance}

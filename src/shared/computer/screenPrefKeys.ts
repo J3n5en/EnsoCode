@@ -6,6 +6,7 @@ export const SCREEN_PREFS = [
   'low-latency',
   'touch-scroll',
   'trackpad',
+  'scroll-strip',
   'display',
   'toolbars',
   'toolbar-handle',

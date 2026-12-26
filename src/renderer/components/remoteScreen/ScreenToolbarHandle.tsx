@@ -82,6 +82,8 @@ export interface ScreenToolbarHandleProps {
   insets: ScreenInsets;
   /** 屏幕顶上这么高的一条不能放：Windows 的系统按钮在那里 */
   topClear?: number;
+  /** 用户开着右侧滚动条，圆钮要给它让位 */
+  scrollStrip: boolean;
   screen: { width: number; height: number };
   onShow: () => void;
   /** 通知要抬高多少才不盖住圆钮；离底部够远时为 0 */
@@ -94,6 +96,7 @@ export interface ScreenToolbarHandleProps {
 export function ScreenToolbarHandle({
   insets,
   topClear = 0,
+  scrollStrip,
   screen,
   onShow,
   onToastClearance,
@@ -125,7 +128,9 @@ export function ScreenToolbarHandle({
   // 和滚动条同高时让到它左边，否则两个会抢同一根手指
   const strip = COLLAPSED_SCROLL_STRIP;
   const besideStrip =
-    top + SIZE > insets.top + strip.top && top < screen.height - insets.bottom - strip.bottom;
+    scrollStrip &&
+    top + SIZE > insets.top + strip.top &&
+    top < screen.height - insets.bottom - strip.bottom;
   const maxLeft = besideStrip
     ? screen.width - insets.right - strip.right - strip.width - STRIP_GAP - SIZE
     : Number.POSITIVE_INFINITY;

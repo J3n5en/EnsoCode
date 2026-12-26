@@ -42,6 +42,7 @@ const drag = (hint: string): GestureRow => ({
 });
 const DOUBLE_CLICK_HINT = 'Tap. Tap twice to double-click';
 const SCROLL_HINT = 'Slide two fingers before enlarging, or drag the strip on the right';
+const SCROLL_HINT_NO_STRIP = 'Slide two fingers before enlarging';
 const LOCAL_PICTURE: readonly GestureRow[] = [
   { icon: ZoomIn, title: 'Enlarge the picture', hint: 'Spread two fingers. Pinch to shrink' },
   {
@@ -100,6 +101,10 @@ export const TOUCH_MODE_ORDER: readonly RemoteScreenPointerMode[] = [
 export interface ScreenTouchGuideProps {
   mode: RemoteScreenPointerMode;
   onModeChange: (mode: RemoteScreenPointerMode) => void;
+  /** 右侧滚动条开着没有 */
+  scrollStrip: boolean;
+  /** 不给就不出开关：还没连上或电脑锁屏时，滚动条本来就不显示 */
+  onScrollStripChange?: (on: boolean) => void;
   onClose: () => void;
   /** 工具栏收起时，要先展开才看得到那个按钮 */
   toolbarsHidden?: boolean;
@@ -111,6 +116,8 @@ export interface ScreenTouchGuideProps {
 export function ScreenTouchGuide({
   mode,
   onModeChange,
+  scrollStrip,
+  onScrollStripChange,
   onClose,
   toolbarsHidden,
   className,
@@ -167,11 +174,51 @@ export function ScreenTouchGuide({
             </span>
             <div className="min-w-0">
               <p className="text-xs font-medium text-white/90">{t(title)}</p>
-              <p className="text-[11px] leading-snug text-white/65">{t(hint)}</p>
+              <p className="text-[11px] leading-snug text-white/65">
+                {t(hint === SCROLL_HINT && !scrollStrip ? SCROLL_HINT_NO_STRIP : hint)}
+              </p>
             </div>
           </li>
         ))}
       </ul>
+
+      {onScrollStripChange && (
+        <button
+          type="button"
+          role="switch"
+          aria-checked={scrollStrip}
+          data-enso="screen-scroll-strip-toggle"
+          onClick={() => onScrollStripChange(!scrollStrip)}
+          className="mt-2.5 flex w-full touch-manipulation items-center justify-between gap-3 border-t border-white/10 pt-2.5 text-left"
+        >
+          <span className="min-w-0">
+            <span className="block text-xs font-medium text-white/90">
+              {t('Scroll strip on the right')}
+            </span>
+            <span className="block text-[11px] leading-snug text-white/65">
+              {t(
+                mode === 'touch'
+                  ? 'When off, one finger still scrolls'
+                  : 'When off, shrink an enlarged picture back before scrolling'
+              )}
+            </span>
+          </span>
+          <span
+            aria-hidden="true"
+            className={cn(
+              'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+              scrollStrip ? 'bg-sky-500' : 'bg-white/20'
+            )}
+          >
+            <span
+              className={cn(
+                'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
+                scrollStrip ? 'translate-x-4.5' : 'translate-x-1'
+              )}
+            />
+          </span>
+        </button>
+      )}
 
       <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-white/10 pt-2.5">
         <p className="text-[11px] text-white/60">
