@@ -412,6 +412,12 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       // 掀开封面的那个键也是用户自己按的
       expect(await press({ kind: 'key', key: 'space' })).toMatchObject({ sent: true });
       await sleep(3_000);
+      shot('2-uncovered');
+      // 这台机器第一次显示密码框可能很慢；没等到也接着往下走，截图留着看
+      const uncovered = last;
+      for (let i = 0; i < 60 && last === uncovered; i += 1) await sleep(500);
+      console.log(`password page changed: ${last !== uncovered}`);
+      await sleep(2_000);
       shot('2-password');
       const empty = last;
       // 掀封面的空格若已落进密码框，先清掉
