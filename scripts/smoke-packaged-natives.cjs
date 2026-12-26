@@ -1,7 +1,8 @@
 // 用打包产物自带的 Electron 以 node 模式真实加载每个原生依赖、执行每个内置二进制。
 // 用法：ELECTRON_RUN_AS_NODE=1 <打包后的可执行文件> scripts/smoke-packaged-natives.cjs <resources 目录>
 const { execFileSync } = require('node:child_process');
-const { mkdtempSync, rmSync } = require('node:fs');
+const { createHash } = require('node:crypto');
+const { existsSync, mkdtempSync, readFileSync, rmSync } = require('node:fs');
 const { createRequire } = require('node:module');
 const os = require('node:os');
 const path = require('node:path');
@@ -85,6 +86,21 @@ const checks = {
     execFileSync(path.join(resources, 'rtk', isWindows ? 'rtk.exe' : 'rtk'), ['--version'])
       .toString()
       .trim(),
+  'windows lock screen service': () => {
+    const dir = path.join(resources, 'win-lock-service');
+    if (!isWindows) {
+      if (existsSync(dir)) throw new Error('only the Windows package may carry it');
+      return 'not included';
+    }
+    const exe = path.join(dir, 'enso-lock-screen.exe');
+    const { sha256 } = JSON.parse(
+      readFileSync(path.join(resources, 'app.asar/out/main/lock-service.json'), 'utf8')
+    );
+    if (createHash('sha256').update(readFileSync(exe)).digest('hex') !== sha256) {
+      throw new Error('does not match the hash inside app.asar');
+    }
+    return execFileSync(exe, ['version']).toString().trim();
+  },
 };
 
 (async () => {

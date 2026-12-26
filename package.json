@@ -20,7 +20,7 @@
     "preview": "electron-vite preview",
     "build:mac": "pnpm build && electron-builder --mac",
     "build:mac:dir": "pnpm build && electron-builder --mac --arm64 --dir -c.mac.notarize=false",
-    "build:win": "pnpm build && electron-builder --win",
+    "build:win": "pnpm build && node scripts/build-win-lock-service.mjs && electron-builder --win",
     "build:linux": "pnpm build && electron-builder --linux",
     "build:server": "pnpm build && vite build -c vite.server.config.ts",
     "build:server:bundle": "vite build -c vite.server.config.ts",

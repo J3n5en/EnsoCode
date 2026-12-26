@@ -7,6 +7,7 @@ import { createServer, type Socket } from 'node:net';
 import path from 'node:path';
 import { app, ipcMain } from '@platform';
 import { setAppLoggingEnabled } from '@shared/appLogFile';
+import type { LockServiceStatus } from '@shared/computer/remoteScreen';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import type { UpdateStatus } from '@shared/types/updater';
 import { registerIpcHandlers } from '../main/ipc';
@@ -295,6 +296,14 @@ function registerRemoteScreenUnavailableHandlers(): void {
     ok: false as const,
     code: 'disabled' as const,
     error: unsupported,
+  }));
+  ipcMain.handle(
+    IPC_CHANNELS.REMOTE_SCREEN_LOCK_SERVICE_STATUS,
+    () => 'unsupported' satisfies LockServiceStatus
+  );
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_LOCK_SERVICE_CHANGE, () => ({
+    ok: false as const,
+    reason: 'failed' as const,
   }));
   ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, () => ({
     ok: false as const,

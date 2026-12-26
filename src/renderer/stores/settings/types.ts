@@ -156,9 +156,9 @@ export interface SettingsState {
   computerAllowAllApps: boolean;
   /** 允许已配对的手机/远程设备查看并控制本机桌面屏幕，缺省关（仅可在本机开启） */
   remoteScreenEnabled: boolean;
-  /** Mac 锁屏时在手机上显示锁屏画面，缺省关（仅可在本机开启） */
+  /** 锁屏时在手机上显示锁屏画面，缺省关（仅可在本机开启；Windows 上等于装着锁屏组件） */
   remoteScreenLockView: boolean;
-  /** Mac 锁屏时允许在手机上逐键输入密码，缺省关（仅可在本机开启，且依赖锁屏画面） */
+  /** 锁屏时允许在手机上逐键输入密码，缺省关（仅可在本机开启，且依赖锁屏画面） */
   remoteScreenLockInput: boolean;
   /** 聊天网页链接默认在内置浏览器打开（需启用 browser 工具），Cmd/Ctrl+点击走系统浏览器 */
   openLinksInBuiltinBrowser: boolean;

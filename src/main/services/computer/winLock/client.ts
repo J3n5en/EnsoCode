@@ -1,0 +1,319 @@
+import type { Duplex } from 'node:stream';
+import type { LockServiceState, RemoteScreenLockInputCommand } from '@shared/computer/remoteScreen';
+import type { LockInputAllowance } from '../lockInputLimiter';
+import type {
+  LockPreviewHandlers,
+  LockPreviewSource,
+  LockPreviewStartOptions,
+} from '../remoteScreenLockPreview';
+import { openLockServicePipe, type PipeErrorCode, startInstalledService } from './pipe';
+import {
+  encodeHello,
+  encodeKey,
+  encodeStart,
+  encodeStop,
+  LOCK_SERVICE_PROTOCOL,
+  type LockServiceEvent,
+  LockServiceReader,
+} from './protocol';
+
+const HELLO_TIMEOUT_MS = 5_000;
+/** 服务最多等 worker 2 秒，再晚就当没送到 */
+const KEY_TIMEOUT_MS = 3_000;
+/** 画面不变时服务也每秒发一张 */
+const FRAME_GAP_MS = 10_000;
+/** 没有 EnsoCode 连着 10 秒服务就退出，所以断了要马上重连 */
+const RECONNECT_MS = 1_000;
+/** 连不上时隔多久再试；要去设置里处理的情况不必勤试 */
+const RETRY_MS = 10_000;
+const RETRY_SETTLED_MS = 60_000;
+/**
+ * 拉起服务并连上最多等这么久。服务恰好在退出时，要等它退完才能再启动；
+ * 刚启动和正退出的瞬间也核实不了身份（untrusted），这时什么都没发出去，可以放心再试
+ */
+const CONNECT_MS = 10_000;
+/** 刚重开的 EnsoCode 可能赶上服务还在收拾上一条连接 */
+const BUSY_MS = 3_000;
+const POLL_MS = 200;
+const START_AGAIN_MS = 2_000;
+
+export interface LockKeyResult {
+  sent: boolean;
+  /** 服务答了才有 */
+  allowance?: LockInputAllowance;
+}
+
+/** absent 是管道不存在，broken 是连上又断了 */
+type DialOutcome = LockServiceState | 'absent' | 'broken';
+
+const RETRY_FOR: Partial<Record<DialOutcome, number>> = {
+  absent: CONNECT_MS,
+  broken: CONNECT_MS,
+  untrusted: CONNECT_MS,
+  busy: BUSY_MS,
+};
+
+const OUTCOME_OF_ERROR: Readonly<Record<PipeErrorCode, DialOutcome>> = {
+  ENOENT: 'absent',
+  EIO: 'broken',
+  EACCES: 'refused',
+  EBUSY: 'busy',
+  EUNTRUSTED: 'untrusted',
+};
+
+/** 重装也没用的情况：别的程序暂时连着，或屏幕前的不是这个会话 */
+const PASSING: ReadonlySet<LockServiceState> = new Set(['busy', 'away']);
+const needsReinstall = (state: LockServiceState) => state !== 'ready' && !PASSING.has(state);
+
+const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+interface Preview {
+  handlers: LockPreviewHandlers;
+  options: LockPreviewStartOptions;
+  seq: number;
+  /** 这次连上之后出过画面；没出过又断了就不再接 */
+  live: boolean;
+}
+
+/** 到锁屏服务的唯一一条连接。服务靠它知道 EnsoCode 还在，所以开关打开期间一直连着 */
+export class LockServiceClient {
+  private socket: Duplex | null = null;
+  private connecting: Promise<LockServiceState> | null = null;
+  /** 加一就让还在进行的连接作废 */
+  private round = 0;
+  private wanted = false;
+  private retry: ReturnType<typeof setTimeout> | undefined;
+  private preview: Preview | null = null;
+  private watchdog: ReturnType<typeof setTimeout> | undefined;
+  private nextKeyId = 1;
+  private readonly keys = new Map<number, (result: LockKeyResult) => void>();
+
+  constructor(
+    private readonly open: () => Duplex = () => openLockServicePipe(),
+    private readonly startService: typeof startInstalledService = startInstalledService,
+    /** 测试用：最多重试多久 */
+    private readonly patience = CONNECT_MS
+  ) {}
+
+  /** 开关开着 */
+  get active(): boolean {
+    return this.wanted;
+  }
+
+  /** 跟随「锁屏时查看画面」开关 */
+  keepConnected(on: boolean): void {
+    this.wanted = on;
+    clearTimeout(this.retry);
+    if (on) {
+      void this.state();
+      return;
+    }
+    this.round += 1;
+    this.connecting = null;
+    this.socket?.destroy();
+  }
+
+  /** 需要时先把服务拉起来 */
+  state(): Promise<LockServiceState> {
+    this.connecting ??= this.connect();
+    return this.connecting;
+  }
+
+  private async connect(): Promise<LockServiceState> {
+    this.round += 1;
+    const { round } = this;
+    const began = Date.now();
+    let startedAt = 0;
+    for (;;) {
+      const { socket, outcome } = await this.dial();
+      if (round !== this.round) {
+        socket.destroy();
+        return 'missing';
+      }
+      const waited = Date.now() - began;
+      const limit = RETRY_FOR[outcome];
+      const again = limit !== undefined && waited < Math.min(limit, this.patience);
+      if (!again) {
+        const state = outcome === 'absent' || outcome === 'broken' ? 'missing' : outcome;
+        return this.settled(state, socket);
+      }
+      if (outcome === 'absent' && Date.now() - startedAt >= START_AGAIN_MS) {
+        const result = await this.startService().catch(() => 'missing' as const);
+        startedAt = Date.now();
+        if (result !== 'started') {
+          return round === this.round ? this.settled(result, socket) : 'missing';
+        }
+      }
+      await delay(POLL_MS);
+      if (round !== this.round) return 'missing';
+    }
+  }
+
+  private settled(state: LockServiceState, socket: Duplex): LockServiceState {
+    if (state === 'ready' && !socket.destroyed) {
+      this.socket = socket;
+      socket.once('close', () => this.lost(socket));
+      return state;
+    }
+    this.connecting = null;
+    this.reconnectAfter(state === 'missing' || PASSING.has(state) ? RETRY_MS : RETRY_SETTLED_MS);
+    return state === 'ready' ? 'missing' : state;
+  }
+
+  private reconnectAfter(ms: number): void {
+    clearTimeout(this.retry);
+    if (!this.wanted) return;
+    this.retry = setTimeout(() => void this.state(), ms);
+    this.retry.unref?.();
+  }
+
+  /** 连一次并打招呼；不是 ready 的都已经关掉 */
+  private dial(): Promise<{ socket: Duplex; outcome: DialOutcome }> {
+    const socket = this.open();
+    const reader = new LockServiceReader();
+    return new Promise((resolve) => {
+      let settled = false;
+      const settle = (outcome: DialOutcome) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (outcome !== 'ready') socket.destroy();
+        resolve({ socket, outcome });
+      };
+      const timer = setTimeout(() => settle('missing'), HELLO_TIMEOUT_MS);
+      socket.on('data', (chunk: Buffer) => {
+        try {
+          for (const event of reader.push(chunk)) {
+            if (event.kind === 'hello') {
+              const current = event.protocol === LOCK_SERVICE_PROTOCOL;
+              settle(current ? event.answer : 'outdated');
+            } else if (this.socket === socket) {
+              this.receive(event);
+            }
+          }
+        } catch {
+          settle('outdated');
+          socket.destroy();
+        }
+      });
+      socket.on('error', (error: NodeJS.ErrnoException) =>
+        settle(OUTCOME_OF_ERROR[error.code as PipeErrorCode] ?? 'broken')
+      );
+      socket.on('close', () => settle('broken'));
+      // 流会先核实对端，核实过了才真的写出去
+      socket.write(encodeHello());
+    });
+  }
+
+  private lost(socket: Duplex): void {
+    if (this.socket !== socket) return;
+    this.socket = null;
+    this.connecting = null;
+    for (const done of [...this.keys.values()]) done({ sent: false });
+    const { preview } = this;
+    if (this.wanted && preview?.live) void this.beginPreview(preview);
+    else this.previewLost();
+    this.reconnectAfter(RECONNECT_MS);
+  }
+
+  private receive(event: LockServiceEvent): void {
+    switch (event.kind) {
+      case 'frame': {
+        const { preview } = this;
+        if (!preview) return;
+        this.watchPreview();
+        preview.live = true;
+        preview.seq += 1;
+        preview.handlers.onFrame({
+          seq: preview.seq,
+          data: event.jpeg.toString('base64'),
+          width: event.width,
+          height: event.height,
+          ts: Date.now(),
+        });
+        return;
+      }
+      case 'unavailable':
+        this.previewLost();
+        return;
+      case 'key-result': {
+        const { id, sent, attemptsRemaining, retryAfterMs } = event;
+        this.keys.get(id)?.({
+          sent,
+          allowance: { attemptsRemaining, ...(retryAfterMs > 0 ? { retryAfterMs } : {}) },
+        });
+        return;
+      }
+    }
+  }
+
+  private watchPreview(): void {
+    clearTimeout(this.watchdog);
+    this.watchdog = setTimeout(() => {
+      this.socket?.write(encodeStop());
+      this.previewLost();
+    }, FRAME_GAP_MS);
+    this.watchdog.unref?.();
+  }
+
+  private previewLost(reinstall = false): void {
+    clearTimeout(this.watchdog);
+    const { preview } = this;
+    this.preview = null;
+    preview?.handlers.onUnavailable(reinstall);
+  }
+
+  private async beginPreview(preview: Preview): Promise<void> {
+    preview.live = false;
+    clearTimeout(this.watchdog);
+    const state = await this.state();
+    if (this.preview !== preview) return;
+    if (state !== 'ready' || !this.socket) {
+      console.log(`[remote-screen] lock screen service: ${state}`);
+      this.previewLost(needsReinstall(state));
+      return;
+    }
+    this.socket.write(encodeStart(preview.options));
+    this.watchPreview();
+  }
+
+  createPreview(): LockPreviewSource {
+    let mine: Preview | null = null;
+    return {
+      start: (options: LockPreviewStartOptions, handlers: LockPreviewHandlers) => {
+        mine = { handlers, options, seq: 0, live: false };
+        this.preview = mine;
+        void this.beginPreview(mine);
+      },
+      stop: () => {
+        // 换画面源时新的已经开始，旧的再停不能把它停掉
+        if (!mine || this.preview !== mine) return;
+        this.preview = null;
+        clearTimeout(this.watchdog);
+        this.socket?.write(encodeStop());
+      },
+    };
+  }
+
+  /** 不排队也不重发。只有画面正在显示时才送得出去 */
+  async press(
+    command: RemoteScreenLockInputCommand,
+    stillLocked: () => boolean
+  ): Promise<LockKeyResult> {
+    const { socket } = this;
+    const id = this.nextKeyId;
+    const message = encodeKey(id, command);
+    if (!socket || !this.preview || !message || !stillLocked()) return { sent: false };
+    this.nextKeyId = (id % 0xffff_ffff) + 1;
+    return new Promise((resolve) => {
+      const done = (result: LockKeyResult) => {
+        clearTimeout(timer);
+        this.keys.delete(id);
+        resolve(result);
+      };
+      const timer = setTimeout(() => done({ sent: false }), KEY_TIMEOUT_MS);
+      this.keys.set(id, done);
+      socket.write(message);
+    });
+  }
+}

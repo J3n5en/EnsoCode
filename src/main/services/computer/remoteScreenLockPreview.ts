@@ -22,8 +22,8 @@ export interface LockPreviewFrame {
 
 export interface LockPreviewHandlers {
   onFrame(frame: LockPreviewFrame): void;
-  /** 取图失败：停掉预览，手机退回锁屏提示 */
-  onUnavailable(): void;
+  /** 取图失败：停掉预览，手机退回锁屏提示。needsReinstall：锁屏组件要重装才会好 */
+  onUnavailable(needsReinstall?: boolean): void;
 }
 
 export interface LockPreviewSource {

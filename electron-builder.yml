@@ -112,6 +112,9 @@ win:
   extraResources:
     - from: build/bin/enso.cmd
       to: bin/enso.cmd
+    # 只有 Windows 带；由 scripts/build-win-lock-service.mjs 生成，after-pack 核对它确实进了包
+    - from: native/win-lock-service/dist
+      to: win-lock-service
 nsis:
   artifactName: ${productName}-Setup-${version}.exe
   include: build/installer.nsh
