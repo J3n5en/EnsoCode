@@ -1,0 +1,20 @@
+/** 手机控屏里记住的选项；每台配对的电脑各存一份 */
+export const SCREEN_PREFS = [
+  'quality',
+  'scale-mode',
+  'auto-viewport',
+  'touch-scroll',
+  'trackpad',
+  'display',
+  'toolbars',
+  'toolbar-handle',
+  'keyboard',
+  'pinned-apps',
+] as const;
+export type ScreenPref = (typeof SCREEN_PREFS)[number];
+
+/** pairId 为 null：不在手机壳里，或分电脑存之前留下的旧值 */
+export function screenPrefKey(name: ScreenPref, pairId: string | null): string {
+  const key = `enso-remote-screen-${name}`;
+  return pairId ? `${key}:${pairId}` : key;
+}

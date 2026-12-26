@@ -95,6 +95,7 @@ import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { createInputRejectionNotice } from './screenInputNotice';
 import { readScreenPeerStats, type ScreenVideoRoute } from './screenPeerStats';
+import { readScreenPref, writeScreenPref } from './screenPrefs';
 import { NO_INSETS, type ScreenInsets, useScreenSafeArea } from './screenSafeArea';
 import { screenSourceLabel } from './screenSourceLabel';
 import {
@@ -106,6 +107,7 @@ import {
   type JpegPipBridge,
 } from './screenSystemPip';
 import { useStickyModifiers } from './stickyModifiers';
+import { usePanelDismiss } from './usePanelDismiss';
 
 export interface ScreenLiveViewProps {
   minimized: boolean;
@@ -142,12 +144,6 @@ const WEBRTC_KEEPALIVE_MS = 30_000;
 const FREEZE_TICK_MS = 1_000;
 const FREEZE_UNOBSERVED_MS = 3_000;
 const ADAPTIVE_RESIZE_DEBOUNCE_MS = 260;
-const QUALITY_STORAGE_KEY = 'enso-remote-screen-quality';
-const SCALE_MODE_STORAGE_KEY = 'enso-remote-screen-scale-mode';
-const AUTO_VIEWPORT_STORAGE_KEY = 'enso-remote-screen-auto-viewport';
-const TOUCH_SCROLL_STORAGE_KEY = 'enso-remote-screen-touch-scroll';
-const TOOLBARS_STORAGE_KEY = 'enso-remote-screen-toolbars';
-const KEYBOARD_MODE_STORAGE_KEY = 'enso-remote-screen-keyboard';
 /** 横屏手机和平板的宽度，够一屏排下整块电脑键盘 */
 const WIDE_KEYBOARD_MIN_PX = 600;
 /** 连点两下收放按钮，第二下会落在换出来的按钮或画面上；这段时间不接受触摸 */
@@ -168,62 +164,45 @@ const RESOLUTION_CHOICES: ReadonlyArray<{ label: string; maxWidth: number; maxHe
 const FPS_CHOICES = [8, 15, 24, 30, 60] as const;
 const JPEG_QUALITY_CHOICES = [68, 82, 92] as const;
 
-function loadStoredQuality(): RemoteScreenQualityOptions {
-  const fallback: RemoteScreenQualityOptions = {
-    maxWidth: REMOTE_SCREEN_DEFAULTS.maxWidth,
-    maxHeight: REMOTE_SCREEN_DEFAULTS.maxHeight,
-    fps: REMOTE_SCREEN_DEFAULTS.fps,
-    quality: REMOTE_SCREEN_DEFAULTS.quality,
-  };
+const DEFAULT_QUALITY: RemoteScreenQualityOptions = {
+  maxWidth: REMOTE_SCREEN_DEFAULTS.maxWidth,
+  maxHeight: REMOTE_SCREEN_DEFAULTS.maxHeight,
+  fps: REMOTE_SCREEN_DEFAULTS.fps,
+  quality: REMOTE_SCREEN_DEFAULTS.quality,
+};
+
+function readSavedQuality(): Record<string, unknown> {
   try {
-    const raw = localStorage.getItem(QUALITY_STORAGE_KEY);
-    if (!raw) return fallback;
-    return parseRemoteScreenQualityOptions(JSON.parse(raw), fallback) ?? fallback;
-  } catch {
-    return fallback;
-  }
+    const saved: unknown = JSON.parse(readScreenPref('quality') ?? 'null');
+    if (typeof saved === 'object' && saved !== null && !Array.isArray(saved)) return { ...saved };
+  } catch {}
+  return {};
 }
 
-function saveStoredQuality(opts: RemoteScreenQualityOptions): void {
-  try {
-    localStorage.setItem(QUALITY_STORAGE_KEY, JSON.stringify(opts));
-  } catch {}
+/** 逐项读：某一项坏了或超出范围，只有那一项回落 */
+function loadStoredQuality(): RemoteScreenQualityOptions {
+  const saved = readSavedQuality();
+  let quality = DEFAULT_QUALITY;
+  for (const key of ['maxWidth', 'maxHeight', 'fps', 'quality'] as const) {
+    quality = parseRemoteScreenQualityOptions({ [key]: saved[key] }, quality) ?? quality;
+  }
+  return quality;
+}
+
+/** 只改用户这次选的项，回落中的其它项保留原来存的值 */
+function saveStoredQuality(patch: Partial<RemoteScreenQualityOptions>): void {
+  writeScreenPref('quality', JSON.stringify({ ...readSavedQuality(), ...patch }));
 }
 
 function loadStoredScaleMode(): RemoteScreenScaleMode {
-  try {
-    const raw = localStorage.getItem(SCALE_MODE_STORAGE_KEY);
-    if (raw === 'fit' || raw === 'fill' || raw === 'original') return raw;
-  } catch {}
-  return 'fit';
-}
-
-function saveStoredScaleMode(mode: RemoteScreenScaleMode): void {
-  try {
-    localStorage.setItem(SCALE_MODE_STORAGE_KEY, mode);
-  } catch {}
-}
-
-function loadStoredAutoViewport(): boolean {
-  try {
-    const raw = localStorage.getItem(AUTO_VIEWPORT_STORAGE_KEY);
-    if (raw === 'false') return false;
-  } catch {}
-  return true;
-}
-
-function saveStoredAutoViewport(enabled: boolean): void {
-  try {
-    localStorage.setItem(AUTO_VIEWPORT_STORAGE_KEY, enabled ? 'true' : 'false');
-  } catch {}
+  const raw = readScreenPref('scale-mode');
+  return raw === 'fill' || raw === 'original' ? raw : 'fit';
 }
 
 function loadStoredTouchScrollMode(): boolean {
-  try {
-    const raw = localStorage.getItem(TOUCH_SCROLL_STORAGE_KEY);
-    if (raw === 'true') return true;
-    if (raw === 'false') return false;
-  } catch {}
+  const raw = readScreenPref('touch-scroll');
+  if (raw === 'true') return true;
+  if (raw === 'false') return false;
   try {
     return (
       typeof window !== 'undefined' && window.matchMedia?.('(pointer: coarse)')?.matches === true
@@ -231,40 +210,6 @@ function loadStoredTouchScrollMode(): boolean {
   } catch {
     return false;
   }
-}
-
-function saveStoredTouchScrollMode(enabled: boolean): void {
-  try {
-    localStorage.setItem(TOUCH_SCROLL_STORAGE_KEY, enabled ? 'true' : 'false');
-  } catch {}
-}
-
-function loadStoredToolbarsCollapsed(): boolean {
-  try {
-    return localStorage.getItem(TOOLBARS_STORAGE_KEY) === 'collapsed';
-  } catch {
-    return false;
-  }
-}
-
-function saveStoredToolbarsCollapsed(collapsed: boolean): void {
-  try {
-    localStorage.setItem(TOOLBARS_STORAGE_KEY, collapsed ? 'collapsed' : 'expanded');
-  } catch {}
-}
-
-function loadStoredKeyboardMode(): ScreenKeyboardMode {
-  try {
-    return localStorage.getItem(KEYBOARD_MODE_STORAGE_KEY) === 'computer' ? 'computer' : 'ime';
-  } catch {
-    return 'ime';
-  }
-}
-
-function saveStoredKeyboardMode(mode: ScreenKeyboardMode): void {
-  try {
-    localStorage.setItem(KEYBOARD_MODE_STORAGE_KEY, mode);
-  } catch {}
 }
 
 /** 横屏高度紧张，压低键高给画面留地方 */
@@ -309,7 +254,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [latestSeq, setLatestSeq] = useState<number>(0);
 
   // Interactive control states
-  const [trackpadMode, setTrackpadMode] = useState(false);
+  const [trackpadMode, setTrackpadMode] = useState(() => readScreenPref('trackpad') === 'true');
   const [touchScrollMode, setTouchScrollMode] = useState<boolean>(loadStoredTouchScrollMode);
   const touchScrollModeRef = useRef<boolean>(touchScrollMode);
   touchScrollModeRef.current = touchScrollMode;
@@ -319,14 +264,18 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [cursor, setCursor] = useState<{ fx: number; fy: number }>({ fx: 0.5, fy: 0.5 });
   const cursorRef = useRef<{ fx: number; fy: number }>({ fx: 0.5, fy: 0.5 });
   const [keyboardOpen, setKeyboardOpen] = useState(false);
-  const [keyboardMode, setKeyboardMode] = useState<ScreenKeyboardMode>(loadStoredKeyboardMode);
+  const [keyboardMode, setKeyboardMode] = useState<ScreenKeyboardMode>(() =>
+    readScreenPref('keyboard') === 'computer' ? 'computer' : 'ime'
+  );
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [qualityOpen, setQualityOpen] = useState(false);
   const [scaleMenuOpen, setScaleMenuOpen] = useState(false);
   const [qualityOpts, setQualityOpts] = useState<RemoteScreenQualityOptions>(loadStoredQuality);
   const qualityOptsRef = useRef<RemoteScreenQualityOptions>(qualityOpts);
   qualityOptsRef.current = qualityOpts;
-  const [autoViewport, setAutoViewport] = useState<boolean>(loadStoredAutoViewport);
+  const [autoViewport, setAutoViewport] = useState<boolean>(
+    () => readScreenPref('auto-viewport') !== 'false'
+  );
   const autoViewportRef = useRef<boolean>(autoViewport);
   autoViewportRef.current = autoViewport;
   const [transform, setTransform] = useState<StageTransform>(() => ({
@@ -355,7 +304,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     height: 0,
   });
 
-  const [toolbarsCollapsed, setToolbarsCollapsed] = useState(loadStoredToolbarsCollapsed);
+  const [toolbarsCollapsed, setToolbarsCollapsed] = useState(
+    () => readScreenPref('toolbars') === 'collapsed'
+  );
   const [toolbarsMoving, setToolbarsMoving] = useState(false);
   const [barHeights, setBarHeights] = useState({ top: 0, bottom: 0 });
   const [toastClearance, setToastClearance] = useState(0);
@@ -479,26 +430,42 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       document.activeElement.blur();
     }
     setKeyboardMode(next);
-    saveStoredKeyboardMode(next);
+    writeScreenPref('keyboard', next);
   }, []);
 
-  const setToolbars = useCallback((collapsed: boolean) => {
-    setToolbarsCollapsed(collapsed);
-    saveStoredToolbarsCollapsed(collapsed);
-    setToolbarsMoving(true);
-    toolbarsToggledAtRef.current = performance.now();
-    // 软键盘已经用系统按钮收掉时，剩下的键盘条也一起收走
-    if (
-      collapsed &&
-      keyboardModeRef.current === 'ime' &&
-      document.activeElement?.getAttribute('data-enso') !== 'screen-live-input'
-    ) {
-      setKeyboardOpen(false);
-    }
+  const chooseTrackpadMode = (next: boolean) => {
+    setTrackpadMode(next);
+    writeScreenPref('trackpad', String(next));
+  };
+
+  const closePanels = useCallback(() => {
     setSwitcherOpen(false);
     setQualityOpen(false);
     setScaleMenuOpen(false);
   }, []);
+  const panelDismiss = usePanelDismiss(
+    !minimized && (switcherOpen || qualityOpen || scaleMenuOpen),
+    closePanels
+  );
+
+  const setToolbars = useCallback(
+    (collapsed: boolean) => {
+      setToolbarsCollapsed(collapsed);
+      writeScreenPref('toolbars', collapsed ? 'collapsed' : 'expanded');
+      setToolbarsMoving(true);
+      toolbarsToggledAtRef.current = performance.now();
+      // 软键盘已经用系统按钮收掉时，剩下的键盘条也一起收走
+      if (
+        collapsed &&
+        keyboardModeRef.current === 'ime' &&
+        document.activeElement?.getAttribute('data-enso') !== 'screen-live-input'
+      ) {
+        setKeyboardOpen(false);
+      }
+      closePanels();
+    },
+    [closePanels]
+  );
 
   useEffect(() => {
     if (!toolbarsMoving) return;
@@ -867,8 +834,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (goneSourceId && prevDisplayIdRef.current === goneSourceId) {
         prevDisplayIdRef.current = null;
       }
-      const wantedSourceId = requestedSourceId ?? activeSourceIdRef.current ?? 'primary';
-      const sourceId = wantedSourceId === goneSourceId ? 'primary' : wantedSourceId;
+      const wantedSourceIds = [
+        requestedSourceId,
+        activeSourceIdRef.current,
+        readScreenPref('display'),
+      ].filter((id) => id && id !== goneSourceId);
 
       if (sessionIdRef.current) {
         const prev = sessionIdRef.current;
@@ -898,25 +868,41 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       }
 
       try {
+        // 适配窗口时临时换成了 fit；重连后窗口已还原，回到用户选的缩放方式
+        const scaleMode = loadStoredScaleMode();
+        if (transformRef.current.scaleMode !== scaleMode) {
+          transformRef.current = { scaleMode, zoom: 1, panX: 0, panY: 0 };
+          setTransform(transformRef.current);
+        }
         const q = qualityOptsRef.current;
-        const source =
-          [...list.displays, ...list.windows].find((item) => item.id === sourceId) ??
-          list.displays.find((item) => item.primary) ??
-          list.displays[0];
-        const initialBudget = planStreamSize(
-          q,
-          source ?? { width: q.maxWidth, height: q.maxHeight },
-          transformRef.current
-        );
+        const auto = autoViewportRef.current;
+        const available = [...list.displays, ...list.windows];
+        const wanted = wantedSourceIds
+          .map((id) => available.find((item) => item.id === id))
+          .find((item) => item !== undefined);
+        const primary = list.displays.find((item) => item.primary) ?? list.displays[0];
+        let source = wanted ?? primary;
+        const sizeOf = (item: RemoteScreenSource | undefined) =>
+          item ?? { width: q.maxWidth, height: q.maxHeight };
+        let initialBudget = planStreamSize(q, sizeOf(source), transformRef.current);
+        const open = (sourceId: string) =>
+          api.start({
+            sourceId,
+            maxWidth: initialBudget.maxWidth,
+            maxHeight: initialBudget.maxHeight,
+            fps: q.fps,
+            quality: q.quality,
+            preferWebRtc: true,
+          });
 
-        const res = await api.start({
-          sourceId,
-          maxWidth: initialBudget.maxWidth,
-          maxHeight: initialBudget.maxHeight,
-          fps: q.fps,
-          quality: q.quality,
-          preferWebRtc: true,
-        });
+        let res = await open(wanted?.id ?? 'primary');
+        // 还在列表里却打不开：别每次进来都卡在它上面
+        const unusable = !res.ok && (res.code === 'source-not-found' || res.code === 'error');
+        if (wanted && unusable && mountedRef.current) {
+          source = primary;
+          initialBudget = planStreamSize(q, sizeOf(source), transformRef.current);
+          res = await open('primary');
+        }
         if (!mountedRef.current) {
           if (res.ok) void api.stop(res.sessionId).catch(() => undefined);
           return;
@@ -942,6 +928,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setFrameSize({ width: res.width, height: res.height });
         setMode('jpeg');
         setPhase('live');
+
+        // 开流期间改的画质当时没有会话可发，现在补上
+        const latest = qualityOptsRef.current;
+        if (latest !== q || autoViewportRef.current !== auto) {
+          const budget = planStreamSize(latest, sizeOf(source), transformRef.current);
+          lastNegotiatedSizeRef.current = budget;
+          void api.updateOptions?.(res.sessionId, { ...latest, ...budget }).catch(() => undefined);
+        }
 
         requestWebRtcUpgrade(res.sessionId);
       } catch (err) {
@@ -1014,7 +1008,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         teardownPeerRef.current(true, 'freeze-rebuild');
         requestWebRtcUpgradeRef.current(sid);
       } else if (tick.action === 'reconnect') {
-        void connectRef.current(activeSourceIdRef.current ?? 'primary');
+        void connectRef.current();
       }
     };
     const timer = setInterval(() => void check(), FREEZE_TICK_MS);
@@ -1146,7 +1140,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       }
     });
 
-    void connectRef.current('primary');
+    void connectRef.current();
 
     return () => {
       mountedRef.current = false;
@@ -1348,13 +1342,21 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (source.kind === 'window' && activeSourceIdRef.current?.startsWith('display:')) {
         prevDisplayIdRef.current = activeSourceIdRef.current;
       }
+      // 窗口和虚拟屏只在这次有意义，记住的只有真实显示器
+      const remember = () => {
+        if (source.kind === 'display' && source.id !== virtualDisplaySourceIdRef.current) {
+          writeScreenPref('display', source.id);
+        }
+      };
       const sid = sessionIdRef.current;
       if (!sid || !api) {
+        remember();
         await connect(source.id);
         return;
       }
       const res = await api.switchSource(sid, source.id);
       if (res.ok) {
+        remember();
         setActiveSourceId(res.sourceId);
         setFrameSize({ width: res.width, height: res.height });
         setTransform((prev) => ({ ...prev, zoom: 1, panX: 0, panY: 0 }));
@@ -1510,7 +1512,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       };
       qualityOptsRef.current = next;
       setQualityOpts(next);
-      saveStoredQuality(next);
+      saveStoredQuality(patch);
       const budget = planStreamSize(next, contentDimsRef.current, transformRef.current);
       lastNegotiatedSizeRef.current = budget;
       const sid = sessionIdRef.current;
@@ -1524,7 +1526,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   );
 
   const handleScaleModeChange = useCallback((scaleMode: RemoteScreenScaleMode) => {
-    saveStoredScaleMode(scaleMode);
+    writeScreenPref('scale-mode', scaleMode);
     setTransform({ scaleMode, zoom: 1, panX: 0, panY: 0 });
   }, []);
 
@@ -1536,7 +1538,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     (enabled: boolean) => {
       autoViewportRef.current = enabled;
       setAutoViewport(enabled);
-      saveStoredAutoViewport(enabled);
+      writeScreenPref('auto-viewport', String(enabled));
       if (!enabled) {
         // Turning off adaptive cap restores user's full quality ceiling immediately
         const sid = sessionIdRef.current;
@@ -1671,7 +1673,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const handleManualRefresh = useCallback(() => {
     const sid = sessionIdRef.current;
     if (!sid || !api) {
-      void connect(activeSourceIdRef.current ?? 'primary');
+      void connect();
       return;
     }
     freezeWatchRef.current.resume(Date.now());
@@ -2419,6 +2421,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
 
   return (
     <div
+      {...panelDismiss}
       data-enso="remote-screen-live"
       data-mode={mode}
       data-scale-mode={transform.scaleMode}
@@ -2574,10 +2577,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                 type="button"
                 data-enso="screen-touch-scroll-toggle"
                 onClick={() => {
-                  setTrackpadMode(false);
+                  chooseTrackpadMode(false);
                   setTouchScrollMode((prev) => {
                     const next = !prev;
-                    saveStoredTouchScrollMode(next);
+                    writeScreenPref('touch-scroll', String(next));
                     return next;
                   });
                 }}
@@ -2595,7 +2598,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               <button
                 type="button"
                 data-enso="screen-trackpad-toggle"
-                onClick={() => setTrackpadMode((v) => !v)}
+                onClick={() => chooseTrackpadMode(!trackpadMode)}
                 className={cn(
                   'flex h-8 items-center gap-1 rounded-md px-2 text-xs transition-colors',
                   trackpadMode
@@ -2871,7 +2874,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   </p>
                   <button
                     type="button"
-                    onClick={() => void connect('primary')}
+                    onClick={() => void connect()}
                     className="mt-1 rounded-md bg-white/15 px-3 py-1.5 text-xs font-medium hover:bg-white/25"
                   >
                     {t('Retry')}
@@ -2889,7 +2892,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   </p>
                   <button
                     type="button"
-                    onClick={() => void connect('primary')}
+                    onClick={() => void connect()}
                     className="mt-1 rounded-md bg-white/15 px-3 py-1.5 text-xs font-medium hover:bg-white/25"
                   >
                     {t('Retry')}
@@ -2904,7 +2907,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
                   </p>
                   <button
                     type="button"
-                    onClick={() => void connect('primary')}
+                    onClick={() => void connect()}
                     className="mt-1 rounded-md bg-sky-500 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-600"
                   >
                     {t('Reconnect')}

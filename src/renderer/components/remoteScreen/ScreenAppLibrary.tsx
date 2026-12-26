@@ -4,6 +4,7 @@ import type {
   RemoteScreenSource,
   RemoteScreenWindow,
 } from '@shared/computer/remoteScreen';
+import { screenPrefKey } from '@shared/computer/screenPrefKeys';
 import {
   AppWindow,
   LayoutGrid,
@@ -18,9 +19,10 @@ import {
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { readScreenPref, writeScreenPref } from './screenPrefs';
 import { screenSourceLabel } from './screenSourceLabel';
 
-export const PINNED_APPS_STORAGE_KEY = 'enso-remote-screen-pinned-apps';
+export const PINNED_APPS_STORAGE_KEY = screenPrefKey('pinned-apps', null);
 
 const CLOSE_CONFIRM_TIMEOUT_MS = 3000;
 
@@ -70,7 +72,7 @@ interface RankedAppItem {
 
 function readPinnedApps(): string[] {
   try {
-    const raw = globalThis.localStorage?.getItem(PINNED_APPS_STORAGE_KEY);
+    const raw = readScreenPref('pinned-apps');
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -90,11 +92,7 @@ function readPinnedApps(): string[] {
 }
 
 function writePinnedApps(apps: readonly string[]): void {
-  try {
-    globalThis.localStorage?.setItem(PINNED_APPS_STORAGE_KEY, JSON.stringify(apps));
-  } catch {
-    // Ignore storage quota or private-mode restrictions.
-  }
+  writeScreenPref('pinned-apps', JSON.stringify(apps));
 }
 
 export function ScreenAppLibrary({
