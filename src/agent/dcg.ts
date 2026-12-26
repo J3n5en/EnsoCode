@@ -11,7 +11,12 @@ import {
   type DcgSeverity,
   TEMP_ROOT_RULE_ID,
 } from '@shared/types/dcg';
-import { findUnquotedHeredoc, stripShellComments } from './shell/syntax';
+import {
+  continuesNextLine,
+  findUnquotedHeredocs,
+  heredocSubstitutions,
+  stripShellComments,
+} from './shell/syntax';
 
 export { TEMP_ROOT_RULE_ID };
 export type CommandGuardHit = DcgGuardHit;
@@ -298,25 +303,63 @@ function buildTempRootMatcher(tmpDir?: string | null): TempRootMatcher {
   return { rootRef, tempPath, tempPathInWord, rootPrefix };
 }
 
-/** 剥离非 shell 解释器的 heredoc 数据正文（如 python3 / cat），保留命令头；shell heredoc 原样保留 */
-function stripNonShellHeredocs(command: string): string {
+/** heredoc 正文里抽出的替换在命令文本中的占位：私用区字符加 scripts 下标，不会出现在正常命令里 */
+const SUBSTITUTION_MARK = '\uE000';
+const SUBSTITUTION_REF = new RegExp(`${SUBSTITUTION_MARK}(\\d+)`, 'g');
+
+/**
+ * 剥离非 shell 解释器的 heredoc 数据正文（如 python3 / cat），保留命令头；shell heredoc 原样保留。
+ * 未加引号的正文里会执行的替换收进 scripts，原处留占位；嵌套到上限时正文原样保留。
+ */
+function stripNonShellHeredocs(command: string, scripts: string[], depth: number): string {
   const lines = command.split(/\r?\n/);
   const out: string[] = [];
+  const collect = (body: string) => {
+    for (const script of heredocSubstitutions(body))
+      out.push(`${SUBSTITUTION_MARK}${scripts.push(script) - 1}`);
+  };
+  // shell 会把没有结束行的 heredoc 之后的全部内容当正文展开；只需收一次
+  let restCollected = false;
+  const collectRest = (from: number) => {
+    if (!restCollected) collect(lines.slice(from).join('\n'));
+    restCollected = true;
+  };
+  const unclosed = new Set<string>();
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
     out.push(line);
-    const heredoc = findUnquotedHeredoc(line);
-    if (!heredoc || SHELL_INTERPRETER.test(line)) continue;
-    let end = -1;
-    for (let j = i + 1; j < lines.length; j++) {
-      const candidate = heredoc.stripTabs ? lines[j].replace(/^\t+/, '') : lines[j];
-      if (candidate.trimEnd() === heredoc.delim) {
-        end = j;
+    if (SHELL_INTERPRETER.test(line)) continue;
+    for (const heredoc of findUnquotedHeredocs(line)) {
+      const key = `${heredoc.stripTabs}:${heredoc.delim}`;
+      let end = -1;
+      let joined = false;
+      for (let j = i + 1; j < lines.length && !unclosed.has(key); j++) {
+        const candidate = heredoc.stripTabs ? lines[j].replace(/^\t+/, '') : lines[j];
+        if (candidate.trimEnd() !== heredoc.delim) continue;
+        joined = heredoc.expands && continuesNextLine(lines[j - 1]);
+        // 被续行接走的定界符不是结束行；后面没有真正的结束行时才退回用第一个
+        if (end === -1 || !joined) end = j;
+        if (!joined) break;
+      }
+      const expands = heredoc.expands && depth < MAX_NESTED_SCRIPT_DEPTH;
+      // 未闭合 heredoc 保守不吞，防止畸形输入掩盖后续命令
+      if (end === -1) {
+        if (expands) collectRest(i + 1);
+        unclosed.add(key);
         break;
       }
+      if (joined) {
+        if (expands) collectRest(i + 1);
+        i = end;
+        break;
+      }
+      if (heredoc.expands) {
+        const body = lines.slice(i + 1, end).join('\n');
+        if (expands) collect(body);
+        else out.push(body);
+      }
+      i = end;
     }
-    // 未闭合 heredoc 保守不吞，防止畸形输入掩盖后续命令
-    if (end !== -1) i = end;
   }
   return out.join('\n');
 }
@@ -602,9 +645,10 @@ function scanTempRootDeletes(
   command: string,
   matcher: TempRootMatcher,
   startTempDepth: number | null,
-  depth: number
+  depth: number,
+  scripts: string[]
 ): boolean {
-  const cleaned = stripShellComments(stripNonShellHeredocs(command));
+  const cleaned = stripShellComments(stripNonShellHeredocs(command, scripts, depth));
   const statements = splitShellStatements(cleaned);
   let tempDepth = startTempDepth;
   for (const stmt of statements) {
@@ -612,10 +656,14 @@ function scanTempRootDeletes(
     if (nested) {
       // 远端路径属于远端机器：按 POSIX 共享 Temp 根判，不套本机 Temp 路径与本机 cwd
       const hit = nested.remote
-        ? scanTempRootDeletes(nested.script, REMOTE_TEMP_ROOT_MATCHER, null, depth + 1)
-        : scanTempRootDeletes(nested.script, matcher, tempDepth, depth + 1);
+        ? scanTempRootDeletes(nested.script, REMOTE_TEMP_ROOT_MATCHER, null, depth + 1, scripts)
+        : scanTempRootDeletes(nested.script, matcher, tempDepth, depth + 1, scripts);
       if (hit) return true;
       continue;
+    }
+    for (const [, index] of stmt.matchAll(SUBSTITUTION_REF)) {
+      if (scanSubstitution(scripts[Number(index)] ?? '', matcher, tempDepth, depth + 1, scripts))
+        return true;
     }
     if (DELETE_VERB.test(stmt)) {
       if (matcher.rootRef.test(stmt)) return true;
@@ -630,9 +678,26 @@ function scanTempRootDeletes(
   return false;
 }
 
+/** heredoc 正文里的替换在子 shell 里执行：按独立脚本判，再逐层判脚本里嵌套的替换 */
+function scanSubstitution(
+  script: string,
+  matcher: TempRootMatcher,
+  tempDepth: number | null,
+  depth: number,
+  scripts: string[]
+): boolean {
+  if (scanTempRootDeletes(script, matcher, tempDepth, depth, scripts)) return true;
+  if (depth >= MAX_NESTED_SCRIPT_DEPTH) return false;
+  const cleaned = stripShellComments(stripNonShellHeredocs(script, scripts, depth));
+  return heredocSubstitutions(cleaned).some((nested) =>
+    scanSubstitution(nested, matcher, tempDepth, depth + 1, scripts)
+  );
+}
+
 /** 命令里有删除动作且作用于系统 Temp 根：按语句判定，不跨无关命令误拼，也不吞掉 cd /tmp && rm -rf * */
 export function deletesTempRoot(command: string, opts?: { tmpDir?: string }): boolean {
-  return scanTempRootDeletes(command, buildTempRootMatcher(opts?.tmpDir), null, 0);
+  const text = command.replaceAll(SUBSTITUTION_MARK, '');
+  return scanTempRootDeletes(text, buildTempRootMatcher(opts?.tmpDir), null, 0, []);
 }
 
 const TEMP_SUBPATH_GENERAL_RULES: ReadonlySet<string> = new Set([
@@ -761,7 +826,7 @@ export function stripSafeTempSubpathDeletes(
 ): { remaining: string } | null {
   const dialect = dcgDialect(tool);
   if (!dialect || deletesTempRoot(command, opts)) return null;
-  if (command.split(/\r?\n/).some((line) => findUnquotedHeredoc(line) !== null)) return null;
+  if (command.split(/\r?\n/).some((line) => findUnquotedHeredocs(line).length > 0)) return null;
   if (TEMP_ENV_MUTATION.test(command) || SYMLINK_CREATION.test(command)) return null;
   const statements = splitShellStatements(command);
   const remaining: string[] = [];
