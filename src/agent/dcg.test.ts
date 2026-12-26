@@ -786,6 +786,200 @@ describe('deletesTempRoot', () => {
     });
   });
   /* biome-ignore-end lint/suspicious/noTemplateCurlyInString: shell 参数展开写法 */
+
+  /* biome-ignore-start lint/suspicious/noTemplateCurlyInString: shell 参数展开写法 */
+  describe('复合语句里的 cd', () => {
+    const expectAll = (commands: string[], hit: boolean) => {
+      for (const command of commands) expect(deletesTempRoot(command), command).toBe(hit);
+    };
+
+    it('if / elif / else 的条件与分支', () => {
+      expectAll(
+        [
+          'if true; then cd /tmp; rm -rf *; fi',
+          'if true\nthen cd /tmp\nrm -rf *\nfi',
+          'if false; then :; else cd /tmp; rm -rf *; fi',
+          'if false; then :; elif true; then cd /tmp; rm -rf *; fi',
+          'if cd /tmp; then rm -rf *; fi',
+          'if false; then :; elif cd /tmp; then rm -rf *; fi',
+          'if ! cd /tmp; then exit 1; fi; rm -rf *',
+          'if true; then if true; then cd /tmp; fi fi; rm -rf *',
+          'if x; then cd /tmp; else cd /srv; fi; rm -rf *',
+          // 分支不一定执行，可能仍留在 Temp 根
+          'cd /tmp; if x; then cd /srv; fi; rm -rf *',
+          'cd /tmp; if x; then cd /srv; elif y; then cd /opt; fi; rm -rf *',
+          'cd /tmp; if x; then cd /srv; else rm -rf *; fi',
+          'cd /tmp; if x; then bash -c "rm -rf *"; fi',
+        ],
+        true
+      );
+      expectAll(
+        [
+          'if true; then cd /tmp/my-app; rm -rf dist; fi',
+          'if cd /tmp/my-app; then rm -rf *; fi',
+          'cd /tmp; if x; then cd /srv; rm -rf *; fi',
+          'cd /tmp; if x; then cd /srv; else cd /opt; fi; rm -rf *',
+          'if x; then cd /tmp; else rm -rf *; fi',
+          'if x; then cd /tmp; ls; cd /srv/app; fi; rm -rf *',
+        ],
+        false
+      );
+    });
+
+    it('循环体可能不执行，也可能执行多次', () => {
+      expectAll(
+        [
+          'for i in 1; do cd /tmp; rm -rf *; done',
+          'for i in 1; do cd /tmp; done; rm -rf *',
+          'for ((i=0; i<3; i++)); do cd /tmp; rm -rf *; done',
+          'while cd /tmp; do rm -rf *; break; done',
+          'while true; do cd /tmp; rm -rf *; done',
+          'until cd /tmp; do sleep 1; done; rm -rf *',
+          'ls | while read -r f; do cd /tmp; rm -rf *; done',
+          'for i in 1 2; do rm -rf *; cd /tmp; done',
+          'cd /tmp; for d in a; do cd /srv; done; rm -rf *',
+        ],
+        true
+      );
+      expectAll(
+        [
+          'for d in a b; do cd /srv/$d; rm -rf *; done',
+          'cd /tmp; for d in a b; do cd /srv/$d; rm -rf *; cd /opt; done',
+          'for i in 1; do cd /tmp/my-app; rm -rf *; done',
+          'while read -r d; do (cd "$d" && rm -rf *); done < dirs.txt',
+        ],
+        false
+      );
+    });
+
+    it('( ) 里的 cd 不影响外面，{ } 里的会', () => {
+      expectAll(
+        [
+          '(cd /tmp; rm -rf *)',
+          'cd /tmp; (cd /srv; ls); rm -rf *',
+          'cd /tmp; (rm -rf *)',
+          'cat <(cd /tmp; rm -rf *)',
+          '{ cd /tmp; rm -rf *; }',
+          '{ cd /tmp; }; rm -rf *',
+          '{ { cd /tmp; } }; rm -rf *',
+          '(cd /srv; { cd /tmp; }; rm -rf *)',
+          // 管道与 && / || 后面的命令组不一定在当前 shell 里执行
+          'cd /tmp; ls | { cd /srv; cat; }; rm -rf *',
+          'cd /tmp; { cd /srv; ls; } | cat; rm -rf *',
+          'cd /tmp; [ -d /srv ] && { cd /srv; ls; }; rm -rf *',
+          'cd /tmp || { echo failed; exit 1; }; rm -rf *',
+        ],
+        true
+      );
+      expectAll(
+        [
+          '(cd /tmp); rm -rf *',
+          '(cd /tmp; ls); rm -rf *',
+          '(cd /tmp && { ls; }) && rm -rf *',
+          'if (cd /tmp); then rm -rf *; fi',
+          'cd /tmp; { cd /srv; }; rm -rf *',
+          'cd /tmp; (cd /srv; rm -rf *)',
+          'files=(cd /tmp); rm -rf *',
+        ],
+        false
+      );
+    });
+
+    it('! 与 time 前缀', () => {
+      expectAll(
+        [
+          '! cd /tmp; rm -rf *',
+          'time cd /tmp; rm -rf *',
+          'time -p cd /tmp; rm -rf *',
+          'time { cd /tmp; rm -rf *; }',
+        ],
+        true
+      );
+      expectAll(['cd /tmp; ! cd /srv; rm -rf *', 'time cd /tmp/my-app; rm -rf *'], false);
+    });
+
+    it('case 分支', () => {
+      expectAll(
+        [
+          'case x in x) cd /tmp; rm -rf *;; esac',
+          'case x in (x) cd /tmp; rm -rf *;; esac',
+          'case $1 in\n  a|b)\n    cd /srv\n    ;;\n  *)\n    cd /tmp\n    rm -rf *\n    ;;\nesac',
+          'case x in x) cd /tmp;; esac; rm -rf *',
+          'case x in @(x|y)) cd /tmp;; esac; rm -rf *',
+          'case x in x) cd /tmp;& y) rm -rf *;; esac',
+          'cd /tmp; case x in y) cd /srv;; esac; rm -rf *',
+        ],
+        true
+      );
+      expectAll(
+        [
+          'case x in x) cd /tmp;; y) rm -rf *;; esac',
+          'case x in cd) ls /tmp;; esac; rm -rf *',
+          'cd /tmp; case x in x) cd /srv; rm -rf *;; esac',
+          '(case x in x) cd /tmp;; esac); rm -rf *',
+        ],
+        false
+      );
+    });
+
+    it('函数体按调用时的目录执行', () => {
+      expectAll(
+        [
+          'f() { cd /tmp; rm -rf *; }; f',
+          'function f { cd /tmp; rm -rf *; }; f',
+          'f() ( cd /tmp; rm -rf * ); f',
+          'f()\n{\n  cd /tmp\n}\nf\nrm -rf *',
+          'f() { cd /tmp; }; cd /srv; f; rm -rf *',
+          'clean() { rm -rf *; }; cd /tmp; clean',
+          'f() { if x; then cd /tmp; fi; }; if f; then rm -rf *; fi',
+        ],
+        true
+      );
+      expectAll(
+        [
+          'f() { cd /tmp; }; rm -rf *',
+          'f() ( cd /tmp ); f; rm -rf *',
+          'f() { cd /srv; }; cd /tmp; f; rm -rf *',
+          'f() { cd /tmp/my-app; }; f; rm -rf *',
+          'f() { f; }; f; rm -rf *',
+        ],
+        false
+      );
+    });
+
+    it('then、do 等词当参数或文字时不是关键字', () => {
+      expectAll(
+        [
+          'echo then cd /tmp; rm -rf *',
+          'echo do cd /tmp; rm -rf *',
+          'echo "if true; then cd /tmp"; rm -rf *',
+          "echo 'then'\necho else cd /tmp\nrm -rf *",
+          'printf "%s" { cd /tmp }; rm -rf *',
+          'git log --grep case in x cd /tmp; rm -rf *',
+        ],
+        false
+      );
+      expectAll(['cd /tmp; echo fi done esac; rm -rf *', 'cd /tmp; echo "("; rm -rf *'], true);
+    });
+
+    it('复合语句很多或嵌套很深时不变慢', () => {
+      const calls = Array.from({ length: 200 }, (_, i) => `f${i + 1}() { f${i}; f${i}; }`);
+      for (const command of [
+        'if x; then '.repeat(20_000),
+        `${'for i in 1; do cd a; '.repeat(5_000)}${'done; '.repeat(5_000)}`,
+        '('.repeat(40_000),
+        ')'.repeat(40_000),
+        'case x in x) '.repeat(20_000),
+        '{ '.repeat(40_000),
+        `cd /tmp/a; f0() { cd b; }; ${calls.join('; ')}; f200`,
+      ]) {
+        const start = performance.now();
+        deletesTempRoot(command);
+        expect(performance.now() - start, command.slice(0, 20)).toBeLessThan(2_000);
+      }
+    });
+  });
+  /* biome-ignore-end lint/suspicious/noTemplateCurlyInString: shell 参数展开写法 */
 });
 
 describe('withTempRootGuard', () => {
