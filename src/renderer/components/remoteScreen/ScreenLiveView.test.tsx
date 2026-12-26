@@ -1257,7 +1257,8 @@ describe('ScreenLiveView', () => {
     await tap();
     expect(addToast).toHaveBeenLastCalledWith({
       type: 'error',
-      title: "Password and system security windows can't be controlled remotely",
+      title:
+        "Password and system security windows can't be controlled remotely. Use the computer directly",
     });
     mock.api.input.mockRejectedValue(new Error('link lost'));
     await tap();

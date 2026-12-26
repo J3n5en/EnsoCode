@@ -1,3 +1,4 @@
+import type { ComputerCapabilities } from '@shared/computer/types';
 import { formatRttMs } from '@shared/pair/rtt';
 import type { PairStatus } from '@shared/types';
 import type { RemoteNodeStatus } from '@shared/types/nodes';
@@ -196,6 +197,7 @@ function AllowConnectionsSection() {
           onCheckedChange={setRemoteScreenEnabled}
         />
       </SettingsRow>
+      {!remote && <RemoteScreenPermissions />}
       <p className="px-4 py-3 font-medium text-[13px] max-sm:px-3">{t('Paired devices')}</p>
       {devices.length === 0 ? (
         <div className="px-4 py-8 text-center max-sm:px-3">
@@ -209,6 +211,82 @@ function AllowConnectionsSection() {
         devices.map((device) => <PairedDeviceRow key={device.pairId} device={device} />)
       )}
     </SettingsSection>
+  );
+}
+
+const PERMISSION_POLL_MS = 2_000;
+
+/** 本机缺哪项控屏权限就提示哪项；只查状态，不触发系统授权框 */
+function RemoteScreenPermissions() {
+  const { t } = useI18n();
+  const [capabilities, setCapabilities] = React.useState<ComputerCapabilities | null>(null);
+  const mac = capabilities?.platform === 'darwin';
+  const needsScreen = mac && capabilities.capturePermission !== 'granted';
+  const needsAccessibility = mac && capabilities.axPermission !== 'granted';
+  const missing = needsScreen || needsAccessibility;
+
+  React.useEffect(() => {
+    let cancelled = false;
+    const check = () => {
+      void window.electronAPI.computer
+        .capabilities()
+        .then((result) => {
+          if (!cancelled && result.ok) setCapabilities(result.capabilities);
+        })
+        .catch(() => {});
+    };
+    check();
+    window.addEventListener('focus', check);
+    // 系统设置可能和本窗口并排开着，授权后不会有 focus 事件
+    const timer = missing ? setInterval(check, PERMISSION_POLL_MS) : undefined;
+    return () => {
+      cancelled = true;
+      window.removeEventListener('focus', check);
+      clearInterval(timer);
+    };
+  }, [missing]);
+
+  if (!missing) return null;
+  return (
+    <div
+      data-enso="remote-screen-permissions"
+      className="flex flex-col gap-2 px-4 py-3 text-muted-foreground text-xs max-sm:px-3"
+    >
+      {needsScreen && (
+        <MissingPermission
+          text={t(
+            'Phones cannot see this screen yet: Screen Recording is not allowed. Restart EnsoCode after you allow it.'
+          )}
+          action={t('Open Screen Recording settings')}
+          onOpen={() => void window.electronAPI.computer.openPermissions('screen')}
+        />
+      )}
+      {needsAccessibility && (
+        <MissingPermission
+          text={t('Phones cannot control this computer yet: Accessibility is not allowed.')}
+          action={t('Open Accessibility settings')}
+          onOpen={() => void window.electronAPI.computer.openPermissions('accessibility')}
+        />
+      )}
+    </div>
+  );
+}
+
+function MissingPermission({
+  text,
+  action,
+  onOpen,
+}: {
+  text: string;
+  action: string;
+  onOpen: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      <TriangleAlert className="h-4 w-4 shrink-0 text-warning" />
+      <span className="min-w-48 flex-1">{text}</span>
+      <SettingsButton onClick={onOpen}>{action}</SettingsButton>
+    </div>
   );
 }
 
