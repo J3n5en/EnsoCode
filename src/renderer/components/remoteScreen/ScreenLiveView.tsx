@@ -152,6 +152,7 @@ import {
 } from './screenPipPlacement';
 import { readScreenPref, writeScreenPref } from './screenPrefs';
 import { isCompactScreen, NO_INSETS, type ScreenInsets, useScreenSafeArea } from './screenSafeArea';
+import { createScreenScrollSender, type ScrollDelta } from './screenScrollSender';
 import { screenSourceLabel } from './screenSourceLabel';
 import {
   createScreenPip,
@@ -259,7 +260,6 @@ const CURSOR_FOLLOW_MARGIN_PX = 56;
 const CURSOR_FOLLOW_GLIDE_MS = 80;
 /** 离得再远也不会一下甩过去 */
 const CURSOR_FOLLOW_MAX_PX_PER_MS = 3;
-const SCROLL_THROTTLE_MS = 45;
 const WEBRTC_CONNECT_MS = 8_000;
 const KEEPALIVE_MS = 30_000;
 /** 自动重连前各等多久；用完就停下，留给用户手动重连 */
@@ -607,12 +607,9 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   /** 上次在画面里点过或滑过的位置；手指没落在画面上时从这里滚 */
   const lastSpotRef = useRef<CursorPoint | null>(null);
   const lastTapRef = useRef<{ at: number; x: number; y: number } | null>(null);
-  const lastWheelSentRef = useRef(0);
   const touchGestureRef = useRef(createTouchGestureController());
   const inertiaRafRef = useRef<number | null>(null);
-  const pendingScrollRef = useRef<{ fx: number; fy: number; dx: number; dy: number } | null>(null);
   const followRafRef = useRef<number | null>(null);
-  const scrollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const scrollDragRef = useRef<{ pointerId: number; lastY: number; started: boolean } | null>(null);
 
   const softKeyboardInset = useSoftKeyboardInset(!minimized && keyboardOpen);
@@ -917,6 +914,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       return sendNowRef.current(command);
     })
   );
+  const [scrollSender] = useState(() =>
+    createScreenScrollSender((delta) => {
+      moveSender.flush();
+      return sendNowRef.current({ kind: 'scroll', ...delta });
+    })
+  );
 
   const sendInput = useCallback(
     (command: RemoteScreenInputCommand): Promise<boolean> => {
@@ -1090,14 +1093,14 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     twoFingerRef.current = null;
     pairRef.current = null;
     scrollDragRef.current = null;
-    pendingScrollRef.current = null;
+    scrollSender.cancel();
     if (inertiaRafRef.current !== null) cancelAnimationFrame(inertiaRafRef.current);
     inertiaRafRef.current = null;
     stopFollowing();
     cursorDot.reset();
     touchGestureRef.current.cancel();
     setLongPressDragReady(false);
-  }, [cursorDot, dragSender, moveSender, stopFollowing]);
+  }, [cursorDot, dragSender, moveSender, scrollSender.cancel, stopFollowing]);
 
   /** 这一路采集到此为止；下一路的画面从 1 重新编号 */
   const dropPicture = useCallback(() => {
@@ -1996,7 +1999,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       offFrame();
       offEvent();
       if (feedbackTimerRef.current) clearTimeout(feedbackTimerRef.current);
-      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
+      scrollSender.cancel();
       if (lockWrongTimerRef.current) {
         clearTimeout(lockWrongTimerRef.current);
         lockWrongTimerRef.current = undefined;
@@ -2004,7 +2007,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       const sid = dropSessionRef.current();
       if (sid) void remoteScreenApi.stop(sid).catch(() => undefined);
     };
-  }, []);
+  }, [scrollSender.cancel]);
 
   const stageSizeRef = useRef(stageSize);
   stageSizeRef.current = stageSize;
@@ -2571,32 +2574,18 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     [contentDims.height, contentDims.width]
   );
 
-  // 主机逐条处理输入；每次移动或每帧都发会排起长队，松手后还在滚、点击也跟着迟到
-  const flushScroll = useCallback(
-    function flush() {
-      if (scrollTimerRef.current) clearTimeout(scrollTimerRef.current);
-      scrollTimerRef.current = null;
-      const next = pendingScrollRef.current;
-      if (!next) return;
-      pendingScrollRef.current = null;
-      sendInput({ kind: 'scroll', ...next });
-      scrollTimerRef.current = setTimeout(flush, SCROLL_THROTTLE_MS);
-    },
-    [sendInput]
+  const queueScroll = useCallback(
+    (scroll: ScrollDelta) => scrollSender.push(scroll),
+    [scrollSender]
   );
 
-  const queueScroll = useCallback(
-    (scroll: { fx: number; fy: number; dx: number; dy: number }) => {
-      const queued = pendingScrollRef.current;
-      pendingScrollRef.current = {
-        ...scroll,
-        dx: scroll.dx + (queued?.dx ?? 0),
-        dy: scroll.dy + (queued?.dy ?? 0),
-      };
-      if (!scrollTimerRef.current) flushScroll();
-    },
-    [flushScroll]
-  );
+  /** 手一停：把还没发的位移立刻发完，并让电脑马上补一帧，别等下一拍采集 */
+  const endScrollBurst = useCallback(() => {
+    scrollSender.flush();
+    const sid = sessionIdRef.current;
+    // 中继按额度发帧，插一帧就超预算；直连的图片随手一拍即可
+    if (sid && !relayLimitRef.current.active) void api?.nudge?.(sid).catch(() => undefined);
+  }, [api, scrollSender]);
 
   /** 手指没落在画面上时往哪滚 */
   const offPictureSpot = useCallback(
@@ -2605,12 +2594,12 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   );
 
   const stopInertiaLoop = useCallback(() => {
-    pendingScrollRef.current = null;
+    scrollSender.cancel();
     if (inertiaRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
       cancelAnimationFrame(inertiaRafRef.current);
       inertiaRafRef.current = null;
     }
-  }, []);
+  }, [scrollSender.cancel]);
 
   const dispatchGestureEmissions = useCallback(
     (emissions: readonly TouchGestureEmit[]) => {
@@ -2679,10 +2668,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         inertiaRafRef.current = requestAnimationFrame(step);
       } else {
         inertiaRafRef.current = null;
+        endScrollBurst();
       }
     };
     inertiaRafRef.current = requestAnimationFrame(step);
-  }, [dispatchGestureEmissions]);
+  }, [dispatchGestureEmissions, endScrollBurst]);
 
   // 每次触摸移动都重渲染整个控屏界面会让光标晚一帧，所以直接改它的位置
   const placeCursor = useCallback(() => {
@@ -2924,6 +2914,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (!gesture) return;
       if (cancelled) gesture.tap = null;
       if (gesture.kind === 'scroll' && pair && left < 2 && !cancelled) {
+        const wasScrolling = touchGestureRef.current.getSnapshot().phase === 'scrolling';
         const { snapshot } = touchGestureRef.current.pointerUp({
           pointerId: PAIR_POINTER_ID,
           ...fingerMiddle(pair),
@@ -2932,6 +2923,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           now: performance.now(),
         });
         if (snapshot.inertiaActive) startInertiaLoop();
+        else if (wasScrolling) endScrollBurst();
       }
       if (left >= 2) beginPair();
       else pairRef.current = null;
@@ -2939,7 +2931,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       twoFingerRef.current = null;
       if (gesture.kind === 'undecided') tapWithTwoFingers(gesture);
     },
-    [beginPair, currentPair, startInertiaLoop, tapWithTwoFingers]
+    [beginPair, currentPair, endScrollBurst, startInertiaLoop, tapWithTwoFingers]
   );
 
   const applySinglePointerMove = useCallback(
@@ -3243,6 +3235,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (cur.pointerMode === 'touch') {
         const pointerId = Number.isFinite(ev.pointerId) ? ev.pointerId : 0;
         const mapped = mapPointer(ev.clientX, ev.clientY);
+        const wasScrolling = touchGestureRef.current.getSnapshot().phase === 'scrolling';
         const res = touchGestureRef.current.pointerUp({
           pointerId,
           x: ev.clientX,
@@ -3256,6 +3249,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         }
         if (res.snapshot.inertiaActive) {
           startInertiaLoop();
+        } else if (wasScrolling) {
+          endScrollBurst();
         }
         return;
       }
@@ -3300,6 +3295,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       consumeModifiers,
       dispatchGestureEmissions,
       dragSender,
+      endScrollBurst,
       forgetPress,
       liftFinger,
       mapPointer,
@@ -3383,13 +3379,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setTransform(next);
         return;
       }
-      const now = Date.now();
-      if (now - lastWheelSentRef.current < SCROLL_THROTTLE_MS) return;
       const mapped = mapPointer(ev.clientX, ev.clientY);
       if (!mapped.inside) return;
-      lastWheelSentRef.current = now;
-      sendInput({
-        kind: 'scroll',
+      // 滚轮一停就发完；连转时按帧合并，位移一格都不丢
+      queueScroll({
         fx: mapped.fx,
         fy: mapped.fy,
         dx: Math.round(-ev.deltaX),
@@ -3403,7 +3396,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       minimized,
       openPanel,
       phase,
-      sendInput,
+      queueScroll,
       stopFollowing,
     ]
   );
@@ -3435,16 +3428,19 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (scrollDragRef.current?.pointerId !== ev.pointerId) return;
       handleScrollPointerMove(ev);
       scrollDragRef.current = null;
-      flushScroll();
+      endScrollBurst();
     },
-    [flushScroll, handleScrollPointerMove]
+    [endScrollBurst, handleScrollPointerMove]
   );
 
-  const handleScrollPointerCancel = useCallback((ev: ReactPointerEvent<HTMLDivElement>) => {
-    if (scrollDragRef.current?.pointerId !== ev.pointerId) return;
-    scrollDragRef.current = null;
-    pendingScrollRef.current = null;
-  }, []);
+  const handleScrollPointerCancel = useCallback(
+    (ev: ReactPointerEvent<HTMLDivElement>) => {
+      if (scrollDragRef.current?.pointerId !== ev.pointerId) return;
+      scrollDragRef.current = null;
+      scrollSender.cancel();
+    },
+    [scrollSender.cancel]
+  );
 
   const readNetwork = async () => {
     const sid = sessionIdRef.current;

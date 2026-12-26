@@ -772,6 +772,73 @@ describe('RemoteScreenController', () => {
     }
   });
 
+  it('merges scrolls that pile up behind an earlier input into one injection', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    // 前一条输入卡住时，滚动是相对位移：排队只会让画面越来越落后手指
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      vi.mocked(h.backend.click).mockImplementationOnce(() => {
+        resolve();
+        return held;
+      });
+    });
+    const tap = h.controller.input(1, started.sessionId, { kind: 'tap', fx: 0.5, fy: 0.5 });
+    const first = h.controller.input(1, started.sessionId, {
+      kind: 'scroll',
+      fx: 0.4,
+      fy: 0.5,
+      dx: 0,
+      dy: 10,
+    });
+    const second = h.controller.input(1, started.sessionId, {
+      kind: 'scroll',
+      fx: 0.75,
+      fy: 0.5,
+      dx: 0,
+      dy: 15,
+    });
+    await entered;
+    release();
+    expect(await Promise.all([tap, first, second])).toEqual([
+      { ok: true },
+      { ok: true },
+      { ok: true },
+    ]);
+    expect(h.calls.filter((call) => call.method === 'scroll')).toEqual([
+      // 落点取后一条的位置，位移取两条之和
+      { method: 'scroll', args: ['desktop', 1439, 540, 0, 25, { delivery: 'foreground' }] },
+    ]);
+  });
+
+  it('reads capabilities once per session instead of on every scroll', async () => {
+    const h = makeHarness();
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    await h.controller.input(1, started.sessionId, {
+      kind: 'scroll',
+      fx: 0.5,
+      fy: 0.5,
+      dx: 0,
+      dy: 1,
+    });
+    const before = vi.mocked(h.backend.capabilities).mock.calls.length;
+    for (let i = 0; i < 4; i += 1) {
+      await h.controller.input(1, started.sessionId, {
+        kind: 'scroll',
+        fx: 0.5,
+        fy: 0.5,
+        dx: 0,
+        dy: 1,
+      });
+    }
+    expect(vi.mocked(h.backend.capabilities).mock.calls.length).toBe(before);
+  });
+
   describe('explains why an input failed', () => {
     const tap: RemoteScreenInputCommand = { kind: 'tap', fx: 0.5, fy: 0.5 };
     async function failing(caps: Partial<ComputerCapabilities>) {

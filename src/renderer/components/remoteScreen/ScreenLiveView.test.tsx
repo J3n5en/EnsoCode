@@ -1459,7 +1459,7 @@ describe('ScreenLiveView', () => {
     });
   });
 
-  it('merges fast finger moves into throttled scrolls without losing distance', async () => {
+  it('merges fast finger moves into one scroll per frame without losing distance', async () => {
     vi.useFakeTimers();
     try {
       localStorage.setItem('enso-remote-screen-touch-scroll', 'true');
@@ -1475,8 +1475,72 @@ describe('ScreenLiveView', () => {
       });
       const scrolls = mock.inputs.filter((cmd) => cmd.kind === 'scroll');
       expect(scrolls.length).toBeGreaterThan(0);
-      expect(scrolls.length).toBeLessThanOrEqual(3);
+      expect(scrolls.length).toBeLessThanOrEqual(8);
       expect(scrolls.reduce((sum, cmd) => sum + cmd.dy, 0)).toBe(200 * 1.6);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends the distance a wheel burst collects instead of dropping the rest', async () => {
+    vi.useFakeTimers();
+    try {
+      const { mock, stage } = await mountLive();
+      act(() => {
+        mock.emitFrame({
+          sessionId: 'sess-1',
+          seq: 1,
+          sourceId: 'display:1',
+          mimeType: 'image/jpeg',
+          data: 'AAAA',
+          width: 1600,
+          height: 900,
+          ts: 1,
+        });
+        container
+          .querySelector('[data-enso="screen-jpeg-layer"]')
+          ?.dispatchEvent(new Event('load'));
+      });
+      const wheel = (deltaY: number) =>
+        act(() => {
+          stage.dispatchEvent(
+            new WheelEvent('wheel', {
+              clientX: 200,
+              clientY: 400,
+              deltaY,
+              bubbles: true,
+              cancelable: true,
+            })
+          );
+        });
+      for (let i = 0; i < 10; i += 1) wheel(-50);
+      act(() => {
+        vi.advanceTimersByTime(20);
+      });
+      const scrolls = mock.inputs.filter((cmd) => cmd.kind === 'scroll');
+      expect(scrolls.reduce((sum, cmd) => sum + cmd.dy, 0)).toBe(500);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('sends what the finger moved as soon as it lifts, and asks for a fresh frame', async () => {
+    vi.useFakeTimers();
+    try {
+      localStorage.setItem('enso-remote-screen-touch-scroll', 'true');
+      const { mock, stage } = await mountLive();
+      const fire = (type: string, clientY: number) =>
+        act(() => {
+          stage.dispatchEvent(new MouseEvent(type, { clientX: 200, clientY, bubbles: true }));
+        });
+      fire('pointerdown', 400);
+      fire('pointermove', 460);
+      fire('pointermove', 500);
+      const nudges = mock.api.nudge.mock.calls.length;
+      fire('pointerup', 500);
+      const scrolls = mock.inputs.filter((cmd) => cmd.kind === 'scroll');
+      expect(scrolls.reduce((sum, cmd) => sum + cmd.dy, 0)).toBe(100 * 1.6);
+      expect(mock.api.nudge.mock.calls.length).toBe(nudges + 1);
     } finally {
       vi.useRealTimers();
     }

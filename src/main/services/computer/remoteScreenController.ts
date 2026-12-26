@@ -179,6 +179,13 @@ interface LockPreview {
   unacked: { seq: number; at: number } | null;
 }
 
+/** 排着队的滚动：位移累加、落点取最新的，结果由并进来的每一次调用共享 */
+interface QueuedScroll {
+  command: { kind: 'scroll'; fx: number; fy: number; dx: number; dy: number };
+  outcome: { current: RemoteScreenInputResult };
+  run: Promise<void>;
+}
+
 interface ActiveSession {
   sessionId: string;
   viewerId: number;
@@ -200,6 +207,8 @@ interface ActiveSession {
   drag: HeldDrag | null;
   /** 最近收到的一条按着移动；排在它前面还没执行的都过时了 */
   newestDragMove?: RemoteScreenInputCommand;
+  /** 还没轮到执行的那条滚动；后来的位移并进它，不另排队 */
+  queuedScroll?: QueuedScroll;
   /** 手机刚点的那一下；之后又做了别的就清掉，焦点再变也不算它的 */
   tap: { point: { x: number; y: number } } | null;
   /** 还没回来的焦点查询：应用卡住时不再叠加新的 */
@@ -213,6 +222,8 @@ interface ActiveSession {
 
 export class RemoteScreenController {
   private active: ActiveSession | null = null;
+  /** 后端平台；只问一次系统 */
+  private platformName?: string;
   private driver: CaptureDriver | null = null;
   private windowFitManager: WindowFitManager | null = null;
   private closingVirtualDisplay: Promise<void> | null = null;
@@ -1381,16 +1392,49 @@ export class RemoteScreenController {
     this.resetIdleTimer(session);
     if (command.kind === 'dragMove') session.newestDragMove = command;
 
-    let outcome: RemoteScreenInputResult = { ok: true };
+    // 滚动是相对位移：上一条还没轮到就把位移并进去。排队只会让画面越来越落后手指，
+    // 手指停下以后还要把排着的一串滚完
+    if (command.kind === 'scroll') {
+      const queued = session.queuedScroll;
+      if (queued) {
+        queued.command.dx += command.dx;
+        queued.command.dy += command.dy;
+        queued.command.fx = command.fx;
+        queued.command.fy = command.fy;
+        await queued.run.catch(() => undefined);
+        return queued.outcome.current;
+      }
+    }
+
+    const outcome = {
+      current: { ok: true } as RemoteScreenInputResult,
+    };
     const { capture } = session;
+    const queued: QueuedScroll | undefined =
+      command.kind === 'scroll'
+        ? {
+            command: {
+              kind: 'scroll',
+              fx: command.fx,
+              fy: command.fy,
+              dx: command.dx,
+              dy: command.dy,
+            },
+            outcome,
+            run: Promise.resolve(),
+          }
+        : undefined;
+    if (queued) session.queuedScroll = queued;
     const run = session.inputTail.then(async () => {
+      // 开始执行了：后来的滚动另起一条，别再并进已经发出去的位移
+      if (queued && session.queuedScroll === queued) session.queuedScroll = undefined;
       if (this.active !== session) {
-        outcome = { ok: false, error: 'Session closed.' };
+        outcome.current = { ok: false, error: 'Session closed.' };
         return;
       }
       // 排队期间锁过屏的也作废，不能留到解锁后补发
       if (session.capture !== capture || capture.kind !== 'running') {
-        outcome =
+        outcome.current =
           session.capture.kind === 'ended'
             ? { ok: false, error: 'Screen capture has ended.' }
             : { ok: false, code: 'screen-locked', error: SCREEN_LOCKED_ERROR };
@@ -1398,29 +1442,34 @@ export class RemoteScreenController {
       }
       if (!this.deps.isEnabled()) {
         this.teardownActive('disabled');
-        outcome = { ok: false, code: 'disabled', error: 'Remote screen control is disabled.' };
+        outcome.current = {
+          ok: false,
+          code: 'disabled',
+          error: 'Remote screen control is disabled.',
+        };
         return;
       }
       if (command.kind === 'dragMove' && session.newestDragMove !== command) return;
       session.tap = null;
       try {
-        await this.dispatchInput(session, command);
+        await this.dispatchInput(session, queued?.command ?? command);
         session.lastInputError = undefined;
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         // 手机不提示悬停失败，而悬停每秒二十多次，不值得查原因
         const moving = command.kind === 'move' || command.kind === 'dragMove';
         const code = moving ? undefined : await this.inputFailureCode(error);
-        outcome = { ok: false, error: message, ...(code ? { code } : {}) };
+        outcome.current = { ok: false, error: message, ...(code ? { code } : {}) };
         if (session.lastInputError !== message) {
           session.lastInputError = message;
           console.warn(`[remote-screen] ${command.kind} rejected: ${message}`);
         }
       }
     });
+    if (queued) queued.run = run;
     session.inputTail = run.catch(() => undefined);
     await run;
-    return outcome;
+    return outcome.current;
   }
 
   /** 手机刚点的那一下是不是落进了能打字的地方。查不出一律答「不是」，也不记日志 */
@@ -2153,8 +2202,9 @@ export class RemoteScreenController {
    */
   private async assertTargetsAllowed(points: Array<{ x: number; y: number }>): Promise<void> {
     const backend = this.deps.getBackend();
-    const caps = await backend.capabilities();
-    const darwin = caps.platform === 'darwin';
+    // 平台不会中途变；capabilities 每次都要问系统（本机 p50 8.6ms），按条输入问太贵
+    this.platformName ??= (await backend.capabilities()).platform;
+    const darwin = this.platformName === 'darwin';
     const windows = await backend.windows().catch(() => []);
     const checks: Array<{ x: number; y: number } | undefined> =
       points.length > 0 ? points : [undefined];
