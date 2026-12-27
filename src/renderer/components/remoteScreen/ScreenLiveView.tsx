@@ -509,8 +509,9 @@ export function ScreenLiveView({
   );
   const [remoteCursorShape, setRemoteCursorShape] = useState<RemoteScreenCursorShape>('default');
   const [remoteAudio, setRemoteAudio] = useState(() => readScreenPref('remote-audio') === 'true');
+  // 默认关：密码管理器复制的密码/一次性验证码会跟着进去，而剪贴板里读不到 concealed 标记
   const [autoClipboard, setAutoClipboard] = useState(
-    () => readScreenPref('auto-clipboard') !== 'false'
+    () => readScreenPref('auto-clipboard') === 'true'
   );
   const [scrollStripOn, setScrollStripOn] = useState(
     () => readScreenPref('scroll-strip') !== 'false'

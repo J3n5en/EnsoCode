@@ -1380,6 +1380,12 @@ describe('RemoteScreenController', () => {
       const started = await h.controller.start(9, DEFAULT_START, h.sink);
       if (!started.ok) throw new Error(started.error);
       const pushes = () => h.events.filter((e) => e.kind === 'clipboard-sync');
+      // 双向同步默认关，这条用例只关心锁屏，先按观看端的开关打开
+      await h.controller.signal(9, {
+        kind: 'clipboard-sync-toggle',
+        sessionId: started.sessionId,
+        enabled: true,
+      });
       // 第一拍只认基线
       await vi.advanceTimersByTimeAsync(1_000);
       expect(pushes()).toHaveLength(0);
@@ -1398,6 +1404,41 @@ describe('RemoteScreenController', () => {
       await vi.advanceTimersByTimeAsync(3_000);
       // 解锁后重新认基线：锁屏期间复制的内容不该补推到观看端
       expect(pushes().map((e) => e.text)).toEqual(['copied on host']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the host clipboard private until the viewer turns bidirectional sync on', async () => {
+    vi.useFakeTimers();
+    try {
+      let text = 'before';
+      const clipboardBridge = {
+        readText: async () => text,
+        writeText: async (v: string) => {
+          text = v;
+        },
+      };
+      const h = makeHarness({ clipboardBridge });
+      const started = await h.controller.start(10, DEFAULT_START, h.sink);
+      if (!started.ok) throw new Error(started.error);
+      const pushes = () => h.events.filter((e) => e.kind === 'clipboard-sync');
+
+      // 观看端没打开开关前，电脑这边复制什么都不推
+      await vi.advanceTimersByTimeAsync(1_000);
+      text = 'copied before opt-in';
+      await vi.advanceTimersByTimeAsync(2_000);
+      expect(pushes()).toHaveLength(0);
+
+      await h.controller.signal(10, {
+        kind: 'clipboard-sync-toggle',
+        sessionId: started.sessionId,
+        enabled: true,
+      });
+      await vi.advanceTimersByTimeAsync(1_000);
+      text = 'copied after opt-in';
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(pushes().map((e) => e.text)).toEqual(['copied after opt-in']);
     } finally {
       vi.useRealTimers();
     }

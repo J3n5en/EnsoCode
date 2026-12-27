@@ -428,6 +428,186 @@ describe('ScreenLiveView', () => {
     }
   });
 
+  it('leaves the bidirectional clipboard off by default and ignores clipboard pushed by the host', async () => {
+    const clip = { local: '', written: [] as string[] };
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        readText: async () => clip.local,
+        writeText: async (v: string) => {
+          clip.local = v;
+          clip.written.push(v);
+        },
+      },
+    });
+    try {
+      const mock = makeMockApi();
+      window.electronAPI = {
+        env: { platform: 'darwin' },
+        remoteScreen: mock.api,
+      } as unknown as Window['electronAPI'];
+      mount();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      act(() => {
+        mock.emitFrame({
+          sessionId: 'sess-1',
+          seq: 1,
+          sourceId: 'display:1',
+          mimeType: 'image/jpeg',
+          data: 'AAAA',
+          width: 1280,
+          height: 720,
+          ts: 1000,
+        });
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // 默认关：告诉电脑先别推，密码/验证码不会自己跑到另一端
+      expect(mock.signals).toContainEqual({
+        kind: 'clipboard-sync-toggle',
+        sessionId: 'sess-1',
+        enabled: false,
+      });
+      await act(async () => {
+        mock.emitEvent({
+          kind: 'clipboard-sync',
+          sessionId: 'sess-1',
+          seq: 1,
+          text: 'password-from-host',
+        });
+        await Promise.resolve();
+      });
+      expect(clip.written).toEqual([]);
+    } finally {
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it('still syncs both ways once the bidirectional clipboard is turned on', async () => {
+    localStorage.setItem('enso-remote-screen-auto-clipboard', 'true');
+    const clip = { local: 'copied on the phone', written: [] as string[] };
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        readText: async () => clip.local,
+        writeText: async (v: string) => {
+          clip.local = v;
+          clip.written.push(v);
+        },
+      },
+    });
+    try {
+      const mock = makeMockApi();
+      window.electronAPI = {
+        env: { platform: 'darwin' },
+        remoteScreen: mock.api,
+      } as unknown as Window['electronAPI'];
+      mount();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      act(() => {
+        mock.emitFrame({
+          sessionId: 'sess-1',
+          seq: 1,
+          sourceId: 'display:1',
+          mimeType: 'image/jpeg',
+          data: 'AAAA',
+          width: 1280,
+          height: 720,
+          ts: 1000,
+        });
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mock.signals).toContainEqual({
+        kind: 'clipboard-sync-toggle',
+        sessionId: 'sess-1',
+        enabled: true,
+      });
+
+      // 收：电脑推来的文本落进本地剪贴板
+      await act(async () => {
+        mock.emitEvent({
+          kind: 'clipboard-sync',
+          sessionId: 'sess-1',
+          seq: 1,
+          text: 'from the host',
+        });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(clip.written).toEqual(['from the host']);
+    } finally {
+      localStorage.removeItem('enso-remote-screen-auto-clipboard');
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
+  it('pushes a fresh local copy back to the host when the clipboard sync is on', async () => {
+    localStorage.setItem('enso-remote-screen-auto-clipboard', 'true');
+    const clip = { local: 'copied on the phone' };
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        readText: async () => clip.local,
+        writeText: async (v: string) => {
+          clip.local = v;
+        },
+      },
+    });
+    try {
+      const mock = makeMockApi();
+      window.electronAPI = {
+        env: { platform: 'darwin' },
+        remoteScreen: mock.api,
+      } as unknown as Window['electronAPI'];
+      mount();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      act(() => {
+        mock.emitFrame({
+          sessionId: 'sess-1',
+          seq: 1,
+          sourceId: 'display:1',
+          mimeType: 'image/jpeg',
+          data: 'AAAA',
+          width: 1280,
+          height: 720,
+          ts: 1000,
+        });
+      });
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      clip.local = 'new copy on the phone';
+      await act(async () => {
+        window.dispatchEvent(new Event('focus'));
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mock.inputs).toContainEqual({
+        kind: 'clipboardPaste',
+        text: 'new copy on the phone',
+        paste: false,
+      });
+    } finally {
+      localStorage.removeItem('enso-remote-screen-auto-clipboard');
+      delete (navigator as { clipboard?: unknown }).clipboard;
+    }
+  });
+
   it('stays on JPEG when WebRTC does not start playing, and keeps a playing video from idling out', async () => {
     vi.useFakeTimers();
     const mock = makeMockApi();
