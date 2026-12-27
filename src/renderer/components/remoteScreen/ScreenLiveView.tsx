@@ -183,6 +183,7 @@ import {
   type ScreenPipFailure,
   type ScreenPipState,
 } from './screenSystemPip';
+import { prefersNativeVideoRoute, shouldRebuildVideoRoute } from './screenVideoRoute';
 import { probeNativeWebCodecsSupport } from './screenWebCodecsDecoder';
 import { useStickyModifiers } from './stickyModifiers';
 import { isTouchGuideSeen, markTouchGuideSeen } from './touchGuideSeen';
@@ -1309,10 +1310,22 @@ export function ScreenLiveView({
       }
       videoRetryRef.current.started(Date.now());
       armConnectTimer();
+      // 这一路是按什么要求建的；原生只出画面，所以音频请求必须落到下面那条 WebRTC 轨
+      const wanted = lowLatencyRef.current;
+      const wantAudio = remoteAudioRef.current;
+      videoLowLatencyRef.current = wanted;
+      videoAudioRef.current = wantAudio;
       // 支持 WebCodecs 且当前是整屏源时，优先尝试原生硬编 DataChannel（HEVC / H.264 / 4:4:4 + 混合无损脏块）；
       // 宿主无原生二进制或协商失败时回落到标准 WebRTC 视频轨
       const isWindowSource = activeSourceIdRef.current?.startsWith('window:') === true;
-      if (typeof VideoDecoder !== 'undefined' && !nativeBlockedRef.current && !isWindowSource) {
+      if (
+        prefersNativeVideoRoute({
+          hasVideoDecoder: typeof VideoDecoder !== 'undefined',
+          windowSource: isWindowSource,
+          wantAudio,
+          nativeBlocked: nativeBlockedRef.current,
+        })
+      ) {
         void probeNativeWebCodecsSupport().then((probe) => {
           if (sessionIdRef.current !== sessionId) return;
           if (!probe.supported || nativeBlockedRef.current) {
@@ -1394,14 +1407,20 @@ export function ScreenLiveView({
     [clearLockInput, dropPicture]
   );
 
-  // 延迟或声音要求在建视频时就定下，改了要换一路；还在连的等播出来再换，中途再要一次会收到两份
+  // 延迟或声音要求在建视频时就定下，改了要换一路；还在连的等播出来再换，中途再要一次会收到两份。
+  // native 管线没有音轨：在 native 下打开声音必须切回 WebRTC
   useEffect(() => {
     const sid = sessionIdRef.current;
     if (
-      mode !== 'webrtc' ||
-      linkDown ||
       !sid ||
-      (videoLowLatencyRef.current === lowLatency && videoAudioRef.current === remoteAudio)
+      !shouldRebuildVideoRoute({
+        mode,
+        linkDown,
+        builtAudio: videoAudioRef.current,
+        remoteAudio,
+        builtLowLatency: videoLowLatencyRef.current,
+        lowLatency,
+      })
     ) {
       return;
     }
