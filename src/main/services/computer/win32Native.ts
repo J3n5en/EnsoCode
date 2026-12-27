@@ -24,6 +24,7 @@ import {
   writeMouseInput,
 } from './winInput';
 import { splitWinChord, type WinVk } from './winKey';
+import { lockServiceClient } from './winLock';
 
 export interface WinClickOptions {
   button?: string;
@@ -44,7 +45,7 @@ export interface Win32Native {
   click(x: number, y: number, opts?: WinClickOptions): Promise<void>;
   move(x: number, y: number): Promise<void>;
   drag(points: Array<{ x: number; y: number }>): Promise<void>;
-  dragStep(step: 'press' | 'move' | 'release', x: number, y: number): void;
+  dragStep(step: 'press' | 'move' | 'release', x: number, y: number): Promise<void>;
   scroll(x: number, y: number, dx: number, dy: number): Promise<void>;
   typeText(text: string): Promise<void>;
   /** 在前台窗口的布局上按出这个字符，由它的输入法处理；一个键打不出时返回 false，什么都不发 */
@@ -98,6 +99,9 @@ const SW_RESTORE = 9;
 const DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 const DWMWA_CLOAKED = 14;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+const TOKEN_QUERY = 0x0008;
+const TOKEN_ELEVATION_CLASS = 20;
+const ELEVATED_CACHE_TTL_MS = 5_000;
 const TYPE_CHUNK_EVENTS = 32;
 const VK_SHIFT = 0x10;
 const VK_CAPITAL = 0x14;
@@ -110,6 +114,15 @@ async function load(): Promise<Win32Native | null> {
   const koffi = (await import('koffi')).default as unknown as KoffiApi;
   const user32 = koffi.load('user32.dll');
   const kernel32 = koffi.load('kernel32.dll');
+  const advapi32 = koffi.load('advapi32.dll');
+  const OpenProcessToken = advapi32.func('OpenProcessToken', 'int', ['intptr', 'uint32', 'void *']);
+  const GetTokenInformation = advapi32.func('GetTokenInformation', 'int', [
+    'intptr',
+    'int',
+    'void *',
+    'uint32',
+    'void *',
+  ]);
   let dwmGetWindowAttribute: Fn | undefined;
   try {
     dwmGetWindowAttribute = koffi
@@ -272,8 +285,75 @@ async function load(): Promise<Win32Native | null> {
     height: Math.max(1, num(GetSystemMetrics(79))),
   });
 
-  const sendMouse = (events: Array<{ x: number; y: number; flags: number; data?: number }>) => {
+  const elevatedCache = new Map<number, { elevated: boolean; at: number }>();
+  const isPidElevated = (pid: number): boolean => {
+    if (pid <= 0 || pid === process.pid) return false;
+    const now = Date.now();
+    const cached = elevatedCache.get(pid);
+    if (cached && now - cached.at < ELEVATED_CACHE_TTL_MS) return cached.elevated;
+    let elevated = false;
+    const proc = num(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid));
+    if (!proc) {
+      elevated = true;
+    } else {
+      try {
+        const tokBuf = Buffer.alloc(8);
+        if (!num(OpenProcessToken(proc, TOKEN_QUERY, tokBuf))) {
+          // 非管理员进程对管理员进程调用 OpenProcessToken(TOKEN_QUERY) 会被拒绝
+          elevated = true;
+        } else {
+          const tok = Number(tokBuf.readBigUInt64LE(0));
+          try {
+            const elevBuf = Buffer.alloc(4);
+            const retBuf = Buffer.alloc(4);
+            if (num(GetTokenInformation(tok, TOKEN_ELEVATION_CLASS, elevBuf, 4, retBuf))) {
+              elevated = elevBuf.readUInt32LE(0) !== 0;
+            }
+          } finally {
+            CloseHandle(tok);
+          }
+        }
+      } finally {
+        CloseHandle(proc);
+      }
+    }
+    if (elevatedCache.size > 256) elevatedCache.clear();
+    elevatedCache.set(pid, { elevated, at: now });
+    return elevated;
+  };
+
+  const targetIsElevated = (point?: { x: number; y: number }): boolean => {
+    const fg = num(GetForegroundWindow());
+    if (fg && isPidElevated(pidOf(fg))) return true;
+    if (point) {
+      const at = num(
+        WindowFromPoint(
+          BigInt.asIntN(
+            64,
+            (BigInt(Math.round(point.y)) << 32n) | BigInt.asUintN(32, BigInt(Math.round(point.x)))
+          )
+        )
+      );
+      if (at && isPidElevated(pidOf(at))) return true;
+    }
+    return false;
+  };
+
+  const sendMouse = async (
+    events: Array<{ x: number; y: number; flags: number; data?: number }>
+  ): Promise<void> => {
     if (events.length === 0) return;
+    // Windows UIPI 对管理员窗口会静默丢弃普通进程的 SendInput，检测到管理员目标时优先走已授权 SYSTEM 服务
+    if (lockServiceClient?.ready && targetIsElevated(events[0])) {
+      let ok = true;
+      for (const ev of events) {
+        if (!(await lockServiceClient.sendDesktopMouse(ev.x, ev.y, ev.flags, ev.data ?? 0))) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return;
+    }
     const screen = virtualScreen();
     const buf = Buffer.alloc(INPUT_SIZE * events.length);
     events.forEach((event, index) => {
@@ -288,17 +368,47 @@ async function load(): Promise<Win32Native | null> {
       );
     });
     if (num(SendInput(events.length, buf, INPUT_SIZE)) !== events.length) {
+      if (lockServiceClient?.ready) {
+        let ok = true;
+        for (const ev of events) {
+          if (!(await lockServiceClient.sendDesktopMouse(ev.x, ev.y, ev.flags, ev.data ?? 0))) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) return;
+      }
       throw new Error('SendInput was blocked (the target may run as administrator)');
     }
   };
 
-  const sendKeys = (events: WinKeyEvent[]) => {
+  const sendKeys = async (events: WinKeyEvent[]): Promise<void> => {
     if (events.length === 0) return;
+    if (lockServiceClient?.ready && targetIsElevated()) {
+      let ok = true;
+      for (const ev of events) {
+        if (!(await lockServiceClient.sendDesktopKey(ev.vk, ev.scan, ev.flags))) {
+          ok = false;
+          break;
+        }
+      }
+      if (ok) return;
+    }
     const buf = Buffer.alloc(INPUT_SIZE * events.length);
     events.forEach((event, index) => {
       writeKeyboardInput(buf, index * INPUT_SIZE, event.vk, event.flags, event.scan);
     });
     if (num(SendInput(events.length, buf, INPUT_SIZE)) !== events.length) {
+      if (lockServiceClient?.ready) {
+        let ok = true;
+        for (const ev of events) {
+          if (!(await lockServiceClient.sendDesktopKey(ev.vk, ev.scan, ev.flags))) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) return;
+      }
       throw new Error('SendInput was blocked (the target may run as administrator)');
     }
   };
@@ -336,11 +446,11 @@ async function load(): Promise<Win32Native | null> {
 
   /** 修饰键按下后执行，无论成败都抬起，避免把 Ctrl/Shift 卡在按下状态 */
   const withModifiers = async (modifiers: WinVk[], fn: () => Promise<void> | void) => {
-    sendKeys(modifiers.map((key) => vkEvent(key, false)));
+    await sendKeys(modifiers.map((key) => vkEvent(key, false)));
     try {
       await fn();
     } finally {
-      sendKeys([...modifiers].reverse().map((key) => vkEvent(key, true)));
+      await sendKeys([...modifiers].reverse().map((key) => vkEvent(key, true)));
     }
   };
 
@@ -424,45 +534,45 @@ async function load(): Promise<Win32Native | null> {
       const button = mouseButtonFlags(opts?.button);
       const count = Math.min(3, Math.max(1, Math.round(opts?.count ?? 1)));
       const modifiers = chordOf(opts?.modifiers ?? []).modifiers;
-      sendMouse([{ x, y, flags: 0 }]);
-      await withModifiers(modifiers, () => {
+      await sendMouse([{ x, y, flags: 0 }]);
+      await withModifiers(modifiers, async () => {
         const events = [];
         for (let i = 0; i < count; i += 1) {
           events.push({ x, y, flags: button.down }, { x, y, flags: button.up });
         }
-        sendMouse(events);
+        await sendMouse(events);
       });
     },
     async move(x, y) {
-      sendMouse([{ x, y, flags: 0 }]);
+      await sendMouse([{ x, y, flags: 0 }]);
     },
     async drag(points) {
       if (points.length === 0) return;
       const button = mouseButtonFlags();
       const [first] = points;
       const last = points[points.length - 1];
-      sendMouse([{ ...first, flags: 0 }]);
-      sendMouse([{ ...first, flags: button.down }]);
+      await sendMouse([{ ...first, flags: 0 }]);
+      await sendMouse([{ ...first, flags: button.down }]);
       try {
         await sleep(30);
         for (const point of points.slice(1)) {
-          sendMouse([{ ...point, flags: 0 }]);
+          await sendMouse([{ ...point, flags: 0 }]);
           await sleep(12);
         }
       } finally {
-        sendMouse([{ ...last, flags: button.up }]);
+        await sendMouse([{ ...last, flags: button.up }]);
       }
     },
-    dragStep(step, x, y) {
-      if (step === 'press') sendMouse([{ x, y, flags: 0 }]);
+    async dragStep(step, x, y) {
+      if (step === 'press') await sendMouse([{ x, y, flags: 0 }]);
       const button = mouseButtonFlags();
       const flags = { press: button.down, move: 0, release: button.up }[step];
-      sendMouse([{ x, y, flags }]);
+      await sendMouse([{ x, y, flags }]);
     },
     async scroll(x, y, dx, dy) {
-      sendMouse([{ x, y, flags: 0 }]);
+      await sendMouse([{ x, y, flags: 0 }]);
       // 与 mac 相同：dy>0 向上；mac 的 dx>0 是向左，Windows 水平滚轮正数向右
-      sendMouse([
+      await sendMouse([
         ...wheelSteps(dy).map((data) => ({ x, y, flags: MOUSEEVENTF_WHEEL, data })),
         ...wheelSteps(-dx).map((data) => ({ x, y, flags: MOUSEEVENTF_HWHEEL, data })),
       ]);
@@ -472,7 +582,7 @@ async function load(): Promise<Win32Native | null> {
       const events = typeTextKeys(text);
       for (let i = 0; i < events.length; i += TYPE_CHUNK_EVENTS) {
         if (epoch !== inputEpoch) throw new Error('Computer action aborted');
-        sendKeys(events.slice(i, i + TYPE_CHUNK_EVENTS));
+        await sendKeys(events.slice(i, i + TYPE_CHUNK_EVENTS));
         await sleep(4);
       }
     },
@@ -480,16 +590,16 @@ async function load(): Promise<Win32Native | null> {
       const stroke = layoutStroke(char);
       if (!stroke) return false;
       const key = { vk: stroke.vk, extended: false };
-      await withModifiers(stroke.shift ? [{ vk: VK_SHIFT, extended: false }] : [], () => {
-        sendKeys([vkEvent(key, false), vkEvent(key, true)]);
+      await withModifiers(stroke.shift ? [{ vk: VK_SHIFT, extended: false }] : [], async () => {
+        await sendKeys([vkEvent(key, false), vkEvent(key, true)]);
       });
       return true;
     },
     async keyChord(keys) {
       const chord = chordOf(keys);
       if (chord.modifiers.length + chord.keys.length === 0) throw new Error('empty key chord');
-      await withModifiers(chord.modifiers, () => {
-        sendKeys(chord.keys.flatMap((key) => [vkEvent(key, false), vkEvent(key, true)]));
+      await withModifiers(chord.modifiers, async () => {
+        await sendKeys(chord.keys.flatMap((key) => [vkEvent(key, false), vkEvent(key, true)]));
       });
     },
     async raise(windowId) {

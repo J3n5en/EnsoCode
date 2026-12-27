@@ -8,9 +8,10 @@ import { LockServiceClient } from './client';
 /** 假服务：真的套接字、真的字节。收到的每条消息记成十六进制 */
 class FakeService {
   readonly got: string[] = [];
-  hello = '0400000081020000';
+  hello = '0400000081030000';
   /** 收到按键后怎么答；null 表示不答 */
   answer: ((id: string) => string | null) | null = null;
+  desktopAnswer: ((id: string) => string | null) | null = null;
   socket: Socket | null = null;
   private server: Server;
 
@@ -30,6 +31,10 @@ class FakeService {
           if (message.startsWith('01')) this.send(this.hello);
           if (message.startsWith('04')) {
             const reply = this.answer?.(message.slice(2, 10));
+            if (reply) this.send(reply);
+          }
+          if (message.startsWith('05') || message.startsWith('06')) {
+            const reply = this.desktopAnswer?.(message.slice(2, 10));
             if (reply) this.send(reply);
           }
         }
@@ -114,7 +119,7 @@ describe('锁屏服务客户端', () => {
       'registered for another program',
       'refused',
       () => {
-        service.hello = '0400000081020001';
+        service.hello = '0400000081030001';
       },
     ],
   ])('falls back to the plain lock notice when the service is %s', async (_n, state, arrange) => {
@@ -130,7 +135,7 @@ describe('锁屏服务客户端', () => {
   });
 
   it('does not blame the component while someone else is in front of the computer', async () => {
-    service.hello = '0400000081020002';
+    service.hello = '0400000081030002';
     expect(await client.state()).toBe('away');
     const onUnavailable = vi.fn();
     client.createPreview().start(START, { onFrame: vi.fn(), onUnavailable });
@@ -149,6 +154,16 @@ describe('锁屏服务客户端', () => {
       sent: false,
       allowance: { attemptsRemaining: 0, retryAfterMs: 300_000 },
     });
+  });
+
+  it('forwards elevated desktop mouse and key commands and returns completion', async () => {
+    expect(await client.state()).toBe('ready');
+    expect(client.ready).toBe(true);
+    service.desktopAnswer = (id) => `0600000086${id}01`;
+    expect(await client.sendDesktopMouse(640, 360, 0x0002, 0)).toBe(true);
+    expect(await client.sendDesktopKey(0x41, 0x1e, 0)).toBe(true);
+    service.desktopAnswer = (id) => `0600000086${id}00`;
+    expect(await client.sendDesktopMouse(10, 20, 0x0004, 0)).toBe(false);
   });
 
   it('sends no key once unlocked, without a picture, or for keys the lock screen must not get', async () => {

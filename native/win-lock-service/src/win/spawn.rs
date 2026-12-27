@@ -5,7 +5,7 @@ use super::service::Message;
 use super::{pwstr, setup, wide, Access, Handle};
 use crate::logic::core::Input;
 use crate::logic::protocol::{Command, Event, StreamOptions, MAX_FRAME};
-use std::sync::mpsc::SyncSender;
+use std::sync::mpsc::{channel, Sender, SyncSender};
 use std::sync::Arc;
 use std::time::Duration;
 use windows::core::PCWSTR;
@@ -42,6 +42,69 @@ impl Drop for Worker {
     fn drop(&mut self) {
         self.pipe.close();
     }
+}
+
+pub struct DesktopWorker {
+    pipe: Arc<Pipe>,
+    tx: Sender<Command>,
+    /// 关掉就连同 desktop-worker 一起杀掉；服务崩溃时系统会替我们关
+    _job: Handle,
+}
+
+impl DesktopWorker {
+    pub fn send(&self, command: Command) {
+        let _ = self.tx.send(command);
+    }
+}
+
+impl Drop for DesktopWorker {
+    fn drop(&mut self) {
+        self.pipe.close();
+    }
+}
+
+pub fn start_desktop(
+    serial: u32,
+    session: u32,
+    events: SyncSender<Message>,
+) -> windows::core::Result<DesktopWorker> {
+    let name = format!(
+        r"\\.\pipe\ProtectedPrefix\Administrators\EnsoCode\DesktopInputWorker-{}-{serial}",
+        std::process::id()
+    );
+    let pipe = Arc::new(Pipe::listen(&name, &Access::new("D:P(A;;GA;;;SY)")?)?);
+    let job = job()?;
+    let pid = launch_mode(&job, session, &name, "desktop-worker", r"winsta0\Default")?;
+    let (tx, rx) = channel::<Command>();
+    let theirs = pipe.clone();
+    std::thread::spawn(move || {
+        let ready = theirs.accept(Some(START_TIMEOUT)).is_ok() && theirs.client_pid() == Some(pid);
+        if ready {
+            let writer_pipe = theirs.clone();
+            std::thread::spawn(move || {
+                while let Ok(cmd) = rx.recv() {
+                    writer_pipe.write(&cmd.encode());
+                }
+            });
+            while let Some(event) = theirs
+                .read(MAX_FRAME, None)
+                .and_then(|body| Event::decode_from_worker(&body))
+            {
+                if events
+                    .send(Message::Core(Input::DesktopWorker(serial, event)))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+        let _ = events.send(Message::Core(Input::DesktopWorkerGone(serial)));
+    });
+    Ok(DesktopWorker {
+        pipe,
+        tx,
+        _job: job,
+    })
 }
 
 pub fn start(
@@ -120,11 +183,21 @@ fn token_for(session: u32) -> windows::core::Result<Handle> {
 }
 
 fn launch(job: &Handle, session: u32, pipe: &str) -> windows::core::Result<u32> {
+    launch_mode(job, session, pipe, "worker", r"winsta0\Winlogon")
+}
+
+fn launch_mode(
+    job: &Handle,
+    session: u32,
+    pipe: &str,
+    subcommand: &str,
+    desktop_name: &str,
+) -> windows::core::Result<u32> {
     let exe = setup::install_exe()?;
     let token = token_for(session)?;
     let app = wide(&exe);
-    let mut command = wide(format!("\"{}\" worker {pipe}", exe.display()));
-    let mut desktop = wide(r"winsta0\Winlogon");
+    let mut command = wide(format!("\"{}\" {subcommand} {pipe}", exe.display()));
+    let mut desktop = wide(desktop_name);
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         lpDesktop: pwstr(&mut desktop),

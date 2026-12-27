@@ -1,5 +1,6 @@
 mod caller;
 mod capture;
+mod desktop_worker;
 mod input;
 mod pipe;
 mod service;
@@ -36,6 +37,7 @@ pub fn run(mode: Mode) -> i32 {
         Mode::Uninstall => setup::uninstall(),
         Mode::Service => service::dispatch(),
         Mode::Worker { pipe } => worker::main(&pipe),
+        Mode::DesktopWorker { pipe } => desktop_worker::main(&pipe),
         Mode::Version => {
             println!("{} protocol {PROTOCOL}", env!("CARGO_PKG_VERSION"));
             0

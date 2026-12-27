@@ -2,7 +2,7 @@ import type { RemoteScreenLockInputCommand } from '@shared/computer/remoteScreen
 import { resolveWinKey } from '../winKey';
 
 /** 与 native/win-lock-service/src/logic/protocol.rs 一起改 */
-export const LOCK_SERVICE_PROTOCOL = 2;
+export const LOCK_SERVICE_PROTOCOL = 3;
 /** 这个前缀下只有管理员能建管道，别的程序没法冒充服务来骗按键 */
 export const LOCK_SERVICE_PIPE =
   '\\\\.\\pipe\\ProtectedPrefix\\Administrators\\EnsoCode\\LockScreen';
@@ -20,7 +20,8 @@ export type LockServiceEvent =
       attemptsRemaining: number;
       retryAfterMs: number;
     }
-  | { kind: 'unavailable' };
+  | { kind: 'unavailable' }
+  | { kind: 'desktop-input-done'; id: number; sent: boolean };
 
 function message(type: number, content: Buffer = Buffer.alloc(0)): Buffer {
   const head = Buffer.alloc(5);
@@ -73,6 +74,32 @@ export function encodeKey(id: number, command: RemoteScreenLockInputCommand): Bu
   return message(4, content);
 }
 
+/** 仅用于解锁后的 Default 桌面管理员窗口控制 */
+export function encodeDesktopMouse(
+  id: number,
+  event: { x: number; y: number; flags: number; data?: number }
+): Buffer {
+  const content = Buffer.alloc(20);
+  content.writeUInt32LE(id >>> 0, 0);
+  content.writeInt32LE(Math.round(event.x), 4);
+  content.writeInt32LE(Math.round(event.y), 8);
+  content.writeUInt32LE(event.flags >>> 0, 12);
+  content.writeInt32LE(Math.max(-2400, Math.min(2400, Math.round(event.data ?? 0))), 16);
+  return message(5, content);
+}
+
+export function encodeDesktopKey(
+  id: number,
+  event: { vk: number; scan: number; flags: number }
+): Buffer {
+  const content = Buffer.alloc(12);
+  content.writeUInt32LE(id >>> 0, 0);
+  content.writeUInt16LE(event.vk & 0xffff, 4);
+  content.writeUInt16LE(event.scan & 0xffff, 6);
+  content.writeUInt32LE(event.flags >>> 0, 8);
+  return message(6, content);
+}
+
 const ANSWERS = ['ready', 'refused', 'away'] as const;
 
 function decode(body: Buffer): LockServiceEvent {
@@ -100,6 +127,12 @@ function decode(body: Buffer): LockServiceEvent {
       };
     case 0x84:
       return { kind: 'unavailable' };
+    case 0x86:
+      return {
+        kind: 'desktop-input-done',
+        id: body.readUInt32LE(1),
+        sent: body.readUInt8(5) === 1,
+      };
     default:
       throw new Error('Unknown message from the lock screen service.');
   }

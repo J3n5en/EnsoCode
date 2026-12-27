@@ -1,7 +1,7 @@
 //! 服务进程：听管道、管 worker。要不要做由 `logic::core` 决定，这里只照做。
 
 use super::pipe::Pipe;
-use super::spawn::{self, Worker};
+use super::spawn::{self, DesktopWorker, Worker};
 use super::{caller, log, pwstr, session, setup, wide, Access};
 use crate::logic::cli::EXIT_FAILED;
 use crate::logic::core::{Core, Effect, Input, Now};
@@ -134,18 +134,24 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
 
     let mut core = Core::new(setup::load_attempts());
     let mut worker: Option<Worker> = None;
+    let mut desktop_worker: Option<DesktopWorker> = None;
     let mut failed_start: Option<u32> = None;
+    let mut failed_desktop_start: Option<u32> = None;
     let started = Instant::now();
     'serve: while !STOPPING.load(Ordering::SeqCst) {
         // 会话变化有通知；在出画面时另外勤查，解锁标志与通知谁先到不一定
-        let wait = Duration::from_millis(match (core.streaming(), core.alone()) {
-            (true, _) => 100,
-            (_, true) => 500,
-            _ => 5_000,
-        });
-        let (input, gone) = match failed_start.take() {
-            Some(serial) => (Input::WorkerGone(serial), None),
-            None => match messages.recv_timeout(wait) {
+        let wait = Duration::from_millis(
+            match (core.streaming(), core.desktop_active(), core.alone()) {
+                (true, _, _) => 100,
+                (_, true, _) => 1_000,
+                (_, _, true) => 500,
+                _ => 5_000,
+            },
+        );
+        let (input, gone) = match (failed_start.take(), failed_desktop_start.take()) {
+            (Some(serial), _) => (Input::WorkerGone(serial), None),
+            (_, Some(serial)) => (Input::DesktopWorkerGone(serial), None),
+            (None, None) => match messages.recv_timeout(wait) {
                 Ok(Message::Core(input)) => (input, None),
                 Ok(Message::Gone(ack)) => (Input::Disconnected, Some(ack)),
                 Err(RecvTimeoutError::Timeout) => (Input::Tick, None),
@@ -162,6 +168,7 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
                 Effect::Send(event) => pipe.write(&event.encode()),
                 Effect::Hangup => pipe.close(),
                 Effect::StopWorker => worker = None,
+                Effect::StopDesktopWorker => desktop_worker = None,
                 Effect::Exit => {
                     log("EnsoCode is gone");
                     break 'serve;
@@ -169,6 +176,11 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
                 Effect::ToWorker(command) => {
                     if let Some(worker) = &worker {
                         worker.send(command);
+                    }
+                }
+                Effect::ToDesktopWorker(command) => {
+                    if let Some(dw) = &desktop_worker {
+                        dw.send(command);
                     }
                 }
                 Effect::StartWorker {
@@ -182,12 +194,25 @@ unsafe extern "system" fn service_main(_argc: u32, _argv: *mut PWSTR) {
                         failed_start = Some(serial);
                     }
                 },
+                Effect::StartDesktopWorker { serial, session } => {
+                    match spawn::start_desktop(serial, session, inbox.clone()) {
+                        Ok(started) => desktop_worker = Some(started),
+                        Err(e) => {
+                            log(&format!(
+                                "cannot start the desktop worker: {:#x}",
+                                e.code().0
+                            ));
+                            failed_desktop_start = Some(serial);
+                        }
+                    }
+                }
             }
         }
         if let Some(ack) = gone {
             let _ = ack.send(());
         }
     }
+    drop(desktop_worker);
     drop(worker);
     log("stopped");
     report(handle, SERVICE_STOPPED, 0);

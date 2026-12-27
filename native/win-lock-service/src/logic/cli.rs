@@ -21,6 +21,7 @@ pub enum Mode {
     Uninstall,
     Service,
     Worker { pipe: String },
+    DesktopWorker { pipe: String },
     Version,
 }
 
@@ -68,6 +69,7 @@ pub fn parse(args: &[String]) -> Option<Mode> {
         ["uninstall"] => Some(Mode::Uninstall),
         ["service"] => Some(Mode::Service),
         ["worker", pipe] => Some(Mode::Worker { pipe: pipe.into() }),
+        ["desktop-worker", pipe] => Some(Mode::DesktopWorker { pipe: pipe.into() }),
         ["version"] => Some(Mode::Version),
         _ => None,
     }
