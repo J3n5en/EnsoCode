@@ -19,6 +19,8 @@ export interface UpdateStatus {
     version: string;
     releaseNotes?: string;
     releaseName?: string;
+    /** 对应 GitHub release 页面，渲染层给「查看完整说明」链接 */
+    releaseUrl?: string;
   };
   /** downloading 时的进度 */
   progress?: {

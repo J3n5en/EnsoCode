@@ -1,5 +1,6 @@
 import type { UpdaterState, UpdateStatus } from '@shared/types/updater';
 import { CHANNEL_METADATA_MISSING_TEXT } from '@shared/updater/checkError';
+import { type ParsedReleaseNotes, parseGroupedReleaseNotes } from '@shared/updater/notesParse';
 import { useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
@@ -25,6 +26,56 @@ const REMARK_PLUGINS = [remarkGfm];
 // GitHub release 的 releaseNotes 是 HTML，先 raw 解析再按默认白名单清洗
 const REHYPE_PLUGINS = [rehypeRaw, rehypeSanitize];
 
+function ReleaseMarkdown({ children }: { children: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
+      components={markdownComponents}
+    >
+      {children}
+    </ReactMarkdown>
+  );
+}
+
+function GroupedReleaseNotes({ notes }: { notes: ParsedReleaseNotes }) {
+  return (
+    <div className="space-y-3">
+      {notes.intro ? (
+        <div className="text-sm">
+          <ReleaseMarkdown>{notes.intro}</ReleaseMarkdown>
+        </div>
+      ) : null}
+      {notes.groups.map((group, index) => (
+        <div
+          // biome-ignore lint/suspicious/noArrayIndexKey: 组名可重复，顺序即身份，整份说明一起替换
+          key={index}
+        >
+          <div className="flex items-baseline gap-1.5">
+            <h3 className="text-sm font-medium">{group.name}</h3>
+            <span className="text-xs text-muted-foreground">{group.items.length}</span>
+          </div>
+          <ul className="mt-1 list-disc space-y-1 pl-5 text-sm [&_p]:my-0">
+            {group.items.map((item, itemIndex) => (
+              <li
+                // biome-ignore lint/suspicious/noArrayIndexKey: 条目可重复，顺序即身份
+                key={itemIndex}
+              >
+                <ReleaseMarkdown>{item}</ReleaseMarkdown>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ))}
+      {notes.trailing ? (
+        <div className="text-xs text-muted-foreground [&_p]:my-0">
+          <ReleaseMarkdown>{notes.trailing}</ReleaseMarkdown>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 /** 升级前查看更新日志：available 可下载，downloaded 可重启安装，其余只读 */
 export function ReleaseNotesDialog({
   open,
@@ -47,6 +98,7 @@ export function ReleaseNotesDialog({
   if (status?.info) lastInfo.current = status.info;
   const info = lastInfo.current;
   const notes = info?.releaseNotes;
+  const grouped = notes ? parseGroupedReleaseNotes(notes) : null;
   const progress =
     status?.status === 'downloading'
       ? t('Downloading update… {{percent}}%', {
@@ -92,19 +144,25 @@ export function ReleaseNotesDialog({
             )}
           </DialogHeader>
           <DialogPanel>
-            {notes ? (
+            {notes && grouped ? (
+              <GroupedReleaseNotes notes={grouped} />
+            ) : notes ? (
               <div className="text-sm">
-                <ReactMarkdown
-                  remarkPlugins={REMARK_PLUGINS}
-                  rehypePlugins={REHYPE_PLUGINS}
-                  components={markdownComponents}
-                >
-                  {notes}
-                </ReactMarkdown>
+                <ReleaseMarkdown>{notes}</ReleaseMarkdown>
               </div>
             ) : (
               <p className="text-sm text-muted-foreground">{t('No release notes provided.')}</p>
             )}
+            {info?.releaseUrl ? (
+              <a
+                href={info.releaseUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-3 block text-xs text-muted-foreground underline"
+              >
+                {t('View full release notes on GitHub')}
+              </a>
+            ) : null}
           </DialogPanel>
           <DialogFooter>
             {progress && (

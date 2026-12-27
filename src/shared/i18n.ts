@@ -336,6 +336,7 @@ export const zhTranslations: Record<string, string> = {
   'Download DMG': '下载 DMG',
   'Release notes': '更新日志',
   "What's new in {{version}}": '{{version}} 更新内容',
+  'View full release notes on GitHub': '在 GitHub 查看完整说明',
   'No release notes provided.': '此版本未提供更新日志。',
   Restart: '重启',
   'Restarting…': '正在重启…',
