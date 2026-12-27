@@ -126,6 +126,7 @@ import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { ScreenStutterHint } from './ScreenStutterHint';
 import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
+import { offerHasH264 } from './screenCodecHint';
 import { type CursorDotLook, createScreenCursorDot } from './screenCursorDot';
 import { createScreenDragSender } from './screenDragSender';
 import {
@@ -480,6 +481,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const [freezeStatus, setFreezeStatus] = useState<FreezeWatchStatus>('healthy');
   const [freezeNotify, setFreezeNotify] = useState(false);
   const [videoRoute, setVideoRoute] = useState<ScreenVideoRoute | null>(null);
+  /** 这一场里电脑的报价出现过 H.264 没有；换会话时清空，重连时保留（回退后报价就没有了） */
+  const [h264Offered, setH264Offered] = useState<boolean | null>(null);
   /** 这次控屏会话开始的时刻；换线路、换画面源仍是同一次 */
   const [connectedAt, setConnectedAt] = useState<number | null>(null);
   /** 真正收到的 JPEG；frameSize 会先填上电脑打算发的尺寸 */
@@ -1355,6 +1358,8 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       if (sessionIdRef.current !== sessionId) return;
       teardownPeer(false);
       armConnectTimer();
+      const offered = offerHasH264(sdp);
+      if (offered !== null) setH264Offered((prev) => offered || prev === true);
       videoRetryRef.current.started(Date.now());
       let created: RTCPeerConnection | null = null;
       try {
@@ -1474,6 +1479,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
         setErrorMessage(t('Remote screen streaming is unavailable on this host.'));
         return 'refused';
       }
+      setH264Offered(null);
 
       // 专属虚拟屏随旧会话一起撤掉，重连时不能再选它
       const goneSourceId = virtualDisplaySourceIdRef.current;
@@ -3690,6 +3696,7 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       read={readNetwork}
       targetFps={relayed ? Math.min(qualityOpts.fps, relayed.fps) : qualityOpts.fps}
       connectedAt={phase === 'live' ? connectedAt : null}
+      h264Offered={h264Offered}
     />
   );
 

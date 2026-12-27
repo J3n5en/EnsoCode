@@ -5688,6 +5688,8 @@ export const zhTranslations: Record<string, string> = {
   'Bandwidth in use': '带宽占用',
   'Packet loss': '丢包率',
   'Video encoding': '视频编码',
+  'H.264 encoder unavailable': '电脑没有 H.264 编码',
+  'H.264 was dropped': '电脑放弃了 H.264',
   'Connected for': '连接时长',
   Channel: '通道',
   'Local network, direct': '局域网直连',
