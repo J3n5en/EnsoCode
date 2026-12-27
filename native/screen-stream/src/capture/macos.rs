@@ -6,9 +6,12 @@ use std::ptr;
 use std::sync::{Arc, Mutex};
 
 use crate::capture::cursor::draw_fallback_arrow_bgra;
-use crate::capture::{CapturedBgra, EncodedUnit, NativeCodec, PlatformBackend, StreamConfig};
+use crate::capture::{
+    CapturedBgra, DirectCaptureOutcome, DirectEncodedFrame, EncodedUnit, NativeCodec,
+    PlatformBackend, StreamConfig,
+};
 use crate::wire::{encode_dual_yuv444_payload, WireCodec};
-use crate::yuv444::{bgra_to_nv12, split_bgra_to_dual_nv12, Nv12Frame};
+use crate::yuv444::{bgra_to_nv12_into, split_bgra_to_dual_nv12_into, DualNv12Frames, Nv12Frame};
 
 type OSStatus = i32;
 type CFTypeRef = *const c_void;
@@ -150,7 +153,20 @@ extern "C" {
         pixel_buffer: CVPixelBufferRef,
         plane_index: usize,
     ) -> usize;
+    fn CVPixelBufferRetain(texture: CVPixelBufferRef) -> CVPixelBufferRef;
     fn CVPixelBufferRelease(texture: CVPixelBufferRef);
+}
+
+extern "C" {
+    fn enso_sck_start(
+        display_id: u32,
+        width: i32,
+        height: i32,
+        fps: i32,
+        nv12_mode: i32,
+    ) -> *mut c_void;
+    fn enso_sck_take_latest(handle: *mut c_void, wait_ms: i32) -> CVPixelBufferRef;
+    fn enso_sck_stop(handle: *mut c_void);
 }
 
 #[link(name = "CoreMedia", kind = "framework")]
@@ -482,6 +498,62 @@ impl VtEncoder {
         }
     }
 
+    /// 零拷贝编码现成的 `CVPixelBufferRef`（如 ScreenCaptureKit GPU 输出的 `'420v'` NV12 帧）。
+    pub fn encode_pixel_buffer(
+        &mut self,
+        pb: CVPixelBufferRef,
+        force_keyframe: bool,
+    ) -> Result<Option<EncodedUnit>, String> {
+        let pts = unsafe { CMTimeMake(self.frame_idx, self.fps.max(1) as i32) };
+        let dur = unsafe { CMTimeMake(1, self.fps.max(1) as i32) };
+        self.frame_idx += 1;
+
+        let frame_props = if force_keyframe {
+            unsafe {
+                let keys = [kVTEncodeFrameOptionKey_ForceKeyFrame];
+                let vals = [kCFBooleanTrue];
+                CFDictionaryCreate(
+                    kCFAllocatorDefault,
+                    keys.as_ptr(),
+                    vals.as_ptr(),
+                    1,
+                    &kCFTypeDictionaryKeyCallBacks,
+                    &kCFTypeDictionaryValueCallBacks,
+                )
+            }
+        } else {
+            ptr::null()
+        };
+
+        let mut flags: u32 = 0;
+        let encode_st = unsafe {
+            VTCompressionSessionEncodeFrame(
+                self.session,
+                pb,
+                pts,
+                dur,
+                frame_props,
+                ptr::null_mut(),
+                &mut flags,
+            )
+        };
+        unsafe {
+            if !frame_props.is_null() {
+                CFRelease(frame_props);
+            }
+        }
+        if encode_st != 0 {
+            return Err(format!(
+                "VTCompressionSessionEncodeFrame failed: {encode_st}"
+            ));
+        }
+        unsafe {
+            VTCompressionSessionCompleteFrames(self.session, pts);
+        }
+        let mut guard = self.output.lock().map_err(|_| "vt output lock poisoned")?;
+        Ok(guard.pop())
+    }
+
     pub fn encode_nv12(
         &mut self,
         nv12: &Nv12Frame,
@@ -525,55 +597,11 @@ impl VtEncoder {
             CVPixelBufferUnlockBaseAddress(pb, 0);
         }
 
-        let pts = unsafe { CMTimeMake(self.frame_idx, self.fps.max(1) as i32) };
-        let dur = unsafe { CMTimeMake(1, self.fps.max(1) as i32) };
-        self.frame_idx += 1;
-
-        let frame_props = if force_keyframe {
-            unsafe {
-                let keys = [kVTEncodeFrameOptionKey_ForceKeyFrame];
-                let vals = [kCFBooleanTrue];
-                CFDictionaryCreate(
-                    kCFAllocatorDefault,
-                    keys.as_ptr(),
-                    vals.as_ptr(),
-                    1,
-                    &kCFTypeDictionaryKeyCallBacks,
-                    &kCFTypeDictionaryValueCallBacks,
-                )
-            }
-        } else {
-            ptr::null()
-        };
-
-        let mut flags: u32 = 0;
-        let encode_st = unsafe {
-            VTCompressionSessionEncodeFrame(
-                self.session,
-                pb,
-                pts,
-                dur,
-                frame_props,
-                ptr::null_mut(),
-                &mut flags,
-            )
-        };
+        let res = self.encode_pixel_buffer(pb, force_keyframe);
         unsafe {
-            if !frame_props.is_null() {
-                CFRelease(frame_props);
-            }
             CVPixelBufferRelease(pb);
         }
-        if encode_st != 0 {
-            return Err(format!(
-                "VTCompressionSessionEncodeFrame failed: {encode_st}"
-            ));
-        }
-        unsafe {
-            VTCompressionSessionCompleteFrames(self.session, pts);
-        }
-        let mut guard = self.output.lock().map_err(|_| "vt output lock poisoned")?;
-        Ok(guard.pop())
+        res
     }
 }
 
@@ -620,6 +648,18 @@ pub struct MacosBackend {
     encoder: Option<ActiveMacEncoder>,
     encoder_codec: Option<NativeCodec>,
     encoder_dims: (usize, usize),
+    nv12_buf: Nv12Frame,
+    dual_buf: DualNv12Frames,
+    sck_handle: *mut c_void,
+    sck_key: Option<(u32, usize, usize, u16)>,
+    sck_failed: bool,
+    last_sck_pb: CVPixelBufferRef,
+}
+
+impl Drop for MacosBackend {
+    fn drop(&mut self) {
+        self.stop_sck();
+    }
 }
 
 impl MacosBackend {
@@ -628,6 +668,48 @@ impl MacosBackend {
             encoder: None,
             encoder_codec: None,
             encoder_dims: (0, 0),
+            nv12_buf: Nv12Frame::default(),
+            dual_buf: DualNv12Frames::default(),
+            sck_handle: ptr::null_mut(),
+            sck_key: None,
+            sck_failed: false,
+            last_sck_pb: ptr::null_mut(),
+        }
+    }
+
+    fn stop_sck(&mut self) {
+        if !self.sck_handle.is_null() {
+            unsafe {
+                enso_sck_stop(self.sck_handle);
+            }
+            self.sck_handle = ptr::null_mut();
+        }
+        if !self.last_sck_pb.is_null() {
+            unsafe {
+                CVPixelBufferRelease(self.last_sck_pb);
+            }
+            self.last_sck_pb = ptr::null_mut();
+        }
+        self.sck_key = None;
+    }
+
+    fn compute_target_dims(display_id: u32, max_w: usize, max_h: usize) -> (usize, usize) {
+        let did = if display_id == 0 {
+            unsafe { CGMainDisplayID() }
+        } else {
+            display_id
+        };
+        let bounds = unsafe { CGDisplayBounds(did) };
+        if bounds.width >= 2.0 && bounds.height >= 2.0 {
+            // Retina 屏幕按 2x 物理像素上限等比缩放，再受 max_w/max_h 约束
+            let src_w = bounds.width * 2.0;
+            let src_h = bounds.height * 2.0;
+            let scale = (1.0f64).min(max_w as f64 / src_w).min(max_h as f64 / src_h);
+            let w = (((src_w * scale).round() as usize) & !1).max(2);
+            let h = (((src_h * scale).round() as usize) & !1).max(2);
+            (w, h)
+        } else {
+            ((max_w & !1).max(2), (max_h & !1).max(2))
         }
     }
 
@@ -690,11 +772,92 @@ impl MacosBackend {
 
 impl PlatformBackend for MacosBackend {
     fn name(&self) -> &'static str {
-        "macos-cg-videotoolbox"
+        "macos-sck-videotoolbox"
     }
 
     fn supported_codecs(&self) -> &'static [&'static str] {
         &["hevc", "h264", "h264_yuv444"]
+    }
+
+    fn capture_and_encode_direct(
+        &mut self,
+        cfg: &StreamConfig,
+        force_keyframe: bool,
+    ) -> Result<DirectCaptureOutcome, String> {
+        // Dual YUV 4:4:4 需要 BGRA 拆分双路，走 BGRA 路径；HEVC / H.264 走 ScreenCaptureKit GPU NV12 零拷贝直通
+        if cfg.codec == NativeCodec::H264Yuv444 || self.sck_failed {
+            return Ok(DirectCaptureOutcome::FallbackBgra);
+        }
+        let (dst_w, dst_h) =
+            Self::compute_target_dims(cfg.display_id, cfg.width as usize, cfg.height as usize);
+        let key = (cfg.display_id, dst_w, dst_h, cfg.fps);
+        if self.sck_handle.is_null() || self.sck_key != Some(key) {
+            self.stop_sck();
+            let handle = unsafe {
+                enso_sck_start(
+                    cfg.display_id,
+                    dst_w as i32,
+                    dst_h as i32,
+                    cfg.fps as i32,
+                    1,
+                )
+            };
+            if handle.is_null() {
+                self.sck_failed = true;
+                return Ok(DirectCaptureOutcome::FallbackBgra);
+            }
+            self.sck_handle = handle;
+            self.sck_key = Some(key);
+        }
+
+        let wait_ms = if self.last_sck_pb.is_null() { 50 } else { 2 };
+        let fresh_pb = unsafe { enso_sck_take_latest(self.sck_handle, wait_ms) };
+        let use_pb = if !fresh_pb.is_null() {
+            unsafe {
+                if !self.last_sck_pb.is_null() {
+                    CVPixelBufferRelease(self.last_sck_pb);
+                }
+                self.last_sck_pb = CVPixelBufferRetain(fresh_pb);
+            }
+            fresh_pb
+        } else if force_keyframe && !self.last_sck_pb.is_null() {
+            self.last_sck_pb
+        } else {
+            return Ok(DirectCaptureOutcome::NoChange);
+        };
+
+        self.ensure_encoder(dst_w, dst_h, cfg)?;
+        let encoded = match self.encoder.as_mut() {
+            Some(ActiveMacEncoder::Single(vt)) => {
+                let res = vt.encode_pixel_buffer(use_pb, force_keyframe)?;
+                res.map(|u| {
+                    let wire = if vt.is_hevc {
+                        WireCodec::HevcAnnexB
+                    } else {
+                        WireCodec::H264AnnexB
+                    };
+                    DirectEncodedFrame {
+                        width: dst_w,
+                        height: dst_h,
+                        wire_codec: wire,
+                        payload: u.annex_b,
+                        keyframe: u.keyframe,
+                    }
+                })
+            }
+            _ => None,
+        };
+
+        if !fresh_pb.is_null() {
+            unsafe {
+                CVPixelBufferRelease(fresh_pb);
+            }
+        }
+
+        Ok(match encoded {
+            Some(frame) => DirectCaptureOutcome::Encoded(frame),
+            None => DirectCaptureOutcome::NoChange,
+        })
     }
 
     fn capture_bgra(
@@ -786,8 +949,8 @@ impl PlatformBackend for MacosBackend {
         let enc = self.encoder.as_mut().ok_or("encoder not initialized")?;
         match enc {
             ActiveMacEncoder::Single(vt) => {
-                let nv12 = bgra_to_nv12(&frame.bgra, frame.width, frame.height);
-                let Some(unit) = vt.encode_nv12(&nv12, force_keyframe)? else {
+                bgra_to_nv12_into(&frame.bgra, frame.width, frame.height, &mut self.nv12_buf);
+                let Some(unit) = vt.encode_nv12(&self.nv12_buf, force_keyframe)? else {
                     return Ok(None);
                 };
                 let wire_codec = if vt.is_hevc {
@@ -798,11 +961,17 @@ impl PlatformBackend for MacosBackend {
                 Ok(Some((wire_codec, unit.annex_b, unit.keyframe)))
             }
             ActiveMacEncoder::DualYuv444 { main, aux } => {
-                let dual = split_bgra_to_dual_nv12(&frame.bgra, frame.width, frame.height);
-                let Some(m) = main.encode_nv12(&dual.main, force_keyframe)? else {
+                split_bgra_to_dual_nv12_into(
+                    &frame.bgra,
+                    frame.width,
+                    frame.height,
+                    &mut self.dual_buf,
+                );
+                let Some(m) = main.encode_nv12(&self.dual_buf.main, force_keyframe)? else {
                     return Ok(None);
                 };
-                let Some(a) = aux.encode_nv12(&dual.aux, force_keyframe || m.keyframe)? else {
+                let Some(a) = aux.encode_nv12(&self.dual_buf.aux, force_keyframe || m.keyframe)?
+                else {
                     return Ok(None);
                 };
                 let packed = encode_dual_yuv444_payload(&m.annex_b, &a.annex_b);
@@ -816,6 +985,8 @@ impl PlatformBackend for MacosBackend {
     }
 
     fn reset_encoder(&mut self) {
+        self.stop_sck();
+        self.sck_failed = false;
         self.encoder = None;
         self.encoder_codec = None;
         self.encoder_dims = (0, 0);

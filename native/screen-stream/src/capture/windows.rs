@@ -34,8 +34,9 @@ use windows::Win32::System::Variant::VARIANT;
 
 use crate::capture::cursor::{composite_dxgi_pointer_bgra, draw_fallback_arrow_bgra};
 use crate::capture::{CapturedBgra, EncodedUnit, NativeCodec, PlatformBackend, StreamConfig};
+use crate::pool::parallel_for_chunks;
 use crate::wire::{encode_dual_yuv444_payload, WireCodec};
-use crate::yuv444::{bgra_to_nv12, split_bgra_to_dual_nv12, Nv12Frame};
+use crate::yuv444::{bgra_to_nv12_into, split_bgra_to_dual_nv12_into, DualNv12Frames, Nv12Frame};
 
 const MF_STARTUP_FULL: u32 = 0;
 
@@ -115,7 +116,7 @@ impl DxgiCapture {
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource: Option<IDXGIResource> = None;
-            let timeout_ms = if self.has_desktop { 4 } else { 100 };
+            let timeout_ms = if self.has_desktop { 2 } else { 100 };
             match self
                 .duplication
                 .AcquireNextFrame(timeout_ms, &mut info, &mut resource)
@@ -268,28 +269,26 @@ fn downscale_bgra_box(
             bgra[y * dst_stride..(y + 1) * dst_stride].copy_from_slice(s);
         }
     } else {
-        // 预计算列映射表，彻底消灭内层循环的 360 万次整数除法，并按行多线程并行拷贝
+        // 预计算列映射表，彻底消灭内层循环的 360 万次整数除法，并复用常驻线程池并行拷贝
         let x_offsets: Vec<usize> = (0..dst_w)
             .map(|x| ((x * src_w / dst_w).min(src_w - 1)) * 4)
             .collect();
-        let workers = if dst_h >= 256 {
-            std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1)
-                .clamp(1, 8)
-                .min(dst_h / 64)
-                .max(1)
-        } else {
-            1
-        };
-        let copy_band = |start_y: usize, out: &mut [u8]| {
-            let rows = out.len() / dst_stride;
-            for local_y in 0..rows {
-                let y = start_y + local_y;
+        let bgra_base = bgra.as_mut_ptr() as usize;
+        let x_map = &x_offsets;
+        parallel_for_chunks(dst_h, 64, move |y0, count| {
+            // SAFETY: 各 worker 写入互不重叠的 `[y0..y0+count]` 行区间
+            let out = unsafe {
+                std::slice::from_raw_parts_mut(
+                    (bgra_base as *mut u8).add(y0 * dst_stride),
+                    count * dst_stride,
+                )
+            };
+            for local_y in 0..count {
+                let y = y0 + local_y;
                 let sy = (y * src_h / dst_h).min(src_h - 1);
                 let s_row = &src[sy * row_pitch..sy * row_pitch + src_w * 4];
                 let d_row = &mut out[local_y * dst_stride..(local_y + 1) * dst_stride];
-                for (dx, &so) in x_offsets.iter().enumerate() {
+                for (dx, &so) in x_map.iter().enumerate() {
                     let doff = dx * 4;
                     d_row[doff] = s_row[so];
                     d_row[doff + 1] = s_row[so + 1];
@@ -297,40 +296,7 @@ fn downscale_bgra_box(
                     d_row[doff + 3] = s_row[so + 3];
                 }
             }
-        };
-        if workers <= 1 {
-            copy_band(0, &mut bgra);
-        } else {
-            let rows_per_chunk = dst_h.div_ceil(workers);
-            std::thread::scope(|s| {
-                let mut rem = bgra.as_mut_slice();
-                let mut start_y = 0usize;
-                while start_y < dst_h {
-                    let count = (dst_h - start_y).min(rows_per_chunk);
-                    let (chunk, next) = rem.split_at_mut(count * dst_stride);
-                    rem = next;
-                    let y0 = start_y;
-                    let x_map = &x_offsets;
-                    s.spawn(move || {
-                        for local_y in 0..count {
-                            let y = y0 + local_y;
-                            let sy = (y * src_h / dst_h).min(src_h - 1);
-                            let s_row = &src[sy * row_pitch..sy * row_pitch + src_w * 4];
-                            let d_row =
-                                &mut chunk[local_y * dst_stride..(local_y + 1) * dst_stride];
-                            for (dx, &so) in x_map.iter().enumerate() {
-                                let doff = dx * 4;
-                                d_row[doff] = s_row[so];
-                                d_row[doff + 1] = s_row[so + 1];
-                                d_row[doff + 2] = s_row[so + 2];
-                                d_row[doff + 3] = s_row[so + 3];
-                            }
-                        }
-                    });
-                    start_y += count;
-                }
-            });
-        }
+        });
     }
     CapturedBgra {
         width: dst_w,
@@ -705,6 +671,8 @@ pub struct WindowsBackend {
     encoder: Option<ActiveWinEncoder>,
     encoder_codec: Option<NativeCodec>,
     encoder_dims: (usize, usize),
+    nv12_buf: Nv12Frame,
+    dual_buf: DualNv12Frames,
 }
 
 impl WindowsBackend {
@@ -715,6 +683,8 @@ impl WindowsBackend {
             encoder: None,
             encoder_codec: None,
             encoder_dims: (0, 0),
+            nv12_buf: Nv12Frame::default(),
+            dual_buf: DualNv12Frames::default(),
         }
     }
 
@@ -822,8 +792,8 @@ impl PlatformBackend for WindowsBackend {
         let enc = self.encoder.as_mut().ok_or("encoder missing")?;
         match enc {
             ActiveWinEncoder::Single(mf) => {
-                let nv12 = bgra_to_nv12(&frame.bgra, frame.width, frame.height);
-                let Some(u) = mf.encode_nv12(&nv12, force_keyframe)? else {
+                bgra_to_nv12_into(&frame.bgra, frame.width, frame.height, &mut self.nv12_buf);
+                let Some(u) = mf.encode_nv12(&self.nv12_buf, force_keyframe)? else {
                     return Ok(None);
                 };
                 let wire = if mf.is_hevc {
@@ -834,11 +804,17 @@ impl PlatformBackend for WindowsBackend {
                 Ok(Some((wire, u.annex_b, u.keyframe)))
             }
             ActiveWinEncoder::DualYuv444 { main, aux } => {
-                let dual = split_bgra_to_dual_nv12(&frame.bgra, frame.width, frame.height);
-                let Some(m) = main.encode_nv12(&dual.main, force_keyframe)? else {
+                split_bgra_to_dual_nv12_into(
+                    &frame.bgra,
+                    frame.width,
+                    frame.height,
+                    &mut self.dual_buf,
+                );
+                let Some(m) = main.encode_nv12(&self.dual_buf.main, force_keyframe)? else {
                     return Ok(None);
                 };
-                let Some(a) = aux.encode_nv12(&dual.aux, force_keyframe || m.keyframe)? else {
+                let Some(a) = aux.encode_nv12(&self.dual_buf.aux, force_keyframe || m.keyframe)?
+                else {
                     return Ok(None);
                 };
                 Ok(Some((

@@ -1,9 +1,9 @@
 //! 64x64 混合无损脏块检测与打包：视频动完停稳后补发无损 TilePatchBatch，纯色块走 4 字节快路径。
 
+use crate::pool::parallel_for_chunks;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
 use std::io::Write;
-use std::thread;
 
 pub const TILE_SIZE: usize = 64;
 const MODE_SOLID_RGBA: u8 = 0;
@@ -62,53 +62,26 @@ impl HybridTileTracker {
         }
 
         let mut new_hashes = vec![0u64; cols * rows];
-        let workers = if rows >= 8 {
-            thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(1)
-                .clamp(1, 8)
-                .min(rows / 2)
-                .max(1)
-        } else {
-            1
-        };
-        if workers <= 1 {
-            for ty in 0..rows {
+        let hash_base = new_hashes.as_mut_ptr() as usize;
+        parallel_for_chunks(rows, 2, move |ty0, count| {
+            // SAFETY: 各 worker 仅写各自互不重叠的 `[ty0..ty0+count]` 行区间
+            let slice = unsafe {
+                std::slice::from_raw_parts_mut(
+                    (hash_base as *mut u64).add(ty0 * cols),
+                    count * cols,
+                )
+            };
+            for local_ty in 0..count {
+                let ty = ty0 + local_ty;
                 let y0 = ty * TILE_SIZE;
                 let th = (height - y0).min(TILE_SIZE);
                 for tx in 0..cols {
                     let x0 = tx * TILE_SIZE;
                     let tw = (width - x0).min(TILE_SIZE);
-                    new_hashes[ty * cols + tx] = hash_tile_bgra(bgra, width, x0, y0, tw, th);
+                    slice[local_ty * cols + tx] = hash_tile_bgra(bgra, width, x0, y0, tw, th);
                 }
             }
-        } else {
-            let rows_per_chunk = rows.div_ceil(workers);
-            thread::scope(|s| {
-                let mut rem = new_hashes.as_mut_slice();
-                let mut start_ty = 0usize;
-                while start_ty < rows {
-                    let count = (rows - start_ty).min(rows_per_chunk);
-                    let (chunk, next) = rem.split_at_mut(count * cols);
-                    rem = next;
-                    let ty0 = start_ty;
-                    s.spawn(move || {
-                        for local_ty in 0..count {
-                            let ty = ty0 + local_ty;
-                            let y0 = ty * TILE_SIZE;
-                            let th = (height - y0).min(TILE_SIZE);
-                            for tx in 0..cols {
-                                let x0 = tx * TILE_SIZE;
-                                let tw = (width - x0).min(TILE_SIZE);
-                                chunk[local_ty * cols + tx] =
-                                    hash_tile_bgra(bgra, width, x0, y0, tw, th);
-                            }
-                        }
-                    });
-                    start_ty += count;
-                }
-            });
-        }
+        });
 
         let mut any_changed = false;
         let mut ready_tiles: Vec<(usize, usize)> = Vec::new();
