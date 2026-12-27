@@ -1,8 +1,8 @@
 //! 64x64 混合无损脏块检测与打包：视频动完停稳后补发无损 TilePatchBatch，纯色块走 4 字节快路径。
 
-use std::io::Write;
 use flate2::write::DeflateEncoder;
 use flate2::Compression;
+use std::io::Write;
 
 pub const TILE_SIZE: usize = 64;
 const MODE_SOLID_RGBA: u8 = 0;
@@ -43,7 +43,12 @@ impl HybridTileTracker {
     }
 
     /// 喂入最新一帧 BGRA；返回 (是否有脏块变化, 可立即补发的无损 TilePatchBatch 载荷)。
-    pub fn observe_bgra(&mut self, bgra: &[u8], width: usize, height: usize) -> (bool, Option<Vec<u8>>) {
+    pub fn observe_bgra(
+        &mut self,
+        bgra: &[u8],
+        width: usize,
+        height: usize,
+    ) -> (bool, Option<Vec<u8>>) {
         let cols = width.div_ceil(TILE_SIZE);
         let rows = height.div_ceil(TILE_SIZE);
         if self.width != width || self.height != height {
@@ -96,22 +101,27 @@ impl HybridTileTracker {
     }
 }
 
-fn hash_tile_bgra(bgra: &[u8], stride_px: usize, x0: usize, y0: usize, tw: usize, th: usize) -> u64 {
+fn hash_tile_bgra(
+    bgra: &[u8],
+    stride_px: usize,
+    x0: usize,
+    y0: usize,
+    tw: usize,
+    th: usize,
+) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     for y in y0..(y0 + th) {
         let row_start = (y * stride_px + x0) * 4;
         let row_bytes = &bgra[row_start..row_start + tw * 4];
-        for chunk in row_bytes.chunks_exact(8) {
-            let v = u64::from_le_bytes(chunk.try_into().unwrap());
+        let (chunks, tail) = row_bytes.as_chunks::<8>();
+        for chunk in chunks {
+            let v = u64::from_le_bytes(*chunk);
             hash ^= v;
             hash = hash.wrapping_mul(0x100000001b3);
         }
-        let rem = row_bytes.len() & 7;
-        if rem > 0 {
-            for &b in &row_bytes[row_bytes.len() - rem..] {
-                hash ^= b as u64;
-                hash = hash.wrapping_mul(0x100000001b3);
-            }
+        for &b in tail {
+            hash ^= b as u64;
+            hash = hash.wrapping_mul(0x100000001b3);
         }
     }
     hash
@@ -140,7 +150,12 @@ fn encode_tile_batch(
 
         rgba_scratch.clear();
         let first_off = (y0 * width + x0) * 4;
-        let first = [bgra[first_off + 2], bgra[first_off + 1], bgra[first_off], 255u8];
+        let first = [
+            bgra[first_off + 2],
+            bgra[first_off + 1],
+            bgra[first_off],
+            255u8,
+        ];
         let mut solid = true;
 
         for y in y0..(y0 + th) {
@@ -168,10 +183,7 @@ fn encode_tile_batch(
             out.extend_from_slice(&first);
         } else {
             let mut enc = DeflateEncoder::new(Vec::new(), Compression::fast());
-            let compressed = enc
-                .write_all(&rgba_scratch)
-                .and_then(|_| enc.finish())
-                .ok();
+            let compressed = enc.write_all(&rgba_scratch).and_then(|_| enc.finish()).ok();
             if let Some(deflated) = compressed.filter(|c| c.len() < rgba_scratch.len()) {
                 out.push(MODE_DEFLATE_RGBA);
                 out.extend_from_slice(&(deflated.len() as u32).to_le_bytes());
@@ -194,7 +206,8 @@ mod tests {
     fn emits_solid_tile_patch_after_motion_settles() {
         let mut tracker = HybridTileTracker::new();
         let mut bgra = vec![0u8; 128 * 64 * 4];
-        for px in bgra.chunks_exact_mut(4) {
+        let (pixels, _) = bgra.as_chunks_mut::<4>();
+        for px in pixels {
             px.copy_from_slice(&[34, 30, 30, 255]); // BGR(34,30,30) -> RGB(30,30,34)
         }
         // 第一拍：全屏变更

@@ -87,6 +87,9 @@ mac:
       to: bin/enso
     - from: build/finder
       to: finder
+    # 原生远程桌面硬编守护进程；由 scripts/build-screen-stream.mjs 生成，after-pack 核对架构
+    - from: native/screen-stream/dist
+      to: screen-stream
   hardenedRuntime: true
   gatekeeperAssess: false
   # 公证与 staple 由 scripts/after-sign.mjs 负责，staple 断网可重试
@@ -115,6 +118,9 @@ win:
     # 只有 Windows 带；由 scripts/build-win-lock-service.mjs 生成，after-pack 核对它确实进了包
     - from: native/win-lock-service/dist
       to: win-lock-service
+    # 原生远程桌面硬编守护进程；由 scripts/build-screen-stream.mjs 生成，after-pack 核对架构
+    - from: native/screen-stream/dist
+      to: screen-stream
 nsis:
   artifactName: ${productName}-Setup-${version}.exe
   include: build/installer.nsh

@@ -2,7 +2,9 @@
 
 #[derive(Debug, Clone)]
 pub struct Nv12Frame {
+    #[allow(dead_code)]
     pub width: usize,
+    #[allow(dead_code)]
     pub height: usize,
     pub y: Vec<u8>,
     pub uv: Vec<u8>,
