@@ -68,15 +68,15 @@ import type {
   CaptureSignalPayload,
 } from './remoteScreenCapture';
 import {
-  type CursorShapeWatcher,
-  createCursorShapeWatcher,
-  type ReadCursorShapeFn,
-} from './remoteScreenCursor';
-import {
   createHostClipboardSyncWatcher,
   type HostClipboardBridge,
   type HostClipboardSyncWatcher,
 } from './remoteScreenClipboard';
+import {
+  type CursorShapeWatcher,
+  createCursorShapeWatcher,
+  type ReadCursorShapeFn,
+} from './remoteScreenCursor';
 import type { LockPreviewSource } from './remoteScreenLockPreview';
 import { createVideoLog, type VideoAttempt } from './remoteScreenVideoLog';
 import {
