@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import {
   isXaiResponsesHost,
+  maskExaApiKey,
   nativeSearchKindFor,
+  normalizeExaApiKey,
   parseWebSearchChain,
   WEB_SEARCH_CHAIN_MAX,
   webSearchCandidateProviders,
@@ -125,5 +127,39 @@ describe('webSearchCandidateProviders', () => {
     ];
     const out = webSearchCandidateProviders(list);
     expect(out.map((p) => p.id)).toEqual(['xai', 'ag', 'ga']);
+  });
+});
+
+describe('exaApiKey', () => {
+  it('normalizeExaApiKey 只收字符串并 trim，其余当未设置', () => {
+    expect(normalizeExaApiKey('  exa_abc  ')).toBe('exa_abc');
+    expect(normalizeExaApiKey('')).toBe('');
+    expect(normalizeExaApiKey('   ')).toBe('');
+    expect(normalizeExaApiKey(undefined)).toBe('');
+    expect(normalizeExaApiKey(null)).toBe('');
+    expect(normalizeExaApiKey(12)).toBe('');
+    expect(normalizeExaApiKey({ key: 'exa_abc' })).toBe('');
+  });
+
+  it('mask 保留前缀和末四位，不露出正文里超过 4 字符的连续片段', () => {
+    const body = 'abcdefghijklmnop';
+    const key = `exa_${body}`;
+    const masked = maskExaApiKey(key);
+    expect(masked.startsWith('exa_')).toBe(true);
+    expect(masked.endsWith(body.slice(-4))).toBe(true);
+    expect(masked).not.toContain(key);
+    for (let size = 5; size <= body.length; size += 1) {
+      for (let index = 0; index + size <= body.length; index += 1) {
+        expect(masked).not.toContain(body.slice(index, index + size));
+      }
+    }
+    expect(maskExaApiKey('')).toBe('••••');
+    expect(maskExaApiKey('ab')).toBe('••••');
+    expect(maskExaApiKey('abcd')).toBe('••••');
+    expect(maskExaApiKey('exa_ab')).toBe('exa_••••');
+    const long = 'k'.repeat(24);
+    const hidden = maskExaApiKey(long);
+    expect(hidden).not.toBe(long);
+    expect(hidden.includes(long)).toBe(false);
   });
 });

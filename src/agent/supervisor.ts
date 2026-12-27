@@ -177,7 +177,7 @@ import {
   GLOBAL_CLASSIFIER_DEFAULT_TIMEOUT_MS,
   VIRTUAL_PROVIDER_ID,
 } from '@shared/virtualModels';
-import type { WebSearchChainEntry } from '@shared/webSearchChain';
+import { normalizeExaApiKey, type WebSearchChainEntry } from '@shared/webSearchChain';
 import type { WindowsLocalShell } from '@shared/windowsLocalShell';
 import { version as appVersion } from '../../package.json';
 import {
@@ -1413,6 +1413,8 @@ export class SessionSupervisor {
   private disabledWorkflowPresets: string[] = [];
   /** undefined 跟随会话；空数组表示已配置但全部不可用，直接走 Exa。 */
   private webSearchChain: readonly WebSearchChainEntry[] | undefined;
+  /** 用户自备的 Exa key；空/缺省走免 key 托管。 */
+  private webSearchExaApiKey: string | undefined;
   private imageGeneration: ImageGenerationState = { config: null };
   /**
    * Main 推送的统一模型目录。revision 与自定义 provider 语义都没变时不再注册。
@@ -2361,6 +2363,7 @@ export class SessionSupervisor {
     if (command.type === 'set-web-search-config') {
       this.webSearchChain =
         (command.configured ?? command.chain.length > 0) ? command.chain : undefined;
+      this.webSearchExaApiKey = normalizeExaApiKey(command.exaApiKey) || undefined;
       // OAuth 第二账号克隆在 worker runtime 里按需注册，否则链物化时 find 取不到
       void this.getRuntime()
         .then((runtime) => {
@@ -4296,7 +4299,12 @@ export class SessionSupervisor {
           if (tier === 'readonly') {
             return [
               ...readOnlyTools(childGate),
-              ...(toolEnabled('web') ? createWebTools({ chain: () => this.webSearchChain }) : []),
+              ...(toolEnabled('web')
+                ? createWebTools({
+                    chain: () => this.webSearchChain,
+                    exaApiKey: () => this.webSearchExaApiKey,
+                  })
+                : []),
             ];
           }
           return [
@@ -4682,7 +4690,13 @@ export class SessionSupervisor {
             createSendImageTool(delegation, cwd, confirmOutsideImage(gate)),
           ]
         : []),
-      ...builtin('web', createWebTools({ chain: () => this.webSearchChain })),
+      ...builtin(
+        'web',
+        createWebTools({
+          chain: () => this.webSearchChain,
+          exaApiKey: () => this.webSearchExaApiKey,
+        })
+      ),
       ...builtin('image_generation', [
         createImageGenTool({
           getConfig: () => this.imageGeneration,

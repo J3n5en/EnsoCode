@@ -15,7 +15,7 @@ import {
 } from '@shared/types/builtinTools';
 import { resolveEditMode } from '@shared/types/editMode';
 import { resolveAutoRestartMode } from '@shared/updater/idleRestart';
-import { parseWebSearchChain } from '@shared/webSearchChain';
+import { normalizeExaApiKey, parseWebSearchChain } from '@shared/webSearchChain';
 
 /**
  * 持久化数据的版本迁移。
@@ -70,6 +70,8 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     'webSearchChain' in source
       ? { webSearchChain: parseWebSearchChain(source.webSearchChain) }
       : {};
+  const exaApiKey =
+    'exaApiKey' in source ? { exaApiKey: normalizeExaApiKey(source.exaApiKey) } : {};
   void bashInterceptEnabled;
   void plugins;
   const fileOpening =
@@ -97,6 +99,7 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     ...current,
     ...rest,
     ...search,
+    ...exaApiKey,
     ...fileOpening,
     ...contextMenuOpening,
     ...chatTypography,

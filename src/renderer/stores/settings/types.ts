@@ -434,6 +434,8 @@ export interface SettingsState {
   disabledBuiltinTools: string[];
   /** web_search 全局候选链（空 = 现行行为：会话模型原生 → Exa） */
   webSearchChain: WebSearchChainEntry[];
+  /** Exa API key（空 = 免 key 托管兜底）；与供应商 key 同通道保存 */
+  exaApiKey: string;
   /** 被关闭的内置工作流预设（id 集合;默认全开） */
   disabledWorkflowPresets: string[];
   /** 统一 subagent 工具允许创建的 Agent 模式。 */
@@ -677,6 +679,7 @@ export interface SettingsState {
   toggleBuiltinAgentType: (name: string, enabled: boolean) => void;
   toggleBuiltinTool: (id: string, enabled: boolean) => void;
   setWebSearchChain: (entries: WebSearchChainEntry[]) => void;
+  setExaApiKey: (key: string) => void;
   toggleWorkflowPreset: (id: string, enabled: boolean) => void;
   setSubagentAllowedModes: (modes: AgentMode[]) => void;
 

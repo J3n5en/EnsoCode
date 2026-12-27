@@ -660,3 +660,71 @@ describe('antigravity grounding 搜索', () => {
     expect(url).toMatch(/cloudcode-pa.*\/v1internal:streamGenerateContent\?alt=sse/);
   });
 });
+
+describe('Exa API key', () => {
+  const key = 'exa_secretkey_zz9';
+  const headersOf = (fetch: { mock: { calls: unknown[] } }, index: number) =>
+    initOf(fetch, index).headers as Record<string, string>;
+
+  it('带 key 的成功请求带上 x-api-key，结果仍来自 exa', async () => {
+    const fetch = vi.fn(async () => exaReply());
+    const { outcome } = await webSearch(
+      'node',
+      { model: anthropicModel, candidates: [], auth, exaApiKey: key },
+      { fetch, unsupported: new Set() }
+    );
+    expect(outcome.source).toBe('exa');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(headersOf(fetch, 0)['x-api-key']).toBe(key);
+  });
+
+  it('带 key 的调用失败后回落免 key，笔记和告警都不含 key', async () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(`unauthorized ${key}`, { status: 401 }))
+      .mockResolvedValueOnce(exaReply());
+    const { outcome, notes } = await webSearch(
+      'node',
+      { model: anthropicModel, candidates: [], auth, exaApiKey: `  ${key}  ` },
+      { fetch, unsupported: new Set() }
+    );
+    expect(outcome.source).toBe('exa');
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(headersOf(fetch, 0)['x-api-key']).toBe(key);
+    expect(headersOf(fetch, 1)['x-api-key']).toBeUndefined();
+    const logged = [...notes, ...warn.mock.calls.flat().map(String)].join('\n');
+    expect(logged).toContain('[redacted]');
+    expect(logged).not.toContain(key);
+    warn.mockRestore();
+  });
+
+  it('带 key 的两次调用都失败时，错误列出两段且不含 key', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(`quota ${key}`, { status: 429 }))
+      .mockRejectedValueOnce(new Error('network down'));
+    const failed = webSearch(
+      'node',
+      { model: anthropicModel, candidates: [], auth, exaApiKey: key },
+      { fetch, unsupported: new Set() }
+    );
+    await expect(failed).rejects.toThrow(/exa\(key\):[\s\S]*\[redacted\][\s\S]*exa: network down/);
+    await expect(failed).rejects.not.toThrow(key);
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(headersOf(fetch, 0)['x-api-key']).toBe(key);
+  });
+
+  it('没有 key 时请求头不含 x-api-key', async () => {
+    const fetch = vi.fn(async () => exaReply());
+    const { outcome } = await webSearch(
+      'node',
+      { model: anthropicModel, candidates: [], auth },
+      { fetch, unsupported: new Set() }
+    );
+    expect(outcome.source).toBe('exa');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(headersOf(fetch, 0)).not.toHaveProperty('x-api-key');
+  });
+});

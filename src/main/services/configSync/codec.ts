@@ -101,6 +101,7 @@ const STATE_KEYS = [
   'subagentModelsEnabled',
   'disabledBuiltinAgentTypes',
   'disabledBuiltinTools',
+  'exaApiKey',
   'subagentAllowedModes',
   'theme',
   'accentColor',
@@ -1131,6 +1132,7 @@ export function validateBundle(
     CLASSIFIER_TIMEOUT_MAX_MS
   );
   if (state.defaultPresetId !== undefined) stringField(state, 'defaultPresetId', 'state', false);
+  if (state.exaApiKey !== undefined) stringField(state, 'exaApiKey', 'state', false);
   if (
     state.theme !== undefined &&
     !['light', 'dark', 'system', 'sync-terminal'].includes(String(state.theme))
@@ -1350,6 +1352,8 @@ function strippedUrl(value: string): string {
 export function redactBundle(bundle: ConfigSyncBundle): ConfigSyncBundle {
   const redacted = clone(bundle);
   redacted.secretsIncluded = false;
+  // 与供应商 apiKey 一样：明文包不带 Exa key，导入方保留本机已有值
+  delete redacted.state.exaApiKey;
   redacted.state.providers = redacted.state.providers.map((provider) => {
     const next = { ...provider } as ConfigSyncProvider;
     const omitted = new Set(next.omittedFields ?? []);

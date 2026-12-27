@@ -766,6 +766,17 @@ describe('parent/child commands', () => {
     }
   });
 
+  it('set-web-search-config 接受字符串 exaApiKey，拒绝非字符串和未知键', () => {
+    const command = {
+      type: 'set-web-search-config',
+      chain: [{ providerId: 'ga', modelId: 'gemini-3.8-flash' }],
+      exaApiKey: 'exa_abc',
+    };
+    expect(parseAgentCommand(command)).toEqual(command);
+    expect(parseAgentCommand({ ...command, exaApiKey: 123 })).toBeNull();
+    expect(parseAgentCommand({ ...command, extra: true })).toBeNull();
+  });
+
   it('spawn-child 不再接受历史 Enso 类型、enso-locked 工具档或 lockedProfileId', () => {
     const config = {
       typeKey: 'builtin:scout',

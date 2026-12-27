@@ -8,6 +8,7 @@ import { BUILTIN_TOOLS } from '@shared/types/builtinTools';
 import type { DcgRuleExemption, DcgStatus, DcgUpdateCheck } from '@shared/types/dcg';
 import { EDIT_MODES, isEditMode } from '@shared/types/editMode';
 import {
+  maskExaApiKey,
   WEB_SEARCH_CHAIN_MAX,
   type WebSearchChainEntry,
   webSearchCandidateProviders,
@@ -36,7 +37,7 @@ import {
   Workflow,
   Wrench,
 } from 'lucide-react';
-import { type ReactNode, useEffect, useMemo, useState } from 'react';
+import { type ChangeEvent, type ReactNode, useEffect, useMemo, useState } from 'react';
 import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
 import { ModelPicker } from '@/components/chat/ModelPicker';
 import { Button } from '@/components/ui/button';
@@ -49,6 +50,7 @@ import {
   DialogPanel,
   DialogTitle,
 } from '@/components/ui/dialog';
+import { Input } from '@/components/ui/input';
 import { useI18n } from '@/i18n';
 import { IS_MAC } from '@/lib/keybindings';
 import { isRemoteClient } from '@/lib/remoteClient';
@@ -249,6 +251,81 @@ function WebSearchChainEditor({ disabled }: { disabled: boolean }) {
       )}
       <p className="px-4 py-2.5 pl-10 text-muted-foreground text-xs max-sm:pr-3 max-sm:pl-7">
         {t('Final fallback: Exa (keyless hosted search). Not a chain entry; always last.')}
+      </p>
+      <ExaApiKeyRow disabled={disabled} />
+    </div>
+  );
+}
+
+/** Exa 兜底 key。空 = 免 key 托管；填了先用自己的 key，失败再回落。 */
+export function ExaApiKeyRow({ disabled }: { disabled: boolean }) {
+  const { t } = useI18n();
+  const exaApiKey = useSettingsStore((state) => state.exaApiKey);
+  const setExaApiKey = useSettingsStore((state) => state.setExaApiKey);
+  const [draft, setDraft] = useState('');
+  const configured = exaApiKey !== '';
+  const displayValue = configured && draft === '' ? maskExaApiKey(exaApiKey) : draft;
+
+  const onChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const next = event.target.value;
+    if (!(configured && draft === '')) {
+      setDraft(next);
+      return;
+    }
+    const mask = maskExaApiKey(exaApiKey);
+    if (next === mask) return;
+    if (next.startsWith(mask)) {
+      setDraft(next.slice(mask.length));
+      return;
+    }
+    // 蒙版上的改动从空白草稿重来，避免把 • 写进 key
+    setDraft(next.includes('•') ? '' : next);
+  };
+
+  const commit = () => {
+    setExaApiKey(draft);
+    setDraft('');
+  };
+  const clear = () => {
+    setExaApiKey('');
+    setDraft('');
+  };
+
+  return (
+    <div data-settings-row="tools.exaApiKey" className="px-4 py-2.5 pl-10 max-sm:pr-3 max-sm:pl-7">
+      <div className="flex flex-wrap items-center gap-2">
+        <label htmlFor="exa-api-key-input" className="shrink-0 text-[13px] leading-5 font-medium">
+          {t('Exa API Key')}
+        </label>
+        <Input
+          id="exa-api-key-input"
+          size="sm"
+          type="text"
+          className="w-96 max-w-full"
+          value={displayValue}
+          onChange={onChange}
+          placeholder={t('Paste your exa.ai API key (leave empty to use keyless hosted search)')}
+          disabled={disabled}
+        />
+        <SettingsButton size="sm" disabled={disabled || draft.trim() === ''} onClick={commit}>
+          {t('Save')}
+        </SettingsButton>
+        <SettingsButton
+          size="sm"
+          variant="ghost"
+          disabled={disabled || !configured}
+          onClick={clear}
+        >
+          {t('Clear')}
+        </SettingsButton>
+      </div>
+      <p className="text-[12px] leading-[18px] text-muted-foreground">
+        {configured ? t('Using your key') : t('Keyless hosted search in use')}
+      </p>
+      <p className="text-[12px] leading-[18px] text-muted-foreground">
+        {t(
+          'With a key, requests use it (quota and rate limits are yours); when empty or a call fails, it still falls back to keyless hosted search. The key is stored with your settings like provider keys and is never written to logs.'
+        )}
       </p>
     </div>
   );
