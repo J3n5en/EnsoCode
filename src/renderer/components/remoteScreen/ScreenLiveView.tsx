@@ -3854,7 +3854,7 @@ export function ScreenLiveView({
             at: Date.now(),
             bytes: stats.bytes,
             frames: stats.frames,
-            processingSeconds: null,
+            processingSeconds: stats.totalDecodeSeconds,
             packetsReceived: null,
             packetsLost: null,
           },

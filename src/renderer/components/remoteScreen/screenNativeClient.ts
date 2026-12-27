@@ -37,6 +37,7 @@ export interface NativeScreenClient {
     bytes: number;
     codec: string | null;
     size: { width: number; height: number } | null;
+    totalDecodeSeconds: number | null;
   };
   close(): void;
 }
@@ -59,6 +60,9 @@ export function createNativeScreenClient(
   let reassembler = new MediaChunkReassembler();
   let decodedFrames = 0;
   let rxBytes = 0;
+  let totalDecodeMs = 0;
+  let decodeSampleCount = 0;
+  const decodeSubmittedAt = new Map<number, number>();
   let activeCodec: string | null = null;
   let activeSize: { width: number; height: number } | null = null;
   let lastAckAt = 0;
@@ -113,6 +117,23 @@ export function createNativeScreenClient(
     decoder?.reset();
   };
 
+  const recordDecodeLatency = (timestampUs: number | null, renderMs: number) => {
+    let latency = renderMs;
+    if (timestampUs !== null) {
+      const submitted = decodeSubmittedAt.get(timestampUs);
+      if (submitted !== undefined) {
+        decodeSubmittedAt.delete(timestampUs);
+        latency = Math.max(0, performance.now() - submitted);
+      }
+      if (decodeSubmittedAt.size > 32) {
+        const oldest = decodeSubmittedAt.keys().next().value;
+        if (oldest !== undefined) decodeSubmittedAt.delete(oldest);
+      }
+    }
+    totalDecodeMs += latency;
+    decodeSampleCount += 1;
+  };
+
   const ensureDecoder = (): NativeVideoDecoder => {
     if (decoder) return decoder;
     decoder = new NativeVideoDecoder({
@@ -124,6 +145,7 @@ export function createNativeScreenClient(
         const height = frame.displayHeight || frame.codedHeight;
         target.drawVideoFrame(frame);
         const renderDelayMs = Math.max(0, Math.round(performance.now() - t0));
+        recordDecodeLatency(frame.timestamp, renderDelayMs);
         decodedFrames += 1;
         activeCodec = codecLabel;
         activeSize = { width, height };
@@ -149,6 +171,7 @@ export function createNativeScreenClient(
         const t0 = performance.now();
         target.drawDualYuv444(width, height, main, aux);
         const renderDelayMs = Math.max(0, Math.round(performance.now() - t0));
+        recordDecodeLatency(null, renderDelayMs);
         decodedFrames += 1;
         activeCodec = aux ? 'H264 4:4:4' : 'H264';
         activeSize = { width, height };
@@ -185,6 +208,9 @@ export function createNativeScreenClient(
       reassembler = new MediaChunkReassembler();
       decodedFrames = 0;
       rxBytes = 0;
+      totalDecodeMs = 0;
+      decodeSampleCount = 0;
+      decodeSubmittedAt.clear();
       rxWindowBytes = 0;
       lastAckAt = performance.now();
 
@@ -255,6 +281,7 @@ export function createNativeScreenClient(
             }
             return;
           }
+          decodeSubmittedAt.set(packet.timestampMs * 1000, performance.now());
           ensureDecoder().decodePacket(packet);
         };
         channel.onclose = () => fail('native-dc-closed');
@@ -294,6 +321,7 @@ export function createNativeScreenClient(
         bytes: rxBytes,
         codec: activeCodec,
         size: activeSize,
+        totalDecodeSeconds: decodeSampleCount > 0 ? totalDecodeMs / 1000 : null,
       };
     },
     close() {

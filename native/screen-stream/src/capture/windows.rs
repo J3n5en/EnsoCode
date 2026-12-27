@@ -15,15 +15,17 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_OUTDUPL_POINTER_SHAPE_INFO,
 };
 use windows::Win32::Media::MediaFoundation::{
-    CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame,
-    CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate, IMFMediaBuffer, IMFMediaEventGenerator,
-    IMFMediaType, IMFSample, IMFTransform, METransformHaveOutput, METransformNeedInput,
-    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFStartup,
-    MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
-    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
-    MFT_REGISTER_TYPE_INFO, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
+    CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncCommonQualityVsSpeed,
+    CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
+    CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
+    IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
+    METransformHaveOutput, METransformNeedInput, MFCreateMediaType, MFCreateMemoryBuffer,
+    MFCreateSample, MFMediaType_Video, MFStartup, MFTEnumEx, MFVideoFormat_H264,
+    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG,
+    MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+    MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
     MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
     MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
 };
@@ -113,7 +115,7 @@ impl DxgiCapture {
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource: Option<IDXGIResource> = None;
-            let timeout_ms = if self.has_desktop { 16 } else { 100 };
+            let timeout_ms = if self.has_desktop { 4 } else { 100 };
             match self
                 .duplication
                 .AcquireNextFrame(timeout_ms, &mut info, &mut resource)
@@ -259,21 +261,75 @@ fn downscale_bgra_box(
     let dst_w = (((src_w as f64 * scale).round() as usize) & !1).max(2);
     let dst_h = (((src_h as f64 * scale).round() as usize) & !1).max(2);
     let mut bgra = vec![0u8; dst_w * dst_h * 4];
+    let dst_stride = dst_w * 4;
     if dst_w == src_w && dst_h == src_h {
         for y in 0..dst_h {
-            let s = &src[y * row_pitch..y * row_pitch + dst_w * 4];
-            bgra[y * dst_w * 4..(y + 1) * dst_w * 4].copy_from_slice(s);
+            let s = &src[y * row_pitch..y * row_pitch + dst_stride];
+            bgra[y * dst_stride..(y + 1) * dst_stride].copy_from_slice(s);
         }
     } else {
-        for y in 0..dst_h {
-            let sy = (y * src_h / dst_h).min(src_h - 1);
-            let s_row = sy * row_pitch;
-            for x in 0..dst_w {
-                let sx = (x * src_w / dst_w).min(src_w - 1);
-                let so = s_row + sx * 4;
-                let doff = (y * dst_w + x) * 4;
-                bgra[doff..doff + 4].copy_from_slice(&src[so..so + 4]);
+        // 预计算列映射表，彻底消灭内层循环的 360 万次整数除法，并按行多线程并行拷贝
+        let x_offsets: Vec<usize> = (0..dst_w)
+            .map(|x| ((x * src_w / dst_w).min(src_w - 1)) * 4)
+            .collect();
+        let workers = if dst_h >= 256 {
+            std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(1)
+                .clamp(1, 8)
+                .min(dst_h / 64)
+                .max(1)
+        } else {
+            1
+        };
+        let copy_band = |start_y: usize, out: &mut [u8]| {
+            let rows = out.len() / dst_stride;
+            for local_y in 0..rows {
+                let y = start_y + local_y;
+                let sy = (y * src_h / dst_h).min(src_h - 1);
+                let s_row = &src[sy * row_pitch..sy * row_pitch + src_w * 4];
+                let d_row = &mut out[local_y * dst_stride..(local_y + 1) * dst_stride];
+                for (dx, &so) in x_offsets.iter().enumerate() {
+                    let doff = dx * 4;
+                    d_row[doff] = s_row[so];
+                    d_row[doff + 1] = s_row[so + 1];
+                    d_row[doff + 2] = s_row[so + 2];
+                    d_row[doff + 3] = s_row[so + 3];
+                }
             }
+        };
+        if workers <= 1 {
+            copy_band(0, &mut bgra);
+        } else {
+            let rows_per_chunk = dst_h.div_ceil(workers);
+            std::thread::scope(|s| {
+                let mut rem = bgra.as_mut_slice();
+                let mut start_y = 0usize;
+                while start_y < dst_h {
+                    let count = (dst_h - start_y).min(rows_per_chunk);
+                    let (chunk, next) = rem.split_at_mut(count * dst_stride);
+                    rem = next;
+                    let y0 = start_y;
+                    let x_map = &x_offsets;
+                    s.spawn(move || {
+                        for local_y in 0..count {
+                            let y = y0 + local_y;
+                            let sy = (y * src_h / dst_h).min(src_h - 1);
+                            let s_row = &src[sy * row_pitch..sy * row_pitch + src_w * 4];
+                            let d_row =
+                                &mut chunk[local_y * dst_stride..(local_y + 1) * dst_stride];
+                            for (dx, &so) in x_map.iter().enumerate() {
+                                let doff = dx * 4;
+                                d_row[doff] = s_row[so];
+                                d_row[doff + 1] = s_row[so + 1];
+                                d_row[doff + 2] = s_row[so + 2];
+                                d_row[doff + 3] = s_row[so + 3];
+                            }
+                        }
+                    });
+                    start_y += count;
+                }
+            });
         }
     }
     CapturedBgra {
@@ -360,12 +416,20 @@ impl MfEncoder {
             None
         };
 
-        // 启用低延迟模式：首帧立即吐 IDR，避免静止桌面卡在 MFT 内部缓冲队列
+        // 启用 MFT 级低延迟（消除内部帧缓冲队列）
+        if let Ok(attrs) = mft.GetAttributes() {
+            let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+        }
+
+        // 启用低延迟模式 + 彻底禁用 B 帧重排 + 偏速度档位，把编码延迟压到单帧以内
         let codec_api = mft.cast::<ICodecAPI>().ok();
         if let Some(api) = codec_api.as_ref() {
             let v_true = VARIANT::from(true);
             let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &v_true);
             let _ = api.SetValue(&CODECAPI_AVEncCommonLowLatency, &v_true);
+            let zero = VARIANT::from(0u32);
+            let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &zero);
+            let _ = api.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &zero);
             let gop = VARIANT::from((fps.max(1) as u32).saturating_mul(4));
             let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
         }
