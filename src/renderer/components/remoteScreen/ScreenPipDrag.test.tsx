@@ -93,14 +93,22 @@ describe('floating screen preview position', () => {
     expect(px(win().style.top)).toBeGreaterThanOrEqual(PIP_EDGE_GAP);
   });
 
-  it('remembers the position for the next visit', async () => {
+  it('remembers the position for the next visit without offsetting the expanded full screen', async () => {
     drag(380, 700, 120, 300);
     await phone.settle();
     const placed = `${win().style.left}|${win().style.top}`;
 
-    await phone.enter();
-    await phone.minimize();
+    // 从小窗直接展开时不能把小窗坐标带到全屏容器上
+    await phone.expand();
+    expect(win().style.left).toBe('');
+    expect(win().style.top).toBe('');
 
+    // 重新进入控屏时（已持久化 pip-position），展开态仍应铺满全屏，收起后才恢复记忆位置
+    await phone.enter();
+    expect(win().style.left).toBe('');
+    expect(win().style.top).toBe('');
+
+    await phone.minimize();
     expect(`${win().style.left}|${win().style.top}`).toBe(placed);
   });
 
