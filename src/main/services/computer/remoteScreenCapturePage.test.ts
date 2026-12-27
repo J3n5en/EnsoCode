@@ -41,6 +41,10 @@ const page = vi.hoisted(() => ({
   audioRequests: 0,
   failAudio: false,
   audioTracks: [] as Array<{ kind?: string; stopped: boolean }>,
+  audioDummyVideoTracks: [] as Array<{ kind?: string; stopped: boolean }>,
+  windowCreations: 0,
+  windowDestroys: 0,
+  emitRenderProcessGone: null as ((reason: string) => void) | null,
   replacedWith: null as unknown,
   primeTrack: null as { contentHint?: string; stop: () => void } | null,
   desktopTrack: null as unknown,
@@ -219,6 +223,31 @@ function openPage(file: string): void {
           }
         : {}),
       mediaDevices: {
+        getDisplayMedia: async () => {
+          page.audioRequests += 1;
+          if (page.failAudio) throw new Error('no desktop audio');
+          const audioTrack = {
+            kind: 'audio',
+            stopped: false,
+            stop() {
+              this.stopped = true;
+            },
+          };
+          const dummyVideoTrack = {
+            kind: 'video',
+            stopped: false,
+            stop() {
+              this.stopped = true;
+            },
+          };
+          page.audioTracks.push(audioTrack);
+          page.audioDummyVideoTracks.push(dummyVideoTrack);
+          return {
+            getTracks: () => [audioTrack, dummyVideoTrack],
+            getAudioTracks: () => [audioTrack],
+            getVideoTracks: () => [dummyVideoTrack],
+          };
+        },
         getUserMedia: async (req: {
           video?: {
             mandatory: {
@@ -230,19 +259,12 @@ function openPage(file: string): void {
           };
           audio?: unknown;
         }) => {
-          // 只看声音：macOS 通常拿不到，这里给一个可选的失败开关
+          // 防回归：Chromium 对 chromeMediaSource:'desktop' 且 video:false 会直接 BadMessage 强杀渲染进程
+          if (!req.video && req.audio) {
+            throw new Error('Chromium BadMessage: desktop audio-only getUserMedia kills renderer');
+          }
           if (!req.video) {
-            page.audioRequests += 1;
-            if (page.failAudio) throw new Error('no desktop audio');
-            const track = {
-              kind: 'audio',
-              stopped: false,
-              stop() {
-                this.stopped = true;
-              },
-            };
-            page.audioTracks.push(track);
-            return { getTracks: () => [track], getAudioTracks: () => [track] };
+            throw new Error('missing video constraint');
           }
           if (page.failNext) {
             page.failNext = false;
@@ -294,17 +316,30 @@ function openPage(file: string): void {
 vi.mock('electron', () => {
   class FakeWindow {
     private onLoad: (() => void) | null = null;
+    private destroyed = false;
+    constructor() {
+      page.windowCreations += 1;
+    }
     webContents = {
       setWindowOpenHandler: () => {},
-      on: () => {},
+      on: (event: string, fn: (...args: unknown[]) => void) => {
+        if (event === 'render-process-gone') {
+          page.emitRenderProcessGone = (reason: string) => fn({}, { reason });
+        }
+      },
       once: (event: string, fn: () => void) => {
         if (event === 'did-finish-load') this.onLoad = fn;
       },
       executeJavaScript: async (script: string) =>
         vm.runInContext(script, page.context as vm.Context),
     };
-    isDestroyed = () => false;
-    destroy = () => {};
+    isDestroyed = () => this.destroyed;
+    destroy = () => {
+      if (!this.destroyed) {
+        this.destroyed = true;
+        page.windowDestroys += 1;
+      }
+    };
     loadFile = async (file: string) => {
       openPage(file);
       this.onLoad?.();
@@ -313,10 +348,14 @@ vi.mock('electron', () => {
   return {
     app: { getPath: () => page.userData },
     BrowserWindow: FakeWindow,
+    desktopCapturer: {
+      getSources: async () => [{ id: 'screen:1', name: 'Main' }],
+    },
     session: {
       fromPartition: () => ({
         setPermissionRequestHandler: () => {},
         setPermissionCheckHandler: () => {},
+        setDisplayMediaRequestHandler: () => {},
       }),
     },
   };
@@ -349,6 +388,10 @@ describe('remote screen capture page', () => {
     page.audioRequests = 0;
     page.failAudio = false;
     page.audioTracks = [];
+    page.audioDummyVideoTracks = [];
+    page.windowCreations = 0;
+    page.windowDestroys = 0;
+    page.emitRenderProcessGone = null;
     page.replacedWith = undefined;
     page.decodedFrames = 0;
     page.encodedFrames = 0;
@@ -489,11 +532,32 @@ describe('remote screen capture page', () => {
     const audio = page.addedTracks.filter((t) => t.kind === 'audio');
     expect(audio).toHaveLength(1);
     expect(audio[0]?.stopped).toBe(false);
+    // getDisplayMedia 附带的占位视频轨必须立刻停止，不额外占用视频采集资源
+    expect(page.audioDummyVideoTracks[0]?.stopped).toBe(true);
 
     // 换一路报价先关旧连接：音频轨要真的 stop，不能只丢引用
     await driver.requestWebRtcOffer('s1', undefined, false, 2, true);
     expect(audio[0]?.stopped).toBe(true);
     expect(page.audioRequests).toBe(2);
+  });
+
+  it('destroys the dead capture window on render-process-gone so the next connect recovers', async () => {
+    const seen: Array<{ kind: string; reason?: string }> = [];
+    const driver = createElectronCaptureDriver({
+      onFrame: () => {},
+      onSignal: (sig) => seen.push(sig as { kind: string; reason?: string }),
+    });
+    await driver.start({ sessionId: 's1', mediaSourceId: 'screen:1', ...OPTS });
+    expect(page.windowCreations).toBe(1);
+
+    page.emitRenderProcessGone?.('killed');
+    expect(page.windowDestroys).toBe(1);
+    expect(seen).toContainEqual({ kind: 'stream-ended', sessionId: 's1', reason: 'killed' });
+
+    // 下次重连必须新建窗口而不是复用已死亡的僵尸窗口
+    await driver.start({ sessionId: 's2', mediaSourceId: 'screen:1', ...OPTS });
+    expect(page.windowCreations).toBe(2);
+    driver.dispose();
   });
 
   it('keeps audio on through the codec demote re-negotiation', async () => {

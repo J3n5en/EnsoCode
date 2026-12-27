@@ -6,7 +6,7 @@ import {
   type RemoteScreenStreamOptions,
 } from '@shared/computer/remoteScreen';
 import { SCREEN_STUN_SERVERS } from '@shared/pair/stunServers';
-import { app, BrowserWindow, session, type WebContents } from 'electron';
+import { app, BrowserWindow, desktopCapturer, session, type WebContents } from 'electron';
 import type { VideoPath } from './remoteScreenVideoLog';
 
 const PARTITION = 'remote-screen-capture';
@@ -1033,12 +1033,19 @@ function captureHtml(): string {
       const primed = primePicture();
       primeAttached = primed;
       videoSender = peer.addTrack(primed ? primeTrack : track, primed ? primeStream : stream);
-      if (lastAudio && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+      if (lastAudio && navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) {
         try {
-          const capturedAudio = await navigator.mediaDevices.getUserMedia({
-            audio: { mandatory: { chromeMediaSource: 'desktop' } },
-            video: false,
+          // 必须走 W3C getDisplayMedia + 主进程 setDisplayMediaRequestHandler(loopback)：
+          // legacy getUserMedia({ audio: { mandatory: { chromeMediaSource: 'desktop' } }, video: false })
+          // 会触发 Chromium MediaStreamDispatcherHost BadMessage 直接 kill 采集渲染进程。
+          const capturedAudio = await navigator.mediaDevices.getDisplayMedia({
+            audio: true,
+            video: true,
           });
+          // 立刻停掉 getDisplayMedia 附带的占位视频轨，仅保留系统音频轨
+          for (const vt of (capturedAudio.getVideoTracks ? capturedAudio.getVideoTracks() : [])) {
+            try { vt.stop(); } catch {}
+          }
           if (pc === peer && sessionId === id) {
             const audioTrack = capturedAudio.getAudioTracks ? capturedAudio.getAudioTracks()[0] : null;
             if (audioTrack) {
@@ -1252,6 +1259,27 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
       callback(allow(contents, permission))
     );
     capSession.setPermissionCheckHandler(allow);
+    capSession.setDisplayMediaRequestHandler?.((request, callback) => {
+      if (!win || win.isDestroyed() || request.frame !== win.webContents.mainFrame) {
+        callback({});
+        return;
+      }
+      if (process.platform !== 'win32' && process.platform !== 'darwin') {
+        callback({});
+        return;
+      }
+      void desktopCapturer
+        .getSources({ types: ['screen'] })
+        .then((sources) => {
+          const primary = sources[0];
+          if (!primary) {
+            callback({});
+            return;
+          }
+          callback({ video: primary, audio: 'loopback' });
+        })
+        .catch(() => callback({}));
+    });
   };
 
   const drain = async () => {
@@ -1311,6 +1339,16 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
       if (title.startsWith('evt:')) void drain();
     });
     created.webContents.on('render-process-gone', (_event, details) => {
+      // 渲染进程被系统杀掉或崩溃后必须销毁僵尸窗口并清空引用，否则后续重连会一直复用死窗口导致永远连不上
+      if (win === created) {
+        win = null;
+        loadedPromise = null;
+      }
+      if (!created.isDestroyed()) {
+        try {
+          created.destroy();
+        } catch {}
+      }
       const sessionId = activeSessionId;
       if (!sessionId) return;
       const reason =
