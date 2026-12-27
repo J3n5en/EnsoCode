@@ -182,3 +182,157 @@ Var pid
     !insertmacro ensoUserPath remove
   ${endIf}
 !macroend
+
+# 后台预解压：新版下载完之后应用先跑 `Setup.exe --enso-preextract /S`，把 app-*.7z 解到
+# $INSTDIR 旁边的一次性目录并校验，最后原子写下 stage.json。用户点「重启更新」时正式安装器认这
+# 份记录，直接改名就位，省掉解压和全目录复验。记录之外什么都不认：不按前缀扫目录，也不删别人
+# 建的目录。命令行参数、退出码和 stage.json 字段见 PR 正文的「给 PR 2 的契约」。
+!define ENSO_STAGE_MARK ".staged-"
+!define ENSO_STAGE_DIR "$LOCALAPPDATA\enso-code-updater"
+!define ENSO_STAGE_RECORD "$LOCALAPPDATA\enso-code-updater\stage.json"
+!define ENSO_STAGE_TMP "$LOCALAPPDATA\enso-code-updater\stage.json.tmp"
+
+# 只有安装器脚本用到这三个变量；卸载器脚本共用这个 include，声明了没人用会触发 6001 警告。
+!ifndef BUILD_UNINSTALLER
+  Var /GLOBAL ensoPreextractMode
+  Var /GLOBAL ensoStageSuffix
+  Var /GLOBAL ensoStageOwned
+!endif
+
+# 峰值要同时放得下 $PLUGINSDIR 里的 7z 副本和整棵解压产物：按产物的 1.5 倍再留 64MB。
+# 拿不到卷信息就不拦，交给后续解压自己的错误处理。
+!macro ensoCheckStageSpace
+  ${GetRoot} "$INSTDIR" $R2
+  ${DriveSpace} "$R2" "/D=F /S=M" $R0
+  ${if} $R0 != ""
+    IntOp $R1 $stageBytes / 1048576
+    IntOp $R1 $R1 * 3
+    IntOp $R1 $R1 / 2
+    IntOp $R1 $R1 + 64
+    ${if} $R0 < $R1
+      DetailPrint "Not enough space for background extraction: $R0 MB free, $R1 MB needed."
+      SetErrorLevel 2
+      Quit
+    ${endif}
+  ${endif}
+!macroend
+
+# dir 里的反斜杠写成 \\：Node 侧 JSON.parse 直接拿到真实路径，安装器只取尾部 GUID，从不反转义。
+!macro ensoWriteStageRecord
+  StrCpy $R4 0
+  StrCpy $R5 ""
+  ensoStageEscape:
+    StrCpy $R6 $stageDir 1 $R4
+    StrCmp $R6 "" ensoStageEscaped
+    StrCmp $R6 "\" 0 +2
+    StrCpy $R6 "\\"
+    StrCpy $R5 "$R5$R6"
+    IntOp $R4 $R4 + 1
+    Goto ensoStageEscape
+  ensoStageEscaped:
+
+  # Unix 秒：FILETIME 是 1601 起的 100ns 计数，除以 10^7 再减 11644473600。
+  System::Call 'kernel32::GetSystemTimeAsFileTime(*l .R7)'
+  System::Int64Op $R7 / 10000000
+  Pop $R7
+  System::Int64Op $R7 - 11644473600
+  Pop $R7
+  CreateDirectory "${ENSO_STAGE_DIR}"
+  Delete "${ENSO_STAGE_TMP}"
+  ClearErrors
+  FileOpen $R4 "${ENSO_STAGE_TMP}" w
+  ${if} ${errors}
+    Goto ensoStageRecordFailed
+  ${endif}
+  FileWrite $R4 "{$\r$\n"
+  FileWrite $R4 '  "version": "${VERSION}",$\r$\n'
+  FileWrite $R4 '  "arch": "$packageArch",$\r$\n'
+  FileWrite $R4 '  "bytes": $stageBytes,$\r$\n'
+  FileWrite $R4 '  "files": $stageFiles,$\r$\n'
+  FileWrite $R4 '  "completedAt": $R7,$\r$\n'
+  FileWrite $R4 '  "dir": "$R5"$\r$\n'
+  FileWrite $R4 "}$\r$\n"
+  FileClose $R4
+  # Rename 不覆盖既有文件：旧记录先删掉。写不成新记录就等于没预解压过。
+  Delete "${ENSO_STAGE_RECORD}"
+  ClearErrors
+  Rename "${ENSO_STAGE_TMP}" "${ENSO_STAGE_RECORD}"
+  ${ifNot} ${errors}
+    Goto ensoStageRecordDone
+  ${endif}
+  Delete "${ENSO_STAGE_TMP}"
+  ensoStageRecordFailed:
+    ${if} $stageDir != ""
+    ${andIf} $ensoStageOwned == 1
+      RMDir /r "$stageDir"
+    ${endif}
+    StrCpy $stageDir ""
+    SetErrorLevel 2
+    Quit
+  ensoStageRecordDone:
+!macroend
+
+# 认领：记录里的 version/arch/bytes/files 必须逐字等于本次编译期常量，dir 必须精确指向
+# $INSTDIR 同级的 .staged-{GUID}。任何一项不符就当没有记录，目录本身一个字都不动。
+!macro ensoClaimStage
+  StrCpy $stageDir ""
+  ${ifNot} ${FileExists} "${ENSO_STAGE_RECORD}"
+    Goto ensoClaimEnd
+  ${endif}
+  ClearErrors
+  FileOpen $R0 "${ENSO_STAGE_RECORD}" r
+  ${if} ${errors}
+    Goto ensoClaimEnd
+  ${endif}
+  StrCpy $R1 4
+  StrCpy $R2 ""
+  ${do}
+    ClearErrors
+    FileRead $R0 $R3
+    ${if} ${errors}
+      ${exitDo}
+    ${endif}
+    StrCpy $R3 $R3 -2
+    ${if} $R3 == '  "version": "${VERSION}",'
+    ${orIf} $R3 == '  "arch": "$packageArch",'
+    ${orIf} $R3 == '  "bytes": $stageBytes,'
+    ${orIf} $R3 == '  "files": $stageFiles,'
+      IntOp $R1 $R1 - 1
+    ${else}
+      StrCpy $R4 $R3 9
+      ${if} $R4 == '  "dir": '
+        StrCpy $R2 $R3 "" 10
+        StrCpy $R2 $R2 -1
+      ${endif}
+    ${endif}
+  ${loop}
+  FileClose $R0
+  ${if} $R1 != 0
+    Goto ensoClaimEnd
+  ${endif}
+  StrLen $R4 $R2
+  ${if} $R4 < 55
+    Goto ensoClaimEnd
+  ${endif}
+  StrCpy $R5 $R2 38 -38
+  StrCpy $R6 $R2 8 -46
+  StrCpy $R7 $R5 1
+  StrCpy $R8 $R5 1 -1
+  ${if} $R6 != "${ENSO_STAGE_MARK}"
+  ${orIf} $R7 != "{"
+  ${orIf} $R8 != "}"
+    Goto ensoClaimEnd
+  ${endif}
+  StrCpy $R6 "$INSTDIR${ENSO_STAGE_MARK}$R5"
+  ${ifNot} ${FileExists} "$R6\${APP_EXECUTABLE_FILENAME}"
+    Goto ensoClaimEnd
+  ${endif}
+  StrCpy $stageDir $R6
+  # 记录里的字节数/文件数只是快速预筛；被截断过的产物只有全量复验才发现。
+  !insertmacro verifyPackage "$stageDir" ensoClaimHit
+  StrCpy $stageDir ""
+  Goto ensoClaimEnd
+  ensoClaimHit:
+  StrCpy $ensoStageOwned 0
+  ensoClaimEnd:
+!macroend

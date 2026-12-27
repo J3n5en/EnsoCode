@@ -1,6 +1,13 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, existsSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  createReadStream,
+  existsSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -20,6 +27,8 @@ export const APP_EXE = path.join(INSTALL_DIR, 'EnsoCode.exe');
 export const UNINSTALLER = path.join(INSTALL_DIR, 'Uninstall EnsoCode.exe');
 export const UPDATER_CACHE = path.join(LOCAL, 'enso-code-updater');
 export const USER_DATA = path.join(process.env.APPDATA, 'enso-code');
+// 后台预解压留下的记录；安装器认它，应用侧（PR 2）读它
+export const STAGE_RECORD = path.join(UPDATER_CACHE, 'stage.json');
 
 const CDP_PORT = 9333;
 
@@ -72,6 +81,20 @@ export function killApp() {
 export async function installSilently(installer) {
   const code = await run(installer, ['/S']);
   if (code !== 0) throw new Error(`${installer} /S exited with ${code}`);
+}
+
+/** 后台预解压：只解压、装记录，不碰已安装的版本。 */
+export async function preextract(installer) {
+  return run(installer, ['--enso-preextract', '/S']);
+}
+
+/** 记录文件读不出来（缺失、损坏）就当作没预解压过 */
+export function readStageRecord() {
+  try {
+    return JSON.parse(readFileSync(STAGE_RECORD, 'utf8'));
+  } catch {
+    return null;
+  }
 }
 
 /** NSIS 卸载程序会把自己复制到临时目录再跑，所以要等注册表项消失 */
