@@ -438,6 +438,7 @@ export class NativeVideoDecoder {
         this.mainSlot.decoder.decodeQueueSize >= this.maxInFlight &&
         !isKey
       ) {
+        this.mainSlot.needsKeyframe = true;
         this.requestKeyframe();
         return;
       }
@@ -498,6 +499,7 @@ export class NativeVideoDecoder {
       this.mainSlot.decoder.decodeQueueSize >= this.maxInFlight &&
       !isKey
     ) {
+      this.mainSlot.needsKeyframe = true;
       this.requestKeyframe();
       return;
     }

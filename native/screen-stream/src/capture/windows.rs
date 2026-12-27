@@ -1,6 +1,9 @@
 //! Windows 原生采集（DXGI Desktop Duplication + 硬件光标合成）与
 //! MediaFoundation 硬件/同步编码（支持异步硬件 MFT 解锁、低延迟模式、HEVC→H.264 自动回退、Dual YUV 4:4:4）。
 
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
 use windows::core::Interface;
 use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
@@ -25,9 +28,9 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
     MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
     MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
-    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
-    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
-    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+    MF_EVENT_FLAG_NO_WAIT, MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT,
+    MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
+    MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::VARIANT;
@@ -314,6 +317,8 @@ struct MfEncoder {
     frame_idx: i64,
     provides_samples: bool,
     output_buf_size: u32,
+    pending_inputs: usize,
+    pending_outputs: VecDeque<EncodedUnit>,
 }
 
 impl MfEncoder {
@@ -462,6 +467,8 @@ impl MfEncoder {
             frame_idx: 0,
             provides_samples,
             output_buf_size,
+            pending_inputs: 0,
+            pending_outputs: VecDeque::new(),
         })
     }
 
@@ -550,35 +557,57 @@ impl MfEncoder {
                 }
             }
 
-            // 异步硬件 MFT：通过 IMFMediaEventGenerator 事件循环驱动输入与输出
+            // 异步硬件 MFT 状态机：
+            // 1. 每个 METransformNeedInput 都是 MFT 发放的输入令牌，必须记入 pending_inputs，绝不丢弃（丢弃会耗尽令牌池导致 GetEvent 永久死锁）；
+            // 2. 只用 MF_EVENT_FLAG_NO_WAIT 非阻塞取事件 + 有界超时轮询，绝不调用无超时阻塞 GetEvent(0)；
+            // 3. 每个 METransformHaveOutput 按序收进 pending_outputs，避免丢掉 P 帧造成花屏。
             if let Some(gen) = self.event_gen.clone() {
-                let max_feeds = if force_keyframe || self.frame_idx == 0 {
-                    4
-                } else {
-                    1
-                };
+                let first_or_key = force_keyframe || self.frame_idx == 0;
+                let max_feeds = if first_or_key { 4 } else { 1 };
+                let deadline =
+                    Instant::now() + Duration::from_millis(if first_or_key { 150 } else { 40 });
                 let mut fed = 0usize;
-                for _ in 0..16 {
-                    let ev = gen
-                        .GetEvent(windows::Win32::Media::MediaFoundation::MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0))
-                        .map_err(|e| format!("GetEvent: {e}"))?;
-                    let ev_type = ev.GetType().map_err(|e| format!("GetType: {e}"))?;
-                    if ev_type == METransformNeedInput.0 as u32 {
-                        if fed >= max_feeds {
-                            return Ok(None);
+
+                loop {
+                    loop {
+                        match gen.GetEvent(MF_EVENT_FLAG_NO_WAIT) {
+                            Ok(ev) => {
+                                let ev_type = ev.GetType().map_err(|e| format!("GetType: {e}"))?;
+                                if ev_type == METransformNeedInput.0 as u32 {
+                                    self.pending_inputs += 1;
+                                } else if ev_type == METransformHaveOutput.0 as u32 {
+                                    if let Some(unit) = self.drain_output()? {
+                                        self.pending_outputs.push_back(unit);
+                                    }
+                                }
+                            }
+                            Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => break,
+                            Err(e) => return Err(format!("GetEvent(NO_WAIT): {e}")),
                         }
+                    }
+
+                    if self.pending_inputs > 0 && fed < max_feeds {
                         let sample = self.build_input_sample(nv12)?;
                         self.mft
                             .ProcessInput(0, &sample, 0)
                             .map_err(|e| format!("ProcessInput(async): {e}"))?;
+                        self.pending_inputs -= 1;
                         fed += 1;
-                    } else if ev_type == METransformHaveOutput.0 as u32 {
-                        if let Some(unit) = self.drain_output()? {
-                            return Ok(Some(unit));
+                        if !self.pending_outputs.is_empty() {
+                            return Ok(self.pending_outputs.pop_front());
                         }
+                        continue;
                     }
+
+                    if !self.pending_outputs.is_empty() && (fed > 0 || !first_or_key) {
+                        return Ok(self.pending_outputs.pop_front());
+                    }
+
+                    if Instant::now() >= deadline {
+                        return Ok(self.pending_outputs.pop_front());
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
                 }
-                return Ok(None);
             }
 
             // 同步 MFT：首帧或强关键帧时最多补喂 3 次，把静止桌面首帧顶出编码器队列
@@ -671,6 +700,7 @@ pub struct WindowsBackend {
     encoder: Option<ActiveWinEncoder>,
     encoder_codec: Option<NativeCodec>,
     encoder_dims: (usize, usize),
+    consecutive_empty_encodes: u32,
     nv12_buf: Nv12Frame,
     dual_buf: DualNv12Frames,
 }
@@ -683,6 +713,7 @@ impl WindowsBackend {
             encoder: None,
             encoder_codec: None,
             encoder_dims: (0, 0),
+            consecutive_empty_encodes: 0,
             nv12_buf: Nv12Frame::default(),
             dual_buf: DualNv12Frames::default(),
         }
@@ -773,8 +804,9 @@ impl PlatformBackend for WindowsBackend {
             .ok_or("capture missing")?
             .acquire_bgra(max_width, max_height);
         if let Err(ref e) = res {
+            // DXGI 在切换分辨率、UAC、全屏游戏、GPU TDR 时可能报错，丢弃句柄以便下一拍自动重建
+            self.capture = None;
             if e == "dxgi-access-lost" {
-                self.capture = None;
                 return Ok(None);
             }
         }
@@ -789,6 +821,39 @@ impl PlatformBackend for WindowsBackend {
     ) -> Result<Option<(WireCodec, Vec<u8>, bool)>, String> {
         self.ensure_com_mf()?;
         self.ensure_encoder(frame.width, frame.height, cfg)?;
+        let result = self.encode_with_current_encoder(frame, force_keyframe)?;
+        if result.is_some() {
+            self.consecutive_empty_encodes = 0;
+            return Ok(result);
+        }
+        self.consecutive_empty_encodes += 1;
+        // 若硬件编码器连续 20 帧无任何输出（驱动异常/TDR），自动重建编码器并强出关键帧自愈
+        if self.consecutive_empty_encodes >= 20 {
+            self.reset_encoder();
+            self.ensure_encoder(frame.width, frame.height, cfg)?;
+            let recovered = self.encode_with_current_encoder(frame, true)?;
+            if recovered.is_some() {
+                self.consecutive_empty_encodes = 0;
+            }
+            return Ok(recovered);
+        }
+        Ok(None)
+    }
+
+    fn reset_encoder(&mut self) {
+        self.encoder = None;
+        self.encoder_codec = None;
+        self.encoder_dims = (0, 0);
+        self.consecutive_empty_encodes = 0;
+    }
+}
+
+impl WindowsBackend {
+    fn encode_with_current_encoder(
+        &mut self,
+        frame: &CapturedBgra,
+        force_keyframe: bool,
+    ) -> Result<Option<(WireCodec, Vec<u8>, bool)>, String> {
         let enc = self.encoder.as_mut().ok_or("encoder missing")?;
         match enc {
             ActiveWinEncoder::Single(mf) => {
@@ -824,12 +889,6 @@ impl PlatformBackend for WindowsBackend {
                 )))
             }
         }
-    }
-
-    fn reset_encoder(&mut self) {
-        self.encoder = None;
-        self.encoder_codec = None;
-        self.encoder_dims = (0, 0);
     }
 }
 
@@ -900,6 +959,21 @@ mod tests {
                     assert_eq!(&bytes[0..4], &[0, 0, 0, 1]);
                 }
             }
+            // 连续编码 60 帧，防止异步 MFT METransformNeedInput 令牌泄漏死锁回归
+            let mut produced = 0usize;
+            for _ in 0..60 {
+                if backend
+                    .encode_frame(&frame, &cfg, false)
+                    .expect("MediaFoundation steady encode failed")
+                    .is_some()
+                {
+                    produced += 1;
+                }
+            }
+            assert!(
+                produced >= 50,
+                "expected >= 50 steady frames without MFT stall for {codec:?}, got {produced}"
+            );
         }
     }
 }
