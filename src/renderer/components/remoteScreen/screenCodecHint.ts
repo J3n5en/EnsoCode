@@ -17,7 +17,7 @@ export function codecHint(
   codec: string | null | undefined,
   h264Offered: boolean | null
 ): CodecHint | null {
-  if (!codec || /^H264$/i.test(codec)) return null;
+  if (!codec || /^(AV1|HEVC|H265|H264(?:\s+4:4:4)?|JPEG)$/i.test(codec)) return null;
   if (h264Offered === true) return 'H.264 was dropped';
   if (h264Offered === false) return 'H.264 encoder unavailable';
   return null;

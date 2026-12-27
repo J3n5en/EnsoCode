@@ -1,0 +1,208 @@
+import { isAllowedCandidate, normalizeCandidate } from '@enso/pair';
+import type { RemoteScreenIceServer, RemoteScreenNativeCodec } from '@shared/computer/remoteScreen';
+import {
+  chunkMediaMessage,
+  decodeNativeCtrlMessage,
+  type NativeViewerCtrlMessage,
+  ScreenWireFlags,
+  type ScreenWirePacket,
+} from '@shared/computer/screenWire';
+import { SCREEN_STUN_SERVERS } from '@shared/pair/stunServers';
+
+type NdcModule = typeof import('node-datachannel');
+type NdcPeer = import('node-datachannel').PeerConnection;
+type NdcChannel = import('node-datachannel').DataChannel;
+
+/** DataChannel 积压超过此字节数时丢弃非关键视频帧，保低延迟不积队列 */
+const MAX_BUFFERED_NON_KEYFRAME_BYTES = 512 * 1024;
+/** 关键帧与无损脏块允许的缓冲上限 */
+const MAX_BUFFERED_KEYFRAME_BYTES = 2 * 1024 * 1024;
+
+let ndcPromise: Promise<NdcModule | null> | null = null;
+async function loadNdc(): Promise<NdcModule | null> {
+  ndcPromise ??= import('node-datachannel').catch(() => null);
+  return ndcPromise;
+}
+
+function toIceServerStrings(servers?: RemoteScreenIceServer[]): string[] {
+  const list = servers && servers.length > 0 ? servers : SCREEN_STUN_SERVERS;
+  const out: string[] = [];
+  for (const entry of list) {
+    const urls = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+    for (const url of urls) {
+      if (url.startsWith('stun:') || url.startsWith('turn:')) out.push(url);
+    }
+  }
+  return out.length > 0 ? out : ['stun:stun.cloudflare.com:3478'];
+}
+
+export interface NativeMediaSessionCallbacks {
+  onOffer(sdp: string, codecs: RemoteScreenNativeCodec[]): void;
+  onIce(candidate: string, sdpMid: string | null): void;
+  onOpen(): void;
+  onControl(msg: NativeViewerCtrlMessage): void;
+  onClosed(reason: string): void;
+}
+
+export interface NativeMediaTransport {
+  readonly open: boolean;
+  startOffer(
+    codecs: RemoteScreenNativeCodec[],
+    iceServers?: RemoteScreenIceServer[]
+  ): Promise<boolean>;
+  setAnswer(sdp: string): void;
+  addIce(candidate: string, sdpMid?: string | null): void;
+  sendPacket(packet: ScreenWirePacket, raw: Uint8Array): boolean;
+  close(): void;
+}
+
+/**
+ * 宿主主进程侧原生视频 P2P DataChannel 传输：
+ * 复用已打包验证的 node-datachannel，直接把原生 Rust 硬编产出的 ENSV 二进制帧
+ * 以 16 KiB 安全分片推给浏览器 WebCodecs 解码器，不经过任何 Chromium 视频黑盒或 base64 JSON。
+ */
+export function createNativeMediaTransport(
+  callbacks: NativeMediaSessionCallbacks,
+  loadModule: () => Promise<NdcModule | null> = loadNdc
+): NativeMediaTransport {
+  let peer: NdcPeer | null = null;
+  let channel: NdcChannel | null = null;
+  let isOpen = false;
+  let closed = false;
+  let msgSeq = 0;
+  let waitingForKeyframe = false;
+
+  const cleanup = (emitReason?: string) => {
+    const had = Boolean(peer || channel);
+    isOpen = false;
+    try {
+      channel?.close();
+    } catch {}
+    try {
+      peer?.close();
+    } catch {}
+    channel = null;
+    peer = null;
+    if (emitReason && had && !closed) {
+      closed = true;
+      callbacks.onClosed(emitReason);
+    }
+  };
+
+  return {
+    get open() {
+      return isOpen;
+    },
+    async startOffer(codecs, iceServers) {
+      closed = false;
+      cleanup();
+      const ndc = await loadModule();
+      if (!ndc) return false;
+
+      const pc = new ndc.PeerConnection('enso-screen-native', {
+        iceServers: toIceServerStrings(iceServers),
+      });
+      peer = pc;
+
+      let offerSent = false;
+      pc.onLocalDescription((sdp, type) => {
+        if (peer !== pc || offerSent || type !== 'offer') return;
+        offerSent = true;
+        callbacks.onOffer(sdp, codecs);
+      });
+
+      pc.onLocalCandidate((candidate, mid) => {
+        if (peer !== pc || !candidate) return;
+        const normalized = normalizeCandidate(candidate);
+        if (!isAllowedCandidate(normalized)) return;
+        callbacks.onIce(normalized, mid || null);
+      });
+
+      pc.onStateChange((state) => {
+        if (peer !== pc) return;
+        if (state === 'failed' || state === 'disconnected' || state === 'closed') {
+          cleanup(`native-ice-${state}`);
+        }
+      });
+
+      const dc = pc.createDataChannel('screen-media', { unordered: false });
+      channel = dc;
+      dc.onOpen(() => {
+        if (channel !== dc) return;
+        isOpen = true;
+        waitingForKeyframe = false;
+        callbacks.onOpen();
+      });
+      dc.onMessage((data) => {
+        if (channel !== dc) return;
+        const bytes =
+          typeof data === 'string'
+            ? new TextEncoder().encode(data)
+            : data instanceof ArrayBuffer
+              ? new Uint8Array(data)
+              : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        const msg = decodeNativeCtrlMessage(bytes);
+        if (msg) callbacks.onControl(msg);
+      });
+      dc.onClosed(() => {
+        if (channel !== dc) return;
+        cleanup('native-dc-closed');
+      });
+      dc.onError(() => {
+        if (channel !== dc) return;
+        cleanup('native-dc-error');
+      });
+
+      return true;
+    },
+    setAnswer(sdp) {
+      if (!peer) return;
+      try {
+        peer.setRemoteDescription(sdp, 'answer');
+      } catch {
+        cleanup('native-answer-failed');
+      }
+    },
+    addIce(candidate, sdpMid) {
+      if (!peer || !candidate) return;
+      try {
+        peer.addRemoteCandidate(candidate, sdpMid ?? '0');
+      } catch {}
+    },
+    sendPacket(packet, raw) {
+      if (!isOpen || !channel) return false;
+      const isKey = (packet.flags & ScreenWireFlags.KEYFRAME) !== 0;
+      const buffered = channel.bufferedAmount();
+
+      if (waitingForKeyframe && !isKey) return false;
+      const limit = isKey ? MAX_BUFFERED_KEYFRAME_BYTES : MAX_BUFFERED_NON_KEYFRAME_BYTES;
+      if (buffered + raw.byteLength > limit) {
+        if (!isKey) {
+          waitingForKeyframe = true;
+          callbacks.onControl({ kind: 'keyframe' });
+        }
+        return false;
+      }
+
+      if (isKey) waitingForKeyframe = false;
+      msgSeq = (msgSeq + 1) >>> 0;
+      const chunks = chunkMediaMessage(msgSeq, raw);
+      try {
+        for (const chunk of chunks) {
+          if (!channel.sendMessageBinary(Buffer.from(chunk))) {
+            waitingForKeyframe = true;
+            return false;
+          }
+        }
+        return true;
+      } catch {
+        waitingForKeyframe = true;
+        return false;
+      }
+    },
+    close() {
+      closed = true;
+      cleanup();
+    },
+  };
+}

@@ -1,0 +1,761 @@
+//! macOS 原生采集（CoreGraphics / ScreenCaptureKit 路径）与 Apple VideoToolbox 硬件编码
+//! （HEVC / H.264 / 双路 H264Yuv444Dual，零 B 帧实时低延迟输出 Annex-B）。
+
+use std::ffi::c_void;
+use std::ptr;
+use std::sync::{Arc, Mutex};
+
+use crate::capture::{CapturedBgra, EncodedUnit, NativeCodec, PlatformBackend, StreamConfig};
+use crate::wire::{encode_dual_yuv444_payload, WireCodec};
+use crate::yuv444::{bgra_to_nv12, split_bgra_to_dual_nv12, Nv12Frame};
+
+type OSStatus = i32;
+type CFTypeRef = *const c_void;
+type CFStringRef = *const c_void;
+type CFDictionaryRef = *const c_void;
+type CFArrayRef = *const c_void;
+type CFAllocatorRef = *const c_void;
+type CFNumberRef = *const c_void;
+type CGImageRef = *mut c_void;
+type CGColorSpaceRef = *mut c_void;
+type CGContextRef = *mut c_void;
+type CVPixelBufferRef = *mut c_void;
+type VTCompressionSessionRef = *mut c_void;
+type CMSampleBufferRef = *mut c_void;
+type CMBlockBufferRef = *mut c_void;
+type CMFormatDescriptionRef = *const c_void;
+
+const K_CF_NUMBER_SINT32_TYPE: isize = 3;
+const K_CF_NUMBER_DOUBLE_TYPE: isize = 13;
+const K_CV_PIXEL_FORMAT_420V: u32 = 0x3432_3076; // '420v' NV12 video range
+const K_CM_VIDEO_CODEC_H264: u32 = 0x6176_6331; // 'avc1'
+const K_CM_VIDEO_CODEC_HEVC: u32 = 0x6876_6331; // 'hvc1'
+const K_CG_IMAGE_ALPHA_PREMULTIPLIED_FIRST: u32 = 2;
+const K_CG_BITMAP_BYTE_ORDER_32_LITTLE: u32 = 2 << 12;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CMTime {
+    value: i64,
+    timescale: i32,
+    flags: u32,
+    epoch: i64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGRect {
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+}
+
+#[link(name = "CoreFoundation", kind = "framework")]
+extern "C" {
+    static kCFAllocatorDefault: CFAllocatorRef;
+    static kCFBooleanTrue: CFTypeRef;
+    static kCFBooleanFalse: CFTypeRef;
+    static kCFTypeDictionaryKeyCallBacks: c_void;
+    static kCFTypeDictionaryValueCallBacks: c_void;
+
+    fn CFRelease(cf: CFTypeRef);
+    fn CFNumberCreate(allocator: CFAllocatorRef, the_type: isize, value_ptr: *const c_void) -> CFNumberRef;
+    fn CFDictionaryCreate(
+        allocator: CFAllocatorRef,
+        keys: *const *const c_void,
+        values: *const *const c_void,
+        num_values: isize,
+        key_callbacks: *const c_void,
+        value_callbacks: *const c_void,
+    ) -> CFDictionaryRef;
+    fn CFDictionaryContainsKey(the_dict: CFDictionaryRef, key: *const c_void) -> u8;
+    fn CFArrayGetCount(the_array: CFArrayRef) -> isize;
+    fn CFArrayGetValueAtIndex(the_array: CFArrayRef, idx: isize) -> *const c_void;
+}
+
+#[link(name = "CoreGraphics", kind = "framework")]
+extern "C" {
+    fn CGMainDisplayID() -> u32;
+    fn CGDisplayCreateImage(display: u32) -> CGImageRef;
+    fn CGImageGetWidth(image: CGImageRef) -> usize;
+    fn CGImageGetHeight(image: CGImageRef) -> usize;
+    fn CGImageRelease(image: CGImageRef);
+    fn CGColorSpaceCreateDeviceRGB() -> CGColorSpaceRef;
+    fn CGColorSpaceRelease(space: CGColorSpaceRef);
+    fn CGBitmapContextCreate(
+        data: *mut c_void,
+        width: usize,
+        height: usize,
+        bits_per_component: usize,
+        bytes_per_row: usize,
+        space: CGColorSpaceRef,
+        bitmap_info: u32,
+    ) -> CGContextRef;
+    fn CGContextDrawImage(c: CGContextRef, rect: CGRect, image: CGImageRef);
+    fn CGContextRelease(c: CGContextRef);
+}
+
+#[link(name = "CoreVideo", kind = "framework")]
+extern "C" {
+    fn CVPixelBufferCreate(
+        allocator: CFAllocatorRef,
+        width: usize,
+        height: usize,
+        pixel_format_type: u32,
+        pixel_buffer_attributes: CFDictionaryRef,
+        pixel_buffer_out: *mut CVPixelBufferRef,
+    ) -> i32;
+    fn CVPixelBufferLockBaseAddress(pixel_buffer: CVPixelBufferRef, lock_flags: u64) -> i32;
+    fn CVPixelBufferUnlockBaseAddress(pixel_buffer: CVPixelBufferRef, unlock_flags: u64) -> i32;
+    fn CVPixelBufferGetBaseAddressOfPlane(pixel_buffer: CVPixelBufferRef, plane_index: usize) -> *mut u8;
+    fn CVPixelBufferGetBytesPerRowOfPlane(pixel_buffer: CVPixelBufferRef, plane_index: usize) -> usize;
+    fn CVPixelBufferRelease(texture: CVPixelBufferRef);
+}
+
+#[link(name = "CoreMedia", kind = "framework")]
+extern "C" {
+    static kCMSampleAttachmentKey_NotSync: CFStringRef;
+
+    fn CMTimeMake(value: i64, timescale: i32) -> CMTime;
+    fn CMSampleBufferGetDataBuffer(sbuf: CMSampleBufferRef) -> CMBlockBufferRef;
+    fn CMSampleBufferGetFormatDescription(sbuf: CMSampleBufferRef) -> CMFormatDescriptionRef;
+    fn CMSampleBufferGetSampleAttachmentsArray(
+        sbuf: CMSampleBufferRef,
+        create_if_necessary: u8,
+    ) -> CFArrayRef;
+    fn CMBlockBufferGetDataLength(the_buffer: CMBlockBufferRef) -> usize;
+    fn CMBlockBufferCopyDataBytes(
+        the_source_buffer: CMBlockBufferRef,
+        offset_to_data: usize,
+        data_length: usize,
+        destination: *mut u8,
+    ) -> OSStatus;
+    fn CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+        video_desc: CMFormatDescriptionRef,
+        parameter_set_index: usize,
+        parameter_set_pointer_out: *mut *const u8,
+        parameter_set_size_out: *mut usize,
+        parameter_set_count_out: *mut usize,
+        nal_unit_header_length_out: *mut i32,
+    ) -> OSStatus;
+    fn CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+        video_desc: CMFormatDescriptionRef,
+        parameter_set_index: usize,
+        parameter_set_pointer_out: *mut *const u8,
+        parameter_set_size_out: *mut usize,
+        parameter_set_count_out: *mut usize,
+        nal_unit_header_length_out: *mut i32,
+    ) -> OSStatus;
+}
+
+type VTCompressionOutputCallback = extern "C" fn(
+    output_callback_ref_con: *mut c_void,
+    source_frame_ref_con: *mut c_void,
+    status: OSStatus,
+    info_flags: u32,
+    sample_buffer: CMSampleBufferRef,
+);
+
+#[link(name = "VideoToolbox", kind = "framework")]
+extern "C" {
+    static kVTCompressionPropertyKey_RealTime: CFStringRef;
+    static kVTCompressionPropertyKey_AllowFrameReordering: CFStringRef;
+    static kVTCompressionPropertyKey_AverageBitRate: CFStringRef;
+    static kVTCompressionPropertyKey_ExpectedFrameRate: CFStringRef;
+    static kVTCompressionPropertyKey_MaxKeyFrameInterval: CFStringRef;
+    static kVTEncodeFrameOptionKey_ForceKeyFrame: CFStringRef;
+
+    fn VTCompressionSessionCreate(
+        allocator: CFAllocatorRef,
+        width: i32,
+        height: i32,
+        codec_type: u32,
+        encoder_specification: CFDictionaryRef,
+        source_image_buffer_attributes: CFDictionaryRef,
+        compressed_data_allocator: CFAllocatorRef,
+        output_callback: VTCompressionOutputCallback,
+        output_callback_ref_con: *mut c_void,
+        compression_session_out: *mut VTCompressionSessionRef,
+    ) -> OSStatus;
+    fn VTCompressionSessionPrepareToEncodeFrames(session: VTCompressionSessionRef) -> OSStatus;
+    fn VTCompressionSessionEncodeFrame(
+        session: VTCompressionSessionRef,
+        image_buffer: CVPixelBufferRef,
+        presentation_time_stamp: CMTime,
+        duration: CMTime,
+        frame_properties: CFDictionaryRef,
+        source_frame_ref_con: *mut c_void,
+        info_flags_out: *mut u32,
+    ) -> OSStatus;
+    fn VTCompressionSessionCompleteFrames(
+        session: VTCompressionSessionRef,
+        complete_until_presentation_time_stamp: CMTime,
+    ) -> OSStatus;
+    fn VTCompressionSessionInvalidate(session: VTCompressionSessionRef);
+    fn VTSessionSetProperty(
+        session: VTCompressionSessionRef,
+        property_key: CFStringRef,
+        property_value: CFTypeRef,
+    ) -> OSStatus;
+}
+
+struct CallbackState {
+    is_hevc: bool,
+    output: Arc<Mutex<Vec<EncodedUnit>>>,
+}
+
+extern "C" fn vt_output_callback(
+    ref_con: *mut c_void,
+    _source_ref: *mut c_void,
+    status: OSStatus,
+    _info_flags: u32,
+    sample_buffer: CMSampleBufferRef,
+) {
+    if status != 0 || sample_buffer.is_null() || ref_con.is_null() {
+        return;
+    }
+    unsafe {
+        let state = &*(ref_con as *const CallbackState);
+        let attachments = CMSampleBufferGetSampleAttachmentsArray(sample_buffer, 0);
+        let mut keyframe = true;
+        if !attachments.is_null() && CFArrayGetCount(attachments) > 0 {
+            let dict = CFArrayGetValueAtIndex(attachments, 0) as CFDictionaryRef;
+            if !dict.is_null() && CFDictionaryContainsKey(dict, kCMSampleAttachmentKey_NotSync) != 0 {
+                keyframe = false;
+            }
+        }
+
+        let mut annex_b = Vec::new();
+        let mut nal_len_size: usize = 4;
+
+        let fmt = CMSampleBufferGetFormatDescription(sample_buffer);
+        if !fmt.is_null() {
+            let mut count: usize = 0;
+            let mut header_len: i32 = 4;
+            let st = if state.is_hevc {
+                CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                    fmt,
+                    0,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut count,
+                    &mut header_len,
+                )
+            } else {
+                CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                    fmt,
+                    0,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    &mut count,
+                    &mut header_len,
+                )
+            };
+            if st == 0 && header_len > 0 {
+                nal_len_size = header_len as usize;
+                if keyframe {
+                    for idx in 0..count {
+                        let mut ptr_out: *const u8 = ptr::null();
+                        let mut size_out: usize = 0;
+                        let ps_st = if state.is_hevc {
+                            CMVideoFormatDescriptionGetHEVCParameterSetAtIndex(
+                                fmt,
+                                idx,
+                                &mut ptr_out,
+                                &mut size_out,
+                                ptr::null_mut(),
+                                ptr::null_mut(),
+                            )
+                        } else {
+                            CMVideoFormatDescriptionGetH264ParameterSetAtIndex(
+                                fmt,
+                                idx,
+                                &mut ptr_out,
+                                &mut size_out,
+                                ptr::null_mut(),
+                                ptr::null_mut(),
+                            )
+                        };
+                        if ps_st == 0 && !ptr_out.is_null() && size_out > 0 {
+                            annex_b.extend_from_slice(&[0, 0, 0, 1]);
+                            annex_b.extend_from_slice(std::slice::from_raw_parts(ptr_out, size_out));
+                        }
+                    }
+                }
+            }
+        }
+
+        let block = CMSampleBufferGetDataBuffer(sample_buffer);
+        if block.is_null() {
+            return;
+        }
+        let total = CMBlockBufferGetDataLength(block);
+        if total == 0 {
+            return;
+        }
+        let mut raw = vec![0u8; total];
+        if CMBlockBufferCopyDataBytes(block, 0, total, raw.as_mut_ptr()) != 0 {
+            return;
+        }
+        let mut off = 0usize;
+        while off + nal_len_size <= raw.len() {
+            let nal_len = match nal_len_size {
+                4 => u32::from_be_bytes(raw[off..off + 4].try_into().unwrap()) as usize,
+                2 => u16::from_be_bytes(raw[off..off + 2].try_into().unwrap()) as usize,
+                1 => raw[off] as usize,
+                _ => break,
+            };
+            off += nal_len_size;
+            if nal_len == 0 || off + nal_len > raw.len() {
+                break;
+            }
+            annex_b.extend_from_slice(&[0, 0, 0, 1]);
+            annex_b.extend_from_slice(&raw[off..off + nal_len]);
+            off += nal_len;
+        }
+
+        if !annex_b.is_empty() {
+            if let Ok(mut guard) = state.output.lock() {
+                guard.push(EncodedUnit { annex_b, keyframe });
+            }
+        }
+    }
+}
+
+pub struct VtEncoder {
+    session: VTCompressionSessionRef,
+    is_hevc: bool,
+    bitrate_bps: i32,
+    fps: u16,
+    frame_idx: i64,
+    callback_box: *mut CallbackState,
+    output: Arc<Mutex<Vec<EncodedUnit>>>,
+}
+
+impl VtEncoder {
+    pub fn new(width: usize, height: usize, is_hevc: bool, bitrate_kbps: u32, fps: u16) -> Result<Self, String> {
+        let w = (width & !1).max(2);
+        let h = (height & !1).max(2);
+        let output = Arc::new(Mutex::new(Vec::new()));
+        let callback_box = Box::into_raw(Box::new(CallbackState {
+            is_hevc,
+            output: Arc::clone(&output),
+        }));
+        let mut session: VTCompressionSessionRef = ptr::null_mut();
+        let codec_type = if is_hevc {
+            K_CM_VIDEO_CODEC_HEVC
+        } else {
+            K_CM_VIDEO_CODEC_H264
+        };
+        let status = unsafe {
+            VTCompressionSessionCreate(
+                kCFAllocatorDefault,
+                w as i32,
+                h as i32,
+                codec_type,
+                ptr::null(),
+                ptr::null(),
+                kCFAllocatorDefault,
+                vt_output_callback,
+                callback_box as *mut c_void,
+                &mut session,
+            )
+        };
+        if status != 0 || session.is_null() {
+            unsafe {
+                drop(Box::from_raw(callback_box));
+            }
+            return Err(format!("VTCompressionSessionCreate failed: status={status}"));
+        }
+
+        let bitrate_bps = (bitrate_kbps as i64 * 1000).clamp(500_000, 100_000_000) as i32;
+        unsafe {
+            VTSessionSetProperty(session, kVTCompressionPropertyKey_RealTime, kCFBooleanTrue);
+            VTSessionSetProperty(
+                session,
+                kVTCompressionPropertyKey_AllowFrameReordering,
+                kCFBooleanFalse,
+            );
+            set_cf_i32(session, kVTCompressionPropertyKey_AverageBitRate, bitrate_bps);
+            set_cf_f64(session, kVTCompressionPropertyKey_ExpectedFrameRate, fps.max(1) as f64);
+            set_cf_i32(
+                session,
+                kVTCompressionPropertyKey_MaxKeyFrameInterval,
+                (fps.max(1) as i32) * 4,
+            );
+            VTCompressionSessionPrepareToEncodeFrames(session);
+        }
+
+        Ok(Self {
+            session,
+            is_hevc,
+            bitrate_bps,
+            fps,
+            frame_idx: 0,
+            callback_box,
+            output,
+        })
+    }
+
+    pub fn update_rate(&mut self, bitrate_kbps: u32, fps: u16) {
+        let bitrate_bps = (bitrate_kbps as i64 * 1000).clamp(500_000, 100_000_000) as i32;
+        if bitrate_bps != self.bitrate_bps {
+            self.bitrate_bps = bitrate_bps;
+            unsafe {
+                set_cf_i32(self.session, kVTCompressionPropertyKey_AverageBitRate, bitrate_bps);
+            }
+        }
+        if fps != self.fps {
+            self.fps = fps;
+            unsafe {
+                set_cf_f64(
+                    self.session,
+                    kVTCompressionPropertyKey_ExpectedFrameRate,
+                    fps.max(1) as f64,
+                );
+            }
+        }
+    }
+
+    pub fn encode_nv12(&mut self, nv12: &Nv12Frame, force_keyframe: bool) -> Result<Option<EncodedUnit>, String> {
+        let mut pb: CVPixelBufferRef = ptr::null_mut();
+        let st = unsafe {
+            CVPixelBufferCreate(
+                kCFAllocatorDefault,
+                nv12.width,
+                nv12.height,
+                K_CV_PIXEL_FORMAT_420V,
+                ptr::null(),
+                &mut pb,
+            )
+        };
+        if st != 0 || pb.is_null() {
+            return Err(format!("CVPixelBufferCreate failed: {st}"));
+        }
+
+        unsafe {
+            CVPixelBufferLockBaseAddress(pb, 0);
+            let dst_y = CVPixelBufferGetBaseAddressOfPlane(pb, 0);
+            let stride_y = CVPixelBufferGetBytesPerRowOfPlane(pb, 0);
+            for row in 0..nv12.height {
+                ptr::copy_nonoverlapping(
+                    nv12.y.as_ptr().add(row * nv12.width),
+                    dst_y.add(row * stride_y),
+                    nv12.width,
+                );
+            }
+            let dst_uv = CVPixelBufferGetBaseAddressOfPlane(pb, 1);
+            let stride_uv = CVPixelBufferGetBytesPerRowOfPlane(pb, 1);
+            for row in 0..(nv12.height / 2) {
+                ptr::copy_nonoverlapping(
+                    nv12.uv.as_ptr().add(row * nv12.width),
+                    dst_uv.add(row * stride_uv),
+                    nv12.width,
+                );
+            }
+            CVPixelBufferUnlockBaseAddress(pb, 0);
+        }
+
+        let pts = unsafe { CMTimeMake(self.frame_idx, self.fps.max(1) as i32) };
+        let dur = unsafe { CMTimeMake(1, self.fps.max(1) as i32) };
+        self.frame_idx += 1;
+
+        let frame_props = if force_keyframe {
+            unsafe {
+                let keys = [kVTEncodeFrameOptionKey_ForceKeyFrame as *const c_void];
+                let vals = [kCFBooleanTrue];
+                CFDictionaryCreate(
+                    kCFAllocatorDefault,
+                    keys.as_ptr(),
+                    vals.as_ptr(),
+                    1,
+                    &kCFTypeDictionaryKeyCallBacks,
+                    &kCFTypeDictionaryValueCallBacks,
+                )
+            }
+        } else {
+            ptr::null()
+        };
+
+        let mut flags: u32 = 0;
+        let encode_st = unsafe {
+            VTCompressionSessionEncodeFrame(
+                self.session,
+                pb,
+                pts,
+                dur,
+                frame_props,
+                ptr::null_mut(),
+                &mut flags,
+            )
+        };
+        unsafe {
+            if !frame_props.is_null() {
+                CFRelease(frame_props);
+            }
+            CVPixelBufferRelease(pb);
+        }
+        if encode_st != 0 {
+            return Err(format!("VTCompressionSessionEncodeFrame failed: {encode_st}"));
+        }
+        unsafe {
+            VTCompressionSessionCompleteFrames(self.session, pts);
+        }
+        let mut guard = self.output.lock().map_err(|_| "vt output lock poisoned")?;
+        Ok(guard.pop())
+    }
+}
+
+impl Drop for VtEncoder {
+    fn drop(&mut self) {
+        unsafe {
+            VTCompressionSessionInvalidate(self.session);
+            CFRelease(self.session as CFTypeRef);
+            drop(Box::from_raw(self.callback_box));
+        }
+    }
+}
+
+unsafe fn set_cf_i32(session: VTCompressionSessionRef, key: CFStringRef, val: i32) {
+    let num = CFNumberCreate(kCFAllocatorDefault, K_CF_NUMBER_SINT32_TYPE, &val as *const i32 as *const c_void);
+    if !num.is_null() {
+        VTSessionSetProperty(session, key, num);
+        CFRelease(num);
+    }
+}
+
+unsafe fn set_cf_f64(session: VTCompressionSessionRef, key: CFStringRef, val: f64) {
+    let num = CFNumberCreate(kCFAllocatorDefault, K_CF_NUMBER_DOUBLE_TYPE, &val as *const f64 as *const c_void);
+    if !num.is_null() {
+        VTSessionSetProperty(session, key, num);
+        CFRelease(num);
+    }
+}
+
+enum ActiveMacEncoder {
+    Single(VtEncoder),
+    DualYuv444 { main: VtEncoder, aux: VtEncoder },
+}
+
+pub struct MacosBackend {
+    encoder: Option<ActiveMacEncoder>,
+    encoder_codec: Option<NativeCodec>,
+    encoder_dims: (usize, usize),
+}
+
+impl MacosBackend {
+    pub fn new() -> Self {
+        Self {
+            encoder: None,
+            encoder_codec: None,
+            encoder_dims: (0, 0),
+        }
+    }
+
+    fn ensure_encoder(&mut self, w: usize, h: usize, cfg: &StreamConfig) -> Result<(), String> {
+        let dims = (w & !1, h & !1);
+        if self.encoder.is_some() && self.encoder_codec == Some(cfg.codec) && self.encoder_dims == dims {
+            if let Some(enc) = self.encoder.as_mut() {
+                match enc {
+                    ActiveMacEncoder::Single(e) => e.update_rate(cfg.bitrate_kbps, cfg.fps),
+                    ActiveMacEncoder::DualYuv444 { main, aux } => {
+                        main.update_rate((cfg.bitrate_kbps * 65) / 100, cfg.fps);
+                        aux.update_rate((cfg.bitrate_kbps * 35) / 100, cfg.fps);
+                    }
+                }
+            }
+            return Ok(());
+        }
+        self.encoder = None;
+        let created = match cfg.codec {
+            NativeCodec::Hevc => {
+                ActiveMacEncoder::Single(VtEncoder::new(dims.0, dims.1, true, cfg.bitrate_kbps, cfg.fps)?)
+            }
+            NativeCodec::H264 => {
+                ActiveMacEncoder::Single(VtEncoder::new(dims.0, dims.1, false, cfg.bitrate_kbps, cfg.fps)?)
+            }
+            NativeCodec::H264Yuv444 => ActiveMacEncoder::DualYuv444 {
+                main: VtEncoder::new(dims.0, dims.1, false, (cfg.bitrate_kbps * 65) / 100, cfg.fps)?,
+                aux: VtEncoder::new(dims.0, dims.1, false, (cfg.bitrate_kbps * 35) / 100, cfg.fps)?,
+            },
+        };
+        self.encoder = Some(created);
+        self.encoder_codec = Some(cfg.codec);
+        self.encoder_dims = dims;
+        Ok(())
+    }
+}
+
+impl PlatformBackend for MacosBackend {
+    fn name(&self) -> &'static str {
+        "macos-cg-videotoolbox"
+    }
+
+    fn supported_codecs(&self) -> &'static [&'static str] {
+        &["hevc", "h264", "h264_yuv444"]
+    }
+
+    fn capture_bgra(
+        &mut self,
+        display_id: u32,
+        max_width: usize,
+        max_height: usize,
+    ) -> Result<Option<CapturedBgra>, String> {
+        let did = if display_id == 0 {
+            unsafe { CGMainDisplayID() }
+        } else {
+            display_id
+        };
+        let img = unsafe { CGDisplayCreateImage(did) };
+        if img.is_null() {
+            return Ok(None);
+        }
+        let src_w = unsafe { CGImageGetWidth(img) };
+        let src_h = unsafe { CGImageGetHeight(img) };
+        if src_w < 2 || src_h < 2 {
+            unsafe { CGImageRelease(img) };
+            return Ok(None);
+        }
+        let scale = (1.0f64)
+            .min(max_width as f64 / src_w as f64)
+            .min(max_height as f64 / src_h as f64);
+        let dst_w = (((src_w as f64 * scale).round() as usize) & !1).max(2);
+        let dst_h = (((src_h as f64 * scale).round() as usize) & !1).max(2);
+
+        let mut bgra = vec![0u8; dst_w * dst_h * 4];
+        unsafe {
+            let cs = CGColorSpaceCreateDeviceRGB();
+            let ctx = CGBitmapContextCreate(
+                bgra.as_mut_ptr() as *mut c_void,
+                dst_w,
+                dst_h,
+                8,
+                dst_w * 4,
+                cs,
+                K_CG_IMAGE_ALPHA_PREMULTIPLIED_FIRST | K_CG_BITMAP_BYTE_ORDER_32_LITTLE,
+            );
+            if !ctx.is_null() {
+                CGContextDrawImage(
+                    ctx,
+                    CGRect {
+                        x: 0.0,
+                        y: 0.0,
+                        width: dst_w as f64,
+                        height: dst_h as f64,
+                    },
+                    img,
+                );
+                CGContextRelease(ctx);
+            }
+            CGColorSpaceRelease(cs);
+            CGImageRelease(img);
+        }
+        Ok(Some(CapturedBgra {
+            width: dst_w,
+            height: dst_h,
+            bgra,
+        }))
+    }
+
+    fn encode_frame(
+        &mut self,
+        frame: &CapturedBgra,
+        cfg: &StreamConfig,
+        force_keyframe: bool,
+    ) -> Result<Option<(WireCodec, Vec<u8>, bool)>, String> {
+        self.ensure_encoder(frame.width, frame.height, cfg)?;
+        let enc = self.encoder.as_mut().ok_or("encoder not initialized")?;
+        match enc {
+            ActiveMacEncoder::Single(vt) => {
+                let nv12 = bgra_to_nv12(&frame.bgra, frame.width, frame.height);
+                let Some(unit) = vt.encode_nv12(&nv12, force_keyframe)? else {
+                    return Ok(None);
+                };
+                let wire_codec = if vt.is_hevc {
+                    WireCodec::HevcAnnexB
+                } else {
+                    WireCodec::H264AnnexB
+                };
+                Ok(Some((wire_codec, unit.annex_b, unit.keyframe)))
+            }
+            ActiveMacEncoder::DualYuv444 { main, aux } => {
+                let dual = split_bgra_to_dual_nv12(&frame.bgra, frame.width, frame.height);
+                let Some(m) = main.encode_nv12(&dual.main, force_keyframe)? else {
+                    return Ok(None);
+                };
+                let Some(a) = aux.encode_nv12(&dual.aux, force_keyframe || m.keyframe)? else {
+                    return Ok(None);
+                };
+                let packed = encode_dual_yuv444_payload(&m.annex_b, &a.annex_b);
+                Ok(Some((WireCodec::H264Yuv444Dual, packed, m.keyframe && a.keyframe)))
+            }
+        }
+    }
+
+    fn reset_encoder(&mut self) {
+        self.encoder = None;
+        self.encoder_codec = None;
+        self.encoder_dims = (0, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_bgra(w: usize, h: usize) -> CapturedBgra {
+        let mut bgra = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let off = (y * w + x) * 4;
+                bgra[off] = ((x * 3) & 0xff) as u8;
+                bgra[off + 1] = ((y * 5) & 0xff) as u8;
+                bgra[off + 2] = (((x + y) * 7) & 0xff) as u8;
+                bgra[off + 3] = 255;
+            }
+        }
+        CapturedBgra {
+            width: w,
+            height: h,
+            bgra,
+        }
+    }
+
+    #[test]
+    fn videotoolbox_encodes_real_h264_hevc_and_dual_yuv444_annex_b() {
+        let frame = synthetic_bgra(320, 180);
+        let mut backend = MacosBackend::new();
+
+        for (codec, expected_wire) in [
+            (NativeCodec::H264, WireCodec::H264AnnexB),
+            (NativeCodec::Hevc, WireCodec::HevcAnnexB),
+            (NativeCodec::H264Yuv444, WireCodec::H264Yuv444Dual),
+        ] {
+            let cfg = StreamConfig {
+                display_id: 0,
+                width: 320,
+                height: 180,
+                fps: 30,
+                bitrate_kbps: 4000,
+                codec,
+                hybrid_tiles: false,
+            };
+            let (wire, bytes, keyframe) = backend
+                .encode_frame(&frame, &cfg, true)
+                .expect("VideoToolbox encode failed")
+                .expect("expected encoded output");
+            assert_eq!(wire, expected_wire);
+            assert!(keyframe, "first forced frame should be keyframe for {codec:?}");
+            if codec == NativeCodec::H264Yuv444 {
+                let main_len = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+                assert!(main_len > 16 && 4 + main_len < bytes.len());
+                assert_eq!(&bytes[4..8], &[0, 0, 0, 1]);
+                assert_eq!(&bytes[4 + main_len..8 + main_len], &[0, 0, 0, 1]);
+            } else {
+                assert!(bytes.len() > 16);
+                assert_eq!(&bytes[0..4], &[0, 0, 0, 1]);
+            }
+        }
+    }
+}
