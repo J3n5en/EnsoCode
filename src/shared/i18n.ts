@@ -5708,6 +5708,8 @@ export const zhTranslations: Record<string, string> = {
   'Input method': '输入法',
   'Computer keyboard': '电脑键盘',
   'Close keyboard': '收起键盘',
+  'Move to top': '移到顶部',
+  'Move to bottom': '移到底部',
   'Picture goes straight from the remote computer to this device': '画面由远程电脑直接传到这台设备',
   'Network details': '网络详情',
   'Network latency (round trip)': '网络延迟（往返）',
