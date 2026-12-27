@@ -260,7 +260,8 @@ export class RemoteScreenController {
   private cursorWatcher: CursorShapeWatcher | null = null;
   private nativeSession: NativeScreenSessionManager | null = null;
   private clipboardWatcher: HostClipboardSyncWatcher | null = null;
-  private clipboardSyncEnabled = true;
+  /** 默认不推：等观看端明确打开双向同步再开始 */
+  private clipboardSyncEnabled = false;
 
   constructor(private readonly deps: RemoteScreenControllerDeps) {
     this.idleTimeoutMs = deps.idleTimeoutMs ?? REMOTE_SCREEN_DEFAULTS.idleTimeoutMs;
