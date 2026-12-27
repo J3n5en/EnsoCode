@@ -1,6 +1,7 @@
 //! Windows 原生采集（DXGI Desktop Duplication）与 MediaFoundation 硬件编码（H.264 / HEVC / Dual YUV 4:4:4）。
 
-use windows::core::{Interface, GUID};
+use windows::core::Interface;
+use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0};
 use windows::Win32::Graphics::Direct3D11::{
     D3D11CreateDevice, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
@@ -12,8 +13,8 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFAttributes, IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MFCreateAttributes,
-    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFStartup, MFTEnumEx,
+    IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MFCreateMediaType, MFCreateMemoryBuffer,
+    MFCreateSample, MFStartup, MFTEnumEx,
     MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFT_CATEGORY_VIDEO_ENCODER,
     MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
     MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
@@ -46,7 +47,7 @@ impl DxgiCapture {
             D3D11CreateDevice(
                 None,
                 D3D_DRIVER_TYPE_HARDWARE,
-                None,
+                HMODULE::default(),
                 D3D11_CREATE_DEVICE_BGRA_SUPPORT,
                 Some(&levels),
                 D3D11_SDK_VERSION,
@@ -270,8 +271,10 @@ impl MfEncoder {
             }];
             let mut status = 0u32;
             let res = self.mft.ProcessOutput(0, &mut buffers, &mut status);
-            let sample_out = std::mem::ManuallyDrop::into_inner(buffers[0].pSample.clone());
-            let _ = std::mem::ManuallyDrop::into_inner(buffers[0].pEvents.clone());
+            // 取出所有权而不是 clone：ManuallyDrop 的克隆会让 MFT 提供的 sample 每帧泄漏一次
+            let sample_out = std::mem::ManuallyDrop::take(&mut buffers[0].pSample);
+            let events = std::mem::ManuallyDrop::take(&mut buffers[0].pEvents);
+            drop(events);
             match res {
                 Ok(()) => {}
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
@@ -323,7 +326,6 @@ unsafe fn activate_mft(
     }
     // 保留激活表清理
     windows::Win32::System::Com::CoTaskMemFree(Some(activates as *const _));
-    let _ = (MFCreateAttributes as fn(&mut Option<IMFAttributes>, u32) -> windows::core::Result<()>, GUID::zeroed());
     found.ok_or_else(|| "failed to activate MFT encoder".to_string())
 }
 
