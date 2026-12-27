@@ -134,7 +134,8 @@ export function ReleaseNotesDialog({
   return (
     <>
       <Dialog open={open} onOpenChange={onOpenChange}>
-        <DialogPopup className="max-w-xl">
+        {/* 不自动聚焦正文：底部的 GitHub 链接会被默认 initialFocus 选中，把滚动区拉到底 */}
+        <DialogPopup className="max-w-xl" initialFocus={false}>
           <DialogHeader>
             <DialogTitle>
               {t("What's new in {{version}}", { version: info?.version ?? '' })}
