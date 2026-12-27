@@ -4,10 +4,11 @@ import { useEffect, useState } from 'react';
  * Windows/Linux 自绘标题栏用：最大化后切还原图标。
  * Windows 上 unmaximize 通知可能丢，resize 后重查 isMaximized。
  */
-export function useWindowMaximized(): boolean {
+export function useWindowMaximized(enabled = true): boolean {
   const [maximized, setMaximized] = useState(false);
 
   useEffect(() => {
+    if (!enabled) return;
     const api = window.electronAPI?.window;
     if (!api) return;
 
@@ -49,7 +50,7 @@ export function useWindowMaximized(): boolean {
       window.removeEventListener('resize', onResize);
       offMaximized();
     };
-  }, []);
+  }, [enabled]);
 
   return maximized;
 }

@@ -2,6 +2,18 @@ export const WINDOW_TITLE_BAR_HEIGHT = 44;
 export const WINDOWS_CAPTION_BUTTONS_WIDTH = 138;
 
 /**
+ * 远程控屏独立窗口：header 自己就是标题栏，行高 48（py-2 + h-8）。
+ * Windows 自绘最小化/最大化，退出按钮即关窗；macOS 保留原生红绿灯，按下面的位置垂直居中。
+ */
+export const REMOTE_SCREEN_TITLE_BAR_HEIGHT = 48;
+export const REMOTE_SCREEN_TRAFFIC_LIGHT_POSITION = { x: 14, y: 18 };
+/**
+ * header 左端要给红绿灯留出的宽度。必须和 `trafficLightPosition` 同源，不能靠固定 padding 猜：
+ * 左边距 14 + 三个 12px 圆钮 + 两个 8px 间隔 + 与 header 内容之间的 14。
+ */
+export const REMOTE_SCREEN_TRAFFIC_LIGHT_INSET = 14 + 12 * 3 + 8 * 2 + 14;
+
+/**
  * 顶部右侧原生窗口按钮（Windows Window Controls Overlay）占位的宽度表达式。
  *
  * 这块矩形由系统绘制、且收不到 DOM 事件（Electron 文档原话：DOM elements cannot use

@@ -10,6 +10,10 @@ export type NodeShellRoute = { kind: 'shell' } | { kind: 'main'; platform: strin
 const toHex = (text: string) =>
   [...new TextEncoder().encode(text)].map((b) => b.toString(16).padStart(2, '0')).join('');
 
+/** 独立远程控屏窗口：同一个节点主界面，只额外开一个窗口渲染控屏视图 */
+export const REMOTE_SCREEN_WINDOW_QUERY = 'ensoWindow';
+export const REMOTE_SCREEN_WINDOW_VALUE = 'remote-screen';
+
 export function nodeShellUrl(nodeId: string): string {
   return `${NODE_SETTINGS_SCHEME}://${toHex(nodeId)}/shell.html`;
 }
@@ -17,6 +21,20 @@ export function nodeShellUrl(nodeId: string): string {
 /** 相对壳页的主界面地址 */
 export function nodeMainRendererPath(platform: string): string {
   return `r/index.html?platform=${encodeURIComponent(platform)}`;
+}
+
+/** 独立控屏窗口的地址：节点的主界面产物 + 让 renderer 只挂控屏视图的标记 */
+export function remoteScreenWindowUrl(nodeId: string, platform: string): string {
+  return `${NODE_SETTINGS_SCHEME}://${toHex(nodeId)}/${nodeMainRendererPath(platform)}&${REMOTE_SCREEN_WINDOW_QUERY}=${REMOTE_SCREEN_WINDOW_VALUE}`;
+}
+
+export function isRemoteScreenWindowUrl(raw: string): boolean {
+  if (nodeShellRoute(raw)?.kind !== 'main') return false;
+  try {
+    return new URL(raw).searchParams.get(REMOTE_SCREEN_WINDOW_QUERY) === REMOTE_SCREEN_WINDOW_VALUE;
+  } catch {
+    return false;
+  }
 }
 
 export function nodeShellRoute(href: string): NodeShellRoute | null {

@@ -17,13 +17,19 @@ const harness = vi.hoisted(() => {
             ? () => () => {}
             : () => new Promise(() => {}),
     });
+  const windowApi = {
+    setTitleBarAppearance: async () => ({ ok: true }),
+    refreshDragRegions,
+    // 默认当作所在电脑不认识独立窗口通道：入口按内嵌视图打开（老行为）
+    openRemoteScreen: async () => false,
+    closeRemoteScreen: async () => {},
+    isRemoteScreenOpen: async () => false,
+    onRemoteScreenClosed: () => () => {},
+  };
   const api: Record<string, unknown> = {
     env: { platform: 'darwin' },
     remote: undefined,
-    window: namespace({
-      setTitleBarAppearance: async () => ({ ok: true }),
-      refreshDragRegions,
-    }),
+    window: namespace(windowApi),
     remoteScreen: namespace({ listSources: () => sources.list() }),
   };
   window.electronAPI = new Proxy(api, {
@@ -42,7 +48,7 @@ const harness = vi.hoisted(() => {
     unobserve() {}
     disconnect() {}
   };
-  return { sources, refreshDragRegions, none: () => null };
+  return { sources, refreshDragRegions, windowApi, none: () => null };
 });
 
 vi.mock('@/components/app/appTransientDialogs', () => ({ AppTransientDialogs: harness.none }));
@@ -108,6 +114,7 @@ async function expectOpensScreen(toggle: HTMLElement) {
 
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  harness.windowApi.openRemoteScreen = async () => false;
   window.electronAPI.remote = remoteBrowser;
   harness.sources.list = async () => ({ supported: true });
   container = document.createElement('div');
@@ -169,6 +176,15 @@ describe('宽屏的远程控屏入口', () => {
     window.electronAPI.remote = undefined;
     await renderApp(1280);
     expect(container.querySelector(TOGGLE)).toBeNull();
+  });
+
+  it('所在电脑支持独立窗口时，主界面只放占位提示，不跑第二份画面', async () => {
+    harness.windowApi.openRemoteScreen = async () => true;
+    await renderApp(1280);
+    await click(visibleToggles()[0]);
+    await vi.waitFor(() => find('[data-enso="remote-screen-external"]'));
+    expect(container.querySelector('[data-test="screen-live"]')).toBeNull();
+    expect(visibleToggles()[0].classList.contains('text-foreground')).toBe(true);
   });
 });
 

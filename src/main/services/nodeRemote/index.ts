@@ -1,9 +1,14 @@
 import { join } from 'node:path';
 import { type IpcInvokeEvent, ipcMain } from '@platform';
-import { NODE_SETTINGS_SCHEME, nodeShellUrl, parseNodeSettingsUrl } from '@shared/nodeSettings';
+import {
+  NODE_SETTINGS_SCHEME,
+  nodeShellRoute,
+  nodeShellUrl,
+  parseNodeSettingsUrl,
+} from '@shared/nodeSettings';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import type { NodeActionResult } from '@shared/types/nodes';
-import { type BrowserWindow, protocol, type WebContents, WebContentsView } from 'electron';
+import { BrowserWindow, nativeTheme, protocol, type WebContents, WebContentsView } from 'electron';
 import { attachNavigationGuard, openExternalWebUrl } from '../../windows/appNavigation';
 import {
   attachEditContextMenu,
@@ -12,7 +17,10 @@ import {
   TRAFFIC_LIGHT_POSITION,
 } from '../../windows/createAppWindow';
 import { focusMainWindow, getMainWindow } from '../../windows/MainWindow';
+import { RemoteScreenWindowManager } from '../../windows/remoteScreenWindow';
+import { presentWindow } from '../../windows/verifyLaunch';
 import { attachPinnedWorkbenchBoundsSync, pinnedWorkbenchBounds } from '../../windows/win32Restore';
+import { remoteScreenWindowOptions } from '../../windows/windowChrome';
 import { loadNodes } from '../nodeStore';
 import { notifyFromNode, setLocalLayerVisible } from '../notifications';
 import { isNodeHostOnline, sendRemoteToNode, setNodeRemoteHooks } from '../pairGuest';
@@ -187,12 +195,16 @@ export function registerNodeSettingsProtocolHandler(): void {
 const isSurfaceOpen = (nodeId: string): boolean =>
   [...surfaces.values()].some((surface) => surface.nodeId === nodeId);
 
+function nodeRemotePreloadPath(): string {
+  return join(import.meta.dirname, '../preload/nodeRemote.mjs');
+}
+
 function shellPreferences(): Electron.WebPreferences {
   return {
     nodeIntegration: false,
     contextIsolation: true,
     sandbox: false,
-    preload: join(import.meta.dirname, '../preload/nodeRemote.mjs'),
+    preload: nodeRemotePreloadPath(),
   };
 }
 
@@ -217,6 +229,26 @@ function attachSurface(contents: WebContents, nodeId: string): void {
     surfaces.delete(id);
     for (const cid of entry?.cids ?? []) tunnels.get(nodeId)?.detach(cid);
   });
+}
+
+/**
+ * 独立控屏窗口：加载宿主的主界面产物（同一 enso-node:// 源），
+ * 于是画面与输入照旧走隧道回宿主，窗口按钮与关窗走本机 window: 通道。
+ */
+const remoteScreenWindow = new RemoteScreenWindowManager({
+  createWindow: (options) => new BrowserWindow(options),
+  windowChrome: () => remoteScreenWindowOptions(process.platform, nativeTheme.shouldUseDarkColors),
+  preloadPath: nodeRemotePreloadPath(),
+  attachSurface,
+  attachEditContextMenu: (win, contents) => attachEditContextMenu(win as BrowserWindow, contents),
+  present: presentWindow,
+  onClosed: () => sendToNodeViews(IPC_CHANNELS.WINDOW_REMOTE_SCREEN_CLOSED),
+});
+
+/** 主界面 URL 里的 ?platform=（宿主平台）；壳页阶段取不到时按本机平台兜底 */
+function remoteScreenWindowPlatform(surface: Surface): string {
+  const route = nodeShellRoute(surface.contents.getURL());
+  return route?.kind === 'main' ? route.platform : process.platform;
 }
 
 // ── 主界面 ↔ 本机 main ────────────────────────────────────────────────
@@ -293,6 +325,7 @@ function layerWindow(): BrowserWindow | null {
   win.once('closed', () => {
     if (layersWindow === win) layersWindow = null;
     layers.reset();
+    remoteScreenWindow.close();
   });
   return win;
 }
@@ -365,6 +398,8 @@ export function switchNode(target: ActiveNode): NodeActionResult {
   }
   if (!layerWindow()) return { ok: false, error: 'main window unavailable' };
   layers.switchTo(target);
+  // 控屏窗口属于某个节点：切到别的节点（含回到本机）就收掉，别让它在别的节点上继续跑画面
+  remoteScreenWindow.closeUnlessNode(target);
   return { ok: true };
 }
 
@@ -398,6 +433,7 @@ export function registerNodeRemoteHandlers(): void {
     removed: (nodeId) => {
       layers.drop(nodeId);
       dropTunnel(nodeId);
+      remoteScreenWindow.closeIfNode(nodeId);
     },
     status: (status) => sendToNodeViews(IPC_CHANNELS.NODES_STATUS_CHANGED, status),
   });
@@ -411,6 +447,26 @@ export function registerNodeRemoteHandlers(): void {
   });
 
   ipcMain.handle(IPC_CHANNELS.NODES_ACTIVE, (): ActiveNode => layers.active);
+
+  // 独立控屏窗口：只由节点主界面（或本机主界面）开/关，作用在本机这扇窗上
+  ipcMain.handle(IPC_CHANNELS.WINDOW_REMOTE_SCREEN_OPEN, (event) => {
+    const surface = surfaceOf(event);
+    if (!surface) return false;
+    return remoteScreenWindow.open({
+      nodeId: surface.nodeId,
+      platform: remoteScreenWindowPlatform(surface),
+    }).ok;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_REMOTE_SCREEN_CLOSE, (event) => {
+    if (!surfaceOf(event) && !isMainRenderer(event.sender.id)) return;
+    remoteScreenWindow.close();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_REMOTE_SCREEN_IS_OPEN, (event) => {
+    if (!surfaceOf(event) && !isMainRenderer(event.sender.id)) return false;
+    return remoteScreenWindow.isOpen();
+  });
 
   ipcMain.handle(IPC_CHANNELS.NODES_REQUEST_PAIR, (event) => {
     if (!isMainRenderer(event.sender.id) && !surfaceOf(event)) {

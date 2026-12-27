@@ -1,3 +1,4 @@
+import { isRemoteScreenWindowUrl } from '@shared/nodeSettings';
 import * as React from 'react';
 import { createRoot } from 'react-dom/client';
 import { closeSettings, openSettings, useAppViewStore } from '@/stores/appView';
@@ -45,10 +46,25 @@ if (import.meta.env.DEV || import.meta.env.VITE_ENSO_EXPOSE_STORES === '1') {
 // 新一代 renderer 起步即全量重推，清掉主进程里上一代留下的浮层闩锁
 syncOverlayGuard();
 
+// 独立控屏窗口复用节点主界面产物，只挂控屏视图：不再启动整个工作台。
+// 惰性加载，控屏视图的重依赖不能因为入口分支被打进主 chunk。
+const remoteScreenWindow = isRemoteScreenWindowUrl(location.href);
+const RemoteScreenWindowRoot = React.lazy(() =>
+  import('./components/remoteScreen/RemoteScreenWindowRoot').then((m) => ({
+    default: m.RemoteScreenWindowRoot,
+  }))
+);
+
 createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
-    <DiffWorkerPool>
-      <App />
-    </DiffWorkerPool>
+    {remoteScreenWindow ? (
+      <React.Suspense fallback={null}>
+        <RemoteScreenWindowRoot />
+      </React.Suspense>
+    ) : (
+      <DiffWorkerPool>
+        <App />
+      </DiffWorkerPool>
+    )}
   </React.StrictMode>
 );

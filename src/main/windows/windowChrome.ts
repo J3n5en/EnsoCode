@@ -1,4 +1,7 @@
-import { WINDOW_TITLE_BAR_HEIGHT } from '@shared/windowControls';
+import {
+  REMOTE_SCREEN_TRAFFIC_LIGHT_POSITION,
+  WINDOW_TITLE_BAR_HEIGHT,
+} from '@shared/windowControls';
 import type { BaseWindowConstructorOptions } from 'electron';
 
 export function defaultWindowSurfaceColor(dark: boolean): string {
@@ -12,10 +15,15 @@ export function defaultWindowSurfaceColor(dark: boolean): string {
 export function windowChromeOptions(
   platform: string,
   _pinnedWorkbench: boolean,
-  dark: boolean
+  dark: boolean,
+  /** 远程控屏独立窗口：不放原生窗口按钮，Windows 由渲染层自绘 */
+  selfTitleBar = false
 ): BaseWindowConstructorOptions {
   const color = defaultWindowSurfaceColor(dark);
   if (platform === 'win32') {
+    if (selfTitleBar) {
+      return { frame: false, thickFrame: true, transparent: false, backgroundColor: color };
+    }
     return {
       frame: false,
       titleBarStyle: 'hidden',
@@ -34,5 +42,18 @@ export function windowChromeOptions(
     titleBarStyle: platform === 'darwin' ? 'hiddenInset' : 'hidden',
     transparent: false,
     backgroundColor: color,
+  };
+}
+
+/** 独立远程控屏窗口：无边框 + 自绘标题栏；macOS 仍用原生红绿灯，位置和 renderer 的 inset 同源 */
+export function remoteScreenWindowOptions(
+  platform: string,
+  dark: boolean
+): BaseWindowConstructorOptions {
+  return {
+    ...windowChromeOptions(platform, false, dark, true),
+    ...(platform === 'darwin'
+      ? { trafficLightPosition: { ...REMOTE_SCREEN_TRAFFIC_LIGHT_POSITION } }
+      : {}),
   };
 }

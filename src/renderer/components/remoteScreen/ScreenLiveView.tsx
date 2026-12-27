@@ -63,7 +63,7 @@ import {
   shouldNegotiateAdaptiveResize,
 } from '@shared/computer/screenViewportPlan';
 import { SCREEN_STUN_SERVERS } from '@shared/pair/stunServers';
-import { nativeCaptionSize } from '@shared/windowControls';
+import { nativeCaptionSize, REMOTE_SCREEN_TRAFFIC_LIGHT_INSET } from '@shared/windowControls';
 import {
   AlertTriangle,
   ArrowDown,
@@ -71,6 +71,7 @@ import {
   ChevronDown,
   ChevronsUp,
   ChevronsUpDown,
+  Copy,
   Expand,
   Gauge,
   Keyboard,
@@ -78,11 +79,13 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  Minus,
   Monitor,
   PictureInPicture2,
   RefreshCw,
   Scan,
   Shrink,
+  Square,
   Wifi,
   X,
 } from 'lucide-react';
@@ -99,6 +102,8 @@ import {
 import { useWindowChromeKind } from '@/components/app/WindowChrome';
 import { addToast } from '@/components/ui/toast';
 import { useRemoteLink } from '@/hooks/useRemoteLink';
+import { useWindowFullscreen } from '@/hooks/useWindowFullscreen';
+import { useWindowMaximized } from '@/hooks/useWindowMaximized';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { Z_INDEX } from '@/lib/z-index';
@@ -175,6 +180,11 @@ export interface ScreenLiveViewProps {
   onMinimize: () => void;
   onExpand: () => void;
   onClose: () => void;
+  /**
+   * embedded = 主窗口内嵌铺满；window = 独立无边框窗口，顶栏自己就是标题栏
+   * （空处可拖动窗口，Windows 自绘最小化/最大化，macOS 按红绿灯留 inset）。
+   */
+  chrome?: 'embedded' | 'window';
 }
 
 /** more、menu 只在手机布局里有 */
@@ -403,10 +413,18 @@ interface PointerSample {
   at: number;
 }
 
-export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: ScreenLiveViewProps) {
+export function ScreenLiveView({
+  minimized,
+  onMinimize,
+  onExpand,
+  onClose,
+  chrome = 'embedded',
+}: ScreenLiveViewProps) {
   const { t } = useI18n();
   const api = window.electronAPI?.remoteScreen;
-  const windowsChrome = useWindowChromeKind() === 'windows';
+  const chromeKind = useWindowChromeKind();
+  const inWindow = chrome === 'window';
+  const windowsChrome = chromeKind === 'windows';
 
   const [phase, setPhase] = useState<ConnectionPhase>('connecting');
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -619,10 +637,13 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
   const safeArea = useScreenSafeArea(!minimized);
   const safeInsets = safeArea.insets;
   // Windows 的系统按钮盖在页面右上角，落在它下面的控件点不到，点下去关的是整个窗口
-  const caption = windowsChrome
-    ? nativeCaptionSize(window.electronAPI.remote?.zoomFactor?.())
-    : undefined;
-  const compact = isCompactScreen(safeArea.screen.width);
+  // 独立窗口没有原生按钮（Windows 自绘、macOS 红绿灯在左），不再为它让位
+  const caption =
+    windowsChrome && !inWindow
+      ? nativeCaptionSize(window.electronAPI.remote?.zoomFactor?.())
+      : undefined;
+  // 独立窗口没有「收成小窗」这套布局，窄一点也用完整顶栏，窗口按钮不能消失
+  const compact = !inWindow && isCompactScreen(safeArea.screen.width);
   const fullScreenSizeRef = useRef(safeArea.size);
   fullScreenSizeRef.current = safeArea.size;
   const fullScreenShape =
@@ -987,6 +1008,26 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       };
     }
   }, [api, t]);
+
+  const windowFullscreen = useWindowFullscreen(inWindow);
+  // 独立窗口全屏后没有系统图层可退：Esc 先退全屏，且不能再转发给电脑。
+  // 监听器要在挂载时就注册（早于 usePhysicalRemoteKeyboard），否则电脑键盘那边会先
+  // 在捕获阶段 stopImmediatePropagation，Esc 还没退全屏就被发走了；状态用 ref 读，避免重挂。
+  const fullscreenOnRef = useRef(windowFullscreen.on);
+  fullscreenOnRef.current = windowFullscreen.on;
+  const fullscreenToggleRef = useRef(windowFullscreen.toggle);
+  fullscreenToggleRef.current = windowFullscreen.toggle;
+  useEffect(() => {
+    if (!inWindow) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || !fullscreenOnRef.current) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      fullscreenToggleRef.current();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [inWindow]);
 
   usePhysicalRemoteKeyboard({
     enabled: !minimized && phase === 'live' && openPanel === null,
@@ -2188,9 +2229,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
     });
   }, [systemPipState, t]);
 
-  const fullscreen = useBrowserFullscreen(!minimized, () =>
+  const browserFullscreen = useBrowserFullscreen(!minimized, () =>
     addToast({ type: 'error', title: t("The browser didn't go fullscreen. Please tap again") })
   );
+  const fullscreen = inWindow ? windowFullscreen : browserFullscreen;
+  const maximized = useWindowMaximized(inWindow);
 
   const refreshApps = useCallback(async () => {
     if (!api?.listApps) return;
@@ -3721,6 +3764,10 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
       )}
       style={{ zIndex: Z_INDEX.MODAL_CONTENT, ...pipBox }}
     >
+      {/* 独立窗口收起工具栏后没有标题栏可拖：顶上留一条隐形拖拽带，双击仍能最大化 */}
+      {inWindow && !minimized && toolbarsCollapsed && (
+        <div aria-hidden className="drag-region absolute inset-x-0 top-0 z-20 h-1.5" />
+      )}
       {/* Top bar (full view) or compact PiP header */}
       {minimized ? (
         <div
@@ -3785,7 +3832,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           inert={toolbarsCollapsed}
           style={{
             paddingTop: safeInsets.top,
-            paddingLeft: safeInsets.left,
+            // 独立窗口在 macOS 上保留原生红绿灯：按 trafficLightPosition 同源的 inset 让位
+            paddingLeft:
+              inWindow && chromeKind === 'mac' && !windowFullscreen.on
+                ? REMOTE_SCREEN_TRAFFIC_LIGHT_INSET
+                : safeInsets.left,
             paddingRight: caption?.width ?? safeInsets.right,
           }}
           className={cn(
@@ -3823,7 +3874,11 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
           ) : (
             <div
               data-enso="screen-toolbar"
-              className="flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/95 px-2.5 py-2 sm:flex-nowrap"
+              className={cn(
+                'flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/95 px-2.5 py-2 sm:flex-nowrap',
+                // 顶栏就是标题栏：整行可拖，行内按钮由 globals.css 的 .drag-region 规则统一豁免
+                inWindow && 'drag-region'
+              )}
             >
               <div className="flex min-w-0 items-center gap-1.5">
                 {/* Source switcher orb */}
@@ -3997,16 +4052,47 @@ export function ScreenLiveView({ minimized, onMinimize, onExpand, onClose }: Scr
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  data-enso="screen-minimize"
-                  onClick={onMinimize}
-                  className="flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/80 hover:bg-white/15"
-                  aria-label={t('Minimize to floating preview')}
-                  title={t('Minimize to floating preview')}
-                >
-                  <Minimize2 className="h-4 w-4" />
-                </button>
+                {/* macOS 的红绿灯在左上角，这几个窗口按钮只在自绘的平台出现；退出按钮就是关窗 */}
+                {inWindow && chromeKind !== 'mac' && (
+                  <>
+                    <button
+                      type="button"
+                      data-enso="screen-window-minimize"
+                      onClick={onMinimize}
+                      className="flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/80 hover:bg-white/15"
+                      aria-label={t('Minimize window')}
+                      title={t('Minimize window')}
+                    >
+                      <Minus className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      data-enso="screen-window-maximize"
+                      onClick={() => void window.electronAPI?.window.maximize().catch(() => {})}
+                      className="flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/80 hover:bg-white/15"
+                      aria-label={maximized ? t('Restore window') : t('Maximize window')}
+                      title={maximized ? t('Restore window') : t('Maximize window')}
+                    >
+                      {maximized ? (
+                        <Copy className="h-3.5 w-3.5" />
+                      ) : (
+                        <Square className="h-3.5 w-3.5" />
+                      )}
+                    </button>
+                  </>
+                )}
+                {!inWindow && (
+                  <button
+                    type="button"
+                    data-enso="screen-minimize"
+                    onClick={onMinimize}
+                    className="flex h-8 w-8 items-center justify-center rounded-md bg-white/10 text-white/80 hover:bg-white/15"
+                    aria-label={t('Minimize to floating preview')}
+                    title={t('Minimize to floating preview')}
+                  >
+                    <Minimize2 className="h-4 w-4" />
+                  </button>
+                )}
                 <button
                   type="button"
                   data-enso="screen-disconnect"

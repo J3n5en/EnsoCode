@@ -734,6 +734,21 @@ export const IPC_PRODUCT_COVERAGE = {
   WINDOW_MAXIMIZED_CHANGED: excluded('Renderer window-state event transport.'),
   WINDOW_FULLSCREEN_CHANGED: excluded('Renderer fullscreen-state event transport.'),
   WINDOW_SET_TRAFFIC_LIGHTS_VISIBLE: excluded('macOS title-bar implementation detail.'),
+  WINDOW_TOGGLE_FULLSCREEN: excluded(
+    'Window fullscreen toggle for the standalone remote desktop window; the product action is remote screen chrome.'
+  ),
+  WINDOW_REMOTE_SCREEN_OPEN: excluded(
+    'Opens or focuses the standalone remote desktop window; the capability is the remote screen itself.'
+  ),
+  WINDOW_REMOTE_SCREEN_CLOSE: excluded(
+    'Closes the standalone remote desktop window from the remote client UI.'
+  ),
+  WINDOW_REMOTE_SCREEN_IS_OPEN: excluded(
+    'Renderer window-state query for the standalone remote desktop window.'
+  ),
+  WINDOW_REMOTE_SCREEN_CLOSED: excluded(
+    'Main-to-remote-client event: the standalone remote desktop window closed.'
+  ),
   WINDOW_SET_WORKBENCH_TRANSPARENT: excluded(
     'Desktop workbench transparency toggle for embedded browser holes; not a user product action.'
   ),
