@@ -1,3 +1,4 @@
+pub mod cursor;
 pub mod stub;
 
 #[cfg(target_os = "macos")]
