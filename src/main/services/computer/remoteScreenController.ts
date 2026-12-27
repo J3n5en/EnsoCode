@@ -72,6 +72,11 @@ import {
   createCursorShapeWatcher,
   type ReadCursorShapeFn,
 } from './remoteScreenCursor';
+import {
+  createHostClipboardSyncWatcher,
+  type HostClipboardBridge,
+  type HostClipboardSyncWatcher,
+} from './remoteScreenClipboard';
 import type { LockPreviewSource } from './remoteScreenLockPreview';
 import { createVideoLog, type VideoAttempt } from './remoteScreenVideoLog';
 import {
@@ -127,6 +132,8 @@ export interface RemoteScreenControllerDeps {
   resolveMdnsCandidate?: MdnsCandidateResolver;
   /** 可选宿主光标形状读取器：传入时在活跃控屏期间同步推送光标形状变化 */
   readCursorShape?: ReadCursorShapeFn;
+  /** 宿主剪贴板桥接（可选）：提供时支持图片剪贴板与双向自动同步 */
+  clipboardBridge?: HostClipboardBridge;
   banner: RemoteScreenBanner;
   virtualDisplay?: VirtualDisplayManager;
   idleTimeoutMs?: number;
@@ -252,6 +259,8 @@ export class RemoteScreenController {
   private readonly newVideoAttempt: (number: number) => VideoAttempt;
   private cursorWatcher: CursorShapeWatcher | null = null;
   private nativeSession: NativeScreenSessionManager | null = null;
+  private clipboardWatcher: HostClipboardSyncWatcher | null = null;
+  private clipboardSyncEnabled = true;
 
   constructor(private readonly deps: RemoteScreenControllerDeps) {
     this.idleTimeoutMs = deps.idleTimeoutMs ?? REMOTE_SCREEN_DEFAULTS.idleTimeoutMs;
@@ -297,6 +306,36 @@ export class RemoteScreenController {
       },
     });
     return this.nativeSession;
+  }
+
+  private getClipboardBridge(): HostClipboardBridge {
+    return (
+      this.deps.clipboardBridge ?? {
+        readText: () => this.deps.getBackend().clipboardRead(),
+        writeText: (text) => this.deps.getBackend().clipboardWrite(text),
+      }
+    );
+  }
+
+  private startClipboardWatcher(session: ActiveSession): void {
+    if (!this.clipboardSyncEnabled || this.screenLocked) return;
+    if (!this.deps.clipboardBridge) return;
+    this.clipboardWatcher ??= createHostClipboardSyncWatcher(this.deps.clipboardBridge);
+    const sid = session.sessionId;
+    this.clipboardWatcher.start((snap) => {
+      if (this.active?.sessionId !== sid || this.screenLocked || !this.clipboardSyncEnabled) return;
+      this.active.sink.sendEvent({
+        kind: 'clipboard-sync',
+        sessionId: sid,
+        seq: snap.seq,
+        ...(snap.text ? { text: snap.text } : {}),
+        ...(snap.imagePngBase64 ? { imagePngBase64: snap.imagePngBase64 } : {}),
+      });
+    });
+  }
+
+  private stopClipboardWatcher(): void {
+    this.clipboardWatcher?.stop();
   }
 
   private ensureDriver(): CaptureDriver {
@@ -576,6 +615,7 @@ export class RemoteScreenController {
       if (session.capture.kind === 'locked' && !this.screenLocked) this.resumeCapture(session);
     } else {
       this.startCursorWatcher(session);
+      this.startClipboardWatcher(session);
     }
 
     return {
@@ -1338,12 +1378,19 @@ export class RemoteScreenController {
     }
     this.resetIdleTimer(session);
     try {
-      const raw = await this.deps.getBackend().clipboardRead();
+      const bridge = this.getClipboardBridge();
+      const raw = await bridge.readText();
       const text =
         raw.length > REMOTE_SCREEN_LIMITS.maxClipboardChars
           ? raw.slice(0, REMOTE_SCREEN_LIMITS.maxClipboardChars)
           : raw;
-      return { ok: true, text };
+      const rawImage =
+        text.length === 0 ? await bridge.readImagePngBase64?.().catch(() => null) : null;
+      const imagePngBase64 =
+        rawImage && rawImage.length <= REMOTE_SCREEN_LIMITS.maxClipboardImageBase64Chars
+          ? rawImage
+          : undefined;
+      return imagePngBase64 ? { ok: true, text, imagePngBase64 } : { ok: true, text };
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
@@ -1371,12 +1418,22 @@ export class RemoteScreenController {
           session.video?.ended('computer', 'superseded');
           session.video = this.newVideoAttempt((session.video?.number ?? 0) + 1);
           session.mdnsPending = new Set();
-          await driver.requestWebRtcOffer(
-            signal.sessionId,
-            signal.iceServers,
-            signal.lowLatency === true,
-            session.video.number
-          );
+          if (signal.audio === true) {
+            await driver.requestWebRtcOffer(
+              signal.sessionId,
+              signal.iceServers,
+              signal.lowLatency === true,
+              session.video.number,
+              true
+            );
+          } else {
+            await driver.requestWebRtcOffer(
+              signal.sessionId,
+              signal.iceServers,
+              signal.lowLatency === true,
+              session.video.number
+            );
+          }
           return { ok: true };
         }
         case 'answer':
@@ -1419,6 +1476,11 @@ export class RemoteScreenController {
           return { ok: true };
         case 'native-keyframe':
           this.nativeSession?.requestKeyframe(signal.sessionId);
+          return { ok: true };
+        case 'clipboard-sync-toggle':
+          this.clipboardSyncEnabled = signal.enabled;
+          if (signal.enabled) this.startClipboardWatcher(session);
+          else this.stopClipboardWatcher();
           return { ok: true };
       }
     } catch (error) {
@@ -1789,7 +1851,10 @@ export class RemoteScreenController {
       await this.assertTargetsAllowed(moved);
     }
     const typing =
-      command.kind === 'text' || command.kind === 'key' || command.kind === 'clipboardPaste';
+      command.kind === 'text' ||
+      command.kind === 'key' ||
+      command.kind === 'clipboardPaste' ||
+      command.kind === 'clipboardImage';
     const runCommand = async () => {
       const target =
         session.source.kind === 'window' ? session.source.id.replace(/^window:/, '') : 'desktop';
@@ -1874,7 +1939,20 @@ export class RemoteScreenController {
           return;
         }
         case 'clipboardPaste': {
+          this.clipboardWatcher?.noteRemoteWrite(command.text);
           await backend.clipboardWrite(command.text);
+          if (command.paste !== false) {
+            const caps = await backend.capabilities();
+            const mod = caps.platform === 'darwin' ? 'cmd' : 'ctrl';
+            await backend.keyChord(target, [mod, 'v'], foreground);
+          }
+          return;
+        }
+        case 'clipboardImage': {
+          const writeImg = this.deps.clipboardBridge?.writeImagePngBase64;
+          if (!writeImg) throw new Error('Image clipboard is not supported on this host.');
+          this.clipboardWatcher?.noteRemoteWrite(undefined, command.imagePngBase64);
+          await writeImg(command.imagePngBase64);
           if (command.paste !== false) {
             const caps = await backend.capabilities();
             const mod = caps.platform === 'darwin' ? 'cmd' : 'ctrl';
@@ -2067,10 +2145,12 @@ export class RemoteScreenController {
     if (locked) {
       this.stopCursorWatcher();
       this.nativeSession?.stop();
+      this.stopClipboardWatcher();
       this.pauseCapture(session);
     } else if (session.capture.kind === 'locked') {
       this.resumeCapture(session);
       this.startCursorWatcher(session);
+      this.startClipboardWatcher(session);
     }
   }
 
@@ -2110,6 +2190,7 @@ export class RemoteScreenController {
     const session = this.active;
     if (!session) return;
     this.stopCursorWatcher();
+    this.stopClipboardWatcher();
     this.stopLockPreview(session, false);
     this.active = null;
     // 错误原文可能带路径或窗口标题，只记固定格式的原因码
@@ -2215,7 +2296,12 @@ export class RemoteScreenController {
     session: ActiveSession,
     command: RemoteScreenInputCommand
   ): Promise<Array<{ x: number; y: number }>> {
-    if (command.kind === 'text' || command.kind === 'key' || command.kind === 'clipboardPaste') {
+    if (
+      command.kind === 'text' ||
+      command.kind === 'key' ||
+      command.kind === 'clipboardPaste' ||
+      command.kind === 'clipboardImage'
+    ) {
       return [];
     }
     const rect = await this.rectForInput(session);

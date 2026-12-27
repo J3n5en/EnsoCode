@@ -15,6 +15,8 @@ export const SCREEN_PREFS = [
   'pinned-apps',
   'modifier-map',
   'capture-system-keys',
+  'remote-audio',
+  'auto-clipboard',
 ] as const;
 export type ScreenPref = (typeof SCREEN_PREFS)[number];
 
