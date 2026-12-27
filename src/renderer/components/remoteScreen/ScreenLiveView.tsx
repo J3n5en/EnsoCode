@@ -133,7 +133,7 @@ import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { ScreenStutterHint } from './ScreenStutterHint';
 import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
-import { classifyLinkTier, pickLinkQualityPreset } from './screenAutoQuality';
+import { classifyLinkTier, pickLinkQualityPreset, sameLinkPath } from './screenAutoQuality';
 import {
   clipboardContentFingerprint,
   createClipboardSyncGate,
@@ -159,7 +159,12 @@ import { createInputRejectionNotice } from './screenInputNotice';
 import { systemKeyboardLockCodes } from './screenModifierMap';
 import { type CursorPoint, createScreenMoveSender } from './screenMoveSender';
 import { createNativeScreenClient, type NativeScreenClient } from './screenNativeClient';
-import { jpegSnapshot, type PeerSnapshot, readPeerSnapshot } from './screenNetworkStats';
+import {
+  jpegSnapshot,
+  type NetworkPath,
+  type PeerSnapshot,
+  readPeerSnapshot,
+} from './screenNetworkStats';
 import { readScreenPeerStats, type ScreenVideoRoute } from './screenPeerStats';
 import {
   boxToPlacement,
@@ -300,6 +305,8 @@ const RECONNECTABLE_STOPS: ReadonlySet<RemoteScreenStopReason> = new Set([
 ]);
 const FREEZE_TICK_MS = 1_000;
 const FREEZE_UNOBSERVED_MS = 3_000;
+/** 按链路自动画质不用每秒看：线路切换是秒级的事，采太密只会多跑 getStats */
+const AUTO_LINK_SAMPLE_MS = 5_000;
 const ADAPTIVE_RESIZE_DEBOUNCE_MS = 260;
 /** 横屏手机和平板的宽度，够一屏排下整块电脑键盘 */
 const WIDE_KEYBOARD_MIN_PX = 600;
@@ -546,6 +553,8 @@ export function ScreenLiveView({
   const [freezeStatus, setFreezeStatus] = useState<FreezeWatchStatus>('healthy');
   const [freezeNotify, setFreezeNotify] = useState(false);
   const [videoRoute, setVideoRoute] = useState<ScreenVideoRoute | null>(null);
+  /** 视频这条链路是局域网、公网直连还是中继；只按链路自动画质时才采 */
+  const [videoLinkPath, setVideoLinkPath] = useState<NetworkPath | null>(null);
   /** 这一场里电脑的报价出现过 H.264 没有；换会话时清空，重连时保留（回退后报价就没有了） */
   const [h264Offered, setH264Offered] = useState<boolean | null>(null);
   /** 这次控屏会话开始的时刻；换线路、换画面源仍是同一次 */
@@ -1444,14 +1453,40 @@ export function ScreenLiveView({
     }
     const effectiveRoute =
       mode === 'webrtc' ? videoRoute : remoteLink?.state === 'online' ? remoteLink.transport : null;
-    const tier = classifyLinkTier(null, effectiveRoute);
+    const tier = classifyLinkTier(videoLinkPath, effectiveRoute);
     if (!tier || tier === lastAutoLinkTierRef.current) return;
     lastAutoLinkTierRef.current = tier;
     const next = pickLinkQualityPreset(tier);
     setQualityOpts(next);
     const sid = sessionIdRef.current;
     if (sid) void updateStream(sid, next);
-  }, [autoLinkQuality, mode, phase, remoteLink, updateStream, videoRoute]);
+  }, [autoLinkQuality, mode, phase, remoteLink, updateStream, videoLinkPath, videoRoute]);
+
+  // 直连也分局域网和公网：只有采到候选地址才分得出来，否则公网直连会被当成局域网顶到 4K
+  useEffect(() => {
+    if (!autoLinkQuality || phase !== 'live') {
+      setVideoLinkPath(null);
+      return;
+    }
+    let stopped = false;
+    const sample = async () => {
+      const pc = modeRef.current === 'webrtc' ? pcRef.current : null;
+      if (!pc) {
+        setVideoLinkPath(null);
+        return;
+      }
+      const snapshot = await readPeerSnapshot(pc).catch(() => null);
+      if (stopped || pcRef.current !== pc) return;
+      const next = snapshot?.path ?? null;
+      setVideoLinkPath((prev) => (sameLinkPath(prev, next) ? prev : next));
+    };
+    void sample();
+    const timer = setInterval(() => void sample(), AUTO_LINK_SAMPLE_MS);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [autoLinkQuality, phase]);
 
   // 延迟或声音要求在建视频时就定下，改了要换一路；还在连的等播出来再换，中途再要一次会收到两份。
   // native 管线没有音轨：在 native 下打开声音必须切回 WebRTC

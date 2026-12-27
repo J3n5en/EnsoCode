@@ -45,3 +45,12 @@ export function pickLinkQualityPreset(tier: LinkQualityTier): RemoteScreenQualit
     quality: balanced?.quality ?? 82,
   };
 }
+
+/** 采样到的链路没变就不要重新 setState，免得每次采样都推一次画质 */
+export function sameLinkPath(a: NetworkPath | null, b: NetworkPath | null): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.kind !== b.kind) return false;
+  if (a.kind === 'relay' && b.kind === 'relay') return true;
+  if (a.kind === 'relay' || b.kind === 'relay') return false;
+  return a.protocol === b.protocol && a.desktopIp === b.desktopIp && a.phoneIp === b.phoneIp;
+}
