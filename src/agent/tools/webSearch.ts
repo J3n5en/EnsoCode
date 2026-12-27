@@ -6,7 +6,7 @@ import {
   parseAntigravityApiKey,
   resolveAntigravityWireModelId,
 } from '@shared/providers/antigravity';
-import { nativeSearchKindFor } from '@shared/webSearchChain';
+import { nativeSearchKindFor, normalizeExaApiKey } from '@shared/webSearchChain';
 import { UNTRUSTED_WEB_NOTICE } from './webFetch';
 
 /** ctx.model 的最小形状（pi Model<Api> 的子集） */
@@ -397,11 +397,16 @@ async function antigravitySearch(
 async function exaSearch(
   query: string,
   signal: AbortSignal,
-  fetchImpl: FetchLike
+  fetchImpl: FetchLike,
+  apiKey?: string
 ): Promise<SearchOutcome> {
   const response = await post(fetchImpl, EXA_MCP_URL, {
     signal,
-    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    headers: {
+      'content-type': 'application/json',
+      accept: 'application/json, text/event-stream',
+      ...(apiKey ? { 'x-api-key': apiKey } : {}),
+    },
     body: JSON.stringify({
       jsonrpc: '2.0',
       id: 1,
@@ -438,6 +443,8 @@ export async function webSearch(
     model?: SearchModel;
     /** 全局候选链（已物化）：undefined 才跟随会话；空数组表示配置链全失效 */
     candidates?: readonly SearchModel[];
+    /** 用户自备的 Exa key；空或缺省走免 key 托管 */
+    exaApiKey?: string;
     auth: (model: SearchModel) => Promise<SearchAuth>;
   },
   deps: WebSearchDeps,
@@ -493,11 +500,38 @@ export async function webSearch(
     }
   }
   if (failures.length > 0) notes.push('All native candidates failed; fell back to Exa.');
-  try {
-    return { outcome: await exaSearch(query, withTimeout(EXA_TIMEOUT_MS), fetchImpl), notes };
-  } catch (error) {
-    if (signal?.aborted) throw error;
-    failures.push(`exa: ${error instanceof Error ? error.message : String(error)}`);
+  const exaKey = normalizeExaApiKey(context.exaApiKey);
+  if (!exaKey) {
+    try {
+      return { outcome: await exaSearch(query, withTimeout(EXA_TIMEOUT_MS), fetchImpl), notes };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      failures.push(`exa: ${error instanceof Error ? error.message : String(error)}`);
+    }
+  } else {
+    try {
+      return {
+        outcome: await exaSearch(query, withTimeout(EXA_TIMEOUT_MS), fetchImpl, exaKey),
+        notes,
+      };
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      const reason = error instanceof Error ? error.message : String(error);
+      const redacted = reason.split(exaKey).join('[redacted]');
+      console.warn(
+        `[web-search] Exa with your key failed, falling back to keyless hosted: ${redacted}`
+      );
+      notes.push(`Exa with your key failed (${redacted}); falling back to keyless hosted search.`);
+      failures.push(`exa(key): ${redacted}`);
+      try {
+        return { outcome: await exaSearch(query, withTimeout(EXA_TIMEOUT_MS), fetchImpl), notes };
+      } catch (fallbackError) {
+        if (signal?.aborted) throw fallbackError;
+        failures.push(
+          `exa: ${fallbackError instanceof Error ? fallbackError.message : String(fallbackError)}`
+        );
+      }
+    }
   }
   throw new Error(`Web search failed:\n${failures.map((line) => `- ${line}`).join('\n')}`);
 }

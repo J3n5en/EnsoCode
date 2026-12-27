@@ -40,6 +40,8 @@ export function createWebTools(
   deps: Pick<WebFetchDeps, 'fetch' | 'lookup'> & {
     /** undefined 跟随会话；空数组为已耗尽的配置链。 */
     chain?: () => readonly WebSearchChainEntry[] | undefined;
+    /** 用户自备的 Exa key；缺省或空走免 key 托管。 */
+    exaApiKey?: () => string | undefined;
   } = {}
 ): ToolDefinition[] {
   const unsupported = new Set<string>();
@@ -76,6 +78,7 @@ export function createWebTools(
         {
           model: ctx?.model as SearchModel | undefined,
           candidates,
+          exaApiKey: deps.exaApiKey?.(),
           auth: async (model): Promise<SearchAuth> => {
             const resolved = await ctx.modelRegistry.getApiKeyAndHeaders(model as never);
             if (!resolved.ok) throw new Error(resolved.error);

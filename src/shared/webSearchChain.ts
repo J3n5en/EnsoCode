@@ -143,4 +143,22 @@ export function webSearchCandidateProviders<
   });
 }
 
+/** 设置里的 Exa key：非字符串当未设置，字符串去掉首尾空白。空串 = 免 key 托管。 */
+export function normalizeExaApiKey(value: unknown): string {
+  return typeof value === 'string' ? value.trim() : '';
+}
+
+/**
+ * 设置页展示用。保留开头的 `exa-` / `exa_`，中间用 4–16 个 • 挡住正文，再露出剩余部分的末 4 位。
+ * 无前缀且不超过 4 位时只显示 4 个 •。完整 key 不会出现在结果里。
+ */
+export function maskExaApiKey(key: string): string {
+  const prefix = key.startsWith('exa-') ? 'exa-' : key.startsWith('exa_') ? 'exa_' : '';
+  const rest = key.slice(prefix.length);
+  if (rest.length <= 4) return `${prefix}${'•'.repeat(4)}`;
+  const tail = rest.slice(-4);
+  const bullets = Math.min(16, Math.max(4, rest.length - tail.length));
+  return `${prefix}${'•'.repeat(bullets)}${tail}`;
+}
+
 import { providerIdOfAccountKey } from './types/oauthProviders';
