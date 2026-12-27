@@ -399,7 +399,7 @@ describe('ScreenLiveView', () => {
     }
   });
 
-  it('keeps the WebRTC route when remote audio is on, even though WebCodecs is available', async () => {
+  it('keeps the native route when remote audio is on and WebCodecs is available', async () => {
     const native = globalThis as { VideoDecoder?: unknown };
     const saved = native.VideoDecoder;
     native.VideoDecoder = { isConfigSupported: async () => ({ supported: true }) };
@@ -414,13 +414,12 @@ describe('ScreenLiveView', () => {
       await act(async () => {
         for (let i = 0; i < 6; i += 1) await Promise.resolve();
       });
-      // 原生管线没有音轨：要声音就必须走 WebRTC，并把 audio 带上
+      // Native 视频与独立音频通道并行，开启声音仍优先走原生 60–90fps 画面
       expect(mock.signals[0]).toMatchObject({
-        kind: 'request-offer',
+        kind: 'request-native-offer',
         sessionId: 'sess-1',
-        audio: true,
       });
-      expect(mock.signals.some((signal) => signal.kind === 'request-native-offer')).toBe(false);
+      expect(mock.signals.some((signal) => signal.kind === 'request-offer')).toBe(false);
     } finally {
       localStorage.removeItem('enso-remote-screen-remote-audio');
       if (saved === undefined) delete native.VideoDecoder;
@@ -2174,6 +2173,58 @@ describe('ScreenLiveView', () => {
       ]);
       expect(audio.muted).toBe(true);
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('answers parallel audio-offer and routes its track to the dedicated audio element', async () => {
+    localStorage.setItem('enso-remote-screen-remote-audio', 'true');
+    const mock = makeMockApi();
+    window.electronAPI = {
+      env: { platform: 'darwin' },
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+
+    class FakeMediaStream {
+      tracks: Array<{ kind: string }> = [];
+      getTracks() {
+        return this.tracks;
+      }
+      addTrack(track: { kind: string }) {
+        this.tracks.push(track);
+      }
+    }
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    try {
+      mount();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        mock.emitEvent({ kind: 'audio-offer', sessionId: 'sess-1', sdp: 'v=0\r\nm=audio 9\r\n' });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(mock.signals).toContainEqual({
+        kind: 'audio-answer',
+        sessionId: 'sess-1',
+        sdp: 'v=0-fake-answer',
+      });
+      const audioPeer = FakePeerConnection.instances.at(-1);
+      const audioTrack = { kind: 'audio' } as unknown as MediaStreamTrack;
+      act(() => {
+        audioPeer!.ontrack?.({ streams: [{} as MediaStream], track: audioTrack });
+      });
+      const audio = container.querySelector(
+        'audio[data-enso="screen-audio-layer"]'
+      ) as HTMLAudioElement;
+      expect((audio.srcObject as unknown as FakeMediaStream).tracks.map((t) => t.kind)).toEqual([
+        'audio',
+      ]);
+      expect(audio.muted).toBe(false);
+    } finally {
+      localStorage.removeItem('enso-remote-screen-remote-audio');
       vi.unstubAllGlobals();
     }
   });

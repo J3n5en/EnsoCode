@@ -9,10 +9,10 @@ describe('screenVideoRoute', () => {
     nativeBlocked: false,
   };
 
-  it('keeps the native route only for displays without remote audio', () => {
+  it('keeps the native route for displays even when remote audio is requested', () => {
     expect(prefersNativeVideoRoute(native)).toBe(true);
-    // 原生管线只出画面：请求了声音就必须走带音轨的 WebRTC
-    expect(prefersNativeVideoRoute({ ...native, wantAudio: true })).toBe(false);
+    // 远端声音走独立并行 Opus 通道，不再强制把 Native 降级回 WebRTC
+    expect(prefersNativeVideoRoute({ ...native, wantAudio: true })).toBe(true);
     expect(prefersNativeVideoRoute({ ...native, windowSource: true })).toBe(false);
     expect(prefersNativeVideoRoute({ ...native, hasVideoDecoder: false })).toBe(false);
     expect(prefersNativeVideoRoute({ ...native, nativeBlocked: true })).toBe(false);
@@ -33,7 +33,7 @@ describe('screenVideoRoute', () => {
     expect(shouldRebuildVideoRoute({ ...webrtc, linkDown: true })).toBe(false);
   });
 
-  it('switches a native route back to WebRTC only when audio is turned on', () => {
+  it('never tears down a native route when audio or latency changes', () => {
     const nativeRoute = {
       mode: 'native' as const,
       linkDown: false,
@@ -42,12 +42,10 @@ describe('screenVideoRoute', () => {
       builtLowLatency: true,
       lowLatency: true,
     };
-    // native 没有音轨：打开声音必须切回 WebRTC
-    expect(shouldRebuildVideoRoute({ ...nativeRoute, remoteAudio: true })).toBe(true);
-    // 关声音、只改延迟都不用动 native
+    // native 模式下声音由独立通道承担，开关声音和改延迟都不用中断画面
+    expect(shouldRebuildVideoRoute({ ...nativeRoute, remoteAudio: true })).toBe(false);
     expect(shouldRebuildVideoRoute(nativeRoute)).toBe(false);
     expect(shouldRebuildVideoRoute({ ...nativeRoute, lowLatency: false })).toBe(false);
-    // 其他阶段（JPEG/idle）不在这里重开
     expect(shouldRebuildVideoRoute({ ...nativeRoute, mode: 'jpeg', remoteAudio: true })).toBe(
       false
     );

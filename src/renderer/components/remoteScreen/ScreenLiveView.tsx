@@ -616,6 +616,9 @@ export function ScreenLiveView({
   const imgRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const audioPcRef = useRef<RTCPeerConnection | null>(null);
+  const pendingAudioIceRef = useRef<RTCIceCandidateInit[]>([]);
+  const audioOfferRequestedForRef = useRef<string | null>(null);
   const nativeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const nativeClientRef = useRef<NativeScreenClient | null>(null);
   const nativeBlockedRef = useRef(false);
@@ -1129,6 +1132,32 @@ export function ScreenLiveView({
     feedbackTimerRef.current = setTimeout(() => setTapFeedback(null), 500);
   }, []);
 
+  const teardownAudioPeer = useCallback(
+    (notifyHost: boolean) => {
+      const apc = audioPcRef.current;
+      audioPcRef.current = null;
+      pendingAudioIceRef.current = [];
+      audioOfferRequestedForRef.current = null;
+      if (apc) {
+        apc.ontrack = null;
+        apc.onicecandidate = null;
+        apc.oniceconnectionstatechange = null;
+        apc.onconnectionstatechange = null;
+        try {
+          apc.close();
+        } catch {}
+      }
+      if (audioRef.current && !pcRef.current) {
+        audioRef.current.srcObject = null;
+      }
+      const sid = sessionIdRef.current;
+      if (notifyHost && sid && api) {
+        void api.signal({ kind: 'audio-stop', sessionId: sid }).catch(() => undefined);
+      }
+    },
+    [api]
+  );
+
   const teardownPeer = useCallback(
     (notifyHost: boolean, reason?: string) => {
       if (connectTimerRef.current) {
@@ -1148,6 +1177,7 @@ export function ScreenLiveView({
           pc.close();
         } catch {}
       }
+      teardownAudioPeer(false);
       if (videoRef.current) {
         videoRef.current.srcObject = null;
       }
@@ -1175,7 +1205,7 @@ export function ScreenLiveView({
           .catch(() => undefined);
       }
     },
-    [api]
+    [api, teardownAudioPeer]
   );
 
   const stopFollowing = useCallback(() => {
@@ -1504,7 +1534,7 @@ export function ScreenLiveView({
   }, [remoteAudio]);
 
   // 延迟或声音要求在建视频时就定下，改了要换一路；还在连的等播出来再换，中途再要一次会收到两份。
-  // native 管线没有音轨：在 native 下打开声音必须切回 WebRTC
+  // native 模式下声音由下方独立并行通道负责，不再切回 WebRTC
   useEffect(() => {
     const sid = sessionIdRef.current;
     if (
@@ -1523,6 +1553,38 @@ export function ScreenLiveView({
     teardownPeer(true, videoAudioRef.current !== remoteAudio ? 'audio-changed' : 'latency-changed');
     requestWebRtcUpgrade(sid);
   }, [linkDown, lowLatency, mode, remoteAudio, requestWebRtcUpgrade, teardownPeer]);
+
+  // Native 60–90fps 画面下并行建立独立 Opus 音频通道，开关声音完全不中断视频流
+  useEffect(() => {
+    const sid = sessionIdRef.current;
+    const wantParallelAudio =
+      phase === 'live' &&
+      mode === 'native' &&
+      remoteAudio &&
+      !hostLocked &&
+      !linkDown &&
+      Boolean(sid);
+    if (!wantParallelAudio) {
+      if (audioPcRef.current || audioOfferRequestedForRef.current) {
+        teardownAudioPeer(true);
+      }
+      return;
+    }
+    if (!api || !sid || typeof RTCPeerConnection === 'undefined') return;
+    if (audioPcRef.current || audioOfferRequestedForRef.current === sid) return;
+    audioOfferRequestedForRef.current = sid;
+    void api
+      .signal({
+        kind: 'request-audio-offer',
+        sessionId: sid,
+        iceServers: DEFAULT_ICE_SERVERS,
+      })
+      .catch(() => {
+        if (audioOfferRequestedForRef.current === sid) {
+          audioOfferRequestedForRef.current = null;
+        }
+      });
+  }, [api, hostLocked, linkDown, mode, phase, remoteAudio, teardownAudioPeer]);
 
   // 同步宿主剪贴板推送开关，并在窗口获焦时把本机新复制的文本/图片静默同步到远程电脑
   useEffect(() => {
@@ -1809,8 +1871,94 @@ export function ScreenLiveView({
     [api, armConnectTimer, sendLegacyWebRtcOfferRequest, teardownPeer]
   );
 
+  const handleAudioOffer = useCallback(
+    async (sessionId: string, sdp: string) => {
+      if (
+        !api ||
+        typeof RTCPeerConnection === 'undefined' ||
+        sessionIdRef.current !== sessionId ||
+        !remoteAudioRef.current
+      ) {
+        return;
+      }
+      teardownAudioPeer(false);
+      audioOfferRequestedForRef.current = sessionId;
+      let created: RTCPeerConnection | null = null;
+      try {
+        const apc = new RTCPeerConnection({ iceServers: DEFAULT_ICE_SERVERS });
+        created = apc;
+        audioPcRef.current = apc;
+        const remoteAudioStream = typeof MediaStream !== 'undefined' ? new MediaStream() : null;
+
+        apc.ontrack = (ev) => {
+          if (audioPcRef.current !== apc || !mountedRef.current) return;
+          const audio = audioRef.current;
+          if (!audio) return;
+          if (remoteAudioStream && typeof remoteAudioStream.addTrack === 'function') {
+            if (!remoteAudioStream.getTracks().includes(ev.track)) {
+              remoteAudioStream.addTrack(ev.track);
+            }
+            if (audio.srcObject !== remoteAudioStream) {
+              audio.srcObject = remoteAudioStream;
+            }
+          } else if (ev.streams[0]) {
+            audio.srcObject = ev.streams[0];
+          }
+          audio.muted = !remoteAudioRef.current;
+          audio.volume = 1;
+          if (remoteAudioRef.current) {
+            void audio.play().catch(() => undefined);
+          }
+        };
+
+        apc.onicecandidate = (ev) => {
+          if (audioPcRef.current !== apc || !ev.candidate) return;
+          void api
+            .signal({
+              kind: 'audio-ice',
+              sessionId,
+              candidate: ev.candidate.candidate,
+              sdpMid: ev.candidate.sdpMid ?? null,
+              sdpMLineIndex: ev.candidate.sdpMLineIndex ?? null,
+            })
+            .catch(() => undefined);
+        };
+
+        const checkAudioState = () => {
+          if (audioPcRef.current !== apc) return;
+          const ice = apc.iceConnectionState;
+          const conn = apc.connectionState;
+          if (ice === 'failed' || conn === 'failed' || ice === 'closed' || conn === 'closed') {
+            teardownAudioPeer(false);
+          }
+        };
+        apc.oniceconnectionstatechange = checkAudioState;
+        apc.onconnectionstatechange = checkAudioState;
+
+        await apc.setRemoteDescription({ type: 'offer', sdp });
+        if (audioPcRef.current !== apc) return;
+        for (const candidate of pendingAudioIceRef.current) {
+          await apc.addIceCandidate(candidate).catch(() => undefined);
+        }
+        pendingAudioIceRef.current = [];
+
+        const answer = await apc.createAnswer();
+        await apc.setLocalDescription(answer);
+        if (audioPcRef.current !== apc || !answer.sdp) return;
+        await api.signal({ kind: 'audio-answer', sessionId, sdp: answer.sdp });
+      } catch {
+        if (audioPcRef.current === created) teardownAudioPeer(false);
+      }
+    },
+    [api, teardownAudioPeer]
+  );
+
   const handleNativeOfferRef = useRef(handleNativeOffer);
   handleNativeOfferRef.current = handleNativeOffer;
+  const handleAudioOfferRef = useRef(handleAudioOffer);
+  handleAudioOfferRef.current = handleAudioOffer;
+  const teardownAudioPeerRef = useRef(teardownAudioPeer);
+  teardownAudioPeerRef.current = teardownAudioPeer;
   const sendLegacyWebRtcOfferRequestRef = useRef(sendLegacyWebRtcOfferRequest);
   sendLegacyWebRtcOfferRequestRef.current = sendLegacyWebRtcOfferRequest;
 
@@ -2395,6 +2543,26 @@ export function ScreenLiveView({
           if (sessionIdRef.current === ev.sessionId && !pcRef.current) {
             sendLegacyWebRtcOfferRequestRef.current(ev.sessionId);
           }
+          return;
+        case 'audio-offer':
+          void handleAudioOfferRef.current(ev.sessionId, ev.sdp);
+          return;
+        case 'audio-ice': {
+          const candidate: RTCIceCandidateInit = {
+            candidate: ev.candidate,
+            sdpMid: ev.sdpMid ?? undefined,
+            sdpMLineIndex: ev.sdpMLineIndex ?? undefined,
+          };
+          const apc = audioPcRef.current;
+          if (apc?.remoteDescription) {
+            void apc.addIceCandidate(candidate).catch(() => undefined);
+          } else {
+            pendingAudioIceRef.current.push(candidate);
+          }
+          return;
+        }
+        case 'audio-stopped':
+          teardownAudioPeerRef.current(false);
           return;
         case 'pulse':
           freezeWatchRef.current.onPulse(
@@ -4633,14 +4801,13 @@ export function ScreenLiveView({
           />
 
           {/* Dedicated WebRTC audio layer */}
-          {/* biome-ignore lint/a11y/useMediaCaption: remote desktop live system audio stream */}
           <audio
             ref={audioRef}
             data-enso="screen-audio-layer"
             autoPlay
             playsInline
             muted={!remoteAudio}
-            className="hidden"
+            className="pointer-events-none absolute h-0 w-0 opacity-0"
           />
 
           {/* Trackpad virtual cursor */}

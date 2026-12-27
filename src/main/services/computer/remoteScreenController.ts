@@ -1496,6 +1496,18 @@ export class RemoteScreenController {
         case 'native-keyframe':
           this.nativeSession?.requestKeyframe(signal.sessionId);
           return { ok: true };
+        case 'request-audio-offer':
+          await driver.requestAudioOffer?.(signal.sessionId, signal.iceServers);
+          return { ok: true };
+        case 'audio-answer':
+          await driver.setAudioAnswer?.(signal.sessionId, signal.sdp);
+          return { ok: true };
+        case 'audio-ice':
+          await this.addAudioCandidate(session, driver, signal);
+          return { ok: true };
+        case 'audio-stop':
+          driver.stopAudio?.(signal.sessionId);
+          return { ok: true };
         case 'clipboard-sync-toggle':
           this.clipboardSyncEnabled = signal.enabled;
           if (signal.enabled) this.startClipboardWatcher(session);
@@ -1537,6 +1549,25 @@ export class RemoteScreenController {
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
     }
+  }
+
+  private addAudioCandidate(
+    session: ActiveSession,
+    driver: CaptureDriver,
+    {
+      sessionId,
+      candidate,
+      sdpMid,
+      sdpMLineIndex,
+    }: RemoteScreenSignalToHost & { kind: 'audio-ice' }
+  ): Promise<void> {
+    const add = (text: string) =>
+      driver.addAudioIce?.(sessionId, text, sdpMid, sdpMLineIndex) ?? Promise.resolve();
+    const resolving = this.deps.resolveMdnsCandidate?.(candidate);
+    if (!resolving) return add(candidate);
+    return resolving
+      .then((found) => (this.active === session ? add(found.candidate) : undefined))
+      .catch(() => undefined);
   }
 
   private addPhoneCandidate(
@@ -2205,6 +2236,7 @@ export class RemoteScreenController {
     if (locked) {
       this.stopCursorWatcher();
       this.nativeSession?.stop();
+      this.driver?.stopAudio?.(session.sessionId);
       this.stopClipboardWatcher();
       this.pauseCapture(session);
     } else if (session.capture.kind === 'locked') {
@@ -2521,7 +2553,12 @@ export class RemoteScreenController {
   private handleDriverSignal(signal: CaptureSignalPayload): void {
     const session = this.active;
     if (!session || session.sessionId !== signal.sessionId) return;
-    if (this.isCapturePaused(session) && signal.kind.startsWith('webrtc-')) return;
+    if (
+      this.isCapturePaused(session) &&
+      (signal.kind.startsWith('webrtc-') || signal.kind.startsWith('audio-'))
+    ) {
+      return;
+    }
     const video =
       'attempt' in signal && signal.attempt === session.video?.number ? session.video : undefined;
     switch (signal.kind) {
@@ -2558,6 +2595,29 @@ export class RemoteScreenController {
         video?.ended('computer', signal.reason);
         session.sink.sendEvent({
           kind: 'webrtc-downgrade',
+          sessionId: signal.sessionId,
+          reason: signal.reason,
+        });
+        return;
+      case 'audio-offer':
+        session.sink.sendEvent({
+          kind: 'audio-offer',
+          sessionId: signal.sessionId,
+          sdp: signal.sdp,
+        });
+        return;
+      case 'audio-ice':
+        session.sink.sendEvent({
+          kind: 'audio-ice',
+          sessionId: signal.sessionId,
+          candidate: signal.candidate,
+          sdpMid: signal.sdpMid,
+          sdpMLineIndex: signal.sdpMLineIndex,
+        });
+        return;
+      case 'audio-stopped':
+        session.sink.sendEvent({
+          kind: 'audio-stopped',
           sessionId: signal.sessionId,
           reason: signal.reason,
         });

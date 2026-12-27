@@ -506,6 +506,23 @@ export type RemoteScreenEvent =
       reason: string;
     }
   | {
+      kind: 'audio-offer';
+      sessionId: string;
+      sdp: string;
+    }
+  | {
+      kind: 'audio-ice';
+      sessionId: string;
+      candidate: string;
+      sdpMid?: string | null;
+      sdpMLineIndex?: number | null;
+    }
+  | {
+      kind: 'audio-stopped';
+      sessionId: string;
+      reason?: string;
+    }
+  | {
       /** 宿主剪贴板变更推送（开启双向同步且未锁屏时） */
       kind: 'clipboard-sync';
       sessionId: string;
@@ -567,6 +584,20 @@ export type RemoteScreenSignalToHost =
     }
   | { kind: 'native-downgrade'; sessionId: string; reason?: string }
   | { kind: 'native-keyframe'; sessionId: string }
+  | {
+      kind: 'request-audio-offer';
+      sessionId: string;
+      iceServers?: RemoteScreenIceServer[];
+    }
+  | { kind: 'audio-answer'; sessionId: string; sdp: string }
+  | {
+      kind: 'audio-ice';
+      sessionId: string;
+      candidate: string;
+      sdpMid?: string | null;
+      sdpMLineIndex?: number | null;
+    }
+  | { kind: 'audio-stop'; sessionId: string }
   /** 开关宿主剪贴板自动推送 */
   | { kind: 'clipboard-sync-toggle'; sessionId: string; enabled: boolean }
   /** 开关被控端物理屏幕隐私防窥黑屏 */
@@ -1191,6 +1222,52 @@ export function parseRemoteScreenSignal(input: unknown): RemoteScreenSignalToHos
     }
     case 'native-keyframe':
       return { kind: 'native-keyframe', sessionId };
+    case 'request-audio-offer': {
+      const iceServers = parseIceServers(input.iceServers);
+      if (iceServers === null) return null;
+      return {
+        kind: 'request-audio-offer',
+        sessionId,
+        ...(iceServers ? { iceServers } : {}),
+      };
+    }
+    case 'audio-answer': {
+      if (
+        typeof input.sdp !== 'string' ||
+        input.sdp.length === 0 ||
+        input.sdp.length > REMOTE_SCREEN_LIMITS.maxSdpChars
+      ) {
+        return null;
+      }
+      return { kind: 'audio-answer', sessionId, sdp: input.sdp };
+    }
+    case 'audio-ice': {
+      if (
+        typeof input.candidate !== 'string' ||
+        input.candidate.length > REMOTE_SCREEN_LIMITS.maxIceCandidateChars
+      ) {
+        return null;
+      }
+      if (input.sdpMid !== undefined && input.sdpMid !== null && typeof input.sdpMid !== 'string') {
+        return null;
+      }
+      if (
+        input.sdpMLineIndex !== undefined &&
+        input.sdpMLineIndex !== null &&
+        (typeof input.sdpMLineIndex !== 'number' || !Number.isInteger(input.sdpMLineIndex))
+      ) {
+        return null;
+      }
+      return {
+        kind: 'audio-ice',
+        sessionId,
+        candidate: input.candidate,
+        ...(input.sdpMid !== undefined ? { sdpMid: input.sdpMid } : {}),
+        ...(input.sdpMLineIndex !== undefined ? { sdpMLineIndex: input.sdpMLineIndex } : {}),
+      };
+    }
+    case 'audio-stop':
+      return { kind: 'audio-stop', sessionId };
     case 'clipboard-sync-toggle':
       if (typeof input.enabled !== 'boolean') return null;
       return { kind: 'clipboard-sync-toggle', sessionId, enabled: input.enabled };
