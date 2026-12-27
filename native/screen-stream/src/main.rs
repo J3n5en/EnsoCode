@@ -1,4 +1,5 @@
 mod capture;
+mod pool;
 mod tiles;
 mod wire;
 mod yuv444;
@@ -10,9 +11,53 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::capture::{create_platform_backend, NativeCodec, StreamConfig};
+use crate::capture::{create_platform_backend, DirectCaptureOutcome, NativeCodec, StreamConfig};
 use crate::tiles::HybridTileTracker;
 use crate::wire::{encode_wire_packet, WireCodec, FLAG_KEYFRAME};
+
+#[cfg(target_os = "windows")]
+mod win_timer {
+    #[link(name = "winmm")]
+    extern "system" {
+        fn timeBeginPeriod(uperiod: u32) -> u32;
+        fn timeEndPeriod(uperiod: u32) -> u32;
+    }
+
+    pub struct HighResTimerGuard;
+
+    impl HighResTimerGuard {
+        pub fn enable() -> Self {
+            unsafe {
+                timeBeginPeriod(1);
+            }
+            Self
+        }
+    }
+
+    impl Drop for HighResTimerGuard {
+        fn drop(&mut self) {
+            unsafe {
+                timeEndPeriod(1);
+            }
+        }
+    }
+}
+
+/// 精准帧节拍等待：Windows 开启 1ms 定时器后先 sleep 到提前 2ms，最后自旋对齐避免 15.6ms 掉帧天花板。
+fn sleep_until_precise(deadline: Instant) {
+    let now = Instant::now();
+    if now >= deadline {
+        return;
+    }
+    let rem = deadline - now;
+    let spin_margin = Duration::from_millis(2);
+    if rem > spin_margin {
+        thread::sleep(rem - spin_margin);
+    }
+    while Instant::now() < deadline {
+        std::hint::spin_loop();
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
@@ -58,6 +103,9 @@ fn main() {
         return;
     }
 
+    #[cfg(target_os = "windows")]
+    let _high_res_timer = win_timer::HighResTimerGuard::enable();
+
     let mut backend = create_platform_backend();
     let codecs_json =
         serde_json::to_string(backend.supported_codecs()).unwrap_or_else(|_| "[]".into());
@@ -89,6 +137,8 @@ fn main() {
     let mut active: Option<StreamConfig> = None;
     let mut force_keyframe = false;
     let mut last_frame: Option<crate::capture::CapturedBgra> = None;
+    let mut last_motion_at = Instant::now();
+    let mut tiles_need_settle = false;
     let mut emitted_any = false;
     let mut consecutive_encode_errors: u32 = 0;
     let mut seq: u32 = 0;
@@ -132,6 +182,7 @@ fn main() {
                         });
                         force_keyframe = true;
                         last_frame = None;
+                        tiles_need_settle = false;
                         emitted_any = false;
                         consecutive_encode_errors = 0;
                         tile_tracker.reset();
@@ -171,6 +222,7 @@ fn main() {
                     ControlCommand::Stop => {
                         active = None;
                         last_frame = None;
+                        tiles_need_settle = false;
                         emitted_any = false;
                         consecutive_encode_errors = 0;
                         backend.reset_encoder();
@@ -185,6 +237,53 @@ fn main() {
         };
 
         let tick_start = Instant::now();
+        let target_frame_dur = Duration::from_micros(1_000_000 / cfg.fps.max(1) as u64);
+
+        // 优先走零拷贝直通（如 macOS ScreenCaptureKit GPU NV12 -> VideoToolbox）
+        match backend.capture_and_encode_direct(&cfg, force_keyframe) {
+            Ok(DirectCaptureOutcome::Encoded(f)) => {
+                emitted_any = true;
+                consecutive_encode_errors = 0;
+                if f.keyframe {
+                    force_keyframe = false;
+                }
+                seq = seq.wrapping_add(1);
+                let flags = if f.keyframe { FLAG_KEYFRAME } else { 0 };
+                let ts = started_at.elapsed().as_millis() as u32;
+                let pkt = encode_wire_packet(
+                    f.wire_codec,
+                    flags,
+                    seq,
+                    f.width as u16,
+                    f.height as u16,
+                    ts,
+                    &f.payload,
+                );
+                if stdout.write_all(&pkt).is_err() || stdout.flush().is_err() {
+                    return;
+                }
+                sleep_until_precise(tick_start + target_frame_dur);
+                continue;
+            }
+            Ok(DirectCaptureOutcome::NoChange) => {
+                sleep_until_precise(tick_start + target_frame_dur);
+                continue;
+            }
+            Ok(DirectCaptureOutcome::FallbackBgra) => {}
+            Err(err) => {
+                consecutive_encode_errors += 1;
+                emit_diag(&format!(
+                    "{{\"event\":\"error\",\"message\":{}}}",
+                    serde_json::to_string(&err).unwrap_or_else(|_| "\"direct\"".into())
+                ));
+                if !emitted_any && consecutive_encode_errors >= 3 {
+                    return;
+                }
+                sleep_until_precise(tick_start + target_frame_dur);
+                continue;
+            }
+        }
+
         let captured =
             match backend.capture_bgra(cfg.display_id, cfg.width as usize, cfg.height as usize) {
                 Ok(Some(frame)) => {
@@ -202,52 +301,56 @@ fn main() {
             };
 
         if let Some(frame) = last_frame.as_ref() {
+            let ts = started_at.elapsed().as_millis() as u32;
             if captured || force_keyframe {
-                let (changed, hybrid_patch) = if captured && cfg.hybrid_tiles {
-                    tile_tracker.observe_bgra(&frame.bgra, frame.width, frame.height)
-                } else {
-                    (true, None)
-                };
-
-                let ts = started_at.elapsed().as_millis() as u32;
-                if changed || force_keyframe {
-                    match backend.encode_frame(frame, &cfg, force_keyframe) {
-                        Ok(Some((wire_codec, payload, is_key))) => {
-                            emitted_any = true;
-                            consecutive_encode_errors = 0;
-                            if is_key {
-                                force_keyframe = false;
-                            }
-                            seq = seq.wrapping_add(1);
-                            let flags = if is_key { FLAG_KEYFRAME } else { 0 };
-                            let pkt = encode_wire_packet(
-                                wire_codec,
-                                flags,
-                                seq,
-                                frame.width as u16,
-                                frame.height as u16,
-                                ts,
-                                &payload,
-                            );
-                            if stdout.write_all(&pkt).is_err() || stdout.flush().is_err() {
-                                return;
-                            }
+                if captured {
+                    last_motion_at = Instant::now();
+                    if cfg.hybrid_tiles {
+                        tiles_need_settle = true;
+                    }
+                }
+                // 高帧率连续运动期直接直通硬编（跳过 14MB 全图 tile 哈希），画面停稳后再补无损块
+                match backend.encode_frame(frame, &cfg, force_keyframe) {
+                    Ok(Some((wire_codec, payload, is_key))) => {
+                        emitted_any = true;
+                        consecutive_encode_errors = 0;
+                        if is_key {
+                            force_keyframe = false;
                         }
-                        Ok(None) => {}
-                        Err(err) => {
-                            consecutive_encode_errors += 1;
-                            emit_diag(&format!(
-                                "{{\"event\":\"error\",\"message\":{}}}",
-                                serde_json::to_string(&err).unwrap_or_else(|_| "\"encode\"".into())
-                            ));
-                            // 启动阶段连续编码失败直接退出，让宿主毫秒级降级 WebRTC 而不白等看门狗超时
-                            if !emitted_any && consecutive_encode_errors >= 3 {
-                                return;
-                            }
+                        seq = seq.wrapping_add(1);
+                        let flags = if is_key { FLAG_KEYFRAME } else { 0 };
+                        let pkt = encode_wire_packet(
+                            wire_codec,
+                            flags,
+                            seq,
+                            frame.width as u16,
+                            frame.height as u16,
+                            ts,
+                            &payload,
+                        );
+                        if stdout.write_all(&pkt).is_err() || stdout.flush().is_err() {
+                            return;
+                        }
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        consecutive_encode_errors += 1;
+                        emit_diag(&format!(
+                            "{{\"event\":\"error\",\"message\":{}}}",
+                            serde_json::to_string(&err).unwrap_or_else(|_| "\"encode\"".into())
+                        ));
+                        // 启动阶段连续编码失败直接退出，让宿主毫秒级降级 WebRTC 而不白等看门狗超时
+                        if !emitted_any && consecutive_encode_errors >= 3 {
+                            return;
                         }
                     }
                 }
-
+            } else if cfg.hybrid_tiles
+                && tiles_need_settle
+                && last_motion_at.elapsed() >= Duration::from_millis(120)
+            {
+                let (changed, hybrid_patch) =
+                    tile_tracker.observe_bgra(&frame.bgra, frame.width, frame.height);
                 if let Some(patch_payload) = hybrid_patch {
                     seq = seq.wrapping_add(1);
                     let pkt = encode_wire_packet(
@@ -262,14 +365,12 @@ fn main() {
                     if stdout.write_all(&pkt).is_err() || stdout.flush().is_err() {
                         return;
                     }
+                } else if !changed {
+                    tiles_need_settle = false;
                 }
             }
         }
 
-        let target_frame_ms = Duration::from_micros(1_000_000 / cfg.fps.max(1) as u64);
-        let elapsed = tick_start.elapsed();
-        if elapsed < target_frame_ms {
-            thread::sleep(target_frame_ms - elapsed);
-        }
+        sleep_until_precise(tick_start + target_frame_dur);
     }
 }

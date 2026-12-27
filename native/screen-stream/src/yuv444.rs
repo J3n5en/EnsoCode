@@ -1,8 +1,8 @@
-//! BT.709 Video-Range BGRA -> 单路/双路 NV12（多线程分片并行），与 TS/WebGL2 端 1:1 互逆。
+//! BT.709 Video-Range BGRA -> 单路/双路 NV12（常驻线程池并行 + 缓冲区复用），与 TS/WebGL2 端 1:1 互逆。
 
-use std::thread;
+use crate::pool::parallel_for_chunks;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct Nv12Frame {
     #[allow(dead_code)]
     pub width: usize,
@@ -12,7 +12,7 @@ pub struct Nv12Frame {
     pub uv: Vec<u8>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct DualNv12Frames {
     pub main: Nv12Frame,
     pub aux: Nv12Frame,
@@ -34,213 +34,176 @@ fn bgra_to_yuv709(b: u8, g: u8, r: u8) -> (u8, u8, u8) {
     (y, u, v)
 }
 
-fn worker_count(pair_rows: usize) -> usize {
-    if pair_rows < 64 {
-        return 1;
+/// 复用 `out` 缓冲区将 BGRA8888 转为标准单路 4:2:0 NV12（零每帧堆分配）。
+pub fn bgra_to_nv12_into(bgra: &[u8], width: usize, height: usize, out: &mut Nv12Frame) {
+    let w = width & !1;
+    let h = height & !1;
+    let pair_rows = h / 2;
+    let src_stride = width * 4;
+
+    out.width = w;
+    out.height = h;
+    let y_len = w * h;
+    let uv_len = w * pair_rows;
+    if out.y.len() != y_len {
+        out.y.resize(y_len, 0);
     }
-    thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(1)
-        .clamp(1, 8)
-        .min(pair_rows / 32)
-        .max(1)
-}
+    if out.uv.len() != uv_len {
+        out.uv.resize(uv_len, 0);
+    }
 
-fn convert_nv12_band(
-    bgra: &[u8],
-    src_stride: usize,
-    w: usize,
-    pair_start: usize,
-    pair_count: usize,
-    y_out: &mut [u8],
-    uv_out: &mut [u8],
-) {
-    for p in 0..pair_count {
-        let row = (pair_start + p) * 2;
-        let r0 = &bgra[row * src_stride..row * src_stride + w * 4];
-        let r1 = &bgra[(row + 1) * src_stride..(row + 1) * src_stride + w * 4];
-        let (y0_row, y1_row) = y_out[(p * 2) * w..(p * 2 + 2) * w].split_at_mut(w);
-        let uv_row = &mut uv_out[p * w..(p + 1) * w];
+    let y_base = out.y.as_mut_ptr() as usize;
+    let uv_base = out.uv.as_mut_ptr() as usize;
 
-        let mut col = 0usize;
-        while col < w {
-            let o0 = col * 4;
-            let o1 = o0 + 4;
-            let (y00, u00, v00) = bgra_to_yuv709(r0[o0], r0[o0 + 1], r0[o0 + 2]);
-            let (y10, u10, v10) = bgra_to_yuv709(r0[o1], r0[o1 + 1], r0[o1 + 2]);
-            let (y01, u01, v01) = bgra_to_yuv709(r1[o0], r1[o0 + 1], r1[o0 + 2]);
-            let (y11, u11, v11) = bgra_to_yuv709(r1[o1], r1[o1 + 1], r1[o1 + 2]);
+    parallel_for_chunks(pair_rows, 32, move |pair_start, pair_count| {
+        // SAFETY: 各 worker 仅写各自互不重叠的 `[pair_start..pair_start+pair_count]` 行区间
+        let y_slice = unsafe {
+            std::slice::from_raw_parts_mut(
+                (y_base as *mut u8).add(pair_start * 2 * w),
+                pair_count * 2 * w,
+            )
+        };
+        let uv_slice = unsafe {
+            std::slice::from_raw_parts_mut((uv_base as *mut u8).add(pair_start * w), pair_count * w)
+        };
+        for p in 0..pair_count {
+            let row = (pair_start + p) * 2;
+            let r0 = &bgra[row * src_stride..row * src_stride + w * 4];
+            let r1 = &bgra[(row + 1) * src_stride..(row + 1) * src_stride + w * 4];
+            let (y0_row, y1_row) = y_slice[(p * 2) * w..(p * 2 + 2) * w].split_at_mut(w);
+            let uv_row = &mut uv_slice[p * w..(p + 1) * w];
 
-            y0_row[col] = y00;
-            y0_row[col + 1] = y10;
-            y1_row[col] = y01;
-            y1_row[col + 1] = y11;
+            let mut col = 0usize;
+            while col < w {
+                let o0 = col * 4;
+                let o1 = o0 + 4;
+                let (y00, u00, v00) = bgra_to_yuv709(r0[o0], r0[o0 + 1], r0[o0 + 2]);
+                let (y10, u10, v10) = bgra_to_yuv709(r0[o1], r0[o1 + 1], r0[o1 + 2]);
+                let (y01, u01, v01) = bgra_to_yuv709(r1[o0], r1[o0 + 1], r1[o0 + 2]);
+                let (y11, u11, v11) = bgra_to_yuv709(r1[o1], r1[o1 + 1], r1[o1 + 2]);
 
-            uv_row[col] = ((u00 as u16 + u10 as u16 + u01 as u16 + u11 as u16 + 2) >> 2) as u8;
-            uv_row[col + 1] = ((v00 as u16 + v10 as u16 + v01 as u16 + v11 as u16 + 2) >> 2) as u8;
-            col += 2;
+                y0_row[col] = y00;
+                y0_row[col + 1] = y10;
+                y1_row[col] = y01;
+                y1_row[col + 1] = y11;
+
+                uv_row[col] = ((u00 as u16 + u10 as u16 + u01 as u16 + u11 as u16 + 2) >> 2) as u8;
+                uv_row[col + 1] =
+                    ((v00 as u16 + v10 as u16 + v01 as u16 + v11 as u16 + 2) >> 2) as u8;
+                col += 2;
+            }
         }
-    }
+    });
 }
 
-/// 将 BGRA8888 转为标准单路 4:2:0 NV12（供 H.264 / HEVC 单路硬编使用）。
+/// 将 BGRA8888 转为标准单路 4:2:0 NV12（兼容单测直接调用）。
+#[allow(dead_code)]
 pub fn bgra_to_nv12(bgra: &[u8], width: usize, height: usize) -> Nv12Frame {
+    let mut out = Nv12Frame::default();
+    bgra_to_nv12_into(bgra, width, height, &mut out);
+    out
+}
+
+/// 复用 `out` 缓冲区将 BGRA8888 拆成 Main + Aux 两帧标准 4:2:0 NV12。
+pub fn split_bgra_to_dual_nv12_into(
+    bgra: &[u8],
+    width: usize,
+    height: usize,
+    out: &mut DualNv12Frames,
+) {
     let w = width & !1;
     let h = height & !1;
     let pair_rows = h / 2;
     let src_stride = width * 4;
-    let mut y = vec![0u8; w * h];
-    let mut uv = vec![0u8; w * pair_rows];
+    let y_len = w * h;
+    let uv_len = w * pair_rows;
 
-    let workers = worker_count(pair_rows);
-    if workers <= 1 {
-        convert_nv12_band(bgra, src_stride, w, 0, pair_rows, &mut y, &mut uv);
-    } else {
-        let pairs_per_chunk = pair_rows.div_ceil(workers);
-        thread::scope(|s| {
-            let mut y_rem = y.as_mut_slice();
-            let mut uv_rem = uv.as_mut_slice();
-            let mut start = 0usize;
-            while start < pair_rows {
-                let count = (pair_rows - start).min(pairs_per_chunk);
-                let (y_chunk, y_next) = y_rem.split_at_mut(count * 2 * w);
-                let (uv_chunk, uv_next) = uv_rem.split_at_mut(count * w);
-                y_rem = y_next;
-                uv_rem = uv_next;
-                let pair_start = start;
-                s.spawn(move || {
-                    convert_nv12_band(bgra, src_stride, w, pair_start, count, y_chunk, uv_chunk);
-                });
-                start += count;
-            }
-        });
-    }
-
-    Nv12Frame {
-        width: w,
-        height: h,
-        y,
-        uv,
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn convert_dual_nv12_band(
-    bgra: &[u8],
-    src_stride: usize,
-    w: usize,
-    pair_start: usize,
-    pair_count: usize,
-    main_y: &mut [u8],
-    main_uv: &mut [u8],
-    aux_y: &mut [u8],
-    aux_uv: &mut [u8],
-) {
-    for p in 0..pair_count {
-        let row = (pair_start + p) * 2;
-        let r0 = &bgra[row * src_stride..row * src_stride + w * 4];
-        let r1 = &bgra[(row + 1) * src_stride..(row + 1) * src_stride + w * 4];
-        let (my0, my1) = main_y[(p * 2) * w..(p * 2 + 2) * w].split_at_mut(w);
-        let muv = &mut main_uv[p * w..(p + 1) * w];
-        let (ay0, ay1) = aux_y[(p * 2) * w..(p * 2 + 2) * w].split_at_mut(w);
-        let auv = &mut aux_uv[p * w..(p + 1) * w];
-
-        let mut col = 0usize;
-        while col < w {
-            let o0 = col * 4;
-            let o1 = o0 + 4;
-            let (y00, u00, v00) = bgra_to_yuv709(r0[o0], r0[o0 + 1], r0[o0 + 2]);
-            let (y10, u10, v10) = bgra_to_yuv709(r0[o1], r0[o1 + 1], r0[o1 + 2]);
-            let (y01, u01, v01) = bgra_to_yuv709(r1[o0], r1[o0 + 1], r1[o0 + 2]);
-            let (y11, u11, v11) = bgra_to_yuv709(r1[o1], r1[o1 + 1], r1[o1 + 2]);
-
-            my0[col] = y00;
-            my0[col + 1] = y10;
-            my1[col] = y01;
-            my1[col + 1] = y11;
-
-            muv[col] = u00;
-            muv[col + 1] = v00;
-
-            ay0[col] = u10;
-            ay0[col + 1] = v10;
-            ay1[col] = u01;
-            ay1[col + 1] = v01;
-
-            auv[col] = u11;
-            auv[col + 1] = v11;
-            col += 2;
+    for slot in [&mut out.main, &mut out.aux] {
+        slot.width = w;
+        slot.height = h;
+        if slot.y.len() != y_len {
+            slot.y.resize(y_len, 0);
+        }
+        if slot.uv.len() != uv_len {
+            slot.uv.resize(uv_len, 0);
         }
     }
+
+    let my_base = out.main.y.as_mut_ptr() as usize;
+    let muv_base = out.main.uv.as_mut_ptr() as usize;
+    let ay_base = out.aux.y.as_mut_ptr() as usize;
+    let auv_base = out.aux.uv.as_mut_ptr() as usize;
+
+    parallel_for_chunks(pair_rows, 32, move |pair_start, pair_count| {
+        // SAFETY: 各 worker 写入互不重叠的行区间
+        let my_slice = unsafe {
+            std::slice::from_raw_parts_mut(
+                (my_base as *mut u8).add(pair_start * 2 * w),
+                pair_count * 2 * w,
+            )
+        };
+        let muv_slice = unsafe {
+            std::slice::from_raw_parts_mut(
+                (muv_base as *mut u8).add(pair_start * w),
+                pair_count * w,
+            )
+        };
+        let ay_slice = unsafe {
+            std::slice::from_raw_parts_mut(
+                (ay_base as *mut u8).add(pair_start * 2 * w),
+                pair_count * 2 * w,
+            )
+        };
+        let auv_slice = unsafe {
+            std::slice::from_raw_parts_mut(
+                (auv_base as *mut u8).add(pair_start * w),
+                pair_count * w,
+            )
+        };
+        for p in 0..pair_count {
+            let row = (pair_start + p) * 2;
+            let r0 = &bgra[row * src_stride..row * src_stride + w * 4];
+            let r1 = &bgra[(row + 1) * src_stride..(row + 1) * src_stride + w * 4];
+            let (my0, my1) = my_slice[(p * 2) * w..(p * 2 + 2) * w].split_at_mut(w);
+            let muv = &mut muv_slice[p * w..(p + 1) * w];
+            let (ay0, ay1) = ay_slice[(p * 2) * w..(p * 2 + 2) * w].split_at_mut(w);
+            let auv = &mut auv_slice[p * w..(p + 1) * w];
+
+            let mut col = 0usize;
+            while col < w {
+                let o0 = col * 4;
+                let o1 = o0 + 4;
+                let (y00, u00, v00) = bgra_to_yuv709(r0[o0], r0[o0 + 1], r0[o0 + 2]);
+                let (y10, u10, v10) = bgra_to_yuv709(r0[o1], r0[o1 + 1], r0[o1 + 2]);
+                let (y01, u01, v01) = bgra_to_yuv709(r1[o0], r1[o0 + 1], r1[o0 + 2]);
+                let (y11, u11, v11) = bgra_to_yuv709(r1[o1], r1[o1 + 1], r1[o1 + 2]);
+
+                my0[col] = y00;
+                my0[col + 1] = y10;
+                my1[col] = y01;
+                my1[col + 1] = y11;
+
+                muv[col] = u00;
+                muv[col + 1] = v00;
+
+                ay0[col] = u10;
+                ay0[col + 1] = v10;
+                ay1[col] = u01;
+                ay1[col + 1] = v01;
+
+                auv[col] = u11;
+                auv[col + 1] = v11;
+                col += 2;
+            }
+        }
+    });
 }
 
-/// 将 BGRA8888 拆成 Main + Aux 两帧标准 4:2:0 NV12，前端 GPU Shader 还原全色度 YUV 4:4:4。
+#[allow(dead_code)]
 pub fn split_bgra_to_dual_nv12(bgra: &[u8], width: usize, height: usize) -> DualNv12Frames {
-    let w = width & !1;
-    let h = height & !1;
-    let pair_rows = h / 2;
-    let src_stride = width * 4;
-    let mut main_y = vec![0u8; w * h];
-    let mut main_uv = vec![0u8; w * pair_rows];
-    let mut aux_y = vec![0u8; w * h];
-    let mut aux_uv = vec![0u8; w * pair_rows];
-
-    let workers = worker_count(pair_rows);
-    if workers <= 1 {
-        convert_dual_nv12_band(
-            bgra,
-            src_stride,
-            w,
-            0,
-            pair_rows,
-            &mut main_y,
-            &mut main_uv,
-            &mut aux_y,
-            &mut aux_uv,
-        );
-    } else {
-        let pairs_per_chunk = pair_rows.div_ceil(workers);
-        thread::scope(|s| {
-            let mut my_rem = main_y.as_mut_slice();
-            let mut muv_rem = main_uv.as_mut_slice();
-            let mut ay_rem = aux_y.as_mut_slice();
-            let mut auv_rem = aux_uv.as_mut_slice();
-            let mut start = 0usize;
-            while start < pair_rows {
-                let count = (pair_rows - start).min(pairs_per_chunk);
-                let (my_c, my_n) = my_rem.split_at_mut(count * 2 * w);
-                let (muv_c, muv_n) = muv_rem.split_at_mut(count * w);
-                let (ay_c, ay_n) = ay_rem.split_at_mut(count * 2 * w);
-                let (auv_c, auv_n) = auv_rem.split_at_mut(count * w);
-                my_rem = my_n;
-                muv_rem = muv_n;
-                ay_rem = ay_n;
-                auv_rem = auv_n;
-                let pair_start = start;
-                s.spawn(move || {
-                    convert_dual_nv12_band(
-                        bgra, src_stride, w, pair_start, count, my_c, muv_c, ay_c, auv_c,
-                    );
-                });
-                start += count;
-            }
-        });
-    }
-
-    DualNv12Frames {
-        main: Nv12Frame {
-            width: w,
-            height: h,
-            y: main_y,
-            uv: main_uv,
-        },
-        aux: Nv12Frame {
-            width: w,
-            height: h,
-            y: aux_y,
-            uv: aux_uv,
-        },
-    }
+    let mut out = DualNv12Frames::default();
+    split_bgra_to_dual_nv12_into(bgra, width, height, &mut out);
+    out
 }
 
 #[cfg(test)]
@@ -262,7 +225,6 @@ mod tests {
 
     #[test]
     fn dual_nv12_preserves_full_chroma_for_single_pixel_stripes() {
-        // BGRA 4x2 高对比单像素红/蓝/绿/白条纹
         let bgra: Vec<u8> = vec![
             20, 20, 240, 255, 240, 20, 20, 255, 20, 220, 20, 255, 235, 235, 235, 255, 20, 220, 240,
             255, 220, 20, 220, 255, 220, 220, 20, 255, 25, 25, 25, 255,

@@ -1,0 +1,202 @@
+#import <Foundation/Foundation.h>
+#import <ScreenCaptureKit/ScreenCaptureKit.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
+#import <CoreGraphics/CoreGraphics.h>
+#import <stdint.h>
+
+@interface EnsoSckCapture : NSObject <SCStreamOutput, SCStreamDelegate> {
+    NSCondition *_cond;
+    CVPixelBufferRef _latest;
+    BOOL _stopped;
+}
+@property (nonatomic, strong) SCStream *stream;
+@property (nonatomic, strong) dispatch_queue_t queue;
+@property (nonatomic) uint32_t displayId;
+@property (nonatomic) int width;
+@property (nonatomic) int height;
+@property (nonatomic) int fps;
+@property (nonatomic) int nv12Mode;
+@end
+
+@implementation EnsoSckCapture
+
+- (instancetype)init {
+    self = [super init];
+    if (self) {
+        _cond = [[NSCondition alloc] init];
+        _latest = NULL;
+        _stopped = NO;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    [_cond lock];
+    if (_latest) {
+        CVPixelBufferRelease(_latest);
+        _latest = NULL;
+    }
+    [_cond unlock];
+}
+
+- (void)stream:(SCStream *)stream
+    didOutputSampleBuffer:(CMSampleBufferRef)sampleBuffer
+    ofType:(SCStreamOutputType)type {
+    (void)stream;
+    if (type != SCStreamOutputTypeScreen || !sampleBuffer) {
+        return;
+    }
+    if (!CMSampleBufferIsValid(sampleBuffer)) {
+        return;
+    }
+    CVImageBufferRef imageBuf = CMSampleBufferGetImageBuffer(sampleBuffer);
+    if (!imageBuf) {
+        return;
+    }
+    CVPixelBufferRetain(imageBuf);
+    [_cond lock];
+    if (_stopped) {
+        [_cond unlock];
+        CVPixelBufferRelease(imageBuf);
+        return;
+    }
+    if (_latest) {
+        CVPixelBufferRelease(_latest);
+    }
+    _latest = imageBuf;
+    [_cond signal];
+    [_cond unlock];
+}
+
+- (void)stream:(SCStream *)stream didStopWithError:(NSError *)error {
+    (void)stream;
+    (void)error;
+    [_cond lock];
+    _stopped = YES;
+    [_cond broadcast];
+    [_cond unlock];
+}
+
+- (CVPixelBufferRef)takeLatestWithWaitMs:(int)waitMs {
+    [_cond lock];
+    if (!_latest && !_stopped && waitMs > 0) {
+        NSDate *until = [NSDate dateWithTimeIntervalSinceNow:((double)waitMs / 1000.0)];
+        [_cond waitUntilDate:until];
+    }
+    CVPixelBufferRef pb = _latest;
+    _latest = NULL;
+    [_cond unlock];
+    return pb;
+}
+
+- (void)stopStream {
+    [_cond lock];
+    _stopped = YES;
+    if (_latest) {
+        CVPixelBufferRelease(_latest);
+        _latest = NULL;
+    }
+    [_cond broadcast];
+    [_cond unlock];
+
+    SCStream *s = self.stream;
+    self.stream = nil;
+    if (s) {
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        [s stopCaptureWithCompletionHandler:^(NSError *err) {
+            (void)err;
+            dispatch_semaphore_signal(sem);
+        }];
+        dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 1500 * NSEC_PER_MSEC));
+    }
+}
+
+@end
+
+void *enso_sck_start(uint32_t display_id, int width, int height, int fps, int nv12_mode) {
+    @autoreleasepool {
+        if (@available(macOS 12.3, *)) {
+            uint32_t wanted = display_id == 0 ? CGMainDisplayID() : display_id;
+            dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+            __block SCDisplay *target = nil;
+            [SCShareableContent getShareableContentWithCompletionHandler:^(SCShareableContent *content, NSError *err) {
+                if (!err && content.displays.count > 0) {
+                    for (SCDisplay *d in content.displays) {
+                        if (d.displayID == wanted) {
+                            target = d;
+                            break;
+                        }
+                    }
+                    if (!target) {
+                        target = content.displays[0];
+                    }
+                }
+                dispatch_semaphore_signal(sem);
+            }];
+            if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC)) != 0 || !target) {
+                return NULL;
+            }
+
+            SCContentFilter *filter = [[SCContentFilter alloc] initWithDisplay:target excludingWindows:@[]];
+            SCStreamConfiguration *cfg = [[SCStreamConfiguration alloc] init];
+            int w = (width & ~1);
+            int h = (height & ~1);
+            if (w < 2) w = 2;
+            if (h < 2) h = 2;
+            cfg.width = (size_t)w;
+            cfg.height = (size_t)h;
+            cfg.pixelFormat = nv12_mode
+                ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
+                : kCVPixelFormatType_32BGRA;
+            cfg.showsCursor = YES;
+            int clampedFps = fps < 1 ? 1 : (fps > 144 ? 144 : fps);
+            cfg.minimumFrameInterval = CMTimeMake(1, clampedFps);
+            cfg.queueDepth = 3;
+
+            EnsoSckCapture *cap = [[EnsoSckCapture alloc] init];
+            cap.displayId = wanted;
+            cap.width = w;
+            cap.height = h;
+            cap.fps = clampedFps;
+            cap.nv12Mode = nv12_mode;
+            cap.queue = dispatch_queue_create("com.ensocode.screen-stream.sck", DISPATCH_QUEUE_SERIAL);
+
+            SCStream *stream = [[SCStream alloc] initWithFilter:filter configuration:cfg delegate:cap];
+            NSError *addErr = nil;
+            [stream addStreamOutput:cap type:SCStreamOutputTypeScreen sampleHandlerQueue:cap.queue error:&addErr];
+            if (addErr) {
+                return NULL;
+            }
+            cap.stream = stream;
+
+            __block BOOL startedOk = NO;
+            [stream startCaptureWithCompletionHandler:^(NSError *err) {
+                startedOk = (err == nil);
+                dispatch_semaphore_signal(sem);
+            }];
+            if (dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 2000 * NSEC_PER_MSEC)) != 0 || !startedOk) {
+                [cap stopStream];
+                return NULL;
+            }
+            return (__bridge_retained void *)cap;
+        }
+        return NULL;
+    }
+}
+
+CVPixelBufferRef enso_sck_take_latest(void *handle, int wait_ms) {
+    if (!handle) return NULL;
+    @autoreleasepool {
+        EnsoSckCapture *cap = (__bridge EnsoSckCapture *)handle;
+        return [cap takeLatestWithWaitMs:wait_ms];
+    }
+}
+
+void enso_sck_stop(void *handle) {
+    if (!handle) return;
+    @autoreleasepool {
+        EnsoSckCapture *cap = (__bridge_transfer EnsoSckCapture *)handle;
+        [cap stopStream];
+    }
+}

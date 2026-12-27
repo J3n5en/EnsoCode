@@ -39,9 +39,37 @@ pub struct CapturedBgra {
     pub bgra: Vec<u8>,
 }
 
+/// 零拷贝直通硬编产物（如 macOS ScreenCaptureKit GPU NV12 -> VideoToolbox）
+#[allow(dead_code)]
+pub struct DirectEncodedFrame {
+    pub width: usize,
+    pub height: usize,
+    pub wire_codec: crate::wire::WireCodec,
+    pub payload: Vec<u8>,
+    pub keyframe: bool,
+}
+
+#[allow(dead_code)]
+pub enum DirectCaptureOutcome {
+    /// 后端支持零拷贝直通并产出编码帧
+    Encoded(DirectEncodedFrame),
+    /// 后端支持零拷贝直通，但本拍屏幕无新变化
+    NoChange,
+    /// 后端不支持零拷贝直通（或需要走 BGRA / Dual 4:4:4 路径）
+    FallbackBgra,
+}
+
 pub trait PlatformBackend {
     fn name(&self) -> &'static str;
     fn supported_codecs(&self) -> &'static [&'static str];
+    /// 优先尝试零拷贝硬件直通编码（默认回退到 `capture_bgra` + `encode_frame`）。
+    fn capture_and_encode_direct(
+        &mut self,
+        _cfg: &StreamConfig,
+        _force_keyframe: bool,
+    ) -> Result<DirectCaptureOutcome, String> {
+        Ok(DirectCaptureOutcome::FallbackBgra)
+    }
     fn capture_bgra(
         &mut self,
         display_id: u32,
