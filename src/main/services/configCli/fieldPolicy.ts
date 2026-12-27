@@ -159,6 +159,7 @@ export const CLI_FIELD_POLICY = {
   disabledBuiltinAgentTypes: 'default',
   disabledBuiltinTools: 'default',
   webSearchChain: 'default',
+  exaApiKey: 'default',
   disabledWorkflowPresets: 'default',
   subagentAllowedModes: 'default',
   memoryEmbeddingModel: 'default',

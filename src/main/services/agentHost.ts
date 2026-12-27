@@ -153,7 +153,11 @@ import {
   type VirtualClassifierConfig,
   type VirtualModelEntry,
 } from '@shared/virtualModels';
-import { parseWebSearchChain, type WebSearchChainEntry } from '@shared/webSearchChain';
+import {
+  normalizeExaApiKey,
+  parseWebSearchChain,
+  type WebSearchChainEntry,
+} from '@shared/webSearchChain';
 import { parseWindowsLocalShell } from '@shared/windowsLocalShell';
 import { DETACHED_TASKS_FILE, INTERRUPTED_TASKS_FILE } from '../../agent/detachedTasksManifest';
 import { setNetworkResilienceEnabled } from '../../agent/httpResilience';
@@ -4117,7 +4121,11 @@ export function pushBuiltinTools(): void {
   }
 }
 
-export function resolveWebSearchConfig(): { chain: WebSearchChainEntry[]; configured: boolean } {
+export function resolveWebSearchConfig(): {
+  chain: WebSearchChainEntry[];
+  configured: boolean;
+  exaApiKey?: string;
+} {
   const rawChain = parseWebSearchChain(readSettingsState()?.webSearchChain);
   const providers = providersFromSettings();
   const chain: WebSearchChainEntry[] = [];
@@ -4140,15 +4148,23 @@ export function resolveWebSearchConfig(): { chain: WebSearchChainEntry[]; config
     const runtimeProviderId = provider.oauthAccountKey ?? providerKeyFor(provider);
     chain.push({ providerId: runtimeProviderId, modelId: entry.modelId });
   }
-  return { chain, configured: rawChain.length > 0 };
+  const exaApiKey = normalizeExaApiKey(readSettingsState()?.exaApiKey);
+  return {
+    chain,
+    configured: rawChain.length > 0,
+    ...(exaApiKey ? { exaApiKey } : {}),
+  };
 }
 
 /** web_search 候选链推送：只发引用，凭证由 worker 调用时经 modelRegistry 现取。 */
 export function pushWebSearchConfig(): void {
   if (!worker || !workerReady) return;
+  const { chain, configured, exaApiKey } = resolveWebSearchConfig();
   worker.postMessage({
     type: 'set-web-search-config',
-    ...resolveWebSearchConfig(),
+    chain,
+    configured,
+    ...(exaApiKey ? { exaApiKey } : {}),
   } satisfies AgentCommand);
 }
 

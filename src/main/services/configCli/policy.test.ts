@@ -39,6 +39,7 @@ describe('configCli 字段策略', () => {
         'backgroundUrlPath',
         'contextMenuOpen',
         'customCaCertPath',
+        'exaApiKey',
         'fileOpenRules',
         'gitExecutablePath',
         'gitCommitPromptCustomized',
@@ -56,7 +57,15 @@ describe('configCli 字段策略', () => {
     expect(schema.keys.filter((key) => key.requiresRestart).map((key) => key.path)).toEqual(
       expect.arrayContaining(['autoUpdate', 'autoRestartForUpdate', 'updateChannel'])
     );
-    expect(schema.keys.filter((key) => key.secret)).toEqual([]);
+    expect(schema.keys.filter((key) => key.secret)).toEqual([
+      {
+        path: 'exaApiKey',
+        type: 'unknown',
+        writable: false,
+        requiresRestart: false,
+        secret: true,
+      },
+    ]);
     expect(
       SETTINGS_FIELDS.filter((field) => !isSecretName(field) && /secret/i.test(field))
     ).toEqual(['secretaryEnabled', 'secretaryContextGenerationsEnabled']);

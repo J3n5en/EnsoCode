@@ -121,6 +121,8 @@ export interface ConfigSyncState {
   subagentModelsEnabled?: boolean;
   disabledBuiltinAgentTypes?: string[];
   disabledBuiltinTools?: string[];
+  /** Exa 兜底 key。空或缺省 = 免 key；明文包会剔除，加密包才带走。 */
+  exaApiKey?: string;
   subagentAllowedModes?: ('task' | 'coworker')[];
   theme?: 'light' | 'dark' | 'system' | 'sync-terminal';
   accentColor?: AccentColor;
