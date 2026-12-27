@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   base64ToUint8Array,
   clipboardContentFingerprint,
+  createClipboardSyncGate,
   uint8ArrayToBase64,
 } from './screenClipboardSync';
 
@@ -20,5 +21,41 @@ describe('screenClipboardSync helpers', () => {
     expect(a).toBe(b);
     expect(a).not.toBe(c);
     expect(a).not.toBe(img);
+  });
+
+  it('never pushes remote-applied content back, even after the local clipboard re-encodes it', () => {
+    let now = 1_000;
+    const gate = createClipboardSyncGate({ windowMs: 1_500, now: () => now });
+    // 远端写进来的原图与本地读回来的重编码图，指纹不同
+    const remote = clipboardContentFingerprint(undefined, 'iVBORw0KGgoAAAANSUhEUgAAAAE=');
+    const reencoded = clipboardContentFingerprint(undefined, 'iVBORw0KGgoAAAANSUhEUgAAAAFFF');
+    const localCopy = clipboardContentFingerprint('typed on the phone');
+
+    gate.noteRemoteApplied(remote);
+    expect(gate.shouldPush(remote)).toBe(false);
+    // 刚写完的一小段时间里，读回什么都不推：系统可能正在重编码
+    expect(gate.shouldPush(reencoded)).toBe(false);
+
+    // 写完把本地真实内容记下来，之后一直不推它
+    gate.noteRemoteApplied(reencoded);
+    now += 10_000;
+    expect(gate.shouldPush(reencoded)).toBe(false);
+    expect(gate.shouldPush(localCopy)).toBe(true);
+  });
+
+  it('holds pushes briefly after a remote write, then lets real local copies through', () => {
+    let now = 0;
+    const gate = createClipboardSyncGate({ windowMs: 1_500, now: () => now });
+    const local = clipboardContentFingerprint('copied locally');
+
+    gate.noteRemoteApplied(clipboardContentFingerprint('from the host'));
+    now = 200;
+    expect(gate.shouldPush(local)).toBe(false);
+    now = 1_500;
+    expect(gate.shouldPush(local)).toBe(true);
+
+    // 推过一次的本地内容，重复获焦不再推
+    gate.notePushed(local);
+    expect(gate.shouldPush(local)).toBe(false);
   });
 });

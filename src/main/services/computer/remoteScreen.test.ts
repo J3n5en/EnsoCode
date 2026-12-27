@@ -1366,6 +1366,43 @@ describe('RemoteScreenController', () => {
     expect(h.calls.filter((c) => c.method === 'keyChord')).toHaveLength(keyChordsBefore);
   });
 
+  it('pushes host clipboard changes while unlocked, pauses them while locked, and never replays what was copied during the lock', async () => {
+    vi.useFakeTimers();
+    try {
+      let text = 'before';
+      const clipboardBridge = {
+        readText: async () => text,
+        writeText: async (v: string) => {
+          text = v;
+        },
+      };
+      const h = makeHarness({ clipboardBridge });
+      const started = await h.controller.start(9, DEFAULT_START, h.sink);
+      if (!started.ok) throw new Error(started.error);
+      const pushes = () => h.events.filter((e) => e.kind === 'clipboard-sync');
+      // 第一拍只认基线
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(pushes()).toHaveLength(0);
+
+      text = 'copied on host';
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(pushes()).toHaveLength(1);
+      expect(pushes()[0]).toMatchObject({ text: 'copied on host' });
+
+      h.controller.onScreenLockChanged(true);
+      text = 'copied while locked';
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(pushes()).toHaveLength(1);
+
+      h.controller.onScreenLockChanged(false);
+      await vi.advanceTimersByTimeAsync(3_000);
+      // 解锁后重新认基线：锁屏期间复制的内容不该补推到观看端
+      expect(pushes().map((e) => e.text)).toEqual(['copied on host']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('fits a window to mobile aspect ratio, refreshes session rect, and auto-restores on switchSource and stop', async () => {
     let ledger: WindowFitLedger | null = null;
     const setBounds = vi.fn(async (_target: unknown, rect: SourceRect) => rect);
