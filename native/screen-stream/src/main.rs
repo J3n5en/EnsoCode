@@ -88,6 +88,9 @@ fn main() {
 
     let mut active: Option<StreamConfig> = None;
     let mut force_keyframe = false;
+    let mut last_frame: Option<crate::capture::CapturedBgra> = None;
+    let mut emitted_any = false;
+    let mut consecutive_encode_errors: u32 = 0;
     let mut seq: u32 = 0;
     let mut tile_tracker = HybridTileTracker::new();
     let started_at = Instant::now();
@@ -128,6 +131,9 @@ fn main() {
                             hybrid_tiles,
                         });
                         force_keyframe = true;
+                        last_frame = None;
+                        emitted_any = false;
+                        consecutive_encode_errors = 0;
                         tile_tracker.reset();
                     }
                     ControlCommand::Update {
@@ -141,6 +147,9 @@ fn main() {
                     } => {
                         if let Some(cfg) = active.as_mut() {
                             if let Some(did) = display_id {
+                                if cfg.display_id != did {
+                                    last_frame = None;
+                                }
                                 cfg.display_id = did;
                             }
                             let codec_changed = cfg.codec != codec;
@@ -161,6 +170,9 @@ fn main() {
                     }
                     ControlCommand::Stop => {
                         active = None;
+                        last_frame = None;
+                        emitted_any = false;
+                        consecutive_encode_errors = 0;
                         backend.reset_encoder();
                         tile_tracker.reset();
                     }
@@ -173,9 +185,25 @@ fn main() {
         };
 
         let tick_start = Instant::now();
-        match backend.capture_bgra(cfg.display_id, cfg.width as usize, cfg.height as usize) {
-            Ok(Some(frame)) => {
-                let (changed, hybrid_patch) = if cfg.hybrid_tiles {
+        let captured =
+            match backend.capture_bgra(cfg.display_id, cfg.width as usize, cfg.height as usize) {
+                Ok(Some(frame)) => {
+                    last_frame = Some(frame);
+                    true
+                }
+                Ok(None) => false,
+                Err(err) => {
+                    emit_diag(&format!(
+                        "{{\"event\":\"error\",\"message\":{}}}",
+                        serde_json::to_string(&err).unwrap_or_else(|_| "\"capture\"".into())
+                    ));
+                    false
+                }
+            };
+
+        if let Some(frame) = last_frame.as_ref() {
+            if captured || force_keyframe {
+                let (changed, hybrid_patch) = if captured && cfg.hybrid_tiles {
                     tile_tracker.observe_bgra(&frame.bgra, frame.width, frame.height)
                 } else {
                     (true, None)
@@ -183,8 +211,10 @@ fn main() {
 
                 let ts = started_at.elapsed().as_millis() as u32;
                 if changed || force_keyframe {
-                    match backend.encode_frame(&frame, &cfg, force_keyframe) {
+                    match backend.encode_frame(frame, &cfg, force_keyframe) {
                         Ok(Some((wire_codec, payload, is_key))) => {
+                            emitted_any = true;
+                            consecutive_encode_errors = 0;
                             if is_key {
                                 force_keyframe = false;
                             }
@@ -205,10 +235,15 @@ fn main() {
                         }
                         Ok(None) => {}
                         Err(err) => {
+                            consecutive_encode_errors += 1;
                             emit_diag(&format!(
                                 "{{\"event\":\"error\",\"message\":{}}}",
                                 serde_json::to_string(&err).unwrap_or_else(|_| "\"encode\"".into())
                             ));
+                            // 启动阶段连续编码失败直接退出，让宿主毫秒级降级 WebRTC 而不白等看门狗超时
+                            if !emitted_any && consecutive_encode_errors >= 3 {
+                                return;
+                            }
                         }
                     }
                 }
@@ -228,13 +263,6 @@ fn main() {
                         return;
                     }
                 }
-            }
-            Ok(None) => {}
-            Err(err) => {
-                emit_diag(&format!(
-                    "{{\"event\":\"error\",\"message\":{}}}",
-                    serde_json::to_string(&err).unwrap_or_else(|_| "\"capture\"".into())
-                ));
             }
         }
 

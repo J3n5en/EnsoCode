@@ -1,10 +1,11 @@
 //! macOS 原生采集（CoreGraphics / ScreenCaptureKit 路径）与 Apple VideoToolbox 硬件编码
 //! （HEVC / H.264 / 双路 H264Yuv444Dual，零 B 帧实时低延迟输出 Annex-B）。
 
-use std::ffi::c_void;
+use std::ffi::{c_char, c_void};
 use std::ptr;
 use std::sync::{Arc, Mutex};
 
+use crate::capture::cursor::draw_fallback_arrow_bgra;
 use crate::capture::{CapturedBgra, EncodedUnit, NativeCodec, PlatformBackend, StreamConfig};
 use crate::wire::{encode_dual_yuv444_payload, WireCodec};
 use crate::yuv444::{bgra_to_nv12, split_bgra_to_dual_nv12, Nv12Frame};
@@ -40,6 +41,20 @@ struct CMTime {
     timescale: i32,
     flags: u32,
     epoch: i64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGPoint {
+    x: f64,
+    y: f64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct CGSize {
+    width: f64,
+    height: f64,
 }
 
 #[repr(C)]
@@ -81,7 +96,10 @@ extern "C" {
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
     fn CGMainDisplayID() -> u32;
+    fn CGDisplayBounds(display: u32) -> CGRect;
     fn CGDisplayCreateImage(display: u32) -> CGImageRef;
+    fn CGEventCreate(source: *const c_void) -> CFTypeRef;
+    fn CGEventGetLocation(event: CFTypeRef) -> CGPoint;
     fn CGImageGetWidth(image: CGImageRef) -> usize;
     fn CGImageGetHeight(image: CGImageRef) -> usize;
     fn CGImageRelease(image: CGImageRef);
@@ -98,6 +116,18 @@ extern "C" {
     ) -> CGContextRef;
     fn CGContextDrawImage(c: CGContextRef, rect: CGRect, image: CGImageRef);
     fn CGContextRelease(c: CGContextRef);
+}
+
+#[link(name = "AppKit", kind = "framework")]
+extern "C" {}
+
+#[link(name = "objc")]
+extern "C" {
+    fn objc_getClass(name: *const c_char) -> *const c_void;
+    fn sel_registerName(name: *const c_char) -> *const c_void;
+    fn objc_msgSend();
+    fn objc_autoreleasePoolPush() -> *mut c_void;
+    fn objc_autoreleasePoolPop(pool: *mut c_void);
 }
 
 #[link(name = "CoreVideo", kind = "framework")]
@@ -693,6 +723,8 @@ impl PlatformBackend for MacosBackend {
         let dst_h = (((src_h as f64 * scale).round() as usize) & !1).max(2);
 
         let mut bgra = vec![0u8; dst_w * dst_h * 4];
+        let cursor_in_display = current_cursor_in_display(did, dst_w, dst_h);
+        let mut drew_native_cursor = false;
         unsafe {
             let cs = CGColorSpaceCreateDeviceRGB();
             let ctx = CGBitmapContextCreate(
@@ -715,10 +747,25 @@ impl PlatformBackend for MacosBackend {
                     },
                     img,
                 );
+                if let Some(pos) = cursor_in_display {
+                    drew_native_cursor = draw_system_cursor_into_ctx(ctx, dst_h, pos);
+                }
                 CGContextRelease(ctx);
             }
             CGColorSpaceRelease(cs);
             CGImageRelease(img);
+        }
+        if let Some(pos) = cursor_in_display {
+            if !drew_native_cursor {
+                draw_fallback_arrow_bgra(
+                    &mut bgra,
+                    dst_w,
+                    dst_h,
+                    pos.px.round() as i32,
+                    pos.py_top.round() as i32,
+                    pos.scale_x,
+                );
+            }
         }
         Ok(Some(CapturedBgra {
             width: dst_w,
@@ -771,6 +818,111 @@ impl PlatformBackend for MacosBackend {
         self.encoder_codec = None;
         self.encoder_dims = (0, 0);
     }
+}
+
+#[derive(Clone, Copy)]
+struct CursorInDisplay {
+    px: f64,
+    py_top: f64,
+    scale_x: f64,
+    scale_y: f64,
+}
+
+fn current_cursor_in_display(did: u32, dst_w: usize, dst_h: usize) -> Option<CursorInDisplay> {
+    unsafe {
+        let bounds = CGDisplayBounds(did);
+        if bounds.width <= 0.0 || bounds.height <= 0.0 {
+            return None;
+        }
+        let ev = CGEventCreate(ptr::null());
+        if ev.is_null() {
+            return None;
+        }
+        let loc = CGEventGetLocation(ev);
+        CFRelease(ev);
+        if loc.x < bounds.x
+            || loc.x >= bounds.x + bounds.width
+            || loc.y < bounds.y
+            || loc.y >= bounds.y + bounds.height
+        {
+            return None;
+        }
+        let scale_x = dst_w as f64 / bounds.width;
+        let scale_y = dst_h as f64 / bounds.height;
+        Some(CursorInDisplay {
+            px: (loc.x - bounds.x) * scale_x,
+            py_top: (loc.y - bounds.y) * scale_y,
+            scale_x,
+            scale_y,
+        })
+    }
+}
+
+unsafe fn draw_system_cursor_into_ctx(
+    ctx: CGContextRef,
+    dst_h: usize,
+    pos: CursorInDisplay,
+) -> bool {
+    type MsgSendPtr = unsafe extern "C" fn(*const c_void, *const c_void) -> *const c_void;
+    type MsgSendPoint = unsafe extern "C" fn(*const c_void, *const c_void) -> CGPoint;
+    type MsgSendSize = unsafe extern "C" fn(*const c_void, *const c_void) -> CGSize;
+    type MsgSendCgImage = unsafe extern "C" fn(
+        *const c_void,
+        *const c_void,
+        *mut CGRect,
+        *const c_void,
+        *const c_void,
+    ) -> CGImageRef;
+
+    let pool = objc_autoreleasePoolPush();
+    let drew = (|| -> bool {
+        let cls = objc_getClass(c"NSCursor".as_ptr());
+        if cls.is_null() {
+            return false;
+        }
+        let send_ptr: MsgSendPtr = std::mem::transmute(objc_msgSend as *const ());
+        let send_point: MsgSendPoint = std::mem::transmute(objc_msgSend as *const ());
+        let send_size: MsgSendSize = std::mem::transmute(objc_msgSend as *const ());
+        let send_cg: MsgSendCgImage = std::mem::transmute(objc_msgSend as *const ());
+
+        let cur = send_ptr(cls, sel_registerName(c"currentSystemCursor".as_ptr()));
+        if cur.is_null() {
+            return false;
+        }
+        let image = send_ptr(cur, sel_registerName(c"image".as_ptr()));
+        if image.is_null() {
+            return false;
+        }
+        let size = send_size(image, sel_registerName(c"size".as_ptr()));
+        if size.width <= 0.0 || size.height <= 0.0 || size.width > 512.0 || size.height > 512.0 {
+            return false;
+        }
+        let hotspot = send_point(cur, sel_registerName(c"hotSpot".as_ptr()));
+        let cg_img = send_cg(
+            image,
+            sel_registerName(c"CGImageForProposedRect:context:hints:".as_ptr()),
+            ptr::null_mut(),
+            ptr::null(),
+            ptr::null(),
+        );
+        if cg_img.is_null() {
+            return false;
+        }
+        let draw_w = size.width * pos.scale_x;
+        let draw_h = size.height * pos.scale_y;
+        let hot_x = hotspot.x * pos.scale_x;
+        let hot_y = hotspot.y * pos.scale_y;
+        let rect = CGRect {
+            x: pos.px - hot_x,
+            y: dst_h as f64 - (pos.py_top - hot_y + draw_h),
+            width: draw_w,
+            height: draw_h,
+        };
+        CGContextDrawImage(ctx, rect, cg_img);
+        true
+    })();
+    objc_autoreleasePoolPop(pool);
+    drew
 }
 
 #[cfg(test)]
@@ -833,5 +985,43 @@ mod tests {
                 assert_eq!(&bytes[0..4], &[0, 0, 0, 1]);
             }
         }
+    }
+
+    #[test]
+    fn macos_cursor_composite_writes_visible_pixels() {
+        let w = 128usize;
+        let h = 128usize;
+        let mut bgra = vec![0u8; w * h * 4];
+        let pos = CursorInDisplay {
+            px: 40.0,
+            py_top: 40.0,
+            scale_x: 1.0,
+            scale_y: 1.0,
+        };
+        let drew_native = unsafe {
+            let cs = CGColorSpaceCreateDeviceRGB();
+            let ctx = CGBitmapContextCreate(
+                bgra.as_mut_ptr() as *mut c_void,
+                w,
+                h,
+                8,
+                w * 4,
+                cs,
+                K_CG_IMAGE_ALPHA_PREMULTIPLIED_FIRST | K_CG_BITMAP_BYTE_ORDER_32_LITTLE,
+            );
+            let ok = !ctx.is_null() && draw_system_cursor_into_ctx(ctx, h, pos);
+            if !ctx.is_null() {
+                CGContextRelease(ctx);
+            }
+            CGColorSpaceRelease(cs);
+            ok
+        };
+        if !drew_native {
+            draw_fallback_arrow_bgra(&mut bgra, w, h, 40, 40, 1.0);
+        }
+        assert!(
+            bgra.iter().any(|&b| b != 0),
+            "expected cursor composite (native={drew_native}) to draw visible pixels"
+        );
     }
 }

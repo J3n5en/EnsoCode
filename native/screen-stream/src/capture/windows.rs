@@ -1,4 +1,5 @@
-//! Windows 原生采集（DXGI Desktop Duplication）与 MediaFoundation 硬件编码（H.264 / HEVC / Dual YUV 4:4:4）。
+//! Windows 原生采集（DXGI Desktop Duplication + 硬件光标合成）与
+//! MediaFoundation 硬件/同步编码（支持异步硬件 MFT 解锁、低延迟模式、HEVC→H.264 自动回退、Dual YUV 4:4:4）。
 
 use windows::core::Interface;
 use windows::Win32::Foundation::HMODULE;
@@ -11,23 +12,38 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::{
     IDXGIAdapter, IDXGIDevice, IDXGIOutput1, IDXGIOutputDuplication, IDXGIResource,
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_WAIT_TIMEOUT, DXGI_OUTDUPL_FRAME_INFO,
+    DXGI_OUTDUPL_POINTER_SHAPE_INFO,
 };
 use windows::Win32::Media::MediaFoundation::{
-    IMFMediaBuffer, IMFMediaType, IMFSample, IMFTransform, MFCreateMediaType, MFCreateMemoryBuffer,
-    MFCreateSample, MFMediaType_Video, MFStartup, MFTEnumEx, MFVideoFormat_H264,
-    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG_HARDWARE,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MF_E_TRANSFORM_NEED_MORE_INPUT,
-    MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
-    MF_MT_SUBTYPE, MF_VERSION,
+    CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame,
+    CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate, IMFMediaBuffer, IMFMediaEventGenerator,
+    IMFMediaType, IMFSample, IMFTransform, METransformHaveOutput, METransformNeedInput,
+    MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFStartup,
+    MFTEnumEx, MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12,
+    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_REGISTER_TYPE_INFO, MF_E_TRANSFORM_NEED_MORE_INPUT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
+    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
+    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
 };
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
+use windows::Win32::System::Variant::VARIANT;
 
+use crate::capture::cursor::{composite_dxgi_pointer_bgra, draw_fallback_arrow_bgra};
 use crate::capture::{CapturedBgra, EncodedUnit, NativeCodec, PlatformBackend, StreamConfig};
 use crate::wire::{encode_dual_yuv444_payload, WireCodec};
 use crate::yuv444::{bgra_to_nv12, split_bgra_to_dual_nv12, Nv12Frame};
 
 const MF_STARTUP_FULL: u32 = 0;
+
+struct CachedPointerShape {
+    shape_type: u32,
+    width: usize,
+    height: usize,
+    pitch: usize,
+    data: Vec<u8>,
+}
 
 struct DxgiCapture {
     device: ID3D11Device,
@@ -35,6 +51,10 @@ struct DxgiCapture {
     duplication: IDXGIOutputDuplication,
     staging: Option<ID3D11Texture2D>,
     staging_size: (u32, u32),
+    has_desktop: bool,
+    pointer_visible: bool,
+    pointer_pos: (i32, i32),
+    pointer_shape: Option<CachedPointerShape>,
     output_index: u32,
 }
 
@@ -80,6 +100,10 @@ impl DxgiCapture {
                 duplication,
                 staging: None,
                 staging_size: (0, 0),
+                has_desktop: false,
+                pointer_visible: false,
+                pointer_pos: (0, 0),
+                pointer_shape: None,
                 output_index,
             })
         }
@@ -89,9 +113,10 @@ impl DxgiCapture {
         unsafe {
             let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
             let mut resource: Option<IDXGIResource> = None;
+            let timeout_ms = if self.has_desktop { 16 } else { 100 };
             match self
                 .duplication
-                .AcquireNextFrame(16, &mut info, &mut resource)
+                .AcquireNextFrame(timeout_ms, &mut info, &mut resource)
             {
                 Ok(()) => {}
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
@@ -100,48 +125,121 @@ impl DxgiCapture {
                 }
                 Err(e) => return Err(format!("AcquireNextFrame failed: {e}")),
             }
-            let Some(res) = resource else {
-                let _ = self.duplication.ReleaseFrame();
-                return Ok(None);
-            };
-            let tex: ID3D11Texture2D = match res.cast() {
-                Ok(t) => t,
-                Err(e) => {
-                    let _ = self.duplication.ReleaseFrame();
-                    return Err(format!("cast ID3D11Texture2D: {e}"));
+
+            let mouse_updated = info.LastMouseUpdateTime != 0;
+            if mouse_updated {
+                self.pointer_visible = info.PointerPosition.Visible.as_bool();
+                self.pointer_pos = (
+                    info.PointerPosition.Position.x,
+                    info.PointerPosition.Position.y,
+                );
+            }
+            if info.PointerShapeBufferSize > 0 {
+                let mut buf = vec![0u8; info.PointerShapeBufferSize as usize];
+                let mut required = 0u32;
+                let mut shape_info = DXGI_OUTDUPL_POINTER_SHAPE_INFO::default();
+                if self
+                    .duplication
+                    .GetFramePointerShape(
+                        info.PointerShapeBufferSize,
+                        buf.as_mut_ptr() as *mut _,
+                        &mut required,
+                        &mut shape_info,
+                    )
+                    .is_ok()
+                {
+                    buf.truncate(required as usize);
+                    self.pointer_shape = Some(CachedPointerShape {
+                        shape_type: shape_info.Type,
+                        width: shape_info.Width as usize,
+                        height: shape_info.Height as usize,
+                        pitch: shape_info.Pitch as usize,
+                        data: buf,
+                    });
                 }
-            };
-            let mut desc = D3D11_TEXTURE2D_DESC::default();
-            tex.GetDesc(&mut desc);
-            if self.staging.is_none() || self.staging_size != (desc.Width, desc.Height) {
-                let mut sdesc = desc;
-                sdesc.Usage = D3D11_USAGE_STAGING;
-                sdesc.BindFlags = 0;
-                sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
-                sdesc.MiscFlags = 0;
-                let mut stex = None;
-                self.device
-                    .CreateTexture2D(&sdesc, None, Some(&mut stex))
-                    .map_err(|e| format!("CreateTexture2D staging: {e}"))?;
-                self.staging = stex;
-                self.staging_size = (desc.Width, desc.Height);
+            }
+
+            let desktop_updated = info.LastPresentTime != 0 || !self.has_desktop;
+            if desktop_updated {
+                if let Some(res) = resource {
+                    if let Ok(tex) = res.cast::<ID3D11Texture2D>() {
+                        let mut desc = D3D11_TEXTURE2D_DESC::default();
+                        tex.GetDesc(&mut desc);
+                        if self.staging.is_none() || self.staging_size != (desc.Width, desc.Height)
+                        {
+                            let mut sdesc = desc;
+                            sdesc.Usage = D3D11_USAGE_STAGING;
+                            sdesc.BindFlags = 0;
+                            sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ.0 as u32;
+                            sdesc.MiscFlags = 0;
+                            let mut stex = None;
+                            if self
+                                .device
+                                .CreateTexture2D(&sdesc, None, Some(&mut stex))
+                                .is_ok()
+                            {
+                                self.staging = stex;
+                                self.staging_size = (desc.Width, desc.Height);
+                            }
+                        }
+                        if let Some(staging) = self.staging.as_ref() {
+                            self.context.CopyResource(staging, &tex);
+                            self.has_desktop = true;
+                        }
+                    }
+                }
+            }
+            let _ = self.duplication.ReleaseFrame();
+
+            if !self.has_desktop || (!desktop_updated && !mouse_updated) {
+                return Ok(None);
             }
             let staging = self.staging.as_ref().ok_or("missing staging texture")?;
-            self.context.CopyResource(staging, &tex);
-            let _ = self.duplication.ReleaseFrame();
+            let (src_w, src_h) = (self.staging_size.0 as usize, self.staging_size.1 as usize);
+            if src_w < 2 || src_h < 2 {
+                return Ok(None);
+            }
 
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
                 .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
                 .map_err(|e| format!("Map staging failed: {e}"))?;
-
-            let src_w = desc.Width as usize;
-            let src_h = desc.Height as usize;
             let row_pitch = mapped.RowPitch as usize;
             let src_slice =
                 std::slice::from_raw_parts(mapped.pData as *const u8, row_pitch * src_h);
-            let scaled = downscale_bgra_box(src_slice, src_w, src_h, row_pitch, max_w, max_h);
+            let mut scaled = downscale_bgra_box(src_slice, src_w, src_h, row_pitch, max_w, max_h);
             self.context.Unmap(staging, 0);
+
+            if self.pointer_visible {
+                let scale_x = scaled.width as f64 / src_w as f64;
+                let scale_y = scaled.height as f64 / src_h as f64;
+                if let Some(shape) = self.pointer_shape.as_ref() {
+                    composite_dxgi_pointer_bgra(
+                        &mut scaled.bgra,
+                        scaled.width,
+                        scaled.height,
+                        shape.shape_type,
+                        shape.width,
+                        shape.height,
+                        shape.pitch,
+                        &shape.data,
+                        self.pointer_pos.0,
+                        self.pointer_pos.1,
+                        scale_x,
+                        scale_y,
+                    );
+                } else {
+                    draw_fallback_arrow_bgra(
+                        &mut scaled.bgra,
+                        scaled.width,
+                        scaled.height,
+                        (self.pointer_pos.0 as f64 * scale_x).round() as i32,
+                        (self.pointer_pos.1 as f64 * scale_y).round() as i32,
+                        scale_x.max(1.0),
+                    );
+                }
+            }
+
             Ok(Some(scaled))
         }
     }
@@ -187,6 +285,8 @@ fn downscale_bgra_box(
 
 struct MfEncoder {
     mft: IMFTransform,
+    event_gen: Option<IMFMediaEventGenerator>,
+    codec_api: Option<ICodecAPI>,
     is_hevc: bool,
     fps: u16,
     frame_idx: i64,
@@ -212,165 +312,272 @@ impl MfEncoder {
                 guidMajorType: MFMediaType_Video,
                 guidSubtype: subtype,
             };
-            let mft = activate_mft(
-                &out_info,
-                MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
-            )
-            .or_else(|_| {
-                activate_mft(
-                    &out_info,
-                    MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
-                )
-            })?;
 
-            let out_type: IMFMediaType =
-                MFCreateMediaType().map_err(|e| format!("MFCreateMediaType out: {e}"))?;
-            out_type
-                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-                .map_err(|e| format!("{e}"))?;
-            out_type
-                .SetGUID(&MF_MT_SUBTYPE, &subtype)
-                .map_err(|e| format!("{e}"))?;
-            out_type
-                .SetUINT32(&MF_MT_AVG_BITRATE, bitrate_kbps.saturating_mul(1000))
-                .map_err(|e| format!("{e}"))?;
-            out_type
-                .SetUINT32(&MF_MT_INTERLACE_MODE, 2)
-                .map_err(|e| format!("{e}"))?; // Progressive
-            out_type
-                .SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | (height as u64))
-                .map_err(|e| format!("{e}"))?;
-            out_type
-                .SetUINT64(&MF_MT_FRAME_RATE, ((fps.max(1) as u64) << 32) | 1)
-                .map_err(|e| format!("{e}"))?;
-            mft.SetOutputType(0, &out_type, 0)
-                .map_err(|e| format!("SetOutputType: {e}"))?;
-
-            let in_type: IMFMediaType =
-                MFCreateMediaType().map_err(|e| format!("MFCreateMediaType in: {e}"))?;
-            in_type
-                .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
-                .map_err(|e| format!("{e}"))?;
-            in_type
-                .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)
-                .map_err(|e| format!("{e}"))?;
-            in_type
-                .SetUINT32(&MF_MT_INTERLACE_MODE, 2)
-                .map_err(|e| format!("{e}"))?;
-            in_type
-                .SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | (height as u64))
-                .map_err(|e| format!("{e}"))?;
-            in_type
-                .SetUINT64(&MF_MT_FRAME_RATE, ((fps.max(1) as u64) << 32) | 1)
-                .map_err(|e| format!("{e}"))?;
-            mft.SetInputType(0, &in_type, 0)
-                .map_err(|e| format!("SetInputType: {e}"))?;
-
-            let stream_info = mft
-                .GetOutputStreamInfo(0)
-                .map_err(|e| format!("GetOutputStreamInfo: {e}"))?;
-            let provides_samples =
-                (stream_info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
-            let output_buf_size = stream_info.cbSize.max((width * height) as u32);
-
-            Ok(Self {
-                mft,
-                is_hevc,
-                fps,
-                frame_idx: 0,
-                provides_samples,
-                output_buf_size,
-            })
+            // 优先硬件编码器（含异步硬件 MFT），全部配置失败再回退同步 MFT
+            let flag_groups = [
+                MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+                MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
+            ];
+            let mut last_err = "no matching MFT encoder".to_string();
+            for flags in flag_groups {
+                for mft in enum_mft_candidates(&out_info, flags) {
+                    match Self::configure(mft, subtype, width, height, is_hevc, bitrate_kbps, fps) {
+                        Ok(enc) => return Ok(enc),
+                        Err(err) => last_err = err,
+                    }
+                }
+            }
+            Err(last_err)
         }
+    }
+
+    unsafe fn configure(
+        mft: IMFTransform,
+        subtype: windows::core::GUID,
+        width: usize,
+        height: usize,
+        is_hevc: bool,
+        bitrate_kbps: u32,
+        fps: u16,
+    ) -> Result<Self, String> {
+        // 硬件 MFT 在 Windows 上大多是异步 MFT：不解锁会直接报 MF_E_TRANSFORM_ASYNC_LOCKED
+        let is_async = mft
+            .GetAttributes()
+            .and_then(|attrs| attrs.GetUINT32(&MF_TRANSFORM_ASYNC))
+            .unwrap_or(0)
+            != 0;
+        let event_gen = if is_async {
+            if let Ok(attrs) = mft.GetAttributes() {
+                attrs
+                    .SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1)
+                    .map_err(|e| format!("MF_TRANSFORM_ASYNC_UNLOCK: {e}"))?;
+            }
+            Some(
+                mft.cast::<IMFMediaEventGenerator>()
+                    .map_err(|e| format!("cast IMFMediaEventGenerator: {e}"))?,
+            )
+        } else {
+            None
+        };
+
+        // 启用低延迟模式：首帧立即吐 IDR，避免静止桌面卡在 MFT 内部缓冲队列
+        let codec_api = mft.cast::<ICodecAPI>().ok();
+        if let Some(api) = codec_api.as_ref() {
+            let v_true = VARIANT::from(true);
+            let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &v_true);
+            let _ = api.SetValue(&CODECAPI_AVEncCommonLowLatency, &v_true);
+            let gop = VARIANT::from((fps.max(1) as u32).saturating_mul(4));
+            let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
+        }
+
+        let out_type: IMFMediaType =
+            MFCreateMediaType().map_err(|e| format!("MFCreateMediaType out: {e}"))?;
+        out_type
+            .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+            .map_err(|e| format!("{e}"))?;
+        out_type
+            .SetGUID(&MF_MT_SUBTYPE, &subtype)
+            .map_err(|e| format!("{e}"))?;
+        out_type
+            .SetUINT32(&MF_MT_AVG_BITRATE, bitrate_kbps.saturating_mul(1000))
+            .map_err(|e| format!("{e}"))?;
+        out_type
+            .SetUINT32(&MF_MT_INTERLACE_MODE, 2)
+            .map_err(|e| format!("{e}"))?;
+        out_type
+            .SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | (height as u64))
+            .map_err(|e| format!("{e}"))?;
+        out_type
+            .SetUINT64(&MF_MT_FRAME_RATE, ((fps.max(1) as u64) << 32) | 1)
+            .map_err(|e| format!("{e}"))?;
+        mft.SetOutputType(0, &out_type, 0)
+            .map_err(|e| format!("SetOutputType: {e}"))?;
+
+        let in_type: IMFMediaType =
+            MFCreateMediaType().map_err(|e| format!("MFCreateMediaType in: {e}"))?;
+        in_type
+            .SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)
+            .map_err(|e| format!("{e}"))?;
+        in_type
+            .SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_NV12)
+            .map_err(|e| format!("{e}"))?;
+        in_type
+            .SetUINT32(&MF_MT_INTERLACE_MODE, 2)
+            .map_err(|e| format!("{e}"))?;
+        in_type
+            .SetUINT64(&MF_MT_FRAME_SIZE, ((width as u64) << 32) | (height as u64))
+            .map_err(|e| format!("{e}"))?;
+        in_type
+            .SetUINT64(&MF_MT_FRAME_RATE, ((fps.max(1) as u64) << 32) | 1)
+            .map_err(|e| format!("{e}"))?;
+        mft.SetInputType(0, &in_type, 0)
+            .map_err(|e| format!("SetInputType: {e}"))?;
+
+        let stream_info = mft
+            .GetOutputStreamInfo(0)
+            .map_err(|e| format!("GetOutputStreamInfo: {e}"))?;
+        let provides_samples =
+            (stream_info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32) != 0;
+        let output_buf_size = stream_info.cbSize.max((width * height) as u32);
+
+        let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0);
+        let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+
+        Ok(Self {
+            mft,
+            event_gen,
+            codec_api,
+            is_hevc,
+            fps,
+            frame_idx: 0,
+            provides_samples,
+            output_buf_size,
+        })
+    }
+
+    unsafe fn build_input_sample(&mut self, nv12: &Nv12Frame) -> Result<IMFSample, String> {
+        let total_len = (nv12.y.len() + nv12.uv.len()) as u32;
+        let buf: IMFMediaBuffer =
+            MFCreateMemoryBuffer(total_len).map_err(|e| format!("MFCreateMemoryBuffer: {e}"))?;
+        let mut ptr_out = std::ptr::null_mut();
+        buf.Lock(&mut ptr_out, None, None)
+            .map_err(|e| format!("Lock buf: {e}"))?;
+        let dst = std::slice::from_raw_parts_mut(ptr_out, total_len as usize);
+        dst[..nv12.y.len()].copy_from_slice(&nv12.y);
+        dst[nv12.y.len()..].copy_from_slice(&nv12.uv);
+        buf.Unlock().map_err(|e| format!("Unlock buf: {e}"))?;
+        buf.SetCurrentLength(total_len)
+            .map_err(|e| format!("SetCurrentLength: {e}"))?;
+
+        let sample: IMFSample = MFCreateSample().map_err(|e| format!("MFCreateSample: {e}"))?;
+        sample
+            .AddBuffer(&buf)
+            .map_err(|e| format!("AddBuffer: {e}"))?;
+        let dur_hns = 10_000_000i64 / self.fps.max(1) as i64;
+        sample
+            .SetSampleTime(self.frame_idx * dur_hns)
+            .map_err(|e| format!("SetSampleTime: {e}"))?;
+        sample
+            .SetSampleDuration(dur_hns)
+            .map_err(|e| format!("SetSampleDuration: {e}"))?;
+        self.frame_idx += 1;
+        Ok(sample)
+    }
+
+    unsafe fn drain_output(&self) -> Result<Option<EncodedUnit>, String> {
+        let mut out_sample = None;
+        if !self.provides_samples {
+            let s = MFCreateSample().map_err(|e| format!("out MFCreateSample: {e}"))?;
+            let ob = MFCreateMemoryBuffer(self.output_buf_size)
+                .map_err(|e| format!("out MFCreateMemoryBuffer: {e}"))?;
+            s.AddBuffer(&ob)
+                .map_err(|e| format!("out AddBuffer: {e}"))?;
+            out_sample = Some(s);
+        }
+        let mut buffers = [MFT_OUTPUT_DATA_BUFFER {
+            dwStreamID: 0,
+            pSample: std::mem::ManuallyDrop::new(out_sample),
+            dwStatus: 0,
+            pEvents: std::mem::ManuallyDrop::new(None),
+        }];
+        let mut status = 0u32;
+        let res = self.mft.ProcessOutput(0, &mut buffers, &mut status);
+        // 取出所有权而不是 clone：ManuallyDrop 的克隆会让 MFT 提供的 sample 每帧泄漏一次
+        let sample_out = std::mem::ManuallyDrop::take(&mut buffers[0].pSample);
+        let events = std::mem::ManuallyDrop::take(&mut buffers[0].pEvents);
+        drop(events);
+        match res {
+            Ok(()) => {}
+            Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
+            Err(e) => return Err(format!("ProcessOutput: {e}")),
+        }
+        let Some(s) = sample_out else {
+            return Ok(None);
+        };
+        let mb = s
+            .ConvertToContiguousBuffer()
+            .map_err(|e| format!("ConvertToContiguousBuffer: {e}"))?;
+        let mut out_ptr = std::ptr::null_mut();
+        let mut cur_len = 0u32;
+        mb.Lock(&mut out_ptr, None, Some(&mut cur_len))
+            .map_err(|e| format!("Lock out: {e}"))?;
+        let annex_b = std::slice::from_raw_parts(out_ptr, cur_len as usize).to_vec();
+        mb.Unlock().map_err(|e| format!("Unlock out: {e}"))?;
+        let keyframe = is_annex_b_keyframe(&annex_b, self.is_hevc);
+        Ok(Some(EncodedUnit { annex_b, keyframe }))
     }
 
     fn encode_nv12(
         &mut self,
         nv12: &Nv12Frame,
-        _force_keyframe: bool,
+        force_keyframe: bool,
     ) -> Result<Option<EncodedUnit>, String> {
         unsafe {
-            let total_len = (nv12.y.len() + nv12.uv.len()) as u32;
-            let buf: IMFMediaBuffer = MFCreateMemoryBuffer(total_len)
-                .map_err(|e| format!("MFCreateMemoryBuffer: {e}"))?;
-            let mut ptr_out = std::ptr::null_mut();
-            buf.Lock(&mut ptr_out, None, None)
-                .map_err(|e| format!("Lock buf: {e}"))?;
-            let dst = std::slice::from_raw_parts_mut(ptr_out, total_len as usize);
-            dst[..nv12.y.len()].copy_from_slice(&nv12.y);
-            dst[nv12.y.len()..].copy_from_slice(&nv12.uv);
-            buf.Unlock().map_err(|e| format!("Unlock buf: {e}"))?;
-            buf.SetCurrentLength(total_len)
-                .map_err(|e| format!("SetCurrentLength: {e}"))?;
-
-            let sample: IMFSample = MFCreateSample().map_err(|e| format!("MFCreateSample: {e}"))?;
-            sample
-                .AddBuffer(&buf)
-                .map_err(|e| format!("AddBuffer: {e}"))?;
-            let dur_hns = 10_000_000i64 / self.fps.max(1) as i64;
-            sample
-                .SetSampleTime(self.frame_idx * dur_hns)
-                .map_err(|e| format!("SetSampleTime: {e}"))?;
-            sample
-                .SetSampleDuration(dur_hns)
-                .map_err(|e| format!("SetSampleDuration: {e}"))?;
-            self.frame_idx += 1;
-
-            self.mft
-                .ProcessInput(0, &sample, 0)
-                .map_err(|e| format!("ProcessInput: {e}"))?;
-
-            let mut out_sample = None;
-            if !self.provides_samples {
-                let s = MFCreateSample().map_err(|e| format!("out MFCreateSample: {e}"))?;
-                let ob = MFCreateMemoryBuffer(self.output_buf_size)
-                    .map_err(|e| format!("out MFCreateMemoryBuffer: {e}"))?;
-                s.AddBuffer(&ob)
-                    .map_err(|e| format!("out AddBuffer: {e}"))?;
-                out_sample = Some(s);
+            if force_keyframe {
+                if let Some(api) = self.codec_api.as_ref() {
+                    let v = VARIANT::from(1u32);
+                    let _ = api.SetValue(&CODECAPI_AVEncVideoForceKeyFrame, &v);
+                }
             }
-            let mut buffers = [MFT_OUTPUT_DATA_BUFFER {
-                dwStreamID: 0,
-                pSample: std::mem::ManuallyDrop::new(out_sample),
-                dwStatus: 0,
-                pEvents: std::mem::ManuallyDrop::new(None),
-            }];
-            let mut status = 0u32;
-            let res = self.mft.ProcessOutput(0, &mut buffers, &mut status);
-            // 取出所有权而不是 clone：ManuallyDrop 的克隆会让 MFT 提供的 sample 每帧泄漏一次
-            let sample_out = std::mem::ManuallyDrop::take(&mut buffers[0].pSample);
-            let events = std::mem::ManuallyDrop::take(&mut buffers[0].pEvents);
-            drop(events);
-            match res {
-                Ok(()) => {}
-                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),
-                Err(e) => return Err(format!("ProcessOutput: {e}")),
-            }
-            let Some(s) = sample_out else {
+
+            // 异步硬件 MFT：通过 IMFMediaEventGenerator 事件循环驱动输入与输出
+            if let Some(gen) = self.event_gen.clone() {
+                let max_feeds = if force_keyframe || self.frame_idx == 0 {
+                    4
+                } else {
+                    1
+                };
+                let mut fed = 0usize;
+                for _ in 0..16 {
+                    let ev = gen
+                        .GetEvent(windows::Win32::Media::MediaFoundation::MEDIA_EVENT_GENERATOR_GET_EVENT_FLAGS(0))
+                        .map_err(|e| format!("GetEvent: {e}"))?;
+                    let ev_type = ev.GetType().map_err(|e| format!("GetType: {e}"))?;
+                    if ev_type == METransformNeedInput.0 as u32 {
+                        if fed >= max_feeds {
+                            return Ok(None);
+                        }
+                        let sample = self.build_input_sample(nv12)?;
+                        self.mft
+                            .ProcessInput(0, &sample, 0)
+                            .map_err(|e| format!("ProcessInput(async): {e}"))?;
+                        fed += 1;
+                    } else if ev_type == METransformHaveOutput.0 as u32 {
+                        if let Some(unit) = self.drain_output()? {
+                            return Ok(Some(unit));
+                        }
+                    }
+                }
                 return Ok(None);
+            }
+
+            // 同步 MFT：首帧或强关键帧时最多补喂 3 次，把静止桌面首帧顶出编码器队列
+            let attempts = if force_keyframe || self.frame_idx == 0 {
+                4
+            } else {
+                1
             };
-            let mb = s
-                .ConvertToContiguousBuffer()
-                .map_err(|e| format!("ConvertToContiguousBuffer: {e}"))?;
-            let mut out_ptr = std::ptr::null_mut();
-            let mut cur_len = 0u32;
-            mb.Lock(&mut out_ptr, None, Some(&mut cur_len))
-                .map_err(|e| format!("Lock out: {e}"))?;
-            let annex_b = std::slice::from_raw_parts(out_ptr, cur_len as usize).to_vec();
-            mb.Unlock().map_err(|e| format!("Unlock out: {e}"))?;
-            let keyframe = is_annex_b_keyframe(&annex_b, self.is_hevc);
-            Ok(Some(EncodedUnit { annex_b, keyframe }))
+            for _ in 0..attempts {
+                let sample = self.build_input_sample(nv12)?;
+                self.mft
+                    .ProcessInput(0, &sample, 0)
+                    .map_err(|e| format!("ProcessInput: {e}"))?;
+                if let Some(unit) = self.drain_output()? {
+                    return Ok(Some(unit));
+                }
+            }
+            Ok(None)
         }
     }
 }
 
-unsafe fn activate_mft(
+unsafe fn enum_mft_candidates(
     out_info: &MFT_REGISTER_TYPE_INFO,
-    flags: windows::Win32::Media::MediaFoundation::MFT_ENUM_FLAG,
-) -> Result<IMFTransform, String> {
-    let mut activates = std::ptr::null_mut();
+    flags: MFT_ENUM_FLAG,
+) -> Vec<IMFTransform> {
+    let mut activates: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count = 0u32;
-    MFTEnumEx(
+    if MFTEnumEx(
         MFT_CATEGORY_VIDEO_ENCODER,
         flags,
         None,
@@ -378,24 +585,21 @@ unsafe fn activate_mft(
         &mut activates,
         &mut count,
     )
-    .map_err(|e| format!("MFTEnumEx: {e}"))?;
-    if count == 0 || activates.is_null() {
-        return Err("no matching MFT encoder".to_string());
+    .is_err()
+        || count == 0
+        || activates.is_null()
+    {
+        return Vec::new();
     }
     let slice = std::slice::from_raw_parts(activates, count as usize);
-    let mut found: Option<IMFTransform> = None;
-    for act in slice {
-        if found.is_none() {
-            if let Some(a) = act {
-                if let Ok(t) = a.ActivateObject::<IMFTransform>() {
-                    found = Some(t);
-                }
-            }
+    let mut out = Vec::with_capacity(slice.len());
+    for a in slice.iter().flatten() {
+        if let Ok(t) = a.ActivateObject::<IMFTransform>() {
+            out.push(t);
         }
     }
-    // 保留激活表清理
-    windows::Win32::System::Com::CoTaskMemFree(Some(activates as *const _));
-    found.ok_or_else(|| "failed to activate MFT encoder".to_string())
+    CoTaskMemFree(Some(activates as *const _));
+    out
 }
 
 fn is_annex_b_keyframe(data: &[u8], is_hevc: bool) -> bool {
@@ -472,13 +676,13 @@ impl WindowsBackend {
         }
         self.encoder = None;
         let created = match cfg.codec {
-            NativeCodec::Hevc => ActiveWinEncoder::Single(MfEncoder::new(
-                dims.0,
-                dims.1,
-                true,
-                cfg.bitrate_kbps,
-                cfg.fps,
-            )?),
+            NativeCodec::Hevc => {
+                // 部分 Windows 主机未安装 HEVC 编码扩展，自动回退到 H.264，避免 native 握手超时降级 WebRTC
+                let enc = MfEncoder::new(dims.0, dims.1, true, cfg.bitrate_kbps, cfg.fps).or_else(
+                    |_| MfEncoder::new(dims.0, dims.1, false, cfg.bitrate_kbps, cfg.fps),
+                )?;
+                ActiveWinEncoder::Single(enc)
+            }
             NativeCodec::H264 => ActiveWinEncoder::Single(MfEncoder::new(
                 dims.0,
                 dims.1,
@@ -586,5 +790,76 @@ impl PlatformBackend for WindowsBackend {
         self.encoder = None;
         self.encoder_codec = None;
         self.encoder_dims = (0, 0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_bgra(w: usize, h: usize) -> CapturedBgra {
+        let mut bgra = vec![0u8; w * h * 4];
+        for y in 0..h {
+            for x in 0..w {
+                let off = (y * w + x) * 4;
+                bgra[off] = ((x * 3) & 0xff) as u8;
+                bgra[off + 1] = ((y * 5) & 0xff) as u8;
+                bgra[off + 2] = (((x + y) * 7) & 0xff) as u8;
+                bgra[off + 3] = 255;
+            }
+        }
+        CapturedBgra {
+            width: w,
+            height: h,
+            bgra,
+        }
+    }
+
+    #[test]
+    fn mediafoundation_encodes_real_h264_and_hevc_fallback() {
+        let frame = synthetic_bgra(320, 180);
+        let mut backend = WindowsBackend::new();
+
+        for codec in [
+            NativeCodec::H264,
+            NativeCodec::Hevc,
+            NativeCodec::H264Yuv444,
+        ] {
+            let cfg = StreamConfig {
+                display_id: 0,
+                width: 320,
+                height: 180,
+                fps: 30,
+                bitrate_kbps: 4000,
+                codec,
+                hybrid_tiles: false,
+            };
+            let (wire, bytes, keyframe) = backend
+                .encode_frame(&frame, &cfg, true)
+                .expect("MediaFoundation encode failed")
+                .expect("expected encoded output on first forced keyframe");
+            assert!(keyframe, "first frame must be keyframe for {codec:?}");
+            match codec {
+                NativeCodec::H264Yuv444 => {
+                    assert_eq!(wire, WireCodec::H264Yuv444Dual);
+                    let main_len = u32::from_le_bytes(bytes[0..4].try_into().unwrap()) as usize;
+                    assert!(main_len > 16 && 4 + main_len < bytes.len());
+                    assert_eq!(&bytes[4..8], &[0, 0, 0, 1]);
+                }
+                NativeCodec::Hevc => {
+                    assert!(
+                        wire == WireCodec::HevcAnnexB || wire == WireCodec::H264AnnexB,
+                        "HEVC must encode HEVC or auto-fallback to H.264"
+                    );
+                    assert!(bytes.len() > 16);
+                    assert_eq!(&bytes[0..4], &[0, 0, 0, 1]);
+                }
+                NativeCodec::H264 => {
+                    assert_eq!(wire, WireCodec::H264AnnexB);
+                    assert!(bytes.len() > 16);
+                    assert_eq!(&bytes[0..4], &[0, 0, 0, 1]);
+                }
+            }
+        }
     }
 }
