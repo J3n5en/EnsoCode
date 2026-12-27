@@ -4893,8 +4893,9 @@ export function ScreenLiveView({
             <div
               data-enso="screen-more-menu"
               onPointerDown={(ev) => ev.stopPropagation()}
-              style={captionTop}
-              className="no-drag absolute top-2 right-2 z-20 w-[248px] rounded-xl border border-white/15 bg-neutral-950/95 p-1 text-white shadow-2xl backdrop-blur select-none"
+              onWheel={(ev) => ev.stopPropagation()}
+              style={captionPanel}
+              className="no-drag absolute top-2 right-2 z-20 max-h-[calc(100%-1rem)] w-[248px] touch-pan-y overflow-y-auto overscroll-contain rounded-xl border border-white/15 bg-neutral-950/95 p-1 text-white shadow-2xl backdrop-blur select-none"
             >
               <ScreenMenuRow
                 name="screen-scale-toggle"
@@ -4935,8 +4936,11 @@ export function ScreenLiveView({
           {/* Scale / zoom / adaptive viewport / portrait focus menu */}
           {!minimized && openPanel === 'scale' && (
             <ScreenScaleMenu
-              style={captionTop}
-              className={cn('no-drag absolute top-2 right-2 z-20', compact && COMPACT_PANEL)}
+              style={captionPanel}
+              className={cn(
+                'no-drag absolute top-2 right-2 z-20 max-h-[calc(100%-1rem)] touch-pan-y overflow-y-auto overscroll-contain',
+                compact && COMPACT_PANEL
+              )}
               scaleMode={transform.scaleMode}
               zoom={transform.zoom}
               autoViewport={autoViewport}
@@ -4972,9 +4976,10 @@ export function ScreenLiveView({
             <div
               data-enso="screen-quality-picker"
               onPointerDown={(ev) => ev.stopPropagation()}
-              style={captionTop}
+              onWheel={(ev) => ev.stopPropagation()}
+              style={captionPanel}
               className={cn(
-                'no-drag absolute top-2 right-2 z-20 w-72 rounded-xl border border-white/15 bg-neutral-950/95 p-3 shadow-2xl backdrop-blur',
+                'no-drag absolute top-2 right-2 z-20 max-h-[calc(100%-1rem)] w-72 touch-pan-y overflow-y-auto overscroll-contain rounded-xl border border-white/15 bg-neutral-950/95 p-3 shadow-2xl backdrop-blur',
                 compact && COMPACT_PANEL
               )}
             >
