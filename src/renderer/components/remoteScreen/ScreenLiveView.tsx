@@ -498,6 +498,9 @@ export function ScreenLiveView({
   const [keyboardMode, setKeyboardMode] = useState<ScreenKeyboardMode>(() =>
     readScreenPref('keyboard') === 'computer' ? 'computer' : 'ime'
   );
+  const [liveInputPosition, setLiveInputPosition] = useState<'top' | 'bottom'>(() =>
+    readScreenPref('live-input-position') === 'top' ? 'top' : 'bottom'
+  );
   const [openPanel, setOpenPanel] = useState<ScreenPanel | null>(null);
   const [qualityOpts, setQualityOpts] = useState<RemoteScreenQualityOptions>(loadStoredQuality);
   const qualityOptsRef = useRef<RemoteScreenQualityOptions>(qualityOpts);
@@ -713,13 +716,16 @@ export function ScreenLiveView({
   const fullScreenShape =
     safeArea.size && (safeArea.size.width > safeArea.size.height ? 'landscape' : 'portrait');
   const bottomEdge = Math.max(safeInsets.bottom, softKeyboardInset);
+  const imeAtTop =
+    !compact && keyboardOpen && keyboardMode === 'ime' && liveInputPosition === 'top';
+  const topBarHidden = toolbarsCollapsed && !imeAtTop;
   // 键盘条是软键盘的输入框所在，收起时留着，否则键盘会跟着关掉
-  const bottomBarHidden = toolbarsCollapsed && !keyboardOpen;
+  const bottomBarHidden = toolbarsCollapsed && (!keyboardOpen || imeAtTop);
   const stageInsets: ScreenInsets = minimized
     ? NO_INSETS
     : {
         ...safeInsets,
-        top: toolbarsCollapsed ? safeInsets.top : barHeights.top,
+        top: topBarHidden ? safeInsets.top : barHeights.top,
         bottom: bottomBarHidden ? bottomEdge : barHeights.bottom,
       };
   // 浮层往下让，不往左让：窄窗口左边没有余地。工具栏展开时通常已经在系统按钮下面
@@ -788,6 +794,14 @@ export function ScreenLiveView({
     }
     setKeyboardMode(next);
     writeScreenPref('keyboard', next);
+  }, []);
+
+  const toggleLiveInputPosition = useCallback(() => {
+    setLiveInputPosition((prev) => {
+      const next = prev === 'top' ? 'bottom' : 'top';
+      writeScreenPref('live-input-position', next);
+      return next;
+    });
   }, []);
 
   const closePanels = useCallback(() => setOpenPanel(null), []);
@@ -4434,7 +4448,7 @@ export function ScreenLiveView({
         <div
           ref={topBarRef}
           data-enso="screen-top-bar"
-          inert={toolbarsCollapsed}
+          inert={topBarHidden}
           style={{
             paddingTop: safeInsets.top,
             // 独立窗口在 macOS 上保留原生红绿灯：按 trafficLightPosition 同源的 inset 让位
@@ -4448,7 +4462,7 @@ export function ScreenLiveView({
             'absolute inset-x-0 top-0 z-10 bg-black',
             toolbarMotion,
             toolbarsMoving && 'pointer-events-none',
-            toolbarsCollapsed && 'invisible -translate-y-full opacity-0'
+            topBarHidden && 'invisible -translate-y-full opacity-0'
           )}
         >
           {compact ? (
@@ -4482,7 +4496,8 @@ export function ScreenLiveView({
               className={cn(
                 'flex flex-wrap items-center justify-between gap-2 border-b border-white/10 bg-neutral-950/95 px-2.5 py-2 sm:flex-nowrap',
                 // 顶栏就是标题栏：整行可拖，行内按钮由 globals.css 的 .drag-region 规则统一豁免
-                inWindow && 'drag-region'
+                inWindow && 'drag-region',
+                toolbarsCollapsed && imeAtTop && 'hidden'
               )}
             >
               <div className="flex min-w-0 items-center gap-1.5">
@@ -4710,6 +4725,25 @@ export function ScreenLiveView({
                 </button>
               </div>
             </div>
+          )}
+          {imeAtTop && (
+            <>
+              <ScreenKeyboardTabs
+                mode={keyboardMode}
+                onModeChange={handleKeyboardMode}
+                onClose={() => setKeyboardOpen(false)}
+                position="top"
+                onTogglePosition={toggleLiveInputPosition}
+              />
+              <ScreenLiveKeyboard
+                platform={hostPlatform}
+                sticky={sticky}
+                onSendInput={sendInput}
+                onSendSpecialKey={sendSpecialKey}
+                position="top"
+                lockMode={hostLockState === 'locked-preview' && lockInputEnabled}
+              />
+            </>
           )}
         </div>
       )}
@@ -5725,13 +5759,13 @@ export function ScreenLiveView({
           {/* 横屏时和键盘切换排成一行，少占一行高度 */}
           <div
             data-enso={compact && keyboardOpen ? 'screen-accessory-bar' : undefined}
-            className={cn(!compact && wideKeyboard && 'flex flex-row-reverse')}
+            className={cn(!compact && wideKeyboard && !imeAtTop && 'flex flex-row-reverse')}
           >
             {(phase === 'live' || (compact && keyboardOpen)) && (
               <div
                 className={cn(
                   'min-w-0 flex-1',
-                  !compact && toolbarsCollapsed && keyboardOpen && 'hidden'
+                  !compact && toolbarsCollapsed && keyboardOpen && !imeAtTop && 'hidden'
                 )}
               >
                 <ScreenQuickRow
@@ -5769,24 +5803,27 @@ export function ScreenLiveView({
                 />
               </div>
             )}
-            {keyboardOpen && !compact && (
+            {keyboardOpen && !compact && !imeAtTop && (
               <ScreenKeyboardTabs
                 mode={keyboardMode}
                 onModeChange={handleKeyboardMode}
                 onClose={() => setKeyboardOpen(false)}
+                position="bottom"
+                onTogglePosition={toggleLiveInputPosition}
                 className={cn(toolbarsCollapsed && 'flex-1')}
               />
             )}
           </div>
 
           {/* Real-time live keyboard accessory bar (mobile soft keyboard sentinel + modifier strip) */}
-          {keyboardOpen && keyboardMode === 'ime' && (
+          {keyboardOpen && keyboardMode === 'ime' && !imeAtTop && (
             <ScreenLiveKeyboard
               platform={hostPlatform}
               sticky={sticky}
               onSendInput={sendInput}
               onSendSpecialKey={sendSpecialKey}
               compact={compact}
+              position="bottom"
               lockMode={hostLockState === 'locked-preview' && lockInputEnabled}
             />
           )}

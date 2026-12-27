@@ -274,13 +274,11 @@ export function useSoftKeyboardInset(enabled: boolean): number {
   return inset;
 }
 
-const ACCESSORY_KEYS: ReadonlyArray<{ key: string; icon: LucideIcon }> = [
+const ARROW_KEYS: ReadonlyArray<{ key: string; icon: LucideIcon }> = [
   { key: 'ArrowLeft', icon: ArrowLeft },
   { key: 'ArrowUp', icon: ArrowUp },
   { key: 'ArrowDown', icon: ArrowDown },
   { key: 'ArrowRight', icon: ArrowRight },
-  { key: 'Backspace', icon: Delete },
-  { key: 'Enter', icon: CornerDownLeft },
 ];
 
 export interface ScreenAccessoryKeysProps {
@@ -292,7 +290,7 @@ export interface ScreenAccessoryKeysProps {
   arrowsOnly?: boolean;
 }
 
-/** 手机输入法上没有的键：Esc、Tab、修饰键、方向键 */
+/** 手机/平板输入法上没有的键：Esc、Tab、修饰键、方向键；删除与回车留出防误触间距 */
 export function ScreenAccessoryKeys({
   platform,
   sticky,
@@ -302,8 +300,13 @@ export function ScreenAccessoryKeys({
 }: ScreenAccessoryKeysProps) {
   const keyClass = cn(
     'flex shrink-0 touch-manipulation items-center justify-center rounded bg-white/10 text-white/85 hover:bg-white/20',
-    compact ? 'h-[40px] min-w-[40px] rounded-lg' : 'h-7 min-w-7'
+    compact
+      ? 'h-[40px] min-w-[40px] rounded-lg'
+      : 'h-8 min-w-8 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:min-w-10 [@media(pointer:coarse)]:rounded-lg'
   );
+  const iconClass = compact
+    ? 'h-4 w-4'
+    : 'h-3.5 w-3.5 [@media(pointer:coarse)]:h-4 [@media(pointer:coarse)]:w-4';
   const textKeys = [
     { key: 'Escape', label: 'Esc' },
     { key: 'Tab', label: 'Tab' },
@@ -319,7 +322,7 @@ export function ScreenAccessoryKeys({
               data-enso={`screen-accessory-${key}`}
               onMouseDown={(ev) => ev.preventDefault()}
               onClick={() => onSendSpecialKey(key)}
-              className={cn(keyClass, 'px-2 text-xs font-medium text-white/90')}
+              className={cn(keyClass, 'px-2.5 text-xs font-medium text-white/90')}
             >
               {label}
             </button>
@@ -332,13 +335,18 @@ export function ScreenAccessoryKeys({
               symbol={cap.symbol}
               face="symbol"
               sticky={sticky}
-              className={cn('shrink-0', compact ? 'h-[40px] w-[40px]' : 'h-7 w-10')}
+              className={cn(
+                'shrink-0',
+                compact
+                  ? 'h-[40px] w-[40px]'
+                  : 'h-8 w-10 [@media(pointer:coarse)]:h-10 [@media(pointer:coarse)]:w-11'
+              )}
             />
           ))}
           <div className="mx-0.5 h-4 w-px shrink-0 bg-white/15" aria-hidden="true" />
         </>
       )}
-      {ACCESSORY_KEYS.slice(0, arrowsOnly ? 4 : undefined).map(({ key, icon: Icon }) => (
+      {ARROW_KEYS.map(({ key, icon: Icon }) => (
         <button
           key={key}
           type="button"
@@ -348,9 +356,53 @@ export function ScreenAccessoryKeys({
           className={keyClass}
           aria-label={key}
         >
-          <Icon className={compact ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
+          <Icon className={iconClass} />
         </button>
       ))}
+      {!arrowsOnly && (
+        <>
+          <div className="mx-1 h-4 w-px shrink-0 bg-white/15" aria-hidden="true" />
+          <button
+            type="button"
+            data-enso="screen-accessory-Backspace"
+            onMouseDown={(ev) => ev.preventDefault()}
+            onClick={() => onSendSpecialKey('Backspace')}
+            className={cn(
+              keyClass,
+              compact
+                ? 'min-w-[46px] px-2.5'
+                : 'min-w-10 px-2.5 [@media(pointer:coarse)]:min-w-[46px]'
+            )}
+            aria-label="Backspace"
+          >
+            <Delete className={iconClass} />
+          </button>
+          <div
+            data-enso="screen-accessory-enter-divider"
+            className={cn(
+              'h-4 w-px shrink-0 bg-white/15',
+              compact ? 'mx-2' : 'mx-2.5 [@media(pointer:coarse)]:mx-3'
+            )}
+            aria-hidden="true"
+          />
+          <button
+            type="button"
+            data-enso="screen-accessory-Enter"
+            onMouseDown={(ev) => ev.preventDefault()}
+            onClick={() => onSendSpecialKey('Enter')}
+            className={cn(
+              keyClass,
+              'border border-sky-400/25 bg-sky-500/20 text-sky-200 hover:bg-sky-500/30',
+              compact
+                ? 'min-w-[50px] px-3'
+                : 'min-w-[44px] px-3 [@media(pointer:coarse)]:min-w-[52px]'
+            )}
+            aria-label="Enter"
+          >
+            <CornerDownLeft className={iconClass} />
+          </button>
+        </>
+      )}
     </>
   );
 }
@@ -362,6 +414,8 @@ export interface ScreenLiveKeyboardProps {
   onSendSpecialKey: (key: string) => void;
   /** 只留输入框：按键在辅助条里，提示浮在它上方，准备好了就不显示 */
   compact?: boolean;
+  /** 宽屏/平板实时输入栏停靠在顶部还是底部 */
+  position?: 'top' | 'bottom';
   /** 锁屏密码：逐键发送，不回显、不保留任何输入内容 */
   lockMode?: boolean;
 }
@@ -372,6 +426,7 @@ export function ScreenLiveKeyboard({
   onSendInput,
   onSendSpecialKey,
   compact,
+  position = 'bottom',
   lockMode = false,
 }: ScreenLiveKeyboardProps) {
   const { active: modifiers, consume: onClearModifiers } = sticky;
@@ -502,11 +557,15 @@ export function ScreenLiveKeyboard({
   return (
     <div
       data-enso="screen-keyboard-bar"
+      data-position={compact ? undefined : position}
       onPointerDown={(ev) => ev.stopPropagation()}
       className={cn(
         compact
           ? 'absolute bottom-full left-1/2 mb-2 w-max max-w-[60%] -translate-x-1/2'
-          : 'border-t border-white/10 bg-neutral-950/95 px-2 py-1.5',
+          : cn(
+              'bg-neutral-950/95 px-2 py-1.5',
+              position === 'top' ? 'border-b border-white/10' : 'border-t border-white/10'
+            ),
         !showHint && 'pointer-events-none opacity-0'
       )}
     >

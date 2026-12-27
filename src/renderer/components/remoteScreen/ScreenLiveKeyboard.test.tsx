@@ -339,4 +339,24 @@ describe('ScreenLiveKeyboard', () => {
     act(() => insert(input, 'P'));
     expect(sent).toEqual([{ kind: 'text', text: 'P' }]);
   });
+
+  it('separates Backspace and Enter with a divider to reduce accidental taps', () => {
+    const { sent } = renderLive();
+    const back = container.querySelector('[data-enso="screen-accessory-Backspace"]') as HTMLElement;
+    const divider = container.querySelector(
+      '[data-enso="screen-accessory-enter-divider"]'
+    ) as HTMLElement;
+    const enter = container.querySelector('[data-enso="screen-accessory-Enter"]') as HTMLElement;
+    expect(back).not.toBeNull();
+    expect(divider).not.toBeNull();
+    expect(enter).not.toBeNull();
+    expect(back.nextElementSibling).toBe(divider);
+    expect(divider.nextElementSibling).toBe(enter);
+    act(() => back.click());
+    act(() => enter.click());
+    expect(sent).toEqual([
+      { kind: 'key', key: 'Backspace' },
+      { kind: 'key', key: 'Enter' },
+    ]);
+  });
 });
