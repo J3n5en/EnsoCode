@@ -23,6 +23,8 @@ const MOTION_MAX_FPS = 10;
 const RELAY_MAX_FRAME_BYTES = 2_000_000;
 /** 没报首帧的观看端（旧页面）到点也停 JPEG；要长过手机端 8 秒的连接超时 */
 const VIDEO_CONFIRM_MS = 10_000;
+/** 硬编 AV1 探测卡住时不能把整条视频链堵住：到点当成没有硬编 */
+const AV1_PROBE_TIMEOUT_MS = 1_000;
 
 export interface CaptureFramePayload {
   sessionId: string;
@@ -353,27 +355,36 @@ function captureHtml(): string {
       av1Probe = Promise.resolve(false);
       return av1Probe;
     }
-    av1Probe = Promise.resolve()
-      .then(() =>
-        mc.encodingInfo({
-          type: 'webrtc',
-          video: {
-            contentType: 'video/AV1',
-            width: 3840,
-            height: 2160,
-            bitrate: 25_000_000,
-            framerate: 30,
-          },
-        })
-      )
-      .then((info) => {
-        av1Hardware = Boolean(info && info.supported && info.powerEfficient && info.smooth !== false);
-        return av1Hardware;
-      })
-      .catch(() => {
-        av1Hardware = false;
-        return false;
-      });
+    // 探测是异步的，报价要等它；但它不响应时不能一直等，到点就当没有硬编，
+    // 迟到的结果也不再改判，免得同一场里 AV1 又被拉回最前
+    av1Probe = new Promise((resolve) => {
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        av1Hardware = value;
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish(false), ${AV1_PROBE_TIMEOUT_MS});
+      Promise.resolve()
+        .then(() =>
+          mc.encodingInfo({
+            type: 'webrtc',
+            video: {
+              contentType: 'video/AV1',
+              width: 3840,
+              height: 2160,
+              bitrate: 25_000_000,
+              framerate: 30,
+            },
+          })
+        )
+        .then((info) =>
+          finish(Boolean(info && info.supported && info.powerEfficient && info.smooth !== false))
+        )
+        .catch(() => finish(false))
+        .then(() => clearTimeout(timer));
+    });
     return av1Probe;
   }
 

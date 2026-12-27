@@ -55,6 +55,8 @@ interface MediaCapabilitiesLike {
 }
 
 let av1DecodeProbe: Promise<boolean> | null = null;
+/** 硬解 AV1 探测卡住时不能把应答挂住：到点当成没有硬解 */
+const AV1_PROBE_TIMEOUT_MS = 1_000;
 
 /** 仅当观看端明确支持高能效（硬件）AV1 解码时才接受优先 AV1，避免 4K 软解卡顿发热 */
 export function probeAv1HardwareDecode(
@@ -72,21 +74,34 @@ export function probeAv1HardwareDecode(
     if (!custom) av1DecodeProbe = result;
     return result;
   }
-  const probe = Promise.resolve()
-    .then(() =>
-      mc.decodingInfo({
-        type: 'webrtc',
-        video: {
-          contentType: 'video/AV1',
-          width: 3840,
-          height: 2160,
-          bitrate: 25_000_000,
-          framerate: 30,
-        },
-      })
-    )
-    .then((info) => Boolean(info?.supported && info.powerEfficient && info.smooth !== false))
-    .catch(() => false);
+  // 应答要等探测结果，但探测不响应时不能一直等：到点当成没有硬解
+  const probe = new Promise<boolean>((resolve) => {
+    let settled = false;
+    const finish = (value: boolean) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const timer = setTimeout(() => finish(false), AV1_PROBE_TIMEOUT_MS);
+    Promise.resolve()
+      .then(() =>
+        mc.decodingInfo({
+          type: 'webrtc',
+          video: {
+            contentType: 'video/AV1',
+            width: 3840,
+            height: 2160,
+            bitrate: 25_000_000,
+            framerate: 30,
+          },
+        })
+      )
+      .then((info) =>
+        finish(Boolean(info?.supported && info.powerEfficient && info.smooth !== false))
+      )
+      .catch(() => finish(false))
+      .then(() => clearTimeout(timer));
+  });
   if (!custom) av1DecodeProbe = probe;
   return probe;
 }
