@@ -3693,7 +3693,7 @@ export function ScreenLiveView({
         'flex flex-col',
         compact
           ? 'min-h-0 [&_button]:min-h-[40px] [&_button]:min-w-[40px]'
-          : 'absolute top-2 left-2 z-20 max-h-[75%] w-[min(22rem,calc(100%-1rem))] sm:w-[min(32rem,calc(100%-1rem))]'
+          : 'no-drag absolute top-2 left-2 z-20 max-h-[75%] w-[min(22rem,calc(100%-1rem))] sm:w-[min(32rem,calc(100%-1rem))]'
       )}
     >
       <ScreenAppLibrary
@@ -3735,7 +3735,7 @@ export function ScreenLiveView({
   );
   const networkDetails = (
     <ScreenNetworkDetails
-      className={compact ? 'min-h-0 w-full sm:w-full' : 'absolute top-2 left-2 z-20'}
+      className={compact ? 'min-h-0 w-full sm:w-full' : 'no-drag absolute top-2 left-2 z-20'}
       read={readNetwork}
       targetFps={relayed ? Math.min(qualityOpts.fps, relayed.fps) : qualityOpts.fps}
       connectedAt={phase === 'live' ? connectedAt : null}
@@ -3759,8 +3759,14 @@ export function ScreenLiveView({
               'fixed w-48 overflow-hidden rounded-xl border border-white/15 bg-black shadow-2xl',
               !pipBox && 'right-3 bottom-20'
             )
-          : // 标题栏的拖拽区不看遮挡，不豁免的话点顶栏按钮会变成拖窗口
-            'no-drag fixed inset-0 overflow-hidden bg-black text-white select-none'
+          : cn(
+              'fixed inset-0 overflow-hidden bg-black text-white select-none',
+              // 内嵌时整层盖在主窗口上：不写 no-drag 的话，落在主窗口标题栏那条矩形里的
+              // 拖动会拖主窗口。独立窗口反过来不能写：Electron 44+ 的 app-region 按矩形相减，
+              // 一个铺满窗口的 no-drag 会把顶栏的 drag 区域整个抹掉（顶栏就拖不动了）。
+              // 独立窗口里叠在顶栏上的浮层自己挂 no-drag（见下面的面板）。
+              !inWindow && 'no-drag'
+            )
       )}
       style={{ zIndex: Z_INDEX.MODAL_CONTENT, ...pipBox }}
     >
@@ -4217,7 +4223,7 @@ export function ScreenLiveView({
               onClick={handleResetZoom}
               aria-label={t('Reset zoom')}
               title={t('Reset zoom')}
-              className="absolute top-2 left-2 z-10 rounded-full border border-white/15 bg-neutral-950/85 px-2.5 py-1 font-mono text-[11px] font-medium text-white shadow backdrop-blur hover:bg-neutral-900"
+              className="no-drag absolute top-2 left-2 z-10 rounded-full border border-white/15 bg-neutral-950/85 px-2.5 py-1 font-mono text-[11px] font-medium text-white shadow backdrop-blur hover:bg-neutral-900"
             >
               {transform.zoom.toFixed(1)}×
             </button>
@@ -4251,7 +4257,7 @@ export function ScreenLiveView({
               data-enso="screen-freeze-banner"
               onPointerDown={(ev) => ev.stopPropagation()}
               style={captionTop}
-              className="absolute top-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/35 bg-neutral-950/90 px-3 py-1 text-xs text-amber-200 shadow-lg backdrop-blur"
+              className="no-drag absolute top-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/35 bg-neutral-950/90 px-3 py-1 text-xs text-amber-200 shadow-lg backdrop-blur"
             >
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
               <span className="whitespace-nowrap">{t('Recovering stream…')}</span>
@@ -4456,7 +4462,7 @@ export function ScreenLiveView({
             <div
               data-enso="screen-source-sheet"
               onPointerDown={(ev) => ev.stopPropagation()}
-              className="absolute top-2 left-2 z-20 flex max-h-[calc(100%-1rem)] w-[min(22rem,calc(100%-1rem))] flex-col gap-1.5"
+              className="no-drag absolute top-2 left-2 z-20 flex max-h-[calc(100%-1rem)] w-[min(22rem,calc(100%-1rem))] flex-col gap-1.5"
             >
               <div className="flex shrink-0 rounded-xl border border-white/15 bg-neutral-950/95 p-1 shadow-2xl">
                 <button
@@ -4499,7 +4505,7 @@ export function ScreenLiveView({
               data-enso="screen-more-menu"
               onPointerDown={(ev) => ev.stopPropagation()}
               style={captionTop}
-              className="absolute top-2 right-2 z-20 w-[248px] rounded-xl border border-white/15 bg-neutral-950/95 p-1 text-white shadow-2xl backdrop-blur select-none"
+              className="no-drag absolute top-2 right-2 z-20 w-[248px] rounded-xl border border-white/15 bg-neutral-950/95 p-1 text-white shadow-2xl backdrop-blur select-none"
             >
               <ScreenMenuRow
                 name="screen-scale-toggle"
@@ -4541,7 +4547,7 @@ export function ScreenLiveView({
           {!minimized && openPanel === 'scale' && (
             <ScreenScaleMenu
               style={captionTop}
-              className={cn('absolute top-2 right-2 z-20', compact && COMPACT_PANEL)}
+              className={cn('no-drag absolute top-2 right-2 z-20', compact && COMPACT_PANEL)}
               scaleMode={transform.scaleMode}
               zoom={transform.zoom}
               autoViewport={autoViewport}
@@ -4562,7 +4568,7 @@ export function ScreenLiveView({
           {!minimized && openPanel === 'touch' && (
             <ScreenTouchGuide
               style={captionPanel}
-              className={cn('absolute top-2 right-2 z-20', compact && COMPACT_PANEL)}
+              className={cn('no-drag absolute top-2 right-2 z-20', compact && COMPACT_PANEL)}
               toolbarsHidden={toolbarsCollapsed}
               mode={pointerMode}
               onModeChange={choosePointerMode}
@@ -4579,7 +4585,7 @@ export function ScreenLiveView({
               onPointerDown={(ev) => ev.stopPropagation()}
               style={captionTop}
               className={cn(
-                'absolute top-2 right-2 z-20 w-72 rounded-xl border border-white/15 bg-neutral-950/95 p-3 shadow-2xl backdrop-blur',
+                'no-drag absolute top-2 right-2 z-20 w-72 rounded-xl border border-white/15 bg-neutral-950/95 p-3 shadow-2xl backdrop-blur',
                 compact && COMPACT_PANEL
               )}
             >
