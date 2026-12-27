@@ -1259,7 +1259,7 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
       callback(allow(contents, permission))
     );
     capSession.setPermissionCheckHandler(allow);
-    capSession.setDisplayMediaRequestHandler((request, callback) => {
+    capSession.setDisplayMediaRequestHandler?.((request, callback) => {
       if (!win || win.isDestroyed() || request.frame !== win.webContents.mainFrame) {
         callback({});
         return;

@@ -75,10 +75,14 @@ vi.mock('electron', () => ({
   screen: {
     getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }),
   },
+  desktopCapturer: {
+    getSources: async () => [],
+  },
   session: {
     fromPartition: () => ({
       setPermissionRequestHandler: () => {},
       setPermissionCheckHandler: () => {},
+      setDisplayMediaRequestHandler: () => {},
     }),
   },
 }));
