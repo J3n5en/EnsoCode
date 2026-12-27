@@ -2157,7 +2157,7 @@ export const zhTranslations: Record<string, string> = {
   'Using your key': '正在使用你的 key',
   'Keyless hosted search in use': '正在使用免 key 托管搜索',
   'With a key, requests use it (quota and rate limits are yours); when empty or a call fails, it still falls back to keyless hosted search. The key is stored with your settings like provider keys and is never written to logs.':
-    '填了就用你的 key（额度与限速算你的）；留空或调用失败时仍回落免 key 托管。key 与供应商 key 相同方式保存在本机设置里，绝不写入日志。',
+    '填了就用你的 key（额度与限速算你的）；留空或调用失败时仍回落免 key 托管。key 与其他服务商 key 同样保存在本机设置里，绝不写入日志。',
   'Isolated sandbox': '隔离沙箱',
   Memory: '记忆',
   'Durable knowledge the agent can search and write across sessions. Stored locally in a SQLite database.':
