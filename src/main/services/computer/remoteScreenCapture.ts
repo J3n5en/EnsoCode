@@ -1042,9 +1042,10 @@ function captureHtml(): string {
             audio: true,
             video: true,
           });
-          // 立刻停掉 getDisplayMedia 附带的占位视频轨，仅保留系统音频轨
+          // 禁用占位视频轨但不提前 stop()，防止部分 Windows 捕获驱动连带关闭同会话 loopback 音频；
+          // 统一在 closePeer 时由 audioStream.getTracks() 全部 stop() 释放。
           for (const vt of (capturedAudio.getVideoTracks ? capturedAudio.getVideoTracks() : [])) {
-            try { vt.stop(); } catch {}
+            try { vt.enabled = false; } catch {}
           }
           if (pc === peer && sessionId === id) {
             const audioTrack = capturedAudio.getAudioTracks ? capturedAudio.getAudioTracks()[0] : null;
@@ -1380,10 +1381,10 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
     return created;
   };
 
-  const exec = async <T>(script: string): Promise<T | undefined> => {
+  const exec = async <T>(script: string, userGesture = false): Promise<T | undefined> => {
     if (!win || win.isDestroyed()) return undefined;
     try {
-      return (await win.webContents.executeJavaScript(script, false)) as T;
+      return (await win.webContents.executeJavaScript(script, userGesture)) as T;
     } catch {
       return undefined;
     }
@@ -1433,7 +1434,8 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
     async requestWebRtcOffer(sessionId, iceServers, lowLatency, attempt, audio) {
       if (!win || win.isDestroyed()) return;
       await exec(
-        `window.__requestOffer(${JSON.stringify(sessionId)}, ${JSON.stringify(iceServers ?? [])}, ${lowLatency === true}, ${Number(attempt ?? 0)}, ${audio === true})`
+        `window.__requestOffer(${JSON.stringify(sessionId)}, ${JSON.stringify(iceServers ?? [])}, ${lowLatency === true}, ${Number(attempt ?? 0)}, ${audio === true})`,
+        audio === true
       );
     },
     async setWebRtcAnswer(sessionId, sdp) {

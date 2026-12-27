@@ -41,7 +41,7 @@ const page = vi.hoisted(() => ({
   audioRequests: 0,
   failAudio: false,
   audioTracks: [] as Array<{ kind?: string; stopped: boolean }>,
-  audioDummyVideoTracks: [] as Array<{ kind?: string; stopped: boolean }>,
+  audioDummyVideoTracks: [] as Array<{ kind?: string; enabled: boolean; stopped: boolean }>,
   windowCreations: 0,
   windowDestroys: 0,
   emitRenderProcessGone: null as ((reason: string) => void) | null,
@@ -235,6 +235,7 @@ function openPage(file: string): void {
           };
           const dummyVideoTrack = {
             kind: 'video',
+            enabled: true,
             stopped: false,
             stop() {
               this.stopped = true;
@@ -532,12 +533,14 @@ describe('remote screen capture page', () => {
     const audio = page.addedTracks.filter((t) => t.kind === 'audio');
     expect(audio).toHaveLength(1);
     expect(audio[0]?.stopped).toBe(false);
-    // getDisplayMedia 附带的占位视频轨必须立刻停止，不额外占用视频采集资源
-    expect(page.audioDummyVideoTracks[0]?.stopped).toBe(true);
+    // getDisplayMedia 附带的占位视频轨先禁用不提前 stop（防部分 Windows 驱动连带终止音频），关连接时一并 stop
+    expect(page.audioDummyVideoTracks[0]?.enabled).toBe(false);
+    expect(page.audioDummyVideoTracks[0]?.stopped).toBe(false);
 
-    // 换一路报价先关旧连接：音频轨要真的 stop，不能只丢引用
+    // 换一路报价先关旧连接：音频轨与占位视频轨都要真的 stop，不能只丢引用
     await driver.requestWebRtcOffer('s1', undefined, false, 2, true);
     expect(audio[0]?.stopped).toBe(true);
+    expect(page.audioDummyVideoTracks[0]?.stopped).toBe(true);
     expect(page.audioRequests).toBe(2);
   });
 

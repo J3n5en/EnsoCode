@@ -615,6 +615,7 @@ export function ScreenLiveView({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
   const nativeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const nativeClientRef = useRef<NativeScreenClient | null>(null);
   const nativeBlockedRef = useRef(false);
@@ -1150,6 +1151,9 @@ export function ScreenLiveView({
       if (videoRef.current) {
         videoRef.current.srcObject = null;
       }
+      if (audioRef.current) {
+        audioRef.current.srcObject = null;
+      }
       if (nativeClientRef.current) {
         nativeClientRef.current.close();
         nativeClientRef.current = null;
@@ -1488,6 +1492,17 @@ export function ScreenLiveView({
     };
   }, [autoLinkQuality, phase]);
 
+  // 显式同步独立 <audio> 的 DOM muted/volume 属性（避免 React muted prop 不同步或 autoplay 拦截后永久静音）
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    audio.muted = !remoteAudio;
+    audio.volume = 1;
+    if (remoteAudio && audio.srcObject) {
+      void audio.play().catch(() => undefined);
+    }
+  }, [remoteAudio]);
+
   // 延迟或声音要求在建视频时就定下，改了要换一路；还在连的等播出来再换，中途再要一次会收到两份。
   // native 管线没有音轨：在 native 下打开声音必须切回 WebRTC
   useEffect(() => {
@@ -1644,37 +1659,51 @@ export function ScreenLiveView({
         pcRef.current = pc;
         playBlockedRef.current = false;
 
-        const remoteStream = typeof MediaStream !== 'undefined' ? new MediaStream() : null;
+        const remoteVideoStream = typeof MediaStream !== 'undefined' ? new MediaStream() : null;
+        const remoteAudioStream = typeof MediaStream !== 'undefined' ? new MediaStream() : null;
 
         pc.ontrack = (ev) => {
           if (pcRef.current !== pc || !mountedRef.current) return;
+          if (ev.track?.kind === 'audio') {
+            const audio = audioRef.current;
+            if (!audio) return;
+            if (remoteAudioStream && typeof remoteAudioStream.addTrack === 'function') {
+              if (!remoteAudioStream.getTracks().includes(ev.track)) {
+                remoteAudioStream.addTrack(ev.track);
+              }
+              if (audio.srcObject !== remoteAudioStream) {
+                audio.srcObject = remoteAudioStream;
+              }
+            } else if (ev.streams[0]) {
+              audio.srcObject = ev.streams[0];
+            }
+            audio.muted = !remoteAudioRef.current;
+            audio.volume = 1;
+            if (remoteAudioRef.current) {
+              void audio.play().catch(() => undefined);
+            }
+            return;
+          }
+
           const video = videoRef.current;
           if (!video) return;
-          if (remoteStream && typeof remoteStream.addTrack === 'function') {
-            if (!remoteStream.getTracks().includes(ev.track)) {
-              remoteStream.addTrack(ev.track);
+          if (remoteVideoStream && typeof remoteVideoStream.addTrack === 'function') {
+            if (!remoteVideoStream.getTracks().includes(ev.track)) {
+              remoteVideoStream.addTrack(ev.track);
             }
-            if (video.srcObject !== remoteStream) {
-              video.srcObject = remoteStream;
+            if (video.srcObject !== remoteVideoStream) {
+              video.srcObject = remoteVideoStream;
             }
           } else {
-            // 仅在没有标准 MediaStream 构造器的测试环境退回旧逻辑，且不让纯音频流覆盖已有的视频流
             const incoming = ev.streams[0];
-            if (incoming && (ev.track?.kind !== 'audio' || !video.srcObject)) {
+            if (incoming) {
               video.srcObject = incoming;
             }
           }
+          // <video> 始终静音只播画面，永不被有声 autoplay 策略拦截黑屏
+          video.muted = true;
           void video.play().catch((error?: { name?: string }) => {
-            if (pcRef.current !== pc) return;
-            if (error?.name === 'NotAllowedError' && !video.muted) {
-              // 浏览器拦截有声自动播放时先静音起播，保证画面不黑屏
-              video.muted = true;
-              void video.play().catch(() => {
-                if (pcRef.current === pc) playBlockedRef.current = true;
-              });
-              return;
-            }
-            playBlockedRef.current = error?.name === 'NotAllowedError';
+            if (pcRef.current === pc) playBlockedRef.current = error?.name === 'NotAllowedError';
           });
         };
 
@@ -3484,6 +3513,13 @@ export function ScreenLiveView({
 
   const handleStagePointerDown = useCallback(
     (ev: ReactPointerEvent<HTMLDivElement>) => {
+      // 用户交互时自动解锁可能被浏览器 autoplay 拦截的远端音频播放
+      const audio = audioRef.current;
+      if (remoteAudioRef.current && audio?.srcObject && (audio.paused || audio.muted)) {
+        audio.muted = false;
+        audio.volume = 1;
+        void audio.play().catch(() => undefined);
+      }
       if (ev.isPrimary !== false) staleFingersRef.current.clear();
       if (phase !== 'live' || openPanel !== null || staleFingersRef.current.size > 0) {
         staleFingersRef.current.add(ev.pointerId);
@@ -4580,12 +4616,12 @@ export function ScreenLiveView({
             )}
           />
 
-          {/* Upgrade WebRTC video layer */}
+          {/* Upgrade WebRTC video layer (always muted so autoplay never blocks video) */}
           <video
             ref={videoRef}
             data-enso="screen-video-layer"
             autoPlay
-            muted={!remoteAudio}
+            muted
             playsInline
             style={mediaStyle}
             className={cn(
@@ -4594,6 +4630,17 @@ export function ScreenLiveView({
               // display:none 时浏览器不派发 playing，WebRTC 永远换不上去
               !videoVisible && 'opacity-0'
             )}
+          />
+
+          {/* Dedicated WebRTC audio layer */}
+          {/* biome-ignore lint/a11y/useMediaCaption: remote desktop live system audio stream */}
+          <audio
+            ref={audioRef}
+            data-enso="screen-audio-layer"
+            autoPlay
+            playsInline
+            muted={!remoteAudio}
+            className="hidden"
           />
 
           {/* Trackpad virtual cursor */}
@@ -5235,6 +5282,13 @@ export function ScreenLiveView({
                     const next = !remoteAudio;
                     setRemoteAudio(next);
                     writeScreenPref('remote-audio', String(next));
+                    // 同步用户手势内解锁 iOS Safari / Chrome 音频播放
+                    const audio = audioRef.current;
+                    if (audio) {
+                      audio.muted = !next;
+                      audio.volume = 1;
+                      if (next) void audio.play().catch(() => undefined);
+                    }
                   }}
                   className="flex w-full touch-manipulation items-center justify-between gap-3 border-t border-white/10 pt-2 text-left"
                 >
