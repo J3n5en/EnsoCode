@@ -13,6 +13,8 @@ export const SCREEN_PREFS = [
   'pip-position',
   'keyboard',
   'pinned-apps',
+  'modifier-map',
+  'capture-system-keys',
 ] as const;
 export type ScreenPref = (typeof SCREEN_PREFS)[number];
 

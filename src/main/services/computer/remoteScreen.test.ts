@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   REMOTE_SCREEN_LIMITS,
   REMOTE_SCREEN_RELAY_LIMIT,
+  type RemoteScreenCursorShape,
   type RemoteScreenEvent,
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
@@ -2550,6 +2551,57 @@ describe('when the computer is locked during remote control', () => {
     expect(log).toContain('paused');
     expect(log).toContain('resume-failed');
     expect(log).not.toContain('secret');
+  });
+
+  it('pushes the host cursor shape while controlling, and only when it changes', async () => {
+    let shape: RemoteScreenCursorShape = 'default';
+    const read = vi.fn(() => shape);
+    const h = await connected({ readCursorShape: read });
+    const sessionId = await h.start();
+    const shapes = () =>
+      h.events.flatMap((e) =>
+        e.kind === 'cursor-shape' && e.sessionId === sessionId ? [e.shape] : []
+      );
+
+    expect(shapes()).toEqual(['default']);
+    await later(600);
+    expect(shapes()).toEqual(['default']);
+
+    shape = 'text';
+    await later(120);
+    expect(shapes()).toEqual(['default', 'text']);
+    shape = 'pointer';
+    await later(120);
+    expect(shapes()).toEqual(['default', 'text', 'pointer']);
+
+    h.controller.stop(1, sessionId);
+    const readsAtStop = read.mock.calls.length;
+    shape = 'wait';
+    await later(600);
+    expect(shapes()).toEqual(['default', 'text', 'pointer']);
+    // 会话结束后连原生查询也不该再跑
+    expect(read.mock.calls.length).toBe(readsAtStop);
+  });
+
+  it('stops watching the cursor while the screen is locked and reads it again on unlock', async () => {
+    let shape: RemoteScreenCursorShape = 'default';
+    const read = vi.fn(() => shape);
+    const h = await connected({ readCursorShape: read });
+    await h.start();
+    const shapes = () => h.events.flatMap((e) => (e.kind === 'cursor-shape' ? [e.shape] : []));
+
+    expect(shapes()).toEqual(['default']);
+    h.controller.onScreenLockChanged(true);
+    await later(120);
+    const readsAtLock = read.mock.calls.length;
+    shape = 'text';
+    await later(600);
+    expect(shapes()).toEqual(['default']);
+    expect(read.mock.calls.length).toBe(readsAtLock);
+
+    h.controller.onScreenLockChanged(false);
+    await later(0);
+    expect(shapes()).toEqual(['default', 'text']);
   });
 });
 

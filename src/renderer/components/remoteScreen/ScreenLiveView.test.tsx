@@ -346,6 +346,38 @@ describe('ScreenLiveView', () => {
     expect(mock.signals.at(-1)).toMatchObject({ kind: 'downgrade', sessionId: 'sess-1' });
   });
 
+  it('shows the remote cursor on the stage every picture layer sits in, and keeps forwarding keys', async () => {
+    const mock = makeMockApi();
+    window.electronAPI = {
+      env: { platform: 'darwin' },
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+
+    mount();
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const stage = container.querySelector('[data-enso="screen-stage"]') as HTMLElement;
+    // 原生硬编画面（#1101）和 WebRTC 都挂在这个 stage 里，cursor 只由 stage 决定
+    expect(stage.querySelector('[data-enso="screen-native-canvas"]')).not.toBeNull();
+    expect(stage.querySelector('[data-enso="screen-video-layer"]')).not.toBeNull();
+    expect(stage.style.cursor).toBe('default');
+
+    act(() => {
+      mock.emitEvent({ kind: 'cursor-shape', sessionId: 'sess-1', shape: 'text' });
+    });
+    expect(stage.style.cursor).toBe('text');
+
+    // 键盘是 window 级监听，不随渲染层（JPEG / canvas / video）变化
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'q', bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(mock.inputs).toContainEqual({ kind: 'text', text: 'q', typed: true });
+  });
+
   it('stays on JPEG when WebRTC does not start playing, and keeps a playing video from idling out', async () => {
     vi.useFakeTimers();
     const mock = makeMockApi();
