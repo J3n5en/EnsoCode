@@ -137,8 +137,12 @@ function captureHtml(): string {
   let confirmTimer = null;
   let slowLink = false;
   let slowSamples = 0;
-  /** 视频优先 H.264（多数平台有硬编）：协商失败、手机不认或编码明显跟不上时，这一场退回 VP8 */
-  let preferH264 = true;
+  /** 编码优先级：硬件 AV1（探测通过时）→ H.265 → H.264 → VP8；协商失败或编码跟不上时逐级放弃 */
+  let av1Hardware = false;
+  let av1Probe = null;
+  let droppedCodecs = new Set();
+  let offeredCodec = null;
+  let activeCodec = null;
   let codecSlowSamples = 0;
   let encodedFrames = null;
   let encodedAt = 0;
@@ -290,6 +294,12 @@ function captureHtml(): string {
     videoSender = null;
     slowLink = false;
     slowSamples = 0;
+    codecSlowSamples = 0;
+    encodedFrames = null;
+    encodedAt = 0;
+    producedFrames = decodedFrames();
+    offeredCodec = null;
+    activeCodec = null;
     const wasConnected = webrtcConnected;
     webrtcConnected = false;
     if (emitDowngrade && (hadPeer || wasConnected) && sessionId) {
@@ -326,47 +336,163 @@ function captureHtml(): string {
     }, 1500);
   }
 
-  /** 把某个编码的 payload type 挪到 m=video 最前面，答案端就会先选它；没有这个编码就原样返回 */
-  function moveCodecFirst(sdp, name) {
+  function normalizeCodecName(name) {
+    const upper = (name || '').toUpperCase();
+    return upper === 'HEVC' ? 'H265' : upper;
+  }
+
+  function isManagedCodec(name) {
+    return name === 'AV1' || name === 'H265' || name === 'H264';
+  }
+
+  /** 仅当系统明确报告支持高能效（硬件）AV1 编码时才优先尝试 AV1，避免 4K 落入软编掉帧 */
+  function probeAv1Hardware() {
+    if (av1Probe) return av1Probe;
+    const mc = typeof navigator !== 'undefined' ? navigator.mediaCapabilities : null;
+    if (!mc || typeof mc.encodingInfo !== 'function') {
+      av1Probe = Promise.resolve(false);
+      return av1Probe;
+    }
+    av1Probe = Promise.resolve()
+      .then(() =>
+        mc.encodingInfo({
+          type: 'webrtc',
+          video: {
+            contentType: 'video/AV1',
+            width: 3840,
+            height: 2160,
+            bitrate: 25_000_000,
+            framerate: 30,
+          },
+        })
+      )
+      .then((info) => {
+        av1Hardware = Boolean(info && info.supported && info.powerEfficient && info.smooth !== false);
+        return av1Hardware;
+      })
+      .catch(() => {
+        av1Hardware = false;
+        return false;
+      });
+    return av1Probe;
+  }
+
+  function codecPreferenceOrder() {
+    const base = av1Hardware ? ['AV1', 'H265', 'H264'] : ['H265', 'H264'];
+    return base.filter((codec) => !droppedCodecs.has(codec));
+  }
+
+  function codecDemoteOrder() {
+    const demoted = [];
+    if (!av1Hardware) demoted.push('AV1');
+    for (const codec of droppedCodecs) {
+      if (demoted.indexOf(codec) < 0) demoted.push(codec);
+    }
+    return demoted;
+  }
+
+  /**
+   * 调整 m=video 里的编码顺序：preferred 按序排最前，demoted 垫底（含各自配对的 rtx）。
+   * 不删任何编码，对端不支持排在前面的会自动往下选；若顺序本就一致则原样返回。
+   */
+  function orderVideoCodecs(sdp, preferred, demoted) {
     const lines = sdp.split('\\r\\n');
     let videoLine = -1;
     const nameOf = {};
+    const rtxOf = {};
     for (let i = 0; i < lines.length; i += 1) {
-      if (lines[i].indexOf('m=video ') === 0) videoLine = i;
-      if (lines[i].indexOf('a=rtpmap:') !== 0) continue;
-      const rest = lines[i].slice(9).split(' ');
-      if (rest.length < 2) continue;
-      nameOf[rest[0]] = rest[1].split('/')[0].toUpperCase();
+      const line = lines[i];
+      if (line.indexOf('m=video ') === 0) videoLine = i;
+      if (line.indexOf('a=rtpmap:') === 0) {
+        const rest = line.slice(9).split(' ');
+        if (rest.length >= 2) nameOf[rest[0]] = normalizeCodecName(rest[1].split('/')[0]);
+      } else if (line.indexOf('a=fmtp:') === 0) {
+        const rest = line.slice(7).split(' ');
+        const apt = /apt=(\\d+)/.exec(rest.slice(1).join(' '));
+        if (rest.length >= 2 && apt) rtxOf[rest[0]] = apt[1];
+      }
     }
     if (videoLine < 0) return sdp;
     const parts = lines[videoLine].split(' ');
     const head = parts.slice(0, 3);
     const payloads = parts.slice(3);
-    const wanted = payloads.filter((pt) => nameOf[pt] === name);
-    if (!wanted.length) return sdp;
-    const rest = payloads.filter((pt) => wanted.indexOf(pt) < 0);
-    lines[videoLine] = head.concat(wanted, rest).join(' ');
+    const codecOf = (pt) => {
+      const name = nameOf[pt];
+      if (name === 'RTX' && rtxOf[pt]) return nameOf[rtxOf[pt]] || 'RTX';
+      return name || '';
+    };
+    const taken = new Set();
+    const take = (codec) => {
+      const out = [];
+      for (const pt of payloads) {
+        if (!taken.has(pt) && codecOf(pt) === codec) {
+          taken.add(pt);
+          out.push(pt);
+        }
+      }
+      return out;
+    };
+    const front = [];
+    for (const codec of preferred) {
+      for (const pt of take(codec)) front.push(pt);
+    }
+    const back = [];
+    for (const codec of demoted) {
+      for (const pt of take(codec)) back.push(pt);
+    }
+    const middle = payloads.filter((pt) => !taken.has(pt));
+    const ordered = front.concat(middle, back);
+    if (ordered.every((pt, i) => pt === payloads[i])) return sdp;
+    lines[videoLine] = head.concat(ordered).join(' ');
     return lines.join('\\r\\n');
   }
 
-  /** H.264 这条路走不通：这一场剩下都用 VP8，避免反复重连 */
-  function dropH264() {
-    preferH264 = false;
+  /** 读取 SDP 中排在最前的视频编码名；若没有 m=video 行则退回第一条视频 rtpmap */
+  function firstVideoCodec(sdp) {
+    if (!sdp) return null;
+    const lines = sdp.split('\\r\\n');
+    let videoLine = -1;
+    const nameOf = {};
+    let firstMapped = null;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i];
+      if (line.indexOf('m=video ') === 0) videoLine = i;
+      if (line.indexOf('a=rtpmap:') !== 0) continue;
+      const rest = line.slice(9).split(' ');
+      if (rest.length < 2) continue;
+      const name = normalizeCodecName(rest[1].split('/')[0]);
+      nameOf[rest[0]] = name;
+      if (!firstMapped && name !== 'RTX' && name !== 'RED' && name !== 'ULPFEC') firstMapped = name;
+    }
+    if (videoLine >= 0) {
+      const payloads = lines[videoLine].split(' ').slice(3);
+      for (const pt of payloads) {
+        const name = nameOf[pt];
+        if (name && name !== 'RTX' && name !== 'RED' && name !== 'ULPFEC') return name;
+      }
+    }
+    return firstMapped;
+  }
+
+  /** 某级编码走不通：本场剩余时间降到下一级编码，避免反复重连 */
+  function dropCodec(name) {
+    const norm = normalizeCodecName(name);
+    if (isManagedCodec(norm)) droppedCodecs.add(norm);
     codecSlowSamples = 0;
   }
 
-  function renegotiateOnVp8() {
+  function renegotiateCodec() {
     if (!sessionId || !stream) return;
-    // 新报价会先关掉旧连接，中间用 JPEG 顶住，手机收到报价后换 VP8 重连
+    // 新报价会先关掉旧连接，中间用 JPEG 顶住，观看端收到报价后换下一级编码重连
     void window.__requestOffer(sessionId, lastIceServers, lastLowLatency, attempt + 1)
       .then(() => captureJpeg(true))
       .catch(() => {});
   }
 
-  /** H.264 谈成了却编码不出来，或掉到目标的一小半：换成 VP8 再谈一次 */
+  /** 优先编码（AV1 / H.265 / H.264）谈成了却编码跟不上，或 AV1 实际落成软编：降到下一级编码重谈 */
   async function watchCodec() {
     const sender = videoSender;
-    if (!preferH264 || !webrtcConnected || !videoShown || !sender) return;
+    if (!webrtcConnected || !videoShown || !sender) return;
     let out = null;
     const codecs = new Map();
     try {
@@ -376,7 +502,15 @@ function captureHtml(): string {
       });
     } catch {}
     if (sender !== videoSender || !out) return;
-    if (!/H264/i.test(codecs.get(out.codecId) || '')) return;
+    const active = normalizeCodecName((codecs.get(out.codecId) || '').replace(/^video\\//i, ''));
+    if (active) activeCodec = active;
+    if (!isManagedCodec(active) || droppedCodecs.has(active)) return;
+    // AV1 只在真硬件编码时保留：运行时落成软件编码立刻降级到 H.265 / H.264
+    if (active === 'AV1' && out.powerEfficientEncoder === false) {
+      dropCodec('AV1');
+      renegotiateCodec();
+      return;
+    }
     const frames = typeof out.framesEncoded === 'number' ? out.framesEncoded : null;
     const at = Date.now();
     const fps =
@@ -401,8 +535,8 @@ function captureHtml(): string {
     const behind = encodedSince !== null && producedSince > 0 && encodedSince * 2 < producedSince;
     codecSlowSamples = fps !== null && fps < floor && !congested && behind ? codecSlowSamples + 1 : 0;
     if (codecSlowSamples < 3) return;
-    dropH264();
-    renegotiateOnVp8();
+    dropCodec(active);
+    renegotiateCodec();
   }
 
   function stopStream() {
@@ -544,7 +678,8 @@ function captureHtml(): string {
 
   function computeMaxBitrate(maxWidth, maxHeight, fps) {
     const pixels = maxWidth * maxHeight;
-    const base = pixels >= 5_800_000 ? 12_000_000 : pixels >= 3_000_000 ? 8_000_000 : pixels >= 1_600_000 ? 5_000_000 : 2_500_000;
+    // 4K 像素数是 1080p 的 4 倍，动态滚屏需要更高码率上限避免拉高 QP 发糊；拥塞控制仍会在弱网自动往下压
+    const base = pixels >= 5_800_000 ? 25_000_000 : pixels >= 3_000_000 ? 8_000_000 : pixels >= 1_600_000 ? 5_000_000 : 2_500_000;
     // 90 帧要在同样的网络上限里多塞一半的帧，按像素预算抬高上限，拥塞控制仍会往下压
     const fpsScale = fps >= 90 ? 1.7 : fps >= 45 ? 1.35 : fps >= 24 ? 1.15 : 1;
     return Math.round(base * fpsScale);
@@ -569,15 +704,33 @@ function captureHtml(): string {
     await applySenderParams();
   }
 
-  /** 默认从 300 kbps 起步，大画面要多糊几秒；带宽不够时拥塞控制照常往下降 */
+  /** 默认从 300 kbps 起步，大画面要多糊几秒；对所有主流编码注入起始码率，带宽不够时拥塞控制照常往下降 */
   function withStartBitrate(sdp) {
-    const vp8 = /a=rtpmap:(\\d+) VP8\\/90000\\r\\n/.exec(sdp);
-    if (!vp8) return sdp;
-    const param = 'x-google-start-bitrate=2000';
-    const fmtp = 'a=fmtp:' + vp8[1] + ' ';
-    return sdp.includes(fmtp)
-      ? sdp.replace(fmtp, fmtp + param + ';')
-      : sdp.replace(vp8[0], vp8[0] + fmtp + param + '\\r\\n');
+    const startKbps = opts.maxWidth * opts.maxHeight >= 5_800_000 ? 4000 : 2000;
+    const param = 'x-google-start-bitrate=' + startKbps;
+    const lines = sdp.split('\\r\\n');
+    const pts = [];
+    for (let i = 0; i < lines.length; i += 1) {
+      const m = /^a=rtpmap:(\\d+) (?:AV1|H265|HEVC|H264|VP9|VP8)\\/90000$/i.exec(lines[i]);
+      if (m) pts.push({ pt: m[1], line: i });
+    }
+    if (!pts.length) return sdp;
+    const hasFmtp = new Set();
+    for (let i = 0; i < lines.length; i += 1) {
+      if (lines[i].indexOf('a=fmtp:') !== 0) continue;
+      const space = lines[i].indexOf(' ');
+      if (space < 0) continue;
+      const pt = lines[i].slice(7, space);
+      if (!pts.some((p) => p.pt === pt)) continue;
+      hasFmtp.add(pt);
+      if (lines[i].indexOf('x-google-start-bitrate=') >= 0) continue;
+      lines[i] = lines[i].slice(0, space + 1) + param + ';' + lines[i].slice(space + 1);
+    }
+    for (let i = pts.length - 1; i >= 0; i -= 1) {
+      if (hasFmtp.has(pts[i].pt)) continue;
+      lines.splice(pts[i].line + 1, 0, 'a=fmtp:' + pts[i].pt + ' ' + param);
+    }
+    return lines.join('\\r\\n');
   }
 
   function applySenderParams() {
@@ -672,7 +825,9 @@ function captureHtml(): string {
     confirmedSeq = 0;
     pictureSeq = 0;
     resetMotion();
-    preferH264 = true;
+    droppedCodecs = new Set();
+    offeredCodec = null;
+    activeCodec = null;
     codecSlowSamples = 0;
     encodedFrames = null;
     encodedAt = 0;
@@ -682,6 +837,7 @@ function captureHtml(): string {
     lastLowLatency = false;
     latestFrame = null;
     useOptions(params);
+    void probeAv1Hardware();
     try {
       const next = await openDesktopStream(params.mediaSourceId);
       if (sessionId !== params.sessionId) {
@@ -904,11 +1060,14 @@ function captureHtml(): string {
       peer.oniceconnectionstatechange = handleState;
       peer.onconnectionstatechange = handleState;
 
+      await probeAv1Hardware();
+      if (pc !== peer || sessionId !== id) return { ok: false, error: 'aborted' };
       const offer = await peer.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
-      // 把 H.264 挪到最前；它不在报价里（这个平台编不了）就完全按 Chromium 原本的顺序
-      const local = preferH264
-        ? { type: 'offer', sdp: moveCodecFirst(offer.sdp || '', 'H264') }
-        : offer;
+      // 按 硬件AV1 → H.265 → H.264 排序，把无硬编 AV1 或已放弃的编码挪到 VP8 后；不删任何编码
+      const orderedSdp = orderVideoCodecs(offer.sdp || '', codecPreferenceOrder(), codecDemoteOrder());
+      const topCodec = firstVideoCodec(orderedSdp);
+      offeredCodec = isManagedCodec(topCodec) ? topCodec : null;
+      const local = orderedSdp === (offer.sdp || '') ? offer : { type: 'offer', sdp: orderedSdp };
       await peer.setLocalDescription(local);
       if (pc !== peer || sessionId !== id) return { ok: false, error: 'aborted' };
       const sdp = local.sdp || '';
@@ -927,12 +1086,14 @@ function captureHtml(): string {
 
   window.__setAnswer = async (id, sdp) => {
     if (id !== sessionId || !pc) return { ok: false, error: 'no-peer' };
+    const picked = firstVideoCodec(sdp) || offeredCodec;
     try {
       await pc.setRemoteDescription({ type: 'answer', sdp: withStartBitrate(sdp) });
+      activeCodec = picked;
       return { ok: true };
     } catch (err) {
-      // 手机不认这次报价（H.264 解不了 / 没有共同编码）：下一次直接用 VP8
-      dropH264();
+      // 观看端不认这次报价（当前优先编码解不了 / 没有共同编码）：下一次降到下一级编码
+      dropCodec(picked);
       closePeer(true, 'answer-failed');
       return { ok: false, error: err && err.message ? err.message : String(err) };
     }
@@ -964,8 +1125,10 @@ function captureHtml(): string {
 
   window.__downgrade = (id, reason) => {
     if (id !== sessionId) return;
-    // 刚接上就被手机退回来：多半是 H.264 这条走得不对，下一次用 VP8
-    if (preferH264 && webrtcConnected && Date.now() - connectedAt < 15000) dropH264();
+    // 刚接上就被观看端退回来：多半是当前优先编码走得不对，下一次降到下一级编码
+    if (webrtcConnected && Date.now() - connectedAt < 15000) {
+      dropCodec(activeCodec || offeredCodec);
+    }
     closePeer(true, reason || 'client-downgrade');
   };
 

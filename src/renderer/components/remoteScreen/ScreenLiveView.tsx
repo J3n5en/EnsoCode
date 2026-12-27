@@ -131,7 +131,12 @@ import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { ScreenStutterHint } from './ScreenStutterHint';
 import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
-import { offerHasH264 } from './screenCodecHint';
+import {
+  demoteCodecInSdp,
+  offerHasAv1,
+  offerHasH264,
+  probeAv1HardwareDecode,
+} from './screenCodecHint';
 import { type CursorDotLook, createScreenCursorDot } from './screenCursorDot';
 import { createScreenDragSender } from './screenDragSender';
 import {
@@ -1447,7 +1452,13 @@ export function ScreenLiveView({
         pc.oniceconnectionstatechange = checkState;
         pc.onconnectionstatechange = checkState;
 
-        await pc.setRemoteDescription({ type: 'offer', sdp });
+        // 发送端若因硬编把 AV1 放最前，无 AV1 硬解的观看端把它压到末尾，首轮直接协商 H.265 / H.264
+        let effectiveOffer = sdp;
+        if (offerHasAv1(sdp) && !(await probeAv1HardwareDecode())) {
+          if (pcRef.current !== pc) return;
+          effectiveOffer = demoteCodecInSdp(sdp, 'AV1');
+        }
+        await pc.setRemoteDescription({ type: 'offer', sdp: effectiveOffer });
         if (pcRef.current !== pc) return;
         for (const candidate of pendingRemoteIceRef.current) {
           await pc.addIceCandidate(candidate).catch(() => undefined);

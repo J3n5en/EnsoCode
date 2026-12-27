@@ -23,6 +23,8 @@ const page = vi.hoisted(() => ({
   answer: '',
   /** 编码器实际用的编码；watchCodec 用它判断要不要回退 */
   codec: 'video/VP8',
+  powerEfficientEncoder: undefined as boolean | undefined,
+  av1EncodingInfo: null as { supported: boolean; powerEfficient: boolean; smooth: boolean } | null,
   encodedFps: null as number | null,
   failAnswer: false,
   pulse: () => {},
@@ -160,6 +162,9 @@ function openPage(file: string): void {
             codecId: 'C',
             framesPerSecond: page.encodedFps,
             framesEncoded: page.encodedFrames,
+            ...(page.powerEfficientEncoder !== undefined
+              ? { powerEfficientEncoder: page.powerEfficientEncoder }
+              : {}),
           },
           { type: 'codec', id: 'C', mimeType: page.codec },
         ];
@@ -200,6 +205,13 @@ function openPage(file: string): void {
       getElementById: (id: string) => (id === 'v' ? video : id === 'p' ? primeCanvas : canvas),
     },
     navigator: {
+      ...(page.av1EncodingInfo
+        ? {
+            mediaCapabilities: {
+              encodingInfo: async () => page.av1EncodingInfo,
+            },
+          }
+        : {}),
       mediaDevices: {
         getUserMedia: async (req: {
           video: {
@@ -308,6 +320,8 @@ describe('remote screen capture page', () => {
     page.failNext = false;
     page.failAnswer = false;
     page.codec = 'video/VP8';
+    page.powerEfficientEncoder = undefined;
+    page.av1EncodingInfo = null;
     page.encodedFps = null;
     page.addedTrack = null;
     page.replacedWith = undefined;
@@ -389,6 +403,24 @@ describe('remote screen capture page', () => {
     'a=rtpmap:96 VP8/90000',
     'a=rtpmap:97 rtx/90000',
     'a=fmtp:97 apt=96',
+    '',
+  ].join('\r\n');
+  const ALL_CODECS = [
+    'v=0',
+    'm=video 9 UDP/TLS/RTP/SAVPF 45 46 96 97 102 103 49 50',
+    'a=rtpmap:45 AV1/90000',
+    'a=rtpmap:46 rtx/90000',
+    'a=fmtp:46 apt=45',
+    'a=rtpmap:96 VP8/90000',
+    'a=rtpmap:97 rtx/90000',
+    'a=fmtp:97 apt=96',
+    'a=rtpmap:102 H264/90000',
+    'a=fmtp:102 profile-level-id=42e01f;packetization-mode=1',
+    'a=rtpmap:103 rtx/90000',
+    'a=fmtp:103 apt=102',
+    'a=rtpmap:49 H265/90000',
+    'a=rtpmap:50 rtx/90000',
+    'a=fmtp:50 apt=49',
     '',
   ].join('\r\n');
 
@@ -659,17 +691,126 @@ describe('remote screen capture page', () => {
     expect(vm.runInContext('window.__drain()', page.context as vm.Context).frame).toBeNull();
   });
 
+  it('offers H.265 ahead of H.264 and VP8, and demotes software AV1 behind VP8', async () => {
+    page.offer = ALL_CODECS;
+    page.av1EncodingInfo = { supported: true, powerEfficient: false, smooth: true };
+    const driver = await started();
+    drainSignals();
+    await driver.requestWebRtcOffer('s1');
+    const offer = drainSignals().find((signal) => signal.kind === 'webrtc-offer');
+    // H.265 (49/50) -> H.264 (102/103) -> VP8 (96/97) -> software AV1 (45/46)
+    expect(payloadsOf(offer?.sdp ?? '')).toEqual([
+      '49',
+      '50',
+      '102',
+      '103',
+      '96',
+      '97',
+      '45',
+      '46',
+    ]);
+  });
+
+  it('offers AV1 first only when hardware AV1 encoding is probed as power-efficient', async () => {
+    page.offer = ALL_CODECS;
+    page.av1EncodingInfo = { supported: true, powerEfficient: true, smooth: true };
+    const driver = await started();
+    drainSignals();
+    await driver.requestWebRtcOffer('s1');
+    const offer = drainSignals().find((signal) => signal.kind === 'webrtc-offer');
+    expect(payloadsOf(offer?.sdp ?? '')).toEqual([
+      '45',
+      '46',
+      '49',
+      '50',
+      '102',
+      '103',
+      '96',
+      '97',
+    ]);
+  });
+
+  it('cascades down H.265 -> H.264 -> VP8 when each tier fails answer negotiation', async () => {
+    page.offer = ALL_CODECS;
+    const driver = await started();
+    await driver.requestWebRtcOffer('s1');
+    expect(payloadsOf(drainSignals().find((s) => s.kind === 'webrtc-offer')?.sdp ?? '')[0]).toBe(
+      '49'
+    );
+
+    page.failAnswer = true;
+    await driver.setWebRtcAnswer('s1', 'a=rtpmap:49 H265/90000\r\n');
+    drainSignals();
+    await driver.requestWebRtcOffer('s1', undefined, false, 1);
+    expect(payloadsOf(drainSignals().find((s) => s.kind === 'webrtc-offer')?.sdp ?? '')[0]).toBe(
+      '102'
+    );
+
+    await driver.setWebRtcAnswer('s1', 'a=rtpmap:102 H264/90000\r\n');
+    drainSignals();
+    await driver.requestWebRtcOffer('s1', undefined, false, 2);
+    expect(payloadsOf(drainSignals().find((s) => s.kind === 'webrtc-offer')?.sdp ?? '')[0]).toBe(
+      '96'
+    );
+  });
+
+  it('drops AV1 immediately and renegotiates on H.265 when runtime falls back to software AV1', async () => {
+    page.offer = ALL_CODECS;
+    page.av1EncodingInfo = { supported: true, powerEfficient: true, smooth: true };
+    const driver = await started();
+    await driver.requestWebRtcOffer('s1');
+    await driver.setWebRtcAnswer('s1', 'a=rtpmap:45 AV1/90000\r\n');
+    driver.confirmWebRtcVideo('s1');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    drainSignals();
+
+    const seen: Array<{ kind: string; attempt?: number; sdp?: string }> = [];
+    page.codec = 'video/AV1';
+    page.powerEfficientEncoder = false;
+    page.pulse();
+    await collectSignals(seen);
+    const offers = seen.filter((signal) => signal.kind === 'webrtc-offer');
+    expect(offers).toHaveLength(1);
+    expect(payloadsOf(offers[0]?.sdp ?? '')[0]).toBe('49');
+  });
+
+  it('injects x-google-start-bitrate for H.264/H.265/AV1 and raises it at 4K', async () => {
+    const driver = await started();
+    await driver.requestWebRtcOffer('s1');
+    const h264Answer = [
+      'a=rtpmap:102 H264/90000',
+      'a=fmtp:102 profile-level-id=42e01f;packetization-mode=1',
+      'a=rtpmap:49 H265/90000',
+      '',
+    ].join('\r\n');
+    await driver.setWebRtcAnswer('s1', h264Answer);
+    expect(page.answer).toContain(
+      'a=fmtp:102 x-google-start-bitrate=2000;profile-level-id=42e01f;packetization-mode=1'
+    );
+    expect(page.answer).toContain(
+      'a=rtpmap:49 H265/90000\r\na=fmtp:49 x-google-start-bitrate=2000'
+    );
+
+    await driver.updateOptions({ ...OPTS, maxWidth: 3840, maxHeight: 2160, fps: 30 });
+    await driver.requestWebRtcOffer('s1', undefined, false, 1);
+    await driver.setWebRtcAnswer('s1', 'a=rtpmap:45 AV1/90000\r\n');
+    expect(page.answer).toBe('a=rtpmap:45 AV1/90000\r\na=fmtp:45 x-google-start-bitrate=4000\r\n');
+  });
+
   it('keeps the resolution when bandwidth is short, and budgets bitrate by pixels', async () => {
     const driver = await started();
     await driver.requestWebRtcOffer('s1');
-    const bitrate = async (maxWidth: number, maxHeight: number) => {
-      await driver.updateOptions({ ...OPTS, maxWidth, maxHeight });
+    const bitrate = async (maxWidth: number, maxHeight: number, fps = OPTS.fps) => {
+      await driver.updateOptions({ ...OPTS, maxWidth, maxHeight, fps });
       return page.peers[0].params.encodings[0].maxBitrate;
     };
     expect(await bitrate(1280, 800)).toBe(2_500_000);
     expect(await bitrate(1920, 1200)).toBe(5_000_000);
     expect(await bitrate(2560, 1600)).toBe(8_000_000);
-    expect(await bitrate(3840, 2160)).toBe(12_000_000);
+    expect(await bitrate(3840, 2160)).toBe(25_000_000);
+    expect(await bitrate(3840, 2160, 30)).toBe(28_750_000);
+    expect(await bitrate(3840, 2160, 60)).toBe(33_750_000);
+    expect(await bitrate(3840, 2160, 90)).toBe(42_500_000);
     expect(await bitrate(1328, 1936)).toBe(5_000_000);
     expect(page.peers[0].params.degradationPreference).toBe('maintain-resolution');
   });
