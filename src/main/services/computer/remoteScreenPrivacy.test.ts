@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DesktopBackend } from './backend';
 import type { CaptureDriver } from './remoteScreenCapture';
 import { RemoteScreenController } from './remoteScreenController';
+import { type AppliedDisplayMode, createDisplayModeController } from './remoteScreenPrivacy';
 
 function createHarness() {
   const privacy = { setEnabled: vi.fn(), isEnabled: () => false, dispose: vi.fn() };
@@ -105,5 +106,62 @@ describe('RemoteScreenController privacy, power & display mode controls', () => 
     expect(privacy.setEnabled).toHaveBeenLastCalledWith(false);
     expect(displayMode.restore).toHaveBeenCalledTimes(1);
     expect(power.lockScreen).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('display mode restore bookkeeping', () => {
+  function harness() {
+    const calls: string[] = [];
+    const apply = vi.fn(
+      (displayId: string, width: number, height: number): AppliedDisplayMode | null => {
+        calls.push(`apply:${displayId}:${width}x${height}`);
+        return {
+          restore: () => calls.push(`restore:${displayId}`),
+          release: () => calls.push(`release:${displayId}`),
+        };
+      }
+    );
+    return { calls, apply, controller: createDisplayModeController(apply) };
+  }
+
+  it('remembers the original mode of each display and restores all of them', async () => {
+    const { calls, controller } = harness();
+    expect(await controller.setResolution('display:1', 1920, 1080)).toBe(true);
+    expect(await controller.setResolution('display:2', 1920, 1080)).toBe(true);
+
+    await controller.restore();
+    expect(calls).toEqual([
+      'apply:display:1:1920x1080',
+      'apply:display:2:1920x1080',
+      'restore:display:1',
+      'restore:display:2',
+    ]);
+  });
+
+  it('keeps the very first original mode when the same display switches twice', async () => {
+    const { calls, controller } = harness();
+    await controller.setResolution('display:1', 1920, 1080);
+    await controller.setResolution('display:1', 1280, 720);
+
+    await controller.restore();
+    // 第二次换分辨率拿到的「原模式」其实是 1080p，只能释放，不能当成原来的
+    expect(calls).toEqual([
+      'apply:display:1:1920x1080',
+      'apply:display:1:1280x720',
+      'release:display:1',
+      'restore:display:1',
+    ]);
+  });
+
+  it('does not re-apply the same resolution and leaves nothing behind on failure', async () => {
+    const { calls, apply, controller } = harness();
+    await controller.setResolution('display:1', 1920, 1080);
+    await controller.setResolution('display:1', 1920, 1080);
+    expect(calls).toEqual(['apply:display:1:1920x1080']);
+
+    apply.mockReturnValueOnce(null);
+    expect(await controller.setResolution('display:3', 1920, 1080)).toBe(false);
+    await controller.restore();
+    expect(calls).toEqual(['apply:display:1:1920x1080', 'restore:display:1']);
   });
 });

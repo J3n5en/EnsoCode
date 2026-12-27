@@ -76,47 +76,71 @@ export function createPlatformPowerController(): HostPowerController {
   };
 }
 
-/** 跨平台临时分辨率切换与断开自动复原（macOS CoreGraphics / Windows ChangeDisplaySettingsW） */
-export function createPlatformDisplayModeController(): HostDisplayModeController {
-  let savedMac: { displayId: number; modePtr: unknown; release: () => void } | null = null;
-  let winChanged = false;
+/** 一次成功的切换；restore 把它变回切之前的样子，release 只是放掉记录 */
+export interface AppliedDisplayMode {
+  restore(): void;
+  /** 同一块屏已经记过最早的原模式时，这份记录只释放不还原 */
+  release(): void;
+}
+
+export type DisplayModeApply = (
+  displayId: string,
+  width: number,
+  height: number
+) => AppliedDisplayMode | null;
+
+/**
+ * 每块屏各记一份原模式，断开时逐块还原。
+ * 同一块屏切了第二次，原模式仍然是第一次之前的那个（第二次拿到的「原模式」释放掉）。
+ */
+export function createDisplayModeController(
+  applyMode: DisplayModeApply
+): HostDisplayModeController {
+  const saved = new Map<string, { mode: AppliedDisplayMode; width: number; height: number }>();
 
   return {
     async setResolution(displayId, width, height) {
-      if (process.platform === 'darwin') {
-        return setMacDisplayResolution(displayId, width, height, (prev) => {
-          savedMac ??= prev;
-        });
+      const prev = saved.get(displayId);
+      if (prev && prev.width === width && prev.height === height) return true;
+      const applied = applyMode(displayId, width, height);
+      if (!applied) return false;
+      if (prev) {
+        prev.width = width;
+        prev.height = height;
+        try {
+          applied.release();
+        } catch {}
+      } else {
+        saved.set(displayId, { mode: applied, width, height });
       }
-      if (process.platform === 'win32') {
-        const ok = setWinDisplayResolution(width, height);
-        if (ok) winChanged = true;
-        return ok;
-      }
-      return false;
+      return true;
     },
     async restore() {
-      if (savedMac) {
-        const prev = savedMac;
-        savedMac = null;
+      const entries = [...saved.values()];
+      saved.clear();
+      for (const entry of entries) {
         try {
-          prev.release();
+          entry.mode.restore();
         } catch {}
-      }
-      if (winChanged && process.platform === 'win32') {
-        winChanged = false;
-        restoreWinDisplayResolution();
       }
     },
   };
 }
 
-function setMacDisplayResolution(
+/** 跨平台临时分辨率切换与断开自动复原（macOS CoreGraphics / Windows ChangeDisplaySettingsW） */
+export function createPlatformDisplayModeController(): HostDisplayModeController {
+  return createDisplayModeController((displayId, width, height) => {
+    if (process.platform === 'darwin') return applyMacDisplayResolution(displayId, width, height);
+    if (process.platform === 'win32') return applyWinDisplayResolution(width, height);
+    return null;
+  });
+}
+
+function applyMacDisplayResolution(
   displayId: string,
   targetW: number,
-  targetH: number,
-  saveOriginal: (saved: { displayId: number; modePtr: unknown; release: () => void }) => void
-): boolean {
+  targetH: number
+): AppliedDisplayMode | null {
   try {
     const koffi = require('koffi') as typeof import('koffi');
     const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics');
@@ -143,7 +167,7 @@ function setMacDisplayResolution(
     const modes = CGDisplayCopyAllDisplayModes(did, 0);
     if (!modes) {
       if (orig) CFRelease(orig);
-      return false;
+      return null;
     }
 
     let picked: unknown = null;
@@ -160,29 +184,26 @@ function setMacDisplayResolution(
       }
     }
 
-    let ok = false;
-    if (picked) {
-      ok = Number(CGDisplaySetDisplayMode(did, picked, 0)) === 0;
-      if (ok && orig) {
-        saveOriginal({
-          displayId: did,
-          modePtr: orig,
-          release: () => {
-            CGDisplaySetDisplayMode(did, orig, 0);
-            CFRelease(orig);
-          },
-        });
-      }
-    }
-    if (!ok && orig) CFRelease(orig);
+    const ok = picked ? Number(CGDisplaySetDisplayMode(did, picked, 0)) === 0 : false;
     CFRelease(modes);
-    return ok;
+    if (!ok) {
+      if (orig) CFRelease(orig);
+      return null;
+    }
+    if (!orig) return { restore: () => {}, release: () => {} };
+    return {
+      restore: () => {
+        CGDisplaySetDisplayMode(did, orig, 0);
+        CFRelease(orig);
+      },
+      release: () => CFRelease(orig),
+    };
   } catch {
-    return false;
+    return null;
   }
 }
 
-function setWinDisplayResolution(targetW: number, targetH: number): boolean {
+function applyWinDisplayResolution(targetW: number, targetH: number): AppliedDisplayMode | null {
   try {
     const koffi = require('koffi') as typeof import('koffi');
     const user32 = koffi.load('user32.dll');
@@ -195,15 +216,16 @@ function setWinDisplayResolution(targetW: number, targetH: number): boolean {
     );
     const buf = Buffer.alloc(DEVMODE_BYTES);
     buf.writeUInt16LE(DEVMODE_BYTES, 68); // dmSize
-    if (!EnumDisplaySettingsW(0, 0xffffffff, buf)) return false; // ENUM_CURRENT_SETTINGS
+    if (!EnumDisplaySettingsW(0, 0xffffffff, buf)) return null; // ENUM_CURRENT_SETTINGS
     // DM_PELSWIDTH (0x80000) | DM_PELSHEIGHT (0x100000)
     buf.writeUInt32LE(0x0018_0000, 72); // dmFields
     buf.writeUInt32LE(targetW, 172); // dmPelsWidth
     buf.writeUInt32LE(targetH, 176); // dmPelsHeight
     // CDS_FULLSCREEN = 4：临时切换，不改注册表持久化设置
-    return Number(ChangeDisplaySettingsW(buf, 4)) === 0;
+    if (Number(ChangeDisplaySettingsW(buf, 4)) !== 0) return null;
+    return { restore: restoreWinDisplayResolution, release: () => {} };
   } catch {
-    return false;
+    return null;
   }
 }
 
