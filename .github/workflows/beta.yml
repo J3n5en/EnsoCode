@@ -217,6 +217,11 @@ jobs:
             --expected-version "$VERSION"
 
       - name: Release notes
+        env:
+          # 可选：配了才会启用模型改写（方案 C）；没配时行为与之前完全一致
+          RELEASE_NOTES_LLM_API_KEY: ${{ secrets.RELEASE_NOTES_LLM_API_KEY }}
+          RELEASE_NOTES_LLM_BASE_URL: ${{ secrets.RELEASE_NOTES_LLM_BASE_URL }}
+          RELEASE_NOTES_LLM_MODEL: ${{ secrets.RELEASE_NOTES_LLM_MODEL }}
         run: |
           PREV=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD 2>/dev/null || true)
           IPA=$(basename assets/EnsoCode-*-unsigned.ipa)
