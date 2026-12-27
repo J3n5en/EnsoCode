@@ -133,7 +133,12 @@ import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { ScreenStutterHint } from './ScreenStutterHint';
 import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
-import { offerHasH264 } from './screenCodecHint';
+import {
+  demoteCodecInSdp,
+  offerHasAv1,
+  offerHasH264,
+  probeAv1HardwareDecode,
+} from './screenCodecHint';
 import { type CursorDotLook, createScreenCursorDot } from './screenCursorDot';
 import { createScreenDragSender } from './screenDragSender';
 import {
@@ -145,6 +150,7 @@ import {
 } from './screenFailure';
 import { createInputRejectionNotice } from './screenInputNotice';
 import { type CursorPoint, createScreenMoveSender } from './screenMoveSender';
+import { createNativeScreenClient, type NativeScreenClient } from './screenNativeClient';
 import { jpegSnapshot, type PeerSnapshot, readPeerSnapshot } from './screenNetworkStats';
 import { readScreenPeerStats, type ScreenVideoRoute } from './screenPeerStats';
 import {
@@ -170,6 +176,7 @@ import {
   type ScreenPipFailure,
   type ScreenPipState,
 } from './screenSystemPip';
+import { probeNativeWebCodecsSupport } from './screenWebCodecsDecoder';
 import { useStickyModifiers } from './stickyModifiers';
 import { isTouchGuideSeen, markTouchGuideSeen } from './touchGuideSeen';
 import { useBrowserFullscreen } from './useBrowserFullscreen';
@@ -569,6 +576,10 @@ export function ScreenLiveView({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const nativeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const nativeClientRef = useRef<NativeScreenClient | null>(null);
+  const nativeBlockedRef = useRef(false);
+  const nativeFirstFrameSentRef = useRef(false);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenPipRef = useRef<ScreenPip | null>(null);
   const pipWindowRef = useRef<HTMLDivElement | null>(null);
@@ -1101,9 +1112,14 @@ export function ScreenLiveView({
       if (videoRef.current) {
         videoRef.current.srcObject = null;
       }
+      if (nativeClientRef.current) {
+        nativeClientRef.current.close();
+        nativeClientRef.current = null;
+      }
+      nativeFirstFrameSentRef.current = false;
       screenPipRef.current?.setLive(null);
       setMode((prev) => {
-        if (prev === 'webrtc') {
+        if (prev === 'webrtc' || prev === 'native') {
           freezeWatchRef.current.setMode('jpeg', Date.now());
           return 'jpeg';
         }
@@ -1212,6 +1228,18 @@ export function ScreenLiveView({
     if (connectTimerRef.current) clearTimeout(connectTimerRef.current);
     connectTimerRef.current = setTimeout(() => {
       connectTimerRef.current = null;
+      const sid = sessionIdRef.current;
+      if (nativeClientRef.current) {
+        // 原生通道连上却没出首帧：直接换回老 WebRTC 视频轨，别让用户对着黑屏等
+        nativeBlockedRef.current = true;
+        nativeClientRef.current.close();
+        nativeClientRef.current = null;
+        if (sid) {
+          armConnectTimer();
+          sendLegacyWebRtcOfferRequestRef.current(sid);
+        }
+        return;
+      }
       // 电脑靠这几个词记下卡在哪，格式见 remoteScreenVideoLog.ts
       const pc = pcRef.current;
       const seen = pc ? `ice-${pc.iceConnectionState}` : 'no-offer';
@@ -1234,17 +1262,9 @@ export function ScreenLiveView({
     [api]
   );
 
-  const requestWebRtcUpgrade = useCallback(
+  const sendLegacyWebRtcOfferRequest = useCallback(
     (sessionId: string) => {
       if (!api) return;
-      if (typeof RTCPeerConnection === 'undefined') {
-        void api
-          .signal({ kind: 'downgrade', sessionId, reason: 'no-webrtc' })
-          .catch(() => undefined);
-        return;
-      }
-      videoRetryRef.current.started(Date.now());
-      armConnectTimer();
       const wanted = lowLatencyRef.current;
       videoLowLatencyRef.current = wanted;
       void api
@@ -1256,7 +1276,45 @@ export function ScreenLiveView({
         })
         .catch(() => undefined);
     },
-    [api, armConnectTimer]
+    [api]
+  );
+
+  const requestWebRtcUpgrade = useCallback(
+    (sessionId: string) => {
+      if (!api) return;
+      if (typeof RTCPeerConnection === 'undefined') {
+        void api
+          .signal({ kind: 'downgrade', sessionId, reason: 'no-webrtc' })
+          .catch(() => undefined);
+        return;
+      }
+      videoRetryRef.current.started(Date.now());
+      armConnectTimer();
+      // 支持 WebCodecs 且当前是整屏源时，优先尝试原生硬编 DataChannel（HEVC / H.264 / 4:4:4 + 混合无损脏块）；
+      // 宿主无原生二进制或协商失败时回落到标准 WebRTC 视频轨
+      const isWindowSource = activeSourceIdRef.current?.startsWith('window:') === true;
+      if (typeof VideoDecoder !== 'undefined' && !nativeBlockedRef.current && !isWindowSource) {
+        void probeNativeWebCodecsSupport().then((probe) => {
+          if (sessionIdRef.current !== sessionId) return;
+          if (!probe.supported || nativeBlockedRef.current) {
+            sendLegacyWebRtcOfferRequest(sessionId);
+            return;
+          }
+          void api
+            .signal({
+              kind: 'request-native-offer',
+              sessionId,
+              codecs: probe.codecs,
+              hybridTiles: true,
+              iceServers: DEFAULT_ICE_SERVERS,
+            })
+            .catch(() => sendLegacyWebRtcOfferRequest(sessionId));
+        });
+        return;
+      }
+      sendLegacyWebRtcOfferRequest(sessionId);
+    },
+    [api, armConnectTimer, sendLegacyWebRtcOfferRequest]
   );
 
   const applyHostLock = useCallback(
@@ -1460,7 +1518,13 @@ export function ScreenLiveView({
         pc.oniceconnectionstatechange = checkState;
         pc.onconnectionstatechange = checkState;
 
-        await pc.setRemoteDescription({ type: 'offer', sdp });
+        // 发送端若因硬编把 AV1 放最前，无 AV1 硬解的观看端把它压到末尾，首轮直接协商 H.265 / H.264
+        let effectiveOffer = sdp;
+        if (offerHasAv1(sdp) && !(await probeAv1HardwareDecode())) {
+          if (pcRef.current !== pc) return;
+          effectiveOffer = demoteCodecInSdp(sdp, 'AV1');
+        }
+        await pc.setRemoteDescription({ type: 'offer', sdp: effectiveOffer });
         if (pcRef.current !== pc) return;
         for (const candidate of pendingRemoteIceRef.current) {
           await pc.addIceCandidate(candidate).catch(() => undefined);
@@ -1478,6 +1542,62 @@ export function ScreenLiveView({
     },
     [api, armConnectTimer, teardownPeer]
   );
+
+  const handleNativeOffer = useCallback(
+    async (sessionId: string, sdp: string) => {
+      if (!api || typeof RTCPeerConnection === 'undefined' || sessionIdRef.current !== sessionId) {
+        return;
+      }
+      teardownPeer(false);
+      armConnectTimer();
+      nativeFirstFrameSentRef.current = false;
+      const client = createNativeScreenClient(() => nativeCanvasRef.current, {
+        onSendAnswer: async (sid, answerSdp) => {
+          await api.signal({ kind: 'native-answer', sessionId: sid, sdp: answerSdp });
+        },
+        onSendIce: (sid, candidate, sdpMid, sdpMLineIndex) => {
+          void api
+            .signal({ kind: 'native-ice', sessionId: sid, candidate, sdpMid, sdpMLineIndex })
+            .catch(() => undefined);
+        },
+        onFrameRendered: ({ width, height, decodedFrames }) => {
+          if (sessionIdRef.current !== sessionId || !mountedRef.current) return;
+          if (!nativeFirstFrameSentRef.current) {
+            nativeFirstFrameSentRef.current = true;
+            if (connectTimerRef.current) {
+              clearTimeout(connectTimerRef.current);
+              connectTimerRef.current = null;
+            }
+            if (videoRetryRef.current.playing(Date.now())) {
+              void api.signal({ kind: 'video-playing', sessionId }).catch(() => undefined);
+            }
+            freezeWatchRef.current.setMode('webrtc', Date.now());
+            setFreezeStatus('healthy');
+            setMode('native');
+            setPhase('live');
+          }
+          setVideoSize((prev) =>
+            prev && prev.width === width && prev.height === height ? prev : { width, height }
+          );
+          freezeWatchRef.current.onVideoFrameObserved(decodedFrames, Date.now());
+        },
+        onFallback: () => {
+          if (sessionIdRef.current !== sessionId) return;
+          nativeBlockedRef.current = true;
+          teardownPeer(false);
+          sendLegacyWebRtcOfferRequest(sessionId);
+        },
+      });
+      nativeClientRef.current = client;
+      await client.acceptOffer(sessionId, sdp, DEFAULT_ICE_SERVERS);
+    },
+    [api, armConnectTimer, sendLegacyWebRtcOfferRequest, teardownPeer]
+  );
+
+  const handleNativeOfferRef = useRef(handleNativeOffer);
+  handleNativeOfferRef.current = handleNativeOffer;
+  const sendLegacyWebRtcOfferRequestRef = useRef(sendLegacyWebRtcOfferRequest);
+  sendLegacyWebRtcOfferRequestRef.current = sendLegacyWebRtcOfferRequest;
 
   const refreshSources = useCallback(async () => {
     if (!api) return { ok: false as const, unsupported: true };
@@ -1728,6 +1848,7 @@ export function ScreenLiveView({
       setReconnectPlan(null);
       setPhase('connecting');
       setErrorMessage(null);
+      nativeBlockedRef.current = false;
       hostLockStateRef.current = 'unlocked';
       setHostLockState('unlocked');
       clearLockInput();
@@ -1813,7 +1934,10 @@ export function ScreenLiveView({
   }, [activeSourceId]);
 
   const lockSetupLine = lockSetupText(t, lockSetup);
-  const pictureReady = phase === 'live' && !hostLocked && (frameSrc !== null || mode === 'webrtc');
+  const pictureReady =
+    phase === 'live' &&
+    !hostLocked &&
+    (frameSrc !== null || mode === 'webrtc' || mode === 'native');
   useEffect(() => {
     if (minimized) return;
     if (openPanel === 'touch') {
@@ -2037,9 +2161,33 @@ export function ScreenLiveView({
           videoRetryRef.current.ended(Date.now());
           teardownPeerRef.current(false);
           return;
+        case 'native-offer':
+          void handleNativeOfferRef.current(ev.sessionId, ev.sdp);
+          return;
+        case 'native-ice':
+          nativeClientRef.current?.addIce({
+            candidate: ev.candidate,
+            sdpMid: ev.sdpMid ?? undefined,
+            sdpMLineIndex: ev.sdpMLineIndex ?? undefined,
+          });
+          return;
+        case 'native-downgrade':
+          nativeBlockedRef.current = true;
+          if (nativeClientRef.current) {
+            nativeClientRef.current.close();
+            nativeClientRef.current = null;
+          }
+          if (sessionIdRef.current === ev.sessionId && !pcRef.current) {
+            sendLegacyWebRtcOfferRequestRef.current(ev.sessionId);
+          }
+          return;
         case 'pulse':
           freezeWatchRef.current.onPulse(
-            { mode: ev.mode, jpegSeq: ev.jpegSeq, videoFrames: ev.videoFrames },
+            {
+              mode: ev.mode === 'native' ? 'webrtc' : ev.mode,
+              jpegSeq: ev.jpegSeq,
+              videoFrames: ev.videoFrames,
+            },
             Date.now()
           );
           return;
@@ -2113,7 +2261,10 @@ export function ScreenLiveView({
   // 码流分辨率随缩放、画质和网络变化，画面大小不能跟着变：尺寸取画面源的，形状明显不同时才信码流
   const contentDims = useMemo(() => {
     const stream =
-      mode === 'webrtc' && videoSize && videoSize.width > 0 && videoSize.height > 0
+      (mode === 'webrtc' || mode === 'native') &&
+      videoSize &&
+      videoSize.width > 0 &&
+      videoSize.height > 0
         ? videoSize
         : frameSize;
     if (!activeSource || activeSource.width <= 0 || activeSource.height <= 0) return stream;
@@ -3510,6 +3661,29 @@ export function ScreenLiveView({
   const readNetwork = async () => {
     const sid = sessionIdRef.current;
     if (phase !== 'live' || !sid) return null;
+    if (mode === 'native' && nativeClientRef.current) {
+      const nativePeer = nativeClientRef.current.getPeer();
+      const stats = nativeClientRef.current.getStatsSnapshot();
+      const base = nativePeer ? await readPeerSnapshot(nativePeer) : null;
+      return {
+        line: nativePeer ?? sid,
+        snapshot: {
+          counters: {
+            stream: 'webrtc' as const,
+            at: Date.now(),
+            bytes: stats.bytes,
+            frames: stats.frames,
+            processingSeconds: null,
+            packetsReceived: null,
+            packetsLost: null,
+          },
+          rttMs: base?.rttMs ?? null,
+          frameSize: stats.size ?? videoSize,
+          codec: stats.codec ? `${stats.codec} · Native` : 'Native',
+          path: base?.path ?? null,
+        },
+      };
+    }
     const pc = mode === 'webrtc' ? pcRef.current : null;
     if (pc) return { line: pc, snapshot: await readPeerSnapshot(pc) };
     return {
@@ -3585,13 +3759,15 @@ export function ScreenLiveView({
   const hintY = keyboardHint.at && renderedRect.top + keyboardHint.at.fy * renderedRect.height;
 
   const videoVisible = mode === 'webrtc';
-  // WebRTC 视频自己连，和手机隧道各走各的；只有 JPEG 才跟着隧道走
+  const nativeVisible = mode === 'native';
+  const liveStreamVisible = videoVisible || nativeVisible;
+  // WebRTC / Native 视频自己连，和手机隧道各走各的；只有 JPEG 才跟着隧道走
   const tunnelRoute = remoteLink?.state === 'online' ? remoteLink.transport : null;
-  const route = videoVisible ? videoRoute : tunnelRoute;
-  // 画面正经中继的 JPEG 才受限；WebRTC 自己直连时隧道走哪条都不影响
-  const relayed = route === 'relay' && !videoVisible ? relayLimit.active : undefined;
+  const route = videoVisible ? videoRoute : nativeVisible ? (videoRoute ?? 'direct') : tunnelRoute;
+  // 画面正经中继的 JPEG 才受限；直连视频流时隧道走哪条都不影响
+  const relayed = route === 'relay' && !liveStreamVisible ? relayLimit.active : undefined;
   const relayRaised = relayed !== undefined && relayed.kbps > REMOTE_SCREEN_RELAY_LIMIT.kbps;
-  const protocolLabel = videoVisible ? 'WebRTC' : 'JPEG';
+  const protocolLabel = nativeVisible ? 'Native' : videoVisible ? 'WebRTC' : 'JPEG';
   const routeLabel = route && (route === 'direct' ? t('Direct link') : t('Via relay'));
   const relayNote =
     relayed &&
@@ -3709,7 +3885,7 @@ export function ScreenLiveView({
         'flex flex-col',
         compact
           ? 'min-h-0 [&_button]:min-h-[40px] [&_button]:min-w-[40px]'
-          : 'absolute top-2 left-2 z-20 max-h-[75%] w-[min(22rem,calc(100%-1rem))] sm:w-[min(32rem,calc(100%-1rem))]'
+          : 'no-drag absolute top-2 left-2 z-20 max-h-[75%] w-[min(22rem,calc(100%-1rem))] sm:w-[min(32rem,calc(100%-1rem))]'
       )}
     >
       <ScreenAppLibrary
@@ -3751,7 +3927,7 @@ export function ScreenLiveView({
   );
   const networkDetails = (
     <ScreenNetworkDetails
-      className={compact ? 'min-h-0 w-full sm:w-full' : 'absolute top-2 left-2 z-20'}
+      className={compact ? 'min-h-0 w-full sm:w-full' : 'no-drag absolute top-2 left-2 z-20'}
       read={readNetwork}
       targetFps={relayed ? Math.min(qualityOpts.fps, relayed.fps) : qualityOpts.fps}
       connectedAt={phase === 'live' ? connectedAt : null}
@@ -3775,8 +3951,14 @@ export function ScreenLiveView({
               'fixed w-48 overflow-hidden rounded-xl border border-white/15 bg-black shadow-2xl',
               !pipBox && 'right-3 bottom-20'
             )
-          : // 标题栏的拖拽区不看遮挡，不豁免的话点顶栏按钮会变成拖窗口
-            'no-drag fixed inset-0 overflow-hidden bg-black text-white select-none'
+          : cn(
+              'fixed inset-0 overflow-hidden bg-black text-white select-none',
+              // 内嵌时整层盖在主窗口上：不写 no-drag 的话，落在主窗口标题栏那条矩形里的
+              // 拖动会拖主窗口。独立窗口反过来不能写：Electron 44+ 的 app-region 按矩形相减，
+              // 一个铺满窗口的 no-drag 会把顶栏的 drag 区域整个抹掉（顶栏就拖不动了）。
+              // 独立窗口里叠在顶栏上的浮层自己挂 no-drag（见下面的面板）。
+              !inWindow && 'no-drag'
+            )
       )}
       style={{ zIndex: Z_INDEX.MODAL_CONTENT, ...pipBox }}
     >
@@ -3912,7 +4094,7 @@ export function ScreenLiveView({
                           ? 'bg-red-400'
                           : freezeStatus === 'suspected'
                             ? 'bg-amber-400'
-                            : mode === 'webrtc'
+                            : liveStreamVisible
                               ? 'bg-emerald-400'
                               : 'bg-sky-400'
                         : 'bg-amber-400'
@@ -4178,10 +4360,22 @@ export function ScreenLiveView({
               className={cn(
                 'pointer-events-none absolute',
                 !mediaStyle && 'inset-0 h-full w-full object-contain',
-                videoVisible && 'opacity-0'
+                liveStreamVisible && 'opacity-0'
               )}
             />
           )}
+
+          {/* Upgrade Native WebCodecs + WebGL2 crisp canvas layer */}
+          <canvas
+            ref={nativeCanvasRef}
+            data-enso="screen-native-canvas"
+            style={mediaStyle}
+            className={cn(
+              'pointer-events-none absolute',
+              !mediaStyle && 'inset-0 h-full w-full object-contain',
+              !nativeVisible && 'hidden'
+            )}
+          />
 
           {/* Upgrade WebRTC video layer */}
           <video
@@ -4237,7 +4431,7 @@ export function ScreenLiveView({
               onClick={handleResetZoom}
               aria-label={t('Reset zoom')}
               title={t('Reset zoom')}
-              className="absolute top-2 left-2 z-10 rounded-full border border-white/15 bg-neutral-950/85 px-2.5 py-1 font-mono text-[11px] font-medium text-white shadow backdrop-blur hover:bg-neutral-900"
+              className="no-drag absolute top-2 left-2 z-10 rounded-full border border-white/15 bg-neutral-950/85 px-2.5 py-1 font-mono text-[11px] font-medium text-white shadow backdrop-blur hover:bg-neutral-900"
             >
               {transform.zoom.toFixed(1)}×
             </button>
@@ -4271,7 +4465,7 @@ export function ScreenLiveView({
               data-enso="screen-freeze-banner"
               onPointerDown={(ev) => ev.stopPropagation()}
               style={captionTop}
-              className="absolute top-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/35 bg-neutral-950/90 px-3 py-1 text-xs text-amber-200 shadow-lg backdrop-blur"
+              className="no-drag absolute top-2 left-1/2 z-20 flex -translate-x-1/2 items-center gap-2 rounded-full border border-amber-400/35 bg-neutral-950/90 px-3 py-1 text-xs text-amber-200 shadow-lg backdrop-blur"
             >
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-400" />
               <span className="whitespace-nowrap">{t('Recovering stream…')}</span>
@@ -4476,7 +4670,7 @@ export function ScreenLiveView({
             <div
               data-enso="screen-source-sheet"
               onPointerDown={(ev) => ev.stopPropagation()}
-              className="absolute top-2 left-2 z-20 flex max-h-[calc(100%-1rem)] w-[min(22rem,calc(100%-1rem))] flex-col gap-1.5"
+              className="no-drag absolute top-2 left-2 z-20 flex max-h-[calc(100%-1rem)] w-[min(22rem,calc(100%-1rem))] flex-col gap-1.5"
             >
               <div className="flex shrink-0 rounded-xl border border-white/15 bg-neutral-950/95 p-1 shadow-2xl">
                 <button
@@ -4519,7 +4713,7 @@ export function ScreenLiveView({
               data-enso="screen-more-menu"
               onPointerDown={(ev) => ev.stopPropagation()}
               style={captionTop}
-              className="absolute top-2 right-2 z-20 w-[248px] rounded-xl border border-white/15 bg-neutral-950/95 p-1 text-white shadow-2xl backdrop-blur select-none"
+              className="no-drag absolute top-2 right-2 z-20 w-[248px] rounded-xl border border-white/15 bg-neutral-950/95 p-1 text-white shadow-2xl backdrop-blur select-none"
             >
               <ScreenMenuRow
                 name="screen-scale-toggle"
@@ -4561,7 +4755,7 @@ export function ScreenLiveView({
           {!minimized && openPanel === 'scale' && (
             <ScreenScaleMenu
               style={captionTop}
-              className={cn('absolute top-2 right-2 z-20', compact && COMPACT_PANEL)}
+              className={cn('no-drag absolute top-2 right-2 z-20', compact && COMPACT_PANEL)}
               scaleMode={transform.scaleMode}
               zoom={transform.zoom}
               autoViewport={autoViewport}
@@ -4582,7 +4776,7 @@ export function ScreenLiveView({
           {!minimized && openPanel === 'touch' && (
             <ScreenTouchGuide
               style={captionPanel}
-              className={cn('absolute top-2 right-2 z-20', compact && COMPACT_PANEL)}
+              className={cn('no-drag absolute top-2 right-2 z-20', compact && COMPACT_PANEL)}
               toolbarsHidden={toolbarsCollapsed}
               mode={pointerMode}
               onModeChange={choosePointerMode}
@@ -4599,7 +4793,7 @@ export function ScreenLiveView({
               onPointerDown={(ev) => ev.stopPropagation()}
               style={captionTop}
               className={cn(
-                'absolute top-2 right-2 z-20 w-72 rounded-xl border border-white/15 bg-neutral-950/95 p-3 shadow-2xl backdrop-blur',
+                'no-drag absolute top-2 right-2 z-20 w-72 rounded-xl border border-white/15 bg-neutral-950/95 p-3 shadow-2xl backdrop-blur',
                 compact && COMPACT_PANEL
               )}
             >

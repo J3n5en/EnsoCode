@@ -52,12 +52,12 @@ afterEach(async () => {
 });
 
 describe('远程控屏独立窗口与主界面', () => {
-  it('开独立窗口成功时只显示占位提示，不再挂第二份画面', async () => {
+  it('开独立窗口成功时主界面什么都不铺，也不再挂第二份画面', async () => {
     await renderHost();
     await act(async () => openScreenLive());
 
     expect(view()).toBe('external');
-    expect(find('[data-enso="remote-screen-external"]')).not.toBeNull();
+    expect(container.childElementCount).toBe(0);
     expect(find('[data-test="screen-live"]')).toBeNull();
   });
 
@@ -68,7 +68,6 @@ describe('远程控屏独立窗口与主界面', () => {
 
     expect(view()).toBe('expanded');
     expect(find('[data-test="screen-live"]')).not.toBeNull();
-    expect(find('[data-enso="remote-screen-external"]')).toBeNull();
   });
 
   it('独立窗口关掉后占位收回，回到工作区', async () => {
@@ -77,15 +76,15 @@ describe('远程控屏独立窗口与主界面', () => {
     await act(async () => emitClosed());
 
     expect(view()).toBe('closed');
-    expect(find('[data-enso="remote-screen-external"]')).toBeNull();
+    expect(container.childElementCount).toBe(0);
   });
 
-  it('节点层刷新时独立窗口还开着就补回占位', async () => {
+  it('节点层刷新时独立窗口还开着就补回「已打开」状态', async () => {
     api.isRemoteScreenOpen.mockResolvedValue(true);
     await renderHost();
     await act(async () => {});
 
     expect(view()).toBe('external');
-    expect(find('[data-enso="remote-screen-external"]')).not.toBeNull();
+    expect(container.childElementCount).toBe(0);
   });
 });
