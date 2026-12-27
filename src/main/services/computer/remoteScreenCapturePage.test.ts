@@ -159,6 +159,7 @@ function openPage(file: string): void {
             frameHeight: height,
             codecId: 'C',
             framesPerSecond: page.encodedFps,
+            framesEncoded: page.encodedFrames,
           },
           { type: 'codec', id: 'C', mimeType: page.codec },
         ];
@@ -461,7 +462,10 @@ describe('remote screen capture page', () => {
     const seen: Array<{ kind: string; attempt?: number; sdp?: string }> = [];
     page.codec = 'video/H264';
     page.encodedFps = 8;
+    // 桌面一直在动（每拍 45 帧），编码器只编出 6 帧：这才是编码跟不上
     for (let i = 0; i < 3; i += 1) {
+      page.decodedFrames += 45;
+      page.encodedFrames += 6;
       page.pulse();
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
@@ -475,6 +479,29 @@ describe('remote screen capture page', () => {
     page.pulse();
     await collectSignals(seen);
     expect(seen.filter((signal) => signal.kind === 'webrtc-offer')).toHaveLength(1);
+  });
+
+  it('keeps H.264 when the desktop itself is producing almost no frames', async () => {
+    page.offer = BOTH_CODECS;
+    const driver = createElectronCaptureDriver({ onFrame: () => {}, onSignal: () => {} });
+    await driver.start({ sessionId: 's1', mediaSourceId: 'screen:1', ...OPTS, fps: 90 });
+    await driver.requestWebRtcOffer('s1');
+    await driver.setWebRtcAnswer('s1', 'answer');
+    driver.confirmWebRtcVideo('s1');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    drainSignals();
+    const seen: Array<{ kind: string; attempt?: number; sdp?: string }> = [];
+    page.codec = 'video/H264';
+    page.encodedFps = 2;
+    // 静止桌面：桌面每拍只出 3 帧（一个跳秒的时钟），编码器把这 3 帧都编了
+    for (let i = 0; i < 5; i += 1) {
+      page.decodedFrames += 3;
+      page.encodedFrames += 3;
+      page.pulse();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await collectSignals(seen);
+    expect(seen.filter((signal) => signal.kind === 'webrtc-offer')).toHaveLength(0);
   });
 
   it('keeps H.264 when the link, not the encoder, is the limit', async () => {
