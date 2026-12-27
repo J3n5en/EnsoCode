@@ -134,6 +134,12 @@ import { ScreenStutterHint } from './ScreenStutterHint';
 import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
 import {
+  clipboardContentFingerprint,
+  createClipboardSyncGate,
+  readLocalClipboardContent,
+  writeLocalClipboardContent,
+} from './screenClipboardSync';
+import {
   demoteCodecInSdp,
   offerHasAv1,
   offerHasH264,
@@ -177,6 +183,7 @@ import {
   type ScreenPipFailure,
   type ScreenPipState,
 } from './screenSystemPip';
+import { prefersNativeVideoRoute, shouldRebuildVideoRoute } from './screenVideoRoute';
 import { probeNativeWebCodecsSupport } from './screenWebCodecsDecoder';
 import { useStickyModifiers } from './stickyModifiers';
 import { isTouchGuideSeen, markTouchGuideSeen } from './touchGuideSeen';
@@ -501,13 +508,23 @@ export function ScreenLiveView({
     () => readScreenPref('capture-system-keys') !== 'false'
   );
   const [remoteCursorShape, setRemoteCursorShape] = useState<RemoteScreenCursorShape>('default');
+  const [remoteAudio, setRemoteAudio] = useState(() => readScreenPref('remote-audio') === 'true');
+  const [autoClipboard, setAutoClipboard] = useState(
+    () => readScreenPref('auto-clipboard') !== 'false'
+  );
   const [scrollStripOn, setScrollStripOn] = useState(
     () => readScreenPref('scroll-strip') !== 'false'
   );
   const lowLatencyRef = useRef(lowLatency);
   lowLatencyRef.current = lowLatency;
+  const remoteAudioRef = useRef(remoteAudio);
+  remoteAudioRef.current = remoteAudio;
+  const autoClipboardRef = useRef(autoClipboard);
+  autoClipboardRef.current = autoClipboard;
+  const [clipboardGate] = useState(createClipboardSyncGate);
   /** 眼下这路视频是按哪种要求建的 */
   const videoLowLatencyRef = useRef(lowLatency);
+  const videoAudioRef = useRef(remoteAudio);
   const [transform, setTransform] = useState<StageTransform>(() => ({
     ...DEFAULT_STAGE_TRANSFORM,
     scaleMode: loadStoredScaleMode(),
@@ -1266,13 +1283,16 @@ export function ScreenLiveView({
     (sessionId: string) => {
       if (!api) return;
       const wanted = lowLatencyRef.current;
+      const wantAudio = remoteAudioRef.current;
       videoLowLatencyRef.current = wanted;
+      videoAudioRef.current = wantAudio;
       void api
         .signal({
           kind: 'request-offer',
           sessionId,
           iceServers: DEFAULT_ICE_SERVERS,
           ...(wanted ? { lowLatency: true } : {}),
+          ...(wantAudio ? { audio: true } : {}),
         })
         .catch(() => undefined);
     },
@@ -1290,10 +1310,22 @@ export function ScreenLiveView({
       }
       videoRetryRef.current.started(Date.now());
       armConnectTimer();
+      // 这一路是按什么要求建的；原生只出画面，所以音频请求必须落到下面那条 WebRTC 轨
+      const wanted = lowLatencyRef.current;
+      const wantAudio = remoteAudioRef.current;
+      videoLowLatencyRef.current = wanted;
+      videoAudioRef.current = wantAudio;
       // 支持 WebCodecs 且当前是整屏源时，优先尝试原生硬编 DataChannel（HEVC / H.264 / 4:4:4 + 混合无损脏块）；
       // 宿主无原生二进制或协商失败时回落到标准 WebRTC 视频轨
       const isWindowSource = activeSourceIdRef.current?.startsWith('window:') === true;
-      if (typeof VideoDecoder !== 'undefined' && !nativeBlockedRef.current && !isWindowSource) {
+      if (
+        prefersNativeVideoRoute({
+          hasVideoDecoder: typeof VideoDecoder !== 'undefined',
+          windowSource: isWindowSource,
+          wantAudio,
+          nativeBlocked: nativeBlockedRef.current,
+        })
+      ) {
         void probeNativeWebCodecsSupport().then((probe) => {
           if (sessionIdRef.current !== sessionId) return;
           if (!probe.supported || nativeBlockedRef.current) {
@@ -1375,13 +1407,64 @@ export function ScreenLiveView({
     [clearLockInput, dropPicture]
   );
 
-  // 延迟要求在建视频时就定下，改了要换一路；还在连的等播出来再换，中途再要一次会收到两份
+  // 延迟或声音要求在建视频时就定下，改了要换一路；还在连的等播出来再换，中途再要一次会收到两份。
+  // native 管线没有音轨：在 native 下打开声音必须切回 WebRTC
   useEffect(() => {
     const sid = sessionIdRef.current;
-    if (mode !== 'webrtc' || linkDown || !sid || videoLowLatencyRef.current === lowLatency) return;
-    teardownPeer(true, 'latency-changed');
+    if (
+      !sid ||
+      !shouldRebuildVideoRoute({
+        mode,
+        linkDown,
+        builtAudio: videoAudioRef.current,
+        remoteAudio,
+        builtLowLatency: videoLowLatencyRef.current,
+        lowLatency,
+      })
+    ) {
+      return;
+    }
+    teardownPeer(true, videoAudioRef.current !== remoteAudio ? 'audio-changed' : 'latency-changed');
     requestWebRtcUpgrade(sid);
-  }, [linkDown, lowLatency, mode, requestWebRtcUpgrade, teardownPeer]);
+  }, [linkDown, lowLatency, mode, remoteAudio, requestWebRtcUpgrade, teardownPeer]);
+
+  // 同步宿主剪贴板推送开关，并在窗口获焦时把本机新复制的文本/图片静默同步到远程电脑
+  useEffect(() => {
+    const sid = sessionIdRef.current;
+    if (phase !== 'live' || !sid || !api) return;
+    void api
+      .signal({ kind: 'clipboard-sync-toggle', sessionId: sid, enabled: autoClipboard })
+      .catch(() => undefined);
+  }, [api, autoClipboard, phase]);
+
+  useEffect(() => {
+    if (phase !== 'live' || !autoClipboard || !api) return;
+    const syncLocalToHost = async () => {
+      const sid = sessionIdRef.current;
+      if (!sid || hostLockStateRef.current !== 'unlocked') return;
+      const local = await readLocalClipboardContent();
+      if (!local || !clipboardGate.shouldPush(local.fingerprint)) return;
+      clipboardGate.notePushed(local.fingerprint);
+      if (local.imagePngBase64) {
+        void api
+          .input(sid, {
+            kind: 'clipboardImage',
+            imagePngBase64: local.imagePngBase64,
+            paste: false,
+          })
+          .catch(() => undefined);
+      } else if (local.text) {
+        void api
+          .input(sid, { kind: 'clipboardPaste', text: local.text, paste: false })
+          .catch(() => undefined);
+      }
+    };
+    const onFocus = () => {
+      void syncLocalToHost();
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [api, autoClipboard, phase, clipboardGate.notePushed, clipboardGate.shouldPush]);
 
   const isWatching = useCallback(
     () => !document.hidden || isVideoInSystemPip(pipVideoRef.current),
@@ -2194,6 +2277,20 @@ export function ScreenLiveView({
         case 'cursor-shape':
           setRemoteCursorShape(ev.shape);
           return;
+        case 'clipboard-sync': {
+          if (!autoClipboardRef.current) return;
+          clipboardGate.noteRemoteApplied(clipboardContentFingerprint(ev.text, ev.imagePngBase64));
+          void writeLocalClipboardContent({
+            text: ev.text,
+            imagePngBase64: ev.imagePngBase64,
+          }).then(async (written) => {
+            if (!written) return;
+            // 系统会重编码图片：按本地真正读到的内容重记，免得下次获焦又推回去
+            const applied = await readLocalClipboardContent();
+            if (applied) clipboardGate.noteRemoteApplied(applied.fingerprint);
+          });
+          return;
+        }
         case 'stopped':
           handleStoppedRef.current(ev);
           return;
@@ -2218,7 +2315,7 @@ export function ScreenLiveView({
       const sid = dropSessionRef.current();
       if (sid) void remoteScreenApi.stop(sid).catch(() => undefined);
     };
-  }, [scrollSender.cancel]);
+  }, [scrollSender.cancel, clipboardGate.noteRemoteApplied]);
 
   const stageSizeRef = useRef(stageSize);
   stageSizeRef.current = stageSize;
@@ -4385,7 +4482,7 @@ export function ScreenLiveView({
             ref={videoRef}
             data-enso="screen-video-layer"
             autoPlay
-            muted
+            muted={!remoteAudio}
             playsInline
             style={mediaStyle}
             className={cn(
@@ -5017,6 +5114,76 @@ export function ScreenLiveView({
                       className={cn(
                         'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
                         captureSystemKeys ? 'translate-x-4.5' : 'translate-x-1'
+                      )}
+                    />
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={remoteAudio}
+                  data-enso="screen-remote-audio"
+                  onClick={() => {
+                    const next = !remoteAudio;
+                    setRemoteAudio(next);
+                    writeScreenPref('remote-audio', String(next));
+                  }}
+                  className="flex w-full touch-manipulation items-center justify-between gap-3 border-t border-white/10 pt-2 text-left"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-xs font-medium text-white/90">
+                      {t('Remote audio')}
+                    </span>
+                    <span className="block text-[10px] leading-snug text-white/55">
+                      {t('Play sound from the remote computer')}
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+                      remoteAudio ? 'bg-sky-500' : 'bg-white/20'
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
+                        remoteAudio ? 'translate-x-4.5' : 'translate-x-1'
+                      )}
+                    />
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoClipboard}
+                  data-enso="screen-auto-clipboard"
+                  onClick={() => {
+                    const next = !autoClipboard;
+                    setAutoClipboard(next);
+                    writeScreenPref('auto-clipboard', String(next));
+                  }}
+                  className="flex w-full touch-manipulation items-center justify-between gap-3 border-t border-white/10 pt-2 text-left"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-xs font-medium text-white/90">
+                      {t('Auto-sync clipboard')}
+                    </span>
+                    <span className="block text-[10px] leading-snug text-white/55">
+                      {t('Sync copied text and images both ways')}
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+                      autoClipboard ? 'bg-sky-500' : 'bg-white/20'
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
+                        autoClipboard ? 'translate-x-4.5' : 'translate-x-1'
                       )}
                     />
                   </span>

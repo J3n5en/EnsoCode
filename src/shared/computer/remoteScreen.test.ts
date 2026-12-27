@@ -242,6 +242,58 @@ describe('remoteScreen shared protocol', () => {
     }
   });
 
+  it('carries the remote audio request only when it is explicitly true', () => {
+    const ask = (extra: object) =>
+      parseRemoteScreenSignal({ kind: 'request-offer', sessionId: 's1', ...extra });
+    expect(ask({ audio: true })).toEqual({ kind: 'request-offer', sessionId: 's1', audio: true });
+    for (const extra of [{}, { audio: false }, { audio: 'true' }, { audio: 1 }]) {
+      expect(ask(extra)).toEqual({ kind: 'request-offer', sessionId: 's1' });
+    }
+  });
+
+  it('bounds image clipboard pastes and only accepts a real sync toggle flag', () => {
+    const png = 'iVBORw0KGgoAAAANSUhEUgAAAAE=';
+    expect(parseRemoteScreenInputCommand({ kind: 'clipboardImage', imagePngBase64: png })).toEqual({
+      kind: 'clipboardImage',
+      imagePngBase64: png,
+    });
+    expect(
+      parseRemoteScreenInputCommand({ kind: 'clipboardImage', imagePngBase64: png, paste: false })
+    ).toEqual({ kind: 'clipboardImage', imagePngBase64: png, paste: false });
+    // 空图、超限图、坏 paste 都拒收
+    expect(
+      parseRemoteScreenInputCommand({ kind: 'clipboardImage', imagePngBase64: '' })
+    ).toBeNull();
+    expect(
+      parseRemoteScreenInputCommand({
+        kind: 'clipboardImage',
+        imagePngBase64: 'A'.repeat(REMOTE_SCREEN_LIMITS.maxClipboardImageBase64Chars + 1),
+      })
+    ).toBeNull();
+    expect(
+      parseRemoteScreenInputCommand({
+        kind: 'clipboardImage',
+        imagePngBase64: png,
+        paste: 'no',
+      })
+    ).toBeNull();
+    // 恰好在上限的图片可以过
+    expect(
+      parseRemoteScreenInputCommand({
+        kind: 'clipboardImage',
+        imagePngBase64: 'A'.repeat(REMOTE_SCREEN_LIMITS.maxClipboardImageBase64Chars),
+      })
+    ).toMatchObject({ kind: 'clipboardImage' });
+
+    expect(
+      parseRemoteScreenSignal({ kind: 'clipboard-sync-toggle', sessionId: 's1', enabled: false })
+    ).toEqual({ kind: 'clipboard-sync-toggle', sessionId: 's1', enabled: false });
+    expect(parseRemoteScreenSignal({ kind: 'clipboard-sync-toggle', sessionId: 's1' })).toBeNull();
+    expect(
+      parseRemoteScreenSignal({ kind: 'clipboard-sync-toggle', sessionId: 's1', enabled: 'yes' })
+    ).toBeNull();
+  });
+
   it('validates WebRTC signaling payloads', () => {
     expect(
       parseRemoteScreenSignal({

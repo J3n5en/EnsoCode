@@ -378,6 +378,56 @@ describe('ScreenLiveView', () => {
     expect(mock.inputs).toContainEqual({ kind: 'text', text: 'q', typed: true });
   });
 
+  it('takes the native WebCodecs route for a display when remote audio is off', async () => {
+    const native = globalThis as { VideoDecoder?: unknown };
+    const saved = native.VideoDecoder;
+    native.VideoDecoder = { isConfigSupported: async () => ({ supported: true }) };
+    try {
+      const mock = makeMockApi();
+      window.electronAPI = {
+        env: { platform: 'darwin' },
+        remoteScreen: mock.api,
+      } as unknown as Window['electronAPI'];
+      mount();
+      await act(async () => {
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      });
+      expect(mock.signals[0]).toMatchObject({ kind: 'request-native-offer', sessionId: 'sess-1' });
+    } finally {
+      if (saved === undefined) delete native.VideoDecoder;
+      else native.VideoDecoder = saved;
+    }
+  });
+
+  it('keeps the WebRTC route when remote audio is on, even though WebCodecs is available', async () => {
+    const native = globalThis as { VideoDecoder?: unknown };
+    const saved = native.VideoDecoder;
+    native.VideoDecoder = { isConfigSupported: async () => ({ supported: true }) };
+    localStorage.setItem('enso-remote-screen-remote-audio', 'true');
+    try {
+      const mock = makeMockApi();
+      window.electronAPI = {
+        env: { platform: 'darwin' },
+        remoteScreen: mock.api,
+      } as unknown as Window['electronAPI'];
+      mount();
+      await act(async () => {
+        for (let i = 0; i < 6; i += 1) await Promise.resolve();
+      });
+      // 原生管线没有音轨：要声音就必须走 WebRTC，并把 audio 带上
+      expect(mock.signals[0]).toMatchObject({
+        kind: 'request-offer',
+        sessionId: 'sess-1',
+        audio: true,
+      });
+      expect(mock.signals.some((signal) => signal.kind === 'request-native-offer')).toBe(false);
+    } finally {
+      localStorage.removeItem('enso-remote-screen-remote-audio');
+      if (saved === undefined) delete native.VideoDecoder;
+      else native.VideoDecoder = saved;
+    }
+  });
+
   it('stays on JPEG when WebRTC does not start playing, and keeps a playing video from idling out', async () => {
     vi.useFakeTimers();
     const mock = makeMockApi();

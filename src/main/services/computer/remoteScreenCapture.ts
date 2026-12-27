@@ -81,7 +81,8 @@ export interface CaptureDriver {
     sessionId: string,
     iceServers?: RemoteScreenIceServer[],
     lowLatency?: boolean,
-    attempt?: number
+    attempt?: number,
+    audio?: boolean
   ): Promise<void>;
   setWebRtcAnswer(sessionId: string, sdp: string): Promise<void>;
   addWebRtcIce(
@@ -114,9 +115,11 @@ function captureHtml(): string {
   let sessionId = null;
   let currentMediaSourceId = null;
   let stream = null;
+  let audioStream = null;
   let pc = null;
   let attempt = 0;
   let videoSender = null;
+  let lastAudio = false;
   /**
    * 顶住首帧用：屏幕不动时采集源不出新帧，视频通道连上了也没有画面可发，
    * 用户只能先看 JPEG，等到桌面下一次重绘（桌面时钟常常要一秒）才切过去。
@@ -291,6 +294,12 @@ function captureHtml(): string {
     if (pc) {
       try { pc.onicecandidate = null; pc.oniceconnectionstatechange = null; pc.onconnectionstatechange = null; } catch {}
       try { pc.close(); } catch {}
+    }
+    if (audioStream) {
+      for (const track of audioStream.getTracks()) {
+        try { track.stop(); } catch {}
+      }
+      audioStream = null;
     }
     pc = null;
     videoSender = null;
@@ -495,7 +504,13 @@ function captureHtml(): string {
   function renegotiateCodec() {
     if (!sessionId || !stream) return;
     // 新报价会先关掉旧连接，中间用 JPEG 顶住，观看端收到报价后换下一级编码重连
-    void window.__requestOffer(sessionId, lastIceServers, lastLowLatency, attempt + 1)
+    void window.__requestOffer(
+      sessionId,
+      lastIceServers,
+      lastLowLatency,
+      attempt + 1,
+      lastAudio,
+    )
       .then(() => captureJpeg(true))
       .catch(() => {});
   }
@@ -998,7 +1013,7 @@ function captureHtml(): string {
     };
   }
 
-  window.__requestOffer = async (id, iceServers, lowLatency, number) => {
+  window.__requestOffer = async (id, iceServers, lowLatency, number, wantAudio) => {
     if (id !== sessionId || !stream) return { ok: false, error: 'no-stream' };
     const track = stream.getVideoTracks()[0];
     if (!track) return { ok: false, error: 'no-video-track' };
@@ -1006,6 +1021,7 @@ function captureHtml(): string {
     attempt = number;
     lastIceServers = iceServers;
     lastLowLatency = lowLatency === true;
+    lastAudio = wantAudio === true;
     try {
       const config = {
         iceServers: Array.isArray(iceServers) && iceServers.length > 0
@@ -1017,6 +1033,25 @@ function captureHtml(): string {
       const primed = primePicture();
       primeAttached = primed;
       videoSender = peer.addTrack(primed ? primeTrack : track, primed ? primeStream : stream);
+      if (lastAudio && navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+        try {
+          const capturedAudio = await navigator.mediaDevices.getUserMedia({
+            audio: { mandatory: { chromeMediaSource: 'desktop' } },
+            video: false,
+          });
+          if (pc === peer && sessionId === id) {
+            const audioTrack = capturedAudio.getAudioTracks ? capturedAudio.getAudioTracks()[0] : null;
+            if (audioTrack) {
+              audioStream = capturedAudio;
+              peer.addTrack(audioTrack, capturedAudio);
+            } else {
+              for (const t of capturedAudio.getTracks()) { try { t.stop(); } catch {} }
+            }
+          } else {
+            for (const t of capturedAudio.getTracks()) { try { t.stop(); } catch {} }
+          }
+        } catch {}
+      }
       await applySenderParams();
 
       peer.onicecandidate = (ev) => {
@@ -1346,10 +1381,10 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
       if (!win || win.isDestroyed()) return;
       await exec(`window.__nudgeFrame && window.__nudgeFrame(${JSON.stringify(sessionId)})`);
     },
-    async requestWebRtcOffer(sessionId, iceServers, lowLatency, attempt) {
+    async requestWebRtcOffer(sessionId, iceServers, lowLatency, attempt, audio) {
       if (!win || win.isDestroyed()) return;
       await exec(
-        `window.__requestOffer(${JSON.stringify(sessionId)}, ${JSON.stringify(iceServers ?? [])}, ${lowLatency === true}, ${Number(attempt ?? 0)})`
+        `window.__requestOffer(${JSON.stringify(sessionId)}, ${JSON.stringify(iceServers ?? [])}, ${lowLatency === true}, ${Number(attempt ?? 0)}, ${audio === true})`
       );
     },
     async setWebRtcAnswer(sessionId, sdp) {

@@ -23,6 +23,8 @@ export const REMOTE_SCREEN_LIMITS = {
   maxQuality: 95,
   maxTextChars: 2000,
   maxClipboardChars: 65_536,
+  /** PNG 图片剪贴板上限（base64 约 4MB，对应原始 PNG 约 3MB） */
+  maxClipboardImageBase64Chars: 4 * 1024 * 1024,
   maxKeyChars: 32,
   maxDragPoints: 64,
   maxSourceIdChars: 256,
@@ -231,7 +233,7 @@ export type RemoteScreenModifierMapMode = 'smart' | 'direct' | 'swap';
 export type RemoteScreenScaleMode = 'fit' | 'fill' | 'original';
 
 export type RemoteScreenClipboardReadResult =
-  | { ok: true; text: string }
+  | { ok: true; text: string; imagePngBase64?: string }
   | { ok: false; error: string };
 
 export interface RemoteScreenAppEntry {
@@ -502,6 +504,14 @@ export type RemoteScreenEvent =
       kind: 'native-downgrade';
       sessionId: string;
       reason: string;
+    }
+  | {
+      /** 宿主剪贴板变更推送（开启双向同步且未锁屏时） */
+      kind: 'clipboard-sync';
+      sessionId: string;
+      seq: number;
+      text?: string;
+      imagePngBase64?: string;
     };
 
 export interface RemoteScreenIceServer {
@@ -515,6 +525,8 @@ export type RemoteScreenSignalToHost =
       kind: 'request-offer';
       /** 手机收到画面就显示，不攒缓冲；缺省为关 */
       lowLatency?: boolean;
+      /** 是否请求远端桌面音频回传；缺省为关 */
+      audio?: boolean;
       sessionId: string;
       iceServers?: RemoteScreenIceServer[];
     }
@@ -554,7 +566,9 @@ export type RemoteScreenSignalToHost =
       sdpMLineIndex?: number | null;
     }
   | { kind: 'native-downgrade'; sessionId: string; reason?: string }
-  | { kind: 'native-keyframe'; sessionId: string };
+  | { kind: 'native-keyframe'; sessionId: string }
+  /** 开关宿主剪贴板自动推送 */
+  | { kind: 'clipboard-sync-toggle'; sessionId: string; enabled: boolean };
 
 /** 按着左键没动时，隔这么久也要报一次平安 */
 export const REMOTE_SCREEN_DRAG_HEARTBEAT_MS = 1_000;
@@ -580,7 +594,8 @@ export type RemoteScreenInputCommand =
   /** typed：在键盘上逐个打出的字符，电脑按真实按键处理；其余文字原样上屏 */
   | { kind: 'text'; text: string; typed?: true }
   | { kind: 'key'; key: string; modifiers?: RemoteScreenModifier[] }
-  | { kind: 'clipboardPaste'; text: string; paste?: boolean };
+  | { kind: 'clipboardPaste'; text: string; paste?: boolean }
+  | { kind: 'clipboardImage'; imagePngBase64: string; paste?: boolean };
 
 export type RemoteScreenLockInputCommand = Extract<
   RemoteScreenInputCommand,
@@ -976,6 +991,19 @@ export function parseRemoteScreenInputCommand(input: unknown): RemoteScreenInput
         ? { kind: 'clipboardPaste', text: input.text, paste: input.paste }
         : { kind: 'clipboardPaste', text: input.text };
     }
+    case 'clipboardImage': {
+      if (
+        typeof input.imagePngBase64 !== 'string' ||
+        input.imagePngBase64.length === 0 ||
+        input.imagePngBase64.length > REMOTE_SCREEN_LIMITS.maxClipboardImageBase64Chars
+      ) {
+        return null;
+      }
+      if (input.paste !== undefined && typeof input.paste !== 'boolean') return null;
+      return input.paste !== undefined
+        ? { kind: 'clipboardImage', imagePngBase64: input.imagePngBase64, paste: input.paste }
+        : { kind: 'clipboardImage', imagePngBase64: input.imagePngBase64 };
+    }
     default:
       return null;
   }
@@ -1045,6 +1073,7 @@ export function parseRemoteScreenSignal(input: unknown): RemoteScreenSignalToHos
         sessionId,
         ...(iceServers ? { iceServers } : {}),
         ...(input.lowLatency === true ? { lowLatency: true } : {}),
+        ...(input.audio === true ? { audio: true } : {}),
       };
     }
     case 'answer': {
@@ -1153,6 +1182,9 @@ export function parseRemoteScreenSignal(input: unknown): RemoteScreenSignalToHos
     }
     case 'native-keyframe':
       return { kind: 'native-keyframe', sessionId };
+    case 'clipboard-sync-toggle':
+      if (typeof input.enabled !== 'boolean') return null;
+      return { kind: 'clipboard-sync-toggle', sessionId, enabled: input.enabled };
     default:
       return null;
   }

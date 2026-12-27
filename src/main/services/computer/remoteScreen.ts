@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { RemoteScreenSource } from '@shared/computer/remoteScreen';
-import { app, desktopCapturer, screen } from 'electron';
+import { app, ClipboardItem, clipboard, desktopCapturer, screen } from 'electron';
 import { readSettings } from '../../ipc/settings';
 import { computerHost } from '../computerHost';
 import { setRemoteScreenAwake } from '../pairHost';
@@ -146,6 +146,28 @@ export const remoteScreenHost = new RemoteScreenController({
   resolveMediaSourceId: resolveElectronMediaSourceId,
   createCaptureDriver: createElectronCaptureDriver,
   readCursorShape: getPlatformCursorShapeReader(),
+  clipboardBridge: {
+    readText: () => clipboard.readText(),
+    writeText: (text) => clipboard.writeText(text),
+    readImagePngBase64: async () => {
+      const items = await clipboard.read();
+      for (const item of items) {
+        if (item.types.includes('image/png')) {
+          const blob = await item.getType('image/png');
+          const buf = Buffer.from(await blob.arrayBuffer());
+          return buf.length > 0 ? buf.toString('base64') : null;
+        }
+      }
+      return null;
+    },
+    writeImagePngBase64: async (base64) => {
+      const buf = Buffer.from(base64, 'base64');
+      if (buf.length === 0) return;
+      await clipboard.write([
+        new ClipboardItem({ 'image/png': new Blob([buf], { type: 'image/png' }) }),
+      ]);
+    },
+  },
   resolveMdnsCandidate: createMdnsCandidateResolver(),
   banner: createElectronRemoteScreenBanner(),
   windowFitLedgerPath: () =>

@@ -36,6 +36,11 @@ const page = vi.hoisted(() => ({
   timeouts: new Map<number, () => void>(),
   /** 采集页里真的接上的视频轨、换轨结果，以及采集源自己的轨道 */
   addedTrack: null as { contentHint?: string } | null,
+  /** 接上的所有轨（含音频），以及采集页向系统要了几次桌面声音 */
+  addedTracks: [] as Array<{ kind?: string; stopped?: boolean }>,
+  audioRequests: 0,
+  failAudio: false,
+  audioTracks: [] as Array<{ kind?: string; stopped: boolean }>,
   replacedWith: null as unknown,
   primeTrack: null as { contentHint?: string; stop: () => void } | null,
   desktopTrack: null as unknown,
@@ -175,8 +180,9 @@ function openPage(file: string): void {
       page.peers.push(this.sender);
       page.peer = this as unknown as typeof page.peer;
     }
-    addTrack(track: { contentHint?: string }) {
-      page.addedTrack = track;
+    addTrack(track: { contentHint?: string; kind?: string }) {
+      if (track.kind !== 'audio') page.addedTrack = track;
+      page.addedTracks.push(track);
       return this.sender;
     }
     createOffer = async () => ({ sdp: page.offer });
@@ -214,7 +220,7 @@ function openPage(file: string): void {
         : {}),
       mediaDevices: {
         getUserMedia: async (req: {
-          video: {
+          video?: {
             mandatory: {
               chromeMediaSourceId: string;
               maxWidth: number;
@@ -222,7 +228,22 @@ function openPage(file: string): void {
               maxFrameRate: number;
             };
           };
+          audio?: unknown;
         }) => {
+          // 只看声音：macOS 通常拿不到，这里给一个可选的失败开关
+          if (!req.video) {
+            page.audioRequests += 1;
+            if (page.failAudio) throw new Error('no desktop audio');
+            const track = {
+              kind: 'audio',
+              stopped: false,
+              stop() {
+                this.stopped = true;
+              },
+            };
+            page.audioTracks.push(track);
+            return { getTracks: () => [track], getAudioTracks: () => [track] };
+          }
           if (page.failNext) {
             page.failNext = false;
             throw new Error('source gone');
@@ -324,6 +345,10 @@ describe('remote screen capture page', () => {
     page.av1EncodingInfo = null;
     page.encodedFps = null;
     page.addedTrack = null;
+    page.addedTracks = [];
+    page.audioRequests = 0;
+    page.failAudio = false;
+    page.audioTracks = [];
     page.replacedWith = undefined;
     page.decodedFrames = 0;
     page.encodedFrames = 0;
@@ -443,6 +468,60 @@ describe('remote screen capture page', () => {
     }
     return into;
   };
+
+  it('still offers a picture when desktop audio cannot be captured', async () => {
+    page.failAudio = true;
+    const driver = await started();
+    drainSignals();
+    await driver.requestWebRtcOffer('s1', undefined, false, 1, true);
+    expect(page.audioRequests).toBe(1);
+    expect(page.addedTracks.filter((t) => t.kind === 'audio')).toHaveLength(0);
+    // 音频拿不到就走纯视频：报价照发，回答照收
+    expect(drainSignals().some((s) => s.kind === 'webrtc-offer')).toBe(true);
+    await driver.setWebRtcAnswer('s1', 'answer');
+  });
+
+  it('adds the desktop audio track when asked and really stops it on the next offer', async () => {
+    const driver = await started();
+    drainSignals();
+    await driver.requestWebRtcOffer('s1', undefined, false, 1, true);
+    expect(page.audioRequests).toBe(1);
+    const audio = page.addedTracks.filter((t) => t.kind === 'audio');
+    expect(audio).toHaveLength(1);
+    expect(audio[0]?.stopped).toBe(false);
+
+    // 换一路报价先关旧连接：音频轨要真的 stop，不能只丢引用
+    await driver.requestWebRtcOffer('s1', undefined, false, 2, true);
+    expect(audio[0]?.stopped).toBe(true);
+    expect(page.audioRequests).toBe(2);
+  });
+
+  it('keeps audio on through the codec demote re-negotiation', async () => {
+    page.offer = ALL_CODECS;
+    page.av1EncodingInfo = { supported: true, powerEfficient: true, smooth: true };
+    const driver = await started();
+    await driver.requestWebRtcOffer('s1', undefined, false, 1, true);
+    await driver.setWebRtcAnswer('s1', 'a=rtpmap:45 AV1/90000\r\n');
+    driver.confirmWebRtcVideo('s1');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    drainSignals();
+    expect(page.audioRequests).toBe(1);
+
+    // 运行时 AV1 落成软编：采集页自己重报一次价，编码降一级
+    page.codec = 'video/AV1';
+    page.powerEfficientEncoder = false;
+    page.pulse();
+    const seen: Array<{ kind: string; attempt?: number; sdp?: string }> = [];
+    await collectSignals(seen);
+    const offers = seen.filter((signal) => signal.kind === 'webrtc-offer');
+    expect(offers).toHaveLength(1);
+    expect(offers[0]?.attempt).toBe(2);
+    // 编码阶梯照旧降一级，不受音频影响
+    expect(payloadsOf(offers[0]?.sdp ?? '')[0]).toBe('49');
+    // 降级重谈也把声音带上，音频轨不会在这一步丢
+    expect(page.audioRequests).toBe(2);
+    expect(page.addedTracks.filter((t) => t.kind === 'audio')).toHaveLength(2);
+  });
 
   it('offers H.264 ahead of VP8 without taking VP8 out of the offer', async () => {
     page.offer = BOTH_CODECS;
