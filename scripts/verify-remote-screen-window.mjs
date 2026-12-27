@@ -49,7 +49,14 @@ const [{ build }, { default: react }, { default: tailwindcss }] = await Promise.
   import('@vitejs/plugin-react'),
   import('@tailwindcss/vite'),
 ]);
-const common = { configFile: false, root: WORK, logLevel: 'error', resolve: { alias } };
+const common = {
+  configFile: false,
+  root: WORK,
+  logLevel: 'error',
+  resolve: { alias },
+  // 主窗口模式要挂真 App，diff 预览带 module worker（iife 不支持 code-splitting）
+  worker: { format: 'es' },
+};
 await build({
   ...common,
   base: './',
@@ -83,14 +90,20 @@ child = spawn(
       ENSO_VERIFY: '1',
       VERIFY_USER_DATA: userData,
       VERIFY_PAGE: path.join(WORK, 'dist/index.html'),
+      ...(process.env.VERIFY_DEBUG ? { VERIFY_DEBUG: process.env.VERIFY_DEBUG } : {}),
+      ...(process.env.VERIFY_SHOW ? { VERIFY_SHOW: process.env.VERIFY_SHOW } : {}),
     },
   }
 );
+// 真正的拖拽命中区要看 ELECTRON_DEBUG_DRAGGABLE_REGIONS=1 的日志：计算样式把顶层 no-drag
+// 写成 drag 也可能是 0 个矩形。但这个调试器在 Electron 45.3.1 上会把主进程打满 CPU 并挂住，
+// 不能常开；见 docs/postmortem 里「顶栏 no-drag 根抹掉拖拽命中区」那篇。
+const budget = Number(process.env.VERIFY_TIMEOUT_MS ?? 180_000);
 const timer = setTimeout(() => {
-  console.error('超时（3 分钟）');
+  console.error(`超时（${Math.round(budget / 1000)} 秒）`);
   child?.kill('SIGKILL');
   process.exit(1);
-}, 180_000);
+}, budget);
 child.on('exit', (code) => {
   clearTimeout(timer);
   process.exit(code ?? 1);

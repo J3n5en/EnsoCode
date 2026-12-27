@@ -1,5 +1,6 @@
 // 独立远程控屏窗口的页面：挂真实 ScreenLiveView（chrome="window"），remoteScreen / window API 都是假的。
 // 假桌面图用画布现画，不读真实屏幕；窗口的 最小化/最大化/关闭 经 IPC 交给 host.ts 的真 BrowserWindow。
+// ?mode=main 时改挂真实 App 当主窗口：独立窗口开着（isRemoteScreenOpen=true），主界面应照常可用。
 import { createRoot } from 'react-dom/client';
 import { ScreenLiveView } from '@/components/remoteScreen/ScreenLiveView';
 import { markTouchGuideSeen } from '@/components/remoteScreen/touchGuideSeen';
@@ -241,15 +242,95 @@ const windowApi = {
   window: windowApi,
 };
 
-createRoot(document.getElementById('root') as HTMLElement).render(
-  <>
-    <ToastProvider />
-    <ScreenLiveView
-      chrome="window"
-      minimized={false}
-      onMinimize={() => void windowApi.minimize()}
-      onExpand={() => {}}
-      onClose={() => void windowApi.close()}
-    />
-  </>
-);
+/**
+ * 主窗口模式：真 App + 假 API。节点层刷新时独立窗口还开着（isRemoteScreenOpen=true），
+ * 主界面应当就是平时的 EnsoCode，只有侧栏入口带一个小圆点。
+ */
+declare global {
+  interface Window {
+    /** 假 API 收下的调用，host.ts 用来断言「点入口＝聚焦独立窗口」 */
+    __verifyCalls: string[];
+  }
+}
+
+async function mountMain(): Promise<void> {
+  const calls: string[] = [];
+  window.__verifyCalls = calls;
+  const pending = () => new Promise<never>(() => {});
+  const namespace = (overrides: Record<string, unknown> = {}) =>
+    new Proxy(overrides, {
+      get: (target, key) =>
+        key in target
+          ? target[key as string]
+          : String(key).startsWith('on')
+            ? () => () => {}
+            : () => pending(),
+    });
+  const api: Record<string, unknown> = {
+    env: { platform, isPackaged: false },
+    // RemoteApi（浏览器客户端桥）在场：App 才认为是节点层，侧栏才出现远程桌面入口
+    remote: {
+      isLeader: () => true,
+      onLeaderChanged: () => () => {},
+      upload: async () => null,
+      localImagePrefix: '',
+      nativePlatform: platform,
+      zoomFactor: () => 1,
+    },
+    remoteScreen: namespace({
+      listSources: async () => ({
+        supported: true,
+        enabled: true,
+        platform,
+        permissionGranted: true,
+        inputEnabled: true,
+        displays: [],
+        windows: [],
+      }),
+    }),
+    window: namespace({
+      setTitleBarAppearance: async () => ({ ok: true }),
+      refreshDragRegions: async () => {},
+      // 主界面缩放横幅：假 API 不能返回 Promise，否则横幅写成 [object Promise]
+      getZoomPercent: () => 100,
+      resetZoom: async () => {},
+      openRemoteScreen: async () => {
+        calls.push('openRemoteScreen');
+        return true;
+      },
+      closeRemoteScreen: async () => {
+        calls.push('closeRemoteScreen');
+      },
+      // 独立窗口已经开着
+      isRemoteScreenOpen: async () => true,
+      onRemoteScreenClosed: () => () => {},
+    }),
+  };
+  (window as unknown as { electronAPI: unknown }).electronAPI = new Proxy(api, {
+    get: (target, key) => {
+      if (!(key in target)) target[key as string] = namespace();
+      return target[key as string];
+    },
+  });
+  localStorage.clear();
+  // App 的模块链在 import 时就会读 window.electronAPI，假 API 必须先就位
+  const { default: App } = await import('@/App');
+  createRoot(document.getElementById('root') as HTMLElement).render(<App />);
+}
+
+if (new URLSearchParams(location.search).get('mode') === 'main') {
+  void mountMain();
+} else {
+  createRoot(document.getElementById('root') as HTMLElement).render(
+    <>
+      <ToastProvider />
+      <ScreenLiveView
+        chrome="window"
+        minimized={false}
+        onMinimize={() => void windowApi.minimize()}
+        onExpand={() => {}}
+        onClose={() => void windowApi.close()}
+      />
+    </>
+  );
+}

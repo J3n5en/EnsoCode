@@ -37,6 +37,14 @@ export function closeScreenLive(): void {
   useRemoteScreenStore.setState({ view: 'closed' });
 }
 
+/**
+ * 独立窗口已经开着时点入口：聚焦 / 还原那扇窗，不改视图状态。
+ * 主窗口不因为它在跑而被接管，所以这里只有「把窗口拿到前面来」这一件事。
+ */
+export function focusScreenLive(): void {
+  void window.electronAPI?.window.openRemoteScreen?.().catch(() => {});
+}
+
 export function useRemoteScreenView(): RemoteScreenViewState {
   return useRemoteScreenStore((s) => s.view);
 }

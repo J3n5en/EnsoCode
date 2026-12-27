@@ -178,13 +178,28 @@ describe('宽屏的远程控屏入口', () => {
     expect(container.querySelector(TOGGLE)).toBeNull();
   });
 
-  it('所在电脑支持独立窗口时，主界面只放占位提示，不跑第二份画面', async () => {
-    harness.windowApi.openRemoteScreen = async () => true;
+  it('所在电脑支持独立窗口时，主界面不被接管，只在入口亮一个小圆点', async () => {
+    const openRemoteScreen = vi.fn(async () => true);
+    harness.windowApi.openRemoteScreen = openRemoteScreen;
     await renderApp(1280);
     await click(visibleToggles()[0]);
-    await vi.waitFor(() => find('[data-enso="remote-screen-external"]'));
+
+    // 主窗口照常是原来的界面：没有占位层、没有第二份画面、聊天输入框不被 inert
+    expect(openRemoteScreen).toHaveBeenCalledTimes(1);
+    // 没有第二份画面，也没有任何取代主界面的层
     expect(container.querySelector('[data-test="screen-live"]')).toBeNull();
-    expect(visibleToggles()[0].classList.contains('text-foreground')).toBe(true);
+    expect(container.textContent).not.toContain('远程桌面已在独立窗口打开');
+    expect(find('[data-test="composer"]').closest('[inert]')).toBeNull();
+
+    // 入口自己说明「已打开」：小圆点 + 点了是去聚焦那扇窗
+    const toggle = visibleToggles()[0];
+    expect(toggle.classList.contains('text-foreground')).toBe(true);
+    expect(toggle.getAttribute('data-state')).toBe('window');
+    expect(toggle.title).toBe('Show remote desktop window');
+    expect(toggle.querySelector('[data-enso="remote-screen-running-dot"]')).not.toBeNull();
+    await click(toggle);
+    expect(openRemoteScreen).toHaveBeenCalledTimes(2);
+    expect(container.querySelector('[data-test="screen-live"]')).toBeNull();
   });
 });
 
