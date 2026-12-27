@@ -1018,15 +1018,15 @@ async function guide() {
       await sleep(600);
     }
     inputs.length = 0;
-    const strip = middle('screen-scroll-strip');
+    const ballPt = middle('screen-scroll-ball');
     await touchSteps([
-      { type: 'touchStart', touchPoints: [strip] },
-      { type: 'touchMove', touchPoints: [{ ...strip, y: strip.y + 20 }], wait: 16 },
-      { type: 'touchMove', touchPoints: [{ ...strip, y: strip.y + 100 }], wait: 16 },
+      { type: 'touchStart', touchPoints: [ballPt] },
+      { type: 'touchMove', touchPoints: [{ ...ballPt, y: ballPt.y + 20 }], wait: 16 },
+      { type: 'touchMove', touchPoints: [{ ...ballPt, y: ballPt.y + 100 }], wait: 16 },
       { type: 'touchEnd', touchPoints: [] },
     ]);
     await sleep(300);
-    check(`工具栏${bars}，滚动条快甩 100px`, total() === 300 && nearSpot(), String(total()));
+    check(`工具栏${bars}，滚动球快甩 100px`, total() === 300 && nearSpot(), String(total()));
   }
   await shot('collapsed');
 }
@@ -1169,9 +1169,9 @@ async function slim() {
   await shot('collapsed');
   const strips = () =>
     check(
-      '圆钮不压滚动条',
-      !overlaps(box(el('screen-quick-handle')), box(el('screen-scroll-strip'))),
-      `${fmt(box(el('screen-quick-handle')))} / ${fmt(box(el('screen-scroll-strip')))}`
+      '圆钮不压滚动球',
+      !overlaps(box(el('screen-quick-handle')), box(el('screen-scroll-ball'))),
+      `${fmt(box(el('screen-quick-handle')))} / ${fmt(box(el('screen-scroll-ball')))}`
     );
   strips();
   await tapOn('screen-quick-handle');
@@ -1447,9 +1447,123 @@ async function dot() {
   await fetch('/__calm', { method: 'POST', body: 'off' });
 }
 
+/** 收起工具栏后的滚动球：拖动滚动，长按才移动 */
+async function ball() {
+  const el = (name: string) => q<HTMLElement>(name) as HTMLElement;
+  const middle = (name: string) => {
+    const b = box(el(name));
+    return { id: 1, x: b.l + b.w / 2, y: b.t + b.h / 2 };
+  };
+  const scrolls = () => inputs.flatMap((c) => (c.kind === 'scroll' ? [c] : []));
+  const total = () => scrolls().reduce((sum, c) => sum + c.dy, 0);
+  const totalX = () => scrolls().reduce((sum, c) => sum + c.dx, 0);
+  const saved = () => {
+    const raw = localStorage.getItem('enso-remote-screen-scroll-ball');
+    return raw ? (JSON.parse(raw) as { x: number; y: number }) : null;
+  };
+
+  await until(() => q('screen-scroll-ball'), '滚动球');
+  inputs.length = 0;
+  await oneFinger(middle('screen-toolbars-hide'), 0, 0);
+  await sleep(600);
+  const s = stage();
+  const at = () => box(el('screen-scroll-ball'));
+  const home = at();
+  check(
+    '默认是右边正中的 44 圆球',
+    near(home.w, 44) &&
+      near(home.h, 44) &&
+      near(home.l + home.w, s.l + s.w, 2) &&
+      near(home.t + home.h / 2, s.t + s.h / 2, 2) &&
+      inputs.length === 0,
+    `${fmt(home)} 画面 ${fmt(s)} ${sent()}`
+  );
+  await shot('ball-default');
+
+  const from = middle('screen-scroll-ball');
+  const mid = { x: s.l + s.w / 2, y: s.t + s.h / 2 };
+  await touch('touchStart', [from]);
+  await sleep(450);
+  await touch('touchMove', [{ ...from, x: mid.x, y: mid.y }]);
+  await sleep(80);
+  const movingEl = el('screen-scroll-ball');
+  check(
+    '长按后进入移动',
+    (movingEl.dataset.phase === 'hold' || movingEl.dataset.phase === 'move') &&
+      movingEl.className.includes('scale-110') &&
+      inputs.length === 0,
+    movingEl.dataset.phase ?? ''
+  );
+  await shot('ball-moving');
+  await touch('touchEnd', []);
+  await sleep(500);
+  const moved = at();
+  check(
+    '拖到画面中间，跟着走且不滚动',
+    near(moved.l + moved.w / 2, mid.x, 2) &&
+      near(moved.t + moved.h / 2, mid.y, 2) &&
+      moved.l >= s.l - 1 &&
+      moved.t >= s.t - 1 &&
+      moved.l + moved.w <= s.l + s.w + 1 &&
+      moved.t + moved.h <= s.t + s.h + 1 &&
+      inputs.length === 0,
+    `${fmt(moved)} ${sent()}`
+  );
+  await shot('ball-middle');
+
+  const toCorner = middle('screen-scroll-ball');
+  await oneFinger(toCorner, s.l - toCorner.x, s.t - toCorner.y, 450);
+  const topLeft = at();
+  check('贴住画面左上角', near(topLeft.l, s.l, 2) && near(topLeft.t, s.t, 2), fmt(topLeft));
+
+  const toEnd = middle('screen-scroll-ball');
+  await oneFinger(toEnd, s.l + s.w - 1 - toEnd.x, s.t + s.h - 1 - toEnd.y, 450);
+  const bottomRight = at();
+  check(
+    '贴住画面右下角',
+    near(bottomRight.l + bottomRight.w, s.l + s.w, 2) &&
+      near(bottomRight.t + bottomRight.h, s.t + s.h, 2),
+    fmt(bottomRight)
+  );
+  await shot('ball-bottom-right');
+  const pref = saved();
+  check('位置写进本地', !!pref && near(pref.x, 1) && near(pref.y, 1), JSON.stringify(pref));
+
+  inputs.length = 0;
+  const parked = at();
+  await oneFinger(middle('screen-scroll-ball'), 0, 100);
+  check(
+    '上下拖只上下滚，球不动',
+    sent() === 'scroll' && total() === 300 && totalX() === 0 && same(parked, at()),
+    `${sent()} dy ${total()} dx ${totalX()} ${fmt(at())}`
+  );
+  await shot('ball-scrolled');
+  inputs.length = 0;
+  await oneFinger(middle('screen-scroll-ball'), 100, 0);
+  check(
+    '左右拖只左右滚，球不动',
+    sent() === 'scroll' && totalX() === 300 && total() === 0 && same(parked, at()),
+    `${sent()} dx ${totalX()} dy ${total()} ${fmt(at())}`
+  );
+  inputs.length = 0;
+  const beforeTap = at();
+  const tapAt = middle('screen-scroll-ball');
+  await touchSteps([
+    { type: 'touchStart', touchPoints: [tapAt] },
+    { type: 'touchEnd', touchPoints: [], wait: 40 },
+  ]);
+  await sleep(500);
+  check(
+    '轻点没有操作也不移动',
+    inputs.length === 0 && same(beforeTap, at()) && !q('screen-scroll-strip'),
+    `${sent()} ${fmt(at())}`
+  );
+}
+
 async function suite() {
   await until(() => mode() === transport, `mode ${transport}`);
   await settleSource();
+  if (params.has('touch') && only === 'ball') return ball();
   if (params.has('touch') && only === 'slim') return slim();
   if (params.has('touch') && only === 'follow') return follow();
   if (params.has('touch') && only === 'dot') return dot();

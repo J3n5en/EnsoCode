@@ -5624,7 +5624,8 @@ export const zhTranslations: Record<string, string> = {
   'Maximize window': '最大化窗口',
   'Restore window': '还原窗口',
   'Show remote desktop window': '切到远程桌面窗口',
-  'Scroll strip': '滚动条',
+  'Scroll the remote screen': '滚动远程屏幕',
+  'Drag to scroll, hold to move': '拖动滚动，长按移动',
   'Hide toolbars': '收起工具栏',
   'Show toolbars': '展开工具栏',
   'Show toolbars (drag to move)': '展开工具栏（可拖动）',
@@ -5786,10 +5787,9 @@ export const zhTranslations: Record<string, string> = {
   'Tap with two fingers, or hold until the menu opens': '双指轻点，或按住约半秒，不用松手就会弹出',
   'Slide one finger, black border included, or two before enlarging':
     '单指滑动，黑边上也行；没放大时双指滑也行',
-  'Slide two fingers before enlarging, or drag the strip on the right':
-    '没放大时双指一起滑动，或拖右侧滚动条',
+  'Slide two fingers before enlarging, or drag the scroll ball': '没放大时双指一起滑动，或拖滚动球',
   'Slide two fingers before enlarging': '没放大时双指一起滑动',
-  'Scroll strip on the right': '右侧滚动条',
+  'Scroll ball': '滚动球',
   'When off, one finger still scrolls': '关掉后仍可单指滑动滚动',
   'When off, shrink an enlarged picture back before scrolling':
     '关掉后，画面放大时要先缩回才能滚动',

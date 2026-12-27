@@ -181,9 +181,9 @@ describe('closing remote screen panels by touching outside', () => {
       await tap('screen-quick-key-esc');
       expect(openPanels()).toEqual([]);
       await phone.click('screen-quality-toggle');
-      pointer('down', 'screen-scroll-strip', [390, 300]);
-      pointer('move', 'screen-scroll-strip', [390, 380]);
-      pointer('up', 'screen-scroll-strip', [390, 380]);
+      pointer('down', 'screen-scroll-ball', [390, 300]);
+      pointer('move', 'screen-scroll-ball', [390, 380]);
+      pointer('up', 'screen-scroll-ball', [390, 380]);
       await settleGesture();
       expect(openPanels()).toEqual([]);
       expect(phone.inputs).toEqual([]);

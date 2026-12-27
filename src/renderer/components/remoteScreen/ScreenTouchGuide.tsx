@@ -41,7 +41,7 @@ const drag = (hint: string): GestureRow => ({
   hint,
 });
 const DOUBLE_CLICK_HINT = 'Tap. Tap twice to double-click';
-const SCROLL_HINT = 'Slide two fingers before enlarging, or drag the strip on the right';
+const SCROLL_HINT = 'Slide two fingers before enlarging, or drag the scroll ball';
 const SCROLL_HINT_NO_STRIP = 'Slide two fingers before enlarging';
 const LOCAL_PICTURE: readonly GestureRow[] = [
   { icon: ZoomIn, title: 'Enlarge the picture', hint: 'Spread two fingers. Pinch to shrink' },
@@ -101,9 +101,9 @@ export const TOUCH_MODE_ORDER: readonly RemoteScreenPointerMode[] = [
 export interface ScreenTouchGuideProps {
   mode: RemoteScreenPointerMode;
   onModeChange: (mode: RemoteScreenPointerMode) => void;
-  /** 右侧滚动条开着没有 */
+  /** 滚动球开着没有 */
   scrollStrip: boolean;
-  /** 不给就不出开关：还没连上或电脑锁屏时，滚动条本来就不显示 */
+  /** 不给就不出开关：还没连上或电脑锁屏时，滚动球本来就不显示 */
   onScrollStripChange?: (on: boolean) => void;
   onClose: () => void;
   /** 工具栏收起时，要先展开才看得到那个按钮 */
@@ -192,9 +192,7 @@ export function ScreenTouchGuide({
           className="mt-2.5 flex w-full touch-manipulation items-center justify-between gap-3 border-t border-white/10 pt-2.5 text-left"
         >
           <span className="min-w-0">
-            <span className="block text-xs font-medium text-white/90">
-              {t('Scroll strip on the right')}
-            </span>
+            <span className="block text-xs font-medium text-white/90">{t('Scroll ball')}</span>
             <span className="block text-[11px] leading-snug text-white/65">
               {t(
                 mode === 'touch'

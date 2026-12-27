@@ -7,6 +7,7 @@ export const SCREEN_PREFS = [
   'touch-scroll',
   'trackpad',
   'scroll-strip',
+  'scroll-ball',
   'display',
   'toolbars',
   'toolbar-handle',
