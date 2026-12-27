@@ -16,6 +16,7 @@ import {
   createPlatformPowerController,
   type PrivacyScreenController,
 } from './remoteScreenPrivacy';
+import { createPrivacyCurtains } from './remoteScreenPrivacyCurtains';
 import { preflightScreenCaptureAccess } from './screenCaptureAccess';
 import {
   createFileVirtualDisplayLedger,
@@ -132,25 +133,23 @@ function createHostVirtualDisplayManager(): VirtualDisplayManager | undefined {
 }
 
 function createElectronPrivacyScreenController(): PrivacyScreenController {
-  let windows: BrowserWindow[] = [];
-  let enabled = false;
-
-  const destroyAll = () => {
-    for (const win of windows) {
-      if (!win.isDestroyed()) win.destroy();
-    }
-    windows = [];
-  };
-
-  const openCurtains = () => {
-    destroyAll();
-    const displays = screen.getAllDisplays();
-    for (const d of displays) {
+  return createPrivacyCurtains({
+    displays: () =>
+      screen.getAllDisplays().map((d) => ({
+        id: String(d.id),
+        bounds: {
+          x: Math.round(d.bounds.x),
+          y: Math.round(d.bounds.y),
+          width: Math.round(d.bounds.width),
+          height: Math.round(d.bounds.height),
+        },
+      })),
+    createCurtain({ bounds }) {
       const win = new BrowserWindow({
-        x: d.bounds.x,
-        y: d.bounds.y,
-        width: d.bounds.width,
-        height: d.bounds.height,
+        x: bounds.x,
+        y: bounds.y,
+        width: bounds.width,
+        height: bounds.height,
         frame: false,
         transparent: false,
         backgroundColor: '#000000',
@@ -179,23 +178,20 @@ function createElectronPrivacyScreenController(): PrivacyScreenController {
           )
       );
       win.showInactive();
-      windows.push(win);
-    }
-  };
-
-  return {
-    setEnabled(next) {
-      if (next === enabled) return;
-      enabled = next;
-      if (next) openCurtains();
-      else destroyAll();
+      return win;
     },
-    isEnabled: () => enabled,
-    dispose() {
-      enabled = false;
-      destroyAll();
+    // 显示器热插拔或分辨率变化（包括本功能的临时切换）都要跟着重铺，否则会露出桌面
+    onDisplaysChanged(callback) {
+      screen.on('display-added', callback);
+      screen.on('display-removed', callback);
+      screen.on('display-metrics-changed', callback);
+      return () => {
+        screen.off('display-added', callback);
+        screen.off('display-removed', callback);
+        screen.off('display-metrics-changed', callback);
+      };
     },
-  };
+  });
 }
 
 const lockService = lockServiceClient;
