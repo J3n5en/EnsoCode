@@ -1,9 +1,14 @@
 import type {
   RemoteScreenIceServer,
   RemoteScreenNativeCodec,
+  RemoteScreenRelayLimit,
   RemoteScreenSource,
 } from '@shared/computer/remoteScreen';
-import { createNativeMediaTransport, type NativeMediaTransport } from './nativeMediaTransport';
+import {
+  createNativeMediaTransport,
+  type NativeLinkRoute,
+  type NativeMediaTransport,
+} from './nativeMediaTransport';
 import { createNativeScreenStream, type NativeScreenStreamProcess } from './nativeScreenStream';
 
 export interface NativeScreenSessionSink {
@@ -24,6 +29,7 @@ export interface NativeOfferRequest {
   yuv444?: boolean;
   hybridTiles?: boolean;
   iceServers?: RemoteScreenIceServer[];
+  relayLimit?: RemoteScreenRelayLimit;
 }
 
 export function computeNativeBitrateKbps(maxWidth: number, maxHeight: number, fps: number): number {
@@ -38,6 +44,22 @@ export function computeNativeBitrateKbps(maxWidth: number, maxHeight: number, fp
           : 3_000;
   const fpsScale = fps >= 90 ? 1.7 : fps >= 45 ? 1.35 : fps >= 24 ? 1.15 : 1;
   return Math.round(base * fpsScale);
+}
+
+/**
+ * 中继链路上原生硬编没有 BWE 反馈，按 relayLimit 的一半起步：
+ * 一上来按 4K 的 25–42.5 Mbps 打满会让 TURN 与 DataChannel 一起积压，
+ * 表现就是卡死和花屏（链路积压后只能丢帧，丢弃参考帧就花屏）。
+ */
+const RELAY_START_FRACTION = 0.5;
+
+export function applyNativeRelayCap(
+  kbps: number,
+  limit: RemoteScreenRelayLimit | null | undefined,
+  route: NativeLinkRoute | null
+): number {
+  if (route !== 'relay' || !limit || !(limit.kbps > 0)) return kbps;
+  return Math.max(1, Math.min(kbps, Math.floor(limit.kbps * RELAY_START_FRACTION)));
 }
 
 export function pickNativeCodec(
@@ -62,7 +84,13 @@ export interface NativeScreenSessionManager {
   setAnswer(sessionId: string, sdp: string): void;
   addIce(sessionId: string, candidate: string, sdpMid?: string | null): void;
   requestKeyframe(sessionId: string): void;
-  updateOptions(sessionId: string, maxWidth: number, maxHeight: number, fps: number): void;
+  updateOptions(
+    sessionId: string,
+    maxWidth: number,
+    maxHeight: number,
+    fps: number,
+    relayLimit?: RemoteScreenRelayLimit | null
+  ): void;
   onSourceChanged(sessionId: string, source: RemoteScreenSource): void;
   downgrade(sessionId: string, reason?: string): void;
   stop(): void;
@@ -88,6 +116,8 @@ export function createNativeScreenSessionManager(
   let activeFps = 30;
   let activeCodec: RemoteScreenNativeCodec = 'hevc';
   let activeHybridTiles = true;
+  let activeRelayLimit: RemoteScreenRelayLimit | null = null;
+  let activeRoute: NativeLinkRoute | null = null;
 
   const ensureStream = (): NativeScreenStreamProcess => {
     if (stream) return stream;
@@ -117,13 +147,26 @@ export function createNativeScreenSessionManager(
     width: activeWidth,
     height: activeHeight,
     fps: activeFps,
-    bitrateKbps: computeNativeBitrateKbps(activeWidth, activeHeight, activeFps),
+    bitrateKbps: applyNativeRelayCap(
+      computeNativeBitrateKbps(activeWidth, activeHeight, activeFps),
+      activeRelayLimit,
+      activeRoute
+    ),
     codec: activeCodec,
     hybridTiles: activeHybridTiles,
   });
 
+  /** 链路类型变了要重新下发码率；直连恢复原值，中继压到预算内 */
+  const syncRoute = (link: NativeMediaTransport | null, notify: boolean): void => {
+    const route = link?.selectedRoute() ?? null;
+    if (!route || route === activeRoute) return;
+    activeRoute = route;
+    if (notify && activeSessionId) stream?.update(currentStreamConfig());
+  };
+
   const closeCurrent = () => {
     activeSessionId = null;
+    activeRoute = null;
     try {
       transport?.close();
     } catch {}
@@ -156,6 +199,7 @@ export function createNativeScreenSessionManager(
       activeFps = req.fps;
       activeCodec = pickNativeCodec(req.codecs, req.yuv444);
       activeHybridTiles = req.hybridTiles !== false;
+      activeRelayLimit = req.relayLimit ?? null;
 
       const sid = req.sessionId;
       const nextTransport = makeTransport({
@@ -167,6 +211,8 @@ export function createNativeScreenSessionManager(
         },
         onOpen() {
           if (activeSessionId !== sid) return;
+          // ICE 选中候选人此时通常已就绪，起步码率就按真实链路给，别先打满一轮
+          syncRoute(nextTransport, false);
           const started = proc.start(currentStreamConfig());
           if (!started) {
             closeCurrent();
@@ -177,6 +223,8 @@ export function createNativeScreenSessionManager(
         },
         onControl(msg) {
           if (activeSessionId !== sid) return;
+          // 观看端每个 ACK 都顺便对一次链路类型：重连后直连/中继互换要能重新生效
+          syncRoute(nextTransport, true);
           sink.onActivity(sid);
           if (msg.kind === 'keyframe') {
             proc.requestKeyframe();
@@ -211,11 +259,12 @@ export function createNativeScreenSessionManager(
       if (activeSessionId !== sessionId || !stream) return;
       stream.requestKeyframe();
     },
-    updateOptions(sessionId, maxWidth, maxHeight, fps) {
+    updateOptions(sessionId, maxWidth, maxHeight, fps, relayLimit) {
       if (activeSessionId !== sessionId) return;
       activeWidth = maxWidth;
       activeHeight = maxHeight;
       activeFps = fps;
+      if (relayLimit !== undefined) activeRelayLimit = relayLimit;
       if (transport?.open) {
         stream?.update(currentStreamConfig());
       }
