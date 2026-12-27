@@ -64,7 +64,9 @@ export function renderLegacy({ sha, ipa, prev, commits }) {
   if (prev) {
     const bullets = (commits ?? []).slice(0, LIMIT).map((subject) => `- ${subject}`);
     parts.push(
-      bullets.length ? `## 自 ${prev} 以来的提交\n\n${bullets.join('\n')}` : `## 自 ${prev} 以来的提交`,
+      bullets.length
+        ? `## 自 ${prev} 以来的提交\n\n${bullets.join('\n')}`
+        : `## 自 ${prev} 以来的提交`
     );
   }
   return `${parts.join('\n\n')}\n`;
@@ -136,7 +138,8 @@ export function ghTitle(repo, n) {
   // gh --jq 通常直接打原文；包了一层 JSON 字符串时解开，解析失败由调用方回退。
   if (text.startsWith('"') && text.endsWith('"')) {
     const parsed = JSON.parse(text);
-    if (typeof parsed !== 'string' || parsed.trim() === '') throw new Error(`PR #${n} has no title`);
+    if (typeof parsed !== 'string' || parsed.trim() === '')
+      throw new Error(`PR #${n} has no title`);
     return parsed.trim();
   }
   return text;
@@ -175,7 +178,8 @@ export function generate(opts = {}, deps = {}) {
       if (seen.size >= LIMIT) break;
       seen.add(n);
       const title = fetchTitle(n);
-      if (typeof title !== 'string' || title.trim() === '') throw new Error(`PR #${n} has no title`);
+      if (typeof title !== 'string' || title.trim() === '')
+        throw new Error(`PR #${n} has no title`);
       titles[n] = title.trim();
     }
   } catch (err) {
@@ -227,7 +231,7 @@ function main(argv) {
   } catch (err) {
     console.error(`release notes fallback: ${oneLine(err)}`);
     process.stdout.write(
-      renderLegacy({ sha: args.head, ipa: args.ipa, prev: args.prev, commits: [] }),
+      renderLegacy({ sha: args.head, ipa: args.ipa, prev: args.prev, commits: [] })
     );
   }
 }

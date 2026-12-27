@@ -31,7 +31,7 @@ function run(commits, { opts = {}, fetchTitle, listCommits } = {}) {
         (() => {
           throw new Error('unexpected fetch');
         }),
-    },
+    }
   );
 }
 
@@ -85,7 +85,7 @@ test('按 conventional 前缀分组，顺序固定，组标题带条目数', () 
 - 其他也去前缀
 
 ${IOS}
-`,
+`
   );
 });
 
@@ -106,12 +106,15 @@ test('subject 没有 (#N) 时用去掉前缀的原文，不加全角尾缀', () 
 
 test('PR 标题优先于 subject，去掉前缀，同一个号只查一次', () => {
   const seen = [];
-  const { body, fallback } = run(['chore: 旧主题 (#7)', 'fix: 同一个号 (#7)', 'docs: 无编号的说明'], {
-    fetchTitle(n) {
-      seen.push(n);
-      return 'feat(scope)!: 保持：后文';
-    },
-  });
+  const { body, fallback } = run(
+    ['chore: 旧主题 (#7)', 'fix: 同一个号 (#7)', 'docs: 无编号的说明'],
+    {
+      fetchTitle(n) {
+        seen.push(n);
+        return 'feat(scope)!: 保持：后文';
+      },
+    }
+  );
   assert.equal(fallback, false);
   assert.deepEqual(seen, [7]);
   assert.equal(body.includes('旧主题'), false);
@@ -177,7 +180,7 @@ ${IOS}
 
 - feat: 一 (#1)
 - fix: 二 (#2)
-`,
+`
   );
 });
 
