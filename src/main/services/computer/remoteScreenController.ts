@@ -78,6 +78,11 @@ import {
   type ReadCursorShapeFn,
 } from './remoteScreenCursor';
 import type { LockPreviewSource } from './remoteScreenLockPreview';
+import type {
+  HostDisplayModeController,
+  HostPowerController,
+  PrivacyScreenController,
+} from './remoteScreenPrivacy';
 import { createVideoLog, type VideoAttempt } from './remoteScreenVideoLog';
 import {
   createFileLedgerStore,
@@ -135,6 +140,9 @@ export interface RemoteScreenControllerDeps {
   /** 宿主剪贴板桥接（可选）：提供时支持图片剪贴板与双向自动同步 */
   clipboardBridge?: HostClipboardBridge;
   banner: RemoteScreenBanner;
+  privacyScreen?: PrivacyScreenController;
+  power?: HostPowerController;
+  displayMode?: HostDisplayModeController;
   virtualDisplay?: VirtualDisplayManager;
   idleTimeoutMs?: number;
   now?: () => number;
@@ -262,6 +270,7 @@ export class RemoteScreenController {
   private clipboardWatcher: HostClipboardSyncWatcher | null = null;
   /** 默认不推：等观看端明确打开双向同步再开始 */
   private clipboardSyncEnabled = false;
+  private autoLockOnDisconnect = false;
 
   constructor(private readonly deps: RemoteScreenControllerDeps) {
     this.idleTimeoutMs = deps.idleTimeoutMs ?? REMOTE_SCREEN_DEFAULTS.idleTimeoutMs;
@@ -1490,6 +1499,38 @@ export class RemoteScreenController {
           if (signal.enabled) this.startClipboardWatcher(session);
           else this.stopClipboardWatcher();
           return { ok: true };
+        case 'privacy-mode':
+          this.deps.privacyScreen?.setEnabled(signal.enabled);
+          return { ok: true };
+        case 'auto-lock-on-disconnect':
+          this.autoLockOnDisconnect = signal.enabled;
+          return { ok: true };
+        case 'power-action': {
+          if (!this.deps.power) return { ok: false, error: 'Power actions are unsupported.' };
+          const ok =
+            signal.action === 'lock'
+              ? await this.deps.power.lockScreen()
+              : await this.deps.power.sleepHost();
+          return ok ? { ok: true } : { ok: false, error: `Failed to ${signal.action} host.` };
+        }
+        case 'set-display-mode': {
+          if (!this.deps.displayMode) {
+            return { ok: false, error: 'Display mode switching is unsupported.' };
+          }
+          const targetId =
+            session.source.kind === 'display'
+              ? session.source.id
+              : (this.deps.primaryDisplayId() ?? '0');
+          const ok = await this.deps.displayMode.setResolution(
+            targetId,
+            signal.width,
+            signal.height
+          );
+          return ok ? { ok: true } : { ok: false, error: 'Unsupported display resolution.' };
+        }
+        case 'restore-display-mode':
+          await this.deps.displayMode?.restore();
+          return { ok: true };
       }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) };
@@ -2185,6 +2226,8 @@ export class RemoteScreenController {
     this.nativeSession = null;
     this.driver?.dispose();
     this.driver = null;
+    this.deps.privacyScreen?.dispose();
+    void this.deps.displayMode?.restore().catch(() => undefined);
     this.deps.banner.dispose();
   }
 
@@ -2229,6 +2272,13 @@ export class RemoteScreenController {
     session.leaseAbort.abort();
     this.nativeSession?.stop();
     this.driver?.stop();
+    this.deps.privacyScreen?.setEnabled(false);
+    void this.deps.displayMode?.restore().catch(() => undefined);
+    const shouldLock = this.autoLockOnDisconnect && !this.screenLocked && reason !== 'replaced';
+    this.autoLockOnDisconnect = false;
+    if (shouldLock) {
+      void this.deps.power?.lockScreen().catch(() => undefined);
+    }
     this.deps.banner.hide();
     // 适配可能是在虚拟屏上做的：先还原适配，再撤屏归位
     const restoring = this.windowFitManager?.restoreAll().then(

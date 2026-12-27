@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import type { RemoteScreenSource } from '@shared/computer/remoteScreen';
-import { app, ClipboardItem, clipboard, desktopCapturer, screen } from 'electron';
+import { app, BrowserWindow, ClipboardItem, clipboard, desktopCapturer, screen } from 'electron';
 import { readSettings } from '../../ipc/settings';
 import { computerHost } from '../computerHost';
 import { setRemoteScreenAwake } from '../pairHost';
@@ -11,6 +11,11 @@ import { createElectronCaptureDriver } from './remoteScreenCapture';
 import { RemoteScreenController } from './remoteScreenController';
 import { getPlatformCursorShapeReader } from './remoteScreenCursor';
 import { createElectronLockPreview } from './remoteScreenLockPreview';
+import {
+  createPlatformDisplayModeController,
+  createPlatformPowerController,
+  type PrivacyScreenController,
+} from './remoteScreenPrivacy';
 import { preflightScreenCaptureAccess } from './screenCaptureAccess';
 import {
   createFileVirtualDisplayLedger,
@@ -126,6 +131,73 @@ function createHostVirtualDisplayManager(): VirtualDisplayManager | undefined {
   });
 }
 
+function createElectronPrivacyScreenController(): PrivacyScreenController {
+  let windows: BrowserWindow[] = [];
+  let enabled = false;
+
+  const destroyAll = () => {
+    for (const win of windows) {
+      if (!win.isDestroyed()) win.destroy();
+    }
+    windows = [];
+  };
+
+  const openCurtains = () => {
+    destroyAll();
+    const displays = screen.getAllDisplays();
+    for (const d of displays) {
+      const win = new BrowserWindow({
+        x: d.bounds.x,
+        y: d.bounds.y,
+        width: d.bounds.width,
+        height: d.bounds.height,
+        frame: false,
+        transparent: false,
+        backgroundColor: '#000000',
+        skipTaskbar: true,
+        focusable: false,
+        resizable: false,
+        movable: false,
+        hasShadow: false,
+        enableLargerThanScreen: true,
+        show: false,
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      });
+      // 关键：把防窥黑屏窗排除出系统录屏采集，物理屏幕全黑防旁人偷看，远控端照常看到桌面
+      win.setContentProtection(true);
+      win.setIgnoreMouseEvents(true);
+      win.setAlwaysOnTop(true, 'screen-saver');
+      win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+      void win.loadURL(
+        'data:text/html;charset=utf-8,' +
+          encodeURIComponent(
+            '<!doctype html><html><body style="margin:0;background:#000;color:#444;font-family:system-ui;display:flex;align-items:flex-end;justify-content:center;height:100vh;padding-bottom:24px;user-select:none"><span>EnsoCode Privacy Screen Active</span></body></html>'
+          )
+      );
+      win.showInactive();
+      windows.push(win);
+    }
+  };
+
+  return {
+    setEnabled(next) {
+      if (next === enabled) return;
+      enabled = next;
+      if (next) openCurtains();
+      else destroyAll();
+    },
+    isEnabled: () => enabled,
+    dispose() {
+      enabled = false;
+      destroyAll();
+    },
+  };
+}
+
 const lockService = lockServiceClient;
 
 export const remoteScreenHost = new RemoteScreenController({
@@ -170,6 +242,9 @@ export const remoteScreenHost = new RemoteScreenController({
   },
   resolveMdnsCandidate: createMdnsCandidateResolver(),
   banner: createElectronRemoteScreenBanner(),
+  privacyScreen: createElectronPrivacyScreenController(),
+  power: createPlatformPowerController(),
+  displayMode: createPlatformDisplayModeController(),
   windowFitLedgerPath: () =>
     join(app.getPath('userData'), 'computer', 'remote-screen-window-fit.json'),
   displayWorkArea: (displayId) =>

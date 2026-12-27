@@ -17,6 +17,9 @@ export const SCREEN_PREFS = [
   'capture-system-keys',
   'remote-audio',
   'auto-clipboard',
+  'privacy-screen',
+  'auto-lock-disconnect',
+  'auto-link-quality',
 ] as const;
 export type ScreenPref = (typeof SCREEN_PREFS)[number];
 

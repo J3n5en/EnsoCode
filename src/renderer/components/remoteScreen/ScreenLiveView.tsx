@@ -133,6 +133,7 @@ import { ScreenScaleMenu } from './ScreenScaleMenu';
 import { ScreenStutterHint } from './ScreenStutterHint';
 import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
+import { classifyLinkTier, pickLinkQualityPreset } from './screenAutoQuality';
 import {
   clipboardContentFingerprint,
   createClipboardSyncGate,
@@ -513,6 +514,16 @@ export function ScreenLiveView({
   const [autoClipboard, setAutoClipboard] = useState(
     () => readScreenPref('auto-clipboard') === 'true'
   );
+  const [privacyScreen, setPrivacyScreen] = useState(
+    () => readScreenPref('privacy-screen') === 'true'
+  );
+  const [autoLockDisconnect, setAutoLockDisconnect] = useState(
+    () => readScreenPref('auto-lock-disconnect') === 'true'
+  );
+  const [autoLinkQuality, setAutoLinkQuality] = useState(
+    () => readScreenPref('auto-link-quality') === 'true'
+  );
+  const lastAutoLinkTierRef = useRef<string | null>(null);
   const [scrollStripOn, setScrollStripOn] = useState(
     () => readScreenPref('scroll-strip') !== 'false'
   );
@@ -1407,6 +1418,40 @@ export function ScreenLiveView({
     },
     [clearLockInput, dropPicture]
   );
+
+  // 同步隐私防窥黑屏与断开自动锁屏策略到宿主
+  useEffect(() => {
+    const sid = sessionIdRef.current;
+    if (phase !== 'live' || !sid || !api) return;
+    void api
+      .signal({ kind: 'privacy-mode', sessionId: sid, enabled: privacyScreen })
+      .catch(() => undefined);
+  }, [api, phase, privacyScreen]);
+
+  useEffect(() => {
+    const sid = sessionIdRef.current;
+    if (phase !== 'live' || !sid || !api) return;
+    void api
+      .signal({ kind: 'auto-lock-on-disconnect', sessionId: sid, enabled: autoLockDisconnect })
+      .catch(() => undefined);
+  }, [api, autoLockDisconnect, phase]);
+
+  // 开启「按链路自动画质」时，根据当前直连 / 中继变化自动调整分辨率与帧率
+  useEffect(() => {
+    if (!autoLinkQuality || phase !== 'live') {
+      lastAutoLinkTierRef.current = null;
+      return;
+    }
+    const effectiveRoute =
+      mode === 'webrtc' ? videoRoute : remoteLink?.state === 'online' ? remoteLink.transport : null;
+    const tier = classifyLinkTier(null, effectiveRoute);
+    if (!tier || tier === lastAutoLinkTierRef.current) return;
+    lastAutoLinkTierRef.current = tier;
+    const next = pickLinkQualityPreset(tier);
+    setQualityOpts(next);
+    const sid = sessionIdRef.current;
+    if (sid) void updateStream(sid, next);
+  }, [autoLinkQuality, mode, phase, remoteLink, updateStream, videoRoute]);
 
   // 延迟或声音要求在建视频时就定下，改了要换一路；还在连的等播出来再换，中途再要一次会收到两份。
   // native 管线没有音轨：在 native 下打开声音必须切回 WebRTC
@@ -5189,6 +5234,183 @@ export function ScreenLiveView({
                     />
                   </span>
                 </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoLinkQuality}
+                  data-enso="screen-auto-link-quality"
+                  onClick={() => {
+                    const next = !autoLinkQuality;
+                    setAutoLinkQuality(next);
+                    writeScreenPref('auto-link-quality', String(next));
+                  }}
+                  className="flex w-full touch-manipulation items-center justify-between gap-3 border-t border-white/10 pt-2 text-left"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-xs font-medium text-white/90">
+                      {t('Auto quality by link')}
+                    </span>
+                    <span className="block text-[10px] leading-snug text-white/55">
+                      {t('Pick 4K on LAN, 2K on P2P, and 1080p via relay')}
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+                      autoLinkQuality ? 'bg-sky-500' : 'bg-white/20'
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
+                        autoLinkQuality ? 'translate-x-4.5' : 'translate-x-1'
+                      )}
+                    />
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={privacyScreen}
+                  data-enso="screen-privacy-screen"
+                  onClick={() => {
+                    const next = !privacyScreen;
+                    setPrivacyScreen(next);
+                    writeScreenPref('privacy-screen', String(next));
+                  }}
+                  className="flex w-full touch-manipulation items-center justify-between gap-3 border-t border-white/10 pt-2 text-left"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-xs font-medium text-white/90">
+                      {t('Privacy screen')}
+                    </span>
+                    <span className="block text-[10px] leading-snug text-white/55">
+                      {t('Black out the remote monitor while staying visible here')}
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+                      privacyScreen ? 'bg-sky-500' : 'bg-white/20'
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
+                        privacyScreen ? 'translate-x-4.5' : 'translate-x-1'
+                      )}
+                    />
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={autoLockDisconnect}
+                  data-enso="screen-auto-lock-disconnect"
+                  onClick={() => {
+                    const next = !autoLockDisconnect;
+                    setAutoLockDisconnect(next);
+                    writeScreenPref('auto-lock-disconnect', String(next));
+                  }}
+                  className="flex w-full touch-manipulation items-center justify-between gap-3 border-t border-white/10 pt-2 text-left"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-xs font-medium text-white/90">
+                      {t('Auto-lock on disconnect')}
+                    </span>
+                    <span className="block text-[10px] leading-snug text-white/55">
+                      {t('Lock the remote computer when this session ends')}
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+                      autoLockDisconnect ? 'bg-sky-500' : 'bg-white/20'
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
+                        autoLockDisconnect ? 'translate-x-4.5' : 'translate-x-1'
+                      )}
+                    />
+                  </span>
+                </button>
+                <div className="border-t border-white/10 pt-2">
+                  <div className="mb-1 text-[11px] font-medium text-white/70">
+                    {t('Host display & power')}
+                  </div>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      data-enso="screen-host-lock"
+                      onClick={() => {
+                        const sid = sessionIdRef.current;
+                        if (sid) {
+                          void api
+                            ?.signal({ kind: 'power-action', sessionId: sid, action: 'lock' })
+                            .catch(() => undefined);
+                        }
+                      }}
+                      className="rounded bg-white/10 py-1 text-[11px] text-white/85 hover:bg-white/15"
+                    >
+                      {t('Lock remote')}
+                    </button>
+                    <button
+                      type="button"
+                      data-enso="screen-host-sleep"
+                      onClick={() => {
+                        const sid = sessionIdRef.current;
+                        if (sid) {
+                          void api
+                            ?.signal({ kind: 'power-action', sessionId: sid, action: 'sleep' })
+                            .catch(() => undefined);
+                        }
+                      }}
+                      className="rounded bg-white/10 py-1 text-[11px] text-white/85 hover:bg-white/15"
+                    >
+                      {t('Sleep remote')}
+                    </button>
+                    <button
+                      type="button"
+                      data-enso="screen-host-res-1080p"
+                      onClick={() => {
+                        const sid = sessionIdRef.current;
+                        if (sid) {
+                          void api
+                            ?.signal({
+                              kind: 'set-display-mode',
+                              sessionId: sid,
+                              width: 1920,
+                              height: 1080,
+                            })
+                            .catch(() => undefined);
+                        }
+                      }}
+                      className="rounded bg-white/10 py-1 text-[11px] text-white/85 hover:bg-white/15"
+                    >
+                      {t('Host 1080p')}
+                    </button>
+                    <button
+                      type="button"
+                      data-enso="screen-host-res-restore"
+                      onClick={() => {
+                        const sid = sessionIdRef.current;
+                        if (sid) {
+                          void api
+                            ?.signal({ kind: 'restore-display-mode', sessionId: sid })
+                            .catch(() => undefined);
+                        }
+                      }}
+                      className="rounded bg-white/10 py-1 text-[11px] text-white/85 hover:bg-white/15"
+                    >
+                      {t('Restore resolution')}
+                    </button>
+                  </div>
+                </div>
               </div>
             </div>
           )}
