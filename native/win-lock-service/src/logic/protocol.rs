@@ -5,10 +5,25 @@ use super::keys::{Key, Mods};
 
 /// 与 `src/main/services/computer/winLock/protocol.ts` 一起改；不一致时 EnsoCode 退回锁屏提示。
 /// 修安全问题时也要加一：已装好的旧服务不会自己更新，只有版本不合才会提示重装
-pub const PROTOCOL: u16 = 2;
+pub const PROTOCOL: u16 = 3;
 
 pub const MAX_COMMAND: usize = 32;
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
+/// 仅放行标准鼠标事件标志，拒绝任意未定义标志位
+pub const ALLOWED_MOUSE_FLAGS: u32 = 0x0001
+    | 0x0002
+    | 0x0004
+    | 0x0008
+    | 0x0010
+    | 0x0020
+    | 0x0040
+    | 0x0800
+    | 0x1000
+    | 0x4000
+    | 0x8000;
+/// 仅放行 EXTENDEDKEY | KEYUP | UNICODE
+pub const ALLOWED_KEY_FLAGS: u32 = 0x0001 | 0x0002 | 0x0004;
+pub const MAX_WHEEL_DELTA: i32 = 2_400;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StreamOptions {
@@ -19,10 +34,29 @@ pub struct StreamOptions {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Command {
-    Hello { protocol: u16 },
+    Hello {
+        protocol: u16,
+    },
     Start(StreamOptions),
     Stop,
-    Key { id: u32, key: Key },
+    Key {
+        id: u32,
+        key: Key,
+    },
+    /// 仅解锁后的 Default 桌面管理员窗口控制用（绝不进入 Winlogon/UAC 安全桌面）
+    DesktopMouse {
+        id: u32,
+        x: i32,
+        y: i32,
+        flags: u32,
+        data: i32,
+    },
+    DesktopKey {
+        id: u32,
+        vk: u16,
+        scan: u16,
+        flags: u32,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,6 +107,11 @@ pub enum Event {
         id: u32,
         sent: bool,
     },
+    /// 解锁桌面高权限鼠键注入结果（desktop-worker → 服务 → EnsoCode）
+    DesktopInputDone {
+        id: u32,
+        sent: bool,
+    },
 }
 
 fn message(kind: u8, parts: &[&[u8]]) -> Vec<u8> {
@@ -103,6 +142,9 @@ impl Fields<'_> {
     fn u32(&mut self) -> Option<u32> {
         self.take().map(u32::from_le_bytes)
     }
+    fn i32(&mut self) -> Option<i32> {
+        self.take().map(i32::from_le_bytes)
+    }
     fn end<T>(self, value: T) -> Option<T> {
         self.0.is_empty().then_some(value)
     }
@@ -128,6 +170,36 @@ impl Command {
                 };
                 message(4, &[&id.to_le_bytes(), &[kind, mods], &value.to_le_bytes()])
             }
+            Self::DesktopMouse {
+                id,
+                x,
+                y,
+                flags,
+                data,
+            } => message(
+                5,
+                &[
+                    &id.to_le_bytes(),
+                    &x.to_le_bytes(),
+                    &y.to_le_bytes(),
+                    &flags.to_le_bytes(),
+                    &data.to_le_bytes(),
+                ],
+            ),
+            Self::DesktopKey {
+                id,
+                vk,
+                scan,
+                flags,
+            } => message(
+                6,
+                &[
+                    &id.to_le_bytes(),
+                    &vk.to_le_bytes(),
+                    &scan.to_le_bytes(),
+                    &flags.to_le_bytes(),
+                ],
+            ),
         }
     }
 
@@ -163,6 +235,37 @@ impl Command {
                 };
                 f.end(Self::Key { id, key })
             }
+            5 => {
+                let id = f.u32()?;
+                let x = f.i32()?;
+                let y = f.i32()?;
+                let flags = f.u32()?;
+                let data = f.i32()?;
+                let valid = (flags & !ALLOWED_MOUSE_FLAGS) == 0
+                    && (-MAX_WHEEL_DELTA..=MAX_WHEEL_DELTA).contains(&data);
+                f.end(Self::DesktopMouse {
+                    id,
+                    x,
+                    y,
+                    flags,
+                    data,
+                })
+                .filter(|_| valid)
+            }
+            6 => {
+                let id = f.u32()?;
+                let vk = f.u16()?;
+                let scan = f.u16()?;
+                let flags = f.u32()?;
+                let valid = (flags & !ALLOWED_KEY_FLAGS) == 0;
+                f.end(Self::DesktopKey {
+                    id,
+                    vk,
+                    scan,
+                    flags,
+                })
+                .filter(|_| valid)
+            }
             _ => None,
         }
     }
@@ -194,10 +297,13 @@ impl Event {
             ),
             Self::Unavailable(reason) => message(0x84, &[&[*reason as u8]]),
             Self::KeyDone { id, sent } => message(0x85, &[&id.to_le_bytes(), &[*sent as u8]]),
+            Self::DesktopInputDone { id, sent } => {
+                message(0x86, &[&id.to_le_bytes(), &[*sent as u8]])
+            }
         }
     }
 
-    /// 服务只从 worker 收这两种
+    /// 服务只从 worker 收这三种
     pub fn decode_from_worker(body: &[u8]) -> Option<Self> {
         let mut f = Fields(body);
         match f.u8()? {
@@ -210,6 +316,11 @@ impl Event {
                 let id = f.u32()?;
                 let sent = f.u8()? == 1;
                 f.end(Self::KeyDone { id, sent })
+            }
+            0x86 => {
+                let id = f.u32()?;
+                let sent = f.u8()? == 1;
+                f.end(Self::DesktopInputDone { id, sent })
             }
             _ => None,
         }
@@ -231,8 +342,8 @@ mod tests {
     fn bytes_match_the_typescript_side() {
         let hex = |v: Vec<u8>| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
         assert_eq!(
-            hex(Command::Hello { protocol: 2 }.encode()),
-            "03000000010200"
+            hex(Command::Hello { protocol: 3 }.encode()),
+            "03000000010300"
         );
         let start = Command::Start(StreamOptions {
             max_width: 1920,
@@ -252,10 +363,10 @@ mod tests {
         };
         assert_eq!(hex(ctrl_a.encode()), "0b0000000408000000010241000000");
         let hello = Event::Hello {
-            protocol: 2,
+            protocol: 3,
             status: HelloStatus::Refused,
         };
-        assert_eq!(hex(hello.encode()), "0400000081020001");
+        assert_eq!(hex(hello.encode()), "0400000081030001");
         let frame = Event::Frame {
             width: 2,
             height: 1,
@@ -272,6 +383,31 @@ mod tests {
         assert_eq!(
             hex(Event::Unavailable(Unavailable::Capture).encode()),
             "020000008401"
+        );
+        assert_eq!(
+            hex(Command::DesktopMouse {
+                id: 9,
+                x: 640,
+                y: 360,
+                flags: 0x0002,
+                data: 0,
+            }
+            .encode()),
+            "15000000050900000080020000680100000200000000000000"
+        );
+        assert_eq!(
+            hex(Command::DesktopKey {
+                id: 10,
+                vk: 0x41,
+                scan: 0x1e,
+                flags: 0,
+            }
+            .encode()),
+            "0d000000060a00000041001e0000000000"
+        );
+        assert_eq!(
+            hex(Event::DesktopInputDone { id: 9, sent: true }.encode()),
+            "06000000860900000001"
         );
     }
 
@@ -294,6 +430,19 @@ mod tests {
                 id: 0,
                 key: Key::vk(0x0d, Mods::default()).unwrap(),
             },
+            Command::DesktopMouse {
+                id: 42,
+                x: -100,
+                y: 1200,
+                flags: 0x0800,
+                data: -120,
+            },
+            Command::DesktopKey {
+                id: 43,
+                vk: 0,
+                scan: 0x4e2d,
+                flags: 0x0004,
+            },
         ] {
             assert!(Command::decode(body(&c.encode())) == Some(c));
         }
@@ -304,6 +453,7 @@ mod tests {
                 jpeg: vec![1, 2, 3],
             },
             Event::KeyDone { id: 5, sent: true },
+            Event::DesktopInputDone { id: 6, sent: true },
         ] {
             assert_eq!(Event::decode_from_worker(body(&e.encode())), Some(e));
         }
@@ -347,11 +497,11 @@ mod tests {
     }
 
     #[test]
-    fn there_are_exactly_four_commands() {
+    fn there_are_exactly_six_commands() {
         let bodies: Vec<Vec<u8>> = (0..MAX_COMMAND)
             .flat_map(|len| [0u8, 1, 80].map(|fill| vec![fill; len]))
             .collect();
-        for kind in (0..=255u8).filter(|k| !(1..=4).contains(k)) {
+        for kind in (0..=255u8).filter(|k| !(1..=6).contains(k)) {
             for body in &bodies {
                 let bytes = [&[kind], body.as_slice()].concat();
                 assert!(Command::decode(&bytes).is_none(), "type {kind:#x}");
@@ -368,7 +518,7 @@ mod tests {
             let mut bytes: Vec<u8> = (0..len).map(|_| random.next() as u8).collect();
             // 一半的样本给合法类型，好走到后面的字段检查
             if len > 0 && random.below(2) == 0 {
-                bytes[0] = 1 + random.below(4) as u8;
+                bytes[0] = 1 + random.below(6) as u8;
             }
             let _ = Event::decode_from_worker(&bytes);
             if let Some(command) = Command::decode(&bytes) {
@@ -381,9 +531,12 @@ mod tests {
 
     #[test]
     fn commands_fit_the_read_limit() {
-        let longest = Command::Key {
+        let longest = Command::DesktopMouse {
             id: 1,
-            key: Key::Char('a'),
+            x: 100,
+            y: 200,
+            flags: 1,
+            data: 0,
         };
         assert!(longest.encode().len() - 4 <= MAX_COMMAND);
     }

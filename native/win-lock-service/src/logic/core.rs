@@ -12,6 +12,10 @@ pub const KEY_REPLY_MS: u64 = 2_000;
 const MAX_WORKER_FAILURES: u32 = 3;
 /// 没有通过校验的 EnsoCode 连着这么久，服务就自己退出。够 EnsoCode 断开后马上重连
 pub const ALONE_MS: u64 = 10_000;
+/// 解锁桌面的高权限输入 worker 空闲超过 30 秒自动退出，不常驻用户会话
+pub const DESKTOP_IDLE_MS: u64 = 30_000;
+pub const DESKTOP_REPLY_MS: u64 = 2_000;
+const MAX_PENDING_DESKTOP: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Console {
@@ -39,6 +43,8 @@ pub enum Input {
     /// 序号用来分辨已经换掉的 worker
     Worker(u32, Event),
     WorkerGone(u32),
+    DesktopWorker(u32, Event),
+    DesktopWorkerGone(u32),
     /// 会话变化，或到点检查
     Tick,
 }
@@ -53,6 +59,12 @@ pub enum Effect {
     },
     StopWorker,
     ToWorker(Command),
+    StartDesktopWorker {
+        serial: u32,
+        session: u32,
+    },
+    StopDesktopWorker,
+    ToDesktopWorker(Command),
     /// EnsoCode 不在了，服务退出
     Exit,
 }
@@ -74,9 +86,16 @@ struct Stream {
     pending: Option<(u32, u64)>,
 }
 
+struct DesktopWorkerState {
+    serial: u32,
+    last_used_up_ms: u64,
+    pending: Vec<(u32, u64)>,
+}
+
 pub struct Core {
     peer: Peer,
     stream: Option<Stream>,
+    desktop: Option<DesktopWorkerState>,
     limiter: Limiter,
     serial: u32,
     alone_since: Option<u64>,
@@ -87,6 +106,7 @@ impl Core {
         Self {
             peer: Peer::None,
             stream: None,
+            desktop: None,
             limiter: Limiter::new(saved),
             serial: 0,
             alone_since: Some(0),
@@ -100,6 +120,10 @@ impl Core {
 
     pub fn streaming(&self) -> bool {
         self.stream.is_some()
+    }
+
+    pub fn desktop_active(&self) -> bool {
+        self.desktop.is_some()
     }
 
     /// `save` 把次数账本落盘，返回是否存好了；没存好的那个键不送
@@ -118,15 +142,19 @@ impl Core {
         match input {
             Input::Connected { caller } => {
                 self.stop(&mut out);
+                self.stop_desktop(&mut out);
                 self.peer = Peer::New(caller);
             }
             Input::Disconnected => {
                 self.stop(&mut out);
+                self.stop_desktop(&mut out);
                 self.peer = Peer::None;
             }
             Input::Client(command) => self.client(command, now, save, &mut out),
             Input::Worker(serial, event) => self.worker(serial, event, now, &mut out),
             Input::WorkerGone(serial) => self.worker_gone(serial, now, &mut out),
+            Input::DesktopWorker(serial, event) => self.desktop_worker(serial, event, &mut out),
+            Input::DesktopWorkerGone(serial) => self.desktop_worker_gone(serial, &mut out),
             Input::Tick => {}
         }
         self.settle(now, &mut out);
@@ -196,6 +224,37 @@ impl Core {
                 }
                 out.push(Effect::ToWorker(command));
             }
+            (
+                Peer::Ready(session),
+                cmd @ (Command::DesktopMouse { id, .. } | Command::DesktopKey { id, .. }),
+            ) => {
+                let session = *session;
+                if now.console != Console::Unlocked(session) {
+                    out.push(Effect::Send(Event::DesktopInputDone { id, sent: false }));
+                    return;
+                }
+                if self.desktop.is_none() {
+                    self.serial = self.serial.wrapping_add(1);
+                    self.desktop = Some(DesktopWorkerState {
+                        serial: self.serial,
+                        last_used_up_ms: now.up_ms,
+                        pending: Vec::new(),
+                    });
+                    out.push(Effect::StartDesktopWorker {
+                        serial: self.serial,
+                        session,
+                    });
+                }
+                if let Some(desk) = &mut self.desktop {
+                    if desk.pending.len() >= MAX_PENDING_DESKTOP {
+                        out.push(Effect::Send(Event::DesktopInputDone { id, sent: false }));
+                        return;
+                    }
+                    desk.last_used_up_ms = now.up_ms;
+                    desk.pending.push((id, now.ms + DESKTOP_REPLY_MS));
+                }
+                out.push(Effect::ToDesktopWorker(cmd));
+            }
             // 次序不对，不是 EnsoCode
             _ => out.push(Effect::Hangup),
         }
@@ -245,11 +304,58 @@ impl Core {
         }
     }
 
+    fn desktop_worker(&mut self, serial: u32, event: Event, out: &mut Vec<Effect>) {
+        let Some(desk) = self.desktop.as_mut().filter(|d| d.serial == serial) else {
+            return;
+        };
+        let Event::DesktopInputDone { id, sent } = event else {
+            return;
+        };
+        if let Some(pos) = desk.pending.iter().position(|(p, _)| *p == id) {
+            desk.pending.remove(pos);
+            out.push(Effect::Send(Event::DesktopInputDone { id, sent }));
+        }
+    }
+
+    fn desktop_worker_gone(&mut self, serial: u32, out: &mut Vec<Effect>) {
+        if self.desktop.as_ref().is_some_and(|d| d.serial == serial) {
+            self.stop_desktop(out);
+        }
+    }
+
+    fn stop_desktop(&mut self, out: &mut Vec<Effect>) {
+        if let Some(desk) = self.desktop.take() {
+            for (id, _) in desk.pending {
+                out.push(Effect::Send(Event::DesktopInputDone { id, sent: false }));
+            }
+            out.push(Effect::StopDesktopWorker);
+        }
+    }
+
     /// 每一步之后都让 worker 的有无与锁屏状态对上
     fn settle(&mut self, now: Now, out: &mut Vec<Effect>) {
         let Peer::Ready(session) = self.peer else {
             return;
         };
+        if let Some(desk) = &mut self.desktop {
+            let mut expired = Vec::new();
+            desk.pending.retain(|&(id, until)| {
+                if now.ms >= until {
+                    expired.push(id);
+                    false
+                } else {
+                    true
+                }
+            });
+            for id in expired {
+                out.push(Effect::Send(Event::DesktopInputDone { id, sent: false }));
+            }
+            if now.console != Console::Unlocked(session)
+                || now.up_ms.saturating_sub(desk.last_used_up_ms) >= DESKTOP_IDLE_MS
+            {
+                self.stop_desktop(out);
+            }
+        }
         let Some(stream) = &mut self.stream else {
             return;
         };
@@ -349,6 +455,9 @@ mod tests {
                 }
                 Effect::Send(Event::Unavailable(r)) => format!("unavailable {r:?}"),
                 Effect::Send(Event::KeyDone { .. }) => "leaked worker event".into(),
+                Effect::Send(Event::DesktopInputDone { id, sent }) => {
+                    format!("desktop {id} {sent}")
+                }
                 Effect::Hangup => "hangup".into(),
                 Effect::StartWorker {
                     serial, session, ..
@@ -356,6 +465,17 @@ mod tests {
                 Effect::StopWorker => "stop".into(),
                 Effect::ToWorker(Command::Key { id, .. }) => format!("press {id}"),
                 Effect::ToWorker(_) => "to worker".into(),
+                Effect::StartDesktopWorker { serial, session } => {
+                    format!("start-desktop {serial} in {session}")
+                }
+                Effect::StopDesktopWorker => "stop-desktop".into(),
+                Effect::ToDesktopWorker(Command::DesktopMouse { id, .. }) => {
+                    format!("desktop-mouse {id}")
+                }
+                Effect::ToDesktopWorker(Command::DesktopKey { id, .. }) => {
+                    format!("desktop-key {id}")
+                }
+                Effect::ToDesktopWorker(_) => "to desktop worker".into(),
                 Effect::Exit => "exit".into(),
             }));
             log
@@ -755,5 +875,64 @@ mod tests {
             left |= r.step(Input::Disconnected).contains(&"exit".to_string());
         }
         assert!(left);
+    }
+
+    #[test]
+    fn desktop_input_starts_worker_only_while_unlocked_and_stops_on_lock_or_idle() {
+        let mouse = Command::DesktopMouse {
+            id: 1,
+            x: 100,
+            y: 200,
+            flags: 0x0002,
+            data: 0,
+        };
+        let key = Command::DesktopKey {
+            id: 2,
+            vk: 0x41,
+            scan: 0x1e,
+            flags: 0,
+        };
+        // 锁屏状态下拒绝解锁桌面输入，不启动 desktop-worker
+        let mut locked = Rig::new(Console::Locked(1));
+        locked.step(Input::Connected { caller: Ok(1) });
+        assert_eq!(locked.hello(), ["hello Ready"]);
+        assert_eq!(locked.step(Input::Client(mouse)), ["desktop 1 false"]);
+
+        // 解锁状态下按需拉起 desktop-worker，回传结果；锁屏或空闲 30s 自动停掉
+        let mut r = Rig::new(Console::Unlocked(1));
+        r.step(Input::Connected { caller: Ok(1) });
+        assert_eq!(r.hello(), ["hello Ready"]);
+        assert_eq!(
+            r.step(Input::Client(mouse)),
+            ["start-desktop 1 in 1", "desktop-mouse 1"]
+        );
+        assert_eq!(
+            r.step(Input::DesktopWorker(
+                1,
+                Event::DesktopInputDone { id: 1, sent: true }
+            )),
+            ["desktop 1 true"]
+        );
+        // 复用同一个 desktop-worker
+        assert_eq!(r.step(Input::Client(key)), ["desktop-key 2"]);
+        // 锁屏立即终止 desktop-worker 并退回未完成请求
+        r.console = Console::Locked(1);
+        assert_eq!(r.step(Input::Tick), ["desktop 2 false", "stop-desktop"]);
+
+        // 空闲 30s 自动回收
+        r.console = Console::Unlocked(1);
+        assert_eq!(
+            r.step(Input::Client(mouse)),
+            ["start-desktop 2 in 1", "desktop-mouse 1"]
+        );
+        assert_eq!(
+            r.step(Input::DesktopWorker(
+                2,
+                Event::DesktopInputDone { id: 1, sent: true }
+            )),
+            ["desktop 1 true"]
+        );
+        r.ms += DESKTOP_IDLE_MS;
+        assert_eq!(r.step(Input::Tick), ["stop-desktop"]);
     }
 }

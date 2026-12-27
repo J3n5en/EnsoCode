@@ -8,6 +8,8 @@ import type {
 } from '../remoteScreenLockPreview';
 import { openLockServicePipe, type PipeErrorCode, startInstalledService } from './pipe';
 import {
+  encodeDesktopKey,
+  encodeDesktopMouse,
   encodeHello,
   encodeKey,
   encodeStart,
@@ -87,6 +89,7 @@ export class LockServiceClient {
   private watchdog: ReturnType<typeof setTimeout> | undefined;
   private nextKeyId = 1;
   private readonly keys = new Map<number, (result: LockKeyResult) => void>();
+  private readonly desktopInputs = new Map<number, (sent: boolean) => void>();
 
   constructor(
     private readonly open: () => Duplex = () => openLockServicePipe(),
@@ -98,6 +101,11 @@ export class LockServiceClient {
   /** 开关开着 */
   get active(): boolean {
     return this.wanted;
+  }
+
+  /** 服务管道当前已就绪，可用于解锁桌面管理员窗口鼠键注入 */
+  get ready(): boolean {
+    return Boolean(this.socket && !this.socket.destroyed);
   }
 
   /** 跟随「锁屏时查看画面」开关 */
@@ -210,6 +218,7 @@ export class LockServiceClient {
     this.socket = null;
     this.connecting = null;
     for (const done of [...this.keys.values()]) done({ sent: false });
+    for (const done of [...this.desktopInputs.values()]) done(false);
     const { preview } = this;
     if (this.wanted && preview?.live) void this.beginPreview(preview);
     else this.previewLost();
@@ -244,6 +253,9 @@ export class LockServiceClient {
         });
         return;
       }
+      case 'desktop-input-done':
+        this.desktopInputs.get(event.id)?.(event.sent);
+        return;
     }
   }
 
@@ -315,5 +327,31 @@ export class LockServiceClient {
       this.keys.set(id, done);
       socket.write(message);
     });
+  }
+
+  private sendDesktopPayload(build: (id: number) => Buffer): Promise<boolean> {
+    const { socket } = this;
+    if (!socket || socket.destroyed) return Promise.resolve(false);
+    const id = this.nextKeyId;
+    this.nextKeyId = (id % 0xffff_ffff) + 1;
+    const message = build(id);
+    return new Promise((resolve) => {
+      const done = (sent: boolean) => {
+        clearTimeout(timer);
+        this.desktopInputs.delete(id);
+        resolve(sent);
+      };
+      const timer = setTimeout(() => done(false), KEY_TIMEOUT_MS);
+      this.desktopInputs.set(id, done);
+      socket.write(message);
+    });
+  }
+
+  sendDesktopMouse(x: number, y: number, flags: number, data = 0): Promise<boolean> {
+    return this.sendDesktopPayload((id) => encodeDesktopMouse(id, { x, y, flags, data }));
+  }
+
+  sendDesktopKey(vk: number, scan: number, flags: number): Promise<boolean> {
+    return this.sendDesktopPayload((id) => encodeDesktopKey(id, { vk, scan, flags }));
   }
 }

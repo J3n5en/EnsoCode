@@ -1,12 +1,20 @@
 import { describe, expect, it } from 'vitest';
-import { encodeHello, encodeKey, encodeStart, encodeStop, LockServiceReader } from './protocol';
+import {
+  encodeDesktopKey,
+  encodeDesktopMouse,
+  encodeHello,
+  encodeKey,
+  encodeStart,
+  encodeStop,
+  LockServiceReader,
+} from './protocol';
 
 const hex = (buffer: Buffer | null) => buffer?.toString('hex');
 
 describe('锁屏服务协议', () => {
   // 与 protocol.rs 的 bytes_match_the_typescript_side 是同一组字节
   it('writes the exact bytes the Rust service reads', () => {
-    expect(hex(encodeHello())).toBe('03000000010200');
+    expect(hex(encodeHello())).toBe('03000000010300');
     expect(hex(encodeStart({ maxWidth: 1920, maxHeight: 1200, quality: 82 }))).toBe(
       '06000000028007b00452'
     );
@@ -19,18 +27,25 @@ describe('锁屏服务协议', () => {
     expect(encodeKey(8, { kind: 'key', key: 'A', modifiers: ['cmd'] })).toEqual(
       encodeKey(8, { kind: 'key', key: 'a', modifiers: ['ctrl'] })
     );
+    expect(hex(encodeDesktopMouse(9, { x: 640, y: 360, flags: 0x0002, data: 0 }))).toBe(
+      '15000000050900000080020000680100000200000000000000'
+    );
+    expect(hex(encodeDesktopKey(10, { vk: 0x41, scan: 0x1e, flags: 0 }))).toBe(
+      '0d000000060a00000041001e0000000000'
+    );
   });
 
   it('reads the exact bytes the Rust service writes, however they are split', () => {
     const bytes = Buffer.from(
-      `${'0400000081020001'}${'070000008202000100ffd8'}${'0b00000083070000000200e0930400'}${'020000008401'}`,
+      `${'0400000081030001'}${'070000008202000100ffd8'}${'0b00000083070000000200e0930400'}${'020000008401'}${'06000000860900000001'}`,
       'hex'
     );
     const expected = [
-      { kind: 'hello', protocol: 2, answer: 'refused' },
+      { kind: 'hello', protocol: 3, answer: 'refused' },
       { kind: 'frame', width: 2, height: 1, jpeg: Buffer.from([0xff, 0xd8]) },
       { kind: 'key-result', id: 7, sent: false, attemptsRemaining: 0, retryAfterMs: 300_000 },
       { kind: 'unavailable' },
+      { kind: 'desktop-input-done', id: 9, sent: true },
     ];
     expect(new LockServiceReader().push(bytes)).toEqual(expected);
     for (const step of [1, 3, 7]) {
