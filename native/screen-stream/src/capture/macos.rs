@@ -201,6 +201,7 @@ type VTCompressionOutputCallback = extern "C" fn(
 extern "C" {
     static kVTCompressionPropertyKey_RealTime: CFStringRef;
     static kVTCompressionPropertyKey_AllowFrameReordering: CFStringRef;
+    static kVTCompressionPropertyKey_MaxFrameDelayCount: CFStringRef;
     static kVTCompressionPropertyKey_AverageBitRate: CFStringRef;
     static kVTCompressionPropertyKey_ExpectedFrameRate: CFStringRef;
     static kVTCompressionPropertyKey_MaxKeyFrameInterval: CFStringRef;
@@ -427,6 +428,7 @@ impl VtEncoder {
                 kVTCompressionPropertyKey_AllowFrameReordering,
                 kCFBooleanFalse,
             );
+            set_cf_i32(session, kVTCompressionPropertyKey_MaxFrameDelayCount, 0);
             set_cf_i32(
                 session,
                 kVTCompressionPropertyKey_AverageBitRate,
