@@ -250,7 +250,9 @@ describe('Composer intent prediction integration', () => {
 
     predictMock.mockImplementationOnce(() => new Promise<IntentPredictResult>(() => {}));
     await act(async () => {
-      (container.querySelector('[data-slot="composer-ghost-refresh"]') as HTMLButtonElement).click();
+      (
+        container.querySelector('[data-slot="composer-ghost-refresh"]') as HTMLButtonElement
+      ).click();
     });
     await act(async () => {
       vi.advanceTimersByTime(LOADING_GRACE_MS);
