@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_SCREEN_LIMITS } from '@shared/computer/remoteScreen';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHostClipboardSyncWatcher, type HostClipboardBridge } from './remoteScreenClipboard';
 
 describe('remoteScreenClipboard watcher', () => {
@@ -126,6 +126,8 @@ describe('remoteScreenClipboard watcher', () => {
     const incoming = png('AAAA');
     watcher.noteRemoteWrite(undefined, incoming);
     await bridge.writeImagePngBase64?.(incoming);
+    // 和 controller 一样：写入落地就按真实内容重记基线
+    await watcher.rebaseline();
     await vi.advanceTimersByTimeAsync(500);
     // 读回来的字节和写进去的不同，但它是这次写入的回声，不该推回观看端
     expect(changes).toEqual([]);

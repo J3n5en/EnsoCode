@@ -288,9 +288,7 @@ describe('remoteScreen shared protocol', () => {
     expect(
       parseRemoteScreenSignal({ kind: 'clipboard-sync-toggle', sessionId: 's1', enabled: false })
     ).toEqual({ kind: 'clipboard-sync-toggle', sessionId: 's1', enabled: false });
-    expect(
-      parseRemoteScreenSignal({ kind: 'clipboard-sync-toggle', sessionId: 's1' })
-    ).toBeNull();
+    expect(parseRemoteScreenSignal({ kind: 'clipboard-sync-toggle', sessionId: 's1' })).toBeNull();
     expect(
       parseRemoteScreenSignal({ kind: 'clipboard-sync-toggle', sessionId: 's1', enabled: 'yes' })
     ).toBeNull();

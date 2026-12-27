@@ -54,6 +54,8 @@ export interface HostClipboardSyncWatcher {
   stop(): void;
   /** 记录远端刚刚写入宿主剪贴板的内容，防止下一拍轮询把它回声推回观看端 */
   noteRemoteWrite(text?: string, imagePngBase64?: string): void;
+  /** 写入落地后按剪贴板真实内容重记基线：系统重编码过 PNG 也能认下 */
+  rebaseline(): Promise<void>;
 }
 
 export function createHostClipboardSyncWatcher(
@@ -67,12 +69,16 @@ export function createHostClipboardSyncWatcher(
   let seq = 0;
   let listener: ((snap: { seq: number; text?: string; imagePngBase64?: string }) => void) | null =
     null;
+  /** 每次远端写入加一：轮询跨过写入就作废，免得把写之前的内容当新复制 */
+  let writeGeneration = 0;
 
   const tick = async () => {
     if (polling || !listener) return;
     polling = true;
+    const generation = writeGeneration;
     try {
       const snap = await readHostClipboardSnapshot(bridge);
+      if (generation !== writeGeneration) return;
       const fp = snap?.fingerprint ?? 'empty';
       if (!initialized) {
         initialized = true;
@@ -113,6 +119,15 @@ export function createHostClipboardSyncWatcher(
     },
     noteRemoteWrite(text, imagePngBase64) {
       lastFingerprint = fingerprintClipboard(text, imagePngBase64);
+      initialized = true;
+      writeGeneration += 1;
+    },
+    async rebaseline() {
+      const generation = ++writeGeneration;
+      const snap = await readHostClipboardSnapshot(bridge).catch(() => null);
+      // 读的过程中又有新的远端写入：那次写入自己会重记基线
+      if (generation !== writeGeneration) return;
+      lastFingerprint = snap?.fingerprint ?? 'empty';
       initialized = true;
     },
   };

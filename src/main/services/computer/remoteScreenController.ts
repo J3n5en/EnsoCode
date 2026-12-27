@@ -1940,7 +1940,12 @@ export class RemoteScreenController {
         }
         case 'clipboardPaste': {
           this.clipboardWatcher?.noteRemoteWrite(command.text);
-          await backend.clipboardWrite(command.text);
+          try {
+            await backend.clipboardWrite(command.text);
+          } finally {
+            // 系统可能改写写入的内容（换行、重编码），按真实结果重记基线
+            await this.clipboardWatcher?.rebaseline();
+          }
           if (command.paste !== false) {
             const caps = await backend.capabilities();
             const mod = caps.platform === 'darwin' ? 'cmd' : 'ctrl';
@@ -1952,7 +1957,11 @@ export class RemoteScreenController {
           const writeImg = this.deps.clipboardBridge?.writeImagePngBase64;
           if (!writeImg) throw new Error('Image clipboard is not supported on this host.');
           this.clipboardWatcher?.noteRemoteWrite(undefined, command.imagePngBase64);
-          await writeImg(command.imagePngBase64);
+          try {
+            await writeImg(command.imagePngBase64);
+          } finally {
+            await this.clipboardWatcher?.rebaseline();
+          }
           if (command.paste !== false) {
             const caps = await backend.capabilities();
             const mod = caps.platform === 'darwin' ? 'cmd' : 'ctrl';

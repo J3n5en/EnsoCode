@@ -135,6 +135,7 @@ import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHand
 import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
 import {
   clipboardContentFingerprint,
+  createClipboardSyncGate,
   readLocalClipboardContent,
   writeLocalClipboardContent,
 } from './screenClipboardSync';
@@ -519,7 +520,7 @@ export function ScreenLiveView({
   remoteAudioRef.current = remoteAudio;
   const autoClipboardRef = useRef(autoClipboard);
   autoClipboardRef.current = autoClipboard;
-  const lastClipboardFpRef = useRef<string | null>(null);
+  const [clipboardGate] = useState(createClipboardSyncGate);
   /** 眼下这路视频是按哪种要求建的 */
   const videoLowLatencyRef = useRef(lowLatency);
   const videoAudioRef = useRef(remoteAudio);
@@ -1423,8 +1424,8 @@ export function ScreenLiveView({
       const sid = sessionIdRef.current;
       if (!sid || hostLockStateRef.current !== 'unlocked') return;
       const local = await readLocalClipboardContent();
-      if (!local || local.fingerprint === lastClipboardFpRef.current) return;
-      lastClipboardFpRef.current = local.fingerprint;
+      if (!local || !clipboardGate.shouldPush(local.fingerprint)) return;
+      clipboardGate.notePushed(local.fingerprint);
       if (local.imagePngBase64) {
         void api
           .input(sid, {
@@ -1444,7 +1445,7 @@ export function ScreenLiveView({
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [api, autoClipboard, phase]);
+  }, [api, autoClipboard, phase, clipboardGate.notePushed, clipboardGate.shouldPush]);
 
   const isWatching = useCallback(
     () => !document.hidden || isVideoInSystemPip(pipVideoRef.current),
@@ -2259,12 +2260,15 @@ export function ScreenLiveView({
           return;
         case 'clipboard-sync': {
           if (!autoClipboardRef.current) return;
-          const fp = clipboardContentFingerprint(ev.text, ev.imagePngBase64);
-          if (fp === lastClipboardFpRef.current) return;
-          lastClipboardFpRef.current = fp;
+          clipboardGate.noteRemoteApplied(clipboardContentFingerprint(ev.text, ev.imagePngBase64));
           void writeLocalClipboardContent({
             text: ev.text,
             imagePngBase64: ev.imagePngBase64,
+          }).then(async (written) => {
+            if (!written) return;
+            // 系统会重编码图片：按本地真正读到的内容重记，免得下次获焦又推回去
+            const applied = await readLocalClipboardContent();
+            if (applied) clipboardGate.noteRemoteApplied(applied.fingerprint);
           });
           return;
         }
@@ -2292,7 +2296,7 @@ export function ScreenLiveView({
       const sid = dropSessionRef.current();
       if (sid) void remoteScreenApi.stop(sid).catch(() => undefined);
     };
-  }, [scrollSender.cancel]);
+  }, [scrollSender.cancel, clipboardGate.noteRemoteApplied]);
 
   const stageSizeRef = useRef(stageSize);
   stageSizeRef.current = stageSize;

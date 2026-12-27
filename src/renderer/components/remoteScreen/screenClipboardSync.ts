@@ -41,6 +41,42 @@ export function uint8ArrayToBase64(bytes: Uint8Array): string {
   return btoa(binary);
 }
 
+export interface ClipboardSyncGate {
+  /** 远端刚写进本地剪贴板；窗口内读回来的任何东西都是它的回声 */
+  noteRemoteApplied(fingerprint: string): void;
+  /** 本地内容已经推给远端，重复获焦不再推 */
+  notePushed(fingerprint: string): void;
+  /** 这次本地剪贴板要不要推回远端 */
+  shouldPush(fingerprint: string): boolean;
+}
+
+/**
+ * 两端各写各的剪贴板时，靠指纹判断是不是自己刚收到的内容。系统会重编码图片，
+ * 收到时和读回来的字节可能不同，所以写入后短时间内一律不推，写成功再把真实
+ * 内容的指纹记下来，之后它永远不会被推回去。
+ */
+export function createClipboardSyncGate(
+  options: { windowMs?: number; now?: () => number } = {}
+): ClipboardSyncGate {
+  const windowMs = options.windowMs ?? 1_500;
+  const now = options.now ?? Date.now;
+  let known: string | null = null;
+  let holdUntil = 0;
+  return {
+    noteRemoteApplied(fingerprint) {
+      known = fingerprint;
+      holdUntil = now() + windowMs;
+    },
+    notePushed(fingerprint) {
+      known = fingerprint;
+    },
+    shouldPush(fingerprint) {
+      if (fingerprint === known) return false;
+      return now() >= holdUntil;
+    },
+  };
+}
+
 /** 读取浏览器本地剪贴板（优先 PNG 图片，其次纯文本）；无权限或空内容返回 null */
 export async function readLocalClipboardContent(): Promise<LocalClipboardContent | null> {
   const cb = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
