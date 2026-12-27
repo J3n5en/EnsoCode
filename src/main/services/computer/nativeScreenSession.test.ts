@@ -129,6 +129,7 @@ describe('nativeScreenSession', () => {
           get open() {
             return dcOpen;
           },
+          selectedRoute: () => 'direct',
           async startOffer(codecs) {
             cbs.onOffer('v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n', codecs);
             return true;
@@ -203,5 +204,147 @@ describe('nativeScreenSession', () => {
     expect(keyframeSpy).toHaveBeenCalledTimes(1);
 
     mgr.dispose();
+  });
+
+  function makeLinkHarness() {
+    const startedConfigs: NativeStreamStartConfig[] = [];
+    const updatedConfigs: NativeStreamStartConfig[] = [];
+    const state = {
+      route: null as 'direct' | 'relay' | null,
+      cbs: null as NativeMediaSessionCallbacks | null,
+    };
+    const mgr = createNativeScreenSessionManager(
+      {
+        onOffer: vi.fn(),
+        onIce: vi.fn(),
+        onDowngrade: vi.fn(),
+        onActive: vi.fn(),
+        onActivity: vi.fn(),
+      },
+      {
+        createStream: () => ({
+          available: true,
+          start: (cfg) => {
+            startedConfigs.push(cfg);
+            return true;
+          },
+          update: (cfg) => updatedConfigs.push(cfg),
+          requestKeyframe: () => {},
+          stop: () => {},
+          dispose: () => {},
+        }),
+        createTransport: (cbs): NativeMediaTransport => {
+          state.cbs = cbs;
+          return {
+            get open() {
+              return true;
+            },
+            async startOffer(codecs) {
+              cbs.onOffer('v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\n', codecs);
+              return true;
+            },
+            setAnswer: () => cbs.onOpen(),
+            addIce: () => {},
+            sendPacket: () => true,
+            selectedRoute: () => state.route,
+            close: () => {},
+          };
+        },
+      }
+    );
+    return { mgr, startedConfigs, updatedConfigs, state };
+  }
+
+  async function openSession(
+    mgr: ReturnType<typeof makeLinkHarness>['mgr'],
+    relayLimit?: { maxWidth: number; maxHeight: number; fps: number; quality: number; kbps: number }
+  ) {
+    await mgr.requestOffer({
+      sessionId: 's1',
+      source: DISPLAY,
+      maxWidth: 3840,
+      maxHeight: 2160,
+      fps: 60,
+      codecs: ['hevc', 'h264'],
+      ...(relayLimit ? { relayLimit } : {}),
+    });
+    mgr.setAnswer('s1', 'answer-sdp');
+  }
+
+  it('caps the native bitrate to the relay budget on a relayed DataChannel', async () => {
+    const h = makeLinkHarness();
+    h.state.route = 'relay';
+    await openSession(h.mgr, {
+      maxWidth: 1920,
+      maxHeight: 1200,
+      fps: 10,
+      quality: 82,
+      kbps: 4_000,
+    });
+    const started = h.startedConfigs[0];
+    expect(started).toBeDefined();
+    // 上限不超过 relayLimit，起步不超过它的一半
+    expect(started?.bitrateKbps).toBeLessThanOrEqual(4_000);
+    expect(started?.bitrateKbps).toBeLessThanOrEqual(2_000);
+    h.mgr.dispose();
+  });
+
+  it('keeps the full native bitrate on a direct link', async () => {
+    const h = makeLinkHarness();
+    h.state.route = 'direct';
+    await openSession(h.mgr, {
+      maxWidth: 1920,
+      maxHeight: 1200,
+      fps: 10,
+      quality: 82,
+      kbps: 4_000,
+    });
+    expect(h.startedConfigs[0]?.bitrateKbps).toBe(33_750);
+    h.mgr.dispose();
+  });
+
+  it('re-applies the relay cap when the link switches between direct and relay', async () => {
+    const h = makeLinkHarness();
+    h.state.route = 'direct';
+    await openSession(h.mgr, {
+      maxWidth: 1920,
+      maxHeight: 1200,
+      fps: 10,
+      quality: 82,
+      kbps: 4_000,
+    });
+    expect(h.startedConfigs[0]?.bitrateKbps).toBe(33_750);
+
+    h.state.route = 'relay';
+    h.state.cbs?.onControl({ kind: 'ack', seq: 1, renderDelayMs: 2, rxKbps: 900 });
+    expect(h.updatedConfigs.at(-1)?.bitrateKbps).toBeLessThanOrEqual(2_000);
+
+    h.state.route = 'direct';
+    h.state.cbs?.onControl({ kind: 'ack', seq: 2, renderDelayMs: 2, rxKbps: 900 });
+    expect(h.updatedConfigs.at(-1)?.bitrateKbps).toBe(33_750);
+    h.mgr.dispose();
+  });
+
+  it('re-applies when the relay budget itself changes mid-session', async () => {
+    const h = makeLinkHarness();
+    h.state.route = 'relay';
+    await openSession(h.mgr, {
+      maxWidth: 1920,
+      maxHeight: 1200,
+      fps: 10,
+      quality: 82,
+      kbps: 8_000,
+    });
+    expect(h.startedConfigs[0]?.bitrateKbps).toBe(4_000);
+
+    h.mgr.updateOptions('s1', 3840, 2160, 60, {
+      maxWidth: 1920,
+      maxHeight: 1200,
+      fps: 10,
+      quality: 82,
+      kbps: 2_000,
+    });
+    expect(h.updatedConfigs.at(-1)?.bitrateKbps).toBe(1_000);
+    h.mgr.dispose();
   });
 });

@@ -963,7 +963,13 @@ export class RemoteScreenController {
       quality: opts.quality,
       relayLimit: opts.relayLimit,
     };
-    this.nativeSession?.updateOptions(session.sessionId, opts.maxWidth, opts.maxHeight, opts.fps);
+    this.nativeSession?.updateOptions(
+      session.sessionId,
+      opts.maxWidth,
+      opts.maxHeight,
+      opts.fps,
+      opts.relayLimit ?? null
+    );
     this.resetIdleTimer(session);
     const scaled = fitAspectSize(
       session.source.width,
@@ -1463,6 +1469,7 @@ export class RemoteScreenController {
             yuv444: signal.yuv444,
             hybridTiles: signal.hybridTiles,
             iceServers: signal.iceServers,
+            relayLimit: session.opts.relayLimit,
           });
           return { ok: true };
         case 'native-answer':

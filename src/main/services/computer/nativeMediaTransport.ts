@@ -46,6 +46,8 @@ export interface NativeMediaSessionCallbacks {
 
 export interface NativeMediaTransport {
   readonly open: boolean;
+  /** 当前 ICE 选中候选人对的链路类型；对尚未连上或读不到时为 null */
+  selectedRoute(): NativeLinkRoute | null;
   startOffer(
     codecs: RemoteScreenNativeCodec[],
     iceServers?: RemoteScreenIceServer[]
@@ -54,6 +56,16 @@ export interface NativeMediaTransport {
   addIce(candidate: string, sdpMid?: string | null): void;
   sendPacket(packet: ScreenWirePacket, raw: Uint8Array): boolean;
   close(): void;
+}
+
+export type NativeLinkRoute = 'direct' | 'relay';
+
+/** 任一端绑定的是 TURN relay 候选人，这条 DataChannel 就走中继 */
+export function candidatePairRoute(
+  pair: { local: { type: string }; remote: { type: string } } | null | undefined
+): NativeLinkRoute | null {
+  if (!pair) return null;
+  return pair.local.type === 'relay' || pair.remote.type === 'relay' ? 'relay' : 'direct';
 }
 
 /**
@@ -92,6 +104,14 @@ export function createNativeMediaTransport(
   return {
     get open() {
       return isOpen;
+    },
+    selectedRoute() {
+      if (!peer) return null;
+      try {
+        return candidatePairRoute(peer.getSelectedCandidatePair());
+      } catch {
+        return null;
+      }
     },
     async startOffer(codecs, iceServers) {
       closed = false;
