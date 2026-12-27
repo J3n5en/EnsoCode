@@ -301,7 +301,7 @@ export function ExaApiKeyRow({ disabled }: { disabled: boolean }) {
           id="exa-api-key-input"
           size="sm"
           type="text"
-          className="w-56 max-w-full"
+          className="w-96 max-w-full"
           value={displayValue}
           onChange={onChange}
           placeholder={t('Paste your exa.ai API key (leave empty to use keyless hosted search)')}
