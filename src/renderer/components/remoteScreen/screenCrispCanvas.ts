@@ -1,5 +1,6 @@
 import {
   reconstructDualYuv444Rgba,
+  SCREEN_WIRE_MAX_PAYLOAD_BYTES,
   type TilePatchBatch,
   TilePatchMode,
   type Yuv420Planes,
@@ -11,6 +12,15 @@ out vec2 vUv;
 void main() {
   vUv = aPos * 0.5 + 0.5;
   vUv.y = 1.0 - vUv.y;
+  gl_Position = vec4(aPos, 0.0, 1.0);
+}`;
+
+/** 离屏 Pass：帧缓冲行 0 必须对应画面顶行（与 texImage2D(VideoFrame) 的上传方向一致），不做翻转 */
+const FBO_VERTEX_SHADER = `#version 300 es
+in vec2 aPos;
+out vec2 vUv;
+void main() {
+  vUv = aPos * 0.5 + 0.5;
   gl_Position = vec4(aPos, 0.0, 1.0);
 }`;
 
@@ -109,14 +119,21 @@ export function isIntegerPhysicalScale(
   return nearInt(rx) && nearInt(ry);
 }
 
-async function decompressDeflate(bytes: Uint8Array): Promise<Uint8Array | null> {
+export async function decompressDeflate(
+  bytes: Uint8Array,
+  maxBytes?: number
+): Promise<Uint8Array | null> {
   if (typeof DecompressionStream === 'undefined') return null;
+  const limit = maxBytes && maxBytes > 0 ? maxBytes : SCREEN_WIRE_MAX_PAYLOAD_BYTES;
   try {
     const ds = new DecompressionStream('deflate-raw');
     const writer = ds.writable.getWriter();
     const copy = new Uint8Array(bytes.byteLength);
     copy.set(bytes);
-    void writer.write(copy).then(() => writer.close());
+    void writer
+      .write(copy)
+      .then(() => writer.close())
+      .catch(() => undefined);
     const reader = ds.readable.getReader();
     const chunks: Uint8Array[] = [];
     let total = 0;
@@ -126,6 +143,11 @@ async function decompressDeflate(bytes: Uint8Array): Promise<Uint8Array | null> 
       if (value) {
         chunks.push(value);
         total += value.byteLength;
+        if (total > limit) {
+          // 解压炸弹：超过这个脏块应有的像素字节就立刻停手，不再往内存里攒
+          await reader.cancel().catch(() => undefined);
+          return null;
+        }
       }
     }
     const out = new Uint8Array(total);
@@ -213,7 +235,7 @@ export class CrispScreenRenderer {
       });
       if (gl) {
         const displayProg = compileProgram(gl, VERTEX_SHADER, DISPLAY_FRAGMENT_SHADER);
-        const yuvProg = compileProgram(gl, VERTEX_SHADER, DUAL_YUV444_FRAGMENT_SHADER);
+        const yuvProg = compileProgram(gl, FBO_VERTEX_SHADER, DUAL_YUV444_FRAGMENT_SHADER);
         if (displayProg && yuvProg) {
           this.gl = gl;
           this.displayProg = displayProg;
@@ -464,7 +486,9 @@ export class CrispScreenRenderer {
           continue;
         }
         const pixels =
-          tile.mode === TilePatchMode.DeflateRgba ? await decompressDeflate(tile.data) : tile.data;
+          tile.mode === TilePatchMode.DeflateRgba
+            ? await decompressDeflate(tile.data, tile.w * tile.h * 4)
+            : tile.data;
         if (!pixels || pixels.byteLength < tile.w * tile.h * 4) continue;
         gl.bindTexture(gl.TEXTURE_2D, this.fbTex);
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -496,7 +520,9 @@ export class CrispScreenRenderer {
           continue;
         }
         const pixels =
-          tile.mode === TilePatchMode.DeflateRgba ? await decompressDeflate(tile.data) : tile.data;
+          tile.mode === TilePatchMode.DeflateRgba
+            ? await decompressDeflate(tile.data, tile.w * tile.h * 4)
+            : tile.data;
         if (
           !pixels ||
           pixels.byteLength < tile.w * tile.h * 4 ||

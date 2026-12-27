@@ -255,8 +255,17 @@ export interface NativeVideoDecoderCallbacks {
 
 interface DecoderSlot {
   decoder: VideoDecoder | null;
-  configuredKey: string | null;
+  configuredCodec: string | null;
+  configuredDescription: Uint8Array | null;
   needsKeyframe: boolean;
+}
+
+function sameBytes(a: Uint8Array | null, b: Uint8Array): boolean {
+  if (!a || a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 /**
@@ -268,13 +277,26 @@ interface DecoderSlot {
 export class NativeVideoDecoder {
   private readonly cb: NativeVideoDecoderCallbacks;
   private readonly maxInFlight: number;
-  private mainSlot: DecoderSlot = { decoder: null, configuredKey: null, needsKeyframe: true };
-  private auxSlot: DecoderSlot = { decoder: null, configuredKey: null, needsKeyframe: true };
+  private mainSlot: DecoderSlot = {
+    decoder: null,
+    configuredCodec: null,
+    configuredDescription: null,
+    needsKeyframe: true,
+  };
+  private auxSlot: DecoderSlot = {
+    decoder: null,
+    configuredCodec: null,
+    configuredDescription: null,
+    needsKeyframe: true,
+  };
   private activeWireCodec: ScreenWireCodec | null = null;
-  private lastKeyframeReqAt = 0;
+  /** 会话第一次要关键帧不该被退避吞掉 */
+  private lastKeyframeReqAt = Number.NEGATIVE_INFINITY;
   private keyframeBackoffMs = 250;
   private pendingMainDual = new Map<number, VideoFrame>();
   private pendingAuxDual = new Map<number, VideoFrame>();
+  /** 已经硬解失败过的编码：迟到的在途帧不许把它再拉回来，避免 HEVC/H.264 反复抖动 */
+  private readonly failedCodecs = new Set<'hevc' | 'h264_yuv444'>();
   private disposed = false;
 
   constructor(callbacks: NativeVideoDecoderCallbacks, maxInFlight = getMaxInFlightDecodes()) {
@@ -298,7 +320,8 @@ export class NativeVideoDecoder {
       } catch {}
       slot.decoder = null;
     }
-    slot.configuredKey = null;
+    slot.configuredCodec = null;
+    slot.configuredDescription = null;
     slot.needsKeyframe = true;
   }
 
@@ -307,6 +330,11 @@ export class NativeVideoDecoder {
     for (const f of this.pendingAuxDual.values()) f.close();
     this.pendingMainDual.clear();
     this.pendingAuxDual.clear();
+  }
+
+  private failCodec(codec: 'hevc' | 'h264_yuv444'): void {
+    this.failedCodecs.add(codec);
+    this.cb.onCodecFallback(codec, 'h264');
   }
 
   private flushDualPair(ts: number): void {
@@ -342,8 +370,12 @@ export class NativeVideoDecoder {
   ): Uint8Array | null {
     const extracted = isHevc ? extractHevcDescription(annexB) : extractH264Description(annexB);
     if (extracted) {
-      const configKey = `${extracted.codec}:${extracted.description.byteLength}`;
-      if (!slot.decoder || slot.decoder.state === 'closed' || slot.configuredKey !== configKey) {
+      if (
+        !slot.decoder ||
+        slot.decoder.state === 'closed' ||
+        slot.configuredCodec !== extracted.codec ||
+        !sameBytes(slot.configuredDescription, extracted.description)
+      ) {
         this.closeSlot(slot);
         const decoder = new VideoDecoder({
           output: onOutput,
@@ -359,7 +391,8 @@ export class NativeVideoDecoder {
           optimizeForLatency: true,
         });
         slot.decoder = decoder;
-        slot.configuredKey = configKey;
+        slot.configuredCodec = extracted.codec;
+        slot.configuredDescription = extracted.description.slice();
       }
       return extracted.sample;
     }
@@ -373,6 +406,12 @@ export class NativeVideoDecoder {
       packet.codec !== ScreenWireCodec.H264AnnexB &&
       packet.codec !== ScreenWireCodec.HevcAnnexB &&
       packet.codec !== ScreenWireCodec.H264Yuv444Dual
+    ) {
+      return;
+    }
+    if (
+      (packet.codec === ScreenWireCodec.HevcAnnexB && this.failedCodecs.has('hevc')) ||
+      (packet.codec === ScreenWireCodec.H264Yuv444Dual && this.failedCodecs.has('h264_yuv444'))
     ) {
       return;
     }
@@ -399,6 +438,7 @@ export class NativeVideoDecoder {
         this.mainSlot.decoder.decodeQueueSize >= this.maxInFlight &&
         !isKey
       ) {
+        this.requestKeyframe();
         return;
       }
       const mainSample = this.ensureSlot(
@@ -409,7 +449,7 @@ export class NativeVideoDecoder {
           this.pendingMainDual.set(frame.timestamp, frame);
           this.flushDualPair(frame.timestamp);
         },
-        () => this.cb.onCodecFallback('h264_yuv444', 'h264')
+        () => this.failCodec('h264_yuv444')
       );
       const auxSample = this.ensureSlot(
         this.auxSlot,
@@ -458,6 +498,7 @@ export class NativeVideoDecoder {
       this.mainSlot.decoder.decodeQueueSize >= this.maxInFlight &&
       !isKey
     ) {
+      this.requestKeyframe();
       return;
     }
 
@@ -478,7 +519,7 @@ export class NativeVideoDecoder {
       },
       () => {
         if (isHevc) {
-          this.cb.onCodecFallback('hevc', 'h264');
+          this.failCodec('hevc');
         } else {
           this.requestKeyframe();
         }
@@ -504,6 +545,7 @@ export class NativeVideoDecoder {
     this.closeSlot(this.auxSlot);
     this.clearDualQueues();
     this.activeWireCodec = null;
+    this.failedCodecs.clear();
   }
 
   dispose(): void {

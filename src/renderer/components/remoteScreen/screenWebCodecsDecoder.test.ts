@@ -1,11 +1,114 @@
-import { describe, expect, it } from 'vitest';
+import {
+  ScreenWireCodec,
+  ScreenWireFlags,
+  type ScreenWirePacket,
+} from '@shared/computer/screenWire';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { isIntegerPhysicalScale } from './screenCrispCanvas';
 import {
   extractH264Description,
   extractHevcDescription,
+  NativeVideoDecoder,
   nextKeyframeBackoffMs,
   splitAnnexBNals,
 } from './screenWebCodecsDecoder';
+
+class FakeVideoDecoder {
+  static instances: FakeVideoDecoder[] = [];
+  state = 'unconfigured';
+  decodeQueueSize = 0;
+  configs: VideoDecoderConfig[] = [];
+  readonly init: { output: (frame: VideoFrame) => void; error: (err: Error) => void };
+
+  constructor(init: { output: (frame: VideoFrame) => void; error: (err: Error) => void }) {
+    this.init = init;
+    FakeVideoDecoder.instances.push(this);
+  }
+
+  static async isConfigSupported() {
+    return { supported: true };
+  }
+
+  configure(config: VideoDecoderConfig): void {
+    this.configs.push(config);
+    this.state = 'configured';
+  }
+
+  decode(): void {}
+
+  close(): void {
+    this.state = 'closed';
+  }
+}
+
+class FakeEncodedVideoChunk {
+  constructor(readonly init: unknown) {}
+}
+
+function h264Packet(sps: number[], isKey: boolean, timestampMs = 1): ScreenWirePacket {
+  const nals = [sps, [0x68, 0xee, 0x3c, 0x80], [isKey ? 0x65 : 0x41, 0x88, 0x84]];
+  const bytes: number[] = [];
+  for (const nal of nals) bytes.push(0, 0, 0, 1, ...nal);
+  return {
+    codec: ScreenWireCodec.H264AnnexB,
+    flags: isKey ? ScreenWireFlags.KEYFRAME : 0,
+    seq: 1,
+    width: 64,
+    height: 64,
+    timestampMs,
+    payload: new Uint8Array(bytes),
+  };
+}
+
+function hevcPacket(isKey: boolean, timestampMs = 1): ScreenWirePacket {
+  const nals = [
+    [0x40, 0x01, 0x0c, 0x01],
+    [0x42, 0x01, 0x01, 0x01],
+    [0x44, 0x01, 0xc1, 0x73],
+    [isKey ? 0x26 : 0x02, 0x01, 0xaf, 0x00],
+  ];
+  const bytes: number[] = [];
+  for (const nal of nals) bytes.push(0, 0, 0, 1, ...nal);
+  return {
+    codec: ScreenWireCodec.HevcAnnexB,
+    flags: isKey ? ScreenWireFlags.KEYFRAME : 0,
+    seq: 1,
+    width: 64,
+    height: 64,
+    timestampMs,
+    payload: new Uint8Array(bytes),
+  };
+}
+
+function makeDecoder(maxInFlight: number) {
+  const onRequestKeyframe = vi.fn();
+  const decoder = new NativeVideoDecoder(
+    {
+      onFrame: vi.fn(),
+      onDualYuv444: vi.fn(),
+      onRequestKeyframe,
+      onCodecFallback: vi.fn(),
+    },
+    maxInFlight
+  );
+  return { decoder, onRequestKeyframe };
+}
+
+function descriptionBytes(config: VideoDecoderConfig | undefined): string {
+  const description = config?.description;
+  return description instanceof Uint8Array ? Array.from(description).join(',') : '';
+}
+
+afterEach(() => {
+  FakeVideoDecoder.instances = [];
+  delete (globalThis as { VideoDecoder?: unknown }).VideoDecoder;
+  delete (globalThis as { EncodedVideoChunk?: unknown }).EncodedVideoChunk;
+});
+
+function installWebCodecsStubs(): void {
+  (globalThis as { VideoDecoder?: unknown }).VideoDecoder = FakeVideoDecoder;
+  (globalThis as { EncodedVideoChunk?: unknown }).EncodedVideoChunk = FakeEncodedVideoChunk;
+}
 
 describe('screenWebCodecsDecoder & crispCanvas helpers', () => {
   it('splits 3-byte and 4-byte Annex-B start codes cleanly', () => {
@@ -90,5 +193,46 @@ describe('screenWebCodecsDecoder & crispCanvas helpers', () => {
     expect(isIntegerPhysicalScale(1920, 1080, 3840, 2160)).toBe(true);
     expect(isIntegerPhysicalScale(3840, 2160, 2560, 1440)).toBe(false);
     expect(isIntegerPhysicalScale(3840, 2160, 1920, 1080)).toBe(false);
+  });
+
+  it('reconfigures the decoder when parameter sets change but keep the same byte length', () => {
+    installWebCodecsStubs();
+    const { decoder } = makeDecoder(2);
+    // 同一 profile/level，仅分辨率等字段不同：codec 字符串与 description 长度都不变
+    const spsA = [0x67, 0x64, 0x00, 0x3f, 0xac, 0xd9, 0x41, 0x41];
+    const spsB = [0x67, 0x64, 0x00, 0x3f, 0xac, 0x2b, 0x40, 0x28];
+    decoder.decodePacket(h264Packet(spsA, true, 1));
+    decoder.decodePacket(h264Packet(spsB, true, 2));
+    expect(FakeVideoDecoder.instances).toHaveLength(2);
+    expect(FakeVideoDecoder.instances[1]?.configs).toHaveLength(1);
+    const first = descriptionBytes(FakeVideoDecoder.instances[0]?.configs[0]);
+    const second = descriptionBytes(FakeVideoDecoder.instances[1]?.configs[0]);
+    expect(second).not.toBe('');
+    expect(second).not.toBe(first);
+  });
+
+  it('asks for a fresh keyframe when a delta frame is dropped by the in-flight cap', () => {
+    installWebCodecsStubs();
+    const { decoder, onRequestKeyframe } = makeDecoder(2);
+    decoder.decodePacket(h264Packet([0x67, 0x64, 0x00, 0x33, 0xac, 0xd9, 0x41, 0x41], true, 1));
+    const instance = FakeVideoDecoder.instances.at(-1);
+    expect(instance).toBeDefined();
+    if (instance) instance.decodeQueueSize = 2;
+    decoder.decodePacket(h264Packet([0x67, 0x64, 0x00, 0x33, 0xac, 0xd9, 0x41, 0x41], false, 2));
+    expect(onRequestKeyframe).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry a hardware codec that already failed in this session', () => {
+    installWebCodecsStubs();
+    const { decoder } = makeDecoder(2);
+    decoder.decodePacket(hevcPacket(true, 1));
+    const failed = FakeVideoDecoder.instances.at(-1);
+    expect(failed).toBeDefined();
+    failed?.init.error(new Error('HEVC hardware decode failed'));
+    const created = FakeVideoDecoder.instances.length;
+
+    // 切换指令发出后仍在途的 HEVC 帧不能把解码器再拉回 HEVC
+    decoder.decodePacket(hevcPacket(true, 2));
+    expect(FakeVideoDecoder.instances).toHaveLength(created);
   });
 });

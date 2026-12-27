@@ -55,6 +55,39 @@ pub fn encode_dual_yuv444_payload(main_annex_b: &[u8], aux_annex_b: &[u8]) -> Ve
 mod tests {
     use super::*;
 
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// 跨语言契约：这两组 golden 由 TS 侧 `screenWire.test.ts` 解码并回编码断言，
+    /// 任何一侧改动 24 字节头布局都会有一边红。
+    #[test]
+    fn golden_vectors_match_ts_screen_wire() {
+        let hevc = encode_wire_packet(
+            WireCodec::HevcAnnexB,
+            FLAG_KEYFRAME,
+            0x0102_0304,
+            3840,
+            2160,
+            0x0a0b_0c0d,
+            &[0, 0, 0, 1, 0x40, 0x01, 0x0c, 0x01],
+        );
+        assert_eq!(
+            hex(&hevc),
+            "454e53560102010004030201000f70080d0c0b0a080000000000000140010c01"
+        );
+
+        let dual_payload =
+            encode_dual_yuv444_payload(&[0, 0, 0, 1, 0x65, 0x11], &[0, 0, 0, 1, 0x65, 0x22, 0x33]);
+        let dual =
+            encode_wire_packet(WireCodec::H264Yuv444Dual, 0, 0xffff_ffff, 64, 48, 1234, &dual_payload);
+        assert_eq!(
+            hex(&dual),
+            "454e535601030000ffffffff40003000d2040000110000000600000000000001651100000001652233"
+        );
+    }
+
     #[test]
     fn wire_header_matches_ts_layout() {
         let payload = [0u8, 0, 0, 1, 0x67, 0x42];

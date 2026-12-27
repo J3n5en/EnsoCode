@@ -1210,6 +1210,18 @@ export function ScreenLiveView({
     if (connectTimerRef.current) clearTimeout(connectTimerRef.current);
     connectTimerRef.current = setTimeout(() => {
       connectTimerRef.current = null;
+      const sid = sessionIdRef.current;
+      if (nativeClientRef.current) {
+        // 原生通道连上却没出首帧：直接换回老 WebRTC 视频轨，别让用户对着黑屏等
+        nativeBlockedRef.current = true;
+        nativeClientRef.current.close();
+        nativeClientRef.current = null;
+        if (sid) {
+          armConnectTimer();
+          sendLegacyWebRtcOfferRequestRef.current(sid);
+        }
+        return;
+      }
       // 电脑靠这几个词记下卡在哪，格式见 remoteScreenVideoLog.ts
       const pc = pcRef.current;
       const seen = pc ? `ice-${pc.iceConnectionState}` : 'no-offer';
@@ -4049,7 +4061,7 @@ export function ScreenLiveView({
                           ? 'bg-red-400'
                           : freezeStatus === 'suspected'
                             ? 'bg-amber-400'
-                            : mode === 'webrtc'
+                            : liveStreamVisible
                               ? 'bg-emerald-400'
                               : 'bg-sky-400'
                         : 'bg-amber-400'

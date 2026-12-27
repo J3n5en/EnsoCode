@@ -416,6 +416,19 @@ export function decodeTilePatchBatch(payload: Uint8Array): TilePatchBatch | null
   const rows = dv.getUint16(2, true);
   const tileSize = dv.getUint16(4, true);
   const count = dv.getUint16(6, true);
+  const maxGridAxis = 1024;
+  if (
+    cols === 0 ||
+    rows === 0 ||
+    tileSize === 0 ||
+    cols > maxGridAxis ||
+    rows > maxGridAxis ||
+    tileSize > maxGridAxis
+  ) {
+    return null;
+  }
+  const frameWidth = cols * tileSize;
+  const frameHeight = rows * tileSize;
   const tiles: TilePatch[] = [];
   let off = 8;
   for (let i = 0; i < count; i += 1) {
@@ -430,6 +443,10 @@ export function decodeTilePatchBatch(payload: Uint8Array): TilePatchBatch | null
       (mode !== TilePatchMode.SolidRgba &&
         mode !== TilePatchMode.RawRgba &&
         mode !== TilePatchMode.DeflateRgba) ||
+      w === 0 ||
+      h === 0 ||
+      x + w > frameWidth ||
+      y + h > frameHeight ||
       off + 13 + len > payload.byteLength
     ) {
       return null;
@@ -476,9 +493,11 @@ export class MediaChunkReassembler {
     { total: number; received: number; parts: Array<Uint8Array | undefined>; totalBytes: number }
   >();
   private readonly maxInFlight: number;
+  private readonly maxMessageBytes: number;
 
-  constructor(maxInFlight = 8) {
+  constructor(maxInFlight = 8, maxMessageBytes = SCREEN_WIRE_MAX_PAYLOAD_BYTES) {
     this.maxInFlight = maxInFlight;
+    this.maxMessageBytes = maxMessageBytes;
   }
 
   push(chunk: Uint8Array): Uint8Array | null {
@@ -505,6 +524,11 @@ export class MediaChunkReassembler {
       this.pending.set(msgId, entry);
     }
     if (entry.total !== total || entry.parts[part]) return null;
+    if (entry.totalBytes + body.byteLength > this.maxMessageBytes) {
+      // 对端声称的消息超过线协议上限：直接丢弃，继续攒就是替对端把内存吃满
+      this.pending.delete(msgId);
+      return null;
+    }
     entry.parts[part] = body.slice();
     entry.received += 1;
     entry.totalBytes += body.byteLength;

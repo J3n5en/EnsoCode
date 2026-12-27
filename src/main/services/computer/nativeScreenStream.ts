@@ -84,6 +84,9 @@ export function createNativeScreenStream(
     });
     child = proc;
 
+    // 子进程先退出时写 stdin 会 EPIPE；没有监听器的话这是主进程崩溃
+    proc.stdin.on('error', () => {});
+
     proc.stdout.on('data', (chunk: Buffer) => {
       if (child !== proc) return;
       parser.push(chunk, (packet, raw) => callbacks.onPacket(packet, raw));
