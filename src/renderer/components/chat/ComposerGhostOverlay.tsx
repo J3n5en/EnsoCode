@@ -25,7 +25,8 @@ export function ComposerGhostOverlay({
         data-slot="composer-ghost-ready"
         aria-live="polite"
         className={cn(
-          'pointer-events-none absolute inset-x-0 top-0 break-words whitespace-pre-wrap select-none',
+          // 与输入框同处一个 grid 单元格并参与布局：换行后的建议把输入区撑高，工具条顺延到下面
+          'pointer-events-none col-start-1 row-start-1 max-h-40 overflow-hidden break-words whitespace-pre-wrap select-none',
           MENTION_EDITOR_TEXT_METRICS_CLASS
         )}
       >
@@ -54,7 +55,7 @@ export function ComposerGhostOverlay({
         data-slot="composer-ghost-loading"
         aria-live="polite"
         className={cn(
-          'pointer-events-none absolute inset-x-0 top-0 select-none',
+          'pointer-events-none col-start-1 row-start-1 max-h-40 overflow-hidden select-none',
           MENTION_EDITOR_TEXT_METRICS_CLASS
         )}
       >

@@ -142,6 +142,8 @@ function captureHtml(): string {
   let codecSlowSamples = 0;
   let encodedFrames = null;
   let encodedAt = 0;
+  /** 上一次采样时采集源已经解出来的帧数：只有编码器把桌面给的帧丢掉才算编码慢 */
+  let producedFrames = 0;
   let connectedAt = 0;
   let lastIceServers = null;
   let lastLowLatency = false;
@@ -383,12 +385,21 @@ function captureHtml(): string {
         : frames === null || encodedFrames === null || at <= encodedAt
           ? null
           : ((frames - encodedFrames) * 1000) / (at - encodedAt);
+    const produced = decodedFrames();
+    const producedSince = Math.max(0, produced - producedFrames);
+    producedFrames = produced;
+    const encodedSince =
+      frames === null || encodedFrames === null || frames < encodedFrames
+        ? null
+        : frames - encodedFrames;
     encodedFrames = frames;
     encodedAt = at;
     // 链路不够交给降帧率处理；这里只在编码端明显跟不上时换编码
     const congested = slowLink || (typeof out.targetBitrate === 'number' && out.targetBitrate < 1_500_000);
     const floor = Math.max(5, frameRate() * 0.25);
-    codecSlowSamples = fps !== null && fps < floor && !congested ? codecSlowSamples + 1 : 0;
+    // 屏幕不动时采集源本来就不出新帧，帧率再低也不是编码器的错；只有它把桌面给的帧丢掉一半以上才算跟不上
+    const behind = encodedSince !== null && producedSince > 0 && encodedSince * 2 < producedSince;
+    codecSlowSamples = fps !== null && fps < floor && !congested && behind ? codecSlowSamples + 1 : 0;
     if (codecSlowSamples < 3) return;
     dropH264();
     renegotiateOnVp8();
@@ -665,6 +676,7 @@ function captureHtml(): string {
     codecSlowSamples = 0;
     encodedFrames = null;
     encodedAt = 0;
+    producedFrames = 0;
     connectedAt = 0;
     lastIceServers = null;
     lastLowLatency = false;
