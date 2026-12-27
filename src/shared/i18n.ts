@@ -2151,6 +2151,13 @@ export const zhTranslations: Record<string, string> = {
   'Add candidate': '添加候选',
   'Final fallback: Exa (keyless hosted search). Not a chain entry; always last.':
     '最终兜底：Exa（免 key 托管搜索）。不是链条目，永远在最后。',
+  'Exa API Key': 'Exa API Key',
+  'Paste your exa.ai API key (leave empty to use keyless hosted search)':
+    '粘贴 exa.ai 的 API key（留空则用免 key 托管搜索）',
+  'Using your key': '正在使用你的 key',
+  'Keyless hosted search in use': '正在使用免 key 托管搜索',
+  'With a key, requests use it (quota and rate limits are yours); when empty or a call fails, it still falls back to keyless hosted search. The key is stored with your settings like provider keys and is never written to logs.':
+    '填了就用你的 key（额度与限速算你的）；留空或调用失败时仍回落免 key 托管。key 与供应商 key 相同方式保存在本机设置里，绝不写入日志。',
   'Isolated sandbox': '隔离沙箱',
   Memory: '记忆',
   'Durable knowledge the agent can search and write across sessions. Stored locally in a SQLite database.':
