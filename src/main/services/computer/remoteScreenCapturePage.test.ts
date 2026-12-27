@@ -184,7 +184,15 @@ function openPage(file: string): void {
       page.peers.push(this.sender);
       page.peer = this as unknown as typeof page.peer;
     }
-    addTrack(track: { contentHint?: string; kind?: string }) {
+    addTrack(track: { contentHint?: string; kind?: string }, ...streams: unknown[]) {
+      // 模拟 Chromium WebIDL：传入 null/undefined 会直接抛 TypeError，防止 dropPrime() 竞态悄悄吞掉音轨
+      for (const s of streams) {
+        if (!s || typeof s !== 'object') {
+          throw new TypeError(
+            "Failed to execute 'addTrack': parameter is not of type 'MediaStream'"
+          );
+        }
+      }
       if (track.kind !== 'audio') page.addedTrack = track;
       page.addedTracks.push(track);
       return this.sender;
@@ -542,6 +550,37 @@ describe('remote screen capture page', () => {
     expect(audio[0]?.stopped).toBe(true);
     expect(page.audioDummyVideoTracks[0]?.stopped).toBe(true);
     expect(page.audioRequests).toBe(2);
+  });
+
+  it('still adds the audio track even if swapToDesktop clears primeStream during getDisplayMedia', async () => {
+    const driver = await started();
+    drainSignals();
+    // 启动 requestOffer 并在 getDisplayMedia 尚未返回时触发定时循环 swapToDesktop() → dropPrime()
+    const offerPromise = driver.requestWebRtcOffer('s1', undefined, false, 1, true);
+    page.decodedFrames += 5;
+    page.loop?.fn();
+    await offerPromise;
+    expect(page.audioRequests).toBe(1);
+    expect(page.addedTracks.filter((t) => t.kind === 'audio')).toHaveLength(1);
+    expect(drainSignals().some((s) => s.kind === 'webrtc-offer')).toBe(true);
+  });
+
+  it('runs a standalone audio-only peer alongside native video and stops tracks cleanly', async () => {
+    const driver = await started();
+    drainSignals();
+    await driver.requestAudioOffer?.('s1', []);
+    expect(page.audioRequests).toBe(1);
+    expect(page.addedTracks.filter((t) => t.kind === 'audio')).toHaveLength(1);
+    expect(page.addedTracks.filter((t) => t.kind !== 'audio')).toHaveLength(0);
+    expect(drainSignals().some((s) => s.kind === 'audio-offer')).toBe(true);
+    await driver.setAudioAnswer?.('s1', 'audio-answer-sdp');
+    expect(page.answer).toBe('audio-answer-sdp');
+    expect(page.audioTracks[0]?.stopped).toBe(false);
+    expect(page.audioDummyVideoTracks[0]?.enabled).toBe(false);
+
+    driver.stopAudio?.('s1');
+    expect(page.audioTracks[0]?.stopped).toBe(true);
+    expect(page.audioDummyVideoTracks[0]?.stopped).toBe(true);
   });
 
   it('destroys the dead capture window on render-process-gone so the next connect recovers', async () => {

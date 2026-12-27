@@ -251,6 +251,45 @@ describe('remoteScreen shared protocol', () => {
     }
   });
 
+  it('parses parallel audio-only signaling messages', () => {
+    expect(
+      parseRemoteScreenSignal({
+        kind: 'request-audio-offer',
+        sessionId: 's1',
+        iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
+      })
+    ).toEqual({
+      kind: 'request-audio-offer',
+      sessionId: 's1',
+      iceServers: [{ urls: 'stun:stun.cloudflare.com:3478' }],
+    });
+    expect(parseRemoteScreenSignal({ kind: 'audio-answer', sessionId: 's1', sdp: 'v=0' })).toEqual({
+      kind: 'audio-answer',
+      sessionId: 's1',
+      sdp: 'v=0',
+    });
+    expect(parseRemoteScreenSignal({ kind: 'audio-answer', sessionId: 's1', sdp: '' })).toBeNull();
+    expect(
+      parseRemoteScreenSignal({
+        kind: 'audio-ice',
+        sessionId: 's1',
+        candidate: 'candidate:1',
+        sdpMid: '0',
+        sdpMLineIndex: 0,
+      })
+    ).toEqual({
+      kind: 'audio-ice',
+      sessionId: 's1',
+      candidate: 'candidate:1',
+      sdpMid: '0',
+      sdpMLineIndex: 0,
+    });
+    expect(parseRemoteScreenSignal({ kind: 'audio-stop', sessionId: 's1' })).toEqual({
+      kind: 'audio-stop',
+      sessionId: 's1',
+    });
+  });
+
   it('bounds image clipboard pastes and only accepts a real sync toggle flag', () => {
     const png = 'iVBORw0KGgoAAAANSUhEUgAAAAE=';
     expect(parseRemoteScreenInputCommand({ kind: 'clipboardImage', imagePngBase64: png })).toEqual({

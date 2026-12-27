@@ -50,6 +50,15 @@ export type CaptureSignalPayload =
   | { kind: 'webrtc-state'; sessionId: string; attempt?: number; ice: string }
   | { kind: 'webrtc-path'; sessionId: string; attempt?: number; path?: VideoPath }
   | { kind: 'webrtc-downgrade'; sessionId: string; attempt?: number; reason: string }
+  | { kind: 'audio-offer'; sessionId: string; sdp: string }
+  | {
+      kind: 'audio-ice';
+      sessionId: string;
+      candidate: string;
+      sdpMid: string | null;
+      sdpMLineIndex: number | null;
+    }
+  | { kind: 'audio-stopped'; sessionId: string; reason: string }
   | { kind: 'stream-ended'; sessionId: string; reason: string }
   | {
       kind: 'pulse';
@@ -94,6 +103,16 @@ export interface CaptureDriver {
   /** 观看端看到了视频首帧，此后不必再发 JPEG */
   confirmWebRtcVideo(sessionId: string): void;
   downgradeWebRtc(sessionId: string, reason?: string): void;
+  /** 与 Native 视频并行的独立 Opus 音频通道，不影响主视频连接 */
+  requestAudioOffer?(sessionId: string, iceServers?: RemoteScreenIceServer[]): Promise<void>;
+  setAudioAnswer?(sessionId: string, sdp: string): Promise<void>;
+  addAudioIce?(
+    sessionId: string,
+    candidate: string,
+    sdpMid?: string | null,
+    sdpMLineIndex?: number | null
+  ): Promise<void>;
+  stopAudio?(sessionId: string): void;
   stop(): void;
   dispose(): void;
 }
@@ -116,6 +135,9 @@ function captureHtml(): string {
   let currentMediaSourceId = null;
   let stream = null;
   let audioStream = null;
+  let audioPc = null;
+  let standaloneAudioStream = null;
+  let audioOfferSeq = 0;
   let pc = null;
   let attempt = 0;
   let videoSender = null;
@@ -283,6 +305,28 @@ function captureHtml(): string {
           primed.stop();
         } catch {}
       });
+  }
+
+  function closeAudioPeer(emitStopped, reason) {
+    const hadAudio = Boolean(audioPc || standaloneAudioStream);
+    if (audioPc) {
+      try {
+        audioPc.onicecandidate = null;
+        audioPc.oniceconnectionstatechange = null;
+        audioPc.onconnectionstatechange = null;
+      } catch {}
+      try { audioPc.close(); } catch {}
+      audioPc = null;
+    }
+    if (standaloneAudioStream) {
+      for (const track of standaloneAudioStream.getTracks()) {
+        try { track.stop(); } catch {}
+      }
+      standaloneAudioStream = null;
+    }
+    if (emitStopped && hadAudio && sessionId) {
+      pushSignal({ kind: 'audio-stopped', sessionId, reason: reason || 'stopped' });
+    }
   }
 
   function closePeer(emitDowngrade, reason) {
@@ -838,6 +882,7 @@ function captureHtml(): string {
   }
 
   window.__start = async (params) => {
+    closeAudioPeer(false);
     closePeer(false);
     stopStream();
     sessionId = params.sessionId;
@@ -1017,6 +1062,7 @@ function captureHtml(): string {
     if (id !== sessionId || !stream) return { ok: false, error: 'no-stream' };
     const track = stream.getVideoTracks()[0];
     if (!track) return { ok: false, error: 'no-video-track' };
+    closeAudioPeer(false);
     closePeer(false);
     attempt = number;
     lastIceServers = iceServers;
@@ -1032,7 +1078,10 @@ function captureHtml(): string {
       pc = peer;
       const primed = primePicture();
       primeAttached = primed;
-      videoSender = peer.addTrack(primed ? primeTrack : track, primed ? primeStream : stream);
+      // 必须先快照 targetStream：await getDisplayMedia 期间定时循环可能触发 swapToDesktop() → dropPrime()
+      // 将全局 primeStream 置为 null，后续 addTrack(audioTrack, null) 会直接抛出 TypeError 导致 Offer 丢失 m=audio。
+      const targetStream = primed ? primeStream : stream;
+      videoSender = peer.addTrack(primed ? primeTrack : track, targetStream);
       if (lastAudio && navigator.mediaDevices && navigator.mediaDevices.getDisplayMedia) {
         try {
           // 必须走 W3C getDisplayMedia + 主进程 setDisplayMediaRequestHandler(loopback)：
@@ -1052,7 +1101,7 @@ function captureHtml(): string {
             if (audioTrack) {
               audioStream = capturedAudio;
               // 挂在与视频轨相同的 MediaStream 下，防止接收端把音频当成独立流覆盖掉视频
-              peer.addTrack(audioTrack, primed ? primeStream : stream);
+              peer.addTrack(audioTrack, targetStream || stream || capturedAudio);
             } else {
               for (const t of capturedAudio.getTracks()) { try { t.stop(); } catch {} }
             }
@@ -1187,11 +1236,113 @@ function captureHtml(): string {
     closePeer(true, reason || 'client-downgrade');
   };
 
+  window.__requestAudioOffer = async (id, iceServers) => {
+    if (id !== sessionId) return { ok: false, error: 'no-session' };
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
+      return { ok: false, error: 'unsupported' };
+    }
+    const seq = ++audioOfferSeq;
+    closeAudioPeer(false);
+    try {
+      const captured = await navigator.mediaDevices.getDisplayMedia({
+        audio: true,
+        video: true,
+      });
+      for (const vt of (captured.getVideoTracks ? captured.getVideoTracks() : [])) {
+        try { vt.enabled = false; } catch {}
+      }
+      if (sessionId !== id || audioOfferSeq !== seq) {
+        for (const t of captured.getTracks()) { try { t.stop(); } catch {} }
+        return { ok: false, error: 'aborted' };
+      }
+      const audioTrack = captured.getAudioTracks ? captured.getAudioTracks()[0] : null;
+      if (!audioTrack) {
+        for (const t of captured.getTracks()) { try { t.stop(); } catch {} }
+        pushSignal({ kind: 'audio-stopped', sessionId: id, reason: 'no-audio-track' });
+        return { ok: false, error: 'no-audio-track' };
+      }
+      const config = {
+        iceServers: Array.isArray(iceServers) && iceServers.length > 0
+          ? iceServers
+          : ${JSON.stringify(SCREEN_STUN_SERVERS)},
+      };
+      const peer = new RTCPeerConnection(config);
+      audioPc = peer;
+      standaloneAudioStream = captured;
+      peer.addTrack(audioTrack, captured);
+      peer.onicecandidate = (ev) => {
+        if (audioPc !== peer || sessionId !== id || !ev.candidate) return;
+        pushSignal({
+          kind: 'audio-ice',
+          sessionId: id,
+          candidate: ev.candidate.candidate,
+          sdpMid: ev.candidate.sdpMid ?? null,
+          sdpMLineIndex: ev.candidate.sdpMLineIndex ?? null,
+        });
+      };
+      const onAudioState = () => {
+        if (audioPc !== peer || sessionId !== id) return;
+        const ice = peer.iceConnectionState;
+        const conn = peer.connectionState;
+        if (ice === 'failed' || conn === 'failed' || ice === 'closed' || conn === 'closed') {
+          closeAudioPeer(true, 'ice-failed');
+        }
+      };
+      peer.oniceconnectionstatechange = onAudioState;
+      peer.onconnectionstatechange = onAudioState;
+      const offer = await peer.createOffer({ offerToReceiveAudio: false, offerToReceiveVideo: false });
+      if (audioPc !== peer || sessionId !== id || audioOfferSeq !== seq) {
+        closeAudioPeer(false);
+        return { ok: false, error: 'aborted' };
+      }
+      await peer.setLocalDescription(offer);
+      if (audioPc !== peer || sessionId !== id || audioOfferSeq !== seq) {
+        closeAudioPeer(false);
+        return { ok: false, error: 'aborted' };
+      }
+      pushSignal({ kind: 'audio-offer', sessionId: id, sdp: offer.sdp || '' });
+      return { ok: true };
+    } catch (err) {
+      closeAudioPeer(true, 'audio-offer-failed');
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  };
+
+  window.__setAudioAnswer = async (id, sdp) => {
+    if (id !== sessionId || !audioPc) return { ok: false, error: 'no-audio-peer' };
+    try {
+      await audioPc.setRemoteDescription({ type: 'answer', sdp });
+      return { ok: true };
+    } catch (err) {
+      closeAudioPeer(true, 'audio-answer-failed');
+      return { ok: false, error: err && err.message ? err.message : String(err) };
+    }
+  };
+
+  window.__addAudioIce = async (id, candidate, sdpMid, sdpMLineIndex) => {
+    if (id !== sessionId || !audioPc) return { ok: false };
+    try {
+      await audioPc.addIceCandidate(
+        candidate ? { candidate, sdpMid: sdpMid ?? undefined, sdpMLineIndex: sdpMLineIndex ?? undefined } : null
+      );
+      return { ok: true };
+    } catch {
+      return { ok: false };
+    }
+  };
+
+  window.__stopAudio = (id) => {
+    if (id && id !== sessionId) return;
+    audioOfferSeq += 1;
+    closeAudioPeer(false);
+  };
+
   window.__stop = () => {
     sessionId = null;
     latestFrame = null;
     signals = [];
     stopPulse();
+    closeAudioPeer(false);
     closePeer(false);
     stopStream();
   };
@@ -1457,6 +1608,29 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
       void exec(
         `window.__downgrade(${JSON.stringify(sessionId)}, ${JSON.stringify(reason ?? '')})`
       );
+    },
+    async requestAudioOffer(sessionId, iceServers) {
+      if (!win || win.isDestroyed()) return;
+      await exec(
+        `window.__requestAudioOffer && window.__requestAudioOffer(${JSON.stringify(sessionId)}, ${JSON.stringify(iceServers ?? [])})`,
+        true
+      );
+    },
+    async setAudioAnswer(sessionId, sdp) {
+      if (!win || win.isDestroyed()) return;
+      await exec(
+        `window.__setAudioAnswer && window.__setAudioAnswer(${JSON.stringify(sessionId)}, ${JSON.stringify(sdp)})`
+      );
+    },
+    async addAudioIce(sessionId, candidate, sdpMid, sdpMLineIndex) {
+      if (!win || win.isDestroyed()) return;
+      await exec(
+        `window.__addAudioIce && window.__addAudioIce(${JSON.stringify(sessionId)}, ${JSON.stringify(candidate)}, ${JSON.stringify(sdpMid ?? null)}, ${JSON.stringify(sdpMLineIndex ?? null)})`
+      );
+    },
+    stopAudio(sessionId) {
+      if (!win || win.isDestroyed()) return;
+      void exec(`window.__stopAudio && window.__stopAudio(${JSON.stringify(sessionId)})`);
     },
     stop() {
       active = false;
