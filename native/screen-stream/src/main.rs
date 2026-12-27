@@ -204,13 +204,16 @@ fn main() {
                                 cfg.display_id = did;
                             }
                             let codec_changed = cfg.codec != codec;
-                            cfg.width = width.max(2);
-                            cfg.height = height.max(2);
+                            let new_w = width.max(2);
+                            let new_h = height.max(2);
+                            let dims_changed = cfg.width != new_w || cfg.height != new_h;
+                            cfg.width = new_w;
+                            cfg.height = new_h;
                             cfg.fps = fps.clamp(1, 144);
                             cfg.bitrate_kbps = bitrate_kbps.clamp(500, 100_000);
                             cfg.codec = codec;
                             cfg.hybrid_tiles = hybrid_tiles;
-                            if codec_changed {
+                            if codec_changed || dims_changed {
                                 force_keyframe = true;
                                 tile_tracker.reset();
                             }
@@ -343,6 +346,9 @@ fn main() {
                         if !emitted_any && consecutive_encode_errors >= 3 {
                             return;
                         }
+                        // 运行期偶发编码错误（如驱动 TDR / 分辨率切换）立即重建编码器并强出关键帧恢复
+                        backend.reset_encoder();
+                        force_keyframe = true;
                     }
                 }
             } else if cfg.hybrid_tiles

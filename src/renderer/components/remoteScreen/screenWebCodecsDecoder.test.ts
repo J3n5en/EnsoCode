@@ -18,6 +18,7 @@ class FakeVideoDecoder {
   state = 'unconfigured';
   decodeQueueSize = 0;
   configs: VideoDecoderConfig[] = [];
+  decoded: unknown[] = [];
   readonly init: { output: (frame: VideoFrame) => void; error: (err: Error) => void };
 
   constructor(init: { output: (frame: VideoFrame) => void; error: (err: Error) => void }) {
@@ -34,7 +35,9 @@ class FakeVideoDecoder {
     this.state = 'configured';
   }
 
-  decode(): void {}
+  decode(chunk: unknown): void {
+    this.decoded.push(chunk);
+  }
 
   close(): void {
     this.state = 'closed';
@@ -214,12 +217,20 @@ describe('screenWebCodecsDecoder & crispCanvas helpers', () => {
   it('asks for a fresh keyframe when a delta frame is dropped by the in-flight cap', () => {
     installWebCodecsStubs();
     const { decoder, onRequestKeyframe } = makeDecoder(2);
-    decoder.decodePacket(h264Packet([0x67, 0x64, 0x00, 0x33, 0xac, 0xd9, 0x41, 0x41], true, 1));
+    const sps = [0x67, 0x64, 0x00, 0x33, 0xac, 0xd9, 0x41, 0x41];
+    decoder.decodePacket(h264Packet(sps, true, 1));
     const instance = FakeVideoDecoder.instances.at(-1);
     expect(instance).toBeDefined();
     if (instance) instance.decodeQueueSize = 2;
-    decoder.decodePacket(h264Packet([0x67, 0x64, 0x00, 0x33, 0xac, 0xd9, 0x41, 0x41], false, 2));
+    decoder.decodePacket(h264Packet(sps, false, 2));
     expect(onRequestKeyframe).toHaveBeenCalledTimes(1);
+    // 队列排空后，在真正收到关键帧前仍应丢弃依赖已丢失参考帧的 delta 帧
+    const decodedBefore = instance?.decoded.length ?? 0;
+    if (instance) instance.decodeQueueSize = 0;
+    decoder.decodePacket(h264Packet(sps, false, 3));
+    expect(instance?.decoded.length).toBe(decodedBefore);
+    decoder.decodePacket(h264Packet(sps, true, 4));
+    expect(instance?.decoded.length).toBe(decodedBefore + 1);
   });
 
   it('does not retry a hardware codec that already failed in this session', () => {

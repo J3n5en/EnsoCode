@@ -17,6 +17,8 @@ type NdcChannel = import('node-datachannel').DataChannel;
 const MAX_BUFFERED_NON_KEYFRAME_BYTES = 512 * 1024;
 /** 关键帧与无损脏块允许的缓冲上限 */
 const MAX_BUFFERED_KEYFRAME_BYTES = 2 * 1024 * 1024;
+/** 等待关键帧期间重申关键帧请求的节流间隔，防单次关键帧被回压丢弃后永久停帧 */
+const KEYFRAME_RETRY_MS = 400;
 
 let ndcPromise: Promise<NdcModule | null> | null = null;
 async function loadNdc(): Promise<NdcModule | null> {
@@ -83,6 +85,14 @@ export function createNativeMediaTransport(
   let closed = false;
   let msgSeq = 0;
   let waitingForKeyframe = false;
+  let lastKeyframeReqAt = 0;
+
+  const requestKeyframeThrottled = () => {
+    const now = Date.now();
+    if (now - lastKeyframeReqAt < KEYFRAME_RETRY_MS) return;
+    lastKeyframeReqAt = now;
+    callbacks.onControl({ kind: 'keyframe' });
+  };
 
   const cleanup = (emitReason?: string) => {
     const had = Boolean(peer || channel);
@@ -194,13 +204,14 @@ export function createNativeMediaTransport(
       const isKey = (packet.flags & ScreenWireFlags.KEYFRAME) !== 0;
       const buffered = channel.bufferedAmount();
 
-      if (waitingForKeyframe && !isKey) return false;
+      if (waitingForKeyframe && !isKey) {
+        requestKeyframeThrottled();
+        return false;
+      }
       const limit = isKey ? MAX_BUFFERED_KEYFRAME_BYTES : MAX_BUFFERED_NON_KEYFRAME_BYTES;
       if (buffered + raw.byteLength > limit) {
-        if (!isKey) {
-          waitingForKeyframe = true;
-          callbacks.onControl({ kind: 'keyframe' });
-        }
+        waitingForKeyframe = true;
+        requestKeyframeThrottled();
         return false;
       }
 
@@ -211,12 +222,14 @@ export function createNativeMediaTransport(
         for (const chunk of chunks) {
           if (!channel.sendMessageBinary(Buffer.from(chunk))) {
             waitingForKeyframe = true;
+            requestKeyframeThrottled();
             return false;
           }
         }
         return true;
       } catch {
         waitingForKeyframe = true;
+        requestKeyframeThrottled();
         return false;
       }
     },
