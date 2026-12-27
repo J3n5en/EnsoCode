@@ -1050,7 +1050,8 @@ function captureHtml(): string {
             const audioTrack = capturedAudio.getAudioTracks ? capturedAudio.getAudioTracks()[0] : null;
             if (audioTrack) {
               audioStream = capturedAudio;
-              peer.addTrack(audioTrack, capturedAudio);
+              // 挂在与视频轨相同的 MediaStream 下，防止接收端把音频当成独立流覆盖掉视频
+              peer.addTrack(audioTrack, primed ? primeStream : stream);
             } else {
               for (const t of capturedAudio.getTracks()) { try { t.stop(); } catch {} }
             }
@@ -1260,7 +1261,17 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
     );
     capSession.setPermissionCheckHandler(allow);
     capSession.setDisplayMediaRequestHandler?.((request, callback) => {
-      if (!win || win.isDestroyed() || request.frame !== win.webContents.mainFrame) {
+      if (!win || win.isDestroyed()) {
+        callback({});
+        return;
+      }
+      const mainFrame = win.webContents.mainFrame;
+      if (
+        request.frame &&
+        mainFrame &&
+        typeof request.frame.frameTreeNodeId === 'number' &&
+        request.frame.frameTreeNodeId !== mainFrame.frameTreeNodeId
+      ) {
         callback({});
         return;
       }

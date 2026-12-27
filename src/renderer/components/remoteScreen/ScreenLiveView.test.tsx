@@ -2124,4 +2124,51 @@ describe('ScreenLiveView', () => {
     act(() => publish({ state: 'offline', transport: 'direct' }));
     expect(badge()?.textContent).toBe('JPEG');
   });
+
+  it('merges separate video and audio ontrack streams so audio never blacks out video', async () => {
+    const mock = makeMockApi();
+    window.electronAPI = {
+      env: { platform: 'darwin' },
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+
+    const addedTracks: Array<{ kind: string }> = [];
+    class FakeMediaStream {
+      private tracks: Array<{ kind: string }> = [];
+      getTracks() {
+        return this.tracks;
+      }
+      addTrack(track: { kind: string }) {
+        this.tracks.push(track);
+        addedTracks.push(track);
+      }
+    }
+    vi.stubGlobal('MediaStream', FakeMediaStream);
+    try {
+      mount();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        mock.emitEvent({ kind: 'webrtc-offer', sessionId: 'sess-1', sdp: 'v=0\r\n' });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      const peer = FakePeerConnection.instances.at(-1);
+      expect(peer).toBeDefined();
+      const videoTrack = { kind: 'video' } as unknown as MediaStreamTrack;
+      const audioTrack = { kind: 'audio' } as unknown as MediaStreamTrack;
+      act(() => {
+        peer!.ontrack?.({ streams: [{} as MediaStream], track: videoTrack });
+        peer!.ontrack?.({ streams: [{} as MediaStream], track: audioTrack });
+      });
+      const video = container.querySelector('video') as HTMLVideoElement;
+      const src = video.srcObject as unknown as FakeMediaStream;
+      expect(src).toBeInstanceOf(FakeMediaStream);
+      expect(addedTracks.map((t) => t.kind)).toEqual(['video', 'audio']);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });

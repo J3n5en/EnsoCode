@@ -1644,16 +1644,38 @@ export function ScreenLiveView({
         pcRef.current = pc;
         playBlockedRef.current = false;
 
+        const remoteStream = typeof MediaStream !== 'undefined' ? new MediaStream() : null;
+
         pc.ontrack = (ev) => {
           if (pcRef.current !== pc || !mountedRef.current) return;
-          const stream = ev.streams[0] ?? new MediaStream([ev.track]);
           const video = videoRef.current;
-          if (video) {
-            video.srcObject = stream;
-            void video.play().catch((error?: { name?: string }) => {
-              if (pcRef.current === pc) playBlockedRef.current = error?.name === 'NotAllowedError';
-            });
+          if (!video) return;
+          if (remoteStream && typeof remoteStream.addTrack === 'function') {
+            if (!remoteStream.getTracks().includes(ev.track)) {
+              remoteStream.addTrack(ev.track);
+            }
+            if (video.srcObject !== remoteStream) {
+              video.srcObject = remoteStream;
+            }
+          } else {
+            // 仅在没有标准 MediaStream 构造器的测试环境退回旧逻辑，且不让纯音频流覆盖已有的视频流
+            const incoming = ev.streams[0];
+            if (incoming && (ev.track?.kind !== 'audio' || !video.srcObject)) {
+              video.srcObject = incoming;
+            }
           }
+          void video.play().catch((error?: { name?: string }) => {
+            if (pcRef.current !== pc) return;
+            if (error?.name === 'NotAllowedError' && !video.muted) {
+              // 浏览器拦截有声自动播放时先静音起播，保证画面不黑屏
+              video.muted = true;
+              void video.play().catch(() => {
+                if (pcRef.current === pc) playBlockedRef.current = true;
+              });
+              return;
+            }
+            playBlockedRef.current = error?.name === 'NotAllowedError';
+          });
         };
 
         pc.onicecandidate = (ev) => {
