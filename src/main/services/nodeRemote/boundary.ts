@@ -3,7 +3,8 @@ import { IPC_CHANNELS } from '@shared/types/ipc';
 
 /**
  * 远程节点主界面是对方下发的代码，跑在本机进程里。它能请本机 main 代办的只有这里列出的：
- * 节点切换器、请本机切回本机界面打开配对对话框、所在窗口的控件、上报正在看的会话；
+ * 节点切换器、请本机切回本机界面打开配对对话框、所在窗口的控件（含开一扇只看该节点的控屏窗口）、
+ * 上报正在看的会话；
  * 参数在此收窄。配对（链接只能由用户在本机界面输入）、节点增删改、本机文件夹、外壳集成、标题栏外观等一律拒绝。
  */
 
@@ -44,6 +45,10 @@ const LOCAL_CALLS = new Map<string, Narrow>([
   [IPC_CHANNELS.WINDOW_CLOSE, none],
   [IPC_CHANNELS.WINDOW_IS_MAXIMIZED, none],
   [IPC_CHANNELS.WINDOW_IS_FULLSCREEN, none],
+  [IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN, none],
+  [IPC_CHANNELS.WINDOW_REMOTE_SCREEN_OPEN, none],
+  [IPC_CHANNELS.WINDOW_REMOTE_SCREEN_CLOSE, none],
+  [IPC_CHANNELS.WINDOW_REMOTE_SCREEN_IS_OPEN, none],
   [
     IPC_CHANNELS.WINDOW_SET_TRAFFIC_LIGHTS_VISIBLE,
     ([visible]) => (typeof visible === 'boolean' ? [visible] : null),

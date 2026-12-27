@@ -36,6 +36,10 @@ describe('parseLocalCall', () => {
       IPC_CHANNELS.WINDOW_CLOSE,
       IPC_CHANNELS.WINDOW_IS_MAXIMIZED,
       IPC_CHANNELS.WINDOW_IS_FULLSCREEN,
+      IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN,
+      IPC_CHANNELS.WINDOW_REMOTE_SCREEN_OPEN,
+      IPC_CHANNELS.WINDOW_REMOTE_SCREEN_CLOSE,
+      IPC_CHANNELS.WINDOW_REMOTE_SCREEN_IS_OPEN,
     ]) {
       expect(call(channel), channel).toEqual({ channel, args: [] });
     }

@@ -1,9 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import {
+  isRemoteScreenWindowUrl,
   nodeMainRendererPath,
   nodeShellRoute,
   nodeShellUrl,
   parseNodeSettingsUrl,
+  remoteScreenWindowUrl,
 } from './nodeSettings';
 
 describe('node settings url', () => {
@@ -41,5 +43,20 @@ describe('node shell route', () => {
     expect(nodeShellRoute(`${base}r/index.html`)).toBeNull();
     expect(nodeShellRoute(`${base}r/assets/a.js?platform=darwin`)).toBeNull();
     expect(nodeShellRoute('https://x/shell.html?page=main')).toBeNull();
+  });
+
+  it('独立控屏窗口仍在主界面路由上，只是带一个窗口标记', () => {
+    const href = remoteScreenWindowUrl('n1', 'darwin');
+    expect(href).toMatch(/^enso-node:\/\/[0-9a-f]+\/r\/index\.html\?platform=darwin&ensoWindow=/);
+    expect(nodeShellRoute(href)).toEqual({ kind: 'main', platform: 'darwin' });
+    expect(isRemoteScreenWindowUrl(href)).toBe(true);
+    // 节点主窗口自己不认这个标记，资源请求与壳页也不是
+    expect(
+      isRemoteScreenWindowUrl(new URL(nodeMainRendererPath('darwin'), nodeShellUrl('n1')).href)
+    ).toBe(false);
+    expect(isRemoteScreenWindowUrl(nodeShellUrl('n1'))).toBe(false);
+    expect(
+      isRemoteScreenWindowUrl('https://x/r/index.html?platform=darwin&ensoWindow=remote-screen')
+    ).toBe(false);
   });
 });

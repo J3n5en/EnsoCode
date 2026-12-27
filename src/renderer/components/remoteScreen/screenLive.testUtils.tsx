@@ -148,7 +148,34 @@ export function createScreenHarness() {
       return () => {};
     },
   };
-  window.electronAPI = { remoteScreen: api, remote } as unknown as Window['electronAPI'];
+  let emitMaximized: (value: boolean) => void = () => {};
+  let emitFullscreen: (value: boolean) => void = () => {};
+  const windowApi = {
+    minimize: vi.fn(async () => {}),
+    maximize: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+    isMaximized: vi.fn(async () => false),
+    isFullScreen: vi.fn(async () => false),
+    toggleFullScreen: vi.fn(async () => {}),
+    onMaximizedChange: vi.fn((cb: (value: boolean) => void) => {
+      emitMaximized = cb;
+      return () => {};
+    }),
+    onFullScreenChange: vi.fn((cb: (value: boolean) => void) => {
+      emitFullscreen = cb;
+      return () => {};
+    }),
+    openRemoteScreen: vi.fn(async () => true),
+    closeRemoteScreen: vi.fn(async () => {}),
+    isRemoteScreenOpen: vi.fn(async () => false),
+    onRemoteScreenClosed: vi.fn(() => () => {}),
+  };
+  window.electronAPI = {
+    remoteScreen: api,
+    remote,
+    window: windowApi,
+    env: { platform: 'darwin' },
+  } as unknown as Window['electronAPI'];
 
   let container = document.createElement('div');
   let root: Root | null = null;
@@ -170,10 +197,11 @@ export function createScreenHarness() {
   const onMinimize = vi.fn();
   const onClose = vi.fn();
   const onExpand = vi.fn();
-  const render = (minimized: boolean) =>
+  const render = (minimized: boolean, chrome: 'embedded' | 'window' = 'embedded') =>
     act(() =>
       root?.render(
         <ScreenLiveView
+          chrome={chrome}
           minimized={minimized}
           onMinimize={onMinimize}
           onExpand={onExpand}
@@ -183,6 +211,7 @@ export function createScreenHarness() {
     );
   return {
     api,
+    window: windowApi,
     onMinimize,
     onClose,
     onExpand,
@@ -208,6 +237,22 @@ export function createScreenHarness() {
       root = createRoot(container);
       render(false);
       await settle();
+    },
+    /** 独立无边框窗口（顶栏即标题栏） */
+    async enterWindow() {
+      leave();
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      render(false, 'window');
+      await settle();
+    },
+    /** 模拟所在系统窗口的最大化/全屏状态推送 */
+    maximized(value: boolean) {
+      act(() => emitMaximized(value));
+    },
+    fullscreen(value: boolean) {
+      act(() => emitFullscreen(value));
     },
     /** 收成右下角小窗 */
     async minimize() {

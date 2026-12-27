@@ -16,7 +16,7 @@ import {
   windowFromWebContents,
 } from '../windows/createAppWindow';
 import { shouldRefreshDragRegions } from '../windows/dragRegionRefresh';
-import { focusMainWindow } from '../windows/MainWindow';
+import { focusMainWindow, getMainWindow } from '../windows/MainWindow';
 import { openSettingsInMainWindow, takeSettingsOpenRequest } from '../windows/mainSettings';
 import { readLocale } from './settings';
 
@@ -110,6 +110,12 @@ export function registerWindowHandlers(): void {
 
   ipcMain.handle(IPC_CHANNELS.WINDOW_IS_FULLSCREEN, (event) => {
     return senderWindow(event)?.isFullScreen() ?? false;
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN, (event) => {
+    const win = senderWindow(event);
+    if (!win) return;
+    win.setFullScreen(!win.isFullScreen());
   });
 
   ipcMain.handle(IPC_CHANNELS.WINDOW_SET_TITLE_BAR_APPEARANCE, (event, raw: unknown) => {
@@ -229,7 +235,8 @@ export function attachWindowStateEvents(win: BaseWindow): void {
   stateEventsAttached.add(win);
   const send = (channel: string, value: boolean) => {
     sendToWindow(win, channel, value);
-    sendToNodeViews(channel, value);
+    // 节点层按主窗口的标题栏画按钮；控屏窗口自己最大化时不能冒充主窗口的状态
+    if (win === getMainWindow()) sendToNodeViews(channel, value);
   };
 
   win.on('maximize', () => send(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, true));

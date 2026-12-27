@@ -1,5 +1,13 @@
+import {
+  REMOTE_SCREEN_TRAFFIC_LIGHT_INSET,
+  REMOTE_SCREEN_TRAFFIC_LIGHT_POSITION,
+} from '@shared/windowControls';
 import { describe, expect, it } from 'vitest';
-import { defaultWindowSurfaceColor, windowChromeOptions } from './windowChrome';
+import {
+  defaultWindowSurfaceColor,
+  remoteScreenWindowOptions,
+  windowChromeOptions,
+} from './windowChrome';
 
 describe('windowChromeOptions', () => {
   it('keeps the Windows host opaque and exposes native caption buttons for a pinned workbench', () => {
@@ -42,6 +50,37 @@ describe('windowChromeOptions', () => {
       titleBarStyle: 'hidden',
       transparent: false,
       backgroundColor: '#ffffff',
+    });
+  });
+
+  it('独立控屏窗口在 Windows 上自绘按钮，不再挂原生 caption 覆盖层', () => {
+    const options = remoteScreenWindowOptions('win32', true);
+    expect(options).toMatchObject({
+      frame: false,
+      thickFrame: true,
+      transparent: false,
+      backgroundColor: '#202020',
+    });
+    expect(options.titleBarOverlay).toBeUndefined();
+  });
+
+  it('独立控屏窗口在 macOS 上保留原生红绿灯，位置与 renderer 的 inset 同源', () => {
+    expect(remoteScreenWindowOptions('darwin', false)).toEqual({
+      frame: true,
+      titleBarStyle: 'hiddenInset',
+      transparent: false,
+      backgroundColor: '#ffffff',
+      trafficLightPosition: REMOTE_SCREEN_TRAFFIC_LIGHT_POSITION,
+    });
+    expect(REMOTE_SCREEN_TRAFFIC_LIGHT_INSET).toBeGreaterThan(
+      REMOTE_SCREEN_TRAFFIC_LIGHT_POSITION.x + 12 * 3
+    );
+  });
+
+  it('独立控屏窗口在 Linux 上是无边框自绘', () => {
+    expect(remoteScreenWindowOptions('linux', true)).toMatchObject({
+      frame: false,
+      backgroundColor: '#202020',
     });
   });
 });

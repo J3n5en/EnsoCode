@@ -163,6 +163,13 @@ export const IPC_CHANNELS = {
   WINDOW_MAXIMIZED_CHANGED: 'window:maximized-changed',
   WINDOW_FULLSCREEN_CHANGED: 'window:fullscreen-changed',
   WINDOW_SET_TRAFFIC_LIGHTS_VISIBLE: 'window:set-traffic-lights-visible',
+  /** renderer → main：远程控屏独立窗口的开关与状态（只作用于所在电脑的窗口） */
+  WINDOW_REMOTE_SCREEN_OPEN: 'window:remote-screen-open',
+  WINDOW_REMOTE_SCREEN_CLOSE: 'window:remote-screen-close',
+  WINDOW_REMOTE_SCREEN_IS_OPEN: 'window:remote-screen-is-open',
+  /** main → 节点层 renderer：独立窗口已关闭，主界面收回占位提示 */
+  WINDOW_REMOTE_SCREEN_CLOSED: 'window:remote-screen-closed',
+  WINDOW_TOGGLE_FULLSCREEN: 'window:toggle-fullscreen',
   /** renderer → main：内嵌浏览器挖孔激活时按需将工作区 WebContentsView 切为透明，关闭后恢复不透明 */
   WINDOW_SET_WORKBENCH_TRANSPARENT: 'window:set-workbench-transparent',
   /** renderer → main：macOS 布局变化后重算窗口形状与拖拽命中区 */

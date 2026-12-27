@@ -2226,6 +2226,20 @@ const electronAPI = {
     close: (): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_CLOSE),
     isMaximized: (): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_IS_MAXIMIZED),
     isFullScreen: (): Promise<boolean> => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_IS_FULLSCREEN),
+    toggleFullScreen: (): Promise<void> =>
+      ipcRenderer.invoke(IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN),
+    /** 远程控屏独立窗口：开/聚焦、关闭、查询与关闭事件（作用于所在电脑的窗口） */
+    openRemoteScreen: (): Promise<boolean> =>
+      ipcRenderer.invoke(IPC_CHANNELS.WINDOW_REMOTE_SCREEN_OPEN),
+    closeRemoteScreen: (): Promise<void> =>
+      ipcRenderer.invoke(IPC_CHANNELS.WINDOW_REMOTE_SCREEN_CLOSE),
+    isRemoteScreenOpen: (): Promise<boolean> =>
+      ipcRenderer.invoke(IPC_CHANNELS.WINDOW_REMOTE_SCREEN_IS_OPEN),
+    onRemoteScreenClosed: (callback: () => void): (() => void) => {
+      const listener = () => callback();
+      ipcRenderer.on(IPC_CHANNELS.WINDOW_REMOTE_SCREEN_CLOSED, listener);
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.WINDOW_REMOTE_SCREEN_CLOSED, listener);
+    },
     setTitleBarAppearance: (
       appearance: TitleBarAppearance
     ): Promise<{ ok: boolean; error?: string }> =>
