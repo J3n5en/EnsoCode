@@ -1164,9 +1164,11 @@ export function Composer({
           </div>
         )}
         <div className={cn('px-4', images.length > 0 ? 'pt-1.5' : 'pt-3.5')}>
-          <div className="relative">
+          {/* 输入框与意图预测条叠在同一个 grid 单元格：预测文字换行要撑高输入区，不能溢出盖住工具条 */}
+          <div className="relative grid">
             <MentionEditor
               ref={editorRef}
+              className="col-start-1 row-start-1"
               slashes={slashes}
               recipient={recipient}
               onRemoveSlash={(name) =>

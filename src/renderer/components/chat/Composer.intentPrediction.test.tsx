@@ -225,6 +225,44 @@ describe('Composer intent prediction integration', () => {
     expect(container.querySelector('[data-slot="composer-intent-bar"]')).toBeNull();
   });
 
+  it('keeps the desktop ghost in the flow so a wrapped suggestion grows the composer instead of covering the toolbar', async () => {
+    await renderComposer({ running: true, busy: true });
+    await renderComposer({ running: false, busy: false });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    const ghost = container.querySelector('[data-slot="composer-ghost-ready"]') as HTMLElement;
+    expect(ghost).not.toBeNull();
+    const editorEl = editor();
+    const stack = ghost.parentElement as HTMLElement;
+    // 预测条与输入框叠在同一个 grid 单元格里：两者都参与布局，换行后的预测文字把输入框撑高、
+    // 工具条被推到下面，而不是被绝对定位的预测文字盖住。
+    expect(stack).toBe(editorEl.parentElement);
+    expect(stack.className).toContain('grid');
+    for (const el of [ghost, editorEl]) {
+      expect(el.className).not.toMatch(/(^|\s)absolute(\s|$)/);
+      expect(el.className).toContain('col-start-1');
+      expect(el.className).toContain('row-start-1');
+    }
+    // 高度上限与输入框一致，超长建议不会无限撑高输入框
+    expect(ghost.className).toContain('max-h-40');
+
+    predictMock.mockImplementationOnce(() => new Promise<IntentPredictResult>(() => {}));
+    await act(async () => {
+      (
+        container.querySelector('[data-slot="composer-ghost-refresh"]') as HTMLButtonElement
+      ).click();
+    });
+    await act(async () => {
+      vi.advanceTimersByTime(LOADING_GRACE_MS);
+    });
+    const loading = container.querySelector('[data-slot="composer-ghost-loading"]') as HTMLElement;
+    expect(loading).not.toBeNull();
+    expect(loading.className).not.toMatch(/(^|\s)absolute(\s|$)/);
+    expect(loading.className).toContain('col-start-1');
+  });
+
   it('does not trigger on mobile focus or pointerdown and mounts no overlay inside the composer card', async () => {
     mobileState.isMobile = true;
     await renderComposer();
