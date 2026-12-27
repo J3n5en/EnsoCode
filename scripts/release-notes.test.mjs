@@ -418,9 +418,67 @@ test('方案 C：模型改写成功，输出改写后的分组、补 （#N），
     assert.match(request.body.messages[0].content, /不可信素材/);
     const userPayload = JSON.parse(request.body.messages[1].content);
     assert.deepEqual(userPayload.prs, [
-      { pr: 1, title: 'feat(screen): 新功能标题', body: bodies[1].slice(0, 400) },
-      { pr: 2, title: 'fix(ui): 修复标题', body: bodies[2].slice(0, 400) },
+      {
+        pr: 1,
+        title: 'feat(screen): 新功能标题',
+        suggestedGroup: '新功能',
+        body: bodies[1].slice(0, 400),
+      },
+      {
+        pr: 2,
+        title: 'fix(ui): 修复标题',
+        suggestedGroup: '修复',
+        body: bodies[2].slice(0, 400),
+      },
     ]);
+  } finally {
+    await server.close();
+    fake.cleanup();
+  }
+});
+
+test('方案 C：模型可按语义重新归组，无前缀 PR 不再锁死在「其他」', async () => {
+  const commits = ['fix: 修复A (#1)', '修复远端声音无声 (#2)', 'feat: 新增某功能 (#3)'];
+  const titles = { 1: 'fix: 修复A', 2: '修复远端声音无声', 3: 'feat: 新增某功能' };
+  const fake = makeFakeCli({ commits, titles });
+  const key = 'sk-test-secret-regroup';
+  // A 阶段：1→修复，2→其他，3→新功能；模型把无前缀的 2 归到修复，并把 3 改归到维护
+  const content = JSON.stringify({
+    groups: [
+      { title: '维护', items: [{ pr: 3, text: '对话：新增某功能的文案改写' }] },
+      {
+        title: '修复',
+        items: [
+          { pr: 1, text: '远程画面：修复 A' },
+          { pr: 2, text: '远程画面：修复远端声音无声' },
+        ],
+      },
+    ],
+  });
+  const server = await startFakeServer(chatResponse(content));
+  try {
+    const res = await runCli(
+      CLI_ARGS,
+      fake.env({ RELEASE_NOTES_LLM_API_KEY: key, RELEASE_NOTES_LLM_BASE_URL: server.url })
+    );
+    assert.equal(res.status, 0);
+    assert.equal(res.stderr.includes('rewrite fallback'), false);
+    const request = server.requests[0];
+    const userPayload = JSON.parse(request.body.messages[1].content);
+    assert.deepEqual(
+      userPayload.prs.map((p) => [p.pr, p.suggestedGroup]),
+      [
+        [1, '修复'],
+        [2, '其他'],
+        [3, '新功能'],
+      ]
+    );
+    assert.equal(
+      res.stdout,
+      `${INTRO_NEW}\n\n## 修复 (2)\n\n- 远程画面：修复 A（#1）\n- 远程画面：修复远端声音无声（#2）\n\n## 维护 (1)\n\n- 对话：新增某功能的文案改写（#3）\n\n${IOS}\n`
+    );
+    assert.equal(res.stdout.includes('## 其他'), false);
+    assert.equal(res.stdout.includes('## 新功能'), false);
   } finally {
     await server.close();
     fake.cleanup();
@@ -657,17 +715,19 @@ test('方案 C：A 已回退旧格式时不请求模型；有 commit 缺 PR 号�
 
 test('方案 C：输入总长超上限时只保留 PR 标题，正文截到 400 字符', () => {
   const entries = [
-    { pr: 1, title: '标题一', body: '正'.repeat(500) },
-    { pr: 2, title: '标题二', body: '文'.repeat(500) },
+    { pr: 1, title: '标题一', group: '新功能', body: '正'.repeat(500) },
+    { pr: 2, title: '标题二', group: '修复', body: '文'.repeat(500) },
   ];
   const withBodies = JSON.parse(buildRewritePayload('0.3.16-beta.99', entries));
   assert.equal(withBodies.prs[0].body.length, 400);
+  assert.equal(withBodies.prs[0].suggestedGroup, '新功能');
+  assert.equal(withBodies.prs[1].suggestedGroup, '修复');
   const titlesOnly = JSON.parse(buildRewritePayload('0.3.16-beta.99', entries, 50));
   assert.deepEqual(titlesOnly, {
     version: '0.3.16-beta.99',
     prs: [
-      { pr: 1, title: '标题一' },
-      { pr: 2, title: '标题二' },
+      { pr: 1, title: '标题一', suggestedGroup: '新功能' },
+      { pr: 2, title: '标题二', suggestedGroup: '修复' },
     ],
   });
 });
