@@ -369,4 +369,64 @@ describe('two fingers on the remote screen', () => {
     await wait(700);
     expect(phone.inputs).toEqual([]);
   });
+
+  it.each(MODES)(
+    'pinches down to 0.5× centered and double-tap resets to 1:1 in %s mode',
+    async (mode) => {
+      await enter(mode);
+      finger('down', 1, 150, 400);
+      finger('down', 2, 250, 400);
+      finger('move', 1, 175, 400);
+      finger('move', 2, 225, 400);
+      expect(picture()).toEqual([100, 343.75, 200, 112.5]);
+      expect(phone.get('screen-zoom-badge').textContent).toBe('0.5×');
+      finger('up', 1, 175, 400);
+      finger('up', 2, 225, 400);
+      await wait(600);
+
+      phone.inputs.length = 0;
+      finger('down', 1, 200, 400);
+      await wait(40);
+      finger('up', 1, 200, 400);
+      await wait(40);
+      finger('down', 1, 200, 400);
+      await wait(40);
+      finger('up', 1, 200, 400);
+      await wait(50);
+
+      expect(picture()).toEqual([0, 287.5, 400, 225]);
+      expect(phone.find('screen-zoom-badge')).toBeNull();
+      expect(phone.inputs.some((input) => input.kind === 'doubleTap')).toBe(false);
+    }
+  );
+
+  it('leaves a plain wheel as scroll and does not zoom', async () => {
+    await enter('touch');
+    const before = picture();
+    act(() => {
+      phone.get('screen-stage').dispatchEvent(
+        new WheelEvent('wheel', {
+          clientX: 200,
+          clientY: 400,
+          deltaY: -100,
+          bubbles: true,
+          cancelable: true,
+        })
+      );
+    });
+    await wait(100);
+    expect(picture()).toEqual(before);
+    expect(phone.find('screen-zoom-badge')).toBeNull();
+    expect(phone.inputs).toHaveLength(1);
+    expect(phone.inputs[0]).toMatchObject({ kind: 'scroll', ...near(0.5, 0.5), dy: 100 });
+    expect((phone.inputs[0] as { dx: number }).dx).toBeCloseTo(0);
+  });
+
+  it('fades the zoom badge after zooming stops', async () => {
+    await enter('touch');
+    await zoomIn();
+    expect(phone.find('screen-zoom-badge')).not.toBeNull();
+    await wait(3_000);
+    expect(phone.find('screen-zoom-badge')).toBeNull();
+  });
 });

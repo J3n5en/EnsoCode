@@ -1727,6 +1727,7 @@ export const zhTranslations: Record<string, string> = {
   'Zoom in': '放大',
   'Zoom out': '缩小',
   'Reset zoom': '重置缩放',
+  'Double-tap to reset zoom': '双击恢复 1:1',
   'Fit to original size': '适应初始大小',
   'View fullscreen': '全屏查看',
   'Exit fullscreen': '退出全屏',

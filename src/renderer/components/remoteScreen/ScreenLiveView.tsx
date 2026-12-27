@@ -30,6 +30,7 @@ import {
   applyPanDelta,
   applyPinchGesture,
   canPanStage,
+  clampStageTransform,
   clientPointToNormalizedTransformed,
   computeStageRenderedRect,
   cursorFollowGap,
@@ -277,6 +278,8 @@ interface TwoFingerGesture {
 const DEFAULT_ICE_SERVERS: RTCIceServer[] = SCREEN_STUN_SERVERS;
 const LONG_PRESS_MS = 450;
 const DOUBLE_TAP_MS = 280;
+const ZOOM_BADGE_VISIBLE_MS = 2_500;
+const ZOOM_BADGE_FADE_MS = 300;
 const DRAG_THRESHOLD_PX = 10;
 /** 鼠标比手指稳，选一两个字也只走几像素 */
 const MOUSE_DRAG_THRESHOLD_PX = 3;
@@ -591,6 +594,7 @@ export function ScreenLiveView({
   virtualDisplaySourceIdRef.current = virtualDisplaySourceId;
   const [virtualDisplayBusy, setVirtualDisplayBusy] = useState(false);
   const [tapFeedback, setTapFeedback] = useState<TapFeedback | null>(null);
+  const [zoomBadgePhase, setZoomBadgePhase] = useState<'shown' | 'fading' | 'hidden'>('shown');
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
     width: 0,
     height: 0,
@@ -2675,6 +2679,29 @@ export function ScreenLiveView({
   const contentDimsRef = useRef(contentDims);
   contentDimsRef.current = contentDims;
 
+  // 容器或画面源尺寸变了：倍率保留，越界的平移夹回，能放下的画面居中
+  useEffect(() => {
+    if (stageSize.width <= 0 || stageSize.height <= 0) return;
+    if (contentDims.width <= 0 || contentDims.height <= 0) return;
+    const cur = transformRef.current;
+    const next = clampStageTransform(
+      cur,
+      stageSize.width,
+      stageSize.height,
+      contentDims.width,
+      contentDims.height
+    );
+    if (
+      next.zoom !== cur.zoom ||
+      next.panX !== cur.panX ||
+      next.panY !== cur.panY ||
+      next.scaleMode !== cur.scaleMode
+    ) {
+      transformRef.current = next;
+      setTransform(next);
+    }
+  }, [stageSize.width, stageSize.height, contentDims.width, contentDims.height]);
+
   // Adaptive viewport pixel sizing (debounced on resize / rotation / scaleMode / zoom)
   useEffect(() => {
     if (phase !== 'live' || minimized || !autoViewport) return;
@@ -3009,7 +3036,14 @@ export function ScreenLiveView({
   }, []);
 
   const handleResetZoom = useCallback(() => {
-    setTransform((prev) => ({ ...prev, zoom: 1, panX: 0, panY: 0 }));
+    const next = { ...transformRef.current, zoom: 1, panX: 0, panY: 0 };
+    transformRef.current = next;
+    setTransform(next);
+  }, []);
+
+  const isStageTransformed = useCallback(() => {
+    const cur = transformRef.current;
+    return Math.abs(cur.zoom - 1) > 0.01 || Math.abs(cur.panX) > 0.5 || Math.abs(cur.panY) > 0.5;
   }, []);
 
   const handleToggleAutoViewport = useCallback(
@@ -3234,6 +3268,11 @@ export function ScreenLiveView({
             if (modifiers.length > 0) consumeModifiers();
             break;
           case 'doubleTap':
+            if (isStageTransformed()) {
+              handleResetZoom();
+              showRipple(item.fx, item.fy, 'tap');
+              break;
+            }
             sendInput({
               kind: 'doubleTap',
               fx: item.fx,
@@ -3268,7 +3307,16 @@ export function ScreenLiveView({
         }
       }
     },
-    [consumeModifiers, dragSender, modifiers, queueScroll, sendInput, showRipple]
+    [
+      consumeModifiers,
+      dragSender,
+      handleResetZoom,
+      isStageTransformed,
+      modifiers,
+      queueScroll,
+      sendInput,
+      showRipple,
+    ]
   );
 
   const startInertiaLoop = useCallback(() => {
@@ -3603,17 +3651,17 @@ export function ScreenLiveView({
         const dy = y - cur.lastY;
         cur.lastX = x;
         cur.lastY = y;
-        setTransform((prev) =>
-          applyPanDelta(
-            prev,
-            dx,
-            dy,
-            rect.width,
-            rect.height,
-            contentDims.width,
-            contentDims.height
-          )
+        const next = applyPanDelta(
+          transformRef.current,
+          dx,
+          dy,
+          rect.width,
+          rect.height,
+          contentDims.width,
+          contentDims.height
         );
+        transformRef.current = next;
+        setTransform(next);
         return;
       }
 
@@ -3898,6 +3946,12 @@ export function ScreenLiveView({
 
       if (isDouble) {
         lastTapRef.current = null;
+        if (isStageTransformed()) {
+          handleResetZoom();
+          showRipple(fx, fy, 'tap');
+          if (modifiers.length > 0) consumeModifiers();
+          return;
+        }
         sendInput({
           kind: 'doubleTap',
           fx,
@@ -3922,6 +3976,8 @@ export function ScreenLiveView({
       dragSender,
       endScrollBurst,
       forgetPress,
+      handleResetZoom,
+      isStageTransformed,
       liftFinger,
       mapPointer,
       modifiers,
@@ -4001,6 +4057,7 @@ export function ScreenLiveView({
           currentMidX: ev.clientX,
           currentMidY: ev.clientY,
         });
+        transformRef.current = next;
         setTransform(next);
         return;
       }
@@ -4218,7 +4275,24 @@ export function ScreenLiveView({
     blocked: openPanel !== null || longPressDragReady || freezeNotify,
     stream: JSON.stringify([qualityOpts, activeSourceId, videoSize]),
   });
-  const showZoomBadge = !minimized && phase === 'live' && !hostLocked && transform.zoom > 1.01;
+  const zoomAdjusted = transform.zoom > 1.01 || transform.zoom < 0.99;
+  const showZoomBadge = !minimized && phase === 'live' && !hostLocked && zoomAdjusted;
+  useEffect(() => {
+    if (!showZoomBadge || Math.abs(transform.zoom - 1) <= 0.01) {
+      setZoomBadgePhase('shown');
+      return;
+    }
+    setZoomBadgePhase('shown');
+    const fade = setTimeout(() => setZoomBadgePhase('fading'), ZOOM_BADGE_VISIBLE_MS);
+    const hide = setTimeout(
+      () => setZoomBadgePhase('hidden'),
+      ZOOM_BADGE_VISIBLE_MS + ZOOM_BADGE_FADE_MS
+    );
+    return () => {
+      clearTimeout(fade);
+      clearTimeout(hide);
+    };
+  }, [showZoomBadge, transform.zoom]);
   const PointerModeIcon = TOUCH_MODES[pointerMode].icon;
   const systemPipSupported = isSystemPipSupported();
   const systemPipActive = systemPipState === 'active';
@@ -4505,7 +4579,7 @@ export function ScreenLiveView({
                   onClick={() => togglePanel('scale')}
                   className={cn(
                     'flex h-8 items-center gap-1 rounded-md px-2 text-xs transition-colors',
-                    openPanel === 'scale' || transform.zoom > 1.01 || transform.scaleMode !== 'fit'
+                    openPanel === 'scale' || zoomAdjusted || transform.scaleMode !== 'fit'
                       ? 'bg-sky-500 text-white'
                       : 'bg-white/10 text-white/85 hover:bg-white/15'
                   )}
@@ -4513,7 +4587,7 @@ export function ScreenLiveView({
                   title={t('Display scale')}
                 >
                   <Scan className="h-3.5 w-3.5" />
-                  {transform.zoom > 1.01 && (
+                  {zoomAdjusted && (
                     <span className="font-mono text-[10px]">{transform.zoom.toFixed(1)}×</span>
                   )}
                 </button>
@@ -4801,15 +4875,18 @@ export function ScreenLiveView({
           )}
 
           {/* Tap-to-reset zoom pill */}
-          {showZoomBadge && (
+          {showZoomBadge && zoomBadgePhase !== 'hidden' && (
             <button
               type="button"
               data-enso="screen-zoom-badge"
               onPointerDown={(ev) => ev.stopPropagation()}
               onClick={handleResetZoom}
               aria-label={t('Reset zoom')}
-              title={t('Reset zoom')}
-              className="no-drag absolute top-2 left-2 z-10 rounded-full border border-white/15 bg-neutral-950/85 px-2.5 py-1 font-mono text-[11px] font-medium text-white shadow backdrop-blur hover:bg-neutral-900"
+              title={t('Double-tap to reset zoom')}
+              className={cn(
+                'no-drag absolute top-2 left-2 z-10 rounded-full border border-white/15 bg-neutral-950/85 px-2.5 py-1 font-mono text-[11px] font-medium text-white shadow backdrop-blur transition-opacity duration-300 hover:bg-neutral-900 motion-reduce:transition-none',
+                zoomBadgePhase === 'fading' ? 'pointer-events-none opacity-0' : 'opacity-100'
+              )}
             >
               {transform.zoom.toFixed(1)}×
             </button>
@@ -5060,9 +5137,7 @@ export function ScreenLiveView({
                 name="screen-scale-toggle"
                 icon={Scan}
                 label={t('Display scale')}
-                value={
-                  transform.zoom > 1.01 ? `${scaleLabel} ${transform.zoom.toFixed(1)}×` : scaleLabel
-                }
+                value={zoomAdjusted ? `${scaleLabel} ${transform.zoom.toFixed(1)}×` : scaleLabel}
                 onSelect={() => setOpenPanel('scale')}
               />
               <ScreenMenuRow

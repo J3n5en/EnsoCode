@@ -5,6 +5,7 @@ import {
   applyPinchGesture,
   canPanStage,
   clampStagePan,
+  clampStageTransform,
   clientPointToNormalizedTransformed,
   computeStageBaseSize,
   computeStageRenderedRect,
@@ -159,6 +160,34 @@ describe('remoteScreenTransform', () => {
     expect(outsideContainer.inside).toBe(false);
   });
 
+  it('maps a point after 2× zoom and pan back to the remote pixel', () => {
+    const container = { left: 20, top: 30, width: 800, height: 450 };
+    const transform: StageTransform = {
+      scaleMode: 'fit',
+      zoom: 2,
+      panX: 120,
+      panY: -60,
+    };
+    // fit base 800×450; at 2× rendered 1600×900 at local (-280, -285).
+    // Client (320, 230) is local (300, 200) → remote pixel (580, 485).
+    const mapped = clientPointToNormalizedTransformed(320, 230, container, 1600, 900, transform);
+    expect(mapped).toEqual({ fx: 580 / 1600, fy: 485 / 900, inside: true });
+    expect(mapped.fx * 1600).toBeCloseTo(580, 6);
+    expect(mapped.fy * 900).toBeCloseTo(485, 6);
+
+    const inverse = normalizedToTransformedPosition(
+      mapped.fx,
+      mapped.fy,
+      container.width,
+      container.height,
+      1600,
+      900,
+      transform
+    );
+    expect(inverse.x).toBeCloseTo(300, 6);
+    expect(inverse.y).toBeCloseTo(200, 6);
+  });
+
   it('pins the desktop anchor point under the fingers during pinch zoom and two-finger pan', () => {
     const container = { left: 10, top: 20, width: 800, height: 450 };
     const startTransform: StageTransform = { scaleMode: 'fit', zoom: 1.5, panX: 0, panY: 0 };
@@ -225,7 +254,7 @@ describe('remoteScreenTransform', () => {
     // Max panX at 4x zoom for 400px base in 400px container is (1600 - 400) / 2 = 600
     expect(Math.abs(maxed.panX)).toBeLessThanOrEqual(600);
 
-    // Pinch below MIN_STAGE_ZOOM resets cleanly to zoom=1, pan=0
+    // Pinch below MIN_STAGE_ZOOM clamps to 0.5× and centers in fit mode
     const reset = applyPinchGesture({
       startTransform: { scaleMode: 'fit', zoom: 2.5, panX: 200, panY: 0 },
       container,
@@ -297,5 +326,33 @@ describe('remoteScreenTransform', () => {
       900
     );
     expect(recovered).toEqual({ scaleMode: 'fit', zoom: 2, panX: 160, panY: 0 });
+  });
+
+  it('clamps zoom and pan after container resize, centering when it fits', () => {
+    expect(
+      clampStageTransform(
+        { scaleMode: 'fit', zoom: 0.25, panX: 50, panY: -40 },
+        400,
+        800,
+        1600,
+        900
+      )
+    ).toEqual({ scaleMode: 'fit', zoom: 0.5, panX: 0, panY: 0 });
+
+    // 800×450 stage at 2× has maxPanX=400; after shrinking to 400×225 it is 200.
+    expect(
+      clampStageTransform({ scaleMode: 'fit', zoom: 2, panX: 500, panY: 0 }, 400, 225, 1600, 900)
+    ).toEqual({ scaleMode: 'fit', zoom: 2, panX: 200, panY: 0 });
+
+    // Resize until the original-size picture fits: pan returns to center.
+    expect(
+      clampStageTransform(
+        { scaleMode: 'original', zoom: 1, panX: 600, panY: 0 },
+        2000,
+        1200,
+        1600,
+        900
+      )
+    ).toEqual({ scaleMode: 'original', zoom: 1, panX: 0, panY: 0 });
   });
 });

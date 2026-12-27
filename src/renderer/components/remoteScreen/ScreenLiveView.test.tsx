@@ -1620,6 +1620,53 @@ describe('ScreenLiveView', () => {
     expect(container.querySelector('[data-enso="screen-zoom-badge"]')?.textContent).toBe('1.5×');
   });
 
+  it('clamps Ctrl+wheel zoom at 0.5×–4× and double-click resets to 1:1', async () => {
+    const { mock, stage } = await mountLive();
+    const wheel = (deltaY: number) =>
+      act(() => {
+        stage.dispatchEvent(
+          new WheelEvent('wheel', {
+            clientX: 200,
+            clientY: 400,
+            deltaY,
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          })
+        );
+      });
+    const badge = () => container.querySelector('[data-enso="screen-zoom-badge"]');
+    wheel(-10_000);
+    expect(badge()?.textContent).toBe('4.0×');
+    wheel(10_000);
+    expect(badge()?.textContent).toBe('0.5×');
+
+    const click = () =>
+      act(() => {
+        for (const [type, buttons] of [
+          ['pointerdown', 1],
+          ['pointerup', 0],
+        ] as const) {
+          stage.dispatchEvent(
+            new PointerEvent(type, {
+              pointerId: 1,
+              pointerType: 'mouse',
+              isPrimary: true,
+              button: 0,
+              buttons,
+              clientX: 200,
+              clientY: 400,
+              bubbles: true,
+            })
+          );
+        }
+      });
+    click();
+    click();
+    expect(badge()).toBeNull();
+    expect(mock.inputs.some((input) => input.kind === 'doubleTap')).toBe(false);
+  });
+
   async function settle() {
     await act(async () => {
       for (let i = 0; i < 6; i += 1) await Promise.resolve();
