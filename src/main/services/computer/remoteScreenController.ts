@@ -63,6 +63,11 @@ import type {
   CaptureFramePayload,
   CaptureSignalPayload,
 } from './remoteScreenCapture';
+import {
+  type CursorShapeWatcher,
+  createCursorShapeWatcher,
+  type ReadCursorShapeFn,
+} from './remoteScreenCursor';
 import type { LockPreviewSource } from './remoteScreenLockPreview';
 import { createVideoLog, type VideoAttempt } from './remoteScreenVideoLog';
 import {
@@ -116,6 +121,8 @@ export interface RemoteScreenControllerDeps {
   createCaptureDriver: (callbacks: CaptureDriverCallbacks) => CaptureDriver;
   /** 只有 Windows 有；没有时手机的候选原样交给采集页 */
   resolveMdnsCandidate?: MdnsCandidateResolver;
+  /** 可选宿主光标形状读取器：传入时在活跃控屏期间同步推送光标形状变化 */
+  readCursorShape?: ReadCursorShapeFn;
   banner: RemoteScreenBanner;
   virtualDisplay?: VirtualDisplayManager;
   idleTimeoutMs?: number;
@@ -239,11 +246,26 @@ export class RemoteScreenController {
   private lastDrag: HeldDrag | null = null;
   private lockInputLimiter: LockInputLimiter | null = null;
   private readonly newVideoAttempt: (number: number) => VideoAttempt;
+  private cursorWatcher: CursorShapeWatcher | null = null;
 
   constructor(private readonly deps: RemoteScreenControllerDeps) {
     this.idleTimeoutMs = deps.idleTimeoutMs ?? REMOTE_SCREEN_DEFAULTS.idleTimeoutMs;
     this.now = deps.now ?? Date.now;
     this.newVideoAttempt = createVideoLog(this.now, Boolean(deps.resolveMdnsCandidate));
+  }
+
+  private startCursorWatcher(session: ActiveSession): void {
+    if (!this.deps.readCursorShape || this.screenLocked) return;
+    this.cursorWatcher ??= createCursorShapeWatcher(this.deps.readCursorShape);
+    const sid = session.sessionId;
+    this.cursorWatcher.start((shape) => {
+      if (this.active?.sessionId !== sid || this.screenLocked) return;
+      this.active.sink.sendEvent({ kind: 'cursor-shape', sessionId: sid, shape });
+    });
+  }
+
+  private stopCursorWatcher(): void {
+    this.cursorWatcher?.stop();
   }
 
   private ensureDriver(): CaptureDriver {
@@ -521,6 +543,8 @@ export class RemoteScreenController {
       this.startLockPreview(session);
       // 开流途中就解锁了，那次解锁通知没有会话可恢复
       if (session.capture.kind === 'locked' && !this.screenLocked) this.resumeCapture(session);
+    } else {
+      this.startCursorWatcher(session);
     }
 
     return {
@@ -1982,8 +2006,13 @@ export class RemoteScreenController {
     const session = this.active;
     if (!session) return;
     session.tap = null;
-    if (locked) this.pauseCapture(session);
-    else if (session.capture.kind === 'locked') this.resumeCapture(session);
+    if (locked) {
+      this.stopCursorWatcher();
+      this.pauseCapture(session);
+    } else if (session.capture.kind === 'locked') {
+      this.resumeCapture(session);
+      this.startCursorWatcher(session);
+    }
   }
 
   getActiveSessionId(): string | null {
@@ -2019,6 +2048,7 @@ export class RemoteScreenController {
   ): void {
     const session = this.active;
     if (!session) return;
+    this.stopCursorWatcher();
     this.stopLockPreview(session, false);
     this.active = null;
     // 错误原文可能带路径或窗口标题，只记固定格式的原因码

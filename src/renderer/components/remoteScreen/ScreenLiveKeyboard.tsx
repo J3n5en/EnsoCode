@@ -2,6 +2,7 @@ import {
   isTypedCharacter,
   type RemoteScreenInputCommand,
   type RemoteScreenModifier,
+  type RemoteScreenModifierMapMode,
 } from '@shared/computer/remoteScreen';
 import { screenModifierCaps } from '@shared/computer/screenKeyLayout';
 import {
@@ -26,6 +27,11 @@ import {
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { ScreenModifierKey } from './ScreenComputerKeyboard';
+import {
+  acquireSystemKeyboardLock,
+  detectLocalPlatform,
+  remapKeyboardModifiers,
+} from './screenModifierMap';
 import type { StickyModifiers } from './stickyModifiers';
 
 const SENTINEL = ' ';
@@ -116,7 +122,12 @@ function typedText(text: string): RemoteScreenInputCommand {
 function mapKeyDownToCommand(
   ev: KeyboardEvent,
   virtualModifiers: readonly RemoteScreenModifier[],
-  allowPlainPrintable: boolean
+  allowPlainPrintable: boolean,
+  modifierMap?: {
+    mode: RemoteScreenModifierMapMode;
+    localPlatform: 'darwin' | 'win32' | 'other';
+    remotePlatform: string;
+  }
 ): { command: RemoteScreenInputCommand; consumeVirtualModifiers: boolean } | null {
   if (isImeKeyEvent(ev)) return null;
   const key = ev.key;
@@ -136,7 +147,9 @@ function mapKeyDownToCommand(
   const special = SPECIAL_KEY_MAP[key];
   // AltGr 在 Windows 上报成 Ctrl+Alt，但它是在打字符（德语键盘的 @），不是组合键
   const altGraph = key.length === 1 && !ev.metaKey && ev.getModifierState('AltGraph');
-  const mods = altGraph ? [...virtualModifiers] : collectModifiers(ev, virtualModifiers);
+  const rawMods = altGraph ? [...virtualModifiers] : collectModifiers(ev, virtualModifiers);
+  const mappedKey = special ?? chordKey(key, ev.code);
+  const mods = modifierMap ? remapKeyboardModifiers(rawMods, mappedKey, modifierMap) : rawMods;
   const hasChordModifier = mods.some((m) => m === 'cmd' || m === 'ctrl' || m === 'alt');
 
   if (special) {
@@ -181,16 +194,37 @@ function stripSentinel(value: string): string {
 export function usePhysicalRemoteKeyboard(options: {
   enabled: boolean;
   modifiers: readonly RemoteScreenModifier[];
+  modifierMapMode?: RemoteScreenModifierMapMode;
+  remotePlatform?: string;
+  captureSystemKeys?: boolean;
   onClearModifiers: () => void;
   onSendInput: (command: RemoteScreenInputCommand) => void;
 }) {
-  const { enabled, modifiers, onClearModifiers, onSendInput } = options;
+  const {
+    enabled,
+    modifiers,
+    modifierMapMode = 'smart',
+    remotePlatform = '',
+    captureSystemKeys = false,
+    onClearModifiers,
+    onSendInput,
+  } = options;
   const modifiersRef = useRef(modifiers);
   modifiersRef.current = modifiers;
+  const modifierMapModeRef = useRef(modifierMapMode);
+  modifierMapModeRef.current = modifierMapMode;
+  const remotePlatformRef = useRef(remotePlatform);
+  remotePlatformRef.current = remotePlatform;
+  const localPlatformRef = useRef(detectLocalPlatform());
   const clearRef = useRef(onClearModifiers);
   clearRef.current = onClearModifiers;
   const sendRef = useRef(onSendInput);
   sendRef.current = onSendInput;
+
+  useEffect(() => {
+    if (!enabled || !captureSystemKeys) return;
+    return acquireSystemKeyboardLock();
+  }, [captureSystemKeys, enabled]);
 
   useEffect(() => {
     if (!enabled) return;
@@ -201,7 +235,18 @@ export function usePhysicalRemoteKeyboard(options: {
       if (ev.target instanceof HTMLElement && ev.target.dataset.enso === 'screen-live-input') {
         return;
       }
-      const mapped = mapKeyDownToCommand(ev, modifiersRef.current, true);
+      const mapped = mapKeyDownToCommand(
+        ev,
+        modifiersRef.current,
+        true,
+        remotePlatformRef.current
+          ? {
+              mode: modifierMapModeRef.current,
+              localPlatform: localPlatformRef.current,
+              remotePlatform: remotePlatformRef.current,
+            }
+          : undefined
+      );
       if (!mapped) return;
       ev.preventDefault();
       // 已转发给桌面的按键不能再触发底下应用自己的快捷键（新会话、关标签……）

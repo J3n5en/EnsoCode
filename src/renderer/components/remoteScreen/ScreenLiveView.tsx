@@ -10,6 +10,7 @@ import {
   REMOTE_SCREEN_RELAY_LIMIT,
   type RemoteScreenAppEntry,
   type RemoteScreenClipboardReadResult,
+  type RemoteScreenCursorShape,
   type RemoteScreenEvent,
   type RemoteScreenFrame,
   type RemoteScreenInputCommand,
@@ -17,6 +18,7 @@ import {
   type RemoteScreenLockSetup,
   type RemoteScreenMode,
   type RemoteScreenModifier,
+  type RemoteScreenModifierMapMode,
   type RemoteScreenQualityOptions,
   type RemoteScreenScaleMode,
   type RemoteScreenSource,
@@ -483,6 +485,14 @@ export function ScreenLiveView({
   const autoViewportRef = useRef<boolean>(autoViewport);
   autoViewportRef.current = autoViewport;
   const [lowLatency, setLowLatency] = useState(() => readScreenPref('low-latency') !== 'false');
+  const [modifierMapMode, setModifierMapMode] = useState<RemoteScreenModifierMapMode>(() => {
+    const saved = readScreenPref('modifier-map');
+    return saved === 'direct' || saved === 'swap' ? saved : 'smart';
+  });
+  const [captureSystemKeys, setCaptureSystemKeys] = useState(
+    () => readScreenPref('capture-system-keys') !== 'false'
+  );
+  const [remoteCursorShape, setRemoteCursorShape] = useState<RemoteScreenCursorShape>('default');
   const [scrollStripOn, setScrollStripOn] = useState(
     () => readScreenPref('scroll-strip') !== 'false'
   );
@@ -1032,6 +1042,9 @@ export function ScreenLiveView({
   usePhysicalRemoteKeyboard({
     enabled: !minimized && phase === 'live' && openPanel === null,
     modifiers,
+    modifierMapMode,
+    remotePlatform: sources?.platform ?? '',
+    captureSystemKeys,
     onClearModifiers: consumeModifiers,
     onSendInput: sendInput,
   });
@@ -2029,6 +2042,9 @@ export function ScreenLiveView({
             { mode: ev.mode, jpegSeq: ev.jpegSeq, videoFrames: ev.videoFrames },
             Date.now()
           );
+          return;
+        case 'cursor-shape':
+          setRemoteCursorShape(ev.shape);
           return;
         case 'stopped':
           handleStoppedRef.current(ev);
@@ -4129,7 +4145,11 @@ export function ScreenLiveView({
         <div
           ref={stageRef}
           data-enso="screen-stage"
-          style={stageInsets}
+          style={{
+            ...stageInsets,
+            cursor:
+              !trackpadMode && phase === 'live' && !hostLocked ? remoteCursorShape : undefined,
+          }}
           className={cn(
             'absolute',
             toolbarsMoving &&
@@ -4733,6 +4753,73 @@ export function ScreenLiveView({
                       className={cn(
                         'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
                         lowLatency ? 'translate-x-4.5' : 'translate-x-1'
+                      )}
+                    />
+                  </span>
+                </button>
+                <div className="border-t border-white/10 pt-2">
+                  <div className="mb-1 text-[11px] font-medium text-white/70">
+                    {t('Modifier mapping')}
+                  </div>
+                  <div className="grid grid-cols-3 gap-1" data-enso="screen-modifier-map">
+                    {(
+                      [
+                        { id: 'smart', label: t('Smart') },
+                        { id: 'direct', label: t('Direct') },
+                        { id: 'swap', label: t('Swap') },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={modifierMapMode === opt.id}
+                        onClick={() => {
+                          setModifierMapMode(opt.id);
+                          writeScreenPref('modifier-map', opt.id);
+                        }}
+                        className={cn(
+                          'rounded py-1 text-[11px] transition-colors',
+                          modifierMapMode === opt.id
+                            ? 'bg-sky-500/80 text-white'
+                            : 'bg-white/10 text-white/80 hover:bg-white/15'
+                        )}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={captureSystemKeys}
+                  data-enso="screen-capture-system-keys"
+                  onClick={() => {
+                    const next = !captureSystemKeys;
+                    setCaptureSystemKeys(next);
+                    writeScreenPref('capture-system-keys', String(next));
+                  }}
+                  className="flex w-full touch-manipulation items-center justify-between gap-3 border-t border-white/10 pt-2 text-left"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-xs font-medium text-white/90">
+                      {t('Capture system shortcuts')}
+                    </span>
+                    <span className="block text-[10px] leading-snug text-white/55">
+                      {t('Forward Alt+Tab, Cmd+Tab and Win key to remote')}
+                    </span>
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+                      captureSystemKeys ? 'bg-sky-500' : 'bg-white/20'
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
+                        captureSystemKeys ? 'translate-x-4.5' : 'translate-x-1'
                       )}
                     />
                   </span>

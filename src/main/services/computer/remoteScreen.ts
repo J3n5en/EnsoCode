@@ -9,6 +9,7 @@ import { createMdnsCandidateResolver } from './mdnsCandidate';
 import { createElectronRemoteScreenBanner } from './remoteScreenBanner';
 import { createElectronCaptureDriver } from './remoteScreenCapture';
 import { RemoteScreenController } from './remoteScreenController';
+import { getPlatformCursorShapeReader } from './remoteScreenCursor';
 import { createElectronLockPreview } from './remoteScreenLockPreview';
 import { preflightScreenCaptureAccess } from './screenCaptureAccess';
 import {
@@ -144,6 +145,7 @@ export const remoteScreenHost = new RemoteScreenController({
   },
   resolveMediaSourceId: resolveElectronMediaSourceId,
   createCaptureDriver: createElectronCaptureDriver,
+  readCursorShape: getPlatformCursorShapeReader(),
   resolveMdnsCandidate: createMdnsCandidateResolver(),
   banner: createElectronRemoteScreenBanner(),
   windowFitLedgerPath: () =>

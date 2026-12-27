@@ -206,6 +206,26 @@ export type RemoteScreenUpdateOptionsResult =
       error: string;
     };
 
+export const REMOTE_SCREEN_CURSOR_SHAPES = [
+  'default',
+  'pointer',
+  'text',
+  'crosshair',
+  'grab',
+  'grabbing',
+  'ew-resize',
+  'ns-resize',
+  'nwse-resize',
+  'nesw-resize',
+  'not-allowed',
+  'wait',
+  'progress',
+  'none',
+] as const;
+export type RemoteScreenCursorShape = (typeof REMOTE_SCREEN_CURSOR_SHAPES)[number];
+
+export type RemoteScreenModifierMapMode = 'smart' | 'direct' | 'swap';
+
 export type RemoteScreenScaleMode = 'fit' | 'fill' | 'original';
 
 export type RemoteScreenClipboardReadResult =
@@ -456,6 +476,12 @@ export type RemoteScreenEvent =
       jpegSeq: number;
       videoFrames: number;
       ts: number;
+    }
+  | {
+      /** 远端鼠标指针形状变化推送 */
+      kind: 'cursor-shape';
+      sessionId: string;
+      shape: RemoteScreenCursorShape;
     };
 
 export interface RemoteScreenIceServer {
