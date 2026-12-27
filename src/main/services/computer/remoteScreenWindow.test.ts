@@ -113,6 +113,36 @@ describe('remote screen banner and capture windows', () => {
     expect(fake.FakeWindow.instances.at(-1)?.setIgnoreMouseEvents).toHaveBeenCalledWith(true);
   });
 
+  it('shrinks the banner to a compact right-edge pill on collapse and restores on expand', async () => {
+    const banner = createElectronRemoteScreenBanner();
+    await banner.show(() => {});
+    const win = fake.FakeWindow.instances.at(-1);
+    expect(win).toBeDefined();
+    // 初始展开居中
+    expect(win!.setBounds).toHaveBeenLastCalledWith({
+      x: 540,
+      y: 8,
+      width: 360,
+      height: 36,
+    });
+    // 点击收起：缩成贴合右侧边角的小胶囊
+    win!.webContents.emit('page-title-updated', { preventDefault: vi.fn() }, 'collapse:1');
+    expect(win!.setBounds).toHaveBeenLastCalledWith({
+      x: 1440 - 44,
+      y: 8,
+      width: 44,
+      height: 32,
+    });
+    // 再点击胶囊：恢复居中横幅
+    win!.webContents.emit('page-title-updated', { preventDefault: vi.fn() }, 'expand:2');
+    expect(win!.setBounds).toHaveBeenLastCalledWith({
+      x: 540,
+      y: 8,
+      width: 360,
+      height: 36,
+    });
+  });
+
   it('treats a capture script that returns nothing as failure, and ends the stream if the renderer dies', async () => {
     const signals: Array<{ kind: string; reason?: string }> = [];
     const driver = createElectronCaptureDriver({
