@@ -2277,7 +2277,13 @@ export class RemoteScreenController {
     const shouldLock = this.autoLockOnDisconnect && !this.screenLocked && reason !== 'replaced';
     this.autoLockOnDisconnect = false;
     if (shouldLock) {
-      void this.deps.power?.lockScreen().catch(() => undefined);
+      // 手机这时已经走了，锁不上只能留在电脑侧日志里，不能静默吞掉
+      void this.deps.power
+        ?.lockScreen()
+        .then((ok) => {
+          if (!ok) console.log('[remote-screen] auto-lock-on-disconnect failed');
+        })
+        .catch(() => console.log('[remote-screen] auto-lock-on-disconnect failed'));
     }
     this.deps.banner.hide();
     // 适配可能是在虚拟屏上做的：先还原适配，再撤屏归位
