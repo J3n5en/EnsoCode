@@ -132,14 +132,14 @@ describe('scroll strip switch', () => {
   });
 
   it.each(['trackpad', 'pointer'] as const)(
-    'only tells people in %s mode to open the scroll ball while it is there',
+    'only tells people in %s mode to drag the scroll ball while it is there',
     async (mode) => {
       await enter(mode);
       await phone.click('screen-touch-toggle');
-      expect(phone.get('screen-touch-guide').textContent).toContain('或点开滚动球拖动滚动');
+      expect(phone.get('screen-touch-guide').textContent).toContain('或拖滚动球');
       await phone.click('screen-scroll-strip-toggle');
       const text = phone.get('screen-touch-guide').textContent;
-      expect(text).not.toContain('或点开滚动球拖动滚动');
+      expect(text).not.toContain('或拖滚动球');
       expect(text).toContain('没放大时双指一起滑动');
     }
   );

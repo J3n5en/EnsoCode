@@ -41,8 +41,7 @@ const drag = (hint: string): GestureRow => ({
   hint,
 });
 const DOUBLE_CLICK_HINT = 'Tap. Tap twice to double-click';
-const SCROLL_HINT =
-  'Slide two fingers before enlarging, or open the scroll ball and drag to scroll';
+const SCROLL_HINT = 'Slide two fingers before enlarging, or drag the scroll ball';
 const SCROLL_HINT_NO_STRIP = 'Slide two fingers before enlarging';
 const LOCAL_PICTURE: readonly GestureRow[] = [
   { icon: ZoomIn, title: 'Enlarge the picture', hint: 'Spread two fingers. Pinch to shrink' },
