@@ -10,6 +10,7 @@ import {
 } from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import type { ScrollBallRect } from './ScreenScrollBall';
 import { TOUCH_MODES } from './ScreenTouchGuide';
 import { readScreenPref, writeScreenPref } from './screenPrefs';
 import type { ScreenInsets } from './screenSafeArea';
@@ -18,7 +19,7 @@ const SIZE = 44;
 const EDGE_GAP = 12;
 /** 给顶部的倍率徽标、拖选和卡顿提示留的高度 */
 const TOP_GAP = 48;
-/** 滚动条和圆钮之间留的空隙 */
+/** 滚动球和圆钮之间留的空隙 */
 const STRIP_GAP = 8;
 const DRAG_THRESHOLD_PX = 8;
 const HOLD_MS = 450;
@@ -30,14 +31,6 @@ const menuHeightOf = (rows: number) => rows * 44 + 10;
 const TOAST_BAND_PX = 240;
 /** 通知自带至少 16 的底边距，留一半当间隔 */
 const TOAST_OVERLAP_PX = 8;
-
-/** 收起后滚动条在画面区里的触摸范围；下边留出圆钮默认待的右下角 */
-export const COLLAPSED_SCROLL_STRIP = {
-  top: 64,
-  right: 0,
-  bottom: EDGE_GAP + SIZE + STRIP_GAP,
-  width: 44,
-};
 
 /** 在可放范围里的比例位置：屏幕旋转、键盘弹出后仍落在可见处 */
 interface HandlePosition {
@@ -82,8 +75,8 @@ export interface ScreenToolbarHandleProps {
   insets: ScreenInsets;
   /** 屏幕顶上这么高的一条不能放：Windows 的系统按钮在那里 */
   topClear?: number;
-  /** 用户开着右侧滚动条，圆钮要给它让位 */
-  scrollStrip: boolean;
+  /** 滚动球（展开时是滚动面板）占的地方，圆钮跟它重叠就让开 */
+  scrollBall?: ScrollBallRect | null;
   screen: { width: number; height: number };
   onShow: () => void;
   /** 通知要抬高多少才不盖住圆钮；离底部够远时为 0 */
@@ -96,7 +89,7 @@ export interface ScreenToolbarHandleProps {
 export function ScreenToolbarHandle({
   insets,
   topClear = 0,
-  scrollStrip,
+  scrollBall = null,
   screen,
   onShow,
   onToastClearance,
@@ -125,17 +118,23 @@ export function ScreenToolbarHandle({
   const rangeX = Math.max(0, screen.width - insets.right - EDGE_GAP - SIZE - minLeft);
   const rangeY = Math.max(0, floor - EDGE_GAP - minTop);
   const top = minTop + position.y * rangeY;
-  // 和滚动条同高时让到它左边，否则两个会抢同一根手指
-  const strip = COLLAPSED_SCROLL_STRIP;
-  const besideStrip =
-    scrollStrip &&
-    top + SIZE > insets.top + strip.top &&
-    top < screen.height - insets.bottom - strip.bottom;
-  const maxLeft = besideStrip
-    ? screen.width - insets.right - strip.right - strip.width - STRIP_GAP - SIZE
-    : Number.POSITIVE_INFINITY;
   const shownX = snapped ? Math.round(position.x) : position.x;
-  const left = Math.min(minLeft + shownX * rangeX, maxLeft);
+  const limit = minLeft + rangeX;
+  let left = minLeft + shownX * rangeX;
+  // 和滚动球叠在一起时，让到离球心更远的那一侧，两边才不会抢同一根手指
+  if (
+    scrollBall &&
+    top < scrollBall.top + scrollBall.height + STRIP_GAP &&
+    top + SIZE > scrollBall.top - STRIP_GAP &&
+    left < scrollBall.left + scrollBall.width + STRIP_GAP &&
+    left + SIZE > scrollBall.left - STRIP_GAP
+  ) {
+    const towardLeft = left + SIZE / 2 < scrollBall.left + scrollBall.width / 2;
+    const pushed = towardLeft
+      ? Math.max(minLeft, Math.min(left, scrollBall.left - STRIP_GAP - SIZE))
+      : Math.min(limit, Math.max(left, scrollBall.left + scrollBall.width + STRIP_GAP));
+    left = Math.min(limit, Math.max(minLeft, pushed));
+  }
 
   const fromBottom = screen.height - top;
   const clearance = fromBottom > TOAST_BAND_PX ? 0 : fromBottom - TOAST_OVERLAP_PX;
@@ -168,7 +167,7 @@ export function ScreenToolbarHandle({
       id: ev.pointerId,
       x: ev.clientX,
       y: ev.clientY,
-      // 从看得见的位置算起，被滚动条挤开后往左拖才会立刻跟手
+      // 从看得见的位置算起，被滚动球挤开后往左拖才会立刻跟手
       from: { x: rangeX > 0 ? (left - minLeft) / rangeX : position.x, y: position.y },
       kind: 'tap',
       timer: quickMenu && setTimeout(() => setKind('hold'), HOLD_MS),

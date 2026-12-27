@@ -796,10 +796,14 @@ describe('ScreenLiveView', () => {
     chooseTouchMode('trackpad');
     expect(container.querySelector('[data-enso="screen-virtual-cursor"]')).not.toBeNull();
 
-    // Right-edge scroll strip emits scroll command
+    // Right-edge scroll ball opens into a strip that emits a scroll command
+    const scrollBall = container.querySelector(
+      '[data-enso="screen-scroll-ball"]'
+    ) as HTMLButtonElement;
+    act(() => scrollBall.click());
     const scrollStrip = container.querySelector(
       '[data-enso="screen-scroll-strip"]'
-    ) as HTMLDivElement;
+    ) as HTMLButtonElement;
     act(() => {
       scrollStrip.dispatchEvent(new MouseEvent('pointerdown', { clientY: 200, bubbles: true }));
       scrollStrip.dispatchEvent(new MouseEvent('pointermove', { clientY: 240, bubbles: true }));

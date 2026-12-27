@@ -312,7 +312,7 @@ describe('remote screen on a phone', () => {
       expect(phone.onClose).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['screen-stage', 'screen-scroll-strip'])(
+    it.each(['screen-stage', 'screen-scroll-ball'])(
       'closes the menu on a touch on %s and keeps that touch from the computer',
       async (outside) => {
         await tap(HANDLE, 410, 920);
@@ -408,10 +408,9 @@ describe('remote screen on a phone', () => {
       pointer('down', HANDLE, 410, 920);
       pointer('move', HANDLE, 300, 500);
       pointer('up', HANDLE, 300, 500);
-      const strip = phone.get('screen-scroll-strip').style;
-      const stripLeft = size.width - px(strip.right) - px(strip.width);
-      expect(handleBox().right).toBeLessThanOrEqual(stripLeft);
-      expect(handleBox().right).toBeGreaterThan(stripLeft - 20);
+      const ballLeft = px(phone.get('screen-scroll-ball').style.left);
+      expect(handleBox().right).toBeLessThanOrEqual(ballLeft);
+      expect(handleBox().right).toBeGreaterThan(ballLeft - 20);
     });
 
     it.each([

@@ -300,6 +300,7 @@ describe('collapsible remote screen toolbars', () => {
     }
 
     async function dragStrip() {
+      fire(find('screen-scroll-ball'), 'click', 0, 0);
       const strip = find('screen-scroll-strip');
       fire(strip, 'pointerdown', 420, 400);
       for (let y = 410; y <= 500; y += 10) {
@@ -347,7 +348,7 @@ describe('collapsible remote screen toolbars', () => {
 
     it('takes no room from the picture', async () => {
       await reopen('touch scroll', 'collapsed');
-      expect(find('screen-scroll-strip')).not.toBeNull();
+      expect(find('screen-scroll-ball')).not.toBeNull();
       expect(stageBox()).toEqual([0, 0, 0, 0]);
     });
 
@@ -370,9 +371,9 @@ describe('collapsible remote screen toolbars', () => {
           bottom: height ? y + px(height) : screenHeight - px(bottom),
         };
       };
-      const strip = box(find('screen-scroll-strip'));
-      expect(strip.right - strip.left).toBeGreaterThanOrEqual(44);
-      expect(strip.bottom - strip.top).toBeGreaterThan(200);
+      const ball = box(find('screen-scroll-ball'));
+      expect(ball.right - ball.left).toBe(44);
+      expect(ball.bottom - ball.top).toBe(44);
 
       const show = handle();
       const seen = new Set<number>();
@@ -382,16 +383,22 @@ describe('collapsible remote screen toolbars', () => {
         fire(show, 'pointermove', screenWidth - 34, y);
         const button = box(handle());
         const apart =
-          button.right <= strip.left || button.top >= strip.bottom || button.bottom <= strip.top;
+          button.right <= ball.left || button.top >= ball.bottom || button.bottom <= ball.top;
         expect(apart, `button ${JSON.stringify(button)}`).toBe(true);
         seen.add(button.left);
       }
       fire(show, 'pointerup', screenWidth - 34, 0);
-      // 滚动条下方的角落还能停，贴到滚动条时让到它左边
+      // 贴着右边时只有两个横坐标：空出来的地方，和跟球同一行时让开的地方
       expect(seen.size).toBe(2);
 
-      // 让开后往左拖立刻跟手，不用先走完被挤开的那段
+      // 停在球的同一行。位移从圆钮自己的位置算，不是从手指落在屏幕的哪。
+      const parked = box(handle());
+      const shift = ball.top - parked.top;
+      fire(show, 'pointerdown', parked.left + 22, parked.top + 22);
+      fire(show, 'pointermove', parked.left + 22, parked.top + 22 + shift);
+      fire(show, 'pointerup', parked.left + 22, parked.top + 22 + shift);
       const from = box(handle());
+      expect(from.right).toBeLessThanOrEqual(ball.left);
       fire(show, 'pointerdown', from.left + 22, from.top + 22);
       fire(show, 'pointermove', from.left + 2, from.top + 22);
       expect(box(handle()).left).toBeCloseTo(from.left - 20, 3);
