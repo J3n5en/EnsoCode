@@ -302,4 +302,25 @@ describe('remembered remote screen options', () => {
     await phone.click('screen-quick-key-esc');
     expect(phone.inputs.at(-1)).toEqual({ kind: 'key', key: 'Escape' });
   });
+
+  it('switches live input between bottom and top and remembers the chosen edge', async () => {
+    await phone.enter();
+    await phone.click('screen-keyboard-toggle');
+    expect(phone.get('screen-bottom-bar').contains(phone.get('screen-keyboard-bar'))).toBe(true);
+    expect(phone.get('screen-keyboard-bar').dataset.position).toBe('bottom');
+
+    await phone.click('screen-keyboard-position');
+    expect(phone.get('screen-top-bar').contains(phone.get('screen-keyboard-bar'))).toBe(true);
+    expect(phone.get('screen-top-bar').contains(phone.get('screen-keyboard-tabs'))).toBe(true);
+    expect(phone.get('screen-keyboard-bar').dataset.position).toBe('top');
+
+    // 重新进入控屏并再次打开键盘，仍停靠在顶部
+    await phone.enter();
+    await phone.click('screen-keyboard-toggle');
+    expect(phone.get('screen-top-bar').contains(phone.get('screen-keyboard-bar'))).toBe(true);
+
+    // 切回底部
+    await phone.click('screen-keyboard-position');
+    expect(phone.get('screen-bottom-bar').contains(phone.get('screen-keyboard-bar'))).toBe(true);
+  });
 });

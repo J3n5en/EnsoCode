@@ -10,9 +10,9 @@
 
 ## Non-obvious Trap
 
-两个「edge pill」很容易混淆：PR #1121 改的是主机 Electron overlay 横幅，手机截图里的胶囊是 renderer 的滚动条；改错一端完全修不到截图问题。另外圆球拖动用于挪位置，滚动必须另设「轻点展开 92px 四方滚动面板再拖」入口；收起面板后浏览器补发的 click 会落在新出现的圆球上，需用 `ignoreNextClickRef` 防止立刻又展开。
+两个 edge pill 容易看错。PR #1121 改的是主机 Electron overlay 横幅。手机截图里的胶囊是 renderer 的滚动条。改错一端修不到截图问题。滚动球上同一次触摸只有一个结局。400ms 内位移达到 3px 就滚动，`dx` 和 `dy` 都发，增益是 3，球不动。先满 400ms 且位移不到 3px 才进入移动，松手后 8px 内贴边并记住位置。轻点没有副作用，也没有 92px 面板。连接断开时 `gestureEpoch` 清掉长按计时。移动还没松手就回到起点，不写入位置。
 
 ## Invariant / Fence Test Added
 
-- Invariant: 滚动球默认右边缘垂直居中、8px 拖动/点击阈值与 8px 贴边吸附、位置归一化持久化并按安全区 clamp；展开面板拖动同时发 `dx`/`dy`，轻点收起不改位置；圆钮不与球/面板重叠。
-- Fence: `src/renderer/components/remoteScreen/ScreenScrollBall.test.tsx`（`pnpm vitest run src/renderer/components/remoteScreen/ScreenScrollBall.test.tsx`）、`scripts/verify-remote-screen-zoom.mjs --only=ball`（真触摸竖/横屏各 11 项）。
+- Invariant: 滚动球默认是右边缘垂直居中的 44px 圆球。位置按 0..1 记住，限制在安全区内，松手时 8px 内贴边。拖动即二维滚动，长按 400ms 才移动，同一次触摸不会又滚又移。`onBoundsChange` 始终报告 44px 球。圆钮不与球重叠。
+- Fence: `src/renderer/components/remoteScreen/ScreenScrollBall.test.tsx`（`pnpm vitest run src/renderer/components/remoteScreen/ScreenScrollBall.test.tsx`）、`scripts/verify-remote-screen-zoom.mjs --only=ball`（真触摸竖屏和横屏各 9 项）。

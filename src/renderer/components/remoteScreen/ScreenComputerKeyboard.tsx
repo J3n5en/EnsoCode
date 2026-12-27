@@ -2,10 +2,13 @@ import type { RemoteScreenInputCommand, RemoteScreenModifier } from '@shared/com
 import { type ScreenKeyCap, screenKeyRows } from '@shared/computer/screenKeyLayout';
 import {
   ArrowDown,
+  ArrowDownToLine,
   ArrowLeft,
   ArrowRight,
   ArrowUp,
+  ArrowUpToLine,
   ChevronDown,
+  ChevronUp,
   CornerDownLeft,
   Delete,
   Keyboard,
@@ -223,11 +226,14 @@ export function ScreenKeyboardSwitch({ mode, onModeChange, compact }: ScreenKeyb
 export function ScreenKeyboardClose({
   onClose,
   compact,
+  position = 'bottom',
 }: {
   onClose: () => void;
   compact?: boolean;
+  position?: 'top' | 'bottom';
 }) {
   const { t } = useI18n();
+  const Icon = position === 'top' ? ChevronUp : ChevronDown;
   return (
     <button
       type="button"
@@ -241,7 +247,7 @@ export function ScreenKeyboardClose({
       aria-label={t('Close keyboard')}
       title={t('Close keyboard')}
     >
-      <ChevronDown className="h-4 w-4" />
+      <Icon className="h-4 w-4" />
     </button>
   );
 }
@@ -250,6 +256,8 @@ export interface ScreenKeyboardTabsProps {
   mode: ScreenKeyboardMode;
   onModeChange: (mode: ScreenKeyboardMode) => void;
   onClose: () => void;
+  position?: 'top' | 'bottom';
+  onTogglePosition?: () => void;
   className?: string;
 }
 
@@ -257,18 +265,41 @@ export function ScreenKeyboardTabs({
   mode,
   onModeChange,
   onClose,
+  position = 'bottom',
+  onTogglePosition,
   className,
 }: ScreenKeyboardTabsProps) {
+  const { t } = useI18n();
+  const PositionIcon = position === 'top' ? ArrowDownToLine : ArrowUpToLine;
+  const positionLabel = position === 'top' ? t('Move to bottom') : t('Move to top');
   return (
     <div
       data-enso="screen-keyboard-tabs"
+      data-position={position}
       className={cn(
-        'flex shrink-0 items-center justify-between gap-2 border-t border-white/10 bg-neutral-950/95 px-2 py-1.5',
+        'flex shrink-0 items-center justify-between gap-2 bg-neutral-950/95 px-2 py-1.5',
+        position === 'top' ? 'border-b border-white/10' : 'border-t border-white/10',
         className
       )}
     >
       <ScreenKeyboardSwitch mode={mode} onModeChange={onModeChange} />
-      <ScreenKeyboardClose onClose={onClose} />
+      <div className="flex shrink-0 items-center gap-1.5">
+        {mode === 'ime' && onTogglePosition && (
+          <button
+            type="button"
+            data-enso="screen-keyboard-position"
+            onMouseDown={(ev) => ev.preventDefault()}
+            onClick={onTogglePosition}
+            className="flex h-8 shrink-0 touch-manipulation items-center gap-1 rounded-md bg-white/10 px-2 text-xs text-white/80 transition-colors hover:bg-white/15 hover:text-white"
+            aria-label={positionLabel}
+            title={positionLabel}
+          >
+            <PositionIcon className="h-3.5 w-3.5 shrink-0" />
+            <span>{positionLabel}</span>
+          </button>
+        )}
+        <ScreenKeyboardClose onClose={onClose} position={position} />
+      </div>
     </div>
   );
 }

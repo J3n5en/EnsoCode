@@ -1801,7 +1801,12 @@ export type AgentCommand =
   | { type: 'set-disabled-workflow-presets'; ids: string[] }
   /** 设置变更后 Main 按会话推送当前禁用的内置工具；worker 只增删已注册的可热切工具 */
   | { type: 'set-builtin-tools'; identity: SessionIdentity; disabledTools: string[] }
-  | { type: 'set-web-search-config'; chain: WebSearchChainEntry[]; configured?: boolean }
+  | {
+      type: 'set-web-search-config';
+      chain: WebSearchChainEntry[];
+      configured?: boolean;
+      exaApiKey?: string;
+    }
   /** 专用生图模型；null 显式撤销旧配置。密钥只在 Main → worker 方向传递。 */
   | { type: 'set-image-generation-config'; config: ImageGenerationConfig | null; error?: string }
   /** 隐私脱敏配置：worker 全局生效，不重启会话 */
@@ -5095,8 +5100,9 @@ const agentCommandParsers = {
       : null;
   },
   'set-web-search-config': (value: Record<string, unknown>): AgentCommand | null => {
-    return hasOnlyKeys(value, ['type', 'chain', 'configured']) &&
+    return hasOnlyKeys(value, ['type', 'chain', 'configured', 'exaApiKey']) &&
       (value.configured === undefined || typeof value.configured === 'boolean') &&
+      (value.exaApiKey === undefined || typeof value.exaApiKey === 'string') &&
       Array.isArray(value.chain) &&
       value.chain.length <= WEB_SEARCH_CHAIN_MAX &&
       value.chain.every(isWebSearchChainEntry)

@@ -796,18 +796,14 @@ describe('ScreenLiveView', () => {
     chooseTouchMode('trackpad');
     expect(container.querySelector('[data-enso="screen-virtual-cursor"]')).not.toBeNull();
 
-    // Right-edge scroll ball opens into a strip that emits a scroll command
+    // A short drag on the scroll ball emits a scroll command
     const scrollBall = container.querySelector(
       '[data-enso="screen-scroll-ball"]'
     ) as HTMLButtonElement;
-    act(() => scrollBall.click());
-    const scrollStrip = container.querySelector(
-      '[data-enso="screen-scroll-strip"]'
-    ) as HTMLButtonElement;
     act(() => {
-      scrollStrip.dispatchEvent(new MouseEvent('pointerdown', { clientY: 200, bubbles: true }));
-      scrollStrip.dispatchEvent(new MouseEvent('pointermove', { clientY: 240, bubbles: true }));
-      scrollStrip.dispatchEvent(new MouseEvent('pointerup', { clientY: 240, bubbles: true }));
+      scrollBall.dispatchEvent(new MouseEvent('pointerdown', { clientY: 200, bubbles: true }));
+      scrollBall.dispatchEvent(new MouseEvent('pointermove', { clientY: 240, bubbles: true }));
+      scrollBall.dispatchEvent(new MouseEvent('pointerup', { clientY: 240, bubbles: true }));
     });
     expect(mock.inputs.some((cmd) => cmd.kind === 'scroll' && cmd.dy > 0)).toBe(true);
 

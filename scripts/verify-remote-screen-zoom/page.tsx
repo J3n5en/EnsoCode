@@ -1018,16 +1018,15 @@ async function guide() {
       await sleep(600);
     }
     inputs.length = 0;
-    if (!q('screen-scroll-strip')) await tapOn('screen-scroll-ball');
-    const strip = middle('screen-scroll-strip');
+    const ballPt = middle('screen-scroll-ball');
     await touchSteps([
-      { type: 'touchStart', touchPoints: [strip] },
-      { type: 'touchMove', touchPoints: [{ ...strip, y: strip.y + 20 }], wait: 16 },
-      { type: 'touchMove', touchPoints: [{ ...strip, y: strip.y + 100 }], wait: 16 },
+      { type: 'touchStart', touchPoints: [ballPt] },
+      { type: 'touchMove', touchPoints: [{ ...ballPt, y: ballPt.y + 20 }], wait: 16 },
+      { type: 'touchMove', touchPoints: [{ ...ballPt, y: ballPt.y + 100 }], wait: 16 },
       { type: 'touchEnd', touchPoints: [] },
     ]);
     await sleep(300);
-    check(`工具栏${bars}，滚动条快甩 100px`, total() === 300 && nearSpot(), String(total()));
+    check(`工具栏${bars}，滚动球快甩 100px`, total() === 300 && nearSpot(), String(total()));
   }
   await shot('collapsed');
 }
@@ -1448,7 +1447,7 @@ async function dot() {
   await fetch('/__calm', { method: 'POST', body: 'off' });
 }
 
-/** 收起工具栏后的滚动球：能拖到画面里任意一角，轻点展开才滚动 */
+/** 收起工具栏后的滚动球：拖动滚动，长按才移动 */
 async function ball() {
   const el = (name: string) => q<HTMLElement>(name) as HTMLElement;
   const middle = (name: string) => {
@@ -1483,7 +1482,21 @@ async function ball() {
 
   const from = middle('screen-scroll-ball');
   const mid = { x: s.l + s.w / 2, y: s.t + s.h / 2 };
-  await oneFinger(from, mid.x - from.x, mid.y - from.y);
+  await touch('touchStart', [from]);
+  await sleep(450);
+  await touch('touchMove', [{ ...from, x: mid.x, y: mid.y }]);
+  await sleep(80);
+  const movingEl = el('screen-scroll-ball');
+  check(
+    '长按后进入移动',
+    (movingEl.dataset.phase === 'hold' || movingEl.dataset.phase === 'move') &&
+      movingEl.className.includes('scale-110') &&
+      inputs.length === 0,
+    movingEl.dataset.phase ?? ''
+  );
+  await shot('ball-moving');
+  await touch('touchEnd', []);
+  await sleep(500);
   const moved = at();
   check(
     '拖到画面中间，跟着走且不滚动',
@@ -1499,13 +1512,12 @@ async function ball() {
   await shot('ball-middle');
 
   const toCorner = middle('screen-scroll-ball');
-  await oneFinger(toCorner, s.l - toCorner.x, s.t - toCorner.y);
+  await oneFinger(toCorner, s.l - toCorner.x, s.t - toCorner.y, 450);
   const topLeft = at();
   check('贴住画面左上角', near(topLeft.l, s.l, 2) && near(topLeft.t, s.t, 2), fmt(topLeft));
-  await shot('ball-top-left');
 
   const toEnd = middle('screen-scroll-ball');
-  await oneFinger(toEnd, s.l + s.w - 1 - toEnd.x, s.t + s.h - 1 - toEnd.y);
+  await oneFinger(toEnd, s.l + s.w - 1 - toEnd.x, s.t + s.h - 1 - toEnd.y, 450);
   const bottomRight = at();
   check(
     '贴住画面右下角',
@@ -1518,50 +1530,33 @@ async function ball() {
   check('位置写进本地', !!pref && near(pref.x, 1) && near(pref.y, 1), JSON.stringify(pref));
 
   inputs.length = 0;
-  await oneFinger(middle('screen-scroll-ball'), 0, 0);
-  check('轻点展开滚动面板', !!q('screen-scroll-strip') && !q('screen-scroll-ball'), '');
-  await shot('ball-pad');
-  const pad = box(el('screen-scroll-strip'));
+  const parked = at();
+  await oneFinger(middle('screen-scroll-ball'), 0, 100);
   check(
-    '展开是画面里的 92 面板',
-    near(pad.w, 92) &&
-      near(pad.h, 92) &&
-      pad.l >= s.l - 1 &&
-      pad.t >= s.t - 1 &&
-      pad.l + pad.w <= s.l + s.w + 1 &&
-      pad.t + pad.h <= s.t + s.h + 1,
-    `${fmt(pad)} 画面 ${fmt(s)}`
+    '上下拖只上下滚，球不动',
+    sent() === 'scroll' && total() === 300 && totalX() === 0 && same(parked, at()),
+    `${sent()} dy ${total()} dx ${totalX()} ${fmt(at())}`
   );
-  const strip = middle('screen-scroll-strip');
-  await oneFinger(strip, 0, 100);
+  await shot('ball-scrolled');
+  inputs.length = 0;
+  await oneFinger(middle('screen-scroll-ball'), 100, 0);
   check(
-    '上下拖只上下滚',
-    sent() === 'scroll' && total() === 300 && totalX() === 0,
-    `${sent()} dy ${total()} dx ${totalX()}`
+    '左右拖只左右滚，球不动',
+    sent() === 'scroll' && totalX() === 300 && total() === 0 && same(parked, at()),
+    `${sent()} dx ${totalX()} dy ${total()} ${fmt(at())}`
   );
   inputs.length = 0;
-  await oneFinger(middle('screen-scroll-strip'), 100, 0);
+  const beforeTap = at();
+  const tapAt = middle('screen-scroll-ball');
+  await touchSteps([
+    { type: 'touchStart', touchPoints: [tapAt] },
+    { type: 'touchEnd', touchPoints: [], wait: 40 },
+  ]);
+  await sleep(500);
   check(
-    '左右拖只左右滚',
-    sent() === 'scroll' && totalX() === 300 && total() === 0,
-    `${sent()} dx ${totalX()} dy ${total()}`
-  );
-  const parked = saved();
-  await oneFinger(middle('screen-scroll-strip'), 0, 0);
-  const back = at();
-  check(
-    '轻点收成圆球，仍贴右下角',
-    !!q('screen-scroll-ball') &&
-      !q('screen-scroll-strip') &&
-      near(back.l + back.w, s.l + s.w, 2) &&
-      near(back.t + back.h, s.t + s.h, 2),
-    fmt(back)
-  );
-  const still = saved();
-  check(
-    '收起不改已记住的位置',
-    !!still && near(still.x, parked?.x ?? -1) && near(still.y, parked?.y ?? -1),
-    JSON.stringify(still)
+    '轻点没有操作也不移动',
+    inputs.length === 0 && same(beforeTap, at()) && !q('screen-scroll-strip'),
+    `${sent()} ${fmt(at())}`
   );
 }
 

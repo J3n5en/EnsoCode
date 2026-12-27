@@ -13,6 +13,7 @@ export const SCREEN_PREFS = [
   'toolbar-handle',
   'pip-position',
   'keyboard',
+  'live-input-position',
   'pinned-apps',
   'modifier-map',
   'capture-system-keys',

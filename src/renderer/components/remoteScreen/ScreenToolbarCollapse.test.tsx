@@ -300,15 +300,14 @@ describe('collapsible remote screen toolbars', () => {
     }
 
     async function dragStrip() {
-      fire(find('screen-scroll-ball'), 'click', 0, 0);
-      const strip = find('screen-scroll-strip');
-      fire(strip, 'pointerdown', 420, 400);
+      const ball = find('screen-scroll-ball');
+      fire(ball, 'pointerdown', 420, 400);
       for (let y = 410; y <= 500; y += 10) {
         await settle(50);
-        fire(strip, 'pointermove', 420, y);
+        fire(ball, 'pointermove', 420, y);
       }
-      fire(strip, 'pointerup', 420, 500);
-      // 长按和双击的计时都走完，确认没有别的操作漏出去
+      fire(ball, 'pointerup', 420, 500);
+      // 长按计时走完，确认松手后不会改去移动
       await settle(1000);
     }
 

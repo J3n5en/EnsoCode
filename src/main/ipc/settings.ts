@@ -217,6 +217,7 @@ export const SETTINGS_STATE_FIELDS = [
   'disabledBuiltinAgentTypes',
   'disabledBuiltinTools',
   'webSearchChain',
+  'exaApiKey',
   'disabledWorkflowPresets',
   'subagentAllowedModes',
   'memoryEmbeddingModel',

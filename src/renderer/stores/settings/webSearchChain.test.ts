@@ -44,3 +44,13 @@ describe('webSearchChain settings', () => {
     expect(settings.useSettingsStore.getState().webSearchChain).toEqual([]);
   });
 });
+
+describe('exaApiKey settings', () => {
+  it('缺省为空；写入时 trim，空串清空', () => {
+    expect(settings.useSettingsStore.getState().exaApiKey).toBe('');
+    settings.useSettingsStore.getState().setExaApiKey('  exa_abc  ');
+    expect(settings.useSettingsStore.getState().exaApiKey).toBe('exa_abc');
+    settings.useSettingsStore.getState().setExaApiKey('');
+    expect(settings.useSettingsStore.getState().exaApiKey).toBe('');
+  });
+});

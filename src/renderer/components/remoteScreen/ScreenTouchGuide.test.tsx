@@ -254,18 +254,16 @@ describe('holding a finger in touch scroll mode', () => {
   });
 });
 
-describe('scroll strip', () => {
-  const STRIP = 'screen-scroll-strip';
-  const expand = () => tap([0, 0], 'screen-scroll-ball');
+describe('scroll ball', () => {
+  const BALL = 'screen-scroll-ball';
   const flick = async (dy = 100, dx = 0) => {
     phone.inputs.length = 0;
-    if (!phone.find(STRIP)) await expand();
-    finger('down', [390, 300], STRIP);
+    finger('down', [390, 300], BALL);
     await wait(16);
-    finger('move', [390 + dx * 0.2, 300 + dy * 0.2], STRIP);
+    finger('move', [390 + dx * 0.2, 300 + dy * 0.2], BALL);
     await wait(16);
-    finger('move', [390 + dx, 300 + dy], STRIP);
-    finger('up', [390 + dx, 300 + dy], STRIP);
+    finger('move', [390 + dx, 300 + dy], BALL);
+    finger('up', [390 + dx, 300 + dy], BALL);
     await wait(500);
   };
 
@@ -292,12 +290,11 @@ describe('scroll strip', () => {
     await enter('touch');
     await flick(2);
     expect(phone.inputs).toEqual([]);
-    await expand();
-    finger('down', [390, 300], STRIP);
-    finger('move', [390, 320], STRIP);
+    finger('down', [390, 300], BALL);
+    finger('move', [390, 320], BALL);
     phone.inputs.length = 0;
-    finger('move', [390, 420], STRIP);
-    finger('cancel', [390, 420], STRIP);
+    finger('move', [390, 420], BALL);
+    finger('cancel', [390, 420], BALL);
     await wait(500);
     expect(phone.inputs).toEqual([]);
   });
@@ -436,7 +433,7 @@ describe('gestures cut off half way', () => {
     expect(phone.inputs).toEqual([]);
   });
 
-  it('forgets a held finger and an unfinished strip drag when the connection drops', async () => {
+  it('forgets a held finger and an unfinished ball drag when the connection drops', async () => {
     await enter('touch');
     finger('down', MIDDLE);
     await wait(500);
@@ -444,14 +441,13 @@ describe('gestures cut off half way', () => {
     expect(phone.find('screen-longpress-drag-badge')).toBeNull();
     phone.link({ state: 'online' });
     finger('up', MIDDLE);
-    await tap([0, 0], 'screen-scroll-ball');
-    finger('down', [390, 300], 'screen-scroll-strip');
-    finger('move', [390, 330], 'screen-scroll-strip');
+    finger('down', [390, 300], 'screen-scroll-ball');
+    finger('move', [390, 330], 'screen-scroll-ball');
     phone.inputs.length = 0;
     phone.link({ state: 'connecting' });
     phone.link({ state: 'online' });
-    finger('move', [390, 400], 'screen-scroll-strip');
-    finger('up', [390, 400], 'screen-scroll-strip');
+    finger('move', [390, 400], 'screen-scroll-ball');
+    finger('up', [390, 400], 'screen-scroll-ball');
     await wait(500);
     expect(phone.inputs).toEqual([]);
   });

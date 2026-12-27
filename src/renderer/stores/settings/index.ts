@@ -89,7 +89,11 @@ import {
   type VirtualClassifierConfig,
   type VirtualModelEntry,
 } from '@shared/virtualModels';
-import { parseWebSearchChain, type WebSearchChainEntry } from '@shared/webSearchChain';
+import {
+  normalizeExaApiKey,
+  parseWebSearchChain,
+  type WebSearchChainEntry,
+} from '@shared/webSearchChain';
 import { parseWindowsLocalShell } from '@shared/windowsLocalShell';
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
@@ -369,6 +373,7 @@ const initialState = {
   disabledBuiltinAgentTypes: [] as string[],
   disabledBuiltinTools: [...DEFAULT_DISABLED_BUILTIN_TOOLS] as string[],
   webSearchChain: [] as WebSearchChainEntry[],
+  exaApiKey: '',
   disabledWorkflowPresets: [] as string[],
   subagentAllowedModes: ['task', 'coworker'] as import('@shared/types/agent').AgentMode[],
   onboarded: false,
@@ -1079,6 +1084,8 @@ export const useSettingsStore = create<SettingsState>()(
         })),
 
       setWebSearchChain: (entries) => set({ webSearchChain: parseWebSearchChain(entries) }),
+
+      setExaApiKey: (key) => set({ exaApiKey: normalizeExaApiKey(key) }),
 
       toggleWorkflowPreset: (id, enabled) =>
         set((state) => ({

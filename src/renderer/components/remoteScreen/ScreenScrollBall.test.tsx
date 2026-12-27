@@ -15,6 +15,7 @@ vi.mock('@/i18n', () => ({
 const SCREEN = { width: 400, height: 800 };
 const INSETS: ScreenInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 const PREF = 'enso-remote-screen-scroll-ball';
+const HOLD_MS = 400;
 
 let container: HTMLDivElement;
 let root: Root;
@@ -55,6 +56,17 @@ const px = (el: HTMLElement) => ({
   width: Number.parseFloat(el.style.width),
   height: Number.parseFloat(el.style.height),
 });
+const scrolled = () =>
+  onScrollDelta.mock.calls.reduce((acc, [dx, dy]) => ({ dx: acc.dx + dx, dy: acc.dy + dy }), {
+    dx: 0,
+    dy: 0,
+  });
+
+function advance(ms: number) {
+  act(() => {
+    vi.advanceTimersByTime(ms);
+  });
+}
 
 function point(el: Element, type: string, x: number, y: number) {
   act(() => {
@@ -73,23 +85,31 @@ function point(el: Element, type: string, x: number, y: number) {
   });
 }
 
-function click(el: Element, detail = 1) {
+function click(el: Element) {
   act(() => {
-    el.dispatchEvent(new MouseEvent('click', { detail, bubbles: true, cancelable: true }));
+    el.dispatchEvent(new MouseEvent('click', { detail: 1, bubbles: true, cancelable: true }));
   });
 }
 
-/** 从当前像素位置拖一段。按下点任意，位移才算数。 */
-function drag(el: Element, dx: number, dy: number, up = true) {
+/** 按下后立刻拖。位移从按下点算，用来走滚动。 */
+function flick(el: Element, dx: number, dy: number, up = true) {
   point(el, 'pointerdown', 0, 0);
   point(el, 'pointermove', dx, dy);
-  if (up) {
-    point(el, 'pointerup', dx, dy);
-    click(el);
-  }
+  if (up) point(el, 'pointerup', dx, dy);
+}
+
+/** 按住超过长按时间再拖。用来挪球。 */
+function holdDrag(dx: number, dy: number, up = true) {
+  const el = ball() as HTMLElement;
+  point(el, 'pointerdown', 0, 0);
+  advance(HOLD_MS);
+  point(el, 'pointermove', dx, dy);
+  if (up) point(el, 'pointerup', dx, dy);
+  return el;
 }
 
 beforeEach(() => {
+  vi.useFakeTimers();
   localStorage.clear();
   bounds = null;
   onScrollDelta.mockClear();
@@ -104,30 +124,78 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   container.remove();
+  vi.useRealTimers();
 });
 
 describe('scroll ball', () => {
-  it('starts as a 44px circle on the right, centered, and remembers a free drag', () => {
+  it('starts as a 44px circle on the right, centered', () => {
     const el = ball() as HTMLElement;
     expect(el).not.toBeNull();
     expect(strip()).toBeNull();
+    expect(el.dataset.phase).toBe('idle');
+    expect(el.getAttribute('aria-label')).toBe('Scroll the remote screen');
+    expect(el.getAttribute('title')).toBe('Drag to scroll, hold to move');
     expect(el.className).toContain('rounded-full');
     expect(px(el)).toEqual({ left: 356, top: 378, width: 44, height: 44 });
     expect(bounds).toEqual({ left: 356, top: 378, width: 44, height: 44 });
+  });
 
-    point(el, 'pointerdown', 10, 20);
-    point(el, 'pointermove', 10 - 80, 20 + 40);
-    expect(el.className).toContain('border-sky-300');
-    expect(px(el)).toEqual({ left: 276, top: 418, width: 44, height: 44 });
-    expect(onScrollDelta).not.toHaveBeenCalled();
-    point(el, 'pointerup', 10 - 80, 20 + 40);
-    click(el);
+  it('scrolls a short drag in any direction and leaves the ball put', () => {
+    const el = ball() as HTMLElement;
+    const home = px(el);
+
+    flick(el, 100, 0);
+    expect(scrolled()).toEqual({ dx: 300, dy: 0 });
+    expect(onScrollEnd).toHaveBeenCalledTimes(1);
+    expect(px(el)).toEqual(home);
+    expect(el.dataset.phase).toBe('idle');
+    expect(el.className).not.toContain('scale-110');
+    advance(HOLD_MS);
+    expect(el.dataset.phase).toBe('idle');
+    expect(px(el)).toEqual(home);
+    expect(onScrollDelta).toHaveBeenCalledTimes(1);
+
+    onScrollDelta.mockClear();
+    onScrollEnd.mockClear();
+    flick(el, 0, 100);
+    expect(scrolled()).toEqual({ dx: 0, dy: 300 });
+    expect(onScrollEnd).toHaveBeenCalledTimes(1);
+    expect(px(el)).toEqual(home);
+
+    onScrollDelta.mockClear();
+    onScrollEnd.mockClear();
+    flick(el, 40, 20);
+    expect(onScrollDelta.mock.calls).toEqual([[120, 60]]);
+    expect(onScrollEnd).toHaveBeenCalledTimes(1);
+    expect(px(el)).toEqual(home);
     expect(strip()).toBeNull();
-    expect(px(ball() as HTMLElement)).toMatchObject({ left: 276, top: 418 });
+  });
+
+  it('moves only after a 400ms hold, then snaps and remembers the place', () => {
+    const el = ball() as HTMLElement;
+    point(el, 'pointerdown', 10, 20);
+    advance(HOLD_MS);
+    expect(el.dataset.phase).toBe('hold');
+    expect(el.className).toContain('scale-110');
+    expect(el.className).toContain('border-sky-300');
+    expect(onScrollDelta).not.toHaveBeenCalled();
+
+    point(el, 'pointermove', 10 - 80, 20 + 40);
+    expect(el.dataset.phase).toBe('move');
+    expect(el.className).toContain('scale-110');
+    expect(px(el)).toEqual({ left: 276, top: 418, width: 44, height: 44 });
+    expect(bounds).toEqual({ left: 276, top: 418, width: 44, height: 44 });
+    expect(onScrollDelta).not.toHaveBeenCalled();
+    expect(localStorage.getItem(PREF)).toBeNull();
+
+    point(el, 'pointerup', 10 - 80, 20 + 40);
+    expect(el.dataset.phase).toBe('idle');
+    expect(px(el)).toMatchObject({ left: 276, top: 418 });
     expect(JSON.parse(localStorage.getItem(PREF) ?? 'null')).toEqual({
       x: 276 / 356,
       y: 418 / 756,
     });
+    expect(strip()).toBeNull();
 
     act(() => root.unmount());
     root = createRoot(container);
@@ -153,118 +221,167 @@ describe('scroll ball', () => {
     expect(px(ball() as HTMLElement)).toMatchObject({ left: 356, top: 0 });
   });
 
-  it('clamps an overshoot and snaps only when an edge is within 8px', () => {
+  it('keeps the place when a long press lifts without moving', () => {
     const el = ball() as HTMLElement;
-    point(el, 'pointerdown', 0, 0);
-    point(el, 'pointermove', -5000, -5000);
-    expect(px(el)).toMatchObject({ left: 0, top: 0 });
-    point(el, 'pointerup', -5000, -5000);
+    const home = px(el);
+    point(el, 'pointerdown', 4, 8);
+    advance(HOLD_MS);
+    expect(el.dataset.phase).toBe('hold');
+    point(el, 'pointerup', 4, 8);
+    expect(el.dataset.phase).toBe('idle');
+    expect(px(el)).toEqual(home);
+    expect(localStorage.getItem(PREF)).toBeNull();
+    expect(onScrollDelta).not.toHaveBeenCalled();
+    expect(onScrollEnd).not.toHaveBeenCalled();
+  });
 
-    // 落在距边 8px 内就贴上；9px 留在原地。右边下边同一条规则。
-    drag(ball() as HTMLElement, 8, 8);
-    expect(px(ball() as HTMLElement)).toMatchObject({ left: 0, top: 0 });
-    drag(ball() as HTMLElement, 9, 9);
-    expect(px(ball() as HTMLElement)).toMatchObject({ left: 9, top: 9 });
-    drag(ball() as HTMLElement, 348 - 9, 748 - 9);
-    expect(px(ball() as HTMLElement)).toMatchObject({ left: 356, top: 756 });
-    drag(ball() as HTMLElement, -9, -9);
-    expect(px(ball() as HTMLElement)).toMatchObject({ left: 347, top: 747 });
+  it('brings the ball back when a held drag returns to the start', () => {
+    const el = ball() as HTMLElement;
+    const home = px(el);
+    point(el, 'pointerdown', 0, 0);
+    advance(HOLD_MS);
+    point(el, 'pointermove', -80, 40);
+    expect(px(el)).toMatchObject({ left: 276, top: 418 });
+    point(el, 'pointermove', 0, 0);
+    expect(px(el)).toMatchObject(home);
+    point(el, 'pointerup', 0, 0);
+    expect(px(el)).toMatchObject(home);
+    expect(JSON.parse(localStorage.getItem(PREF) ?? 'null')).toEqual({ x: 1, y: 0.5 });
     expect(onScrollDelta).not.toHaveBeenCalled();
   });
 
-  it('treats a move under 8px as a tap and 8px as a drag', () => {
-    // 先离开右缘，后面的 8px 才不会被贴边吸回去
-    drag(ball() as HTMLElement, -100, 0);
-    expect(px(ball() as HTMLElement)).toMatchObject({ left: 256, top: 378 });
-
-    drag(ball() as HTMLElement, 7, 0);
-    expect(strip()).not.toBeNull();
-    expect(ball()).toBeNull();
-    // 球心在 (278, 400)，92 的面板以它为中心
-    expect(px(strip() as HTMLElement)).toEqual({ left: 232, top: 354, width: 92, height: 92 });
-
-    point(strip() as HTMLElement, 'pointerdown', 0, 0);
-    point(strip() as HTMLElement, 'pointerup', 0, 0);
-    // 抬手后浏览器把 click 补在刚冒出来的圆球上，不能马上又展开
-    click(ball() as HTMLElement);
-    expect(ball()).not.toBeNull();
-    expect(px(ball() as HTMLElement)).toMatchObject({ left: 256, top: 378 });
-
-    drag(ball() as HTMLElement, 8, 0);
+  it('ignores a tap', () => {
+    const el = ball() as HTMLElement;
+    const home = px(el);
+    point(el, 'pointerdown', 12, 12);
+    advance(HOLD_MS - 1);
+    point(el, 'pointerup', 14, 13);
+    click(el);
+    advance(HOLD_MS);
+    expect(el.dataset.phase).toBe('idle');
+    expect(px(el)).toEqual(home);
     expect(strip()).toBeNull();
-    expect(px(ball() as HTMLElement)).toMatchObject({ left: 264, top: 378 });
-
-    click(ball() as HTMLElement, 0);
-    expect(strip()).not.toBeNull();
+    expect(onScrollDelta).not.toHaveBeenCalled();
+    expect(onScrollEnd).not.toHaveBeenCalled();
+    expect(onScrollCancel).not.toHaveBeenCalled();
+    expect(localStorage.getItem(PREF)).toBeNull();
   });
 
-  it('scrolls from the strip without moving the ball, and stays inside the insets', () => {
-    click(ball() as HTMLElement, 0);
-    const el = strip() as HTMLElement;
-    expect(el.getAttribute('aria-label')).toBe('Scroll the remote screen');
-    expect(px(el)).toMatchObject({ width: 92, height: 92 });
-    const before = px(el);
-    point(el, 'pointerdown', 20, 100);
-    point(el, 'pointermove', 20, 200);
-    expect(el.className).toContain('border-sky-300');
-    expect(onScrollDelta.mock.calls.reduce((sum, [dx]) => sum + dx, 0)).toBe(0);
-    expect(onScrollDelta.mock.calls.reduce((sum, [, dy]) => sum + dy, 0)).toBe(300);
-    point(el, 'pointerup', 20, 200);
-    expect(onScrollEnd).toHaveBeenCalledTimes(1);
-    expect(px(strip() as HTMLElement)).toMatchObject({ left: before.left, top: before.top });
-
-    onScrollDelta.mockClear();
-    onScrollEnd.mockClear();
+  it('enters move at 2px held for 400ms, and scroll at 4px before that', () => {
+    const el = ball() as HTMLElement;
+    const home = px(el);
     point(el, 'pointerdown', 0, 0);
-    point(el, 'pointermove', 100, 0);
-    expect(onScrollDelta.mock.calls.reduce((sum, [dx]) => sum + dx, 0)).toBe(300);
-    expect(onScrollDelta.mock.calls.reduce((sum, [, dy]) => sum + dy, 0)).toBe(0);
-    point(el, 'pointerup', 100, 0);
-    expect(onScrollEnd).toHaveBeenCalledTimes(1);
+    point(el, 'pointermove', 2, 0);
+    expect(onScrollDelta).not.toHaveBeenCalled();
+    expect(el.dataset.phase).toBe('idle');
+    advance(HOLD_MS);
+    expect(el.dataset.phase).toBe('hold');
+    expect(el.className).toContain('scale-110');
+    expect(px(el)).toEqual(home);
+    point(el, 'pointerup', 2, 0);
+    expect(px(el)).toEqual(home);
+    expect(onScrollDelta).not.toHaveBeenCalled();
 
-    onScrollDelta.mockClear();
     point(el, 'pointerdown', 0, 0);
-    point(el, 'pointermove', 40, 20);
-    expect(onScrollDelta.mock.calls).toEqual([[120, 60]]);
-    point(el, 'pointerup', 40, 20);
+    point(el, 'pointermove', 4, 0);
+    expect(el.dataset.phase).toBe('scroll');
+    expect(el.className).not.toContain('scale-110');
+    expect(scrolled()).toEqual({ dx: 12, dy: 0 });
+    advance(HOLD_MS);
+    expect(el.dataset.phase).toBe('scroll');
+    expect(el.className).not.toContain('scale-110');
+    point(el, 'pointerup', 4, 0);
+    expect(onScrollEnd).toHaveBeenCalledTimes(1);
+    expect(el.dataset.phase).toBe('idle');
+    expect(px(el)).toEqual(home);
+  });
 
-    point(strip() as HTMLElement, 'pointerdown', 0, 0);
-    point(strip() as HTMLElement, 'pointermove', 0, 40);
-    onScrollCancel.mockClear();
-    point(strip() as HTMLElement, 'pointercancel', 0, 80);
-    expect(onScrollCancel).toHaveBeenCalledTimes(1);
-    expect(strip()).not.toBeNull();
+  it('clamps an overshoot and snaps only when an edge is within 8px', () => {
+    point(ball() as HTMLElement, 'pointerdown', 0, 0);
+    advance(HOLD_MS);
+    point(ball() as HTMLElement, 'pointermove', -5000, -5000);
+    expect(px(ball() as HTMLElement)).toMatchObject({ left: 0, top: 0 });
+    point(ball() as HTMLElement, 'pointerup', -5000, -5000);
 
-    point(strip() as HTMLElement, 'pointerdown', 0, 0);
-    point(strip() as HTMLElement, 'pointerup', 2, 0);
-    expect(ball()).not.toBeNull();
-    expect(px(ball() as HTMLElement)).toMatchObject({ left: 356, top: 378 });
+    holdDrag(8, 8);
+    expect(px(ball() as HTMLElement)).toMatchObject({ left: 0, top: 0 });
+    holdDrag(9, 9);
+    expect(px(ball() as HTMLElement)).toMatchObject({ left: 9, top: 9 });
+    holdDrag(348 - 9, 748 - 9);
+    expect(px(ball() as HTMLElement)).toMatchObject({ left: 356, top: 756 });
+    holdDrag(-9, -9);
+    expect(px(ball() as HTMLElement)).toMatchObject({ left: 347, top: 747 });
+    expect(onScrollDelta).not.toHaveBeenCalled();
 
-    act(() => root.unmount());
-    root = createRoot(container);
     render({ insets: { top: 20, right: 10, bottom: 30, left: 15 } });
-    click(ball() as HTMLElement, 0);
-    const placed = px(strip() as HTMLElement);
-    // 球在右缘 left 346、中心 (368, 395)。92 的面板居中后被右内边距夹住，右缘仍贴 390
-    expect(placed).toEqual({ left: 298, top: 349, width: 92, height: 92 });
+    const placed = px(ball() as HTMLElement);
     expect(placed.left).toBeGreaterThanOrEqual(15);
     expect(placed.top).toBeGreaterThanOrEqual(20);
     expect(placed.left + placed.width).toBeLessThanOrEqual(400 - 10);
     expect(placed.top + placed.height).toBeLessThanOrEqual(800 - 30);
-    expect(bounds).toEqual({ left: 298, top: 349, width: 92, height: 92 });
+    expect(bounds?.width).toBe(44);
+    expect(bounds?.height).toBe(44);
+    expect(bounds?.left).toBeCloseTo(placed.left, 3);
+    expect(bounds?.top).toBeCloseTo(placed.top, 3);
+    holdDrag(5000, 5000);
+    const pinned = px(ball() as HTMLElement);
+    expect(pinned.left + pinned.width).toBe(400 - 10);
+    expect(pinned.top + pinned.height).toBe(800 - 30);
   });
 
   it('keeps the same normalized place when the screen and insets change', () => {
-    drag(ball() as HTMLElement, -356, 756 - 378);
+    holdDrag(-356, 756 - 378);
     expect(px(ball() as HTMLElement)).toMatchObject({ left: 0, top: 756 });
     render({
       screen: { width: 220, height: 300 },
       insets: { top: 40, right: 16, bottom: 80, left: 12 },
     });
-    // 新可用区：left 12..160，top 40..176。贴左下角仍落在里面。
     const el = px(ball() as HTMLElement);
     expect(el).toEqual({ left: 12, top: 176, width: 44, height: 44 });
     expect(el.left).toBeGreaterThanOrEqual(12);
     expect(el.top + el.height).toBeLessThanOrEqual(300 - 80);
+  });
+
+  it('cancels a pending hold and reverts an unsaved move when the gesture epoch changes', () => {
+    const el = ball() as HTMLElement;
+    point(el, 'pointerdown', 0, 0);
+    advance(200);
+    render({ gestureEpoch: 1 });
+    advance(HOLD_MS);
+    expect(el.dataset.phase).toBe('idle');
+    expect(el.className).not.toContain('scale-110');
+    expect(px(el)).toMatchObject({ left: 356, top: 378 });
+    point(el, 'pointerup', 30, 0);
+    expect(onScrollDelta).not.toHaveBeenCalled();
+    expect(px(el)).toMatchObject({ left: 356, top: 378 });
+
+    point(el, 'pointerdown', 0, 0);
+    advance(HOLD_MS);
+    point(el, 'pointermove', -80, 40);
+    expect(px(el)).toMatchObject({ left: 276, top: 418 });
+    expect(localStorage.getItem(PREF)).toBeNull();
+    render({ gestureEpoch: 2 });
+    expect(el.dataset.phase).toBe('idle');
+    expect(px(el)).toMatchObject({ left: 356, top: 378 });
+    expect(localStorage.getItem(PREF)).toBeNull();
+    point(el, 'pointerup', -80, 40);
+    expect(px(el)).toMatchObject({ left: 356, top: 378 });
+    expect(localStorage.getItem(PREF)).toBeNull();
+    expect(onScrollDelta).not.toHaveBeenCalled();
+  });
+
+  it('cancels a scroll when the pointer is taken away', () => {
+    const el = ball() as HTMLElement;
+    const home = px(el);
+    point(el, 'pointerdown', 0, 0);
+    point(el, 'pointermove', 0, 40);
+    expect(scrolled()).toEqual({ dx: 0, dy: 120 });
+    point(el, 'pointercancel', 0, 80);
+    expect(onScrollCancel).toHaveBeenCalledTimes(1);
+    expect(onScrollEnd).not.toHaveBeenCalled();
+    expect(el.dataset.phase).toBe('idle');
+    expect(px(el)).toEqual(home);
+    point(el, 'pointermove', 0, 120);
+    expect(onScrollDelta).toHaveBeenCalledTimes(1);
   });
 });

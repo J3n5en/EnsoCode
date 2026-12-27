@@ -2153,6 +2153,13 @@ export const zhTranslations: Record<string, string> = {
   'Add candidate': '添加候选',
   'Final fallback: Exa (keyless hosted search). Not a chain entry; always last.':
     '最终兜底：Exa（免 key 托管搜索）。不是链条目，永远在最后。',
+  'Exa API Key': 'Exa API Key',
+  'Paste your exa.ai API key (leave empty to use keyless hosted search)':
+    '粘贴 exa.ai 的 API key（留空则用免 key 托管搜索）',
+  'Using your key': '正在使用你的 key',
+  'Keyless hosted search in use': '正在使用免 key 托管搜索',
+  'With a key, requests use it (quota and rate limits are yours); when empty or a call fails, it still falls back to keyless hosted search. The key is stored with your settings like provider keys and is never written to logs.':
+    '填了就用你的 key（额度与限速算你的）；留空或调用失败时仍回落免 key 托管。key 与其他服务商 key 同样保存在本机设置里，绝不写入日志。',
   'Isolated sandbox': '隔离沙箱',
   Memory: '记忆',
   'Durable knowledge the agent can search and write across sessions. Stored locally in a SQLite database.':
@@ -5619,8 +5626,7 @@ export const zhTranslations: Record<string, string> = {
   'Restore window': '还原窗口',
   'Show remote desktop window': '切到远程桌面窗口',
   'Scroll the remote screen': '滚动远程屏幕',
-  'Tap to open the scroll pad, drag to move': '轻点展开滚动面板，拖动可移动',
-  'Drag to scroll in any direction, tap to collapse': '拖动向任意方向滚动，轻点收起',
+  'Drag to scroll, hold to move': '拖动滚动，长按移动',
   'Hide toolbars': '收起工具栏',
   'Show toolbars': '展开工具栏',
   'Show toolbars (drag to move)': '展开工具栏（可拖动）',
@@ -5704,6 +5710,8 @@ export const zhTranslations: Record<string, string> = {
   'Input method': '输入法',
   'Computer keyboard': '电脑键盘',
   'Close keyboard': '收起键盘',
+  'Move to top': '移到顶部',
+  'Move to bottom': '移到底部',
   'Picture goes straight from the remote computer to this device': '画面由远程电脑直接传到这台设备',
   'Network details': '网络详情',
   'Network latency (round trip)': '网络延迟（往返）',
@@ -5780,8 +5788,7 @@ export const zhTranslations: Record<string, string> = {
   'Tap with two fingers, or hold until the menu opens': '双指轻点，或按住约半秒，不用松手就会弹出',
   'Slide one finger, black border included, or two before enlarging':
     '单指滑动，黑边上也行；没放大时双指滑也行',
-  'Slide two fingers before enlarging, or open the scroll ball and drag to scroll':
-    '没放大时双指一起滑动，或点开滚动球拖动滚动',
+  'Slide two fingers before enlarging, or drag the scroll ball': '没放大时双指一起滑动，或拖滚动球',
   'Slide two fingers before enlarging': '没放大时双指一起滑动',
   'Scroll ball': '滚动球',
   'When off, one finger still scrolls': '关掉后仍可单指滑动滚动',
