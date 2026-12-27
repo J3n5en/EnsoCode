@@ -39,7 +39,7 @@ import {
   type UpdateRetryRecord,
   writeUpdateRetry,
 } from './retryBackoff';
-import { ensureFallbackUpdateConfig } from './updateFeed';
+import { ensureFallbackUpdateConfig, releasesBaseUrl } from './updateFeed';
 import { updatePreextract } from './updatePreextract';
 
 const { autoUpdater, CancellationToken } = electronUpdater;
@@ -987,6 +987,7 @@ function projectInfo(info: electronUpdater.UpdateInfo): UpdateStatus['info'] {
     version: info.version,
     ...(notes ? { releaseNotes: notes } : {}),
     ...(info.releaseName ? { releaseName: info.releaseName } : {}),
+    releaseUrl: `${releasesBaseUrl}/tag/v${info.version}`,
   };
 }
 

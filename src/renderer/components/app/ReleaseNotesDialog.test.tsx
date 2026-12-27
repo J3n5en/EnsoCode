@@ -200,6 +200,71 @@ describe('ReleaseNotesDialog', () => {
       })
     );
   });
+
+  const groupedBody = `内测版本（预发布）0.3.16-beta.12，由 main 上的 55e619c 自动构建，只推送给内测渠道用户。
+
+## 新功能 (2)
+
+- 条目（#1115）
+- 条目（#1116）
+
+## 修复 (1)
+
+- 条目（#1117）
+
+iOS：\`xxx.ipa\` 是**未签名**的 ipa（文件名里 ios- 之后是 iOS 版本号与构建号），不能直接安装，需自行重签（AltStore、Sideloadly 或自有证书）。`;
+  const releaseUrl = 'https://github.com/J3n5en/EnsoCode/releases/tag/v0.3.16-beta.12';
+
+  it('分组正文渲染组名、条目和数量，并给出 GitHub 说明链接', async () => {
+    await mount({
+      status: 'available',
+      info: { version: '0.3.16-beta.12', releaseNotes: groupedBody, releaseUrl },
+    });
+    const text = dialog()?.textContent ?? '';
+    expect(text).toContain('内测版本（预发布）');
+    expect(text).toMatch(/新功能\s*2/);
+    expect(text).toMatch(/修复\s*1/);
+    expect(text).toContain('条目（#1115）');
+    expect(text).toContain('条目（#1116）');
+    expect(text).toContain('条目（#1117）');
+    expect(text).toContain('未签名');
+    const link = dialog()?.querySelector('a');
+    expect(link?.textContent).toBe('View full release notes on GitHub');
+    expect(link?.getAttribute('href')).toBe(releaseUrl);
+    expect(link?.getAttribute('target')).toBe('_blank');
+    expect(link?.getAttribute('rel')).toBe('noreferrer');
+  });
+
+  it('旧格式正文仍整段渲染，没有 GitHub 说明链接', async () => {
+    await mount({
+      status: 'available',
+      info: {
+        version: '0.3.15',
+        releaseNotes: '## 自 v0.3.15 以来的提交\n\n- fix: keep the header draggable\n',
+      },
+    });
+    const text = dialog()?.textContent ?? '';
+    expect(text).toContain('fix: keep the header draggable');
+    expect(text).toContain('自 v0.3.15 以来的提交');
+    expect(text).not.toContain('View full release notes on GitHub');
+    expect(dialog()?.querySelector('a')).toBeNull();
+  });
+
+  it('CRLF 分组正文也按组渲染', async () => {
+    await mount({
+      status: 'available',
+      info: {
+        version: '0.3.16-beta.12',
+        releaseNotes: groupedBody.replaceAll('\n', '\r\n'),
+        releaseUrl,
+      },
+    });
+    const text = dialog()?.textContent ?? '';
+    expect(text).toMatch(/新功能\s*2/);
+    expect(text).toMatch(/修复\s*1/);
+    expect(text).toContain('条目（#1117）');
+    expect(dialog()?.querySelector('a')?.getAttribute('href')).toBe(releaseUrl);
+  });
 });
 
 describe('UpdateBanner', () => {

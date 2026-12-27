@@ -118,7 +118,13 @@ describe('本地 --dir 构建的自动更新', () => {
     expect(m.updater.updateConfigPath).toBe(path.join(m.userData, 'updater', 'app-update.yml'));
     expect(m.updater.autoDownload).toBe(true);
     m.handlers.get('update-available')?.(INFO);
-    expect(m.sent.at(-1)).toEqual({ status: 'available', info: { version: '0.3.12' } });
+    expect(m.sent.at(-1)).toEqual({
+      status: 'available',
+      info: {
+        version: '0.3.12',
+        releaseUrl: 'https://github.com/J3n5en/EnsoCode/releases/tag/v0.3.12',
+      },
+    });
   });
 
   it('ad-hoc 签名：不自动下载，发现新版时给出 Release / DMG 入口', async () => {
@@ -168,7 +174,13 @@ describe('本地 --dir 构建的自动更新', () => {
     expect(m.inspect).not.toHaveBeenCalled();
     expect(m.updater.autoDownload).toBe(true);
     m.handlers.get('update-available')?.(INFO);
-    expect(m.sent.at(-1)).toEqual({ status: 'available', info: { version: '0.3.12' } });
+    expect(m.sent.at(-1)).toEqual({
+      status: 'available',
+      info: {
+        version: '0.3.12',
+        releaseUrl: 'https://github.com/J3n5en/EnsoCode/releases/tag/v0.3.12',
+      },
+    });
     m.handlers.get('update-downloaded')?.(INFO);
     expect(m.sent.at(-1)?.status).toBe('downloaded');
     // 下载完成后 Squirrel 校验/准备安装失败：错误必须可见，不能被 downloaded 状态吞掉
@@ -183,7 +195,13 @@ describe('本地 --dir 构建的自动更新', () => {
     await service.checkForUpdates();
     expect(check).toHaveBeenCalledOnce();
     m.handlers.get('update-downloaded')?.(INFO);
-    expect(m.sent.at(-1)).toEqual({ status: 'downloaded', info: { version: '0.3.12' } });
+    expect(m.sent.at(-1)).toEqual({
+      status: 'downloaded',
+      info: {
+        version: '0.3.12',
+        releaseUrl: 'https://github.com/J3n5en/EnsoCode/releases/tag/v0.3.12',
+      },
+    });
     expect(m.updater.autoInstallOnAppQuit).toBe(true);
   });
 

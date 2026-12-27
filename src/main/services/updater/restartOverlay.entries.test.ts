@@ -61,7 +61,10 @@ vi.mock('../../ipc/settings', () => ({
 }));
 vi.mock('../exitInterruptHost', () => ({ markExitForUpdate: vi.fn() }));
 vi.mock('./idleRestartSnapshot', () => ({ currentIdleRestartObservation: () => ({}) }));
-vi.mock('./updateFeed', () => ({ ensureFallbackUpdateConfig: () => null }));
+vi.mock('./updateFeed', () => ({
+  ensureFallbackUpdateConfig: () => null,
+  releasesBaseUrl: 'https://github.com/J3n5en/EnsoCode/releases',
+}));
 vi.mock('../appServerMode', () => ({
   flushRendererPersist: async () => {},
   isServerMode: () => false,
