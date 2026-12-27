@@ -74,8 +74,24 @@ describe('createNativeMediaTransport backpressure keyframe recovery', () => {
     hooks.onOpen?.();
 
     const raw = new Uint8Array(128);
+    // 0) 2.5K 关键帧（~600 KB）发送后，后续 P 帧不会立刻触发旧 512 KB 上限误丢帧
+    buffered = 600 * 1024;
+    expect(transport.sendPacket(makePacket(false, 0), raw)).toBe(true);
+    expect(controls).toHaveLength(0);
+
+    // 0.5) 无损脏块 TilePatchBatch 超限时静默跳过，绝不置 waitingForKeyframe 或触发关键帧风暴
+    buffered = 2.5 * 1024 * 1024;
+    const tilePacket: ScreenWirePacket = {
+      ...makePacket(false, 10),
+      codec: ScreenWireCodec.TilePatchBatch,
+    };
+    expect(transport.sendPacket(tilePacket, raw)).toBe(false);
+    expect(controls).toHaveLength(0);
+    buffered = 0;
+    expect(transport.sendPacket(makePacket(false, 11), raw)).toBe(true);
+
     // 1) 即使被回压丢弃的是关键帧，也必须进入等待关键帧并发起关键帧请求
-    buffered = 3 * 1024 * 1024;
+    buffered = 5 * 1024 * 1024;
     expect(transport.sendPacket(makePacket(true, 1), raw)).toBe(false);
     expect(controls.filter((c) => c.kind === 'keyframe')).toHaveLength(1);
 
