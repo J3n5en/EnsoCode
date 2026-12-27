@@ -69,12 +69,19 @@ jobs:
             npx electron-builder "${args[@]}" -c.directories.output=dist-after
             (cd ../base && npx electron-builder "${args[@]}" -c.directories.output="$GITHUB_WORKSPACE/dist-before")
           done
+      - name: Build a per-machine installer for the all-users refusal check
+        shell: bash
+        run: |
+          npx electron-builder --win nsis --x64 --prepackaged "$GITHUB_WORKSPACE/dist-99.0.2/win-unpacked" \
+            --publish never -c.extraMetadata.version=99.0.2 -c.nsis.perMachine=true \
+            -c.directories.output=dist-permachine
       - uses: actions/upload-artifact@v6
         with:
           name: win-update-installers
           path: |
             dist-before/EnsoCode-Setup-*.exe
             dist-after/EnsoCode-Setup-*.exe
+            dist-permachine/EnsoCode-Setup-*.exe
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
@@ -102,8 +109,11 @@ jobs:
         run: |
           BEFORE=installers/dist-before/EnsoCode-Setup-99.0
           AFTER=installers/dist-after/EnsoCode-Setup-99.0
+          # 同一条升级路径交替对比 #1084 现状与「预解压后重启」，每组 5 次
           node scripts/win-update/bench.mjs --rounds 5 --title "Defender 实时扫描 ${{ matrix.defender }}" --out bench-${{ matrix.defender }}.json \
-            改前=$BEFORE.1.exe,$BEFORE.2.exe 改后=$AFTER.1.exe,$AFTER.2.exe 从改前升到改后=$BEFORE.1.exe,$AFTER.2.exe
+            改前=$BEFORE.1.exe,$BEFORE.2.exe 改后=$AFTER.1.exe,$AFTER.2.exe \
+            从改前升到改后=$BEFORE.1.exe,$AFTER.2.exe \
+            从改前升到改后（预解压）=$BEFORE.1.exe,$AFTER.2.exe,preextract
           cat bench-${{ matrix.defender }}.md >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v6
         if: always()
@@ -124,4 +134,8 @@ jobs:
           name: win-update-installers
           path: installers
       - name: Install, update and uninstall for real
-        run: node scripts/win-update/check.mjs installers/dist-before/EnsoCode-Setup-99.0.1.exe installers/dist-after/EnsoCode-Setup-99.0.2.exe
+        run: >-
+          node scripts/win-update/check.mjs
+          installers/dist-before/EnsoCode-Setup-99.0.1.exe
+          installers/dist-after/EnsoCode-Setup-99.0.2.exe
+          installers/dist-permachine/EnsoCode-Setup-99.0.2.exe
