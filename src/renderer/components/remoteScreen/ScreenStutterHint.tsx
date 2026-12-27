@@ -21,7 +21,7 @@ export function ScreenStutterHint({
       data-enso="screen-stutter-hint"
       role="status"
       style={style}
-      className="pointer-events-none absolute inset-x-14 top-1 z-20 flex justify-center"
+      className="no-drag pointer-events-none absolute inset-x-14 top-1 z-20 flex justify-center"
     >
       <div className="flex min-w-0 items-center rounded-full border border-white/20 bg-neutral-950/90 pl-3 text-xs text-white/90 shadow-lg">
         <span className="line-clamp-2 min-w-0 leading-tight">

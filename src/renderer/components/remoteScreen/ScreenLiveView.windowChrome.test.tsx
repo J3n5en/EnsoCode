@@ -84,6 +84,26 @@ describe('独立控屏窗口：顶栏就是标题栏', () => {
     expect(screen.get('screen-toolbar').classList.contains('drag-region')).toBe(true);
   });
 
+  /**
+   * Electron 44+ 的 app-region 按矩形相减：任何铺满窗口的 no-drag 都会把顶栏的
+   * drag 区域整个抹掉，窗口就点着拖不动（计算样式仍然写着 drag，只有命中区是空的）。
+   */
+  it('独立窗口的根不挂 no-drag，叠在顶栏上的浮层自己豁免', async () => {
+    screen = openOn('darwin');
+    await screen.enterWindow();
+
+    expect(screen.get('remote-screen-live').classList.contains('no-drag')).toBe(false);
+    await screen.click('screen-source-orb');
+    expect(screen.get('screen-source-picker').classList.contains('no-drag')).toBe(true);
+  });
+
+  it('内嵌模式的整层仍是 no-drag（盖在主窗口标题栏上，不能拖主窗口）', async () => {
+    screen = openOn('darwin');
+    await screen.enter();
+
+    expect(screen.get('remote-screen-live').classList.contains('no-drag')).toBe(true);
+  });
+
   it('全屏切的是窗口全屏（不是浏览器 DOM 全屏），全屏时红绿灯位置让回内容，Esc 退出', async () => {
     screen = openOn('darwin');
     await screen.enterWindow();

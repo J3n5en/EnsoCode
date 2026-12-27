@@ -651,7 +651,8 @@ export default function App() {
   useWorkspaceCovered(settingsMounted);
   // 控屏铺满时底下的输入框还能拿到焦点，iOS 会在画面上弹出它的编辑菜单（粘贴、格式）
   const remoteScreenView = useRemoteScreenView();
-  const screenCovers = remoteScreenView === 'expanded' || remoteScreenView === 'external';
+  // 独立窗口不算铺满：主窗口照常可用，只有内嵌视图才盖住整个工作区
+  const screenCovers = remoteScreenView === 'expanded';
   useEffect(() => {
     if (settingsOpen) setDrawerOpen(false);
   }, [settingsOpen]);
