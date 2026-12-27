@@ -2125,22 +2125,20 @@ describe('ScreenLiveView', () => {
     expect(badge()?.textContent).toBe('JPEG');
   });
 
-  it('merges separate video and audio ontrack streams so audio never blacks out video', async () => {
+  it('routes video and audio ontrack streams to separate muted video and dedicated audio elements', async () => {
     const mock = makeMockApi();
     window.electronAPI = {
       env: { platform: 'darwin' },
       remoteScreen: mock.api,
     } as unknown as Window['electronAPI'];
 
-    const addedTracks: Array<{ kind: string }> = [];
     class FakeMediaStream {
-      private tracks: Array<{ kind: string }> = [];
+      tracks: Array<{ kind: string }> = [];
       getTracks() {
         return this.tracks;
       }
       addTrack(track: { kind: string }) {
         this.tracks.push(track);
-        addedTracks.push(track);
       }
     }
     vi.stubGlobal('MediaStream', FakeMediaStream);
@@ -2164,9 +2162,17 @@ describe('ScreenLiveView', () => {
         peer!.ontrack?.({ streams: [{} as MediaStream], track: audioTrack });
       });
       const video = container.querySelector('video') as HTMLVideoElement;
-      const src = video.srcObject as unknown as FakeMediaStream;
-      expect(src).toBeInstanceOf(FakeMediaStream);
-      expect(addedTracks.map((t) => t.kind)).toEqual(['video', 'audio']);
+      const audio = container.querySelector(
+        'audio[data-enso="screen-audio-layer"]'
+      ) as HTMLAudioElement;
+      expect(video.muted).toBe(true);
+      expect((video.srcObject as unknown as FakeMediaStream).tracks.map((t) => t.kind)).toEqual([
+        'video',
+      ]);
+      expect((audio.srcObject as unknown as FakeMediaStream).tracks.map((t) => t.kind)).toEqual([
+        'audio',
+      ]);
+      expect(audio.muted).toBe(true);
     } finally {
       vi.unstubAllGlobals();
     }

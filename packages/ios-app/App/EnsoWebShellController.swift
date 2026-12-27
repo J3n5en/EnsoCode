@@ -1,3 +1,4 @@
+import AVFoundation
 import EnsoCore
 import Foundation
 import SwiftUI
@@ -45,6 +46,13 @@ final class EnsoWebShellController: NSObject, ObservableObject {
     private static let binaryBatchMaxChars = 256 * 1024
 
     override init() {
+        // 确保 iOS 侧边静音键开启时 WKWebView 中的远端电脑声音也能正常外放，且不打断其他音频
+        try? AVAudioSession.sharedInstance().setCategory(
+            .playback,
+            mode: .default,
+            options: [.mixWithOthers]
+        )
+
         let config = WKWebViewConfiguration()
         config.allowsInlineMediaPlayback = true
         config.allowsPictureInPictureMediaPlayback = true
