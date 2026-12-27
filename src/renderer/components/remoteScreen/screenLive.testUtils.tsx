@@ -259,6 +259,11 @@ export function createScreenHarness() {
       render(true);
       await settle();
     },
+    /** 从小窗展开回全屏 */
+    async expand() {
+      render(false);
+      await settle();
+    },
     async click(name: string) {
       act(() => get(name).click());
       await settle();

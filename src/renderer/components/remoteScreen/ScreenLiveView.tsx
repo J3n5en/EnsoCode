@@ -2729,7 +2729,7 @@ export function ScreenLiveView({
 
   // 收起的小窗：只从标题栏起拖，跟在手指下面走，松手停在原处
   const pipRoom = pipBounds(pipViewport, pipSize);
-  const pipBox = pipPlacement ? placementToBox(pipPlacement, pipRoom) : null;
+  const pipBox = minimized && pipPlacement ? placementToBox(pipPlacement, pipRoom) : null;
   const handlePipPointerDown = (ev: ReactPointerEvent<HTMLDivElement>) => {
     if (ev.isPrimary === false) return;
     pipDraggedRef.current = false;
