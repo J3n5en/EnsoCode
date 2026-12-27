@@ -21,16 +21,18 @@ use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncCommonQualityVsSpeed,
     CODECAPI_AVEncMPVDefaultBPictureCount, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
-    IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFTransform,
+    IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFShutdown, IMFTransform,
     METransformHaveOutput, METransformNeedInput, MFCreateMediaType, MFCreateMemoryBuffer,
     MFCreateSample, MFMediaType_Video, MFStartup, MFTEnumEx, MFVideoFormat_H264,
     MFVideoFormat_HEVC, MFVideoFormat_NV12, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG,
     MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
-    MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
-    MF_EVENT_FLAG_NO_WAIT, MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT,
-    MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-    MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+    MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_END_STREAMING,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_REGISTER_TYPE_INFO, MF_EVENT_FLAG_NO_WAIT, MF_E_NO_EVENTS_AVAILABLE,
+    MF_E_TRANSFORM_NEED_MORE_INPUT, MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE,
+    MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
+    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::VARIANT;
@@ -309,6 +311,7 @@ fn downscale_bgra_box(
 }
 
 struct MfEncoder {
+    activate: IMFActivate,
     mft: IMFTransform,
     event_gen: Option<IMFMediaEventGenerator>,
     codec_api: Option<ICodecAPI>,
@@ -319,6 +322,26 @@ struct MfEncoder {
     output_buf_size: u32,
     pending_inputs: usize,
     pending_outputs: VecDeque<EncodedUnit>,
+}
+
+impl Drop for MfEncoder {
+    fn drop(&mut self) {
+        // 硬件 MFT（尤其是 AMD AMF）仅 drop IMFTransform 不会退出后台线程池和显存句柄，
+        // 必须显式 END_OF_STREAM + IMFShutdown::Shutdown + IMFActivate::ShutdownObject，
+        // 否则每次切编码/分辨率/停止都会永久泄漏 ~95 个线程、~4000 个句柄与 ~220 MB 内存。
+        unsafe {
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_OF_STREAM, 0);
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_NOTIFY_END_STREAMING, 0);
+            let _ = self.mft.ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0);
+            self.pending_outputs.clear();
+            self.codec_api = None;
+            self.event_gen = None;
+            if let Ok(shutdown) = self.mft.cast::<IMFShutdown>() {
+                let _ = shutdown.Shutdown();
+            }
+            let _ = self.activate.ShutdownObject();
+        }
+    }
 }
 
 impl MfEncoder {
@@ -340,17 +363,36 @@ impl MfEncoder {
                 guidSubtype: subtype,
             };
 
-            // 优先硬件编码器（含异步硬件 MFT），全部配置失败再回退同步 MFT
+            // 优先硬件编码器（含异步硬件 MFT），全部配置失败再回退同步 MFT；
+            // 逐个懒激活并在失败时立刻 ShutdownObject，绝不预先激活全部候选导致 AMF 线程/句柄泄漏。
             let flag_groups = [
                 MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_ASYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
                 MFT_ENUM_FLAG_SYNCMFT | MFT_ENUM_FLAG_SORTANDFILTER,
             ];
             let mut last_err = "no matching MFT encoder".to_string();
             for flags in flag_groups {
-                for mft in enum_mft_candidates(&out_info, flags) {
-                    match Self::configure(mft, subtype, width, height, is_hevc, bitrate_kbps, fps) {
+                for activate in enum_mft_activates(&out_info, flags) {
+                    let Ok(mft) = activate.ActivateObject::<IMFTransform>() else {
+                        continue;
+                    };
+                    match Self::configure(
+                        activate.clone(),
+                        mft.clone(),
+                        subtype,
+                        width,
+                        height,
+                        is_hevc,
+                        bitrate_kbps,
+                        fps,
+                    ) {
                         Ok(enc) => return Ok(enc),
-                        Err(err) => last_err = err,
+                        Err(err) => {
+                            if let Ok(shutdown) = mft.cast::<IMFShutdown>() {
+                                let _ = shutdown.Shutdown();
+                            }
+                            let _ = activate.ShutdownObject();
+                            last_err = err;
+                        }
                     }
                 }
             }
@@ -358,7 +400,9 @@ impl MfEncoder {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     unsafe fn configure(
+        activate: IMFActivate,
         mft: IMFTransform,
         subtype: windows::core::GUID,
         width: usize,
@@ -459,6 +503,7 @@ impl MfEncoder {
         let _ = mft.ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
 
         Ok(Self {
+            activate,
             mft,
             event_gen,
             codec_api,
@@ -564,8 +609,15 @@ impl MfEncoder {
             if let Some(gen) = self.event_gen.clone() {
                 let first_or_key = force_keyframe || self.frame_idx == 0;
                 let max_feeds = if first_or_key { 4 } else { 1 };
-                let deadline =
-                    Instant::now() + Duration::from_millis(if first_or_key { 150 } else { 40 });
+                // 冷启动首帧给 AMD AMF 留足着色器编译时间（400ms），常规帧 40ms 有界返回
+                let timeout_ms = if self.frame_idx == 0 {
+                    400
+                } else if force_keyframe {
+                    120
+                } else {
+                    40
+                };
+                let deadline = Instant::now() + Duration::from_millis(timeout_ms);
                 let mut fed = 0usize;
 
                 loop {
@@ -630,10 +682,10 @@ impl MfEncoder {
     }
 }
 
-unsafe fn enum_mft_candidates(
+unsafe fn enum_mft_activates(
     out_info: &MFT_REGISTER_TYPE_INFO,
     flags: MFT_ENUM_FLAG,
-) -> Vec<IMFTransform> {
+) -> Vec<IMFActivate> {
     let mut activates: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count = 0u32;
     if MFTEnumEx(
@@ -651,12 +703,7 @@ unsafe fn enum_mft_candidates(
         return Vec::new();
     }
     let slice = std::slice::from_raw_parts(activates, count as usize);
-    let mut out = Vec::with_capacity(slice.len());
-    for a in slice.iter().flatten() {
-        if let Ok(t) = a.ActivateObject::<IMFTransform>() {
-            out.push(t);
-        }
-    }
+    let out: Vec<IMFActivate> = slice.iter().flatten().cloned().collect();
     CoTaskMemFree(Some(activates as *const _));
     out
 }

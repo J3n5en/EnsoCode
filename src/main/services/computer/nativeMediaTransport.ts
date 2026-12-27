@@ -4,6 +4,7 @@ import {
   chunkMediaMessage,
   decodeNativeCtrlMessage,
   type NativeViewerCtrlMessage,
+  ScreenWireCodec,
   ScreenWireFlags,
   type ScreenWirePacket,
 } from '@shared/computer/screenWire';
@@ -13,10 +14,14 @@ type NdcModule = typeof import('node-datachannel');
 type NdcPeer = import('node-datachannel').PeerConnection;
 type NdcChannel = import('node-datachannel').DataChannel;
 
-/** DataChannel 积压超过此字节数时丢弃非关键视频帧，保低延迟不积队列 */
-const MAX_BUFFERED_NON_KEYFRAME_BYTES = 512 * 1024;
-/** 关键帧与无损脏块允许的缓冲上限 */
-const MAX_BUFFERED_KEYFRAME_BYTES = 2 * 1024 * 1024;
+/**
+ * DataChannel 积压超过此字节数时丢弃非关键视频帧，保低延迟不积队列。
+ * 2.5K/4K 单张关键帧实测可达 550 KB~1 MB：上限必须大于单张关键帧，
+ * 否则每次关键帧一发出去就会立刻把下一张 P 帧顶超限，诱发死循环关键帧风暴。
+ */
+const MAX_BUFFERED_NON_KEYFRAME_BYTES = 2 * 1024 * 1024;
+/** 关键帧允许的缓冲上限 */
+const MAX_BUFFERED_KEYFRAME_BYTES = 4 * 1024 * 1024;
 /** 等待关键帧期间重申关键帧请求的节流间隔，防单次关键帧被回压丢弃后永久停帧 */
 const KEYFRAME_RETRY_MS = 400;
 
@@ -201,35 +206,47 @@ export function createNativeMediaTransport(
     },
     sendPacket(packet, raw) {
       if (!isOpen || !channel) return false;
+      const isTilePatch = packet.codec === ScreenWireCodec.TilePatchBatch;
       const isKey = (packet.flags & ScreenWireFlags.KEYFRAME) !== 0;
       const buffered = channel.bufferedAmount();
 
-      if (waitingForKeyframe && !isKey) {
-        requestKeyframeThrottled();
-        return false;
-      }
-      const limit = isKey ? MAX_BUFFERED_KEYFRAME_BYTES : MAX_BUFFERED_NON_KEYFRAME_BYTES;
-      if (buffered + raw.byteLength > limit) {
-        waitingForKeyframe = true;
-        requestKeyframeThrottled();
-        return false;
+      if (isTilePatch) {
+        // 无损脏块不影响视频参考帧链：回压或等关键帧时直接跳过，绝不能误触发 waitingForKeyframe
+        if (waitingForKeyframe || buffered + raw.byteLength > MAX_BUFFERED_NON_KEYFRAME_BYTES) {
+          return false;
+        }
+      } else {
+        if (waitingForKeyframe && !isKey) {
+          requestKeyframeThrottled();
+          return false;
+        }
+        const limit = isKey ? MAX_BUFFERED_KEYFRAME_BYTES : MAX_BUFFERED_NON_KEYFRAME_BYTES;
+        if (buffered + raw.byteLength > limit) {
+          waitingForKeyframe = true;
+          requestKeyframeThrottled();
+          return false;
+        }
+        if (isKey) waitingForKeyframe = false;
       }
 
-      if (isKey) waitingForKeyframe = false;
       msgSeq = (msgSeq + 1) >>> 0;
       const chunks = chunkMediaMessage(msgSeq, raw);
       try {
         for (const chunk of chunks) {
           if (!channel.sendMessageBinary(Buffer.from(chunk))) {
-            waitingForKeyframe = true;
-            requestKeyframeThrottled();
+            if (!isTilePatch) {
+              waitingForKeyframe = true;
+              requestKeyframeThrottled();
+            }
             return false;
           }
         }
         return true;
       } catch {
-        waitingForKeyframe = true;
-        requestKeyframeThrottled();
+        if (!isTilePatch) {
+          waitingForKeyframe = true;
+          requestKeyframeThrottled();
+        }
         return false;
       }
     },

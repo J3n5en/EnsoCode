@@ -213,6 +213,9 @@ fn main() {
                             cfg.bitrate_kbps = bitrate_kbps.clamp(500, 100_000);
                             cfg.codec = codec;
                             cfg.hybrid_tiles = hybrid_tiles;
+                            if dims_changed {
+                                last_frame = None;
+                            }
                             if codec_changed || dims_changed {
                                 force_keyframe = true;
                                 tile_tracker.reset();
