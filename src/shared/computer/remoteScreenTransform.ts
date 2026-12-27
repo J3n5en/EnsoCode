@@ -30,7 +30,7 @@ export interface PinchGestureInput {
   currentMidY: number;
 }
 
-export const MIN_STAGE_ZOOM = 1;
+export const MIN_STAGE_ZOOM = 0.5;
 export const MAX_STAGE_ZOOM = 4;
 
 export const DEFAULT_STAGE_TRANSFORM: Readonly<StageTransform> = Object.freeze({
@@ -50,6 +50,38 @@ function clampNumber(value: number, min: number, max: number): number {
 function clampStageZoom(zoom: number): number {
   if (!Number.isFinite(zoom)) return MIN_STAGE_ZOOM;
   return clampNumber(zoom, MIN_STAGE_ZOOM, MAX_STAGE_ZOOM);
+}
+
+export function clampStageTransform(
+  transform: StageTransform,
+  containerW: number,
+  containerH: number,
+  contentW: number,
+  contentH: number
+): StageTransform {
+  const zoom = clampStageZoom(transform.zoom);
+  const base = computeStageBaseSize(
+    containerW,
+    containerH,
+    contentW,
+    contentH,
+    transform.scaleMode
+  );
+  const pan = clampStagePan(
+    transform.panX,
+    transform.panY,
+    containerW,
+    containerH,
+    base.width,
+    base.height,
+    zoom
+  );
+  return {
+    scaleMode: transform.scaleMode,
+    zoom,
+    panX: pan.panX,
+    panY: pan.panY,
+  };
 }
 
 function normalizeZero(value: number): number {

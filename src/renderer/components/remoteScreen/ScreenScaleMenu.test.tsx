@@ -108,7 +108,7 @@ describe('ScreenScaleMenu', () => {
     expect(onScaleModeChange).toHaveBeenCalledWith('original');
   });
 
-  it('formats zoom readout between 1.0× and 4.0× and enables Reset only above 1.01', () => {
+  it('formats zoom readout between 0.5× and 4.0× and enables Reset away from 1×', () => {
     const { onResetZoom } = renderMenu({ zoom: 1.01 });
     const readout = () => container.querySelector('[data-enso="screen-zoom-readout"]')?.textContent;
     const resetBtn = () =>
@@ -128,6 +128,15 @@ describe('ScreenScaleMenu', () => {
     renderMenu({ zoom: 6 });
     expect(readout()).toBe('4.0×');
     expect(resetBtn().disabled).toBe(false);
+
+    const { onResetZoom: onReset3 } = renderMenu({ zoom: 0.5 });
+    expect(readout()).toBe('0.5×');
+    expect(resetBtn().disabled).toBe(false);
+    act(() => resetBtn().click());
+    expect(onReset3).toHaveBeenCalledTimes(1);
+
+    renderMenu({ zoom: 0.2 });
+    expect(readout()).toBe('0.5×');
   });
 
   it('toggles adaptive viewport resolution via switch button', () => {

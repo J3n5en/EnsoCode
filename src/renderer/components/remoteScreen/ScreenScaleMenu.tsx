@@ -1,4 +1,5 @@
 import type { RemoteScreenScaleMode } from '@shared/computer/remoteScreen';
+import { MAX_STAGE_ZOOM, MIN_STAGE_ZOOM } from '@shared/computer/remoteScreenTransform';
 import { Focus, Monitor, RotateCcw } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import { useI18n } from '@/i18n';
@@ -23,12 +24,10 @@ export interface ScreenScaleMenuProps {
   style?: CSSProperties;
 }
 
-const MIN_ZOOM = 1.0;
-const MAX_ZOOM = 4.0;
-const ZOOM_RESET_THRESHOLD = 1.01;
-
 function formatZoom(zoom: number): string {
-  const clamped = Number.isFinite(zoom) ? Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoom)) : MIN_ZOOM;
+  const clamped = Number.isFinite(zoom)
+    ? Math.min(MAX_STAGE_ZOOM, Math.max(MIN_STAGE_ZOOM, zoom))
+    : 1;
   return `${clamped.toFixed(1)}×`;
 }
 
@@ -58,7 +57,7 @@ export function ScreenScaleMenu({
     { id: 'original', label: '1:1' },
   ];
 
-  const canResetZoom = Number.isFinite(zoom) && zoom > ZOOM_RESET_THRESHOLD;
+  const canResetZoom = Number.isFinite(zoom) && (zoom > 1.01 || zoom < 0.99);
   const portraitAction = isWindowSource
     ? { kind: 'full-display' as const, label: t('Back to full display') }
     : isPortrait && hasFocusWindow
