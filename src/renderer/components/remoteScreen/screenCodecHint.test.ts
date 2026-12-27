@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   codecHint,
   demoteCodecInSdp,
@@ -88,5 +88,26 @@ describe('remote screen codec hint', () => {
         }),
       })
     ).toBe(true);
+  });
+
+  it('stops waiting for a decoding probe that never answers', async () => {
+    vi.useFakeTimers();
+    try {
+      let settled: boolean | null = null;
+      const pending = probeAv1HardwareDecode({
+        decodingInfo: () => new Promise(() => {}),
+      });
+      void pending.then((value) => {
+        settled = value;
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(settled).toBe(null);
+      // 探测不响应时不能把应答一直挂在这里：到点当成没有硬解
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(settled).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

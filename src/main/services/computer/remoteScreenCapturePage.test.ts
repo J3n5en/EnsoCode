@@ -774,6 +774,36 @@ describe('remote screen capture page', () => {
     expect(payloadsOf(offers[0]?.sdp ?? '')[0]).toBe('49');
   });
 
+  it('still offers a picture when the AV1 encoder probe never answers', async () => {
+    page.offer = ALL_CODECS;
+    let answerProbe: (info: unknown) => void = () => {};
+    page.av1EncodingInfo = new Promise((resolve) => {
+      answerProbe = resolve;
+    }) as never;
+    const driver = await started();
+    // 采集页给探测留了上限；到点没有结果就当这台机器没有硬编 AV1
+    for (const fire of page.timeouts.values()) fire();
+    const outcome = await Promise.race([
+      driver.requestWebRtcOffer('s1').then(() => 'offered' as const),
+      new Promise((resolve) => setTimeout(() => resolve('blocked' as const), 200)),
+    ]);
+    expect(outcome).toBe('offered');
+    const first = drainSignals().find((signal) => signal.kind === 'webrtc-offer');
+    expect(payloadsOf(first?.sdp ?? '')[0]).toBe('49');
+    expect(payloadsOf(first?.sdp ?? '').slice(-2)).toEqual(['45', '46']);
+
+    // 探测慢到超时之后才回「有硬编」也不能把 AV1 拉回最前
+    answerProbe({ supported: true, powerEfficient: true, smooth: true });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    drainSignals();
+    await Promise.race([
+      driver.requestWebRtcOffer('s1', undefined, false, 1),
+      new Promise((resolve) => setTimeout(resolve, 200)),
+    ]);
+    const second = drainSignals().find((signal) => signal.kind === 'webrtc-offer');
+    expect(payloadsOf(second?.sdp ?? '')[0]).toBe('49');
+  });
+
   it('injects x-google-start-bitrate for H.264/H.265/AV1 and raises it at 4K', async () => {
     const driver = await started();
     await driver.requestWebRtcOffer('s1');
