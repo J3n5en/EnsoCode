@@ -69,6 +69,7 @@ export function ScreenScaleMenu({
     <div
       data-enso="screen-scale-menu"
       onPointerDown={(ev) => ev.stopPropagation()}
+      onWheel={(ev) => ev.stopPropagation()}
       style={style}
       className={cn(
         'w-64 rounded-xl border border-white/15 bg-neutral-950/95 p-3 text-white shadow-2xl backdrop-blur select-none',

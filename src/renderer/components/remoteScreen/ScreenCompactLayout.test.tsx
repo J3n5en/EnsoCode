@@ -484,5 +484,10 @@ describe('remote screen on a phone', () => {
     await collapse();
     await tap('screen-toolbars-show', 1000, 700);
     expect(collapsed()).toBe(false);
+    // 桌面宽屏下画质/设置下拉面板内容超出窗口高度时也必须可纵向滚动，不能被外层 overflow-hidden 裁切
+    await tap('screen-quality-toggle');
+    const picker = phone.get('screen-quality-picker');
+    expect(picker.className).toContain('overflow-y-auto');
+    expect(picker.className).toContain('max-h-[calc(100%-1rem)]');
   });
 });
