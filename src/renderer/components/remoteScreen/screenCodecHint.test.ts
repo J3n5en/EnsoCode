@@ -49,6 +49,7 @@ describe('remote screen codec hint', () => {
     expect(codecHint('H265', true)).toBeNull();
     expect(codecHint('HEVC', true)).toBeNull();
     expect(codecHint('H264', true)).toBeNull();
+    expect(codecHint('H264 4:4:4', true)).toBeNull();
     expect(codecHint('JPEG', true)).toBeNull();
     expect(codecHint(undefined, true)).toBeNull();
     expect(codecHint('VP8', null)).toBeNull();

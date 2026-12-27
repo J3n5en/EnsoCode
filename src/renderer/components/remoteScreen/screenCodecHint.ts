@@ -116,7 +116,8 @@ export function codecHint(
   codec: string | null | undefined,
   h264Offered: boolean | null
 ): CodecHint | null {
-  if (!codec || /^(AV1|H265|HEVC|H264|JPEG)$/i.test(codec)) return null;
+  // 原生硬编的 4:4:4 标签是「H264 4:4:4」，同样算已用上 H.264
+  if (!codec || /^(AV1|H265|HEVC|H264(?:\s+4:4:4)?|JPEG)$/i.test(codec)) return null;
   if (h264Offered === true) return 'H.264 was dropped';
   if (h264Offered === false) return 'H.264 encoder unavailable';
   return null;

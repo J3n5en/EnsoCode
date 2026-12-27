@@ -148,6 +148,7 @@ import {
 } from './screenFailure';
 import { createInputRejectionNotice } from './screenInputNotice';
 import { type CursorPoint, createScreenMoveSender } from './screenMoveSender';
+import { createNativeScreenClient, type NativeScreenClient } from './screenNativeClient';
 import { jpegSnapshot, type PeerSnapshot, readPeerSnapshot } from './screenNetworkStats';
 import { readScreenPeerStats, type ScreenVideoRoute } from './screenPeerStats';
 import {
@@ -173,6 +174,7 @@ import {
   type ScreenPipFailure,
   type ScreenPipState,
 } from './screenSystemPip';
+import { probeNativeWebCodecsSupport } from './screenWebCodecsDecoder';
 import { useStickyModifiers } from './stickyModifiers';
 import { isTouchGuideSeen, markTouchGuideSeen } from './touchGuideSeen';
 import { useBrowserFullscreen } from './useBrowserFullscreen';
@@ -564,6 +566,10 @@ export function ScreenLiveView({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const imgRef = useRef<HTMLImageElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const nativeCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const nativeClientRef = useRef<NativeScreenClient | null>(null);
+  const nativeBlockedRef = useRef(false);
+  const nativeFirstFrameSentRef = useRef(false);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenPipRef = useRef<ScreenPip | null>(null);
   const pipWindowRef = useRef<HTMLDivElement | null>(null);
@@ -1093,9 +1099,14 @@ export function ScreenLiveView({
       if (videoRef.current) {
         videoRef.current.srcObject = null;
       }
+      if (nativeClientRef.current) {
+        nativeClientRef.current.close();
+        nativeClientRef.current = null;
+      }
+      nativeFirstFrameSentRef.current = false;
       screenPipRef.current?.setLive(null);
       setMode((prev) => {
-        if (prev === 'webrtc') {
+        if (prev === 'webrtc' || prev === 'native') {
           freezeWatchRef.current.setMode('jpeg', Date.now());
           return 'jpeg';
         }
@@ -1204,6 +1215,18 @@ export function ScreenLiveView({
     if (connectTimerRef.current) clearTimeout(connectTimerRef.current);
     connectTimerRef.current = setTimeout(() => {
       connectTimerRef.current = null;
+      const sid = sessionIdRef.current;
+      if (nativeClientRef.current) {
+        // 原生通道连上却没出首帧：直接换回老 WebRTC 视频轨，别让用户对着黑屏等
+        nativeBlockedRef.current = true;
+        nativeClientRef.current.close();
+        nativeClientRef.current = null;
+        if (sid) {
+          armConnectTimer();
+          sendLegacyWebRtcOfferRequestRef.current(sid);
+        }
+        return;
+      }
       // 电脑靠这几个词记下卡在哪，格式见 remoteScreenVideoLog.ts
       const pc = pcRef.current;
       const seen = pc ? `ice-${pc.iceConnectionState}` : 'no-offer';
@@ -1226,17 +1249,9 @@ export function ScreenLiveView({
     [api]
   );
 
-  const requestWebRtcUpgrade = useCallback(
+  const sendLegacyWebRtcOfferRequest = useCallback(
     (sessionId: string) => {
       if (!api) return;
-      if (typeof RTCPeerConnection === 'undefined') {
-        void api
-          .signal({ kind: 'downgrade', sessionId, reason: 'no-webrtc' })
-          .catch(() => undefined);
-        return;
-      }
-      videoRetryRef.current.started(Date.now());
-      armConnectTimer();
       const wanted = lowLatencyRef.current;
       videoLowLatencyRef.current = wanted;
       void api
@@ -1248,7 +1263,45 @@ export function ScreenLiveView({
         })
         .catch(() => undefined);
     },
-    [api, armConnectTimer]
+    [api]
+  );
+
+  const requestWebRtcUpgrade = useCallback(
+    (sessionId: string) => {
+      if (!api) return;
+      if (typeof RTCPeerConnection === 'undefined') {
+        void api
+          .signal({ kind: 'downgrade', sessionId, reason: 'no-webrtc' })
+          .catch(() => undefined);
+        return;
+      }
+      videoRetryRef.current.started(Date.now());
+      armConnectTimer();
+      // 支持 WebCodecs 且当前是整屏源时，优先尝试原生硬编 DataChannel（HEVC / H.264 / 4:4:4 + 混合无损脏块）；
+      // 宿主无原生二进制或协商失败时回落到标准 WebRTC 视频轨
+      const isWindowSource = activeSourceIdRef.current?.startsWith('window:') === true;
+      if (typeof VideoDecoder !== 'undefined' && !nativeBlockedRef.current && !isWindowSource) {
+        void probeNativeWebCodecsSupport().then((probe) => {
+          if (sessionIdRef.current !== sessionId) return;
+          if (!probe.supported || nativeBlockedRef.current) {
+            sendLegacyWebRtcOfferRequest(sessionId);
+            return;
+          }
+          void api
+            .signal({
+              kind: 'request-native-offer',
+              sessionId,
+              codecs: probe.codecs,
+              hybridTiles: true,
+              iceServers: DEFAULT_ICE_SERVERS,
+            })
+            .catch(() => sendLegacyWebRtcOfferRequest(sessionId));
+        });
+        return;
+      }
+      sendLegacyWebRtcOfferRequest(sessionId);
+    },
+    [api, armConnectTimer, sendLegacyWebRtcOfferRequest]
   );
 
   const applyHostLock = useCallback(
@@ -1476,6 +1529,62 @@ export function ScreenLiveView({
     },
     [api, armConnectTimer, teardownPeer]
   );
+
+  const handleNativeOffer = useCallback(
+    async (sessionId: string, sdp: string) => {
+      if (!api || typeof RTCPeerConnection === 'undefined' || sessionIdRef.current !== sessionId) {
+        return;
+      }
+      teardownPeer(false);
+      armConnectTimer();
+      nativeFirstFrameSentRef.current = false;
+      const client = createNativeScreenClient(() => nativeCanvasRef.current, {
+        onSendAnswer: async (sid, answerSdp) => {
+          await api.signal({ kind: 'native-answer', sessionId: sid, sdp: answerSdp });
+        },
+        onSendIce: (sid, candidate, sdpMid, sdpMLineIndex) => {
+          void api
+            .signal({ kind: 'native-ice', sessionId: sid, candidate, sdpMid, sdpMLineIndex })
+            .catch(() => undefined);
+        },
+        onFrameRendered: ({ width, height, decodedFrames }) => {
+          if (sessionIdRef.current !== sessionId || !mountedRef.current) return;
+          if (!nativeFirstFrameSentRef.current) {
+            nativeFirstFrameSentRef.current = true;
+            if (connectTimerRef.current) {
+              clearTimeout(connectTimerRef.current);
+              connectTimerRef.current = null;
+            }
+            if (videoRetryRef.current.playing(Date.now())) {
+              void api.signal({ kind: 'video-playing', sessionId }).catch(() => undefined);
+            }
+            freezeWatchRef.current.setMode('webrtc', Date.now());
+            setFreezeStatus('healthy');
+            setMode('native');
+            setPhase('live');
+          }
+          setVideoSize((prev) =>
+            prev && prev.width === width && prev.height === height ? prev : { width, height }
+          );
+          freezeWatchRef.current.onVideoFrameObserved(decodedFrames, Date.now());
+        },
+        onFallback: () => {
+          if (sessionIdRef.current !== sessionId) return;
+          nativeBlockedRef.current = true;
+          teardownPeer(false);
+          sendLegacyWebRtcOfferRequest(sessionId);
+        },
+      });
+      nativeClientRef.current = client;
+      await client.acceptOffer(sessionId, sdp, DEFAULT_ICE_SERVERS);
+    },
+    [api, armConnectTimer, sendLegacyWebRtcOfferRequest, teardownPeer]
+  );
+
+  const handleNativeOfferRef = useRef(handleNativeOffer);
+  handleNativeOfferRef.current = handleNativeOffer;
+  const sendLegacyWebRtcOfferRequestRef = useRef(sendLegacyWebRtcOfferRequest);
+  sendLegacyWebRtcOfferRequestRef.current = sendLegacyWebRtcOfferRequest;
 
   const refreshSources = useCallback(async () => {
     if (!api) return { ok: false as const, unsupported: true };
@@ -1726,6 +1835,7 @@ export function ScreenLiveView({
       setReconnectPlan(null);
       setPhase('connecting');
       setErrorMessage(null);
+      nativeBlockedRef.current = false;
       hostLockStateRef.current = 'unlocked';
       setHostLockState('unlocked');
       clearLockInput();
@@ -1811,7 +1921,10 @@ export function ScreenLiveView({
   }, [activeSourceId]);
 
   const lockSetupLine = lockSetupText(t, lockSetup);
-  const pictureReady = phase === 'live' && !hostLocked && (frameSrc !== null || mode === 'webrtc');
+  const pictureReady =
+    phase === 'live' &&
+    !hostLocked &&
+    (frameSrc !== null || mode === 'webrtc' || mode === 'native');
   useEffect(() => {
     if (minimized) return;
     if (openPanel === 'touch') {
@@ -2035,9 +2148,33 @@ export function ScreenLiveView({
           videoRetryRef.current.ended(Date.now());
           teardownPeerRef.current(false);
           return;
+        case 'native-offer':
+          void handleNativeOfferRef.current(ev.sessionId, ev.sdp);
+          return;
+        case 'native-ice':
+          nativeClientRef.current?.addIce({
+            candidate: ev.candidate,
+            sdpMid: ev.sdpMid ?? undefined,
+            sdpMLineIndex: ev.sdpMLineIndex ?? undefined,
+          });
+          return;
+        case 'native-downgrade':
+          nativeBlockedRef.current = true;
+          if (nativeClientRef.current) {
+            nativeClientRef.current.close();
+            nativeClientRef.current = null;
+          }
+          if (sessionIdRef.current === ev.sessionId && !pcRef.current) {
+            sendLegacyWebRtcOfferRequestRef.current(ev.sessionId);
+          }
+          return;
         case 'pulse':
           freezeWatchRef.current.onPulse(
-            { mode: ev.mode, jpegSeq: ev.jpegSeq, videoFrames: ev.videoFrames },
+            {
+              mode: ev.mode === 'native' ? 'webrtc' : ev.mode,
+              jpegSeq: ev.jpegSeq,
+              videoFrames: ev.videoFrames,
+            },
             Date.now()
           );
           return;
@@ -2108,7 +2245,10 @@ export function ScreenLiveView({
   // 码流分辨率随缩放、画质和网络变化，画面大小不能跟着变：尺寸取画面源的，形状明显不同时才信码流
   const contentDims = useMemo(() => {
     const stream =
-      mode === 'webrtc' && videoSize && videoSize.width > 0 && videoSize.height > 0
+      (mode === 'webrtc' || mode === 'native') &&
+      videoSize &&
+      videoSize.width > 0 &&
+      videoSize.height > 0
         ? videoSize
         : frameSize;
     if (!activeSource || activeSource.width <= 0 || activeSource.height <= 0) return stream;
@@ -3505,6 +3645,29 @@ export function ScreenLiveView({
   const readNetwork = async () => {
     const sid = sessionIdRef.current;
     if (phase !== 'live' || !sid) return null;
+    if (mode === 'native' && nativeClientRef.current) {
+      const nativePeer = nativeClientRef.current.getPeer();
+      const stats = nativeClientRef.current.getStatsSnapshot();
+      const base = nativePeer ? await readPeerSnapshot(nativePeer) : null;
+      return {
+        line: nativePeer ?? sid,
+        snapshot: {
+          counters: {
+            stream: 'webrtc' as const,
+            at: Date.now(),
+            bytes: stats.bytes,
+            frames: stats.frames,
+            processingSeconds: null,
+            packetsReceived: null,
+            packetsLost: null,
+          },
+          rttMs: base?.rttMs ?? null,
+          frameSize: stats.size ?? videoSize,
+          codec: stats.codec ? `${stats.codec} · Native` : 'Native',
+          path: base?.path ?? null,
+        },
+      };
+    }
     const pc = mode === 'webrtc' ? pcRef.current : null;
     if (pc) return { line: pc, snapshot: await readPeerSnapshot(pc) };
     return {
@@ -3580,13 +3743,15 @@ export function ScreenLiveView({
   const hintY = keyboardHint.at && renderedRect.top + keyboardHint.at.fy * renderedRect.height;
 
   const videoVisible = mode === 'webrtc';
-  // WebRTC 视频自己连，和手机隧道各走各的；只有 JPEG 才跟着隧道走
+  const nativeVisible = mode === 'native';
+  const liveStreamVisible = videoVisible || nativeVisible;
+  // WebRTC / Native 视频自己连，和手机隧道各走各的；只有 JPEG 才跟着隧道走
   const tunnelRoute = remoteLink?.state === 'online' ? remoteLink.transport : null;
-  const route = videoVisible ? videoRoute : tunnelRoute;
-  // 画面正经中继的 JPEG 才受限；WebRTC 自己直连时隧道走哪条都不影响
-  const relayed = route === 'relay' && !videoVisible ? relayLimit.active : undefined;
+  const route = videoVisible ? videoRoute : nativeVisible ? (videoRoute ?? 'direct') : tunnelRoute;
+  // 画面正经中继的 JPEG 才受限；直连视频流时隧道走哪条都不影响
+  const relayed = route === 'relay' && !liveStreamVisible ? relayLimit.active : undefined;
   const relayRaised = relayed !== undefined && relayed.kbps > REMOTE_SCREEN_RELAY_LIMIT.kbps;
-  const protocolLabel = videoVisible ? 'WebRTC' : 'JPEG';
+  const protocolLabel = nativeVisible ? 'Native' : videoVisible ? 'WebRTC' : 'JPEG';
   const routeLabel = route && (route === 'direct' ? t('Direct link') : t('Via relay'));
   const relayNote =
     relayed &&
@@ -3913,7 +4078,7 @@ export function ScreenLiveView({
                           ? 'bg-red-400'
                           : freezeStatus === 'suspected'
                             ? 'bg-amber-400'
-                            : mode === 'webrtc'
+                            : liveStreamVisible
                               ? 'bg-emerald-400'
                               : 'bg-sky-400'
                         : 'bg-amber-400'
@@ -4175,10 +4340,22 @@ export function ScreenLiveView({
               className={cn(
                 'pointer-events-none absolute',
                 !mediaStyle && 'inset-0 h-full w-full object-contain',
-                videoVisible && 'opacity-0'
+                liveStreamVisible && 'opacity-0'
               )}
             />
           )}
+
+          {/* Upgrade Native WebCodecs + WebGL2 crisp canvas layer */}
+          <canvas
+            ref={nativeCanvasRef}
+            data-enso="screen-native-canvas"
+            style={mediaStyle}
+            className={cn(
+              'pointer-events-none absolute',
+              !mediaStyle && 'inset-0 h-full w-full object-contain',
+              !nativeVisible && 'hidden'
+            )}
+          />
 
           {/* Upgrade WebRTC video layer */}
           <video

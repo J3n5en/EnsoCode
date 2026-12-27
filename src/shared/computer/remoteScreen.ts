@@ -158,7 +158,9 @@ export interface NormalizedStartOptions {
   relayLimit?: RemoteScreenRelayLimit;
 }
 
-export type RemoteScreenMode = 'idle' | 'jpeg' | 'webrtc';
+export type RemoteScreenMode = 'idle' | 'jpeg' | 'webrtc' | 'native';
+
+export type RemoteScreenNativeCodec = 'hevc' | 'h264' | 'h264_yuv444';
 
 export type RemoteScreenStartResult =
   | {
@@ -452,10 +454,28 @@ export type RemoteScreenEvent =
   | {
       kind: 'pulse';
       sessionId: string;
-      mode: 'jpeg' | 'webrtc';
+      mode: 'jpeg' | 'webrtc' | 'native';
       jpegSeq: number;
       videoFrames: number;
       ts: number;
+    }
+  | {
+      kind: 'native-offer';
+      sessionId: string;
+      sdp: string;
+      codecs: RemoteScreenNativeCodec[];
+    }
+  | {
+      kind: 'native-ice';
+      sessionId: string;
+      candidate: string;
+      sdpMid?: string | null;
+      sdpMLineIndex?: number | null;
+    }
+  | {
+      kind: 'native-downgrade';
+      sessionId: string;
+      reason: string;
     };
 
 export interface RemoteScreenIceServer {
@@ -490,7 +510,25 @@ export type RemoteScreenSignalToHost =
       reason?: string;
     }
   /** 手机已经看到视频首帧，电脑可以停发 JPEG */
-  | { kind: 'video-playing'; sessionId: string };
+  | { kind: 'video-playing'; sessionId: string }
+  | {
+      kind: 'request-native-offer';
+      sessionId: string;
+      codecs: RemoteScreenNativeCodec[];
+      yuv444?: boolean;
+      hybridTiles?: boolean;
+      iceServers?: RemoteScreenIceServer[];
+    }
+  | { kind: 'native-answer'; sessionId: string; sdp: string }
+  | {
+      kind: 'native-ice';
+      sessionId: string;
+      candidate: string;
+      sdpMid?: string | null;
+      sdpMLineIndex?: number | null;
+    }
+  | { kind: 'native-downgrade'; sessionId: string; reason?: string }
+  | { kind: 'native-keyframe'; sessionId: string };
 
 /** 按着左键没动时，隔这么久也要报一次平安 */
 export const REMOTE_SCREEN_DRAG_HEARTBEAT_MS = 1_000;
@@ -1026,6 +1064,69 @@ export function parseRemoteScreenSignal(input: unknown): RemoteScreenSignalToHos
     }
     case 'video-playing':
       return { kind: 'video-playing', sessionId };
+    case 'request-native-offer': {
+      const iceServers = parseIceServers(input.iceServers);
+      if (iceServers === null) return null;
+      if (!Array.isArray(input.codecs) || input.codecs.length === 0 || input.codecs.length > 4) {
+        return null;
+      }
+      const codecs: RemoteScreenNativeCodec[] = [];
+      for (const item of input.codecs) {
+        if (item !== 'hevc' && item !== 'h264' && item !== 'h264_yuv444') return null;
+        if (!codecs.includes(item)) codecs.push(item);
+      }
+      return {
+        kind: 'request-native-offer',
+        sessionId,
+        codecs,
+        ...(input.yuv444 === true ? { yuv444: true } : {}),
+        ...(input.hybridTiles === true ? { hybridTiles: true } : {}),
+        ...(iceServers ? { iceServers } : {}),
+      };
+    }
+    case 'native-answer': {
+      if (
+        typeof input.sdp !== 'string' ||
+        input.sdp.length === 0 ||
+        input.sdp.length > REMOTE_SCREEN_LIMITS.maxSdpChars
+      ) {
+        return null;
+      }
+      return { kind: 'native-answer', sessionId, sdp: input.sdp };
+    }
+    case 'native-ice': {
+      if (
+        typeof input.candidate !== 'string' ||
+        input.candidate.length > REMOTE_SCREEN_LIMITS.maxIceCandidateChars
+      ) {
+        return null;
+      }
+      if (input.sdpMid !== undefined && input.sdpMid !== null && typeof input.sdpMid !== 'string') {
+        return null;
+      }
+      if (
+        input.sdpMLineIndex !== undefined &&
+        input.sdpMLineIndex !== null &&
+        (typeof input.sdpMLineIndex !== 'number' || !Number.isInteger(input.sdpMLineIndex))
+      ) {
+        return null;
+      }
+      return {
+        kind: 'native-ice',
+        sessionId,
+        candidate: input.candidate,
+        ...(input.sdpMid !== undefined ? { sdpMid: input.sdpMid } : {}),
+        ...(input.sdpMLineIndex !== undefined ? { sdpMLineIndex: input.sdpMLineIndex } : {}),
+      };
+    }
+    case 'native-downgrade': {
+      if (input.reason !== undefined && typeof input.reason !== 'string') return null;
+      return input.reason !== undefined
+        ? { kind: 'native-downgrade', sessionId, reason: input.reason.slice(0, 200) }
+        : { kind: 'native-downgrade', sessionId };
+    }
+    case 'native-keyframe':
+      return { kind: 'native-keyframe', sessionId };
     default:
       return null;
   }

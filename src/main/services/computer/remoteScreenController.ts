@@ -49,6 +49,10 @@ import type { DesktopBackend } from './backend';
 import { HeldDrag } from './heldDrag';
 import { LockInputLimiter } from './lockInputLimiter';
 import type { MdnsCandidateResolver } from './mdnsCandidate';
+import {
+  createNativeScreenSessionManager,
+  type NativeScreenSessionManager,
+} from './nativeScreenSession';
 import { pointerPlacement } from './pointerPlacement';
 import {
   type CloseDesktopWindowDeps,
@@ -239,11 +243,38 @@ export class RemoteScreenController {
   private lastDrag: HeldDrag | null = null;
   private lockInputLimiter: LockInputLimiter | null = null;
   private readonly newVideoAttempt: (number: number) => VideoAttempt;
+  private nativeSession: NativeScreenSessionManager | null = null;
 
   constructor(private readonly deps: RemoteScreenControllerDeps) {
     this.idleTimeoutMs = deps.idleTimeoutMs ?? REMOTE_SCREEN_DEFAULTS.idleTimeoutMs;
     this.now = deps.now ?? Date.now;
     this.newVideoAttempt = createVideoLog(this.now, Boolean(deps.resolveMdnsCandidate));
+  }
+
+  private ensureNativeSession(): NativeScreenSessionManager {
+    this.nativeSession ??= createNativeScreenSessionManager({
+      onOffer: (sessionId, sdp, codecs) => {
+        if (this.active?.sessionId !== sessionId) return;
+        this.active.sink.sendEvent({ kind: 'native-offer', sessionId, sdp, codecs });
+      },
+      onIce: (sessionId, candidate, sdpMid) => {
+        if (this.active?.sessionId !== sessionId) return;
+        this.active.sink.sendEvent({ kind: 'native-ice', sessionId, candidate, sdpMid });
+      },
+      onDowngrade: (sessionId, reason) => {
+        if (this.active?.sessionId !== sessionId) return;
+        this.active.sink.sendEvent({ kind: 'native-downgrade', sessionId, reason });
+      },
+      onActive: (sessionId) => {
+        if (this.active?.sessionId !== sessionId) return;
+        this.active.mode = 'webrtc';
+        this.driver?.confirmWebRtcVideo(sessionId);
+      },
+      onActivity: (sessionId) => {
+        if (this.active?.sessionId === sessionId) this.resetIdleTimer(this.active);
+      },
+    });
+    return this.nativeSession;
   }
 
   private ensureDriver(): CaptureDriver {
@@ -804,6 +835,7 @@ export class RemoteScreenController {
     const previousSource = session.source;
     void this.endDrag(session).catch(() => undefined);
     session.source = source;
+    this.nativeSession?.onSourceChanged(session.sessionId, source);
     if (session.lockPreview) this.startLockPreview(session);
     session.rect = { x: source.x, y: source.y, width: source.width, height: source.height };
     session.rectUpdatedAt = this.now();
@@ -867,6 +899,7 @@ export class RemoteScreenController {
       quality: opts.quality,
       relayLimit: opts.relayLimit,
     };
+    this.nativeSession?.updateOptions(session.sessionId, opts.maxWidth, opts.maxHeight, opts.fps);
     this.resetIdleTimer(session);
     const scaled = fitAspectSize(
       session.source.width,
@@ -1337,6 +1370,31 @@ export class RemoteScreenController {
         case 'video-playing':
           session.video?.firstFrame();
           driver.confirmWebRtcVideo(signal.sessionId);
+          return { ok: true };
+        case 'request-native-offer':
+          await this.ensureNativeSession().requestOffer({
+            sessionId: signal.sessionId,
+            source: session.source,
+            maxWidth: session.opts.maxWidth,
+            maxHeight: session.opts.maxHeight,
+            fps: session.opts.fps,
+            codecs: signal.codecs,
+            yuv444: signal.yuv444,
+            hybridTiles: signal.hybridTiles,
+            iceServers: signal.iceServers,
+          });
+          return { ok: true };
+        case 'native-answer':
+          this.nativeSession?.setAnswer(signal.sessionId, signal.sdp);
+          return { ok: true };
+        case 'native-ice':
+          this.nativeSession?.addIce(signal.sessionId, signal.candidate, signal.sdpMid);
+          return { ok: true };
+        case 'native-downgrade':
+          this.nativeSession?.downgrade(signal.sessionId, signal.reason);
+          return { ok: true };
+        case 'native-keyframe':
+          this.nativeSession?.requestKeyframe(signal.sessionId);
           return { ok: true };
       }
     } catch (error) {
@@ -1982,8 +2040,10 @@ export class RemoteScreenController {
     const session = this.active;
     if (!session) return;
     session.tap = null;
-    if (locked) this.pauseCapture(session);
-    else if (session.capture.kind === 'locked') this.resumeCapture(session);
+    if (locked) {
+      this.nativeSession?.stop();
+      this.pauseCapture(session);
+    } else if (session.capture.kind === 'locked') this.resumeCapture(session);
   }
 
   getActiveSessionId(): string | null {
@@ -1996,6 +2056,8 @@ export class RemoteScreenController {
     }
     // 已经在撤就别再撤：那次排在还原适配之后，重复的会抢到前面
     if (!this.closingVirtualDisplay) void this.releaseVirtualDisplay();
+    this.nativeSession?.dispose();
+    this.nativeSession = null;
     this.driver?.dispose();
     this.driver = null;
     this.deps.banner.dispose();
@@ -2038,6 +2100,7 @@ export class RemoteScreenController {
     }
     this.bannerPassthroughDepth = 0;
     session.leaseAbort.abort();
+    this.nativeSession?.stop();
     this.driver?.stop();
     this.deps.banner.hide();
     // 适配可能是在虚拟屏上做的：先还原适配，再撤屏归位
