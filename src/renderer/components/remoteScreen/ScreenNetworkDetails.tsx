@@ -3,6 +3,7 @@ import { Signal, SignalLow, SignalMedium } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import { codecHint } from './screenCodecHint';
 import {
   createNetworkSampler,
   formatBitrate,
@@ -38,6 +39,8 @@ export interface ScreenNetworkDetailsProps {
   read: () => Promise<{ line: unknown; snapshot: PeerSnapshot } | null>;
   targetFps: number;
   connectedAt: number | null;
+  /** 这一场里电脑的报价有没有出现过 H.264；null 表示还没收到报价 */
+  h264Offered?: boolean | null;
   className?: string;
 }
 
@@ -94,6 +97,7 @@ export function ScreenNetworkDetails({
   read,
   targetFps,
   connectedAt,
+  h264Offered = null,
   className,
 }: ScreenNetworkDetailsProps) {
   const { t } = useI18n();
@@ -106,6 +110,7 @@ export function ScreenNetworkDetails({
   const show = (value: number | null | undefined, format: (value: number) => string) =>
     value == null ? NONE : format(value);
   const path: NetworkPath | null = reading?.path ?? null;
+  const codecNote = codecHint(reading?.codec, h264Offered);
   const direct = path?.kind === 'relay' ? null : path;
   const ipText = (ip: string | null | undefined) =>
     path?.kind === 'relay' ? t('Not shown via relay') : (ip ?? NONE);
@@ -157,7 +162,10 @@ export function ScreenNetworkDetails({
             {show(rates?.loss, formatLoss)}
           </Row>
           <Row name="codec" label={t('Video encoding')}>
-            {reading?.codec ?? NONE}
+            <span>
+              {reading?.codec ?? NONE}
+              {codecNote && <span className="text-white/50"> · {t(codecNote)}</span>}
+            </span>
           </Row>
         </dl>
 

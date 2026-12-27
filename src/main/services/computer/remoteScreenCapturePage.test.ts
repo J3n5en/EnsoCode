@@ -463,7 +463,7 @@ describe('remote screen capture page', () => {
     page.codec = 'video/H264';
     page.encodedFps = 8;
     // 桌面一直在动（每拍 45 帧），编码器只编出 6 帧：这才是编码跟不上
-    for (let i = 0; i < 3; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       page.decodedFrames += 45;
       page.encodedFrames += 6;
       page.pulse();
