@@ -86,6 +86,15 @@ const checks = {
     execFileSync(path.join(resources, 'rtk', isWindows ? 'rtk.exe' : 'rtk'), ['--version'])
       .toString()
       .trim(),
+  'native screen stream': () => {
+    const dir = path.join(resources, 'screen-stream');
+    if (process.platform !== 'darwin' && !isWindows) {
+      if (existsSync(dir)) throw new Error('only macOS and Windows packages may carry it');
+      return 'not included';
+    }
+    const exe = path.join(dir, isWindows ? 'enso-screen-stream.exe' : 'enso-screen-stream');
+    return execFileSync(exe, ['--version']).toString().trim();
+  },
   'windows lock screen service': () => {
     const dir = path.join(resources, 'win-lock-service');
     if (!isWindows) {

@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import { findArchMismatches } from '../src/tooling/packagedArch.mjs';
 import stripPackagedNatives from '../src/tooling/stripPackagedNatives.mjs';
 import { copyRtkDistribution } from './rtk.mjs';
+import { verifyPackagedScreenStream } from './screen-stream.mjs';
 import { verifyPackagedLockService } from './win-lock-service.mjs';
 
 const ARCH_NAME = ['ia32', 'x64', 'armv7l', 'arm64', 'universal'];
@@ -34,6 +35,11 @@ export default async function afterPack(context) {
     archName(context.arch)
   );
   verifyPackagedLockService(root, packagedResourcesDir(context), context.electronPlatformName);
+  verifyPackagedScreenStream(
+    packagedResourcesDir(context),
+    context.electronPlatformName,
+    archName(context.arch)
+  );
   // mac 会在 Apple 芯片上交叉打 x64：签名前拦住混进包里的别架构二进制
   if (context.electronPlatformName === 'darwin') {
     const arch = archName(context.arch);

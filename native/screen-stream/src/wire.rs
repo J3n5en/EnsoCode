@@ -55,7 +55,6 @@ pub fn encode_dual_yuv444_payload(main_annex_b: &[u8], aux_annex_b: &[u8]) -> Ve
 mod tests {
     use super::*;
 
-
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }
@@ -80,8 +79,15 @@ mod tests {
 
         let dual_payload =
             encode_dual_yuv444_payload(&[0, 0, 0, 1, 0x65, 0x11], &[0, 0, 0, 1, 0x65, 0x22, 0x33]);
-        let dual =
-            encode_wire_packet(WireCodec::H264Yuv444Dual, 0, 0xffff_ffff, 64, 48, 1234, &dual_payload);
+        let dual = encode_wire_packet(
+            WireCodec::H264Yuv444Dual,
+            0,
+            0xffff_ffff,
+            64,
+            48,
+            1234,
+            &dual_payload,
+        );
         assert_eq!(
             hex(&dual),
             "454e535601030000ffffffff40003000d2040000110000000600000000000001651100000001652233"

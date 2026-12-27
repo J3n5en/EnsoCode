@@ -135,6 +135,12 @@ jobs:
           security list-keychain -d user -s $KEYCHAIN_PATH
           rm $RUNNER_TEMP/certificate.p12
 
+      - name: Build native screen stream (${{ matrix.arch }})
+        run: |
+          TARGET=$([ "${{ matrix.arch }}" = "arm64" ] && echo aarch64-apple-darwin || echo x86_64-apple-darwin)
+          rustup toolchain install 1.101.0 --profile minimal --target "$TARGET"
+          RUSTUP_TOOLCHAIN=1.101.0 node scripts/build-screen-stream.mjs "${{ matrix.arch }}"
+
       - name: Build macOS (${{ matrix.arch }})
         run: npx electron-builder --mac --${{ matrix.arch }} --publish ${{ inputs.publish }}
         env:
@@ -217,11 +223,12 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
 
-      - name: Build lock screen service
+      - name: Build Windows native helpers
         shell: bash
         run: |
           rustup toolchain install 1.101.0 --profile minimal
           RUSTUP_TOOLCHAIN=1.101.0 node scripts/build-win-lock-service.mjs
+          RUSTUP_TOOLCHAIN=1.101.0 node scripts/build-screen-stream.mjs x64
 
       - name: Build Windows
         run: npx electron-builder --win --x64 --publish ${{ inputs.publish }}

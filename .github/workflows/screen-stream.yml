@@ -1,0 +1,94 @@
+name: Native Screen Stream
+
+on:
+  pull_request:
+    paths:
+      - 'native/screen-stream/**'
+      - 'scripts/*screen-stream*'
+      - 'src/main/services/computer/nativeScreen*.ts'
+      - 'src/main/services/computer/nativeMediaTransport.ts'
+      - 'src/shared/computer/screenWire.ts'
+      - '.github/workflows/screen-stream.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'native/screen-stream/**'
+      - 'scripts/*screen-stream*'
+      - 'src/main/services/computer/nativeScreen*.ts'
+      - 'src/main/services/computer/nativeMediaTransport.ts'
+      - 'src/shared/computer/screenWire.ts'
+      - '.github/workflows/screen-stream.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: screen-stream-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install Rust
+        run: >-
+          rustup toolchain install 1.101.0 --profile minimal
+          --component clippy --component rustfmt
+          --target aarch64-apple-darwin --target x86_64-apple-darwin
+
+      - name: Rust tests and lints
+        working-directory: native/screen-stream
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Build arm64 & x64
+        run: |
+          node scripts/build-screen-stream.mjs arm64
+          ./native/screen-stream/dist/enso-screen-stream --version
+          node scripts/build-screen-stream.mjs x64
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    env:
+      RUSTUP_TOOLCHAIN: 1.101.0
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Install Rust
+        run: rustup toolchain install 1.101.0 --profile minimal --component clippy --component rustfmt
+
+      - name: Rust tests and lints
+        working-directory: native/screen-stream
+        shell: bash
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+
+      - name: Build x64
+        shell: bash
+        run: |
+          node scripts/build-screen-stream.mjs x64
+          ./native/screen-stream/dist/enso-screen-stream.exe --version

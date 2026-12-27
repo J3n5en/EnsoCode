@@ -50,8 +50,17 @@ fn emit_diag(json: &str) {
 }
 
 fn main() {
+    if matches!(
+        std::env::args().nth(1).as_deref(),
+        Some("--version" | "-V" | "version")
+    ) {
+        println!("{} {}", env!("CARGO_PKG_NAME"), env!("CARGO_PKG_VERSION"));
+        return;
+    }
+
     let mut backend = create_platform_backend();
-    let codecs_json = serde_json::to_string(backend.supported_codecs()).unwrap_or_else(|_| "[]".into());
+    let codecs_json =
+        serde_json::to_string(backend.supported_codecs()).unwrap_or_else(|_| "[]".into());
     emit_diag(&format!(
         "{{\"event\":\"ready\",\"backend\":\"{}\",\"codecs\":{}}}",
         backend.name(),
