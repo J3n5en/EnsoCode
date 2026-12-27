@@ -568,7 +568,16 @@ export type RemoteScreenSignalToHost =
   | { kind: 'native-downgrade'; sessionId: string; reason?: string }
   | { kind: 'native-keyframe'; sessionId: string }
   /** 开关宿主剪贴板自动推送 */
-  | { kind: 'clipboard-sync-toggle'; sessionId: string; enabled: boolean };
+  | { kind: 'clipboard-sync-toggle'; sessionId: string; enabled: boolean }
+  /** 开关被控端物理屏幕隐私防窥黑屏 */
+  | { kind: 'privacy-mode'; sessionId: string; enabled: boolean }
+  /** 开关断开远控后自动锁屏 */
+  | { kind: 'auto-lock-on-disconnect'; sessionId: string; enabled: boolean }
+  /** 远程锁屏或休眠 */
+  | { kind: 'power-action'; sessionId: string; action: 'lock' | 'sleep' }
+  /** 临时修改被控端物理显示器分辨率（断开时自动还原） */
+  | { kind: 'set-display-mode'; sessionId: string; width: number; height: number }
+  | { kind: 'restore-display-mode'; sessionId: string };
 
 /** 按着左键没动时，隔这么久也要报一次平安 */
 export const REMOTE_SCREEN_DRAG_HEARTBEAT_MS = 1_000;
@@ -1185,6 +1194,32 @@ export function parseRemoteScreenSignal(input: unknown): RemoteScreenSignalToHos
     case 'clipboard-sync-toggle':
       if (typeof input.enabled !== 'boolean') return null;
       return { kind: 'clipboard-sync-toggle', sessionId, enabled: input.enabled };
+    case 'privacy-mode':
+      if (typeof input.enabled !== 'boolean') return null;
+      return { kind: 'privacy-mode', sessionId, enabled: input.enabled };
+    case 'auto-lock-on-disconnect':
+      if (typeof input.enabled !== 'boolean') return null;
+      return { kind: 'auto-lock-on-disconnect', sessionId, enabled: input.enabled };
+    case 'power-action':
+      if (input.action !== 'lock' && input.action !== 'sleep') return null;
+      return { kind: 'power-action', sessionId, action: input.action };
+    case 'set-display-mode': {
+      const width =
+        typeof input.width === 'number' && Number.isInteger(input.width) ? input.width : 0;
+      const height =
+        typeof input.height === 'number' && Number.isInteger(input.height) ? input.height : 0;
+      if (
+        width < REMOTE_SCREEN_LIMITS.minWidth ||
+        width > 7680 ||
+        height < REMOTE_SCREEN_LIMITS.minHeight ||
+        height > 4320
+      ) {
+        return null;
+      }
+      return { kind: 'set-display-mode', sessionId, width, height };
+    }
+    case 'restore-display-mode':
+      return { kind: 'restore-display-mode', sessionId };
     default:
       return null;
   }
