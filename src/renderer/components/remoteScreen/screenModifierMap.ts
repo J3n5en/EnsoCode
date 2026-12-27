@@ -52,7 +52,8 @@ export function remapKeyboardModifiers(
     remotePlatform: string;
   }
 ): RemoteScreenModifier[] {
-  if (mods.length === 0 || options.mode === 'direct') return [...mods];
+  // 远端平台还没拿到时不知道对面习惯，不能按「非 Mac」处理
+  if (mods.length === 0 || options.mode === 'direct' || !options.remotePlatform) return [...mods];
 
   const swap = (list: readonly RemoteScreenModifier[]): RemoteScreenModifier[] => {
     const out: RemoteScreenModifier[] = [];
@@ -103,24 +104,10 @@ const SYSTEM_LOCK_CODES = [
   'Space',
 ];
 
-interface NavigatorKeyboardLock {
-  lock?(keyCodes?: string[]): Promise<void>;
-  unlock?(): void;
-}
-
-export function acquireSystemKeyboardLock(): () => void {
-  const kb =
-    typeof navigator !== 'undefined'
-      ? ((navigator as Navigator & { keyboard?: NavigatorKeyboardLock }).keyboard ?? null)
-      : null;
-  if (!kb || typeof kb.lock !== 'function') return () => {};
-  let active = true;
-  void Promise.resolve(kb.lock(SYSTEM_LOCK_CODES)).catch(() => undefined);
-  return () => {
-    if (!active) return;
-    active = false;
-    try {
-      kb.unlock?.();
-    } catch {}
-  };
+/**
+ * 全屏时 Keyboard Lock 要锁的键。浏览器只在 JS 全屏里捕获系统键，所以「拦截系统快捷键」
+ * 只是给全屏那把锁加键；关掉时仍锁 Esc（Esc 归远端，长按 Esc 两秒由浏览器放人）。
+ */
+export function systemKeyboardLockCodes(captureSystemKeys: boolean): string[] {
+  return captureSystemKeys ? [...SYSTEM_LOCK_CODES] : ['Escape'];
 }

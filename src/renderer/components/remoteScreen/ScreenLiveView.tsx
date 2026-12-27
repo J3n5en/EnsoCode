@@ -149,6 +149,7 @@ import {
   resumeFailureText,
 } from './screenFailure';
 import { createInputRejectionNotice } from './screenInputNotice';
+import { systemKeyboardLockCodes } from './screenModifierMap';
 import { type CursorPoint, createScreenMoveSender } from './screenMoveSender';
 import { createNativeScreenClient, type NativeScreenClient } from './screenNativeClient';
 import { jpegSnapshot, type PeerSnapshot, readPeerSnapshot } from './screenNetworkStats';
@@ -1055,7 +1056,6 @@ export function ScreenLiveView({
     modifiers,
     modifierMapMode,
     remotePlatform: sources?.platform ?? '',
-    captureSystemKeys,
     onClearModifiers: consumeModifiers,
     onSendInput: sendInput,
   });
@@ -2396,8 +2396,11 @@ export function ScreenLiveView({
     });
   }, [systemPipState, t]);
 
-  const browserFullscreen = useBrowserFullscreen(!minimized, () =>
-    addToast({ type: 'error', title: t("The browser didn't go fullscreen. Please tap again") })
+  const browserFullscreen = useBrowserFullscreen(
+    !minimized,
+    () =>
+      addToast({ type: 'error', title: t("The browser didn't go fullscreen. Please tap again") }),
+    systemKeyboardLockCodes(captureSystemKeys)
   );
   const fullscreen = inWindow ? windowFullscreen : browserFullscreen;
   const maximized = useWindowMaximized(inWindow);

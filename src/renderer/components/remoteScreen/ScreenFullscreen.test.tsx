@@ -12,6 +12,20 @@ vi.mock('@/components/ui/toast', () => ({ addToast }));
 import { createScreenHarness, skipTouchGuides } from './screenLive.testUtils';
 
 const BUTTON = 'screen-fullscreen';
+/** 拦截系统快捷键默认开启时要锁的全部键 */
+const SYSTEM_KEYS = [
+  'Escape',
+  'Tab',
+  'MetaLeft',
+  'MetaRight',
+  'AltLeft',
+  'AltRight',
+  'KeyW',
+  'KeyT',
+  'KeyN',
+  'KeyR',
+  'Space',
+];
 
 /** 给一份文档装上浏览器的全屏能力；同一时间只有一个元素全屏，状态变了才发 fullscreenchange */
 function installFullscreen(view: Window) {
@@ -212,11 +226,34 @@ describe('hiding the browser address bar while controlling the screen', () => {
   it('sends Esc to the computer instead of losing full screen, where the browser allows it', async () => {
     width = 1280;
     await phone.enter();
+    // 只有 JS 全屏才能拿到系统键，控屏本身不该锁键盘
     expect(browser.lock).not.toHaveBeenCalled();
     await phone.click(BUTTON);
-    expect(browser.lock).toHaveBeenCalledWith(['Escape']);
+    expect(browser.lock).toHaveBeenCalledWith(SYSTEM_KEYS);
     phone.leave();
     expect(browser.unlock).toHaveBeenCalled();
+  });
+
+  it('locks only Esc when forwarding system shortcuts is turned off', async () => {
+    localStorage.setItem('enso-remote-screen-capture-system-keys', 'false');
+    width = 1280;
+    await phone.enter();
+    await phone.click(BUTTON);
+    expect(browser.lock).toHaveBeenCalledWith(['Escape']);
+  });
+
+  it('relocks when the switch changes while still full screen', async () => {
+    width = 1280;
+    await phone.enter();
+    await phone.click(BUTTON);
+    browser.lock.mockClear();
+
+    await phone.click('screen-quality-toggle');
+    await phone.click('screen-capture-system-keys');
+    expect(browser.lock).toHaveBeenLastCalledWith(['Escape']);
+
+    await phone.click('screen-capture-system-keys');
+    expect(browser.lock).toHaveBeenLastCalledWith(SYSTEM_KEYS);
   });
 
   it('puts the whole phone page on screen, not just the frame inside it', async () => {

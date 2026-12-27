@@ -38,8 +38,16 @@ export interface BrowserFullscreen {
   toggle: () => void;
 }
 
-/** 用浏览器全屏藏掉地址栏；active 变 false 或页面被换掉时一并退出 */
-export function useBrowserFullscreen(active: boolean, onRefused: () => void): BrowserFullscreen {
+/**
+ * 用浏览器全屏藏掉地址栏；active 变 false 或页面被换掉时一并退出。
+ * lockKeys 只在这里锁：Keyboard Lock 只在 JS 全屏里生效，别处调用既拿不到系统键，
+ * 又会在自己的清理里 unlock 掉全屏这把锁。
+ */
+export function useBrowserFullscreen(
+  active: boolean,
+  onRefused: () => void,
+  lockKeys: readonly string[] = ['Escape']
+): BrowserFullscreen {
   const inBrowser = useWindowChromeKind() === 'web';
   const [page] = useState(outerPage);
   const [supported] = useState(
@@ -60,12 +68,29 @@ export function useBrowserFullscreen(active: boolean, onRefused: () => void): Br
   );
   const on = useSyncExternalStore(subscribe, () => isOn(page));
 
+  const wantedKeys = lockKeys.join(',');
+  const lockedKeys = useRef<string | null>(null);
+  // 全屏时锁键，全屏期间改了要锁的键（比如关掉「拦截系统快捷键」）就重锁一次：
+  // lock() 会用新列表替换旧列表
+  useEffect(() => {
+    if (!on) {
+      lockedKeys.current = null;
+      return;
+    }
+    if (!wantedKeys || lockedKeys.current === wantedKeys) return;
+    lockedKeys.current = wantedKeys;
+    void keyboardOf(page)
+      ?.lock?.(wantedKeys.split(','))
+      .catch(() => undefined);
+  }, [on, page, wantedKeys]);
+
   const activeRef = useRef(false);
   useEffect(() => {
     if (!active || !available) return;
     activeRef.current = true;
     const end = () => {
       activeRef.current = false;
+      lockedKeys.current = null;
       leave(page);
     };
     // 手机页面重连时直接换掉整个 iframe，不会走 React 卸载
@@ -84,13 +109,7 @@ export function useBrowserFullscreen(active: boolean, onRefused: () => void): Br
       return;
     }
     // 浏览器答应得晚，控屏可能已经关了
-    if (!activeRef.current) {
-      leave(page);
-      return;
-    }
-    void keyboardOf(page)
-      ?.lock?.(['Escape'])
-      .catch(() => undefined);
+    if (!activeRef.current) leave(page);
   };
 
   return { available, on, toggle: () => (on ? leave(page) : void enter()) };

@@ -27,11 +27,7 @@ import {
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { ScreenModifierKey } from './ScreenComputerKeyboard';
-import {
-  acquireSystemKeyboardLock,
-  detectLocalPlatform,
-  remapKeyboardModifiers,
-} from './screenModifierMap';
+import { detectLocalPlatform, remapKeyboardModifiers } from './screenModifierMap';
 import type { StickyModifiers } from './stickyModifiers';
 
 const SENTINEL = ' ';
@@ -196,7 +192,6 @@ export function usePhysicalRemoteKeyboard(options: {
   modifiers: readonly RemoteScreenModifier[];
   modifierMapMode?: RemoteScreenModifierMapMode;
   remotePlatform?: string;
-  captureSystemKeys?: boolean;
   onClearModifiers: () => void;
   onSendInput: (command: RemoteScreenInputCommand) => void;
 }) {
@@ -205,7 +200,6 @@ export function usePhysicalRemoteKeyboard(options: {
     modifiers,
     modifierMapMode = 'smart',
     remotePlatform = '',
-    captureSystemKeys = false,
     onClearModifiers,
     onSendInput,
   } = options;
@@ -220,11 +214,6 @@ export function usePhysicalRemoteKeyboard(options: {
   clearRef.current = onClearModifiers;
   const sendRef = useRef(onSendInput);
   sendRef.current = onSendInput;
-
-  useEffect(() => {
-    if (!enabled || !captureSystemKeys) return;
-    return acquireSystemKeyboardLock();
-  }, [captureSystemKeys, enabled]);
 
   useEffect(() => {
     if (!enabled) return;
