@@ -68,8 +68,6 @@ import { SCREEN_STUN_SERVERS } from '@shared/pair/stunServers';
 import { nativeCaptionSize, REMOTE_SCREEN_TRAFFIC_LIGHT_INSET } from '@shared/windowControls';
 import {
   AlertTriangle,
-  ArrowDown,
-  ArrowUp,
   ChevronDown,
   ChevronsUp,
   ChevronsUpDown,
@@ -130,8 +128,9 @@ import { ScreenMenuRow } from './ScreenMenuRow';
 import { ScreenNetworkDetails } from './ScreenNetworkDetails';
 import { ScreenQuickRow } from './ScreenQuickRow';
 import { ScreenScaleMenu } from './ScreenScaleMenu';
+import { ScreenScrollBall } from './ScreenScrollBall';
 import { ScreenStutterHint } from './ScreenStutterHint';
-import { COLLAPSED_SCROLL_STRIP, ScreenToolbarHandle } from './ScreenToolbarHandle';
+import { ScreenToolbarHandle } from './ScreenToolbarHandle';
 import { ScreenTouchGuide, TOUCH_MODE_ORDER, TOUCH_MODES } from './ScreenTouchGuide';
 import { classifyLinkTier, pickLinkQualityPreset, sameLinkPath } from './screenAutoQuality';
 import {
@@ -254,9 +253,6 @@ interface TapFeedback {
 }
 
 const PICTURE_CENTER: CursorPoint = { fx: 0.5, fy: 0.5 };
-/** 滚动条拖这么远才算滚，免得碰一下就动 */
-const SCROLL_STRIP_START_PX = 3;
-const SCROLL_STRIP_GAIN = 3;
 /** 双指滚动按两指中点算成一根手指，交给单指滚动那套去滚；编号不会和真手指撞上 */
 const PAIR_POINTER_ID = -1;
 
@@ -288,7 +284,7 @@ const MOUSE_DRAG_THRESHOLD_PX = 3;
 const TRACKPAD_GAIN = 1.4;
 /** 放大时两指很少同时落下；这段时间里先不把单指移动发给电脑，等等看有没有第二根手指 */
 const SECOND_FINGER_WAIT_MS = 100;
-/** 光标离画面区边缘这么近，放大的画面就跟着移；比右侧滚动条宽，光标不会钻到它下面 */
+/** 光标离画面区边缘这么近，放大的画面就跟着移；比滚动球宽，光标不会钻到它下面 */
 const CURSOR_FOLLOW_MARGIN_PX = 56;
 /** 光标已经在外面时画面滑过去的快慢：每过这么久，剩下的路少掉约三分之二 */
 const CURSOR_FOLLOW_GLIDE_MS = 80;
@@ -534,6 +530,13 @@ export function ScreenLiveView({
   const [scrollStripOn, setScrollStripOn] = useState(
     () => readScreenPref('scroll-strip') !== 'false'
   );
+  const [scrollBallBounds, setScrollBallBounds] = useState<{
+    left: number;
+    top: number;
+    width: number;
+    height: number;
+  } | null>(null);
+  const [scrollGestureEpoch, setScrollGestureEpoch] = useState(0);
   const lowLatencyRef = useRef(lowLatency);
   lowLatencyRef.current = lowLatency;
   const remoteAudioRef = useRef(remoteAudio);
@@ -695,7 +698,6 @@ export function ScreenLiveView({
   const touchGestureRef = useRef(createTouchGestureController());
   const inertiaRafRef = useRef<number | null>(null);
   const followRafRef = useRef<number | null>(null);
-  const scrollDragRef = useRef<{ pointerId: number; lastY: number; started: boolean } | null>(null);
 
   const softKeyboardInset = useSoftKeyboardInset(!minimized && keyboardOpen);
   const safeArea = useScreenSafeArea(!minimized);
@@ -1237,7 +1239,7 @@ export function ScreenLiveView({
     activePointersRef.current.clear();
     twoFingerRef.current = null;
     pairRef.current = null;
-    scrollDragRef.current = null;
+    setScrollGestureEpoch((epoch) => epoch + 1);
     scrollSender.cancel();
     if (inertiaRafRef.current !== null) cancelAnimationFrame(inertiaRafRef.current);
     inertiaRafRef.current = null;
@@ -4024,47 +4026,6 @@ export function ScreenLiveView({
     ]
   );
 
-  const handleScrollPointerDown = useCallback((ev: ReactPointerEvent<HTMLDivElement>) => {
-    ev.stopPropagation();
-    ev.currentTarget.setPointerCapture?.(ev.pointerId);
-    scrollDragRef.current = { pointerId: ev.pointerId, lastY: ev.clientY, started: false };
-  }, []);
-
-  const handleScrollPointerMove = useCallback(
-    (ev: ReactPointerEvent<HTMLDivElement>) => {
-      const drag = scrollDragRef.current;
-      if (!drag || drag.pointerId !== ev.pointerId) return;
-      ev.stopPropagation();
-      const deltaY = ev.clientY - drag.lastY;
-      if (!drag.started && Math.abs(deltaY) < SCROLL_STRIP_START_PX) return;
-      drag.started = true;
-      const dy = Math.round(deltaY * SCROLL_STRIP_GAIN);
-      if (dy === 0) return;
-      drag.lastY += dy / SCROLL_STRIP_GAIN;
-      queueScroll({ ...offPictureSpot(), dx: 0, dy });
-    },
-    [offPictureSpot, queueScroll]
-  );
-
-  const handleScrollPointerUp = useCallback(
-    (ev: ReactPointerEvent<HTMLDivElement>) => {
-      if (scrollDragRef.current?.pointerId !== ev.pointerId) return;
-      handleScrollPointerMove(ev);
-      scrollDragRef.current = null;
-      endScrollBurst();
-    },
-    [endScrollBurst, handleScrollPointerMove]
-  );
-
-  const handleScrollPointerCancel = useCallback(
-    (ev: ReactPointerEvent<HTMLDivElement>) => {
-      if (scrollDragRef.current?.pointerId !== ev.pointerId) return;
-      scrollDragRef.current = null;
-      scrollSender.cancel();
-    },
-    [scrollSender.cancel]
-  );
-
   const readNetwork = async () => {
     const sid = sessionIdRef.current;
     if (phase !== 'live' || !sid) return null;
@@ -4895,44 +4856,6 @@ export function ScreenLiveView({
                 <RefreshCw className="h-3 w-3" />
                 <span>{t('Refresh')}</span>
               </button>
-            </div>
-          )}
-
-          {/* 收起工具栏后也要留着：触控板和拖拽模式放大画面后只能靠它滚 */}
-          {!minimized && scrollStripAvailable && scrollStripOn && (
-            <div
-              data-enso="screen-scroll-strip"
-              title={t('Scroll strip')}
-              onPointerDown={handleScrollPointerDown}
-              onPointerMove={handleScrollPointerMove}
-              onPointerUp={handleScrollPointerUp}
-              onPointerCancel={handleScrollPointerCancel}
-              style={toolbarsCollapsed ? COLLAPSED_SCROLL_STRIP : undefined}
-              className={cn(
-                'group absolute touch-none',
-                toolbarsCollapsed ? 'px-2.5' : 'inset-y-12 right-1 w-8'
-              )}
-            >
-              <div
-                className={cn(
-                  'flex h-full flex-col items-center justify-center rounded-full border',
-                  toolbarsCollapsed
-                    ? 'border-white/15 bg-black/10 text-white/85 group-active:bg-black/25'
-                    : 'border-white/10 bg-white/5 text-white/45 group-active:bg-white/15'
-                )}
-              >
-                <div
-                  className={cn(
-                    'flex flex-col items-center',
-                    // 收起后画面会垫在下面，深色底才能在白色窗口上看得见
-                    toolbarsCollapsed && 'rounded-full bg-black/40 px-1 py-2.5'
-                  )}
-                >
-                  <ArrowUp className="h-3 w-3" />
-                  <div className="my-1.5 h-8 w-1 rounded-full bg-white/30" />
-                  <ArrowDown className="h-3 w-3" />
-                </div>
-              </div>
             </div>
           )}
 
@@ -5818,7 +5741,7 @@ export function ScreenLiveView({
         <ScreenToolbarHandle
           insets={stageInsets}
           topClear={caption?.height}
-          scrollStrip={scrollStripOn}
+          scrollBall={scrollBallBounds}
           screen={safeArea.screen}
           onShow={() => setToolbars(false)}
           onToastClearance={setToastClearance}
@@ -5869,6 +5792,17 @@ export function ScreenLiveView({
                 }
               : undefined
           }
+        />
+      )}
+      {!minimized && scrollStripAvailable && scrollStripOn && (
+        <ScreenScrollBall
+          insets={stageInsets}
+          screen={safeArea.screen}
+          gestureEpoch={scrollGestureEpoch}
+          onScrollDelta={(dx, dy) => queueScroll({ ...offPictureSpot(), dx, dy })}
+          onScrollEnd={endScrollBurst}
+          onScrollCancel={() => scrollSender.cancel()}
+          onBoundsChange={setScrollBallBounds}
         />
       )}
       {/* 系统画中画专用。必须留在屏幕范围内：移到屏幕外时 iOS 不给它画面，小窗是黑的 */}

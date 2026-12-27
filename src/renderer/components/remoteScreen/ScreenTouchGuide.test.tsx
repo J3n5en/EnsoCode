@@ -256,14 +256,16 @@ describe('holding a finger in touch scroll mode', () => {
 
 describe('scroll strip', () => {
   const STRIP = 'screen-scroll-strip';
-  const flick = async (dy = 100) => {
+  const expand = () => tap([0, 0], 'screen-scroll-ball');
+  const flick = async (dy = 100, dx = 0) => {
     phone.inputs.length = 0;
+    if (!phone.find(STRIP)) await expand();
     finger('down', [390, 300], STRIP);
     await wait(16);
-    finger('move', [390, 300 + dy * 0.2], STRIP);
+    finger('move', [390 + dx * 0.2, 300 + dy * 0.2], STRIP);
     await wait(16);
-    finger('move', [390, 300 + dy], STRIP);
-    finger('up', [390, 300 + dy], STRIP);
+    finger('move', [390 + dx, 300 + dy], STRIP);
+    finger('up', [390 + dx, 300 + dy], STRIP);
     await wait(500);
   };
 
@@ -274,10 +276,23 @@ describe('scroll strip', () => {
     expect(new Set(kinds())).toEqual(new Set(['scroll']));
   });
 
+  it('sends a sideways flick as horizontal scroll only', async () => {
+    await enter('touch');
+    await flick(0, 100);
+    const sum = phone.inputs.reduce(
+      (acc, input) =>
+        input.kind === 'scroll' ? { dx: acc.dx + input.dx, dy: acc.dy + input.dy } : acc,
+      { dx: 0, dy: 0 }
+    );
+    expect(sum).toEqual({ dx: 300, dy: 0 });
+    expect(new Set(kinds())).toEqual(new Set(['scroll']));
+  });
+
   it('ignores a tap that wobbles and a flick the system took over', async () => {
     await enter('touch');
     await flick(2);
     expect(phone.inputs).toEqual([]);
+    await expand();
     finger('down', [390, 300], STRIP);
     finger('move', [390, 320], STRIP);
     phone.inputs.length = 0;
@@ -429,6 +444,7 @@ describe('gestures cut off half way', () => {
     expect(phone.find('screen-longpress-drag-badge')).toBeNull();
     phone.link({ state: 'online' });
     finger('up', MIDDLE);
+    await tap([0, 0], 'screen-scroll-ball');
     finger('down', [390, 300], 'screen-scroll-strip');
     finger('move', [390, 330], 'screen-scroll-strip');
     phone.inputs.length = 0;
