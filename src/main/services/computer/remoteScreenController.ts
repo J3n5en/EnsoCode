@@ -1431,6 +1431,7 @@ export class RemoteScreenController {
     try {
       switch (signal.kind) {
         case 'request-offer': {
+          this.nativeSession?.stop();
           session.video?.ended('computer', 'superseded');
           session.video = this.newVideoAttempt((session.video?.number ?? 0) + 1);
           session.mdnsPending = new Set();
@@ -1460,6 +1461,7 @@ export class RemoteScreenController {
           await this.addPhoneCandidate(session, driver, signal);
           return { ok: true };
         case 'downgrade':
+          this.nativeSession?.stop();
           session.mode = 'jpeg';
           (session.video ?? this.newVideoAttempt(0)).ended('phone', signal.reason);
           driver.downgradeWebRtc(signal.sessionId, signal.reason);
