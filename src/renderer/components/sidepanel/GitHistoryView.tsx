@@ -336,6 +336,8 @@ export function GitHistoryView({
   useEffect(() => {
     if (!selectedHash || selectedIndex !== -1 || activeLoading || activeError || !activeHasMore)
       return;
+    // 图表会带出远端/基准分支独有的提交，列表历史里永远找不到它们；不要为这种选中项翻完整个列表
+    if (view === 'list' && graphCommitByHash.has(selectedHash)) return;
     if (view === 'graph') setGraphSkip(graphEntries.length);
     else setSkip(commits.length);
   }, [
@@ -345,6 +347,7 @@ export function GitHistoryView({
     activeError,
     activeHasMore,
     view,
+    graphCommitByHash,
     graphEntries.length,
     commits.length,
   ]);

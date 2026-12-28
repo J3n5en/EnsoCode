@@ -487,6 +487,10 @@ describe('Git 版本管理', () => {
     git(repo, 'config', 'branch.feature.vscode-merge-base', 'refs/remotes/origin/feature');
     const normalized = await repository.graphHistory();
     expect(normalized.ok && normalized.refs.base).toBeNull();
+
+    git(repo, 'config', 'branch.feature.vscode-merge-base', 'feature');
+    const sameAsCurrent = await repository.graphHistory();
+    expect(sameAsCurrent.ok && sameAsCurrent.refs.base).toBeNull();
   });
 
   it('图表历史 detached HEAD 使用 HEAD 作当前引用且没有上游', async () => {
@@ -514,6 +518,12 @@ describe('Git 版本管理', () => {
       revision: tip,
       kind: 'head',
     });
+  });
+
+  it('图表历史不吞掉仓库级 git 错误', async () => {
+    const repository = await GitRepository.open(repo);
+    rmSync(join(repo, '.git'), { recursive: true, force: true });
+    await expect(repository.graphHistory()).rejects.toMatchObject({ code: 'not-repo' });
   });
 
   it('重命名按删除与新增列出，两边均可全部取消暂存', async () => {
