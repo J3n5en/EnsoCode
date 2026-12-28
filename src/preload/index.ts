@@ -188,6 +188,8 @@ import type {
   GitDiscardRequest,
   GitFileDiffRequest,
   GitFileDiffResult,
+  GitGraphHistoryRequest,
+  GitGraphHistoryResult,
   GitHistoryRequest,
   GitHistoryResult,
   GithubRepoSearchResult,
@@ -1423,6 +1425,8 @@ const electronAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.GIT_FILE_DIFF, request),
     history: (request: GitHistoryRequest): Promise<GitHistoryResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.GIT_HISTORY, request),
+    graphHistory: (request: GitGraphHistoryRequest): Promise<GitGraphHistoryResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.GIT_GRAPH_HISTORY, request),
     commitFiles: (request: GitCommitRequest): Promise<GitCommitFilesResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.GIT_COMMIT_FILES, request),
     commitDiff: (request: GitCommitDiffRequest): Promise<GitFileDiffResult> =>

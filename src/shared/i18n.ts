@@ -560,6 +560,8 @@ export const zhTranslations: Record<string, string> = {
   'History views': '历史视图',
   'History list': '列表',
   'History graph': '图表',
+  'Incoming Changes': '传入更改',
+  'Outgoing Changes': '传出更改',
   'View diff in Changes': '在改动中查看差异',
   'Back to working tree': '回到工作区',
   'Refs: {{refs}}': '引用：{{refs}}',

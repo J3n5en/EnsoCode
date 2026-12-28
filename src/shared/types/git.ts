@@ -24,6 +24,11 @@ export interface GitHistoryRequest extends GitRequest {
   head?: string;
 }
 
+export interface GitGraphHistoryRequest extends GitRequest {
+  skip?: number;
+  limit?: number;
+}
+
 export interface GitCommitRequest extends GitRequest {
   hash: string;
 }
@@ -101,6 +106,33 @@ export interface GitHistoryRef {
   name: string;
 }
 
+export type GitGraphReferenceKind = GitHistoryRefKind;
+
+export interface GitGraphReference {
+  /** 完整引用名：refs/heads/main、refs/remotes/origin/main、HEAD 等 */
+  id: string;
+  /** 显示名：main、origin/main、HEAD */
+  name: string;
+  /** 引用指向的提交哈希 */
+  revision: string;
+  kind: GitGraphReferenceKind;
+}
+
+export interface GitGraphRef {
+  id: string;
+  name: string;
+  revision: string;
+}
+
+export interface GitGraphRefs {
+  current: GitGraphRef | null;
+  remote: GitGraphRef | null;
+  base: GitGraphRef | null;
+}
+
+export type GitGraphRowKind = 'HEAD' | 'node' | 'incoming' | 'outgoing';
+export type GitGraphSegmentKind = 'straight' | 'branch' | 'merge' | 'dangling';
+
 export interface GitHistoryEntry {
   hash: string;
   /** 父提交哈希，顺序与 git 一致（第一个是主线父提交）；根提交与浅克隆边界为空数组 */
@@ -113,6 +145,21 @@ export interface GitHistoryEntry {
 
 export type GitHistoryResult =
   | { ok: true; commits: GitHistoryEntry[]; hasMore: boolean }
+  | GitFailure;
+
+export interface GitGraphHistoryEntry extends GitHistoryEntry {
+  /** 提交上的引用及其完整 id（按 git 输出顺序），供图表角色配色匹配 */
+  references: GitGraphReference[];
+}
+
+export type GitGraphHistoryResult =
+  | {
+      ok: true;
+      entries: GitGraphHistoryEntry[];
+      refs: GitGraphRefs;
+      mergeBase: string | null;
+      hasMore: boolean;
+    }
   | GitFailure;
 
 export type GitCommitFilesResult = { ok: true; files: GitFile[] } | GitFailure;

@@ -15,6 +15,7 @@ const harness = vi.hoisted(() => ({
     stage: vi.fn(),
     unstage: vi.fn(),
     history: vi.fn(),
+    graphHistory: vi.fn(),
     commitFiles: vi.fn(),
     commitDiff: vi.fn(),
   },
@@ -289,6 +290,13 @@ beforeEach(() => {
   harness.git.stage.mockReset().mockResolvedValue({ ok: true });
   harness.git.unstage.mockReset().mockResolvedValue({ ok: true });
   harness.git.history.mockReset().mockResolvedValue({ ok: true, commits: [], hasMore: false });
+  harness.git.graphHistory.mockReset().mockResolvedValue({
+    ok: true,
+    entries: [],
+    refs: { current: null, remote: null, base: null },
+    mergeBase: null,
+    hasMore: false,
+  });
   harness.git.commitFiles.mockReset().mockResolvedValue({ ok: true, files: [] });
   harness.git.commitDiff
     .mockReset()
@@ -862,9 +870,17 @@ describe('GitChangesView 查看提交 diff', () => {
       (element) => element.textContent?.trim() === text
     ) as HTMLElement | undefined;
   const switchToHistory = async () => {
+    const entries = [commitEntry('c2', 'second'), commitEntry('c1', 'first')];
     harness.git.history.mockResolvedValue({
       ok: true,
-      commits: [commitEntry('c2', 'second'), commitEntry('c1', 'first')],
+      commits: entries,
+      hasMore: false,
+    });
+    harness.git.graphHistory.mockResolvedValue({
+      ok: true,
+      entries: entries.map((entry) => ({ ...entry, references: [] })),
+      refs: { current: null, remote: null, base: null },
+      mergeBase: null,
       hasMore: false,
     });
     await click(tabByText('History') ?? null);

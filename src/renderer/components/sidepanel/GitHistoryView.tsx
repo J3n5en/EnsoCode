@@ -1,4 +1,9 @@
-import type { GitHistoryEntry, GitRequest } from '@shared/types/git';
+import type {
+  GitGraphHistoryEntry,
+  GitGraphRefs,
+  GitHistoryEntry,
+  GitRequest,
+} from '@shared/types/git';
 import { ChevronDown, FileDiff, Loader2 } from 'lucide-react';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button } from '@/components/ui/button';
@@ -15,7 +20,12 @@ import {
 } from './GitHistoryGraphLanes';
 import { GitHistoryRefBadges } from './GitHistoryRefBadges';
 import { GitPanelLayout } from './GitPanelLayout';
-import { buildGitGraph, hasHeadRef } from './gitHistoryGraph';
+import {
+  buildGitGraph,
+  EMPTY_GIT_GRAPH_REFS,
+  type GitGraphRow,
+  hasHeadRef,
+} from './gitHistoryGraph';
 import { useCommitData } from './useCommitData';
 import { virtualSlots, virtualWindow } from './virtualWindow';
 
@@ -108,13 +118,33 @@ export function GitHistoryView({
   const [hasMore, setHasMore] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [graphEntries, setGraphEntries] = useState<GitGraphHistoryEntry[]>([]);
+  const [graphRefs, setGraphRefs] = useState<GitGraphRefs>(EMPTY_GIT_GRAPH_REFS);
+  const [graphMergeBase, setGraphMergeBase] = useState<string | null>(null);
+  const [graphSkip, setGraphSkip] = useState(0);
+  const [graphHasMore, setGraphHasMore] = useState(false);
+  const [graphLoading, setGraphLoading] = useState(false);
+  const [graphLoaded, setGraphLoaded] = useState(false);
+  const [graphError, setGraphError] = useState<string | null>(null);
+  const graphLoadedRef = useRef(false);
+  const graphLoadedKeyRef = useRef('');
+  const graphLoadedCountRef = useRef(0);
+  const graphHasMoreRef = useRef(false);
   const { files, filesLoading, filesError, diff, diffLoading } = useCommitData(
     request,
     selectedCommit?.hash ?? null,
     commitPath
   );
-  // 分页追加到 commits 后整段重算：算法只看向前的历史，所以每页已有行的泳道不会变
-  const graph = useMemo(() => buildGitGraph(commits), [commits]);
+  // 图表使用独立的 graph 查询：远端/基准分支的提交只进图表，不污染列表。
+  // 分页追加后整段重算，已加载行的泳道不会跳变。
+  const graph = useMemo(
+    () => buildGitGraph(graphEntries, { refs: graphRefs, mergeBase: graphMergeBase }),
+    [graphEntries, graphRefs, graphMergeBase]
+  );
+  const graphCommitByHash = useMemo(
+    () => new Map(graphEntries.map((entry) => [entry.hash, entry])),
+    [graphEntries]
+  );
   /** 所有行共用一份最大列数，泳道列宽才不会每行抖动 */
   const maxColumns = useMemo(
     () => graph.reduce((max, row) => Math.max(max, row.columns), 0),
@@ -186,26 +216,36 @@ export function GitHistoryView({
 
   useEffect(() => () => rowObserver.current?.disconnect(), []);
 
-  const heights = useMemo(
-    () =>
-      commits.map((commit) =>
-        rowHeights.get(heightKey(commit.hash, view, selectedCommit?.hash === commit.hash))
-      ),
-    [commits, rowHeights, selectedCommit, view]
-  );
+  const displayCount = view === 'graph' ? graph.length : commits.length;
+  const heights = useMemo(() => {
+    if (view === 'graph') {
+      return graph.map((row) => {
+        const expanded =
+          row.kind !== 'incoming' && row.kind !== 'outgoing' && selectedCommit?.hash === row.hash;
+        return rowHeights.get(heightKey(row.hash, 'graph', expanded));
+      });
+    }
+    return commits.map((commit) =>
+      rowHeights.get(heightKey(commit.hash, 'list', selectedCommit?.hash === commit.hash))
+    );
+  }, [view, graph, commits, rowHeights, selectedCommit]);
   const focusedIndex = focusedHash
-    ? commits.findIndex((commit) => commit.hash === focusedHash)
+    ? view === 'graph'
+      ? graph.findIndex((row) => row.hash === focusedHash)
+      : commits.findIndex((commit) => commit.hash === focusedHash)
     : -1;
   const selectedHash = selectedCommit?.hash ?? null;
   const selectedIndex = selectedHash
-    ? commits.findIndex((commit) => commit.hash === selectedHash)
+    ? view === 'graph'
+      ? graph.findIndex((row) => row.hash === selectedHash)
+      : commits.findIndex((commit) => commit.hash === selectedHash)
     : -1;
   // 只在这次挂载时恢复一次初始选中的提交（从 Changes 切回 History）；
   // 之后用户在本面板里点别的行不抢滚动位置
   const restoreHashRef = useRef(selectedHash);
   const restoredRef = useRef(false);
   const visible = virtualWindow({
-    count: commits.length,
+    count: displayCount,
     heights,
     estimate,
     scrollTop: viewport.scrollTop,
@@ -239,12 +279,78 @@ export function GitHistoryView({
     };
   }, [request, head, skip, retry]);
 
+  useEffect(() => {
+    if (view !== 'graph') return;
+    // 已加载到该偏移（例如切回图表标签）或已经确认没有更多时，不重复请求造成重复行。
+    const requestKey = `${request.conversationId}:${request.projectId}`;
+    if (
+      graphLoadedRef.current &&
+      graphLoadedKeyRef.current === requestKey &&
+      (graphSkip < graphLoadedCountRef.current ||
+        (graphSkip === graphLoadedCountRef.current && !graphHasMoreRef.current))
+    ) {
+      return;
+    }
+    void retry;
+    let alive = true;
+    setGraphLoading(true);
+    setGraphError(null);
+    void window.electronAPI.git
+      .graphHistory({ ...request, skip: graphSkip, limit: 20 })
+      .then((result) => {
+        if (!alive) return;
+        if (result.ok) {
+          graphLoadedRef.current = true;
+          graphLoadedKeyRef.current = requestKey;
+          graphLoadedCountRef.current =
+            graphSkip === 0
+              ? result.entries.length
+              : graphLoadedCountRef.current + result.entries.length;
+          graphHasMoreRef.current = result.hasMore;
+          setGraphEntries((prev) =>
+            graphSkip === 0 ? result.entries : [...prev, ...result.entries]
+          );
+          setGraphRefs(result.refs);
+          setGraphMergeBase(result.mergeBase);
+          setGraphHasMore(result.hasMore);
+          setGraphLoaded(true);
+        } else setGraphError(result.error);
+      })
+      .catch(() => {
+        if (alive) setGraphError('Could not load Git history.');
+      })
+      .finally(() => {
+        if (alive) setGraphLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [request, view, graphSkip, retry]);
+
+  const activeLoading = view === 'graph' ? graphLoading || (!graphLoaded && !graphError) : loading;
+  const activeError = view === 'graph' ? graphError : error;
+  const activeHasMore = view === 'graph' ? graphHasMore : hasMore;
+
   // 选中提交还在后面的分页里（比如从 Changes 回到 History 且选中行不在第一页）：
   // 继续按已有的分页请求往后翻，直到它出现或没有更多为止
   useEffect(() => {
-    if (!selectedHash || selectedIndex !== -1 || loading || error || !hasMore) return;
-    setSkip(commits.length);
-  }, [selectedHash, selectedIndex, loading, error, hasMore, commits.length]);
+    if (!selectedHash || selectedIndex !== -1 || activeLoading || activeError || !activeHasMore)
+      return;
+    // 图表会带出远端/基准分支独有的提交，列表历史里永远找不到它们；不要为这种选中项翻完整个列表
+    if (view === 'list' && graphCommitByHash.has(selectedHash)) return;
+    if (view === 'graph') setGraphSkip(graphEntries.length);
+    else setSkip(commits.length);
+  }, [
+    selectedHash,
+    selectedIndex,
+    activeLoading,
+    activeError,
+    activeHasMore,
+    view,
+    graphCommitByHash,
+    graphEntries.length,
+    commits.length,
+  ]);
 
   // 回到 History 时选中行可能已经被虚拟窗口裁掉：把它滚回可视区
   useEffect(() => {
@@ -311,9 +417,46 @@ export function GitHistoryView({
               if (slot.kind === 'gap')
                 return <div key={slot.key} aria-hidden="true" style={{ height: slot.height }} />;
               const index = slot.index;
-              const commit = commits[index];
+              let commit: GitHistoryEntry | undefined;
+              let row: GitGraphRow | null = null;
+              if (view === 'graph') {
+                const graphRow = graph[index];
+                if (!graphRow) return null;
+                if (graphRow.kind === 'incoming' || graphRow.kind === 'outgoing') {
+                  const label =
+                    graphRow.kind === 'incoming' ? t('Incoming Changes') : t('Outgoing Changes');
+                  return (
+                    <div
+                      key={graphRow.hash}
+                      ref={measureRow}
+                      data-height-key={heightKey(graphRow.hash, 'graph', false)}
+                      data-git-graph-virtual={graphRow.kind}
+                      className="relative pb-0.5"
+                    >
+                      <GitHistoryGraphThrough row={graphRow} />
+                      <div className="flex h-7 min-w-0 items-center gap-1.5 px-2 text-xs text-muted-foreground">
+                        <GitHistoryGraphStrip
+                          row={graphRow}
+                          maxColumns={maxColumns}
+                          isSelected={false}
+                        />
+                        <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+                          <span className="shrink-0">{label}</span>
+                          {graphRow.referenceName && (
+                            <span className="min-w-0 truncate">{graphRow.referenceName}</span>
+                          )}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                }
+                row = graphRow;
+                commit = graphCommitByHash.get(graphRow.hash);
+              } else {
+                commit = commits[index];
+              }
+              if (!commit) return null;
               const expanded = selectedCommit?.hash === commit.hash;
-              const row = view === 'graph' ? graph[index] : null;
               const toggle = () => onSelectCommit(expanded ? null : commit);
               const graphButtonProps = {
                 type: 'button' as const,
@@ -329,7 +472,7 @@ export function GitHistoryView({
                 <GitHistoryGraphStrip
                   row={row}
                   maxColumns={maxColumns}
-                  isHead={hasHeadRef(commit.refs)}
+                  isHead={row.kind === 'HEAD' || hasHeadRef(commit.refs)}
                   isSelected={expanded}
                 />
               ) : null;
@@ -459,32 +602,34 @@ export function GitHistoryView({
                 </div>
               );
             })}
-            {loading && (
+            {activeLoading && (
               <div className="flex justify-center p-3">
                 <Loader2 className="size-4 animate-spin" aria-label={t('Loading...')} />
               </div>
             )}
-            {error && (
+            {activeError && (
               <p role="alert" className="px-2 py-3 text-xs text-destructive">
-                {t(error)}
+                {t(activeError)}
               </p>
             )}
-            {!loading && !error && commits.length === 0 && (
+            {!activeLoading && !activeError && displayCount === 0 && (
               <p className="m-1 rounded-md border border-dashed px-2 py-5 text-center text-xs text-muted-foreground">
                 {t('No commits yet.')}
               </p>
             )}
-            {hasMore && !loading && !error && (
+            {activeHasMore && !activeLoading && !activeError && (
               <Button
                 variant="ghost"
                 size="xs"
                 className="w-full"
-                onClick={() => setSkip(commits.length)}
+                onClick={() =>
+                  view === 'graph' ? setGraphSkip(graphEntries.length) : setSkip(commits.length)
+                }
               >
                 {t('Load more commits')}
               </Button>
             )}
-            {error && (
+            {activeError && (
               <Button
                 variant="ghost"
                 size="xs"

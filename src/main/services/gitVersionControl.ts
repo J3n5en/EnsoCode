@@ -7,12 +7,20 @@ import type {
   GitErrorCode,
   GitFile,
   GitFileDiffResult,
+  GitGraphHistoryEntry,
+  GitGraphHistoryResult,
+  GitGraphRef,
   GitHistoryResult,
   GitStatusResult,
 } from '@shared/types/git';
 import { gitCommand } from '../../shared/gitExecutable';
 import { classifyGitFailure, gitFailureNotice } from './gitFailure';
-import { parseGitHistoryRefs } from './gitHistoryRefs';
+import {
+  getGitGraphRefName,
+  normalizeGitGraphRefs,
+  parseGitGraphReferences,
+  parseGitHistoryRefs,
+} from './gitHistoryRefs';
 
 const MAX_TEXT_BYTES = 2_000_000;
 const MAX_OUTPUT_BYTES = 8_000_000;
@@ -198,6 +206,46 @@ function decode(buffer: Buffer): string {
 function validateHash(hash: string): void {
   if (!/^[0-9a-f]{40}(?:[0-9a-f]{24})?$/i.test(hash))
     throw new GitOperationError('invalid-request', '无效的提交标识。');
+}
+
+function validateHistoryPage(skip: number, limit: number): void {
+  if (
+    !Number.isSafeInteger(skip) ||
+    skip < 0 ||
+    !Number.isSafeInteger(limit) ||
+    limit < 1 ||
+    limit > 100
+  ) {
+    throw new GitOperationError('invalid-request', '无效的历史分页参数。');
+  }
+}
+
+interface ParsedHistoryRecord {
+  hash: string;
+  parents: string[];
+  subject: string;
+  author: string;
+  date: string;
+  decoration: string;
+}
+
+function parseHistoryOutput(output: string): ParsedHistoryRecord[] {
+  const fields = output.split('\0');
+  if (fields.at(-1) === '') fields.pop();
+  const records: ParsedHistoryRecord[] = [];
+  for (let i = 0; i < fields.length; i += 6) {
+    if (fields[i + 5] === undefined) throw new Error('Git 返回了无效的提交历史。');
+    records.push({
+      hash: fields[i],
+      // %P 用空格分隔父提交，根提交为空串
+      parents: fields[i + 1].split(' ').filter(Boolean),
+      subject: fields[i + 2],
+      author: fields[i + 3],
+      date: fields[i + 4],
+      decoration: fields[i + 5],
+    });
+  }
+  return records;
 }
 
 export class GitRepository {
@@ -472,15 +520,7 @@ export class GitRepository {
     limit = 30,
     head?: string
   ): Promise<Extract<GitHistoryResult, { ok: true }>> {
-    if (
-      !Number.isSafeInteger(skip) ||
-      skip < 0 ||
-      !Number.isSafeInteger(limit) ||
-      limit < 1 ||
-      limit > 100
-    ) {
-      throw new GitOperationError('invalid-request', '无效的历史分页参数。');
-    }
+    validateHistoryPage(skip, limit);
     if (head !== undefined) validateHash(head);
     const revision = head ?? (await this.head());
     if (!revision) return { ok: true, commits: [], hasMore: false };
@@ -504,22 +544,106 @@ export class GitRepository {
       revision,
       '--',
     ]);
-    const fields = output.split('\0');
-    if (fields.at(-1) === '') fields.pop();
-    const commits = [];
-    for (let i = 0; i < fields.length; i += 6) {
-      if (fields[i + 5] === undefined) throw new Error('Git 返回了无效的提交历史。');
-      commits.push({
-        hash: fields[i],
-        // %P 用空格分隔父提交，根提交为空串
-        parents: fields[i + 1].split(' ').filter(Boolean),
-        subject: fields[i + 2],
-        author: fields[i + 3],
-        date: fields[i + 4],
-        refs: parseGitHistoryRefs(fields[i + 5]),
-      });
-    }
+    const commits = parseHistoryOutput(output).map((record) => ({
+      hash: record.hash,
+      parents: record.parents,
+      subject: record.subject,
+      author: record.author,
+      date: record.date,
+      refs: parseGitHistoryRefs(record.decoration),
+    }));
     return { ok: true, commits: commits.slice(0, limit), hasMore: commits.length > limit };
+  }
+
+  private async optionalText(args: string[]): Promise<string | null> {
+    try {
+      const output = withoutNewline(await text(this.cwd, args));
+      return output || null;
+    } catch (error) {
+      // 只有 git 正常退出码失败（引用不存在、无 upstream、未配置等）才算可选值缺失；
+      // 仓库不可用、git 缺失、超时这类环境错误必须继续抛给调用方。
+      if (error instanceof GitOperationError && error.code === 'git-error') return null;
+      throw error;
+    }
+  }
+
+  /**
+   * 图表查询：联合当前分支、远端跟踪分支与基准分支，返回角色引用、共同祖先和提交图数据。
+   * 与 history 分开查询，远端/基准分支的提交不会污染列表视图。
+   */
+  async graphHistory(skip = 0, limit = 30): Promise<Extract<GitGraphHistoryResult, { ok: true }>> {
+    validateHistoryPage(skip, limit);
+    const resolveRevision = async (args: string[]): Promise<string | null> => {
+      const output = await this.optionalText(args);
+      if (!output) return null;
+      return output.split(/\r?\n/)[0]?.trim() || null;
+    };
+    const currentId = (await this.optionalText(['symbolic-ref', '--quiet', 'HEAD'])) ?? 'HEAD';
+    const remoteId = await this.optionalText(['rev-parse', '--symbolic-full-name', '@{upstream}']);
+    const baseName = currentId.startsWith('refs/heads/')
+      ? await this.optionalText([
+          'config',
+          '--get',
+          `branch.${getGitGraphRefName(currentId)}.vscode-merge-base`,
+        ])
+      : null;
+    const baseId =
+      baseName && !baseName.startsWith('-')
+        ? await this.optionalText(['rev-parse', '--symbolic-full-name', baseName])
+        : null;
+    const resolveRef = async (id: string | null): Promise<GitGraphRef | null> => {
+      if (!id) return null;
+      const revision = await resolveRevision(['rev-parse', '--verify', id]);
+      return revision ? { id, name: getGitGraphRefName(id), revision } : null;
+    };
+    const refs = normalizeGitGraphRefs(
+      await resolveRef(currentId),
+      await resolveRef(remoteId),
+      await resolveRef(baseId)
+    );
+    const mergeBase =
+      refs.current && refs.remote && refs.current.revision !== refs.remote.revision
+        ? await resolveRevision(['merge-base', refs.current.revision, refs.remote.revision])
+        : refs.current?.revision === refs.remote?.revision
+          ? (refs.current?.revision ?? null)
+          : null;
+    const refNames = [
+      ...new Set(
+        [refs.current?.id, refs.remote?.id, refs.base?.id].filter((id): id is string => Boolean(id))
+      ),
+    ];
+    if (refNames.length === 0) {
+      return { ok: true, entries: [], refs, mergeBase: null, hasMore: false };
+    }
+    const output = await text(this.cwd, [
+      'log',
+      '--no-color',
+      '--no-show-signature',
+      '--clear-decorations',
+      '--decorate-refs=HEAD',
+      '--decorate-refs=refs/heads/*',
+      '--decorate-refs=refs/tags/*',
+      '--decorate-refs=refs/remotes/*',
+      '--topo-order',
+      '--decorate=full',
+      `--skip=${skip}`,
+      `--max-count=${limit + 1}`,
+      '--format=%H%x00%P%x00%s%x00%an%x00%aI%x00%D',
+      '-z',
+      ...refNames,
+      '--',
+    ]);
+    const records = parseHistoryOutput(output);
+    const entries: GitGraphHistoryEntry[] = records.slice(0, limit).map((record) => ({
+      hash: record.hash,
+      parents: record.parents,
+      subject: record.subject,
+      author: record.author,
+      date: record.date,
+      refs: parseGitHistoryRefs(record.decoration),
+      references: parseGitGraphReferences(record.decoration, record.hash),
+    }));
+    return { ok: true, entries, refs, mergeBase, hasMore: records.length > limit };
   }
 
   private async commitBase(hash: string): Promise<string | null> {
