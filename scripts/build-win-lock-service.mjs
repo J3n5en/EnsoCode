@@ -9,6 +9,9 @@ import { EXE_NAME, HASH_FILE, isX64Exe, sha256 } from './win-lock-service.mjs';
 const TARGET = 'x86_64-pc-windows-msvc';
 const root = path.resolve(import.meta.dirname, '..');
 const crate = path.join(root, 'native/win-lock-service');
+const cargoToml = readFileSync(path.join(crate, 'Cargo.toml'), 'utf8');
+const crateVersion = cargoToml.match(/^version\s*=\s*"(\d+\.\d+\.\d+)"/m)?.[1];
+if (!crateVersion) throw new Error('cannot read version from native/win-lock-service/Cargo.toml');
 
 const build = ['build', '--release', '--locked', '--target', TARGET];
 execFileSync('cargo', process.platform === 'win32' ? build : ['xwin', ...build], {
@@ -25,5 +28,6 @@ mkdirSync(dist);
 writeFileSync(path.join(dist, EXE_NAME), bytes);
 const hashFile = path.join(root, HASH_FILE);
 mkdirSync(path.dirname(hashFile), { recursive: true });
-writeFileSync(hashFile, `${JSON.stringify({ sha256: sha256(bytes) })}\n`);
-console.log(`${EXE_NAME} ${bytes.length} bytes, sha256 ${sha256(bytes)}`);
+const digest = sha256(bytes);
+writeFileSync(hashFile, `${JSON.stringify({ sha256: digest, version: crateVersion })}\n`);
+console.log(`${EXE_NAME} v${crateVersion} ${bytes.length} bytes, sha256 ${digest}`);
