@@ -450,6 +450,27 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
+  const formatAppUpdateError = (code: string, channel: 'stable' | 'beta'): string => {
+    switch (code) {
+      case 'rate-limited':
+        return 'GitHub 请求受限，请稍后重试';
+      case 'network-error':
+        return '网络连接失败，无法检查更新';
+      case 'no-release-for-channel':
+        return channel === 'stable' ? '当前正式版暂无安卓安装包' : '当前通道暂无可用安装包';
+      case 'feed-unavailable':
+        return '无法获取更新清单，请稍后重试';
+      case 'no-update-feed':
+        return '未获取到更新包信息，请先检查更新';
+      case 'install-permission-required':
+        return '请先允许安装未知来源应用';
+      case 'sha256-mismatch':
+        return '安装包校验失败，请重新下载';
+      default:
+        return code;
+    }
+  };
+
   const renderAppUpdate = () => {
     const updater = host.appUpdate;
     if (!appUpdateBox || !updater) return;
@@ -540,7 +561,8 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
         })()
       : null;
 
-    const errText = error || info?.error || (progress.phase === 'error' ? progress.message : null);
+    const rawErr = error || info?.error || (progress.phase === 'error' ? progress.message : null);
+    const errText = rawErr ? formatAppUpdateError(rawErr, channel) : null;
     const statusHint = errText
       ? el('p', { class: 'dd-hint dd-err' }, errText)
       : info && !info.available && !busy

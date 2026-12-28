@@ -365,6 +365,20 @@ describe('createDeviceDrawer Android 后台保活与应用内更新', () => {
     expect(openRoot().querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe(
       '65'
     );
+
+    state = {
+      ...state,
+      channel: 'stable',
+      info: { available: false, error: 'no-release-for-channel' },
+      progress: { phase: 'idle' },
+      error: 'no-release-for-channel',
+    };
+    emit();
+    expect(document.body.textContent).toContain('当前正式版暂无安卓安装包');
+
+    state = { ...state, error: 'rate-limited', info: { available: false, error: 'rate-limited' } };
+    emit();
+    expect(document.body.textContent).toContain('GitHub 请求受限，请稍后重试');
     drawer.close();
   });
 });
