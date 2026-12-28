@@ -27,7 +27,11 @@ import { loadMacosVirtualDisplayNative } from './virtualDisplayNative';
 import { placeWindow } from './windowMover';
 import { findCapturerWindowSource } from './windowSource';
 import { hasLockService, lockServiceClient } from './winLock';
-import { loadWinVirtualDisplayNative } from './winVirtualDisplayNative';
+import { isSudoVdaDriverInstalled, loadWinVirtualDisplayNative } from './winVirtualDisplayNative';
+import {
+  createWinVirtualDisplaySetup,
+  type WinVirtualDisplaySetup,
+} from './winVirtualDisplaySetup';
 
 export {
   RemoteScreenController,
@@ -236,6 +240,22 @@ function createElectronPrivacyScreenController(): PrivacyScreenController {
 }
 
 const lockService = lockServiceClient;
+let winVdSetup: WinVirtualDisplaySetup | null | undefined;
+function getWinVirtualDisplaySetup(): WinVirtualDisplaySetup {
+  winVdSetup ??= createWinVirtualDisplaySetup({
+    cacheDir: join(app.getPath('userData'), 'computer', 'sudovda'),
+    isDriverReady: isSudoVdaDriverInstalled,
+  });
+  return winVdSetup;
+}
+
+export function virtualDisplayDriverStatus() {
+  return getWinVirtualDisplaySetup().status();
+}
+
+export function changeVirtualDisplayDriver(on: boolean) {
+  return getWinVirtualDisplaySetup().change(on);
+}
 
 export const remoteScreenHost = new RemoteScreenController({
   isEnabled: readRemoteScreenEnabled,
@@ -289,6 +309,8 @@ export const remoteScreenHost = new RemoteScreenController({
     return found ? electronRectToHostSpace(found.workArea) : null;
   },
   virtualDisplay: createHostVirtualDisplayManager(),
+  virtualDisplaySetup: () =>
+    process.platform === 'win32' && process.arch === 'x64' ? 'install-driver' : undefined,
   keepDisplayAwake: (on) => setRemoteScreenAwake(on),
   isLockViewEnabled: readRemoteScreenLockViewEnabled,
   isLockInputEnabled: readRemoteScreenLockInputEnabled,

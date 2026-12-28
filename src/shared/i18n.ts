@@ -5807,6 +5807,24 @@ export const zhTranslations: Record<string, string> = {
   'in the toolbar': '可再次查看',
   'To see this again, show the toolbars and tap': '再次查看：先展开工具栏，再点',
   'Dedicated virtual screen': '专属虚拟屏',
+  'Dedicated virtual display driver': '专属虚拟屏驱动',
+  'Optional. Installs the open-source SudoVDA driver (downloads ~280 KB, requires administrator permission and trusts its driver certificate) so paired devices can create an adaptive virtual screen matched to their viewport.':
+    '可选。安装开源 SudoVDA 虚拟屏驱动（需下载约 280 KB、请求管理员权限并信任其驱动证书），装好后配对设备可按自身屏幕比例动态创建专属虚拟屏。',
+  'Could not download the virtual display driver': '无法下载虚拟屏驱动',
+  'Check your internet connection and try again.': '请检查网络连接后重试。',
+  'The downloaded virtual display driver did not match the expected checksum':
+    '下载的虚拟屏驱动校验未通过',
+  'The download may be incomplete or corrupted. Try again later.':
+    '文件可能不完整或已损坏，请稍后重试。',
+  'Could not change the virtual display driver': '无法更改虚拟屏驱动状态',
+  'Install the virtual display driver in Windows Settings to enable':
+    '需先在 Windows 电脑端设置中安装虚拟屏驱动',
+  'Open EnsoCode Settings → Connected Devices on the Windows computer to install the virtual display driver with one click.':
+    '请在 Windows 电脑上打开 EnsoCode「设置 → 已连接设备」，开启「专属虚拟屏驱动」即可一键安装。',
+  'Fitting…': '适配中…',
+  'Restoring…': '恢复中…',
+  'Fitting window to screen…': '正在适配窗口…',
+  'Restoring window…': '正在恢复窗口…',
   'Move to this screen': '移至此屏',
   'EnsoCode lacks the Accessibility permission. On the Mac, open System Settings → Privacy & Security → Accessibility, allow EnsoCode, then restart it.':
     'EnsoCode 没有「辅助功能」权限。请在 Mac 上打开「系统设置 → 隐私与安全性 → 辅助功能」，允许 EnsoCode 后重启它。',

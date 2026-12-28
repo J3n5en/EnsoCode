@@ -46,6 +46,8 @@ import type {
   RemoteScreenUpdateOptionsResult,
   RemoteScreenVirtualDisplayEnsureOptions,
   RemoteScreenVirtualDisplayEnsureResult,
+  VirtualDisplayDriverChangeResult,
+  VirtualDisplayDriverStatus,
 } from '@shared/computer/remoteScreen';
 import type { DropShelfDelivery } from '@shared/dropShelf';
 import type { ElevationRequestView } from '@shared/elevation';
@@ -2743,6 +2745,10 @@ const electronAPI = {
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_LOCK_SERVICE_STATUS),
     changeLockService: (on: boolean): Promise<LockServiceChangeResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_LOCK_SERVICE_CHANGE, on),
+    virtualDisplayDriverStatus: (): Promise<VirtualDisplayDriverStatus> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_VD_DRIVER_STATUS),
+    changeVirtualDisplayDriver: (on: boolean): Promise<VirtualDisplayDriverChangeResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_VD_DRIVER_CHANGE, on),
     signal: (signal: RemoteScreenSignalToHost): Promise<RemoteScreenSimpleResult> =>
       ipcRenderer.invoke(IPC_CHANNELS.REMOTE_SCREEN_SIGNAL, signal),
     onFrame: (callback: (frame: RemoteScreenFrame) => void): (() => void) => {

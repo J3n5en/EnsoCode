@@ -15,7 +15,11 @@ import {
   type RemoteScreenFrame,
 } from '@shared/computer/remoteScreen';
 import { IPC_CHANNELS } from '@shared/types/ipc';
-import { remoteScreenHost } from '../services/computer/remoteScreen';
+import {
+  changeVirtualDisplayDriver,
+  remoteScreenHost,
+  virtualDisplayDriverStatus,
+} from '../services/computer/remoteScreen';
 import { watchScreenLock } from '../services/computer/screenLock';
 import {
   changeLockService,
@@ -332,6 +336,14 @@ export function registerRemoteScreenHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_LOCK_SERVICE_CHANGE, (event, on: unknown) =>
     atThisComputer(event.sender.id) && typeof on === 'boolean'
       ? changeLockService(on)
+      : { ok: false as const, reason: 'failed' as const }
+  );
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_VD_DRIVER_STATUS, (event) =>
+    atThisComputer(event.sender.id) ? virtualDisplayDriverStatus() : 'unsupported'
+  );
+  ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_VD_DRIVER_CHANGE, (event, on: unknown) =>
+    atThisComputer(event.sender.id) && typeof on === 'boolean'
+      ? changeVirtualDisplayDriver(on)
       : { ok: false as const, reason: 'failed' as const }
   );
 

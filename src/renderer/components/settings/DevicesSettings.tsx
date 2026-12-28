@@ -27,6 +27,7 @@ import { useRemoteNodesStore } from '@/stores/remoteNodes';
 import { useSettingsStore } from '@/stores/settings';
 import { SettingsButton, SettingsPage, SettingsRow, SettingsSection, SettingsSwitch } from './kit';
 import { useWindowsLockService } from './useWindowsLockService';
+import { useWindowsVirtualDisplayDriver } from './useWindowsVirtualDisplayDriver';
 
 const ICON_BUTTON = 'text-muted-foreground';
 
@@ -58,6 +59,7 @@ function AllowConnectionsSection() {
   const remote = isRemoteClient();
   const isWindows = window.electronAPI.env?.platform === 'win32';
   const lockService = useWindowsLockService(!remote && isWindows);
+  const vdDriver = useWindowsVirtualDisplayDriver(!remote && isWindows);
   const showLockScreenSwitches =
     !remote && (window.electronAPI.env?.platform === 'darwin' || lockService.supported);
   const [status, setStatus] = React.useState<PairStatus | null>(null);
@@ -262,6 +264,22 @@ function AllowConnectionsSection() {
             />
           </SettingsRow>
         </>
+      )}
+      {!remote && isWindows && vdDriver.supported && (
+        <SettingsRow
+          rowId="phone.remote-screen-vd-driver"
+          label={t('Dedicated virtual display driver')}
+          description={t(
+            'Optional. Installs the open-source SudoVDA driver (downloads ~280 KB, requires administrator permission and trusts its driver certificate) so paired devices can create an adaptive virtual screen matched to their viewport.'
+          )}
+        >
+          {vdDriver.busy && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground" />}
+          <SettingsSwitch
+            checked={vdDriver.installed}
+            disabled={vdDriver.busy}
+            onCheckedChange={vdDriver.change}
+          />
+        </SettingsRow>
       )}
       {!remote && <RemoteScreenPermissions />}
       <p className="px-4 py-3 font-medium text-[13px] max-sm:px-3">{t('Paired devices')}</p>

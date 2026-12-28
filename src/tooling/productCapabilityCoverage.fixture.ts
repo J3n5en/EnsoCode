@@ -1491,6 +1491,12 @@ export const IPC_PRODUCT_COVERAGE = {
   REMOTE_SCREEN_LOCK_SERVICE_CHANGE: excluded(
     'Installs or removes the Windows lock screen component behind a UAC prompt; local user only.'
   ),
+  REMOTE_SCREEN_VD_DRIVER_STATUS: excluded(
+    'Windows virtual display driver (SudoVDA) state for the local settings page.'
+  ),
+  REMOTE_SCREEN_VD_DRIVER_CHANGE: excluded(
+    'Installs or removes the Windows virtual display driver behind a UAC prompt; local user only.'
+  ),
   REMOTE_SCREEN_SIGNAL: excluded('Remote screen WebRTC signaling channel.'),
   REMOTE_SCREEN_FRAME: excluded('Remote screen ephemeral JPEG frame delivery.'),
   REMOTE_SCREEN_EVENT: excluded('Remote screen session status and WebRTC signaling push.'),

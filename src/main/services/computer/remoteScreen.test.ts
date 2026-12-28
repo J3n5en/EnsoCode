@@ -1635,7 +1635,7 @@ describe('RemoteScreenController', () => {
     });
   });
 
-  it('refuses fitWindow and closeWindow on EnsoCode or sensitive apps and clears fit ledger on graceful close', async () => {
+  it('allows fitWindow on EnsoCode main window, refuses closeWindow on EnsoCode and all mutations on sensitive apps, and clears fit ledger on graceful close', async () => {
     let ledger: WindowFitLedger | null = null;
     const windowFitManager = createWindowFitManager({
       platform: 'darwin',
@@ -1691,7 +1691,7 @@ describe('RemoteScreenController', () => {
     expect(started.ok).toBe(true);
     if (!started.ok) return;
 
-    // EnsoCode & 1Password refused for both fitWindow and closeWindow
+    // EnsoCode main window can be fitted (not closed); 1Password refused for both
     expect(
       (
         await h.controller.fitWindow(12, started.sessionId, {
@@ -1701,7 +1701,7 @@ describe('RemoteScreenController', () => {
           zoomSteps: 0,
         })
       ).ok
-    ).toBe(false);
+    ).toBe(true);
     expect(
       (
         await h.controller.fitWindow(12, started.sessionId, {

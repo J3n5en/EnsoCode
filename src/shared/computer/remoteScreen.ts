@@ -135,6 +135,8 @@ export interface RemoteScreenSourceList {
   permissionGranted: boolean;
   inputEnabled: boolean;
   virtualDisplaySupported?: boolean;
+  /** Windows 未安装 SudoVDA 驱动时为 'install-driver'，前端展示入口并引导至电脑端一键安装 */
+  virtualDisplaySetup?: 'install-driver';
   virtualDisplaySourceId?: string | null;
   displays: RemoteScreenDisplay[];
   windows: RemoteScreenWindow[];
@@ -356,6 +358,17 @@ export type LockServiceChangeResult =
       ok: false;
       /** cancelled：用户在 UAC 里点了否；blocked：系统不让这个程序运行；tampered：组件文件被改过 */
       reason: 'cancelled' | 'blocked' | 'tampered' | 'failed';
+    };
+
+/** Windows x64 专属虚拟屏驱动（SudoVDA）状态；其他平台为 unsupported */
+export type VirtualDisplayDriverStatus = 'unsupported' | 'missing' | 'installed';
+
+export type VirtualDisplayDriverChangeResult =
+  | { ok: true }
+  | {
+      ok: false;
+      /** cancelled：用户在 UAC 里点了否；download-failed：下载失败；tampered：校验不一致 */
+      reason: 'cancelled' | 'download-failed' | 'tampered' | 'failed';
     };
 
 export interface RemoteScreenVirtualDisplayEnsureOptions {

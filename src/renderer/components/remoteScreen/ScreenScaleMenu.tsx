@@ -13,6 +13,7 @@ export interface ScreenScaleMenuProps {
   isWindowSource: boolean;
   hasFocusWindow: boolean;
   virtualDisplaySupported?: boolean;
+  virtualDisplaySetup?: 'install-driver';
   virtualDisplayActive?: boolean;
   virtualDisplayBusy?: boolean;
   onScaleModeChange: (mode: RemoteScreenScaleMode) => void;
@@ -39,6 +40,7 @@ export function ScreenScaleMenu({
   isWindowSource,
   hasFocusWindow,
   virtualDisplaySupported,
+  virtualDisplaySetup,
   virtualDisplayActive,
   virtualDisplayBusy,
   onScaleModeChange,
@@ -156,39 +158,59 @@ export function ScreenScaleMenu({
         </button>
       </div>
 
-      {/* macOS dedicated 2x HiDPI virtual display toggle */}
-      {virtualDisplaySupported && onToggleVirtualDisplay && (
+      {/* Dedicated virtual display toggle (macOS native / Windows SudoVDA or install prompt) */}
+      {(virtualDisplaySupported || virtualDisplaySetup) && onToggleVirtualDisplay && (
         <div className="mt-2.5 border-t border-white/10 pt-2.5">
-          <button
-            type="button"
-            role="switch"
-            aria-checked={Boolean(virtualDisplayActive)}
-            disabled={virtualDisplayBusy}
-            data-enso="screen-virtual-display-toggle"
-            onClick={onToggleVirtualDisplay}
-            className="flex w-full touch-manipulation items-center justify-between gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-white/5 disabled:opacity-50"
-          >
-            <div className="min-w-0">
-              <p className="text-xs font-medium text-white/90">{t('Dedicated virtual screen')}</p>
-              <p className="text-[10px] text-white/55">
-                {t('Create a 2× HiDPI screen matched to this viewport')}
-              </p>
-            </div>
-            <span
-              aria-hidden="true"
-              className={cn(
-                'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-                virtualDisplayActive ? 'bg-sky-500' : 'bg-white/20'
-              )}
+          {virtualDisplaySupported ? (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={Boolean(virtualDisplayActive)}
+              disabled={virtualDisplayBusy}
+              data-enso="screen-virtual-display-toggle"
+              onClick={onToggleVirtualDisplay}
+              className="flex w-full touch-manipulation items-center justify-between gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-white/5 disabled:opacity-50"
             >
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-white/90">{t('Dedicated virtual screen')}</p>
+                <p className="text-[10px] text-white/55">
+                  {t('Create a 2× HiDPI screen matched to this viewport')}
+                </p>
+              </div>
               <span
+                aria-hidden="true"
                 className={cn(
-                  'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
-                  virtualDisplayActive ? 'translate-x-4.5' : 'translate-x-1'
+                  'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+                  virtualDisplayActive ? 'bg-sky-500' : 'bg-white/20'
                 )}
-              />
-            </span>
-          </button>
+              >
+                <span
+                  className={cn(
+                    'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
+                    virtualDisplayActive ? 'translate-x-4.5' : 'translate-x-1'
+                  )}
+                />
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              disabled={virtualDisplayBusy}
+              data-enso="screen-virtual-display-toggle"
+              onClick={onToggleVirtualDisplay}
+              className="flex w-full touch-manipulation items-center justify-between gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-white/5 disabled:opacity-50"
+            >
+              <div className="min-w-0">
+                <p className="text-xs font-medium text-white/90">{t('Dedicated virtual screen')}</p>
+                <p className="text-[10px] text-white/55">
+                  {t('Install the virtual display driver in Windows Settings to enable')}
+                </p>
+              </div>
+              <span className="shrink-0 rounded-md bg-sky-500/20 px-2 py-0.5 text-[11px] font-medium text-sky-200 ring-1 ring-sky-400/35">
+                {t('Install')}
+              </span>
+            </button>
+          )}
         </div>
       )}
 

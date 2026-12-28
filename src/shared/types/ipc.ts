@@ -927,6 +927,9 @@ export const IPC_CHANNELS = {
   /** Windows 锁屏组件：查询状态、装卸（弹 UAC）。只给本机窗口用 */
   REMOTE_SCREEN_LOCK_SERVICE_STATUS: 'remote-screen:lock-service-status',
   REMOTE_SCREEN_LOCK_SERVICE_CHANGE: 'remote-screen:lock-service-change',
+  /** Windows 专属虚拟屏驱动（SudoVDA）：查询状态、一键装卸（弹 UAC）。只给本机窗口用 */
+  REMOTE_SCREEN_VD_DRIVER_STATUS: 'remote-screen:vd-driver-status',
+  REMOTE_SCREEN_VD_DRIVER_CHANGE: 'remote-screen:vd-driver-change',
   REMOTE_SCREEN_SIGNAL: 'remote-screen:signal',
   /** Main → 远端/渲染层：JPEG 实时帧（ephemeral，不进断线保留队列） */
   REMOTE_SCREEN_FRAME: 'remote-screen:frame',

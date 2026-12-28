@@ -600,6 +600,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
       'Off by default. On Mac, while this computer is locked, paired devices can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on those devices.',
   },
   {
+    id: 'phone.remote-screen-vd-driver',
+    category: 'phone',
+    title: 'Dedicated virtual display driver',
+    description:
+      'Optional. Installs the open-source SudoVDA driver (downloads ~280 KB, requires administrator permission and trusts its driver certificate) so paired devices can create an adaptive virtual screen matched to their viewport.',
+  },
+  {
     id: 'phone.root',
     category: 'phone',
     title: 'Allow connections',

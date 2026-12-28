@@ -7,6 +7,7 @@ import type {
 import {
   AppWindow,
   LayoutGrid,
+  Loader2,
   Maximize2,
   Monitor,
   Pin,
@@ -35,6 +36,8 @@ export interface ScreenAppLibraryProps {
   apps?: readonly ScreenAppLibraryAppItem[];
   activeSourceId: string | null;
   fittedWindowId?: string | null;
+  windowFitBusy?: 'fitting' | 'restoring' | null;
+  fittingWindowId?: string | null;
   isPortrait?: boolean;
   onSelectSource: (source: RemoteScreenSource) => void;
   onFitWindow?: (win: RemoteScreenWindow) => void;
@@ -98,6 +101,8 @@ export function ScreenAppLibrary({
   apps = [],
   activeSourceId,
   fittedWindowId = null,
+  windowFitBusy = null,
+  fittingWindowId = null,
   isPortrait = false,
   onSelectSource,
   onFitWindow,
@@ -508,6 +513,7 @@ export function ScreenAppLibrary({
                             <button
                               type="button"
                               data-enso={`app-library-fit-${win.id}`}
+                              disabled={Boolean(windowFitBusy)}
                               aria-label={isFitted ? t('Restore windows') : t('Fit to screen')}
                               title={isFitted ? t('Restore windows') : t('Fit to screen')}
                               onClick={() => {
@@ -518,13 +524,23 @@ export function ScreenAppLibrary({
                                 }
                               }}
                               className={cn(
-                                'flex h-6 shrink-0 touch-manipulation items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors',
+                                'flex h-6 shrink-0 touch-manipulation items-center gap-1 rounded-md px-1.5 text-[11px] font-medium transition-colors disabled:opacity-50',
                                 isFitted
                                   ? 'bg-amber-500/25 text-amber-200 ring-1 ring-amber-400/40 hover:bg-amber-500/35'
                                   : 'bg-white/8 text-white/75 hover:bg-white/15 hover:text-white'
                               )}
                             >
-                              {isFitted ? (
+                              {windowFitBusy === 'fitting' && fittingWindowId === win.id ? (
+                                <>
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  <span>{t('Fitting…')}</span>
+                                </>
+                              ) : windowFitBusy === 'restoring' && isFitted ? (
+                                <>
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                  <span>{t('Restoring…')}</span>
+                                </>
+                              ) : isFitted ? (
                                 <>
                                   <RotateCcw className="h-3 w-3" />
                                   <span>{t('Restore')}</span>
