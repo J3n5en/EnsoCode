@@ -1041,6 +1041,7 @@ export class RemoteScreenController {
     const findWindow = async (windowId: string) =>
       (await this.deps.getBackend().windows()).find((item) => item.id === windowId);
     this.windowFitManager = createWindowFitManager({
+      ...(this.platformName ? { platform: this.platformName as NodeJS.Platform } : {}),
       ...createFileLedgerStore(this.deps.windowFitLedgerPath()),
       getWindowBounds: async (target) => {
         const win = await findWindow(target.windowId);
@@ -1163,8 +1164,10 @@ export class RemoteScreenController {
     ) {
       return { ok: false, error: 'Window fit requires a window source.' };
     }
-    if ((await this.deps.getBackend().capabilities()).platform !== 'darwin') {
-      return { ok: false, error: 'Window fit is only supported on macOS.' };
+    const platform = (await this.deps.getBackend().capabilities()).platform;
+    this.platformName = platform;
+    if (platform !== 'darwin' && platform !== 'win32') {
+      return { ok: false, error: 'Window fit is only supported on macOS and Windows.' };
     }
     const rawId = opts.sourceId.replace(/^window:/, '');
     const windows = await this.deps
@@ -1371,11 +1374,17 @@ export class RemoteScreenController {
     }
 
     const caps = await backend.capabilities();
-    const closeFn = this.deps.closeDesktopWindow ?? closeDesktopWindow;
-    const res = await closeFn(win.app, win.title, caps.platform, {
-      ...(win.pid !== undefined ? { targetPid: win.pid } : {}),
-      targetRect: { x: win.x, y: win.y, width: win.width, height: win.height },
-    });
+    let res: RemoteScreenSimpleResult;
+    if (backend.closeWindow) {
+      const closed = await backend.closeWindow(win.id).catch(() => false);
+      res = closed ? { ok: true } : { ok: false, error: `Could not close window '${sourceId}'.` };
+    } else {
+      const closeFn = this.deps.closeDesktopWindow ?? closeDesktopWindow;
+      res = await closeFn(win.app, win.title, caps.platform, {
+        ...(win.pid !== undefined ? { targetPid: win.pid } : {}),
+        targetRect: { x: win.x, y: win.y, width: win.width, height: win.height },
+      });
+    }
     if (!res.ok) return res;
 
     await this.windowFitManager?.forgetWindow(win.id).catch(() => undefined);
@@ -2567,7 +2576,7 @@ export class RemoteScreenController {
         if (!current()) return;
         const list = await this.listSources().catch(() => null);
         if (!current()) return;
-        if (!list || !list.permissionGranted || list.displays.length === 0) {
+        if (!list?.permissionGranted || list.displays.length === 0) {
           if (wait === DISPLAY_RECOVER_WAITS_MS[DISPLAY_RECOVER_WAITS_MS.length - 1]) {
             this.teardownActive('error', reason);
           }

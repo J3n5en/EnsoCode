@@ -27,6 +27,7 @@ import { loadMacosVirtualDisplayNative } from './virtualDisplayNative';
 import { placeWindow } from './windowMover';
 import { findCapturerWindowSource } from './windowSource';
 import { hasLockService, lockServiceClient } from './winLock';
+import { loadWinVirtualDisplayNative } from './winVirtualDisplayNative';
 
 export {
   RemoteScreenController,
@@ -77,8 +78,35 @@ async function resolveElectronMediaSourceId(source: RemoteScreenSource): Promise
   return matched?.id ?? (/^\d+$/.test(rawId) ? `window:${rawId}:0` : null);
 }
 
+function electronRectToHostSpace(rect: { x: number; y: number; width: number; height: number }): {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+} {
+  const resolved = process.platform === 'win32' ? screen.dipToScreenRect(null, rect) : rect;
+  return {
+    x: Math.round(resolved.x),
+    y: Math.round(resolved.y),
+    width: Math.round(resolved.width),
+    height: Math.round(resolved.height),
+  };
+}
+
+function resolveElectronDisplayBounds(
+  displayId: string
+): { x: number; y: number; width: number; height: number } | null {
+  try {
+    const rawId = displayId.replace(/^display:/, '');
+    const found = screen.getAllDisplays().find((d) => String(d.id) === rawId);
+    return found ? electronRectToHostSpace(found.bounds) : null;
+  } catch {
+    return null;
+  }
+}
+
 function createHostVirtualDisplayManager(): VirtualDisplayManager | undefined {
-  if (process.platform !== 'darwin') return undefined;
+  if (process.platform !== 'darwin' && process.platform !== 'win32') return undefined;
   const listWindows = () => computerHost.getBackend().windows();
   const evacuator = createVirtualDisplayEvacuator({
     listWindows,
@@ -86,8 +114,7 @@ function createHostVirtualDisplayManager(): VirtualDisplayManager | undefined {
     listDisplayBounds: () => computerHost.getBackend().displays(),
     getPrimaryDisplayBounds: async () => {
       try {
-        const b = screen.getPrimaryDisplay().bounds;
-        return { x: b.x, y: b.y, width: b.width, height: b.height };
+        return electronRectToHostSpace(screen.getPrimaryDisplay().bounds);
       } catch {
         return { x: 0, y: 0, width: 1440, height: 900 };
       }
@@ -96,8 +123,22 @@ function createHostVirtualDisplayManager(): VirtualDisplayManager | undefined {
       join(app.getPath('userData'), 'remote-screen-virtual-display-ledger.json')
     ),
   });
+  const loadNative =
+    process.platform === 'darwin'
+      ? loadMacosVirtualDisplayNative
+      : () =>
+          loadWinVirtualDisplayNative({
+            getOnlineDisplayIds: () => {
+              try {
+                return screen.getAllDisplays().map((d) => d.id);
+              } catch {
+                return [];
+              }
+            },
+            getDisplayBounds: (displayId) => resolveElectronDisplayBounds(String(displayId)),
+          });
   return createVirtualDisplayManager({
-    loadNative: loadMacosVirtualDisplayNative,
+    loadNative,
     evacuator,
     getDisplayBounds: async (displayId) => {
       const displays = await computerHost
@@ -240,11 +281,13 @@ export const remoteScreenHost = new RemoteScreenController({
   banner: createElectronRemoteScreenBanner(),
   privacyScreen: createElectronPrivacyScreenController(),
   power: createPlatformPowerController(),
-  displayMode: createPlatformDisplayModeController(),
+  displayMode: createPlatformDisplayModeController(resolveElectronDisplayBounds),
   windowFitLedgerPath: () =>
     join(app.getPath('userData'), 'computer', 'remote-screen-window-fit.json'),
-  displayWorkArea: (displayId) =>
-    screen.getAllDisplays().find((display) => String(display.id) === displayId)?.workArea ?? null,
+  displayWorkArea: (displayId) => {
+    const found = screen.getAllDisplays().find((display) => String(display.id) === displayId);
+    return found ? electronRectToHostSpace(found.workArea) : null;
+  },
   virtualDisplay: createHostVirtualDisplayManager(),
   keepDisplayAwake: (on) => setRemoteScreenAwake(on),
   isLockViewEnabled: readRemoteScreenLockViewEnabled,

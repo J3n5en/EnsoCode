@@ -99,12 +99,14 @@ export interface DesktopBackend {
   // biome-ignore lint/suspicious/noConfusingVoidType: 同上
   keyChord(target: string, keys: string[], opts?: PointerOptions): Promise<InputOutcome | void>;
   raise(windowId: string): Promise<void>;
-  /** 移动并缩放指定窗口，落定后返回；仅 macOS 提供 */
+  /** 移动并缩放指定窗口，落定后返回（macOS / Windows） */
   placeWindow?(
     windowId: string,
     rect: SourceRect,
     opts?: WindowPlacementOptions
   ): Promise<WindowPlacementResult>;
+  /** 优雅关闭指定窗口（如 Windows WM_CLOSE，绝不强杀进程） */
+  closeWindow?(windowId: string): Promise<boolean>;
   launchApp(name: string, opts?: { pane?: string }): Promise<void>;
   /** root 给定时只展开该 ref 的子树（target 取 root 登记的窗口） */
   axSnapshot(target: string, opts?: AxSnapshotOptions): Promise<AxTreeNode[]>;
