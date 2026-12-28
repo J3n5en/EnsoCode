@@ -185,6 +185,8 @@ export function installDeskImmersion(opts: DeskImmersionOptions): DeskImmersionC
   const applyToFrame = (iframe: HTMLIFrameElement | null | undefined) => {
     const frameDoc = iframe?.contentDocument;
     if (!frameDoc) return;
+    // iOS WKWebView / Safari 冷启动首帧前 env(safe-area-inset-*) 可能为 0，挂帧时重读一次
+    lastInsets = readInsets();
     applyFrameSafeArea(frameDoc, {
       immersive,
       insets: lastInsets,
@@ -211,8 +213,12 @@ export function installDeskImmersion(opts: DeskImmersionOptions): DeskImmersionC
 
   const onEvent = () => sync();
   win.addEventListener('enso:insets', onEvent);
+  win.addEventListener('enso:foreground', onEvent);
+  win.addEventListener('pageshow', onEvent);
   win.addEventListener('resize', onEvent);
   win.addEventListener('orientationchange', onEvent);
+  const rafId =
+    typeof win.requestAnimationFrame === 'function' ? win.requestAnimationFrame(onEvent) : 0;
 
   let observer: MutationObserver | null = null;
   if (typeof MutationObserver === 'function') {
@@ -228,7 +234,12 @@ export function installDeskImmersion(opts: DeskImmersionOptions): DeskImmersionC
     isImmersive: () => immersive,
     readInsets: () => lastInsets,
     dispose() {
+      if (rafId && typeof win.cancelAnimationFrame === 'function') {
+        win.cancelAnimationFrame(rafId);
+      }
       win.removeEventListener('enso:insets', onEvent);
+      win.removeEventListener('enso:foreground', onEvent);
+      win.removeEventListener('pageshow', onEvent);
       win.removeEventListener('resize', onEvent);
       win.removeEventListener('orientationchange', onEvent);
       observer?.disconnect();
