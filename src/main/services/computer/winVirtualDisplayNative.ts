@@ -127,6 +127,11 @@ export function createWinVirtualDisplayNative(
     watchdogTimer = null;
   };
 
+  /** 没有活动虚拟屏时释放探测/创建失败留下的设备句柄，避免驱动卸载因句柄被占用而失败或延迟到重启 */
+  const releaseIdleDevice = () => {
+    if (activeHandles.size === 0) bindings.closeDevice?.();
+  };
+
   const onlineDisplayIds = (): number[] => bindings.onlineDisplayIds();
   const isOnline = (displayId: number): boolean =>
     displayId !== 0 && onlineDisplayIds().includes(displayId);
@@ -152,12 +157,16 @@ export function createWinVirtualDisplayNative(
   };
 
   return {
-    isSupported: () => bindings.isDriverReady(),
+    isSupported: () => {
+      const ready = bindings.isDriverReady();
+      if (ready) releaseIdleDevice();
+      return ready;
+    },
     onlineDisplayIds,
     isOnline,
 
     async create(spec: VirtualDisplaySpec): Promise<VirtualDisplayHandle | null> {
-      if (!bindings.isDriverReady() || spec.modes.length === 0) return null;
+      if (spec.modes.length === 0 || !bindings.isDriverReady()) return null;
 
       const serial = spec.serialCandidates[0] ?? 1;
       const beforeIds = new Set(onlineDisplayIds());
@@ -175,14 +184,20 @@ export function createWinVirtualDisplayNative(
         serialNumber: `enso-${serial}`,
       });
       if (!added) {
-        if (activeHandles.size === 0) stopWatchdog();
+        if (activeHandles.size === 0) {
+          stopWatchdog();
+          releaseIdleDevice();
+        }
         return null;
       }
 
       const displayId = await waitForNewDisplay(beforeIds);
       if (displayId === null) {
         bindings.removeVirtualDisplay(monitorGuid);
-        if (activeHandles.size === 0) stopWatchdog();
+        if (activeHandles.size === 0) {
+          stopWatchdog();
+          releaseIdleDevice();
+        }
         return null;
       }
 
@@ -210,7 +225,7 @@ export function createWinVirtualDisplayNative(
       await waitUntilOffline(entry.displayId);
       if (activeHandles.size === 0) {
         stopWatchdog();
-        bindings.closeDevice?.();
+        releaseIdleDevice();
       }
     },
   };
@@ -405,7 +420,8 @@ function createWinKoffiBindings(
       },
       closeDevice,
     };
-  } catch {
+  } catch (error) {
+    console.warn('[remote-screen] failed to initialize SudoVDA native bindings', error);
     return null;
   }
 }
@@ -429,6 +445,9 @@ export function isSudoVdaDriverInstalled(): boolean {
   if (!bindings) return false;
   try {
     return bindings.isDriverReady();
+  } catch (error) {
+    console.warn('[remote-screen] SudoVDA driver installation check failed', error);
+    return false;
   } finally {
     bindings.closeDevice?.();
   }
