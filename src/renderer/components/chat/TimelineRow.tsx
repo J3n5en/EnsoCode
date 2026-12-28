@@ -2291,6 +2291,12 @@ function canRewindDisplayedSession(
 const userActionClass =
   'flex items-center gap-1 text-[11px] text-muted-foreground transition-opacity hover:text-foreground';
 
+/** 消息底部操作行：桌面悬停/键盘聚焦/弹层打开才显示，触屏无悬停常显可点 */
+const ACTION_ROW_VISIBILITY =
+  'opacity-0 pointer-events-none transition-opacity focus-within:opacity-100 focus-within:pointer-events-auto has-data-popup-open:opacity-100 has-data-popup-open:pointer-events-auto [@media(hover:none)]:opacity-100 [@media(hover:none)]:pointer-events-auto';
+const USER_ACTION_ROW_HOVER = 'group-hover/user:opacity-100 group-hover/user:pointer-events-auto';
+const ASSISTANT_ACTION_ROW_HOVER = 'group-hover:opacity-100 group-hover:pointer-events-auto';
+
 /** 分叉入口：与回退并列。热主会话 idle 或 running 都可显示，但只画在已结束的轮次上；冷会话点击时由 store 先唤醒 */
 function ForkButton({ messageIndex }: { messageIndex: number }) {
   const { t } = useI18n();
@@ -2586,7 +2592,7 @@ function UserPromptCopy({ text }: { text: string }) {
     <span data-enso="copy-user-prompt" className="inline-flex">
       <CopyButton
         text={quotesAsMarkdown(text)}
-        className="opacity-0 transition-opacity group-hover/user:opacity-100 focus-visible:opacity-100"
+        className="opacity-0 transition-opacity group-hover/user:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
       />
     </span>
   );
@@ -2614,7 +2620,12 @@ function UserMeta({
   return (
     <div
       data-quote-skip=""
-      className="flex items-center gap-2 text-[11px] text-muted-foreground/75 select-none"
+      data-enso="message-actions"
+      className={cn(
+        'flex items-center gap-2 text-[11px] text-muted-foreground/75 select-none',
+        !deliveryState && ACTION_ROW_VISIBILITY,
+        !deliveryState && USER_ACTION_ROW_HOVER
+      )}
     >
       <RewindButton messageIndex={messageIndex} />
       <ResendButton messageIndex={messageIndex} />
@@ -2636,7 +2647,7 @@ function UserMeta({
         <button
           type="button"
           onClick={() => onToggleTurn(turnKey, true)}
-          className={cn(userActionClass, 'cursor-pointer opacity-0 group-hover/user:opacity-100')}
+          className={cn(userActionClass, 'cursor-pointer')}
           title={t('Collapse')}
         >
           <ChevronDown className="h-3 w-3 shrink-0" />
@@ -2716,7 +2727,12 @@ function TextRow({
       {!item.streaming && (
         <div
           data-quote-skip=""
-          className="mt-1 flex items-center gap-2 text-[11px] text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100"
+          data-enso="message-actions"
+          className={cn(
+            'mt-1 flex items-center gap-2 text-[11px] text-muted-foreground',
+            ACTION_ROW_VISIBILITY,
+            ASSISTANT_ACTION_ROW_HOVER
+          )}
         >
           <PluginMessageActions position="left" {...pluginActionProps} />
           <CopyButton text={item.text} />

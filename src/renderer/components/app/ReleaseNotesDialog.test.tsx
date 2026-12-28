@@ -1,4 +1,5 @@
 import type { UpdateStatus } from '@shared/types/updater';
+import beta323Html from '@shared/updater/__fixtures__/beta.323.atom.html?raw';
 import { parseHTML } from 'linkedom';
 import { act, type ComponentProps, createElement, type ReactNode, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -78,6 +79,10 @@ const downloadUpdate = vi.fn();
 const quitAndInstall = vi.fn();
 const checkForUpdates = vi.fn();
 const dialog = () => container.querySelector('[role="dialog"]');
+const githubLink = () =>
+  [...(dialog()?.querySelectorAll('a') ?? [])].find(
+    (a) => a.textContent === 'View full release notes on GitHub'
+  );
 const buttonOf = (text: string) =>
   [...(dialog()?.querySelectorAll('button') ?? [])].find((b) => b.textContent === text) as
     | HTMLButtonElement
@@ -224,15 +229,77 @@ iOS：\`xxx.ipa\` 是**未签名**的 ipa（文件名里 ios- 之后是 iOS 版�
     expect(text).toContain('内测版本（预发布）');
     expect(text).toMatch(/新功能\s*2/);
     expect(text).toMatch(/修复\s*1/);
-    expect(text).toContain('条目（#1115）');
-    expect(text).toContain('条目（#1116）');
-    expect(text).toContain('条目（#1117）');
+    expect(text).toContain('条目');
+    expect(dialog()?.querySelector('a[href$="/pull/1115"]')?.textContent).toBe('#1115');
+    expect(dialog()?.querySelector('a[href$="/pull/1116"]')?.textContent).toBe('#1116');
+    expect(dialog()?.querySelector('a[href$="/pull/1117"]')?.textContent).toBe('#1117');
     expect(text).toContain('未签名');
-    const link = dialog()?.querySelector('a');
-    expect(link?.textContent).toBe('View full release notes on GitHub');
+    const link = githubLink();
     expect(link?.getAttribute('href')).toBe(releaseUrl);
     expect(link?.getAttribute('target')).toBe('_blank');
     expect(link?.getAttribute('rel')).toBe('noreferrer');
+  });
+
+  it('真实 beta.323 Atom HTML：分组容器带数量徽标、条目带领域标签、PR 号弱化为句末灰色链接、样板收进折叠的构建信息', async () => {
+    await mount({
+      status: 'available',
+      info: {
+        version: '0.3.16-beta.323',
+        releaseNotes: beta323Html,
+        releaseUrl: 'https://github.com/J3n5en/EnsoCode/releases/tag/v0.3.16-beta.323',
+      },
+    });
+    const root = dialog() as HTMLElement;
+    // 不再回退成整段 markdown 渲染：没有默认 h2
+    expect(root.querySelector('h2')).toBeNull();
+
+    const section = root.querySelector('section');
+    expect(section).not.toBeNull();
+    expect(section?.querySelector('h3')?.textContent).toBe('新功能');
+    expect(section?.textContent).toContain('Git');
+    expect(section?.textContent).toContain(
+      'Git 历史：滚动到列表底部自动加载更多提交，并统一加载与空状态的显示'
+    );
+    // 数量徽标就是该组实际条目数
+    const badge = [...(section?.querySelectorAll('span') ?? [])].find(
+      (el) => el.textContent === '1'
+    );
+    expect(badge).toBeDefined();
+    expect(badge?.className).toContain('rounded-full');
+
+    // 主内容里不再出现样板文字和原文 PR 括号
+    expect(section?.textContent).not.toContain('（#1149）');
+    expect(section?.textContent).not.toContain('内测版本（预发布）');
+    expect(section?.textContent).not.toContain('未签名');
+
+    // 领域标签 + 图标
+    const domainTag = [...(section?.querySelectorAll('span') ?? [])].find(
+      (el) => el.textContent === 'Git'
+    );
+    expect(domainTag).toBeDefined();
+    expect(domainTag?.querySelector('svg')).not.toBeNull();
+
+    // PR 号是句末灰色小字链接，不是粉色内联
+    const prLink = [...(section?.querySelectorAll('a') ?? [])].find(
+      (a) => a.textContent === '#1149'
+    );
+    expect(prLink?.getAttribute('href')).toBe('https://github.com/J3n5en/EnsoCode/pull/1149');
+    expect(prLink?.className).toContain('text-muted-foreground');
+    expect(prLink?.className).toContain('text-xs');
+    expect(prLink?.className).not.toContain('primary');
+
+    // 样板收进默认收起的「构建信息」折叠区
+    const details = root.querySelector('details');
+    expect(details).not.toBeNull();
+    expect(details?.hasAttribute('open')).toBe(false);
+    expect(details?.querySelector('summary')?.textContent).toBe('Build info');
+    expect(details?.textContent).toContain('内测版本（预发布）0.3.16-beta.323');
+    expect(details?.textContent).toContain('未签名');
+
+    // GitHub 说明链接仍在
+    expect(githubLink()?.getAttribute('href')).toBe(
+      'https://github.com/J3n5en/EnsoCode/releases/tag/v0.3.16-beta.323'
+    );
   });
 
   it('旧格式正文仍整段渲染，没有 GitHub 说明链接', async () => {
@@ -262,8 +329,8 @@ iOS：\`xxx.ipa\` 是**未签名**的 ipa（文件名里 ios- 之后是 iOS 版�
     const text = dialog()?.textContent ?? '';
     expect(text).toMatch(/新功能\s*2/);
     expect(text).toMatch(/修复\s*1/);
-    expect(text).toContain('条目（#1117）');
-    expect(dialog()?.querySelector('a')?.getAttribute('href')).toBe(releaseUrl);
+    expect(dialog()?.querySelector('a[href$="/pull/1117"]')?.textContent).toBe('#1117');
+    expect(githubLink()?.getAttribute('href')).toBe(releaseUrl);
   });
 });
 
