@@ -2,6 +2,7 @@ import type { AgentTypeKey } from '@shared/builtinAgents';
 import { coalesceRuns } from '@shared/coalesceRuns';
 import { parseCompactCommand } from '@shared/compactCommand';
 import { conversationCwd } from '@shared/conversationCwd';
+import { existingCoworkerNames, generateCoworkerName } from '@shared/coworkerName';
 import {
   type DefaultModelRef,
   defaultApprovalMode,
@@ -18,6 +19,7 @@ import {
   planPhase,
   splitPlanPrefix,
 } from '@shared/planMode';
+import { projectDisplayName } from '@shared/projectName';
 import type { QueuedStart } from '@shared/secretary/queuedSession';
 import { unwrapUntrustedForDisplay } from '@shared/secretary/transcript';
 import { isContinuationTurn } from '@shared/titleContinuation';
@@ -5432,10 +5434,20 @@ export const useSessionsStore = create<SessionsState>()(
           const parent = get().conversations[parentId];
           if (!parent?.started) return 'conversation not started';
           const trimmed = name.trim();
-          if (!trimmed) return 'invalid name';
+          const project = useSettingsStore
+            .getState()
+            .projects.find((entry) => entry.id === parent.projectId);
+          const resolved =
+            trimmed ||
+            generateCoworkerName({
+              description: parent.title,
+              projectName: project ? projectDisplayName(project) : undefined,
+              agentType,
+              existingNames: existingCoworkerNames(get().conversations, parentId),
+            });
           // 走 Main dispatch（与 Enso team.hire 同款守卫）；tab 建立与选中由
           // child-reserved 事件回流驱动，本地不预先造会话对象。
-          const result = await window.electronAPI.agent.hireCoworker(parentId, trimmed, agentType);
+          const result = await window.electronAPI.agent.hireCoworker(parentId, resolved, agentType);
           return result.ok ? null : (result.error ?? 'hire failed');
         },
       };
