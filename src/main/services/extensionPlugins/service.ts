@@ -2502,17 +2502,21 @@ export class ExtensionPluginService {
   }
 
   private ensureSharedHost(): SharedPluginHost {
-    this.sharedHost ??= new SharedPluginHost({
-      fork: this.options.fork,
-      hostPath: this.options.hostPath,
-      env: pluginProcessEnv(this.options.env, this.options.sourceEnv, []),
-      mirrorOutput: this.options.mirrorPluginOutput === true,
-      onHostLog: (level, message) =>
-        this.appendLog('extension-plugins', level, `共享宿主：${message}`, 'lifecycle'),
-      ...(this.options.sharedHostIdleMs !== undefined
-        ? { hostIdleMs: this.options.sharedHostIdleMs }
-        : {}),
-    });
+    if (!this.sharedHost) {
+      mkdirSync(this.options.root, { recursive: true });
+      this.sharedHost = new SharedPluginHost({
+        fork: this.options.fork,
+        hostPath: this.options.hostPath,
+        env: pluginProcessEnv(this.options.env, this.options.sourceEnv, []),
+        cwd: this.options.root,
+        mirrorOutput: this.options.mirrorPluginOutput === true,
+        onHostLog: (level, message) =>
+          this.appendLog('extension-plugins', level, `共享宿主：${message}`, 'lifecycle'),
+        ...(this.options.sharedHostIdleMs !== undefined
+          ? { hostIdleMs: this.options.sharedHostIdleMs }
+          : {}),
+      });
+    }
     return this.sharedHost;
   }
 

@@ -485,5 +485,30 @@ describe('SharedPluginHost', () => {
         frame: { t: 'res', id: 'h1', ok: true, value: 'old' },
       });
     });
+
+    it('配置 cwd 时透传给共享宿主进程，避免继承程序安装目录', async () => {
+      const fork = vi.fn((_path: string, _args: string[], options: WorkerForkOptions) => {
+        expect(options.cwd).toBe('/user-data/extension-plugins');
+        const w = new FakeSharedWorker();
+        queueMicrotask(() => w.emit('spawn'));
+        return w;
+      });
+      const host = new SharedPluginHost({
+        fork,
+        hostPath: '/fake/host.js',
+        env: {},
+        cwd: '/user-data/extension-plugins',
+      });
+      const slot = host.createSlot({
+        init: { pluginId: 'acme.a', pluginRoot: '/a', main: 'main.mjs', dataDir: '/data/a' },
+        handleHostCall: async () => null,
+        onExit: () => {},
+      });
+      const p = slot.ready();
+      await Promise.resolve();
+      expect(fork).toHaveBeenCalledTimes(1);
+      await host.dispose();
+      await p.catch(() => {});
+    });
   });
 });

@@ -393,6 +393,33 @@ await test('update stops a program that keeps running from the install directory
   }
 });
 
+// 外部残留进程（如独立插件进程 browse.exe）的 exe 不在 $INSTDIR 内、查杀不会动它，
+// 但若它继承了 $INSTDIR 或空子目录作为 cwd，旧卸载器 RMDir 会留空目录，更新仍必须经 CopyFiles 兜底完成。
+for (const [label, heldDir] of [
+  ['install directory', INSTALL_DIR],
+  ['install subdirectory', path.join(INSTALL_DIR, 'resources')],
+]) {
+  await test(`update succeeds when an external process holds ${label} as its cwd`, async () => {
+    const holder = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      cwd: heldDir,
+      stdio: 'ignore',
+    });
+    await once(holder, 'spawn');
+    try {
+      await finishUpdate();
+      assertService(true);
+      assert.equal(holder.exitCode, null);
+    } finally {
+      if (holder.exitCode === null && holder.signalCode === null) holder.kill();
+      await waitFor(
+        'cwd holder exit',
+        () => holder.exitCode !== null || holder.signalCode !== null,
+        10_000
+      );
+    }
+  });
+}
+
 await test('a locked file: cancelling preserves files, registry and service', async () => {
   await cancelLockedUpdate(after);
   assertInstalled(after);

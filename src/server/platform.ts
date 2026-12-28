@@ -290,6 +290,7 @@ export const utilityProcess = {
     const headless = process.env.ENSO_HEADLESS_RUN === '1';
     const child = fork(modulePath, args, {
       env: options.env,
+      ...(options.cwd ? { cwd: options.cwd } : {}),
       serialization: 'advanced',
       stdio: headless
         ? ['ignore', 'pipe', 'pipe', 'ipc']

@@ -24,6 +24,7 @@ export interface SharedPluginHostDeps {
   fork(modulePath: string, args: string[], options: WorkerForkOptions): WorkerProcess;
   hostPath: string;
   env: NodeJS.ProcessEnv;
+  cwd?: string;
   mirrorOutput?: boolean;
   /** 所有槽位退出后，共享进程保留多久再彻底关闭；缺省 30 秒 */
   hostIdleMs?: number;
@@ -153,6 +154,7 @@ export class SharedPluginHost {
     const child = this.deps.fork(this.deps.hostPath, [], {
       serviceName: 'enso-plugin-shared',
       env: { ...this.deps.env, ENSO_PLUGIN_HOST_MODE: 'shared' },
+      ...(this.deps.cwd ? { cwd: this.deps.cwd } : {}),
       stdio: 'pipe',
     });
     this.child = child;
