@@ -9,7 +9,9 @@ import {
   type WinVirtualDisplayBindings,
 } from './winVirtualDisplayNative';
 
-function createFakeKoffi(options: { ready?: boolean } = {}): typeof import('koffi') {
+function createFakeKoffi(
+  options: { ready?: boolean; probeThrows?: boolean } = {}
+): typeof import('koffi') {
   const ready = options.ready ?? true;
   const funcName = (signature: string) => signature.match(/__stdcall\s+(\w+)\(/)?.[1] ?? '';
   const setupapi = {
@@ -43,7 +45,12 @@ function createFakeKoffi(options: { ready?: boolean } = {}): typeof import('koff
   const kernel32 = {
     func(signature: string) {
       const name = funcName(signature);
-      if (name === 'CreateFileW') return () => (ready ? 42n : -1n);
+      if (name === 'CreateFileW') {
+        return () => {
+          if (options.probeThrows) throw new Error('probe failed');
+          return ready ? 42n : -1n;
+        };
+      }
       if (name === 'DeviceIoControl') {
         return (
           _handle: bigint,
@@ -119,7 +126,7 @@ describe('winVirtualDisplayNative (SudoVDA)', () => {
     }
   });
 
-  it('degrades with a clear warning when koffi fails to load', () => {
+  it('reports probe unavailable with a clear warning when koffi fails to load', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const error = new Error('koffi unavailable');
     try {
@@ -130,10 +137,28 @@ describe('winVirtualDisplayNative (SudoVDA)', () => {
             throw error;
           },
         })
-      ).toBe(false);
+      ).toBeNull();
       expect(warn).toHaveBeenCalledWith(
         '[remote-screen] failed to initialize SudoVDA native bindings',
         error
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('reports probe unavailable when the SudoVDA device probe throws', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(
+        isSudoVdaDriverInstalled({
+          platform: 'win32',
+          loadKoffi: () => createFakeKoffi({ probeThrows: true }),
+        })
+      ).toBeNull();
+      expect(warn).toHaveBeenCalledWith(
+        '[remote-screen] SudoVDA driver installation check failed',
+        expect.any(Error)
       );
     } finally {
       warn.mockRestore();

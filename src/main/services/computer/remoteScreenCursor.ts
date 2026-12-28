@@ -1,4 +1,7 @@
+import { createRequire } from 'node:module';
 import type { RemoteScreenCursorShape } from '@shared/computer/remoteScreen';
+
+const require = createRequire(import.meta.url);
 
 export type ReadCursorShapeFn = () => RemoteScreenCursorShape;
 

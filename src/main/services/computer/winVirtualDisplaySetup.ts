@@ -29,7 +29,7 @@ export interface WinVirtualDisplaySetupDeps {
   arch?: string;
   cacheDir: string;
   expectedSha256?: string;
-  isDriverReady: () => boolean;
+  isDriverReady: () => boolean | null;
   downloadZip?: (url: string) => Promise<Buffer>;
   extractZip?: (zipPath: string, destDir: string) => Promise<boolean>;
   runExe?: (exePath: string, args: string[]) => Promise<RunCommandResult>;

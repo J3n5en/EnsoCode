@@ -449,8 +449,13 @@ export function loadWinVirtualDisplayNative(
   return Promise.resolve(createWinVirtualDisplayNative(bindings));
 }
 
-/** 轻量检测本机 Windows 是否已安装并启用兼容版本的 SudoVDA 驱动，探测完立即关闭设备句柄 */
-export function isSudoVdaDriverInstalled(options?: WinVirtualDisplayNativeLoadOptions): boolean {
+/**
+ * 轻量检测本机 Windows 是否已安装并启用兼容版本的 SudoVDA 驱动，探测完立即关闭设备句柄；
+ * 原生绑定无法加载或探测抛错时返回 null（未知），避免被误判为“未安装”
+ */
+export function isSudoVdaDriverInstalled(
+  options?: WinVirtualDisplayNativeLoadOptions
+): boolean | null {
   if ((options?.platform ?? process.platform) !== 'win32') return false;
   const bindings = createWinKoffiBindings(
     {
@@ -459,12 +464,12 @@ export function isSudoVdaDriverInstalled(options?: WinVirtualDisplayNativeLoadOp
     },
     options
   );
-  if (!bindings) return false;
+  if (!bindings) return null;
   try {
     return bindings.isDriverReady();
   } catch (error) {
     console.warn('[remote-screen] SudoVDA driver installation check failed', error);
-    return false;
+    return null;
   } finally {
     bindings.closeDevice?.();
   }
