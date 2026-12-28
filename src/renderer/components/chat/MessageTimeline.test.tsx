@@ -1,11 +1,12 @@
 import { parseHTML } from 'linkedom';
-import { act, type ComponentProps, createElement } from 'react';
+import { act, type ComponentProps, createElement, type ReactNode, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { setLayoutAnimating } from '@/stores/layoutAnimation';
 import type { TimelineItem } from '@/stores/sessions/timeline';
 import { MessageTimeline } from './MessageTimeline';
 import type { NavRailItem } from './NavRail';
+import { HoldTimelinePositionContext } from './timelineFollow';
 
 let navItems: NavRailItem[] = [];
 let virtuosoProps: {
@@ -27,9 +28,25 @@ vi.mock('@/components/ui/button', () => ({
     createElement('button', { type: 'button', ...props }),
 }));
 vi.mock('react-virtuoso', () => ({
-  Virtuoso: (props: NonNullable<typeof virtuosoProps>) => {
+  Virtuoso: (
+    props: NonNullable<typeof virtuosoProps> & {
+      data?: unknown[];
+      firstItemIndex?: number;
+      itemContent?: (index: number, item: unknown) => ReactNode;
+    }
+  ) => {
     virtuosoProps = props;
-    return null;
+    return createElement(
+      'div',
+      null,
+      ...(props.data ?? []).map((item, index) =>
+        createElement(
+          'div',
+          { key: index },
+          props.itemContent?.(index + (props.firstItemIndex ?? 0), item)
+        )
+      )
+    );
   },
 }));
 vi.mock('./chatHost', () => ({ useChatHost: () => null }));
@@ -42,7 +59,10 @@ vi.mock('./NavRail', () => ({
 vi.mock('./WelcomeSuggestions', () => ({ WelcomeSuggestions: () => null }));
 vi.mock('./useFoldedTimeline', () => ({ useFoldedTimeline: (items: unknown) => items }));
 vi.mock('./TimelineRow', () => ({
-  TimelineRow: () => createElement('p', null, 'row'),
+  TimelineRow: () => {
+    const hold = useContext(HoldTimelinePositionContext);
+    return createElement('p', { onClick: hold }, 'row');
+  },
   ReplyHeader: () => null,
   RetryTurnButton: () => null,
   isCompactRow: () => false,
@@ -263,6 +283,19 @@ describe('MessageTimeline 右侧面板宽度动画（虚拟化）', () => {
   it('未动画时离底照旧贴底纠正', async () => {
     await reportLeftBottom();
     expect(writes).toBe(1);
+  });
+
+  it('行内展开暂停贴底期间 followOutput 不自动跟随，重新判定仍贴底后恢复', async () => {
+    expect(virtuoso().followOutput(true)).toBe('auto');
+    const row = container.querySelector('p');
+    if (!row) throw new Error('Missing row');
+    await act(async () => row.click());
+    expect(virtuoso().followOutput).toBe(false);
+
+    vScroller.scrollTop = 1900;
+    await act(async () => vi.advanceTimersByTime(1000));
+    expect(typeof virtuoso().followOutput).toBe('function');
+    expect(virtuoso().followOutput(true)).toBe('auto');
   });
 
   it('用户上滚时即使在动画中也不被拉回底部', async () => {

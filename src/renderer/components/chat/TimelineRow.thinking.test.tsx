@@ -10,6 +10,7 @@ import { buildTimeline, type TimelineItem } from '@/stores/sessions/timeline';
 import { quoteButtonPosition } from './quoteSelection';
 import { TimelineRow } from './TimelineRow';
 import { ThinkingCollapseProvider } from './thinkingCollapse';
+import { HoldTimelinePositionContext } from './timelineFollow';
 
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
@@ -96,6 +97,39 @@ describe('历史会话的思考块', () => {
 });
 
 describe('思考块底部收起入口', () => {
+  it('点行头展开/收起会先让时间线停止贴底，避免被贴底跟随拉走', async () => {
+    const dom = parseHTML('<html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.document);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    const container = dom.document.getElementById('root') as unknown as HTMLElement;
+    const root = createRoot(container);
+    const hold = vi.fn();
+    try {
+      await act(async () =>
+        root.render(
+          createElement(
+            HoldTimelinePositionContext.Provider,
+            { value: hold },
+            createElement(TimelineRow, { item: thinking(false) })
+          )
+        )
+      );
+      const head = container.querySelector('[data-enso="thinking"] > button') as HTMLButtonElement;
+      await act(async () => head.click());
+      expect(hold).toHaveBeenCalledTimes(1);
+      expect(container.textContent).toContain(BODY);
+      const expandedHead = container.querySelector(
+        '[data-enso="thinking"] > button'
+      ) as HTMLButtonElement;
+      await act(async () => expandedHead.click());
+      expect(hold).toHaveBeenCalledTimes(2);
+      expect(container.textContent).not.toContain(BODY);
+    } finally {
+      await act(async () => root.unmount());
+    }
+  });
+
   it('点开后正文底部出现收起按钮，点它与顶部按钮同样收起', async () => {
     const view = mount();
     try {

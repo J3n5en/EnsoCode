@@ -219,6 +219,7 @@ import {
   useThinkingCollapse,
   useThinkingToggle,
 } from './thinkingCollapse';
+import { useAnchoredToggle } from './timelineFollow';
 import { useToolHold } from './toolHold';
 import { useRowCollapseMemory } from './toolRowCollapse';
 import { ZoomableImage } from './ZoomableImage';
@@ -2553,6 +2554,7 @@ function CollapsedTurnBar({
   onToggle?: (key: string, collapsed: boolean) => void;
 }) {
   const { t } = useI18n();
+  const anchoredToggle = useAnchoredToggle();
   return (
     <div
       data-quote-skip=""
@@ -2560,7 +2562,14 @@ function CollapsedTurnBar({
     >
       <button
         type="button"
-        onClick={() => onToggle?.(turnKey, false)}
+        onClick={(event) => {
+          const root = event.currentTarget.closest(
+            '[data-enso="message-user"]'
+          ) as HTMLElement | null;
+          const update = () => onToggle?.(turnKey, false);
+          if (root) anchoredToggle(root, update);
+          else update();
+        }}
         className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-muted-foreground transition-colors hover:bg-muted/70 hover:text-foreground cursor-pointer border border-border/40"
         title={t('Expand')}
       >
@@ -2836,6 +2845,7 @@ function ThinkingRow({
   const expanded = thinkingRowExpanded(toggled, streaming, expandLiveReasoning);
   const rowRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<ThinkingCollapseAnchor | null>(null);
+  const anchoredToggle = useAnchoredToggle();
 
   /** 折叠后按点击前的锚点把滚动位置一次放到位；只由被点的那一行负责整条时间线的补偿 */
   useLayoutEffect(() => {
@@ -2850,13 +2860,20 @@ function ThinkingRow({
     anchorRef.current = rowRef.current ? captureThinkingCollapseAnchor(rowRef.current) : null;
     setToggled(false);
   };
+  const toggleExpanded = (head: HTMLElement) => {
+    anchoredToggle(
+      head,
+      () => setToggled(!expanded),
+      () => rowRef.current?.querySelector('button') ?? null
+    );
+  };
 
   return (
     <div ref={rowRef} data-enso="thinking" data-live={streaming || undefined}>
       <button
         type="button"
         data-quote-skip=""
-        onClick={() => setToggled(!expanded)}
+        onClick={(event) => toggleExpanded(event.currentTarget)}
         className={cn(
           'flex min-h-6 select-none items-center gap-2 text-[13px] transition-colors hover:text-foreground',
           SUBTLE_TEXT
@@ -3471,6 +3488,7 @@ function ToolRow({
   const [expanded, setExpanded] = useState((autoExpand || showsViewedImage) && !imageRow.collapsed);
   const [userOpened, setUserOpened] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
+  const anchoredToggle = useAnchoredToggle();
   const hold = useToolHold();
   useEffect(() => {
     if (!userOpened) return;
@@ -3525,11 +3543,16 @@ function ToolRow({
 
   const toggleExpanded = () => {
     const next = !expanded;
-    setExpanded(next);
-    setUserOpened(next);
-    hold.report(item.key, next);
-    // 默认展开的行要记住用户收起过；默认收起（关掉自动展开）的行则记住展开过
-    if (showsViewedImage || isImageView) imageRow.remember(!next);
+    const head = rowRef.current?.querySelector('button') ?? null;
+    const update = () => {
+      setExpanded(next);
+      setUserOpened(next);
+      hold.report(item.key, next);
+      // 默认展开的行要记住用户收起过；默认收起（关掉自动展开）的行则记住展开过
+      if (showsViewedImage || isImageView) imageRow.remember(!next);
+    };
+    if (head) anchoredToggle(head, update, () => rowRef.current?.querySelector('button') ?? null);
+    else update();
   };
 
   if (item.todos && item.todos.length > 0) return <TodoRow todos={item.todos} />;
