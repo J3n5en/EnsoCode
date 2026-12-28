@@ -11,7 +11,10 @@ use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 
-use crate::capture::{create_platform_backend, DirectCaptureOutcome, NativeCodec, StreamConfig};
+use crate::capture::{
+    create_platform_backend, DirectCaptureOutcome, NativeCodec, StaticRefinementTracker,
+    StreamConfig,
+};
 use crate::tiles::HybridTileTracker;
 use crate::wire::{encode_wire_packet, WireCodec, FLAG_KEYFRAME};
 
@@ -185,6 +188,7 @@ fn main() {
     let mut last_frame: Option<crate::capture::CapturedBgra> = None;
     let mut last_motion_at = Instant::now();
     let mut tiles_need_settle = false;
+    let mut bgra_refinement = StaticRefinementTracker::new();
     let mut emitted_any = false;
     let mut consecutive_encode_errors: u32 = 0;
     let mut consecutive_capture_errors: u32 = 0;
@@ -232,6 +236,7 @@ fn main() {
                         force_keyframe = true;
                         last_frame = None;
                         tiles_need_settle = false;
+                        bgra_refinement.reset();
                         emitted_any = false;
                         consecutive_encode_errors = 0;
                         consecutive_capture_errors = 0;
@@ -277,6 +282,7 @@ fn main() {
                             if source_changed || codec_changed || dims_changed || fps_changed {
                                 force_keyframe = true;
                                 tile_tracker.reset();
+                                bgra_refinement.reset();
                             }
                         }
                     }
@@ -287,6 +293,7 @@ fn main() {
                         active = None;
                         last_frame = None;
                         tiles_need_settle = false;
+                        bgra_refinement.reset();
                         emitted_any = false;
                         consecutive_encode_errors = 0;
                         consecutive_capture_errors = 0;
@@ -382,7 +389,9 @@ fn main() {
             let ts = started_at.elapsed().as_millis() as u32;
             if captured || force_keyframe {
                 if captured {
-                    last_motion_at = Instant::now();
+                    let now = Instant::now();
+                    last_motion_at = now;
+                    bgra_refinement.on_motion(now);
                     if cfg.hybrid_tiles {
                         tiles_need_settle = true;
                     }
@@ -426,6 +435,27 @@ fn main() {
                         force_keyframe = true;
                     }
                 }
+            } else if bgra_refinement.should_refine(Instant::now()) {
+                let now = Instant::now();
+                if let Ok(Some((wire_codec, payload, is_key))) =
+                    backend.encode_static_refinement(frame, &cfg)
+                {
+                    seq = seq.wrapping_add(1);
+                    let flags = if is_key { FLAG_KEYFRAME } else { 0 };
+                    let pkt = encode_wire_packet(
+                        wire_codec,
+                        flags,
+                        seq,
+                        frame.width as u16,
+                        frame.height as u16,
+                        ts,
+                        &payload,
+                    );
+                    if stdout.write_all(&pkt).is_err() || stdout.flush().is_err() {
+                        return;
+                    }
+                }
+                bgra_refinement.on_refined(now);
             } else if cfg.hybrid_tiles
                 && tiles_need_settle
                 && last_motion_at.elapsed() >= Duration::from_millis(120)
