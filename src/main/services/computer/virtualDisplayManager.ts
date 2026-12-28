@@ -179,7 +179,7 @@ export function createVirtualDisplayManager(
 
         const created = await native.create(nextSpec);
         if (!created) {
-          return { ok: false, error: 'Failed to create macOS virtual display' };
+          return { ok: false, error: 'Failed to create virtual display' };
         }
         if (!(await waitUntilListed(created.displayId))) {
           await native.destroy(created.handle);
