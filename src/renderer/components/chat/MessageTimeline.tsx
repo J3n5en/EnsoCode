@@ -130,9 +130,6 @@ const isScrolledToEnd = (el: HTMLElement) =>
 // 稳定引用。库每次渲染都重发 props；按引用去重的输入不能每次都是新对象。
 const INITIAL_TOP_MOST_ITEM_INDEX = { index: 'LAST', align: 'end' } as const;
 const VIEWPORT_OVERSCAN = { top: 250, bottom: 250 };
-/** 面板宽度动画期间不跟随：逐帧重排时 Virtuoso 的滚动纠正会与测高互相拉扯 */
-const followChatOutput = (isAtBottom: boolean) =>
-  isAtBottom && !isLayoutAnimating() ? 'auto' : false;
 
 interface TurnSpans {
   /** 行 key → 所属轮次 key */
@@ -302,6 +299,7 @@ export function MessageTimeline({
   const savedScroll = initialScrollState.current;
   const initialAtBottom = savedScroll ? savedScroll.atBottom : true;
   const [atBottom, setAtBottom] = useState(initialAtBottom);
+  const [positionHeld, setPositionHeld] = useState(false);
   const [fitsViewport, setFitsViewport] = useState(false);
   // ref 镜像：imperative handle 里读，避免闭包拿到旧值
   const atBottomRef = useRef(initialAtBottom);
@@ -325,6 +323,15 @@ export function MessageTimeline({
   /** 面板宽度动画期间被压下的「非用户离底」：动画结束后补一次单次贴底 */
   const layoutDriftRef = useRef(false);
   const [activeNavKey, setActiveNavKey] = useState<string | null>(null);
+  /**
+   * 贴底跟随同时受两个条件约束：面板宽度动画期间不跟随（逐帧重排时 Virtuoso 的滚动纠正会与测高互相拉扯），
+   * 行内展开/收起暂停贴底（atBottomRef=false）期间也不跟随，否则异步落定的内容仍会把被点行拉走。
+   */
+  const followChatOutput = useCallback(
+    (isAtBottom: boolean) =>
+      isAtBottom && atBottomRef.current && !isLayoutAnimating() ? 'auto' : false,
+    []
+  );
 
   /*
    * 导航条高亮必须 rAF 合帧后再落状态：Virtuoso 的 rangeChanged 在测量/布局的
@@ -774,8 +781,10 @@ export function MessageTimeline({
     cancelAnimationFrame(followSettleRef.current);
     pinningRef.current = false;
     atBottomRef.current = false;
+    setPositionHeld(true);
     window.clearTimeout(holdPositionTimerRef.current);
     holdPositionTimerRef.current = window.setTimeout(() => {
+      setPositionHeld(false);
       const scroller = scrollerRef.current;
       if (!scroller) return;
       atBottomRef.current = isScrolledToEnd(scroller);
@@ -1294,7 +1303,9 @@ export function MessageTimeline({
                 firstItemIndex={firstItemIndex}
                 startReached={requestOlder}
                 // 贴底时新内容自动跟随（含流式增高）；非贴底不抢滚
-                followOutput={followChatOutput}
+                // Virtuoso 的 SIZE_INCREASED 自动贴底只看 followOutput 是否为 false，不调用函数返回值；
+                // 暂停贴底必须传 false，否则异步长高（工具详情懒加载）仍会把被点行滚走。
+                followOutput={positionHeld ? false : followChatOutput}
                 atBottomThreshold={AT_BOTTOM_THRESHOLD}
                 atBottomStateChange={(value) => {
                   // 少量长消息按估算行高能装进视口，会先报贴底再报离底，照做就把用户拉回底部
