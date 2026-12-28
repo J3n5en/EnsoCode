@@ -1236,23 +1236,39 @@ export class RemoteScreenController {
     if (!source) {
       return { ok: false, error: `Screen source '${sourceId}' not found.` };
     }
-    // 锁屏时只记下选了哪个，解锁后按它重开
+    // 锁屏时只记下选了哪个，解锁后按它重开；
+    // 原生直连（enso-screen-stream）在切显示器时由 DXGI/SCK 按物理坐标直采，
+    // 隐藏 Chromium 采集窗仅作降级兜底，不应因 desktopCapturer 热插拔延迟阻塞或回滚原生虚拟屏切换。
     if (session.capture.kind !== 'locked') {
-      const mediaSourceId = await this.deps.resolveMediaSourceId(source);
+      const nativeDisplayActive =
+        source.kind === 'display' && this.nativeSession?.activeSessionId === session.sessionId;
+      const mediaSourceId = await this.deps.resolveMediaSourceId(source).catch(() => null);
       if (!mediaSourceId) {
-        return { ok: false, error: `Unable to resolve capture stream for '${source.id}'.` };
-      }
-      try {
-        await this.ensureDriver().switchSource(
-          mediaSourceId,
-          session.opts.maxWidth,
-          session.opts.maxHeight
+        if (!nativeDisplayActive) {
+          return { ok: false, error: `Unable to resolve capture stream for '${source.id}'.` };
+        }
+        console.warn(
+          `[remote-screen] desktopCapturer did not resolve '${source.id}' yet; continuing switch on active native stream`
         );
-      } catch (error) {
-        return {
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        };
+      } else {
+        try {
+          await this.ensureDriver().switchSource(
+            mediaSourceId,
+            session.opts.maxWidth,
+            session.opts.maxHeight
+          );
+        } catch (error) {
+          if (!nativeDisplayActive) {
+            return {
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            };
+          }
+          console.warn(
+            `[remote-screen] fallback driver switchSource failed for '${source.id}'; continuing on native stream`,
+            error
+          );
+        }
       }
     }
     if (this.active !== session) {

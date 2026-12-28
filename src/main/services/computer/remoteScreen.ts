@@ -25,7 +25,7 @@ import {
 import { createVirtualDisplayManager, type VirtualDisplayManager } from './virtualDisplayManager';
 import { loadMacosVirtualDisplayNative, type VirtualDisplayNative } from './virtualDisplayNative';
 import { placeWindow } from './windowMover';
-import { findCapturerWindowSource } from './windowSource';
+import { findCapturerDisplaySource, findCapturerWindowSource } from './windowSource';
 import { hasLockService, lockServiceClient } from './winLock';
 import { isWinSecureDesktopActive } from './winSecureDesktop';
 import { isSudoVdaDriverInstalled, loadWinVirtualDisplayNative } from './winVirtualDisplayNative';
@@ -61,18 +61,33 @@ function readRemoteScreenLockInputEnabled(): boolean {
   return state?.remoteScreenLockInput === true;
 }
 
+const DISPLAY_MEDIA_RESOLVE_ATTEMPTS = 8;
+const DISPLAY_MEDIA_RESOLVE_DELAY_MS = 150;
+
 async function resolveElectronMediaSourceId(source: RemoteScreenSource): Promise<string | null> {
   if (source.kind === 'display') {
     const rawId = source.id.replace(/^display:/, '');
-    const sources = await desktopCapturer.getSources({
-      types: ['screen'],
-      thumbnailSize: { width: 1, height: 1 },
-    });
-    const matched =
-      sources.find((item) => item.display_id === rawId) ??
-      sources.find((item) => item.id === rawId || item.id === `screen:${rawId}:0`) ??
-      (source.primary ? sources[0] : undefined);
-    return matched?.id ?? null;
+    for (let attempt = 0; attempt < DISPLAY_MEDIA_RESOLVE_ATTEMPTS; attempt += 1) {
+      const sources = await desktopCapturer.getSources({
+        types: ['screen'],
+        thumbnailSize: { width: 1, height: 1 },
+      });
+      let allDisplayIds: string[] | undefined;
+      try {
+        allDisplayIds = screen.getAllDisplays().map((d) => String(d.id));
+      } catch {
+        allDisplayIds = undefined;
+      }
+      const matched = findCapturerDisplaySource(sources, rawId, {
+        allDisplayIds,
+        primary: source.primary,
+      });
+      if (matched) return matched.id;
+      if (attempt + 1 < DISPLAY_MEDIA_RESOLVE_ATTEMPTS) {
+        await new Promise((resolve) => setTimeout(resolve, DISPLAY_MEDIA_RESOLVE_DELAY_MS));
+      }
+    }
+    return null;
   }
   const rawId = source.id.replace(/^window:/, '');
   const sources = await desktopCapturer.getSources({

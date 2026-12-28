@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  findCapturerDisplaySource,
   findCapturerWindowSource,
   findCaptureWindow,
   isListedCgWindowLayer,
@@ -20,6 +21,41 @@ describe('findCapturerWindowSource', () => {
     const sources = [{ id: 'window:88:0' }, { id: 'window:17519:0' }];
     expect(findCapturerWindowSource(sources, '17519')?.id).toBe('window:17519:0');
     expect(findCapturerWindowSource(sources, '9')).toBeUndefined();
+  });
+});
+
+describe('findCapturerDisplaySource', () => {
+  it('matches exact display_id and signed/unsigned 32-bit Windows display hash', () => {
+    const sources = [
+      { id: 'screen:0:0', display_id: '2528732444' },
+      { id: 'screen:1:0', display_id: '-181456239' },
+    ];
+    expect(findCapturerDisplaySource(sources, '2528732444')?.id).toBe('screen:0:0');
+    // 4113511057 === 0xF52F5291 === (-181456239 >>> 0)
+    expect(findCapturerDisplaySource(sources, '4113511057')?.id).toBe('screen:1:0');
+  });
+
+  it('matches newly attached Windows virtual display when desktopCapturer leaves display_id blank', () => {
+    const sources = [
+      { id: 'screen:0:0', display_id: '2528732444' },
+      { id: 'screen:1:0', display_id: '' },
+    ];
+    expect(
+      findCapturerDisplaySource(sources, '4113511057', {
+        allDisplayIds: ['2528732444', '4113511057'],
+        primary: false,
+      })?.id
+    ).toBe('screen:1:0');
+  });
+
+  it('does not guess when desktopCapturer has not enumerated the new display yet', () => {
+    const sources = [{ id: 'screen:0:0', display_id: '2528732444' }];
+    expect(
+      findCapturerDisplaySource(sources, '4113511057', {
+        allDisplayIds: ['2528732444', '4113511057'],
+        primary: false,
+      })
+    ).toBeUndefined();
   });
 });
 
