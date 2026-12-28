@@ -4,11 +4,13 @@
 use std::ffi::{c_char, c_void};
 use std::ptr;
 use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use crate::capture::cursor::draw_fallback_arrow_bgra;
 use crate::capture::{
-    fit_even_dims, CapturedBgra, DirectCaptureOutcome, DirectEncodedFrame, EncodedUnit,
-    NativeCodec, PlatformBackend, PtsClock, StreamConfig,
+    fit_even_dims, static_refinement_rate, CapturedBgra, DirectCaptureOutcome, DirectEncodedFrame,
+    EncodedUnit, NativeCodec, PlatformBackend, PtsClock, StaticRefinementTracker, StreamConfig,
+    ULTRA_LONG_GOP_FRAMES,
 };
 use crate::wire::{encode_dual_yuv444_payload, WireCodec};
 use crate::yuv444::{bgra_to_nv12_into, split_bgra_to_dual_nv12_into, DualNv12Frames, Nv12Frame};
@@ -77,6 +79,7 @@ extern "C" {
     static kCFBooleanFalse: CFTypeRef;
     static kCFTypeDictionaryKeyCallBacks: c_void;
     static kCFTypeDictionaryValueCallBacks: c_void;
+    static kCFTypeArrayCallBacks: c_void;
 
     fn CFRelease(cf: CFTypeRef);
     fn CFNumberCreate(
@@ -84,6 +87,12 @@ extern "C" {
         the_type: isize,
         value_ptr: *const c_void,
     ) -> CFNumberRef;
+    fn CFArrayCreate(
+        allocator: CFAllocatorRef,
+        values: *const *const c_void,
+        num_values: isize,
+        callbacks: *const c_void,
+    ) -> CFArrayRef;
     fn CFDictionaryCreate(
         allocator: CFAllocatorRef,
         keys: *const *const c_void,
@@ -177,6 +186,10 @@ extern "C" {
 #[link(name = "CoreMedia", kind = "framework")]
 extern "C" {
     static kCMSampleAttachmentKey_NotSync: CFStringRef;
+    static kCMFormatDescriptionColorPrimaries_ITU_R_709_2: CFStringRef;
+    static kCMFormatDescriptionTransferFunction_sRGB: CFStringRef;
+    static kCMFormatDescriptionTransferFunction_ITU_R_709_2: CFStringRef;
+    static kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2: CFStringRef;
 
     fn CMTimeMake(value: i64, timescale: i32) -> CMTime;
     fn CMSampleBufferGetDataBuffer(sbuf: CMSampleBufferRef) -> CMBlockBufferRef;
@@ -222,11 +235,20 @@ type VTCompressionOutputCallback = extern "C" fn(
 extern "C" {
     static kVTCompressionPropertyKey_RealTime: CFStringRef;
     static kVTCompressionPropertyKey_AllowFrameReordering: CFStringRef;
+    static kVTCompressionPropertyKey_AllowOpenGOP: CFStringRef;
+    static kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality: CFStringRef;
+    static kVTCompressionPropertyKey_ProfileLevel: CFStringRef;
+    static kVTCompressionPropertyKey_ColorPrimaries: CFStringRef;
+    static kVTCompressionPropertyKey_TransferFunction: CFStringRef;
+    static kVTCompressionPropertyKey_YCbCrMatrix: CFStringRef;
     static kVTCompressionPropertyKey_MaxFrameDelayCount: CFStringRef;
     static kVTCompressionPropertyKey_AverageBitRate: CFStringRef;
+    static kVTCompressionPropertyKey_DataRateLimits: CFStringRef;
     static kVTCompressionPropertyKey_ExpectedFrameRate: CFStringRef;
     static kVTCompressionPropertyKey_MaxKeyFrameInterval: CFStringRef;
     static kVTEncodeFrameOptionKey_ForceKeyFrame: CFStringRef;
+    static kVTProfileLevel_H264_High_AutoLevel: CFStringRef;
+    static kVTProfileLevel_H264_Main_AutoLevel: CFStringRef;
 
     fn VTCompressionSessionCreate(
         allocator: CFAllocatorRef,
@@ -449,12 +471,62 @@ impl VtEncoder {
                 kVTCompressionPropertyKey_AllowFrameReordering,
                 kCFBooleanFalse,
             );
+            VTSessionSetProperty(
+                session,
+                kVTCompressionPropertyKey_AllowOpenGOP,
+                kCFBooleanFalse,
+            );
+            // 质量优先：在大面积滚动时减少粗糙量化，显著降低文字发虚
+            VTSessionSetProperty(
+                session,
+                kVTCompressionPropertyKey_PrioritizeEncodingSpeedOverQuality,
+                kCFBooleanFalse,
+            );
+            // 显式 BT.709 / sRGB 色彩标签，防止跨端解码误按 BT.601 还原导致小字边缘模糊
+            VTSessionSetProperty(
+                session,
+                kVTCompressionPropertyKey_ColorPrimaries,
+                kCMFormatDescriptionColorPrimaries_ITU_R_709_2,
+            );
+            if VTSessionSetProperty(
+                session,
+                kVTCompressionPropertyKey_TransferFunction,
+                kCMFormatDescriptionTransferFunction_sRGB,
+            ) != 0
+            {
+                VTSessionSetProperty(
+                    session,
+                    kVTCompressionPropertyKey_TransferFunction,
+                    kCMFormatDescriptionTransferFunction_ITU_R_709_2,
+                );
+            }
+            VTSessionSetProperty(
+                session,
+                kVTCompressionPropertyKey_YCbCrMatrix,
+                kCMFormatDescriptionYCbCrMatrix_ITU_R_709_2,
+            );
             set_cf_i32(session, kVTCompressionPropertyKey_MaxFrameDelayCount, 0);
+            if !is_hevc {
+                // H.264 High Profile (CABAC + 8x8 DCT) 兼顾零 B 帧，文字清晰度明显高于 Baseline
+                if VTSessionSetProperty(
+                    session,
+                    kVTCompressionPropertyKey_ProfileLevel,
+                    kVTProfileLevel_H264_High_AutoLevel,
+                ) != 0
+                {
+                    VTSessionSetProperty(
+                        session,
+                        kVTCompressionPropertyKey_ProfileLevel,
+                        kVTProfileLevel_H264_Main_AutoLevel,
+                    );
+                }
+            }
             set_cf_i32(
                 session,
                 kVTCompressionPropertyKey_AverageBitRate,
                 bitrate_bps,
             );
+            set_data_rate_limits(session, bitrate_bps);
             set_cf_f64(
                 session,
                 kVTCompressionPropertyKey_ExpectedFrameRate,
@@ -463,7 +535,7 @@ impl VtEncoder {
             set_cf_i32(
                 session,
                 kVTCompressionPropertyKey_MaxKeyFrameInterval,
-                (fps.max(1) as i32) * 4,
+                ULTRA_LONG_GOP_FRAMES as i32,
             );
             VTCompressionSessionPrepareToEncodeFrames(session);
         }
@@ -489,6 +561,7 @@ impl VtEncoder {
                     kVTCompressionPropertyKey_AverageBitRate,
                     bitrate_bps,
                 );
+                set_data_rate_limits(self.session, bitrate_bps);
             }
         }
         let fps = fps.max(1);
@@ -499,11 +572,6 @@ impl VtEncoder {
                     self.session,
                     kVTCompressionPropertyKey_ExpectedFrameRate,
                     fps as f64,
-                );
-                set_cf_i32(
-                    self.session,
-                    kVTCompressionPropertyKey_MaxKeyFrameInterval,
-                    (fps as i32) * 4,
                 );
             }
         }
@@ -650,6 +718,50 @@ unsafe fn set_cf_f64(session: VTCompressionSessionRef, key: CFStringRef, val: f6
     }
 }
 
+/// 平滑突发码率上限（1.15–1.18x / 0.5–1.0s），避免滚动瞬间码率失控后被后继帧大幅拉高 QP
+unsafe fn set_data_rate_limits(session: VTCompressionSessionRef, bitrate_bps: i32) {
+    let bps = bitrate_bps.max(500_000) as f64;
+    let (period_secs, burst_mult): (f64, f64) = if bps <= 3_500_000.0 {
+        (0.5, 1.08)
+    } else if bps <= 25_000_000.0 {
+        (1.0, 1.18)
+    } else {
+        (0.5, 1.15)
+    };
+    let bytes_per_window = ((bps / 8.0) * burst_mult * period_secs)
+        .round()
+        .max(98_304.0) as i32;
+    let n_bytes = CFNumberCreate(
+        kCFAllocatorDefault,
+        K_CF_NUMBER_SINT32_TYPE,
+        &bytes_per_window as *const i32 as *const c_void,
+    );
+    let n_secs = CFNumberCreate(
+        kCFAllocatorDefault,
+        K_CF_NUMBER_DOUBLE_TYPE,
+        &period_secs as *const f64 as *const c_void,
+    );
+    if !n_bytes.is_null() && !n_secs.is_null() {
+        let vals = [n_bytes, n_secs];
+        let arr = CFArrayCreate(
+            kCFAllocatorDefault,
+            vals.as_ptr(),
+            2,
+            &kCFTypeArrayCallBacks,
+        );
+        if !arr.is_null() {
+            VTSessionSetProperty(session, kVTCompressionPropertyKey_DataRateLimits, arr);
+            CFRelease(arr);
+        }
+    }
+    if !n_bytes.is_null() {
+        CFRelease(n_bytes);
+    }
+    if !n_secs.is_null() {
+        CFRelease(n_secs);
+    }
+}
+
 enum ActiveMacEncoder {
     Single(VtEncoder),
     DualYuv444 { main: VtEncoder, aux: VtEncoder },
@@ -665,6 +777,7 @@ pub struct MacosBackend {
     sck_key: Option<(u32, usize, usize, u16)>,
     sck_failed: bool,
     last_sck_pb: CVPixelBufferRef,
+    sck_refinement: StaticRefinementTracker,
 }
 
 impl Drop for MacosBackend {
@@ -685,6 +798,7 @@ impl MacosBackend {
             sck_key: None,
             sck_failed: false,
             last_sck_pb: ptr::null_mut(),
+            sck_refinement: StaticRefinementTracker::new(),
         }
     }
 
@@ -702,6 +816,7 @@ impl MacosBackend {
             self.last_sck_pb = ptr::null_mut();
         }
         self.sck_key = None;
+        self.sck_refinement.reset();
     }
 
     fn display_pixel_dims(did: u32) -> Option<(usize, usize)> {
@@ -832,6 +947,8 @@ impl PlatformBackend for MacosBackend {
 
         let wait_ms = if self.last_sck_pb.is_null() { 50 } else { 2 };
         let fresh_pb = unsafe { enso_sck_take_latest(self.sck_handle, wait_ms) };
+        let now = Instant::now();
+        let mut is_static_refine = false;
         let use_pb = if !fresh_pb.is_null() {
             unsafe {
                 if !self.last_sck_pb.is_null() {
@@ -839,14 +956,26 @@ impl PlatformBackend for MacosBackend {
                 }
                 self.last_sck_pb = CVPixelBufferRetain(fresh_pb);
             }
+            self.sck_refinement.on_motion(now);
             fresh_pb
         } else if force_keyframe && !self.last_sck_pb.is_null() {
+            self.last_sck_pb
+        } else if !self.last_sck_pb.is_null() && self.sck_refinement.should_refine(now) {
+            is_static_refine = true;
             self.last_sck_pb
         } else {
             return Ok(DirectCaptureOutcome::NoChange);
         };
 
-        self.ensure_encoder(dst_w, dst_h, cfg)?;
+        let effective_cfg = if is_static_refine {
+            let (boost_kbps, _) = static_refinement_rate(cfg.bitrate_kbps, dst_w, dst_h);
+            let mut boosted = cfg.clone();
+            boosted.bitrate_kbps = boost_kbps;
+            boosted
+        } else {
+            cfg.clone()
+        };
+        self.ensure_encoder(dst_w, dst_h, &effective_cfg)?;
         let encoded = match self.encoder.as_mut() {
             Some(ActiveMacEncoder::Single(vt)) => {
                 let res = unsafe { vt.encode_pixel_buffer(use_pb, force_keyframe) }?;
@@ -868,6 +997,9 @@ impl PlatformBackend for MacosBackend {
             _ => None,
         };
 
+        if is_static_refine {
+            self.sck_refinement.on_refined(now);
+        }
         if !fresh_pb.is_null() {
             unsafe {
                 CVPixelBufferRelease(fresh_pb);

@@ -25,27 +25,33 @@ use windows::Win32::Graphics::Gdi::{
     SelectObject, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, SRCCOPY,
 };
 use windows::Win32::Media::MediaFoundation::{
-    CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncCommonMeanBitRate,
+    eAVEncH264VProfile_High, CODECAPI_AVEncCommonBufferSize, CODECAPI_AVEncCommonLowLatency,
+    CODECAPI_AVEncCommonMaxBitRate, CODECAPI_AVEncCommonMeanBitRate, CODECAPI_AVEncCommonQuality,
     CODECAPI_AVEncCommonQualityVsSpeed, CODECAPI_AVEncMPVDefaultBPictureCount,
-    CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode,
-    ICodecAPI, IMFActivate, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample,
-    IMFShutdown, IMFTransform, METransformHaveOutput, METransformNeedInput, MFCreateMediaType,
-    MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFStartup, MFTEnumEx,
-    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFT_CATEGORY_VIDEO_ENCODER,
-    MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
-    MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
+    CODECAPI_AVEncMPVGOPSize, CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVEncVideoMaxQP,
+    CODECAPI_AVEncVideoMinQP, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate, IMFMediaBuffer,
+    IMFMediaEventGenerator, IMFMediaType, IMFSample, IMFShutdown, IMFTransform,
+    METransformHaveOutput, METransformNeedInput, MFCreateMediaType, MFCreateMemoryBuffer,
+    MFCreateSample, MFMediaType_Video, MFStartup, MFTEnumEx, MFVideoFormat_H264,
+    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoPrimaries_BT709, MFVideoTransFunc_709,
+    MFVideoTransferMatrix_BT709, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_ENUM_FLAG_SYNCMFT,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
     MFT_MESSAGE_NOTIFY_END_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_OUTPUT_DATA_BUFFER,
     MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MF_EVENT_FLAG_NONE,
     MF_EVENT_FLAG_NO_WAIT, MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT,
     MF_LOW_LATENCY, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE,
-    MF_MT_MAJOR_TYPE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION,
+    MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_MT_TRANSFER_FUNCTION,
+    MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX, MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK,
+    MF_VERSION,
 };
 use windows::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED};
 use windows::Win32::System::Variant::VARIANT;
 
 use crate::capture::cursor::{composite_dxgi_pointer_bgra, draw_fallback_arrow_bgra};
 use crate::capture::{
-    fit_even_dims, CapturedBgra, EncodedUnit, NativeCodec, PlatformBackend, PtsClock, StreamConfig,
+    calc_qp_bounds, fit_even_dims, static_refinement_rate, CapturedBgra, EncodedUnit, NativeCodec,
+    PlatformBackend, PtsClock, QpBounds, StreamConfig, ULTRA_LONG_GOP_FRAMES,
 };
 use crate::pool::parallel_for_chunks;
 use crate::win_timer::disable_windows_timer_throttling;
@@ -688,8 +694,11 @@ struct MfEncoder {
     activate: Option<IMFActivate>,
     event_gen: Option<IMFMediaEventGenerator>,
     codec_api: Option<ICodecAPI>,
+    width: usize,
+    height: usize,
     is_hevc: bool,
     bitrate_kbps: u32,
+    static_refinement: bool,
     fps: u16,
     pts_clock: PtsClock,
     provides_samples: bool,
@@ -797,15 +806,19 @@ impl MfEncoder {
             }
 
             let codec_api = mft.cast::<ICodecAPI>().ok();
+            let init_qp = calc_qp_bounds(width, height, bitrate_kbps);
             if let Some(api) = codec_api.as_ref() {
                 let v_true = VARIANT::from(true);
                 let _ = api.SetValue(&CODECAPI_AVLowLatencyMode, &v_true);
                 let _ = api.SetValue(&CODECAPI_AVEncCommonLowLatency, &v_true);
                 let zero = VARIANT::from(0u32);
                 let _ = api.SetValue(&CODECAPI_AVEncMPVDefaultBPictureCount, &zero);
-                let _ = api.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &zero);
-                let gop = VARIANT::from((fps.max(1) as u32).saturating_mul(4));
+                // 33 为画质与低延迟均衡档（原 0 为最差画质，滚动小字极易发虚）
+                let qvs = VARIANT::from(33u32);
+                let _ = api.SetValue(&CODECAPI_AVEncCommonQualityVsSpeed, &qvs);
+                let gop = VARIANT::from(ULTRA_LONG_GOP_FRAMES);
                 let _ = api.SetValue(&CODECAPI_AVEncMPVGOPSize, &gop);
+                Self::apply_codec_api_rate_qp(api, bitrate_kbps, init_qp, false);
             }
 
             let out_type: IMFMediaType =
@@ -816,6 +829,12 @@ impl MfEncoder {
             out_type
                 .SetGUID(&MF_MT_SUBTYPE, &subtype)
                 .map_err(|e| format!("{e}"))?;
+            if !is_hevc {
+                let _ = out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32);
+            }
+            let _ = out_type.SetUINT32(&MF_MT_VIDEO_PRIMARIES, MFVideoPrimaries_BT709.0 as u32);
+            let _ = out_type.SetUINT32(&MF_MT_TRANSFER_FUNCTION, MFVideoTransFunc_709.0 as u32);
+            let _ = out_type.SetUINT32(&MF_MT_YUV_MATRIX, MFVideoTransferMatrix_BT709.0 as u32);
             out_type
                 .SetUINT32(&MF_MT_AVG_BITRATE, bitrate_kbps.saturating_mul(1000))
                 .map_err(|e| format!("{e}"))?;
@@ -828,8 +847,15 @@ impl MfEncoder {
             out_type
                 .SetUINT64(&MF_MT_FRAME_RATE, ((fps.max(1) as u64) << 32) | 1)
                 .map_err(|e| format!("{e}"))?;
-            mft.SetOutputType(0, &out_type, 0)
-                .map_err(|e| format!("SetOutputType: {e}"))?;
+            if mft.SetOutputType(0, &out_type, 0).is_err() {
+                // 部分旧版驱动 / 软件 MFT 可能拒绝附加的 High Profile 或 BT.709 色彩标签，回退至最小集合重试
+                let _ = out_type.DeleteItem(&MF_MT_MPEG2_PROFILE);
+                let _ = out_type.DeleteItem(&MF_MT_VIDEO_PRIMARIES);
+                let _ = out_type.DeleteItem(&MF_MT_TRANSFER_FUNCTION);
+                let _ = out_type.DeleteItem(&MF_MT_YUV_MATRIX);
+                mft.SetOutputType(0, &out_type, 0)
+                    .map_err(|e| format!("SetOutputType: {e}"))?;
+            }
 
             let in_type: IMFMediaType =
                 MFCreateMediaType().map_err(|e| format!("MFCreateMediaType in: {e}"))?;
@@ -866,8 +892,11 @@ impl MfEncoder {
                 activate: activate.clone(),
                 event_gen,
                 codec_api,
+                width,
+                height,
                 is_hevc,
                 bitrate_kbps,
+                static_refinement: false,
                 fps: fps.max(1),
                 pts_clock: PtsClock::new(),
                 provides_samples,
@@ -889,16 +918,46 @@ impl MfEncoder {
         }
     }
 
-    fn update_bitrate(&mut self, bitrate_kbps: u32) -> bool {
-        if bitrate_kbps == self.bitrate_kbps {
+    unsafe fn apply_codec_api_rate_qp(
+        api: &ICodecAPI,
+        bitrate_kbps: u32,
+        qp: QpBounds,
+        static_refinement: bool,
+    ) {
+        let mean_bps = bitrate_kbps.saturating_mul(1000);
+        let max_bps = (mean_bps as u64 * 5 / 4).min(u32::MAX as u64) as u32;
+        let vbv_bytes = ((mean_bps as u64 / 8).clamp(128 * 1024, 4 * 1024 * 1024) as u32)
+            .max(if static_refinement { 384 * 1024 } else { 0 });
+        let _ = api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &VARIANT::from(mean_bps));
+        let _ = api.SetValue(&CODECAPI_AVEncCommonMaxBitRate, &VARIANT::from(max_bps));
+        let _ = api.SetValue(&CODECAPI_AVEncCommonBufferSize, &VARIANT::from(vbv_bytes));
+        let _ = api.SetValue(&CODECAPI_AVEncVideoMinQP, &VARIANT::from(qp.min_qp));
+        let _ = api.SetValue(&CODECAPI_AVEncVideoMaxQP, &VARIANT::from(qp.max_qp));
+        let _ = api.SetValue(&CODECAPI_AVEncCommonQuality, &VARIANT::from(qp.quality_pct));
+    }
+
+    fn update_rate(&mut self, bitrate_kbps: u32, static_refinement: bool) -> bool {
+        if bitrate_kbps == self.bitrate_kbps && static_refinement == self.static_refinement {
             return true;
         }
         let Some(api) = self.codec_api.as_ref() else {
             return false;
         };
-        let v = VARIANT::from(bitrate_kbps.saturating_mul(1000));
+        let (eff_kbps, qp) = if static_refinement {
+            static_refinement_rate(bitrate_kbps, self.width, self.height)
+        } else {
+            (
+                bitrate_kbps,
+                calc_qp_bounds(self.width, self.height, bitrate_kbps),
+            )
+        };
+        let v = VARIANT::from(eff_kbps.saturating_mul(1000));
         if unsafe { api.SetValue(&CODECAPI_AVEncCommonMeanBitRate, &v) }.is_ok() {
+            unsafe {
+                Self::apply_codec_api_rate_qp(api, eff_kbps, qp, static_refinement);
+            }
             self.bitrate_kbps = bitrate_kbps;
+            self.static_refinement = static_refinement;
             true
         } else {
             false
@@ -1274,16 +1333,24 @@ impl WindowsBackend {
         Ok(())
     }
 
-    fn ensure_encoder(&mut self, w: usize, h: usize, cfg: &StreamConfig) -> Result<(), String> {
+    fn ensure_encoder(
+        &mut self,
+        w: usize,
+        h: usize,
+        cfg: &StreamConfig,
+        static_refinement: bool,
+    ) -> Result<(), String> {
         let dims = (w & !1, h & !1);
         let fps = cfg.fps.max(1);
         let key = (cfg.codec, dims.0, dims.1, fps);
         if self.encoder.is_some() && self.encoder_key == Some(key) {
             let updated = match self.encoder.as_mut() {
-                Some(ActiveWinEncoder::Single(e)) => e.update_bitrate(cfg.bitrate_kbps),
+                Some(ActiveWinEncoder::Single(e)) => {
+                    e.update_rate(cfg.bitrate_kbps, static_refinement)
+                }
                 Some(ActiveWinEncoder::DualYuv444 { main, aux }) => {
-                    main.update_bitrate((cfg.bitrate_kbps * 65) / 100)
-                        && aux.update_bitrate((cfg.bitrate_kbps * 35) / 100)
+                    main.update_rate((cfg.bitrate_kbps * 65) / 100, static_refinement)
+                        && aux.update_rate((cfg.bitrate_kbps * 35) / 100, static_refinement)
                 }
                 None => false,
             };
@@ -1364,31 +1431,15 @@ impl PlatformBackend for WindowsBackend {
         cfg: &StreamConfig,
         force_keyframe: bool,
     ) -> Result<Option<(WireCodec, Vec<u8>, bool)>, String> {
-        self.ensure_com_mf()?;
-        self.ensure_encoder(frame.width, frame.height, cfg)?;
-        let need_keyframe = force_keyframe || self.force_next_keyframe;
-        let result = self.encode_with_current_encoder(frame, need_keyframe)?;
-        if let Some((_, _, is_key)) = result.as_ref() {
-            self.consecutive_empty_encodes = 0;
-            if *is_key {
-                self.force_next_keyframe = false;
-            }
-            return Ok(result);
-        }
-        self.consecutive_empty_encodes += 1;
-        if self.consecutive_empty_encodes >= 20 {
-            self.reset_encoder();
-            self.ensure_encoder(frame.width, frame.height, cfg)?;
-            let recovered = self.encode_with_current_encoder(frame, true)?;
-            if let Some((_, _, is_key)) = recovered.as_ref() {
-                self.consecutive_empty_encodes = 0;
-                if *is_key {
-                    self.force_next_keyframe = false;
-                }
-            }
-            return Ok(recovered);
-        }
-        Ok(None)
+        self.encode_frame_inner(frame, cfg, force_keyframe, false)
+    }
+
+    fn encode_static_refinement(
+        &mut self,
+        frame: &CapturedBgra,
+        cfg: &StreamConfig,
+    ) -> Result<Option<(WireCodec, Vec<u8>, bool)>, String> {
+        self.encode_frame_inner(frame, cfg, false, true)
     }
 
     fn reset_encoder(&mut self) {
@@ -1404,6 +1455,40 @@ impl PlatformBackend for WindowsBackend {
 }
 
 impl WindowsBackend {
+    fn encode_frame_inner(
+        &mut self,
+        frame: &CapturedBgra,
+        cfg: &StreamConfig,
+        force_keyframe: bool,
+        static_refinement: bool,
+    ) -> Result<Option<(WireCodec, Vec<u8>, bool)>, String> {
+        self.ensure_com_mf()?;
+        self.ensure_encoder(frame.width, frame.height, cfg, static_refinement)?;
+        let need_keyframe = force_keyframe || self.force_next_keyframe;
+        let result = self.encode_with_current_encoder(frame, need_keyframe)?;
+        if let Some((_, _, is_key)) = result.as_ref() {
+            self.consecutive_empty_encodes = 0;
+            if *is_key {
+                self.force_next_keyframe = false;
+            }
+            return Ok(result);
+        }
+        self.consecutive_empty_encodes += 1;
+        if self.consecutive_empty_encodes >= 20 {
+            self.reset_encoder();
+            self.ensure_encoder(frame.width, frame.height, cfg, static_refinement)?;
+            let recovered = self.encode_with_current_encoder(frame, true)?;
+            if let Some((_, _, is_key)) = recovered.as_ref() {
+                self.consecutive_empty_encodes = 0;
+                if *is_key {
+                    self.force_next_keyframe = false;
+                }
+            }
+            return Ok(recovered);
+        }
+        Ok(None)
+    }
+
     fn encode_with_current_encoder(
         &mut self,
         frame: &CapturedBgra,
@@ -1530,6 +1615,13 @@ mod tests {
                 produced >= 50,
                 "expected >= 50 steady frames without MFT stall for {codec:?}, got {produced}"
             );
+            // Verify static refinement rate/QP boost + restore does not stall or error the MFT.
+            backend
+                .encode_static_refinement(&frame, &cfg)
+                .expect("MediaFoundation static refinement failed");
+            backend
+                .encode_frame(&frame, &cfg, false)
+                .expect("MediaFoundation post-refinement encode failed");
         }
     }
 

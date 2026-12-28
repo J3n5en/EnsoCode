@@ -149,6 +149,20 @@ void *enso_sck_start(uint32_t display_id, int width, int height, int fps, int nv
             cfg.pixelFormat = nv12_mode
                 ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange
                 : kCVPixelFormatType_32BGRA;
+            cfg.colorSpaceName = kCGColorSpaceSRGB;
+            if (nv12_mode) {
+                // 显式指定 BT.709 矩阵，防止 CoreGraphics 回退 BT.601 造成小字边缘发虚/偏色
+                cfg.colorMatrix = kCGDisplayStreamYCbCrMatrix_ITU_R_709_2;
+            }
+#if defined(__MAC_14_0) && __MAC_OS_X_VERSION_MAX_ALLOWED >= __MAC_14_0
+            // 仅用 respondsToSelector 运行时检测，避免 @available 生成 ___isPlatformVersionAtLeast（Rust release -nodefaultlibs 缺该 runtime 符号）
+            if ([cfg respondsToSelector:@selector(setCaptureResolution:)]) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wunguarded-availability-new"
+                cfg.captureResolution = SCCaptureResolutionBest;
+#pragma clang diagnostic pop
+            }
+#endif
             cfg.showsCursor = YES;
             int clampedFps = fps < 1 ? 1 : (fps > 144 ? 144 : fps);
             cfg.minimumFrameInterval = CMTimeMake(1, clampedFps);
