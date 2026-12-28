@@ -30,10 +30,13 @@ describe('index.html 启动画面与界面分层', () => {
     expect(getComputedStyle(iframe).visibility).toBe('visible');
   });
 
-  it('支持原生 --enso-inset-* / --enso-ime-bottom 与全屏沉浸样式，且不破坏 screenSafeArea 兼容保护', () => {
+  it('支持原生 --enso-inset-* / --enso-ime-bottom 与全屏沉浸样式，且兼容远程控屏安全区几何差', () => {
     expect(INDEX_HTML).toContain('--enso-inset-top');
     expect(INDEX_HTML).toContain('--enso-ime-bottom');
     expect(INDEX_HTML).toContain('html.enso-immersive #frames');
-    expect(INDEX_HTML).toContain('html.enso-immersive #frames iframe.enso-edge-to-edge');
+    expect(INDEX_HTML).toContain('html.enso-immersive #frames:has(> iframe.enso-edge-to-edge)');
+    expect(INDEX_HTML).toContain(
+      'html.enso-immersive #frames:has(> iframe.enso-edge-to-edge) > iframe.enso-edge-to-edge'
+    );
   });
 });

@@ -141,12 +141,32 @@
         border: 0;
         background: transparent;
       }
-      /* 壳已全屏铺满时，防止远程控屏旧版 screenSafeArea.ts 再把 iframe 往负安全区外撑出屏外 */
-      html.enso-immersive #frames iframe.enso-edge-to-edge,
-      html.enso-immersive.kb-open #frames iframe.enso-edge-to-edge {
-        inset: 0;
-        width: 100%;
-        height: 100%;
+      /* 远程控屏（.enso-edge-to-edge）期间让 #frames 回到安全区框，iframe 按原生 --safe-* 负偏移铺满物理屏：
+         画面依然全屏沉浸，且无论新旧桌面端的 screenSafeArea.ts 都能经几何差拿到精确的状态栏/挖孔/手势条高度 */
+      html.enso-immersive #frames:has(> iframe.enso-edge-to-edge) {
+        top: var(--safe-top);
+        right: var(--safe-right);
+        bottom: max(var(--safe-bottom), var(--enso-ime-bottom, 0px));
+        left: var(--safe-left);
+      }
+      html.enso-immersive #frames:has(> iframe.enso-edge-to-edge) > iframe.enso-edge-to-edge {
+        inset: auto;
+        top: calc(-1 * var(--safe-top));
+        left: calc(-1 * var(--safe-left));
+        width: calc(100% + var(--safe-left) + var(--safe-right));
+        height: calc(100% + var(--safe-top) + max(0px, var(--safe-bottom) - var(--enso-ime-bottom, 0px)));
+      }
+      html.enso-immersive.kb-open #frames:has(> iframe.enso-edge-to-edge) {
+        top: calc(var(--kb-top, 0px) + var(--safe-top));
+        bottom: auto;
+        height: calc(var(--kb-height, 100%) - var(--safe-top));
+      }
+      html.enso-immersive.kb-open #frames:has(> iframe.enso-edge-to-edge) > iframe.enso-edge-to-edge {
+        inset: auto;
+        top: calc(-1 * var(--safe-top));
+        left: calc(-1 * var(--safe-left));
+        width: calc(100% + var(--safe-left) + var(--safe-right));
+        height: calc(100% + var(--safe-top));
       }
       #frames iframe.snapshot {
         z-index: 1;
