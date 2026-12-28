@@ -33,7 +33,7 @@ interface SensitiveTargetRule extends SensitiveTargetDenial {
 /**
  * 不可绕过的敏感目标黑名单：即使开启 allowAll 或写入了名单文件也必须拒绝。
  * 覆盖 macOS SecurityAgent、Keychain Access、Passwords、coreauthd/TCC 代理、
- * 主流密码管理器，以及 Windows 对应组件（凭据管理器、UAC/consent、安全中心与密码管理器）。
+ * 主流密码管理器，以及 Windows 凭据管理器与密码管理器（Windows UAC 允许经由授权服务操控）。
  * macOS 系统设置不在此列：按普通 app 授权；其中弹出的密码 / Touch ID 框由上述代理与 protectedSetting 拦下。
  */
 const SENSITIVE_TARGET_RULES: readonly SensitiveTargetRule[] = [
@@ -80,15 +80,9 @@ const SENSITIVE_TARGET_RULES: readonly SensitiveTargetRule[] = [
   {
     category: 'system-security',
     rule: 'windows-uac-security',
-    reason: 'Windows UAC / Security authentication UI is security-protected',
-    executables: ['consent', 'credentialuibroker', 'sechealthui', 'logonui', 'winlogon', 'lsass'],
-    names: [
-      'user account control',
-      '用户账户控制',
-      '用户帐户控制',
-      'windows security',
-      'windows 安全中心',
-    ],
+    reason: 'Windows Security authentication UI is security-protected',
+    executables: ['credentialuibroker', 'sechealthui', 'logonui', 'winlogon', 'lsass'],
+    names: ['windows security', 'windows 安全中心'],
   },
   {
     category: 'credential-store',

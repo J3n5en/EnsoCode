@@ -3608,4 +3608,68 @@ describe('lock screen password input', () => {
       attemptsRemaining: 2,
     });
   });
+
+  it('switches to secure-desktop preview and forwards clicks when Windows UAC activates, then restores normal capture', async () => {
+    vi.useFakeTimers();
+    try {
+      let secureActive = false;
+      let handlers: {
+        onFrame: (frame: {
+          seq: number;
+          data: string;
+          width: number;
+          height: number;
+          ts: number;
+        }) => void;
+        onInactive: () => void;
+      } | null = null;
+      const stopPreview = vi.fn();
+      const h = makeHarness({
+        isSecureDesktopActive: () => secureActive,
+        secureDesktopPollMs: 100,
+        createSecureDesktopPreview: () => ({
+          start: (_opts, next) => {
+            handlers = next;
+          },
+          stop: stopPreview,
+        }),
+      });
+      const started = await h.controller.start(1, DEFAULT_START, h.sink);
+      if (!started.ok) throw new Error(started.error);
+
+      // UAC pops up -> enters secure desktop, streams JPEG frames, accepts tap without sensitive-target block
+      secureActive = true;
+      await vi.advanceTimersByTimeAsync(100);
+      expect(h.events).toContainEqual({
+        kind: 'secure-desktop',
+        sessionId: started.sessionId,
+        active: true,
+      });
+      expect(handlers).not.toBeNull();
+      handlers!.onFrame({ seq: 1, data: 'uac-frame', width: 1920, height: 1080, ts: 123 });
+      expect(h.frames.at(-1)).toMatchObject({ data: 'uac-frame', width: 1920, height: 1080 });
+
+      const tap = await h.controller.input(1, started.sessionId, {
+        kind: 'tap',
+        fx: 0.5,
+        fy: 0.6,
+      });
+      expect(tap).toEqual({ ok: true });
+      expect(h.calls.at(-1)?.method).toBe('click');
+
+      // UAC dismissed -> stops secure desktop preview, notifies client, and reopens normal capture
+      secureActive = false;
+      handlers!.onInactive();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(stopPreview).toHaveBeenCalledTimes(1);
+      expect(h.events).toContainEqual({
+        kind: 'secure-desktop',
+        sessionId: started.sessionId,
+        active: false,
+      });
+      expect(h.driver.start).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

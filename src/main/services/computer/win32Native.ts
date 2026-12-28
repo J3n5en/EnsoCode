@@ -1,3 +1,4 @@
+import { createRequire } from 'node:module';
 import { basename } from 'node:path';
 import type { AxTreeNode } from '@shared/computer/axTree';
 import type { RemoteScreenWindowFailure, SourceRect } from '@shared/computer/remoteScreen';
@@ -49,6 +50,8 @@ export interface Win32Native {
   /** 进程及其窗口；给出屏幕点且有窗口盖住它时，只算这些窗口 */
   processOwners(pid: number, point?: { x: number; y: number }): WindowOwner[];
   virtualScreen(): { x: number; y: number; width: number; height: number };
+  /** 当前会话是否切到了 Windows UAC 安全桌面（winsta0\Winlogon） */
+  isSecureDesktopActive(): boolean;
   click(x: number, y: number, opts?: WinClickOptions): Promise<void>;
   move(x: number, y: number): Promise<void>;
   drag(points: Array<{ x: number; y: number }>): Promise<void>;
@@ -80,6 +83,48 @@ export interface Win32Native {
   axPerform(handle: string, action: string): Promise<void>;
   axSetValue(handle: string, value: string): Promise<void>;
   axFocus(handle: string): Promise<void>;
+}
+
+const require = createRequire(import.meta.url);
+const DESKTOP_READOBJECTS = 0x0001;
+const ERROR_ACCESS_DENIED = 5;
+
+let secureDesktopProbe: (() => boolean) | null | undefined;
+
+/**
+ * 判断交互式用户会话当前是否处于 UAC 安全桌面（winsta0\Winlogon）：
+ * 普通权限进程在 Default 桌面下 OpenInputDesktop 返回有效句柄；
+ * 切到 Winlogon 安全桌面后返回 0 且 GetLastError() === ERROR_ACCESS_DENIED (5)。
+ */
+export function isWinSecureDesktopActive(): boolean {
+  if (process.platform !== 'win32') return false;
+  if (secureDesktopProbe === undefined) {
+    try {
+      const koffi = require('koffi') as typeof import('koffi');
+      const user32 = koffi.load('user32.dll');
+      const kernel32 = koffi.load('kernel32.dll');
+      const OpenInputDesktop = user32.func(
+        'intptr __stdcall OpenInputDesktop(uint32 flags, bool inherit, uint32 access)'
+      );
+      const CloseDesktop = user32.func('bool __stdcall CloseDesktop(intptr desk)');
+      const GetLastError = kernel32.func('uint32 __stdcall GetLastError()');
+      secureDesktopProbe = () => {
+        const h = OpenInputDesktop(0, false, DESKTOP_READOBJECTS);
+        if (h && BigInt(h as number | bigint) !== 0n) {
+          CloseDesktop(h);
+          return false;
+        }
+        return Number(GetLastError()) === ERROR_ACCESS_DENIED;
+      };
+    } catch {
+      secureDesktopProbe = null;
+    }
+  }
+  try {
+    return secureDesktopProbe ? secureDesktopProbe() : false;
+  } catch {
+    return false;
+  }
 }
 
 let cached: Promise<Win32Native | null> | undefined;
@@ -396,6 +441,7 @@ async function load(): Promise<Win32Native | null> {
   };
 
   const targetIsElevated = (point?: { x: number; y: number }): boolean => {
+    if (isWinSecureDesktopActive()) return true;
     const fg = num(GetForegroundWindow());
     if (fg && isPidElevated(pidOf(fg))) return true;
     if (point) {
@@ -603,6 +649,7 @@ async function load(): Promise<Win32Native | null> {
       });
       return windows;
     },
+    isSecureDesktopActive: isWinSecureDesktopActive,
     async click(x, y, opts) {
       const button = mouseButtonFlags(opts?.button);
       const count = Math.min(3, Math.max(1, Math.round(opts?.count ?? 1)));

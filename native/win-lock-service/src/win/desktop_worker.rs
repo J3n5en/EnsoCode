@@ -31,9 +31,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const GENERIC_ALL: u32 = 0x1000_0000;
 
-/// 即使在 SYSTEM 进程里也必须拦截的 OS 安全认证与主流密码管理器可执行名（小写不含 .exe）
+/// 即使在 SYSTEM 进程里也必须拦截的凭据存储、安全凭据框与主流密码管理器可执行名（小写不含 .exe）
 const SENSITIVE_EXES: &[&str] = &[
-    "consent",
     "credentialuibroker",
     "sechealthui",
     "logonui",
@@ -133,7 +132,7 @@ fn bind_default_desktop() -> bool {
     ok
 }
 
-fn send_mouse(x: i32, y: i32, flags: u32, data: i32) -> bool {
+pub(crate) fn send_mouse(x: i32, y: i32, flags: u32, data: i32) -> bool {
     unsafe {
         let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
         let vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
@@ -164,7 +163,7 @@ fn send_mouse(x: i32, y: i32, flags: u32, data: i32) -> bool {
     }
 }
 
-fn send_key(vk: u16, scan: u16, flags: u32) -> bool {
+pub(crate) fn send_key(vk: u16, scan: u16, flags: u32) -> bool {
     unsafe {
         let input = [INPUT {
             r#type: INPUT_KEYBOARD,

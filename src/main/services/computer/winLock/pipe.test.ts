@@ -87,7 +87,7 @@ describe('核实管道对端', () => {
     });
     native.write.mockImplementation(() => {
       expect(asked).toBe(4);
-      inbox.push(Buffer.from('0400000081030000', 'hex'));
+      inbox.push(Buffer.from('0400000081040000', 'hex'));
     });
     expect(await new LockServiceClient(open, noService).state()).toBe('ready');
   });
@@ -95,7 +95,7 @@ describe('核实管道对端', () => {
   it('talks to the real service on the very handle it checked', async () => {
     const { native, inbox, open } = fakePipe(() => REAL);
     native.write.mockImplementationOnce(() => {
-      inbox.push(Buffer.from('0400000081030000', 'hex'));
+      inbox.push(Buffer.from('0400000081040000', 'hex'));
     });
     const client = new LockServiceClient(open, noService, 0);
     expect(await client.state()).toBe('ready');

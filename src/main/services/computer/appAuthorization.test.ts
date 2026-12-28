@@ -366,15 +366,6 @@ describe('敏感目标不可绕过黑名单', () => {
       category: 'password-manager',
     },
     {
-      label: 'Windows UAC consent.exe',
-      app: {
-        bundleId: '',
-        name: 'User Account Control',
-        path: 'C:\\Windows\\System32\\consent.exe',
-      },
-      category: 'system-security',
-    },
-    {
       label: 'Windows CredentialUIBroker',
       app: {
         bundleId: '',

@@ -45,6 +45,8 @@ pub enum Input {
     WorkerGone(u32),
     DesktopWorker(u32, Event),
     DesktopWorkerGone(u32),
+    SecureDesktopWorker(u32, Event),
+    SecureDesktopWorkerGone(u32),
     /// 会话变化，或到点检查
     Tick,
 }
@@ -65,6 +67,13 @@ pub enum Effect {
     },
     StopDesktopWorker,
     ToDesktopWorker(Command),
+    StartSecureDesktopWorker {
+        serial: u32,
+        session: u32,
+        options: StreamOptions,
+    },
+    StopSecureDesktopWorker,
+    ToSecureDesktopWorker(Command),
     /// EnsoCode 不在了，服务退出
     Exit,
 }
@@ -92,10 +101,16 @@ struct DesktopWorkerState {
     pending: Vec<(u32, u64)>,
 }
 
+struct SecureDesktopState {
+    serial: u32,
+    pending: Vec<(u32, u64)>,
+}
+
 pub struct Core {
     peer: Peer,
     stream: Option<Stream>,
     desktop: Option<DesktopWorkerState>,
+    secure_desktop: Option<SecureDesktopState>,
     limiter: Limiter,
     serial: u32,
     alone_since: Option<u64>,
@@ -107,6 +122,7 @@ impl Core {
             peer: Peer::None,
             stream: None,
             desktop: None,
+            secure_desktop: None,
             limiter: Limiter::new(saved),
             serial: 0,
             alone_since: Some(0),
@@ -126,6 +142,10 @@ impl Core {
         self.desktop.is_some()
     }
 
+    pub fn secure_desktop_active(&self) -> bool {
+        self.secure_desktop.is_some()
+    }
+
     /// `save` 把次数账本落盘，返回是否存好了；没存好的那个键不送
     pub fn step(
         &mut self,
@@ -143,11 +163,13 @@ impl Core {
             Input::Connected { caller } => {
                 self.stop(&mut out);
                 self.stop_desktop(&mut out);
+                self.stop_secure_desktop(false, &mut out);
                 self.peer = Peer::New(caller);
             }
             Input::Disconnected => {
                 self.stop(&mut out);
                 self.stop_desktop(&mut out);
+                self.stop_secure_desktop(false, &mut out);
                 self.peer = Peer::None;
             }
             Input::Client(command) => self.client(command, now, save, &mut out),
@@ -155,6 +177,12 @@ impl Core {
             Input::WorkerGone(serial) => self.worker_gone(serial, now, &mut out),
             Input::DesktopWorker(serial, event) => self.desktop_worker(serial, event, &mut out),
             Input::DesktopWorkerGone(serial) => self.desktop_worker_gone(serial, &mut out),
+            Input::SecureDesktopWorker(serial, event) => {
+                self.secure_desktop_worker(serial, event, now, &mut out)
+            }
+            Input::SecureDesktopWorkerGone(serial) => {
+                self.secure_desktop_worker_gone(serial, &mut out)
+            }
             Input::Tick => {}
         }
         self.settle(now, &mut out);
@@ -224,6 +252,27 @@ impl Core {
                 }
                 out.push(Effect::ToWorker(command));
             }
+            (Peer::Ready(session), Command::StartSecureDesktop(options)) => {
+                let session = *session;
+                self.stop_secure_desktop(false, out);
+                if now.console != Console::Unlocked(session) {
+                    out.push(Effect::Send(Event::SecureDesktopInactive));
+                    return;
+                }
+                self.serial = self.serial.wrapping_add(1);
+                self.secure_desktop = Some(SecureDesktopState {
+                    serial: self.serial,
+                    pending: Vec::new(),
+                });
+                out.push(Effect::StartSecureDesktopWorker {
+                    serial: self.serial,
+                    session,
+                    options,
+                });
+            }
+            (Peer::Ready(_), Command::StopSecureDesktop) => {
+                self.stop_secure_desktop(false, out);
+            }
             (
                 Peer::Ready(session),
                 cmd @ (Command::DesktopMouse { id, .. } | Command::DesktopKey { id, .. }),
@@ -231,6 +280,16 @@ impl Core {
                 let session = *session;
                 if now.console != Console::Unlocked(session) {
                     out.push(Effect::Send(Event::DesktopInputDone { id, sent: false }));
+                    return;
+                }
+                // UAC 安全桌面活跃时，把鼠键直接送给绑定在 Winlogon 桌面的 worker
+                if let Some(secure) = &mut self.secure_desktop {
+                    if secure.pending.len() >= MAX_PENDING_DESKTOP {
+                        out.push(Effect::Send(Event::DesktopInputDone { id, sent: false }));
+                        return;
+                    }
+                    secure.pending.push((id, now.ms + DESKTOP_REPLY_MS));
+                    out.push(Effect::ToSecureDesktopWorker(cmd));
                     return;
                 }
                 if self.desktop.is_none() {
@@ -332,6 +391,56 @@ impl Core {
         }
     }
 
+    fn secure_desktop_worker(
+        &mut self,
+        serial: u32,
+        event: Event,
+        now: Now,
+        out: &mut Vec<Effect>,
+    ) {
+        let Some(secure) = self.secure_desktop.as_mut().filter(|s| s.serial == serial) else {
+            return;
+        };
+        match event {
+            Event::Frame { .. } if matches!(self.peer, Peer::Ready(id) if now.console == Console::Unlocked(id)) =>
+            {
+                out.push(Effect::Send(event));
+            }
+            Event::DesktopInputDone { id, sent } => {
+                if let Some(pos) = secure.pending.iter().position(|(p, _)| *p == id) {
+                    secure.pending.remove(pos);
+                    out.push(Effect::Send(Event::DesktopInputDone { id, sent }));
+                }
+            }
+            Event::SecureDesktopInactive => {
+                self.stop_secure_desktop(true, out);
+            }
+            _ => {}
+        }
+    }
+
+    fn secure_desktop_worker_gone(&mut self, serial: u32, out: &mut Vec<Effect>) {
+        if self
+            .secure_desktop
+            .as_ref()
+            .is_some_and(|s| s.serial == serial)
+        {
+            self.stop_secure_desktop(true, out);
+        }
+    }
+
+    fn stop_secure_desktop(&mut self, notify: bool, out: &mut Vec<Effect>) {
+        if let Some(secure) = self.secure_desktop.take() {
+            for (id, _) in secure.pending {
+                out.push(Effect::Send(Event::DesktopInputDone { id, sent: false }));
+            }
+            out.push(Effect::StopSecureDesktopWorker);
+            if notify {
+                out.push(Effect::Send(Event::SecureDesktopInactive));
+            }
+        }
+    }
+
     /// 每一步之后都让 worker 的有无与锁屏状态对上
     fn settle(&mut self, now: Now, out: &mut Vec<Effect>) {
         let Peer::Ready(session) = self.peer else {
@@ -354,6 +463,23 @@ impl Core {
                 || now.up_ms.saturating_sub(desk.last_used_up_ms) >= DESKTOP_IDLE_MS
             {
                 self.stop_desktop(out);
+            }
+        }
+        if let Some(secure) = &mut self.secure_desktop {
+            let mut expired = Vec::new();
+            secure.pending.retain(|&(id, until)| {
+                if now.ms >= until {
+                    expired.push(id);
+                    false
+                } else {
+                    true
+                }
+            });
+            for id in expired {
+                out.push(Effect::Send(Event::DesktopInputDone { id, sent: false }));
+            }
+            if now.console != Console::Unlocked(session) {
+                self.stop_secure_desktop(true, out);
             }
         }
         let Some(stream) = &mut self.stream else {
@@ -458,6 +584,7 @@ mod tests {
                 Effect::Send(Event::DesktopInputDone { id, sent }) => {
                     format!("desktop {id} {sent}")
                 }
+                Effect::Send(Event::SecureDesktopInactive) => "secure-inactive".into(),
                 Effect::Hangup => "hangup".into(),
                 Effect::StartWorker {
                     serial, session, ..
@@ -476,6 +603,17 @@ mod tests {
                     format!("desktop-key {id}")
                 }
                 Effect::ToDesktopWorker(_) => "to desktop worker".into(),
+                Effect::StartSecureDesktopWorker {
+                    serial, session, ..
+                } => format!("start-secure {serial} in {session}"),
+                Effect::StopSecureDesktopWorker => "stop-secure".into(),
+                Effect::ToSecureDesktopWorker(Command::DesktopMouse { id, .. }) => {
+                    format!("secure-mouse {id}")
+                }
+                Effect::ToSecureDesktopWorker(Command::DesktopKey { id, .. }) => {
+                    format!("secure-key {id}")
+                }
+                Effect::ToSecureDesktopWorker(_) => "to secure worker".into(),
                 Effect::Exit => "exit".into(),
             }));
             log
@@ -934,5 +1072,70 @@ mod tests {
         );
         r.ms += DESKTOP_IDLE_MS;
         assert_eq!(r.step(Input::Tick), ["stop-desktop"]);
+    }
+
+    #[test]
+    fn secure_desktop_streams_and_routes_input_while_unlocked_and_stops_on_inactive_or_lock() {
+        let mouse = Command::DesktopMouse {
+            id: 11,
+            x: 500,
+            y: 400,
+            flags: 0x0002,
+            data: 0,
+        };
+        // 锁屏时不能进入 UAC 安全桌面模式
+        let mut locked = Rig::new(Console::Locked(1));
+        locked.step(Input::Connected { caller: Ok(1) });
+        assert_eq!(locked.hello(), ["hello Ready"]);
+        assert_eq!(
+            locked.step(Input::Client(Command::StartSecureDesktop(OPTIONS))),
+            ["secure-inactive"]
+        );
+
+        let mut r = Rig::new(Console::Unlocked(1));
+        r.step(Input::Connected { caller: Ok(1) });
+        assert_eq!(r.hello(), ["hello Ready"]);
+        assert_eq!(
+            r.step(Input::Client(Command::StartSecureDesktop(OPTIONS))),
+            ["start-secure 1 in 1"]
+        );
+        // 收到安全桌面帧后转发给 EnsoCode
+        assert_eq!(
+            r.step(Input::SecureDesktopWorker(
+                1,
+                Event::Frame {
+                    width: 1920,
+                    height: 1080,
+                    jpeg: vec![0xff, 0xd8],
+                }
+            )),
+            ["frame"]
+        );
+        // 鼠键注入路由给 secure-desktop-worker
+        assert_eq!(r.step(Input::Client(mouse)), ["secure-mouse 11"]);
+        assert_eq!(
+            r.step(Input::SecureDesktopWorker(
+                1,
+                Event::DesktopInputDone { id: 11, sent: true }
+            )),
+            ["desktop 11 true"]
+        );
+        // UAC 退出后停止 worker 并通知 EnsoCode
+        assert_eq!(
+            r.step(Input::SecureDesktopWorker(1, Event::SecureDesktopInactive)),
+            ["stop-secure", "secure-inactive"]
+        );
+
+        // 锁屏时强制终止安全桌面 worker 并退回未完成输入
+        assert_eq!(
+            r.step(Input::Client(Command::StartSecureDesktop(OPTIONS))),
+            ["start-secure 2 in 1"]
+        );
+        assert_eq!(r.step(Input::Client(mouse)), ["secure-mouse 11"]);
+        r.console = Console::Locked(1);
+        assert_eq!(
+            r.step(Input::Tick),
+            ["desktop 11 false", "stop-secure", "secure-inactive"]
+        );
     }
 }

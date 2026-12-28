@@ -10,6 +10,7 @@ import {
   clipboard,
   desktopCapturer,
   type NativeImage,
+  nativeImage,
   type Rectangle,
   screen,
   shell,
@@ -26,10 +27,11 @@ import type {
   PointerOptions,
 } from './backend';
 import { type TypingProbeSnapshot, verifyTypingSettled } from './typingVerification';
-import { loadWin32Native, type Win32Native } from './win32Native';
+import { isWinSecureDesktopActive, loadWin32Native, type Win32Native } from './win32Native';
 import type { WindowPlacementOptions } from './windowPlacement';
 import { findCapturerWindowSource, thumbnailCropForWindow } from './windowSource';
 import { resolveWinLaunch, resolveWinSettingsPane } from './winLaunch';
+import { lockServiceClient } from './winLock';
 
 const execFileAsync = promisify(execFile);
 
@@ -106,6 +108,19 @@ export class WindowsDesktopBackend implements DesktopBackend {
   }
 
   async capture(target: string, maxWidth: number, maxHeight: number): Promise<CaptureBytes> {
+    if (target === 'desktop' && isWinSecureDesktopActive() && lockServiceClient?.ready) {
+      const jpeg = await lockServiceClient.captureSecureDesktopFrame({
+        maxWidth,
+        maxHeight,
+        quality: 85,
+      });
+      if (jpeg) {
+        const img = nativeImage.createFromBuffer(jpeg);
+        if (!img.isEmpty()) {
+          return this.captureFromImage(img, target, maxWidth, maxHeight);
+        }
+      }
+    }
     const types = target === 'desktop' ? (['screen'] as const) : (['window'] as const);
     const sources = await desktopCapturer.getSources({
       types: [...types],
@@ -195,6 +210,7 @@ export class WindowsDesktopBackend implements DesktopBackend {
   /** 紧贴真实键鼠投递前判断收到输入的窗口：目标窗口可能被别的进程的弹框挡在前面 */
   private async inputNative(points?: Array<{ x: number; y: number }>): Promise<Win32Native> {
     const native = await this.requireNative();
+    if (native.isSecureDesktopActive()) return native;
     const owners = points
       ? points.flatMap((point) => native.ownersAt(point.x, point.y))
       : native.foregroundOwners();

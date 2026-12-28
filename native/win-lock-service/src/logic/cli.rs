@@ -22,6 +22,7 @@ pub enum Mode {
     Service,
     Worker { pipe: String },
     DesktopWorker { pipe: String },
+    SecureDesktopWorker { pipe: String },
     Version,
 }
 
@@ -70,6 +71,7 @@ pub fn parse(args: &[String]) -> Option<Mode> {
         ["service"] => Some(Mode::Service),
         ["worker", pipe] => Some(Mode::Worker { pipe: pipe.into() }),
         ["desktop-worker", pipe] => Some(Mode::DesktopWorker { pipe: pipe.into() }),
+        ["secure-desktop-worker", pipe] => Some(Mode::SecureDesktopWorker { pipe: pipe.into() }),
         ["version"] => Some(Mode::Version),
         _ => None,
     }

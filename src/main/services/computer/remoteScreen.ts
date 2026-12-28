@@ -24,6 +24,7 @@ import {
 } from './virtualDisplayEvacuation';
 import { createVirtualDisplayManager, type VirtualDisplayManager } from './virtualDisplayManager';
 import { loadMacosVirtualDisplayNative } from './virtualDisplayNative';
+import { isWinSecureDesktopActive } from './win32Native';
 import { placeWindow } from './windowMover';
 import { findCapturerWindowSource } from './windowSource';
 import { hasLockService, lockServiceClient } from './winLock';
@@ -324,6 +325,8 @@ export const remoteScreenHost = new RemoteScreenController({
         createLockPreview: () => lockService.createPreview(),
         lockViewSetup: () => (hasLockService() ? ('turn-on-approve' as const) : undefined),
         pressLockKey: (command, stillLocked) => lockService.press(command, stillLocked),
+        isSecureDesktopActive: isWinSecureDesktopActive,
+        createSecureDesktopPreview: () => lockService.createSecureDesktopPreview(),
       }
     : {}),
 });

@@ -107,6 +107,77 @@ pub fn start_desktop(
     })
 }
 
+pub struct SecureDesktopWorker {
+    pipe: Arc<Pipe>,
+    tx: Sender<Command>,
+    /// 关掉就连同 secure-desktop-worker 一起杀掉
+    _job: Handle,
+}
+
+impl SecureDesktopWorker {
+    pub fn send(&self, command: Command) {
+        let _ = self.tx.send(command);
+    }
+}
+
+impl Drop for SecureDesktopWorker {
+    fn drop(&mut self) {
+        self.pipe.close();
+    }
+}
+
+pub fn start_secure_desktop(
+    serial: u32,
+    session: u32,
+    options: StreamOptions,
+    events: SyncSender<Message>,
+) -> windows::core::Result<SecureDesktopWorker> {
+    let name = format!(
+        r"\\.\pipe\ProtectedPrefix\Administrators\EnsoCode\SecureDesktopWorker-{}-{serial}",
+        std::process::id()
+    );
+    let pipe = Arc::new(Pipe::listen(&name, &Access::new("D:P(A;;GA;;;SY)")?)?);
+    let job = job()?;
+    let pid = launch_mode(
+        &job,
+        session,
+        &name,
+        "secure-desktop-worker",
+        r"winsta0\Winlogon",
+    )?;
+    let (tx, rx) = channel::<Command>();
+    let theirs = pipe.clone();
+    std::thread::spawn(move || {
+        let ready = theirs.accept(Some(START_TIMEOUT)).is_ok() && theirs.client_pid() == Some(pid);
+        if ready {
+            theirs.write(&Command::StartSecureDesktop(options).encode());
+            let writer_pipe = theirs.clone();
+            std::thread::spawn(move || {
+                while let Ok(cmd) = rx.recv() {
+                    writer_pipe.write(&cmd.encode());
+                }
+            });
+            while let Some(event) = theirs
+                .read(MAX_FRAME, None)
+                .and_then(|body| Event::decode_from_worker(&body))
+            {
+                if events
+                    .send(Message::Core(Input::SecureDesktopWorker(serial, event)))
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        }
+        let _ = events.send(Message::Core(Input::SecureDesktopWorkerGone(serial)));
+    });
+    Ok(SecureDesktopWorker {
+        pipe,
+        tx,
+        _job: job,
+    })
+}
+
 pub fn start(
     serial: u32,
     session: u32,

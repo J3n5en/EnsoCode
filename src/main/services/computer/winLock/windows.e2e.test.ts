@@ -129,7 +129,7 @@ let tries = 0;
   setTimeout(connect, 200);
 })();
 `;
-const ACCEPTED = '0400000081030000';
+const ACCEPTED = '0400000081040000';
 
 async function hungUp(pipe: NativePipe): Promise<boolean> {
   for (let i = 0; i < 100; i += 1) {
@@ -205,7 +205,7 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
         writeFileSync(path.join(path.dirname(exe), `${name}.dll`), 'not a dll');
       try {
         const { code, text } = run(exe, 'version');
-        expect(text).toContain('protocol 3');
+        expect(text).toContain('protocol 4');
         expect(code).toBe(0);
       } finally {
         for (const name of planted) rmSync(path.join(path.dirname(exe), `${name}.dll`));
@@ -323,7 +323,7 @@ describe.skipIf(!process.env.ENSO_WIN_LOCK_E2E)(
       }
       pipe.close();
       console.log('unlocked session:', JSON.stringify(events));
-      expect(events[0]).toMatchObject({ kind: 'hello', protocol: 3 });
+      expect(events[0]).toMatchObject({ kind: 'hello', protocol: 4 });
       expect(events.some((e) => e.kind === 'frame')).toBe(false);
       expect(events.some((e) => e.kind === 'key-result' && e.sent)).toBe(false);
       if (sent) expect(events.at(-1)).toEqual({ kind: 'unavailable' });

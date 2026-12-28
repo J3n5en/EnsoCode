@@ -5,7 +5,7 @@ use super::keys::{Key, Mods};
 
 /// 与 `src/main/services/computer/winLock/protocol.ts` 一起改；不一致时 EnsoCode 退回锁屏提示。
 /// 修安全问题时也要加一：已装好的旧服务不会自己更新，只有版本不合才会提示重装
-pub const PROTOCOL: u16 = 3;
+pub const PROTOCOL: u16 = 4;
 
 pub const MAX_COMMAND: usize = 32;
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
@@ -57,6 +57,9 @@ pub enum Command {
         scan: u16,
         flags: u32,
     },
+    /// 解锁状态下切入 Windows UAC 安全桌面（winsta0\Winlogon）时拉起采集与注入
+    StartSecureDesktop(StreamOptions),
+    StopSecureDesktop,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -107,11 +110,13 @@ pub enum Event {
         id: u32,
         sent: bool,
     },
-    /// 解锁桌面高权限鼠键注入结果（desktop-worker → 服务 → EnsoCode）
+    /// 解锁桌面高权限鼠键注入结果（desktop-worker / secure-desktop-worker → 服务 → EnsoCode）
     DesktopInputDone {
         id: u32,
         sent: bool,
     },
+    /// 安全桌面（UAC）已退出或当前未处于安全桌面
+    SecureDesktopInactive,
 }
 
 fn message(kind: u8, parts: &[&[u8]]) -> Vec<u8> {
@@ -200,6 +205,15 @@ impl Command {
                     &flags.to_le_bytes(),
                 ],
             ),
+            Self::StartSecureDesktop(o) => message(
+                7,
+                &[
+                    &o.max_width.to_le_bytes(),
+                    &o.max_height.to_le_bytes(),
+                    &[o.quality],
+                ],
+            ),
+            Self::StopSecureDesktop => message(8, &[]),
         }
     }
 
@@ -266,6 +280,18 @@ impl Command {
                 })
                 .filter(|_| valid)
             }
+            7 => {
+                let options = StreamOptions {
+                    max_width: f.u16()?,
+                    max_height: f.u16()?,
+                    quality: f.u8()?,
+                };
+                let sane = (320..=3840).contains(&options.max_width)
+                    && (240..=3840).contains(&options.max_height)
+                    && (20..=95).contains(&options.quality);
+                f.end(Self::StartSecureDesktop(options)).filter(|_| sane)
+            }
+            8 => f.end(Self::StopSecureDesktop),
             _ => None,
         }
     }
@@ -300,10 +326,11 @@ impl Event {
             Self::DesktopInputDone { id, sent } => {
                 message(0x86, &[&id.to_le_bytes(), &[*sent as u8]])
             }
+            Self::SecureDesktopInactive => message(0x87, &[]),
         }
     }
 
-    /// 服务只从 worker 收这三种
+    /// 服务只从 worker 收这四种
     pub fn decode_from_worker(body: &[u8]) -> Option<Self> {
         let mut f = Fields(body);
         match f.u8()? {
@@ -322,6 +349,7 @@ impl Event {
                 let sent = f.u8()? == 1;
                 f.end(Self::DesktopInputDone { id, sent })
             }
+            0x87 => f.end(Self::SecureDesktopInactive),
             _ => None,
         }
     }
@@ -342,8 +370,8 @@ mod tests {
     fn bytes_match_the_typescript_side() {
         let hex = |v: Vec<u8>| v.iter().map(|b| format!("{b:02x}")).collect::<String>();
         assert_eq!(
-            hex(Command::Hello { protocol: 3 }.encode()),
-            "03000000010300"
+            hex(Command::Hello { protocol: 4 }.encode()),
+            "03000000010400"
         );
         let start = Command::Start(StreamOptions {
             max_width: 1920,
@@ -363,10 +391,10 @@ mod tests {
         };
         assert_eq!(hex(ctrl_a.encode()), "0b0000000408000000010241000000");
         let hello = Event::Hello {
-            protocol: 3,
+            protocol: 4,
             status: HelloStatus::Refused,
         };
-        assert_eq!(hex(hello.encode()), "0400000081030001");
+        assert_eq!(hex(hello.encode()), "0400000081040001");
         let frame = Event::Frame {
             width: 2,
             height: 1,
@@ -409,6 +437,17 @@ mod tests {
             hex(Event::DesktopInputDone { id: 9, sent: true }.encode()),
             "06000000860900000001"
         );
+        assert_eq!(
+            hex(Command::StartSecureDesktop(StreamOptions {
+                max_width: 1920,
+                max_height: 1200,
+                quality: 82,
+            })
+            .encode()),
+            "06000000078007b00452"
+        );
+        assert_eq!(hex(Command::StopSecureDesktop.encode()), "0100000008");
+        assert_eq!(hex(Event::SecureDesktopInactive.encode()), "0100000087");
     }
 
     #[test]
@@ -443,6 +482,8 @@ mod tests {
                 scan: 0x4e2d,
                 flags: 0x0004,
             },
+            Command::StartSecureDesktop(options),
+            Command::StopSecureDesktop,
         ] {
             assert!(Command::decode(body(&c.encode())) == Some(c));
         }
@@ -454,6 +495,7 @@ mod tests {
             },
             Event::KeyDone { id: 5, sent: true },
             Event::DesktopInputDone { id: 6, sent: true },
+            Event::SecureDesktopInactive,
         ] {
             assert_eq!(Event::decode_from_worker(body(&e.encode())), Some(e));
         }
@@ -497,11 +539,11 @@ mod tests {
     }
 
     #[test]
-    fn there_are_exactly_six_commands() {
+    fn there_are_exactly_eight_commands() {
         let bodies: Vec<Vec<u8>> = (0..MAX_COMMAND)
             .flat_map(|len| [0u8, 1, 80].map(|fill| vec![fill; len]))
             .collect();
-        for kind in (0..=255u8).filter(|k| !(1..=6).contains(k)) {
+        for kind in (0..=255u8).filter(|k| !(1..=8).contains(k)) {
             for body in &bodies {
                 let bytes = [&[kind], body.as_slice()].concat();
                 assert!(Command::decode(&bytes).is_none(), "type {kind:#x}");
@@ -518,7 +560,7 @@ mod tests {
             let mut bytes: Vec<u8> = (0..len).map(|_| random.next() as u8).collect();
             // 一半的样本给合法类型，好走到后面的字段检查
             if len > 0 && random.below(2) == 0 {
-                bytes[0] = 1 + random.below(6) as u8;
+                bytes[0] = 1 + random.below(8) as u8;
             }
             let _ = Event::decode_from_worker(&bytes);
             if let Some(command) = Command::decode(&bytes) {

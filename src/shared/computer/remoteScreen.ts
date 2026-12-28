@@ -465,6 +465,12 @@ export type RemoteScreenEvent =
       active: boolean;
     }
   | {
+      /** Windows 解锁状态切入/退出 UAC 安全桌面（Winlogon）；期间改走服务 JPEG 帧并放行鼠键 */
+      kind: 'secure-desktop';
+      sessionId: string;
+      active: boolean;
+    }
+  | {
       /** 锁屏期间的密码输入是否可用，以及主进程记着的剩余次数/冷却 */
       kind: 'screen-lock-input';
       sessionId: string;
