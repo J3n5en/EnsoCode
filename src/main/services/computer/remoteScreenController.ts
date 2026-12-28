@@ -146,6 +146,8 @@ export interface RemoteScreenControllerDeps {
   power?: HostPowerController;
   displayMode?: HostDisplayModeController;
   virtualDisplay?: VirtualDisplayManager;
+  /** 尚未具备专属虚拟屏条件时的安装引导标识（如 Windows 未装 SudoVDA 驱动） */
+  virtualDisplaySetup?: () => 'install-driver' | undefined;
   idleTimeoutMs?: number;
   now?: () => number;
   windowFitManager?: WindowFitManager;
@@ -414,6 +416,9 @@ export class RemoteScreenController {
       permissionGranted,
       inputEnabled: caps.input,
       virtualDisplaySupported,
+      ...(!virtualDisplaySupported && this.deps.virtualDisplaySetup?.()
+        ? { virtualDisplaySetup: this.deps.virtualDisplaySetup() }
+        : {}),
       virtualDisplaySourceId: this.deps.virtualDisplay?.getState().sourceId ?? null,
       displays,
       windows,
@@ -1114,15 +1119,22 @@ export class RemoteScreenController {
     return this.deps.displayWorkArea(chosen.id) ?? belowMenuBar(chosen);
   }
 
-  private async assertWindowMutationAllowed(win: ComputerWindowInfo): Promise<void> {
-    if (win.pid === process.pid || isEnsoCodeAppName(win.app)) {
+  private async assertWindowMutationAllowed(
+    win: ComputerWindowInfo,
+    opts?: { allowSelf?: boolean }
+  ): Promise<void> {
+    if (this.isBannerWindow(win)) {
+      throw new Error('Refusing remote window operation on EnsoCode banner.');
+    }
+    const allowSelf = opts?.allowSelf === true;
+    if (!allowSelf && (win.pid === process.pid || isEnsoCodeAppName(win.app))) {
       throw new Error('Refusing remote window operation on EnsoCode.');
     }
     assertWindowOwnerAllowed({ app: win.app, title: win.title });
     const backend = this.deps.getBackend();
     if (backend.appForTarget) {
       const app = await backend.appForTarget(win.id);
-      if (app?.pid === process.pid) {
+      if (!allowSelf && app?.pid === process.pid) {
         throw new Error('Refusing remote window operation on EnsoCode.');
       }
       if (app) {
@@ -1180,7 +1192,7 @@ export class RemoteScreenController {
     }
 
     try {
-      await this.assertWindowMutationAllowed(win);
+      await this.assertWindowMutationAllowed(win, { allowSelf: true });
     } catch (error) {
       return {
         ok: false,

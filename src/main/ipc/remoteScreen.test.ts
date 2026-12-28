@@ -40,7 +40,15 @@ vi.mock('electron', () => ({
   BrowserWindow: { getAllWindows: () => [] },
 }));
 
-vi.mock('../services/computer/remoteScreen', () => ({ remoteScreenHost: host }));
+const vdDriver = vi.hoisted(() => ({
+  virtualDisplayDriverStatus: vi.fn(() => 'missing' as const),
+  changeVirtualDisplayDriver: vi.fn(async () => ({ ok: true as const })),
+}));
+vi.mock('../services/computer/remoteScreen', () => ({
+  remoteScreenHost: host,
+  virtualDisplayDriverStatus: vdDriver.virtualDisplayDriverStatus,
+  changeVirtualDisplayDriver: vdDriver.changeVirtualDisplayDriver,
+}));
 vi.mock('../services/computer/screenLock', () => ({ watchScreenLock: vi.fn() }));
 const lockService = vi.hoisted(() => ({
   lockServiceClient: { keepConnected: vi.fn() },

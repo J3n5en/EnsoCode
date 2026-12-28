@@ -489,6 +489,11 @@ export function ScreenLiveView({
   const [longPressDragReady, setLongPressDragReady] = useState(false);
   const [installedApps, setInstalledApps] = useState<RemoteScreenAppEntry[]>([]);
   const [fittedWindowId, setFittedWindowId] = useState<string | null>(null);
+  const [windowFitBusy, setWindowFitBusy] = useState<{
+    kind: 'fitting' | 'restoring';
+    windowId: string;
+  } | null>(null);
+  const windowFitBusyRef = useRef(false);
   /** 切后台/断线自动重连时记住先前适配过的窗口，连回同一窗口后自动重新适配，避免状态丢失 */
   const refitOnReconnectRef = useRef<string | null>(null);
   const cursorRef = useRef<CursorPoint>({ fx: 0.5, fy: 0.5 });
@@ -2223,6 +2228,8 @@ export function ScreenLiveView({
             const full = toolbarsCollapsedRef.current ? fullScreenSizeRef.current : null;
             const aspectWidth = full?.width || stageEl?.clientWidth || window.innerWidth || 390;
             const aspectHeight = full?.height || stageEl?.clientHeight || window.innerHeight || 844;
+            windowFitBusyRef.current = true;
+            setWindowFitBusy({ kind: 'fitting', windowId: refitTarget });
             void fitWindowToRef
               .current(res.sessionId, refitTarget, aspectWidth, aspectHeight)
               .then((fitted) => {
@@ -2233,6 +2240,10 @@ export function ScreenLiveView({
                 } else {
                   refitOnReconnectRef.current = null;
                 }
+              })
+              .finally(() => {
+                windowFitBusyRef.current = false;
+                if (mountedRef.current) setWindowFitBusy(null);
               });
           }
         } else if (refitTarget) {
@@ -3041,37 +3052,44 @@ export function ScreenLiveView({
     async (win: RemoteScreenWindow) => {
       closePanels();
       const sid = sessionIdRef.current;
-      if (!sid || !api) return;
-      if (activeSourceIdRef.current?.startsWith('display:')) {
-        prevDisplayIdRef.current = activeSourceIdRef.current;
-      }
-      if (activeSourceIdRef.current !== win.id) {
-        const switched = await api
-          .switchSource(sid, win.id)
-          .catch((err) => ({ ok: false as const, error: String(err) }));
-        if (!switched.ok) {
-          if (mountedRef.current && sessionIdRef.current === sid) {
-            addToast({
-              type: 'error',
-              title: t('Fit to screen'),
-              description: moveWindowFailureText(t, undefined),
-            });
-          }
-          return;
+      if (!sid || !api || windowFitBusyRef.current) return;
+      windowFitBusyRef.current = true;
+      setWindowFitBusy({ kind: 'fitting', windowId: win.id });
+      try {
+        if (activeSourceIdRef.current?.startsWith('display:')) {
+          prevDisplayIdRef.current = activeSourceIdRef.current;
         }
-        if (mountedRef.current) {
-          setActiveSourceId(switched.sourceId);
-          setFrameSize({ width: switched.width, height: switched.height });
+        if (activeSourceIdRef.current !== win.id) {
+          const switched = await api
+            .switchSource(sid, win.id)
+            .catch((err) => ({ ok: false as const, error: String(err) }));
+          if (!switched.ok) {
+            if (mountedRef.current && sessionIdRef.current === sid) {
+              addToast({
+                type: 'error',
+                title: t('Fit to screen'),
+                description: moveWindowFailureText(t, undefined),
+              });
+            }
+            return;
+          }
+          if (mountedRef.current) {
+            setActiveSourceId(switched.sourceId);
+            setFrameSize({ width: switched.width, height: switched.height });
+            setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+          }
+        }
+        const stageEl = stageRef.current;
+        const aspectWidth = stageEl?.clientWidth || window.innerWidth || 390;
+        const aspectHeight = stageEl?.clientHeight || window.innerHeight || 844;
+        if (await fitWindowTo(sid, win.id, aspectWidth, aspectHeight)) {
+          refitOnReconnectRef.current = win.id;
+          setFittedWindowId(win.id);
           setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
         }
-      }
-      const stageEl = stageRef.current;
-      const aspectWidth = stageEl?.clientWidth || window.innerWidth || 390;
-      const aspectHeight = stageEl?.clientHeight || window.innerHeight || 844;
-      if (await fitWindowTo(sid, win.id, aspectWidth, aspectHeight)) {
-        refitOnReconnectRef.current = win.id;
-        setFittedWindowId(win.id);
-        setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+      } finally {
+        windowFitBusyRef.current = false;
+        if (mountedRef.current) setWindowFitBusy(null);
       }
     },
     [api, closePanels, fitWindowTo, t]
@@ -3079,24 +3097,31 @@ export function ScreenLiveView({
 
   const handleRestoreWindows = useCallback(async () => {
     const sid = sessionIdRef.current;
-    if (!sid || !api?.restoreWindows) return;
-    const res = await api
-      .restoreWindows(sid)
-      .catch((err) => ({ ok: false as const, error: String(err), reason: undefined }));
-    if (!mountedRef.current) return;
-    if (res.ok) {
-      refitOnReconnectRef.current = null;
-      setFittedWindowId(null);
+    if (!sid || !api?.restoreWindows || windowFitBusyRef.current) return;
+    windowFitBusyRef.current = true;
+    setWindowFitBusy({ kind: 'restoring', windowId: fittedWindowId ?? '' });
+    try {
+      const res = await api
+        .restoreWindows(sid)
+        .catch((err) => ({ ok: false as const, error: String(err), reason: undefined }));
+      if (!mountedRef.current) return;
+      if (res.ok) {
+        refitOnReconnectRef.current = null;
+        setFittedWindowId(null);
+      }
+      if ((!res.ok || res.incomplete) && sessionIdRef.current === sid) {
+        addToast({
+          type: 'error',
+          title: t('Restore windows'),
+          description: moveWindowFailureText(t, res.ok ? res.incomplete : res.reason),
+        });
+      }
+      void refreshSources();
+    } finally {
+      windowFitBusyRef.current = false;
+      if (mountedRef.current) setWindowFitBusy(null);
     }
-    if ((!res.ok || res.incomplete) && sessionIdRef.current === sid) {
-      addToast({
-        type: 'error',
-        title: t('Restore windows'),
-        description: moveWindowFailureText(t, res.ok ? res.incomplete : res.reason),
-      });
-    }
-    void refreshSources();
-  }, [api, refreshSources, t]);
+  }, [api, fittedWindowId, refreshSources, t]);
 
   const handleCloseWindow = useCallback(
     async (win: RemoteScreenWindow) => {
@@ -3239,6 +3264,17 @@ export function ScreenLiveView({
   const handleToggleVirtualDisplay = useCallback(async () => {
     const sid = sessionIdRef.current;
     if (!sid || !api || virtualDisplayBusy) return;
+    if (!sources?.virtualDisplaySupported && sources?.virtualDisplaySetup === 'install-driver') {
+      closePanels();
+      addToast({
+        type: 'info',
+        title: t('Dedicated virtual screen'),
+        description: t(
+          'Open EnsoCode Settings → Connected Devices on the Windows computer to install the virtual display driver with one click.'
+        ),
+      });
+      return;
+    }
     setVirtualDisplayBusy(true);
     const reportFailure = (error?: string) =>
       addToast({ type: 'error', title: t('Dedicated virtual screen'), description: error });
@@ -3280,7 +3316,16 @@ export function ScreenLiveView({
     } finally {
       if (mountedRef.current) setVirtualDisplayBusy(false);
     }
-  }, [api, refreshSources, t, virtualDisplayBusy, virtualDisplaySourceId]);
+  }, [
+    api,
+    closePanels,
+    refreshSources,
+    sources?.virtualDisplaySetup,
+    sources?.virtualDisplaySupported,
+    t,
+    virtualDisplayBusy,
+    virtualDisplaySourceId,
+  ]);
 
   const handleMoveWindowToVirtual = useCallback(
     async (windowId: string) => {
@@ -4463,6 +4508,8 @@ export function ScreenLiveView({
         apps={installedApps}
         activeSourceId={activeSourceId}
         fittedWindowId={fittedWindowId}
+        windowFitBusy={windowFitBusy?.kind ?? null}
+        fittingWindowId={windowFitBusy?.windowId ?? null}
         isPortrait={isPortrait}
         onSelectSource={(source) => void handleSwitchSource(source)}
         onFitWindow={
@@ -5314,6 +5361,22 @@ export function ScreenLiveView({
             </div>
           )}
 
+          {windowFitBusy && !minimized && (
+            <div
+              data-enso="screen-window-fit-loading"
+              role="status"
+              aria-live="polite"
+              className="pointer-events-none absolute top-14 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border border-white/15 bg-neutral-950/85 px-3.5 py-1.5 text-xs font-medium text-white shadow-lg backdrop-blur-md"
+            >
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-sky-400" />
+              <span>
+                {windowFitBusy.kind === 'restoring'
+                  ? t('Restoring window…')
+                  : t('Fitting window to screen…')}
+              </span>
+            </div>
+          )}
+
           {/* Scale / zoom / adaptive viewport / portrait focus menu */}
           {!minimized && openPanel === 'scale' && (
             <ScreenScaleMenu
@@ -5329,6 +5392,7 @@ export function ScreenLiveView({
               isWindowSource={isWindowSource}
               hasFocusWindow={portraitTargetWindow !== null}
               virtualDisplaySupported={sources?.virtualDisplaySupported === true}
+              virtualDisplaySetup={sources?.virtualDisplaySetup}
               virtualDisplayActive={virtualDisplaySourceId !== null}
               virtualDisplayBusy={virtualDisplayBusy}
               onScaleModeChange={handleScaleModeChange}

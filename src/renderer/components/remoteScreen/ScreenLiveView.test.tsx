@@ -2343,4 +2343,83 @@ describe('ScreenLiveView', () => {
       'Restore'
     );
   });
+
+  it('shows a loading indicator while fitting a window and prompts driver install when Windows SudoVDA is missing', async () => {
+    vi.useFakeTimers();
+    let resolveFit!: (value: {
+      ok: true;
+      sourceId: string;
+      width: number;
+      height: number;
+      zoomSteps: number;
+    }) => void;
+    const mock = makeMockApi({
+      platform: 'win32',
+      virtualDisplaySupported: false,
+      virtualDisplaySetup: 'install-driver',
+    });
+    mock.api.fitWindow.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveFit = resolve;
+        })
+    );
+    window.electronAPI = {
+      env: { platform: 'darwin' },
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+
+    mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // Scale menu shows the Dedicated virtual screen entry with install guidance when SudoVDA is missing
+    const scaleBtn = container.querySelector(
+      '[data-enso="screen-scale-toggle"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      scaleBtn.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const vdBtn = container.querySelector(
+      '[data-enso="screen-virtual-display-toggle"]'
+    ) as HTMLButtonElement;
+    expect(vdBtn).not.toBeNull();
+    addToast.mockClear();
+    await act(async () => {
+      vdBtn.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mock.api.ensureVirtualDisplay).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'info',
+        title: 'Dedicated virtual screen',
+      })
+    );
+
+    // Clicking Fit displays the floating loading indicator until fitWindow resolves
+    const sourceOrb = container.querySelector(
+      '[data-enso="screen-source-orb"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      sourceOrb.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const fitBtn = container.querySelector(
+      '[data-enso="app-library-fit-window:42"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      fitBtn.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(container.querySelector('[data-enso="screen-window-fit-loading"]')).not.toBeNull();
+
+    await act(async () => {
+      resolveFit({ ok: true, sourceId: 'window:42', width: 480, height: 820, zoomSteps: 0 });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(container.querySelector('[data-enso="screen-window-fit-loading"]')).toBeNull();
+  });
 });

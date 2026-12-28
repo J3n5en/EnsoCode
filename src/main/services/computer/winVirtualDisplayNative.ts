@@ -418,3 +418,18 @@ export function loadWinVirtualDisplayNative(
   if (!bindings) return Promise.resolve(null);
   return Promise.resolve(createWinVirtualDisplayNative(bindings));
 }
+
+/** 轻量检测本机 Windows 是否已安装并启用兼容版本的 SudoVDA 驱动，探测完立即关闭设备句柄 */
+export function isSudoVdaDriverInstalled(): boolean {
+  if (process.platform !== 'win32') return false;
+  const bindings = createWinKoffiBindings({
+    getOnlineDisplayIds: () => [],
+    getDisplayBounds: () => null,
+  });
+  if (!bindings) return false;
+  try {
+    return bindings.isDriverReady();
+  } finally {
+    bindings.closeDevice?.();
+  }
+}
