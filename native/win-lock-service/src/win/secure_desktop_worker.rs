@@ -17,7 +17,8 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 
-const FRAME_EVERY: Duration = Duration::from_millis(160);
+const FRAME_EVERY: Duration = Duration::from_millis(40);
+const MAX_CMD_WAIT: Duration = Duration::from_millis(16);
 const REPEAT_AFTER: Duration = Duration::from_secs(1);
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 const ENTER_GRACE: Duration = Duration::from_millis(1_500);
@@ -113,11 +114,45 @@ impl SecureWorker {
         Next::Rebind
     }
 
+    /// 处理一条控制指令；返回 false 表示请求退出 worker
+    fn handle_command(&self, cmd: Command, active: bool) -> bool {
+        match cmd {
+            Command::DesktopMouse {
+                id,
+                x,
+                y,
+                flags,
+                data,
+            } => {
+                let sent = active && send_mouse(x, y, flags, data);
+                self.pipe
+                    .write(&Event::DesktopInputDone { id, sent }.encode());
+                true
+            }
+            Command::DesktopKey {
+                id,
+                vk,
+                scan,
+                flags,
+            } => {
+                let sent = active && send_key(vk, scan, flags);
+                self.pipe
+                    .write(&Event::DesktopInputDone { id, sent }.encode());
+                true
+            }
+            Command::StopSecureDesktop => false,
+            _ => true,
+        }
+    }
+
     fn serve(&mut self) -> Next {
         let mut camera = Camera::new(self.options);
         let mut next_frame = Instant::now();
         loop {
-            let cmd = match self.commands.recv_timeout(Duration::from_millis(20)) {
+            let wait = next_frame
+                .saturating_duration_since(Instant::now())
+                .min(MAX_CMD_WAIT);
+            let first = match self.commands.recv_timeout(wait) {
                 Ok(cmd) => Some(cmd),
                 Err(RecvTimeoutError::Timeout) => None,
                 Err(RecvTimeoutError::Disconnected) => return Next::Quit,
@@ -126,31 +161,14 @@ impl SecureWorker {
             if active {
                 self.ever_active = true;
             }
-            if let Some(cmd) = cmd {
-                match cmd {
-                    Command::DesktopMouse {
-                        id,
-                        x,
-                        y,
-                        flags,
-                        data,
-                    } => {
-                        let sent = active && send_mouse(x, y, flags, data);
-                        self.pipe
-                            .write(&Event::DesktopInputDone { id, sent }.encode());
+            if let Some(cmd) = first {
+                if !self.handle_command(cmd, active) {
+                    return Next::Quit;
+                }
+                while let Ok(cmd) = self.commands.try_recv() {
+                    if !self.handle_command(cmd, active) {
+                        return Next::Quit;
                     }
-                    Command::DesktopKey {
-                        id,
-                        vk,
-                        scan,
-                        flags,
-                    } => {
-                        let sent = active && send_key(vk, scan, flags);
-                        self.pipe
-                            .write(&Event::DesktopInputDone { id, sent }.encode());
-                    }
-                    Command::StopSecureDesktop => return Next::Quit,
-                    _ => {}
                 }
             }
             if !active {

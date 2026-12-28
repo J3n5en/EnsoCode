@@ -167,8 +167,10 @@ export interface RemoteScreenControllerDeps {
   isSecureDesktopActive?: () => boolean;
   /** Windows：经由 SYSTEM 辅助服务采集 UAC 安全桌面画面 */
   createSecureDesktopPreview?: () => SecureDesktopPreviewSource;
-  /** 测试可覆写安全桌面轮询间隔（默认 300ms） */
+  /** 测试可覆写安全桌面轮询间隔（默认 80ms） */
   secureDesktopPollMs?: number;
+  /** 测试可注入原生流会话管理器 */
+  createNativeSession?: typeof createNativeScreenSessionManager;
   /** 开关没开时让手机提示怎么打开；电脑的设置里没有这个开关就返回 undefined */
   lockViewSetup?: () => RemoteScreenLockSetup | undefined;
   /** 本机开关：允许在手机上逐键输入锁屏密码 */
@@ -224,10 +226,17 @@ interface QueuedScroll {
   run: Promise<void>;
 }
 
+const SECURE_DESKTOP_MAX_WIDTH = 1600;
+const SECURE_DESKTOP_MAX_HEIGHT = 1000;
+
 interface SecureDesktopSession {
   source: SecureDesktopPreviewSource;
   primaryRect: SourceRect | null;
   receivedFrame: boolean;
+  /** 切入 UAC 时原生 DataChannel 保持开启、仅暂停推流，退出时可秒切恢复 */
+  nativePaused: boolean;
+  /** UAC 期间底层 driver 若触发了 stream-ended，退出后后台补开 */
+  driverEnded: boolean;
 }
 
 interface ActiveSession {
@@ -303,7 +312,7 @@ export class RemoteScreenController {
   constructor(private readonly deps: RemoteScreenControllerDeps) {
     this.idleTimeoutMs = deps.idleTimeoutMs ?? REMOTE_SCREEN_DEFAULTS.idleTimeoutMs;
     this.virtualDisplaySuspendGraceMs = deps.virtualDisplaySuspendGraceMs ?? 5 * 60_000;
-    this.secureDesktopPollMs = deps.secureDesktopPollMs ?? 300;
+    this.secureDesktopPollMs = deps.secureDesktopPollMs ?? 80;
     this.now = deps.now ?? Date.now;
     this.newVideoAttempt = createVideoLog(this.now, Boolean(deps.resolveMdnsCandidate));
   }
@@ -323,7 +332,8 @@ export class RemoteScreenController {
   }
 
   private ensureNativeSession(): NativeScreenSessionManager {
-    this.nativeSession ??= createNativeScreenSessionManager({
+    const factory = this.deps.createNativeSession ?? createNativeScreenSessionManager;
+    this.nativeSession ??= factory({
       onOffer: (sessionId, sdp, codecs) => {
         if (this.active?.sessionId !== sessionId) return;
         this.active.sink.sendEvent({ kind: 'native-offer', sessionId, sdp, codecs });
@@ -874,7 +884,14 @@ export class RemoteScreenController {
       return;
     }
     const source = this.deps.createSecureDesktopPreview();
-    const sd: SecureDesktopSession = { source, primaryRect: null, receivedFrame: false };
+    const nativePaused = this.nativeSession?.pause(session.sessionId) ?? false;
+    const sd: SecureDesktopSession = {
+      source,
+      primaryRect: null,
+      receivedFrame: false,
+      nativePaused,
+      driverEnded: false,
+    };
     session.secureDesktop = sd;
     // UAC 始终展示在主物理屏，按主屏边界映射远控点位
     void this.deps
@@ -896,9 +913,11 @@ export class RemoteScreenController {
       })
       .catch(() => undefined);
 
-    this.nativeSession?.stop();
-    this.driver?.stop();
-    session.mode = 'jpeg';
+    if (!nativePaused) {
+      this.nativeSession?.stop();
+      this.driver?.stop();
+      session.mode = 'jpeg';
+    }
     session.sink.sendEvent({
       kind: 'secure-desktop',
       sessionId: session.sessionId,
@@ -908,8 +927,12 @@ export class RemoteScreenController {
     try {
       source.start(
         {
-          maxWidth: Math.min(maxWidth, relayLimit?.maxWidth ?? maxWidth),
-          maxHeight: Math.min(maxHeight, relayLimit?.maxHeight ?? maxHeight),
+          maxWidth: Math.min(SECURE_DESKTOP_MAX_WIDTH, maxWidth, relayLimit?.maxWidth ?? maxWidth),
+          maxHeight: Math.min(
+            SECURE_DESKTOP_MAX_HEIGHT,
+            maxHeight,
+            relayLimit?.maxHeight ?? maxHeight
+          ),
           quality: Math.min(quality, relayLimit?.quality ?? quality),
         },
         {
@@ -950,6 +973,35 @@ export class RemoteScreenController {
     session.secureDesktop = undefined;
     sd.source.stop();
     if (!reopen || this.active !== session || this.screenLocked) return;
+
+    // Native 通道保活：立即恢复编码推流并通知客户端切回原生画布，免去重开采集与 ICE 握手
+    if (sd.nativePaused && this.nativeSession?.resume(session.sessionId)) {
+      session.sink.sendEvent({
+        kind: 'secure-desktop',
+        sessionId: session.sessionId,
+        active: false,
+      });
+      if (sd.driverEnded) {
+        const current = () =>
+          this.active === session &&
+          !this.screenLocked &&
+          !session.secureDesktop &&
+          session.capture.kind === 'running';
+        session.captureTail = session.captureTail.then(async () => {
+          if (!current()) return;
+          const result = await this.reopenCapture(session, current).catch(() => 'error' as const);
+          if (result === 'opened' && current()) {
+            this.driver?.confirmWebRtcVideo(session.sessionId);
+          }
+        });
+      }
+      return;
+    }
+
+    if (sd.nativePaused) {
+      this.driver?.stop();
+      session.mode = 'jpeg';
+    }
     session.secureDesktopReopening = true;
     const current = () =>
       this.active === session &&
@@ -2821,7 +2873,10 @@ export class RemoteScreenController {
 
   private handleStreamEnded(session: ActiveSession, reason: string): void {
     if (session.capture.kind === 'locked' || session.capture.kind === 'ended') return;
-    if (session.secureDesktop) return;
+    if (session.secureDesktop) {
+      session.secureDesktop.driverEnded = true;
+      return;
+    }
     if (
       this.deps.isSecureDesktopActive?.() &&
       this.deps.createSecureDesktopPreview &&

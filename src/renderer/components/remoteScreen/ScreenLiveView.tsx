@@ -473,6 +473,11 @@ export function ScreenLiveView({
   });
   const [frameSrc, setFrameSrc] = useState<string | null>(null);
   const [latestSeq, setLatestSeq] = useState<number>(0);
+  /** Windows UAC 安全桌面激活时，Native 模式保活通道、待首帧 UAC JPEG 到达后叠层显示，退出零重连切回 */
+  const [secureDesktopActive, setSecureDesktopActive] = useState(false);
+  const secureDesktopActiveRef = useRef(false);
+  const [secureDesktopFrameReady, setSecureDesktopFrameReady] = useState(false);
+  const secureDesktopFrameReadyRef = useRef(false);
   const lockPreviewVisible = hostLockState === 'locked-preview' && frameSrc !== null;
   const [lockSetup, setLockSetup] = useState<RemoteScreenLockSetup>();
   const [lockInputEnabled, setLockInputEnabled] = useState(false);
@@ -1291,6 +1296,10 @@ export function ScreenLiveView({
     pendingFrameRef.current = null;
     lastAckedSeqRef.current = 0;
     setLatestSeq(0);
+    secureDesktopActiveRef.current = false;
+    setSecureDesktopActive(false);
+    secureDesktopFrameReadyRef.current = false;
+    setSecureDesktopFrameReady(false);
     dropGestures();
   }, [dropGestures, teardownPeer]);
 
@@ -1665,7 +1674,13 @@ export function ScreenLiveView({
 
   const retryVideoIfDue = useCallback(() => {
     const sid = sessionIdRef.current;
-    if (!sid || !isWatching() || linkDownRef.current || hostLockStateRef.current !== 'unlocked')
+    if (
+      !sid ||
+      !isWatching() ||
+      linkDownRef.current ||
+      hostLockStateRef.current !== 'unlocked' ||
+      secureDesktopActiveRef.current
+    )
       return;
     // 还在等 offer：这次尝试没碰过旧网络，再要一次反而会收到两份
     if (connectTimerRef.current && !pcRef.current && !nativeClientRef.current) return;
@@ -1701,6 +1716,10 @@ export function ScreenLiveView({
       setFrameSize({ width: frame.width, height: frame.height });
       setLatestSeq(frame.seq);
       setFrameSrc(`data:${frame.mimeType};base64,${frame.data}`);
+      if (secureDesktopActiveRef.current && !secureDesktopFrameReadyRef.current) {
+        secureDesktopFrameReadyRef.current = true;
+        setSecureDesktopFrameReady(true);
+      }
       setPhase('live');
       setMode((prev) => (prev === 'idle' ? 'jpeg' : prev));
       if (ackFallbackTimerRef.current) clearTimeout(ackFallbackTimerRef.current);
@@ -1873,6 +1892,7 @@ export function ScreenLiveView({
         },
         onFrameRendered: ({ width, height, decodedFrames }) => {
           if (sessionIdRef.current !== sessionId || !mountedRef.current) return;
+          if (secureDesktopActiveRef.current) return;
           if (!nativeFirstFrameSentRef.current) {
             nativeFirstFrameSentRef.current = true;
             if (connectTimerRef.current) {
@@ -1897,14 +1917,24 @@ export function ScreenLiveView({
           // 已经成功出过原生帧后才断线（如 iOS 切后台、网络切换）不是编解码不兼容，不能永久拉黑 Native
           if (nativeFirstFrameSentRef.current) {
             teardownPeer(true, reason);
-            if (isWatching() && !linkDownRef.current && hostLockStateRef.current === 'unlocked') {
+            if (
+              isWatching() &&
+              !linkDownRef.current &&
+              hostLockStateRef.current === 'unlocked' &&
+              !secureDesktopActiveRef.current
+            ) {
               retryVideoSoon();
             }
             return;
           }
           nativeBlockedRef.current = true;
           teardownPeer(false);
-          if (isWatching() && !linkDownRef.current && hostLockStateRef.current === 'unlocked') {
+          if (
+            isWatching() &&
+            !linkDownRef.current &&
+            hostLockStateRef.current === 'unlocked' &&
+            !secureDesktopActiveRef.current
+          ) {
             sendLegacyWebRtcOfferRequest(sessionId);
           }
         },
@@ -2684,16 +2714,44 @@ export function ScreenLiveView({
           return;
         case 'secure-desktop':
           if (ev.active) {
-            if (nativeClientRef.current) {
-              nativeClientRef.current.close();
-              nativeClientRef.current = null;
+            secureDesktopActiveRef.current = true;
+            setSecureDesktopActive(true);
+            secureDesktopFrameReadyRef.current = false;
+            setSecureDesktopFrameReady(false);
+            if (nativeClientRef.current && modeRef.current === 'native') {
+              // Native 模式保活 DataChannel 与 WebGL2 画布，避免退出 UAC 时重握手
+              freezeWatchRef.current.reset(Date.now(), 'jpeg');
+            } else {
+              if (nativeClientRef.current) {
+                nativeClientRef.current.close();
+                nativeClientRef.current = null;
+              }
+              teardownPeerRef.current(false, 'secure-desktop');
+              freezeWatchRef.current.reset(Date.now(), 'jpeg');
+              setMode('jpeg');
             }
-            teardownPeerRef.current(false, 'secure-desktop');
-            freezeWatchRef.current.reset(Date.now(), 'jpeg');
-            setMode('jpeg');
-          } else if (sessionIdRef.current === ev.sessionId) {
-            nativeBlockedRef.current = false;
-            requestWebRtcUpgradeRef.current(ev.sessionId);
+          } else {
+            secureDesktopActiveRef.current = false;
+            setSecureDesktopActive(false);
+            secureDesktopFrameReadyRef.current = false;
+            setSecureDesktopFrameReady(false);
+            if (sessionIdRef.current === ev.sessionId) {
+              if (
+                nativeClientRef.current &&
+                modeRef.current === 'native' &&
+                nativeClientRef.current.resumeFromBackground()
+              ) {
+                freezeWatchRef.current.reset(Date.now(), 'webrtc');
+                setFreezeStatus('healthy');
+              } else {
+                if (nativeClientRef.current) {
+                  nativeClientRef.current.close();
+                  nativeClientRef.current = null;
+                }
+                nativeBlockedRef.current = false;
+                requestWebRtcUpgradeRef.current(ev.sessionId);
+              }
+            }
           }
           return;
         case 'screen-lock-input':
@@ -2763,6 +2821,7 @@ export function ScreenLiveView({
           teardownAudioPeerRef.current(false);
           return;
         case 'pulse':
+          if (secureDesktopActiveRef.current) return;
           freezeWatchRef.current.onPulse(
             {
               mode: ev.mode === 'native' ? 'webrtc' : ev.mode,
@@ -2857,6 +2916,7 @@ export function ScreenLiveView({
   const contentDims = useMemo(() => {
     const stream =
       (mode === 'webrtc' || mode === 'native') &&
+      !(secureDesktopActive && secureDesktopFrameReady) &&
       videoSize &&
       videoSize.width > 0 &&
       videoSize.height > 0
@@ -2867,7 +2927,7 @@ export function ScreenLiveView({
     const height = (width * stream.height) / stream.width;
     const sameShape = Math.abs(height / activeSource.height - 1) <= STREAM_SHAPE_TOLERANCE;
     return { width, height: sameShape ? activeSource.height : height };
-  }, [activeSource, frameSize, mode, videoSize]);
+  }, [activeSource, frameSize, mode, secureDesktopActive, secureDesktopFrameReady, videoSize]);
   const contentDimsRef = useRef(contentDims);
   contentDimsRef.current = contentDims;
 
@@ -4431,8 +4491,9 @@ export function ScreenLiveView({
 
   const hintY = keyboardHint.at && renderedRect.top + keyboardHint.at.fy * renderedRect.height;
 
-  const videoVisible = mode === 'webrtc';
-  const nativeVisible = mode === 'native';
+  const secureOverlayVisible = secureDesktopActive && secureDesktopFrameReady && frameSrc !== null;
+  const videoVisible = mode === 'webrtc' && !secureOverlayVisible;
+  const nativeVisible = mode === 'native' && !secureOverlayVisible;
   const liveStreamVisible = videoVisible || nativeVisible;
   // WebRTC / Native 视频自己连，和手机隧道各走各的；只有 JPEG 才跟着隧道走
   const tunnelRoute = remoteLink?.state === 'online' ? remoteLink.transport : null;
@@ -5090,7 +5151,7 @@ export function ScreenLiveView({
             className={cn(
               'pointer-events-none absolute',
               !mediaStyle && 'inset-0 h-full w-full object-contain',
-              !nativeVisible && 'hidden'
+              mode !== 'native' ? 'hidden' : !nativeVisible && 'opacity-0'
             )}
           />
 

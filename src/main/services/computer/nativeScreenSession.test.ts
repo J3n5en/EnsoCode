@@ -371,4 +371,95 @@ describe('nativeScreenSession', () => {
     });
     h.mgr.dispose();
   });
+
+  it('pauses capture without closing DataChannel and resumes cleanly with updated config', async () => {
+    const startedConfigs: NativeStreamStartConfig[] = [];
+    const updatedConfigs: NativeStreamStartConfig[] = [];
+    const streamStop = vi.fn();
+    const transportClose = vi.fn();
+    const keyframeSpy = vi.fn();
+    let dcOpen = false;
+    const transportState: { cbs: NativeMediaSessionCallbacks | null } = { cbs: null };
+    const sink = {
+      onOffer: vi.fn(),
+      onIce: vi.fn(),
+      onDowngrade: vi.fn(),
+      onActive: vi.fn(),
+      onActivity: vi.fn(),
+    };
+    const mgr = createNativeScreenSessionManager(sink, {
+      createStream: () => ({
+        available: true,
+        start: (cfg) => {
+          startedConfigs.push(cfg);
+          return true;
+        },
+        update: (cfg) => updatedConfigs.push(cfg),
+        requestKeyframe: keyframeSpy,
+        stop: streamStop,
+        dispose: () => {},
+      }),
+      createTransport: (cbs): NativeMediaTransport => {
+        transportState.cbs = cbs;
+        return {
+          get open() {
+            return dcOpen;
+          },
+          selectedRoute: () => 'direct',
+          async startOffer(codecs) {
+            cbs.onOffer('v=0', codecs);
+            return true;
+          },
+          setAnswer: () => {
+            dcOpen = true;
+            cbs.onOpen();
+          },
+          addIce: () => {},
+          sendPacket: () => true,
+          close: () => {
+            dcOpen = false;
+            transportClose();
+          },
+        };
+      },
+    });
+
+    // 未建立通道前无法 pause
+    expect(mgr.pause('s1')).toBe(false);
+    await mgr.requestOffer({
+      sessionId: 's1',
+      source: DISPLAY,
+      maxWidth: 2560,
+      maxHeight: 1440,
+      fps: 60,
+      codecs: ['hevc', 'h264'],
+    });
+    mgr.setAnswer('s1', 'answer-sdp');
+    expect(startedConfigs).toHaveLength(1);
+
+    // 暂停仅停流、不断 transport
+    expect(mgr.pause('s1')).toBe(true);
+    expect(streamStop).toHaveBeenCalledTimes(1);
+    expect(transportClose).not.toHaveBeenCalled();
+    expect(mgr.activeSessionId).toBe('s1');
+
+    // 暂停期间的配置变更仅暂存，不触发 stream.update / keyframe
+    mgr.updateOptions('s1', 1920, 1080, 90);
+    mgr.requestKeyframe('s1');
+    transportState.cbs?.onControl({ kind: 'keyframe' });
+    expect(updatedConfigs).toHaveLength(0);
+    expect(keyframeSpy).not.toHaveBeenCalled();
+
+    // 恢复时直接按最新配置重启推流，无需重建 transport
+    expect(mgr.resume('s1')).toBe(true);
+    expect(startedConfigs).toHaveLength(2);
+    expect(startedConfigs[1]).toMatchObject({ width: 1920, height: 1080, fps: 90 });
+    expect(transportClose).not.toHaveBeenCalled();
+
+    // 若暂停期间 transport 断线，resume 返回 false 交由上层重建
+    expect(mgr.pause('s1')).toBe(true);
+    dcOpen = false;
+    expect(mgr.resume('s1')).toBe(false);
+    mgr.dispose();
+  });
 });

@@ -3814,4 +3814,145 @@ describe('Windows UAC secure desktop', () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(starts).toBe(2);
   });
+
+  it('keeps an active Native session alive across UAC and resumes without reopening capture', async () => {
+    let secureActive = false;
+    let handlers: {
+      onFrame: (frame: {
+        seq: number;
+        data: string;
+        width: number;
+        height: number;
+        ts: number;
+      }) => void;
+      onInactive: () => void;
+    } | null = null;
+    const pause = vi.fn(() => true);
+    const resume = vi.fn(() => true);
+    const stopNative = vi.fn();
+    const h = makeHarness({
+      isSecureDesktopActive: () => secureActive,
+      secureDesktopPollMs: 80,
+      createSecureDesktopPreview: () => ({
+        start: (_opts, next) => {
+          handlers = next;
+        },
+        stop: vi.fn(),
+      }),
+      createNativeSession: (sink) => {
+        let activeSid: string | null = null;
+        return {
+          get activeSessionId() {
+            return activeSid;
+          },
+          requestOffer: async (req) => {
+            activeSid = req.sessionId;
+            sink.onActive(req.sessionId);
+          },
+          setAnswer: vi.fn(),
+          addIce: vi.fn(),
+          requestKeyframe: vi.fn(),
+          pause,
+          resume,
+          updateOptions: vi.fn(),
+          onSourceChanged: vi.fn(),
+          downgrade: vi.fn(),
+          stop: stopNative,
+          dispose: vi.fn(),
+        };
+      },
+    });
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    await h.controller.signal(1, {
+      kind: 'request-native-offer',
+      sessionId: started.sessionId,
+      codecs: ['hevc', 'h264'],
+    });
+    expect(h.driver.start).toHaveBeenCalledTimes(1);
+
+    // 切入 UAC：仅暂停 Native 推流，不 stop Native 也不停 driver
+    secureActive = true;
+    await vi.advanceTimersByTimeAsync(80);
+    expect(pause).toHaveBeenCalledWith(started.sessionId);
+    expect(stopNative).not.toHaveBeenCalled();
+    expect(h.driver.stop).not.toHaveBeenCalled();
+
+    // 退出 UAC：立即恢复 Native 并通知客户端结束安全桌面，不阻塞等待 reopenCapture
+    secureActive = false;
+    handlers!.onInactive();
+    expect(resume).toHaveBeenCalledWith(started.sessionId);
+    expect(h.events.at(-1)).toEqual({
+      kind: 'secure-desktop',
+      sessionId: started.sessionId,
+      active: false,
+    });
+    expect(h.driver.start).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to reopening capture when Native transport drops during UAC', async () => {
+    let secureActive = false;
+    let handlers: {
+      onFrame: (frame: {
+        seq: number;
+        data: string;
+        width: number;
+        height: number;
+        ts: number;
+      }) => void;
+      onInactive: () => void;
+    } | null = null;
+    const h = makeHarness({
+      isSecureDesktopActive: () => secureActive,
+      secureDesktopPollMs: 80,
+      createSecureDesktopPreview: () => ({
+        start: (_opts, next) => {
+          handlers = next;
+        },
+        stop: vi.fn(),
+      }),
+      createNativeSession: (sink) => {
+        let activeSid: string | null = null;
+        return {
+          get activeSessionId() {
+            return activeSid;
+          },
+          requestOffer: async (req) => {
+            activeSid = req.sessionId;
+            sink.onActive(req.sessionId);
+          },
+          setAnswer: vi.fn(),
+          addIce: vi.fn(),
+          requestKeyframe: vi.fn(),
+          pause: () => true,
+          resume: () => false,
+          updateOptions: vi.fn(),
+          onSourceChanged: vi.fn(),
+          downgrade: vi.fn(),
+          stop: vi.fn(),
+          dispose: vi.fn(),
+        };
+      },
+    });
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    await h.controller.signal(1, {
+      kind: 'request-native-offer',
+      sessionId: started.sessionId,
+      codecs: ['hevc', 'h264'],
+    });
+
+    secureActive = true;
+    await vi.advanceTimersByTimeAsync(80);
+    secureActive = false;
+    handlers!.onInactive();
+    await vi.advanceTimersByTimeAsync(0);
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    expect(h.driver.start).toHaveBeenCalledTimes(2);
+    expect(h.events).toContainEqual({
+      kind: 'secure-desktop',
+      sessionId: started.sessionId,
+      active: false,
+    });
+  });
 });
