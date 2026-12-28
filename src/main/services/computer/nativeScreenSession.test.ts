@@ -347,4 +347,28 @@ describe('nativeScreenSession', () => {
     expect(h.updatedConfigs.at(-1)?.bitrateKbps).toBe(1_000);
     h.mgr.dispose();
   });
+
+  it('forwards physical display bounds on start and display hot-swap', async () => {
+    const h = makeLinkHarness();
+    h.state.route = 'direct';
+    await openSession(h.mgr);
+    expect(h.startedConfigs[0]?.displayBounds).toEqual([0, 0, 3840, 2160]);
+
+    h.mgr.onSourceChanged('s1', {
+      kind: 'display',
+      id: 'display:2528732444',
+      name: 'Virtual',
+      width: 2614,
+      height: 1640,
+      x: 0,
+      y: 0,
+      scaleFactor: 2,
+      primary: true,
+    });
+    expect(h.updatedConfigs.at(-1)).toMatchObject({
+      displayId: 2528732444,
+      displayBounds: [0, 0, 2614, 1640],
+    });
+    h.mgr.dispose();
+  });
 });

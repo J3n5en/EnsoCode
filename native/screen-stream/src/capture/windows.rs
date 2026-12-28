@@ -193,18 +193,51 @@ impl BgraPool {
     }
 }
 
+type DesktopRect = (i32, i32, i32, i32);
+type DxgiOutputEntry = (IDXGIAdapter, IDXGIOutput, DesktopRect);
+
 struct DxgiCapture {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     duplication: IDXGIOutputDuplication,
     staging: Option<ID3D11Texture2D>,
     staging_size: (u32, u32),
-    desktop_rect: (i32, i32, i32, i32),
+    desktop_rect: DesktopRect,
     has_desktop: bool,
     emitted_initial_gdi: bool,
     pointer: PointerState,
     bgra_pool: BgraPool,
-    output_index: u32,
+    capture_key: (u64, Option<[i32; 4]>),
+}
+
+/// Picks the DXGI output matching the requested physical bounds or display index.
+/// When Electron passes a Windows display hash ID (larger than `rects.len()`), prefer the
+/// primary output `(0, 0)` instead of clamping to the last enumerated (often virtual) monitor.
+fn select_dxgi_output_index(
+    rects: &[DesktopRect],
+    display_id: u64,
+    display_bounds: Option<[i32; 4]>,
+) -> usize {
+    if rects.is_empty() {
+        return 0;
+    }
+    if let Some([x, y, w, h]) = display_bounds {
+        if let Some(idx) = rects.iter().position(|&r| r == (x, y, w, h)) {
+            return idx;
+        }
+        if let Some(idx) = rects.iter().position(|&(rx, ry, _, _)| rx == x && ry == y) {
+            return idx;
+        }
+    }
+    if let Ok(idx) = usize::try_from(display_id) {
+        if idx < rects.len() {
+            return idx;
+        }
+    }
+    rects
+        .iter()
+        .position(|&(rx, ry, _, _)| rx == 0 && ry == 0)
+        .unwrap_or(0)
 }
 
 /// Returns `true` only when DXGI reports a real desktop surface presentation (`LastPresentTime != 0`).
@@ -216,26 +249,32 @@ fn dxgi_has_desktop_present(last_present_time: i64) -> bool {
 }
 
 impl DxgiCapture {
-    fn open(output_index: u32) -> Result<Self, String> {
+    fn open(display_id: u64, display_bounds: Option<[i32; 4]>) -> Result<Self, String> {
         unsafe {
             let levels = [D3D_FEATURE_LEVEL_11_0];
             let mut chosen: Option<(IDXGIAdapter, IDXGIOutput)> = None;
             if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
-                let mut attached_outputs: Vec<(IDXGIAdapter, IDXGIOutput)> = Vec::new();
-                let mut fallback_outputs: Vec<(IDXGIAdapter, IDXGIOutput)> = Vec::new();
+                let mut attached_outputs: Vec<DxgiOutputEntry> = Vec::new();
+                let mut fallback_outputs: Vec<DxgiOutputEntry> = Vec::new();
                 let mut ai = 0u32;
                 while let Ok(adapter1) = factory.EnumAdapters1(ai) {
                     let adapter: IDXGIAdapter = adapter1.into();
                     let mut oi = 0u32;
                     while let Ok(output) = adapter.EnumOutputs(oi) {
-                        let attached = output
+                        let (attached, rect) = output
                             .GetDesc()
-                            .map(|d| d.AttachedToDesktop.as_bool())
-                            .unwrap_or(true);
+                            .map(|d| {
+                                let r = d.DesktopCoordinates;
+                                (
+                                    d.AttachedToDesktop.as_bool(),
+                                    (r.left, r.top, r.right - r.left, r.bottom - r.top),
+                                )
+                            })
+                            .unwrap_or((true, (0, 0, 0, 0)));
                         if attached {
-                            attached_outputs.push((adapter.clone(), output));
+                            attached_outputs.push((adapter.clone(), output, rect));
                         } else {
-                            fallback_outputs.push((adapter.clone(), output));
+                            fallback_outputs.push((adapter.clone(), output, rect));
                         }
                         oi += 1;
                     }
@@ -247,8 +286,11 @@ impl DxgiCapture {
                     fallback_outputs
                 };
                 if !outputs.is_empty() {
-                    let idx = (output_index as usize).min(outputs.len() - 1);
-                    chosen = Some(outputs.swap_remove(idx));
+                    let rects: Vec<(i32, i32, i32, i32)> =
+                        outputs.iter().map(|(_, _, r)| *r).collect();
+                    let idx = select_dxgi_output_index(&rects, display_id, display_bounds);
+                    let (adapter, output, _) = outputs.swap_remove(idx);
+                    chosen = Some((adapter, output));
                 }
             }
 
@@ -293,8 +335,9 @@ impl DxgiCapture {
                 let adapter: IDXGIAdapter = dxgi_dev
                     .GetAdapter()
                     .map_err(|e| format!("GetAdapter failed: {e}"))?;
+                let fallback_idx = u32::try_from(display_id).unwrap_or(0);
                 let output = adapter
-                    .EnumOutputs(output_index)
+                    .EnumOutputs(fallback_idx)
                     .or_else(|_| adapter.EnumOutputs(0))
                     .map_err(|e| format!("EnumOutputs failed: {e}"))?;
                 (device, context, output)
@@ -329,7 +372,7 @@ impl DxgiCapture {
                     shape: None,
                 },
                 bgra_pool: BgraPool::new(),
-                output_index,
+                capture_key: (display_id, display_bounds),
             })
         }
     }
@@ -1195,6 +1238,7 @@ pub struct WindowsBackend {
     encoder: Option<ActiveWinEncoder>,
     encoder_key: Option<(NativeCodec, usize, usize, u16)>,
     consecutive_empty_encodes: u32,
+    force_next_keyframe: bool,
     dual_buf: DualNv12Frames,
 }
 
@@ -1212,6 +1256,7 @@ impl WindowsBackend {
             encoder: None,
             encoder_key: None,
             consecutive_empty_encodes: 0,
+            force_next_keyframe: false,
             dual_buf: DualNv12Frames::default(),
         }
     }
@@ -1284,13 +1329,20 @@ impl PlatformBackend for WindowsBackend {
 
     fn capture_bgra(
         &mut self,
-        display_id: u32,
+        display_id: u64,
+        display_bounds: Option<[i32; 4]>,
         max_width: usize,
         max_height: usize,
     ) -> Result<Option<CapturedBgra>, String> {
         self.ensure_com_mf()?;
-        if self.capture.as_ref().map(|c| c.output_index) != Some(display_id) {
-            self.capture = Some(DxgiCapture::open(display_id)?);
+        let key = (display_id, display_bounds);
+        if self.capture.as_ref().map(|c| c.capture_key) != Some(key) {
+            // Release the previous IDXGIOutputDuplication BEFORE calling DuplicateOutput:
+            // Windows fails with E_INVALIDARG if the same process duplicates the same output
+            // twice (e.g. after a virtual display driver swaps outputs and changes display_id).
+            self.capture = None;
+            self.capture = Some(DxgiCapture::open(display_id, display_bounds)?);
+            self.force_next_keyframe = true;
         }
         let res = self
             .capture
@@ -1314,9 +1366,13 @@ impl PlatformBackend for WindowsBackend {
     ) -> Result<Option<(WireCodec, Vec<u8>, bool)>, String> {
         self.ensure_com_mf()?;
         self.ensure_encoder(frame.width, frame.height, cfg)?;
-        let result = self.encode_with_current_encoder(frame, force_keyframe)?;
-        if result.is_some() {
+        let need_keyframe = force_keyframe || self.force_next_keyframe;
+        let result = self.encode_with_current_encoder(frame, need_keyframe)?;
+        if let Some((_, _, is_key)) = result.as_ref() {
             self.consecutive_empty_encodes = 0;
+            if *is_key {
+                self.force_next_keyframe = false;
+            }
             return Ok(result);
         }
         self.consecutive_empty_encodes += 1;
@@ -1324,8 +1380,11 @@ impl PlatformBackend for WindowsBackend {
             self.reset_encoder();
             self.ensure_encoder(frame.width, frame.height, cfg)?;
             let recovered = self.encode_with_current_encoder(frame, true)?;
-            if recovered.is_some() {
+            if let Some((_, _, is_key)) = recovered.as_ref() {
                 self.consecutive_empty_encodes = 0;
+                if *is_key {
+                    self.force_next_keyframe = false;
+                }
             }
             return Ok(recovered);
         }
@@ -1336,6 +1395,11 @@ impl PlatformBackend for WindowsBackend {
         self.encoder = None;
         self.encoder_key = None;
         self.consecutive_empty_encodes = 0;
+    }
+
+    fn reset_capture(&mut self) {
+        self.capture = None;
+        self.force_next_keyframe = true;
     }
 }
 
@@ -1418,6 +1482,7 @@ mod tests {
         ] {
             let cfg = StreamConfig {
                 display_id: 0,
+                display_bounds: None,
                 width: 320,
                 height: 180,
                 fps: 30,
@@ -1473,6 +1538,30 @@ mod tests {
         assert!(!dxgi_has_desktop_present(0));
         assert!(dxgi_has_desktop_present(1));
         assert!(dxgi_has_desktop_present(964_586_839_325));
+    }
+
+    #[test]
+    fn select_dxgi_output_matches_bounds_or_primary_instead_of_clamping_hash_to_last() {
+        let rects = [
+            (1920, 0, 2560, 1440),
+            (0, 0, 3840, 2160),
+            (-1920, 0, 1920, 1080),
+        ];
+        // Exact bounds match selects the requested display regardless of hash display_id.
+        assert_eq!(
+            select_dxgi_output_index(&rects, 2_528_732_444, Some([-1920, 0, 1920, 1080])),
+            2
+        );
+        // Origin match tolerates resolution drift during mode switch.
+        assert_eq!(
+            select_dxgi_output_index(&rects, 2_528_732_444, Some([1920, 0, 1920, 1080])),
+            0
+        );
+        // Large Windows Electron display_id without matching bounds falls back to primary (0, 0).
+        assert_eq!(select_dxgi_output_index(&rects, 2_528_732_444, None), 1);
+        // Explicit 0-based index still works when no bounds are provided.
+        assert_eq!(select_dxgi_output_index(&rects, 0, None), 0);
+        assert_eq!(select_dxgi_output_index(&rects, 2, None), 2);
     }
 
     #[test]

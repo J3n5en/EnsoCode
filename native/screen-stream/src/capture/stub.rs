@@ -17,7 +17,8 @@ impl PlatformBackend for StubBackend {
 
     fn capture_bgra(
         &mut self,
-        _display_id: u32,
+        _display_id: u64,
+        _display_bounds: Option<[i32; 4]>,
         _max_width: usize,
         _max_height: usize,
     ) -> Result<Option<CapturedBgra>, String> {
