@@ -251,7 +251,6 @@ class MainActivity : AppCompatActivity(), WebShellHost {
         style.topColor?.let { raw ->
             parseCssColor(raw)?.let { rootContainer.setBackgroundColor(it) }
         }
-        style.immersive?.let { applyImmersiveMode(it) }
     }
 
     override fun onSetScreenOrientation(mode: String) {

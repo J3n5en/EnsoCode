@@ -24,6 +24,33 @@ class EnsoNativeBridge(
         const val JS_OBJECT_NAME = "__ensoAndroidBridge"
 
         /**
+         * Dispatches cancelable `enso:back-pressed` to top `window` first so top-level overlays
+         * (Device Drawer / Pair View) intercept before iframes; only falls back to `#frames iframe`
+         * when `!window.__deskBoot`.
+         */
+        val BACK_PRESSED_DISPATCH_JS: String = """
+(() => {
+  let prevented = false;
+  const fire = (win) => {
+    try {
+      const ev = new CustomEvent('enso:back-pressed', { cancelable: true });
+      win.dispatchEvent(ev);
+      if (ev.defaultPrevented) prevented = true;
+    } catch {}
+  };
+  fire(window);
+  if (!prevented && !window.__deskBoot) {
+    const frames = document.querySelectorAll('#frames iframe');
+    for (let i = frames.length - 1; i >= 0 && !prevented; i -= 1) {
+      const cw = frames[i] && frames[i].contentWindow;
+      if (cw) fire(cw);
+    }
+  }
+  return prevented ? 'prevented' : 'unhandled';
+})();
+        """.trimIndent()
+
+        /**
          * Injects `window.__ensoNative` and `window.__ensoNativeInternal` at document start.
          * Protocol matches `packages/phone/src/nativeBridge.ts` and `src/renderer/components/remoteScreen/screenNativeHost.ts`.
          */

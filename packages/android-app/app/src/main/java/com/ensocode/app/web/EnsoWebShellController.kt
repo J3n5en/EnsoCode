@@ -283,26 +283,7 @@ class EnsoWebShellController(
     }
 
     fun dispatchBackPressed(onResult: (handled: Boolean) -> Unit) {
-        val js = """
-            (() => {
-              let prevented = false;
-              const fire = (win) => {
-                try {
-                  const ev = new CustomEvent('enso:back-pressed', { cancelable: true });
-                  win.dispatchEvent(ev);
-                  if (ev.defaultPrevented) prevented = true;
-                } catch {}
-              };
-              const frames = document.querySelectorAll('#frames iframe');
-              for (let i = frames.length - 1; i >= 0; i -= 1) {
-                const cw = frames[i] && frames[i].contentWindow;
-                if (cw) fire(cw);
-              }
-              if (!prevented) fire(window);
-              return prevented ? 'prevented' : 'unhandled';
-            })();
-        """.trimIndent()
-        webView.evaluateJavascript(js) { raw ->
+        webView.evaluateJavascript(EnsoNativeBridge.BACK_PRESSED_DISPATCH_JS) { raw ->
             onResult(raw == "\"prevented\"")
         }
     }

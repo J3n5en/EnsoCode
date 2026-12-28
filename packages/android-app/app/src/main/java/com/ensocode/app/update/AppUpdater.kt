@@ -190,12 +190,9 @@ object AppUpdateLogic {
             if (!wantPrerelease && isPre) continue
             val assets = rel.optJSONArray("assets") ?: continue
             var apkAsset: JSONObject? = null
-            var feedAsset: JSONObject? = null
-            val feedName = if (wantPrerelease) "beta-android.json" else "latest-android.json"
             for (j in 0 until assets.length()) {
                 val asset = assets.optJSONObject(j) ?: continue
                 val name = asset.optString("name", "")
-                if (name == feedName) feedAsset = asset
                 if (name.endsWith(".apk", ignoreCase = true) && !name.contains("unsigned", ignoreCase = true)) {
                     apkAsset = asset
                 }
