@@ -14,8 +14,10 @@ import {
   buildFtsSearchTokens,
   type CachedMessageEntry,
   cleanupMissingSessionFtsFiles,
+  clearSessionFtsRevoked,
   extractContentText,
   extractEntryFromJsonlLine,
+  extractIndexedContentText,
   planSessionFtsSync,
   type SessionFtsFileRow,
   type SessionFtsSyncPlan,
@@ -1209,7 +1211,12 @@ export function enqueueSessionSearchPrewarm(opts: {
   const root = path.resolve(opts.sessionsDir);
   const targets = resolveAllowedTargets(root, opts.allowedFiles, undefined);
   if (targets.length === 0) return 0;
-  enqueueSessionSearchIndexTargets(dbPath, targets.map(targetToSessionFtsTarget));
+  const ftsTargets = targets.map(targetToSessionFtsTarget);
+  clearSessionFtsRevoked(opts.db, {
+    sessionIds: ftsTargets.map((target) => target.sessionId),
+    spaceIds: [...new Set(ftsTargets.map((target) => target.spaceId))],
+  });
+  enqueueSessionSearchIndexTargets(dbPath, ftsTargets);
   return targets.length;
 }
 
@@ -1243,6 +1250,10 @@ export function enqueueSessionSearchPrewarmFile(opts: {
     size: st.size,
     ino: st.ino,
   };
+  clearSessionFtsRevoked(opts.db, {
+    sessionIds: [target.sessionId],
+    spaceIds: [target.spaceId],
+  });
   enqueueSessionSearchIndexTargets(dbPath, [target]);
   return true;
 }
@@ -1552,6 +1563,7 @@ async function prepareSessionFtsTargets(
   targets: readonly TargetFile[],
   waitMs: number
 ): Promise<SessionFtsPreparation> {
+  const ftsTargets = targets.map(targetToSessionFtsTarget);
   const existingRows = db.prepare('SELECT * FROM session_fts_files').all() as SessionFtsFileRow[];
   const rowById = new Map(existingRows.map((r) => [r.session_id, r] as const));
   const dbPath = (db as { name?: string }).name ?? '';
@@ -1563,8 +1575,9 @@ async function prepareSessionFtsTargets(
   const pendingSource = new Map<string, TargetFile>();
   let smallDeltaBudget = SMALL_SYNC_TOTAL_BYTES;
 
-  for (const target of targets) {
-    const ftsTarget = targetToSessionFtsTarget(target);
+  for (let i = 0; i < targets.length; i++) {
+    const target = targets[i];
+    const ftsTarget = ftsTargets[i];
     const row = rowById.get(target.sessionId) ?? null;
     const plan: SessionFtsSyncPlan = planSessionFtsSync(ftsTarget, row);
     if (plan.mode === 'noop') {
@@ -1590,6 +1603,10 @@ async function prepareSessionFtsTargets(
   }
 
   if (pendingTargets.length > 0) {
+    clearSessionFtsRevoked(db, {
+      sessionIds: pendingTargets.map((target) => target.sessionId),
+      spaceIds: [...new Set(pendingTargets.map((target) => target.spaceId))],
+    });
     if (canUseWorker) {
       enqueueSessionSearchIndexTargets(dbPath, pendingTargets);
       if (waitMs > 0) await waitForSessionSearchIndexIdle(waitMs);
@@ -1597,8 +1614,11 @@ async function prepareSessionFtsTargets(
       const refreshedById = new Map(refreshed.map((r) => [r.session_id, r] as const));
       for (const [sessionId, target] of pendingSource) {
         const row = refreshedById.get(sessionId);
+        const ftsTarget = targetToSessionFtsTarget(target);
         if (
           row?.prefix_hash &&
+          row.space_id === ftsTarget.spaceId &&
+          row.file_path === target.filePath &&
           row.mtime_ms === target.mtimeMs &&
           row.size === target.size &&
           row.indexed_offset === row.indexed_size
@@ -1882,7 +1902,9 @@ function lineProducesTranscriptEntry(line: string, includeTools: boolean): boole
   const role = msg.role;
   if (role === 'toolResult') return includeTools;
   if (role !== 'user' && role !== 'assistant') return false;
-  const rawText = extractContentText(msg.content, obj.text);
+  const rawText = includeTools
+    ? extractContentText(msg.content, obj.text)
+    : extractIndexedContentText(msg.content, obj.text);
   const hasText =
     rawText.trim().length > 0 &&
     (!rawText.includes('<long_term_memory>') || sanitizeTranscriptText(rawText).length > 0);

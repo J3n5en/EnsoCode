@@ -20,7 +20,7 @@ let nextJobId = 1;
 let flushScheduled = false;
 
 function targetSignature(target: SessionFtsTarget): string {
-  return `${target.filePath}|${target.mtimeMs}|${target.size}|${target.ino ?? ''}`;
+  return `${target.filePath}|${target.spaceId}|${target.mtimeMs}|${target.size}|${target.ino ?? ''}`;
 }
 
 function isIdle(): boolean {

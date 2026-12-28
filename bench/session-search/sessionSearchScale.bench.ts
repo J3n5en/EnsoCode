@@ -615,7 +615,7 @@ describe('session search scale benchmark', () => {
 
       const zeroHit = await collectMetric(
         'zero_hit_query',
-        `zero-hit query="${ZERO_QUERY}" (FTS zero rows then bounded 8MB/250ms memory fallback)`,
+        `zero-hit query="${ZERO_QUERY}" (FTS zero rows then bounded 4MiB/120ms memory fallback)`,
         RUNS,
         async () => {
           const { hits, truncated } = await searchSessionTranscripts({

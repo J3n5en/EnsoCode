@@ -2,6 +2,8 @@ import { parentPort } from 'node:worker_threads';
 import { openMemoryV2IndexDb } from './indexDb';
 import {
   cleanupMissingSessionFtsFiles,
+  deleteSessionFtsRows,
+  isSessionFtsRevoked,
   optimizeSessionSearchFts,
   type SessionFtsTarget,
   syncSessionFtsTarget,
@@ -52,6 +54,18 @@ async function handle(req: SessionSearchIndexWorkerRequest): Promise<void> {
     let sinceCheckpoint = 0;
     for (const target of req.targets) {
       try {
+        if (isSessionFtsRevoked(db, target.sessionId, target.spaceId)) {
+          deleteSessionFtsRows(db, target.sessionId);
+          skipped += 1;
+          post({
+            id: req.id,
+            type: 'target-done',
+            sessionId: target.sessionId,
+            mode: 'noop',
+            entries: 0,
+          });
+          continue;
+        }
         const result = syncSessionFtsTarget(db, target);
         if (result.mode === 'noop') {
           skipped += 1;

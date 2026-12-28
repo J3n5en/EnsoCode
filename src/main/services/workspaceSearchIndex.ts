@@ -36,15 +36,48 @@ export interface WorkspaceSearchIndexDeps {
 
 interface CachedWorkspaceSession {
   mtimeMs: number;
+  ctimeMs: number;
   size: number;
+  ino: number;
   info: ListedSessionInfo;
   bodyField?: PreparedWorkspaceSearchField;
+  lastAccessSeq: number;
 }
 
+const CACHE_IDLE_CLEAR_MS = 5 * 60 * 1000;
+const MAX_CACHED_SESSIONS = 1024;
 const sessionCache = new Map<string, CachedWorkspaceSession>();
+let cacheAccessSeq = 0;
+let cacheIdleTimer: ReturnType<typeof setTimeout> | undefined;
+
+function touchCacheIdleTimer(): void {
+  if (cacheIdleTimer) clearTimeout(cacheIdleTimer);
+  cacheIdleTimer = setTimeout(() => {
+    cacheIdleTimer = undefined;
+    clearWorkspaceSearchCache();
+  }, CACHE_IDLE_CLEAR_MS);
+  cacheIdleTimer.unref?.();
+}
+
+function evictOldestCachedSession(): void {
+  let oldestKey: string | undefined;
+  let oldestSeq = Number.POSITIVE_INFINITY;
+  for (const [key, value] of sessionCache) {
+    if (value.lastAccessSeq < oldestSeq) {
+      oldestSeq = value.lastAccessSeq;
+      oldestKey = key;
+    }
+  }
+  if (oldestKey !== undefined) sessionCache.delete(oldestKey);
+}
 
 export function clearWorkspaceSearchCache(): void {
+  if (cacheIdleTimer) {
+    clearTimeout(cacheIdleTimer);
+    cacheIdleTimer = undefined;
+  }
   sessionCache.clear();
+  cacheAccessSeq = 0;
 }
 
 function resolveDefault(value: string): string {
@@ -203,7 +236,15 @@ async function listSessionsCached(
     }
     if (!stat.isFile()) continue;
     let cached = sessionCache.get(filePath);
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    if (
+      cached &&
+      cached.mtimeMs === stat.mtimeMs &&
+      cached.ctimeMs === stat.ctimeMs &&
+      cached.size === stat.size &&
+      cached.ino === stat.ino
+    ) {
+      cached.lastAccessSeq = ++cacheAccessSeq;
+      touchCacheIdleTimer();
       infos.push(cached.info);
       continue;
     }
@@ -215,8 +256,19 @@ async function listSessionsCached(
       continue;
     }
     if (!info) continue;
-    cached = { mtimeMs: stat.mtimeMs, size: stat.size, info };
+    cached = {
+      mtimeMs: stat.mtimeMs,
+      ctimeMs: stat.ctimeMs,
+      size: stat.size,
+      ino: stat.ino,
+      info,
+      lastAccessSeq: ++cacheAccessSeq,
+    };
+    if (!sessionCache.has(filePath) && sessionCache.size >= MAX_CACHED_SESSIONS) {
+      evictOldestCachedSession();
+    }
     sessionCache.set(filePath, cached);
+    touchCacheIdleTimer();
     infos.push(info);
   }
   infos.sort((a, b) => b.modified.getTime() - a.modified.getTime());

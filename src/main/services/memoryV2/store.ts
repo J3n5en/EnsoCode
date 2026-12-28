@@ -51,6 +51,7 @@ import {
   tokenizeToArray,
 } from './fts';
 import { openMemoryV2IndexDb } from './indexDb';
+import { markSessionFtsRevoked } from './sessionSearchIndex';
 
 export interface WriteMemoryV2Input {
   spaceId: string;
@@ -2128,8 +2129,18 @@ export class MemoryV2Store {
       ]),
     ].filter((file) => typeof file === 'string' && file.length > 0);
 
+    const removedSessionIds = (
+      this.db
+        .prepare(
+          `SELECT DISTINCT session_id FROM session_cursors WHERE space_id = ?
+           UNION SELECT DISTINCT session_id FROM session_fts_files WHERE space_id = ?
+           UNION SELECT DISTINCT session_id FROM session_turns WHERE space_id = ?`
+        )
+        .all(spaceId, spaceId, spaceId) as { session_id: string }[]
+    ).map((row) => row.session_id);
     this.db
       .transaction(() => {
+        markSessionFtsRevoked(this.db, { sessionIds: removedSessionIds, spaceIds: [spaceId] });
         this.db.prepare('DELETE FROM docs WHERE space_id = ?').run(spaceId);
         this.db.prepare('DELETE FROM tombstones WHERE space_id = ?').run(spaceId);
         this.db.prepare('DELETE FROM session_cursors WHERE space_id = ?').run(spaceId);
@@ -3799,6 +3810,14 @@ export class MemoryV2Store {
       .prepare('SELECT file_path FROM session_fts_files WHERE session_id = ?')
       .get(trimmed) as { file_path: string } | undefined;
     const tx = this.db.transaction(() => {
+      const sessionIds = new Set<string>([trimmed]);
+      for (const table of ['session_cursors', 'session_fts_files', 'session_turns']) {
+        const rows = this.db
+          .prepare(`SELECT DISTINCT session_id FROM ${table} WHERE ${scoped('session_id')}`)
+          .all(trimmed, `${ownPrefix}%`) as { session_id: string }[];
+        for (const row of rows) sessionIds.add(row.session_id);
+      }
+      markSessionFtsRevoked(this.db, { sessionIds: [...sessionIds] });
       // 子会话行不看父会话自己有没有游标行：父会话跑着就被切成隐身时，先结束的 coworker
       // 子会话已经有行，漏掉它等于这段派生正文继续被整理与检索
       this.db

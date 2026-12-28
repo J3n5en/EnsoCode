@@ -505,11 +505,7 @@ export class MemoryV2Service {
   }
 
   /** 会话结束刷新：把单个会话文件排队进后台增量索引（调用方保证非隐身） */
-  prewarmSessionSearchIndexFile(
-    sessionId: string,
-    filePath: string,
-    projectId: string | null
-  ): boolean {
+  prewarmSessionSearchIndexFile(sessionId: string, filePath: string, spaceId: string): boolean {
     const dbFile = path.join(this.v2RootDir, 'index.db');
     if (!this.store && !fs.existsSync(dbFile)) return false;
     const hidden = this.deps.memoryHiddenSessionKeys?.();
@@ -519,7 +515,7 @@ export class MemoryV2Service {
       sessionsDir: this.deps.sessionsDir(),
       sessionId,
       filePath,
-      projectId,
+      spaceId,
     });
   }
 

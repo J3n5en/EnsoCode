@@ -195,13 +195,15 @@ export function WorkspaceSearchDialog({
   }, [activeId, conversations, open, projects, scratchSessionsEnabled]);
 
   const preparedDocs = useMemo(() => docs.map(prepareWorkspaceSearchDoc), [docs]);
-  const hotConversationIds = useMemo(
+  const hotConversationIdsKey = useMemo(
     () =>
       docs
         .filter((doc) =>
           doc.fields.some((field) => field.field === 'body' && field.text.length > 0)
         )
-        .map((doc) => doc.conversationId),
+        .map((doc) => doc.conversationId)
+        .slice(0, 2000)
+        .join('\0'),
     [docs]
   );
 
@@ -290,12 +292,13 @@ export function WorkspaceSearchDialog({
     if (!open || !trimmed || !currentProjectId) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
+      const excludeConversationIds = hotConversationIdsKey ? hotConversationIdsKey.split('\0') : [];
       void window.electronAPI.workspaceSearch
         .query({
           query: trimmed,
           currentProjectId,
           scope,
-          ...(hotConversationIds.length > 0 ? { excludeConversationIds: hotConversationIds } : {}),
+          ...(excludeConversationIds.length > 0 ? { excludeConversationIds } : {}),
         })
         .then((result) => {
           if (!cancelled) setCold({ key: coldKey, hits: result.hits });
@@ -308,7 +311,7 @@ export function WorkspaceSearchDialog({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [coldKey, currentProjectId, hotConversationIds, open, scope, trimmed]);
+  }, [coldKey, currentProjectId, hotConversationIdsKey, open, scope, trimmed]);
 
   const hits = useMemo(
     () => mergeWorkspaceHits(docs, hotHits, coldHits, query, { currentProjectId, scope }),

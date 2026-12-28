@@ -91,6 +91,22 @@ export function extractContentText(content: unknown, fallbackText?: unknown): st
   return '';
 }
 
+/** 默认（不含工具）路径的正文提取：只取字符串/文本块，与 extractEntryFromJsonlLine 完全一致 */
+export function extractIndexedContentText(content: unknown, fallbackText?: unknown): string {
+  if (typeof content === 'string') return content;
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (let i = 0; i < content.length; i++) {
+      const p = content[i];
+      if (p && typeof p === 'object' && typeof (p as { text?: unknown }).text === 'string') {
+        parts.push((p as { text: string }).text);
+      }
+    }
+    return parts.join('\n');
+  }
+  return typeof fallbackText === 'string' ? fallbackText : '';
+}
+
 export function extractEntryFromJsonlLine(line: string): CachedMessageEntry | null {
   if (line.length < 10) return null;
   if (!line.includes('"user"') && !line.includes('"assistant"')) return null;
@@ -108,21 +124,7 @@ export function extractEntryFromJsonlLine(line: string): CachedMessageEntry | nu
   const role = msg.role;
   if (role !== 'user' && role !== 'assistant') return null;
 
-  let rawText = '';
-  if (typeof msg.content === 'string') {
-    rawText = msg.content;
-  } else if (Array.isArray(msg.content)) {
-    const parts: string[] = [];
-    for (let i = 0; i < msg.content.length; i++) {
-      const p = msg.content[i];
-      if (p && typeof p === 'object' && typeof (p as { text?: unknown }).text === 'string') {
-        parts.push((p as { text: string }).text);
-      }
-    }
-    rawText = parts.join('\n');
-  } else if (typeof obj.text === 'string') {
-    rawText = obj.text;
-  }
+  const rawText = extractIndexedContentText(msg.content, obj.text);
 
   // 条目文本的唯一出口：FTS 落盘、内存扫描片段与原文窗口都从这里取，统一在此脱敏
   const text = sanitizeTranscriptText(rawText);
@@ -259,6 +261,61 @@ export function getSessionFtsFileRow(
   return row ?? null;
 }
 
+const REVOKED_SESSION_KEY_PREFIX = 'session_fts_revoked:';
+const REVOKED_SPACE_KEY_PREFIX = 'session_fts_revoked_space:';
+
+function hasMetaKey(db: Database.Database, key: string): boolean {
+  return Boolean(db.prepare('SELECT 1 AS found FROM meta WHERE key = ? LIMIT 1').get(key));
+}
+
+/** 标记会话/空间已撤销：后台 worker 不得再把它们的行写回索引 */
+export function markSessionFtsRevoked(
+  db: Database.Database,
+  input: { sessionIds?: readonly string[]; spaceIds?: readonly string[] }
+): void {
+  const stmt = db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)');
+  const now = String(Date.now());
+  for (const id of input.sessionIds ?? []) {
+    if (id) stmt.run(`${REVOKED_SESSION_KEY_PREFIX}${id}`, now);
+  }
+  for (const spaceId of input.spaceIds ?? []) {
+    if (spaceId) stmt.run(`${REVOKED_SPACE_KEY_PREFIX}${spaceId}`, now);
+  }
+}
+
+/** 会话重新进入允许列表时解除撤销标记 */
+export function clearSessionFtsRevoked(
+  db: Database.Database,
+  input: { sessionIds?: readonly string[]; spaceIds?: readonly string[] }
+): void {
+  const keys = [
+    ...(input.sessionIds ?? []).filter(Boolean).map((id) => `${REVOKED_SESSION_KEY_PREFIX}${id}`),
+    ...(input.spaceIds ?? []).filter(Boolean).map((id) => `${REVOKED_SPACE_KEY_PREFIX}${id}`),
+  ];
+  if (keys.length === 0) return;
+  const existing = db
+    .prepare(`SELECT key FROM meta WHERE key IN (${keys.map(() => '?').join(',')})`)
+    .all(...keys) as { key: string }[];
+  if (existing.length === 0) return;
+  const del = db.prepare('DELETE FROM meta WHERE key = ?');
+  for (const row of existing) del.run(row.key);
+}
+
+export function isSessionFtsRevoked(
+  db: Database.Database,
+  sessionId: string,
+  spaceId?: string
+): boolean {
+  if (hasMetaKey(db, `${REVOKED_SESSION_KEY_PREFIX}${sessionId}`)) return true;
+  return Boolean(spaceId && hasMetaKey(db, `${REVOKED_SPACE_KEY_PREFIX}${spaceId}`));
+}
+
+class SessionFtsRevokedError extends Error {
+  constructor() {
+    super('session fts index target revoked');
+  }
+}
+
 export function planSessionFtsSync(
   target: SessionFtsTarget,
   row: SessionFtsFileRow | null
@@ -377,6 +434,10 @@ export function applySessionFtsAppendSync(
   target: SessionFtsTarget,
   plan: Extract<SessionFtsSyncPlan, { mode: 'append' }>
 ): SessionFtsSyncResult {
+  if (isSessionFtsRevoked(db, target.sessionId, target.spaceId)) {
+    deleteSessionFtsRows(db, target.sessionId);
+    return { mode: 'noop', entries: 0, bytes: 0, lastEntryId: null };
+  }
   const fd = fs.openSync(target.filePath, 'r');
   const entries: CachedMessageEntry[] = [];
   let completeBytes = 0;
@@ -432,6 +493,10 @@ export function applySessionFtsAppendSync(
       );
     });
     tx();
+    if (isSessionFtsRevoked(db, target.sessionId, target.spaceId)) {
+      deleteSessionFtsRows(db, target.sessionId);
+      return { mode: 'noop', entries: 0, bytes: 0, lastEntryId: null };
+    }
     return {
       mode: 'append',
       entries: entries.length,
@@ -447,6 +512,10 @@ export function applySessionFtsRebuildSync(
   db: Database.Database,
   target: SessionFtsTarget
 ): SessionFtsSyncResult {
+  if (isSessionFtsRevoked(db, target.sessionId, target.spaceId)) {
+    deleteSessionFtsRows(db, target.sessionId);
+    return { mode: 'noop', entries: 0, bytes: 0, lastEntryId: null };
+  }
   const fd = fs.openSync(target.filePath, 'r');
   const stmts = createTurnInsertStatements(db);
   const upsertDirty = db.prepare(
@@ -488,6 +557,9 @@ export function applySessionFtsRebuildSync(
   let batchChars = 0;
 
   const flushBatch = (offset: number): void => {
+    if (isSessionFtsRevoked(db, target.sessionId, target.spaceId)) {
+      throw new SessionFtsRevokedError();
+    }
     if (batch.length === 0) return;
     const tx = db.transaction(() => {
       const inserted = insertTurns(stmts, target, batch, nextSeq);
@@ -519,92 +591,103 @@ export function applySessionFtsRebuildSync(
     });
     deleteTx();
 
-    const chunkSize = 1024 * 1024;
-    const chunk = Buffer.allocUnsafe(chunkSize);
-    let carry = Buffer.alloc(0);
-    let filePos = 0;
-    let carryStart = 0;
-    while (true) {
-      const n = fs.readSync(fd, chunk, 0, chunkSize, filePos);
-      if (n <= 0) break;
-      filePos += n;
-      let data = n === chunkSize ? Buffer.from(chunk) : Buffer.from(chunk.subarray(0, n));
-      if (carry.length > 0) {
-        data = Buffer.concat([carry, data]);
-      }
-      let lineStart = 0;
+    try {
+      const chunkSize = 1024 * 1024;
+      const chunk = Buffer.allocUnsafe(chunkSize);
+      let carry = Buffer.alloc(0);
+      let filePos = 0;
+      let carryStart = 0;
       while (true) {
-        const nl = data.indexOf(0x0a, lineStart);
-        if (nl < 0) break;
-        const lineRawLen = nl - lineStart;
-        let lineBuf = data.subarray(lineStart, nl);
-        if (lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d) {
-          lineBuf = lineBuf.subarray(0, lineBuf.length - 1);
+        const n = fs.readSync(fd, chunk, 0, chunkSize, filePos);
+        if (n <= 0) break;
+        filePos += n;
+        let data = n === chunkSize ? Buffer.from(chunk) : Buffer.from(chunk.subarray(0, n));
+        if (carry.length > 0) {
+          data = Buffer.concat([carry, data]);
         }
-        const line = lineBuf.toString('utf8');
-        const entry = extractEntryFromJsonlLine(line);
-        if (entry) {
-          batch.push(entry);
-          batchChars += entry.text.length;
+        let lineStart = 0;
+        while (true) {
+          const nl = data.indexOf(0x0a, lineStart);
+          if (nl < 0) break;
+          const lineRawLen = nl - lineStart;
+          let lineBuf = data.subarray(lineStart, nl);
+          if (lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d) {
+            lineBuf = lineBuf.subarray(0, lineBuf.length - 1);
+          }
+          const line = lineBuf.toString('utf8');
+          const entry = extractEntryFromJsonlLine(line);
+          if (entry) {
+            batch.push(entry);
+            batchChars += entry.text.length;
+          }
+          carryStart += lineRawLen + 1;
+          lineStart = nl + 1;
+          completeOffset = carryStart;
+          if (
+            batch.length >= SESSION_FTS_REBUILD_BATCH_ENTRIES ||
+            batchChars >= SESSION_FTS_REBUILD_BATCH_CHARS
+          ) {
+            flushBatch(completeOffset);
+          }
         }
-        carryStart += lineRawLen + 1;
-        lineStart = nl + 1;
-        completeOffset = carryStart;
-        if (
-          batch.length >= SESSION_FTS_REBUILD_BATCH_ENTRIES ||
-          batchChars >= SESSION_FTS_REBUILD_BATCH_CHARS
-        ) {
-          flushBatch(completeOffset);
+        carry = lineStart < data.length ? Buffer.from(data.subarray(lineStart)) : Buffer.alloc(0);
+      }
+      if (carry.length > 0) {
+        const tail = carry.toString('utf8');
+        let complete = false;
+        if (tail.trim().length > 0) {
+          try {
+            JSON.parse(tail);
+            complete = true;
+          } catch {
+            complete = false;
+          }
+        }
+        if (complete) {
+          const entry = extractEntryFromJsonlLine(tail);
+          if (entry) {
+            batch.push(entry);
+            batchChars += entry.text.length;
+          }
+          carryStart += carry.length;
+          completeOffset = carryStart;
         }
       }
-      carry = lineStart < data.length ? Buffer.from(data.subarray(lineStart)) : Buffer.alloc(0);
-    }
-    if (carry.length > 0) {
-      const tail = carry.toString('utf8');
-      let complete = false;
-      if (tail.trim().length > 0) {
-        try {
-          JSON.parse(tail);
-          complete = true;
-        } catch {
-          complete = false;
-        }
+      flushBatch(completeOffset);
+      if (isSessionFtsRevoked(db, target.sessionId, target.spaceId)) {
+        throw new SessionFtsRevokedError();
       }
-      if (complete) {
-        const entry = extractEntryFromJsonlLine(tail);
-        if (entry) {
-          batch.push(entry);
-          batchChars += entry.text.length;
-        }
-        carryStart += carry.length;
-        completeOffset = carryStart;
-      }
-    }
-    flushBatch(completeOffset);
-    const hashes = computeHashesForOffset(fd, completeOffset);
-    const finalTx = db.transaction(() => {
-      updateFinal.run(
-        target.spaceId,
-        target.filePath,
-        target.mtimeMs,
-        target.size,
-        completeOffset,
-        completeOffset,
+      const hashes = computeHashesForOffset(fd, completeOffset);
+      const finalTx = db.transaction(() => {
+        updateFinal.run(
+          target.spaceId,
+          target.filePath,
+          target.mtimeMs,
+          target.size,
+          completeOffset,
+          completeOffset,
+          lastEntryId,
+          nextSeq,
+          target.ino !== undefined ? String(target.ino) : null,
+          hashes.prefixHash,
+          hashes.tailHash,
+          target.sessionId
+        );
+      });
+      finalTx();
+      return {
+        mode: 'rebuild',
+        entries: totalEntries,
+        bytes: completeOffset,
         lastEntryId,
-        nextSeq,
-        target.ino !== undefined ? String(target.ino) : null,
-        hashes.prefixHash,
-        hashes.tailHash,
-        target.sessionId
-      );
-    });
-    finalTx();
-    return {
-      mode: 'rebuild',
-      entries: totalEntries,
-      bytes: completeOffset,
-      lastEntryId,
-    };
+      };
+    } catch (error) {
+      if (error instanceof SessionFtsRevokedError) {
+        db.transaction(() => deleteSessionFtsRows(db, target.sessionId))();
+        return { mode: 'noop', entries: totalEntries, bytes: completeOffset, lastEntryId: null };
+      }
+      throw error;
+    }
   } finally {
     fs.closeSync(fd);
   }
@@ -626,15 +709,26 @@ export function syncSessionFtsTarget(
   rawTarget: SessionFtsTarget
 ): SessionFtsSyncResult {
   const target = refreshTargetStat(rawTarget);
+  if (isSessionFtsRevoked(db, target.sessionId, target.spaceId)) {
+    deleteSessionFtsRows(db, target.sessionId);
+    return { mode: 'noop', entries: 0, bytes: 0, lastEntryId: null };
+  }
   const row = getSessionFtsFileRow(db, target.sessionId);
   const plan = planSessionFtsSync(target, row);
   if (plan.mode === 'noop') {
     return { mode: 'noop', entries: 0, bytes: 0, lastEntryId: null };
   }
+  let result: SessionFtsSyncResult;
   if (plan.mode === 'append') {
-    return applySessionFtsAppendSync(db, target, plan);
+    result = applySessionFtsAppendSync(db, target, plan);
+  } else {
+    result = applySessionFtsRebuildSync(db, target);
   }
-  return applySessionFtsRebuildSync(db, target);
+  if (isSessionFtsRevoked(db, target.sessionId, target.spaceId)) {
+    deleteSessionFtsRows(db, target.sessionId);
+    return { mode: 'noop', entries: 0, bytes: 0, lastEntryId: null };
+  }
+  return result;
 }
 
 export function cleanupMissingSessionFtsFiles(db: Database.Database): number {
