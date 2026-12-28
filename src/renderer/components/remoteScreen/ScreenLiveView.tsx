@@ -2369,7 +2369,9 @@ export function ScreenLiveView({
         if (refitTarget && res.sourceId === refitTarget) {
           if (!locked && typeof api.fitWindow === 'function') {
             const stageEl = stageRef.current;
-            const full = toolbarsCollapsedRef.current ? fullScreenSizeRef.current : null;
+            const full = toolbarsCollapsedRef.current
+              ? (edgeToEdgeSizeRef.current ?? fullScreenSizeRef.current)
+              : null;
             const aspectWidth = full?.width || stageEl?.clientWidth || window.innerWidth || 390;
             const aspectHeight = full?.height || stageEl?.clientHeight || window.innerHeight || 844;
             windowFitBusyRef.current = true;
@@ -3134,7 +3136,9 @@ export function ScreenLiveView({
       return;
     }
     const existingBase = keyboardShiftBaseRef.current;
-    const fallbackStage = fullScreenSizeRef.current;
+    const fallbackStage = toolbarsCollapsedRef.current
+      ? (edgeToEdgeSizeRef.current ?? fullScreenSizeRef.current)
+      : fullScreenSizeRef.current;
     const base =
       existingBase ??
       preKeyboardStateRef.current ??
@@ -3494,12 +3498,12 @@ export function ScreenLiveView({
   const fitWindowToRef = useRef(fitWindowTo);
   fitWindowToRef.current = fitWindowTo;
 
-  // 只在收起时按整屏重新适配（收起后转屏也算）：展开时窗口等比缩小即可，来回收放不会反复改它的大小
+  // 只在收起时按沉浸整屏重新适配（收起后转屏也算）：展开时窗口等比缩小即可，来回收放不会反复改它的大小
   useEffect(() => {
     if (!toolbarsCollapsed || minimized || !fittedWindowId || !fullScreenShape) return;
     const timer = setTimeout(() => {
       const sid = sessionIdRef.current;
-      const size = fullScreenSizeRef.current;
+      const size = edgeToEdgeSizeRef.current ?? fullScreenSizeRef.current;
       if (!sid || !size || size.width <= 0 || size.height <= 0) return;
       const { width, height } = size;
       const change = fittedAspectRef.current / (width / height) - 1;
