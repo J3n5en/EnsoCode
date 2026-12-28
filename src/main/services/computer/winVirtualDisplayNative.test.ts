@@ -3,9 +3,70 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   createWinVirtualDisplayNative,
   encodeAddVirtualDisplayParams,
+  isSudoVdaDriverInstalled,
   isSudoVdaProtocolCompatible,
+  SUDOVDA_IOCTL_GET_PROTOCOL_VERSION,
   type WinVirtualDisplayBindings,
 } from './winVirtualDisplayNative';
+
+function createFakeKoffi(options: { ready?: boolean } = {}): typeof import('koffi') {
+  const ready = options.ready ?? true;
+  const funcName = (signature: string) => signature.match(/__stdcall\s+(\w+)\(/)?.[1] ?? '';
+  const setupapi = {
+    func(signature: string) {
+      const name = funcName(signature);
+      if (name === 'SetupDiGetClassDevsW') return () => 7n;
+      if (name === 'SetupDiEnumDeviceInterfaces') {
+        return (_devInfo: unknown, _iface: unknown, _guid: unknown, index: number) => index === 0;
+      }
+      if (name === 'SetupDiGetDeviceInterfaceDetailW') {
+        return (
+          _devInfo: unknown,
+          _iface: unknown,
+          detail: Buffer | null,
+          _size: number,
+          reqSize: number[]
+        ) => {
+          if (detail === null) {
+            reqSize[0] = 64;
+            return true;
+          }
+          detail.writeUInt32LE(8, 0);
+          detail.write('\\\\?\\hid#sudovda', 4, 'utf16le');
+          return true;
+        };
+      }
+      if (name === 'SetupDiDestroyDeviceInfoList') return () => true;
+      return () => false;
+    },
+  };
+  const kernel32 = {
+    func(signature: string) {
+      const name = funcName(signature);
+      if (name === 'CreateFileW') return () => (ready ? 42n : -1n);
+      if (name === 'DeviceIoControl') {
+        return (
+          _handle: bigint,
+          ioctl: number,
+          _inBuf: unknown,
+          _inSize: number,
+          outBuf: Buffer | null
+        ) => {
+          if (ioctl === SUDOVDA_IOCTL_GET_PROTOCOL_VERSION && outBuf) {
+            outBuf[0] = 0;
+            outBuf[1] = 2;
+          }
+          return true;
+        };
+      }
+      if (name === 'CloseHandle') return () => true;
+      return () => false;
+    },
+  };
+  return {
+    load: (path: string) => (path === 'setupapi.dll' ? setupapi : kernel32),
+  } as unknown as typeof import('koffi');
+}
 
 describe('winVirtualDisplayNative (SudoVDA)', () => {
   it('encodes VIRTUAL_DISPLAY_ADD_PARAMS into exact 56-byte struct layout', () => {
@@ -35,6 +96,48 @@ describe('winVirtualDisplayNative (SudoVDA)', () => {
     expect(isSudoVdaProtocolCompatible(0, 3)).toBe(true);
     expect(isSudoVdaProtocolCompatible(0, 1)).toBe(false);
     expect(isSudoVdaProtocolCompatible(1, 0)).toBe(false);
+  });
+
+  it('reports isDriverReady through the SudoVDA device probe', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(
+        isSudoVdaDriverInstalled({
+          platform: 'win32',
+          loadKoffi: () => createFakeKoffi({ ready: true }),
+        })
+      ).toBe(true);
+      expect(
+        isSudoVdaDriverInstalled({
+          platform: 'win32',
+          loadKoffi: () => createFakeKoffi({ ready: false }),
+        })
+      ).toBe(false);
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('degrades with a clear warning when koffi fails to load', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const error = new Error('koffi unavailable');
+    try {
+      expect(
+        isSudoVdaDriverInstalled({
+          platform: 'win32',
+          loadKoffi: () => {
+            throw error;
+          },
+        })
+      ).toBe(false);
+      expect(warn).toHaveBeenCalledWith(
+        '[remote-screen] failed to initialize SudoVDA native bindings',
+        error
+      );
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('creates, updates, pings watchdog, and tears down a Windows virtual display cleanly', async () => {
