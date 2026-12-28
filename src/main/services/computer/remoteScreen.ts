@@ -24,10 +24,10 @@ import {
 } from './virtualDisplayEvacuation';
 import { createVirtualDisplayManager, type VirtualDisplayManager } from './virtualDisplayManager';
 import { loadMacosVirtualDisplayNative } from './virtualDisplayNative';
-import { isWinSecureDesktopActive } from './win32Native';
 import { placeWindow } from './windowMover';
 import { findCapturerWindowSource } from './windowSource';
 import { hasLockService, lockServiceClient } from './winLock';
+import { isWinSecureDesktopActive } from './winSecureDesktop';
 import { isSudoVdaDriverInstalled, loadWinVirtualDisplayNative } from './winVirtualDisplayNative';
 import {
   createWinVirtualDisplaySetup,

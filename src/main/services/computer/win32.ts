@@ -27,11 +27,12 @@ import type {
   PointerOptions,
 } from './backend';
 import { type TypingProbeSnapshot, verifyTypingSettled } from './typingVerification';
-import { isWinSecureDesktopActive, loadWin32Native, type Win32Native } from './win32Native';
+import { loadWin32Native, type Win32Native } from './win32Native';
 import type { WindowPlacementOptions } from './windowPlacement';
 import { findCapturerWindowSource, thumbnailCropForWindow } from './windowSource';
 import { resolveWinLaunch, resolveWinSettingsPane } from './winLaunch';
 import { lockServiceClient } from './winLock';
+import { isWinSecureDesktopActive } from './winSecureDesktop';
 
 const execFileAsync = promisify(execFile);
 
