@@ -5546,31 +5546,39 @@ export const zhTranslations: Record<string, string> = {
   'Off by default. Lets paired devices view this desktop live and send pointer and keyboard input. A banner stays visible on screen with one-click Disconnect while active.':
     '默认关闭。开启后，已配对设备可实时查看此桌面并发送鼠标与键盘操作；活跃期间屏幕顶部会持续显示状态横幅，支持一键断开。',
   'Show the lock screen on paired devices': '锁屏时查看画面',
+  'Windows system helper service': 'Windows 系统增强服务',
   'Off by default. On Mac, while this computer is locked, paired devices can see a low-frame-rate picture of the lock screen. Notifications and the user name on the lock screen are visible on those devices.':
     '默认关闭，仅 Mac。开启后，电脑锁屏时已配对设备能看到低帧率的锁屏画面；锁屏上的通知和用户名会显示在这些设备上。',
-  'Off by default. Turning this on installs a small Windows service, and turning it off removes it; Windows asks for administrator permission each time. While this computer is locked, paired devices can see a low-frame-rate picture of the lock screen, including notifications and the user name.':
-    '默认关闭。打开时会安装一个小的 Windows 服务，关闭时把它卸载，两次都要在 Windows 弹窗里授权。开启后，电脑锁屏时已配对设备能看到低帧率的锁屏画面，包括通知和用户名。',
-  'The lock screen component is not running': '锁屏组件没有在运行',
-  'This version of EnsoCode needs an updated lock screen component':
-    '这个版本的 EnsoCode 需要更新锁屏组件',
-  'The lock screen component was set up for another Windows user or another copy of EnsoCode':
-    '锁屏组件是给另一个 Windows 用户或另一份 EnsoCode 装的',
-  'The program answering is not the installed lock screen component, so no keys were sent to it':
-    '对面应答的不是已安装的锁屏组件，没有发送任何按键',
-  'Another program is connected to the lock screen component': '另一个程序正连着锁屏组件',
-  'Until this is fixed, paired devices show only a notice while this computer is locked.':
-    '修好之前，电脑锁屏时已配对设备上只有锁屏提示。',
+  'Off by default. Turning this on installs a small Windows system service (requires administrator permission) for viewing/unlocking the lock screen, controlling administrator windows, and interacting with UAC prompts.':
+    '默认关闭。开启后会安装一个轻量的 Windows 系统服务（装卸均需管理员授权），支持远程查看/解锁锁屏、控制管理员权限窗口，以及查看与操作 UAC 提示。',
+  'Windows system helper service is not running': 'Windows 系统增强服务没有在运行',
+  'This version of EnsoCode needs an updated Windows system helper service':
+    '这个版本的 EnsoCode 需要更新 Windows 系统增强服务',
+  'The Windows system helper service was set up for another Windows user or another copy of EnsoCode':
+    'Windows 系统增强服务是给另一个 Windows 用户或另一份 EnsoCode 装的',
+  'The program answering is not the installed Windows system helper service, so no keys were sent to it':
+    '对面应答的不是已安装的 Windows 系统增强服务，没有发送任何按键',
+  'Another program is connected to the Windows system helper service':
+    '另一个程序正连着 Windows 系统增强服务',
+  'Update the Windows system helper service to enable lock screen viewing, administrator window control, and UAC prompts.':
+    '更新 Windows 系统增强服务后即可正常使用锁屏查看、管理员窗口控制与 UAC 操作。',
+  'Until this is fixed, remote lock screen viewing, administrator window control, and UAC prompts will be unavailable.':
+    '修好之前，远程锁屏查看、管理员窗口控制与 UAC 操作暂不可用。',
+  'Windows system helper service has an update available for lock screen, administrator windows, and UAC support.':
+    'Windows 系统增强服务有新版本，更新后可支持锁屏、管理员窗口与 UAC 操作。',
+  'Windows system helper service updated': 'Windows 系统增强服务已更新',
+  'Update now': '立即更新',
   'Install again': '重新安装',
   'Nothing changed, because administrator permission was not given':
     '没有得到管理员授权，设置没有变',
-  'Windows blocked the lock screen component': 'Windows 拦下了锁屏组件',
+  'Windows blocked the system helper service': 'Windows 拦下了系统增强服务',
   'Smart App Control, security software or a company policy may not allow it.':
     '可能是智能应用控制、安全软件或公司策略不允许它运行。',
-  'The lock screen component does not match this version of EnsoCode':
-    '锁屏组件和这个版本的 EnsoCode 对不上',
+  'The Windows system helper service does not match this version of EnsoCode':
+    'Windows 系统增强服务和这个版本的 EnsoCode 对不上',
   'Its file may have been changed. Reinstall EnsoCode and try again.':
     '它的文件可能被改过。请重装 EnsoCode 后再试。',
-  'Could not change the lock screen component': '锁屏组件没有装卸成功',
+  'Could not change the Windows system helper service': 'Windows 系统增强服务没有装卸成功',
   'Allow typing the lock screen password on paired devices': '锁屏时输入密码',
   'Off by default and requires the lock screen picture switch. When on, anyone with a paired device that is unlocked can see the lock screen and try to guess the password. Keys are sent one by one and the password is never saved or logged.':
     '默认关闭，需先打开「锁屏时查看画面」。开启后，拿到已配对且未锁屏设备的人可以看到锁屏并尝试输入密码。密码只逐键发送，不保存、不进日志。',
@@ -5584,8 +5592,8 @@ export const zhTranslations: Record<string, string> = {
     '想在本地看锁屏、输密码解锁？先解锁远程电脑，再到远程电脑的 EnsoCode「{{place}}」打开「{{view}}」和「{{input}}」。',
   'To see the lock screen and unlock from the local device next time, unlock the remote computer, then turn on “{{view}}” and “{{input}}” under {{place}} in EnsoCode there. Windows asks for permission on the remote computer the first time.':
     '想在本地看锁屏、输密码解锁？先解锁远程电脑，再到远程电脑的 EnsoCode「{{place}}」打开「{{view}}」和「{{input}}」。首次打开需要在远程电脑上授权。',
-  'The lock screen component on the remote computer is not working. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.':
-    '远程电脑上的锁屏组件不能用了。解锁后到远程电脑的 EnsoCode「{{place}}」点「{{button}}」。',
+  'The Windows system helper service on the remote computer needs attention. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.':
+    '远程电脑上的 Windows 系统增强服务需要更新或修复。解锁后到远程电脑的 EnsoCode「{{place}}」点「{{button}}」。',
   'To type the password here, turn on “{{input}}” under {{place}} on the remote computer':
     '想在这里输密码，请到远程电脑的「{{place}}」打开「{{input}}」',
   'Lock screen password goes straight to the computer': '锁屏密码只逐键发送到电脑，不显示也不保存',

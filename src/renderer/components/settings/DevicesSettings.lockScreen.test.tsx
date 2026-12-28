@@ -163,8 +163,9 @@ describe('设置 → 设备：锁屏画面与锁屏输入开关', () => {
           })
       );
       const view = await windows('missing');
+      expect(row('phone.remote-screen-lock-view')?.textContent).toContain('Windows 系统增强服务');
       expect(row('phone.remote-screen-lock-view')?.textContent).toContain(
-        '安装一个小的 Windows 服务'
+        '轻量的 Windows 系统服务'
       );
       expect(button('重新安装')).toBeUndefined();
       await act(async () => view?.click());
@@ -178,7 +179,7 @@ describe('设置 → 设备：锁屏画面与锁屏输入开关', () => {
 
     it.each([
       ['cancelled', '没有得到管理员授权'],
-      ['blocked', 'Windows 拦下了锁屏组件'],
+      ['blocked', 'Windows 拦下了系统增强服务'],
       ['tampered', '对不上'],
       ['failed', '没有装卸成功'],
     ] as const)('keeps the switch where it was when the change is %s', async (reason, text) => {
@@ -192,19 +193,22 @@ describe('设置 → 设备：锁屏画面与锁屏输入开关', () => {
     });
 
     it.each([
-      ['missing', '没有在运行'],
-      ['outdated', '需要更新锁屏组件'],
-      ['refused', '另一个 Windows 用户'],
-      ['busy', '另一个程序'],
-      ['untrusted', '没有发送任何按键'],
-    ] as const)('explains a %s service and offers to install it again', async (status, text) => {
-      store.state.remoteScreenLockView = true;
-      lockService.changeLockService.mockResolvedValue({ ok: true });
-      await windows(status);
-      expect(document.body.textContent).toContain(text);
-      await act(async () => button('重新安装')?.click());
-      expect(lockService.changeLockService).toHaveBeenLastCalledWith(true);
-    });
+      ['missing', '没有在运行', '重新安装'],
+      ['outdated', '需要更新 Windows 系统增强服务', '立即更新'],
+      ['refused', '另一个 Windows 用户', '重新安装'],
+      ['busy', '另一个程序', '重新安装'],
+      ['untrusted', '没有发送任何按键', '重新安装'],
+    ] as const)(
+      'explains a %s service and offers to install or update it',
+      async (status, text, label) => {
+        store.state.remoteScreenLockView = true;
+        lockService.changeLockService.mockResolvedValue({ ok: true });
+        await windows(status);
+        expect(document.body.textContent).toContain(text);
+        await act(async () => button(label)?.click());
+        expect(lockService.changeLockService).toHaveBeenLastCalledWith(true);
+      }
+    );
 
     it('can still be removed after remote screen control was turned off', async () => {
       store.state.remoteScreenEnabled = false;

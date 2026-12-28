@@ -43,6 +43,7 @@ import {
   ShellChromeContext,
   useWindowChromeKind,
 } from '@/components/app/WindowChrome';
+import { WinHelperUpgradeBanner } from '@/components/app/WinHelperUpgradeBanner';
 import { ZoomBanner } from '@/components/app/ZoomBanner';
 import { ModeSwitch } from '@/components/bots/ModeSwitch';
 import { requestOpenChatFind } from '@/components/chat/ChatFindBar';
@@ -951,6 +952,7 @@ export default function App() {
       )}
       {!desktopShell && <RestartWaitStrip />}
       {!desktopShell && <UpdateBanner />}
+      {!desktopShell && <WinHelperUpgradeBanner />}
       {!desktopShell && <MemoryMigrationBanner />}
       {!desktopShell && <ZoomBanner />}
       <div className="relative flex min-h-0 flex-1">
@@ -1070,6 +1072,7 @@ export default function App() {
                   </ChatAreaFrame>
                   {desktopShell && <RestartWaitStrip />}
                   {desktopShell && <UpdateBanner />}
+                  {desktopShell && <WinHelperUpgradeBanner />}
                   {desktopShell && <MemoryMigrationBanner />}
                   {desktopShell && <ZoomBanner />}
                   {/* 初次设置只盖聊天区；远端浏览器（PWA 完整模式）同样走这条路径 */}
