@@ -362,10 +362,9 @@ describe('Git 版本管理', () => {
     const commits = result.ok ? result.commits : [];
     expect(commits.map((entry) => entry.subject)).toEqual(['tip', 'base']);
     expect(commits[0].refs).toEqual([
-      { kind: 'head', name: 'HEAD' },
-      { kind: 'local', name: 'main' },
-      { kind: 'tag', name: 'v1.0.0' },
+      { kind: 'head', name: 'main' },
       { kind: 'remote', name: 'origin/main' },
+      { kind: 'tag', name: 'v1.0.0' },
     ]);
     // annotated tag 由 git log peel 到它指向的提交上
     expect(commits[1].refs).toEqual([{ kind: 'tag', name: 'v2.0.0' }]);
@@ -385,11 +384,26 @@ describe('Git 版本管理', () => {
     expect(result.ok).toBe(true);
     const commits = result.ok ? result.commits : [];
     expect(commits[0].refs).toEqual([
-      { kind: 'head', name: 'HEAD' },
-      { kind: 'local', name: 'main' },
-      { kind: 'tag', name: 'v1.0.0' },
+      { kind: 'head', name: 'main' },
       { kind: 'remote', name: 'origin/main' },
+      { kind: 'tag', name: 'v1.0.0' },
     ]);
+  });
+
+  it('历史返回完整提交正文和作者邮箱', async () => {
+    writeFileSync(join(repo, 'a.txt'), 'first\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-m', 'subject', '-m', 'body line 1\nbody line 2');
+    const repository = await GitRepository.open(repo);
+    const result = await repository.history();
+    expect(result.ok).toBe(true);
+    const commits = result.ok ? result.commits : [];
+    expect(commits[0]).toMatchObject({
+      subject: 'subject',
+      fullMessage: 'subject\n\nbody line 1\nbody line 2',
+      author: 'test',
+      author_email: 'test@example.com',
+    });
   });
 
   it('图表历史空仓库返回空结果和空引用', async () => {
@@ -445,8 +459,9 @@ describe('Git 版本管理', () => {
     expect(result.hasMore).toBe(false);
 
     const localEntry = result.entries.find((entry) => entry.hash === local);
-    expect(localEntry?.refs).toContainEqual({ kind: 'head', name: 'HEAD' });
-    expect(localEntry?.refs).toContainEqual({ kind: 'local', name: 'feature' });
+    expect(localEntry?.refs).toEqual([{ kind: 'head', name: 'feature' }]);
+    expect(localEntry?.fullMessage).toBe('local');
+    expect(localEntry?.author_email).toBe('test@example.com');
     expect(localEntry?.references).toContainEqual({
       id: 'refs/heads/feature',
       name: 'feature',

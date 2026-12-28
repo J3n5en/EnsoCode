@@ -14,16 +14,17 @@ import { GitHistoryTooltipContent, GitHistoryView } from './GitHistoryView';
 const harness = vi.hoisted(() => ({
   git: { history: vi.fn(), graphHistory: vi.fn(), commitFiles: vi.fn(), commitDiff: vi.fn() },
 }));
-vi.mock('@/i18n', () => ({
-  useI18n: () => ({
-    t: (key: string, params?: Record<string, string | number>) =>
-      params
-        ? key.replace(/\{\{(\w+)\}\}/g, (match, token: string) =>
-            token in params ? String(params[token]) : match
-          )
-        : key,
-  }),
-}));
+const i18nMock = vi.hoisted(() => ({ locale: 'en' as 'en' | 'zh' }));
+vi.mock('@/i18n', async () => {
+  const { translate } = await import('@shared/i18n');
+  return {
+    useI18n: () => ({
+      t: (key: string, params?: Record<string, string | number>) =>
+        translate(i18nMock.locale, key, params),
+      locale: i18nMock.locale,
+    }),
+  };
+});
 vi.mock('@/components/ui/button', () => ({
   Button: ({
     variant: _variant,
@@ -78,7 +79,9 @@ const commit = (
   hash,
   parents,
   subject: `subject ${hash}`,
+  fullMessage: `subject ${hash}`,
   author: 'someone',
+  author_email: 'someone@example.com',
   date: '2024-03-01T00:00:00.000Z',
   refs,
 });
@@ -254,6 +257,7 @@ beforeEach(() => {
   openCommitDiff = vi.fn<(commit: GitHistoryEntry) => void>();
   initialSelection = null;
   initialPath = null;
+  i18nMock.locale = 'en';
   container = dom.document.getElementById('root') as unknown as HTMLElement;
   root = createRoot(container);
 });
@@ -511,8 +515,13 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     const badgeNames = (button: Element) =>
       [...button.querySelectorAll('[data-git-ref]')].map((element) => element.textContent);
     const listButton = qa('button[aria-expanded]')[0] as HTMLElement;
-    // 最多显示 3 个，第 4 个折叠成 +1
-    expect(badgeNames(listButton)).toEqual(['HEAD', 'main', 'v1.2.3']);
+    // 按角色顺序排列，最多显示 3 个，第 4 个折叠成 +1
+    expect(
+      [...listButton.querySelectorAll('[data-git-ref]')].map((element) =>
+        element.getAttribute('data-git-ref')
+      )
+    ).toEqual(['head', 'remote', 'local']);
+    expect(badgeNames(listButton)).toEqual(['HEAD', '', '']);
     expect(listButton.querySelector('[data-git-refs-more]')?.textContent).toBe('+1');
     // 徽标在 subject 文字之前、按钮内部
     const text = listButton.textContent ?? '';
@@ -524,7 +533,7 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     const listStyles = qa('button[aria-expanded]').map((button) => button.getAttribute('style'));
     await click(tab('History graph'));
     const graphButton = qa('button[aria-expanded]')[0] as HTMLElement;
-    expect(badgeNames(graphButton)).toEqual(['HEAD', 'main', 'v1.2.3']);
+    expect(badgeNames(graphButton)).toEqual(['HEAD', '', '']);
     expect(graphButton.querySelector('[data-git-refs]')).not.toBeNull();
     // 按钮自身没有 padding-left / inline 样式，泳道列在按钮内部、徽标和标题之前
     expect(qa('button[aria-expanded]').map((button) => button.getAttribute('style'))).toEqual(
@@ -535,7 +544,7 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     expect(strip?.nextElementSibling?.textContent).toContain('subject c2');
   });
 
-  it('窄列表里多个 ref 只留一个徽标，其余收进 +N，提交标题保持可见', async () => {
+  it('窄列表里多个 ref 只留一个徽标，tag 名字仍显示，其余收进 +N', async () => {
     servePages([
       [
         commit(
@@ -561,7 +570,7 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     const badges = [...button.querySelectorAll('[data-git-ref]')].map(
       (element) => element.textContent
     );
-    expect(badges).toEqual(['HEAD']);
+    expect(badges).toEqual(['v1.2.3']);
     expect(button.querySelector('[data-git-refs-more]')?.textContent).toBe('+3');
     expect(button.querySelector('[data-git-refs-more]')?.getAttribute('aria-label')).toContain(
       'origin/main'
@@ -571,7 +580,7 @@ describe('GitHistoryView 列表 / 图表标签', () => {
 });
 
 describe('GitHistoryView 图表行样式与提示', () => {
-  it('图表行是单行 h-7、无 chevron、无原生 title；列表仍保持原样', async () => {
+  it('图表行是单行 h-7、无 chevron、无原生 title；列表行同样使用富 Tooltip', async () => {
     servePages([[commit('c2', ['c1'], [{ kind: 'head', name: 'HEAD' }]), commit('c1')]]);
     await render();
     const listButton = qa('button[aria-expanded]')[0] as HTMLElement;
@@ -580,7 +589,8 @@ describe('GitHistoryView 图表行样式与提示', () => {
     expect(listClass).toContain('py-1.5');
     expect(listClass).toContain('hover:bg-muted/50');
     expect(listClass).not.toContain('h-7');
-    expect(listButton.getAttribute('title')).toBeTruthy();
+    expect(listButton.getAttribute('title')).toBeNull();
+    expect(listButton.getAttribute('data-slot')).toBe('tooltip-trigger');
     expect(listButton.querySelector('svg.lucide')).not.toBeNull();
     // 列表行仍是两行：摘要 + hash / author / date
     expect(listButton.querySelector('time')).not.toBeNull();
@@ -600,8 +610,9 @@ describe('GitHistoryView 图表行样式与提示', () => {
     expect(graphRowClass).toContain('pb-0.5');
     expect(graphRowClass).not.toContain('group');
     expect(graphButton.getAttribute('title')).toBeNull();
-    // 图表行没有展开 chevron，也没有第二行 time
-    expect(graphButton.querySelector('svg.lucide')).toBeNull();
+    expect(graphButton.getAttribute('data-slot')).toBe('tooltip-trigger');
+    // 图表行没有展开 chevron，也没有第二行 time（徽标里的角色图标不算）
+    expect(graphButton.querySelector('svg.lucide-chevron-down')).toBeNull();
     expect(graphButton.querySelector('time')).toBeNull();
     // 仍保留 aria-expanded 和点击展开
     expect(graphButton.getAttribute('aria-expanded')).toBe('false');
@@ -650,22 +661,34 @@ describe('GitHistoryView 图表行样式与提示', () => {
     expect(dotCircle(0)?.getAttribute('class') ?? '').toContain('fill-accent');
   });
 
-  it('悬停 tooltip 内容包含 hash 前 8 位、作者、日期、消息和 ref 名称', async () => {
+  it('悬停 tooltip 内容包含 hash 前 8 位、作者、按 locale 的日期、完整正文和带图标的 ref', async () => {
     const entry = commit(
       '0123456789abcdef',
       ['c1'],
       [
-        { kind: 'local', name: 'main' },
+        { kind: 'head', name: 'main' },
         { kind: 'tag', name: 'v1.0.0' },
       ]
     );
     entry.author = 'alice';
     entry.subject = 'feat: graph';
+    entry.fullMessage = 'feat: graph\n\nbody line';
     entry.date = '2024-03-01T00:00:00.000Z';
     const host = document.createElement('div');
     container.appendChild(host);
     const tooltipRoot = createRoot(host as unknown as HTMLElement);
-    await act(async () => tooltipRoot.render(<GitHistoryTooltipContent commit={entry} />));
+    await act(async () =>
+      tooltipRoot.render(
+        <GitHistoryTooltipContent
+          commit={entry}
+          graphRefs={{
+            current: { id: 'refs/heads/main', name: 'main', revision: entry.hash },
+            remote: null,
+            base: null,
+          }}
+        />
+      )
+    );
     const text = host.textContent ?? '';
     expect(text).toContain('Hash:');
     expect(text).toContain('01234567');
@@ -673,12 +696,103 @@ describe('GitHistoryView 图表行样式与提示', () => {
     expect(text).toContain('Author:');
     expect(text).toContain('alice');
     expect(text).toContain('Date:');
-    expect(text).toContain(new Date(entry.date).toLocaleString());
+    expect(text).toContain(new Date(entry.date).toLocaleString('en-US'));
     expect(text).toContain('Message:');
     expect(text).toContain('feat: graph');
+    expect(text).toContain('body line');
     expect(text).toContain('References:');
     expect(text).toContain('main');
     expect(text).toContain('v1.0.0');
+    expect(host.querySelector('.lucide-target')).not.toBeNull();
+    expect(host.querySelector('.lucide-tag')).not.toBeNull();
+    await act(async () => tooltipRoot.unmount());
+  });
+
+  it('超长多行完整正文限高滚动，保留完整内容和换行', async () => {
+    const entry = commit('0123456789abcdef', ['c1'], []);
+    const longBody = Array.from(
+      { length: 80 },
+      (_, index) => `line ${index} ${'x'.repeat(120)}`
+    ).join('\n');
+    entry.fullMessage = longBody;
+    const host = document.createElement('div');
+    container.appendChild(host);
+    const tooltipRoot = createRoot(host as unknown as HTMLElement);
+    await act(async () => tooltipRoot.render(<GitHistoryTooltipContent commit={entry} />));
+    const message = host.querySelector('[data-git-commit-message]') as HTMLElement | null;
+    expect(message?.textContent).toBe(longBody);
+    expect(message?.className).toContain('max-h-');
+    expect(message?.className).toContain('overflow-y-auto');
+    expect(message?.className).toContain('break-words');
+    expect(message?.className).toContain('whitespace-pre-wrap');
+    await act(async () => tooltipRoot.unmount());
+  });
+
+  it('tooltip 按中文 locale 显示日期与中文字段名，并按角色色排序 ref', async () => {
+    i18nMock.locale = 'zh';
+    const entry = commit(
+      '0123456789abcdef',
+      [],
+      [
+        { kind: 'tag', name: 'v1.0.0' },
+        { kind: 'local', name: 'base' },
+      ]
+    );
+    entry.author = 'alice';
+    entry.subject = 'short';
+    entry.fullMessage = 'short\n\n完整正文';
+    entry.date = '2024-03-01T00:00:00.000Z';
+    const host = document.createElement('div');
+    container.appendChild(host);
+    const tooltipRoot = createRoot(host as unknown as HTMLElement);
+    await act(async () =>
+      tooltipRoot.render(
+        <GitHistoryTooltipContent
+          commit={entry}
+          references={[
+            { id: 'refs/tags/v1.0.0', name: 'v1.0.0', revision: entry.hash, kind: 'tag' },
+            { id: 'refs/heads/base', name: 'base', revision: entry.hash, kind: 'local' },
+            {
+              id: 'refs/remotes/origin/main',
+              name: 'origin/main',
+              revision: entry.hash,
+              kind: 'remote',
+            },
+            { id: 'refs/heads/main', name: 'main', revision: entry.hash, kind: 'head' },
+          ]}
+          graphRefs={{
+            current: { id: 'refs/heads/main', name: 'main', revision: entry.hash },
+            remote: { id: 'refs/remotes/origin/main', name: 'origin/main', revision: entry.hash },
+            base: { id: 'refs/heads/base', name: 'base', revision: entry.hash },
+          }}
+        />
+      )
+    );
+    const text = host.textContent ?? '';
+    expect(text).toContain('哈希：');
+    expect(text).toContain('作者：');
+    expect(text).toContain('日期：');
+    expect(text).toContain(new Date(entry.date).toLocaleString('zh-CN'));
+    expect(text).toContain('消息：');
+    expect(text).toContain('完整正文');
+    expect(text).toContain('引用：');
+    const refs = [...host.querySelectorAll('.bg-muted\\/60')] as HTMLElement[];
+    expect(refs.map((element) => element.textContent)).toEqual([
+      'main',
+      'origin/main',
+      'base',
+      'v1.0.0',
+    ]);
+    expect(refs.map((element) => element.className)).toEqual([
+      expect.stringContaining('text-blue-500'),
+      expect.stringContaining('text-violet-700'),
+      expect.stringContaining('text-orange-600'),
+      expect.stringContaining('text-muted-foreground'),
+    ]);
+    expect(host.querySelector('.lucide-target')).not.toBeNull();
+    expect(host.querySelector('.lucide-cloud')).not.toBeNull();
+    expect(host.querySelector('.lucide-git-branch')).not.toBeNull();
+    expect(host.querySelector('.lucide-tag')).not.toBeNull();
     await act(async () => tooltipRoot.unmount());
   });
 
@@ -1113,7 +1227,12 @@ describe('GitHistoryView 虚拟滚动', () => {
           ?.querySelectorAll('[data-git-ref]') ?? []),
       ].map((element) => element.textContent);
     expect(renderedHashes()).toContain('a0');
-    expect(refNames('a0')).toEqual(['HEAD', 'main']);
+    expect(refNames('a0')).toEqual(['HEAD', '']);
+    expect(
+      container
+        .querySelector('[data-commit-hash="a0"] [data-git-ref="local"]')
+        ?.getAttribute('aria-label')
+    ).toBe('main');
     expect(container.querySelector('[data-commit-hash="a12"]')).toBeNull();
     // 20 行里渲染 11 行，其余占位仍按估算的 43 撑高：徽标没有把收起行撑高
     expect(spacers().bottom).toBe(`${9 * 43}px`);

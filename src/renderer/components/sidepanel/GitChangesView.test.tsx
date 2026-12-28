@@ -861,7 +861,9 @@ describe('GitChangesView 查看提交 diff', () => {
     hash,
     parents: [],
     subject,
+    fullMessage: subject,
     author: 'someone',
+    author_email: 'someone@example.com',
     date: '2024-03-01T00:00:00.000Z',
     refs: [],
   });

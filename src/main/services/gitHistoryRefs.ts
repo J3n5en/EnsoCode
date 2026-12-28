@@ -10,9 +10,9 @@ const SYMBOLIC_REMOTE_HEAD = /^refs\/remotes\/[^/]+\/HEAD$/;
 
 const KIND_ORDER: Record<GitHistoryRefKind, number> = {
   head: 0,
-  local: 1,
-  tag: 2,
-  remote: 3,
+  remote: 1,
+  local: 2,
+  tag: 3,
 };
 
 /**
@@ -25,6 +25,7 @@ const KIND_ORDER: Record<GitHistoryRefKind, number> = {
 export function parseGitHistoryRefs(decorations: string): GitHistoryRef[] {
   const refs: GitHistoryRef[] = [];
   const seen = new Set<string>();
+  let headBranch: string | null = null;
   const push = (kind: GitHistoryRefKind, name: string) => {
     if (!name) return;
     const key = `${kind}:${name}`;
@@ -38,8 +39,10 @@ export function parseGitHistoryRefs(decorations: string): GitHistoryRef[] {
     if (!entry) continue;
     let ref = entry;
     if (entry.startsWith('HEAD -> ')) {
-      push('head', 'HEAD');
       ref = entry.slice('HEAD -> '.length);
+      headBranch = getGitGraphRefName(ref);
+      push('head', headBranch);
+      continue;
     } else if (entry === 'HEAD') {
       // detached HEAD
       push('head', 'HEAD');
@@ -50,7 +53,9 @@ export function parseGitHistoryRefs(decorations: string): GitHistoryRef[] {
       continue;
     }
     if (ref.startsWith('refs/heads/')) {
-      push('local', ref.slice('refs/heads/'.length));
+      const name = ref.slice('refs/heads/'.length);
+      // HEAD 已经以单个 head 分支名展示同一分支时不再重复成 local
+      if (name !== headBranch) push('local', name);
     } else if (ref.startsWith('refs/remotes/')) {
       const name = ref.slice('refs/remotes/'.length);
       // 符号远端 HEAD（origin/HEAD）会和它指向的分支重复，跳过

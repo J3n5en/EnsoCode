@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync } from 'node:fs';
 import path from 'node:path';
 import { TextDecoder } from 'node:util';
+import { sortGitGraphReferences } from '@shared/gitRefs';
 import type {
   GitCommitFilesResult,
   GitErrorCode,
@@ -24,6 +25,7 @@ import {
 
 const MAX_TEXT_BYTES = 2_000_000;
 const MAX_OUTPUT_BYTES = 8_000_000;
+const HISTORY_FORMAT = '--format=%H%x00%P%x00%s%x00%an%x00%ae%x00%aI%x00%B%x00%D';
 
 export class GitOperationError extends Error {
   constructor(
@@ -224,7 +226,9 @@ interface ParsedHistoryRecord {
   hash: string;
   parents: string[];
   subject: string;
+  fullMessage: string;
   author: string;
+  author_email: string;
   date: string;
   decoration: string;
 }
@@ -233,16 +237,19 @@ function parseHistoryOutput(output: string): ParsedHistoryRecord[] {
   const fields = output.split('\0');
   if (fields.at(-1) === '') fields.pop();
   const records: ParsedHistoryRecord[] = [];
-  for (let i = 0; i < fields.length; i += 6) {
-    if (fields[i + 5] === undefined) throw new Error('Git 返回了无效的提交历史。');
+  for (let i = 0; i < fields.length; i += 8) {
+    if (fields[i + 7] === undefined) throw new Error('Git 返回了无效的提交历史。');
+    const subject = fields[i + 2];
     records.push({
       hash: fields[i],
       // %P 用空格分隔父提交，根提交为空串
       parents: fields[i + 1].split(' ').filter(Boolean),
-      subject: fields[i + 2],
+      subject,
+      fullMessage: fields[i + 6].trim() || subject,
       author: fields[i + 3],
-      date: fields[i + 4],
-      decoration: fields[i + 5],
+      author_email: fields[i + 4],
+      date: fields[i + 5],
+      decoration: fields[i + 7],
     });
   }
   return records;
@@ -539,7 +546,7 @@ export class GitRepository {
       '--decorate=full',
       `--skip=${skip}`,
       `--max-count=${limit + 1}`,
-      '--format=%H%x00%P%x00%s%x00%an%x00%aI%x00%D',
+      HISTORY_FORMAT,
       '-z',
       revision,
       '--',
@@ -548,7 +555,9 @@ export class GitRepository {
       hash: record.hash,
       parents: record.parents,
       subject: record.subject,
+      fullMessage: record.fullMessage,
       author: record.author,
+      author_email: record.author_email,
       date: record.date,
       refs: parseGitHistoryRefs(record.decoration),
     }));
@@ -628,7 +637,7 @@ export class GitRepository {
       '--decorate=full',
       `--skip=${skip}`,
       `--max-count=${limit + 1}`,
-      '--format=%H%x00%P%x00%s%x00%an%x00%aI%x00%D',
+      HISTORY_FORMAT,
       '-z',
       ...refNames,
       '--',
@@ -638,10 +647,15 @@ export class GitRepository {
       hash: record.hash,
       parents: record.parents,
       subject: record.subject,
+      fullMessage: record.fullMessage,
       author: record.author,
+      author_email: record.author_email,
       date: record.date,
       refs: parseGitHistoryRefs(record.decoration),
-      references: parseGitGraphReferences(record.decoration, record.hash),
+      references: sortGitGraphReferences(
+        parseGitGraphReferences(record.decoration, record.hash),
+        refs
+      ),
     }));
     return { ok: true, entries, refs, mergeBase, hasMore: records.length > limit };
   }
