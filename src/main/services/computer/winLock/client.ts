@@ -7,6 +7,7 @@ import type {
   LockPreviewSource,
   LockPreviewStartOptions,
 } from '../remoteScreenLockPreview';
+import { isWinSecureDesktopActive } from '../winSecureDesktop';
 import { openLockServicePipe, type PipeErrorCode, startInstalledService } from './pipe';
 import {
   encodeDesktopKey,
@@ -41,6 +42,8 @@ const CONNECT_MS = 10_000;
 const BUSY_MS = 3_000;
 const POLL_MS = 200;
 const START_AGAIN_MS = 2_000;
+/** Computer-Use 在安全桌面下抓帧与输入共用同一档位，避免输入先建一个过小的会话 */
+const COMPUTER_SECURE_DESKTOP_OPTIONS = { maxWidth: 1280, maxHeight: 896, quality: 85 };
 
 export interface LockKeyResult {
   sent: boolean;
@@ -97,6 +100,8 @@ interface SecureDesktopPreview {
   handlers: SecureDesktopHandlers;
   options: { maxWidth: number; maxHeight: number; quality: number };
   seq: number;
+  /** 只有远控预览需要逐帧回调；Computer-Use 只取下一次抓帧 */
+  forwardFrames: boolean;
 }
 
 /** 到锁屏服务的唯一一条连接。服务靠它知道 EnsoCode 还在，所以开关打开期间一直连着 */
@@ -109,6 +114,7 @@ export class LockServiceClient {
   private retry: ReturnType<typeof setTimeout> | undefined;
   private preview: Preview | null = null;
   private secureDesktop: SecureDesktopPreview | null = null;
+  private readonly secureDesktopFrameWaiters = new Set<(jpeg: Buffer | null) => void>();
   private watchdog: ReturnType<typeof setTimeout> | undefined;
   private nextKeyId = 1;
   private readonly keys = new Map<number, (result: LockKeyResult) => void>();
@@ -254,13 +260,16 @@ export class LockServiceClient {
       case 'frame': {
         if (this.secureDesktop) {
           this.secureDesktop.seq += 1;
-          this.secureDesktop.handlers.onFrame({
-            seq: this.secureDesktop.seq,
-            data: event.jpeg.toString('base64'),
-            width: event.width,
-            height: event.height,
-            ts: Date.now(),
-          });
+          this.settleSecureDesktopWaiters(Buffer.from(event.jpeg));
+          if (this.secureDesktop.forwardFrames) {
+            this.secureDesktop.handlers.onFrame({
+              seq: this.secureDesktop.seq,
+              data: event.jpeg.toString('base64'),
+              width: event.width,
+              height: event.height,
+              ts: Date.now(),
+            });
+          }
           return;
         }
         const { preview } = this;
@@ -316,7 +325,14 @@ export class LockServiceClient {
   private secureDesktopLost(): void {
     const { secureDesktop } = this;
     this.secureDesktop = null;
+    this.settleSecureDesktopWaiters(null);
     secureDesktop?.handlers.onInactive();
+  }
+
+  private settleSecureDesktopWaiters(jpeg: Buffer | null): void {
+    const waiters = [...this.secureDesktopFrameWaiters];
+    this.secureDesktopFrameWaiters.clear();
+    for (const resolve of waiters) resolve(jpeg);
   }
 
   private async beginPreview(preview: Preview): Promise<void> {
@@ -376,6 +392,18 @@ export class LockServiceClient {
   private sendDesktopPayload(build: (id: number) => Buffer): Promise<boolean> {
     const { socket } = this;
     if (!socket || socket.destroyed) return Promise.resolve(false);
+    // 安全桌面下电脑上的 Elevated 输入与 Computer-Use 共用服务会话：先起会话再发命令，
+    // 否则服务会把 DesktopMouse/DesktopKey 送进 Default 桌面 worker 并被拒绝
+    if (!this.preview && !this.secureDesktop && isWinSecureDesktopActive()) {
+      this.openSecureDesktop(
+        COMPUTER_SECURE_DESKTOP_OPTIONS,
+        {
+          onFrame: () => {},
+          onInactive: () => {},
+        },
+        false
+      );
+    }
     const id = this.nextKeyId;
     this.nextKeyId = (id % 0xffff_ffff) + 1;
     const message = build(id);
@@ -404,32 +432,42 @@ export class LockServiceClient {
     let mine: SecureDesktopPreview | null = null;
     return {
       start: (options, handlers) => {
-        mine = { handlers, options, seq: 0 };
-        this.secureDesktop = mine;
-        const clamped = {
-          maxWidth: Math.min(3840, Math.max(320, Math.round(options.maxWidth))),
-          maxHeight: Math.min(3840, Math.max(240, Math.round(options.maxHeight))),
-          quality: Math.min(95, Math.max(20, Math.round(options.quality))),
-        };
-        if (this.socket && !this.socket.destroyed) {
-          this.socket.write(encodeStartSecureDesktop(clamped));
-          return;
-        }
-        void this.state().then((status) => {
-          if (this.secureDesktop !== mine) return;
-          if (status !== 'ready' || !this.socket || this.socket.destroyed) {
-            this.secureDesktopLost();
-            return;
-          }
-          this.socket.write(encodeStartSecureDesktop(clamped));
-        });
+        mine = this.openSecureDesktop(options, handlers, true);
       },
       stop: () => {
         if (!mine || this.secureDesktop !== mine) return;
         this.secureDesktop = null;
+        this.settleSecureDesktopWaiters(null);
         this.socket?.write(encodeStopSecureDesktop());
       },
     };
+  }
+
+  private openSecureDesktop(
+    options: { maxWidth: number; maxHeight: number; quality: number },
+    handlers: SecureDesktopHandlers,
+    forwardFrames: boolean
+  ): SecureDesktopPreview {
+    const mine: SecureDesktopPreview = { handlers, options, seq: 0, forwardFrames };
+    this.secureDesktop = mine;
+    const clamped = {
+      maxWidth: Math.min(3840, Math.max(320, Math.round(options.maxWidth))),
+      maxHeight: Math.min(3840, Math.max(240, Math.round(options.maxHeight))),
+      quality: Math.min(95, Math.max(20, Math.round(options.quality))),
+    };
+    if (this.socket && !this.socket.destroyed) {
+      this.socket.write(encodeStartSecureDesktop(clamped));
+    } else {
+      void this.state().then((status) => {
+        if (this.secureDesktop !== mine) return;
+        if (status !== 'ready' || !this.socket || this.socket.destroyed) {
+          this.secureDesktopLost();
+          return;
+        }
+        this.socket.write(encodeStartSecureDesktop(clamped));
+      });
+    }
+    return mine;
   }
 
   /** AI 操控电脑在 UAC 安全桌面下抓取单帧 JPEG（无正在进行的远控预览时） */
@@ -437,23 +475,35 @@ export class LockServiceClient {
     options: { maxWidth: number; maxHeight: number; quality: number },
     timeoutMs = 2_500
   ): Promise<Buffer | null> {
-    if (!this.ready || this.preview || this.secureDesktop) return Promise.resolve(null);
+    if (!this.ready || this.preview) return Promise.resolve(null);
+    // 保留会话给随后的 Computer-Use 输入复用；UAC 关闭时服务会发 secure-desktop-inactive 清掉它
+    if (!this.secureDesktop) {
+      this.openSecureDesktop(
+        options,
+        {
+          onFrame: () => {},
+          onInactive: () => {},
+        },
+        false
+      );
+    }
+    return this.waitForSecureDesktopFrame(timeoutMs);
+  }
+
+  private waitForSecureDesktopFrame(timeoutMs: number): Promise<Buffer | null> {
+    if (!this.secureDesktop) return Promise.resolve(null);
     return new Promise((resolve) => {
-      const source = this.createSecureDesktopPreview();
       let settled = false;
       const finish = (jpeg: Buffer | null) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
-        source.stop();
+        this.secureDesktopFrameWaiters.delete(finish);
         resolve(jpeg);
       };
       const timer = setTimeout(() => finish(null), timeoutMs);
       timer.unref?.();
-      source.start(options, {
-        onFrame: (frame) => finish(Buffer.from(frame.data, 'base64')),
-        onInactive: () => finish(null),
-      });
+      this.secureDesktopFrameWaiters.add(finish);
     });
   }
 }
