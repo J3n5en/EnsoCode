@@ -726,6 +726,41 @@ describe('typed Agent child projection', () => {
       expect(notStarted).toBe('conversation not started');
       expect(hireCoworker).not.toHaveBeenCalled();
     });
+
+    it('名称为空时兜底生成并避开已有同事名；用户输入保留', async () => {
+      hireCoworker.mockClear();
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, started: true, title: 'Parent' },
+          existing: {
+            ...state.conversations.parent,
+            id: 'existing',
+            parentId: 'parent',
+            coworkerName: 'parent-a1b2c3d4',
+            title: 'parent-a1b2c3d4',
+          },
+        },
+      }));
+      const blank = await sessionsModule.useSessionsStore
+        .getState()
+        .hireCoworker('parent', '   ', 'Scout');
+      expect(blank).toBeNull();
+      expect(hireCoworker).toHaveBeenLastCalledWith('parent', 'parent-2', 'Scout');
+    });
+
+    it('任务标题为空时用项目名兜底生成', async () => {
+      hireCoworker.mockClear();
+      sessionsModule.useSessionsStore.setState((state) => ({
+        conversations: {
+          ...state.conversations,
+          parent: { ...state.conversations.parent, started: true, title: '' },
+        },
+      }));
+      const ok = await sessionsModule.useSessionsStore.getState().hireCoworker('parent', '');
+      expect(ok).toBeNull();
+      expect(hireCoworker).toHaveBeenLastCalledWith('parent', 'project', undefined);
+    });
   });
 
   describe('手机新建会话的 Source Authority', () => {
