@@ -95,6 +95,45 @@ describe('锁屏组件安装', () => {
     expect(create()).toBeNull();
   });
 
+  it('reports installed service as outdated only when installed semver is older than bundled version', async () => {
+    writeFileSync(
+      path.join(root, 'out/main/lock-service.json'),
+      JSON.stringify({ sha256: HASH, version: '1.2.0' })
+    );
+    const installed = path.join(root, 'installed/enso-lock-screen.exe');
+    mkdirSync(path.dirname(installed), { recursive: true });
+    writeFileSync(installed, 'v1.1.0-bytes');
+    const readVersion = vi.fn(async () => '1.1.0');
+    const setup = createLockServiceSetup({
+      resourcesPath: root,
+      appPath: root,
+      client: CLIENT,
+      hold,
+      resolveInstalledExe: async () => installed,
+      readInstalledVersion: readVersion,
+    });
+
+    // 已安装 1.1.0 < 安装包 1.2.0 -> outdated，且同文件多次检查命中缓存
+    expect(await setup?.isInstalledOutdated()).toBe(true);
+    expect(await setup?.isInstalledOutdated()).toBe(true);
+    expect(readVersion).toHaveBeenCalledTimes(1);
+
+    // 升级覆盖后文件 size 变化 -> 缓存失效，重读为 1.2.0 -> 不再 outdated
+    writeFileSync(installed, 'v1.2.0-updated-binary');
+    readVersion.mockResolvedValueOnce('1.2.0');
+    expect(await setup?.isInstalledOutdated()).toBe(false);
+    expect(readVersion).toHaveBeenCalledTimes(2);
+
+    // 已安装版本更新（1.3.0 > 1.2.0）不误报降级
+    writeFileSync(installed, 'v1.3.0-newer');
+    readVersion.mockResolvedValueOnce('1.3.0');
+    expect(await setup?.isInstalledOutdated()).toBe(false);
+
+    // 文件不存在或无版本号时不误报 outdated
+    rmSync(installed);
+    expect(await setup?.isInstalledOutdated()).toBe(false);
+  });
+
   it.skipIf(process.platform === 'win32')(
     'reports a program the system will not start',
     async () => {

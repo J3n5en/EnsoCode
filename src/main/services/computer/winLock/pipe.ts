@@ -278,6 +278,10 @@ async function loadNative() {
     },
     open,
     close: (handle: number) => void closeHandle(handle),
+    programFiles(): string {
+      // 不读 %ProgramFiles%：环境变量谁都能改
+      return takeText((out) => Number(knownFolder(PROGRAM_FILES, 0, null, out)) === 0, freeTask);
+    },
     facts(handle: number): PipeServerFacts {
       const pid = Buffer.alloc(4);
       check(serverPid(handle, pid));
@@ -307,6 +311,19 @@ async function loadNative() {
       if (!ok || count.readUInt32LE(0) !== data.length) throw pipeError('EIO');
     },
   };
+}
+
+/** 返回已安装的系统增强服务可执行文件路径；不信任 %ProgramFiles% 环境变量 */
+export async function getInstalledServiceExePath(): Promise<string | null> {
+  if (process.platform !== 'win32') return null;
+  try {
+    native ??= loadNative();
+    const programFiles = (await native).programFiles();
+    if (!/^[a-z]:\\/i.test(programFiles)) return null;
+    return `${programFiles}\\EnsoCode Lock Screen\\enso-lock-screen.exe`;
+  } catch {
+    return null;
+  }
 }
 
 /** 启动已安装的服务。安装时给了这个用户启动它的权限，所以不弹 UAC */
