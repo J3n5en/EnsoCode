@@ -420,7 +420,8 @@ function createWinKoffiBindings(
       },
       closeDevice,
     };
-  } catch {
+  } catch (error) {
+    console.warn('[remote-screen] failed to initialize SudoVDA native bindings', error);
     return null;
   }
 }
@@ -444,7 +445,8 @@ export function isSudoVdaDriverInstalled(): boolean {
   if (!bindings) return false;
   try {
     return bindings.isDriverReady();
-  } catch {
+  } catch (error) {
+    console.warn('[remote-screen] SudoVDA driver installation check failed', error);
     return false;
   } finally {
     bindings.closeDevice?.();

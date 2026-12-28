@@ -365,4 +365,32 @@ describe('winVirtualDisplaySetup', () => {
     expect(await setup.change(false)).toEqual({ ok: false, reason: 'failed' });
     expect(sleep).toHaveBeenCalledTimes(30);
   });
+
+  it('reports reboot-required when helper exits 0 with reboot notice in vdisplay.log and state never settles', async () => {
+    const cacheDir = makeDir();
+    const fakeZip = Buffer.from('fake-vdisplay-zip-content');
+    const fakeHash = createHash('sha256').update(fakeZip).digest('hex');
+    const setup = createWinVirtualDisplaySetup({
+      platform: 'win32',
+      arch: 'x64',
+      cacheDir,
+      expectedSha256: fakeHash,
+      isDriverReady: () => false,
+      downloadZip: async () => fakeZip,
+      extractZip: async (_zipPath, destDir) => {
+        writeFileSync(join(destDir, 'vdisplay.exe'), 'stub-exe');
+        return true;
+      },
+      runExe: async () => {
+        writeFileSync(
+          join(cacheDir, 'vdisplay.log'),
+          '[2026-12-28 12:00:00.000] [100] SudoVDA driver installed (reboot required)\n'
+        );
+        return { code: 0, stdout: '', stderr: '' };
+      },
+      sleep: async () => {},
+    });
+
+    expect(await setup.change(true)).toEqual({ ok: false, reason: 'reboot-required' });
+  });
 });

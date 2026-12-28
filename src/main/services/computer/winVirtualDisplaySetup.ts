@@ -249,12 +249,15 @@ export function createWinVirtualDisplaySetup(
             await sleep(STATUS_SETTLE_INTERVAL_MS);
           }
           if (probeDriverReady() === on) return { ok: true };
-          if (logAppended) {
+          const output = [result.stdout, result.stderr, logAppended].filter(Boolean).join('\n');
+          const reason =
+            classifyFailure(output) === 'reboot-required' ? 'reboot-required' : 'failed';
+          if (output) {
             console.warn(
-              `[remote-screen] SudoVDA driver ${on ? 'install' : 'uninstall'} settled but state did not change: ${logAppended.trim()}`
+              `[remote-screen] SudoVDA driver ${on ? 'install' : 'uninstall'} settled (${reason}) but state did not change: ${output.trim()}`
             );
           }
-          return { ok: false, reason: 'failed' };
+          return { ok: false, reason };
         } catch (error) {
           console.warn('[remote-screen] SudoVDA driver change failed', error);
           return { ok: false, reason: 'failed' };
