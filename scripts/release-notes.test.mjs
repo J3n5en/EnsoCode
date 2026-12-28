@@ -123,7 +123,10 @@ test('PR 标题优先于 subject，去掉前缀，同一个号只查一次', () 
   assert.deepEqual(seen, [7]);
   assert.equal(body.includes('旧主题'), false);
   assert.equal(body.includes('同一个号'), false);
-  assert.match(body, /## 新功能 \(2\)\n\n- 保持：后文（#7）\n- 保持：后文（#7）/);
+  assert.match(
+    body,
+    /## 新功能 \(2\)\n\n- 保持：后文（\[#7\]\(https:\/\/github\.com\/J3n5en\/EnsoCode\/pull\/7 "其他"\)）\n- 保持：后文（\[#7\]\(https:\/\/github\.com\/J3n5en\/EnsoCode\/pull\/7 "其他"\)）/
+  );
   assert.match(body, /## 维护 \(1\)\n\n- 无编号的说明/);
   assert.equal(body.includes('## 修复'), false);
 });
@@ -391,8 +394,14 @@ test('方案 C：模型改写成功，输出改写后的分组、补 （#N），
   const key = 'sk-test-secret-abc123';
   const content = JSON.stringify({
     groups: [
-      { title: '修复', items: [{ pr: 2, text: '设置：修复部分场景下的选项保存失败' }] },
-      { title: '新功能', items: [{ pr: 1, text: '远程画面：支持按链路自动选择画质' }] },
+      {
+        title: '修复',
+        items: [{ pr: 2, text: '设置：修复部分场景下的选项保存失败', domain: '设置' }],
+      },
+      {
+        title: '新功能',
+        items: [{ pr: 1, text: '远程画面：支持按链路自动选择画质', domain: '远程画面' }],
+      },
     ],
   });
   const server = await startFakeServer(chatResponse(content));
@@ -407,7 +416,7 @@ test('方案 C：模型改写成功，输出改写后的分组、补 （#N），
     assert.equal(res.stderr.includes('rewrite fallback'), false);
     assert.equal(
       res.stdout,
-      `${INTRO_NEW}\n\n## 新功能 (1)\n\n- 远程画面：支持按链路自动选择画质（#1）\n\n## 修复 (1)\n\n- 设置：修复部分场景下的选项保存失败（#2）\n\n${IOS}\n`
+      `${INTRO_NEW}\n\n## 新功能 (1)\n\n- 远程画面：支持按链路自动选择画质（[#1](https://github.com/J3n5en/EnsoCode/pull/1 "远程画面")）\n\n## 修复 (1)\n\n- 设置：修复部分场景下的选项保存失败（[#2](https://github.com/J3n5en/EnsoCode/pull/2 "设置")）\n\n${IOS}\n`
     );
     assert.equal(server.requests.length, 1);
     const request = server.requests[0];
@@ -445,12 +454,12 @@ test('方案 C：模型可按语义重新归组，无前缀 PR 不再锁死在�
   // A 阶段：1→修复，2→其他，3→新功能；模型把无前缀的 2 归到修复，并把 3 改归到维护
   const content = JSON.stringify({
     groups: [
-      { title: '维护', items: [{ pr: 3, text: '对话：新增某功能的文案改写' }] },
+      { title: '维护', items: [{ pr: 3, text: '对话：新增某功能的文案改写', domain: '会话' }] },
       {
         title: '修复',
         items: [
-          { pr: 1, text: '远程画面：修复 A' },
-          { pr: 2, text: '远程画面：修复远端声音无声' },
+          { pr: 1, text: '远程画面：修复 A', domain: '远程画面' },
+          { pr: 2, text: '远程画面：修复远端声音无声', domain: '远程画面' },
         ],
       },
     ],
@@ -475,7 +484,7 @@ test('方案 C：模型可按语义重新归组，无前缀 PR 不再锁死在�
     );
     assert.equal(
       res.stdout,
-      `${INTRO_NEW}\n\n## 修复 (2)\n\n- 远程画面：修复 A（#1）\n- 远程画面：修复远端声音无声（#2）\n\n## 维护 (1)\n\n- 对话：新增某功能的文案改写（#3）\n\n${IOS}\n`
+      `${INTRO_NEW}\n\n## 修复 (2)\n\n- 远程画面：修复 A（[#1](https://github.com/J3n5en/EnsoCode/pull/1 "远程画面")）\n- 远程画面：修复远端声音无声（[#2](https://github.com/J3n5en/EnsoCode/pull/2 "远程画面")）\n\n## 维护 (1)\n\n- 对话：新增某功能的文案改写（[#3](https://github.com/J3n5en/EnsoCode/pull/3 "会话")）\n\n${IOS}\n`
     );
     assert.equal(res.stdout.includes('## 其他'), false);
     assert.equal(res.stdout.includes('## 新功能'), false);
@@ -491,7 +500,7 @@ test('方案 C：RELEASE_NOTES_LLM_BASE_URL / MODEL 可覆盖，默认路径带 
   const fake = makeFakeCli({ commits, titles });
   const key = 'sk-test-secret-override';
   const content = JSON.stringify({
-    groups: [{ title: '修复', items: [{ pr: 1, text: '设置：修复标题' }] }],
+    groups: [{ title: '修复', items: [{ pr: 1, text: '设置：修复标题', domain: '设置' }] }],
   });
   const server = await startFakeServer(chatResponse(content));
   try {
@@ -587,7 +596,7 @@ test('方案 C：PR 号集合与输入不一致整篇回退 A（漏号 / 多号 
   const key = 'sk-test-secret-prs';
   const variants = [
     {
-      groups: [{ title: '修复', items: [{ pr: 1, text: '设置：只写了一个' }] }],
+      groups: [{ title: '修复', items: [{ pr: 1, text: '设置：只写了一个', domain: '设置' }] }],
       reason: /missing PR #2/,
     },
     {
@@ -595,9 +604,9 @@ test('方案 C：PR 号集合与输入不一致整篇回退 A（漏号 / 多号 
         {
           title: '修复',
           items: [
-            { pr: 1, text: '设置：一' },
-            { pr: 2, text: '设置：二' },
-            { pr: 3, text: '设置：多出来的' },
+            { pr: 1, text: '设置：一', domain: '设置' },
+            { pr: 2, text: '设置：二', domain: '设置' },
+            { pr: 3, text: '设置：多出来的', domain: '设置' },
           ],
         },
       ],
@@ -608,9 +617,9 @@ test('方案 C：PR 号集合与输入不一致整篇回退 A（漏号 / 多号 
         {
           title: '修复',
           items: [
-            { pr: 1, text: '设置：一' },
-            { pr: 1, text: '设置：重复' },
-            { pr: 2, text: '设置：二' },
+            { pr: 1, text: '设置：一', domain: '设置' },
+            { pr: 1, text: '设置：重复', domain: '设置' },
+            { pr: 2, text: '设置：二', domain: '设置' },
           ],
         },
       ],
@@ -650,7 +659,7 @@ test('方案 C：文案约束不满足整篇回退 A（组名 / 空文本 / 超�
   ];
   for (const variant of variants) {
     const content = JSON.stringify({
-      groups: [{ title: variant.title, items: [{ pr: 1, text: variant.text }] }],
+      groups: [{ title: variant.title, items: [{ pr: 1, text: variant.text, domain: '设置' }] }],
     });
     const server = await startFakeServer(chatResponse(content));
     try {
@@ -711,6 +720,64 @@ test('方案 C：A 已回退旧格式时不请求模型；有 commit 缺 PR 号�
     await server2.close();
     fakeNoPr.cleanup();
   }
+});
+
+test('A 路径按 PR 标题前缀与关键词兜底 domain，并写进链接 title 而不是正文', () => {
+  const commits = [
+    'feat: Git 历史：滚动加载更多提交 (#1)',
+    'fix: 修复部分场景下的选项保存失败 (#2)',
+    'chore: 调整没有领域关键词的说明 (#3)',
+  ];
+  const titles = {
+    1: 'Git 历史：滚动加载更多提交',
+    2: '设置：修复部分场景下的选项保存失败',
+    3: '调整没有领域关键词的说明',
+  };
+  const { body, items } = run(commits, { fetchTitle: (n) => titles[n] });
+  assert.deepEqual(
+    items.map((item) => [item.pr, item.domain]),
+    [
+      [1, 'Git'],
+      [2, '设置'],
+      [3, '其他'],
+    ]
+  );
+  assert.match(
+    body,
+    /- Git 历史：滚动加载更多提交（\[#1\]\(https:\/\/github\.com\/J3n5en\/EnsoCode\/pull\/1 "Git"\)）/
+  );
+  assert.match(
+    body,
+    /- 设置：修复部分场景下的选项保存失败（\[#2\]\(https:\/\/github\.com\/J3n5en\/EnsoCode\/pull\/2 "设置"\)）/
+  );
+  assert.match(body, /- 调整没有领域关键词的说明（\[#3\]\(.* "其他"\)）/);
+});
+
+test('方案 C：模型输出缺失或非法 domain 整篇回退 A', async () => {
+  const commits = ['fix: 旧修复 (#1)'];
+  const titles = { 1: 'fix: 修复标题' };
+  const fake = makeFakeCli({ commits, titles });
+  const key = 'sk-test-secret-domain';
+  for (const item of [
+    { pr: 1, text: '设置：修复标题' },
+    { pr: 1, text: '设置：修复标题', domain: '不存在的领域' },
+  ]) {
+    const server = await startFakeServer(
+      chatResponse(JSON.stringify({ groups: [{ title: '修复', items: [item] }] }))
+    );
+    try {
+      const res = await runCli(
+        CLI_ARGS,
+        fake.env({ RELEASE_NOTES_LLM_API_KEY: key, RELEASE_NOTES_LLM_BASE_URL: server.url })
+      );
+      assert.equal(res.status, 0);
+      assert.equal(res.stdout, expectedA(commits, titles));
+      assert.match(res.stderr, /rewrite fallback: LLM output has an invalid domain for PR #1/);
+    } finally {
+      await server.close();
+    }
+  }
+  fake.cleanup();
 });
 
 test('方案 C：输入总长超上限时只保留 PR 标题，正文截到 400 字符', () => {
