@@ -125,6 +125,19 @@ describe('分层与运行时依赖边界', () => {
     expect(offenders).toEqual([]);
   });
 
+  it('ESM 源码（main / agent / server）调用 require() 必须声明 createRequire', () => {
+    const offenders: string[] = [];
+    for (const subdir of ['main', 'agent', 'server']) {
+      for (const file of sourceFiles(path.join(SRC, subdir))) {
+        const source = readFileSync(file, 'utf8');
+        if (/(?<![.\w$])require\s*\(/.test(source) && !/\bcreateRequire\b/.test(source)) {
+          offenders.push(path.relative(SRC, file).replaceAll('\\', '/'));
+        }
+      }
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it('pi SDK 版本与私有 API / 形式化模型复检基线一致', () => {
     expect(pkg.dependencies['@earendil-works/pi-coding-agent']).toBe(VERIFIED_PI_SDK_VERSION);
     expect(pkg.dependencies['@earendil-works/pi-agent-core']).toBe(VERIFIED_PI_SDK_VERSION);

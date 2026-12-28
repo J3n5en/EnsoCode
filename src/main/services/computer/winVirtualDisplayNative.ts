@@ -1,4 +1,5 @@
 import { randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
 import type { SourceRect } from '@shared/computer/remoteScreen';
 import type {
   VirtualDisplayModeSpec,
@@ -6,6 +7,8 @@ import type {
 } from '@shared/computer/virtualDisplayPlan';
 import { applyWinDisplayModeOnDevice, resolveWinDisplayDeviceName } from './remoteScreenPrivacy';
 import type { VirtualDisplayHandle, VirtualDisplayNative } from './virtualDisplayNative';
+
+const require = createRequire(import.meta.url);
 
 /**
  * SudoVDA (SudoMaker/SudoVDA, used by Apollo/Sunshine) IOCTL constants.
