@@ -28,6 +28,7 @@ import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { ScreenModifierKey } from './ScreenComputerKeyboard';
 import { detectLocalPlatform, remapKeyboardModifiers } from './screenModifierMap';
+import { type NativeKeyEvent, subscribeNativeKey } from './screenNativeHost';
 import type { StickyModifiers } from './stickyModifiers';
 
 const SENTINEL = ' ';
@@ -177,6 +178,70 @@ function mapKeyDownToCommand(
   return null;
 }
 
+/** 将原生外壳拦截的物理键盘事件（Escape、F1-F12、组合键等）映射为远端输入指令 */
+export function mapNativeKeyToCommand(
+  ev: NativeKeyEvent,
+  virtualModifiers: readonly RemoteScreenModifier[],
+  modifierMap?: {
+    mode: RemoteScreenModifierMapMode;
+    localPlatform: 'darwin' | 'win32' | 'other';
+    remotePlatform: string;
+  }
+): { command: RemoteScreenInputCommand; consumeVirtualModifiers: boolean } | null {
+  if (ev.type !== 'down') return null;
+  const key = ev.key;
+  const code = ev.code;
+  if (
+    key === 'Process' ||
+    key === 'Meta' ||
+    key === 'Control' ||
+    key === 'Alt' ||
+    key === 'Shift' ||
+    key === 'CapsLock'
+  ) {
+    return null;
+  }
+
+  const special = SPECIAL_KEY_MAP[key] ?? SPECIAL_KEY_MAP[code];
+  const rawMods = collectModifiers(
+    { metaKey: ev.meta, ctrlKey: ev.ctrl, altKey: ev.alt, shiftKey: ev.shift },
+    virtualModifiers
+  );
+
+  if (special) {
+    const mods = modifierMap ? remapKeyboardModifiers(rawMods, special, modifierMap) : rawMods;
+    return {
+      command: {
+        kind: 'key',
+        key: special,
+        ...(mods.length > 0 ? { modifiers: mods } : {}),
+      },
+      consumeVirtualModifiers: virtualModifiers.length > 0,
+    };
+  }
+
+  const resolvedKey = key === 'Unidentified' || !key ? (code === 'Space' ? ' ' : '') : key;
+  const baseKey = chordKey(resolvedKey, code);
+  const mods = modifierMap ? remapKeyboardModifiers(rawMods, baseKey, modifierMap) : rawMods;
+  const hasChordModifier = mods.some((m) => m === 'cmd' || m === 'ctrl' || m === 'alt');
+
+  if (hasChordModifier && baseKey && baseKey !== 'unidentified') {
+    return {
+      command: { kind: 'key', key: baseKey, modifiers: mods },
+      consumeVirtualModifiers: virtualModifiers.length > 0,
+    };
+  }
+
+  if (resolvedKey.length === 1) {
+    return {
+      command: typedText(resolvedKey),
+      consumeVirtualModifiers: virtualModifiers.length > 0,
+    };
+  }
+
+  return null;
+}
+
 function stripSentinel(value: string): string {
   if (value.startsWith(SENTINEL)) return value.slice(SENTINEL.length);
   if (value.endsWith(SENTINEL)) return value.slice(0, -SENTINEL.length);
@@ -244,7 +309,27 @@ export function usePhysicalRemoteKeyboard(options: {
       if (mapped.consumeVirtualModifiers) clearRef.current();
     };
     window.addEventListener('keydown', handleKeyDown, true);
-    return () => window.removeEventListener('keydown', handleKeyDown, true);
+    const offNativeKey = subscribeNativeKey((ev) => {
+      if (isEditableElement(document.activeElement)) return;
+      const mapped = mapNativeKeyToCommand(
+        ev,
+        modifiersRef.current,
+        remotePlatformRef.current
+          ? {
+              mode: modifierMapModeRef.current,
+              localPlatform: localPlatformRef.current,
+              remotePlatform: remotePlatformRef.current,
+            }
+          : undefined
+      );
+      if (!mapped) return;
+      sendRef.current(mapped.command);
+      if (mapped.consumeVirtualModifiers) clearRef.current();
+    });
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown, true);
+      offNativeKey();
+    };
   }, [enabled]);
 }
 

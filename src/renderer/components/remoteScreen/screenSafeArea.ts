@@ -71,16 +71,41 @@ export function expandFrame(frame: HTMLElement): () => void {
   return () => frame.classList.remove(EXPANDED_CLASS);
 }
 
+function parseInsetPx(raw: string): number {
+  const value = Number.parseFloat(raw.trim());
+  return Number.isFinite(value) && value > 0 ? Math.round(value) : 0;
+}
+
+function readCssSafeArea(doc: Document | null | undefined): ScreenInsets {
+  const root = doc?.documentElement;
+  if (!root) return NO_INSETS;
+  const view = doc.defaultView;
+  const read = (name: string) =>
+    parseInsetPx(
+      root.style.getPropertyValue(name) || view?.getComputedStyle(root).getPropertyValue(name) || ''
+    );
+  return {
+    top: read('--enso-safe-top'),
+    right: read('--enso-safe-right'),
+    bottom: read('--enso-safe-bottom'),
+    left: read('--enso-safe-left'),
+  };
+}
+
 export function readSafeArea(frame: HTMLElement | null): ScreenInsets {
   const box = frame?.closest('#frames')?.getBoundingClientRect();
   if (!frame || !box) return NO_INSETS;
   const outer = frame.getBoundingClientRect();
   const gap = (value: number) => Math.max(0, Math.round(value));
+  const frameDoc =
+    (frame as HTMLIFrameElement).contentDocument ??
+    (typeof document !== 'undefined' ? document : null);
+  const css = readCssSafeArea(frameDoc);
   return {
-    top: gap(box.top - outer.top),
-    right: gap(outer.right - box.right),
-    bottom: gap(outer.bottom - box.bottom),
-    left: gap(box.left - outer.left),
+    top: Math.max(gap(box.top - outer.top), css.top),
+    right: Math.max(gap(outer.right - box.right), css.right),
+    bottom: Math.max(gap(outer.bottom - box.bottom), css.bottom),
+    left: Math.max(gap(box.left - outer.left), css.left),
   };
 }
 
@@ -91,7 +116,17 @@ export function readArea(
   const insets = readSafeArea(frame);
   const width = window.innerWidth - insets.left - insets.right;
   const height = window.innerHeight - insets.top - insets.bottom;
-  const keyboardOpen = frame?.ownerDocument.documentElement.classList.contains('kb-open') === true;
+  const shellRoot = frame?.ownerDocument.documentElement;
+  const nativeImeBottom = shellRoot
+    ? parseInsetPx(
+        shellRoot.style.getPropertyValue('--enso-ime-bottom') ||
+          frame?.ownerDocument.defaultView
+            ?.getComputedStyle(shellRoot)
+            .getPropertyValue('--enso-ime-bottom') ||
+          ''
+      )
+    : 0;
+  const keyboardOpen = shellRoot?.classList.contains('kb-open') === true || nativeImeBottom > 0;
   return {
     insets,
     screen: { width: window.innerWidth, height: window.innerHeight },
@@ -118,14 +153,24 @@ export function useScreenSafeArea(active: boolean): ScreenSafeArea {
       });
     update();
     window.addEventListener('resize', update);
-    // 旋转时安全区可能比窗口尺寸晚一步更新
+    const shellWin = frame?.ownerDocument.defaultView;
+    shellWin?.addEventListener('enso:insets', update);
+    // 旋转或原生异步下发安全区时，及时同步
     const box = frame?.closest('#frames');
     const observer =
       box && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
     if (box) observer?.observe(box);
+    const attrObserver =
+      typeof MutationObserver !== 'undefined' ? new MutationObserver(update) : null;
+    attrObserver?.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ['style', 'class'],
+    });
     return () => {
       window.removeEventListener('resize', update);
+      shellWin?.removeEventListener('enso:insets', update);
       observer?.disconnect();
+      attrObserver?.disconnect();
       restore?.();
     };
   }, [active]);

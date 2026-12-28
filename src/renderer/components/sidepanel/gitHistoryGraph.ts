@@ -66,7 +66,7 @@ export interface GitGraphOptions {
 }
 
 /** 一列泳道正在等待渲染的提交。列空出来（null）之后可以被后面的提交复用。 */
-type GitGraphLane = { hash: string; color: number };
+type GitGraphLane = { hash: string; color: number; remote?: boolean };
 
 interface BuiltRow {
   inputLanes: (GitGraphLane | null)[];
@@ -114,9 +114,9 @@ export function buildGitGraph(
   }
   const knownHashes = new Set(commitsByHash.keys());
   const colorMap = new Map<string, number>();
-  if (refs.current) colorMap.set(refs.current.id, GIT_GRAPH_COLOR.current);
-  if (refs.remote) colorMap.set(refs.remote.id, GIT_GRAPH_COLOR.remote);
   if (refs.base) colorMap.set(refs.base.id, GIT_GRAPH_COLOR.base);
+  if (refs.remote) colorMap.set(refs.remote.id, GIT_GRAPH_COLOR.remote);
+  if (refs.current) colorMap.set(refs.current.id, GIT_GRAPH_COLOR.current);
   const referenceColor = (commit: GitGraphCommit | undefined): number | undefined => {
     for (const reference of commit?.references ?? []) {
       const color = colorMap.get(reference.id);
@@ -140,6 +140,9 @@ export function buildGitGraph(
   for (const commit of commits) {
     drawn.add(commit.hash);
     const inputLanes = cloneLanes(lanes);
+    const onRemote =
+      commit.hash === refs.remote?.revision ||
+      inputLanes.some((lane) => lane?.hash === commit.hash && lane.remote === true);
     // 进入本行之前的泳道快照：本行所有连线都从这份状态出发
     const incoming = lanes.map((lane) => lane?.hash ?? null);
     const incomingColor = lanes.map((lane) => lane?.color ?? null);
@@ -154,7 +157,7 @@ export function buildGitGraph(
     const color = continuesFrom
       ? (roleColor ?? incomingColor[lane] ?? allocateExtraColor())
       : (roleColor ?? allocateExtraColor());
-    lanes[lane] = { hash: commit.hash, color };
+    lanes[lane] = { hash: commit.hash, color, ...(onRemote ? { remote: true } : {}) };
 
     // 同一个提交可能被多列同时等待（两条分支在同一处合流）：圆点留在最左那一列，
     // 其余的列画斜线并进来，然后释放。
@@ -189,15 +192,24 @@ export function buildGitGraph(
       let target: number;
       if (index === 0) {
         target = lane;
-        lanes[target] = { hash: parent, color };
+        lanes[target] = { hash: parent, color, ...(onRemote ? { remote: true } : {}) };
       } else {
         const existing = lanes.findIndex((candidate) => candidate?.hash === parent);
         if (existing === -1) {
           const free = lanes.indexOf(null);
           target = free === -1 ? lanes.length : free;
           const parentColor = referenceColor(commitsByHash.get(parent)) ?? allocateExtraColor();
-          lanes[target] = { hash: parent, color: parentColor };
-        } else target = existing;
+          lanes[target] = {
+            hash: parent,
+            color: parentColor,
+            ...(onRemote ? { remote: true } : {}),
+          };
+        } else {
+          target = existing;
+          if (onRemote && !lanes[target]?.remote) {
+            lanes[target] = { ...lanes[target]!, remote: true };
+          }
+        }
       }
       const segmentColor = lanes[target]?.color ?? color;
       const known = knownHashes.has(parent);
@@ -273,16 +285,26 @@ function addIncomingOutgoingRows(
       const incomingAlreadyMerged =
         before.parents.length === 2 && before.parents.includes(mergeBase);
       if (!incomingAlreadyMerged) {
-        const replace = (lane: GitGraphLane | null): GitGraphLane | null =>
-          lane && lane.hash === mergeBase && lane.color === GIT_GRAPH_COLOR.remote
-            ? { ...lane, hash: GIT_GRAPH_INCOMING_CHANGES_ID }
-            : lane;
-        before.inputLanes = before.inputLanes.map(replace);
-        before.outputLanes = before.outputLanes.map(replace);
-        const inputLanes = cloneLanes(before.outputLanes);
-        const outputLanes = cloneLanes(mergeBaseRow.inputLanes);
-        const lane = inputLanes.findIndex((entry) => entry?.hash === GIT_GRAPH_INCOMING_CHANGES_ID);
-        if (lane >= 0) {
+        const candidates = before.outputLanes
+          .map((lane, index) => ({ lane, index }))
+          .filter((entry) => entry.lane?.hash === mergeBase);
+        const chosen =
+          candidates.find((entry) => entry.lane?.remote) ??
+          candidates.find((entry) => entry.lane?.color === GIT_GRAPH_COLOR.remote) ??
+          candidates.find(
+            (entry) =>
+              entry.lane &&
+              entry.lane.color !== GIT_GRAPH_COLOR.current &&
+              entry.lane.color !== GIT_GRAPH_COLOR.base
+          ) ??
+          candidates[0];
+        if (chosen) {
+          const lane = chosen.index;
+          before.outputLanes = before.outputLanes.map((entry, index) =>
+            index === lane && entry ? { ...entry, hash: GIT_GRAPH_INCOMING_CHANGES_ID } : entry
+          );
+          const inputLanes = cloneLanes(before.outputLanes);
+          const outputLanes = cloneLanes(mergeBaseRow.inputLanes);
           // 第一父提交在原列继续往下画（与 EnsoAI 的 parentIndex === 0 ? column 一致）；
           // merge-base 行会在这一列接上或并回某个已有泳道。
           const target = lane;

@@ -34,7 +34,7 @@
    - Fences: `scripts/smoke-packaged-natives.cjs` (run in `.github/workflows/desktop-build.yml`), `src/tooling/packagedArch.test.ts`, `src/tooling/stripPackagedNatives.test.ts`.
 
 7. **Computer-Use Security & Target Leases**
-   - App identities reject relative/`..`/malformed paths and dirty bundle IDs, require explicit user authorization, refuse automation on password managers/credential stores and macOS OS authentication prompts (Windows UAC is allowed via the authorized SYSTEM helper service), and serialize shared target access via leases.
+   - App identities reject relative/`..`/malformed paths and dirty bundle IDs, require explicit user authorization, refuse automation on password managers/credential stores and Windows Security credential prompts (macOS OS authentication prompts and Windows UAC via the authorized SYSTEM helper service are allowed), and serialize shared target access via leases.
    - Fences: `src/main/services/computer/appAuthorization.test.ts`, `src/main/services/computer/protectedSetting.test.ts`, `src/main/services/computer/leaseTable.test.ts`.
 
 8. **Pairing Transport Cryptography & Replay Protection**

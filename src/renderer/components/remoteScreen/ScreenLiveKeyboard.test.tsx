@@ -10,7 +10,12 @@ vi.mock('@/i18n', () => ({
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-import { ScreenLiveKeyboard, usePhysicalRemoteKeyboard } from './ScreenLiveKeyboard';
+import {
+  mapNativeKeyToCommand,
+  ScreenLiveKeyboard,
+  usePhysicalRemoteKeyboard,
+} from './ScreenLiveKeyboard';
+import type { NativeKeyEvent } from './screenNativeHost';
 import { type StickyModifiers, useStickyModifiers } from './stickyModifiers';
 
 const NO_MODIFIERS: StickyModifiers = {
@@ -47,6 +52,7 @@ describe('ScreenLiveKeyboard', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    delete (window as { __ensoNative?: unknown }).__ensoNative;
     vi.restoreAllMocks();
   });
 
@@ -358,5 +364,132 @@ describe('ScreenLiveKeyboard', () => {
       { kind: 'key', key: 'Backspace' },
       { kind: 'key', key: 'Enter' },
     ]);
+  });
+
+  it('forwards native hardware keys (Escape, F1-F12, and modifier chords) through usePhysicalRemoteKeyboard', () => {
+    let emitNativeKey: ((ev: NativeKeyEvent) => void) | null = null;
+    (window as { __ensoNative?: unknown }).__ensoNative = {
+      platform: 'android',
+      remoteScreen: true,
+      onNativeKey: (cb: (ev: NativeKeyEvent) => void) => {
+        emitNativeKey = cb;
+      },
+    };
+
+    const sent: RemoteScreenInputCommand[] = [];
+    function Harness() {
+      usePhysicalRemoteKeyboard({
+        enabled: true,
+        modifiers: [],
+        modifierMapMode: 'smart',
+        remotePlatform: 'darwin',
+        onClearModifiers: () => {},
+        onSendInput: (cmd) => sent.push(cmd),
+      });
+      return <input data-testid="other-input" type="text" />;
+    }
+
+    act(() => root.render(<Harness />));
+
+    act(() => {
+      emitNativeKey?.({
+        type: 'down',
+        code: 'Escape',
+        key: 'Escape',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+      });
+      emitNativeKey?.({
+        type: 'up',
+        code: 'Escape',
+        key: 'Escape',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+      });
+      emitNativeKey?.({
+        type: 'down',
+        code: 'F12',
+        key: 'F12',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+      });
+      emitNativeKey?.({
+        type: 'down',
+        code: 'KeyC',
+        key: 'c',
+        ctrl: true,
+        alt: false,
+        shift: false,
+        meta: false,
+      });
+      emitNativeKey?.({
+        type: 'down',
+        code: 'Tab',
+        key: 'Tab',
+        ctrl: false,
+        alt: true,
+        shift: false,
+        meta: false,
+      });
+    });
+
+    expect(sent).toEqual([
+      { kind: 'key', key: 'Escape' },
+      { kind: 'key', key: 'F12' },
+      { kind: 'key', key: 'c', modifiers: ['cmd'] },
+      { kind: 'key', key: 'Tab', modifiers: ['alt'] },
+    ]);
+
+    // When another text input is focused, native key forwarding yields to it
+    const other = container.querySelector('[data-testid="other-input"]') as HTMLInputElement;
+    act(() => {
+      other.focus();
+      emitNativeKey?.({
+        type: 'down',
+        code: 'Escape',
+        key: 'Escape',
+        ctrl: false,
+        alt: false,
+        shift: false,
+        meta: false,
+      });
+    });
+    expect(sent).toHaveLength(4);
+
+    // Pure mapper handles Delete -> ForwardDelete and code-only Space chords
+    expect(
+      mapNativeKeyToCommand(
+        {
+          type: 'down',
+          code: 'Delete',
+          key: 'Delete',
+          ctrl: false,
+          alt: false,
+          shift: false,
+          meta: false,
+        },
+        []
+      )?.command
+    ).toEqual({ kind: 'key', key: 'ForwardDelete' });
+    expect(
+      mapNativeKeyToCommand(
+        {
+          type: 'down',
+          code: 'Space',
+          key: 'Unidentified',
+          ctrl: false,
+          alt: false,
+          shift: false,
+          meta: true,
+        },
+        []
+      )?.command
+    ).toEqual({ kind: 'key', key: 'space', modifiers: ['cmd'] });
   });
 });
