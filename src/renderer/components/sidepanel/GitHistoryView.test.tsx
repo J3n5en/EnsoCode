@@ -874,6 +874,45 @@ class FakeResizeObserver {
   }
 }
 
+class FakeIntersectionObserver {
+  static instances: FakeIntersectionObserver[] = [];
+  readonly targets = new Set<Element>();
+  constructor(
+    readonly callback: IntersectionObserverCallback,
+    readonly options?: IntersectionObserverInit
+  ) {
+    FakeIntersectionObserver.instances.push(this);
+  }
+  observe(target: Element) {
+    this.targets.add(target);
+  }
+  unobserve(target: Element) {
+    this.targets.delete(target);
+  }
+  disconnect() {
+    this.targets.clear();
+  }
+}
+
+const activeIntersectionObserver = () => {
+  const observer = [...FakeIntersectionObserver.instances]
+    .reverse()
+    .find((candidate) => candidate.targets.size > 0);
+  expect(observer).toBeDefined();
+  return observer as FakeIntersectionObserver;
+};
+
+async function intersectSentinel(isIntersecting = true) {
+  const observer = activeIntersectionObserver();
+  const entries = [...observer.targets].map(
+    (target) => ({ target, isIntersecting }) as IntersectionObserverEntry
+  );
+  await act(async () => {
+    observer.callback(entries, observer as unknown as IntersectionObserver);
+  });
+  await act(async () => {});
+}
+
 const rowsOf = () => [...container.querySelectorAll('[data-commit-hash]')] as HTMLElement[];
 const renderedHashes = () => rowsOf().map((row) => row.dataset.commitHash ?? '');
 const scrollerOf = () => rowsOf()[0]?.parentElement as HTMLElement | undefined;
@@ -1263,5 +1302,149 @@ describe('GitHistoryView 虚拟滚动', () => {
     expect(harness.git.history.mock.calls.map(([called]) => called.skip)).toEqual([0, 20]);
     await layout(200);
     expect(renderedHashes()).toContain('b25');
+  });
+});
+
+describe('GitHistoryView 自动加载与加载 / 空状态视觉', () => {
+  beforeEach(() => {
+    FakeIntersectionObserver.instances = [];
+    vi.stubGlobal('IntersectionObserver', FakeIntersectionObserver);
+  });
+
+  it('列表滚到底部 sentinel 进入视口时自动加载下一页', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    await render();
+    const observer = activeIntersectionObserver();
+    expect(observer.options?.root).toBe(scrollerOf());
+    expect(observer.options?.rootMargin).toBe('80px');
+    expect(harness.git.history.mock.calls.map(([called]) => called.skip)).toEqual([0]);
+    expect(container.querySelector('[data-git-history-sentinel] button')?.textContent).toBe(
+      'Load more commits'
+    );
+
+    await intersectSentinel();
+    expect(harness.git.history.mock.calls.map(([called]) => called.skip)).toEqual([0, 20]);
+    expect(rowsOf()).toHaveLength(40);
+    expect(container.querySelector('[data-git-history-sentinel]')).toBeNull();
+  });
+
+  it('图表标签下同样在 sentinel 可见时自动加载下一页', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    await render();
+    await click(tab('History graph'));
+    expect(harness.git.graphHistory.mock.calls.map(([called]) => called.skip)).toEqual([0]);
+
+    await intersectSentinel();
+    expect(harness.git.graphHistory.mock.calls.map(([called]) => called.skip)).toEqual([0, 20]);
+    expect(rowsOf()).toHaveLength(40);
+  });
+
+  it('sentinel 连续触发不会重复请求同一页，旧观察器会断开', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20), paged('c', 20, 40)]);
+    await render();
+    const observer = activeIntersectionObserver();
+    const entries = [...observer.targets].map(
+      (target) => ({ target, isIntersecting: true }) as IntersectionObserverEntry
+    );
+    await act(async () => {
+      observer.callback(entries, observer as unknown as IntersectionObserver);
+      observer.callback(entries, observer as unknown as IntersectionObserver);
+    });
+    await act(async () => {});
+    expect(harness.git.history.mock.calls.map(([called]) => called.skip)).toEqual([0, 20]);
+    expect(observer.targets.size).toBe(0);
+
+    await intersectSentinel();
+    expect(harness.git.history.mock.calls.map(([called]) => called.skip)).toEqual([0, 20, 40]);
+  });
+
+  it('未触底时 Load more commits 按钮仍可显式加载下一页', async () => {
+    servePages([paged('a', 20), paged('b', 20, 20)]);
+    await render();
+    expect(activeIntersectionObserver().targets.size).toBe(1);
+    expect(harness.git.history.mock.calls.map(([called]) => called.skip)).toEqual([0]);
+
+    await click(
+      qa('button').find((element) => element.textContent === 'Load more commits') as
+        | HTMLElement
+        | undefined
+    );
+    expect(harness.git.history.mock.calls.map(([called]) => called.skip)).toEqual([0, 20]);
+    expect(rowsOf()).toHaveLength(40);
+  });
+
+  it('初始加载显示全高居中的 spinner，不提前渲染空状态', async () => {
+    type HistoryResult = { ok: true; commits: GitHistoryEntry[]; hasMore: boolean };
+    let resolveHistory: ((value: HistoryResult) => void) | undefined;
+    harness.git.history.mockImplementation(
+      () =>
+        new Promise<HistoryResult>((resolve) => {
+          resolveHistory = resolve;
+        })
+    );
+    await render();
+    const loading = container.querySelector(
+      '[data-git-history-loading="initial"]'
+    ) as HTMLElement | null;
+    expect(loading).not.toBeNull();
+    expect(loading?.getAttribute('class')).toContain('h-full');
+    expect(loading?.querySelector('svg')?.getAttribute('class')).toContain('animate-spin');
+    expect(container.querySelector('[data-git-history-empty]')).toBeNull();
+    expect(container.querySelector('[data-git-history-sentinel]')).toBeNull();
+
+    await act(async () => {
+      resolveHistory?.({ ok: true, commits: linear(), hasMore: false });
+    });
+    expect(container.querySelector('[data-git-history-loading="initial"]')).toBeNull();
+    expect(rowsOf()).toHaveLength(2);
+  });
+
+  it('加载下一页时在底部 sentinel 显示 spinner，而不是全高初始加载', async () => {
+    type HistoryResult = { ok: true; commits: GitHistoryEntry[]; hasMore: boolean };
+    harness.git.history.mockImplementationOnce(() =>
+      Promise.resolve({ ok: true, commits: paged('a', 20), hasMore: true })
+    );
+    let resolveNext: ((value: HistoryResult) => void) | undefined;
+    harness.git.history.mockImplementationOnce(
+      () =>
+        new Promise<HistoryResult>((resolve) => {
+          resolveNext = resolve;
+        })
+    );
+    await render();
+    const observer = activeIntersectionObserver();
+    const entries = [...observer.targets].map(
+      (target) => ({ target, isIntersecting: true }) as IntersectionObserverEntry
+    );
+    await act(async () => {
+      observer.callback(entries, observer as unknown as IntersectionObserver);
+    });
+    await act(async () => {});
+    expect(container.querySelector('[data-git-history-loading="initial"]')).toBeNull();
+    const sentinel = container.querySelector('[data-git-history-sentinel]') as HTMLElement | null;
+    expect(sentinel).not.toBeNull();
+    expect(sentinel?.querySelector('svg')?.getAttribute('class')).toContain('animate-spin');
+    expect(sentinel?.querySelector('button')).toBeNull();
+
+    await act(async () => {
+      resolveNext?.({ ok: true, commits: paged('b', 20, 20), hasMore: false });
+    });
+    expect(rowsOf()).toHaveLength(40);
+    expect(container.querySelector('[data-git-history-sentinel]')).toBeNull();
+  });
+
+  it('空历史显示图标与空状态文案，中英文都有', async () => {
+    servePages([[]]);
+    await render();
+    const empty = () => container.querySelector('[data-git-history-empty]') as HTMLElement | null;
+    expect(empty()).not.toBeNull();
+    expect(empty()?.querySelector('svg')).not.toBeNull();
+    expect(empty()?.textContent).toBe('No commits yet.');
+
+    i18nMock.locale = 'zh';
+    await click(tab('History graph'));
+    expect(empty()).not.toBeNull();
+    expect(empty()?.querySelector('svg')).not.toBeNull();
+    expect(empty()?.textContent).toBe('暂无提交。');
   });
 });

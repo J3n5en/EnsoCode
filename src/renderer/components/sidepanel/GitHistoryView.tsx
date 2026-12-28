@@ -5,7 +5,7 @@ import type {
   GitHistoryEntry,
   GitRequest,
 } from '@shared/types/git';
-import { ChevronDown, Copy, FileDiff, Loader2 } from 'lucide-react';
+import { ChevronDown, Copy, FileDiff, GitCommit, Loader2 } from 'lucide-react';
 import {
   type ReactElement,
   useCallback,
@@ -241,6 +241,7 @@ export function GitHistoryView({
   // 虚拟滚动：只渲染可视窗口，行高靠量。列表和图表共用同一套计算，
   // 切标签不动滚动位置；两边的估算行高不同（列表 43 / 图表 30），行高按视图分开记。
   const scrollRef = useRef<HTMLDivElement | null>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement | null>(null);
   const rowObserver = useRef<ResizeObserver | null>(null);
   const [rowHeights, setRowHeights] = useState<ReadonlyMap<string, number>>(new Map());
   const [viewport, setViewport] = useState<Viewport>({ scrollTop: 0, height: 0 });
@@ -430,24 +431,37 @@ export function GitHistoryView({
   const activeLoading = view === 'graph' ? graphLoading || (!graphLoaded && !graphError) : loading;
   const activeError = view === 'graph' ? graphError : error;
   const activeHasMore = view === 'graph' ? graphHasMore : hasMore;
+  const activeInitialLoading = activeLoading && displayCount === 0 && !activeError;
+  const loadMore = useCallback(() => {
+    if (!activeHasMore || activeLoading || activeError) return;
+    if (view === 'graph') setGraphSkip(graphEntries.length);
+    else setSkip(commits.length);
+  }, [activeHasMore, activeLoading, activeError, view, graphEntries.length, commits.length]);
+
+  // 滚动接近底部时自动加载下一页；按钮仍保留作兜底入口。
+  // 只在可加载时观察 sentinel，加载中/卸载时断开，避免重复触发和泄漏。
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    const root = scrollRef.current;
+    if (!sentinel || !root || typeof IntersectionObserver !== 'function') return;
+    if (!activeHasMore || activeLoading || activeError) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) loadMore();
+      },
+      { root, rootMargin: '80px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [activeHasMore, activeLoading, activeError, loadMore]);
 
   // 选中提交还在后面的分页里（比如从 Changes 回到 History 且选中行不在第一页）：
   // 继续按已有的分页请求往后翻，直到它出现或没有更多为止
   useEffect(() => {
     if (!selectedHash || selectedIndex !== -1 || activeLoading || activeError || !activeHasMore)
       return;
-    if (view === 'graph') setGraphSkip(graphEntries.length);
-    else setSkip(commits.length);
-  }, [
-    selectedHash,
-    selectedIndex,
-    activeLoading,
-    activeError,
-    activeHasMore,
-    view,
-    graphEntries.length,
-    commits.length,
-  ]);
+    loadMore();
+  }, [selectedHash, selectedIndex, activeLoading, activeError, activeHasMore, loadMore]);
 
   // 回到 History 时选中行可能已经被虚拟窗口裁掉：把它滚回可视区
   useEffect(() => {
@@ -751,9 +765,15 @@ export function GitHistoryView({
                 </div>
               );
             })}
-            {activeLoading && (
-              <div className="flex justify-center p-3">
-                <Loader2 className="size-4 animate-spin" aria-label={t('Loading...')} />
+            {activeInitialLoading && (
+              <div
+                className="flex h-full items-center justify-center"
+                data-git-history-loading="initial"
+              >
+                <Loader2
+                  className="h-5 w-5 animate-spin text-muted-foreground"
+                  aria-label={t('Loading...')}
+                />
               </div>
             )}
             {activeError && (
@@ -761,22 +781,32 @@ export function GitHistoryView({
                 {t(activeError)}
               </p>
             )}
-            {!activeLoading && !activeError && displayCount === 0 && (
-              <p className="m-1 rounded-md border border-dashed px-2 py-5 text-center text-xs text-muted-foreground">
-                {t('No commits yet.')}
-              </p>
-            )}
-            {activeHasMore && !activeLoading && !activeError && (
-              <Button
-                variant="ghost"
-                size="xs"
-                className="w-full"
-                onClick={() =>
-                  view === 'graph' ? setGraphSkip(graphEntries.length) : setSkip(commits.length)
-                }
+            {!activeInitialLoading && !activeLoading && !activeError && displayCount === 0 && (
+              <div
+                className="flex h-full min-h-[120px] flex-col items-center justify-center text-muted-foreground"
+                data-git-history-empty
               >
-                {t('Load more commits')}
-              </Button>
+                <GitCommit aria-hidden="true" className="mb-2 h-10 w-10 opacity-50" />
+                <p className="text-sm">{t('No commits yet.')}</p>
+              </div>
+            )}
+            {!activeInitialLoading && !activeError && (activeHasMore || activeLoading) && (
+              <div
+                ref={loadMoreSentinelRef}
+                className="flex flex-col items-center justify-center gap-1 py-2"
+                data-git-history-sentinel
+              >
+                {activeLoading ? (
+                  <Loader2
+                    className="h-5 w-5 animate-spin text-muted-foreground"
+                    aria-label={t('Loading...')}
+                  />
+                ) : activeHasMore ? (
+                  <Button variant="ghost" size="xs" className="w-full" onClick={loadMore}>
+                    {t('Load more commits')}
+                  </Button>
+                ) : null}
+              </div>
             )}
             {activeError && (
               <Button
