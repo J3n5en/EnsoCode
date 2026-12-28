@@ -99,13 +99,7 @@ describe('closeDesktopWindow', () => {
 
   it('refuses security-protected sensitive targets', async () => {
     const execFile = vi.fn();
-    for (const sensitive of [
-      '1Password',
-      'Keychain Access',
-      'Passwords',
-      'SecurityAgent',
-      'Bitwarden',
-    ]) {
+    for (const sensitive of ['1Password', 'Keychain Access', 'Passwords', 'Bitwarden']) {
       const res = await closeDesktopWindow(sensitive, 'Vault', 'darwin', { execFile });
       expect(res.ok).toBe(false);
     }

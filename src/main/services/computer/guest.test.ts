@@ -341,8 +341,8 @@ describe('runComputerGuest', () => {
     backend.windowsList = [
       {
         id: 'auth',
-        app: '系统设置',
-        title: '锁屏正在尝试修改系统设置',
+        app: 'CredentialUIBroker',
+        title: 'Windows 安全中心',
         pid: 1,
         x: 0,
         y: 0,
@@ -545,14 +545,14 @@ describe('runComputerGuest 生命周期', () => {
     );
   });
 
-  it('鉴权框出现时，键盘输入在送达前就拒绝', async () => {
+  it('受保护凭据框出现时，键盘输入在送达前就拒绝', async () => {
     const backend = new FakeDesktopBackend();
     backend.windowsList = [
       ...backend.windowsList,
       {
         id: 'auth',
-        app: 'SecurityAgent',
-        title: 'System Settings is trying to modify system settings',
+        app: 'CredentialUIBroker',
+        title: 'Windows Security',
         pid: 9,
         x: 0,
         y: 0,
