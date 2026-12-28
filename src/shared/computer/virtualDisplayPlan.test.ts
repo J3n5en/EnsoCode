@@ -5,6 +5,7 @@ import {
   pickEscalatedMode,
   VIRTUAL_DISPLAY_DEFAULT_NAME,
   VIRTUAL_DISPLAY_DENSITIES,
+  VIRTUAL_DISPLAY_HIDPI_MIN_SHORT_EDGE,
   VIRTUAL_DISPLAY_MAX_PIXELS,
   VIRTUAL_DISPLAY_PRODUCT_ID,
   VIRTUAL_DISPLAY_SERIAL_CANDIDATES,
@@ -113,7 +114,7 @@ describe('computeVirtualDisplaySpec', () => {
     expect(spec.modes[0].refreshRate).toBe(120);
   });
 
-  it('produces strictly wider logical dimensions across density presets while keeping viewport aspect ratio', () => {
+  it('produces strictly wider logical dimensions across density presets while keeping viewport aspect ratio and macOS 2x HiDPI min short edge', () => {
     for (const viewport of [
       { viewportWidth: 412, viewportHeight: 857 },
       { viewportWidth: 857, viewportHeight: 412 },
@@ -124,7 +125,12 @@ describe('computeVirtualDisplaySpec', () => {
       );
       for (let i = 0; i < specs.length; i++) {
         expect(specs[i].logicalWidth / specs[i].logicalHeight).toBeCloseTo(aspect, 2);
+        expect(Math.min(specs[i].logicalWidth, specs[i].logicalHeight)).toBeGreaterThanOrEqual(
+          VIRTUAL_DISPLAY_HIDPI_MIN_SHORT_EDGE
+        );
         expect(specs[i].modes[0].width).toBe(specs[i].logicalWidth);
+        // Every density spec registers all 4 density modes so macOS can hot-switch in place
+        expect(specs[i].modes.length).toBe(VIRTUAL_DISPLAY_DENSITIES.length);
         if (i > 0) {
           expect(specs[i].logicalWidth).toBeGreaterThan(specs[i - 1].logicalWidth);
           expect(specs[i].maxPixelsWide).toBe(specs[0].maxPixelsWide);

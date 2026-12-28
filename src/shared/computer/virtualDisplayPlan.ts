@@ -42,6 +42,8 @@ export const VIRTUAL_DISPLAY_MAX_PIXELS = 3840;
 const HIDPI_SCALE = 2;
 const MAX_LOGICAL_DIM = VIRTUAL_DISPLAY_MAX_PIXELS / HIDPI_SCALE;
 const MIN_LOGICAL_DIM = 240;
+/** macOS CGDisplayModeIsUsableForDesktopGUI 对 2× Retina 桌面模式的最小短边要求（实测 524=false，528=true） */
+export const VIRTUAL_DISPLAY_HIDPI_MIN_SHORT_EDGE = 528;
 const DEFAULT_VIEWPORT_WIDTH = 1440;
 const DEFAULT_VIEWPORT_HEIGHT = 960;
 const DEFAULT_REFRESH_RATE = 60;
@@ -112,8 +114,8 @@ const DENSITY_LOGICAL_WIDTH: Readonly<
   >
 > = {
   phone: {
-    portrait: { large: 430, balanced: 540, compact: 680, wide: 860 },
-    landscape: { large: 760, balanced: 900, compact: 1080, wide: 1280 },
+    portrait: { large: 528, balanced: 600, compact: 720, wide: 860 },
+    landscape: { large: 1080, balanced: 1200, compact: 1360, wide: 1560 },
   },
   tablet: {
     portrait: { large: 640, balanced: 768, compact: 900, wide: 1080 },
@@ -128,16 +130,9 @@ const DENSITY_LOGICAL_WIDTH: Readonly<
 function targetLogicalWidth(
   viewportWidth: number,
   viewportHeight: number,
-  deviceKind: VirtualDisplayDeviceKind,
-  density?: VirtualDisplayDensity
+  deviceKind: VirtualDisplayDeviceKind
 ): number {
   const portrait = viewportHeight > viewportWidth;
-  if (density) {
-    const table = portrait
-      ? DENSITY_LOGICAL_WIDTH[deviceKind].portrait
-      : DENSITY_LOGICAL_WIDTH[deviceKind].landscape;
-    return clamp(table[density], MIN_LOGICAL_DIM, MAX_LOGICAL_DIM);
-  }
   switch (deviceKind) {
     case 'phone':
       return portrait ? clamp(viewportWidth, 430, 480) : clamp(viewportWidth, 800, 932);
@@ -152,7 +147,11 @@ function targetLogicalWidth(
   }
 }
 
-function fitEvenDimensions(rawWidth: number, aspect: number): { width: number; height: number } {
+function fitEvenDimensions(
+  rawWidth: number,
+  aspect: number,
+  minShortEdge = MIN_LOGICAL_DIM
+): { width: number; height: number } {
   let width = rawWidth;
   let height = width / aspect;
 
@@ -162,8 +161,8 @@ function fitEvenDimensions(rawWidth: number, aspect: number): { width: number; h
     height *= scale;
   }
 
-  if (width < MIN_LOGICAL_DIM || height < MIN_LOGICAL_DIM) {
-    const upScale = Math.max(MIN_LOGICAL_DIM / width, MIN_LOGICAL_DIM / height);
+  if (width < minShortEdge || height < minShortEdge) {
+    const upScale = Math.max(minShortEdge / width, minShortEdge / height);
     if (width * upScale <= MAX_LOGICAL_DIM && height * upScale <= MAX_LOGICAL_DIM) {
       width *= upScale;
       height *= upScale;
@@ -173,6 +172,37 @@ function fitEvenDimensions(rawWidth: number, aspect: number): { width: number; h
   const alignedWidth = clamp(roundEven(width), MIN_LOGICAL_DIM, MAX_LOGICAL_DIM);
   const alignedHeight = clamp(roundEven(height), MIN_LOGICAL_DIM, MAX_LOGICAL_DIM);
   return { width: alignedWidth, height: alignedHeight };
+}
+
+function buildDensityModes(
+  selectedDensity: VirtualDisplayDensity,
+  aspect: number,
+  deviceKind: VirtualDisplayDeviceKind,
+  portrait: boolean,
+  refreshRate: number
+): VirtualDisplayModeSpec[] {
+  const table = portrait
+    ? DENSITY_LOGICAL_WIDTH[deviceKind].portrait
+    : DENSITY_LOGICAL_WIDTH[deviceKind].landscape;
+  const resolved = new Map<VirtualDisplayDensity, VirtualDisplayModeSpec>();
+  let prevWidth = 0;
+  for (const density of VIRTUAL_DISPLAY_DENSITIES) {
+    const rawW = Math.max(table[density], prevWidth > 0 ? prevWidth + MIN_STEP_DELTA : 0);
+    const dims = fitEvenDimensions(rawW, aspect, VIRTUAL_DISPLAY_HIDPI_MIN_SHORT_EDGE);
+    resolved.set(density, { width: dims.width, height: dims.height, refreshRate });
+    prevWidth = dims.width;
+  }
+  const primary = resolved.get(selectedDensity);
+  if (!primary) return [];
+  const modes: VirtualDisplayModeSpec[] = [primary];
+  const seen = new Set<number>([primary.width]);
+  for (const density of VIRTUAL_DISPLAY_DENSITIES) {
+    const mode = resolved.get(density);
+    if (!mode || seen.has(mode.width)) continue;
+    seen.add(mode.width);
+    modes.push(mode);
+  }
+  return modes;
 }
 
 function buildModeLadder(
@@ -224,25 +254,29 @@ export function computeVirtualDisplaySpec(input: VirtualDisplayPlanInput): Virtu
   const name = input.name?.trim() || VIRTUAL_DISPLAY_DEFAULT_NAME;
 
   const aspect = viewport.width / viewport.height;
-  const rawBaseWidth = targetLogicalWidth(
-    viewport.width,
-    viewport.height,
-    deviceKind,
-    input.density
-  );
-  const base = fitEvenDimensions(rawBaseWidth, aspect);
-  const modes = buildModeLadder(base.width, base.height, aspect, refreshRate);
+  const portrait = viewport.height > viewport.width;
+  let base: { width: number; height: number };
+  let modes: VirtualDisplayModeSpec[];
+  if (input.density) {
+    modes = buildDensityModes(input.density, aspect, deviceKind, portrait, refreshRate);
+    base = { width: modes[0].width, height: modes[0].height };
+  } else {
+    const rawBaseWidth = targetLogicalWidth(viewport.width, viewport.height, deviceKind);
+    base = fitEvenDimensions(rawBaseWidth, aspect);
+    modes = buildModeLadder(base.width, base.height, aspect, refreshRate);
+  }
 
-  const widest = modes[modes.length - 1];
+  const widestWidth = Math.max(...modes.map((m) => m.width));
+  const widestHeight = Math.max(...modes.map((m) => m.height));
   const maxFitWidth = Math.min(MAX_LOGICAL_DIM, floorEven(MAX_LOGICAL_DIM * aspect));
   const maxFitHeight = clamp(roundEven(maxFitWidth / aspect), MIN_LOGICAL_DIM, MAX_LOGICAL_DIM);
   const maxPixelsWide = Math.min(
     VIRTUAL_DISPLAY_MAX_PIXELS,
-    Math.max(widest.width, maxFitWidth) * HIDPI_SCALE
+    Math.max(widestWidth, maxFitWidth) * HIDPI_SCALE
   );
   const maxPixelsHigh = Math.min(
     VIRTUAL_DISPLAY_MAX_PIXELS,
-    Math.max(widest.height, maxFitHeight) * HIDPI_SCALE
+    Math.max(widestHeight, maxFitHeight) * HIDPI_SCALE
   );
 
   return {
