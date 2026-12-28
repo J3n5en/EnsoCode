@@ -14,6 +14,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.URLDecoder
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -70,10 +71,14 @@ object AppUpdateLogic {
     const val REPO_NAME = "EnsoCode"
     const val STABLE_FEED_URL =
         "https://github.com/$REPO_OWNER/$REPO_NAME/releases/latest/download/latest-android.json"
-    const val BETA_FEED_URL =
-        "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/beta/beta-android.json"
+    const val RELEASES_ATOM_URL =
+        "https://github.com/$REPO_OWNER/$REPO_NAME/releases.atom"
     const val GITHUB_RELEASES_API_URL =
         "https://api.github.com/repos/$REPO_OWNER/$REPO_NAME/releases?per_page=15"
+
+    private val ATOM_ENTRY_REGEX = Regex("<entry\\b[^>]*>(.*?)</entry>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+    private val ATOM_TAG_HREF_REGEX = Regex("""href=["']https?://[^"']+/releases/tag/([^"'/?#]+)["']""", RegexOption.IGNORE_CASE)
+    private val ATOM_TAG_ID_REGEX = Regex("""<id>\s*tag:github\.com,2008:Repository/[^/]+/([^<\s]+)\s*</id>""", RegexOption.IGNORE_CASE)
 
     data class ParsedSemver(
         val major: Int,
@@ -125,6 +130,40 @@ object AppUpdateLogic {
         val pb = parseSemver(b)
         if (pa != null && pb != null) return pa.compareTo(pb)
         return a.trim().compareTo(b.trim())
+    }
+
+    fun isPrereleaseTag(tag: String): Boolean =
+        parseSemver(tag)?.prerelease?.isNotEmpty() == true
+
+    fun feedUrlForTag(tag: String): String {
+        val fileName = if (isPrereleaseTag(tag)) "beta-android.json" else "latest-android.json"
+        return "https://github.com/$REPO_OWNER/$REPO_NAME/releases/download/$tag/$fileName"
+    }
+
+    /**
+     * Parses release tags in publish order from GitHub's public `releases.atom` feed
+     * (served on github.com without the 60 req/hr unauthenticated API rate limit).
+     */
+    fun parseReleasesAtomTags(xml: String, channel: String, limit: Int = 5): List<String> {
+        if (xml.isBlank() || limit <= 0) return emptyList()
+        val wantPrerelease = channel == "beta"
+        val tags = LinkedHashSet<String>()
+        for (entryMatch in ATOM_ENTRY_REGEX.findAll(xml)) {
+            val entry = entryMatch.groupValues[1]
+            val rawTag = ATOM_TAG_HREF_REGEX.find(entry)?.groupValues?.getOrNull(1)
+                ?: ATOM_TAG_ID_REGEX.find(entry)?.groupValues?.getOrNull(1)
+                ?: continue
+            val tag = try {
+                URLDecoder.decode(rawTag, "UTF-8").trim()
+            } catch (_: Throwable) {
+                rawTag.trim()
+            }
+            if (tag.isEmpty()) continue
+            if (!wantPrerelease && isPrereleaseTag(tag)) continue
+            tags.add(tag)
+            if (tags.size >= limit) break
+        }
+        return tags.toList()
     }
 
     fun isUpdateAvailable(
@@ -286,11 +325,14 @@ class AppUpdater(
     fun checkUpdate(mirrorPrefix: String? = null): AppUpdateCheckResult {
         onProgress(AppUpdateProgress("checking", null, "正在检查更新…"))
         val channel = getChannel()
-        val feed = fetchFeed(channel, mirrorPrefix)
-            ?: run {
-                onProgress(AppUpdateProgress("error", null, "无法获取更新清单"))
-                return AppUpdateCheckResult(available = false, error = "feed-unavailable")
-            }
+        val outcome = fetchFeed(channel, mirrorPrefix)
+        val feed = outcome.feed
+        if (feed == null) {
+            val code = outcome.error ?: "feed-unavailable"
+            val message = outcome.message ?: "无法获取更新清单"
+            onProgress(AppUpdateProgress("error", null, message))
+            return AppUpdateCheckResult(available = false, error = code)
+        }
         latestFeed = feed
         val available = AppUpdateLogic.isUpdateAvailable(
             currentVersionName = BuildConfig.VERSION_NAME,
@@ -311,7 +353,7 @@ class AppUpdater(
     }
 
     fun downloadAndInstall(mirrorPrefix: String? = null): Pair<Boolean, String?> {
-        val feed = latestFeed ?: fetchFeed(getChannel(), mirrorPrefix)
+        val feed = latestFeed ?: fetchFeed(getChannel(), mirrorPrefix).feed
             ?: return false to "no-update-feed"
         latestFeed = feed
 
@@ -378,31 +420,119 @@ class AppUpdater(
         return launchApkInstall(apkFile)
     }
 
-    private fun fetchFeed(channel: String, mirrorPrefix: String?): AndroidUpdateFeed? {
-        val primaryUrl = AppUpdateLogic.applyMirrorPrefix(
-            if (channel == "beta") AppUpdateLogic.BETA_FEED_URL else AppUpdateLogic.STABLE_FEED_URL,
-            mirrorPrefix,
-        )
-        fetchString(primaryUrl)?.let { body ->
-            AppUpdateLogic.parseFeedJson(body, channel)?.let { return it }
-        }
-        // Fallback to GitHub Releases API (e.g. prerelease tag not pinned to `beta` tag)
-        fetchString(AppUpdateLogic.GITHUB_RELEASES_API_URL, githubApi = true)?.let { apiJson ->
-            AppUpdateLogic.parseGitHubReleasesFallback(apiJson, channel)?.let { return it }
-        }
-        return null
+    private sealed class HttpFetchResult {
+        data class Ok(val body: String) : HttpFetchResult()
+        data class HttpError(val code: Int) : HttpFetchResult()
+        data class NetworkError(val message: String) : HttpFetchResult()
     }
 
-    private fun fetchString(url: String, githubApi: Boolean = false): String? = try {
+    private data class FetchFeedOutcome(
+        val feed: AndroidUpdateFeed? = null,
+        val error: String? = null,
+        val message: String? = null,
+    )
+
+    private fun fetchFeed(channel: String, mirrorPrefix: String?): FetchFeedOutcome {
+        var sawRateLimit = false
+        var sawNetworkError = false
+        var sawNotFound = false
+
+        fun recordFailure(res: HttpFetchResult) {
+            when (res) {
+                is HttpFetchResult.Ok -> Unit
+                is HttpFetchResult.HttpError -> {
+                    when (res.code) {
+                        403, 429 -> sawRateLimit = true
+                        404 -> sawNotFound = true
+                    }
+                }
+                is HttpFetchResult.NetworkError -> sawNetworkError = true
+            }
+        }
+
+        fun tryFeedJsonUrl(rawUrl: String, defaultChannel: String): AndroidUpdateFeed? {
+            val url = AppUpdateLogic.applyMirrorPrefix(rawUrl, mirrorPrefix)
+            return when (val res = fetchString(url)) {
+                is HttpFetchResult.Ok -> AppUpdateLogic.parseFeedJson(res.body, defaultChannel)
+                else -> {
+                    recordFailure(res)
+                    null
+                }
+            }
+        }
+
+        // 1. Stable channel fast path: GitHub's latest release redirect (no API rate limit)
+        if (channel != "beta") {
+            tryFeedJsonUrl(AppUpdateLogic.STABLE_FEED_URL, "stable")?.let {
+                return FetchFeedOutcome(feed = it)
+            }
+        }
+
+        // 2. Public releases.atom on github.com (no 60 req/hr API rate limit, mirror-friendly,
+        //    fetches the exact tag's beta-android.json / latest-android.json with versionCode & sha256)
+        val atomUrl = AppUpdateLogic.applyMirrorPrefix(AppUpdateLogic.RELEASES_ATOM_URL, mirrorPrefix)
+        when (val atomRes = fetchString(atomUrl)) {
+            is HttpFetchResult.Ok -> {
+                val candidateTags = AppUpdateLogic.parseReleasesAtomTags(atomRes.body, channel, limit = 5)
+                if (candidateTags.isEmpty()) {
+                    sawNotFound = true
+                }
+                for (tag in candidateTags) {
+                    val tagChannel = if (AppUpdateLogic.isPrereleaseTag(tag)) "beta" else "stable"
+                    tryFeedJsonUrl(AppUpdateLogic.feedUrlForTag(tag), tagChannel)?.let {
+                        return FetchFeedOutcome(feed = it)
+                    }
+                }
+            }
+            else -> recordFailure(atomRes)
+        }
+
+        // 3. Final fallback: GitHub Releases API
+        when (val apiRes = fetchString(AppUpdateLogic.GITHUB_RELEASES_API_URL, githubApi = true)) {
+            is HttpFetchResult.Ok -> {
+                AppUpdateLogic.parseGitHubReleasesFallback(apiRes.body, channel)?.let {
+                    return FetchFeedOutcome(feed = it)
+                }
+                sawNotFound = true
+            }
+            else -> recordFailure(apiRes)
+        }
+
+        return when {
+            sawRateLimit -> FetchFeedOutcome(
+                error = "rate-limited",
+                message = "GitHub 请求受限，请稍后重试",
+            )
+            sawNetworkError && !sawNotFound -> FetchFeedOutcome(
+                error = "network-error",
+                message = "网络连接失败，无法检查更新",
+            )
+            sawNotFound -> FetchFeedOutcome(
+                error = "no-release-for-channel",
+                message = if (channel == "stable") "当前正式版暂无安卓安装包" else "当前通道暂无可用安装包",
+            )
+            else -> FetchFeedOutcome(
+                error = "feed-unavailable",
+                message = "无法获取更新清单",
+            )
+        }
+    }
+
+    private fun fetchString(url: String, githubApi: Boolean = false): HttpFetchResult = try {
         val builder = Request.Builder().url(url)
         if (githubApi) {
             builder.header("Accept", "application/vnd.github+json")
         }
         client.newCall(builder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) null else resp.body?.string()
+            if (!resp.isSuccessful) {
+                HttpFetchResult.HttpError(resp.code)
+            } else {
+                val text = resp.body?.string()
+                if (text != null) HttpFetchResult.Ok(text) else HttpFetchResult.HttpError(resp.code)
+            }
         }
-    } catch (_: Throwable) {
-        null
+    } catch (t: Throwable) {
+        HttpFetchResult.NetworkError(t.message ?: "network-error")
     }
 
     private fun launchApkInstall(apkFile: File): Pair<Boolean, String?> {

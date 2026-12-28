@@ -122,4 +122,51 @@ class AppUpdaterTest {
         assertTrue(AppUpdateLogic.verifySha256(file, hash.uppercase()))
         assertFalse(AppUpdateLogic.verifySha256(file, "0".repeat(64)))
     }
+
+    @Test
+    fun parseReleasesAtomTagsRespectsChannelOrderAndResolvesFeedUrl() {
+        val atomXml = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <entry>
+                <id>tag:github.com,2008:Repository/1347375920/v0.3.16-beta.323</id>
+                <link rel="alternate" type="text/html" href="https://github.com/J3n5en/EnsoCode/releases/tag/v0.3.16-beta.323"/>
+                <title>0.3.16-beta.323</title>
+              </entry>
+              <entry>
+                <id>tag:github.com,2008:Repository/1347375920/v0.3.16-beta.322</id>
+                <link rel="alternate" type="text/html" href="https://github.com/J3n5en/EnsoCode/releases/tag/v0.3.16-beta.322"/>
+                <title>0.3.16-beta.322</title>
+              </entry>
+              <entry>
+                <id>tag:github.com,2008:Repository/1347375920/v0.3.16</id>
+                <link rel="alternate" type="text/html" href="https://github.com/J3n5en/EnsoCode/releases/tag/v0.3.16"/>
+                <title>0.3.16</title>
+              </entry>
+              <entry>
+                <id>tag:github.com,2008:Repository/1347375920/v0.3.15</id>
+                <title>0.3.15</title>
+              </entry>
+            </feed>
+        """.trimIndent()
+
+        assertEquals(
+            listOf("v0.3.16-beta.323", "v0.3.16-beta.322", "v0.3.16"),
+            AppUpdateLogic.parseReleasesAtomTags(atomXml, "beta", limit = 3),
+        )
+        assertEquals(
+            listOf("v0.3.16", "v0.3.15"),
+            AppUpdateLogic.parseReleasesAtomTags(atomXml, "stable", limit = 5),
+        )
+        assertTrue(AppUpdateLogic.isPrereleaseTag("v0.3.16-beta.323"))
+        assertFalse(AppUpdateLogic.isPrereleaseTag("v0.3.16"))
+        assertEquals(
+            "https://github.com/J3n5en/EnsoCode/releases/download/v0.3.16-beta.323/beta-android.json",
+            AppUpdateLogic.feedUrlForTag("v0.3.16-beta.323"),
+        )
+        assertEquals(
+            "https://github.com/J3n5en/EnsoCode/releases/download/v0.3.16/latest-android.json",
+            AppUpdateLogic.feedUrlForTag("v0.3.16"),
+        )
+    }
 }
