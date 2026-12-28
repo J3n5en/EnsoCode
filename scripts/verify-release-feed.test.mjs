@@ -450,11 +450,215 @@ sha512: abc123==
     'beta',
     '--expected-version',
     '0.3.16-beta.1',
+    '--android-feed',
+    'optional',
     '--concurrency',
     '2',
   ]);
   assert.equal(args.localDir, 'assets');
   assert.equal(args.channel, 'beta');
   assert.equal(args.expectedVersion, '0.3.16-beta.1');
+  assert.equal(args.androidFeed, 'optional');
   assert.equal(args.concurrency, 2);
+});
+
+test('optional and required Android feed verification works in local and remote modes without breaking desktop invariants', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'verify-release-android-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+
+  const winBytes = Buffer.from('win-installer');
+  const macBytes = Buffer.from('mac-archive');
+  const linuxBytes = Buffer.from('linux-appimage');
+  const apkBytes = Buffer.from('signed-android-apk-bytes');
+  const apkSha256 = createHash('sha256').update(apkBytes).digest('hex');
+
+  writeFileSync(join(dir, 'EnsoCode-Setup-0.3.16.exe'), winBytes);
+  writeFileSync(join(dir, 'EnsoCode-0.3.16-arm64-mac.zip'), macBytes);
+  writeFileSync(join(dir, 'EnsoCode-0.3.16.AppImage'), linuxBytes);
+  writeFileSync(join(dir, 'EnsoCode-0.3.16-android.apk'), apkBytes);
+
+  writeFileSync(
+    join(dir, 'latest.yml'),
+    makeFeedYaml({
+      version: '0.3.16',
+      files: [
+        { url: 'EnsoCode-Setup-0.3.16.exe', sha512: sha512Base64(winBytes), size: winBytes.length },
+      ],
+    })
+  );
+  writeFileSync(
+    join(dir, 'latest-mac.yml'),
+    makeFeedYaml({
+      version: '0.3.16',
+      files: [
+        {
+          url: 'EnsoCode-0.3.16-arm64-mac.zip',
+          sha512: sha512Base64(macBytes),
+          size: macBytes.length,
+        },
+      ],
+    })
+  );
+  writeFileSync(
+    join(dir, 'latest-linux.yml'),
+    makeFeedYaml({
+      version: '0.3.16',
+      files: [
+        {
+          url: 'EnsoCode-0.3.16.AppImage',
+          sha512: sha512Base64(linuxBytes),
+          size: linuxBytes.length,
+        },
+      ],
+    })
+  );
+
+  // Missing latest-android.json: optional skips cleanly, required fails hard.
+  const optMissing = await verifyLocalReleaseDir({
+    localDir: dir,
+    channel: 'latest',
+    expectedVersion: '0.3.16',
+    androidFeed: 'optional',
+  });
+  assert.equal(optMissing.ok, true);
+  assert.equal(optMissing.feeds.length, 3);
+
+  const reqMissing = await verifyLocalReleaseDir({
+    localDir: dir,
+    channel: 'latest',
+    expectedVersion: '0.3.16',
+    androidFeed: 'required',
+  });
+  assert.equal(reqMissing.ok, false);
+  assert.ok(reqMissing.errors.some((e) => e.includes('latest-android.json')));
+
+  // Present latest-android.json: validates schema, version parity, byte size, and sha256.
+  const validAndroidFeed = {
+    versionCode: 3_169_999,
+    versionName: '0.3.16',
+    url: 'https://github.com/J3n5en/EnsoCode/releases/download/v0.3.16/EnsoCode-0.3.16-android.apk',
+    sha256: apkSha256,
+    size: apkBytes.length,
+    channel: 'stable',
+    releaseNotes: 'Release 0.3.16',
+    publishedAt: '2026-04-15T10:00:00.000Z',
+  };
+  writeFileSync(join(dir, 'latest-android.json'), JSON.stringify(validAndroidFeed, null, 2));
+
+  const localOk = await verifyLocalReleaseDir({
+    localDir: dir,
+    channel: 'latest',
+    expectedVersion: '0.3.16',
+    androidFeed: 'required',
+  });
+  assert.equal(localOk.ok, true);
+  assert.equal(localOk.feeds.length, 4);
+  const apkItem = localOk.artifacts.find((a) => a.feedName === 'latest-android.json');
+  assert.ok(apkItem?.ok && apkItem.sha256Verified);
+
+  // Corrupted APK with same byte length must fail sha256 check.
+  writeFileSync(join(dir, 'EnsoCode-0.3.16-android.apk'), Buffer.from('Z'.repeat(apkBytes.length)));
+  const badSha = await verifyLocalReleaseDir({
+    localDir: dir,
+    channel: 'latest',
+    expectedVersion: '0.3.16',
+    androidFeed: 'optional',
+  });
+  assert.equal(badSha.ok, false);
+  assert.ok(badSha.errors.some((e) => e.includes('sha256 mismatch')));
+
+  // Remote mode: 404 skips in optional mode, fails in required mode, and verifies HEAD + Range when present.
+  const feeds = makeStandardFeeds('0.3.16');
+  const remoteSizes = {
+    'EnsoCode-Setup-0.3.16.exe': 1000,
+    'EnsoCode-0.3.16-arm64-mac.zip': 2000,
+    'EnsoCode-0.3.16-arm64.dmg': 2500,
+    'EnsoCode-0.3.16-x64-mac.zip': 2100,
+    'EnsoCode-0.3.16-x64.dmg': 2600,
+    'EnsoCode-0.3.16.AppImage': 3000,
+    'EnsoCode-0.3.16-android.apk': apkBytes.length,
+  };
+  const remoteBase = 'https://github.com/J3n5en/EnsoCode/releases/download/v0.3.16';
+
+  const makeRemoteFetch = (includeAndroid) => async (url, init) => {
+    const name = url.split('/').pop();
+    if (init.method === 'GET' && !init.headers?.Range) {
+      if (feeds[name]) return mockResponse({ status: 200, body: feeds[name] });
+      if (includeAndroid && name === 'latest-android.json') {
+        return mockResponse({ status: 200, body: JSON.stringify(validAndroidFeed) });
+      }
+      return mockResponse({ status: 404 });
+    }
+    if (init.method === 'HEAD' && remoteSizes[name] !== undefined) {
+      return mockResponse({ status: 200, headers: { 'content-length': remoteSizes[name] } });
+    }
+    return mockResponse({ status: 404 });
+  };
+
+  const remoteOptAbsent = await verifyRemoteRelease({
+    baseUrl: remoteBase,
+    expectedVersion: '0.3.16',
+    androidFeed: 'optional',
+    fetchImpl: makeRemoteFetch(false),
+  });
+  assert.equal(remoteOptAbsent.ok, true);
+  assert.equal(remoteOptAbsent.feeds.length, 3);
+
+  const remoteReqAbsent = await verifyRemoteRelease({
+    baseUrl: remoteBase,
+    expectedVersion: '0.3.16',
+    androidFeed: 'required',
+    fetchImpl: makeRemoteFetch(false),
+  });
+  assert.equal(remoteReqAbsent.ok, false);
+  assert.ok(remoteReqAbsent.errors.some((e) => e.includes('latest-android.json')));
+
+  const remotePresent = await verifyRemoteRelease({
+    baseUrl: remoteBase,
+    expectedVersion: '0.3.16',
+    androidFeed: 'required',
+    fetchImpl: makeRemoteFetch(true),
+  });
+  assert.equal(remotePresent.ok, true);
+  assert.equal(remotePresent.feeds.length, 4);
+  assert.equal(remotePresent.artifacts.length, 7);
+
+  // Draft assets JSON mode with Android feed (matching and mismatched sizes).
+  const assetsJsonPath = join(dir, 'assets.json');
+  writeFileSync(
+    assetsJsonPath,
+    JSON.stringify({
+      assets: [
+        { name: 'EnsoCode-Setup-0.3.16.exe', size: winBytes.length },
+        { name: 'EnsoCode-0.3.16-arm64-mac.zip', size: macBytes.length },
+        { name: 'EnsoCode-0.3.16.AppImage', size: linuxBytes.length },
+        { name: 'EnsoCode-0.3.16-android.apk', size: apkBytes.length },
+      ],
+    })
+  );
+  const draftOk = await verifyLocalReleaseDir({
+    localDir: dir,
+    channel: 'latest',
+    expectedVersion: '0.3.16',
+    assetsJsonPath,
+    androidFeed: 'required',
+  });
+  assert.equal(draftOk.ok, true);
+  assert.equal(draftOk.feeds.length, 4);
+
+  // Channel mismatch and version mismatch on Android feed must fail hard.
+  writeFileSync(
+    join(dir, 'latest-android.json'),
+    JSON.stringify({ ...validAndroidFeed, channel: 'beta', versionName: '0.3.15' })
+  );
+  const badMeta = await verifyLocalReleaseDir({
+    localDir: dir,
+    channel: 'latest',
+    expectedVersion: '0.3.16',
+    assetsJsonPath,
+    androidFeed: 'required',
+  });
+  assert.equal(badMeta.ok, false);
+  assert.ok(badMeta.errors.some((e) => e.includes('channel "beta"')));
+  assert.ok(badMeta.errors.some((e) => e.includes('version "0.3.15"')));
 });

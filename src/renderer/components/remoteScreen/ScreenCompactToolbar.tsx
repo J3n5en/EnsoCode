@@ -5,10 +5,14 @@ import {
   Ellipsis,
   Keyboard,
   type LucideIcon,
+  RectangleHorizontal,
+  RotateCw,
+  Smartphone,
   X,
 } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
+import type { NativeScreenOrientation } from './screenNativeHost';
 
 /** direct、relay 是画面走的线路；unknown 是连着但还没查到；trouble 是断开或画面卡住 */
 export type ScreenLinkState = 'direct' | 'relay' | 'unknown' | 'trouble';
@@ -37,14 +41,25 @@ interface BarButtonProps {
   expanded?: boolean;
   active?: boolean;
   danger?: boolean;
+  dataOrientation?: NativeScreenOrientation;
   onClick: () => void;
 }
 
-function BarButton({ name, icon: Icon, label, expanded, active, danger, onClick }: BarButtonProps) {
+function BarButton({
+  name,
+  icon: Icon,
+  label,
+  expanded,
+  active,
+  danger,
+  dataOrientation,
+  onClick,
+}: BarButtonProps) {
   return (
     <button
       type="button"
       data-enso={name}
+      data-orientation={dataOrientation}
       onClick={onClick}
       aria-expanded={expanded}
       aria-label={label}
@@ -64,6 +79,20 @@ function BarButton({ name, icon: Icon, label, expanded, active, danger, onClick 
   );
 }
 
+const ORIENTATION_META: Readonly<
+  Record<
+    NativeScreenOrientation,
+    {
+      icon: LucideIcon;
+      labelKey: 'Orientation: Auto' | 'Orientation: Landscape' | 'Orientation: Portrait';
+    }
+  >
+> = {
+  auto: { icon: RotateCw, labelKey: 'Orientation: Auto' },
+  landscape: { icon: RectangleHorizontal, labelKey: 'Orientation: Landscape' },
+  portrait: { icon: Smartphone, labelKey: 'Orientation: Portrait' },
+};
+
 export interface ScreenCompactToolbarProps {
   sourceLabel: string;
   link: ScreenLinkState;
@@ -71,6 +100,8 @@ export interface ScreenCompactToolbarProps {
   modeIcon: LucideIcon;
   open: 'source' | 'touch' | 'more' | null;
   keyboardOpen: boolean;
+  orientation?: NativeScreenOrientation;
+  onOrientation?: () => void;
   onSource: () => void;
   onTouch: () => void;
   onKeyboard: () => void;
@@ -87,6 +118,8 @@ export function ScreenCompactToolbar({
   modeIcon,
   open,
   keyboardOpen,
+  orientation,
+  onOrientation,
   onSource,
   onTouch,
   onKeyboard,
@@ -95,6 +128,7 @@ export function ScreenCompactToolbar({
   onDisconnect,
 }: ScreenCompactToolbarProps) {
   const { t } = useI18n();
+  const orientationMeta = orientation ? ORIENTATION_META[orientation] : null;
   return (
     <div
       data-enso="screen-toolbar"
@@ -135,6 +169,16 @@ export function ScreenCompactToolbar({
         active={keyboardOpen}
         onClick={onKeyboard}
       />
+      {orientationMeta && orientation && onOrientation && (
+        <BarButton
+          name="screen-orientation-toggle"
+          icon={orientationMeta.icon}
+          label={t(orientationMeta.labelKey)}
+          active={orientation !== 'auto'}
+          dataOrientation={orientation}
+          onClick={onOrientation}
+        />
+      )}
       <BarButton
         name="screen-more-toggle"
         icon={Ellipsis}

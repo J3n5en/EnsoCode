@@ -261,6 +261,18 @@ describe('buildGitGraph 角色配色与虚拟行', () => {
     ).toEqual([3, 4, 5, 6, 7, 3]);
   });
 
+  it('current 与 base 指向同一引用 id 时 current 配色优先', () => {
+    const commits = [graphCommit('h', ['o'], ['refs/heads/main']), graphCommit('o', [])];
+    const refs: GitGraphRefs = {
+      current: { id: 'refs/heads/main', name: 'main', revision: 'h' },
+      remote: { id: 'refs/remotes/origin/main', name: 'origin/main', revision: 'o' },
+      base: { id: 'refs/heads/main', name: 'main', revision: 'h' },
+    };
+    const rows = buildGitGraph(commits, { refs, mergeBase: 'o' });
+
+    expect(rows.find((row) => row.hash === 'h')?.color).toBe(0);
+  });
+
   it('分歧时在 merge-base 前插入 incoming 虚拟行、在 HEAD 前插入 outgoing 虚拟行', () => {
     const rows = buildGitGraph(divergedCommits, {
       refs: divergedRefs,
@@ -352,6 +364,66 @@ describe('buildGitGraph 角色配色与虚拟行', () => {
       base: null,
     };
     expect(buildGitGraph(commits, { refs: sameRevision, mergeBase: 'h' })).toHaveLength(3);
+  });
+  it('merge-base 经远端 merge 的第二父到达时仍插入 incoming 虚拟行', () => {
+    const commits = [
+      graphCommit('M', ['p1', 'h'], ['refs/remotes/origin/feature']),
+      graphCommit('p1', ['o']),
+      graphCommit('h', ['o'], ['refs/heads/feature']),
+      graphCommit('o', []),
+    ];
+    const refs: GitGraphRefs = {
+      current: { id: 'refs/heads/feature', name: 'feature', revision: 'h' },
+      remote: { id: 'refs/remotes/origin/feature', name: 'origin/feature', revision: 'M' },
+      base: null,
+    };
+    const rows = buildGitGraph(commits, { refs, mergeBase: 'h' });
+
+    expect(rows.map((row) => row.hash)).toEqual([
+      'M',
+      'p1',
+      GIT_GRAPH_INCOMING_CHANGES_ID,
+      'h',
+      'o',
+    ]);
+    expect(rows.find((row) => row.kind === 'incoming')).toMatchObject({
+      kind: 'incoming',
+      lane: 1,
+      color: 1,
+      referenceName: 'origin/feature',
+    });
+  });
+
+  it('远端泳道带 base 配色且当前分支也在等待 merge-base 时，incoming 落在远端泳道', () => {
+    const commits = [
+      graphCommit('M', ['p1', 'm'], ['refs/remotes/origin/main']),
+      graphCommit('p1', ['o']),
+      graphCommit('h', ['m'], ['refs/heads/feature']),
+      graphCommit('m', ['o'], ['refs/heads/main']),
+      graphCommit('o', []),
+    ];
+    const refs: GitGraphRefs = {
+      current: { id: 'refs/heads/feature', name: 'feature', revision: 'h' },
+      remote: { id: 'refs/remotes/origin/main', name: 'origin/main', revision: 'M' },
+      base: { id: 'refs/heads/main', name: 'main', revision: 'm' },
+    };
+    const rows = buildGitGraph(commits, { refs, mergeBase: 'm' });
+
+    expect(rows.map((row) => row.hash)).toEqual([
+      'M',
+      'p1',
+      GIT_GRAPH_OUTGOING_CHANGES_ID,
+      'h',
+      GIT_GRAPH_INCOMING_CHANGES_ID,
+      'm',
+      'o',
+    ]);
+    expect(rows.find((row) => row.kind === 'incoming')).toMatchObject({
+      kind: 'incoming',
+      lane: 1,
+      color: 1,
+      referenceName: 'origin/main',
+    });
   });
 });
 

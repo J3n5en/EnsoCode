@@ -25,6 +25,7 @@ import {
 import { type TFunction, useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { isImeKeyEvent } from './ScreenLiveKeyboard';
+import { tryReadNativeClipboard, tryWriteNativeClipboard } from './screenNativeHost';
 
 export interface ScreenQuickRowProps {
   platform: string; // 'darwin' | 'win32' | 'linux' | ...
@@ -134,6 +135,10 @@ function buildQuickShortcuts(platform: string, t: TFunction): readonly QuickShor
 }
 
 async function readBrowserClipboard(): Promise<string | null> {
+  const native = await tryReadNativeClipboard();
+  if (native.handled) {
+    return native.payload?.text ?? null;
+  }
   const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
   if (!clipboard || typeof clipboard.readText !== 'function') return null;
   try {
@@ -144,6 +149,9 @@ async function readBrowserClipboard(): Promise<string | null> {
 }
 
 async function writeBrowserClipboard(text: string): Promise<boolean> {
+  if (await tryWriteNativeClipboard({ text })) {
+    return true;
+  }
   const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
   if (clipboard && typeof clipboard.writeText === 'function') {
     try {
@@ -313,14 +321,16 @@ export function ScreenQuickRow({
         showNotice('error', t('Remote clipboard is empty'));
         return;
       }
-      const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
-      let copiedToPhone = false;
-      if (clipboard && typeof clipboard.writeText === 'function') {
-        try {
-          await clipboard.writeText(res.text);
-          copiedToPhone = true;
-        } catch {
-          copiedToPhone = false;
+      let copiedToPhone = await tryWriteNativeClipboard({ text: res.text });
+      if (!copiedToPhone) {
+        const clipboard = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
+        if (clipboard && typeof clipboard.writeText === 'function') {
+          try {
+            await clipboard.writeText(res.text);
+            copiedToPhone = true;
+          } catch {
+            copiedToPhone = false;
+          }
         }
       }
       if (!mountedRef.current) return;

@@ -2,23 +2,43 @@ import { attachHeartbeat } from '@enso/pair';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ackNativeSystemAction,
+  checkNativeAppUpdate,
+  clearNativeLocalNotifications,
   createNativeOrBrowserRelaySocket,
+  downloadAndInstallNativeUpdate,
+  getNativeAppVersion,
   getNativeBridge,
+  getNativeKeepAliveStatus,
+  hasNativeAppUpdate,
+  hasNativeChrome,
   hasNativeDeskProxy,
+  hasNativeKeepAlive,
+  hasNativeLocalNotify,
   hasNativePip,
+  hasNativeQrScan,
+  hasNativeRemoteScreen,
   hasNativeSystemActions,
+  isNativeAndroidApp,
+  isNativeApp,
   isNativeIosApp,
+  type NativeAppUpdateProgress,
   type NativePipSnapshot,
   type NativePipStatus,
+  postNativeLocalNotification,
   pushNativePipState,
   pushNativeWidgetState,
   registerNativeDeskFetcher,
+  requestNativeIgnoreBatteryOptimizations,
   requestNativeQrScan,
   resolveNativePushGatewayOrigin,
+  setNativeKeepAlive,
   setNativePipAspect,
   setNativePipAuto,
+  setNativeSystemBarStyle,
+  setNativeUpdateChannel,
   startNativePip,
   stopNativePip,
+  subscribeNativeAppUpdateProgress,
   subscribeNativePipState,
   subscribeNativeSystemActions,
 } from './nativeBridge';
@@ -1382,10 +1402,10 @@ describe('nativeBridge 画中画', () => {
     expect(hasNativePip()).toBe(true);
   });
 
-  it('非 iOS 原生壳（浏览器 / 主屏 PWA / 安卓 / 桌面）没有画中画，也不碰任何原生画中画接口', () => {
-    const makeBridge = (platform: string) => ({
+  it('非原生壳（浏览器 / 主屏 PWA / 桌面）与未声明 pip 的壳没有画中画；iOS 与声明 pip:true 的 Android 原生壳均支持', () => {
+    const makeBridge = (platform: string, pip = true) => ({
       platform,
-      pip: true,
+      pip,
       startPip: vi.fn(),
       stopPip: vi.fn(),
       setPipAuto: vi.fn(),
@@ -1408,8 +1428,11 @@ describe('nativeBridge 画中画', () => {
     expect(hasNativePip()).toBe(false);
     expect(exercise()).not.toHaveBeenCalled();
 
-    for (const platform of ['android', 'web', '']) {
-      const bridge = makeBridge(platform);
+    for (const bridge of [
+      makeBridge('web', true),
+      makeBridge('', true),
+      makeBridge('android', false),
+    ]) {
       setBridge(bridge);
       expect(hasNativePip()).toBe(false);
       expect(exercise()).not.toHaveBeenCalled();
@@ -1418,14 +1441,16 @@ describe('nativeBridge 画中画', () => {
       }
     }
 
-    const ios = makeBridge('ios');
-    setBridge(ios);
-    expect(hasNativePip()).toBe(true);
-    exercise();
-    expect(ios.startPip).toHaveBeenCalledTimes(1);
-    expect(ios.setPipAspect).toHaveBeenCalledWith('square');
-    expect(ios.updatePipState).toHaveBeenCalledWith(snapshot);
-    expect(ios.onPipState).toHaveBeenCalledTimes(1);
+    for (const platform of ['ios', 'android'] as const) {
+      const native = makeBridge(platform, true);
+      setBridge(native);
+      expect(hasNativePip()).toBe(true);
+      exercise();
+      expect(native.startPip).toHaveBeenCalledTimes(1);
+      expect(native.setPipAspect).toHaveBeenCalledWith('square');
+      expect(native.updatePipState).toHaveBeenCalledWith(snapshot);
+      expect(native.onPipState).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('start / stop / setAuto / push 原样转给原生，原生抛错不外泄', () => {
@@ -1519,5 +1544,133 @@ describe('nativeBridge 画中画', () => {
     ackNativeSystemAction('a1', true);
     expect(ackSystemAction).toHaveBeenCalledWith('a1', true, undefined);
     off2();
+  });
+
+  it('Android M1+M2+M3 契约（平台识别 / chrome / keepAlive / localNotify / remoteScreen / appUpdate）完整桥接且浏览器透明降级', async () => {
+    setBridge(undefined);
+    expect(isNativeApp()).toBe(false);
+    expect(isNativeIosApp()).toBe(false);
+    expect(isNativeAndroidApp()).toBe(false);
+    expect(hasNativeQrScan()).toBe(false);
+    expect(hasNativeChrome()).toBe(false);
+    expect(hasNativeKeepAlive()).toBe(false);
+    expect(hasNativeLocalNotify()).toBe(false);
+    expect(hasNativeRemoteScreen()).toBe(false);
+    expect(hasNativeAppUpdate()).toBe(false);
+    expect(await getNativeKeepAliveStatus()).toBeNull();
+    expect(await getNativeAppVersion()).toBeNull();
+    expect(await checkNativeAppUpdate()).toBeNull();
+    expect(await downloadAndInstallNativeUpdate()).toEqual({ ok: false, error: 'unsupported' });
+
+    let progressCb: ((s: NativeAppUpdateProgress) => void) | undefined;
+    const androidBridge = {
+      platform: 'android' as const,
+      scanQr: vi.fn(async () => 'enso://pair?relay=https://r&pk=1'),
+      chrome: true,
+      setSystemBarStyle: vi.fn(),
+      keepAlive: true,
+      setKeepAlive: vi.fn(),
+      getKeepAliveStatus: vi.fn(async () => ({
+        enabled: true,
+        running: true,
+        ignoringBatteryOptimizations: false,
+      })),
+      requestIgnoreBatteryOptimizations: vi.fn(),
+      localNotify: true,
+      postLocalNotification: vi.fn(),
+      clearLocalNotifications: vi.fn(),
+      remoteScreen: true,
+      appUpdate: true,
+      getAppVersion: vi.fn(async () => ({
+        versionName: '0.3.15',
+        versionCode: 315,
+        channel: 'beta' as const,
+      })),
+      setUpdateChannel: vi.fn(),
+      checkAppUpdate: vi.fn(async () => ({
+        available: true,
+        versionName: '0.3.16',
+        versionCode: 316,
+        sizeBytes: 12_500_000,
+        releaseNotes: 'Android M1+M2+M3',
+      })),
+      downloadAndInstallUpdate: vi.fn(async () => ({ ok: true })),
+      onAppUpdateProgress: vi.fn((cb: (s: NativeAppUpdateProgress) => void) => {
+        progressCb = cb;
+      }),
+    };
+    setBridge(androidBridge);
+
+    expect(isNativeApp()).toBe(true);
+    expect(isNativeAndroidApp()).toBe(true);
+    expect(isNativeIosApp()).toBe(false);
+    expect(hasNativeQrScan()).toBe(true);
+    expect(hasNativeChrome()).toBe(true);
+    expect(hasNativeKeepAlive()).toBe(true);
+    expect(hasNativeLocalNotify()).toBe(true);
+    expect(hasNativeRemoteScreen()).toBe(true);
+    expect(hasNativeAppUpdate()).toBe(true);
+
+    // Chrome dedupes identical payloads on the same bridge
+    setNativeSystemBarStyle({ topColor: 'rgb(0, 0, 0)', lightStatusBar: false, immersive: true });
+    setNativeSystemBarStyle({ topColor: 'rgb(0, 0, 0)', lightStatusBar: false, immersive: true });
+    expect(androidBridge.setSystemBarStyle).toHaveBeenCalledTimes(1);
+    setNativeSystemBarStyle({
+      topColor: 'rgb(255, 255, 255)',
+      lightStatusBar: true,
+      immersive: true,
+    });
+    expect(androidBridge.setSystemBarStyle).toHaveBeenCalledTimes(2);
+
+    // Keep-alive
+    setNativeKeepAlive(true);
+    expect(androidBridge.setKeepAlive).toHaveBeenCalledWith(true);
+    expect(await getNativeKeepAliveStatus()).toEqual({
+      enabled: true,
+      running: true,
+      ignoringBatteryOptimizations: false,
+    });
+    requestNativeIgnoreBatteryOptimizations();
+    expect(androidBridge.requestIgnoreBatteryOptimizations).toHaveBeenCalledTimes(1);
+
+    // Local notify
+    postNativeLocalNotification({
+      id: 'approval:1',
+      sessionId: 's1',
+      kind: 'approval',
+      title: '等待审批',
+      body: 'bash',
+      actionId: '1',
+    });
+    expect(androidBridge.postLocalNotification).toHaveBeenCalledTimes(1);
+    clearNativeLocalNotifications('s1');
+    expect(androidBridge.clearLocalNotifications).toHaveBeenCalledWith('s1');
+
+    // App update + progress fan-out
+    expect(await getNativeAppVersion()).toEqual({
+      versionName: '0.3.15',
+      versionCode: 315,
+      channel: 'beta',
+    });
+    setNativeUpdateChannel('stable');
+    expect(androidBridge.setUpdateChannel).toHaveBeenCalledWith('stable');
+    expect(await checkNativeAppUpdate()).toMatchObject({
+      available: true,
+      versionName: '0.3.16',
+      versionCode: 316,
+    });
+    expect(await downloadAndInstallNativeUpdate({ mirrorPrefix: 'https://ghproxy/' })).toEqual({
+      ok: true,
+    });
+
+    const states: NativeAppUpdateProgress[] = [];
+    const off = subscribeNativeAppUpdateProgress((s) => states.push(s));
+    progressCb?.({ phase: 'downloading', progress: 0.42, message: '下载中' });
+    expect(states).toEqual([{ phase: 'downloading', progress: 0.42, message: '下载中' }]);
+    const late: NativeAppUpdateProgress[] = [];
+    const offLate = subscribeNativeAppUpdateProgress((s) => late.push(s));
+    expect(late).toEqual([{ phase: 'downloading', progress: 0.42, message: '下载中' }]);
+    off();
+    offLate();
   });
 });

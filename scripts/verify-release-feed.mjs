@@ -8,14 +8,31 @@ import { createReadStream } from 'node:fs';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import {
+  androidFeedFilename,
+  computeFileSha256Hex,
+  extractAndroidArtifactFilename,
+  normalizeAndroidChannel,
+  parseAndroidFeedJson,
+} from './generate-android-feed.mjs';
 
 export const DEFAULT_CONCURRENCY = 4;
 export const DEFAULT_TIMEOUT_MS = 15_000;
+export const ANDROID_FEED_MODES = Object.freeze(['off', 'optional', 'required']);
 
 export const CHANNEL_FEEDS = Object.freeze({
   latest: Object.freeze(['latest.yml', 'latest-mac.yml', 'latest-linux.yml']),
   beta: Object.freeze(['beta.yml', 'beta-mac.yml', 'beta-linux.yml']),
 });
+
+function validateAndroidFeedMode(mode) {
+  if (!ANDROID_FEED_MODES.includes(mode)) {
+    throw new Error(
+      `Unknown --android-feed mode "${mode}" (expected: ${ANDROID_FEED_MODES.join(', ')})`
+    );
+  }
+  return mode;
+}
 
 export function feedsForChannel(channel = 'latest') {
   const feeds = CHANNEL_FEEDS[channel];
@@ -313,6 +330,8 @@ async function loadAssetsJsonMap(assetsJsonPath) {
  * Pre-upload verification: parse all required feeds in `localDir`, verify cross-platform
  * version parity, and verify every declared artifact exists with matching byte size
  * (plus SHA-512 when checking local files on disk, or size parity against `assetsJsonPath`).
+ * When `androidFeed` is `'optional'` or `'required'`, also verifies `latest-android.json` /
+ * `beta-android.json` and its APK (size + SHA-256 locally, or size in `assetsJsonPath`).
  */
 export async function verifyLocalReleaseDir({
   localDir,
@@ -320,9 +339,12 @@ export async function verifyLocalReleaseDir({
   feeds = feedsForChannel(channel),
   expectedVersion,
   assetsJsonPath,
+  androidFeed = 'off',
+  androidFeedFile,
 }) {
   if (!localDir) throw new Error('localDir is required');
   if (!feeds.length) throw new Error('at least one feed file is required');
+  validateAndroidFeedMode(androidFeed);
 
   const resolvedDir = path.resolve(localDir);
   const errors = [];
@@ -346,9 +368,14 @@ export async function verifyLocalReleaseDir({
     }
   }
 
-  const version = checkVersionParity(manifests, expectedVersion, errors);
+  let version = checkVersionParity(manifests, expectedVersion, errors);
   const assetsMap = assetsJsonPath ? await loadAssetsJsonMap(assetsJsonPath) : null;
   const artifacts = [];
+  const feedsSummary = manifests.map((m) => ({
+    feedName: m.feedName,
+    version: m.version,
+    artifactCount: m.files.length,
+  }));
 
   for (const manifest of manifests) {
     for (const file of manifest.files) {
@@ -490,15 +517,180 @@ export async function verifyLocalReleaseDir({
     }
   }
 
+  if (androidFeed !== 'off') {
+    const resolvedAndroidFeedFile = androidFeedFile ?? androidFeedFilename(channel);
+    const androidFeedPath = path.join(resolvedDir, resolvedAndroidFeedFile);
+    let rawAndroidContent = null;
+    try {
+      rawAndroidContent = await readFile(androidFeedPath, 'utf8');
+    } catch (err) {
+      const isMissing = err && typeof err === 'object' && err.code === 'ENOENT';
+      if (!isMissing || androidFeed === 'required') {
+        errors.push(
+          `Missing required Android feed "${resolvedAndroidFeedFile}" in ${resolvedDir}: ${err instanceof Error ? err.message : String(err)}`
+        );
+      }
+    }
+
+    if (rawAndroidContent !== null) {
+      let androidManifest = null;
+      try {
+        androidManifest = parseAndroidFeedJson(rawAndroidContent, resolvedAndroidFeedFile);
+      } catch (err) {
+        errors.push(err instanceof Error ? err.message : String(err));
+      }
+
+      if (androidManifest) {
+        const expectedAndroidChannel = normalizeAndroidChannel(channel);
+        if (androidManifest.channel && androidManifest.channel !== expectedAndroidChannel) {
+          errors.push(
+            `${resolvedAndroidFeedFile}: channel "${androidManifest.channel}" does not match expected "${expectedAndroidChannel}"`
+          );
+        }
+        const baselineVersion = expectedVersion || version;
+        if (baselineVersion && androidManifest.versionName !== baselineVersion) {
+          errors.push(
+            expectedVersion
+              ? `${resolvedAndroidFeedFile}: version "${androidManifest.versionName}" does not match expected "${expectedVersion}"`
+              : `${resolvedAndroidFeedFile}: version mismatch ("${androidManifest.versionName}" vs "${baselineVersion}")`
+          );
+        }
+        if (!version) version = androidManifest.versionName;
+
+        feedsSummary.push({
+          feedName: resolvedAndroidFeedFile,
+          version: androidManifest.versionName,
+          artifactCount: 1,
+        });
+
+        const apkName = extractAndroidArtifactFilename(
+          androidManifest.url,
+          resolvedAndroidFeedFile
+        );
+        const candidates = [apkName];
+        const encodedName = encodeURIComponent(apkName);
+        if (encodedName !== apkName) candidates.push(encodedName);
+
+        if (assetsMap) {
+          const matchedName = candidates.find((name) => assetsMap.has(name));
+          if (!matchedName) {
+            const message = `${resolvedAndroidFeedFile}: artifact "${apkName}" missing from draft release assets`;
+            errors.push(message);
+            artifacts.push({
+              feedName: resolvedAndroidFeedFile,
+              url: androidManifest.url,
+              expectedSize: androidManifest.size,
+              actualSize: null,
+              method: 'assets-json',
+              ok: false,
+              error: message,
+            });
+          } else {
+            const actualSize = assetsMap.get(matchedName);
+            if (actualSize !== androidManifest.size) {
+              const message = `${resolvedAndroidFeedFile}: artifact "${apkName}" size mismatch (expected ${androidManifest.size}, got ${actualSize})`;
+              errors.push(message);
+              artifacts.push({
+                feedName: resolvedAndroidFeedFile,
+                url: androidManifest.url,
+                expectedSize: androidManifest.size,
+                actualSize,
+                method: 'assets-json',
+                ok: false,
+                error: message,
+              });
+            } else {
+              artifacts.push({
+                feedName: resolvedAndroidFeedFile,
+                url: androidManifest.url,
+                expectedSize: androidManifest.size,
+                actualSize,
+                method: 'assets-json',
+                ok: true,
+              });
+            }
+          }
+        } else {
+          let foundPath = null;
+          let fileStat = null;
+          for (const name of candidates) {
+            const candidatePath = path.resolve(resolvedDir, name);
+            if (path.dirname(candidatePath) !== resolvedDir) continue;
+            try {
+              const st = await stat(candidatePath);
+              if (st.isFile()) {
+                foundPath = candidatePath;
+                fileStat = st;
+                break;
+              }
+            } catch {
+              // Try next candidate.
+            }
+          }
+
+          if (!foundPath || !fileStat) {
+            const message = `${resolvedAndroidFeedFile}: local artifact "${apkName}" not found in ${resolvedDir}`;
+            errors.push(message);
+            artifacts.push({
+              feedName: resolvedAndroidFeedFile,
+              url: androidManifest.url,
+              expectedSize: androidManifest.size,
+              actualSize: null,
+              method: 'local',
+              sha256Verified: false,
+              ok: false,
+              error: message,
+            });
+          } else if (fileStat.size !== androidManifest.size) {
+            const message = `${resolvedAndroidFeedFile}: local artifact "${apkName}" size mismatch (expected ${androidManifest.size}, got ${fileStat.size})`;
+            errors.push(message);
+            artifacts.push({
+              feedName: resolvedAndroidFeedFile,
+              url: androidManifest.url,
+              expectedSize: androidManifest.size,
+              actualSize: fileStat.size,
+              method: 'local',
+              sha256Verified: false,
+              ok: false,
+              error: message,
+            });
+          } else {
+            const actualSha256 = await computeFileSha256Hex(foundPath);
+            if (actualSha256 !== androidManifest.sha256) {
+              const message = `${resolvedAndroidFeedFile}: local artifact "${apkName}" sha256 mismatch`;
+              errors.push(message);
+              artifacts.push({
+                feedName: resolvedAndroidFeedFile,
+                url: androidManifest.url,
+                expectedSize: androidManifest.size,
+                actualSize: fileStat.size,
+                method: 'local',
+                sha256Verified: false,
+                ok: false,
+                error: message,
+              });
+            } else {
+              artifacts.push({
+                feedName: resolvedAndroidFeedFile,
+                url: androidManifest.url,
+                expectedSize: androidManifest.size,
+                actualSize: fileStat.size,
+                method: 'local',
+                sha256Verified: true,
+                ok: true,
+              });
+            }
+          }
+        }
+      }
+    }
+  }
+
   return {
     ok: errors.length === 0,
     mode: 'local',
     version,
-    feeds: manifests.map((m) => ({
-      feedName: m.feedName,
-      version: m.version,
-      artifactCount: m.files.length,
-    })),
+    feeds: feedsSummary,
     artifacts,
     errors,
   };
@@ -682,10 +874,13 @@ export async function verifyRemoteRelease({
   fetchImpl = globalThis.fetch,
   concurrency = DEFAULT_CONCURRENCY,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  androidFeed = 'off',
+  androidFeedFile,
 }) {
   if (!baseUrl) throw new Error('baseUrl is required');
   if (!feeds.length) throw new Error('at least one feed file is required');
   if (typeof fetchImpl !== 'function') throw new Error('fetch implementation is required');
+  validateAndroidFeedMode(androidFeed);
 
   const normalizedBase = `${baseUrl.replace(/\/+$/, '')}/`;
   const errors = [];
@@ -722,7 +917,12 @@ export async function verifyRemoteRelease({
     else if (entry.manifest) manifests.push(entry.manifest);
   }
 
-  const version = checkVersionParity(manifests, expectedVersion, errors);
+  let version = checkVersionParity(manifests, expectedVersion, errors);
+  const feedsSummary = manifests.map((m) => ({
+    feedName: m.feedName,
+    version: m.version,
+    artifactCount: m.files.length,
+  }));
 
   const tasks = manifests.flatMap((manifest) =>
     manifest.files.map((file) => ({
@@ -731,6 +931,67 @@ export async function verifyRemoteRelease({
       expectedSize: file.size,
     }))
   );
+
+  if (androidFeed !== 'off') {
+    const resolvedAndroidFeedFile = androidFeedFile ?? androidFeedFilename(channel);
+    const androidFeedUrl = new URL(resolvedAndroidFeedFile, normalizedBase).href;
+    let res = null;
+    try {
+      res = await fetchWithTimeout(fetchImpl, androidFeedUrl, { method: 'GET' }, timeoutMs);
+    } catch (err) {
+      errors.push(
+        `Failed to fetch Android feed "${resolvedAndroidFeedFile}" (${androidFeedUrl}): ${err instanceof Error ? err.message : String(err)}`
+      );
+    }
+
+    if (res) {
+      if (res.status === 404 && androidFeed === 'optional') {
+        await drainBody(res);
+      } else if (res.status !== 200) {
+        await drainBody(res);
+        errors.push(
+          `Missing required Android feed "${resolvedAndroidFeedFile}" (${androidFeedUrl}): HTTP ${res.status}`
+        );
+      } else {
+        const body = await res.text();
+        let androidManifest = null;
+        try {
+          androidManifest = parseAndroidFeedJson(body, resolvedAndroidFeedFile);
+        } catch (err) {
+          errors.push(err instanceof Error ? err.message : String(err));
+        }
+
+        if (androidManifest) {
+          const expectedAndroidChannel = normalizeAndroidChannel(channel);
+          if (androidManifest.channel && androidManifest.channel !== expectedAndroidChannel) {
+            errors.push(
+              `${resolvedAndroidFeedFile}: channel "${androidManifest.channel}" does not match expected "${expectedAndroidChannel}"`
+            );
+          }
+          const baselineVersion = expectedVersion || version;
+          if (baselineVersion && androidManifest.versionName !== baselineVersion) {
+            errors.push(
+              expectedVersion
+                ? `${resolvedAndroidFeedFile}: version "${androidManifest.versionName}" does not match expected "${expectedVersion}"`
+                : `${resolvedAndroidFeedFile}: version mismatch ("${androidManifest.versionName}" vs "${baselineVersion}")`
+            );
+          }
+          if (!version) version = androidManifest.versionName;
+
+          feedsSummary.push({
+            feedName: resolvedAndroidFeedFile,
+            version: androidManifest.versionName,
+            artifactCount: 1,
+          });
+          tasks.push({
+            feedName: resolvedAndroidFeedFile,
+            artifactUrl: new URL(androidManifest.url, normalizedBase).href,
+            expectedSize: androidManifest.size,
+          });
+        }
+      }
+    }
+  }
 
   const artifacts = await mapWithConcurrency(tasks, concurrency, (task) =>
     verifyRemoteArtifact({
@@ -750,11 +1011,7 @@ export async function verifyRemoteRelease({
     ok: errors.length === 0,
     mode: 'remote',
     version,
-    feeds: manifests.map((m) => ({
-      feedName: m.feedName,
-      version: m.version,
-      artifactCount: m.files.length,
-    })),
+    feeds: feedsSummary,
     artifacts,
     errors,
   };
@@ -768,6 +1025,8 @@ export function parseCliArgs(argv) {
     feeds: undefined,
     expectedVersion: undefined,
     assetsJsonPath: undefined,
+    androidFeed: 'off',
+    androidFeedFile: undefined,
     concurrency: DEFAULT_CONCURRENCY,
     timeoutMs: DEFAULT_TIMEOUT_MS,
     json: false,
@@ -799,6 +1058,8 @@ export function parseCliArgs(argv) {
         .filter(Boolean);
     } else if (arg === '--expected-version') opts.expectedVersion = next();
     else if (arg === '--assets-json') opts.assetsJsonPath = next();
+    else if (arg === '--android-feed') opts.androidFeed = validateAndroidFeedMode(next());
+    else if (arg === '--android-feed-file') opts.androidFeedFile = next();
     else if (arg === '--concurrency') {
       const n = parseNonNegativeInt(next());
       if (!n) throw new Error('--concurrency must be a positive integer');
@@ -829,7 +1090,7 @@ export function formatReport(result) {
   for (const item of result.artifacts) {
     const status = item.ok ? 'ok  ' : 'FAIL';
     const sizeText = item.actualSize !== null ? `${item.actualSize}B` : 'missing';
-    const hashText = item.sha512Verified ? ' sha512=ok' : '';
+    const hashText = item.sha512Verified ? ' sha512=ok' : item.sha256Verified ? ' sha256=ok' : '';
     lines.push(`  ${status}     [${item.method}] ${item.url} (${sizeText}${hashText})`);
   }
   for (const error of result.errors) {
@@ -839,8 +1100,8 @@ export function formatReport(result) {
 }
 
 const USAGE = `Usage:
-  node scripts/verify-release-feed.mjs --local-dir <dir> [--channel latest|beta] [--expected-version <ver>] [--assets-json <file>]
-  node scripts/verify-release-feed.mjs --base-url <url> [--channel latest|beta] [--expected-version <ver>] [--concurrency 4] [--timeout-ms 15000]`;
+  node scripts/verify-release-feed.mjs --local-dir <dir> [--channel latest|beta] [--expected-version <ver>] [--assets-json <file>] [--android-feed off|optional|required]
+  node scripts/verify-release-feed.mjs --base-url <url> [--channel latest|beta] [--expected-version <ver>] [--android-feed off|optional|required] [--concurrency 4] [--timeout-ms 15000]`;
 
 export async function main(argv = process.argv.slice(2)) {
   const opts = parseCliArgs(argv);
@@ -856,16 +1117,22 @@ export async function main(argv = process.argv.slice(2)) {
   const result = opts.localDir
     ? await verifyLocalReleaseDir({
         localDir: opts.localDir,
+        channel: opts.channel,
         feeds,
         expectedVersion: opts.expectedVersion,
         assetsJsonPath: opts.assetsJsonPath,
+        androidFeed: opts.androidFeed,
+        androidFeedFile: opts.androidFeedFile,
       })
     : await verifyRemoteRelease({
         baseUrl: opts.baseUrl,
+        channel: opts.channel,
         feeds,
         expectedVersion: opts.expectedVersion,
         concurrency: opts.concurrency,
         timeoutMs: opts.timeoutMs,
+        androidFeed: opts.androidFeed,
+        androidFeedFile: opts.androidFeedFile,
       });
 
   const output = opts.json ? JSON.stringify(result, null, 2) : formatReport(result);

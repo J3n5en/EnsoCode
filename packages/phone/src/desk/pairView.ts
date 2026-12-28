@@ -1,5 +1,5 @@
 import { claimPairing, type PairedDevice, parsePairUri, toBase64Url } from '@enso/pair';
-import { isNativeIosApp, requestNativeQrScan } from '../nativeBridge';
+import { hasNativeQrScan, requestNativeQrScan } from '../nativeBridge';
 import { createQrScanner } from '../qr';
 import { isPairPayload, takeInviteFromUrl } from './pairInvite';
 
@@ -27,7 +27,7 @@ export interface PairViewOptions {
 const STYLE = `
 .pv-root{--pv-bg:#fff;--pv-fg:#18181b;--pv-muted:#f4f4f5;--pv-muted-fg:#71717a;--pv-border:#e4e4e7;--pv-primary:#18181b;--pv-primary-fg:#fafafa;--pv-danger:#dc2626;--pv-warn-bg:rgba(245,158,11,.1);--pv-warn-bd:rgba(245,158,11,.32);--pv-warn-fg:#b45309;
 position:fixed;inset:0;z-index:40;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;
-padding:calc(24px + env(safe-area-inset-top)) calc(24px + env(safe-area-inset-right)) calc(24px + env(safe-area-inset-bottom)) calc(24px + env(safe-area-inset-left));
+padding:calc(24px + var(--enso-inset-top, env(safe-area-inset-top, 0px))) calc(24px + var(--enso-inset-right, env(safe-area-inset-right, 0px))) calc(24px + var(--enso-inset-bottom, env(safe-area-inset-bottom, 0px))) calc(24px + var(--enso-inset-left, env(safe-area-inset-left, 0px)));
 background:var(--pv-bg);color:var(--pv-fg);font:14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;box-sizing:border-box;overflow-y:auto}
 @media (prefers-color-scheme:dark){.pv-root{--pv-bg:#252529;--pv-fg:#fafafa;--pv-muted:#3f3f46;--pv-muted-fg:#a1a1aa;--pv-border:#3f3f46;--pv-primary:#fafafa;--pv-primary-fg:#18181b;--pv-danger:#f87171;--pv-warn-fg:#fcd34d}}
 .pv-head{display:flex;flex-direction:column;align-items:center;gap:6px;text-align:center;max-width:360px}
@@ -169,7 +169,7 @@ export function mountPairView(opts: PairViewOptions): { unmount(): void } {
 
   const startScan = async () => {
     setError(null);
-    const native = (opts.isNative ?? isNativeIosApp)();
+    const native = (opts.isNative ?? hasNativeQrScan)();
     if (native) {
       try {
         const scanned = await (opts.nativeScan ?? requestNativeQrScan)();

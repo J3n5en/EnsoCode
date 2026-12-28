@@ -105,6 +105,133 @@ export interface EnsoNativeBridge {
   readonly systemActions?: boolean;
   onSystemAction?(cb: (action: unknown) => void): void;
   ackSystemAction?(id: string, ok: boolean, error?: string): void;
+  /** 是否具备原生系统栏样式控制（状态栏 / 导航栏底色与明暗图标） */
+  readonly chrome?: boolean;
+  setSystemBarStyle?(style: NativeSystemBarStyle): void;
+  /** 是否具备原生后台保活服务（Android ForegroundService） */
+  readonly keepAlive?: boolean;
+  setKeepAlive?(enabled: boolean): void;
+  getKeepAliveStatus?(): Promise<NativeKeepAliveStatus>;
+  requestIgnoreBatteryOptimizations?(): void;
+  /** 是否具备原生本地通知能力（保活期间不依赖 GMS 直接本地弹通知） */
+  readonly localNotify?: boolean;
+  postLocalNotification?(payload: NativeLocalNotificationPayload): void;
+  clearLocalNotifications?(sessionId?: string): void;
+  getNotificationPermission?(): Promise<boolean>;
+  requestNotificationPermission?(): Promise<boolean>;
+  /** 是否具备原生远程控屏增强（横竖屏锁定 / 沉浸 / 高刷 / 指针捕获 / 硬件按键 / 原生剪贴板 / Activity PiP） */
+  readonly remoteScreen?: boolean;
+  setScreenOrientation?(mode: NativeScreenOrientation): void;
+  setRemoteScreenActive?(active: boolean, opts?: NativeRemoteScreenOptions): void;
+  enterScreenPip?(aspect?: { width: number; height: number }): Promise<boolean>;
+  exitScreenPip?(): void;
+  onScreenPipState?(cb: (active: boolean) => void): void;
+  readClipboard?(): Promise<NativeClipboardPayload | null>;
+  writeClipboard?(payload: NativeClipboardPayload): Promise<boolean>;
+  onNativePointer?(cb: (ev: NativePointerEvent) => void): void;
+  onNativeKey?(cb: (ev: NativeKeyEvent) => void): void;
+  /** 是否具备应用内 APK 更新能力 */
+  readonly appUpdate?: boolean;
+  getAppVersion?(): Promise<NativeAppVersion>;
+  setUpdateChannel?(channel: NativeUpdateChannel): void;
+  checkAppUpdate?(): Promise<NativeAppUpdateInfo>;
+  downloadAndInstallUpdate?(opts?: {
+    mirrorPrefix?: string;
+  }): Promise<{ ok: boolean; error?: string }>;
+  onAppUpdateProgress?(cb: (state: NativeAppUpdateProgress) => void): void;
+}
+
+export interface NativeSystemBarStyle {
+  topColor?: string;
+  bottomColor?: string;
+  lightStatusBar?: boolean;
+  lightNavBar?: boolean;
+  immersive?: boolean;
+}
+
+export interface NativeKeepAliveStatus {
+  enabled: boolean;
+  running: boolean;
+  ignoringBatteryOptimizations: boolean;
+}
+
+export type NativeLocalNotificationKind = 'approval' | 'ask' | 'turn-end' | 'info';
+
+export interface NativeLocalNotificationPayload {
+  id?: string;
+  sessionId: string;
+  kind: NativeLocalNotificationKind;
+  title: string;
+  body: string;
+  actionId?: string;
+  actionSummary?: string;
+}
+
+export type NativeScreenOrientation = 'auto' | 'landscape' | 'portrait';
+
+export interface NativeRemoteScreenOptions {
+  keepScreenOn?: boolean;
+  immersive?: boolean;
+  highRefreshRate?: boolean;
+  capturePointer?: boolean;
+  excludeEdgeGestures?: boolean;
+}
+
+export interface NativeClipboardPayload {
+  text?: string;
+  imagePngBase64?: string;
+}
+
+export interface NativePointerEvent {
+  kind: 'move' | 'down' | 'up' | 'wheel';
+  dx?: number;
+  dy?: number;
+  button?: number;
+  deltaX?: number;
+  deltaY?: number;
+}
+
+export interface NativeKeyEvent {
+  type: 'down' | 'up';
+  code: string;
+  key: string;
+  ctrl: boolean;
+  alt: boolean;
+  shift: boolean;
+  meta: boolean;
+}
+
+export type NativeUpdateChannel = 'stable' | 'beta';
+
+export interface NativeAppVersion {
+  versionName: string;
+  versionCode: number;
+  channel: NativeUpdateChannel;
+}
+
+export interface NativeAppUpdateInfo {
+  available: boolean;
+  versionName?: string;
+  versionCode?: number;
+  releaseNotes?: string;
+  sizeBytes?: number;
+  apkUrl?: string;
+  sha256?: string;
+  error?: string;
+}
+
+export type NativeAppUpdatePhase =
+  | 'idle'
+  | 'checking'
+  | 'downloading'
+  | 'verifying'
+  | 'installing'
+  | 'error';
+
+export interface NativeAppUpdateProgress {
+  phase: NativeAppUpdatePhase;
+  progress?: number;
+  message?: string;
 }
 
 export type NativePipAspect = 'portrait' | 'square' | 'landscape';
@@ -323,8 +450,256 @@ export function isNativeIosApp(): boolean {
   return getNativeBridge()?.platform === 'ios';
 }
 
+export function isNativeAndroidApp(): boolean {
+  return getNativeBridge()?.platform === 'android';
+}
+
+export function isNativeApp(): boolean {
+  const platform = getNativeBridge()?.platform;
+  return platform === 'ios' || platform === 'android';
+}
+
 export function hasNativeDeskProxy(): boolean {
   return Boolean(getNativeBridge()?.deskProxy);
+}
+
+export function hasNativeChrome(): boolean {
+  const bridge = getNativeBridge();
+  return Boolean(bridge?.chrome && typeof bridge.setSystemBarStyle === 'function');
+}
+
+const lastBarStyleByBridge = new WeakMap<EnsoNativeBridge, string>();
+
+export function setNativeSystemBarStyle(style: NativeSystemBarStyle): void {
+  const bridge = getNativeBridge();
+  if (typeof bridge?.setSystemBarStyle !== 'function') return;
+  const serialized = JSON.stringify(style);
+  if (lastBarStyleByBridge.get(bridge) === serialized) return;
+  lastBarStyleByBridge.set(bridge, serialized);
+  try {
+    bridge.setSystemBarStyle(style);
+  } catch {}
+}
+
+export function hasNativeKeepAlive(): boolean {
+  const bridge = getNativeBridge();
+  return Boolean(bridge?.keepAlive && typeof bridge.setKeepAlive === 'function');
+}
+
+export function setNativeKeepAlive(enabled: boolean): void {
+  const bridge = getNativeBridge();
+  if (!bridge?.keepAlive || typeof bridge.setKeepAlive !== 'function') return;
+  try {
+    bridge.setKeepAlive(enabled);
+  } catch {}
+}
+
+export async function getNativeKeepAliveStatus(): Promise<NativeKeepAliveStatus | null> {
+  const bridge = getNativeBridge();
+  if (!bridge?.keepAlive || typeof bridge.getKeepAliveStatus !== 'function') return null;
+  try {
+    const raw = await bridge.getKeepAliveStatus();
+    if (!raw || typeof raw !== 'object') return null;
+    return {
+      enabled: raw.enabled === true,
+      running: raw.running === true,
+      ignoringBatteryOptimizations: raw.ignoringBatteryOptimizations === true,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function requestNativeIgnoreBatteryOptimizations(): void {
+  const bridge = getNativeBridge();
+  if (!bridge?.keepAlive || typeof bridge.requestIgnoreBatteryOptimizations !== 'function') return;
+  try {
+    bridge.requestIgnoreBatteryOptimizations();
+  } catch {}
+}
+
+export function hasNativeLocalNotify(): boolean {
+  const bridge = getNativeBridge();
+  return Boolean(bridge?.localNotify && typeof bridge.postLocalNotification === 'function');
+}
+
+export function postNativeLocalNotification(payload: NativeLocalNotificationPayload): void {
+  const bridge = getNativeBridge();
+  if (!bridge?.localNotify || typeof bridge.postLocalNotification !== 'function') return;
+  try {
+    bridge.postLocalNotification(payload);
+  } catch {}
+}
+
+export function clearNativeLocalNotifications(sessionId?: string): void {
+  const bridge = getNativeBridge();
+  if (!bridge?.localNotify || typeof bridge.clearLocalNotifications !== 'function') return;
+  try {
+    bridge.clearLocalNotifications(sessionId);
+  } catch {}
+}
+
+export async function getNativeNotificationPermission(): Promise<boolean> {
+  const bridge = getNativeBridge();
+  if (!bridge?.localNotify || typeof bridge.getNotificationPermission !== 'function') return true;
+  try {
+    return (await bridge.getNotificationPermission()) === true;
+  } catch {
+    return true;
+  }
+}
+
+export async function requestNativeNotificationPermission(): Promise<boolean> {
+  const bridge = getNativeBridge();
+  if (!bridge?.localNotify || typeof bridge.requestNotificationPermission !== 'function') {
+    return true;
+  }
+  try {
+    return (await bridge.requestNotificationPermission()) === true;
+  } catch {
+    return false;
+  }
+}
+
+export function hasNativeRemoteScreen(): boolean {
+  return Boolean(getNativeBridge()?.remoteScreen);
+}
+
+export function hasNativeAppUpdate(): boolean {
+  const bridge = getNativeBridge();
+  return Boolean(bridge?.appUpdate && typeof bridge.checkAppUpdate === 'function');
+}
+
+function normalizeUpdateChannel(raw: unknown): NativeUpdateChannel {
+  return raw === 'beta' ? 'beta' : 'stable';
+}
+
+export async function getNativeAppVersion(): Promise<NativeAppVersion | null> {
+  const bridge = getNativeBridge();
+  if (!bridge?.appUpdate || typeof bridge.getAppVersion !== 'function') return null;
+  try {
+    const raw = await bridge.getAppVersion();
+    if (!raw || typeof raw !== 'object') return null;
+    const versionName = typeof raw.versionName === 'string' ? raw.versionName : '';
+    const versionCode =
+      typeof raw.versionCode === 'number' && Number.isFinite(raw.versionCode) ? raw.versionCode : 0;
+    if (!versionName) return null;
+    return { versionName, versionCode, channel: normalizeUpdateChannel(raw.channel) };
+  } catch {
+    return null;
+  }
+}
+
+export function setNativeUpdateChannel(channel: NativeUpdateChannel): void {
+  const bridge = getNativeBridge();
+  if (!bridge?.appUpdate || typeof bridge.setUpdateChannel !== 'function') return;
+  try {
+    bridge.setUpdateChannel(channel);
+  } catch {}
+}
+
+export async function checkNativeAppUpdate(): Promise<NativeAppUpdateInfo | null> {
+  const bridge = getNativeBridge();
+  if (!bridge?.appUpdate || typeof bridge.checkAppUpdate !== 'function') return null;
+  try {
+    const raw = await bridge.checkAppUpdate();
+    if (!raw || typeof raw !== 'object') return null;
+    return {
+      available: raw.available === true,
+      ...(typeof raw.versionName === 'string' ? { versionName: raw.versionName } : {}),
+      ...(typeof raw.versionCode === 'number' && Number.isFinite(raw.versionCode)
+        ? { versionCode: raw.versionCode }
+        : {}),
+      ...(typeof raw.releaseNotes === 'string' ? { releaseNotes: raw.releaseNotes } : {}),
+      ...(typeof raw.sizeBytes === 'number' && Number.isFinite(raw.sizeBytes)
+        ? { sizeBytes: raw.sizeBytes }
+        : {}),
+      ...(typeof raw.apkUrl === 'string' ? { apkUrl: raw.apkUrl } : {}),
+      ...(typeof raw.sha256 === 'string' ? { sha256: raw.sha256 } : {}),
+      ...(typeof raw.error === 'string' && raw.error ? { error: raw.error } : {}),
+    };
+  } catch (err) {
+    return { available: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+export async function downloadAndInstallNativeUpdate(opts?: {
+  mirrorPrefix?: string;
+}): Promise<{ ok: boolean; error?: string }> {
+  const bridge = getNativeBridge();
+  if (!bridge?.appUpdate || typeof bridge.downloadAndInstallUpdate !== 'function') {
+    return { ok: false, error: 'unsupported' };
+  }
+  try {
+    const raw = await bridge.downloadAndInstallUpdate(opts);
+    if (!raw || typeof raw !== 'object') return { ok: false, error: 'invalid-response' };
+    return {
+      ok: raw.ok === true,
+      ...(typeof raw.error === 'string' && raw.error ? { error: raw.error } : {}),
+    };
+  } catch (err) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+const UPDATE_PHASES = new Set<NativeAppUpdatePhase>([
+  'idle',
+  'checking',
+  'downloading',
+  'verifying',
+  'installing',
+  'error',
+]);
+
+function parseAppUpdateProgress(raw: unknown): NativeAppUpdateProgress | null {
+  if (typeof raw !== 'object' || raw === null) return null;
+  const value = raw as Record<string, unknown>;
+  if (typeof value.phase !== 'string' || !UPDATE_PHASES.has(value.phase as NativeAppUpdatePhase)) {
+    return null;
+  }
+  return {
+    phase: value.phase as NativeAppUpdatePhase,
+    ...(typeof value.progress === 'number' && Number.isFinite(value.progress)
+      ? { progress: Math.max(0, Math.min(1, value.progress)) }
+      : {}),
+    ...(typeof value.message === 'string' && value.message ? { message: value.message } : {}),
+  };
+}
+
+const appUpdateProgressListeners = new Set<(state: NativeAppUpdateProgress) => void>();
+let appUpdateBoundBridge: EnsoNativeBridge | null = null;
+let lastAppUpdateProgress: NativeAppUpdateProgress | null = null;
+
+export function subscribeNativeAppUpdateProgress(
+  cb: (state: NativeAppUpdateProgress) => void
+): () => void {
+  const bridge = getNativeBridge();
+  if (!bridge?.appUpdate || typeof bridge.onAppUpdateProgress !== 'function') return () => {};
+  if (appUpdateBoundBridge !== bridge) {
+    appUpdateBoundBridge = bridge;
+    lastAppUpdateProgress = null;
+    bridge.onAppUpdateProgress((raw) => {
+      if (appUpdateBoundBridge !== bridge) return;
+      const state = parseAppUpdateProgress(raw);
+      if (!state) return;
+      lastAppUpdateProgress = state;
+      for (const listener of [...appUpdateProgressListeners]) {
+        try {
+          listener(state);
+        } catch {}
+      }
+    });
+  }
+  appUpdateProgressListeners.add(cb);
+  if (lastAppUpdateProgress) cb(lastAppUpdateProgress);
+  return () => {
+    appUpdateProgressListeners.delete(cb);
+  };
+}
+
+export function hasNativeQrScan(): boolean {
+  const bridge = getNativeBridge();
+  return isNativeApp() && typeof bridge?.scanQr === 'function';
 }
 
 export function hasNativePush(): boolean {
@@ -359,10 +734,12 @@ export async function requestNativeQrScan(): Promise<string | null> {
   return scan();
 }
 
-/** 画中画只属于 iOS 原生壳：浏览器、主屏 PWA、安卓、桌面浏览器一律视为不存在 */
+/** 原生画中画能力：iOS 与声明 pip:true 的 Android 原生壳均支持，浏览器与 PWA 视为不存在 */
 function nativePipBridge(): EnsoNativeBridge | null {
   const bridge = getNativeBridge();
-  return bridge?.platform === 'ios' && bridge.pip && typeof bridge.startPip === 'function'
+  return (bridge?.platform === 'ios' || bridge?.platform === 'android') &&
+    bridge.pip === true &&
+    typeof bridge.startPip === 'function'
     ? bridge
     : null;
 }

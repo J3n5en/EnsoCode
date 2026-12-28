@@ -88,7 +88,7 @@ describe('parseGitGraphReferences', () => {
   it('解析本地、远端、tag 引用并跳过符号远端 HEAD', () => {
     expect(
       parseGitGraphReferences(
-        'HEAD, refs/heads/main, refs/remotes/origin/main, refs/remotes/origin/HEAD, tag: refs/tags/v1.0.0',
+        'HEAD, refs/heads/main, refs/remotes/origin/main, refs/remotes/origin/HEAD, refs/remotes/upstream/HEAD, tag: refs/tags/v1.0.0',
         revision
       )
     ).toEqual([
@@ -131,5 +131,19 @@ describe('gitGraph 引用辅助', () => {
     });
     const base = { id: 'refs/heads/main', name: 'main', revision: '3' };
     expect(normalizeGitGraphRefs(current, remote, base).base).toEqual(base);
+  });
+  it('base 与 current 同引用、remote 与 current 同引用时去掉重复角色', () => {
+    const current = { id: 'refs/heads/main', name: 'main', revision: '1' };
+    const remote = { id: 'refs/remotes/origin/main', name: 'origin/main', revision: '2' };
+    expect(normalizeGitGraphRefs(current, remote, current)).toEqual({
+      current,
+      remote,
+      base: null,
+    });
+    expect(normalizeGitGraphRefs(current, current, null)).toEqual({
+      current,
+      remote: null,
+      base: null,
+    });
   });
 });
