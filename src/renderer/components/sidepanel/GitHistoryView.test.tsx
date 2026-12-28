@@ -6,7 +6,7 @@ import type {
   GitHistoryRef,
 } from '@shared/types/git';
 import { parseHTML } from 'linkedom';
-import { act, type ComponentProps, type ReactNode, useState } from 'react';
+import { act, type ComponentProps, type ReactElement, type ReactNode, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitHistoryTooltipContent, GitHistoryView } from './GitHistoryView';
@@ -32,6 +32,13 @@ vi.mock('@/components/ui/button', () => ({
   }: ComponentProps<'button'> & { variant?: string; size?: string }) => (
     <button type="button" {...props} />
   ),
+}));
+vi.mock('@/components/ui/toast', () => ({ addToast: vi.fn() }));
+vi.mock('@/components/ui/context-menu', () => ({
+  ContextMenu: ({ children }: { children?: ReactNode }) => <>{children}</>,
+  ContextMenuTrigger: ({ render }: { render?: ReactElement }) => render ?? null,
+  ContextMenuPopup: () => null,
+  ContextMenuItem: () => null,
 }));
 vi.mock('./GitDiffPreview', () => ({ GitDiffPreview: () => null }));
 vi.mock('./GitPanelLayout', () => ({
