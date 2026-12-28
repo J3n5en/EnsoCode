@@ -8,6 +8,8 @@ import type {
 import { applyWinDisplayModeOnDevice, resolveWinDisplayDeviceName } from './remoteScreenPrivacy';
 import type { VirtualDisplayHandle, VirtualDisplayNative } from './virtualDisplayNative';
 
+const require = createRequire(import.meta.url);
+
 /**
  * SudoVDA (SudoMaker/SudoVDA, used by Apollo/Sunshine) IOCTL constants.
  * CTL_CODE(FILE_DEVICE_UNKNOWN (0x22), func, METHOD_BUFFERED (0), FILE_ANY_ACCESS (0))
