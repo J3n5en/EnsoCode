@@ -56,7 +56,7 @@ import { allowAppQuit, setBeforeConfirmedQuit } from './services/appCloseConfirm
 import { applyStoredAppIcon, setAppIconHost } from './services/appIcon';
 import { appLogFile } from './services/appLogs';
 import { installAppMenu, setAppMenuActions } from './services/appMenu';
-import { setUserDataDir } from './services/appPaths';
+import { leaveInstallDirCwd, setUserDataDir } from './services/appPaths';
 import { attachAppQuitDrain } from './services/appQuitDrain';
 import {
   agentWorkerQuitDrain,
@@ -171,6 +171,8 @@ app.setPath(
 );
 // 服务侧路径解析（模型目录等）不直接碰 Electron，统一从注入口取
 setUserDataDir(app.getPath('userData'));
+// Windows 打包版把 cwd 切出安装目录，避免插件或后台子进程继承并锁住 $INSTDIR
+leaveInstallDirCwd({ isPackaged: app.isPackaged, targetDir: app.getPath('userData') });
 // 打包版 stdout 无人接收：开启「记录应用日志」时 console 同步落结构化滚动日志，供设置 → 日志汇总与导出
 setAppLoggingEnabled(readSettingsState().appLoggingEnabled === true);
 setNetworkResilienceEnabled(readSettingsState().networkResilience === true);

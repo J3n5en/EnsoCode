@@ -299,6 +299,7 @@ export class PluginProcess implements PluginProcessHandle {
     const child = this.deps.fork(this.deps.hostPath, [], {
       serviceName: `enso-plugin-${this.deps.init.pluginId}`,
       env: this.deps.env,
+      cwd: this.deps.init.dataDir,
       stdio: 'pipe',
     });
     this.child = child;

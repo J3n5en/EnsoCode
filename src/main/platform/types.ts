@@ -115,6 +115,8 @@ export interface PlatformSessions {
 export interface WorkerForkOptions {
   serviceName: string;
   env: NodeJS.ProcessEnv;
+  /** 显式工作目录，避免 Windows 子进程继承程序安装目录并锁住目录句柄 */
+  cwd?: string;
   /** 'pipe' 时桌面端暴露 stdout/stderr；服务器版忽略 */
   stdio?: 'pipe';
 }

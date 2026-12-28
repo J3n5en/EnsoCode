@@ -646,4 +646,21 @@ describe('PluginProcess', () => {
     await vi.advanceTimersByTimeAsync(700);
     expect(s.child().inbox).toContainEqual({ t: 'shutdown' });
   });
+
+  it('启动独立插件进程时将 cwd 设为插件 dataDir，避免继承程序安装目录', async () => {
+    const forked: FakeChild[] = [];
+    const fork = vi.fn((_path: string, _args: string[], options: { cwd?: string }) => {
+      expect(options.cwd).toBe('/d');
+      const child = new FakeChild();
+      forked.push(child);
+      queueMicrotask(() => child.emit('spawn'));
+      return child as never;
+    });
+    const s = setup({ fork });
+    const ready = s.proc.ready();
+    await flush();
+    expect(fork).toHaveBeenCalledTimes(1);
+    forked[0]!.reply({ t: 'ready', registered });
+    await expect(ready).resolves.toEqual(registered);
+  });
 });
