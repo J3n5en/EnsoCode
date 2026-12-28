@@ -18,6 +18,7 @@ final class EnsoWebShellController: NSObject, ObservableObject {
 
     @Published var isShowingScanner = false
     @Published var startupError: String?
+    @Published var isImmersiveRemoteScreen = false
 
     let webView: WKWebView
     private let bridgeHandler = WeakScriptMessageHandler()
@@ -474,6 +475,7 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         liveActivity: true,
         widgets: true,
         pip: true,
+        remoteScreen: true,
         systemActions: true,
         openQuic: (params) => post({ type: 'quic-open', params }),
         sendQuicText: (id, text) => post({ type: 'quic-send-text', id, text }),
@@ -516,6 +518,11 @@ final class EnsoWebShellController: NSObject, ObservableObject {
         },
         startPip: () => post({ type: 'pip-start' }),
         stopPip: () => post({ type: 'pip-stop' }),
+        setRemoteScreenActive: (active, opts) => post({
+          type: 'remote-screen-active',
+          active: Boolean(active),
+          opts: opts && typeof opts === 'object' ? opts : null,
+        }),
         setPipAuto: (enabled) => post({ type: 'pip-set-auto', enabled: Boolean(enabled) }),
         setPipAspect: (aspect) => post({ type: 'pip-set-aspect', aspect: String(aspect || 'portrait') }),
         updatePipState: (snapshot) => post({ type: 'pip-update', snapshot }),
@@ -702,6 +709,14 @@ extension EnsoWebShellController: WKScriptMessageHandler {
 
         case "pip-stop":
             EnsoPiPController.shared.stop()
+
+        case "remote-screen-active":
+            let active = (body["active"] as? Bool) ?? false
+            let opts = body["opts"] as? [String: Any]
+            let immersive = active && ((opts?["immersive"] as? Bool) ?? false)
+            let keepScreenOn = active && ((opts?["keepScreenOn"] as? Bool) ?? true)
+            isImmersiveRemoteScreen = immersive
+            UIApplication.shared.isIdleTimerDisabled = keepScreenOn
 
         case "pip-set-auto":
             EnsoPiPController.shared.setAutoStart((body["enabled"] as? Bool) ?? false)

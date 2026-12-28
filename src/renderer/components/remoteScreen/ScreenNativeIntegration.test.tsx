@@ -134,6 +134,19 @@ describe('ScreenLiveView Android native shell integration', () => {
       excludeEdgeGestures: true,
     });
 
+    // Exit fullscreen, then collapsing toolbars also enters native immersive mode
+    await phone.click('screen-more-toggle');
+    await phone.click('screen-fullscreen');
+    expect(android.setRemoteScreenActive).toHaveBeenLastCalledWith(
+      true,
+      expect.objectContaining({ immersive: false })
+    );
+    await phone.click('screen-toolbars-hide');
+    expect(android.setRemoteScreenActive).toHaveBeenLastCalledWith(
+      true,
+      expect.objectContaining({ immersive: true })
+    );
+
     // pagehide resets active state and orientation
     act(() => window.dispatchEvent(new Event('pagehide')));
     expect(android.setRemoteScreenActive).toHaveBeenCalledWith(false);

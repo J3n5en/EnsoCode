@@ -372,7 +372,7 @@ describe('the picture follows the trackpad cursor', () => {
     }
   );
 
-  it('keeps the cursor out from behind the notch and the home bar', async () => {
+  it('stays inside the notch and home bar with toolbars open, then goes edge-to-edge immersive when toolbars hide', async () => {
     screen = LANDSCAPE;
     // 手机壳里：外层 #frames 避开刘海和横条，界面所在的 iframe 铺满屏幕
     const frames = document.createElement('div');
@@ -382,14 +382,18 @@ describe('the picture follows the trackpad cursor', () => {
     frame.getBoundingClientRect = () => new DOMRect(0, 0, 800, 400);
     vi.spyOn(window, 'frameElement', 'get').mockReturnValue(frame);
     await enter();
-    await phone.click('screen-toolbars-hide');
-    await wait(600);
     await relayout();
-    expect(stageBox()).toMatchObject({ left: 60, right: 740, bottom: 380 });
+    // 工具栏展开时仍避开左右刘海
+    expect(stageBox()).toMatchObject({ left: 60, right: 740 });
     await pinch(80, 320);
     await slide(-10, 8, 25, () => expect(cursorInView()).toBe(true));
     expect(stageBox().left + cursor().x).toBeGreaterThan(60 + DOT);
-    expect(stageBox().top + cursor().y).toBeLessThan(380 - DOT);
+
+    // 隐藏工具栏后画布直接铺满整屏沉浸（无上下/左右黑边）
+    await phone.click('screen-toolbars-hide');
+    await wait(600);
+    await relayout();
+    expect(stageBox()).toMatchObject({ top: 0, left: 0, right: 800, bottom: 400 });
   });
 
   it('uses the room the hidden toolbars leave', async () => {
