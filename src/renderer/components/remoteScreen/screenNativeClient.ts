@@ -31,6 +31,8 @@ export interface NativeScreenClient {
   acceptOffer(sessionId: string, sdp: string, iceServers: RemoteScreenIceServer[]): Promise<void>;
   addIce(candidate: RTCIceCandidateInit): void;
   requestKeyframe(): void;
+  /** iOS/移动端从后台返回前台时校验链路健康度；若通道仍活则重置硬件解码器并立即要 IDR，返回 false 表示需重建连接 */
+  resumeFromBackground(): boolean;
   getPeer(): RTCPeerConnection | null;
   getStatsSnapshot(): {
     frames: number;
@@ -311,6 +313,22 @@ export function createNativeScreenClient(
     },
     requestKeyframe() {
       sendCtrl({ kind: 'keyframe' });
+    },
+    resumeFromBackground() {
+      if (closed || !pc || !dc) return false;
+      const ice = pc.iceConnectionState;
+      const conn = pc.connectionState;
+      const peerHealthy =
+        (ice === 'connected' || ice === 'completed') &&
+        conn !== 'failed' &&
+        conn !== 'closed' &&
+        conn !== 'disconnected';
+      if (!peerHealthy || dc.readyState !== 'open') return false;
+      reassembler = new MediaChunkReassembler();
+      decodeSubmittedAt.clear();
+      decoder?.resetForResume();
+      sendCtrl({ kind: 'keyframe' });
+      return true;
     },
     getPeer() {
       return pc;

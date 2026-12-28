@@ -155,6 +155,7 @@ interface KoffiApi {
   pointer(ref: unknown, count?: number): unknown;
   out(type: unknown): unknown;
   decode(ref: unknown, type: string): unknown;
+  address?(ptr: unknown): bigint;
 }
 
 const RAISE_MESSAGING_TIMEOUT_SEC = 1.5;
@@ -287,6 +288,7 @@ async function load(): Promise<MacosNative | null> {
   ]);
   const CFNumberGetValue = cf.func('CFNumberGetValue', 'bool', ['void *', 'int', 'void *']);
   const CFGetTypeID = cf.func('CFGetTypeID', 'ulong', ['void *']);
+  const CFBooleanGetTypeID = cf.func('CFBooleanGetTypeID', 'ulong', []);
   const CFStringGetTypeID = cf.func('CFStringGetTypeID', 'ulong', []);
   const CFNumberGetTypeID = cf.func('CFNumberGetTypeID', 'ulong', []);
   const CFDictionaryGetTypeID = cf.func('CFDictionaryGetTypeID', 'ulong', []);
@@ -317,9 +319,23 @@ async function load(): Promise<MacosNative | null> {
   }
   const kCFStringEncodingUTF8 = 0x08000100;
 
+  const isNonNullPtr = (ref: unknown): boolean => {
+    if (ref === null || ref === undefined || ref === 0 || ref === 0n) return false;
+    if (typeof ref === 'bigint') return ref !== 0n;
+    if (typeof ref === 'object' && typeof koffi.address === 'function') {
+      try {
+        const addr = koffi.address(ref);
+        return typeof addr === 'bigint' ? addr !== 0n : Boolean(addr);
+      } catch {
+        return false;
+      }
+    }
+    return true;
+  };
+
   const withCfString = <R>(value: string, fn: (ref: unknown) => R): R => {
     const ref = CFStringCreateWithCString(null, value, kCFStringEncodingUTF8);
-    if (!ref) throw new Error('CFStringCreateWithCString failed');
+    if (!isNonNullPtr(ref)) throw new Error('CFStringCreateWithCString failed');
     try {
       return fn(ref);
     } finally {
@@ -327,7 +343,7 @@ async function load(): Promise<MacosNative | null> {
     }
   };
   const readString = (ref: unknown): string => {
-    if (!ref) return '';
+    if (!isNonNullPtr(ref)) return '';
     if (CFGetTypeID(ref) !== CFStringGetTypeID()) return '';
     const length = Number(CFStringGetLength(ref)) + 1;
     const buf = Buffer.alloc(length * 4);
@@ -336,14 +352,18 @@ async function load(): Promise<MacosNative | null> {
     return buf.toString('utf8', 0, end === -1 ? buf.length : end);
   };
   const readNumber = (ref: unknown): number => {
-    if (!ref) return 0;
+    if (!isNonNullPtr(ref)) return 0;
     if (CFGetTypeID(ref) !== CFNumberGetTypeID()) return 0;
     const out = Buffer.alloc(8);
     if (!CFNumberGetValue(ref, kCFNumberFloat64Type, out)) return 0;
     return decodeCfNumberAsFloat64(out);
   };
-  const dictGet = (dict: unknown, key: string): unknown =>
-    withCfString(key, (cfKey) => CFDictionaryGetValue(dict, cfKey));
+  const dictGet = (dict: unknown, key: string): unknown => {
+    if (!isNonNullPtr(dict) || CFGetTypeID(dict) !== CFDictionaryGetTypeID()) return null;
+    return withCfString(key, (cfKey) =>
+      isNonNullPtr(cfKey) ? CFDictionaryGetValue(dict, cfKey) : null
+    );
+  };
 
   const kCGWindowListOptionOnScreenOnly = 1;
   const kCGWindowListExcludeDesktopElements = 16;
@@ -401,39 +421,28 @@ async function load(): Promise<MacosNative | null> {
       kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements,
       0
     );
-    if (!array) return [];
+    if (!isNonNullPtr(array)) return [];
     try {
       const count = Number(CFArrayGetCount(array));
       const windows: Array<ComputerWindowInfo & { pid: number }> = [];
       for (let i = 0; i < count; i++) {
         const dict = CFArrayGetValueAtIndex(array, i);
-        if (!dict || CFGetTypeID(dict) !== CFDictionaryGetTypeID()) continue;
+        if (!isNonNullPtr(dict) || CFGetTypeID(dict) !== CFDictionaryGetTypeID()) continue;
         const bounds = dictGet(dict, 'kCGWindowBounds');
         const layer = readNumber(dictGet(dict, 'kCGWindowLayer'));
         if (!accept(layer)) continue;
         const id = String(Math.round(readNumber(dictGet(dict, 'kCGWindowNumber'))));
+        const hasBounds = isNonNullPtr(bounds) && CFGetTypeID(bounds) === CFDictionaryGetTypeID();
         windows.push({
           id,
           app: readString(dictGet(dict, 'kCGWindowOwnerName')),
           title: readString(dictGet(dict, 'kCGWindowName')),
           pid: Math.round(readNumber(dictGet(dict, 'kCGWindowOwnerPID'))),
           focused: false,
-          x:
-            bounds && CFGetTypeID(bounds) === CFDictionaryGetTypeID()
-              ? readNumber(dictGet(bounds, 'X'))
-              : 0,
-          y:
-            bounds && CFGetTypeID(bounds) === CFDictionaryGetTypeID()
-              ? readNumber(dictGet(bounds, 'Y'))
-              : 0,
-          width:
-            bounds && CFGetTypeID(bounds) === CFDictionaryGetTypeID()
-              ? readNumber(dictGet(bounds, 'Width'))
-              : 0,
-          height:
-            bounds && CFGetTypeID(bounds) === CFDictionaryGetTypeID()
-              ? readNumber(dictGet(bounds, 'Height'))
-              : 0,
+          x: hasBounds ? readNumber(dictGet(bounds, 'X')) : 0,
+          y: hasBounds ? readNumber(dictGet(bounds, 'Y')) : 0,
+          width: hasBounds ? readNumber(dictGet(bounds, 'Width')) : 0,
+          height: hasBounds ? readNumber(dictGet(bounds, 'Height')) : 0,
         });
       }
       return windows;
@@ -1141,10 +1150,13 @@ async function load(): Promise<MacosNative | null> {
     },
     sessionLocked() {
       const session = CGSessionCopyCurrentDictionary();
-      if (!session) return false;
+      if (!isNonNullPtr(session)) return false;
       try {
+        if (CFGetTypeID(session) !== CFDictionaryGetTypeID()) return false;
         const locked = dictGet(session, 'CGSSessionScreenIsLocked');
-        return Boolean(locked && CFBooleanGetValue(locked));
+        if (!isNonNullPtr(locked)) return false;
+        if (CFGetTypeID(locked) === CFBooleanGetTypeID()) return Boolean(CFBooleanGetValue(locked));
+        return readNumber(locked) !== 0;
       } finally {
         CFRelease(session);
       }

@@ -1654,9 +1654,9 @@ export function ScreenLiveView({
     if (!sid || !isWatching() || linkDownRef.current || hostLockStateRef.current !== 'unlocked')
       return;
     // 还在等 offer：这次尝试没碰过旧网络，再要一次反而会收到两份
-    if (connectTimerRef.current && !pcRef.current) return;
+    if (connectTimerRef.current && !pcRef.current && !nativeClientRef.current) return;
     if (!videoRetryRef.current.due(Date.now())) return;
-    if (pcRef.current) teardownPeer(true, 'network-changed');
+    if (pcRef.current || nativeClientRef.current) teardownPeer(true, 'network-changed');
     requestWebRtcUpgrade(sid);
   }, [isWatching, requestWebRtcUpgrade, teardownPeer]);
 
@@ -1878,17 +1878,27 @@ export function ScreenLiveView({
           );
           freezeWatchRef.current.onVideoFrameObserved(decodedFrames, Date.now());
         },
-        onFallback: () => {
+        onFallback: (reason) => {
           if (sessionIdRef.current !== sessionId) return;
+          // 已经成功出过原生帧后才断线（如 iOS 切后台、网络切换）不是编解码不兼容，不能永久拉黑 Native
+          if (nativeFirstFrameSentRef.current) {
+            teardownPeer(true, reason);
+            if (isWatching() && !linkDownRef.current && hostLockStateRef.current === 'unlocked') {
+              retryVideoSoon();
+            }
+            return;
+          }
           nativeBlockedRef.current = true;
           teardownPeer(false);
-          sendLegacyWebRtcOfferRequest(sessionId);
+          if (isWatching() && !linkDownRef.current && hostLockStateRef.current === 'unlocked') {
+            sendLegacyWebRtcOfferRequest(sessionId);
+          }
         },
       });
       nativeClientRef.current = client;
       await client.acceptOffer(sessionId, sdp, DEFAULT_ICE_SERVERS);
     },
-    [api, armConnectTimer, sendLegacyWebRtcOfferRequest, teardownPeer]
+    [api, armConnectTimer, isWatching, retryVideoSoon, sendLegacyWebRtcOfferRequest, teardownPeer]
   );
 
   const handleAudioOffer = useCallback(
@@ -2288,6 +2298,55 @@ export function ScreenLiveView({
     if (linkPath) retryVideoSoon();
   }, [linkPath, retryVideoSoon]);
 
+  const resumeForeground = useCallback(() => {
+    if (document.hidden) return;
+    const sid = sessionIdRef.current;
+    if (!sid || linkDownRef.current || hostLockStateRef.current !== 'unlocked') {
+      retryVideoSoon();
+      return;
+    }
+    if (modeRef.current === 'native' && nativeClientRef.current) {
+      if (nativeClientRef.current.resumeFromBackground()) {
+        void api?.nudge?.(sid).catch(() => undefined);
+        freezeWatchRef.current.resume(Date.now());
+        return;
+      }
+      teardownPeer(true, 'resume-stale-native');
+      requestWebRtcUpgrade(sid);
+      return;
+    }
+    if (modeRef.current === 'webrtc' && pcRef.current) {
+      const ice = pcRef.current.iceConnectionState;
+      const conn = pcRef.current.connectionState;
+      if (
+        ice === 'disconnected' ||
+        ice === 'failed' ||
+        ice === 'closed' ||
+        conn === 'disconnected' ||
+        conn === 'failed' ||
+        conn === 'closed'
+      ) {
+        teardownPeer(true, `resume-stale-webrtc-${ice}`);
+        requestWebRtcUpgrade(sid);
+        return;
+      }
+      const video = videoRef.current;
+      if (video?.paused) {
+        void video.play().catch(() => undefined);
+      }
+      void api?.nudge?.(sid).catch(() => undefined);
+      freezeWatchRef.current.resume(Date.now());
+      return;
+    }
+    if (connectTimerRef.current) {
+      teardownPeer(true, 'resume-stale-connect');
+      requestWebRtcUpgrade(sid);
+      return;
+    }
+    void api?.nudge?.(sid).catch(() => undefined);
+    retryVideoSoon();
+  }, [api, requestWebRtcUpgrade, retryVideoSoon, teardownPeer]);
+
   useEffect(() => {
     const onVisibility = () => {
       setPageHidden(document.hidden);
@@ -2295,20 +2354,28 @@ export function ScreenLiveView({
         leftCountRef.current += 1;
         dropGestures();
       } else {
-        retryVideoSoon();
+        resumeForeground();
       }
     };
-    // iOS 没有 connection，换网时靠 online 和手机链路重连发现
+    const onForeground = () => {
+      setPageHidden(document.hidden);
+      resumeForeground();
+    };
+    // iOS 没有 connection，换网与切回前台靠 online / pageshow / enso:foreground / visibilitychange 发现
     const { connection } = navigator as { connection?: EventTarget };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pageshow', onForeground);
+    window.addEventListener('enso:foreground', onForeground);
     window.addEventListener('online', retryVideoSoon);
     connection?.addEventListener?.('change', retryVideoSoon);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pageshow', onForeground);
+      window.removeEventListener('enso:foreground', onForeground);
       window.removeEventListener('online', retryVideoSoon);
       connection?.removeEventListener?.('change', retryVideoSoon);
     };
-  }, [dropGestures, retryVideoSoon]);
+  }, [dropGestures, resumeForeground, retryVideoSoon]);
 
   // 主机一切走画面源就会把适配过的窗口恢复原样
   useEffect(() => {

@@ -246,4 +246,26 @@ describe('screenWebCodecsDecoder & crispCanvas helpers', () => {
     decoder.decodePacket(hevcPacket(true, 2));
     expect(FakeVideoDecoder.instances).toHaveLength(created);
   });
+
+  it('closes stale decoder slots on foreground resume while keeping codec fallback state', () => {
+    installWebCodecsStubs();
+    const { decoder, onRequestKeyframe } = makeDecoder(2);
+    const sps = [0x67, 0x64, 0x00, 0x33, 0xac, 0xd9, 0x41, 0x41];
+    decoder.decodePacket(hevcPacket(true, 1));
+    FakeVideoDecoder.instances.at(-1)?.init.error(new Error('HEVC failed'));
+
+    decoder.decodePacket(h264Packet(sps, true, 2));
+    const h264Decoder = FakeVideoDecoder.instances.at(-1);
+    expect(h264Decoder?.state).toBe('configured');
+
+    decoder.resetForResume();
+    expect(h264Decoder?.state).toBe('closed');
+
+    // 切回前台后在收到新 IDR 前，delta 帧会立即触发关键帧请求，且不重新切回已失败的 HEVC
+    decoder.decodePacket(hevcPacket(true, 3));
+    decoder.decodePacket(h264Packet(sps, false, 4));
+    expect(onRequestKeyframe).toHaveBeenCalled();
+    decoder.decodePacket(h264Packet(sps, true, 5));
+    expect(FakeVideoDecoder.instances.at(-1)?.state).toBe('configured');
+  });
 });

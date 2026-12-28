@@ -643,5 +643,20 @@ describe('remote screen recovery', () => {
       await tap();
       expect(phone.inputs.map((c) => c.kind)).toEqual(['tap']);
     });
+
+    it('rebuilds a disconnected WebRTC peer immediately upon returning from iOS background', async () => {
+      await phone.enter();
+      const peer = await playVideo();
+      expect(mode()).toBe('webrtc');
+
+      // iOS 切后台期间底层 ICE 断链
+      await show(false);
+      peer.iceConnectionState = 'disconnected';
+      const offersBefore = sent('request-offer').length;
+
+      // 切回前台时应立刻重建视频流，而不是等冻结看门狗超时
+      await show(true);
+      expect(sent('request-offer').length).toBeGreaterThan(offersBefore);
+    });
   });
 });
