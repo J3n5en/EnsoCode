@@ -1,0 +1,10 @@
+app/src/main/assets/webapp/
+.gradle/
+build/
+app/build/
+local.properties
+keystore.properties
+*.jks
+*.keystore
+.idea/
+*.iml

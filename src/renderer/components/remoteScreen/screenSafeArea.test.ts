@@ -67,6 +67,18 @@ describe('screen safe area', () => {
     expect(frame.className).toBe('main');
   });
 
+  it('reads --enso-safe-* insets when immersive shell already expands #frames to full screen', () => {
+    const { frames, frame } = shell();
+    vi.spyOn(frames, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 412, 915));
+    vi.spyOn(frame, 'getBoundingClientRect').mockReturnValue(rect(0, 0, 412, 915));
+    const doc = frame.contentDocument ?? document;
+    doc.documentElement.style.setProperty('--enso-safe-top', '44px');
+    doc.documentElement.style.setProperty('--enso-safe-bottom', '24px');
+    expect(readSafeArea(frame)).toEqual({ top: 44, right: 0, bottom: 24, left: 0 });
+    doc.documentElement.style.removeProperty('--enso-safe-top');
+    doc.documentElement.style.removeProperty('--enso-safe-bottom');
+  });
+
   it('leaves frames of other pages alone', () => {
     document.body.innerHTML = '<div><iframe class="embed"></iframe></div>';
     const frame = document.querySelector('iframe') as HTMLIFrameElement;

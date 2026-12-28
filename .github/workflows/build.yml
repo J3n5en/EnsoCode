@@ -18,10 +18,21 @@ jobs:
       relay: true
     secrets: inherit
 
+  android:
+    uses: ./.github/workflows/android-apk.yml
+    with:
+      version: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
+      channel: stable
+    secrets: inherit
+
   generate-release-notes:
-    needs: desktop
+    needs: [desktop, android]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')
+    if: >-
+      !cancelled() &&
+      needs.desktop.result == 'success' &&
+      startsWith(github.ref, 'refs/tags/v') &&
+      !contains(github.ref_name, '-')
     timeout-minutes: 10
     steps:
       - name: Checkout
@@ -34,6 +45,14 @@ jobs:
         with:
           pattern: latest-mac-*
           path: mac-yml-artifacts
+
+      - name: Download Android release artifacts
+        if: needs.android.result == 'success'
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: release-android
+          path: android-artifacts
 
       - name: Merge latest-mac.yml
         run: |
@@ -51,47 +70,6 @@ jobs:
             '.files = .files + $x64' | yq -P > latest-mac.yml
 
           echo -e "\n=== MERGED YML ===" && cat latest-mac.yml
-
-      - name: Verify release feeds and draft assets before publish
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          TAG="${{ github.ref_name }}"
-          VERSION="${TAG#v}"
-          mkdir -p verify-feeds
-          gh release download "$TAG" -p 'latest.yml' -p 'latest-linux.yml' --dir verify-feeds
-          cp latest-mac.yml verify-feeds/latest-mac.yml
-          gh release view "$TAG" --json assets > verify-feeds/assets.json
-          node scripts/verify-release-feed.mjs \
-            --local-dir verify-feeds \
-            --assets-json verify-feeds/assets.json \
-            --expected-version "$VERSION"
-
-      - name: Upload merged latest-mac.yml to Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ github.ref_name }}"
-          gh release delete-asset "$TAG" latest-mac.yml --yes 2>/dev/null || true
-          gh release upload "$TAG" latest-mac.yml --clobber
-
-      - name: Download relay binaries
-        uses: actions/download-artifact@v7
-        with:
-          name: enso-relay
-          path: relay-artifacts
-
-      - name: Upload relay binaries to Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="${{ github.ref_name }}"
-          gh release upload "$TAG" \
-            relay-artifacts/enso-relay-linux-amd64 \
-            relay-artifacts/enso-relay-linux-arm64 \
-            relay-artifacts/enso-relay-checksums.txt \
-            --clobber
 
       - name: Set Tag
         id: tag
@@ -171,6 +149,11 @@ jobs:
             echo "- macOS: \`.dmg\`（Apple Silicon / Intel）"
             echo "- Windows: \`EnsoCode-Setup-${VERSION}.exe\`"
             echo "- Linux: \`.AppImage\` / \`.deb\`"
+            if [[ -f "android-artifacts/EnsoCode-${VERSION}-android.apk" ]]; then
+              echo "- Android: \`EnsoCode-${VERSION}-android.apk\`"
+            elif [[ -f "android-artifacts/EnsoCode-${VERSION}-android-unsigned.apk" ]]; then
+              echo "- Android: \`EnsoCode-${VERSION}-android-unsigned.apk\`（未签名）"
+            fi
             echo "- 自建中继: \`enso-relay-linux-amd64\` / \`enso-relay-linux-arm64\`"
             echo "- 无界面服务端: \`npm i -g @ensocode/server\`"
             echo ""
@@ -181,6 +164,94 @@ jobs:
 
           cat release-notes.md
 
+      - name: Upload Android release assets
+        id: android_assets
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ANDROID_RESULT: ${{ needs.android.result }}
+          TAG: ${{ steps.tag.outputs.name }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: |
+          set -euo pipefail
+          if [[ "$ANDROID_RESULT" != "success" ]]; then
+            echo "::warning::Android APK build did not succeed ($ANDROID_RESULT); continuing desktop release without Android assets."
+            echo "has_feed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          SIGNED_APK="android-artifacts/EnsoCode-${VERSION}-android.apk"
+          SIGNED_FEED="android-artifacts/latest-android.json"
+          UNSIGNED_APK="android-artifacts/EnsoCode-${VERSION}-android-unsigned.apk"
+
+          if [[ -f "$SIGNED_APK" && -f "$SIGNED_FEED" ]]; then
+            node scripts/generate-android-feed.mjs generate \
+              --apk "$SIGNED_APK" \
+              --version "$VERSION" \
+              --channel stable \
+              --repo "$GITHUB_REPOSITORY" \
+              --tag "$TAG" \
+              --release-notes-file release-notes.md \
+              --out "$SIGNED_FEED"
+            node scripts/generate-android-feed.mjs validate "$SIGNED_FEED"
+            gh release upload "$TAG" "$SIGNED_APK" "$SIGNED_FEED" --clobber
+            echo "has_feed=true" >> "$GITHUB_OUTPUT"
+          elif [[ -f "$UNSIGNED_APK" ]]; then
+            echo "::notice::Uploading unsigned Android APK (signing secrets not configured); latest-android.json skipped."
+            gh release upload "$TAG" "$UNSIGNED_APK" --clobber
+            echo "has_feed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::No Android APK found in release-android artifact; continuing desktop release."
+            echo "has_feed=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify release feeds and draft assets before publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HAS_ANDROID_FEED: ${{ steps.android_assets.outputs.has_feed }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.tag.outputs.name }}"
+          VERSION="${{ steps.tag.outputs.version }}"
+          mkdir -p verify-feeds
+          gh release download "$TAG" -p 'latest.yml' -p 'latest-linux.yml' --dir verify-feeds
+          cp latest-mac.yml verify-feeds/latest-mac.yml
+          ARGS=(
+            --local-dir verify-feeds
+            --assets-json verify-feeds/assets.json
+            --expected-version "$VERSION"
+          )
+          if [[ "$HAS_ANDROID_FEED" == "true" ]]; then
+            cp android-artifacts/latest-android.json verify-feeds/latest-android.json
+            ARGS+=(--android-feed required)
+          fi
+          gh release view "$TAG" --json assets > verify-feeds/assets.json
+          node scripts/verify-release-feed.mjs "${ARGS[@]}"
+
+      - name: Upload merged latest-mac.yml to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.tag.outputs.name }}"
+          gh release delete-asset "$TAG" latest-mac.yml --yes 2>/dev/null || true
+          gh release upload "$TAG" latest-mac.yml --clobber
+
+      - name: Download relay binaries
+        uses: actions/download-artifact@v7
+        with:
+          name: enso-relay
+          path: relay-artifacts
+
+      - name: Upload relay binaries to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ steps.tag.outputs.name }}"
+          gh release upload "$TAG" \
+            relay-artifacts/enso-relay-linux-amd64 \
+            relay-artifacts/enso-relay-linux-arm64 \
+            relay-artifacts/enso-relay-checksums.txt \
+            --clobber
+
       - name: Update Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -188,7 +259,14 @@ jobs:
           gh release edit ${{ steps.tag.outputs.name }} --draft=false --notes-file release-notes.md --latest
 
       - name: Verify published release feeds and artifacts
+        env:
+          HAS_ANDROID_FEED: ${{ steps.android_assets.outputs.has_feed }}
         run: |
-          node scripts/verify-release-feed.mjs \
-            --base-url "https://github.com/${{ github.repository }}/releases/download/${{ steps.tag.outputs.name }}" \
+          ARGS=(
+            --base-url "https://github.com/${{ github.repository }}/releases/download/${{ steps.tag.outputs.name }}"
             --expected-version "${{ steps.tag.outputs.version }}"
+          )
+          if [[ "$HAS_ANDROID_FEED" == "true" ]]; then
+            ARGS+=(--android-feed required)
+          fi
+          node scripts/verify-release-feed.mjs "${ARGS[@]}"

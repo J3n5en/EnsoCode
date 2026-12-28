@@ -1,6 +1,7 @@
 import { isStandalone } from '@shared/webPush';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { useWindowChromeKind } from '@/components/app/WindowChrome';
+import { hasNativeRemoteScreen } from './screenNativeHost';
 
 /** 只有 Chrome 系浏览器有；没有它时 Esc 归浏览器，按一下就退出全屏 */
 interface KeyboardLock {
@@ -50,6 +51,8 @@ export function useBrowserFullscreen(
 ): BrowserFullscreen {
   const inBrowser = useWindowChromeKind() === 'web';
   const [page] = useState(outerPage);
+  const nativeRemoteScreen = hasNativeRemoteScreen();
+  const [nativeOn, setNativeOn] = useState(false);
   const [supported] = useState(
     () =>
       page.document.fullscreenEnabled === true &&
@@ -57,7 +60,7 @@ export function useBrowserFullscreen(
       // 装好的 PWA 自己全屏后 display-mode 会变，所以只在进入控屏时判断一次
       !isStandalone()
   );
-  const available = inBrowser && supported;
+  const available = inBrowser && (nativeRemoteScreen || supported);
 
   const subscribe = useCallback(
     (changed: () => void) => {
@@ -66,14 +69,15 @@ export function useBrowserFullscreen(
     },
     [page]
   );
-  const on = useSyncExternalStore(subscribe, () => isOn(page));
+  const browserOn = useSyncExternalStore(subscribe, () => isOn(page));
+  const on = nativeRemoteScreen ? nativeOn : browserOn;
 
   const wantedKeys = lockKeys.join(',');
   const lockedKeys = useRef<string | null>(null);
   // 全屏时锁键，全屏期间改了要锁的键（比如关掉「拦截系统快捷键」）就重锁一次：
   // lock() 会用新列表替换旧列表
   useEffect(() => {
-    if (!on) {
+    if (nativeRemoteScreen || !browserOn) {
       lockedKeys.current = null;
       return;
     }
@@ -82,16 +86,20 @@ export function useBrowserFullscreen(
     void keyboardOf(page)
       ?.lock?.(wantedKeys.split(','))
       .catch(() => undefined);
-  }, [on, page, wantedKeys]);
+  }, [browserOn, nativeRemoteScreen, page, wantedKeys]);
 
   const activeRef = useRef(false);
   useEffect(() => {
-    if (!active || !available) return;
+    if (!active || !available) {
+      if (nativeRemoteScreen) setNativeOn(false);
+      return;
+    }
     activeRef.current = true;
     const end = () => {
       activeRef.current = false;
       lockedKeys.current = null;
-      leave(page);
+      if (nativeRemoteScreen) setNativeOn(false);
+      else leave(page);
     };
     // 手机页面重连时直接换掉整个 iframe，不会走 React 卸载
     window.addEventListener('pagehide', end);
@@ -99,9 +107,13 @@ export function useBrowserFullscreen(
       window.removeEventListener('pagehide', end);
       end();
     };
-  }, [active, available, page]);
+  }, [active, available, nativeRemoteScreen, page]);
 
   const enter = async () => {
+    if (nativeRemoteScreen) {
+      setNativeOn(true);
+      return;
+    }
     try {
       await page.document.documentElement.requestFullscreen({ navigationUI: 'hide' });
     } catch {
@@ -112,5 +124,14 @@ export function useBrowserFullscreen(
     if (!activeRef.current) leave(page);
   };
 
-  return { available, on, toggle: () => (on ? leave(page) : void enter()) };
+  const toggle = () => {
+    if (nativeRemoteScreen) {
+      setNativeOn((prev) => !prev);
+      return;
+    }
+    if (browserOn) leave(page);
+    else void enter();
+  };
+
+  return { available, on, toggle };
 }

@@ -144,8 +144,27 @@ jobs:
     with:
       version: ${{ needs.prepare.outputs.version }}
 
+  # Android APK：与 desktop、ios 并行；配齐签名 secrets 时产出签名 APK 与 beta-android.json，
+  # 未配或构建失败时不阻断桌面内测发布。
+  android:
+    needs: [prepare, verify]
+    concurrency:
+      group: beta-build-android
+      cancel-in-progress: true
+    uses: ./.github/workflows/android-apk.yml
+    with:
+      version: ${{ needs.prepare.outputs.version }}
+      channel: beta
+    secrets: inherit
+
   release:
-    needs: [prepare, desktop, ios]
+    needs: [prepare, desktop, ios, android]
+    if: >-
+      !cancelled() &&
+      needs.prepare.result == 'success' &&
+      needs.prepare.outputs.skip != 'true' &&
+      needs.desktop.result == 'success' &&
+      needs.ios.result == 'success'
     concurrency:
       group: beta-release
       cancel-in-progress: false
@@ -207,14 +226,13 @@ jobs:
           need '*.deb' 1
           need "EnsoCode-$VERSION-ios-*-unsigned.ipa" 1
           need 'latest*.yml' 0
+          need 'latest-android.json' 0
+          if [ "${{ needs.android.result }}" != "success" ]; then
+            echo "::warning::Android APK build did not succeed (${{ needs.android.result }}); publishing beta without Android assets."
+          elif [ -f assets/beta-android.json ]; then
+            need "EnsoCode-$VERSION-android.apk" 1
+          fi
           ls -la assets
-
-      - name: Verify local release feeds and artifacts
-        run: |
-          node scripts/verify-release-feed.mjs \
-            --local-dir assets \
-            --channel beta \
-            --expected-version "$VERSION"
 
       - name: Release notes
         env:
@@ -233,6 +251,29 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             > notes.md
           cat notes.md
+          if [ -f assets/beta-android.json ] && [ -f "assets/EnsoCode-$VERSION-android.apk" ]; then
+            node scripts/generate-android-feed.mjs generate \
+              --apk "assets/EnsoCode-$VERSION-android.apk" \
+              --version "$VERSION" \
+              --channel beta \
+              --repo "$GITHUB_REPOSITORY" \
+              --tag "$TAG" \
+              --release-notes-file notes.md \
+              --out assets/beta-android.json
+            node scripts/generate-android-feed.mjs validate assets/beta-android.json
+          fi
+
+      - name: Verify local release feeds and artifacts
+        run: |
+          ARGS=(
+            --local-dir assets
+            --channel beta
+            --expected-version "$VERSION"
+          )
+          if [ -f assets/beta-android.json ]; then
+            ARGS+=(--android-feed required)
+          fi
+          node scripts/verify-release-feed.mjs "${ARGS[@]}"
 
       - name: Publish prerelease
         id: publish
@@ -263,10 +304,15 @@ jobs:
       - name: Verify published release feeds and artifacts
         if: steps.publish.outputs.published == 'true'
         run: |
-          node scripts/verify-release-feed.mjs \
-            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" \
-            --channel beta \
+          ARGS=(
+            --base-url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+            --channel beta
             --expected-version "$VERSION"
+          )
+          if [ -f assets/beta-android.json ]; then
+            ARGS+=(--android-feed required)
+          fi
+          node scripts/verify-release-feed.mjs "${ARGS[@]}"
 
       # 只动已发布的 vX.Y.Z-beta.N 预发布，正式版与草稿不动：
       # 最近 5 个完整保留；更早的只保留 .blockmap 供 electron-updater 做增量，
