@@ -367,8 +367,17 @@ export type VirtualDisplayDriverChangeResult =
   | { ok: true }
   | {
       ok: false;
-      /** cancelled：用户在 UAC 里点了否；download-failed：下载失败；tampered：校验不一致 */
-      reason: 'cancelled' | 'download-failed' | 'tampered' | 'failed';
+      /**
+       * cancelled：用户在 UAC 里点了否；download-failed：下载失败；tampered：校验不一致；
+       * extract-failed：解压安装程序失败；reboot-required：驱动已安装但设备未出现，需要重启
+       */
+      reason:
+        | 'cancelled'
+        | 'download-failed'
+        | 'tampered'
+        | 'extract-failed'
+        | 'reboot-required'
+        | 'failed';
     };
 
 export interface RemoteScreenVirtualDisplayEnsureOptions {

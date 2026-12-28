@@ -1,7 +1,8 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import type {
   VirtualDisplayDriverChangeResult,
   VirtualDisplayDriverStatus,
@@ -13,11 +14,13 @@ export const SUDOVDA_VDISPLAY_ZIP_SHA256 =
   '638579cecdf4675f5eb956e1ca5962a32eb747181b9303ead5b6041dfb1272e5';
 
 const DOWNLOAD_TIMEOUT_MS = 60_000;
-const STATUS_SETTLE_ATTEMPTS = 15;
-const STATUS_SETTLE_INTERVAL_MS = 200;
+const STATUS_SETTLE_ATTEMPTS = 30;
+const STATUS_SETTLE_INTERVAL_MS = 250;
+const LOG_TAIL_BYTES = 8192;
 
 export interface RunCommandResult {
   code: number | string;
+  stdout: string;
   stderr: string;
 }
 
@@ -52,42 +55,65 @@ async function defaultDownloadZip(url: string): Promise<Buffer> {
   }
 }
 
-function defaultExtractZip(zipPath: string, destDir: string): Promise<boolean> {
+function runQuietly(file: string, args: string[], timeout: number): Promise<boolean> {
   return new Promise((resolve) => {
-    const safeZip = zipPath.replace(/'/g, "''");
-    const safeDest = destDir.replace(/'/g, "''");
-    execFile(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-Command',
-        `Expand-Archive -LiteralPath '${safeZip}' -DestinationPath '${safeDest}' -Force`,
-      ],
-      { windowsHide: true, timeout: 30_000 },
-      (err) => resolve(!err)
-    );
+    execFile(file, args, { windowsHide: true, timeout }, (err) => resolve(!err));
   });
+}
+
+async function defaultExtractZip(zipPath: string, destDir: string): Promise<boolean> {
+  // Windows 10 1803+/11 ships bsdtar; try it first so extraction does not depend on PowerShell policies.
+  if (await runQuietly('tar.exe', ['-xf', zipPath, '-C', destDir], 30_000)) return true;
+  const safeZip = zipPath.replace(/'/g, "''");
+  const safeDest = destDir.replace(/'/g, "''");
+  return runQuietly(
+    'powershell.exe',
+    [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      `Expand-Archive -LiteralPath '${safeZip}' -DestinationPath '${safeDest}' -Force`,
+    ],
+    30_000
+  );
 }
 
 function defaultRunExe(exePath: string, args: string[]): Promise<RunCommandResult> {
   return new Promise((resolve) => {
-    execFile(exePath, args, { windowsHide: true, timeout: 120_000 }, (err, _stdout, stderr) => {
+    execFile(exePath, args, { windowsHide: true, timeout: 120_000 }, (err, stdout, stderr) => {
       resolve({
         code: err ? (err.code ?? 1) : 0,
+        stdout: typeof stdout === 'string' ? stdout : '',
         stderr: typeof stderr === 'string' ? stderr : '',
       });
     });
   });
 }
 
+function defaultReadLog(exePath: string): string {
+  for (const logPath of [join(dirname(exePath), 'vdisplay.log'), join(tmpdir(), 'vdisplay.log')]) {
+    try {
+      const data = readFileSync(logPath);
+      return data.subarray(Math.max(0, data.length - LOG_TAIL_BYTES)).toString('utf8');
+    } catch {}
+  }
+  return '';
+}
+
 function sha256Hex(buf: Buffer): string {
   return createHash('sha256').update(buf).digest('hex');
 }
 
-function isCancelledResult(res: RunCommandResult): boolean {
-  if (res.code === 1223 || res.code === 'EACCES') return true;
-  return /1223|cancel|canceled|cancelled|elevation/i.test(res.stderr);
+function classifyFailure(output: string): 'cancelled' | 'reboot-required' | 'failed' {
+  if (
+    /1223|0x800704c7|cancel(?:l)?ed|cancelled|canceled|operation was canceled|取消/i.test(output)
+  ) {
+    return 'cancelled';
+  }
+  if (/reboot|did not appear|device did not appear|重启/i.test(output)) {
+    return 'reboot-required';
+  }
+  return 'failed';
 }
 
 /**
@@ -109,64 +135,105 @@ export function createWinVirtualDisplaySetup(
 
   let tail: Promise<unknown> = Promise.resolve();
 
-  const ensureHelperExe = async (): Promise<
-    { ok: true; exePath: string } | { ok: false; reason: 'download-failed' | 'tampered' | 'failed' }
-  > => {
-    mkdirSync(deps.cacheDir, { recursive: true });
-    const zipPath = join(deps.cacheDir, 'vdisplay-windows-x64.zip');
-    const exePath = join(deps.cacheDir, 'vdisplay.exe');
-
-    const hasValidZip = existsSync(zipPath) && sha256Hex(readFileSync(zipPath)) === expectedSha256;
-
-    if (!hasValidZip || !existsSync(exePath)) {
-      if (!hasValidZip) {
-        let data: Buffer;
-        try {
-          data = await downloadZip(SUDOVDA_VDISPLAY_URL);
-        } catch {
-          return { ok: false, reason: 'download-failed' };
-        }
-        if (sha256Hex(data) !== expectedSha256) {
-          try {
-            rmSync(zipPath, { force: true });
-          } catch {}
-          return { ok: false, reason: 'tampered' };
-        }
-        writeFileSync(zipPath, data);
-      }
-      const extracted = await extractZip(zipPath, deps.cacheDir);
-      if (!extracted || !existsSync(exePath)) {
-        return { ok: false, reason: 'failed' };
-      }
+  const safeIsDriverReady = (): boolean => {
+    try {
+      return deps.isDriverReady();
+    } catch (error) {
+      console.warn('[remote-screen] SudoVDA driver readiness check failed', error);
+      return false;
     }
-    return { ok: true, exePath };
+  };
+
+  const ensureHelperExe = async (): Promise<
+    | { ok: true; exePath: string }
+    | { ok: false; reason: 'download-failed' | 'tampered' | 'extract-failed' | 'failed' }
+  > => {
+    try {
+      mkdirSync(deps.cacheDir, { recursive: true });
+      const zipPath = join(deps.cacheDir, 'vdisplay-windows-x64.zip');
+      const exePath = join(deps.cacheDir, 'vdisplay.exe');
+
+      const hasValidZip =
+        existsSync(zipPath) && sha256Hex(readFileSync(zipPath)) === expectedSha256;
+
+      if (!hasValidZip || !existsSync(exePath)) {
+        if (!hasValidZip) {
+          let data: Buffer;
+          try {
+            data = await downloadZip(SUDOVDA_VDISPLAY_URL);
+          } catch {
+            return { ok: false, reason: 'download-failed' };
+          }
+          if (sha256Hex(data) !== expectedSha256) {
+            try {
+              rmSync(zipPath, { force: true });
+            } catch {}
+            return { ok: false, reason: 'tampered' };
+          }
+          writeFileSync(zipPath, data);
+        }
+        let extracted = false;
+        try {
+          extracted = await extractZip(zipPath, deps.cacheDir);
+        } catch (error) {
+          console.warn('[remote-screen] failed to extract vdisplay helper', error);
+        }
+        if (!extracted || !existsSync(exePath)) {
+          return { ok: false, reason: 'extract-failed' };
+        }
+      }
+      return { ok: true, exePath };
+    } catch (error) {
+      console.warn('[remote-screen] failed to prepare vdisplay helper', error);
+      return { ok: false, reason: 'failed' };
+    }
   };
 
   return {
     status(): VirtualDisplayDriverStatus {
       if (!supported) return 'unsupported';
-      return deps.isDriverReady() ? 'installed' : 'missing';
+      return safeIsDriverReady() ? 'installed' : 'missing';
     },
 
     change(on: boolean): Promise<VirtualDisplayDriverChangeResult> {
       if (!supported) return Promise.resolve({ ok: false, reason: 'failed' });
       const next = tail.then(async (): Promise<VirtualDisplayDriverChangeResult> => {
-        if (deps.isDriverReady() === on) return { ok: true };
-        const helper = await ensureHelperExe();
-        if (!helper.ok) return helper;
-        const result = await runExe(helper.exePath, [on ? 'install-driver' : 'uninstall-driver']);
-        if (result.code !== 0) {
-          if (isCancelledResult(result)) return { ok: false, reason: 'cancelled' };
-          console.warn(
-            `[remote-screen] SudoVDA driver ${on ? 'install' : 'uninstall'} failed (${result.code}): ${result.stderr}`
-          );
+        try {
+          if (safeIsDriverReady() === on) return { ok: true };
+          const helper = await ensureHelperExe();
+          if (!helper.ok) return helper;
+          const logBefore = defaultReadLog(helper.exePath);
+          const result = await runExe(helper.exePath, [on ? 'install-driver' : 'uninstall-driver']);
+          const logAfter = defaultReadLog(helper.exePath);
+          const logAppended = logAfter.startsWith(logBefore)
+            ? logAfter.slice(logBefore.length)
+            : logAfter;
+          if (result.code !== 0) {
+            const output = [result.stdout, result.stderr, logAppended].filter(Boolean).join('\n');
+            const reason =
+              result.code === 1223 || result.code === 'EACCES'
+                ? 'cancelled'
+                : classifyFailure(output);
+            console.warn(
+              `[remote-screen] SudoVDA driver ${on ? 'install' : 'uninstall'} failed (${result.code}, ${reason}): ${output.trim()}`
+            );
+            return { ok: false, reason };
+          }
+          for (let i = 0; i < STATUS_SETTLE_ATTEMPTS; i += 1) {
+            if (safeIsDriverReady() === on) return { ok: true };
+            await sleep(STATUS_SETTLE_INTERVAL_MS);
+          }
+          if (safeIsDriverReady() === on) return { ok: true };
+          if (logAppended) {
+            console.warn(
+              `[remote-screen] SudoVDA driver ${on ? 'install' : 'uninstall'} settled but state did not change: ${logAppended.trim()}`
+            );
+          }
+          return { ok: false, reason: 'failed' };
+        } catch (error) {
+          console.warn('[remote-screen] SudoVDA driver change failed', error);
           return { ok: false, reason: 'failed' };
         }
-        for (let i = 0; i < STATUS_SETTLE_ATTEMPTS; i += 1) {
-          if (deps.isDriverReady() === on) return { ok: true };
-          await sleep(STATUS_SETTLE_INTERVAL_MS);
-        }
-        return deps.isDriverReady() === on ? { ok: true } : { ok: false, reason: 'failed' };
       });
       tail = next.catch(() => undefined);
       return next;

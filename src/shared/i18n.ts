@@ -5819,7 +5819,15 @@ export const zhTranslations: Record<string, string> = {
     '下载的虚拟屏驱动校验未通过',
   'The download may be incomplete or corrupted. Try again later.':
     '文件可能不完整或已损坏，请稍后重试。',
+  'Could not unpack the virtual display driver installer': '无法解压虚拟屏驱动安装程序',
+  'The downloaded file may be incomplete or blocked by Windows. Try again later.':
+    '下载的文件可能不完整或被 Windows 拦截，请稍后重试。',
+  'Restart Windows to finish setting up the virtual display driver':
+    '需要重启 Windows 才能完成虚拟屏驱动安装',
+  'The driver was installed, but its device is not ready yet. Restart Windows, then turn the switch on again.':
+    '驱动已安装，但设备尚未就绪。请重启 Windows 后再打开开关。',
   'Could not change the virtual display driver': '无法更改虚拟屏驱动状态',
+  'Check the EnsoCode log for the reason, then try again.': '请查看 EnsoCode 日志了解原因后重试。',
   'Install the virtual display driver in Windows Settings to enable':
     '需先在 Windows 电脑端设置中安装虚拟屏驱动',
   'Open EnsoCode Settings → Connected Devices on the Windows computer to install the virtual display driver with one click.':

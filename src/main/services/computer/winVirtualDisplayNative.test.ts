@@ -74,6 +74,7 @@ describe('winVirtualDisplayNative (SudoVDA)', () => {
     });
 
     expect(native.isSupported()).toBe(true);
+    expect(closeDevice).toHaveBeenCalledTimes(1);
     const spec = computeVirtualDisplaySpec({ viewportWidth: 1280, viewportHeight: 800, dpr: 2 });
     const created = await native.create(spec);
     expect(created).not.toBeNull();
@@ -91,7 +92,7 @@ describe('winVirtualDisplayNative (SudoVDA)', () => {
     expect(removedGuids).toHaveLength(1);
     expect(removedGuids[0].equals(addedGuids[0])).toBe(true);
     expect(native.isOnline(2002)).toBe(false);
-    expect(closeDevice).toHaveBeenCalledTimes(1);
+    expect(closeDevice).toHaveBeenCalledTimes(2);
   });
 
   it('cleans up via removeVirtualDisplay when the new display never comes online', async () => {
@@ -117,5 +118,64 @@ describe('winVirtualDisplayNative (SudoVDA)', () => {
     const spec = computeVirtualDisplaySpec({ viewportWidth: 1280, viewportHeight: 800, dpr: 2 });
     expect(await native.create(spec)).toBeNull();
     expect(removeVirtualDisplay).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the probed device handle when idle so the driver can be uninstalled', () => {
+    const closeDevice = vi.fn();
+    const bindings: WinVirtualDisplayBindings = {
+      isDriverReady: () => true,
+      addVirtualDisplay: () => true,
+      removeVirtualDisplay: () => true,
+      getWatchdogTimeoutSec: () => 0,
+      pingDriver: () => true,
+      onlineDisplayIds: () => [1001],
+      applyDisplayMode: () => true,
+      closeDevice,
+    };
+    const native = createWinVirtualDisplayNative(bindings, { sleep: async () => {} });
+
+    expect(native.isSupported()).toBe(true);
+    expect(closeDevice).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes the device handle when display creation fails and keeps it while a display is active', async () => {
+    const closeDevice = vi.fn();
+    let online = [1001];
+    let allowAdd = false;
+    const bindings: WinVirtualDisplayBindings = {
+      isDriverReady: () => true,
+      addVirtualDisplay: () => {
+        if (!allowAdd) return false;
+        online = [1001, 2002];
+        return true;
+      },
+      removeVirtualDisplay: () => {
+        online = [1001];
+        return true;
+      },
+      getWatchdogTimeoutSec: () => 0,
+      pingDriver: () => true,
+      onlineDisplayIds: () => [...online],
+      applyDisplayMode: () => true,
+      closeDevice,
+    };
+    const native = createWinVirtualDisplayNative(bindings, {
+      sleep: async () => {},
+      randomGuid: () => Buffer.alloc(16, 0xab),
+    });
+    const spec = computeVirtualDisplaySpec({ viewportWidth: 1280, viewportHeight: 800, dpr: 2 });
+
+    expect(await native.create(spec)).toBeNull();
+    expect(closeDevice).toHaveBeenCalledTimes(1);
+
+    allowAdd = true;
+    const created = await native.create(spec);
+    expect(created).not.toBeNull();
+    // While a virtual display is active the device handle must stay open.
+    expect(native.isSupported()).toBe(true);
+    expect(closeDevice).toHaveBeenCalledTimes(1);
+
+    await native.destroy(created!.handle);
+    expect(closeDevice).toHaveBeenCalledTimes(2);
   });
 });
