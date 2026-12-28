@@ -239,6 +239,15 @@ export interface WinVirtualDisplayHostAdapters {
   getDisplayBounds: (displayId: number) => SourceRect | null;
 }
 
+export interface WinVirtualDisplayNativeLoadOptions {
+  platform?: NodeJS.Platform;
+  loadKoffi?: () => typeof import('koffi');
+}
+
+function loadKoffiModule(): typeof import('koffi') {
+  return require('koffi') as typeof import('koffi');
+}
+
 const DIGCF_PRESENT = 0x0000_0002;
 const DIGCF_DEVICEINTERFACE = 0x0000_0010;
 const GENERIC_READ = 0x8000_0000;
@@ -250,11 +259,12 @@ const FILE_ATTRIBUTE_NORMAL = 0x80;
 const INVALID_HANDLE = -1n;
 
 function createWinKoffiBindings(
-  adapters: WinVirtualDisplayHostAdapters
+  adapters: WinVirtualDisplayHostAdapters,
+  options?: WinVirtualDisplayNativeLoadOptions
 ): WinVirtualDisplayBindings | null {
-  if (process.platform !== 'win32') return null;
+  if ((options?.platform ?? process.platform) !== 'win32') return null;
   try {
-    const koffi = require('koffi') as typeof import('koffi');
+    const koffi = (options?.loadKoffi ?? loadKoffiModule)();
     const setupapi = koffi.load('setupapi.dll');
     const kernel32 = koffi.load('kernel32.dll');
 
@@ -430,27 +440,36 @@ function createWinKoffiBindings(
 }
 
 export function loadWinVirtualDisplayNative(
-  adapters: WinVirtualDisplayHostAdapters
+  adapters: WinVirtualDisplayHostAdapters,
+  options?: WinVirtualDisplayNativeLoadOptions
 ): Promise<VirtualDisplayNative | null> {
-  if (process.platform !== 'win32') return Promise.resolve(null);
-  const bindings = createWinKoffiBindings(adapters);
+  if ((options?.platform ?? process.platform) !== 'win32') return Promise.resolve(null);
+  const bindings = createWinKoffiBindings(adapters, options);
   if (!bindings) return Promise.resolve(null);
   return Promise.resolve(createWinVirtualDisplayNative(bindings));
 }
 
-/** 轻量检测本机 Windows 是否已安装并启用兼容版本的 SudoVDA 驱动，探测完立即关闭设备句柄 */
-export function isSudoVdaDriverInstalled(): boolean {
-  if (process.platform !== 'win32') return false;
-  const bindings = createWinKoffiBindings({
-    getOnlineDisplayIds: () => [],
-    getDisplayBounds: () => null,
-  });
-  if (!bindings) return false;
+/**
+ * 轻量检测本机 Windows 是否已安装并启用兼容版本的 SudoVDA 驱动，探测完立即关闭设备句柄；
+ * 原生绑定无法加载或探测抛错时返回 null（未知），避免被误判为“未安装”
+ */
+export function isSudoVdaDriverInstalled(
+  options?: WinVirtualDisplayNativeLoadOptions
+): boolean | null {
+  if ((options?.platform ?? process.platform) !== 'win32') return false;
+  const bindings = createWinKoffiBindings(
+    {
+      getOnlineDisplayIds: () => [],
+      getDisplayBounds: () => null,
+    },
+    options
+  );
+  if (!bindings) return null;
   try {
     return bindings.isDriverReady();
   } catch (error) {
     console.warn('[remote-screen] SudoVDA driver installation check failed', error);
-    return false;
+    return null;
   } finally {
     bindings.closeDevice?.();
   }

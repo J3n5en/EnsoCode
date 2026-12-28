@@ -3,6 +3,7 @@ import { appendFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isSudoVdaDriverInstalled } from './winVirtualDisplayNative';
 import {
   createWinVirtualDisplaySetup,
   SUDOVDA_VDISPLAY_ZIP_SHA256,
@@ -364,6 +365,82 @@ describe('winVirtualDisplaySetup', () => {
 
     expect(await setup.change(false)).toEqual({ ok: false, reason: 'failed' });
     expect(sleep).toHaveBeenCalledTimes(30);
+  });
+
+  it('polls until driver readiness settles after install', async () => {
+    const cacheDir = makeDir();
+    const fakeZip = Buffer.from('fake-vdisplay-zip-content');
+    const fakeHash = createHash('sha256').update(fakeZip).digest('hex');
+    let installed = false;
+    let probesAfterInstall = 0;
+    const sleep = vi.fn(async () => {});
+    const setup = createWinVirtualDisplaySetup({
+      platform: 'win32',
+      arch: 'x64',
+      cacheDir,
+      expectedSha256: fakeHash,
+      isDriverReady: () => {
+        if (!installed) return false;
+        probesAfterInstall += 1;
+        return probesAfterInstall >= 3;
+      },
+      downloadZip: async () => fakeZip,
+      extractZip: async (_zipPath, destDir) => {
+        writeFileSync(join(destDir, 'vdisplay.exe'), 'stub-exe');
+        return true;
+      },
+      runExe: async (_exe, args) => {
+        if (args[0] === 'install-driver') installed = true;
+        return { code: 0, stdout: '', stderr: '' };
+      },
+      sleep,
+    });
+
+    expect(await setup.change(true)).toEqual({ ok: true });
+    expect(probesAfterInstall).toBe(3);
+    expect(sleep).toHaveBeenCalledTimes(2);
+    expect(setup.status()).toBe('installed');
+  });
+
+  it('fails fast without installing or polling when the native probe cannot load koffi', async () => {
+    const cacheDir = makeDir();
+    const fakeZip = Buffer.from('fake-vdisplay-zip-content');
+    const fakeHash = createHash('sha256').update(fakeZip).digest('hex');
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const downloadZip = vi.fn(async () => fakeZip);
+    const runExe = vi.fn(async () => ({ code: 0, stdout: '', stderr: '' }));
+    const sleep = vi.fn(async () => {});
+    try {
+      const setup = createWinVirtualDisplaySetup({
+        platform: 'win32',
+        arch: 'x64',
+        cacheDir,
+        expectedSha256: fakeHash,
+        isDriverReady: () =>
+          isSudoVdaDriverInstalled({
+            platform: 'win32',
+            loadKoffi: () => {
+              throw new Error('koffi unavailable');
+            },
+          }),
+        downloadZip,
+        extractZip: async (_zipPath, destDir) => {
+          writeFileSync(join(destDir, 'vdisplay.exe'), 'stub-exe');
+          return true;
+        },
+        runExe,
+        sleep,
+      });
+
+      expect(await setup.change(true)).toEqual({ ok: false, reason: 'failed' });
+      expect(await setup.change(false)).toEqual({ ok: false, reason: 'failed' });
+      expect(downloadZip).not.toHaveBeenCalled();
+      expect(runExe).not.toHaveBeenCalled();
+      expect(sleep).not.toHaveBeenCalled();
+      expect(warn).toHaveBeenCalledTimes(2);
+    } finally {
+      warn.mockRestore();
+    }
   });
 
   it('reports reboot-required when helper exits 0 with reboot notice in vdisplay.log and state never settles', async () => {

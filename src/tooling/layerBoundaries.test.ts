@@ -125,14 +125,16 @@ describe('分层与运行时依赖边界', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('ESM 源码（main / agent / server）调用 require() 必须声明 createRequire', () => {
+  it('ESM 源码（main / agent / server）调用 require() 必须声明 createRequire(import.meta.url)', () => {
     const offenders: string[] = [];
     for (const subdir of ['main', 'agent', 'server']) {
       for (const file of sourceFiles(path.join(SRC, subdir))) {
         const source = readFileSync(file, 'utf8');
-        if (/(?<![.\w$])require\s*\(/.test(source) && !/\bcreateRequire\b/.test(source)) {
-          offenders.push(path.relative(SRC, file).replaceAll('\\', '/'));
+        if (!/(?<![.\w$])require(?:\.resolve)?\s*\(/.test(source)) continue;
+        if (/\b(?:const|let|var)\s+require\s*=\s*createRequire\(import\.meta\.url\)/.test(source)) {
+          continue;
         }
+        offenders.push(path.relative(SRC, file).replaceAll('\\', '/'));
       }
     }
     expect(offenders).toEqual([]);
