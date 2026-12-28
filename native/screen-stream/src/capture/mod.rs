@@ -155,8 +155,8 @@ pub(crate) struct PtsClock {
     frame_count: u64,
 }
 
+#[allow(dead_code)]
 impl PtsClock {
-    #[allow(dead_code)]
     pub(crate) const TIMESCALE: i64 = 10_000_000;
 
     pub(crate) const fn new() -> Self {
@@ -174,7 +174,6 @@ impl PtsClock {
         (pts_hns, dur_hns)
     }
 
-    #[allow(dead_code)]
     pub(crate) fn frame_count(&self) -> u64 {
         self.frame_count
     }
