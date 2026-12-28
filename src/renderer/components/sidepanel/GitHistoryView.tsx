@@ -132,7 +132,12 @@ export function GitHistoryTooltipContent({
       </div>
       <div className="mt-1 border-border/50 border-t pt-1.5">
         <span className="text-muted-foreground">{t('Message:')}</span>
-        <p className="mt-0.5 break-words">{commit.fullMessage || commit.subject}</p>
+        <p
+          data-git-commit-message=""
+          className="mt-0.5 max-h-60 overflow-y-auto whitespace-pre-wrap break-words"
+        >
+          {commit.fullMessage || commit.subject}
+        </p>
       </div>
       {refs.length > 0 && (
         <div className="mt-1 border-border/50 border-t pt-1.5">

@@ -38,7 +38,15 @@ export function GitHistoryRefBadges({
     rowWidth !== undefined && rowWidth > 0 && rowWidth < NARROW_ROW_WIDTH
       ? NARROW_VISIBLE
       : MAX_VISIBLE;
-  const visible = badges.slice(0, limit);
+  const narrow = limit === NARROW_VISIBLE;
+  let visible = badges.slice(0, limit);
+  if (narrow) {
+    const tags = badges.filter((badge) => badge.kind === 'tag').slice(0, limit);
+    const nonTags = badges
+      .filter((badge) => badge.kind !== 'tag')
+      .slice(0, Math.max(0, limit - tags.length));
+    visible = badges.filter((badge) => tags.includes(badge) || nonTags.includes(badge));
+  }
   const totalRefs = badges.reduce((sum, badge) => sum + badge.names.length, 0);
   const visibleRefs = visible.reduce((sum, badge) => sum + badge.names.length, 0);
   const hiddenCount = totalRefs - visibleRefs;

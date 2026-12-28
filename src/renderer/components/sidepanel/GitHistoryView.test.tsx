@@ -544,7 +544,7 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     expect(strip?.nextElementSibling?.textContent).toContain('subject c2');
   });
 
-  it('窄列表里多个 ref 只留一个徽标，其余收进 +N，提交标题保持可见', async () => {
+  it('窄列表里多个 ref 只留一个徽标，tag 名字仍显示，其余收进 +N', async () => {
     servePages([
       [
         commit(
@@ -570,7 +570,7 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     const badges = [...button.querySelectorAll('[data-git-ref]')].map(
       (element) => element.textContent
     );
-    expect(badges).toEqual(['HEAD']);
+    expect(badges).toEqual(['v1.2.3']);
     expect(button.querySelector('[data-git-refs-more]')?.textContent).toBe('+3');
     expect(button.querySelector('[data-git-refs-more]')?.getAttribute('aria-label')).toContain(
       'origin/main'
@@ -705,6 +705,26 @@ describe('GitHistoryView 图表行样式与提示', () => {
     expect(text).toContain('v1.0.0');
     expect(host.querySelector('.lucide-target')).not.toBeNull();
     expect(host.querySelector('.lucide-tag')).not.toBeNull();
+    await act(async () => tooltipRoot.unmount());
+  });
+
+  it('超长多行完整正文限高滚动，保留完整内容和换行', async () => {
+    const entry = commit('0123456789abcdef', ['c1'], []);
+    const longBody = Array.from(
+      { length: 80 },
+      (_, index) => `line ${index} ${'x'.repeat(120)}`
+    ).join('\n');
+    entry.fullMessage = longBody;
+    const host = document.createElement('div');
+    container.appendChild(host);
+    const tooltipRoot = createRoot(host as unknown as HTMLElement);
+    await act(async () => tooltipRoot.render(<GitHistoryTooltipContent commit={entry} />));
+    const message = host.querySelector('[data-git-commit-message]') as HTMLElement | null;
+    expect(message?.textContent).toBe(longBody);
+    expect(message?.className).toContain('max-h-');
+    expect(message?.className).toContain('overflow-y-auto');
+    expect(message?.className).toContain('break-words');
+    expect(message?.className).toContain('whitespace-pre-wrap');
     await act(async () => tooltipRoot.unmount());
   });
 

@@ -145,6 +145,21 @@ describe('GitHistoryRefBadges', () => {
     expect(narrow).toContain('>+2<');
   });
 
+  it('窄行折叠成 +N 时仍显示 tag 名字', () => {
+    const narrow = render({
+      refs: [
+        { kind: 'head', name: 'main' },
+        { kind: 'local', name: 'feat' },
+        { kind: 'remote', name: 'origin/main' },
+        { kind: 'tag', name: 'v1.2.3' },
+      ],
+      rowWidth: 280,
+    });
+    expect(narrow).toContain('data-git-ref="tag"');
+    expect(narrow).toContain('>v1.2.3<');
+    expect(narrow).toContain('>+3<');
+  });
+
   it('浅色和深色快照', () => {
     const refs: GitHistoryRef[] = [
       { kind: 'head', name: 'HEAD' },

@@ -365,6 +365,7 @@ describe('buildGitGraph 角色配色与虚拟行', () => {
     };
     expect(buildGitGraph(commits, { refs: sameRevision, mergeBase: 'h' })).toHaveLength(3);
   });
+
   it('merge-base 经远端 merge 的第二父到达时仍插入 incoming 虚拟行', () => {
     const commits = [
       graphCommit('M', ['p1', 'h'], ['refs/remotes/origin/feature']),
