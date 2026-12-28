@@ -1,3 +1,4 @@
+import { sortGitGraphReferences } from '@shared/gitRefs';
 import type {
   GitGraphHistoryEntry,
   GitGraphRefs,
@@ -42,6 +43,12 @@ import {
   type GitGraphRow,
   hasHeadRef,
 } from './gitHistoryGraph';
+import {
+  GIT_REF_ICONS,
+  GIT_REF_TOOLTIP_COLOR_CLASSES,
+  getGitHistoryRefColor,
+  gitHistoryRefToReference,
+} from './gitHistoryRefDisplay';
 import { useCommitData } from './useCommitData';
 import { virtualSlots, virtualWindow } from './virtualWindow';
 
@@ -92,38 +99,65 @@ const heightKey = (hash: string, view: 'list' | 'graph', expanded: boolean) =>
   `${hash}:${view}:${expanded ? 'open' : 'closed'}`;
 
 /** 图表行的悬停提示，格式对齐 EnsoAI 的提交图提示 */
-export function GitHistoryTooltipContent({ commit }: { commit: GitHistoryEntry }) {
-  const { t } = useI18n();
+export function GitHistoryTooltipContent({
+  commit,
+  references,
+  graphRefs,
+}: {
+  commit: GitHistoryEntry;
+  references?: GitGraphHistoryEntry['references'];
+  graphRefs?: GitGraphRefs | null;
+}) {
+  const { t, locale } = useI18n();
+  const commitReferences =
+    references ??
+    ('references' in commit ? (commit as GitGraphHistoryEntry).references : undefined);
+  const refs = sortGitGraphReferences(
+    commitReferences ?? commit.refs.map(gitHistoryRefToReference),
+    graphRefs
+  );
   return (
     <div className="space-y-1.5 whitespace-pre-wrap text-xs">
       <div className="flex items-center gap-2">
-        <span className="text-muted-foreground">Hash:</span>
+        <span className="text-muted-foreground">{t('Hash:')}</span>
         <span className="font-mono">{commit.hash.slice(0, 8)}</span>
       </div>
       <div className="flex items-center gap-2">
-        <span className="text-muted-foreground">Author:</span>
+        <span className="text-muted-foreground">{t('Author:')}</span>
         <span>{commit.author}</span>
       </div>
       <div className="flex items-center gap-2">
-        <span className="text-muted-foreground">Date:</span>
-        <span>{new Date(commit.date).toLocaleString()}</span>
+        <span className="text-muted-foreground">{t('Date:')}</span>
+        <span>{new Date(commit.date).toLocaleString(locale === 'zh' ? 'zh-CN' : 'en-US')}</span>
       </div>
       <div className="mt-1 border-border/50 border-t pt-1.5">
-        <span className="text-muted-foreground">{t('Message')}:</span>
-        <p className="mt-0.5 break-words">{commit.subject}</p>
+        <span className="text-muted-foreground">{t('Message:')}</span>
+        <p className="mt-0.5 break-words">{commit.fullMessage || commit.subject}</p>
       </div>
-      {commit.refs.length > 0 && (
+      {refs.length > 0 && (
         <div className="mt-1 border-border/50 border-t pt-1.5">
-          <span className="text-muted-foreground">References:</span>
+          <span className="text-muted-foreground">{t('References:')}</span>
           <div className="mt-1 flex flex-wrap gap-1">
-            {commit.refs.map((ref) => (
-              <span
-                key={`${ref.kind}:${ref.name}`}
-                className="inline-flex items-center gap-1 rounded-sm bg-muted/60 px-1 py-0.5"
-              >
-                <span>{ref.name}</span>
-              </span>
-            ))}
+            {refs.map((reference) => {
+              const Icon = GIT_REF_ICONS[reference.kind];
+              const color = getGitHistoryRefColor(reference, graphRefs);
+              const colorClass =
+                color === null
+                  ? 'text-muted-foreground'
+                  : (GIT_REF_TOOLTIP_COLOR_CLASSES[color] ?? 'text-muted-foreground');
+              return (
+                <span
+                  key={reference.id}
+                  className={cn(
+                    'inline-flex items-center gap-1 rounded-sm bg-muted/60 px-1 py-0.5',
+                    colorClass
+                  )}
+                >
+                  <Icon aria-hidden="true" className="h-3 w-3 shrink-0" />
+                  <span>{reference.name}</span>
+                </span>
+              );
+            })}
           </div>
         </div>
       )}
@@ -549,7 +583,16 @@ export function GitHistoryView({
                 <>
                   {graphStrip}
                   <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden text-xs">
-                    <GitHistoryRefBadges refs={commit.refs} rowWidth={rowWidth} />
+                    <GitHistoryRefBadges
+                      refs={commit.refs}
+                      references={
+                        row && 'references' in commit
+                          ? (commit as GitGraphHistoryEntry).references
+                          : undefined
+                      }
+                      graphRefs={row ? graphRefs : undefined}
+                      rowWidth={rowWidth}
+                    />
                     <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
                   </span>
                 </>
@@ -612,51 +655,67 @@ export function GitHistoryView({
                           align="start"
                           sideOffset={4}
                         >
-                          <GitHistoryTooltipContent commit={commit} />
+                          <GitHistoryTooltipContent commit={commit} graphRefs={graphRefs} />
                         </TooltipPopup>
                       </Tooltip>
                     ) : (
-                      <CommitContextMenu
-                        commit={commit}
-                        open={menu?.hash === commit.hash && menu.view === view}
-                        onOpenChange={(open) => setMenu(open ? { hash: commit.hash, view } : null)}
-                        onCopySha={copySha}
-                      >
-                        <button
-                          key={commit.hash}
-                          type="button"
-                          aria-expanded={expanded}
-                          aria-controls={expanded ? `${id}-${commit.hash}` : undefined}
-                          className={cn(
-                            'flex min-w-0 items-start gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring',
-                            'flex-1',
-                            expanded && 'bg-brand/10 dark:bg-brand/15'
-                          )}
-                          title={`${commit.subject}\n${commit.hash}\n${commit.author} · ${commit.date}`}
-                          onClick={toggle}
+                      <Tooltip>
+                        <CommitContextMenu
+                          key="menu"
+                          commit={commit}
+                          open={menu?.hash === commit.hash && menu.view === view}
+                          onOpenChange={(open) =>
+                            setMenu(open ? { hash: commit.hash, view } : null)
+                          }
+                          onCopySha={copySha}
                         >
-                          <ChevronDown
-                            aria-hidden="true"
+                          <TooltipTrigger
+                            key={commit.hash}
+                            type="button"
+                            aria-expanded={expanded}
+                            aria-controls={expanded ? `${id}-${commit.hash}` : undefined}
                             className={cn(
-                              'mt-0.5 size-3.5 shrink-0 text-muted-foreground',
-                              !expanded && '-rotate-90'
+                              'flex min-w-0 items-start gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring',
+                              'flex-1',
+                              expanded && 'bg-brand/10 dark:bg-brand/15'
                             )}
-                          />
-                          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                            <span className="flex min-w-0 items-center gap-1.5 text-xs">
-                              <GitHistoryRefBadges refs={commit.refs} rowWidth={rowWidth} />
-                              <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
+                            onClick={toggle}
+                          >
+                            <ChevronDown
+                              key="chevron"
+                              aria-hidden="true"
+                              className={cn(
+                                'mt-0.5 size-3.5 shrink-0 text-muted-foreground',
+                                !expanded && '-rotate-90'
+                              )}
+                            />
+                            <span key="content" className="flex min-w-0 flex-1 flex-col gap-0.5">
+                              <span className="flex min-w-0 items-center gap-1.5 text-xs">
+                                <GitHistoryRefBadges refs={commit.refs} rowWidth={rowWidth} />
+                                <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
+                              </span>
+                              <span className="flex min-w-0 gap-2 text-[11px] text-muted-foreground">
+                                <span className="shrink-0 font-mono">
+                                  {commit.hash.slice(0, 7)}
+                                </span>
+                                <span className="min-w-0 flex-1 truncate">{commit.author}</span>
+                                <time className="shrink-0" dateTime={commit.date}>
+                                  {new Date(commit.date).toLocaleDateString()}
+                                </time>
+                              </span>
                             </span>
-                            <span className="flex min-w-0 gap-2 text-[11px] text-muted-foreground">
-                              <span className="shrink-0 font-mono">{commit.hash.slice(0, 7)}</span>
-                              <span className="min-w-0 flex-1 truncate">{commit.author}</span>
-                              <time className="shrink-0" dateTime={commit.date}>
-                                {new Date(commit.date).toLocaleDateString()}
-                              </time>
-                            </span>
-                          </span>
-                        </button>
-                      </CommitContextMenu>
+                          </TooltipTrigger>
+                        </CommitContextMenu>
+                        <TooltipPopup
+                          key="tooltip"
+                          className="max-w-md"
+                          side="right"
+                          align="start"
+                          sideOffset={4}
+                        >
+                          <GitHistoryTooltipContent commit={commit} />
+                        </TooltipPopup>
+                      </Tooltip>
                     )}
                     <Button
                       type="button"

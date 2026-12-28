@@ -71,7 +71,9 @@ const commit = (
   hash,
   parents,
   subject: `subject ${hash.slice(0, 7)}`,
+  fullMessage: `subject ${hash.slice(0, 7)}`,
   author: 'someone',
+  author_email: 'someone@example.com',
   date: '2024-03-01T00:00:00.000Z',
   refs,
 });

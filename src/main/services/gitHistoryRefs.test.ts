@@ -11,10 +11,9 @@ describe('parseGitHistoryRefs', () => {
     expect(parseGitHistoryRefs('')).toEqual([]);
   });
 
-  it('HEAD -> 分支同时产出 head 和 local', () => {
+  it('HEAD -> 分支解析成单个 head 分支名', () => {
     expect(parseGitHistoryRefs('HEAD -> refs/heads/main')).toEqual([
-      { kind: 'head', name: 'HEAD' },
-      { kind: 'local', name: 'main' },
+      { kind: 'head', name: 'main' },
     ]);
   });
 
@@ -41,15 +40,14 @@ describe('parseGitHistoryRefs', () => {
     ]);
   });
 
-  it('一个提交多个 ref 时按 head、local、tag、remote 排序并去重', () => {
+  it('一个提交多个 ref 时按 head、remote、local、tag 排序并去重', () => {
     const decorations =
       'refs/remotes/origin/main, tag: refs/tags/v1.0.0, refs/heads/feat, HEAD -> refs/heads/main, refs/remotes/origin/HEAD, refs/heads/main, tag: refs/tags/v1.0.0';
     expect(parseGitHistoryRefs(decorations)).toEqual([
-      { kind: 'head', name: 'HEAD' },
-      { kind: 'local', name: 'feat' },
-      { kind: 'local', name: 'main' },
-      { kind: 'tag', name: 'v1.0.0' },
+      { kind: 'head', name: 'main' },
       { kind: 'remote', name: 'origin/main' },
+      { kind: 'local', name: 'feat' },
+      { kind: 'tag', name: 'v1.0.0' },
     ]);
   });
 
@@ -57,9 +55,8 @@ describe('parseGitHistoryRefs', () => {
     expect(
       parseGitHistoryRefs('refs/heads/zeta, HEAD -> refs/heads/alpha, refs/heads/beta')
     ).toEqual([
-      { kind: 'head', name: 'HEAD' },
+      { kind: 'head', name: 'alpha' },
       { kind: 'local', name: 'zeta' },
-      { kind: 'local', name: 'alpha' },
       { kind: 'local', name: 'beta' },
     ]);
   });

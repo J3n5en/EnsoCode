@@ -102,7 +102,7 @@ export type GitHistoryRefKind = 'head' | 'local' | 'remote' | 'tag';
 
 export interface GitHistoryRef {
   kind: GitHistoryRefKind;
-  /** 显示名：本地分支 main、远端 origin/main、tag v1.2.3、HEAD 为 HEAD */
+  /** 显示名：当前分支 main（detached HEAD 为 HEAD）、本地分支、远端 origin/main、tag v1.2.3 */
   name: string;
 }
 
@@ -138,7 +138,10 @@ export interface GitHistoryEntry {
   /** 父提交哈希，顺序与 git 一致（第一个是主线父提交）；根提交与浅克隆边界为空数组 */
   parents: string[];
   subject: string;
+  /** 完整提交正文（`%B`），保留标题下面的 body */
+  fullMessage: string;
   author: string;
+  author_email: string;
   date: string;
   refs: GitHistoryRef[];
 }
