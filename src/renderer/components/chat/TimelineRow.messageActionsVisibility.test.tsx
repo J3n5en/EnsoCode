@@ -94,8 +94,12 @@ describe('消息底部操作行可见性', () => {
   });
 
   it('助手消息的复制与时间操作行默认不可见，悬停或键盘聚焦才出现', () => {
-    const row = renderRow(ASSISTANT_MESSAGE, 'Copy');
+    setRewindableConversation();
+    const row = renderRow({ ...ASSISTANT_MESSAGE, turnEnd: true }, 'Copy');
     expect(row).toBeTruthy();
+    expect(
+      row?.querySelector('button[title="Keep this session and start a parallel one from here"]')
+    ).toBeTruthy();
     const classTokens = tokens(row as Element);
     expect(classTokens).toEqual(
       expect.arrayContaining([
