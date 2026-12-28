@@ -108,6 +108,8 @@ const BANNER_PASSTHROUGH_RELEASE_MS = 50;
 const LOCK_NOTICE_GRACE_MS = 1_000;
 /** 解锁后每次重开采集前各等多久：Chromium 可能稍晚才知道已解锁，屏幕唤醒也要时间 */
 const RESUME_WAITS_MS = [0, 500, 1_500, 3_000, 5_000] as const;
+/** 显示器拓扑切换（如虚拟屏挂载/拔出）后重接采集的退避步长 */
+const DISPLAY_RECOVER_WAITS_MS = [0, 500, 1_500] as const;
 /** 可能由锁屏造成的结束原因；采集页崩溃等其它原因与锁屏无关 */
 const TRACK_ENDED_REASONS: ReadonlySet<string> = new Set(['source-ended', 'track-ended']);
 const TAPPED_INPUT_TIMEOUT_MS = 800;
@@ -2544,10 +2546,95 @@ export class RemoteScreenController {
     const ended: CaptureState = { kind: 'ended' };
     session.capture = ended;
     void delay(LOCK_NOTICE_GRACE_MS).then(() => {
-      if (this.active === session && session.capture === ended) {
+      if (this.active !== session || session.capture !== ended) return;
+      if (session.source.kind === 'display' && reason === 'source-ended') {
+        this.recoverEndedDisplay(session, ended, reason);
+        return;
+      }
+      this.teardownActive('error', reason);
+    });
+  }
+
+  /**
+   * 其它远控（如 UU 远程虚拟屏）或显示器热插拔切换显示拓扑时，Chromium 旧桌面流会触发 source-ended。
+   * 当原显示器已消失、或当前正由原生硬编驱动画面时，原地切到当前可用显示器并续接采集，避免整个会话断开。
+   */
+  private recoverEndedDisplay(session: ActiveSession, ended: CaptureState, reason: string): void {
+    const current = () => this.active === session && session.capture === ended;
+    const run = async (): Promise<void> => {
+      for (const wait of DISPLAY_RECOVER_WAITS_MS) {
+        if (wait > 0) await delay(wait);
+        if (!current()) return;
+        const list = await this.listSources().catch(() => null);
+        if (!current()) return;
+        if (!list || !list.permissionGranted || list.displays.length === 0) {
+          if (wait === DISPLAY_RECOVER_WAITS_MS[DISPLAY_RECOVER_WAITS_MS.length - 1]) {
+            this.teardownActive('error', reason);
+          }
+          continue;
+        }
+        const same = list.displays.find((d) => d.id === session.source.id);
+        const nativeActive = this.nativeSession?.activeSessionId === session.sessionId;
+        // 显示器列表没变且并非原生流：属于真正的采集异常，维持原有报错退出语义
+        if (same && !nativeActive) {
+          this.teardownActive('error', reason);
+          return;
+        }
+        const nextSource = same ?? list.displays.find((d) => d.primary) ?? list.displays[0];
+        const mediaSourceId = await this.deps.resolveMediaSourceId(nextSource).catch(() => null);
+        if (!current()) return;
+        if (!mediaSourceId) continue;
+        try {
+          await this.startDriver(session, mediaSourceId);
+        } catch {
+          continue;
+        }
+        if (!current()) {
+          this.dropLateCapture(session);
+          return;
+        }
+        const prev = session.source;
+        session.capture = { kind: 'running' };
+        session.source = nextSource;
+        session.rect = {
+          x: nextSource.x,
+          y: nextSource.y,
+          width: nextSource.width,
+          height: nextSource.height,
+        };
+        session.rectUpdatedAt = this.now();
+        this.resetIdleTimer(session);
+        this.nativeSession?.onSourceChanged(session.sessionId, nextSource);
+        if (nativeActive) {
+          this.driver?.confirmWebRtcVideo(session.sessionId);
+        }
+        if (
+          prev.id !== nextSource.id ||
+          prev.width !== nextSource.width ||
+          prev.height !== nextSource.height
+        ) {
+          const scaled = fitAspectSize(
+            nextSource.width,
+            nextSource.height,
+            session.opts.maxWidth,
+            session.opts.maxHeight
+          );
+          session.sink.sendEvent({
+            kind: 'source-changed',
+            sessionId: session.sessionId,
+            sourceId: nextSource.id,
+            width: scaled.width,
+            height: scaled.height,
+          });
+        }
+        console.log(`[remote-screen] recovered display capture after ${reason}: ${nextSource.id}`);
+        return;
+      }
+      if (current()) {
         this.teardownActive('error', reason);
       }
-    });
+    };
+    session.captureTail = session.captureTail.then(run);
   }
 
   private handleDriverSignal(signal: CaptureSignalPayload): void {

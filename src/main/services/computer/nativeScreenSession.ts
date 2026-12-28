@@ -78,6 +78,24 @@ function parseDisplayId(source: RemoteScreenSource): number {
   return Number.isInteger(n) && n >= 0 ? n : 0;
 }
 
+function parseDisplayBounds(
+  source: RemoteScreenSource
+): [number, number, number, number] | undefined {
+  if (source.kind !== 'display') return undefined;
+  const { x, y, width, height } = source;
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(width) ||
+    !Number.isFinite(height) ||
+    width <= 0 ||
+    height <= 0
+  ) {
+    return undefined;
+  }
+  return [Math.round(x), Math.round(y), Math.round(width), Math.round(height)];
+}
+
 export interface NativeScreenSessionManager {
   readonly activeSessionId: string | null;
   requestOffer(req: NativeOfferRequest): Promise<void>;
@@ -111,6 +129,7 @@ export function createNativeScreenSessionManager(
   let transport: NativeMediaTransport | null = null;
   let activeSessionId: string | null = null;
   let activeDisplayId = 0;
+  let activeDisplayBounds: [number, number, number, number] | undefined;
   let activeWidth = 1920;
   let activeHeight = 1080;
   let activeFps = 30;
@@ -144,6 +163,7 @@ export function createNativeScreenSessionManager(
 
   const currentStreamConfig = () => ({
     displayId: activeDisplayId,
+    ...(activeDisplayBounds ? { displayBounds: activeDisplayBounds } : {}),
     width: activeWidth,
     height: activeHeight,
     fps: activeFps,
@@ -194,6 +214,7 @@ export function createNativeScreenSessionManager(
 
       activeSessionId = req.sessionId;
       activeDisplayId = parseDisplayId(req.source);
+      activeDisplayBounds = parseDisplayBounds(req.source);
       activeWidth = req.maxWidth;
       activeHeight = req.maxHeight;
       activeFps = req.fps;
@@ -277,6 +298,7 @@ export function createNativeScreenSessionManager(
         return;
       }
       activeDisplayId = parseDisplayId(source);
+      activeDisplayBounds = parseDisplayBounds(source);
       if (transport?.open) {
         stream?.update(currentStreamConfig());
         stream?.requestKeyframe();

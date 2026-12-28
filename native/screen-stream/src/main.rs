@@ -97,7 +97,9 @@ fn sleep_until_precise(deadline: Instant) {
 enum ControlCommand {
     Start {
         #[serde(default)]
-        display_id: u32,
+        display_id: u64,
+        #[serde(default)]
+        display_bounds: Option<[i32; 4]>,
         width: u16,
         height: u16,
         fps: u16,
@@ -108,7 +110,9 @@ enum ControlCommand {
     },
     Update {
         #[serde(default)]
-        display_id: Option<u32>,
+        display_id: Option<u64>,
+        #[serde(default)]
+        display_bounds: Option<[i32; 4]>,
         width: u16,
         height: u16,
         fps: u16,
@@ -159,9 +163,18 @@ fn main() {
             if trimmed.is_empty() {
                 continue;
             }
-            if let Ok(cmd) = serde_json::from_str::<ControlCommand>(trimmed) {
-                if tx.send(cmd).is_err() {
-                    break;
+            match serde_json::from_str::<ControlCommand>(trimmed) {
+                Ok(cmd) => {
+                    if tx.send(cmd).is_err() {
+                        break;
+                    }
+                }
+                Err(err) => {
+                    emit_diag(&format!(
+                        "{{\"event\":\"error\",\"message\":{}}}",
+                        serde_json::to_string(&format!("invalid control command: {err}"))
+                            .unwrap_or_else(|_| "\"invalid control command\"".into())
+                    ));
                 }
             }
         }
@@ -174,6 +187,7 @@ fn main() {
     let mut tiles_need_settle = false;
     let mut emitted_any = false;
     let mut consecutive_encode_errors: u32 = 0;
+    let mut consecutive_capture_errors: u32 = 0;
     let mut seq: u32 = 0;
     let mut tile_tracker = HybridTileTracker::new();
     let started_at = Instant::now();
@@ -197,6 +211,7 @@ fn main() {
                 match cmd {
                     ControlCommand::Start {
                         display_id,
+                        display_bounds,
                         width,
                         height,
                         fps,
@@ -206,6 +221,7 @@ fn main() {
                     } => {
                         active = Some(StreamConfig {
                             display_id,
+                            display_bounds,
                             width: width.max(2),
                             height: height.max(2),
                             fps: fps.clamp(1, 144),
@@ -218,10 +234,12 @@ fn main() {
                         tiles_need_settle = false;
                         emitted_any = false;
                         consecutive_encode_errors = 0;
+                        consecutive_capture_errors = 0;
                         tile_tracker.reset();
                     }
                     ControlCommand::Update {
                         display_id,
+                        display_bounds,
                         width,
                         height,
                         fps,
@@ -230,11 +248,16 @@ fn main() {
                         hybrid_tiles,
                     } => {
                         if let Some(cfg) = active.as_mut() {
+                            let mut source_changed = false;
                             if let Some(did) = display_id {
                                 if cfg.display_id != did {
-                                    last_frame = None;
+                                    source_changed = true;
                                 }
                                 cfg.display_id = did;
+                            }
+                            if display_bounds.is_some() && cfg.display_bounds != display_bounds {
+                                cfg.display_bounds = display_bounds;
+                                source_changed = true;
                             }
                             let codec_changed = cfg.codec != codec;
                             let new_w = width.max(2);
@@ -248,10 +271,10 @@ fn main() {
                             cfg.bitrate_kbps = bitrate_kbps.clamp(500, 100_000);
                             cfg.codec = codec;
                             cfg.hybrid_tiles = hybrid_tiles;
-                            if dims_changed {
+                            if source_changed || dims_changed {
                                 last_frame = None;
                             }
-                            if codec_changed || dims_changed || fps_changed {
+                            if source_changed || codec_changed || dims_changed || fps_changed {
                                 force_keyframe = true;
                                 tile_tracker.reset();
                             }
@@ -266,6 +289,8 @@ fn main() {
                         tiles_need_settle = false;
                         emitted_any = false;
                         consecutive_encode_errors = 0;
+                        consecutive_capture_errors = 0;
+                        backend.reset_capture();
                         backend.reset_encoder();
                         tile_tracker.reset();
                     }
@@ -325,21 +350,33 @@ fn main() {
             }
         }
 
-        let captured =
-            match backend.capture_bgra(cfg.display_id, cfg.width as usize, cfg.height as usize) {
-                Ok(Some(frame)) => {
-                    last_frame = Some(frame);
-                    true
+        let captured = match backend.capture_bgra(
+            cfg.display_id,
+            cfg.display_bounds,
+            cfg.width as usize,
+            cfg.height as usize,
+        ) {
+            Ok(Some(frame)) => {
+                consecutive_capture_errors = 0;
+                last_frame = Some(frame);
+                true
+            }
+            Ok(None) => {
+                consecutive_capture_errors = 0;
+                false
+            }
+            Err(err) => {
+                consecutive_capture_errors += 1;
+                emit_diag(&format!(
+                    "{{\"event\":\"error\",\"message\":{}}}",
+                    serde_json::to_string(&err).unwrap_or_else(|_| "\"capture\"".into())
+                ));
+                if !emitted_any && consecutive_capture_errors >= 60 {
+                    return;
                 }
-                Ok(None) => false,
-                Err(err) => {
-                    emit_diag(&format!(
-                        "{{\"event\":\"error\",\"message\":{}}}",
-                        serde_json::to_string(&err).unwrap_or_else(|_| "\"capture\"".into())
-                    ));
-                    false
-                }
-            };
+                false
+            }
+        };
 
         if let Some(frame) = last_frame.as_ref() {
             let ts = started_at.elapsed().as_millis() as u32;

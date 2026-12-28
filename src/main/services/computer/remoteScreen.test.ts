@@ -2554,6 +2554,28 @@ describe('when the computer is locked during remote control', () => {
     }
   );
 
+  it('recovers seamlessly onto the replacement primary display when a display hot-swap triggers source-ended', async () => {
+    const h = await connected();
+    const sessionId = await h.start();
+    // Simulate another remote tool (e.g. GameViewer/UU virtual display) replacing the active display.
+    vi.mocked(h.backend.displays).mockResolvedValue([
+      { id: '64', x: 0, y: 0, width: 2614, height: 1640, scaleFactor: 2 },
+    ]);
+    h.captureEnds(sessionId, 'source-ended');
+    await later(2_000);
+    expect(h.controller.getActiveSessionId()).toBe(sessionId);
+    expect(h.phoneSees()).toBe('live');
+    expect(h.captures()).toHaveLength(2);
+    expect(h.captures()[1]).toMatchObject({ sessionId, mediaSourceId: 'screen:64:0' });
+    expect(h.events).toContainEqual(
+      expect.objectContaining({
+        kind: 'source-changed',
+        sessionId,
+        sourceId: 'display:64',
+      })
+    );
+  });
+
   it('sends no input while locked, and never replays it after unlock', async () => {
     const h = await connected();
     const sessionId = await h.start();

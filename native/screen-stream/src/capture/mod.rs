@@ -21,7 +21,8 @@ pub enum NativeCodec {
 
 #[derive(Debug, Clone)]
 pub struct StreamConfig {
-    pub display_id: u32,
+    pub display_id: u64,
+    pub display_bounds: Option<[i32; 4]>,
     pub width: u16,
     pub height: u16,
     pub fps: u16,
@@ -127,7 +128,8 @@ pub trait PlatformBackend {
     }
     fn capture_bgra(
         &mut self,
-        display_id: u32,
+        display_id: u64,
+        display_bounds: Option<[i32; 4]>,
         max_width: usize,
         max_height: usize,
     ) -> Result<Option<CapturedBgra>, String>;
@@ -138,6 +140,9 @@ pub trait PlatformBackend {
         force_keyframe: bool,
     ) -> Result<Option<(crate::wire::WireCodec, Vec<u8>, bool)>, String>;
     fn reset_encoder(&mut self);
+    /// 停止会话时释放采集句柄（如 Windows IDXGIOutputDuplication / macOS SCStream），
+    /// 防止空闲进程继续占住输出或与后续显示拓扑切换冲突。
+    fn reset_capture(&mut self) {}
 }
 
 pub fn create_platform_backend() -> Box<dyn PlatformBackend> {

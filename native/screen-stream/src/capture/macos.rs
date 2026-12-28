@@ -814,20 +814,14 @@ impl PlatformBackend for MacosBackend {
         if cfg.codec == NativeCodec::H264Yuv444 || self.sck_failed {
             return Ok(DirectCaptureOutcome::FallbackBgra);
         }
+        let did = cfg.display_id as u32;
         let (dst_w, dst_h) =
-            Self::compute_target_dims(cfg.display_id, cfg.width as usize, cfg.height as usize);
-        let key = (cfg.display_id, dst_w, dst_h, cfg.fps);
+            Self::compute_target_dims(did, cfg.width as usize, cfg.height as usize);
+        let key = (did, dst_w, dst_h, cfg.fps);
         if self.sck_handle.is_null() || self.sck_key != Some(key) {
             self.stop_sck();
-            let handle = unsafe {
-                enso_sck_start(
-                    cfg.display_id,
-                    dst_w as i32,
-                    dst_h as i32,
-                    cfg.fps as i32,
-                    1,
-                )
-            };
+            let handle =
+                unsafe { enso_sck_start(did, dst_w as i32, dst_h as i32, cfg.fps as i32, 1) };
             if handle.is_null() {
                 self.sck_failed = true;
                 return Ok(DirectCaptureOutcome::FallbackBgra);
@@ -888,14 +882,15 @@ impl PlatformBackend for MacosBackend {
 
     fn capture_bgra(
         &mut self,
-        display_id: u32,
+        display_id: u64,
+        _display_bounds: Option<[i32; 4]>,
         max_width: usize,
         max_height: usize,
     ) -> Result<Option<CapturedBgra>, String> {
         let did = if display_id == 0 {
             unsafe { CGMainDisplayID() }
         } else {
-            display_id
+            display_id as u32
         };
         let img = unsafe { CGDisplayCreateImage(did) };
         if img.is_null() {
@@ -1016,6 +1011,11 @@ impl PlatformBackend for MacosBackend {
         self.encoder = None;
         self.encoder_codec = None;
         self.encoder_dims = (0, 0);
+    }
+
+    fn reset_capture(&mut self) {
+        self.stop_sck();
+        self.sck_failed = false;
     }
 }
 
@@ -1158,6 +1158,7 @@ mod tests {
         ] {
             let cfg = StreamConfig {
                 display_id: 0,
+                display_bounds: None,
                 width: 320,
                 height: 180,
                 fps: 30,
