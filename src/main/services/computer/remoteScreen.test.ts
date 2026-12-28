@@ -573,13 +573,13 @@ describe('RemoteScreenController', () => {
     expect(h.leases.holder('fg')).toBeUndefined();
   });
 
-  it('does not deliver a tap when the app under the pointer is a password or auth prompt', async () => {
+  it('does not deliver a tap when the app under the pointer is a password manager or credential store', async () => {
     const h = makeHarness();
     vi.mocked(h.backend.appForDesktopInput!).mockResolvedValue({
       pid: 90,
-      name: 'SecurityAgent',
-      bundleId: 'com.apple.securityagent',
-      path: '/System/Library/CoreServices/SecurityAgent.app',
+      name: 'Keychain Access',
+      bundleId: 'com.apple.keychainaccess',
+      path: '/System/Applications/Utilities/Keychain Access.app',
     });
     const started = await h.controller.start(1, DEFAULT_START, h.sink);
     expect(started.ok).toBe(true);
@@ -587,6 +587,28 @@ describe('RemoteScreenController', () => {
     const res = await h.controller.input(1, started.sessionId, { kind: 'tap', fx: 0.5, fy: 0.5 });
     expect(res.ok).toBe(false);
     expect(h.calls.filter((call) => call.method === 'click')).toEqual([]);
+  });
+
+  it('delivers clicks and typing to macOS SecurityAgent authentication prompts', async () => {
+    const h = makeHarness();
+    const securityAgent: TargetApp = {
+      pid: 93,
+      name: 'SecurityAgent',
+      bundleId: 'com.apple.SecurityAgent',
+      path: '/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent',
+    };
+    vi.mocked(h.backend.appForDesktopInput!).mockResolvedValue(securityAgent);
+    h.backend.overlayApps = vi.fn(async () => [securityAgent]);
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    expect(
+      await h.controller.input(1, started.sessionId, { kind: 'tap', fx: 0.5, fy: 0.5 })
+    ).toEqual({ ok: true });
+    expect(await h.controller.input(1, started.sessionId, { kind: 'text', text: 'pass' })).toEqual({
+      ok: true,
+    });
+    expect(h.calls.map((c) => c.method)).toEqual(['click', 'typeText']);
   });
 
   it('does not deliver a drag when either end is a sensitive app, or keys when the frontmost app is unknown', async () => {
@@ -648,15 +670,9 @@ describe('RemoteScreenController', () => {
       },
       {
         pid: 93,
-        name: 'SecurityAgent',
+        name: 'Windows Security',
         bundleId: '',
-        path: '/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent',
-      },
-      {
-        pid: 94,
-        name: 'coreautha',
-        bundleId: '',
-        path: '/System/Library/Frameworks/LocalAuthentication.framework/Support/coreautha.bundle/Contents/MacOS/coreautha',
+        path: 'C:\\Windows\\System32\\CredentialUIBroker.exe',
       },
     ];
     const COMMANDS: Array<[string, RemoteScreenInputCommand]> = [
@@ -1349,12 +1365,12 @@ describe('RemoteScreenController', () => {
     expect(h.backend.clipboardWrite).toHaveBeenLastCalledWith('copy-only');
     expect(h.calls.filter((c) => c.method === 'keyChord')).toHaveLength(keyChordsBefore);
 
-    // Blocks sensitive / password-prompt focused app
+    // Blocks sensitive / credential-store focused app
     vi.mocked(h.backend.appForDesktopInput!).mockResolvedValueOnce({
       pid: 90,
-      name: 'SecurityAgent',
-      bundleId: 'com.apple.securityagent',
-      path: '/System/Library/CoreServices/SecurityAgent.app',
+      name: 'Keychain Access',
+      bundleId: 'com.apple.keychainaccess',
+      path: '/System/Applications/Utilities/Keychain Access.app',
     });
     const writeCallsBefore = vi.mocked(h.backend.clipboardWrite).mock.calls.length;
     const blockedRes = await h.controller.input(8, started.sessionId, {

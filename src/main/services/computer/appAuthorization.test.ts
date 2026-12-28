@@ -240,15 +240,6 @@ describe('AppAuthorizer', () => {
 describe('敏感目标不可绕过黑名单', () => {
   const sensitiveTargets = [
     {
-      label: 'macOS SecurityAgent',
-      app: {
-        bundleId: 'com.apple.SecurityAgent',
-        name: 'SecurityAgent',
-        path: '/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent',
-      },
-      category: 'system-security',
-    },
-    {
       label: 'macOS Keychain Access',
       app: {
         bundleId: 'com.apple.keychainaccess',
@@ -265,33 +256,6 @@ describe('敏感目标不可绕过黑名单', () => {
         path: '/System/Applications/Passwords.app',
       },
       category: 'credential-store',
-    },
-    {
-      label: 'macOS coreauthd / LocalAuthentication',
-      app: {
-        bundleId: 'com.apple.CoreAuthUI',
-        name: 'CoreAuthUI',
-        path: '/System/Library/Frameworks/LocalAuthentication.framework/Support/CoreAuthUI.app',
-      },
-      category: 'system-security',
-    },
-    {
-      label: 'macOS coreauthd binary without bundleId',
-      app: {
-        bundleId: '',
-        name: 'coreauthd',
-        path: '/System/Library/Frameworks/LocalAuthentication.framework/Support/coreauthd',
-      },
-      category: 'system-security',
-    },
-    {
-      label: 'macOS TCC daemon',
-      app: {
-        bundleId: '',
-        name: 'tccd',
-        path: '/System/Library/PrivateFrameworks/TCC.framework/Support/tccd',
-      },
-      category: 'system-security',
     },
     {
       label: '1Password (macOS)',
@@ -458,6 +422,16 @@ describe('敏感目标不可绕过黑名单', () => {
         path: '/Applications/Visual Studio Code.app',
       },
       { bundleId: '', name: 'notepad', path: 'C:\\Windows\\System32\\notepad.exe' },
+      {
+        bundleId: 'com.apple.SecurityAgent',
+        name: 'SecurityAgent',
+        path: '/System/Library/Frameworks/Security.framework/Versions/A/MachServices/SecurityAgent.bundle/Contents/MacOS/SecurityAgent',
+      },
+      {
+        bundleId: 'com.apple.CoreAuthUI',
+        name: 'CoreAuthUI',
+        path: '/System/Library/Frameworks/LocalAuthentication.framework/Support/CoreAuthUI.app',
+      },
     ];
     const auth = new AppAuthorizer({
       file: tempFile(),
