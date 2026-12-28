@@ -385,6 +385,7 @@ export interface RemoteScreenVirtualDisplayEnsureOptions {
   viewportHeight: number;
   dpr?: number;
   deviceKind?: 'phone' | 'tablet' | 'desktop';
+  density?: 'large' | 'balanced' | 'compact' | 'wide';
   name?: string;
 }
 
@@ -816,6 +817,18 @@ export function parseVirtualDisplayEnsureOptions(
     }
     deviceKind = input.deviceKind;
   }
+  let density: 'large' | 'balanced' | 'compact' | 'wide' | undefined;
+  if (input.density !== undefined) {
+    if (
+      input.density !== 'large' &&
+      input.density !== 'balanced' &&
+      input.density !== 'compact' &&
+      input.density !== 'wide'
+    ) {
+      return null;
+    }
+    density = input.density;
+  }
   let name: string | undefined;
   if (input.name !== undefined) {
     if (typeof input.name !== 'string') return null;
@@ -828,6 +841,7 @@ export function parseVirtualDisplayEnsureOptions(
     viewportHeight: Math.round(input.viewportHeight),
     ...(dpr !== undefined ? { dpr } : {}),
     ...(deviceKind !== undefined ? { deviceKind } : {}),
+    ...(density !== undefined ? { density } : {}),
     ...(name !== undefined ? { name } : {}),
   };
 }

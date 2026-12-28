@@ -314,20 +314,22 @@ async function loadKoffiNative(
       }
 
       try {
-        for (const mode of modes) {
-          const cgMode = msgIdMode(
-            msgId(clsMode, selAlloc),
-            selInitWithMode,
-            mode.width >>> 0,
-            mode.height >>> 0,
-            mode.refreshRate
-          );
-          if (!cgMode) return false;
-          try {
-            msgVoidObj(modeArray, selAddObject, cgMode);
-          } finally {
-            release(cgMode);
-          }
+        // macOS CGVirtualDisplay 会从多模式列表中自动挑最大分辨率，忽略目标基线；
+        // 仅向 CoreGraphics 下发首选模式 modes[0]（与 Windows 端一致），确保所选清晰度精确生效。
+        const primary = modes[0];
+        if (!primary) return false;
+        const cgMode = msgIdMode(
+          msgId(clsMode, selAlloc),
+          selInitWithMode,
+          primary.width >>> 0,
+          primary.height >>> 0,
+          primary.refreshRate
+        );
+        if (!cgMode) return false;
+        try {
+          msgVoidObj(modeArray, selAddObject, cgMode);
+        } finally {
+          release(cgMode);
         }
         msgVoidU32(settings, selSetHiDPI, hiDPI ? 1 : 0);
         msgVoidObj(settings, selSetModes, modeArray);

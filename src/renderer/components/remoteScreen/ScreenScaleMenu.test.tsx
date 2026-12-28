@@ -198,4 +198,38 @@ describe('ScreenScaleMenu', () => {
     act(() => backBtn.click());
     expect(onBack).toHaveBeenCalledTimes(1);
   });
+
+  it('renders virtual display density switcher only when virtual display is active and reports changes', () => {
+    const onDensityChange = vi.fn();
+    renderMenu({
+      virtualDisplaySupported: true,
+      virtualDisplayActive: false,
+      onToggleVirtualDisplay: vi.fn(),
+      onVirtualDisplayDensityChange: onDensityChange,
+    });
+    expect(container.querySelector('[data-enso="screen-virtual-density-group"]')).toBeNull();
+
+    renderMenu({
+      virtualDisplaySupported: true,
+      virtualDisplayActive: true,
+      virtualDisplayDensity: 'balanced',
+      virtualDisplayResolution: { width: 540, height: 1122 },
+      onToggleVirtualDisplay: vi.fn(),
+      onVirtualDisplayDensityChange: onDensityChange,
+    });
+    expect(
+      container.querySelector('[data-enso="screen-virtual-density-readout"]')?.textContent
+    ).toBe('540×1122');
+    const balancedBtn = container.querySelector(
+      '[data-enso="screen-virtual-density-balanced"]'
+    ) as HTMLButtonElement;
+    const largeBtn = container.querySelector(
+      '[data-enso="screen-virtual-density-large"]'
+    ) as HTMLButtonElement;
+    expect(balancedBtn.getAttribute('aria-pressed')).toBe('true');
+    expect(largeBtn.getAttribute('aria-pressed')).toBe('false');
+
+    act(() => largeBtn.click());
+    expect(onDensityChange).toHaveBeenCalledWith('large');
+  });
 });

@@ -1,5 +1,8 @@
 export type VirtualDisplayDeviceKind = 'phone' | 'tablet' | 'desktop';
 
+export const VIRTUAL_DISPLAY_DENSITIES = ['large', 'balanced', 'compact', 'wide'] as const;
+export type VirtualDisplayDensity = (typeof VIRTUAL_DISPLAY_DENSITIES)[number];
+
 export interface VirtualDisplayModeSpec {
   width: number;
   height: number;
@@ -11,6 +14,7 @@ export interface VirtualDisplayPlanInput {
   viewportHeight: number;
   dpr?: number;
   deviceKind?: VirtualDisplayDeviceKind;
+  density?: VirtualDisplayDensity;
   refreshRate?: number;
   name?: string;
 }
@@ -98,12 +102,42 @@ export function inferVirtualDisplayDeviceKind(
   return 'desktop';
 }
 
+const DENSITY_LOGICAL_WIDTH: Readonly<
+  Record<
+    VirtualDisplayDeviceKind,
+    {
+      portrait: Record<VirtualDisplayDensity, number>;
+      landscape: Record<VirtualDisplayDensity, number>;
+    }
+  >
+> = {
+  phone: {
+    portrait: { large: 430, balanced: 540, compact: 680, wide: 860 },
+    landscape: { large: 760, balanced: 900, compact: 1080, wide: 1280 },
+  },
+  tablet: {
+    portrait: { large: 640, balanced: 768, compact: 900, wide: 1080 },
+    landscape: { large: 860, balanced: 1024, compact: 1200, wide: 1440 },
+  },
+  desktop: {
+    portrait: { large: 768, balanced: 900, compact: 1080, wide: 1280 },
+    landscape: { large: 960, balanced: 1280, compact: 1440, wide: 1680 },
+  },
+};
+
 function targetLogicalWidth(
   viewportWidth: number,
   viewportHeight: number,
-  deviceKind: VirtualDisplayDeviceKind
+  deviceKind: VirtualDisplayDeviceKind,
+  density?: VirtualDisplayDensity
 ): number {
   const portrait = viewportHeight > viewportWidth;
+  if (density) {
+    const table = portrait
+      ? DENSITY_LOGICAL_WIDTH[deviceKind].portrait
+      : DENSITY_LOGICAL_WIDTH[deviceKind].landscape;
+    return clamp(table[density], MIN_LOGICAL_DIM, MAX_LOGICAL_DIM);
+  }
   switch (deviceKind) {
     case 'phone':
       return portrait ? clamp(viewportWidth, 430, 480) : clamp(viewportWidth, 800, 932);
@@ -190,13 +224,26 @@ export function computeVirtualDisplaySpec(input: VirtualDisplayPlanInput): Virtu
   const name = input.name?.trim() || VIRTUAL_DISPLAY_DEFAULT_NAME;
 
   const aspect = viewport.width / viewport.height;
-  const rawBaseWidth = targetLogicalWidth(viewport.width, viewport.height, deviceKind);
+  const rawBaseWidth = targetLogicalWidth(
+    viewport.width,
+    viewport.height,
+    deviceKind,
+    input.density
+  );
   const base = fitEvenDimensions(rawBaseWidth, aspect);
   const modes = buildModeLadder(base.width, base.height, aspect, refreshRate);
 
   const widest = modes[modes.length - 1];
-  const maxPixelsWide = Math.min(VIRTUAL_DISPLAY_MAX_PIXELS, widest.width * HIDPI_SCALE);
-  const maxPixelsHigh = Math.min(VIRTUAL_DISPLAY_MAX_PIXELS, widest.height * HIDPI_SCALE);
+  const maxFitWidth = Math.min(MAX_LOGICAL_DIM, floorEven(MAX_LOGICAL_DIM * aspect));
+  const maxFitHeight = clamp(roundEven(maxFitWidth / aspect), MIN_LOGICAL_DIM, MAX_LOGICAL_DIM);
+  const maxPixelsWide = Math.min(
+    VIRTUAL_DISPLAY_MAX_PIXELS,
+    Math.max(widest.width, maxFitWidth) * HIDPI_SCALE
+  );
+  const maxPixelsHigh = Math.min(
+    VIRTUAL_DISPLAY_MAX_PIXELS,
+    Math.max(widest.height, maxFitHeight) * HIDPI_SCALE
+  );
 
   return {
     name,

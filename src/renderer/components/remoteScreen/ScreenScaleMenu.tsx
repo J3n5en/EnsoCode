@@ -1,5 +1,6 @@
 import type { RemoteScreenScaleMode } from '@shared/computer/remoteScreen';
 import { MAX_STAGE_ZOOM, MIN_STAGE_ZOOM } from '@shared/computer/remoteScreenTransform';
+import type { VirtualDisplayDensity } from '@shared/computer/virtualDisplayPlan';
 import { Focus, Monitor, RotateCcw } from 'lucide-react';
 import type { CSSProperties } from 'react';
 import { useI18n } from '@/i18n';
@@ -16,11 +17,14 @@ export interface ScreenScaleMenuProps {
   virtualDisplaySetup?: 'install-driver';
   virtualDisplayActive?: boolean;
   virtualDisplayBusy?: boolean;
+  virtualDisplayDensity?: VirtualDisplayDensity;
+  virtualDisplayResolution?: { width: number; height: number } | null;
   onScaleModeChange: (mode: RemoteScreenScaleMode) => void;
   onResetZoom: () => void;
   onToggleAutoViewport: (enabled: boolean) => void;
   onTogglePortraitFocus: () => void;
   onToggleVirtualDisplay?: () => void;
+  onVirtualDisplayDensityChange?: (density: VirtualDisplayDensity) => void;
   className?: string;
   style?: CSSProperties;
 }
@@ -43,11 +47,14 @@ export function ScreenScaleMenu({
   virtualDisplaySetup,
   virtualDisplayActive,
   virtualDisplayBusy,
+  virtualDisplayDensity = 'balanced',
+  virtualDisplayResolution,
   onScaleModeChange,
   onResetZoom,
   onToggleAutoViewport,
   onTogglePortraitFocus,
   onToggleVirtualDisplay,
+  onVirtualDisplayDensityChange,
   className,
   style,
 }: ScreenScaleMenuProps) {
@@ -57,6 +64,12 @@ export function ScreenScaleMenu({
     { id: 'fit', label: t('Fit') },
     { id: 'fill', label: t('Fill') },
     { id: 'original', label: '1:1' },
+  ];
+  const densityOptions: ReadonlyArray<{ id: VirtualDisplayDensity; label: string }> = [
+    { id: 'large', label: t('Large') },
+    { id: 'balanced', label: t('Balanced') },
+    { id: 'compact', label: t('Compact') },
+    { id: 'wide', label: t('Wide') },
   ];
 
   const canResetZoom = Number.isFinite(zoom) && (zoom > 1.01 || zoom < 0.99);
@@ -162,36 +175,83 @@ export function ScreenScaleMenu({
       {(virtualDisplaySupported || virtualDisplaySetup) && onToggleVirtualDisplay && (
         <div className="mt-2.5 border-t border-white/10 pt-2.5">
           {virtualDisplaySupported ? (
-            <button
-              type="button"
-              role="switch"
-              aria-checked={Boolean(virtualDisplayActive)}
-              disabled={virtualDisplayBusy}
-              data-enso="screen-virtual-display-toggle"
-              onClick={onToggleVirtualDisplay}
-              className="flex w-full touch-manipulation items-center justify-between gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-white/5 disabled:opacity-50"
-            >
-              <div className="min-w-0">
-                <p className="text-xs font-medium text-white/90">{t('Dedicated virtual screen')}</p>
-                <p className="text-[10px] text-white/55">
-                  {t('Create a 2× HiDPI screen matched to this viewport')}
-                </p>
-              </div>
-              <span
-                aria-hidden="true"
-                className={cn(
-                  'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
-                  virtualDisplayActive ? 'bg-sky-500' : 'bg-white/20'
-                )}
+            <>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={Boolean(virtualDisplayActive)}
+                disabled={virtualDisplayBusy}
+                data-enso="screen-virtual-display-toggle"
+                onClick={onToggleVirtualDisplay}
+                className="flex w-full touch-manipulation items-center justify-between gap-2 rounded-lg px-1 py-1 text-left transition-colors hover:bg-white/5 disabled:opacity-50"
               >
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-white/90">
+                    {t('Dedicated virtual screen')}
+                  </p>
+                  <p className="text-[10px] text-white/55">
+                    {t('Create a 2× HiDPI screen matched to this viewport')}
+                  </p>
+                </div>
                 <span
+                  aria-hidden="true"
                   className={cn(
-                    'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
-                    virtualDisplayActive ? 'translate-x-4.5' : 'translate-x-1'
+                    'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors',
+                    virtualDisplayActive ? 'bg-sky-500' : 'bg-white/20'
                   )}
-                />
-              </span>
-            </button>
+                >
+                  <span
+                    className={cn(
+                      'inline-block h-3.5 w-3.5 rounded-full bg-white shadow transition-transform',
+                      virtualDisplayActive ? 'translate-x-4.5' : 'translate-x-1'
+                    )}
+                  />
+                </span>
+              </button>
+              {virtualDisplayActive && onVirtualDisplayDensityChange && (
+                <div className="mt-2 px-1" data-enso="screen-virtual-density-group">
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-white/75">
+                      {t('Virtual screen size')}
+                    </span>
+                    {virtualDisplayResolution &&
+                      virtualDisplayResolution.width > 0 &&
+                      virtualDisplayResolution.height > 0 && (
+                        <span
+                          data-enso="screen-virtual-density-readout"
+                          className="font-mono text-[10px] text-white/55"
+                        >
+                          {Math.round(virtualDisplayResolution.width)}×
+                          {Math.round(virtualDisplayResolution.height)}
+                        </span>
+                      )}
+                  </div>
+                  <div className="grid grid-cols-4 gap-1">
+                    {densityOptions.map((option) => {
+                      const active = virtualDisplayDensity === option.id;
+                      return (
+                        <button
+                          key={option.id}
+                          type="button"
+                          disabled={virtualDisplayBusy}
+                          data-enso={`screen-virtual-density-${option.id}`}
+                          aria-pressed={active}
+                          onClick={() => onVirtualDisplayDensityChange(option.id)}
+                          className={cn(
+                            'h-7 touch-manipulation rounded-md px-1.5 text-[11px] font-medium transition-colors disabled:opacity-50',
+                            active
+                              ? 'bg-sky-500 text-white'
+                              : 'bg-white/10 text-white/80 hover:bg-white/15'
+                          )}
+                        >
+                          {option.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </>
           ) : (
             <button
               type="button"

@@ -22,6 +22,7 @@ export const SCREEN_PREFS = [
   'privacy-screen',
   'auto-lock-disconnect',
   'auto-link-quality',
+  'virtual-density',
 ] as const;
 export type ScreenPref = (typeof SCREEN_PREFS)[number];
 
