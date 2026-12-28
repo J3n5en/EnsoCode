@@ -1,6 +1,24 @@
 import type { UpdaterState, UpdateStatus } from '@shared/types/updater';
 import { CHANNEL_METADATA_MISSING_TEXT } from '@shared/updater/checkError';
-import { type ParsedReleaseNotes, parseGroupedReleaseNotes } from '@shared/updater/notesParse';
+import {
+  type ParsedReleaseNotes,
+  parseGroupedReleaseNotes,
+  type ReleaseNoteDomain,
+} from '@shared/updater/notesParse';
+import {
+  AppWindow,
+  Bot,
+  CircleDot,
+  GitBranch,
+  Laptop,
+  type LucideIcon,
+  MessageSquare,
+  MonitorSmartphone,
+  PanelsTopLeft,
+  Puzzle,
+  Settings,
+  Smartphone,
+} from 'lucide-react';
 import { useRef } from 'react';
 import ReactMarkdown from 'react-markdown';
 import rehypeRaw from 'rehype-raw';
@@ -38,7 +56,25 @@ function ReleaseMarkdown({ children }: { children: string }) {
   );
 }
 
+const DOMAIN_ICONS: Record<ReleaseNoteDomain, LucideIcon> = {
+  会话: MessageSquare,
+  界面: PanelsTopLeft,
+  设置: Settings,
+  远程画面: MonitorSmartphone,
+  Git: GitBranch,
+  智能体: Bot,
+  插件: Puzzle,
+  Windows: AppWindow,
+  macOS: Laptop,
+  iOS: Smartphone,
+  其他: CircleDot,
+};
+
+// 历史 markdown body 里的 PR 引用没有链接，统一指向 EnsoCode 仓库
+const PR_URL_BASE = 'https://github.com/J3n5en/EnsoCode/pull/';
+
 function GroupedReleaseNotes({ notes }: { notes: ParsedReleaseNotes }) {
+  const { t } = useI18n();
   return (
     <div className="space-y-3">
       {notes.intro ? (
@@ -47,30 +83,74 @@ function GroupedReleaseNotes({ notes }: { notes: ParsedReleaseNotes }) {
         </div>
       ) : null}
       {notes.groups.map((group, index) => (
-        <div
+        <section
           // biome-ignore lint/suspicious/noArrayIndexKey: 组名可重复，顺序即身份，整份说明一起替换
           key={index}
+          className="rounded-lg border border-border/70 bg-muted/20 px-3 py-2.5"
         >
-          <div className="flex items-baseline gap-1.5">
+          <div className="flex items-center gap-2">
             <h3 className="text-sm font-medium">{group.name}</h3>
-            <span className="text-xs text-muted-foreground">{group.items.length}</span>
+            <span className="rounded-full bg-primary/10 px-1.5 py-0.5 text-[11px] font-medium leading-none text-primary tabular-nums">
+              {group.items.length}
+            </span>
           </div>
-          <ul className="mt-1 list-disc space-y-1 pl-5 text-sm [&_p]:my-0">
-            {group.items.map((item, itemIndex) => (
-              <li
-                // biome-ignore lint/suspicious/noArrayIndexKey: 条目可重复，顺序即身份
-                key={itemIndex}
-              >
-                <ReleaseMarkdown>{item}</ReleaseMarkdown>
-              </li>
-            ))}
+          <ul className="mt-2 space-y-1.5">
+            {group.items.map((item, itemIndex) => {
+              const Icon = DOMAIN_ICONS[item.domain] ?? CircleDot;
+              const href =
+                item.pr?.url ?? (item.pr ? `${PR_URL_BASE}${item.pr.number}` : undefined);
+              return (
+                <li
+                  // biome-ignore lint/suspicious/noArrayIndexKey: 条目可重复，顺序即身份
+                  key={itemIndex}
+                  className="flex items-start gap-2 text-sm leading-relaxed"
+                >
+                  <span className="mt-0.5 inline-flex shrink-0 items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                    <Icon className="h-3 w-3" aria-hidden="true" />
+                    {item.domain}
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    {item.text}
+                    {item.pr ? (
+                      <>
+                        {' '}
+                        {href ? (
+                          <a
+                            href={href}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="align-baseline text-xs text-muted-foreground underline decoration-muted-foreground/50 underline-offset-2 hover:text-foreground"
+                          >
+                            #{item.pr.number}
+                          </a>
+                        ) : (
+                          <span className="align-baseline text-xs text-muted-foreground">
+                            #{item.pr.number}
+                          </span>
+                        )}
+                      </>
+                    ) : null}
+                  </span>
+                </li>
+              );
+            })}
           </ul>
-        </div>
+        </section>
       ))}
       {notes.trailing ? (
         <div className="text-xs text-muted-foreground [&_p]:my-0">
           <ReleaseMarkdown>{notes.trailing}</ReleaseMarkdown>
         </div>
+      ) : null}
+      {notes.buildInfo.length > 0 ? (
+        <details className="rounded-md border border-border/60 px-3 py-2 text-xs text-muted-foreground">
+          <summary className="cursor-pointer select-none text-xs text-muted-foreground">
+            {t('Build info')}
+          </summary>
+          <div className="mt-1.5 space-y-1 [&_p]:my-0 [&_p]:text-xs">
+            <ReleaseMarkdown>{notes.buildInfo.join('\n\n')}</ReleaseMarkdown>
+          </div>
+        </details>
       ) : null}
     </div>
   );
