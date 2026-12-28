@@ -30,6 +30,8 @@ struct EnsoWebShellView: View {
         .onAppear {
             controller.startIfNeeded()
         }
+        .statusBarHidden(controller.isImmersiveRemoteScreen)
+        .persistentSystemOverlays(controller.isImmersiveRemoteScreen ? .hidden : .automatic)
         .fullScreenCover(isPresented: $controller.isShowingScanner) {
             NativeQrScannerView(
                 onResult: { code in

@@ -782,6 +782,16 @@ export function ScreenLiveView({
   const compact = !inWindow && isCompactScreen(safeArea.screen.width);
   const fullScreenSizeRef = useRef(safeArea.size);
   fullScreenSizeRef.current = safeArea.size;
+  const edgeToEdgeSize = safeArea.size
+    ? {
+        width: safeArea.size.width + safeInsets.left + safeInsets.right,
+        height: safeArea.size.height + safeInsets.top + safeInsets.bottom,
+      }
+    : safeArea.screen.width > 0 && safeArea.screen.height > 0
+      ? safeArea.screen
+      : null;
+  const edgeToEdgeSizeRef = useRef(edgeToEdgeSize);
+  edgeToEdgeSizeRef.current = edgeToEdgeSize;
   const fullScreenShape =
     safeArea.size && (safeArea.size.width > safeArea.size.height ? 'landscape' : 'portrait');
   const bottomEdge = Math.max(safeInsets.bottom, softKeyboardInset);
@@ -793,7 +803,8 @@ export function ScreenLiveView({
   // 键盘条是软键盘的输入框所在，收起时留着，否则键盘会跟着关掉
   const bottomBarHidden =
     nativeScreenPipActive || (toolbarsCollapsed && (!keyboardOpen || imeAtTop));
-  const stageInsets: ScreenInsets =
+  // 悬浮控件（工具栏把手、滚屏球、浮层）始终避开刘海/挖孔与手势条
+  const controlInsets: ScreenInsets =
     minimized || nativeScreenPipActive
       ? NO_INSETS
       : {
@@ -801,17 +812,30 @@ export function ScreenLiveView({
           top: topBarHidden ? safeInsets.top : barHeights.top,
           bottom: bottomBarHidden ? bottomEdge : barHeights.bottom,
         };
+  // 隐藏工具栏时画布直接全屏沉浸（顶/底/左右贴边无黑边），仅在键盘弹起时给键盘让位
+  const immersiveStage = !minimized && !nativeScreenPipActive && toolbarsCollapsed;
+  const stageInsets: ScreenInsets =
+    minimized || nativeScreenPipActive
+      ? NO_INSETS
+      : immersiveStage
+        ? {
+            top: topBarHidden ? 0 : barHeights.top,
+            right: 0,
+            bottom: bottomBarHidden ? softKeyboardInset : barHeights.bottom,
+            left: 0,
+          }
+        : controlInsets;
   // 浮层往下让，不往左让：窄窗口左边没有余地。工具栏展开时通常已经在系统按钮下面
-  const floatTop = Math.max(PANEL_GAP, (caption?.height ?? 0) + PANEL_GAP - stageInsets.top);
+  const floatTop = Math.max(PANEL_GAP, (caption?.height ?? 0) + PANEL_GAP - controlInsets.top);
   const captionTop = caption && { top: floatTop };
   const captionPanel = caption && {
     top: floatTop,
     maxHeight: `calc(100% - ${floatTop + PANEL_GAP}px)`,
   };
 
-  /** 虚拟屏统一按收起工具栏后的全屏安全区比例创建，避免隐藏工具栏后上下出现黑边 */
+  /** 虚拟屏统一按隐藏工具栏沉浸态的整屏比例创建，避免铺满全屏时上下留黑边 */
   const measureVirtualDisplayViewport = useCallback((): { width: number; height: number } => {
-    const full = fullScreenSizeRef.current;
+    const full = edgeToEdgeSizeRef.current ?? fullScreenSizeRef.current;
     if (full && full.width > 0 && full.height > 0) {
       return { width: full.width, height: full.height };
     }
@@ -3271,12 +3295,12 @@ export function ScreenLiveView({
     if (!nativeRemoteScreen || minimized) return;
     setNativeRemoteScreenActive(true, {
       keepScreenOn: true,
-      immersive: fullscreen.on,
+      immersive: fullscreen.on || toolbarsCollapsed,
       highRefreshRate: true,
       capturePointer: nativePointerCapture,
       excludeEdgeGestures: true,
     });
-  }, [fullscreen.on, minimized, nativePointerCapture, nativeRemoteScreen]);
+  }, [fullscreen.on, minimized, nativePointerCapture, nativeRemoteScreen, toolbarsCollapsed]);
 
   const toggleActiveFullscreenRef = useRef(fullscreen.toggle);
   toggleActiveFullscreenRef.current = fullscreen.toggle;
@@ -3806,7 +3830,7 @@ export function ScreenLiveView({
     }
     const timer = setTimeout(() => {
       const sid = sessionIdRef.current;
-      const size = fullScreenSizeRef.current;
+      const size = edgeToEdgeSizeRef.current ?? fullScreenSizeRef.current;
       if (!mountedRef.current || !sid || !size || size.width <= 0 || size.height <= 0) return;
       if (virtualDisplaySourceIdRef.current !== virtualDisplaySourceId) return;
       const shape = size.width > size.height ? 'landscape' : 'portrait';
@@ -6595,7 +6619,7 @@ export function ScreenLiveView({
 
       {!minimized && !nativeScreenPipActive && toolbarsCollapsed && (
         <ScreenToolbarHandle
-          insets={stageInsets}
+          insets={controlInsets}
           topClear={caption?.height}
           scrollBall={scrollBallBounds}
           screen={safeArea.screen}
@@ -6652,7 +6676,7 @@ export function ScreenLiveView({
       )}
       {!minimized && !nativeScreenPipActive && scrollStripAvailable && scrollStripOn && (
         <ScreenScrollBall
-          insets={stageInsets}
+          insets={controlInsets}
           screen={safeArea.screen}
           gestureEpoch={scrollGestureEpoch}
           onScrollDelta={(dx, dy) => queueScroll({ ...offPictureSpot(), dx, dy })}
