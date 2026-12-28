@@ -1,10 +1,10 @@
-import { Worker } from 'node:worker_threads';
+import type { Worker } from 'node:worker_threads';
 import type { SessionFtsTarget } from './sessionSearchIndex';
 import type {
   SessionSearchIndexWorkerRequest,
   SessionSearchIndexWorkerResponse,
 } from './sessionSearchIndexWorker';
-import workerPath from './sessionSearchIndexWorker?modulePath';
+import spawnSessionSearchIndexWorker from './sessionSearchIndexWorker?nodeWorker';
 
 const MAX_BATCH_TARGETS = 128;
 
@@ -104,7 +104,7 @@ function handleWorkerFailure(error: unknown): void {
 
 function ensureWorker(): Worker {
   if (worker) return worker;
-  const created = new Worker(workerPath);
+  const created = spawnSessionSearchIndexWorker({});
   created.unref?.();
   created.on('message', onMessage);
   created.on('error', (error) => handleWorkerFailure(error));

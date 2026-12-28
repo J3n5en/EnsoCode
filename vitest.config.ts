@@ -3,27 +3,25 @@ import { defineConfig } from 'vitest/config';
 
 const root = import.meta.dirname;
 
-// electron-vite 在正式构建时把 `?modulePath` 单独打包为 worker 入口；测试里映射到
+// electron-vite / server 构建把 `?nodeWorker` 单独打包为 worker 入口；测试里映射到
 // 可直接由 Node type stripping 启动的 bootstrap 路径。
-const modulePathStub = {
-  name: 'enso:module-path-stub',
+const nodeWorkerStub = {
+  name: 'enso:node-worker-stub',
   enforce: 'pre' as const,
-  resolveId(id: string, importer?: string) {
-    if (!id.endsWith('?modulePath')) return null;
-    const spec = id.slice(0, -'?modulePath'.length);
-    const abs =
-      spec.startsWith('.') && importer
-        ? path.resolve(path.dirname(importer), spec)
-        : path.resolve(root, spec);
-    return `\0module-path:${abs}`;
+  resolveId(id: string) {
+    if (!id.endsWith('?nodeWorker')) return null;
+    return `\0node-worker:${id.slice(0, -'?nodeWorker'.length)}`;
   },
   load(id: string) {
-    if (!id.startsWith('\0module-path:')) return null;
-    const abs = id.slice('\0module-path:'.length);
-    const target = abs.includes('sessionSearchIndexWorker')
+    if (!id.startsWith('\0node-worker:')) return null;
+    const spec = id.slice('\0node-worker:'.length);
+    const target = spec.includes('sessionSearchIndexWorker')
       ? path.resolve(root, 'src/main/services/memoryV2/sessionSearchIndexWorkerBootstrap.mjs')
-      : abs;
-    return `export default ${JSON.stringify(target)};`;
+      : spec;
+    return [
+      "import { Worker } from 'node:worker_threads';",
+      `export default function (options) { return new Worker(${JSON.stringify(target)}, options); }`,
+    ].join('\n');
   },
 };
 
@@ -35,7 +33,7 @@ const modulePathStub = {
 process.env.UPDATE_SNAPSHOT ??= 'none';
 
 export default defineConfig({
-  plugins: [modulePathStub],
+  plugins: [nodeWorkerStub],
   resolve: {
     alias: {
       '@shared': path.resolve(root, 'src/shared'),
