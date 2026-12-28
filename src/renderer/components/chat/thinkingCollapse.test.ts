@@ -46,6 +46,11 @@ describe('thinkingCollapseScrollTop', () => {
     expect(thinkingCollapseScrollTop({ ...base, currentOffset: 80 })).toBe(880);
   });
 
+  it('行头原本就在视口里且靠近边缘时保持原偏移，不被推到 16px 边距', () => {
+    expect(thinkingCollapseScrollTop({ ...base, offset: 4, currentOffset: 4 })).toBe(1000);
+    expect(thinkingCollapseScrollTop({ ...base, offset: 716, currentOffset: 716 })).toBe(1000);
+  });
+
   it('行头折叠后被挤出视口，也放回折叠前的位置', () => {
     expect(thinkingCollapseScrollTop({ ...base, currentOffset: -400 })).toBe(1000 - 400 - 200);
     expect(thinkingCollapseScrollTop({ ...base, currentOffset: 900 })).toBe(1000 + 900 - 200);

@@ -38,7 +38,13 @@ export function thinkingCollapseScrollTop(input: {
   const padding = input.padding ?? 16;
   const max = Math.max(0, input.scrollHeight - input.clientHeight);
   if (input.pinned) return max;
-  const target = Math.min(Math.max(input.offset, padding), input.clientHeight - padding);
+  // 视口外的锚点贴到边距；原本就在视口里的偏移原样保留，避免靠边的行头被推回 16px 边距
+  const target =
+    input.offset < 0
+      ? padding
+      : input.offset > input.clientHeight
+        ? input.clientHeight - padding
+        : input.offset;
   return Math.min(max, Math.max(0, input.scrollTop + input.currentOffset - target));
 }
 
