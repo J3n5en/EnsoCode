@@ -53,12 +53,15 @@ function seedSpace(store: MemoryV2Store, spaceId: string, marker: string): void 
        VALUES (?, ?, ?, ?, ?)`
     )
     .run(`sess-${marker}`, spaceId, sessionFile, 0, 128);
-  store.db
+  const turn = store.db
     .prepare(
-      `INSERT INTO session_turns_fts (session_id, space_id, entry_id, seq, role, ts, text, search_tokens)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      `INSERT INTO session_turns (session_id, space_id, entry_id, seq, role, ts, text)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
-    .run(`sess-${marker}`, spaceId, 'e1', 0, 'user', null, `${marker} 原文`, marker);
+    .run(`sess-${marker}`, spaceId, 'e1', 0, 'user', '', `${marker} 原文`);
+  store.db
+    .prepare('INSERT INTO session_turns_fts (rowid, search_tokens) VALUES (?, ?)')
+    .run(turn.lastInsertRowid, marker);
   store.recordDiff({
     spaceId,
     trigger: 'dream',
@@ -124,11 +127,18 @@ describe('删除记忆空间（Bot / 聊天 / 项目被删）', () => {
       'tombstones',
       'session_cursors',
       'memory_diffs',
-      'session_turns_fts',
+      'session_turns',
       'session_fts_files',
     ]) {
       expect(rowsFor(store, table, 'bot:b1'), table).toBe(0);
     }
+    const ftsTotal = (
+      store.db.prepare('SELECT count(*) AS c FROM session_turns_fts').get() as { c: number }
+    ).c;
+    const turnsTotal = (
+      store.db.prepare('SELECT count(*) AS c FROM session_turns').get() as { c: number }
+    ).c;
+    expect(ftsTotal).toBe(turnsTotal);
     expect(store.listDocs('bot:b1')).toEqual([]);
     expect(store.search({ query: 'botnote 方案', spaceIds: ['bot:b1'] })).toEqual([]);
     expect(store.getHotSnapshot([{ spaceId: 'bot:b1' }]).text).toBe('');

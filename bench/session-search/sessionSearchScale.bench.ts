@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
-import { SessionManager } from '@earendil-works/pi-coding-agent';
 import { describe, expect, it } from 'vitest';
 import { openMemoryV2IndexDb } from '../../src/main/services/memoryV2/indexDb';
 import {
@@ -12,11 +11,14 @@ import {
   searchSessionTranscripts,
 } from '../../src/main/services/memoryV2/sessionSearch';
 import {
-  buildColdSearchDocs,
-  type ListedSessionInfo,
+  shutdownSessionSearchIndexWorker,
+  waitForSessionSearchIndexIdle,
+} from '../../src/main/services/memoryV2/sessionSearchIndexWorkerClient';
+import {
+  clearWorkspaceSearchCache,
+  queryWorkspaceSearchIndex,
   type WorkspaceSearchReadyRow,
 } from '../../src/main/services/workspaceSearchIndex';
-import { searchWorkspace, type WorkspaceSearchDoc } from '../../src/shared/workspaceSearch';
 import { type BenchDataset, type BenchSession, generateBenchDataset } from './dataset';
 
 const MB = 1024 * 1024;
@@ -310,7 +312,7 @@ describe('session search scale benchmark', () => {
       const metrics: Record<string, unknown> = {};
 
       // -----------------------------------------------------------------
-      // b. UI workspace search: SessionManager.listAll + buildColdSearchDocs + searchWorkspace
+      // b. UI workspace search: Main queryWorkspaceSearchIndex (cached parse/lowercase + scope prefilter)
       // -----------------------------------------------------------------
       const uiMetrics: Record<string, unknown> = {};
       for (const count of UI_SESSION_COUNTS) {
@@ -319,12 +321,12 @@ describe('session search scale benchmark', () => {
         const subsetDir =
           count === 50 || count === 150 ? dataset.subsetDirs[count] : dataset.sessionsDir;
         const ready = makeReadyRows(subsetSessions, subsetDir);
-        const uiSamples: Sample[] = [];
-        const uiObservations: Observation[] = [];
-        for (let r = 0; r < RUNS; r++) {
-          const maybeGc = (globalThis as { gc?: () => void }).gc;
-          maybeGc?.();
-          const { value, sample } = await measureAsync(async () => {
+        const uiColdSamples: Sample[] = [];
+        const uiColdObservations: Observation[] = [];
+        const uiWarmSamples: Sample[] = [];
+        const uiWarmObservations: Observation[] = [];
+        const runUiQuery = () =>
+          measureAsync(async () => {
             const baseMem = process.memoryUsage();
             let peakRss = baseMem.rss;
             let peakHeapUsed = baseMem.heapUsed;
@@ -337,47 +339,18 @@ describe('session search scale benchmark', () => {
             memTimer.unref?.();
             try {
               const t0 = performance.now();
-              const listed = await SessionManager.listAll(subsetDir);
-              const listMs = performance.now() - t0;
-              sampleMemory();
-              const infos: ListedSessionInfo[] = listed.map((info) => ({
-                path: info.path,
-                name: info.name,
-                firstMessage: info.firstMessage,
-                allMessagesText: info.allMessagesText,
-                modified: info.modified,
-              }));
-              const t1 = performance.now();
-              const docs: WorkspaceSearchDoc[] = buildColdSearchDocs(ready, infos, subsetDir);
-              const buildMs = performance.now() - t1;
-              sampleMemory();
-              const t2 = performance.now();
-              const hits = searchWorkspace(docs, UI_QUERY, {
-                currentProjectId: 'proj-0',
-                scope: 'all',
-              });
-              const searchMs = performance.now() - t2;
+              const hits = await queryWorkspaceSearchIndex(
+                { query: UI_QUERY, currentProjectId: 'proj-0', scope: 'all' },
+                { sessionDir: subsetDir, listReady: () => ready }
+              );
+              const searchMs = performance.now() - t0;
               sampleMemory();
               const afterMem = process.memoryUsage();
-              const allMessagesChars = infos.reduce(
-                (sum, info) => sum + info.allMessagesText.length,
-                0
-              );
-              const docBodyChars = docs.reduce(
-                (sum, doc) =>
-                  sum + doc.fields.reduce((fieldSum, field) => fieldSum + field.text.length, 0),
-                0
-              );
               return {
-                listedCount: listed.length,
-                docCount: docs.length,
+                listedCount: ready.length,
+                docCount: ready.length,
                 hits: hits.length,
-                listMs: round(listMs),
-                buildMs: round(buildMs),
                 searchMs: round(searchMs),
-                allMessagesChars,
-                allMessagesTextUtf16Mb: round((allMessagesChars * 2) / MB, 1),
-                docBodyChars,
                 baseRssMb: round(baseMem.rss / MB, 1),
                 baseHeapUsedMb: round(baseMem.heapUsed / MB, 1),
                 peakRssDeltaMb: round((peakRss - baseMem.rss) / MB, 1),
@@ -389,30 +362,49 @@ describe('session search scale benchmark', () => {
               clearInterval(memTimer);
             }
           });
-          uiSamples.push(sample);
-          uiObservations.push(value);
-          if (Number(value.hits) === 0) {
+        for (let r = 0; r < RUNS; r++) {
+          const maybeGc = (globalThis as { gc?: () => void }).gc;
+          maybeGc?.();
+          clearWorkspaceSearchCache();
+          const cold = await runUiQuery();
+          uiColdSamples.push(cold.sample);
+          uiColdObservations.push(cold.value);
+          const warm = await runUiQuery();
+          uiWarmSamples.push(warm.sample);
+          uiWarmObservations.push(warm.value);
+          if (Number(cold.value.hits) === 0 || Number(warm.value.hits) === 0) {
             throw new Error(`UI workspace query returned zero hits for ${count} sessions`);
           }
         }
         uiMetrics[String(count)] = {
-          description: `SessionManager.listAll + buildColdSearchDocs + searchWorkspace (${count} sessions, query="${UI_QUERY}")`,
-          ...summarizeSamples(uiSamples),
+          description: `queryWorkspaceSearchIndex cold (${count} sessions, query="${UI_QUERY}")`,
+          ...summarizeSamples(uiColdSamples),
           stages: {
-            listAllMs: summarizeField(uiObservations, 'listMs'),
-            buildColdSearchDocsMs: summarizeField(uiObservations, 'buildMs'),
-            searchWorkspaceMs: summarizeField(uiObservations, 'searchMs'),
+            searchWorkspaceMs: summarizeField(uiColdObservations, 'searchMs'),
           },
           memory: {
-            baseRssMb: uiObservations[uiObservations.length - 1]?.baseRssMb,
-            baseHeapUsedMb: uiObservations[uiObservations.length - 1]?.baseHeapUsedMb,
-            peakRssDeltaMb: summarizeField(uiObservations, 'peakRssDeltaMb'),
-            peakHeapDeltaMb: summarizeField(uiObservations, 'peakHeapDeltaMb'),
-            afterHeapDeltaMb: summarizeField(uiObservations, 'afterHeapDeltaMb'),
-            allMessagesTextUtf16Mb:
-              uiObservations[uiObservations.length - 1]?.allMessagesTextUtf16Mb,
+            baseRssMb: uiColdObservations[uiColdObservations.length - 1]?.baseRssMb,
+            baseHeapUsedMb: uiColdObservations[uiColdObservations.length - 1]?.baseHeapUsedMb,
+            peakRssDeltaMb: summarizeField(uiColdObservations, 'peakRssDeltaMb'),
+            peakHeapDeltaMb: summarizeField(uiColdObservations, 'peakHeapDeltaMb'),
+            afterHeapDeltaMb: summarizeField(uiColdObservations, 'afterHeapDeltaMb'),
           },
-          observations: uiObservations,
+          observations: uiColdObservations,
+          warm: {
+            description: `queryWorkspaceSearchIndex warm cache (${count} sessions, query="${UI_QUERY}")`,
+            ...summarizeSamples(uiWarmSamples),
+            stages: {
+              searchWorkspaceMs: summarizeField(uiWarmObservations, 'searchMs'),
+            },
+            memory: {
+              baseRssMb: uiWarmObservations[uiWarmObservations.length - 1]?.baseRssMb,
+              baseHeapUsedMb: uiWarmObservations[uiWarmObservations.length - 1]?.baseHeapUsedMb,
+              peakRssDeltaMb: summarizeField(uiWarmObservations, 'peakRssDeltaMb'),
+              peakHeapDeltaMb: summarizeField(uiWarmObservations, 'peakHeapDeltaMb'),
+              afterHeapDeltaMb: summarizeField(uiWarmObservations, 'afterHeapDeltaMb'),
+            },
+            observations: uiWarmObservations,
+          },
         };
       }
       metrics.workspace_search_ui = uiMetrics;
@@ -477,6 +469,7 @@ describe('session search scale benchmark', () => {
       const indexSizeBefore = indexFilesSizes(dbPath);
 
       const coldSamples: Sample[] = [];
+      const coldBackgroundSamples: Sample[] = [];
       const coldObservations: Observation[] = [];
       let indexSizeAfterColdRaw: ReturnType<typeof indexFilesSizes> | undefined;
       let indexSizeAfterColdCheckpoint: ReturnType<typeof indexFilesSizes> | undefined;
@@ -500,12 +493,35 @@ describe('session search scale benchmark', () => {
             allowedFiles,
             db: currentDb,
             limit: 8,
+            indexWaitMs: 1_500,
           })
         );
         coldSamples.push(sample);
-        coldObservations.push({ hits: value.hits.length, truncated: value.truncated });
-        if (value.hits.length === 0) {
-          throw new Error('cold first search returned zero hits');
+        const { value: idle, sample: backgroundSample } = await measureAsync(() =>
+          waitForSessionSearchIndexIdle(0)
+        );
+        coldBackgroundSamples.push(backgroundSample);
+        const finalStart = performance.now();
+        const finalRes = await searchSessionTranscripts({
+          sessionsDir: dataset.sessionsDir,
+          query: HOT_QUERY,
+          allowedFiles,
+          db: currentDb,
+          limit: 8,
+          indexWaitMs: 0,
+        });
+        const finalQueryMs = performance.now() - finalStart;
+        coldObservations.push({
+          firstHits: value.hits.length,
+          firstTruncated: value.truncated,
+          firstStale: Boolean(value.stale),
+          backgroundIdle: idle,
+          backgroundWaitMs: round(backgroundSample.wallMs),
+          finalHits: finalRes.hits.length,
+          finalQueryMs: round(finalQueryMs),
+        });
+        if (finalRes.hits.length === 0) {
+          throw new Error('cold first search returned zero hits after background index completed');
         }
         if (r === 0) {
           indexSizeAfterColdRaw = indexFilesSizes(dbPath);
@@ -516,7 +532,7 @@ describe('session search scale benchmark', () => {
               }
             ).c,
             turns: (
-              currentDb.prepare('SELECT count(*) AS c FROM session_turns_fts').get() as {
+              currentDb.prepare('SELECT count(*) AS c FROM session_turns').get() as {
                 c: number;
               }
             ).c,
@@ -528,9 +544,14 @@ describe('session search scale benchmark', () => {
       if (!db) throw new Error('FTS index database was not opened');
       metrics.cold_first_search = {
         name: 'cold_first_search',
-        description: `first session_search on fresh index.db with ${SESSION_COUNT} sessions, query="${HOT_QUERY}"`,
+        description: `first session_search on fresh index.db with ${SESSION_COUNT} sessions (bounded wait 1500ms), query="${HOT_QUERY}"`,
         ...summarizeSamples(coldSamples),
         observations: coldObservations,
+      };
+      metrics.cold_index_background = {
+        name: 'cold_index_background',
+        description: `wait for background worker to finish full cold FTS index (${SESSION_COUNT} sessions)`,
+        ...summarizeSamples(coldBackgroundSamples),
       };
 
       // -----------------------------------------------------------------
@@ -575,7 +596,7 @@ describe('session search scale benchmark', () => {
 
       const symbolQuery = await collectMetric(
         'symbol_query_memory_scan',
-        `symbol/underscore query="${SYMBOL_QUERY}" falls back to memory scan (64MB/3s budget)`,
+        `symbol/underscore query="${SYMBOL_QUERY}" via FTS token phrase`,
         RUNS,
         async () => {
           const { hits, truncated } = await searchSessionTranscripts({
@@ -594,7 +615,7 @@ describe('session search scale benchmark', () => {
 
       const zeroHit = await collectMetric(
         'zero_hit_query',
-        `zero-hit query="${ZERO_QUERY}" (FTS zero rows then memory scan fallback)`,
+        `zero-hit query="${ZERO_QUERY}" (FTS zero rows then bounded 8MB/250ms memory fallback)`,
         RUNS,
         async () => {
           const { hits, truncated } = await searchSessionTranscripts({
@@ -753,7 +774,9 @@ describe('session search scale benchmark', () => {
       try {
         db?.close();
       } catch {}
+      shutdownSessionSearchIndexWorker();
       clearSessionSearchCache();
+      clearWorkspaceSearchCache();
       fs.rmSync(rootDir, { recursive: true, force: true });
     }
   }, 3_600_000);

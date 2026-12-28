@@ -23,6 +23,7 @@ import {
 } from './memory/distill';
 import type { MemorySpaceContext } from './memory/space';
 import { MemoryV2Service } from './memoryV2/service';
+import { shutdownSessionSearchIndexWorker } from './memoryV2/sessionSearchIndexWorkerClient';
 import { memorySnapshotSidecarPath } from './memoryV2/snapshotSidecar';
 
 export interface MemoryDistillConfig {
@@ -59,6 +60,7 @@ let autoDreamEnabled = false;
 let deepDreamEnabled = false;
 let projectRootResolver: ((spaceId: string) => string | null) | null = null;
 let idleDreamTimer: ReturnType<typeof setInterval> | null = null;
+let searchPrewarmTimer: ReturnType<typeof setTimeout> | null = null;
 let memoryHiddenSessionKeys: (() => ReadonlySet<string>) | undefined;
 const EMPTY_SESSION_KEYS: ReadonlySet<string> = new Set();
 
@@ -363,12 +365,31 @@ export function closeMemoryDb(): void {
     clearInterval(idleDreamTimer);
     idleDreamTimer = null;
   }
+  if (searchPrewarmTimer) {
+    clearTimeout(searchPrewarmTimer);
+    searchPrewarmTimer = null;
+  }
+  shutdownSessionSearchIndexWorker();
   serviceInstance?.close();
   serviceInstance = null;
 }
 
-/** v2 开库仅 ~3ms，无需延迟预热 utilityProcess 与 Metal 管线 */
-export function scheduleMemoryServiceWarmup(_delayMs?: number): void {}
+/** 启动空闲后后台排队预建会话 FTS 索引；不阻塞启动，也不创建空库 */
+export function scheduleMemoryServiceWarmup(delayMs = 3_000): void {
+  if (searchPrewarmTimer) clearTimeout(searchPrewarmTimer);
+  searchPrewarmTimer = setTimeout(
+    () => {
+      searchPrewarmTimer = null;
+      try {
+        getMemoryV2Service().prewarmSessionSearchIndex();
+      } catch (error) {
+        console.warn('[memory-v2] session search prewarm failed:', error);
+      }
+    },
+    Math.max(0, delayMs)
+  );
+  searchPrewarmTimer.unref?.();
+}
 
 export async function shutdownMemoryService(): Promise<void> {
   closeMemoryDb();

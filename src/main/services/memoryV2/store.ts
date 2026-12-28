@@ -2135,8 +2135,13 @@ export class MemoryV2Store {
         this.db.prepare('DELETE FROM session_cursors WHERE space_id = ?').run(spaceId);
         this.db.prepare('DELETE FROM memory_diffs WHERE space_id = ?').run(spaceId);
         this.db.prepare('DELETE FROM session_fts_files WHERE space_id = ?').run(spaceId);
-        // space_id 在 session_turns_fts 里是 UNINDEXED 列，按普通 WHERE 删除（同 forgetSession）
-        this.db.prepare('DELETE FROM session_turns_fts WHERE space_id = ?').run(spaceId);
+        // contentless FTS 只按 rowid 删除；先删 FTS 再删元数据表（同 forgetSession）
+        this.db
+          .prepare(
+            'DELETE FROM session_turns_fts WHERE rowid IN (SELECT id FROM session_turns WHERE space_id = ?)'
+          )
+          .run(spaceId);
+        this.db.prepare('DELETE FROM session_turns WHERE space_id = ?').run(spaceId);
       })
       .immediate();
 
@@ -3800,7 +3805,13 @@ export class MemoryV2Store {
         .prepare(`DELETE FROM session_cursors WHERE ${scoped('session_id')}`)
         .run(trimmed, `${ownPrefix}%`);
       this.db
-        .prepare(`DELETE FROM session_turns_fts WHERE ${scoped('session_id')}`)
+        .prepare(
+          `DELETE FROM session_turns_fts
+           WHERE rowid IN (SELECT id FROM session_turns WHERE ${scoped('session_id')})`
+        )
+        .run(trimmed, `${ownPrefix}%`);
+      this.db
+        .prepare(`DELETE FROM session_turns WHERE ${scoped('session_id')}`)
         .run(trimmed, `${ownPrefix}%`);
       this.db
         .prepare(`DELETE FROM session_fts_files WHERE ${scoped('session_id')}`)

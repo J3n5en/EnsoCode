@@ -12,7 +12,8 @@ import {
   cycleWorkspaceSearchScope,
   highlightWorkspaceMatches,
   mergeWorkspaceHits,
-  searchWorkspace,
+  prepareWorkspaceSearchDoc,
+  searchPreparedWorkspaceDocs,
 } from '@shared/workspaceSearch';
 import {
   Bot,
@@ -193,9 +194,23 @@ export function WorkspaceSearchDialog({
       .filter((doc): doc is NonNullable<typeof doc> => doc !== null);
   }, [activeId, conversations, open, projects, scratchSessionsEnabled]);
 
+  const preparedDocs = useMemo(() => docs.map(prepareWorkspaceSearchDoc), [docs]);
+  const hotConversationIds = useMemo(
+    () =>
+      docs
+        .filter((doc) =>
+          doc.fields.some((field) => field.field === 'body' && field.text.length > 0)
+        )
+        .map((doc) => doc.conversationId),
+    [docs]
+  );
+
   const hotHits = useMemo(
-    () => (trimmed ? searchWorkspace(docs, query, { currentProjectId, scope }) : NO_HITS),
-    [currentProjectId, docs, query, scope, trimmed]
+    () =>
+      trimmed
+        ? searchPreparedWorkspaceDocs(preparedDocs, query, { currentProjectId, scope })
+        : NO_HITS,
+    [currentProjectId, preparedDocs, query, scope, trimmed]
   );
 
   const recent = useMemo(
@@ -276,7 +291,12 @@ export function WorkspaceSearchDialog({
     let cancelled = false;
     const timer = window.setTimeout(() => {
       void window.electronAPI.workspaceSearch
-        .query({ query: trimmed, currentProjectId, scope })
+        .query({
+          query: trimmed,
+          currentProjectId,
+          scope,
+          ...(hotConversationIds.length > 0 ? { excludeConversationIds: hotConversationIds } : {}),
+        })
         .then((result) => {
           if (!cancelled) setCold({ key: coldKey, hits: result.hits });
         })
@@ -288,7 +308,7 @@ export function WorkspaceSearchDialog({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [coldKey, currentProjectId, open, scope, trimmed]);
+  }, [coldKey, currentProjectId, hotConversationIds, open, scope, trimmed]);
 
   const hits = useMemo(
     () => mergeWorkspaceHits(docs, hotHits, coldHits, query, { currentProjectId, scope }),

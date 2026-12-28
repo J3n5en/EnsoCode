@@ -9,11 +9,13 @@ import { MemoryV2Service } from './service';
 import {
   buildFtsSearchTokens,
   clearSessionSearchCache,
+  enqueueSessionSearchPrewarm,
   getSessionSearchCacheStats,
   listSessionTranscripts,
   readSessionTranscriptWindow,
   searchSessionTranscripts,
 } from './sessionSearch';
+import { waitForSessionSearchIndexIdle } from './sessionSearchIndexWorkerClient';
 
 const tempDirs: string[] = [];
 
@@ -551,6 +553,9 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
         message: { role: 'user', content: 'Brand new session gammacreatedbeacon' },
       },
     ]);
+    // tmpfs 的目录 mtime 可能在同一时钟 tick 内不变化；显式推进一次目录 mtime 模拟真实新文件事件
+    const bumped = new Date(Date.now() + 1000);
+    fs.utimesSync(dir, bumped, bumped);
     const newFileHits = await searchHits({
       sessionsDir: dir,
       query: 'gammacreatedbeacon',
@@ -871,10 +876,19 @@ describe('sessionSearch: time filtering, mtime pruning, LRU cache & stripping', 
 
       const afterForgetFtsCount = (
         store.db
-          .prepare('SELECT count(*) AS c FROM session_turns_fts WHERE session_id = ?')
+          .prepare('SELECT count(*) AS c FROM session_turns WHERE session_id = ?')
           .get('sess-alpha') as { c: number }
       ).c;
       expect(afterForgetFtsCount).toBe(0);
+      const afterForgetFtsRowCount = (
+        store.db
+          .prepare(
+            `SELECT count(*) AS c FROM session_turns_fts
+             WHERE rowid IN (SELECT id FROM session_turns WHERE session_id = ?)`
+          )
+          .get('sess-alpha') as { c: number }
+      ).c;
+      expect(afterForgetFtsRowCount).toBe(0);
 
       const afterForgetRead = (await svc.invokeTool(
         'transcript_read',
@@ -1400,11 +1414,10 @@ describe('sessionSearch: 会话原文落索引前脱敏', () => {
   }
 
   function indexedTurns(db: ReturnType<typeof openMemoryV2IndexDb>): string[] {
-    const rows = db.prepare('SELECT text, search_tokens FROM session_turns_fts').all() as {
+    const rows = db.prepare('SELECT text FROM session_turns').all() as {
       text: string;
-      search_tokens: string;
     }[];
-    return rows.flatMap((r) => [r.text, r.search_tokens]);
+    return rows.map((r) => r.text);
   }
 
   it('FTS 索引库、检索片段与原文窗口都不出现密钥原文，正文仍可检索', async () => {
@@ -1454,12 +1467,15 @@ describe('sessionSearch: 会话原文落索引前脱敏', () => {
          VALUES (?, 'global', ?, ?, ?)`
       )
       .run('leaky', path.join(dir, 'leaky.jsonl'), 1, 1);
-    legacy
+    const legacyTurn = legacy
       .prepare(
-        `INSERT INTO session_turns_fts (session_id, space_id, entry_id, seq, role, ts, text, search_tokens)
-         VALUES ('leaky', 'global', 'u1', 0, 'user', '2026-12-01T10:00:00Z', ?, ?)`
+        `INSERT INTO session_turns (session_id, space_id, entry_id, seq, role, ts, text)
+         VALUES ('leaky', 'global', 'u1', 0, 'user', '2026-12-01T10:00:00Z', ?)`
       )
-      .run(leakyText, leakyText);
+      .run(leakyText);
+    legacy
+      .prepare('INSERT INTO session_turns_fts (rowid, search_tokens) VALUES (?, ?)')
+      .run(legacyTurn.lastInsertRowid, leakyText);
     // v9 是会话索引尚未脱敏的最后一个 schema 版本
     legacy.pragma('user_version = 9');
     legacy.close();
@@ -2141,6 +2157,321 @@ describe('readSessionTranscriptWindow 工具调用恢复与 includeTools 展开'
     } finally {
       svc.close();
       fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('sessionSearch: 追加式增量 FTS 索引与尾部读取', () => {
+  const entry = (id: string, text: string, role: 'user' | 'assistant' = 'user') => ({
+    id,
+    type: 'message',
+    timestamp: '2026-12-01T10:00:00Z',
+    message: { role, content: text },
+  });
+
+  it('append-only 只追加尾部行，截断/改写/替换回退整文件重建', async () => {
+    const dir = makeTempDir();
+    const file = path.join(dir, 'inc.jsonl');
+    const allowed = [{ sessionId: 'inc', projectId: 'p1', filePath: file }];
+    writeJsonl(file, [entry('u1', 'alpha original'), entry('u2', 'beta original')]);
+    const db = openMemoryV2IndexDb(path.join(dir, 'index.db'));
+    try {
+      const first = await searchSessionTranscripts({
+        sessionsDir: dir,
+        query: 'alpha',
+        allowedFiles: allowed,
+        db,
+        indexWaitMs: 5000,
+      });
+      expect(first.hits.map((h) => h.entryId)).toEqual(['u1']);
+      const row1 = db
+        .prepare('SELECT * FROM session_fts_files WHERE session_id = ?')
+        .get('inc') as { indexed_offset: number; size: number; next_seq: number };
+      expect(row1.indexed_offset).toBe(row1.size);
+      expect(row1.next_seq).toBe(2);
+      const ids1 = (
+        db.prepare('SELECT id FROM session_turns ORDER BY id').all() as { id: number }[]
+      ).map((r) => r.id);
+
+      // 追加一小段：主线程同步增量，不删除/重插旧行
+      fs.appendFileSync(file, `${JSON.stringify(entry('u3', 'gamma appended'))}\n`, 'utf8');
+      const appended = await searchSessionTranscripts({
+        sessionsDir: dir,
+        query: 'gamma',
+        allowedFiles: allowed,
+        db,
+        indexWaitMs: 5000,
+      });
+      expect(appended.hits.map((h) => h.entryId)).toEqual(['u3']);
+      const row2 = db
+        .prepare('SELECT * FROM session_fts_files WHERE session_id = ?')
+        .get('inc') as { indexed_offset: number; size: number; next_seq: number };
+      expect(row2.next_seq).toBe(3);
+      expect(row2.indexed_offset).toBe(fs.statSync(file).size);
+      const ids2 = (
+        db.prepare('SELECT id FROM session_turns ORDER BY id').all() as { id: number }[]
+      ).map((r) => r.id);
+      expect(ids2.slice(0, ids1.length)).toEqual(ids1);
+      expect(ids2).toHaveLength(3);
+
+      // 截断变小 -> 整文件重建
+      writeJsonl(file, [entry('u4', 'delta truncated')]);
+      const truncated = await searchSessionTranscripts({
+        sessionsDir: dir,
+        query: 'delta',
+        allowedFiles: allowed,
+        db,
+        indexWaitMs: 5000,
+      });
+      expect(truncated.hits.map((h) => h.entryId)).toEqual(['u4']);
+      expect(
+        (
+          await searchSessionTranscripts({
+            sessionsDir: dir,
+            query: 'alpha',
+            allowedFiles: allowed,
+            db,
+            indexWaitMs: 5000,
+          })
+        ).hits
+      ).toEqual([]);
+
+      // 原文件改写（前缀/尾部 hash 变化）-> 整文件重建
+      writeJsonl(file, [entry('u5', 'epsilon rewritten longer than before')]);
+      expect(
+        (
+          await searchSessionTranscripts({
+            sessionsDir: dir,
+            query: 'epsilon',
+            allowedFiles: allowed,
+            db,
+            indexWaitMs: 5000,
+          })
+        ).hits.map((h) => h.entryId)
+      ).toEqual(['u5']);
+      expect(
+        (
+          await searchSessionTranscripts({
+            sessionsDir: dir,
+            query: 'delta',
+            allowedFiles: allowed,
+            db,
+            indexWaitMs: 5000,
+          })
+        ).hits
+      ).toEqual([]);
+
+      // 原子替换（inode 变化）-> 整文件重建
+      const replacement = path.join(dir, 'replacement.jsonl');
+      writeJsonl(replacement, [entry('u6', 'zeta replaced')]);
+      fs.renameSync(replacement, file);
+      expect(
+        (
+          await searchSessionTranscripts({
+            sessionsDir: dir,
+            query: 'zeta',
+            allowedFiles: allowed,
+            db,
+            indexWaitMs: 5000,
+          })
+        ).hits.map((h) => h.entryId)
+      ).toEqual(['u6']);
+      expect(
+        (
+          await searchSessionTranscripts({
+            sessionsDir: dir,
+            query: 'epsilon',
+            allowedFiles: allowed,
+            db,
+            indexWaitMs: 5000,
+          })
+        ).hits
+      ).toEqual([]);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('后台索引未完成时返回 stale/truncated，完成后可查；prewarm 重复入队不重复写入', async () => {
+    const dir = makeTempDir();
+    const file = path.join(dir, 'bg.jsonl');
+    writeJsonl(file, [entry('u1', 'background needle')]);
+    const allowed = [{ sessionId: 'bg', projectId: 'p1', filePath: file }];
+    const db = openMemoryV2IndexDb(path.join(dir, 'index.db'));
+    try {
+      const first = await searchSessionTranscripts({
+        sessionsDir: dir,
+        query: 'needle',
+        allowedFiles: allowed,
+        db,
+        indexWaitMs: 0,
+      });
+      expect(first.hits.length).toBeGreaterThan(0);
+      expect(first.stale).toBe(true);
+      expect(first.truncated).toBe(true);
+
+      await waitForSessionSearchIndexIdle(5000);
+      const second = await searchSessionTranscripts({
+        sessionsDir: dir,
+        query: 'needle',
+        allowedFiles: allowed,
+        db,
+        indexWaitMs: 5000,
+      });
+      expect(second.hits.map((h) => h.entryId)).toEqual(['u1']);
+      expect(second.stale).toBeUndefined();
+      expect(second.truncated).toBe(false);
+
+      const before = (db.prepare('SELECT count(*) AS c FROM session_turns').get() as { c: number })
+        .c;
+      enqueueSessionSearchPrewarm({ sessionsDir: dir, allowedFiles: allowed, db });
+      enqueueSessionSearchPrewarm({ sessionsDir: dir, allowedFiles: allowed, db });
+      await waitForSessionSearchIndexIdle(5000);
+      const after = (db.prepare('SELECT count(*) AS c FROM session_turns').get() as { c: number })
+        .c;
+      expect(after).toBe(before);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('下划线标识符走 FTS 分词匹配，零命中回退不会常驻 stale', async () => {
+    const dir = makeTempDir();
+    const file = path.join(dir, 'sym.jsonl');
+    writeJsonl(file, [
+      entry('u1', 'called sync_session_fts_index here'),
+      entry('u2', 'ordinary text'),
+    ]);
+    const allowed = [{ sessionId: 'sym', projectId: 'p1', filePath: file }];
+    const db = openMemoryV2IndexDb(path.join(dir, 'index.db'));
+    try {
+      const symbol = await searchSessionTranscripts({
+        sessionsDir: dir,
+        query: 'sync_session_fts_index',
+        allowedFiles: allowed,
+        db,
+        indexWaitMs: 5000,
+      });
+      expect(symbol.hits.map((h) => h.entryId)).toEqual(['u1']);
+      expect(symbol.truncated).toBe(false);
+      const zero = await searchSessionTranscripts({
+        sessionsDir: dir,
+        query: 'zebraquuxunmatched',
+        allowedFiles: allowed,
+        db,
+        indexWaitMs: 5000,
+      });
+      expect(zero.hits).toEqual([]);
+      expect(zero.stale).toBeUndefined();
+    } finally {
+      db.close();
+    }
+  });
+
+  it('大文件 transcript_read 尾部读取保留 totalTurns 并支持 includeTools', async () => {
+    const dir = makeTempDir();
+    const file = path.join(dir, 'big-read.jsonl');
+    const lines: string[] = [];
+    lines.push(
+      JSON.stringify({
+        type: 'session',
+        version: 3,
+        id: 'big',
+        timestamp: '2026-12-01T00:00:00Z',
+        cwd: '/work',
+      })
+    );
+    for (let i = 0; i < 220; i++) {
+      lines.push(
+        JSON.stringify({
+          id: `u${i}`,
+          type: 'message',
+          timestamp: new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString(),
+          message: {
+            role: i % 2 === 0 ? 'user' : 'assistant',
+            content: `turn-${i} ${'payload '.repeat(300)}`,
+          },
+        })
+      );
+    }
+    lines.push(
+      JSON.stringify({
+        id: 'a-tool',
+        type: 'message',
+        timestamp: '2026-12-01T05:00:00Z',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'text', text: 'calling tool' },
+            { type: 'toolCall', id: 'call_tail', name: 'bash', arguments: { cmd: 'echo hi' } },
+          ],
+        },
+      })
+    );
+    lines.push(
+      JSON.stringify({
+        id: 'tr-tail',
+        type: 'message',
+        timestamp: '2026-12-01T05:00:01Z',
+        message: {
+          role: 'toolResult',
+          toolCallId: 'call_tail',
+          toolName: 'bash',
+          content: [{ type: 'text', text: 'tool output tail' }],
+        },
+      })
+    );
+    lines.push(
+      JSON.stringify({
+        id: 'last',
+        type: 'message',
+        timestamp: '2026-12-01T05:00:02Z',
+        message: { role: 'assistant', content: 'final turn' },
+      })
+    );
+    fs.writeFileSync(file, lines.join('\n'), 'utf8');
+    expect(fs.statSync(file).size).toBeGreaterThan(512 * 1024);
+    const allowed = [{ sessionId: 'big', projectId: 'p1', filePath: file }];
+
+    const res = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 'big',
+      limit: 4,
+    });
+    expect(res.found).toBe(true);
+    if (res.found) {
+      expect(res.totalTurns).toBe(222);
+      expect(res.turns.map((t) => t.entryId)).toEqual(['u218', 'u219', 'a-tool', 'last']);
+      expect(res.fromSeq).toBe(218);
+      expect(res.hasMoreBefore).toBe(true);
+      expect(res.hasMoreAfter).toBe(false);
+    }
+
+    const withTools = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 'big',
+      limit: 4,
+      includeTools: true,
+    });
+    expect(withTools.found).toBe(true);
+    if (withTools.found) {
+      expect(withTools.totalTurns).toBe(223);
+      expect(withTools.turns.map((t) => t.entryId)).toEqual(['u219', 'a-tool', 'tr-tail', 'last']);
+      expect(withTools.turns.some((t) => t.role === 'toolResult')).toBe(true);
+    }
+
+    const paged = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 'big',
+      fromSeq: 0,
+      limit: 2,
+    });
+    expect(paged.found).toBe(true);
+    if (paged.found) {
+      expect(paged.turns.map((t) => t.entryId)).toEqual(['u0', 'u1']);
     }
   });
 });

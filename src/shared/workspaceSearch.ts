@@ -67,6 +67,7 @@ export const WORKSPACE_SEARCH_SNIPPET_MAX_LENGTH = 160;
 const FIELD_PRIORITY: WorkspaceSearchFieldKind[] = ['title', 'project', 'id', 'body', 'tool'];
 const TOKEN_RE = /[\p{Letter}\p{Number}]+/gu;
 const CJK_RE = /[\u3400-\u9fff]/u;
+const TOKEN_CHAR_RE = /^[\p{Letter}\p{Number}]$/u;
 const SENTENCE_RE = /[^.!?。？！]+[.!?。？！]?/g;
 
 function tokenize(text: string): string[] {
@@ -81,13 +82,42 @@ function queryTokens(query: string): string[] {
   return tokenize(query);
 }
 
-function fieldMatches(text: string, tokens: string[]): boolean {
+function isTokenCharAt(text: string, index: number): boolean {
+  if (index < 0 || index >= text.length) return false;
+  const code = text.charCodeAt(index);
+  if (code < 128) {
+    return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+  }
+  const cp = text.codePointAt(index);
+  return cp !== undefined && TOKEN_CHAR_RE.test(String.fromCodePoint(cp));
+}
+
+function isTokenCharBefore(text: string, index: number): boolean {
+  if (index <= 0) return false;
+  let i = index - 1;
+  const code = text.charCodeAt(i);
+  if (code >= 0xdc00 && code <= 0xdfff && i > 0) i -= 1;
+  return isTokenCharAt(text, i);
+}
+
+function findTokenPrefixIndex(lower: string, token: string): number {
+  let index = lower.indexOf(token);
+  while (index >= 0) {
+    if (!isTokenCharBefore(lower, index)) return index;
+    index = lower.indexOf(token, index + 1);
+  }
+  return -1;
+}
+
+function fieldMatchesLower(lower: string, tokens: string[]): boolean {
   if (tokens.length === 0) return false;
-  const lower = text.toLowerCase();
-  const textTokens = tokenize(text);
   return tokens.every((token) =>
-    isCjkToken(token) ? lower.includes(token) : textTokens.some((part) => part.startsWith(token))
+    isCjkToken(token) ? lower.includes(token) : findTokenPrefixIndex(lower, token) >= 0
   );
+}
+
+function fieldMatches(text: string, tokens: string[]): boolean {
+  return fieldMatchesLower(text.toLowerCase(), tokens);
 }
 
 function inScope(doc: WorkspaceSearchDoc, options: WorkspaceSearchOptions): boolean {
@@ -138,46 +168,62 @@ export function highlightWorkspaceMatches(
   return parts;
 }
 
-function firstMatchIndex(text: string, tokens: string[]): number {
-  const lower = text.toLowerCase();
+function firstMatchIndexLower(lower: string, tokens: string[]): number {
   let best = -1;
   for (const token of tokens) {
+    let index: number;
     if (isCjkToken(token)) {
-      const index = lower.indexOf(token);
-      if (index >= 0 && (best < 0 || index < best)) best = index;
-      continue;
+      index = lower.indexOf(token);
+    } else {
+      index = findTokenPrefixIndex(lower, token);
     }
-    for (const match of text.matchAll(TOKEN_RE)) {
-      if (match[0].toLowerCase().startsWith(token) && match.index !== undefined) {
-        if (best < 0 || match.index < best) best = match.index;
-        break;
-      }
-    }
+    if (index >= 0 && (best < 0 || index < best)) best = index;
   }
   return best;
 }
 
-function snippetOf(text: string, tokens: string[]): string {
+function snippetOf(text: string, lower: string, tokens: string[]): string {
   if (text.length <= WORKSPACE_SEARCH_SNIPPET_MAX_LENGTH) return text;
-  const index = Math.max(0, firstMatchIndex(text, tokens));
+  const index = Math.max(0, firstMatchIndexLower(lower, tokens));
   const start = Math.min(index, Math.max(0, text.length - WORKSPACE_SEARCH_SNIPPET_MAX_LENGTH));
   return text.slice(start, start + WORKSPACE_SEARCH_SNIPPET_MAX_LENGTH);
 }
 
-function splitSentences(text: string): string[] {
-  return (text.match(SENTENCE_RE) ?? []).map((part) => part.trim()).filter(Boolean);
-}
-
-function nearbyOf(text: string, tokens: string[]): string[] | undefined {
-  const sentences = splitSentences(text);
+function nearbyOf(text: string, lower: string, tokens: string[]): string[] | undefined {
+  const matchIndex = firstMatchIndexLower(lower, tokens);
+  if (matchIndex < 0) return undefined;
+  // 只切命中点附近窗口，避免对 200MB 正文做整段切句/分配
+  const windowRadius = 8192;
+  const windowStart = Math.max(0, matchIndex - windowRadius);
+  const windowEnd = Math.min(text.length, matchIndex + windowRadius);
+  const windowText = text.slice(windowStart, windowEnd);
+  const sentences: Array<{ text: string; start: number; end: number }> = [];
+  SENTENCE_RE.lastIndex = 0;
+  let match: RegExpExecArray | null = SENTENCE_RE.exec(windowText);
+  while (match !== null) {
+    const part = match[0].trim();
+    if (part) {
+      sentences.push({ text: part, start: match.index, end: match.index + match[0].length });
+    }
+    match = SENTENCE_RE.exec(windowText);
+  }
   if (sentences.length <= 1) return undefined;
-  const index = sentences.findIndex((sentence) => fieldMatches(sentence, tokens));
+  const localMatch = matchIndex - windowStart;
+  let index = sentences.findIndex(
+    (sentence) => localMatch >= sentence.start && localMatch < sentence.end
+  );
+  if (index < 0) {
+    index = sentences.findIndex((sentence) => fieldMatches(sentence.text, tokens));
+  }
   if (index < 0) return undefined;
   const nearby = [
-    ...[sentences[index - 1], sentences[index - 2]].filter((part): part is string => Boolean(part)),
-    ...[sentences[index + 1], sentences[index + 2]].filter((part): part is string => Boolean(part)),
+    sentences[index - 1]?.text,
+    sentences[index - 2]?.text,
+    sentences[index + 1]?.text,
+    sentences[index + 2]?.text,
   ];
-  return nearby.length > 0 ? nearby : undefined;
+  const nonEmpty = nearby.filter((part): part is string => Boolean(part));
+  return nonEmpty.length > 0 ? nonEmpty : undefined;
 }
 
 function matchRank(
@@ -191,25 +237,43 @@ function matchRank(
   return doc.projectId === currentProjectId ? 2 : 3;
 }
 
-function pickField(
-  doc: WorkspaceSearchDoc,
+export interface PreparedWorkspaceSearchField {
+  field: WorkspaceSearchFieldKind;
+  text: string;
+  lower: string;
+}
+
+export interface PreparedWorkspaceSearchDoc {
+  doc: WorkspaceSearchDoc;
+  fields: PreparedWorkspaceSearchField[];
+}
+
+/** 预计算展示文本与 lowercase，供同文档多次查询复用（Main 缓存按路径+mtime+size 保存） */
+export function prepareWorkspaceSearchDoc(doc: WorkspaceSearchDoc): PreparedWorkspaceSearchDoc {
+  const fields: PreparedWorkspaceSearchField[] = new Array(doc.fields.length);
+  for (let i = 0; i < doc.fields.length; i++) {
+    const field = doc.fields[i];
+    const text = field.field === 'body' ? quotesAsMarkdown(field.text) : field.text;
+    fields[i] = { field: field.field, text, lower: text.toLowerCase() };
+  }
+  return { doc, fields };
+}
+
+function pickPreparedField(
+  prepared: PreparedWorkspaceSearchDoc,
   tokens: string[],
   query: string
-): WorkspaceSearchField | undefined {
+): PreparedWorkspaceSearchField | undefined {
   const idPrefix = query.trim().toLowerCase();
-  // 正文按界面可见形态检索与摘要：引用块标签不进摘要
-  const fields = doc.fields.map((field) =>
-    field.field === 'body' ? { ...field, text: quotesAsMarkdown(field.text) } : field
-  );
-  const matched = fields.filter((field) =>
-    field.field === 'id'
-      ? field.text.toLowerCase().startsWith(idPrefix)
-      : fieldMatches(field.text, tokens)
-  );
-  if (matched.length === 0) return undefined;
-  return FIELD_PRIORITY.map((kind) => matched.find((field) => field.field === kind)).find(
-    (field): field is WorkspaceSearchField => Boolean(field)
-  );
+  for (const kind of FIELD_PRIORITY) {
+    for (const field of prepared.fields) {
+      if (field.field !== kind) continue;
+      const matched =
+        kind === 'id' ? field.lower.startsWith(idPrefix) : fieldMatchesLower(field.lower, tokens);
+      if (matched) return field;
+    }
+  }
+  return undefined;
 }
 
 type RankedHit = WorkspaceSearchHit & { rank: number; lastActiveAt: number };
@@ -244,30 +308,46 @@ function sortAndLimit(hits: RankedHit[], limit = WORKSPACE_SEARCH_RESULT_LIMIT) 
 /**
  * 对本机工作台会话投影做检索排序。
  */
-export function searchWorkspace(
-  docs: WorkspaceSearchDoc[],
+export function searchPreparedWorkspaceDocs(
+  docs: readonly PreparedWorkspaceSearchDoc[],
   query: string,
-  options: WorkspaceSearchOptions
+  options: WorkspaceSearchOptions,
+  signal?: AbortSignal
 ): WorkspaceSearchHit[] {
   const tokens = queryTokens(query);
   if (tokens.length === 0) return [];
 
   const hits: RankedHit[] = [];
-  for (const doc of docs) {
+  for (const prepared of docs) {
+    signal?.throwIfAborted?.();
+    const doc = prepared.doc;
     if (!inScope(doc, options)) continue;
-    const field = pickField(doc, tokens, query);
+    const field = pickPreparedField(prepared, tokens, query);
     if (!field) continue;
-    const nearby = nearbyOf(field.text, tokens);
+    const nearby = nearbyOf(field.text, field.lower, tokens);
     hits.push(
       rankedHit(
         doc,
-        { field: field.field, snippet: snippetOf(field.text, tokens), nearby },
+        {
+          field: field.field,
+          snippet: snippetOf(field.text, field.lower, tokens),
+          nearby,
+        },
         query,
         options.currentProjectId
       )
     );
   }
   return sortAndLimit(hits, options.limit);
+}
+
+export function searchWorkspace(
+  docs: WorkspaceSearchDoc[],
+  query: string,
+  options: WorkspaceSearchOptions,
+  signal?: AbortSignal
+): WorkspaceSearchHit[] {
+  return searchPreparedWorkspaceDocs(docs.map(prepareWorkspaceSearchDoc), query, options, signal);
 }
 
 /**

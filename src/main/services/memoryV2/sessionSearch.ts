@@ -7,9 +7,29 @@ import type {
   SessionReadTurn,
   SessionSearchHit,
 } from '@shared/memory/v2';
-import { redactSecrets } from '@shared/redactSecrets';
 import { parseSearchQuery, passesRelevanceGate } from './fts';
+import {
+  applySessionFtsAppendSync,
+  applySessionFtsRebuildSync,
+  buildFtsSearchTokens,
+  type CachedMessageEntry,
+  cleanupMissingSessionFtsFiles,
+  extractContentText,
+  extractEntryFromJsonlLine,
+  planSessionFtsSync,
+  type SessionFtsFileRow,
+  type SessionFtsSyncPlan,
+  type SessionFtsTarget,
+  sanitizeTranscriptText,
+  stripIndexNoise,
+} from './sessionSearchIndex';
+import {
+  enqueueSessionSearchIndexTargets,
+  waitForSessionSearchIndexIdle,
+} from './sessionSearchIndexWorkerClient';
 import type { MemoryV2Store } from './store';
+
+export { buildFtsSearchTokens };
 
 const SNIPPET_RADIUS = 160;
 
@@ -20,6 +40,19 @@ export interface SessionSearchBudget {
 }
 
 const DEFAULT_BUDGET: SessionSearchBudget = { maxBytes: 64 * 1024 * 1024, maxMs: 3_000 };
+/** FTS 已命中/零命中回退只做有界抽样，避免每次零命中都打满 3 秒预算 */
+const FTS_ZERO_HIT_FALLBACK_BUDGET: SessionSearchBudget = {
+  maxBytes: 4 * 1024 * 1024,
+  maxMs: 120,
+};
+/** 无法走 FTS 的极少数查询词（如单字 CJK）走更紧的内存扫描预算 */
+const OTHER_TERM_FALLBACK_BUDGET: SessionSearchBudget = {
+  maxBytes: 4 * 1024 * 1024,
+  maxMs: 200,
+};
+const DEFAULT_INDEX_WAIT_MS = 1_500;
+const SMALL_SYNC_DELTA_BYTES = 512 * 1024;
+const SMALL_SYNC_TOTAL_BYTES = 2 * 1024 * 1024;
 
 export interface SessionSearchFile {
   sessionId: string;
@@ -34,6 +67,8 @@ export interface SessionSearchResult {
   hits: SessionSearchHit[];
   /** 预算耗尽提前停止：结果只覆盖较新的会话 */
   truncated: boolean;
+  /** 索引仍有后台补建/增量未完成：结果只覆盖当前已索引的会话 */
+  stale?: boolean;
 }
 
 const MAX_CACHE_FILES = 64;
@@ -42,7 +77,6 @@ const MAX_CACHE_SINGLE_FILE_CHARS = 512 * 1024;
 const MAX_DIR_CACHE_ENTRIES = 32;
 const CACHE_IDLE_CLEAR_MS = 5 * 60 * 1000;
 
-const LONG_TERM_MEMORY_RE = /<long_term_memory>[\s\S]*?<\/long_term_memory>/g;
 const ISO_DATE_ONLY_RE = /^\d{4}-\d{2}-\d{2}$/;
 const NON_ASCII_RE = /[^\x20-\x7e]/;
 
@@ -52,6 +86,8 @@ export interface SearchSessionTranscriptsOptions {
   allowedFiles?: readonly SessionSearchFile[];
   /** Optional SQLite index db (MemoryV2Store.db) for incremental FTS5 L2 search without 64-file LRU thrash. */
   db?: MemoryV2Store['db'];
+  /** Max time a search waits for background FTS backfill before returning partial/stale results. */
+  indexWaitMs?: number;
   /** Optional single-session filter (matches target.sessionId). */
   sessionId?: string;
   limit?: number;
@@ -178,14 +214,6 @@ export type SessionTranscriptReadResult =
   | SessionReadWindowWithToolsResult
   | SessionReadToolCallResult;
 
-interface CachedMessageEntry {
-  role: 'user' | 'assistant';
-  text: string;
-  entryId?: string;
-  timestamp?: string;
-  timestampMs: number | null;
-}
-
 interface CachedTranscriptFile {
   mtimeMs: number;
   ctimeMs: number;
@@ -218,6 +246,7 @@ interface TargetFile {
   mtimeMs: number;
   ctimeMs: number;
   size: number;
+  ino?: number;
 }
 
 type TermKind = 'ascii' | 'cjk2' | 'other';
@@ -350,12 +379,16 @@ function classifyTerm(term: string): TermKind {
   }
   if (len < 2) return 'other';
   let hasLetter = false;
+  let hasAlnum = false;
   for (let i = 0; i < len; i++) {
     const c = term.charCodeAt(i);
+    // FTS5 unicode61 会把下划线当分隔符，引号短语仍能按连续 token 匹配标识符
+    if (c === 95) continue;
     if (!isAsciiAlnum(c)) return 'other';
+    hasAlnum = true;
     if (!hasLetter && isAsciiLower(c)) hasLetter = true;
   }
-  return hasLetter || len >= 4 ? 'ascii' : 'other';
+  return hasAlnum && (hasLetter || len >= 4) ? 'ascii' : 'other';
 }
 
 function indexEntryTokens(
@@ -590,36 +623,6 @@ function parseTimeBound(raw: string | undefined, bound: 'after' | 'before'): num
   return Number.isFinite(ms) ? ms : undefined;
 }
 
-function stripLongTermMemoryBlock(text: string): string {
-  if (!text.includes('<long_term_memory>')) return text.trim();
-  return text.replace(LONG_TERM_MEMORY_RE, '').trim();
-}
-
-/** 条目文本与工具入参/输出的唯一脱敏出口：剥离记忆注入块并统一走 redactSecrets */
-function sanitizeTranscriptText(rawText: string): string {
-  return redactSecrets(stripLongTermMemoryBlock(rawText));
-}
-
-function extractContentText(content: unknown, fallbackText?: unknown): string {
-  if (typeof content === 'string') return content;
-  if (Array.isArray(content)) {
-    const parts: string[] = [];
-    for (let i = 0; i < content.length; i++) {
-      const p = content[i];
-      if (!p || typeof p !== 'object') continue;
-      if (typeof (p as { text?: unknown }).text === 'string') {
-        parts.push((p as { text: string }).text);
-      } else if ((p as { type?: unknown }).type === 'image') {
-        const mime = (p as { mimeType?: unknown }).mimeType;
-        parts.push(typeof mime === 'string' && mime.trim() ? `[image: ${mime.trim()}]` : '[image]');
-      }
-    }
-    return parts.join('\n');
-  }
-  if (typeof fallbackText === 'string') return fallbackText;
-  return '';
-}
-
 function serializeSanitizedArguments(rawArgs: unknown): string | undefined {
   if (rawArgs === undefined || rawArgs === null) return undefined;
   if (typeof rawArgs === 'string') return sanitizeTranscriptText(rawArgs);
@@ -655,64 +658,6 @@ function extractToolCallsFromContent(content: unknown): SessionReadToolCallItem[
     });
   }
   return calls;
-}
-
-function extractEntryFromJsonlLine(line: string): CachedMessageEntry | null {
-  if (line.length < 10) return null;
-  if (!line.includes('"user"') && !line.includes('"assistant"')) return null;
-
-  let obj: Record<string, unknown>;
-  try {
-    obj = JSON.parse(line) as Record<string, unknown>;
-  } catch {
-    return null;
-  }
-  const msg =
-    obj.type === 'message' && obj.message && typeof obj.message === 'object'
-      ? (obj.message as Record<string, unknown>)
-      : obj;
-  const role = msg.role;
-  if (role !== 'user' && role !== 'assistant') return null;
-
-  let rawText = '';
-  if (typeof msg.content === 'string') {
-    rawText = msg.content;
-  } else if (Array.isArray(msg.content)) {
-    const parts: string[] = [];
-    for (let i = 0; i < msg.content.length; i++) {
-      const p = msg.content[i];
-      if (p && typeof p === 'object' && typeof (p as { text?: unknown }).text === 'string') {
-        parts.push((p as { text: string }).text);
-      }
-    }
-    rawText = parts.join('\n');
-  } else if (typeof obj.text === 'string') {
-    rawText = obj.text;
-  }
-
-  // 条目文本的唯一出口：FTS 落盘、内存扫描片段与原文窗口都从这里取，统一在此脱敏
-  const text = sanitizeTranscriptText(rawText);
-  if (!text) return null;
-
-  const timestamp =
-    typeof obj.timestamp === 'string'
-      ? obj.timestamp
-      : typeof msg.timestamp === 'string'
-        ? msg.timestamp
-        : undefined;
-  let timestampMs: number | null = null;
-  if (timestamp) {
-    const parsedTs = Date.parse(timestamp);
-    if (Number.isFinite(parsedTs)) timestampMs = parsedTs;
-  }
-
-  return {
-    role,
-    text,
-    entryId: typeof obj.id === 'string' ? obj.id : undefined,
-    timestamp,
-    timestampMs,
-  };
 }
 
 function parseTranscriptFileForCache(
@@ -877,6 +822,7 @@ function tryReuseDirListing(rootDir: string): CachedDirListing | null {
     }
     f.ctimeMs = st.ctimeMs;
     f.size = st.size;
+    f.ino = st.ino;
   }
   if (orderDirty) {
     cached.files.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -936,6 +882,7 @@ function collectRecentJsonlTargets(rootDir: string, afterMs: number | undefined)
             mtimeMs: st.mtimeMs,
             ctimeMs: st.ctimeMs,
             size: st.size,
+            ino: st.ino,
           });
         } catch {}
       }
@@ -977,6 +924,7 @@ function resolveAllowedTargets(
       mtimeMs: st.mtimeMs,
       ctimeMs: st.ctimeMs,
       size: st.size,
+      ino: st.ino,
     });
   }
   targets.sort((a, b) => b.mtimeMs - a.mtimeMs);
@@ -1034,7 +982,6 @@ export async function searchSessionTranscripts(
 
   const limit = Math.max(1, Math.min(20, opts.limit ?? 8));
   const root = path.resolve(opts.sessionsDir);
-  const budget = { ...DEFAULT_BUDGET, ...opts.budget };
 
   const sessionIdFilter =
     typeof opts.sessionId === 'string' && opts.sessionId.trim() ? opts.sessionId.trim() : undefined;
@@ -1054,21 +1001,40 @@ export async function searchSessionTranscripts(
     if (kind === 'other') hasOtherTerm = true;
   }
 
+  let pendingIndex = false;
   // 当传入 SQLite index.db 且所有检索词均可由 FTS5 表达时，走增量 FTS5 路径（无 64 文件 LRU 颠簸与预算截断）
   if (opts.db && !hasOtherTerm && targets.length > 0) {
-    const ftsRes = await searchSessionTranscriptsViaFts({
-      db: opts.db,
+    const preparation = await prepareSessionFtsTargets(
+      opts.db,
       targets,
-      terms,
-      termKinds,
-      afterMs,
-      beforeMs,
-      limit,
-      hasSessionIdFilter: Boolean(sessionIdFilter),
-    });
+      opts.indexWaitMs ?? DEFAULT_INDEX_WAIT_MS
+    );
+    pendingIndex = preparation.stale;
+    const ftsRes =
+      preparation.queryable.length > 0
+        ? await searchSessionTranscriptsViaFts({
+            db: opts.db,
+            targets: preparation.queryable,
+            terms,
+            termKinds,
+            afterMs,
+            beforeMs,
+            limit,
+            hasSessionIdFilter: Boolean(sessionIdFilter),
+          })
+        : null;
     // FTS5 只做整词/前缀匹配；零命中时回落内存扫描，保住 ASCII 子串（"socket" ⊂ "websocket"）等召回
-    if (ftsRes && ftsRes.hits.length > 0) return ftsRes;
+    if (ftsRes && ftsRes.hits.length > 0) {
+      return pendingIndex ? { ...ftsRes, truncated: true, stale: true } : ftsRes;
+    }
   }
+  const budget = opts.budget
+    ? { ...DEFAULT_BUDGET, ...opts.budget }
+    : opts.db
+      ? hasOtherTerm
+        ? { ...OTHER_TERM_FALLBACK_BUDGET }
+        : { ...FTS_ZERO_HIT_FALLBACK_BUDGET }
+      : { ...DEFAULT_BUDGET };
   const minMatchedTerms = computeMinMatchedTerms(terms.length);
   const hasNonAsciiTerm = terms.some((t) => NON_ASCII_RE.test(t));
   const scored: {
@@ -1121,7 +1087,13 @@ export async function searchSessionTranscripts(
     });
   };
 
+  const yieldBetweenFiles = Boolean(opts.db);
+  let targetIndex = 0;
   for (const target of targets) {
+    if (yieldBetweenFiles && targetIndex > 0 && targetIndex % 8 === 0) {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    targetIndex += 1;
     if (exhausted()) {
       truncated = true;
       break;
@@ -1221,8 +1193,58 @@ export async function searchSessionTranscripts(
       ...(item.seq !== undefined ? { seq: item.seq } : {}),
       ...(item.timestamp ? { timestamp: item.timestamp } : {}),
     })),
-    truncated,
+    truncated: truncated || pendingIndex,
+    ...(pendingIndex ? { stale: true } : {}),
   };
+}
+
+/** 后台预建 FTS 索引（启动空闲/会话结束调用）；不阻塞调用方，返回入队目标数 */
+export function enqueueSessionSearchPrewarm(opts: {
+  sessionsDir: string;
+  allowedFiles: readonly SessionSearchFile[];
+  db: MemoryV2Store['db'];
+}): number {
+  const dbPath = (opts.db as { name?: string }).name ?? '';
+  if (!dbPath || dbPath === ':memory:' || dbPath.startsWith('file::memory:')) return 0;
+  const root = path.resolve(opts.sessionsDir);
+  const targets = resolveAllowedTargets(root, opts.allowedFiles, undefined);
+  if (targets.length === 0) return 0;
+  enqueueSessionSearchIndexTargets(dbPath, targets.map(targetToSessionFtsTarget));
+  return targets.length;
+}
+
+/** 单个会话文件的增量/重建入队（会话结束刷新） */
+export function enqueueSessionSearchPrewarmFile(opts: {
+  db: MemoryV2Store['db'];
+  sessionsDir: string;
+  sessionId: string;
+  filePath: string;
+  spaceId?: string;
+  projectId?: string | null;
+}): boolean {
+  const dbPath = (opts.db as { name?: string }).name ?? '';
+  if (!dbPath || dbPath === ':memory:' || dbPath.startsWith('file::memory:')) return false;
+  const resolved = path.resolve(opts.filePath);
+  const root = path.resolve(opts.sessionsDir);
+  if (!resolved.startsWith(`${root}${path.sep}`)) return false;
+  let st: fs.Stats;
+  try {
+    st = fs.statSync(resolved);
+  } catch {
+    return false;
+  }
+  if (!st.isFile() || st.size === 0) return false;
+  const target: SessionFtsTarget = {
+    sessionId: opts.sessionId,
+    spaceId: opts.spaceId ?? (opts.projectId ? `proj:${opts.projectId}` : 'global'),
+    filePath: resolved,
+    mtimeMs: st.mtimeMs,
+    ctimeMs: st.ctimeMs,
+    size: st.size,
+    ino: st.ino,
+  };
+  enqueueSessionSearchIndexTargets(dbPath, [target]);
+  return true;
 }
 
 const DEFAULT_SESSION_LIST_LIMIT = 20;
@@ -1284,74 +1306,6 @@ const FTS_MAX_CANDIDATES = 200;
 const INTERLEAVE_MAX_PER_SESSION = 2;
 const DPP_MAX_POOL = 20;
 const DPP_TOP_TERMS = 32;
-
-const DATA_URI_BASE64_RE =
-  /data:(?:image|font|audio|video|application)\/[^;\s"']+;base64,[A-Za-z0-9+/=]{64,}/gi;
-const INLINE_SVG_RE = /<svg\b[\s\S]*?<\/svg>/gi;
-const JWT_BLOB_RE = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/g;
-const LONG_BLOB_RE = /[A-Za-z0-9+/=_-]{64,}/g;
-const HEX_BLOB_RE = /^[0-9a-fA-F]{64,}$/;
-/** 相邻字符类别（小写/大写/数字/分隔符）切换比例：随机 base64 约 0.5–0.8，可读标识符与路径约 0.3 */
-const RANDOM_BLOB_MIN_CLASS_SWITCH_RATIO = 0.45;
-
-function charClass(c: number): number {
-  if (c >= 97 && c <= 122) return 0;
-  if (c >= 65 && c <= 90) return 1;
-  if (c >= 48 && c <= 57) return 2;
-  return 3;
-}
-
-function isOpaqueNoiseBlob(token: string): boolean {
-  if (HEX_BLOB_RE.test(token)) return true;
-  if (token.includes('+') || token.includes('=')) return true;
-  let switches = 0;
-  for (let i = 1; i < token.length; i++) {
-    if (charClass(token.charCodeAt(i)) !== charClass(token.charCodeAt(i - 1))) switches += 1;
-  }
-  return switches / (token.length - 1) >= RANDOM_BLOB_MIN_CLASS_SWITCH_RATIO;
-}
-
-/** 索引前剥离 base64 data URI、内联 SVG 与 >=64 字符的 hex/base64/JWT 噪声块，防止膨胀索引和扭曲 BM25 avgdl */
-function stripIndexNoise(text: string): string {
-  let out = text;
-  if (out.includes('base64,') || out.includes('BASE64,')) {
-    out = out.replace(DATA_URI_BASE64_RE, ' ');
-  }
-  if (out.includes('<svg') || out.includes('<SVG')) {
-    out = out.replace(INLINE_SVG_RE, ' ');
-  }
-  if (out.length >= 64) {
-    out = out.replace(JWT_BLOB_RE, ' ');
-    out = out.replace(LONG_BLOB_RE, (m) => (isOpaqueNoiseBlob(m) ? ' ' : m));
-  }
-  return out;
-}
-
-/** 中英粘连处（"用pnpm跑"）补空格：unicode61 会把整段当一个 token，ASCII 词就检索不到 */
-const CJK_ASCII_BOUNDARY_RE =
-  /(?<=[\u3400-\u9fff])(?=[A-Za-z0-9])|(?<=[A-Za-z0-9])(?=[\u3400-\u9fff])/g;
-
-/** 为 FTS5 构造双语可检索 token 串：先剥离噪声，再在中英边界断开（供 unicode61 分词）并追加 CJK 2-gram */
-export function buildFtsSearchTokens(text: string): string {
-  const cleaned = stripIndexNoise(text);
-  const bigrams: string[] = [];
-  const len = cleaned.length;
-  let i = 0;
-  while (i < len) {
-    if (isCjk(cleaned.charCodeAt(i))) {
-      const start = i;
-      i += 1;
-      while (i < len && isCjk(cleaned.charCodeAt(i))) i += 1;
-      for (let k = start; k + 1 < i; k++) {
-        bigrams.push(cleaned.slice(k, k + 2));
-      }
-      continue;
-    }
-    i += 1;
-  }
-  const spaced = cleaned.replace(CJK_ASCII_BOUNDARY_RE, ' ');
-  return bigrams.length > 0 ? `${spaced}\n${bigrams.join(' ')}` : spaced;
-}
 
 interface RankableCandidate {
   target: TargetFile;
@@ -1575,93 +1529,107 @@ function buildFtsMatchParts(terms: readonly string[], termKinds: readonly TermKi
   return parts;
 }
 
-async function syncSessionFtsIndex(
+function targetToSessionFtsTarget(target: TargetFile): SessionFtsTarget {
+  return {
+    sessionId: target.sessionId,
+    spaceId: target.spaceId ?? (target.projectId ? `proj:${target.projectId}` : 'global'),
+    filePath: target.filePath,
+    mtimeMs: target.mtimeMs,
+    ctimeMs: target.ctimeMs,
+    size: target.size,
+    ...(target.ino !== undefined ? { ino: target.ino } : {}),
+  };
+}
+
+interface SessionFtsPreparation {
+  queryable: TargetFile[];
+  pending: number;
+  stale: boolean;
+}
+
+async function prepareSessionFtsTargets(
   db: MemoryV2Store['db'],
-  targets: readonly TargetFile[]
-): Promise<void> {
-  if (targets.length === 0) return;
+  targets: readonly TargetFile[],
+  waitMs: number
+): Promise<SessionFtsPreparation> {
+  const existingRows = db.prepare('SELECT * FROM session_fts_files').all() as SessionFtsFileRow[];
+  const rowById = new Map(existingRows.map((r) => [r.session_id, r] as const));
+  const dbPath = (db as { name?: string }).name ?? '';
+  const canUseWorker =
+    Boolean(dbPath) && dbPath !== ':memory:' && !dbPath.startsWith('file::memory:');
 
-  const existingRows = db
-    .prepare('SELECT session_id, file_path, mtime_ms, size FROM session_fts_files')
-    .all() as { session_id: string; file_path: string; mtime_ms: number; size: number }[];
-  const existing = new Map(existingRows.map((r) => [r.session_id, r]));
-  const activeIds = new Set(targets.map((t) => t.sessionId));
+  const queryable: TargetFile[] = [];
+  const pendingTargets: SessionFtsTarget[] = [];
+  const pendingSource = new Map<string, TargetFile>();
+  let smallDeltaBudget = SMALL_SYNC_TOTAL_BYTES;
 
-  const toSync: TargetFile[] = [];
-  for (const t of targets) {
-    const prev = existing.get(t.sessionId);
+  for (const target of targets) {
+    const ftsTarget = targetToSessionFtsTarget(target);
+    const row = rowById.get(target.sessionId) ?? null;
+    const plan: SessionFtsSyncPlan = planSessionFtsSync(ftsTarget, row);
+    if (plan.mode === 'noop') {
+      queryable.push(target);
+      continue;
+    }
     if (
-      !prev ||
-      prev.file_path !== t.filePath ||
-      prev.mtime_ms !== t.mtimeMs ||
-      prev.size !== t.size
+      plan.mode === 'append' &&
+      plan.deltaBytes <= SMALL_SYNC_DELTA_BYTES &&
+      plan.deltaBytes <= smallDeltaBudget
     ) {
-      toSync.push(t);
-    }
-  }
-
-  // 仅对不在本次活跃 targets 中的历史索引检查磁盘是否已删，避免热态对存活文件重复 stat
-  const staleIds: string[] = [];
-  for (const row of existingRows) {
-    if (activeIds.has(row.session_id)) continue;
-    if (!fs.existsSync(row.file_path)) {
-      staleIds.push(row.session_id);
-    }
-  }
-
-  if (toSync.length === 0 && staleIds.length === 0) return;
-
-  const parsedEntries: { target: TargetFile; entries: CachedMessageEntry[] }[] = [];
-  for (const t of toSync) {
-    try {
-      const entries = await loadEntriesForRead(t);
-      parsedEntries.push({ target: t, entries });
-    } catch {
-      // 单文件读失败不阻断其它会话索引
-    }
-  }
-
-  const delTurns = db.prepare('DELETE FROM session_turns_fts WHERE session_id = ?');
-  const delFile = db.prepare('DELETE FROM session_fts_files WHERE session_id = ?');
-  const insFile = db.prepare(
-    `INSERT OR REPLACE INTO session_fts_files (session_id, space_id, file_path, mtime_ms, size)
-     VALUES (?, ?, ?, ?, ?)`
-  );
-  const insTurn = db.prepare(
-    `INSERT INTO session_turns_fts (session_id, space_id, entry_id, seq, role, ts, text, search_tokens)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  );
-
-  const tx = db.transaction(() => {
-    for (const sid of staleIds) {
-      delTurns.run(sid);
-      delFile.run(sid);
-    }
-    for (const { target, entries } of parsedEntries) {
-      delTurns.run(target.sessionId);
-      insFile.run(
-        target.sessionId,
-        target.spaceId ?? (target.projectId ? `proj:${target.projectId}` : 'global'),
-        target.filePath,
-        target.mtimeMs,
-        target.size
-      );
-      for (let seq = 0; seq < entries.length; seq++) {
-        const e = entries[seq];
-        insTurn.run(
-          target.sessionId,
-          target.spaceId ?? (target.projectId ? `proj:${target.projectId}` : 'global'),
-          e.entryId ?? '',
-          seq,
-          e.role,
-          e.timestamp ?? '',
-          e.text,
-          buildFtsSearchTokens(e.text)
-        );
+      try {
+        applySessionFtsAppendSync(db, ftsTarget, plan);
+        smallDeltaBudget -= plan.deltaBytes;
+        queryable.push(target);
+        continue;
+      } catch {
+        // fall through to background rebuild
       }
     }
-  });
-  tx();
+    pendingTargets.push(ftsTarget);
+    pendingSource.set(target.sessionId, target);
+  }
+
+  if (pendingTargets.length > 0) {
+    if (canUseWorker) {
+      enqueueSessionSearchIndexTargets(dbPath, pendingTargets);
+      if (waitMs > 0) await waitForSessionSearchIndexIdle(waitMs);
+      const refreshed = db.prepare('SELECT * FROM session_fts_files').all() as SessionFtsFileRow[];
+      const refreshedById = new Map(refreshed.map((r) => [r.session_id, r] as const));
+      for (const [sessionId, target] of pendingSource) {
+        const row = refreshedById.get(sessionId);
+        if (
+          row?.prefix_hash &&
+          row.mtime_ms === target.mtimeMs &&
+          row.size === target.size &&
+          row.indexed_offset === row.indexed_size
+        ) {
+          queryable.push(target);
+        }
+      }
+    } else {
+      for (const ftsTarget of pendingTargets) {
+        try {
+          const plan = planSessionFtsSync(ftsTarget, rowById.get(ftsTarget.sessionId) ?? null);
+          if (plan.mode === 'append') applySessionFtsAppendSync(db, ftsTarget, plan);
+          else if (plan.mode === 'rebuild') applySessionFtsRebuildSync(db, ftsTarget);
+          const target = pendingSource.get(ftsTarget.sessionId);
+          if (target) queryable.push(target);
+        } catch {
+          // 单文件读失败不阻断其它会话索引
+        }
+      }
+      try {
+        cleanupMissingSessionFtsFiles(db);
+      } catch {}
+    }
+  }
+
+  if (queryable.length > 1) {
+    const order = new Map(targets.map((t, i) => [t.sessionId, i] as const));
+    queryable.sort((a, b) => (order.get(a.sessionId) ?? 0) - (order.get(b.sessionId) ?? 0));
+  }
+  const pending = targets.length - queryable.length;
+  return { queryable, pending, stale: pending > 0 };
 }
 
 async function searchSessionTranscriptsViaFts(opts: {
@@ -1677,15 +1645,15 @@ async function searchSessionTranscriptsViaFts(opts: {
   const parts = buildFtsMatchParts(opts.terms, opts.termKinds);
   if (parts.length === 0 || opts.targets.length === 0) return null;
 
-  await syncSessionFtsIndex(opts.db, opts.targets);
-
   const targetById = new Map(opts.targets.map((t) => [t.sessionId, t]));
   const ids = [...targetById.keys()];
   const placeholders = ids.map(() => '?').join(',');
   const stmt = opts.db.prepare(
-    `SELECT session_id, entry_id, seq, role, ts, text, bm25(session_turns_fts) AS rank
+    `SELECT t.session_id, t.entry_id, t.seq, t.role, t.ts, t.text,
+            bm25(session_turns_fts) AS rank
      FROM session_turns_fts
-     WHERE session_turns_fts MATCH ? AND session_id IN (${placeholders})
+     JOIN session_turns t ON t.id = session_turns_fts.rowid
+     WHERE session_turns_fts MATCH ? AND t.session_id IN (${placeholders})
      ORDER BY rank
      LIMIT ?`
   );
@@ -1862,6 +1830,212 @@ interface ParsedEntryWithTools {
   toolCallId?: string;
   toolName?: string;
   isError?: boolean;
+}
+
+interface LargeTranscriptMeta {
+  mtimeMs: number;
+  size: number;
+  totalTurns: number;
+  totalTurnsWithTools: number;
+}
+
+const MAX_LARGE_TRANSCRIPT_META = 64;
+const largeTranscriptMetaCache = new Map<string, LargeTranscriptMeta>();
+
+function readBytesAt(fd: number, position: number, length: number): Buffer {
+  if (length <= 0) return Buffer.alloc(0);
+  const buf = Buffer.allocUnsafe(length);
+  let read = 0;
+  while (read < length) {
+    const n = fs.readSync(fd, buf, read, length - read, position + read);
+    if (n <= 0) break;
+    read += n;
+  }
+  return read === length ? buf : buf.subarray(0, read);
+}
+
+/** 仅判断一行是否产出条目，不执行脱敏/构造对象；用于大文件精确计数 totalTurns */
+function lineProducesTranscriptEntry(line: string, includeTools: boolean): boolean {
+  if (line.length < 10) return false;
+  if (includeTools) {
+    if (
+      !line.includes('"user"') &&
+      !line.includes('"assistant"') &&
+      !line.includes('"toolResult"')
+    ) {
+      return false;
+    }
+  } else if (!line.includes('"user"') && !line.includes('"assistant"')) {
+    return false;
+  }
+  let obj: Record<string, unknown>;
+  try {
+    obj = JSON.parse(line) as Record<string, unknown>;
+  } catch {
+    return false;
+  }
+  if (includeTools && typeof obj.type === 'string' && obj.type !== 'message') return false;
+  const msg =
+    obj.type === 'message' && obj.message && typeof obj.message === 'object'
+      ? (obj.message as Record<string, unknown>)
+      : obj;
+  const role = msg.role;
+  if (role === 'toolResult') return includeTools;
+  if (role !== 'user' && role !== 'assistant') return false;
+  const rawText = extractContentText(msg.content, obj.text);
+  const hasText =
+    rawText.trim().length > 0 &&
+    (!rawText.includes('<long_term_memory>') || sanitizeTranscriptText(rawText).length > 0);
+  if (hasText) return true;
+  if (!includeTools || role !== 'assistant') return false;
+  if (!Array.isArray(msg.content)) return false;
+  for (const part of msg.content) {
+    if (!part || typeof part !== 'object') continue;
+    const rec = part as Record<string, unknown>;
+    if (rec.type !== 'toolCall' && rec.type !== 'tool_use') continue;
+    const id =
+      typeof rec.id === 'string' && rec.id.trim()
+        ? rec.id.trim()
+        : typeof rec.toolCallId === 'string' && rec.toolCallId.trim()
+          ? rec.toolCallId.trim()
+          : '';
+    if (id) return true;
+  }
+  return false;
+}
+
+function countTranscriptEntries(filePath: string, includeTools: boolean): number {
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const chunkSize = 1024 * 1024;
+    const buf = Buffer.allocUnsafe(chunkSize);
+    let carry = Buffer.alloc(0);
+    let count = 0;
+    while (true) {
+      const n = fs.readSync(fd, buf, 0, chunkSize, null);
+      if (n <= 0) break;
+      let data: Buffer = Buffer.from(buf.subarray(0, n));
+      if (carry.length > 0) data = Buffer.concat([carry, data]);
+      let start = 0;
+      while (true) {
+        const nl = data.indexOf(0x0a, start);
+        if (nl < 0) break;
+        let lineBuf = data.subarray(start, nl);
+        if (lineBuf.length > 0 && lineBuf[lineBuf.length - 1] === 0x0d) {
+          lineBuf = lineBuf.subarray(0, lineBuf.length - 1);
+        }
+        if (lineBuf.length > 0) {
+          if (lineProducesTranscriptEntry(lineBuf.toString('utf8'), includeTools)) count += 1;
+        }
+        start = nl + 1;
+      }
+      carry = start < data.length ? Buffer.from(data.subarray(start)) : Buffer.alloc(0);
+    }
+    if (carry.length > 0 && lineProducesTranscriptEntry(carry.toString('utf8'), includeTools)) {
+      count += 1;
+    }
+    return count;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function getLargeTranscriptTotalTurns(
+  filePath: string,
+  mtimeMs: number,
+  size: number,
+  includeTools: boolean
+): number {
+  const key = path.resolve(filePath);
+  const cached = largeTranscriptMetaCache.get(key);
+  if (cached && cached.mtimeMs === mtimeMs && cached.size === size) {
+    const existing = includeTools ? cached.totalTurnsWithTools : cached.totalTurns;
+    if (existing >= 0) return existing;
+  }
+  const count = countTranscriptEntries(key, includeTools);
+  const entry: LargeTranscriptMeta =
+    cached && cached.mtimeMs === mtimeMs && cached.size === size
+      ? cached
+      : { mtimeMs, size, totalTurns: -1, totalTurnsWithTools: -1 };
+  if (includeTools) entry.totalTurnsWithTools = count;
+  else entry.totalTurns = count;
+  if (
+    !largeTranscriptMetaCache.has(key) &&
+    largeTranscriptMetaCache.size >= MAX_LARGE_TRANSCRIPT_META
+  ) {
+    const oldest = largeTranscriptMetaCache.keys().next().value;
+    if (oldest !== undefined) largeTranscriptMetaCache.delete(oldest);
+  }
+  largeTranscriptMetaCache.set(key, entry);
+  return count;
+}
+
+/** 从文件尾部倒序读取最近 limit 个条目，不解析整文件 */
+function readTailEntries<T>(
+  filePath: string,
+  limit: number,
+  parseLine: (line: string) => T | null
+): T[] {
+  if (limit <= 0) return [];
+  const fd = fs.openSync(filePath, 'r');
+  try {
+    const size = fs.fstatSync(fd).size;
+    if (size <= 0) return [];
+    const chunkSize = 256 * 1024;
+    let pos = size;
+    let pending: Buffer<ArrayBufferLike> = Buffer.alloc(0);
+    const reversed: T[] = [];
+    const pushLine = (lineBuf: Buffer): boolean => {
+      let trimmed = lineBuf;
+      if (trimmed.length > 0 && trimmed[trimmed.length - 1] === 0x0d) {
+        trimmed = trimmed.subarray(0, trimmed.length - 1);
+      }
+      if (trimmed.length === 0) return false;
+      const entry = parseLine(trimmed.toString('utf8'));
+      if (!entry) return false;
+      reversed.push(entry);
+      return reversed.length >= limit;
+    };
+    while (pos > 0 && reversed.length < limit) {
+      const readSize = Math.min(chunkSize, pos);
+      pos -= readSize;
+      const chunk = readBytesAt(fd, pos, readSize);
+      const data = pending.length > 0 ? Buffer.concat([chunk, pending]) : chunk;
+      const newlineIndices: number[] = [];
+      let idx = data.indexOf(0x0a);
+      while (idx >= 0) {
+        newlineIndices.push(idx);
+        idx = data.indexOf(0x0a, idx + 1);
+      }
+      if (newlineIndices.length === 0) {
+        pending = data;
+        continue;
+      }
+      const firstNl = newlineIndices[0];
+      // 从最后一段开始倒序处理；首段在 pos>0 时可能是半行，留到下一块拼接
+      let segEnd = data.length;
+      for (let i = newlineIndices.length - 1; i >= 0; i--) {
+        const nl = newlineIndices[i];
+        if (nl + 1 < segEnd && pushLine(data.subarray(nl + 1, segEnd))) {
+          return reversed.reverse();
+        }
+        segEnd = nl;
+      }
+      // 第一段（到第一个换行）在 pos===0 时是完整行，否则留作 pending
+      if (pos === 0) {
+        if (pushLine(data.subarray(0, firstNl))) return reversed.reverse();
+      } else {
+        pending = Buffer.from(data.subarray(0, firstNl));
+      }
+    }
+    if (pos === 0 && pending.length > 0 && reversed.length < limit) {
+      // 文件没有换行或最后残留行
+      pushLine(pending);
+    }
+    return reversed.reverse();
+  } finally {
+    fs.closeSync(fd);
+  }
 }
 
 function extractEntryWithToolsFromJsonlLine(line: string): ParsedEntryWithTools | null {
@@ -2231,19 +2405,51 @@ export async function readSessionTranscriptWindow(
 
   if (opts.includeTools) {
     let entries: ParsedEntryWithTools[];
-    try {
-      entries = await loadEntriesWithToolsForRead(resolved);
-    } catch {
-      return { found: false, sessionId, reason: 'session_deleted' };
+    let entriesBaseSeq = 0;
+    let totalTurns: number;
+    const targetEntryId = opts.entryId?.trim();
+    const fromSeqValue =
+      typeof opts.fromSeq === 'number' && Number.isFinite(opts.fromSeq)
+        ? Math.floor(opts.fromSeq)
+        : undefined;
+    const canTailRead =
+      st.size > MAX_CACHE_SINGLE_FILE_CHARS && !targetEntryId && fromSeqValue === undefined;
+    if (canTailRead) {
+      const limit = Math.max(
+        1,
+        Math.min(MAX_SESSION_READ_LIMIT, opts.limit ?? DEFAULT_SESSION_READ_LIMIT)
+      );
+      totalTurns = getLargeTranscriptTotalTurns(resolved, st.mtimeMs, st.size, true);
+      if (totalTurns === 0) {
+        return { found: false, sessionId, reason: 'empty_session' };
+      }
+      const tailStart = Math.max(0, totalTurns - limit);
+      const tailCount = totalTurns - tailStart;
+      entries = readTailEntries(resolved, tailCount, extractEntryWithToolsFromJsonlLine);
+      entriesBaseSeq = tailStart;
+      if (entries.length !== tailCount) {
+        try {
+          entries = await loadEntriesWithToolsForRead(resolved);
+        } catch {
+          return { found: false, sessionId, reason: 'session_deleted' };
+        }
+        totalTurns = entries.length;
+        entriesBaseSeq = 0;
+      }
+    } else {
+      try {
+        entries = await loadEntriesWithToolsForRead(resolved);
+      } catch {
+        return { found: false, sessionId, reason: 'session_deleted' };
+      }
+      totalTurns = entries.length;
     }
-    const totalTurns = entries.length;
     if (totalTurns === 0) {
       return { found: false, sessionId, reason: 'empty_session' };
     }
 
     let start = 0;
     let end = totalTurns - 1;
-    const targetEntryId = opts.entryId?.trim();
     if (targetEntryId) {
       const idx = entries.findIndex((e) => e.entryId === targetEntryId);
       if (idx < 0) {
@@ -2275,7 +2481,8 @@ export async function readSessionTranscriptWindow(
 
     for (let i = start; i <= end; i++) {
       if (remainingChars <= 0) break;
-      const e = entries[i];
+      const e = entries[i - entriesBaseSeq];
+      if (!e) break;
       const textBudget = Math.min(maxTurnChars, remainingChars);
       const clipped = clipTurnText(e.text, textBudget);
       remainingChars -= clipped.text.length;
@@ -2335,21 +2542,60 @@ export async function readSessionTranscriptWindow(
     };
   }
 
+  const targetEntryId = opts.entryId?.trim();
+  const fromSeqValue =
+    typeof opts.fromSeq === 'number' && Number.isFinite(opts.fromSeq)
+      ? Math.floor(opts.fromSeq)
+      : undefined;
+  const canTailRead =
+    st.size > MAX_CACHE_SINGLE_FILE_CHARS && !targetEntryId && fromSeqValue === undefined;
   let entries: CachedMessageEntry[];
-  try {
-    entries = await loadEntriesForRead({
-      sessionId: matched.sessionId,
-      projectId: matched.projectId,
-      filePath: resolved,
-      mtimeMs: st.mtimeMs,
-      ctimeMs: st.ctimeMs,
-      size: st.size,
-    });
-  } catch {
-    return { found: false, sessionId, reason: 'session_deleted' };
+  let entriesBaseSeq = 0;
+  let totalTurns: number;
+  if (canTailRead) {
+    const limit = Math.max(
+      1,
+      Math.min(MAX_SESSION_READ_LIMIT, opts.limit ?? DEFAULT_SESSION_READ_LIMIT)
+    );
+    totalTurns = getLargeTranscriptTotalTurns(resolved, st.mtimeMs, st.size, false);
+    if (totalTurns === 0) {
+      return { found: false, sessionId, reason: 'empty_session' };
+    }
+    const tailStart = Math.max(0, totalTurns - limit);
+    const tailCount = totalTurns - tailStart;
+    entries = readTailEntries(resolved, tailCount, extractEntryFromJsonlLine);
+    entriesBaseSeq = tailStart;
+    if (entries.length !== tailCount) {
+      try {
+        entries = await loadEntriesForRead({
+          sessionId: matched.sessionId,
+          projectId: matched.projectId,
+          filePath: resolved,
+          mtimeMs: st.mtimeMs,
+          ctimeMs: st.ctimeMs,
+          size: st.size,
+        });
+      } catch {
+        return { found: false, sessionId, reason: 'session_deleted' };
+      }
+      totalTurns = entries.length;
+      entriesBaseSeq = 0;
+    }
+  } else {
+    try {
+      entries = await loadEntriesForRead({
+        sessionId: matched.sessionId,
+        projectId: matched.projectId,
+        filePath: resolved,
+        mtimeMs: st.mtimeMs,
+        ctimeMs: st.ctimeMs,
+        size: st.size,
+      });
+    } catch {
+      return { found: false, sessionId, reason: 'session_deleted' };
+    }
+    totalTurns = entries.length;
   }
-
-  const totalTurns = entries.length;
   if (totalTurns === 0) {
     return { found: false, sessionId, reason: 'empty_session' };
   }
@@ -2357,7 +2603,6 @@ export async function readSessionTranscriptWindow(
   let start = 0;
   let end = totalTurns - 1;
 
-  const targetEntryId = opts.entryId?.trim();
   if (targetEntryId) {
     const idx = entries.findIndex((e) => e.entryId === targetEntryId);
     if (idx < 0) {
@@ -2389,7 +2634,8 @@ export async function readSessionTranscriptWindow(
 
   for (let i = start; i <= end; i++) {
     if (remainingChars <= 0) break;
-    const e = entries[i];
+    const e = entries[i - entriesBaseSeq];
+    if (!e) break;
     const budget = Math.min(maxTurnChars, remainingChars);
     const clipped = clipTurnText(e.text, budget);
     turns.push({

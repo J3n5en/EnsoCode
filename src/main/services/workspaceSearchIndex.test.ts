@@ -1,6 +1,12 @@
+import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
-import { buildColdSearchDocs, queryWorkspaceSearchIndex } from './workspaceSearchIndex';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  buildColdSearchDocs,
+  clearWorkspaceSearchCache,
+  queryWorkspaceSearchIndex,
+} from './workspaceSearchIndex';
 
 const sessionDir = '/tmp/enso-sessions';
 
@@ -106,5 +112,163 @@ describe('workspaceSearchIndex 只补正文', () => {
     expect(await query('alpha')).toEqual([]);
     expect(await query('c1')).toEqual([]);
     expect((await query('hello')).map((hit) => hit.field)).toEqual(['body']);
+  });
+});
+
+function writeSessionFile(filePath: string, messages: string[]): void {
+  const header = {
+    type: 'session',
+    version: 3,
+    id: path.basename(filePath, '.jsonl'),
+    timestamp: '2026-12-01T00:00:00Z',
+    cwd: '/work',
+  };
+  const lines = [JSON.stringify(header)];
+  messages.forEach((text, index) => {
+    lines.push(
+      JSON.stringify({
+        id: `m${index}`,
+        type: 'message',
+        timestamp: `2026-12-01T00:0${index}:00Z`,
+        message: { role: index % 2 === 0 ? 'user' : 'assistant', content: text },
+      })
+    );
+  });
+  fs.writeFileSync(filePath, lines.join('\n'), 'utf8');
+}
+
+describe('workspaceSearchIndex 缓存、scope 预过滤与取消', () => {
+  it('按路径+mtime+size 缓存解析与 lowercase，文件变化才重读', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-index-cache-'));
+    const file = path.join(dir, 's1.jsonl');
+    const ready = [
+      { conversationId: 'c1', projectId: 'p1', projectName: 'alpha', sessionFile: file },
+    ];
+    clearWorkspaceSearchCache();
+    writeSessionFile(file, ['alpha marker content']);
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    try {
+      const hits1 = await queryWorkspaceSearchIndex(
+        { query: 'marker', currentProjectId: 'p1', scope: 'project' },
+        { sessionDir: dir, listReady: () => ready }
+      );
+      expect(hits1.map((hit) => hit.conversationId)).toEqual(['c1']);
+      const callsAfterFirst = streamSpy.mock.calls.length;
+      expect(callsAfterFirst).toBeGreaterThan(0);
+
+      const hits2 = await queryWorkspaceSearchIndex(
+        { query: 'alpha', currentProjectId: 'p1', scope: 'project' },
+        { sessionDir: dir, listReady: () => ready }
+      );
+      expect(hits2.map((hit) => hit.conversationId)).toEqual(['c1']);
+      expect(streamSpy.mock.calls.length).toBe(callsAfterFirst);
+
+      writeSessionFile(file, ['beta marker replacement with longer text']);
+      const hits3 = await queryWorkspaceSearchIndex(
+        { query: 'replacement', currentProjectId: 'p1', scope: 'project' },
+        { sessionDir: dir, listReady: () => ready }
+      );
+      expect(hits3.map((hit) => hit.conversationId)).toEqual(['c1']);
+      expect(streamSpy.mock.calls.length).toBeGreaterThan(callsAfterFirst);
+      const oldHits = await queryWorkspaceSearchIndex(
+        { query: 'alpha', currentProjectId: 'p1', scope: 'project' },
+        { sessionDir: dir, listReady: () => ready }
+      );
+      expect(oldHits).toEqual([]);
+    } finally {
+      streamSpy.mockRestore();
+      clearWorkspaceSearchCache();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('scope 先过滤且排除热文档会话后不读未命中文件', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-index-scope-'));
+    const file1 = path.join(dir, 's1.jsonl');
+    const file2 = path.join(dir, 's2.jsonl');
+    writeSessionFile(file1, ['sharedterm in project one']);
+    writeSessionFile(file2, ['sharedterm in project two']);
+    const ready = [
+      { conversationId: 'c1', projectId: 'p1', projectName: 'alpha', sessionFile: file1 },
+      { conversationId: 'c2', projectId: 'p2', projectName: 'beta', sessionFile: file2 },
+    ];
+    clearWorkspaceSearchCache();
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    try {
+      const projectHits = await queryWorkspaceSearchIndex(
+        { query: 'sharedterm', currentProjectId: 'p1', scope: 'project' },
+        { sessionDir: dir, listReady: () => ready }
+      );
+      expect(projectHits.map((hit) => hit.conversationId)).toEqual(['c1']);
+      expect(streamSpy.mock.calls.map((call) => path.resolve(String(call[0])))).toEqual([
+        path.resolve(file1),
+      ]);
+
+      const allHits = await queryWorkspaceSearchIndex(
+        { query: 'sharedterm', currentProjectId: 'p1', scope: 'all' },
+        { sessionDir: dir, listReady: () => ready }
+      );
+      expect(allHits.map((hit) => hit.conversationId).sort()).toEqual(['c1', 'c2']);
+
+      clearWorkspaceSearchCache();
+      streamSpy.mockClear();
+      const excludedHits = await queryWorkspaceSearchIndex(
+        {
+          query: 'sharedterm',
+          currentProjectId: 'p1',
+          scope: 'all',
+          excludeConversationIds: ['c1'],
+        },
+        { sessionDir: dir, listReady: () => ready }
+      );
+      expect(excludedHits.map((hit) => hit.conversationId)).toEqual(['c2']);
+      expect(streamSpy.mock.calls.map((call) => path.resolve(String(call[0])))).toEqual([
+        path.resolve(file2),
+      ]);
+    } finally {
+      streamSpy.mockRestore();
+      clearWorkspaceSearchCache();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('AbortSignal 取消过期查询', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-index-abort-'));
+    const file = path.join(dir, 's1.jsonl');
+    writeSessionFile(file, ['abortable content']);
+    const ready = [
+      { conversationId: 'c1', projectId: 'p1', projectName: 'alpha', sessionFile: file },
+    ];
+    try {
+      const preAborted = new AbortController();
+      preAborted.abort();
+      await expect(
+        queryWorkspaceSearchIndex(
+          { query: 'abortable', currentProjectId: 'p1', scope: 'project' },
+          { sessionDir: dir, listReady: () => ready },
+          preAborted.signal
+        )
+      ).rejects.toThrow();
+
+      const midFlight = new AbortController();
+      await expect(
+        queryWorkspaceSearchIndex(
+          { query: 'abortable', currentProjectId: 'p1', scope: 'project' },
+          {
+            sessionDir: dir,
+            listReady: () => ready,
+            listSessions: async (_sessionDir, signal) => {
+              midFlight.abort();
+              signal?.throwIfAborted();
+              return [];
+            },
+          },
+          midFlight.signal
+        )
+      ).rejects.toThrow();
+    } finally {
+      clearWorkspaceSearchCache();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -57,6 +57,8 @@ import { MAX_AGENTIC_STEPS, runAgenticDreamCycle } from './agenticDream';
 import { markSessionPendingDream, runDreamCycle } from './dream';
 import { cleanupLegacyV1Models, getV1MigrationStatus, migrateV1ToV2 } from './migrateV1';
 import {
+  enqueueSessionSearchPrewarm,
+  enqueueSessionSearchPrewarmFile,
   evictSessionSearchCacheFile,
   listSessionTranscripts,
   readSessionTranscriptWindow,
@@ -483,6 +485,44 @@ export class MemoryV2Service {
     return res.deleted;
   }
 
+  /** 启动空闲后台预建会话 FTS 索引（只处理已登记且非隐身的会话） */
+  prewarmSessionSearchIndex(): number {
+    const dbFile = path.join(this.v2RootDir, 'index.db');
+    if (!this.store && !fs.existsSync(dbFile)) return 0;
+    const store = this.getStore();
+    const rows = store.db.prepare('SELECT DISTINCT space_id FROM session_cursors').all() as {
+      space_id: string;
+    }[];
+    const spaceIds = rows.map((row) => row.space_id);
+    if (spaceIds.length === 0) return 0;
+    const files = this.sessionFilesFor(spaceIds);
+    if (files.length === 0) return 0;
+    return enqueueSessionSearchPrewarm({
+      sessionsDir: this.deps.sessionsDir(),
+      allowedFiles: files,
+      db: store.db,
+    });
+  }
+
+  /** 会话结束刷新：把单个会话文件排队进后台增量索引（调用方保证非隐身） */
+  prewarmSessionSearchIndexFile(
+    sessionId: string,
+    filePath: string,
+    projectId: string | null
+  ): boolean {
+    const dbFile = path.join(this.v2RootDir, 'index.db');
+    if (!this.store && !fs.existsSync(dbFile)) return false;
+    const hidden = this.deps.memoryHiddenSessionKeys?.();
+    if (hidden && (hidden.has(sessionId) || hidden.has(filePath))) return false;
+    return enqueueSessionSearchPrewarmFile({
+      db: this.getStore().db,
+      sessionsDir: this.deps.sessionsDir(),
+      sessionId,
+      filePath,
+      projectId,
+    });
+  }
+
   private notify(): void {
     try {
       this.deps.onChanged();
@@ -842,7 +882,7 @@ export class MemoryV2Service {
       // 只搜当前会话可见 space 已登记的会话（与 memory_search 同口径）；无项目上下文时只剩 global，
       // 绝不回退到扫描全部项目的 transcript
       const spaceIds = resolveTargetSpace(undefined, undefined, ctx, false);
-      const { hits, truncated } = await searchSessionTranscripts({
+      const { hits, truncated, stale } = await searchSessionTranscripts({
         sessionsDir: this.deps.sessionsDir(),
         query,
         limit,
@@ -852,7 +892,12 @@ export class MemoryV2Service {
         ...(sessionId ? { sessionId } : {}),
         allowedFiles: this.sessionFilesFor(spaceIds),
       });
-      return { hits, total: hits.length, ...(truncated ? { truncated: true } : {}) };
+      return {
+        hits,
+        total: hits.length,
+        ...(truncated ? { truncated: true } : {}),
+        ...(stale ? { stale: true } : {}),
+      };
     }
 
     if (op === 'transcript_list') {

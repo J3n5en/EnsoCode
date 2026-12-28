@@ -31,6 +31,7 @@ export function hasQuoteBlock(text: string): boolean {
 
 /** 引用块 → Markdown 引用（复制 / 纯文本展示） */
 export function quotesAsMarkdown(text: string): string {
+  if (!text.includes('<quote')) return text;
   return text.replace(INLINE_QUOTE_REF, (...args) => {
     const quote = quoteFromMatch(args as unknown as RegExpMatchArray);
     const body = quote.text.replace(/^/gm, '> ');
