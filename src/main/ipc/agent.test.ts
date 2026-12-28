@@ -72,6 +72,7 @@ const mocks = vi.hoisted(() => ({
   compactSession: vi.fn(() => ({ ok: true })),
   sessionFile: vi.fn((): string | undefined => undefined),
   scheduleMemoryDistill: vi.fn(async () => undefined),
+  prewarmSessionSearchIndexFile: vi.fn(() => true),
   forgetMemorySession: vi.fn(),
   invokeMemory: vi.fn(async () => ({ ok: true })),
   sendMemoryResult: vi.fn(),
@@ -229,6 +230,9 @@ vi.mock('./settings', () => ({
 }));
 vi.mock('../services/memoryHost', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../services/memoryHost')>()),
+  getMemoryV2Service: () => ({
+    prewarmSessionSearchIndexFile: mocks.prewarmSessionSearchIndexFile,
+  }),
   scheduleMemoryDistill: mocks.scheduleMemoryDistill,
   forgetMemorySession: mocks.forgetMemorySession,
   invokeMemory: mocks.invokeMemory,
@@ -2777,16 +2781,39 @@ describe('压缩完成触发记忆整理', () => {
     mocks.setAgentEventListener.mock.calls.at(-1)![0]({ seq: 1, identity, ...event });
   const distill = vi.fn(async () => {});
   const markCompacted = vi.fn();
+  const BOT_ID = 'b0000000-0000-4000-8000-000000000001';
+  const botContext = vi.fn(
+    (conversation: { projectId?: string; bot?: { botId: string; chatId: string | null } }) => ({
+      enabled: true,
+      context: {
+        ...(conversation.projectId ? { projectId: conversation.projectId } : {}),
+        ...(conversation.bot
+          ? { botId: conversation.bot.botId, chatId: conversation.bot.chatId }
+          : {}),
+      },
+    })
+  );
 
   beforeEach(() => {
     mocks.handlers.clear();
     registerAgentHandlers();
     mocks.scheduleMemoryDistill.mockClear();
+    mocks.prewarmSessionSearchIndexFile.mockClear();
     distill.mockClear();
     markCompacted.mockClear();
+    botContext.mockClear();
+    botContext.mockImplementation((conversation) => ({
+      enabled: true,
+      context: {
+        ...(conversation.projectId ? { projectId: conversation.projectId } : {}),
+        ...(conversation.bot
+          ? { botId: conversation.bot.botId, chatId: conversation.bot.chatId }
+          : {}),
+      },
+    }));
     mocks.sessionFile.mockReturnValue('/tmp/agent/sessions/conv-1.jsonl');
     mocks.getBotServices.mockReturnValue({
-      memory: { distill },
+      memory: { distill, context: botContext },
       groups: { markCompacted },
       chats: { rootOf: () => undefined },
     });
@@ -2822,6 +2849,11 @@ describe('压缩完成触发记忆整理', () => {
       { continueFromLastJob: true }
     );
     expect(distill).not.toHaveBeenCalled();
+    expect(mocks.prewarmSessionSearchIndexFile).toHaveBeenCalledWith(
+      'conv-1',
+      '/tmp/agent/sessions/conv-1.jsonl',
+      'global'
+    );
   });
 
   it('Code 会话结束同样走增量水位', () => {
@@ -2858,10 +2890,17 @@ describe('压缩完成触发记忆整理', () => {
       expect.objectContaining({ sessionId: 'conv-1', projectId: 'p' }),
       { continueFromLastJob: true }
     );
+    expect(mocks.prewarmSessionSearchIndexFile).toHaveBeenCalledWith(
+      'conv-1',
+      '/tmp/agent/sessions/conv-1.jsonl',
+      'proj:p'
+    );
     mocks.scheduleMemoryDistill.mockClear();
+    mocks.prewarmSessionSearchIndexFile.mockClear();
     project.mockReturnValue({ ...secretary, state: 'removed' } as never);
     emit({ type: 'parent-ended' });
     expect(mocks.scheduleMemoryDistill).not.toHaveBeenCalled();
+    expect(mocks.prewarmSessionSearchIndexFile).not.toHaveBeenCalled();
     project.mockRestore();
   });
 
@@ -2917,7 +2956,51 @@ describe('压缩完成触发记忆整理', () => {
     emit({ type: 'compaction', state: 'end' });
     emit({ type: 'memory-distill-ready' });
     expect(mocks.scheduleMemoryDistill).not.toHaveBeenCalled();
+    expect(mocks.prewarmSessionSearchIndexFile).not.toHaveBeenCalled();
     expect(distill).not.toHaveBeenCalled();
+  });
+
+  it('预建 FTS 索引使用与蒸馏一致的 space：项目 / global / Bot，Bot 关闭记忆时不预建', () => {
+    conversation();
+    emit({ type: 'parent-ended' });
+    expect(mocks.prewarmSessionSearchIndexFile).toHaveBeenLastCalledWith(
+      'conv-1',
+      '/tmp/agent/sessions/conv-1.jsonl',
+      'global'
+    );
+    mocks.prewarmSessionSearchIndexFile.mockClear();
+
+    const project = vi.spyOn(getSourceAuthorityRegistry()!, 'project').mockReturnValue({
+      projectId: 'p',
+      state: 'active',
+      kind: 'local',
+      canonicalPath: '/p',
+      version: 1,
+    } as never);
+    emit({ type: 'parent-ended' });
+    expect(mocks.prewarmSessionSearchIndexFile).toHaveBeenLastCalledWith(
+      'conv-1',
+      '/tmp/agent/sessions/conv-1.jsonl',
+      'proj:p'
+    );
+    project.mockRestore();
+    mocks.prewarmSessionSearchIndexFile.mockClear();
+
+    conversation({ bot: { botId: BOT_ID, chatId: null } });
+    emit({ type: 'parent-ended' });
+    expect(mocks.prewarmSessionSearchIndexFile).toHaveBeenLastCalledWith(
+      'conv-1',
+      '/tmp/agent/sessions/conv-1.jsonl',
+      `bot:${BOT_ID}`
+    );
+    mocks.prewarmSessionSearchIndexFile.mockClear();
+
+    botContext.mockReturnValue({
+      enabled: false,
+      context: { projectId: 'p', botId: BOT_ID, chatId: null },
+    });
+    emit({ type: 'parent-ended' });
+    expect(mocks.prewarmSessionSearchIndexFile).not.toHaveBeenCalled();
   });
 
   it('隐身会话的子会话压缩后也不蒸馏：权威表里只有父会话，标记沿它查', () => {

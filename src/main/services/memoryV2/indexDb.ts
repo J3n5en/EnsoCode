@@ -18,7 +18,7 @@ function loadBetterSqlite3(): typeof Database {
  *   消除冗余写入与潜在重复 posting 风险，同时加速写盘与全量重建。
  * - 零 sqlite-vec、零向量 BLOB、零 KG 实体与关系表。
  */
-export const MEMORY_V2_INDEX_SCHEMA_VERSION = 11;
+export const MEMORY_V2_INDEX_SCHEMA_VERSION = 12;
 
 /** v10 起会话原文落索引前脱敏；更早版本的会话 FTS 可能含密钥原文 */
 const SESSION_FTS_REDACTED_SINCE_VERSION = 10;
@@ -32,18 +32,24 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
   db.pragma('temp_store = MEMORY');
   db.pragma('cache_size = -2000');
   db.pragma('busy_timeout = 5000');
+  db.pragma('journal_size_limit = 67108864');
 
   const currentVersion = Number(db.pragma('user_version', { simple: true }) ?? 0);
   if (currentVersion < MEMORY_V2_INDEX_SCHEMA_VERSION) {
     const purgeSessionFts =
       currentVersion > 0 && currentVersion < SESSION_FTS_REDACTED_SINCE_VERSION;
+    // v12 起会话 FTS 改为 contentless + 独立 session_turns 表（避免 text/search_tokens 双份存储），
+    // 且追加式索引需要 indexed_offset 等元数据；旧会话索引直接从权威 jsonl 后台重建。
+    const resetSessionFts = currentVersion > 0 && currentVersion < 12;
     // 删掉的旧行要清零，不能以空闲页形式留在库文件里
     if (purgeSessionFts) db.pragma('secure_delete = ON');
     db.transaction(() => {
       // v9 -> v10：丢弃未脱敏的会话 FTS（.jsonl 是权威源，下次检索按脱敏原文增量重建）
-      if (purgeSessionFts) {
+      // v11 -> v12：旧会话 FTS 表结构不再兼容，重建为 contentless FTS + session_turns
+      if (purgeSessionFts || resetSessionFts) {
         db.exec(`
           DROP TABLE IF EXISTS session_turns_fts;
+          DROP TABLE IF EXISTS session_turns;
           DROP TABLE IF EXISTS session_fts_files;
         `);
       }
@@ -155,20 +161,34 @@ export function openMemoryV2IndexDb(dbPath: string): Database.Database {
           space_id   TEXT NOT NULL,
           file_path  TEXT NOT NULL,
           mtime_ms   REAL NOT NULL,
-          size       INTEGER NOT NULL
+          size       INTEGER NOT NULL,
+          indexed_offset INTEGER NOT NULL DEFAULT 0,
+          indexed_size   INTEGER NOT NULL DEFAULT 0,
+          last_entry_id  TEXT,
+          next_seq       INTEGER NOT NULL DEFAULT 0,
+          inode          TEXT,
+          prefix_hash    TEXT,
+          tail_hash      TEXT
         );
         CREATE INDEX IF NOT EXISTS session_fts_files_space ON session_fts_files (space_id);
 
+        CREATE TABLE IF NOT EXISTS session_turns (
+          id         INTEGER PRIMARY KEY AUTOINCREMENT,
+          session_id TEXT NOT NULL,
+          space_id   TEXT NOT NULL,
+          entry_id   TEXT NOT NULL DEFAULT '',
+          seq        INTEGER NOT NULL,
+          role       TEXT NOT NULL,
+          ts         TEXT NOT NULL DEFAULT '',
+          text       TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS session_turns_session_seq ON session_turns (session_id, seq);
+
         CREATE VIRTUAL TABLE IF NOT EXISTS session_turns_fts USING fts5(
-          session_id UNINDEXED,
-          space_id   UNINDEXED,
-          entry_id   UNINDEXED,
-          seq        UNINDEXED,
-          role       UNINDEXED,
-          ts         UNINDEXED,
-          text       UNINDEXED,
           search_tokens,
-          tokenize='unicode61'
+          tokenize='unicode61',
+          content='',
+          contentless_delete=1
         );
       `);
       // v1 -> v2：增量补齐 processed_entry_id（已存在的老索引库无损升级）

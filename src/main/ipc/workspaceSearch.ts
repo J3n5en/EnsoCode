@@ -6,6 +6,8 @@ import { isMainRenderer } from '../services/renderers';
 import { queryWorkspaceSearchIndex } from '../services/workspaceSearchIndex';
 import { getSourceAuthorityRegistry } from './agent';
 
+const activeQueries = new Map<number, AbortController>();
+
 export function registerWorkspaceSearchHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.WORKSPACE_SEARCH_QUERY, async (event, request: unknown) => {
     const parsed = parseWorkspaceSearchQueryRequest(request);
@@ -13,6 +15,9 @@ export function registerWorkspaceSearchHandlers(): void {
     if (!parsed || !registry || !isMainRenderer(event.sender.id)) {
       return { hits: [] };
     }
+    activeQueries.get(event.sender.id)?.abort();
+    const controller = new AbortController();
+    activeQueries.set(event.sender.id, controller);
     const projection = registry.rendererProjection();
     const projectName = new Map(
       projection.projects.map((project) => {
@@ -22,32 +27,34 @@ export function registerWorkspaceSearchHandlers(): void {
       })
     );
     const sessionDir = path.join(app.getPath('userData'), 'agent', 'sessions');
-    const hits = await queryWorkspaceSearchIndex(parsed, {
-      sessionDir,
-      listReady: () =>
-        projection.conversations.flatMap((conversation) => {
-          if (conversation.lifecycle !== 'ready' || !conversation.sessionFile) return [];
-          return [
-            {
-              conversationId: conversation.conversationId,
-              projectId: conversation.projectId,
-              projectName: projectName.get(conversation.projectId) ?? conversation.projectId,
-              sessionFile: conversation.sessionFile,
-            },
-          ];
-        }),
-      listSessions: async (dir) => {
-        const { SessionManager } = await import('@earendil-works/pi-coding-agent');
-        const listed = await SessionManager.listAll(dir);
-        return listed.map((info) => ({
-          path: info.path,
-          name: info.name,
-          firstMessage: info.firstMessage,
-          allMessagesText: info.allMessagesText,
-          modified: info.modified,
-        }));
-      },
-    });
-    return { hits };
+    try {
+      const hits = await queryWorkspaceSearchIndex(
+        parsed,
+        {
+          sessionDir,
+          listReady: () =>
+            projection.conversations.flatMap((conversation) => {
+              if (conversation.lifecycle !== 'ready' || !conversation.sessionFile) return [];
+              return [
+                {
+                  conversationId: conversation.conversationId,
+                  projectId: conversation.projectId,
+                  projectName: projectName.get(conversation.projectId) ?? conversation.projectId,
+                  sessionFile: conversation.sessionFile,
+                },
+              ];
+            }),
+        },
+        controller.signal
+      );
+      return { hits };
+    } catch (error) {
+      if (controller.signal.aborted) return { hits: [] };
+      throw error;
+    } finally {
+      if (activeQueries.get(event.sender.id) === controller) {
+        activeQueries.delete(event.sender.id);
+      }
+    }
   });
 }

@@ -12,7 +12,8 @@ import {
   cycleWorkspaceSearchScope,
   highlightWorkspaceMatches,
   mergeWorkspaceHits,
-  searchWorkspace,
+  prepareWorkspaceSearchDoc,
+  searchPreparedWorkspaceDocs,
 } from '@shared/workspaceSearch';
 import {
   Bot,
@@ -193,9 +194,25 @@ export function WorkspaceSearchDialog({
       .filter((doc): doc is NonNullable<typeof doc> => doc !== null);
   }, [activeId, conversations, open, projects, scratchSessionsEnabled]);
 
+  const preparedDocs = useMemo(() => docs.map(prepareWorkspaceSearchDoc), [docs]);
+  const hotConversationIdsKey = useMemo(
+    () =>
+      docs
+        .filter((doc) =>
+          doc.fields.some((field) => field.field === 'body' && field.text.length > 0)
+        )
+        .map((doc) => doc.conversationId)
+        .slice(0, 2000)
+        .join('\0'),
+    [docs]
+  );
+
   const hotHits = useMemo(
-    () => (trimmed ? searchWorkspace(docs, query, { currentProjectId, scope }) : NO_HITS),
-    [currentProjectId, docs, query, scope, trimmed]
+    () =>
+      trimmed
+        ? searchPreparedWorkspaceDocs(preparedDocs, query, { currentProjectId, scope })
+        : NO_HITS,
+    [currentProjectId, preparedDocs, query, scope, trimmed]
   );
 
   const recent = useMemo(
@@ -275,8 +292,14 @@ export function WorkspaceSearchDialog({
     if (!open || !trimmed || !currentProjectId) return;
     let cancelled = false;
     const timer = window.setTimeout(() => {
+      const excludeConversationIds = hotConversationIdsKey ? hotConversationIdsKey.split('\0') : [];
       void window.electronAPI.workspaceSearch
-        .query({ query: trimmed, currentProjectId, scope })
+        .query({
+          query: trimmed,
+          currentProjectId,
+          scope,
+          ...(excludeConversationIds.length > 0 ? { excludeConversationIds } : {}),
+        })
         .then((result) => {
           if (!cancelled) setCold({ key: coldKey, hits: result.hits });
         })
@@ -288,7 +311,7 @@ export function WorkspaceSearchDialog({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [coldKey, currentProjectId, open, scope, trimmed]);
+  }, [coldKey, currentProjectId, hotConversationIdsKey, open, scope, trimmed]);
 
   const hits = useMemo(
     () => mergeWorkspaceHits(docs, hotHits, coldHits, query, { currentProjectId, scope }),

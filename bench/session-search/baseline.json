@@ -1,0 +1,1119 @@
+{
+  "config": {
+    "quick": false,
+    "sessionCount": 300,
+    "bigMb": [50, 25, 15],
+    "runs": 5,
+    "seed": "0x5eed1234",
+    "queries": {
+      "hot": "permission gate",
+      "chinese": "公证 密码过期",
+      "symbol": "sync_session_fts_index",
+      "zeroHit": "zebraquuxunmatched",
+      "append": "zephyrquux",
+      "concurrent": ["permission gate", "公证 密码过期", "notarization", "syncSessionFtsIndex"],
+      "ui": "permission gate"
+    }
+  },
+  "environment": {
+    "startedAt": "2026-12-28T05:35:51.545Z",
+    "finishedAt": "2026-12-28T05:53:19.186Z",
+    "node": "v26.13.1",
+    "platform": "linux",
+    "arch": "x64",
+    "cpus": 12,
+    "cpuModel": "Intel(R) Xeon(R) CPU E5-1650 v2 @ 3.50GHz",
+    "totalMemMb": 32055.6,
+    "freeMemMb": 23703.7,
+    "loadavg": [4.31, 4.69, 4.89],
+    "tmpDir": "/tmp",
+    "tmpFreeMbBefore": 13221,
+    "tmpFreeMbAfter": 10748.1
+  },
+  "dataset": {
+    "rootDir": "/tmp/enso-bench-session-search-ARqJFb",
+    "totalBytes": 380054900,
+    "totalMb": 362.4,
+    "sessionCount": 300,
+    "bigSessionIds": {
+      "a": "bench-session-000",
+      "b": "bench-session-001",
+      "c": "bench-session-002"
+    },
+    "bigSessions": [
+      {
+        "sessionId": "bench-session-000",
+        "sizeBytes": 52429372,
+        "sizeMb": 50
+      },
+      {
+        "sessionId": "bench-session-001",
+        "sizeBytes": 26214679,
+        "sizeMb": 25
+      },
+      {
+        "sessionId": "bench-session-002",
+        "sizeBytes": 15728808,
+        "sizeMb": 15
+      }
+    ],
+    "kinds": {
+      "big": {
+        "count": 3,
+        "bytes": 94372859
+      },
+      "small": {
+        "count": 99,
+        "bytes": 31259069
+      },
+      "medium": {
+        "count": 99,
+        "bytes": 86502757
+      },
+      "large": {
+        "count": 99,
+        "bytes": 167920215
+      }
+    },
+    "generationMs": 5613
+  },
+  "index": {
+    "before": {
+      "dbBytes": 135168,
+      "walBytes": 0,
+      "shmBytes": 0,
+      "totalBytes": 135168
+    },
+    "afterColdRaw": {
+      "dbBytes": 1078042624,
+      "walBytes": 1084388152,
+      "shmBytes": 2129920,
+      "totalBytes": 2164560696
+    },
+    "afterColdCheckpoint": {
+      "dbBytes": 1078042624,
+      "walBytes": 0,
+      "shmBytes": 2129920,
+      "totalBytes": 1080172544
+    },
+    "statsAfterCold": {
+      "files": 300,
+      "turns": 630913
+    },
+    "final": {
+      "dbBytes": 1125748736,
+      "walBytes": 1084388152,
+      "shmBytes": 2129920,
+      "totalBytes": 2212266808
+    }
+  },
+  "metrics": {
+    "workspace_search_ui": {
+      "50": {
+        "description": "SessionManager.listAll + buildColdSearchDocs + searchWorkspace (50 sessions, query=\"permission gate\")",
+        "runs": 5,
+        "wallMs": {
+          "p50": 5070.3,
+          "p95": 5118.89,
+          "min": 4880.87,
+          "max": 5118.89,
+          "mean": 5017.39,
+          "samples": [4880.87, 4914.82, 5070.3, 5102.07, 5118.89]
+        },
+        "maxEventLoopLagMs": {
+          "p50": 3542.09,
+          "p95": 3592.42,
+          "max": 3592.42
+        },
+        "meanEventLoopLagMs": {
+          "p50": 6.76,
+          "p95": 6.99
+        },
+        "blockedEventLoopMs": {
+          "p50": 3661.21,
+          "p95": 3736.97,
+          "max": 3736.97
+        },
+        "cpuMs": {
+          "p50": 5905.08,
+          "p95": 5959.21
+        },
+        "stages": {
+          "listAllMs": {
+            "p50": 1553.46,
+            "p95": 1577.93,
+            "min": 1549.93,
+            "max": 1577.93,
+            "mean": 1558.78
+          },
+          "buildColdSearchDocsMs": {
+            "p50": 0.54,
+            "p95": 0.95,
+            "min": 0.35,
+            "max": 0.95,
+            "mean": 0.56
+          },
+          "searchWorkspaceMs": {
+            "p50": 3509.34,
+            "p95": 3564.7,
+            "min": 3328.93,
+            "max": 3564.7,
+            "mean": 3457.51
+          }
+        },
+        "memory": {
+          "baseRssMb": 496.8,
+          "baseHeapUsedMb": 39,
+          "peakRssDeltaMb": {
+            "p50": 556.7,
+            "p95": 586.2,
+            "min": 437.2,
+            "max": 586.2,
+            "mean": 536.76
+          },
+          "peakHeapDeltaMb": {
+            "p50": 789.1,
+            "p95": 821.2,
+            "min": 434.5,
+            "max": 821.2,
+            "mean": 701.06
+          },
+          "afterHeapDeltaMb": {
+            "p50": 789.1,
+            "p95": 821.2,
+            "min": 434.5,
+            "max": 821.2,
+            "mean": 701.06
+          },
+          "allMessagesTextUtf16Mb": 152.7
+        },
+        "observations": [
+          {
+            "listedCount": 50,
+            "docCount": 50,
+            "hits": 10,
+            "listMs": 1549.93,
+            "buildMs": 0.95,
+            "searchMs": 3328.93,
+            "allMessagesChars": 80058035,
+            "allMessagesTextUtf16Mb": 152.7,
+            "docBodyChars": 80058035,
+            "baseRssMb": 195.4,
+            "baseHeapUsedMb": 39.6,
+            "peakRssDeltaMb": 437.2,
+            "peakHeapDeltaMb": 434.5,
+            "afterHeapDeltaMb": 434.5,
+            "afterRssDeltaMb": 437.2
+          },
+          {
+            "listedCount": 50,
+            "docCount": 50,
+            "hits": 10,
+            "listMs": 1552.6,
+            "buildMs": 0.4,
+            "searchMs": 3361.43,
+            "allMessagesChars": 80058035,
+            "allMessagesTextUtf16Mb": 152.7,
+            "docBodyChars": 80058035,
+            "baseRssMb": 323.2,
+            "baseHeapUsedMb": 41,
+            "peakRssDeltaMb": 557.8,
+            "peakHeapDeltaMb": 670.4,
+            "afterHeapDeltaMb": 670.4,
+            "afterRssDeltaMb": 557.8
+          },
+          {
+            "listedCount": 50,
+            "docCount": 50,
+            "hits": 10,
+            "listMs": 1559.99,
+            "buildMs": 0.58,
+            "searchMs": 3509.34,
+            "allMessagesChars": 80058035,
+            "allMessagesTextUtf16Mb": 152.7,
+            "docBodyChars": 80058035,
+            "baseRssMb": 457.9,
+            "baseHeapUsedMb": 40,
+            "peakRssDeltaMb": 586.2,
+            "peakHeapDeltaMb": 789.1,
+            "afterHeapDeltaMb": 789.1,
+            "afterRssDeltaMb": 586.2
+          },
+          {
+            "listedCount": 50,
+            "docCount": 50,
+            "hits": 10,
+            "listMs": 1553.46,
+            "buildMs": 0.35,
+            "searchMs": 3564.7,
+            "allMessagesChars": 80058035,
+            "allMessagesTextUtf16Mb": 152.7,
+            "docBodyChars": 80058035,
+            "baseRssMb": 493.2,
+            "baseHeapUsedMb": 39,
+            "peakRssDeltaMb": 545.9,
+            "peakHeapDeltaMb": 790.1,
+            "afterHeapDeltaMb": 790.1,
+            "afterRssDeltaMb": 545.9
+          },
+          {
+            "listedCount": 50,
+            "docCount": 50,
+            "hits": 10,
+            "listMs": 1577.93,
+            "buildMs": 0.54,
+            "searchMs": 3523.16,
+            "allMessagesChars": 80058035,
+            "allMessagesTextUtf16Mb": 152.7,
+            "docBodyChars": 80058035,
+            "baseRssMb": 496.8,
+            "baseHeapUsedMb": 39,
+            "peakRssDeltaMb": 556.7,
+            "peakHeapDeltaMb": 821.2,
+            "afterHeapDeltaMb": 821.2,
+            "afterRssDeltaMb": 556.7
+          }
+        ]
+      },
+      "150": {
+        "description": "SessionManager.listAll + buildColdSearchDocs + searchWorkspace (150 sessions, query=\"permission gate\")",
+        "runs": 5,
+        "wallMs": {
+          "p50": 7845.99,
+          "p95": 7891.14,
+          "min": 7803.29,
+          "max": 7891.14,
+          "mean": 7849.33,
+          "samples": [7803.29, 7820.53, 7845.99, 7885.68, 7891.14]
+        },
+        "maxEventLoopLagMs": {
+          "p50": 5196.74,
+          "p95": 5289.02,
+          "max": 5289.02
+        },
+        "meanEventLoopLagMs": {
+          "p50": 8.5,
+          "p95": 8.57
+        },
+        "blockedEventLoopMs": {
+          "p50": 5557.26,
+          "p95": 5643.21,
+          "max": 5643.21
+        },
+        "cpuMs": {
+          "p50": 8878.65,
+          "p95": 8924.92
+        },
+        "stages": {
+          "listAllMs": {
+            "p50": 2680.54,
+            "p95": 2702.78,
+            "min": 2631.54,
+            "max": 2702.78,
+            "mean": 2670.89
+          },
+          "buildColdSearchDocsMs": {
+            "p50": 1.05,
+            "p95": 1.63,
+            "min": 0.91,
+            "max": 1.63,
+            "mean": 1.14
+          },
+          "searchWorkspaceMs": {
+            "p50": 5163.94,
+            "p95": 5258.02,
+            "min": 5116.32,
+            "max": 5258.02,
+            "mean": 5176.81
+          }
+        },
+        "memory": {
+          "baseRssMb": 481.6,
+          "baseHeapUsedMb": 40.3,
+          "peakRssDeltaMb": {
+            "p50": 701.5,
+            "p95": 736.4,
+            "min": 670.1,
+            "max": 736.4,
+            "mean": 706.24
+          },
+          "peakHeapDeltaMb": {
+            "p50": 933.3,
+            "p95": 969.1,
+            "min": 933.2,
+            "max": 969.1,
+            "mean": 940.46
+          },
+          "afterHeapDeltaMb": {
+            "p50": 933.3,
+            "p95": 969.1,
+            "min": 933.2,
+            "max": 969.1,
+            "mean": 940.46
+          },
+          "allMessagesTextUtf16Mb": 260
+        },
+        "observations": [
+          {
+            "listedCount": 150,
+            "docCount": 150,
+            "hits": 24,
+            "listMs": 2680.54,
+            "buildMs": 1.09,
+            "searchMs": 5163.94,
+            "allMessagesChars": 136308071,
+            "allMessagesTextUtf16Mb": 260,
+            "docBodyChars": 136308071,
+            "baseRssMb": 471.3,
+            "baseHeapUsedMb": 39.1,
+            "peakRssDeltaMb": 736.4,
+            "peakHeapDeltaMb": 969.1,
+            "afterHeapDeltaMb": 969.1,
+            "afterRssDeltaMb": 736.4
+          },
+          {
+            "listedCount": 150,
+            "docCount": 150,
+            "hits": 24,
+            "listMs": 2631.54,
+            "buildMs": 1.05,
+            "searchMs": 5258.02,
+            "allMessagesChars": 136308071,
+            "allMessagesTextUtf16Mb": 260,
+            "docBodyChars": 136308071,
+            "baseRssMb": 483,
+            "baseHeapUsedMb": 40.3,
+            "peakRssDeltaMb": 695.1,
+            "peakHeapDeltaMb": 933.4,
+            "afterHeapDeltaMb": 933.4,
+            "afterRssDeltaMb": 695.1
+          },
+          {
+            "listedCount": 150,
+            "docCount": 150,
+            "hits": 24,
+            "listMs": 2685.41,
+            "buildMs": 1,
+            "searchMs": 5198.81,
+            "allMessagesChars": 136308071,
+            "allMessagesTextUtf16Mb": 260,
+            "docBodyChars": 136308071,
+            "baseRssMb": 481.3,
+            "baseHeapUsedMb": 40.3,
+            "peakRssDeltaMb": 728.1,
+            "peakHeapDeltaMb": 933.2,
+            "afterHeapDeltaMb": 933.2,
+            "afterRssDeltaMb": 728.1
+          },
+          {
+            "listedCount": 150,
+            "docCount": 150,
+            "hits": 24,
+            "listMs": 2702.78,
+            "buildMs": 0.91,
+            "searchMs": 5116.32,
+            "allMessagesChars": 136308071,
+            "allMessagesTextUtf16Mb": 260,
+            "docBodyChars": 136308071,
+            "baseRssMb": 510.7,
+            "baseHeapUsedMb": 40.3,
+            "peakRssDeltaMb": 670.1,
+            "peakHeapDeltaMb": 933.3,
+            "afterHeapDeltaMb": 933.3,
+            "afterRssDeltaMb": 670.1
+          },
+          {
+            "listedCount": 150,
+            "docCount": 150,
+            "hits": 24,
+            "listMs": 2654.19,
+            "buildMs": 1.63,
+            "searchMs": 5146.95,
+            "allMessagesChars": 136308071,
+            "allMessagesTextUtf16Mb": 260,
+            "docBodyChars": 136308071,
+            "baseRssMb": 481.6,
+            "baseHeapUsedMb": 40.3,
+            "peakRssDeltaMb": 701.5,
+            "peakHeapDeltaMb": 933.3,
+            "afterHeapDeltaMb": 933.3,
+            "afterRssDeltaMb": 701.5
+          }
+        ]
+      },
+      "300": {
+        "description": "SessionManager.listAll + buildColdSearchDocs + searchWorkspace (300 sessions, query=\"permission gate\")",
+        "runs": 5,
+        "wallMs": {
+          "p50": 11919.3,
+          "p95": 11993.02,
+          "min": 11843.64,
+          "max": 11993.02,
+          "mean": 11921.51,
+          "samples": [11843.64, 11907.07, 11919.3, 11944.52, 11993.02]
+        },
+        "maxEventLoopLagMs": {
+          "p50": 7700.74,
+          "p95": 7721.71,
+          "max": 7721.71
+        },
+        "meanEventLoopLagMs": {
+          "p50": 9.97,
+          "p95": 10.15
+        },
+        "blockedEventLoopMs": {
+          "p50": 8317.45,
+          "p95": 8400.46,
+          "max": 8400.46
+        },
+        "cpuMs": {
+          "p50": 13102.12,
+          "p95": 13176.25
+        },
+        "stages": {
+          "listAllMs": {
+            "p50": 4252.24,
+            "p95": 4298.44,
+            "min": 4200.39,
+            "max": 4298.44,
+            "mean": 4250.45
+          },
+          "buildColdSearchDocsMs": {
+            "p50": 2.07,
+            "p95": 2.74,
+            "min": 1.74,
+            "max": 2.74,
+            "mean": 2.1
+          },
+          "searchWorkspaceMs": {
+            "p50": 7671.97,
+            "p95": 7691.86,
+            "min": 7640.61,
+            "max": 7691.86,
+            "mean": 7668.37
+          }
+        },
+        "memory": {
+          "baseRssMb": 648.9,
+          "baseHeapUsedMb": 39.6,
+          "peakRssDeltaMb": {
+            "p50": 934,
+            "p95": 1053.5,
+            "min": 428.3,
+            "max": 1053.5,
+            "mean": 762.58
+          },
+          "peakHeapDeltaMb": {
+            "p50": 1204.9,
+            "p95": 1339,
+            "min": 560.8,
+            "max": 1339,
+            "mean": 1000.82
+          },
+          "afterHeapDeltaMb": {
+            "p50": 1204.9,
+            "p95": 1339,
+            "min": 448,
+            "max": 1339,
+            "mean": 957.8
+          },
+          "allMessagesTextUtf16Mb": 414.4
+        },
+        "observations": [
+          {
+            "listedCount": 300,
+            "docCount": 300,
+            "hits": 45,
+            "listMs": 4200.39,
+            "buildMs": 2.07,
+            "searchMs": 7640.61,
+            "allMessagesChars": 217262073,
+            "allMessagesTextUtf16Mb": 414.4,
+            "docBodyChars": 217262073,
+            "baseRssMb": 484.3,
+            "baseHeapUsedMb": 40.5,
+            "peakRssDeltaMb": 958.8,
+            "peakHeapDeltaMb": 1204.9,
+            "afterHeapDeltaMb": 1204.9,
+            "afterRssDeltaMb": 958.8
+          },
+          {
+            "listedCount": 300,
+            "docCount": 300,
+            "hits": 45,
+            "listMs": 4269.25,
+            "buildMs": 2.74,
+            "searchMs": 7671.97,
+            "allMessagesChars": 217262073,
+            "allMessagesTextUtf16Mb": 414.4,
+            "docBodyChars": 217262073,
+            "baseRssMb": 519.2,
+            "baseHeapUsedMb": 39.6,
+            "peakRssDeltaMb": 1053.5,
+            "peakHeapDeltaMb": 1335.3,
+            "afterHeapDeltaMb": 1335.3,
+            "afterRssDeltaMb": 1053.5
+          },
+          {
+            "listedCount": 300,
+            "docCount": 300,
+            "hits": 45,
+            "listMs": 4298.44,
+            "buildMs": 2.14,
+            "searchMs": 7691.86,
+            "allMessagesChars": 217262073,
+            "allMessagesTextUtf16Mb": 414.4,
+            "docBodyChars": 217262073,
+            "baseRssMb": 643.9,
+            "baseHeapUsedMb": 39.6,
+            "peakRssDeltaMb": 934,
+            "peakHeapDeltaMb": 1339,
+            "afterHeapDeltaMb": 1339,
+            "afterRssDeltaMb": 934
+          },
+          {
+            "listedCount": 300,
+            "docCount": 300,
+            "hits": 45,
+            "listMs": 4231.91,
+            "buildMs": 1.74,
+            "searchMs": 7672.83,
+            "allMessagesChars": 217262073,
+            "allMessagesTextUtf16Mb": 414.4,
+            "docBodyChars": 217262073,
+            "baseRssMb": 648.6,
+            "baseHeapUsedMb": 39.6,
+            "peakRssDeltaMb": 428.3,
+            "peakHeapDeltaMb": 560.8,
+            "afterHeapDeltaMb": 448,
+            "afterRssDeltaMb": 428.3
+          },
+          {
+            "listedCount": 300,
+            "docCount": 300,
+            "hits": 45,
+            "listMs": 4252.24,
+            "buildMs": 1.79,
+            "searchMs": 7664.59,
+            "allMessagesChars": 217262073,
+            "allMessagesTextUtf16Mb": 414.4,
+            "docBodyChars": 217262073,
+            "baseRssMb": 648.9,
+            "baseHeapUsedMb": 39.6,
+            "peakRssDeltaMb": 438.3,
+            "peakHeapDeltaMb": 564.1,
+            "afterHeapDeltaMb": 461.8,
+            "afterRssDeltaMb": 438.3
+          }
+        ]
+      }
+    },
+    "transcript_read_default": {
+      "name": "transcript_read_default",
+      "description": "readSessionTranscriptWindow(bench-session-000, limit=8) on 50.0MB session",
+      "runs": 5,
+      "wallMs": {
+        "p50": 3485.78,
+        "p95": 3566.29,
+        "min": 3431.58,
+        "max": 3566.29,
+        "mean": 3493.65,
+        "samples": [3431.58, 3438.73, 3485.78, 3545.89, 3566.29]
+      },
+      "maxEventLoopLagMs": {
+        "p50": 8.94,
+        "p95": 10.01,
+        "max": 10.01
+      },
+      "meanEventLoopLagMs": {
+        "p50": 4.32,
+        "p95": 4.42
+      },
+      "blockedEventLoopMs": {
+        "p50": 1065.96,
+        "p95": 1137.04,
+        "max": 1137.04
+      },
+      "cpuMs": {
+        "p50": 3617.28,
+        "p95": 3725.53
+      },
+      "observations": [
+        {
+          "totalTurns": 86100,
+          "returnedTurns": 8,
+          "returnedChars": 3001,
+          "truncated": false
+        },
+        {
+          "totalTurns": 86100,
+          "returnedTurns": 8,
+          "returnedChars": 3001,
+          "truncated": false
+        },
+        {
+          "totalTurns": 86100,
+          "returnedTurns": 8,
+          "returnedChars": 3001,
+          "truncated": false
+        },
+        {
+          "totalTurns": 86100,
+          "returnedTurns": 8,
+          "returnedChars": 3001,
+          "truncated": false
+        },
+        {
+          "totalTurns": 86100,
+          "returnedTurns": 8,
+          "returnedChars": 3001,
+          "truncated": false
+        }
+      ]
+    },
+    "transcript_read_includeTools": {
+      "name": "transcript_read_includeTools",
+      "description": "readSessionTranscriptWindow(bench-session-000, limit=8, includeTools=true) on 50.0MB session",
+      "runs": 5,
+      "wallMs": {
+        "p50": 3868.59,
+        "p95": 3952.85,
+        "min": 3793,
+        "max": 3952.85,
+        "mean": 3865.9,
+        "samples": [3793, 3844.94, 3868.59, 3870.15, 3952.85]
+      },
+      "maxEventLoopLagMs": {
+        "p50": 9.7,
+        "p95": 9.98,
+        "max": 9.98
+      },
+      "meanEventLoopLagMs": {
+        "p50": 4.79,
+        "p95": 4.89
+      },
+      "blockedEventLoopMs": {
+        "p50": 1247.02,
+        "p95": 1317.46,
+        "max": 1317.46
+      },
+      "cpuMs": {
+        "p50": 4002.5,
+        "p95": 4101.49
+      },
+      "observations": [
+        {
+          "totalTurns": 93275,
+          "returnedTurns": 8,
+          "returnedChars": 3027,
+          "toolCalls": 1,
+          "toolResults": 1
+        },
+        {
+          "totalTurns": 93275,
+          "returnedTurns": 8,
+          "returnedChars": 3027,
+          "toolCalls": 1,
+          "toolResults": 1
+        },
+        {
+          "totalTurns": 93275,
+          "returnedTurns": 8,
+          "returnedChars": 3027,
+          "toolCalls": 1,
+          "toolResults": 1
+        },
+        {
+          "totalTurns": 93275,
+          "returnedTurns": 8,
+          "returnedChars": 3027,
+          "toolCalls": 1,
+          "toolResults": 1
+        },
+        {
+          "totalTurns": 93275,
+          "returnedTurns": 8,
+          "returnedChars": 3027,
+          "toolCalls": 1,
+          "toolResults": 1
+        }
+      ]
+    },
+    "cold_first_search": {
+      "name": "cold_first_search",
+      "description": "first session_search on fresh index.db with 300 sessions, query=\"permission gate\"",
+      "runs": 5,
+      "wallMs": {
+        "p50": 162391.18,
+        "p95": 162593.63,
+        "min": 161514.09,
+        "max": 162593.63,
+        "mean": 162223.09,
+        "samples": [161514.09, 162092.48, 162391.18, 162524.07, 162593.63]
+      },
+      "maxEventLoopLagMs": {
+        "p50": 135559.91,
+        "p95": 135694.12,
+        "max": 135694.12
+      },
+      "meanEventLoopLagMs": {
+        "p50": 29.24,
+        "p95": 29.28
+      },
+      "blockedEventLoopMs": {
+        "p50": 146264.91,
+        "p95": 146445.91,
+        "max": 146445.91
+      },
+      "cpuMs": {
+        "p50": 164069.65,
+        "p95": 164846.43
+      },
+      "observations": [
+        {
+          "hits": 8,
+          "truncated": false
+        },
+        {
+          "hits": 8,
+          "truncated": false
+        },
+        {
+          "hits": 8,
+          "truncated": false
+        },
+        {
+          "hits": 8,
+          "truncated": false
+        },
+        {
+          "hits": 8,
+          "truncated": false
+        }
+      ]
+    },
+    "hot_query_english": {
+      "name": "hot_query_english",
+      "description": "warm FTS query=\"permission gate\"",
+      "runs": 5,
+      "wallMs": {
+        "p50": 9.09,
+        "p95": 11.97,
+        "min": 8.22,
+        "max": 11.97,
+        "mean": 9.68,
+        "samples": [8.22, 8.35, 9.09, 10.77, 11.97]
+      },
+      "maxEventLoopLagMs": {
+        "p50": 5.21,
+        "p95": 75.17,
+        "max": 75.17
+      },
+      "meanEventLoopLagMs": {
+        "p50": 1.06,
+        "p95": 1.08
+      },
+      "blockedEventLoopMs": {
+        "p50": 5.21,
+        "p95": 75.17,
+        "max": 75.17
+      },
+      "cpuMs": {
+        "p50": 10.51,
+        "p95": 37.03
+      },
+      "observations": [
+        {
+          "hits": 8,
+          "truncated": false
+        },
+        {
+          "hits": 8,
+          "truncated": false
+        },
+        {
+          "hits": 8,
+          "truncated": false
+        },
+        {
+          "hits": 8,
+          "truncated": false
+        },
+        {
+          "hits": 8,
+          "truncated": false
+        }
+      ]
+    },
+    "hot_query_chinese": {
+      "name": "hot_query_chinese",
+      "description": "warm FTS query=\"公证 密码过期\"",
+      "runs": 5,
+      "wallMs": {
+        "p50": 7.92,
+        "p95": 11.26,
+        "min": 7.73,
+        "max": 11.26,
+        "mean": 8.59,
+        "samples": [7.73, 7.75, 7.92, 8.29, 11.26]
+      },
+      "maxEventLoopLagMs": {
+        "p50": 3.27,
+        "p95": 6.37,
+        "max": 6.37
+      },
+      "meanEventLoopLagMs": {
+        "p50": 1.07,
+        "p95": 1.07
+      },
+      "blockedEventLoopMs": {
+        "p50": 3.27,
+        "p95": 6.37,
+        "max": 6.37
+      },
+      "cpuMs": {
+        "p50": 11.25,
+        "p95": 12.4
+      },
+      "observations": [
+        {
+          "hits": 8,
+          "truncated": false
+        },
+        {
+          "hits": 8,
+          "truncated": false
+        },
+        {
+          "hits": 8,
+          "truncated": false
+        },
+        {
+          "hits": 8,
+          "truncated": false
+        },
+        {
+          "hits": 8,
+          "truncated": false
+        }
+      ]
+    },
+    "symbol_query_memory_scan": {
+      "name": "symbol_query_memory_scan",
+      "description": "symbol/underscore query=\"sync_session_fts_index\" falls back to memory scan (64MB/3s budget)",
+      "runs": 5,
+      "wallMs": {
+        "p50": 3004.83,
+        "p95": 3058.62,
+        "min": 3003.34,
+        "max": 3058.62,
+        "mean": 3020.06,
+        "samples": [3003.34, 3003.88, 3004.83, 3029.64, 3058.62]
+      },
+      "maxEventLoopLagMs": {
+        "p50": 69.14,
+        "p95": 78.05,
+        "max": 78.05
+      },
+      "meanEventLoopLagMs": {
+        "p50": 5.89,
+        "p95": 6
+      },
+      "blockedEventLoopMs": {
+        "p50": 1066.54,
+        "p95": 1112.15,
+        "max": 1112.15
+      },
+      "cpuMs": {
+        "p50": 3142.86,
+        "p95": 3185.85
+      },
+      "observations": [
+        {
+          "hits": 7,
+          "truncated": true
+        },
+        {
+          "hits": 7,
+          "truncated": true
+        },
+        {
+          "hits": 7,
+          "truncated": true
+        },
+        {
+          "hits": 8,
+          "truncated": true
+        },
+        {
+          "hits": 8,
+          "truncated": true
+        }
+      ]
+    },
+    "zero_hit_query": {
+      "name": "zero_hit_query",
+      "description": "zero-hit query=\"zebraquuxunmatched\" (FTS zero rows then memory scan fallback)",
+      "runs": 5,
+      "wallMs": {
+        "p50": 3004.55,
+        "p95": 3006.86,
+        "min": 3004.01,
+        "max": 3006.86,
+        "mean": 3004.86,
+        "samples": [3004.01, 3004.06, 3004.55, 3004.83, 3006.86]
+      },
+      "maxEventLoopLagMs": {
+        "p50": 65.4,
+        "p95": 72.74,
+        "max": 72.74
+      },
+      "meanEventLoopLagMs": {
+        "p50": 5.7,
+        "p95": 5.84
+      },
+      "blockedEventLoopMs": {
+        "p50": 1217.17,
+        "p95": 1271.5,
+        "max": 1271.5
+      },
+      "cpuMs": {
+        "p50": 3077.32,
+        "p95": 3114.35
+      },
+      "observations": [
+        {
+          "hits": 0,
+          "truncated": true
+        },
+        {
+          "hits": 0,
+          "truncated": true
+        },
+        {
+          "hits": 0,
+          "truncated": true
+        },
+        {
+          "hits": 0,
+          "truncated": true
+        },
+        {
+          "hits": 0,
+          "truncated": true
+        }
+      ]
+    },
+    "concurrent_warm_4way": {
+      "name": "concurrent_warm_4way",
+      "description": "4 concurrent warm FTS queries: permission gate | 公证 密码过期 | notarization | syncSessionFtsIndex",
+      "runs": 5,
+      "wallMs": {
+        "p50": 25.73,
+        "p95": 41.98,
+        "min": 24.39,
+        "max": 41.98,
+        "mean": 29.34,
+        "samples": [24.39, 25.26, 25.73, 29.34, 41.98]
+      },
+      "maxEventLoopLagMs": {
+        "p50": 22.39,
+        "p95": 38.12,
+        "max": 38.12
+      },
+      "meanEventLoopLagMs": {
+        "p50": 1.07,
+        "p95": 1.08
+      },
+      "blockedEventLoopMs": {
+        "p50": 22.39,
+        "p95": 38.12,
+        "max": 38.12
+      },
+      "cpuMs": {
+        "p50": 28.63,
+        "p95": 43.96
+      },
+      "observations": [
+        {
+          "hitCounts": [8, 8, 8, 8],
+          "totalHits": 32
+        },
+        {
+          "hitCounts": [8, 8, 8, 8],
+          "totalHits": 32
+        },
+        {
+          "hitCounts": [8, 8, 8, 8],
+          "totalHits": 32
+        },
+        {
+          "hitCounts": [8, 8, 8, 8],
+          "totalHits": 32
+        },
+        {
+          "hitCounts": [8, 8, 8, 8],
+          "totalHits": 32
+        }
+      ]
+    },
+    "append_session_b_research": {
+      "name": "append_session_b_research",
+      "description": "append one message to bench-session-001 (25.0MB) then search \"zephyrquux\"",
+      "runs": 5,
+      "wallMs": {
+        "p50": 7075.1,
+        "p95": 8634.88,
+        "min": 6839.99,
+        "max": 8634.88,
+        "mean": 7445.84,
+        "samples": [6839.99, 7035.76, 7075.1, 7643.47, 8634.88]
+      },
+      "maxEventLoopLagMs": {
+        "p50": 5326.77,
+        "p95": 6866.08,
+        "max": 6866.08
+      },
+      "meanEventLoopLagMs": {
+        "p50": 17.26,
+        "p95": 21.06
+      },
+      "blockedEventLoopMs": {
+        "p50": 5887.66,
+        "p95": 7364.57,
+        "max": 7364.57
+      },
+      "cpuMs": {
+        "p50": 7253.41,
+        "p95": 8802
+      },
+      "observations": [
+        {
+          "hits": 1,
+          "truncated": false,
+          "appendedBytes": 185
+        },
+        {
+          "hits": 2,
+          "truncated": false,
+          "appendedBytes": 185
+        },
+        {
+          "hits": 3,
+          "truncated": false,
+          "appendedBytes": 185
+        },
+        {
+          "hits": 4,
+          "truncated": false,
+          "appendedBytes": 185
+        },
+        {
+          "hits": 5,
+          "truncated": false,
+          "appendedBytes": 185
+        }
+      ]
+    }
+  }
+}

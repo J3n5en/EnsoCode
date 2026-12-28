@@ -3,6 +3,28 @@ import { defineConfig } from 'vitest/config';
 
 const root = import.meta.dirname;
 
+// electron-vite / server 构建把 `?nodeWorker` 单独打包为 worker 入口；测试里映射到
+// 可直接由 Node type stripping 启动的 bootstrap 路径。
+const nodeWorkerStub = {
+  name: 'enso:node-worker-stub',
+  enforce: 'pre' as const,
+  resolveId(id: string) {
+    if (!id.endsWith('?nodeWorker')) return null;
+    return `\0node-worker:${id.slice(0, -'?nodeWorker'.length)}`;
+  },
+  load(id: string) {
+    if (!id.startsWith('\0node-worker:')) return null;
+    const spec = id.slice('\0node-worker:'.length);
+    const target = spec.includes('sessionSearchIndexWorker')
+      ? path.resolve(root, 'src/main/services/memoryV2/sessionSearchIndexWorkerBootstrap.mjs')
+      : spec;
+    return [
+      "import { Worker } from 'node:worker_threads';",
+      `export default function (options) { return new Worker(${JSON.stringify(target)}, options); }`,
+    ].join('\n');
+  },
+};
+
 // 默认禁止任何隐式快照写入：vitest 的默认 updateSnapshot 是 "new"，本地并发跑
 // 同一测试（多个 vitest 实例或并行任务）时，第二轮的重复结果会以 "… 2" 的 key
 // 静默写进快照文件，跟着功能提交混进仓库——#535 的 obsolete snapshot 就是这么来的。
@@ -11,6 +33,7 @@ const root = import.meta.dirname;
 process.env.UPDATE_SNAPSHOT ??= 'none';
 
 export default defineConfig({
+  plugins: [nodeWorkerStub],
   resolve: {
     alias: {
       '@shared': path.resolve(root, 'src/shared'),

@@ -243,10 +243,11 @@ import { resolveLocalUnderCwd } from '../services/filesWorkspace';
 import { setSecretaryReportResolver } from '../services/localImageProtocol';
 import { clearMcpStatuses, recordMcpStatus } from '../services/mcpStatusCache';
 import { type Complete, redactSecrets } from '../services/memory/distill';
-import { memorySpaceContext, secretaryProjectIds } from '../services/memory/space';
+import { distillSpaceId, memorySpaceContext, secretaryProjectIds } from '../services/memory/space';
 import {
   configureMemoryDistill,
   forgetMemorySession,
+  getMemoryV2Service,
   invokeMemory,
   rootSessionId,
   scheduleMemoryDistill,
@@ -2078,14 +2079,33 @@ function distillSessionMemory(identity: SessionIdentity) {
   const sessionFile = agentSessionIndex.sessionFile(identity);
   if (sessionFile) {
     const project = conversation ? sourceAuthority?.project(conversation.projectId) : undefined;
-    if (conversation?.bot) void getBotServices()?.memory.distill({ ...conversation, sessionFile });
-    // 已删秘书的会话：私有空间已删，项目一撤 projectId 就成了 null，会落进全局
-    else if (!isSecretaryProject(project) || project?.state === 'active')
+    const projectId = project?.state === 'active' ? project.projectId : null;
+    if (conversation?.bot) {
+      const memory = getBotServices()?.memory.context({ ...conversation, projectId });
+      if (memory?.enabled) {
+        try {
+          getMemoryV2Service().prewarmSessionSearchIndexFile(
+            identity.sessionId,
+            sessionFile,
+            distillSpaceId(memory.context)
+          );
+        } catch {}
+      }
+      void getBotServices()?.memory.distill({ ...conversation, sessionFile });
+    } else if (!isSecretaryProject(project) || project?.state === 'active') {
+      try {
+        getMemoryV2Service().prewarmSessionSearchIndexFile(
+          identity.sessionId,
+          sessionFile,
+          distillSpaceId(memorySpaceContext({ projectId }))
+        );
+      } catch {}
+      // 已删秘书的会话：私有空间已删，项目一撤 projectId 就成了 null，会落进全局
       scheduleMemoryDistill(
         {
           sessionId: identity.sessionId,
           sessionFile,
-          projectId: project?.state === 'active' ? project.projectId : null,
+          projectId,
         },
         { continueFromLastJob: true }
       ).catch((error: unknown) =>
@@ -2094,6 +2114,7 @@ function distillSessionMemory(identity: SessionIdentity) {
           error: error instanceof Error ? error.message : String(error),
         })
       );
+    }
   }
   return conversation?.bot;
 }
