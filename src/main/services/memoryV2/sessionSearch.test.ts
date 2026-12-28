@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
+import Database from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { markSessionPendingDream } from './dream';
 import { openMemoryV2IndexDb } from './indexDb';
@@ -1513,6 +1514,91 @@ describe('sessionSearch: 会话原文落索引前脱敏', () => {
       rerun.close();
     }
   });
+
+  it('真实 v11 旧库升级到 v12 后重建会话 FTS，旧行清空且搜索正确', async () => {
+    const dir = makeTempDir();
+    const file = path.join(dir, 'legacy.jsonl');
+    writeJsonl(file, [
+      {
+        id: 'u1',
+        type: 'message',
+        timestamp: '2026-12-01T10:00:00Z',
+        message: { role: 'user', content: 'legacy upgrade needle' },
+      },
+    ]);
+    const dbPath = path.join(dir, 'index.db');
+    const legacy = new Database(dbPath);
+    legacy.exec(`
+      CREATE TABLE session_cursors (
+        session_id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL,
+        session_file TEXT NOT NULL,
+        last_entry_id TEXT,
+        processed_entry_id TEXT,
+        stage1_status TEXT NOT NULL DEFAULT 'pending',
+        rollout_summary TEXT,
+        raw_memory TEXT,
+        consumed_in_s2 INTEGER NOT NULL DEFAULT 0,
+        updated_at TEXT NOT NULL
+      );
+      CREATE TABLE session_fts_files (
+        session_id TEXT PRIMARY KEY,
+        space_id TEXT NOT NULL,
+        file_path TEXT NOT NULL,
+        mtime_ms REAL NOT NULL,
+        size INTEGER NOT NULL
+      );
+      CREATE INDEX session_fts_files_space ON session_fts_files (space_id);
+      CREATE VIRTUAL TABLE session_turns_fts USING fts5(
+        session_id UNINDEXED, space_id UNINDEXED, entry_id UNINDEXED,
+        seq UNINDEXED, role UNINDEXED, ts UNINDEXED, text UNINDEXED,
+        search_tokens, tokenize='unicode61'
+      );
+      INSERT INTO session_cursors (session_id, space_id, session_file, stage1_status, updated_at)
+        VALUES ('legacy', 'proj:p1', '${file}', 'done', '2026-12-01T10:05:00Z');
+      INSERT INTO session_fts_files (session_id, space_id, file_path, mtime_ms, size)
+        VALUES ('legacy', 'proj:p1', '${file}', 1, 1);
+      INSERT INTO session_turns_fts
+        (session_id, space_id, entry_id, seq, role, ts, text, search_tokens)
+        VALUES ('legacy', 'proj:p1', 'old', 0, 'user', '', 'old', 'oldneedle');
+      PRAGMA user_version = 11;
+    `);
+    legacy.close();
+
+    const db = openMemoryV2IndexDb(dbPath);
+    try {
+      expect(db.pragma('user_version', { simple: true })).toBe(12);
+      const cols = (
+        db.prepare('PRAGMA table_info(session_fts_files)').all() as { name: string }[]
+      ).map((col) => col.name);
+      expect(cols).toContain('indexed_offset');
+      expect(
+        (db.prepare('SELECT count(*) AS c FROM session_fts_files').get() as { c: number }).c
+      ).toBe(0);
+      expect(
+        (
+          db
+            .prepare(
+              `SELECT count(*) AS c FROM session_turns_fts WHERE session_turns_fts MATCH 'oldneedle'`
+            )
+            .get() as { c: number }
+        ).c
+      ).toBe(0);
+
+      const result = await searchSessionTranscripts({
+        sessionsDir: dir,
+        query: 'upgrade needle',
+        allowedFiles: [
+          { sessionId: 'legacy', projectId: 'p1', spaceId: 'proj:p1', filePath: file },
+        ],
+        db,
+        indexWaitMs: 5000,
+      });
+      expect(result.hits.map((hit) => hit.entryId)).toEqual(['u1']);
+    } finally {
+      db.close();
+    }
+  });
 });
 
 describe('readSessionTranscriptWindow 工具调用恢复与 includeTools 展开', () => {
@@ -2472,6 +2558,157 @@ describe('sessionSearch: 追加式增量 FTS 索引与尾部读取', () => {
     expect(paged.found).toBe(true);
     if (paged.found) {
       expect(paged.turns.map((t) => t.entryId)).toEqual(['u0', 'u1']);
+    }
+  });
+
+  it('大文件 transcript_read 尾部读取的 totalTurns/seq 与全量路径一致（含仅图片消息）', async () => {
+    const dir = makeTempDir();
+    const file = path.join(dir, 'big-image-read.jsonl');
+    const lines: string[] = [
+      JSON.stringify({
+        type: 'session',
+        version: 3,
+        id: 'big-image',
+        timestamp: '2026-12-01T00:00:00Z',
+        cwd: '/work',
+      }),
+    ];
+    for (let i = 0; i < 20; i++) {
+      lines.push(
+        JSON.stringify({
+          id: `img${i}`,
+          type: 'message',
+          timestamp: new Date(Date.UTC(2026, 11, 1, 0, i)).toISOString(),
+          message: {
+            role: i % 2 === 0 ? 'user' : 'assistant',
+            content: [{ type: 'image', mimeType: 'image/png', data: 'x' }],
+          },
+        })
+      );
+    }
+    for (let i = 0; i < 40; i++) {
+      lines.push(
+        JSON.stringify({
+          id: `u${i}`,
+          type: 'message',
+          timestamp: new Date(Date.UTC(2026, 11, 1, 1, i)).toISOString(),
+          message: {
+            role: i % 2 === 0 ? 'user' : 'assistant',
+            content: `turn-${i} ${'payload '.repeat(3000)}`,
+          },
+        })
+      );
+    }
+    fs.writeFileSync(file, lines.join('\n'), 'utf8');
+    expect(fs.statSync(file).size).toBeGreaterThan(512 * 1024);
+    const allowed = [{ sessionId: 'big-image', projectId: 'p1', filePath: file }];
+
+    const full = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 'big-image',
+      fromSeq: 0,
+      limit: 1,
+    });
+    expect(full.found).toBe(true);
+    if (!full.found) return;
+    expect(full.totalTurns).toBe(40);
+
+    const fullTail = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 'big-image',
+      fromSeq: full.totalTurns - 4,
+      limit: 4,
+    });
+    const tail = await readSessionTranscriptWindow({
+      sessionsDir: dir,
+      allowedFiles: allowed,
+      sessionId: 'big-image',
+      limit: 4,
+    });
+    expect(tail.found).toBe(true);
+    if (!tail.found || !fullTail.found) return;
+    expect(tail.totalTurns).toBe(full.totalTurns);
+    expect(tail.fromSeq).toBe(fullTail.fromSeq);
+    expect(tail.turns.map((t) => [t.entryId, t.seq])).toEqual(
+      fullTail.turns.map((t) => [t.entryId, t.seq])
+    );
+  });
+
+  it('forgetSession / removeSpace 撤销排队中的后台预建，worker 不得把已删行写回', async () => {
+    const root = makeTempDir('enso-memv2-revoke-');
+    const memRoot = path.join(root, 'memory');
+    const sessionsDir = path.join(root, 'sessions');
+    const file = path.join(sessionsDir, 'race.jsonl');
+    const file2 = path.join(sessionsDir, 'race2.jsonl');
+    const entries = (prefix: string) =>
+      Array.from({ length: 120 }, (_, i) => ({
+        id: `${prefix}-${i}`,
+        type: 'message',
+        timestamp: '2026-12-01T10:00:00Z',
+        message: { role: 'user', content: `${prefix} marker ${i}` },
+      }));
+    writeJsonl(file, entries('race'));
+    writeJsonl(file2, entries('race2'));
+    const svc = new MemoryV2Service({
+      memoryRoot: () => memRoot,
+      sessionsDir: () => sessionsDir,
+      llmResolver: async () => null,
+      transcriptReader: async () => [],
+      onChanged: () => {},
+      isAutoDreamEnabled: () => false,
+    });
+    try {
+      const store = svc.getStore();
+      const insertCursor = store.db.prepare(
+        `INSERT INTO session_cursors (session_id, space_id, session_file, stage1_status, updated_at)
+         VALUES (?, ?, ?, 'done', ?)`
+      );
+      insertCursor.run('race', 'proj:p1', file, '2026-12-01T10:05:00Z');
+      const allowed = [{ sessionId: 'race', projectId: 'p1', spaceId: 'proj:p1', filePath: file }];
+      enqueueSessionSearchPrewarm({ sessionsDir, allowedFiles: allowed, db: store.db });
+      expect(svc.forgetSession('race')).toBe(true);
+      await waitForSessionSearchIndexIdle(5000);
+      expect(
+        (store.db.prepare('SELECT count(*) AS c FROM session_turns').get() as { c: number }).c
+      ).toBe(0);
+      expect(
+        (store.db.prepare('SELECT count(*) AS c FROM session_fts_files').get() as { c: number }).c
+      ).toBe(0);
+
+      // 撤销不是永久的：会话重新可见并再次入队后可以正常重建
+      enqueueSessionSearchPrewarm({ sessionsDir, allowedFiles: allowed, db: store.db });
+      await waitForSessionSearchIndexIdle(5000);
+      expect(
+        (store.db.prepare('SELECT count(*) AS c FROM session_turns').get() as { c: number }).c
+      ).toBe(120);
+
+      // removeSpace 同样撤销排队中的目标
+      insertCursor.run('race2', 'bot:b1', file2, '2026-12-01T10:05:00Z');
+      enqueueSessionSearchPrewarm({
+        sessionsDir,
+        allowedFiles: [{ sessionId: 'race2', projectId: null, spaceId: 'bot:b1', filePath: file2 }],
+        db: store.db,
+      });
+      svc.removeSpace('bot:b1');
+      await waitForSessionSearchIndexIdle(5000);
+      expect(
+        (
+          store.db
+            .prepare('SELECT count(*) AS c FROM session_turns WHERE session_id = ?')
+            .get('race2') as { c: number }
+        ).c
+      ).toBe(0);
+      expect(
+        (
+          store.db
+            .prepare('SELECT count(*) AS c FROM session_fts_files WHERE session_id = ?')
+            .get('race2') as { c: number }
+        ).c
+      ).toBe(0);
+    } finally {
+      svc.close();
     }
   });
 });

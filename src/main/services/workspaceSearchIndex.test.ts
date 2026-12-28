@@ -271,4 +271,77 @@ describe('workspaceSearchIndex 缓存、scope 预过滤与取消', () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it('同 mtime+size 的改写也会因 ctime/inode 变化而失效缓存', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-index-ctime-'));
+    const file = path.join(dir, 's1.jsonl');
+    const ready = [
+      { conversationId: 'c1', projectId: 'p1', projectName: 'alpha', sessionFile: file },
+    ];
+    clearWorkspaceSearchCache();
+    writeSessionFile(file, ['alpha marker content']);
+    const fixed = new Date('2026-12-01T00:00:00.000Z');
+    fs.utimesSync(file, fixed, fixed);
+    const before = fs.statSync(file);
+    try {
+      const hits1 = await queryWorkspaceSearchIndex(
+        { query: 'alpha', currentProjectId: 'p1', scope: 'project' },
+        { sessionDir: dir, listReady: () => ready }
+      );
+      expect(hits1.map((hit) => hit.conversationId)).toEqual(['c1']);
+
+      // 保持大小与 mtime 完全一致，只改内容（模拟 mtime 保留的替换/复制）
+      const raw = fs.readFileSync(file, 'utf8');
+      fs.writeFileSync(file, raw.replace('alpha', 'omega'), 'utf8');
+      fs.utimesSync(file, fixed, fixed);
+      const after = fs.statSync(file);
+      expect(after.size).toBe(before.size);
+      expect(after.mtimeMs).toBe(before.mtimeMs);
+
+      const hits2 = await queryWorkspaceSearchIndex(
+        { query: 'omega', currentProjectId: 'p1', scope: 'project' },
+        { sessionDir: dir, listReady: () => ready }
+      );
+      expect(hits2.map((hit) => hit.conversationId)).toEqual(['c1']);
+      const oldHits = await queryWorkspaceSearchIndex(
+        { query: 'alpha', currentProjectId: 'p1', scope: 'project' },
+        { sessionDir: dir, listReady: () => ready }
+      );
+      expect(oldHits).toEqual([]);
+    } finally {
+      clearWorkspaceSearchCache();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('缓存空闲超时后自动释放，后续查询重新读盘', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ws-index-idle-'));
+    const file = path.join(dir, 's1.jsonl');
+    const ready = [
+      { conversationId: 'c1', projectId: 'p1', projectName: 'alpha', sessionFile: file },
+    ];
+    writeSessionFile(file, ['alpha marker content']);
+    clearWorkspaceSearchCache();
+    vi.useFakeTimers();
+    const streamSpy = vi.spyOn(fs, 'createReadStream');
+    try {
+      const query = () =>
+        queryWorkspaceSearchIndex(
+          { query: 'marker', currentProjectId: 'p1', scope: 'project' },
+          { sessionDir: dir, listReady: () => ready }
+        );
+      await query();
+      const callsAfterFirst = streamSpy.mock.calls.length;
+      expect(callsAfterFirst).toBeGreaterThan(0);
+
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000 + 1_000);
+      await query();
+      expect(streamSpy.mock.calls.length).toBeGreaterThan(callsAfterFirst);
+    } finally {
+      streamSpy.mockRestore();
+      vi.useRealTimers();
+      clearWorkspaceSearchCache();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
