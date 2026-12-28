@@ -1,4 +1,12 @@
 import { NATIVE_PIP_AUTO_KEY } from '@shared/nativePip';
+import {
+  enterNativeScreenPip,
+  exitNativeScreenPip,
+  hasNativeScreenPip,
+  isNativeScreenPipActive,
+  normalizePipAspect,
+  subscribeNativeScreenPipState,
+} from './screenNativeHost';
 
 export type WebKitPresentationMode = 'inline' | 'fullscreen' | 'picture-in-picture';
 
@@ -34,10 +42,11 @@ export function isWebKitPipSupported(video?: HTMLVideoElement | null): boolean {
 }
 
 export function isSystemPipSupported(video?: HTMLVideoElement | null): boolean {
-  return isStandardPipSupported(video) || isWebKitPipSupported(video);
+  return hasNativeScreenPip() || isStandardPipSupported(video) || isWebKitPipSupported(video);
 }
 
 export function isVideoInSystemPip(video: HTMLVideoElement | null): boolean {
+  if (isNativeScreenPipActive()) return true;
   if (!video) return false;
   if (typeof document !== 'undefined' && document.pictureInPictureElement === video) {
     return true;
@@ -120,6 +129,88 @@ function failureOf(error: unknown): ScreenPipFailure {
 }
 
 /**
+ * Android 原生壳的 Activity 系统画中画：直接展示 WebView（兼容 WebCodecs Canvas / WebRTC / JPEG），
+ * 无需 `canvas.captureStream()` 或隐藏 `<video>` 元素。
+ */
+function createNativeScreenPip(options: {
+  picture: () => HTMLImageElement | HTMLVideoElement | null;
+  aspect?: () => { width: number; height: number } | null;
+  onState: (state: ScreenPipState) => void;
+}): ScreenPip {
+  let prepared = false;
+  let active = isNativeScreenPipActive();
+  let entering = false;
+  let disposed = false;
+
+  const notify = () => {
+    if (disposed) return;
+    options.onState(active ? 'active' : prepared ? 'ready' : 'preparing');
+  };
+
+  const unsubscribe = subscribeNativeScreenPipState((nextActive) => {
+    active = nextActive;
+    notify();
+  });
+
+  const resolveAspect = () => {
+    const hinted = options.aspect?.();
+    if (hinted && hinted.width > 0 && hinted.height > 0) {
+      return normalizePipAspect(hinted.width, hinted.height);
+    }
+    const picture = options.picture();
+    if (!picture) return undefined;
+    const isVideo = picture instanceof HTMLVideoElement;
+    const width = isVideo ? picture.videoWidth : picture.naturalWidth;
+    const height = isVideo ? picture.videoHeight : picture.naturalHeight;
+    return normalizePipAspect(width, height);
+  };
+
+  return {
+    prepare() {
+      if (prepared) return;
+      prepared = true;
+      notify();
+    },
+    setLive() {},
+    drawFrame() {},
+    setNotice() {},
+    async enter() {
+      if (entering) return null;
+      if (!prepared) return 'not-ready';
+      entering = true;
+      let failure: ScreenPipFailure | null = null;
+      try {
+        const ok = await enterNativeScreenPip(resolveAspect());
+        if (ok) active = true;
+        else failure = 'failed';
+      } catch (error) {
+        failure = failureOf(error);
+      }
+      entering = false;
+      if (disposed) {
+        if (active) exitNativeScreenPip();
+        return null;
+      }
+      notify();
+      return failure;
+    },
+    async exit() {
+      active = false;
+      exitNativeScreenPip();
+      notify();
+    },
+    dispose() {
+      disposed = true;
+      unsubscribe();
+      if (active || entering) {
+        active = false;
+        exitNativeScreenPip();
+      }
+    },
+  };
+}
+
+/**
  * 控屏的系统画中画。小窗始终用同一个 video：平时放一张画布流备着，
  * 打开后再换成 WebRTC 流；切换通道只换流，不换元素，小窗不会关。
  */
@@ -127,9 +218,13 @@ export function createScreenPip(
   video: HTMLVideoElement,
   options: {
     picture: () => HTMLImageElement | HTMLVideoElement | null;
+    aspect?: () => { width: number; height: number } | null;
     onState: (state: ScreenPipState) => void;
   }
 ): ScreenPip {
+  if (hasNativeScreenPip()) {
+    return createNativeScreenPip(options);
+  }
   const canvas = document.createElement('canvas');
   let still: MediaStream | null = null;
   let live: MediaStream | null = null;

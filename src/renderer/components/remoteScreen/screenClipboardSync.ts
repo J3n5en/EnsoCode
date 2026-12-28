@@ -1,4 +1,5 @@
 import { REMOTE_SCREEN_LIMITS } from '@shared/computer/remoteScreen';
+import { tryReadNativeClipboard, tryWriteNativeClipboard } from './screenNativeHost';
 
 export interface LocalClipboardContent {
   text?: string;
@@ -77,8 +78,24 @@ export function createClipboardSyncGate(
   };
 }
 
-/** 读取浏览器本地剪贴板（优先 PNG 图片，其次纯文本）；无权限或空内容返回 null */
+/** 读取本地剪贴板（优先原生静默桥接，再回退浏览器 Clipboard API；优先 PNG 图片，其次纯文本） */
 export async function readLocalClipboardContent(): Promise<LocalClipboardContent | null> {
+  const native = await tryReadNativeClipboard();
+  if (native.handled) {
+    if (native.payload?.imagePngBase64) {
+      return {
+        imagePngBase64: native.payload.imagePngBase64,
+        fingerprint: clipboardContentFingerprint(undefined, native.payload.imagePngBase64),
+      };
+    }
+    if (native.payload?.text) {
+      return {
+        text: native.payload.text,
+        fingerprint: clipboardContentFingerprint(native.payload.text),
+      };
+    }
+    return null;
+  }
   const cb = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
   if (!cb) return null;
   if (typeof cb.read === 'function') {
@@ -114,11 +131,14 @@ export async function readLocalClipboardContent(): Promise<LocalClipboardContent
   return null;
 }
 
-/** 写入浏览器本地剪贴板（支持文本与 PNG 图片） */
+/** 写入本地剪贴板（优先原生静默桥接，再回退浏览器 Clipboard API；支持文本与 PNG 图片） */
 export async function writeLocalClipboardContent(payload: {
   text?: string;
   imagePngBase64?: string;
 }): Promise<boolean> {
+  if (await tryWriteNativeClipboard(payload)) {
+    return true;
+  }
   const cb = typeof navigator !== 'undefined' ? navigator.clipboard : undefined;
   if (!cb) return false;
   if (
