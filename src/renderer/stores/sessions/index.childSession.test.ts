@@ -15,6 +15,7 @@ import {
   loadSessionModules,
   onAgentEvent,
   readChildHistory,
+  readChildRun,
   resetSessionHarness,
   selectConversation,
   sessionsModule,
@@ -174,6 +175,69 @@ describe('typed Agent child projection', () => {
       sessionsModule.useSessionsStore.getState().selectTab('parent', 'live');
       await Promise.resolve();
       expect(readChildHistory).not.toHaveBeenCalled();
+    });
+
+    it('未登记 child run 的已结束 child 仍显示清晰提示', async () => {
+      endedChild();
+      readChildRun.mockResolvedValueOnce({
+        ok: false,
+        code: 'not-found',
+        error: 'No child run for this conversation.',
+      });
+      sessionsModule.useSessionsStore.getState().selectTab('parent', 'ended');
+      await vi.waitFor(() =>
+        expect(sessionsModule.useSessionsStore.getState().conversations.ended.error).toBe(
+          '历史读取失败：No child run for this conversation.'
+        )
+      );
+      expect(readChildRun).toHaveBeenCalledWith('parent', 'ended');
+    });
+
+    it('child-reserved 到 child-ready 之间打开新子会话不读历史，也不报 No child run', async () => {
+      onAgentEvent?.(reserve(1));
+      const child = childIdentity(1);
+      // 主动派发会自动聚焦新子会话 tab，用户在 spawn 完成前就会进入历史读取。
+      sessionsModule.useSessionsStore.getState().selectTab('parent', child.sessionId);
+      await Promise.resolve();
+      await Promise.resolve();
+      const conversation =
+        sessionsModule.useSessionsStore.getState().conversations[child.sessionId];
+      expect(readChildHistory).not.toHaveBeenCalled();
+      expect(readChildRun).not.toHaveBeenCalled();
+      expect(conversation.error).toBeUndefined();
+      expect(conversation.historyLoadAttempted).toBeUndefined();
+    });
+
+    it('主动雇佣的子会话 child-ready 后读取历史成功且不报错', async () => {
+      onAgentEvent?.(reserve(1));
+      const child = childIdentity(1);
+      onAgentEvent?.({
+        type: 'child-ready',
+        identity: child,
+        seq: 2,
+        sessionFile: '/tmp/child.jsonl',
+      });
+      readChildHistory.mockResolvedValueOnce({
+        ok: false,
+        code: 'not-found',
+        error: 'No persisted history for this conversation.',
+      });
+      readChildRun.mockResolvedValueOnce({
+        ok: true,
+        messages: [{ role: 'user', content: [{ type: 'text', text: 'hello' }] }],
+        baseIndex: 0,
+      });
+      sessionsModule.useSessionsStore.getState().selectTab('parent', child.sessionId);
+      await vi.waitFor(() =>
+        expect(
+          sessionsModule.useSessionsStore.getState().conversations[child.sessionId].messages
+        ).toHaveLength(1)
+      );
+      const conversation =
+        sessionsModule.useSessionsStore.getState().conversations[child.sessionId];
+      expect(readChildRun).toHaveBeenCalledWith('parent', child.sessionId);
+      expect(conversation.error).toBeUndefined();
+      expect(conversation.historyOnly).toBe(true);
     });
 
     it('回放完成前 worker 已写入正文，就不再盖成只读', async () => {

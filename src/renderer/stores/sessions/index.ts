@@ -1180,8 +1180,9 @@ export const useSessionsStore = create<SessionsState>()(
         ) {
           return;
         }
-        // 刚开的活会话还没有文件，等事件流。重启恢复出来的有文件，即使 started 也要读。
-        if (conversation.started && !conversation.sessionFile) return;
+        // 刚开的活会话还没有文件，spawning 期间 child-run 目录也尚未登记，等 child-ready 事件流。
+        // 重启恢复出来的有文件，即使 started 也要读。
+        if (!conversation.sessionFile && (conversation.started || conversation.spawning)) return;
         set((state) =>
           state.conversations[conversationId]
             ? patch(state, conversationId, { historyLoadAttempted: true, historyLoading: true })

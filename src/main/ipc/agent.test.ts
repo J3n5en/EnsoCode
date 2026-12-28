@@ -1863,7 +1863,11 @@ describe('agent IPC Main identity boundary', () => {
     it('未登记的 childId 返回 not-found，且不读 journal', async () => {
       await expect(
         readRun({ parentConversationId: parentId, childId: `${parentId}::cw-missing` })
-      ).resolves.toMatchObject({ ok: false, code: 'not-found' });
+      ).resolves.toMatchObject({
+        ok: false,
+        code: 'not-found',
+        error: 'No child run for this conversation.',
+      });
       expect(mocks.restoreJournal).not.toHaveBeenCalled();
     });
 
