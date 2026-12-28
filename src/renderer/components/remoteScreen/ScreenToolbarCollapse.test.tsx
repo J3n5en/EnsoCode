@@ -491,6 +491,31 @@ describe('collapsible remote screen toolbars', () => {
     expect(api.fitWindow).toHaveBeenCalledTimes(2);
   });
 
+  it('refits a fitted window to edge-to-edge screen size (ignoring cutout/safe-area) when toolbars hide', async () => {
+    const frames = document.createElement('div');
+    frames.id = 'frames';
+    const frame = frames.appendChild(document.createElement('iframe'));
+    frames.getBoundingClientRect = () => new DOMRect(0, 52, 440, 880);
+    frame.getBoundingClientRect = () => new DOMRect(0, 0, 440, 956);
+    vi.spyOn(window, 'frameElement', 'get').mockReturnValue(frame);
+    act(() => void window.dispatchEvent(new Event('resize')));
+
+    await fitWindow42();
+    expect(api.fitWindow).toHaveBeenCalledTimes(1);
+    await press('screen-toolbars-hide');
+    await settle(500);
+    expect(api.fitWindow).toHaveBeenCalledTimes(2);
+    expect(api.fitWindow).toHaveBeenLastCalledWith(
+      's1',
+      expect.objectContaining({
+        sourceId: 'window:42',
+        aspectWidth: 440,
+        aspectHeight: 956,
+        zoomSteps: 2,
+      })
+    );
+  });
+
   it('refits once after the phone is turned while the toolbars are away', async () => {
     const turn = async (width: number, height: number) => {
       vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(width);
