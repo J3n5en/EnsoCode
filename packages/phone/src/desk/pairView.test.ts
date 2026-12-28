@@ -120,4 +120,31 @@ describe('mountPairView', () => {
     expect(onPaired).not.toHaveBeenCalled();
     view.unmount();
   });
+
+  it('uses native QR scanner on Android native shell by default', async () => {
+    const onPaired = vi.fn();
+    const scanQr = vi.fn(async () => URI);
+    const claim = vi.fn(async () => ({
+      pairId: 'pair-android',
+      deviceToken: 'tok-android',
+      contentKey: new Uint8Array(32).fill(5),
+    }));
+    (window as unknown as Record<string, unknown>).__ensoNative = {
+      platform: 'android',
+      scanQr,
+    };
+    try {
+      const view = mountPairView({ onPaired, claim });
+      const scanBtn = [...document.querySelectorAll<HTMLButtonElement>('button')].find((b) =>
+        b.textContent?.includes('扫描二维码')
+      )!;
+      scanBtn.click();
+      await vi.waitFor(() => expect(onPaired).toHaveBeenCalledTimes(1));
+      expect(scanQr).toHaveBeenCalledTimes(1);
+      expect(onPaired.mock.calls[0]?.[0]).toMatchObject({ pairId: 'pair-android' });
+      view.unmount();
+    } finally {
+      delete (window as unknown as Record<string, unknown>).__ensoNative;
+    }
+  });
 });

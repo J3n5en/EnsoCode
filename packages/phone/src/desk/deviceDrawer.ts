@@ -2,6 +2,12 @@ import { linkTone } from '@shared/pair/linkLabel';
 import type { RemoteLinkStatus } from '@shared/remoteBridge';
 import { CONN_STATE_LABEL, formatOnlineConnectionLabel } from '../connectionLabel';
 import type { StoredDevice } from '../deviceList';
+import type {
+  NativeAppUpdateInfo,
+  NativeAppUpdateProgress,
+  NativeKeepAliveStatus,
+  NativeUpdateChannel,
+} from '../nativeBridge';
 import { pushHints } from '../pushToggle';
 import type { OutboxEntry } from '../sendOutbox';
 import type { DeskDevices } from './devices';
@@ -71,6 +77,29 @@ export interface DeviceDrawerHost {
     retry(clientMsgId: string): void;
     discard(clientMsgId: string): void;
   };
+  /** Android 原生壳的后台保活服务与电池优化白名单；非支持环境不传 */
+  keepAlive?: {
+    state(): NativeKeepAliveStatus;
+    onChange(listener: () => void): () => void;
+    setEnabled(enabled: boolean): void;
+    requestIgnoreBatteryOptimizations?(): void;
+  };
+  /** Android 原生壳的应用内 APK 更新；非支持环境不传 */
+  appUpdate?: {
+    state(): {
+      versionName: string | null;
+      versionCode: number | null;
+      channel: NativeUpdateChannel;
+      checking: boolean;
+      info: NativeAppUpdateInfo | null;
+      progress: NativeAppUpdateProgress;
+      error: string | null;
+    };
+    onChange(listener: () => void): () => void;
+    setChannel(channel: NativeUpdateChannel): void;
+    check(): void;
+    install(): void;
+  };
 }
 
 const ICONS = {
@@ -83,6 +112,10 @@ const ICONS = {
   plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   bell: '<path d="M10.268 21a2 2 0 0 0 3.464 0"/><path d="M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"/>',
   pip: '<path d="M21 9V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v10c0 1.1.9 2 2 2h4"/><rect width="10" height="7" x="12" y="13" rx="2"/>',
+  shield:
+    '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/>',
+  download:
+    '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" x2="12" y1="15" y2="3"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
   check: '<path d="M20 6 9 17l-5-5"/>',
   clipboard:
@@ -91,16 +124,16 @@ const ICONS = {
 
 const STYLE = `
 .dd-root{--dd-bg:#fff;--dd-fg:#18181b;--dd-muted:#f4f4f5;--dd-muted-fg:#71717a;--dd-border:#e4e4e7;--dd-primary:#18181b;--dd-primary-fg:#fafafa;--dd-destructive:#dc2626;--dd-success:#16a34a;--dd-warning:#d97706;--dd-ring:#a1a1aa;--dd-radius:.5rem;
-position:fixed;inset:0;z-index:30;display:flex;flex-direction:column;justify-content:flex-end;
-padding:0 env(safe-area-inset-right) 0 env(safe-area-inset-left);color:var(--dd-fg);color-scheme:light;
+position:fixed;inset:0;bottom:var(--enso-ime-bottom,0px);z-index:30;display:flex;flex-direction:column;justify-content:flex-end;
+padding:0 var(--enso-inset-right, env(safe-area-inset-right, 0px)) 0 var(--enso-inset-left, env(safe-area-inset-left, 0px));color:var(--dd-fg);color-scheme:light;
 font:14px/1.5 var(--dd-font,-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif);-webkit-text-size-adjust:100%}
 .dd-root.dd-dark{--dd-bg:#27272a;--dd-fg:#fafafa;--dd-muted:#3f3f46;--dd-muted-fg:#a1a1aa;--dd-border:#3f3f46;--dd-primary:#fafafa;--dd-primary-fg:#18181b;--dd-destructive:#f87171;--dd-success:#4ade80;--dd-warning:#fbbf24;color-scheme:dark}
 html.kb-open .dd-root{bottom:auto;top:var(--kb-top,0px);height:var(--kb-height,100%)}
 .dd-scrim{position:absolute;inset:0;background:rgba(0,0,0,.4);opacity:0;transition:opacity .2s ease-out}
 .dd-sheet{position:relative;box-sizing:border-box;width:min(100%,480px);margin:0 auto;
-max-height:calc(100% - env(safe-area-inset-top) - 12px);overflow-y:auto;overscroll-behavior:contain;
+max-height:calc(100% - var(--enso-inset-top, env(safe-area-inset-top, 0px)) - 12px);overflow-y:auto;overscroll-behavior:contain;
 background:var(--dd-bg);border:1px solid var(--dd-border);border-bottom:0;border-radius:16px 16px 0 0;
-padding:6px 12px calc(12px + env(safe-area-inset-bottom));box-shadow:0 -8px 32px rgba(0,0,0,.18);
+padding:6px 12px calc(12px + var(--enso-inset-bottom, env(safe-area-inset-bottom, 0px)));box-shadow:0 -8px 32px rgba(0,0,0,.18);
 transform:translateY(100%);transition:transform .26s cubic-bezier(.32,.72,0,1)}
 html.kb-open .dd-sheet{padding-bottom:12px}
 .dd-open .dd-scrim{opacity:1}.dd-open .dd-sheet{transform:none}
@@ -139,7 +172,10 @@ html.kb-open .dd-sheet{padding-bottom:12px}
 .dd-input:focus{border-color:var(--dd-ring)}
 .dd-actions{display:flex;justify-content:flex-end;gap:8px}
 .dd-btn{height:32px;padding:0 12px;border-radius:var(--dd-radius);font-size:13px;border:1px solid var(--dd-border)}
+.dd-btn.dd-primary{background:var(--dd-primary);color:var(--dd-primary-fg);border-color:transparent}
 .dd-btn.dd-danger{background:var(--dd-destructive);color:#fff;border-color:transparent}
+.dd-progress{height:4px;border-radius:999px;background:var(--dd-muted);overflow:hidden;margin:6px 0 2px}
+.dd-progress>div{height:100%;background:var(--dd-primary);transition:width .18s ease-out}
 .dd-sep{border-top:1px solid var(--dd-border);margin:8px 0 4px}
 .dd-ver{padding:4px 8px 0;font:11px/1.4 ui-monospace,SFMono-Regular,Menlo,monospace;color:var(--dd-muted-fg);text-align:center}
 /* 宽屏桌面浏览器：居中对话框，密度对齐桌面端设置（行 13px、控件 sm），不要抽屉的把手与贴底大圆角 */
@@ -193,8 +229,10 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
 
   let root: HTMLDivElement | null = null;
   let pushBox: HTMLDivElement | null = null;
+  let keepAliveBox: HTMLDivElement | null = null;
   let pipBox: HTMLDivElement | null = null;
   let outboxBox: HTMLDivElement | null = null;
+  let appUpdateBox: HTMLDivElement | null = null;
   let list: HTMLDivElement | null = null;
   let currentStatus: HTMLSpanElement | null = null;
   let currentDot: HTMLSpanElement | null = null;
@@ -302,6 +340,178 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
           )
         )
       )
+    );
+  };
+
+  const renderKeepAlive = () => {
+    const ka = host.keepAlive;
+    if (!keepAliveBox || !ka) return;
+    const { enabled, running, ignoringBatteryOptimizations } = ka.state();
+    const toggle = button(
+      {
+        class: 'dd-switch',
+        role: 'switch',
+        'aria-checked': String(enabled),
+        'aria-label': '后台保活',
+      },
+      () => ka.setEnabled(!enabled)
+    );
+    const hintText = enabled
+      ? running
+        ? '保活服务运行中，切后台或锁屏也能实时收消息与本地提醒'
+        : '已开启后台保活，连接后常驻通知栏并支持本地提醒'
+      : '开启后通过常驻通知保持后台连接，无需 Google 服务即可本地提醒';
+    const batteryPrompt =
+      enabled && !ignoringBatteryOptimizations && ka.requestIgnoreBatteryOptimizations
+        ? el(
+            'div',
+            { class: 'dd-box', style: 'margin:4px 8px 2px 32px' },
+            el('p', {}, '尚未加入电池优化白名单，系统可能在锁屏后断开后台连接。'),
+            el(
+              'div',
+              { class: 'dd-actions' },
+              button(
+                { class: 'dd-btn' },
+                () => ka.requestIgnoreBatteryOptimizations?.(),
+                '允许后台无限制运行'
+              )
+            )
+          )
+        : null;
+    keepAliveBox.replaceChildren(
+      el(
+        'div',
+        { class: 'dd-line' },
+        el('span', { class: 'dd-dim', style: 'display:flex' }, icon('shield')),
+        el('span', { class: 'dd-grow' }, '后台保活'),
+        toggle
+      ),
+      el('p', { class: 'dd-hint' }, hintText),
+      ...(batteryPrompt ? [batteryPrompt] : [])
+    );
+  };
+
+  const formatSizeMb = (bytes: number | undefined): string => {
+    if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) return '';
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  };
+
+  const renderAppUpdate = () => {
+    const updater = host.appUpdate;
+    if (!appUpdateBox || !updater) return;
+    const { versionName, versionCode, channel, checking, info, progress, error } = updater.state();
+    const busy =
+      checking ||
+      progress.phase === 'checking' ||
+      progress.phase === 'downloading' ||
+      progress.phase === 'verifying' ||
+      progress.phase === 'installing';
+    const versionText = versionName
+      ? `v${versionName}${versionCode ? ` (${versionCode})` : ''}`
+      : '读取版本中…';
+    const channels = [
+      { id: 'stable' as const, label: '正式版' },
+      { id: 'beta' as const, label: '测试版' },
+    ];
+    const channelGroup = el(
+      'div',
+      { class: 'dd-seg', role: 'group', 'aria-label': '更新通道' },
+      ...channels.map((opt) => {
+        const btn = button(
+          { 'aria-pressed': String(channel === opt.id) },
+          () => updater.setChannel(opt.id),
+          opt.label
+        );
+        btn.disabled = busy;
+        return btn;
+      })
+    );
+    const checkBtn = button(
+      { class: 'dd-btn' },
+      () => updater.check(),
+      checking || progress.phase === 'checking' ? '检查中…' : '检查更新'
+    );
+    checkBtn.disabled = busy;
+
+    const pct =
+      typeof progress.progress === 'number' && Number.isFinite(progress.progress)
+        ? Math.round(Math.max(0, Math.min(1, progress.progress)) * 100)
+        : null;
+    const phaseText =
+      progress.phase === 'downloading'
+        ? `正在下载更新…${pct !== null ? ` ${pct}%` : ''}`
+        : progress.phase === 'verifying'
+          ? '正在校验安装包…'
+          : progress.phase === 'installing'
+            ? '正在拉起安装…'
+            : progress.phase === 'checking'
+              ? '正在检查更新…'
+              : null;
+
+    const progressEl =
+      phaseText !== null
+        ? el(
+            'div',
+            { style: 'padding:0 8px 4px 32px' },
+            el('div', { class: 'dd-hint', style: 'padding:0' }, progress.message || phaseText),
+            pct !== null
+              ? el(
+                  'div',
+                  { class: 'dd-progress', role: 'progressbar', 'aria-valuenow': String(pct) },
+                  el('div', { style: `width:${pct}%` })
+                )
+              : null
+          )
+        : null;
+
+    const updateCard = info?.available
+      ? (() => {
+          const installBtn = button(
+            { class: 'dd-btn dd-primary' },
+            () => updater.install(),
+            busy ? '处理中…' : '下载并安装'
+          );
+          installBtn.disabled = busy;
+          const sizeLabel = formatSizeMb(info.sizeBytes);
+          const headline = `发现新版本 v${info.versionName ?? ''}${sizeLabel ? ` · ${sizeLabel}` : ''}`;
+          return el(
+            'div',
+            { class: 'dd-box', style: 'margin:4px 8px 2px 32px' },
+            el('p', { style: 'font-weight:600' }, headline),
+            info.releaseNotes
+              ? el('p', { class: 'dd-dim' }, info.releaseNotes.slice(0, 160))
+              : null,
+            el('div', { class: 'dd-actions' }, installBtn)
+          );
+        })()
+      : null;
+
+    const errText = error || info?.error || (progress.phase === 'error' ? progress.message : null);
+    const statusHint = errText
+      ? el('p', { class: 'dd-hint dd-err' }, errText)
+      : info && !info.available && !busy
+        ? el('p', { class: 'dd-hint' }, '当前已是最新版本')
+        : null;
+
+    appUpdateBox.replaceChildren(
+      el('div', { class: 'dd-label' }, '应用更新'),
+      el(
+        'div',
+        { class: 'dd-line' },
+        el('span', { class: 'dd-dim', style: 'display:flex' }, icon('download')),
+        el('span', { class: 'dd-grow' }, versionText),
+        channelGroup
+      ),
+      el(
+        'div',
+        { class: 'dd-line', style: 'padding-top:2px' },
+        el('span', { style: 'width:16px;flex-shrink:0' }),
+        el('span', { class: 'dd-grow dd-dim', style: 'font-size:12px' }, 'APK 应用内更新'),
+        checkBtn
+      ),
+      ...(progressEl ? [progressEl] : []),
+      ...(updateCard ? [updateCard] : []),
+      ...(statusHint ? [statusHint] : [])
     );
   };
 
@@ -540,7 +750,7 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
   const close = () => {
     const node = root;
     if (!node) return;
-    root = pushBox = pipBox = outboxBox = list = null;
+    root = pushBox = keepAliveBox = pipBox = outboxBox = appUpdateBox = list = null;
     editing = confirming = null;
     for (const cleanup of cleanups) cleanup();
     cleanups = [];
@@ -586,8 +796,10 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
     if (root) return;
     if (!doc.getElementById('dd-style')) doc.head.append(el('style', { id: 'dd-style' }, STYLE));
     pushBox = el('div');
+    keepAliveBox = host.keepAlive ? el('div') : null;
     pipBox = host.pip ? el('div') : null;
     outboxBox = host.outbox ? el('div') : null;
+    appUpdateBox = host.appUpdate ? el('div') : null;
     list = el('div');
     const head = el(
       'div',
@@ -600,6 +812,7 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
       { class: 'dd-sheet', role: 'dialog', 'aria-modal': 'true', 'aria-label': '电脑与通知' },
       head,
       pushBox,
+      keepAliveBox,
       pipBox,
       outboxBox,
       el('div', { class: 'dd-label' }, '已配对的电脑'),
@@ -613,6 +826,8 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
         icon('plus'),
         el('span', { class: 'dd-grow' }, '配对新电脑')
       ),
+      appUpdateBox ? el('div', { class: 'dd-sep' }) : null,
+      appUpdateBox,
       el('div', { class: 'dd-sep' }),
       diagnosticsButton(),
       host.shellVersion ? el('div', { class: 'dd-ver' }, `壳版本 ${host.shellVersion}`) : null
@@ -631,8 +846,10 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
     applyLayout();
     applyTheme();
     renderPush();
+    renderKeepAlive();
     renderPip();
     renderOutbox();
+    renderAppUpdate();
     renderList();
     doc.body.append(root);
     const onKey = (event: KeyboardEvent) => {
@@ -653,8 +870,10 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
       }),
       host.watchTheme(applyTheme),
     ];
+    if (host.keepAlive) cleanups.push(host.keepAlive.onChange(renderKeepAlive));
     if (host.pip) cleanups.push(host.pip.onChange(renderPip));
     if (host.outbox) cleanups.push(host.outbox.onChange(renderOutbox));
+    if (host.appUpdate) cleanups.push(host.appUpdate.onChange(renderAppUpdate));
     // 先以收起态排版一帧，再加 dd-open 才有滑入
     void root.offsetHeight;
     root.classList.add('dd-open');

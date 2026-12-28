@@ -24,21 +24,38 @@ import {
 } from '../launchSession';
 import {
   ackNativeSystemAction,
+  checkNativeAppUpdate,
+  clearNativeLocalNotifications,
+  downloadAndInstallNativeUpdate,
+  getNativeAppVersion,
+  getNativeKeepAliveStatus,
+  hasNativeAppUpdate,
   hasNativeDeskProxy,
+  hasNativeKeepAlive,
+  hasNativeLocalNotify,
   hasNativePip,
   hasNativePush,
   hasNativeWidgetAvatarSync,
+  type NativeAppUpdateInfo,
+  type NativeAppUpdateProgress,
+  type NativeKeepAliveStatus,
   type NativePipAspect,
   type NativePipStatus,
+  type NativeUpdateChannel,
+  postNativeLocalNotification,
   pushNativePipState,
   pushNativeWidgetAvatar,
   pushNativeWidgetState,
   registerNativeDeskFetcher,
+  requestNativeIgnoreBatteryOptimizations,
   resolveNativePushGatewayOrigin,
+  setNativeKeepAlive,
   setNativePipAspect,
   setNativePipAuto,
+  setNativeUpdateChannel,
   startNativePip,
   stopNativePip,
+  subscribeNativeAppUpdateProgress,
   subscribeNativePipState,
   subscribeNativeSystemActions,
 } from '../nativeBridge';
@@ -70,6 +87,7 @@ import { splashEntryVisible } from './deviceEntry';
 import { createDeskDevices, deskUrl, toggleDeskPush } from './devices';
 import { formatDiagnostics } from './diagnostics';
 import { themeOfFrame, watchFrameTheme } from './drawerTheme';
+import { installDeskImmersion } from './immersion';
 import {
   buildReady,
   clearBootRetry,
@@ -92,6 +110,7 @@ import {
   reduceDeskLink,
   toRemoteLinkStatus,
 } from './linkModel';
+import { createLocalNotifyDispatcher } from './localNotify';
 import { createOutboxBridge } from './outboxBridge';
 import { takeInviteFromUrl } from './pairInvite';
 import { liveSidebarReady, mountSidebarPass, openLiveSidebar, sidebarZones } from './sidebarPass';
@@ -397,6 +416,9 @@ async function main(): Promise<void> {
   let snapshot: HTMLIFrameElement | null = null;
   let snapshotTimer: ReturnType<typeof setInterval> | null = null;
   let snapshotBlobs: string[] = [];
+  const immersion = installDeskImmersion({
+    frames: () => [iframes.main, snapshot],
+  });
 
   if (!nativeDeskProxy && 'serviceWorker' in navigator) {
     watchShellUpdate({
@@ -652,11 +674,81 @@ async function main(): Promise<void> {
     iframe.addEventListener('load', () => {
       const doc = iframe.contentDocument;
       if (doc) keyboard?.watchDocument(doc);
+      immersion.applyToFrame(iframe);
     });
     frames.appendChild(iframe);
     iframes[kind] = iframe;
     return iframe;
   };
+
+  let viewedSessionId: string | null = null;
+  const localNotify = createLocalNotifyDispatcher({
+    isEnabled: hasNativeLocalNotify,
+    isHidden: () => document.visibilityState !== 'visible',
+    viewedSessionId: () => viewedSessionId,
+    describeSession: (sid) => deskWidget.describeSession(sid, link.deviceLabel),
+    post: postNativeLocalNotification,
+    clear: clearNativeLocalNotifications,
+  });
+
+  let keepAliveState: NativeKeepAliveStatus = {
+    enabled: false,
+    running: false,
+    ignoringBatteryOptimizations: true,
+  };
+  const keepAliveListeners = new Set<() => void>();
+  const publishKeepAlive = (next: NativeKeepAliveStatus) => {
+    keepAliveState = next;
+    for (const listener of keepAliveListeners) listener();
+  };
+  const refreshKeepAliveStatus = () => {
+    if (!hasNativeKeepAlive()) return;
+    void getNativeKeepAliveStatus().then((status) => {
+      if (status) publishKeepAlive(status);
+    });
+  };
+  refreshKeepAliveStatus();
+
+  let appUpdateState: {
+    versionName: string | null;
+    versionCode: number | null;
+    channel: NativeUpdateChannel;
+    checking: boolean;
+    info: NativeAppUpdateInfo | null;
+    progress: NativeAppUpdateProgress;
+    error: string | null;
+  } = {
+    versionName: null,
+    versionCode: null,
+    channel: 'stable',
+    checking: false,
+    info: null,
+    progress: { phase: 'idle' },
+    error: null,
+  };
+  const appUpdateListeners = new Set<() => void>();
+  const publishAppUpdate = (patch: Partial<typeof appUpdateState>) => {
+    appUpdateState = { ...appUpdateState, ...patch };
+    for (const listener of appUpdateListeners) listener();
+  };
+  if (hasNativeAppUpdate()) {
+    void getNativeAppVersion().then((ver) => {
+      if (ver) {
+        publishAppUpdate({
+          versionName: ver.versionName,
+          versionCode: ver.versionCode,
+          channel: ver.channel,
+        });
+      }
+    });
+    subscribeNativeAppUpdateProgress((progress) => {
+      publishAppUpdate({
+        progress,
+        checking: progress.phase === 'checking',
+        ...(progress.phase === 'error' && progress.message ? { error: progress.message } : {}),
+      });
+    });
+  }
 
   const push = pushDeps((message) => tunnel.sendGuest(message));
   const navigate = (url: string) => {
@@ -723,6 +815,58 @@ async function main(): Promise<void> {
       retry: outboxBridge.retry,
       discard: outboxBridge.discard,
     },
+    keepAlive: hasNativeKeepAlive()
+      ? {
+          state: () => keepAliveState,
+          onChange(listener: () => void) {
+            keepAliveListeners.add(listener);
+            return () => keepAliveListeners.delete(listener);
+          },
+          setEnabled(enabled: boolean) {
+            setNativeKeepAlive(enabled);
+            publishKeepAlive({ ...keepAliveState, enabled });
+            refreshKeepAliveStatus();
+          },
+          requestIgnoreBatteryOptimizations() {
+            requestNativeIgnoreBatteryOptimizations();
+          },
+        }
+      : undefined,
+    appUpdate: hasNativeAppUpdate()
+      ? {
+          state: () => appUpdateState,
+          onChange(listener: () => void) {
+            appUpdateListeners.add(listener);
+            return () => appUpdateListeners.delete(listener);
+          },
+          setChannel(channel: NativeUpdateChannel) {
+            setNativeUpdateChannel(channel);
+            publishAppUpdate({ channel, info: null, error: null });
+          },
+          check() {
+            publishAppUpdate({ checking: true, error: null, progress: { phase: 'checking' } });
+            void checkNativeAppUpdate().then((info) => {
+              publishAppUpdate({
+                checking: false,
+                info,
+                error: info?.error ?? null,
+                progress: { phase: 'idle' },
+              });
+            });
+          },
+          install() {
+            publishAppUpdate({ error: null, progress: { phase: 'downloading', progress: 0 } });
+            void downloadAndInstallNativeUpdate().then((res) => {
+              if (!res.ok) {
+                publishAppUpdate({
+                  error: res.error ?? '安装更新失败',
+                  progress: { phase: 'error', message: res.error },
+                });
+              }
+            });
+          },
+        }
+      : undefined,
     pip:
       deskPip && pipMod
         ? {
@@ -758,7 +902,10 @@ async function main(): Promise<void> {
           }
         : undefined,
   });
-  openDevices = () => drawer.open();
+  openDevices = () => {
+    refreshKeepAliveStatus();
+    drawer.open();
+  };
   $('splash-devices').addEventListener('click', openDevices);
   renderEntry();
 
@@ -800,6 +947,7 @@ async function main(): Promise<void> {
         frame.on(IPC_CHANNELS.AGENT_EVENT, (payload) => {
           if (deskWidget.applyAgentEventPayload(payload)) syncNativeDeskWidget();
           if (deskPip?.applyAgentEventPayload(payload)) schedulePipSync();
+          localNotify.handleAgentEventPayload(payload);
         });
         frame.on(IPC_CHANNELS.CONVERSATIONS_PATCH, (payload) => {
           if (deskWidget.applyConversationsPatchPayload(payload)) syncNativeDeskWidget();
@@ -934,6 +1082,8 @@ async function main(): Promise<void> {
       publishLink(reduceDeskLink(link, { type: 'push', ...parsed }));
     },
     setViewedSession(sessionId) {
+      viewedSessionId = sessionId;
+      if (sessionId) localNotify.clearSession(sessionId);
       if (deskPip?.setFocusedSession(sessionId)) schedulePipSync();
     },
     onSystemAction(callback) {
@@ -957,8 +1107,31 @@ async function main(): Promise<void> {
     return false;
   });
 
+  window.addEventListener('enso:back-pressed', (event) => {
+    if (event.defaultPrevented) return;
+    if (activePairView) {
+      activePairView.unmount();
+      activePairView = null;
+      event.preventDefault();
+      return;
+    }
+    if (drawer.isOpen()) {
+      drawer.close();
+      event.preventDefault();
+      return;
+    }
+    const frameWin = iframes.main?.contentWindow;
+    if (frameWin) {
+      const forwarded = new CustomEvent('enso:back-pressed', { cancelable: true });
+      frameWin.dispatchEvent(forwarded);
+      if (forwarded.defaultPrevented) event.preventDefault();
+    }
+  });
+
   let focusGen = 0;
   const focusSession = (sessionId: string) => {
+    viewedSessionId = sessionId;
+    localNotify.clearSession(sessionId);
     if (deskPip?.setFocusedSession(sessionId)) schedulePipSync();
     const gen = ++focusGen;
     const started = Date.now();
@@ -1257,6 +1430,7 @@ async function main(): Promise<void> {
       const mounted = mountSnapshot(frames, html);
       snapshot = mounted;
       mounted.addEventListener('load', () => {
+        immersion.applyToFrame(mounted);
         if (snapshot === mounted) layoutPass();
       });
       await new Promise<void>((resolve) => {
@@ -1320,6 +1494,8 @@ async function main(): Promise<void> {
       void keepSnapshot();
     } else {
       syncForegroundBadge();
+      localNotify.clearAll();
+      refreshKeepAliveStatus();
     }
     syncForegroundPresence();
   });
@@ -1333,6 +1509,8 @@ async function main(): Promise<void> {
   });
   window.addEventListener('enso:foreground', () => {
     syncForegroundBadge();
+    localNotify.clearAll();
+    refreshKeepAliveStatus();
     syncForegroundPresence();
   });
   syncForegroundBadge();
