@@ -65,6 +65,10 @@ import {
   type StreamSizeBudget,
   shouldNegotiateAdaptiveResize,
 } from '@shared/computer/screenViewportPlan';
+import {
+  VIRTUAL_DISPLAY_DENSITIES,
+  type VirtualDisplayDensity,
+} from '@shared/computer/virtualDisplayPlan';
 import { SCREEN_STUN_SERVERS } from '@shared/pair/stunServers';
 import { nativeCaptionSize, REMOTE_SCREEN_TRAFFIC_LIGHT_INSET } from '@shared/windowControls';
 import {
@@ -156,6 +160,7 @@ import {
   resumeFailureText,
 } from './screenFailure';
 import { createInputRejectionNotice } from './screenInputNotice';
+import { computeKeyboardShiftTransform, MIN_KEYBOARD_SHRINK_PX } from './screenKeyboardShift';
 import { systemKeyboardLockCodes } from './screenModifierMap';
 import { type CursorPoint, createScreenMoveSender } from './screenMoveSender';
 import { createNativeScreenClient, type NativeScreenClient } from './screenNativeClient';
@@ -374,6 +379,13 @@ function saveStoredQuality(patch: Partial<RemoteScreenQualityOptions>): void {
 function loadStoredScaleMode(): RemoteScreenScaleMode {
   const raw = readScreenPref('scale-mode');
   return raw === 'fill' || raw === 'original' ? raw : 'fit';
+}
+
+function loadStoredVirtualDensity(): VirtualDisplayDensity {
+  const raw = readScreenPref('virtual-density');
+  return VIRTUAL_DISPLAY_DENSITIES.includes(raw as VirtualDisplayDensity)
+    ? (raw as VirtualDisplayDensity)
+    : 'balanced';
 }
 
 function loadStoredPointerMode(): RemoteScreenPointerMode {
@@ -627,6 +639,22 @@ export function ScreenLiveView({
   const virtualDisplaySourceIdRef = useRef<string | null>(null);
   virtualDisplaySourceIdRef.current = virtualDisplaySourceId;
   const [virtualDisplayBusy, setVirtualDisplayBusy] = useState(false);
+  const [virtualDisplayDensity, setVirtualDisplayDensity] =
+    useState<VirtualDisplayDensity>(loadStoredVirtualDensity);
+  const virtualDisplayDensityRef = useRef<VirtualDisplayDensity>(virtualDisplayDensity);
+  virtualDisplayDensityRef.current = virtualDisplayDensity;
+  /** 上次创建或重塑虚拟屏时的横竖屏方向，旋转后自动重新匹配比例消除黑边 */
+  const virtualDisplayShapeRef = useRef<'portrait' | 'landscape' | null>(null);
+  /** 键盘未弹出时的舞台尺寸与变换快照，用于软键盘弹起时保持字号不缩小并平移 */
+  const preKeyboardStateRef = useRef<{
+    stage: { width: number; height: number };
+    transform: StageTransform;
+  } | null>(null);
+  const keyboardShiftBaseRef = useRef<{
+    stage: { width: number; height: number };
+    transform: StageTransform;
+  } | null>(null);
+  const keyboardShiftAppliedHeightRef = useRef<number | null>(null);
   const [tapFeedback, setTapFeedback] = useState<TapFeedback | null>(null);
   const [zoomBadgePhase, setZoomBadgePhase] = useState<'shown' | 'fading' | 'hidden'>('shown');
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({
@@ -780,6 +808,22 @@ export function ScreenLiveView({
     top: floatTop,
     maxHeight: `calc(100% - ${floatTop + PANEL_GAP}px)`,
   };
+
+  /** 虚拟屏统一按收起工具栏后的全屏安全区比例创建，避免隐藏工具栏后上下出现黑边 */
+  const measureVirtualDisplayViewport = useCallback((): { width: number; height: number } => {
+    const full = fullScreenSizeRef.current;
+    if (full && full.width > 0 && full.height > 0) {
+      return { width: full.width, height: full.height };
+    }
+    const stageEl = stageRef.current;
+    if (stageEl && stageEl.clientWidth > 0 && stageEl.clientHeight > 0) {
+      return { width: stageEl.clientWidth, height: stageEl.clientHeight };
+    }
+    return {
+      width: window.innerWidth || 390,
+      height: window.innerHeight || 844,
+    };
+  }, []);
 
   useLayoutEffect(() => {
     if (minimized) return;
@@ -2330,19 +2374,21 @@ export function ScreenLiveView({
             list.virtualDisplaySupported === true &&
             typeof api.ensureVirtualDisplay === 'function'
           ) {
-            const stageEl = stageRef.current;
-            const viewportWidth = stageEl?.clientWidth || window.innerWidth || 390;
-            const viewportHeight = stageEl?.clientHeight || window.innerHeight || 844;
+            const { width: viewportWidth, height: viewportHeight } =
+              measureVirtualDisplayViewport();
+            const nextShape = viewportWidth > viewportHeight ? 'landscape' : 'portrait';
             setVirtualDisplayBusy(true);
             void api
               .ensureVirtualDisplay(res.sessionId, {
                 viewportWidth,
                 viewportHeight,
                 dpr: window.devicePixelRatio || 1,
+                density: virtualDisplayDensityRef.current,
               })
               .then((ensured) => {
                 if (!mountedRef.current || sessionIdRef.current !== res.sessionId) return;
                 if (ensured.ok) {
+                  virtualDisplayShapeRef.current = nextShape;
                   setVirtualDisplaySourceId(ensured.sourceId);
                   setActiveSourceId(ensured.sourceId);
                   setFrameSize({ width: ensured.width, height: ensured.height });
@@ -2378,6 +2424,7 @@ export function ScreenLiveView({
       applyLockInput,
       applyLockPreview,
       handleStopped,
+      measureVirtualDisplayViewport,
       planStreamSize,
       refreshSources,
       requestWebRtcUpgrade,
@@ -2990,6 +3037,77 @@ export function ScreenLiveView({
     }
   }, [stageSize.width, stageSize.height, contentDims.width, contentDims.height]);
 
+  // 软键盘弹起时保持字号不缩小，改为根据输入位置上下平移可见画面；收起后恢复原变换
+  const keyboardShiftEligible = compact || softKeyboardInset >= MIN_KEYBOARD_SHRINK_PX;
+  useEffect(() => {
+    if (!keyboardOpen && !minimized && stageSize.width > 0 && stageSize.height > 0) {
+      preKeyboardStateRef.current = {
+        stage: { width: stageSize.width, height: stageSize.height },
+        transform,
+      };
+    }
+  }, [keyboardOpen, minimized, stageSize.width, stageSize.height, transform]);
+
+  useEffect(() => {
+    const stageW = stageSize.width;
+    const stageH = stageSize.height;
+    const contentW = contentDims.width;
+    const contentH = contentDims.height;
+    if (!keyboardOpen || minimized || !keyboardShiftEligible) {
+      const base = keyboardShiftBaseRef.current;
+      if (base) {
+        keyboardShiftBaseRef.current = null;
+        keyboardShiftAppliedHeightRef.current = null;
+        if (stageW > 0 && stageH > 0 && contentW > 0 && contentH > 0) {
+          const restored = clampStageTransform(base.transform, stageW, stageH, contentW, contentH);
+          transformRef.current = restored;
+          setTransform(restored);
+        }
+      }
+      return;
+    }
+    if (stageW <= 0 || stageH <= 0 || contentW <= 0 || contentH <= 0) {
+      return;
+    }
+    const existingBase = keyboardShiftBaseRef.current;
+    const fallbackStage = fullScreenSizeRef.current;
+    const base =
+      existingBase ??
+      preKeyboardStateRef.current ??
+      (fallbackStage && fallbackStage.width > 0 && fallbackStage.height > 0
+        ? { stage: fallbackStage, transform: transformRef.current }
+        : null);
+    if (!base) return;
+    if (base.stage.height - stageH < MIN_KEYBOARD_SHRINK_PX) return;
+    if (keyboardShiftAppliedHeightRef.current === stageH) return;
+
+    if (!existingBase) {
+      keyboardShiftBaseRef.current = base;
+    }
+    const focus =
+      pointerMode === 'trackpad' ? cursorRef.current : (lastSpotRef.current ?? cursorRef.current);
+    const shifted = computeKeyboardShiftTransform({
+      baseStage: base.stage,
+      currentStage: { width: stageW, height: stageH },
+      content: { width: contentW, height: contentH },
+      baseTransform: base.transform,
+      focus,
+    });
+    if (!shifted) return;
+    keyboardShiftAppliedHeightRef.current = stageH;
+    transformRef.current = shifted;
+    setTransform(shifted);
+  }, [
+    contentDims.height,
+    contentDims.width,
+    keyboardOpen,
+    keyboardShiftEligible,
+    minimized,
+    pointerMode,
+    stageSize.height,
+    stageSize.width,
+  ]);
+
   // Adaptive viewport pixel sizing (debounced on resize / rotation / scaleMode / zoom)
   useEffect(() => {
     if (phase !== 'live' || minimized || !autoViewport) return;
@@ -3460,11 +3578,17 @@ export function ScreenLiveView({
   );
 
   const handleScaleModeChange = useCallback((scaleMode: RemoteScreenScaleMode) => {
+    keyboardShiftBaseRef.current = null;
+    keyboardShiftAppliedHeightRef.current = null;
     writeScreenPref('scale-mode', scaleMode);
-    setTransform({ scaleMode, zoom: 1, panX: 0, panY: 0 });
+    const next = { scaleMode, zoom: 1, panX: 0, panY: 0 };
+    transformRef.current = next;
+    setTransform(next);
   }, []);
 
   const handleResetZoom = useCallback(() => {
+    keyboardShiftBaseRef.current = null;
+    keyboardShiftAppliedHeightRef.current = null;
     const next = { ...transformRef.current, zoom: 1, panX: 0, panY: 0 };
     transformRef.current = next;
     setTransform(next);
@@ -3569,18 +3693,19 @@ export function ScreenLiveView({
         if (prevDisplayIdRef.current === virtualDisplaySourceId) prevDisplayIdRef.current = null;
         refitOnReconnectRef.current = null;
         reopenVirtualDisplayOnReconnectRef.current = false;
+        virtualDisplayShapeRef.current = null;
         setVirtualDisplaySourceId(null);
         setFittedWindowId(null);
         void refreshSources();
         return;
       }
-      const stageEl = stageRef.current;
-      const viewportWidth = stageEl?.clientWidth || window.innerWidth || 390;
-      const viewportHeight = stageEl?.clientHeight || window.innerHeight || 844;
+      const { width: viewportWidth, height: viewportHeight } = measureVirtualDisplayViewport();
+      const nextShape = viewportWidth > viewportHeight ? 'landscape' : 'portrait';
       const res = await api.ensureVirtualDisplay?.(sid, {
         viewportWidth,
         viewportHeight,
         dpr: window.devicePixelRatio || 1,
+        density: virtualDisplayDensityRef.current,
       });
       if (!mountedRef.current) return;
       if (!res?.ok) {
@@ -3588,6 +3713,7 @@ export function ScreenLiveView({
         return;
       }
       reopenVirtualDisplayOnReconnectRef.current = true;
+      virtualDisplayShapeRef.current = nextShape;
       setVirtualDisplaySourceId(res.sourceId);
       setActiveSourceId(res.sourceId);
       setFrameSize({ width: res.width, height: res.height });
@@ -3601,10 +3727,121 @@ export function ScreenLiveView({
   }, [
     api,
     closePanels,
+    measureVirtualDisplayViewport,
     refreshSources,
     sources?.virtualDisplaySetup,
     sources?.virtualDisplaySupported,
     t,
+    virtualDisplayBusy,
+    virtualDisplaySourceId,
+  ]);
+
+  const handleChangeVirtualDisplayDensity = useCallback(
+    async (density: VirtualDisplayDensity) => {
+      virtualDisplayDensityRef.current = density;
+      setVirtualDisplayDensity(density);
+      writeScreenPref('virtual-density', density);
+      const sid = sessionIdRef.current;
+      if (!sid || !api?.ensureVirtualDisplay || !virtualDisplaySourceIdRef.current) return;
+      if (virtualDisplayBusy) return;
+      setVirtualDisplayBusy(true);
+      try {
+        const { width: viewportWidth, height: viewportHeight } = measureVirtualDisplayViewport();
+        const nextShape = viewportWidth > viewportHeight ? 'landscape' : 'portrait';
+        const res = await api.ensureVirtualDisplay(sid, {
+          viewportWidth,
+          viewportHeight,
+          dpr: window.devicePixelRatio || 1,
+          density,
+        });
+        if (!mountedRef.current || sessionIdRef.current !== sid) return;
+        if (!res?.ok) {
+          addToast({
+            type: 'error',
+            title: t('Dedicated virtual screen'),
+            description: res?.error,
+          });
+          return;
+        }
+        virtualDisplayShapeRef.current = nextShape;
+        setVirtualDisplaySourceId(res.sourceId);
+        setActiveSourceId(res.sourceId);
+        setFrameSize({ width: res.width, height: res.height });
+        setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+        void refreshSources();
+      } catch (err) {
+        if (mountedRef.current) {
+          addToast({
+            type: 'error',
+            title: t('Dedicated virtual screen'),
+            description: err instanceof Error ? err.message : String(err),
+          });
+        }
+      } finally {
+        if (mountedRef.current) setVirtualDisplayBusy(false);
+      }
+    },
+    [api, measureVirtualDisplayViewport, refreshSources, t, virtualDisplayBusy]
+  );
+
+  // 专属虚拟屏启用时，横竖屏旋转后自动按新安全区尺寸热重塑虚拟屏，消除黑边
+  useEffect(() => {
+    if (!virtualDisplaySourceId) {
+      virtualDisplayShapeRef.current = null;
+      return;
+    }
+    if (!fullScreenShape) return;
+    if (virtualDisplayShapeRef.current === null) {
+      virtualDisplayShapeRef.current = fullScreenShape;
+      return;
+    }
+    if (
+      phase !== 'live' ||
+      minimized ||
+      !api?.ensureVirtualDisplay ||
+      virtualDisplayBusy ||
+      virtualDisplayShapeRef.current === fullScreenShape
+    ) {
+      return;
+    }
+    const timer = setTimeout(() => {
+      const sid = sessionIdRef.current;
+      const size = fullScreenSizeRef.current;
+      if (!mountedRef.current || !sid || !size || size.width <= 0 || size.height <= 0) return;
+      if (virtualDisplaySourceIdRef.current !== virtualDisplaySourceId) return;
+      const shape = size.width > size.height ? 'landscape' : 'portrait';
+      if (virtualDisplayShapeRef.current === shape) return;
+      virtualDisplayShapeRef.current = shape;
+      setVirtualDisplayBusy(true);
+      void api
+        .ensureVirtualDisplay?.(sid, {
+          viewportWidth: size.width,
+          viewportHeight: size.height,
+          dpr: window.devicePixelRatio || 1,
+          density: virtualDisplayDensityRef.current,
+        })
+        .then((res) => {
+          if (!mountedRef.current || sessionIdRef.current !== sid) return;
+          if (res?.ok) {
+            setVirtualDisplaySourceId(res.sourceId);
+            setActiveSourceId(res.sourceId);
+            setFrameSize({ width: res.width, height: res.height });
+            setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+            void refreshSources();
+          }
+        })
+        .catch(() => undefined)
+        .finally(() => {
+          if (mountedRef.current) setVirtualDisplayBusy(false);
+        });
+    }, ADAPTIVE_RESIZE_DEBOUNCE_MS);
+    return () => clearTimeout(timer);
+  }, [
+    api,
+    fullScreenShape,
+    minimized,
+    phase,
+    refreshSources,
     virtualDisplayBusy,
     virtualDisplaySourceId,
   ]);
@@ -5688,11 +5925,20 @@ export function ScreenLiveView({
               virtualDisplaySetup={sources?.virtualDisplaySetup}
               virtualDisplayActive={virtualDisplaySourceId !== null}
               virtualDisplayBusy={virtualDisplayBusy}
+              virtualDisplayDensity={virtualDisplayDensity}
+              virtualDisplayResolution={
+                virtualDisplaySourceId && activeSourceId === virtualDisplaySourceId
+                  ? contentDims
+                  : null
+              }
               onScaleModeChange={handleScaleModeChange}
               onResetZoom={handleResetZoom}
               onToggleAutoViewport={handleToggleAutoViewport}
               onTogglePortraitFocus={() => void handleTogglePortraitFocus()}
               onToggleVirtualDisplay={() => void handleToggleVirtualDisplay()}
+              onVirtualDisplayDensityChange={(density) =>
+                void handleChangeVirtualDisplayDensity(density)
+              }
             />
           )}
 

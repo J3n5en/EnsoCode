@@ -4,6 +4,7 @@ import {
   inferVirtualDisplayDeviceKind,
   pickEscalatedMode,
   VIRTUAL_DISPLAY_DEFAULT_NAME,
+  VIRTUAL_DISPLAY_DENSITIES,
   VIRTUAL_DISPLAY_MAX_PIXELS,
   VIRTUAL_DISPLAY_PRODUCT_ID,
   VIRTUAL_DISPLAY_SERIAL_CANDIDATES,
@@ -110,6 +111,27 @@ describe('computeVirtualDisplaySpec', () => {
     expect(spec.logicalWidth).toBe(1440);
     expect(spec.logicalHeight).toBe(960);
     expect(spec.modes[0].refreshRate).toBe(120);
+  });
+
+  it('produces strictly wider logical dimensions across density presets while keeping viewport aspect ratio', () => {
+    for (const viewport of [
+      { viewportWidth: 412, viewportHeight: 857 },
+      { viewportWidth: 857, viewportHeight: 412 },
+    ]) {
+      const aspect = viewport.viewportWidth / viewport.viewportHeight;
+      const specs = VIRTUAL_DISPLAY_DENSITIES.map((density) =>
+        computeVirtualDisplaySpec({ ...viewport, density })
+      );
+      for (let i = 0; i < specs.length; i++) {
+        expect(specs[i].logicalWidth / specs[i].logicalHeight).toBeCloseTo(aspect, 2);
+        expect(specs[i].modes[0].width).toBe(specs[i].logicalWidth);
+        if (i > 0) {
+          expect(specs[i].logicalWidth).toBeGreaterThan(specs[i - 1].logicalWidth);
+          expect(specs[i].maxPixelsWide).toBe(specs[0].maxPixelsWide);
+          expect(specs[i].maxPixelsHigh).toBe(specs[0].maxPixelsHigh);
+        }
+      }
+    }
   });
 });
 
