@@ -31,15 +31,60 @@ function clampNumber(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function alignDimension16(raw: number, min: number, max: number): number {
+function ceilAlign16(raw: number, min: number, max: number): number {
   const clamped = clampNumber(raw, min, max);
-  // 向上取整：流比显示区小一点就要放大，文字会发虚
   const rounded = Math.ceil(clamped / MACROBLOCK_ALIGNMENT) * MACROBLOCK_ALIGNMENT;
   if (rounded > max) {
     const floored = Math.floor(max / MACROBLOCK_ALIGNMENT) * MACROBLOCK_ALIGNMENT;
     return floored >= min ? floored : Math.floor(max);
   }
   return rounded;
+}
+
+function alignDimension16(raw: number, min: number, max: number): number {
+  return ceilAlign16(raw, min, max);
+}
+
+/**
+ * 将横屏书写的画质上限（如 1920×1200）按目标画面的长宽比对齐：
+ * 竖屏且比标准 16:10 更修长（如 20:9 手机虚拟屏）时按同像素面积预算换算高宽上限，
+ * 避免 1056×2196（2.32M px）在 1920×1200（2.30M px）档位被高度硬卡成 922×1920 二次缩放发虚。
+ */
+export function orientCeilingForSource(
+  ceiling: StreamSizeBudget,
+  source: { width: number; height: number }
+): StreamSizeBudget {
+  const ceilW = clampNumber(
+    Number.isFinite(ceiling.maxWidth) ? ceiling.maxWidth : REMOTE_SCREEN_LIMITS.maxWidth,
+    REMOTE_SCREEN_LIMITS.minWidth,
+    REMOTE_SCREEN_LIMITS.maxWidth
+  );
+  const ceilH = clampNumber(
+    Number.isFinite(ceiling.maxHeight) ? ceiling.maxHeight : REMOTE_SCREEN_LIMITS.maxHeight,
+    REMOTE_SCREEN_LIMITS.minHeight,
+    REMOTE_SCREEN_LIMITS.maxHeight
+  );
+  const validSource =
+    Number.isFinite(source.width) &&
+    Number.isFinite(source.height) &&
+    source.width > 0 &&
+    source.height > 0;
+  if (!validSource || source.height <= source.width) {
+    return { maxWidth: ceilW, maxHeight: ceilH };
+  }
+  const longSide = Math.max(ceilW, ceilH);
+  const shortSide = Math.min(ceilW, ceilH);
+  const tallRatio = source.height / source.width;
+  if (tallRatio <= longSide / shortSide) {
+    return { maxWidth: shortSide, maxHeight: longSide };
+  }
+  const maxPortraitLongSide = Math.min(REMOTE_SCREEN_LIMITS.maxHeight, Math.round(longSide * 1.35));
+  const maxHeight = ceilAlign16(
+    Math.min(shortSide * tallRatio, maxPortraitLongSide),
+    longSide,
+    REMOTE_SCREEN_LIMITS.maxHeight
+  );
+  return { maxWidth: shortSide, maxHeight };
 }
 
 function isReasonableWindow(window: RemoteScreenWindow): boolean {
@@ -112,22 +157,18 @@ export function computeAdaptiveStreamSize(input: AdaptiveStreamSizeInput): Strea
   const demandWidth = baseWidth * effectiveDpr * effectiveZoom;
   const demandHeight = baseHeight * effectiveDpr * effectiveZoom;
 
-  // 档位上限按横屏写的，竖向画面要把长短边对调，否则高度先被卡住
+  // 档位上限按横屏写的，竖向画面要把长短边对调；超修长竖屏（20:9 手机等）按同像素面积预算放开高度，避免二次缩放发虚
   const portrait = demandHeight > demandWidth;
-  const longSide = Math.max(ceilW, ceilH);
-  const shortSide = Math.min(ceilW, ceilH);
+  const oriented = portrait
+    ? orientCeilingForSource(
+        { maxWidth: ceilW, maxHeight: ceilH },
+        { width: demandWidth, height: demandHeight }
+      )
+    : { maxWidth: Math.max(ceilW, ceilH), maxHeight: Math.min(ceilW, ceilH) };
 
   return {
-    maxWidth: alignDimension16(
-      demandWidth,
-      REMOTE_SCREEN_LIMITS.minWidth,
-      portrait ? shortSide : longSide
-    ),
-    maxHeight: alignDimension16(
-      demandHeight,
-      REMOTE_SCREEN_LIMITS.minHeight,
-      portrait ? longSide : shortSide
-    ),
+    maxWidth: alignDimension16(demandWidth, REMOTE_SCREEN_LIMITS.minWidth, oriented.maxWidth),
+    maxHeight: alignDimension16(demandHeight, REMOTE_SCREEN_LIMITS.minHeight, oriented.maxHeight),
   };
 }
 

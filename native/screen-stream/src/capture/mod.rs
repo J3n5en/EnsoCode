@@ -181,6 +181,7 @@ impl PtsClock {
 }
 
 /// Scales `(src_w, src_h)` to fit within `(max_w, max_h)` without upscaling, rounding to even dimensions `>= 2`.
+/// Aligns `(max_w, max_h)` orientation with `(src_w, src_h)` so portrait displays are never crushed by a landscape ceiling.
 #[allow(dead_code)]
 pub(crate) fn fit_even_dims(
     src_w: usize,
@@ -191,9 +192,14 @@ pub(crate) fn fit_even_dims(
     if src_w < 2 || src_h < 2 {
         return ((max_w & !1).max(2), (max_h & !1).max(2));
     }
+    let (eff_max_w, eff_max_h) = if (src_h > src_w) != (max_h > max_w) {
+        (max_h, max_w)
+    } else {
+        (max_w, max_h)
+    };
     let scale = (1.0f64)
-        .min(max_w as f64 / src_w as f64)
-        .min(max_h as f64 / src_h as f64);
+        .min(eff_max_w as f64 / src_w as f64)
+        .min(eff_max_h as f64 / src_h as f64);
     let dst_w = (((src_w as f64 * scale).round() as usize) & !1).max(2);
     let dst_h = (((src_h as f64 * scale).round() as usize) & !1).max(2);
     (dst_w, dst_h)
@@ -297,6 +303,10 @@ mod tests {
         assert_eq!(fit_even_dims(1920, 1080, 3840, 2160), (1920, 1080));
         assert_eq!(fit_even_dims(3840, 2160, 2560, 1440), (2560, 1440));
         assert_eq!(fit_even_dims(1921, 1081, 1921, 1081), (1920, 1080));
+        // Portrait 2x virtual display with landscape ceiling swaps ceiling sides instead of crushing to 576x1200
+        assert_eq!(fit_even_dims(1056, 2196, 1920, 1200), (922, 1920));
+        // Area-matched portrait ceiling keeps exact 1:1 native Retina pixels
+        assert_eq!(fit_even_dims(1056, 2196, 1056, 2208), (1056, 2196));
     }
 
     #[test]

@@ -3,6 +3,7 @@ import { REMOTE_SCREEN_LIMITS, type RemoteScreenWindow } from './remoteScreen';
 import {
   computeAdaptiveStreamSize,
   isPortraitViewport,
+  orientCeilingForSource,
   pickPortraitFocusWindow,
   shouldNegotiateAdaptiveResize,
 } from './screenViewportPlan';
@@ -172,6 +173,31 @@ describe('screenViewportPlan', () => {
         zoom: 4,
       })
     ).toEqual({ maxWidth: 3840, maxHeight: 2160 });
+  });
+
+  it('preserves full pixel-area budget for tall 20:9 portrait phones so 2x Retina virtual displays avoid double-resampling blur', () => {
+    const balanced = { maxWidth: 1920, maxHeight: 1200 };
+    // Pixel 7 safe area (412x857 @ 2.625 dpr) viewing 528x1098 @2x (1056x2196 px) virtual display
+    const pixel7 = computeAdaptiveStreamSize({
+      viewportWidth: 412,
+      viewportHeight: 857,
+      dpr: 2.625,
+      scaleMode: 'fit',
+      zoom: 1,
+      ceiling: balanced,
+      sourceWidth: 528,
+      sourceHeight: 1098,
+    });
+    expect(pixel7.maxWidth).toBeGreaterThanOrEqual(1056);
+    expect(pixel7.maxHeight).toBeGreaterThanOrEqual(2196);
+
+    // Non-adaptive portrait ceiling also uses area-matched portrait bounds instead of landscape 1920x1200
+    const nonAdaptive = orientCeilingForSource(balanced, { width: 528, height: 1098 });
+    expect(nonAdaptive.maxWidth).toBeGreaterThanOrEqual(1056);
+    expect(nonAdaptive.maxHeight).toBeGreaterThanOrEqual(2196);
+
+    // Landscape sources keep the exact landscape ceiling unchanged
+    expect(orientCeilingForSource(balanced, { width: 1470, height: 956 })).toEqual(balanced);
   });
 
   it('prevents resize churn on tiny viewport adjustments and negotiates meaningful changes', () => {
