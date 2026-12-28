@@ -2374,6 +2374,60 @@ describe('RemoteScreenController virtual display', () => {
     vd.finishTeardown();
     await vi.waitFor(() => expect(step.shouldWait()).toBe(false));
   });
+
+  it('keeps the virtual display alive during a mobile suspend grace window and tears it down after expiry or takeover', async () => {
+    vi.useFakeTimers();
+    try {
+      const vd = makeVirtualDisplay();
+      const h = makeHarness({ virtualDisplay: vd.manager, virtualDisplaySuspendGraceMs: 60_000 });
+      h.backend.displays = vi.fn(async () => [
+        { id: '1', x: 0, y: 0, width: 1440, height: 900, primary: true },
+        ...(vd.manager.getState().active
+          ? [{ id: '99', x: 1440, y: 0, width: 430, height: 932, primary: false }]
+          : []),
+      ]);
+      const started = await h.controller.start(4, DEFAULT_START, h.sink);
+      if (!started.ok) throw new Error(started.error);
+      const ensured = await h.controller.ensureVirtualDisplay(4, started.sessionId, VIEWPORT);
+      expect(ensured.ok).toBe(true);
+
+      // Mobile link suspended -> capture stops, virtual display stays alive within grace window
+      h.controller.disconnectViewer(4, true);
+      expect(vd.manager.teardown).not.toHaveBeenCalled();
+      expect(vd.manager.getState().active).toBe(true);
+
+      // Same viewer returns before grace expires -> cancels teardown and keeps virtual display
+      await vi.advanceTimersByTimeAsync(30_000);
+      const resumed = await h.controller.start(
+        4,
+        { ...DEFAULT_START, sourceId: 'display:99' },
+        h.sink
+      );
+      expect(resumed.ok).toBe(true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(vd.manager.teardown).not.toHaveBeenCalled();
+
+      // Suspend again and wait past grace window -> virtual display tears down automatically
+      h.controller.disconnectViewer(4, true);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(vd.manager.teardown).toHaveBeenCalledTimes(1);
+      vd.finishTeardown();
+      await h.controller.virtualDisplayClosing;
+      expect(vd.manager.getState().active).toBe(false);
+
+      // Suspend and then another viewer connects -> tears down immediately before enumerating sources
+      const started2 = await h.controller.start(4, DEFAULT_START, h.sink);
+      if (!started2.ok) throw new Error(started2.error);
+      await h.controller.ensureVirtualDisplay(4, started2.sessionId, VIEWPORT);
+      h.controller.disconnectViewer(4, true);
+      const otherViewer = h.controller.start(9, DEFAULT_START, h.sink);
+      await vi.waitFor(() => expect(vd.manager.teardown).toHaveBeenCalledTimes(2));
+      vd.finishTeardown();
+      expect((await otherViewer).ok).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('when the computer is locked during remote control', () => {

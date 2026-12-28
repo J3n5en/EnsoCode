@@ -11,6 +11,7 @@ import {
   Maximize2,
   Monitor,
   Pin,
+  Plus,
   RefreshCw,
   RotateCcw,
   Search,
@@ -45,6 +46,11 @@ export interface ScreenAppLibraryProps {
   onCloseWindow?: (win: RemoteScreenWindow) => void;
   /** 有专属虚拟屏时才传 */
   onMoveWindowToVirtual?: (win: RemoteScreenWindow) => void;
+  virtualDisplaySourceId?: string | null;
+  virtualDisplaySupported?: boolean;
+  virtualDisplaySetup?: 'install-driver';
+  virtualDisplayBusy?: boolean;
+  onToggleVirtualDisplay?: () => void;
   onLaunchApp?: (appName: string) => void;
   onRefresh: () => void;
   onClose: () => void;
@@ -109,6 +115,11 @@ export function ScreenAppLibrary({
   onRestoreWindows,
   onCloseWindow,
   onMoveWindowToVirtual,
+  virtualDisplaySourceId = null,
+  virtualDisplaySupported = false,
+  virtualDisplaySetup,
+  virtualDisplayBusy = false,
+  onToggleVirtualDisplay,
   onLaunchApp,
   onRefresh,
   onClose,
@@ -356,7 +367,8 @@ export function ScreenAppLibrary({
       </div>
 
       {/* Displays strip */}
-      {displays.length > 0 && (
+      {(displays.length > 0 ||
+        ((virtualDisplaySupported || virtualDisplaySetup) && onToggleVirtualDisplay)) && (
         // 横向滚动的行最小高度为 0，纵向空间不够时会先被压扁
         <div
           data-enso="app-library-displays"
@@ -364,6 +376,60 @@ export function ScreenAppLibrary({
         >
           {displays.map((display) => {
             const active = activeSourceId === display.id;
+            const isVirtual = Boolean(
+              virtualDisplaySourceId && display.id === virtualDisplaySourceId
+            );
+            const label = isVirtual ? t('Virtual screen') : screenSourceLabel(display, t);
+            if (isVirtual && onToggleVirtualDisplay) {
+              return (
+                <div
+                  key={display.id}
+                  className={cn(
+                    'inline-flex shrink-0 items-stretch overflow-hidden rounded-lg border text-xs transition-colors',
+                    active
+                      ? 'border-sky-400/50 bg-sky-500/20 text-sky-100'
+                      : 'border-white/10 bg-white/6 text-white/80'
+                  )}
+                >
+                  <button
+                    type="button"
+                    data-enso={`app-library-display-${display.id}`}
+                    aria-pressed={active}
+                    onClick={() => onSelectSource(display)}
+                    className={cn(
+                      'flex touch-manipulation items-center gap-1.5 px-2.5 py-1.5 transition-colors',
+                      active ? 'hover:bg-sky-500/25' : 'hover:bg-white/12 hover:text-white'
+                    )}
+                  >
+                    <Monitor className="h-3.5 w-3.5 shrink-0 opacity-80" />
+                    <span className="max-w-36 truncate font-medium">{label}</span>
+                    <span className="font-mono text-[10px] text-white/55">
+                      {display.width}×{display.height}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    data-enso="app-library-virtual-display-close"
+                    disabled={virtualDisplayBusy}
+                    onClick={onToggleVirtualDisplay}
+                    aria-label={t('Close virtual screen')}
+                    title={t('Close virtual screen')}
+                    className={cn(
+                      'flex touch-manipulation items-center justify-center border-l px-2 transition-colors disabled:opacity-50',
+                      active
+                        ? 'border-sky-400/30 text-sky-100/80 hover:bg-red-500/25 hover:text-red-200'
+                        : 'border-white/10 text-white/60 hover:bg-red-500/25 hover:text-red-200'
+                    )}
+                  >
+                    {virtualDisplayBusy ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <X className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </div>
+              );
+            }
             return (
               <button
                 key={display.id}
@@ -379,15 +445,31 @@ export function ScreenAppLibrary({
                 )}
               >
                 <Monitor className="h-3.5 w-3.5 shrink-0 opacity-80" />
-                <span className="max-w-36 truncate font-medium">
-                  {screenSourceLabel(display, t)}
-                </span>
+                <span className="max-w-36 truncate font-medium">{label}</span>
                 <span className="font-mono text-[10px] text-white/55">
                   {display.width}×{display.height}
                 </span>
               </button>
             );
           })}
+          {!virtualDisplaySourceId &&
+            (virtualDisplaySupported || virtualDisplaySetup) &&
+            onToggleVirtualDisplay && (
+              <button
+                type="button"
+                disabled={virtualDisplayBusy}
+                data-enso="app-library-virtual-display-add"
+                onClick={onToggleVirtualDisplay}
+                className="flex shrink-0 touch-manipulation items-center gap-1.5 rounded-lg border border-dashed border-sky-400/45 bg-sky-500/10 px-2.5 py-1.5 text-xs font-medium text-sky-200 transition-colors hover:bg-sky-500/20 disabled:opacity-50"
+              >
+                {virtualDisplayBusy ? (
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                ) : (
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{virtualDisplayBusy ? t('Creating…') : t('Virtual screen')}</span>
+              </button>
+            )}
         </div>
       )}
 

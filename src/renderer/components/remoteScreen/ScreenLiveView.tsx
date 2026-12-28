@@ -496,6 +496,8 @@ export function ScreenLiveView({
   const windowFitBusyRef = useRef(false);
   /** 切后台/断线自动重连时记住先前适配过的窗口，连回同一窗口后自动重新适配，避免状态丢失 */
   const refitOnReconnectRef = useRef<string | null>(null);
+  /** 切后台/断线自动重连时记住正在使用的专属虚拟屏，宽限期过后再连上也能自动重建 */
+  const reopenVirtualDisplayOnReconnectRef = useRef(false);
   const cursorRef = useRef<CursorPoint>({ fx: 0.5, fy: 0.5 });
   const cursorDotRef = useRef<HTMLDivElement | null>(null);
   const [cursorLook, setCursorLook] = useState<CursorDotLook>('hidden');
@@ -2057,16 +2059,7 @@ export function ScreenLiveView({
       }
       setH264Offered(null);
 
-      // 专属虚拟屏随旧会话一起撤掉，重连时不能再选它
-      const goneSourceId = virtualDisplaySourceIdRef.current;
-      if (goneSourceId && prevDisplayIdRef.current === goneSourceId) {
-        prevDisplayIdRef.current = null;
-      }
-      const wantedSourceIds = [
-        requestedSourceId,
-        activeSourceIdRef.current,
-        readScreenPref('display'),
-      ].filter((id) => id && id !== goneSourceId);
+      const prevVirtualId = virtualDisplaySourceIdRef.current;
 
       const listed = await refreshSources();
       if (superseded()) return 'superseded';
@@ -2084,6 +2077,17 @@ export function ScreenLiveView({
         setPhase('disabled');
         return 'refused';
       }
+      // 主机挂起宽限期内虚拟屏还在的话直接续上；只有主机真撤掉了才把它从候选里剔除
+      const hostVirtualId = list.virtualDisplaySourceId ?? null;
+      const goneSourceId = prevVirtualId && hostVirtualId !== prevVirtualId ? prevVirtualId : null;
+      if (goneSourceId && prevDisplayIdRef.current === goneSourceId) {
+        prevDisplayIdRef.current = null;
+      }
+      const wantedSourceIds = [
+        requestedSourceId,
+        activeSourceIdRef.current,
+        readScreenPref('display'),
+      ].filter((id) => id && id !== goneSourceId);
       // 旧版电脑在 Windows、Linux 上也会报缺权限，那里没有这项权限可开
       const denyCapture = () => {
         if (list.platform === 'darwin') {
@@ -2107,9 +2111,10 @@ export function ScreenLiveView({
           .find((item) => item !== undefined);
         const primary = list.displays.find((item) => item.primary) ?? list.displays[0];
         let source = wanted ?? primary;
-        // 适配窗口时临时换成了 fit；重连回到同一已适配窗口时保留 fit，否则回到用户选的缩放方式
+        // 适配窗口或直连回仍在宽限期的虚拟屏时保留 fit，否则回到用户选的缩放方式
         const scaleMode =
-          refitOnReconnectRef.current && source?.id === refitOnReconnectRef.current
+          (refitOnReconnectRef.current && source?.id === refitOnReconnectRef.current) ||
+          (hostVirtualId !== null && source?.id === hostVirtualId)
             ? 'fit'
             : loadStoredScaleMode();
         if (transformRef.current.scaleMode !== scaleMode) {
@@ -2249,6 +2254,47 @@ export function ScreenLiveView({
         } else if (refitTarget) {
           refitOnReconnectRef.current = null;
         }
+        // 切后台超宽限期后虚拟屏已被主机回收：自动重连成功后再重建并切回虚拟屏
+        if (reopenVirtualDisplayOnReconnectRef.current) {
+          if (hostVirtualId !== null && res.sourceId === hostVirtualId) {
+            setVirtualDisplaySourceId(hostVirtualId);
+          } else if (
+            !locked &&
+            list.virtualDisplaySupported === true &&
+            typeof api.ensureVirtualDisplay === 'function'
+          ) {
+            const stageEl = stageRef.current;
+            const viewportWidth = stageEl?.clientWidth || window.innerWidth || 390;
+            const viewportHeight = stageEl?.clientHeight || window.innerHeight || 844;
+            setVirtualDisplayBusy(true);
+            void api
+              .ensureVirtualDisplay(res.sessionId, {
+                viewportWidth,
+                viewportHeight,
+                dpr: window.devicePixelRatio || 1,
+              })
+              .then((ensured) => {
+                if (!mountedRef.current || sessionIdRef.current !== res.sessionId) return;
+                if (ensured.ok) {
+                  setVirtualDisplaySourceId(ensured.sourceId);
+                  setActiveSourceId(ensured.sourceId);
+                  setFrameSize({ width: ensured.width, height: ensured.height });
+                  setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+                  void refreshSources();
+                } else {
+                  reopenVirtualDisplayOnReconnectRef.current = false;
+                }
+              })
+              .catch(() => {
+                reopenVirtualDisplayOnReconnectRef.current = false;
+              })
+              .finally(() => {
+                if (mountedRef.current) setVirtualDisplayBusy(false);
+              });
+          } else if (hostVirtualId === null) {
+            reopenVirtualDisplayOnReconnectRef.current = false;
+          }
+        }
         return 'live';
       } catch (err) {
         if (superseded()) return 'superseded';
@@ -2290,6 +2336,7 @@ export function ScreenLiveView({
       setFreezeStatus('healthy');
       if (autoAttempt === undefined) {
         refitOnReconnectRef.current = null;
+        reopenVirtualDisplayOnReconnectRef.current = false;
       }
       setFittedWindowId(null);
       earlyEventsRef.current = [];
@@ -2876,6 +2923,7 @@ export function ScreenLiveView({
   const handleClose = useCallback(() => {
     connectIdRef.current += 1;
     refitOnReconnectRef.current = null;
+    reopenVirtualDisplayOnReconnectRef.current = false;
     setReconnectPlan(null);
     const sid = dropSession();
     void screenPipRef.current?.exit();
@@ -2974,6 +3022,9 @@ export function ScreenLiveView({
       if (source.id !== refitOnReconnectRef.current) {
         refitOnReconnectRef.current = null;
       }
+      reopenVirtualDisplayOnReconnectRef.current =
+        virtualDisplaySourceIdRef.current !== null &&
+        source.id === virtualDisplaySourceIdRef.current;
       if (source.kind === 'window' && activeSourceIdRef.current?.startsWith('display:')) {
         prevDisplayIdRef.current = activeSourceIdRef.current;
       }
@@ -3084,6 +3135,7 @@ export function ScreenLiveView({
         const aspectHeight = stageEl?.clientHeight || window.innerHeight || 844;
         if (await fitWindowTo(sid, win.id, aspectWidth, aspectHeight)) {
           refitOnReconnectRef.current = win.id;
+          reopenVirtualDisplayOnReconnectRef.current = false;
           setFittedWindowId(win.id);
           setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
         }
@@ -3288,6 +3340,7 @@ export function ScreenLiveView({
         }
         if (prevDisplayIdRef.current === virtualDisplaySourceId) prevDisplayIdRef.current = null;
         refitOnReconnectRef.current = null;
+        reopenVirtualDisplayOnReconnectRef.current = false;
         setVirtualDisplaySourceId(null);
         setFittedWindowId(null);
         void refreshSources();
@@ -3306,6 +3359,7 @@ export function ScreenLiveView({
         reportFailure(res?.error);
         return;
       }
+      reopenVirtualDisplayOnReconnectRef.current = true;
       setVirtualDisplaySourceId(res.sourceId);
       setActiveSourceId(res.sourceId);
       setFrameSize({ width: res.width, height: res.height });
@@ -4299,8 +4353,11 @@ export function ScreenLiveView({
 
   const activeSourceLabel = useMemo(() => {
     if (!sources || !activeSourceId) return t('Desktop');
+    if (virtualDisplaySourceId && activeSourceId === virtualDisplaySourceId) {
+      return t('Virtual screen');
+    }
     return activeSource ? screenSourceLabel(activeSource, t) : t('Desktop');
-  }, [activeSource, activeSourceId, sources, t]);
+  }, [activeSource, activeSourceId, sources, t, virtualDisplaySourceId]);
 
   const renderedRect = useMemo(
     () =>
@@ -4533,6 +4590,11 @@ export function ScreenLiveView({
         onMoveWindowToVirtual={
           virtualDisplaySourceId ? (win) => void handleMoveWindowToVirtual(win.id) : undefined
         }
+        virtualDisplaySourceId={virtualDisplaySourceId}
+        virtualDisplaySupported={sources?.virtualDisplaySupported === true}
+        virtualDisplaySetup={sources?.virtualDisplaySetup}
+        virtualDisplayBusy={virtualDisplayBusy}
+        onToggleVirtualDisplay={handleToggleVirtualDisplay}
         onRefresh={() => {
           void refreshSources();
           void refreshApps();

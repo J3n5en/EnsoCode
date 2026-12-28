@@ -2422,4 +2422,139 @@ describe('ScreenLiveView', () => {
     });
     expect(container.querySelector('[data-enso="screen-window-fit-loading"]')).toBeNull();
   });
+
+  it('keeps or restores the virtual display on background auto-reconnect and supports creating it from the display strip', async () => {
+    vi.useFakeTimers();
+    const vdDisplay = {
+      id: 'display:99',
+      kind: 'display' as const,
+      name: 'Display 2',
+      width: 430,
+      height: 932,
+      x: 1920,
+      y: 0,
+      primary: false,
+      scaleFactor: 2,
+    };
+    const mock = makeMockApi({ virtualDisplaySupported: true });
+    let vdAliveOnHost = false;
+    mock.api.listSources.mockImplementation(async () => ({
+      enabled: true,
+      inputEnabled: true,
+      permissionGranted: true,
+      platform: 'darwin',
+      virtualDisplaySupported: true,
+      virtualDisplaySourceId: vdAliveOnHost ? 'display:99' : null,
+      displays: [
+        {
+          id: 'display:1',
+          kind: 'display' as const,
+          name: 'Display 1 (Primary)',
+          width: 1920,
+          height: 1080,
+          x: 0,
+          y: 0,
+          primary: true,
+          scaleFactor: 2,
+        },
+        ...(vdAliveOnHost ? [vdDisplay] : []),
+      ],
+      windows: [
+        {
+          id: 'window:42',
+          kind: 'window' as const,
+          name: 'Editor',
+          app: 'Code',
+          width: 1200,
+          height: 800,
+          x: 100,
+          y: 100,
+          primary: false as const,
+        },
+      ],
+    }));
+    let startSeq = 0;
+    mock.api.start.mockImplementation(async (opts?: { sourceId?: string }) => {
+      startSeq += 1;
+      const sourceId = opts?.sourceId === 'display:99' ? 'display:99' : 'display:1';
+      return {
+        ok: true as const,
+        sessionId: `sess-${startSeq}`,
+        sourceId,
+        width: sourceId === 'display:99' ? 430 : 1280,
+        height: sourceId === 'display:99' ? 932 : 720,
+      };
+    });
+    mock.api.ensureVirtualDisplay.mockImplementation(async () => {
+      vdAliveOnHost = true;
+      return {
+        ok: true as const,
+        displayId: 99,
+        sourceId: 'display:99',
+        width: 430,
+        height: 932,
+      };
+    });
+    mock.api.destroyVirtualDisplay.mockImplementation(async () => {
+      vdAliveOnHost = false;
+      return { ok: true as const };
+    });
+    window.electronAPI = {
+      env: { platform: 'darwin' },
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+
+    mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // Open Displays & Windows and create virtual screen from the display strip
+    const sourceOrb = container.querySelector(
+      '[data-enso="screen-source-orb"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      sourceOrb.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const addVdBtn = container.querySelector(
+      '[data-enso="app-library-virtual-display-add"]'
+    ) as HTMLButtonElement;
+    expect(addVdBtn).not.toBeNull();
+    await act(async () => {
+      addVdBtn.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mock.api.ensureVirtualDisplay).toHaveBeenCalledTimes(1);
+    expect(
+      container.querySelector('[data-enso="app-library-virtual-display-close"]')
+    ).not.toBeNull();
+
+    // Case 1: iOS background -> host suspends stream but keeps virtual display in grace window
+    mock.api.start.mockClear();
+    mock.api.ensureVirtualDisplay.mockClear();
+    act(() => {
+      mock.emitEvent({ kind: 'stopped', sessionId: 'sess-1', reason: 'client-stopped' });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mock.api.start).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceId: 'display:99' })
+    );
+    expect(mock.api.ensureVirtualDisplay).not.toHaveBeenCalled();
+
+    // Case 2: host grace window expired -> virtual display gone on host, auto-reconnect recreates it
+    vdAliveOnHost = false;
+    mock.api.start.mockClear();
+    mock.api.ensureVirtualDisplay.mockClear();
+    act(() => {
+      mock.emitEvent({ kind: 'stopped', sessionId: 'sess-2', reason: 'client-stopped' });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mock.api.start).toHaveBeenCalledWith(expect.objectContaining({ sourceId: 'primary' }));
+    expect(mock.api.ensureVirtualDisplay).toHaveBeenCalledTimes(1);
+  });
 });

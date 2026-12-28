@@ -148,6 +148,8 @@ export interface RemoteScreenControllerDeps {
   virtualDisplay?: VirtualDisplayManager;
   /** 尚未具备专属虚拟屏条件时的安装引导标识（如 Windows 未装 SudoVDA 驱动） */
   virtualDisplaySetup?: () => 'install-driver' | undefined;
+  /** 移动端挂起断流后保留专属虚拟屏的宽限期（毫秒），超时才撤屏归位 */
+  virtualDisplaySuspendGraceMs?: number;
   idleTimeoutMs?: number;
   now?: () => number;
   windowFitManager?: WindowFitManager;
@@ -257,6 +259,9 @@ export class RemoteScreenController {
   private driver: CaptureDriver | null = null;
   private windowFitManager: WindowFitManager | null = null;
   private closingVirtualDisplay: Promise<void> | null = null;
+  private virtualDisplayGraceTimer: ReturnType<typeof setTimeout> | undefined;
+  private virtualDisplayOwnerViewerId: number | null = null;
+  private readonly virtualDisplaySuspendGraceMs: number;
   private bannerPassthroughDepth = 0;
   private bannerRestoreTimer: ReturnType<typeof setTimeout> | undefined;
   private readonly idleTimeoutMs: number;
@@ -278,6 +283,7 @@ export class RemoteScreenController {
 
   constructor(private readonly deps: RemoteScreenControllerDeps) {
     this.idleTimeoutMs = deps.idleTimeoutMs ?? REMOTE_SCREEN_DEFAULTS.idleTimeoutMs;
+    this.virtualDisplaySuspendGraceMs = deps.virtualDisplaySuspendGraceMs ?? 5 * 60_000;
     this.now = deps.now ?? Date.now;
     this.newVideoAttempt = createVideoLog(this.now, Boolean(deps.resolveMdnsCandidate));
   }
@@ -471,6 +477,17 @@ export class RemoteScreenController {
       return null;
     };
 
+    // 若旧观看端挂起保留的虚拟屏被另一个观看端接管，先撤掉再枚举画面源
+    if (
+      this.virtualDisplayGraceTimer &&
+      this.virtualDisplayOwnerViewerId !== null &&
+      this.virtualDisplayOwnerViewerId !== viewerId
+    ) {
+      await this.releaseVirtualDisplay();
+      const leftAfterVd = live();
+      if (leftAfterVd) return leftAfterVd;
+    }
+
     const list = await this.listSources();
     const left = live();
     if (left) return left;
@@ -518,7 +535,8 @@ export class RemoteScreenController {
     }
 
     if (this.active) {
-      this.teardownActive('replaced');
+      const sameViewer = this.active.viewerId === viewerId;
+      this.teardownActive('replaced', undefined, true, sameViewer);
     }
 
     const sessionId = randomUUID();
@@ -563,6 +581,10 @@ export class RemoteScreenController {
       idleTimer: undefined,
     };
     this.active = session;
+    this.clearVirtualDisplayGraceTimer();
+    if (this.deps.virtualDisplay?.getState().active) {
+      this.virtualDisplayOwnerViewerId = viewerId;
+    }
     this.resetIdleTimer(session);
     this.deps.keepDisplayAwake?.(true);
 
@@ -2099,7 +2121,32 @@ export class RemoteScreenController {
     return this.closingVirtualDisplay;
   }
 
+  private clearVirtualDisplayGraceTimer(): void {
+    if (!this.virtualDisplayGraceTimer) return;
+    clearTimeout(this.virtualDisplayGraceTimer);
+    this.virtualDisplayGraceTimer = undefined;
+  }
+
+  private scheduleVirtualDisplayGraceTeardown(viewerId: number, after?: Promise<void>): void {
+    this.clearVirtualDisplayGraceTimer();
+    if (this.virtualDisplaySuspendGraceMs <= 0) {
+      void this.releaseVirtualDisplay(after);
+      return;
+    }
+    this.virtualDisplayOwnerViewerId = viewerId;
+    const timer = setTimeout(() => {
+      if (this.virtualDisplayGraceTimer !== timer) return;
+      this.virtualDisplayGraceTimer = undefined;
+      this.virtualDisplayOwnerViewerId = null;
+      if (!this.active) void this.releaseVirtualDisplay(after);
+    }, this.virtualDisplaySuspendGraceMs);
+    timer.unref?.();
+    this.virtualDisplayGraceTimer = timer;
+  }
+
   private releaseVirtualDisplay(after?: Promise<void>): Promise<void> {
+    this.clearVirtualDisplayGraceTimer();
+    this.virtualDisplayOwnerViewerId = null;
     const vd = this.deps.virtualDisplay;
     if (!vd) return Promise.resolve();
     const closing: Promise<void> = (after ? after.then(() => vd.teardown()) : vd.teardown())
@@ -2133,8 +2180,10 @@ export class RemoteScreenController {
       return { ok: false, error: 'Virtual display is not supported on this host.' };
     }
     this.resetIdleTimer(session);
+    this.clearVirtualDisplayGraceTimer();
     const created = await vd.ensureDisplay(opts);
     if (!created.ok) return created;
+    this.virtualDisplayOwnerViewerId = viewerId;
 
     const switched = await this.switchSource(viewerId, sessionId, created.sourceId);
     if (!switched.ok) {
@@ -2239,13 +2288,28 @@ export class RemoteScreenController {
 
   disconnectViewer(viewerId: number, notifyClient = false): void {
     this.bumpViewer(viewerId);
-    if (this.active?.viewerId !== viewerId) return;
-    this.teardownActive('client-stopped', undefined, notifyClient);
+    if (this.active?.viewerId !== viewerId) {
+      // 页面/连接彻底销毁时，立即清理该观看端挂起宽限中的虚拟屏
+      if (
+        !notifyClient &&
+        this.virtualDisplayGraceTimer &&
+        this.virtualDisplayOwnerViewerId === viewerId
+      ) {
+        void this.releaseVirtualDisplay();
+      }
+      return;
+    }
+    // notifyClient=true 仅用于移动链路 suspended 断流，给虚拟屏一段重连宽限期
+    this.teardownActive('client-stopped', undefined, notifyClient, notifyClient);
   }
 
   onEnabledChanged(enabled: boolean): void {
-    if (!enabled && this.active) {
-      this.teardownActive('disabled');
+    if (!enabled) {
+      if (this.active) {
+        this.teardownActive('disabled');
+      } else if (this.virtualDisplayGraceTimer) {
+        void this.releaseVirtualDisplay();
+      }
     }
   }
 
@@ -2302,7 +2366,8 @@ export class RemoteScreenController {
   private teardownActive(
     reason: RemoteScreenStopReason,
     detail?: string,
-    notifyClient = true
+    notifyClient = true,
+    preserveVirtualDisplay = false
   ): void {
     const session = this.active;
     if (!session) return;
@@ -2343,12 +2408,16 @@ export class RemoteScreenController {
         .catch(() => console.log('[remote-screen] auto-lock-on-disconnect failed'));
     }
     this.deps.banner.hide();
-    // 适配可能是在虚拟屏上做的：先还原适配，再撤屏归位
+    // 适配可能是在虚拟屏上做的：先还原适配，再撤屏归位；挂起或同端顶替时留宽限期以免切后台丢屏
     const restoring = this.windowFitManager?.restoreAll().then(
       () => undefined,
       () => undefined
     );
-    void this.releaseVirtualDisplay(restoring);
+    if (preserveVirtualDisplay && this.deps.virtualDisplay?.getState().active) {
+      this.scheduleVirtualDisplayGraceTeardown(session.viewerId, restoring);
+    } else {
+      void this.releaseVirtualDisplay(restoring);
+    }
     const releaseLease = () => this.deps.releaseForegroundLease(session.leaseOwner);
     // 还原字号要抢前台按键，按着的左键也要先松开；都做完再让出键鼠，否则会落进别人正在用的 app
     if (restoring || letGo) void Promise.all([restoring, letGo]).then(releaseLease);
