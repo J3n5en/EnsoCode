@@ -563,6 +563,8 @@ export const zhTranslations: Record<string, string> = {
   'Incoming Changes': '传入更改',
   'Outgoing Changes': '传出更改',
   'View diff in Changes': '在改动中查看差异',
+  'Copy full SHA': '复制完整 SHA',
+  'SHA copied': '已复制 SHA',
   'Back to working tree': '回到工作区',
   'Refs: {{refs}}': '引用：{{refs}}',
   '{{count}} more refs: {{refs}}': '还有 {{count}} 个引用：{{refs}}',

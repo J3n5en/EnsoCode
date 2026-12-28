@@ -4,9 +4,25 @@ import type {
   GitHistoryEntry,
   GitRequest,
 } from '@shared/types/git';
-import { ChevronDown, FileDiff, Loader2 } from 'lucide-react';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, Copy, FileDiff, Loader2 } from 'lucide-react';
+import {
+  type ReactElement,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Button } from '@/components/ui/button';
+import {
+  ContextMenu,
+  ContextMenuItem,
+  ContextMenuPopup,
+  ContextMenuTrigger,
+} from '@/components/ui/context-menu';
+import { addToast } from '@/components/ui/toast';
 import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui/tooltip';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
@@ -35,6 +51,41 @@ const ROW_HEIGHT_ESTIMATES = { list: 43, graph: 26.25 } as const;
 const ROW_OVERSCAN = 6;
 
 type Viewport = { scrollTop: number; height: number };
+
+/** 提交行右键菜单：只做复制完整 SHA（Revert / Reset 不在产品范围内） */
+function CommitContextMenu({
+  commit,
+  open,
+  onOpenChange,
+  onCopySha,
+  children,
+}: {
+  commit: GitHistoryEntry;
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  onCopySha: (hash: string) => void;
+  children: ReactElement;
+}) {
+  const { t } = useI18n();
+  return (
+    <ContextMenu open={open} onOpenChange={onOpenChange}>
+      <ContextMenuTrigger
+        key="trigger"
+        render={children as ReactElement<Record<string, unknown>>}
+      />
+      <ContextMenuPopup key="popup" className="min-w-40">
+        <ContextMenuItem
+          key={commit.hash}
+          data-git-copy-sha={commit.hash}
+          onClick={() => onCopySha(commit.hash)}
+        >
+          <Copy aria-hidden="true" className="size-3.5" />
+          {t('Copy full SHA')}
+        </ContextMenuItem>
+      </ContextMenuPopup>
+    </ContextMenu>
+  );
+}
 
 /** 行高按「提交 + 视图 + 是否展开」记：各视图、展开/收起之间不会互相盖掉量到的高度 */
 const heightKey = (hash: string, view: 'list' | 'graph', expanded: boolean) =>
@@ -126,6 +177,7 @@ export function GitHistoryView({
   const [graphLoading, setGraphLoading] = useState(false);
   const [graphLoaded, setGraphLoaded] = useState(false);
   const [graphError, setGraphError] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ hash: string; view: 'list' | 'graph' } | null>(null);
   const graphLoadedRef = useRef(false);
   const graphLoadedKeyRef = useRef('');
   const graphLoadedCountRef = useRef(0);
@@ -186,7 +238,8 @@ export function GitHistoryView({
   useLayoutEffect(() => {
     const node = scrollRef.current;
     if (!node) return;
-    const sync = () =>
+    const sync = () => {
+      setMenu(null);
       setViewport((previous) => {
         // 面板收起 / 切走时量到 0，别把已知高度清掉，否则整段历史又会全铺进 DOM
         const height = node.clientHeight > 0 ? node.clientHeight : previous.height;
@@ -194,6 +247,7 @@ export function GitHistoryView({
           ? previous
           : { height, scrollTop: node.scrollTop };
       });
+    };
     sync();
     node.addEventListener('scroll', sync, { passive: true });
     let observer: ResizeObserver | null = null;
@@ -215,6 +269,18 @@ export function GitHistoryView({
   }, []);
 
   useEffect(() => () => rowObserver.current?.disconnect(), []);
+
+  const copySha = useCallback(
+    async (hash: string) => {
+      try {
+        await navigator.clipboard.writeText(hash);
+        addToast({ type: 'success', title: t('SHA copied') });
+      } catch {
+        addToast({ type: 'error', title: t('Copy failed') });
+      }
+    },
+    [t]
+  );
 
   const displayCount = view === 'graph' ? graph.length : commits.length;
   const heights = useMemo(() => {
@@ -383,7 +449,10 @@ export function GitHistoryView({
               aria-selected={view === 'list'}
               variant={view === 'list' ? 'secondary' : 'ghost'}
               size="xs"
-              onClick={() => onViewChange('list')}
+              onClick={() => {
+                setMenu(null);
+                onViewChange('list');
+              }}
             >
               {t('History list')}
             </Button>
@@ -392,7 +461,10 @@ export function GitHistoryView({
               aria-selected={view === 'graph'}
               variant={view === 'graph' ? 'secondary' : 'ghost'}
               size="xs"
-              onClick={() => onViewChange('graph')}
+              onClick={() => {
+                setMenu(null);
+                onViewChange('graph');
+              }}
             >
               {t('History graph')}
             </Button>
@@ -520,8 +592,21 @@ export function GitHistoryView({
                   <div className="flex min-w-0 items-stretch">
                     {row ? (
                       <Tooltip>
-                        <TooltipTrigger {...graphButtonProps}>{graphRowContent}</TooltipTrigger>
+                        <CommitContextMenu
+                          key="menu"
+                          commit={commit}
+                          open={menu?.hash === commit.hash && menu.view === view}
+                          onOpenChange={(open) =>
+                            setMenu(open ? { hash: commit.hash, view } : null)
+                          }
+                          onCopySha={copySha}
+                        >
+                          <TooltipTrigger key={commit.hash} {...graphButtonProps}>
+                            {graphRowContent}
+                          </TooltipTrigger>
+                        </CommitContextMenu>
                         <TooltipPopup
+                          key="tooltip"
                           className="max-w-md"
                           side="right"
                           align="start"
@@ -531,39 +616,47 @@ export function GitHistoryView({
                         </TooltipPopup>
                       </Tooltip>
                     ) : (
-                      <button
-                        type="button"
-                        aria-expanded={expanded}
-                        aria-controls={expanded ? `${id}-${commit.hash}` : undefined}
-                        className={cn(
-                          'flex min-w-0 items-start gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring',
-                          'flex-1',
-                          expanded && 'bg-brand/10 dark:bg-brand/15'
-                        )}
-                        title={`${commit.subject}\n${commit.hash}\n${commit.author} · ${commit.date}`}
-                        onClick={toggle}
+                      <CommitContextMenu
+                        commit={commit}
+                        open={menu?.hash === commit.hash && menu.view === view}
+                        onOpenChange={(open) => setMenu(open ? { hash: commit.hash, view } : null)}
+                        onCopySha={copySha}
                       >
-                        <ChevronDown
-                          aria-hidden="true"
+                        <button
+                          key={commit.hash}
+                          type="button"
+                          aria-expanded={expanded}
+                          aria-controls={expanded ? `${id}-${commit.hash}` : undefined}
                           className={cn(
-                            'mt-0.5 size-3.5 shrink-0 text-muted-foreground',
-                            !expanded && '-rotate-90'
+                            'flex min-w-0 items-start gap-1.5 rounded-md px-2 py-1.5 text-left hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring',
+                            'flex-1',
+                            expanded && 'bg-brand/10 dark:bg-brand/15'
                           )}
-                        />
-                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                          <span className="flex min-w-0 items-center gap-1.5 text-xs">
-                            <GitHistoryRefBadges refs={commit.refs} rowWidth={rowWidth} />
-                            <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
+                          title={`${commit.subject}\n${commit.hash}\n${commit.author} · ${commit.date}`}
+                          onClick={toggle}
+                        >
+                          <ChevronDown
+                            aria-hidden="true"
+                            className={cn(
+                              'mt-0.5 size-3.5 shrink-0 text-muted-foreground',
+                              !expanded && '-rotate-90'
+                            )}
+                          />
+                          <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                            <span className="flex min-w-0 items-center gap-1.5 text-xs">
+                              <GitHistoryRefBadges refs={commit.refs} rowWidth={rowWidth} />
+                              <span className="min-w-0 flex-1 truncate">{commit.subject}</span>
+                            </span>
+                            <span className="flex min-w-0 gap-2 text-[11px] text-muted-foreground">
+                              <span className="shrink-0 font-mono">{commit.hash.slice(0, 7)}</span>
+                              <span className="min-w-0 flex-1 truncate">{commit.author}</span>
+                              <time className="shrink-0" dateTime={commit.date}>
+                                {new Date(commit.date).toLocaleDateString()}
+                              </time>
+                            </span>
                           </span>
-                          <span className="flex min-w-0 gap-2 text-[11px] text-muted-foreground">
-                            <span className="shrink-0 font-mono">{commit.hash.slice(0, 7)}</span>
-                            <span className="min-w-0 flex-1 truncate">{commit.author}</span>
-                            <time className="shrink-0" dateTime={commit.date}>
-                              {new Date(commit.date).toLocaleDateString()}
-                            </time>
-                          </span>
-                        </span>
-                      </button>
+                        </button>
+                      </CommitContextMenu>
                     )}
                     <Button
                       type="button"
