@@ -5807,6 +5807,9 @@ export const zhTranslations: Record<string, string> = {
   'in the toolbar': '可再次查看',
   'To see this again, show the toolbars and tap': '再次查看：先展开工具栏，再点',
   'Dedicated virtual screen': '专属虚拟屏',
+  'Virtual screen': '虚拟屏',
+  'Close virtual screen': '关闭虚拟屏',
+  'Creating…': '创建中…',
   'Dedicated virtual display driver': '专属虚拟屏驱动',
   'Optional. Installs the open-source SudoVDA driver (downloads ~280 KB, requires administrator permission and trusts its driver certificate) so paired devices can create an adaptive virtual screen matched to their viewport.':
     '可选。安装开源 SudoVDA 虚拟屏驱动（需下载约 280 KB、请求管理员权限并信任其驱动证书），装好后配对设备可按自身屏幕比例动态创建专属虚拟屏。',

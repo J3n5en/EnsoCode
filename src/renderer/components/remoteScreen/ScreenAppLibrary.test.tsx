@@ -393,4 +393,38 @@ describe('ScreenAppLibrary', () => {
     const portraitGrid = container.querySelector('[data-enso="app-library-running-grid"]');
     expect(portraitGrid?.className).not.toContain('sm:grid-cols-2');
   });
+
+  it('shows the add virtual screen entry in the display strip and inline close when active', () => {
+    const onToggleVirtualDisplay = vi.fn();
+    renderLibrary({
+      virtualDisplaySupported: true,
+      virtualDisplaySourceId: null,
+      onToggleVirtualDisplay,
+    });
+
+    const addBtn = container.querySelector(
+      '[data-enso="app-library-virtual-display-add"]'
+    ) as HTMLButtonElement | null;
+    expect(addBtn).not.toBeNull();
+    expect(addBtn?.textContent).toContain('Virtual screen');
+    act(() => addBtn?.click());
+    expect(onToggleVirtualDisplay).toHaveBeenCalledTimes(1);
+
+    // Active virtual display shows "Virtual screen" label + inline close button and hides the add button
+    renderLibrary({
+      virtualDisplaySupported: true,
+      virtualDisplaySourceId: 'display-2',
+      activeSourceId: 'display-2',
+      onToggleVirtualDisplay,
+    });
+    expect(container.querySelector('[data-enso="app-library-virtual-display-add"]')).toBeNull();
+    const vdSelectBtn = container.querySelector('[data-enso="app-library-display-display-2"]');
+    expect(vdSelectBtn?.textContent).toContain('Virtual screen');
+    const closeVdBtn = container.querySelector(
+      '[data-enso="app-library-virtual-display-close"]'
+    ) as HTMLButtonElement | null;
+    expect(closeVdBtn).not.toBeNull();
+    act(() => closeVdBtn?.click());
+    expect(onToggleVirtualDisplay).toHaveBeenCalledTimes(2);
+  });
 });
