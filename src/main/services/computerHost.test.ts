@@ -551,7 +551,21 @@ describe('ComputerHost', () => {
       expect(all.backend.clicks).toHaveLength(1);
     });
 
-    it('SecurityAgent 授权框：开了「允许所有应用」也拒绝，且不询问', async () => {
+    it('Keychain Access 凭据库：开了「允许所有应用」也拒绝，且不询问', async () => {
+      const keychain = setup(
+        {
+          name: 'Keychain Access',
+          bundleId: 'com.apple.keychainaccess',
+          path: '/System/Applications/Utilities/Keychain Access.app',
+        },
+        { allowAll: true }
+      );
+      await expect(keychain.run()).rejects.toThrow(/Blocked computer control of Keychain Access/);
+      expect(keychain.prompts).toEqual([]);
+      expect(keychain.backend.clicks).toEqual([]);
+    });
+
+    it('SecurityAgent 认证弹窗：开启「允许所有应用」时允许操作', async () => {
       const agent = setup(
         {
           name: 'SecurityAgent',
@@ -560,9 +574,9 @@ describe('ComputerHost', () => {
         },
         { allowAll: true }
       );
-      await expect(agent.run()).rejects.toThrow(/Blocked computer control of SecurityAgent/);
+      await agent.run();
       expect(agent.prompts).toEqual([]);
-      expect(agent.backend.clicks).toEqual([]);
+      expect(agent.backend.clicks).toHaveLength(1);
     });
   });
 

@@ -32,35 +32,10 @@ interface SensitiveTargetRule extends SensitiveTargetDenial {
 
 /**
  * 不可绕过的敏感目标黑名单：即使开启 allowAll 或写入了名单文件也必须拒绝。
- * 覆盖 macOS SecurityAgent、Keychain Access、Passwords、coreauthd/TCC 代理、
- * 主流密码管理器，以及 Windows 凭据管理器与密码管理器（Windows UAC 允许经由授权服务操控）。
- * macOS 系统设置不在此列：按普通 app 授权；其中弹出的密码 / Touch ID 框由上述代理与 protectedSetting 拦下。
+ * 覆盖 macOS Keychain Access、Passwords、主流密码管理器，以及 Windows 安全中心凭据框与密码管理器
+ * （macOS SecurityAgent/CoreAuth 系统认证弹窗与 Windows UAC 已放行）。
  */
 const SENSITIVE_TARGET_RULES: readonly SensitiveTargetRule[] = [
-  {
-    category: 'system-security',
-    rule: 'macos-security-agent',
-    reason: 'macOS SecurityAgent authentication dialog is security-protected',
-    bundleIds: [
-      'com.apple.securityagent',
-      'com.apple.security.authorizationhost',
-      'com.apple.security.authtrampoline',
-      'com.apple.ctkahp',
-    ],
-    executables: ['securityagent', 'authorizationhost', 'authtrampoline'],
-    pathSegments: ['/securityagent.app'],
-    names: ['securityagent', 'authorizationhost'],
-  },
-  {
-    category: 'system-security',
-    rule: 'macos-coreauth-tcc',
-    reason: 'macOS LocalAuthentication / coreauthd / TCC agent is security-protected',
-    bundleIds: ['com.apple.coreauthui', 'com.apple.localauthentication.uiagent', 'com.apple.tccd'],
-    bundleIdPrefixes: ['com.apple.localauthentication.'],
-    executables: ['coreauthd', 'coreauthui', 'tccd', 'localauthenticationuiagent'],
-    pathSegments: ['/localauthentication.framework/', '/coreauthui.app', '/tcc.framework/'],
-    names: ['coreauthd', 'coreauthui', 'tccd'],
-  },
   {
     category: 'credential-store',
     rule: 'macos-keychain-access',
