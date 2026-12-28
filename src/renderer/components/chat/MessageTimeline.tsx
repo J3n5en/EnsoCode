@@ -972,20 +972,76 @@ export function MessageTimeline({
     startReachedLatch.current = false;
   }
   const requestOlder = () => {
-    if (!onStartReached || startReachedLatch.current) return;
+    if (!onStartReached || historyLoading || startReachedLatch.current) return;
     startReachedLatch.current = true;
     onStartReached();
   };
+  const forceRequestOlder = () => {
+    if (!onStartReached || historyLoading) return;
+    startReachedLatch.current = false;
+    requestOlder();
+  };
+  const olderFrameRef = useRef(0);
+  const requestOlderRef = useRef(requestOlder);
+  requestOlderRef.current = requestOlder;
+  const scheduleRequestOlder = useCallback(() => {
+    cancelAnimationFrame(olderFrameRef.current);
+    olderFrameRef.current = requestAnimationFrame(() => requestOlderRef.current());
+  }, []);
+  useEffect(() => () => cancelAnimationFrame(olderFrameRef.current), []);
+  const atTopForOlder = (): boolean => {
+    const scroller = scrollerRef.current;
+    if (scroller && scroller.scrollTop <= 80) return true;
+    return virtualize && renderedStartRef.current === firstItemIndex;
+  };
+  const scrollbarDragCleanupRef = useRef<(() => void) | null>(null);
+  const tryLoadOlderAtTop = (target: EventTarget | null) => {
+    if (!onStartReached || historyLoading || !atTopForOlder()) return;
+    let node =
+      target && typeof target === 'object' && 'parentElement' in target
+        ? (target as HTMLElement)
+        : null;
+    while (node && node !== scrollerRef.current) {
+      if (node.scrollTop > 0) return;
+      node = node.parentElement;
+    }
+    forceRequestOlder();
+  };
+  const startScrollbarDrag = (target: EventTarget | null) => {
+    if (target !== scrollerRef.current) return;
+    scrollbarDragCleanupRef.current?.();
+    holdUserScroll();
+    const done = () => {
+      scrollbarDragCleanupRef.current = null;
+      window.removeEventListener('pointerup', done);
+      window.removeEventListener('pointercancel', done);
+      window.removeEventListener('mouseup', done);
+      releaseUserScroll();
+    };
+    scrollbarDragCleanupRef.current = () => {
+      window.removeEventListener('pointerup', done);
+      window.removeEventListener('pointercancel', done);
+      window.removeEventListener('mouseup', done);
+    };
+    window.addEventListener('pointerup', done, { once: true });
+    window.addEventListener('pointercancel', done, { once: true });
+    window.addEventListener('mouseup', done, { once: true });
+  };
+  useEffect(() => () => scrollbarDragCleanupRef.current?.(), []);
   /*
    * Virtuoso 的 startReached 按首行绝对下标去重：新页整段并进首行过程组、或整页只有孤立
    * toolResult 时 firstItemIndex 不动，它不会再报，停在半截。落页后首行仍在渲染范围就接着翻。
    */
-  // biome-ignore lint/correctness/useExhaustiveDependencies: 只在新页落地 / 加载结束时判定
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 只在新页落地 / 加载结束 / 游标可用时判定
   useEffect(() => {
-    if (virtualize && !historyLoading && renderedStartRef.current === firstItemIndex) {
-      requestOlder();
+    if (historyLoading || !onStartReached) return;
+    if (virtualize) {
+      if (renderedStartRef.current === firstItemIndex) requestOlder();
+      return;
     }
-  }, [olderCursor, historyLoading]);
+    const scroller = scrollerRef.current;
+    if (scroller && scroller.scrollTop < 80) requestOlder();
+  }, [virtualize, olderCursor, historyLoading, firstItemIndex, hasOlder]);
 
   // 两条渲染路径（虚拟化 / 全量）共用，保证外观完全一致
   const searchHighlight = useMemo(
@@ -1100,7 +1156,7 @@ export function MessageTimeline({
     historyLoading,
     hasOlder,
     everHadOlderRef.current,
-    !virtualize && fitsViewport
+    virtualize || fitsViewport
   );
   // biome-ignore lint/correctness/useExhaustiveDependencies: firstItemIndex / 行数只作「内容变了」信号，effect 内重测 scroller
   useLayoutEffect(() => {
@@ -1121,7 +1177,7 @@ export function MessageTimeline({
   }, [virtualize, hasOlder, historyLoading, firstItemIndex, folded.length, items.length]);
   const chrome: TimelineChrome = {
     pageChrome,
-    onLoadMore: pageChrome === 'more' ? requestOlder : undefined,
+    onLoadMore: pageChrome === 'more' ? forceRequestOlder : undefined,
     busy,
     loading: !!loading,
     since: generationElapsedOrigin({ loading: !!loading, runStartedAt, lastOutputAt }),
@@ -1137,10 +1193,20 @@ export function MessageTimeline({
             ref={rootRef}
             data-enso="timeline"
             className="@container relative min-h-24 flex-1"
-            onWheel={markUserScroll}
+            onWheel={(e) => {
+              markUserScroll();
+              if (e.deltaY < 0) tryLoadOlderAtTop(e.target);
+            }}
             onKeyDown={(e) => {
               markUserScroll();
               collapseTurnOnEscape(e);
+              if (
+                !e.defaultPrevented &&
+                (e.key === 'ArrowUp' || e.key === 'PageUp' || e.key === 'Home') &&
+                !(e.target as HTMLElement)?.closest?.(EDITABLE_TARGET)
+              ) {
+                tryLoadOlderAtTop(e.target);
+              }
             }}
             // 捕获阶段：行内长按菜单的触发器会拦下 touchstart 冒泡
             onTouchStartCapture={(e) => {
@@ -1148,12 +1214,8 @@ export function MessageTimeline({
               if (scrollerRef.current?.contains(e.target as Node)) holdUserScroll();
             }}
             onTouchEnd={releaseUserScroll}
-            onPointerDown={(e) => {
-              // 只认滚动条拖拽（落点即滚动容器本身）；点行内按钮不算滚动意图
-              if (e.target !== scrollerRef.current) return;
-              holdUserScroll();
-              window.addEventListener('pointerup', releaseUserScroll, { once: true });
-            }}
+            onPointerDown={(e) => startScrollbarDrag(e.target)}
+            onMouseDown={(e) => startScrollbarDrag(e.target)}
           >
             <NavRail items={navItems} activeKey={activeNavKey} onJump={jumpTo} />
             {quotable && <QuoteSelectionButton containerRef={rootRef} />}
@@ -1258,13 +1320,16 @@ export function MessageTimeline({
                    * 画面就停在工具开头。完成态不再默认展开，所以只有 loading 才复现。
                    */
                   if (!userScrollingRef.current) {
-                    if (atBottomRef.current) pinToBottom();
-                    return;
-                  }
-                  const value = isScrolledToEnd(el);
-                  if (value !== atBottomRef.current) {
-                    atBottomRef.current = value;
-                    setAtBottom(value);
+                    if (atBottomRef.current) {
+                      pinToBottom();
+                      return;
+                    }
+                  } else {
+                    const value = isScrolledToEnd(el);
+                    if (value !== atBottomRef.current) {
+                      atBottomRef.current = value;
+                      setAtBottom(value);
+                    }
                   }
                   if (onStartReached) {
                     if (el.scrollTop < 80 && !startReachedLatch.current) {
@@ -1321,6 +1386,13 @@ export function MessageTimeline({
                 rangeChanged={({ startIndex }) => {
                   renderedStartRef.current = startIndex;
                   if (startIndex > firstItemIndex + 4) startReachedLatch.current = false;
+                  else if (
+                    startIndex === firstItemIndex &&
+                    !historyLoading &&
+                    !startReachedLatch.current
+                  ) {
+                    scheduleRequestOlder();
+                  }
                   scheduleActiveNavKey(() => {
                     const dataIndex = Math.max(0, startIndex - firstItemIndex);
                     let current: string | null = null;

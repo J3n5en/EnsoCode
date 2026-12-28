@@ -26,6 +26,30 @@ describe('resolveParentHistoryFile', () => {
     expect(resolveParentHistoryFile(sessionDir, undefined)).toBeNull();
     expect(resolveParentHistoryFile(sessionDir, '')).toBeNull();
   });
+
+  it('handles Windows drive and directory casing while rejecting escapes', () => {
+    const winDir = 'C:\\Users\\Alice\\AppData\\Roaming\\EnsoCode\\agent\\sessions';
+    const sameLowerDrive =
+      'c:\\users\\alice\\appdata\\roaming\\ensocode\\agent\\sessions\\2026-01-01.jsonl';
+    expect(resolveParentHistoryFile(winDir, sameLowerDrive, 'win32')).toBe(
+      path.win32.resolve(sameLowerDrive)
+    );
+    expect(
+      resolveParentHistoryFile(
+        winDir,
+        'C:\\Users\\Alice\\AppData\\Roaming\\EnsoCode\\agent\\sessions-other\\a.jsonl',
+        'win32'
+      )
+    ).toBeNull();
+    expect(
+      resolveParentHistoryFile(
+        winDir,
+        'C:\\Users\\Alice\\AppData\\Roaming\\EnsoCode\\agent\\escape.jsonl',
+        'win32'
+      )
+    ).toBeNull();
+    expect(resolveParentHistoryFile(winDir, 'D:\\agent\\sessions\\a.jsonl', 'win32')).toBeNull();
+  });
 });
 
 const makeBranch = (count: number, text = (i: number) => `m${i}`) =>

@@ -1558,7 +1558,9 @@ export function getAgentSessionDir(): string {
 /** 根会话 pi jsonl：直接位于 sessions 目录下的 .jsonl，且不是 child 的 enso- safe journal */
 function rootSessionFile(sessionDir: string, file: string): string | null {
   const resolved = resolveParentHistoryFile(sessionDir, file);
-  if (!resolved || path.dirname(resolved) !== path.resolve(sessionDir)) return null;
+  if (!resolved || path.relative(path.resolve(sessionDir), path.dirname(resolved)) !== '') {
+    return null;
+  }
   const name = path.basename(resolved);
   return name.endsWith('.jsonl') && !name.startsWith('enso-') ? resolved : null;
 }

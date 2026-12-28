@@ -10,8 +10,11 @@ import type { NavRailItem } from './NavRail';
 let navItems: NavRailItem[] = [];
 let virtuosoProps: {
   atBottomStateChange: (value: boolean) => void;
+  firstItemIndex: number;
   followOutput: (isAtBottom: boolean) => unknown;
+  rangeChanged?: (range: { startIndex: number; endIndex: number }) => void;
   scrollerRef: (el: unknown) => void;
+  startReached?: () => void;
 } | null = null;
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
@@ -282,5 +285,124 @@ describe('MessageTimeline 右侧面板宽度动画（虚拟化）', () => {
     await reportLeftBottom();
     expect(writes).toBe(0);
     expect(bottomButton()).toBeDefined();
+  });
+});
+
+describe('MessageTimeline 顶部翻页恢复', () => {
+  it('虚拟列表滚到顶部继续向上滚轮时可重试拉取更早历史，且内层可滚元素不误触', async () => {
+    const onStartReached = vi.fn();
+    let rafId = 0;
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      const id = ++rafId;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      rafQueue.delete(id);
+    });
+    const flushFrames = async () => {
+      const pending = [...rafQueue.values()];
+      rafQueue.clear();
+      await act(async () => {
+        for (const cb of pending) cb(0);
+      });
+    };
+
+    await act(async () =>
+      root.render(
+        createElement(MessageTimeline, {
+          items,
+          busy: false,
+          running: false,
+          emptyTitle: 'Project',
+          hasOlder: true,
+          olderCursor: '60:0',
+          onStartReached,
+        })
+      )
+    );
+    const vProps = virtuosoProps;
+    if (!vProps) throw new Error('Missing Virtuoso props');
+    vi.stubGlobal('HTMLElement', window.HTMLElement);
+    const vScroller = window.document.createElement('div') as unknown as HTMLElement;
+    const inner = window.document.createElement('div') as unknown as HTMLElement;
+    vScroller.appendChild(inner);
+    let top = 0;
+    let innerTop = 50;
+    Object.defineProperties(vScroller, {
+      scrollHeight: { get: () => 2000 },
+      clientHeight: { get: () => 500 },
+      scrollTop: {
+        get: () => top,
+        set: (value: number) => {
+          top = value;
+        },
+      },
+    });
+    Object.defineProperties(inner, {
+      scrollTop: {
+        get: () => innerTop,
+        set: (value: number) => {
+          innerTop = value;
+        },
+      },
+    });
+    const timelineRoot = container.firstElementChild as HTMLElement;
+    timelineRoot.appendChild(vScroller);
+    await act(async () => vProps.scrollerRef(vScroller));
+
+    // 首行重新进入渲染范围时经 rAF 触发续翻
+    await act(async () => {
+      vProps.rangeChanged?.({
+        startIndex: vProps.firstItemIndex,
+        endIndex: vProps.firstItemIndex,
+      });
+    });
+    await flushFrames();
+    expect(onStartReached).toHaveBeenCalledTimes(1);
+
+    // 内层子容器尚未滚到顶时，向上滚轮不误触外层翻页
+    const wheelEvent = (deltaY: number) =>
+      Object.assign(new window.Event('wheel', { bubbles: true }), { deltaY });
+    await act(async () => {
+      inner.dispatchEvent(wheelEvent(-100));
+    });
+    expect(onStartReached).toHaveBeenCalledTimes(1);
+
+    // 内层已到顶且外层停在顶部（上次翻页未推进游标）时，继续向上滚轮可重试翻页
+    innerTop = 0;
+    await act(async () => {
+      inner.dispatchEvent(wheelEvent(-100));
+    });
+    expect(onStartReached).toHaveBeenCalledTimes(2);
+  });
+
+  it('全量渲染下非用户滚动（惯性/跳转）到顶部仍触发翻页', async () => {
+    const onStartReached = vi.fn();
+    await act(async () =>
+      root.render(
+        createElement(MessageTimeline, {
+          items,
+          busy: false,
+          running: false,
+          emptyTitle: 'Project',
+          virtualize: false,
+          hasOlder: true,
+          olderCursor: '60:0',
+          onStartReached,
+        })
+      )
+    );
+    // 先离开底部，再等用户滚动窗口过期后模拟惯性滑到顶部
+    await fire(scroller, 'touchstart');
+    scroller.scrollTop = 500;
+    await fire(scroller, 'scroll', false);
+    await fire(scroller, 'touchend');
+    await act(async () => vi.advanceTimersByTime(500));
+
+    scroller.scrollTop = 20;
+    await fire(scroller, 'scroll', false);
+    expect(onStartReached).toHaveBeenCalledTimes(1);
   });
 });
