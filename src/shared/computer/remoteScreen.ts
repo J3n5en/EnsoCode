@@ -633,6 +633,8 @@ export type RemoteScreenSignalToHost =
   | { kind: 'privacy-mode'; sessionId: string; enabled: boolean }
   /** 开关断开远控后自动锁屏 */
   | { kind: 'auto-lock-on-disconnect'; sessionId: string; enabled: boolean }
+  /** 手机回到前台/链路恢复时重新核对当前是否仍锁屏 */
+  | { kind: 'request-screen-state'; sessionId: string }
   /** 远程锁屏或休眠 */
   | { kind: 'power-action'; sessionId: string; action: 'lock' | 'sleep' }
   /** 临时修改被控端物理显示器分辨率（断开时自动还原） */
@@ -1201,6 +1203,8 @@ export function parseRemoteScreenSignal(input: unknown): RemoteScreenSignalToHos
     }
     case 'video-playing':
       return { kind: 'video-playing', sessionId };
+    case 'request-screen-state':
+      return { kind: 'request-screen-state', sessionId };
     case 'request-native-offer': {
       const iceServers = parseIceServers(input.iceServers);
       if (iceServers === null) return null;

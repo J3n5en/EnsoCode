@@ -242,6 +242,14 @@ describe('remoteScreen shared protocol', () => {
     }
   });
 
+  it('parses a screen state resync request', () => {
+    expect(parseRemoteScreenSignal({ kind: 'request-screen-state', sessionId: 's1' })).toEqual({
+      kind: 'request-screen-state',
+      sessionId: 's1',
+    });
+    expect(parseRemoteScreenSignal({ kind: 'request-screen-state' })).toBeNull();
+  });
+
   it('carries the remote audio request only when it is explicitly true', () => {
     const ask = (extra: object) =>
       parseRemoteScreenSignal({ kind: 'request-offer', sessionId: 's1', ...extra });

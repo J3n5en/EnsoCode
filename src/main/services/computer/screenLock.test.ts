@@ -1,18 +1,26 @@
 import { EventEmitter } from 'node:events';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { macLockStateFromIoreg, watchScreenLock } from './screenLock';
 
 vi.mock('electron', () => ({ powerMonitor: { on: vi.fn() } }));
+afterEach(() => {
+  vi.useRealTimers();
+});
 
-function watch(platform: string, initial: Promise<boolean> = Promise.resolve(false)) {
+function watch(
+  platform: string,
+  initial: Promise<boolean> = Promise.resolve(false),
+  extra: Record<string, unknown> = {}
+) {
   const monitor = new EventEmitter();
   const seen: boolean[] = [];
-  watchScreenLock((locked) => seen.push(locked), {
+  const watcher = watchScreenLock((locked) => seen.push(locked), {
     platform,
     monitor: monitor as never,
     readMacLocked: () => initial,
+    ...extra,
   });
-  return { monitor, seen };
+  return { monitor, seen, watcher };
 }
 
 describe('watchScreenLock', () => {
@@ -57,5 +65,84 @@ describe('watchScreenLock', () => {
     );
     expect(macLockStateFromIoreg('  |   "IOConsoleLocked" = No\n')).toBe(false);
     expect(macLockStateFromIoreg('')).toBe(false);
+  });
+
+  it('detects an unlock that the system event missed by probing while locked', async () => {
+    vi.useFakeTimers();
+    const probeLocked = vi.fn(async () => false);
+    const { monitor, seen } = watch('win32', Promise.resolve(false), {
+      probeLocked,
+      pollMs: 1_000,
+    });
+    monitor.emit('lock-screen');
+    expect(seen).toEqual([true]);
+    expect(probeLocked).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(probeLocked).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([true, false]);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(probeLocked).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps probing while the probe cannot confirm the screen is unlocked', async () => {
+    vi.useFakeTimers();
+    const probeLocked = vi
+      .fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(true)
+      .mockResolvedValueOnce(false);
+    const { monitor, seen } = watch('win32', Promise.resolve(false), {
+      probeLocked,
+      pollMs: 1_000,
+    });
+    monitor.emit('lock-screen');
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(seen).toEqual([true]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(probeLocked).toHaveBeenCalledTimes(3);
+    expect(seen).toEqual([true, false]);
+  });
+
+  it('probes right away after the system resumes from sleep', async () => {
+    vi.useFakeTimers();
+    const probeLocked = vi.fn(async () => false);
+    const { monitor, seen } = watch('win32', Promise.resolve(false), {
+      probeLocked,
+      pollMs: 10_000,
+    });
+    monitor.emit('lock-screen');
+    monitor.emit('resume');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(probeLocked).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([true, false]);
+  });
+
+  it('skips periodic polling when shouldPoll is false and resumes once syncPolling sees it turn true', async () => {
+    vi.useFakeTimers();
+    let active = false;
+    const probeLocked = vi.fn(async () => true);
+    const { monitor, watcher } = watch('darwin', Promise.resolve(false), {
+      probeLocked,
+      shouldPoll: () => active,
+      pollMs: 1_000,
+    });
+    monitor.emit('lock-screen');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(probeLocked).not.toHaveBeenCalled();
+
+    // Resume still runs one probe to refresh lock state, without starting a loop while inactive
+    monitor.emit('resume');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(probeLocked).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(probeLocked).toHaveBeenCalledTimes(1);
+
+    // Turning active on + syncPolling arms periodic polling
+    active = true;
+    watcher.syncPolling();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(probeLocked).toHaveBeenCalledTimes(2);
   });
 });

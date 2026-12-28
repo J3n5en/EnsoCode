@@ -159,6 +159,7 @@ function makeHarness(overrides: Partial<RemoteScreenControllerDeps> = {}) {
     addWebRtcIce: vi.fn(async () => undefined),
     confirmWebRtcVideo: vi.fn(),
     downgradeWebRtc: vi.fn(),
+    cancelStart: vi.fn(),
     stop: vi.fn(),
     dispose: vi.fn(),
   };
@@ -2550,6 +2551,88 @@ describe('when the computer is locked during remote control', () => {
     expect(h.captures()).toHaveLength(4);
   });
 
+  it('follows a display that was re-enumerated with a new id while locked', async () => {
+    const h = await connected();
+    const sessionId = await h.start(1, { sourceId: 'display:2' });
+    h.controller.onScreenLockChanged(true);
+    vi.mocked(h.backend.displays).mockResolvedValue([
+      { id: '64', x: 0, y: 0, width: 1920, height: 1080, scaleFactor: 2 },
+    ]);
+    h.controller.onScreenLockChanged(false);
+    await later(0);
+    expect(h.phoneSees()).toBe('live');
+    expect(h.controller.getActiveSessionId()).toBe(sessionId);
+    expect(h.captures()).toHaveLength(2);
+    expect(h.captures()[1]).toMatchObject({ sessionId, mediaSourceId: 'screen:64:0' });
+    expect(h.events).toContainEqual(
+      expect.objectContaining({
+        kind: 'source-changed',
+        sessionId,
+        sourceId: 'display:64',
+      })
+    );
+  });
+
+  it('times out a stuck capture start and retries instead of staying locked forever', async () => {
+    const h = await connected();
+    await h.start();
+    h.controller.onScreenLockChanged(true);
+    vi.mocked(h.driver.start).mockImplementationOnce(() => new Promise<void>(() => {}));
+    h.controller.onScreenLockChanged(false);
+    await later(20_000);
+    expect(h.driver.cancelStart).toHaveBeenCalled();
+    expect(h.phoneSees()).toBe('live');
+    expect(h.captures()).toHaveLength(3);
+  });
+
+  it('backs off between recovery attempts and stops at the retry cap', async () => {
+    const h = await connected();
+    await h.start();
+    h.controller.onScreenLockChanged(true);
+    const startsAt: number[] = [];
+    vi.mocked(h.driver.start).mockImplementation(async () => {
+      startsAt.push(Date.now());
+      throw new Error('NotReadableError');
+    });
+    h.controller.onScreenLockChanged(false);
+    await later(HOUR);
+    expect(h.phoneSees()).toMatchObject({ reason: 'resume-failed', detail: 'error' });
+    expect(startsAt).toHaveLength(7);
+    const gaps = startsAt.slice(1).map((at, index) => at - startsAt[index]);
+    expect(gaps[gaps.length - 1]).toBeGreaterThan(gaps[0]);
+    await later(HOUR);
+    expect(startsAt).toHaveLength(7);
+  });
+
+  it('answers a state resync request with the current lock state', async () => {
+    const h = await connected();
+    const sessionId = await h.start();
+    h.controller.onScreenLockChanged(true);
+    const lockedEvents = () =>
+      h.events.filter((event) => event.kind === 'screen-lock' && event.sessionId === sessionId);
+    const lockedBefore = lockedEvents().length;
+    expect(
+      await h.controller.signal(1, {
+        kind: 'request-screen-state',
+        sessionId,
+      })
+    ).toEqual({ ok: true });
+    expect(lockedEvents()).toHaveLength(lockedBefore + 1);
+    expect(lockedEvents().at(-1)).toMatchObject({ locked: true });
+
+    h.controller.onScreenLockChanged(false);
+    await later(0);
+    const liveBefore = lockedEvents().length;
+    expect(
+      await h.controller.signal(1, {
+        kind: 'request-screen-state',
+        sessionId,
+      })
+    ).toEqual({ ok: true });
+    expect(lockedEvents()).toHaveLength(liveBefore + 1);
+    expect(lockedEvents().at(-1)).toMatchObject({ locked: false });
+  });
+
   it('gives up after a few tries and says why', async () => {
     const h = await connected();
     await h.start();
@@ -2558,7 +2641,7 @@ describe('when the computer is locked during remote control', () => {
     h.controller.onScreenLockChanged(false);
     await later(HOUR);
     expect(h.phoneSees()).toMatchObject({ reason: 'resume-failed', detail: 'error' });
-    expect(h.captures().length).toBeLessThanOrEqual(6);
+    expect(h.captures().length).toBeLessThanOrEqual(8);
     expect(h.isAwake()).toBe(false);
   });
 
