@@ -4,6 +4,7 @@ import { AxRegistry, axHandleEpoch } from '@shared/computer/axRegistry';
 import type { AxTreeNode } from '@shared/computer/axTree';
 import { BackgroundUnavailableError, ComputerError } from '@shared/computer/errors';
 import { captureSourceRect, scaleCaptureSize } from '@shared/computer/frame';
+import type { SourceRect } from '@shared/computer/remoteScreen';
 import type { ComputerCapabilities, ComputerWindowInfo } from '@shared/computer/types';
 import {
   clipboard,
@@ -26,6 +27,7 @@ import type {
 } from './backend';
 import { type TypingProbeSnapshot, verifyTypingSettled } from './typingVerification';
 import { loadWin32Native, type Win32Native } from './win32Native';
+import type { WindowPlacementOptions } from './windowPlacement';
 import { findCapturerWindowSource, thumbnailCropForWindow } from './windowSource';
 import { resolveWinLaunch, resolveWinSettingsPane } from './winLaunch';
 
@@ -325,6 +327,14 @@ export class WindowsDesktopBackend implements DesktopBackend {
 
   async raise(windowId: string) {
     await (await this.requireNative()).raise(windowId);
+  }
+
+  async placeWindow(windowId: string, rect: SourceRect, opts?: WindowPlacementOptions) {
+    return (await this.requireNative()).placeWindow(windowId, rect, opts);
+  }
+
+  async closeWindow(windowId: string) {
+    return (await this.requireNative()).closeWindow(windowId);
   }
 
   async endRun() {

@@ -5691,6 +5691,7 @@ export const zhTranslations: Record<string, string> = {
   'Lock remote': '锁定远程电脑',
   'Sleep remote': '休眠远程电脑',
   'Host 1080p': '切至 1080p',
+  'Match viewport': '适配当前屏幕',
   'Restore resolution': '恢复原分辨率',
   'Unsteady network, choppy video': '网络不稳，画面有点卡',
   'Turn off low latency': '关闭低延迟',

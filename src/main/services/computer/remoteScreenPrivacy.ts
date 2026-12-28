@@ -127,11 +127,67 @@ export function createDisplayModeController(
   };
 }
 
-/** 跨平台临时分辨率切换与断开自动复原（macOS CoreGraphics / Windows ChangeDisplaySettingsW） */
-export function createPlatformDisplayModeController(): HostDisplayModeController {
+export interface DisplayModeCandidate {
+  width: number;
+  height: number;
+  refreshRate?: number;
+  bitsPerPel?: number;
+  /** 可选索引或句柄，用于回溯原始系统模式对象 */
+  index?: number;
+}
+
+/**
+ * 从系统枚举出的显示器模式中挑选最贴合目标宽高的一项：
+ * 1. 有精确宽高匹配时直接选刷新率最高的一档；
+ * 2. 否则按“长宽比最接近 > 像素面积最接近 > 刷新率更高”打分，让免驱动模式也能自适应客户端窗口比例。
+ */
+export function pickBestDisplayMode<T extends DisplayModeCandidate>(
+  modes: readonly T[],
+  targetW: number,
+  targetH: number
+): T | null {
+  if (modes.length === 0 || targetW <= 0 || targetH <= 0) return null;
+  const maxBpp = modes.reduce((best, m) => Math.max(best, m.bitsPerPel ?? 0), 0);
+  const pool = maxBpp >= 32 ? modes.filter((m) => (m.bitsPerPel ?? 32) >= 32) : [...modes];
+
+  const exact = pool.filter((m) => m.width === targetW && m.height === targetH);
+  if (exact.length > 0) {
+    return exact.sort((a, b) => (b.refreshRate ?? 0) - (a.refreshRate ?? 0))[0];
+  }
+
+  const usable = pool.filter((m) => m.width >= 640 && m.height >= 480);
+  const candidates = usable.length > 0 ? usable : pool;
+  const targetAspect = targetW / targetH;
+  const targetArea = targetW * targetH;
+
+  let best: T | null = null;
+  let bestScore = Number.POSITIVE_INFINITY;
+  for (const mode of candidates) {
+    if (mode.width <= 0 || mode.height <= 0) continue;
+    const aspectErr = Math.abs(Math.log(mode.width / mode.height / targetAspect));
+    const areaErr = Math.abs(Math.log((mode.width * mode.height) / targetArea));
+    // 优先贴合长宽比减少黑边，再尽量接近目标像素面积；同档优先高刷
+    const score = aspectErr * 4 + areaErr * 0.5 - Math.min(mode.refreshRate ?? 0, 240) * 0.0001;
+    if (score < bestScore) {
+      bestScore = score;
+      best = mode;
+    }
+  }
+  return best;
+}
+
+/** 跨平台临时分辨率切换与断开自动复原（macOS CoreGraphics / Windows ChangeDisplaySettingsExW） */
+export function createPlatformDisplayModeController(
+  resolveDisplayBounds?: (
+    displayId: string
+  ) => { x: number; y: number; width: number; height: number } | null
+): HostDisplayModeController {
   return createDisplayModeController((displayId, width, height) => {
     if (process.platform === 'darwin') return applyMacDisplayResolution(displayId, width, height);
-    if (process.platform === 'win32') return applyWinDisplayResolution(width, height);
+    if (process.platform === 'win32') {
+      const bounds = resolveDisplayBounds?.(displayId) ?? null;
+      return applyWinDisplayResolution(bounds, width, height);
+    }
     return null;
   });
 }
@@ -170,7 +226,7 @@ function applyMacDisplayResolution(
       return null;
     }
 
-    let picked: unknown = null;
+    const candidates: Array<DisplayModeCandidate & { ref: unknown }> = [];
     const count = Number(CFArrayGetCount(modes));
     for (let i = 0; i < count; i += 1) {
       const m = CFArrayGetValueAtIndex(modes, i);
@@ -178,11 +234,12 @@ function applyMacDisplayResolution(
       const ph = Number(CGDisplayModeGetPixelHeight(m));
       const lw = Number(CGDisplayModeGetWidth(m));
       const lh = Number(CGDisplayModeGetHeight(m));
-      if ((pw === targetW && ph === targetH) || (lw === targetW && lh === targetH)) {
-        picked = m;
-        break;
+      if (pw > 0 && ph > 0) candidates.push({ width: pw, height: ph, ref: m });
+      if (lw > 0 && lh > 0 && (lw !== pw || lh !== ph)) {
+        candidates.push({ width: lw, height: lh, ref: m });
       }
     }
+    const picked = pickBestDisplayMode(candidates, targetW, targetH)?.ref ?? null;
 
     const ok = picked ? Number(CGDisplaySetDisplayMode(did, picked, 0)) === 0 : false;
     CFRelease(modes);
@@ -203,39 +260,142 @@ function applyMacDisplayResolution(
   }
 }
 
-function applyWinDisplayResolution(targetW: number, targetH: number): AppliedDisplayMode | null {
+const WIN_DEVMODE_BYTES = 220;
+const WIN_DISPLAY_DEVICE_W_BYTES = 840;
+const DISPLAY_DEVICE_ATTACHED_TO_DESKTOP = 0x1;
+const ENUM_CURRENT_SETTINGS = 0xffff_ffff;
+const DM_PELSWIDTH = 0x0008_0000;
+const DM_PELSHEIGHT = 0x0010_0000;
+const DM_DISPLAYFREQUENCY = 0x0040_0000;
+const CDS_FULLSCREEN = 4;
+
+function toUtf16NullBuf(text: string): Buffer {
+  return Buffer.from(`${text}\0`, 'utf16le');
+}
+
+/** 按显示器物理坐标查找对应的 Windows GDI 设备名（如 `\\.\DISPLAY1`） */
+export function resolveWinDisplayDeviceName(
+  bounds: { x: number; y: number; width: number; height: number } | null
+): string | null {
+  if (process.platform !== 'win32' || !bounds) return null;
   try {
     const koffi = require('koffi') as typeof import('koffi');
     const user32 = koffi.load('user32.dll');
-    const DEVMODE_BYTES = 220;
-    const ChangeDisplaySettingsW = user32.func(
-      'int32 __stdcall ChangeDisplaySettingsW(uint8 *lpDevMode, uint32 dwFlags)'
+    const EnumDisplayDevicesW = user32.func(
+      'bool __stdcall EnumDisplayDevicesW(uint8 *lpDevice, uint32 iDevNum, _Inout_ uint8 *lpDisplayDevice, uint32 dwFlags)'
     );
     const EnumDisplaySettingsW = user32.func(
-      'bool __stdcall EnumDisplaySettingsW(uintptr lpszDeviceName, uint32 iModeNum, _Out_ uint8 *lpDevMode)'
+      'bool __stdcall EnumDisplaySettingsW(uint8 *lpszDeviceName, uint32 iModeNum, _Inout_ uint8 *lpDevMode)'
     );
-    const buf = Buffer.alloc(DEVMODE_BYTES);
-    buf.writeUInt16LE(DEVMODE_BYTES, 68); // dmSize
-    if (!EnumDisplaySettingsW(0, 0xffffffff, buf)) return null; // ENUM_CURRENT_SETTINGS
-    // DM_PELSWIDTH (0x80000) | DM_PELSHEIGHT (0x100000)
-    buf.writeUInt32LE(0x0018_0000, 72); // dmFields
-    buf.writeUInt32LE(targetW, 172); // dmPelsWidth
-    buf.writeUInt32LE(targetH, 176); // dmPelsHeight
-    // CDS_FULLSCREEN = 4：临时切换，不改注册表持久化设置
-    if (Number(ChangeDisplaySettingsW(buf, 4)) !== 0) return null;
-    return { restore: restoreWinDisplayResolution, release: () => {} };
+    let originMatch: string | null = null;
+    for (let i = 0; i < 64; i += 1) {
+      const dd = Buffer.alloc(WIN_DISPLAY_DEVICE_W_BYTES);
+      dd.writeUInt32LE(WIN_DISPLAY_DEVICE_W_BYTES, 0);
+      if (!EnumDisplayDevicesW(null, i, dd, 0)) break;
+      // StateFlags offset in DISPLAY_DEVICEW: cb(4) + DeviceName[32](64) + DeviceString[128](256) = 324
+      const flags = dd.readUInt32LE(324);
+      if ((flags & DISPLAY_DEVICE_ATTACHED_TO_DESKTOP) === 0) continue;
+      const devName = dd.subarray(4, 68).toString('utf16le').replace(/\0.*$/u, '');
+      if (!devName) continue;
+      const dm = Buffer.alloc(WIN_DEVMODE_BYTES);
+      dm.writeUInt16LE(WIN_DEVMODE_BYTES, 68);
+      if (!EnumDisplaySettingsW(toUtf16NullBuf(devName), ENUM_CURRENT_SETTINGS, dm)) continue;
+      // DEVMODEW: dmPosition.x @ 76, dmPosition.y @ 80, dmPelsWidth @ 172, dmPelsHeight @ 176
+      const x = dm.readInt32LE(76);
+      const y = dm.readInt32LE(80);
+      const w = dm.readUInt32LE(172);
+      const h = dm.readUInt32LE(176);
+      if (x === Math.round(bounds.x) && y === Math.round(bounds.y)) {
+        if (w === Math.round(bounds.width) && h === Math.round(bounds.height)) return devName;
+        originMatch ??= devName;
+      }
+    }
+    return originMatch;
   } catch {
     return null;
   }
 }
 
-function restoreWinDisplayResolution(): void {
+export function applyWinDisplayModeOnDevice(
+  deviceName: string | null,
+  targetW: number,
+  targetH: number
+): AppliedDisplayMode | null {
   try {
     const koffi = require('koffi') as typeof import('koffi');
     const user32 = koffi.load('user32.dll');
-    const ChangeDisplaySettingsW = user32.func(
-      'int32 __stdcall ChangeDisplaySettingsW(uintptr lpDevMode, uint32 dwFlags)'
+    const ChangeDisplaySettingsExW = user32.func(
+      'int32 __stdcall ChangeDisplaySettingsExW(uint8 *lpszDeviceName, uint8 *lpDevMode, uintptr hwnd, uint32 dwFlags, uintptr lParam)'
     );
-    ChangeDisplaySettingsW(0, 0);
+    const EnumDisplaySettingsW = user32.func(
+      'bool __stdcall EnumDisplaySettingsW(uint8 *lpszDeviceName, uint32 iModeNum, _Inout_ uint8 *lpDevMode)'
+    );
+    const nameBuf = deviceName ? toUtf16NullBuf(deviceName) : null;
+
+    // 枚举当前显示器支持的全部模式，优先精确匹配，其次按视口长宽比和面积自动择优
+    const modes: Array<DisplayModeCandidate & { buf: Buffer }> = [];
+    for (let idx = 0; idx < 512; idx += 1) {
+      const dm = Buffer.alloc(WIN_DEVMODE_BYTES);
+      dm.writeUInt16LE(WIN_DEVMODE_BYTES, 68);
+      if (!EnumDisplaySettingsW(nameBuf, idx, dm)) break;
+      const w = dm.readUInt32LE(172);
+      const h = dm.readUInt32LE(176);
+      const bpp = dm.readUInt32LE(168);
+      const hz = dm.readUInt32LE(184);
+      if (w > 0 && h > 0) {
+        modes.push({ width: w, height: h, bitsPerPel: bpp, refreshRate: hz, buf: dm });
+      }
+    }
+
+    const picked = pickBestDisplayMode(modes, targetW, targetH);
+    const applyBuf = Buffer.alloc(WIN_DEVMODE_BYTES);
+    applyBuf.writeUInt16LE(WIN_DEVMODE_BYTES, 68);
+    if (!EnumDisplaySettingsW(nameBuf, ENUM_CURRENT_SETTINGS, applyBuf)) return null;
+
+    const chosenW = picked?.width ?? targetW;
+    const chosenH = picked?.height ?? targetH;
+    const chosenHz = picked?.refreshRate ?? 0;
+    let fields = DM_PELSWIDTH | DM_PELSHEIGHT;
+    applyBuf.writeUInt32LE(chosenW, 172);
+    applyBuf.writeUInt32LE(chosenH, 176);
+    if (chosenHz > 0) {
+      fields |= DM_DISPLAYFREQUENCY;
+      applyBuf.writeUInt32LE(chosenHz, 184);
+    }
+    applyBuf.writeUInt32LE(fields, 72);
+
+    // CDS_FULLSCREEN = 4 临时切换不写注册表；个别虚拟屏拒绝 CDS_FULLSCREEN 时退回 flags=0
+    let status = Number(ChangeDisplaySettingsExW(nameBuf, applyBuf, 0, CDS_FULLSCREEN, 0));
+    if (status !== 0) {
+      status = Number(ChangeDisplaySettingsExW(nameBuf, applyBuf, 0, 0, 0));
+    }
+    if (status !== 0) return null;
+    return {
+      restore: () => restoreWinDisplayResolution(deviceName),
+      release: () => {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+function applyWinDisplayResolution(
+  bounds: { x: number; y: number; width: number; height: number } | null,
+  targetW: number,
+  targetH: number
+): AppliedDisplayMode | null {
+  const deviceName = resolveWinDisplayDeviceName(bounds);
+  return applyWinDisplayModeOnDevice(deviceName, targetW, targetH);
+}
+
+function restoreWinDisplayResolution(deviceName: string | null): void {
+  try {
+    const koffi = require('koffi') as typeof import('koffi');
+    const user32 = koffi.load('user32.dll');
+    const ChangeDisplaySettingsExW = user32.func(
+      'int32 __stdcall ChangeDisplaySettingsExW(uint8 *lpszDeviceName, uint8 *lpDevMode, uintptr hwnd, uint32 dwFlags, uintptr lParam)'
+    );
+    const nameBuf = deviceName ? toUtf16NullBuf(deviceName) : null;
+    ChangeDisplaySettingsExW(nameBuf, null, 0, 0, 0);
   } catch {}
 }

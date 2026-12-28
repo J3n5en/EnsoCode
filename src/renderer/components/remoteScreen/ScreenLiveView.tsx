@@ -489,6 +489,8 @@ export function ScreenLiveView({
   const [longPressDragReady, setLongPressDragReady] = useState(false);
   const [installedApps, setInstalledApps] = useState<RemoteScreenAppEntry[]>([]);
   const [fittedWindowId, setFittedWindowId] = useState<string | null>(null);
+  /** 切后台/断线自动重连时记住先前适配过的窗口，连回同一窗口后自动重新适配，避免状态丢失 */
+  const refitOnReconnectRef = useRef<string | null>(null);
   const cursorRef = useRef<CursorPoint>({ fx: 0.5, fy: 0.5 });
   const cursorDotRef = useRef<HTMLDivElement | null>(null);
   const [cursorLook, setCursorLook] = useState<CursorDotLook>('hidden');
@@ -606,6 +608,8 @@ export function ScreenLiveView({
   const [toolbarsCollapsed, setToolbarsCollapsed] = useState(
     () => readScreenPref('toolbars') === 'collapsed'
   );
+  const toolbarsCollapsedRef = useRef(toolbarsCollapsed);
+  toolbarsCollapsedRef.current = toolbarsCollapsed;
   const [toolbarsMoving, setToolbarsMoving] = useState(false);
   const [barHeights, setBarHeights] = useState({ top: 0, bottom: 0 });
   const [toastClearance, setToastClearance] = useState(0);
@@ -2090,12 +2094,6 @@ export function ScreenLiveView({
       }
 
       try {
-        // 适配窗口时临时换成了 fit；重连后窗口已还原，回到用户选的缩放方式
-        const scaleMode = loadStoredScaleMode();
-        if (transformRef.current.scaleMode !== scaleMode) {
-          transformRef.current = { scaleMode, zoom: 1, panX: 0, panY: 0 };
-          setTransform(transformRef.current);
-        }
         const q = qualityOptsRef.current;
         const auto = autoViewportRef.current;
         const available = [...list.displays, ...list.windows];
@@ -2104,6 +2102,15 @@ export function ScreenLiveView({
           .find((item) => item !== undefined);
         const primary = list.displays.find((item) => item.primary) ?? list.displays[0];
         let source = wanted ?? primary;
+        // 适配窗口时临时换成了 fit；重连回到同一已适配窗口时保留 fit，否则回到用户选的缩放方式
+        const scaleMode =
+          refitOnReconnectRef.current && source?.id === refitOnReconnectRef.current
+            ? 'fit'
+            : loadStoredScaleMode();
+        if (transformRef.current.scaleMode !== scaleMode) {
+          transformRef.current = { scaleMode, zoom: 1, panX: 0, panY: 0 };
+          setTransform(transformRef.current);
+        }
         const sizeOf = (item: RemoteScreenSource | undefined) =>
           item ?? { width: q.maxWidth, height: q.maxHeight };
         let initialBudget = planStreamSize(q, sizeOf(source), transformRef.current);
@@ -2207,6 +2214,30 @@ export function ScreenLiveView({
         if (early) applyFrame(early);
 
         if (!locked) requestWebRtcUpgrade(res.sessionId);
+
+        // 切后台或网络闪断重连回到之前适配过的同一个窗口时，自动重新应用适配状态
+        const refitTarget = refitOnReconnectRef.current;
+        if (refitTarget && res.sourceId === refitTarget) {
+          if (!locked && typeof api.fitWindow === 'function') {
+            const stageEl = stageRef.current;
+            const full = toolbarsCollapsedRef.current ? fullScreenSizeRef.current : null;
+            const aspectWidth = full?.width || stageEl?.clientWidth || window.innerWidth || 390;
+            const aspectHeight = full?.height || stageEl?.clientHeight || window.innerHeight || 844;
+            void fitWindowToRef
+              .current(res.sessionId, refitTarget, aspectWidth, aspectHeight)
+              .then((fitted) => {
+                if (!mountedRef.current || sessionIdRef.current !== res.sessionId) return;
+                if (fitted) {
+                  setFittedWindowId(refitTarget);
+                  setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+                } else {
+                  refitOnReconnectRef.current = null;
+                }
+              });
+          }
+        } else if (refitTarget) {
+          refitOnReconnectRef.current = null;
+        }
         return 'live';
       } catch (err) {
         if (superseded()) return 'superseded';
@@ -2246,6 +2277,9 @@ export function ScreenLiveView({
       setHostLockState('unlocked');
       clearLockInput();
       setFreezeStatus('healthy');
+      if (autoAttempt === undefined) {
+        refitOnReconnectRef.current = null;
+      }
       setFittedWindowId(null);
       earlyEventsRef.current = [];
       earlyFrameRef.current = null;
@@ -2830,6 +2864,7 @@ export function ScreenLiveView({
 
   const handleClose = useCallback(() => {
     connectIdRef.current += 1;
+    refitOnReconnectRef.current = null;
     setReconnectPlan(null);
     const sid = dropSession();
     void screenPipRef.current?.exit();
@@ -2925,6 +2960,9 @@ export function ScreenLiveView({
   const handleSwitchSource = useCallback(
     async (source: RemoteScreenSource) => {
       closePanels();
+      if (source.id !== refitOnReconnectRef.current) {
+        refitOnReconnectRef.current = null;
+      }
       if (source.kind === 'window' && activeSourceIdRef.current?.startsWith('display:')) {
         prevDisplayIdRef.current = activeSourceIdRef.current;
       }
@@ -3031,6 +3069,7 @@ export function ScreenLiveView({
       const aspectWidth = stageEl?.clientWidth || window.innerWidth || 390;
       const aspectHeight = stageEl?.clientHeight || window.innerHeight || 844;
       if (await fitWindowTo(sid, win.id, aspectWidth, aspectHeight)) {
+        refitOnReconnectRef.current = win.id;
         setFittedWindowId(win.id);
         setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
       }
@@ -3045,7 +3084,10 @@ export function ScreenLiveView({
       .restoreWindows(sid)
       .catch((err) => ({ ok: false as const, error: String(err), reason: undefined }));
     if (!mountedRef.current) return;
-    if (res.ok) setFittedWindowId(null);
+    if (res.ok) {
+      refitOnReconnectRef.current = null;
+      setFittedWindowId(null);
+    }
     if ((!res.ok || res.incomplete) && sessionIdRef.current === sid) {
       addToast({
         type: 'error',
@@ -3062,6 +3104,7 @@ export function ScreenLiveView({
       if (!sid || !api?.closeWindow) return;
       const res = await api.closeWindow(sid, win.id).catch(() => null);
       if (!res?.ok || !mountedRef.current) return;
+      if (refitOnReconnectRef.current === win.id) refitOnReconnectRef.current = null;
       setFittedWindowId((prev) => (prev === win.id ? null : prev));
       if (activeSourceIdRef.current === win.id) {
         const back = await api.switchSource(sid, prevDisplayIdRef.current ?? 'primary');
@@ -3159,14 +3202,15 @@ export function ScreenLiveView({
   const hostPlatform = sources?.platform ?? 'darwin';
   const wideKeyboard =
     safeArea.screen.width - safeInsets.left - safeInsets.right >= WIDE_KEYBOARD_MIN_PX;
-  // 移动与关闭窗口走 macOS 辅助功能，其它主机只能切换画面
-  const canManageWindows = sources?.platform === 'darwin';
+  // macOS（辅助功能）与 Windows（Win32 SetWindowPos / WM_CLOSE）均支持窗口适配与关闭
+  const canManageWindows = sources?.platform === 'darwin' || sources?.platform === 'win32';
 
   const handleTogglePortraitFocus = useCallback(async () => {
     closePanels();
     const sid = sessionIdRef.current;
     if (!sid || !api) return;
     if (isWindowSource) {
+      refitOnReconnectRef.current = null;
       const targetDisplay = prevDisplayIdRef.current ?? 'primary';
       const res = await api.switchSource(sid, targetDisplay);
       if (res.ok && mountedRef.current) {
@@ -3207,6 +3251,7 @@ export function ScreenLiveView({
           return;
         }
         if (prevDisplayIdRef.current === virtualDisplaySourceId) prevDisplayIdRef.current = null;
+        refitOnReconnectRef.current = null;
         setVirtualDisplaySourceId(null);
         setFittedWindowId(null);
         void refreshSources();
@@ -3252,6 +3297,7 @@ export function ScreenLiveView({
           description: moveWindowFailureText(t, res.reason),
         });
       } else {
+        if (refitOnReconnectRef.current === windowId) refitOnReconnectRef.current = null;
         setFittedWindowId((prev) => (prev === windowId ? null : prev));
       }
       setOpenPanel((open) => (open === 'source' ? null : open));
@@ -5758,6 +5804,32 @@ export function ScreenLiveView({
                     </button>
                     <button
                       type="button"
+                      data-enso="screen-host-res-viewport"
+                      onClick={() => {
+                        const sid = sessionIdRef.current;
+                        if (!sid) return;
+                        const dpr = Math.min(2, Math.max(1, window.devicePixelRatio || 1));
+                        const stageEl = stageRef.current;
+                        const rawW = (stageEl?.clientWidth || window.innerWidth || 1280) * dpr;
+                        const rawH = (stageEl?.clientHeight || window.innerHeight || 720) * dpr;
+                        const width = Math.min(3840, Math.max(640, Math.round(rawW / 2) * 2));
+                        const height = Math.min(2160, Math.max(480, Math.round(rawH / 2) * 2));
+                        void api
+                          ?.signal({
+                            kind: 'set-display-mode',
+                            sessionId: sid,
+                            width,
+                            height,
+                          })
+                          .then(() => refreshSources())
+                          .catch(() => undefined);
+                      }}
+                      className="rounded bg-white/10 py-1 text-[11px] text-white/85 hover:bg-white/15"
+                    >
+                      {t('Match viewport')}
+                    </button>
+                    <button
+                      type="button"
                       data-enso="screen-host-res-1080p"
                       onClick={() => {
                         const sid = sessionIdRef.current;
@@ -5769,6 +5841,7 @@ export function ScreenLiveView({
                               width: 1920,
                               height: 1080,
                             })
+                            .then(() => refreshSources())
                             .catch(() => undefined);
                         }
                       }}
@@ -5784,10 +5857,11 @@ export function ScreenLiveView({
                         if (sid) {
                           void api
                             ?.signal({ kind: 'restore-display-mode', sessionId: sid })
+                            .then(() => refreshSources())
                             .catch(() => undefined);
                         }
                       }}
-                      className="rounded bg-white/10 py-1 text-[11px] text-white/85 hover:bg-white/15"
+                      className="col-span-2 rounded bg-white/10 py-1 text-[11px] text-white/85 hover:bg-white/15"
                     >
                       {t('Restore resolution')}
                     </button>

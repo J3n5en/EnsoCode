@@ -1736,6 +1736,48 @@ describe('RemoteScreenController', () => {
     expect(ledger).toBeNull();
   });
 
+  it('supports fitWindow and native closeWindow on win32 hosts', async () => {
+    const closeWindow = vi.fn(async () => true);
+    const h = makeHarness();
+    vi.mocked(h.backend.capabilities).mockResolvedValue({
+      platform: 'win32',
+      capture: true,
+      input: true,
+      ax: true,
+      backgroundInput: false,
+      clipboard: true,
+      capturePermission: 'granted',
+      inputPermission: 'granted',
+      axPermission: 'granted',
+      detail: 'win32 mock',
+    });
+    h.backend.closeWindow = closeWindow;
+
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+
+    const fitRes = await h.controller.fitWindow(1, started.sessionId, {
+      sourceId: 'window:101',
+      aspectWidth: 9,
+      aspectHeight: 16,
+      zoomSteps: 1,
+    });
+    expect(fitRes.ok).toBe(true);
+    expect(h.backend.placeWindow).toHaveBeenCalledWith(
+      '101',
+      expect.objectContaining({ width: expect.any(Number), height: expect.any(Number) }),
+      { requireResize: true }
+    );
+    expect(h.backend.keyChord).toHaveBeenCalledWith('101', ['ctrl', '='], {
+      delivery: 'foreground',
+    });
+
+    const closeRes = await h.controller.closeWindow(1, started.sessionId, 'window:101');
+    expect(closeRes).toEqual({ ok: true });
+    expect(closeWindow).toHaveBeenCalledWith('101');
+  });
+
   it('lists merged installed + running apps, launches allowed apps, and blocks sensitive targets', async () => {
     const h = makeHarness({
       listInstalledApps: async () => [
@@ -2092,7 +2134,7 @@ describe('RemoteScreenController', () => {
     const { manager, setBounds, chords } = fakeFitManager();
     const h = makeHarness({ windowFitManager: manager });
     const caps = await h.backend.capabilities();
-    vi.mocked(h.backend.capabilities).mockResolvedValue({ ...caps, platform: 'win32' });
+    vi.mocked(h.backend.capabilities).mockResolvedValue({ ...caps, platform: 'linux' });
     const started = await h.controller.start(1, DEFAULT_START, h.sink);
     if (!started.ok) throw new Error(started.error);
     expect((await h.controller.fitWindow(1, started.sessionId, FIT_101)).ok).toBe(false);

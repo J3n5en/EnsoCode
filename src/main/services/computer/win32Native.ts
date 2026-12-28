@@ -1,11 +1,18 @@
 import { basename } from 'node:path';
 import type { AxTreeNode } from '@shared/computer/axTree';
+import type { RemoteScreenWindowFailure, SourceRect } from '@shared/computer/remoteScreen';
 import type { ComputerWindowInfo } from '@shared/computer/types';
 import type { WindowOwner } from './appAuthorization';
 import { AX_WORKER_TIMEOUT_MS } from './axWalkBudget';
 import type { AxWorkerRequest } from './axWorkerClient';
 import { createAxWorkerClient, spawnAxWorker } from './axWorkerClient';
 import axWorkerPath from './axWorkerThread?modulePath';
+import {
+  sameWindowRect,
+  sameWindowSize,
+  type WindowPlacementOptions,
+  type WindowPlacementResult,
+} from './windowPlacement';
 import {
   absoluteMouseCoords,
   INPUT_SIZE,
@@ -52,6 +59,12 @@ export interface Win32Native {
   typeKey(char: string): Promise<boolean>;
   keyChord(keys: string[]): Promise<void>;
   raise(windowId: string): Promise<void>;
+  placeWindow(
+    windowId: string,
+    rect: SourceRect,
+    opts?: WindowPlacementOptions
+  ): Promise<WindowPlacementResult>;
+  closeWindow(windowId: string): boolean;
   /** 一次 run 结束：让尚未发完的逐字输入立刻停下 */
   endInput(): void;
   axSnapshot(target: string, maxDepth: number): Promise<AxTreeNode[]>;
@@ -91,11 +104,18 @@ interface KoffiApi {
 const GW_OWNER = 4;
 const GA_ROOT = 2;
 const GA_ROOTOWNER = 3;
+const GWL_STYLE = -16;
 const GWL_EXSTYLE = -20;
+const WS_CAPTION = 0x00c00000;
+const WS_THICKFRAME = 0x00040000;
 const WS_EX_TRANSPARENT = 0x20;
 const WS_EX_TOOLWINDOW = 0x80;
 const WS_EX_NOACTIVATE = 0x08000000;
 const SW_RESTORE = 9;
+const SWP_NOZORDER = 0x0004;
+const SWP_NOACTIVATE = 0x0010;
+const WM_CLOSE = 0x0010;
+const MONITOR_DEFAULTTONEAREST = 2;
 const DWMWA_EXTENDED_FRAME_BOUNDS = 9;
 const DWMWA_CLOAKED = 14;
 const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
@@ -140,12 +160,30 @@ async function load(): Promise<Win32Native | null> {
   const IsWindow = user32.func('IsWindow', 'int', ['intptr']);
   const IsWindowVisible = user32.func('IsWindowVisible', 'int', ['intptr']);
   const IsIconic = user32.func('IsIconic', 'int', ['intptr']);
+  const IsZoomed = user32.func('IsZoomed', 'int', ['intptr']);
   const GetWindow = user32.func('GetWindow', 'intptr', ['intptr', 'uint32']);
   const GetAncestor = user32.func('GetAncestor', 'intptr', ['intptr', 'uint32']);
   const GetWindowLongPtrW = user32.func('GetWindowLongPtrW', 'intptr', ['intptr', 'int']);
   const GetWindowTextLengthW = user32.func('GetWindowTextLengthW', 'int', ['intptr']);
   const GetWindowTextW = user32.func('GetWindowTextW', 'int', ['intptr', 'void *', 'int']);
   const GetWindowRect = user32.func('GetWindowRect', 'int', ['intptr', 'void *']);
+  const SetWindowPos = user32.func('SetWindowPos', 'int', [
+    'intptr',
+    'intptr',
+    'int',
+    'int',
+    'int',
+    'int',
+    'uint32',
+  ]);
+  const PostMessageW = user32.func('PostMessageW', 'int', [
+    'intptr',
+    'uint32',
+    'uintptr',
+    'intptr',
+  ]);
+  const MonitorFromWindow = user32.func('MonitorFromWindow', 'intptr', ['intptr', 'uint32']);
+  const GetMonitorInfoW = user32.func('GetMonitorInfoW', 'int', ['intptr', 'void *']);
   const GetWindowThreadProcessId = user32.func('GetWindowThreadProcessId', 'uint32', [
     'intptr',
     'void *',
@@ -209,14 +247,9 @@ async function load(): Promise<Win32Native | null> {
     );
   };
 
-  // 可见边框：GetWindowRect 含 Win10+ 的透明缩放边，会让截图坐标整体偏几像素
-  const frameRect = (hwnd: number) => {
+  const rawWindowRect = (hwnd: number): SourceRect | undefined => {
     const buf = Buffer.alloc(16);
-    const ok =
-      (dwmGetWindowAttribute &&
-        num(dwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, buf, 16)) === 0) ||
-      num(GetWindowRect(hwnd, buf)) !== 0;
-    if (!ok) return undefined;
+    if (num(GetWindowRect(hwnd, buf)) === 0) return undefined;
     const left = buf.readInt32LE(0);
     const top = buf.readInt32LE(4);
     return {
@@ -225,6 +258,46 @@ async function load(): Promise<Win32Native | null> {
       width: Math.max(0, buf.readInt32LE(8) - left),
       height: Math.max(0, buf.readInt32LE(12) - top),
     };
+  };
+
+  // 可见边框：GetWindowRect 含 Win10+ 的透明缩放边，会让截图坐标整体偏几像素
+  const frameRect = (hwnd: number): SourceRect | undefined => {
+    const buf = Buffer.alloc(16);
+    if (
+      dwmGetWindowAttribute &&
+      num(dwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, buf, 16)) === 0
+    ) {
+      const left = buf.readInt32LE(0);
+      const top = buf.readInt32LE(4);
+      return {
+        x: left,
+        y: top,
+        width: Math.max(0, buf.readInt32LE(8) - left),
+        height: Math.max(0, buf.readInt32LE(12) - top),
+      };
+    }
+    return rawWindowRect(hwnd);
+  };
+
+  const isBorderlessFullscreen = (hwnd: number, rect: SourceRect): boolean => {
+    const style = num(GetWindowLongPtrW(hwnd, GWL_STYLE));
+    if ((style & WS_CAPTION) === WS_CAPTION) return false;
+    const monitor = num(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST));
+    if (!monitor) return false;
+    // MONITORINFO: cbSize(4) + rcMonitor(16) + rcWork(16) + dwFlags(4) = 40 bytes
+    const info = Buffer.alloc(40);
+    info.writeUInt32LE(40, 0);
+    if (num(GetMonitorInfoW(monitor, info)) === 0) return false;
+    const mLeft = info.readInt32LE(4);
+    const mTop = info.readInt32LE(8);
+    const mW = info.readInt32LE(12) - mLeft;
+    const mH = info.readInt32LE(16) - mTop;
+    return (
+      Math.abs(rect.x - mLeft) <= 2 &&
+      Math.abs(rect.y - mTop) <= 2 &&
+      rect.width >= mW - 2 &&
+      rect.height >= mH - 2
+    );
   };
 
   const processName = (pid: number): string | undefined => {
@@ -622,6 +695,65 @@ async function load(): Promise<Win32Native | null> {
         }
       }
       for (let i = 0; i < 20 && !isFront(hwnd); i += 1) await sleep(50);
+    },
+    async placeWindow(windowId, rect, opts) {
+      const fail = (reason: RemoteScreenWindowFailure, detail: string): WindowPlacementResult => ({
+        ok: false,
+        reason,
+        detail,
+      });
+      const n = Number(windowId);
+      if (!Number.isSafeInteger(n) || n <= 0 || !num(IsWindow(n))) {
+        return fail('closed', `window '${windowId}' is not open`);
+      }
+      if (num(IsIconic(n)) !== 0) {
+        return fail('minimized', 'window is minimized');
+      }
+      const before = frameRect(n);
+      if (!before) return fail('unreachable', 'GetWindowRect failed');
+      if (isBorderlessFullscreen(n, before)) {
+        return fail('fullscreen', 'window is fullscreen');
+      }
+      const style = num(GetWindowLongPtrW(n, GWL_STYLE));
+      const resizable = (style & WS_THICKFRAME) !== 0;
+      if (!resizable && opts?.requireResize && !sameWindowSize(before, rect)) {
+        return fail('fixed-size', 'window lacks WS_THICKFRAME');
+      }
+      if (num(IsZoomed(n)) !== 0) {
+        ShowWindow(n, SW_RESTORE);
+        await sleep(60);
+      }
+
+      // 补偿 Win10+ DWM 透明外框（SetWindowPos 吃的是外框，windows()/frameRect 报的是可见边框）
+      const vis = frameRect(n) ?? before;
+      const outer = rawWindowRect(n) ?? vis;
+      const padLeft = Math.max(0, vis.x - outer.x);
+      const padTop = Math.max(0, vis.y - outer.y);
+      const padRight = Math.max(0, outer.x + outer.width - (vis.x + vis.width));
+      const padBottom = Math.max(0, outer.y + outer.height - (vis.y + vis.height));
+
+      const reqX = Math.round(rect.x) - padLeft;
+      const reqY = Math.round(rect.y) - padTop;
+      const reqW = Math.max(1, Math.round(rect.width) + padLeft + padRight);
+      const reqH = Math.max(1, Math.round(rect.height) + padTop + padBottom);
+
+      const ok =
+        num(SetWindowPos(n, 0, reqX, reqY, reqW, reqH, SWP_NOZORDER | SWP_NOACTIVATE)) !== 0;
+      if (!ok) {
+        return fail('refused', 'SetWindowPos returned false (elevated or protected window)');
+      }
+      await sleep(80);
+      const after = frameRect(n);
+      if (!after) return fail('unreachable', 'frameRect unreadable after SetWindowPos');
+      if (opts?.requireResize && !sameWindowSize(before, rect) && sameWindowRect(after, before)) {
+        return fail('refused', 'window ignored SetWindowPos');
+      }
+      return { ok: true, bounds: after };
+    },
+    closeWindow(windowId) {
+      const n = Number(windowId);
+      if (!Number.isSafeInteger(n) || n <= 0 || !num(IsWindow(n))) return false;
+      return num(PostMessageW(n, WM_CLOSE, 0, 0)) !== 0;
     },
     endInput() {
       inputEpoch += 1;

@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import type { DesktopBackend } from './backend';
 import type { CaptureDriver } from './remoteScreenCapture';
 import { RemoteScreenController } from './remoteScreenController';
-import { type AppliedDisplayMode, createDisplayModeController } from './remoteScreenPrivacy';
+import {
+  type AppliedDisplayMode,
+  createDisplayModeController,
+  pickBestDisplayMode,
+} from './remoteScreenPrivacy';
 
 function createHarness() {
   const privacy = { setEnabled: vi.fn(), isEnabled: () => false, dispose: vi.fn() };
@@ -163,5 +167,36 @@ describe('display mode restore bookkeeping', () => {
     expect(await controller.setResolution('display:3', 1920, 1080)).toBe(false);
     await controller.restore();
     expect(calls).toEqual(['apply:display:1:1920x1080', 'restore:display:1']);
+  });
+});
+
+describe('pickBestDisplayMode', () => {
+  const modes = [
+    { width: 3840, height: 2160, refreshRate: 60, bitsPerPel: 32 },
+    { width: 2560, height: 1440, refreshRate: 120, bitsPerPel: 32 },
+    { width: 1920, height: 1200, refreshRate: 60, bitsPerPel: 32 },
+    { width: 1920, height: 1080, refreshRate: 60, bitsPerPel: 32 },
+    { width: 1920, height: 1080, refreshRate: 144, bitsPerPel: 32 },
+    { width: 1920, height: 1080, refreshRate: 144, bitsPerPel: 16 },
+    { width: 800, height: 600, refreshRate: 60, bitsPerPel: 32 },
+  ];
+
+  it('picks the highest-refresh 32bpp mode on exact resolution match', () => {
+    expect(pickBestDisplayMode(modes, 1920, 1080)).toEqual({
+      width: 1920,
+      height: 1080,
+      refreshRate: 144,
+      bitsPerPel: 32,
+    });
+  });
+
+  it('matches closest aspect ratio when exact viewport dimensions are not in EDID', () => {
+    // 16:10 MacBook viewport (2560x1600) should pick 1920x1200 (16:10) over 2560x1440 (16:9)
+    expect(pickBestDisplayMode(modes, 2560, 1600)).toEqual({
+      width: 1920,
+      height: 1200,
+      refreshRate: 60,
+      bitsPerPel: 32,
+    });
   });
 });

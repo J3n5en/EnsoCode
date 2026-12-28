@@ -1882,11 +1882,12 @@ describe('ScreenLiveView', () => {
       height: 700,
     });
     act(() => {
-      mock.emitEvent({ kind: 'stopped', sessionId: 'sess-1', reason: 'idle' });
+      mock.emitEvent({ kind: 'stopped', sessionId: 'sess-1', reason: 'error' });
     });
     const reconnect = [...container.querySelectorAll('button')].find(
       (btn) => btn.textContent === 'Reconnect'
     );
+    expect(reconnect).toBeDefined();
     act(() => reconnect?.click());
     await settle();
     await press('screen-source-orb');
@@ -2019,7 +2020,7 @@ describe('ScreenLiveView', () => {
   });
 
   it('hides window fit and close on hosts that do not support them', async () => {
-    await mountLive({ platform: 'win32' });
+    await mountLive({ platform: 'linux' });
     await press('screen-source-orb');
     expect(find('app-library-window-window:42')).not.toBeNull();
     expect(find('app-library-fit-window:42')).toBeNull();
@@ -2274,5 +2275,72 @@ describe('ScreenLiveView', () => {
       localStorage.removeItem('enso-remote-screen-remote-audio');
       vi.unstubAllGlobals();
     }
+  });
+
+  it('re-applies fitted window state automatically after a background disconnect and reconnect', async () => {
+    vi.useFakeTimers();
+    const mock = makeMockApi({ platform: 'win32' });
+    let nextSessionNum = 1;
+    mock.api.start.mockImplementation(async (opts?: { sourceId?: string }) => ({
+      ok: true,
+      sessionId: `sess-${nextSessionNum++}`,
+      sourceId: opts?.sourceId && opts.sourceId !== 'primary' ? opts.sourceId : 'display:1',
+      width: 1440,
+      height: 900,
+    }));
+    window.electronAPI = {
+      env: { platform: 'darwin' },
+      remoteScreen: mock.api,
+    } as unknown as Window['electronAPI'];
+
+    mount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    // Windows host now exposes window-fit controls in the source picker
+    const sourceOrb = container.querySelector(
+      '[data-enso="screen-source-orb"]'
+    ) as HTMLButtonElement;
+    await act(async () => {
+      sourceOrb.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    const fitBtn = container.querySelector(
+      '[data-enso="app-library-fit-window:42"]'
+    ) as HTMLButtonElement;
+    expect(fitBtn).not.toBeNull();
+    await act(async () => {
+      fitBtn.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(mock.api.fitWindow).toHaveBeenCalledTimes(1);
+    expect(mock.api.fitWindow).toHaveBeenLastCalledWith(
+      'sess-1',
+      expect.objectContaining({ sourceId: 'window:42' })
+    );
+
+    // Simulate iOS backgrounding causing a reconnectable stop, then returning to foreground
+    act(() => {
+      mock.emitEvent({ kind: 'stopped', sessionId: 'sess-1', reason: 'client-stopped' });
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(50);
+    });
+    expect(mock.api.start).toHaveBeenLastCalledWith(
+      expect.objectContaining({ sourceId: 'window:42' })
+    );
+    expect(mock.api.fitWindow).toHaveBeenCalledTimes(2);
+    expect(mock.api.fitWindow).toHaveBeenLastCalledWith(
+      'sess-2',
+      expect.objectContaining({ sourceId: 'window:42' })
+    );
+    await act(async () => {
+      sourceOrb.click();
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(container.querySelector('[data-enso="app-library-fit-window:42"]')?.textContent).toBe(
+      'Restore'
+    );
   });
 });
