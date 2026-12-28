@@ -566,6 +566,7 @@ export const IPC_CHANNELS = {
   GIT_STATUS: 'git:status',
   GIT_FILE_DIFF: 'git:file-diff',
   GIT_HISTORY: 'git:history',
+  GIT_GRAPH_HISTORY: 'git:graph-history',
   GIT_COMMIT_FILES: 'git:commit-files',
   GIT_COMMIT_DIFF: 'git:commit-diff',
   GIT_STAGE: 'git:stage',

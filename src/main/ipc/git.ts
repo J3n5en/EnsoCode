@@ -7,6 +7,7 @@ import type {
   GitCreateCommitRequest,
   GitDiscardRequest,
   GitFileDiffRequest,
+  GitGraphHistoryRequest,
   GitHistoryRequest,
   GitPathsRequest,
   GitRequest,
@@ -107,6 +108,21 @@ function toHistoryRequest(value: unknown): GitHistoryRequest | null {
   return { ...base, skip, limit, head };
 }
 
+export function toGraphHistoryRequest(value: unknown): GitGraphHistoryRequest | null {
+  const base = toGitRequest(value);
+  if (!base || !isObject(value)) return null;
+  const skip = 'skip' in value ? value.skip : undefined;
+  const limit = 'limit' in value ? value.limit : undefined;
+  if (skip !== undefined && (typeof skip !== 'number' || !Number.isSafeInteger(skip) || skip < 0))
+    return null;
+  if (
+    limit !== undefined &&
+    (typeof limit !== 'number' || !Number.isSafeInteger(limit) || limit < 1 || limit > 100)
+  )
+    return null;
+  return { ...base, skip, limit };
+}
+
 function toCommitRequest(value: unknown): GitCommitRequest | null {
   const base = toGitRequest(value);
   return base && isObject(value) && 'hash' in value && typeof value.hash === 'string'
@@ -179,6 +195,9 @@ export function registerGitHandlers(): void {
   );
   register(IPC_CHANNELS.GIT_HISTORY, toHistoryRequest, false, (git, request) =>
     git.history(request.skip, request.limit, request.head)
+  );
+  register(IPC_CHANNELS.GIT_GRAPH_HISTORY, toGraphHistoryRequest, false, (git, request) =>
+    git.graphHistory(request.skip, request.limit)
   );
   register(IPC_CHANNELS.GIT_COMMIT_FILES, toCommitRequest, false, (git, request) =>
     git.commitFiles(request.hash)

@@ -1,4 +1,10 @@
-import type { GitFile, GitHistoryEntry, GitHistoryRef } from '@shared/types/git';
+import type {
+  GitFile,
+  GitGraphHistoryEntry,
+  GitGraphRefs,
+  GitHistoryEntry,
+  GitHistoryRef,
+} from '@shared/types/git';
 import { parseHTML } from 'linkedom';
 import { act, type ComponentProps, type ReactNode, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -6,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { GitHistoryTooltipContent, GitHistoryView } from './GitHistoryView';
 
 const harness = vi.hoisted(() => ({
-  git: { history: vi.fn(), commitFiles: vi.fn(), commitDiff: vi.fn() },
+  git: { history: vi.fn(), graphHistory: vi.fn(), commitFiles: vi.fn(), commitDiff: vi.fn() },
 }));
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
@@ -70,9 +76,24 @@ const commit = (
   refs,
 });
 
+const graphEntry = (
+  hash: string,
+  parents: string[],
+  referenceIds: string[],
+  refs: GitHistoryRef[] = []
+): GitGraphHistoryEntry => ({
+  ...commit(hash, parents, refs),
+  references: referenceIds.map((id) => ({
+    id,
+    name: id.replace(/^refs\/(?:heads|remotes|tags)\//, ''),
+    revision: hash,
+    kind: id.startsWith('refs/heads/') ? 'local' : 'remote',
+  })),
+});
+
 /** 按 skip 交出分页结果，模拟 Main 的固定 head 分页 */
 function servePages(pages: GitHistoryEntry[][]) {
-  harness.git.history.mockImplementation((called: { skip: number }) => {
+  const pageFor = (called: { skip: number }) => {
     const offsets: number[] = [];
     let offset = 0;
     for (const page of pages) {
@@ -80,11 +101,44 @@ function servePages(pages: GitHistoryEntry[][]) {
       offset += page.length;
     }
     const index = offsets.indexOf(called.skip);
-    return Promise.resolve({
+    return {
       ok: true,
       commits: index === -1 ? [] : pages[index],
       hasMore: index !== -1 && index < pages.length - 1,
+    };
+  };
+  harness.git.history.mockImplementation((called: { skip: number }) =>
+    Promise.resolve(pageFor(called))
+  );
+  harness.git.graphHistory.mockImplementation((called: { skip: number }) => {
+    const page = pageFor(called);
+    return Promise.resolve({
+      ok: true,
+      entries: page.commits,
+      refs: { current: null, remote: null, base: null },
+      mergeBase: null,
+      hasMore: page.hasMore,
     });
+  });
+}
+
+function serveGraph(
+  entries: GitGraphHistoryEntry[],
+  refs: GitGraphRefs,
+  mergeBase: string | null,
+  hasMore = false
+) {
+  harness.git.history.mockResolvedValue({
+    ok: true,
+    commits: entries,
+    hasMore: false,
+  });
+  harness.git.graphHistory.mockResolvedValue({
+    ok: true,
+    entries,
+    refs,
+    mergeBase,
+    hasMore,
   });
 }
 
@@ -185,6 +239,7 @@ beforeEach(() => {
   Object.assign(dom.window, { electronAPI: { git: harness.git } });
   scrollEvent = () => new dom.window.Event('scroll') as unknown as Event;
   harness.git.history.mockReset();
+  harness.git.graphHistory.mockReset();
   harness.git.commitFiles.mockReset().mockResolvedValue({ ok: true, files: [] });
   harness.git.commitDiff
     .mockReset()
@@ -250,7 +305,7 @@ describe('GitHistoryView 列表 / 图表标签', () => {
       expect(svg.parentElement?.getAttribute('style')).toMatch(/width:\s*23px/);
   });
 
-  it('列表和图表共用同一份分页数据，跨页时泳道不跳变', async () => {
+  it('图表使用独立分页数据，跨页时泳道不跳变', async () => {
     servePages([[commit('m', ['a', 'b'])], [commit('a', ['c']), commit('b', ['c']), commit('c')]]);
     await render();
     await click(tab('History graph'));
@@ -269,8 +324,18 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     // 第二页里的第二条分支仍在自己的第二列，没有挤回第一列
     expect(dotX(1)).toBe('6px');
     expect(dotX(2)).toBe('17px');
-    expect(harness.git.history).toHaveBeenLastCalledWith({ ...request, skip: 1, limit: 20 });
-    expect(harness.git.history.mock.calls.map(([called]) => called.skip)).toEqual([0, 1]);
+    expect(harness.git.graphHistory).toHaveBeenLastCalledWith({
+      ...request,
+      skip: 1,
+      limit: 20,
+    });
+    expect(harness.git.graphHistory.mock.calls.map(([called]) => called.skip)).toEqual([0, 1]);
+
+    // 切回列表再切回图表不会重复请求已加载的分页，也不会重复追加行
+    await click(tab('History list'));
+    await click(tab('History graph'));
+    expect(harness.git.graphHistory.mock.calls.map(([called]) => called.skip)).toEqual([0, 1]);
+    expect(graphRows()).toHaveLength(4);
   });
 
   it('图表里点一行同样展开改动文件，圆点往下的线跨过改动文件不断开', async () => {
@@ -520,8 +585,8 @@ describe('GitHistoryView 图表行样式与提示', () => {
     expect(headCircle?.getAttribute('fill')).toBeNull();
     expect(headCircle?.getAttribute('stroke-width')).toBe('2');
     expect(headCircle?.getAttribute('class') ?? '').toContain('fill-background');
-    // 普通提交是实心圆，无描边
-    expect(normalCircle?.getAttribute('fill')).toBe('var(--color-blue-500)');
+    // 普通提交是实心圆，无描边；没有角色引用时用额外配色 3
+    expect(normalCircle?.getAttribute('fill')).toBe('#FFB000');
     expect(normalCircle?.getAttribute('stroke-width')).toBe('0');
 
     await click(qa('button[aria-expanded]')[0] as HTMLElement);
@@ -567,6 +632,67 @@ describe('GitHistoryView 图表行样式与提示', () => {
     expect(graphRows()).toHaveLength(3);
     for (const svg of graphRows())
       expect(svg.parentElement?.getAttribute('style')).toMatch(/width:\s*23px/);
+  });
+});
+
+describe('GitHistoryView 图表的虚拟行', () => {
+  const graphRefs: GitGraphRefs = {
+    current: { id: 'refs/heads/feature', name: 'feature', revision: 'h' },
+    remote: { id: 'refs/remotes/origin/main', name: 'origin/main', revision: 'r' },
+    base: null,
+  };
+  const entries = [
+    graphEntry(
+      'h',
+      ['m'],
+      ['refs/heads/feature'],
+      [
+        { kind: 'head', name: 'HEAD' },
+        { kind: 'local', name: 'feature' },
+      ]
+    ),
+    graphEntry('r', ['m'], ['refs/remotes/origin/main'], [{ kind: 'remote', name: 'origin/main' }]),
+    graphEntry('m', ['o'], []),
+    graphEntry('o', [], []),
+  ];
+
+  it('分歧历史渲染只读的 incoming/outgoing 虚拟行与虚线圆环，不挂点击/右键/展开', async () => {
+    serveGraph(entries, graphRefs, 'm');
+    await render();
+    await click(tab('History graph'));
+
+    const virtualRows = qa('[data-git-graph-virtual]');
+    expect(virtualRows.map((row) => row.getAttribute('data-git-graph-virtual'))).toEqual([
+      'outgoing',
+      'incoming',
+    ]);
+    const outgoing = virtualRows[0];
+    const incoming = virtualRows[1];
+    expect(outgoing.textContent).toContain('Outgoing Changes');
+    expect(outgoing.textContent).toContain('feature');
+    expect(incoming.textContent).toContain('Incoming Changes');
+    expect(incoming.textContent).toContain('origin/main');
+    // 虚拟行是只读说明行：没有按钮、没有展开/差异入口，也没有 data-commit-hash
+    for (const row of virtualRows) {
+      expect(row.querySelector('button')).toBeNull();
+      expect(row.querySelector('[data-git-open-diff]')).toBeNull();
+      expect(row.hasAttribute('data-commit-hash')).toBe(false);
+      expect(row.getAttribute('aria-expanded')).toBeNull();
+    }
+    const outgoingCircle = outgoing.querySelector('circle') as SVGElement | null;
+    expect(outgoingCircle?.getAttribute('r')).toBe('5');
+    expect(outgoingCircle?.getAttribute('stroke-dasharray')).toBe('3 2');
+    expect(outgoingCircle?.getAttribute('stroke-width')).toBe('1.5');
+    expect(outgoingCircle?.getAttribute('fill')).toBeNull();
+    expect(outgoingCircle?.getAttribute('stroke')).toBe('var(--color-blue-500)');
+    const incomingCircle = incoming.querySelector('circle') as SVGElement | null;
+    expect(incomingCircle?.getAttribute('stroke')).toBe('var(--color-violet-700)');
+
+    // 真实提交行仍是 4 行，列表视图不混入虚拟行
+    expect(rowsOf()).toHaveLength(4);
+    await click(tab('History list'));
+    expect(qa('[data-git-graph-virtual]')).toHaveLength(0);
+    expect(rowsOf()).toHaveLength(4);
   });
 });
 
@@ -781,13 +907,18 @@ describe('GitHistoryView 虚拟滚动', () => {
     expect(listHashes).toHaveLength(18);
 
     await click(tab('History graph'));
-    // 图表按实际行距 26.25 估算（24.5 行高 + 1.75 行距）：500 落在第 19 行，
-    // 往前 overscan 6 行从第 13 行开始；视口 8 行 + 往下 overscan 6 行 = 20 行
+    // 图表单独拉取第一页 20 条；按实际行距 26.25 估算（24.5 行高 + 1.75 行距）：
+    // 500 落在第 19 行，往前 overscan 6 行从第 13 行开始，到第 20 行结束
     expect(renderedHashes()[0]).toBe('a13');
-    expect(renderedHashes()).toHaveLength(20);
-    expect(spacers()).toEqual({ top: `${13 * 26.25}px`, bottom: `${7 * 26.25}px` });
+    expect(renderedHashes()).toHaveLength(7);
+    expect(spacers()).toEqual({ top: `${13 * 26.25}px`, bottom: '0px' });
     // 泳道按行渲染：窗口里每一行都还带着自己的泳道图
-    expect(graphRows()).toHaveLength(20);
+    expect(graphRows()).toHaveLength(7);
+    expect(harness.git.graphHistory).toHaveBeenLastCalledWith({
+      ...request,
+      skip: 0,
+      limit: 20,
+    });
 
     await click(tab('History list'));
     // 切回列表仍按 43 估算，窗口和切走前一致

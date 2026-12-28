@@ -1038,6 +1038,9 @@ export const IPC_PRODUCT_COVERAGE = {
     'Desktop Changes panel staged/unstaged file preview; no Enso capability.'
   ),
   GIT_HISTORY: excluded('Desktop Changes panel commit history pagination; no Enso capability.'),
+  GIT_GRAPH_HISTORY: excluded(
+    'Desktop Changes panel graph history with remote/base refs; no Enso capability.'
+  ),
   GIT_COMMIT_FILES: excluded('Desktop Changes panel historical file list; no Enso capability.'),
   GIT_COMMIT_DIFF: excluded('Desktop Changes panel historical file preview; no Enso capability.'),
   GIT_STAGE: excluded('Desktop Changes panel explicit file staging; no Enso capability.'),

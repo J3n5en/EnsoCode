@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   stage: vi.fn(),
   discard: vi.fn(),
   fileDiff: vi.fn(),
+  graphHistory: vi.fn(),
   running: vi.fn(),
   freeze: vi.fn(),
   thaw: vi.fn(),
@@ -103,12 +104,20 @@ beforeEach(async () => {
   mocks.thaw.mockResolvedValue({ ok: true });
   mocks.stage.mockResolvedValue(undefined);
   mocks.discard.mockResolvedValue(undefined);
+  mocks.graphHistory.mockResolvedValue({
+    ok: true,
+    entries: [],
+    refs: { current: null, remote: null, base: null },
+    mergeBase: null,
+    hasMore: false,
+  });
   mocks.status.mockResolvedValue({ ok: true, staged: [], unstaged: [] });
   mocks.open.mockResolvedValue({
     status: mocks.status,
     stage: mocks.stage,
     discard: mocks.discard,
     fileDiff: mocks.fileDiff,
+    graphHistory: mocks.graphHistory,
   });
   (await import('./worktree')).registerWorktreeHandlers();
   (await import('./git')).registerGitHandlers();
@@ -181,6 +190,28 @@ describe('Git IPC 授权和工作区操作门', () => {
     expect(mocks.open).not.toHaveBeenCalled();
     expect(await invoke('git:stage', { ...request, paths: [] })).toEqual({ ok: true });
     expect(mocks.stage).toHaveBeenCalledWith([]);
+  });
+
+  it('图表历史请求校验分页参数并调用 graphHistory', async () => {
+    expect(await invoke('git:graph-history', { ...request, skip: 0, limit: 20 })).toMatchObject({
+      ok: true,
+    });
+    expect(mocks.graphHistory).toHaveBeenCalledWith(0, 20);
+    mocks.graphHistory.mockClear();
+    mocks.open.mockClear();
+    for (const bad of [
+      { ...request, skip: -1 },
+      { ...request, skip: 1.5 },
+      { ...request, limit: 0 },
+      { ...request, limit: 101 },
+      { ...request, limit: '20' },
+    ]) {
+      expect(await invoke('git:graph-history', bad)).toMatchObject({
+        ok: false,
+        code: 'invalid-request',
+      });
+    }
+    expect(mocks.open).not.toHaveBeenCalled();
   });
 
   it('并行读取不占用写门，不阻塞暂存和迁移尝试', async () => {

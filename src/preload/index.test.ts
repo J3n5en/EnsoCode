@@ -75,6 +75,20 @@ describe('秘书接管 IPC 出口', () => {
 });
 
 describe('preload agentDispatch.onEvent', () => {
+  it('git.graphHistory 走 GIT_GRAPH_HISTORY 并透传请求', async () => {
+    const api = mocks.exposeInMainWorld.mock.calls[0]?.[1] as ElectronAPI;
+    const request = { conversationId: 'c', projectId: 'p', skip: 0, limit: 20 };
+    mocks.invoke.mockResolvedValueOnce({
+      ok: true,
+      entries: [],
+      refs: { current: null, remote: null, base: null },
+      mergeBase: null,
+      hasMore: false,
+    });
+    await expect(api.git.graphHistory(request)).resolves.toMatchObject({ ok: true });
+    expect(mocks.invoke).toHaveBeenCalledWith(IPC_CHANNELS.GIT_GRAPH_HISTORY, request);
+  });
+
   it('window.openDevTools 走 WINDOW_OPEN_DEV_TOOLS，不带参数，返回结果对象', async () => {
     const api = mocks.exposeInMainWorld.mock.calls[0]?.[1] as ElectronAPI;
     const typed: () => Promise<{ ok: true } | { ok: false; error: string }> =

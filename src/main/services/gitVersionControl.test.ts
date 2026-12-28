@@ -392,6 +392,130 @@ describe('Git 版本管理', () => {
     ]);
   });
 
+  it('图表历史空仓库返回空结果和空引用', async () => {
+    const repository = await GitRepository.open(repo);
+    expect(await repository.graphHistory()).toEqual({
+      ok: true,
+      entries: [],
+      refs: { current: null, remote: null, base: null },
+      mergeBase: null,
+      hasMore: false,
+    });
+  });
+
+  it('图表历史联合当前/远端/基准引用，返回 mergeBase 与角色 references，并支持分页', async () => {
+    const repository = await GitRepository.open(repo);
+    writeFileSync(join(repo, 'base.txt'), 'base\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'base');
+    const base = git(repo, 'rev-parse', 'HEAD');
+
+    git(repo, 'checkout', '-q', '-b', 'feature');
+    writeFileSync(join(repo, 'local.txt'), 'local\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'local');
+    const local = git(repo, 'rev-parse', 'HEAD');
+
+    git(repo, 'checkout', '-q', '-b', 'remote-side', base);
+    writeFileSync(join(repo, 'remote.txt'), 'remote\n');
+    git(repo, 'add', '.');
+    git(repo, 'commit', '-qm', 'remote');
+    const remote = git(repo, 'rev-parse', 'HEAD');
+
+    git(repo, 'checkout', '-q', 'feature');
+    git(repo, 'remote', 'add', 'origin', join(root, 'remote.git'));
+    git(repo, 'update-ref', 'refs/remotes/origin/feature', remote);
+    git(repo, 'config', 'branch.feature.remote', 'origin');
+    git(repo, 'config', 'branch.feature.merge', 'refs/heads/feature');
+    git(repo, 'config', 'branch.feature.vscode-merge-base', 'refs/heads/main');
+
+    const result = await repository.graphHistory();
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.refs).toEqual({
+      current: { id: 'refs/heads/feature', name: 'feature', revision: local },
+      remote: { id: 'refs/remotes/origin/feature', name: 'origin/feature', revision: remote },
+      base: { id: 'refs/heads/main', name: 'main', revision: base },
+    });
+    expect(result.mergeBase).toBe(base);
+    const hashes = result.entries.map((entry) => entry.hash);
+    expect(new Set(hashes)).toEqual(new Set([local, remote, base]));
+    expect(hashes.indexOf(base)).toBeGreaterThan(hashes.indexOf(local));
+    expect(hashes.indexOf(base)).toBeGreaterThan(hashes.indexOf(remote));
+    expect(result.hasMore).toBe(false);
+
+    const localEntry = result.entries.find((entry) => entry.hash === local);
+    expect(localEntry?.refs).toContainEqual({ kind: 'head', name: 'HEAD' });
+    expect(localEntry?.refs).toContainEqual({ kind: 'local', name: 'feature' });
+    expect(localEntry?.references).toContainEqual({
+      id: 'refs/heads/feature',
+      name: 'feature',
+      revision: local,
+      kind: 'head',
+    });
+    const remoteEntry = result.entries.find((entry) => entry.hash === remote);
+    expect(remoteEntry?.references).toContainEqual({
+      id: 'refs/remotes/origin/feature',
+      name: 'origin/feature',
+      revision: remote,
+      kind: 'remote',
+    });
+    const baseEntry = result.entries.find((entry) => entry.hash === base);
+    expect(baseEntry?.references).toContainEqual({
+      id: 'refs/heads/main',
+      name: 'main',
+      revision: base,
+      kind: 'local',
+    });
+
+    const page1 = await repository.graphHistory(0, 1);
+    expect(page1.ok && page1.entries).toHaveLength(1);
+    expect(page1.ok && page1.hasMore).toBe(true);
+    const page2 = await repository.graphHistory(1, 1);
+    expect(page2.ok && page2.entries).toHaveLength(1);
+    expect(page2.ok && page2.hasMore).toBe(true);
+    const page3 = await repository.graphHistory(2, 1);
+    expect(page3.ok && page3.entries).toHaveLength(1);
+    expect(page3.ok && page3.hasMore).toBe(false);
+    await expect(repository.graphHistory(-1, 1)).rejects.toMatchObject({
+      code: 'invalid-request',
+    });
+    await expect(repository.graphHistory(0, 101)).rejects.toMatchObject({
+      code: 'invalid-request',
+    });
+
+    git(repo, 'config', 'branch.feature.vscode-merge-base', 'refs/remotes/origin/feature');
+    const normalized = await repository.graphHistory();
+    expect(normalized.ok && normalized.refs.base).toBeNull();
+  });
+
+  it('图表历史 detached HEAD 使用 HEAD 作当前引用且没有上游', async () => {
+    const repository = await GitRepository.open(repo);
+    writeFileSync(join(repo, 'a.txt'), 'tip\n');
+    await repository.stage();
+    await repository.commit('tip');
+    const tip = git(repo, 'rev-parse', 'HEAD');
+    git(repo, 'checkout', '-q', '--detach', tip);
+
+    const result = await repository.graphHistory();
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.refs).toEqual({
+      current: { id: 'HEAD', name: 'HEAD', revision: tip },
+      remote: null,
+      base: null,
+    });
+    expect(result.mergeBase).toBeNull();
+    expect(result.entries.map((entry) => entry.hash)).toEqual([tip]);
+    expect(result.entries[0].refs).toContainEqual({ kind: 'head', name: 'HEAD' });
+    expect(result.entries[0].references).toContainEqual({
+      id: 'HEAD',
+      name: 'HEAD',
+      revision: tip,
+      kind: 'head',
+    });
+  });
+
   it('重命名按删除与新增列出，两边均可全部取消暂存', async () => {
     writeFileSync(join(repo, 'old name.txt'), 'content\n');
     git(repo, 'add', '.');

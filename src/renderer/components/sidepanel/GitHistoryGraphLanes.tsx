@@ -67,7 +67,8 @@ export function gitGraphLanePath(from: number | null, to: number | null, dotLane
 const isThrough = (from: number | null, to: number | null) => from !== null && from === to;
 
 /** 一行里每个段线最多出现一次（同列同端点去重过），端点加配色就是它的稳定身份 */
-const segmentKey = (segment: GitGraphSegment) => `${segment.from}:${segment.to}:${segment.color}`;
+const segmentKey = (segment: GitGraphSegment) =>
+  `${segment.from}:${segment.to}:${segment.color}:${segment.kind}`;
 
 function LaneStripe({ column, color }: { column: number; color: number }) {
   return (
@@ -135,6 +136,8 @@ export function GitHistoryGraphStrip({
 }) {
   const width = gitGraphStripWidth(maxColumns);
   const dot = gitGraphLaneCenter(row.lane);
+  const isVirtual = row.kind === 'incoming' || row.kind === 'outgoing';
+  const isHollow = isHead || isVirtual;
 
   return (
     <div className="relative shrink-0 self-stretch" style={{ width }}>
@@ -160,21 +163,22 @@ export function GitHistoryGraphStrip({
       </svg>
       <svg
         aria-hidden="true"
-        className="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2"
+        className="pointer-events-none absolute size-3 -translate-x-1/2 -translate-y-1/2"
         style={{ left: dot, top: '50%' }}
-        viewBox="0 0 10 10"
+        viewBox="0 0 12 12"
       >
         <circle
-          cx={5}
-          cy={5}
-          r={4}
+          cx={6}
+          cy={6}
+          r={isVirtual ? 5 : 4}
           className={cn(
-            isHead && 'fill-background group-hover:fill-accent',
-            isHead && isSelected && 'fill-accent'
+            isHollow && 'fill-background group-hover:fill-accent',
+            isHollow && isSelected && 'fill-accent'
           )}
-          fill={isHead ? undefined : gitGraphColor(row.color)}
+          fill={isHollow ? undefined : gitGraphColor(row.color)}
           stroke={gitGraphColor(row.color)}
-          strokeWidth={isHead ? 2 : 0}
+          strokeDasharray={isVirtual ? '3 2' : undefined}
+          strokeWidth={isVirtual ? 1.5 : isHead ? 2 : 0}
         />
       </svg>
       {row.segments.map((segment) =>
