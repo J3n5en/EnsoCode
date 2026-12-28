@@ -2,6 +2,7 @@ import type { Duplex } from 'node:stream';
 import type { LockServiceState, RemoteScreenLockInputCommand } from '@shared/computer/remoteScreen';
 import type { LockInputAllowance } from '../lockInputLimiter';
 import type {
+  LockPreviewFrame,
   LockPreviewHandlers,
   LockPreviewSource,
   LockPreviewStartOptions,
@@ -13,7 +14,9 @@ import {
   encodeHello,
   encodeKey,
   encodeStart,
+  encodeStartSecureDesktop,
   encodeStop,
+  encodeStopSecureDesktop,
   LOCK_SERVICE_PROTOCOL,
   type LockServiceEvent,
   LockServiceReader,
@@ -69,12 +72,31 @@ const needsReinstall = (state: LockServiceState) => state !== 'ready' && !PASSIN
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
+export interface SecureDesktopHandlers {
+  onFrame: (frame: LockPreviewFrame) => void;
+  onInactive: () => void;
+}
+
+export interface SecureDesktopPreviewSource {
+  start: (
+    options: { maxWidth: number; maxHeight: number; quality: number },
+    handlers: SecureDesktopHandlers
+  ) => void;
+  stop: () => void;
+}
+
 interface Preview {
   handlers: LockPreviewHandlers;
   options: LockPreviewStartOptions;
   seq: number;
   /** 这次连上之后出过画面；没出过又断了就不再接 */
   live: boolean;
+}
+
+interface SecureDesktopPreview {
+  handlers: SecureDesktopHandlers;
+  options: { maxWidth: number; maxHeight: number; quality: number };
+  seq: number;
 }
 
 /** 到锁屏服务的唯一一条连接。服务靠它知道 EnsoCode 还在，所以开关打开期间一直连着 */
@@ -86,6 +108,7 @@ export class LockServiceClient {
   private wanted = false;
   private retry: ReturnType<typeof setTimeout> | undefined;
   private preview: Preview | null = null;
+  private secureDesktop: SecureDesktopPreview | null = null;
   private watchdog: ReturnType<typeof setTimeout> | undefined;
   private nextKeyId = 1;
   private readonly keys = new Map<number, (result: LockKeyResult) => void>();
@@ -222,12 +245,24 @@ export class LockServiceClient {
     const { preview } = this;
     if (this.wanted && preview?.live) void this.beginPreview(preview);
     else this.previewLost();
+    this.secureDesktopLost();
     this.reconnectAfter(RECONNECT_MS);
   }
 
   private receive(event: LockServiceEvent): void {
     switch (event.kind) {
       case 'frame': {
+        if (this.secureDesktop) {
+          this.secureDesktop.seq += 1;
+          this.secureDesktop.handlers.onFrame({
+            seq: this.secureDesktop.seq,
+            data: event.jpeg.toString('base64'),
+            width: event.width,
+            height: event.height,
+            ts: Date.now(),
+          });
+          return;
+        }
         const { preview } = this;
         if (!preview) return;
         this.watchPreview();
@@ -244,6 +279,9 @@ export class LockServiceClient {
       }
       case 'unavailable':
         this.previewLost();
+        return;
+      case 'secure-desktop-inactive':
+        this.secureDesktopLost();
         return;
       case 'key-result': {
         const { id, sent, attemptsRemaining, retryAfterMs } = event;
@@ -273,6 +311,12 @@ export class LockServiceClient {
     const { preview } = this;
     this.preview = null;
     preview?.handlers.onUnavailable(reinstall);
+  }
+
+  private secureDesktopLost(): void {
+    const { secureDesktop } = this;
+    this.secureDesktop = null;
+    secureDesktop?.handlers.onInactive();
   }
 
   private async beginPreview(preview: Preview): Promise<void> {
@@ -353,5 +397,63 @@ export class LockServiceClient {
 
   sendDesktopKey(vk: number, scan: number, flags: number): Promise<boolean> {
     return this.sendDesktopPayload((id) => encodeDesktopKey(id, { vk, scan, flags }));
+  }
+
+  /** 解锁状态切入 UAC 安全桌面时拉起 Winlogon 画面与鼠键通道 */
+  createSecureDesktopPreview(): SecureDesktopPreviewSource {
+    let mine: SecureDesktopPreview | null = null;
+    return {
+      start: (options, handlers) => {
+        mine = { handlers, options, seq: 0 };
+        this.secureDesktop = mine;
+        const clamped = {
+          maxWidth: Math.min(3840, Math.max(320, Math.round(options.maxWidth))),
+          maxHeight: Math.min(3840, Math.max(240, Math.round(options.maxHeight))),
+          quality: Math.min(95, Math.max(20, Math.round(options.quality))),
+        };
+        if (this.socket && !this.socket.destroyed) {
+          this.socket.write(encodeStartSecureDesktop(clamped));
+          return;
+        }
+        void this.state().then((status) => {
+          if (this.secureDesktop !== mine) return;
+          if (status !== 'ready' || !this.socket || this.socket.destroyed) {
+            this.secureDesktopLost();
+            return;
+          }
+          this.socket.write(encodeStartSecureDesktop(clamped));
+        });
+      },
+      stop: () => {
+        if (!mine || this.secureDesktop !== mine) return;
+        this.secureDesktop = null;
+        this.socket?.write(encodeStopSecureDesktop());
+      },
+    };
+  }
+
+  /** AI 操控电脑在 UAC 安全桌面下抓取单帧 JPEG（无正在进行的远控预览时） */
+  captureSecureDesktopFrame(
+    options: { maxWidth: number; maxHeight: number; quality: number },
+    timeoutMs = 2_500
+  ): Promise<Buffer | null> {
+    if (!this.ready || this.preview || this.secureDesktop) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      const source = this.createSecureDesktopPreview();
+      let settled = false;
+      const finish = (jpeg: Buffer | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        source.stop();
+        resolve(jpeg);
+      };
+      const timer = setTimeout(() => finish(null), timeoutMs);
+      timer.unref?.();
+      source.start(options, {
+        onFrame: (frame) => finish(Buffer.from(frame.data, 'base64')),
+        onInactive: () => finish(null),
+      });
+    });
   }
 }

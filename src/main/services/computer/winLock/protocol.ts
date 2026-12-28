@@ -2,7 +2,7 @@ import type { RemoteScreenLockInputCommand } from '@shared/computer/remoteScreen
 import { resolveWinKey } from '../winKey';
 
 /** 与 native/win-lock-service/src/logic/protocol.rs 一起改 */
-export const LOCK_SERVICE_PROTOCOL = 3;
+export const LOCK_SERVICE_PROTOCOL = 4;
 /** 这个前缀下只有管理员能建管道，别的程序没法冒充服务来骗按键 */
 export const LOCK_SERVICE_PIPE =
   '\\\\.\\pipe\\ProtectedPrefix\\Administrators\\EnsoCode\\LockScreen';
@@ -21,7 +21,8 @@ export type LockServiceEvent =
       retryAfterMs: number;
     }
   | { kind: 'unavailable' }
-  | { kind: 'desktop-input-done'; id: number; sent: boolean };
+  | { kind: 'desktop-input-done'; id: number; sent: boolean }
+  | { kind: 'secure-desktop-inactive' };
 
 function message(type: number, content: Buffer = Buffer.alloc(0)): Buffer {
   const head = Buffer.alloc(5);
@@ -100,6 +101,23 @@ export function encodeDesktopKey(
   return message(6, content);
 }
 
+/** 解锁状态切入 Windows UAC 安全桌面（winsta0\Winlogon）时启动采集与鼠键注入 */
+export function encodeStartSecureDesktop(options: {
+  maxWidth: number;
+  maxHeight: number;
+  quality: number;
+}): Buffer {
+  const content = Buffer.alloc(5);
+  content.writeUInt16LE(options.maxWidth, 0);
+  content.writeUInt16LE(options.maxHeight, 2);
+  content.writeUInt8(options.quality, 4);
+  return message(7, content);
+}
+
+export function encodeStopSecureDesktop(): Buffer {
+  return message(8);
+}
+
 const ANSWERS = ['ready', 'refused', 'away'] as const;
 
 function decode(body: Buffer): LockServiceEvent {
@@ -133,6 +151,8 @@ function decode(body: Buffer): LockServiceEvent {
         id: body.readUInt32LE(1),
         sent: body.readUInt8(5) === 1,
       };
+    case 0x87:
+      return { kind: 'secure-desktop-inactive' };
     default:
       throw new Error('Unknown message from the lock screen service.');
   }

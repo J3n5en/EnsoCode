@@ -94,7 +94,7 @@ import {
 } from './remoteScreenWindowFit';
 import type { VirtualDisplayManager } from './virtualDisplayManager';
 import { placeWindow } from './windowMover';
-import type { LockKeyResult } from './winLock/client';
+import type { LockKeyResult, SecureDesktopPreviewSource } from './winLock/client';
 
 const SOURCE_RECT_CACHE_MS = 500;
 const MENU_BAR_HEIGHT = 28;
@@ -163,6 +163,12 @@ export interface RemoteScreenControllerDeps {
   isLockViewEnabled?: () => boolean;
   /** 不提供（Mac、Windows 以外）时锁屏只发 #1063 的提示 */
   createLockPreview?: () => LockPreviewSource;
+  /** Windows：当前是否切入了 UAC 安全桌面（winsta0\Winlogon） */
+  isSecureDesktopActive?: () => boolean;
+  /** Windows：经由 SYSTEM 辅助服务采集 UAC 安全桌面画面 */
+  createSecureDesktopPreview?: () => SecureDesktopPreviewSource;
+  /** 测试可覆写安全桌面轮询间隔（默认 300ms） */
+  secureDesktopPollMs?: number;
   /** 开关没开时让手机提示怎么打开；电脑的设置里没有这个开关就返回 undefined */
   lockViewSetup?: () => RemoteScreenLockSetup | undefined;
   /** 本机开关：允许在手机上逐键输入锁屏密码 */
@@ -218,6 +224,11 @@ interface QueuedScroll {
   run: Promise<void>;
 }
 
+interface SecureDesktopSession {
+  source: SecureDesktopPreviewSource;
+  primaryRect: SourceRect | null;
+}
+
 interface ActiveSession {
   sessionId: string;
   viewerId: number;
@@ -231,6 +242,7 @@ interface ActiveSession {
   mode: 'jpeg' | 'webrtc';
   capture: CaptureState;
   lockPreview?: LockPreview;
+  secureDesktop?: SecureDesktopSession;
   video?: VideoAttempt;
   /** 这次尝试里还在等系统解析的候选 */
   mdnsPending: Set<Promise<void>>;
@@ -277,6 +289,8 @@ export class RemoteScreenController {
   private cursorWatcher: CursorShapeWatcher | null = null;
   private nativeSession: NativeScreenSessionManager | null = null;
   private clipboardWatcher: HostClipboardSyncWatcher | null = null;
+  private secureDesktopWatcher: ReturnType<typeof setInterval> | undefined;
+  private readonly secureDesktopPollMs: number;
   /** 默认不推：等观看端明确打开双向同步再开始 */
   private clipboardSyncEnabled = false;
   private autoLockOnDisconnect = false;
@@ -284,6 +298,7 @@ export class RemoteScreenController {
   constructor(private readonly deps: RemoteScreenControllerDeps) {
     this.idleTimeoutMs = deps.idleTimeoutMs ?? REMOTE_SCREEN_DEFAULTS.idleTimeoutMs;
     this.virtualDisplaySuspendGraceMs = deps.virtualDisplaySuspendGraceMs ?? 5 * 60_000;
+    this.secureDesktopPollMs = deps.secureDesktopPollMs ?? 300;
     this.now = deps.now ?? Date.now;
     this.newVideoAttempt = createVideoLog(this.now, Boolean(deps.resolveMdnsCandidate));
   }
@@ -655,6 +670,7 @@ export class RemoteScreenController {
     } else {
       this.startCursorWatcher(session);
       this.startClipboardWatcher(session);
+      this.startSecureDesktopWatcher(session);
     }
 
     return {
@@ -806,6 +822,133 @@ export class RemoteScreenController {
         active: false,
       });
     }
+  }
+
+  private startSecureDesktopWatcher(session: ActiveSession): void {
+    this.stopSecureDesktopWatcher();
+    if (
+      !this.deps.isSecureDesktopActive ||
+      !this.deps.createSecureDesktopPreview ||
+      this.screenLocked
+    ) {
+      return;
+    }
+    const tick = () => {
+      if (this.active !== session || this.screenLocked || session.capture.kind !== 'running') {
+        return;
+      }
+      const active = Boolean(this.deps.isSecureDesktopActive?.());
+      if (active && !session.secureDesktop) {
+        this.enterSecureDesktop(session);
+      } else if (!active && session.secureDesktop) {
+        this.exitSecureDesktop(session, true);
+      }
+    };
+    tick();
+    this.secureDesktopWatcher = setInterval(tick, this.secureDesktopPollMs);
+    this.secureDesktopWatcher.unref?.();
+  }
+
+  private stopSecureDesktopWatcher(): void {
+    if (!this.secureDesktopWatcher) return;
+    clearInterval(this.secureDesktopWatcher);
+    this.secureDesktopWatcher = undefined;
+  }
+
+  private enterSecureDesktop(session: ActiveSession): void {
+    if (
+      this.active !== session ||
+      this.screenLocked ||
+      session.secureDesktop ||
+      !this.deps.createSecureDesktopPreview
+    ) {
+      return;
+    }
+    const source = this.deps.createSecureDesktopPreview();
+    const sd: SecureDesktopSession = { source, primaryRect: null };
+    session.secureDesktop = sd;
+    // UAC 始终展示在主物理屏，按主屏边界映射远控点位
+    void this.deps
+      .getBackend()
+      .displays()
+      .then((displays) => {
+        if (this.active !== session || session.secureDesktop !== sd) return;
+        const primaryId = this.deps.primaryDisplayId();
+        const primary =
+          (primaryId ? displays.find((d) => d.id === primaryId) : undefined) ?? displays[0];
+        if (primary && primary.width > 0 && primary.height > 0) {
+          sd.primaryRect = {
+            x: Math.round(primary.x),
+            y: Math.round(primary.y),
+            width: Math.round(primary.width),
+            height: Math.round(primary.height),
+          };
+        }
+      })
+      .catch(() => undefined);
+
+    this.nativeSession?.stop();
+    this.driver?.stop();
+    session.mode = 'jpeg';
+    session.sink.sendEvent({
+      kind: 'secure-desktop',
+      sessionId: session.sessionId,
+      active: true,
+    });
+    const { maxWidth, maxHeight, quality, relayLimit } = session.opts;
+    try {
+      source.start(
+        {
+          maxWidth: Math.min(maxWidth, relayLimit?.maxWidth ?? maxWidth),
+          maxHeight: Math.min(maxHeight, relayLimit?.maxHeight ?? maxHeight),
+          quality: Math.min(quality, relayLimit?.quality ?? quality),
+        },
+        {
+          onFrame: (frame) => {
+            if (this.active !== session || session.secureDesktop !== sd || this.screenLocked) {
+              return;
+            }
+            session.sink.sendFrame({
+              sessionId: session.sessionId,
+              seq: frame.seq,
+              sourceId: session.source.id,
+              mimeType: 'image/jpeg',
+              data: frame.data,
+              width: frame.width,
+              height: frame.height,
+              ts: frame.ts,
+            });
+          },
+          onInactive: () => {
+            if (this.active !== session || session.secureDesktop !== sd) return;
+            this.exitSecureDesktop(session, true);
+          },
+        }
+      );
+    } catch {
+      this.exitSecureDesktop(session, true);
+    }
+  }
+
+  private exitSecureDesktop(session: ActiveSession, reopen: boolean): void {
+    const sd = session.secureDesktop;
+    if (!sd) return;
+    session.secureDesktop = undefined;
+    sd.source.stop();
+    if (!reopen || this.active !== session || this.screenLocked) return;
+    session.sink.sendEvent({
+      kind: 'secure-desktop',
+      sessionId: session.sessionId,
+      active: false,
+    });
+    const current = () =>
+      this.active === session &&
+      !this.screenLocked &&
+      !session.secureDesktop &&
+      session.capture.kind === 'running';
+    session.captureTail = session.captureTail.then(() =>
+      this.reopenCapture(session, current).catch(() => undefined)
+    );
   }
 
   onLockViewEnabledChanged(enabled: boolean): void {
@@ -1867,6 +2010,9 @@ export class RemoteScreenController {
   }
 
   private async refreshSourceRect(session: ActiveSession): Promise<SourceRect> {
+    if (session.secureDesktop?.primaryRect) {
+      return session.secureDesktop.primaryRect;
+    }
     if (this.now() - session.rectUpdatedAt < SOURCE_RECT_CACHE_MS) {
       return session.rect;
     }
@@ -1969,10 +2115,11 @@ export class RemoteScreenController {
     // 上一次的松开没送到
     if (PRESSING_KINDS.has(command.kind)) await this.endDrag(session);
     const backend = this.deps.getBackend();
+    const onSecureDesktop = Boolean(session.secureDesktop);
     // 只移动指针不会触发任何操作，且每秒二十多次：不做目标检查，也不把窗口抢到前面
     const points = command.kind === 'move' ? null : await this.screenPoints(session, command);
-    if (points) await this.assertTargetsAllowed(points);
-    if (points && session.source.kind === 'window') {
+    if (points && !onSecureDesktop) await this.assertTargetsAllowed(points);
+    if (points && !onSecureDesktop && session.source.kind === 'window') {
       await this.ensureWindowReceives(session, points);
       const moved = await this.screenPoints(session, command);
       await this.assertTargetsAllowed(moved);
@@ -1984,7 +2131,9 @@ export class RemoteScreenController {
       command.kind === 'clipboardImage';
     const runCommand = async () => {
       const target =
-        session.source.kind === 'window' ? session.source.id.replace(/^window:/, '') : 'desktop';
+        !onSecureDesktop && session.source.kind === 'window'
+          ? session.source.id.replace(/^window:/, '')
+          : 'desktop';
       const foreground = { delivery: 'foreground' as const };
 
       switch (command.kind) {
@@ -2322,6 +2471,8 @@ export class RemoteScreenController {
     session.tap = null;
     if (locked) {
       this.stopCursorWatcher();
+      this.stopSecureDesktopWatcher();
+      this.exitSecureDesktop(session, false);
       this.nativeSession?.stop();
       this.driver?.stopAudio?.(session.sessionId);
       this.stopClipboardWatcher();
@@ -2330,6 +2481,7 @@ export class RemoteScreenController {
       this.resumeCapture(session);
       this.startCursorWatcher(session);
       this.startClipboardWatcher(session);
+      this.startSecureDesktopWatcher(session);
     }
   }
 
@@ -2373,6 +2525,8 @@ export class RemoteScreenController {
     if (!session) return;
     this.stopCursorWatcher();
     this.stopClipboardWatcher();
+    this.stopSecureDesktopWatcher();
+    this.exitSecureDesktop(session, false);
     this.stopLockPreview(session, false);
     this.active = null;
     // 错误原文可能带路径或窗口标题，只记固定格式的原因码
@@ -2629,6 +2783,11 @@ export class RemoteScreenController {
 
   private handleStreamEnded(session: ActiveSession, reason: string): void {
     if (session.capture.kind === 'locked' || session.capture.kind === 'ended') return;
+    if (session.secureDesktop) return;
+    if (this.deps.isSecureDesktopActive?.() && this.deps.createSecureDesktopPreview) {
+      this.enterSecureDesktop(session);
+      return;
+    }
     if (!TRACK_ENDED_REASONS.has(reason)) {
       this.teardownActive('error', reason);
       return;

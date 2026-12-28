@@ -2516,6 +2516,8 @@ export function ScreenLiveView({
   handleWebRtcOfferRef.current = handleWebRtcOffer;
   const teardownPeerRef = useRef(teardownPeer);
   teardownPeerRef.current = teardownPeer;
+  const requestWebRtcUpgradeRef = useRef(requestWebRtcUpgrade);
+  requestWebRtcUpgradeRef.current = requestWebRtcUpgrade;
 
   // WebRTC 不回确认，中继上的静止画面也不发帧：都要自己报平安，否则电脑按空闲断开
   useEffect(() => {
@@ -2676,6 +2678,20 @@ export function ScreenLiveView({
           return;
         case 'screen-lock-preview':
           applyLockPreviewRef.current(ev.active);
+          return;
+        case 'secure-desktop':
+          if (ev.active) {
+            if (nativeClientRef.current) {
+              nativeClientRef.current.close();
+              nativeClientRef.current = null;
+            }
+            teardownPeerRef.current(false, 'secure-desktop');
+            freezeWatchRef.current.reset(Date.now(), 'jpeg');
+            setMode('jpeg');
+          } else if (sessionIdRef.current === ev.sessionId) {
+            nativeBlockedRef.current = false;
+            requestWebRtcUpgradeRef.current(ev.sessionId);
+          }
           return;
         case 'screen-lock-input':
           applyLockInputRef.current(ev.enabled, ev.attemptsRemaining, ev.retryAfterMs);

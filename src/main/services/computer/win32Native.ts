@@ -32,6 +32,7 @@ import {
 } from './winInput';
 import { splitWinChord, type WinVk } from './winKey';
 import { lockServiceClient } from './winLock';
+import { isWinSecureDesktopActive } from './winSecureDesktop';
 
 export interface WinClickOptions {
   button?: string;
@@ -49,6 +50,8 @@ export interface Win32Native {
   /** 进程及其窗口；给出屏幕点且有窗口盖住它时，只算这些窗口 */
   processOwners(pid: number, point?: { x: number; y: number }): WindowOwner[];
   virtualScreen(): { x: number; y: number; width: number; height: number };
+  /** 当前会话是否切到了 Windows UAC 安全桌面（winsta0\Winlogon） */
+  isSecureDesktopActive(): boolean;
   click(x: number, y: number, opts?: WinClickOptions): Promise<void>;
   move(x: number, y: number): Promise<void>;
   drag(points: Array<{ x: number; y: number }>): Promise<void>;
@@ -396,6 +399,7 @@ async function load(): Promise<Win32Native | null> {
   };
 
   const targetIsElevated = (point?: { x: number; y: number }): boolean => {
+    if (isWinSecureDesktopActive()) return true;
     const fg = num(GetForegroundWindow());
     if (fg && isPidElevated(pidOf(fg))) return true;
     if (point) {
@@ -603,6 +607,7 @@ async function load(): Promise<Win32Native | null> {
       });
       return windows;
     },
+    isSecureDesktopActive: isWinSecureDesktopActive,
     async click(x, y, opts) {
       const button = mouseButtonFlags(opts?.button);
       const count = Math.min(3, Math.max(1, Math.round(opts?.count ?? 1)));

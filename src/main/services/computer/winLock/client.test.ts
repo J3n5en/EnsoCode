@@ -8,7 +8,7 @@ import { LockServiceClient } from './client';
 /** 假服务：真的套接字、真的字节。收到的每条消息记成十六进制 */
 class FakeService {
   readonly got: string[] = [];
-  hello = '0400000081030000';
+  hello = '0400000081040000';
   /** 收到按键后怎么答；null 表示不答 */
   answer: ((id: string) => string | null) | null = null;
   desktopAnswer: ((id: string) => string | null) | null = null;
@@ -119,7 +119,7 @@ describe('锁屏服务客户端', () => {
       'registered for another program',
       'refused',
       () => {
-        service.hello = '0400000081030001';
+        service.hello = '0400000081040001';
       },
     ],
   ])('falls back to the plain lock notice when the service is %s', async (_n, state, arrange) => {
@@ -135,7 +135,7 @@ describe('锁屏服务客户端', () => {
   });
 
   it('does not blame the component while someone else is in front of the computer', async () => {
-    service.hello = '0400000081030002';
+    service.hello = '0400000081040002';
     expect(await client.state()).toBe('away');
     const onUnavailable = vi.fn();
     client.createPreview().start(START, { onFrame: vi.fn(), onUnavailable });
@@ -164,6 +164,28 @@ describe('锁屏服务客户端', () => {
     expect(await client.sendDesktopKey(0x41, 0x1e, 0)).toBe(true);
     service.desktopAnswer = (id) => `0600000086${id}00`;
     expect(await client.sendDesktopMouse(10, 20, 0x0004, 0)).toBe(false);
+  });
+
+  it('streams secure desktop frames and signals when UAC exits', async () => {
+    expect(await client.state()).toBe('ready');
+    const onFrame = vi.fn();
+    const onInactive = vi.fn();
+    const source = client.createSecureDesktopPreview();
+    source.start({ maxWidth: 1920, maxHeight: 1080, quality: 80 }, { onFrame, onInactive });
+    await vi.waitFor(() => expect(service.got.some((m) => m.startsWith('07'))).toBe(true));
+
+    service.send('070000008202000100ffd8');
+    await vi.waitFor(() => expect(onFrame).toHaveBeenCalledTimes(1));
+    expect(onFrame).toHaveBeenCalledWith(
+      expect.objectContaining({
+        width: 2,
+        height: 1,
+        data: Buffer.from([0xff, 0xd8]).toString('base64'),
+      })
+    );
+
+    service.send('0100000087');
+    await vi.waitFor(() => expect(onInactive).toHaveBeenCalledTimes(1));
   });
 
   it('sends no key once unlocked, without a picture, or for keys the lock screen must not get', async () => {

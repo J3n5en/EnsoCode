@@ -27,6 +27,7 @@ import { loadMacosVirtualDisplayNative } from './virtualDisplayNative';
 import { placeWindow } from './windowMover';
 import { findCapturerWindowSource } from './windowSource';
 import { hasLockService, lockServiceClient } from './winLock';
+import { isWinSecureDesktopActive } from './winSecureDesktop';
 import { isSudoVdaDriverInstalled, loadWinVirtualDisplayNative } from './winVirtualDisplayNative';
 import {
   createWinVirtualDisplaySetup,
@@ -324,6 +325,8 @@ export const remoteScreenHost = new RemoteScreenController({
         createLockPreview: () => lockService.createPreview(),
         lockViewSetup: () => (hasLockService() ? ('turn-on-approve' as const) : undefined),
         pressLockKey: (command, stillLocked) => lockService.press(command, stillLocked),
+        isSecureDesktopActive: isWinSecureDesktopActive,
+        createSecureDesktopPreview: () => lockService.createSecureDesktopPreview(),
       }
     : {}),
 });

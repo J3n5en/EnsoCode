@@ -109,13 +109,18 @@ fn cover_in_front() -> bool {
     })
 }
 
-/// 当前接收用户输入的桌面是不是普通的 Default 桌面（UAC 安全桌面或锁屏密码页会切到 Winlogon）
-pub fn input_desk_is_default() -> bool {
-    open_input(DESKTOP_READOBJECTS.0).is_some_and(|desk| {
+/// 当前接收用户输入的桌面（Default 或 Winlogon）
+pub fn input_desk() -> Option<Desk> {
+    open_input(DESKTOP_READOBJECTS.0).and_then(|desk| {
         let name = desk_name(desk);
         let _ = unsafe { CloseDesktop(desk) };
-        name == Some(Desk::Default)
+        name
     })
+}
+
+/// 当前接收用户输入的桌面是不是普通的 Default 桌面（UAC 安全桌面或锁屏密码页会切到 Winlogon）
+pub fn input_desk_is_default() -> bool {
+    input_desk() == Some(Desk::Default)
 }
 
 /// 在 worker 的干活线程上调用

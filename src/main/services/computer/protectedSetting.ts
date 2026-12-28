@@ -1,5 +1,5 @@
 const PROTECTED_AUTH =
-  /正在尝试修改系统设置|trying to modify system settings|enter password to allow|输入密码以允许|用户[帐账]户控制|user account control|windows 安全中心|windows security/i;
+  /正在尝试修改系统设置|trying to modify system settings|enter password to allow|输入密码以允许|windows 安全中心|windows security/i;
 
 export function isProtectedAuthText(text: string): boolean {
   return PROTECTED_AUTH.test(text);
