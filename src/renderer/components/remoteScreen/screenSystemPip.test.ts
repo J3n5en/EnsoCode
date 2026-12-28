@@ -1,16 +1,19 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  createScreenPip,
   enterSystemPip,
   exitSystemPip,
   isSystemPipSupported,
   isVideoInSystemPip,
+  type ScreenPipState,
   type WebKitVideoElement,
 } from './screenSystemPip';
 
 describe('screenSystemPip', () => {
   afterEach(() => {
     vi.restoreAllMocks();
+    delete (window as { __ensoNative?: unknown }).__ensoNative;
     Object.defineProperty(document, 'pictureInPictureEnabled', {
       configurable: true,
       value: undefined,
@@ -75,5 +78,47 @@ describe('screenSystemPip', () => {
     expect(await exitSystemPip(video)).toBe(true);
     expect(video.webkitSetPresentationMode).toHaveBeenCalledWith('inline');
     expect(isVideoInSystemPip(video)).toBe(false);
+  });
+
+  it('uses native Activity PiP when window.__ensoNative.enterScreenPip is provided, without canvas.captureStream', async () => {
+    const pipEmitter: { fn: ((active: boolean) => void) | null } = { fn: null };
+    const enterScreenPip = vi.fn(async () => true);
+    const exitScreenPip = vi.fn();
+    (window as { __ensoNative?: unknown }).__ensoNative = {
+      platform: 'android',
+      remoteScreen: true,
+      enterScreenPip,
+      exitScreenPip,
+      onScreenPipState: (cb: (active: boolean) => void) => {
+        pipEmitter.fn = cb;
+      },
+    };
+
+    const video = document.createElement('video');
+    expect(isSystemPipSupported(video)).toBe(true);
+
+    const states: ScreenPipState[] = [];
+    const pip = createScreenPip(video, {
+      picture: () => null,
+      aspect: () => ({ width: 2560, height: 1440 }),
+      onState: (state) => states.push(state),
+    });
+
+    expect(await pip.enter()).toBe('not-ready');
+    pip.prepare();
+    expect(states.at(-1)).toBe('ready');
+
+    expect(await pip.enter()).toBeNull();
+    expect(enterScreenPip).toHaveBeenCalledWith({ width: 2560, height: 1440 });
+    expect(states.at(-1)).toBe('active');
+    expect(isVideoInSystemPip(video)).toBe(true);
+
+    pipEmitter.fn?.(false);
+    expect(states.at(-1)).toBe('ready');
+    expect(isVideoInSystemPip(video)).toBe(false);
+
+    await pip.enter();
+    pip.dispose();
+    expect(exitScreenPip).toHaveBeenCalledTimes(1);
   });
 });

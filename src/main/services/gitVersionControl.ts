@@ -559,8 +559,11 @@ export class GitRepository {
     try {
       const output = withoutNewline(await text(this.cwd, args));
       return output || null;
-    } catch {
-      return null;
+    } catch (error) {
+      // 只有 git 正常退出码失败（引用不存在、无 upstream、未配置等）才算可选值缺失；
+      // 仓库不可用、git 缺失、超时这类环境错误必须继续抛给调用方。
+      if (error instanceof GitOperationError && error.code === 'git-error') return null;
+      throw error;
     }
   }
 

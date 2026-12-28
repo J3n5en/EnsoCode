@@ -1,0 +1,319 @@
+name: Android APK
+
+# 构建并测试 Android APK（packages/android-app）：
+# - 配齐 4 个签名 secrets（ANDROID_KEYSTORE_BASE64 / ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_ALIAS / ANDROID_KEY_PASSWORD）时，
+#   按 VoiceKey 约定写入 keystore.properties 并带 -PensoRequireSigning=true 打正式签名包，
+#   同时通过 scripts/generate-android-feed.mjs 生成并校验 latest-android.json / beta-android.json。
+# - 未配签名 secrets（如 fork / PR 检查或首次接入前）时，自动回退未签名 / debug 包，不阻断检查与桌面发版。
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: 调用方 Release 的版本号（如 0.3.16 或 0.3.16-beta.12，可带前缀 v）；非空时产成 release-android artifact
+        type: string
+        default: ''
+      channel:
+        description: 更新渠道（stable 产出 latest-android.json，beta 产出 beta-android.json）
+        type: string
+        default: stable
+    secrets:
+      ANDROID_KEYSTORE_BASE64:
+        required: false
+      ANDROID_KEYSTORE_PASSWORD:
+        required: false
+      ANDROID_KEY_ALIAS:
+        required: false
+      ANDROID_KEY_PASSWORD:
+        required: false
+    outputs:
+      signed:
+        description: Whether the APK was signed with release keystore secrets
+        value: ${{ jobs.apk.outputs.signed }}
+      artifact:
+        description: Uploaded artifact name
+        value: ${{ jobs.apk.outputs.artifact }}
+      apk_name:
+        description: Built APK filename
+        value: ${{ jobs.apk.outputs.apk_name }}
+      feed_name:
+        description: Generated Android update feed filename (empty when unsigned)
+        value: ${{ jobs.apk.outputs.feed_name }}
+      version_code:
+        description: Computed deterministic Android versionCode
+        value: ${{ jobs.apk.outputs.version_code }}
+  pull_request:
+    paths:
+      - packages/android-app/**
+      - packages/phone/**
+      - packages/pair/**
+      - .github/workflows/android-apk.yml
+      - scripts/generate-android-feed.mjs
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 可选版本号（如 0.3.16 或 0.3.16-beta.1）；留空使用 package.json 版本
+        required: false
+        default: ''
+        type: string
+      channel:
+        description: 更新渠道
+        required: false
+        default: stable
+        type: choice
+        options:
+          - stable
+          - beta
+
+concurrency:
+  group: ${{ github.workflow }}-android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        shell: bash
+    outputs:
+      signed: ${{ steps.meta.outputs.signed }}
+      artifact: ${{ steps.pkg.outputs.artifact }}
+      apk_name: ${{ steps.pkg.outputs.apk_name }}
+      feed_name: ${{ steps.pkg.outputs.feed_name }}
+      version_code: ${{ steps.meta.outputs.version_code }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - uses: ./.github/actions/setup
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Android SDK
+        run: |
+          # yes 在 sdkmanager 读完后收到 SIGPIPE，关闭 pipefail 避免误判；sdkmanager 自身失败仍由 -e 捕获
+          set +o pipefail
+          SDKMANAGER="${ANDROID_HOME}/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(command -v sdkmanager)
+          fi
+          yes | "$SDKMANAGER" --install "platforms;android-36" "build-tools;36.0.0" >/dev/null
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Sync web bundle
+        run: bash packages/android-app/scripts/sync-web.sh
+
+      - name: Run Android unit tests
+        working-directory: packages/android-app
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest --no-daemon
+
+      - name: Resolve version and signing mode
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_CHANNEL: ${{ inputs.channel }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          CHANNEL="${INPUT_CHANNEL:-stable}"
+          if [[ "$CHANNEL" != "stable" && "$CHANNEL" != "beta" ]]; then
+            echo "::error::Unsupported Android channel \"$CHANNEL\" (expected: stable, beta)"
+            exit 1
+          fi
+
+          RELEASE_VERSION="${INPUT_VERSION#v}"
+          if [[ -n "$RELEASE_VERSION" ]]; then
+            VERSION="$RELEASE_VERSION"
+            IS_RELEASE=true
+          else
+            VERSION=$(node -p "JSON.parse(require('node:fs').readFileSync('package.json', 'utf8')).version")
+            IS_RELEASE=false
+          fi
+
+          VERSION_CODE=$(node scripts/generate-android-feed.mjs version-code "$VERSION" --run-number "$RUN_NUMBER")
+
+          MISSING=()
+          [[ -z "$ANDROID_KEYSTORE_BASE64" ]] && MISSING+=("ANDROID_KEYSTORE_BASE64")
+          [[ -z "$ANDROID_KEYSTORE_PASSWORD" ]] && MISSING+=("ANDROID_KEYSTORE_PASSWORD")
+          [[ -z "$ANDROID_KEY_ALIAS" ]] && MISSING+=("ANDROID_KEY_ALIAS")
+          [[ -z "$ANDROID_KEY_PASSWORD" ]] && MISSING+=("ANDROID_KEY_PASSWORD")
+
+          if [[ "${#MISSING[@]}" -eq 0 ]]; then
+            SIGNED=true
+          elif [[ "${#MISSING[@]}" -lt 4 ]]; then
+            echo "::warning::Partial Android signing secrets configured (missing: ${MISSING[*]}); falling back to unsigned APK."
+            SIGNED=false
+          else
+            echo "::notice::Android signing secrets not configured; building unsigned APK (skipping update feed generation)."
+            SIGNED=false
+          fi
+
+          {
+            echo "version=$VERSION"
+            echo "version_code=$VERSION_CODE"
+            echo "channel=$CHANNEL"
+            echo "is_release=$IS_RELEASE"
+            echo "signed=$SIGNED"
+          } >> "$GITHUB_OUTPUT"
+          echo "Android build config: version=$VERSION versionCode=$VERSION_CODE channel=$CHANNEL release=$IS_RELEASE signed=$SIGNED"
+
+      - name: Configure signing
+        if: steps.meta.outputs.signed == 'true'
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > packages/android-app/release.keystore
+          chmod 600 packages/android-app/release.keystore
+          printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$ANDROID_KEYSTORE_PASSWORD" \
+            "$ANDROID_KEY_ALIAS" \
+            "$ANDROID_KEY_PASSWORD" \
+            > packages/android-app/keystore.properties
+          chmod 600 packages/android-app/keystore.properties
+
+      - name: Build APK
+        working-directory: packages/android-app
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          SIGNED: ${{ steps.meta.outputs.signed }}
+        run: |
+          set -euo pipefail
+          PROPS=(-PensoVersionCode="$VERSION_CODE" -PensoVersionName="$VERSION")
+          if [[ "$SIGNED" == "true" ]]; then
+            PROPS+=(-PensoRequireSigning=true)
+            ./gradlew :app:assembleRelease --no-daemon "${PROPS[@]}"
+          else
+            if ! ./gradlew :app:assembleRelease --no-daemon "${PROPS[@]}"; then
+              echo "::notice::Unsigned assembleRelease failed without keystore; falling back to assembleDebug."
+              ./gradlew :app:assembleDebug --no-daemon "${PROPS[@]}"
+            fi
+          fi
+
+      - name: Clean up signing credentials
+        if: always() && steps.meta.outputs.signed == 'true'
+        run: rm -f packages/android-app/release.keystore packages/android-app/keystore.properties
+
+      - name: Package APK and update feed
+        id: pkg
+        env:
+          SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          VERSION: ${{ steps.meta.outputs.version }}
+          VERSION_CODE: ${{ steps.meta.outputs.version_code }}
+          CHANNEL: ${{ steps.meta.outputs.channel }}
+          IS_RELEASE: ${{ steps.meta.outputs.is_release }}
+          SIGNED: ${{ steps.meta.outputs.signed }}
+        run: |
+          set -euo pipefail
+          OUT_DIR="$RUNNER_TEMP/android-out"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+          RELEASE_DIR="packages/android-app/app/build/outputs/apk/release"
+          DEBUG_DIR="packages/android-app/app/build/outputs/apk/debug"
+
+          if [[ "$SIGNED" == "true" ]]; then
+            SRC_APK="$RELEASE_DIR/app-release.apk"
+            if [[ ! -f "$SRC_APK" ]]; then
+              SRC_APK=$(find "$RELEASE_DIR" -maxdepth 1 -name '*.apk' ! -name '*-unsigned.apk' | sort | head -n 1 || true)
+            fi
+            if [[ -z "$SRC_APK" || ! -f "$SRC_APK" ]]; then
+              echo "::error::Expected signed release APK in $RELEASE_DIR"
+              ls -la "$RELEASE_DIR" 2>/dev/null || true
+              exit 1
+            fi
+            APKSIGNER="${ANDROID_HOME}/build-tools/36.0.0/apksigner"
+            if [[ -x "$APKSIGNER" ]]; then
+              "$APKSIGNER" verify --print-certs "$SRC_APK"
+            fi
+
+            if [[ "$IS_RELEASE" == "true" ]]; then
+              APK_NAME="EnsoCode-${VERSION}-android.apk"
+              ARTIFACT="release-android"
+              RETENTION=1
+            else
+              APK_NAME="EnsoCode-${VERSION}-${SHA:0:7}-android.apk"
+              ARTIFACT="EnsoCode-${VERSION}-${SHA:0:7}-android"
+              RETENTION=14
+            fi
+
+            cp "$SRC_APK" "$OUT_DIR/$APK_NAME"
+
+            if [[ "$CHANNEL" == "beta" ]]; then
+              FEED_NAME="beta-android.json"
+            else
+              FEED_NAME="latest-android.json"
+            fi
+
+            node scripts/generate-android-feed.mjs generate \
+              --apk "$OUT_DIR/$APK_NAME" \
+              --version "$VERSION" \
+              --version-code "$VERSION_CODE" \
+              --channel "$CHANNEL" \
+              --repo "$GITHUB_REPOSITORY" \
+              --tag "v$VERSION" \
+              --out "$OUT_DIR/$FEED_NAME"
+            node scripts/generate-android-feed.mjs validate "$OUT_DIR/$FEED_NAME"
+            cat "$OUT_DIR/$FEED_NAME"
+          else
+            SRC_APK=""
+            if [[ -f "$RELEASE_DIR/app-release-unsigned.apk" ]]; then
+              SRC_APK="$RELEASE_DIR/app-release-unsigned.apk"
+            elif [[ -d "$RELEASE_DIR" ]]; then
+              SRC_APK=$(find "$RELEASE_DIR" -maxdepth 1 -name '*.apk' | sort | head -n 1 || true)
+            fi
+            if [[ -z "$SRC_APK" && -d "$DEBUG_DIR" ]]; then
+              SRC_APK=$(find "$DEBUG_DIR" -maxdepth 1 -name '*.apk' | sort | head -n 1 || true)
+            fi
+            if [[ -z "$SRC_APK" || ! -f "$SRC_APK" ]]; then
+              echo "::error::No built Android APK found under $RELEASE_DIR or $DEBUG_DIR"
+              exit 1
+            fi
+
+            if [[ "$IS_RELEASE" == "true" ]]; then
+              APK_NAME="EnsoCode-${VERSION}-android-unsigned.apk"
+              ARTIFACT="release-android"
+              RETENTION=1
+            else
+              APK_NAME="EnsoCode-${VERSION}-${SHA:0:7}-android-unsigned.apk"
+              ARTIFACT="EnsoCode-${VERSION}-${SHA:0:7}-android-unsigned"
+              RETENTION=14
+            fi
+
+            cp "$SRC_APK" "$OUT_DIR/$APK_NAME"
+            FEED_NAME=""
+          fi
+
+          ls -lh "$OUT_DIR"
+          {
+            echo "artifact=$ARTIFACT"
+            echo "retention=$RETENTION"
+            echo "apk_name=$APK_NAME"
+            echo "feed_name=$FEED_NAME"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.pkg.outputs.artifact }}
+          path: ${{ runner.temp }}/android-out
+          if-no-files-found: error
+          retention-days: ${{ steps.pkg.outputs.retention }}

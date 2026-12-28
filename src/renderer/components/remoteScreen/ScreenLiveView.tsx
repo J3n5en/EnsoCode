@@ -160,6 +160,20 @@ import { systemKeyboardLockCodes } from './screenModifierMap';
 import { type CursorPoint, createScreenMoveSender } from './screenMoveSender';
 import { createNativeScreenClient, type NativeScreenClient } from './screenNativeClient';
 import {
+  createNativePointerController,
+  hasNativeClipboardRead,
+  hasNativeOrientationLock,
+  hasNativePointer,
+  hasNativeRemoteScreen,
+  hasNativeScreenPip,
+  type NativeScreenOrientation,
+  nextOrientationMode,
+  setNativeRemoteScreenActive,
+  setNativeScreenOrientation,
+  subscribeNativeBackPressed,
+  subscribeNativePointer,
+} from './screenNativeHost';
+import {
   jpegSnapshot,
   type NetworkPath,
   type PeerSnapshot,
@@ -654,6 +668,8 @@ export function ScreenLiveView({
   const nativeFirstFrameSentRef = useRef(false);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenPipRef = useRef<ScreenPip | null>(null);
+  const pipAspectRef = useRef<{ width: number; height: number } | null>(null);
+  const [nativeOrientation, setNativeOrientation] = useState<NativeScreenOrientation>('auto');
   const pipWindowRef = useRef<HTMLDivElement | null>(null);
   const pipDragRef = useRef<{
     id: number;
@@ -743,16 +759,20 @@ export function ScreenLiveView({
   const bottomEdge = Math.max(safeInsets.bottom, softKeyboardInset);
   const imeAtTop =
     !compact && keyboardOpen && keyboardMode === 'ime' && liveInputPosition === 'top';
-  const topBarHidden = toolbarsCollapsed && !imeAtTop;
+  // Android 原生 Activity PiP 缩整个窗口：进入 PiP 时藏掉所有控件与安全区，只留纯桌面画面
+  const nativeScreenPipActive = hasNativeScreenPip() && systemPipState === 'active';
+  const topBarHidden = nativeScreenPipActive || (toolbarsCollapsed && !imeAtTop);
   // 键盘条是软键盘的输入框所在，收起时留着，否则键盘会跟着关掉
-  const bottomBarHidden = toolbarsCollapsed && (!keyboardOpen || imeAtTop);
-  const stageInsets: ScreenInsets = minimized
-    ? NO_INSETS
-    : {
-        ...safeInsets,
-        top: topBarHidden ? safeInsets.top : barHeights.top,
-        bottom: bottomBarHidden ? bottomEdge : barHeights.bottom,
-      };
+  const bottomBarHidden =
+    nativeScreenPipActive || (toolbarsCollapsed && (!keyboardOpen || imeAtTop));
+  const stageInsets: ScreenInsets =
+    minimized || nativeScreenPipActive
+      ? NO_INSETS
+      : {
+          ...safeInsets,
+          top: topBarHidden ? safeInsets.top : barHeights.top,
+          bottom: bottomBarHidden ? bottomEdge : barHeights.bottom,
+        };
   // 浮层往下让，不往左让：窄窗口左边没有余地。工具栏展开时通常已经在系统按钮下面
   const floatTop = Math.max(PANEL_GAP, (caption?.height ?? 0) + PANEL_GAP - stageInsets.top);
   const captionTop = caption && { top: floatTop };
@@ -1664,7 +1684,21 @@ export function ScreenLiveView({
       void syncLocalToHost();
     };
     window.addEventListener('focus', onFocus);
-    return () => window.removeEventListener('focus', onFocus);
+    const nativeClipboard = hasNativeClipboardRead();
+    const onVisibility = () => {
+      if (!document.hidden) void syncLocalToHost();
+    };
+    if (nativeClipboard) {
+      document.addEventListener('visibilitychange', onVisibility);
+      window.addEventListener('enso:foreground', onFocus);
+    }
+    return () => {
+      window.removeEventListener('focus', onFocus);
+      if (nativeClipboard) {
+        document.removeEventListener('visibilitychange', onVisibility);
+        window.removeEventListener('enso:foreground', onFocus);
+      }
+    };
   }, [api, autoClipboard, phase, clipboardGate.notePushed, clipboardGate.shouldPush]);
 
   const isWatching = useCallback(
@@ -2630,6 +2664,7 @@ export function ScreenLiveView({
     if (!video || !isSystemPipSupported()) return;
     const pip = createScreenPip(video, {
       picture: () => (modeRef.current === 'webrtc' ? videoRef.current : imgRef.current),
+      aspect: () => pipAspectRef.current,
       onState: setSystemPipState,
     });
     screenPipRef.current = pip;
@@ -2930,6 +2965,7 @@ export function ScreenLiveView({
   }, [activeSource, frameSize, mode, secureDesktopActive, secureDesktopFrameReady, videoSize]);
   const contentDimsRef = useRef(contentDims);
   contentDimsRef.current = contentDims;
+  pipAspectRef.current = contentDims;
 
   // 容器或画面源尺寸变了：倍率保留，越界的平移夹回，能放下的画面居中
   useEffect(() => {
@@ -3084,6 +3120,119 @@ export function ScreenLiveView({
   );
   const fullscreen = inWindow ? windowFullscreen : browserFullscreen;
   const maximized = useWindowMaximized(inWindow);
+
+  const nativeRemoteScreen = hasNativeRemoteScreen();
+  const nativeOrientationAvailable = hasNativeOrientationLock();
+  const nativePointerCapture =
+    !minimized && phase === 'live' && openPanel === null && !hostLocked && hasNativePointer();
+
+  const handleCycleOrientation = useCallback(() => {
+    setNativeOrientation((prev) => {
+      const next = nextOrientationMode(prev);
+      setNativeScreenOrientation(next);
+      return next;
+    });
+  }, []);
+
+  // 控屏活跃期间接管原生常亮、高刷、沉浸全屏、边缘手势豁免与指针捕获；收起、卸载或 pagehide 时统一复原
+  useEffect(() => {
+    if (!nativeRemoteScreen || minimized) return;
+    const reset = () => {
+      setNativeRemoteScreenActive(false);
+      setNativeScreenOrientation('auto');
+      setNativeOrientation('auto');
+    };
+    window.addEventListener('pagehide', reset);
+    return () => {
+      window.removeEventListener('pagehide', reset);
+      reset();
+    };
+  }, [minimized, nativeRemoteScreen]);
+
+  useEffect(() => {
+    if (!nativeRemoteScreen || minimized) return;
+    setNativeRemoteScreenActive(true, {
+      keepScreenOn: true,
+      immersive: fullscreen.on,
+      highRefreshRate: true,
+      capturePointer: nativePointerCapture,
+      excludeEdgeGestures: true,
+    });
+  }, [fullscreen.on, minimized, nativePointerCapture, nativeRemoteScreen]);
+
+  const toggleActiveFullscreenRef = useRef(fullscreen.toggle);
+  toggleActiveFullscreenRef.current = fullscreen.toggle;
+  const sendInputForNativeRef = useRef(sendInput);
+  sendInputForNativeRef.current = sendInput;
+  const nativeModifiersRef = useRef(modifiers);
+  nativeModifiersRef.current = modifiers;
+  const nativeConsumeModifiersRef = useRef(consumeModifiers);
+  nativeConsumeModifiersRef.current = consumeModifiers;
+  const nativeRemotePlatformRef = useRef(sources?.platform ?? '');
+  nativeRemotePlatformRef.current = sources?.platform ?? '';
+
+  // Android 返回手势分层处理：先关子面板，再退全屏，最后在拦截快捷键开启时转发 Escape
+  useEffect(() => {
+    if (minimized) return;
+    return subscribeNativeBackPressed((event) => {
+      if (openPanel !== null) {
+        event.preventDefault();
+        closePanels();
+        return;
+      }
+      if (fullscreen.on) {
+        event.preventDefault();
+        toggleActiveFullscreenRef.current();
+        return;
+      }
+      if (phase === 'live' && captureSystemKeys) {
+        event.preventDefault();
+        void sendInputForNativeRef.current({ kind: 'key', key: 'Escape' });
+      }
+    });
+  }, [captureSystemKeys, closePanels, fullscreen.on, minimized, openPanel, phase]);
+
+  // 订阅原生外接鼠标指针捕获（相对位移、左/中/右键、滚轮），复用现有移动/拖拽/滚动发送器
+  useEffect(() => {
+    if (!nativePointerCapture) return;
+    const controller = createNativePointerController({
+      getCursor: () => cursorRef.current,
+      setCursor: (point) => moveCursorRef.current(point),
+      getViewportSize: () => {
+        const rect = stageRef.current?.getBoundingClientRect();
+        const picture = computeStageRenderedRect(
+          Math.max(1, rect?.width ?? stageSizeRef.current.width ?? 320),
+          Math.max(1, rect?.height ?? stageSizeRef.current.height ?? 240),
+          contentDimsRef.current.width,
+          contentDimsRef.current.height,
+          transformRef.current
+        );
+        return { width: Math.max(1, picture.width), height: Math.max(1, picture.height) };
+      },
+      getModifiers: () => nativeModifiersRef.current,
+      consumeModifiers: () => nativeConsumeModifiersRef.current(),
+      getRemotePlatform: () => nativeRemotePlatformRef.current,
+      pushMove: (point) => moveSender.push(point),
+      startDrag: (point) => dragSender.start(point),
+      moveDrag: (point) => dragSender.move(point),
+      endDrag: (point) => dragSender.end(point),
+      cancelDrag: () => dragSender.cancel(),
+      pushScroll: (delta) => scrollSender.push(delta),
+      sendInput: (command) => {
+        void sendInputForNativeRef.current(command);
+      },
+    });
+    const offPointer = subscribeNativePointer((ev) => controller.handleEvent(ev));
+    const onVisibility = () => {
+      if (document.hidden) controller.cancel();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      offPointer();
+      controller.cancel();
+    };
+  }, [dragSender, moveSender, nativePointerCapture, scrollSender]);
 
   const refreshApps = useCallback(async () => {
     if (!api?.listApps) return;
@@ -4820,6 +4969,8 @@ export function ScreenLiveView({
                         : null
               }
               keyboardOpen={keyboardOpen}
+              orientation={nativeOrientationAvailable ? nativeOrientation : undefined}
+              onOrientation={nativeOrientationAvailable ? handleCycleOrientation : undefined}
               onSource={() => openSourcePanel(() => toggleGroup(SOURCE_PANELS))}
               onTouch={() => togglePanel('touch')}
               onKeyboard={() => setKeyboardOpen((v) => !v)}
@@ -6196,7 +6347,7 @@ export function ScreenLiveView({
         </div>
       )}
 
-      {!minimized && toolbarsCollapsed && (
+      {!minimized && !nativeScreenPipActive && toolbarsCollapsed && (
         <ScreenToolbarHandle
           insets={stageInsets}
           topClear={caption?.height}
@@ -6253,7 +6404,7 @@ export function ScreenLiveView({
           }
         />
       )}
-      {!minimized && scrollStripAvailable && scrollStripOn && (
+      {!minimized && !nativeScreenPipActive && scrollStripAvailable && scrollStripOn && (
         <ScreenScrollBall
           insets={stageInsets}
           screen={safeArea.screen}

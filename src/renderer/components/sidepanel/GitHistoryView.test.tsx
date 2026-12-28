@@ -345,6 +345,56 @@ describe('GitHistoryView 列表 / 图表标签', () => {
     expect(graphRows()).toHaveLength(4);
   });
 
+  it('在图表里选中远端独有提交后切回列表，不会为找不到的提交继续翻页', async () => {
+    harness.git.history.mockImplementation((called: { skip: number }) =>
+      Promise.resolve(
+        called.skip === 0
+          ? { ok: true, commits: [commit('h', ['m']), commit('m', ['o'])], hasMore: true }
+          : { ok: true, commits: [commit('o')], hasMore: false }
+      )
+    );
+    harness.git.graphHistory.mockResolvedValue({
+      ok: true,
+      entries: [
+        graphEntry(
+          'h',
+          ['m'],
+          ['refs/heads/feature'],
+          [
+            { kind: 'head', name: 'HEAD' },
+            { kind: 'local', name: 'feature' },
+          ]
+        ),
+        graphEntry(
+          'r',
+          ['m'],
+          ['refs/remotes/origin/main'],
+          [{ kind: 'remote', name: 'origin/main' }]
+        ),
+        graphEntry('m', ['o'], []),
+        graphEntry('o', [], []),
+      ],
+      refs: {
+        current: { id: 'refs/heads/feature', name: 'feature', revision: 'h' },
+        remote: { id: 'refs/remotes/origin/main', name: 'origin/main', revision: 'r' },
+        base: null,
+      },
+      mergeBase: 'm',
+      hasMore: false,
+    });
+    await render();
+    await click(tab('History graph'));
+
+    const remoteRow = container.querySelector(
+      '[data-commit-hash="r"] button[aria-expanded]'
+    ) as HTMLElement;
+    await click(remoteRow);
+    await click(tab('History list'));
+
+    expect(harness.git.history.mock.calls.map(([called]) => called.skip)).toEqual([0]);
+    expect(rowsOf()).toHaveLength(2);
+  });
+
   it('图表里点一行同样展开改动文件，圆点往下的线跨过改动文件不断开', async () => {
     servePages([linear()]);
     harness.git.commitFiles.mockResolvedValue({

@@ -6,7 +6,7 @@ import type {
   GitHistoryRefKind,
 } from '@shared/types/git';
 
-const ORIGIN_HEAD = 'refs/remotes/origin/HEAD';
+const SYMBOLIC_REMOTE_HEAD = /^refs\/remotes\/[^/]+\/HEAD$/;
 
 const KIND_ORDER: Record<GitHistoryRefKind, number> = {
   head: 0,
@@ -95,7 +95,7 @@ export function parseGitGraphReferences(
     if (isHead) id = entry.slice('HEAD -> '.length);
     else if (entry.startsWith('tag: ')) id = entry.slice('tag: '.length);
     else if (entry === 'HEAD') id = 'HEAD';
-    if (id === ORIGIN_HEAD) continue;
+    if (SYMBOLIC_REMOTE_HEAD.test(id)) continue;
     const kind = getGraphReferenceKind(id, isHead);
     if (!kind) continue;
     const key = `${kind}:${id}`;
@@ -111,5 +111,8 @@ export function normalizeGitGraphRefs(
   remote: GitGraphRef | null,
   base: GitGraphRef | null
 ): GitGraphRefs {
-  return { current, remote, base: base?.id === remote?.id ? null : base };
+  const distinctRemote = remote?.id === current?.id ? null : remote;
+  const distinctBase =
+    base && base.id !== current?.id && base.id !== distinctRemote?.id ? base : null;
+  return { current, remote: distinctRemote, base: distinctBase };
 }

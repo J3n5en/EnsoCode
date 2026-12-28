@@ -47,11 +47,15 @@ function setup({
   wide = false,
   list = [device('a'), device('b')],
   pip,
+  keepAlive,
+  appUpdate,
   link = onlineLink,
 }: {
   wide?: boolean;
   list?: StoredDevice[];
   pip?: DeviceDrawerHost['pip'];
+  keepAlive?: DeviceDrawerHost['keepAlive'];
+  appUpdate?: DeviceDrawerHost['appUpdate'];
   link?: RemoteLinkStatus;
 } = {}) {
   const host: DeviceDrawerHost = {
@@ -73,6 +77,8 @@ function setup({
     wide: () => wide,
     shellVersion: 'abc1234',
     pip,
+    keepAlive,
+    appUpdate,
   };
   return { host, drawer: createDeviceDrawer(host) };
 }
@@ -231,6 +237,134 @@ describe('createDeviceDrawer 画中画', () => {
     expect(
       openRoot().querySelector<HTMLButtonElement>('[aria-label="切后台自动画中画"]')?.disabled
     ).toBe(true);
+    drawer.close();
+  });
+});
+
+describe('createDeviceDrawer Android 后台保活与应用内更新', () => {
+  const openRoot = () => document.querySelector('.dd-root.dd-open') ?? document;
+  const buttonByText = (text: string) =>
+    [...openRoot().querySelectorAll('button')].find((b) => b.textContent?.includes(text));
+
+  it('无 keepAlive / appUpdate 能力时不渲染对应区块', () => {
+    const { drawer } = setup();
+    drawer.open();
+    expect(document.body.textContent).not.toContain('后台保活');
+    expect(document.body.textContent).not.toContain('应用更新');
+    drawer.close();
+  });
+
+  it('后台保活开关与电池优化提示随状态切换并触发原生回调', () => {
+    let state = { enabled: false, running: false, ignoringBatteryOptimizations: false };
+    const listeners = new Set<() => void>();
+    const setEnabled = vi.fn((enabled: boolean) => {
+      state = { ...state, enabled, running: enabled };
+      for (const l of listeners) l();
+    });
+    const requestIgnoreBatteryOptimizations = vi.fn();
+
+    const { drawer } = setup({
+      keepAlive: {
+        state: () => state,
+        onChange: (l) => {
+          listeners.add(l);
+          return () => listeners.delete(l);
+        },
+        setEnabled,
+        requestIgnoreBatteryOptimizations,
+      },
+    });
+    drawer.open();
+
+    const sw = openRoot().querySelector<HTMLButtonElement>('[aria-label="后台保活"]');
+    expect(sw?.getAttribute('aria-checked')).toBe('false');
+    expect(buttonByText('允许后台无限制运行')).toBeUndefined();
+
+    sw?.click();
+    expect(setEnabled).toHaveBeenCalledWith(true);
+    expect(openRoot().querySelector('[aria-label="后台保活"]')?.getAttribute('aria-checked')).toBe(
+      'true'
+    );
+    expect(document.body.textContent).toContain('保活服务运行中');
+
+    buttonByText('允许后台无限制运行')?.click();
+    expect(requestIgnoreBatteryOptimizations).toHaveBeenCalledTimes(1);
+
+    state = { ...state, ignoringBatteryOptimizations: true };
+    for (const l of listeners) l();
+    expect(buttonByText('允许后台无限制运行')).toBeUndefined();
+    drawer.close();
+  });
+
+  it('应用内更新：展示版本号、切换 Stable/Beta 通道、检查更新、安装与下载进度', () => {
+    let state: ReturnType<NonNullable<DeviceDrawerHost['appUpdate']>['state']> = {
+      versionName: '0.3.15',
+      versionCode: 315,
+      channel: 'stable',
+      checking: false,
+      info: null,
+      progress: { phase: 'idle' },
+      error: null,
+    };
+    const listeners = new Set<() => void>();
+    const emit = () => {
+      for (const l of listeners) l();
+    };
+    const setChannel = vi.fn((channel: 'stable' | 'beta') => {
+      state = { ...state, channel };
+      emit();
+    });
+    const check = vi.fn(() => {
+      state = {
+        ...state,
+        info: {
+          available: true,
+          versionName: '0.3.16-beta.1',
+          versionCode: 316,
+          sizeBytes: 15 * 1024 * 1024,
+          releaseNotes: '支持沉浸式壁纸与 QUIC 传输',
+        },
+      };
+      emit();
+    });
+    const install = vi.fn(() => {
+      state = {
+        ...state,
+        progress: { phase: 'downloading', progress: 0.65 },
+      };
+      emit();
+    });
+
+    const { drawer } = setup({
+      appUpdate: {
+        state: () => state,
+        onChange: (l) => {
+          listeners.add(l);
+          return () => listeners.delete(l);
+        },
+        setChannel,
+        check,
+        install,
+      },
+    });
+    drawer.open();
+
+    expect(document.body.textContent).toContain('v0.3.15 (315)');
+    buttonByText('测试版')?.click();
+    expect(setChannel).toHaveBeenCalledWith('beta');
+    expect(buttonByText('测试版')?.getAttribute('aria-pressed')).toBe('true');
+
+    buttonByText('检查更新')?.click();
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain('发现新版本 v0.3.16-beta.1 · 15.0 MB');
+    expect(document.body.textContent).toContain('支持沉浸式壁纸与 QUIC 传输');
+
+    buttonByText('下载并安装')?.click();
+    expect(install).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).toContain('正在下载更新… 65%');
+    expect(openRoot().querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe(
+      '65'
+    );
     drawer.close();
   });
 });

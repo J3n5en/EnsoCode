@@ -1,9 +1,12 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   base64ToUint8Array,
   clipboardContentFingerprint,
   createClipboardSyncGate,
+  readLocalClipboardContent,
   uint8ArrayToBase64,
+  writeLocalClipboardContent,
 } from './screenClipboardSync';
 
 describe('screenClipboardSync helpers', () => {
@@ -57,5 +60,69 @@ describe('screenClipboardSync helpers', () => {
     // 推过一次的本地内容，重复获焦不再推
     gate.notePushed(local);
     expect(gate.shouldPush(local)).toBe(false);
+  });
+});
+
+describe('screenClipboardSync native preference & fallback', () => {
+  afterEach(() => {
+    delete (window as { __ensoNative?: unknown }).__ensoNative;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined,
+    });
+    vi.restoreAllMocks();
+  });
+
+  it('prefers native.readClipboard and native.writeClipboard silently without touching navigator.clipboard', async () => {
+    const navReadText = vi.fn(async () => 'from-browser');
+    const navWriteText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { readText: navReadText, writeText: navWriteText },
+    });
+
+    const nativeRead = vi.fn(async () => ({ text: 'from-android' }));
+    const nativeWrite = vi.fn(async () => true);
+    (window as { __ensoNative?: unknown }).__ensoNative = {
+      platform: 'android',
+      readClipboard: nativeRead,
+      writeClipboard: nativeWrite,
+    };
+
+    const read = await readLocalClipboardContent();
+    expect(read?.text).toBe('from-android');
+    expect(read?.fingerprint).toBe(clipboardContentFingerprint('from-android'));
+    expect(nativeRead).toHaveBeenCalledTimes(1);
+    expect(navReadText).not.toHaveBeenCalled();
+
+    const wrote = await writeLocalClipboardContent({ text: 'to-android' });
+    expect(wrote).toBe(true);
+    expect(nativeWrite).toHaveBeenCalledWith({ text: 'to-android' });
+    expect(navWriteText).not.toHaveBeenCalled();
+  });
+
+  it('falls back to navigator.clipboard when native clipboard is absent or fails', async () => {
+    const navReadText = vi.fn(async () => 'browser-copy');
+    const navWriteText = vi.fn(async () => {});
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { readText: navReadText, writeText: navWriteText },
+    });
+
+    (window as { __ensoNative?: unknown }).__ensoNative = {
+      platform: 'android',
+      readClipboard: vi.fn(async () => {
+        throw new Error('denied');
+      }),
+      writeClipboard: vi.fn(async () => false),
+    };
+
+    const read = await readLocalClipboardContent();
+    expect(read?.text).toBe('browser-copy');
+    expect(navReadText).toHaveBeenCalledTimes(1);
+
+    const wrote = await writeLocalClipboardContent({ text: 'fallback-write' });
+    expect(wrote).toBe(true);
+    expect(navWriteText).toHaveBeenCalledWith('fallback-write');
   });
 });
