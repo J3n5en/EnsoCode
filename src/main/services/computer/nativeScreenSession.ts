@@ -102,6 +102,10 @@ export interface NativeScreenSessionManager {
   setAnswer(sessionId: string, sdp: string): void;
   addIce(sessionId: string, candidate: string, sdpMid?: string | null): void;
   requestKeyframe(sessionId: string): void;
+  /** 切入 UAC 安全桌面等瞬态场景时仅停推流而不断开 DataChannel/ICE，避免恢复时重握手 */
+  pause(sessionId: string): boolean;
+  /** 从 pause 状态恢复采集与编码并强制首帧 IDR；通道已断则返回 false 交给上层重建 */
+  resume(sessionId: string): boolean;
   updateOptions(
     sessionId: string,
     maxWidth: number,
@@ -137,6 +141,7 @@ export function createNativeScreenSessionManager(
   let activeHybridTiles = true;
   let activeRelayLimit: RemoteScreenRelayLimit | null = null;
   let activeRoute: NativeLinkRoute | null = null;
+  let paused = false;
 
   const ensureStream = (): NativeScreenStreamProcess => {
     if (stream) return stream;
@@ -181,12 +186,13 @@ export function createNativeScreenSessionManager(
     const route = link?.selectedRoute() ?? null;
     if (!route || route === activeRoute) return;
     activeRoute = route;
-    if (notify && activeSessionId) stream?.update(currentStreamConfig());
+    if (notify && activeSessionId && !paused) stream?.update(currentStreamConfig());
   };
 
   const closeCurrent = () => {
     activeSessionId = null;
     activeRoute = null;
+    paused = false;
     try {
       transport?.close();
     } catch {}
@@ -248,11 +254,13 @@ export function createNativeScreenSessionManager(
           syncRoute(nextTransport, true);
           sink.onActivity(sid);
           if (msg.kind === 'keyframe') {
-            proc.requestKeyframe();
+            if (!paused) proc.requestKeyframe();
           } else if (msg.kind === 'prefer-codec' && msg.codec !== activeCodec) {
             activeCodec = msg.codec;
-            proc.update(currentStreamConfig());
-            proc.requestKeyframe();
+            if (!paused) {
+              proc.update(currentStreamConfig());
+              proc.requestKeyframe();
+            }
           }
         },
         onClosed(reason) {
@@ -277,8 +285,29 @@ export function createNativeScreenSessionManager(
       transport.addIce(candidate, sdpMid);
     },
     requestKeyframe(sessionId) {
-      if (activeSessionId !== sessionId || !stream) return;
+      if (activeSessionId !== sessionId || !stream || paused) return;
       stream.requestKeyframe();
+    },
+    pause(sessionId) {
+      if (activeSessionId !== sessionId || !transport?.open) return false;
+      if (!paused) {
+        paused = true;
+        try {
+          stream?.stop();
+        } catch {}
+      }
+      return true;
+    },
+    resume(sessionId) {
+      if (activeSessionId !== sessionId || !paused || !transport?.open) return false;
+      paused = false;
+      const started = stream?.start(currentStreamConfig()) ?? false;
+      if (!started) {
+        closeCurrent();
+        sink.onDowngrade(sessionId, 'native-start-failed');
+        return false;
+      }
+      return true;
     },
     updateOptions(sessionId, maxWidth, maxHeight, fps, relayLimit) {
       if (activeSessionId !== sessionId) return;
@@ -286,7 +315,7 @@ export function createNativeScreenSessionManager(
       activeHeight = maxHeight;
       activeFps = fps;
       if (relayLimit !== undefined) activeRelayLimit = relayLimit;
-      if (transport?.open) {
+      if (transport?.open && !paused) {
         stream?.update(currentStreamConfig());
       }
     },
@@ -299,7 +328,7 @@ export function createNativeScreenSessionManager(
       }
       activeDisplayId = parseDisplayId(source);
       activeDisplayBounds = parseDisplayBounds(source);
-      if (transport?.open) {
+      if (transport?.open && !paused) {
         stream?.update(currentStreamConfig());
         stream?.requestKeyframe();
       }

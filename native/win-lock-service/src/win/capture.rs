@@ -14,8 +14,8 @@ use windows::Win32::Graphics::Direct3D11::{
     D3D11_TEXTURE2D_DESC, D3D11_USAGE_STAGING,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_MODE_ROTATION_IDENTITY,
-    DXGI_MODE_ROTATION_UNSPECIFIED,
+    DXGI_FORMAT, DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,
+    DXGI_MODE_ROTATION_IDENTITY, DXGI_MODE_ROTATION_UNSPECIFIED,
 };
 use windows::Win32::Graphics::Dxgi::{
     CreateDXGIFactory1, IDXGIAdapter1, IDXGIFactory1, IDXGIOutput1, IDXGIOutputDuplication,
@@ -35,6 +35,8 @@ struct Duplication {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
     output: IDXGIOutputDuplication,
+    /// 复用 CPU 可读 staging 纹理，避免每帧分配/释放 GPU 资源
+    staging: Option<(u32, u32, DXGI_FORMAT, ID3D11Texture2D)>,
 }
 
 /// 绑在创建它的线程所在的桌面上，换桌面就要重建
@@ -109,14 +111,15 @@ impl Duplication {
                 device,
                 context,
                 output,
+                staging: None,
             })
         }
     }
 
-    fn next(&self, limits: (u16, u16)) -> Result<Option<Picture>> {
+    fn next(&mut self, limits: (u16, u16)) -> Result<Option<Picture>> {
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource: Option<IDXGIResource> = None;
-        match unsafe { self.output.AcquireNextFrame(50, &mut info, &mut resource) } {
+        match unsafe { self.output.AcquireNextFrame(16, &mut info, &mut resource) } {
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(None),
             other => other?,
         }
@@ -127,7 +130,7 @@ impl Duplication {
         picture.map(Some)
     }
 
-    fn read(&self, resource: &IDXGIResource, limits: (u16, u16)) -> Result<Picture> {
+    fn read(&mut self, resource: &IDXGIResource, limits: (u16, u16)) -> Result<Picture> {
         let texture: ID3D11Texture2D = resource.cast()?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         unsafe { texture.GetDesc(&mut desc) };
@@ -136,18 +139,27 @@ impl Duplication {
         {
             return Err(E_FAIL.into());
         }
-        let readable = D3D11_TEXTURE2D_DESC {
-            Usage: D3D11_USAGE_STAGING,
-            BindFlags: 0,
-            CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
-            MiscFlags: 0,
-            ..desc
-        };
-        let mut copy: Option<ID3D11Texture2D> = None;
+        let needs_new = !matches!(
+            &self.staging,
+            Some((w, h, fmt, _)) if *w == desc.Width && *h == desc.Height && *fmt == desc.Format
+        );
+        if needs_new {
+            let readable = D3D11_TEXTURE2D_DESC {
+                Usage: D3D11_USAGE_STAGING,
+                BindFlags: 0,
+                CPUAccessFlags: D3D11_CPU_ACCESS_READ.0 as u32,
+                MiscFlags: 0,
+                ..desc
+            };
+            let mut created: Option<ID3D11Texture2D> = None;
+            unsafe {
+                self.device
+                    .CreateTexture2D(&readable, None, Some(&mut created))?;
+            }
+            self.staging = Some((desc.Width, desc.Height, desc.Format, created.ok_or(E_FAIL)?));
+        }
+        let copy = self.staging.as_ref().ok_or(E_FAIL)?.3.clone();
         unsafe {
-            self.device
-                .CreateTexture2D(&readable, None, Some(&mut copy))?;
-            let copy = copy.ok_or(E_FAIL)?;
             self.context.CopyResource(&copy, &texture);
             let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
             self.context
