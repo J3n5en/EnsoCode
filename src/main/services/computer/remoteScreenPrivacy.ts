@@ -1,4 +1,7 @@
 import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
 
 /** 隐私防窥黑屏控制器：在被控端物理屏盖全黑穿透窗，并标记 contentProtection 使采集流透视底下桌面 */
 export interface PrivacyScreenController {
