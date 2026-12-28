@@ -97,6 +97,7 @@ describe('winVirtualDisplayNative (SudoVDA)', () => {
 
   it('cleans up via removeVirtualDisplay when the new display never comes online', async () => {
     const removeVirtualDisplay = vi.fn(() => true);
+    const closeDevice = vi.fn();
     let clock = 0;
     const bindings: WinVirtualDisplayBindings = {
       isDriverReady: () => true,
@@ -106,6 +107,7 @@ describe('winVirtualDisplayNative (SudoVDA)', () => {
       pingDriver: () => true,
       onlineDisplayIds: () => [1001],
       applyDisplayMode: () => true,
+      closeDevice,
     };
     const native = createWinVirtualDisplayNative(bindings, {
       onlineTimeoutMs: 100,
@@ -118,6 +120,7 @@ describe('winVirtualDisplayNative (SudoVDA)', () => {
     const spec = computeVirtualDisplaySpec({ viewportWidth: 1280, viewportHeight: 800, dpr: 2 });
     expect(await native.create(spec)).toBeNull();
     expect(removeVirtualDisplay).toHaveBeenCalledTimes(1);
+    expect(closeDevice).toHaveBeenCalledTimes(1);
   });
 
   it('closes the probed device handle when idle so the driver can be uninstalled', () => {

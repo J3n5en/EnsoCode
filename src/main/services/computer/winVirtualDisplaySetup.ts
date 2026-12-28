@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type {
@@ -90,14 +90,42 @@ function defaultRunExe(exePath: string, args: string[]): Promise<RunCommandResul
   });
 }
 
-function defaultReadLog(exePath: string): string {
-  for (const logPath of [join(dirname(exePath), 'vdisplay.log'), join(tmpdir(), 'vdisplay.log')]) {
+interface LogSnapshot {
+  sizes: Array<{ path: string; size: number | null }>;
+}
+
+function logPaths(exePath: string): string[] {
+  return [join(dirname(exePath), 'vdisplay.log'), join(tmpdir(), 'vdisplay.log')];
+}
+
+function snapshotLog(exePath: string): LogSnapshot {
+  return {
+    sizes: logPaths(exePath).map((path) => {
+      try {
+        return { path, size: statSync(path).size };
+      } catch {
+        return { path, size: null };
+      }
+    }),
+  };
+}
+
+function readLogDelta(exePath: string, snapshot: LogSnapshot): string {
+  const chunks: string[] = [];
+  for (const path of logPaths(exePath)) {
+    const previousSize = snapshot.sizes.find((entry) => entry.path === path)?.size ?? null;
+    let data: Buffer;
     try {
-      const data = readFileSync(logPath);
-      return data.subarray(Math.max(0, data.length - LOG_TAIL_BYTES)).toString('utf8');
-    } catch {}
+      data = readFileSync(path);
+    } catch {
+      continue;
+    }
+    const appended =
+      previousSize !== null && data.length >= previousSize ? data.subarray(previousSize) : data;
+    if (appended.length === 0) continue;
+    chunks.push(appended.subarray(Math.max(0, appended.length - LOG_TAIL_BYTES)).toString('utf8'));
   }
-  return '';
+  return chunks.join('\n');
 }
 
 function sha256Hex(buf: Buffer): string {
@@ -105,9 +133,7 @@ function sha256Hex(buf: Buffer): string {
 }
 
 function classifyFailure(output: string): 'cancelled' | 'reboot-required' | 'failed' {
-  if (
-    /1223|0x800704c7|cancel(?:l)?ed|cancelled|canceled|operation was canceled|取消/i.test(output)
-  ) {
+  if (/0x800704c7|cancel(?:l)?ed|operation was canceled|取消/i.test(output)) {
     return 'cancelled';
   }
   if (/reboot|did not appear|device did not appear|重启/i.test(output)) {
@@ -135,12 +161,12 @@ export function createWinVirtualDisplaySetup(
 
   let tail: Promise<unknown> = Promise.resolve();
 
-  const safeIsDriverReady = (): boolean => {
+  const probeDriverReady = (): boolean | null => {
     try {
       return deps.isDriverReady();
     } catch (error) {
       console.warn('[remote-screen] SudoVDA driver readiness check failed', error);
-      return false;
+      return null;
     }
   };
 
@@ -192,26 +218,25 @@ export function createWinVirtualDisplaySetup(
   return {
     status(): VirtualDisplayDriverStatus {
       if (!supported) return 'unsupported';
-      return safeIsDriverReady() ? 'installed' : 'missing';
+      return probeDriverReady() === true ? 'installed' : 'missing';
     },
 
     change(on: boolean): Promise<VirtualDisplayDriverChangeResult> {
       if (!supported) return Promise.resolve({ ok: false, reason: 'failed' });
       const next = tail.then(async (): Promise<VirtualDisplayDriverChangeResult> => {
         try {
-          if (safeIsDriverReady() === on) return { ok: true };
+          const current = probeDriverReady();
+          if (current === null) return { ok: false, reason: 'failed' };
+          if (current === on) return { ok: true };
           const helper = await ensureHelperExe();
           if (!helper.ok) return helper;
-          const logBefore = defaultReadLog(helper.exePath);
+          const logSnapshot = snapshotLog(helper.exePath);
           const result = await runExe(helper.exePath, [on ? 'install-driver' : 'uninstall-driver']);
-          const logAfter = defaultReadLog(helper.exePath);
-          const logAppended = logAfter.startsWith(logBefore)
-            ? logAfter.slice(logBefore.length)
-            : logAfter;
+          const logAppended = readLogDelta(helper.exePath, logSnapshot);
           if (result.code !== 0) {
             const output = [result.stdout, result.stderr, logAppended].filter(Boolean).join('\n');
             const reason =
-              result.code === 1223 || result.code === 'EACCES'
+              result.code === 1223 || result.code === '1223' || result.code === 'EACCES'
                 ? 'cancelled'
                 : classifyFailure(output);
             console.warn(
@@ -220,10 +245,10 @@ export function createWinVirtualDisplaySetup(
             return { ok: false, reason };
           }
           for (let i = 0; i < STATUS_SETTLE_ATTEMPTS; i += 1) {
-            if (safeIsDriverReady() === on) return { ok: true };
+            if (probeDriverReady() === on) return { ok: true };
             await sleep(STATUS_SETTLE_INTERVAL_MS);
           }
-          if (safeIsDriverReady() === on) return { ok: true };
+          if (probeDriverReady() === on) return { ok: true };
           if (logAppended) {
             console.warn(
               `[remote-screen] SudoVDA driver ${on ? 'install' : 'uninstall'} settled but state did not change: ${logAppended.trim()}`
