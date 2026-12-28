@@ -403,13 +403,16 @@ function lockSetupText(t: Translate, setup: RemoteScreenLockSetup | undefined): 
   const place = settingsPlace(t);
   if (setup === 'reinstall') {
     return t(
-      'The lock screen component on the remote computer is not working. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.',
-      { button: t('Install again'), place }
+      'The Windows system helper service on the remote computer needs attention. After unlocking, open EnsoCode there and choose “{{button}}” under {{place}}.',
+      { button: t('Update now'), place }
     );
   }
   if (setup !== 'turn-on' && setup !== 'turn-on-approve') return null;
   const names = {
-    view: t('Show the lock screen on paired devices'),
+    view:
+      setup === 'turn-on-approve'
+        ? t('Windows system helper service')
+        : t('Show the lock screen on paired devices'),
     input: t('Allow typing the lock screen password on paired devices'),
     place,
   };

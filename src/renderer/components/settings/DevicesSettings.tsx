@@ -218,8 +218,9 @@ function AllowConnectionsSection() {
             )}
             // 上面那句要保持静态，设置搜索靠它生成
             {...(isWindows && {
+              label: t('Windows system helper service'),
               description: t(
-                'Off by default. Turning this on installs a small Windows service, and turning it off removes it; Windows asks for administrator permission each time. While this computer is locked, paired devices can see a low-frame-rate picture of the lock screen, including notifications and the user name.'
+                'Off by default. Turning this on installs a small Windows system service (requires administrator permission) for viewing/unlocking the lock screen, controlling administrator windows, and interacting with UAC prompts.'
               ),
             })}
           >
@@ -238,15 +239,21 @@ function AllowConnectionsSection() {
           {isWindows && remoteScreenLockView && lockService.problem && (
             <SettingsRow
               label={lockService.problem}
-              description={t(
-                'Until this is fixed, paired devices show only a notice while this computer is locked.'
-              )}
+              description={
+                lockService.outdated
+                  ? t(
+                      'Update the Windows system helper service to enable lock screen viewing, administrator window control, and UAC prompts.'
+                    )
+                  : t(
+                      'Until this is fixed, remote lock screen viewing, administrator window control, and UAC prompts will be unavailable.'
+                    )
+              }
             >
               <SettingsButton
                 disabled={lockService.busy}
                 onClick={() => void lockService.change(true)}
               >
-                {t('Install again')}
+                {lockService.outdated ? t('Update now') : t('Install again')}
               </SettingsButton>
             </SettingsRow>
           )}

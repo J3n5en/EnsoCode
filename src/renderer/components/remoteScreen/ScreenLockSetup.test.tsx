@@ -63,11 +63,11 @@ describe('what to set up on the computer, under the locked notice', () => {
     expect(setupText()).toContain('「锁屏时输入密码」');
     expect(setupText()).not.toContain('授权');
     locked('turn-on-approve');
-    expect(setupText()).toContain('「锁屏时查看画面」');
+    expect(setupText()).toContain('「Windows 系统增强服务」');
     expect(setupText()).toContain('授权');
   });
 
-  it('points to the reinstall button', async () => {
+  it('points to the update button', async () => {
     await h.enter();
     locked();
     expect(setupText()).toBeNull();
@@ -75,7 +75,7 @@ describe('what to set up on the computer, under the locked notice', () => {
     locked('reinstall');
     expect(h.get('screen-locked-hint').textContent).toContain(TITLE);
     expect(setupText()).toContain('「设置 → 设备」');
-    expect(setupText()).toContain('「重新安装」');
+    expect(setupText()).toContain('「立即更新」');
   });
 
   it.each([undefined, 'something-newer'])(
@@ -133,7 +133,7 @@ describe('what to set up on the computer, under the locked notice', () => {
     await h.enter();
     locked('turn-on-approve');
     expect(setupText()).toContain('Settings → Devices');
-    expect(setupText()).toContain('“Show the lock screen on paired devices”');
+    expect(setupText()).toContain('“Windows system helper service”');
     expect(setupText()).toContain('“Allow typing the lock screen password on paired devices”');
   });
 });
