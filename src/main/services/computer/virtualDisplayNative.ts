@@ -25,6 +25,7 @@ export interface VirtualDisplayBindings {
     serial: number
   ): { handle: unknown; displayId: number } | null;
   applyRawModes(handle: unknown, modes: readonly VirtualDisplayModeSpec[], hiDPI: boolean): boolean;
+  selectRawMode?(displayId: number, mode: VirtualDisplayModeSpec, hiDPI: boolean): boolean;
   releaseRawDisplay(handle: unknown): void;
   onlineDisplayIds(): number[];
 }
@@ -103,6 +104,13 @@ export function createVirtualDisplayNative(
 
         const online = await waitForOnlineState(created.displayId, true, onlineTimeoutMs);
         if (online) {
+          if (bindings.selectRawMode) {
+            const target = spec.modes[0];
+            for (let attempt = 0; attempt < 6; attempt++) {
+              if (bindings.selectRawMode(created.displayId, target, spec.hiDPI)) break;
+              await sleep(25);
+            }
+          }
           activeHandles.set(created.handle, created.displayId);
           return { displayId: created.displayId, serial, handle: created.handle };
         }
@@ -159,6 +167,7 @@ async function loadKoffiNative(
 ): Promise<VirtualDisplayNative | null> {
   const koffi = (await import('koffi')).default as unknown as KoffiApi;
   const cg = koffi.load('/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics');
+  const cf = koffi.load('/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation');
   koffi.load('/System/Library/Frameworks/Foundation.framework/Foundation');
   const objc = koffi.load('/usr/lib/libobjc.A.dylib');
   const libSystem = koffi.load('/usr/lib/libSystem.B.dylib');
@@ -178,6 +187,30 @@ async function loadKoffiNative(
     'void *',
     'void *',
   ]);
+  const cgDisplayCopyAllDisplayModes = cg.func('CGDisplayCopyAllDisplayModes', 'void *', [
+    'uint32',
+    'void *',
+  ]);
+  const cgDisplayModeGetWidth = cg.func('CGDisplayModeGetWidth', 'size_t', ['void *']);
+  const cgDisplayModeGetHeight = cg.func('CGDisplayModeGetHeight', 'size_t', ['void *']);
+  const cgDisplayModeGetPixelWidth = cg.func('CGDisplayModeGetPixelWidth', 'size_t', ['void *']);
+  const cgDisplayModeGetPixelHeight = cg.func('CGDisplayModeGetPixelHeight', 'size_t', ['void *']);
+  const cgDisplayModeIsUsable = cg.func('CGDisplayModeIsUsableForDesktopGUI', 'bool', ['void *']);
+  const cgBeginDisplayConfig = cg.func('CGBeginDisplayConfiguration', 'int32', ['_Out_ void **']);
+  const cgConfigureDisplayMode = cg.func('CGConfigureDisplayWithDisplayMode', 'int32', [
+    'void *',
+    'uint32',
+    'void *',
+    'void *',
+  ]);
+  const cgCompleteDisplayConfig = cg.func('CGCompleteDisplayConfiguration', 'int32', [
+    'void *',
+    'uint32',
+  ]);
+  const cgCancelDisplayConfig = cg.func('CGCancelDisplayConfiguration', 'int32', ['void *']);
+  const cfArrayGetCount = cf.func('CFArrayGetCount', 'long', ['void *']);
+  const cfArrayGetValueAtIndex = cf.func('CFArrayGetValueAtIndex', 'void *', ['void *', 'long']);
+  const cfRelease = cf.func('CFRelease', 'void', ['void *']);
 
   const clsDescriptor = objcGetClass('CGVirtualDisplayDescriptor');
   const clsMode = objcGetClass('CGVirtualDisplayMode');
@@ -185,6 +218,8 @@ async function loadKoffiNative(
   const clsDisplay = objcGetClass('CGVirtualDisplay');
   const clsNSString = objcGetClass('NSString');
   const clsNSMutableArray = objcGetClass('NSMutableArray');
+  const clsNSDictionary = objcGetClass('NSDictionary');
+  const clsNSNumber = objcGetClass('NSNumber');
 
   if (
     !clsDescriptor ||
@@ -204,6 +239,8 @@ async function loadKoffiNative(
   // Separate objc_msgSend aliases ensure exact arm64/x64 ABI marshaling per selector signature.
   const msgId = objc.func('objc_msgSend', 'void *', ['void *', 'void *']);
   const msgIdObj = objc.func('objc_msgSend', 'void *', ['void *', 'void *', 'void *']);
+  const msgIdObjObj = objc.func('objc_msgSend', 'void *', ['void *', 'void *', 'void *', 'void *']);
+  const msgIdBool = objc.func('objc_msgSend', 'void *', ['void *', 'void *', 'bool']);
   const msgIdStr = objc.func('objc_msgSend', 'void *', ['void *', 'void *', 'str']);
   const msgIdMode = objc.func('objc_msgSend', 'void *', [
     'void *',
@@ -244,10 +281,67 @@ async function loadKoffiNative(
   const selSetHiDPI = selRegisterName('setHiDPI:');
   const selSetModes = selRegisterName('setModes:');
   const selApplySettings = selRegisterName('applySettings:');
+  const selNumberWithBool = selRegisterName('numberWithBool:');
+  const selDictWithObjectForKey = selRegisterName('dictionaryWithObject:forKey:');
 
   const hasSetSerialNumber = Boolean(classRespondsToSelector(clsDescriptor, selSetSerialNumber));
   const release = (obj: unknown): void => {
     if (obj) msgVoid(obj, selRelease);
+  };
+
+  // kCGDisplayShowDuplicateLowResolutionModes 的真实 CFString 键名为 "kCGDisplayResolution"；
+  // 不传此键时 CGDisplayCopyAllDisplayModes 会隐藏 CGVirtualDisplay 生成的 2× Retina 模式。
+  const selectActiveMode = (
+    displayId: number,
+    target: VirtualDisplayModeSpec,
+    hiDPI: boolean
+  ): boolean => {
+    if (displayId <= 0 || !clsNSDictionary || !clsNSNumber) return false;
+    let key: unknown = null;
+    let allModes: unknown = null;
+    try {
+      key = msgIdStr(msgId(clsNSString, selAlloc), selInitWithUTF8String, 'kCGDisplayResolution');
+      const yes = msgIdBool(clsNSNumber, selNumberWithBool, true);
+      const opts =
+        key && yes ? msgIdObjObj(clsNSDictionary, selDictWithObjectForKey, yes, key) : null;
+      allModes = cgDisplayCopyAllDisplayModes(displayId >>> 0, opts);
+      if (!allModes) return false;
+
+      const count = Number(cfArrayGetCount(allModes));
+      let preferred2x: unknown = null;
+      let fallback1x: unknown = null;
+      for (let i = 0; i < count; i++) {
+        const mode = cfArrayGetValueAtIndex(allModes, i);
+        if (!mode || !cgDisplayModeIsUsable(mode)) continue;
+        const lw = Number(cgDisplayModeGetWidth(mode));
+        const lh = Number(cgDisplayModeGetHeight(mode));
+        if (lw !== target.width || lh !== target.height) continue;
+        const pw = Number(cgDisplayModeGetPixelWidth(mode));
+        const ph = Number(cgDisplayModeGetPixelHeight(mode));
+        if (hiDPI && pw === target.width * 2 && ph === target.height * 2) {
+          preferred2x = mode;
+          break;
+        }
+        if (!fallback1x && pw === target.width && ph === target.height) {
+          fallback1x = mode;
+        }
+      }
+
+      const chosen = hiDPI ? (preferred2x ?? fallback1x) : (fallback1x ?? preferred2x);
+      if (!chosen) return false;
+
+      const cfgOut: [unknown] = [null];
+      if (Number(cgBeginDisplayConfig(cfgOut)) !== 0 || !cfgOut[0]) return false;
+      const cfg = cfgOut[0];
+      if (Number(cgConfigureDisplayMode(cfg, displayId >>> 0, chosen, null)) !== 0) {
+        cgCancelDisplayConfig(cfg);
+        return false;
+      }
+      return Number(cgCompleteDisplayConfig(cfg, 0)) === 0;
+    } finally {
+      if (allModes) cfRelease(allModes);
+      release(key);
+    }
   };
 
   const bindings: VirtualDisplayBindings = {
@@ -305,6 +399,16 @@ async function loadKoffiNative(
       modes: readonly VirtualDisplayModeSpec[],
       hiDPI: boolean
     ): boolean {
+      const primary = modes[0];
+      if (!primary) return false;
+      const displayId = Number(msgU32(handle, selDisplayID));
+
+      // 热切档位快路径：创建时已将全部档位注册进虚拟屏，直接用 CGConfigureDisplayWithDisplayMode
+      // 0ms 原地切到目标 2× Retina 模式，避免二次 applySettings: 不刷新模式列表的问题。
+      if (displayId > 0 && selectActiveMode(displayId, primary, hiDPI)) {
+        return true;
+      }
+
       const modeArray = msgId(msgId(clsNSMutableArray, selAlloc), selInit);
       if (!modeArray) return false;
       const settings = msgId(msgId(clsSettings, selAlloc), selInit);
@@ -314,30 +418,36 @@ async function loadKoffiNative(
       }
 
       try {
-        // macOS CGVirtualDisplay 会从多模式列表中自动挑最大分辨率，忽略目标基线；
-        // 仅向 CoreGraphics 下发首选模式 modes[0]（与 Windows 端一致），确保所选清晰度精确生效。
-        const primary = modes[0];
-        if (!primary) return false;
-        const cgMode = msgIdMode(
-          msgId(clsMode, selAlloc),
-          selInitWithMode,
-          primary.width >>> 0,
-          primary.height >>> 0,
-          primary.refreshRate
-        );
-        if (!cgMode) return false;
-        try {
-          msgVoidObj(modeArray, selAddObject, cgMode);
-        } finally {
-          release(cgMode);
+        for (const mode of modes) {
+          const cgMode = msgIdMode(
+            msgId(clsMode, selAlloc),
+            selInitWithMode,
+            mode.width >>> 0,
+            mode.height >>> 0,
+            mode.refreshRate
+          );
+          if (!cgMode) continue;
+          try {
+            msgVoidObj(modeArray, selAddObject, cgMode);
+          } finally {
+            release(cgMode);
+          }
         }
         msgVoidU32(settings, selSetHiDPI, hiDPI ? 1 : 0);
         msgVoidObj(settings, selSetModes, modeArray);
-        return Boolean(msgBoolObj(handle, selApplySettings, settings));
+        const applied = Boolean(msgBoolObj(handle, selApplySettings, settings));
+        if (applied && displayId > 0) {
+          selectActiveMode(displayId, primary, hiDPI);
+        }
+        return applied;
       } finally {
         release(settings);
         release(modeArray);
       }
+    },
+
+    selectRawMode(displayId: number, mode: VirtualDisplayModeSpec, hiDPI: boolean): boolean {
+      return selectActiveMode(displayId, mode, hiDPI);
     },
 
     releaseRawDisplay(handle: unknown): void {
