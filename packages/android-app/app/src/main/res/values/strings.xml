@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">EnsoCode</string>
+    <string name="widget_description">查看 EnsoCode 连接状态、运行任务与快捷进入会话</string>
+    <string name="qr_scan_title">扫描配对二维码</string>
+    <string name="qr_scan_hint">将桌面端 EnsoCode 配对二维码放入框内</string>
+    <string name="qr_scan_close">取消</string>
+    <string name="qr_camera_permission_denied">需要相机权限才能扫描二维码</string>
+</resources>
