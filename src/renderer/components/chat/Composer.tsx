@@ -1155,7 +1155,7 @@ export function Composer({
                   <button
                     type="button"
                     onClick={() => setImages((current) => removeComposerImage(current, image))}
-                    className="absolute -top-1.5 -right-1.5 rounded-full border bg-background p-0.5 text-muted-foreground shadow-sm transition-opacity hover:text-destructive"
+                    className="absolute -top-1.5 -right-1.5 rounded-full border bg-background p-0.5 text-muted-foreground opacity-0 shadow-sm transition-opacity hover:text-destructive group-hover:opacity-100 focus-visible:opacity-100 [@media(hover:none)]:opacity-100"
                   >
                     <X className="h-3 w-3" />
                   </button>
