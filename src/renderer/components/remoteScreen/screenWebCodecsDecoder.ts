@@ -542,6 +542,15 @@ export class NativeVideoDecoder {
     );
   }
 
+  /** 前台恢复时清理后台可能被系统回收/挂起的硬件 VideoDecoder，保留已探测的 codec 回退状态，等待下一枚 IDR 立即出画 */
+  resetForResume(): void {
+    this.closeSlot(this.mainSlot);
+    this.closeSlot(this.auxSlot);
+    this.clearDualQueues();
+    this.lastKeyframeReqAt = Number.NEGATIVE_INFINITY;
+    this.keyframeBackoffMs = 250;
+  }
+
   reset(): void {
     this.closeSlot(this.mainSlot);
     this.closeSlot(this.auxSlot);
