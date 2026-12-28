@@ -53,6 +53,8 @@ export function HireCoworkerDialog({
   const [name, setName] = React.useState(() => defaultName());
   const [agentType, setAgentType] = React.useState('');
   const [error, setError] = React.useState<string | null>(null);
+  const [submitting, setSubmitting] = React.useState(false);
+  const submittingRef = React.useRef(false);
   // 与 main 下发口径一致：内置(过滤已关闭)+ 自定义(同名覆盖内置，trim+小写同口径)
   const customNames = new Set(agentTypes.map((entry) => entry.name.trim().toLowerCase()));
   const typeNames = [
@@ -67,12 +69,22 @@ export function HireCoworkerDialog({
   ];
 
   const hire = async () => {
-    const resolvedName = name.trim() || defaultName(agentType || undefined);
-    const failed = await useSessionsStore
-      .getState()
-      .hireCoworker(parentId, resolvedName, agentType || undefined);
-    if (failed) setError(failed);
-    else onClose();
+    if (submittingRef.current) return;
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      const resolvedName = name.trim() || defaultName(agentType || undefined);
+      const failed = await useSessionsStore
+        .getState()
+        .hireCoworker(parentId, resolvedName, agentType || undefined);
+      if (failed) setError(failed);
+      else onClose();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -117,7 +129,9 @@ export function HireCoworkerDialog({
           <Button variant="ghost" onClick={onClose}>
             {t('Cancel')}
           </Button>
-          <Button onClick={() => void hire()}>{t('Hire')}</Button>
+          <Button onClick={() => void hire()} disabled={submitting}>
+            {t('Hire')}
+          </Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

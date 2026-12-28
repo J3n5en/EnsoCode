@@ -61,8 +61,15 @@ vi.mock('@/components/ui/input', () => ({
   },
 }));
 vi.mock('@/components/ui/button', () => ({
-  Button: ({ children, onClick }: { children?: ReactNode; onClick?: () => void }) =>
-    createElement('button', { type: 'button', onClick }, children),
+  Button: ({
+    children,
+    onClick,
+    disabled,
+  }: {
+    children?: ReactNode;
+    onClick?: () => void;
+    disabled?: boolean;
+  }) => createElement('button', { type: 'button', onClick, disabled }, children),
 }));
 vi.mock('@/components/ui/select', () => ({
   Select: ({ children }: { children?: ReactNode }) =>
@@ -147,5 +154,26 @@ describe('HireCoworkerDialog', () => {
         undefined
       )
     );
+  });
+
+  it('prevents duplicate hires while the first request is in flight', async () => {
+    let resolveHire: (value: string | null) => void = () => {};
+    harness.sessions.hireCoworker.mockImplementationOnce(
+      () =>
+        new Promise<string | null>((resolve) => {
+          resolveHire = resolve;
+        })
+    );
+    await renderDialog();
+    await act(async () => {
+      buttonByText('Hire')?.click();
+      buttonByText('Hire')?.click();
+    });
+    expect(harness.sessions.hireCoworker).toHaveBeenCalledTimes(1);
+    expect(buttonByText('Hire')?.disabled).toBe(true);
+    await act(async () => {
+      resolveHire(null);
+    });
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
   });
 });
