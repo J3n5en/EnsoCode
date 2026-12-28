@@ -61,6 +61,7 @@ import { createScreenVideoRetry } from '@shared/computer/screenVideoRetry';
 import {
   computeAdaptiveStreamSize,
   isPortraitViewport,
+  orientCeilingForSource,
   pickPortraitFocusWindow,
   type StreamSizeBudget,
   shouldNegotiateAdaptiveResize,
@@ -1238,7 +1239,9 @@ export function ScreenLiveView({
     ): StreamSizeBudget => {
       const ceiling = { maxWidth: quality.maxWidth, maxHeight: quality.maxHeight };
       const stage = stageRef.current?.getBoundingClientRect();
-      if (!autoViewportRef.current || !stage?.width || !stage.height) return ceiling;
+      if (!autoViewportRef.current || !stage?.width || !stage.height) {
+        return orientCeilingForSource(ceiling, source);
+      }
       return computeAdaptiveStreamSize({
         viewportWidth: stage.width,
         viewportHeight: stage.height,
@@ -3629,12 +3632,13 @@ export function ScreenLiveView({
       setAutoViewport(enabled);
       writeScreenPref('auto-viewport', String(enabled));
       if (!enabled) {
-        // Turning off adaptive cap restores user's full quality ceiling immediately
+        // Turning off adaptive cap restores user's full quality ceiling immediately (oriented to current source)
         const sid = sessionIdRef.current;
         const q = qualityOptsRef.current;
-        lastNegotiatedSizeRef.current = { maxWidth: q.maxWidth, maxHeight: q.maxHeight };
+        const oriented = orientCeilingForSource(q, contentDimsRef.current);
+        lastNegotiatedSizeRef.current = oriented;
         if (sid) {
-          void updateStream(sid, q).then((res) => {
+          void updateStream(sid, { ...q, ...oriented }).then((res) => {
             if (res?.ok && mountedRef.current) {
               setFrameSize({ width: res.width, height: res.height });
             }
@@ -3742,6 +3746,19 @@ export function ScreenLiveView({
       setActiveSourceId(res.sourceId);
       setFrameSize({ width: res.width, height: res.height });
       setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+      const q = qualityOptsRef.current;
+      const budget = planStreamSize(
+        q,
+        { width: res.width, height: res.height },
+        { scaleMode: 'fit', zoom: 1 }
+      );
+      if (
+        budget.maxWidth !== lastNegotiatedSizeRef.current.maxWidth ||
+        budget.maxHeight !== lastNegotiatedSizeRef.current.maxHeight
+      ) {
+        lastNegotiatedSizeRef.current = budget;
+        void updateStream(sid, { ...q, ...budget });
+      }
       void refreshSources();
     } catch (err) {
       if (mountedRef.current) reportFailure(err instanceof Error ? err.message : String(err));
@@ -3752,10 +3769,12 @@ export function ScreenLiveView({
     api,
     closePanels,
     measureVirtualDisplayViewport,
+    planStreamSize,
     refreshSources,
     sources?.virtualDisplaySetup,
     sources?.virtualDisplaySupported,
     t,
+    updateStream,
     virtualDisplayBusy,
     virtualDisplaySourceId,
   ]);
@@ -3792,6 +3811,19 @@ export function ScreenLiveView({
         setActiveSourceId(res.sourceId);
         setFrameSize({ width: res.width, height: res.height });
         setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+        const q = qualityOptsRef.current;
+        const budget = planStreamSize(
+          q,
+          { width: res.width, height: res.height },
+          { scaleMode: 'fit', zoom: 1 }
+        );
+        if (
+          budget.maxWidth !== lastNegotiatedSizeRef.current.maxWidth ||
+          budget.maxHeight !== lastNegotiatedSizeRef.current.maxHeight
+        ) {
+          lastNegotiatedSizeRef.current = budget;
+          void updateStream(sid, { ...q, ...budget });
+        }
         void refreshSources();
       } catch (err) {
         if (mountedRef.current) {
@@ -3805,7 +3837,15 @@ export function ScreenLiveView({
         if (mountedRef.current) setVirtualDisplayBusy(false);
       }
     },
-    [api, measureVirtualDisplayViewport, refreshSources, t, virtualDisplayBusy]
+    [
+      api,
+      measureVirtualDisplayViewport,
+      planStreamSize,
+      refreshSources,
+      t,
+      updateStream,
+      virtualDisplayBusy,
+    ]
   );
 
   // 专属虚拟屏启用时，横竖屏旋转后自动按新安全区尺寸热重塑虚拟屏，消除黑边
