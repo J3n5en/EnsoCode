@@ -157,7 +157,7 @@ class EnsoNativeBridge(
     push: false,
     liveActivity: false,
     widgets: true,
-    pip: true,
+    pip: false,
     systemActions: true,
     chrome: true,
     keepAlive: ${caps.keepAlive},
@@ -205,6 +205,8 @@ class EnsoNativeBridge(
 
     postLocalNotification: (payload) => post({ type: 'local-notify-post', payload: payload || {} }),
     clearLocalNotifications: (sessionId) => post({ type: 'local-notify-clear', sessionId: sessionId ?? null }),
+    getNotificationPermission: () => requestAsync('local-notify-permission'),
+    requestNotificationPermission: () => requestAsync('local-notify-request-permission'),
 
     updateWidgetState: (snapshot) => post({ type: 'widget-update', snapshot }),
     saveWidgetAvatar: (fileName, base64) => post({

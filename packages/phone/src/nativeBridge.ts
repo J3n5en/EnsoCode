@@ -117,6 +117,8 @@ export interface EnsoNativeBridge {
   readonly localNotify?: boolean;
   postLocalNotification?(payload: NativeLocalNotificationPayload): void;
   clearLocalNotifications?(sessionId?: string): void;
+  getNotificationPermission?(): Promise<boolean>;
+  requestNotificationPermission?(): Promise<boolean>;
   /** 是否具备原生远程控屏增强（横竖屏锁定 / 沉浸 / 高刷 / 指针捕获 / 硬件按键 / 原生剪贴板 / Activity PiP） */
   readonly remoteScreen?: boolean;
   setScreenOrientation?(mode: NativeScreenOrientation): void;
@@ -535,6 +537,28 @@ export function clearNativeLocalNotifications(sessionId?: string): void {
   try {
     bridge.clearLocalNotifications(sessionId);
   } catch {}
+}
+
+export async function getNativeNotificationPermission(): Promise<boolean> {
+  const bridge = getNativeBridge();
+  if (!bridge?.localNotify || typeof bridge.getNotificationPermission !== 'function') return true;
+  try {
+    return (await bridge.getNotificationPermission()) === true;
+  } catch {
+    return true;
+  }
+}
+
+export async function requestNativeNotificationPermission(): Promise<boolean> {
+  const bridge = getNativeBridge();
+  if (!bridge?.localNotify || typeof bridge.requestNotificationPermission !== 'function') {
+    return true;
+  }
+  try {
+    return (await bridge.requestNotificationPermission()) === true;
+  } catch {
+    return false;
+  }
 }
 
 export function hasNativeRemoteScreen(): boolean {

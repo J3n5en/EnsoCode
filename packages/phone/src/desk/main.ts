@@ -29,6 +29,7 @@ import {
   downloadAndInstallNativeUpdate,
   getNativeAppVersion,
   getNativeKeepAliveStatus,
+  getNativeNotificationPermission,
   hasNativeAppUpdate,
   hasNativeDeskProxy,
   hasNativeKeepAlive,
@@ -48,6 +49,7 @@ import {
   pushNativeWidgetState,
   registerNativeDeskFetcher,
   requestNativeIgnoreBatteryOptimizations,
+  requestNativeNotificationPermission,
   resolveNativePushGatewayOrigin,
   setNativeKeepAlive,
   setNativePipAspect,
@@ -682,8 +684,29 @@ async function main(): Promise<void> {
   };
 
   let viewedSessionId: string | null = null;
+  const useLocalNotifyControl = hasNativeLocalNotify() && !hasNativePush();
+  let localNotifyState = {
+    enabled: localStorage.getItem(PHONE_PUSH_ENABLED_KEY) !== 'off',
+    permitted: true,
+    busy: false,
+  };
+  const localNotifyListeners = new Set<() => void>();
+  const publishLocalNotify = (patch: Partial<typeof localNotifyState>) => {
+    localNotifyState = { ...localNotifyState, ...patch };
+    for (const listener of localNotifyListeners) listener();
+  };
+  const refreshLocalNotifyPermission = () => {
+    if (!useLocalNotifyControl) return;
+    void getNativeNotificationPermission().then((permitted) => {
+      publishLocalNotify({ permitted });
+    });
+  };
+  refreshLocalNotifyPermission();
+
   const localNotify = createLocalNotifyDispatcher({
-    isEnabled: hasNativeLocalNotify,
+    isEnabled: () =>
+      hasNativeLocalNotify() &&
+      (!useLocalNotifyControl || (localNotifyState.enabled && localNotifyState.permitted)),
     isHidden: () => document.visibilityState !== 'visible',
     viewedSessionId: () => viewedSessionId,
     describeSession: (sid) => deskWidget.describeSession(sid, link.deviceLabel),
@@ -815,6 +838,36 @@ async function main(): Promise<void> {
       retry: outboxBridge.retry,
       discard: outboxBridge.discard,
     },
+    localNotify: useLocalNotifyControl
+      ? {
+          state: () => localNotifyState,
+          onChange(listener: () => void) {
+            localNotifyListeners.add(listener);
+            return () => localNotifyListeners.delete(listener);
+          },
+          toggle() {
+            if (localNotifyState.busy) return;
+            if (localNotifyState.enabled && localNotifyState.permitted) {
+              localStorage.setItem(PHONE_PUSH_ENABLED_KEY, 'off');
+              clearNativeLocalNotifications();
+              publishLocalNotify({ enabled: false });
+              return;
+            }
+            localStorage.setItem(PHONE_PUSH_ENABLED_KEY, 'on');
+            publishLocalNotify({ enabled: true, busy: true });
+            void requestNativeNotificationPermission().then((permitted) => {
+              publishLocalNotify({ permitted, busy: false });
+            });
+          },
+          requestPermission() {
+            if (localNotifyState.busy) return;
+            publishLocalNotify({ busy: true });
+            void requestNativeNotificationPermission().then((permitted) => {
+              publishLocalNotify({ permitted, busy: false });
+            });
+          },
+        }
+      : undefined,
     keepAlive: hasNativeKeepAlive()
       ? {
           state: () => keepAliveState,
@@ -904,6 +957,7 @@ async function main(): Promise<void> {
   });
   openDevices = () => {
     refreshKeepAliveStatus();
+    refreshLocalNotifyPermission();
     drawer.open();
   };
   $('splash-devices').addEventListener('click', openDevices);
@@ -1496,6 +1550,7 @@ async function main(): Promise<void> {
       syncForegroundBadge();
       localNotify.clearAll();
       refreshKeepAliveStatus();
+      refreshLocalNotifyPermission();
     }
     syncForegroundPresence();
   });
@@ -1511,6 +1566,7 @@ async function main(): Promise<void> {
     syncForegroundBadge();
     localNotify.clearAll();
     refreshKeepAliveStatus();
+    refreshLocalNotifyPermission();
     syncForegroundPresence();
   });
   syncForegroundBadge();

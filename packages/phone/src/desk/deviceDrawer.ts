@@ -77,6 +77,13 @@ export interface DeviceDrawerHost {
     retry(clientMsgId: string): void;
     discard(clientMsgId: string): void;
   };
+  /** Android 原生壳的本地系统通知（替代 Web Push / FCM）；非支持环境不传 */
+  localNotify?: {
+    state(): { enabled: boolean; permitted: boolean; busy: boolean };
+    onChange(listener: () => void): () => void;
+    toggle(): void;
+    requestPermission?(): void;
+  };
   /** Android 原生壳的后台保活服务与电池优化白名单；非支持环境不传 */
   keepAlive?: {
     state(): NativeKeepAliveStatus;
@@ -261,6 +268,53 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
 
   const renderPush = () => {
     if (!pushBox) return;
+    if (host.localNotify) {
+      const s = host.localNotify.state();
+      const active = s.enabled && s.permitted;
+      const toggle = button(
+        {
+          class: 'dd-switch',
+          role: 'switch',
+          'aria-checked': String(active),
+          'aria-label': '消息通知',
+        },
+        () => host.localNotify?.toggle()
+      );
+      toggle.disabled = s.busy;
+      const hint = !s.enabled
+        ? { text: '已关闭，需要你处理时不再弹出本机通知。', error: false }
+        : !s.permitted
+          ? { text: '系统通知权限未开启，开启后才能收到审批与完成提醒。', error: true }
+          : {
+              text: '由原生保活连接直推系统通知（支持快捷审批与回复，无需 Google 服务）。',
+              error: false,
+            };
+      const nodes: Child[] = [
+        el(
+          'div',
+          { class: 'dd-line' },
+          el('span', { class: 'dd-dim', style: 'display:flex' }, icon('bell')),
+          el('span', { class: 'dd-grow' }, '消息通知'),
+          toggle
+        ),
+        el('p', { class: hint.error ? 'dd-hint dd-err' : 'dd-hint' }, hint.text),
+      ];
+      if (s.enabled && !s.permitted && host.localNotify.requestPermission) {
+        nodes.push(
+          el(
+            'div',
+            { class: 'dd-line', style: 'padding-top:2px;padding-left:28px' },
+            button(
+              { class: 'dd-btn dd-primary' },
+              () => host.localNotify?.requestPermission?.(),
+              '开启通知权限'
+            )
+          )
+        );
+      }
+      pushBox.replaceChildren(...nodes);
+      return;
+    }
     const link = host.link();
     const online = link.state === 'online';
     const disabled =
@@ -870,6 +924,7 @@ export function createDeviceDrawer(host: DeviceDrawerHost) {
       }),
       host.watchTheme(applyTheme),
     ];
+    if (host.localNotify) cleanups.push(host.localNotify.onChange(renderPush));
     if (host.keepAlive) cleanups.push(host.keepAlive.onChange(renderKeepAlive));
     if (host.pip) cleanups.push(host.pip.onChange(renderPip));
     if (host.outbox) cleanups.push(host.outbox.onChange(renderOutbox));

@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.util.Rational
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -27,6 +28,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -57,6 +59,15 @@ class MainActivity : AppCompatActivity(), WebShellHost {
     private var pendingQrCallback: ((String?) -> Unit)? = null
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
     private var pendingWebPermissionRequest: PermissionRequest? = null
+    private var pendingNotificationPermissionCallback: ((Boolean) -> Unit)? = null
+
+    private val notificationPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        val cb = pendingNotificationPermissionCallback
+        pendingNotificationPermissionCallback = null
+        cb?.invoke(onGetNotificationPermission())
+    }
 
     private var remoteScreenActive = false
     private var remoteScreenOpts = RemoteScreenOptions()
@@ -382,6 +393,48 @@ class MainActivity : AppCompatActivity(), WebShellHost {
     override fun onWakeHost() {
         webView.onResume()
         webView.resumeTimers()
+    }
+
+    override fun onGetNotificationPermission(): Boolean {
+        val enabled = NotificationManagerCompat.from(this).areNotificationsEnabled()
+        if (!enabled) return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    override fun onRequestNotificationPermission(onResult: (Boolean) -> Unit) {
+        if (onGetNotificationPermission()) {
+            onResult(true)
+            return
+        }
+        val prefs = getSharedPreferences("enso_shell_prefs", MODE_PRIVATE)
+        val askedBefore = prefs.getBoolean("asked_post_notifications", false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.POST_NOTIFICATIONS,
+            ) != PackageManager.PERMISSION_GRANTED &&
+            (!askedBefore || shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS))
+        ) {
+            prefs.edit().putBoolean("asked_post_notifications", true).apply()
+            pendingNotificationPermissionCallback = onResult
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        try {
+            val intent = Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+            }
+            startActivity(intent)
+        } catch (_: Throwable) {
+        }
+        onResult(onGetNotificationPermission())
     }
 
     // --- Internals ---

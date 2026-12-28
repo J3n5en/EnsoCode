@@ -80,6 +80,8 @@ interface WebShellHost {
     fun onWebPermissionRequest(request: PermissionRequest)
     fun onOpenExternalUrl(url: Uri)
     fun onWakeHost()
+    fun onGetNotificationPermission(): Boolean
+    fun onRequestNotificationPermission(onResult: (Boolean) -> Unit)
 }
 
 /**
@@ -604,6 +606,19 @@ class EnsoWebShellController(
             "local-notify-clear" -> {
                 val sid = if (msg.has("sessionId") && !msg.isNull("sessionId")) msg.optString("sessionId") else null
                 backend.clearLocalNotifications(sid)
+            }
+
+            "local-notify-permission" -> {
+                val cbId = msg.optString("cbId", "").takeIf { it.isNotEmpty() } ?: return
+                val granted = host.onGetNotificationPermission()
+                resolveAsync(cbId, if (granted) "true" else "false")
+            }
+
+            "local-notify-request-permission" -> {
+                val cbId = msg.optString("cbId", "").takeIf { it.isNotEmpty() } ?: return
+                host.onRequestNotificationPermission { granted ->
+                    runOnMain { resolveAsync(cbId, if (granted) "true" else "false") }
+                }
             }
 
             "widget-update" -> {

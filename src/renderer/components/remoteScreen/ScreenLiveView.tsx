@@ -165,6 +165,7 @@ import {
   hasNativeOrientationLock,
   hasNativePointer,
   hasNativeRemoteScreen,
+  hasNativeScreenPip,
   type NativeScreenOrientation,
   nextOrientationMode,
   setNativeRemoteScreenActive,
@@ -758,16 +759,20 @@ export function ScreenLiveView({
   const bottomEdge = Math.max(safeInsets.bottom, softKeyboardInset);
   const imeAtTop =
     !compact && keyboardOpen && keyboardMode === 'ime' && liveInputPosition === 'top';
-  const topBarHidden = toolbarsCollapsed && !imeAtTop;
+  // Android 原生 Activity PiP 缩整个窗口：进入 PiP 时藏掉所有控件与安全区，只留纯桌面画面
+  const nativeScreenPipActive = hasNativeScreenPip() && systemPipState === 'active';
+  const topBarHidden = nativeScreenPipActive || (toolbarsCollapsed && !imeAtTop);
   // 键盘条是软键盘的输入框所在，收起时留着，否则键盘会跟着关掉
-  const bottomBarHidden = toolbarsCollapsed && (!keyboardOpen || imeAtTop);
-  const stageInsets: ScreenInsets = minimized
-    ? NO_INSETS
-    : {
-        ...safeInsets,
-        top: topBarHidden ? safeInsets.top : barHeights.top,
-        bottom: bottomBarHidden ? bottomEdge : barHeights.bottom,
-      };
+  const bottomBarHidden =
+    nativeScreenPipActive || (toolbarsCollapsed && (!keyboardOpen || imeAtTop));
+  const stageInsets: ScreenInsets =
+    minimized || nativeScreenPipActive
+      ? NO_INSETS
+      : {
+          ...safeInsets,
+          top: topBarHidden ? safeInsets.top : barHeights.top,
+          bottom: bottomBarHidden ? bottomEdge : barHeights.bottom,
+        };
   // 浮层往下让，不往左让：窄窗口左边没有余地。工具栏展开时通常已经在系统按钮下面
   const floatTop = Math.max(PANEL_GAP, (caption?.height ?? 0) + PANEL_GAP - stageInsets.top);
   const captionTop = caption && { top: floatTop };
@@ -6342,7 +6347,7 @@ export function ScreenLiveView({
         </div>
       )}
 
-      {!minimized && toolbarsCollapsed && (
+      {!minimized && !nativeScreenPipActive && toolbarsCollapsed && (
         <ScreenToolbarHandle
           insets={stageInsets}
           topClear={caption?.height}
@@ -6399,7 +6404,7 @@ export function ScreenLiveView({
           }
         />
       )}
-      {!minimized && scrollStripAvailable && scrollStripOn && (
+      {!minimized && !nativeScreenPipActive && scrollStripAvailable && scrollStripOn && (
         <ScreenScrollBall
           insets={stageInsets}
           screen={safeArea.screen}
