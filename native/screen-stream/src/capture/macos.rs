@@ -7,8 +7,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::capture::cursor::draw_fallback_arrow_bgra;
 use crate::capture::{
-    CapturedBgra, DirectCaptureOutcome, DirectEncodedFrame, EncodedUnit, NativeCodec,
-    PlatformBackend, StreamConfig,
+    fit_even_dims, CapturedBgra, DirectCaptureOutcome, DirectEncodedFrame, EncodedUnit,
+    NativeCodec, PlatformBackend, PtsClock, StreamConfig,
 };
 use crate::wire::{encode_dual_yuv444_payload, WireCodec};
 use crate::yuv444::{bgra_to_nv12_into, split_bgra_to_dual_nv12_into, DualNv12Frames, Nv12Frame};
@@ -23,6 +23,7 @@ type CFNumberRef = *const c_void;
 type CGImageRef = *mut c_void;
 type CGColorSpaceRef = *mut c_void;
 type CGContextRef = *mut c_void;
+type CGDisplayModeRef = *const c_void;
 type CVPixelBufferRef = *mut c_void;
 type VTCompressionSessionRef = *mut c_void;
 type CMSampleBufferRef = *mut c_void;
@@ -100,6 +101,10 @@ extern "C" {
 extern "C" {
     fn CGMainDisplayID() -> u32;
     fn CGDisplayBounds(display: u32) -> CGRect;
+    fn CGDisplayCopyDisplayMode(display: u32) -> CGDisplayModeRef;
+    fn CGDisplayModeGetPixelWidth(mode: CGDisplayModeRef) -> usize;
+    fn CGDisplayModeGetPixelHeight(mode: CGDisplayModeRef) -> usize;
+    fn CGDisplayModeRelease(mode: CGDisplayModeRef);
     fn CGDisplayCreateImage(display: u32) -> CGImageRef;
     fn CGEventCreate(source: *const c_void) -> CFTypeRef;
     fn CGEventGetLocation(event: CFTypeRef) -> CGPoint;
@@ -387,7 +392,7 @@ pub struct VtEncoder {
     is_hevc: bool,
     bitrate_bps: i32,
     fps: u16,
-    frame_idx: i64,
+    pts_clock: PtsClock,
     callback_box: *mut CallbackState,
     output: Arc<Mutex<Vec<EncodedUnit>>>,
 }
@@ -467,8 +472,8 @@ impl VtEncoder {
             session,
             is_hevc,
             bitrate_bps,
-            fps,
-            frame_idx: 0,
+            fps: fps.max(1),
+            pts_clock: PtsClock::new(),
             callback_box,
             output,
         })
@@ -486,27 +491,33 @@ impl VtEncoder {
                 );
             }
         }
+        let fps = fps.max(1);
         if fps != self.fps {
             self.fps = fps;
             unsafe {
                 set_cf_f64(
                     self.session,
                     kVTCompressionPropertyKey_ExpectedFrameRate,
-                    fps.max(1) as f64,
+                    fps as f64,
+                );
+                set_cf_i32(
+                    self.session,
+                    kVTCompressionPropertyKey_MaxKeyFrameInterval,
+                    (fps as i32) * 4,
                 );
             }
         }
     }
 
     /// 零拷贝编码现成的 `CVPixelBufferRef`（如 ScreenCaptureKit GPU 输出的 `'420v'` NV12 帧）。
-    pub fn encode_pixel_buffer(
+    unsafe fn encode_pixel_buffer(
         &mut self,
         pb: CVPixelBufferRef,
         force_keyframe: bool,
     ) -> Result<Option<EncodedUnit>, String> {
-        let pts = unsafe { CMTimeMake(self.frame_idx, self.fps.max(1) as i32) };
-        let dur = unsafe { CMTimeMake(1, self.fps.max(1) as i32) };
-        self.frame_idx += 1;
+        let (pts_hns, dur_hns) = self.pts_clock.next_frame(self.fps);
+        let pts = unsafe { CMTimeMake(pts_hns, PtsClock::TIMESCALE as i32) };
+        let dur = unsafe { CMTimeMake(dur_hns, PtsClock::TIMESCALE as i32) };
 
         let frame_props = if force_keyframe {
             unsafe {
@@ -597,7 +608,7 @@ impl VtEncoder {
             CVPixelBufferUnlockBaseAddress(pb, 0);
         }
 
-        let res = self.encode_pixel_buffer(pb, force_keyframe);
+        let res = unsafe { self.encode_pixel_buffer(pb, force_keyframe) };
         unsafe {
             CVPixelBufferRelease(pb);
         }
@@ -693,21 +704,36 @@ impl MacosBackend {
         self.sck_key = None;
     }
 
+    fn display_pixel_dims(did: u32) -> Option<(usize, usize)> {
+        unsafe {
+            let mode = CGDisplayCopyDisplayMode(did);
+            if !mode.is_null() {
+                let pw = CGDisplayModeGetPixelWidth(mode);
+                let ph = CGDisplayModeGetPixelHeight(mode);
+                CGDisplayModeRelease(mode);
+                if pw >= 2 && ph >= 2 {
+                    return Some((pw, ph));
+                }
+            }
+            let bounds = CGDisplayBounds(did);
+            if bounds.width >= 2.0 && bounds.height >= 2.0 {
+                return Some((
+                    bounds.width.round() as usize,
+                    bounds.height.round() as usize,
+                ));
+            }
+            None
+        }
+    }
+
     fn compute_target_dims(display_id: u32, max_w: usize, max_h: usize) -> (usize, usize) {
         let did = if display_id == 0 {
             unsafe { CGMainDisplayID() }
         } else {
             display_id
         };
-        let bounds = unsafe { CGDisplayBounds(did) };
-        if bounds.width >= 2.0 && bounds.height >= 2.0 {
-            // Retina 屏幕按 2x 物理像素上限等比缩放，再受 max_w/max_h 约束
-            let src_w = bounds.width * 2.0;
-            let src_h = bounds.height * 2.0;
-            let scale = (1.0f64).min(max_w as f64 / src_w).min(max_h as f64 / src_h);
-            let w = (((src_w * scale).round() as usize) & !1).max(2);
-            let h = (((src_h * scale).round() as usize) & !1).max(2);
-            (w, h)
+        if let Some((src_w, src_h)) = Self::display_pixel_dims(did) {
+            fit_even_dims(src_w, src_h, max_w, max_h)
         } else {
             ((max_w & !1).max(2), (max_h & !1).max(2))
         }
@@ -829,7 +855,7 @@ impl PlatformBackend for MacosBackend {
         self.ensure_encoder(dst_w, dst_h, cfg)?;
         let encoded = match self.encoder.as_mut() {
             Some(ActiveMacEncoder::Single(vt)) => {
-                let res = vt.encode_pixel_buffer(use_pb, force_keyframe)?;
+                let res = unsafe { vt.encode_pixel_buffer(use_pb, force_keyframe) }?;
                 res.map(|u| {
                     let wire = if vt.is_hevc {
                         WireCodec::HevcAnnexB
@@ -935,7 +961,7 @@ impl PlatformBackend for MacosBackend {
         Ok(Some(CapturedBgra {
             width: dst_w,
             height: dst_h,
-            bgra,
+            bgra: Arc::new(bgra),
         }))
     }
 
@@ -1116,7 +1142,7 @@ mod tests {
         CapturedBgra {
             width: w,
             height: h,
-            bgra,
+            bgra: Arc::new(bgra),
         }
     }
 

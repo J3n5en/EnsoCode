@@ -16,17 +16,50 @@ use crate::tiles::HybridTileTracker;
 use crate::wire::{encode_wire_packet, WireCodec, FLAG_KEYFRAME};
 
 #[cfg(target_os = "windows")]
-mod win_timer {
+pub(crate) mod win_timer {
+    use std::sync::Once;
+
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation,
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+        PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
+    };
+
     #[link(name = "winmm")]
     extern "system" {
         fn timeBeginPeriod(uperiod: u32) -> u32;
         fn timeEndPeriod(uperiod: u32) -> u32;
     }
 
+    /// 关闭 Win11 后台 EcoQoS 定时器节流，防止最小化/托盘后 sleep 被拉长到 15.6ms 导致帧率腰斩。
+    pub fn disable_windows_timer_throttling() {
+        static ONCE: Once = Once::new();
+        ONCE.call_once(|| unsafe {
+            let proc_handle = GetCurrentProcess();
+            for mask in [
+                PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+                PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
+            ] {
+                let state = PROCESS_POWER_THROTTLING_STATE {
+                    Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                    ControlMask: mask,
+                    StateMask: 0,
+                };
+                let _ = SetProcessInformation(
+                    proc_handle,
+                    ProcessPowerThrottling,
+                    &state as *const _ as *const std::ffi::c_void,
+                    std::mem::size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+                );
+            }
+        });
+    }
+
     pub struct HighResTimerGuard;
 
     impl HighResTimerGuard {
         pub fn enable() -> Self {
+            disable_windows_timer_throttling();
             unsafe {
                 timeBeginPeriod(1);
             }
@@ -207,16 +240,18 @@ fn main() {
                             let new_w = width.max(2);
                             let new_h = height.max(2);
                             let dims_changed = cfg.width != new_w || cfg.height != new_h;
+                            let new_fps = fps.clamp(1, 144);
+                            let fps_changed = cfg.fps != new_fps;
                             cfg.width = new_w;
                             cfg.height = new_h;
-                            cfg.fps = fps.clamp(1, 144);
+                            cfg.fps = new_fps;
                             cfg.bitrate_kbps = bitrate_kbps.clamp(500, 100_000);
                             cfg.codec = codec;
                             cfg.hybrid_tiles = hybrid_tiles;
                             if dims_changed {
                                 last_frame = None;
                             }
-                            if codec_changed || dims_changed {
+                            if codec_changed || dims_changed || fps_changed {
                                 force_keyframe = true;
                                 tile_tracker.reset();
                             }

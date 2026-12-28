@@ -3,8 +3,6 @@
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::thread;
 
-type BoxedJob<'a> = Box<dyn Fn(usize, usize) + Send + Sync + 'a>;
-
 struct Dispatch {
     generation: u64,
     total_items: usize,
@@ -17,6 +15,7 @@ struct Dispatch {
 
 struct WorkPool {
     worker_count: usize,
+    run_lock: Mutex<()>,
     state: Mutex<Dispatch>,
     cv_start: Condvar,
     cv_done: Condvar,
@@ -26,6 +25,7 @@ impl WorkPool {
     fn new(worker_count: usize) -> Arc<Self> {
         let pool = Arc::new(Self {
             worker_count,
+            run_lock: Mutex::new(()),
             state: Mutex::new(Dispatch {
                 generation: 0,
                 total_items: 0,
@@ -38,7 +38,6 @@ impl WorkPool {
             cv_done: Condvar::new(),
         });
 
-        // worker 0 由调用方主线程自己执行，只需常驻 worker_count - 1 个后台线程
         for idx in 1..worker_count {
             let p = Arc::clone(&pool);
             let _ = thread::Builder::new()
@@ -98,6 +97,9 @@ impl WorkPool {
             return;
         }
 
+        // Serialize concurrent callers so only one stack closure is ever active in `Dispatch`.
+        let _serial = self.run_lock.lock().unwrap();
+
         let trait_obj: &(dyn Fn(usize, usize) + Send + Sync) = &f;
         let [job_ptr, job_vtable]: [usize; 2] = unsafe { std::mem::transmute(trait_obj) };
 
@@ -112,7 +114,6 @@ impl WorkPool {
             self.cv_start.notify_all();
         }
 
-        // 主线程同步承担 worker 0 的分片，减少一次调度等待
         let (start0, count0) = range_for(0, workers_used, total_items);
         if count0 > 0 {
             f(start0, count0);
@@ -157,9 +158,6 @@ where
     global_pool().run(total_items, min_per_worker, f);
 }
 
-#[allow(dead_code)]
-fn _assert_object_safe(_: BoxedJob<'_>) {}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -175,5 +173,29 @@ mod tests {
             }
         });
         assert!(hits.iter().all(|h| h.load(Ordering::Relaxed) == 1));
+    }
+
+    #[test]
+    fn parallel_pool_is_safe_under_concurrent_callers() {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                thread::spawn(|| {
+                    for _ in 0..32 {
+                        let total = 512usize;
+                        let hits: Vec<AtomicUsize> =
+                            (0..total).map(|_| AtomicUsize::new(0)).collect();
+                        parallel_for_chunks(total, 32, |start, count| {
+                            for slot in &hits[start..start + count] {
+                                slot.fetch_add(1, Ordering::Relaxed);
+                            }
+                        });
+                        assert!(hits.iter().all(|h| h.load(Ordering::Relaxed) == 1));
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
     }
 }
