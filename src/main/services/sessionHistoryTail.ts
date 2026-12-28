@@ -84,12 +84,22 @@ export function displayMessages(
 
 export function resolveParentHistoryFile(
   sessionDir: string,
-  sessionFile: string | undefined
+  sessionFile: string | undefined,
+  platform: NodeJS.Platform = process.platform
 ): string | null {
   if (!sessionFile) return null;
-  const root = path.resolve(sessionDir);
-  const resolved = path.resolve(sessionFile);
-  const within = resolved === root || resolved.startsWith(`${root}${path.sep}`);
+  const pathApi = platform === 'win32' ? path.win32 : path;
+  const root = pathApi.resolve(sessionDir);
+  const resolved = pathApi.resolve(sessionFile);
+  if (platform === 'win32') {
+    const rel = pathApi.relative(root, resolved);
+    if (rel === '') return resolved;
+    if (rel === '..' || rel.startsWith(`..${pathApi.sep}`) || pathApi.isAbsolute(rel)) {
+      return null;
+    }
+    return resolved;
+  }
+  const within = resolved === root || resolved.startsWith(`${root}${pathApi.sep}`);
   return within ? resolved : null;
 }
 
