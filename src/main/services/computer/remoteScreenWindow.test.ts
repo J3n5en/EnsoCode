@@ -32,6 +32,7 @@ const fake = vi.hoisted(() => {
   class FakeWindow {
     static instances: FakeWindow[] = [];
     static failLoad = false;
+    static nextExec: (() => Promise<unknown>) | null = null;
     webContents = new FakeContents();
     showInactive = vi.fn();
     hide = vi.fn();
@@ -58,6 +59,11 @@ const fake = vi.hoisted(() => {
       else this.webContents.emit('did-finish-load');
     });
     constructor() {
+      if (FakeWindow.nextExec) {
+        const impl = FakeWindow.nextExec;
+        FakeWindow.nextExec = null;
+        this.webContents.executeJavaScript.mockImplementationOnce(impl);
+      }
       FakeWindow.instances.push(this);
     }
   }
@@ -94,6 +100,7 @@ describe('remote screen banner and capture windows', () => {
   beforeEach(() => {
     fake.FakeWindow.instances = [];
     fake.FakeWindow.failLoad = false;
+    fake.FakeWindow.nextExec = null;
   });
 
   it('does not report the banner ready when its page fails, and ends the session if the page dies', async () => {
@@ -176,5 +183,54 @@ describe('remote screen banner and capture windows', () => {
     win!.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
     expect(signals).toHaveLength(1);
     expect(signals[0]).toMatchObject({ kind: 'stream-ended', reason: 'crashed' });
+  });
+
+  it('does not let a cancelled start rejection clobber a subsequent retry for the same sessionId', async () => {
+    const signals: Array<{ kind: string; sessionId?: string; reason?: string }> = [];
+    const driver = createElectronCaptureDriver({
+      onFrame: () => {},
+      onSignal: (signal) => {
+        if (signal.kind === 'stream-ended') signals.push(signal);
+      },
+    });
+
+    let rejectFirst!: (err: Error) => void;
+    let markExecEntered!: () => void;
+    const execEntered = new Promise<void>((resolve) => {
+      markExecEntered = resolve;
+    });
+    const firstPending = new Promise<never>((_resolve, reject) => {
+      rejectFirst = reject;
+    });
+    const baseParams = {
+      sessionId: 'same-sess',
+      mediaSourceId: 'screen:1:0',
+      maxWidth: 1280,
+      maxHeight: 800,
+      fps: 8,
+      quality: 60,
+    };
+
+    fake.FakeWindow.nextExec = () => {
+      markExecEntered();
+      return firstPending;
+    };
+    const firstStart = driver.start(baseParams);
+    const firstRejected = expect(firstStart).rejects.toThrow();
+    await execEntered;
+
+    // Cancel attempt 1 while executeJavaScript is still in flight, then start attempt 2 with same sessionId
+    driver.cancelStart?.();
+    fake.FakeWindow.nextExec = async () => ({ ok: true });
+    await driver.start(baseParams);
+    const win2 = fake.FakeWindow.instances.at(-1)!;
+
+    // Attempt 1's rejection arrives after attempt 2 is already live
+    rejectFirst(new Error('destroyed'));
+    await firstRejected;
+
+    // Attempt 2's activeSessionId must still be intact
+    win2.webContents.emit('render-process-gone', {}, { reason: 'crashed' });
+    expect(signals).toEqual([{ kind: 'stream-ended', sessionId: 'same-sess', reason: 'crashed' }]);
   });
 });

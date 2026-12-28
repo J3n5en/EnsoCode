@@ -171,4 +171,21 @@ describe('phone while the computer is locked', () => {
     await h.settle();
     expect(h.find('screen-locked-hint')).toBeNull();
   });
+
+  it('reconnects automatically if the host expired the session while locked and resync returns ok:false', async () => {
+    await h.enter();
+    locked(true);
+    h.api.start.mockClear();
+    h.api.signal.mockResolvedValueOnce({
+      ok: false,
+      error: 'No matching active remote screen session.',
+    });
+    act(() => {
+      window.dispatchEvent(new Event('pageshow'));
+    });
+    await h.settle();
+    await wait(10);
+    expect(h.api.start).toHaveBeenCalledTimes(1);
+    expect(h.find('screen-locked-hint')).toBeNull();
+  });
 });

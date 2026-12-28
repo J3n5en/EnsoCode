@@ -14,13 +14,13 @@ function watch(
 ) {
   const monitor = new EventEmitter();
   const seen: boolean[] = [];
-  watchScreenLock((locked) => seen.push(locked), {
+  const watcher = watchScreenLock((locked) => seen.push(locked), {
     platform,
     monitor: monitor as never,
     readMacLocked: () => initial,
     ...extra,
   });
-  return { monitor, seen };
+  return { monitor, seen, watcher };
 }
 
 describe('watchScreenLock', () => {
@@ -116,5 +116,33 @@ describe('watchScreenLock', () => {
     await Promise.resolve();
     expect(probeLocked).toHaveBeenCalledTimes(1);
     expect(seen).toEqual([true, false]);
+  });
+
+  it('skips periodic polling when shouldPoll is false and resumes once syncPolling sees it turn true', async () => {
+    vi.useFakeTimers();
+    let active = false;
+    const probeLocked = vi.fn(async () => true);
+    const { monitor, watcher } = watch('darwin', Promise.resolve(false), {
+      probeLocked,
+      shouldPoll: () => active,
+      pollMs: 1_000,
+    });
+    monitor.emit('lock-screen');
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(probeLocked).not.toHaveBeenCalled();
+
+    // Resume still runs one probe to refresh lock state, without starting a loop while inactive
+    monitor.emit('resume');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(probeLocked).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(probeLocked).toHaveBeenCalledTimes(1);
+
+    // Turning active on + syncPolling arms periodic polling
+    active = true;
+    watcher.syncPolling();
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(probeLocked).toHaveBeenCalledTimes(2);
   });
 });

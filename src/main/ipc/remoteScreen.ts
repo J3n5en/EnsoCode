@@ -94,7 +94,9 @@ export function registerRemoteScreenHandlers(): void {
     remoteScreenHost.onLockViewEnabledChanged(enabled);
   });
   setRemoteScreenLockInputListener(() => remoteScreenHost.onLockInputEnabledChanged());
-  watchScreenLock((locked) => remoteScreenHost.onScreenLockChanged(locked));
+  const lockWatcher = watchScreenLock((locked) => remoteScreenHost.onScreenLockChanged(locked), {
+    shouldPoll: () => remoteScreenHost.getActiveSessionId() !== null,
+  });
   app.on('before-quit', () => {
     remoteScreenHost.dispose();
   });
@@ -123,20 +125,26 @@ export function registerRemoteScreenHandlers(): void {
     }
     const sender = event.sender;
     watchSenderDestroy(sender);
-    return remoteScreenHost.start(sender.id, parsed, {
-      sendFrame(frame: RemoteScreenFrame) {
-        if (!sender.isDestroyed()) sender.send(IPC_CHANNELS.REMOTE_SCREEN_FRAME, frame);
-      },
-      sendEvent(ev: RemoteScreenEvent) {
-        if (!sender.isDestroyed()) sender.send(IPC_CHANNELS.REMOTE_SCREEN_EVENT, ev);
-      },
-    });
+    return remoteScreenHost
+      .start(sender.id, parsed, {
+        sendFrame(frame: RemoteScreenFrame) {
+          if (!sender.isDestroyed()) sender.send(IPC_CHANNELS.REMOTE_SCREEN_FRAME, frame);
+        },
+        sendEvent(ev: RemoteScreenEvent) {
+          if (!sender.isDestroyed()) sender.send(IPC_CHANNELS.REMOTE_SCREEN_EVENT, ev);
+        },
+      })
+      .then((res) => {
+        if (res.ok) lockWatcher?.syncPolling();
+        return res;
+      });
   });
 
   ipcMain.handle(IPC_CHANNELS.REMOTE_SCREEN_STOP, (event, sessionId: unknown) => {
     if (!allowedSender(event.sender.id)) return { ok: true as const };
     const id = sessionId === undefined ? undefined : (parseSessionId(sessionId) ?? undefined);
     remoteScreenHost.stop(event.sender.id, id);
+    lockWatcher?.syncPolling();
     return { ok: true as const };
   });
 

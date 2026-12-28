@@ -2499,16 +2499,38 @@ export function ScreenLiveView({
     dropGestures();
   }, [dropGestures, linkDown]);
 
+  const resyncHostLockState = useCallback(
+    (sid: string, throttleMs = 0) => {
+      if (!api) return;
+      const now = Date.now();
+      if (throttleMs > 0 && now - lastLockStateQueryRef.current < throttleMs) return;
+      lastLockStateQueryRef.current = now;
+      void api
+        .signal({ kind: 'request-screen-state', sessionId: sid })
+        .then((res) => {
+          if (!mountedRef.current || sessionIdRef.current !== sid || linkDownRef.current) return;
+          // 锁屏较久后宿主可能已因 idle 回收会话；若手机漏收 stopped 事件，收到 ok:false 立即重连
+          if (res && res.ok === false) {
+            handleStoppedRef.current({ kind: 'stopped', sessionId: sid, reason: 'idle' });
+          }
+        })
+        .catch(() => undefined);
+    },
+    [api]
+  );
+  const resyncHostLockStateRef = useRef(resyncHostLockState);
+  resyncHostLockStateRef.current = resyncHostLockState;
+
   // 重新在线、中继与直连互换，都说明网络变过
   const linkPath = remoteLink?.state === 'online' ? remoteLink.transport : null;
   useEffect(() => {
     if (!linkPath) return;
     const sid = sessionIdRef.current;
     if (sid && hostLockStateRef.current !== 'unlocked') {
-      void api?.signal({ kind: 'request-screen-state', sessionId: sid }).catch(() => undefined);
+      resyncHostLockState(sid);
     }
     retryVideoSoon();
-  }, [linkPath, api, retryVideoSoon]);
+  }, [linkPath, resyncHostLockState, retryVideoSoon]);
 
   const resumeForeground = useCallback(() => {
     if (document.hidden) return;
@@ -2518,7 +2540,7 @@ export function ScreenLiveView({
       return;
     }
     if (hostLockStateRef.current !== 'unlocked') {
-      void api?.signal({ kind: 'request-screen-state', sessionId: sid }).catch(() => undefined);
+      resyncHostLockState(sid);
       retryVideoSoon();
       return;
     }
@@ -2562,7 +2584,7 @@ export function ScreenLiveView({
     }
     void api?.nudge?.(sid).catch(() => undefined);
     retryVideoSoon();
-  }, [api, requestWebRtcUpgrade, retryVideoSoon, teardownPeer]);
+  }, [api, requestWebRtcUpgrade, resyncHostLockState, retryVideoSoon, teardownPeer]);
 
   useEffect(() => {
     const onVisibility = () => {
@@ -2770,14 +2792,8 @@ export function ScreenLiveView({
       if (sessionIdRef.current === null) earlyFrameRef.current = frame;
       if (frame.sessionId !== sessionIdRef.current) return;
       // 漏收解锁事件时，恢复出的画面会触发一次状态核对，确认后自动解除锁屏提示
-      if (
-        hostLockStateRef.current === 'locked' &&
-        Date.now() - lastLockStateQueryRef.current >= 1_000
-      ) {
-        lastLockStateQueryRef.current = Date.now();
-        void remoteScreenApi
-          .signal({ kind: 'request-screen-state', sessionId: frame.sessionId })
-          .catch(() => undefined);
+      if (hostLockStateRef.current === 'locked') {
+        resyncHostLockStateRef.current(frame.sessionId, 1_000);
       }
       if (decodingRef.current) {
         pendingFrameRef.current = frame;

@@ -5,6 +5,7 @@ import type {
   RemoteScreenInputCommand,
   RemoteScreenLockInputResult,
   RemoteScreenSignalToHost,
+  RemoteScreenSimpleResult,
   RemoteScreenSourceList,
   RemoteScreenStartOptions,
   RemoteScreenStartResult,
@@ -118,7 +119,11 @@ export function createScreenHarness() {
       height: 932,
     })),
     ack: vi.fn(),
-    signal: vi.fn(async (_signal: RemoteScreenSignalToHost) => ({ ok: true as const })),
+    signal: vi.fn(
+      async (_signal: RemoteScreenSignalToHost): Promise<RemoteScreenSimpleResult> => ({
+        ok: true,
+      })
+    ),
     input: vi.fn(async (_sid: string, command: RemoteScreenInputCommand) => {
       inputs.push(command);
       return { ok: true as const };

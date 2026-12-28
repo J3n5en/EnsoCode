@@ -2615,7 +2615,7 @@ describe('when the computer is locked during remote control', () => {
       await h.controller.signal(1, {
         kind: 'request-screen-state',
         sessionId,
-      } as never)
+      })
     ).toEqual({ ok: true });
     expect(lockedEvents()).toHaveLength(lockedBefore + 1);
     expect(lockedEvents().at(-1)).toMatchObject({ locked: true });
@@ -2627,7 +2627,7 @@ describe('when the computer is locked during remote control', () => {
       await h.controller.signal(1, {
         kind: 'request-screen-state',
         sessionId,
-      } as never)
+      })
     ).toEqual({ ok: true });
     expect(lockedEvents()).toHaveLength(liveBefore + 1);
     expect(lockedEvents().at(-1)).toMatchObject({ locked: false });

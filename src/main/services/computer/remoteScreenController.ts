@@ -304,6 +304,7 @@ export class RemoteScreenController {
   private readonly newVideoAttempt: (number: number) => VideoAttempt;
   private cursorWatcher: CursorShapeWatcher | null = null;
   private nativeSession: NativeScreenSessionManager | null = null;
+  private reopenSeq = 0;
   private clipboardWatcher: HostClipboardSyncWatcher | null = null;
   private secureDesktopWatcher: ReturnType<typeof setInterval> | undefined;
   private readonly secureDesktopPollMs: number;
@@ -1105,11 +1106,18 @@ export class RemoteScreenController {
     session: ActiveSession,
     current: () => boolean
   ): Promise<'opened' | RemoteScreenResumeFailure> {
+    const attemptSeq = ++this.reopenSeq;
     let timedOut = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    const attempt = this.reopenCapture(session, () => current() && !timedOut).catch(
-      () => 'error' as const
-    );
+    const attempt = this.reopenCapture(
+      session,
+      () => current() && !timedOut,
+      () => {
+        if (timedOut && this.reopenSeq === attemptSeq) {
+          this.driver?.stop();
+        }
+      }
+    ).catch(() => 'error' as const);
     const timeout = new Promise<RemoteScreenResumeFailure>((resolve) => {
       timer = setTimeout(() => {
         timedOut = true;
@@ -1127,7 +1135,8 @@ export class RemoteScreenController {
 
   private async reopenCapture(
     session: ActiveSession,
-    current: () => boolean
+    current: () => boolean,
+    onTimedOutLateOpen?: () => void
   ): Promise<'opened' | RemoteScreenResumeFailure> {
     const list = await this.listSources();
     if (!list.permissionGranted) return 'permission-denied';
@@ -1145,6 +1154,7 @@ export class RemoteScreenController {
     await this.startDriver(session, mediaSourceId);
     if (!current()) {
       this.dropLateCapture(session);
+      onTimedOutLateOpen?.();
       return 'error';
     }
     if (
