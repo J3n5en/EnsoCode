@@ -73,9 +73,40 @@ export interface WinVirtualDisplayBindings {
   closeDevice?(): void;
 }
 
+/**
+ * Windows SudoVDA 安全物理分辨率上限：
+ * SudoVDA 创建的是 1× 物理显示器而非 macOS 2× Retina 缓冲，传入 1768×3836 / 3840×2400 等超限尺寸
+ * 会直接触发部分核显驱动（如 AMD Radeon 780M `amdxx64.dll`）在 WGC/硬编切源时访问违例崩溃甚至拖死整机。
+ */
+const WIN_VD_MAX_WIDTH = 2560;
+const WIN_VD_MAX_HEIGHT = 2160;
+const WIN_VD_MIN_DIM = 240;
+
+export function resolveWinVirtualDisplaySize(spec: VirtualDisplaySpec): {
+  width: number;
+  height: number;
+} {
+  const primary = spec.modes[0];
+  let w = primary?.width ?? spec.logicalWidth;
+  let h = primary?.height ?? spec.logicalHeight;
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    return { width: 1280, height: 800 };
+  }
+  if (w > WIN_VD_MAX_WIDTH || h > WIN_VD_MAX_HEIGHT) {
+    const scale = Math.min(WIN_VD_MAX_WIDTH / w, WIN_VD_MAX_HEIGHT / h);
+    w *= scale;
+    h *= scale;
+  }
+  const width = Math.max(WIN_VD_MIN_DIM, Math.min(WIN_VD_MAX_WIDTH, Math.round(w / 2) * 2));
+  const height = Math.max(WIN_VD_MIN_DIM, Math.min(WIN_VD_MAX_HEIGHT, Math.round(h / 2) * 2));
+  return { width, height };
+}
+
 interface WinVdInternalHandle {
   monitorGuid: Buffer;
   displayId: number;
+  width: number;
+  height: number;
 }
 
 export interface WinVirtualDisplayNativeOptions {
@@ -174,13 +205,14 @@ export function createWinVirtualDisplayNative(
       const serial = spec.serialCandidates[0] ?? 1;
       const beforeIds = new Set(onlineDisplayIds());
       const monitorGuid = randomGuid();
+      const targetSize = resolveWinVirtualDisplaySize(spec);
       const topRefreshHz = Math.max(30, Math.round(spec.modes[0]?.refreshRate ?? 60));
       const refreshRateMhz = topRefreshHz * 1_000;
 
       ensureWatchdog();
       const added = bindings.addVirtualDisplay({
-        width: spec.maxPixelsWide,
-        height: spec.maxPixelsHigh,
+        width: targetSize.width,
+        height: targetSize.height,
         refreshRateMhz,
         monitorGuid,
         deviceName: 'EnsoCode',
@@ -204,7 +236,12 @@ export function createWinVirtualDisplayNative(
         return null;
       }
 
-      const handle: WinVdInternalHandle = { monitorGuid, displayId };
+      const handle: WinVdInternalHandle = {
+        monitorGuid,
+        displayId,
+        width: targetSize.width,
+        height: targetSize.height,
+      };
       activeHandles.set(handle, displayId);
       return { displayId, serial, handle };
     },
@@ -217,7 +254,13 @@ export function createWinVirtualDisplayNative(
       const entry = handle as WinVdInternalHandle | null;
       if (!entry || !activeHandles.has(entry) || modes.length === 0) return false;
       const primary = modes[0];
-      return bindings.applyDisplayMode(entry.displayId, primary.width, primary.height);
+      if (primary.width === entry.width && primary.height === entry.height) return true;
+      const applied = bindings.applyDisplayMode(entry.displayId, primary.width, primary.height);
+      if (applied) {
+        entry.width = primary.width;
+        entry.height = primary.height;
+      }
+      return applied;
     },
 
     async destroy(handle: unknown): Promise<void> {

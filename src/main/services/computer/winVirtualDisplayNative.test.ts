@@ -5,6 +5,7 @@ import {
   encodeAddVirtualDisplayParams,
   isSudoVdaDriverInstalled,
   isSudoVdaProtocolCompatible,
+  resolveWinVirtualDisplaySize,
   SUDOVDA_IOCTL_GET_PROTOCOL_VERSION,
   type WinVirtualDisplayBindings,
 } from './winVirtualDisplayNative';
@@ -163,6 +164,61 @@ describe('winVirtualDisplayNative (SudoVDA)', () => {
     } finally {
       warn.mockRestore();
     }
+  });
+
+  it('creates SudoVDA at active 1x logical mode instead of 2x macOS Retina maxPixelsWide/High', async () => {
+    let online = [1001];
+    const addedDims: Array<{ width: number; height: number }> = [];
+    const bindings: WinVirtualDisplayBindings = {
+      isDriverReady: () => true,
+      addVirtualDisplay: (input) => {
+        addedDims.push({ width: input.width, height: input.height });
+        online = [1001, 2002];
+        return true;
+      },
+      removeVirtualDisplay: () => {
+        online = [1001];
+        return true;
+      },
+      getWatchdogTimeoutSec: () => 0,
+      pingDriver: () => true,
+      onlineDisplayIds: () => [...online],
+      applyDisplayMode: () => true,
+    };
+    const native = createWinVirtualDisplayNative(bindings, {
+      sleep: async () => {},
+      randomGuid: () => Buffer.alloc(16, 0xcd),
+    });
+
+    // Portrait phone spec has maxPixelsHigh = 3836 (for macOS 2x Retina); SudoVDA must receive 1x logical mode.
+    const phoneSpec = computeVirtualDisplaySpec({
+      viewportWidth: 393,
+      viewportHeight: 852,
+      dpr: 3,
+      density: 'balanced',
+    });
+    expect(phoneSpec.maxPixelsHigh).toBeGreaterThan(3000);
+    const createdPhone = await native.create(phoneSpec);
+    expect(createdPhone).not.toBeNull();
+    expect(addedDims[0]).toEqual({
+      width: phoneSpec.logicalWidth,
+      height: phoneSpec.logicalHeight,
+    });
+    expect(addedDims[0].height).toBeLessThanOrEqual(2160);
+    await native.destroy(createdPhone!.handle);
+
+    // Desktop spec has maxPixelsWide = 3840 (for macOS 2x Retina); SudoVDA must receive 1x logical mode.
+    const desktopSpec = computeVirtualDisplaySpec({
+      viewportWidth: 1440,
+      viewportHeight: 900,
+      dpr: 2,
+      density: 'balanced',
+    });
+    expect(desktopSpec.maxPixelsWide).toBe(3840);
+    expect(resolveWinVirtualDisplaySize(desktopSpec)).toEqual({
+      width: desktopSpec.logicalWidth,
+      height: desktopSpec.logicalHeight,
+    });
   });
 
   it('creates, updates, pings watchdog, and tears down a Windows virtual display cleanly', async () => {

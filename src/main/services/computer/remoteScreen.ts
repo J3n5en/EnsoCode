@@ -23,7 +23,7 @@ import {
   createVirtualDisplayEvacuator,
 } from './virtualDisplayEvacuation';
 import { createVirtualDisplayManager, type VirtualDisplayManager } from './virtualDisplayManager';
-import { loadMacosVirtualDisplayNative } from './virtualDisplayNative';
+import { loadMacosVirtualDisplayNative, type VirtualDisplayNative } from './virtualDisplayNative';
 import { placeWindow } from './windowMover';
 import { findCapturerWindowSource } from './windowSource';
 import { hasLockService, lockServiceClient } from './winLock';
@@ -128,20 +128,29 @@ function createHostVirtualDisplayManager(): VirtualDisplayManager | undefined {
       join(app.getPath('userData'), 'remote-screen-virtual-display-ledger.json')
     ),
   });
+  // Windows SudoVDA 绑定须缓存为单例，避免每次 listSources 都重复注册 koffi FFI 并开关设备句柄
+  let winNativePromise: Promise<VirtualDisplayNative | null> | null = null;
   const loadNative =
     process.platform === 'darwin'
       ? loadMacosVirtualDisplayNative
-      : () =>
-          loadWinVirtualDisplayNative({
-            getOnlineDisplayIds: () => {
-              try {
-                return screen.getAllDisplays().map((d) => d.id);
-              } catch {
-                return [];
-              }
-            },
-            getDisplayBounds: (displayId) => resolveElectronDisplayBounds(String(displayId)),
-          });
+      : () => {
+          if (!winNativePromise) {
+            winNativePromise = loadWinVirtualDisplayNative({
+              getOnlineDisplayIds: () => {
+                try {
+                  return screen.getAllDisplays().map((d) => d.id);
+                } catch {
+                  return [];
+                }
+              },
+              getDisplayBounds: (displayId) => resolveElectronDisplayBounds(String(displayId)),
+            }).then((loaded) => {
+              if (!loaded) winNativePromise = null;
+              return loaded;
+            });
+          }
+          return winNativePromise;
+        };
   return createVirtualDisplayManager({
     loadNative,
     evacuator,

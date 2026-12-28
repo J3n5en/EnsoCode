@@ -979,9 +979,7 @@ function captureHtml(): string {
       return { ok: true };
     } catch (err) {
       const message = err && err.message ? err.message : String(err);
-      if (sessionId === activeId) {
-        pushSignal({ kind: 'error', sessionId: activeId, code: 'switch-failed', message });
-      }
+      // 切源失败由调用方（如 ensureVirtualDisplay）回滚处理，不再向外发 error 拆掉整条远控会话
       return { ok: false, error: message };
     }
   };
