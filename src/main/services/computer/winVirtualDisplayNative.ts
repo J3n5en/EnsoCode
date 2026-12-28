@@ -244,10 +244,8 @@ export interface WinVirtualDisplayNativeLoadOptions {
   loadKoffi?: () => typeof import('koffi');
 }
 
-const requireFromHere = createRequire(import.meta.url);
-
 function loadKoffiModule(): typeof import('koffi') {
-  return requireFromHere('koffi') as typeof import('koffi');
+  return require('koffi') as typeof import('koffi');
 }
 
 const DIGCF_PRESENT = 0x0000_0002;
