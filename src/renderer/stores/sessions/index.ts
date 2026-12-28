@@ -2356,6 +2356,17 @@ export const useSessionsStore = create<SessionsState>()(
               : {}),
           });
         });
+        if (event.type === 'child-ready') {
+          const state = get();
+          const child = state.conversations[id];
+          if (
+            child &&
+            (viewedFromState(state) === id || peekedIds.has(id)) &&
+            needsHistoryHydration(child)
+          ) {
+            void loadChildHistory(id);
+          }
+        }
         if (event.type === 'status' && event.status === 'running') {
           missedLeaderFlushIds.delete(id);
           interruptedIds.delete(id);

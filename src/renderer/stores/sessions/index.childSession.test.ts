@@ -240,6 +240,40 @@ describe('typed Agent child projection', () => {
       expect(conversation.historyOnly).toBe(true);
     });
 
+    it('已聚焦的 spawning 子会话在 child-ready 后自动补读历史，不留在读取态', async () => {
+      onAgentEvent?.(reserve(1));
+      const child = childIdentity(1);
+      sessionsModule.useSessionsStore.getState().selectTab('parent', child.sessionId);
+      await Promise.resolve();
+      expect(readChildHistory).not.toHaveBeenCalled();
+      readChildHistory.mockResolvedValueOnce({
+        ok: false,
+        code: 'not-found',
+        error: 'No persisted history for this conversation.',
+      });
+      readChildRun.mockResolvedValueOnce({
+        ok: true,
+        messages: [{ role: 'assistant', content: [{ type: 'text', text: 'resumed' }] }],
+        baseIndex: 0,
+      });
+      onAgentEvent?.({
+        type: 'child-ready',
+        identity: child,
+        seq: 2,
+        sessionFile: '/tmp/child.jsonl',
+      });
+      await vi.waitFor(() =>
+        expect(
+          sessionsModule.useSessionsStore.getState().conversations[child.sessionId].messages
+        ).toHaveLength(1)
+      );
+      const conversation =
+        sessionsModule.useSessionsStore.getState().conversations[child.sessionId];
+      expect(readChildRun).toHaveBeenCalledWith('parent', child.sessionId);
+      expect(conversation.error).toBeUndefined();
+      expect(conversation.historyOnly).toBe(true);
+    });
+
     it('回放完成前 worker 已写入正文，就不再盖成只读', async () => {
       let resolveHistory: (value: ChildHistoryResult) => void = () => {};
       readChildHistory.mockImplementationOnce(
