@@ -227,6 +227,7 @@ interface QueuedScroll {
 interface SecureDesktopSession {
   source: SecureDesktopPreviewSource;
   primaryRect: SourceRect | null;
+  receivedFrame: boolean;
 }
 
 interface ActiveSession {
@@ -243,6 +244,10 @@ interface ActiveSession {
   capture: CaptureState;
   lockPreview?: LockPreview;
   secureDesktop?: SecureDesktopSession;
+  /** 本次安全桌面里服务拉不起来，UAC 退出前不再反复重试 */
+  secureDesktopFailed?: boolean;
+  /** 安全桌面退出后正在重开普通采集，期间不接受视频/信令 */
+  secureDesktopReopening?: boolean;
   video?: VideoAttempt;
   /** 这次尝试里还在等系统解析的候选 */
   mdnsPending: Set<Promise<void>>;
@@ -838,10 +843,13 @@ export class RemoteScreenController {
         return;
       }
       const active = Boolean(this.deps.isSecureDesktopActive?.());
-      if (active && !session.secureDesktop) {
+      if (!active) {
+        session.secureDesktopFailed = false;
+        if (session.secureDesktop) this.exitSecureDesktop(session, true);
+        return;
+      }
+      if (!session.secureDesktop && !session.secureDesktopFailed) {
         this.enterSecureDesktop(session);
-      } else if (!active && session.secureDesktop) {
-        this.exitSecureDesktop(session, true);
       }
     };
     tick();
@@ -860,12 +868,13 @@ export class RemoteScreenController {
       this.active !== session ||
       this.screenLocked ||
       session.secureDesktop ||
+      session.secureDesktopFailed ||
       !this.deps.createSecureDesktopPreview
     ) {
       return;
     }
     const source = this.deps.createSecureDesktopPreview();
-    const sd: SecureDesktopSession = { source, primaryRect: null };
+    const sd: SecureDesktopSession = { source, primaryRect: null, receivedFrame: false };
     session.secureDesktop = sd;
     // UAC 始终展示在主物理屏，按主屏边界映射远控点位
     void this.deps
@@ -908,6 +917,7 @@ export class RemoteScreenController {
             if (this.active !== session || session.secureDesktop !== sd || this.screenLocked) {
               return;
             }
+            sd.receivedFrame = true;
             session.sink.sendFrame({
               sessionId: session.sessionId,
               seq: frame.seq,
@@ -921,11 +931,15 @@ export class RemoteScreenController {
           },
           onInactive: () => {
             if (this.active !== session || session.secureDesktop !== sd) return;
+            if (!sd.receivedFrame && this.deps.isSecureDesktopActive?.()) {
+              session.secureDesktopFailed = true;
+            }
             this.exitSecureDesktop(session, true);
           },
         }
       );
     } catch {
+      if (this.deps.isSecureDesktopActive?.()) session.secureDesktopFailed = true;
       this.exitSecureDesktop(session, true);
     }
   }
@@ -936,19 +950,35 @@ export class RemoteScreenController {
     session.secureDesktop = undefined;
     sd.source.stop();
     if (!reopen || this.active !== session || this.screenLocked) return;
-    session.sink.sendEvent({
-      kind: 'secure-desktop',
-      sessionId: session.sessionId,
-      active: false,
-    });
+    session.secureDesktopReopening = true;
     const current = () =>
       this.active === session &&
       !this.screenLocked &&
       !session.secureDesktop &&
       session.capture.kind === 'running';
-    session.captureTail = session.captureTail.then(() =>
-      this.reopenCapture(session, current).catch(() => undefined)
-    );
+    session.captureTail = session.captureTail.then(async () => {
+      try {
+        if (!current()) return;
+        const result = await this.reopenCapture(session, current).catch(() => 'error' as const);
+        if (!current()) {
+          if (result === 'opened' && (session.secureDesktop || this.screenLocked)) {
+            this.driver?.stop();
+          }
+          return;
+        }
+        if (result === 'opened') {
+          session.sink.sendEvent({
+            kind: 'secure-desktop',
+            sessionId: session.sessionId,
+            active: false,
+          });
+          return;
+        }
+        this.teardownActive('resume-failed', result);
+      } finally {
+        if (this.active === session) session.secureDesktopReopening = false;
+      }
+    });
   }
 
   onLockViewEnabledChanged(enabled: boolean): void {
@@ -1127,7 +1157,13 @@ export class RemoteScreenController {
     opts: RemoteScreenStreamOptions
   ): Promise<RemoteScreenUpdateOptionsResult> {
     try {
-      if (session.capture.kind !== 'locked') await this.ensureDriver().updateOptions(opts);
+      if (
+        session.capture.kind !== 'locked' &&
+        !session.secureDesktop &&
+        !session.secureDesktopReopening
+      ) {
+        await this.ensureDriver().updateOptions(opts);
+      }
     } catch (error) {
       return {
         ok: false,
@@ -1613,8 +1649,10 @@ export class RemoteScreenController {
       return { ok: false, error: 'Remote screen control is disabled.' };
     }
     this.resetIdleTimer(session);
-    // 没有采集就没有视频：手机得知锁屏之前发出的都作废，恢复后它会重新要
-    if (this.isCapturePaused(session)) return { ok: true };
+    // 没有采集就没有视频：手机得知锁屏/安全桌面前发出的都作废，恢复后它会重新要
+    if (this.isCapturePaused(session) || session.secureDesktop || session.secureDesktopReopening) {
+      return { ok: true };
+    }
     const driver = this.ensureDriver();
     try {
       switch (signal.kind) {
@@ -2768,7 +2806,7 @@ export class RemoteScreenController {
   private handleDriverFrame(frame: CaptureFramePayload): void {
     const session = this.active;
     if (!session || session.sessionId !== frame.sessionId) return;
-    if (session.capture.kind === 'locked') return;
+    if (session.capture.kind === 'locked' || session.secureDesktop) return;
     session.sink.sendFrame({
       sessionId: frame.sessionId,
       seq: frame.seq,
@@ -2784,7 +2822,11 @@ export class RemoteScreenController {
   private handleStreamEnded(session: ActiveSession, reason: string): void {
     if (session.capture.kind === 'locked' || session.capture.kind === 'ended') return;
     if (session.secureDesktop) return;
-    if (this.deps.isSecureDesktopActive?.() && this.deps.createSecureDesktopPreview) {
+    if (
+      this.deps.isSecureDesktopActive?.() &&
+      this.deps.createSecureDesktopPreview &&
+      !session.secureDesktopFailed
+    ) {
       this.enterSecureDesktop(session);
       return;
     }

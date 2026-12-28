@@ -3673,3 +3673,145 @@ describe('lock screen password input', () => {
     }
   });
 });
+
+describe('Windows UAC secure desktop', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'log').mockImplementation(() => undefined);
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  async function setup() {
+    let secureActive = false;
+    let handlers: {
+      onFrame: (frame: {
+        seq: number;
+        data: string;
+        width: number;
+        height: number;
+        ts: number;
+      }) => void;
+      onInactive: () => void;
+    } | null = null;
+    const stopPreview = vi.fn();
+    const h = makeHarness({
+      isSecureDesktopActive: () => secureActive,
+      secureDesktopPollMs: 100,
+      createSecureDesktopPreview: () => ({
+        start: (_opts, next) => {
+          handlers = next;
+        },
+        stop: stopPreview,
+      }),
+    });
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    const flush = async () => {
+      await vi.advanceTimersByTimeAsync(0);
+      for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    };
+    return {
+      ...h,
+      sessionId: started.sessionId,
+      stopPreview,
+      enter: async () => {
+        secureActive = true;
+        await vi.advanceTimersByTimeAsync(100);
+      },
+      setSecureActive: (value: boolean) => {
+        secureActive = value;
+      },
+      getHandlers: () => handlers,
+      flush,
+    };
+  }
+
+  it('drops capture frames from the desktop after switching to the secure desktop', async () => {
+    const h = await setup();
+    await h.enter();
+    const before = h.frames.length;
+    h.getDriverCallbacks()?.onFrame({
+      sessionId: h.sessionId,
+      seq: 2,
+      data: 'OLD',
+      width: 100,
+      height: 100,
+      ts: 1,
+    });
+    expect(h.frames).toHaveLength(before);
+  });
+
+  it('ignores video offers requested while the secure desktop is active', async () => {
+    const h = await setup();
+    await h.enter();
+    const result = await h.controller.signal(1, {
+      kind: 'request-offer',
+      sessionId: h.sessionId,
+    });
+    expect(result).toEqual({ ok: true });
+    expect(h.driver.requestWebRtcOffer).not.toHaveBeenCalled();
+  });
+
+  it('waits for normal capture to reopen before telling the phone the secure desktop ended', async () => {
+    const h = await setup();
+    await h.enter();
+    let release!: () => void;
+    vi.mocked(h.driver.start).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        })
+    );
+    h.setSecureActive(false);
+    h.getHandlers()!.onInactive();
+    await h.flush();
+    expect(h.events.filter((e) => e.kind === 'secure-desktop' && !e.active)).toEqual([]);
+    release();
+    await h.flush();
+    expect(h.events.filter((e) => e.kind === 'secure-desktop' && !e.active)).toHaveLength(1);
+  });
+
+  it('ends the session instead of leaving a frozen secure-desktop frame when capture cannot reopen', async () => {
+    const h = await setup();
+    await h.enter();
+    vi.mocked(h.driver.start).mockRejectedValueOnce(new Error('capture unavailable'));
+    h.setSecureActive(false);
+    h.getHandlers()!.onInactive();
+    await h.flush();
+    expect(h.events.at(-1)).toMatchObject({
+      kind: 'stopped',
+      reason: 'resume-failed',
+      detail: 'error',
+    });
+    expect(h.events.filter((e) => e.kind === 'secure-desktop' && !e.active)).toEqual([]);
+  });
+
+  it('does not restart the secure desktop preview in a loop when the helper cannot start', async () => {
+    let secureActive = false;
+    let starts = 0;
+    const h = makeHarness({
+      isSecureDesktopActive: () => secureActive,
+      secureDesktopPollMs: 100,
+      createSecureDesktopPreview: () => ({
+        start: (_opts, next) => {
+          starts += 1;
+          next.onInactive();
+        },
+        stop: vi.fn(),
+      }),
+    });
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    secureActive = true;
+    await vi.advanceTimersByTimeAsync(500);
+    expect(starts).toBe(1);
+    secureActive = false;
+    await vi.advanceTimersByTimeAsync(100);
+    secureActive = true;
+    await vi.advanceTimersByTimeAsync(100);
+    expect(starts).toBe(2);
+  });
+});

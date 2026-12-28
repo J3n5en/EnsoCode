@@ -5,6 +5,11 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LockServiceClient } from './client';
 
+const secureDesktopProbe = vi.hoisted(() => ({ active: false }));
+vi.mock('../winSecureDesktop', () => ({
+  isWinSecureDesktopActive: () => secureDesktopProbe.active,
+}));
+
 /** 假服务：真的套接字、真的字节。收到的每条消息记成十六进制 */
 class FakeService {
   readonly got: string[] = [];
@@ -61,6 +66,7 @@ let client: LockServiceClient;
 const startService = vi.fn(async (): Promise<'started' | 'missing' | 'refused'> => 'missing');
 
 beforeEach(async () => {
+  secureDesktopProbe.active = false;
   dir = mkdtempSync(path.join(tmpdir(), 'wl-'));
   // Windows 上的本地套接字只能是命名管道
   const name =
@@ -186,6 +192,45 @@ describe('锁屏服务客户端', () => {
 
     service.send('0100000087');
     await vi.waitFor(() => expect(onInactive).toHaveBeenCalledTimes(1));
+  });
+
+  it('keeps the secure desktop session alive for computer-use input after capturing a frame', async () => {
+    secureDesktopProbe.active = true;
+    expect(await client.state()).toBe('ready');
+    const frame = client.captureSecureDesktopFrame({
+      maxWidth: 1280,
+      maxHeight: 896,
+      quality: 85,
+    });
+    await vi.waitFor(() => expect(service.got.some((m) => m.startsWith('07'))).toBe(true));
+    service.send('070000008202000100ffd8');
+    await expect(frame).resolves.toEqual(Buffer.from([0xff, 0xd8]));
+    expect(service.got.filter((m) => m.startsWith('08'))).toEqual([]);
+
+    service.desktopAnswer = (id) => `0600000086${id}01`;
+    expect(await client.sendDesktopMouse(100, 200, 0x0002, 0)).toBe(true);
+    expect(service.got.some((m) => m.startsWith('05'))).toBe(true);
+    expect(service.got.filter((m) => m.startsWith('08'))).toEqual([]);
+
+    // UAC 退出后会话清空，下一次输入要先重新拉起安全桌面会话
+    service.send('0100000087');
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(await client.sendDesktopMouse(300, 400, 0x0002, 0)).toBe(true);
+    const lastStart = service.got.findLastIndex((m) => m.startsWith('07'));
+    const lastMouse = service.got.findLastIndex((m) => m.startsWith('05'));
+    expect(lastStart).toBeGreaterThanOrEqual(0);
+    expect(lastStart).toBeLessThan(lastMouse);
+  });
+
+  it('starts a secure desktop session before elevated input while UAC is active', async () => {
+    secureDesktopProbe.active = true;
+    expect(await client.state()).toBe('ready');
+    service.desktopAnswer = (id) => `0600000086${id}01`;
+    expect(await client.sendDesktopMouse(10, 20, 0x0002, 0)).toBe(true);
+    const start = service.got.findIndex((m) => m.startsWith('07'));
+    const mouse = service.got.findIndex((m) => m.startsWith('05'));
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(start).toBeLessThan(mouse);
   });
 
   it('sends no key once unlocked, without a picture, or for keys the lock screen must not get', async () => {

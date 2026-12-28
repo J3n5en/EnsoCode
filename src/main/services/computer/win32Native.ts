@@ -420,8 +420,12 @@ async function load(): Promise<Win32Native | null> {
     events: Array<{ x: number; y: number; flags: number; data?: number }>
   ): Promise<void> => {
     if (events.length === 0) return;
+    const secureDesktop = isWinSecureDesktopActive();
+    if (secureDesktop && !lockServiceClient?.ready) {
+      throw new Error('Secure desktop input requires the lock screen service.');
+    }
     // Windows UIPI 对管理员窗口会静默丢弃普通进程的 SendInput，检测到管理员目标时优先走已授权 SYSTEM 服务
-    if (lockServiceClient?.ready && targetIsElevated(events[0])) {
+    if (lockServiceClient?.ready && (secureDesktop || targetIsElevated(events[0]))) {
       let ok = true;
       for (const ev of events) {
         if (!(await lockServiceClient.sendDesktopMouse(ev.x, ev.y, ev.flags, ev.data ?? 0))) {
@@ -430,6 +434,14 @@ async function load(): Promise<Win32Native | null> {
         }
       }
       if (ok) return;
+      if (secureDesktop || isWinSecureDesktopActive()) {
+        throw new Error(
+          'Secure desktop input was not delivered; refusing to fall back to SendInput.'
+        );
+      }
+    }
+    if (isWinSecureDesktopActive()) {
+      throw new Error('Secure desktop input requires the lock screen service.');
     }
     const screen = virtualScreen();
     const buf = Buffer.alloc(INPUT_SIZE * events.length);
@@ -461,7 +473,11 @@ async function load(): Promise<Win32Native | null> {
 
   const sendKeys = async (events: WinKeyEvent[]): Promise<void> => {
     if (events.length === 0) return;
-    if (lockServiceClient?.ready && targetIsElevated()) {
+    const secureDesktop = isWinSecureDesktopActive();
+    if (secureDesktop && !lockServiceClient?.ready) {
+      throw new Error('Secure desktop input requires the lock screen service.');
+    }
+    if (lockServiceClient?.ready && (secureDesktop || targetIsElevated())) {
       let ok = true;
       for (const ev of events) {
         if (!(await lockServiceClient.sendDesktopKey(ev.vk, ev.scan, ev.flags))) {
@@ -470,6 +486,14 @@ async function load(): Promise<Win32Native | null> {
         }
       }
       if (ok) return;
+      if (secureDesktop || isWinSecureDesktopActive()) {
+        throw new Error(
+          'Secure desktop input was not delivered; refusing to fall back to SendInput.'
+        );
+      }
+    }
+    if (isWinSecureDesktopActive()) {
+      throw new Error('Secure desktop input requires the lock screen service.');
     }
     const buf = Buffer.alloc(INPUT_SIZE * events.length);
     events.forEach((event, index) => {

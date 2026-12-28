@@ -22,11 +22,18 @@ const os = vi.hoisted(() => ({
   windows: new Map<number, FakeWindow>(),
   processes: new Map<number, string>(),
   foreground: 0,
+  secureDesktop: false,
   sent: 0,
   /** SendInput 收到的键盘事件 */
   keys: [] as Array<{ vk: number; text?: string; up: boolean }>,
   layout: 0x0804_0804,
   capsLock: false,
+}));
+
+const lockClient = vi.hoisted(() => ({
+  ready: false,
+  sendDesktopMouse: vi.fn(async () => false),
+  sendDesktopKey: vi.fn(async () => false),
 }));
 
 /** 德语布局里与美式不同的几个键：Z/Y 对调，@ 要 AltGr，^ 是死键 */
@@ -132,6 +139,12 @@ vi.mock('koffi', () => {
     },
   };
 });
+
+vi.mock('./winSecureDesktop', () => ({
+  isWinSecureDesktopActive: () => os.secureDesktop,
+}));
+
+vi.mock('./winLock', () => ({ lockServiceClient: lockClient }));
 
 const element = vi.hoisted(() => ({
   node: {} as Record<string, unknown>,
@@ -391,6 +404,45 @@ describe('Windows：人在手机上打的字交给电脑的输入法', () => {
     await expect(desktop.typeText('desktop', 'x', TYPED)).rejects.toThrow(
       /Blocked computer control/
     );
+    expect(os.keys).toEqual([]);
+  });
+});
+
+describe('Windows：安全桌面下输入只走授权服务，失败时不回落到本进程 SendInput', () => {
+  beforeEach(() => {
+    os.windows.clear();
+    os.processes.clear();
+    os.processes.set(5, 'C:/apps/myapp.exe');
+    os.windows.set(MY_APP, { pid: 5, title: 'My App', rect: [0, 0, 400, 400] });
+    os.foreground = MY_APP;
+    os.secureDesktop = false;
+    os.sent = 0;
+    os.keys = [];
+    lockClient.ready = false;
+    lockClient.sendDesktopMouse.mockReset().mockResolvedValue(false);
+    lockClient.sendDesktopKey.mockReset().mockResolvedValue(false);
+    element.node = { role: 'AXTextField', pid: 5 };
+    element.onFocused = undefined;
+  });
+
+  it('没有可用服务时点击和打字都安全失败', async () => {
+    const desktop = await backend();
+    os.secureDesktop = true;
+    await expect(desktop.click('desktop', 150, 150, FG)).rejects.toThrow(/secure desktop/i);
+    await expect(desktop.typeText('desktop', 'x', FG)).rejects.toThrow(/secure desktop/i);
+    expect(os.sent).toBe(0);
+    expect(os.keys).toEqual([]);
+  });
+
+  it('服务拒绝注入时也不回落到 SendInput', async () => {
+    const desktop = await backend();
+    os.secureDesktop = true;
+    lockClient.ready = true;
+    lockClient.sendDesktopMouse.mockResolvedValue(false);
+    lockClient.sendDesktopKey.mockResolvedValue(false);
+    await expect(desktop.click('desktop', 150, 150, FG)).rejects.toThrow(/secure desktop/i);
+    await expect(desktop.typeText('desktop', 'x', FG)).rejects.toThrow(/secure desktop/i);
+    expect(os.sent).toBe(0);
     expect(os.keys).toEqual([]);
   });
 });
