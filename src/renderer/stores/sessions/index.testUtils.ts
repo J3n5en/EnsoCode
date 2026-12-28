@@ -172,11 +172,13 @@ export const readChildHistory = vi.fn(
     error: 'none',
   })
 );
-export const readChildRun = vi.fn(async () => ({
-  ok: false as const,
-  code: 'not-found' as const,
-  error: 'no',
-}));
+export const readChildRun = vi.fn(
+  async (..._args: [string, string, number?]): Promise<ParentHistoryTailResult> => ({
+    ok: false,
+    code: 'not-found',
+    error: 'no',
+  })
+);
 export const dismissCoworker = vi.fn(
   async (): Promise<{ ok: boolean; error?: string }> => ({
     ok: true,
