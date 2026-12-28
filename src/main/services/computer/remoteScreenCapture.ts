@@ -103,6 +103,8 @@ export interface CaptureDriver {
   /** 观看端看到了视频首帧，此后不必再发 JPEG */
   confirmWebRtcVideo(sessionId: string): void;
   downgradeWebRtc(sessionId: string, reason?: string): void;
+  /** 启动卡死时放弃这次启动：销毁捕获窗口，让下一次重试从干净状态重建 */
+  cancelStart?(): void;
   /** 与 Native 视频并行的独立 Opus 音频通道，不影响主视频连接 */
   requestAudioOffer?(sessionId: string, iceServers?: RemoteScreenIceServer[]): Promise<void>;
   setAudioAnswer?(sessionId: string, sdp: string): Promise<void>;
@@ -1552,11 +1554,19 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
     async start(params) {
       active = true;
       activeSessionId = params.sessionId;
-      await ensureWindow();
-      const result = await exec<{ ok: boolean; error?: string }>(
-        `window.__start(${JSON.stringify(params)})`
-      );
-      requireOk(result, 'Failed to start desktop capture');
+      try {
+        await ensureWindow();
+        const result = await exec<{ ok: boolean; error?: string }>(
+          `window.__start(${JSON.stringify(params)})`
+        );
+        requireOk(result, 'Failed to start desktop capture');
+      } catch (error) {
+        if (activeSessionId === params.sessionId) {
+          active = false;
+          activeSessionId = null;
+        }
+        throw error;
+      }
     },
     async switchSource(mediaSourceId, maxWidth, maxHeight) {
       if (!win || win.isDestroyed()) return;
@@ -1631,6 +1641,19 @@ export function createElectronCaptureDriver(callbacks: CaptureDriverCallbacks): 
     stopAudio(sessionId) {
       if (!win || win.isDestroyed()) return;
       void exec(`window.__stopAudio && window.__stopAudio(${JSON.stringify(sessionId)})`);
+    },
+    cancelStart() {
+      active = false;
+      activeSessionId = null;
+      clearDestroyTimer();
+      const target = win;
+      win = null;
+      loadedPromise = null;
+      if (target && !target.isDestroyed()) {
+        try {
+          target.destroy();
+        } catch {}
+      }
     },
     stop() {
       active = false;

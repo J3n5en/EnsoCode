@@ -1,15 +1,21 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { powerMonitor } from 'electron';
+import { winDesktopLockedState } from './winSecureDesktop';
 
 interface ScreenLockDeps {
   platform: string;
   monitor: {
-    on(event: 'lock-screen', listener: () => void): unknown;
-    on(event: 'unlock-screen', listener: () => void): unknown;
+    on(event: 'lock-screen' | 'unlock-screen' | 'resume', listener: () => void): unknown;
   };
   readMacLocked: () => Promise<boolean>;
+  /** 锁屏期间主动核实是否已回到普通桌面；null 表示无法判断 */
+  probeLocked?: () => boolean | null | Promise<boolean | null>;
+  pollMs?: number;
 }
+
+/** 锁屏事件可能因休眠/唤醒丢失，锁屏期间隔这么久再向系统确认一次 */
+const DEFAULT_POLL_MS = 2_000;
 
 export function macLockStateFromIoreg(output: string): boolean {
   return /"(?:IOConsoleLocked|CGSSessionScreenIsLocked)"\s*=\s*Yes\b/.test(output);
@@ -29,14 +35,58 @@ export function watchScreenLock(
   deps: ScreenLockDeps = { platform: process.platform, monitor: powerMonitor, readMacLocked }
 ): void {
   if (deps.platform !== 'darwin' && deps.platform !== 'win32') return;
+  const pollMs = deps.pollMs ?? DEFAULT_POLL_MS;
+  const probeLocked =
+    deps.probeLocked ??
+    (deps.platform === 'win32' ? () => winDesktopLockedState() : () => deps.readMacLocked());
   let known: boolean | undefined;
-  const update = (locked: boolean) => {
+  let pollTimer: ReturnType<typeof setTimeout> | undefined;
+  let probing = false;
+  function clearPoll(): void {
+    if (pollTimer === undefined) return;
+    clearTimeout(pollTimer);
+    pollTimer = undefined;
+  }
+  function schedulePoll(): void {
+    if (known !== true || pollTimer !== undefined) return;
+    pollTimer = setTimeout(() => {
+      pollTimer = undefined;
+      void probe();
+    }, pollMs);
+    pollTimer.unref?.();
+  }
+  async function probe(): Promise<void> {
+    if (known !== true || probing) return;
+    probing = true;
+    let locked: boolean | null | undefined;
+    try {
+      locked = await probeLocked();
+    } catch {
+      locked = null;
+    } finally {
+      probing = false;
+    }
+    if (known !== true) return;
+    if (locked === false) {
+      update(false);
+      return;
+    }
+    schedulePoll();
+  }
+  function update(locked: boolean): void {
     if (known === locked) return;
     known = locked;
+    if (locked) schedulePoll();
+    else clearPoll();
     onChange(locked);
-  };
+  }
   deps.monitor.on('lock-screen', () => update(true));
   deps.monitor.on('unlock-screen', () => update(false));
+  deps.monitor.on('resume', () => {
+    if (known !== true) return;
+    clearPoll();
+    void probe();
+  });
   if (deps.platform !== 'darwin') return;
   // 应用在锁屏期间启动（如远程重启）时收不到锁屏事件，启动时读一次
   void deps

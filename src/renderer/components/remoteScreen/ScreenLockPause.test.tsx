@@ -144,4 +144,31 @@ describe('phone while the computer is locked', () => {
     await h.settle();
     expect(text()).toContain('屏幕录制');
   });
+
+  it('asks the host for the current lock state when returning to the foreground', async () => {
+    await h.enter();
+    locked(true);
+    h.api.signal.mockClear();
+    act(() => {
+      window.dispatchEvent(new Event('pageshow'));
+    });
+    await h.settle();
+    expect(h.api.signal).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'request-screen-state', sessionId: 's1' })
+    );
+  });
+
+  it('asks to resync when a recovered frame arrives after the unlock event was missed', async () => {
+    await h.enter();
+    locked(true);
+    h.api.signal.mockClear();
+    picture(7);
+    await h.settle();
+    expect(h.api.signal).toHaveBeenCalledWith(
+      expect.objectContaining({ kind: 'request-screen-state', sessionId: 's1' })
+    );
+    locked(false);
+    await h.settle();
+    expect(h.find('screen-locked-hint')).toBeNull();
+  });
 });

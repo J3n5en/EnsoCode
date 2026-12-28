@@ -106,8 +106,10 @@ const FOREGROUND_LEASE_LABEL = 'remote screen control';
 const BANNER_PASSTHROUGH_RELEASE_MS = 50;
 /** 锁屏时 Chromium 会掐断采集，而锁屏通知可能比「采集结束」晚到，等这么久再认定是真出错 */
 const LOCK_NOTICE_GRACE_MS = 1_000;
-/** 解锁后每次重开采集前各等多久：Chromium 可能稍晚才知道已解锁，屏幕唤醒也要时间 */
-const RESUME_WAITS_MS = [0, 500, 1_500, 3_000, 5_000] as const;
+/** 解锁后每次重开采集前各等多久：退避等待，给显示器和采集设备更长的恢复时间 */
+const RESUME_WAITS_MS = [0, 500, 1_500, 3_000, 5_000, 10_000, 15_000] as const;
+/** 单次重建采集中途卡死时的超时，避免永远停在 resuming 且堵住后续重试 */
+const REOPEN_TIMEOUT_MS = 8_000;
 /** 显示器拓扑切换（如虚拟屏挂载/拔出）后重接采集的退避步长 */
 const DISPLAY_RECOVER_WAITS_MS = [0, 500, 1_500] as const;
 /** 可能由锁屏造成的结束原因；采集页崩溃等其它原因与锁屏无关 */
@@ -759,6 +761,25 @@ export class RemoteScreenController {
     });
   }
 
+  private sendScreenState(session: ActiveSession): void {
+    if (this.screenLocked || this.isCapturePaused(session)) {
+      this.emitLocked(session);
+      if (session.lockPreview?.announced) {
+        session.sink.sendEvent({
+          kind: 'screen-lock-preview',
+          sessionId: session.sessionId,
+          active: true,
+        });
+      }
+      return;
+    }
+    session.sink.sendEvent({
+      kind: 'screen-lock',
+      sessionId: session.sessionId,
+      locked: false,
+    });
+  }
+
   private startLockPreview(session: ActiveSession): void {
     this.stopLockPreview(session, true);
     if (!this.screenLocked || session.capture.kind !== 'locked' || this.active !== session) return;
@@ -1057,7 +1078,7 @@ export class RemoteScreenController {
       for (const wait of RESUME_WAITS_MS) {
         if (wait > 0) await delay(wait);
         if (!current()) return;
-        const result = await this.reopenCapture(session, current).catch(() => 'error' as const);
+        const result = await this.reopenAttempt(session, current);
         if (!current()) {
           if (result === 'opened') this.dropLateCapture(session);
           return;
@@ -1080,19 +1101,86 @@ export class RemoteScreenController {
     session.captureTail = session.captureTail.then(run);
   }
 
+  private async reopenAttempt(
+    session: ActiveSession,
+    current: () => boolean
+  ): Promise<'opened' | RemoteScreenResumeFailure> {
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const attempt = this.reopenCapture(session, () => current() && !timedOut).catch(
+      () => 'error' as const
+    );
+    const timeout = new Promise<RemoteScreenResumeFailure>((resolve) => {
+      timer = setTimeout(() => {
+        timedOut = true;
+        this.driver?.cancelStart?.();
+        resolve('error');
+      }, REOPEN_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    try {
+      return await Promise.race([attempt, timeout]);
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+    }
+  }
+
   private async reopenCapture(
     session: ActiveSession,
     current: () => boolean
   ): Promise<'opened' | RemoteScreenResumeFailure> {
     const list = await this.listSources();
     if (!list.permissionGranted) return 'permission-denied';
-    const source = [...list.displays, ...list.windows].find(
-      (item) => item.id === session.source.id
-    );
-    const mediaSourceId = source ? await this.deps.resolveMediaSourceId(source) : null;
-    if (!mediaSourceId) return 'source-not-found';
+    let source = [...list.displays, ...list.windows].find((item) => item.id === session.source.id);
+    // 锁屏期间显示器休眠/唤醒后可能被系统重新枚举成新 id：显示器源回落到当前主屏
+    if (!source && session.source.kind === 'display') {
+      source = list.displays.find((item) => item.primary) ?? list.displays[0];
+    }
+    if (!source) return 'source-not-found';
+    const resolved = await this.deps.resolveMediaSourceId(source).catch(() => 'error' as const);
+    if (resolved === 'error') return 'error';
+    if (!resolved) return 'source-not-found';
+    const mediaSourceId = resolved;
     if (!current()) return 'error';
     await this.startDriver(session, mediaSourceId);
+    if (!current()) {
+      this.dropLateCapture(session);
+      return 'error';
+    }
+    if (
+      source.id !== session.source.id ||
+      source.x !== session.source.x ||
+      source.y !== session.source.y ||
+      source.width !== session.source.width ||
+      source.height !== session.source.height
+    ) {
+      const previous = session.source;
+      session.source = source;
+      session.rect = {
+        x: source.x,
+        y: source.y,
+        width: source.width,
+        height: source.height,
+      };
+      session.rectUpdatedAt = this.now();
+      this.nativeSession?.onSourceChanged(session.sessionId, source);
+      const scaled = fitAspectSize(
+        source.width,
+        source.height,
+        session.opts.maxWidth,
+        session.opts.maxHeight
+      );
+      session.sink.sendEvent({
+        kind: 'source-changed',
+        sessionId: session.sessionId,
+        sourceId: source.id,
+        width: scaled.width,
+        height: scaled.height,
+      });
+      if (previous.id !== source.id) {
+        console.log(`[remote-screen] resumed on replacement display: ${source.id}`);
+      }
+    }
     return 'opened';
   }
 
@@ -1701,6 +1789,10 @@ export class RemoteScreenController {
       return { ok: false, error: 'Remote screen control is disabled.' };
     }
     this.resetIdleTimer(session);
+    if (signal.kind === 'request-screen-state') {
+      this.sendScreenState(session);
+      return { ok: true };
+    }
     // 没有采集就没有视频：手机得知锁屏/安全桌面前发出的都作废，恢复后它会重新要
     if (this.isCapturePaused(session) || session.secureDesktop || session.secureDesktopReopening) {
       return { ok: true };

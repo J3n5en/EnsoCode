@@ -693,6 +693,7 @@ export function ScreenLiveView({
   const nativeCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const nativeClientRef = useRef<NativeScreenClient | null>(null);
   const nativeBlockedRef = useRef(false);
+  const lastLockStateQueryRef = useRef(0);
   const nativeFirstFrameSentRef = useRef(false);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenPipRef = useRef<ScreenPip | null>(null);
@@ -2501,13 +2502,23 @@ export function ScreenLiveView({
   // 重新在线、中继与直连互换，都说明网络变过
   const linkPath = remoteLink?.state === 'online' ? remoteLink.transport : null;
   useEffect(() => {
-    if (linkPath) retryVideoSoon();
-  }, [linkPath, retryVideoSoon]);
+    if (!linkPath) return;
+    const sid = sessionIdRef.current;
+    if (sid && hostLockStateRef.current !== 'unlocked') {
+      void api?.signal({ kind: 'request-screen-state', sessionId: sid }).catch(() => undefined);
+    }
+    retryVideoSoon();
+  }, [linkPath, api, retryVideoSoon]);
 
   const resumeForeground = useCallback(() => {
     if (document.hidden) return;
     const sid = sessionIdRef.current;
-    if (!sid || linkDownRef.current || hostLockStateRef.current !== 'unlocked') {
+    if (!sid || linkDownRef.current) {
+      retryVideoSoon();
+      return;
+    }
+    if (hostLockStateRef.current !== 'unlocked') {
+      void api?.signal({ kind: 'request-screen-state', sessionId: sid }).catch(() => undefined);
       retryVideoSoon();
       return;
     }
@@ -2758,6 +2769,16 @@ export function ScreenLiveView({
       if (!mountedRef.current) return;
       if (sessionIdRef.current === null) earlyFrameRef.current = frame;
       if (frame.sessionId !== sessionIdRef.current) return;
+      // 漏收解锁事件时，恢复出的画面会触发一次状态核对，确认后自动解除锁屏提示
+      if (
+        hostLockStateRef.current === 'locked' &&
+        Date.now() - lastLockStateQueryRef.current >= 1_000
+      ) {
+        lastLockStateQueryRef.current = Date.now();
+        void remoteScreenApi
+          .signal({ kind: 'request-screen-state', sessionId: frame.sessionId })
+          .catch(() => undefined);
+      }
       if (decodingRef.current) {
         pendingFrameRef.current = frame;
         return;
