@@ -155,9 +155,10 @@ export function silentTurnRecoveryExtension(
               .slice(targetIdx + 1)
               .some((entry) => entry.type === 'message' && entry.message.role === 'user');
           if (supersededByUser) {
+            const neverDelivered = pendingRecoveryKind !== undefined;
             clearNudge();
-            // 空回复已被刚送达的真实用户插话接管，不再追加系统恢复提示词，同时归还本轮恢复配额
-            recoveredThisRun = false;
+            // 仅在恢复提示词尚未实际送达模型前被真实用户插话接管时，才归还本轮恢复配额
+            if (neverDelivered) recoveredThisRun = false;
             return;
           }
         }
