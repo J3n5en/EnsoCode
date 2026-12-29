@@ -714,6 +714,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
       'Passes --dangerously-skip-permissions. agy will not ask before commands or edits.',
   },
   {
+    id: 'providers.agy-takeover-tools',
+    category: 'providers',
+    title: 'Take over built-in tools',
+    description:
+      'Redirects agy file, search, command, and question tools to EnsoCode tools. Off uses faster native agy tools while still routing subagents through EnsoCode.',
+  },
+  {
     id: 'providers.assistant-approval-model',
     category: 'providers',
     title: 'Assistant approval model',

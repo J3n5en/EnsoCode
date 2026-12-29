@@ -67,6 +67,7 @@ const AGY_ROW_IDS = new Set([
   'providers.agy-cli',
   'providers.agy-binary-path',
   'providers.agy-skip-permissions',
+  'providers.agy-takeover-tools',
 ]);
 
 const PROVIDER_PROXY_ROW_IDS = new Set([

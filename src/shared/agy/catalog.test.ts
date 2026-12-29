@@ -67,6 +67,22 @@ describe('agy catalog', () => {
         errorMessage: 'No browser is available here for login',
       })
     ).toEqual({ status: 'signed-out', version: '1.5.18' });
+    expect(
+      classifyAuthProbe({
+        found: true,
+        version: '1.5.18',
+        errorCode: -32099,
+        errorMessage: 'connection closed',
+      })
+    ).toEqual({ status: 'unknown' });
+    expect(
+      classifyAuthProbe({
+        found: true,
+        version: '1.5.18',
+        errorCode: -32000,
+        errorMessage: 'connection closed\n\nagy stderr:\npanic',
+      })
+    ).toEqual({ status: 'unknown' });
     expect(classifyAuthProbe({ found: true, version: '1.5.18', timedOut: true })).toEqual({
       status: 'unknown',
     });

@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { prependTurnNote } from '../turnNotes';
-import { buildAgyPrompt } from './promptBuilder';
+import {
+  agyCompletedHistoryFingerprint,
+  agyPriorHistoryFingerprint,
+  buildAgyPrompt,
+  defuseAgySlashCommands,
+  formatAgyReplayHistory,
+  restoreAgySlashCommands,
+} from './promptBuilder';
 
 const PREAMBLE = 'You are a coding assistant running inside pi';
 
@@ -240,5 +247,70 @@ describe('buildAgyPrompt', () => {
       systemAppend: '# Rich visualizations',
     });
     expect(bare).toEqual([{ type: 'text', text: 'chart it' }]);
+  });
+
+  it('defuses built-in slash commands inside prose and systemAppend, and restores them in tool args', () => {
+    const escaped = defuseAgySlashCommands(
+      'Discuss /plan and /learn here, keep /learn, and /usr/local/plan intact'
+    );
+    expect(escaped).toBe(
+      'Discuss /\u2060plan and /\u2060learn here, keep /learn, and /usr/local/plan intact'
+    );
+    expect(
+      restoreAgySlashCommands({
+        cmd: escaped,
+        nested: ['/\u2060goal'],
+      })
+    ).toEqual({
+      cmd: 'Discuss /plan and /learn here, keep /learn, and /usr/local/plan intact',
+      nested: ['/goal'],
+    });
+  });
+
+  it('computes matching prior/completed history fingerprints and formats bounded replay context', () => {
+    const turn1Done = [
+      { role: 'user', content: 'explain foo' },
+      { role: 'assistant', content: [{ type: 'text', text: 'Part 1. ' }] },
+      { role: 'toolResult', content: [{ type: 'text', text: 'file contents' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'Part 2.' }] },
+    ];
+    const completedFp = agyCompletedHistoryFingerprint(turn1Done);
+    expect(completedFp).not.toBe('');
+
+    const turn2Incoming = [...turn1Done, { role: 'user', content: 'now fix bar' }];
+    expect(agyPriorHistoryFingerprint(turn2Incoming)).toBe(completedFp);
+
+    // 连续多条合并插话（batchSteering 一次送入多条尾部 user）仍与上一轮结束指纹一致
+    const batchedSteers = [
+      ...turn1Done,
+      { role: 'user', content: 'steer 1' },
+      { role: 'user', content: 'steer 2' },
+    ];
+    expect(agyPriorHistoryFingerprint(batchedSteers)).toBe(completedFp);
+
+    // 用户编辑了第一条提问：指纹立即变化
+    const edited = [
+      { role: 'user', content: 'explain baz instead' },
+      ...turn1Done.slice(1),
+      { role: 'user', content: 'now fix bar' },
+    ];
+    expect(agyPriorHistoryFingerprint(edited)).not.toBe(completedFp);
+
+    const replay = formatAgyReplayHistory(turn2Incoming);
+    expect(replay).toContain('[User]\nexplain foo');
+    expect(replay).toContain('Part 1.');
+    expect(replay).toContain('Part 2.');
+    const blocks = buildAgyPrompt({
+      messages: turn2Incoming,
+      interactionMode: 'default',
+      includeInstructions: true,
+      includeRuntimeInfo: false,
+      modelLabel: 'm',
+      replayHistory: replay,
+    });
+    const rendered = blocks[0]?.type === 'text' ? blocks[0].text : '';
+    expect(rendered).toContain('<conversation_history>');
+    expect(rendered).toContain('explain foo');
+    expect(rendered).toContain('<user_request>\nnow fix bar\n</user_request>');
   });
 });

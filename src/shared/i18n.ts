@@ -1200,6 +1200,9 @@ export const zhTranslations: Record<string, string> = {
   'Skip permissions': '跳过权限确认',
   'Passes --dangerously-skip-permissions. agy will not ask before commands or edits.':
     '会传 --dangerously-skip-permissions。agy 在执行命令和改文件前不再询问。',
+  'Take over built-in tools': '接管内置工具',
+  'Redirects agy file, search, command, and question tools to EnsoCode tools. Off uses faster native agy tools while still routing subagents through EnsoCode.':
+    '将 agy 的文件读写、搜索、命令与提问拦截并接管至 EnsoCode 自有工具；关闭时使用更快的 agy 原生工具（子代理仍走 EnsoCode）。',
   'Detect again': '重新检测',
   'Signed in': '已登录',
   'Not signed in': '未登录',

@@ -83,6 +83,18 @@ export function AgyCliSettings({ onRemove }: { onRemove?: () => void } = {}) {
             onCheckedChange={(skipPermissions) => setAgy({ ...settings, skipPermissions })}
           />
         </SettingsSubRow>
+        <SettingsSubRow
+          rowId="providers.agy-takeover-tools"
+          label={t('Take over built-in tools')}
+          description={t(
+            'Redirects agy file, search, command, and question tools to EnsoCode tools. Off uses faster native agy tools while still routing subagents through EnsoCode.'
+          )}
+        >
+          <SettingsSwitch
+            checked={settings.takeoverTools}
+            onCheckedChange={(takeoverTools) => setAgy({ ...settings, takeoverTools })}
+          />
+        </SettingsSubRow>
         <div className="flex items-center gap-2 text-xs">
           <span>{statusText(status, t)}</span>
           {status.status === 'signed-in' ? <span>{status.version}</span> : null}

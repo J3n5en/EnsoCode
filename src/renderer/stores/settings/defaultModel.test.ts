@@ -90,7 +90,7 @@ describe('settings default model actions', () => {
   });
 
   describe('默认模型在 agy cli 上', () => {
-    const ADDED = { added: true, binaryPath: '', skipPermissions: false };
+    const ADDED = { added: true, binaryPath: '', skipPermissions: false, takeoverTools: false };
     const ready = () => setSnapshot(1, { status: 'ready', authenticatedAccountKeys: new Set() });
 
     it('已添加时默认模型可用（unchanged），与 Main 同一服务商清单', () => {

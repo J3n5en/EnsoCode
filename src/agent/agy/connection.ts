@@ -4,6 +4,8 @@ import {
   classifyStdoutLine,
 } from '@shared/agy/stdout';
 
+export const AGY_CONNECTION_CLOSED_CODE = -32099;
+
 export class AgyRpcError extends Error {
   readonly code: number;
   readonly data?: unknown;
@@ -122,7 +124,9 @@ export function createJsonRpcConnection(
   return {
     request(method, params, signal) {
       if (signal?.aborted) return Promise.reject(abortError());
-      if (closed) return Promise.reject(new AgyRpcError(-32000, 'connection closed'));
+      if (closed) {
+        return Promise.reject(new AgyRpcError(AGY_CONNECTION_CLOSED_CODE, 'connection closed'));
+      }
       const id = nextId;
       nextId += 1;
       return new Promise((resolve, reject) => {
@@ -143,7 +147,7 @@ export function createJsonRpcConnection(
     },
     requestInOrder(method, params, settle) {
       if (closed) {
-        settle({ error: new AgyRpcError(-32000, 'connection closed') });
+        settle({ error: new AgyRpcError(AGY_CONNECTION_CLOSED_CODE, 'connection closed') });
         return;
       }
       const id = nextId;
@@ -183,7 +187,7 @@ export function createJsonRpcConnection(
     close() {
       closed = true;
       for (const waiter of pending.values()) {
-        waiter.reject(new AgyRpcError(-32000, 'connection closed'));
+        waiter.reject(new AgyRpcError(AGY_CONNECTION_CLOSED_CODE, 'connection closed'));
       }
       pending.clear();
     },

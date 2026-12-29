@@ -25,11 +25,34 @@ export function cardArgs(name: string, rawInput: unknown): Record<string, unknow
   }
   if (name === 'write_file') return pick(raw, { path: ['Path', 'path'], content: ['Content'] });
   if (name === 'edit_file') {
-    return pick(raw, {
+    const base = pick(raw, {
       path: ['Path', 'path'],
       oldText: ['Target'],
       newText: ['Replacement'],
     });
+    if (Array.isArray(raw.Edits) && raw.Edits.length > 0) {
+      const edits = raw.Edits.flatMap((item) => {
+        if (!item || typeof item !== 'object' || Array.isArray(item)) return [];
+        const entry = item as Record<string, unknown>;
+        const oldText = typeof entry.Target === 'string' ? entry.Target : undefined;
+        const newText = typeof entry.Replacement === 'string' ? entry.Replacement : undefined;
+        if (oldText === undefined && newText === undefined) return [];
+        return [
+          {
+            ...(oldText !== undefined ? { oldText } : {}),
+            ...(newText !== undefined ? { newText } : {}),
+          },
+        ];
+      });
+      if (edits.length > 0) {
+        base.edits = edits;
+        if (base.oldText === undefined && base.newText === undefined) {
+          base.oldText = edits.map((e) => e.oldText ?? '').join('\n...\n');
+          base.newText = edits.map((e) => e.newText ?? '').join('\n...\n');
+        }
+      }
+    }
+    return base;
   }
   if (name === 'search_web') return pick(raw, { query: ['query'] });
   if (name === 'read' || name === 'read_file') {

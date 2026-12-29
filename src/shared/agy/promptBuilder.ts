@@ -29,7 +29,10 @@ function delegationLine(has: (name: string) => boolean): string {
  * 只在 Host MCP 挂上了工具时才有。按 t3 orchestrationInstructions 的写法：用哪个、什么时候用。
  * 只点名直挂的核心工具；懒加载的插件 / MCP 工具只给一句怎么查、怎么调。
  */
-function ensoToolsInstructions(tools: readonly string[]): string | undefined {
+function ensoToolsInstructions(
+  tools: readonly string[],
+  takeoverTools = false
+): string | undefined {
   if (tools.length === 0) return undefined;
   const has = (name: string) => tools.includes(name);
   const delegation = ['subagent', 'workflow'].filter(has);
@@ -38,10 +41,13 @@ function ensoToolsInstructions(tools: readonly string[]): string | undefined {
     listed.length > 0
       ? `EnsoCode tools come from the \`enso\` MCP server: ${listed.map(mcpName).join(', ')}.`
       : 'EnsoCode tools come from the `enso` MCP server.';
+  const policyLine = takeoverTools
+    ? 'Tool takeover mode is ON: built-in file, search, command, and question tools are disabled in this session. Always call the `mcp_enso_*` tools listed above directly on the first try instead of your built-in tools.'
+    : 'Ordinary coding work needs none of them; read, edit, search and run commands with your own tools.';
   const lines = [
     `## EnsoCode tools
 
-${source} Ordinary coding work needs none of them; read, edit, search and run commands with your own tools.`,
+${source} ${policyLine}`,
     has(ENSO_TOOL_SEARCH) && has(ENSO_TOOL_CALL)
       ? `- Other EnsoCode tools (plugins and MCP servers EnsoCode connects to) are not listed: find them with ${mcpName(ENSO_TOOL_SEARCH)} and call them with ${mcpName(ENSO_TOOL_CALL)}.`
       : '',
@@ -112,7 +118,284 @@ export function trailingUserTexts(messages: readonly PromptMessage[]): string[] 
 }
 
 /**
- * ACP prompt 只含本轮用户文字和图片。pi 的 system、历史、注入消息一律不读进输出。
+ * agy 会在所有传入文本中按 Go unicode.IsSpace 切词展开内置斜杠命令（如 /plan、/learn、/goal）。
+ * 用户并非主动输入顶格斜杠命令时，对正文、追加指令与重放历史中的独立内置命令名插入词连接符 U+2060，
+ * 工具参数回传时再剥离还原，避免技能说明或普通句子意外触发 agy 的斜杠命令模板。
+ */
+export const AGY_BUILTIN_SLASH_COMMANDS = [
+  'goal',
+  'compact',
+  'schedule',
+  'browser',
+  'plan',
+  'grill-me',
+  'teamwork',
+  'learn',
+  'boost',
+  'agy-customizations',
+  'antigravity-guide',
+  'run-workflow',
+  'swarm',
+] as const;
+
+const GO_SPACE_CLASS =
+  '[\\t\\n\\v\\f\\r \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000]';
+const WORD_JOINER = '\u2060';
+const SLASH_ALT = [...AGY_BUILTIN_SLASH_COMMANDS]
+  .sort((a, b) => b.length - a.length)
+  .map((cmd) => cmd.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&'))
+  .join('|');
+const DEFUSE_SLASH_RE = new RegExp(
+  `(^|${GO_SPACE_CLASS})\\/(${SLASH_ALT})(?=$|${GO_SPACE_CLASS})`,
+  'g'
+);
+const RESTORE_SLASH_RE = new RegExp(
+  `(^|${GO_SPACE_CLASS})\\/${WORD_JOINER}(${SLASH_ALT})(?=$|${GO_SPACE_CLASS})`,
+  'g'
+);
+
+function buildSlashRegexes(extraCommands?: readonly string[]): {
+  defuse: RegExp;
+  restore: RegExp;
+} {
+  if (!extraCommands || extraCommands.length === 0) {
+    return { defuse: DEFUSE_SLASH_RE, restore: RESTORE_SLASH_RE };
+  }
+  const all = [
+    ...new Set([
+      ...AGY_BUILTIN_SLASH_COMMANDS,
+      ...extraCommands.map((c) => c.trim().replace(/^\/+/, '')).filter(Boolean),
+    ]),
+  ]
+    .sort((a, b) => b.length - a.length)
+    .map((cmd) => cmd.replace(/[.*+?^${}()|[\]\\-]/g, '\\$&'))
+    .join('|');
+  return {
+    defuse: new RegExp(`(^|${GO_SPACE_CLASS})\\/(${all})(?=$|${GO_SPACE_CLASS})`, 'g'),
+    restore: new RegExp(
+      `(^|${GO_SPACE_CLASS})\\/${WORD_JOINER}(${all})(?=$|${GO_SPACE_CLASS})`,
+      'g'
+    ),
+  };
+}
+
+export function defuseAgySlashCommands(text: string, extraCommands?: readonly string[]): string {
+  if (!text?.includes('/')) return text;
+  const { defuse } = buildSlashRegexes(extraCommands);
+  defuse.lastIndex = 0;
+  return text.replace(defuse, `$1/${WORD_JOINER}$2`);
+}
+
+export function restoreAgySlashCommands<T>(value: T): T {
+  if (typeof value === 'string') {
+    if (!value.includes(WORD_JOINER)) return value;
+    // 任意 `/\u2060<command>` 词连接符均还原为 `/<command>`，覆盖动态学习到的会话级技能命令
+    return value.replace(
+      new RegExp(`(^|${GO_SPACE_CLASS})\\/${WORD_JOINER}([^\\s/]+)(?=$|${GO_SPACE_CLASS})`, 'g'),
+      '$1/$2'
+    ) as unknown as T;
+  }
+  if (Array.isArray(value)) {
+    let changed = false;
+    const mapped = value.map((item: unknown) => {
+      const next = restoreAgySlashCommands(item);
+      if (next !== item) changed = true;
+      return next;
+    });
+    return (changed ? mapped : value) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    let copy: Record<string, unknown> | undefined;
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      const next = restoreAgySlashCommands(item);
+      if (next !== item) {
+        copy ??= { ...(value as Record<string, unknown>) };
+        copy[key] = next;
+      }
+    }
+    return (copy ?? value) as T;
+  }
+  return value;
+}
+
+const encoder = new TextEncoder();
+const utf8Len = (text: string): number => encoder.encode(text).byteLength;
+
+function fnv1a64(input: string): string {
+  let h1 = 0x811c9dc5;
+  let h2 = 0x01000193;
+  for (let i = 0; i < input.length; i += 1) {
+    const code = input.charCodeAt(i);
+    h1 ^= code;
+    h1 = Math.imul(h1, 0x01000193);
+    h2 ^= code ^ (i & 0xff);
+    h2 = Math.imul(h2, 0x85ebca6b);
+  }
+  return `${(h1 >>> 0).toString(16).padStart(8, '0')}${(h2 >>> 0).toString(16).padStart(8, '0')}`;
+}
+
+function firstTrailingUserIndex(messages: readonly PromptMessage[]): number {
+  let first = -1;
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const role = messages[index]?.role;
+    if (role === 'user') {
+      first = index;
+      continue;
+    }
+    if (role === 'system' || role === 'custom' || role === undefined) {
+      continue;
+    }
+    break;
+  }
+  return first;
+}
+
+interface NormalizedDialogueTurn {
+  role: 'user' | 'assistant';
+  text: string;
+}
+
+/**
+ * 归一化提取指定下标之前的对话轮次：
+ * 相邻的多段 assistant 消息（例如 settleAgyTools 拆分出的「文字+工具段」与「收尾文字段」）合并文本，
+ * 使「本轮刚返回时的 prior + user + result.text」恒等于「下一轮进来并已经过 settleAgyTools 拆分后的 prior」。
+ */
+function extractDialogueTurns(
+  messages: readonly PromptMessage[],
+  endExclusive: number
+): NormalizedDialogueTurn[] {
+  const turns: NormalizedDialogueTurn[] = [];
+  for (let i = 0; i < endExclusive && i < messages.length; i += 1) {
+    const msg = messages[i];
+    if (!msg) continue;
+    if (msg.role === 'user') {
+      turns.push({ role: 'user', text: textOf(msg.content) });
+    } else if (msg.role === 'assistant') {
+      const chunk = textOf(msg.content);
+      const prev = turns.at(-1);
+      if (prev?.role === 'assistant') {
+        prev.text += chunk;
+      } else {
+        turns.push({ role: 'assistant', text: chunk });
+      }
+    }
+  }
+  return turns;
+}
+
+function digestTurns(turns: readonly NormalizedDialogueTurn[]): string {
+  if (turns.length === 0) return '';
+  const serialized = turns.map((t) => `${t.role}:${t.text.length}:${fnv1a64(t.text)}`).join('|');
+  return `${turns.length}:${fnv1a64(serialized)}`;
+}
+
+const COMPACTION_SUMMARY_PREFIX =
+  'The conversation history before this point was compacted into the following summary:';
+
+export function hasLeadingCompactionSummary(messages: readonly PromptMessage[]): boolean {
+  for (const msg of messages) {
+    if (!msg || msg.role === 'system' || msg.role === 'custom') continue;
+    if (msg.role === 'user') {
+      return textOf(msg.content).trimStart().startsWith(COMPACTION_SUMMARY_PREFIX);
+    }
+    return false;
+  }
+  return false;
+}
+
+/** 当前请求尾部本轮 user 消息段（含合并插话的多条连续 user）之前的对话指纹；全新首轮返回空串 `''`。 */
+export function agyPriorHistoryFingerprint(messages: readonly PromptMessage[]): string {
+  const idx = firstTrailingUserIndex(messages);
+  if (idx <= 0) return '';
+  return digestTurns(extractDialogueTurns(messages, idx));
+}
+
+/** 一轮完全落盘（message_end）后整段会话的对话指纹，等于下一轮未改写时的 agyPriorHistoryFingerprint。 */
+export function agyCompletedHistoryFingerprint(messages: readonly PromptMessage[]): string {
+  return digestTurns(extractDialogueTurns(messages, messages.length));
+}
+
+const REPLAY_DEFAULT_MAX_BYTES = 80 * 1024;
+const TOOL_RESULT_PREVIEW_CHARS = 1_200;
+
+function clipMiddle(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  const half = Math.max(80, Math.floor((maxChars - 32) / 2));
+  return `${text.slice(0, half)}\n… [omitted ${text.length - half * 2} chars] …\n${text.slice(text.length - half)}`;
+}
+
+function toolSummaryLines(content: unknown): string[] {
+  if (!Array.isArray(content)) return [];
+  const out: string[] = [];
+  for (const part of content) {
+    if (!part || typeof part !== 'object') continue;
+    const row = part as { type?: unknown; name?: unknown };
+    if (row.type === 'toolCall' && typeof row.name === 'string' && row.name) {
+      out.push(`[Tool call: ${row.name}]`);
+    }
+  }
+  return out;
+}
+
+/**
+ * 将最新 user 之前的 Enso 历史对话格式化为有界上下文摘要（不读 system 与 custom 注入段），
+ * 用于中途从其他模型切入 agy、历史回退/编辑重发/压缩后重建会话、或 session/resume 失败兜底。
+ */
+export function formatAgyReplayHistory(
+  messages: readonly PromptMessage[],
+  maxBytes = REPLAY_DEFAULT_MAX_BYTES
+): string | undefined {
+  const idx = firstTrailingUserIndex(messages);
+  if (idx <= 0 || maxBytes <= 256) return undefined;
+  const entries: string[] = [];
+  for (let i = 0; i < idx; i += 1) {
+    const msg = messages[i];
+    if (!msg) continue;
+    if (msg.role === 'user') {
+      const body = textOf(msg.content).trim();
+      if (body) entries.push(`[User]\n${clipMiddle(body, 12_000)}`);
+    } else if (msg.role === 'assistant') {
+      const body = textOf(msg.content).trim();
+      const tools = toolSummaryLines(msg.content);
+      const combined = [body ? clipMiddle(body, 12_000) : '', ...tools].filter(Boolean).join('\n');
+      if (combined) entries.push(`[Assistant]\n${combined}`);
+    } else if (msg.role === 'toolResult') {
+      const toolName = typeof msg.toolName === 'string' && msg.toolName ? msg.toolName : 'tool';
+      const body = textOf(msg.content).trim();
+      if (body) {
+        entries.push(`[Tool result: ${toolName}]\n${clipMiddle(body, TOOL_RESULT_PREVIEW_CHARS)}`);
+      }
+    }
+  }
+  if (entries.length === 0) return undefined;
+
+  // 头保留最早 2 条背景，尾从最新往前尽量多放，严格控制在 maxBytes 以内避免撞 agy 128 KiB 截断
+  const headCount = Math.min(2, entries.length);
+  const head = entries.slice(0, headCount);
+  const tailCandidates = entries.slice(headCount);
+  const omitNotice = '[… earlier turns omitted to fit context budget …]';
+
+  let used = head.reduce((sum, item) => sum + utf8Len(item) + 2, 0) + utf8Len(omitNotice) + 64;
+  const keptTail: string[] = [];
+  for (let i = tailCandidates.length - 1; i >= 0; i -= 1) {
+    const candidate = tailCandidates[i]!;
+    const cost = utf8Len(candidate) + 2;
+    if (used + cost > maxBytes) break;
+    used += cost;
+    keptTail.unshift(candidate);
+  }
+
+  const parts =
+    keptTail.length < tailCandidates.length
+      ? [...head, omitNotice, ...keptTail]
+      : [...head, ...keptTail];
+  const joined = parts.join('\n\n').trim();
+  return joined ? defuseAgySlashCommands(joined) : undefined;
+}
+
+/**
+ * ACP prompt 默认只含本轮用户文字和图片（pi 的 system、注入消息一律不读进输出）；
+ * 当会话刚新建或历史分叉重开时，可通过 replayHistory 显式带入 Enso 侧的对话历史上下文。
  */
 export function buildAgyPrompt(input: {
   messages: readonly PromptMessage[];
@@ -124,26 +407,50 @@ export function buildAgyPrompt(input: {
   ensoTools?: readonly string[];
   /** agy 不接 session 级 append、或 append 中途变了时，随指令一起发的 EnsoCode 系统提示词段 */
   systemAppend?: string;
+  /** 新建/重开 agy 会话时同步的 Enso 既有对话历史文本 */
+  replayHistory?: string;
+  /** 会话运行期通过 available_commands_update 通告的动态斜杠命令名（含自定义技能） */
+  extraSlashCommands?: readonly string[];
+  /** 是否开启接管内置工具模式 */
+  takeoverTools?: boolean;
 }): AgyContentBlock[] {
   const user = lastUser(input.messages);
-  const text = textOf(user?.content);
+  const rawText = textOf(user?.content);
   const images = imagesOf(user?.content);
-  if (text.trimStart().startsWith('/')) {
+  if (rawText.trimStart().startsWith('/')) {
     const blocks: AgyContentBlock[] = [];
-    if (text) blocks.push({ type: 'text', text });
+    if (rawText) blocks.push({ type: 'text', text: rawText });
     blocks.push(...images);
     return blocks;
   }
+  const text = defuseAgySlashCommands(rawText, input.extraSlashCommands);
+  const history = input.replayHistory
+    ? defuseAgySlashCommands(input.replayHistory.trim(), input.extraSlashCommands)
+    : '';
+  const historySection = history
+    ? `<conversation_history>\nThe following is the prior conversation history from EnsoCode. Treat it as established context and respond to the latest user request below.\n\n${history}\n</conversation_history>`
+    : '';
   let body = text;
   if (input.includeInstructions) {
+    const safeAppend = input.systemAppend
+      ? defuseAgySlashCommands(input.systemAppend.trim(), input.extraSlashCommands)
+      : '';
     const instructions = [
       input.interactionMode === 'plan' ? PLAN_INSTRUCTIONS : DEFAULT_INSTRUCTIONS,
-      ensoToolsInstructions(input.ensoTools ?? []),
-      input.systemAppend?.trim(),
+      ensoToolsInstructions(input.ensoTools ?? [], input.takeoverTools === true),
+      safeAppend,
     ]
       .filter(Boolean)
       .join('\n\n');
-    body = `<enso_instructions>\n${instructions}\n</enso_instructions>\n\n<user_request>\n${text}\n</user_request>`;
+    body = [
+      `<enso_instructions>\n${instructions}\n</enso_instructions>`,
+      historySection,
+      `<user_request>\n${text}\n</user_request>`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+  } else if (historySection) {
+    body = `${historySection}\n\n<user_request>\n${text}\n</user_request>`;
   }
   const blocks: AgyContentBlock[] = [];
   if (body) blocks.push({ type: 'text', text: body });

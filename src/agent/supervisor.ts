@@ -2317,6 +2317,7 @@ export class SessionSupervisor {
       setAgyWorkerConfig({
         binaryPath: command.binaryPath,
         skipPermissions: command.skipPermissions,
+        takeoverTools: command.takeoverTools === true,
         models: command.models,
       });
       void this.getRuntime()

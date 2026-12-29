@@ -163,6 +163,48 @@ describe('host MCP tool selection', () => {
     const input = [sized('tg_a', 500), sized('subagent', 900), sized('memory_search', 700)];
     expect(agyHostTools([...input])).toEqual(agyHostTools(input));
   });
+
+  it('exposes and budget-fits full Enso coding tools when takeoverTools is enabled', () => {
+    const heavyDesc = 'Detailed tool specification. '.repeat(200);
+    const coding = [
+      'read',
+      'edit',
+      'write',
+      'bash',
+      'grep',
+      'find',
+      'ls',
+      'subagent',
+      'ask_user',
+    ].map((name) => ({
+      name,
+      description: heavyDesc,
+      parameters: {
+        type: 'object',
+        properties: {
+          target: { type: 'string', description: heavyDesc },
+        },
+        required: ['target'],
+      },
+    }));
+    // 默认关闭时，基础编码工具仍不暴露
+    expect(names(agyHostTools(coding).eager)).toEqual(['subagent', 'ask_user']);
+    // 开启接管后，即便原始描述远超预算，也通过二分削描述把全部核心编码工具保在 eager 直挂列表中
+    const taken = agyHostTools([...coding, { name: 'tg_plugin' }], 12_000, { takeoverTools: true });
+    expect(names(taken.eager)).toEqual([
+      'subagent',
+      'ask_user',
+      'read',
+      'edit',
+      'write',
+      'bash',
+      'grep',
+      'find',
+      'ls',
+      ...META,
+    ]);
+    expect(total(taken.eager)).toBeLessThanOrEqual(12_000);
+  });
 });
 
 describe('lazy Enso tools', () => {

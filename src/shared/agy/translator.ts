@@ -15,6 +15,101 @@ export function emptyTranslatorState(): TranslatorState {
 }
 
 const SUBAGENT_TOOLS = new Set(['start_subagent', 'invoke_subagent']);
+const REDIRECTED_NATIVE_SUBAGENT_TOOLS = new Set([
+  'invoke_subagent',
+  'start_subagent',
+  'define_subagent',
+  'manage_subagents',
+  'send_message',
+  'swarm',
+  'run_workflow',
+]);
+const ALLOWED_NATIVE_SUBAGENT_TYPES = new Set(['image-generator', 'browser']);
+const TAKEOVER_REDIRECTED_BUILTINS = new Set([
+  'read_file',
+  'view_file',
+  'view_content_chunk',
+  'write_file',
+  'create_file',
+  'edit_file',
+  'patch_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'run_command',
+  'command_status',
+  'read_terminal',
+  'manage_task',
+  'grep_search',
+  'search_in_file',
+  'find_by_name',
+  'list_dir',
+]);
+const ENSO_HOOK_DENIAL_MARKERS = [
+  'EnsoCode tool redirect:',
+  'Native subagents run hidden outside EnsoCode',
+  'Native run_workflow runs hidden outside EnsoCode',
+];
+const SPILLED_OUTPUT_TAIL =
+  /(?:^|[\\/])brain[\\/][^\\/]+[\\/]\.system_generated[\\/]steps[\\/][^\\/]+[\\/]output\.txt$/;
+
+export interface ReduceAgyUpdateOptions {
+  hideRedirectedSubagents?: boolean;
+  hideRedirectedAskQuestion?: boolean;
+  takeoverTools?: boolean;
+  hasWebSearch?: boolean;
+}
+
+function looksLikeSpilledOutputRead(name: string, recordUpdate: Record<string, unknown>): boolean {
+  if (name !== 'read_file' && name !== 'view_file') return false;
+  const raw = record(recordUpdate.rawInput) ?? record(recordUpdate.args);
+  if (!raw) return false;
+  for (const key of ['Path', 'AbsolutePath', 'FilePath', 'TargetFile', 'path', 'file_path']) {
+    const val = raw[key];
+    if (typeof val === 'string' && SPILLED_OUTPUT_TAIL.test(val)) return true;
+  }
+  return false;
+}
+
+function isRedirectedNativeAttempt(
+  name: string,
+  recordUpdate: Record<string, unknown>,
+  options?: ReduceAgyUpdateOptions
+): boolean {
+  const out = outputText(recordUpdate) ?? '';
+  if (ENSO_HOOK_DENIAL_MARKERS.some((marker) => out.includes(marker))) return true;
+  if (name === 'ask_question' && options?.hideRedirectedAskQuestion) return true;
+  if (
+    (options?.hideRedirectedSubagents || options?.takeoverTools) &&
+    REDIRECTED_NATIVE_SUBAGENT_TOOLS.has(name)
+  ) {
+    if (name !== 'invoke_subagent') return true;
+    const raw = record(recordUpdate.rawInput) ?? record(recordUpdate.args);
+    if (!raw) return false;
+    for (const key of [
+      'TypeName',
+      'type_name',
+      'typeName',
+      'SubagentName',
+      'AgentName',
+      'subagent',
+      'agent',
+      'name',
+    ]) {
+      const val = raw[key];
+      if (typeof val === 'string' && val.trim()) {
+        return !ALLOWED_NATIVE_SUBAGENT_TYPES.has(val.trim().toLowerCase());
+      }
+    }
+    return true;
+  }
+  if (options?.takeoverTools) {
+    if (name === 'search_web' && options.hasWebSearch) return true;
+    if (TAKEOVER_REDIRECTED_BUILTINS.has(name) && !looksLikeSpilledOutputRead(name, recordUpdate)) {
+      return true;
+    }
+  }
+  return false;
+}
 
 /**
  * 这个工具会不会在 end_turn 之后继续跑（t3 antigravityCommandOutlivesPrompt、paseo deferTurnOnRunningTools）。
@@ -88,13 +183,19 @@ function outputText(update: Record<string, unknown>): string | undefined {
   if (typeof raw?.output === 'string') return raw.output;
   if (!Array.isArray(update.content)) return undefined;
   const texts: string[] = [];
+  const diffs: string[] = [];
   for (const entry of update.content) {
     const block = record(entry);
+    if (block?.type === 'diff' && typeof block.path === 'string' && block.path) {
+      diffs.push(`Updated ${block.path}`);
+      continue;
+    }
     if (block?.type !== 'content') continue;
     const content = record(block.content);
     if (content?.type === 'text' && typeof content.text === 'string') texts.push(content.text);
   }
-  return texts.length > 0 ? texts.join('\n') : undefined;
+  if (texts.length > 0) return texts.join('\n');
+  return diffs.length > 0 ? diffs.join('\n') : undefined;
 }
 
 function repairStatus(
@@ -129,7 +230,8 @@ function upsertTool(state: TranslatorState, card: AgyToolCard): TranslatorState 
 export function reduceAgyUpdate(
   state: TranslatorState,
   update: unknown,
-  servedReads: readonly string[] = []
+  servedReads: readonly string[] = [],
+  options?: ReduceAgyUpdateOptions
 ): { state: TranslatorState; effects: TranslatorEffect[] } {
   const recordUpdate = record(update);
   if (!recordUpdate) return { state, effects: [] };
@@ -162,7 +264,11 @@ export function reduceAgyUpdate(
       title: typeof recordUpdate.title === 'string' ? recordUpdate.title : undefined,
       rawInput: recordUpdate.rawInput,
     });
-    if (isEnsoMcpCardName(name) || proxied) {
+    if (
+      isEnsoMcpCardName(name) ||
+      proxied ||
+      isRedirectedNativeAttempt(name, recordUpdate, options)
+    ) {
       return { state: { ...state, hidden: [...(state.hidden ?? []), id] }, effects: [] };
     }
     const previous = state.tools.find((tool) => tool.id === id);

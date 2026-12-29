@@ -72,7 +72,11 @@ describe('agy launch', () => {
     ]);
     expect(agyChildEnv({ AGY_CLI_DISABLE_AUTO_UPDATE: 'false', PATH: '/bin' })).toMatchObject({
       AGY_CLI_DISABLE_AUTO_UPDATE: 'false',
+      AGY_CLI_AUTO_COMPACT_OVERRIDE: '95%',
     });
+    expect(agyChildEnv({ agy_cli_auto_compact_override: '80%', PATH: '/bin' })).not.toHaveProperty(
+      'AGY_CLI_AUTO_COMPACT_OVERRIDE'
+    );
     expect(agyChildEnv({ PATH: '/bin' }).AGY_CLI_DISABLE_AUTO_UPDATE).toBe('true');
   });
 

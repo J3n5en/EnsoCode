@@ -305,4 +305,36 @@ describe('reduceAgyUpdate', () => {
       expect(reduceAgyUpdate(emptyTranslatorState(), update).effects).toHaveLength(1);
     }
   });
+
+  it('maps multi-edit Edits arrays and diff completion outputs for write_file / edit_file', () => {
+    const multiEdit = reduceAgyUpdate(emptyTranslatorState(), {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'edit-multi-1',
+      name: 'edit_file',
+      status: 'completed',
+      rawInput: {
+        Path: '/work/hello.ts',
+        Edits: [
+          { Target: 'a', Replacement: 'b' },
+          { Target: 'c', Replacement: 'd' },
+        ],
+      },
+      rawOutput: {},
+      content: [{ type: 'diff', path: '/work/hello.ts', newText: 'bd' }],
+    });
+    expect(multiEdit.state.tools[0]).toMatchObject({
+      name: 'edit_file',
+      status: 'completed',
+      output: 'Updated /work/hello.ts',
+      args: {
+        path: '/work/hello.ts',
+        oldText: 'a\n...\nc',
+        newText: 'b\n...\nd',
+        edits: [
+          { oldText: 'a', newText: 'b' },
+          { oldText: 'c', newText: 'd' },
+        ],
+      },
+    });
+  });
 });

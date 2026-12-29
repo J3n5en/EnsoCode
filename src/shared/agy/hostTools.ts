@@ -1,10 +1,22 @@
+import { agyToolTokens, fitAgyTools, sanitizeAgyToolSchema } from './toolBudget';
+
 /**
  * agy 自带读写、命令、搜索、联网工具；Enso 只把它没有的工具挂到 Host MCP 上。
  * codemode / tool_search / 后台任务 / 探后折叠是 Enso 自己 harness 的工具，对 agy 没有意义。
  * recall / turn_discard / turn_recall 只作用于 pi 的上下文（连续记忆的压缩观察、本轮出入上下文），
  * agy 自己持有对话上下文，pi 那份上下文不进 agy，调了也改变不了 agy 看到的东西。
  */
-const NOT_EXPOSED = new Set([
+const NOT_EXPOSED_ALWAYS = new Set([
+  'codemode',
+  'tool_search',
+  'explore_mark',
+  'explore_fold',
+  'recall',
+  'turn_discard',
+  'turn_recall',
+]);
+
+const NOT_EXPOSED_NATIVE_MODE = new Set([
   'read',
   'write',
   'edit',
@@ -16,16 +28,9 @@ const NOT_EXPOSED = new Set([
   'web_search',
   'web_search_exa',
   'web_fetch',
-  'codemode',
-  'tool_search',
   'task_output',
   'task_stop',
   'task_settle',
-  'explore_mark',
-  'explore_fold',
-  'recall',
-  'turn_discard',
-  'turn_recall',
 ]);
 
 /**
@@ -66,10 +71,45 @@ const SECRETARY_HOT = [
  * 其余（插件、接管的 MCP、内置浏览器、ImageGen…）都走懒加载：只挂 enso_tool_search / enso_tool_call，
  * agy 先查再调。agy 1.5.18 对 ACP 注入的服务器一律 eager，不给原生懒加载（见 PR 说明）。
  */
-const CORE: ReadonlyArray<string | RegExp> = [
+const TAKEOVER_CODING_CORE: ReadonlyArray<string> = [
+  'read',
+  'edit',
+  'write',
+  'apply_patch',
+  'bash',
+  'grep',
+  'find',
+  'ls',
+  'web_search',
+  'web_search_exa',
+  'web_fetch',
+  'task_output',
+  'task_stop',
+  'task_settle',
+];
+
+const CORE_BASE: ReadonlyArray<string | RegExp> = [
   'subagent',
   'workflow',
   'ask_user',
+  ...SECRETARY_HOT,
+  'todo',
+  /^goal_/,
+  'remind_me',
+  /^reminder_/,
+  /^memory_/,
+  'session_search',
+  'transcript_list',
+  'transcript_read',
+  'image_view',
+  'computer',
+];
+
+const TAKEOVER_CORE: ReadonlyArray<string | RegExp> = [
+  'subagent',
+  'workflow',
+  'ask_user',
+  ...TAKEOVER_CODING_CORE,
   ...SECRETARY_HOT,
   'todo',
   /^goal_/,
@@ -87,8 +127,11 @@ export const ENSO_TOOL_SEARCH = 'enso_tool_search';
 export const ENSO_TOOL_CALL = 'enso_tool_call';
 const META_TOOLS = new Set([ENSO_TOOL_SEARCH, ENSO_TOOL_CALL]);
 
-function coreRank(name: string): number {
-  return CORE.findIndex((entry) => (typeof entry === 'string' ? entry === name : entry.test(name)));
+function coreRank(name: string, takeoverTools: boolean): number {
+  const table = takeoverTools ? TAKEOVER_CORE : CORE_BASE;
+  return table.findIndex((entry) =>
+    typeof entry === 'string' ? entry === name : entry.test(name)
+  );
 }
 
 export interface ExposableTool {
@@ -110,8 +153,10 @@ export interface AgyHostToolSet {
   lazy: HostMcpToolEntry[];
 }
 
-export function exposedToAgy(name: string): boolean {
-  return !NOT_EXPOSED.has(name) && !META_TOOLS.has(name);
+export function exposedToAgy(name: string, takeoverTools = false): boolean {
+  if (NOT_EXPOSED_ALWAYS.has(name) || META_TOOLS.has(name)) return false;
+  if (!takeoverTools && NOT_EXPOSED_NATIVE_MODE.has(name)) return false;
+  return true;
 }
 
 const encoder = new TextEncoder();
@@ -151,45 +196,85 @@ const META_ENTRIES: HostMcpToolEntry[] = [
   },
 ];
 
+const MUST_KEEP_EAGER = new Set(['subagent', 'workflow', 'ask_user']);
+
 /**
  * 分出 agy 直接看到的核心工具和懒加载的其余工具。工具描述原样给，不加任何「你运行在…」之类的说明。
  * 预算是安全网：核心工具按优先级放进预算（先给两个元工具留位），放不下的转懒加载，不会凭空消失。
+ * 参数 schema 统一经过 sanitizeAgyToolSchema 清洗，避免 $ref / 无 items 数组 / 非 RE2 正则导致 400。
  */
+export interface AgyHostToolsOptions {
+  takeoverTools?: boolean;
+}
+
 export function agyHostTools(
   tools: readonly ExposableTool[],
-  budget = AGY_HOST_MCP_BUDGET_BYTES
+  budget = AGY_HOST_MCP_BUDGET_BYTES,
+  options?: AgyHostToolsOptions
 ): AgyHostToolSet {
+  const takeoverTools = options?.takeoverTools === true;
   const seen = new Set<string>();
   const candidates: HostMcpToolEntry[] = [];
   for (const tool of tools) {
-    if (!tool?.name || !exposedToAgy(tool.name) || seen.has(tool.name)) continue;
+    if (!tool?.name || !exposedToAgy(tool.name, takeoverTools) || seen.has(tool.name)) continue;
     seen.add(tool.name);
     const schema =
       tool.parameters && typeof tool.parameters === 'object' && !Array.isArray(tool.parameters)
-        ? (JSON.parse(JSON.stringify(tool.parameters)) as Record<string, unknown>)
-        : {};
+        ? sanitizeAgyToolSchema(tool.parameters)
+        : { type: 'object' };
     candidates.push({
       name: tool.name,
       description: tool.description ?? '',
       // 和 hostMcp 的 tools/list 同形，量出来的就是发出去的
-      inputSchema: { type: 'object', ...schema },
+      inputSchema: schema,
     });
   }
-  const core = candidates
-    .map((tool, index) => ({ tool, index, rank: coreRank(tool.name) }))
+  const coreEntries = candidates
+    .map((tool, index) => ({ tool, index, rank: coreRank(tool.name, takeoverTools) }))
     .filter((entry) => entry.rank >= 0)
-    .sort((a, b) => a.rank - b.rank || a.index - b.index)
-    .map((entry) => entry.tool);
+    .sort((a, b) => a.rank - b.rank || a.index - b.index);
   const meta = META_ENTRIES.reduce((sum, tool) => sum + hostMcpToolBytes(tool), 0);
+
+  // 接管模式下有十几个核心编码工具同台：若原始描述总字节超预算，先整体走 fitAgyTools 二分压缩描述，保全部编码工具直挂
+  let fittedCore = coreEntries.map((entry) => entry.tool);
+  if (takeoverTools && budget > meta && Number.isFinite(budget)) {
+    const rawCoreBytes = fittedCore.reduce((sum, tool) => sum + hostMcpToolBytes(tool), 0);
+    if (rawCoreBytes + meta > budget) {
+      const roomTokens = Math.max(1, Math.floor((budget - meta) / 3));
+      fittedCore = fitAgyTools(fittedCore, roomTokens);
+    }
+  }
+
   const eager: HostMcpToolEntry[] = [];
+  const eagerSources = new Set<HostMcpToolEntry>();
   let used = meta;
-  for (const tool of core) {
-    const size = hostMcpToolBytes(tool);
+  for (let i = 0; i < fittedCore.length; i += 1) {
+    const sourceTool = coreEntries[i]!.tool;
+    let candidate = fittedCore[i]!;
+    let size = hostMcpToolBytes(candidate);
+    // 若高优 subagent 单工具因挂载了超多模型枚举独自撑爆预算（eager 为空），二分裁剪描述保住直挂
+    if (
+      eager.length === 0 &&
+      used + size > budget &&
+      MUST_KEEP_EAGER.has(candidate.name) &&
+      budget > used
+    ) {
+      const roomTokens = Math.floor((budget - used) / 3);
+      const [fitted] = fitAgyTools([candidate], Math.max(1, roomTokens));
+      if (fitted && agyToolTokens(JSON.stringify(fitted)) <= roomTokens) {
+        const fittedBytes = hostMcpToolBytes(fitted);
+        if (used + fittedBytes <= budget) {
+          candidate = fitted;
+          size = fittedBytes;
+        }
+      }
+    }
     if (used + size > budget) continue;
     used += size;
-    eager.push(tool);
+    eager.push(candidate);
+    eagerSources.add(sourceTool);
   }
-  const lazy = candidates.filter((tool) => !eager.includes(tool));
+  const lazy = candidates.filter((tool) => !eagerSources.has(tool));
   if (lazy.length > 0 && meta <= budget) {
     eager.push(...META_ENTRIES.map((tool) => structuredClone(tool)));
   }

@@ -30,7 +30,7 @@ export async function probeAgyAuth(options: {
       'initialize',
       {
         protocolVersion: 1,
-        clientCapabilities: { fs: { readTextFile: true, writeTextFile: false }, terminal: false },
+        clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
         clientInfo: { name: 'enso-code', title: 'EnsoCode', version: options.clientVersion },
       },
       AbortSignal.timeout(timeout)

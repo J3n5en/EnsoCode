@@ -24,11 +24,11 @@ export type FlowEvent =
 /** hold：后台工作还在；reply：后台工作结束、agy 的回复还没收口；settle：回复已收口，稍等再收尾 */
 export type FlowTimer = 'none' | 'hold' | 'reply' | 'settle';
 
-/** 对照 t3：postSettleCommandHold 30 分钟、ACP_OPEN_REPLY_QUIET_LIMIT 2 分钟、ACP_DEFERRED_FINALIZE_DEBOUNCE 3 秒 */
+/** 收敛后台盲等上限：后台无事件更新最多挂 5 分钟、开放回复等待 45 秒、收口防抖 1.5 秒 */
 export const FLOW_TIMER_MS: Record<Exclude<FlowTimer, 'none'>, number> = {
-  hold: 30 * 60_000,
-  reply: 2 * 60_000,
-  settle: 3_000,
+  hold: 5 * 60_000,
+  reply: 45_000,
+  settle: 1_500,
 };
 
 const OUTPUT_UPDATES = new Set([

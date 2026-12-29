@@ -1,7 +1,13 @@
 import { readFileSync, realpathSync } from 'node:fs';
-import { modelsFromSessionResult, modelToSet, nearestThinking } from '@shared/agy/catalog';
+import {
+  isSignedOutError,
+  modelsFromSessionResult,
+  modelToSet,
+  nearestThinking,
+} from '@shared/agy/catalog';
 import { fsReadAllowed } from '@shared/agy/fsAllow';
 import {
+  type AgySessionMode,
   decidePermission,
   permissionOutcome,
   sessionModeFor,
@@ -14,6 +20,7 @@ import {
   userText,
 } from '@shared/agy/promptBuilder';
 import { initialAgySession, transitionAgySession } from '@shared/agy/sessionPhase';
+import { shortenAgyToolNames } from '@shared/agy/toolBudget';
 import {
   emptyTranslatorState,
   holdsTurn,
@@ -54,6 +61,8 @@ import {
 } from './protocol';
 
 const CANCEL_GRACE_MS = 5_000;
+/** 流式回合完全无进展（无 session/update、不在等人工审批、不在跑宿主 MCP 工具）的看门狗上限 */
+export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 4 * 60_000;
 /** agy 从这一版起把轮中的第二个 session/prompt 当插话（t3 PROMPT_STEERING_RELEASE） */
 const PROMPT_STEERING_RELEASE = '1.5.0';
 
@@ -67,6 +76,8 @@ export interface AgyTurnInput {
   modelLabel: string;
   /** 本轮交给 agy 的 Enso 段（自有说明、人设、技能目录）；和已发给 agy 的不同时随指令重发 */
   systemAppend?: string;
+  /** 新建或历史分叉重开会话时带入的 Enso 既有对话历史上下文 */
+  replayHistory?: string;
   signal?: AbortSignal;
   ask: (request: AgyPermissionRequest, signal: AbortSignal) => Promise<UserPermissionDecision>;
   onEvent?: (event: TranslatorEffect) => void;
@@ -79,12 +90,16 @@ export interface AgyTurnResult {
   tools: TranslatorState['tools'];
   sessionId: string;
   usage: AgyTurnUsage;
+  /** agy usage_update.size 上报的当前模型真实上下文窗口容量 */
+  contextWindow?: number;
 }
 
 export interface AgySession {
   phase(): AgySessionPhase;
   sessionId(): string | undefined;
   resumed: boolean;
+  /** 传了 resumeSessionId 但服务端恢复失败回落到了 session/new */
+  resumeFailed?: boolean;
   /** 挂到 Host MCP 上的 Enso 工具名；agy 不支持 HTTP MCP 或没有可挂的工具时为空 */
   ensoTools: readonly string[];
   turn(input: AgyTurnInput): Promise<AgyTurnResult>;
@@ -140,13 +155,24 @@ export async function openAgySession(options: {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   clientVersion: string;
-  /** fs/read_text_file 放行的根；每次读时现取，技能重载后同一进程也跟上 */
+  /** fs/read_text_file 放行的根（兼容旧版或测试桩回调；默认通告 readTextFile: false 让 agy 走原生读文件） */
   readRoots: () => readonly string[];
+  takeoverTools?: boolean;
   resumeSessionId?: string;
+  /** 会话分支时优先尝试官方 ACP session/fork 的源会话 ID */
+  forkFromSessionId?: string;
   hostMcp?: AgyHostMcp;
   /** EnsoCode 自有系统提示词段：agy 通告能 append 时放进 session/new、session/resume 的 _meta */
   systemAppend?: string;
   timeoutMs?: number;
+  /** 流式无进展超时（毫秒）；<= 0 时关闭看门狗 */
+  streamIdleTimeoutMs?: number;
+  /** 查询宿主侧是否有在途 Host MCP 工具正在执行（执行期间看门狗不计无进展超时） */
+  isHostActivityBusy?: () => boolean;
+  /** 会话进入 failed 或子进程意外退出时通知注册表立即摘除缓存 */
+  onInvalidate?: () => void;
+  /** 每轮正常结束时刷新注册表的空闲计时器 */
+  onTouch?: () => void;
 }): Promise<AgySession> {
   const cwd = realpathSync(options.cwd);
   const proc = startAgyProcess({
@@ -156,6 +182,10 @@ export async function openAgySession(options: {
     env: options.env ?? process.env,
   });
   let phase = transitionAgySession(initialAgySession(), { type: 'spawn' });
+  let closing = false;
+  let invalidated = false;
+  let pendingPermissions = 0;
+  let lastActivityAt = Date.now();
   let segments: Segment[] = [];
   const served: string[] = [];
   /** 本会话内存级「本会话允许」作用域：只影响本会话并以 allow_once 回复，绝不透传 allow_always */
@@ -165,13 +195,27 @@ export async function openAgySession(options: {
   /** agy 这个会话已经拿到的 append：session 级 _meta 或某轮指令里发过的 */
   let sentAppend: string | undefined;
   let resumed = false;
+  let resumeFailed = false;
+  let replayDelivered = false;
   let grant: HostMcpGrant | undefined;
   let ensoTools: readonly string[] = [];
+  let allowedEnsoToolNames: readonly string[] = [];
+  const dynamicSlashCommands = new Set<string>();
   let steerable = false;
   const timeout = options.timeoutMs ?? 15_000;
+  const idleLimitMs = options.streamIdleTimeoutMs ?? DEFAULT_STREAM_IDLE_TIMEOUT_MS;
 
+  const notifyInvalidated = () => {
+    if (invalidated) return;
+    invalidated = true;
+    options.onInvalidate?.();
+  };
+  const noteActivity = () => {
+    lastActivityAt = Date.now();
+  };
   const fail = (message: string) => {
     phase = transitionAgySession(phase, { type: 'fail', message });
+    notifyInvalidated();
   };
   const owner = () => segments.find((segment) => !segment.flow.closed);
 
@@ -262,13 +306,30 @@ export async function openAgySession(options: {
   };
 
   let setupState: SetupState | undefined;
+  proc.onExit(() => {
+    if (closing) return;
+    const message = enrichErrorMessage('agy process exited unexpectedly', proc.stderr());
+    fail(message);
+    for (const segment of segments) {
+      if (segment.flow.closed) continue;
+      segment.error ??= new Error(message);
+      finish(segment);
+    }
+  });
   proc.rpc.setNotificationHandler((method, params) => {
     if (method !== 'session/update') return;
+    noteActivity();
     const update = record(params)?.update;
     if (setupState) noteConfigUpdate(setupState, update);
+    noteAvailableCommands(dynamicSlashCommands, update);
     const segment = owner();
     if (!segment) return;
-    const reduced = reduceAgyUpdate(segment.state, update, served);
+    const reduced = reduceAgyUpdate(segment.state, update, served, {
+      hideRedirectedSubagents: ensoTools.includes('subagent'),
+      hideRedirectedAskQuestion: ensoTools.includes('ask_user'),
+      takeoverTools: options.takeoverTools === true,
+      hasWebSearch: ensoTools.includes('web_search') || ensoTools.includes('web_search_exa'),
+    });
     segment.state = reduced.state;
     for (const effect of reduced.effects) {
       if (segment.sink) segment.sink.onEvent?.(effect);
@@ -280,9 +341,26 @@ export async function openAgySession(options: {
     }
   });
   proc.rpc.setRequestHandler(async (method, params) => {
+    noteActivity();
     if (method === 'fs/read_text_file') return readAllowed(params, options.readRoots(), served);
     if (method === 'session/request_permission' || method === 'request_permission') {
-      return answerPermission(params, await sinkFor(owner()), ensoTools, sessionAllowed);
+      pendingPermissions += 1;
+      try {
+        const roots = options.readRoots().flatMap((root) => {
+          const real = resolveWorkspaceRoot(root);
+          return real === root ? [root] : [root, real];
+        });
+        return await answerPermission(
+          params,
+          await sinkFor(owner()),
+          allowedEnsoToolNames.length > 0 ? allowedEnsoToolNames : ensoTools,
+          sessionAllowed,
+          roots
+        );
+      } finally {
+        pendingPermissions = Math.max(0, pendingPermissions - 1);
+        noteActivity();
+      }
     }
     throw new AgyRpcError(-32601, method);
   });
@@ -311,6 +389,12 @@ export async function openAgySession(options: {
     if (parsedInit.httpMcp && hostMcp && hostMcp.tools.length > 0) {
       grant = await hostMcp.issue();
       ensoTools = [...hostMcp.tools];
+      const shortened = shortenAgyToolNames(
+        hostMcp.tools.map((name) => ({ name, description: '' }))
+      );
+      allowedEnsoToolNames = [
+        ...new Set([...hostMcp.tools, ...shortened.tools.map((item) => item.name)]),
+      ];
     }
     const append = options.systemAppend?.trim() ?? '';
     const meta =
@@ -321,11 +405,13 @@ export async function openAgySession(options: {
       proc.rpc,
       cwd,
       options.resumeSessionId,
+      parsedInit.canForkSession ? options.forkFromSessionId : undefined,
       timeout,
       grant ? [grant.server] : [],
       meta
     );
     resumed = opened.resumed;
+    resumeFailed = opened.resumeFailed;
     if (meta) sentAppend = append;
     const setup = parseSessionSetup(opened.result);
     if (!setup) throw new Error('agy session returned no sessionId');
@@ -358,22 +444,61 @@ export async function openAgySession(options: {
         approvalMode: input.approvalMode,
         workspaceRoot: resolveWorkspaceRoot(input.workspaceRoot),
       };
+      noteActivity();
+      let stalledError: Error | undefined;
+      let watchdog: ReturnType<typeof setTimeout> | undefined;
+      const armWatchdog = () => {
+        if (!(idleLimitMs > 0)) return;
+        const checkInterval = Math.min(idleLimitMs, 5_000);
+        watchdog = setTimeout(() => {
+          if (pendingPermissions > 0 || options.isHostActivityBusy?.() === true) {
+            noteActivity();
+            armWatchdog();
+            return;
+          }
+          if (Date.now() - lastActivityAt >= idleLimitMs) {
+            const msg = enrichErrorMessage(
+              `agy turn timed out after ${Math.round(idleLimitMs / 1_000)}s with no progress`,
+              proc.stderr()
+            );
+            stalledError = new Error(msg);
+            proc.rpc.notify('session/cancel', { sessionId });
+            for (const segment of taken) {
+              if (segment.flow.closed) continue;
+              segment.error ??= stalledError;
+              finish(segment);
+            }
+            return;
+          }
+          armWatchdog();
+        }, checkInterval);
+        watchdog.unref?.();
+      };
+      armWatchdog();
       const onAbort = () => abortAll(sessionId);
       input.signal?.addEventListener('abort', onAbort, { once: true });
       try {
         for (const segment of taken) attach(segment, sink);
         if (input.signal?.aborted) onAbort();
         await Promise.all(taken.map((segment) => segment.done));
+        if (stalledError && !input.signal?.aborted) {
+          fail(stalledError.message);
+          throw stalledError;
+        }
         const aborted = input.signal?.aborted === true || taken.some((segment) => segment.aborted);
         const failed = taken.find((segment) => segment.error !== undefined);
         if (failed && !aborted) {
-          const error = failed.error;
-          fail(error instanceof Error ? error.message : String(error));
-          throw error;
+          const wrapped = attachStderrToError(failed.error, proc.stderr());
+          fail(wrapped instanceof Error ? wrapped.message : String(wrapped));
+          throw wrapped;
         }
-        if (!aborted) onResponse?.();
+        if (!aborted) {
+          onResponse?.();
+          options.onTouch?.();
+        }
         return combine(taken, sessionId, aborted);
       } finally {
+        if (watchdog) clearTimeout(watchdog);
         input.signal?.removeEventListener('abort', onAbort);
         release(taken);
       }
@@ -386,6 +511,7 @@ export async function openAgySession(options: {
           ? phase.sessionId
           : undefined,
       resumed,
+      resumeFailed,
       ensoTools,
       async turn(input) {
         const adopted = adoptSteered(segments, input.messages);
@@ -397,6 +523,8 @@ export async function openAgySession(options: {
         if (phase.phase !== 'session-ready') throw new Error(`agy session is ${phase.phase}`);
         phase = transitionAgySession(phase, { type: 'prompt-started' });
         const flags = instructionFlags(input, sentMode, sentRuntime, sentAppend);
+        const replayHistory = !replayDelivered ? input.replayHistory : undefined;
+        const extraSlash = dynamicSlashCommands.size > 0 ? [...dynamicSlashCommands] : undefined;
         const blocks = buildAgyPrompt({
           messages: input.messages,
           interactionMode: flags.mode,
@@ -404,13 +532,17 @@ export async function openAgySession(options: {
           includeRuntimeInfo: flags.includeRuntimeInfo,
           modelLabel: input.modelLabel,
           ensoTools,
+          takeoverTools: options.takeoverTools === true,
           ...(flags.includeAppend ? { systemAppend: flags.append } : {}),
+          ...(replayHistory ? { replayHistory } : {}),
+          ...(extraSlash ? { extraSlashCommands: extraSlash } : {}),
         });
         try {
           await alignSession(proc.rpc, sessionId, state, input);
         } catch (error) {
-          fail(error instanceof Error ? error.message : String(error));
-          throw error;
+          const wrapped = attachStderrToError(error, proc.stderr());
+          fail(wrapped instanceof Error ? wrapped.message : String(wrapped));
+          throw wrapped;
         }
         if (input.signal?.aborted) {
           proc.rpc.notify('session/cancel', { sessionId });
@@ -421,6 +553,7 @@ export async function openAgySession(options: {
         segments.push(segment);
         sendPrompt(segment, sessionId, blocks);
         return follow([segment], input, () => {
+          if (replayHistory) replayDelivered = true;
           if (slashCommand(input.messages)) return;
           if (flags.includeInstructions) sentMode = flags.mode;
           if (flags.includeRuntimeInfo) sentRuntime = flags.runtime;
@@ -451,6 +584,7 @@ export async function openAgySession(options: {
         sessionAllowed.clear();
       },
       close: async () => {
+        closing = true;
         sessionAllowed.clear();
         grant?.revoke();
         for (const segment of segments) {
@@ -462,11 +596,13 @@ export async function openAgySession(options: {
       },
     };
   } catch (error) {
+    closing = true;
     sessionAllowed.clear();
     grant?.revoke();
-    fail(error instanceof Error ? error.message : String(error));
+    const wrapped = attachStderrToError(error, proc.stderr());
+    fail(wrapped instanceof Error ? wrapped.message : String(wrapped));
     await proc.kill();
-    throw error;
+    throw wrapped;
   }
 }
 
@@ -487,6 +623,10 @@ function combine(taken: readonly Segment[], sessionId: string, aborted: boolean)
   const last = taken.at(-1);
   // 占用取这几段里最后一个 usage_update，不把各段的 PromptResponse.usage 相加
   const context = taken.findLast((segment) => segment.state.context)?.state.context;
+  const windowSize =
+    typeof context?.size === 'number' && Number.isFinite(context.size) && context.size > 0
+      ? context.size
+      : undefined;
   return {
     stopReason: aborted ? 'aborted' : stopFromPrompt(record(last?.response)?.stopReason),
     text: taken.map((segment) => segment.state.text).join(''),
@@ -497,6 +637,7 @@ function combine(taken: readonly Segment[], sessionId: string, aborted: boolean)
       context,
       taken.map((segment) => segment.response)
     ),
+    ...(windowSize !== undefined ? { contextWindow: windowSize } : {}),
   };
 }
 
@@ -504,7 +645,8 @@ function initializeParams(version: string) {
   return {
     protocolVersion: 1,
     clientCapabilities: {
-      fs: { readTextFile: true, writeTextFile: false },
+      // 不劫持 agy 的读文件：交由 agy 原生 read_file 处理工作区外文件、PDF、图片与大文件分片
+      fs: { readTextFile: false, writeTextFile: false },
       terminal: false,
     },
     clientInfo: { name: 'enso-code', title: 'EnsoCode', version },
@@ -515,21 +657,46 @@ async function openProtocolSession(
   rpc: ReturnType<typeof startAgyProcess>['rpc'],
   cwd: string,
   resumeSessionId: string | undefined,
+  forkFromSessionId: string | undefined,
   timeoutMs: number,
   mcpServers: AcpHttpMcpServer[],
   meta: Record<string, unknown> | undefined
 ) {
   const signal = AbortSignal.timeout(timeoutMs);
   const extra = meta ? { _meta: meta } : {};
+  if (!resumeSessionId && forkFromSessionId) {
+    try {
+      return {
+        resumed: true,
+        resumeFailed: false,
+        result: await rpc.request(
+          'session/fork',
+          { sessionId: forkFromSessionId, cwd, mcpServers, ...extra },
+          signal
+        ),
+      };
+    } catch (error) {
+      if (error instanceof AgyRpcError && (error.code === -32000 || error.code === -32603)) {
+        throw error;
+      }
+      return {
+        resumed: false,
+        resumeFailed: true,
+        result: await rpc.request('session/new', { cwd, mcpServers, ...extra }, signal),
+      };
+    }
+  }
   if (!resumeSessionId) {
     return {
       resumed: false,
+      resumeFailed: false,
       result: await rpc.request('session/new', { cwd, mcpServers, ...extra }, signal),
     };
   }
   try {
     return {
       resumed: true,
+      resumeFailed: false,
       result: await rpc.request(
         'session/resume',
         { sessionId: resumeSessionId, cwd, mcpServers, ...extra },
@@ -541,6 +708,7 @@ async function openProtocolSession(
       throw error;
     return {
       resumed: false,
+      resumeFailed: true,
       result: await rpc.request('session/new', { cwd, mcpServers, ...extra }, signal),
     };
   }
@@ -568,6 +736,34 @@ function noteConfigUpdate(setup: SetupState, update: unknown) {
   }
 }
 
+function noteAvailableCommands(target: Set<string>, update: unknown) {
+  const row = record(update);
+  if (row?.sessionUpdate !== 'available_commands_update') return;
+  if (!Array.isArray(row.availableCommands)) return;
+  for (const item of row.availableCommands) {
+    const cmd = record(item);
+    if (typeof cmd?.name === 'string' && cmd.name.trim()) {
+      target.add(cmd.name.trim().replace(/^\/+/, ''));
+    }
+  }
+}
+
+function availableModeIds(setup: SetupState): string[] {
+  const ids = new Set<string>();
+  for (const mode of setup.modes) {
+    if (mode.id) ids.add(mode.id);
+  }
+  const modeOption = setup.configOptions.find(
+    (option) => option.id === 'mode' || option.category === 'mode'
+  );
+  if (modeOption) {
+    for (const entry of modeOption.options) {
+      if (entry.value) ids.add(entry.value);
+    }
+  }
+  return [...ids];
+}
+
 async function alignSession(
   rpc: ReturnType<typeof startAgyProcess>['rpc'],
   sessionId: string,
@@ -586,16 +782,56 @@ async function alignSession(
   if (thinking && thinking !== configValue(setup.configOptions, 'thought_level')) {
     await setOption('thought_level', thinking);
   }
-  const mode = sessionModeFor(input.planMode);
+  const mode: AgySessionMode = sessionModeFor(
+    input.planMode,
+    input.approvalMode,
+    availableModeIds(setup)
+  );
   const current = configValue(setup.configOptions, 'mode') ?? setup.currentModeId ?? 'default';
   if (current === mode) return;
   try {
     noteConfigOptions(setup, await rpc.request('session/set_mode', { sessionId, modeId: mode }));
+    setup.currentModeId = mode;
   } catch (error) {
-    if (!(error instanceof AgyRpcError) || error.code !== -32601) throw error;
-    await setOption('mode', mode);
+    if (error instanceof AgyRpcError && error.code === -32601) {
+      try {
+        await setOption('mode', mode);
+        setup.currentModeId = mode;
+        return;
+      } catch (innerError) {
+        if (mode === 'auto' || mode === 'accept-edits') return;
+        throw innerError;
+      }
+    }
+    // 某些企业环境或无沙箱主机可能拒绝切换到 auto / accept-edits：回落保持当前模式，由 Enso 审批兜底
+    if (mode === 'auto' || mode === 'accept-edits') return;
+    throw error;
   }
-  setup.currentModeId = mode;
+}
+
+function enrichErrorMessage(base: string, stderr: string): string {
+  const tail = stderr.trim().slice(-600);
+  if (!tail || base.includes(tail)) return base;
+  return `${base} (${tail})`;
+}
+
+function attachStderrToError(error: unknown, stderr: string): unknown {
+  if (error instanceof AgyRpcError && isSignedOutError(error.code, error.message)) {
+    return error;
+  }
+  const tail = stderr.trim().slice(-600);
+  if (!tail) return error;
+  if (error instanceof AgyRpcError) {
+    if (error.message.includes(tail)) return error;
+    return new AgyRpcError(error.code, `${error.message} (${tail})`, error.data);
+  }
+  if (error instanceof Error) {
+    if (error.message.includes(tail)) return error;
+    const next = new Error(`${error.message} (${tail})`);
+    next.name = error.name;
+    return next;
+  }
+  return new Error(enrichErrorMessage(String(error), tail));
 }
 
 function instructionFlags(
@@ -652,7 +888,8 @@ async function answerPermission(
   params: unknown,
   active: Sink | undefined,
   ensoTools: readonly string[],
-  sessionAllowed: Set<string>
+  sessionAllowed: Set<string>,
+  readRoots?: readonly string[]
 ) {
   const request = parsePermissionRequest(params);
   if (!request || !active) return wire({ outcome: 'cancelled' });
@@ -660,6 +897,7 @@ async function answerPermission(
     approvalMode: active.approvalMode,
     request,
     workspaceRoot: active.workspaceRoot,
+    readRoots,
     ensoTools,
     sessionAllowed,
   });

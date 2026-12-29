@@ -252,16 +252,18 @@ describe('resolveModelCenterReveal', () => {
     });
   });
 
-  it.each(['providers.agy-cli', 'providers.agy-binary-path', 'providers.agy-skip-permissions'])(
-    'maps %s to agy detail only when agyAdded is true',
-    (rowId) => {
-      expect(resolveModelCenterReveal(rowId, allProviders, virtualModels, true)).toEqual({
-        tab: 'providers',
-        detail: { kind: 'agy' },
-      });
-      expect(resolveModelCenterReveal(rowId, allProviders, virtualModels, false)).toBeNull();
-    }
-  );
+  it.each([
+    'providers.agy-cli',
+    'providers.agy-binary-path',
+    'providers.agy-skip-permissions',
+    'providers.agy-takeover-tools',
+  ])('maps %s to agy detail only when agyAdded is true', (rowId) => {
+    expect(resolveModelCenterReveal(rowId, allProviders, virtualModels, true)).toEqual({
+      tab: 'providers',
+      detail: { kind: 'agy' },
+    });
+    expect(resolveModelCenterReveal(rowId, allProviders, virtualModels, false)).toBeNull();
+  });
 
   it.each(['providers.advanced', 'providers.proxy', 'providers.proxy-url'])(
     'maps %s to first non-pool provider on config tab, falling back to first provider',

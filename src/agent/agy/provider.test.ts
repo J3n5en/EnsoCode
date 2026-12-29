@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 const agyBridge = vi.hoisted(() => ({ getAgyBridge: vi.fn() }));
 vi.mock('./sessionBridge', () => ({ getAgyBridge: agyBridge.getAgyBridge }));
 
+import { AGY_CONNECTION_CLOSED_CODE, AgyRpcError } from './connection';
 import { agyProviderConfig, streamAgy } from './provider';
 
 describe('agy provider config', () => {
@@ -55,6 +56,38 @@ describe('agy provider config', () => {
       if ((await iterator.next()).done) break;
     }
     expect((await stream.result()).stopReason).toBe('stop');
+    agyBridge.getAgyBridge.mockReset();
+  });
+
+  it('surfaces real connection-closed / crash stderr instead of falsely reporting signed-out', async () => {
+    agyBridge.getAgyBridge.mockReturnValue({
+      runTurn: vi.fn(() =>
+        Promise.reject(
+          new AgyRpcError(
+            AGY_CONNECTION_CLOSED_CODE,
+            'connection closed\n\nagy stderr:\nsegmentation fault'
+          )
+        )
+      ),
+    });
+    const stream = streamAgy(
+      { id: 'default', name: '默认', provider: 'agy', api: 'agy' } as never,
+      { messages: [] } as never
+    );
+    const result = await stream.result();
+    expect(result.stopReason).toBe('error');
+    expect(result.errorMessage).toContain('segmentation fault');
+    expect(result.errorMessage).not.toContain('not signed in');
+
+    agyBridge.getAgyBridge.mockReturnValue({
+      runTurn: vi.fn(() => Promise.reject(new AgyRpcError(-32000, 'Authentication required'))),
+    });
+    const signedOutStream = streamAgy(
+      { id: 'default', name: '默认', provider: 'agy', api: 'agy' } as never,
+      { messages: [] } as never
+    );
+    const signedOutResult = await signedOutStream.result();
+    expect(signedOutResult.errorMessage).toContain('not signed in');
     agyBridge.getAgyBridge.mockReset();
   });
 });

@@ -1788,11 +1788,12 @@ export type AgentCommand =
   | { type: 'set-long-cache-retention'; enabled: boolean }
   /** 网络韧性：大请求 HTTP/1.1 降级与按凭据并发自适应，下一次请求生效 */
   | { type: 'set-network-resilience'; enabled: boolean }
-  /** agy CLI：二进制路径、跳过权限、探测缓存的模型。空路径表示从 PATH 查找。 */
+  /** agy CLI：二进制路径、跳过权限、接管内置工具、探测缓存的模型。空路径表示从 PATH 查找。 */
   | {
       type: 'set-agy-config';
       binaryPath: string;
       skipPermissions: boolean;
+      takeoverTools?: boolean;
       models: { id: string; name: string }[];
     }
   /** 「记录应用日志」热切换：worker 的 agent.log / compaction.log 是否落盘 */
@@ -5054,8 +5055,12 @@ const agentCommandParsers = {
       : null;
   },
   'set-agy-config': (value: Record<string, unknown>): AgentCommand | null => {
+    const validKeys =
+      hasExactKeys(value, ['type', 'binaryPath', 'skipPermissions', 'models']) ||
+      (hasExactKeys(value, ['type', 'binaryPath', 'skipPermissions', 'takeoverTools', 'models']) &&
+        typeof value.takeoverTools === 'boolean');
     if (
-      !hasExactKeys(value, ['type', 'binaryPath', 'skipPermissions', 'models']) ||
+      !validKeys ||
       typeof value.binaryPath !== 'string' ||
       typeof value.skipPermissions !== 'boolean' ||
       !Array.isArray(value.models)

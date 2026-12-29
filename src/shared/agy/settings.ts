@@ -10,13 +10,19 @@ import type { AgyModelOption, AgySettings } from './types';
 export function parseAgySettings(value: unknown): AgySettings {
   const row =
     value && typeof value === 'object' && !Array.isArray(value)
-      ? (value as { added?: unknown; binaryPath?: unknown; skipPermissions?: unknown })
+      ? (value as {
+          added?: unknown;
+          binaryPath?: unknown;
+          skipPermissions?: unknown;
+          takeoverTools?: unknown;
+        })
       : undefined;
   return {
     // 没有 added 的旧对象来自 agy 还无条件列出的版本：这些用户一直看得到它，升级后保留
     added: row ? row.added !== false : false,
     binaryPath: typeof row?.binaryPath === 'string' ? row.binaryPath : '',
     skipPermissions: row?.skipPermissions === true,
+    takeoverTools: row?.takeoverTools === true,
   };
 }
 

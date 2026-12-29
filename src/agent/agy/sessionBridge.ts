@@ -18,16 +18,36 @@ import {
   mcpContent,
   searchLazyTools,
 } from '@shared/agy/hostTools';
+import { describePermissionRequest } from '@shared/agy/permission';
+import {
+  agyCompletedHistoryFingerprint,
+  agyPriorHistoryFingerprint,
+  formatAgyReplayHistory,
+  hasLeadingCompactionSummary,
+  restoreAgySlashCommands,
+} from '@shared/agy/promptBuilder';
 import { type EnsoAppendSkill, ensoSystemAppend, skillReadRoots } from '@shared/agy/systemAppend';
-import type { AgyToolCard, PromptMessage, TranslatorEffect } from '@shared/agy/types';
+import type {
+  AgyPlanItem,
+  AgyToolCard,
+  PromptMessage,
+  TranslatorEffect,
+  UserPermissionDecision,
+} from '@shared/agy/types';
 import { emptyUsage } from '@shared/providers/piProviderTypes';
+import type { TodoItem } from '@shared/types/agent';
 import type { ApprovalMode } from '@shared/types/agentConstants';
 import type { ApprovalGate } from '../approval';
 import { type HostMcpResult, issueHostMcp } from './hostMcp';
 import { closeAgySession } from './registry';
 import { openBoundAgySession } from './runtimeHost';
 import type { AgyHostMcp, AgySession, AgyTurnResult } from './session';
-import { readAgySessionId, writeAgySessionId } from './sessionStore';
+import { gcReplacedAgySession, readAgySessionRecord, writeAgySessionId } from './sessionStore';
+import { getAgyWorkerConfig } from './workerConfig';
+
+/** agy 对 MCP 工具调用有固定约 180 秒硬超时：默认在 150 秒先回 still running 并保留在途任务供无缝续等 */
+export const DEFAULT_AGY_MCP_CALL_DEADLINE_MS = 150_000;
+const COMPLETED_CALL_TTL_MS = 60_000;
 
 type SessionEvent = { type: string; [key: string]: unknown };
 type SessionListener = (event: SessionEvent) => void;
@@ -73,68 +93,174 @@ export function attachAgyBridgeToSession(
     persona?: () => string;
     /** 当轮技能。不从 pi 的 skills 段拆，每轮现取，重载后下一轮跟上 */
     skills?: () => readonly EnsoAppendSkill[];
+    /** Host MCP 单次请求返回运行中提示的超时阈值（默认 150s，早于 agy 的 180s 硬超时） */
+    mcpCallDeadlineMs?: number;
   }
 ): AgySessionBridge {
   const tools = new Map<string, Card>();
   const storeFile = `${options.sessionDir}/agy-sessions.json`;
   const resumable = options.resumable !== false;
+  const mcpDeadlineMs = options.mcpCallDeadlineMs ?? DEFAULT_AGY_MCP_CALL_DEADLINE_MS;
   /** 本轮列给 agy 的技能所在目录；agy 进程跨轮复用，读权限随它现取 */
   let skillRoots: readonly string[] = [];
   const readRoots = () => [...options.readRoots(), ...skillRoots];
   let turn: AgyTurnHooks | undefined;
   /** 最近一次打开的 agy 会话：插话要发给它。换模型 / dispose 时 registry 会关掉它，steer 随之返回 false */
   let live: AgySession | undefined;
+  let lastAgySessionId: string | undefined;
+  let ensoTodoCalledInTurn = false;
+  let activeEnsoCalls = 0;
+
+  interface InflightCallEntry {
+    promise: Promise<HostMcpResult>;
+    settled?: { result: HostMcpResult; timer: ReturnType<typeof setTimeout> };
+  }
+  const inflightCalls = new Map<string, InflightCallEntry>();
+
+  const clearInflightCalls = () => {
+    for (const entry of inflightCalls.values()) {
+      if (entry.settled) clearTimeout(entry.settled.timer);
+    }
+    inflightCalls.clear();
+  };
 
   // 合成的工具事件走 pi 自己的出口：桥可能在监听者之后才挂上（会话中途切到 agy）
   const emit: SessionListener = (event) => {
     (session as unknown as { _emit?: SessionListener })._emit?.call(session, event);
   };
 
-  /** agy 经 Host MCP 调本会话的 Enso 工具：走会话自己的工具管线（参数校验、tool_call 钩子、审批包装）。 */
-  const callEnsoTool = async (
+  const executeEnsoToolOnce = async (
     name: string,
-    args: Record<string, unknown>,
-    signal: AbortSignal
+    rawArgs: Record<string, unknown>,
+    hooks: AgyTurnHooks
   ): Promise<HostMcpResult> => {
-    const hooks = turn;
-    if (!hooks)
-      return { content: [{ type: 'text', text: 'No EnsoCode turn is running.' }], isError: true };
+    const args = restoreAgySlashCommands(rawArgs);
+    if (name === 'todo') ensoTodoCalledInTurn = true;
     const id = `enso_${randomUUID()}`;
     tools.set(id, { id, name, status: 'in_progress', args });
     hooks.onTool({ id, name, args });
     emit({ type: 'tool_execution_start', toolCallId: id, toolName: name, args });
     // MCP 的 arguments 来自 JSON 解析，本来就是 JSON 值
     const toolCall: ToolCall = { type: 'toolCall', id, name, arguments: args as JsonObject };
-    const outcome = await runToolCall(toolCall, {
-      tools: session.agent.state.tools,
-      assistantMessage: issuingMessage(toolCall),
-      context: { messages: session.agent.state.messages, tools: session.agent.state.tools },
-      beforeToolCall: session.agent.beforeToolCall,
-      afterToolCall: session.agent.afterToolCall,
-      signal: hooks.signal ? AbortSignal.any([signal, hooks.signal]) : signal,
-      onUpdate: (partialResult) =>
-        emit({
-          type: 'tool_execution_update',
-          toolCallId: id,
-          toolName: name,
-          args,
-          partialResult,
-        }),
-    });
-    const card = tools.get(id);
-    if (card) {
-      card.status = outcome.isError ? 'failed' : 'completed';
-      card.result = outcome.result;
-      card.isError = outcome.isError;
+    activeEnsoCalls += 1;
+    try {
+      const outcome = await runToolCall(toolCall, {
+        tools: session.agent.state.tools,
+        assistantMessage: issuingMessage(toolCall),
+        context: { messages: session.agent.state.messages, tools: session.agent.state.tools },
+        beforeToolCall: session.agent.beforeToolCall,
+        afterToolCall: session.agent.afterToolCall,
+        signal: hooks.signal,
+        onUpdate: (partialResult) =>
+          emit({
+            type: 'tool_execution_update',
+            toolCallId: id,
+            toolName: name,
+            args,
+            partialResult,
+          }),
+      });
+      const card = tools.get(id);
+      if (card) {
+        card.status = outcome.isError ? 'failed' : 'completed';
+        card.result = outcome.result;
+        card.isError = outcome.isError;
+      }
+      emit({
+        type: 'tool_execution_end',
+        toolCallId: id,
+        toolName: name,
+        result: outcome.result,
+        isError: outcome.isError,
+      });
+      return { content: mcpContent(outcome.result.content), isError: outcome.isError };
+    } finally {
+      activeEnsoCalls = Math.max(0, activeEnsoCalls - 1);
     }
-    emit({
-      type: 'tool_execution_end',
-      toolCallId: id,
-      toolName: name,
-      result: outcome.result,
-      isError: outcome.isError,
+  };
+
+  /**
+   * agy 经 Host MCP 调本会话的 Enso 工具：走会话自己的工具管线（参数校验、tool_call 钩子、审批包装）。
+   * 超过 mcpDeadlineMs（默认 150s）仍未跑完时先回运行中提示防 agy 180s 硬超时，同名同参数重试自动挂回同一在途执行。
+   */
+  const callEnsoTool = async (
+    name: string,
+    args: Record<string, unknown>,
+    _requestSignal: AbortSignal
+  ): Promise<HostMcpResult> => {
+    const hooks = turn;
+    if (!hooks)
+      return { content: [{ type: 'text', text: 'No EnsoCode turn is running.' }], isError: true };
+    const cleanArgs = restoreAgySlashCommands(args);
+    const callKey = `${name}\0${stableArgsKey(cleanArgs)}`;
+    let entry = inflightCalls.get(callKey);
+    if (entry?.settled) {
+      clearTimeout(entry.settled.timer);
+      const cached = entry.settled.result;
+      inflightCalls.delete(callKey);
+      return cached;
+    }
+    let timedOutOnce = false;
+    if (!entry) {
+      const created: InflightCallEntry = {
+        promise: Promise.resolve({ content: [] }),
+      };
+      created.promise = executeEnsoToolOnce(name, cleanArgs, hooks).then(
+        (res) => {
+          if (timedOutOnce && inflightCalls.get(callKey) === created) {
+            const timer = setTimeout(() => {
+              if (inflightCalls.get(callKey) === created) inflightCalls.delete(callKey);
+            }, COMPLETED_CALL_TTL_MS);
+            timer.unref?.();
+            created.settled = { result: res, timer };
+          } else if (inflightCalls.get(callKey) === created) {
+            inflightCalls.delete(callKey);
+          }
+          return res;
+        },
+        (err: unknown) => {
+          if (inflightCalls.get(callKey) === created) inflightCalls.delete(callKey);
+          throw err;
+        }
+      );
+      inflightCalls.set(callKey, created);
+      entry = created;
+    }
+
+    if (!(mcpDeadlineMs > 0)) return entry.promise;
+
+    const timeoutToken = Symbol('mcp-deadline');
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
+    const raceOutcome = await Promise.race([
+      entry.promise,
+      new Promise<typeof timeoutToken>((resolve) => {
+        deadlineTimer = setTimeout(() => resolve(timeoutToken), mcpDeadlineMs);
+        deadlineTimer.unref?.();
+      }),
+    ]).finally(() => {
+      if (deadlineTimer) clearTimeout(deadlineTimer);
     });
-    return { content: mcpContent(outcome.result.content), isError: outcome.isError };
+
+    if (raceOutcome !== timeoutToken) {
+      if (entry.settled) {
+        clearTimeout(entry.settled.timer);
+        inflightCalls.delete(callKey);
+      }
+      return raceOutcome;
+    }
+
+    timedOutOnce = true;
+    const secs = Math.max(1, Math.round(mcpDeadlineMs / 1_000));
+    return {
+      content: [
+        {
+          type: 'text',
+          text:
+            `EnsoCode tool "${name}" is still running (${secs}s elapsed). ` +
+            'Call the same tool with the exact same arguments again to wait for its completion without starting a duplicate run.',
+        },
+      ],
+    };
   };
 
   const failed = (text: string): Promise<HostMcpResult> =>
@@ -145,12 +271,12 @@ export function attachAgyBridgeToSession(
    * 插件工具增减不用换进程。enso_tool_call 只认当下的懒加载工具，执行仍走会话自己的工具管线，
    * 卡片和落盘都是真实工具名和参数。
    */
-  const hostMcpFor = (set: AgyHostToolSet): AgyHostMcp => {
+  const hostMcpFor = (set: AgyHostToolSet, takeoverTools: boolean): AgyHostMcp => {
     const names = set.eager.map((tool) => tool.name);
     const call = (name: string, args: Record<string, unknown>, signal: AbortSignal) => {
       if (!names.includes(name)) return failed(`Unknown tool ${name}`);
       if (name === ENSO_TOOL_SEARCH) {
-        const { lazy } = agyHostTools(session.agent.state.tools);
+        const { lazy } = agyHostTools(session.agent.state.tools, undefined, { takeoverTools });
         return Promise.resolve({
           content: [{ type: 'text', text: searchLazyTools(lazy, args.query) }],
         });
@@ -158,7 +284,7 @@ export function attachAgyBridgeToSession(
       if (name !== ENSO_TOOL_CALL) return callEnsoTool(name, args, signal);
       const target = lazyCallOf(args);
       if ('error' in target) return failed(target.error);
-      const { lazy } = agyHostTools(session.agent.state.tools);
+      const { lazy } = agyHostTools(session.agent.state.tools, undefined, { takeoverTools });
       if (!lazy.some((tool) => tool.name === target.name)) {
         return failed(
           names.includes(target.name)
@@ -194,6 +320,7 @@ export function attachAgyBridgeToSession(
     }
     const dispose = session.dispose.bind(session);
     session.dispose = (() => {
+      clearInflightCalls();
       void closeAgySession(options.ensoSessionId);
       dispose();
     }) as AgentSession['dispose'];
@@ -210,18 +337,44 @@ export function attachAgyBridgeToSession(
         options.persona?.(),
         skills
       );
+
+      const priorFingerprint = agyPriorHistoryFingerprint(input.messages);
+      const stored = resumable ? readAgySessionRecord(storeFile, options.ensoSessionId) : undefined;
+      const compactedLocally = hasLeadingCompactionSummary(input.messages);
+      // 本地 compaction 只裁 Enso 自己的记录，agy 自己持有并管理远端上下文，不打断存活的 agy 会话；
+      // 其余指纹失配（编辑重发、回退分支、切去其他模型聊了几轮再切回）则淘汰旧会话并重建同步
+      const historyDiverged =
+        !compactedLocally &&
+        stored?.historyFingerprint !== undefined &&
+        stored.historyFingerprint !== priorFingerprint;
+      if (historyDiverged) {
+        await closeAgySession(options.ensoSessionId);
+      }
+      const resumeSessionId = historyDiverged ? undefined : stored?.sessionId;
+      const { takeoverTools } = getAgyWorkerConfig();
+
       const runtime = await openBoundAgySession({
         ensoSessionId: options.ensoSessionId,
         cwd: options.cwd,
+        sessionDir: options.sessionDir,
         readRoots,
         clientVersion: options.clientVersion,
-        resumeSessionId: resumable ? readAgySessionId(storeFile, options.ensoSessionId) : undefined,
-        hostMcp: hostMcpFor(agyHostTools(session.agent.state.tools)),
+        resumeSessionId,
+        hostMcp: hostMcpFor(
+          agyHostTools(session.agent.state.tools, undefined, { takeoverTools }),
+          takeoverTools
+        ),
         systemAppend,
+        isHostActivityBusy: () => activeEnsoCalls > 0,
       });
+      const needsHistoryReplay =
+        priorFingerprint !== '' && (resumeSessionId === undefined || runtime.resumeFailed === true);
+      const replayHistory = needsHistoryReplay ? formatAgyReplayHistory(input.messages) : undefined;
+
       live = runtime;
       hookAgySession();
       turn = input;
+      ensoTodoCalledInTurn = false;
       const result = await runtime
         .turn({
           messages: input.messages,
@@ -232,26 +385,49 @@ export function attachAgyBridgeToSession(
           thinkingLevel: session.thinkingLevel,
           modelLabel: input.modelLabel,
           systemAppend,
+          ...(replayHistory ? { replayHistory } : {}),
           signal: input.signal,
-          ask: async (request, signal) => {
+          ask: async (request, signal): Promise<UserPermissionDecision> => {
+            const desc = describePermissionRequest(request, options.cwd);
+            if (desc.sessionKey && options.gate.isSessionAllowed(desc.sessionKey)) {
+              return 'allowSession';
+            }
+            let sessionAllowedChosen = false;
             const answer = await options.gate.ask(
-              request.toolCall.title || request.toolCall.kind || 'agy',
-              request.toolCall.kind === 'execute' ? 'command' : 'file-edit',
-              request.toolCall.title || request.toolCall.toolCallId,
+              desc.tool,
+              desc.kind,
+              desc.summary,
               signal,
-              request.toolCall.toolCallId
+              request.toolCall.toolCallId,
+              desc.filePaths.length > 0 ? desc.filePaths : undefined,
+              undefined,
+              undefined,
+              {
+                sessionKey: desc.sessionKey,
+                onAllowSession: () => {
+                  sessionAllowedChosen = true;
+                },
+              }
             );
-            if (answer === 'allow' || answer === 'deny' || answer === 'revise') return answer;
+            if (answer === 'allow') return sessionAllowedChosen ? 'allowSession' : 'allow';
+            if (answer === 'deny' || answer === 'revise') return answer;
             if (answer === 'timeout' || answer === 'no-approver' || answer === 'block')
               return 'block';
             return 'cancel';
           },
-          onEvent: (event) => noteTool(event, tools, emit, input),
+          onEvent: (event) => noteTool(event, tools, emit, input, () => ensoTodoCalledInTurn),
         })
         .finally(() => {
           turn = undefined;
+          clearInflightCalls();
         });
-      if (resumable) writeAgySessionId(storeFile, options.ensoSessionId, result.sessionId);
+      if (resumable) {
+        lastAgySessionId = result.sessionId;
+        writeAgySessionId(storeFile, options.ensoSessionId, result.sessionId);
+        if (historyDiverged || runtime.resumeFailed) {
+          gcReplacedAgySession(storeFile, stored?.sessionId, result.sessionId);
+        }
+      }
       return result;
     },
   };
@@ -259,7 +435,16 @@ export function attachAgyBridgeToSession(
   // pi 在监听者之后、agent-loop 找 toolCall 之前落盘 message_end：在这里把 agy 已执行的工具拆成
   // 「assistant(toolCall) + toolResult」写在最终回复之前，最终回复不留 toolCall，pi 不会再执行。
   session.subscribe(((event: SessionEvent) => {
-    if (event.type === 'message_end') settleAgyTools(session, event.message, tools);
+    if (event.type !== 'message_end') return;
+    settleAgyTools(session, event.message, tools);
+    const final = event.message as AssistantLike | undefined;
+    if (resumable && lastAgySessionId && final?.role === 'assistant' && final.api === AGY_API_ID) {
+      const currentList = liveMessages(session) as PromptMessage[] | undefined;
+      if (currentList) {
+        const completedFp = agyCompletedHistoryFingerprint(currentList);
+        writeAgySessionId(storeFile, options.ensoSessionId, lastAgySessionId, completedFp);
+      }
+    }
   }) as Parameters<AgentSession['subscribe']>[0]);
 
   // pi 的每次模型请求都经 agent.streamFunction：只给 agent 循环的对话请求（prompt、continue、重试）绑桥。
@@ -309,11 +494,36 @@ function isAgentLoopRequest(options: unknown): boolean {
   );
 }
 
+function stableArgsKey(value: unknown): string {
+  if (value === null || typeof value !== 'object') return JSON.stringify(value);
+  if (Array.isArray(value)) return `[${value.map(stableArgsKey).join(',')}]`;
+  const entries = Object.keys(value as Record<string, unknown>)
+    .sort()
+    .map((k) => `${JSON.stringify(k)}:${stableArgsKey((value as Record<string, unknown>)[k])}`);
+  return `{${entries.join(',')}}`;
+}
+
+function projectPlanTodos(items: readonly AgyPlanItem[]): TodoItem[] {
+  return items
+    .filter((item) => item.content.trim() !== '')
+    .map((item) => {
+      const raw = (item.status ?? '').toLowerCase();
+      const status: TodoItem['status'] =
+        raw === 'completed' || raw === 'done'
+          ? 'completed'
+          : raw === 'in_progress' || raw === 'running' || raw === 'active'
+            ? 'in_progress'
+            : 'pending';
+      return { content: item.content, status };
+    });
+}
+
 function noteTool(
   event: TranslatorEffect,
   tools: Map<string, Card>,
   emit: SessionListener,
-  input: AgyTurnHooks
+  input: AgyTurnHooks,
+  hasEnsoTodo?: () => boolean
 ) {
   if (event.type === 'text') {
     input.onText(event.delta);
@@ -323,13 +533,38 @@ function noteTool(
     input.onThinking(event.delta);
     return;
   }
+  if (event.type === 'plan') {
+    if (hasEnsoTodo?.() === true) return;
+    const todos = projectPlanTodos(event.items);
+    const done = todos.filter((item) => item.status === 'completed').length;
+    const summary = todos.length > 0 ? `Plan (${done}/${todos.length} done)` : 'Plan cleared';
+    const planCallId = 'agy_native_plan';
+    emit({
+      type: 'tool_execution_start',
+      toolCallId: planCallId,
+      toolName: 'todo',
+      args: { todos },
+    });
+    emit({
+      type: 'tool_execution_end',
+      toolCallId: planCallId,
+      toolName: 'todo',
+      isError: false,
+      result: {
+        content: [{ type: 'text', text: summary }],
+        details: { todos },
+      },
+    });
+    return;
+  }
   if (event.type !== 'tool') return;
+  const restoredArgs = restoreAgySlashCommands(event.args);
   const existing = tools.get(event.id);
   const card: AgyToolCard = {
     id: event.id,
     name: event.name,
     status: event.status,
-    args: event.args,
+    args: restoredArgs,
     ...(event.output !== undefined ? { output: event.output } : {}),
   };
   if (!existing) {

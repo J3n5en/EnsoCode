@@ -110,4 +110,24 @@ describe('startAgyProcess', () => {
     await proc.kill();
     expect(spawn).toHaveBeenCalledTimes(1);
   });
+
+  it('drains stderr into a bounded sanitized tail and fires onExit once when the child exits', () => {
+    const { agy, proc } = start();
+    let exitCount = 0;
+    proc.onExit(() => {
+      exitCount += 1;
+    });
+
+    agy.stderr.write('x'.repeat(5_000));
+    agy.stderr.write('\nfatal: sign in at https://accounts.google.com/o/oauth2/auth?secret=123\n');
+    const tail = proc.stderr();
+    expect(tail.length).toBeLessThanOrEqual(4_096);
+    expect(tail).toContain('fatal: sign in at [auth-url]');
+    expect(tail).not.toContain('secret=123');
+
+    agy.exitCode = 1;
+    agy.emit('exit', 1, null);
+    agy.emit('error', new Error('late'));
+    expect(exitCount).toBe(1);
+  });
 });

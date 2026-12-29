@@ -23,7 +23,25 @@ describe('parseAgySettings', () => {
   it('honours an explicit removal', () => {
     expect(
       parseAgySettings({ added: false, binaryPath: '/opt/agy', skipPermissions: true })
-    ).toEqual({ added: false, binaryPath: '/opt/agy', skipPermissions: true });
+    ).toEqual({
+      added: false,
+      binaryPath: '/opt/agy',
+      skipPermissions: true,
+      takeoverTools: false,
+    });
+    expect(
+      parseAgySettings({
+        added: true,
+        binaryPath: '/opt/agy',
+        skipPermissions: false,
+        takeoverTools: true,
+      })
+    ).toEqual({
+      added: true,
+      binaryPath: '/opt/agy',
+      skipPermissions: false,
+      takeoverTools: true,
+    });
   });
 });
 

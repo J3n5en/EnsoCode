@@ -8,6 +8,8 @@ import { agyVersionAtLeast } from '@shared/agy/version';
 
 /** agy 1.5.18 不报 mcpCapabilities，但 session/new 里的 HTTP MCP 照样接（见计划文档 Live findings）。 */
 const HTTP_MCP_SINCE = '1.5.18';
+/** agy 1.5.23 起支持 ACP session/fork。 */
+const SESSION_FORK_SINCE = '1.5.23';
 
 function record(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === 'object' && !Array.isArray(value)
@@ -15,9 +17,14 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined;
 }
 
-export function parseInitialize(
-  result: unknown
-): { version: string; canAppendSystemPrompt: boolean; httpMcp: boolean } | undefined {
+export function parseInitialize(result: unknown):
+  | {
+      version: string;
+      canAppendSystemPrompt: boolean;
+      httpMcp: boolean;
+      canForkSession: boolean;
+    }
+  | undefined {
   const root = record(result);
   const info = record(root?.agentInfo);
   const version = typeof info?.version === 'string' ? info.version : '';
@@ -28,7 +35,16 @@ export function parseInitialize(
   const httpMcp =
     record(capabilities?.mcpCapabilities)?.http === true ||
     agyVersionAtLeast(version, HTTP_MCP_SINCE);
-  return { version, canAppendSystemPrompt: systemPrompt?.append === true, httpMcp };
+  const sessionCaps =
+    record(capabilities?.sessionCapabilities) ?? record(capabilities?.session_capabilities);
+  const canForkSession =
+    record(sessionCaps?.fork) !== undefined || agyVersionAtLeast(version, SESSION_FORK_SINCE);
+  return {
+    version,
+    canAppendSystemPrompt: systemPrompt?.append === true,
+    httpMcp,
+    canForkSession,
+  };
 }
 
 function selectOptions(value: unknown): AgyConfigOption['options'] {

@@ -106,7 +106,7 @@ const MODELS_GROUP_PAGES = await (async () => {
     subagentModels: SUBAGENT,
     presets: PRESETS,
     agentTypes: AGENTS,
-    agy: { added: true, binaryPath: '', skipPermissions: false },
+    agy: { added: true, binaryPath: '', skipPermissions: false, takeoverTools: false },
   });
   const [{ ProvidersSettings }, { PresetsSettings }, { AgentTypesSettings }] = await Promise.all([
     import('./ProvidersSettings'),
