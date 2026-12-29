@@ -246,6 +246,49 @@ describe('取不到更新元数据时给可读说明', () => {
     await renderWithStatus({ status: 'error', error: 'net::ERR_INTERNET_DISCONNECTED' });
     expect(container.textContent).toContain('更新失败：net::ERR_INTERNET_DISCONNECTED');
   });
+
+  it('下载中仍保留「更新日志」按钮（无论从发现新版进入还是下载中途打开设置）', async () => {
+    const notesButton = () =>
+      [...container.querySelectorAll('button')].find((b) => b.textContent === '更新日志');
+
+    await renderWithStatus({
+      status: 'downloading',
+      info: { version: '9.9.9', releaseNotes: 'Release notes body' },
+      progress: { percent: 25, bytesPerSecond: 0, total: 100, transferred: 25 },
+    });
+    expect(container.textContent).toContain('正在下载更新… 25%');
+    expect(notesButton()).toBeDefined();
+
+    let pushStatus: ((status: unknown) => void) | undefined;
+    await act(async () => root.unmount());
+    const api = (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI;
+    api.updater = {
+      ...(api.updater as object),
+      getState: async () => ({ host: 'desktop', status: null }),
+      onStatus: (listener: (status: unknown) => void) => {
+        pushStatus = listener;
+        return () => {};
+      },
+    };
+    root = createRoot(container);
+    await act(async () => root.render(<GeneralSettings />));
+
+    await act(async () =>
+      pushStatus?.({
+        status: 'available',
+        info: { version: '9.9.9', releaseNotes: 'Release notes body' },
+      })
+    );
+    expect(notesButton()).toBeDefined();
+
+    await act(async () =>
+      pushStatus?.({
+        status: 'downloading',
+        progress: { percent: 30, bytesPerSecond: 0, total: 100, transferred: 30 },
+      })
+    );
+    expect(notesButton()).toBeDefined();
+  });
 });
 
 /** 远程界面（PWA / 手机 / 桌面节点层）与本机一样能给宿主更新；连桌面宿主时安装前先确认 */

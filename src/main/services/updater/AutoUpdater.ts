@@ -88,6 +88,8 @@ class AutoUpdaterService {
   private manualInstallOnly = false;
   private localBuildReady: Promise<void> | null = null;
   private availableInfo: electronUpdater.UpdateInfo | undefined;
+  /** 已投影的当前可下载版本信息：download-progress 频繁触发，避免每次重复清洗 releaseNotes */
+  private availableProjectedInfo: UpdateStatus['info'];
   private lastStatus: UpdateStatus | null = null;
   private offUserInput: (() => void) | null = null;
   /** 已下载的旧包被远端更高版本替代：这一轮下载要说明是「重新下载」，以及在下哪个版本 */
@@ -143,6 +145,7 @@ class AutoUpdaterService {
     });
     autoUpdater.on('update-available', (info) => {
       this.availableInfo = info;
+      this.availableProjectedInfo = projectInfo(info);
       // 远端换了版本：之前那个版本的失败次数和退避不再算数
       if (this.retry && this.retry.version !== info.version) this.resetRetry();
       // 自动下载紧接着就会把包交给原生安装器：从这里到 update-downloaded / error 之间不再问远端
@@ -161,17 +164,19 @@ class AutoUpdaterService {
       }
       this.sendStatus({
         status: 'available',
-        info: projectInfo(info),
+        info: this.availableProjectedInfo,
         ...(this.manualInstallOnly ? { manualInstall: manualInstallFor(info, process.arch) } : {}),
       });
     });
     autoUpdater.on('update-not-available', (info) => {
+      this.availableProjectedInfo = undefined;
       // 下载失败的那一版远端已经不再提供
       if (this.retry && this.retry.version !== info.version) this.resetRetry();
       this.sendStatus({ status: 'not-available', info: projectInfo(info) });
     });
     autoUpdater.on('download-progress', (progress) => {
       this.noteDownloadProgress(progress.transferred, progress.total);
+      const info = this.downloadInfo();
       this.sendStatus({
         status: 'downloading',
         progress: {
@@ -180,9 +185,8 @@ class AutoUpdaterService {
           total: progress.total,
           transferred: progress.transferred,
         },
-        ...(this.superseded
-          ? { info: { version: this.superseded.to }, supersededFrom: this.superseded.from }
-          : {}),
+        ...(info ? { info } : {}),
+        ...(this.superseded ? { supersededFrom: this.superseded.from } : {}),
       });
     });
     autoUpdater.on('update-downloaded', (info) => {
@@ -581,11 +585,12 @@ class AutoUpdaterService {
     restoreAutoDownload();
     // 期间安装已经开始、或者包已经被别的路径撤掉：不再动它
     if (!this.updateDownloaded) return false;
-    const latest = raced.value?.updateInfo?.version;
-    if (typeof latest !== 'string') return false;
+    const latestInfo = raced.value?.updateInfo;
+    const latest = latestInfo?.version;
+    if (!latestInfo || typeof latest !== 'string') return false;
     if (compareReleaseVersions(latest, downloaded) !== 1) return false;
     console.info(`[updater] 已下载 ${downloaded}，远端已到 ${latest}：丢弃旧包，改用最新版`);
-    this.discardDownloadedUpdate(downloaded, latest);
+    this.discardDownloadedUpdate(downloaded, latestInfo);
     return true;
   }
 
@@ -594,9 +599,12 @@ class AutoUpdaterService {
    * autoDownload 开着时在这里起一次下载（缓存按 sha512 校验，旧文件会自动清掉），
    * 关着时改成「发现新版本」，等用户点下载。
    */
-  private discardDownloadedUpdate(from: string, latest: string): void {
+  private discardDownloadedUpdate(from: string, latestInfo: electronUpdater.UpdateInfo): void {
+    const latest = latestInfo.version;
     this.updateDownloaded = false;
     this.downloadedInfo = undefined;
+    this.availableInfo = latestInfo;
+    this.availableProjectedInfo = projectInfo(latestInfo);
     // 退出时的静默安装是同步的，没法在退出前再查一次：先关掉，最新版下好时 update-downloaded 里按设置恢复
     autoUpdater.autoInstallOnAppQuit = false;
     this.idleGate.reset();
@@ -605,13 +613,26 @@ class AutoUpdaterService {
     void this.preextract.cleanupStage('update superseded');
     if (!autoUpdater.autoDownload || this.manualInstallOnly) {
       this.superseded = undefined;
-      this.sendStatus({ status: 'available', info: { version: latest } });
+      this.sendStatus({ status: 'available', info: this.availableProjectedInfo });
       return;
     }
     this.superseded = { from, to: latest };
-    this.sendStatus({ status: 'downloading', info: { version: latest }, supersededFrom: from });
+    this.sendStatus({
+      status: 'downloading',
+      info: this.availableProjectedInfo,
+      supersededFrom: from,
+    });
     // 复查期间关着 autoDownload，这次检查不会自己下新版：恢复设置后自己起一次
     this.startDownload();
+  }
+
+  private downloadInfo(): UpdateStatus['info'] {
+    if (this.superseded) {
+      return this.availableProjectedInfo?.version === this.superseded.to
+        ? this.availableProjectedInfo
+        : { version: this.superseded.to };
+    }
+    return this.availableProjectedInfo;
   }
 
   private startDownload(): void {
@@ -759,7 +780,10 @@ class AutoUpdaterService {
     ) {
       return;
     }
-    this.sendStatus({ status: 'downloading', info: { version: found } });
+    this.sendStatus({
+      status: 'downloading',
+      info: this.availableProjectedInfo ?? { version: found },
+    });
     this.startDownload();
   }
 

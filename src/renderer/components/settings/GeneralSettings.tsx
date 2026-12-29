@@ -554,6 +554,7 @@ function UpdateSection() {
   const [confirmRestart, setConfirmRestart] = React.useState(false);
   const [notesOpen, setNotesOpen] = React.useState(false);
   const [checking, setChecking] = React.useState(false);
+  const lastInfo = React.useRef<UpdateStatus['info']>(undefined);
 
   React.useEffect(() => {
     let alive = true;
@@ -572,11 +573,19 @@ function UpdateSection() {
       off();
     };
   }, []);
+  if (status?.status === 'not-available') {
+    lastInfo.current = undefined;
+  } else if (status?.info) {
+    lastInfo.current = status.info;
+  }
   const server = host?.host === 'server' ? host : null;
   const restart = useRestartToUpdate(host?.host);
   const canDownload = host?.host === 'desktop' || (server !== null && server.mode !== 'manual');
   const hasNotes =
-    (status?.status === 'available' || status?.status === 'downloaded') && !!status.info;
+    (status?.status === 'available' ||
+      status?.status === 'downloading' ||
+      status?.status === 'downloaded') &&
+    Boolean(status.info ?? lastInfo.current);
   const applying = status?.status === 'applying';
 
   const statusText = (): string | null => {
