@@ -22,10 +22,30 @@ export interface KeyboardShiftInput {
 
 /** 舞台被键盘压矮超过此像素才启用防缩放上移 */
 export const MIN_KEYBOARD_SHRINK_PX = 80;
+/** 输入法模式无系统软键盘时，额外预留给裸键盘条的防误触发余量 */
+const IME_BAR_SHRINK_MARGIN_PX = 40;
 /** 输入框在键盘上方可见区中保留的最小安全边距 */
 const EDGE_MARGIN_PX = 36;
 /** 需要上移时，把输入框放到可见区偏下 68% 的舒适阅读位置（留出上方上下文） */
 const TARGET_BOTTOM_RATIO = 0.68;
+
+/**
+ * 计算当前键盘状态下触发防缩放平移所需的最小高度缩减量：
+ * - `ime` 模式下当系统软键盘已收起（`softKeyboardInset < MIN_KEYBOARD_SHRINK_PX`）时，
+ *   底部辅助条与实时输入条自身高度（约 80~130px）不应触发或维持画面放大；
+ *   Android `adjustResize` 虽然 `softKeyboardInset === 0`，但真实键盘弹起时缩减量会显著超过底部条高度。
+ */
+export function resolveMinKeyboardShrinkPx(
+  keyboardMode: 'ime' | 'computer',
+  softKeyboardInset: number,
+  bottomBarHeight: number
+): number {
+  if (keyboardMode === 'ime' && softKeyboardInset < MIN_KEYBOARD_SHRINK_PX) {
+    const safeBar = Number.isFinite(bottomBarHeight) && bottomBarHeight > 0 ? bottomBarHeight : 0;
+    return Math.max(MIN_KEYBOARD_SHRINK_PX, safeBar + IME_BAR_SHRINK_MARGIN_PX);
+  }
+  return MIN_KEYBOARD_SHRINK_PX;
+}
 
 /**
  * 软键盘弹起时避免整个桌面被 fit 缩放成邮票：

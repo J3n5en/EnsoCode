@@ -489,4 +489,76 @@ describe('remote screen on a phone', () => {
     expect(picker.className).toContain('overflow-y-auto');
     expect(picker.className).toContain('max-h-[calc(100%-1rem)]');
   });
+
+  it('restores zoom back to 1.0x when the system soft keyboard dismisses while the keyboard bar stays open', async () => {
+    const observers: Array<() => void> = [];
+    class MockResizeObserver {
+      constructor(private readonly cb: ResizeObserverCallback) {}
+      observe() {
+        observers.push(() => this.cb([], this as unknown as ResizeObserver));
+      }
+      disconnect() {}
+      unobserve() {}
+    }
+    vi.stubGlobal('ResizeObserver', MockResizeObserver);
+
+    // Portrait virtual display / fitted window where 858 -> 530 produces ~1.6x keyboard zoom
+    let stageHeight = 858;
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (
+      this: HTMLElement
+    ) {
+      if (this.dataset.enso === 'screen-stage') {
+        return new DOMRect(0, 0, 440, stageHeight);
+      }
+      return new DOMRect(0, 0, size.width, size.height);
+    });
+
+    phone.leave();
+    phone = createScreenHarness();
+    phone.sources.displays[0] = {
+      ...phone.sources.displays[0],
+      width: 540,
+      height: 1080,
+    };
+    await phone.enter();
+    phone.frame({
+      sessionId: 's1',
+      seq: 1,
+      sourceId: 'display:1',
+      mimeType: 'image/jpeg',
+      data: 'AA==',
+      width: 540,
+      height: 1080,
+      ts: Date.now(),
+    });
+    await wait(0);
+    const notifyStageResize = async (nextHeight: number, nextSoftKeyboard: number) => {
+      stageHeight = nextHeight;
+      softKeyboard = nextSoftKeyboard;
+      act(() => {
+        window.visualViewport?.dispatchEvent(new Event('resize'));
+        for (const fire of observers) fire();
+      });
+      await wait(0);
+    };
+
+    expect(phone.find('screen-zoom-badge')).toBeNull();
+
+    // Open keyboard and pop up iOS soft keyboard -> zooms to ~1.6x to keep text readable
+    await tap('screen-keyboard-toggle');
+    await notifyStageResize(530, 300);
+    expect(phone.find('screen-zoom-badge')?.textContent).toBe('1.6×');
+
+    // System soft keyboard dismisses while EnsoCode's keyboard bar remains open (keyboardOpen=true)
+    await notifyStageResize(810, 0);
+    expect(phone.find('screen-zoom-badge')).toBeNull();
+
+    // Re-opening soft keyboard zooms cleanly to 1.6x again (not compounded), and closing keyboard bar mid-animation restores to 1.0x
+    await notifyStageResize(530, 300);
+    expect(phone.find('screen-zoom-badge')?.textContent).toBe('1.6×');
+    await tap('screen-keyboard-toggle');
+    expect(phone.find('screen-zoom-badge')).toBeNull();
+    await notifyStageResize(858, 0);
+    expect(phone.find('screen-zoom-badge')).toBeNull();
+  });
 });
