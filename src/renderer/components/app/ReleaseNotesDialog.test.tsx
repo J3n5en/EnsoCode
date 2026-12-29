@@ -106,7 +106,8 @@ function Host({ initial }: { initial: UpdateStatus }) {
 
 async function render(
   element: ReturnType<typeof createElement>,
-  api: Record<string, unknown> = {}
+  api: Record<string, unknown> = {},
+  initialStatus: UpdateStatus | null = null
 ): Promise<void> {
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   vi.stubGlobal('window', window);
@@ -126,7 +127,7 @@ async function render(
         downloadUpdate,
         quitAndInstall,
         checkForUpdates,
-        getState: async () => ({ host: 'desktop', status: null }),
+        getState: async () => ({ host: 'desktop', status: initialStatus }),
         onStatus: (listener: (status: UpdateStatus) => void) => {
           push = listener;
           return () => {};
@@ -183,6 +184,32 @@ describe('ReleaseNotesDialog', () => {
     await act(async () => push({ status: 'error', error: 'net::ERR_INTERNET_DISCONNECTED' }));
     expect(dialog()?.textContent).toContain('Release notes body');
     expect(dialog()?.textContent).toContain('Update failed: net::ERR_INTERNET_DISCONNECTED');
+  });
+
+  it('下载中携带同版本精简 info 时保留原日志，换成更高版本时切换新日志并提示重新下载', async () => {
+    await mount(available);
+    await act(async () =>
+      push({
+        ...downloading(25),
+        info: { version: '9.9.9' },
+      })
+    );
+    expect(dialog()?.textContent).toContain("What's new in 9.9.9");
+    expect(dialog()?.textContent).toContain('Release notes body');
+    expect(dialog()?.textContent).toContain('Downloading update… 25%');
+
+    await act(async () =>
+      push({
+        ...downloading(60),
+        info: { version: '9.9.10', releaseNotes: 'Newer release notes' },
+        supersededFrom: '9.9.9',
+      })
+    );
+    expect(dialog()?.textContent).toContain("What's new in 9.9.10");
+    expect(dialog()?.textContent).toContain('Newer release notes');
+    expect(dialog()?.textContent).toContain(
+      'Found newer version 9.9.10, downloading it instead… 60%'
+    );
   });
 
   it('下载完成后点「重启以更新」先关掉对话框再重启，不和重启等待蒙版叠在一起', async () => {
@@ -335,6 +362,57 @@ iOS：\`xxx.ipa\` 是**未签名**的 ipa（文件名里 ios- 之后是 iOS 版�
 });
 
 describe('UpdateBanner', () => {
+  it('开始下载后横幅仍保留「更新日志」按钮，下载中可随时打开查看并手动关闭', async () => {
+    const bannerNotesButton = () =>
+      [...container.querySelectorAll('button')].find((b) => b.textContent === 'Release notes');
+    const bannerCloseButton = () =>
+      container.querySelector('button[title="Close"]') as HTMLButtonElement | null;
+
+    await render(createElement(UpdateBanner));
+    await act(async () => push(available));
+    expect(bannerNotesButton()).toBeDefined();
+
+    await act(async () => push(downloading(4)));
+    expect(container.textContent).toContain('Downloading update… 4%');
+    expect(bannerNotesButton()).toBeDefined();
+
+    await act(async () => bannerNotesButton()?.click());
+    expect(dialog()?.textContent).toContain("What's new in 9.9.9");
+    expect(dialog()?.textContent).toContain('Release notes body');
+    expect(dialog()?.textContent).toContain('Downloading update… 4%');
+
+    await act(async () => push(downloading(52)));
+    expect(dialog()?.textContent).toContain('Release notes body');
+    expect(dialog()?.textContent).toContain('Downloading update… 52%');
+
+    await act(async () => buttonOf('Later')?.click());
+    expect(dialog()).toBeNull();
+
+    await act(async () => bannerCloseButton()?.click());
+    expect(bannerNotesButton()).toBeUndefined();
+    await act(async () => push(downloading(70)));
+    expect(bannerNotesButton()).toBeUndefined();
+
+    await act(async () => push({ ...available, status: 'downloaded' } as UpdateStatus));
+    expect(bannerNotesButton()).toBeDefined();
+    expect(container.textContent).toContain('Restart to update');
+  });
+
+  it('下载中途挂载横幅时从 getState 同步状态并保留「更新日志」按钮', async () => {
+    const initial: UpdateStatus = {
+      ...downloading(18),
+      info: available.info,
+    };
+    await render(createElement(UpdateBanner), {}, initial);
+    const notes = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent === 'Release notes'
+    );
+    expect(container.textContent).toContain('Downloading update… 18%');
+    expect(notes).toBeDefined();
+    await act(async () => notes?.click());
+    expect(dialog()?.textContent).toContain('Release notes body');
+  });
+
   it('下载失败时更新日志对话框不随横幅消失，关掉后也不会在下次发现新版时自己弹出', async () => {
     await render(createElement(UpdateBanner));
     await act(async () => push(available));

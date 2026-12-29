@@ -596,6 +596,65 @@ describe('安装前复查远端版本', () => {
     });
   });
 
+  it('下载进度与改下更高版本时持续带上完整 info（含 releaseNotes），下载中途查 currentStatus 不丢日志', async () => {
+    vi.resetModules();
+    const { autoUpdaterService: service } = await import('./AutoUpdater');
+    service.init({ on: vi.fn(), once: vi.fn() } as never, true, 'off');
+
+    m.handlers.get('update-available')?.({
+      version: '0.3.16-beta.57',
+      releaseNotes: '## 新功能\n\n- 保留更新日志',
+      releaseName: 'Beta 57',
+    });
+    m.handlers.get('download-progress')?.({
+      percent: 12,
+      bytesPerSecond: 10,
+      total: 100,
+      transferred: 12,
+    });
+
+    expect(m.sent.at(-1)).toMatchObject({
+      status: 'downloading',
+      info: {
+        version: '0.3.16-beta.57',
+        releaseNotes: '## 新功能\n\n- 保留更新日志',
+        releaseName: 'Beta 57',
+      },
+    });
+    expect(service.currentStatus()).toMatchObject({
+      status: 'downloading',
+      info: {
+        version: '0.3.16-beta.57',
+        releaseNotes: '## 新功能\n\n- 保留更新日志',
+      },
+    });
+
+    m.handlers.get('update-downloaded')?.({ version: '0.3.16-beta.57' });
+    m.check.mockResolvedValue({
+      updateInfo: {
+        version: '0.3.16-beta.58',
+        releaseNotes: '## 修复\n\n- beta 58 notes',
+      },
+    });
+    await expect(service.requestRestart()).resolves.toEqual({ ok: false, reason: 'superseded' });
+    expect(m.sent.at(-1)).toMatchObject({
+      status: 'downloading',
+      supersededFrom: '0.3.16-beta.57',
+      info: { version: '0.3.16-beta.58', releaseNotes: '## 修复\n\n- beta 58 notes' },
+    });
+    m.handlers.get('download-progress')?.({
+      percent: 40,
+      bytesPerSecond: 10,
+      total: 100,
+      transferred: 40,
+    });
+    expect(m.sent.at(-1)).toMatchObject({
+      status: 'downloading',
+      supersededFrom: '0.3.16-beta.57',
+      info: { version: '0.3.16-beta.58', releaseNotes: '## 修复\n\n- beta 58 notes' },
+    });
+  });
+
   it('已经在等 agent 安全点准备安装：定时复查不再去问远端，不会在安装途中把手里的包换掉', async () => {
     vi.useFakeTimers();
     try {
