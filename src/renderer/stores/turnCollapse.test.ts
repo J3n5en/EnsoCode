@@ -177,6 +177,29 @@ describe('带图工具行的收起选择', () => {
   });
 });
 
+describe('长消息的展开覆盖', () => {
+  const rows = (conversationId: string) => store().toolRowsByConversation[conversationId] ?? {};
+
+  it('清掉长消息覆盖时保留工具行覆盖和其它会话', () => {
+    store().setToolRowCollapsed('c1', 'message:u1', false);
+    store().setToolRowCollapsed('c1', 'message:u2', false);
+    store().setToolRowCollapsed('c1', 'call-a', true);
+    store().setToolRowCollapsed('c2', 'message:u9', false);
+
+    store().clearMessageCollapses('c1');
+
+    expect(rows('c1')).toEqual({ 'call-a': true });
+    expect(rows('c2')).toEqual({ 'message:u9': false });
+  });
+
+  it('没有长消息覆盖时不改 state 引用', () => {
+    store().setToolRowCollapsed('c1', 'call-a', true);
+    const before = store().toolRowsByConversation;
+    store().clearMessageCollapses('c1');
+    expect(store().toolRowsByConversation).toBe(before);
+  });
+});
+
 /** 两类分桶按会话 id 合计，超出这个数就丢最久没写过的整桶。 */
 const CONVERSATION_BUCKET_LIMIT = 100;
 

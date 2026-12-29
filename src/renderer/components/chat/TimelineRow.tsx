@@ -162,7 +162,11 @@ import { parseAgentNotification, type SubagentNotice } from './agentNotification
 import { CodeBlock } from './CodeBlock';
 import { ConfirmDialog } from './ConfirmDialog';
 import { useChatHost } from './chatHost';
-import { CollapsibleMessageBody, MessageSearchHitContext } from './collapsibleMessage';
+import {
+  CollapsibleMessageBody,
+  MessageCollapseScope,
+  MessageSearchHitContext,
+} from './collapsibleMessage';
 import { compactionFreedPercent } from './contextBreakdown';
 import { renderHighlighted, useChatSearchHighlight } from './highlightQuery';
 import { ImageViewBulkMenu } from './ImageViewBulkMenu';
@@ -193,6 +197,7 @@ import { DcgWarningBadge, ShellFailureBadge, ShellRunStatus } from './ShellStatu
 import { SlashChip, slashChipClass, splitSlashCommand } from './SlashChip';
 import { StepDot } from './StepNode';
 import { SubagentResult } from './SubagentResult';
+import { useSessionCollapseTarget } from './sessionCollapse';
 import { parseSubagentReceipt, subagentErrorReason } from './subagentReceipt';
 import { TaskWrapUpCard } from './TaskWrapUpCard';
 
@@ -1229,6 +1234,7 @@ export function QuoteBlock({ text, originalLines }: { text: string; originalLine
   const bodyRef = useRef<HTMLSpanElement>(null);
   const [overflowing, setOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  useSessionCollapseTarget(expanded, () => setExpanded(false));
   useLayoutEffect(() => {
     const body = bodyRef.current;
     if (!body) return;
@@ -1748,17 +1754,19 @@ export const TimelineRow = memo(function TimelineRow({
             );
           })}
           {item.text && (
-            <MessageSearchHitContext value={activeNth >= 0 ? `${searchQuery}#${activeNth}` : ''}>
-              <UserText
-                text={item.text}
-                searchQuery={searchQuery}
-                activeNth={activeNth}
-                thumbnails={item.images.length}
-                align={fromMain ? 'start' : 'end'}
-                hostTaskWrapUp={item.hostTaskWrapUp === true}
-                at={item.timestamp}
-              />
-            </MessageSearchHitContext>
+            <MessageCollapseScope id={item.turnId ?? item.key} conversationId={conversationId}>
+              <MessageSearchHitContext value={activeNth >= 0 ? `${searchQuery}#${activeNth}` : ''}>
+                <UserText
+                  text={item.text}
+                  searchQuery={searchQuery}
+                  activeNth={activeNth}
+                  thumbnails={item.images.length}
+                  align={fromMain ? 'start' : 'end'}
+                  hostTaskWrapUp={item.hostTaskWrapUp === true}
+                  at={item.timestamp}
+                />
+              </MessageSearchHitContext>
+            </MessageCollapseScope>
           )}
           {isCollapsed ? (
             <CollapsedTurnBar
@@ -1977,6 +1985,7 @@ function DiscardedTurnRow({
   onToggle?: (key: string) => void;
 }) {
   const { t } = useI18n();
+  useSessionCollapseTarget(item.expanded, () => onToggle?.(item.key));
   return (
     <div data-discarded-turn={item.pluginId}>
       <button
@@ -2032,6 +2041,7 @@ function ResumedReplyRow({
   onToggle?: (key: string) => void;
 }) {
   const { t } = useI18n();
+  useSessionCollapseTarget(item.expanded, () => onToggle?.(item.key));
   return (
     <div data-resumed-reply="">
       <button
@@ -2843,6 +2853,7 @@ function ThinkingRow({
   const { toggles, collapseAll, idOf } = useThinkingCollapse();
   const { toggled, setToggled } = useThinkingToggle(toggles, idOf(itemKey));
   const expanded = thinkingRowExpanded(toggled, streaming, expandLiveReasoning);
+  useSessionCollapseTarget(expanded, () => setToggled(false));
   const rowRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<ThinkingCollapseAnchor | null>(null);
   const anchoredToggle = useAnchoredToggle();
@@ -3129,6 +3140,10 @@ function ToolGroupRow({
 }) {
   const { t } = useI18n();
   const compact = useSettingsStore((s) => s.compactReadOnlyTools);
+  useSessionCollapseTarget(item.expanded, () => {
+    if (item.explore?.steps) onToggle?.(exploreStepsKey(item.key));
+    onToggle?.(item.key);
+  });
   const parts: string[] = [];
   if (item.stats.commands > 0)
     parts.push(t('ran {{count}} commands', { count: item.stats.commands }));
@@ -3490,6 +3505,11 @@ function ToolRow({
   const rowRef = useRef<HTMLDivElement>(null);
   const anchoredToggle = useAnchoredToggle();
   const hold = useToolHold();
+  useSessionCollapseTarget(expandable && expanded && !showsImage, () => {
+    setExpanded(false);
+    setUserOpened(false);
+    hold.report(item.key, false);
+  });
   useEffect(() => {
     if (!userOpened) return;
     const node = rowRef.current;

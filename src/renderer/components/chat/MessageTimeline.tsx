@@ -58,6 +58,7 @@ import {
 } from './imageViewCollapse';
 import { NavRail } from './NavRail';
 import { QuoteSelectionButton } from './QuoteSelectionButton';
+import { SessionCollapseButton } from './SessionCollapseButton';
 import {
   isCompactRow,
   isToolStepRow,
@@ -1228,6 +1229,7 @@ export function MessageTimeline({
           >
             <NavRail items={navItems} activeKey={activeNavKey} onJump={jumpTo} />
             {quotable && <QuoteSelectionButton containerRef={rootRef} />}
+            <SessionCollapseButton conversationId={conversationId} />
             {items.length === 0 && !busy ? (
               <EmptyReveal className="flex h-full flex-col items-center justify-center gap-2 overflow-y-auto px-4 text-center">
                 <span className="t-stagger-line t-stagger-line--1 mb-3">

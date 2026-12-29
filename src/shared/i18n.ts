@@ -1692,6 +1692,7 @@ export const zhTranslations: Record<string, string> = {
   'Thought process': '思考过程',
   'Collapse thinking': '收起思考过程',
   'Collapse all thinking': '收起全部思考过程',
+  'Collapse everything': '全部收起',
   'Show image': '查看图片',
   'Show all images': '展开全部图片',
   'Hide all images': '收起全部图片',

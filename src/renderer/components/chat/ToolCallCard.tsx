@@ -20,6 +20,7 @@ import { CopyButton } from './CopyButton';
 import { ImageViewBulkMenu } from './ImageViewBulkMenu';
 import { Markdown } from './Markdown';
 import { StepDot } from './StepNode';
+import { useSessionCollapseTarget } from './sessionCollapse';
 import { ImageViewPlaceholder, ToolImagePreview } from './ToolImagePreview';
 import { useRowCollapseMemory } from './toolRowCollapse';
 
@@ -155,6 +156,7 @@ export function ToolCallCards({
     rowId,
     defaultCollapsed
   );
+  useSessionCollapseTarget(open && !present.cards.some(showsImage), toggleOpen);
   const single = present.grouped ? null : (present.cards[0] ?? null);
   return (
     <div
@@ -254,6 +256,7 @@ function NestedCard({
   const defaultCollapsed =
     card.name === 'image_view' && card.state === 'ok' && !autoExpandImageViews;
   const [open, toggleOpen] = useOpenWhen(showsImage(card), conversationId, rowId, defaultCollapsed);
+  useSessionCollapseTarget(open && !showsImage(card), toggleOpen);
   return (
     <div className="pl-5">
       <ImageViewBulkMenu enabled={isViewedImage(card)}>

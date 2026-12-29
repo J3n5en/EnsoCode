@@ -8,6 +8,7 @@ import {
   useSyncExternalStore,
 } from 'react';
 import type { TimelineItem } from '@/stores/sessions/timeline';
+import { SessionCollapseProvider, SessionCollapseStore } from './sessionCollapse';
 
 /** 折叠瞬间记下的滚动锚点 */
 export interface ThinkingCollapseAnchor {
@@ -319,6 +320,7 @@ export function ThinkingCollapseProvider({
   items?: readonly TimelineItem[];
 }) {
   const toggles = useMemo(() => new ThinkingToggleStore(), []);
+  const sessionCollapse = useMemo(() => new SessionCollapseStore(), []);
   const collapseAll = useCallback(() => toggles.collapseAll(), [toggles]);
   // 流式每个 token 都换 items；身份表没变就沿用旧引用，免得每帧重渲染所有思考行
   const idsRef = useRef<Map<string, string>>(new Map());
@@ -330,6 +332,8 @@ export function ThinkingCollapseProvider({
   const idOf = useCallback((key: string) => ids.get(key) ?? key, [ids]);
   const value = useMemo(() => ({ toggles, collapseAll, idOf }), [toggles, collapseAll, idOf]);
   return (
-    <ThinkingCollapseContext.Provider value={value}>{children}</ThinkingCollapseContext.Provider>
+    <ThinkingCollapseContext.Provider value={value}>
+      <SessionCollapseProvider store={sessionCollapse}>{children}</SessionCollapseProvider>
+    </ThinkingCollapseContext.Provider>
   );
 }

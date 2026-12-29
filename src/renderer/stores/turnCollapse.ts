@@ -16,6 +16,9 @@ import { createJSONStorage, persist, type StateStorage } from 'zustand/middlewar
  */
 export type TurnCollapseMap = Record<string, boolean>;
 
+/** 长消息折叠记录在工具行分桶里的键前缀，避免和工具调用 id 撞键 */
+export const MESSAGE_COLLAPSE_PREFIX = 'message:';
+
 /** 每个会话每类记录最多记住多少条；超出按写入顺序丢最早的，历史很长的会话不会无限增长。 */
 export const TURN_COLLAPSE_LIMIT = 400;
 /**
@@ -42,6 +45,8 @@ interface TurnCollapseState {
     rowIds: readonly string[],
     collapsed: boolean | null
   ) => void;
+  /** 把该会话里所有长消息的显式展开覆盖清掉，回到默认收起 */
+  clearMessageCollapses: (conversationId: string) => void;
   forgetConversation: (conversationId: string) => void;
 }
 
@@ -215,6 +220,19 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
         set((state) => {
           const changes: Record<string, boolean | null> = {};
           for (const rowId of rowIds) changes[rowId] = collapsed;
+          return applyToolRowOverrides(state, conversationId, changes);
+        });
+      },
+
+      clearMessageCollapses: (conversationId) => {
+        set((state) => {
+          const current = state.toolRowsByConversation[conversationId];
+          if (!current) return state;
+          const changes: Record<string, boolean | null> = {};
+          for (const key of Object.keys(current)) {
+            if (key.startsWith(MESSAGE_COLLAPSE_PREFIX)) changes[key] = null;
+          }
+          if (Object.keys(changes).length === 0) return state;
           return applyToolRowOverrides(state, conversationId, changes);
         });
       },
