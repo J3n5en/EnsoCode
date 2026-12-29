@@ -537,4 +537,19 @@ describe('会话级「全部收起」', () => {
     expect(container.textContent).not.toContain('SCHEDULE_DETAIL_BODY');
     expect(collapseButton()).toBe(null);
   });
+
+  it('窄容器下按钮收窄为紧凑图标胶囊避免遮挡正文，宽容器恢复带文案胶囊', async () => {
+    await render();
+    await act(async () => messageToggles()[0]?.click());
+    const button = collapseButton();
+    expect(button).not.toBe(null);
+    expect(button?.getAttribute('aria-label')).toBe('Collapse everything');
+    expect(button?.getAttribute('title')).toBe('Collapse everything');
+    expect(button?.className).toContain('w-7');
+    expect(button?.className).toContain('@min-[36rem]:w-auto');
+    expect(button?.className).toContain('@min-[36rem]:px-2.5');
+    const labelSpan = button?.querySelector('span');
+    expect(labelSpan?.className).toContain('hidden');
+    expect(labelSpan?.className).toContain('@min-[36rem]:inline');
+  });
 });

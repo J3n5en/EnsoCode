@@ -58,10 +58,10 @@ export function SessionCollapseButton({
       aria-label={label}
       title={label}
       onClick={collapseAll}
-      className="absolute top-3 right-3 z-10 inline-flex h-7 items-center gap-1 rounded-full border bg-card px-2.5 text-xs text-muted-foreground shadow-float transition-colors hover:text-foreground"
+      className="absolute top-3 right-3 z-10 inline-flex h-7 w-7 items-center justify-center gap-1 rounded-full border bg-card text-xs text-muted-foreground shadow-float transition-colors hover:text-foreground @min-[36rem]:w-auto @min-[36rem]:px-2.5"
     >
-      <ChevronsUp className="h-3 w-3" />
-      <span>{label}</span>
+      <ChevronsUp className="h-3 w-3 shrink-0" />
+      <span className="hidden @min-[36rem]:inline">{label}</span>
     </button>
   );
 }
