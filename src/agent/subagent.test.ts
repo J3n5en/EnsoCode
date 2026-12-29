@@ -536,4 +536,19 @@ describe('子代理模型选型描述', () => {
     expect(notes).not.toContain('Plain/no-note');
     expect(notes).not.toContain('OpenAI/gpt-6');
   });
+
+  it('agent_type 参数携带 enum 白名单，即使属性描述被 agy 预算裁剪也不会丢失可选子代理名', () => {
+    const tool = createUnifiedSubagentTool({
+      agentTypes: [
+        { name: 'scout', description: 'Read-only recon', systemPrompt: 's', tools: 'readonly' },
+        { name: 'worker', description: 'Implementation', systemPrompt: 'w', tools: 'all' },
+      ],
+      models,
+      invoke: vi.fn(),
+    });
+    const schema = tool.parameters as {
+      properties: { agent_type: { description: string; enum: string[] } };
+    };
+    expect(schema.properties.agent_type.enum).toEqual(['scout', 'worker']);
+  });
 });

@@ -880,7 +880,18 @@ export const useSettingsStore = create<SettingsState>()(
         }));
       },
 
-      removeSkill: (id) => set((state) => ({ skills: state.skills.filter((s) => s.id !== id) })),
+      removeSkill: (id) =>
+        set((state) => ({
+          skills: state.skills.filter((s) => s.id !== id),
+          agentTypes: state.agentTypes.map((t) =>
+            t.skillIds?.includes(id)
+              ? { ...t, skillIds: t.skillIds.filter((sid) => sid !== id) }
+              : t
+          ),
+          presets: state.presets.map((p) =>
+            p.skillIds.includes(id) ? { ...p, skillIds: p.skillIds.filter((sid) => sid !== id) } : p
+          ),
+        })),
 
       toggleBuiltinSkill: (id, enabled) =>
         set((state) => ({
@@ -930,7 +941,19 @@ export const useSettingsStore = create<SettingsState>()(
       },
 
       removeMcpServer: (id) =>
-        set((state) => ({ mcpServers: state.mcpServers.filter((s) => s.id !== id) })),
+        set((state) => ({
+          mcpServers: state.mcpServers.filter((s) => s.id !== id),
+          agentTypes: state.agentTypes.map((t) =>
+            t.mcpServerIds?.includes(id)
+              ? { ...t, mcpServerIds: t.mcpServerIds.filter((mid) => mid !== id) }
+              : t
+          ),
+          presets: state.presets.map((p) =>
+            p.mcpServerIds.includes(id)
+              ? { ...p, mcpServerIds: p.mcpServerIds.filter((mid) => mid !== id) }
+              : p
+          ),
+        })),
 
       // 按源文件路径去重；无文件的内联条目按名称+来源去重
       addInstructions: (instructions) => {

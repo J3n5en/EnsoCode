@@ -1332,6 +1332,63 @@ describe('applyAgentEvent tool-output', () => {
     } as RendererAgentEvent);
     expect(interrupted.toolTodos).toEqual({});
   });
+
+  it('手机端中途首次通过 snapshot 接入运行中的 agy 会话时，接手快照里的 toolEnded 与 toolTodos（已落盘的剔除）', () => {
+    const todos = [{ content: 'step 1', status: 'completed' as const }];
+    const freshPhoneState = {
+      ...base,
+      generation: undefined,
+      status: 'idle' as const,
+      toolEnded: {},
+      toolTodos: {},
+    };
+    const hydrated = applyAgentEvent(freshPhoneState, 's1', {
+      type: 'snapshot',
+      partial: true,
+      sessionId: 's1',
+      sessions: [
+        {
+          identity: identity(),
+          status: 'running',
+          commands: [],
+          messages: [
+            {
+              role: 'assistant',
+              stopReason: 'pending',
+              content: [
+                { type: 'toolCall', id: 'settled-call', name: 'read', arguments: {} },
+                { type: 'toolCall', id: 'agy-done', name: 'bash', arguments: {} },
+                { type: 'toolCall', id: 'agy-todo', name: 'todo', arguments: {} },
+                { type: 'toolCall', id: 'agy-live', name: 'bash', arguments: {} },
+              ],
+            },
+            {
+              role: 'toolResult',
+              toolCallId: 'settled-call',
+              toolName: 'read',
+              content: [],
+            },
+          ],
+          toolEnded: {
+            'settled-call': 'ok',
+            'agy-done': 'ok',
+            'agy-todo': 'ok',
+          },
+          toolTodos: {
+            'settled-call': todos,
+            'agy-todo': todos,
+          },
+        },
+      ],
+    });
+    expect(hydrated.toolEnded).toEqual({
+      'agy-done': 'ok',
+      'agy-todo': 'ok',
+    });
+    expect(hydrated.toolTodos).toEqual({
+      'agy-todo': todos,
+    });
+  });
 });
 
 describe('lastOutputAt stall heartbeat', () => {

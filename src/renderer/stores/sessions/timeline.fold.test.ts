@@ -1028,6 +1028,36 @@ describe('buildTimeline 运行中工具的增量输出', () => {
     expect(settled[0]).toMatchObject({ todos: persisted });
   });
 
+  it('agy 单条流式 assistant 内含多段 thinking -> toolCall 交替时，仅首段前导思考计 step 思考耗时，后续段不重复显示首段秒数', () => {
+    const multiStepStreaming: ProjectedMessage[] = [
+      user('多步排查'),
+      {
+        role: 'assistant',
+        stopReason: 'pending',
+        timing: { stepStartMs: 1_000, thinkingEndMs: 11_800 },
+        content: [
+          { type: 'thinking', text: '第一段思考' },
+          { type: 'toolCall', id: 'c1', name: 'read', arguments: { path: 'a.ts' } },
+          { type: 'thinking', text: '第二段思考' },
+          { type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'ls' } },
+          { type: 'thinking', text: '第三段思考' },
+        ],
+      },
+    ];
+    const items = buildTimeline(multiStepStreaming, true, [], undefined, {
+      toolEnded: { c1: 'ok', c2: 'ok' },
+    });
+    const thinkings = items.filter((item) => item.kind === 'thinking');
+    expect(thinkings).toHaveLength(3);
+    expect(thinkings[0]).toMatchObject({
+      text: '第一段思考',
+      durationMs: 10_800,
+      streaming: false,
+    });
+    expect(thinkings[1]).toMatchObject({ text: '第二段思考', durationMs: null, streaming: false });
+    expect(thinkings[2]).toMatchObject({ text: '第三段思考', durationMs: null, streaming: true });
+  });
+
   it('真实 toolResult 覆盖残留的增量快照', () => {
     const timeline = buildTimeline(
       [

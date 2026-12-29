@@ -448,7 +448,12 @@ function flushActivityInto(
  */
 export function projectMessagesForPip(
   messages: readonly ProjectedMessage[],
-  opts: { isRunning?: boolean; maxItems?: number; baseIndex?: number } = {}
+  opts: {
+    isRunning?: boolean;
+    maxItems?: number;
+    baseIndex?: number;
+    toolEnded?: Readonly<Record<string, 'ok' | 'error'>>;
+  } = {}
 ): NativePipMessage[] {
   const baseIndex = opts.baseIndex ?? 0;
   const start = Math.max(0, messages.length - RAW_WINDOW);
@@ -555,13 +560,18 @@ export function projectMessagesForPip(
       msg.content.forEach((part, k) => {
         if (part.type !== 'toolCall') return;
         const result = part.id ? resultsByCallId.get(part.id) : undefined;
+        const ended = !result && part.id ? opts.toolEnded?.[part.id] : undefined;
         const state: 'running' | 'ok' | 'error' = result
           ? result.isError
             ? 'error'
             : 'ok'
-          : streaming
-            ? 'running'
-            : 'ok';
+          : ended === 'error'
+            ? 'error'
+            : ended === 'ok'
+              ? 'ok'
+              : streaming
+                ? 'running'
+                : 'ok';
         activityBuffer.push({
           kind: 'tool',
           id: `${id}:t${k}`,
@@ -690,6 +700,7 @@ interface PipSession {
   /** requestId → 详细审批/提问卡片 */
   approvalDetails: Map<string, NativePipPendingDetail>;
   askDetails: Map<string, NativePipPendingDetail>;
+  toolEnded: Map<string, 'ok' | 'error'>;
   updatedAt: number;
 }
 
@@ -787,6 +798,7 @@ export class DeskPipTracker {
         asks: new Map(),
         approvalDetails: new Map(),
         askDetails: new Map(),
+        toolEnded: new Map(),
         updatedAt: now,
       };
       this.sessions.set(sessionId, session);
@@ -837,6 +849,7 @@ export class DeskPipTracker {
         session.asks.clear();
         session.approvalDetails.clear();
         session.askDetails.clear();
+        session.toolEnded.clear();
         changed = true;
       }
       return changed;
@@ -856,6 +869,15 @@ export class DeskPipTracker {
           : [];
         const baseIndex = typeof snap.baseIndex === 'number' ? snap.baseIndex : 0;
         const prev = this.sessions.get(sid);
+        const nextToolEnded = new Map<string, 'ok' | 'error'>();
+        if (snap.status === 'running' && prev && prev.status === 'running') {
+          for (const [callId, outcome] of prev.toolEnded) nextToolEnded.set(callId, outcome);
+        }
+        if (snap.status === 'running' && isRecord(snap.toolEnded)) {
+          for (const [callId, outcome] of Object.entries(snap.toolEnded)) {
+            if (outcome === 'ok' || outcome === 'error') nextToolEnded.set(callId, outcome);
+          }
+        }
         const session: PipSession = {
           messages: new Map(messages.map((msg, k) => [baseIndex + k, msg])),
           status: typeof snap.status === 'string' ? snap.status : 'idle',
@@ -863,6 +885,7 @@ export class DeskPipTracker {
           asks: new Map(),
           approvalDetails: new Map(),
           askDetails: new Map(),
+          toolEnded: nextToolEnded,
           updatedAt: lastTimestamp(messages) ?? prev?.updatedAt ?? now,
         };
         if (Array.isArray(snap.pendingApprovals)) {
@@ -892,6 +915,7 @@ export class DeskPipTracker {
           session.asks.clear();
           session.approvalDetails.clear();
           session.askDetails.clear();
+          session.toolEnded.clear();
         }
       }
       return true;
@@ -959,6 +983,20 @@ export class DeskPipTracker {
         session.updatedAt = now;
         return true;
       }
+      case 'tool-output': {
+        if (
+          typeof event.toolCallId !== 'string' ||
+          !event.toolCallId ||
+          (event.ended !== 'ok' && event.ended !== 'error')
+        ) {
+          return false;
+        }
+        const session = this.ensure(sid, now);
+        if (session.toolEnded.get(event.toolCallId) === event.ended) return false;
+        session.toolEnded.set(event.toolCallId, event.ended);
+        session.updatedAt = now;
+        return true;
+      }
       case 'turn-completed':
       case 'turn-failed':
       case 'parent-ended': {
@@ -969,6 +1007,7 @@ export class DeskPipTracker {
         session.asks.clear();
         session.approvalDetails.clear();
         session.askDetails.clear();
+        session.toolEnded.clear();
         session.updatedAt = now;
         return true;
       }
@@ -1054,6 +1093,9 @@ export class DeskPipTracker {
       messages: projectMessagesForPip(tail.messages, {
         isRunning: session?.status === 'running',
         baseIndex: tail.baseIndex,
+        ...(session && session.toolEnded.size > 0
+          ? { toolEnded: Object.fromEntries(session.toolEnded) }
+          : {}),
       }),
       updatedAt: Math.round(params.now ?? Date.now()),
     };

@@ -631,4 +631,50 @@ describe('画中画活跃态与桌面一致', () => {
     ).toBe(true);
     expect(snap(tracker)).toMatchObject({ status: 'idle', activity: null, runningCount: 0 });
   });
+
+  it('完整版：agy 轮内 toolResult 尚未落盘时，按 snapshot.toolEnded 与实时 tool-output.ended 把工具标为完成', () => {
+    const tracker = deskTracker();
+    tracker.applyAgentEventPayload(
+      ev({
+        type: 'snapshot',
+        partial: true,
+        sessionId: 's1',
+        sessions: [
+          {
+            identity: identity('s1'),
+            status: 'running',
+            commands: [],
+            messages: [
+              user('跑多步任务'),
+              assistant([
+                { type: 'toolCall', id: 'c1', name: 'read', arguments: { path: 'a.ts' } },
+                { type: 'toolCall', id: 'c2', name: 'bash', arguments: { command: 'ls' } },
+              ]),
+            ],
+            toolEnded: { c1: 'ok' },
+          },
+        ],
+      })
+    );
+    tracker.setFocusedSession('s1');
+    const mid = snap(tracker).messages.filter((m) => m.role === 'tool' || m.role === 'tool-group');
+    expect(mid.some((m) => m.toolState === 'ok')).toBe(true);
+    expect(mid.some((m) => m.toolState === 'running')).toBe(true);
+
+    expect(
+      tracker.applyAgentEventPayload(
+        ev({
+          type: 'tool-output',
+          identity: identity('s1'),
+          toolCallId: 'c2',
+          output: 'done',
+          ended: 'ok',
+        })
+      )
+    ).toBe(true);
+    const allDone = snap(tracker).messages.filter(
+      (m) => m.role === 'tool' || m.role === 'tool-group'
+    );
+    expect(allDone.every((m) => m.toolState === 'ok')).toBe(true);
+  });
 });

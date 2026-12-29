@@ -1074,6 +1074,19 @@ describe('resolveAgentTypeSpawnConfig 类型级推理预设', () => {
     expect(resolved.config).toMatchObject({ reasoning: 'on', thinkingLevel: 'xhigh' });
   });
 
+  it('子代理类型残留已删除的旧 mcpServerIds / skillIds 时静默跳过，不阻塞派发', () => {
+    setTypeSettings({
+      skillIds: ['deleted-skill-id'],
+      mcpServerIds: ['deleted-mcp-id'],
+    });
+    const parent = resolveModelSelection('p1', 'strong', new Set());
+    if (!parent.ok) throw new Error(parent.error);
+    const resolved = resolveAgentTypeSpawnConfig(`custom:${TYPE_ID}`, parent.selection, new Set());
+    expect(resolved.ok).toBe(true);
+    if (!resolved.ok) return;
+    expect(resolved.config.mcpServers).toEqual([]);
+  });
+
   it('非法取值不透传（与 configuredAgentTypes 同口径）', () => {
     setTypeSettings({ reasoning: 'auto', thinkingLevel: 'extreme' });
     const parent = resolveModelSelection('p1', 'strong', new Set());

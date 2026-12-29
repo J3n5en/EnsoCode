@@ -2255,6 +2255,10 @@ export interface SessionSnapshot {
    * 渲染层据此保留既有消息正文，仅更新状态与元数据。
    */
   messagesOmitted?: true;
+  /** 已收口但 toolResult 尚未落盘的工具结局（agy / Cursor 整轮结束才落盘）：手机端/重连靠它免于一直转圈 */
+  toolEnded?: Record<string, 'ok' | 'error'>;
+  /** 已收口但 toolResult 尚未落盘的 todo 清单快照 */
+  toolTodos?: Record<string, TodoItem[]>;
 }
 
 /** 手动只读快照的水位仅用于重读，不改变自动 snapshot 的兼容契约。 */
@@ -4381,6 +4385,8 @@ export function parseSessionSnapshot(value: unknown): SessionSnapshot | null {
       'planState',
       'requestBody',
       'messagesOmitted',
+      'toolEnded',
+      'toolTodos',
     ]) ||
     !parseAnySessionIdentity(value.identity) ||
     (value.status !== 'idle' && value.status !== 'running' && value.status !== 'failed') ||
@@ -4404,7 +4410,13 @@ export function parseSessionSnapshot(value: unknown): SessionSnapshot | null {
       (typeof value.baseIndex !== 'number' ||
         !Number.isInteger(value.baseIndex) ||
         value.baseIndex < 0)) ||
-    (value.messagesOmitted !== undefined && value.messagesOmitted !== true)
+    (value.messagesOmitted !== undefined && value.messagesOmitted !== true) ||
+    (value.toolEnded !== undefined &&
+      (!isRecord(value.toolEnded) ||
+        Object.values(value.toolEnded).some((entry) => entry !== 'ok' && entry !== 'error'))) ||
+    (value.toolTodos !== undefined &&
+      (!isRecord(value.toolTodos) ||
+        Object.values(value.toolTodos).some((entry) => !isTodoList(entry))))
   ) {
     return null;
   }
