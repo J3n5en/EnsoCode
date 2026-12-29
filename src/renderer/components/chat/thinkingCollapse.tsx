@@ -342,15 +342,8 @@ export function useHasExpandedThinking(thinkingKeys: readonly string[]): boolean
     for (const key of thinkingKeys) set.add(idOf(key));
     return set;
   }, [thinkingKeys, idOf]);
-  const getSnapshot = useCallback(
-    () => toggles.hasExpanded(validIds),
-    [toggles, validIds]
-  );
-  return useSyncExternalStore(
-    toggles.subscribeAll,
-    getSnapshot,
-    () => false
-  );
+  const getSnapshot = useCallback(() => toggles.hasExpanded(validIds), [toggles, validIds]);
+  return useSyncExternalStore(toggles.subscribeAll, getSnapshot, () => false);
 }
 
 /** 一条时间线内共享的「收起全部思考过程」与各块手动展开态；只影响思考块，不碰轮次、工具与 diff 折叠 */

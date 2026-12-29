@@ -27,7 +27,8 @@ export function SessionCollapseButton({
     const messages = new Set<string>();
     for (const row of folded) {
       if (row.kind === 'thinking') thinking.push(row.key);
-      else if (row.kind === 'user') messages.add(`${MESSAGE_COLLAPSE_PREFIX}${row.turnId ?? row.key}`);
+      else if (row.kind === 'user')
+        messages.add(`${MESSAGE_COLLAPSE_PREFIX}${row.turnId ?? row.key}`);
     }
     return { thinkingKeys: thinking, messageKeys: messages };
   }, [folded]);

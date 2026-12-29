@@ -296,9 +296,7 @@ describe('会话级「全部收起」', () => {
   it('Virtuoso 虚拟化卸载已展开的工具组头后，按钮仍显示且点击可收起整组', async () => {
     settings.collapseCompletedActivity = true;
     await render({ virtualize: true });
-    const groupHead = container.querySelector(
-      '[data-enso="tool-row"]'
-    ) as HTMLButtonElement | null;
+    const groupHead = container.querySelector('[data-enso="tool-row"]') as HTMLButtonElement | null;
     expect(groupHead).not.toBe(null);
     expect(thinkingHeads()).toHaveLength(1);
     // 展开工具过程组，组内行平铺出来
@@ -346,15 +344,15 @@ describe('会话级「全部收起」', () => {
     ) as HTMLButtonElement | null;
     expect(head).not.toBe(null);
     await act(async () => head?.click());
-    expect(
-      container.querySelector('[data-enso="reminder-turns"]')?.getAttribute('data-open')
-    ).toBe('true');
+    expect(container.querySelector('[data-enso="reminder-turns"]')?.getAttribute('data-open')).toBe(
+      'true'
+    );
     expect(collapseButton()).not.toBe(null);
 
     await act(async () => collapseButton()?.click());
-    expect(
-      container.querySelector('[data-enso="reminder-turns"]')?.getAttribute('data-open')
-    ).toBe('false');
+    expect(container.querySelector('[data-enso="reminder-turns"]')?.getAttribute('data-open')).toBe(
+      'false'
+    );
     expect(collapseButton()).toBe(null);
   });
 
