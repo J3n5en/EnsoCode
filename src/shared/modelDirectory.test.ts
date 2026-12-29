@@ -67,6 +67,19 @@ describe('referencedModelIds', () => {
     };
     expect([...referencedModelIds(state, 'oauth')]).toEqual(['fixed', 'judge']);
   });
+
+  it('计入工具批次标签和意图预测各自的模型', () => {
+    expect([
+      ...referencedModelIds(
+        {
+          toolBatchLabelModel: { providerId: 'oauth', modelId: 'batch' },
+          intentPredictionModel: { providerId: 'oauth', modelId: 'intent' },
+          titleSummaryModel: { providerId: 'other', modelId: 'title' },
+        },
+        'oauth'
+      ),
+    ]).toEqual(['batch', 'intent']);
+  });
 });
 
 describe('extractModelOverrides', () => {

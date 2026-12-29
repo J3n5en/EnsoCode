@@ -3659,6 +3659,8 @@ export const zhTranslations: Record<string, string> = {
   'Subagent model': '子代理模型',
   'Agent type model': '子代理类型的模型',
   'Title summary model': '标题总结模型',
+  'Tool batch label model': '工具批次标签模型',
+  'Intent prediction model': '输入框意图预测模型',
   'Git commit model': 'Git Commit 模型',
   'Image generation model': '生图模型',
   'Memory distill model': '记忆蒸馏模型',

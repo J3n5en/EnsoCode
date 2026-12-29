@@ -92,6 +92,8 @@ export interface ConfigSyncState {
   defaultModel?: DefaultModelRef | null;
   defaultModelFollowLast?: boolean;
   titleSummaryModel?: DefaultModelRef | null;
+  toolBatchLabelModel?: DefaultModelRef | null;
+  intentPredictionModel?: DefaultModelRef | null;
   gitCommitModel?: DefaultModelRef | null;
   imageGenerationModel?: DefaultModelRef | null;
   memoryDistillModel?: DefaultModelRef | null;

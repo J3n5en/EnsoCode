@@ -70,6 +70,10 @@ function skippedModelReferenceLabel(
       return t('Default model');
     case 'titleSummaryModel':
       return t('Title summary model');
+    case 'toolBatchLabelModel':
+      return t('Tool batch label model');
+    case 'intentPredictionModel':
+      return t('Intent prediction model');
     case 'gitCommitModel':
       return t('Git commit model');
     case 'imageGenerationModel':

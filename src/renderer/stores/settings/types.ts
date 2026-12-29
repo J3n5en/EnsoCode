@@ -375,11 +375,15 @@ export interface SettingsState {
   defaultModelFollowLast: boolean;
   /** 会话标题总结：首条用户消息后用小模型生成短标题；缺省关 */
   titleSummaryEnabled: boolean;
-  /** 工具批次一句话标签：每批工具调用完成后用总结模型生成短标签显示在折叠组头；缺省关 */
+  /** 工具批次一句话标签：每批工具调用完成后用该功能自己的模型生成短标签显示在折叠组头；缺省关 */
   toolBatchLabelEnabled: boolean;
   intentPredictionEnabled: boolean;
-  /** 标题总结、工具批次标签与输入框意图预测共用的独立模型；null = 跟随全局默认模型 */
+  /** 会话标题总结用的模型；null = 跟随全局默认 */
   titleSummaryModel: DefaultModelRef | null;
+  /** 工具批次标签用的模型；null = 跟随全局默认 */
+  toolBatchLabelModel: DefaultModelRef | null;
+  /** 输入框意图预测用的模型；null = 跟随全局默认 */
+  intentPredictionModel: DefaultModelRef | null;
   /** Git 提交面板「AI 生成」用的模型；null = 未配置 */
   gitCommitModel: DefaultModelRef | null;
   /** 是否使用自定义提示词；正文存 userData/git-commit-prompt.txt，不进 settings */
@@ -614,6 +618,8 @@ export interface SettingsState {
   setIntentPredictionEnabled: (value: boolean) => void;
   /** 设置标题总结独立模型；null = 回到跟随全局默认 */
   setTitleSummaryModel: (model: DefaultModelRef | null) => void;
+  setToolBatchLabelModel: (model: DefaultModelRef | null) => void;
+  setIntentPredictionModel: (model: DefaultModelRef | null) => void;
   setGitCommitModel: (model: DefaultModelRef | null) => void;
   setGitCommitPromptCustomized: (value: boolean) => void;
   setImageGenerationModel: (model: DefaultModelRef | null) => void;

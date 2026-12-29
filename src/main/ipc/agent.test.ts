@@ -2669,25 +2669,31 @@ describe('agent IPC 标题总结：回退链全部可解析候选一次性下发
       expect(mocks.appendSessionCustomEntry).not.toHaveBeenCalled();
     });
 
-    it('关闭 titleSummaryEnabled 但开启 toolBatchLabelEnabled → 复用标题模型链并落 tool-batch-label', async () => {
+    it('开启 toolBatchLabelEnabled 时用 toolBatchLabelModel，不读 titleSummaryModel', async () => {
       mocks.readSettings.mockReturnValue({
         'enso-settings': {
           state: {
             titleSummaryEnabled: false,
             toolBatchLabelEnabled: true,
             titleSummaryModel: titleModel,
+            toolBatchLabelModel: { providerId: 'p-batch', modelId: 'm-batch' },
+            defaultModel,
           },
         },
       });
-      mocks.resolveModelSelection.mockReturnValue({
+      mocks.resolveModelSelection.mockImplementation((providerId: string, modelId: string) => ({
         ok: true,
-        selection: { config: config(titleModel) },
-      });
+        selection: { config: config({ providerId, modelId }) },
+      }));
       emitBatch();
       await vi.waitFor(() => expect(mocks.appendSessionCustomEntry).toHaveBeenCalledTimes(1));
+      expect(mocks.resolveModelSelection.mock.calls.map((call) => call[0])).toEqual([
+        'p-batch',
+        'p-default',
+      ]);
       expect(mocks.completeText).toHaveBeenCalledWith(
         expect.objectContaining({
-          candidates: [config(titleModel)],
+          candidates: [config({ providerId: 'p-batch', modelId: 'm-batch' }), config(defaultModel)],
           maxTokens: 128,
           reasoning: 'off',
         })
@@ -2698,6 +2704,31 @@ describe('agent IPC 标题总结：回退链全部可解析候选一次性下发
           kind: 'tool-batch-label',
           callId: 'call-1',
           label: 'Read a.ts',
+        })
+      );
+    });
+
+    it('toolBatchLabelModel 为 null 时回退 defaultModel，不落到 titleSummaryModel', async () => {
+      mocks.readSettings.mockReturnValue({
+        'enso-settings': {
+          state: {
+            toolBatchLabelEnabled: true,
+            titleSummaryModel: titleModel,
+            toolBatchLabelModel: null,
+            defaultModel,
+          },
+        },
+      });
+      mocks.resolveModelSelection.mockImplementation((providerId: string, modelId: string) => ({
+        ok: true,
+        selection: { config: config({ providerId, modelId }) },
+      }));
+      emitBatch();
+      await vi.waitFor(() => expect(mocks.completeText).toHaveBeenCalled());
+      expect(mocks.resolveModelSelection.mock.calls.map((call) => call[0])).toEqual(['p-default']);
+      expect(mocks.completeText).toHaveBeenCalledWith(
+        expect.objectContaining({
+          candidates: [config(defaultModel)],
         })
       );
     });

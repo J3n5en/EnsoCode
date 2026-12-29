@@ -76,11 +76,12 @@ describe('intent prediction IPC', () => {
     expect(mocks.completeText).not.toHaveBeenCalled();
   });
 
-  it('resolves titleSummaryModel -> defaultModel -> sessionModel candidates and calls completeText', async () => {
+  it('resolves intentPredictionModel -> defaultModel -> sessionModel and ignores titleSummaryModel', async () => {
     mocks.readSettings.mockReturnValue({
       'enso-settings': {
         state: {
           intentPredictionEnabled: true,
+          intentPredictionModel: { providerId: 'intent-p', modelId: 'intent-m' },
           titleSummaryModel: { providerId: 'title-p', modelId: 'title-m' },
           defaultModel: { providerId: 'default-p', modelId: 'default-m' },
         },
@@ -94,7 +95,7 @@ describe('intent prediction IPC', () => {
     expect(mocks.completeText).toHaveBeenCalledWith(
       expect.objectContaining({
         candidates: [
-          { settingsProviderId: 'title-p', modelId: 'title-m' },
+          { settingsProviderId: 'intent-p', modelId: 'intent-m' },
           { settingsProviderId: 'default-p', modelId: 'default-m' },
           { settingsProviderId: 'session-p', modelId: 'session-m' },
         ],
@@ -103,6 +104,36 @@ describe('intent prediction IPC', () => {
         reasoning: 'off',
       })
     );
+  });
+
+  it('intentPredictionModel 为 null 时回退 defaultModel，不落到 titleSummaryModel', async () => {
+    mocks.readSettings.mockReturnValue({
+      'enso-settings': {
+        state: {
+          intentPredictionEnabled: true,
+          intentPredictionModel: null,
+          titleSummaryModel: { providerId: 'title-p', modelId: 'title-m' },
+          defaultModel: { providerId: 'default-p', modelId: 'default-m' },
+        },
+      },
+    });
+    expect(await invoke(IPC_CHANNELS.INTENT_PREDICT, validRequest)).toEqual({
+      ok: true,
+      suggestion: 'Run the test suite',
+      cached: false,
+    });
+    expect(mocks.completeText).toHaveBeenCalledWith(
+      expect.objectContaining({
+        candidates: [
+          { settingsProviderId: 'default-p', modelId: 'default-m' },
+          { settingsProviderId: 'session-p', modelId: 'session-m' },
+        ],
+      })
+    );
+    expect(mocks.resolveModelSelection.mock.calls.map((call) => call[0])).toEqual([
+      'default-p',
+      'session-p',
+    ]);
   });
 
   it('rejects malformed requests and forwards abort requests', async () => {

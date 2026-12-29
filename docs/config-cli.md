@@ -135,7 +135,11 @@ enso config get providers.<id>            # apiKey、Authorization 等显示为 
 
 `secretaryContextGenerationsEnabled`（布尔，缺省 `false`）是「实验功能 → 秘书」下的上下文分代开关：开启后秘书家会话在上下文超过阈值时自动执行静默 flush 并就地换代；关闭后停止触发新换代（退回单文件追加 + pi 原生压缩），已有旧代历史依然完整可读、可检索。热生效，无需重启，仅限本机，不参与配置同步。因字段名含 `secret` 子串，在 `fieldPolicy.ts` 登记为 `not-secret` 豁免。
 
-`toolBatchLabelEnabled`（布尔，缺省 `false`）控制每批工具调用完成后是否用总结模型生成一句话标签并显示在时间线折叠工具组头部（与会话标题总结共用 `titleSummaryModel` 回退链）。只接受布尔值，热生效（下一次工具批次完成时读取），无需重启，参与配置同步。
+`toolBatchLabelEnabled`（布尔，缺省 `false`）控制每批工具调用完成后是否生成一句话标签并显示在时间线折叠工具组头部。模型走 `toolBatchLabelModel`，不再读 `titleSummaryModel`。只接受布尔值，热生效（下一次工具批次完成时读取），无需重启，参与配置同步。
+
+`toolBatchLabelModel`（`{ providerId, modelId }` 或 `null`，默认 `null`）是工具批次标签使用的模型。`null` 跟随全局默认，再回退到当前会话模型。热生效，参与配置同步。
+
+`intentPredictionModel`（`{ providerId, modelId }` 或 `null`，默认 `null`）是输入框意图预测使用的模型。`null` 跟随全局默认，再回退到当前会话模型。不读 `titleSummaryModel`。热生效，参与配置同步。
 
 `disabledBuiltinSkills`（字符串数组，缺省 `[]`）记录在「设置 → Skills」中停用的通用内置 skill id（如 `"builtin:enso-config"`）。只接受不重复的已知内置 skill id，热生效（斜杠菜单立即更新，新会话生效），无需重启，不参与配置同步。
 

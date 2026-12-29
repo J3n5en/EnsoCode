@@ -190,6 +190,8 @@ export const SETTINGS_STATE_FIELDS = [
   'toolBatchLabelEnabled',
   'intentPredictionEnabled',
   'titleSummaryModel',
+  'toolBatchLabelModel',
+  'intentPredictionModel',
   'gitCommitModel',
   'gitCommitPromptCustomized',
   'imageGenerationModel',

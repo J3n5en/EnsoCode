@@ -29,7 +29,7 @@ import { normalizeExaApiKey, parseWebSearchChain } from '@shared/webSearchChain'
  */
 
 /** 当前持久化数据版本；改数据形状时 +1 并在 `migrateSettings` 里加一段 */
-export const SETTINGS_VERSION = 19;
+export const SETTINGS_VERSION = 20;
 
 /** 已移除的语音输入字段：旧 settings.json 里还有就忽略，不进 store */
 const REMOVED_VOICE_FIELDS = [
@@ -139,6 +139,9 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
  * 幂等：对已是稀疏表的条目重跑 extractModelOverrides 结果不变。
  * v16 → v17：强调色新增「跟随主题」并成为默认；旧版把默认 violet 也落了盘，
  * 无法区分是否主动选择，统一迁为 theme（Enso 主题的强调色同为紫，视觉不变）。
+ * v19 → v20：标题总结、工具批次标签、输入框意图预测各自有模型。
+ * 已开启且还没有自己模型字段的功能，继承当时的 titleSummaryModel；关掉的不继承。
+ * 字段已存在（含 null）保持原值。再跑一遍结果相同。
  */
 export function migrateSettings(persisted: unknown, version: number): unknown {
   if (version >= SETTINGS_VERSION) return persisted;
@@ -281,7 +284,29 @@ export function migrateSettings(persisted: unknown, version: number): unknown {
       }),
     };
   }
+  if (version < 20) {
+    const inherited = plainModelRef(state.titleSummaryModel);
+    if (inherited) {
+      let next = state;
+      const copyWhenEnabled = (enabledKey: string, modelKey: string) => {
+        if (state[enabledKey] !== true || state[modelKey] !== undefined) return;
+        if (next === state) next = { ...state };
+        next[modelKey] = { ...inherited };
+      };
+      copyWhenEnabled('toolBatchLabelEnabled', 'toolBatchLabelModel');
+      copyWhenEnabled('intentPredictionEnabled', 'intentPredictionModel');
+      state = next;
+    }
+  }
   return state;
+}
+
+function plainModelRef(value: unknown): { providerId: string; modelId: string } | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const { providerId, modelId } = value as { providerId?: unknown; modelId?: unknown };
+  if (typeof providerId !== 'string' || providerId.length === 0) return null;
+  if (typeof modelId !== 'string' || modelId.length === 0) return null;
+  return { providerId, modelId };
 }
 
 function migrateAgentToolModes(state: Record<string, unknown>): Record<string, unknown> {

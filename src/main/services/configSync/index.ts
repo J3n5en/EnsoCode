@@ -242,6 +242,8 @@ export const CONFIG_SYNC_FIELD_POLICY = {
   toolBatchLabelEnabled: { mode: 'portable' },
   intentPredictionEnabled: { mode: 'portable' },
   titleSummaryModel: { mode: 'portable' },
+  toolBatchLabelModel: { mode: 'portable' },
+  intentPredictionModel: { mode: 'portable' },
   gitCommitModel: { mode: 'portable' },
   gitCommitPromptCustomized: {
     mode: 'excluded',

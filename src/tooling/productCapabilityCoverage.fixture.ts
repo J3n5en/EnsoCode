@@ -219,6 +219,10 @@ export const SETTINGS_DATA_COVERAGE = {
     'Composer intent prediction ghost-text preference; not an Enso capability.'
   ),
   titleSummaryModel: excluded('Conversation title summary preference; not an Enso capability.'),
+  toolBatchLabelModel: excluded('Tool batch label model preference; not an Enso capability.'),
+  intentPredictionModel: excluded(
+    'Composer intent prediction model preference; not an Enso capability.'
+  ),
   gitCommitModel: excluded('Changes panel AI commit message model; not an Enso capability.'),
   gitCommitPromptCustomized: excluded(
     'Changes panel AI commit message prompt flag; not an Enso capability.'
@@ -505,6 +509,10 @@ export const SETTINGS_ACTION_COVERAGE = {
     'Composer intent prediction ghost-text preference; not an Enso capability.'
   ),
   setTitleSummaryModel: excluded('Conversation title summary preference; not an Enso capability.'),
+  setToolBatchLabelModel: excluded('Tool batch label model preference; not an Enso capability.'),
+  setIntentPredictionModel: excluded(
+    'Composer intent prediction model preference; not an Enso capability.'
+  ),
   setGitCommitModel: excluded('Changes panel AI commit message model; not an Enso capability.'),
   setGitCommitPromptCustomized: excluded(
     'Changes panel AI commit message prompt flag; not an Enso capability.'
