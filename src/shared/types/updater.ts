@@ -14,7 +14,7 @@ export interface UpdateStatus {
     | 'downloaded'
     | 'applying'
     | 'error';
-  /** available/downloaded 时携带的版本信息(白名单可序列化字段) */
+  /** available/downloading/downloaded 时携带的版本信息(白名单可序列化字段) */
   info?: {
     version: string;
     releaseNotes?: string;

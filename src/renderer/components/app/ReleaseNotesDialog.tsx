@@ -174,16 +174,26 @@ export function ReleaseNotesDialog({
   const { t } = useI18n();
   const restart = useRestartToUpdate(host);
   // downloading / error / checking 状态不带 info：沿用最近一次的版本信息，下载期间日志不清空
-  const lastInfo = useRef(status?.info);
-  if (status?.info) lastInfo.current = status.info;
+  const lastInfo = useRef(status?.status === 'not-available' ? undefined : status?.info);
+  if (status?.info && status.status !== 'not-available') {
+    lastInfo.current =
+      lastInfo.current?.version === status.info.version
+        ? { ...lastInfo.current, ...status.info }
+        : status.info;
+  }
   const info = lastInfo.current;
   const notes = info?.releaseNotes;
   const grouped = notes ? parseGroupedReleaseNotes(notes) : null;
   const progress =
     status?.status === 'downloading'
-      ? t('Downloading update… {{percent}}%', {
-          percent: Math.round(status.progress?.percent ?? 0),
-        })
+      ? status.supersededFrom
+        ? t('Found newer version {{version}}, downloading it instead… {{percent}}%', {
+            version: info?.version ?? '',
+            percent: Math.round(status.progress?.percent ?? 0),
+          })
+        : t('Downloading update… {{percent}}%', {
+            percent: Math.round(status.progress?.percent ?? 0),
+          })
       : status?.status === 'error'
         ? status.errorKind === 'channel-metadata-missing'
           ? t(CHANNEL_METADATA_MISSING_TEXT)
