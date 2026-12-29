@@ -2150,6 +2150,20 @@ export const useSessionsStore = create<SessionsState>()(
               ? event.deadlineAt
               : undefined;
           const toolCallId = event.type === 'tool-output' ? event.toolCallId : undefined;
+          const toolEndedStatus =
+            event.type === 'tool-output' &&
+            currentConversation.status === 'running' &&
+            event.ended !== undefined &&
+            currentConversation.toolEnded?.[event.toolCallId] !== event.ended
+              ? event.ended
+              : undefined;
+          const toolTodosList =
+            event.type === 'tool-output' &&
+            currentConversation.status === 'running' &&
+            event.ended !== undefined &&
+            event.todos !== undefined
+              ? event.todos
+              : undefined;
           const toolHeartbeat =
             event.type === 'tool-output' &&
             currentConversation.status === 'running' &&
@@ -2162,6 +2176,8 @@ export const useSessionsStore = create<SessionsState>()(
             advance ||
             toolHeartbeat ||
             toolDeadline !== undefined ||
+            toolEndedStatus !== undefined ||
+            toolTodosList !== undefined ||
             clearAttempted
           ) {
             set((state) =>
@@ -2174,6 +2190,22 @@ export const useSessionsStore = create<SessionsState>()(
                       toolDeadlineAt: {
                         ...(state.conversations[id]?.toolDeadlineAt ?? {}),
                         [toolCallId]: toolDeadline,
+                      },
+                    }
+                  : {}),
+                ...(toolEndedStatus !== undefined && toolCallId !== undefined
+                  ? {
+                      toolEnded: {
+                        ...(state.conversations[id]?.toolEnded ?? {}),
+                        [toolCallId]: toolEndedStatus,
+                      },
+                    }
+                  : {}),
+                ...(toolTodosList !== undefined && toolCallId !== undefined
+                  ? {
+                      toolTodos: {
+                        ...(state.conversations[id]?.toolTodos ?? {}),
+                        [toolCallId]: toolTodosList,
                       },
                     }
                   : {}),

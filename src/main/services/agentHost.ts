@@ -1764,7 +1764,6 @@ export function resolveAgentTypeSpawnConfig(
   }
 
   const resources = resolveAgentTypeResources(definition);
-  if (!resources.ok) return resources;
   const disabledTools = resolveDisabledBuiltinTools(state?.disabledBuiltinTools, {
     disabledBuiltinTools: projectDisabledBuiltinTools(state?.projects, context?.projectId),
   });
@@ -3741,33 +3740,28 @@ function resolveAgentTypeResources(
   definition: Pick<RuntimeAgentType, 'skillIds' | 'mcpServerIds' | 'pluginSkillPaths'> & {
     source?: MemberAgentType['source'];
   }
-):
-  | { ok: true; skillPaths: readonly string[]; mcpServers: readonly McpServerSpawnConfig[] }
-  | { ok: false; error: string } {
+): { ok: true; skillPaths: readonly string[]; mcpServers: readonly McpServerSpawnConfig[] } {
   const state = readSettingsState();
   const skills = Array.isArray(state?.skills) ? state.skills.filter(isSkillEntry) : [];
   const servers = Array.isArray(state?.mcpServers) ? state.mcpServers.filter(isMcpServerEntry) : [];
-  const skillPaths = (definition.skillIds ?? []).map(
-    (id) => skills.find((skill) => skill.id === id)?.path ?? resolveBuiltinSkillEntry(id)?.path
-  );
-  if (skillPaths.some((entry) => !entry)) {
-    return { ok: false, error: 'Agent type references an unavailable skill.' };
-  }
-  const mcpEntries = (definition.mcpServerIds ?? []).map((id) =>
-    servers.find((server) => server.id === id)
-  );
-  if (mcpEntries.some((entry) => !entry)) {
-    return { ok: false, error: 'Agent type references an unavailable MCP server.' };
-  }
+  // 与 enabledSkillPaths / enabledMcpServers / secretarySkillPaths 同口径：已删除的旧 skillId / mcpServerId 静默跳过，避免残留 ID 让整个子代理类型（尤其默认 worker）永久不可用
+  const skillPaths = (definition.skillIds ?? [])
+    .map(
+      (id) => skills.find((skill) => skill.id === id)?.path ?? resolveBuiltinSkillEntry(id)?.path
+    )
+    .filter((entry): entry is string => Boolean(entry));
+  const mcpEntries = (definition.mcpServerIds ?? [])
+    .map((id) => servers.find((server) => server.id === id))
+    .filter((entry): entry is McpServerEntry => Boolean(entry));
   return {
     ok: true,
     skillPaths: dedupePaths([
-      ...(skillPaths as string[]),
+      ...skillPaths,
       ...(definition.pluginSkillPaths ?? []),
       // 与父会话同口径挂上生效中的内置 skill；Bot 成员与 Bot 会话一样只挂勾选的
       ...(definition.source === 'bot' ? [] : enabledBuiltinSkillPaths(state)),
     ]),
-    mcpServers: mcpEntries.map((entry) => toMcpSpawnConfig(entry!)),
+    mcpServers: mcpEntries.map((entry) => toMcpSpawnConfig(entry)),
   };
 }
 

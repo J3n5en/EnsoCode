@@ -1287,6 +1287,7 @@ function buildMessageTimeline(
     // 空占位 part，按「最后一个 part」判会把正在生成的块误判为已完结
     const replyRowsBefore = items.length;
     const lastActiveIndex = findLastActivePartIndex(message.content);
+    let seenNonThinkingPart = false;
     message.content.forEach((part, partIndex) => {
       const key = `${absIndex}-${partIndex}`;
       const isStreamingPart = isLastMessage && partIndex === lastActiveIndex;
@@ -1299,6 +1300,7 @@ function buildMessageTimeline(
           if (pieces.length === 0) return;
           // 无标签：保持原文（含首尾空白），避免改已有 text 行形态
           if (pieces.length === 1 && pieces[0].kind === 'text') {
+            seenNonThinkingPart = true;
             const isTurnEnd = isLastStepOfTurn && !streaming;
             items.push({
               kind: 'text',
@@ -1329,6 +1331,7 @@ function buildMessageTimeline(
               });
               return;
             }
+            seenNonThinkingPart = true;
             const isTurnEnd = isLastStepOfTurn && !pieceStreaming && i === pieces.length - 1;
             items.push({
               kind: 'text',
@@ -1349,8 +1352,10 @@ function buildMessageTimeline(
         }
         case 'thinking':
           if (part.text) {
-            // 思考耗时：step 起点到首个非 thinking 输出（无则到 step 完成）
-            const timing = message.timing;
+            // 思考耗时：step 起点到首个非 thinking 输出（无则到 step 完成）。
+            // agy 轮内多步会暂存在同一条流式 assistant 里（thinking -> toolCall -> thinking -> ...），
+            // message.timing 只对应首个前导思考段，后续思考段不复用首段耗时。
+            const timing = seenNonThinkingPart ? undefined : message.timing;
             const end = timing?.thinkingEndMs ?? timing?.completedMs;
             items.push({
               kind: 'thinking',
@@ -1364,6 +1369,7 @@ function buildMessageTimeline(
           }
           return;
         case 'toolCall': {
+          seenNonThinkingPart = true;
           const result = results.get(part.id);
           // 已收口但 toolResult 还没落地（agy / Cursor 轮末才落盘）：按收口结果显示，不再转圈
           const ended = result ? undefined : toolEnded?.[part.id];
@@ -1492,6 +1498,7 @@ function buildMessageTimeline(
           return;
         }
         default:
+          seenNonThinkingPart = true;
           return;
       }
     });

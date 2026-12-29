@@ -347,6 +347,8 @@ interface SnapshotEvent {
     messages: unknown[];
     baseIndex?: number;
     customEntries?: unknown[];
+    toolEnded?: Record<string, 'ok' | 'error'>;
+    toolTodos?: Record<string, unknown>;
   }[];
 }
 
@@ -395,9 +397,17 @@ function toolCallIds(messages: unknown[]): Set<string> {
   return ids;
 }
 
+function trimByToolIds<T>(
+  record: Record<string, T> | undefined,
+  ids: ReadonlySet<string>
+): Record<string, T> | undefined {
+  if (!record) return undefined;
+  const kept = Object.entries(record).filter(([id]) => ids.has(id));
+  return kept.length > 0 ? Object.fromEntries(kept) : undefined;
+}
+
 /** 工具批次标签每批一条、随会话无限增长（长会话数百 KB）：只留尾窗里用得上的 */
-function trimBatchLabels(entries: unknown[], messages: unknown[]): unknown[] {
-  const ids = toolCallIds(messages);
+function trimBatchLabels(entries: unknown[], ids: ReadonlySet<string>): unknown[] {
   return entries.filter((entry) => {
     const e = entry as { kind?: unknown; callId?: unknown } | null;
     return e?.kind !== 'tool-batch-label' || (typeof e.callId === 'string' && ids.has(e.callId));
@@ -413,13 +423,19 @@ function trimSnapshot(event: SnapshotEvent): SnapshotEvent {
     sessions: event.sessions.map((session) => {
       const tail = takeSnapshotTail(session.messages, session.messages.length, limits);
       if (tail.baseIndex === 0) return session;
+      const ids = toolCallIds(tail.messages);
+      const trimmedEnded = trimByToolIds(session.toolEnded, ids);
+      const trimmedTodos = trimByToolIds(session.toolTodos, ids);
+      const { toolEnded: _ended, toolTodos: _todos, ...rest } = session;
       return {
-        ...session,
+        ...rest,
         messages: tail.messages,
         baseIndex: (session.baseIndex ?? 0) + tail.baseIndex,
         ...(session.customEntries
-          ? { customEntries: trimBatchLabels(session.customEntries, tail.messages) }
+          ? { customEntries: trimBatchLabels(session.customEntries, ids) }
           : {}),
+        ...(trimmedEnded ? { toolEnded: trimmedEnded } : {}),
+        ...(trimmedTodos ? { toolTodos: trimmedTodos } : {}),
       };
     }),
   };

@@ -383,6 +383,23 @@ describe('SessionSupervisor tool duration', () => {
     expect(ended('enso_t2')[0]).not.toHaveProperty('todos');
     expect(ended('r1')[0]).not.toHaveProperty('todos');
     expect(ended('enso_t3')).toEqual([expect.objectContaining({ todos: [] })]);
+
+    // 手机端中途拉取 snapshot 时，尚未落盘 toolResult 的收口结局与 todo 清单随快照下发
+    events.length = 0;
+    supervisor.handleCommand({ type: 'snapshot', sessionId: parent.sessionId });
+    const snapEvent = events.find(
+      (event): event is Extract<AgentWorkerEvent, { type: 'snapshot' }> => event.type === 'snapshot'
+    );
+    expect(snapEvent?.sessions[0]?.toolEnded).toEqual({
+      enso_t1: 'ok',
+      enso_t2: 'ok',
+      r1: 'ok',
+      enso_t3: 'ok',
+    });
+    expect(snapEvent?.sessions[0]?.toolTodos).toEqual({
+      enso_t1: todos,
+      enso_t3: [],
+    });
     await supervisor.shutdown();
   });
 

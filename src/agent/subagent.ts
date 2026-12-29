@@ -528,6 +528,7 @@ export function createUnifiedSubagentTool(deps: UnifiedSubagentDeps): ToolDefini
           ? {
               agent_type: {
                 type: 'string',
+                enum: typeNames,
                 description: `Agent type: ${deps.agentTypes
                   .map((type) => `${type.name} (${type.description || 'custom'})`)
                   .join('; ')}`,

@@ -490,11 +490,22 @@ export function applyAgentEvent(
       backgroundTasks: snapshot.backgroundTasks ?? [],
       subagents: snapshot.subagents ?? [],
       // 同轮补快照不能抹掉正在显示的工具输出与去重基准；已经收口的工具不保留旧尾巴。
+      // 手机端/重连窗口中途接入时 continuingRun 为 false，须合并快照带下来的 toolEnded / toolTodos，否则 agy 轮内已完成工具会一直转圈。
       toolOutputs: continuingRun ? omitKeys(state.toolOutputs, completedTools) : {},
       toolStartedAt: continuingRun ? omitKeys(state.toolStartedAt ?? {}, completedTools) : {},
       toolDeadlineAt: continuingRun ? omitKeys(state.toolDeadlineAt ?? {}, completedTools) : {},
-      toolEnded: continuingRun ? omitKeys(state.toolEnded ?? {}, completedTools) : {},
-      toolTodos: continuingRun ? omitKeys(state.toolTodos ?? {}, completedTools) : {},
+      toolEnded: running
+        ? omitKeys(
+            { ...(continuingRun ? state.toolEnded : undefined), ...snapshot.toolEnded },
+            completedTools
+          )
+        : {},
+      toolTodos: running
+        ? omitKeys(
+            { ...(continuingRun ? state.toolTodos : undefined), ...snapshot.toolTodos },
+            completedTools
+          )
+        : {},
       historyBaseIndex: keepPrefix ? localBase : snapBase > 0 ? snapBase : undefined,
       ...(state.priorGenerations ? { priorGenerations: state.priorGenerations } : {}),
       ...(snapshot.planState ? { planState: snapshot.planState } : {}),
