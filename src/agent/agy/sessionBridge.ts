@@ -355,7 +355,7 @@ export function attachAgyBridgeToSession(
         skills
       );
 
-      const pendingSteer = live?.hasPendingSteer?.() === true;
+      const pendingSteer = live?.hasPendingSteer?.(input.messages) === true;
       const priorFingerprint = agyPriorHistoryFingerprint(input.messages);
       const stored = resumable ? readAgySessionRecord(storeFile, options.ensoSessionId) : undefined;
       const compactedLocally = hasLeadingCompactionSummary(input.messages);
@@ -467,6 +467,10 @@ export function attachAgyBridgeToSession(
   session.subscribe(((event: SessionEvent) => {
     if (event.type === 'agent_start') {
       lastAssistantWasAgy = false;
+      return;
+    }
+    if (event.type === 'agent_settled') {
+      live?.discardPendingSteers?.();
       return;
     }
     if (event.type === 'agent_end') {

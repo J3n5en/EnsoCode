@@ -1318,6 +1318,71 @@ describe('long-running MCP keepalive, allowSession gate integration, plan projec
     expect(assistantTexts.join('\n')).toContain(`steered-images:1:${png2}`);
     expect(assistantTexts.join('\n')).toContain('turn-after-steer');
   });
+
+  it('does not let a withdrawn steer suppress historyDiverged rebuild or leak orphan steer state', async () => {
+    const fakeCli = fileURLToPath(new URL('./fixtures/fakeAgy.mjs', import.meta.url));
+    const logDir = mkdtempSync(path.join(tmpdir(), 'agy-withdrawn-steer-'));
+    cleanups.push(() => rmSync(logDir, { recursive: true, force: true }));
+    const logFile = path.join(logDir, 'rpc.jsonl');
+    writeFileSync(logFile, '');
+
+    let sessionOpens = 0;
+    let sessionCloses = 0;
+    let openedSession: AgySession | undefined;
+    setAgySessionOpener(async (opts) => {
+      sessionOpens += 1;
+      const inner = await openAgySession({
+        ...opts,
+        command: process.execPath,
+        args: [fakeCli],
+        env: {
+          ...process.env,
+          FAKE_AGY_LOG: logFile,
+          ...(sessionOpens === 1 ? { FAKE_AGY_SCRIPT: 'steer' } : {}),
+        },
+        timeoutMs: 8_000,
+      });
+      openedSession = inner;
+      return {
+        ...inner,
+        close: async () => {
+          sessionCloses += 1;
+          await inner.close();
+        },
+      };
+    });
+
+    const { session } = await setup('enso-withdrawn-steer-diverge');
+    let withdrawn = false;
+    session.subscribe((event) => {
+      if (withdrawn || event.type !== 'message_update') return;
+      withdrawn = true;
+      void steerActiveSession(session, '撤回的插话', undefined, (detach) => {
+        detach();
+      });
+    });
+
+    await session.prompt('第一轮');
+    await session.waitForIdle();
+    expect(withdrawn).toBe(true);
+    expect(openedSession?.hasPendingSteer?.()).toBe(false);
+    expect(openedSession?.phase().phase).toBe('session-ready');
+
+    // 制造真实历史分叉（例如中途穿插了其他模型回合），再回到 agy：必须识别 historyDiverged 并关闭重建
+    session.sessionManager.appendMessage({
+      role: 'user',
+      content: [{ type: 'text', text: 'GPT 穿插问题' }],
+      timestamp: Date.now(),
+    });
+    session.sessionManager.appendMessage(reply([{ type: 'text', text: 'GPT side reply' }]));
+    session.refreshContext();
+
+    await session.prompt('切回 agy 继续');
+    await session.waitForIdle();
+
+    expect(sessionCloses).toBe(1);
+    expect(sessionOpens).toBe(2);
+  });
 });
 
 const SECRETARY_PROFILE: SecretaryProfile = {

@@ -138,8 +138,10 @@ export interface AgySession {
    * `turn()` 认出它并接上已经在流的回答，不再发 prompt。
    */
   steer(messages: readonly PromptMessage[]): boolean;
-  /** 是否存在已向 agy 发出、尚未被 pi 下一轮 `turn()` 认领的在途插话段 */
-  hasPendingSteer?(): boolean;
+  /** 是否存在已向 agy 发出、尚未被 pi 下一轮 `turn()` 认领的在途插话段；传入 messages 时进一步校验本轮消息是否真能认领 */
+  hasPendingSteer?(messages?: readonly PromptMessage[]): boolean;
+  /** 整轮结束后清理从未被 pi 认领的孤儿插话段（如已撤回的插话），释放缓冲并复位空闲阶段 */
+  discardPendingSteers?(): void;
   /** 清空当前会话的内存级 allowSession 白名单 */
   clearSessionPermissions?(): void;
   close(): Promise<void>;
@@ -256,12 +258,18 @@ export async function openAgySession(options: {
   };
   const owner = () => segments.find((segment) => !segment.flow.closed);
 
+  const settleIdle = () => {
+    if (phase.phase === 'prompting' && !segments.some((segment) => !segment.flow.closed)) {
+      phase = transitionAgySession(phase, { type: 'prompt-finished' });
+    }
+  };
   const finish = (segment: Segment) => {
     if (segment.timer) clearTimeout(segment.timer);
     segment.timer = undefined;
     if (!segment.flow.closed) segment.flow = { ...segment.flow, closed: true };
     for (const waiter of segment.sinkWaiters.splice(0)) waiter(segment.sink);
     segment.finish();
+    if (!segment.sink) settleIdle();
   };
   const step = (segment: Segment, event: FlowEvent) => {
     // 已中止的段只等 agy 回 cancelled 或宽限期满，不再按流程挂计时器
@@ -330,11 +338,6 @@ export async function openAgySession(options: {
       segment.aborted = true;
       if (segment.response !== undefined) finish(segment);
       else segment.timer = setTimeout(() => finish(segment), CANCEL_GRACE_MS);
-    }
-  };
-  const settleIdle = () => {
-    if (phase.phase === 'prompting' && !segments.some((segment) => !segment.flow.closed)) {
-      phase = transitionAgySession(phase, { type: 'prompt-finished' });
     }
   };
   const release = (done: readonly Segment[]) => {
@@ -673,10 +676,29 @@ export async function openAgySession(options: {
         sendPrompt(segment, sessionId, blocks);
         return true;
       },
-      hasPendingSteer: () =>
-        segments.some(
+      hasPendingSteer: (messages) => {
+        if (phase.phase === 'closed' || phase.phase === 'failed') return false;
+        if (messages !== undefined) return adoptSteered(segments, messages).adopted.length > 0;
+        return segments.some(
           (segment) => segment.steerMatch !== undefined && !segment.sink && !segment.aborted
-        ),
+        );
+      },
+      discardPendingSteers: () => {
+        const orphans = segments.filter(
+          (segment) => segment.steerMatch !== undefined && !segment.sink
+        );
+        if (orphans.length === 0) return;
+        const hasOpen = orphans.some((segment) => !segment.flow.closed && !segment.aborted);
+        if (hasOpen && (phase.phase === 'session-ready' || phase.phase === 'prompting')) {
+          proc.rpc.notify('session/cancel', { sessionId });
+        }
+        for (const segment of orphans) {
+          segment.aborted = true;
+          segment.buffered.length = 0;
+          finish(segment);
+        }
+        release(orphans);
+      },
       clearSessionPermissions: () => {
         sessionAllowed.clear();
       },
