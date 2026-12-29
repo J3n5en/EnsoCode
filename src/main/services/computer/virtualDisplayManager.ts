@@ -59,8 +59,8 @@ interface ActiveVirtualDisplay {
 }
 
 const DEFAULT_TEARDOWN_SETTLE_MS = 150;
-const DISPLAY_LISTED_POLL_MS = 50;
-const DISPLAY_LISTED_ATTEMPTS = 40;
+const DISPLAY_LISTED_POLL_MS = 20;
+const DISPLAY_LISTED_ATTEMPTS = 100;
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));

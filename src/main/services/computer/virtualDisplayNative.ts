@@ -40,7 +40,7 @@ export interface VirtualDisplayNativeOptions {
 
 const DEFAULT_ONLINE_TIMEOUT_MS = 3000;
 const DEFAULT_OFFLINE_TIMEOUT_MS = 2000;
-const DEFAULT_POLL_INTERVAL_MS = 50;
+const DEFAULT_POLL_INTERVAL_MS = 20;
 
 const SRGB_RED_PRIMARY = { x: 0.64, y: 0.33 };
 const SRGB_GREEN_PRIMARY = { x: 0.3, y: 0.6 };
@@ -108,7 +108,7 @@ export function createVirtualDisplayNative(
             const target = spec.modes[0];
             for (let attempt = 0; attempt < 6; attempt++) {
               if (bindings.selectRawMode(created.displayId, target, spec.hiDPI)) break;
-              await sleep(25);
+              await sleep(15);
             }
           }
           activeHandles.set(created.handle, created.displayId);

@@ -120,7 +120,7 @@ export interface WinVirtualDisplayNativeOptions {
 
 const DEFAULT_ONLINE_TIMEOUT_MS = 4_000;
 const DEFAULT_OFFLINE_TIMEOUT_MS = 2_500;
-const DEFAULT_POLL_INTERVAL_MS = 50;
+const DEFAULT_POLL_INTERVAL_MS = 20;
 
 const defaultSleep = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));

@@ -325,6 +325,12 @@ interface ActiveSession {
   tapQuery: { tap: ActiveSession['tap']; result: Promise<boolean> } | null;
   /** 同一原因连续被拒只记一次日志 */
   lastInputError?: string;
+  /** 每次切换画面源递增，防止 Native 后台兜底同步把过期源写回隐藏 Chromium driver */
+  sourceEpoch: number;
+  /** 当前代次的后台兜底同步任务；真正降级 WebRTC/JPEG 前 await 它落定 */
+  driverSync?: Promise<void>;
+  /** 串行化真正调用 driver.switchSource / updateOptions 的写操作，防止乱序覆盖 */
+  driverOp?: Promise<void>;
   /** 切源与调画质都会重开采集流，必须逐个执行，否则后完成的会把旧源换回来 */
   captureTail: Promise<unknown>;
   idleTimer: ReturnType<typeof setTimeout> | undefined;
@@ -450,6 +456,51 @@ export class RemoteScreenController {
     return this.driver;
   }
 
+  private formatDisplays(
+    rawDisplays: readonly {
+      id: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      scaleFactor?: number;
+    }[]
+  ): RemoteScreenDisplay[] {
+    const primaryId = this.deps.primaryDisplayId() ?? rawDisplays[0]?.id ?? null;
+    return rawDisplays.map((display, index) => ({
+      kind: 'display',
+      id: `display:${display.id}`,
+      name:
+        display.id === primaryId || (primaryId === null && index === 0)
+          ? `Display ${index + 1} (Primary)`
+          : `Display ${index + 1}`,
+      width: Math.max(1, Math.round(display.width)),
+      height: Math.max(1, Math.round(display.height)),
+      x: Math.round(display.x),
+      y: Math.round(display.y),
+      scaleFactor: display.scaleFactor ?? 1,
+      primary: display.id === primaryId || (primaryId === null && index === 0),
+    }));
+  }
+
+  private formatWindows(rawWindows: readonly ComputerWindowInfo[]): RemoteScreenWindow[] {
+    return rawWindows
+      .filter((win) => win.width >= 40 && win.height >= 40)
+      .slice(0, 40)
+      .map((win) => ({
+        kind: 'window',
+        id: `window:${win.id}`,
+        app: win.app,
+        name: win.title ? `${win.app} — ${win.title}` : win.app,
+        width: Math.round(win.width),
+        height: Math.round(win.height),
+        x: Math.round(win.x),
+        y: Math.round(win.y),
+        primary: false,
+        ...(win.focused ? { focused: true } : {}),
+      }));
+  }
+
   async listSources(): Promise<RemoteScreenSourceList> {
     const enabled = this.deps.isEnabled();
     const backend = this.deps.getBackend();
@@ -466,38 +517,8 @@ export class RemoteScreenController {
       preflightOk ||
       caps.capturePermission === 'granted' ||
       (caps.platform !== 'darwin' && caps.capture);
-    const primaryId = this.deps.primaryDisplayId() ?? rawDisplays[0]?.id ?? null;
-
-    const displays: RemoteScreenDisplay[] = rawDisplays.map((display, index) => ({
-      kind: 'display',
-      id: `display:${display.id}`,
-      name:
-        display.id === primaryId || (primaryId === null && index === 0)
-          ? `Display ${index + 1} (Primary)`
-          : `Display ${index + 1}`,
-      width: Math.max(1, Math.round(display.width)),
-      height: Math.max(1, Math.round(display.height)),
-      x: Math.round(display.x),
-      y: Math.round(display.y),
-      scaleFactor: display.scaleFactor ?? 1,
-      primary: display.id === primaryId || (primaryId === null && index === 0),
-    }));
-
-    const windows: RemoteScreenWindow[] = rawWindows
-      .filter((win) => win.width >= 40 && win.height >= 40)
-      .slice(0, 40)
-      .map((win) => ({
-        kind: 'window',
-        id: `window:${win.id}`,
-        app: win.app,
-        name: win.title ? `${win.app} — ${win.title}` : win.app,
-        width: Math.round(win.width),
-        height: Math.round(win.height),
-        x: Math.round(win.x),
-        y: Math.round(win.y),
-        primary: false,
-        ...(win.focused ? { focused: true } : {}),
-      }));
+    const displays = this.formatDisplays(rawDisplays);
+    const windows = this.formatWindows(rawWindows);
 
     return {
       supported: true,
@@ -516,18 +537,27 @@ export class RemoteScreenController {
   }
 
   private async resolveSource(sourceId: string): Promise<RemoteScreenSource | null> {
-    const list = await this.listSources();
-    if (sourceId === 'primary' || sourceId === 'desktop') {
-      return list.displays.find((d) => d.primary) ?? list.displays[0] ?? null;
+    const backend = this.deps.getBackend();
+    if (sourceId === 'primary' || sourceId === 'desktop' || sourceId.startsWith('display:')) {
+      const displays = this.formatDisplays(await backend.displays().catch(() => []));
+      if (sourceId === 'primary' || sourceId === 'desktop') {
+        return displays.find((d) => d.primary) ?? displays[0] ?? null;
+      }
+      return displays.find((d) => d.id === sourceId || d.id === `display:${sourceId}`) ?? null;
     }
-    const displayMatch = list.displays.find(
-      (d) => d.id === sourceId || d.id === `display:${sourceId}`
-    );
+    if (sourceId.startsWith('window:')) {
+      const windows = this.formatWindows(await backend.windows().catch(() => []));
+      return windows.find((w) => w.id === sourceId || w.id === `window:${sourceId}`) ?? null;
+    }
+    const [rawDisplays, rawWindows] = await Promise.all([
+      backend.displays().catch(() => []),
+      backend.windows().catch(() => []),
+    ]);
+    const displays = this.formatDisplays(rawDisplays);
+    const displayMatch = displays.find((d) => d.id === sourceId || d.id === `display:${sourceId}`);
     if (displayMatch) return displayMatch;
-    const windowMatch = list.windows.find(
-      (w) => w.id === sourceId || w.id === `window:${sourceId}`
-    );
-    return windowMatch ?? null;
+    const windows = this.formatWindows(rawWindows);
+    return windows.find((w) => w.id === sourceId || w.id === `window:${sourceId}`) ?? null;
   }
 
   async start(
@@ -661,6 +691,7 @@ export class RemoteScreenController {
       drag: null,
       tap: null,
       tapQuery: null,
+      sourceEpoch: 0,
       captureTail: Promise.resolve(),
       idleTimer: undefined,
     };
@@ -791,6 +822,7 @@ export class RemoteScreenController {
 
   private pauseCapture(session: ActiveSession): void {
     if (session.capture.kind === 'locked') return;
+    session.sourceEpoch += 1;
     session.capture = { kind: 'locked' };
     void this.endDrag(session).catch(() => undefined);
     session.video?.stopped('screen-locked');
@@ -966,6 +998,7 @@ export class RemoteScreenController {
       driverEnded: false,
     };
     session.secureDesktop = sd;
+    session.sourceEpoch += 1;
     // UAC 始终展示在主物理屏，按主屏边界映射远控点位
     void this.deps
       .getBackend()
@@ -1216,6 +1249,7 @@ export class RemoteScreenController {
       source.height !== session.source.height
     ) {
       const previous = session.source;
+      session.sourceEpoch += 1;
       session.nativeCrop = null;
       session.source = source;
       session.rect = {
@@ -1280,6 +1314,93 @@ export class RemoteScreenController {
     );
   }
 
+  /** Native 活跃切显示器时，隐藏 Chromium 兜底采集窗在后台异步跟进；带代次校验防旧源反写 */
+  private syncFallbackDriverForSource(
+    session: ActiveSession,
+    source: RemoteScreenDisplay,
+    epoch: number
+  ): void {
+    const stillValid = () =>
+      this.active === session &&
+      session.sourceEpoch === epoch &&
+      session.capture.kind !== 'locked' &&
+      !session.secureDesktop;
+    const sync = (async () => {
+      if (!stillValid()) return;
+      // 只读解析立刻发起，不被已作废源的 desktopCapturer 重试队列阻塞
+      const mediaSourceId = await this.deps.resolveMediaSourceId(source).catch(() => null);
+      if (!stillValid()) return;
+      if (!mediaSourceId) {
+        console.warn(
+          `[remote-screen] desktopCapturer did not resolve '${source.id}' yet; continuing switch on active native stream`
+        );
+        return;
+      }
+      const op = (session.driverOp ?? Promise.resolve())
+        .catch(() => undefined)
+        .then(async () => {
+          if (!stillValid()) return;
+          try {
+            await this.ensureDriver().switchSource(
+              mediaSourceId,
+              session.opts.maxWidth,
+              session.opts.maxHeight
+            );
+          } catch (error) {
+            console.warn(
+              `[remote-screen] fallback driver switchSource failed for '${source.id}'; continuing on native stream`,
+              error
+            );
+            return;
+          }
+          if (stillValid() && this.nativeSession?.activeSessionId === session.sessionId) {
+            this.driver?.confirmWebRtcVideo(session.sessionId);
+          }
+        });
+      session.driverOp = op;
+      await op;
+    })();
+    session.driverSync = sync;
+  }
+
+  /** Native 活跃调画质时，后台异步通知隐藏 Chromium 兜底 driver，不阻塞 Native 立即生效 */
+  private syncFallbackDriverOptions(session: ActiveSession, opts: RemoteScreenStreamOptions): void {
+    const epoch = session.sourceEpoch;
+    const prevSync = session.driverSync ?? Promise.resolve();
+    const sync = prevSync
+      .catch(() => undefined)
+      .then(async () => {
+        if (
+          this.active !== session ||
+          session.sourceEpoch !== epoch ||
+          session.capture.kind === 'locked' ||
+          session.secureDesktop ||
+          session.secureDesktopReopening
+        ) {
+          return;
+        }
+        const op = (session.driverOp ?? Promise.resolve())
+          .catch(() => undefined)
+          .then(async () => {
+            if (
+              this.active !== session ||
+              session.sourceEpoch !== epoch ||
+              session.capture.kind === 'locked' ||
+              session.secureDesktop ||
+              session.secureDesktopReopening
+            ) {
+              return;
+            }
+            await this.ensureDriver()
+              .updateOptions(opts)
+              .catch(() => undefined);
+          });
+        session.driverOp = op;
+        await op;
+      });
+    session.driverSync = sync;
+  }
+
   private async applySource(
     session: ActiveSession,
     sourceId: string
@@ -1288,50 +1409,49 @@ export class RemoteScreenController {
     if (!source) {
       return { ok: false, error: `Screen source '${sourceId}' not found.` };
     }
+    const nativeDisplayActive =
+      source.kind === 'display' && this.nativeSession?.activeSessionId === session.sessionId;
     // 锁屏时只记下选了哪个，解锁后按它重开；
-    // 原生直连（enso-screen-stream）在切显示器时由 DXGI/SCK 按物理坐标直采，
-    // 隐藏 Chromium 采集窗仅作降级兜底，不应因 desktopCapturer 热插拔延迟阻塞或回滚原生虚拟屏切换。
-    if (session.capture.kind !== 'locked') {
-      const nativeDisplayActive =
-        source.kind === 'display' && this.nativeSession?.activeSessionId === session.sessionId;
+    // 原生直连（enso-screen-stream）在切显示器时由 DXGI/SCK 按物理坐标秒切，
+    // 隐藏 Chromium 采集窗仅作降级兜底，放到后台异步同步，避免阻塞虚拟屏切换 1.5~3.5 秒。
+    if (session.capture.kind !== 'locked' && !nativeDisplayActive) {
+      session.sourceEpoch += 1;
+      if (session.driverSync) {
+        await session.driverSync.catch(() => undefined);
+      }
+      if (this.active !== session) {
+        return { ok: false, error: 'Session closed during source switch.' };
+      }
       const mediaSourceId = await this.deps.resolveMediaSourceId(source).catch(() => null);
       if (!mediaSourceId) {
-        if (!nativeDisplayActive) {
-          return { ok: false, error: `Unable to resolve capture stream for '${source.id}'.` };
-        }
-        console.warn(
-          `[remote-screen] desktopCapturer did not resolve '${source.id}' yet; continuing switch on active native stream`
+        return { ok: false, error: `Unable to resolve capture stream for '${source.id}'.` };
+      }
+      try {
+        await this.ensureDriver().switchSource(
+          mediaSourceId,
+          session.opts.maxWidth,
+          session.opts.maxHeight
         );
-      } else {
-        try {
-          await this.ensureDriver().switchSource(
-            mediaSourceId,
-            session.opts.maxWidth,
-            session.opts.maxHeight
-          );
-        } catch (error) {
-          if (!nativeDisplayActive) {
-            return {
-              ok: false,
-              error: error instanceof Error ? error.message : String(error),
-            };
-          }
-          console.warn(
-            `[remote-screen] fallback driver switchSource failed for '${source.id}'; continuing on native stream`,
-            error
-          );
-        }
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
       }
     }
     if (this.active !== session) {
       return { ok: false, error: 'Session closed during source switch.' };
     }
+    const nextEpoch = ++session.sourceEpoch;
     const previousSource = session.source;
     const prevCropSourceId = session.nativeCrop?.sourceId ?? null;
     session.nativeCrop = null;
     void this.endDrag(session).catch(() => undefined);
     session.source = source;
     this.nativeSession?.onSourceChanged(session.sessionId, source);
+    if (session.capture.kind !== 'locked' && nativeDisplayActive && source.kind === 'display') {
+      this.syncFallbackDriverForSource(session, source, nextEpoch);
+    }
     if (session.lockPreview) this.startLockPreview(session);
     session.rect = { x: source.x, y: source.y, width: source.width, height: source.height };
     session.rectUpdatedAt = this.now();
@@ -1376,19 +1496,22 @@ export class RemoteScreenController {
     session: ActiveSession,
     opts: RemoteScreenStreamOptions
   ): Promise<RemoteScreenUpdateOptionsResult> {
-    try {
-      if (
-        session.capture.kind !== 'locked' &&
-        !session.secureDesktop &&
-        !session.secureDesktopReopening
-      ) {
-        await this.ensureDriver().updateOptions(opts);
+    const nativeActive = this.nativeSession?.activeSessionId === session.sessionId;
+    if (!nativeActive) {
+      try {
+        if (
+          session.capture.kind !== 'locked' &&
+          !session.secureDesktop &&
+          !session.secureDesktopReopening
+        ) {
+          await this.ensureDriver().updateOptions(opts);
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error),
+        };
       }
-    } catch (error) {
-      return {
-        ok: false,
-        error: error instanceof Error ? error.message : String(error),
-      };
     }
     if (this.active !== session) {
       return { ok: false, error: 'Session closed during quality update.' };
@@ -1408,6 +1531,14 @@ export class RemoteScreenController {
       opts.fps,
       opts.relayLimit ?? null
     );
+    if (
+      nativeActive &&
+      session.capture.kind !== 'locked' &&
+      !session.secureDesktop &&
+      !session.secureDesktopReopening
+    ) {
+      this.syncFallbackDriverOptions(session, opts);
+    }
     this.resetIdleTimer(session);
     const baseRect = session.nativeCrop ? session.rect : session.source;
     const scaled = fitAspectSize(baseRect.width, baseRect.height, opts.maxWidth, opts.maxHeight);
@@ -1970,6 +2101,12 @@ export class RemoteScreenController {
         case 'request-offer': {
           this.nativeSession?.stop();
           if (session.nativeCrop) this.clearNativeCrop(session, true);
+          if (session.driverSync) {
+            await session.driverSync.catch(() => undefined);
+            if (this.active !== session || this.isCapturePaused(session) || session.secureDesktop) {
+              return { ok: true };
+            }
+          }
           session.video?.ended('computer', 'superseded');
           session.video = this.newVideoAttempt((session.video?.number ?? 0) + 1);
           session.mdnsPending = new Set();
@@ -2001,6 +2138,10 @@ export class RemoteScreenController {
         case 'downgrade':
           this.nativeSession?.stop();
           if (session.nativeCrop) this.clearNativeCrop(session, true);
+          if (session.driverSync) {
+            await session.driverSync.catch(() => undefined);
+            if (this.active !== session) return { ok: true };
+          }
           session.mode = 'jpeg';
           (session.video ?? this.newVideoAttempt(0)).ended('phone', signal.reason);
           driver.downgradeWebRtc(signal.sessionId, signal.reason);
@@ -2922,6 +3063,7 @@ export class RemoteScreenController {
     }
     this.bannerPassthroughDepth = 0;
     session.leaseAbort.abort();
+    session.sourceEpoch += 1;
     session.nativeCrop = null;
     this.nativeSession?.stop();
     this.driver?.stop();
@@ -3230,6 +3372,7 @@ export class RemoteScreenController {
           return;
         }
         const prev = session.source;
+        session.sourceEpoch += 1;
         session.capture = { kind: 'running' };
         session.nativeCrop = null;
         session.source = nextSource;
