@@ -4188,4 +4188,103 @@ describe('Windows UAC secure desktop', () => {
       sourceId: 'display:1',
     });
   });
+
+  it('switches displays immediately on active Native without waiting for Chromium desktopCapturer, drops stale async syncs, and awaits sync before WebRTC fallback', async () => {
+    const onSourceChanged = vi.fn();
+    let resolveVirtualMedia!: (id: string | null) => void;
+    let resolvePrimaryMedia!: (id: string | null) => void;
+    const resolveMediaSourceId = vi.fn(async (source: { id: string }) => {
+      if (source.id === 'display:99') {
+        return new Promise<string | null>((resolve) => {
+          resolveVirtualMedia = resolve;
+        });
+      }
+      if (source.id === 'display:1' && onSourceChanged.mock.calls.length > 0) {
+        return new Promise<string | null>((resolve) => {
+          resolvePrimaryMedia = resolve;
+        });
+      }
+      return `screen:${source.id.replace(/^display:/, '')}:0`;
+    });
+
+    const h = makeHarness({
+      resolveMediaSourceId,
+      createNativeSession: (sink) => {
+        let activeSid: string | null = null;
+        return {
+          get activeSessionId() {
+            return activeSid;
+          },
+          requestOffer: async (req) => {
+            activeSid = req.sessionId;
+            sink.onActive(req.sessionId);
+          },
+          setAnswer: vi.fn(),
+          addIce: vi.fn(),
+          requestKeyframe: vi.fn(),
+          pause: () => true,
+          resume: () => true,
+          updateOptions: vi.fn(),
+          setCrop: vi.fn(() => true),
+          clearCrop: vi.fn(),
+          onSourceChanged,
+          downgrade: vi.fn(),
+          stop: vi.fn(),
+          dispose: vi.fn(),
+        };
+      },
+    });
+    h.backend.displays = vi.fn(async () => [
+      { id: '1', x: 0, y: 0, width: 1920, height: 1080, scaleFactor: 2 },
+      { id: '99', x: 1920, y: 0, width: 880, height: 1520, scaleFactor: 2 },
+    ]);
+
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    await h.controller.signal(1, {
+      kind: 'request-native-offer',
+      sessionId: started.sessionId,
+      codecs: ['hevc', 'h264'],
+    });
+
+    const windowsCallsBefore = vi.mocked(h.backend.windows).mock.calls.length;
+    // Switching to virtual display returns immediately while desktopCapturer is still pending
+    const switchedToVd = await h.controller.switchSource(1, started.sessionId, 'display:99');
+    expect(switchedToVd).toMatchObject({ ok: true, sourceId: 'display:99' });
+    expect(onSourceChanged).toHaveBeenCalledWith(
+      started.sessionId,
+      expect.objectContaining({ id: 'display:99' })
+    );
+    // Display-only switch must not enumerate all desktop windows
+    expect(vi.mocked(h.backend.windows).mock.calls.length).toBe(windowsCallsBefore);
+    expect(h.driver.switchSource).not.toHaveBeenCalled();
+
+    // User immediately switches back to display:1 before display:99 desktopCapturer finishes
+    const switchedBack = await h.controller.switchSource(1, started.sessionId, 'display:1');
+    expect(switchedBack).toMatchObject({ ok: true, sourceId: 'display:1' });
+
+    // Stale display:99 resolution arrives late: epoch guard must discard it without touching driver
+    resolveVirtualMedia('screen:99:0');
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(h.driver.switchSource).not.toHaveBeenCalledWith(
+      'screen:99:0',
+      expect.anything(),
+      expect.anything()
+    );
+
+    // Now request WebRTC fallback while display:1 background sync is still in flight:
+    // requestWebRtcOffer must wait until fallback driver switches to display:1 first
+    const offerPromise = h.controller.signal(1, {
+      kind: 'request-offer',
+      sessionId: started.sessionId,
+    });
+    await Promise.resolve();
+    expect(h.driver.requestWebRtcOffer).not.toHaveBeenCalled();
+
+    resolvePrimaryMedia('screen:1:0');
+    await offerPromise;
+    expect(h.driver.switchSource).toHaveBeenCalledWith('screen:1:0', 1280, 800);
+    expect(h.driver.requestWebRtcOffer).toHaveBeenCalledTimes(1);
+  });
 });
