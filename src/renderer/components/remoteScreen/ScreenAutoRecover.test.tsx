@@ -765,5 +765,56 @@ describe('remote screen recovery', () => {
       });
       expect(playSpy).toHaveBeenCalledTimes(2);
     });
+
+    it('ignores a delayed native-downgrade after legacy WebRTC is already active', async () => {
+      await phone.enter();
+      const peer = await playVideo();
+      expect(mode()).toBe('webrtc');
+      phone.api.signal.mockClear();
+
+      await act(async () => {
+        phone.event({ kind: 'native-downgrade', sessionId: 's1', reason: 'native-dc-closed' });
+        await Promise.resolve();
+      });
+
+      expect(mode()).toBe('webrtc');
+      expect(peer.closed).toBe(false);
+      expect(sent('request-offer')).toHaveLength(0);
+    });
+
+    it('arms connect timer and keeps retry alive when legacy offer after native-downgrade is dropped in background', async () => {
+      await phone.enter();
+      picture('s1', 1);
+      // 模拟 Native 曾经成功出帧（videoRetry 进入 playing）
+      await playVideo();
+      await act(async () => {
+        phone.event({
+          kind: 'started',
+          sessionId: 's1',
+          sourceId: 'display:1',
+          width: 1600,
+          height: 900,
+          mode: 'native' as unknown as 'webrtc',
+        });
+        await Promise.resolve();
+      });
+      expect(mode()).toBe('native');
+
+      // 后台收到 native-downgrade，且后续 legacy request-offer 没收到 webrtc-offer
+      await show(false);
+      phone.api.signal.mockClear();
+      await act(async () => {
+        phone.event({ kind: 'native-downgrade', sessionId: 's1', reason: 'native-dc-closed' });
+        await Promise.resolve();
+      });
+      expect(mode()).toBe('jpeg');
+      expect(phone.get('screen-native-canvas').className).toContain('hidden');
+      expect(phone.get('screen-jpeg-layer').className).not.toContain('opacity-0');
+
+      // 回到前台后必须能重新拉起 WebRTC，而不是因 videoRetry 卡在 playing 永久停在 JPEG
+      phone.api.signal.mockClear();
+      await show(true);
+      expect(sent('request-offer')).toHaveLength(1);
+    });
   });
 });

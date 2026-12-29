@@ -3029,9 +3029,20 @@ export function ScreenLiveView({
           return;
         case 'native-downgrade':
           nativeBlockedRef.current = true;
+          // 已切到标准 WebRTC 后才姗姗来迟的 native-downgrade 不能拆掉现有连接
+          if (pcRef.current && !nativeClientRef.current && modeRef.current !== 'native') {
+            return;
+          }
+          videoRetryRef.current.ended(Date.now());
           teardownPeerRef.current(false);
-          if (sessionIdRef.current === ev.sessionId && !pcRef.current) {
-            sendLegacyWebRtcOfferRequestRef.current(ev.sessionId);
+          if (
+            sessionIdRef.current === ev.sessionId &&
+            !pcRef.current &&
+            !linkDownRef.current &&
+            hostLockStateRef.current === 'unlocked' &&
+            !secureDesktopActiveRef.current
+          ) {
+            requestWebRtcUpgradeRef.current(ev.sessionId);
           }
           return;
         case 'audio-offer':
