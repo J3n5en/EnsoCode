@@ -36,6 +36,9 @@ html.${IMMERSIVE_FRAME_CLASS} [data-enso="canvas"] {
   padding-bottom: var(--enso-safe-bottom, 0px);
   padding-left: var(--enso-safe-left, 0px);
 }
+html.${IMMERSIVE_FRAME_CLASS}:not(.bg-image-enabled) [data-slot="background-layer"] {
+  background-color: var(--background) !important;
+}
 html.${IMMERSIVE_FRAME_CLASS}:not(.bg-image-enabled) [data-enso="title-bar"]::before {
   content: '';
   position: absolute;
