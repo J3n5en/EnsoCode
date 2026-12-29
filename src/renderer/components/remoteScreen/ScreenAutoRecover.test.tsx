@@ -658,5 +658,65 @@ describe('remote screen recovery', () => {
       await show(true);
       expect(sent('request-offer').length).toBeGreaterThan(offersBefore);
     });
+
+    it('rebuilds a WebRTC peer on iOS foreground return when the video track ended even if ICE still reports connected', async () => {
+      await phone.enter();
+      await playVideo();
+      expect(mode()).toBe('webrtc');
+
+      const video = phone.get('screen-video-layer') as HTMLVideoElement;
+      Object.defineProperty(video, 'srcObject', {
+        configurable: true,
+        value: {
+          getVideoTracks: () => [{ kind: 'video', readyState: 'ended' }],
+        },
+      });
+
+      await show(false);
+      const offersBefore = sent('request-offer').length;
+      await show(true);
+      expect(sent('request-offer').length).toBeGreaterThan(offersBefore);
+    });
+
+    it('kicks video.play() on enso:foreground even when video.paused is false', async () => {
+      await phone.enter();
+      await playVideo();
+      expect(mode()).toBe('webrtc');
+
+      const video = phone.get('screen-video-layer') as HTMLVideoElement;
+      Object.defineProperty(video, 'paused', { configurable: true, value: false });
+      const playSpy = vi.spyOn(video, 'play').mockResolvedValue(undefined);
+
+      await act(async () => {
+        window.dispatchEvent(new Event('enso:foreground'));
+        await Promise.resolve();
+      });
+      expect(playSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('resets mode back to jpeg on native-downgrade instead of leaving a dead canvas', async () => {
+      await phone.enter();
+      await act(async () => {
+        phone.event({
+          kind: 'started',
+          sessionId: 's1',
+          sourceId: 'display:1',
+          width: 1600,
+          height: 900,
+          mode: 'native' as unknown as 'webrtc',
+        });
+        await Promise.resolve();
+      });
+      expect(mode()).toBe('native');
+
+      const offersBefore = sent('request-offer').length;
+      await act(async () => {
+        phone.event({ kind: 'native-downgrade', sessionId: 's1', reason: 'native-dc-closed' });
+        await Promise.resolve();
+      });
+
+      expect(mode()).toBe('jpeg');
+      expect(sent('request-offer').length).toBeGreaterThan(offersBefore);
+    });
   });
 });

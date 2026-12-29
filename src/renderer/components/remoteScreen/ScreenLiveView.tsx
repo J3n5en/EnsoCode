@@ -704,6 +704,7 @@ export function ScreenLiveView({
   const nativeBlockedRef = useRef(false);
   const lastLockStateQueryRef = useRef(0);
   const nativeFirstFrameSentRef = useRef(false);
+  const nativeResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenPipRef = useRef<ScreenPip | null>(null);
   const pipAspectRef = useRef<{ width: number; height: number } | null>(null);
@@ -1322,6 +1323,10 @@ export function ScreenLiveView({
       }
       if (audioRef.current) {
         audioRef.current.srcObject = null;
+      }
+      if (nativeResumeTimerRef.current) {
+        clearTimeout(nativeResumeTimerRef.current);
+        nativeResumeTimerRef.current = null;
       }
       if (nativeClientRef.current) {
         nativeClientRef.current.close();
@@ -2007,6 +2012,10 @@ export function ScreenLiveView({
         onFrameRendered: ({ width, height, decodedFrames }) => {
           if (sessionIdRef.current !== sessionId || !mountedRef.current) return;
           if (secureDesktopActiveRef.current) return;
+          if (nativeResumeTimerRef.current) {
+            clearTimeout(nativeResumeTimerRef.current);
+            nativeResumeTimerRef.current = null;
+          }
           if (!nativeFirstFrameSentRef.current) {
             nativeFirstFrameSentRef.current = true;
             if (connectTimerRef.current) {
@@ -2598,7 +2607,26 @@ export function ScreenLiveView({
       return;
     }
     if (modeRef.current === 'native' && nativeClientRef.current) {
-      if (nativeClientRef.current.resumeFromBackground()) {
+      const client = nativeClientRef.current;
+      if (client.resumeFromBackground()) {
+        const framesBefore = client.getStatsSnapshot().frames;
+        if (nativeResumeTimerRef.current) clearTimeout(nativeResumeTimerRef.current);
+        nativeResumeTimerRef.current = setTimeout(() => {
+          nativeResumeTimerRef.current = null;
+          if (
+            !mountedRef.current ||
+            document.hidden ||
+            linkDownRef.current ||
+            sessionIdRef.current !== sid ||
+            modeRef.current !== 'native' ||
+            nativeClientRef.current !== client
+          ) {
+            return;
+          }
+          if (client.getStatsSnapshot().frames > framesBefore) return;
+          teardownPeer(true, 'resume-native-timeout');
+          requestWebRtcUpgrade(sid);
+        }, 2_500);
         void api?.nudge?.(sid).catch(() => undefined);
         freezeWatchRef.current.resume(Date.now());
         return;
@@ -2623,7 +2651,17 @@ export function ScreenLiveView({
         return;
       }
       const video = videoRef.current;
-      if (video?.paused) {
+      const stream = video?.srcObject as MediaStream | null;
+      const videoTracks =
+        stream && typeof stream.getVideoTracks === 'function' ? stream.getVideoTracks() : [];
+      const trackEnded =
+        videoTracks.length > 0 && videoTracks.every((track) => track.readyState === 'ended');
+      if (trackEnded) {
+        teardownPeer(true, 'resume-stale-webrtc-track');
+        requestWebRtcUpgrade(sid);
+        return;
+      }
+      if (video) {
         void video.play().catch(() => undefined);
       }
       void api?.nudge?.(sid).catch(() => undefined);
@@ -2967,10 +3005,7 @@ export function ScreenLiveView({
           return;
         case 'native-downgrade':
           nativeBlockedRef.current = true;
-          if (nativeClientRef.current) {
-            nativeClientRef.current.close();
-            nativeClientRef.current = null;
-          }
+          teardownPeerRef.current(false);
           if (sessionIdRef.current === ev.sessionId && !pcRef.current) {
             sendLegacyWebRtcOfferRequestRef.current(ev.sessionId);
           }

@@ -90,7 +90,15 @@ export function createNativeScreenClient(
   const ensureRenderer = (): CrispScreenRenderer | null => {
     const canvas = getCanvas();
     if (!canvas) return null;
-    if (!renderer) renderer = new CrispScreenRenderer(canvas);
+    if (!renderer) {
+      renderer = new CrispScreenRenderer(canvas, {
+        onContextRestored: () => {
+          if (closed) return;
+          decoder?.resetForResume();
+          sendCtrl({ kind: 'keyframe' });
+        },
+      });
+    }
     return renderer;
   };
 
@@ -145,7 +153,7 @@ export function createNativeScreenClient(
         const t0 = performance.now();
         const width = frame.displayWidth || frame.codedWidth;
         const height = frame.displayHeight || frame.codedHeight;
-        target.drawVideoFrame(frame);
+        if (!target.drawVideoFrame(frame)) return;
         const renderDelayMs = Math.max(0, Math.round(performance.now() - t0));
         recordDecodeLatency(frame.timestamp, renderDelayMs);
         decodedFrames += 1;
@@ -171,7 +179,7 @@ export function createNativeScreenClient(
         const target = ensureRenderer();
         if (!target) return;
         const t0 = performance.now();
-        target.drawDualYuv444(width, height, main, aux);
+        if (!target.drawDualYuv444(width, height, main, aux)) return;
         const renderDelayMs = Math.max(0, Math.round(performance.now() - t0));
         recordDecodeLatency(null, renderDelayMs);
         decodedFrames += 1;
@@ -316,6 +324,7 @@ export function createNativeScreenClient(
     },
     resumeFromBackground() {
       if (closed || !pc || !dc) return false;
+      if (renderer?.isContextLost()) return false;
       const ice = pc.iceConnectionState;
       const conn = pc.connectionState;
       const peerHealthy =
