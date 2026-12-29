@@ -405,4 +405,113 @@ describe('buildAgyPrompt', () => {
       { type: 'image', mimeType: 'image/png', data: 'STEER_IMG_B64' },
     ]);
   });
+
+  it('strips hyphenated <pasted-text> blocks and pruned historical image placeholders without false fingerprint divergence', () => {
+    const rawSettled = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '看这段粘贴 @/tmp/sessions/pasted-text/id/abcd1234/pasted-text.txt' },
+          { type: 'image', mimeType: 'image/png', data: 'IMG_TURN_1' },
+        ],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: '收到第 1 轮。' }] },
+      {
+        role: 'user',
+        content: [{ type: 'image', mimeType: 'image/png', data: 'IMG_TURN_2' }],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: '收到第 2 轮。' }] },
+    ];
+    const completedFp = agyCompletedHistoryFingerprint(rawSettled);
+
+    const turn3Hooked = [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text:
+              '看这段粘贴 @/tmp/sessions/pasted-text/id/abcd1234/pasted-text.txt' +
+              '\n\n<turn_context>\nCurrent local time: 2026-12-29T18:27:24+08:00 (Asia/Shanghai)\n</turn_context>' +
+              '\n\n<pasted-text path="/tmp/sessions/pasted-text/id/abcd1234/pasted-text.txt">\nThe user\'s pasted text:\nconst x = 1;\n</pasted-text>',
+          },
+          {
+            type: 'text',
+            text: '[image omitted from context: image/png, attached by user — already seen earlier in this conversation; re-read the file if you need it again]',
+          },
+        ],
+      },
+      rawSettled[1]!,
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: '[image omitted from context: image/png, attached by user — already seen earlier in this conversation; re-read the file if you need it again]',
+          },
+          {
+            type: 'text',
+            text: '<turn_context>\nCurrent local time: 2026-12-29T18:28:00+08:00 (Asia/Shanghai)\n</turn_context>',
+          },
+        ],
+      },
+      rawSettled[3]!,
+      { role: 'user', content: '第 3 轮追问' },
+    ];
+
+    expect(agyPriorHistoryFingerprint(turn3Hooked)).toBe(completedFp);
+    const replay = formatAgyReplayHistory(turn3Hooked) ?? '';
+    expect(replay).toContain('[User]\n看这段粘贴 @/tmp/sessions/pasted-text/id/abcd1234/pasted-text.txt');
+    expect(replay).not.toContain('<pasted-text');
+    expect(replay).not.toContain('image omitted from context');
+  });
+
+  it('does not swallow real user prose mentioning <turn_context> or containing inline tag examples', () => {
+    const unclosedPrompt = '帮我修一下 <turn_context> 导致误判重建会话的 bug，这里没有闭合标签';
+    const userPrompt = `${unclosedPrompt}\n\n<turn_context>\nexample\n</turn_context>\n\n后面还有真实说明不要吞掉。`;
+    const rawSettled = [
+      { role: 'user', content: userPrompt },
+      { role: 'assistant', content: [{ type: 'text', text: '好的，我来修。' }] },
+    ];
+    const completedFp = agyCompletedHistoryFingerprint(rawSettled);
+
+    const hookedNextTurn = [
+      {
+        role: 'user',
+        content:
+          `${userPrompt}\n\n<turn_context>\nCurrent local time: 2026-12-29T18:27:24+08:00 (Asia/Shanghai)\n</turn_context>`,
+      },
+      rawSettled[1]!,
+      {
+        role: 'user',
+        content:
+          '继续\n\n<turn_context>\nCurrent local time: 2026-12-29T18:30:00+08:00 (Asia/Shanghai)\n</turn_context>',
+      },
+    ];
+
+    expect(agyPriorHistoryFingerprint(hookedNextTurn)).toBe(completedFp);
+    const replay = formatAgyReplayHistory(hookedNextTurn) ?? '';
+    expect(replay).toContain('帮我修一下 <turn_context> 导致误判重建会话的 bug');
+    expect(replay).toContain('<turn_context>\nexample\n</turn_context>');
+    expect(replay).toContain('后面还有真实说明不要吞掉。');
+    expect(replay).not.toContain('Current local time:');
+
+    // 仅含未闭合 <turn_context> 时同样不能把正文吞掉导致指纹失配
+    const rawUnclosed = [
+      { role: 'user', content: unclosedPrompt },
+      { role: 'assistant', content: [{ type: 'text', text: '明白。' }] },
+    ];
+    const hookedUnclosed = [
+      {
+        role: 'user',
+        content: `${unclosedPrompt}\n\n<turn_context>\nCurrent local time: 2026-12-29T18:27:24+08:00 (Asia/Shanghai)\n</turn_context>`,
+      },
+      rawUnclosed[1]!,
+      { role: 'user', content: '继续' },
+    ];
+    expect(agyPriorHistoryFingerprint(hookedUnclosed)).toBe(
+      agyCompletedHistoryFingerprint(rawUnclosed)
+    );
+    expect(formatAgyReplayHistory(hookedUnclosed)).toContain(unclosedPrompt);
+  });
 });
