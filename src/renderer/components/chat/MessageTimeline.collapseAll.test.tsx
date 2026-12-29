@@ -1,9 +1,14 @@
 import type { ProjectedMessage } from '@shared/types/agent';
 import { parseHTML } from 'linkedom';
-import { act, type ComponentProps, createElement } from 'react';
+import { act, type ComponentProps, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildTimeline, type TimelineItem } from '@/stores/sessions/timeline';
+import {
+  buildTimeline,
+  foldTimeline,
+  type TimelineItem,
+  type TimelinePrep,
+} from '@/stores/sessions/timeline';
 import { useTurnCollapseStore } from '@/stores/turnCollapse';
 import { MessageTimeline } from './MessageTimeline';
 
@@ -17,6 +22,8 @@ const settings = {
   collapseLiveActivity: false,
   liveActivityFoldDelaySec: 0,
 };
+
+const virtualRange = { start: 0, end: Number.POSITIVE_INFINITY };
 
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
@@ -34,7 +41,27 @@ vi.mock('@/components/ui/button', () => ({
   Button: (props: ComponentProps<'button'>) =>
     createElement('button', { type: 'button', ...props }),
 }));
-vi.mock('react-virtuoso', () => ({ Virtuoso: () => null }));
+vi.mock('react-virtuoso', () => ({
+  Virtuoso: ({
+    data,
+    firstItemIndex = 0,
+    itemContent,
+  }: {
+    data: TimelineItem[];
+    firstItemIndex?: number;
+    itemContent: (index: number, item: TimelineItem) => ReactNode;
+  }) => {
+    const start = Math.max(0, virtualRange.start);
+    const end = Math.min(data.length, virtualRange.end);
+    return createElement(
+      'div',
+      { 'data-virtuoso-mock': '' },
+      data
+        .slice(start, end)
+        .map((item, offset) => itemContent(firstItemIndex + start + offset, item))
+    );
+  },
+}));
 vi.mock('./chatHost', () => ({ useChatHost: () => null }));
 vi.mock('./NavRail', () => ({ NavRail: () => null }));
 vi.mock('./WelcomeSuggestions', () => ({ WelcomeSuggestions: () => null }));
@@ -48,7 +75,12 @@ vi.mock('./TerminalOutput', () => ({
   TerminalOutput: ({ output }: { output: string }) => createElement('pre', null, output),
 }));
 vi.mock('./useFoldedTimeline', () => ({
-  useFoldedTimeline: (rows: TimelineItem[]) => rows,
+  useFoldedTimeline: (
+    rows: TimelineItem[],
+    running: boolean,
+    expandedGroups: ReadonlySet<string>,
+    prep: TimelinePrep
+  ) => foldTimeline(rows, running, expandedGroups, prep),
 }));
 
 const LONG_ONE = `第一轮很长的话 ${'内容 '.repeat(80)}`;
@@ -91,6 +123,9 @@ let container: HTMLElement;
 const memoryStorage = new Map<string, string>();
 
 beforeEach(() => {
+  settings.collapseCompletedActivity = false;
+  virtualRange.start = 0;
+  virtualRange.end = Number.POSITIVE_INFINITY;
   memoryStorage.clear();
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
@@ -148,16 +183,22 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-const render = () =>
+const render = (opts?: {
+  rows?: TimelineItem[];
+  conversationId?: string;
+  virtualize?: boolean;
+  key?: string;
+}) =>
   act(async () =>
     root.render(
       createElement(MessageTimeline, {
-        items,
+        ...(opts?.key ? { key: opts.key } : {}),
+        items: opts?.rows ?? items,
         busy: false,
         running: false,
         emptyTitle: 'Project',
-        virtualize: false,
-        conversationId: 'c1',
+        virtualize: opts?.virtualize ?? false,
+        conversationId: opts?.conversationId ?? 'c1',
       })
     )
   );
@@ -226,5 +267,128 @@ describe('会话级「全部收起」', () => {
     expect(bodies()[0]?.hasAttribute('data-clipped')).toBe(true);
     expect(storedMessageOverrides()).toEqual([]);
     expect(collapseButton()).toBe(null);
+  });
+
+  it('Virtuoso 虚拟化卸载已展开的思考块后，按钮仍显示且点击可彻底收起', async () => {
+    await render({ virtualize: true });
+    // 展开第一个思考块（位于第一轮）
+    await act(async () => thinkingHeads()[0]?.click());
+    expect(container.textContent).toContain(THINK_ONE);
+    expect(collapseButton()).not.toBe(null);
+
+    // 滚到后面，让第一个思考块被 Virtuoso 回收卸载
+    virtualRange.start = 4;
+    virtualRange.end = 10;
+    await render({ virtualize: true });
+    expect(container.textContent).not.toContain(THINK_ONE);
+    expect(collapseButton()).not.toBe(null);
+
+    // 点击「全部收起」后按钮消失，滚回顶部思考块已收起
+    await act(async () => collapseButton()?.click());
+    expect(collapseButton()).toBe(null);
+
+    virtualRange.start = 0;
+    virtualRange.end = 10;
+    await render({ virtualize: true });
+    expect(container.textContent).not.toContain(THINK_ONE);
+  });
+
+  it('Virtuoso 虚拟化卸载已展开的工具组头后，按钮仍显示且点击可收起整组', async () => {
+    settings.collapseCompletedActivity = true;
+    await render({ virtualize: true });
+    const groupHead = container.querySelector(
+      '[data-enso="tool-row"]'
+    ) as HTMLButtonElement | null;
+    expect(groupHead).not.toBe(null);
+    expect(thinkingHeads()).toHaveLength(1);
+    // 展开工具过程组，组内行平铺出来
+    await act(async () => groupHead?.click());
+    expect(thinkingHeads()).toHaveLength(2);
+    expect(collapseButton()).not.toBe(null);
+
+    // 滚走组头（index 1），只保留后面的子行与第二轮
+    virtualRange.start = 2;
+    virtualRange.end = 10;
+    await render({ virtualize: true });
+    expect(collapseButton()).not.toBe(null);
+
+    // 点击「全部收起」应清空 expandedGroups，滚回后组头恢复折叠态
+    await act(async () => collapseButton()?.click());
+    expect(collapseButton()).toBe(null);
+
+    virtualRange.start = 0;
+    virtualRange.end = 10;
+    await render({ virtualize: true });
+    expect(thinkingHeads()).toHaveLength(1);
+  });
+
+  it('聚合提醒轮次（reminder-turns）展开后纳入「全部收起」', async () => {
+    const notice = (id: string) =>
+      `<agent-notification>\nReminder ${id} "半小时巡检" is due: you set it yourself with remind_me ` +
+      'at 2026-01-01T06:00:00+08:00, due 2026-01-01T06:30:00+08:00. Your note:\n巡检\n</agent-notification>';
+    const reminderRows = buildTimeline(
+      [
+        { role: 'user', content: [{ type: 'text', text: notice('r0000000a') }], timestamp: 1_000 },
+        { role: 'assistant', content: [{ type: 'text', text: '第一次无变化' }], timestamp: 2_000 },
+        { role: 'user', content: [{ type: 'text', text: notice('r0000000b') }], timestamp: 3_000 },
+        { role: 'assistant', content: [{ type: 'text', text: '第二次无变化' }], timestamp: 4_000 },
+        { role: 'user', content: [{ type: 'text', text: notice('r0000000c') }], timestamp: 5_000 },
+        { role: 'assistant', content: [{ type: 'text', text: '第三次无变化' }], timestamp: 6_000 },
+        { role: 'user', content: [{ type: 'text', text: '普通问题' }], timestamp: 7_000 },
+        { role: 'assistant', content: [{ type: 'text', text: '普通回答' }], timestamp: 8_000 },
+      ] as unknown as ProjectedMessage[],
+      false
+    );
+    await render({ rows: reminderRows });
+    expect(collapseButton()).toBe(null);
+    const head = container.querySelector(
+      '[data-enso="reminder-turns"] button'
+    ) as HTMLButtonElement | null;
+    expect(head).not.toBe(null);
+    await act(async () => head?.click());
+    expect(
+      container.querySelector('[data-enso="reminder-turns"]')?.getAttribute('data-open')
+    ).toBe('true');
+    expect(collapseButton()).not.toBe(null);
+
+    await act(async () => collapseButton()?.click());
+    expect(
+      container.querySelector('[data-enso="reminder-turns"]')?.getAttribute('data-open')
+    ).toBe('false');
+    expect(collapseButton()).toBe(null);
+  });
+
+  it('回退删掉已展开的长消息或空时间线时，不因 store 残留记录显示幽灵按钮', async () => {
+    await render();
+    // 展开第二轮长消息 u2
+    await act(async () => messageToggles()[1]?.click());
+    expect(storedMessageOverrides()).toEqual([['message:u2', false]]);
+    expect(collapseButton()).not.toBe(null);
+
+    // 回退会话，只剩第一轮（u2 已被删掉）
+    const rewound = buildTimeline(messages.slice(0, 4), false);
+    await render({ rows: rewound });
+    expect(collapseButton()).toBe(null);
+
+    // 空时间线同样不显示幽灵按钮
+    await render({ rows: [] });
+    expect(collapseButton()).toBe(null);
+  });
+
+  it('切换会话再切回时，长消息展开态与按钮可见性按各自会话保持一致', async () => {
+    await render({ conversationId: 'c1', key: 'c1' });
+    await act(async () => messageToggles()[0]?.click());
+    expect(collapseButton()).not.toBe(null);
+
+    // 切到 c2：独立挂载，无展开项且不显示按钮
+    await render({ conversationId: 'c2', key: 'c2' });
+    expect(bodies().every((body) => body.hasAttribute('data-clipped'))).toBe(true);
+    expect(collapseButton()).toBe(null);
+
+    // 切回 c1：c1 的第一条长消息仍保持展开，按钮重新出现
+    await render({ conversationId: 'c1', key: 'c1' });
+    expect(bodies()[0]?.hasAttribute('data-clipped')).toBe(false);
+    expect(bodies()[1]?.hasAttribute('data-clipped')).toBe(true);
+    expect(collapseButton()).not.toBe(null);
   });
 });

@@ -1985,7 +1985,6 @@ function DiscardedTurnRow({
   onToggle?: (key: string) => void;
 }) {
   const { t } = useI18n();
-  useSessionCollapseTarget(item.expanded, () => onToggle?.(item.key));
   return (
     <div data-discarded-turn={item.pluginId}>
       <button
@@ -2041,7 +2040,6 @@ function ResumedReplyRow({
   onToggle?: (key: string) => void;
 }) {
   const { t } = useI18n();
-  useSessionCollapseTarget(item.expanded, () => onToggle?.(item.key));
   return (
     <div data-resumed-reply="">
       <button
@@ -3140,10 +3138,6 @@ function ToolGroupRow({
 }) {
   const { t } = useI18n();
   const compact = useSettingsStore((s) => s.compactReadOnlyTools);
-  useSessionCollapseTarget(item.expanded, () => {
-    if (item.explore?.steps) onToggle?.(exploreStepsKey(item.key));
-    onToggle?.(item.key);
-  });
   const parts: string[] = [];
   if (item.stats.commands > 0)
     parts.push(t('ran {{count}} commands', { count: item.stats.commands }));

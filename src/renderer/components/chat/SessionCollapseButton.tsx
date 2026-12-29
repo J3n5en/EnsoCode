@@ -1,31 +1,54 @@
 import { ChevronsUp } from 'lucide-react';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { useI18n } from '@/i18n';
+import type { TimelineItem } from '@/stores/sessions/timeline';
 import { MESSAGE_COLLAPSE_PREFIX, useTurnCollapseStore } from '@/stores/turnCollapse';
 import { useSessionCollapse, useSessionCollapseCount } from './sessionCollapse';
-import { useThinkingCollapse } from './thinkingCollapse';
+import { useHasExpandedThinking, useThinkingCollapse } from './thinkingCollapse';
 
 /** 会话级浮动「全部收起」：只在有展开项时出现，样式/位置沿用 #991 的浮动按钮 */
-export function SessionCollapseButton({ conversationId }: { conversationId?: string }) {
+export function SessionCollapseButton({
+  conversationId,
+  folded = [],
+  hasExpandedGroup = false,
+  onCollapseGroups,
+}: {
+  conversationId?: string;
+  folded?: readonly TimelineItem[];
+  hasExpandedGroup?: boolean;
+  onCollapseGroups?: () => void;
+}) {
   const { t } = useI18n();
   const collapseStore = useSessionCollapse();
   const count = useSessionCollapseCount();
   const { collapseAll: collapseThinking } = useThinkingCollapse();
-  const hasStoredExpandedMessage = useTurnCollapseStore((state) =>
-    conversationId === undefined
-      ? false
-      : Object.entries(state.toolRowsByConversation[conversationId] ?? {}).some(
-          ([key, collapsed]) => key.startsWith(MESSAGE_COLLAPSE_PREFIX) && collapsed === false
-        )
-  );
+  const { thinkingKeys, messageKeys } = useMemo(() => {
+    const thinking: string[] = [];
+    const messages = new Set<string>();
+    for (const row of folded) {
+      if (row.kind === 'thinking') thinking.push(row.key);
+      else if (row.kind === 'user') messages.add(`${MESSAGE_COLLAPSE_PREFIX}${row.turnId ?? row.key}`);
+    }
+    return { thinkingKeys: thinking, messageKeys: messages };
+  }, [folded]);
+  const hasExpandedThinking = useHasExpandedThinking(thinkingKeys);
+  const hasStoredExpandedMessage = useTurnCollapseStore((state) => {
+    if (conversationId === undefined || messageKeys.size === 0) return false;
+    const rows = state.toolRowsByConversation[conversationId];
+    if (!rows) return false;
+    for (const key of messageKeys) if (rows[key] === false) return true;
+    return false;
+  });
   const collapseAll = useCallback(() => {
     collapseStore?.collapseAll();
+    onCollapseGroups?.();
     collapseThinking();
     if (conversationId !== undefined) {
       useTurnCollapseStore.getState().clearMessageCollapses(conversationId);
     }
-  }, [collapseStore, collapseThinking, conversationId]);
-  if (count === 0 && !hasStoredExpandedMessage) return null;
+  }, [collapseStore, onCollapseGroups, collapseThinking, conversationId]);
+  if (count === 0 && !hasExpandedGroup && !hasExpandedThinking && !hasStoredExpandedMessage)
+    return null;
   const label = t('Collapse everything');
   return (
     <button

@@ -222,6 +222,7 @@ export class ThinkingToggleStore {
   private epoch = 0;
   private readonly entries = new Map<string, ThinkingToggle>();
   private readonly listeners = new Map<string, Set<() => void>>();
+  private readonly allListeners = new Set<() => void>();
 
   /** 这一块该按什么手动态渲染；没落过态返回 null，交给自动展开规则 */
   get(key: string): boolean | null {
@@ -233,6 +234,7 @@ export class ThinkingToggleStore {
   set(key: string, toggled: boolean): void {
     this.entries.set(key, { toggled, epoch: this.epoch });
     this.notify(key);
+    this.notifyAll();
   }
 
   /**
@@ -245,6 +247,7 @@ export class ThinkingToggleStore {
       this.entries.set(key, { toggled: false, epoch: this.epoch });
       this.notify(key);
     }
+    this.notifyAll();
   }
 
   subscribe(key: string, listener: () => void): () => void {
@@ -262,8 +265,29 @@ export class ThinkingToggleStore {
     };
   }
 
+  /** 任一块手动展开态或代数变化时通知（用于会话级「全部收起」感知滚出视口的展开思考块） */
+  subscribeAll = (listener: () => void): (() => void) => {
+    this.allListeners.add(listener);
+    return () => {
+      this.allListeners.delete(listener);
+    };
+  };
+
+  /** 给定的有效思考块集合里是否仍有手动展开的块（自动过滤已滚出当前时间线或早于上次批量收起的旧记录） */
+  hasExpanded(validIds: ReadonlySet<string>): boolean {
+    if (validIds.size === 0) return false;
+    for (const [key, entry] of this.entries) {
+      if (validIds.has(key) && thinkingToggleAtEpoch(entry, this.epoch) === true) return true;
+    }
+    return false;
+  }
+
   private notify(key: string): void {
     for (const listener of [...(this.listeners.get(key) ?? [])]) listener();
+  }
+
+  private notifyAll(): void {
+    for (const listener of [...this.allListeners]) listener();
   }
 }
 
@@ -308,6 +332,25 @@ export function useThinkingToggle(
   );
   const setToggled = useCallback((next: boolean) => toggles.set(key, next), [toggles, key]);
   return { toggled, setToggled };
+}
+
+/** 当前时间线里（含已被虚拟化滚出视口的行）是否存在手动展开的思考块 */
+export function useHasExpandedThinking(thinkingKeys: readonly string[]): boolean {
+  const { toggles, idOf } = useThinkingCollapse();
+  const validIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const key of thinkingKeys) set.add(idOf(key));
+    return set;
+  }, [thinkingKeys, idOf]);
+  const getSnapshot = useCallback(
+    () => toggles.hasExpanded(validIds),
+    [toggles, validIds]
+  );
+  return useSyncExternalStore(
+    toggles.subscribeAll,
+    getSnapshot,
+    () => false
+  );
 }
 
 /** 一条时间线内共享的「收起全部思考过程」与各块手动展开态；只影响思考块，不碰轮次、工具与 diff 折叠 */
