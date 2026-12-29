@@ -718,5 +718,52 @@ describe('remote screen recovery', () => {
       expect(mode()).toBe('jpeg');
       expect(sent('request-offer').length).toBeGreaterThan(offersBefore);
     });
+
+    it('deduplicates back-to-back visibilitychange and enso:foreground so a fresh rebuild is not aborted', async () => {
+      await phone.enter();
+      const peer = await playVideo();
+      expect(mode()).toBe('webrtc');
+
+      await show(false);
+      peer.iceConnectionState = 'disconnected';
+      phone.api.signal.mockClear();
+
+      // iOS 回前台时 visibilitychange 与转发的 enso:foreground 紧挨着到达
+      await show(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+        window.dispatchEvent(new Event('enso:foreground'));
+        await Promise.resolve();
+      });
+
+      expect(sent('request-offer')).toHaveLength(1);
+      expect(
+        sent('downgrade').map((s) => (s.kind === 'downgrade' ? s.reason : undefined))
+      ).toEqual(['resume-stale-webrtc-disconnected']);
+    });
+
+    it('still resumes on fast enso:background -> enso:foreground cycles', async () => {
+      await phone.enter();
+      await playVideo();
+      expect(mode()).toBe('webrtc');
+
+      const videoEl = phone.get('screen-video-layer') as HTMLVideoElement;
+      Object.defineProperty(videoEl, 'paused', { configurable: true, value: false });
+      const playSpy = vi.spyOn(videoEl, 'play').mockResolvedValue(undefined);
+
+      await act(async () => {
+        window.dispatchEvent(new Event('enso:foreground'));
+        await Promise.resolve();
+      });
+      expect(playSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+        window.dispatchEvent(new Event('enso:background'));
+        window.dispatchEvent(new Event('enso:foreground'));
+        await Promise.resolve();
+      });
+      expect(playSpy).toHaveBeenCalledTimes(2);
+    });
   });
 });
