@@ -162,7 +162,11 @@ import { parseAgentNotification, type SubagentNotice } from './agentNotification
 import { CodeBlock } from './CodeBlock';
 import { ConfirmDialog } from './ConfirmDialog';
 import { useChatHost } from './chatHost';
-import { CollapsibleMessageBody, MessageSearchHitContext } from './collapsibleMessage';
+import {
+  CollapsibleMessageBody,
+  MessageCollapseScope,
+  MessageSearchHitContext,
+} from './collapsibleMessage';
 import { compactionFreedPercent } from './contextBreakdown';
 import { renderHighlighted, useChatSearchHighlight } from './highlightQuery';
 import { ImageViewBulkMenu } from './ImageViewBulkMenu';
@@ -193,6 +197,7 @@ import { DcgWarningBadge, ShellFailureBadge, ShellRunStatus } from './ShellStatu
 import { SlashChip, slashChipClass, splitSlashCommand } from './SlashChip';
 import { StepDot } from './StepNode';
 import { SubagentResult } from './SubagentResult';
+import { useSessionCollapseTarget } from './sessionCollapse';
 import { parseSubagentReceipt, subagentErrorReason } from './subagentReceipt';
 import { TaskWrapUpCard } from './TaskWrapUpCard';
 
@@ -569,6 +574,7 @@ function SyntheticNotice({ tag, body }: { tag: string; body: string }) {
 function GoalContinuationCard({ goal, instructions }: { goal: string; instructions: string }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  useSessionCollapseTarget(open, () => setOpen(false));
   const summary = goalHeadline(goal);
   return (
     <div
@@ -616,6 +622,7 @@ function FoldedInjectedCard({
   children?: ReactNode;
 }) {
   const [open, setOpen] = useState(false);
+  useSessionCollapseTarget(open && Boolean(body), () => setOpen(false));
   return (
     <div data-enso={enso} data-open={open ? 'true' : 'false'} className={NOTICE_FRAME}>
       <button
@@ -804,6 +811,7 @@ function InjectedSegments({
 function SubagentNotices({ notices }: { notices: SubagentNotice[] }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  useSessionCollapseTarget(expanded, () => setExpanded(false));
   return (
     <div className={NOTICE_BOX}>
       <button
@@ -856,9 +864,10 @@ function SubagentNotices({ notices }: { notices: SubagentNotice[] }) {
 function RawSyntheticNotice({ tag, body }: { tag: string; body: string }) {
   const [expanded, setExpanded] = useState(false);
   const trimmed = stripInjectedWrapperLines(body);
-  if (!trimmed) return null;
   const nl = trimmed.indexOf('\n');
   const collapsible = nl > 0;
+  useSessionCollapseTarget(collapsible && expanded, () => setExpanded(false));
+  if (!trimmed) return null;
   const Icon = tag.startsWith('coworker-') || tag === 'agent-notification' ? Bot : TerminalSquare;
   return (
     <div className={NOTICE_FRAME}>
@@ -988,6 +997,7 @@ function SecretaryUpdateRow({
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  useSessionCollapseTarget(Boolean(line.detail) && expanded, () => setExpanded(false));
   const Icon = UPDATE_ICON[line.kind];
   const conversationId = 'conversationId' in line ? line.conversationId : undefined;
   const head = (
@@ -1229,6 +1239,7 @@ export function QuoteBlock({ text, originalLines }: { text: string; originalLine
   const bodyRef = useRef<HTMLSpanElement>(null);
   const [overflowing, setOverflowing] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  useSessionCollapseTarget(overflowing && expanded, () => setExpanded(false));
   useLayoutEffect(() => {
     const body = bodyRef.current;
     if (!body) return;
@@ -1748,17 +1759,19 @@ export const TimelineRow = memo(function TimelineRow({
             );
           })}
           {item.text && (
-            <MessageSearchHitContext value={activeNth >= 0 ? `${searchQuery}#${activeNth}` : ''}>
-              <UserText
-                text={item.text}
-                searchQuery={searchQuery}
-                activeNth={activeNth}
-                thumbnails={item.images.length}
-                align={fromMain ? 'start' : 'end'}
-                hostTaskWrapUp={item.hostTaskWrapUp === true}
-                at={item.timestamp}
-              />
-            </MessageSearchHitContext>
+            <MessageCollapseScope id={item.turnId ?? item.key} conversationId={conversationId}>
+              <MessageSearchHitContext value={activeNth >= 0 ? `${searchQuery}#${activeNth}` : ''}>
+                <UserText
+                  text={item.text}
+                  searchQuery={searchQuery}
+                  activeNth={activeNth}
+                  thumbnails={item.images.length}
+                  align={fromMain ? 'start' : 'end'}
+                  hostTaskWrapUp={item.hostTaskWrapUp === true}
+                  at={item.timestamp}
+                />
+              </MessageSearchHitContext>
+            </MessageCollapseScope>
           )}
           {isCollapsed ? (
             <CollapsedTurnBar
@@ -2843,6 +2856,7 @@ function ThinkingRow({
   const { toggles, collapseAll, idOf } = useThinkingCollapse();
   const { toggled, setToggled } = useThinkingToggle(toggles, idOf(itemKey));
   const expanded = thinkingRowExpanded(toggled, streaming, expandLiveReasoning);
+  useSessionCollapseTarget(expanded, () => setToggled(false));
   const rowRef = useRef<HTMLDivElement>(null);
   const anchorRef = useRef<ThinkingCollapseAnchor | null>(null);
   const anchoredToggle = useAnchoredToggle();
@@ -2942,6 +2956,7 @@ function TaskNoteRow({
   const fallbackConversationId = useSessionsStore((state) => displayedConversation(state)?.id);
   const resolvedConversationId = conversationId ?? fallbackConversationId;
   const [expanded, setExpanded] = useState(false);
+  useSessionCollapseTarget(expanded, () => setExpanded(false));
   /** undefined=未读, null=文件不存在, string=尾部预览内容 */
   const [log, setLog] = useState<string | null | undefined>(undefined);
   const [hasMoreBefore, setHasMoreBefore] = useState(false);
@@ -3054,6 +3069,7 @@ function CompactionRow({
 }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  useSessionCollapseTarget(expanded, () => setExpanded(false));
   const divider = item.kind === 'compaction';
   const tokens = item.tokensBefore === null ? null : formatTokens(item.tokensBefore);
   const freed = compactionFreedPercent(item.tokensBefore, item.tokensAfter);
@@ -3490,6 +3506,11 @@ function ToolRow({
   const rowRef = useRef<HTMLDivElement>(null);
   const anchoredToggle = useAnchoredToggle();
   const hold = useToolHold();
+  useSessionCollapseTarget(expandable && expanded && !showsImage, () => {
+    setExpanded(false);
+    setUserOpened(false);
+    hold.report(item.key, false);
+  });
   useEffect(() => {
     if (!userOpened) return;
     const node = rowRef.current;
@@ -3870,6 +3891,7 @@ function GoalSignalRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }>
 function PlanRow({ plan }: { plan: { title: string; text: string } }) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
+  useSessionCollapseTarget(expanded, () => setExpanded(false));
   return (
     <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2">
       <button

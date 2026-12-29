@@ -5,6 +5,7 @@ import { useState } from 'react';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { NOTICE_FRAME, NOTICE_ICON } from './injectedVisual';
+import { useSessionCollapseTarget } from './sessionCollapse';
 
 /**
  * 宿主在回合收尾后搭在下一条消息前的后台任务清单：默认一行摘要，展开逐条列任务。
@@ -22,6 +23,7 @@ export function TaskWrapUpCard({
 }) {
   const { t } = useI18n();
   const [open, setOpen] = useState(false);
+  useSessionCollapseTarget(open, () => setOpen(false));
   return (
     <div data-enso="task-wrap-up" data-open={open ? 'true' : 'false'} className={NOTICE_FRAME}>
       <button

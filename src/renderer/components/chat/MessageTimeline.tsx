@@ -58,6 +58,7 @@ import {
 } from './imageViewCollapse';
 import { NavRail } from './NavRail';
 import { QuoteSelectionButton } from './QuoteSelectionButton';
+import { SessionCollapseButton } from './SessionCollapseButton';
 import {
   isCompactRow,
   isToolStepRow,
@@ -368,6 +369,9 @@ export function MessageTimeline({
       return next;
     });
   }, []);
+  const collapseAllGroups = useCallback(() => {
+    setExpandedGroups((prev) => (prev.size === 0 ? prev : new Set()));
+  }, []);
   /*
    * 轮次折叠态：用户显式展开/收起过的轮次，按会话存进 localStorage 里的 store。
    * 不能留在本组件 state：切走会话、重开会话、Bot 模式来回切都会重挂整棵时间线，
@@ -418,6 +422,19 @@ export function MessageTimeline({
     // 必须与 TimelineRow 的卡片判断同源：卡片不进过程组，工具行照旧折
     readableToolCards: secretaryChat,
   });
+  const hasExpandedGroup = useMemo(
+    () =>
+      expandedGroups.size > 0 &&
+      folded.some(
+        (row) =>
+          (row.kind === 'tool-group' ||
+            row.kind === 'discarded-turn' ||
+            row.kind === 'resumed-reply' ||
+            row.kind === 'reminder-turns') &&
+          row.expanded
+      ),
+    [expandedGroups, folded]
+  );
   const imageViewTargets = useMemo(
     () => imageViewCollapseTargets(folded, imageDefaultCollapsed),
     [folded, imageDefaultCollapsed]
@@ -1228,6 +1245,12 @@ export function MessageTimeline({
           >
             <NavRail items={navItems} activeKey={activeNavKey} onJump={jumpTo} />
             {quotable && <QuoteSelectionButton containerRef={rootRef} />}
+            <SessionCollapseButton
+              conversationId={conversationId}
+              folded={folded}
+              hasExpandedGroup={hasExpandedGroup}
+              onCollapseGroups={collapseAllGroups}
+            />
             {items.length === 0 && !busy ? (
               <EmptyReveal className="flex h-full flex-col items-center justify-center gap-2 overflow-y-auto px-4 text-center">
                 <span className="t-stagger-line t-stagger-line--1 mb-3">
