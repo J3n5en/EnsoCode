@@ -543,6 +543,59 @@ describe('Pi session adapter integration', () => {
     ).not.toContain(POST_TOOL_EMPTY_NUDGE);
   });
 
+  it('工具后空收尾但已有用户插话（含纯图片插话）接管时，不注入 POST_TOOL_EMPTY_NUDGE 且保留插话附件', async () => {
+    const png1x1 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const postToolStreamEntered = Promise.withResolvers<void>();
+    const releasePostToolEmpty = Promise.withResolvers<void>();
+    const current = await harness([
+      {
+        content: [{ type: 'toolCall', id: 'call-1', name: 'adapter_test_tool', arguments: {} }],
+        stopReason: 'toolUse',
+      },
+      { content: [{ type: 'text', text: 'Saw the steered image.' }] },
+    ]);
+
+    const origStream = current.session.agent.streamFunction;
+    let callCount = 0;
+    current.session.agent.streamFunction = ((...args: unknown[]) => {
+      callCount += 1;
+      if (callCount === 2) {
+        const stream = createAssistantMessageEventStream();
+        void (async () => {
+          postToolStreamEntered.resolve();
+          await releasePostToolEmpty.promise;
+          stream.push({
+            type: 'done',
+            reason: 'stop',
+            message: assistant(model, { content: [] }),
+          });
+        })();
+        return stream;
+      }
+      return (origStream as (...a: unknown[]) => unknown).apply(current.session.agent, args);
+    }) as typeof current.session.agent.streamFunction;
+
+    const run = current.session.prompt('这个也改改');
+    await postToolStreamEntered.promise;
+    await current.session.steer('', [{ type: 'image', mimeType: 'image/png', data: png1x1 }]);
+    releasePostToolEmpty.resolve();
+    await run;
+
+    expect(current.recoveryKinds).toEqual([]);
+    const steeredReq = current.requests.at(-1)!;
+    expect(contextText(steeredReq)).not.toContain(POST_TOOL_EMPTY_NUDGE);
+    expect(contextText(steeredReq)).not.toContain(SILENT_TURN_NUDGE);
+    const lastMsg = steeredReq.messages.at(-1);
+    expect(lastMsg?.role).toBe('user');
+    expect(lastMsg && Array.isArray(lastMsg.content) ? lastMsg.content : []).toContainEqual(
+      expect.objectContaining({
+        type: 'image',
+        mimeType: 'image/png',
+      })
+    );
+  });
+
   it('agent abort 不触发自动恢复', async () => {
     const current = await harness(['wait-for-abort']);
     const run = current.session.prompt('Cancel this request.');

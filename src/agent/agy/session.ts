@@ -16,7 +16,9 @@ import {
 import {
   buildAgyPrompt,
   runtimeInfoText,
-  trailingUserTexts,
+  stripInjectedUserContext,
+  trailingUserMessages,
+  userImages,
   userText,
 } from '@shared/agy/promptBuilder';
 import { initialAgySession, transitionAgySession } from '@shared/agy/sessionPhase';
@@ -136,6 +138,8 @@ export interface AgySession {
    * `turn()` 认出它并接上已经在流的回答，不再发 prompt。
    */
   steer(messages: readonly PromptMessage[]): boolean;
+  /** 是否存在已向 agy 发出、尚未被 pi 下一轮 `turn()` 认领的在途插话段 */
+  hasPendingSteer?(): boolean;
   /** 清空当前会话的内存级 allowSession 白名单 */
   clearSessionPermissions?(): void;
   close(): Promise<void>;
@@ -160,9 +164,14 @@ interface Sink {
  * 一次 session/prompt 在 Enso 里对应的那段回复（一条 assistant）。agy 的 update 不带 prompt 标识，
  * 按顺序归给最早一段还没收尾的；收尾时机由 turnFlow 决定。插话发出的段在 pi 接上之前先缓存事件。
  */
+interface SteerMatch {
+  text: string;
+  imageCount: number;
+}
+
 interface Segment {
-  /** 插话发出的段：pi 随后送来的 user 消息文字以它开头 */
-  steerText?: string;
+  /** 插话发出的段：按剥离动态块后的用户文本与附件图片数认领 pi 随后送达的 user 消息 */
+  steerMatch?: SteerMatch;
   flow: TurnFlow;
   state: TranslatorState;
   sink?: Sink;
@@ -267,13 +276,13 @@ export async function openAgySession(options: {
     if (next.timer === 'none') return;
     segment.timer = setTimeout(() => step(segment, { type: 'quiet' }), FLOW_TIMER_MS[next.timer]);
   };
-  const newSegment = (steerText?: string): Segment => {
+  const newSegment = (steerMatch?: SteerMatch): Segment => {
     let resolve: () => void = () => {};
     const done = new Promise<void>((settle) => {
       resolve = settle;
     });
     return {
-      ...(steerText !== undefined ? { steerText } : {}),
+      ...(steerMatch !== undefined ? { steerMatch } : {}),
       flow: initialTurnFlow(),
       state: emptyTranslatorState(),
       buffered: [],
@@ -624,12 +633,22 @@ export async function openAgySession(options: {
           modelLabel: '',
         });
         if (blocks.length === 0) return false;
-        const segment = newSegment(userText(messages.at(-1)));
+        const steeredUsers = trailingUserMessages(messages);
+        const matchText = steeredUsers
+          .map((msg) => stripInjectedUserContext(userText(msg)))
+          .filter(Boolean)
+          .join('\n\n');
+        const matchImageCount = steeredUsers.reduce((sum, msg) => sum + userImages(msg).length, 0);
+        const segment = newSegment({ text: matchText, imageCount: matchImageCount });
         segments.push(segment);
         step(latest, { type: 'steer' });
         sendPrompt(segment, sessionId, blocks);
         return true;
       },
+      hasPendingSteer: () =>
+        segments.some(
+          (segment) => segment.steerMatch !== undefined && !segment.sink && !segment.aborted
+        ),
       clearSessionPermissions: () => {
         sessionAllowed.clear();
       },
@@ -656,15 +675,35 @@ export async function openAgySession(options: {
   }
 }
 
+const PI_IMAGE_NORMALIZE_HINT_RE =
+  /(?:^|\r?\n)+\[Image(?:: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by [\d.]+ to map to original image\.| converted from [^\]]+\.| omitted: [^\]]+\.)\]/g;
+
+function stripSteerTransformations(text: string): string {
+  const withoutContext = stripInjectedUserContext(text);
+  if (!withoutContext.includes('[Image')) return withoutContext;
+  PI_IMAGE_NORMALIZE_HINT_RE.lastIndex = 0;
+  return withoutContext.replace(PI_IMAGE_NORMALIZE_HINT_RE, '');
+}
+
+function matchesSteeredMessage(message: PromptMessage, expected: SteerMatch): boolean {
+  if (userImages(message).length !== expected.imageCount) return false;
+  const raw = userText(message);
+  const stripped = stripSteerTransformations(raw);
+  if (expected.text === '') return stripped.trim() === '';
+  return stripped === expected.text || raw.startsWith(expected.text);
+}
+
 /** pi 在这个边界送进来的 user 消息里，按顺序认出之前插话发出、还没人接的段 */
 function adoptSteered(segments: readonly Segment[], messages: readonly PromptMessage[]): Segment[] {
   const queued = segments.filter(
-    (segment) => segment.steerText !== undefined && !segment.sink && !segment.aborted
+    (segment) => segment.steerMatch !== undefined && !segment.sink && !segment.aborted
   );
   const adopted: Segment[] = [];
-  for (const text of trailingUserTexts(messages)) {
+  for (const message of trailingUserMessages(messages)) {
     const next = queued[adopted.length];
-    if (next?.steerText !== undefined && text.startsWith(next.steerText)) adopted.push(next);
+    if (next?.steerMatch !== undefined && matchesSteeredMessage(message, next.steerMatch)) {
+      adopted.push(next);
+    }
   }
   return adopted;
 }

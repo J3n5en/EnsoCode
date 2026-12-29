@@ -126,17 +126,45 @@ export function silentTurnRecoveryExtension(
     factory: (pi) => {
       let recoveredThisRun = false;
       let activeNudge: string | undefined;
+      let nudgeTargetEntryId: string | undefined;
+      let pendingRecoveryKind: SilentTurnKind | undefined;
+
+      const clearNudge = () => {
+        activeNudge = undefined;
+        nudgeTargetEntryId = undefined;
+        pendingRecoveryKind = undefined;
+      };
 
       pi.on('agent_start', () => {
         recoveredThisRun = false;
-        activeNudge = undefined;
+        clearNudge();
       });
 
       pi.on('context', (event, context) => {
         if (!activeNudge) return;
         if (context.signal?.aborted) {
-          activeNudge = undefined;
+          clearNudge();
           return;
+        }
+        if (nudgeTargetEntryId) {
+          const branch = context.sessionManager.getBranch();
+          const targetIdx = branch.findIndex((entry) => entry.id === nudgeTargetEntryId);
+          const supersededByUser =
+            targetIdx >= 0 &&
+            branch
+              .slice(targetIdx + 1)
+              .some((entry) => entry.type === 'message' && entry.message.role === 'user');
+          if (supersededByUser) {
+            clearNudge();
+            // 空回复已被刚送达的真实用户插话接管，不再追加系统恢复提示词，同时归还本轮恢复配额
+            recoveredThisRun = false;
+            return;
+          }
+        }
+        if (pendingRecoveryKind) {
+          const kind = pendingRecoveryKind;
+          pendingRecoveryKind = undefined;
+          onRecovery(kind);
         }
         return {
           messages: [
@@ -152,7 +180,7 @@ export function silentTurnRecoveryExtension(
 
       pi.on('turn_end', (event, context) => {
         if (event.outcome !== 'completed' || context.signal?.aborted) {
-          activeNudge = undefined;
+          clearNudge();
           return;
         }
 
@@ -163,7 +191,7 @@ export function silentTurnRecoveryExtension(
           ) {
             return;
           }
-          activeNudge = undefined;
+          clearNudge();
           return;
         }
 
@@ -189,7 +217,8 @@ export function silentTurnRecoveryExtension(
         const kind: SilentTurnKind = previousMessage.role === 'toolResult' ? 'post-tool' : 'empty';
         recoveredThisRun = true;
         activeNudge = kind === 'post-tool' ? POST_TOOL_EMPTY_NUDGE : SILENT_TURN_NUDGE;
-        onRecovery(kind);
+        nudgeTargetEntryId = event.messageEntryId;
+        pendingRecoveryKind = kind;
 
         return {
           entries: [

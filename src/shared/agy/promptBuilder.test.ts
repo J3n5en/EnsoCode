@@ -313,4 +313,96 @@ describe('buildAgyPrompt', () => {
     expect(rendered).toContain('explain foo');
     expect(rendered).toContain('<user_request>\nnow fix bar\n</user_request>');
   });
+
+  it('ignores injected <turn_context> / memory / pasted_text blocks when computing history fingerprints and replay history', () => {
+    const rawSettled = [
+      {
+        role: 'user',
+        content: [
+          { type: 'text', text: '这个也改改' },
+          { type: 'image', mimeType: 'image/png', data: 'IMG_1' },
+        ],
+      },
+      { role: 'assistant', content: [{ type: 'toolCall', id: 'r1', name: 'read_file' }] },
+      { role: 'toolResult', toolName: 'read_file', content: [{ type: 'text', text: 'ok' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '已修改。' }] },
+      {
+        role: 'user',
+        content: [{ type: 'image', mimeType: 'image/png', data: 'IMG_ONLY' }],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: '收到截图。' }] },
+    ];
+    const completedFp = agyCompletedHistoryFingerprint(rawSettled);
+
+    const hookedNextTurn = [
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: '这个也改改\n\n<turn_context>\nCurrent local time: 2026-12-29T18:27:24+08:00 (Asia/Shanghai)\n</turn_context>\n\n<memory_turn_recall>\n- mem.md\n</memory_turn_recall>',
+          },
+          { type: 'image', mimeType: 'image/png', data: 'IMG_1' },
+        ],
+      },
+      rawSettled[1]!,
+      rawSettled[2]!,
+      rawSettled[3]!,
+      {
+        role: 'user',
+        content: [
+          { type: 'image', mimeType: 'image/png', data: 'IMG_ONLY' },
+          {
+            type: 'text',
+            text: '<turn_context>\nCurrent local time: 2026-12-29T18:27:36+08:00 (Asia/Shanghai)\n</turn_context>',
+          },
+        ],
+      },
+      rawSettled[5]!,
+      {
+        role: 'user',
+        content: [
+          {
+            type: 'text',
+            text: '继续\n\n<turn_context>\nCurrent local time: 2026-12-29T18:30:28+08:00 (Asia/Shanghai)\n</turn_context>',
+          },
+        ],
+      },
+    ];
+
+    expect(agyPriorHistoryFingerprint(hookedNextTurn)).toBe(completedFp);
+    const replay = formatAgyReplayHistory(hookedNextTurn) ?? '';
+    expect(replay).toContain('[User]\n这个也改改');
+    expect(replay).not.toContain('<turn_context>');
+    expect(replay).not.toContain('<memory_turn_recall>');
+  });
+
+  it('preserves images and text across all consecutive trailing user messages in buildAgyPrompt', () => {
+    const blocks = buildAgyPrompt({
+      messages: [
+        { role: 'user', content: 'initial request' },
+        { role: 'assistant', content: [{ type: 'text', text: 'working' }] },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '' },
+            { type: 'image', mimeType: 'image/png', data: 'STEER_IMG_B64' },
+          ],
+        },
+        {
+          role: 'user',
+          content: [{ type: 'text', text: '照这张图改顶部栏' }],
+        },
+      ],
+      interactionMode: 'default',
+      includeInstructions: false,
+      includeRuntimeInfo: false,
+      modelLabel: 'gemini-4-neon',
+    });
+
+    expect(blocks).toEqual([
+      { type: 'text', text: '照这张图改顶部栏' },
+      { type: 'image', mimeType: 'image/png', data: 'STEER_IMG_B64' },
+    ]);
+  });
 });
