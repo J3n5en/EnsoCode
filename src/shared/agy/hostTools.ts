@@ -48,6 +48,13 @@ const NOT_EXPOSED_NATIVE_MODE = new Set([
  * 取 30,000 B，比实测下限低约 19%，并给用户自己配置的 MCP 服务器留点余地。
  */
 export const AGY_HOST_MCP_BUDGET_BYTES = 30_000;
+/**
+ * 真实用户机器往往装有数十个全局 Skill、GEMINI.md 以及 cua-driver / browse 等自有 MCP（共享 agy 的 20,000 token 定制池）。
+ * 默认预算下把 enso 直挂工具描述二分拟合到 14 KB（~4,600 tokens），留出 >15,000 tokens 余量，防止 subagent 等大工具被 agy 静默踢掉。
+ */
+export const AGY_EAGER_FIT_TARGET_BYTES = 14_000;
+/** agy 超预算时按单工具体积从大到小剔除：把 subagent 单体控制在 1.5 KB 以内，避免成为首个被踢目标 */
+const SUBAGENT_MAX_EAGER_BYTES = 1_500;
 
 /**
  * 秘书最常用、篇幅又小的 op。懒加载时每个都得先 enso_tool_search 查 schema：多一次 agy 安全预审（MCP 工具
@@ -112,15 +119,7 @@ const TAKEOVER_CORE: ReadonlyArray<string | RegExp> = [
   ...TAKEOVER_CODING_CORE,
   ...SECRETARY_HOT,
   'todo',
-  /^goal_/,
-  'remind_me',
-  /^reminder_/,
   /^memory_/,
-  'session_search',
-  'transcript_list',
-  'transcript_read',
-  'image_view',
-  'computer',
 ];
 
 export const ENSO_TOOL_SEARCH = 'enso_tool_search';
@@ -235,12 +234,25 @@ export function agyHostTools(
     .sort((a, b) => a.rank - b.rank || a.index - b.index);
   const meta = META_ENTRIES.reduce((sum, tool) => sum + hostMcpToolBytes(tool), 0);
 
-  // 接管模式下有十几个核心编码工具同台：若原始描述总字节超预算，先整体走 fitAgyTools 二分压缩描述，保全部编码工具直挂
-  let fittedCore = coreEntries.map((entry) => entry.tool);
+  // 接管模式下有近二十个核心+编码工具同台：对 subagent 先压到 <= 1.5 KB，并在总体积超预算时整体走 fitAgyTools 二分压缩描述
+  let fittedCore = coreEntries.map((entry) => {
+    const tool = entry.tool;
+    if (
+      takeoverTools &&
+      tool.name === 'subagent' &&
+      hostMcpToolBytes(tool) > SUBAGENT_MAX_EAGER_BYTES
+    ) {
+      const [compactSubagent] = fitAgyTools([tool], Math.floor(SUBAGENT_MAX_EAGER_BYTES / 3));
+      if (compactSubagent) return compactSubagent;
+    }
+    return tool;
+  });
+
   if (takeoverTools && budget > meta && Number.isFinite(budget)) {
+    const targetBytes = budget === AGY_HOST_MCP_BUDGET_BYTES ? AGY_EAGER_FIT_TARGET_BYTES : budget;
     const rawCoreBytes = fittedCore.reduce((sum, tool) => sum + hostMcpToolBytes(tool), 0);
-    if (rawCoreBytes + meta > budget) {
-      const roomTokens = Math.max(1, Math.floor((budget - meta) / 3));
+    if (targetBytes > meta && rawCoreBytes + meta > targetBytes) {
+      const roomTokens = Math.max(1, Math.floor((targetBytes - meta) / 3));
       fittedCore = fitAgyTools(fittedCore, roomTokens);
     }
   }
@@ -289,8 +301,17 @@ function oneLine(text: string): string {
   return line.length <= ONE_LINE ? line : `${line.slice(0, ONE_LINE - 1)}…`;
 }
 
-/** enso_tool_search 的结果文字：无 query 列名字 + 一行描述；有 query 给匹配工具的完整定义 */
-export function searchLazyTools(lazy: readonly HostMcpToolEntry[], query: unknown): string {
+/**
+ * enso_tool_search 的结果文字：
+ * - 无 query 列所有懒加载工具名字 + 一行描述；
+ * - 有 query 时同时检索 lazy 与 eagerFallback（排除元工具本身）：若某直挂工具因用户全局定制项挤满 agy 20K 预算被踢掉，
+ *   模型搜名字仍能拿到 schema 并经 enso_tool_call 兜底执行，绝不死锁。
+ */
+export function searchLazyTools(
+  lazy: readonly HostMcpToolEntry[],
+  query: unknown,
+  eagerFallback: readonly HostMcpToolEntry[] = []
+): string {
   const text = typeof query === 'string' ? query.trim() : '';
   if (!text) {
     if (lazy.length === 0) return 'No other EnsoCode tools are available.';
@@ -301,18 +322,28 @@ export function searchLazyTools(lazy: readonly HostMcpToolEntry[], query: unknow
   }
   const needle = text.toLowerCase();
   const words = needle.split(/[\s,]+/).filter(Boolean);
-  const scored = lazy
-    .map((tool, index) => {
-      const name = tool.name.toLowerCase();
-      const description = tool.description.toLowerCase();
-      let score = name === needle || words.includes(name) ? 100 : 0;
-      for (const word of words) {
-        if (name.includes(word)) score += 3;
-        else if (description.includes(word)) score += 1;
-      }
-      return { tool, index, score };
-    })
-    .filter((entry) => entry.score > 0)
+  const scoreList = (list: readonly HostMcpToolEntry[], nameOnly: boolean) =>
+    list
+      .map((tool, index) => {
+        const name = tool.name.toLowerCase();
+        const description = tool.description.toLowerCase();
+        let score = name === needle || words.includes(name) ? 100 : 0;
+        for (const word of words) {
+          if (name.includes(word)) score += 3;
+          else if (!nameOnly && description.includes(word)) score += 1;
+        }
+        return { tool, index, score };
+      })
+      .filter((entry) => entry.score > 0);
+
+  const lazyHits = scoreList(lazy, false);
+  // 仅当查询词命中某个 eager 工具名（例如模型搜 "subagent" 找被预算挤掉的工具）或 lazy 无任何命中时，才并入 eager 兜底结果
+  const eagerPool = eagerFallback.filter((tool) => !META_TOOLS.has(tool.name));
+  const eagerHits = scoreList(eagerPool, lazyHits.length > 0).map((entry) => ({
+    ...entry,
+    index: lazy.length + entry.index,
+  }));
+  const scored = [...lazyHits, ...eagerHits]
     .sort((a, b) => b.score - a.score || a.index - b.index)
     .slice(0, SEARCH_LIMIT)
     .map((entry) => entry.tool);
@@ -371,23 +402,117 @@ export function isEnsoMcpCardName(name: string, server = 'enso'): boolean {
 }
 
 const PROXIED_TITLE = /^MCP Tool (?<tool>[A-Za-z0-9_-]+)\??$/;
+const CALL_MCP_TOOL_TITLE = /^Run(?:ning)? call_mcp_tool\??$/;
+const SAFE_MCP_IDENT = /^[A-Za-z0-9_-]+$/;
+
+function plainRecord(value: unknown): Record<string, unknown> | undefined {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+export interface ProxiedMcpCall {
+  server: string;
+  tool: string;
+  arguments: Record<string, unknown>;
+}
 
 /**
- * agy 经 `call_mcp_tool` 转调的我们自己的工具（同 t3 AntigravityAcpSupport）：title `MCP Tool <tool>`，
- * rawInput 写明 `ServerName` 和同名 `ToolName`。只有这一种调用的 rawInput 指名服务器和工具；
- * 直调工具的 rawInput 是它自己的参数，叫什么都不算。返回工具名，不是则 undefined。
+ * 识别 agy 内置 `call_mcp_tool({ ServerName, ToolName, Arguments })` 代理调用（含 agy 1.5.12+ 预算溢出回退与 1.5.26+ 懒加载）。
+ * 注意 agy 会把 `call_mcp_tool` 标为 `kind: "execute"`，必须通过无 `CommandLine` 且具备合法 `ServerName`/`ToolName` 区分于 shell 命令。
+ */
+export function extractProxiedMcpCall(call: {
+  name?: string;
+  title?: string;
+  rawInput?: unknown;
+}): ProxiedMcpCall | undefined {
+  if (call.name !== undefined && call.name !== 'call_mcp_tool') return undefined;
+  const raw = plainRecord(call.rawInput);
+  if (!raw || typeof raw.CommandLine === 'string' || typeof raw.command === 'string') {
+    return undefined;
+  }
+  const server = typeof raw.ServerName === 'string' ? raw.ServerName.trim() : '';
+  const tool = typeof raw.ToolName === 'string' ? raw.ToolName.trim() : '';
+  if (!SAFE_MCP_IDENT.test(server) || !SAFE_MCP_IDENT.test(tool)) return undefined;
+
+  const trimmedTitle = call.title?.trim() ?? '';
+  const titledTool = PROXIED_TITLE.exec(trimmedTitle)?.groups?.tool;
+  if (titledTool !== undefined) {
+    if (titledTool !== tool) return undefined;
+  } else if (call.name !== 'call_mcp_tool' && !CALL_MCP_TOOL_TITLE.test(trimmedTitle)) {
+    return undefined;
+  }
+  if (
+    call.name === 'call_mcp_tool' &&
+    trimmedTitle !== '' &&
+    titledTool === undefined &&
+    !CALL_MCP_TOOL_TITLE.test(trimmedTitle)
+  ) {
+    return undefined;
+  }
+
+  const innerArgs = plainRecord(raw.Arguments) ?? {};
+  return { server, tool, arguments: innerArgs };
+}
+
+/**
+ * agy 经 `call_mcp_tool` 转调的我们自己的工具（对齐 t3code AntigravityAcpSupport）：
+ * 返回目标工具名（若转调的是 `enso_tool_call` 且参数里指名了具体 Enso 工具，仍返回 `enso_tool_call` 供白名单识别），不是则 undefined。
  */
 export function ensoProxiedTool(
   call: { name?: string; title?: string; rawInput?: unknown },
   server = 'enso'
 ): string | undefined {
-  if (call.name !== undefined && call.name !== 'call_mcp_tool') return undefined;
-  const tool = PROXIED_TITLE.exec(call.title?.trim() ?? '')?.groups?.tool;
-  if (!tool) return undefined;
-  const raw =
-    call.rawInput && typeof call.rawInput === 'object' && !Array.isArray(call.rawInput)
-      ? (call.rawInput as Record<string, unknown>)
-      : undefined;
-  if (!raw || typeof raw.CommandLine === 'string') return undefined;
-  return raw.ServerName === server && raw.ToolName === tool ? tool : undefined;
+  const proxied = extractProxiedMcpCall(call);
+  return proxied?.server === server ? proxied.tool : undefined;
+}
+
+function unwrapQuotedKey(key: string): string {
+  if (key.length >= 2 && key.startsWith('"') && key.endsWith('"')) {
+    try {
+      const parsed: unknown = JSON.parse(key);
+      if (typeof parsed === 'string') return parsed;
+    } catch {
+      // keep original key
+    }
+  }
+  return key;
+}
+
+function unwrapQuotedKeysDeep(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(unwrapQuotedKeysDeep);
+  const obj = plainRecord(value);
+  if (!obj) return value;
+  const entries = Object.entries(obj).map(
+    ([key, entry]) => [key, unwrapQuotedKeysDeep(entry)] as const
+  );
+  const unwrapped = entries.map(([key, entry]) => [unwrapQuotedKey(key), entry] as const);
+  // 若解包后发生键名冲突则保留原键名，防止静默覆盖丢值（对齐 t3code antigravityToolCall.ts）
+  const uniqueCount = new Set(unwrapped.map(([key]) => key)).size;
+  return Object.fromEntries(uniqueCount === entries.length ? unwrapped : entries);
+}
+
+export function schemaDeclaresProperty(
+  inputSchema: Record<string, unknown> | undefined,
+  propName: string
+): boolean {
+  const props = plainRecord(inputSchema?.properties);
+  return Boolean(props && Object.hasOwn(props, propName));
+}
+
+/**
+ * 清洗 agy 发往 Host MCP 的工具参数：
+ * 1. 递归解包 agy 偶发包裹的双层 JSON 引号键名（如 `"\"a@b\""` → `"a@b"`）；
+ * 2. 剥离 agy 私自注入的顶层 `toolSummary`（除非目标工具自身 inputSchema 显式声明了 `toolSummary`），防止破坏严格 schema 校验。
+ */
+export function sanitizeAgyMcpCallArgs(
+  rawArgs: unknown,
+  inputSchema?: Record<string, unknown>
+): Record<string, unknown> {
+  const unwrapped = plainRecord(unwrapQuotedKeysDeep(rawArgs)) ?? {};
+  if ('toolSummary' in unwrapped && !schemaDeclaresProperty(inputSchema, 'toolSummary')) {
+    const { toolSummary: _summary, ...rest } = unwrapped;
+    return rest;
+  }
+  return unwrapped;
 }

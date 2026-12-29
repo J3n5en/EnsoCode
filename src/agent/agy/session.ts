@@ -48,7 +48,7 @@ import type {
 import { agyVersionAtLeast } from '@shared/agy/version';
 import type { ApprovalMode } from '@shared/types/agentConstants';
 import { AgyRpcError } from './connection';
-import type { AcpHttpMcpServer, HostMcpGrant } from './hostMcp';
+import { type AcpHttpMcpServer, ENSO_MCP_SERVER_NAME, type HostMcpGrant } from './hostMcp';
 import { startAgyProcess } from './process';
 import {
   type AgyTurnUsage,
@@ -59,12 +59,39 @@ import {
   parseSessionSetup,
   thinkingValues,
 } from './protocol';
+import {
+  AgyTurnOutcomeError,
+  diagnoseAgyTurnOutcome,
+  resolveAgyCliDirFromArgs,
+  snapshotAgyStepBaseline,
+} from './turnOutcome';
 
 const CANCEL_GRACE_MS = 5_000;
 /** 流式回合完全无进展（无 session/update、不在等人工审批、不在跑宿主 MCP 工具）的看门狗上限 */
 export const DEFAULT_STREAM_IDLE_TIMEOUT_MS = 4 * 60_000;
 /** agy 从这一版起把轮中的第二个 session/prompt 当插话（t3 PROMPT_STEERING_RELEASE） */
 const PROMPT_STEERING_RELEASE = '1.5.0';
+/** agy 1.5.26+ 默认把客户端传入的 MCP 置为懒加载（仅经 call_mcp_tool 可调），需在 _meta.antigravity.eagerMcpServers 显式声明直挂 */
+export const EAGER_MCP_SERVERS_RELEASE = '1.5.26';
+
+export function buildAgySessionMeta(input: {
+  version: string;
+  canAppendSystemPrompt: boolean;
+  systemAppend?: string;
+  hasHostMcp: boolean;
+}): { meta?: { antigravity: Record<string, unknown> }; appendedPrompt: boolean } {
+  const append = input.systemAppend?.trim() ?? '';
+  const appendedPrompt = Boolean(input.canAppendSystemPrompt && append);
+  const eagerMcp = input.hasHostMcp && agyVersionAtLeast(input.version, EAGER_MCP_SERVERS_RELEASE);
+  const antigravity: Record<string, unknown> = {
+    ...(appendedPrompt ? { systemPrompt: { append } } : {}),
+    ...(eagerMcp ? { eagerMcpServers: [ENSO_MCP_SERVER_NAME] } : {}),
+  };
+  return {
+    ...(Object.keys(antigravity).length > 0 ? { meta: { antigravity } } : {}),
+    appendedPrompt,
+  };
+}
 
 export interface AgyTurnInput {
   messages: readonly PromptMessage[];
@@ -397,10 +424,12 @@ export async function openAgySession(options: {
       ];
     }
     const append = options.systemAppend?.trim() ?? '';
-    const meta =
-      parsedInit.canAppendSystemPrompt && append
-        ? { antigravity: { systemPrompt: { append } } }
-        : undefined;
+    const { meta, appendedPrompt } = buildAgySessionMeta({
+      version: parsedInit.version,
+      canAppendSystemPrompt: parsedInit.canAppendSystemPrompt,
+      systemAppend: append,
+      hasHostMcp: Boolean(grant),
+    });
     const opened = await openProtocolSession(
       proc.rpc,
       cwd,
@@ -412,7 +441,7 @@ export async function openAgySession(options: {
     );
     resumed = opened.resumed;
     resumeFailed = opened.resumeFailed;
-    if (meta) sentAppend = append;
+    if (appendedPrompt) sentAppend = append;
     const setup = parseSessionSetup(opened.result);
     if (!setup) throw new Error('agy session returned no sessionId');
     phase = transitionAgySession(phase, {
@@ -430,12 +459,14 @@ export async function openAgySession(options: {
     };
     const state: SetupState = setupState;
     const sessionId = setup.sessionId;
+    const cliDir = resolveAgyCliDirFromArgs(options.args);
 
     /** pi 接上若干段（一段新 prompt，或之前插话发出的几段），等它们都收尾 */
     const follow = async (
       taken: Segment[],
       input: AgyTurnInput,
-      onResponse?: () => void
+      onResponse?: () => void,
+      stepBaselineIdx?: number
     ): Promise<AgyTurnResult> => {
       const sink: Sink = {
         signal: input.signal,
@@ -492,11 +523,24 @@ export async function openAgySession(options: {
           fail(wrapped instanceof Error ? wrapped.message : String(wrapped));
           throw wrapped;
         }
+        const combined = combine(taken, sessionId, aborted);
+        if (!aborted && stepBaselineIdx !== undefined) {
+          const diagnosis = diagnoseAgyTurnOutcome({
+            cliDir,
+            sessionId,
+            baselineIdx: stepBaselineIdx,
+            hasStreamedReply: combined.text.trim().length > 0,
+          });
+          if (diagnosis) {
+            if (diagnosis.brokenSession) notifyInvalidated();
+            throw new AgyTurnOutcomeError(diagnosis);
+          }
+        }
         if (!aborted) {
           onResponse?.();
           options.onTouch?.();
         }
-        return combine(taken, sessionId, aborted);
+        return combined;
       } finally {
         if (watchdog) clearTimeout(watchdog);
         input.signal?.removeEventListener('abort', onAbort);
@@ -549,16 +593,22 @@ export async function openAgySession(options: {
           phase = transitionAgySession(phase, { type: 'prompt-finished' });
           return emptyTurn(sessionId, 'aborted');
         }
+        const stepBaselineIdx = snapshotAgyStepBaseline(cliDir, sessionId);
         const segment = newSegment();
         segments.push(segment);
         sendPrompt(segment, sessionId, blocks);
-        return follow([segment], input, () => {
-          if (replayHistory) replayDelivered = true;
-          if (slashCommand(input.messages)) return;
-          if (flags.includeInstructions) sentMode = flags.mode;
-          if (flags.includeRuntimeInfo) sentRuntime = flags.runtime;
-          if (flags.includeAppend) sentAppend = flags.append;
-        });
+        return follow(
+          [segment],
+          input,
+          () => {
+            if (replayHistory) replayDelivered = true;
+            if (slashCommand(input.messages)) return;
+            if (flags.includeInstructions) sentMode = flags.mode;
+            if (flags.includeRuntimeInfo) sentRuntime = flags.runtime;
+            if (flags.includeAppend) sentAppend = flags.append;
+          },
+          stepBaselineIdx
+        );
       },
       steer(messages) {
         if (!steerable || phase.phase !== 'prompting') return false;
@@ -717,6 +767,8 @@ async function openProtocolSession(
 type SetupState = NonNullable<ReturnType<typeof parseSessionSetup>> & {
   version: string;
   canAppendSystemPrompt: boolean;
+  /** agy 冷启动/恢复时上报的 currentValue 可能尚未在内部绑定：新进程首次指定具体模型时显式发送一次 */
+  modelBound?: boolean;
 };
 
 /** set_config_option 的答复和 config_option_update 都带全量 configOptions：记下来，下一轮不重发。 */
@@ -777,7 +829,10 @@ async function alignSession(
     );
   };
   const model = modelToSet(input.modelId, modelsFromSessionResult(setup));
-  if (model && model !== configValue(setup.configOptions, 'model')) await setOption('model', model);
+  if (model && (!setup.modelBound || model !== configValue(setup.configOptions, 'model'))) {
+    await setOption('model', model);
+    setup.modelBound = true;
+  }
   const thinking = nearestThinking(input.thinkingLevel, thinkingValues(setup.configOptions));
   if (thinking && thinking !== configValue(setup.configOptions, 'thought_level')) {
     await setOption('thought_level', thinking);

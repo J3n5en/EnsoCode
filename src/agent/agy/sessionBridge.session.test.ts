@@ -540,7 +540,15 @@ it('reaches a lazy plugin tool through enso_tool_search and enso_tool_call, show
           name: 'tg_note',
           arguments: '{"text":"milk"}',
         });
-        outputs.eagerName = await call('enso_tool_call', { name: 'todo', arguments: {} });
+        outputs.metaSelf = await call('enso_tool_call', {
+          name: 'enso_tool_search',
+          arguments: {},
+        });
+        outputs.eagerFallbackSearch = await call('enso_tool_search', { query: 'todo' });
+        outputs.eagerFallbackCall = await call('enso_tool_call', {
+          name: 'todo',
+          arguments: { text: 'eggs' },
+        });
         outputs.hidden = await call('enso_tool_call', { name: 'bash', arguments: {} });
         outputs.lazyDirect = await call('tg_note', { text: 'x' });
         await client.close();
@@ -575,13 +583,17 @@ it('reaches a lazy plugin tool through enso_tool_search and enso_tool_call, show
     },
   ]);
   expect(outputs.called).toEqual({ content: [{ type: 'text', text: 'noted milk' }] });
-  expect(noteCalls).toEqual([{ text: 'milk' }]);
-  expect(outputs.eagerName).toMatchObject({ isError: true });
-  expect(text(outputs.eagerName)).toContain('call it as mcp_enso_todo');
+  expect(outputs.eagerFallbackCall).toEqual({ content: [{ type: 'text', text: 'noted eggs' }] });
+  expect(JSON.parse(text(outputs.eagerFallbackSearch))[0]).toMatchObject({ name: 'todo' });
+  expect(noteCalls).toEqual([{ text: 'milk' }, { text: 'eggs' }]);
+  expect(outputs.metaSelf).toMatchObject({ isError: true });
   expect(outputs.hidden).toMatchObject({ isError: true });
   expect(outputs.lazyDirect).toMatchObject({ isError: true });
   // 卡片只有真实工具，参数是解开后的对象
-  expect(cards).toEqual([{ name: 'tg_note', args: { text: 'milk' } }]);
+  expect(cards).toEqual([
+    { name: 'tg_note', args: { text: 'milk' } },
+    { name: 'todo', args: { text: 'eggs' } },
+  ]);
   const file = manager.getSessionFile();
   if (!file) throw new Error('no session file');
   const rows = persisted(file) as Array<Row & { toolName?: string; details?: unknown }>;
@@ -590,7 +602,7 @@ it('reaches a lazy plugin tool through enso_tool_search and enso_tool_call, show
   const toolCall = (rows[1]!.content as { type: string; name?: string; arguments?: unknown }[])[0];
   expect(toolCall).toMatchObject({ name: 'tg_note', arguments: { text: 'milk' } });
   expect(rows[2]).toMatchObject({ toolName: 'tg_note', details: { kept: 'milk' }, isError: false });
-  expect(rows.filter((row) => row.role === 'toolResult')).toHaveLength(1);
+  expect(rows.filter((row) => row.role === 'toolResult')).toHaveLength(2);
 });
 
 const fakeCli = fileURLToPath(new URL('./fixtures/fakeAgy.mjs', import.meta.url));

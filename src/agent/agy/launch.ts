@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, openSync, readSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 
@@ -48,10 +49,43 @@ const SHELL_EXEC_TARGET = /^\s*exec\s+(?:"([^"$`]+)"|'([^']+)'|([^\s"'$`;&|<>()]
 export interface AgyExtraArgs {
   geminiDir?: string;
   addDirs?: readonly string[];
+  disableDefaultCustomizations?: boolean;
+}
+
+const acpHelpCache = new Map<string, string>();
+
+/** 按二进制路径 + mtime 缓存一次 `agy acp --help` 输出，判断当前版本支持的官方参数（如 --include-default-customizations）。 */
+export function agySupportsAcpFlag(binaryPath: string, flagName: string): boolean {
+  let cacheKey = binaryPath;
+  try {
+    const st = statSync(binaryPath);
+    cacheKey = `${binaryPath}\0${st.size}\0${st.mtimeMs}`;
+  } catch {
+    return false;
+  }
+  let help = acpHelpCache.get(cacheKey);
+  if (help === undefined) {
+    try {
+      const res = spawnSync(binaryPath, ['acp', '--help'], {
+        timeout: 3_000,
+        encoding: 'utf8',
+        windowsHide: true,
+      });
+      help = `${res.stdout ?? ''}\n${res.stderr ?? ''}`;
+    } catch {
+      help = '';
+    }
+    if (acpHelpCache.size > 16) acpHelpCache.clear();
+    acpHelpCache.set(cacheKey, help);
+  }
+  return help.includes(flagName);
 }
 
 export function agyCommandArgs(skipPermissions: boolean, extra?: AgyExtraArgs): string[] {
   const args = ['acp', '--disable-telemetry'];
+  if (extra?.disableDefaultCustomizations) {
+    args.push('--include-default-customizations=false');
+  }
   if (skipPermissions) args.push('--dangerously-skip-permissions');
   if (extra?.geminiDir) args.push(`--gemini-dir=${extra.geminiDir}`);
   if (extra?.addDirs) {
@@ -64,16 +98,26 @@ export function agyCommandArgs(skipPermissions: boolean, extra?: AgyExtraArgs): 
 }
 
 export function agyChildEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const hasAutoCompactOverride = Object.keys(base).some(
+  const cleaned: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(base)) {
+    // 剥离父 Electron 进程的 Crashpad 管道变量，防止钩子 ELECTRON_RUN_AS_NODE 子进程向 stderr 打印失效管道错误
+    if (key.toUpperCase() === 'CHROME_CRASHPAD_PIPE_NAME') continue;
+    cleaned[key] = value;
+  }
+  const hasAutoCompactOverride = Object.keys(cleaned).some(
     (key) => key.toUpperCase() === 'AGY_CLI_AUTO_COMPACT_OVERRIDE'
   );
+  const rawDisableUpdate = cleaned.AGY_CLI_DISABLE_AUTO_UPDATE?.trim();
+  // agy 文档与实测仅认 "true"（传 "1" 仍会触发后台自更新）
+  const disableAutoUpdate =
+    !rawDisableUpdate || rawDisableUpdate === '1' ? 'true' : rawDisableUpdate;
   return {
-    ...base,
-    AGY_CLI_DISABLE_AUTO_UPDATE: base.AGY_CLI_DISABLE_AUTO_UPDATE ?? 'true',
+    ...cleaned,
+    AGY_CLI_DISABLE_AUTO_UPDATE: disableAutoUpdate,
     // agy 默认在 50% 窗口（Gemini 1M 的 524K）提前内部压缩打碎缓存；未显式设置时推迟到 95%
     ...(hasAutoCompactOverride ? {} : { AGY_CLI_AUTO_COMPACT_OVERRIDE: '95%' }),
     // Windows 下供 cmd .cmd 钩子经 UTF-16 环境变量安全读取含中文/非 ASCII 路径的运行时
-    AGY_ENSO_NODE_EXEC: base.AGY_ENSO_NODE_EXEC ?? process.execPath,
+    AGY_ENSO_NODE_EXEC: cleaned.AGY_ENSO_NODE_EXEC ?? process.execPath,
   };
 }
 

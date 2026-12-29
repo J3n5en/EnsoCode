@@ -385,6 +385,32 @@ describe('decidePermission', () => {
       '/work'
     );
     expect(unsafeDesc.sessionKey).toBeNull();
+
+    // agy sends call_mcp_tool with kind: "execute" — must be described & keyed as MCP, not command
+    const proxiedMcpDesc = describePermissionRequest(
+      {
+        toolCall: {
+          toolCallId: 'm-exec-1',
+          name: 'call_mcp_tool',
+          kind: 'execute',
+          title: 'MCP Tool get_issue?',
+          rawInput: {
+            ServerName: 'github',
+            ToolName: 'get_issue',
+            Arguments: { number: 42 },
+          },
+        },
+        options,
+      },
+      '/work'
+    );
+    expect(proxiedMcpDesc).toEqual({
+      tool: 'mcp:github:get_issue',
+      kind: 'mcp',
+      summary: 'MCP Tool get_issue? ({"number":42})',
+      filePaths: [],
+      sessionKey: 'mcp:github:get_issue',
+    });
   });
 });
 

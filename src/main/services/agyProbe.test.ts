@@ -15,6 +15,7 @@ vi.mock('../../agent/agy/launch', () => ({
   agyChildEnv: () => ({}),
   agyCommandArgs: () => ['acp'],
   agyOnPath: () => undefined,
+  agySupportsAcpFlag: () => true,
   resolveAgyBinary: () => mocks.binary,
 }));
 vi.mock('../../agent/agy/probe', () => ({ probeAgyAuth: () => mocks.probe() }));

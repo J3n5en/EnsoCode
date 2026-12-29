@@ -1,4 +1,4 @@
-import { ensoProxiedTool, isEnsoMcpCardName } from './hostTools';
+import { ensoProxiedTool, extractProxiedMcpCall, isEnsoMcpCardName } from './hostTools';
 import { cardArgs, toolNameFromUpdate } from './tools';
 import type {
   AgyContextUsage,
@@ -120,6 +120,16 @@ function outlivesPrompt(update: Record<string, unknown>, name: string): boolean 
   const raw = record(update.rawInput);
   if (update.kind === undefined && !raw) return undefined;
   if (name === 'schedule') return false;
+  if (
+    name.startsWith('mcp_') ||
+    extractProxiedMcpCall({
+      name: typeof update.name === 'string' ? update.name : undefined,
+      title: typeof update.title === 'string' ? update.title : undefined,
+      rawInput: update.rawInput,
+    })
+  ) {
+    return false;
+  }
   if (SUBAGENT_TOOLS.has(name)) return true;
   if (update.kind !== 'execute' && name !== 'run_command') return false;
   return raw?.IsDaemon !== true;

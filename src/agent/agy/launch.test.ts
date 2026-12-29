@@ -70,6 +70,17 @@ describe('agy launch', () => {
       '--disable-telemetry',
       '--dangerously-skip-permissions',
     ]);
+    expect(
+      agyCommandArgs(false, {
+        disableDefaultCustomizations: true,
+        geminiDir: '/tmp/enso-agy',
+      })
+    ).toEqual([
+      'acp',
+      '--disable-telemetry',
+      '--include-default-customizations=false',
+      '--gemini-dir=/tmp/enso-agy',
+    ]);
     expect(agyChildEnv({ AGY_CLI_DISABLE_AUTO_UPDATE: 'false', PATH: '/bin' })).toMatchObject({
       AGY_CLI_DISABLE_AUTO_UPDATE: 'false',
       AGY_CLI_AUTO_COMPACT_OVERRIDE: '95%',

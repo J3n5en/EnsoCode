@@ -247,7 +247,7 @@ if (!toolName || toolName.startsWith('mcp_') || HARMLESS_INTERNAL_TOOLS.has(tool
     if (!ALLOWED_NATIVE_SUBAGENT_TYPES.has(subType)) {
       denyReason =
         'EnsoCode tool redirect: Native subagents run hidden outside EnsoCode so the user cannot view their progress or output. ' +
-        'Call mcp_enso_subagent instead so the subagent runs visibly inside EnsoCode.';
+        'Call mcp_enso_subagent instead (or if mcp_enso_subagent was omitted from your tool declarations, call mcp_enso_enso_tool_call with name="subagent").';
     }
   }
 } else if (toolName === 'run_workflow') {
@@ -273,10 +273,6 @@ const out = denyReason
   : { decision: 'allow' };
 process.stdout.write(JSON.stringify(out));
 `;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
-}
 
 function unlinkIfSymlink(target: string): void {
   try {
@@ -338,76 +334,68 @@ function linkEntry(sourcePath: string, targetPath: string): void {
   }
 }
 
-function syncDirectoryLinks(
-  sourceDir: string,
-  targetDir: string,
-  excludeNames: ReadonlySet<string>
-): void {
-  if (!existsSync(sourceDir)) return;
-  let names: string[];
-  try {
-    names = readdirSync(sourceDir);
-  } catch {
-    return;
-  }
-  const sourceSet = new Set(names);
-  try {
-    for (const existing of readdirSync(targetDir)) {
-      if (excludeNames.has(existing)) continue;
-      if (!sourceSet.has(existing)) {
-        rmSync(path.join(targetDir, existing), { recursive: true, force: true });
-      }
-    }
-  } catch {
-    // ignore cleanup errors
-  }
-  for (const name of names) {
-    if (excludeNames.has(name)) continue;
-    linkEntry(path.join(sourceDir, name), path.join(targetDir, name));
-  }
-}
-
-function readExistingHooks(sourceHooksPath: string): Record<string, unknown> {
-  if (!existsSync(sourceHooksPath)) return {};
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(sourceHooksPath, 'utf8'));
-    if (!isRecord(parsed)) return {};
-    const copy: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(parsed)) {
-      if (key !== ENSO_SUBAGENT_HOOK_NAME) copy[key] = value;
-    }
-    return copy;
-  } catch {
-    return {};
-  }
-}
-
 /**
- * 检查用户 `~/.gemini/config/config.json` 是否开启了 Antigravity 桌面版的本地 gateway：
- * 若开启，agy CLI 也会跟着走该 gateway 而拿不到真实 Google 账号模型（对齐 magpie gateway-free）。
- * 返回需要写入 overlay 的去 gateway JSON 文本；无需覆盖时返回 undefined（直接走软链）。
+ * 仅从用户真实 `~/.gemini` 软链登录态与会话存储文件/目录，
+ * 绝不把全局 `~/.gemini/skills`、`GEMINI.md`、`config/plugins`、`config/mcp_config.json` 或外部 `hooks.json` 带进来：
+ * 会话启用哪些 Skill、规则和 MCP 严格以 Enso 当前 Profile 为唯一准绳，避免外部数十个全局 Skill/MCP 挤占 agy 20K 预算。
  */
-function gatewayFreeConfigJson(sourceConfigPath: string): string | undefined {
-  if (!existsSync(sourceConfigPath)) return undefined;
-  let raw: string;
+const ALLOWED_ROOT_AUTH_ENTRIES = new Set([
+  'antigravity-cli',
+  'oauth_creds.json',
+  'google_accounts.json',
+  'installation_id',
+  'state.json',
+  'projects.json',
+  'trustedFolders.json',
+]);
+
+const ALLOWED_OVERLAY_CONFIG_FILES = new Set([
+  '.migrated',
+  'hooks.json',
+  'enso-subagent-hook.mjs',
+  'enso-subagent-hook.sh',
+  'enso-subagent-hook.cmd',
+]);
+
+function removeDisallowedOverlayEntry(target: string): void {
   try {
-    raw = readFileSync(sourceConfigPath, 'utf8');
-  } catch {
-    return undefined;
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!isRecord(parsed)) return '{}\n';
-    const gateway = isRecord(parsed.gateway) ? parsed.gateway : undefined;
-    if (gateway?.enabled !== true) return undefined;
-    const cleaned: Record<string, unknown> = {};
-    for (const [key, value] of Object.entries(parsed)) {
-      if (key === 'gateway' || key === 'models') continue;
-      cleaned[key] = value;
+    const stat = lstatSync(target);
+    if (stat.isSymbolicLink()) {
+      unlinkSync(target);
+      return;
     }
-    return `${JSON.stringify(cleaned, null, 2)}\n`;
+    rmSync(target, { recursive: true, force: true });
   } catch {
-    return '{}\n';
+    // target absent or already removed
+  }
+}
+
+function syncAllowedAuthLinks(sourceGeminiDir: string, overlayDir: string): void {
+  // 先安全解绑旧版或外部遗留在 overlay 下的全局 skills / GEMINI.md / plugins 等非白名单软链
+  try {
+    for (const existing of readdirSync(overlayDir)) {
+      if (existing === 'config' || ALLOWED_ROOT_AUTH_ENTRIES.has(existing)) continue;
+      removeDisallowedOverlayEntry(path.join(overlayDir, existing));
+    }
+  } catch {
+    // ignore cleanup error
+  }
+  if (!existsSync(sourceGeminiDir)) return;
+  for (const name of ALLOWED_ROOT_AUTH_ENTRIES) {
+    const src = path.join(sourceGeminiDir, name);
+    if (!existsSync(src)) continue;
+    linkEntry(src, path.join(overlayDir, name));
+  }
+}
+
+function cleanOverlayConfigDir(overlayConfigDir: string): void {
+  try {
+    for (const existing of readdirSync(overlayConfigDir)) {
+      if (ALLOWED_OVERLAY_CONFIG_FILES.has(existing)) continue;
+      removeDisallowedOverlayEntry(path.join(overlayConfigDir, existing));
+    }
+  } catch {
+    // ignore cleanup error
   }
 }
 
@@ -482,10 +470,11 @@ export interface EnsureAgyGeminiOverlayOptions {
 }
 
 /**
- * 构造 Enso 专属的 `--gemini-dir` 覆盖目录：
- * - 软链用户真实 `~/.gemini/antigravity-cli`（完整保留登录态与会话库）及 `config/` 下所有自定义技能/插件/MCP；
- * - 自动剥离桌面端残留的 `gateway.enabled` 配置（gateway-free），避免本地网关劫持账号模型；
- * - 按当前会话开关状态合并注入 `PreToolUse` 钩子（默认仅拦截子代理/工作流/ask_question；开启 takeoverTools 时全量接管内置编码工具并保留溢出 `output.txt` 直读后门）。
+ * 构造 Enso 专属的纯净 `--gemini-dir` 覆盖目录：
+ * - 仅软链用户真实 `~/.gemini/antigravity-cli` 及认证状态文件（保留本机登录态与 `session/resume` 会话库）；
+ * - 不挂载用户全局 `~/.gemini` 的 skills、plugins、mcp_config.json、GEMINI.md 或桌面端 gateway config.json，
+ *   确保会话严格只加载 Enso 当前 Profile 启用的技能与 MCP，独占完整的 20,000 token 工具预算；
+ * - 按当前会话开关状态写入 `PreToolUse` 钩子（默认仅重定向子代理/工作流/ask_question；开启 takeoverTools 时全量接管内置工具并保留溢出 `output.txt` 直读后门）。
  */
 export function ensureAgyGeminiOverlay(options: EnsureAgyGeminiOverlayOptions): string | undefined {
   if (!options.baseDir) return undefined;
@@ -497,11 +486,7 @@ export function ensureAgyGeminiOverlay(options: EnsureAgyGeminiOverlayOptions): 
   const hasWebSearch = options.hasWebSearch === true;
 
   const realGeminiDir = path.join(homeDir, '.gemini');
-  const realConfigDir = path.join(realGeminiDir, 'config');
-  const strippedConfig = gatewayFreeConfigJson(path.join(realConfigDir, 'config.json'));
   const needsHook = takeoverTools || options.hasSubagent || options.hasWorkflow || hasAskUser;
-
-  if (!needsHook && strippedConfig === undefined) return undefined;
 
   const modeParts = [
     takeoverTools ? 'tk' : 'nat',
@@ -523,20 +508,8 @@ export function ensureAgyGeminiOverlay(options: EnsureAgyGeminiOverlayOptions): 
     // 只读环境下尽力链接已有项
   }
 
-  syncDirectoryLinks(realGeminiDir, overlayDir, new Set(['config']));
-
-  const excludedConfigFiles = new Set([
-    'hooks.json',
-    'enso-subagent-hook.mjs',
-    'enso-subagent-hook.sh',
-    'enso-subagent-hook.cmd',
-    ...(strippedConfig !== undefined ? ['config.json'] : []),
-  ]);
-  syncDirectoryLinks(realConfigDir, overlayConfigDir, excludedConfigFiles);
-
-  if (strippedConfig !== undefined) {
-    writeAtomicIfChanged(path.join(overlayConfigDir, 'config.json'), strippedConfig);
-  }
+  syncAllowedAuthLinks(realGeminiDir, overlayDir);
+  cleanOverlayConfigDir(overlayConfigDir);
 
   const migratedMarker = path.join(overlayConfigDir, '.migrated');
   if (!existsSync(migratedMarker)) {
@@ -547,7 +520,7 @@ export function ensureAgyGeminiOverlay(options: EnsureAgyGeminiOverlayOptions): 
     }
   }
 
-  const mergedHooks = readExistingHooks(path.join(realConfigDir, 'hooks.json'));
+  const mergedHooks: Record<string, unknown> = {};
   if (needsHook) {
     const flags = buildHookFlags({
       hasSubagent: options.hasSubagent,

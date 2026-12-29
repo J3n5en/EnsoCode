@@ -1,3 +1,5 @@
+import { extractProxiedMcpCall, sanitizeAgyMcpCallArgs } from './hostTools';
+
 const EXACT: Record<string, string> = {
   client_view_file: 'read_file',
   view_file: 'read_file',
@@ -6,7 +8,7 @@ const EXACT: Record<string, string> = {
   client_find: 'find_by_name',
 };
 
-const TITLE_NAME = /^(?:Running|Run) ([A-Za-z0-9_]+)\??$/;
+const TITLE_NAME = /^(?:Running|Run) ([A-Za-z0-9_-]+)\??$/;
 
 export function projectToolName(raw: string): string {
   if (EXACT[raw]) return EXACT[raw];
@@ -14,8 +16,12 @@ export function projectToolName(raw: string): string {
   return raw;
 }
 
-/** 卡片参数只留可读字段。MCP 名 `mcp_<server>_<tool>` 原样保留。 */
+/** 卡片参数只留可读字段。MCP 名 `mcp_<server>_<tool>`（含 call_mcp_tool 解包）保留实际业务参数。 */
 export function cardArgs(name: string, rawInput: unknown): Record<string, unknown> {
+  const proxied = extractProxiedMcpCall({ name: 'call_mcp_tool', rawInput });
+  if (proxied && (name === `mcp_${proxied.server}_${proxied.tool}` || name === 'call_mcp_tool')) {
+    return sanitizeAgyMcpCallArgs(proxied.arguments);
+  }
   const raw =
     rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
       ? (rawInput as Record<string, unknown>)
@@ -86,6 +92,8 @@ export function toolNameFromUpdate(update: {
   title?: string;
   rawInput?: unknown;
 }): string {
+  const proxied = extractProxiedMcpCall(update);
+  if (proxied) return `mcp_${proxied.server}_${proxied.tool}`;
   // agy 1.5.x 在 update 上直接给工具名；title 是给人看的摘要
   if (update.name) return projectToolName(update.name);
   const raw = update.rawInput;

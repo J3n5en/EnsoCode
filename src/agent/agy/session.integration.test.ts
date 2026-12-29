@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { probeAgyAuth } from './probe';
-import { type AgySession, type AgyTurnInput, openAgySession } from './session';
+import { type AgySession, type AgyTurnInput, buildAgySessionMeta, openAgySession } from './session';
 
 const fakePath = fileURLToPath(new URL('./fixtures/fakeAgy.mjs', import.meta.url));
 const preamble = 'You are a coding assistant running inside pi';
@@ -709,5 +709,74 @@ describe('agy session allowSession scoping without allow_always escalation', () 
       'allow_once_id',
       'allow_once_id',
     ]);
+  });
+
+  it('includes eagerMcpServers in session _meta on agy 1.5.26+ and explicitly binds non-default model on first turn', async () => {
+    expect(
+      buildAgySessionMeta({
+        version: '1.5.22',
+        canAppendSystemPrompt: true,
+        systemAppend: 'custom persona',
+        hasHostMcp: true,
+      })
+    ).toEqual({
+      meta: { antigravity: { systemPrompt: { append: 'custom persona' } } },
+      appendedPrompt: true,
+    });
+
+    expect(
+      buildAgySessionMeta({
+        version: '1.5.26',
+        canAppendSystemPrompt: false,
+        systemAppend: 'custom persona',
+        hasHostMcp: true,
+      })
+    ).toEqual({
+      meta: { antigravity: { eagerMcpServers: ['enso'] } },
+      appendedPrompt: false,
+    });
+
+    const dir = tempDir();
+    const log = path.join(dir, 'log');
+    const session = await openAgySession({
+      command: process.execPath,
+      args: [fakePath],
+      cwd: dir,
+      env: { ...process.env, FAKE_AGY_LOG: log },
+      clientVersion: '0.3.14',
+      readRoots: () => [dir],
+      timeoutMs: 8_000,
+    });
+    openSessions.push(session);
+    // fakeAgy reports currentValue: "gemini-4-hydrogen", yet first turn must explicitly bind it once
+    await session.turn({
+      messages: [{ role: 'user', content: 'turn1' }],
+      planMode: false,
+      approvalMode: 'full',
+      workspaceRoot: dir,
+      modelId: 'gemini-4-hydrogen',
+      thinkingLevel: 'high',
+      modelLabel: 'Gemini 4 Hydrogen',
+      ask: async () => 'allow',
+    });
+    await session.turn({
+      messages: [{ role: 'user', content: 'turn2' }],
+      planMode: false,
+      approvalMode: 'full',
+      workspaceRoot: dir,
+      modelId: 'gemini-4-hydrogen',
+      thinkingLevel: 'high',
+      modelLabel: 'Gemini 4 Hydrogen',
+      ask: async () => 'allow',
+    });
+    const modelSets = readFileSync(log, 'utf8')
+      .split('\n')
+      .filter(
+        (line) =>
+          line.includes('"method":"session/set_config_option"') &&
+          line.includes('"configId":"model"')
+      );
+    expect(modelSets).toHaveLength(1);
+    expect(modelSets[0]).toContain('"value":"gemini-4-hydrogen"');
   });
 });

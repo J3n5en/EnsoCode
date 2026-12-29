@@ -6,7 +6,13 @@ import { offeredAgyModels, parseAgyModels } from '@shared/agy/catalog';
 import { AGY_PROVIDER_ID } from '@shared/agy/constants';
 import type { AgyAuthStatus, AgyModelOption } from '@shared/agy/types';
 import { version } from '../../../package.json';
-import { agyChildEnv, agyCommandArgs, agyOnPath, resolveAgyBinary } from '../../agent/agy/launch';
+import {
+  agyChildEnv,
+  agyCommandArgs,
+  agyOnPath,
+  agySupportsAcpFlag,
+  resolveAgyBinary,
+} from '../../agent/agy/launch';
 import { probeAgyAuth } from '../../agent/agy/probe';
 import { readJson, writeJsonAtomic } from './bots/files';
 
@@ -107,7 +113,9 @@ async function run(binaryPath: string): Promise<AgyAuthStatus> {
   }
   cached = await probeAgyAuth({
     command: binary,
-    args: agyCommandArgs(false),
+    args: agyCommandArgs(false, {
+      disableDefaultCustomizations: agySupportsAcpFlag(binary, '--include-default-customizations'),
+    }),
     env: agyChildEnv(process.env),
     clientVersion: version,
   });

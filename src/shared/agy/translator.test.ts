@@ -287,7 +287,7 @@ describe('reduceAgyUpdate', () => {
         ...base,
         name: 'call_mcp_tool',
         title: 'MCP Tool subagent',
-        rawInput: { ServerName: 'browse', ToolName: 'subagent' },
+        rawInput: { ServerName: 'browse', ToolName: 'subagent', Arguments: { url: 'https://a.b' } },
       },
       {
         ...base,
@@ -304,6 +304,26 @@ describe('reduceAgyUpdate', () => {
     ]) {
       expect(reduceAgyUpdate(emptyTranslatorState(), update).effects).toHaveLength(1);
     }
+
+    // Valid third-party call_mcp_tool unwraps to mcp_<server>_<tool> with inner Arguments & does not hold turn on kind: "execute"
+    const unwrappedThirdParty = reduceAgyUpdate(emptyTranslatorState(), {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'call_ext_1',
+      status: 'in_progress',
+      kind: 'execute',
+      name: 'call_mcp_tool',
+      title: 'MCP Tool navigate',
+      rawInput: {
+        ServerName: 'browse',
+        ToolName: 'navigate',
+        Arguments: { url: 'https://example.com', toolSummary: 'Open page' },
+      },
+    });
+    expect(unwrappedThirdParty.state.tools[0]).toMatchObject({
+      name: 'mcp_browse_navigate',
+      args: { url: 'https://example.com' },
+      background: false,
+    });
   });
 
   it('maps multi-edit Edits arrays and diff completion outputs for write_file / edit_file', () => {
