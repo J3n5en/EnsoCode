@@ -411,7 +411,10 @@ describe('buildAgyPrompt', () => {
       {
         role: 'user',
         content: [
-          { type: 'text', text: '看这段粘贴 @/tmp/sessions/pasted-text/id/abcd1234/pasted-text.txt' },
+          {
+            type: 'text',
+            text: '看这段粘贴 @/tmp/sessions/pasted-text/id/abcd1234/pasted-text.txt',
+          },
           { type: 'image', mimeType: 'image/png', data: 'IMG_TURN_1' },
         ],
       },
@@ -461,7 +464,9 @@ describe('buildAgyPrompt', () => {
 
     expect(agyPriorHistoryFingerprint(turn3Hooked)).toBe(completedFp);
     const replay = formatAgyReplayHistory(turn3Hooked) ?? '';
-    expect(replay).toContain('[User]\n看这段粘贴 @/tmp/sessions/pasted-text/id/abcd1234/pasted-text.txt');
+    expect(replay).toContain(
+      '[User]\n看这段粘贴 @/tmp/sessions/pasted-text/id/abcd1234/pasted-text.txt'
+    );
     expect(replay).not.toContain('<pasted-text');
     expect(replay).not.toContain('image omitted from context');
   });
@@ -478,8 +483,7 @@ describe('buildAgyPrompt', () => {
     const hookedNextTurn = [
       {
         role: 'user',
-        content:
-          `${userPrompt}\n\n<turn_context>\nCurrent local time: 2026-12-29T18:27:24+08:00 (Asia/Shanghai)\n</turn_context>`,
+        content: `${userPrompt}\n\n<turn_context>\nCurrent local time: 2026-12-29T18:27:24+08:00 (Asia/Shanghai)\n</turn_context>`,
       },
       rawSettled[1]!,
       {

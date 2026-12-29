@@ -628,8 +628,7 @@ export async function openAgySession(options: {
           // 已被跳过的早期未认领插话段（如已撤回）立刻收口摘除，防止占住 owner()
           const lastAdoptedIndex = segments.indexOf(adopted.at(-1)!);
           const skippedOrphans = segments.filter(
-            (segment, idx) =>
-              idx < lastAdoptedIndex && !segment.sink && !adopted.includes(segment)
+            (segment, idx) => idx < lastAdoptedIndex && !segment.sink && !adopted.includes(segment)
           );
           for (const segment of skippedOrphans) finish(segment);
           if (skippedOrphans.length > 0) release(skippedOrphans);
@@ -777,7 +776,10 @@ function adoptSteered(
     let matched: Segment | undefined;
     for (let i = qIdx; i < queued.length; i += 1) {
       const candidate = queued[i]!;
-      if (candidate.steerMatch !== undefined && matchesSteeredMessage(message, candidate.steerMatch)) {
+      if (
+        candidate.steerMatch !== undefined &&
+        matchesSteeredMessage(message, candidate.steerMatch)
+      ) {
         matched = candidate;
         qIdx = i + 1;
         break;

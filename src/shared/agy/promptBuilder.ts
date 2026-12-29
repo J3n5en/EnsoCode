@@ -116,7 +116,11 @@ function isLineStart(text: string, index: number): boolean {
   return index === 0 || text[index - 1] === '\n';
 }
 
-function peelTrailingTaggedBlock(text: string, tag: string, requiredPrefix?: string): string | null {
+function peelTrailingTaggedBlock(
+  text: string,
+  tag: string,
+  requiredPrefix?: string
+): string | null {
   const closeTag = `</${tag}>`;
   if (!text.endsWith(closeTag)) return null;
   const closePos = text.length - closeTag.length;
