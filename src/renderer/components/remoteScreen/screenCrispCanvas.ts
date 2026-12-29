@@ -290,26 +290,35 @@ export class CrispScreenRenderer {
         const displayProg = compileProgram(gl, VERTEX_SHADER, DISPLAY_FRAGMENT_SHADER);
         const yuvProg = compileProgram(gl, FBO_VERTEX_SHADER, DUAL_YUV444_FRAGMENT_SHADER);
         if (displayProg && yuvProg) {
-          this.gl = gl;
-          this.contextLost = false;
-          this.displayProg = displayProg;
-          this.yuvProg = yuvProg;
-          this.quadVbo = gl.createBuffer();
-          gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVbo);
+          const quadVbo = gl.createBuffer();
+          if (!quadVbo) throw new Error('WebGL2 createBuffer failed');
+          gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
           gl.bufferData(
             gl.ARRAY_BUFFER,
             new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
             gl.STATIC_DRAW
           );
-          this.fbTex = this.createTex(gl);
-          this.fbo = gl.createFramebuffer();
+          const fbTex = this.createTex(gl);
+          const fbo = gl.createFramebuffer();
+          if (!fbo) throw new Error('WebGL2 createFramebuffer failed');
+          const yuvTex: WebGLTexture[] = [];
           for (let i = 0; i < 6; i += 1) {
-            this.yuvTex.push(this.createTex(gl));
+            yuvTex.push(this.createTex(gl));
           }
+          this.gl = gl;
+          this.contextLost = false;
+          this.displayProg = displayProg;
+          this.yuvProg = yuvProg;
+          this.quadVbo = quadVbo;
+          this.fbTex = fbTex;
+          this.fbo = fbo;
+          this.yuvTex = yuvTex;
           return;
         }
       }
-    } catch {}
+    } catch {
+      this.clearGlHandles();
+    }
     if (this.contextLost) return;
     try {
       this.ctx2d = this.canvas.getContext('2d', { alpha: false });

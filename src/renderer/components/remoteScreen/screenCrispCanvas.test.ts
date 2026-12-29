@@ -145,4 +145,81 @@ describe('screenCrispCanvas deflate tiles', () => {
     expect(listeners.get('webglcontextlost')?.size ?? 0).toBe(0);
     expect(listeners.get('webglcontextrestored')?.size ?? 0).toBe(0);
   });
+
+  it('clears GL handles and stays context-lost when resource creation fails mid-restore', () => {
+    let failTexture = false;
+    const listeners = new Map<string, Set<(ev: Event) => void>>();
+    const makeGl = (): WebGL2RenderingContext =>
+      ({
+        VERTEX_SHADER: 1,
+        FRAGMENT_SHADER: 2,
+        COMPILE_STATUS: 3,
+        LINK_STATUS: 4,
+        ARRAY_BUFFER: 5,
+        STATIC_DRAW: 6,
+        TEXTURE_2D: 7,
+        TEXTURE_WRAP_S: 8,
+        TEXTURE_WRAP_T: 9,
+        TEXTURE_MIN_FILTER: 10,
+        TEXTURE_MAG_FILTER: 11,
+        CLAMP_TO_EDGE: 12,
+        NEAREST: 13,
+        LINEAR: 14,
+        FRAMEBUFFER: 15,
+        TEXTURE0: 16,
+        RGBA: 17,
+        UNSIGNED_BYTE: 18,
+        FLOAT: 19,
+        TRIANGLE_STRIP: 20,
+        isContextLost: () => false,
+        createShader: () => ({}),
+        shaderSource: () => {},
+        compileShader: () => {},
+        getShaderParameter: () => true,
+        deleteShader: () => {},
+        createProgram: () => ({}),
+        attachShader: () => {},
+        linkProgram: () => {},
+        getProgramParameter: () => true,
+        deleteProgram: () => {},
+        createBuffer: () => ({}),
+        bindBuffer: () => {},
+        bufferData: () => {},
+        deleteBuffer: () => {},
+        createTexture: () => (failTexture ? null : {}),
+        bindTexture: () => {},
+        texParameteri: () => {},
+        deleteTexture: () => {},
+        createFramebuffer: () => ({}),
+        bindFramebuffer: () => {},
+        deleteFramebuffer: () => {},
+      }) as unknown as WebGL2RenderingContext;
+
+    const canvas = {
+      width: 0,
+      height: 0,
+      getBoundingClientRect: () => ({ width: 320, height: 180 }),
+      getContext: (type: string) => (type === 'webgl2' ? makeGl() : null),
+      addEventListener: (type: string, fn: (ev: Event) => void) => {
+        if (!listeners.has(type)) listeners.set(type, new Set());
+        listeners.get(type)!.add(fn);
+      },
+      removeEventListener: (type: string, fn: (ev: Event) => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    } as unknown as HTMLCanvasElement;
+
+    const onContextRestored = vi.fn();
+    const renderer = new CrispScreenRenderer(canvas, { onContextRestored });
+    expect(renderer.usingWebGL2).toBe(true);
+
+    for (const fn of listeners.get('webglcontextlost') ?? []) fn({ preventDefault: vi.fn() } as unknown as Event);
+    failTexture = true;
+    for (const fn of listeners.get('webglcontextrestored') ?? []) fn({} as Event);
+
+    expect(renderer.usingWebGL2).toBe(false);
+    expect(renderer.isContextLost()).toBe(true);
+    expect(onContextRestored).not.toHaveBeenCalled();
+    renderer.dispose();
+  });
 });

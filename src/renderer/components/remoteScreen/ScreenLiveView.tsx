@@ -2040,6 +2040,9 @@ export function ScreenLiveView({
         },
         onFallback: (reason) => {
           if (sessionIdRef.current !== sessionId) return;
+          if (reason === 'native-webgl-context-loop') {
+            nativeBlockedRef.current = true;
+          }
           // 已经成功出过原生帧后才断线（如 iOS 切后台、网络切换）不是编解码不兼容，不能永久拉黑 Native
           if (nativeFirstFrameSentRef.current) {
             teardownPeer(true, reason);
