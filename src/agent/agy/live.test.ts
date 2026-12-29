@@ -29,6 +29,7 @@ import { AGY_PROVIDER_ID } from '@shared/agy/constants';
 import type { AgyPermissionRequest, TranslatorEffect } from '@shared/agy/types';
 import { describe, expect, it } from 'vitest';
 import { ApprovalGate } from '../approval';
+import { createUnifiedSubagentTool } from '../subagent';
 import { closeHostMcp, issueHostMcp } from './hostMcp';
 import { agyChildEnv, agyCommandArgs, agyOnPath, resolveAgyBinary } from './launch';
 import { startAgyProcess } from './process';
@@ -868,13 +869,14 @@ describe.runIf(live)('agy live', () => {
         const rawWireAfterSubagent = readFileSync(wire, 'utf8');
         // 线上铁证 1：agy 确实发起了原生 invoke_subagent 且被 PreToolUse Hook 拦截
         expect(rawWireAfterSubagent).toContain('Native subagents run hidden outside EnsoCode');
-        // 线上铁证 2：--gemini-dir 覆盖层保留了用户本机 ~/.gemini 原生技能命令与 mcp_config.json
-        expect(rawWireAfterSubagent).toContain('available_commands_update');
-        if (existsSync(path.join(os.homedir(), '.gemini', 'config', 'mcp_config.json'))) {
-          expect(existsSync(path.join(sessionDir, 'agy-gemini', 'config', 'mcp_config.json'))).toBe(
-            true
-          );
-        }
+        // 线上铁证 2：--gemini-dir 覆盖层严格遵循 Enso Profile 隔离，不泄漏本机 ~/.gemini 的 skills / mcp_config.json
+        expect(existsSync(path.join(sessionDir, 'agy-gemini-nat-sa', 'config', 'hooks.json'))).toBe(
+          true
+        );
+        expect(
+          existsSync(path.join(sessionDir, 'agy-gemini-nat-sa', 'config', 'mcp_config.json'))
+        ).toBe(false);
+        expect(existsSync(path.join(sessionDir, 'agy-gemini-nat-sa', 'skills'))).toBe(false);
 
         // Pillar 3: 内置 Tool — auto-edits 下 write_file + edit_file 免弹窗，run_command 搜索正常走审批卡片
         gate.mode = 'auto-edits';
@@ -1208,6 +1210,298 @@ describe.runIf(live)('agy live', () => {
           rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
         } catch {
           // ignore residual temp dir cleanup race
+        }
+      }
+    },
+    TIMEOUT * 2
+  );
+
+  it(
+    'live full-catalog subagent repro on gemini-4-neon + takeoverTools: real createUnifiedSubagentTool + 31 heavy core tools + 58 plugin tools does not drop mcp_enso_subagent',
+    async () => {
+      const root = realpathSync(mkdtempSync(path.join(os.tmpdir(), 'enso-live-fullcat-')));
+      const workCwd = path.join(root, 'workspace');
+      const agentDir = path.join(root, 'agent');
+      const sessionDir = path.join(root, 'sessions');
+      mkdirSync(workCwd, { recursive: true });
+      mkdirSync(agentDir, { recursive: true });
+      mkdirSync(sessionDir, { recursive: true });
+
+      mkdirSync(out, { recursive: true });
+      const wire = path.join(out, 'wire-fullcat.jsonl');
+      writeFileSync(wire, '');
+
+      setAgyWorkerConfig({
+        binaryPath: agyBinary(),
+        skipPermissions: false,
+        takeoverTools: true,
+        models: [{ id: 'gemini-4-neon', name: 'Gemini Neon' }],
+      });
+      setAgySessionOpener((opts) =>
+        openAgySession({
+          ...opts,
+          command: process.execPath,
+          args: [tap, wire, opts.command, ...opts.args],
+          timeoutMs: 90_000,
+        })
+      );
+
+      let spawnedRequests = 0;
+      const stubSpawnModel = {
+        api: 'openai-completions' as const,
+        baseUrl: 'https://example.test/v1',
+        apiKey: 'test',
+        modelId: 'worker',
+        settingsProviderId: 'provider',
+      };
+      const realSubagentTool = createUnifiedSubagentTool({
+        agentTypes: [
+          {
+            name: 'scout',
+            description:
+              'Fast read-only recon over the codebase and the web; returns compressed findings.',
+            systemPrompt: 'scout',
+            tools: 'readonly',
+          },
+          {
+            name: 'tester',
+            description: 'Writes failing tests first (TDD RED) and verifies behavioral edge cases.',
+            systemPrompt: 'tester',
+            tools: 'all',
+          },
+          {
+            name: 'reviewer',
+            description:
+              'Independent adversarial code reviewer checking invariants and blast radius.',
+            systemPrompt: 'reviewer',
+            tools: 'readonly',
+          },
+        ],
+        models: [
+          {
+            name: 'magpie/sub2api/claude-opus-5-6',
+            config: stubSpawnModel,
+            description: 'Deep architectural reasoning and complex code synthesis',
+          },
+          {
+            name: 'magpie/grok/grok-4.7-build-fast@500k',
+            config: stubSpawnModel,
+            description: 'High-speed code exploration across large contexts',
+          },
+          {
+            name: 'magpie/opendesign/deepseek-v4.1-flash-1214',
+            config: stubSpawnModel,
+            description: 'Fast lightweight tasks and quick verification checks',
+          },
+        ],
+        worktreeIsolation: { cwd: workCwd },
+        invoke: async (request) => {
+          if (request.operation === 'spawn') {
+            spawnedRequests += 1;
+            return {
+              ok: true,
+              value: {
+                operation: 'spawn',
+                agentId: 'agent-live-neon-1',
+                runId: 'run-live-neon-1',
+                mode: request.mode,
+                status: 'completed',
+                waited: true,
+                report: '子代理执行成功：校验口令 neon-phoenix-777',
+              },
+            } as never;
+          }
+          return {
+            ok: true,
+            value: {
+              operation: request.operation,
+              agents: [],
+            },
+          } as never;
+        },
+      });
+
+      const heavyStub = (name: string, bytesHint: number): ToolDefinition =>
+        ({
+          name,
+          label: name,
+          description: `EnsoCode built-in ${name} tool. `.repeat(Math.ceil(bytesHint / 32)),
+          parameters: {
+            type: 'object',
+            properties: {
+              input: {
+                type: 'string',
+                description: `Detailed parameter description for ${name}. `.repeat(15),
+              },
+            },
+          },
+          execute: async () => ({ content: [{ type: 'text', text: `${name}:ok` }] }),
+        }) as unknown as ToolDefinition;
+
+      const other30CoreTools = [
+        'workflow',
+        'ask_user',
+        'read',
+        'apply_patch',
+        'bash',
+        'grep',
+        'find',
+        'ls',
+        'web_search',
+        'web_fetch',
+        'task_output',
+        'task_stop',
+        'task_settle',
+        'todo',
+        'goal_complete',
+        'goal_blocked',
+        'goal_wait',
+        'remind_me',
+        'reminder_list',
+        'reminder_cancel',
+        'memory_read',
+        'memory_search',
+        'memory_write',
+        'session_search',
+        'transcript_list',
+        'transcript_read',
+        'image_view',
+        'computer',
+      ].map((name) =>
+        heavyStub(name, name === 'goal_complete' ? 3_500 : name === 'memory_write' ? 2_400 : 1_200)
+      );
+
+      const lazy58PluginTools = Array.from({ length: 58 }, (_, idx) =>
+        heavyStub(`mcp__plugin_extra_tool_${idx}`, 900)
+      );
+
+      const runtime = await ModelRuntime.create({
+        authPath: path.join(agentDir, 'auth.json'),
+        modelsPath: path.join(agentDir, 'models.json'),
+        refreshOnCreate: false,
+      });
+      registerAgyProvider(runtime, [{ id: 'gemini-4-neon', name: 'Gemini Neon' }]);
+      runtime.hasConfiguredAuth = () => true;
+      const origStream = runtime.streamSimple.bind(runtime);
+      runtime.streamSimple = ((model: { provider: string }, context: unknown, opts: unknown) => {
+        if (model.provider === AGY_PROVIDER_ID) {
+          return streamAgy(model as never, context as never, opts as never) as never;
+        }
+        return origStream(model as never, context as never, opts as never);
+      }) as typeof origStream;
+
+      const loader = new DefaultResourceLoader({
+        cwd: workCwd,
+        agentDir,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        noContextFiles: true,
+        systemPrompt: 'live full catalog subagent repro',
+      });
+      await loader.reload();
+
+      const gate = new ApprovalGate(
+        'full',
+        (info) => gate.respond(info.requestId, 'allow'),
+        () => {}
+      );
+      const agyModel = runtime.getModel(AGY_PROVIDER_ID, 'gemini-4-neon')!;
+      const manager = SessionManager.create(workCwd, sessionDir);
+      const { session } = await createAgentSession({
+        cwd: workCwd,
+        agentDir,
+        modelRuntime: runtime,
+        model: agyModel,
+        thinkingLevel: 'low',
+        resourceLoader: loader,
+        sessionManager: manager,
+        settingsManager: SettingsManager.inMemory({
+          retry: { enabled: false },
+          compaction: { enabled: false },
+        }),
+        noTools: 'builtin',
+        customTools: [realSubagentTool, ...other30CoreTools, ...lazy58PluginTools],
+      });
+
+      attachAgyBridgeToSession(session, {
+        ensoSessionId: 'live-fullcat-neon-1',
+        cwd: workCwd,
+        sessionDir,
+        clientVersion: '0.3.15',
+        gate,
+        planActive: () => false,
+        readRoots: () => [workCwd],
+      });
+
+      const liveEvents: string[] = [];
+      session.subscribe((ev) => {
+        if (ev.type === 'tool_execution_start' || ev.type === 'tool_execution_end') {
+          const e = ev as { type: string; toolName?: string; isError?: boolean };
+          liveEvents.push(`${e.type}:${e.toolName}:${Boolean(e.isError)}`);
+        }
+      });
+
+      try {
+        await session.prompt('测试一下子代理（派一个 wait:true 的 task 子代理，拿回它的报告）');
+        await session.waitForIdle();
+
+        const finalReply = JSON.stringify(session.messages.at(-1));
+        expect(spawnedRequests).toBeGreaterThanOrEqual(1);
+        expect(liveEvents.some((e) => e.includes(':subagent:false'))).toBe(true);
+        expect(finalReply).toContain('neon-phoenix-777');
+
+        const wireLines = readFileSync(wire, 'utf8').trim().split('\n').filter(Boolean);
+        let availableCommandsCount: number | undefined;
+        for (const line of wireLines) {
+          try {
+            const parsed = JSON.parse(line) as {
+              direction?: string;
+              line?: string;
+            };
+            if (parsed.direction === 'in' && parsed.line?.includes('available_commands_update')) {
+              const msg = JSON.parse(parsed.line) as {
+                params?: {
+                  update?: {
+                    availableCommands?: unknown[];
+                  };
+                };
+              };
+              const cmds = msg.params?.update?.availableCommands;
+              if (Array.isArray(cmds)) {
+                availableCommandsCount = cmds.length;
+              }
+            }
+          } catch {
+            // ignore partial tap frames
+          }
+        }
+        // 严格遵循 Enso Profile：绝不把用户本机 87 个全局 ~/.gemini / ~/.agents 技能塞进 agy（仅剩 ~13 个内置命令）
+        expect(availableCommandsCount).toBeDefined();
+        expect(availableCommandsCount!).toBeLessThanOrEqual(20);
+
+        record('live-fullcat-subagent', {
+          spawnedRequests,
+          availableCommandsCount,
+          liveEvents,
+          finalReply,
+        });
+      } finally {
+        session.dispose();
+        setAgySessionOpener(undefined);
+        setAgyWorkerConfig({
+          binaryPath: '',
+          skipPermissions: false,
+          takeoverTools: false,
+          models: [],
+        });
+        await closeAllAgySessions();
+        await closeHostMcp();
+        try {
+          rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+        } catch {
+          // ignore cleanup race
         }
       }
     },

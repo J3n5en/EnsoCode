@@ -16,6 +16,7 @@ import {
   ENSO_TOOL_SEARCH,
   lazyCallOf,
   mcpContent,
+  sanitizeAgyMcpCallArgs,
   searchLazyTools,
 } from '@shared/agy/hostTools';
 import { describePermissionRequest } from '@shared/agy/permission';
@@ -42,7 +43,13 @@ import { type HostMcpResult, issueHostMcp } from './hostMcp';
 import { closeAgySession } from './registry';
 import { openBoundAgySession } from './runtimeHost';
 import type { AgyHostMcp, AgySession, AgyTurnResult } from './session';
-import { gcReplacedAgySession, readAgySessionRecord, writeAgySessionId } from './sessionStore';
+import {
+  clearAgySessionId,
+  gcReplacedAgySession,
+  readAgySessionRecord,
+  writeAgySessionId,
+} from './sessionStore';
+import { AgyTurnOutcomeError } from './turnOutcome';
 import { getAgyWorkerConfig } from './workerConfig';
 
 /** agy 对 MCP 工具调用有固定约 180 秒硬超时：默认在 150 秒先回 still running 并保留在途任务供无缝续等 */
@@ -276,23 +283,33 @@ export function attachAgyBridgeToSession(
     const call = (name: string, args: Record<string, unknown>, signal: AbortSignal) => {
       if (!names.includes(name)) return failed(`Unknown tool ${name}`);
       if (name === ENSO_TOOL_SEARCH) {
-        const { lazy } = agyHostTools(session.agent.state.tools, undefined, { takeoverTools });
+        const current = agyHostTools(session.agent.state.tools, undefined, { takeoverTools });
         return Promise.resolve({
-          content: [{ type: 'text', text: searchLazyTools(lazy, args.query) }],
+          content: [
+            { type: 'text', text: searchLazyTools(current.lazy, args.query, current.eager) },
+          ],
         });
       }
       if (name !== ENSO_TOOL_CALL) return callEnsoTool(name, args, signal);
       const target = lazyCallOf(args);
       if ('error' in target) return failed(target.error);
-      const { lazy } = agyHostTools(session.agent.state.tools, undefined, { takeoverTools });
-      if (!lazy.some((tool) => tool.name === target.name)) {
+      if (target.name === ENSO_TOOL_SEARCH || target.name === ENSO_TOOL_CALL) {
+        return failed(`Call mcp_enso_${target.name} directly, not through ${ENSO_TOOL_CALL}.`);
+      }
+      const current = agyHostTools(session.agent.state.tools, undefined, { takeoverTools });
+      const targetEntry =
+        current.lazy.find((tool) => tool.name === target.name) ??
+        current.eager.find((tool) => tool.name === target.name);
+      if (!targetEntry) {
         return failed(
-          names.includes(target.name)
-            ? `${target.name} is listed directly: call it as mcp_enso_${target.name}, not through ${ENSO_TOOL_CALL}.`
-            : `No EnsoCode tool named ${target.name}. Find tools with ${ENSO_TOOL_SEARCH}.`
+          `No EnsoCode tool named ${target.name}. Find tools with ${ENSO_TOOL_SEARCH}.`
         );
       }
-      return callEnsoTool(target.name, target.arguments, signal);
+      return callEnsoTool(
+        target.name,
+        sanitizeAgyMcpCallArgs(target.arguments, targetEntry.inputSchema),
+        signal
+      );
     };
     return {
       tools: names,
@@ -375,52 +392,61 @@ export function attachAgyBridgeToSession(
       hookAgySession();
       turn = input;
       ensoTodoCalledInTurn = false;
-      const result = await runtime
-        .turn({
-          messages: input.messages,
-          planMode: options.planActive(),
-          approvalMode: options.gate.mode as ApprovalMode,
-          workspaceRoot: options.cwd,
-          modelId: input.modelId,
-          thinkingLevel: session.thinkingLevel,
-          modelLabel: input.modelLabel,
-          systemAppend,
-          ...(replayHistory ? { replayHistory } : {}),
-          signal: input.signal,
-          ask: async (request, signal): Promise<UserPermissionDecision> => {
-            const desc = describePermissionRequest(request, options.cwd);
-            if (desc.sessionKey && options.gate.isSessionAllowed(desc.sessionKey)) {
-              return 'allowSession';
-            }
-            let sessionAllowedChosen = false;
-            const answer = await options.gate.ask(
-              desc.tool,
-              desc.kind,
-              desc.summary,
-              signal,
-              request.toolCall.toolCallId,
-              desc.filePaths.length > 0 ? desc.filePaths : undefined,
-              undefined,
-              undefined,
-              {
-                sessionKey: desc.sessionKey,
-                onAllowSession: () => {
-                  sessionAllowedChosen = true;
-                },
+      let result: AgyTurnResult;
+      try {
+        result = await runtime
+          .turn({
+            messages: input.messages,
+            planMode: options.planActive(),
+            approvalMode: options.gate.mode as ApprovalMode,
+            workspaceRoot: options.cwd,
+            modelId: input.modelId,
+            thinkingLevel: session.thinkingLevel,
+            modelLabel: input.modelLabel,
+            systemAppend,
+            ...(replayHistory ? { replayHistory } : {}),
+            signal: input.signal,
+            ask: async (request, signal): Promise<UserPermissionDecision> => {
+              const desc = describePermissionRequest(request, options.cwd);
+              if (desc.sessionKey && options.gate.isSessionAllowed(desc.sessionKey)) {
+                return 'allowSession';
               }
-            );
-            if (answer === 'allow') return sessionAllowedChosen ? 'allowSession' : 'allow';
-            if (answer === 'deny' || answer === 'revise') return answer;
-            if (answer === 'timeout' || answer === 'no-approver' || answer === 'block')
-              return 'block';
-            return 'cancel';
-          },
-          onEvent: (event) => noteTool(event, tools, emit, input, () => ensoTodoCalledInTurn),
-        })
-        .finally(() => {
-          turn = undefined;
-          clearInflightCalls();
-        });
+              let sessionAllowedChosen = false;
+              const answer = await options.gate.ask(
+                desc.tool,
+                desc.kind,
+                desc.summary,
+                signal,
+                request.toolCall.toolCallId,
+                desc.filePaths.length > 0 ? desc.filePaths : undefined,
+                undefined,
+                undefined,
+                {
+                  sessionKey: desc.sessionKey,
+                  onAllowSession: () => {
+                    sessionAllowedChosen = true;
+                  },
+                }
+              );
+              if (answer === 'allow') return sessionAllowedChosen ? 'allowSession' : 'allow';
+              if (answer === 'deny' || answer === 'revise') return answer;
+              if (answer === 'timeout' || answer === 'no-approver' || answer === 'block')
+                return 'block';
+              return 'cancel';
+            },
+            onEvent: (event) => noteTool(event, tools, emit, input, () => ensoTodoCalledInTurn),
+          })
+          .finally(() => {
+            turn = undefined;
+            clearInflightCalls();
+          });
+      } catch (error) {
+        if (error instanceof AgyTurnOutcomeError && error.brokenSession) {
+          if (resumable) clearAgySessionId(storeFile, options.ensoSessionId);
+          await closeAgySession(options.ensoSessionId);
+        }
+        throw error;
+      }
       if (resumable) {
         lastAgySessionId = result.sessionId;
         writeAgySessionId(storeFile, options.ensoSessionId, result.sessionId);

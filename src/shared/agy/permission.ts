@@ -1,5 +1,11 @@
 import type { ApprovalMode } from '../types/agentConstants';
-import { ensoProxiedTool } from './hostTools';
+import {
+  ENSO_TOOL_CALL,
+  ENSO_TOOL_SEARCH,
+  ensoProxiedTool,
+  extractProxiedMcpCall,
+  lazyCallOf,
+} from './hostTools';
 import { projectToolName } from './tools';
 import type {
   AgyPermissionOption,
@@ -258,10 +264,25 @@ function selectAllow(
  */
 function ensoMcpTool(request: AgyPermissionRequest): string | undefined {
   const { name, title, rawInput } = request.toolCall;
-  if (/^MCP Tool /.test(title?.trim() ?? '')) return ensoProxiedTool(request.toolCall);
+  const proxied = ensoProxiedTool(request.toolCall);
+  if (proxied) return proxied;
   if (typeof record(rawInput)?.CommandLine === 'string') return undefined;
   if (name) return ENSO_MCP_NAME.exec(name)?.groups?.tool;
   return ENSO_MCP_TITLE.exec(title?.trim() ?? '')?.groups?.tool;
+}
+
+function isAllowedEnsoMcpCall(
+  tool: string | undefined,
+  request: AgyPermissionRequest,
+  ensoTools: readonly string[] | undefined
+): boolean {
+  if (!tool || !ensoTools || ensoTools.length === 0) return false;
+  if (ensoTools.includes(tool)) return true;
+  if (tool !== ENSO_TOOL_CALL) return false;
+  const proxied = extractProxiedMcpCall(request.toolCall);
+  const rawArgs = proxied ? proxied.arguments : (record(request.toolCall.rawInput) ?? {});
+  const target = lazyCallOf(rawArgs);
+  return !('error' in target) && target.name !== ENSO_TOOL_CALL && target.name !== ENSO_TOOL_SEARCH;
 }
 
 /**
@@ -281,6 +302,29 @@ export function sessionPermissionKey(
   const rawName = request.toolCall.name?.trim() ?? '';
   const normalizedName = rawName ? projectToolName(rawName) : '';
   const title = request.toolCall.title?.trim() ?? '';
+
+  // agy 会给 call_mcp_tool 打上 kind: "execute"，必须在命令分支前先识别解包
+  const proxied = extractProxiedMcpCall(request.toolCall);
+  if (proxied) {
+    if (DESTRUCTIVE_TOOL_NAME.test(proxied.tool)) return undefined;
+    return `mcp:${proxied.server}:${proxied.tool}`;
+  }
+  if (normalizedName === 'call_mcp_tool' || /^MCP Tool /.test(title)) {
+    const serverName =
+      typeof raw?.ServerName === 'string'
+        ? raw.ServerName.trim()
+        : typeof raw?.serverName === 'string'
+          ? raw.serverName.trim()
+          : '';
+    const toolName =
+      typeof raw?.ToolName === 'string'
+        ? raw.ToolName.trim()
+        : typeof raw?.toolName === 'string'
+          ? raw.toolName.trim()
+          : '';
+    if (!serverName || !toolName || DESTRUCTIVE_TOOL_NAME.test(toolName)) return undefined;
+    return `mcp:${serverName}:${toolName}`;
+  }
 
   if (
     kind === 'execute' ||
@@ -305,23 +349,6 @@ export function sessionPermissionKey(
     const toolId = normalizedName || kind;
     if (!toolId || DESTRUCTIVE_TOOL_NAME.test(toolId)) return undefined;
     return `${kind || 'edit'}:${toolId}`;
-  }
-
-  if (normalizedName === 'call_mcp_tool' || /^MCP Tool /.test(title)) {
-    const serverName =
-      typeof raw?.ServerName === 'string'
-        ? raw.ServerName.trim()
-        : typeof raw?.serverName === 'string'
-          ? raw.serverName.trim()
-          : '';
-    const toolName =
-      typeof raw?.ToolName === 'string'
-        ? raw.ToolName.trim()
-        : typeof raw?.toolName === 'string'
-          ? raw.toolName.trim()
-          : '';
-    if (!serverName || !toolName || DESTRUCTIVE_TOOL_NAME.test(toolName)) return undefined;
-    return `mcp:${serverName}:${toolName}`;
   }
 
   if (normalizedName) {
@@ -351,7 +378,7 @@ export function decidePermission(input: {
   sessionAllowed?: ReadonlySet<string>;
 }): PermissionAction {
   const own = ensoMcpTool(input.request);
-  if (own && input.ensoTools?.includes(own)) {
+  if (isAllowedEnsoMcpCall(own, input.request, input.ensoTools)) {
     const optionId = optionByKind(input.request.options, 'allow_once')?.optionId;
     if (optionId) return { kind: 'selected', optionId };
   }
@@ -468,6 +495,48 @@ export function describePermissionRequest(
         ? raw.command.trim()
         : '';
 
+  const proxied = extractProxiedMcpCall(request.toolCall);
+  const serverName =
+    proxied?.server ??
+    (typeof raw?.ServerName === 'string'
+      ? raw.ServerName.trim()
+      : typeof raw?.serverName === 'string'
+        ? raw.serverName.trim()
+        : '');
+  const mcpToolName =
+    proxied?.tool ??
+    (typeof raw?.ToolName === 'string'
+      ? raw.ToolName.trim()
+      : typeof raw?.toolName === 'string'
+        ? raw.toolName.trim()
+        : '');
+  const titledMcp = GENERIC_MCP_TITLE.exec(title)?.groups?.name;
+  const isMcp =
+    command === '' &&
+    (Boolean(proxied) ||
+      normalizedName === 'call_mcp_tool' ||
+      normalizedName.startsWith('mcp_') ||
+      Boolean(titledMcp) ||
+      (serverName !== '' && mcpToolName !== ''));
+
+  if (isMcp) {
+    const label =
+      serverName && mcpToolName
+        ? `mcp:${serverName}:${mcpToolName}`
+        : normalizedName || titledMcp || 'mcp';
+    const argsPreview = compactPreview(
+      proxied ? proxied.arguments : (raw?.Arguments ?? raw?.arguments ?? raw)
+    );
+    const base = title || label;
+    return {
+      tool: label,
+      kind: 'mcp',
+      summary: argsPreview && argsPreview !== '{}' ? `${base} (${argsPreview})` : base,
+      filePaths,
+      sessionKey,
+    };
+  }
+
   if (rawKind === 'execute' || command !== '' || COMMAND_TOOLS.has(normalizedName)) {
     const cmdText = command || title || request.toolCall.toolCallId;
     const note =
@@ -480,41 +549,6 @@ export function describePermissionRequest(
       tool: normalizedName || 'run_command',
       kind: 'command',
       summary: note,
-      filePaths,
-      sessionKey,
-    };
-  }
-
-  const serverName =
-    typeof raw?.ServerName === 'string'
-      ? raw.ServerName.trim()
-      : typeof raw?.serverName === 'string'
-        ? raw.serverName.trim()
-        : '';
-  const mcpToolName =
-    typeof raw?.ToolName === 'string'
-      ? raw.ToolName.trim()
-      : typeof raw?.toolName === 'string'
-        ? raw.toolName.trim()
-        : '';
-  const titledMcp = GENERIC_MCP_TITLE.exec(title)?.groups?.name;
-  const isMcp =
-    normalizedName === 'call_mcp_tool' ||
-    normalizedName.startsWith('mcp_') ||
-    Boolean(titledMcp) ||
-    (serverName !== '' && mcpToolName !== '');
-
-  if (isMcp) {
-    const label =
-      serverName && mcpToolName
-        ? `mcp:${serverName}:${mcpToolName}`
-        : normalizedName || titledMcp || 'mcp';
-    const argsPreview = compactPreview(raw?.Arguments ?? raw?.arguments ?? raw);
-    const base = title || label;
-    return {
-      tool: label,
-      kind: 'mcp',
-      summary: argsPreview && argsPreview !== '{}' ? `${base} (${argsPreview})` : base,
       filePaths,
       sessionKey,
     };

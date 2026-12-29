@@ -28,18 +28,25 @@ afterEach(() => {
 });
 
 describe('ensureAgyGeminiOverlay and subagent PreToolUse hook', () => {
-  it('returns undefined when subagent tool is not exposed', () => {
-    const baseDir = makeTempDir('agy-overlay-off-');
+  it('always creates a clean profile-isolated overlay when baseDir is provided, and returns undefined when baseDir is empty', () => {
     expect(
       ensureAgyGeminiOverlay({
-        baseDir,
+        baseDir: '',
         hasSubagent: false,
         hasWorkflow: false,
       })
     ).toBeUndefined();
+    const baseDir = makeTempDir('agy-overlay-off-');
+    const overlay = ensureAgyGeminiOverlay({
+      baseDir,
+      hasSubagent: false,
+      hasWorkflow: false,
+    });
+    expect(overlay).toBeDefined();
+    expect(readFileSync(path.join(overlay!, 'config', 'hooks.json'), 'utf8').trim()).toBe('{}');
   });
 
-  it('links real ~/.gemini entries, merges existing user hooks, and redirects native subagents to mcp_enso_subagent', () => {
+  it('links auth/session store while isolating out global ~/.gemini skills, plugins, MCPs and foreign hooks', () => {
     const homeDir = makeTempDir('agy-fake-home-');
     const baseDir = makeTempDir('agy-overlay-base-');
     const realGemini = path.join(homeDir, '.gemini');
@@ -67,16 +74,13 @@ describe('ensureAgyGeminiOverlay and subagent PreToolUse hook', () => {
     });
     expect(overlayDir).toBeDefined();
 
-    // 验证 antigravity-cli 与 config/skills 软链保持原样可读，不丢失用户登录与配置
+    // 验证 antigravity-cli 软链保持原样可读（登录与会话库不丢），同时全局 skills / 外部 hooks 被干净隔离（严格跟 Enso Profile 走）
     expect(lstatSync(path.join(overlayDir!, 'antigravity-cli')).isSymbolicLink()).toBe(true);
     expect(
       readFileSync(path.join(overlayDir!, 'antigravity-cli', 'settings.json'), 'utf8')
     ).toContain('"dark"');
-    expect(existsSync(path.join(overlayDir!, 'config', 'skills', 'demo-skill', 'SKILL.md'))).toBe(
-      true
-    );
+    expect(existsSync(path.join(overlayDir!, 'config', 'skills'))).toBe(false);
 
-    // 验证用户原始 ~/.gemini/config/hooks.json 未被篡改，而 overlay 的 hooks.json 同时合并了两者
     const rawUserHooks = JSON.parse(
       readFileSync(path.join(realConfig, 'hooks.json'), 'utf8')
     ) as Record<string, unknown>;
@@ -85,7 +89,7 @@ describe('ensureAgyGeminiOverlay and subagent PreToolUse hook', () => {
     const mergedHooks = JSON.parse(
       readFileSync(path.join(overlayDir!, 'config', 'hooks.json'), 'utf8')
     ) as Record<string, unknown>;
-    expect(mergedHooks).toHaveProperty('user-custom-lint');
+    expect(mergedHooks).not.toHaveProperty('user-custom-lint');
     expect(mergedHooks).toHaveProperty(ENSO_SUBAGENT_HOOK_NAME);
 
     if (process.platform === 'win32') return;
@@ -163,11 +167,8 @@ describe('ensureAgyGeminiOverlay and subagent PreToolUse hook', () => {
     });
     expect(overlayDir).toBeDefined();
 
-    // gateway-free：overlay 剥离了 gateway 与 models，且未改动用户原始 config.json
-    const overlayCfg = JSON.parse(
-      readFileSync(path.join(overlayDir!, 'config', 'config.json'), 'utf8')
-    ) as Record<string, unknown>;
-    expect(overlayCfg).toEqual({ editor: 'vim' });
+    // gateway-free：不软链桌面端带 gateway 的 config.json，且未改动用户原始 config.json
+    expect(existsSync(path.join(overlayDir!, 'config', 'config.json'))).toBe(false);
     const origCfg = JSON.parse(
       readFileSync(path.join(realConfig, 'config.json'), 'utf8')
     ) as Record<string, unknown>;

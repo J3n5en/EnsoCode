@@ -1,6 +1,12 @@
 import { existsSync } from 'node:fs';
 import os from 'node:os';
-import { agyBinaryNotFoundError, agyChildEnv, agyCommandArgs, locateAgyBinary } from './launch';
+import {
+  agyBinaryNotFoundError,
+  agyChildEnv,
+  agyCommandArgs,
+  agySupportsAcpFlag,
+  locateAgyBinary,
+} from './launch';
 import { agySessionFor, evictAgySessionIfMatch, touchAgySession } from './registry';
 import { type AgyHostMcp, type AgySession, openAgySession } from './session';
 import { ensureAgyGeminiOverlay } from './subagentHook';
@@ -46,6 +52,10 @@ export function openBoundAgySession(input: {
         hasWebSearch: exposed.includes('web_search') || exposed.includes('web_search_exa'),
       })
     : undefined;
+  const disableDefaultCustomizations = agySupportsAcpFlag(
+    binary,
+    '--include-default-customizations'
+  );
   // agy 只在 session/new、session/resume 时拉一次 MCP 工具表：Enso 工具集或接管开关一变就换进程 resume。
   // systemAppend 不进 key：中途变了由 session 随下一轮指令重发，不为它换进程
   const tools = exposed.join(',');
@@ -56,13 +66,14 @@ export function openBoundAgySession(input: {
   const extraDirs = (input.addDirs ?? []).join('\n');
   return agySessionFor(
     input.ensoSessionId,
-    `${binary}\0${config.skipPermissions}\0${config.takeoverTools}\0${tools}\0${account}\0${geminiDir ?? ''}\0${extraDirs}`,
+    `${binary}\0${config.skipPermissions}\0${config.takeoverTools}\0${disableDefaultCustomizations}\0${tools}\0${account}\0${geminiDir ?? ''}\0${extraDirs}`,
     async () => {
       let current: AgySession | undefined;
       let earlyInvalidated = false;
       const opened = await opener({
         command: binary,
         args: agyCommandArgs(config.skipPermissions, {
+          disableDefaultCustomizations,
           ...(geminiDir ? { geminiDir } : {}),
           ...(input.addDirs && input.addDirs.length > 0 ? { addDirs: input.addDirs } : {}),
         }),
