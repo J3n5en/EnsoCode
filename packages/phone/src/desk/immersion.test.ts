@@ -68,6 +68,9 @@ describe('applyFrameSafeArea', () => {
     expect(doc.documentElement.style.getPropertyValue('--enso-safe-top')).toBe('48px');
     expect(doc.documentElement.style.getPropertyValue('--enso-safe-bottom')).toBe('24px');
     expect(doc.querySelectorAll(`#${FRAME_SAFE_AREA_STYLE_ID}`)).toHaveLength(1);
+    expect(doc.getElementById(FRAME_SAFE_AREA_STYLE_ID)?.textContent).toContain(
+      `html.${IMMERSIVE_FRAME_CLASS}:not(.bg-image-enabled) [data-slot="background-layer"]`
+    );
 
     // Calling again is idempotent on style injection and zeros bottom while keyboard is open
     applyFrameSafeArea(doc, {
