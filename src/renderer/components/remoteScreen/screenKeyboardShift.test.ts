@@ -3,7 +3,11 @@ import {
   DEFAULT_STAGE_TRANSFORM,
 } from '@shared/computer/remoteScreenTransform';
 import { describe, expect, it } from 'vitest';
-import { computeKeyboardShiftTransform } from './screenKeyboardShift';
+import {
+  computeKeyboardShiftTransform,
+  MIN_KEYBOARD_SHRINK_PX,
+  resolveMinKeyboardShrinkPx,
+} from './screenKeyboardShift';
 
 describe('computeKeyboardShiftTransform', () => {
   const baseStage = { width: 412, height: 760 };
@@ -87,5 +91,14 @@ describe('computeKeyboardShiftTransform', () => {
     const focusScreenY = nextRect.top + 0.15 * nextRect.height;
     expect(focusScreenY).toBeGreaterThanOrEqual(36);
     expect(focusScreenY).toBeLessThanOrEqual(currentStage.height - 36);
+  });
+
+  it('requires shrink above the bare IME bar height when the system soft keyboard is dismissed', () => {
+    // Active system soft keyboard -> standard 80px threshold
+    expect(resolveMinKeyboardShrinkPx('ime', 300, 408)).toBe(MIN_KEYBOARD_SHRINK_PX);
+    // Dismissed soft keyboard (inset=0) leaving a 108px bare IME bar -> requires >= 148px so bare bar does not keep zoom stuck
+    expect(resolveMinKeyboardShrinkPx('ime', 0, 108)).toBe(148);
+    // Built-in computer keyboard mode always uses standard threshold
+    expect(resolveMinKeyboardShrinkPx('computer', 0, 260)).toBe(MIN_KEYBOARD_SHRINK_PX);
   });
 });

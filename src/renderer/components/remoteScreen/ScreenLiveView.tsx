@@ -161,7 +161,11 @@ import {
   resumeFailureText,
 } from './screenFailure';
 import { createInputRejectionNotice } from './screenInputNotice';
-import { computeKeyboardShiftTransform, MIN_KEYBOARD_SHRINK_PX } from './screenKeyboardShift';
+import {
+  computeKeyboardShiftTransform,
+  MIN_KEYBOARD_SHRINK_PX,
+  resolveMinKeyboardShrinkPx,
+} from './screenKeyboardShift';
 import { systemKeyboardLockCodes } from './screenModifierMap';
 import { type CursorPoint, createScreenMoveSender } from './screenMoveSender';
 import { createNativeScreenClient, type NativeScreenClient } from './screenNativeClient';
@@ -3128,50 +3132,79 @@ export function ScreenLiveView({
 
   // 软键盘弹起时保持字号不缩小，改为根据输入位置上下平移可见画面；收起后恢复原变换
   const keyboardShiftEligible = compact || softKeyboardInset >= MIN_KEYBOARD_SHRINK_PX;
-  useEffect(() => {
-    if (!keyboardOpen && !minimized && stageSize.width > 0 && stageSize.height > 0) {
-      preKeyboardStateRef.current = {
-        stage: { width: stageSize.width, height: stageSize.height },
-        transform,
-      };
-    }
-  }, [keyboardOpen, minimized, stageSize.width, stageSize.height, transform]);
+  const clearKeyboardShiftTracking = useCallback(() => {
+    keyboardShiftBaseRef.current = null;
+    keyboardShiftAppliedHeightRef.current = null;
+  }, []);
 
   useEffect(() => {
     const stageW = stageSize.width;
     const stageH = stageSize.height;
     const contentW = contentDims.width;
     const contentH = contentDims.height;
-    if (!keyboardOpen || minimized || !keyboardShiftEligible) {
+
+    const restoreIfShifted = (): boolean => {
       const base = keyboardShiftBaseRef.current;
-      if (base) {
-        keyboardShiftBaseRef.current = null;
-        keyboardShiftAppliedHeightRef.current = null;
-        if (stageW > 0 && stageH > 0 && contentW > 0 && contentH > 0) {
-          const restored = clampStageTransform(base.transform, stageW, stageH, contentW, contentH);
-          transformRef.current = restored;
-          setTransform(restored);
-        }
+      if (!base) return false;
+      keyboardShiftBaseRef.current = null;
+      keyboardShiftAppliedHeightRef.current = null;
+      if (stageW > 0 && stageH > 0 && contentW > 0 && contentH > 0) {
+        const restored = clampStageTransform(base.transform, stageW, stageH, contentW, contentH);
+        transformRef.current = restored;
+        setTransform(restored);
+      }
+      return true;
+    };
+
+    if (!keyboardOpen || minimized || !keyboardShiftEligible) {
+      const restored = restoreIfShifted();
+      // 关键盘瞬间 transform/stageH 可能仍停留在动画前旧值：仅在未发生本次还原且无软键盘遮挡时刷新基准快照，防止放大倍率污染基准
+      if (
+        !restored &&
+        !keyboardOpen &&
+        !minimized &&
+        softKeyboardInset < MIN_KEYBOARD_SHRINK_PX &&
+        stageW > 0 &&
+        stageH > 0
+      ) {
+        preKeyboardStateRef.current = {
+          stage: { width: stageW, height: stageH },
+          transform: transformRef.current,
+        };
       }
       return;
     }
+
     if (stageW <= 0 || stageH <= 0 || contentW <= 0 || contentH <= 0) {
       return;
     }
+
     const existingBase = keyboardShiftBaseRef.current;
     const fallbackStage = toolbarsCollapsedRef.current
       ? (edgeToEdgeSizeRef.current ?? fullScreenSizeRef.current)
       : fullScreenSizeRef.current;
-    const base =
-      existingBase ??
-      preKeyboardStateRef.current ??
-      (fallbackStage && fallbackStage.width > 0 && fallbackStage.height > 0
-        ? { stage: fallbackStage, transform: transformRef.current }
-        : null);
-    if (!base) return;
-    if (base.stage.height - stageH < MIN_KEYBOARD_SHRINK_PX) return;
+    const baseStage =
+      existingBase?.stage ??
+      preKeyboardStateRef.current?.stage ??
+      (fallbackStage && fallbackStage.width > 0 && fallbackStage.height > 0 ? fallbackStage : null);
+    if (!baseStage) return;
+
+    const minShrink = resolveMinKeyboardShrinkPx(
+      keyboardMode,
+      softKeyboardInset,
+      barHeights.bottom
+    );
+    if (baseStage.height - stageH < minShrink) {
+      // 系统软键盘已收起（即便底部键盘条 keyboardOpen 仍保持展开），立即还原到弹起前的缩放与偏移
+      restoreIfShifted();
+      return;
+    }
     if (keyboardShiftAppliedHeightRef.current === stageH) return;
 
+    const base = existingBase ?? {
+      stage: baseStage,
+      transform: transformRef.current,
+    };
     if (!existingBase) {
       keyboardShiftBaseRef.current = base;
     }
@@ -3184,17 +3217,23 @@ export function ScreenLiveView({
       baseTransform: base.transform,
       focus,
     });
-    if (!shifted) return;
+    if (!shifted) {
+      restoreIfShifted();
+      return;
+    }
     keyboardShiftAppliedHeightRef.current = stageH;
     transformRef.current = shifted;
     setTransform(shifted);
   }, [
+    barHeights.bottom,
     contentDims.height,
     contentDims.width,
+    keyboardMode,
     keyboardOpen,
     keyboardShiftEligible,
     minimized,
     pointerMode,
+    softKeyboardInset,
     stageSize.height,
     stageSize.width,
   ]);
@@ -3484,13 +3523,14 @@ export function ScreenLiveView({
       const res = await api.switchSource(sid, source.id);
       if (res.ok) {
         remember();
+        clearKeyboardShiftTracking();
         setActiveSourceId(res.sourceId);
         setFrameSize({ width: res.width, height: res.height });
         if (source.kind === 'display') setFittedWindowId(null);
         setTransform((prev) => ({ ...prev, zoom: 1, panX: 0, panY: 0 }));
       }
     },
-    [api, closePanels, connect]
+    [api, clearKeyboardShiftTracking, closePanels, connect]
   );
 
   const fitWindowTo = useCallback(
@@ -3617,6 +3657,7 @@ export function ScreenLiveView({
           refitNativeCropRef.current = fitted.nativeCropped;
           pendingNativeRefitRef.current = null;
           reopenVirtualDisplayOnReconnectRef.current = false;
+          clearKeyboardShiftTracking();
           setFittedWindowId(win.id);
           setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
           return;
@@ -3637,6 +3678,7 @@ export function ScreenLiveView({
             return;
           }
           if (mountedRef.current) {
+            clearKeyboardShiftTracking();
             setActiveSourceId(switched.sourceId);
             setFrameSize({ width: switched.width, height: switched.height });
             setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
@@ -3648,6 +3690,7 @@ export function ScreenLiveView({
           refitNativeCropRef.current = fitted.nativeCropped;
           pendingNativeRefitRef.current = null;
           reopenVirtualDisplayOnReconnectRef.current = false;
+          clearKeyboardShiftTracking();
           setFittedWindowId(win.id);
           setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
         }
@@ -3656,7 +3699,7 @@ export function ScreenLiveView({
         if (mountedRef.current) setWindowFitBusy(null);
       }
     },
-    [api, closePanels, fitWindowTo, t]
+    [api, clearKeyboardShiftTracking, closePanels, fitWindowTo, t]
   );
 
   const handleRestoreWindows = useCallback(async () => {
@@ -3889,6 +3932,7 @@ export function ScreenLiveView({
       }
       reopenVirtualDisplayOnReconnectRef.current = true;
       virtualDisplayShapeRef.current = nextShape;
+      clearKeyboardShiftTracking();
       setVirtualDisplaySourceId(res.sourceId);
       setActiveSourceId(res.sourceId);
       setFrameSize({ width: res.width, height: res.height });
@@ -3914,6 +3958,7 @@ export function ScreenLiveView({
     }
   }, [
     api,
+    clearKeyboardShiftTracking,
     closePanels,
     measureVirtualDisplayViewport,
     planStreamSize,
