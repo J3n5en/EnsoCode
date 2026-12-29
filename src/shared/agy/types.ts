@@ -150,6 +150,7 @@ export interface PromptMessage {
   content?: unknown;
   customType?: string;
   toolName?: string;
+  timestamp?: number;
 }
 
 export interface AgySettings {

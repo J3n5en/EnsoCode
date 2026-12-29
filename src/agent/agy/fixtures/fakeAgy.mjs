@@ -81,6 +81,7 @@ const usageUpdate = (sessionId, used) =>
 const fullUsage = { inputTokens: 3, cachedReadTokens: 2, outputTokens: 4, totalTokens: 9 };
 
 let steerWaiter = null;
+let steerCompleted = false;
 let cancelled = false;
 
 async function steerPrompt(id, params) {
@@ -88,12 +89,44 @@ async function steerPrompt(id, params) {
   if (steerWaiter) {
     const first = steerWaiter;
     steerWaiter = null;
-    first(id);
+    first({ id, prompt: params.prompt ?? [] });
     return;
   }
+  if (steerCompleted) {
+    promptId = id;
+    say(sessionId, 'turn-after-steer');
+    usageUpdate(sessionId, 15);
+    promptId = null;
+    respond(id, { stopReason: 'end_turn', usage: fullUsage });
+    return;
+  }
+  const toolOnlyBeforeSteer = process.env.FAKE_AGY_STEER_AFTER_TOOL === '1';
   promptId = id;
   usageUpdate(sessionId, 0);
-  say(sessionId, 'Once upon');
+  if (toolOnlyBeforeSteer) {
+    update(sessionId, {
+      sessionUpdate: 'tool_call',
+      toolCallId: 'read-pre-steer',
+      name: 'read_file',
+      args: { Path: '/tmp/sidebar.tsx' },
+      status: 'in_progress',
+      kind: 'read',
+      title: 'Read sidebar.tsx',
+      rawInput: { Path: '/tmp/sidebar.tsx' },
+    });
+    update(sessionId, {
+      sessionUpdate: 'tool_call_update',
+      toolCallId: 'read-pre-steer',
+      name: 'read_file',
+      status: 'completed',
+      kind: 'read',
+      title: 'Read sidebar.tsx',
+      rawInput: { Path: '/tmp/sidebar.tsx' },
+      rawOutput: 'export function Sidebar() {}',
+    });
+  } else {
+    say(sessionId, 'Once upon');
+  }
   const second = await new Promise((resolve) => {
     steerWaiter = resolve;
     setTimeout(() => resolve(null), 3_000);
@@ -106,20 +139,28 @@ async function steerPrompt(id, params) {
     respond(id, { stopReason: 'end_turn', usage: fullUsage });
     return;
   }
+  steerCompleted = true;
   await sleep(20);
   // 答复和随后的剩余文字、usage_update 放进同一次写：读端会在一块 stdout 里同时收到
   batch(() => {
     respond(id, { stopReason: 'end_turn' });
-    say(sessionId, ' a time.');
+    if (!toolOnlyBeforeSteer) {
+      say(sessionId, ' a time.');
+    }
     usageUpdate(sessionId, 10);
   });
-  promptId = second;
+  promptId = second.id;
   await sleep(30);
-  say(sessionId, 'steered');
+  const images = (second.prompt ?? []).filter((block) => block?.type === 'image');
+  const replyText =
+    toolOnlyBeforeSteer && images.length > 0
+      ? `steered-images:${images.length}:${images[0].data}`
+      : 'steered';
+  say(sessionId, replyText);
   usageUpdate(sessionId, 12);
   await sleep(10);
   promptId = null;
-  respond(second, {
+  respond(second.id, {
     stopReason: 'end_turn',
     usage: { inputTokens: 30, cachedReadTokens: 20, outputTokens: 40, totalTokens: 90 },
   });

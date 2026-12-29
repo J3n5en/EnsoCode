@@ -94,6 +94,121 @@ function imagesOf(content: unknown): AgyContentBlock[] {
   return images;
 }
 
+export function userImages(message: PromptMessage | undefined): AgyContentBlock[] {
+  return imagesOf(message?.content);
+}
+
+const IMAGE_OMITTED_PLACEHOLDER_RE = /^\[image omitted from context: [^\n]+\]$/;
+const PASTED_TEXT_OPEN_RE =
+  /^<pasted-text path="[^"\r\n]*">\r?\n(?:The user's pasted text:\r?\n|\[not inlined: file missing or unreadable\]\r?\n)/;
+
+function trimPrecedingSeparator(text: string, blockStart: number): string {
+  let cut = blockStart;
+  for (let removed = 0; removed < 2 && cut > 0; removed += 1) {
+    if (text[cut - 1] !== '\n') break;
+    cut -= 1;
+    if (cut > 0 && text[cut - 1] === '\r') cut -= 1;
+  }
+  return text.slice(0, cut);
+}
+
+function isLineStart(text: string, index: number): boolean {
+  return index === 0 || text[index - 1] === '\n';
+}
+
+function peelTrailingTaggedBlock(
+  text: string,
+  tag: string,
+  requiredPrefix?: string
+): string | null {
+  const closeTag = `</${tag}>`;
+  if (!text.endsWith(closeTag)) return null;
+  const closePos = text.length - closeTag.length;
+  if (closePos <= 0 || text[closePos - 1] !== '\n') return null;
+  const bodyEnd = text[closePos - 2] === '\r' ? closePos - 2 : closePos - 1;
+
+  const openNeedle = `<${tag}>`;
+  let searchFrom = bodyEnd;
+  while (searchFrom >= 0) {
+    const openPos = text.lastIndexOf(openNeedle, searchFrom);
+    if (openPos < 0) return null;
+    if (isLineStart(text, openPos)) {
+      const afterOpen = openPos + openNeedle.length;
+      const nlLen =
+        text[afterOpen] === '\n'
+          ? 1
+          : text[afterOpen] === '\r' && text[afterOpen + 1] === '\n'
+            ? 2
+            : 0;
+      if (nlLen > 0) {
+        const body = text.slice(afterOpen + nlLen, bodyEnd);
+        if (
+          !body.includes(closeTag) &&
+          (!requiredPrefix || (body.startsWith(requiredPrefix) && !body.includes('\n')))
+        ) {
+          return trimPrecedingSeparator(text, openPos);
+        }
+      }
+    }
+    searchFrom = openPos - 1;
+  }
+  return null;
+}
+
+function peelTrailingPastedTextBlock(text: string): string | null {
+  const closeTag = '</pasted-text>';
+  if (!text.endsWith(closeTag)) return null;
+  const closePos = text.length - closeTag.length;
+  if (closePos <= 0 || text[closePos - 1] !== '\n') return null;
+
+  const openNeedle = '<pasted-text path="';
+  let searchFrom = closePos - 1;
+  while (searchFrom >= 0) {
+    const openPos = text.lastIndexOf(openNeedle, searchFrom);
+    if (openPos < 0) return null;
+    if (isLineStart(text, openPos) && PASTED_TEXT_OPEN_RE.test(text.slice(openPos, closePos))) {
+      return trimPrecedingSeparator(text, openPos);
+    }
+    searchFrom = openPos - 1;
+  }
+  return null;
+}
+
+/**
+ * 从文本尾部逐块剥离 pi `context` 钩子按轮附着在用户消息副本上的动态块
+ *（`<turn_context>`、`<memory_snapshot_delta>`、`<memory_turn_recall>`、`<pasted-text>`），
+ * 只剥离位于行首且成对闭合的尾部注入块，避免误吞用户正文里提及的同名标签；
+ * 使落盘原文与钩子注入后的上下文能算出完全一致的对话指纹与插话匹配文本。
+ */
+export function stripInjectedUserContext(text: string): string {
+  if (!text.includes('<')) return text;
+  let current = text;
+  for (;;) {
+    const next =
+      peelTrailingPastedTextBlock(current) ??
+      peelTrailingTaggedBlock(current, 'memory_turn_recall') ??
+      peelTrailingTaggedBlock(current, 'memory_snapshot_delta') ??
+      peelTrailingTaggedBlock(current, 'turn_context', 'Current local time: ');
+    if (next === null) return current;
+    current = next;
+  }
+}
+
+function strippedUserTextOf(content: unknown): string {
+  if (typeof content === 'string') return stripInjectedUserContext(content);
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((block) => {
+      if (!block || typeof block !== 'object') return '';
+      const record = block as { type?: string; text?: string };
+      if (record.type !== 'text' || typeof record.text !== 'string') return '';
+      if (IMAGE_OMITTED_PLACEHOLDER_RE.test(record.text)) return '';
+      return stripInjectedUserContext(record.text);
+    })
+    .filter(Boolean)
+    .join('\n');
+}
+
 function lastUser(messages: readonly PromptMessage[]): PromptMessage | undefined {
   for (let index = messages.length - 1; index >= 0; index -= 1) {
     if (messages[index]?.role === 'user') return messages[index];
@@ -106,15 +221,21 @@ export function userText(message: PromptMessage | undefined): string {
   return textOf(message?.content);
 }
 
+/** 上下文末尾、最后一条 assistant / toolResult 之后的连续 user 消息：pi 在这个边界送进来的那几条 */
+export function trailingUserMessages(messages: readonly PromptMessage[]): PromptMessage[] {
+  const idx = firstTrailingUserIndex(messages);
+  if (idx < 0) return [];
+  const users: PromptMessage[] = [];
+  for (let index = idx; index < messages.length; index += 1) {
+    const message = messages[index];
+    if (message?.role === 'user') users.push(message);
+  }
+  return users;
+}
+
 /** 上下文末尾、最后一条 assistant / toolResult 之后的 user 消息文字：pi 在这个边界送进来的那几条 */
 export function trailingUserTexts(messages: readonly PromptMessage[]): string[] {
-  const texts: string[] = [];
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    const message = messages[index];
-    if (message?.role === 'assistant' || message?.role === 'toolResult') break;
-    if (message?.role === 'user') texts.unshift(userText(message));
-  }
-  return texts;
+  return trailingUserMessages(messages).map(userText);
 }
 
 /**
@@ -269,7 +390,7 @@ function extractDialogueTurns(
     const msg = messages[i];
     if (!msg) continue;
     if (msg.role === 'user') {
-      turns.push({ role: 'user', text: textOf(msg.content) });
+      turns.push({ role: 'user', text: strippedUserTextOf(msg.content) });
     } else if (msg.role === 'assistant') {
       const chunk = textOf(msg.content);
       const prev = turns.at(-1);
@@ -352,7 +473,7 @@ export function formatAgyReplayHistory(
     const msg = messages[i];
     if (!msg) continue;
     if (msg.role === 'user') {
-      const body = textOf(msg.content).trim();
+      const body = strippedUserTextOf(msg.content).trim();
       if (body) entries.push(`[User]\n${clipMiddle(body, 12_000)}`);
     } else if (msg.role === 'assistant') {
       const body = textOf(msg.content).trim();
@@ -414,9 +535,14 @@ export function buildAgyPrompt(input: {
   /** 是否开启接管内置工具模式 */
   takeoverTools?: boolean;
 }): AgyContentBlock[] {
-  const user = lastUser(input.messages);
-  const rawText = textOf(user?.content);
-  const images = imagesOf(user?.content);
+  const trailingUsers = trailingUserMessages(input.messages);
+  const fallbackUser = trailingUsers.length === 0 ? lastUser(input.messages) : undefined;
+  const activeUsers = trailingUsers.length > 0 ? trailingUsers : fallbackUser ? [fallbackUser] : [];
+  const rawText = activeUsers
+    .map((user) => textOf(user.content))
+    .filter(Boolean)
+    .join('\n\n');
+  const images = activeUsers.flatMap((user) => imagesOf(user.content));
   if (rawText.trimStart().startsWith('/')) {
     const blocks: AgyContentBlock[] = [];
     if (rawText) blocks.push({ type: 'text', text: rawText });

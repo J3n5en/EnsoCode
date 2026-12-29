@@ -543,6 +543,157 @@ describe('Pi session adapter integration', () => {
     ).not.toContain(POST_TOOL_EMPTY_NUDGE);
   });
 
+  it('工具后空收尾但已有用户插话（含纯图片插话）接管时，不注入 POST_TOOL_EMPTY_NUDGE 且保留插话附件', async () => {
+    const png1x1 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const postToolStreamEntered = Promise.withResolvers<void>();
+    const releasePostToolEmpty = Promise.withResolvers<void>();
+    const current = await harness([
+      {
+        content: [{ type: 'toolCall', id: 'call-1', name: 'adapter_test_tool', arguments: {} }],
+        stopReason: 'toolUse',
+      },
+      { content: [{ type: 'text', text: 'Saw the steered image.' }] },
+    ]);
+
+    const origStream = current.session.agent.streamFunction;
+    let callCount = 0;
+    current.session.agent.streamFunction = ((...args: unknown[]) => {
+      callCount += 1;
+      if (callCount === 2) {
+        const stream = createAssistantMessageEventStream();
+        void (async () => {
+          postToolStreamEntered.resolve();
+          await releasePostToolEmpty.promise;
+          stream.push({
+            type: 'done',
+            reason: 'stop',
+            message: assistant(model, { content: [] }),
+          });
+        })();
+        return stream;
+      }
+      return (origStream as (...a: unknown[]) => unknown).apply(current.session.agent, args);
+    }) as typeof current.session.agent.streamFunction;
+
+    const run = current.session.prompt('这个也改改');
+    await postToolStreamEntered.promise;
+    await current.session.steer('', [{ type: 'image', mimeType: 'image/png', data: png1x1 }]);
+    releasePostToolEmpty.resolve();
+    await run;
+
+    expect(current.recoveryKinds).toEqual([]);
+    const steeredReq = current.requests.at(-1)!;
+    expect(contextText(steeredReq)).not.toContain(POST_TOOL_EMPTY_NUDGE);
+    expect(contextText(steeredReq)).not.toContain(SILENT_TURN_NUDGE);
+    const lastMsg = steeredReq.messages.at(-1);
+    expect(lastMsg?.role).toBe('user');
+    expect(lastMsg && Array.isArray(lastMsg.content) ? lastMsg.content : []).toContainEqual(
+      expect.objectContaining({
+        type: 'image',
+        mimeType: 'image/png',
+      })
+    );
+  });
+
+  it('POST_TOOL_EMPTY_NUDGE 被真实插话抑制后，本轮恢复配额仍保留给后续真正空回复', async () => {
+    const png1x1 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const postToolStreamEntered = Promise.withResolvers<void>();
+    const releasePostToolEmpty = Promise.withResolvers<void>();
+    const current = await harness([
+      {
+        content: [{ type: 'toolCall', id: 'call-1', name: 'adapter_test_tool', arguments: {} }],
+        stopReason: 'toolUse',
+      },
+      { content: [] },
+      { content: [{ type: 'text', text: 'Recovered after steered empty reply.' }] },
+    ]);
+
+    const origStream = current.session.agent.streamFunction;
+    let callCount = 0;
+    current.session.agent.streamFunction = ((...args: unknown[]) => {
+      callCount += 1;
+      if (callCount === 2) {
+        const stream = createAssistantMessageEventStream();
+        void (async () => {
+          postToolStreamEntered.resolve();
+          await releasePostToolEmpty.promise;
+          stream.push({
+            type: 'done',
+            reason: 'stop',
+            message: assistant(model, { content: [] }),
+          });
+        })();
+        return stream;
+      }
+      return (origStream as (...a: unknown[]) => unknown).apply(current.session.agent, args);
+    }) as typeof current.session.agent.streamFunction;
+
+    const run = current.session.prompt('先查一下');
+    await postToolStreamEntered.promise;
+    await current.session.steer('', [{ type: 'image', mimeType: 'image/png', data: png1x1 }]);
+    releasePostToolEmpty.resolve();
+    await run;
+
+    // 第一次 post-tool 空回复被插话接管未消费配额；插话后的真正空回复成功消费 1 次 empty 恢复配额
+    expect(current.recoveryKinds).toEqual(['empty']);
+    expect(contextText(current.requests[1]!)).not.toContain(POST_TOOL_EMPTY_NUDGE);
+    expect(contextText(current.requests[2]!)).toContain(SILENT_TURN_NUDGE);
+  });
+
+  it('恢复提示已送达模型后在恢复工具轮中收到用户插话时，清除残留 nudge 且不重复归还恢复配额', async () => {
+    let sessionRef: Harness['session'] | undefined;
+    let toolRuns = 0;
+    const steeringTool: ToolDefinition = {
+      name: 'adapter_test_tool',
+      label: 'Adapter test tool',
+      description: 'Steers during the second invocation inside a recovery turn.',
+      parameters: Type.Object({}),
+      execute: async () => {
+        toolRuns += 1;
+        if (toolRuns === 2) {
+          await sessionRef?.steer('换个思路');
+        }
+        return { content: [{ type: 'text', text: `tool run ${toolRuns}` }], details: undefined };
+      },
+    };
+
+    const current = await harness(
+      [
+        // 1. 首轮调工具
+        {
+          content: [{ type: 'toolCall', id: 'call-1', name: 'adapter_test_tool', arguments: {} }],
+          stopReason: 'toolUse',
+        },
+        // 2. 工具后空回复 -> 真正送达 POST_TOOL_EMPTY_NUDGE（已消费本轮恢复配额）
+        { content: [] },
+        // 3. 恢复轮再次调工具（工具执行期间用户插话「换个思路」）
+        {
+          content: [{ type: 'toolCall', id: 'call-2', name: 'adapter_test_tool', arguments: {} }],
+          stopReason: 'toolUse',
+        },
+        // 4. 响应插话时再次空回复 -> 配额已用尽，不得触发第二次恢复
+        { content: [] },
+        // 若错误归还了配额，此处会被第 5 次请求消费
+        { content: [{ type: 'text', text: 'unexpected second recovery' }] },
+      ],
+      { tools: [steeringTool] }
+    );
+    sessionRef = current.session;
+
+    await current.session.prompt('请处理');
+
+    expect(current.recoveryKinds).toEqual(['post-tool']);
+    expect(current.requests).toHaveLength(4);
+    // 第 3 次请求是恢复请求，含 POST_TOOL_EMPTY_NUDGE
+    expect(contextText(current.requests[2]!)).toContain(POST_TOOL_EMPTY_NUDGE);
+    // 第 4 次请求是用户插话「换个思路」，不得再附着残留的 POST_TOOL_EMPTY_NUDGE
+    const steeredReqText = contextText(current.requests[3]!);
+    expect(steeredReqText).toContain('换个思路');
+    expect(steeredReqText).not.toContain(POST_TOOL_EMPTY_NUDGE);
+  });
+
   it('agent abort 不触发自动恢复', async () => {
     const current = await harness(['wait-for-abort']);
     const run = current.session.prompt('Cancel this request.');

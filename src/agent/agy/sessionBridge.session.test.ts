@@ -28,8 +28,9 @@ import {
   tailSystemPromptSection,
 } from '../childContract';
 import { type PersonaHolder, personaExtension } from '../personaExtension';
-import { batchSteering, steerActiveSession } from '../sessionAdapter';
+import { batchSteering, silentTurnRecoveryExtension, steerActiveSession } from '../sessionAdapter';
 import { createTodoTool } from '../todo';
+import { createTurnContextReplayExtension } from '../turnContextReplay';
 import { VIZ_GUIDANCE_PROMPT, WORKSPACE_POLICY_PROMPT } from '../workspacePolicy';
 import { type AcpHttpMcpServer, closeHostMcp } from './hostMcp';
 import { registerAgyProvider, streamAgy } from './provider';
@@ -1207,6 +1208,180 @@ describe('long-running MCP keepalive, allowSession gate integration, plan projec
 
     // 模型真实上下文窗口被同步回当前 model 实例
     expect(agyModel.contextWindow).toBe(250_000);
+  });
+
+  it('preserves image-only mid-turn steer after tool-only output without killing the live agy session or falsely diverging on <turn_context>', async () => {
+    const png1 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+    const png2 =
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
+    const fakeCli = fileURLToPath(new URL('./fixtures/fakeAgy.mjs', import.meta.url));
+    const logDir = mkdtempSync(path.join(tmpdir(), 'agy-steer-img-'));
+    cleanups.push(() => rmSync(logDir, { recursive: true, force: true }));
+    const logFile = path.join(logDir, 'rpc.jsonl');
+    writeFileSync(logFile, '');
+
+    let sessionOpens = 0;
+    let sessionCloses = 0;
+    setAgySessionOpener(async (opts) => {
+      sessionOpens += 1;
+      const inner = await openAgySession({
+        ...opts,
+        command: process.execPath,
+        args: [fakeCli],
+        env: {
+          ...process.env,
+          FAKE_AGY_LOG: logFile,
+          FAKE_AGY_SCRIPT: 'steer',
+          FAKE_AGY_STEER_AFTER_TOOL: '1',
+        },
+        timeoutMs: 8_000,
+      });
+      return {
+        ...inner,
+        close: async () => {
+          sessionCloses += 1;
+          await inner.close();
+        },
+      };
+    });
+
+    const recoveryKinds: string[] = [];
+    const { extension: turnContextReplay } = createTurnContextReplayExtension({
+      now: () => new Date('2026-12-29T10:27:24Z'),
+      timeZone: 'Asia/Shanghai',
+    });
+    const { session } = await setup('enso-steer-image-only', {
+      extensions: [
+        turnContextReplay,
+        silentTurnRecoveryExtension((kind) => recoveryKinds.push(kind)),
+      ],
+    });
+    batchSteering(session);
+
+    let steeredPromise: Promise<unknown> | undefined;
+    session.subscribe((event) => {
+      if (steeredPromise || event.type !== 'tool_execution_end') return;
+      if (event.toolName !== 'read_file') return;
+      steeredPromise = steerActiveSession(
+        session,
+        '',
+        [{ type: 'image', mimeType: 'image/png', data: png2 }],
+        () => {}
+      );
+    });
+
+    await session.prompt('这个也改改', {
+      images: [{ type: 'image', mimeType: 'image/png', data: png1 }],
+    });
+    await session.waitForIdle();
+
+    expect(await steeredPromise).toBe('queued');
+    expect(recoveryKinds).toEqual([]);
+    expect(sessionOpens).toBe(1);
+    expect(sessionCloses).toBe(0);
+
+    // 下一轮普通追问在 <turn_context> 开启时仍命中同一存活的 agy 会话，绝不误判 historyDiverged 重建
+    await session.prompt('再检查一下对齐');
+    await session.waitForIdle();
+    expect(sessionOpens).toBe(1);
+    expect(sessionCloses).toBe(0);
+
+    const rpcCalls = readFileSync(logFile, 'utf8')
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as { method?: string; params?: { prompt?: unknown[] } });
+    const prompts = rpcCalls
+      .filter((entry) => entry.method === 'session/prompt')
+      .map((entry) => entry.params?.prompt ?? []);
+
+    // 共 3 次 session/prompt：首轮图文、插队纯图片（不重复发送、不被 POST_TOOL_EMPTY_NUDGE 顶掉）、第 3 轮普通追问
+    expect(prompts).toHaveLength(3);
+    expect(prompts[0]).toContainEqual(
+      expect.objectContaining({
+        type: 'image',
+        mimeType: 'image/png',
+      })
+    );
+    expect(prompts[1]).toEqual([
+      {
+        type: 'image',
+        mimeType: 'image/png',
+        data: png2,
+      },
+    ]);
+    expect(JSON.stringify(prompts)).not.toContain('Summarize the tool output');
+
+    const assistantTexts = session.messages
+      .filter((m) => (m as Row).role === 'assistant')
+      .map((m) => JSON.stringify((m as Row).content));
+    expect(assistantTexts.join('\n')).toContain(`steered-images:1:${png2}`);
+    expect(assistantTexts.join('\n')).toContain('turn-after-steer');
+  });
+
+  it('does not let a withdrawn steer suppress historyDiverged rebuild or leak orphan steer state', async () => {
+    const fakeCli = fileURLToPath(new URL('./fixtures/fakeAgy.mjs', import.meta.url));
+    const logDir = mkdtempSync(path.join(tmpdir(), 'agy-withdrawn-steer-'));
+    cleanups.push(() => rmSync(logDir, { recursive: true, force: true }));
+    const logFile = path.join(logDir, 'rpc.jsonl');
+    writeFileSync(logFile, '');
+
+    let sessionOpens = 0;
+    let sessionCloses = 0;
+    let openedSession: AgySession | undefined;
+    setAgySessionOpener(async (opts) => {
+      sessionOpens += 1;
+      const inner = await openAgySession({
+        ...opts,
+        command: process.execPath,
+        args: [fakeCli],
+        env: {
+          ...process.env,
+          FAKE_AGY_LOG: logFile,
+          ...(sessionOpens === 1 ? { FAKE_AGY_SCRIPT: 'steer' } : {}),
+        },
+        timeoutMs: 8_000,
+      });
+      openedSession = inner;
+      return {
+        ...inner,
+        close: async () => {
+          sessionCloses += 1;
+          await inner.close();
+        },
+      };
+    });
+
+    const { session } = await setup('enso-withdrawn-steer-diverge');
+    let withdrawn = false;
+    session.subscribe((event) => {
+      if (withdrawn || event.type !== 'message_update') return;
+      withdrawn = true;
+      void steerActiveSession(session, '撤回的插话', undefined, (detach) => {
+        detach();
+      });
+    });
+
+    await session.prompt('第一轮');
+    await session.waitForIdle();
+    expect(withdrawn).toBe(true);
+    expect(openedSession?.hasPendingSteer?.()).toBe(false);
+    expect(openedSession?.phase().phase).toBe('session-ready');
+
+    // 制造真实历史分叉（例如中途穿插了其他模型回合），再回到 agy：必须识别 historyDiverged 并关闭重建
+    session.sessionManager.appendMessage({
+      role: 'user',
+      content: [{ type: 'text', text: 'GPT 穿插问题' }],
+      timestamp: Date.now(),
+    });
+    session.sessionManager.appendMessage(reply([{ type: 'text', text: 'GPT side reply' }]));
+    session.refreshContext();
+
+    await session.prompt('切回 agy 继续');
+    await session.waitForIdle();
+
+    expect(sessionCloses).toBe(1);
+    expect(sessionOpens).toBe(2);
   });
 });
 

@@ -493,6 +493,180 @@ describe('agy session mid-turn steer and background work', () => {
     expect(session.phase().phase).toBe('session-ready');
   });
 
+  it('adopts a multi-image steer when pi resizes one image and omits another during normalization', async () => {
+    const { session, dir, prompts } = await open({ FAKE_AGY_SCRIPT: 'steer' });
+    const steer = {
+      role: 'user',
+      content: [
+        { type: 'text', text: '看看这两张图\n' },
+        { type: 'image', mimeType: 'image/png', data: 'IMG_1' },
+        { type: 'image', mimeType: 'image/tiff', data: 'IMG_UNSUPPORTED' },
+      ],
+    };
+    let steered = false;
+    await session.turn(
+      input(dir, [{ role: 'user', content: 'Tell a story' }], {
+        onEvent: () => {
+          if (!steered) steered = session.steer([steer]);
+        },
+      })
+    );
+    expect(steered).toBe(true);
+
+    const normalizedDelivered = {
+      role: 'user',
+      content: [
+        {
+          type: 'text',
+          text:
+            '看看这两张图\n\n\n' +
+            '[Image: original 3000x2000, displayed at 1500x1000. Multiply coordinates by 2.00 to map to original image.]\n' +
+            '[Image omitted: could not be converted to a supported inline image format.]\n\n' +
+            '<turn_context>\nCurrent local time: 2026-12-29T18:27:24+08:00 (Asia/Shanghai)\n</turn_context>',
+        },
+        { type: 'image', mimeType: 'image/png', data: 'IMG_1_RESIZED' },
+      ],
+    };
+    const second = await session.turn(
+      input(dir, [
+        { role: 'user', content: 'Tell a story' },
+        { role: 'assistant', content: [{ type: 'text', text: 'Once upon a time.' }] },
+        normalizedDelivered,
+      ])
+    );
+    expect(second.text).toBe('steered');
+    expect(prompts()).toHaveLength(2);
+  });
+
+  it('does not mis-match a withdrawn steer by prefix or stale image-only count', async () => {
+    const { session, dir, prompts } = await open({ FAKE_AGY_SCRIPT: 'steer' });
+    let steered = false;
+    await session.turn(
+      input(dir, [{ role: 'user', content: 'Tell a story' }], {
+        onEvent: () => {
+          if (!steered) {
+            steered = session.steer([{ role: 'user', content: [{ type: 'text', text: '看' }] }]);
+          }
+        },
+      })
+    );
+    expect(steered).toBe(true);
+
+    // 原插话「看」已被撤回，实际送达的是以「看」开头的另一条消息：不得误认领旧插话
+    const next = await session.turn(
+      input(dir, [
+        { role: 'user', content: 'Tell a story' },
+        { role: 'assistant', content: [{ type: 'text', text: 'Once upon a time.' }] },
+        { role: 'user', content: [{ type: 'text', text: '看看这个标题栏' }] },
+      ])
+    );
+    expect(next.text).toBe('turn-after-steer');
+    expect(prompts()).toHaveLength(3);
+  });
+
+  it('does not cross-match two different image-only steers with distinct timestamps', async () => {
+    const { session, dir, prompts } = await open({ FAKE_AGY_SCRIPT: 'steer' });
+    let steered = false;
+    await session.turn(
+      input(dir, [{ role: 'user', content: 'Tell a story' }], {
+        onEvent: () => {
+          if (!steered) {
+            steered = session.steer([
+              {
+                role: 'user',
+                content: [
+                  { type: 'text', text: '' },
+                  { type: 'image', mimeType: 'image/png', data: 'IMG_OLD' },
+                ],
+                timestamp: 1000,
+              },
+            ]);
+          }
+        },
+      })
+    );
+    expect(steered).toBe(true);
+
+    const next = await session.turn(
+      input(dir, [
+        { role: 'user', content: 'Tell a story' },
+        { role: 'assistant', content: [{ type: 'text', text: 'Once upon a time.' }] },
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '' },
+            { type: 'image', mimeType: 'image/png', data: 'IMG_NEW' },
+          ],
+          timestamp: 2000,
+        },
+      ])
+    );
+    expect(next.text).toBe('turn-after-steer');
+    expect(prompts()).toHaveLength(3);
+  });
+
+  it('delivers unmatched trailing user messages in a mixed steered+unsteered batch instead of dropping them', async () => {
+    const { session, dir, prompts } = await open({ FAKE_AGY_SCRIPT: 'steer' });
+    const steeredMsg = {
+      role: 'user',
+      content: [
+        { type: 'text', text: '' },
+        { type: 'image', mimeType: 'image/png', data: 'IMG_STEERED' },
+      ],
+    };
+    let steered = false;
+    await session.turn(
+      input(dir, [{ role: 'user', content: 'Tell a story' }], {
+        onEvent: () => {
+          if (!steered) steered = session.steer([steeredMsg]);
+        },
+      })
+    );
+    expect(steered).toBe(true);
+
+    const followMsg = { role: 'user', content: [{ type: 'text', text: '照这张图改顶部栏' }] };
+    const combined = await session.turn(
+      input(dir, [
+        { role: 'user', content: 'Tell a story' },
+        { role: 'assistant', content: [{ type: 'text', text: 'Once upon a time.' }] },
+        steeredMsg,
+        followMsg,
+      ])
+    );
+    expect(combined.text).toContain('steered');
+    expect(combined.text).toContain('turn-after-steer');
+    expect(prompts()).toHaveLength(3);
+    expect(prompts()[2]).toEqual([{ type: 'text', text: '照这张图改顶部栏' }]);
+  });
+
+  it('settles phase back to session-ready and scopes hasPendingSteer when an unadopted steer completes', async () => {
+    const { session, dir } = await open({ FAKE_AGY_SCRIPT: 'steer' });
+    const steeredMsg = { role: 'user', content: [{ type: 'text', text: '被撤回的插话' }] };
+    let steered = false;
+    await session.turn(
+      input(dir, [{ role: 'user', content: 'Tell a story' }], {
+        onEvent: () => {
+          if (!steered) steered = session.steer([steeredMsg]);
+        },
+      })
+    );
+    expect(steered).toBe(true);
+
+    // 等待 agy 侧已发出的插话段自然收尾（但 pi 从未认领它，例如用户撤回了插话）
+    await new Promise((resolve) => setTimeout(resolve, 120));
+    // 未认领段收尾后 phase 必须回到 session-ready，不能永远卡在 prompting 阻塞空闲回收
+    expect(session.phase().phase).toBe('session-ready');
+    // hasPendingSteer 传入不匹配的新消息时必须返回 false，仅对真正可认领的消息返回 true
+    expect(
+      session.hasPendingSteer?.([
+        { role: 'user', content: [{ type: 'text', text: '另一条完全不同的消息' }] },
+      ])
+    ).toBe(false);
+    expect(session.hasPendingSteer?.([steeredMsg])).toBe(true);
+    session.discardPendingSteers?.();
+    expect(session.hasPendingSteer?.()).toBe(false);
+  });
+
   it('does not steer when no turn is running', async () => {
     const { session } = await open({ FAKE_AGY_SCRIPT: 'steer' });
     expect(session.steer([{ role: 'user', content: 'late' }])).toBe(false);

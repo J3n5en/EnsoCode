@@ -355,12 +355,15 @@ export function attachAgyBridgeToSession(
         skills
       );
 
+      const pendingSteer = live?.hasPendingSteer?.(input.messages) === true;
       const priorFingerprint = agyPriorHistoryFingerprint(input.messages);
       const stored = resumable ? readAgySessionRecord(storeFile, options.ensoSessionId) : undefined;
       const compactedLocally = hasLeadingCompactionSummary(input.messages);
       // 本地 compaction 只裁 Enso 自己的记录，agy 自己持有并管理远端上下文，不打断存活的 agy 会话；
+      // 在途插话段已直接发往当前存活的 agy 会话，必须留给 runtime.turn() 认领而不能误关重建；
       // 其余指纹失配（编辑重发、回退分支、切去其他模型聊了几轮再切回）则淘汰旧会话并重建同步
       const historyDiverged =
+        !pendingSteer &&
         !compactedLocally &&
         stored?.historyFingerprint !== undefined &&
         stored.historyFingerprint !== priorFingerprint;
@@ -458,12 +461,34 @@ export function attachAgyBridgeToSession(
     },
   };
 
+  let lastAssistantWasAgy = false;
   // pi 在监听者之后、agent-loop 找 toolCall 之前落盘 message_end：在这里把 agy 已执行的工具拆成
   // 「assistant(toolCall) + toolResult」写在最终回复之前，最终回复不留 toolCall，pi 不会再执行。
   session.subscribe(((event: SessionEvent) => {
+    if (event.type === 'agent_start') {
+      lastAssistantWasAgy = false;
+      return;
+    }
+    if (event.type === 'agent_settled') {
+      live?.discardPendingSteers?.();
+      return;
+    }
+    if (event.type === 'agent_end') {
+      if (resumable && lastAgySessionId && lastAssistantWasAgy) {
+        const currentList = liveMessages(session) as PromptMessage[] | undefined;
+        if (currentList) {
+          const completedFp = agyCompletedHistoryFingerprint(currentList);
+          writeAgySessionId(storeFile, options.ensoSessionId, lastAgySessionId, completedFp);
+        }
+      }
+      return;
+    }
     if (event.type !== 'message_end') return;
     settleAgyTools(session, event.message, tools);
     const final = event.message as AssistantLike | undefined;
+    if (final?.role === 'assistant') {
+      lastAssistantWasAgy = final.api === AGY_API_ID;
+    }
     if (resumable && lastAgySessionId && final?.role === 'assistant' && final.api === AGY_API_ID) {
       const currentList = liveMessages(session) as PromptMessage[] | undefined;
       if (currentList) {
