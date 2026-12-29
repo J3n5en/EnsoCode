@@ -8,9 +8,9 @@ use std::time::Instant;
 
 use crate::capture::cursor::draw_fallback_arrow_bgra;
 use crate::capture::{
-    calc_qp_bounds, fit_even_dims, static_refinement_rate, CapturedBgra, DirectCaptureOutcome,
-    DirectEncodedFrame, EncodedUnit, NativeCodec, PlatformBackend, StaticRefinementTracker,
-    StreamConfig, ULTRA_LONG_GOP_FRAMES,
+    calc_qp_bounds, fit_even_dims, pixel_crop_to_logical_rect, static_refinement_rate,
+    CapturedBgra, CropRect, DirectCaptureOutcome, DirectEncodedFrame, EncodedUnit, NativeCodec,
+    PlatformBackend, StaticRefinementTracker, StreamConfig, ULTRA_LONG_GOP_FRAMES,
 };
 use crate::wire::{encode_dual_yuv444_payload, WireCodec};
 use crate::yuv444::{bgra_to_nv12_into, split_bgra_to_dual_nv12_into, DualNv12Frames, Nv12Frame};
@@ -115,6 +115,7 @@ extern "C" {
     fn CGDisplayModeGetPixelHeight(mode: CGDisplayModeRef) -> usize;
     fn CGDisplayModeRelease(mode: CGDisplayModeRef);
     fn CGDisplayCreateImage(display: u32) -> CGImageRef;
+    fn CGImageCreateWithImageInRect(image: CGImageRef, rect: CGRect) -> CGImageRef;
     fn CGEventCreate(source: *const c_void) -> CFTypeRef;
     fn CGEventGetLocation(event: CFTypeRef) -> CGPoint;
     fn CGImageGetWidth(image: CGImageRef) -> usize;
@@ -167,18 +168,36 @@ extern "C" {
         pixel_buffer: CVPixelBufferRef,
         plane_index: usize,
     ) -> usize;
+    fn CVPixelBufferGetWidth(pixel_buffer: CVPixelBufferRef) -> usize;
+    fn CVPixelBufferGetHeight(pixel_buffer: CVPixelBufferRef) -> usize;
     fn CVPixelBufferRetain(texture: CVPixelBufferRef) -> CVPixelBufferRef;
     fn CVPixelBufferRelease(texture: CVPixelBufferRef);
 }
 
 extern "C" {
-    fn enso_sck_start(
+    fn enso_sck_start_ex(
         display_id: u32,
         width: i32,
         height: i32,
         fps: i32,
         nv12_mode: i32,
+        has_crop: i32,
+        crop_x: f64,
+        crop_y: f64,
+        crop_w: f64,
+        crop_h: f64,
     ) -> *mut c_void;
+    fn enso_sck_update_config(
+        handle: *mut c_void,
+        width: i32,
+        height: i32,
+        fps: i32,
+        has_crop: i32,
+        crop_x: f64,
+        crop_y: f64,
+        crop_w: f64,
+        crop_h: f64,
+    ) -> i32;
     fn enso_sck_take_latest(handle: *mut c_void, wait_ms: i32) -> CVPixelBufferRef;
     fn enso_sck_stop(handle: *mut c_void);
 }
@@ -843,6 +862,15 @@ enum ActiveMacEncoder {
     DualYuv444 { main: VtEncoder, aux: VtEncoder },
 }
 
+struct SckTargetLayout {
+    dst_w: usize,
+    dst_h: usize,
+    clamped_crop: Option<CropRect>,
+    logical_crop: Option<(f64, f64, f64, f64)>,
+}
+
+type SckStreamKey = (u32, usize, usize, u16, Option<CropRect>);
+
 pub struct MacosBackend {
     encoder: Option<ActiveMacEncoder>,
     encoder_codec: Option<NativeCodec>,
@@ -850,7 +878,7 @@ pub struct MacosBackend {
     nv12_buf: Nv12Frame,
     dual_buf: DualNv12Frames,
     sck_handle: *mut c_void,
-    sck_key: Option<(u32, usize, usize, u16)>,
+    sck_key: Option<SckStreamKey>,
     sck_failed: bool,
     last_sck_pb: CVPixelBufferRef,
     sck_refinement: StaticRefinementTracker,
@@ -917,16 +945,54 @@ impl MacosBackend {
         }
     }
 
-    fn compute_target_dims(display_id: u32, max_w: usize, max_h: usize) -> (usize, usize) {
+    fn compute_target_dims(
+        display_id: u32,
+        max_w: usize,
+        max_h: usize,
+        crop_rect: Option<CropRect>,
+    ) -> SckTargetLayout {
         let did = if display_id == 0 {
             unsafe { CGMainDisplayID() }
         } else {
             display_id
         };
         if let Some((src_w, src_h)) = Self::display_pixel_dims(did) {
-            fit_even_dims(src_w, src_h, max_w, max_h)
+            if let Some(clamped) = crop_rect.and_then(|c| c.clamp_to_bounds(src_w, src_h)) {
+                let (dst_w, dst_h) = fit_even_dims(
+                    clamped.width as usize,
+                    clamped.height as usize,
+                    max_w,
+                    max_h,
+                );
+                let bounds = unsafe { CGDisplayBounds(did) };
+                let logical_dims = if bounds.width >= 2.0 && bounds.height >= 2.0 {
+                    (bounds.width, bounds.height)
+                } else {
+                    (src_w as f64, src_h as f64)
+                };
+                let logical_crop =
+                    pixel_crop_to_logical_rect(clamped, (src_w, src_h), logical_dims);
+                return SckTargetLayout {
+                    dst_w,
+                    dst_h,
+                    clamped_crop: Some(clamped),
+                    logical_crop: Some(logical_crop),
+                };
+            }
+            let (dst_w, dst_h) = fit_even_dims(src_w, src_h, max_w, max_h);
+            SckTargetLayout {
+                dst_w,
+                dst_h,
+                clamped_crop: None,
+                logical_crop: None,
+            }
         } else {
-            ((max_w & !1).max(2), (max_h & !1).max(2))
+            SckTargetLayout {
+                dst_w: (max_w & !1).max(2),
+                dst_h: (max_h & !1).max(2),
+                clamped_crop: None,
+                logical_crop: None,
+            }
         }
     }
 
@@ -1014,19 +1080,65 @@ impl PlatformBackend for MacosBackend {
             return Ok(DirectCaptureOutcome::FallbackBgra);
         }
         let did = cfg.display_id as u32;
-        let (dst_w, dst_h) =
-            Self::compute_target_dims(did, cfg.width as usize, cfg.height as usize);
-        let key = (did, dst_w, dst_h, cfg.fps);
+        let SckTargetLayout {
+            dst_w,
+            dst_h,
+            clamped_crop,
+            logical_crop,
+        } = Self::compute_target_dims(did, cfg.width as usize, cfg.height as usize, cfg.crop_rect);
+        let key = (did, dst_w, dst_h, cfg.fps, clamped_crop);
+        let (has_crop, cx, cy, cw, ch) = match logical_crop {
+            Some((x, y, w, h)) => (1i32, x, y, w, h),
+            None => (0i32, 0.0, 0.0, 0.0, 0.0),
+        };
         if self.sck_handle.is_null() || self.sck_key != Some(key) {
-            self.stop_sck();
-            let handle =
-                unsafe { enso_sck_start(did, dst_w as i32, dst_h as i32, cfg.fps as i32, 1) };
-            if handle.is_null() {
-                self.sck_failed = true;
-                return Ok(DirectCaptureOutcome::FallbackBgra);
+            let same_display = !self.sck_handle.is_null() && self.sck_key.map(|k| k.0) == Some(did);
+            let updated_in_place = same_display
+                && unsafe {
+                    enso_sck_update_config(
+                        self.sck_handle,
+                        dst_w as i32,
+                        dst_h as i32,
+                        cfg.fps as i32,
+                        has_crop,
+                        cx,
+                        cy,
+                        cw,
+                        ch,
+                    ) != 0
+                };
+            if updated_in_place {
+                if !self.last_sck_pb.is_null() {
+                    unsafe {
+                        CVPixelBufferRelease(self.last_sck_pb);
+                    }
+                    self.last_sck_pb = ptr::null_mut();
+                }
+                self.sck_key = Some(key);
+                self.sck_refinement.reset();
+            } else {
+                self.stop_sck();
+                let handle = unsafe {
+                    enso_sck_start_ex(
+                        did,
+                        dst_w as i32,
+                        dst_h as i32,
+                        cfg.fps as i32,
+                        1,
+                        has_crop,
+                        cx,
+                        cy,
+                        cw,
+                        ch,
+                    )
+                };
+                if handle.is_null() {
+                    self.sck_failed = true;
+                    return Ok(DirectCaptureOutcome::FallbackBgra);
+                }
+                self.sck_handle = handle;
+                self.sck_key = Some(key);
             }
-            self.sck_handle = handle;
-            self.sck_key = Some(key);
         }
 
         let wait_ms = if self.last_sck_pb.is_null() { 50 } else { 2 };
@@ -1051,35 +1163,46 @@ impl PlatformBackend for MacosBackend {
             return Ok(DirectCaptureOutcome::NoChange);
         };
 
-        self.ensure_encoder(dst_w, dst_h, cfg, is_static_refine)?;
-        let encoded = match self.encoder.as_mut() {
-            Some(ActiveMacEncoder::Single(vt)) => {
-                let res = unsafe { vt.encode_pixel_buffer(use_pb, force_keyframe) }?;
-                res.map(|u| {
-                    let wire = if vt.is_hevc {
-                        WireCodec::HevcAnnexB
-                    } else {
-                        WireCodec::H264AnnexB
-                    };
-                    DirectEncodedFrame {
-                        width: dst_w,
-                        height: dst_h,
-                        wire_codec: wire,
-                        payload: u.annex_b,
-                        keyframe: u.keyframe,
-                    }
-                })
-            }
-            _ => None,
+        let pb_w = unsafe { CVPixelBufferGetWidth(use_pb) };
+        let pb_h = unsafe { CVPixelBufferGetHeight(use_pb) };
+        let (enc_w, enc_h) = if pb_w >= 2 && pb_h >= 2 {
+            (pb_w & !1, pb_h & !1)
+        } else {
+            (dst_w, dst_h)
         };
 
-        if is_static_refine {
-            self.sck_refinement.on_refined(now);
-        }
+        let encode_res = (|| -> Result<Option<DirectEncodedFrame>, String> {
+            self.ensure_encoder(enc_w, enc_h, cfg, is_static_refine)?;
+            match self.encoder.as_mut() {
+                Some(ActiveMacEncoder::Single(vt)) => {
+                    let res = unsafe { vt.encode_pixel_buffer(use_pb, force_keyframe) }?;
+                    Ok(res.map(|u| {
+                        let wire = if vt.is_hevc {
+                            WireCodec::HevcAnnexB
+                        } else {
+                            WireCodec::H264AnnexB
+                        };
+                        DirectEncodedFrame {
+                            width: enc_w,
+                            height: enc_h,
+                            wire_codec: wire,
+                            payload: u.annex_b,
+                            keyframe: u.keyframe,
+                        }
+                    }))
+                }
+                _ => Ok(None),
+            }
+        })();
+
         if !fresh_pb.is_null() {
             unsafe {
                 CVPixelBufferRelease(fresh_pb);
             }
+        }
+        let encoded = encode_res?;
+        if is_static_refine {
+            self.sck_refinement.on_refined(now);
         }
 
         Ok(match encoded {
@@ -1094,6 +1217,7 @@ impl PlatformBackend for MacosBackend {
         _display_bounds: Option<[i32; 4]>,
         max_width: usize,
         max_height: usize,
+        crop_rect: Option<CropRect>,
     ) -> Result<Option<CapturedBgra>, String> {
         let did = if display_id == 0 {
             unsafe { CGMainDisplayID() }
@@ -1104,20 +1228,39 @@ impl PlatformBackend for MacosBackend {
         if img.is_null() {
             return Ok(None);
         }
-        let src_w = unsafe { CGImageGetWidth(img) };
-        let src_h = unsafe { CGImageGetHeight(img) };
-        if src_w < 2 || src_h < 2 {
+        let full_w = unsafe { CGImageGetWidth(img) };
+        let full_h = unsafe { CGImageGetHeight(img) };
+        if full_w < 2 || full_h < 2 {
             unsafe { CGImageRelease(img) };
             return Ok(None);
         }
-        let scale = (1.0f64)
-            .min(max_width as f64 / src_w as f64)
-            .min(max_height as f64 / src_h as f64);
-        let dst_w = (((src_w as f64 * scale).round() as usize) & !1).max(2);
-        let dst_h = (((src_h as f64 * scale).round() as usize) & !1).max(2);
 
+        let clamped_crop = crop_rect.and_then(|c| c.clamp_to_bounds(full_w, full_h));
+        let (draw_img, src_w, src_h) = if let Some(c) = clamped_crop {
+            let sub = unsafe {
+                CGImageCreateWithImageInRect(
+                    img,
+                    CGRect {
+                        x: c.x as f64,
+                        y: c.y as f64,
+                        width: c.width as f64,
+                        height: c.height as f64,
+                    },
+                )
+            };
+            unsafe { CGImageRelease(img) };
+            if sub.is_null() {
+                return Ok(None);
+            }
+            (sub, c.width as usize, c.height as usize)
+        } else {
+            (img, full_w, full_h)
+        };
+
+        let (dst_w, dst_h) = fit_even_dims(src_w, src_h, max_width, max_height);
         let mut bgra = vec![0u8; dst_w * dst_h * 4];
-        let cursor_in_display = current_cursor_in_display(did, dst_w, dst_h);
+        let cursor_in_display =
+            current_cursor_in_display(did, (full_w, full_h), clamped_crop, (dst_w, dst_h));
         let mut drew_native_cursor = false;
         unsafe {
             let cs = CGColorSpaceCreateDeviceRGB();
@@ -1139,7 +1282,7 @@ impl PlatformBackend for MacosBackend {
                         width: dst_w as f64,
                         height: dst_h as f64,
                     },
-                    img,
+                    draw_img,
                 );
                 if let Some(pos) = cursor_in_display {
                     drew_native_cursor = draw_system_cursor_into_ctx(ctx, dst_h, pos);
@@ -1147,7 +1290,7 @@ impl PlatformBackend for MacosBackend {
                 CGContextRelease(ctx);
             }
             CGColorSpaceRelease(cs);
-            CGImageRelease(img);
+            CGImageRelease(draw_img);
         }
         if let Some(pos) = cursor_in_display {
             if !drew_native_cursor {
@@ -1255,33 +1398,67 @@ struct CursorInDisplay {
     scale_y: f64,
 }
 
-fn current_cursor_in_display(did: u32, dst_w: usize, dst_h: usize) -> Option<CursorInDisplay> {
+fn map_display_cursor_to_output(
+    loc: CGPoint,
+    bounds: CGRect,
+    full_pixel_dims: (usize, usize),
+    crop: Option<CropRect>,
+    dst_dims: (usize, usize),
+) -> Option<CursorInDisplay> {
+    if bounds.width <= 0.0 || bounds.height <= 0.0 {
+        return None;
+    }
+    if loc.x < bounds.x
+        || loc.x >= bounds.x + bounds.width
+        || loc.y < bounds.y
+        || loc.y >= bounds.y + bounds.height
+    {
+        return None;
+    }
+    let backing_x = full_pixel_dims.0 as f64 / bounds.width;
+    let backing_y = full_pixel_dims.1 as f64 / bounds.height;
+    let cursor_px_x = (loc.x - bounds.x) * backing_x;
+    let cursor_px_y = (loc.y - bounds.y) * backing_y;
+
+    let (crop_x, crop_y, crop_w, crop_h) = match crop {
+        Some(c) => (
+            c.x as f64,
+            c.y as f64,
+            c.width.max(1) as f64,
+            c.height.max(1) as f64,
+        ),
+        None => (
+            0.0,
+            0.0,
+            full_pixel_dims.0.max(1) as f64,
+            full_pixel_dims.1.max(1) as f64,
+        ),
+    };
+    let out_scale_x = dst_dims.0 as f64 / crop_w;
+    let out_scale_y = dst_dims.1 as f64 / crop_h;
+    Some(CursorInDisplay {
+        px: (cursor_px_x - crop_x) * out_scale_x,
+        py_top: (cursor_px_y - crop_y) * out_scale_y,
+        scale_x: backing_x * out_scale_x,
+        scale_y: backing_y * out_scale_y,
+    })
+}
+
+fn current_cursor_in_display(
+    did: u32,
+    full_pixel_dims: (usize, usize),
+    crop: Option<CropRect>,
+    dst_dims: (usize, usize),
+) -> Option<CursorInDisplay> {
     unsafe {
         let bounds = CGDisplayBounds(did);
-        if bounds.width <= 0.0 || bounds.height <= 0.0 {
-            return None;
-        }
         let ev = CGEventCreate(ptr::null());
         if ev.is_null() {
             return None;
         }
         let loc = CGEventGetLocation(ev);
         CFRelease(ev);
-        if loc.x < bounds.x
-            || loc.x >= bounds.x + bounds.width
-            || loc.y < bounds.y
-            || loc.y >= bounds.y + bounds.height
-        {
-            return None;
-        }
-        let scale_x = dst_w as f64 / bounds.width;
-        let scale_y = dst_h as f64 / bounds.height;
-        Some(CursorInDisplay {
-            px: (loc.x - bounds.x) * scale_x,
-            py_top: (loc.y - bounds.y) * scale_y,
-            scale_x,
-            scale_y,
-        })
+        map_display_cursor_to_output(loc, bounds, full_pixel_dims, crop, dst_dims)
     }
 }
 
@@ -1393,6 +1570,7 @@ mod tests {
                 bitrate_kbps: 4000,
                 codec,
                 hybrid_tiles: false,
+                crop_rect: None,
             };
             let (wire, bytes, keyframe) = backend
                 .encode_frame(&frame, &cfg, true)

@@ -1,4 +1,5 @@
 import type {
+  RemoteScreenDisplay,
   RemoteScreenIceServer,
   RemoteScreenNativeCodec,
   RemoteScreenRelayLimit,
@@ -22,6 +23,7 @@ export interface NativeScreenSessionSink {
 export interface NativeOfferRequest {
   sessionId: string;
   source: RemoteScreenSource;
+  cropRect?: [number, number, number, number] | null;
   maxWidth: number;
   maxHeight: number;
   fps: number;
@@ -113,6 +115,14 @@ export interface NativeScreenSessionManager {
     fps: number,
     relayLimit?: RemoteScreenRelayLimit | null
   ): void;
+  /** 在当前 Native 整屏流上原地更新裁剪矩形（不重建 DataChannel / 采集流） */
+  setCrop(
+    sessionId: string,
+    display: RemoteScreenDisplay,
+    cropRect: [number, number, number, number] | null
+  ): boolean;
+  /** 清除 Native 裁剪并恢复当前显示器整屏画面 */
+  clearCrop(sessionId: string): void;
   onSourceChanged(sessionId: string, source: RemoteScreenSource): void;
   downgrade(sessionId: string, reason?: string): void;
   stop(): void;
@@ -134,6 +144,7 @@ export function createNativeScreenSessionManager(
   let activeSessionId: string | null = null;
   let activeDisplayId = 0;
   let activeDisplayBounds: [number, number, number, number] | undefined;
+  let activeCropRect: [number, number, number, number] | null = null;
   let activeWidth = 1920;
   let activeHeight = 1080;
   let activeFps = 30;
@@ -169,6 +180,7 @@ export function createNativeScreenSessionManager(
   const currentStreamConfig = () => ({
     displayId: activeDisplayId,
     ...(activeDisplayBounds ? { displayBounds: activeDisplayBounds } : {}),
+    cropRect: activeCropRect,
     width: activeWidth,
     height: activeHeight,
     fps: activeFps,
@@ -191,6 +203,7 @@ export function createNativeScreenSessionManager(
 
   const closeCurrent = () => {
     activeSessionId = null;
+    activeCropRect = null;
     activeRoute = null;
     paused = false;
     try {
@@ -221,6 +234,7 @@ export function createNativeScreenSessionManager(
       activeSessionId = req.sessionId;
       activeDisplayId = parseDisplayId(req.source);
       activeDisplayBounds = parseDisplayBounds(req.source);
+      activeCropRect = req.cropRect ?? null;
       activeWidth = req.maxWidth;
       activeHeight = req.maxHeight;
       activeFps = req.fps;
@@ -319,6 +333,25 @@ export function createNativeScreenSessionManager(
         stream?.update(currentStreamConfig());
       }
     },
+    setCrop(sessionId, display, cropRect) {
+      if (activeSessionId !== sessionId) return false;
+      activeDisplayId = parseDisplayId(display);
+      activeDisplayBounds = parseDisplayBounds(display);
+      activeCropRect = cropRect;
+      if (transport?.open && !paused) {
+        stream?.update(currentStreamConfig());
+        stream?.requestKeyframe();
+      }
+      return true;
+    },
+    clearCrop(sessionId) {
+      if (activeSessionId !== sessionId || activeCropRect === null) return;
+      activeCropRect = null;
+      if (transport?.open && !paused) {
+        stream?.update(currentStreamConfig());
+        stream?.requestKeyframe();
+      }
+    },
     onSourceChanged(sessionId, source) {
       if (activeSessionId !== sessionId) return;
       if (source.kind !== 'display') {
@@ -328,6 +361,7 @@ export function createNativeScreenSessionManager(
       }
       activeDisplayId = parseDisplayId(source);
       activeDisplayBounds = parseDisplayBounds(source);
+      activeCropRect = null;
       if (transport?.open && !paused) {
         stream?.update(currentStreamConfig());
         stream?.requestKeyframe();

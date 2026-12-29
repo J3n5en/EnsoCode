@@ -200,6 +200,47 @@ function belowMenuBar({ x, y, width, height }: SourceRect): SourceRect {
   return { x, y: y + MENU_BAR_HEIGHT, width, height: height - MENU_BAR_HEIGHT };
 }
 
+const MIN_NATIVE_CROP_PX = 16;
+
+/**
+ * 把窗口矩形转换为目标显示器本地像素坐标的裁剪框 `[x, y, width, height]`：
+ * - macOS 的 `displays()` / `windows()` 为逻辑点，需乘 `scaleFactor` 对齐 `CGDisplayModeGetPixelWidth`；
+ * - Windows 的 `displays()` / `windows()` 已是物理像素，直接按 1:1 计算。
+ */
+export function computeNativeCropRect(
+  winRect: SourceRect,
+  display: Pick<RemoteScreenDisplay, 'x' | 'y' | 'width' | 'height' | 'scaleFactor'>,
+  platform: string
+): [number, number, number, number] | null {
+  if (display.width < 2 || display.height < 2) return null;
+  const left = Math.max(display.x, winRect.x);
+  const top = Math.max(display.y, winRect.y);
+  const right = Math.min(display.x + display.width, winRect.x + winRect.width);
+  const bottom = Math.min(display.y + display.height, winRect.y + winRect.height);
+  if (right <= left || bottom <= top) return null;
+
+  const scale =
+    platform === 'darwin' && Number.isFinite(display.scaleFactor) && display.scaleFactor > 0
+      ? display.scaleFactor
+      : 1;
+  const maxPxW = Math.max(MIN_NATIVE_CROP_PX, Math.round(display.width * scale));
+  const maxPxH = Math.max(MIN_NATIVE_CROP_PX, Math.round(display.height * scale));
+  const minW = Math.min(MIN_NATIVE_CROP_PX, maxPxW);
+  const minH = Math.min(MIN_NATIVE_CROP_PX, maxPxH);
+  const x = Math.max(0, Math.min(maxPxW - minW, Math.round((left - display.x) * scale)));
+  const y = Math.max(0, Math.min(maxPxH - minH, Math.round((top - display.y) * scale)));
+  const width = Math.max(minW, Math.min(maxPxW - x, Math.round((right - left) * scale)));
+  const height = Math.max(minH, Math.min(maxPxH - y, Math.round((bottom - top) * scale)));
+  return [x, y, width, height];
+}
+
+function sameCropRect(
+  a: readonly [number, number, number, number],
+  b: readonly [number, number, number, number]
+): boolean {
+  return a[0] === b[0] && a[1] === b[1] && a[2] === b[2] && a[3] === b[3];
+}
+
 /**
  * ended：采集断了，还不知道是不是锁屏；locked：没有采集，等解锁；resuming：解锁后正在重开。
  * 每次变化都换新对象，异步流程拿旧对象比一下就知道自己是否过时。
@@ -241,12 +282,21 @@ interface SecureDesktopSession {
   driverEnded: boolean;
 }
 
+interface NativeCropState {
+  windowId: string;
+  sourceId: string;
+  display: RemoteScreenDisplay;
+  cropRect: [number, number, number, number];
+}
+
 interface ActiveSession {
   sessionId: string;
   viewerId: number;
   leaseOwner: string;
   leaseAbort: AbortController;
   source: RemoteScreenSource;
+  /** Native 整屏流上当前正在裁切的适配窗口状态；为空表示整屏或独立 window 源 */
+  nativeCrop?: NativeCropState | null;
   rect: SourceRect;
   rectUpdatedAt: number;
   opts: NormalizedStartOptions;
@@ -347,6 +397,7 @@ export class RemoteScreenController {
       },
       onDowngrade: (sessionId, reason) => {
         if (this.active?.sessionId !== sessionId) return;
+        if (this.active.nativeCrop) this.clearNativeCrop(this.active, true);
         this.active.sink.sendEvent({ kind: 'native-downgrade', sessionId, reason });
       },
       onActive: (sessionId) => {
@@ -1165,6 +1216,7 @@ export class RemoteScreenController {
       source.height !== session.source.height
     ) {
       const previous = session.source;
+      session.nativeCrop = null;
       session.source = source;
       session.rect = {
         x: source.x,
@@ -1275,6 +1327,8 @@ export class RemoteScreenController {
       return { ok: false, error: 'Session closed during source switch.' };
     }
     const previousSource = session.source;
+    const prevCropSourceId = session.nativeCrop?.sourceId ?? null;
+    session.nativeCrop = null;
     void this.endDrag(session).catch(() => undefined);
     session.source = source;
     this.nativeSession?.onSourceChanged(session.sessionId, source);
@@ -1283,8 +1337,8 @@ export class RemoteScreenController {
     session.rectUpdatedAt = this.now();
     this.resetIdleTimer(session);
     if (
-      previousSource.kind === 'window' &&
-      previousSource.id !== source.id &&
+      ((previousSource.kind === 'window' && previousSource.id !== source.id) ||
+        (prevCropSourceId !== null && prevCropSourceId !== source.id)) &&
       this.windowFitManager?.hasFittedWindows()
     ) {
       await this.windowFitManager.restoreAll().catch(() => undefined);
@@ -1355,12 +1409,8 @@ export class RemoteScreenController {
       opts.relayLimit ?? null
     );
     this.resetIdleTimer(session);
-    const scaled = fitAspectSize(
-      session.source.width,
-      session.source.height,
-      opts.maxWidth,
-      opts.maxHeight
-    );
+    const baseRect = session.nativeCrop ? session.rect : session.source;
+    const scaled = fitAspectSize(baseRect.width, baseRect.height, opts.maxWidth, opts.maxHeight);
     return {
       ok: true,
       width: scaled.width,
@@ -1416,6 +1466,9 @@ export class RemoteScreenController {
       ...(this.platformName ? { platform: this.platformName as NodeJS.Platform } : {}),
       ...createFileLedgerStore(this.deps.windowFitLedgerPath()),
       getWindowBounds: async (target) => {
+        if (target.rect && target.rect.width > 0 && target.rect.height > 0) {
+          return target.rect;
+        }
         const win = await findWindow(target.windowId);
         return win ? { x: win.x, y: win.y, width: win.width, height: win.height } : null;
       },
@@ -1436,15 +1489,15 @@ export class RemoteScreenController {
   private async sendZoomChord(target: WindowFitTargetIdentity, keys: string[]): Promise<void> {
     if (this.screenLocked) throw new Error(SCREEN_LOCKED_ERROR);
     const backend = this.deps.getBackend();
-    const isFront = async () =>
-      (await backend.windows()).find((item) => item.id === target.windowId)?.focused === true;
-    if (!(await isFront())) {
+    let windows = await backend.windows();
+    if (windows.find((item) => item.id === target.windowId)?.focused !== true) {
       await backend.raise(target.windowId);
-      if (!(await isFront())) {
+      windows = await backend.windows();
+      if (windows.find((item) => item.id === target.windowId)?.focused !== true) {
         throw new Error(`Window '${target.windowId}' could not be brought to the front.`);
       }
     }
-    await this.assertTargetsAllowed([]);
+    await this.assertTargetsAllowed([], windows);
     try {
       await backend.keyChord(target.windowId, keys, { delivery: 'foreground' });
     } finally {
@@ -1468,22 +1521,53 @@ export class RemoteScreenController {
     return this.getWindowFitManager().recoverFromLedger(openWindows);
   }
 
-  private async resolveWorkAreaForWindow(win: ComputerWindowInfo): Promise<SourceRect> {
-    const displays = await this.deps
-      .getBackend()
-      .displays()
-      .catch(() => []);
-    if (displays.length === 0) {
-      return belowMenuBar({ x: 0, y: 0, width: 1920, height: 1080 });
-    }
+  private pickContainingDisplay(
+    win: Pick<ComputerWindowInfo, 'x' | 'y' | 'width' | 'height'>,
+    displays: readonly {
+      id: string;
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      scaleFactor?: number;
+    }[]
+  ) {
+    if (displays.length === 0) return null;
     const centerX = win.x + win.width / 2;
     const centerY = win.y + win.height / 2;
     const containing = displays.find(
       (d) => centerX >= d.x && centerX < d.x + d.width && centerY >= d.y && centerY < d.y + d.height
     );
     const primaryId = this.deps.primaryDisplayId();
-    const chosen = containing ?? displays.find((d) => d.id === primaryId) ?? displays[0];
-    return this.deps.displayWorkArea(chosen.id) ?? belowMenuBar(chosen);
+    return containing ?? displays.find((d) => d.id === primaryId) ?? displays[0];
+  }
+
+  private clearNativeCrop(session: ActiveSession, notifyClient: boolean): void {
+    if (!session.nativeCrop) return;
+    session.nativeCrop = null;
+    this.nativeSession?.clearCrop?.(session.sessionId);
+    session.rect = {
+      x: session.source.x,
+      y: session.source.y,
+      width: session.source.width,
+      height: session.source.height,
+    };
+    session.rectUpdatedAt = this.now();
+    if (notifyClient && this.active === session) {
+      const scaled = fitAspectSize(
+        session.source.width,
+        session.source.height,
+        session.opts.maxWidth,
+        session.opts.maxHeight
+      );
+      session.sink.sendEvent({
+        kind: 'source-changed',
+        sessionId: session.sessionId,
+        sourceId: session.source.id,
+        width: scaled.width,
+        height: scaled.height,
+      });
+    }
   }
 
   private async assertWindowMutationAllowed(
@@ -1543,16 +1627,17 @@ export class RemoteScreenController {
     ) {
       return { ok: false, error: 'Window fit requires a window source.' };
     }
-    const platform = (await this.deps.getBackend().capabilities()).platform;
+    const backend = this.deps.getBackend();
+    const platform = this.platformName ?? (await backend.capabilities()).platform;
     this.platformName = platform;
     if (platform !== 'darwin' && platform !== 'win32') {
       return { ok: false, error: 'Window fit is only supported on macOS and Windows.' };
     }
     const rawId = opts.sourceId.replace(/^window:/, '');
-    const windows = await this.deps
-      .getBackend()
-      .windows()
-      .catch(() => [] as ComputerWindowInfo[]);
+    const [windows, displays] = await Promise.all([
+      backend.windows().catch(() => [] as ComputerWindowInfo[]),
+      backend.displays().catch(() => []),
+    ]);
     const win = windows.find((item) => item.id === rawId);
     if (!win || win.width <= 0 || win.height <= 0) {
       return { ok: false, error: `Window '${opts.sourceId}' not found.`, reason: 'closed' };
@@ -1568,7 +1653,10 @@ export class RemoteScreenController {
       };
     }
 
-    const workArea = await this.resolveWorkAreaForWindow(win);
+    const chosenDisplay = this.pickContainingDisplay(win, displays);
+    const workArea = chosenDisplay
+      ? (this.deps.displayWorkArea(chosenDisplay.id) ?? belowMenuBar(chosenDisplay))
+      : belowMenuBar({ x: 0, y: 0, width: 1920, height: 1080 });
     if (this.active !== session) {
       return { ok: false, error: 'Session closed during window fit.' };
     }
@@ -1602,6 +1690,53 @@ export class RemoteScreenController {
       return { ok: false, error: 'Session closed during window fit.' };
     }
 
+    // Native 整屏流活跃时，直接在宿主机侧原地裁剪到适配窗口区域并置顶，避免切 window 源触发降级 WebRTC 与重建流
+    if (
+      chosenDisplay &&
+      this.nativeSession?.activeSessionId === session.sessionId &&
+      typeof this.nativeSession.setCrop === 'function'
+    ) {
+      const displayIndex = displays.findIndex((d) => d.id === chosenDisplay.id);
+      const primaryId = this.deps.primaryDisplayId() ?? displays[0]?.id ?? null;
+      const isPrimary =
+        chosenDisplay.id === primaryId || (primaryId === null && displayIndex === 0);
+      const displaySource: RemoteScreenDisplay = {
+        kind: 'display',
+        id: `display:${chosenDisplay.id}`,
+        name: isPrimary
+          ? `Display ${Math.max(1, displayIndex + 1)} (Primary)`
+          : `Display ${Math.max(1, displayIndex + 1)}`,
+        width: Math.max(1, Math.round(chosenDisplay.width)),
+        height: Math.max(1, Math.round(chosenDisplay.height)),
+        x: Math.round(chosenDisplay.x),
+        y: Math.round(chosenDisplay.y),
+        scaleFactor: chosenDisplay.scaleFactor ?? 1,
+        primary: isPrimary,
+      };
+      const cropRect = computeNativeCropRect(result.rect, displaySource, platform);
+      if (cropRect && this.nativeSession.setCrop(session.sessionId, displaySource, cropRect)) {
+        await backend.raise(win.id).catch(() => undefined);
+        session.source = displaySource;
+        session.nativeCrop = {
+          windowId: win.id,
+          sourceId: `window:${win.id}`,
+          display: displaySource,
+          cropRect,
+        };
+        session.rect = { ...result.rect };
+        session.rectUpdatedAt = this.now();
+        return {
+          ok: true,
+          sourceId: `window:${win.id}`,
+          width: result.rect.width,
+          height: result.rect.height,
+          zoomSteps: result.zoomSteps,
+          ...(result.restoredPrevious ? { restoredPrevious: true } : {}),
+          nativeCropped: true,
+        };
+      }
+    }
+
     if (session.source.kind === 'window' && session.source.id === `window:${win.id}`) {
       session.rect = { ...result.rect };
       session.source = {
@@ -1632,16 +1767,19 @@ export class RemoteScreenController {
     this.resetIdleTimer(session);
     if (session.capture.kind === 'locked') return { ok: false, error: SCREEN_LOCKED_ERROR };
 
+    const activeWindowId = session.nativeCrop?.sourceId ?? session.source.id;
     const summary = await this.getWindowFitManager().restoreAll();
-    if (this.active === session && session.source.kind === 'window') {
-      session.rectUpdatedAt = 0;
-      session.source = { ...session.source, ...(await this.refreshSourceRect(session)) };
+    if (this.active === session) {
+      if (session.nativeCrop) {
+        this.clearNativeCrop(session, true);
+      } else if (session.source.kind === 'window') {
+        session.rectUpdatedAt = 0;
+        session.source = { ...session.source, ...(await this.refreshSourceRect(session)) };
+      }
     }
     const [failure] = summary.failed;
     if (!failure) return { ok: true };
-    const shownFailed = summary.failed.some(
-      (item) => `window:${item.windowId}` === session.source.id
-    );
+    const shownFailed = summary.failed.some((item) => `window:${item.windowId}` === activeWindowId);
     if (summary.restored.length > 0 && !shownFailed) {
       return { ok: true, incomplete: failure.reason ?? 'failed' };
     }
@@ -1767,6 +1905,9 @@ export class RemoteScreenController {
     if (!res.ok) return res;
 
     await this.windowFitManager?.forgetWindow(win.id).catch(() => undefined);
+    if (this.active === session && session.nativeCrop?.sourceId === `window:${win.id}`) {
+      this.clearNativeCrop(session, true);
+    }
     return { ok: true };
   }
 
@@ -1828,6 +1969,7 @@ export class RemoteScreenController {
       switch (signal.kind) {
         case 'request-offer': {
           this.nativeSession?.stop();
+          if (session.nativeCrop) this.clearNativeCrop(session, true);
           session.video?.ended('computer', 'superseded');
           session.video = this.newVideoAttempt((session.video?.number ?? 0) + 1);
           session.mdnsPending = new Set();
@@ -1858,6 +2000,7 @@ export class RemoteScreenController {
           return { ok: true };
         case 'downgrade':
           this.nativeSession?.stop();
+          if (session.nativeCrop) this.clearNativeCrop(session, true);
           session.mode = 'jpeg';
           (session.video ?? this.newVideoAttempt(0)).ended('phone', signal.reason);
           driver.downgradeWebRtc(signal.sessionId, signal.reason);
@@ -1870,6 +2013,7 @@ export class RemoteScreenController {
           await this.ensureNativeSession().requestOffer({
             sessionId: signal.sessionId,
             source: session.source,
+            cropRect: session.nativeCrop?.cropRect ?? null,
             maxWidth: session.opts.maxWidth,
             maxHeight: session.opts.maxHeight,
             fps: session.opts.fps,
@@ -1887,6 +2031,7 @@ export class RemoteScreenController {
           this.nativeSession?.addIce(signal.sessionId, signal.candidate, signal.sdpMid);
           return { ok: true };
         case 'native-downgrade':
+          if (session.nativeCrop) this.clearNativeCrop(session, true);
           this.nativeSession?.downgrade(signal.sessionId, signal.reason);
           return { ok: true };
         case 'native-keyframe':
@@ -2225,7 +2370,29 @@ export class RemoteScreenController {
       return session.rect;
     }
     const backend = this.deps.getBackend();
-    if (session.source.kind === 'window') {
+    if (session.nativeCrop) {
+      const crop = session.nativeCrop;
+      const win = (await backend.windows().catch(() => [])).find((w) => w.id === crop.windowId);
+      if (win && win.width > 0 && win.height > 0) {
+        const nextRect: SourceRect = {
+          x: Math.round(win.x),
+          y: Math.round(win.y),
+          width: Math.round(win.width),
+          height: Math.round(win.height),
+        };
+        session.rect = nextRect;
+        const platform = this.platformName ?? (await backend.capabilities()).platform;
+        this.platformName = platform;
+        const nextCrop = computeNativeCropRect(nextRect, crop.display, platform);
+        if (nextCrop && !sameCropRect(nextCrop, crop.cropRect)) {
+          crop.cropRect = nextCrop;
+          this.nativeSession?.setCrop?.(session.sessionId, crop.display, nextCrop);
+        }
+      } else {
+        this.clearNativeCrop(session, true);
+        return session.rect;
+      }
+    } else if (session.source.kind === 'window') {
       const rawId = session.source.id.replace(/^window:/, '');
       const win = (await backend.windows().catch(() => [])).find((w) => w.id === rawId);
       if (win && win.width > 0 && win.height > 0) {
@@ -2681,6 +2848,7 @@ export class RemoteScreenController {
       this.stopCursorWatcher();
       this.stopSecureDesktopWatcher();
       this.exitSecureDesktop(session, false);
+      session.nativeCrop = null;
       this.nativeSession?.stop();
       this.driver?.stopAudio?.(session.sessionId);
       this.stopClipboardWatcher();
@@ -2754,6 +2922,7 @@ export class RemoteScreenController {
     }
     this.bannerPassthroughDepth = 0;
     session.leaseAbort.abort();
+    session.nativeCrop = null;
     this.nativeSession?.stop();
     this.driver?.stop();
     this.deps.privacyScreen?.setEnabled(false);
@@ -2939,12 +3108,15 @@ export class RemoteScreenController {
    * 真人远程控屏可以操作 EnsoCode 自己，所以这里不看进程是不是自己；
    * 只拦密码管理器、钥匙串与系统密码框。系统密码框浮在普通窗口之上、不在 windows() 里，要另查。
    */
-  private async assertTargetsAllowed(points: Array<{ x: number; y: number }>): Promise<void> {
+  private async assertTargetsAllowed(
+    points: Array<{ x: number; y: number }>,
+    prefetchedWindows?: readonly ComputerWindowInfo[]
+  ): Promise<void> {
     const backend = this.deps.getBackend();
     // 平台不会中途变；capabilities 每次都要问系统（本机 p50 8.6ms），按条输入问太贵
     this.platformName ??= (await backend.capabilities()).platform;
     const darwin = this.platformName === 'darwin';
-    const windows = await backend.windows().catch(() => []);
+    const windows = prefetchedWindows ?? (await backend.windows().catch(() => []));
     const checks: Array<{ x: number; y: number } | undefined> =
       points.length > 0 ? points : [undefined];
     for (const point of checks) {
@@ -3059,6 +3231,7 @@ export class RemoteScreenController {
         }
         const prev = session.source;
         session.capture = { kind: 'running' };
+        session.nativeCrop = null;
         session.source = nextSource;
         session.rect = {
           x: nextSource.x,

@@ -462,4 +462,67 @@ describe('nativeScreenSession', () => {
     expect(mgr.resume('s1')).toBe(false);
     mgr.dispose();
   });
+
+  it('updates and clears crop_rect in-place on an active Native stream without closing transport', async () => {
+    const updatedConfigs: NativeStreamStartConfig[] = [];
+    const keyframeSpy = vi.fn();
+    const transportClose = vi.fn();
+    const sink = {
+      onOffer: vi.fn(),
+      onIce: vi.fn(),
+      onDowngrade: vi.fn(),
+      onActive: vi.fn(),
+      onActivity: vi.fn(),
+    };
+    const mgr = createNativeScreenSessionManager(sink, {
+      createStream: () => ({
+        available: true,
+        start: () => true,
+        update: (cfg) => updatedConfigs.push(cfg),
+        requestKeyframe: keyframeSpy,
+        stop: () => {},
+        dispose: () => {},
+      }),
+      createTransport: (cbs): NativeMediaTransport => ({
+        get open() {
+          return true;
+        },
+        selectedRoute: () => 'direct',
+        async startOffer(codecs) {
+          cbs.onOffer('v=0', codecs);
+          return true;
+        },
+        setAnswer: () => cbs.onOpen(),
+        addIce: () => {},
+        sendPacket: () => true,
+        close: transportClose,
+      }),
+    });
+
+    await mgr.requestOffer({
+      sessionId: 's1',
+      source: DISPLAY,
+      maxWidth: 1920,
+      maxHeight: 1200,
+      fps: 60,
+      codecs: ['hevc', 'h264'],
+    });
+    mgr.setAnswer('s1', 'answer-sdp');
+
+    expect(mgr.setCrop('s1', DISPLAY, [200, 100, 1200, 1600])).toBe(true);
+    expect(updatedConfigs.at(-1)).toMatchObject({
+      displayId: 1,
+      cropRect: [200, 100, 1200, 1600],
+    });
+    expect(keyframeSpy).toHaveBeenCalledTimes(1);
+    expect(transportClose).not.toHaveBeenCalled();
+
+    mgr.clearCrop('s1');
+    expect(updatedConfigs.at(-1)?.cropRect).toBeNull();
+    expect(keyframeSpy).toHaveBeenCalledTimes(2);
+    expect(transportClose).not.toHaveBeenCalled();
+    expect(sink.onDowngrade).not.toHaveBeenCalled();
+
+    mgr.dispose();
+  });
 });
