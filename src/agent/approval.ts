@@ -106,6 +106,10 @@ interface PendingApproval {
   startReview(): void;
   /** 代审放行记忆的键；null / 缺省表示这次调用不可记忆 */
   memoKey?: string | null;
+  /** 会话白名单的作用域键：未传沿用 info.tool，null 表示禁止记入会话白名单 */
+  sessionKey?: string | null;
+  /** 真人点「本会话允许」且允许记入会话白名单时通知调用方 */
+  onAllowSession?: () => void;
 }
 
 function hasBlockingCommandGuard(info: ApprovalRequestInfo): boolean {
@@ -245,6 +249,10 @@ export interface ApprovalAskFlags {
   mandatory?: boolean;
   /** 代审放行记忆的键：工具 + 这一次调用的签名，由 withApproval 计算 */
   memoKey?: string | null;
+  /** 自定义会话级白名单键；传 null 表示本次调用不可记入会话白名单 */
+  sessionKey?: string | null;
+  /** 用户点击「本会话允许」并生效时的回调 */
+  onAllowSession?: () => void;
 }
 
 const sessionApprovalGates = new Map<string, ApprovalGate>();
@@ -547,6 +555,8 @@ export class ApprovalGate {
         settle,
         startReview: () => startReview('explicit'),
         memoKey: flags?.memoKey ?? null,
+        sessionKey: flags?.sessionKey,
+        onAllowSession: flags?.onAllowSession,
       };
       this.pending.set(requestId, entry);
       signal?.addEventListener('abort', onAbort, { once: true });
@@ -679,15 +689,22 @@ export class ApprovalGate {
         return;
       case 'allowSession': {
         this.logDecision(entry.info, 'human', 'allow');
-        const allowForSession = !alwaysHuman(entry.info);
-        if (allowForSession) this.sessionAllowed.add(entry.info.tool);
+        const scopeKey = entry.sessionKey === undefined ? entry.info.tool : entry.sessionKey;
+        const allowForSession = !alwaysHuman(entry.info) && scopeKey !== null && scopeKey !== '';
+        if (allowForSession && scopeKey) {
+          this.sessionAllowed.add(scopeKey);
+          entry.onAllowSession?.();
+        }
         entry.settle('allow');
-        if (allowForSession) {
-          // 同步放行队列中同一工具的其余非受保护/非危险守卫挂起卡片
+        if (allowForSession && scopeKey) {
+          // 同步放行队列中同一作用域的其余非受保护/非危险守卫挂起卡片
           for (const sibling of [...this.pending.values()]) {
-            if (sibling.info.tool !== entry.info.tool) continue;
+            const siblingScope =
+              sibling.sessionKey === undefined ? sibling.info.tool : sibling.sessionKey;
+            if (siblingScope !== scopeKey) continue;
             if (alwaysHuman(sibling.info)) continue;
             this.logDecision(sibling.info, 'human', 'allow');
+            sibling.onAllowSession?.();
             sibling.settle('allow');
           }
         }

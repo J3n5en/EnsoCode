@@ -16,8 +16,8 @@ const MODELS_CACHE_NAME = 'agy-models-cache.json';
 let cached: AgyAuthStatus = { status: 'unknown' };
 /** 上次得出明确结论的时间；探测超时（unknown）不算结论，下次调用照常重探。 */
 let cachedAt = 0;
-/** 已登录缓存的保鲜期：App 外的账号切换最多滞后这么久。 */
-export const AGY_AUTH_TTL_MS = 60_000;
+/** 已登录缓存的保鲜期：放宽到 5 分钟，减少窗口聚焦频繁后台拉起 agy acp 探测。 */
+export const AGY_AUTH_TTL_MS = 5 * 60_000;
 let inflight: Promise<AgyAuthStatus> | undefined;
 let persisted: AgyModelOption[] | undefined;
 

@@ -53,7 +53,10 @@ export function modelsFromSessionResult(result: unknown): AgyModelOption[] {
 }
 
 export function isSignedOutError(code: number | undefined, message: string | undefined): boolean {
-  if (code === -32000) return true;
+  if (code === -32000) {
+    const normalized = (message ?? '').trim().toLowerCase();
+    return normalized !== 'connection closed' && !normalized.startsWith('connection closed\n');
+  }
   return code === -32603 && (message ?? '').startsWith(SIGNED_OUT_NO_BROWSER);
 }
 

@@ -62,4 +62,42 @@ describe('Enso host MCP', () => {
     const still = await connect(second.server);
     await still.close();
   });
+
+  it('shortens >55-char tool names on tools/list and routes calls back to the original tool name', async () => {
+    const calls: unknown[] = [];
+    const longName =
+      'mcp__plugin_workspace_automation_suite__trigger_long_running_integration_pipeline';
+    const issued = await issueHostMcp({
+      tools: () => [
+        {
+          name: longName,
+          description: 'Trigger integration pipeline.',
+          inputSchema: {
+            properties: { tags: { type: 'array' } },
+            required: ['tags'],
+          },
+        },
+      ],
+      call: async (name, args) => {
+        calls.push({ name, args });
+        return { content: [{ type: 'text', text: 'triggered' }] };
+      },
+    });
+
+    const client = await connect(issued.server);
+    const listed = await client.listTools();
+    const exposedName = listed.tools[0]!.name;
+    expect(`mcp_enso_${exposedName}`.length).toBeLessThanOrEqual(64);
+    expect(listed.tools[0]?.description).toContain(`Original tool name: ${longName}.`);
+    // 无 items 的数组参数也经过清洗自动补上了 items: {}
+    expect((listed.tools[0]?.inputSchema.properties as Record<string, unknown>)?.tags).toEqual({
+      type: 'array',
+      items: {},
+    });
+
+    const res = await client.callTool({ name: exposedName, arguments: { tags: ['ci'] } });
+    expect(res.content).toEqual([{ type: 'text', text: 'triggered' }]);
+    expect(calls).toEqual([{ name: longName, args: { tags: ['ci'] } }]);
+    await client.close();
+  });
 });

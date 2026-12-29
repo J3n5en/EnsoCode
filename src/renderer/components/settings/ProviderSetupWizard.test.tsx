@@ -551,9 +551,10 @@ describe('ProviderSetupWizard', () => {
       added: true,
       binaryPath: '',
       skipPermissions: false,
+      takeoverTools: false,
     });
 
-    harness.agy = { added: true, binaryPath: '', skipPermissions: false };
+    harness.agy = { added: true, binaryPath: '', skipPermissions: false, takeoverTools: false };
     await act(async () => {
       root.render(<ProviderSetupWizard open onOpenChange={vi.fn()} />);
     });

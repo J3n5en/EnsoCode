@@ -1,6 +1,6 @@
 import { AGY_SIGNED_OUT_MESSAGE } from '@shared/agy/stdout';
 import { describe, expect, it } from 'vitest';
-import { AgyRpcError, createJsonRpcConnection } from './connection';
+import { AGY_CONNECTION_CLOSED_CODE, AgyRpcError, createJsonRpcConnection } from './connection';
 
 function pair() {
   const leftWrite: string[] = [];
@@ -71,7 +71,12 @@ describe('createJsonRpcConnection', () => {
     conn.close();
     expect(seen).toEqual([
       { error: expect.objectContaining({ code: -32603, message: 'boom' }) },
-      { error: expect.objectContaining({ message: 'connection closed' }) },
+      {
+        error: expect.objectContaining({
+          code: AGY_CONNECTION_CLOSED_CODE,
+          message: 'connection closed',
+        }),
+      },
     ]);
   });
 

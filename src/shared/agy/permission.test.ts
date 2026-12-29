@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   decidePermission,
+  describePermissionRequest,
   permissionOutcome,
   sessionModeFor,
   sessionPermissionKey,
@@ -40,6 +41,60 @@ describe('decidePermission', () => {
       kind: 'selected',
       optionId: 'once',
     });
+
+    // supervised 下允许免弹窗读取工作区内与授权 readRoots（如外部 SKILL.md），但拒绝未授权外部路径与 .env
+    const skillRead = {
+      toolCall: {
+        toolCallId: 'r1',
+        name: 'read_file',
+        kind: 'read',
+        rawInput: { Path: '/Users/demo/.ensocode/skills/my-skill/SKILL.md' },
+      },
+      options,
+    };
+    expect(
+      decidePermission({
+        approvalMode: 'supervised',
+        request: skillRead,
+        workspaceRoot: '/work',
+        readRoots: ['/Users/demo/.ensocode/skills/my-skill'],
+      })
+    ).toEqual({ kind: 'selected', optionId: 'once' });
+    expect(
+      decidePermission({
+        approvalMode: 'supervised',
+        request: skillRead,
+        workspaceRoot: '/work',
+        readRoots: [],
+      })
+    ).toEqual({ kind: 'ask' });
+    expect(
+      decidePermission({
+        approvalMode: 'supervised',
+        request: {
+          ...skillRead,
+          toolCall: { ...skillRead.toolCall, rawInput: { Path: '/work/.env' } },
+        },
+        workspaceRoot: '/work',
+      })
+    ).toEqual({ kind: 'ask' });
+
+    // Windows 远程 UNC / 非磁盘设备路径即使在 auto-edits 下也绝不免审直读（防 NTLM 哈希泄露）
+    for (const unc of [
+      '\\\\attacker.example.com\\share\\doc.txt',
+      '\\\\?\\UNC\\198.51.100.2\\s\\a',
+    ]) {
+      expect(
+        decidePermission({
+          approvalMode: 'auto-edits',
+          request: {
+            ...skillRead,
+            toolCall: { ...skillRead.toolCall, rawInput: { Path: unc } },
+          },
+          workspaceRoot: 'C:\\work',
+        })
+      ).toEqual({ kind: 'ask' });
+    }
   });
 
   it('asks auto-edits when a path leaves the workspace or the call is not an edit', () => {
@@ -274,9 +329,62 @@ describe('decidePermission', () => {
     ).toBeUndefined();
   });
 
-  it('sends plan only while Enso is in plan mode', () => {
+  it('sends plan only while Enso is in plan mode, and maps auto-edits / full to available native ACP modes', () => {
     expect(sessionModeFor(true)).toBe('plan');
     expect(sessionModeFor(false)).toBe('default');
+    expect(sessionModeFor(false, 'auto-edits', ['default', 'accept-edits', 'auto', 'plan'])).toBe(
+      'accept-edits'
+    );
+    expect(sessionModeFor(false, 'full', ['default', 'accept-edits', 'auto', 'plan'])).toBe('auto');
+    // 无沙箱或企业受限只列出 default/plan 时优雅降级为 default
+    expect(sessionModeFor(false, 'full', ['default', 'plan'])).toBe('default');
+    expect(sessionModeFor(false, 'auto-edits', ['default', 'plan'])).toBe('default');
+  });
+
+  it('extracts rich command, file path and MCP details for Enso approval cards', () => {
+    const cmdDesc = describePermissionRequest(
+      {
+        toolCall: {
+          toolCallId: 'c1',
+          name: 'run_command',
+          kind: 'execute',
+          title: 'Run tests',
+          rawInput: { CommandLine: 'pnpm vitest run', toolSummary: 'Unit test run' },
+        },
+        options,
+      },
+      '/work'
+    );
+    expect(cmdDesc).toEqual({
+      tool: 'run_command',
+      kind: 'command',
+      summary: 'Unit test run: pnpm vitest run',
+      filePaths: [],
+      sessionKey: 'execute:pnpm vitest run',
+    });
+
+    const editDesc = describePermissionRequest(edit, '/work');
+    expect(editDesc).toEqual({
+      tool: 'edit_file',
+      kind: 'file-edit',
+      summary: 'edit src/a.ts — /work/src/a.ts',
+      filePaths: ['/work/src/a.ts'],
+      sessionKey: 'edit:edit',
+    });
+
+    const unsafeDesc = describePermissionRequest(
+      {
+        toolCall: {
+          toolCallId: 'u1',
+          name: 'run_command',
+          kind: 'execute',
+          rawInput: { CommandLine: 'rm -rf /tmp/x' },
+        },
+        options,
+      },
+      '/work'
+    );
+    expect(unsafeDesc.sessionKey).toBeNull();
   });
 });
 

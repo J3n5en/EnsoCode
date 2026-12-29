@@ -149,6 +149,7 @@ export interface PromptMessage {
   role: string;
   content?: unknown;
   customType?: string;
+  toolName?: string;
 }
 
 export interface AgySettings {
@@ -156,12 +157,15 @@ export interface AgySettings {
   added: boolean;
   binaryPath: string;
   skipPermissions: boolean;
+  /** 接管内置工具：开启后通过 PreToolUse Hook 拦截 agy 内置读写/命令/搜索/提问并转调 Enso 工具；默认关闭用原生工具 */
+  takeoverTools: boolean;
 }
 
 export const EMPTY_AGY_SETTINGS: AgySettings = {
   added: false,
   binaryPath: '',
   skipPermissions: false,
+  takeoverTools: false,
 };
 
 export type { ApprovalMode };

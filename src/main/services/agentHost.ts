@@ -4068,6 +4068,7 @@ export function pushAgyConfig(): void {
     type: 'set-agy-config',
     binaryPath: agy.binaryPath,
     skipPermissions: agy.skipPermissions,
+    takeoverTools: agy.takeoverTools,
     models: agy.added ? cachedAgyModels() : [],
   } satisfies AgentCommand);
 }

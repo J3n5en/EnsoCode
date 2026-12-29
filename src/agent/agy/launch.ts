@@ -45,16 +45,35 @@ const IDE_SHIM_SCRIPT_PATTERNS: readonly RegExp[] = [
 const APP_BUNDLE_SCRIPT_PATH = /\.app\/Contents\//i;
 const SHELL_EXEC_TARGET = /^\s*exec\s+(?:"([^"$`]+)"|'([^']+)'|([^\s"'$`;&|<>()]+))(?:\s|$)/;
 
-export function agyCommandArgs(skipPermissions: boolean): string[] {
+export interface AgyExtraArgs {
+  geminiDir?: string;
+  addDirs?: readonly string[];
+}
+
+export function agyCommandArgs(skipPermissions: boolean, extra?: AgyExtraArgs): string[] {
   const args = ['acp', '--disable-telemetry'];
   if (skipPermissions) args.push('--dangerously-skip-permissions');
+  if (extra?.geminiDir) args.push(`--gemini-dir=${extra.geminiDir}`);
+  if (extra?.addDirs) {
+    for (const dir of extra.addDirs) {
+      const trimmed = dir.trim();
+      if (trimmed) args.push('--add-dir', trimmed);
+    }
+  }
   return args;
 }
 
 export function agyChildEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const hasAutoCompactOverride = Object.keys(base).some(
+    (key) => key.toUpperCase() === 'AGY_CLI_AUTO_COMPACT_OVERRIDE'
+  );
   return {
     ...base,
     AGY_CLI_DISABLE_AUTO_UPDATE: base.AGY_CLI_DISABLE_AUTO_UPDATE ?? 'true',
+    // agy 默认在 50% 窗口（Gemini 1M 的 524K）提前内部压缩打碎缓存；未显式设置时推迟到 95%
+    ...(hasAutoCompactOverride ? {} : { AGY_CLI_AUTO_COMPACT_OVERRIDE: '95%' }),
+    // Windows 下供 cmd .cmd 钩子经 UTF-16 环境变量安全读取含中文/非 ASCII 路径的运行时
+    AGY_ENSO_NODE_EXEC: base.AGY_ENSO_NODE_EXEC ?? process.execPath,
   };
 }
 

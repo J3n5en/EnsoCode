@@ -113,7 +113,47 @@ function normalizePath(value: string): string {
   return hasLeadingSlash ? `/${joined}` : joined;
 }
 
+function resolveAgainst(target: string, base: string): string {
+  const trimmed = target.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('/') || /^[A-Za-z]:[\\/]/.test(trimmed)) {
+    return normalizePath(trimmed);
+  }
+  const cleanBase = normalizePath(base);
+  return cleanBase ? normalizePath(`${cleanBase}/${trimmed}`) : normalizePath(trimmed);
+}
+
+/**
+ * 识别 Windows 远程 UNC 路径（如 `\\attacker.com\share`、`\\0xc0a80101\share`）或非本地磁盘设备路径（`\\.\pipe\...`）：
+ * Windows 访问远程 UNC 会自动发起 SMB 握手泄露本机 NTLM 哈希（对齐 magpie unc.mjs 防护），一律禁止免审自动放行。
+ */
+export function isDangerousUncOrDevicePath(raw: string): boolean {
+  const win = raw.trim().replace(/\//g, '\\');
+  const leadSlashes = /^\\*/.exec(win)?.[0].length ?? 0;
+  if (leadSlashes < 2) return false;
+  const parts = win.split('\\').filter(Boolean);
+  if (parts.length === 0) return true;
+  if (parts[0] === '.' || parts[0] === '?') {
+    const second = parts[1] ?? '';
+    if (!second) return true;
+    if (/^(?:[A-Za-z]:$|Volume\{.)/i.test(second)) return false;
+    if (second.toUpperCase() !== 'UNC' || parts.length < 3) return true;
+    const uncHost = (parts[2] ?? '').toLowerCase();
+    return !isSafeLocalUncHost(uncHost);
+  }
+  return !isSafeLocalUncHost((parts[0] ?? '').toLowerCase());
+}
+
+function isSafeLocalUncHost(host: string): boolean {
+  if (!host) return false;
+  if (host === 'localhost' || host === '127.0.0.1' || host === 'wsl$' || host === 'wsl.localhost') {
+    return true;
+  }
+  return false;
+}
+
 function isSecretPath(target: string): boolean {
+  if (isDangerousUncOrDevicePath(target)) return true;
   const normalized = normalizePath(target);
   if (!normalized) return false;
   const base = normalized.slice(normalized.lastIndexOf('/') + 1);
@@ -141,6 +181,43 @@ function insideWorkspace(target: string, root: string): boolean {
   if (!normalizedTarget || !normalizedRoot) return false;
   if (normalizedRoot === '/') return normalizedTarget.startsWith('/');
   return normalizedTarget === normalizedRoot || normalizedTarget.startsWith(`${normalizedRoot}/`);
+}
+
+const READ_ONLY_KINDS = new Set(['read', 'search']);
+const READ_ONLY_TOOLS = new Set([
+  'read_file',
+  'view_file',
+  'list_dir',
+  'grep_search',
+  'find_by_name',
+]);
+
+function isSafeReadOnlyRequest(request: AgyPermissionRequest, workspaceRoot?: string): boolean {
+  const kind = request.toolCall.kind ?? '';
+  const rawName = request.toolCall.name?.trim() ?? '';
+  const normalizedName = rawName ? projectToolName(rawName) : '';
+  if (!READ_ONLY_KINDS.has(kind) && !READ_ONLY_TOOLS.has(normalizedName)) return false;
+  const paths = pathsOf(request);
+  return (
+    paths.length > 0 &&
+    !paths.some(
+      (p) =>
+        isSecretPath(p) || (workspaceRoot ? isSecretPath(resolveAgainst(p, workspaceRoot)) : false)
+    )
+  );
+}
+
+function isAuthorizedReadRequest(
+  request: AgyPermissionRequest,
+  workspaceRoot: string,
+  readRoots?: readonly string[]
+): boolean {
+  if (!isSafeReadOnlyRequest(request, workspaceRoot)) return false;
+  const roots = [workspaceRoot, ...(readRoots ?? [])];
+  return pathsOf(request).every((target) => {
+    const resolved = resolveAgainst(target, workspaceRoot);
+    return resolved !== '' && roots.some((root) => insideWorkspace(resolved, root));
+  });
 }
 
 function isWorkspaceEdit(request: AgyPermissionRequest, workspaceRoot: string): boolean {
@@ -269,6 +346,7 @@ export function decidePermission(input: {
   approvalMode: ApprovalMode;
   request: AgyPermissionRequest;
   workspaceRoot: string;
+  readRoots?: readonly string[];
   ensoTools?: readonly string[];
   sessionAllowed?: ReadonlySet<string>;
 }): PermissionAction {
@@ -277,11 +355,19 @@ export function decidePermission(input: {
     const optionId = optionByKind(input.request.options, 'allow_once')?.optionId;
     if (optionId) return { kind: 'selected', optionId };
   }
+  if (isAuthorizedReadRequest(input.request, input.workspaceRoot, input.readRoots)) {
+    const optionId = optionByKind(input.request.options, 'allow_once')?.optionId;
+    if (optionId) return { kind: 'selected', optionId };
+  }
   if (input.approvalMode === 'full') {
     const optionId = selectAllow(input.request.options, false);
     return optionId ? { kind: 'selected', optionId } : { kind: 'ask' };
   }
-  if (input.approvalMode === 'auto-edits' && isWorkspaceEdit(input.request, input.workspaceRoot)) {
+  if (
+    input.approvalMode === 'auto-edits' &&
+    (isWorkspaceEdit(input.request, input.workspaceRoot) ||
+      isSafeReadOnlyRequest(input.request, input.workspaceRoot))
+  ) {
     const optionId = optionByKind(input.request.options, 'allow_once')?.optionId;
     return optionId ? { kind: 'selected', optionId } : { kind: 'ask' };
   }
@@ -313,7 +399,143 @@ export function permissionOutcome(
   return reject ? { outcome: 'selected', optionId: reject.optionId } : { outcome: 'cancelled' };
 }
 
-/** agy 只接受 default / plan / auto。Enso 的计划模式发 plan，其余发 default。 */
-export function sessionModeFor(planMode: boolean): 'plan' | 'default' {
-  return planMode ? 'plan' : 'default';
+export type AgySessionMode = 'plan' | 'accept-edits' | 'auto' | 'default';
+
+/**
+ * Enso 档位映射到 agy acp 原生模式（default / accept-edits / auto / plan）。
+ * availableModes 非空时仅返回服务端通告支持的模式（企业策略或无沙箱环境可能不提供 auto）。
+ */
+export function sessionModeFor(
+  planMode: boolean,
+  approvalMode?: ApprovalMode,
+  availableModes?: readonly string[]
+): AgySessionMode {
+  const supports = (candidate: AgySessionMode) =>
+    !availableModes || availableModes.length === 0 || availableModes.includes(candidate);
+  if (planMode) return supports('plan') ? 'plan' : 'default';
+  if (approvalMode === 'full') {
+    if (supports('auto')) return 'auto';
+    if (supports('accept-edits')) return 'accept-edits';
+    return 'default';
+  }
+  if (approvalMode === 'auto-edits') {
+    return supports('accept-edits') ? 'accept-edits' : 'default';
+  }
+  return 'default';
+}
+
+export interface AgyPermissionDescriptor {
+  tool: string;
+  kind: 'command' | 'file-edit' | 'file-write' | 'mcp';
+  summary: string;
+  filePaths: string[];
+  sessionKey: string | null;
+}
+
+const WRITE_ONLY_TOOLS = new Set(['write_file', 'create_file']);
+const SUMMARY_ARG_LIMIT = 240;
+
+function compactPreview(value: unknown): string {
+  if (value === undefined || value === null) return '';
+  try {
+    const raw = typeof value === 'string' ? value : JSON.stringify(value);
+    const single = raw.replace(/\s+/g, ' ').trim();
+    return single.length <= SUMMARY_ARG_LIMIT
+      ? single
+      : `${single.slice(0, SUMMARY_ARG_LIMIT - 1)}…`;
+  } catch {
+    return '';
+  }
+}
+
+/** 提取传给 Enso 审批卡片的完整工具名、种类、命令/路径摘要与安全会话白名单键。 */
+export function describePermissionRequest(
+  request: AgyPermissionRequest,
+  workspaceRoot: string
+): AgyPermissionDescriptor {
+  const raw = record(request.toolCall.rawInput);
+  const rawName = request.toolCall.name?.trim() ?? '';
+  const normalizedName = rawName ? projectToolName(rawName) : '';
+  const title = request.toolCall.title?.trim() ?? '';
+  const rawKind = request.toolCall.kind ?? '';
+  const filePaths = pathsOf(request);
+  const sessionKey = sessionPermissionKey(request, workspaceRoot) ?? null;
+
+  const command =
+    typeof raw?.CommandLine === 'string'
+      ? raw.CommandLine.trim()
+      : typeof raw?.command === 'string'
+        ? raw.command.trim()
+        : '';
+
+  if (rawKind === 'execute' || command !== '' || COMMAND_TOOLS.has(normalizedName)) {
+    const cmdText = command || title || request.toolCall.toolCallId;
+    const note =
+      typeof raw?.toolSummary === 'string' && raw.toolSummary.trim()
+        ? `${raw.toolSummary.trim()}: ${cmdText}`
+        : title && command && title !== command
+          ? `${title}: ${cmdText}`
+          : cmdText;
+    return {
+      tool: normalizedName || 'run_command',
+      kind: 'command',
+      summary: note,
+      filePaths,
+      sessionKey,
+    };
+  }
+
+  const serverName =
+    typeof raw?.ServerName === 'string'
+      ? raw.ServerName.trim()
+      : typeof raw?.serverName === 'string'
+        ? raw.serverName.trim()
+        : '';
+  const mcpToolName =
+    typeof raw?.ToolName === 'string'
+      ? raw.ToolName.trim()
+      : typeof raw?.toolName === 'string'
+        ? raw.toolName.trim()
+        : '';
+  const titledMcp = GENERIC_MCP_TITLE.exec(title)?.groups?.name;
+  const isMcp =
+    normalizedName === 'call_mcp_tool' ||
+    normalizedName.startsWith('mcp_') ||
+    Boolean(titledMcp) ||
+    (serverName !== '' && mcpToolName !== '');
+
+  if (isMcp) {
+    const label =
+      serverName && mcpToolName
+        ? `mcp:${serverName}:${mcpToolName}`
+        : normalizedName || titledMcp || 'mcp';
+    const argsPreview = compactPreview(raw?.Arguments ?? raw?.arguments ?? raw);
+    const base = title || label;
+    return {
+      tool: label,
+      kind: 'mcp',
+      summary: argsPreview && argsPreview !== '{}' ? `${base} (${argsPreview})` : base,
+      filePaths,
+      sessionKey,
+    };
+  }
+
+  const isRead = READ_ONLY_KINDS.has(rawKind) || READ_ONLY_TOOLS.has(normalizedName);
+  const isWrite = !isRead && WRITE_ONLY_TOOLS.has(normalizedName);
+  const tool = normalizedName || (isRead ? 'read_file' : isWrite ? 'write_file' : 'edit_file');
+  const kind = isWrite ? 'file-write' : 'file-edit';
+  const joinedPaths = filePaths.join(', ');
+  const rawSummary =
+    title && joinedPaths && !title.includes(filePaths[0] ?? '')
+      ? `${title} — ${joinedPaths}`
+      : joinedPaths || title || request.toolCall.toolCallId;
+  const summary = isRead ? `[Read] ${rawSummary}` : rawSummary;
+
+  return {
+    tool,
+    kind,
+    summary,
+    filePaths,
+    sessionKey,
+  };
 }

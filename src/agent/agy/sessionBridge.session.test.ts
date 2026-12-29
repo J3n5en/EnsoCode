@@ -17,10 +17,11 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { AGY_PROVIDER_ID } from '@shared/agy/constants';
 import { AGY_SYSTEM_APPEND_MAX_BYTES, type EnsoAppendSkill } from '@shared/agy/systemAppend';
+import type { ApprovalRequestInfo } from '@shared/types/agent';
 import type { SecretaryProfile } from '@shared/types/secretary';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildSecretarySystemPrompt } from '../../main/services/secretary/prompt';
-import { ApprovalGate } from '../approval';
+import { ApprovalGate, revokeSessionAllowance } from '../approval';
 import {
   appendSystemPromptExtension,
   SUBAGENT_CONTRACT_PROMPT,
@@ -92,6 +93,8 @@ interface SetupOptions {
   persona?: PersonaHolder;
   /** 当轮技能，照 supervisor 那样从资源加载器现取 */
   skills?: () => readonly EnsoAppendSkill[];
+  /** 覆盖 Host MCP 单次等待上限（毫秒） */
+  mcpCallDeadlineMs?: number;
 }
 
 const other = getModel('openai', 'gpt-4o-mini');
@@ -197,6 +200,9 @@ async function setup(ensoSessionId = 'enso-1', options: SetupOptions = {}) {
     readRoots: () => [cwd],
     ...(options.persona ? { persona: () => options.persona!.current } : {}),
     ...(options.skills ? { skills: options.skills } : {}),
+    ...(options.mcpCallDeadlineMs !== undefined
+      ? { mcpCallDeadlineMs: options.mcpCallDeadlineMs }
+      : {}),
   });
   let disposed = false;
   const dispose = () => {
@@ -748,6 +754,7 @@ function useLiveCli(name: string): { out: string; wire: string } {
   mkdirSync(out, { recursive: true });
   const wire = path.join(out, `wire-${name}.jsonl`);
   writeFileSync(wire, '');
+  setAgyWorkerConfig({ binaryPath: '', skipPermissions: false, models: [] });
   const tap = fileURLToPath(new URL('./fixtures/wireTap.mjs', import.meta.url));
   setAgySessionOpener((options) =>
     openAgySession({
@@ -773,12 +780,12 @@ it.runIf(process.env.AGY_LIVE === '1')(
       if (event.assistantMessageEvent.type !== 'text_delta') return;
       steered = steerActiveSession(
         session,
-        'Stop the story. Reply with only the word: steered',
+        'Stop counting. Reply with only the word: steered',
         undefined,
         () => {}
       );
     });
-    await session.prompt('Write a 250-word story about a lighthouse keeper.');
+    await session.prompt('Count from 1 to 200, one number per line, no other text.');
     await session.waitForIdle();
     const file = manager.getSessionFile();
     if (!file) throw new Error('no session file');
@@ -835,6 +842,7 @@ it.runIf(process.env.AGY_LIVE === '1')(
     const wire = path.join(out, 'wire-bridge-todo.jsonl');
     writeFileSync(wire, '');
     const tap = fileURLToPath(new URL('./fixtures/wireTap.mjs', import.meta.url));
+    setAgyWorkerConfig({ binaryPath: '', skipPermissions: false, models: [] });
     setAgySessionOpener((options) =>
       openAgySession({
         ...options,
@@ -1004,6 +1012,189 @@ describe('Enso system append handed to agy', () => {
     expect(atTurn[1]).toContain('- beta [/skills/beta/SKILL.md] — second playbook');
     expect(atTurn[1]).not.toContain('/skills/alpha/SKILL.md');
     expect(atTurn[1]).toContain('<preset_tail>\nPRESET-TAIL-MARKER\n</preset_tail>');
+  });
+});
+
+describe('long-running MCP keepalive, allowSession gate integration, plan projection and replay', () => {
+  it('returns still-running before agy 3-min MCP timeout and attaches repeat call to the single running execution', async () => {
+    let executions = 0;
+    let releaseSlowTool!: () => void;
+    const slowSubagent = {
+      name: 'subagent',
+      label: 'subagent',
+      description: 'Run an Enso subagent',
+      parameters: {
+        type: 'object',
+        properties: { task: { type: 'string' } },
+        required: ['task'],
+      },
+      execute: async (_id: string, params: { task: string }) => {
+        executions += 1;
+        await new Promise<void>((resolve) => {
+          releaseSlowTool = resolve;
+        });
+        return {
+          content: [{ type: 'text', text: `subagent-finished:${params.task}` }],
+          details: { subSessionId: 'child-1' },
+        };
+      },
+    } as unknown as ToolDefinition;
+
+    let issuedServer: AcpHttpMcpServer | undefined;
+    setAgySessionOpener(async (opts) => {
+      const grant = await opts.hostMcp?.issue();
+      issuedServer = grant?.server;
+      return fakeAgy(
+        async () => {
+          const client = await mcpClient(issuedServer!);
+          try {
+            // 第一次调用超过 35ms deadline：收到 still running 提示
+            const first = await client.callTool({
+              name: 'subagent',
+              arguments: { task: 'audit /\u2060plan' },
+            });
+            const firstText = (first.content as Array<{ text?: string }>)[0]?.text ?? '';
+            expect(firstText).toContain('still running');
+
+            // 放行底层任务，第二次同名同参调用直接拿到同一次执行的最终结果
+            setTimeout(() => releaseSlowTool(), 15);
+            const second = await client.callTool({
+              name: 'subagent',
+              arguments: { task: 'audit /plan' },
+            });
+            expect(second.content).toEqual([
+              { type: 'text', text: 'subagent-finished:audit /plan' },
+            ]);
+          } finally {
+            await client.close();
+          }
+          return result('all done');
+        },
+        () => grant?.revoke()
+      );
+    });
+
+    const { session } = await setup('enso-keepalive', {
+      tools: [slowSubagent],
+      mcpCallDeadlineMs: 35,
+    });
+    await session.prompt('run long subagent');
+    await session.waitForIdle();
+    // 底层子代理自始至终只执行了 1 次，且参数中的 /\u2060plan 被自动还原为 /plan
+    expect(executions).toBe(1);
+  });
+
+  it('wires rich approval details and allowSession through ApprovalGate, including revocation', async () => {
+    const cards: ApprovalRequestInfo[] = [];
+    let gate!: ApprovalGate;
+    gate = new ApprovalGate(
+      'supervised',
+      (info) => {
+        cards.push(info);
+        // 用户在第一张审批卡上点击「本会话允许」
+        gate.respond(info.requestId, 'allowSession');
+      },
+      () => {}
+    );
+
+    const decisions: string[] = [];
+    setAgySessionOpener(async () =>
+      fakeAgy(async (input) => {
+        const req = {
+          toolCall: {
+            toolCallId: 'cmd-1',
+            name: 'run_command',
+            kind: 'execute',
+            title: 'Run tests',
+            rawInput: { CommandLine: 'pnpm test', toolSummary: 'Execute unit tests' },
+          },
+          options: [{ optionId: 'once', kind: 'allow_once', name: 'Allow' }],
+        };
+        const controller = new AbortController();
+        decisions.push(await input.ask(req, controller.signal));
+        decisions.push(
+          await input.ask(
+            { ...req, toolCall: { ...req.toolCall, toolCallId: 'cmd-2' } },
+            controller.signal
+          )
+        );
+        // 撤销会话级授权后再次询问应重新弹窗
+        revokeSessionAllowance(gate, 'execute:pnpm test');
+        decisions.push(
+          await input.ask(
+            { ...req, toolCall: { ...req.toolCall, toolCallId: 'cmd-3' } },
+            controller.signal
+          )
+        );
+        return result('approved');
+      })
+    );
+
+    const { session } = await setup('enso-allow-session', { gate });
+    await session.prompt('test');
+    await session.waitForIdle();
+
+    // 第一次弹窗、第二次直接命中白名单免弹、撤销后第三次重新弹窗 → 共弹 2 张卡，详情含完整命令
+    expect(cards).toHaveLength(2);
+    expect(cards[0]?.summary).toBe('Execute unit tests: pnpm test');
+    expect(decisions).toEqual(['allowSession', 'allowSession', 'allowSession']);
+  });
+
+  it('projects native agy plan updates as todo execution events and syncs contextWindow + mid-session history replay', async () => {
+    const seenToolEnds: Array<{ toolName?: string; result?: unknown }> = [];
+    const seenReplays: Array<string | undefined> = [];
+
+    setAgySessionOpener(async () =>
+      fakeAgy(async (input) => {
+        seenReplays.push(input.replayHistory);
+        input.onEvent?.({
+          type: 'plan',
+          items: [
+            { content: 'Inspect module', status: 'completed' },
+            { content: 'Patch bug', status: 'in_progress' },
+          ],
+        });
+        input.onEvent?.({ type: 'text', delta: 'Patched.' });
+        return {
+          ...result('Patched.'),
+          contextWindow: 250_000,
+        };
+      })
+    );
+
+    const { session, agyModel } = await setup('enso-plan-replay', {
+      startOn: 'other',
+      plans: [reply([{ type: 'text', text: 'Initial context from GPT.' }])],
+    });
+    session.subscribe((ev) => {
+      if (ev.type === 'tool_execution_end') {
+        seenToolEnds.push(ev as { toolName?: string; result?: unknown });
+      }
+    });
+
+    await session.prompt('Explain problem');
+    await session.waitForIdle();
+    await session.setModel(agyModel);
+    await session.prompt('Continue in agy');
+    await session.waitForIdle();
+
+    // 中途切到 agy 时首轮自动带上此前对话历史
+    expect(seenReplays[0]).toContain('Explain problem');
+    expect(seenReplays[0]).toContain('Initial context from GPT.');
+
+    // 原生 plan 事件已投影成 todo 工具收尾事件（含 details.todos）
+    const planTodo = seenToolEnds.find((e) => e.toolName === 'todo');
+    expect(planTodo?.result).toMatchObject({
+      details: {
+        todos: [
+          { content: 'Inspect module', status: 'completed' },
+          { content: 'Patch bug', status: 'in_progress' },
+        ],
+      },
+    });
+
+    // 模型真实上下文窗口被同步回当前 model 实例
+    expect(agyModel.contextWindow).toBe(250_000);
   });
 });
 

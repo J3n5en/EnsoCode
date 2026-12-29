@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { createServer, type Server as HttpServer, type IncomingMessage } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { fitAgyTools, sanitizeAgyToolSchema, shortenAgyToolNames } from '@shared/agy/toolBudget';
 
 interface HostMcpSdk {
   Server: typeof import('@modelcontextprotocol/sdk/server/index.js').Server;
@@ -135,19 +136,25 @@ async function handle(req: IncomingMessage, res: import('node:http').ServerRespo
     { name: ENSO_MCP_SERVER_NAME, version: '1.0.0' },
     { capabilities: { tools: {} } }
   );
-  mcp.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: context.tools().map((tool) => ({
+  const prepared = () => {
+    const raw = context.tools().map((tool) => ({
       name: tool.name,
       description: tool.description,
-      inputSchema: { type: 'object', ...tool.inputSchema },
-    })),
+      inputSchema: sanitizeAgyToolSchema(tool.inputSchema),
+    }));
+    const shortened = shortenAgyToolNames(raw);
+    return {
+      tools: fitAgyTools(shortened.tools),
+      toOriginal: shortened.toOriginal,
+    };
+  };
+  mcp.setRequestHandler(ListToolsRequestSchema, () => ({
+    tools: prepared().tools,
   }));
   mcp.setRequestHandler(CallToolRequestSchema, async (request, extra) => {
-    const result = await context.call(
-      request.params.name,
-      request.params.arguments ?? {},
-      extra.signal
-    );
+    const { toOriginal } = prepared();
+    const resolvedName = toOriginal.get(request.params.name) ?? request.params.name;
+    const result = await context.call(resolvedName, request.params.arguments ?? {}, extra.signal);
     return { content: result.content, ...(result.isError ? { isError: true } : {}) };
   });
   // 无状态：每个请求一对 server + transport，响应结束就关

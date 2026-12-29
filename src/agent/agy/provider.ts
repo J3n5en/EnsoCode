@@ -28,8 +28,19 @@ import { getAgyBridge } from './sessionBridge';
 import { getAgyWorkerConfig } from './workerConfig';
 
 const ZERO_COST = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
-const CONTEXT_WINDOW = 1_000_000;
+const DEFAULT_CONTEXT_WINDOW = 1_000_000;
+const CLAUDE_46_CONTEXT_WINDOW = 250_000;
+const GPT_OSS_CONTEXT_WINDOW = 131_072;
 const MAX_TOKENS = 64_000;
+
+export function estimateAgyContextWindow(modelId: string): number {
+  const lower = modelId.toLowerCase();
+  if (lower.includes('gpt-oss')) return GPT_OSS_CONTEXT_WINDOW;
+  if (lower.includes('claude') && (lower.includes('4-6') || lower.includes('4.6'))) {
+    return CLAUDE_46_CONTEXT_WINDOW;
+  }
+  return DEFAULT_CONTEXT_WINDOW;
+}
 
 export function isAgyModel(model: { provider?: string; api?: string }): boolean {
   return model.provider === AGY_PROVIDER_ID || model.api === AGY_API_ID;
@@ -54,7 +65,7 @@ export function agyProviderConfig(models: readonly AgyModelOption[] = []): Provi
       reasoning: true,
       input: ['text', 'image'] as ('text' | 'image')[],
       cost: ZERO_COST,
-      contextWindow: CONTEXT_WINDOW,
+      contextWindow: estimateAgyContextWindow(model.id),
       maxTokens: MAX_TOKENS,
     })),
     streamSimple: streamAgy,
@@ -105,6 +116,13 @@ export function streamAgy(model: PiModel, context: PiContext, options?: PiStream
         onTool: (tool) => appendToolCall(stream, output, tool),
       });
       endBlocks(stream, output);
+      if (
+        typeof result.contextWindow === 'number' &&
+        Number.isFinite(result.contextWindow) &&
+        result.contextWindow > 0
+      ) {
+        model.contextWindow = result.contextWindow;
+      }
       output.usage = agyUsage(result.usage);
       if (result.stopReason === 'aborted' || result.stopReason === 'error') {
         output.stopReason = result.stopReason;
@@ -145,11 +163,22 @@ function agyUsage(usage: AgyTurnUsage): PiUsage {
   };
 }
 
+const CONTENT_SAFETY_RE = /\bA response attempt was blocked by content safety filters\b/i;
+const NO_CAPACITY_RE = /\bNo capacity available for model\s+([^\s)]+)/i;
+
 function agyErrorMessage(error: unknown): string {
   if (error instanceof AgyRpcError && isSignedOutError(error.code, error.message)) {
     return 'agy is not signed in. Run agy in a terminal to sign in, then detect again.';
   }
-  return error instanceof Error ? error.message : String(error);
+  const raw = error instanceof Error ? error.message : String(error);
+  const capMatch = NO_CAPACITY_RE.exec(raw);
+  if (capMatch?.[1]) {
+    return `Antigravity model capacity temporarily unavailable for ${capMatch[1]} (503). Retry in a moment or switch models.\n${raw}`;
+  }
+  if (CONTENT_SAFETY_RE.test(raw)) {
+    return `Antigravity blocked the response due to Google content safety filters.\n${raw}`;
+  }
+  return raw;
 }
 
 function appendText(
