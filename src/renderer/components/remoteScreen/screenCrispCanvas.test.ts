@@ -213,7 +213,8 @@ describe('screenCrispCanvas deflate tiles', () => {
     const renderer = new CrispScreenRenderer(canvas, { onContextRestored });
     expect(renderer.usingWebGL2).toBe(true);
 
-    for (const fn of listeners.get('webglcontextlost') ?? []) fn({ preventDefault: vi.fn() } as unknown as Event);
+    for (const fn of listeners.get('webglcontextlost') ?? [])
+      fn({ preventDefault: vi.fn() } as unknown as Event);
     failTexture = true;
     for (const fn of listeners.get('webglcontextrestored') ?? []) fn({} as Event);
 

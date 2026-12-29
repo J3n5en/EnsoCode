@@ -737,9 +737,9 @@ describe('remote screen recovery', () => {
       });
 
       expect(sent('request-offer')).toHaveLength(1);
-      expect(
-        sent('downgrade').map((s) => (s.kind === 'downgrade' ? s.reason : undefined))
-      ).toEqual(['resume-stale-webrtc-disconnected']);
+      expect(sent('downgrade').map((s) => (s.kind === 'downgrade' ? s.reason : undefined))).toEqual(
+        ['resume-stale-webrtc-disconnected']
+      );
     });
 
     it('still resumes on fast enso:background -> enso:foreground cycles', async () => {
