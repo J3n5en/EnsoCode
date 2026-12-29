@@ -7,6 +7,7 @@ import { type ScreenWirePacket, ScreenWireStreamParser } from '@shared/computer/
 export interface NativeStreamStartConfig {
   displayId: number;
   displayBounds?: [number, number, number, number];
+  cropRect?: [number, number, number, number] | null;
   width: number;
   height: number;
   fps: number;
@@ -144,6 +145,7 @@ export function createNativeScreenStream(
         cmd: 'start',
         display_id: cfg.displayId,
         ...(cfg.displayBounds ? { display_bounds: cfg.displayBounds } : {}),
+        ...(cfg.cropRect ? { crop_rect: cfg.cropRect } : {}),
         width: cfg.width,
         height: cfg.height,
         fps: cfg.fps,
@@ -157,6 +159,7 @@ export function createNativeScreenStream(
         cmd: 'update',
         display_id: cfg.displayId,
         ...(cfg.displayBounds ? { display_bounds: cfg.displayBounds } : {}),
+        ...('cropRect' in cfg ? { crop_rect: cfg.cropRect ?? null } : {}),
         width: cfg.width,
         height: cfg.height,
         fps: cfg.fps,

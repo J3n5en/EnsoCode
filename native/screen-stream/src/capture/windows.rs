@@ -50,10 +50,10 @@ use windows::Win32::System::Variant::VARIANT;
 
 use crate::capture::cursor::{composite_dxgi_pointer_bgra, draw_fallback_arrow_bgra};
 use crate::capture::{
-    calc_qp_bounds, fit_even_dims, static_refinement_rate, CapturedBgra, EncodedUnit, NativeCodec,
+    calc_qp_bounds, crop_and_scale_bgra_into, cropped_cursor_transform, fit_even_dims,
+    resolve_crop_bounds, static_refinement_rate, CapturedBgra, CropRect, EncodedUnit, NativeCodec,
     PlatformBackend, PtsClock, QpBounds, StreamConfig, ULTRA_LONG_GOP_FRAMES,
 };
-use crate::pool::parallel_for_chunks;
 use crate::win_timer::disable_windows_timer_throttling;
 use crate::wire::{encode_dual_yuv444_payload, WireCodec};
 use crate::yuv444::{bgra_to_nv12_planes, split_bgra_to_dual_nv12_into, DualNv12Frames, Nv12Frame};
@@ -82,14 +82,19 @@ impl PointerState {
         bgra: &mut [u8],
         dst_w: usize,
         dst_h: usize,
-        src_w: usize,
-        src_h: usize,
+        crop_origin: (usize, usize),
+        crop_dims: (usize, usize),
     ) {
         if !self.visible {
             return;
         }
-        let scale_x = dst_w as f64 / src_w.max(1) as f64;
-        let scale_y = dst_h as f64 / src_h.max(1) as f64;
+        let (rel_x, rel_y, scale_x, scale_y) = cropped_cursor_transform(
+            self.pos.0,
+            self.pos.1,
+            crop_origin,
+            crop_dims,
+            (dst_w, dst_h),
+        );
         if let Some(shape) = self.shape.as_ref() {
             composite_dxgi_pointer_bgra(
                 bgra,
@@ -100,8 +105,8 @@ impl PointerState {
                 shape.height,
                 shape.pitch,
                 &shape.data,
-                self.pos.0,
-                self.pos.1,
+                rel_x,
+                rel_y,
                 scale_x,
                 scale_y,
             );
@@ -110,8 +115,8 @@ impl PointerState {
                 bgra,
                 dst_w,
                 dst_h,
-                (self.pos.0 as f64 * scale_x).round() as i32,
-                (self.pos.1 as f64 * scale_y).round() as i32,
+                (rel_x as f64 * scale_x).round() as i32,
+                (rel_y as f64 * scale_y).round() as i32,
                 scale_x.max(1.0),
             );
         }
@@ -121,7 +126,7 @@ impl PointerState {
 struct BgraPool {
     slots: Vec<Arc<Vec<u8>>>,
     x_offsets: Vec<usize>,
-    x_offsets_key: (usize, usize),
+    x_offsets_key: (usize, usize, usize),
 }
 
 impl BgraPool {
@@ -129,7 +134,7 @@ impl BgraPool {
         Self {
             slots: Vec::with_capacity(BGRA_POOL_SLOTS),
             x_offsets: Vec::new(),
-            x_offsets_key: (0, 0),
+            x_offsets_key: (0, 0, 0),
         }
     }
 
@@ -139,11 +144,14 @@ impl BgraPool {
         src_dims: (usize, usize),
         row_pitch: usize,
         max_dims: (usize, usize),
+        crop_rect: Option<CropRect>,
         pointer: &PointerState,
     ) -> CapturedBgra {
         let (src_w, src_h) = src_dims;
         let (max_w, max_h) = max_dims;
-        let (dst_w, dst_h) = fit_even_dims(src_w, src_h, max_w, max_h);
+        let clamped = crop_rect.and_then(|c| c.clamp_to_bounds(src_w, src_h));
+        let (crop_x, crop_y, crop_w, crop_h) = resolve_crop_bounds(src_w, src_h, clamped);
+        let (dst_w, dst_h) = fit_even_dims(crop_w, crop_h, max_w, max_h);
         let dst_len = dst_w * dst_h * 4;
         let slot_idx = self
             .slots
@@ -159,16 +167,23 @@ impl BgraPool {
                 } else {
                     let mut standalone = buf;
                     let vec = Arc::get_mut(&mut standalone).unwrap();
-                    downscale_bgra_into(
+                    crop_and_scale_bgra_into(
                         src,
                         (src_w, src_h),
                         row_pitch,
+                        clamped,
                         (dst_w, dst_h),
                         vec,
                         &mut self.x_offsets,
                         &mut self.x_offsets_key,
                     );
-                    pointer.composite_onto_slice(vec, dst_w, dst_h, src_w, src_h);
+                    pointer.composite_onto_slice(
+                        vec,
+                        dst_w,
+                        dst_h,
+                        (crop_x, crop_y),
+                        (crop_w, crop_h),
+                    );
                     return CapturedBgra {
                         width: dst_w,
                         height: dst_h,
@@ -181,16 +196,17 @@ impl BgraPool {
         if vec.len() != dst_len {
             vec.resize(dst_len, 0);
         }
-        downscale_bgra_into(
+        crop_and_scale_bgra_into(
             src,
             (src_w, src_h),
             row_pitch,
+            clamped,
             (dst_w, dst_h),
             vec,
             &mut self.x_offsets,
             &mut self.x_offsets_key,
         );
-        pointer.composite_onto_slice(vec, dst_w, dst_h, src_w, src_h);
+        pointer.composite_onto_slice(vec, dst_w, dst_h, (crop_x, crop_y), (crop_w, crop_h));
         CapturedBgra {
             width: dst_w,
             height: dst_h,
@@ -211,6 +227,7 @@ struct DxgiCapture {
     desktop_rect: DesktopRect,
     has_desktop: bool,
     emitted_initial_gdi: bool,
+    last_crop: Option<CropRect>,
     pointer: PointerState,
     bgra_pool: BgraPool,
     capture_key: (u64, Option<[i32; 4]>),
@@ -372,6 +389,7 @@ impl DxgiCapture {
                 desktop_rect,
                 has_desktop: false,
                 emitted_initial_gdi: false,
+                last_crop: None,
                 pointer: PointerState {
                     visible: false,
                     pos: (0, 0),
@@ -383,7 +401,13 @@ impl DxgiCapture {
         }
     }
 
-    fn acquire_bgra(&mut self, max_w: usize, max_h: usize) -> Result<Option<CapturedBgra>, String> {
+    fn acquire_bgra(
+        &mut self,
+        max_w: usize,
+        max_h: usize,
+        crop_rect: Option<CropRect>,
+    ) -> Result<Option<CapturedBgra>, String> {
+        let crop_changed = self.last_crop != crop_rect;
         unsafe {
             // Before the first valid desktop image arrives, DXGI frequently returns an immediate
             // mouse-only frame with LastPresentTime == 0 and an uninitialized all-zero texture,
@@ -494,22 +518,24 @@ impl DxgiCapture {
             }
 
             if !self.has_desktop {
-                if !self.emitted_initial_gdi {
+                if !self.emitted_initial_gdi || crop_changed {
                     if let Some(gdi_frame) = capture_gdi_bgra(
                         self.desktop_rect,
                         max_w,
                         max_h,
+                        crop_rect,
                         &mut self.bgra_pool,
                         &self.pointer,
                     ) {
                         self.emitted_initial_gdi = true;
+                        self.last_crop = crop_rect;
                         return Ok(Some(gdi_frame));
                     }
                 }
                 return Ok(None);
             }
 
-            if !desktop_updated && !mouse_updated {
+            if !desktop_updated && !mouse_updated && !crop_changed {
                 return Ok(None);
             }
             let staging = self.staging.as_ref().ok_or("missing staging texture")?;
@@ -530,9 +556,11 @@ impl DxgiCapture {
                 (src_w, src_h),
                 row_pitch,
                 (max_w, max_h),
+                crop_rect,
                 &self.pointer,
             );
             self.context.Unmap(staging, 0);
+            self.last_crop = crop_rect;
 
             Ok(Some(scaled))
         }
@@ -546,6 +574,7 @@ unsafe fn capture_gdi_bgra(
     rect: (i32, i32, i32, i32),
     max_w: usize,
     max_h: usize,
+    crop_rect: Option<CropRect>,
     bgra_pool: &mut BgraPool,
     pointer: &PointerState,
 ) -> Option<CapturedBgra> {
@@ -598,6 +627,7 @@ unsafe fn capture_gdi_bgra(
             (src_w, src_h),
             row_pitch,
             (max_w, max_h),
+            crop_rect,
             pointer,
         ))
     } else {
@@ -609,73 +639,6 @@ unsafe fn capture_gdi_bgra(
     let _ = DeleteDC(mem_dc);
     let _ = ReleaseDC(None, screen_dc);
     result
-}
-
-fn downscale_bgra_into(
-    src: &[u8],
-    src_dims: (usize, usize),
-    row_pitch: usize,
-    dst_dims: (usize, usize),
-    dst: &mut [u8],
-    x_offsets: &mut Vec<usize>,
-    x_offsets_key: &mut (usize, usize),
-) {
-    let (src_w, src_h) = src_dims;
-    let (dst_w, dst_h) = dst_dims;
-    let dst_stride = dst_w * 4;
-    if dst_w == src_w && dst_h == src_h {
-        if row_pitch == dst_stride {
-            dst[..dst_h * dst_stride].copy_from_slice(&src[..dst_h * dst_stride]);
-        } else {
-            let dst_base = dst.as_mut_ptr() as usize;
-            parallel_for_chunks(dst_h, 128, move |y0, count| {
-                // SAFETY: each worker writes disjoint `[y0..y0+count]` rows.
-                let out = unsafe {
-                    std::slice::from_raw_parts_mut(
-                        (dst_base as *mut u8).add(y0 * dst_stride),
-                        count * dst_stride,
-                    )
-                };
-                for local_y in 0..count {
-                    let y = y0 + local_y;
-                    let s = &src[y * row_pitch..y * row_pitch + dst_stride];
-                    out[local_y * dst_stride..(local_y + 1) * dst_stride].copy_from_slice(s);
-                }
-            });
-        }
-        return;
-    }
-
-    if *x_offsets_key != (src_w, dst_w) {
-        x_offsets.clear();
-        x_offsets.reserve(dst_w);
-        for x in 0..dst_w {
-            x_offsets.push((x * src_w / dst_w).min(src_w - 1));
-        }
-        *x_offsets_key = (src_w, dst_w);
-    }
-
-    let bgra_base = dst.as_mut_ptr() as usize;
-    let x_map = x_offsets.as_slice();
-    parallel_for_chunks(dst_h, 64, move |y0, count| {
-        // SAFETY: 各 worker 写入互不重叠的 `[y0..y0+count]` 行区间
-        let out = unsafe {
-            std::slice::from_raw_parts_mut(
-                (bgra_base as *mut u8).add(y0 * dst_stride),
-                count * dst_stride,
-            )
-        };
-        for local_y in 0..count {
-            let y = y0 + local_y;
-            let sy = (y * src_h / dst_h).min(src_h - 1);
-            let s_row = &src[sy * row_pitch..sy * row_pitch + src_w * 4];
-            let d_row = &mut out[local_y * dst_stride..(local_y + 1) * dst_stride];
-            for (dst_pixel, &sx) in d_row.as_chunks_mut::<4>().0.iter_mut().zip(x_map.iter()) {
-                let so = sx * 4;
-                dst_pixel.copy_from_slice(&s_row[so..so + 4]);
-            }
-        }
-    });
 }
 
 unsafe fn shutdown_mft(mft: &IMFTransform, activate: Option<&IMFActivate>) {
@@ -1400,6 +1363,7 @@ impl PlatformBackend for WindowsBackend {
         display_bounds: Option<[i32; 4]>,
         max_width: usize,
         max_height: usize,
+        crop_rect: Option<CropRect>,
     ) -> Result<Option<CapturedBgra>, String> {
         self.ensure_com_mf()?;
         let key = (display_id, display_bounds);
@@ -1415,7 +1379,7 @@ impl PlatformBackend for WindowsBackend {
             .capture
             .as_mut()
             .ok_or("capture missing")?
-            .acquire_bgra(max_width, max_height);
+            .acquire_bgra(max_width, max_height, crop_rect);
         if let Err(ref e) = res {
             self.capture = None;
             if e == "dxgi-access-lost" {
@@ -1574,6 +1538,7 @@ mod tests {
                 bitrate_kbps: 4000,
                 codec,
                 hybrid_tiles: false,
+                crop_rect: None,
             };
             let (wire, bytes, keyframe) = backend
                 .encode_frame(&frame, &cfg, true)
@@ -1665,10 +1630,10 @@ mod tests {
             shape: None,
         };
         let mut pool = BgraPool::new();
-        let f1 = pool.copy_or_downscale(&src, (64, 32), 64 * 4, (64, 32), &ptr_state);
+        let f1 = pool.copy_or_downscale(&src, (64, 32), 64 * 4, (64, 32), None, &ptr_state);
         let p1 = f1.bgra.as_ptr();
         drop(f1);
-        let f2 = pool.copy_or_downscale(&src, (64, 32), 64 * 4, (64, 32), &ptr_state);
+        let f2 = pool.copy_or_downscale(&src, (64, 32), 64 * 4, (64, 32), None, &ptr_state);
         assert_eq!(
             f2.bgra.as_ptr(),
             p1,

@@ -21,6 +21,7 @@ import type {
   CaptureStartParams,
 } from './remoteScreenCapture';
 import {
+  computeNativeCropRect,
   RemoteScreenController,
   type RemoteScreenControllerDeps,
   type RemoteScreenSink,
@@ -3954,6 +3955,8 @@ describe('Windows UAC secure desktop', () => {
           pause,
           resume,
           updateOptions: vi.fn(),
+          setCrop: vi.fn(() => true),
+          clearCrop: vi.fn(),
           onSourceChanged: vi.fn(),
           downgrade: vi.fn(),
           stop: stopNative,
@@ -4026,6 +4029,8 @@ describe('Windows UAC secure desktop', () => {
           pause: () => true,
           resume: () => false,
           updateOptions: vi.fn(),
+          setCrop: vi.fn(() => true),
+          clearCrop: vi.fn(),
           onSourceChanged: vi.fn(),
           downgrade: vi.fn(),
           stop: vi.fn(),
@@ -4052,6 +4057,135 @@ describe('Windows UAC secure desktop', () => {
       kind: 'secure-desktop',
       sessionId: started.sessionId,
       active: false,
+    });
+  });
+
+  it('computes display-local pixel crop rects for Retina macOS and physical-pixel Windows', () => {
+    // macOS 2x Retina: logical display & window coordinates scale by scaleFactor
+    expect(
+      computeNativeCropRect(
+        { x: 100, y: 50, width: 600, height: 800 },
+        { x: 0, y: 0, width: 1512, height: 982, scaleFactor: 2 },
+        'darwin'
+      )
+    ).toEqual([200, 100, 1200, 1600]);
+
+    // Windows 150% DPI: backend displays()/windows() are already in physical pixels (1:1)
+    expect(
+      computeNativeCropRect(
+        { x: -1820, y: 120, width: 900, height: 1400 },
+        { x: -1920, y: 0, width: 1920, height: 1080, scaleFactor: 1.5 },
+        'win32'
+      )
+    ).toEqual([100, 120, 900, 960]);
+  });
+
+  it('keeps Native alive with crop_rect during fitWindow, maps input into cropped window, follows window moves, and clears crop on restore', async () => {
+    const setCrop = vi.fn(() => true);
+    const clearCrop = vi.fn();
+    let winBounds = { x: 100, y: 80, width: 1000, height: 700 };
+    const h = makeHarness({
+      createNativeSession: (sink) => {
+        let activeSid: string | null = null;
+        return {
+          get activeSessionId() {
+            return activeSid;
+          },
+          requestOffer: async (req) => {
+            activeSid = req.sessionId;
+            sink.onActive(req.sessionId);
+          },
+          setAnswer: vi.fn(),
+          addIce: vi.fn(),
+          requestKeyframe: vi.fn(),
+          pause: () => true,
+          resume: () => true,
+          updateOptions: vi.fn(),
+          setCrop,
+          clearCrop,
+          onSourceChanged: vi.fn(),
+          downgrade: vi.fn(),
+          stop: vi.fn(),
+          dispose: vi.fn(),
+        };
+      },
+    });
+    h.backend.windows = vi.fn(async () => [
+      {
+        id: '101',
+        app: 'WeChat',
+        title: 'Chat',
+        pid: 4242,
+        ...winBounds,
+        focused: true,
+      },
+    ]);
+    h.backend.placeWindow = vi.fn(async (_id, bounds) => {
+      winBounds = { ...bounds };
+      return { ok: true as const, bounds: { ...bounds } };
+    });
+
+    const started = await h.controller.start(1, DEFAULT_START, h.sink);
+    if (!started.ok) throw new Error(started.error);
+    await h.controller.signal(1, {
+      kind: 'request-native-offer',
+      sessionId: started.sessionId,
+      codecs: ['hevc', 'h264'],
+    });
+
+    const fitted = await h.controller.fitWindow(1, started.sessionId, {
+      sourceId: 'window:101',
+      aspectWidth: 9,
+      aspectHeight: 16,
+      zoomSteps: 0,
+    });
+    expect(fitted).toMatchObject({
+      ok: true,
+      sourceId: 'window:101',
+      nativeCropped: true,
+    });
+    expect(setCrop).toHaveBeenCalledTimes(1);
+    expect(setCrop).toHaveBeenCalledWith(
+      started.sessionId,
+      expect.objectContaining({ id: 'display:1', kind: 'display' }),
+      [winBounds.x * 2, winBounds.y * 2, winBounds.width * 2, winBounds.height * 2]
+    );
+    expect(h.backend.raise).toHaveBeenCalledWith('101');
+    expect(h.driver.switchSource).not.toHaveBeenCalled();
+
+    // Tap at center (0.5, 0.5) lands at the center of the fitted window, not the full display
+    const tap = await h.controller.input(1, started.sessionId, {
+      kind: 'tap',
+      fx: 0.5,
+      fy: 0.5,
+    });
+    expect(tap).toEqual({ ok: true });
+    expect(h.backend.click).toHaveBeenCalledWith(
+      'desktop',
+      Math.round(winBounds.x + (winBounds.width - 1) * 0.5),
+      Math.round(winBounds.y + (winBounds.height - 1) * 0.5),
+      expect.objectContaining({ button: 'left', count: 1 })
+    );
+
+    // If the user drags the window locally, next input refresh updates crop_rect automatically
+    winBounds = { ...winBounds, x: winBounds.x + 40 };
+    await vi.advanceTimersByTimeAsync(600);
+    await h.controller.input(1, started.sessionId, { kind: 'move', fx: 0.5, fy: 0.5 });
+    expect(setCrop).toHaveBeenCalledTimes(2);
+    expect(setCrop).toHaveBeenLastCalledWith(
+      started.sessionId,
+      expect.objectContaining({ id: 'display:1' }),
+      [winBounds.x * 2, winBounds.y * 2, winBounds.width * 2, winBounds.height * 2]
+    );
+
+    // Restoring windows clears Native crop and emits source-changed back to display:1
+    const restored = await h.controller.restoreWindows(1, started.sessionId);
+    expect(restored).toEqual({ ok: true });
+    expect(clearCrop).toHaveBeenCalledWith(started.sessionId);
+    expect(h.events.at(-1)).toMatchObject({
+      kind: 'source-changed',
+      sessionId: started.sessionId,
+      sourceId: 'display:1',
     });
   });
 });

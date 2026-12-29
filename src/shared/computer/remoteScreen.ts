@@ -266,6 +266,8 @@ export type RemoteScreenFitWindowResult =
       height: number;
       zoomSteps: number;
       restoredPrevious?: boolean;
+      /** 宿主机在 Native 整屏流上原地启用了窗口裁剪，观看端无需切源或降级 WebRTC */
+      nativeCropped?: boolean;
     }
   | { ok: false; error: string; reason?: RemoteScreenWindowFailure };
 

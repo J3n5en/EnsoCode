@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use serde::Deserialize;
 
 use crate::capture::{
-    create_platform_backend, DirectCaptureOutcome, NativeCodec, StaticRefinementTracker,
+    create_platform_backend, CropRect, DirectCaptureOutcome, NativeCodec, StaticRefinementTracker,
     StreamConfig,
 };
 use crate::tiles::HybridTileTracker;
@@ -95,6 +95,27 @@ fn sleep_until_precise(deadline: Instant) {
     }
 }
 
+fn deserialize_some<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+fn parse_crop_rect(raw: Option<[u32; 4]>) -> Option<CropRect> {
+    let [x, y, width, height] = raw?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some(CropRect {
+        x,
+        y,
+        width,
+        height,
+    })
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "cmd", rename_all = "snake_case")]
 enum ControlCommand {
@@ -110,6 +131,8 @@ enum ControlCommand {
         codec: NativeCodec,
         #[serde(default)]
         hybrid_tiles: bool,
+        #[serde(default)]
+        crop_rect: Option<[u32; 4]>,
     },
     Update {
         #[serde(default)]
@@ -123,6 +146,9 @@ enum ControlCommand {
         codec: NativeCodec,
         #[serde(default)]
         hybrid_tiles: bool,
+        /// Omitted = keep current crop; `null` = clear crop; `[x,y,w,h]` = set crop.
+        #[serde(default, deserialize_with = "deserialize_some")]
+        crop_rect: Option<Option<[u32; 4]>>,
     },
     Keyframe,
     Stop,
@@ -222,6 +248,7 @@ fn main() {
                         bitrate_kbps,
                         codec,
                         hybrid_tiles,
+                        crop_rect,
                     } => {
                         active = Some(StreamConfig {
                             display_id,
@@ -232,6 +259,7 @@ fn main() {
                             bitrate_kbps: bitrate_kbps.clamp(500, 100_000),
                             codec,
                             hybrid_tiles,
+                            crop_rect: parse_crop_rect(crop_rect),
                         });
                         force_keyframe = true;
                         last_frame = None;
@@ -251,6 +279,7 @@ fn main() {
                         bitrate_kbps,
                         codec,
                         hybrid_tiles,
+                        crop_rect,
                     } => {
                         if let Some(cfg) = active.as_mut() {
                             let mut source_changed = false;
@@ -263,6 +292,13 @@ fn main() {
                             if display_bounds.is_some() && cfg.display_bounds != display_bounds {
                                 cfg.display_bounds = display_bounds;
                                 source_changed = true;
+                            }
+                            if let Some(raw_crop) = crop_rect {
+                                let next_crop = parse_crop_rect(raw_crop);
+                                if cfg.crop_rect != next_crop {
+                                    cfg.crop_rect = next_crop;
+                                    source_changed = true;
+                                }
                             }
                             let codec_changed = cfg.codec != codec;
                             let new_w = width.max(2);
@@ -362,6 +398,7 @@ fn main() {
             cfg.display_bounds,
             cfg.width as usize,
             cfg.height as usize,
+            cfg.crop_rect,
         ) {
             Ok(Some(frame)) => {
                 consecutive_capture_errors = 0;
@@ -483,5 +520,49 @@ fn main() {
         }
 
         sleep_until_precise(tick_start + target_frame_dur);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn update_command_distinguishes_omitted_null_and_some_crop_rect() {
+        let omitted: ControlCommand = serde_json::from_str(
+            r#"{"cmd":"update","width":1920,"height":1080,"fps":60,"bitrate_kbps":6000,"codec":"hevc"}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            omitted,
+            ControlCommand::Update {
+                crop_rect: None,
+                ..
+            }
+        ));
+
+        let cleared: ControlCommand = serde_json::from_str(
+            r#"{"cmd":"update","width":1920,"height":1080,"fps":60,"bitrate_kbps":6000,"codec":"hevc","crop_rect":null}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            cleared,
+            ControlCommand::Update {
+                crop_rect: Some(None),
+                ..
+            }
+        ));
+
+        let set: ControlCommand = serde_json::from_str(
+            r#"{"cmd":"update","width":1920,"height":1080,"fps":60,"bitrate_kbps":6000,"codec":"hevc","crop_rect":[10,20,800,600]}"#,
+        )
+        .unwrap();
+        assert!(matches!(
+            set,
+            ControlCommand::Update {
+                crop_rect: Some(Some([10, 20, 800, 600])),
+                ..
+            }
+        ));
     }
 }

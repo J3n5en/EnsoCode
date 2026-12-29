@@ -531,6 +531,10 @@ export function ScreenLiveView({
   const windowFitBusyRef = useRef(false);
   /** 切后台/断线自动重连时记住先前适配过的窗口，连回同一窗口后自动重新适配，避免状态丢失 */
   const refitOnReconnectRef = useRef<string | null>(null);
+  /** 记住上次适配是否走了 Native 原地裁剪，重连时优先连回整屏保持 Native 再自动裁切 */
+  const refitNativeCropRef = useRef(false);
+  /** 重连回整屏后等待 Native 通道就绪再触发原地裁剪的窗口 id */
+  const pendingNativeRefitRef = useRef<string | null>(null);
   /** 切后台/断线自动重连时记住正在使用的专属虚拟屏，宽限期过后再连上也能自动重建 */
   const reopenVirtualDisplayOnReconnectRef = useRef(false);
   const cursorRef = useRef<CursorPoint>({ fx: 0.5, fy: 0.5 });
@@ -2224,7 +2228,9 @@ export function ScreenLiveView({
       }
       const wantedSourceIds = [
         requestedSourceId,
-        activeSourceIdRef.current,
+        refitNativeCropRef.current && refitOnReconnectRef.current
+          ? (prevDisplayIdRef.current ?? 'primary')
+          : activeSourceIdRef.current,
         readScreenPref('display'),
       ].filter((id) => id && id !== goneSourceId);
       // 旧版电脑在 Windows、Linux 上也会报缺权限，那里没有这项权限可开
@@ -2366,7 +2372,15 @@ export function ScreenLiveView({
 
         // 切后台或网络闪断重连回到之前适配过的同一个窗口时，自动重新应用适配状态
         const refitTarget = refitOnReconnectRef.current;
-        if (refitTarget && res.sourceId === refitTarget) {
+        const canNativeRefit =
+          refitNativeCropRef.current &&
+          refitTarget !== null &&
+          res.sourceId.startsWith('display:') &&
+          list.windows.some((w) => w.id === refitTarget);
+        if (refitTarget && canNativeRefit) {
+          pendingNativeRefitRef.current = !locked ? refitTarget : null;
+        } else if (refitTarget && res.sourceId === refitTarget) {
+          pendingNativeRefitRef.current = null;
           if (!locked && typeof api.fitWindow === 'function') {
             const stageEl = stageRef.current;
             const full = toolbarsCollapsedRef.current
@@ -2381,10 +2395,12 @@ export function ScreenLiveView({
               .then((fitted) => {
                 if (!mountedRef.current || sessionIdRef.current !== res.sessionId) return;
                 if (fitted) {
+                  refitNativeCropRef.current = fitted.nativeCropped;
                   setFittedWindowId(refitTarget);
                   setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
                 } else {
                   refitOnReconnectRef.current = null;
+                  refitNativeCropRef.current = false;
                 }
               })
               .finally(() => {
@@ -2394,6 +2410,8 @@ export function ScreenLiveView({
           }
         } else if (refitTarget) {
           refitOnReconnectRef.current = null;
+          refitNativeCropRef.current = false;
+          pendingNativeRefitRef.current = null;
         }
         // 切后台超宽限期后虚拟屏已被主机回收：自动重连成功后再重建并切回虚拟屏
         if (reopenVirtualDisplayOnReconnectRef.current) {
@@ -2480,6 +2498,8 @@ export function ScreenLiveView({
       setFreezeStatus('healthy');
       if (autoAttempt === undefined) {
         refitOnReconnectRef.current = null;
+        refitNativeCropRef.current = false;
+        pendingNativeRefitRef.current = null;
         reopenVirtualDisplayOnReconnectRef.current = false;
       }
       setFittedWindowId(null);
@@ -2853,6 +2873,9 @@ export function ScreenLiveView({
         case 'source-changed':
           setActiveSourceId(ev.sourceId);
           setFrameSize({ width: ev.width, height: ev.height });
+          if (ev.sourceId.startsWith('display:')) {
+            setFittedWindowId(null);
+          }
           return;
         case 'screen-lock':
           applyHostLockRef.current(ev.locked, ev.setup);
@@ -3224,6 +3247,8 @@ export function ScreenLiveView({
   const handleClose = useCallback(() => {
     connectIdRef.current += 1;
     refitOnReconnectRef.current = null;
+    refitNativeCropRef.current = false;
+    pendingNativeRefitRef.current = null;
     reopenVirtualDisplayOnReconnectRef.current = false;
     setReconnectPlan(null);
     const sid = dropSession();
@@ -3435,6 +3460,8 @@ export function ScreenLiveView({
       closePanels();
       if (source.id !== refitOnReconnectRef.current) {
         refitOnReconnectRef.current = null;
+        refitNativeCropRef.current = false;
+        pendingNativeRefitRef.current = null;
       }
       reopenVirtualDisplayOnReconnectRef.current =
         virtualDisplaySourceIdRef.current !== null &&
@@ -3459,6 +3486,7 @@ export function ScreenLiveView({
         remember();
         setActiveSourceId(res.sourceId);
         setFrameSize({ width: res.width, height: res.height });
+        if (source.kind === 'display') setFittedWindowId(null);
         setTransform((prev) => ({ ...prev, zoom: 1, panX: 0, panY: 0 }));
       }
     },
@@ -3466,8 +3494,13 @@ export function ScreenLiveView({
   );
 
   const fitWindowTo = useCallback(
-    async (sid: string, sourceId: string, width: number, height: number): Promise<boolean> => {
-      if (!api?.fitWindow) return false;
+    async (
+      sid: string,
+      sourceId: string,
+      width: number,
+      height: number
+    ): Promise<{ ok: true; nativeCropped: boolean; width: number; height: number } | null> => {
+      if (!api?.fitWindow) return null;
       const res = await api
         .fitWindow(sid, {
           sourceId,
@@ -3476,27 +3509,67 @@ export function ScreenLiveView({
           zoomSteps: height > width ? 2 : 0,
         })
         .catch((err) => ({ ok: false as const, error: String(err), reason: undefined }));
-      if (!mountedRef.current || sessionIdRef.current !== sid) return false;
+      if (!mountedRef.current || sessionIdRef.current !== sid) return null;
       if (!res.ok) {
         addToast({
           type: 'error',
           title: t('Fit to screen'),
           description: moveWindowFailureText(t, res.reason),
         });
-        return false;
+        return null;
       }
       fittedAspectRef.current = width / height;
-      if (activeSourceIdRef.current === sourceId) {
+      if (res.nativeCropped || activeSourceIdRef.current === sourceId) {
+        if (res.nativeCropped) setActiveSourceId(res.sourceId);
         setFrameSize({ width: res.width, height: res.height });
       }
       // 自适应分辨率按画面源的长宽比算，窗口变形后要重新读尺寸，否则竖屏画面发糊
       void refreshSources();
-      return true;
+      return {
+        ok: true,
+        nativeCropped: res.nativeCropped === true,
+        width: res.width,
+        height: res.height,
+      };
     },
     [api, refreshSources, t]
   );
   const fitWindowToRef = useRef(fitWindowTo);
   fitWindowToRef.current = fitWindowTo;
+
+  // 重连回整屏后 Native 通道一旦就绪，立即触发原地裁剪恢复之前的适配窗口
+  useEffect(() => {
+    if (mode !== 'native' || phase !== 'live') return;
+    const refitTarget = pendingNativeRefitRef.current;
+    const sid = sessionIdRef.current;
+    if (!refitTarget || !sid || !api?.fitWindow || windowFitBusyRef.current) return;
+    pendingNativeRefitRef.current = null;
+    const stageEl = stageRef.current;
+    const full = toolbarsCollapsedRef.current
+      ? (edgeToEdgeSizeRef.current ?? fullScreenSizeRef.current)
+      : null;
+    const aspectWidth = full?.width || stageEl?.clientWidth || window.innerWidth || 390;
+    const aspectHeight = full?.height || stageEl?.clientHeight || window.innerHeight || 844;
+    windowFitBusyRef.current = true;
+    setWindowFitBusy({ kind: 'fitting', windowId: refitTarget });
+    void fitWindowToRef
+      .current(sid, refitTarget, aspectWidth, aspectHeight)
+      .then((fitted) => {
+        if (!mountedRef.current || sessionIdRef.current !== sid) return;
+        if (fitted) {
+          refitNativeCropRef.current = fitted.nativeCropped;
+          setFittedWindowId(refitTarget);
+          setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+        } else {
+          refitOnReconnectRef.current = null;
+          refitNativeCropRef.current = false;
+        }
+      })
+      .finally(() => {
+        windowFitBusyRef.current = false;
+        if (mountedRef.current) setWindowFitBusy(null);
+      });
+  }, [api, mode, phase]);
 
   // 只在收起时按沉浸整屏重新适配（收起后转屏也算）：展开时窗口等比缩小即可，来回收放不会反复改它的大小
   useEffect(() => {
@@ -3524,6 +3597,31 @@ export function ScreenLiveView({
         if (activeSourceIdRef.current?.startsWith('display:')) {
           prevDisplayIdRef.current = activeSourceIdRef.current;
         }
+        const stageEl = stageRef.current;
+        const aspectWidth = stageEl?.clientWidth || window.innerWidth || 390;
+        const aspectHeight = stageEl?.clientHeight || window.innerHeight || 844;
+
+        // Native 整屏流活跃时直接单次 RPC 原地裁剪，免去切 window 源导致的降级 WebRTC 与重建流开销
+        if (modeRef.current === 'native') {
+          const fitted = await fitWindowTo(sid, win.id, aspectWidth, aspectHeight);
+          if (!fitted || !mountedRef.current || sessionIdRef.current !== sid) return;
+          if (!fitted.nativeCropped && activeSourceIdRef.current !== win.id) {
+            const switched = await api
+              .switchSource(sid, win.id)
+              .catch((err) => ({ ok: false as const, error: String(err) }));
+            if (!switched.ok || !mountedRef.current || sessionIdRef.current !== sid) return;
+            setActiveSourceId(switched.sourceId);
+            setFrameSize({ width: switched.width, height: switched.height });
+          }
+          refitOnReconnectRef.current = win.id;
+          refitNativeCropRef.current = fitted.nativeCropped;
+          pendingNativeRefitRef.current = null;
+          reopenVirtualDisplayOnReconnectRef.current = false;
+          setFittedWindowId(win.id);
+          setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
+          return;
+        }
+
         if (activeSourceIdRef.current !== win.id) {
           const switched = await api
             .switchSource(sid, win.id)
@@ -3544,11 +3642,11 @@ export function ScreenLiveView({
             setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
           }
         }
-        const stageEl = stageRef.current;
-        const aspectWidth = stageEl?.clientWidth || window.innerWidth || 390;
-        const aspectHeight = stageEl?.clientHeight || window.innerHeight || 844;
-        if (await fitWindowTo(sid, win.id, aspectWidth, aspectHeight)) {
+        const fitted = await fitWindowTo(sid, win.id, aspectWidth, aspectHeight);
+        if (fitted) {
           refitOnReconnectRef.current = win.id;
+          refitNativeCropRef.current = fitted.nativeCropped;
+          pendingNativeRefitRef.current = null;
           reopenVirtualDisplayOnReconnectRef.current = false;
           setFittedWindowId(win.id);
           setTransform({ scaleMode: 'fit', zoom: 1, panX: 0, panY: 0 });
@@ -3573,6 +3671,8 @@ export function ScreenLiveView({
       if (!mountedRef.current) return;
       if (res.ok) {
         refitOnReconnectRef.current = null;
+        refitNativeCropRef.current = false;
+        pendingNativeRefitRef.current = null;
         setFittedWindowId(null);
       }
       if ((!res.ok || res.incomplete) && sessionIdRef.current === sid) {
@@ -3595,7 +3695,11 @@ export function ScreenLiveView({
       if (!sid || !api?.closeWindow) return;
       const res = await api.closeWindow(sid, win.id).catch(() => null);
       if (!res?.ok || !mountedRef.current) return;
-      if (refitOnReconnectRef.current === win.id) refitOnReconnectRef.current = null;
+      if (refitOnReconnectRef.current === win.id) {
+        refitOnReconnectRef.current = null;
+        refitNativeCropRef.current = false;
+        pendingNativeRefitRef.current = null;
+      }
       setFittedWindowId((prev) => (prev === win.id ? null : prev));
       if (activeSourceIdRef.current === win.id) {
         const back = await api.switchSource(sid, prevDisplayIdRef.current ?? 'primary');
@@ -3709,6 +3813,8 @@ export function ScreenLiveView({
     if (!sid || !api) return;
     if (isWindowSource) {
       refitOnReconnectRef.current = null;
+      refitNativeCropRef.current = false;
+      pendingNativeRefitRef.current = null;
       const targetDisplay = prevDisplayIdRef.current ?? 'primary';
       const res = await api.switchSource(sid, targetDisplay);
       if (res.ok && mountedRef.current) {
@@ -3966,7 +4072,11 @@ export function ScreenLiveView({
           description: moveWindowFailureText(t, res.reason),
         });
       } else {
-        if (refitOnReconnectRef.current === windowId) refitOnReconnectRef.current = null;
+        if (refitOnReconnectRef.current === windowId) {
+          refitOnReconnectRef.current = null;
+          refitNativeCropRef.current = false;
+          pendingNativeRefitRef.current = null;
+        }
         setFittedWindowId((prev) => (prev === windowId ? null : prev));
       }
       setOpenPanel((open) => (open === 'source' ? null : open));

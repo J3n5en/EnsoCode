@@ -1,5 +1,5 @@
 #[allow(dead_code)]
-use crate::capture::{CapturedBgra, PlatformBackend, StreamConfig};
+use crate::capture::{CapturedBgra, CropRect, PlatformBackend, StreamConfig};
 #[allow(dead_code)]
 use crate::wire::WireCodec;
 
@@ -21,6 +21,7 @@ impl PlatformBackend for StubBackend {
         _display_bounds: Option<[i32; 4]>,
         _max_width: usize,
         _max_height: usize,
+        _crop_rect: Option<CropRect>,
     ) -> Result<Option<CapturedBgra>, String> {
         Err("native screen-stream is not supported on this platform".to_string())
     }
