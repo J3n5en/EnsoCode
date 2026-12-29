@@ -12,6 +12,7 @@ import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { openSettings } from '@/stores/appView';
+import { useSessionCollapseTarget } from './sessionCollapse';
 import { useAnchoredToggle } from './timelineFollow';
 
 function itemKey(diffId: string, opIndex: number): string {
@@ -239,6 +240,7 @@ export function MemoryReceiptBar({
 }: MemoryReceiptBarProps) {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(defaultOpen);
+  useSessionCollapseTarget(expanded, () => setExpanded(false));
   const anchoredToggle = useAnchoredToggle();
   const activeItems = useMemo(() => items.filter((it) => !it.reverted), [items]);
   const hasConflicts = useMemo(

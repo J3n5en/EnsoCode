@@ -391,4 +391,150 @@ describe('会话级「全部收起」', () => {
     expect(bodies()[1]?.hasAttribute('data-clipped')).toBe(true);
     expect(collapseButton()).not.toBe(null);
   });
+
+  it('压缩摘要、计划卡片、后台任务日志与系统注入通知展开后均纳入「全部收起」', async () => {
+    const rows: TimelineItem[] = [
+      {
+        kind: 'compaction',
+        key: 'cmp-1',
+        summary: 'COMPACTION_SUMMARY_BODY',
+        tokensBefore: 12000,
+        tokensAfter: 3000,
+      } as TimelineItem,
+      {
+        kind: 'tool',
+        key: 'plan-1',
+        name: 'plan_write',
+        summary: 'plan',
+        state: 'ok',
+        plan: { title: '迁移方案', text: 'PLAN_MARKDOWN_BODY' },
+        edits: null,
+        writeContent: null,
+        todos: null,
+        durationMs: 0,
+        agentMeta: null,
+      } as TimelineItem,
+      {
+        kind: 'task-note',
+        key: 'tn-1',
+        summary: 'Background task t1 finished (exit 0, ran 2s)',
+        detail: 'TASK_NOTE_DETAIL_BODY',
+      } as TimelineItem,
+      {
+        kind: 'user',
+        key: 'inj-1',
+        images: [],
+        text: [
+          '<goal-continuation>\nSession goal: 目标正文\n详细续跑指令 GOAL_INSTRUCTIONS_BODY\n</goal-continuation>',
+          '<agent-notification>\nBackground task t2 finished\nSYNTHETIC_DETAIL_BODY\n</agent-notification>',
+        ].join('\n'),
+      } as TimelineItem,
+    ];
+    await render({ rows });
+    expect(collapseButton()).toBe(null);
+
+    // 逐项展开：compaction、plan、task-note、goal-continuation、synthetic notice
+    const buttons = [...container.querySelectorAll('button')] as HTMLButtonElement[];
+    const clickContaining = async (needle: string) => {
+      const target = buttons.find((btn) => btn.textContent?.includes(needle));
+      expect(target, `missing button containing ${needle}`).toBeDefined();
+      await act(async () => target?.click());
+    };
+    await clickContaining('Context compacted');
+    await clickContaining('迁移方案');
+    await clickContaining('t1');
+    await clickContaining('目标正文');
+    await clickContaining('Background task t2 finished');
+
+    expect(container.textContent).toContain('COMPACTION_SUMMARY_BODY');
+    expect(container.textContent).toContain('PLAN_MARKDOWN_BODY');
+    expect(container.textContent).toContain('TASK_NOTE_DETAIL_BODY');
+    expect(container.textContent).toContain('GOAL_INSTRUCTIONS_BODY');
+    expect(container.textContent).toContain('SYNTHETIC_DETAIL_BODY');
+    expect(collapseButton()).not.toBe(null);
+
+    // 一键全部收起
+    await act(async () => collapseButton()?.click());
+
+    expect(container.textContent).not.toContain('COMPACTION_SUMMARY_BODY');
+    expect(container.textContent).not.toContain('PLAN_MARKDOWN_BODY');
+    expect(container.textContent).not.toContain('TASK_NOTE_DETAIL_BODY');
+    expect(container.textContent).not.toContain('GOAL_INSTRUCTIONS_BODY');
+    expect(container.textContent).not.toContain('SYNTHETIC_DETAIL_BODY');
+    expect(collapseButton()).toBe(null);
+  });
+
+  it('不误收带图工具行和轮次折叠覆盖，且只清 message: 前缀记录', async () => {
+    const IMAGE = { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' };
+    const mixedMessages = [
+      { role: 'user', entryId: 'u1', content: [{ type: 'text', text: LONG_ONE }] },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'toolCall', id: 'iv-1', name: 'image_view', arguments: { path: '/tmp/a.png' } },
+        ],
+        stopReason: 'toolUse',
+      },
+      {
+        role: 'toolResult',
+        toolCallId: 'iv-1',
+        toolName: 'image_view',
+        content: [
+          { type: 'text', text: JSON.stringify({ path: '/tmp/a.png', width: 100, height: 100 }) },
+          IMAGE,
+        ],
+      },
+      { role: 'assistant', content: [{ type: 'text', text: '带图回复' }], stopReason: 'stop' },
+    ] as unknown as ProjectedMessage[];
+    const mixedItems = buildTimeline(mixedMessages, false);
+    useTurnCollapseStore.getState().setTurnCollapsed('c1', 'u1', false);
+    useTurnCollapseStore.getState().setToolRowCollapsed('c1', 'iv-other', true);
+
+    await render({ rows: mixedItems });
+    // 仅图片默认展开时，不触发会话级「全部收起」按钮
+    expect(collapseButton()).toBe(null);
+    expect(container.querySelectorAll('img').length).toBeGreaterThan(0);
+
+    // 展开长消息后按钮出现；点击后长消息收起，图片与轮次覆盖原样保留
+    await act(async () => messageToggles()[0]?.click());
+    expect(collapseButton()).not.toBe(null);
+
+    await act(async () => collapseButton()?.click());
+    expect(bodies()[0]?.hasAttribute('data-clipped')).toBe(true);
+    expect(container.querySelectorAll('img').length).toBeGreaterThan(0);
+    expect(useTurnCollapseStore.getState().byConversation.c1).toEqual({ u1: false });
+    expect(useTurnCollapseStore.getState().toolRowsByConversation.c1).toEqual({ 'iv-other': true });
+    expect(collapseButton()).toBe(null);
+  });
+
+  it('工具卡片与注入折叠卡（无正文时不误登记）行为正确', async () => {
+    const rows: TimelineItem[] = [
+      {
+        kind: 'user',
+        key: 'sched-empty',
+        images: [],
+        text: '<secretary-schedule>\n</secretary-schedule>',
+      } as TimelineItem,
+      {
+        kind: 'user',
+        key: 'sched-body',
+        images: [],
+        text: '<secretary-schedule>\n- [schedule] 有正文任务\nSCHEDULE_DETAIL_BODY\n</secretary-schedule>',
+      } as TimelineItem,
+    ];
+    await render({ rows });
+    const cardButtons = [
+      ...container.querySelectorAll('[data-enso="secretary-schedule-card"] button'),
+    ] as HTMLButtonElement[];
+    expect(cardButtons).toHaveLength(2);
+    // 无正文卡片点开后不误触发「全部收起」
+    await act(async () => cardButtons[0]?.click());
+    expect(collapseButton()).toBe(null);
+    await act(async () => cardButtons[1]?.click());
+    expect(container.textContent).toContain('SCHEDULE_DETAIL_BODY');
+    expect(collapseButton()).not.toBe(null);
+    await act(async () => collapseButton()?.click());
+    expect(container.textContent).not.toContain('SCHEDULE_DETAIL_BODY');
+    expect(collapseButton()).toBe(null);
+  });
 });

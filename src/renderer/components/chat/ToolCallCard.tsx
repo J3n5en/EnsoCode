@@ -74,7 +74,11 @@ function useOpenWhen(
     if (shown) remember(open);
     setOpen(!open);
   }, [open, shown, remember]);
-  return [open, toggle] as const;
+  const close = useCallback(() => {
+    if (shown) remember(true);
+    setOpen(false);
+  }, [shown, remember]);
+  return [open, toggle, close] as const;
 }
 
 function useToolCardLookup(): ToolCardLookup {
@@ -150,13 +154,13 @@ export function ToolCallCards({
   const defaultCollapsed =
     item.name === 'image_view' && item.state === 'ok' && !autoExpandImageViews;
   // 和普通工具行一样默认收成一行，点开才看详情；带图的默认展开
-  const [open, toggleOpen] = useOpenWhen(
+  const [open, toggleOpen, close] = useOpenWhen(
     present.cards.some(showsImage),
     conversationId,
     rowId,
     defaultCollapsed
   );
-  useSessionCollapseTarget(open && !present.cards.some(showsImage), toggleOpen);
+  useSessionCollapseTarget(open && !present.cards.some(showsImage), close);
   const single = present.grouped ? null : (present.cards[0] ?? null);
   return (
     <div
@@ -255,8 +259,13 @@ function NestedCard({
   const autoExpandImageViews = useSettingsStore((s) => s.autoExpandImageViews) !== false;
   const defaultCollapsed =
     card.name === 'image_view' && card.state === 'ok' && !autoExpandImageViews;
-  const [open, toggleOpen] = useOpenWhen(showsImage(card), conversationId, rowId, defaultCollapsed);
-  useSessionCollapseTarget(open && !showsImage(card), toggleOpen);
+  const [open, toggleOpen, close] = useOpenWhen(
+    showsImage(card),
+    conversationId,
+    rowId,
+    defaultCollapsed
+  );
+  useSessionCollapseTarget(open && !showsImage(card), close);
   return (
     <div className="pl-5">
       <ImageViewBulkMenu enabled={isViewedImage(card)}>
