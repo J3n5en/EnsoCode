@@ -44,6 +44,9 @@ export interface NativeScreenClient {
   close(): void;
 }
 
+const CONTEXT_RESTORE_WINDOW_MS = 10_000;
+const MAX_CONTEXT_RESTORES_IN_WINDOW = 3;
+
 /**
  * 浏览器观看端原生硬解客户端：
  * - 建立专用 `screen-media` WebRTC DataChannel 接收 ENSV 二进制帧
@@ -71,6 +74,7 @@ export function createNativeScreenClient(
   let lastSeq = 0;
   let rxWindowBytes = 0;
   let closed = false;
+  let contextRestoreTimes: number[] = [];
 
   const sendCtrl = (
     msg:
@@ -90,7 +94,25 @@ export function createNativeScreenClient(
   const ensureRenderer = (): CrispScreenRenderer | null => {
     const canvas = getCanvas();
     if (!canvas) return null;
-    if (!renderer) renderer = new CrispScreenRenderer(canvas);
+    if (!renderer) {
+      renderer = new CrispScreenRenderer(canvas, {
+        onContextRestored: () => {
+          if (closed) return;
+          const now = performance.now();
+          contextRestoreTimes = contextRestoreTimes.filter(
+            (ts) => now - ts < CONTEXT_RESTORE_WINDOW_MS
+          );
+          contextRestoreTimes.push(now);
+          if (contextRestoreTimes.length > MAX_CONTEXT_RESTORES_IN_WINDOW) {
+            closePeerOnly();
+            callbacks.onFallback('native-webgl-context-loop');
+            return;
+          }
+          decoder?.resetForResume();
+          sendCtrl({ kind: 'keyframe' });
+        },
+      });
+    }
     return renderer;
   };
 
@@ -145,7 +167,7 @@ export function createNativeScreenClient(
         const t0 = performance.now();
         const width = frame.displayWidth || frame.codedWidth;
         const height = frame.displayHeight || frame.codedHeight;
-        target.drawVideoFrame(frame);
+        if (!target.drawVideoFrame(frame)) return;
         const renderDelayMs = Math.max(0, Math.round(performance.now() - t0));
         recordDecodeLatency(frame.timestamp, renderDelayMs);
         decodedFrames += 1;
@@ -171,7 +193,7 @@ export function createNativeScreenClient(
         const target = ensureRenderer();
         if (!target) return;
         const t0 = performance.now();
-        target.drawDualYuv444(width, height, main, aux);
+        if (!target.drawDualYuv444(width, height, main, aux)) return;
         const renderDelayMs = Math.max(0, Math.round(performance.now() - t0));
         recordDecodeLatency(null, renderDelayMs);
         decodedFrames += 1;
@@ -215,6 +237,7 @@ export function createNativeScreenClient(
       decodeSubmittedAt.clear();
       rxWindowBytes = 0;
       lastAckAt = performance.now();
+      contextRestoreTimes = [];
 
       const peer = new RTCPeerConnection({ iceServers });
       pc = peer;
@@ -316,6 +339,7 @@ export function createNativeScreenClient(
     },
     resumeFromBackground() {
       if (closed || !pc || !dc) return false;
+      if (renderer?.isContextLost()) return false;
       const ice = pc.iceConnectionState;
       const conn = pc.connectionState;
       const peerHealthy =
@@ -345,6 +369,7 @@ export function createNativeScreenClient(
     close() {
       closed = true;
       closePeerOnly();
+      contextRestoreTimes = [];
       decoder?.dispose();
       decoder = null;
       renderer?.dispose();

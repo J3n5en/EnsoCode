@@ -658,5 +658,163 @@ describe('remote screen recovery', () => {
       await show(true);
       expect(sent('request-offer').length).toBeGreaterThan(offersBefore);
     });
+
+    it('rebuilds a WebRTC peer on iOS foreground return when the video track ended even if ICE still reports connected', async () => {
+      await phone.enter();
+      await playVideo();
+      expect(mode()).toBe('webrtc');
+
+      const video = phone.get('screen-video-layer') as HTMLVideoElement;
+      Object.defineProperty(video, 'srcObject', {
+        configurable: true,
+        value: {
+          getVideoTracks: () => [{ kind: 'video', readyState: 'ended' }],
+        },
+      });
+
+      await show(false);
+      const offersBefore = sent('request-offer').length;
+      await show(true);
+      expect(sent('request-offer').length).toBeGreaterThan(offersBefore);
+    });
+
+    it('kicks video.play() on enso:foreground even when video.paused is false', async () => {
+      await phone.enter();
+      await playVideo();
+      expect(mode()).toBe('webrtc');
+
+      const video = phone.get('screen-video-layer') as HTMLVideoElement;
+      Object.defineProperty(video, 'paused', { configurable: true, value: false });
+      const playSpy = vi.spyOn(video, 'play').mockResolvedValue(undefined);
+
+      await act(async () => {
+        window.dispatchEvent(new Event('enso:foreground'));
+        await Promise.resolve();
+      });
+      expect(playSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('resets mode back to jpeg on native-downgrade instead of leaving a dead canvas', async () => {
+      await phone.enter();
+      await act(async () => {
+        phone.event({
+          kind: 'started',
+          sessionId: 's1',
+          sourceId: 'display:1',
+          width: 1600,
+          height: 900,
+          mode: 'native' as unknown as 'webrtc',
+        });
+        await Promise.resolve();
+      });
+      expect(mode()).toBe('native');
+
+      const offersBefore = sent('request-offer').length;
+      await act(async () => {
+        phone.event({ kind: 'native-downgrade', sessionId: 's1', reason: 'native-dc-closed' });
+        await Promise.resolve();
+      });
+
+      expect(mode()).toBe('jpeg');
+      expect(sent('request-offer').length).toBeGreaterThan(offersBefore);
+    });
+
+    it('deduplicates back-to-back visibilitychange and enso:foreground so a fresh rebuild is not aborted', async () => {
+      await phone.enter();
+      const peer = await playVideo();
+      expect(mode()).toBe('webrtc');
+
+      await show(false);
+      peer.iceConnectionState = 'disconnected';
+      phone.api.signal.mockClear();
+
+      // iOS 回前台时 visibilitychange 与转发的 enso:foreground 紧挨着到达
+      await show(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+        window.dispatchEvent(new Event('enso:foreground'));
+        await Promise.resolve();
+      });
+
+      expect(sent('request-offer')).toHaveLength(1);
+      expect(sent('downgrade').map((s) => (s.kind === 'downgrade' ? s.reason : undefined))).toEqual(
+        ['resume-stale-webrtc-disconnected']
+      );
+    });
+
+    it('still resumes on fast enso:background -> enso:foreground cycles', async () => {
+      await phone.enter();
+      await playVideo();
+      expect(mode()).toBe('webrtc');
+
+      const videoEl = phone.get('screen-video-layer') as HTMLVideoElement;
+      Object.defineProperty(videoEl, 'paused', { configurable: true, value: false });
+      const playSpy = vi.spyOn(videoEl, 'play').mockResolvedValue(undefined);
+
+      await act(async () => {
+        window.dispatchEvent(new Event('enso:foreground'));
+        await Promise.resolve();
+      });
+      expect(playSpy).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(20);
+        window.dispatchEvent(new Event('enso:background'));
+        window.dispatchEvent(new Event('enso:foreground'));
+        await Promise.resolve();
+      });
+      expect(playSpy).toHaveBeenCalledTimes(2);
+    });
+
+    it('ignores a delayed native-downgrade after legacy WebRTC is already active', async () => {
+      await phone.enter();
+      const peer = await playVideo();
+      expect(mode()).toBe('webrtc');
+      phone.api.signal.mockClear();
+
+      await act(async () => {
+        phone.event({ kind: 'native-downgrade', sessionId: 's1', reason: 'native-dc-closed' });
+        await Promise.resolve();
+      });
+
+      expect(mode()).toBe('webrtc');
+      expect(peer.closed).toBe(false);
+      expect(sent('request-offer')).toHaveLength(0);
+    });
+
+    it('arms connect timer and keeps retry alive when legacy offer after native-downgrade is dropped in background', async () => {
+      await phone.enter();
+      picture('s1', 1);
+      // 模拟 Native 曾经成功出帧（videoRetry 进入 playing）
+      await playVideo();
+      await act(async () => {
+        phone.event({
+          kind: 'started',
+          sessionId: 's1',
+          sourceId: 'display:1',
+          width: 1600,
+          height: 900,
+          mode: 'native' as unknown as 'webrtc',
+        });
+        await Promise.resolve();
+      });
+      expect(mode()).toBe('native');
+
+      // 后台收到 native-downgrade，且后续 legacy request-offer 没收到 webrtc-offer
+      await show(false);
+      phone.api.signal.mockClear();
+      await act(async () => {
+        phone.event({ kind: 'native-downgrade', sessionId: 's1', reason: 'native-dc-closed' });
+        await Promise.resolve();
+      });
+      expect(mode()).toBe('jpeg');
+      expect(phone.get('screen-native-canvas').className).toContain('hidden');
+      expect(phone.get('screen-jpeg-layer').className).not.toContain('opacity-0');
+
+      // 回到前台后必须能重新拉起 WebRTC，而不是因 videoRetry 卡在 playing 永久停在 JPEG
+      phone.api.signal.mockClear();
+      await show(true);
+      expect(sent('request-offer')).toHaveLength(1);
+    });
   });
 });

@@ -200,8 +200,14 @@ function compileProgram(
  * HiDPI + WebGL2 CAS 锐化 + Dual YUV 4:4:4 + 混合无损脏块帧缓冲渲染器。
  * WebGL2 不可用时自动退回 Canvas 2D，保证测试与受限环境同样可渲染。
  */
+export interface CrispScreenRendererOptions {
+  onContextLost?: () => void;
+  onContextRestored?: () => void;
+}
+
 export class CrispScreenRenderer {
   private readonly canvas: HTMLCanvasElement;
+  private readonly options?: CrispScreenRendererOptions;
   private gl: WebGL2RenderingContext | null = null;
   private ctx2d: CanvasRenderingContext2D | null = null;
   private displayProg: WebGLProgram | null = null;
@@ -212,15 +218,57 @@ export class CrispScreenRenderer {
   private yuvTex: WebGLTexture[] = [];
   private sourceW = 0;
   private sourceH = 0;
+  private contextLost = false;
+  private usedWebGL2 = false;
   private scratchRgba: Uint8Array | null = null;
 
-  constructor(canvas: HTMLCanvasElement) {
+  private readonly handleContextLost = (ev: Event) => {
+    ev.preventDefault();
+    this.contextLost = true;
+    this.clearGlHandles();
+    this.options?.onContextLost?.();
+  };
+
+  private readonly handleContextRestored = () => {
+    this.contextLost = false;
+    this.clearGlHandles();
+    this.initContext();
+    if (!this.isContextLost()) {
+      this.options?.onContextRestored?.();
+    }
+  };
+
+  constructor(canvas: HTMLCanvasElement, options?: CrispScreenRendererOptions) {
     this.canvas = canvas;
+    this.options = options;
+    this.canvas.addEventListener?.('webglcontextlost', this.handleContextLost);
+    this.canvas.addEventListener?.('webglcontextrestored', this.handleContextRestored);
     this.initContext();
   }
 
   get usingWebGL2(): boolean {
-    return this.gl !== null;
+    return this.gl !== null && !this.isContextLost();
+  }
+
+  isContextLost(): boolean {
+    if (this.contextLost) return true;
+    if (this.gl && typeof this.gl.isContextLost === 'function' && this.gl.isContextLost()) {
+      this.contextLost = true;
+      return true;
+    }
+    return this.usedWebGL2 && this.gl === null && this.ctx2d === null;
+  }
+
+  private clearGlHandles(): void {
+    this.gl = null;
+    this.displayProg = null;
+    this.yuvProg = null;
+    this.quadVbo = null;
+    this.fbTex = null;
+    this.fbo = null;
+    this.yuvTex = [];
+    this.sourceW = 0;
+    this.sourceH = 0;
   }
 
   private initContext(): void {
@@ -234,28 +282,44 @@ export class CrispScreenRenderer {
         powerPreference: 'high-performance',
       });
       if (gl) {
+        this.usedWebGL2 = true;
+        if (typeof gl.isContextLost === 'function' && gl.isContextLost()) {
+          this.contextLost = true;
+          return;
+        }
         const displayProg = compileProgram(gl, VERTEX_SHADER, DISPLAY_FRAGMENT_SHADER);
         const yuvProg = compileProgram(gl, FBO_VERTEX_SHADER, DUAL_YUV444_FRAGMENT_SHADER);
         if (displayProg && yuvProg) {
-          this.gl = gl;
-          this.displayProg = displayProg;
-          this.yuvProg = yuvProg;
-          this.quadVbo = gl.createBuffer();
-          gl.bindBuffer(gl.ARRAY_BUFFER, this.quadVbo);
+          const quadVbo = gl.createBuffer();
+          if (!quadVbo) throw new Error('WebGL2 createBuffer failed');
+          gl.bindBuffer(gl.ARRAY_BUFFER, quadVbo);
           gl.bufferData(
             gl.ARRAY_BUFFER,
             new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]),
             gl.STATIC_DRAW
           );
-          this.fbTex = this.createTex(gl);
-          this.fbo = gl.createFramebuffer();
+          const fbTex = this.createTex(gl);
+          const fbo = gl.createFramebuffer();
+          if (!fbo) throw new Error('WebGL2 createFramebuffer failed');
+          const yuvTex: WebGLTexture[] = [];
           for (let i = 0; i < 6; i += 1) {
-            this.yuvTex.push(this.createTex(gl));
+            yuvTex.push(this.createTex(gl));
           }
+          this.gl = gl;
+          this.contextLost = false;
+          this.displayProg = displayProg;
+          this.yuvProg = yuvProg;
+          this.quadVbo = quadVbo;
+          this.fbTex = fbTex;
+          this.fbo = fbo;
+          this.yuvTex = yuvTex;
           return;
         }
       }
-    } catch {}
+    } catch {
+      this.clearGlHandles();
+    }
+    if (this.contextLost) return;
     try {
       this.ctx2d = this.canvas.getContext('2d', { alpha: false });
     } catch {
@@ -331,10 +395,11 @@ export class CrispScreenRenderer {
   }
 
   /** 单路硬解 VideoFrame 零拷贝上屏 */
-  drawVideoFrame(frame: VideoFrame): void {
+  drawVideoFrame(frame: VideoFrame): boolean {
     const w = frame.displayWidth || frame.codedWidth;
     const h = frame.displayHeight || frame.codedHeight;
-    if (w <= 0 || h <= 0) return;
+    if (w <= 0 || h <= 0) return false;
+    if (this.isContextLost()) return false;
     const gl = this.gl;
     if (gl && this.fbTex) {
       this.sourceW = w;
@@ -342,7 +407,7 @@ export class CrispScreenRenderer {
       gl.bindTexture(gl.TEXTURE_2D, this.fbTex);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, frame);
       this.presentFramebuffer();
-      return;
+      return !this.isContextLost();
     }
     if (this.ctx2d) {
       this.sourceW = w;
@@ -352,7 +417,9 @@ export class CrispScreenRenderer {
         this.canvas.height = h;
       }
       this.ctx2d.drawImage(frame as unknown as CanvasImageSource, 0, 0, w, h);
+      return true;
     }
+    return false;
   }
 
   /** 双路 H264Yuv444Dual 帧在 GPU Shader 内直接合成为完整 BT.709 4:4:4 画面 */
@@ -361,7 +428,8 @@ export class CrispScreenRenderer {
     height: number,
     main: Yuv420Planes,
     aux: Yuv420Planes | null
-  ): void {
+  ): boolean {
+    if (this.isContextLost()) return false;
     const gl = this.gl;
     if (gl && this.yuvProg && this.fbo && this.fbTex) {
       this.ensureFramebufferTex(gl, width, height);
@@ -430,7 +498,7 @@ export class CrispScreenRenderer {
       gl.uniform1i(gl.getUniformLocation(this.yuvProg, 'uHasAux'), aux ? 1 : 0);
       this.drawQuad(gl, this.yuvProg);
       this.presentFramebuffer();
-      return;
+      return !this.isContextLost();
     }
 
     if (this.ctx2d) {
@@ -450,7 +518,9 @@ export class CrispScreenRenderer {
         clamped.set(rgba.subarray(0, width * height * 4));
         this.ctx2d.putImageData(new ImageData(clamped, width, height), 0, 0);
       }
+      return true;
     }
+    return false;
   }
 
   /** 将混合无损脏块（Solid / Raw / Deflate RGBA）叠加到持久帧缓冲并重绘 */
@@ -460,6 +530,7 @@ export class CrispScreenRenderer {
     frameHeight: number
   ): Promise<void> {
     if (frameWidth <= 0 || frameHeight <= 0 || batch.tiles.length === 0) return;
+    if (this.isContextLost()) return;
     const gl = this.gl;
     if (gl && this.fbTex && this.fbo) {
       this.ensureFramebufferTex(gl, frameWidth, frameHeight);
@@ -489,6 +560,7 @@ export class CrispScreenRenderer {
           tile.mode === TilePatchMode.DeflateRgba
             ? await decompressDeflate(tile.data, tile.w * tile.h * 4)
             : tile.data;
+        if (this.isContextLost() || this.gl !== gl || !this.fbTex) return;
         if (!pixels || pixels.byteLength < tile.w * tile.h * 4) continue;
         gl.bindTexture(gl.TEXTURE_2D, this.fbTex);
         gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -538,8 +610,10 @@ export class CrispScreenRenderer {
   }
 
   dispose(): void {
+    this.canvas.removeEventListener?.('webglcontextlost', this.handleContextLost);
+    this.canvas.removeEventListener?.('webglcontextrestored', this.handleContextRestored);
     const gl = this.gl;
-    if (gl) {
+    if (gl && !(typeof gl.isContextLost === 'function' && gl.isContextLost())) {
       if (this.displayProg) gl.deleteProgram(this.displayProg);
       if (this.yuvProg) gl.deleteProgram(this.yuvProg);
       if (this.quadVbo) gl.deleteBuffer(this.quadVbo);
@@ -547,8 +621,8 @@ export class CrispScreenRenderer {
       if (this.fbo) gl.deleteFramebuffer(this.fbo);
       for (const tex of this.yuvTex) gl.deleteTexture(tex);
     }
-    this.gl = null;
+    this.clearGlHandles();
     this.ctx2d = null;
-    this.yuvTex = [];
+    this.contextLost = false;
   }
 }

@@ -328,6 +328,8 @@ const RECONNECTABLE_STOPS: ReadonlySet<RemoteScreenStopReason> = new Set([
 ]);
 const FREEZE_TICK_MS = 1_000;
 const FREEZE_UNOBSERVED_MS = 3_000;
+/** 同一次回前台会连续到达 visibilitychange / pageshow / enso:foreground，合并为一次恢复 */
+const FOREGROUND_RESUME_DEDUPE_MS = 500;
 /** 按链路自动画质不用每秒看：线路切换是秒级的事，采太密只会多跑 getStats */
 const AUTO_LINK_SAMPLE_MS = 5_000;
 const ADAPTIVE_RESIZE_DEBOUNCE_MS = 260;
@@ -704,6 +706,8 @@ export function ScreenLiveView({
   const nativeBlockedRef = useRef(false);
   const lastLockStateQueryRef = useRef(0);
   const nativeFirstFrameSentRef = useRef(false);
+  const nativeResumeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastForegroundResumeAtRef = useRef(Number.NEGATIVE_INFINITY);
   const pipVideoRef = useRef<HTMLVideoElement | null>(null);
   const screenPipRef = useRef<ScreenPip | null>(null);
   const pipAspectRef = useRef<{ width: number; height: number } | null>(null);
@@ -1322,6 +1326,10 @@ export function ScreenLiveView({
       }
       if (audioRef.current) {
         audioRef.current.srcObject = null;
+      }
+      if (nativeResumeTimerRef.current) {
+        clearTimeout(nativeResumeTimerRef.current);
+        nativeResumeTimerRef.current = null;
       }
       if (nativeClientRef.current) {
         nativeClientRef.current.close();
@@ -2007,6 +2015,10 @@ export function ScreenLiveView({
         onFrameRendered: ({ width, height, decodedFrames }) => {
           if (sessionIdRef.current !== sessionId || !mountedRef.current) return;
           if (secureDesktopActiveRef.current) return;
+          if (nativeResumeTimerRef.current) {
+            clearTimeout(nativeResumeTimerRef.current);
+            nativeResumeTimerRef.current = null;
+          }
           if (!nativeFirstFrameSentRef.current) {
             nativeFirstFrameSentRef.current = true;
             if (connectTimerRef.current) {
@@ -2028,6 +2040,9 @@ export function ScreenLiveView({
         },
         onFallback: (reason) => {
           if (sessionIdRef.current !== sessionId) return;
+          if (reason === 'native-webgl-context-loop') {
+            nativeBlockedRef.current = true;
+          }
           // 已经成功出过原生帧后才断线（如 iOS 切后台、网络切换）不是编解码不兼容，不能永久拉黑 Native
           if (nativeFirstFrameSentRef.current) {
             teardownPeer(true, reason);
@@ -2587,6 +2602,9 @@ export function ScreenLiveView({
 
   const resumeForeground = useCallback(() => {
     if (document.hidden) return;
+    const now = Date.now();
+    if (now - lastForegroundResumeAtRef.current < FOREGROUND_RESUME_DEDUPE_MS) return;
+    lastForegroundResumeAtRef.current = now;
     const sid = sessionIdRef.current;
     if (!sid || linkDownRef.current) {
       retryVideoSoon();
@@ -2597,8 +2615,34 @@ export function ScreenLiveView({
       retryVideoSoon();
       return;
     }
+    if (secureDesktopActiveRef.current) {
+      void api?.nudge?.(sid).catch(() => undefined);
+      freezeWatchRef.current.resume(now);
+      return;
+    }
     if (modeRef.current === 'native' && nativeClientRef.current) {
-      if (nativeClientRef.current.resumeFromBackground()) {
+      const client = nativeClientRef.current;
+      if (client.resumeFromBackground()) {
+        const framesBefore = client.getStatsSnapshot().frames;
+        if (nativeResumeTimerRef.current) clearTimeout(nativeResumeTimerRef.current);
+        nativeResumeTimerRef.current = setTimeout(() => {
+          nativeResumeTimerRef.current = null;
+          if (
+            !mountedRef.current ||
+            document.hidden ||
+            linkDownRef.current ||
+            secureDesktopActiveRef.current ||
+            hostLockStateRef.current !== 'unlocked' ||
+            sessionIdRef.current !== sid ||
+            modeRef.current !== 'native' ||
+            nativeClientRef.current !== client
+          ) {
+            return;
+          }
+          if (client.getStatsSnapshot().frames > framesBefore) return;
+          teardownPeer(true, 'resume-native-timeout');
+          requestWebRtcUpgrade(sid);
+        }, 2_500);
         void api?.nudge?.(sid).catch(() => undefined);
         freezeWatchRef.current.resume(Date.now());
         return;
@@ -2623,7 +2667,17 @@ export function ScreenLiveView({
         return;
       }
       const video = videoRef.current;
-      if (video?.paused) {
+      const stream = video?.srcObject as MediaStream | null;
+      const videoTracks =
+        stream && typeof stream.getVideoTracks === 'function' ? stream.getVideoTracks() : [];
+      const trackEnded =
+        videoTracks.length > 0 && videoTracks.every((track) => track.readyState === 'ended');
+      if (trackEnded) {
+        teardownPeer(true, 'resume-stale-webrtc-track');
+        requestWebRtcUpgrade(sid);
+        return;
+      }
+      if (video) {
         void video.play().catch(() => undefined);
       }
       void api?.nudge?.(sid).catch(() => undefined);
@@ -2643,6 +2697,11 @@ export function ScreenLiveView({
     const onVisibility = () => {
       setPageHidden(document.hidden);
       if (document.hidden) {
+        lastForegroundResumeAtRef.current = Number.NEGATIVE_INFINITY;
+        if (nativeResumeTimerRef.current) {
+          clearTimeout(nativeResumeTimerRef.current);
+          nativeResumeTimerRef.current = null;
+        }
         leftCountRef.current += 1;
         dropGestures();
       } else {
@@ -2653,17 +2712,23 @@ export function ScreenLiveView({
       setPageHidden(document.hidden);
       resumeForeground();
     };
+    const onBackground = () => {
+      // 仅清掉回前台去重窗口，确保极短的 后台→前台 切换不会被吞；不主动拆连接
+      lastForegroundResumeAtRef.current = Number.NEGATIVE_INFINITY;
+    };
     // iOS 没有 connection，换网与切回前台靠 online / pageshow / enso:foreground / visibilitychange 发现
     const { connection } = navigator as { connection?: EventTarget };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('pageshow', onForeground);
     window.addEventListener('enso:foreground', onForeground);
+    window.addEventListener('enso:background', onBackground);
     window.addEventListener('online', retryVideoSoon);
     connection?.addEventListener?.('change', retryVideoSoon);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('pageshow', onForeground);
       window.removeEventListener('enso:foreground', onForeground);
+      window.removeEventListener('enso:background', onBackground);
       window.removeEventListener('online', retryVideoSoon);
       connection?.removeEventListener?.('change', retryVideoSoon);
     };
@@ -2967,12 +3032,20 @@ export function ScreenLiveView({
           return;
         case 'native-downgrade':
           nativeBlockedRef.current = true;
-          if (nativeClientRef.current) {
-            nativeClientRef.current.close();
-            nativeClientRef.current = null;
+          // 已切到标准 WebRTC 后才姗姗来迟的 native-downgrade 不能拆掉现有连接
+          if (pcRef.current && !nativeClientRef.current && modeRef.current !== 'native') {
+            return;
           }
-          if (sessionIdRef.current === ev.sessionId && !pcRef.current) {
-            sendLegacyWebRtcOfferRequestRef.current(ev.sessionId);
+          videoRetryRef.current.ended(Date.now());
+          teardownPeerRef.current(false);
+          if (
+            sessionIdRef.current === ev.sessionId &&
+            !pcRef.current &&
+            !linkDownRef.current &&
+            hostLockStateRef.current === 'unlocked' &&
+            !secureDesktopActiveRef.current
+          ) {
+            requestWebRtcUpgradeRef.current(ev.sessionId);
           }
           return;
         case 'audio-offer':

@@ -1558,9 +1558,15 @@ async function main(): Promise<void> {
     void keepSnapshot();
     void syncWakeLock(false);
   });
+  const forwardLifecycleToMainFrame = (eventName: 'enso:background' | 'enso:foreground') => {
+    try {
+      iframes.main?.contentWindow?.dispatchEvent(new Event(eventName));
+    } catch {}
+  };
   window.addEventListener('enso:background', () => {
     void keepSnapshot();
     void syncWakeLock(false);
+    forwardLifecycleToMainFrame('enso:background');
   });
   window.addEventListener('enso:foreground', () => {
     syncForegroundBadge();
@@ -1568,6 +1574,7 @@ async function main(): Promise<void> {
     refreshKeepAliveStatus();
     refreshLocalNotifyPermission();
     syncForegroundPresence();
+    forwardLifecycleToMainFrame('enso:foreground');
   });
   syncForegroundBadge();
   setInterval(() => {
