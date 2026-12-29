@@ -94,6 +94,8 @@ const SCALAR_SETTING_KEYS = [
   'defaultModel',
   'defaultModelFollowLast',
   'titleSummaryModel',
+  'toolBatchLabelModel',
+  'intentPredictionModel',
   'gitCommitModel',
   'imageGenerationModel',
   'memoryDistillModel',
@@ -612,6 +614,8 @@ function previewDisclosureWarnings(
   for (const key of [
     'defaultModel',
     'titleSummaryModel',
+    'toolBatchLabelModel',
+    'intentPredictionModel',
     'gitCommitModel',
     'imageGenerationModel',
     'memoryDistillModel',
@@ -778,6 +782,8 @@ export function planImport(
   for (const key of [
     'defaultModel',
     'titleSummaryModel',
+    'toolBatchLabelModel',
+    'intentPredictionModel',
     'gitCommitModel',
     'imageGenerationModel',
     'memoryDistillModel',
@@ -890,6 +896,8 @@ export function planImport(
   for (const key of [
     'defaultModel',
     'titleSummaryModel',
+    'toolBatchLabelModel',
+    'intentPredictionModel',
     'gitCommitModel',
     'imageGenerationModel',
     'memoryDistillModel',

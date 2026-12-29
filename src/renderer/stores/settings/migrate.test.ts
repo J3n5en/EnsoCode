@@ -637,4 +637,62 @@ describe('设置持久化迁移', () => {
       pluginPresetIds: ['plugin:enso.pstack:poteto', 'plugin:example.demo:review'],
     });
   });
+
+  it('v19 → v20 只让已开启且还没有自己模型的功能继承 titleSummaryModel', () => {
+    const inherited = { providerId: 'title-p', modelId: 'title-m' };
+    const own = { providerId: 'own-p', modelId: 'own-m' };
+    const once = migrateSettings(
+      {
+        titleSummaryModel: inherited,
+        toolBatchLabelEnabled: true,
+        intentPredictionEnabled: false,
+        intentPredictionModel: own,
+      },
+      19
+    ) as Record<string, unknown>;
+    expect(once.toolBatchLabelModel).toEqual(inherited);
+    expect(once.intentPredictionModel).toEqual(own);
+    expect(once.titleSummaryModel).toEqual(inherited);
+    expect(migrateSettings(once, 19)).toEqual(once);
+
+    const disabled = migrateSettings(
+      {
+        titleSummaryModel: inherited,
+        toolBatchLabelEnabled: false,
+        intentPredictionEnabled: false,
+      },
+      19
+    ) as Record<string, unknown>;
+    expect(disabled.toolBatchLabelModel).toBeUndefined();
+    expect(disabled.intentPredictionModel).toBeUndefined();
+
+    const keptNull = migrateSettings(
+      {
+        titleSummaryModel: inherited,
+        toolBatchLabelEnabled: true,
+        toolBatchLabelModel: null,
+      },
+      19
+    ) as Record<string, unknown>;
+    expect(keptNull.toolBatchLabelModel).toBeNull();
+
+    const broken = migrateSettings(
+      {
+        titleSummaryModel: { providerId: 'title-p' },
+        toolBatchLabelEnabled: true,
+        intentPredictionEnabled: true,
+      },
+      19
+    ) as Record<string, unknown>;
+    expect(broken.toolBatchLabelModel).toBeUndefined();
+    expect(broken.intentPredictionModel).toBeUndefined();
+
+    const current = {
+      titleSummaryModel: inherited,
+      toolBatchLabelEnabled: true,
+      intentPredictionEnabled: true,
+    };
+    expect(migrateSettings(current, SETTINGS_VERSION)).toBe(current);
+    expect(migrateSettings(migrateSettings(current, 19), 19)).toEqual(migrateSettings(current, 19));
+  });
 });

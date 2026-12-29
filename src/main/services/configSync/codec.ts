@@ -75,6 +75,8 @@ const STATE_KEYS = [
   'defaultModel',
   'defaultModelFollowLast',
   'titleSummaryModel',
+  'toolBatchLabelModel',
+  'intentPredictionModel',
   'gitCommitModel',
   'imageGenerationModel',
   'memoryDistillModel',
@@ -788,6 +790,8 @@ function validateSubagentModel(raw: unknown): RecordValue {
 const SCALAR_MODEL_REFERENCE_KEYS = [
   'defaultModel',
   'titleSummaryModel',
+  'toolBatchLabelModel',
+  'intentPredictionModel',
   'gitCommitModel',
   'imageGenerationModel',
   'memoryDistillModel',

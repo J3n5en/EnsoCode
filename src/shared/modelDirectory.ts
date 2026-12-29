@@ -109,6 +109,8 @@ export function referencedModelIds(settings: unknown, providerId: unknown): Set<
     'defaultModel',
     'imageGenerationModel',
     'titleSummaryModel',
+    'toolBatchLabelModel',
+    'intentPredictionModel',
     'gitCommitModel',
     'approvalReviewer',
     'classifierModel',

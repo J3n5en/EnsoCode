@@ -30,6 +30,8 @@ export const CONFIG_SYNC_SKIPPED_MODEL_LABELS = [
   'agent model',
   'defaultModel',
   'titleSummaryModel',
+  'toolBatchLabelModel',
+  'intentPredictionModel',
   'gitCommitModel',
   'imageGenerationModel',
   'memoryDistillModel',

@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
   botAssistantModelCandidates,
+  intentPredictionModelCandidates,
   sessionRecapModelCandidates,
   titleModelCandidates,
+  toolBatchLabelModelCandidates,
 } from './titleSummary';
 
 const state = (over: Record<string, unknown> = {}): Record<string, unknown> => ({
@@ -135,5 +137,67 @@ describe('sessionRecapModelCandidates：复用标题总结模型候选链', () =
         modelId: 'session-m',
       })
     ).toEqual([{ providerId: 'session-p', modelId: 'session-m' }]);
+  });
+});
+
+describe('功能各自的模型候选链', () => {
+  const shared = {
+    titleSummaryModel: { providerId: 'title-p', modelId: 'title-m' },
+    defaultModel: { providerId: 'default-p', modelId: 'default-m' },
+  };
+  const session = { providerId: 'session-p', modelId: 'session-m' };
+
+  it('工具批次标签用自己的模型，不读 titleSummaryModel', () => {
+    expect(
+      toolBatchLabelModelCandidates(
+        {
+          ...shared,
+          toolBatchLabelModel: { providerId: 'batch-p', modelId: 'batch-m' },
+        },
+        session
+      )
+    ).toEqual([
+      { providerId: 'batch-p', modelId: 'batch-m' },
+      { providerId: 'default-p', modelId: 'default-m' },
+      session,
+    ]);
+    expect(
+      toolBatchLabelModelCandidates({ ...shared, toolBatchLabelModel: null }, session)
+    ).toEqual([{ providerId: 'default-p', modelId: 'default-m' }, session]);
+  });
+
+  it('意图预测用自己的模型，不读 titleSummaryModel', () => {
+    expect(
+      intentPredictionModelCandidates(
+        {
+          ...shared,
+          intentPredictionModel: { providerId: 'intent-p', modelId: 'intent-m' },
+        },
+        session
+      )
+    ).toEqual([
+      { providerId: 'intent-p', modelId: 'intent-m' },
+      { providerId: 'default-p', modelId: 'default-m' },
+      session,
+    ]);
+    expect(
+      intentPredictionModelCandidates({ ...shared, intentPredictionModel: null }, session)
+    ).toEqual([{ providerId: 'default-p', modelId: 'default-m' }, session]);
+  });
+
+  it('自己的模型与默认或会话模型相同则去重，坏值跳过', () => {
+    expect(
+      toolBatchLabelModelCandidates({
+        ...shared,
+        toolBatchLabelModel: { providerId: 'default-p', modelId: 'default-m' },
+      })
+    ).toEqual([{ providerId: 'default-p', modelId: 'default-m' }]);
+    expect(
+      intentPredictionModelCandidates({
+        ...shared,
+        intentPredictionModel: { providerId: 'intent-p' },
+        defaultModel: null,
+      })
+    ).toEqual([]);
   });
 });

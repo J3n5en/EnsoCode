@@ -132,6 +132,8 @@ export const CLI_FIELD_POLICY = {
   toolBatchLabelEnabled: 'default',
   intentPredictionEnabled: 'default',
   titleSummaryModel: 'default',
+  toolBatchLabelModel: 'default',
+  intentPredictionModel: 'default',
   gitCommitModel: 'default',
   gitCommitPromptCustomized: 'read-only',
   imageGenerationModel: 'default',

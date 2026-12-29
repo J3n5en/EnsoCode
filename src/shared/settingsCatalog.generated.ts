@@ -799,6 +799,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
   },
   { id: 'providers.gitCommitModel', category: 'providers', title: 'Model' },
   { id: 'providers.gitCommitPrompt', category: 'providers', title: 'Prompt' },
+  { id: 'providers.intentPredictionModel', category: 'providers', title: 'Model' },
   {
     id: 'providers.let-the-agent-pick-subagent-models',
     category: 'providers',
@@ -827,13 +828,14 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     title: 'Model Providers',
     description: 'Manage model API providers for this app',
   },
-  { id: 'providers.titleSummaryModel', category: 'providers', title: 'Summarization model' },
+  { id: 'providers.titleSummaryModel', category: 'providers', title: 'Model' },
   {
     id: 'providers.tool-batch-label',
     category: 'providers',
     title: 'Tool batch labels',
     description: 'Summarize each completed tool batch into a short label on collapsed tool groups.',
   },
+  { id: 'providers.toolBatchLabelModel', category: 'providers', title: 'Model' },
   {
     id: 'providers.virtual-models',
     category: 'providers',

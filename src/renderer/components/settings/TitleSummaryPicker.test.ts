@@ -1,5 +1,7 @@
 import type { ModelProvider } from '@shared/types';
-import { createElement } from 'react';
+import { parseHTML } from 'linkedom';
+import { act, createElement } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { TitleSummaryPicker } from './TitleSummaryPicker';
@@ -40,12 +42,16 @@ const harness = vi.hoisted(() => ({
     toolBatchLabelEnabled: false,
     intentPredictionEnabled: false,
     titleSummaryModel: null as { providerId: string; modelId: string } | null,
+    toolBatchLabelModel: null as { providerId: string; modelId: string } | null,
+    intentPredictionModel: null as { providerId: string; modelId: string } | null,
   },
   setTitleSummaryEnabled: vi.fn(),
   setToolBatchLabelEnabled: vi.fn(),
   setIntentPredictionEnabled: vi.fn(),
   setTitleSummaryModel: vi.fn(),
-  pickerProps: null as Record<string, unknown> | null,
+  setToolBatchLabelModel: vi.fn(),
+  setIntentPredictionModel: vi.fn(),
+  pickers: [] as Record<string, unknown>[],
 }));
 
 vi.mock('@/i18n', () => ({
@@ -62,10 +68,14 @@ vi.mock('@/stores/settings', () => ({
       toolBatchLabelEnabled: harness.state.toolBatchLabelEnabled,
       intentPredictionEnabled: harness.state.intentPredictionEnabled,
       titleSummaryModel: harness.state.titleSummaryModel,
+      toolBatchLabelModel: harness.state.toolBatchLabelModel,
+      intentPredictionModel: harness.state.intentPredictionModel,
       setTitleSummaryEnabled: harness.setTitleSummaryEnabled,
       setToolBatchLabelEnabled: harness.setToolBatchLabelEnabled,
       setIntentPredictionEnabled: harness.setIntentPredictionEnabled,
       setTitleSummaryModel: harness.setTitleSummaryModel,
+      setToolBatchLabelModel: harness.setToolBatchLabelModel,
+      setIntentPredictionModel: harness.setIntentPredictionModel,
     }),
 }));
 
@@ -90,7 +100,7 @@ vi.mock('@/stores/oauthCredentials', () => ({
 vi.mock('@/components/chat/ModelPicker', () => ({
   MODEL_PICKER_FORM_TRIGGER_CLASS: 'form-trigger',
   ModelPicker: (props: Record<string, unknown>) => {
-    harness.pickerProps = props;
+    harness.pickers.push(props);
     return createElement('i', {
       'data-title-picker': 'true',
       'data-reasoning-controls': String(props.showReasoningControls),
@@ -98,83 +108,155 @@ vi.mock('@/components/chat/ModelPicker', () => ({
   },
 }));
 
+const row = (html: string, id: string) => html.includes(`data-settings-row="${id}"`);
+
 describe('TitleSummaryPicker', () => {
-  it('开启时展示模型选择（无 reasoning 控件），未选独立模型时提示跟随全局默认', () => {
+  it('三个功能都是顶层行，模型子行只在各自开关打开时出现', () => {
+    harness.pickers = [];
     harness.state.titleSummaryEnabled = true;
-    harness.state.titleSummaryModel = null;
-    const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
-    expect(html).toContain('data-title-picker="true"');
-    // 标题总结不需要推理档位：必须显式关掉级联菜单里的 reasoning 控件
-    expect(html).toContain('data-reasoning-controls="false"');
-    expect(harness.pickerProps?.emptyLabel).toBe('Follows the default model');
-
-    const onSelect = harness.pickerProps?.onSelect;
-    if (typeof onSelect === 'function') onSelect('api', 'model');
-    expect(harness.setTitleSummaryModel).toHaveBeenCalledWith({
-      providerId: 'api',
-      modelId: 'model',
-    });
-  });
-
-  it('已选独立模型时展示模型名与「跟随默认」重置入口', () => {
-    harness.state.titleSummaryEnabled = true;
-    harness.state.titleSummaryModel = { providerId: 'api', modelId: 'model' };
-    const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
-    expect(harness.pickerProps?.modelId).toBe('model');
-    expect(harness.pickerProps?.providerId).toBe('api');
-    expect(html).toContain('Follow default model');
-  });
-
-  it('三个开关都关闭时模型行仍渲染但置灰', () => {
-    harness.state.titleSummaryEnabled = false;
-    harness.state.toolBatchLabelEnabled = false;
-    harness.state.intentPredictionEnabled = false;
-    harness.state.titleSummaryModel = null;
-    const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
-    expect(html).toContain('data-title-picker="true"');
-    expect(harness.pickerProps?.disabled).toBe(true);
-  });
-
-  it('仅开启工具批次标签或意图预测时仍启用共享模型选择行', () => {
-    harness.state.titleSummaryEnabled = false;
-    harness.state.toolBatchLabelEnabled = true;
-    harness.state.intentPredictionEnabled = false;
-    harness.state.titleSummaryModel = null;
-    const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
-    expect(html).toContain('Tool batch labels');
-    expect(html).toContain('data-title-picker="true"');
-    expect(harness.pickerProps?.disabled).toBe(false);
-
     harness.state.toolBatchLabelEnabled = false;
     harness.state.intentPredictionEnabled = true;
-    const htmlIntent = renderToStaticMarkup(createElement(TitleSummaryPicker));
-    expect(htmlIntent).toContain('Composer intent prediction');
-    expect(harness.pickerProps?.disabled).toBe(false);
-  });
-
-  it('总结模型排在会话标题总结、工具批次标签和输入框意图预测之前', () => {
-    harness.state.titleSummaryEnabled = true;
-    harness.state.toolBatchLabelEnabled = true;
-    harness.state.intentPredictionEnabled = true;
+    harness.state.titleSummaryModel = null;
+    harness.state.toolBatchLabelModel = null;
+    harness.state.intentPredictionModel = null;
     const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
-    const model = html.indexOf('Summarization model');
+    expect(html).not.toContain('Summarization model');
     const title = html.indexOf('Conversation title summary');
     const batch = html.indexOf('Tool batch labels');
     const intent = html.indexOf('Composer intent prediction');
-    expect(model).toBeGreaterThanOrEqual(0);
-    expect(title).toBeGreaterThan(model);
+    expect(title).toBeGreaterThanOrEqual(0);
     expect(batch).toBeGreaterThan(title);
     expect(intent).toBeGreaterThan(batch);
+    expect(row(html, 'providers.conversation-title-summary')).toBe(true);
+    expect(row(html, 'providers.tool-batch-label')).toBe(true);
+    expect(row(html, 'providers.composer-intent-prediction')).toBe(true);
+    expect(row(html, 'providers.titleSummaryModel')).toBe(true);
+    expect(row(html, 'providers.toolBatchLabelModel')).toBe(false);
+    expect(row(html, 'providers.intentPredictionModel')).toBe(true);
+    expect(harness.pickers).toHaveLength(2);
+    expect(html).toContain('data-reasoning-controls="false"');
+    expect(harness.pickers[0]?.emptyLabel).toBe('Follows the default model');
+    expect(harness.pickers[0]?.showReasoningControls).toBe(false);
+  });
+
+  it('三个开关都关闭时不渲染任何模型子行', () => {
+    harness.pickers = [];
+    harness.state.titleSummaryEnabled = false;
+    harness.state.toolBatchLabelEnabled = false;
+    harness.state.intentPredictionEnabled = false;
+    harness.state.titleSummaryModel = { providerId: 'api', modelId: 'model' };
+    const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
+    expect(html).not.toContain('data-title-picker="true"');
+    expect(row(html, 'providers.titleSummaryModel')).toBe(false);
+    expect(row(html, 'providers.toolBatchLabelModel')).toBe(false);
+    expect(row(html, 'providers.intentPredictionModel')).toBe(false);
+  });
+
+  it('每个功能单独选模型和改回跟随默认', () => {
+    harness.pickers = [];
+    harness.state.titleSummaryEnabled = true;
+    harness.state.toolBatchLabelEnabled = true;
+    harness.state.intentPredictionEnabled = true;
+    harness.state.titleSummaryModel = { providerId: 'api', modelId: 'model' };
+    harness.state.toolBatchLabelModel = { providerId: 'api', modelId: 'model' };
+    harness.state.intentPredictionModel = { providerId: 'api', modelId: 'model' };
+    const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
+    expect(harness.pickers).toHaveLength(3);
+    expect(html.match(/Follow default model/g)).toHaveLength(3);
+    const select = (index: number, modelId: string) => {
+      const onSelect = harness.pickers[index]?.onSelect;
+      if (typeof onSelect !== 'function') throw new Error('missing onSelect');
+      onSelect('api', modelId);
+    };
+    select(0, 'title-model');
+    select(1, 'batch-model');
+    select(2, 'intent-model');
+    expect(harness.setTitleSummaryModel).toHaveBeenCalledWith({
+      providerId: 'api',
+      modelId: 'title-model',
+    });
+    expect(harness.setToolBatchLabelModel).toHaveBeenCalledWith({
+      providerId: 'api',
+      modelId: 'batch-model',
+    });
+    expect(harness.setIntentPredictionModel).toHaveBeenCalledWith({
+      providerId: 'api',
+      modelId: 'intent-model',
+    });
+  });
+
+  it('不可用警告只出现在选了不存在模型的功能上', () => {
+    harness.pickers = [];
+    harness.state.titleSummaryEnabled = true;
+    harness.state.toolBatchLabelEnabled = true;
+    harness.state.intentPredictionEnabled = false;
+    harness.state.titleSummaryModel = { providerId: 'missing', modelId: 'gone' };
+    harness.state.toolBatchLabelModel = { providerId: 'api', modelId: 'model' };
+    const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
+    const warning = 'Selected model is unavailable — falls back to the default model.';
+    expect(html.split(warning)).toHaveLength(2);
+    const titleAt = html.indexOf('data-settings-row="providers.titleSummaryModel"');
+    const batchAt = html.indexOf('data-settings-row="providers.toolBatchLabelModel"');
+    const warningAt = html.indexOf(warning);
+    expect(warningAt).toBeGreaterThan(titleAt);
+    expect(warningAt).toBeLessThan(batchAt);
   });
 
   it('允许选择 Cursor SDK (Local) 作为标题总结模型，但仍排除 agy cli', () => {
+    harness.pickers = [];
     harness.state.titleSummaryEnabled = true;
+    harness.state.toolBatchLabelEnabled = false;
+    harness.state.intentPredictionEnabled = false;
     harness.state.titleSummaryModel = { providerId: 'cursor-local', modelId: 'composer-2.5' };
     const html = renderToStaticMarkup(createElement(TitleSummaryPicker));
-    const listed = (harness.pickerProps?.providers as ModelProvider[] | undefined) ?? [];
+    const listed = (harness.pickers[0]?.providers as ModelProvider[] | undefined) ?? [];
     expect(listed.map((p) => p.id)).toEqual(['api', 'cursor-local']);
-    expect(harness.pickerProps?.providerId).toBe('cursor-local');
-    expect(harness.pickerProps?.modelId).toBe('composer-2.5');
+    expect(harness.pickers[0]?.providerId).toBe('cursor-local');
+    expect(harness.pickers[0]?.modelId).toBe('composer-2.5');
     expect(html).not.toContain('Selected model is unavailable');
+  });
+
+  it('改回跟随默认时只清自己的模型', async () => {
+    const dom = parseHTML('<html><body><div id="root"></div></body></html>');
+    vi.stubGlobal('window', dom.window);
+    vi.stubGlobal('document', dom.document);
+    vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+    harness.setTitleSummaryModel.mockClear();
+    harness.setToolBatchLabelModel.mockClear();
+    harness.setIntentPredictionModel.mockClear();
+    harness.pickers = [];
+    harness.state.titleSummaryEnabled = true;
+    harness.state.toolBatchLabelEnabled = true;
+    harness.state.intentPredictionEnabled = true;
+    harness.state.titleSummaryModel = { providerId: 'api', modelId: 'model' };
+    harness.state.toolBatchLabelModel = { providerId: 'api', modelId: 'model' };
+    harness.state.intentPredictionModel = { providerId: 'api', modelId: 'model' };
+    const container = dom.document.getElementById('root');
+    if (!container) throw new Error('missing root');
+    const root: Root = createRoot(container);
+    try {
+      await act(async () => {
+        root.render(createElement(TitleSummaryPicker));
+      });
+      const resets = [...container.querySelectorAll('button')].filter(
+        (button) => button.textContent === 'Follow default model'
+      );
+      expect(resets).toHaveLength(3);
+      await act(async () => {
+        resets[1]?.click();
+      });
+      expect(harness.setToolBatchLabelModel).toHaveBeenCalledWith(null);
+      expect(harness.setTitleSummaryModel).not.toHaveBeenCalled();
+      expect(harness.setIntentPredictionModel).not.toHaveBeenCalled();
+    } finally {
+      await act(async () => {
+        root.unmount();
+      });
+      await act(async () => {
+        await new Promise((resolve) => setImmediate(resolve));
+      });
+      vi.unstubAllGlobals();
+    }
   });
 });

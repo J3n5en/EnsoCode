@@ -13,16 +13,23 @@ function asModelRef(value: unknown): DefaultModelRef | null {
   return { providerId, modelId };
 }
 
-/** 回退链：独立标题模型 → 全局默认 → 当前会话模型（去重；全空则静默跳过）。
+/** 各功能自己的模型字段。null / 缺省 / 坏值都跳过，接着走全局默认，再走会话模型。 */
+export type SummaryFeatureModelKey =
+  | 'titleSummaryModel'
+  | 'toolBatchLabelModel'
+  | 'intentPredictionModel';
+
+/** 回退链：该功能自己的模型 → 全局默认 → 当前会话模型（去重；全空则静默跳过）。
  * 会话模型来自渲染层（不可信），同样走收窄；很多用户从不设全局默认，只在会话里选模，
  * 没有这一级兑底功能对他们永远不生效。 */
-export function titleModelCandidates(
+export function featureModelCandidates(
   state: Record<string, unknown> | undefined,
+  key: SummaryFeatureModelKey,
   sessionModel?: DefaultModelRef
 ): DefaultModelRef[] {
   const candidates: DefaultModelRef[] = [];
   for (const ref of [
-    asModelRef(state?.titleSummaryModel),
+    asModelRef(state?.[key]),
     asModelRef(state?.defaultModel),
     asModelRef(sessionModel),
   ]) {
@@ -33,6 +40,27 @@ export function titleModelCandidates(
     candidates.push(ref);
   }
   return candidates;
+}
+
+export function titleModelCandidates(
+  state: Record<string, unknown> | undefined,
+  sessionModel?: DefaultModelRef
+): DefaultModelRef[] {
+  return featureModelCandidates(state, 'titleSummaryModel', sessionModel);
+}
+
+export function toolBatchLabelModelCandidates(
+  state: Record<string, unknown> | undefined,
+  sessionModel?: DefaultModelRef
+): DefaultModelRef[] {
+  return featureModelCandidates(state, 'toolBatchLabelModel', sessionModel);
+}
+
+export function intentPredictionModelCandidates(
+  state: Record<string, unknown> | undefined,
+  sessionModel?: DefaultModelRef
+): DefaultModelRef[] {
+  return featureModelCandidates(state, 'intentPredictionModel', sessionModel);
 }
 
 /** Bot 辅助任务（如自动设置能力）：Bot 助理模型 → 全局默认 */

@@ -342,7 +342,7 @@ import { readAllSessionReminders, readSessionReminders } from '../services/sessi
 import { SourceAuthorityRegistry } from '../services/sourceAuthorityRegistry';
 import { getSshConnectionStore, sshExecOptionsFromSecret } from '../services/sshConnectionStore';
 import { SubagentProgressPush } from '../services/subagentProgressPush';
-import { titleModelCandidates } from '../services/titleSummary';
+import { titleModelCandidates, toolBatchLabelModelCandidates } from '../services/titleSummary';
 import {
   createUpstreamRecoveryService,
   type UpstreamRecoveryService,
@@ -2215,15 +2215,14 @@ async function requestTitleSummary(
   if (state?.titleSummaryEnabled !== true) {
     return { ok: false, error: 'title summary disabled' };
   }
-  const candidates = await resolveTitleCandidates(state, sessionModel);
+  const candidates = await resolveCandidateRefs(titleModelCandidates(state, sessionModel));
   if (!candidates) return { ok: false, error: 'model credentials unavailable' };
   if (candidates.length === 0) return { ok: false, error: 'no usable title model' };
   return summarizeConversationTitle(conversationId, input, candidates);
 }
 
-async function resolveTitleCandidates(
-  state: Record<string, unknown>,
-  sessionModel?: { providerId: string; modelId: string }
+async function resolveCandidateRefs(
+  refs: readonly { providerId: string; modelId: string }[]
 ): Promise<SpawnModelConfig[] | null> {
   let credentialKeys: ReadonlySet<string>;
   try {
@@ -2232,7 +2231,7 @@ async function resolveTitleCandidates(
     return null;
   }
   const candidates: SpawnModelConfig[] = [];
-  for (const candidate of titleModelCandidates(state, sessionModel)) {
+  for (const candidate of refs) {
     const resolved = resolveModelSelection(candidate.providerId, candidate.modelId, credentialKeys);
     if (resolved.ok && resolved.selection) {
       candidates.push(resolved.selection.config);
@@ -2249,13 +2248,13 @@ async function resolveTitleCandidates(
 
 const TOOL_BATCH_LABEL_TIMEOUT_MS = 15_000;
 
-/** 工具批次标签有独立开关（缺省关），与 AI 标题共用模型回退链；任何失败静默跳过，组头照旧显示计数 */
+/** 工具批次标签有独立开关和独立模型（都缺省关 / 跟随默认）；任何失败静默跳过，组头照旧显示计数 */
 async function labelToolBatch(identity: SessionIdentity, digest: ToolBatchDigest): Promise<void> {
   const state = (
     readSettings()?.['enso-settings'] as { state?: Record<string, unknown> } | undefined
   )?.state;
   if (state?.toolBatchLabelEnabled !== true) return;
-  const candidates = await resolveTitleCandidates(state);
+  const candidates = await resolveCandidateRefs(toolBatchLabelModelCandidates(state));
   if (!candidates?.length) return;
   try {
     const label = cleanToolBatchLabel(

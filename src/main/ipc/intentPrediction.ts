@@ -5,7 +5,7 @@ import { completeText, resolveModelSelection } from '../services/agentHost';
 import { createIntentPredictor } from '../services/intentPrediction';
 import { readStoredOauthCredentialKeys } from '../services/oauthProviders';
 import { isMainRenderer } from '../services/renderers';
-import { titleModelCandidates } from '../services/titleSummary';
+import { intentPredictionModelCandidates } from '../services/titleSummary';
 import { readSettings } from './settings';
 
 function settingsState(): Record<string, unknown> | undefined {
@@ -24,7 +24,7 @@ export function registerIntentPredictionHandlers(): void {
         return null;
       }
       const candidates: SpawnModelConfig[] = [];
-      for (const candidate of titleModelCandidates(state, sessionModel)) {
+      for (const candidate of intentPredictionModelCandidates(state, sessionModel)) {
         const resolved = resolveModelSelection(
           candidate.providerId,
           candidate.modelId,
