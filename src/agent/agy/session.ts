@@ -167,6 +167,7 @@ interface Sink {
 interface SteerMatch {
   text: string;
   imageCount: number;
+  timestamp?: number;
 }
 
 interface Segment {
@@ -557,6 +558,58 @@ export async function openAgySession(options: {
       }
     };
 
+    const sendPromptTurn = async (input: AgyTurnInput): Promise<AgyTurnResult> => {
+      // 没被 pi 送进上下文的插话段（比如被撤回）不再等，也不再收它们的输出
+      const orphans = segments.filter((segment) => !segment.sink);
+      for (const segment of orphans) finish(segment);
+      if (orphans.length > 0) release(orphans);
+      if (phase.phase !== 'session-ready') throw new Error(`agy session is ${phase.phase}`);
+      phase = transitionAgySession(phase, { type: 'prompt-started' });
+      const flags = instructionFlags(input, sentMode, sentRuntime, sentAppend);
+      const replayHistory = !replayDelivered ? input.replayHistory : undefined;
+      const extraSlash = dynamicSlashCommands.size > 0 ? [...dynamicSlashCommands] : undefined;
+      const blocks = buildAgyPrompt({
+        messages: input.messages,
+        interactionMode: flags.mode,
+        includeInstructions: flags.includeInstructions,
+        includeRuntimeInfo: flags.includeRuntimeInfo,
+        modelLabel: input.modelLabel,
+        ensoTools,
+        takeoverTools: options.takeoverTools === true,
+        ...(flags.includeAppend ? { systemAppend: flags.append } : {}),
+        ...(replayHistory ? { replayHistory } : {}),
+        ...(extraSlash ? { extraSlashCommands: extraSlash } : {}),
+      });
+      try {
+        await alignSession(proc.rpc, sessionId, state, input);
+      } catch (error) {
+        const wrapped = attachStderrToError(error, proc.stderr());
+        fail(wrapped instanceof Error ? wrapped.message : String(wrapped));
+        throw wrapped;
+      }
+      if (input.signal?.aborted) {
+        proc.rpc.notify('session/cancel', { sessionId });
+        phase = transitionAgySession(phase, { type: 'prompt-finished' });
+        return emptyTurn(sessionId, 'aborted');
+      }
+      const stepBaselineIdx = snapshotAgyStepBaseline(cliDir, sessionId);
+      const segment = newSegment();
+      segments.push(segment);
+      sendPrompt(segment, sessionId, blocks);
+      return follow(
+        [segment],
+        input,
+        () => {
+          if (replayHistory) replayDelivered = true;
+          if (slashCommand(input.messages)) return;
+          if (flags.includeInstructions) sentMode = flags.mode;
+          if (flags.includeRuntimeInfo) sentRuntime = flags.runtime;
+          if (flags.includeAppend) sentAppend = flags.append;
+        },
+        stepBaselineIdx
+      );
+    };
+
     return {
       phase: () => phase,
       sessionId: () =>
@@ -567,57 +620,24 @@ export async function openAgySession(options: {
       resumeFailed,
       ensoTools,
       async turn(input) {
-        const adopted = adoptSteered(segments, input.messages);
-        if (adopted.length > 0) return follow(adopted, input);
-        // 没被 pi 送进上下文的插话段（比如被撤回）不再等，也不再收它们的输出
-        const orphans = segments.filter((segment) => !segment.sink);
-        for (const segment of orphans) finish(segment);
-        release(orphans);
-        if (phase.phase !== 'session-ready') throw new Error(`agy session is ${phase.phase}`);
-        phase = transitionAgySession(phase, { type: 'prompt-started' });
-        const flags = instructionFlags(input, sentMode, sentRuntime, sentAppend);
-        const replayHistory = !replayDelivered ? input.replayHistory : undefined;
-        const extraSlash = dynamicSlashCommands.size > 0 ? [...dynamicSlashCommands] : undefined;
-        const blocks = buildAgyPrompt({
-          messages: input.messages,
-          interactionMode: flags.mode,
-          includeInstructions: flags.includeInstructions,
-          includeRuntimeInfo: flags.includeRuntimeInfo,
-          modelLabel: input.modelLabel,
-          ensoTools,
-          takeoverTools: options.takeoverTools === true,
-          ...(flags.includeAppend ? { systemAppend: flags.append } : {}),
-          ...(replayHistory ? { replayHistory } : {}),
-          ...(extraSlash ? { extraSlashCommands: extraSlash } : {}),
-        });
-        try {
-          await alignSession(proc.rpc, sessionId, state, input);
-        } catch (error) {
-          const wrapped = attachStderrToError(error, proc.stderr());
-          fail(wrapped instanceof Error ? wrapped.message : String(wrapped));
-          throw wrapped;
+        const { adopted, unmatched } = adoptSteered(segments, input.messages);
+        if (adopted.length > 0) {
+          // 已被跳过的早期未认领插话段（如已撤回）立刻收口摘除，防止占住 owner()
+          const lastAdoptedIndex = segments.indexOf(adopted.at(-1)!);
+          const skippedOrphans = segments.filter(
+            (segment, idx) =>
+              idx < lastAdoptedIndex && !segment.sink && !adopted.includes(segment)
+          );
+          for (const segment of skippedOrphans) finish(segment);
+          if (skippedOrphans.length > 0) release(skippedOrphans);
+
+          const firstResult = await follow(adopted, input);
+          if (unmatched.length === 0 || firstResult.stopReason === 'aborted') return firstResult;
+          // 混合批次中尚未发给 agy 的尾部 user 消息继续顺序发出，绝不静默丢弃
+          const restResult = await sendPromptTurn({ ...input, messages: unmatched });
+          return mergeTurnResults(firstResult, restResult);
         }
-        if (input.signal?.aborted) {
-          proc.rpc.notify('session/cancel', { sessionId });
-          phase = transitionAgySession(phase, { type: 'prompt-finished' });
-          return emptyTurn(sessionId, 'aborted');
-        }
-        const stepBaselineIdx = snapshotAgyStepBaseline(cliDir, sessionId);
-        const segment = newSegment();
-        segments.push(segment);
-        sendPrompt(segment, sessionId, blocks);
-        return follow(
-          [segment],
-          input,
-          () => {
-            if (replayHistory) replayDelivered = true;
-            if (slashCommand(input.messages)) return;
-            if (flags.includeInstructions) sentMode = flags.mode;
-            if (flags.includeRuntimeInfo) sentRuntime = flags.runtime;
-            if (flags.includeAppend) sentAppend = flags.append;
-          },
-          stepBaselineIdx
-        );
+        return sendPromptTurn(input);
       },
       steer(messages) {
         if (!steerable || phase.phase !== 'prompting') return false;
@@ -639,7 +659,15 @@ export async function openAgySession(options: {
           .filter(Boolean)
           .join('\n\n');
         const matchImageCount = steeredUsers.reduce((sum, msg) => sum + userImages(msg).length, 0);
-        const segment = newSegment({ text: matchText, imageCount: matchImageCount });
+        const singleTimestamp =
+          steeredUsers.length === 1 && typeof steeredUsers[0]?.timestamp === 'number'
+            ? steeredUsers[0].timestamp
+            : undefined;
+        const segment = newSegment({
+          text: matchText,
+          imageCount: matchImageCount,
+          ...(singleTimestamp !== undefined ? { timestamp: singleTimestamp } : {}),
+        });
         segments.push(segment);
         step(latest, { type: 'steer' });
         sendPrompt(segment, sessionId, blocks);
@@ -675,37 +703,84 @@ export async function openAgySession(options: {
   }
 }
 
-const PI_IMAGE_NORMALIZE_HINT_RE =
-  /(?:^|\r?\n)+\[Image(?:: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by [\d.]+ to map to original image\.| converted from [^\]]+\.| omitted: [^\]]+\.)\]/g;
+const TRAILING_PI_IMAGE_HINT_RE =
+  /(?:^|\r?\n)(\[Image(?:: original \d+x\d+, displayed at \d+x\d+\. Multiply coordinates by [\d.]+ to map to original image\.| converted from [^\]]+\.| omitted: [^\]]+\.)\])$/;
 
-function stripSteerTransformations(text: string): string {
-  const withoutContext = stripInjectedUserContext(text);
-  if (!withoutContext.includes('[Image')) return withoutContext;
-  PI_IMAGE_NORMALIZE_HINT_RE.lastIndex = 0;
-  return withoutContext.replace(PI_IMAGE_NORMALIZE_HINT_RE, '');
+function stripSteerTransformations(text: string): { text: string; omittedImages: number } {
+  let current = stripInjectedUserContext(text);
+  let omittedImages = 0;
+  if (!current.includes('[Image')) return { text: current, omittedImages };
+
+  let strippedAny = false;
+  for (;;) {
+    const match = TRAILING_PI_IMAGE_HINT_RE.exec(current);
+    if (!match) break;
+    if (match[1]?.startsWith('[Image omitted:')) omittedImages += 1;
+    current = current.slice(0, match.index);
+    strippedAny = true;
+  }
+  // pi 在原文与 hint 块之间固定插入 `\n\n`，上面循环剥掉了每个 hint 前的单个 `\n`，此处再剥离分隔用的第二个 `\n`
+  if (strippedAny && current.endsWith('\n')) {
+    current = current.slice(0, current.endsWith('\r\n') ? -2 : -1);
+  }
+  return { text: current, omittedImages };
 }
 
 function matchesSteeredMessage(message: PromptMessage, expected: SteerMatch): boolean {
-  if (userImages(message).length !== expected.imageCount) return false;
-  const raw = userText(message);
-  const stripped = stripSteerTransformations(raw);
+  if (
+    expected.timestamp !== undefined &&
+    typeof message.timestamp === 'number' &&
+    message.timestamp !== expected.timestamp
+  ) {
+    return false;
+  }
+  const { text: stripped, omittedImages } = stripSteerTransformations(userText(message));
+  if (userImages(message).length + omittedImages !== expected.imageCount) return false;
   if (expected.text === '') return stripped.trim() === '';
-  return stripped === expected.text || raw.startsWith(expected.text);
+  return stripped === expected.text;
 }
 
 /** pi 在这个边界送进来的 user 消息里，按顺序认出之前插话发出、还没人接的段 */
-function adoptSteered(segments: readonly Segment[], messages: readonly PromptMessage[]): Segment[] {
+function adoptSteered(
+  segments: readonly Segment[],
+  messages: readonly PromptMessage[]
+): { adopted: Segment[]; unmatched: PromptMessage[] } {
   const queued = segments.filter(
     (segment) => segment.steerMatch !== undefined && !segment.sink && !segment.aborted
   );
   const adopted: Segment[] = [];
+  const unmatched: PromptMessage[] = [];
+  let qIdx = 0;
   for (const message of trailingUserMessages(messages)) {
-    const next = queued[adopted.length];
-    if (next?.steerMatch !== undefined && matchesSteeredMessage(message, next.steerMatch)) {
-      adopted.push(next);
+    let matched: Segment | undefined;
+    for (let i = qIdx; i < queued.length; i += 1) {
+      const candidate = queued[i]!;
+      if (candidate.steerMatch !== undefined && matchesSteeredMessage(message, candidate.steerMatch)) {
+        matched = candidate;
+        qIdx = i + 1;
+        break;
+      }
     }
+    if (matched) adopted.push(matched);
+    else unmatched.push(message);
   }
-  return adopted;
+  return { adopted, unmatched };
+}
+
+function mergeTurnResults(first: AgyTurnResult, second: AgyTurnResult): AgyTurnResult {
+  return {
+    stopReason: second.stopReason,
+    text: `${first.text}${second.text}`,
+    thinking: `${first.thinking}${second.thinking}`,
+    tools: [...first.tools, ...second.tools],
+    sessionId: second.sessionId,
+    usage: second.usage,
+    ...(second.contextWindow !== undefined
+      ? { contextWindow: second.contextWindow }
+      : first.contextWindow !== undefined
+        ? { contextWindow: first.contextWindow }
+        : {}),
+  };
 }
 
 function combine(taken: readonly Segment[], sessionId: string, aborted: boolean): AgyTurnResult {
