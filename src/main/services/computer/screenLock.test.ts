@@ -3,7 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { macLockStateFromIoreg, watchScreenLock } from './screenLock';
 
 vi.mock('electron', () => ({ powerMonitor: { on: vi.fn() } }));
+const sessionLocked = vi.hoisted(() => vi.fn<() => boolean | null>());
+vi.mock('./winLock/session', () => ({ winSessionLockedState: sessionLocked }));
+vi.mock('./winSecureDesktop', () => ({ winDesktopLockedState: () => false }));
 afterEach(() => {
+  sessionLocked.mockReset();
   vi.useRealTimers();
 });
 
@@ -65,6 +69,28 @@ describe('watchScreenLock', () => {
     );
     expect(macLockStateFromIoreg('  |   "IOConsoleLocked" = No\n')).toBe(false);
     expect(macLockStateFromIoreg('')).toBe(false);
+  });
+
+  it('keeps the Windows lock cover on the accessible Default desktop until the session unlocks', async () => {
+    vi.useFakeTimers();
+    let active = false;
+    sessionLocked.mockReturnValue(true);
+    const { monitor, watcher, seen } = watch('win32', undefined, { shouldPoll: () => active });
+    monitor.emit('lock-screen');
+    await vi.advanceTimersByTimeAsync(60_000);
+    active = true;
+    watcher.syncPolling();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(seen).toEqual([true]);
+
+    sessionLocked.mockReturnValue(null);
+    monitor.emit('resume');
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(seen).toEqual([true]);
+
+    sessionLocked.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(seen).toEqual([true, false]);
   });
 
   it('detects an unlock that the system event missed by probing while locked', async () => {
