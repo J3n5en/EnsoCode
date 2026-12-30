@@ -53,6 +53,7 @@ import {
 } from '@/components/ui/context-menu';
 import {
   Menu,
+  MenuGroup,
   MenuGroupLabel,
   MenuItem,
   MenuPopup,
@@ -643,7 +644,7 @@ export function SidePanelTab(props: IDockviewPanelHeaderProps<{ favicon?: string
   );
 }
 
-function NewTabMenu({
+export function NewTabMenu({
   onNewTerminal,
   onNewChanges,
   onNewFiles,
@@ -786,13 +787,15 @@ function NewTabMenu({
         {existingSideQuestions && existingSideQuestions.length > 0 && onOpenSideQuestion ? (
           <>
             <MenuSeparator />
-            <MenuGroupLabel>{t('Side Questions')}</MenuGroupLabel>
-            {existingSideQuestions.map((sq) => (
-              <MenuItem key={`sq:${sq.id}`} onClick={() => onOpenSideQuestion(sq.id, sq.title)}>
-                <MessageCircle className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-                <span className="max-w-44 truncate">{sq.title}</span>
-              </MenuItem>
-            ))}
+            <MenuGroup>
+              <MenuGroupLabel>{t('Side Questions')}</MenuGroupLabel>
+              {existingSideQuestions.map((sq) => (
+                <MenuItem key={`sq:${sq.id}`} onClick={() => onOpenSideQuestion(sq.id, sq.title)}>
+                  <MessageCircle className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  <span className="max-w-44 truncate">{sq.title}</span>
+                </MenuItem>
+              ))}
+            </MenuGroup>
           </>
         ) : null}
       </MenuPopup>

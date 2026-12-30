@@ -287,6 +287,23 @@ describe('formatSideQuestionHandoff', () => {
       })
     ).toBeNull();
   });
+
+  it('将支线用户消息里嵌套的 <quote> 标签转为 Markdown 引用，避免在 handoff 摘要中裸露标签', () => {
+    const result = formatSideQuestionHandoff({
+      messages: [
+        msg('user', '<quote>\n热分叉优先 + 冷回退\n</quote>\n切模型会丢上下文吗？'),
+        msg('assistant', '不会，会从父 jsonl 回退。'),
+      ],
+      sideQuestionId: 'sq-nested',
+      title: '回退细节',
+    });
+    expect(result).not.toBeNull();
+    expect(result?.body).not.toContain('<quote>');
+    expect(result?.body).not.toContain('</quote>');
+    expect(result?.body).toContain('> 热分叉优先 + 冷回退');
+    expect(result?.body).toContain('切模型会丢上下文吗？');
+    expect(result?.body).toContain('不会，会从父 jsonl 回退。');
+  });
 });
 
 describe('lastAssistantText & formatBtwHandoff', () => {

@@ -1,5 +1,5 @@
 import type { DefaultModelRef } from './defaultModel';
-import { INLINE_QUOTE_REF, type QuoteBlock } from './quoteBlock';
+import { INLINE_QUOTE_REF, type QuoteBlock, quotesAsMarkdown } from './quoteBlock';
 import type { ApprovalMode, ProjectedMessage, ThinkingLevel } from './types/agent';
 import { APPROVAL_MODES, THINKING_LEVELS } from './types/agentConstants';
 
@@ -461,8 +461,8 @@ export function formatSideQuestionHandoff(input: {
         .map((part) => part.text)
         .join('')
         .trim();
-      const cleaned = stripSideQuestionWrapper(
-        raw.replace(/^<role>\n[\s\S]*?\n<\/role>\n\n/, '')
+      const cleaned = quotesAsMarkdown(
+        stripSideQuestionWrapper(raw.replace(/^<role>\n[\s\S]*?\n<\/role>\n\n/, '')).trim()
       ).trim();
       if (cleaned) {
         flushTools();
