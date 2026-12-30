@@ -6022,6 +6022,7 @@ export const zhTranslations: Record<string, string> = {
   'Exit compare': '退出对比',
   'Exit source editor': '退出源码编辑',
   'Export artifact': '导出产物',
+  'Export HTML file': '导出 HTML 文件',
   'Failed to export artifact': '导出产物失败',
   'Failed to submit': '提交失败',
   'Hide resolved': '隐藏已解决',

@@ -169,30 +169,37 @@ export function vizThemeMessage(theme: VizTheme) {
   return { type: 'enso-viz-theme', theme, tokens: vizTokens(theme) } as const;
 }
 
+export type SandboxImageFormat = 'png' | 'svg';
+
 /** 宿主 → 内层：请把当前内容导成图片；id 用来把回包对上是哪一次点击 */
 export function vizSaveImageMessage(id: number) {
   return { type: 'enso-viz-save-image', id } as const;
 }
 
-export type VizImageReply =
+export type SandboxImageReply<TType extends string = 'enso-viz-image'> =
   | {
-      type: 'enso-viz-image';
+      type: TType;
       id: number;
       kind: 'png';
       dataUrl: string;
       width: number;
       height: number;
     }
-  | { type: 'enso-viz-image'; id: number; kind: 'svg'; svg: string; reason: string }
-  | { type: 'enso-viz-image'; id: number; kind: 'failed'; reason: string };
+  | { type: TType; id: number; kind: 'svg'; svg: string; reason: string }
+  | { type: TType; id: number; kind: 'failed'; reason: string };
+
+export type VizImageReply = SandboxImageReply<'enso-viz-image'>;
 
 const PNG_DATA_URL = 'data:image/png;base64,';
 
 /** 内层是同源的不可信内容，回包一律按 unknown 收窄：形状、类型、体积都要卡 */
-export function parseVizImageReply(data: unknown): VizImageReply | null {
+export function parseSandboxImageReply<TType extends string>(
+  data: unknown,
+  expectedType: TType
+): SandboxImageReply<TType> | null {
   if (!data || typeof data !== 'object') return null;
   const msg = data as Record<string, unknown>;
-  if (msg.type !== 'enso-viz-image') return null;
+  if (msg.type !== expectedType) return null;
   const id = msg.id;
   if (typeof id !== 'number' || !Number.isFinite(id)) return null;
   if (msg.kind === 'png') {
@@ -201,22 +208,26 @@ export function parseVizImageReply(data: unknown): VizImageReply | null {
     if (dataUrl.length > VIZ_IMAGE_MAX_CHARS) return null;
     if (typeof width !== 'number' || typeof height !== 'number') return null;
     if (!(width > 0) || !(height > 0)) return null;
-    return { type: msg.type, id, kind: 'png', dataUrl, width, height };
+    return { type: expectedType, id, kind: 'png', dataUrl, width, height };
   }
   if (msg.kind === 'svg') {
     const { svg, reason } = msg;
     if (typeof svg !== 'string' || !svg.includes('<svg')) return null;
     if (svg.length > VIZ_IMAGE_MAX_CHARS) return null;
-    return { type: msg.type, id, kind: 'svg', svg, reason: String(reason ?? '').slice(0, 200) };
+    return { type: expectedType, id, kind: 'svg', svg, reason: String(reason ?? '').slice(0, 200) };
   }
   if (msg.kind === 'failed')
     return {
-      type: msg.type,
+      type: expectedType,
       id,
       kind: 'failed',
       reason: String(msg.reason ?? '').slice(0, 200),
     };
   return null;
+}
+
+export function parseVizImageReply(data: unknown): VizImageReply | null {
+  return parseSandboxImageReply(data, 'enso-viz-image');
 }
 
 export type VizFailure = { kind: 'timedOut' } | { kind: 'error'; message: string };
@@ -346,20 +357,30 @@ addEventListener('load',report);
  * 只有内层拿得到用户内容的 DOM（沙箱是不透明源，父窗口够不着），所以序列化和栅格化都必须在这里做。
  * 图片文档没有 CSS 变量、没有外部字体、没有网络，计算样式必须在这边烤成实际颜色，否则导出的是无主题的裸色。
  */
-export function vizExportRuntime(): string {
+export interface VizExportRuntimeOptions {
+  requestType?: string;
+  replyType?: string;
+  bgVar?: string;
+}
+
+export function vizExportRuntime(options: VizExportRuntimeOptions = {}): string {
   const config = scriptSafeJson({
     scale: VIZ_EXPORT_SCALE,
     maxSide: MAX_CANVAS_SIDE,
     maxChars: VIZ_IMAGE_MAX_CHARS,
+    requestType: options.requestType ?? 'enso-viz-save-image',
+    replyType: options.replyType ?? 'enso-viz-image',
+    bgVar: options.bgVar ?? '--enso-viz-bg',
   });
   return `(()=>{
 const CFG=${config};
 const SVGNS='http://www.w3.org/2000/svg';
 const HTMLNS='http://www.w3.org/1999/xhtml';
 const DROP=new Set(['script','style','link','template','iframe','object','embed','video','audio','noscript']);
+const SKIP_ATTRS=new Set(['data-enso-src','data-enso-pick-hover','data-enso-pick-selected']);
 // SVG 子树只带绘制属性；fill:none 这类值有语义，不能像 HTML 那样过滤
 const PAINT=['fill','fill-opacity','fill-rule','stroke','stroke-width','stroke-opacity','stroke-linecap','stroke-linejoin','opacity','visibility','font-family','font-size','font-weight','font-style','letter-spacing','text-anchor','text-decoration','dominant-baseline','stop-color','stop-opacity','paint-order','marker-start','marker-mid','marker-end'];
-const LAYOUT=['display','position','box-sizing','color','background-color','background-image','background-position','background-repeat','background-size','border-top-width','border-right-width','border-bottom-width','border-left-width','border-top-style','border-right-style','border-bottom-style','border-left-style','border-top-color','border-right-color','border-bottom-color','border-left-color','border-top-left-radius','border-top-right-radius','border-bottom-left-radius','border-bottom-right-radius','font-family','font-size','font-weight','font-style','line-height','text-align','text-decoration-line','text-decoration-color','white-space','word-break','letter-spacing','margin-top','margin-right','margin-bottom','margin-left','padding-top','padding-right','padding-bottom','padding-left','opacity','transform','transform-origin','box-shadow','flex-direction','flex-wrap','flex-grow','flex-shrink','flex-basis','align-items','align-self','justify-content','gap','row-gap','column-gap','grid-template-columns','grid-template-rows','width','height','max-width','overflow','vertical-align','list-style-type','list-style-position','border-collapse','border-spacing'];
+const LAYOUT=['display','position','box-sizing','color','background-color','background-image','background-position','background-repeat','background-size','border-top-width','border-right-width','border-bottom-width','border-left-width','border-top-style','border-right-style','border-bottom-style','border-left-style','border-top-color','border-right-color','border-bottom-color','border-left-color','border-top-left-radius','border-top-right-radius','border-bottom-left-radius','border-bottom-right-radius','font-family','font-size','font-weight','font-style','line-height','text-align','text-decoration-line','text-decoration-color','white-space','word-break','letter-spacing','margin-top','margin-right','margin-bottom','margin-left','padding-top','padding-right','padding-bottom','padding-left','opacity','transform','transform-origin','box-shadow','flex-direction','flex-wrap','flex-grow','flex-shrink','flex-basis','align-items','align-self','justify-content','gap','row-gap','column-gap','grid-template-columns','grid-template-rows','grid-column','grid-row','width','height','max-width','overflow','vertical-align','list-style-type','list-style-position','border-collapse','border-spacing'];
 const post=(m)=>{try{parent.postMessage(m,'*')}catch(_){}};
 const parseColor=(v)=>{
  const s=String(v==null?'':v).trim();
@@ -375,12 +396,16 @@ const parseColor=(v)=>{
  if(raw.length!==6&&raw.length!==8)return null;
  return [parseInt(raw.slice(0,2),16),parseInt(raw.slice(2,4),16),parseInt(raw.slice(4,6),16),raw.length===8?parseInt(raw.slice(6,8),16)/255:1];
 };
-// 导出底色：用 body 解析后的实际颜色；透明/缺失时退回当前主题的 --enso-viz-bg
+// 导出底色：用 body/html 解析后的实际颜色；透明/缺失时退回主题背景变量
 const background=()=>{
  const own=getComputedStyle(document.body).backgroundColor;
  const c=parseColor(own);
  if(c&&c[3]>0)return own;
- const token=getComputedStyle(document.documentElement).getPropertyValue('--enso-viz-bg').trim();
+ const rootStyle=getComputedStyle(document.documentElement);
+ const rootBg=rootStyle.backgroundColor;
+ const rc=parseColor(rootBg);
+ if(rc&&rc[3]>0)return rootBg;
+ const token=(rootStyle.getPropertyValue(CFG.bgVar)||'').trim()||(rootStyle.getPropertyValue('--enso-viz-bg')||'').trim();
  return token||'#ffffff';
 };
 // 把计算样式摊平成声明串：图片文档里没有样式表、没有 CSS 变量，靠这一份才画得和预览一样
@@ -416,6 +441,7 @@ const singleSvg=(body)=>{
  for(let i=0;i<list.length;i++){
   const el=list[i];
   const tag=String(el.localName||'').toLowerCase();
+  if(el.id==='__enso_marquee_box')continue;
   if(DROP.has(tag))continue;
   const rect=el.getBoundingClientRect();
   if(rect.width<1&&rect.height<1)continue;
@@ -453,6 +479,7 @@ const domMarkup=(body,w,h,bg)=>{
    if(child.nodeType===3){dst.appendChild(document.createTextNode(child.nodeValue));continue}
    if(child.nodeType!==1)continue;
    const tag=String(child.localName||'').toLowerCase();
+   if(child.id==='__enso_marquee_box')continue;
    if(DROP.has(tag))continue;
    if(tag==='canvas'){
     let url='';
@@ -469,7 +496,7 @@ const domMarkup=(body,w,h,bg)=>{
    }
    const el=document.createElementNS(child.namespaceURI||HTMLNS,child.localName);
    const attrs=child.attributes||[];
-   for(let k=0;k<attrs.length;k++){try{el.setAttribute(attrs[k].name,attrs[k].value)}catch(_){}}
+   for(let k=0;k<attrs.length;k++){const an=attrs[k].name;if(SKIP_ATTRS.has(an))continue;try{el.setAttribute(an,attrs[k].value)}catch(_){}}
    walk(child,el);
    dst.appendChild(el);
   }
@@ -537,9 +564,9 @@ const reasonOf=(err)=>{
  const text=String((err&&err.message)||err||'export-failed');
  return text.slice(0,120);
 };
-const exportImage=(id)=>{
+const exportImage=(id,format)=>{
  const reply=(fields)=>{
-  const message={type:'enso-viz-image',id:id};
+  const message={type:CFG.replyType,id:id};
   for(const key in fields)message[key]=fields[key];
   post(message);
  };
@@ -551,6 +578,7 @@ const exportImage=(id)=>{
   const bg=background();
   built=build(bg);
   if(built.markup.length>CFG.maxChars){reply({kind:'failed',reason:'payload-too-large'});return}
+  if(format==='svg'){reply({kind:'svg',svg:built.markup,reason:'requested'});return}
   const scale=scaleFor(built.w,built.h);
   if(!scale){reply({kind:'svg',svg:built.markup,reason:'too-large'});return}
   rasterize(built.markup,built.w,built.h,scale,bg).then((url)=>{
@@ -568,8 +596,8 @@ const exportImage=(id)=>{
 addEventListener('message',(event)=>{
  const data=event.data;
  if(event.source!==parent||!data||typeof data!=='object')return;
- if(data.type!=='enso-viz-save-image'||typeof data.id!=='number')return;
- exportImage(data.id);
+ if(data.type!==CFG.requestType||typeof data.id!=='number')return;
+ exportImage(data.id,data.format==='svg'?'svg':'png');
 });
 })();`;
 }

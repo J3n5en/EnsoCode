@@ -1,13 +1,29 @@
 import type { ArtifactSelection } from '@shared/artifacts';
-import { useEffect, useRef, useState } from 'react';
+import type React from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useColorScheme } from '@/hooks/useColorScheme';
 import { cn } from '@/lib/utils';
-import type { VizTheme } from '../chat/htmlViz';
+import { VIZ_EXPORT_TIMEOUT_MS, type VizTheme } from '../chat/htmlViz';
 import {
   ARTIFACT_HTML_SHELL,
+  type ArtifactImageFormat,
+  type ArtifactImageReply,
+  artifactSaveImageMessage,
   artifactThemeMessage,
   buildArtifactHtmlDocument,
+  parseArtifactImageReply,
 } from './artifactHtml';
+
+/** 沙箱内层异步导出 PNG / SVG 的命令式接口 */
+export interface ArtifactHtmlFrameApi {
+  requestImage: (id: number, format: ArtifactImageFormat) => Promise<ArtifactImageReply>;
+}
+
+interface PendingArtifactImage {
+  resolve: (reply: ArtifactImageReply) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
 
 export interface ArtifactHtmlFrameProps {
   code: string;
@@ -16,6 +32,7 @@ export interface ArtifactHtmlFrameProps {
   pickMode?: boolean;
   paramValues?: Readonly<Record<string, string>>;
   className?: string;
+  apiRef?: React.MutableRefObject<ArtifactHtmlFrameApi | null>;
   onTextSelection?: (selection: Extract<ArtifactSelection, { kind: 'text' }>) => void;
   onElementPick?: (selection: Extract<ArtifactSelection, { kind: 'html_element' }>) => void;
   onError?: (message: string) => void;
@@ -28,6 +45,7 @@ export function ArtifactHtmlFrame({
   pickMode = false,
   paramValues,
   className,
+  apiRef,
   onTextSelection,
   onElementPick,
   onError,
@@ -46,6 +64,42 @@ export function ArtifactHtmlFrame({
   onElementRef.current = onElementPick;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const pendingRef = useRef(new Map<number, PendingArtifactImage>());
+
+  const rejectAllPending = useCallback((reason: string) => {
+    const pending = pendingRef.current;
+    for (const entry of pending.values()) {
+      clearTimeout(entry.timer);
+      entry.reject(new Error(reason));
+    }
+    pending.clear();
+  }, []);
+
+  const requestImage = useCallback((id: number, format: ArtifactImageFormat) => {
+    return new Promise<ArtifactImageReply>((resolve, reject) => {
+      const win = frameRef.current?.contentWindow;
+      if (!win) {
+        reject(new Error('frame-unavailable'));
+        return;
+      }
+      const timer = setTimeout(() => {
+        pendingRef.current.delete(id);
+        reject(new Error('export-timeout'));
+      }, VIZ_EXPORT_TIMEOUT_MS);
+      pendingRef.current.set(id, { resolve, reject, timer });
+      win.postMessage(artifactSaveImageMessage(id, format), '*');
+    });
+  }, []);
+
+  useEffect(() => {
+    if (!apiRef) return;
+    apiRef.current = { requestImage };
+    return () => {
+      apiRef.current = null;
+    };
+  }, [apiRef, requestImage]);
+
+  useEffect(() => () => rejectAllPending('frame-unmounted'), [rejectAllPending]);
 
   const [height, setHeight] = useState<number>(inline ? 220 : 0);
   const [doc, setDoc] = useState(() => ({
@@ -67,6 +121,16 @@ export function ArtifactHtmlFrame({
       if (expectedOrigin !== '*' && event.origin !== expectedOrigin) return;
       const data = event.data as Record<string, unknown> | null;
       if (!data || typeof data !== 'object') return;
+      const imageReply = parseArtifactImageReply(data);
+      if (imageReply) {
+        const entry = pendingRef.current.get(imageReply.id);
+        if (entry) {
+          clearTimeout(entry.timer);
+          pendingRef.current.delete(imageReply.id);
+          entry.resolve(imageReply);
+        }
+        return;
+      }
       switch (data.type) {
         case 'enso-artifact-ready':
           frame.contentWindow.postMessage(
@@ -125,9 +189,10 @@ export function ArtifactHtmlFrame({
     frame.src = shellUrl.href;
     return () => {
       window.removeEventListener('message', onMessage);
+      rejectAllPending('frame-reloaded');
       frame.removeAttribute('src');
     };
-  }, [doc.srcdoc]);
+  }, [doc.srcdoc, rejectAllPending]);
 
   useEffect(() => {
     const targetOrigin =

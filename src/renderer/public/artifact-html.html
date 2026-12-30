@@ -43,6 +43,8 @@
         let themeMsg = null;
         let pickMsg = null;
         let paramsMsg = null;
+        let innerLoaded = false;
+        let pendingExport = null;
         let started = false;
         const parentOrigin =
           location.origin && location.origin !== 'null' ? location.origin : '*';
@@ -80,13 +82,20 @@
           } else if (data.type === 'enso-artifact-clear-selection') {
             inner.contentWindow?.postMessage(data, '*');
           } else if (data.type === 'enso-artifact-save-image') {
-            inner.contentWindow?.postMessage(data, '*');
+            if (innerLoaded) inner.contentWindow?.postMessage(data, '*');
+            else pendingExport = data;
           }
         });
         inner.addEventListener('load', () => {
+          innerLoaded = true;
           if (themeMsg) inner.contentWindow?.postMessage(themeMsg, '*');
           if (pickMsg) inner.contentWindow?.postMessage(pickMsg, '*');
           if (paramsMsg) inner.contentWindow?.postMessage(paramsMsg, '*');
+          if (pendingExport) {
+            const msg = pendingExport;
+            pendingExport = null;
+            inner.contentWindow?.postMessage(msg, '*');
+          }
         });
         document.body.append(inner);
         up({ type: 'enso-artifact-ready' });
