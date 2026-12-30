@@ -15,6 +15,7 @@ import {
   sessionPermissionKey,
 } from '@shared/agy/permission';
 import {
+  agyPriorHistoryFingerprint,
   buildAgyPrompt,
   runtimeInfoText,
   stripInjectedUserContext,
@@ -173,6 +174,11 @@ interface SteerMatch {
   timestamp?: number;
 }
 
+interface SentUserPrefix {
+  priorFingerprint: string;
+  users: SteerMatch[];
+}
+
 interface Segment {
   /** 插话发出的段：按剥离动态块后的用户文本与附件图片数认领 pi 随后送达的 user 消息 */
   steerMatch?: SteerMatch;
@@ -234,6 +240,7 @@ export async function openAgySession(options: {
   let sentRuntime: string | undefined;
   /** agy 这个会话已经拿到的 append：session 级 _meta 或某轮指令里发过的 */
   let sentAppend: string | undefined;
+  let lastSentPrefix: SentUserPrefix | undefined;
   let resumed = false;
   let resumeFailed = false;
   let replayDelivered = false;
@@ -562,7 +569,10 @@ export async function openAgySession(options: {
       }
     };
 
-    const sendPromptTurn = async (input: AgyTurnInput): Promise<AgyTurnResult> => {
+    const sendPromptTurn = async (
+      input: AgyTurnInput,
+      sentPrefix?: SentUserPrefix
+    ): Promise<AgyTurnResult> => {
       // 没被 pi 送进上下文的插话段（比如被撤回）不再等，也不再收它们的输出
       const orphans = segments.filter((segment) => !segment.sink);
       for (const segment of orphans) finish(segment);
@@ -599,6 +609,7 @@ export async function openAgySession(options: {
       const stepBaselineIdx = snapshotAgyStepBaseline(cliDir, sessionId);
       const segment = newSegment();
       segments.push(segment);
+      lastSentPrefix = sentPrefix ?? sentUserPrefix(input.messages);
       sendPrompt(segment, sessionId, blocks);
       return follow(
         [segment],
@@ -624,7 +635,11 @@ export async function openAgySession(options: {
       resumeFailed,
       ensoTools,
       async turn(input) {
-        const { adopted, unmatched } = adoptSteered(segments, input.messages);
+        const { adopted, unmatched, alreadySent } = adoptSteered(
+          segments,
+          input.messages,
+          lastSentPrefix
+        );
         if (adopted.length > 0) {
           // 已被跳过的早期未认领插话段（如已撤回）立刻收口摘除，防止占住 owner()
           const lastAdoptedIndex = segments.indexOf(adopted.at(-1)!);
@@ -634,10 +649,14 @@ export async function openAgySession(options: {
           for (const segment of skippedOrphans) finish(segment);
           if (skippedOrphans.length > 0) release(skippedOrphans);
 
+          lastSentPrefix = sentUserPrefix(input.messages, alreadySent);
           const firstResult = await follow(adopted, input);
           if (unmatched.length === 0 || firstResult.stopReason === 'aborted') return firstResult;
           // 混合批次中尚未发给 agy 的尾部 user 消息继续顺序发出，绝不静默丢弃
-          const restResult = await sendPromptTurn({ ...input, messages: unmatched });
+          const restResult = await sendPromptTurn(
+            { ...input, messages: unmatched },
+            sentUserPrefix(input.messages)
+          );
           return mergeTurnResults(firstResult, restResult);
         }
         return sendPromptTurn(input);
@@ -678,7 +697,9 @@ export async function openAgySession(options: {
       },
       hasPendingSteer: (messages) => {
         if (phase.phase === 'closed' || phase.phase === 'failed') return false;
-        if (messages !== undefined) return adoptSteered(segments, messages).adopted.length > 0;
+        if (messages !== undefined) {
+          return adoptSteered(segments, messages, lastSentPrefix).adopted.length > 0;
+        }
         return segments.some(
           (segment) => segment.steerMatch !== undefined && !segment.sink && !segment.aborted
         );
@@ -748,6 +769,25 @@ function stripSteerTransformations(text: string): { text: string; omittedImages:
   return { text: current, omittedImages };
 }
 
+function toUserMatch(message: PromptMessage): SteerMatch {
+  const { text, omittedImages } = stripSteerTransformations(userText(message));
+  return {
+    text,
+    imageCount: userImages(message).length + omittedImages,
+    ...(typeof message.timestamp === 'number' ? { timestamp: message.timestamp } : {}),
+  };
+}
+
+function sentUserPrefix(
+  messages: readonly PromptMessage[],
+  users: readonly PromptMessage[] = trailingUserMessages(messages)
+): SentUserPrefix {
+  return {
+    priorFingerprint: agyPriorHistoryFingerprint(messages),
+    users: users.map(toUserMatch),
+  };
+}
+
 function matchesSteeredMessage(message: PromptMessage, expected: SteerMatch): boolean {
   if (
     expected.timestamp !== undefined &&
@@ -765,17 +805,33 @@ function matchesSteeredMessage(message: PromptMessage, expected: SteerMatch): bo
 /** pi 在这个边界送进来的 user 消息里，按顺序认出之前插话发出、还没人接的段 */
 function adoptSteered(
   segments: readonly Segment[],
-  messages: readonly PromptMessage[]
-): { adopted: Segment[]; unmatched: PromptMessage[] } {
+  messages: readonly PromptMessage[],
+  sentPrefix?: SentUserPrefix
+): { adopted: Segment[]; unmatched: PromptMessage[]; alreadySent: PromptMessage[] } {
   const queued = segments.filter(
     (segment) => segment.steerMatch !== undefined && !segment.sink && !segment.aborted
   );
+  const trailing = trailingUserMessages(messages);
+  if (queued.length === 0) return { adopted: [], unmatched: trailing, alreadySent: [] };
+
+  // 若上一轮未落盘 assistant 就收口，本轮 trailing 会以之前已发出的 user 消息开头：
+  // 先跳过该已发送前缀再做插话认领，避免同文原消息抢配插话段（导致真插话被重复补发或误认领已撤回插话）。
+  let startIdx = 0;
+  if (
+    sentPrefix &&
+    sentPrefix.users.length > 0 &&
+    trailing.length > sentPrefix.users.length &&
+    agyPriorHistoryFingerprint(messages) === sentPrefix.priorFingerprint &&
+    sentPrefix.users.every((expected, idx) => matchesSteeredMessage(trailing[idx]!, expected))
+  ) {
+    startIdx = sentPrefix.users.length;
+  }
+
   const adopted: Segment[] = [];
   const unmatchedWithIndex: Array<{ index: number; message: PromptMessage }> = [];
   let firstMatchedIndex = -1;
   let qIdx = 0;
-  const trailing = trailingUserMessages(messages);
-  for (let msgIdx = 0; msgIdx < trailing.length; msgIdx += 1) {
+  for (let msgIdx = startIdx; msgIdx < trailing.length; msgIdx += 1) {
     const message = trailing[msgIdx]!;
     let matched: Segment | undefined;
     for (let i = qIdx; i < queued.length; i += 1) {
@@ -796,13 +852,14 @@ function adoptSteered(
       unmatchedWithIndex.push({ index: msgIdx, message });
     }
   }
+  if (adopted.length === 0) return { adopted: [], unmatched: trailing, alreadySent: [] };
   // 排在首个已认领插话之前的 user 消息属于上一轮已发出的原消息（例如原轮未落盘 assistant 就被 steer 提前收口），
   // 绝不能当作尾部未发送消息重发给 agy；仅保留排在已认领插话之后的未匹配消息顺序补发。
-  const unmatched =
-    firstMatchedIndex >= 0
-      ? unmatchedWithIndex.filter((entry) => entry.index > firstMatchedIndex).map((e) => e.message)
-      : unmatchedWithIndex.map((e) => e.message);
-  return { adopted, unmatched };
+  const unmatchedEntries = unmatchedWithIndex.filter((entry) => entry.index > firstMatchedIndex);
+  const unmatchedIndices = new Set(unmatchedEntries.map((entry) => entry.index));
+  const unmatched = unmatchedEntries.map((entry) => entry.message);
+  const alreadySent = trailing.filter((_, idx) => !unmatchedIndices.has(idx));
+  return { adopted, unmatched, alreadySent };
 }
 
 function mergeTurnResults(first: AgyTurnResult, second: AgyTurnResult): AgyTurnResult {
