@@ -49,6 +49,7 @@ import { useMaterializedProviders, useUsableProviders } from '@/stores/modelDire
 import { oauthCredentialContext, useOauthCredentialStore } from '@/stores/oauthCredentials';
 import { useSessionsStore } from '@/stores/sessions';
 import { chatSurfaceBusy } from '@/stores/sessions/messageCache';
+import { PERSISTENT_RE, sideQuestionThinking } from '@/stores/sessions/persistentMode';
 import { useSettingsStore } from '@/stores/settings';
 
 export function BtwView({
@@ -213,10 +214,10 @@ export function BtwView({
         lastProviderId: parentConv?.lastProviderId ?? settings.defaultModel?.providerId,
         lastModelId: parentConv?.lastModelId ?? settings.defaultModel?.modelId,
         reasoningEnabled: parentConv?.reasoningEnabled ?? settings.defaultReasoningEnabled,
-        thinkingLevel: (() => {
-          const inherited = parentConv?.thinkingLevel ?? settings.defaultThinkingLevel;
-          return inherited === 'auto' ? (parentConv?.resolvedThinkingLevel ?? 'medium') : inherited;
-        })(),
+        thinkingLevel: sideQuestionThinking(
+          parentConv?.thinkingLevel ?? settings.defaultThinkingLevel,
+          parentConv?.resolvedThinkingLevel
+        ),
         approvalMode: parentConv?.approvalMode ?? 'full',
         presetId: parentConv?.presetId,
       });
@@ -536,9 +537,10 @@ export function BtwView({
                 modelId={effectiveModelId}
                 reasoningEnabled={conversation?.reasoningEnabled ?? false}
                 thinkingLevel={
-                  conversation?.thinkingLevel === 'auto'
-                    ? (conversation.resolvedThinkingLevel ?? 'medium')
-                    : (conversation?.thinkingLevel ?? 'medium')
+                  sideQuestionThinking(
+                    conversation?.thinkingLevel,
+                    conversation?.resolvedThinkingLevel
+                  ) ?? 'medium'
                 }
                 onSelect={(pid, mid) => useSessionsStore.getState().setModel(sessionId, pid, mid)}
                 onReasoningChange={(enabled) =>
@@ -552,6 +554,13 @@ export function BtwView({
             }
             onSend={(payload) => {
               if (!selectedProviderId || !effectiveModelId || !project) return false;
+              if (PERSISTENT_RE.test(payload.text.trim())) {
+                addToast({
+                  type: 'error',
+                  title: t('Persistent mode is unavailable in this chat.'),
+                });
+                return false;
+              }
               timelineRef.current?.scrollToBottom();
               const sessions = useSessionsStore.getState();
               const live = sessions.conversations[sessionId];

@@ -3024,6 +3024,9 @@ export const zhTranslations: Record<string, string> = {
   'Dismiss coworker': '解雇 coworker',
   'Hire coworker': '雇佣 coworker',
   'Subagent history': '子代理记录',
+  Persistent: '持久',
+  'Persistent mode is unavailable in this chat.': '当前会话无法使用持久模式。',
+  'Switch to {{model}} for persistent mode': '切换到 {{model}} 使用持久模式',
   'Set a session goal (/goal <objective> · pause · resume · clear)':
     '设定会话目标(/goal <目标> · pause · resume · clear)',
   'Pause the current session goal': '暂停当前会话目标',
@@ -3202,6 +3205,10 @@ export const zhTranslations: Record<string, string> = {
   'Falls back to the previous level on timeout.': '超时后沿用上一轮档位。',
   Auto: '自动',
   'Auto-select thinking level per turn': '按轮自动选择思考档位',
+  'Persistent mode': '持久模式',
+  'Now uses Persistent mode for long-running tasks': '长时间任务现在使用持久模式',
+  'Keep working on long-running tasks. You may reach your usage limits sooner.':
+    '持续处理长时间任务。你可能会更快达到用量上限。',
   'Select a classifier model in Settings first': '请先在设置中选择分类器模型',
   'Select a classifier model in Settings first to use Auto thinking.':
     '请先在设置 → 模型服务商中配置分类器模型，即可启用自动思考档位。',

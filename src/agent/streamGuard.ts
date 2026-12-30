@@ -7,6 +7,7 @@ import {
   type Model,
 } from '@earendil-works/pi-ai';
 import type { ModelRuntime } from '@earendil-works/pi-coding-agent';
+import { isPersistentStream, PERSISTENT_WINDOW_MS } from './persistentReasoning';
 
 /** 两个流事件之间的最长静默；超时中断上游并以可重试错误收尾（错误文案须命中 pi 的 `timed out` 重试规则） */
 export const STREAM_IDLE_TIMEOUT_MS = 300_000;
@@ -175,6 +176,8 @@ export function guardStream(inner: StreamMethod, guard: StreamGuardOptions = {})
       });
     const out = createAssistantMessageEventStream();
     const local = isLocalModel(model);
+    const persistent = isPersistentStream(options);
+    const lifetimeMs = persistent ? PERSISTENT_WINDOW_MS : STREAM_MAX_LIFETIME_MS;
     const idleMs = local ? LOCAL_STREAM_IDLE_TIMEOUT_MS : STREAM_IDLE_TIMEOUT_MS;
     let finished = false;
     let partial: AssistantMessage | undefined;
@@ -228,16 +231,22 @@ export function guardStream(inner: StreamMethod, guard: StreamGuardOptions = {})
     const input = inner(model, context, {
       ...(options as object | undefined),
       signal: controller.signal,
+      ...(persistent && {
+        onProviderStreamEvent(event: unknown, source: Model<Api>) {
+          if (!finished) arm();
+          return options.onProviderStreamEvent?.(event, source);
+        },
+      }),
     });
     arm();
     if (!local)
       lifetimeTimer = setTimeout(
         () =>
           fail(
-            `LLM stream timed out: still incomplete after ${Math.round(STREAM_MAX_LIFETIME_MS / 60_000)} minutes, so the request was aborted.`,
+            `LLM stream timed out: still incomplete after ${Math.round(lifetimeMs / 60_000)} minutes, so the request was aborted.`,
             partial
           ),
-        STREAM_MAX_LIFETIME_MS
+        lifetimeMs
       );
     void (async () => {
       try {

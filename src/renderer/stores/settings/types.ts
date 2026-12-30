@@ -148,6 +148,7 @@ export interface SettingsState {
   rtkEnabled: boolean;
   /** 会话请求对 Anthropic Messages 模型用 1h prompt cache；缺省关，下一次请求生效。 */
   longCacheRetention: boolean;
+  persistentModeEnabled: boolean;
   /** 本机 agy CLI。binaryPath 空则从 PATH 查找。skipPermissions 默认关。 */
   agy: AgySettings;
   /** 后台操作电脑时显示被操作窗口的画中画（macOS） */
@@ -488,6 +489,7 @@ export interface SettingsState {
   setExploreFoldEnabled: (value: boolean) => void;
   setRtkEnabled: (value: boolean) => void;
   setLongCacheRetention: (value: boolean) => void;
+  setPersistentModeEnabled: (value: boolean) => void;
   setAgy: (value: AgySettings) => void;
   setComputerPreview: (value: boolean) => void;
   setComputerAllowAllApps: (value: boolean) => void;

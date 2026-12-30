@@ -6,12 +6,14 @@ import {
   createAssistantMessageEventStream,
   isRetryableAssistantError,
   type Model,
+  type SimpleStreamOptions,
 } from '@earendil-works/pi-ai';
 import { streamSimple as anthropicStreamSimple } from '@earendil-works/pi-ai/api/anthropic-messages';
 import { streamSimple as completionsStreamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 import { streamSimple as responsesStreamSimple } from '@earendil-works/pi-ai/api/openai-responses';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type MockLlmServer, startMockLlmServer } from '../testing/mockLlm';
+import { createPersistentReasoning } from './persistentReasoning';
 import {
   findRepetitionCycle,
   guardStream,
@@ -183,6 +185,53 @@ describe('guardStream', () => {
       await vi.advanceTimersByTimeAsync(60_000);
     }
     expect(state.signal?.aborted).toBe(false);
+  });
+
+  it('持久请求有进展时可超过普通流的一小时上限，取消仍会传到上游', async () => {
+    const { inner, state } = fakeInner();
+    const astra = { ...model(), id: 'gpt-6.3-astra', api: 'openai-responses', reasoning: true };
+    const controller = new AbortController();
+    const opts = createPersistentReasoning()('turn', astra, { signal: controller.signal });
+    guardStream(inner)(astra, { messages: [] }, opts);
+    for (let minute = 0; minute <= 60; minute++) {
+      state.stream?.push({
+        type: 'thinking_delta',
+        contentIndex: 0,
+        delta: 'x',
+        partial: message(),
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+    }
+    expect(state.signal?.aborted).toBe(false);
+    controller.abort();
+    expect(state.signal?.aborted).toBe(true);
+  });
+
+  it('持久推理只有托管时钟事件时不算断流，停止收到事件仍有空闲保护', async () => {
+    const { inner, state } = fakeInner();
+    const astra = { ...model(), id: 'gpt-6.3-astra', api: 'openai-responses', reasoning: true };
+    const observed = vi.fn();
+    const opts = createPersistentReasoning()('turn', astra, { onProviderStreamEvent: observed });
+    let streamOptions: SimpleStreamOptions | undefined;
+    const stream = guardStream(
+      (m, ctx, options) => {
+        streamOptions = options as SimpleStreamOptions;
+        return inner(m, ctx, options);
+      },
+      { onStall: vi.fn() }
+    )(astra, { messages: [] }, opts);
+    for (let i = 0; i < 3; i++) {
+      await vi.advanceTimersByTimeAsync(STREAM_IDLE_TIMEOUT_MS / 2);
+      await streamOptions?.onProviderStreamEvent?.(
+        { type: 'response.output_item.done', item: { type: 'clock_call' } },
+        astra
+      );
+    }
+    expect(observed).toHaveBeenCalledTimes(3);
+    expect(state.signal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(STREAM_IDLE_TIMEOUT_MS);
+    expect((await stream.result()).stopReason).toBe('error');
+    expect(state.signal?.aborted).toBe(true);
   });
 
   it('输出陷入逐字复读：中断上游，以不可重试错误结束并截掉重复部分', async () => {

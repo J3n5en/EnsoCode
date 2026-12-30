@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import type { StreamFn } from '@earendil-works/pi-agent-core';
 import {
   type AssistantMessage,
@@ -17,7 +20,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { Type } from 'typebox';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { resolveBaseModel } from './supervisor';
+import { resolveBaseModel, SessionSupervisor } from './supervisor';
 
 const BASE_URL = 'https://responses-routing.invalid/v1';
 const API_KEY = 'sk-fixture-responses-not-a-real-secret';
@@ -200,6 +203,67 @@ describe('Responses 请求出口的摘要 routing key', () => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
   });
+
+  it('让主会话在持久、固定和关闭推理之间切换，不把 persistent 当成普通档位', async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'enso-persistent-'));
+    const identity = { sessionId: SESSION_ID, generation: '22222222-2222-4222-8222-222222222222' };
+    const ready = Promise.withResolvers<void>();
+    let done = Promise.withResolvers<void>();
+    const supervisor = new SessionSupervisor({
+      agentDir: root,
+      sessionDir: root,
+      emit(event) {
+        if (event.type === 'parent-ready') ready.resolve();
+        if (event.type === 'turn-completed') done.resolve();
+        if (event.type === 'parent-rejected') ready.reject(new Error(event.reason));
+        if (event.type === 'turn-failed') done.reject(new Error(event.error));
+      },
+    });
+    async function prompt() {
+      done = Promise.withResolvers<void>();
+      supervisor.handleCommand({
+        type: 'prompt',
+        identity,
+        text: USER_TEXT,
+        deliveryId: crypto.randomUUID(),
+      });
+      await done.promise;
+      return requests.at(-1)?.body;
+    }
+    try {
+      supervisor.handleCommand({
+        type: 'spawn-parent',
+        identity,
+        cwd: root,
+        model: { ...MODEL_CONFIG, modelId: 'gpt-6.3-astra' },
+        reasoningEnabled: true,
+        thinkingLevel: 'persistent',
+        loadLocalSkills: false,
+      });
+      await ready.promise;
+      const first = await prompt();
+      expect(first?.reasoning).toEqual({ experimental: { persistent: { deadline: '24h' } } });
+      expect(first?.tools).toContainEqual({ type: 'clock' });
+      supervisor.handleCommand({ type: 'set-thinking', identity, level: 'high' });
+      const fixed = await prompt();
+      expect(fixed?.reasoning).toMatchObject({ effort: 'high' });
+      expect(fixed?.tools).not.toContainEqual({ type: 'clock' });
+      supervisor.handleCommand({ type: 'set-thinking', identity, level: 'persistent' });
+      expect((await prompt())?.tools).toContainEqual({ type: 'clock' });
+      supervisor.handleCommand({ type: 'set-reasoning', identity, enabled: false });
+      expect((await prompt())?.tools).not.toContainEqual({ type: 'clock' });
+      supervisor.handleCommand({
+        type: 'set-reasoning',
+        identity,
+        enabled: true,
+        level: 'persistent',
+      });
+      expect((await prompt())?.tools).toContainEqual({ type: 'clock' });
+    } finally {
+      await supervisor.shutdown();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 20_000);
 
   it('native 摘要保持 none 缓存策略并使用模型输出上限，仍能通过网关拿到摘要', async () => {
     // 真实场景：Pi native compaction 创建了 fresh sessionId，但 none 会让 serializer 删掉 key。

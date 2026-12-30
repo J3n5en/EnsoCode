@@ -156,14 +156,17 @@ async function send(text: string) {
 // 用法错误的命令根本不会发给 worker：必须在 Composer 清空草稿之前拒绝（onSend 返回 false），
 // 否则用户敲的整段目标随 toast 一起消失。
 describe('ChatView 命令用法错误保留草稿', () => {
-  it.each(['/goal /skill:a 修登录', '/goal', '/compact /skill:a 只留结论'])(
-    '%s 被拒绝、不发送、草稿保留',
-    async (text) => {
-      expect(await send(text)).toBe(false);
-      expect(routeComposerPayload).not.toHaveBeenCalled();
-      expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
-    }
-  );
+  it.each([
+    '/persistent',
+    '/persistent keep this',
+    '/goal /skill:a 修登录',
+    '/goal',
+    '/compact /skill:a 只留结论',
+  ])('%s 被拒绝、不发送、草稿保留', async (text) => {
+    expect(await send(text)).toBe(false);
+    expect(routeComposerPayload).not.toHaveBeenCalled();
+    expect(addToast).toHaveBeenCalledWith(expect.objectContaining({ type: 'error' }));
+  });
 
   it.each([
     '/plan /skill:a 做A',

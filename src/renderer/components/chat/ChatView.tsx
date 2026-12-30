@@ -33,7 +33,12 @@ import {
   selectChatChrome,
   selectEmptyChatState,
 } from '@/stores/sessions/chatChrome';
-import { commandUsageError } from '@/stores/sessions/commandUsage';
+import { commandUsageError, GOAL_RE } from '@/stores/sessions/commandUsage';
+import {
+  canUsePersistentMode,
+  isPersistentModel,
+  PERSISTENT_RE,
+} from '@/stores/sessions/persistentMode';
 import { selectChatCandidateConversations } from '@/stores/sessions/sidebarDirectory';
 import { requestSidebarReveal } from '@/stores/sessions/sidebarReveal';
 import { useSettingsStore } from '@/stores/settings';
@@ -305,12 +310,24 @@ export function ChatView() {
   }, [skillCwd, presetId]);
 
   const chromeCommands = chrome?.commands;
+  const persistentModeEnabled = useSettingsStore((s) => s.persistentModeEnabled);
+  const persistentChat = useSessionsStore((state) =>
+    canUsePersistentMode(chrome?.id ? state.conversations[chrome.id] : undefined)
+  );
+  const allowPersistent = persistentModeEnabled === true && persistentChat;
+  const persistentAvailable = allowPersistent && isPersistentModel(provider, effectiveModelId);
+  const alternative =
+    allowPersistent && !persistentAvailable
+      ? provider?.models.find((model) => isPersistentModel(provider, model.id))
+      : undefined;
   const pluginCommands = usePluginSlashCommands();
   const slashCommands = useMemo(() => {
     if (!chromeCommands) return [];
     const goal = {
       name: '/goal',
-      description: t('Set a session goal (/goal <objective> · pause · resume · clear)'),
+      description: persistentAvailable
+        ? t('Now uses Persistent mode for long-running tasks')
+        : t('Set a session goal (/goal <objective> · pause · resume · clear)'),
     };
     const compact = {
       name: '/compact',
@@ -344,6 +361,16 @@ export function ChatView() {
     // 设置里登记的同名技能优先；项目扫描和会话命令里的副本不再各占一行
     return dedupeSlashCommands([
       ...(project?.kind !== 'secretary' ? [btw] : []),
+      ...(persistentAvailable || alternative
+        ? [
+            {
+              name: '/persistent',
+              description: alternative
+                ? t('Switch to {{model}} for persistent mode', { model: alternative.id })
+                : t('Keep working on long-running tasks. You may reach your usage limits sooner.'),
+            },
+          ]
+        : []),
       goal,
       compact,
       ...(planAvailable ? [plan] : []),
@@ -360,6 +387,8 @@ export function ChatView() {
     projectSkills,
     chromeCommands,
     pluginCommands,
+    persistentAvailable,
+    alternative,
     planAvailable,
     project?.kind,
   ]);
@@ -423,8 +452,48 @@ export function ChatView() {
       ? t('Quota exhausted · next {{time}}', { time: formatRetryClock(at) })
       : t('Waiting for upstream recovery · next {{time}}', { time: formatRetryClock(at) });
 
+  const activatePersistent = () => {
+    if (persistentAvailable) {
+      useSessionsStore.getState().setThinking(chrome.id, 'persistent');
+      return;
+    }
+    addToast({
+      type: 'error',
+      title: t('Persistent mode is unavailable in this chat.'),
+      actions: alternative
+        ? [
+            {
+              label: t('Switch to {{model}} for persistent mode', { model: alternative.id }),
+              onClick: () => {
+                const sessions = useSessionsStore.getState();
+                const live = sessions.conversations[chrome.id];
+                if (
+                  !useSettingsStore.getState().persistentModeEnabled ||
+                  !canUsePersistentMode(live) ||
+                  (live.lastProviderId && live.lastProviderId !== selectedProviderId)
+                )
+                  return;
+                sessions.setModel(chrome.id, selectedProviderId, alternative.id);
+                sessions.setThinking(chrome.id, 'persistent');
+              },
+            },
+          ]
+        : undefined,
+    });
+  };
   const submitComposer = (payload: ComposerPayload, redirect = false): boolean => {
     if (!payload.recipient && !project) return false;
+    const persistent = PERSISTENT_RE.exec(payload.text.trim());
+    if (persistent) {
+      if (payload.recipient) {
+        addToast({ type: 'error', title: t('Persistent mode is unavailable in this chat.') });
+        return false;
+      }
+      if (!persistentAvailable || !persistent[1]) {
+        activatePersistent();
+        return persistentAvailable;
+      }
+    }
     // /btw 支线提问快捷入口：不打断主对话，在侧栏打开支线并立即发送
     if (!payload.recipient && !chrome.displayedParentId && project?.kind !== 'secretary') {
       const btwCmd = detectBtwCommand(payload.text);
@@ -506,7 +575,12 @@ export function ChatView() {
         // 发送后强制回到跟随（ref-chat-b 的 post-submit scroll）
         timelineRef.current?.scrollToBottom();
         // 审批恰好已处理完等情况返回 false：消息照常发送，不丢
-        if (redirect && useSessionsStore.getState().redirectApproval(chrome.id, text, images))
+        if (
+          redirect &&
+          !persistent &&
+          !(persistentAvailable && GOAL_RE.test(text.trim())) &&
+          useSessionsStore.getState().redirectApproval(chrome.id, text, images)
+        )
           return;
         void useSessionsStore.getState().send(
           text,
@@ -720,6 +794,7 @@ export function ChatView() {
             mentionConversationId={project ? chrome.parentId : undefined}
             chatCandidates={chatCandidates}
             commands={slashCommands}
+            onPersistent={activatePersistent}
             running={running}
             busy={busy}
             locked={locked}
@@ -813,6 +888,7 @@ export function ChatView() {
                           modelId={effectiveModelId}
                           reasoningEnabled={chrome.reasoningEnabled ?? false}
                           allowAutoThinking
+                          allowPersistentThinking={allowPersistent}
                           thinkingLevel={chrome.thinkingLevel ?? 'medium'}
                           resolvedThinkingLevel={chrome.resolvedThinkingLevel}
                           onSelect={(pid, mid) =>
@@ -823,6 +899,11 @@ export function ChatView() {
                           }
                           onThinkingChange={(level) =>
                             useSessionsStore.getState().setThinking(chrome.id, level)
+                          }
+                          onThinkingNormalize={(level) =>
+                            useSessionsStore
+                              .getState()
+                              .setThinking(chrome.id, level, chrome.thinkingLevel !== 'persistent')
                           }
                         />
                       ),
