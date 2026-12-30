@@ -191,6 +191,26 @@ describe('MessageTimeline 回到底部（全量渲染）', () => {
     expect(scroller.scrollTop).toBe(0);
     expect(bottomButton()).toBeDefined();
   });
+
+  it('压缩状态行出现时同一次提交里贴住新底部，不留裁切帧', async () => {
+    await act(async () => {
+      geometry.scrollHeight = 2061;
+      root.render(
+        createElement(MessageTimeline, {
+          items: [
+            ...items,
+            { kind: 'compaction-progress', key: 'compaction-progress', state: 'queued' },
+          ] as unknown as TimelineItem[],
+          busy: false,
+          running: false,
+          emptyTitle: 'Project',
+          virtualize: false,
+        })
+      );
+    });
+    expect(scroller.scrollTop).toBe(1561);
+    expect(bottomButton()).toBeUndefined();
+  });
 });
 
 describe('MessageTimeline 导航条', () => {
