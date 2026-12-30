@@ -229,11 +229,21 @@
     -webkit-user-select: text;
   }
 
-  /* 正文/浮层里的操作按钮不跟着正文被选中（桌面与触屏一致） */
-  .select-text :is(button, [role="button"]),
-  .select-text :is(button, [role="button"]) * {
+  /* 正文/浮层里的操作按钮与显式 select-none 子树不跟着正文被选中（桌面与触屏一致）；
+     data-copy-code 是可点击复制的行内路径代码，仍需支持拖选跳过复制 */
+  .select-text .select-none,
+  .select-text .select-none *,
+  .select-text :is(button, [role="button"]:not([data-copy-code])),
+  .select-text :is(button, [role="button"]:not([data-copy-code])) * {
     user-select: none;
     -webkit-user-select: none;
+  }
+
+  /* 按钮或 select-none 容器内嵌套的输入控件仍保持可选/可编辑（例如侧栏行内重命名） */
+  .select-text :is(.select-none, button, [role="button"]) :is(input, textarea, [contenteditable="true"]),
+  .select-text :is(.select-none, button, [role="button"]) [contenteditable="true"] :not(.select-none, .select-none *) {
+    user-select: text;
+    -webkit-user-select: text;
   }
 
   /* Remove focus outline on buttons and interactive elements */
