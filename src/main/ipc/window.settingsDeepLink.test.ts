@@ -1,5 +1,6 @@
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { parseLocalCall } from '../services/nodeRemote/boundary';
 import { isRemoteChannelAllowed } from '../services/remoteRenderer/channels';
 
 const mocks = vi.hoisted(() => ({
@@ -91,37 +92,55 @@ describe('设置只在主窗口里打开', () => {
     expect(mocks.setWorkbenchTransparent).not.toHaveBeenCalled();
   });
 
-  it('WINDOW_RESET_ZOOM 仅允许窗口主渲染器通过 webContents.setZoomLevel(0) 持久化重置缩放', () => {
+  it('WINDOW_RESET_ZOOM 仅允许窗口主渲染器的 mainFrame 通过 webContents.setZoomLevel(0) 持久化重置缩放', () => {
     expect(IPC_CHANNELS.WINDOW_RESET_ZOOM).toBe('window:reset-zoom');
     expect(isRemoteChannelAllowed(IPC_CHANNELS.WINDOW_RESET_ZOOM, true)).toBe(false);
+    expect(isRemoteChannelAllowed(IPC_CHANNELS.WINDOW_RESET_ZOOM, false)).toBe(false);
+    expect(parseLocalCall(IPC_CHANNELS.WINDOW_RESET_ZOOM, '[]')).toBeNull();
 
     const handler = mocks.handlers.get(IPC_CHANNELS.WINDOW_RESET_ZOOM);
     expect(handler).toBeTypeOf('function');
 
     const win = { isDestroyed: () => false };
+    const mainFrame = { frameTreeNodeId: 1 };
+    const subFrame = { frameTreeNodeId: 2 };
     const setZoomLevel = vi.fn();
-    const sender = { id: 42, isDestroyed: () => false, setZoomLevel };
+    const sender = { id: 42, isDestroyed: () => false, mainFrame, setZoomLevel };
     mocks.windowFromWebContents.mockReturnValue(win);
     mocks.getWindowWebContents.mockReturnValue({ id: 42 });
 
-    handler?.({ sender });
+    // 子 frame / iframe 或已失效的 senderFrame 不可重置
+    handler?.({ sender, senderFrame: subFrame });
+    expect(setZoomLevel).not.toHaveBeenCalled();
+
+    handler?.({ sender, senderFrame: null });
+    expect(setZoomLevel).not.toHaveBeenCalled();
+
+    // 主渲染器的 mainFrame 放行并置 0
+    handler?.({ sender, senderFrame: mainFrame });
     expect(setZoomLevel).toHaveBeenCalledTimes(1);
     expect(setZoomLevel).toHaveBeenCalledWith(0);
 
     // 非窗口主渲染器不可重置
     setZoomLevel.mockClear();
-    handler?.({ sender: { id: 99, isDestroyed: () => false, setZoomLevel } });
+    handler?.({
+      sender: { id: 99, isDestroyed: () => false, mainFrame, setZoomLevel },
+      senderFrame: mainFrame,
+    });
     expect(setZoomLevel).not.toHaveBeenCalled();
 
     // 已销毁 sender 不可重置
     setZoomLevel.mockClear();
-    handler?.({ sender: { id: 42, isDestroyed: () => true, setZoomLevel } });
+    handler?.({
+      sender: { id: 42, isDestroyed: () => true, mainFrame, setZoomLevel },
+      senderFrame: mainFrame,
+    });
     expect(setZoomLevel).not.toHaveBeenCalled();
 
     // 无宿主窗口不可重置
     setZoomLevel.mockClear();
     mocks.windowFromWebContents.mockReturnValue(null);
-    handler?.({ sender });
+    handler?.({ sender, senderFrame: mainFrame });
     expect(setZoomLevel).not.toHaveBeenCalled();
   });
 

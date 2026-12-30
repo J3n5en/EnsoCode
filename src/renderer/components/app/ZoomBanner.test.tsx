@@ -96,9 +96,12 @@ describe('ZoomBanner', () => {
     expect(container.textContent).not.toContain('91%');
   });
 
-  it('keeps banner and dismissed state untouched if resetZoom rejects', async () => {
+  it('keeps banner and dismissed state untouched if resetZoom rejects and allows retry', async () => {
     localStorage.setItem(ZOOM_BANNER_DISMISSED_KEY, '125');
     resetZoomMock.mockRejectedValueOnce(new Error('ipc failed'));
+    resetZoomMock.mockImplementationOnce(async () => {
+      zoomPercentValue = 100;
+    });
 
     await act(async () => {
       root!.render(<ZoomBanner />);
@@ -117,5 +120,128 @@ describe('ZoomBanner', () => {
     expect(resetZoomMock).toHaveBeenCalledTimes(1);
     expect(localStorage.getItem(ZOOM_BANNER_DISMISSED_KEY)).toBe('125');
     expect(container.textContent).toContain('91%');
+
+    // 失败后按钮不卡死，再次点击可正常复位
+    await act(async () => {
+      restoreButton!.click();
+      await Promise.resolve();
+    });
+
+    expect(resetZoomMock).toHaveBeenCalledTimes(2);
+    expect(localStorage.getItem(ZOOM_BANNER_DISMISSED_KEY)).toBeNull();
+    expect(container.textContent).not.toContain('91%');
+  });
+
+  it('ignores rapid duplicate clicks while resetZoom IPC is in flight', async () => {
+    let resolveReset!: () => void;
+    resetZoomMock.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveReset = () => {
+            zoomPercentValue = 100;
+            resolve();
+          };
+        })
+    );
+
+    await act(async () => {
+      root!.render(<ZoomBanner />);
+    });
+
+    const restoreButton = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Restore 100%')
+    );
+    expect(restoreButton).toBeTruthy();
+
+    await act(async () => {
+      restoreButton!.click();
+      restoreButton!.click();
+    });
+
+    expect(resetZoomMock).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveReset();
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).not.toContain('91%');
+  });
+
+  it('does not mutate localStorage if resetZoom resolves after unmount', async () => {
+    localStorage.setItem(ZOOM_BANNER_DISMISSED_KEY, '125');
+    let resolveReset!: () => void;
+    resetZoomMock.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveReset = () => {
+            zoomPercentValue = 100;
+            resolve();
+          };
+        })
+    );
+
+    await act(async () => {
+      root!.render(<ZoomBanner />);
+    });
+
+    const restoreButton = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Restore 100%')
+    );
+    expect(restoreButton).toBeTruthy();
+
+    await act(async () => {
+      restoreButton!.click();
+    });
+
+    await act(async () => {
+      root!.unmount();
+      root = null;
+    });
+
+    await act(async () => {
+      resolveReset();
+      await Promise.resolve();
+    });
+
+    expect(localStorage.getItem(ZOOM_BANNER_DISMISSED_KEY)).toBe('125');
+  });
+
+  it('does not reopen banner or clear dismiss key if user closes banner while resetZoom stays non-100%', async () => {
+    let resolveReset!: () => void;
+    resetZoomMock.mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveReset = resolve;
+        })
+    );
+
+    await act(async () => {
+      root!.render(<ZoomBanner />);
+    });
+
+    const restoreButton = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Restore 100%')
+    );
+    const closeButton = container.querySelector('button[aria-label="Close"]') as HTMLButtonElement;
+    expect(restoreButton).toBeTruthy();
+    expect(closeButton).toBeTruthy();
+
+    await act(async () => {
+      restoreButton!.click();
+    });
+    await act(async () => {
+      closeButton.click();
+    });
+    expect(localStorage.getItem(ZOOM_BANNER_DISMISSED_KEY)).toBe('91');
+    expect(container.textContent).not.toContain('91%');
+
+    await act(async () => {
+      resolveReset();
+      await Promise.resolve();
+    });
+
+    expect(localStorage.getItem(ZOOM_BANNER_DISMISSED_KEY)).toBe('91');
+    expect(container.textContent).not.toContain('91%');
   });
 });
