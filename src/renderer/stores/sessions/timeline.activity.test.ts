@@ -6,6 +6,7 @@ import {
   exploreStepsKey,
   foldTimeline,
   nextActivityRelease,
+  pendingPlanRowKey,
   type TimelineItem,
   thinkingRowExpanded,
 } from './timeline';
@@ -555,6 +556,25 @@ describe('submit_plan 计划卡片', () => {
     const items = [userItem('u'), toolItem('a', 'read'), toolItem('b', 'grep'), plan];
     const folded = foldTimeline(items, false, new Set(), activityOn(items));
     expect(folded.at(-1)).toBe(plan);
+  });
+
+  it('待审批计划只匹配最后一个同内容的成功计划行', () => {
+    const pending = { title: 'T', text: 'Body' };
+    const earlier = { ...toolItem('p1', 'submit_plan'), plan: pending } as TimelineItem;
+    const other = {
+      ...toolItem('p2', 'submit_plan'),
+      plan: { title: 'T', text: 'Old' },
+    } as TimelineItem;
+    const latest = { ...toolItem('p3', 'submit_plan'), plan: { ...pending } } as TimelineItem;
+    const failed = {
+      ...toolItem('p4', 'submit_plan'),
+      plan: pending,
+      state: 'error',
+    } as TimelineItem;
+    const items = [earlier, other, latest, failed, toolItem('r', 'read')];
+    expect(pendingPlanRowKey(items, pending)).toBe('p3');
+    expect(pendingPlanRowKey(items, undefined)).toBeNull();
+    expect(pendingPlanRowKey(items, { title: 'T', text: 'Nope' })).toBeNull();
   });
 });
 

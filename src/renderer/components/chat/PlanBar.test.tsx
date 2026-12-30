@@ -233,17 +233,15 @@ describe('PlanBar 待审批计划展示方式', () => {
     expect(button('Discard and exit plan mode')).toBeTruthy();
   });
 
-  it('开启时：直接展示全文，无折叠开关与高度限制，审批操作照常可用', async () => {
+  it('开启时：审批框最小化为紧凑条，不塞计划正文，审批操作照常可用', async () => {
     setPlanApprovalFullText(true);
     await mount();
-    expect(review()?.getAttribute('data-plan-view')).toBe('full');
-    expect(preview()?.textContent).toContain('Plan body');
-    expect(preview()?.className).toContain('select-text');
-    expect(preview()?.className).not.toContain('max-h-72');
-    expect(preview()?.className).not.toContain('overflow-y-auto');
+    expect(review()?.getAttribute('data-plan-view')).toBe('compact');
+    expect(preview()).toBeNull();
+    expect(review()?.textContent).toContain('Plan awaiting approval');
+    expect(review()?.textContent).toContain('Refactor login');
+    expect(review()?.textContent).not.toContain('Plan body');
     expect(review()?.className).toContain('min-w-0');
-    expect(preview()?.className).toContain('min-w-0');
-    expect(preview()?.className).toContain('[overflow-wrap:anywhere]');
     expect(titleToggle()).toBeNull();
     expect(button('Approve and execute')).toBeTruthy();
     expect(button('Request changes')).toBeTruthy();
@@ -312,14 +310,15 @@ describe('PlanBar 待审批计划展示方式', () => {
     await mount();
     expect(review()?.getAttribute('data-plan-view')).toBe('collapsible');
     await act(async () => setPlanApprovalFullText(true));
-    expect(review()?.getAttribute('data-plan-view')).toBe('full');
+    expect(review()?.getAttribute('data-plan-view')).toBe('compact');
     expect(titleToggle()).toBeNull();
-    expect(preview()?.className).toContain('select-text');
-    expect(preview()?.className).not.toContain('max-h-72');
+    expect(preview()).toBeNull();
     expect(button('Approve and execute')).toBeTruthy();
     await act(async () => setPlanApprovalFullText(false));
     expect(review()?.getAttribute('data-plan-view')).toBe('collapsible');
     expect(titleToggle()).not.toBeNull();
+    expect(preview()?.textContent).toContain('Plan body');
+    expect(preview()?.className).toContain('select-text');
     expect(preview()?.className).toContain('max-h-72');
   });
 

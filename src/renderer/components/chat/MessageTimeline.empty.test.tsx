@@ -8,6 +8,7 @@ vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@/stores/settings', () => ({ useSettingsStore: () => false }));
 vi.mock('@/stores/sessions/timeline', () => ({
   historyPageChrome: () => 'none',
+  pendingPlanRowKey: () => null,
   shouldPrefetchOlderHistory: () => false,
 }));
 vi.mock('@/components/secretary/useSecretaryFace', () => ({ useSecretaryFace: () => null }));

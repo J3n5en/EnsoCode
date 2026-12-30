@@ -2,6 +2,7 @@ import {
   autoCollapseOldTurnsCutoff,
   normalizeAutoCollapseOldTurnsHours,
 } from '@shared/autoCollapseOldTurns';
+import type { PlanDoc } from '@shared/planMode';
 import {
   formatSessionErrorMessage,
   matchGoogleAiUltraMonthlyQuotaError,
@@ -39,6 +40,7 @@ import { isLayoutAnimating, useLayoutAnimationStore } from '@/stores/layoutAnima
 import {
   type HistoryPageChrome,
   historyPageChrome,
+  pendingPlanRowKey,
   shouldPrefetchOlderHistory,
   type TimelineItem,
 } from '@/stores/sessions/timeline';
@@ -258,6 +260,8 @@ interface MessageTimelineProps {
   quotable?: boolean;
   /** 是否允许划词发起支线提问 */
   canSideQuestion?: boolean;
+  /** 当前待审批计划：开启全文设置时让时间线里对应计划行展开全文 */
+  pendingPlan?: PlanDoc;
 }
 
 /**
@@ -292,6 +296,7 @@ export function MessageTimeline({
   rememberScroll = true,
   quotable = false,
   canSideQuestion = true,
+  pendingPlan,
 }: MessageTimelineProps) {
   const { t } = useI18n();
   const host = useChatHost();
@@ -452,6 +457,7 @@ export function MessageTimeline({
     // 必须与 TimelineRow 的卡片判断同源：卡片不进过程组，工具行照旧折
     readableToolCards: secretaryChat,
   });
+  const planPendingKey = useMemo(() => pendingPlanRowKey(items, pendingPlan), [items, pendingPlan]);
   const collapsibleTurns = useMemo(() => {
     if (!turnCollapseEnabled) return [];
     // 与 prepareTimeline 的折叠边界保持一致：跳过待投递气泡与 running 中的最后一轮，
@@ -1260,6 +1266,7 @@ export function MessageTimeline({
                 item={item}
                 secretarySession={secretaryChat}
                 conversationId={conversationId}
+                planPending={item.key === planPendingKey}
                 onToggleGroup={toggleGroup}
                 onToggleTurn={setTurnCollapsed}
                 showTurnCollapseAll={showTurnCollapseAll}

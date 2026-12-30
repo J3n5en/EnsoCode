@@ -480,7 +480,7 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
           rowId="appearance.planApprovalFullText"
           label={t('Show full plan while awaiting approval')}
           description={t(
-            'When a plan is awaiting approval, show the complete plan text directly instead of a collapsible box; approval actions stay available and other approvals are unchanged'
+            'When a plan is awaiting approval, minimize the approval bar and show the complete plan in the chat timeline; approval actions stay available and other approvals are unchanged'
           )}
           checked={planApprovalFullText}
           onChange={setPlanApprovalFullText}

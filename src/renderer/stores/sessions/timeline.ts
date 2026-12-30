@@ -611,6 +611,27 @@ export function extractSubmittedPlan(
     : null;
 }
 
+/** 待审批计划对应的唯一时间线行：匹配最后一个提交的同内容 submit_plan 工具项 */
+export function pendingPlanRowKey(
+  items: readonly TimelineItem[],
+  pending?: { title: string; text: string }
+): string | null {
+  if (!pending) return null;
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    const item = items[index];
+    if (
+      item?.kind === 'tool' &&
+      item.name === 'submit_plan' &&
+      item.state !== 'error' &&
+      item.plan?.title === pending.title &&
+      item.plan.text === pending.text
+    ) {
+      return item.key;
+    }
+  }
+  return null;
+}
+
 export function extractWriteContent(name: string, args: unknown): string | null {
   if (name !== 'write' || !args || typeof args !== 'object') return null;
   const content = (args as Record<string, unknown>).content;
