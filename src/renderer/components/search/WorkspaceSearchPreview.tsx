@@ -214,7 +214,7 @@ export function WorkspaceSearchPreview({
               >
                 <div className="mb-1 flex items-center justify-between text-[11px] text-muted-foreground">
                   <span className="font-medium">
-                    {msg.role}
+                    {t(msg.role)}
                     {msg.matched ? ` · ${t('Matched')}` : ''}
                   </span>
                 </div>

@@ -80,9 +80,10 @@ export function searchActionEntries(
     const titles = textVariants(entry.title, options.translate);
     const descriptions = textVariants(entry.description ?? '', options.translate);
     const keywords = (entry.keywords ?? []).flatMap((kw) => textVariants(kw, options.translate));
-    const titleHit = matchesAny(titles, tokens);
-    const otherHit = matchesAny(descriptions, tokens) || matchesAny(keywords, tokens);
-    if (!titleHit && !otherHit) continue;
+    const titleHit = tokens.every((token) => titles.some((title) => fieldMatches(title, [token])));
+    const allTexts = [...titles, ...descriptions, ...keywords];
+    const matched = tokens.every((token) => allTexts.some((text) => fieldMatches(text, [token])));
+    if (!matched) continue;
     hits.push({ ...entry, rank: titleHit ? 0 : 1 });
   }
   hits.sort((a, b) => a.rank - b.rank || a.title.localeCompare(b.title));

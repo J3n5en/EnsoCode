@@ -9,6 +9,7 @@ import type {
 import {
   parseGlobalSearchQuery,
   recentBrowserTabs,
+  SEARCH_ANYTHING_SETTINGS_LIMIT,
   searchActionEntries,
   searchBrowserTabs,
   searchProjectEntries,
@@ -82,6 +83,7 @@ import {
 } from './WorkspaceSearchPreview';
 
 const NO_HITS: WorkspaceSearchHit[] = [];
+const NO_FILE_HITS: FilesSearchNameHit[] = [];
 
 const SCOPE_LABELS: Record<WorkspaceSearchScope, string> = {
   project: 'This project',
@@ -172,7 +174,7 @@ export function WorkspaceSearchDialog({
   const [browserTabs, setBrowserTabs] = useState<BrowserSearchTab[]>([]);
   const [sshConnections, setSshConnections] = useState<Array<{ id: string; name: string }>>([]);
   const [coldLoading, setColdLoading] = useState(false);
-  const [fileHits, setFileHits] = useState<FilesSearchNameHit[]>([]);
+  const [fileResult, setFileResult] = useState<{ key: string; hits: FilesSearchNameHit[] }>();
   const conversations = useSessionsStore((state) => state.conversations);
   const activeId = useSessionsStore((state) => state.activeId);
   const projects = useSettingsStore((state) => state.projects);
@@ -187,6 +189,8 @@ export function WorkspaceSearchDialog({
   const reviewYear = useYearInReviewStore(reviewYearOf);
   const coldKey = `${scope}\n${currentProjectId}\n${effectiveQuery}`;
   const coldHits = cold?.key === coldKey ? cold.hits : NO_HITS;
+  const fileKey = `${activeId ?? ''}\n${currentProjectId}\n${effectiveQuery}`;
+  const fileHits = fileResult?.key === fileKey ? fileResult.hits : NO_FILE_HITS;
   const bindings = effectiveKeybindings(keybindings);
 
   const docs = useMemo(() => {
@@ -245,15 +249,16 @@ export function WorkspaceSearchDialog({
 
   const settingsCatalog = useSettingsCatalog(sshConnections);
 
-  const settingsHits = useMemo(
-    () =>
-      effectiveQuery || activeCategory === 'settings'
-        ? searchSettingsEntries(settingsCatalog, effectiveQuery || ' ', {
-            translate: (text) => t(text),
-          })
-        : [],
-    [activeCategory, effectiveQuery, settingsCatalog, t]
-  );
+  const settingsHits = useMemo(() => {
+    if (effectiveQuery) {
+      return searchSettingsEntries(settingsCatalog, effectiveQuery, {
+        translate: (text) => t(text),
+      });
+    }
+    return activeCategory === 'settings'
+      ? settingsCatalog.slice(0, SEARCH_ANYTHING_SETTINGS_LIMIT)
+      : [];
+  }, [activeCategory, effectiveQuery, settingsCatalog, t]);
 
   const browserHits = useMemo(
     () =>
@@ -341,7 +346,7 @@ export function WorkspaceSearchDialog({
       setSelectedKey(null);
       setCold(undefined);
       setColdLoading(false);
-      setFileHits([]);
+      setFileResult(undefined);
       return;
     }
     void window.electronAPI.browser
@@ -397,7 +402,7 @@ export function WorkspaceSearchDialog({
 
   useEffect(() => {
     if (!open || !effectiveQuery || !currentProjectId || !window.electronAPI.workspaceFiles) {
-      setFileHits([]);
+      setFileResult(undefined);
       return;
     }
     let cancelled = false;
@@ -411,18 +416,21 @@ export function WorkspaceSearchDialog({
         })
         .then((result) => {
           if (!cancelled) {
-            setFileHits(result.ok && result.mode === 'names' ? result.hits : []);
+            setFileResult({
+              key: fileKey,
+              hits: result.ok && result.mode === 'names' ? result.hits : [],
+            });
           }
         })
         .catch(() => {
-          if (!cancelled) setFileHits([]);
+          if (!cancelled) setFileResult({ key: fileKey, hits: [] });
         });
     }, 120);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [activeId, currentProjectId, effectiveQuery, open]);
+  }, [activeId, currentProjectId, effectiveQuery, fileKey, open]);
 
   const hits = useMemo(
     () => mergeWorkspaceHits(docs, hotHits, coldHits, effectiveQuery, { currentProjectId, scope }),
@@ -530,13 +538,35 @@ export function WorkspaceSearchDialog({
     browserHits.length +
     settingsHits.length +
     actionHits.length;
-  const empty = hasQuery && totalCount === 0 && !coldLoading;
+  const categoryCount = (id: GlobalSearchCategory): number => {
+    if (id === 'all') return totalCount;
+    if (id === 'conversations') return hits.length;
+    if (id === 'files') return fileHits.length;
+    if (id === 'projects') return projectHits.length;
+    if (id === 'browser') return browserHits.length;
+    if (id === 'settings') return settingsHits.length;
+    return actionHits.length;
+  };
+  const showResults = hasQuery || activeCategory !== 'all';
+  const activeCount =
+    activeCategory === 'conversations' && !effectiveQuery
+      ? recent.length
+      : categoryCount(activeCategory);
+  const showColdLoading =
+    coldLoading && (activeCategory === 'all' || activeCategory === 'conversations');
+  const empty = showResults && activeCount === 0 && !showColdLoading;
 
   const closeOnEscape = (event: ReactKeyboardEvent | KeyboardEvent) => {
     if (event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
     onOpenChange(false);
+  };
+
+  const selectCategory = (id: GlobalSearchCategory) => {
+    setCategory(id);
+    if (parsedQuery.prefix) setQuery(parsedQuery.cleanQuery);
+    setSelectedKey(null);
   };
 
   const onInputKeyDown = (event: ReactKeyboardEvent<HTMLInputElement>) => {
@@ -548,34 +578,28 @@ export function WorkspaceSearchDialog({
     if (event.key === 'Tab' && !event.altKey && !event.ctrlKey && !event.metaKey) {
       event.preventDefault();
       setScope((current) => cycleWorkspaceSearchScope(current, event.shiftKey));
+      setSelectedKey(null);
       return;
     }
-    // 输入框为空时直接 ←/→ 切分类；有输入时用 Cmd/Ctrl/Alt + ←/→ 切分类，不抢占光标移动
-    if (
-      (event.key === 'ArrowLeft' || event.key === 'ArrowRight') &&
-      (query.length === 0 || event.metaKey || event.ctrlKey || event.altKey)
-    ) {
+    // 输入框为空时 ←/→ 切分类；有输入时保留光标移动（Cmd/Ctrl/Alt + ←/→ 也是光标导航）
+    if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && query.length === 0) {
       event.preventDefault();
       const delta = event.key === 'ArrowLeft' ? -1 : 1;
-      setCategory((current) => {
-        const base = parsedQuery.forcedCategory ?? current;
-        const index = CATEGORY_TABS.findIndex((tab) => tab.id === base);
-        const next =
-          CATEGORY_TABS[(index + delta + CATEGORY_TABS.length) % CATEGORY_TABS.length]?.id ?? 'all';
-        return next;
-      });
-      if (parsedQuery.prefix) setQuery(parsedQuery.cleanQuery);
+      const base = parsedQuery.forcedCategory ?? category;
+      const index = CATEGORY_TABS.findIndex((tab) => tab.id === base);
+      const next =
+        CATEGORY_TABS[(index + delta + CATEGORY_TABS.length) % CATEGORY_TABS.length]?.id ?? 'all';
+      selectCategory(next);
       return;
     }
-    // Cmd/Ctrl + 1..6 一键直达对应分类
+    // Cmd/Ctrl + 1..7 一键直达对应分类
     if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey) {
       const digit = Number(event.key);
       if (digit >= 1 && digit <= CATEGORY_TABS.length) {
         const target = CATEGORY_TABS[digit - 1];
         if (target) {
           event.preventDefault();
-          setCategory(target.id);
-          if (parsedQuery.prefix) setQuery(parsedQuery.cleanQuery);
+          selectCategory(target.id);
         }
       }
     }
@@ -658,6 +682,33 @@ export function WorkspaceSearchDialog({
     </CommandItem>
   );
 
+  const recentConversationItem = (conversation: (typeof recent)[number]) => {
+    const key = `recent-${conversation.id}`;
+    return (
+      <CommandItem
+        key={conversation.id}
+        value={key}
+        className="gap-2.5"
+        onPointerEnter={() => setSelectedKey(key)}
+        onFocus={() => setSelectedKey(key)}
+        onClick={() =>
+          openHit({
+            conversationId: conversation.id,
+            field: 'title',
+            snippet: conversation.title,
+          })
+        }
+      >
+        <ResultRow
+          icon={MessageCircle}
+          title={conversation.title || t('New conversation')}
+          badges={statusBadges(conversation.id === activeId, conversation.archived)}
+          meta={metaOf(conversation.projectId, conversationActivityAt(conversation))}
+        />
+      </CommandItem>
+    );
+  };
+
   const previewTargets = (() => {
     const map = new Map<string, WorkspaceSearchPreviewTarget>();
     const order: string[] = [];
@@ -666,32 +717,35 @@ export function WorkspaceSearchDialog({
       map.set(target.key, target);
       order.push(target.key);
     };
-
-    if (!hasQuery) {
-      for (const conversation of recent) {
-        const key = `recent-${conversation.id}`;
-        push({
-          kind: 'conversation',
-          key,
-          hit: {
+    const pushRecentConversation = (conversation: (typeof recent)[number]) => {
+      const key = `recent-${conversation.id}`;
+      push({
+        kind: 'conversation',
+        key,
+        hit: {
+          conversationId: conversation.id,
+          projectId: conversation.projectId,
+          title: conversation.title,
+          field: 'title',
+          snippet: '',
+          isCurrent: conversation.id === activeId,
+          archived: conversation.archived,
+        },
+        projectName: projectNameOf(conversation.projectId),
+        lastActiveAt: conversationActivityAt(conversation),
+        messages: conversation.messages,
+        onOpen: () =>
+          openHit({
             conversationId: conversation.id,
-            projectId: conversation.projectId,
-            title: conversation.title,
             field: 'title',
-            snippet: '',
-            isCurrent: conversation.id === activeId,
-            archived: conversation.archived,
-          },
-          projectName: projectNameOf(conversation.projectId),
-          lastActiveAt: conversationActivityAt(conversation),
-          messages: conversation.messages,
-          onOpen: () =>
-            openHit({
-              conversationId: conversation.id,
-              field: 'title',
-              snippet: conversation.title,
-            }),
-        });
+            snippet: conversation.title,
+          }),
+      });
+    };
+
+    if (!hasQuery && activeCategory === 'all') {
+      for (const conversation of recent) {
+        pushRecentConversation(conversation);
       }
       for (const tab of recentBrowsers) {
         push({
@@ -710,6 +764,9 @@ export function WorkspaceSearchDialog({
         });
       }
       return { map, order };
+    }
+    if (!effectiveQuery && activeCategory === 'conversations') {
+      for (const conversation of recent) pushRecentConversation(conversation);
     }
 
     for (const hit of hits) {
@@ -818,14 +875,6 @@ export function WorkspaceSearchDialog({
 
   const topHitKeySet = useMemo(() => new Set(topHitKeys), [topHitKeys]);
 
-  const activePreviewKey =
-    selectedKey && previewTargets.map.has(selectedKey)
-      ? selectedKey
-      : (topHitKeys[0] ?? previewTargets.order[0] ?? null);
-  const activePreviewTarget = activePreviewKey
-    ? (previewTargets.map.get(activePreviewKey) ?? null)
-    : null;
-
   const scopeRelevant = activeCategory === 'all' || activeCategory === 'conversations';
   const prefixLabel =
     parsedQuery.prefix === '>'
@@ -852,6 +901,7 @@ export function WorkspaceSearchDialog({
           onClick={() => {
             setQuery('');
             setCategory('all');
+            setSelectedKey(null);
           }}
         >
           <X className="size-3.5" />
@@ -869,6 +919,7 @@ export function WorkspaceSearchDialog({
           event.preventDefault();
           event.stopPropagation();
           setScope((current) => cycleWorkspaceSearchScope(current, event.shiftKey));
+          setSelectedKey(null);
         }}
       >
         {t(SCOPE_LABELS[scope])}
@@ -877,16 +928,6 @@ export function WorkspaceSearchDialog({
     </div>
   );
 
-  const categoryCount = (id: GlobalSearchCategory): number => {
-    if (id === 'all') return totalCount;
-    if (id === 'conversations') return hits.length;
-    if (id === 'files') return fileHits.length;
-    if (id === 'projects') return projectHits.length;
-    if (id === 'browser') return browserHits.length;
-    if (id === 'settings') return settingsHits.length;
-    return actionHits.length;
-  };
-
   const renderTopHitRow = (key: string) => {
     const target = previewTargets.map.get(key);
     if (!target) return null;
@@ -894,7 +935,7 @@ export function WorkspaceSearchDialog({
       return (
         <CommandItem
           key={`top-${key}`}
-          value={`top-${key}`}
+          value={key}
           className="gap-2.5"
           onPointerEnter={() => setSelectedKey(key)}
           onFocus={() => setSelectedKey(key)}
@@ -908,7 +949,7 @@ export function WorkspaceSearchDialog({
       return (
         <CommandItem
           key={`top-${key}`}
-          value={`top-${key}`}
+          value={key}
           className="gap-2.5"
           onPointerEnter={() => setSelectedKey(key)}
           onFocus={() => setSelectedKey(key)}
@@ -931,7 +972,7 @@ export function WorkspaceSearchDialog({
       return (
         <CommandItem
           key={`top-${key}`}
-          value={`top-${key}`}
+          value={key}
           className="gap-2.5"
           onPointerEnter={() => setSelectedKey(key)}
           onFocus={() => setSelectedKey(key)}
@@ -954,7 +995,7 @@ export function WorkspaceSearchDialog({
       return (
         <CommandItem
           key={`top-${key}`}
-          value={`top-${key}`}
+          value={key}
           className="gap-2.5"
           onPointerEnter={() => setSelectedKey(key)}
           onFocus={() => setSelectedKey(key)}
@@ -977,7 +1018,7 @@ export function WorkspaceSearchDialog({
       return (
         <CommandItem
           key={`top-${key}`}
-          value={`top-${key}`}
+          value={key}
           className="gap-2.5"
           onPointerEnter={() => setSelectedKey(key)}
           onFocus={() => setSelectedKey(key)}
@@ -996,7 +1037,7 @@ export function WorkspaceSearchDialog({
         </CommandItem>
       );
     }
-    return browserItem(target.tab, `top-${key}`);
+    return browserItem(target.tab, key);
   };
 
   const visibleConvHits =
@@ -1046,30 +1087,62 @@ export function WorkspaceSearchDialog({
         ? actionHits
         : [];
 
+  const visibleOrder: string[] = [];
+  if (!hasQuery && activeCategory === 'all') {
+    for (const conversation of recent) visibleOrder.push(`recent-${conversation.id}`);
+    for (const tab of recentBrowsers) visibleOrder.push(`recent-browser-${tab.tabId}`);
+    for (const action of actionEntries) visibleOrder.push(`action-${action.id}`);
+  } else {
+    visibleOrder.push(...topHitKeys);
+    if (!effectiveQuery && activeCategory === 'conversations') {
+      for (const conversation of recent) visibleOrder.push(`recent-${conversation.id}`);
+    }
+    for (const hit of visibleConvHits) visibleOrder.push(`conv-${hit.conversationId}-${hit.field}`);
+    for (const file of visibleFileHits) visibleOrder.push(`file-${file.relativePath}`);
+    for (const project of visibleProjectHits) visibleOrder.push(`project-${project.id}`);
+    for (const tab of visibleBrowserHits) visibleOrder.push(`browser-${tab.tabId}`);
+    for (const entry of visibleSettingHits) visibleOrder.push(`settings-${entry.id}`);
+    for (const action of visibleActionHits) visibleOrder.push(`action-${action.id}`);
+  }
+  const visibleKeySet = new Set(visibleOrder);
+  const activePreviewKey =
+    selectedKey && visibleKeySet.has(selectedKey) ? selectedKey : (visibleOrder[0] ?? null);
+  const activePreviewTarget = activePreviewKey
+    ? (previewTargets.map.get(activePreviewKey) ?? null)
+    : null;
+
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange}>
       <CommandDialogPopup
         className="h-[min(36rem,calc(100vh-6rem))] max-h-[min(40rem,calc(100vh-5rem))] max-w-4xl"
         onKeyDown={closeOnEscape}
       >
-        <Command>
+        <Command
+          onItemHighlighted={(value) => {
+            if (typeof value === 'string') setSelectedKey(value);
+          }}
+        >
           <CommandInput
             placeholder={t('Search conversations, projects, browser tabs, settings…')}
             value={query}
-            onChange={(event) => setQuery(event.currentTarget.value)}
+            onChange={(event) => {
+              setQuery(event.currentTarget.value);
+              setSelectedKey(null);
+            }}
             onKeyDown={onInputKeyDown}
             endAddon={scopeChip}
           />
           <div className="flex items-center gap-1 overflow-x-auto border-border border-t bg-muted/25 px-3 py-1.5">
             {CATEGORY_TABS.map((tab) => {
               const active = activeCategory === tab.id;
-              const count = hasQuery ? categoryCount(tab.id) : null;
+              const count = effectiveQuery.length > 0 ? categoryCount(tab.id) : null;
               return (
                 <button
                   key={tab.id}
                   type="button"
                   tabIndex={-1}
-                  onClick={() => setCategory(tab.id)}
+                  aria-pressed={active}
+                  onClick={() => selectCategory(tab.id)}
                   className={`inline-flex shrink-0 items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-colors ${
                     active
                       ? 'border-border bg-popover font-medium text-foreground shadow-2xs'
@@ -1099,49 +1172,18 @@ export function WorkspaceSearchDialog({
                   )}
                 </CommandEmpty>
               )}
-              {hasQuery && totalCount === 0 && coldLoading && (
+              {showResults && activeCount === 0 && showColdLoading && (
                 <div className="py-8 text-center text-muted-foreground text-xs">
                   {t('Searching history…')}
                 </div>
               )}
               <CommandList className="min-h-0 flex-1">
-                {!hasQuery && (
+                {!showResults && (
                   <>
                     {recent.length > 0 && (
                       <CommandGroup>
                         <CommandGroupLabel>{t('Recent')}</CommandGroupLabel>
-                        {recent.map((conversation) => {
-                          const key = `recent-${conversation.id}`;
-                          return (
-                            <CommandItem
-                              key={conversation.id}
-                              value={key}
-                              className="gap-2.5"
-                              onPointerEnter={() => setSelectedKey(key)}
-                              onFocus={() => setSelectedKey(key)}
-                              onClick={() =>
-                                openHit({
-                                  conversationId: conversation.id,
-                                  field: 'title',
-                                  snippet: conversation.title,
-                                })
-                              }
-                            >
-                              <ResultRow
-                                icon={MessageCircle}
-                                title={conversation.title || t('New conversation')}
-                                badges={statusBadges(
-                                  conversation.id === activeId,
-                                  conversation.archived
-                                )}
-                                meta={metaOf(
-                                  conversation.projectId,
-                                  conversationActivityAt(conversation)
-                                )}
-                              />
-                            </CommandItem>
-                          );
-                        })}
+                        {recent.map((conversation) => recentConversationItem(conversation))}
                       </CommandGroup>
                     )}
                     {recentBrowsers.length > 0 && (
@@ -1181,13 +1223,22 @@ export function WorkspaceSearchDialog({
                     </CommandGroup>
                   </>
                 )}
-                {hasQuery && topHitKeys.length > 0 && (
+                {showResults &&
+                  !effectiveQuery &&
+                  activeCategory === 'conversations' &&
+                  recent.length > 0 && (
+                    <CommandGroup>
+                      <CommandGroupLabel>{t('Recent')}</CommandGroupLabel>
+                      {recent.map((conversation) => recentConversationItem(conversation))}
+                    </CommandGroup>
+                  )}
+                {showResults && topHitKeys.length > 0 && (
                   <CommandGroup>
                     <CommandGroupLabel>{t('Top hits')}</CommandGroupLabel>
                     {topHitKeys.map(renderTopHitRow)}
                   </CommandGroup>
                 )}
-                {hasQuery && visibleConvHits.length > 0 && (
+                {showResults && visibleConvHits.length > 0 && (
                   <CommandGroup>
                     <div className="flex items-center justify-between pr-2">
                       <CommandGroupLabel>{t('Conversations')}</CommandGroupLabel>
@@ -1195,7 +1246,7 @@ export function WorkspaceSearchDialog({
                         <button
                           type="button"
                           tabIndex={-1}
-                          onClick={() => setCategory('conversations')}
+                          onClick={() => selectCategory('conversations')}
                           className="text-[11px] text-brand hover:underline"
                         >
                           {t('View all {{count}}', { count: hits.length })}
@@ -1219,7 +1270,7 @@ export function WorkspaceSearchDialog({
                     })}
                   </CommandGroup>
                 )}
-                {hasQuery && visibleFileHits.length > 0 && (
+                {showResults && visibleFileHits.length > 0 && (
                   <CommandGroup>
                     <div className="flex items-center justify-between pr-2">
                       <CommandGroupLabel>{t('Files')}</CommandGroupLabel>
@@ -1227,7 +1278,7 @@ export function WorkspaceSearchDialog({
                         <button
                           type="button"
                           tabIndex={-1}
-                          onClick={() => setCategory('files')}
+                          onClick={() => selectCategory('files')}
                           className="text-[11px] text-brand hover:underline"
                         >
                           {t('View all {{count}}', { count: fileHits.length })}
@@ -1255,7 +1306,7 @@ export function WorkspaceSearchDialog({
                     })}
                   </CommandGroup>
                 )}
-                {hasQuery && visibleProjectHits.length > 0 && (
+                {showResults && visibleProjectHits.length > 0 && (
                   <CommandGroup>
                     <CommandGroupLabel>{t('Projects')}</CommandGroupLabel>
                     {visibleProjectHits.map((project) => {
@@ -1286,13 +1337,13 @@ export function WorkspaceSearchDialog({
                     })}
                   </CommandGroup>
                 )}
-                {hasQuery && visibleBrowserHits.length > 0 && (
+                {showResults && visibleBrowserHits.length > 0 && (
                   <CommandGroup>
                     <CommandGroupLabel>{t('Browser')}</CommandGroupLabel>
                     {visibleBrowserHits.map((tab) => browserItem(tab, `browser-${tab.tabId}`))}
                   </CommandGroup>
                 )}
-                {hasQuery && visibleSettingHits.length > 0 && (
+                {showResults && visibleSettingHits.length > 0 && (
                   <CommandGroup>
                     <CommandGroupLabel>{t('Settings')}</CommandGroupLabel>
                     {visibleSettingHits.map((entry) => {
@@ -1321,7 +1372,7 @@ export function WorkspaceSearchDialog({
                     })}
                   </CommandGroup>
                 )}
-                {hasQuery && visibleActionHits.length > 0 && (
+                {showResults && visibleActionHits.length > 0 && (
                   <CommandGroup>
                     <CommandGroupLabel>{t('Actions')}</CommandGroupLabel>
                     {visibleActionHits.map((action) => {

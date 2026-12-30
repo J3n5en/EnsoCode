@@ -486,6 +486,9 @@ export const zhTranslations: Record<string, string> = {
   'Open setting': '打开设置项',
   'Run action': '执行动作',
   'Press Enter to open': '按回车直接打开',
+  'Start a fresh conversation in the current project': '在当前项目开始新对话',
+  'Configure providers, proxy, MCP servers, skills, and shortcuts':
+    '配置模型服务、代理、MCP 服务器、技能与快捷键',
   Current: '当前',
   Recent: '最近',
   'No projects active in the last {{n}} days': '最近 {{n}} 天没有活跃项目',
@@ -3088,6 +3091,7 @@ export const zhTranslations: Record<string, string> = {
   'Dismiss this coworker? Its session will be closed.': '解雇这个 coworker?其会话将被关闭。',
   Output: '输出',
   Assistant: '助手输出',
+  User: '用户',
   Arguments: '参数',
   Result: '结果',
   'Final report': '最终报告',

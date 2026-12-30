@@ -123,15 +123,23 @@ function findTokenPrefixIndex(lower: string, token: string, original?: string): 
   return -1;
 }
 
-function camelAcronymMatches(original: string, token: string): boolean {
-  if (token.length < 2 || isCjkToken(token)) return false;
+function camelAcronymStartIndex(original: string, token: string): number {
+  if (token.length < 2 || isCjkToken(token)) return -1;
+  let start = -1;
   let ti = 0;
   for (let i = 0; i < original.length && ti < token.length; i++) {
     const isBoundary = i === 0 || !isTokenCharBefore(original, i) || isCamelBoundaryAt(original, i);
     if (!isBoundary) continue;
-    if (original[i].toLowerCase() === token[ti]) ti += 1;
+    if (original[i].toLowerCase() === token[ti]) {
+      if (ti === 0) start = i;
+      ti += 1;
+    }
   }
-  return ti === token.length;
+  return ti === token.length ? start : -1;
+}
+
+function camelAcronymMatches(original: string, token: string): boolean {
+  return camelAcronymStartIndex(original, token) >= 0;
 }
 
 function tokenMatchesField(lower: string, original: string, token: string): boolean {
@@ -197,14 +205,15 @@ export function highlightWorkspaceMatches(
   return parts;
 }
 
-function firstMatchIndexLower(lower: string, tokens: string[]): number {
+function firstMatchIndexLower(text: string, lower: string, tokens: string[]): number {
   let best = -1;
   for (const token of tokens) {
     let index: number;
     if (isCjkToken(token)) {
       index = lower.indexOf(token);
     } else {
-      index = findTokenPrefixIndex(lower, token);
+      index = findTokenPrefixIndex(lower, token, text);
+      if (index < 0) index = camelAcronymStartIndex(text, token);
     }
     if (index >= 0 && (best < 0 || index < best)) best = index;
   }
@@ -213,13 +222,13 @@ function firstMatchIndexLower(lower: string, tokens: string[]): number {
 
 function snippetOf(text: string, lower: string, tokens: string[]): string {
   if (text.length <= WORKSPACE_SEARCH_SNIPPET_MAX_LENGTH) return text;
-  const index = Math.max(0, firstMatchIndexLower(lower, tokens));
+  const index = Math.max(0, firstMatchIndexLower(text, lower, tokens));
   const start = Math.min(index, Math.max(0, text.length - WORKSPACE_SEARCH_SNIPPET_MAX_LENGTH));
   return text.slice(start, start + WORKSPACE_SEARCH_SNIPPET_MAX_LENGTH);
 }
 
 function nearbyOf(text: string, lower: string, tokens: string[]): string[] | undefined {
-  const matchIndex = firstMatchIndexLower(lower, tokens);
+  const matchIndex = firstMatchIndexLower(text, lower, tokens);
   if (matchIndex < 0) return undefined;
   // 只切命中点附近窗口，避免对 200MB 正文做整段切句/分配
   const windowRadius = 8192;

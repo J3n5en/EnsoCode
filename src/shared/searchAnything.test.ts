@@ -146,6 +146,16 @@ describe('parseGlobalSearchQuery & searchActionEntries', () => {
     const actions = [{ id: 'open-settings', title: '打开设置' }];
     expect(searchActionEntries(actions, 'shezhi').map((a) => a.id)).toEqual(['open-settings']);
   });
+
+  it('支持跨字段多词组合检索快捷动作', () => {
+    const actions = [
+      { id: 'new-conv', title: 'New conversation', keywords: ['new', 'chat', '新建'] },
+    ];
+    expect(searchActionEntries(actions, 'new chat').map((a) => a.id)).toEqual(['new-conv']);
+    expect(searchActionEntries(actions, 'conversation 新建').map((a) => a.id)).toEqual([
+      'new-conv',
+    ]);
+  });
 });
 
 describe('searchBrowserTabs', () => {

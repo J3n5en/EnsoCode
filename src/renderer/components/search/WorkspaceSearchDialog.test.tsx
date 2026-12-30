@@ -1,27 +1,55 @@
 // @vitest-environment jsdom
+
+import { zhTranslations } from '@shared/i18n';
 import { act, createElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const queryMock = vi.hoisted(() => vi.fn(async () => ({ hits: [] })));
+const commandMock = vi.hoisted(() => ({
+  onItemHighlighted: undefined as ((value: string | undefined) => void) | undefined,
+}));
+const settingsMock = vi.hoisted(() => ({
+  state: {
+    projects: [] as Array<Record<string, unknown>>,
+    scratchSessionsEnabled: true,
+    keybindings: {},
+  },
+}));
+const settingsCatalogMock = vi.hoisted(() => ({
+  entries: [] as Array<Record<string, unknown>>,
+}));
+const i18nMock = vi.hoisted(() => ({ translations: {} as Record<string, string> }));
 
 vi.mock('@/components/ui/command', () => {
   const Pass = ({ children }: { children?: ReactNode }) => createElement('div', null, children);
   const Input = ({
     value,
     onChange,
+    onKeyDown,
   }: {
     value?: string;
     onChange?: (event: { currentTarget: { value: string } }) => void;
+    onKeyDown?: (event: unknown) => void;
   }) =>
     createElement('input', {
       'data-testid': 'workspace-search-input',
       value: value ?? '',
       onChange: (event: { currentTarget: { value: string } }) =>
         onChange?.({ currentTarget: { value: event.currentTarget.value } }),
+      onKeyDown,
     });
   return {
-    Command: Pass,
+    Command: ({
+      children,
+      onItemHighlighted,
+    }: {
+      children?: ReactNode;
+      onItemHighlighted?: (value: string | undefined) => void;
+    }) => {
+      commandMock.onItemHighlighted = onItemHighlighted;
+      return createElement('div', null, children);
+    },
     CommandDialog: ({ children }: { open?: boolean; children?: ReactNode }) =>
       createElement('div', null, children),
     CommandDialogPopup: Pass,
@@ -30,8 +58,15 @@ vi.mock('@/components/ui/command', () => {
     CommandGroup: Pass,
     CommandGroupLabel: Pass,
     CommandInput: Input,
-    CommandItem: ({ children, onClick }: { children?: ReactNode; onClick?: () => void }) =>
-      createElement('button', { type: 'button', onClick }, children),
+    CommandItem: ({
+      children,
+      onClick,
+      value,
+    }: {
+      children?: ReactNode;
+      onClick?: () => void;
+      value?: string;
+    }) => createElement('button', { type: 'button', onClick, 'data-value': value }, children),
     CommandList: Pass,
     CommandPanel: Pass,
     CommandShortcut: Pass,
@@ -46,9 +81,14 @@ vi.mock('@/components/ui/kbd', () => ({
 }));
 vi.mock('@/components/chat/ChatFindBar', () => ({ requestOpenChatFind: vi.fn() }));
 vi.mock('@/components/settings/settingsCategories', () => ({ settingsEntryPath: () => '' }));
-vi.mock('@/hooks/useSettingsCatalog', () => ({ useSettingsCatalog: () => [] }));
+vi.mock('@/hooks/useSettingsCatalog', () => ({
+  useSettingsCatalog: () => settingsCatalogMock.entries,
+}));
 vi.mock('@/i18n', () => ({
-  useI18n: () => ({ t: (key: string) => key, locale: 'en' }),
+  useI18n: () => ({
+    t: (key: string) => i18nMock.translations[key] ?? key,
+    locale: 'en',
+  }),
 }));
 vi.mock('@/lib/keybindings', () => ({
   effectiveKeybindings: () => ({}),
@@ -58,8 +98,7 @@ vi.mock('@/lib/sidePanelDock', () => ({ addSidePanelBrowser: vi.fn() }));
 vi.mock('@/lib/time', () => ({ formatRelativeTime: () => '' }));
 vi.mock('@/stores/appView', () => ({ openSettings: vi.fn() }));
 vi.mock('@/stores/settings', () => ({
-  useSettingsStore: (selector: (state: unknown) => unknown) =>
-    selector({ projects: [], scratchSessionsEnabled: true, keybindings: {} }),
+  useSettingsStore: (selector: (state: unknown) => unknown) => selector(settingsMock.state),
 }));
 vi.mock('@/stores/yearInReview', () => ({
   openYearInReview: vi.fn(),
@@ -99,10 +138,10 @@ import { WorkspaceSearchDialog } from './WorkspaceSearchDialog';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const conversation = (id: string, text: string) => ({
+const conversation = (id: string, text: string, title = id) => ({
   id,
   projectId: 'p1',
-  title: id,
+  title,
   messages: text
     ? [
         {
@@ -125,6 +164,12 @@ describe('WorkspaceSearchDialog cold query', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     queryMock.mockClear();
+    commandMock.onItemHighlighted = undefined;
+    settingsMock.state.projects = [];
+    settingsMock.state.scratchSessionsEnabled = true;
+    settingsMock.state.keybindings = {};
+    settingsCatalogMock.entries = [];
+    i18nMock.translations = {};
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       browser: { listSearchableTabs: vi.fn(async () => []) },
       sshConnections: { list: vi.fn(async () => []) },
@@ -147,6 +192,29 @@ describe('WorkspaceSearchDialog cold query', () => {
     container.remove();
     vi.useRealTimers();
   });
+
+  const renderDialog = async () => {
+    await act(async () => {
+      root.render(<WorkspaceSearchDialog open onOpenChange={() => {}} />);
+    });
+  };
+
+  const typeQuery = async (value: string) => {
+    const input = container.querySelector(
+      '[data-testid="workspace-search-input"]'
+    ) as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')!
+      .set!;
+    await act(async () => {
+      setter.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  const findTab = (label: string) =>
+    Array.from(container.querySelectorAll('button')).find((button) =>
+      new RegExp(`^${label}\\d*$`).test(button.textContent?.trim() ?? '')
+    );
 
   it('会话内容流式更新但热会话集合未变时，不重复取消并重发冷查询', async () => {
     await act(async () => {
@@ -195,5 +263,157 @@ describe('WorkspaceSearchDialog cold query', () => {
       await vi.advanceTimersByTimeAsync(200);
     });
     expect(queryMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('键盘高亮切换结果时同步更新预览', async () => {
+    useSessionsStore.setState({
+      activeId: 'c1',
+      conversations: {
+        c1: conversation('c1', 'alpha', 'First convo'),
+        c2: conversation('c2', 'alpha', 'Second convo'),
+      },
+    } as never);
+    await renderDialog();
+    await typeQuery('alpha');
+    expect(container.querySelector('h3')?.textContent).toContain('First convo');
+    await act(async () => {
+      commandMock.onItemHighlighted?.('conv-c2-body');
+    });
+    expect(container.querySelector('h3')?.textContent).toContain('Second convo');
+  });
+
+  it('Top Hits 中的浏览器条目高亮时预览对应标签页', async () => {
+    (
+      window as unknown as { electronAPI: { browser: { listSearchableTabs: unknown } } }
+    ).electronAPI.browser.listSearchableTabs = vi.fn(async () => [
+      {
+        tabId: 't1',
+        conversationId: 'c1',
+        title: 'Enso docs',
+        url: 'https://enso.example',
+        at: 10,
+        live: true,
+      },
+    ]);
+    useSessionsStore.setState({
+      activeId: 'c1',
+      conversations: { c1: conversation('c1', '', 'Enso') },
+    } as never);
+    await renderDialog();
+    await act(async () => {
+      await Promise.resolve();
+    });
+    await typeQuery('enso');
+    const browserRow = container.querySelector('button[data-value="browser-t1"]');
+    expect(browserRow).not.toBeNull();
+    await act(async () => {
+      commandMock.onItemHighlighted?.('browser-t1');
+    });
+    expect(container.querySelector('h3')?.textContent).toContain('Enso docs');
+  });
+
+  it('输入框有内容时 Cmd/Ctrl/Alt+←/→ 不切分类', async () => {
+    await renderDialog();
+    await typeQuery('hello');
+    expect(findTab('All')?.getAttribute('aria-pressed')).toBe('true');
+    const input = container.querySelector(
+      '[data-testid="workspace-search-input"]'
+    ) as HTMLInputElement;
+    for (const modifier of [{ metaKey: true }, { ctrlKey: true }, { altKey: true }]) {
+      await act(async () => {
+        input.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true, ...modifier })
+        );
+      });
+      expect(findTab('All')?.getAttribute('aria-pressed')).toBe('true');
+    }
+  });
+
+  it('带前缀查询时点击分类 tab 会清除前缀并切换分类', async () => {
+    await renderDialog();
+    await typeQuery('#proxy');
+    expect(findTab('Settings')?.getAttribute('aria-pressed')).toBe('true');
+    await act(async () => {
+      findTab('Projects')?.click();
+    });
+    const input = container.querySelector(
+      '[data-testid="workspace-search-input"]'
+    ) as HTMLInputElement;
+    expect(input.value).toBe('proxy');
+    expect(findTab('Projects')?.getAttribute('aria-pressed')).toBe('true');
+  });
+
+  it('空查询点击分类 tab 展示该分类条目', async () => {
+    settingsMock.state.projects = [
+      { id: 'p1', name: 'EnsoProject', path: '/tmp/enso', kind: 'code' },
+    ];
+    await renderDialog();
+    await act(async () => {
+      findTab('Projects')?.click();
+    });
+    expect(findTab('Projects')?.getAttribute('aria-pressed')).toBe('true');
+    expect(container.textContent).toContain('EnsoProject');
+  });
+
+  it('分类下无结果时显示空态而不是被其他分类命中掩盖', async () => {
+    await renderDialog();
+    await typeQuery('hello');
+    await act(async () => {
+      findTab('Projects')?.click();
+    });
+    expect(container.textContent).toContain('No matching results');
+  });
+
+  it('井号前缀空查询展示设置项列表', async () => {
+    settingsCatalogMock.entries = [{ id: 'general.proxy', category: 'general', title: 'Proxy' }];
+    await renderDialog();
+    await typeQuery('#');
+    expect(container.textContent).toContain('Proxy');
+  });
+
+  it('分类过滤后预览回退到可见结果而不是隐藏分类命中', async () => {
+    await renderDialog();
+    await typeQuery('hello');
+    await act(async () => {
+      findTab('Files')?.click();
+    });
+    expect(container.querySelector('h3')).toBeNull();
+    expect(container.textContent).toContain('Select a result to preview');
+  });
+
+  it('快捷动作说明提供中文译文', () => {
+    expect(zhTranslations['Start a fresh conversation in the current project']).toBeTypeOf(
+      'string'
+    );
+    expect(
+      zhTranslations['Configure providers, proxy, MCP servers, skills, and shortcuts']
+    ).toBeTypeOf('string');
+    expect(zhTranslations.User).toBeTypeOf('string');
+  });
+
+  it('预览消息角色使用当前语言译文', async () => {
+    i18nMock.translations.User = '用户';
+    await renderDialog();
+    await typeQuery('hello');
+    expect(container.textContent).toContain('用户');
+  });
+
+  it('查询变化后旧的文件命中立即失效', async () => {
+    const search = vi.fn(async ({ query }: { query: string }) => ({
+      ok: true as const,
+      mode: 'names' as const,
+      hits: query === 'alpha' ? [{ relativePath: 'alpha.ts', name: 'alpha.ts' }] : [],
+    }));
+    (
+      window as unknown as { electronAPI: { workspaceFiles: { search: typeof search } } }
+    ).electronAPI.workspaceFiles = { search };
+    await renderDialog();
+    await typeQuery('alpha');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(130);
+    });
+    expect(container.textContent).toContain('alpha.ts');
+    await typeQuery('beta');
+    expect(container.textContent).not.toContain('alpha.ts');
   });
 });
