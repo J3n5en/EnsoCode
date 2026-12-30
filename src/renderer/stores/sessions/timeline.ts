@@ -50,7 +50,7 @@ export interface EditBlock {
   truncated?: true;
 }
 
-export type TimelineItem =
+export type TimelineItem = (
   | {
       kind: 'user';
       key: string;
@@ -271,6 +271,7 @@ export type TimelineItem =
       /** 每次触发：原用户行 key（回退/复制用）、触发时间、整轮用时、注入原文、这一轮的回复行 */
       turns: {
         key: string;
+        messageIndex?: number;
         at?: number;
         durationMs?: number;
         text: string;
@@ -282,6 +283,7 @@ export type TimelineItem =
       kind: 'reminder-turn';
       /** 就是那一轮的原始行 key：导航条与搜索都按消息行 key 定位，展开后要落回同一行 */
       key: string;
+      messageIndex?: number;
       at?: number;
       durationMs?: number;
       text: string;
@@ -297,7 +299,11 @@ export type TimelineItem =
       /** 丢弃前用过的只读工具 */
       tools: { name: string; summary: string }[];
       expanded: boolean;
-    };
+    }
+) & {
+  /** 消息在 messages 数组中的绝对下标；行 key 稳定后回退/分叉/锚点仍按它定位 */
+  messageIndex?: number;
+};
 
 export function formatApplyPatchOutcome(outcome: ProjectedApplyPatchOutcome): string {
   const list = (label: string, paths: string[]): string =>
@@ -1669,8 +1675,49 @@ function hostTaskWrapUpIndexes(
   return hosts;
 }
 
-/** 行 key 的消息下标（`3` 或 `3-1`）；非消息行（custom/chrome）返回 -1 */
+/** 消息行的稳定 key 基座：优先用 messageId，压缩插入摘要不改变保留消息的 key。 */
+const messageStableKeyBase = (message: ProjectedMessage, absIndex: number): string => {
+  const id =
+    typeof message.messageId === 'string' && message.messageId.trim()
+      ? message.messageId
+      : undefined;
+  if (message.role === 'compactionSummary') return `compaction:${id ?? absIndex}`;
+  return id ? `m:${id}` : `${absIndex}`;
+};
+
+/** 把旧的位置 key（`3` / `3-1`）改写为稳定 key，并把绝对消息下标保留到 messageIndex。 */
+function withStableMessageKeys(
+  items: readonly TimelineItem[],
+  messages: readonly ProjectedMessage[],
+  historyBaseIndex: number
+): TimelineItem[] {
+  const bases = new Map<number, string>();
+  messages.forEach((message, index) => {
+    const absIndex = historyBaseIndex + index;
+    bases.set(absIndex, messageStableKeyBase(message, absIndex));
+  });
+  return items.map((item) => {
+    const separator = item.key.indexOf('-');
+    const head = separator === -1 ? item.key : item.key.slice(0, separator);
+    if (!/^\d+$/.test(head)) return item;
+    const index = Number(head);
+    const base = bases.get(index);
+    if (base === undefined) return item;
+    const key = `${base}${separator === -1 ? '' : item.key.slice(separator)}`;
+    if (key === item.key) return item;
+    return {
+      ...item,
+      key,
+      messageIndex: index,
+    };
+  });
+}
+
+/** 行 key 的消息下标（优先 messageIndex，兼容旧位置 key `3` / `3-1`）；非消息行返回 -1 */
 const messageItemIndex = (item: TimelineItem): number => {
+  if (typeof item.messageIndex === 'number' && Number.isInteger(item.messageIndex)) {
+    return item.messageIndex;
+  }
   const separator = item.key.indexOf('-');
   const index = Number.parseInt(separator === -1 ? item.key : item.key.slice(0, separator), 10);
   return Number.isInteger(index) ? index : -1;
@@ -1744,7 +1791,7 @@ function appendCompactionChrome(
   if (!compaction) return withNotice;
   return [
     ...withNotice,
-    { kind: 'compaction-progress', key: `compaction:${compaction}`, state: compaction },
+    { kind: 'compaction-progress', key: 'compaction-progress', state: compaction },
   ];
 }
 
@@ -1771,7 +1818,7 @@ export function patchStreamingTimeline(
     const pieces = splitThinkingTaggedText(part.text);
     if (pieces.length !== 1 || pieces[0].kind !== 'text') return null;
   }
-  const key = `${historyBaseIndex + messages.length - 1}-${lastActive}`;
+  const key = `${messageStableKeyBase(last, historyBaseIndex + messages.length - 1)}-${lastActive}`;
   let hit = -1;
   for (let i = previous.length - 1; i >= 0; i--) {
     const item = previous[i];
@@ -1996,14 +2043,15 @@ export function buildTimeline(
         },
       ]
     : withChrome;
+  const indexedItems = withStableMessageKeys(currentItems, messages, historyBaseIndex);
 
-  if (!options?.priorGenerations?.length) return currentItems;
+  if (!options?.priorGenerations?.length) return indexedItems;
   const priorItems = buildPriorGenerationItems(
     options.priorGenerations,
     cwd,
     options.secretarySession
   );
-  return priorItems.length > 0 ? [...priorItems, ...currentItems] : currentItems;
+  return priorItems.length > 0 ? [...priorItems, ...indexedItems] : indexedItems;
 }
 
 function prefixTimelineKeys(items: TimelineItem[], prefix: string): TimelineItem[] {
@@ -2442,6 +2490,7 @@ function foldReminderTurns(
         if (!own || !ownFirst || reminderInjectionKey(own) !== seriesKey) break;
         turns.push({
           key: row.key,
+          ...(row.messageIndex !== undefined ? { messageIndex: row.messageIndex } : {}),
           ...(row.timestamp !== undefined ? { at: row.timestamp } : {}),
           ...(row.turnDurationMs !== undefined ? { durationMs: row.turnDurationMs } : {}),
           text: own.body,
@@ -2482,6 +2531,7 @@ function foldReminderTurns(
         result.push({
           kind: 'reminder-turn',
           key: turn.key,
+          ...(turn.messageIndex !== undefined ? { messageIndex: turn.messageIndex } : {}),
           ...(turn.at !== undefined ? { at: turn.at } : {}),
           ...(turn.durationMs !== undefined ? { durationMs: turn.durationMs } : {}),
           text: turn.text,

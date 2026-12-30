@@ -72,7 +72,11 @@ import {
   TimelineRow,
   TurnCollapseFooter,
 } from './TimelineRow';
-import { ThinkingCollapseProvider } from './thinkingCollapse';
+import {
+  settleThinkingCollapseAnchor,
+  type ThinkingCollapseAnchor,
+  ThinkingCollapseProvider,
+} from './thinkingCollapse';
 import { HoldTimelinePositionContext } from './timelineFollow';
 import { nextTimelineReveal } from './timelineReveal';
 import {
@@ -99,6 +103,32 @@ export const CHAT_COL =
 
 /** 探后折叠组动效窗口：超过后行重挂（虚拟化滚回）不再重播 */
 const FOLD_MOTION_MS = 1000;
+
+/** 压缩状态切换前的锚点：贴底就继续钉底，否则锁住视口顶部第一条可见行。 */
+function pickCompactionAnchor(scroller: HTMLElement): {
+  anchor: ThinkingCollapseAnchor;
+  head: HTMLElement;
+  relocate: () => HTMLElement | null;
+} | null {
+  const captured = captureScrollAnchor(scroller);
+  if (!captured) return null;
+  const findRow = () =>
+    [...scroller.querySelectorAll<HTMLElement>('[data-nav-key]')].find(
+      (row) => row.getAttribute('data-nav-key') === captured.key
+    ) ?? null;
+  const head = findRow();
+  if (!head) return null;
+  return {
+    anchor: {
+      scroller,
+      offset: captured.offset,
+      pinned: false,
+      clampOffscreen: false,
+    },
+    head,
+    relocate: findRow,
+  };
+}
 
 /** 空状态容器：挂载后播放错峰入场（texts-reveal，rAF 后加 is-shown 触发过渡） */
 function EmptyReveal({ className, children }: { className?: string; children: ReactNode }) {
@@ -328,6 +358,15 @@ export function MessageTimeline({
   const userScrollingRef = useRef(false);
   const userScrollTimerRef = useRef(0);
   const holdPositionTimerRef = useRef(0);
+  /** 压缩状态行（排队/压缩中/摘要/提示）签名变化时，暂停贴底并按旧锚点补偿布局变化 */
+  const compactionChromeRef = useRef<string | null>(null);
+  const pendingCompactionSettleRef = useRef<{
+    signature: string;
+    anchor: ThinkingCollapseAnchor;
+    head: HTMLElement;
+    relocate?: () => HTMLElement | null;
+  } | null>(null);
+  const compactionSettleStopRef = useRef<(() => void) | null>(null);
   /** 面板宽度动画期间被压下的「非用户离底」：动画结束后补一次单次贴底 */
   const layoutDriftRef = useRef(false);
   const [activeNavKey, setActiveNavKey] = useState<string | null>(null);
@@ -452,6 +491,39 @@ export function MessageTimeline({
     // 必须与 TimelineRow 的卡片判断同源：卡片不进过程组，工具行照旧折
     readableToolCards: secretaryChat,
   });
+  const compactionChromeSignature = useMemo(
+    () =>
+      items
+        .filter(
+          (item) =>
+            item.kind === 'compaction' ||
+            item.kind === 'compaction-notice' ||
+            item.kind === 'compaction-progress'
+        )
+        .map((item) =>
+          item.kind === 'compaction-progress'
+            ? `${item.kind}:${item.state}`
+            : `${item.kind}:${item.key}`
+        )
+        .join('|'),
+    [items]
+  );
+  // 提交前读旧 DOM：压缩状态行出现/切换/完成时记下贴底或顶部可见行锚点
+  if (compactionChromeRef.current === null) {
+    compactionChromeRef.current = compactionChromeSignature;
+  } else if (compactionChromeRef.current !== compactionChromeSignature) {
+    compactionChromeRef.current = compactionChromeSignature;
+    const scroller = scrollerRef.current;
+    if (scroller && !restorePendingRef.current) {
+      const pinned = atBottomRef.current || isScrolledToEnd(scroller);
+      const captured = pinned
+        ? { anchor: { scroller, offset: 0, pinned: true }, head: scroller }
+        : pickCompactionAnchor(scroller);
+      pendingCompactionSettleRef.current = captured
+        ? { ...captured, signature: compactionChromeSignature }
+        : null;
+    }
+  }
   const collapsibleTurns = useMemo(() => {
     if (!turnCollapseEnabled) return [];
     // 与 prepareTimeline 的折叠边界保持一致：跳过待投递气泡与 running 中的最后一轮，
@@ -762,6 +834,8 @@ export function MessageTimeline({
       cancelAnimationFrame(followSettleRef.current);
       window.clearTimeout(userScrollTimerRef.current);
       window.clearTimeout(holdPositionTimerRef.current);
+      compactionSettleStopRef.current?.();
+      compactionSettleStopRef.current = null;
     },
     []
   );
@@ -864,7 +938,7 @@ export function MessageTimeline({
     setAtBottom(false);
   };
   /** 行内展开/收起期间停掉贴底，刚点的那一行留在原位；高度落定后再按实际位置决定要不要继续跟随 */
-  const holdPosition = useCallback(() => {
+  const holdPosition = useCallback((holdMs = 1000) => {
     restoreAnchorRef.current = null;
     cancelAnimationFrame(settleRef.current);
     cancelAnimationFrame(followSettleRef.current);
@@ -878,8 +952,20 @@ export function MessageTimeline({
       if (!scroller) return;
       atBottomRef.current = isScrolledToEnd(scroller);
       setAtBottom(atBottomRef.current);
-    }, 1000);
+    }, holdMs);
   }, []);
+  useLayoutEffect(() => {
+    const pending = pendingCompactionSettleRef.current;
+    if (!pending || pending.signature !== compactionChromeSignature) return;
+    pendingCompactionSettleRef.current = null;
+    holdPosition(350);
+    compactionSettleStopRef.current?.();
+    compactionSettleStopRef.current = settleThinkingCollapseAnchor(
+      pending.anchor,
+      pending.head,
+      pending.relocate
+    );
+  }, [compactionChromeSignature, holdPosition]);
   const toggleAllTurns = () => {
     const { keys, allCollapsed, lastKey } = turnCollapseAllRef.current;
     if (keys.length === 0) return;

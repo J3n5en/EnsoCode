@@ -958,6 +958,7 @@ function ReminderTurnsRow({
 /** 聚合行展开后的一次触发：触发时间、整轮用时、完整注入原文；原文可复制，那一轮可回退 */
 function ReminderTurnRow({ item }: { item: Extract<TimelineItem, { kind: 'reminder-turn' }> }) {
   const { t } = useI18n();
+  const messageIndex = item.messageIndex ?? Number(item.key);
   return (
     <div data-enso="reminder-turn" className="my-1.5 w-full min-w-0 text-xs">
       <div
@@ -970,7 +971,7 @@ function ReminderTurnRow({ item }: { item: Extract<TimelineItem, { kind: 'remind
           <span>· {t('took {{duration}}', { duration: formatDuration(item.durationMs) })}</span>
         )}
         {/* 换代前的旧段 key 带前缀，不是消息下标：那里不给回退入口 */}
-        {Number.isFinite(Number(item.key)) && <RewindButton messageIndex={Number(item.key)} />}
+        {Number.isFinite(messageIndex) && <RewindButton messageIndex={messageIndex} />}
         <UserPromptCopy text={item.text} />
       </div>
       <pre className="mt-1 max-h-64 overflow-auto rounded-md bg-muted/30 px-2 py-1.5 font-mono text-[11px] leading-relaxed whitespace-pre-wrap break-words text-foreground">
@@ -1809,6 +1810,7 @@ export const TimelineRow = memo(function TimelineRow({
       const isCollapsed = item.collapsed === true;
       const copyText = item.hostTaskWrapUp ? withoutTaskWrapUp(item.text) : item.text;
       const artifactReview = item.text ? parseArtifactUserMessage(item.text) : null;
+      const messageIndex = item.messageIndex ?? Number(item.key);
       return (
         <div
           data-enso="message-user"
@@ -1867,7 +1869,7 @@ export const TimelineRow = memo(function TimelineRow({
           ) : (
             <UserMeta
               turnKey={item.key}
-              messageIndex={Number(item.key)}
+              messageIndex={messageIndex}
               text={copyText}
               timestamp={item.timestamp}
               deliveryState={item.deliveryState}
@@ -2902,7 +2904,7 @@ function TextRow({
   const host = useChatHost();
   const perfStr = item.perf ? formatPerf(item.perf, t, item.turnDurationMs !== undefined) : '';
   const localSessionId = useSessionsStore((state) => displayedConversation(state)?.id ?? null);
-  const messageIndex = Number(item.key.split('-')[0]);
+  const messageIndex = item.messageIndex ?? Number(item.key.split('-')[0]);
   const pluginActionProps = {
     text: item.text,
     messageIndex,
@@ -2920,7 +2922,7 @@ function TextRow({
           sessionId: pluginActionProps.sessionId,
         }}
       />
-      {item.turnEnd && !item.streaming && host?.turnFooter?.(Number(item.key.split('-')[0]))}
+      {item.turnEnd && !item.streaming && host?.turnFooter?.(messageIndex)}
       {!item.streaming && (
         <div
           data-quote-skip=""
@@ -2934,7 +2936,7 @@ function TextRow({
           <PluginMessageActions position="left" {...pluginActionProps} />
           <CopyButton text={item.text} />
           <PluginMessageActions position="right" {...pluginActionProps} />
-          {item.turnEnd && <ForkButton messageIndex={Number(item.key.split('-')[0])} />}
+          {item.turnEnd && <ForkButton messageIndex={messageIndex} />}
           {item.timestamp && !item.turnEnd && <span>{formatClock(item.timestamp)}</span>}
           {item.turnDurationMs !== undefined && (
             <span>

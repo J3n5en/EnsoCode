@@ -355,6 +355,7 @@ import { MCP_SERVER_REGISTRY_DIR } from './mcpStdio';
 import { throttledMemoryDistillSignal } from './memoryDistillSignal';
 import { createMemoryTurnRecallExtension, type MemoryTurnRecallHit } from './memoryTurnRecall';
 import { createMessageCoworkerTool } from './messageCoworker';
+import { bindLiveMessageId, newLiveMessageId, rememberLiveMessageId } from './messageIdentity';
 import { createMessageMainTool } from './messageMain';
 import { microcompactExtension } from './microcompact';
 import { installModelContextCompat } from './modelContextCompat';
@@ -701,6 +702,8 @@ interface ManagedSession {
   /** 流式增量合并窗口：窗口内只记下待发下标，窗口结束或遇到其他事件时发最新正文 */
   upsertTimer?: ReturnType<typeof setTimeout>;
   upsertPending?: number;
+  /** 当前实时消息 message_start→message_end 的稳定 messageId，与落盘后 transcript 行 key 对齐 */
+  liveMessageId?: string;
   gate: ApprovalGate;
   asks: AskManager;
   /**
@@ -6265,7 +6268,9 @@ export class SessionSupervisor {
         managed.ownerGate?.observeMessage(event.message);
         const deliveryId = event.message.role === 'user' ? this.takeDelivery(managed) : null;
         const index = managed.messages.length;
-        const message = projectMessage(event.message);
+        const liveMessageId = newLiveMessageId();
+        managed.liveMessageId = liveMessageId;
+        const message = this.projectLiveMessage(event.message, liveMessageId);
         if (message?.role === 'assistant') {
           // pi-ai 收到响应头才推 start，紧接首个 delta；从 turn_start 起算才含等待首 token 的时间
           managed.timings[index] = { stepStartMs: managed.requestStartMs ?? Date.now() };
@@ -6286,7 +6291,10 @@ export class SessionSupervisor {
       case 'message_update': {
         const index = managed.messages.length - 1;
         const timing = managed.timings[index];
-        const projected = projectMessage(event.message);
+        const liveMessageId =
+          managed.liveMessageId ?? managed.messages[index]?.messageId ?? newLiveMessageId();
+        managed.liveMessageId = liveMessageId;
+        const projected = this.projectLiveMessage(event.message, liveMessageId);
         if (managed.replyProgress) {
           const now = Date.now();
           managed.replyProgress.firstTokenMs ??= now;
@@ -6313,6 +6321,8 @@ export class SessionSupervisor {
       case 'message_end': {
         const index = managed.messages.length - 1;
         const timing = managed.timings[index];
+        const liveMessageId = managed.liveMessageId ?? managed.messages[index]?.messageId;
+        managed.liveMessageId = undefined;
         if (timing) timing.completedMs = Date.now();
         if (event.message.role === 'assistant') {
           managed.replyProgress = undefined;
@@ -6322,7 +6332,8 @@ export class SessionSupervisor {
         this.stampContextSnapshot(managed, event.message);
         if (event.message.role === 'assistant' && managed.forkBase && !managed.forkBase.reply)
           managed.forkBase.reply = event.message;
-        const projected = projectMessage(event.message);
+        if (liveMessageId) bindLiveMessageId(event.message, liveMessageId);
+        const projected = this.projectLiveMessage(event.message, liveMessageId);
         this.noteRetryRecovery(managed, projected);
         if (projected?.role === 'assistant' && managed.pendingPrivacyMask) {
           projected.privacyMask = managed.pendingPrivacyMask;
@@ -6891,6 +6902,14 @@ export class SessionSupervisor {
       index,
       message: decorated,
     });
+  }
+
+  /** 实时事件里的消息先绑定稳定 messageId；落盘后 transcript 按原始对象回取同一个 id。 */
+  private projectLiveMessage(raw: unknown, messageId?: string): ProjectedMessage | null {
+    const projected = projectMessage(raw);
+    if (!projected) return null;
+    const id = projected.messageId ?? messageId ?? rememberLiveMessageId(raw);
+    return projected.messageId === id ? projected : { ...projected, messageId: id };
   }
 
   private replaceLastMessage(

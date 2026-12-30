@@ -1,9 +1,10 @@
-import type { AgentSession, InlineExtension } from '@earendil-works/pi-coding-agent';
+import type { AgentSession, InlineExtension, SessionEntry } from '@earendil-works/pi-coding-agent';
 import {
   DEFERRED_CONTINUE_NUDGE,
   MAX_DEFERRED_CONTINUES,
   shouldAutoContinueDeferredTurn,
 } from './deferredContinue';
+import { liveMessageIdOf, stampMessageId } from './messageIdentity';
 import { projectMessage } from './projection';
 import {
   isSilentAssistantTurn,
@@ -504,12 +505,14 @@ export function buildSessionDisplayMessages(
     buildSessionProjection?: AgentSession['sessionManager']['buildSessionProjection'];
   };
   const projection = manager.buildSessionProjection?.();
-  if (!projection) return transcriptMessages(manager, contextMessages);
+  const branch = manager.getBranch();
+  if (!projection)
+    return stampDisplayedMessageIds(transcriptMessages(manager, contextMessages), branch);
 
   const editedTargets = new Set<string>();
   const resumedTargets = new Set<string>();
   const terminalErrors = new Map<string, string>();
-  for (const entry of manager.getBranch()) {
+  for (const entry of branch) {
     if (entry.type === 'context_edit') editedTargets.add(entry.targetId);
     if (
       entry.type === 'custom' &&
@@ -538,14 +541,88 @@ export function buildSessionDisplayMessages(
       entry.sourceEntry.type === 'message' &&
       entry.sourceEntry.message.role === 'assistant'
     )
-      return [{ ...entry.sourceEntry.message, errorMessage: error }];
+      return [
+        stampMessageId(
+          { ...entry.sourceEntry.message, errorMessage: error },
+          liveMessageIdOf(entry.sourceEntry.message) ?? entry.sourceEntry.id
+        ),
+      ];
     if (entry.sourceEntry.type === 'message' && editedTargets.has(entry.sourceEntry.id)) {
-      return resumedTargets.has(entry.sourceEntry.id) &&
-        entry.sourceEntry.message.role === 'assistant'
-        ? [{ ...entry.sourceEntry.message, restartResumed: true }]
-        : [entry.sourceEntry.message];
+      const message =
+        resumedTargets.has(entry.sourceEntry.id) && entry.sourceEntry.message.role === 'assistant'
+          ? { ...entry.sourceEntry.message, restartResumed: true }
+          : entry.sourceEntry.message;
+      return [
+        stampMessageId(message, liveMessageIdOf(entry.sourceEntry.message) ?? entry.sourceEntry.id),
+      ];
     }
-    return entry.messages;
+    return entry.messages.map((message) =>
+      stampMessageId(message, liveMessageIdOf(message) ?? entry.sourceEntry.id)
+    );
   });
-  return transcriptMessages(manager, displayContext);
+  return stampDisplayedMessageIds(transcriptMessages(manager, displayContext), branch);
+}
+
+const compactionMessageKey = (timestamp: number, tokensBefore: number, summary: string): string =>
+  `${timestamp}\0${tokensBefore}\0${summary}`;
+
+/**
+ * 给展示记录补齐稳定 messageId：显示上下文已带 id；被摘要掉的历史从 branch 补回后按
+ * 源对象身份 / user entryId / compaction 条目签名回填，保证压缩插入摘要前后同一消息 id 不变。
+ */
+function stampDisplayedMessageIds(messages: unknown[], branch: readonly SessionEntry[]): unknown[] {
+  const byRaw = new Map<object, string>();
+  const byUserEntry = new Map<string, string>();
+  const byCompaction = new Map<string, string>();
+  const byTimestamp = new Map<string, string | null>();
+  for (const entry of branch) {
+    if (entry.type === 'message') {
+      const id = liveMessageIdOf(entry.message) ?? entry.id;
+      byRaw.set(entry.message, id);
+      if (entry.message.role === 'user') byUserEntry.set(entry.id, id);
+      const timestamp =
+        typeof entry.message.timestamp === 'number' ? entry.message.timestamp : undefined;
+      if (timestamp !== undefined) {
+        const key = `${entry.message.role}\0${timestamp}`;
+        byTimestamp.set(key, byTimestamp.has(key) ? null : id);
+      }
+    } else if (entry.type === 'compaction') {
+      const timestamp = new Date(entry.timestamp).getTime();
+      if (Number.isFinite(timestamp)) {
+        byCompaction.set(
+          compactionMessageKey(timestamp, entry.tokensBefore, entry.summary),
+          entry.id
+        );
+      }
+    } else if (entry.type === 'custom_message') {
+      const timestamp = new Date(entry.timestamp).getTime();
+      if (Number.isFinite(timestamp)) {
+        const key = `custom\0${timestamp}`;
+        byTimestamp.set(key, byTimestamp.has(key) ? null : entry.id);
+      }
+    }
+  }
+  return messages.map((message) => {
+    if (!message || typeof message !== 'object') return message;
+    const record = message as Record<string, unknown>;
+    if (typeof record.messageId === 'string' && record.messageId.trim()) return message;
+    let id: string | undefined;
+    if (record.role === 'user' && typeof record.entryId === 'string') {
+      id = byUserEntry.get(record.entryId);
+    }
+    id ??= byRaw.get(record);
+    if (!id && record.role === 'compactionSummary') {
+      const timestamp = typeof record.timestamp === 'number' ? record.timestamp : undefined;
+      const tokensBefore =
+        typeof record.tokensBefore === 'number' ? record.tokensBefore : undefined;
+      const summary = typeof record.summary === 'string' ? record.summary : undefined;
+      if (timestamp !== undefined && tokensBefore !== undefined && summary !== undefined) {
+        id = byCompaction.get(compactionMessageKey(timestamp, tokensBefore, summary));
+      }
+    }
+    if (!id && typeof record.timestamp === 'number') {
+      id = byTimestamp.get(`${String(record.role ?? '')}\0${record.timestamp}`) ?? undefined;
+    }
+    return id ? { ...record, messageId: id } : message;
+  });
 }
