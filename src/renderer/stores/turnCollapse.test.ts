@@ -21,10 +21,12 @@ const storage = vi.hoisted(() => {
 import {
   EMPTY_TURN_OVERRIDES,
   readAutoCollapseFirstPaint,
+  readAutoCollapseOldTurnsFirstPaint,
   TURN_COLLAPSE_LIMIT,
   turnOverridesFor,
   useTurnCollapseStore,
   writeAutoCollapseFirstPaint,
+  writeAutoCollapseOldTurnsFirstPaint,
 } from './turnCollapse';
 
 const store = () => useTurnCollapseStore.getState();
@@ -111,6 +113,24 @@ describe('轮次折叠默认值的首帧快照', () => {
 
     storage.set('enso-auto-collapse-turns', 'yes');
     expect(readAutoCollapseFirstPaint()).toBeNull();
+  });
+
+  it('旧轮次默认折叠的开关与时限一起镜像，坏值/未知时限安全回落', () => {
+    expect(readAutoCollapseOldTurnsFirstPaint()).toBeNull();
+
+    writeAutoCollapseOldTurnsFirstPaint(true, 168);
+    expect(readAutoCollapseOldTurnsFirstPaint()).toEqual({ enabled: true, hours: 168 });
+
+    writeAutoCollapseOldTurnsFirstPaint(false, 6);
+    expect(readAutoCollapseOldTurnsFirstPaint()).toEqual({ enabled: false, hours: 6 });
+
+    writeAutoCollapseOldTurnsFirstPaint(true, 999);
+    expect(readAutoCollapseOldTurnsFirstPaint()).toEqual({ enabled: true, hours: 24 });
+
+    storage.set('enso-auto-collapse-old-turns', '{bad json');
+    expect(readAutoCollapseOldTurnsFirstPaint()).toBeNull();
+    storage.set('enso-auto-collapse-old-turns', JSON.stringify({ enabled: 'yes', hours: 6 }));
+    expect(readAutoCollapseOldTurnsFirstPaint()).toBeNull();
   });
 });
 

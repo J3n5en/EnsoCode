@@ -1,3 +1,4 @@
+import { normalizeAutoCollapseOldTurnsHours } from '@shared/autoCollapseOldTurns';
 import { create } from 'zustand';
 import { createJSONStorage, persist, type StateStorage } from 'zustand/middleware';
 
@@ -29,6 +30,7 @@ export const TURN_COLLAPSE_CONVERSATION_LIMIT = 100;
 
 const STORE_NAME = 'enso-turn-collapse';
 const AUTO_COLLAPSE_FIRST_PAINT_KEY = 'enso-auto-collapse-turns';
+const AUTO_COLLAPSE_OLD_TURNS_FIRST_PAINT_KEY = 'enso-auto-collapse-old-turns';
 
 export const EMPTY_TURN_OVERRIDES: ReadonlyMap<string, boolean> = new Map();
 
@@ -294,4 +296,35 @@ export function readAutoCollapseFirstPaint(): boolean | null {
 
 export function writeAutoCollapseFirstPaint(value: boolean): void {
   quietStorage.setItem(AUTO_COLLAPSE_FIRST_PAINT_KEY, value ? '1' : '0');
+}
+
+export interface AutoCollapseOldTurnsFirstPaint {
+  enabled: boolean;
+  hours: number;
+}
+
+/**
+ * 「旧轮次超过时限默认折叠」开关与时限的首帧快照。
+ * 与自动折叠轮次共用同一套原因：settings 异步水合，重开会话时不能先展开再收起。
+ */
+export function readAutoCollapseOldTurnsFirstPaint(): AutoCollapseOldTurnsFirstPaint | null {
+  const raw = safeLocalStorage().getItem(AUTO_COLLAPSE_OLD_TURNS_FIRST_PAINT_KEY);
+  if (!raw) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const { enabled, hours } = parsed as { enabled?: unknown; hours?: unknown };
+    return typeof enabled === 'boolean'
+      ? { enabled, hours: normalizeAutoCollapseOldTurnsHours(hours) }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeAutoCollapseOldTurnsFirstPaint(enabled: boolean, hours: number): void {
+  quietStorage.setItem(
+    AUTO_COLLAPSE_OLD_TURNS_FIRST_PAINT_KEY,
+    JSON.stringify({ enabled, hours: normalizeAutoCollapseOldTurnsHours(hours) })
+  );
 }

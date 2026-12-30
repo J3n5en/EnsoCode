@@ -1,4 +1,8 @@
 import {
+  autoCollapseOldTurnsCutoff,
+  normalizeAutoCollapseOldTurnsHours,
+} from '@shared/autoCollapseOldTurns';
+import {
   formatSessionErrorMessage,
   matchGoogleAiUltraMonthlyQuotaError,
 } from '@shared/providers/googleAiUltra';
@@ -41,6 +45,7 @@ import {
 import { useSettingsStore } from '@/stores/settings';
 import {
   readAutoCollapseFirstPaint,
+  readAutoCollapseOldTurnsFirstPaint,
   type TurnCollapseMap,
   turnOverridesFor,
   useTurnCollapseStore,
@@ -401,6 +406,28 @@ export function MessageTimeline({
     settingsHydrated || autoCollapseFirstPaint === null
       ? autoCollapseTurns
       : autoCollapseFirstPaint;
+  const autoCollapseOldTurns = useSettingsStore((s) => s.autoCollapseOldTurns === true);
+  const autoCollapseOldTurnsHoursSetting = normalizeAutoCollapseOldTurnsHours(
+    useSettingsStore((s) => s.autoCollapseOldTurnsHours)
+  );
+  const [oldTurnsFirstPaint, setOldTurnsFirstPaint] = useState(readAutoCollapseOldTurnsFirstPaint);
+  if (settingsHydrated && oldTurnsFirstPaint !== null) setOldTurnsFirstPaint(null);
+  const collapseOldTurns =
+    settingsHydrated || oldTurnsFirstPaint === null
+      ? autoCollapseOldTurns
+      : oldTurnsFirstPaint.enabled;
+  const collapseOldTurnsHours =
+    settingsHydrated || oldTurnsFirstPaint === null
+      ? autoCollapseOldTurnsHoursSetting
+      : oldTurnsFirstPaint.hours;
+  // 挂载 / 切会话 / 改开关或时限时算一次快照；之后不随新消息重算，也不起实时计时器
+  // biome-ignore lint/correctness/useExhaustiveDependencies: conversationId 是切会话时重算快照的信号
+  const oldTurnCutoff = useMemo(
+    () =>
+      collapseOldTurns ? autoCollapseOldTurnsCutoff(Date.now(), collapseOldTurnsHours) : undefined,
+    [conversationId, collapseOldTurns, collapseOldTurnsHours]
+  );
+  const turnCollapseEnabled = collapseCompletedTurns || collapseOldTurns;
   const collapseCompletedActivity = useSettingsStore((s) => s.collapseCompletedActivity);
   const collapseLiveActivity = useSettingsStore((s) => s.collapseLiveActivity);
   const liveActivityFoldDelaySec = useSettingsStore((s) => s.liveActivityFoldDelaySec);
@@ -413,6 +440,7 @@ export function MessageTimeline({
   const folded = useFoldedTimeline(items, running, expandedGroups, {
     compact,
     autoCollapseCompletedTurns: collapseCompletedTurns,
+    oldTurnCutoff,
     collapseCompletedActivity,
     collapseLiveActivity,
     liveActivityFoldDelaySec,
@@ -570,8 +598,8 @@ export function MessageTimeline({
     [conversationId]
   );
   const turnSpans = useMemo(
-    () => (collapseCompletedTurns ? expandedCollapsibleTurns(folded) : NO_TURN_SPANS),
-    [collapseCompletedTurns, folded]
+    () => (turnCollapseEnabled ? expandedCollapsibleTurns(folded) : NO_TURN_SPANS),
+    [turnCollapseEnabled, folded]
   );
   /** 从轮次末尾或 Esc 收起后，待把该轮用户行拉回视口 */
   const restoreTurnRef = useRef<string | null>(null);

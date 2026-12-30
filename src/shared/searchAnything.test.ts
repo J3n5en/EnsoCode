@@ -248,6 +248,8 @@ describe('buildSettingsCatalog', () => {
     'appearance.expandLiveReasoning',
     'appearance.autoExpandImageViews',
     'appearance.autoCollapseTurns',
+    'appearance.autoCollapseOldTurns',
+    'appearance.autoCollapseOldTurnsHours',
     'appearance.collapseCompletedActivity',
     'appearance.collapseLiveActivity',
     'appearance.liveActivityFoldDelaySec',
@@ -319,6 +321,7 @@ describe('buildSettingsCatalog', () => {
     expect(hits('代理')).toContain('general:general.proxy');
     expect(hits('字体')).toContain('appearance:terminal.font');
     expect(hits('归档闲置')).toContain('runtime:general.autoArchiveIdleDays');
+    expect(hits('旧轮次')).toContain('conversation:appearance.autoCollapseOldTurns');
   });
 
   it('Bot 设置迁到「实验」与「Bot 模式」页，通用页不再有旧条目', () => {

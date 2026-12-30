@@ -21,11 +21,12 @@ export function useFoldedTimeline(
   const [now, setNow] = useState(() => Date.now());
   const compact = prep.compact;
   const autoCollapseCompletedTurns = prep.autoCollapseCompletedTurns;
+  const oldTurnCutoff = prep.oldTurnCutoff;
   const collapse = prep.collapseCompletedActivity === true;
   const live = prep.collapseLiveActivity === true;
   const turnOverrides = prep.turnOverrides;
 
-  const base = { compact, autoCollapseCompletedTurns, turnOverrides };
+  const base = { compact, autoCollapseCompletedTurns, oldTurnCutoff, turnOverrides };
   const release = live ? nextActivityRelease(items, running, prep, witnessRef.current, now) : null;
   witnessRef.current = release?.witness ?? EMPTY_ACTIVITY_WITNESS;
   const wakeAt = release?.wakeAt ?? null;

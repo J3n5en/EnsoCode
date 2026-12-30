@@ -97,6 +97,8 @@ describe('config sync portable preference contract', () => {
       'expandLiveReasoning',
       'autoExpandImageViews',
       'autoCollapseTurns',
+      'autoCollapseOldTurns',
+      'autoCollapseOldTurnsHours',
       'collapseCompletedActivity',
       'collapseLiveActivity',
       'liveActivityFoldDelaySec',
@@ -181,6 +183,8 @@ describe('config sync portable preference contract', () => {
       expandLiveReasoning: true,
       autoExpandImageViews: true,
       autoCollapseTurns: true,
+      autoCollapseOldTurns: true,
+      autoCollapseOldTurnsHours: 168,
       collapseCompletedActivity: true,
       collapseLiveActivity: true,
       liveActivityFoldDelaySec: 5,
@@ -258,6 +262,9 @@ describe('config sync portable preference contract', () => {
       ['terminalFontWeight', '650'],
       ['favoriteTerminalThemes', [1]],
       ['statusLineSegments', ['not-a-segment']],
+      ['autoCollapseOldTurns', 'yes'],
+      ['autoCollapseOldTurnsHours', 2],
+      ['autoCollapseOldTurnsHours', 24.5],
       ['maxActiveCoworkers', 0],
       ['generationStallTimeoutMin', 1.5],
       ['autoArchiveIdleDays', 1.5],
@@ -295,6 +302,24 @@ describe('config sync portable preference contract', () => {
         category: 'settings',
         updated: 1,
         fields: expect.arrayContaining(['smartCompactMode']),
+      })
+    );
+  });
+
+  it('导入旧轮次默认折叠开关和时限时写进状态', () => {
+    const result = planImport(
+      { ...baseState(), autoCollapseOldTurns: false, autoCollapseOldTurnsHours: 24 },
+      bundle({ autoCollapseOldTurns: true, autoCollapseOldTurnsHours: 720 }),
+      'merge'
+    );
+    expect(result.state).toMatchObject({
+      autoCollapseOldTurns: true,
+      autoCollapseOldTurnsHours: 720,
+    });
+    expect(result.summary).toContainEqual(
+      expect.objectContaining({
+        category: 'settings',
+        fields: expect.arrayContaining(['autoCollapseOldTurns', 'autoCollapseOldTurnsHours']),
       })
     );
   });

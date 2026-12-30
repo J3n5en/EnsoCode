@@ -160,6 +160,10 @@ export const SETTINGS_DATA_COVERAGE = {
     'Renderer image_view expansion preference; not an Enso capability.'
   ),
   autoCollapseTurns: excluded('Renderer timeline collapse preference; not an Enso capability.'),
+  autoCollapseOldTurns: excluded('Renderer timeline collapse preference; not an Enso capability.'),
+  autoCollapseOldTurnsHours: excluded(
+    'Renderer timeline collapse preference; not an Enso capability.'
+  ),
   quoteSelectionButton: excluded(
     'Renderer floating quote button preference; not an Enso capability.'
   ),
@@ -430,6 +434,12 @@ export const SETTINGS_ACTION_COVERAGE = {
     'Renderer image_view expansion preference; not an Enso capability.'
   ),
   setAutoCollapseTurns: excluded('Renderer timeline collapse preference; not an Enso capability.'),
+  setAutoCollapseOldTurns: excluded(
+    'Renderer timeline collapse preference; not an Enso capability.'
+  ),
+  setAutoCollapseOldTurnsHours: excluded(
+    'Renderer timeline collapse preference; not an Enso capability.'
+  ),
   setQuoteSelectionButton: excluded(
     'Renderer floating quote button preference; not an Enso capability.'
   ),

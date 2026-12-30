@@ -1,3 +1,4 @@
+import { AUTO_COLLAPSE_OLD_TURNS_HOURS } from '@shared/autoCollapseOldTurns';
 import {
   CHAT_TYPOGRAPHY_ROLES,
   CHAT_TYPOGRAPHY_SPEC,
@@ -50,6 +51,15 @@ const CHAT_WEIGHT_ITEMS = CHAT_TYPOGRAPHY_WEIGHTS.map((weight) => ({
   value: String(weight),
   label: String(weight),
 }));
+
+const OLD_TURNS_HOURS_LABELS = {
+  1: '1 hour',
+  6: '6 hours',
+  24: '24 hours',
+  72: '3 days',
+  168: '7 days',
+  720: '30 days',
+} as const satisfies Record<(typeof AUTO_COLLAPSE_OLD_TURNS_HOURS)[number], string>;
 
 function ChatTypographySection() {
   const { t } = useI18n();
@@ -319,6 +329,10 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
   const setAutoExpandImageViews = useSettingsStore((s) => s.setAutoExpandImageViews);
   const autoCollapseTurns = useSettingsStore((s) => s.autoCollapseTurns);
   const setAutoCollapseTurns = useSettingsStore((s) => s.setAutoCollapseTurns);
+  const autoCollapseOldTurns = useSettingsStore((s) => s.autoCollapseOldTurns);
+  const setAutoCollapseOldTurns = useSettingsStore((s) => s.setAutoCollapseOldTurns);
+  const autoCollapseOldTurnsHours = useSettingsStore((s) => s.autoCollapseOldTurnsHours);
+  const setAutoCollapseOldTurnsHours = useSettingsStore((s) => s.setAutoCollapseOldTurnsHours);
   const quoteSelectionButton = useSettingsStore((s) => s.quoteSelectionButton);
   const setQuoteSelectionButton = useSettingsStore((s) => s.setQuoteSelectionButton);
   const learnButtonEnabled = useSettingsStore((s) => s.learnButtonEnabled);
@@ -418,6 +432,50 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
           checked={autoCollapseTurns}
           onChange={setAutoCollapseTurns}
         />
+        <Toggle
+          rowId="appearance.autoCollapseOldTurns"
+          label={t('Collapse old turns when opening')}
+          description={t(
+            'When you open a conversation, fold turns older than the limit below; turns you expand stay open, and the latest running turn stays expanded'
+          )}
+          checked={autoCollapseOldTurns}
+          onChange={setAutoCollapseOldTurns}
+        />
+        {autoCollapseOldTurns || revealRowId === 'appearance.autoCollapseOldTurnsHours' ? (
+          <SettingsRow
+            rowId="appearance.autoCollapseOldTurnsHours"
+            label={t('Fold turns older than')}
+            description={t(
+              'Only affects how the conversation opens; turns without a timestamp are never folded by age'
+            )}
+          >
+            <Select
+              items={Object.fromEntries(
+                AUTO_COLLAPSE_OLD_TURNS_HOURS.map((value) => [
+                  String(value),
+                  t(OLD_TURNS_HOURS_LABELS[value]),
+                ])
+              )}
+              value={String(autoCollapseOldTurnsHours)}
+              onValueChange={(value) => setAutoCollapseOldTurnsHours(Number(value))}
+            >
+              <SelectTrigger
+                size="sm"
+                className="w-28 max-w-full"
+                aria-label={t('Fold turns older than')}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                {AUTO_COLLAPSE_OLD_TURNS_HOURS.map((value) => (
+                  <SelectItem key={value} value={String(value)}>
+                    {t(OLD_TURNS_HOURS_LABELS[value])}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </SettingsRow>
+        ) : null}
         <Toggle
           rowId="appearance.quoteSelectionButton"
           label={t('Quote button on text selection')}

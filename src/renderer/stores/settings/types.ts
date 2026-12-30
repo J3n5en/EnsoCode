@@ -279,6 +279,10 @@ export interface SettingsState {
   autoExpandImageViews: boolean;
   /** 发送新消息后自动折叠历史轮次，只留最后一轮展开；缺省 false */
   autoCollapseTurns: boolean;
+  /** 打开会话时默认折叠早于时限的旧轮次；缺省 false，关闭即完全保持现状 */
+  autoCollapseOldTurns: boolean;
+  /** 旧轮次默认折叠的时限（小时）：1 / 6 / 24 / 72 / 168 / 720，缺省 24 */
+  autoCollapseOldTurnsHours: number;
   /** 会话里选中文字时浮出「引用」按钮；缺省 true */
   quoteSelectionButton: boolean;
   /** composer 工具行显示「复盘」按钮，点击开旁路复盘会话；缺省 true */
@@ -547,6 +551,8 @@ export interface SettingsState {
   setExpandLiveReasoning: (value: boolean) => void;
   setAutoExpandImageViews: (value: boolean) => void;
   setAutoCollapseTurns: (value: boolean) => void;
+  setAutoCollapseOldTurns: (value: boolean) => void;
+  setAutoCollapseOldTurnsHours: (value: number) => void;
   setQuoteSelectionButton: (value: boolean) => void;
   setLearnButtonEnabled: (value: boolean) => void;
   setReminderBarVisible: (value: boolean) => void;

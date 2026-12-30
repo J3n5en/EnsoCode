@@ -14,6 +14,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { app, ipcMain, type RendererContents } from '@platform';
 import { parseAgySettings } from '@shared/agy/settings';
 import { isAppLoggingEnabled, setAppLoggingEnabled } from '@shared/appLogFile';
+import { isAutoCollapseOldTurnsHours } from '@shared/autoCollapseOldTurns';
 import { parseBackgroundCompaction } from '@shared/backgroundCompaction';
 import { diffConversations, isEmptyConversationsStore } from '@shared/conversationsPatch';
 import {
@@ -138,6 +139,8 @@ export const SETTINGS_STATE_FIELDS = [
   'expandLiveReasoning',
   'autoExpandImageViews',
   'autoCollapseTurns',
+  'autoCollapseOldTurns',
+  'autoCollapseOldTurnsHours',
   'quoteSelectionButton',
   'learnButtonEnabled',
   'reminderBarVisible',
@@ -884,6 +887,12 @@ export function patchSettingsState(
     targetValue = settings;
   } else if (targetField === 'remoteScreenLockView' || targetField === 'remoteScreenLockInput') {
     if (typeof value !== 'boolean') return { ok: false, error: 'Invalid lock screen switch' };
+  } else if (targetField === 'autoCollapseOldTurns') {
+    if (typeof value !== 'boolean') return { ok: false, error: 'Invalid old turn collapse switch' };
+  } else if (targetField === 'autoCollapseOldTurnsHours') {
+    if (!isAutoCollapseOldTurnsHours(value)) {
+      return { ok: false, error: 'Invalid old turn collapse age' };
+    }
   }
   const current = readSettings() ?? {};
   const persisted =

@@ -1,6 +1,10 @@
 import { DEFAULT_ACCENT_COLOR, resolveAccentColor } from '@shared/accentColor';
 import { withAgyProvider } from '@shared/agy/settings';
 import { parseApprovalAllowThreshold } from '@shared/approvalReviewRecord';
+import {
+  DEFAULT_AUTO_COLLAPSE_OLD_TURNS_HOURS,
+  normalizeAutoCollapseOldTurnsHours,
+} from '@shared/autoCollapseOldTurns';
 import { DEFAULT_AUTO_RETRY_LIMIT, normalizeAutoRetryLimit } from '@shared/autoRetry';
 import {
   DEFAULT_BACKGROUND_COMPACTION,
@@ -114,7 +118,10 @@ import {
   oauthCredentialContext,
   useOauthCredentialStore,
 } from '@/stores/oauthCredentials';
-import { writeAutoCollapseFirstPaint } from '@/stores/turnCollapse';
+import {
+  writeAutoCollapseFirstPaint,
+  writeAutoCollapseOldTurnsFirstPaint,
+} from '@/stores/turnCollapse';
 import {
   DEFAULT_ACTIVE_RETENTION_MINUTES,
   DEFAULT_HEADER_RECENT_MINUTES,
@@ -295,6 +302,8 @@ const initialState = {
   expandLiveReasoning: true,
   autoExpandImageViews: true,
   autoCollapseTurns: false,
+  autoCollapseOldTurns: false,
+  autoCollapseOldTurnsHours: DEFAULT_AUTO_COLLAPSE_OLD_TURNS_HOURS,
   quoteSelectionButton: true,
   learnButtonEnabled: true,
   reminderBarVisible: true,
@@ -609,6 +618,19 @@ export const useSettingsStore = create<SettingsState>()(
         // 同步镜像给时间线首帧用：settings 重新水合要等 IPC，轮次不能先展开再收起
         writeAutoCollapseFirstPaint(autoCollapseTurns);
         set({ autoCollapseTurns });
+      },
+      setAutoCollapseOldTurns: (autoCollapseOldTurns) => {
+        const hours = normalizeAutoCollapseOldTurnsHours(
+          useSettingsStore.getState().autoCollapseOldTurnsHours
+        );
+        writeAutoCollapseOldTurnsFirstPaint(autoCollapseOldTurns, hours);
+        set({ autoCollapseOldTurns });
+      },
+      setAutoCollapseOldTurnsHours: (hours) => {
+        const next = normalizeAutoCollapseOldTurnsHours(hours);
+        const enabled = useSettingsStore.getState().autoCollapseOldTurns;
+        writeAutoCollapseOldTurnsFirstPaint(enabled, next);
+        set({ autoCollapseOldTurnsHours: next });
       },
       setQuoteSelectionButton: (quoteSelectionButton) => set({ quoteSelectionButton }),
       setLearnButtonEnabled: (learnButtonEnabled) => set({ learnButtonEnabled }),
@@ -1409,6 +1431,9 @@ export const useSettingsStore = create<SettingsState>()(
         applySettings(s);
         // 磁盘上的折叠开关同步进首帧镜像：下次冷启动首帧就能按它收起历史轮次
         if (!error) writeAutoCollapseFirstPaint(s.autoCollapseTurns);
+        if (!error) {
+          writeAutoCollapseOldTurnsFirstPaint(s.autoCollapseOldTurns, s.autoCollapseOldTurnsHours);
+        }
         const fileOpenRules = normalizeFileOpenRules(s.fileOpenRules);
         if (JSON.stringify(fileOpenRules) !== JSON.stringify(s.fileOpenRules)) {
           useSettingsStore.setState({ fileOpenRules });

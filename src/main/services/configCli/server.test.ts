@@ -793,6 +793,35 @@ describe('config CLI socket', () => {
     await config({ action: 'set', key: 'toolBatchLabelEnabled', value: false });
   });
 
+  it('旧轮次默认折叠开关和时限只接受合法值并热写入', async () => {
+    expect(await config({ action: 'set', key: 'autoCollapseOldTurns', value: true })).toEqual({
+      ok: true,
+    });
+    expect(await config({ action: 'get', key: 'autoCollapseOldTurns' })).toMatchObject({
+      ok: true,
+      value: true,
+    });
+    expect(
+      await config({ action: 'set', key: 'autoCollapseOldTurns', value: 'yes' })
+    ).toMatchObject({ ok: false });
+    expect(await config({ action: 'set', key: 'autoCollapseOldTurnsHours', value: 168 })).toEqual({
+      ok: true,
+    });
+    expect(await config({ action: 'get', key: 'autoCollapseOldTurnsHours' })).toMatchObject({
+      ok: true,
+      value: 168,
+    });
+    for (const value of [2, 0, -24, 24.5, '24', null]) {
+      expect(
+        await config({ action: 'set', key: 'autoCollapseOldTurnsHours', value })
+      ).toMatchObject({ ok: false });
+    }
+    expect((await state()).autoCollapseOldTurns).toBe(true);
+    expect((await state()).autoCollapseOldTurnsHours).toBe(168);
+    await config({ action: 'set', key: 'autoCollapseOldTurns', value: false });
+    await config({ action: 'set', key: 'autoCollapseOldTurnsHours', value: 24 });
+  });
+
   it('intentPredictionEnabled 仅接受布尔值并热写入', async () => {
     expect(await config({ action: 'set', key: 'intentPredictionEnabled', value: true })).toEqual({
       ok: true,

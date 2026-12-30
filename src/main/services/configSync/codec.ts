@@ -5,6 +5,7 @@ import {
   scrypt as scryptCallback,
 } from 'node:crypto';
 import { parseAccentColor } from '@shared/accentColor';
+import { isAutoCollapseOldTurnsHours } from '@shared/autoCollapseOldTurns';
 import { parseBackgroundCompaction } from '@shared/backgroundCompaction';
 import { isReservedAgentTypeName } from '@shared/builtinAgents';
 import { isStoredChatTypography } from '@shared/chatTypography';
@@ -128,6 +129,8 @@ const STATE_KEYS = [
   'expandLiveReasoning',
   'autoExpandImageViews',
   'autoCollapseTurns',
+  'autoCollapseOldTurns',
+  'autoCollapseOldTurnsHours',
   'quoteSelectionButton',
   'learnButtonEnabled',
   'reminderBarVisible',
@@ -1183,6 +1186,7 @@ export function validateBundle(
     'expandLiveReasoning',
     'autoExpandImageViews',
     'autoCollapseTurns',
+    'autoCollapseOldTurns',
     'quoteSelectionButton',
     'learnButtonEnabled',
     'reminderBarVisible',
@@ -1194,6 +1198,12 @@ export function validateBundle(
     'autoArchiveMergedWorktrees',
   ])
     booleanField(state, key, 'state', false);
+  if (
+    state.autoCollapseOldTurnsHours !== undefined &&
+    !isAutoCollapseOldTurnsHours(state.autoCollapseOldTurnsHours)
+  ) {
+    throw new Error('Invalid state.autoCollapseOldTurnsHours');
+  }
   if (
     state.navRailSide !== undefined &&
     state.navRailSide !== 'left' &&

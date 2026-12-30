@@ -899,6 +899,18 @@ export const zhTranslations: Record<string, string> = {
   'Show read/grep/find/ls as one-line rows and fold consecutive tool calls while the agent is still running':
     'read/grep/find/ls 显示为单行，agent 运行中也折叠连续的工具调用',
   'Auto-collapse previous turns': '自动折叠历史轮次',
+  'Collapse old turns when opening': '打开时折叠旧轮次',
+  'When you open a conversation, fold turns older than the limit below; turns you expand stay open, and the latest running turn stays expanded':
+    '打开会话时，把早于下方时限的轮次折叠起来；手动展开的轮次和正在运行的最新轮次保持展开',
+  'Fold turns older than': '折叠早于此时长的轮次',
+  'Only affects how the conversation opens; turns without a timestamp are never folded by age':
+    '只影响打开会话时的默认折叠；没有时间戳的轮次不会按时长折叠',
+  '1 hour': '1 小时',
+  '6 hours': '6 小时',
+  '24 hours': '24 小时',
+  '3 days': '3 天',
+  '7 days': '7 天',
+  '30 days': '30 天',
   'Collapse activity after reply': '回答完成后折叠过程',
   'Collapse finished activity while replying': '过程中折叠已完成的调用',
   'Wait before folding': '折叠前等待',

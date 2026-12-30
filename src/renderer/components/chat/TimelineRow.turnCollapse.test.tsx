@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TurnCollapseFooter } from './TimelineRow';
 
-const settings = { autoCollapseTurns: true };
+const settings = { autoCollapseTurns: true, autoCollapseOldTurns: false };
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@/stores/settings', () => ({
@@ -23,6 +23,7 @@ beforeEach(() => {
   container = dom.document.getElementById('root') as unknown as HTMLElement;
   root = createRoot(container);
   settings.autoCollapseTurns = true;
+  settings.autoCollapseOldTurns = false;
 });
 afterEach(async () => {
   await act(async () => root.unmount());
@@ -66,6 +67,13 @@ describe('轮次末尾收起入口', () => {
     settings.autoCollapseTurns = false;
     await render({});
     expect(footer()).toBeNull();
+  });
+
+  it('只开旧轮次默认折叠时也出现收起入口', async () => {
+    settings.autoCollapseTurns = false;
+    settings.autoCollapseOldTurns = true;
+    await render({});
+    expect(footer()).not.toBeNull();
   });
 
   it('已折叠或不可折叠的轮次不出现', async () => {
