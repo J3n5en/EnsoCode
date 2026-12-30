@@ -130,8 +130,14 @@ export interface SentMentionRefs {
 
 export type InlineSegment = { type: 'text'; text: string } | { type: 'file'; path: string };
 
-/** 选中文本引用：originalLines 有值表示已截断 */
-export type QuoteSegment = { type: 'quote'; text: string; originalLines?: number };
+/** 选中文本引用：originalLines 有值表示已截断；sideQuestionId 有值表示支线提问引用 */
+export type QuoteSegment = {
+  type: 'quote';
+  text: string;
+  originalLines?: number;
+  sideQuestionId?: string;
+  sideQuestionTitle?: string;
+};
 
 /** 编辑器段模型：文本 / 文件卡片 / 会话卡片 / Design Mode 选区 / 选中文本引用 */
 export type MentionSegment =

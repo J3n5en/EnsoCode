@@ -143,7 +143,6 @@ export const SETTINGS_STATE_FIELDS = [
   'autoCollapseOldTurnsHours',
   'planApprovalFullText',
   'quoteSelectionButton',
-  'learnButtonEnabled',
   'reminderBarVisible',
   'composerToolbar',
   'pastedTextFileMinChars',

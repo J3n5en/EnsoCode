@@ -374,7 +374,11 @@ import {
 
 const pendingWorktreeForks = new Map<
   string,
-  { identity: SessionIdentity; worktree: ReturnType<typeof sessionWorktree> }
+  {
+    identity: SessionIdentity;
+    authoritySourceId: string;
+    worktree: ReturnType<typeof sessionWorktree>;
+  }
 >();
 function discardForkWorktree(conversationId: string): void {
   const pending = pendingWorktreeForks.get(conversationId);
@@ -388,7 +392,11 @@ function discardForkWorktree(conversationId: string): void {
 export function hasPendingWorktreeFork(conversationId: string): boolean {
   if (pendingWorktreeForks.has(conversationId)) return true;
   for (const pending of pendingWorktreeForks.values()) {
-    if (pending.identity.sessionId === conversationId) return true;
+    if (
+      pending.identity.sessionId === conversationId ||
+      pending.authoritySourceId === conversationId
+    )
+      return true;
   }
   return false;
 }
@@ -941,6 +949,7 @@ export function resolveConversationWorkspace(conversationId: string): {
   cwd: string;
   projectId: string;
   remote?: AgentRemoteConfig;
+  sessionFile?: string;
 } | null {
   const conversation = sourceAuthority?.conversation(conversationId);
   const project = conversation ? sourceAuthority?.project(conversation.projectId) : undefined;
@@ -959,7 +968,25 @@ export function resolveConversationWorkspace(conversationId: string): {
   });
   if (!resolved) return null;
   const remote = remoteConfigFor(conversationId);
-  return { cwd: resolved, projectId: conversation.projectId, ...(remote ? { remote } : {}) };
+  const sessionFile = conversation.sessionFile
+    ? (rootSessionFile(agentSessionDir(), conversation.sessionFile) ?? undefined)
+    : undefined;
+  return {
+    cwd: resolved,
+    projectId: conversation.projectId,
+    ...(remote ? { remote } : {}),
+    ...(sessionFile ? { sessionFile } : {}),
+  };
+}
+
+/** 校验支线提问的 resumeFile：必须落在 sessions 目录内，且不属于任何其它根会话 */
+export function resolveBtwResumeFile(
+  sessionId: string,
+  requested: string | undefined
+): string | null | undefined {
+  if (requested === undefined) return undefined;
+  const verified = authoritativeResumeFile(sessionId, requested);
+  return verified?.file ?? null;
 }
 
 function spawnBoundSession(
@@ -3002,7 +3029,7 @@ export function registerAgentHandlers(): void {
           workerEvent.sessionFile,
           target.selection ?? { providerId: 'unknown', modelId: 'unknown' },
           workerEvent.entryId
-            ? { conversationId: workerEvent.identity.sessionId, entryId: workerEvent.entryId }
+            ? { conversationId: pending.authoritySourceId, entryId: workerEvent.entryId }
             : target.forkedFrom
         );
       } else {
@@ -4383,7 +4410,10 @@ export function registerAgentHandlers(): void {
       ) {
         return { ok: false, error: 'invalid fork or stale generation' };
       }
-      const source = sourceAuthority?.conversation(identity.sessionId);
+      // 支线提问不进入 sourceAuthority，转正分叉时以父根会话作为权威源并共享父会话 worktree
+      const btwParentId = agentSessionIndex.btwParent(identity.sessionId);
+      const authoritySourceId = btwParentId ?? identity.sessionId;
+      const source = sourceAuthority?.conversation(authoritySourceId);
       const target = sourceAuthority?.conversation(targetConversationId);
       if (
         !source ||
@@ -4393,15 +4423,16 @@ export function registerAgentHandlers(): void {
         target.lifecycle !== 'draft' ||
         target.sessionFile ||
         target.projectId !== source.projectId ||
-        target.forkedFrom?.conversationId !== identity.sessionId ||
+        target.forkedFrom?.conversationId !== authoritySourceId ||
         pendingWorktreeForks.has(targetConversationId)
       ) {
         return { ok: false, error: 'invalid fork target authority' };
       }
       try {
-        shareSessionWorktree(identity.sessionId, targetConversationId);
+        shareSessionWorktree(authoritySourceId, targetConversationId);
         pendingWorktreeForks.set(targetConversationId, {
           identity,
+          authoritySourceId,
           worktree: sessionWorktree(targetConversationId),
         });
         const result = forkSession(

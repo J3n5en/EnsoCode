@@ -203,16 +203,26 @@ describe('cachedPartializeSessions', () => {
     expect(switched.activeId).toBe('b');
   });
 
-  it('omits btw conversations from persistence', () => {
+  it('persists non-empty side questions without sidebar order and omits empty btw drafts', () => {
     const persisted = cachedPartializeSessions({
       conversations: {
         a: conv('a'),
-        btw: { ...conv('btw'), btwParentId: 'a', btwRolePrompt: 'secret' },
+        btwSaved: { ...conv('btwSaved'), btwParentId: 'a', btwRolePrompt: 'secret' },
+        btwDraft: {
+          ...conv('btwDraft'),
+          btwParentId: 'a',
+          btwRolePrompt: 'secret',
+          started: false,
+          sessionFile: undefined,
+          messages: [],
+        },
       },
-      order: ['a', 'btw'],
-      activeId: 'btw',
+      order: ['a', 'btwSaved', 'btwDraft'],
+      activeId: 'btwSaved',
     });
-    expect(persisted.conversations.btw).toBeUndefined();
+    expect(persisted.conversations.btwDraft).toBeUndefined();
+    expect(persisted.conversations.btwSaved).toMatchObject({ btwParentId: 'a' });
+    expect('btwRolePrompt' in persisted.conversations.btwSaved).toBe(false);
     expect(persisted.conversations.a).toBeDefined();
     expect(persisted.order).toEqual(['a']);
     expect(persisted.activeId).toBe('a');

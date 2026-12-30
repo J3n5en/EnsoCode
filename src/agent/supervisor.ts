@@ -21,6 +21,7 @@ import { thinkingBudgetForLevel } from '@earendil-works/pi-ai/api/simple-options
 import {
   type AgentSession,
   type AgentSessionEvent,
+  buildSessionContext,
   calculateContextTokens,
   createAgentSession,
   createFindToolDefinition,
@@ -2710,7 +2711,13 @@ export class SessionSupervisor {
           command.sessionMcpServers,
           command.longCacheEligible
         );
-        if (command.forkFrom) this.injectForkTranscript(command.identity, command.forkFrom);
+        if (command.forkFrom && !command.resumeFile) {
+          this.injectForkTranscript(
+            command.identity,
+            command.forkFrom,
+            command.forkFromSessionFile
+          );
+        }
         return;
       }
       case 'spawn-child':
@@ -6926,27 +6933,81 @@ export class SessionSupervisor {
   }
 
   /**
-   * 复盘旁路分叉注入：把源会话最近一次请求的消息快照写进新会话的 transcript 与 agent state，
-   * 之后复盘会话的首条 prompt 就是源会话请求前缀的续写，命中同一份提示缓存。
-   * 源会话不在、还没有任何请求留底、或换过模型时静默降级（调用方退回文本快照）。
+   * 旁路分叉注入：
+   * 1. 优先复用父会话热内存 forkBase（模型一致时原样续写请求前缀，直接命中提示缓存）；
+   * 2. 若热分叉不可用（父会话冷启/重启，或支线切换了不同模型）且 Main 提供了权威父 jsonl 路径，
+   *    则从父 jsonl 提取最近一轮已收口分支的完整消息序列（含工具调用与结果）。
+   * 两种路径都会写入 side-question-boundary 自定义条目，持久化继承消息条数供时间线隐藏父历史。
    */
-  private injectForkTranscript(identity: SessionIdentity, forkFrom: string): void {
+  private injectForkTranscript(
+    identity: SessionIdentity,
+    forkFrom: string,
+    forkFromSessionFile?: string
+  ): void {
     const managed = this.sessions.get(identity.sessionId);
     if (!managed || !isSameGeneration(managed.identity, identity)) return;
+    const recordBoundary = () => {
+      if (managed.messages.length === 0) return;
+      const boundary: AgentSessionCustomEntry = {
+        kind: 'side-question-boundary',
+        parentConversationId: forkFrom,
+        inheritedMessageCount: managed.messages.length,
+        at: Date.now(),
+      };
+      managed.session.sessionManager.appendCustomEntry('enso-agent-session', boundary);
+      managed.customEntries.push(boundary);
+      this.options.emit({
+        type: 'session-custom-entry',
+        identity: managed.identity,
+        seq: ++managed.seq,
+        entry: boundary,
+      });
+    };
+
     const source = this.sessions.get(forkFrom);
     const base = source ? forkBaseOf(source) : undefined;
-    if (!source || !base) return;
-    // 模型必须与被分叉会话一致，否则请求前缀不同，注入了也吃不到缓存，反而污染上下文
     const model = managed.session.model;
-    if (!model || model.id !== base.selection.id || model.provider !== base.selection.provider)
-      return;
-    const messages = forkMessages(base);
-    if (messages.length === 0) return;
+    if (
+      source &&
+      base &&
+      model &&
+      model.id === base.selection.id &&
+      model.provider === base.selection.provider
+    ) {
+      const messages = forkMessages(base);
+      if (messages.length > 0) {
+        try {
+          writeForkMessages(managed.session, messages);
+          this.adoptForkMessages(managed, base, messages);
+          recordBoundary();
+          return;
+        } catch {
+          // 热分叉写入失败则尝试冷文件回退
+        }
+      }
+    }
+
+    if (!forkFromSessionFile) return;
     try {
+      const copy = SessionManager.open(forkFromSessionFile, this.options.sessionDir);
+      const branch = copy.getBranch();
+      let leafId = resolveForkLeafId(branch, { turnIndexFromEnd: 0 });
+      if (leafId && leafInOpenTurn('running', branch, leafId)) {
+        leafId = resolveForkLeafId(branch, { turnIndexFromEnd: 1 });
+      }
+      if (!leafId) return;
+      const { messages: contextMessages } = buildSessionContext(branch, leafId);
+      const messages = contextMessages.filter(
+        (message): message is Message =>
+          message.role === 'user' || message.role === 'assistant' || message.role === 'toolResult'
+      );
+      if (messages.length === 0) return;
       writeForkMessages(managed.session, messages);
-      this.adoptForkMessages(managed, base, messages);
+      this.reconcileMessages(managed, this.transcript(managed));
+      managed.turnStartIndex = managed.messages.length;
+      recordBoundary();
     } catch {
-      // 注入失败不阻断旁路：会话仍是空起步的普通旁路
+      // 注入失败不阻断旁路：会话退回空起步，由首条消息兜底快照承接
     }
   }
 

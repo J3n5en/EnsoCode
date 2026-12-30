@@ -145,6 +145,7 @@ const QUOTE_SVG =
 
 interface QuoteLabels {
   title: (lines: number) => string;
+  sideQuestionTitle: (title?: string) => string;
   truncated: (lines: number) => string;
   expand: string;
   remove: string;
@@ -179,6 +180,8 @@ function buildQuoteChip(segment: QuoteSegment, labels: QuoteLabels): HTMLSpanEle
   chip.dataset.mentionKind = 'quote';
   chip.dataset.text = segment.text;
   if (segment.originalLines) chip.dataset.originalLines = String(segment.originalLines);
+  if (segment.sideQuestionId) chip.dataset.sideQuestionId = segment.sideQuestionId;
+  if (segment.sideQuestionTitle) chip.dataset.sideQuestionTitle = segment.sideQuestionTitle;
   chip.className =
     'my-1 block cursor-pointer rounded-md border-l-2 border-brand/50 bg-muted/60 px-2 py-1 text-xs select-none';
   const head = document.createElement('span');
@@ -188,7 +191,9 @@ function buildQuoteChip(segment: QuoteSegment, labels: QuoteLabels): HTMLSpanEle
   icon.innerHTML = QUOTE_SVG;
   const title = document.createElement('span');
   title.className = 'min-w-0 flex-1 truncate';
-  title.textContent = labels.title(quoteLineCount(segment.text));
+  title.textContent = segment.sideQuestionId
+    ? labels.sideQuestionTitle(segment.sideQuestionTitle)
+    : labels.title(quoteLineCount(segment.text));
   head.append(icon, title);
   if (segment.originalLines) {
     const badge = document.createElement('span');
@@ -265,6 +270,10 @@ function segmentFromChip(chip: HTMLElement): MentionSegment | null {
       type: 'quote',
       text: chip.dataset.text,
       ...(originalLines > 0 ? { originalLines } : {}),
+      ...(chip.dataset.sideQuestionId ? { sideQuestionId: chip.dataset.sideQuestionId } : {}),
+      ...(chip.dataset.sideQuestionTitle
+        ? { sideQuestionTitle: chip.dataset.sideQuestionTitle }
+        : {}),
     };
   }
   if (chip.dataset.mentionKind === 'file' && chip.dataset.path) {
@@ -793,6 +802,8 @@ export const MentionEditor = forwardRef<MentionEditorHandle, MentionEditorProps>
     const rootRef = useRef<HTMLDivElement>(null);
     const labels: QuoteLabels = {
       title: (count) => t('Quote · {{count}} lines', { count }),
+      sideQuestionTitle: (title) =>
+        title ? t('Side Question: {{title}}', { title }) : t('Side Question'),
       truncated: (count) => t('Truncated · original {{count}} lines', { count }),
       expand: t('Click to expand'),
       remove: t('Remove quote'),

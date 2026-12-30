@@ -87,15 +87,15 @@ describe('normalizeComposerToolbar', () => {
 describe('pin/unpin', () => {
   it('pin 追加到 pinned 末尾且不在 order 里移动', () => {
     const base = normalizeComposerToolbar(undefined);
-    const next = pinComposerToolbarItem(base, 'learn');
-    expect(next.pinned[next.pinned.length - 1]).toBe('learn');
+    const next = pinComposerToolbarItem(base, 'plan-mode');
+    expect(next.pinned[next.pinned.length - 1]).toBe('plan-mode');
     expect(next.order).toEqual(base.order);
   });
 
   it('重复 pin 不产生重复项', () => {
-    const base = pinComposerToolbarItem(normalizeComposerToolbar(undefined), 'learn');
-    const again = pinComposerToolbarItem(base, 'learn');
-    expect(again.pinned.filter((id) => id === 'learn')).toHaveLength(1);
+    const base = pinComposerToolbarItem(normalizeComposerToolbar(undefined), 'plan-mode');
+    const again = pinComposerToolbarItem(base, 'plan-mode');
+    expect(again.pinned.filter((id) => id === 'plan-mode')).toHaveLength(1);
   });
 
   it('unpin 只移出 pinned，order 保持完整', () => {

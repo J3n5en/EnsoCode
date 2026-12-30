@@ -1836,8 +1836,9 @@ export function spawnSession(
   projectId?: string,
   options?: {
     rolePrompt?: string;
-    /** 复盘旁路：worker 把该会话最近一次请求的消息序列注入新会话（提示缓存命中） */
+    /** 旁路会话：worker 把该父会话的消息序列注入新会话（热分叉命中提示缓存，冷会话/跨模型按 jsonl 回退） */
     forkFrom?: string;
+    forkFromSessionFile?: string;
     extraDisabledTools?: readonly string[];
     omitDispatchTools?: boolean;
     /** Bot 会话：人设、指令与技能/MCP 选择全由 Main 按成员档案组装，替代预设与插件资源 */
@@ -2196,6 +2197,7 @@ export function spawnSession(
     ...(options?.bot || state?.protectedActionsInCode === true ? { protectedActions: true } : {}),
     ...(options?.instanceId ? { instanceId: options.instanceId } : {}),
     ...(options?.forkFrom ? { forkFrom: options.forkFrom } : {}),
+    ...(options?.forkFromSessionFile ? { forkFromSessionFile: options.forkFromSessionFile } : {}),
     ...(options?.longCacheEligible === false ? { longCacheEligible: false } : {}),
   });
   if (sent.ok) {

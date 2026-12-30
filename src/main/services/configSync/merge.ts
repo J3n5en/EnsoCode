@@ -59,7 +59,6 @@ const SCALAR_SETTING_KEYS = [
   'autoCollapseOldTurnsHours',
   'planApprovalFullText',
   'quoteSelectionButton',
-  'learnButtonEnabled',
   'reminderBarVisible',
   'composerToolbar',
   'pastedTextFileMinChars',

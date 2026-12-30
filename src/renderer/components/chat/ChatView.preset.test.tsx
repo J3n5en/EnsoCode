@@ -16,7 +16,6 @@ const h = vi.hoisted(() => {
     disabledBuiltinSkills: [] as string[],
     disabledBuiltinTools: [] as string[],
     defaultModel: null,
-    learnButtonEnabled: false,
     loadLocalSkills: false,
   };
   const sessions = {
@@ -123,7 +122,6 @@ vi.mock('./ChildRunsButton', () => ({ ChildRunsButton: h.Null }));
 vi.mock('./ConversationStatusIndicator', () => ({ ConversationStatusIndicator: h.Null }));
 vi.mock('./CoworkerTabs', () => ({ CoworkerTabs: h.Null }));
 vi.mock('./GoalBar', () => ({ GoalBar: h.Null }));
-vi.mock('./LearnButton', () => ({ LearnButton: h.Null }));
 vi.mock('./MessageTimeline', () => ({ CHAT_COL: '' }));
 vi.mock('./ModelPicker', () => ({ ModelPicker: h.Null }));
 vi.mock('./PlanBar', () => ({ PlanBar: h.Null }));

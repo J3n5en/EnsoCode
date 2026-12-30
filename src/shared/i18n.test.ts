@@ -39,7 +39,6 @@ const MAPPED_I18N_KEYS = [
   'Worktree',
   'Plan',
   'Model',
-  'Learn',
   'Add image',
   'Edit toolbar layout',
   'Done editing',
@@ -91,6 +90,10 @@ const MAPPED_I18N_KEYS = [
   'New Btw tab',
   'Open a Btw tab in the side panel',
   'Close terminal tab',
+  // btw.canPromoteSideQuestion reason keys
+  'Wait for side question to finish',
+  'Send a message first',
+  'Unarchive the main conversation first',
   // fileTreeMenu.revealLabel()：按平台返回其一，t() 的实参不是字面量
   'Reveal in Finder',
   'Open Containing Folder',

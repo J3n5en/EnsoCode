@@ -1,4 +1,5 @@
 import { botBrowserChatId } from '@shared/bots/browser';
+import { resolveSideQuestionTitle } from '@shared/btw';
 import { projectDisplayName } from '@shared/projectName';
 import type {
   BrowserSearchTab,
@@ -31,6 +32,7 @@ import {
   Globe,
   type LucideIcon,
   MessageCircle,
+  MessageCircleQuestion,
   Plus,
   Settings as SettingsIcon,
   Sparkles,
@@ -65,13 +67,15 @@ import { Kbd, KbdGroup } from '@/components/ui/kbd';
 import { useSettingsCatalog } from '@/hooks/useSettingsCatalog';
 import { useI18n } from '@/i18n';
 import { effectiveKeybindings, formatBinding } from '@/lib/keybindings';
-import { addSidePanelBrowser, openSidePanelFile } from '@/lib/sidePanelDock';
+import { addSidePanelBrowser, openSidePanelFile, openSideQuestionTab } from '@/lib/sidePanelDock';
 import { formatRelativeTime } from '@/lib/time';
 import {
   conversationActivityAt,
   conversationToSearchDoc,
   isDraftEmptyConversation,
+  projectPrimaryConversations,
   recentConversations,
+  sideQuestionOwnMessages,
 } from '@/lib/workspaceSearchDocs';
 import { openSettings } from '@/stores/appView';
 import { useSessionsStore } from '@/stores/sessions';
@@ -203,18 +207,32 @@ export function WorkspaceSearchDialog({
         const project = projects.find((item) => item.id === conversation.projectId);
         if (project?.kind === 'secretary') return null;
         if (!scratchSessionsEnabled && project?.kind === 'scratch') return null;
+        const sideQuestionParent = conversation.btwParentId
+          ? conversations[conversation.btwParentId]
+          : undefined;
+        // 支线提问仅在父会话仍存在且非空草稿时参与搜索
+        if (
+          conversation.btwParentId &&
+          (!sideQuestionParent || isDraftEmptyConversation(conversation))
+        ) {
+          return null;
+        }
+        const title = conversation.btwParentId
+          ? resolveSideQuestionTitle(sideQuestionParent, conversation.id, conversation.title, '')
+          : conversation.title;
         return conversationToSearchDoc({
           conversationId: conversation.id,
           projectId: conversation.projectId,
           projectName: project ? projectDisplayName(project) : conversation.projectId,
-          title: conversation.title,
+          title,
           lastActiveAt: conversationActivityAt(conversation),
-          archived: conversation.archived,
+          archived: conversation.archived || sideQuestionParent?.archived,
           isDraftEmpty: isDraftEmptyConversation(conversation),
           isCurrent: conversation.id === currentId,
           parentConversationId: conversation.parentId,
           coworkerId: conversation.parentId ? conversation.id : undefined,
-          messages: conversation.messages,
+          sideQuestionParentId: conversation.btwParentId,
+          messages: sideQuestionOwnMessages(conversation),
         });
       })
       .filter((doc): doc is NonNullable<typeof doc> => doc !== null);
@@ -437,14 +455,32 @@ export function WorkspaceSearchDialog({
     [coldHits, currentProjectId, docs, effectiveQuery, hotHits, scope]
   );
 
+  const conversationHits = useMemo(() => hits.filter((hit) => !hit.sideQuestionParentId), [hits]);
+  const sideQuestionHits = useMemo(
+    () => hits.filter((hit) => Boolean(hit.sideQuestionParentId)),
+    [hits]
+  );
+
   const openHit = (
     hit: Pick<
       WorkspaceSearchHit,
-      'conversationId' | 'parentConversationId' | 'coworkerId' | 'field' | 'snippet'
-    >
+      | 'conversationId'
+      | 'parentConversationId'
+      | 'coworkerId'
+      | 'sideQuestionParentId'
+      | 'field'
+      | 'snippet'
+    > & { title?: string }
   ) => {
     const sessions = useSessionsStore.getState();
     const target = sessions.conversations[hit.conversationId];
+    const sideParentId = hit.sideQuestionParentId ?? target?.btwParentId;
+    if (sideParentId && sessions.conversations[sideParentId]) {
+      sessions.selectConversation(sideParentId);
+      openSideQuestionTab(sideParentId, hit.conversationId, { title: hit.title });
+      onOpenChange(false);
+      return;
+    }
     const parentId = hit.parentConversationId ?? target?.parentId;
     if (parentId && sessions.conversations[parentId]) {
       sessions.selectConversation(parentId);
@@ -487,9 +523,7 @@ export function WorkspaceSearchDialog({
 
   const openProject = (projectId: string) => {
     const sessions = useSessionsStore.getState();
-    const latest = Object.values(sessions.conversations)
-      .filter((conversation) => conversation.projectId === projectId && !conversation.archived)
-      .sort((left, right) => conversationActivityAt(right) - conversationActivityAt(left))[0];
+    const latest = projectPrimaryConversations(Object.values(sessions.conversations), projectId)[0];
     if (!latest) {
       void sessions.newConversation(projectId);
     } else {
@@ -507,9 +541,10 @@ export function WorkspaceSearchDialog({
   const openFile = (relativePath: string) => {
     const targetConvId =
       activeId ??
-      Object.values(useSessionsStore.getState().conversations).find(
-        (c) => c.projectId === currentProjectId && !c.archived
-      )?.id;
+      projectPrimaryConversations(
+        Object.values(useSessionsStore.getState().conversations),
+        currentProjectId
+      )[0]?.id;
     if (targetConvId) openSidePanelFile(targetConvId, relativePath);
     onOpenChange(false);
   };
@@ -631,14 +666,16 @@ export function WorkspaceSearchDialog({
 
   const hitRow = (hit: WorkspaceSearchHit) => {
     const conversation = conversations[hit.conversationId];
-    const parentId = hit.parentConversationId ?? conversation?.parentId;
+    const sideParentId = hit.sideQuestionParentId ?? conversation?.btwParentId;
+    const parentId = hit.parentConversationId ?? conversation?.parentId ?? sideParentId;
     let icon: LucideIcon = MessageCircle;
-    if (parentId) icon = conversation?.child?.mode === 'task' ? Zap : Bot;
+    if (sideParentId) icon = MessageCircleQuestion;
+    else if (parentId) icon = conversation?.child?.mode === 'task' ? Zap : Bot;
     const title =
       hit.title ||
       conversation?.child?.agentInstanceName ||
       conversation?.coworkerName ||
-      t('New conversation');
+      (sideParentId ? t('Side Question') : t('New conversation'));
     const parentTitle = parentId
       ? conversations[parentId]?.title || t('New conversation')
       : undefined;
@@ -771,7 +808,11 @@ export function WorkspaceSearchDialog({
 
     for (const hit of hits) {
       const conversation = conversations[hit.conversationId];
-      const parentId = hit.parentConversationId ?? conversation?.parentId;
+      const parentId =
+        hit.parentConversationId ??
+        conversation?.parentId ??
+        hit.sideQuestionParentId ??
+        conversation?.btwParentId;
       const key = `conv-${hit.conversationId}-${hit.field}`;
       push({
         kind: 'conversation',
@@ -780,7 +821,7 @@ export function WorkspaceSearchDialog({
         projectName: projectNameOf(hit.projectId),
         lastActiveAt: conversation ? conversationActivityAt(conversation) : undefined,
         parentTitle: parentId ? conversations[parentId]?.title || t('New conversation') : undefined,
-        messages: conversation?.messages,
+        messages: conversation ? sideQuestionOwnMessages(conversation) : undefined,
         onOpen: () => openHit(hit),
       });
     }
@@ -794,9 +835,7 @@ export function WorkspaceSearchDialog({
       });
     }
     for (const project of projectHits) {
-      const projectConvs = Object.values(conversations)
-        .filter((c) => c.projectId === project.id && !c.archived)
-        .sort((a, b) => conversationActivityAt(b) - conversationActivityAt(a));
+      const projectConvs = projectPrimaryConversations(Object.values(conversations), project.id);
       const latest = projectConvs[0];
       push({
         kind: 'project',
@@ -1042,11 +1081,19 @@ export function WorkspaceSearchDialog({
 
   const visibleConvHits =
     activeCategory === 'all'
-      ? hits
+      ? conversationHits
           .filter((h) => !topHitKeySet.has(`conv-${h.conversationId}-${h.field}`))
           .slice(0, ALL_VIEW_GROUP_LIMIT)
       : activeCategory === 'conversations'
-        ? hits
+        ? conversationHits
+        : [];
+  const visibleSideQuestionHits =
+    activeCategory === 'all'
+      ? sideQuestionHits
+          .filter((h) => !topHitKeySet.has(`conv-${h.conversationId}-${h.field}`))
+          .slice(0, ALL_VIEW_GROUP_LIMIT)
+      : activeCategory === 'conversations'
+        ? sideQuestionHits
         : [];
   const visibleFileHits =
     activeCategory === 'all'
@@ -1098,6 +1145,9 @@ export function WorkspaceSearchDialog({
       for (const conversation of recent) visibleOrder.push(`recent-${conversation.id}`);
     }
     for (const hit of visibleConvHits) visibleOrder.push(`conv-${hit.conversationId}-${hit.field}`);
+    for (const hit of visibleSideQuestionHits) {
+      visibleOrder.push(`conv-${hit.conversationId}-${hit.field}`);
+    }
     for (const file of visibleFileHits) visibleOrder.push(`file-${file.relativePath}`);
     for (const project of visibleProjectHits) visibleOrder.push(`project-${project.id}`);
     for (const tab of visibleBrowserHits) visibleOrder.push(`browser-${tab.tabId}`);
@@ -1242,22 +1292,56 @@ export function WorkspaceSearchDialog({
                   <CommandGroup>
                     <div className="flex items-center justify-between pr-2">
                       <CommandGroupLabel>{t('Conversations')}</CommandGroupLabel>
-                      {activeCategory === 'all' && hits.length > visibleConvHits.length && (
-                        <button
-                          type="button"
-                          tabIndex={-1}
-                          onClick={() => selectCategory('conversations')}
-                          className="text-[11px] text-brand hover:underline"
-                        >
-                          {t('View all {{count}}', { count: hits.length })}
-                        </button>
-                      )}
+                      {activeCategory === 'all' &&
+                        conversationHits.length > visibleConvHits.length && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => selectCategory('conversations')}
+                            className="text-[11px] text-brand hover:underline"
+                          >
+                            {t('View all {{count}}', { count: conversationHits.length })}
+                          </button>
+                        )}
                     </div>
                     {visibleConvHits.map((hit) => {
                       const key = `conv-${hit.conversationId}-${hit.field}`;
                       return (
                         <CommandItem
                           key={`${hit.conversationId}-${hit.field}`}
+                          value={key}
+                          className="gap-2.5"
+                          onPointerEnter={() => setSelectedKey(key)}
+                          onFocus={() => setSelectedKey(key)}
+                          onClick={() => openHit(hit)}
+                        >
+                          {hitRow(hit)}
+                        </CommandItem>
+                      );
+                    })}
+                  </CommandGroup>
+                )}
+                {showResults && visibleSideQuestionHits.length > 0 && (
+                  <CommandGroup>
+                    <div className="flex items-center justify-between pr-2">
+                      <CommandGroupLabel>{t('Side Questions')}</CommandGroupLabel>
+                      {activeCategory === 'all' &&
+                        sideQuestionHits.length > visibleSideQuestionHits.length && (
+                          <button
+                            type="button"
+                            tabIndex={-1}
+                            onClick={() => selectCategory('conversations')}
+                            className="text-[11px] text-brand hover:underline"
+                          >
+                            {t('View all {{count}}', { count: sideQuestionHits.length })}
+                          </button>
+                        )}
+                    </div>
+                    {visibleSideQuestionHits.map((hit) => {
+                      const key = `conv-${hit.conversationId}-${hit.field}`;
+                      return (
+                        <CommandItem
+                          key={`sq-${hit.conversationId}-${hit.field}`}
                           value={key}
                           className="gap-2.5"
                           onPointerEnter={() => setSelectedKey(key)}

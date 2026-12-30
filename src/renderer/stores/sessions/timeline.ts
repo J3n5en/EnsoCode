@@ -1827,11 +1827,15 @@ export function buildTimeline(
   }
 ): TimelineItem[] {
   const historyBaseIndex = options?.historyBaseIndex ?? 0;
-  // 工具批次标签不单独成行，挂到批次首个工具行上供组头取用
+  // 工具批次标签与支线分叉边界标记不单独成行
   const batchLabels = new Map<string, string>();
-  const rowEntries: Exclude<AgentSessionCustomEntry, { kind: 'tool-batch-label' }>[] = [];
+  const rowEntries: Exclude<
+    AgentSessionCustomEntry,
+    { kind: 'tool-batch-label' | 'side-question-boundary' }
+  >[] = [];
   for (const entry of customEntries) {
     if (entry.kind === 'tool-batch-label') batchLabels.set(entry.callId, entry.label);
+    else if (entry.kind === 'side-question-boundary') continue;
     else rowEntries.push(entry);
   }
   const builtItems = buildMessageTimeline(

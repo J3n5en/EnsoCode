@@ -1,25 +1,37 @@
-import type { BtwMode } from '@shared/btw';
 import {
-  buildBtwSystemPrompt,
-  buildIncrementalBtwContext,
-  buildLearnFirstMessage,
-  buildLearnPrompt,
-  formatBtwHandoff,
-  lastAssistantText,
-  prependBtwIncrementalContext,
+  buildSideQuestionFirstMessage,
+  buildSideQuestionRolePrompt,
+  canPromoteSideQuestion,
+  formatSideQuestionHandoff,
+  readSideQuestionBoundaryIndex,
+  resolveSideQuestionTitle,
   snapshotMainConversation,
 } from '@shared/btw';
 import { resolveChatModel, scopedDefaultModels } from '@shared/defaultModel';
+import { formatQuoteBlock } from '@shared/quoteBlock';
 import { isVirtualRef } from '@shared/virtualModels';
 import type { DockviewPanelApi } from 'dockview-react';
-import { MessageCircle } from 'lucide-react';
+import {
+  ArrowUpRight,
+  CornerUpLeft,
+  GitBranch,
+  MessageCircleQuestion,
+  Pencil,
+  Square,
+  Trash2,
+} from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { ApprovalBar } from '@/components/chat/ApprovalBar';
 import { AskBar } from '@/components/chat/AskBar';
 import { ChatSessionTimeline } from '@/components/chat/ChatSessionTimeline';
 import { Composer } from '@/components/chat/Composer';
-import { insertComposerText, requestFocusComposer } from '@/components/chat/composerMentionBridge';
+import { ConfirmDialog } from '@/components/chat/ConfirmDialog';
+import {
+  insertComposerQuote,
+  insertComposerText,
+  requestFocusComposer,
+} from '@/components/chat/composerMentionBridge';
 import { MarkdownLinkContext } from '@/components/chat/Markdown';
 import { MessageQueue } from '@/components/chat/MessageQueue';
 import { CHAT_COL, type MessageTimelineHandle } from '@/components/chat/MessageTimeline';
@@ -30,8 +42,9 @@ import { sentHistory } from '@/components/chat/sentHistory';
 import { resolveSessionUsageAccount } from '@/components/chat/sessionUsageAccount';
 import { TaskBar } from '@/components/chat/TaskBar';
 import { addToast } from '@/components/ui/toast';
+import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui/tooltip';
 import { useI18n } from '@/i18n';
-import { cn } from '@/lib/utils';
+import { closeSideQuestionTab } from '@/lib/sidePanelDock';
 import { useMaterializedProviders, useUsableProviders } from '@/stores/modelDirectory/useProviders';
 import { oauthCredentialContext, useOauthCredentialStore } from '@/stores/oauthCredentials';
 import { useSessionsStore } from '@/stores/sessions';
@@ -41,11 +54,9 @@ import { useSettingsStore } from '@/stores/settings';
 export function BtwView({
   conversationId: parentConversationId,
   panelApi,
-  learn = false,
 }: {
   conversationId: string;
   panelApi: DockviewPanelApi;
-  learn?: boolean;
 }) {
   const { t } = useI18n();
   const sessionId = panelApi.id.startsWith('btw:') ? panelApi.id.slice(4) : panelApi.id;
@@ -56,27 +67,41 @@ export function BtwView({
   const projectGroups = useSettingsStore((state) => state.projectGroups);
   const oauthSnapshot = useOauthCredentialStore((state) => state.snapshot);
   const enabledProviders = useUsableProviders();
-  const [mode, setMode] = useState<BtwMode>('contextual');
-  const [resetting, setResetting] = useState(false);
-  const [initialContext] = useState(() => {
-    const parent = useSessionsStore.getState().conversations[parentConversationId];
-    const messages = parent?.messages ?? [];
-    return {
-      snapshot: snapshotMainConversation(messages),
-      seenId: buildIncrementalBtwContext({
-        messages,
-        running: parent?.status === 'running',
-        baseIndex: parent?.historyBaseIndex ?? 0,
-      }).nextSeenId,
-    };
-  });
-  const snapshot = initialContext.snapshot;
-  const seenIdRef = useRef<string | null>(initialContext.seenId);
+
+  const [promoting, setPromoting] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteDialogOpen, setDeleteDialogOpen] = useState(false);
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const titleInputRef = useRef<HTMLInputElement>(null);
+
   const conversation = useSessionsStore(
     useShallow((state) => state.conversations[sessionId] ?? null)
   );
-  const title = conversation?.title;
-  const projectId = conversation?.projectId;
+  const parent = useSessionsStore(
+    useShallow((state) => {
+      const p = state.conversations[parentConversationId];
+      if (!p) return null;
+      return {
+        id: p.id,
+        projectId: p.projectId,
+        archived: p.archived,
+        sideQuestionTitles: p.sideQuestionTitles,
+      };
+    })
+  );
+
+  const boundaryIndex = useMemo(() => {
+    if (conversation?.btwBoundaryIndex !== undefined) return conversation.btwBoundaryIndex;
+    return readSideQuestionBoundaryIndex(conversation?.customEntries ?? []) ?? 0;
+  }, [conversation?.btwBoundaryIndex, conversation?.customEntries]);
+
+  const displayTitle = useMemo(
+    () => resolveSideQuestionTitle(parent, sessionId, conversation?.title, t('Side Question')),
+    [parent, sessionId, conversation?.title, t]
+  );
+
+  const projectId = conversation?.projectId ?? parent?.projectId;
   const project = useMemo(
     () => projects.find((entry) => entry.id === projectId),
     [projectId, projects]
@@ -117,14 +142,38 @@ export function BtwView({
       : isVirtualRef(modelResolution)
         ? modelResolution.providerId
         : (provider?.id ?? '');
-  const lastAssistant = useMemo(
-    () => lastAssistantText(conversation?.messages ?? []),
-    [conversation?.messages]
+
+  const visibleMessages = useMemo(() => {
+    const msgs = conversation?.messages ?? [];
+    const base = conversation?.historyBaseIndex ?? 0;
+    const offset = boundaryIndex > 0 ? Math.max(0, boundaryIndex - base) : 0;
+    return offset > 0 ? msgs.slice(offset) : msgs;
+  }, [conversation?.messages, conversation?.historyBaseIndex, boundaryIndex]);
+
+  const handoff = useMemo(
+    () =>
+      formatSideQuestionHandoff({
+        sideQuestionId: sessionId,
+        title: displayTitle,
+        messages: visibleMessages,
+      }),
+    [sessionId, displayTitle, visibleMessages]
   );
+
+  const promoteCheck = useMemo(
+    () =>
+      canPromoteSideQuestion({
+        btw: conversation,
+        parent: parent ? { archived: parent.archived } : undefined,
+      }),
+    [conversation, parent]
+  );
+
   const timelineRef = useRef<MessageTimelineHandle>(null);
   const running = conversation?.status === 'running';
   const busy =
-    resetting ||
+    promoting ||
+    deleting ||
     (conversation
       ? chatSurfaceBusy({
           started: conversation.started,
@@ -135,6 +184,7 @@ export function BtwView({
           historyLoadAttempted: conversation.historyLoadAttempted,
         })
       : true);
+
   const slashCommands = useMemo(() => {
     const compact = {
       name: '/compact',
@@ -147,126 +197,278 @@ export function BtwView({
     ];
   }, [conversation?.commands, t]);
 
+  // 挂载时初始化草稿支线，或唤醒冷启动的已持久化支线，并消费挂起的选中引用
   useEffect(() => {
-    const parent = useSessionsStore.getState().conversations[parentConversationId];
+    const sessions = useSessionsStore.getState();
+    const existing = sessions.conversations[sessionId];
+    const parentConv = sessions.conversations[parentConversationId];
     const settings = useSettingsStore.getState();
-    useSessionsStore.getState().ensureBtwConversation({
-      id: sessionId,
-      projectId: parent?.projectId ?? '',
-      btwParentId: parentConversationId,
-      rolePrompt: learn ? buildLearnPrompt() : buildBtwSystemPrompt('contextual', snapshot),
-      ...(learn ? { forkFrom: parentConversationId } : {}),
-      lastProviderId: parent?.lastProviderId ?? settings.defaultModel?.providerId,
-      lastModelId: parent?.lastModelId ?? settings.defaultModel?.modelId,
-      reasoningEnabled: parent?.reasoningEnabled ?? settings.defaultReasoningEnabled,
-      thinkingLevel: (() => {
-        const inherited = parent?.thinkingLevel ?? settings.defaultThinkingLevel;
-        return inherited === 'auto' ? (parent?.resolvedThinkingLevel ?? 'medium') : inherited;
-      })(),
-      approvalMode: parent?.approvalMode ?? 'full',
-      presetId: parent?.presetId,
-    });
-  }, [parentConversationId, sessionId, snapshot, learn]);
+    if (!existing) {
+      sessions.ensureBtwConversation({
+        id: sessionId,
+        projectId: parentConv?.projectId ?? '',
+        btwParentId: parentConversationId,
+        rolePrompt: buildSideQuestionRolePrompt(),
+        forkFrom: parentConversationId,
+        lastProviderId: parentConv?.lastProviderId ?? settings.defaultModel?.providerId,
+        lastModelId: parentConv?.lastModelId ?? settings.defaultModel?.modelId,
+        reasoningEnabled: parentConv?.reasoningEnabled ?? settings.defaultReasoningEnabled,
+        thinkingLevel: (() => {
+          const inherited = parentConv?.thinkingLevel ?? settings.defaultThinkingLevel;
+          return inherited === 'auto' ? (parentConv?.resolvedThinkingLevel ?? 'medium') : inherited;
+        })(),
+        approvalMode: parentConv?.approvalMode ?? 'full',
+        presetId: parentConv?.presetId,
+      });
+    } else if (!existing.started && !existing.spawning && existing.sessionFile) {
+      void sessions.resumeBtwConversation(sessionId);
+    }
 
-  // 复盘旁路：会话准备好后自动发出首条复盘指令（send 内部完成 spawn + prompt）。
-  // 只发一次：messages 出现用户消息（乐观回显）后即停止重试。
+    const pendingQuotes = sessions.consumeSideQuestionQuotes(parentConversationId);
+    if (pendingQuotes.length > 0) {
+      const formatted = pendingQuotes.map((quote) => formatQuoteBlock(quote)).join('\n');
+      useSessionsStore.setState((state) => {
+        const current = state.conversations[sessionId];
+        if (!current) return state;
+        return {
+          conversations: {
+            ...state.conversations,
+            [sessionId]: {
+              ...current,
+              draftText: [current.draftText, formatted].filter(Boolean).join('\n\n'),
+              draftAppend: true,
+            },
+          },
+        };
+      });
+    }
+  }, [parentConversationId, sessionId]);
+
   useEffect(() => {
-    if (!learn) return;
-    const state = useSessionsStore.getState();
-    const conversation = state.conversations[sessionId];
-    if (!conversation || conversation.messages.length > 0) return;
-    if (!project) return;
-    const parent = state.conversations[parentConversationId];
-    const settings = useSettingsStore.getState();
-    const providerId =
-      conversation.lastProviderId ?? parent?.lastProviderId ?? settings.defaultModel?.providerId;
-    const modelId =
-      conversation.lastModelId ?? parent?.lastModelId ?? settings.defaultModel?.modelId;
-    if (!providerId || !modelId) return;
-    void state.send(
-      buildLearnFirstMessage({ forked: true, snapshot }),
-      { providerId, modelId, cwd: project.path },
-      undefined,
-      sessionId
-    );
-    // snapshot 冻结于挂载时；messages 非空后 effect 自然停止重发
-  }, [learn, sessionId, project, parentConversationId, snapshot]);
+    panelApi.setTitle(displayTitle);
+  }, [panelApi, displayTitle]);
 
   useEffect(() => {
-    if (title) panelApi.setTitle(title);
-  }, [panelApi, title]);
+    if (editingTitle) {
+      titleInputRef.current?.focus();
+      titleInputRef.current?.select();
+    }
+  }, [editingTitle]);
 
-  const changeMode = (next: BtwMode) => {
-    if (next === mode || resetting) return;
-    setResetting(true);
-    void (async () => {
-      void useSessionsStore.getState().abort(sessionId);
-      await useSessionsStore
-        .getState()
-        .resetBtwSession(sessionId, buildBtwSystemPrompt(next, snapshot));
-      seenIdRef.current = initialContext.seenId;
-      setMode(next);
-      panelApi.setTitle(t('Btw'));
-      setResetting(false);
-    })();
+  const startTitleEdit = () => {
+    setTitleDraft(displayTitle);
+    setEditingTitle(true);
   };
 
-  const inject = () => {
-    const wrapped = formatBtwHandoff(lastAssistant);
-    if (!wrapped) return;
-    if (!insertComposerText(wrapped)) {
+  const commitTitleEdit = () => {
+    setEditingTitle(false);
+    const trimmed = titleDraft.trim();
+    if (!trimmed || trimmed === displayTitle) return;
+    useSessionsStore.getState().renameSideQuestion(sessionId, trimmed);
+  };
+
+  const handleInsertToMain = () => {
+    if (!handoff || parent?.archived) return;
+    const inserted =
+      insertComposerQuote({ type: 'quote', ...handoff.quote }) || insertComposerText(handoff.body);
+    if (!inserted) {
       addToast({ type: 'warning', title: t('No Composer for this selection') });
       return;
     }
     requestFocusComposer();
   };
 
+  const handlePromote = () => {
+    if (!promoteCheck.ok || promoting) return;
+    setPromoting(true);
+    void useSessionsStore
+      .getState()
+      .promoteSideQuestion(sessionId)
+      .then((res) => {
+        if (!res.ok) {
+          addToast({
+            type: 'error',
+            title: t('Failed to promote side question'),
+            description: res.error,
+          });
+          return;
+        }
+        closeSideQuestionTab(parentConversationId, sessionId);
+      })
+      .finally(() => {
+        setPromoting(false);
+      });
+  };
+
+  const handleConfirmDelete = () => {
+    if (running || deleting) return;
+    setDeleting(true);
+    void useSessionsStore
+      .getState()
+      .deleteSideQuestion(sessionId)
+      .then((res) => {
+        if (!res.ok) {
+          addToast({
+            type: 'error',
+            title: t('Failed to delete side question'),
+            description: res.error,
+          });
+          return;
+        }
+        closeSideQuestionTab(parentConversationId, sessionId);
+      })
+      .finally(() => {
+        setDeleting(false);
+      });
+  };
+
+  const canInsert = Boolean(handoff) && !parent?.archived;
+  const insertTooltip = parent?.archived
+    ? t('Unarchive the main conversation to insert')
+    : t('Insert into main conversation');
+  const promoteTooltip = promoteCheck.ok
+    ? t('Continue as new conversation')
+    : promoteCheck.reason === 'running' || promoteCheck.reason === 'queued'
+      ? t('Wait for side question to finish')
+      : promoteCheck.reason === 'parent-archived'
+        ? t('Unarchive the main conversation first')
+        : t('Send a message first');
+
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      {learn ? (
-        <div className="flex h-[36px] shrink-0 items-center gap-1 border-b px-2">
-          <span className="text-xs font-medium">{t('Learn review')}</span>
-          <span className="text-[11px] text-muted-foreground">
-            {t('Reviewing this session in a side conversation')}
-          </span>
+      <div className="@container flex h-[36px] shrink-0 items-center gap-1 border-b px-2">
+        <MessageCircleQuestion className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <div className="min-w-0 flex-1">
+          {editingTitle ? (
+            <input
+              ref={titleInputRef}
+              type="text"
+              data-testid="side-question-title-input"
+              value={titleDraft}
+              onChange={(event) => setTitleDraft(event.currentTarget.value)}
+              onBlur={commitTitleEdit}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter') {
+                  event.preventDefault();
+                  commitTitleEdit();
+                } else if (event.key === 'Escape') {
+                  event.preventDefault();
+                  setEditingTitle(false);
+                }
+              }}
+              className="h-6 w-full rounded border border-input bg-background px-1.5 text-xs text-foreground outline-none focus:border-brand"
+            />
+          ) : (
+            <button
+              type="button"
+              data-testid="side-question-title"
+              onClick={startTitleEdit}
+              onDoubleClick={startTitleEdit}
+              title={t('Rename side question')}
+              className="group inline-flex max-w-full items-center gap-1 rounded px-1 py-0.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted"
+            >
+              <span className="truncate">{displayTitle}</span>
+              <Pencil className="h-3 w-3 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100" />
+            </button>
+          )}
         </div>
-      ) : (
-        <div className="flex h-[36px] shrink-0 items-center gap-1 border-b px-2">
-          <ModeChip
-            label={t('Contextual')}
-            active={mode === 'contextual'}
-            onClick={() => changeMode('contextual')}
-          />
-          <ModeChip
-            label={t('Tangent')}
-            active={mode === 'tangent'}
-            onClick={() => changeMode('tangent')}
-          />
-          <button
-            type="button"
-            className="ml-auto rounded-md px-2 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:opacity-40"
-            disabled={!lastAssistant}
-            onClick={inject}
-          >
-            {t('Insert into chat')}
-          </button>
+        <div className="flex shrink-0 items-center gap-0.5">
+          {running ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    data-testid="side-question-tab-stop"
+                    aria-label={t('Stop')}
+                    onClick={() => void useSessionsStore.getState().abort(sessionId)}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded text-destructive transition-colors hover:bg-destructive/10"
+                  />
+                }
+              >
+                <Square className="h-3 w-3 fill-current" />
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">{t('Stop')}</TooltipPopup>
+            </Tooltip>
+          ) : null}
+          <Tooltip>
+            <TooltipTrigger render={<span className="inline-flex" />}>
+              <button
+                type="button"
+                data-testid="side-question-insert-to-main"
+                disabled={!canInsert}
+                aria-label={insertTooltip}
+                onClick={handleInsertToMain}
+                className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+              >
+                <CornerUpLeft className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden @xs:inline">{t('Insert')}</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipPopup side="bottom">{insertTooltip}</TooltipPopup>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger render={<span className="inline-flex" />}>
+              <button
+                type="button"
+                data-testid="side-question-tab-promote"
+                disabled={!promoteCheck.ok || promoting}
+                aria-label={promoteTooltip}
+                onClick={handlePromote}
+                className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+              >
+                <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden @xs:inline">{t('Promote to chat')}</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipPopup side="bottom">{promoteTooltip}</TooltipPopup>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger render={<span className="inline-flex" />}>
+              <button
+                type="button"
+                data-testid="side-question-tab-delete"
+                disabled={running || deleting}
+                aria-label={t('Delete side question')}
+                onClick={() => setDeleteDialogOpen(true)}
+                className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:pointer-events-none disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipPopup side="bottom">{t('Delete side question')}</TooltipPopup>
+          </Tooltip>
         </div>
-      )}
+      </div>
+
+      {boundaryIndex > 0 ? (
+        <div
+          data-testid="side-question-fork-banner"
+          className="flex shrink-0 items-center gap-1.5 border-b border-border/50 bg-muted/30 px-3 py-1 text-[11px] text-muted-foreground"
+        >
+          <GitBranch className="h-3 w-3 shrink-0" />
+          <span className="truncate">{t('Branched from main conversation')}</span>
+        </div>
+      ) : null}
+
       {conversation ? (
         <ChatSessionTimeline
           conversationId={sessionId}
           cwd={project?.path}
-          emptyTitle={t('Btw')}
+          emptyTitle={t('Side Question')}
           timelineRef={timelineRef}
+          startMessageIndex={boundaryIndex}
+          peek
         />
       ) : (
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-2 text-center text-muted-foreground">
-          <MessageCircle className="h-5 w-5" />
+          <MessageCircleQuestion className="h-5 w-5" />
           <p className="text-xs">
-            {t('Ask a side question without sending it to the main agent.')}
+            {t('Ask a quick question without interrupting the main conversation.')}
           </p>
         </div>
       )}
+
       <div className="@container pt-1">
         <div className={CHAT_COL}>
           {conversation?.retry ? (
@@ -323,7 +525,7 @@ export function BtwView({
             onSteerQueued={() => useSessionsStore.getState().steerQueued(sessionId)}
             getSentHistory={() => sentHistory(useSessionsStore.getState().conversations[sessionId])}
             autoFocus={false}
-            placeholder={t('Ask aside…')}
+            placeholder={t('Ask a side question…')}
             toolbar={
               <ModelPicker
                 providers={enabledProviders}
@@ -351,30 +553,40 @@ export function BtwView({
             onSend={(payload) => {
               if (!selectedProviderId || !effectiveModelId || !project) return false;
               timelineRef.current?.scrollToBottom();
-              let textToSend = payload.text;
-              if (!learn && mode === 'contextual') {
-                const parent = useSessionsStore.getState().conversations[parentConversationId];
-                if (parent) {
-                  const incremental = buildIncrementalBtwContext({
-                    messages: parent.messages,
-                    seenId: seenIdRef.current,
-                    running: parent.status === 'running',
-                    baseIndex: parent.historyBaseIndex ?? 0,
-                  });
-                  seenIdRef.current = incremental.nextSeenId;
-                  textToSend = prependBtwIncrementalContext(incremental.context, payload.text);
-                }
-              }
-              void useSessionsStore.getState().send(
-                textToSend,
-                {
-                  providerId: selectedProviderId,
-                  modelId: effectiveModelId,
-                  cwd: project.path,
-                },
-                payload.images,
-                sessionId
-              );
+              const sessions = useSessionsStore.getState();
+              const live = sessions.conversations[sessionId];
+              const liveParent = sessions.conversations[parentConversationId];
+              const isFirstTurn =
+                !live?.started &&
+                !live?.sessionFile &&
+                (live?.messages.length ?? 0) <= boundaryIndex;
+              const fallbackSnapshot =
+                isFirstTurn && liveParent && !liveParent.started && !liveParent.sessionFile
+                  ? snapshotMainConversation(liveParent.messages)
+                  : undefined;
+              const textToSend = isFirstTurn
+                ? buildSideQuestionFirstMessage(payload.text, { fallbackSnapshot })
+                : payload.text;
+              void sessions
+                .send(
+                  textToSend,
+                  {
+                    providerId: selectedProviderId,
+                    modelId: effectiveModelId,
+                    cwd: project.path,
+                  },
+                  payload.images,
+                  sessionId
+                )
+                .then((error) => {
+                  if (error) {
+                    addToast({
+                      type: 'error',
+                      title: t('Failed to start side question'),
+                      description: error,
+                    });
+                  }
+                });
               return true;
             }}
             onAbort={() => void useSessionsStore.getState().abort(sessionId)}
@@ -382,29 +594,17 @@ export function BtwView({
           <StatsLine conversationId={sessionId} cwd={project?.path} />
         </div>
       </div>
-    </div>
-  );
-}
 
-function ModeChip({
-  label,
-  active,
-  onClick,
-}: {
-  label: string;
-  active: boolean;
-  onClick: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className={cn(
-        'rounded-md px-2 py-1 text-xs transition-colors',
-        active ? 'bg-muted font-medium' : 'text-muted-foreground hover:bg-muted/50'
-      )}
-      onClick={onClick}
-    >
-      {label}
-    </button>
+      <ConfirmDialog
+        open={deleteDialogOpen}
+        onOpenChange={setDeleteDialogOpen}
+        title={t('Delete side question?')}
+        description={t(
+          'Are you sure you want to delete this side question? This cannot be undone.'
+        )}
+        confirmLabel={t('Delete')}
+        onConfirm={handleConfirmDelete}
+      />
+    </div>
   );
 }
