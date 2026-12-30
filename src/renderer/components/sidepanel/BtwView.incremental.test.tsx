@@ -40,38 +40,46 @@ type MockConversation = {
   draftAppend?: boolean;
 };
 
-const { storeState, composerPropsRef, bridgeMocks, dockMocks, toastMock } = vi.hoisted(() => ({
-  storeState: {
-    conversations: {} as Record<string, MockConversation>,
-    ensureBtwConversation: vi.fn(),
-    resumeBtwConversation: vi.fn(() => Promise.resolve()),
-    renameSideQuestion: vi.fn(),
-    deleteSideQuestion: vi.fn(async () => ({ ok: true as const })),
-    promoteSideQuestion: vi.fn(async () => ({ ok: true as const, conversationId: 'new-conv-1' })),
-    consumeSideQuestionQuotes: vi.fn(() => [] as { type: 'quote'; text: string }[]),
-    send: vi.fn(async (..._args: unknown[]) => undefined as string | undefined),
-    abort: vi.fn(),
-    clearDraft: vi.fn(),
-    steerQueued: vi.fn(),
-    setModel: vi.fn(),
-    setReasoning: vi.fn(),
-    setThinking: vi.fn(),
-  },
-  composerPropsRef: {
-    current: null as null | {
-      onSend: (payload: { text: string; images?: unknown[] }) => boolean;
+const { storeState, composerPropsRef, timelinePropsRef, bridgeMocks, dockMocks, toastMock } =
+  vi.hoisted(() => ({
+    storeState: {
+      conversations: {} as Record<string, MockConversation>,
+      ensureBtwConversation: vi.fn(),
+      resumeBtwConversation: vi.fn(() => Promise.resolve()),
+      renameSideQuestion: vi.fn(),
+      deleteSideQuestion: vi.fn(async () => ({ ok: true as const })),
+      promoteSideQuestion: vi.fn(async () => ({ ok: true as const, conversationId: 'new-conv-1' })),
+      consumeSideQuestionQuotes: vi.fn(() => [] as { type: 'quote'; text: string }[]),
+      send: vi.fn(async (..._args: unknown[]) => undefined as string | undefined),
+      abort: vi.fn(),
+      clearDraft: vi.fn(),
+      steerQueued: vi.fn(),
+      setModel: vi.fn(),
+      setReasoning: vi.fn(),
+      setThinking: vi.fn(),
     },
-  },
-  bridgeMocks: {
-    insertComposerQuote: vi.fn(() => true),
-    insertComposerText: vi.fn(() => true),
-    requestFocusComposer: vi.fn(() => true),
-  },
-  dockMocks: {
-    closeSideQuestionTab: vi.fn(),
-  },
-  toastMock: vi.fn(),
-}));
+    composerPropsRef: {
+      current: null as null | {
+        onSend: (payload: { text: string; images?: unknown[] }) => boolean;
+      },
+    },
+    timelinePropsRef: {
+      current: null as null | {
+        quotable?: boolean;
+        canSideQuestion?: boolean;
+        quoteSourceLabel?: string;
+      },
+    },
+    bridgeMocks: {
+      insertComposerQuote: vi.fn(() => true),
+      insertComposerText: vi.fn(() => true),
+      requestFocusComposer: vi.fn(() => true),
+    },
+    dockMocks: {
+      closeSideQuestionTab: vi.fn(),
+    },
+    toastMock: vi.fn(),
+  }));
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 vi.mock('@/components/ui/toast', () => ({ addToast: toastMock }));
@@ -128,7 +136,14 @@ vi.mock('@/stores/oauthCredentials', () => ({
     selector({ snapshot: {} }),
 }));
 vi.mock('@/components/chat/ChatSessionTimeline', () => ({
-  ChatSessionTimeline: () => null,
+  ChatSessionTimeline: (props: {
+    quotable?: boolean;
+    canSideQuestion?: boolean;
+    quoteSourceLabel?: string;
+  }) => {
+    timelinePropsRef.current = props;
+    return null;
+  },
 }));
 vi.mock('@/components/chat/Composer', () => ({
   Composer: (props: { onSend: (payload: { text: string; images?: unknown[] }) => boolean }) => {
@@ -187,6 +202,7 @@ describe('BtwView 支线提问面板', () => {
 
   beforeEach(() => {
     composerPropsRef.current = null;
+    timelinePropsRef.current = null;
     storeState.ensureBtwConversation.mockClear();
     storeState.resumeBtwConversation.mockClear();
     storeState.renameSideQuestion.mockClear();
@@ -359,5 +375,12 @@ describe('BtwView 支线提问面板', () => {
     };
     await mount();
     expect(storeState.resumeBtwConversation).toHaveBeenCalledWith('btw-1');
+  });
+
+  it('支线时间线开启引用操作并传入支线来源，同时关闭二次支线提问', async () => {
+    await mount();
+    expect(timelinePropsRef.current?.quotable).toBe(true);
+    expect(timelinePropsRef.current?.canSideQuestion).toBe(false);
+    expect(timelinePropsRef.current?.quoteSourceLabel).toContain('Side Question');
   });
 });

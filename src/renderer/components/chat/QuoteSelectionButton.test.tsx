@@ -19,10 +19,14 @@ vi.mock('@/stores/settings', () => ({
   useSettingsStore: (select: (state: object) => unknown) =>
     select({ quoteSelectionButton: enabled }),
 }));
-const { enqueueSideQuestionQuote, openSideQuestionTab } = vi.hoisted(() => ({
-  enqueueSideQuestionQuote: vi.fn(),
-  openSideQuestionTab: vi.fn(),
-}));
+const { enqueueSideQuestionQuote, openSideQuestionTab, clipboardWrite, addToastMock } = vi.hoisted(
+  () => ({
+    enqueueSideQuestionQuote: vi.fn(),
+    openSideQuestionTab: vi.fn(),
+    clipboardWrite: vi.fn(() => Promise.resolve()),
+    addToastMock: vi.fn(),
+  })
+);
 vi.mock('@/stores/sessions', () => ({
   useSessionsStore: {
     getState: () => ({ enqueueSideQuestionQuote }),
@@ -32,6 +36,7 @@ vi.mock('@/lib/sidePanelDock', () => ({
   openSideQuestionTab,
 }));
 vi.mock('@/hooks/useViewport', () => ({ useIsMobile: () => false }));
+vi.mock('@/components/ui/toast', () => ({ addToast: addToastMock }));
 
 let selection: Selection | null = null;
 let selectionRect = { top: 100, bottom: 120, left: 50, right: 150 };
@@ -58,7 +63,15 @@ class FakeResizeObserver {
   }
 }
 
-function Harness() {
+function Harness({
+  conversationId,
+  canSideQuestion,
+  quoteSourceLabel,
+}: {
+  conversationId?: string;
+  canSideQuestion?: boolean;
+  quoteSourceLabel?: string;
+} = {}) {
   const editorRef = useRef<MentionEditorHandle>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -68,10 +81,10 @@ function Harness() {
   return (
     <>
       <div ref={timelineRef} data-enso="timeline">
-        <div data-nav-key="1">
+        <div data-nav-key="1" data-quote-role="assistant">
           <p id="msg">hello world</p>
         </div>
-        <div data-nav-key="2">
+        <div data-nav-key="2" data-quote-role="assistant">
           <div data-enso="code-block" data-language="ts">
             <pre>
               <code id="code">{'const a = 1;\nconst b = 2;'}</code>
@@ -79,7 +92,12 @@ function Harness() {
           </div>
         </div>
       </div>
-      <QuoteSelectionButton containerRef={timelineRef} />
+      <QuoteSelectionButton
+        containerRef={timelineRef}
+        conversationId={conversationId}
+        canSideQuestion={canSideQuestion}
+        quoteSourceLabel={quoteSourceLabel}
+      />
       <MentionEditor
         ref={editorRef}
         placeholder=""
@@ -118,6 +136,10 @@ function select(anchor: Node, text: string, focus: Node = anchor) {
 
 const quoteButton = () =>
   document.querySelector('[data-enso="quote-selection"]') as HTMLElement | null;
+const quoteToolbar = () =>
+  document.querySelector('[data-enso="quote-selection-toolbar"]') as HTMLElement | null;
+const copyQuoteButton = () =>
+  document.querySelector('[data-enso="copy-quote-selection"]') as HTMLElement | null;
 const quoteChip = () => host.querySelector('[data-mention-kind="quote"]') as HTMLElement | null;
 const payloadText = () =>
   createEditorPayload({ segments: editor?.getSegments() ?? [], slashes: [], images: [] }).text;
@@ -127,10 +149,13 @@ beforeEach(async () => {
   selection = null;
   selectionRect = { top: 100, bottom: 120, left: 50, right: 150 };
   FakeResizeObserver.instances = [];
+  clipboardWrite.mockReset().mockResolvedValue(undefined);
+  addToastMock.mockReset();
   const { window } = parseHTML('<html><body><div id="root"></div></body></html>');
   Object.assign(window, { getSelection: () => selection, innerWidth: 1200, innerHeight: 800 });
   vi.stubGlobal('window', window);
   vi.stubGlobal('document', window.document);
+  vi.stubGlobal('navigator', { clipboard: { writeText: clipboardWrite } });
   vi.stubGlobal('Node', window.Node);
   vi.stubGlobal('Element', window.Element);
   vi.stubGlobal('HTMLElement', window.HTMLElement);
@@ -154,12 +179,37 @@ describe('选中文本引用到输入框', () => {
   it('选中后出现「引用」按钮，点击后引用块进入输入框，发送带完整上下文', async () => {
     await act(async () => select(textNode('msg'), 'hello world'));
     expect(quoteButton()).not.toBeNull();
+    expect(copyQuoteButton()).not.toBeNull();
     await act(async () => quoteButton()?.click());
     expect(quoteChip()?.textContent).toContain('hello world');
     expect(quoteButton()).toBeNull();
     expect(payloadText()).toBe('<quote>\nhello world\n</quote>');
     // 输入框里展示的是引用卡片，不是原始标签
     expect(host.textContent).not.toContain('<quote>');
+  });
+
+  it('复制引用写入带角色来源的 Markdown 引用，保留选区并显示已复制反馈', async () => {
+    await act(async () => select(textNode('msg'), 'hello world'));
+    await act(async () => {
+      copyQuoteButton()?.click();
+      await Promise.resolve();
+    });
+    expect(clipboardWrite).toHaveBeenCalledWith('> hello world\n>\n> — Assistant reply');
+    expect(copyQuoteButton()?.dataset.copied).toBe('true');
+    expect(copyQuoteButton()?.textContent).toContain('Copied');
+    expect(selection).not.toBeNull();
+    expect(quoteChip()).toBeNull();
+  });
+
+  it('复制引用失败时提示 Copy failed', async () => {
+    clipboardWrite.mockRejectedValueOnce(new Error('denied'));
+    await act(async () => select(textNode('msg'), 'hello world'));
+    await act(async () => {
+      copyQuoteButton()?.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(addToastMock).toHaveBeenCalledWith({ type: 'error', title: 'Copy failed' });
   });
 
   it('空 / 纯空白选中不弹按钮', async () => {
@@ -189,13 +239,13 @@ describe('选中文本引用到输入框', () => {
   it('侧栏展开让时间线重排时，按钮跟着选区移到新位置', async () => {
     selectionRect = { top: 459, bottom: 475, left: 230, right: 288 };
     await act(async () => select(textNode('msg'), 'hello world'));
-    expect(quoteButton()?.style.left).toBe('223px');
-    expect(quoteButton()?.style.top).toBe('425px');
+    expect(quoteToolbar()?.style.left).toBe('167px');
+    expect(quoteToolbar()?.style.top).toBe('425px');
 
     selectionRect = { top: 504, bottom: 520, left: 938, right: 997 };
     await act(async () => FakeResizeObserver.instances.at(-1)?.callback());
-    expect(quoteButton()?.style.left).toBe('931.5px');
-    expect(quoteButton()?.style.top).toBe('470px');
+    expect(quoteToolbar()?.style.left).toBe('875.5px');
+    expect(quoteToolbar()?.style.top).toBe('470px');
   });
 
   it('关闭设置后断开对时间线的观察', async () => {
@@ -288,5 +338,41 @@ describe('输入框引用块折叠 / 展开', () => {
     expect(openSideQuestionTab).toHaveBeenCalledWith('parent-1');
     await act(async () => extraRoot.unmount());
     extraHost.remove();
+  });
+
+  it('支线对话使用定向引用目标与支线来源，不串到主输入框', async () => {
+    const scopedInsert = vi.fn();
+    const unregister = registerComposerInsertQuote(scopedInsert, 'side-1');
+    await act(async () =>
+      root.render(<Harness conversationId="side-1" quoteSourceLabel="Side Question: 缓存" />)
+    );
+    await act(async () => select(textNode('msg'), 'hello world'));
+    expect(document.querySelector('[data-enso="side-question-selection"]')).toBeNull();
+    await act(async () => {
+      copyQuoteButton()?.click();
+      await Promise.resolve();
+    });
+    expect(clipboardWrite).toHaveBeenCalledWith(
+      '> hello world\n>\n> — Assistant reply · Side Question: 缓存'
+    );
+    await act(async () => quoteButton()?.click());
+    expect(scopedInsert).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'quote', text: 'hello world' })
+    );
+    expect(quoteChip()).toBeNull();
+    unregister();
+  });
+
+  it('触屏按下操作条期间保留选区，click 仍可引用', async () => {
+    await act(async () => select(textNode('msg'), 'hello world'));
+    const bar = document.querySelector('[data-enso="quote-selection-toolbar"]') as HTMLElement;
+    const down = new window.Event('pointerdown', { bubbles: true });
+    Object.defineProperty(down, 'pointerType', { value: 'touch' });
+    await act(async () => bar.dispatchEvent(down));
+    selection = null;
+    await act(async () => document.dispatchEvent(new window.Event('selectionchange')));
+    expect(quoteButton()).not.toBeNull();
+    await act(async () => quoteButton()?.click());
+    expect(quoteChip()?.textContent).toContain('hello world');
   });
 });

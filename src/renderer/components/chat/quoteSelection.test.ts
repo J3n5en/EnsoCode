@@ -8,9 +8,11 @@ import { CodeBlock } from './CodeBlock';
 import { createEditorPayload, serializeSegments, splitInlineMentions } from './mentionComposer';
 import {
   buildQuoteSegment,
+  formatQuotedSelection,
   QUOTE_MAX_LINES,
   quoteButtonPosition,
   quotePreview,
+  selectionQuoteDetails,
   selectionQuoteText,
 } from './quoteSelection';
 
@@ -105,8 +107,8 @@ describe('quotePreview 折叠预览', () => {
 describe('selectionQuoteText', () => {
   const { document } = parseHTML(
     '<html><body><div id="tl">' +
-      '<div data-nav-key="1"><p id="p">hello world</p></div>' +
-      '<div data-nav-key="2"><div data-enso="code-block" data-language="ts"><pre><code id="code">const a = 1;\nconst b = 2;</code></pre></div></div>' +
+      '<div data-nav-key="1" data-quote-role="user"><p id="p">hello world</p></div>' +
+      '<div data-nav-key="2" data-quote-role="assistant"><div data-enso="code-block" data-language="ts"><pre><code id="code">const a = 1;\nconst b = 2;</code></pre></div></div>' +
       '</div><p id="outside">outside</p></body></html>'
   );
   const container = document.getElementById('tl') as unknown as Element;
@@ -126,6 +128,21 @@ describe('selectionQuoteText', () => {
 
   it('普通文本原样返回', () => {
     expect(selectionQuoteText(sel(node('p'), node('p'), 'hello'), container)).toBe('hello');
+  });
+
+  it('引用详情带出所在消息的角色与行 key', () => {
+    expect(selectionQuoteDetails(sel(node('p'), node('p'), 'hello'), container)).toEqual({
+      text: 'hello',
+      role: 'user',
+      rowKey: '1',
+    });
+    expect(
+      selectionQuoteDetails(sel(node('code'), node('code'), 'const a = 1;'), container)
+    ).toEqual({
+      text: '```ts\nconst a = 1;\n```',
+      role: 'assistant',
+      rowKey: '2',
+    });
   });
 
   it('空白选区 / 时间线外 / 跨消息不给引用', () => {
@@ -161,6 +178,24 @@ describe('selectionQuoteText', () => {
       createElement(CodeBlock, { code: 'x', language: 'ts', streaming: true })
     );
     expect(html).toContain('data-enso="code-block" data-language="ts"');
+  });
+});
+
+describe('formatQuotedSelection', () => {
+  it('输出 Markdown 引用块与来源', () => {
+    expect(formatQuotedSelection('hello', 'User')).toBe('> hello\n>\n> — User');
+  });
+
+  it('多行与空行都转成引用，保留代码围栏并清理来源换行', () => {
+    expect(
+      formatQuotedSelection(
+        '```ts\r\nconst a = 1;\r\n```\r\n\r\n第二段\n',
+        'Assistant reply · Side Question: 缓存'
+      )
+    ).toBe(
+      '> ```ts\n> const a = 1;\n> ```\n>\n> 第二段\n>\n> — Assistant reply · Side Question: 缓存'
+    );
+    expect(formatQuotedSelection('x', 'Assistant\n  reply')).toBe('> x\n>\n> — Assistant reply');
   });
 });
 

@@ -85,6 +85,22 @@ afterEach(() => {
 });
 
 describe('Composer 草稿持久化', () => {
+  it('隔离输入框按 focusKey 接收定向引用，不影响主输入框的全局目标', async () => {
+    const { insertComposerQuote, registerComposerInsertQuote } = await import(
+      './composerMentionBridge'
+    );
+    const mainTarget = vi.fn();
+    registerComposerInsertQuote(mainTarget);
+    await render('side', vi.fn(), { isolated: true });
+    await act(async () => {
+      expect(insertComposerQuote({ type: 'quote', text: '支线片段' }, 'side')).toBe(true);
+    });
+    expect(document.querySelector('[data-mention-kind="quote"]')?.getAttribute('data-text')).toBe(
+      '支线片段'
+    );
+    expect(mainTarget).not.toHaveBeenCalled();
+  });
+
   it('输入即落盘，重载后挂载同一会话恢复，其它会话不串', async () => {
     await render('a');
     await type('a', '还没写完的话');

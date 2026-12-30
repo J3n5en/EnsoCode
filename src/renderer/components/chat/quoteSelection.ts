@@ -4,6 +4,7 @@ import type { QuoteSegment } from './mentionComposer';
 export const QUOTE_MAX_LINES = 200;
 /** 单行超长（压缩 JSON 等）的兜底上限 */
 export const QUOTE_MAX_CHARS = 20_000;
+export type QuoteSourceRole = 'user' | 'assistant' | 'tool' | 'thinking' | 'plugin' | 'system';
 const PREVIEW_LINES = 3;
 
 const FENCE_LINE = /^```/gm;
@@ -100,11 +101,36 @@ function fragmentText(node: Node): string {
   return element && BLOCK_TAGS.has(element.tagName) ? `${inner}\n` : inner;
 }
 
+export interface SelectionQuoteDetails {
+  text: string;
+  role: QuoteSourceRole;
+  rowKey: string;
+}
+
+const QUOTE_SOURCE_ROLES: readonly QuoteSourceRole[] = [
+  'user',
+  'assistant',
+  'tool',
+  'thinking',
+  'plugin',
+  'system',
+];
+
+function quoteSourceRole(row: Element): QuoteSourceRole {
+  const value = row.getAttribute('data-quote-role');
+  return QUOTE_SOURCE_ROLES.includes(value as QuoteSourceRole)
+    ? (value as QuoteSourceRole)
+    : 'system';
+}
+
 /**
- * 当前选区 → 引用原文。只认时间线内、同一条消息内的非空选区：
+ * 当前选区 → 引用原文与来源。只认时间线内、同一条消息内的非空选区：
  * 跨消息会把工具行、时间戳等界面元素一起带进来，且无法说明出处，不支持。
  */
-export function selectionQuoteText(selection: Selection | null, container: Element): string | null {
+export function selectionQuoteDetails(
+  selection: Selection | null,
+  container: Element
+): SelectionQuoteDetails | null {
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
   const anchor = elementOf(selection.anchorNode);
   const focus = elementOf(selection.focusNode);
@@ -115,12 +141,36 @@ export function selectionQuoteText(selection: Selection | null, container: Eleme
   if (!plain.trim()) return null;
   const range = selection.getRangeAt(0);
   const codeBlock = elementOf(range.commonAncestorContainer)?.closest(CODE_BLOCK);
-  if (codeBlock) return fence(plain, codeBlock.getAttribute('data-language') ?? undefined);
-  const fragment = range.cloneContents();
-  if (!fragment.querySelector(`${CODE_BLOCK}, ${SKIP}`)) return plain;
-  return fragmentText(fragment)
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  const text = codeBlock
+    ? fence(plain, codeBlock.getAttribute('data-language') ?? undefined)
+    : (() => {
+        const fragment = range.cloneContents();
+        if (!fragment.querySelector(`${CODE_BLOCK}, ${SKIP}`)) return plain;
+        return fragmentText(fragment)
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+      })();
+  return {
+    text,
+    role: quoteSourceRole(row),
+    rowKey: row.getAttribute('data-nav-key') ?? '',
+  };
+}
+
+export function selectionQuoteText(selection: Selection | null, container: Element): string | null {
+  return selectionQuoteDetails(selection, container)?.text ?? null;
+}
+
+/** 复制引用：Markdown 引用块 + 角色/会话来源。 */
+export function formatQuotedSelection(text: string, source: string): string {
+  const body = text
+    .replace(/\r\n?/g, '\n')
+    .replace(/^\n+|\s+$/g, '')
+    .split('\n')
+    .map((line) => (line.length > 0 ? `> ${line}` : '>'))
+    .join('\n');
+  const attribution = source.replace(/\s+/g, ' ').trim();
+  return attribution ? `${body}\n>\n> — ${attribution}` : body;
 }
 
 export interface QuoteAnchorRect {

@@ -458,6 +458,9 @@ export function BtwView({
           cwd={project?.path}
           emptyTitle={t('Side Question')}
           timelineRef={timelineRef}
+          quotable
+          canSideQuestion={false}
+          quoteSourceLabel={t('Side Question: {{title}}', { title: displayTitle })}
           startMessageIndex={boundaryIndex}
           peek
         />
