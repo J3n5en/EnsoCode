@@ -15,7 +15,7 @@ import {
 } from '@earendil-works/pi-coding-agent';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
-import { AGY_PROVIDER_ID } from '@shared/agy/constants';
+import { AGY_API_ID, AGY_PROVIDER_ID } from '@shared/agy/constants';
 import { AGY_SYSTEM_APPEND_MAX_BYTES, type EnsoAppendSkill } from '@shared/agy/systemAppend';
 import type { ApprovalRequestInfo } from '@shared/types/agent';
 import type { SecretaryProfile } from '@shared/types/secretary';
@@ -28,7 +28,12 @@ import {
   tailSystemPromptSection,
 } from '../childContract';
 import { type PersonaHolder, personaExtension } from '../personaExtension';
-import { batchSteering, silentTurnRecoveryExtension, steerActiveSession } from '../sessionAdapter';
+import {
+  batchSteering,
+  continueSessionActivity,
+  silentTurnRecoveryExtension,
+  steerActiveSession,
+} from '../sessionAdapter';
 import { createTodoTool } from '../todo';
 import { createTurnContextReplayExtension } from '../turnContextReplay';
 import { VIZ_GUIDANCE_PROMPT, WORKSPACE_POLICY_PROMPT } from '../workspacePolicy';
@@ -1382,6 +1387,114 @@ describe('long-running MCP keepalive, allowSession gate integration, plan projec
 
     expect(sessionCloses).toBe(1);
     expect(sessionOpens).toBe(2);
+  });
+
+  it('resumes the same agy session when a restart continuation ends with tool results', async () => {
+    const opened: Array<string | undefined> = [];
+    let sessionCloses = 0;
+    const prompts: AgyTurnInput[] = [];
+    setAgySessionOpener(async (options) => {
+      opened.push(options.resumeSessionId);
+      return fakeAgy(
+        async (input) => {
+          prompts.push(input);
+          return result('ok');
+        },
+        () => {
+          sessionCloses += 1;
+        }
+      );
+    });
+
+    const { session } = await setup('enso-restart-tool-result');
+    await session.prompt('第一轮');
+    await session.waitForIdle();
+    expect(opened).toEqual([undefined]);
+
+    // 重启续跑：上一轮完成时的指纹已落盘，当前在途回合停在工具结果上
+    session.sessionManager.appendMessage({
+      role: 'user',
+      content: [{ type: 'text', text: '第二轮' }],
+      timestamp: Date.now(),
+    });
+    session.sessionManager.appendMessage({
+      role: 'assistant',
+      content: [
+        { type: 'text', text: '' },
+        { type: 'toolCall', id: 'call-1', name: 'lookup', arguments: {} },
+      ],
+      api: AGY_API_ID,
+      provider: AGY_PROVIDER_ID,
+      model: 'default',
+      usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 },
+      stopReason: 'toolUse',
+      timestamp: Date.now(),
+    } as never);
+    session.sessionManager.appendMessage({
+      role: 'toolResult',
+      toolCallId: 'call-1',
+      toolName: 'lookup',
+      content: [{ type: 'text', text: 'looked up' }],
+      isError: false,
+      timestamp: Date.now(),
+    });
+    session.refreshContext();
+
+    await continueSessionActivity(session);
+    await session.waitForIdle();
+
+    expect(sessionCloses).toBe(0);
+    expect(opened).toEqual([undefined]);
+    expect(prompts).toHaveLength(2);
+    expect(prompts[1]?.messages.at(-1)?.role).toBe('toolResult');
+  });
+
+  it('ignores an aborted partial reply when recording the fingerprint so restart resume keeps the session', async () => {
+    const opened: Array<string | undefined> = [];
+    let sessionCloses = 0;
+    let turns = 0;
+    let openedSession: AgySession | undefined;
+    setAgySessionOpener(async (options) => {
+      opened.push(options.resumeSessionId);
+      const inner = fakeAgy(
+        async () => {
+          turns += 1;
+          return turns === 1
+            ? result('first done')
+            : { ...result('partial answer'), stopReason: 'aborted' };
+        },
+        () => {
+          sessionCloses += 1;
+        }
+      );
+      openedSession = inner;
+      return inner;
+    });
+
+    const { session } = await setup('enso-aborted-restart');
+    await session.prompt('第一轮');
+    await session.waitForIdle();
+    await session.prompt('第二轮');
+    await session.waitForIdle();
+    expect(openedSession).toBeDefined();
+
+    const aborted = [...session.sessionManager.getBranch()]
+      .reverse()
+      .find(
+        (entry) =>
+          entry.type === 'message' &&
+          entry.message.role === 'assistant' &&
+          entry.message.stopReason === 'aborted'
+      );
+    expect(aborted).toBeDefined();
+    session.sessionManager.appendContextEdit(aborted!.id, null);
+    session.refreshContext();
+
+    await continueSessionActivity(session);
+    await session.waitForIdle();
+
+    expect(sessionCloses).toBe(0);
+    expect(opened).toEqual([undefined]);
   });
 });
 

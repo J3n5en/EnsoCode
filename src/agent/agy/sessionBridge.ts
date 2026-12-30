@@ -387,9 +387,10 @@ export function attachAgyBridgeToSession(
         systemAppend,
         isHostActivityBusy: () => activeEnsoCalls > 0,
       });
-      const needsHistoryReplay =
-        priorFingerprint !== '' && (resumeSessionId === undefined || runtime.resumeFailed === true);
-      const replayHistory = needsHistoryReplay ? formatAgyReplayHistory(input.messages) : undefined;
+      const replayHistory =
+        resumeSessionId === undefined || runtime.resumeFailed === true
+          ? formatAgyReplayHistory(input.messages)
+          : undefined;
 
       live = runtime;
       hookAgySession();
@@ -486,10 +487,14 @@ export function attachAgyBridgeToSession(
     if (event.type !== 'message_end') return;
     settleAgyTools(session, event.message, tools);
     const final = event.message as AssistantLike | undefined;
+    const completedAgyReply =
+      final?.role === 'assistant' &&
+      final.api === AGY_API_ID &&
+      (final.stopReason === 'stop' || final.stopReason === 'length');
     if (final?.role === 'assistant') {
-      lastAssistantWasAgy = final.api === AGY_API_ID;
+      lastAssistantWasAgy = completedAgyReply;
     }
-    if (resumable && lastAgySessionId && final?.role === 'assistant' && final.api === AGY_API_ID) {
+    if (resumable && lastAgySessionId && completedAgyReply) {
       const currentList = liveMessages(session) as PromptMessage[] | undefined;
       if (currentList) {
         const completedFp = agyCompletedHistoryFingerprint(currentList);
