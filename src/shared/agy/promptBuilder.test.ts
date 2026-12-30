@@ -518,4 +518,44 @@ describe('buildAgyPrompt', () => {
     );
     expect(formatAgyReplayHistory(hookedUnclosed)).toContain(unclosedPrompt);
   });
+
+  it('keeps the completed fingerprint and uses a continuation request when context ends with tool results', () => {
+    const completed = [
+      { role: 'user', content: '第一轮' },
+      { role: 'assistant', content: [{ type: 'text', text: '第一轮完成' }] },
+    ];
+    const completedFp = agyCompletedHistoryFingerprint(completed);
+    const continuation = [
+      ...completed,
+      { role: 'user', content: '第二轮' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: '' },
+          { type: 'toolCall', id: 'call-1', name: 'read' },
+        ],
+      },
+      { role: 'toolResult', toolName: 'read', content: [{ type: 'text', text: 'tool body' }] },
+    ];
+
+    expect(agyPriorHistoryFingerprint(continuation)).toBe(completedFp);
+
+    const replay = formatAgyReplayHistory(continuation);
+    expect(replay).toContain('[User]\n第一轮');
+    expect(replay).toContain('[User]\n第二轮');
+    expect(replay).toContain('[Tool result: read]\ntool body');
+
+    const blocks = buildAgyPrompt({
+      messages: continuation,
+      interactionMode: 'default',
+      includeInstructions: true,
+      includeRuntimeInfo: false,
+      modelLabel: 'm',
+      replayHistory: replay,
+    });
+    const text = blocks[0]?.type === 'text' ? blocks[0].text : '';
+    expect(text).toContain('<conversation_history>');
+    expect(text).toContain('Continue the same task from where it left off.');
+    expect(text).not.toContain('<user_request>\n第二轮\n</user_request>');
+  });
 });
