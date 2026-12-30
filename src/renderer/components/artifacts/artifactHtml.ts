@@ -8,7 +8,15 @@ import {
   injectArtifactSourceOffsets,
   lineNumberAtOffset,
 } from '@shared/artifactSource';
-import { scriptSafeJson, type VizTheme } from '../chat/htmlViz';
+import {
+  parseSandboxImageReply,
+  type SandboxImageFormat,
+  type SandboxImageReply,
+  scriptSafeJson,
+  type VizTheme,
+  vizExportRuntime,
+} from '../chat/htmlViz';
+import { sanitizeVizSvg } from '../chat/htmlVizExport';
 
 export const ARTIFACT_HTML_SHELL = 'artifact-html.html';
 export const ARTIFACT_HTML_CSP =
@@ -101,6 +109,75 @@ export function artifactThemeMessage(theme: VizTheme) {
     theme,
     tokens: THEME_TOKENS[theme],
   };
+}
+
+export type ArtifactImageFormat = SandboxImageFormat;
+export type ArtifactImageReply = SandboxImageReply<'enso-artifact-image'>;
+
+/** 宿主 → 产物沙箱：导出当前渲染态为 PNG 或自包含 SVG */
+export function artifactSaveImageMessage(id: number, format: ArtifactImageFormat = 'png') {
+  return { type: 'enso-artifact-save-image' as const, id, format };
+}
+
+export function parseArtifactImageReply(data: unknown): ArtifactImageReply | null {
+  return parseSandboxImageReply(data, 'enso-artifact-image');
+}
+
+/** 基于产物相对路径生成安全的导出文件名（如 dashboard.html → dashboard.png / dashboard.svg） */
+export function artifactImageExportFileName(relPath: string, ext: ArtifactImageFormat): string {
+  const base = relPath.split(/[\\/]/).pop() ?? '';
+  const withoutExt = base.replace(/\.[^.]+$/, '');
+  const noCtrl = Array.from(withoutExt, (ch) => (ch.charCodeAt(0) < 32 ? '-' : ch)).join('');
+  const safe = noCtrl
+    .replace(/[\\/:*?"<>|]+/g, '-')
+    .replace(/^\.+|\.+$/g, '')
+    .trim();
+  return `${safe || 'artifact'}.${ext}`;
+}
+
+export type ArtifactImageExportResult =
+  | { kind: 'png' }
+  | { kind: 'svg'; fallback: boolean; reason: string }
+  | { kind: 'failed' };
+
+let artifactExportSeq = 0;
+
+export interface ArtifactImageExportDeps {
+  format: ArtifactImageFormat;
+  relPath: string;
+  request: (id: number, format: ArtifactImageFormat) => Promise<ArtifactImageReply>;
+  download: (data: Blob | string, fileName: string) => void;
+}
+
+/** fail-quiet：导出 HTML 产物当前主题与参数状态为 PNG 或经宿主清洗的自包含 SVG */
+export async function exportArtifactHtmlImage(
+  deps: ArtifactImageExportDeps
+): Promise<ArtifactImageExportResult> {
+  let reply: ArtifactImageReply;
+  try {
+    reply = await deps.request(++artifactExportSeq, deps.format);
+  } catch {
+    return { kind: 'failed' };
+  }
+  try {
+    if (reply.kind === 'png' && deps.format === 'png') {
+      deps.download(reply.dataUrl, artifactImageExportFileName(deps.relPath, 'png'));
+      return { kind: 'png' };
+    }
+    if (reply.kind === 'svg') {
+      // 沙箱内层不可信：SVG 落盘前必须在宿主侧剥离脚本、外链与事件属性
+      const cleaned = sanitizeVizSvg(reply.svg);
+      if (cleaned === null) return { kind: 'failed' };
+      deps.download(
+        new Blob([cleaned], { type: 'image/svg+xml' }),
+        artifactImageExportFileName(deps.relPath, 'svg')
+      );
+      return { kind: 'svg', fallback: deps.format === 'png', reason: reply.reason };
+    }
+  } catch {
+    return { kind: 'failed' };
+  }
+  return { kind: 'failed' };
 }
 
 /** 离线内置实用样式表（兼容常用 Tailwind 布局/间距/排版/圆角/语义色工具类，零外网依赖） */
@@ -289,6 +366,7 @@ export function buildArtifactHtmlDocument(params: {
     `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_HTML_CSP}">`,
     `<style>:root{color-scheme:${theme};${cssVarLines(THEME_TOKENS[theme])}${initialParamCss(code)}}${OFFLINE_UTILITY_CSS}</style>`,
     buildBridgeScript(theme, inline, code),
+    `<script>${vizExportRuntime({ requestType: 'enso-artifact-save-image', replyType: 'enso-artifact-image', bgVar: '--background' })}</script>`,
   ].join('\n');
 
   const trimmed = injected.trim();
