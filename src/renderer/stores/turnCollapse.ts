@@ -222,13 +222,19 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
         set((state) => {
           const current = state.byConversation[conversationId] ?? {};
           let changed = false;
-          const next = { ...current };
           for (const turnId of turnIds) {
-            if (next[turnId] === collapsed) continue;
-            next[turnId] = collapsed;
-            changed = true;
+            if (current[turnId] !== collapsed) {
+              changed = true;
+              break;
+            }
           }
           if (!changed) return state;
+          const next = { ...current };
+          for (const turnId of turnIds) {
+            // 先删后写以刷新键序：避免此前记过的最新轮次停在队首而被 capOldest 淘汰
+            delete next[turnId];
+            next[turnId] = collapsed;
+          }
           return boundConversations(
             { ...state.byConversation, [conversationId]: capOldest(next) },
             state.toolRowsByConversation,

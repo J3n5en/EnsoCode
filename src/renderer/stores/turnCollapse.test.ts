@@ -133,6 +133,26 @@ describe('轮次折叠态按会话记', () => {
     expect(kept['entry-5']).toBe(true);
     expect(kept[`entry-${TURN_COLLAPSE_LIMIT + 4}`]).toBe(true);
   });
+
+  it('批量写入超限时刷新本次批量的键序，不会把此前已记录的最新轮次挤掉', () => {
+    const older = Array.from({ length: TURN_COLLAPSE_LIMIT }, (_, i) => `entry-${i}`);
+
+    // 场景一：最新轮次此前已手动收起（与本次目标值相同），批量收起全部轮次时不能把它淘汰
+    store().setTurnCollapsed('c1', 'entry-latest', true);
+    store().setTurnsCollapsed('c1', [...older, 'entry-latest'], true);
+    const keptSame = store().byConversation.c1;
+    expect(Object.keys(keptSame)).toHaveLength(TURN_COLLAPSE_LIMIT);
+    expect(keptSame['entry-latest']).toBe(true);
+    expect(keptSame['entry-0']).toBeUndefined();
+
+    // 场景二：最新轮次此前已记录相反状态，批量覆盖时同样按本次顺序排到末尾
+    store().setTurnCollapsed('c2', 'entry-latest', false);
+    store().setTurnsCollapsed('c2', [...older, 'entry-latest'], true);
+    const keptFlipped = store().byConversation.c2;
+    expect(Object.keys(keptFlipped)).toHaveLength(TURN_COLLAPSE_LIMIT);
+    expect(keptFlipped['entry-latest']).toBe(true);
+    expect(keptFlipped['entry-0']).toBeUndefined();
+  });
 });
 
 describe('轮次折叠默认值的首帧快照', () => {
