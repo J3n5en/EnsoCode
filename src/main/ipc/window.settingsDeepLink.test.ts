@@ -1,5 +1,6 @@
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { isRemoteChannelAllowed } from '../services/remoteRenderer/channels';
 
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
@@ -88,6 +89,41 @@ describe('设置只在主窗口里打开', () => {
     mocks.setWorkbenchTransparent.mockClear();
     handler?.({ sender: { id: 99 } }, false);
     expect(mocks.setWorkbenchTransparent).not.toHaveBeenCalled();
+  });
+
+  it('WINDOW_RESET_ZOOM 仅允许窗口主渲染器通过 webContents.setZoomLevel(0) 持久化重置缩放', () => {
+    const channel = (IPC_CHANNELS as Record<string, string>).WINDOW_RESET_ZOOM;
+    expect(channel).toBe('window:reset-zoom');
+    expect(isRemoteChannelAllowed(channel, true)).toBe(false);
+
+    const handler = mocks.handlers.get(channel);
+    expect(handler).toBeTypeOf('function');
+
+    const win = { isDestroyed: () => false };
+    const setZoomLevel = vi.fn();
+    const sender = { id: 42, isDestroyed: () => false, setZoomLevel };
+    mocks.windowFromWebContents.mockReturnValue(win);
+    mocks.getWindowWebContents.mockReturnValue({ id: 42 });
+
+    handler?.({ sender });
+    expect(setZoomLevel).toHaveBeenCalledTimes(1);
+    expect(setZoomLevel).toHaveBeenCalledWith(0);
+
+    // 非窗口主渲染器不可重置
+    setZoomLevel.mockClear();
+    handler?.({ sender: { id: 99, isDestroyed: () => false, setZoomLevel } });
+    expect(setZoomLevel).not.toHaveBeenCalled();
+
+    // 已销毁 sender 不可重置
+    setZoomLevel.mockClear();
+    handler?.({ sender: { id: 42, isDestroyed: () => true, setZoomLevel } });
+    expect(setZoomLevel).not.toHaveBeenCalled();
+
+    // 无宿主窗口不可重置
+    setZoomLevel.mockClear();
+    mocks.windowFromWebContents.mockReturnValue(null);
+    handler?.({ sender });
+    expect(setZoomLevel).not.toHaveBeenCalled();
   });
 
   it('applies the renderer surface colour on every platform and keeps the caption overlay on Windows', () => {

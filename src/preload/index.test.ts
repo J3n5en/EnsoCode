@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   invoke: vi.fn(),
   on: vi.fn(),
   removeListener: vi.fn(),
+  setZoomFactor: vi.fn(),
 }));
 
 vi.mock('electron', () => ({
@@ -19,7 +20,7 @@ vi.mock('electron', () => ({
     removeListener: mocks.removeListener,
   },
   webUtils: { getPathForFile: vi.fn() },
-  webFrame: { getZoomFactor: () => 1, setZoomFactor: vi.fn() },
+  webFrame: { getZoomFactor: () => 1, setZoomFactor: mocks.setZoomFactor },
 }));
 
 type DispatchApi = {
@@ -96,6 +97,16 @@ describe('preload agentDispatch.onEvent', () => {
     mocks.invoke.mockResolvedValueOnce({ ok: true });
     await expect(typed()).resolves.toEqual({ ok: true });
     expect(mocks.invoke).toHaveBeenLastCalledWith(IPC_CHANNELS.WINDOW_OPEN_DEV_TOOLS);
+  });
+
+  it('window.resetZoom 走 WINDOW_RESET_ZOOM IPC，不调临时 webFrame.setZoomFactor', async () => {
+    const api = mocks.exposeInMainWorld.mock.calls[0]?.[1] as ElectronAPI;
+    mocks.invoke.mockClear();
+    mocks.setZoomFactor.mockClear();
+    mocks.invoke.mockResolvedValueOnce(undefined);
+    await api.window.resetZoom();
+    expect(mocks.invoke).toHaveBeenCalledWith('window:reset-zoom');
+    expect(mocks.setZoomFactor).not.toHaveBeenCalled();
   });
 
   it('window 出口不含 summonAgent / onAgentComposerPrefill', () => {
