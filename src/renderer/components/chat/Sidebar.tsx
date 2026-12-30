@@ -56,6 +56,7 @@ import {
   FolderOpen,
   FolderPlus,
   Folders,
+  GitBranch,
   GitBranchPlus,
   HardDriveDownload,
   Loader2,
@@ -3682,6 +3683,9 @@ export function ConversationRow({
   const sourceTitle = conversation.forkedFromConversationId
     ? useSessionsStore.getState().conversations[conversation.forkedFromConversationId]?.title
     : undefined;
+  const branchLabel = sourceTitle
+    ? t('Branched from {{title}}', { title: sourceTitle })
+    : undefined;
   const row = (
     <div
       data-slot="conversation-row"
@@ -3717,9 +3721,15 @@ export function ConversationRow({
       <ConversationDot conversation={conversation} />
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          {sourceTitle && (
-            <span className="max-w-1/3 truncate text-[0.7857rem] text-subtle-foreground">
-              {t('Branched from {{title}}', { title: sourceTitle })}
+          {branchLabel && (
+            <span
+              data-enso="session-branched-from"
+              role="img"
+              className="inline-flex shrink-0 items-center text-subtle-foreground"
+              title={branchLabel}
+              aria-label={branchLabel}
+            >
+              <GitBranch className="h-3 w-3" />
             </span>
           )}
           {renaming ? (

@@ -1,6 +1,6 @@
 import { parseHTML } from 'linkedom';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ConversationRow } from './Sidebar';
 
 const sessions = vi.hoisted(() => ({ state: { conversations: {} } as Record<string, unknown> }));
@@ -28,7 +28,11 @@ vi.mock('@/stores/sessionReminders', () => ({
   useSessionRemindersStore: () => undefined,
 }));
 vi.mock('@/i18n', () => ({
-  useI18n: () => ({ t: (key: string) => key, locale: 'en' }),
+  useI18n: () => ({
+    t: (key: string, params?: Record<string, string | number>) =>
+      key.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(params?.[name] ?? '')),
+    locale: 'en',
+  }),
 }));
 vi.mock('@/components/secretary/SecretaryTakeover', () => ({
   useTakeover: () => undefined,
@@ -45,7 +49,12 @@ vi.mock('@/plugins/sessionBadges', () => ({
   useKnownBadgePlugins: () => [],
 }));
 
-const renderRow = (conversation: { status?: string; unread?: boolean; memoryHidden?: boolean }) => {
+const renderRow = (conversation: {
+  status?: string;
+  unread?: boolean;
+  memoryHidden?: boolean;
+  forkedFromConversationId?: string;
+}) => {
   const noop = () => {};
   const { document } = parseHTML(
     `<body>${renderToStaticMarkup(
@@ -72,6 +81,7 @@ const renderRow = (conversation: { status?: string; unread?: boolean; memoryHidd
   );
   return {
     badge: document.querySelector('[data-enso="session-memory-hidden"]'),
+    branchedFrom: document.querySelector('[data-enso="session-branched-from"]'),
     dot: document.querySelector('[data-enso="session-memory-hidden-dot"]'),
     status: document.querySelector('[data-enso="session-status"]'),
     row: document.querySelector('[data-enso="session-row"]'),
@@ -103,5 +113,36 @@ describe('ConversationRow 定位锚点', () => {
   it('行带上定位要用的会话 id，「在侧栏中定位」靠它滚动与高亮', () => {
     const { row } = renderRow({});
     expect(row?.getAttribute('data-conversation-id')).toBe('c1');
+  });
+});
+
+describe('ConversationRow 分支来源', () => {
+  const sourceTitle = '@先看看 /tmp/a1 很长的来源会话标题';
+
+  beforeEach(() => {
+    sessions.state = { conversations: { source: { title: sourceTitle } } };
+  });
+
+  it('来自其它会话时默认只显示分支图标，不显示来源文本', () => {
+    const { row, branchedFrom } = renderRow({ forkedFromConversationId: 'source' });
+    expect(row?.textContent).not.toContain('Branched from');
+    expect(row?.textContent).not.toContain(sourceTitle);
+    expect(branchedFrom?.querySelector('svg')).not.toBeNull();
+  });
+
+  it('hover 提示带完整来源标题，不截断', () => {
+    const { branchedFrom } = renderRow({ forkedFromConversationId: 'source' });
+    expect(branchedFrom?.getAttribute('title')).toBe(`Branched from ${sourceTitle}`);
+  });
+
+  it('来源会话没有标题或不存在时不显示图标，也不出现空提示', () => {
+    sessions.state = { conversations: { source: { title: '' } } };
+    const blank = renderRow({ forkedFromConversationId: 'source' });
+    expect(blank.branchedFrom).toBeNull();
+    expect(blank.row?.textContent).not.toContain('Branched from');
+
+    const missing = renderRow({ forkedFromConversationId: 'gone' });
+    expect(missing.branchedFrom).toBeNull();
+    expect(missing.row?.textContent).not.toContain('Branched from');
   });
 });
