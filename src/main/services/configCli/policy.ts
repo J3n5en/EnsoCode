@@ -298,6 +298,8 @@ function validateField(field: string, value: unknown): string | null {
     return 'secretaryContextGenerationsEnabled must be a boolean';
   if (field === 'planApprovalFullText' && typeof value !== 'boolean')
     return 'planApprovalFullText must be a boolean';
+  if (field === 'filesShowHiddenEntries' && typeof value !== 'boolean')
+    return 'filesShowHiddenEntries must be a boolean';
   if (field === 'quoteSelectionButton' && typeof value !== 'boolean')
     return 'quoteSelectionButton must be a boolean';
   if (

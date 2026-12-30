@@ -537,6 +537,8 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
   useEffect(() => {
     if (!treeWatchActive) return;
     let alive = true;
+    // 隐藏条目开关切换后同步更新主进程的树监听过滤与目录集合
+    void filesShowHiddenEntries;
     const dirs = watchedDirsKey.split('\0');
     void window.electronAPI.workspaceFiles.watchTreeStart({ ...req, dirs }).then((result) => {
       if (alive && !result.ok && result.error === 'unsupported') {
@@ -546,7 +548,7 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
     return () => {
       alive = false;
     };
-  }, [req, treeWatchActive, watchedDirsKey]);
+  }, [filesShowHiddenEntries, req, treeWatchActive, watchedDirsKey]);
   const wasWatchPausedRef = useRef(!treeWatchEnabled);
   useEffect(() => {
     if (!treeWatchEnabled) {

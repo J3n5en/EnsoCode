@@ -134,7 +134,9 @@ describe('settings广播策略', () => {
     expect(settings.readFilesShowHiddenEntries()).toBe(false);
     expect(settings.patchSettingsState('filesShowHiddenEntries', true)).toMatchObject({ ok: true });
     expect(settings.readFilesShowHiddenEntries()).toBe(true);
-    expect(settings.patchSettingsState('filesShowHiddenEntries', 'yes')).toMatchObject({ ok: false });
+    expect(settings.patchSettingsState('filesShowHiddenEntries', 'yes')).toMatchObject({
+      ok: false,
+    });
     expect(settings.patchSettingsState('filesShowHiddenEntries', 1)).toMatchObject({ ok: false });
     expect(settings.readFilesShowHiddenEntries()).toBe(true);
     expect(settings.patchSettingsState('filesShowHiddenEntries', false)).toMatchObject({

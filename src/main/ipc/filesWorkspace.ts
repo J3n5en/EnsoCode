@@ -34,6 +34,7 @@ import {
   createLocalFile,
   EDITOR_MAX_BYTES,
   IGNORED_DIR_NAMES,
+  isHiddenTreeDirRel,
   joinUnderCwd,
   listLocalDirWithIgnored,
   RefCountWatchers,
@@ -541,31 +542,37 @@ export function registerFilesWorkspaceHandlers(): void {
       const cwd = resolveLocalCwd(parsed.conversationId, parsed.projectId);
       if (!cwd) return { ok: false, error: 'unavailable' };
       const dirs = [...new Set(rawDirs)];
+      const showHiddenEntries = readFilesShowHiddenEntries();
       const targets: { rel: string; abs: string }[] = [];
       const seenAbs = new Set<string>();
       for (const rel of dirs) {
         const abs = resolveLocalUnderCwd(cwd, rel);
         if (!abs) return { ok: false, error: 'invalid-path' };
+        if (isHiddenTreeDirRel(rel, showHiddenEntries)) continue;
         if (seenAbs.has(abs)) continue;
         seenAbs.add(abs);
         targets.push({ rel, abs });
       }
       const key = treeWatchKey(event.sender.id, parsed.conversationId);
-      const signature = targets
-        .map((target) => target.abs)
-        .sort()
-        .join('\0');
+      const signature = [
+        showHiddenEntries ? '1' : '0',
+        ...targets.map((target) => target.abs).sort(),
+      ].join('\0');
       const existing = treeWatches.get(key);
       if (existing?.signature === signature) return { ok: true };
       existing?.stop();
-      const stop = watchLocalTreeDirs(targets, () => {
-        if (event.sender.isDestroyed()) return;
-        const payload: FilesTreeWatchEvent = {
-          conversationId: parsed.conversationId,
-          type: 'change',
-        };
-        event.sender.send(IPC_CHANNELS.FILES_TREE_WATCH_EVENT, payload);
-      });
+      const stop = watchLocalTreeDirs(
+        targets,
+        () => {
+          if (event.sender.isDestroyed()) return;
+          const payload: FilesTreeWatchEvent = {
+            conversationId: parsed.conversationId,
+            type: 'change',
+          };
+          event.sender.send(IPC_CHANNELS.FILES_TREE_WATCH_EVENT, payload);
+        },
+        { showHiddenEntries }
+      );
       treeWatches.set(key, { stop, signature });
       return { ok: true };
     }

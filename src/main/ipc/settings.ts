@@ -900,6 +900,10 @@ export function patchSettingsState(
     if (typeof value !== 'boolean') {
       return { ok: false, error: 'Invalid plan approval full text switch' };
     }
+  } else if (targetField === 'filesShowHiddenEntries') {
+    if (typeof value !== 'boolean') {
+      return { ok: false, error: 'Invalid files show hidden entries switch' };
+    }
   }
   const current = readSettings() ?? {};
   const persisted =

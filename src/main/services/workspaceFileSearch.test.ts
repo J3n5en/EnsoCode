@@ -321,10 +321,7 @@ describe('searchWorkspaceFiles 真机 rg', () => {
       fs.writeFileSync(path.join(tmp, 'nested', '.git', 'config'), 'gitdirToken\n');
       fs.writeFileSync(path.join(tmp, '.gitignore'), '# gitdirToken\n');
       fs.mkdirSync(path.join(tmp, '.github', 'workflows'), { recursive: true });
-      fs.writeFileSync(
-        path.join(tmp, '.github', 'workflows', 'ci.yml'),
-        'name: gitdirToken\n'
-      );
+      fs.writeFileSync(path.join(tmp, '.github', 'workflows', 'ci.yml'), 'name: gitdirToken\n');
       const base = {
         conversationId: 'c',
         projectId: 'p',

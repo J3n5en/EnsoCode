@@ -20,7 +20,7 @@ const EXCLUDE_GLOBS = [
   '!*.lock',
   '!package-lock.json',
 ];
-const HIDDEN_MODE_EXCLUDE_GLOBS = ['!.git/**'];
+const HIDDEN_MODE_EXCLUDE_GLOBS = ['!.git', '!.git/**'];
 
 function searchExcludeGlobs(showHiddenEntries: boolean): string[] {
   return showHiddenEntries ? HIDDEN_MODE_EXCLUDE_GLOBS : EXCLUDE_GLOBS;
