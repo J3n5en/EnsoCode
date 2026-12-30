@@ -2050,7 +2050,7 @@ export const useSessionsStore = create<SessionsState>()(
                   presetId: source?.presetId ?? target.presetId,
                   approvalMode: source?.approvalMode ?? target.approvalMode,
                   worktree: worktree ?? undefined,
-                  forkedFromConversationId: id,
+                  forkedFromConversationId: source?.btwParentId ?? id,
                   forkedFromEntryId: event.entryId,
                   pendingWorkspaceNote,
                   ...(promoted?.draftText !== undefined ? { draftText: promoted.draftText } : {}),
@@ -3832,11 +3832,18 @@ export const useSessionsStore = create<SessionsState>()(
             }
           }
           const btwIds = new Set<string>(conversation.sideQuestionIds ?? []);
+          const btwSessionFiles = new Map<string, string>();
           for (const [btwId, child] of Object.entries(get().conversations)) {
-            if (child?.btwParentId === id) btwIds.add(btwId);
+            if (child?.btwParentId === id) {
+              btwIds.add(btwId);
+              if (child.sessionFile) btwSessionFiles.set(btwId, child.sessionFile);
+            }
           }
           for (const btwId of btwIds) {
-            void get().disposeBtwConversation(btwId);
+            const btwFile = btwSessionFiles.get(btwId);
+            void window.electronAPI.btw
+              ?.dispose({ sessionId: btwId, ...(btwFile ? { sessionFile: btwFile } : {}) })
+              .catch(() => ({ ok: false }));
           }
           // release 内部会先 abort 再销毁 worker 侧会话树；只 abort 会让 ManagedSession
           // 留在 supervisor 的 Map 里直到 app 退出（jsonl 全量上下文常驻）
@@ -3858,8 +3865,10 @@ export const useSessionsStore = create<SessionsState>()(
             ...btwIds,
           ]);
           composerDrafts.delete(id);
+          pendingSideQuestionQuotes.delete(id);
           for (const coworkerId of conversation.coworkerIds ?? [])
             composerDrafts.delete(coworkerId);
+          for (const btwId of btwIds) composerDrafts.delete(btwId);
           parentTailInFlight.delete(id);
           parentTailInFlightAt.delete(id);
           parentTailLatestAttempt.delete(id);
@@ -3868,10 +3877,16 @@ export const useSessionsStore = create<SessionsState>()(
           for (const coworkerId of conversation.coworkerIds ?? []) {
             useTurnCollapseStore.getState().forgetConversation(coworkerId);
           }
+          for (const btwId of btwIds) {
+            useTurnCollapseStore.getState().forgetConversation(btwId);
+          }
           set((state) => {
             const conversations = { ...state.conversations };
             for (const coworkerId of conversation.coworkerIds ?? []) {
               delete conversations[coworkerId];
+            }
+            for (const btwId of btwIds) {
+              delete conversations[btwId];
             }
             delete conversations[id];
             const order = state.order.filter((entry) => entry !== id);
@@ -4046,10 +4061,7 @@ export const useSessionsStore = create<SessionsState>()(
           const parentId = btw.btwParentId;
           const parent = get().conversations[parentId];
           const previousTitle = parent?.sideQuestionTitles?.[id] ?? btw.title;
-          const previousIds = parent?.sideQuestionIds ? [...parent.sideQuestionIds] : undefined;
-          const previousTitles = parent?.sideQuestionTitles
-            ? { ...parent.sideQuestionTitles }
-            : undefined;
+          const previousIndex = parent?.sideQuestionIds?.indexOf(id) ?? -1;
 
           // 先乐观移除父会话关联，失败时完整回滚
           if (parent) {
@@ -4062,7 +4074,10 @@ export const useSessionsStore = create<SessionsState>()(
 
           let result: { ok: boolean; error?: string };
           try {
-            result = await window.electronAPI.btw.dispose({ sessionId: id });
+            result = await window.electronAPI.btw.dispose({
+              sessionId: id,
+              ...(btw.sessionFile ? { sessionFile: btw.sessionFile } : {}),
+            });
           } catch (error) {
             result = { ok: false, error: error instanceof Error ? error.message : String(error) };
           }
@@ -4070,17 +4085,20 @@ export const useSessionsStore = create<SessionsState>()(
             set((state) => {
               const liveParent = state.conversations[parentId];
               if (!liveParent) return state;
-              if (previousIds !== undefined) {
-                return patch(state, parentId, {
-                  sideQuestionIds: previousIds,
-                  ...(previousTitles ? { sideQuestionTitles: previousTitles } : {}),
-                });
+              // 仅把当前支线合并回最新父状态，避免覆写并发期间对其它支线的增改删
+              const nextIds = [...(liveParent.sideQuestionIds ?? [])];
+              if (!nextIds.includes(id)) {
+                const insertAt =
+                  previousIndex >= 0 ? Math.min(previousIndex, nextIds.length) : nextIds.length;
+                nextIds.splice(insertAt, 0, id);
               }
-              return patch(
-                state,
-                parentId,
-                addSideQuestionAnnotation(liveParent, id, previousTitle)
-              );
+              const nextTitles = { ...(liveParent.sideQuestionTitles ?? {}) };
+              const restoredTitle = sanitizeSideQuestionTitle(previousTitle);
+              if (restoredTitle && !nextTitles[id]) nextTitles[id] = restoredTitle;
+              return patch(state, parentId, {
+                sideQuestionIds: nextIds,
+                sideQuestionTitles: nextTitles,
+              });
             });
             return { ok: false, error: result.error ?? 'delete failed' };
           }
@@ -4306,7 +4324,12 @@ export const useSessionsStore = create<SessionsState>()(
           const conversation = get().conversations[id];
           if (!conversation?.btwParentId) return;
           const parentId = conversation.btwParentId;
-          await window.electronAPI.btw.dispose({ sessionId: id }).catch(() => ({ ok: false }));
+          await window.electronAPI.btw
+            .dispose({
+              sessionId: id,
+              ...(conversation.sessionFile ? { sessionFile: conversation.sessionFile } : {}),
+            })
+            .catch(() => ({ ok: false }));
           void window.electronAPI.settings.removeConversations?.([id]);
           set((state) => {
             const conversations = { ...state.conversations };
@@ -4419,6 +4442,9 @@ export const useSessionsStore = create<SessionsState>()(
             spawnTitle = arg.slice(0, 40);
             text = startGoalPrompt(arg);
           }
+          const draftRestoreText = conversation.btwParentId
+            ? stripSideQuestionWrapper(submittedText)
+            : submittedText;
           // 工作区迁移/回退提醒：随下一条实际发出的消息前置注入一次（同 goal 模式，可见）
           // 标题总结的输入在注入前定格：goal 用目标原文，普通消息清洗掉内部引用块与引导行
           const titleSummarySource =
@@ -4631,11 +4657,11 @@ export const useSessionsStore = create<SessionsState>()(
                   ...(images?.length
                     ? {
                         queuedMessages: [
-                          { id: crypto.randomUUID(), text: submittedText, images },
+                          { id: crypto.randomUUID(), text: draftRestoreText, images },
                           ...(state.conversations[id].queuedMessages ?? []),
                         ],
                       }
-                    : { draftText: submittedText }),
+                    : { draftText: draftRestoreText }),
                 });
                 // 支线首次启动失败时回滚父会话上的挂接记录，不留悬空引用
                 const failedConv = next.conversations[id];
@@ -4689,7 +4715,11 @@ export const useSessionsStore = create<SessionsState>()(
             get().conversations[id]?.status === 'running' ? 'steer' : 'prompt',
             {
               deliveryId,
-              restore: { kind: 'draft', text: submittedText, workspaceNote: injectedWorkspaceNote },
+              restore: {
+                kind: 'draft',
+                text: draftRestoreText,
+                workspaceNote: injectedWorkspaceNote,
+              },
             }
           );
         },
@@ -6523,9 +6553,10 @@ async function forkConversation(
     return null;
   }
   if (source.status === 'running' && forkAnchorIsOpenTurn(source.messages, anchor)) return null;
+  const authoritySourceId = source.btwParentId ?? source.id;
   const targetId = await get().newConversation(source.projectId, {
     forkedFrom: {
-      conversationId: source.id,
+      conversationId: authoritySourceId,
       entryId: 'entryId' in anchor ? anchor.entryId : `turn:${anchor.turnIndexFromEnd}`,
     },
   });

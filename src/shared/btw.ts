@@ -65,7 +65,7 @@ export type BtwSpawnRequest = {
   loadLocalSkills?: boolean;
 };
 
-export type BtwDisposeRequest = { sessionId: string };
+export type BtwDisposeRequest = { sessionId: string; sessionFile?: string };
 
 export type BtwPromptResult =
   | { ok: true; text: string }
@@ -659,5 +659,10 @@ export function parseBtwDisposeRequest(value: unknown): BtwDisposeRequest | null
   if (!isRecord(value) || !nonEmptyString(value.sessionId)) return null;
   const sessionId = value.sessionId.trim();
   if (sessionId.includes('::cw-')) return null;
-  return { sessionId };
+  if (value.sessionFile !== undefined && !nonEmptyString(value.sessionFile)) return null;
+  const sessionFile = typeof value.sessionFile === 'string' ? value.sessionFile.trim() : undefined;
+  return {
+    sessionId,
+    ...(sessionFile ? { sessionFile } : {}),
+  };
 }

@@ -1,3 +1,4 @@
+import { readSideQuestionBoundaryIndex, stripSideQuestionWrapper } from '@shared/btw';
 import type { ProjectedMessage } from '@shared/types/agent';
 import type {
   WorkspaceSearchDoc,
@@ -52,6 +53,51 @@ export function recentConversations<T extends RecentSource>(
     })
     .sort((left, right) => conversationActivityAt(right) - conversationActivityAt(left))
     .slice(0, options.limit ?? RECENT_LIMIT);
+}
+
+/** 按项目筛选非归档、非支线提问的主会话（按最近活跃时间倒序），供切换项目/打开文件/项目预览使用 */
+export function projectPrimaryConversations<
+  T extends Pick<
+    RecentSource,
+    'projectId' | 'btwParentId' | 'archived' | 'createdAt' | 'lastActiveAt' | 'messages'
+  >,
+>(conversations: readonly T[], projectId: string): T[] {
+  return conversations
+    .filter(
+      (conversation) =>
+        conversation.projectId === projectId && !conversation.archived && !conversation.btwParentId
+    )
+    .sort((left, right) => conversationActivityAt(right) - conversationActivityAt(left));
+}
+
+const ROLE_PREFIX = /^<role>\n[\s\S]*?\n<\/role>\n\n/;
+
+/** 支线提问仅索引和预览分叉边界之后的自身消息，并剥离内部角色/分叉包装头，避免父历史重复命中 */
+export function sideQuestionOwnMessages(conversation: {
+  btwParentId?: string;
+  btwBoundaryIndex?: number;
+  historyBaseIndex?: number;
+  customEntries?: readonly { kind?: string; inheritedMessageCount?: number }[];
+  messages: readonly ProjectedMessage[];
+}): ProjectedMessage[] {
+  if (!conversation.btwParentId) return [...conversation.messages];
+  const boundary =
+    conversation.btwBoundaryIndex ?? readSideQuestionBoundaryIndex(conversation.customEntries) ?? 0;
+  const base = conversation.historyBaseIndex ?? 0;
+  const offset = boundary > 0 ? Math.max(0, boundary - base) : 0;
+  const sliced = offset > 0 ? conversation.messages.slice(offset) : conversation.messages;
+  return sliced.map((message) => {
+    if (message.role !== 'user') return message;
+    let changed = false;
+    const content = message.content.map((part) => {
+      if (part.type !== 'text') return part;
+      const cleaned = stripSideQuestionWrapper(part.text.replace(ROLE_PREFIX, ''));
+      if (cleaned === part.text) return part;
+      changed = true;
+      return { ...part, text: cleaned };
+    });
+    return changed ? { ...message, content } : message;
+  });
 }
 
 function textOf(message: ProjectedMessage): string {

@@ -256,6 +256,8 @@ interface MessageTimelineProps {
   rememberScroll?: boolean;
   /** 选中文字可引用到主输入框（只有带主 Composer 的会话视图开） */
   quotable?: boolean;
+  /** 是否允许划词发起支线提问 */
+  canSideQuestion?: boolean;
 }
 
 /**
@@ -289,6 +291,7 @@ export function MessageTimeline({
   conversationId,
   rememberScroll = true,
   quotable = false,
+  canSideQuestion = true,
 }: MessageTimelineProps) {
   const { t } = useI18n();
   const host = useChatHost();
@@ -1363,7 +1366,7 @@ export function MessageTimeline({
               <QuoteSelectionButton
                 containerRef={rootRef}
                 conversationId={conversationId}
-                canSideQuestion={!secretarySession}
+                canSideQuestion={canSideQuestion && !secretarySession}
               />
             )}
             {items.length === 0 && !busy ? (

@@ -15,6 +15,7 @@ import {
   Folder,
   Globe,
   MessageCircle,
+  MessageCircleQuestion,
   Settings as SettingsIcon,
   Sparkles,
   Zap,
@@ -164,14 +165,19 @@ export function WorkspaceSearchPreview({
 
   if (target.kind === 'conversation') {
     const { hit, projectName, lastActiveAt, parentTitle, messages } = target;
-    openLabel =
-      hit.field === 'body' || hit.field === 'tool' ? t('Jump to match') : t('Open conversation');
+    const isSideQuestion = Boolean(hit.sideQuestionParentId);
+    const HeaderIcon = isSideQuestion ? MessageCircleQuestion : MessageCircle;
+    openLabel = isSideQuestion
+      ? t('Open side question')
+      : hit.field === 'body' || hit.field === 'tool'
+        ? t('Jump to match')
+        : t('Open conversation');
     const previewMsgs = pickPreviewMessages(messages, query);
     body = (
       <>
         <div className="mb-1.5 flex flex-wrap items-center gap-1.5 text-muted-foreground text-xs">
-          <MessageCircle className="size-3.5 text-brand" />
-          <span>{t('Conversations')}</span>
+          <HeaderIcon className="size-3.5 text-brand" />
+          <span>{isSideQuestion ? t('Side Questions') : t('Conversations')}</span>
           {projectName && (
             <>
               <span>·</span>

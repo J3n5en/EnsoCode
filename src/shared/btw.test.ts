@@ -356,6 +356,13 @@ describe('IPC request parsers', () => {
     ).not.toBeNull();
     expect(parseBtwAbortRequest({ requestId: 'r1' })).toEqual({ requestId: 'r1' });
     expect(parseBtwDisposeRequest({ sessionId: 'sq-1' })).toEqual({ sessionId: 'sq-1' });
+    expect(parseBtwDisposeRequest({ sessionId: 'sq-1', sessionFile: ' /tmp/sq-1.jsonl ' })).toEqual(
+      {
+        sessionId: 'sq-1',
+        sessionFile: '/tmp/sq-1.jsonl',
+      }
+    );
+    expect(parseBtwDisposeRequest({ sessionId: 'sq-1', sessionFile: '   ' })).toBeNull();
   });
 });
 

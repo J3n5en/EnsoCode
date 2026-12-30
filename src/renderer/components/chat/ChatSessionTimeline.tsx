@@ -47,6 +47,7 @@ export function ChatSessionTimeline({
   peek = false,
   readOnly = false,
   quotable = false,
+  canSideQuestion = true,
   startMessageIndex = 0,
 }: {
   conversationId: string;
@@ -60,6 +61,8 @@ export function ChatSessionTimeline({
   readOnly?: boolean;
   /** 选中文字可引用到主输入框 */
   quotable?: boolean;
+  /** 是否允许从选中文本发起支线提问（coworker / 子代理标签关闭） */
+  canSideQuestion?: boolean;
   /** 支线提问分叉边界：隐藏下标小于此值的继承父消息，仅展示支线自身的对话 */
   startMessageIndex?: number;
 }) {
@@ -418,6 +421,7 @@ export function ChatSessionTimeline({
           onStartReached={hasOlderHistory ? loadOlder : undefined}
           searchQuery={findOpen ? findQuery : ''}
           quotable={quotable}
+          canSideQuestion={canSideQuestion}
           activeHit={findOpen ? (findHits[findIndex] ?? null) : null}
           secretarySession={secretarySession}
           conversationId={conversationId}

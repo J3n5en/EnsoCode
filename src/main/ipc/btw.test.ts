@@ -287,4 +287,64 @@ describe('btw IPC', () => {
       })
     );
   });
+
+  it('dispose 清理冷态已持久化支线的 jsonl 文件（重启后未启动场景）', async () => {
+    mocks.currentIdentity.mockReturnValue(undefined);
+    mocks.readSettings.mockReturnValue({
+      'enso-conversations': {
+        state: {
+          conversations: {
+            'btw-cold': {
+              id: 'btw-cold',
+              btwParentId: 'parent-1',
+              sessionFile: '/tmp/agent/sessions/2026-12-30_pi-uuid.jsonl',
+            },
+          },
+        },
+      },
+    });
+    mocks.resolveBtwResumeFile.mockReturnValue('/tmp/agent/sessions/2026-12-30_pi-uuid.jsonl');
+    await expect(
+      handle(IPC_CHANNELS.BTW_DISPOSE)(event, { sessionId: 'btw-cold' })
+    ).resolves.toEqual({ ok: true });
+    expect(mocks.resolveBtwResumeFile).toHaveBeenCalledWith(
+      'btw-cold',
+      '/tmp/agent/sessions/2026-12-30_pi-uuid.jsonl'
+    );
+    expect(mocks.cleanup).toHaveBeenCalledWith(
+      expect.objectContaining({
+        conversationId: 'btw-cold',
+        sessionFile: '/tmp/agent/sessions/2026-12-30_pi-uuid.jsonl',
+      })
+    );
+  });
+
+  it('dispose 拒绝清理被其他会话占用的 sessionFile', async () => {
+    mocks.currentIdentity.mockReturnValue(undefined);
+    mocks.readSettings.mockReturnValue({
+      'enso-conversations': {
+        state: {
+          conversations: {
+            'other-btw': {
+              id: 'other-btw',
+              btwParentId: 'parent-1',
+              sessionFile: '/tmp/agent/sessions/shared.jsonl',
+            },
+          },
+        },
+      },
+    });
+    mocks.resolveBtwResumeFile.mockReturnValue('/tmp/agent/sessions/shared.jsonl');
+    await expect(
+      handle(IPC_CHANNELS.BTW_DISPOSE)(event, {
+        sessionId: 'btw-cold',
+        sessionFile: '/tmp/agent/sessions/shared.jsonl',
+      })
+    ).resolves.toEqual({ ok: true });
+    expect(mocks.cleanup).toHaveBeenCalledWith(
+      expect.not.objectContaining({
+        sessionFile: '/tmp/agent/sessions/shared.jsonl',
+      })
+    );
+  });
 });

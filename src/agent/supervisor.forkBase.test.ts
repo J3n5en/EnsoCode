@@ -751,4 +751,101 @@ describe('spawn-child seed_context="fork"', () => {
     });
     await supervisor.shutdown();
   });
+
+  it('支线提问带 forkFromSessionFile：冷父会话末尾存在未闭合工具轮次时自动截断回退到上一闭合轮', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const sessionDir = mkdtempSync(path.join(tmpdir(), 'enso-sq-cold-open-'));
+    const parentFile = path.join(sessionDir, 'parent-cold-open.jsonl');
+    writeFileSync(parentFile, '');
+
+    const { SessionManager } = await import('@earendil-works/pi-coding-agent');
+    const branchEntries = [
+      {
+        type: 'message',
+        id: 'e1',
+        parentId: null,
+        timestamp: '2026-01-01T00:00:01.000Z',
+        message: { role: 'user', content: [{ type: 'text', text: '第一轮问题' }], timestamp: 1 },
+      },
+      {
+        type: 'message',
+        id: 'e2',
+        parentId: 'e1',
+        timestamp: '2026-01-01T00:00:02.000Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: '第一轮回答' }],
+          timestamp: 2,
+          stopReason: 'stop',
+        },
+      },
+      {
+        type: 'message',
+        id: 'e3',
+        parentId: 'e2',
+        timestamp: '2026-01-01T00:00:03.000Z',
+        message: {
+          role: 'user',
+          content: [{ type: 'text', text: '第二轮中途崩溃' }],
+          timestamp: 3,
+        },
+      },
+      {
+        type: 'message',
+        id: 'e4',
+        parentId: 'e3',
+        timestamp: '2026-01-01T00:00:04.000Z',
+        message: {
+          role: 'assistant',
+          content: [
+            { type: 'toolCall', id: 'tc-orphan', name: 'read', arguments: { path: 'a.ts' } },
+          ],
+          timestamp: 4,
+          stopReason: 'toolUse',
+        },
+      },
+    ];
+    vi.mocked(SessionManager.open).mockImplementationOnce(
+      () =>
+        ({
+          getEntries: () => branchEntries,
+          getBranch: () => branchEntries,
+          appendCustomEntry: vi.fn(),
+          appendMessage: vi.fn(),
+          buildSessionContext: vi.fn(() => ({ messages: [] })),
+        }) as never
+    );
+
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir,
+    });
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: btw,
+      cwd: '/workspace',
+      model: physicalSpawn,
+      forkFrom: 'cold-crashed-parent',
+      forkFromSessionFile: parentFile,
+    } as never);
+    await waitFor(events, 'parent-ready');
+
+    const btwSession = mocks.sessions[0] as unknown as Fake;
+    // 必须截断未闭合的第二轮（含无 toolResult 的 toolCall），仅保留第一轮的 2 条消息
+    expect(btwSession.agent.state.messages).toHaveLength(2);
+    const boundaryEvent = events.find(
+      (event) =>
+        event.type === 'session-custom-entry' && event.entry.kind === 'side-question-boundary'
+    );
+    expect(boundaryEvent).toMatchObject({
+      type: 'session-custom-entry',
+      entry: {
+        kind: 'side-question-boundary',
+        parentConversationId: 'cold-crashed-parent',
+        inheritedMessageCount: 2,
+      },
+    });
+    await supervisor.shutdown();
+  });
 });

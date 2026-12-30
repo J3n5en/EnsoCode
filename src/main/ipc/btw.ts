@@ -37,6 +37,48 @@ function settingsState(): Record<string, unknown> | undefined {
     ?.state;
 }
 
+function persistedConversationsFromSettings(): Record<string, Record<string, unknown>> {
+  const raw = readSettings()?.['enso-conversations'];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const state = (raw as { state?: unknown }).state;
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return {};
+  const conversations = (state as { conversations?: unknown }).conversations;
+  if (!conversations || typeof conversations !== 'object' || Array.isArray(conversations)) {
+    return {};
+  }
+  const rows: Record<string, Record<string, unknown>> = {};
+  for (const [id, entry] of Object.entries(conversations)) {
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      rows[id] = entry as Record<string, unknown>;
+    }
+  }
+  return rows;
+}
+
+function resolveColdBtwSessionFile(
+  sessionId: string,
+  requestedSessionFile: string | undefined
+): string | undefined {
+  const rows = persistedConversationsFromSettings();
+  const persistedRow = rows[sessionId];
+  const persistedFile =
+    persistedRow &&
+    typeof persistedRow.btwParentId === 'string' &&
+    typeof persistedRow.sessionFile === 'string'
+      ? persistedRow.sessionFile
+      : undefined;
+  const candidate = persistedFile ?? requestedSessionFile;
+  if (!candidate) return undefined;
+  const verified = resolveBtwResumeFile(sessionId, candidate);
+  if (!verified) return undefined;
+  const resolved = path.resolve(verified);
+  const claimedByOther = Object.entries(rows).some(([otherId, row]) => {
+    if (otherId === sessionId || typeof row.sessionFile !== 'string') return false;
+    return path.resolve(row.sessionFile) === resolved;
+  });
+  return claimedByOther ? undefined : verified;
+}
+
 export function registerBtwHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.BTW_PROMPT, async (event, request: unknown) => {
     if (!isMainRenderer(event.sender.id)) return { ok: false, error: 'not authorized' };
@@ -167,8 +209,9 @@ export function registerBtwHandlers(): void {
     }
     const identity = agentSessionIndex.currentIdentity(parsed.sessionId);
     if (identity && 'parent' in identity) return { ok: false, error: 'not a btw session' };
-    const file =
+    const liveFile =
       identity && !('parent' in identity) ? agentSessionIndex.sessionFile(identity) : undefined;
+    const file = liveFile ?? resolveColdBtwSessionFile(parsed.sessionId, parsed.sessionFile);
     if (identity && !('parent' in identity)) {
       abortSession(identity);
       await releaseParentSession(identity);

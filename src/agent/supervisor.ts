@@ -6992,7 +6992,7 @@ export class SessionSupervisor {
       const copy = SessionManager.open(forkFromSessionFile, this.options.sessionDir);
       const branch = copy.getBranch();
       let leafId = resolveForkLeafId(branch, { turnIndexFromEnd: 0 });
-      if (leafId && source?.status === 'running' && leafInOpenTurn('running', branch, leafId)) {
+      if (leafId && leafInOpenTurn('running', branch, leafId)) {
         leafId = resolveForkLeafId(branch, { turnIndexFromEnd: 1 });
       }
       if (!leafId) return;

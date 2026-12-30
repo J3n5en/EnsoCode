@@ -73,7 +73,9 @@ import {
   conversationActivityAt,
   conversationToSearchDoc,
   isDraftEmptyConversation,
+  projectPrimaryConversations,
   recentConversations,
+  sideQuestionOwnMessages,
 } from '@/lib/workspaceSearchDocs';
 import { openSettings } from '@/stores/appView';
 import { useSessionsStore } from '@/stores/sessions';
@@ -230,7 +232,7 @@ export function WorkspaceSearchDialog({
           parentConversationId: conversation.parentId,
           coworkerId: conversation.parentId ? conversation.id : undefined,
           sideQuestionParentId: conversation.btwParentId,
-          messages: conversation.messages,
+          messages: sideQuestionOwnMessages(conversation),
         });
       })
       .filter((doc): doc is NonNullable<typeof doc> => doc !== null);
@@ -521,9 +523,7 @@ export function WorkspaceSearchDialog({
 
   const openProject = (projectId: string) => {
     const sessions = useSessionsStore.getState();
-    const latest = Object.values(sessions.conversations)
-      .filter((conversation) => conversation.projectId === projectId && !conversation.archived)
-      .sort((left, right) => conversationActivityAt(right) - conversationActivityAt(left))[0];
+    const latest = projectPrimaryConversations(Object.values(sessions.conversations), projectId)[0];
     if (!latest) {
       void sessions.newConversation(projectId);
     } else {
@@ -541,9 +541,10 @@ export function WorkspaceSearchDialog({
   const openFile = (relativePath: string) => {
     const targetConvId =
       activeId ??
-      Object.values(useSessionsStore.getState().conversations).find(
-        (c) => c.projectId === currentProjectId && !c.archived
-      )?.id;
+      projectPrimaryConversations(
+        Object.values(useSessionsStore.getState().conversations),
+        currentProjectId
+      )[0]?.id;
     if (targetConvId) openSidePanelFile(targetConvId, relativePath);
     onOpenChange(false);
   };
@@ -820,7 +821,7 @@ export function WorkspaceSearchDialog({
         projectName: projectNameOf(hit.projectId),
         lastActiveAt: conversation ? conversationActivityAt(conversation) : undefined,
         parentTitle: parentId ? conversations[parentId]?.title || t('New conversation') : undefined,
-        messages: conversation?.messages,
+        messages: conversation ? sideQuestionOwnMessages(conversation) : undefined,
         onOpen: () => openHit(hit),
       });
     }
@@ -834,9 +835,7 @@ export function WorkspaceSearchDialog({
       });
     }
     for (const project of projectHits) {
-      const projectConvs = Object.values(conversations)
-        .filter((c) => c.projectId === project.id && !c.archived)
-        .sort((a, b) => conversationActivityAt(b) - conversationActivityAt(a));
+      const projectConvs = projectPrimaryConversations(Object.values(conversations), project.id);
       const latest = projectConvs[0];
       push({
         kind: 'project',

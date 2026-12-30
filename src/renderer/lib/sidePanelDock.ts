@@ -1,5 +1,6 @@
 import { resolveSideQuestionTitle } from '@shared/btw';
 import type { ExtensionPluginSummary } from '@shared/extensionPlugins/types';
+import { normalizeLocale, translate } from '@shared/i18n';
 import {
   isBuiltinToolEnabledForProject,
   isWorkflowAvailable,
@@ -771,7 +772,10 @@ export function addSidePanelBtw(opts?: { title?: string }): void {
       .then(({ addToast }) =>
         addToast({
           type: 'warning',
-          title: 'Send a message in the main conversation first to ask a side question',
+          title: translate(
+            normalizeLocale(useSettingsStore.getState().language),
+            'Send a message in the main conversation first to ask a side question'
+          ),
         })
       )
       .catch(() => {});

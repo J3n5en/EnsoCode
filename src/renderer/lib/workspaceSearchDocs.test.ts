@@ -1,8 +1,11 @@
+import { SIDE_QUESTION_FORK_HEADER } from '@shared/btw';
 import { describe, expect, it } from 'vitest';
 import {
   conversationToSearchDoc,
   isDraftEmptyConversation,
+  projectPrimaryConversations,
   recentConversations,
+  sideQuestionOwnMessages,
 } from './workspaceSearchDocs';
 
 const conv = (id: string, overrides: Record<string, unknown> = {}) => ({
@@ -74,5 +77,55 @@ describe('recentConversations', () => {
       messages: [],
     });
     expect(doc.sideQuestionParentId).toBe('root');
+  });
+
+  it('sideQuestionOwnMessages 只保留分叉边界后的支线消息并剥离包装头，避免父会话关键词重复命中支线', () => {
+    const messages = [
+      {
+        role: 'user' as const,
+        content: [{ type: 'text' as const, text: '父会话独有关键词 AlphaSecret' }],
+      },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: '父会话回复' }] },
+      {
+        role: 'user' as const,
+        content: [
+          {
+            type: 'text' as const,
+            text: `<role>\nYou are answering a side question.\n</role>\n\n${SIDE_QUESTION_FORK_HEADER}支线独有提问 BetaTopic`,
+          },
+        ],
+      },
+      { role: 'assistant' as const, content: [{ type: 'text' as const, text: '支线回答' }] },
+    ];
+    const own = sideQuestionOwnMessages({
+      btwParentId: 'root',
+      btwBoundaryIndex: 2,
+      messages,
+    });
+    expect(own).toHaveLength(2);
+    const doc = conversationToSearchDoc({
+      conversationId: 'sq-1',
+      projectId: 'p1',
+      projectName: 'Demo',
+      title: 'Beta 支线',
+      lastActiveAt: 100,
+      sideQuestionParentId: 'root',
+      messages: own,
+    });
+    const body = doc.fields.find((f) => f.field === 'body')?.text ?? '';
+    expect(body).not.toContain('AlphaSecret');
+    expect(body).not.toContain('<role>');
+    expect(body).not.toContain(SIDE_QUESTION_FORK_HEADER);
+    expect(body).toContain('BetaTopic');
+    expect(body).toContain('支线回答');
+  });
+
+  it('projectPrimaryConversations 排除支线提问和已归档会话，避免切换项目时误选隐藏支线', () => {
+    const list = [
+      conv('root', { lastActiveAt: 10 }),
+      conv('sq-newer', { btwParentId: 'root', lastActiveAt: 99 }),
+      conv('archived', { archived: true, lastActiveAt: 200 }),
+    ];
+    expect(projectPrimaryConversations(list, 'p1').map((c) => c.id)).toEqual(['root']);
   });
 });
