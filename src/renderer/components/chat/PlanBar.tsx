@@ -24,12 +24,13 @@ import { Markdown } from './Markdown';
 
 const BAR = 'mb-1 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2 text-xs';
 
+// 全局 base 样式禁用了文本选择，计划正文需显式 select-text 才能划选、复制（折叠态与全文态共用）
 function PlanPreview({ doc, full = false }: { doc: PlanDoc; full?: boolean }) {
   return (
     <div
       data-enso="plan-preview"
       className={cn(
-        'mt-2 rounded-md border border-border/60 bg-background/60 px-3 py-2 text-sm',
+        'mt-2 select-text rounded-md border border-border/60 bg-background/60 px-3 py-2 text-sm',
         !full && 'max-h-72 overflow-y-auto'
       )}
     >

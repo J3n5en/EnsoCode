@@ -219,6 +219,7 @@ describe('PlanBar 待审批计划展示方式', () => {
     await mount();
     expect(review()?.getAttribute('data-plan-view')).toBe('collapsible');
     expect(preview()?.textContent).toContain('Plan body');
+    expect(preview()?.className).toContain('select-text');
     expect(preview()?.className).toContain('max-h-72');
     expect(preview()?.className).toContain('overflow-y-auto');
     expect(titleToggle()).not.toBeNull();
@@ -236,6 +237,7 @@ describe('PlanBar 待审批计划展示方式', () => {
     await mount();
     expect(review()?.getAttribute('data-plan-view')).toBe('full');
     expect(preview()?.textContent).toContain('Plan body');
+    expect(preview()?.className).toContain('select-text');
     expect(preview()?.className).not.toContain('max-h-72');
     expect(preview()?.className).not.toContain('overflow-y-auto');
     expect(titleToggle()).toBeNull();
@@ -252,11 +254,33 @@ describe('PlanBar 待审批计划展示方式', () => {
     await act(async () => setPlanApprovalFullText(true));
     expect(review()?.getAttribute('data-plan-view')).toBe('full');
     expect(titleToggle()).toBeNull();
+    expect(preview()?.className).toContain('select-text');
     expect(preview()?.className).not.toContain('max-h-72');
     expect(button('Approve and execute')).toBeTruthy();
     await act(async () => setPlanApprovalFullText(false));
     expect(review()?.getAttribute('data-plan-view')).toBe('collapsible');
     expect(titleToggle()).not.toBeNull();
     expect(preview()?.className).toContain('max-h-72');
+  });
+
+  it('执行中计划展开后的预览也允许选择文本', async () => {
+    await act(async () =>
+      root.render(
+        <PlanBar
+          conversationId="conv-1"
+          planState={{
+            active: false,
+            executing: { planId: 'p2', title: 'Executing plan', text: 'Executing body' },
+            resolutions: {},
+          }}
+          approvalMode="full"
+        />
+      )
+    );
+    expect(preview()).toBeNull();
+    const toggle = container.querySelector('button[title="Executing plan"]') as HTMLButtonElement;
+    await act(async () => toggle.click());
+    expect(preview()?.textContent).toContain('Executing body');
+    expect(preview()?.className).toContain('select-text');
   });
 });
