@@ -1,6 +1,8 @@
 export interface FilesDirEntry {
   name: string;
   kind: 'file' | 'dir';
+  /** 被 .gitignore 忽略；非 Git 仓库或无法判断时省略 */
+  ignored?: boolean;
 }
 
 export type FilesListResult = { ok: true; entries: FilesDirEntry[] } | { ok: false; error: string };
@@ -71,6 +73,18 @@ export interface FilesWatchEvent {
   conversationId: string;
   rel: string;
   type: 'change' | 'rename';
+}
+
+export interface FilesTreeWatchRequest {
+  conversationId: string;
+  projectId: string;
+  /** 工作区相对目录，空串表示工作区根 */
+  dirs: string[];
+}
+
+export interface FilesTreeWatchEvent {
+  conversationId: string;
+  type: 'change';
 }
 
 export interface FilesWorkspaceRequest {

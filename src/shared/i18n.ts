@@ -577,6 +577,7 @@ export const zhTranslations: Record<string, string> = {
   'Staged changes': '已暂存',
   'Unstaged changes': '未暂存',
   'Untracked changes': '未跟踪',
+  'Ignored by .gitignore': '被 .gitignore 忽略',
   'Changed files': '改动文件',
   'List view': '列表视图',
   'Tree view': '树状视图',

@@ -24,6 +24,7 @@ import {
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
 import { addToast } from '@/components/ui/toast';
+import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui/tooltip';
 import { useCodeHighlightOptions } from '@/hooks/useColorScheme';
 import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
@@ -506,6 +507,65 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
     prevFilesShowHiddenEntriesRef.current = filesShowHiddenEntries;
     bumpTree();
   }, [bumpTree, filesShowHiddenEntries]);
+  const [treeWatchUnsupported, setTreeWatchUnsupported] = useState(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 切换会话或项目时重置 unsupported 缓存
+  useEffect(() => {
+    setTreeWatchUnsupported(false);
+  }, [req]);
+  const treeWatchEnabled =
+    Boolean(root) &&
+    panelVisible &&
+    !searchOpen &&
+    (!isMobile || mobileTree) &&
+    !workspaceMigrating &&
+    project?.kind !== 'ssh';
+  const treeWatchActive = treeWatchEnabled && !treeWatchUnsupported;
+  const watchedDirsKey = useMemo(() => {
+    const visible: string[] = [];
+    for (const dir of expandedDirs) {
+      if (ancestorDirs(dir).every((parent) => expandedDirs.has(parent))) visible.push(dir);
+    }
+    visible.sort();
+    return ['', ...visible].slice(0, 256).join('\0');
+  }, [expandedDirs]);
+  useEffect(() => {
+    if (!treeWatchActive) return;
+    return () => {
+      void window.electronAPI.workspaceFiles.watchTreeStop(req);
+    };
+  }, [req, treeWatchActive]);
+  useEffect(() => {
+    if (!treeWatchActive) return;
+    let alive = true;
+    const dirs = watchedDirsKey.split('\0');
+    void window.electronAPI.workspaceFiles.watchTreeStart({ ...req, dirs }).then((result) => {
+      if (alive && !result.ok && result.error === 'unsupported') {
+        setTreeWatchUnsupported(true);
+      }
+    });
+    return () => {
+      alive = false;
+    };
+  }, [req, treeWatchActive, watchedDirsKey]);
+  const wasWatchPausedRef = useRef(!treeWatchEnabled);
+  useEffect(() => {
+    if (!treeWatchEnabled) {
+      wasWatchPausedRef.current = true;
+      return;
+    }
+    // 面板隐藏/搜索替换期间 watcher 已停，重新可见时补一次全量刷新
+    if (wasWatchPausedRef.current) {
+      wasWatchPausedRef.current = false;
+      bumpTree();
+    }
+  }, [bumpTree, treeWatchEnabled]);
+  useEffect(() => {
+    if (!treeWatchActive) return;
+    return window.electronAPI.workspaceFiles.onTreeChange((event) => {
+      if (event.conversationId !== conversationId) return;
+      bumpTree();
+    });
+  }, [bumpTree, conversationId, treeWatchActive]);
   useEffect(() => {
     if (workspaceRevision === 0 || workspaceMigrating) return;
     let alive = true;
@@ -1628,6 +1688,7 @@ function FileTree({
         const expanded = handlers.expandedDirs.has(child);
         if (entry.kind === 'dir') {
           const renameHere = handlers.renaming?.rel === child && handlers.renaming.at === 'tree';
+          const ignoredLabel = entry.ignored ? t('Ignored by .gitignore') : undefined;
           const row = renameHere ? (
             <NameDraft
               depth={depth}
@@ -1639,9 +1700,14 @@ function FileTree({
           ) : (
             <button
               type="button"
-              className="flex w-full items-center gap-1.5 px-2 py-1 text-left hover:bg-muted/60"
+              className={cn(
+                'flex w-full items-center gap-1.5 px-2 py-1 text-left hover:bg-muted/60',
+                entry.ignored && 'text-subtle-foreground [&_svg]:opacity-60'
+              )}
               style={{ paddingLeft: 8 + depth * 12 }}
               onClick={() => handlers.onToggleDir(child)}
+              aria-label={ignoredLabel ? `${entry.name}, ${ignoredLabel}` : undefined}
+              data-gitignored={entry.ignored ? '' : undefined}
             >
               <ChevronRight className={cn('h-3.5 w-3.5 shrink-0', expanded && 'rotate-90')} />
               {(() => {
@@ -1663,21 +1729,32 @@ function FileTree({
               )}
             </button>
           );
+          const showIgnoredTooltip = Boolean(entry.ignored && !renameHere && ignoredLabel);
+          const menu = (
+            <FileTreeMenu
+              target={{ kind: 'dir', rel: child, name: entry.name }}
+              local={handlers.local}
+              onNewFile={handlers.onNewFile}
+              onNewFolder={handlers.onNewFolder}
+              onCopyPath={handlers.onCopyPath}
+              onCopyRel={handlers.onCopyRel}
+              onReveal={handlers.onReveal}
+              onRename={handlers.onRenameStart}
+              onDelete={handlers.onDelete}
+            >
+              {showIgnoredTooltip ? <TooltipTrigger render={row} /> : row}
+            </FileTreeMenu>
+          );
           return (
             <div key={child}>
-              <FileTreeMenu
-                target={{ kind: 'dir', rel: child, name: entry.name }}
-                local={handlers.local}
-                onNewFile={handlers.onNewFile}
-                onNewFolder={handlers.onNewFolder}
-                onCopyPath={handlers.onCopyPath}
-                onCopyRel={handlers.onCopyRel}
-                onReveal={handlers.onReveal}
-                onRename={handlers.onRenameStart}
-                onDelete={handlers.onDelete}
-              >
-                {row}
-              </FileTreeMenu>
+              {showIgnoredTooltip ? (
+                <Tooltip>
+                  {menu}
+                  <TooltipPopup side="right">{ignoredLabel}</TooltipPopup>
+                </Tooltip>
+              ) : (
+                menu
+              )}
               {expanded && (
                 <FileTree
                   rel={child}
@@ -1699,6 +1776,7 @@ function FileTree({
             name={entry.name}
             depth={depth}
             badge={badges.files.get(child)}
+            ignored={entry.ignored}
             renaming={handlers.renaming?.rel === child && handlers.renaming.at === 'tree'}
             handlers={handlers}
           />
@@ -1728,6 +1806,7 @@ function FileRow({
   name,
   depth,
   badge,
+  ignored,
   renaming,
   handlers,
 }: {
@@ -1735,6 +1814,7 @@ function FileRow({
   name: string;
   depth: number;
   badge: FileTreeGitBadge | undefined;
+  ignored?: boolean;
   renaming: boolean;
   handlers: TreeHandlers;
 }) {
@@ -1743,6 +1823,7 @@ function FileRow({
     id: `workspace-file:${rel}`,
     data: { type: 'workspace-file', relativePath: rel, name } satisfies DragPayload,
   });
+  const ignoredLabel = ignored ? t('Ignored by .gitignore') : undefined;
   const row = renaming ? (
     <NameDraft
       depth={depth}
@@ -1757,8 +1838,13 @@ function FileRow({
       ref={setNodeRef}
       {...listeners}
       style={{ paddingLeft: 20 + depth * 12, opacity: isDragging ? 0.4 : undefined }}
-      className="flex w-full cursor-default items-center gap-1.5 px-2 py-1 text-left hover:bg-muted/60"
+      className={cn(
+        'flex w-full cursor-default items-center gap-1.5 px-2 py-1 text-left hover:bg-muted/60',
+        ignored && 'text-subtle-foreground [&_svg]:opacity-60'
+      )}
       onClick={() => handlers.onOpen(rel)}
+      aria-label={ignoredLabel ? `${name}, ${ignoredLabel}` : undefined}
+      data-gitignored={ignored ? '' : undefined}
     >
       {(() => {
         const Icon = fileTypeIcon(name, false);
@@ -1777,7 +1863,8 @@ function FileRow({
       )}
     </button>
   );
-  return (
+  const showIgnoredTooltip = Boolean(ignored && !renaming && ignoredLabel);
+  const menu = (
     <FileTreeMenu
       target={{ kind: 'file', rel, name }}
       local={handlers.local}
@@ -1801,7 +1888,14 @@ function FileRow({
         });
       }}
     >
-      {row}
+      {showIgnoredTooltip ? <TooltipTrigger render={row} /> : row}
     </FileTreeMenu>
+  );
+  if (!showIgnoredTooltip) return menu;
+  return (
+    <Tooltip>
+      {menu}
+      <TooltipPopup side="right">{ignoredLabel}</TooltipPopup>
+    </Tooltip>
   );
 }

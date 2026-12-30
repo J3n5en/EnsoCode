@@ -15,6 +15,7 @@ import {
 import path from 'node:path';
 import { sniffImageMime } from '@shared/imageSniff';
 import { PREVIEW_IMAGE_MAX_BYTES } from '@shared/markdownPreviewImage';
+import { findGitIgnoredNames } from './gitIgnore';
 
 export const IGNORED_DIR_NAMES = new Set([
   'node_modules',
@@ -37,6 +38,7 @@ export const EDITOR_MAX_BYTES = 256_000;
 export interface DirEntry {
   name: string;
   kind: 'file' | 'dir';
+  ignored?: boolean;
 }
 
 export function resolveUnderCwd(cwd: string, rel: string | undefined): string | null {
@@ -210,6 +212,21 @@ export function listLocalDir(abs: string, options?: { showHiddenEntries?: boolea
   return out;
 }
 
+/** 列目录并标注被 .gitignore 忽略的条目；无法判断时保持未标注 */
+export async function listLocalDirWithIgnored(
+  abs: string,
+  options?: { showHiddenEntries?: boolean }
+): Promise<DirEntry[]> {
+  const entries = listLocalDir(abs, options);
+  if (entries.length === 0) return entries;
+  const ignored = await findGitIgnoredNames(
+    abs,
+    entries.map((entry) => entry.name)
+  );
+  if (ignored.size === 0) return entries;
+  return entries.map((entry) => (ignored.has(entry.name) ? { ...entry, ignored: true } : entry));
+}
+
 export function readLocalFile(
   abs: string
 ): { ok: true; content: string } | { ok: false; error: 'too-large' | 'binary' | 'unavailable' } {
@@ -266,5 +283,111 @@ export function watchLocalFile(abs: string, onChange: () => void): () => void {
   return () => {
     watcher?.close();
     watcher = null;
+  };
+}
+
+export const TREE_WATCH_DEBOUNCE_MS = 250;
+export const TREE_WATCH_MAX_WAIT_MS = 1000;
+/** 这些目录在文件树里本来就不显示，内部变化不触发刷新 */
+const TREE_WATCH_SKIP_NAMES = new Set(['node_modules', '.git']);
+
+export interface LocalTreeWatchDir {
+  rel: string;
+  abs: string;
+}
+
+export interface LocalTreeWatchOptions {
+  debounceMs?: number;
+  maxWaitMs?: number;
+  /** 测试注入；返回关闭函数 */
+  watchDir?: (abs: string, listener: (filename: string | Buffer | null) => void) => () => void;
+}
+
+function defaultWatchDir(
+  abs: string,
+  listener: (filename: string | Buffer | null) => void
+): () => void {
+  let watcher: FSWatcher | null = null;
+  const close = () => {
+    const current = watcher;
+    watcher = null;
+    if (!current) return;
+    try {
+      current.close();
+    } catch {
+      // 句柄失效或已关闭时忽略
+    }
+  };
+  try {
+    watcher = fsWatch(abs, { persistent: false }, (_event, filename) => listener(filename));
+    // 目录被删除/权限变化（尤其 Windows EPERM）会异步触发 error，必须接住防止主进程崩溃
+    watcher.on('error', () => {
+      close();
+      listener(null);
+    });
+  } catch {
+    return () => undefined;
+  }
+  return close;
+}
+
+function shouldSkipWatchEvent(filename: string | Buffer | null): boolean {
+  if (filename == null) return false;
+  const first = String(filename)
+    .split(/[\\/]/)
+    .find((part) => part && part !== '.');
+  return Boolean(first && TREE_WATCH_SKIP_NAMES.has(first));
+}
+
+/**
+ * 监听文件树可见的目录（工作区根 + 已展开目录），有变动时合并成一次回调。
+ * 目录不可用时跳过该目录，不抛错。
+ */
+export function watchLocalTreeDirs(
+  dirs: readonly LocalTreeWatchDir[],
+  onChange: () => void,
+  options: LocalTreeWatchOptions = {}
+): () => void {
+  const debounceMs = options.debounceMs ?? TREE_WATCH_DEBOUNCE_MS;
+  const maxWaitMs = options.maxWaitMs ?? TREE_WATCH_MAX_WAIT_MS;
+  const watchDir = options.watchDir ?? defaultWatchDir;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let maxTimer: ReturnType<typeof setTimeout> | null = null;
+  let pending = false;
+  let stopped = false;
+
+  const clearTimers = () => {
+    if (timer) clearTimeout(timer);
+    if (maxTimer) clearTimeout(maxTimer);
+    timer = null;
+    maxTimer = null;
+  };
+  const flush = () => {
+    clearTimers();
+    if (stopped || !pending) return;
+    pending = false;
+    onChange();
+  };
+  const schedule = () => {
+    if (stopped) return;
+    pending = true;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(flush, debounceMs);
+    if (!maxTimer) maxTimer = setTimeout(flush, maxWaitMs);
+  };
+
+  const closers = dirs.map((dir) =>
+    watchDir(dir.abs, (filename) => {
+      if (shouldSkipWatchEvent(filename)) return;
+      schedule();
+    })
+  );
+
+  return () => {
+    if (stopped) return;
+    stopped = true;
+    pending = false;
+    clearTimers();
+    for (const close of closers) close();
   };
 }

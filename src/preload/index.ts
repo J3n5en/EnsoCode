@@ -189,6 +189,7 @@ import type {
   FilesResolveLinksResult,
   FilesSearchRequest,
   FilesSearchResult,
+  FilesTreeWatchEvent,
   FilesWatchEvent,
   FilesWatchResult,
   FilesWriteResult,
@@ -1541,6 +1542,22 @@ const electronAPI = {
       const listener = (_: unknown, event: FilesWatchEvent) => callback(event);
       ipcRenderer.on(IPC_CHANNELS.FILES_WATCH_EVENT, listener);
       return () => ipcRenderer.removeListener(IPC_CHANNELS.FILES_WATCH_EVENT, listener);
+    },
+    watchTreeStart: (request: {
+      conversationId: string;
+      projectId: string;
+      dirs: string[];
+    }): Promise<FilesWatchResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.FILES_TREE_WATCH_START, request),
+    watchTreeStop: (request: {
+      conversationId: string;
+      projectId: string;
+    }): Promise<FilesWatchResult> =>
+      ipcRenderer.invoke(IPC_CHANNELS.FILES_TREE_WATCH_STOP, request),
+    onTreeChange: (callback: (event: FilesTreeWatchEvent) => void): (() => void) => {
+      const listener = (_: unknown, event: FilesTreeWatchEvent) => callback(event);
+      ipcRenderer.on(IPC_CHANNELS.FILES_TREE_WATCH_EVENT, listener);
+      return () => ipcRenderer.removeListener(IPC_CHANNELS.FILES_TREE_WATCH_EVENT, listener);
     },
     mkdir: (request: {
       conversationId: string;

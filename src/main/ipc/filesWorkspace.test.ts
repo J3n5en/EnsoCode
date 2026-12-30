@@ -1089,3 +1089,164 @@ describe('SSH 文件监听', () => {
     expect(cksumCalls()).toHaveLength(calls);
   });
 });
+
+describe('本地文件树监听与 ignored 标注', () => {
+  function watchSender(id: number) {
+    const sender = {
+      id,
+      destroyed: false,
+      once: vi.fn(),
+      send: vi.fn(),
+      isDestroyed: () => sender.destroyed,
+    };
+    return sender;
+  }
+  const tree = (
+    channel: string,
+    sender: ReturnType<typeof watchSender>,
+    request: Record<string, unknown> = {}
+  ) =>
+    mocks.handlers.get(channel)?.(
+      { sender },
+      { conversationId: 'conversation', projectId: 'project', ...request }
+    );
+  const waitFor = async (fn: () => boolean, timeoutMs = 2000) => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (fn()) return true;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    return fn();
+  };
+
+  it('目录变动后推送一次 change 事件，重复事件合并；stop 后不再推送', async () => {
+    const sender = watchSender(301);
+    try {
+      expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: [''] })).toEqual({
+        ok: true,
+      });
+      writeFileSync(path.join(root, 'a.txt'), 'a');
+      writeFileSync(path.join(root, 'b.txt'), 'b');
+      expect(await waitFor(() => sender.send.mock.calls.length > 0)).toBe(true);
+      expect(sender.send).toHaveBeenCalledWith(IPC_CHANNELS.FILES_TREE_WATCH_EVENT, {
+        conversationId: 'conversation',
+        type: 'change',
+      });
+      expect(sender.send).toHaveBeenCalledTimes(1);
+      expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_STOP, sender)).toEqual({ ok: true });
+      sender.send.mockClear();
+      writeFileSync(path.join(root, 'c.txt'), 'c');
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      expect(sender.send).not.toHaveBeenCalled();
+    } finally {
+      await tree(IPC_CHANNELS.FILES_TREE_WATCH_STOP, sender);
+    }
+  });
+
+  it('拒绝越界目录和过多目录，SSH 项目不支持', async () => {
+    const sender = watchSender(302);
+    expect(
+      await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: ['../outside'] })
+    ).toEqual({ ok: false, error: 'invalid-path' });
+    expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: 'root' })).toEqual({
+      ok: false,
+      error: 'unavailable',
+    });
+    expect(
+      await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, {
+        dirs: Array.from({ length: 257 }, (_, i) => `d${i}`),
+      })
+    ).toEqual({ ok: false, error: 'unavailable' });
+    mocks.project.kind = 'ssh';
+    expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: [''] })).toEqual({
+      ok: false,
+      error: 'unsupported',
+    });
+    // SSH 项目即使未配置 sshHost/凭据，也应返回 unsupported 而不是 unavailable
+    mocks.project.sshHost = '';
+    expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: [''] })).toEqual({
+      ok: false,
+      error: 'unsupported',
+    });
+  });
+
+  it('工作区迁移中拒绝启动树监听；cwd 切换到新目录时即使相对 dirs 相同也会切换 watcher', async () => {
+    const sender = watchSender(303);
+    const nextRoot = mkdtempSync(path.join(os.tmpdir(), 'enso-files-next-'));
+    try {
+      mocks.busy.mockReturnValueOnce(true);
+      expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: [''] })).toEqual({
+        ok: false,
+        error: 'unavailable',
+      });
+
+      expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: [''] })).toEqual({
+        ok: true,
+      });
+      mocks.project.canonicalPath = nextRoot;
+      expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: [''] })).toEqual({
+        ok: true,
+      });
+      sender.send.mockClear();
+      writeFileSync(path.join(nextRoot, 'moved.txt'), 'ok');
+      expect(await waitFor(() => sender.send.mock.calls.length > 0)).toBe(true);
+      expect(sender.send).toHaveBeenCalledWith(IPC_CHANNELS.FILES_TREE_WATCH_EVENT, {
+        conversationId: 'conversation',
+        type: 'change',
+      });
+    } finally {
+      await tree(IPC_CHANNELS.FILES_TREE_WATCH_STOP, sender);
+      rmSync(nextRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('窗口销毁时自动停止并释放文件树监听', async () => {
+    let onDestroyed: (() => void) | undefined;
+    const sender = {
+      id: 304,
+      destroyed: false,
+      once: vi.fn((event: string, listener: () => void) => {
+        if (event === 'destroyed') onDestroyed = listener;
+      }),
+      send: vi.fn(),
+      isDestroyed: () => sender.destroyed,
+    };
+    expect(await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, { dirs: ['', '.'] })).toEqual({
+      ok: true,
+    });
+    sender.destroyed = true;
+    onDestroyed?.();
+    sender.send.mockClear();
+    writeFileSync(path.join(root, 'after-destroy.txt'), 'x');
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(sender.send).not.toHaveBeenCalled();
+  });
+
+  it('listDir 给被 .gitignore 忽略的条目加 ignored 标记，非仓库保持原样', async () => {
+    writeFileSync(path.join(root, 'file'), 'x');
+    const plain = await invoke(IPC_CHANNELS.FILES_LIST_DIR, { rel: '' });
+    expect(plain).toEqual({
+      ok: true,
+      entries: [{ name: 'file', kind: 'file' }],
+    });
+
+    spawnSync('git', ['init', '-q'], { cwd: root });
+    writeFileSync(path.join(root, '.gitignore'), 'ignored.txt\nignored-dir/\n');
+    writeFileSync(path.join(root, 'ignored.txt'), '');
+    mkdirSync(path.join(root, 'ignored-dir'));
+    mkdirSync(path.join(root, 'kept-dir'));
+    const listed = await invoke(IPC_CHANNELS.FILES_LIST_DIR, { rel: '' });
+    expect(listed).toMatchObject({
+      ok: true,
+      entries: expect.arrayContaining([
+        expect.objectContaining({ name: 'ignored.txt', kind: 'file', ignored: true }),
+        expect.objectContaining({ name: 'ignored-dir', kind: 'dir', ignored: true }),
+        expect.objectContaining({ name: 'kept-dir', kind: 'dir' }),
+        expect.objectContaining({ name: '.gitignore', kind: 'file' }),
+      ]),
+    });
+    const entries = (listed as { ok: true; entries: { name: string }[] }).entries;
+    expect(entries.find((entry) => entry.name === 'kept-dir')).not.toHaveProperty('ignored');
+    expect(entries.find((entry) => entry.name === '.gitignore')).not.toHaveProperty('ignored');
+  });
+});

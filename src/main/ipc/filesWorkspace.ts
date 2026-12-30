@@ -16,6 +16,7 @@ import type {
   FilesReadImageResult,
   FilesReadRelResult,
   FilesResolveLinksResult,
+  FilesTreeWatchEvent,
   FilesWatchEvent,
   FilesWatchResult,
   FilesWriteResult,
@@ -34,7 +35,7 @@ import {
   EDITOR_MAX_BYTES,
   IGNORED_DIR_NAMES,
   joinUnderCwd,
-  listLocalDir,
+  listLocalDirWithIgnored,
   RefCountWatchers,
   readLocalFile,
   readLocalImage,
@@ -42,6 +43,7 @@ import {
   renameLocal,
   resolveLocalUnderCwd,
   watchLocalFile,
+  watchLocalTreeDirs,
   writeLocalFile,
 } from '../services/filesWorkspace';
 import { writeFileToClipboard } from '../services/filesWorkspaceClipboard';
@@ -65,6 +67,7 @@ import {
 import { getWorktreeRegistry, sessionWorktreeBusy } from './worktree';
 
 const watches = new RefCountWatchers();
+const treeWatches = new Map<string, { stop: () => void; signature: string }>();
 const hookedSenders = new Set<number>();
 const sshPollHashes = new Map<string, string>();
 /**
@@ -205,11 +208,20 @@ function hookDestroyed(event: IpcInvokeEvent): void {
     hookedSenders.delete(id);
     const prefix = `${id}:`;
     watches.releaseAll((key) => key.startsWith(prefix));
+    for (const [key, entry] of [...treeWatches]) {
+      if (!key.startsWith(prefix)) continue;
+      entry.stop();
+      treeWatches.delete(key);
+    }
   });
 }
 
 function watchKey(senderId: number, conversationId: string, rel: string): string {
   return `${senderId}:${conversationId}:${rel}`;
+}
+
+function treeWatchKey(senderId: number, conversationId: string): string {
+  return `${senderId}:${conversationId}:tree`;
 }
 
 export function registerFilesWorkspaceHandlers(): void {
@@ -309,7 +321,7 @@ export function registerFilesWorkspaceHandlers(): void {
       if (!cwd) return { ok: false, error: 'unavailable' };
       const abs = resolveLocalUnderCwd(cwd, parsed.rel);
       if (!abs) return { ok: false, error: 'invalid-path' };
-      return { ok: true, entries: listLocalDir(abs, { showHiddenEntries }) };
+      return { ok: true, entries: await listLocalDirWithIgnored(abs, { showHiddenEntries }) };
     }
   );
 
@@ -503,6 +515,76 @@ export function registerFilesWorkspaceHandlers(): void {
         return { ok: true };
       }
       watches.release(key);
+      return { ok: true };
+    }
+  );
+
+  handle(
+    IPC_CHANNELS.FILES_TREE_WATCH_START,
+    async (event, request: unknown): Promise<FilesWatchResult> => {
+      const parsed = parseRequest(request);
+      if (!parsed) return { ok: false, error: 'unavailable' };
+      const rawDirs =
+        request && typeof request === 'object' ? (request as { dirs?: unknown }).dirs : undefined;
+      if (
+        !Array.isArray(rawDirs) ||
+        rawDirs.length === 0 ||
+        rawDirs.length > 256 ||
+        !rawDirs.every((dir): dir is string => typeof dir === 'string')
+      )
+        return { ok: false, error: 'unavailable' };
+      if (event.sender.isDestroyed()) return { ok: false, error: 'cancelled' };
+      hookDestroyed(event);
+      if (getSourceAuthorityRegistry()?.project(parsed.projectId)?.kind === 'ssh')
+        return { ok: false, error: 'unsupported' };
+      if (sessionWorktreeBusy(parsed.conversationId)) return { ok: false, error: 'unavailable' };
+      const cwd = resolveLocalCwd(parsed.conversationId, parsed.projectId);
+      if (!cwd) return { ok: false, error: 'unavailable' };
+      const dirs = [...new Set(rawDirs)];
+      const targets: { rel: string; abs: string }[] = [];
+      const seenAbs = new Set<string>();
+      for (const rel of dirs) {
+        const abs = resolveLocalUnderCwd(cwd, rel);
+        if (!abs) return { ok: false, error: 'invalid-path' };
+        if (seenAbs.has(abs)) continue;
+        seenAbs.add(abs);
+        targets.push({ rel, abs });
+      }
+      const key = treeWatchKey(event.sender.id, parsed.conversationId);
+      const signature = targets
+        .map((target) => target.abs)
+        .sort()
+        .join('\0');
+      const existing = treeWatches.get(key);
+      if (existing?.signature === signature) return { ok: true };
+      existing?.stop();
+      const stop = watchLocalTreeDirs(targets, () => {
+        if (event.sender.isDestroyed()) return;
+        const payload: FilesTreeWatchEvent = {
+          conversationId: parsed.conversationId,
+          type: 'change',
+        };
+        event.sender.send(IPC_CHANNELS.FILES_TREE_WATCH_EVENT, payload);
+      });
+      treeWatches.set(key, { stop, signature });
+      return { ok: true };
+    }
+  );
+
+  handle(
+    IPC_CHANNELS.FILES_TREE_WATCH_STOP,
+    async (event, request: unknown): Promise<FilesWatchResult> => {
+      const conversationId =
+        request && typeof request === 'object'
+          ? (request as { conversationId?: unknown }).conversationId
+          : undefined;
+      if (!isNonEmptyString(conversationId)) return { ok: false, error: 'unavailable' };
+      const key = treeWatchKey(event.sender.id, conversationId);
+      const existing = treeWatches.get(key);
+      if (existing) {
+        existing.stop();
+        treeWatches.delete(key);
+      }
       return { ok: true };
     }
   );
