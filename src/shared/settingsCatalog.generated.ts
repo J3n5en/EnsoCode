@@ -180,7 +180,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     category: 'conversation',
     title: 'Show full plan while awaiting approval',
     description:
-      'When a plan is awaiting approval, show the complete plan text directly instead of a collapsible box; approval actions stay available and other approvals are unchanged',
+      'When a plan is awaiting approval, minimize the approval bar and show the complete plan in the chat timeline; approval actions stay available and other approvals are unchanged',
   },
   {
     id: 'appearance.quoteSelectionButton',

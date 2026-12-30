@@ -381,7 +381,12 @@ function projectPart(part: unknown): ProjectedPart {
         name: typeof part.name === 'string' ? part.name : '',
       };
       if ('arguments' in part) {
-        projected.arguments = capJson(structuredCloneSafe(part.arguments));
+        const cloned = structuredCloneSafe(part.arguments);
+        if (projected.name === 'submit_plan' && isRecord(cloned)) {
+          if (typeof cloned.title === 'string') cloned.title = cloned.title.trim();
+          if (typeof cloned.plan === 'string') cloned.plan = cloned.plan.trim();
+        }
+        projected.arguments = capJson(cloned);
       }
       return projected;
     }

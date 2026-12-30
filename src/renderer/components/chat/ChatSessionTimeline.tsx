@@ -151,6 +151,9 @@ export function ChatSessionTimeline({
   const pendingApprovals = useSessionsStore(
     (state) => state.conversations[conversationId]?.pendingApprovals
   );
+  const pendingPlan = useSessionsStore(
+    (state) => state.conversations[conversationId]?.planState?.pending
+  );
   const runStartedAt = useSessionsStore(
     (state) => state.conversations[conversationId]?.runStartedAt
   );
@@ -440,6 +443,7 @@ export function ChatSessionTimeline({
           activeHit={findOpen ? (findHits[findIndex] ?? null) : null}
           secretarySession={secretarySession}
           conversationId={conversationId}
+          pendingPlan={pendingPlan}
           rememberScroll={!peek}
           {...(secretaryFace ? { secretaryFace } : {})}
         />

@@ -2,6 +2,7 @@ import {
   autoCollapseOldTurnsCutoff,
   normalizeAutoCollapseOldTurnsHours,
 } from '@shared/autoCollapseOldTurns';
+import type { PlanDoc } from '@shared/planMode';
 import {
   formatSessionErrorMessage,
   matchGoogleAiUltraMonthlyQuotaError,
@@ -39,6 +40,7 @@ import { isLayoutAnimating, useLayoutAnimationStore } from '@/stores/layoutAnima
 import {
   type HistoryPageChrome,
   historyPageChrome,
+  pendingPlanRowKey,
   shouldPrefetchOlderHistory,
   type TimelineItem,
 } from '@/stores/sessions/timeline';
@@ -258,6 +260,8 @@ interface MessageTimelineProps {
   quotable?: boolean;
   /** 是否允许划词发起支线提问 */
   canSideQuestion?: boolean;
+  /** 当前待审批计划：开启全文设置时让时间线里对应计划行展开全文 */
+  pendingPlan?: PlanDoc;
 }
 
 /**
@@ -292,6 +296,7 @@ export function MessageTimeline({
   rememberScroll = true,
   quotable = false,
   canSideQuestion = true,
+  pendingPlan,
 }: MessageTimelineProps) {
   const { t } = useI18n();
   const host = useChatHost();
@@ -439,10 +444,12 @@ export function MessageTimeline({
     conversationId ? s.toolRowsByConversation[conversationId] : undefined
   );
   const imageDefaultCollapsed = !autoExpandImageViews;
+  const planPendingKey = useMemo(() => pendingPlanRowKey(items, pendingPlan), [items, pendingPlan]);
   const folded = useFoldedTimeline(items, running, expandedGroups, {
     compact,
     autoCollapseCompletedTurns: collapseCompletedTurns,
     oldTurnCutoff,
+    pendingPlanKey: planPendingKey,
     collapseCompletedActivity,
     collapseLiveActivity,
     liveActivityFoldDelaySec,
@@ -1260,6 +1267,7 @@ export function MessageTimeline({
                 item={item}
                 secretarySession={secretaryChat}
                 conversationId={conversationId}
+                planPending={item.key === planPendingKey}
                 onToggleGroup={toggleGroup}
                 onToggleTurn={setTurnCollapsed}
                 showTurnCollapseAll={showTurnCollapseAll}
