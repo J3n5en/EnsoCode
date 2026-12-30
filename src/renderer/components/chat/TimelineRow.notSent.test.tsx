@@ -3,6 +3,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TimelineItem } from '@/stores/sessions/timeline';
+import { type ChatHost, ChatHostContext } from './chatHost';
 import { TimelineRow } from './TimelineRow';
 
 const store = vi.hoisted(() => ({
@@ -48,7 +49,10 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-async function mount(deliveryState: 'pending' | 'rejected' | 'stuck') {
+async function mountItem(
+  item: TimelineItem,
+  options: { host?: ChatHost | null; deliveryState?: 'pending' | 'rejected' | 'stuck' } = {}
+) {
   store.state = {
     activeId: 'c1',
     conversations: {
@@ -62,7 +66,7 @@ async function mount(deliveryState: 'pending' | 'rejected' | 'stuck') {
             content: [{ type: 'text', text: 'hi' }],
             optimistic: true,
             deliveryId: 'd1',
-            ...(deliveryState === 'pending' ? {} : { deliveryRejected: true }),
+            ...(options.deliveryState === 'pending' ? {} : { deliveryRejected: true }),
           },
         ],
       },
@@ -76,10 +80,13 @@ async function mount(deliveryState: 'pending' | 'rejected' | 'stuck') {
   const container = dom.document.getElementById('root');
   if (!container) throw new Error('Missing test root');
   root = createRoot(container);
-  const item = { kind: 'user', key: '0', text: 'hi', images: [], deliveryState } as TimelineItem;
   await act(async () => {
-    root?.render(createElement(TimelineRow, { item }));
+    const row = createElement(TimelineRow, { item });
+    root?.render(
+      options.host ? createElement(ChatHostContext.Provider, { value: options.host }, row) : row
+    );
   });
+  const buttons = () => [...container.querySelectorAll('button')];
   const button = (label: string) =>
     [...container.querySelectorAll('button')].find((node) => node.textContent === label);
   const click = async (element: Element | undefined) => {
@@ -87,7 +94,15 @@ async function mount(deliveryState: 'pending' | 'rejected' | 'stuck') {
       (element as HTMLElement).click();
     });
   };
-  return { container, button, click };
+  return { container, button, buttons, click };
+}
+
+async function mount(
+  deliveryState: 'pending' | 'rejected' | 'stuck',
+  host?: ChatHost | null
+) {
+  const item = { kind: 'user', key: '0', text: 'hi', images: [], deliveryState } as TimelineItem;
+  return mountItem(item, { host, deliveryState });
 }
 
 describe('未发送的消息', () => {
@@ -111,5 +126,52 @@ describe('未发送的消息', () => {
     const ui = await mount('pending');
     expect(ui.container.textContent).toContain('Delivery unconfirmed');
     expect(ui.button('Resend')).toBeUndefined();
+  });
+
+  it('只读 ChatHost 下不显示中断续跑、卡住重启和侧栏改动入口', async () => {
+    const readOnlyHost: ChatHost = {
+      sessionId: 'preview-conv',
+      canRewind: false,
+      canRetry: false,
+      canFork: false,
+    };
+
+    const stuckUi = await mount('stuck', readOnlyHost);
+    expect(stuckUi.button('Restart conversation')).toBeUndefined();
+    expect(stuckUi.button('Resend')).toBeUndefined();
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    const interruptedItem: TimelineItem = {
+      kind: 'interrupted',
+      key: '1-int',
+      at: 1000,
+      exitKind: 'quit',
+      unfinishedTools: [],
+    };
+    const interruptedUi = await mountItem(interruptedItem, { host: readOnlyHost });
+    expect(
+      interruptedUi.container.querySelector('[data-enso="timeline-interrupted-retry"]')
+    ).toBeNull();
+    await act(async () => root?.unmount());
+    root = undefined;
+
+    const editToolItem: TimelineItem = {
+      kind: 'tool',
+      key: '2-tool',
+      name: 'edit',
+      summary: 'src/a.ts',
+      output: 'ok',
+      state: 'ok',
+      edits: [{ oldText: 'a', newText: 'b' }],
+      writeContent: null,
+      todos: null,
+      durationMs: 10,
+      agentMeta: null,
+    };
+    const toolUi = await mountItem(editToolItem, { host: readOnlyHost });
+    expect(
+      toolUi.buttons().find((btn) => btn.getAttribute('title') === 'Open in side panel')
+    ).toBeUndefined();
   });
 });
