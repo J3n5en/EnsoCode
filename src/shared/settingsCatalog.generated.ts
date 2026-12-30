@@ -180,7 +180,7 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     category: 'conversation',
     title: 'Show full plan while awaiting approval',
     description:
-      'When a plan is awaiting approval, show the complete plan text directly instead of a collapsible box; approval actions stay available and other approvals are unchanged',
+      'When a plan is awaiting approval, minimize the approval bar and show the complete plan in the chat timeline; approval actions stay available and other approvals are unchanged',
   },
   {
     id: 'appearance.quoteSelectionButton',
@@ -422,6 +422,12 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
     title: 'Notify only for the main agent',
     description:
       'Skip coworker completion and failure notifications on this computer and the paired phone. Questions and approvals still notify.',
+  },
+  {
+    id: 'general.persistentMode',
+    category: 'general',
+    title: 'Persistent mode',
+    description: 'Keep working on long-running tasks. You may reach your usage limits sooner.',
   },
   {
     id: 'general.portable-enso-configuration',

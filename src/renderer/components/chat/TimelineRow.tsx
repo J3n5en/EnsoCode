@@ -278,6 +278,8 @@ interface TimelineRowProps {
   secretarySession?: boolean;
   /** 这条时间线自己的会话：工具行/卡片的收起选择按会话记，重挂后仍然生效 */
   conversationId?: string;
+  /** 该行是当前待审批计划的 submit_plan：开启全文设置时在时间线直接展开全文 */
+  planPending?: boolean;
   /** tool-group 组头点击展开/收拢 */
   onToggleGroup?: (key: string) => void;
   /** 轮次（Turn）折叠/展开：行自身知道目标状态，父级不必回查 */
@@ -297,6 +299,7 @@ interface TimelineRowProps {
 function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
   if (prev.secretarySession !== next.secretarySession) return false;
   if (prev.conversationId !== next.conversationId) return false;
+  if (prev.planPending !== next.planPending) return false;
   if (prev.showTurnCollapseAll !== next.showTurnCollapseAll) return false;
   if (next.showTurnCollapseAll && prev.allTurnsCollapsed !== next.allTurnsCollapsed) return false;
   const a = prev.item;
@@ -1792,6 +1795,7 @@ export const TimelineRow = memo(function TimelineRow({
   item,
   secretarySession = false,
   conversationId,
+  planPending = false,
   onToggleGroup,
   onToggleTurn,
   showTurnCollapseAll,
@@ -1908,7 +1912,7 @@ export const TimelineRow = memo(function TimelineRow({
           {card ? (
             <ToolCallCards item={item} framed={secretaryChat} conversationId={conversationId} />
           ) : (
-            <ToolRow item={item} conversationId={conversationId} />
+            <ToolRow item={item} conversationId={conversationId} planPending={planPending} />
           )}
           {proposalIds.map((id) => (
             <SecretaryProposalRow key={id} proposalId={id} />
@@ -2311,7 +2315,9 @@ function InterruptedRow({ item }: { item: Extract<TimelineItem, { kind: 'interru
 /** 中断的续跑入口：冷会话也能点（先唤醒再从断点续跑），与更新重启的续跑同一条路 */
 function InterruptedRetryButton() {
   const { t } = useI18n();
+  const host = useChatHost();
   const canRetry = useSessionsStore((state) => {
+    if (host && !host.canRetry) return false;
     const conversation = displayedConversation(state);
     return Boolean(conversation && !conversation.spawning && conversation.status !== 'running');
   });
@@ -2467,8 +2473,9 @@ function WithdrawButton({ messageIndex }: { messageIndex: number }) {
 
 function RestartStuckButton() {
   const { t } = useI18n();
+  const host = useChatHost();
   const conversationId = useSessionsStore((state) => displayedConversation(state)?.id);
-  if (!conversationId) return null;
+  if (host || !conversationId) return null;
   return (
     <button
       type="button"
@@ -3635,9 +3642,11 @@ export function ReadImagePreview({ path, fallback }: { path: string; fallback: R
 function ToolRow({
   item,
   conversationId,
+  planPending = false,
 }: {
   item: Extract<TimelineItem, { kind: 'tool' }>;
   conversationId?: string;
+  planPending?: boolean;
 }) {
   const { t } = useI18n();
   const host = useChatHost();
@@ -3764,7 +3773,9 @@ function ToolRow({
 
   if (item.todos && item.todos.length > 0) return <TodoRow todos={item.todos} />;
   if (item.name.startsWith('goal_')) return <GoalSignalRow item={item} />;
-  if (item.plan && item.state !== 'error') return <PlanRow plan={item.plan} />;
+  if (item.plan && item.state !== 'error') {
+    return <PlanRow plan={item.plan} pending={planPending} />;
+  }
   if (item.artifactCard && item.state !== 'error' && conversationId) {
     return (
       <ArtifactChatCard
@@ -3874,16 +3885,18 @@ function ToolRow({
         {item.state === 'running' && item.callId && !host && (
           <MoveToBackgroundButton callId={item.callId} waiting={Boolean(item.waiting)} />
         )}
-        {(hasDiff || hasWrite || hasFileChanges) && (item.state === 'ok' || hasFileChanges) && (
-          <button
-            type="button"
-            title={t('Open in side panel')}
-            className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-            onClick={() => addSidePanelChanges()}
-          >
-            <GitCompare className="h-3 w-3" />
-          </button>
-        )}
+        {(hasDiff || hasWrite || hasFileChanges) &&
+          (item.state === 'ok' || hasFileChanges) &&
+          !host && (
+            <button
+              type="button"
+              title={t('Open in side panel')}
+              className="flex size-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
+              onClick={() => addSidePanelChanges()}
+            >
+              <GitCompare className="h-3 w-3" />
+            </button>
+          )}
       </div>
       {item.generatedImages?.length ? (
         <div data-slot="generated-images" className="mt-2 mb-3 ml-5 grid gap-3">
@@ -4083,13 +4096,43 @@ function GoalSignalRow({ item }: { item: Extract<TimelineItem, { kind: 'tool' }>
   );
 }
 
-/** 时间线里的计划卡片：标题行可点开，正文按 Markdown 只读渲染 */
-function PlanRow({ plan }: { plan: { title: string; text: string } }) {
+/** 时间线里的计划卡片：待审批且开启全文时直接展开全文；否则标题行可点开 */
+function PlanRow({
+  plan,
+  pending = false,
+}: {
+  plan: { title: string; text: string };
+  pending?: boolean;
+}) {
   const { t } = useI18n();
+  const planApprovalFullText = useSettingsStore((s) => s.planApprovalFullText === true);
+  const full = pending && planApprovalFullText;
   const [expanded, setExpanded] = useState(false);
-  useSessionCollapseTarget(expanded, () => setExpanded(false));
+  useSessionCollapseTarget(expanded && !full, () => setExpanded(false));
+  if (full) {
+    return (
+      <div
+        data-enso="plan-full"
+        data-plan-view="full"
+        className="min-w-0 select-text rounded-lg border border-border/60 bg-muted/30 px-3 py-2 [overflow-wrap:anywhere]"
+      >
+        <div className="flex min-w-0 items-center gap-2 text-xs">
+          <ClipboardList className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <span className="shrink-0 font-medium text-muted-foreground">{t('Plan')}</span>
+          <span className="min-w-0 flex-1 truncate">{plan.title}</span>
+        </div>
+        <div className="mt-2 border-border/60 border-t pt-2 text-sm">
+          <Markdown text={plan.text} />
+        </div>
+      </div>
+    );
+  }
   return (
-    <div className="rounded-lg border border-border/60 bg-muted/30 px-3 py-2">
+    <div
+      data-enso="plan-row"
+      data-plan-view="collapsible"
+      className="min-w-0 select-text rounded-lg border border-border/60 bg-muted/30 px-3 py-2"
+    >
       <button
         type="button"
         onClick={() => setExpanded((value) => !value)}

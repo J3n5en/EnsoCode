@@ -3024,6 +3024,9 @@ export const zhTranslations: Record<string, string> = {
   'Dismiss coworker': '解雇 coworker',
   'Hire coworker': '雇佣 coworker',
   'Subagent history': '子代理记录',
+  Persistent: '持久',
+  'Persistent mode is unavailable in this chat.': '当前会话无法使用持久模式。',
+  'Switch to {{model}} for persistent mode': '切换到 {{model}} 使用持久模式',
   'Set a session goal (/goal <objective> · pause · resume · clear)':
     '设定会话目标(/goal <目标> · pause · resume · clear)',
   'Pause the current session goal': '暂停当前会话目标',
@@ -3059,8 +3062,8 @@ export const zhTranslations: Record<string, string> = {
   'Plan response failed': '计划审批未送达',
   'Plan awaiting approval': '计划待审批',
   'Show full plan while awaiting approval': '计划待审批时直接展示计划全文',
-  'When a plan is awaiting approval, show the complete plan text directly instead of a collapsible box; approval actions stay available and other approvals are unchanged':
-    '计划待审批时直接展示完整计划正文，不再折叠在可展开的审批框里；批准、修改意见、放弃等审批操作照常可用，其它审批不受影响',
+  'When a plan is awaiting approval, minimize the approval bar and show the complete plan in the chat timeline; approval actions stay available and other approvals are unchanged':
+    '计划待审批时将审批框最小化为紧凑条，并在聊天时间线中展示计划全文；批准、修改意见、放弃等审批操作照常可用，其它审批不受影响',
   'What should change in this plan?': '这份计划需要怎么改？',
   'Discard and exit plan mode': '放弃并退出 Plan',
   'Send feedback': '发送修改意见',
@@ -3202,6 +3205,10 @@ export const zhTranslations: Record<string, string> = {
   'Falls back to the previous level on timeout.': '超时后沿用上一轮档位。',
   Auto: '自动',
   'Auto-select thinking level per turn': '按轮自动选择思考档位',
+  'Persistent mode': '持久模式',
+  'Now uses Persistent mode for long-running tasks': '长时间任务现在使用持久模式',
+  'Keep working on long-running tasks. You may reach your usage limits sooner.':
+    '持续处理长时间任务。你可能会更快达到用量上限。',
   'Select a classifier model in Settings first': '请先在设置中选择分类器模型',
   'Select a classifier model in Settings first to use Auto thinking.':
     '请先在设置 → 模型服务商中配置分类器模型，即可启用自动思考档位。',
@@ -6022,6 +6029,7 @@ export const zhTranslations: Record<string, string> = {
   'Exit compare': '退出对比',
   'Exit source editor': '退出源码编辑',
   'Export artifact': '导出产物',
+  'Export HTML file': '导出 HTML 文件',
   'Failed to export artifact': '导出产物失败',
   'Failed to submit': '提交失败',
   'Hide resolved': '隐藏已解决',

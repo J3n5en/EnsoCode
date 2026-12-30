@@ -6,6 +6,7 @@ import {
   exploreStepsKey,
   foldTimeline,
   nextActivityRelease,
+  pendingPlanRowKey,
   type TimelineItem,
   thinkingRowExpanded,
 } from './timeline';
@@ -555,6 +556,89 @@ describe('submit_plan 计划卡片', () => {
     const items = [userItem('u'), toolItem('a', 'read'), toolItem('b', 'grep'), plan];
     const folded = foldTimeline(items, false, new Set(), activityOn(items));
     expect(folded.at(-1)).toBe(plan);
+  });
+
+  it('待审批计划只匹配最后一个同内容的成功计划行', () => {
+    const pending = { title: 'T', text: 'Body' };
+    const earlier = { ...toolItem('p1', 'submit_plan'), plan: pending } as TimelineItem;
+    const other = {
+      ...toolItem('p2', 'submit_plan'),
+      plan: { title: 'T', text: 'Old' },
+    } as TimelineItem;
+    const latest = { ...toolItem('p3', 'submit_plan'), plan: { ...pending } } as TimelineItem;
+    const failed = {
+      ...toolItem('p4', 'submit_plan'),
+      plan: pending,
+      state: 'error',
+    } as TimelineItem;
+    const items = [earlier, other, latest, failed, toolItem('r', 'read')];
+    expect(pendingPlanRowKey(items, pending)).toBe('p3');
+    expect(pendingPlanRowKey(items, undefined)).toBeNull();
+    expect(pendingPlanRowKey(items, { title: 'T', text: 'Nope' })).toBeNull();
+  });
+
+  it('含待审批计划的旧轮次不被按时长或自动折叠吞掉，仍允许用户手动折叠', () => {
+    const pending = { title: 'Refactor', text: 'Full plan body' };
+    const u1 = {
+      ...userItem('u1'),
+      turnId: 't1',
+      timestamp: 1000,
+      canCollapse: true,
+    } as TimelineItem;
+    const a1 = textItem('a1');
+    const u2 = {
+      ...userItem('u2'),
+      turnId: 't2',
+      timestamp: 2000,
+      canCollapse: true,
+    } as TimelineItem;
+    const plan = { ...toolItem('p2', 'submit_plan'), plan: pending } as TimelineItem;
+    const u3 = {
+      ...userItem('u3'),
+      turnId: 't3',
+      timestamp: 9000,
+      canCollapse: true,
+    } as TimelineItem;
+    const a3 = textItem('a3');
+    const items = [u1, a1, u2, plan];
+    const planKey = pendingPlanRowKey(items, pending);
+    expect(planKey).toBe('p2');
+
+    const byAge = foldTimeline(items, false, new Set(), {
+      oldTurnCutoff: 6000,
+      pendingPlanKey: planKey,
+    });
+    expect(byAge.some((item) => item.key === 'u1' && item.kind === 'user' && item.collapsed)).toBe(
+      true
+    );
+    expect(byAge.some((item) => item.key === 'u2' && item.kind === 'user' && item.collapsed)).toBe(
+      false
+    );
+    expect(byAge.some((item) => item.key === 'p2')).toBe(true);
+
+    const withLaterTurn = [u1, a1, u2, plan, u3, a3];
+    const byAuto = foldTimeline(withLaterTurn, false, new Set(), {
+      autoCollapseCompletedTurns: true,
+      pendingPlanKey: planKey,
+    });
+    expect(byAuto.some((item) => item.key === 'u1' && item.kind === 'user' && item.collapsed)).toBe(
+      true
+    );
+    expect(byAuto.some((item) => item.key === 'u2' && item.kind === 'user' && item.collapsed)).toBe(
+      false
+    );
+    expect(byAuto.some((item) => item.key === 'p2')).toBe(true);
+
+    // 用户显式手动折叠仍生效，不阻拦用户操作
+    const manual = foldTimeline(items, false, new Set(), {
+      oldTurnCutoff: 6000,
+      pendingPlanKey: planKey,
+      turnOverrides: new Map([['t2', true]]),
+    });
+    expect(manual.some((item) => item.key === 'u2' && item.kind === 'user' && item.collapsed)).toBe(
+      true
+    );
+    expect(manual.some((item) => item.key === 'p2')).toBe(false);
   });
 });
 

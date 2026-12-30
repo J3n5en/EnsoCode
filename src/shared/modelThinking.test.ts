@@ -2,8 +2,28 @@ import { describe, expect, it } from 'vitest';
 import {
   clampProjectThinkingLevel,
   supportedProjectThinkingLevels,
+  supportsPersistentReasoning,
   visibleThinkingLevels,
 } from './modelThinking';
+import { isSessionThinkingLevel, THINKING_LEVELS } from './types/agentConstants';
+
+describe('Persistent mode', () => {
+  it('is a session choice, not a fixed effort to send to other models', () => {
+    expect(isSessionThinkingLevel('persistent')).toBe(true);
+    expect(THINKING_LEVELS).not.toContain('persistent');
+  });
+
+  it.each([
+    ['openai-responses', 'gpt-6.3-astra', true],
+    ['openai-codex-responses', 'gpt-6.3-astra', true],
+    ['openai-responses', 'openai/gpt-6.3-astra-2026-12-11', true],
+    ['openai-completions', 'gpt-6.3-astra', false],
+    ['openai-responses', 'gpt-6.3-astra-mini', false],
+    ['openai-responses', 'gpt-6.2', false],
+  ] as const)('checks %s / %s', (api, modelId, supported) => {
+    expect(supportsPersistentReasoning(api, modelId)).toBe(supported);
+  });
+});
 
 describe('supportedProjectThinkingLevels', () => {
   it('reasoning:false 明确不支持任何项目档', () => {

@@ -25,15 +25,12 @@ import { Markdown } from './Markdown';
 const BAR =
   'mb-1 min-w-0 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2 text-xs select-text';
 
-// 全局 base 样式禁用了文本选择，计划正文需显式 select-text 才能划选、复制（折叠态与全文态共用）
-function PlanPreview({ doc, full = false }: { doc: PlanDoc; full?: boolean }) {
+// 全局 base 样式禁用了文本选择，计划正文需显式 select-text 才能划选、复制
+function PlanPreview({ doc }: { doc: PlanDoc }) {
   return (
     <div
       data-enso="plan-preview"
-      className={cn(
-        'mt-2 min-w-0 select-text rounded-md border border-border/60 bg-background/60 px-3 py-2 text-sm [overflow-wrap:anywhere]',
-        !full && 'max-h-72 overflow-y-auto'
-      )}
+      className="mt-2 max-h-72 min-w-0 select-text overflow-y-auto rounded-md border border-border/60 bg-background/60 px-3 py-2 text-sm [overflow-wrap:anywhere]"
     >
       <Markdown text={doc.text} />
     </div>
@@ -117,9 +114,9 @@ function PlanReviewBar({
 
   return (
     <div
-      className={BAR}
+      className={cn(BAR, planApprovalFullText && 'py-1.5')}
       data-enso="plan-review"
-      data-plan-view={planApprovalFullText ? 'full' : 'collapsible'}
+      data-plan-view={planApprovalFullText ? 'compact' : 'collapsible'}
     >
       <div className="flex items-center gap-2">
         <ClipboardList className="h-3.5 w-3.5 shrink-0 text-primary" />
@@ -144,7 +141,7 @@ function PlanReviewBar({
           </button>
         )}
       </div>
-      {(planApprovalFullText || expanded) && <PlanPreview doc={doc} full={planApprovalFullText} />}
+      {!planApprovalFullText && expanded && <PlanPreview doc={doc} />}
       {revising && (
         <textarea
           // biome-ignore lint/a11y/noAutofocus: 用户点了「修改意见」，直接聚焦输入

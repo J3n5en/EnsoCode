@@ -50,10 +50,10 @@ function RowTextInput({ className, ...props }: React.ComponentProps<typeof Input
 }
 
 export function GeneralSettings() {
-  // 只订阅用到的两个键：整店订阅会让这个最重页面的子树在每次设置写入时
-  // 全量重渲，是 pin 快照测试渲染广度的主要来源
   const language = useSettingsStore((state) => state.language);
   const setLanguage = useSettingsStore((state) => state.setLanguage);
+  const persistentModeEnabled = useSettingsStore((state) => state.persistentModeEnabled);
+  const setPersistentModeEnabled = useSettingsStore((state) => state.setPersistentModeEnabled);
   const { t } = useI18n();
 
   return (
@@ -74,6 +74,18 @@ export function GeneralSettings() {
           />
         </SettingsRow>
         <NotificationSection />
+        <SettingsRow
+          rowId="general.persistentMode"
+          label={t('Persistent mode')}
+          description={t(
+            'Keep working on long-running tasks. You may reach your usage limits sooner.'
+          )}
+        >
+          <SettingsSwitch
+            checked={persistentModeEnabled}
+            onCheckedChange={setPersistentModeEnabled}
+          />
+        </SettingsRow>
       </SettingsSection>
 
       <SettingsSection rowId="general.git" title={t('Git')}>

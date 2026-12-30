@@ -18,9 +18,12 @@ import {
   Crosshair,
   Download,
   ExternalLink,
+  FileCode2,
   GitCompare,
   Globe,
   History,
+  ImageDown,
+  Loader2,
   MessageSquare,
   Pencil,
   Quote,
@@ -30,6 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Menu, MenuItem, MenuPopup, MenuSeparator, MenuTrigger } from '@/components/ui/menu';
 import {
   Select,
   SelectItem,
@@ -50,11 +54,13 @@ import {
 } from '@/stores/artifacts';
 import { insertComposerQuote } from '../chat/composerMentionBridge';
 import { Markdown } from '../chat/Markdown';
+import { downloadFile } from '../chat/mermaidExport';
 import { ArtifactKindIcon } from './ArtifactChatCards';
 import { ArtifactCommentsDrawer } from './ArtifactCommentsDrawer';
-import { ArtifactHtmlFrame } from './ArtifactHtmlFrame';
+import { ArtifactHtmlFrame, type ArtifactHtmlFrameApi } from './ArtifactHtmlFrame';
 import { ArtifactImageAnnotator } from './ArtifactImageAnnotator';
 import { ArtifactParamsPanel } from './ArtifactParamsPanel';
+import { type ArtifactImageFormat, exportArtifactHtmlImage } from './artifactHtml';
 
 const ReadFileView = lazy(() =>
   import('../chat/ReadFileView').then((m) => ({ default: m.ReadFileView }))
@@ -151,6 +157,8 @@ export function ArtifactViewer({
   const [submittingReview, setSubmittingReview] = useState(false);
   const [pendingSelection, setPendingSelection] = useState<ArtifactSelection | null>(null);
   const [floatingQuote, setFloatingQuote] = useState<string | null>(null);
+  const htmlFrameApiRef = useRef<ArtifactHtmlFrameApi | null>(null);
+  const [exportingImage, setExportingImage] = useState(false);
 
   // 切换产物时重置局部查看态
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换 relPath 时重置局部查看态
@@ -339,6 +347,47 @@ export function ArtifactViewer({
       addToast({ type: 'success', title: t('Quoted to composer') });
     },
     [t]
+  );
+
+  const handleExportSourceFile = useCallback(() => {
+    if (!relPath) return;
+    void window.electronAPI?.artifacts?.exportFile({ conversationId, relPath }).then((res) => {
+      if (res && !res.ok) addToast({ type: 'error', title: t('Failed to export artifact') });
+    });
+  }, [conversationId, relPath, t]);
+
+  const handleExportHtmlImage = useCallback(
+    async (format: ArtifactImageFormat) => {
+      if (!relPath) return;
+      const api = htmlFrameApiRef.current;
+      if (!api) {
+        addToast({ type: 'error', title: t('Export failed') });
+        return;
+      }
+      setExportingImage(true);
+      try {
+        const result = await exportArtifactHtmlImage({
+          format,
+          relPath,
+          request: (id, fmt) => api.requestImage(id, fmt),
+          download: downloadFile,
+        });
+        if (result.kind === 'failed') {
+          addToast({ type: 'error', title: t('Export failed') });
+        } else if (result.kind === 'svg' && result.fallback) {
+          addToast({
+            type: 'warning',
+            title:
+              result.reason === 'too-large'
+                ? t('Diagram is too large for PNG, exported SVG instead')
+                : t('PNG export failed, exported SVG instead'),
+          });
+        }
+      } finally {
+        setExportingImage(false);
+      }
+    },
+    [relPath, t]
   );
 
   const canQuickProceed = Boolean(
@@ -594,21 +643,60 @@ export function ArtifactViewer({
           >
             <ExternalLink className="h-3.5 w-3.5" />
           </button>
-          <button
-            type="button"
-            onClick={() =>
-              void window.electronAPI?.artifacts
-                ?.exportFile({ conversationId, relPath })
-                .then((res) => {
-                  if (res && !res.ok)
-                    addToast({ type: 'error', title: t('Failed to export artifact') });
-                })
-            }
-            className={ICON_BTN}
-            title={t('Export artifact')}
-          >
-            <Download className="h-3.5 w-3.5" />
-          </button>
+          {activeSnapshot.kind === 'html' ? (
+            <Menu>
+              <MenuTrigger
+                data-testid="artifact-export-menu"
+                className={cn(
+                  ICON_BTN,
+                  'data-popup-open:bg-accent data-popup-open:text-foreground'
+                )}
+                title={t('Export artifact')}
+                aria-label={t('Export artifact')}
+                disabled={exportingImage}
+              >
+                {exportingImage ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Download className="h-3.5 w-3.5" />
+                )}
+              </MenuTrigger>
+              <MenuPopup align="end" className="min-w-40">
+                <MenuItem
+                  disabled={
+                    loading || !!error || editMode || compareBefore !== null || exportingImage
+                  }
+                  onClick={() => void handleExportHtmlImage('png')}
+                >
+                  <ImageDown className="h-3.5 w-3.5" />
+                  <span>{t('Export PNG')}</span>
+                </MenuItem>
+                <MenuItem
+                  disabled={
+                    loading || !!error || editMode || compareBefore !== null || exportingImage
+                  }
+                  onClick={() => void handleExportHtmlImage('svg')}
+                >
+                  <FileCode2 className="h-3.5 w-3.5" />
+                  <span>{t('Export SVG')}</span>
+                </MenuItem>
+                <MenuSeparator />
+                <MenuItem onClick={handleExportSourceFile}>
+                  <Download className="h-3.5 w-3.5" />
+                  <span>{t('Export HTML file')}</span>
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          ) : (
+            <button
+              type="button"
+              onClick={handleExportSourceFile}
+              className={ICON_BTN}
+              title={t('Export artifact')}
+            >
+              <Download className="h-3.5 w-3.5" />
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setCommentsOpen((v) => !v)}
@@ -788,6 +876,7 @@ export function ArtifactViewer({
               title={title}
               pickMode={pickMode}
               paramValues={paramCssValues}
+              apiRef={htmlFrameApiRef}
               onTextSelection={(sel) => setFloatingQuote(sel.quote)}
               onElementPick={(sel) => {
                 setPendingSelection(sel);

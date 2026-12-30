@@ -57,6 +57,7 @@ import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { useClassifierModelReady } from '@/stores/modelDirectory/useClassifierModelReady';
 import { invalidateModelMeta, useModelMeta } from '@/stores/modelMeta';
+import { isPersistentModel } from '@/stores/sessions/persistentMode';
 import { formatTokens } from '@/stores/sessions/stats';
 import { useSettingsStore } from '@/stores/settings';
 import { interceptRootCascadeEscape } from './modelPickerCascadeEsc';
@@ -349,6 +350,8 @@ interface ModelPickerProps<L extends SessionThinkingLevel = SessionThinkingLevel
   reasoningEnabled: boolean;
   /** 允许选择「自动」思考档位（主会话 / 默认模型设置）；未配全局分类器时灰显并提示 */
   allowAutoThinking?: boolean;
+  /** 仅主聊天会话可选，不能写入默认模型或子代理配置。 */
+  allowPersistentThinking?: boolean;
   thinkingLevel: L;
   /** 自动思考本轮解析出的具体档位（用于在触发器显示 自动 → 档位） */
   resolvedThinkingLevel?: ThinkingLevel;
@@ -833,6 +836,7 @@ export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLeve
   reasoningEnabled,
   thinkingLevel,
   allowAutoThinking = false,
+  allowPersistentThinking = false,
   resolvedThinkingLevel,
   modelCapabilityOverrides,
   reasoningMode,
@@ -1259,7 +1263,7 @@ export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLeve
         // 切模型只替换 provider/model id，条目覆盖仍保留；归一化必须按切换后的同一份覆盖计算。
         modelCapabilityOverrides
       );
-      if (thinkingLevel !== 'auto') {
+      if (thinkingLevel !== 'auto' && thinkingLevel !== 'persistent') {
         const persisted = persistClampedThinkingLevel(
           thinkingLevel,
           capability.declaredThinkingLevels
@@ -1297,20 +1301,25 @@ export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLeve
   const supportedLevels = capability.thinkingLevels;
   const visibleLevels = useMemo(() => visibleThinkingLevels(supportedLevels), [supportedLevels]);
   const reasoningUnsupported = capability.reasoning === false || supportedLevels?.length === 0;
+  const persistentAvailable =
+    allowPersistentThinking &&
+    !reasoningMode &&
+    !reasoningUnsupported &&
+    !currentVirtual &&
+    isPersistentModel(currentProvider, modelId);
   const displayedReasoningEnabled =
     !reasoningUnsupported && (reasoningMode ? reasoningMode === 'on' : reasoningEnabled);
   const displayedThinkingLevel: SessionThinkingLevel =
-    thinkingLevel === 'auto'
-      ? autoThinkingEnabled
+    thinkingLevel === 'persistent' && persistentAvailable
+      ? 'persistent'
+      : thinkingLevel === 'auto' && autoThinkingEnabled
         ? 'auto'
-        : visibleLevels.length > 0
-          ? clampProjectThinkingLevel('medium', visibleLevels)
-          : 'medium'
-      : visibleLevels.length > 0
-        ? clampProjectThinkingLevel(thinkingLevel, visibleLevels)
-        : thinkingLevel;
+        : clampProjectThinkingLevel(
+            thinkingLevel === 'auto' || thinkingLevel === 'persistent' ? 'medium' : thinkingLevel,
+            visibleLevels
+          );
   const displayedConcreteThinkingLevel: ThinkingLevel =
-    displayedThinkingLevel === 'auto'
+    displayedThinkingLevel === 'auto' || displayedThinkingLevel === 'persistent'
       ? (resolvedThinkingLevel ?? 'medium')
       : displayedThinkingLevel;
 
@@ -1330,11 +1339,23 @@ export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLeve
       if (reasoningEnabled && !reasoningInherited) normalizeReasoning(false);
       return;
     }
+    if (thinkingLevel === 'persistent') {
+      if (
+        !allowPersistentThinking ||
+        !reasoningEnabled ||
+        (currentProvider && !persistentAvailable)
+      )
+        normalizeThinking('medium');
+      return;
+    }
     if (!reasoningEnabled || thinkingLevel === 'auto') return;
     const persisted = persistClampedThinkingLevel(thinkingLevel, capability.declaredThinkingLevels);
     if (persisted && !thinkingInherited) normalizeThinking(persisted);
   }, [
     capability.declaredThinkingLevels,
+    allowPersistentThinking,
+    currentProvider,
+    persistentAvailable,
     reasoningUnsupported,
     reasoningEnabled,
     reasoningInherited,
@@ -1419,7 +1440,7 @@ export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLeve
               tabIndex={-1}
               data-thinking-tick={entry}
               aria-pressed={active}
-              disabled={visibleLevels.length === 1 && !autoThinkingEnabled}
+              disabled={visibleLevels.length === 1 && !autoThinkingEnabled && !persistentAvailable}
               onClick={() => onThinkingChange(entry as L)}
               className={cn(
                 'rounded-[5px] px-2.5 py-0.5 text-[11px] leading-4 transition-all disabled:pointer-events-none',
@@ -1484,12 +1505,14 @@ export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLeve
                 className="flex shrink-0 items-center gap-0.5 text-primary"
                 data-trigger-thinking={displayedThinkingLevel}
               >
-                <Brain className="size-3" />
-                {displayedThinkingLevel === 'auto'
-                  ? resolvedThinkingLevel
-                    ? `${t('Auto')} → ${t(LEVEL_LABEL_KEYS[resolvedThinkingLevel])}`
-                    : t('Auto')
-                  : t(LEVEL_LABEL_KEYS[displayedThinkingLevel])}
+                {displayedThinkingLevel !== 'persistent' && <Brain className="size-3" />}
+                {displayedThinkingLevel === 'persistent'
+                  ? `∞ ${t('Persistent')}`
+                  : displayedThinkingLevel === 'auto'
+                    ? resolvedThinkingLevel
+                      ? `${t('Auto')} → ${t(LEVEL_LABEL_KEYS[resolvedThinkingLevel])}`
+                      : t('Auto')
+                    : t(LEVEL_LABEL_KEYS[displayedThinkingLevel])}
               </span>
             ) : null}
           </span>
@@ -1874,6 +1897,31 @@ export function ModelPicker<L extends SessionThinkingLevel = SessionThinkingLeve
                 </div>
                 {!reasoningMode && thinkingLevelsControl}
               </div>
+              {persistentAvailable && (
+                <button
+                  type="button"
+                  data-thinking-tick="persistent"
+                  aria-pressed={displayedThinkingLevel === 'persistent'}
+                  title={t(
+                    'Keep working on long-running tasks. You may reach your usage limits sooner.'
+                  )}
+                  onClick={() => onThinkingChange('persistent' as L)}
+                  className={cn(
+                    'mt-1.5 flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-xs hover:bg-muted',
+                    displayedThinkingLevel === 'persistent'
+                      ? 'bg-primary/10 text-primary'
+                      : 'text-muted-foreground'
+                  )}
+                >
+                  <span aria-hidden="true" className="text-base leading-4">
+                    ∞
+                  </span>
+                  {t('Persistent')}
+                  {displayedThinkingLevel === 'persistent' && (
+                    <Check className="ml-auto size-3.5" />
+                  )}
+                </button>
+              )}
               {autoThinkingEnabled &&
                 displayedReasoningEnabled &&
                 visibleLevels.length > 0 &&

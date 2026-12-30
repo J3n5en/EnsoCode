@@ -233,6 +233,7 @@ import {
   classifyAutoThinking,
   createAutoThinkingExtension,
   DEFAULT_AUTO_THINKING_FALLBACK,
+  sessionThinkingState,
 } from './autoThinking';
 import { auxiliaryReasoning } from './auxiliaryReasoning';
 import {
@@ -379,6 +380,7 @@ import {
 import { pastedTextContextExtension } from './pastedTextContext';
 import { withPathHints } from './pathHints';
 import { PendingNotificationStore } from './pendingNotifications';
+import { createPersistentReasoning } from './persistentReasoning';
 import { type PersonaHolder, personaExtension } from './personaExtension';
 import { piDocsAvailabilityExtensions } from './piDocsPrompt';
 import { createSubmitPlanTool, PlanController, withPlanGate } from './planMode';
@@ -2963,17 +2965,21 @@ export class SessionSupervisor {
         }
         return;
       }
-      case 'set-thinking': {
+      case 'set-thinking':
+      case 'set-reasoning': {
         const managed = this.must(command.identity);
-        if (command.level === 'auto') {
-          const current = managed.session.thinkingLevel;
-          if (current !== 'off') managed.autoThinking.lastResolved = current;
-          managed.autoThinking.mode = 'auto';
-        } else {
-          managed.autoThinking.mode = 'fixed';
-          managed.autoThinking.lastResolved = command.level;
-          managed.session.setThinkingLevel(command.level);
+        const { session, autoThinking } = managed;
+        if (command.type === 'set-reasoning') {
+          if (session.model) applyReasoningToModel(session.model, command.enabled, managed.modelId);
+          if (!command.enabled || !command.level) return;
         }
+        const fallback =
+          command.type === 'set-thinking' && session.thinkingLevel !== 'off'
+            ? session.thinkingLevel
+            : autoThinking.lastResolved;
+        Object.assign(autoThinking, sessionThinkingState(command.level, fallback));
+        if (command.type === 'set-reasoning' || autoThinking.mode === 'fixed')
+          session.setThinkingLevel(autoThinking.lastResolved);
         return;
       }
       case 'set-model': {
@@ -3020,23 +3026,6 @@ export class SessionSupervisor {
       case 'set-system-prompt': {
         const managed = this.must(command.identity);
         if (managed.persona) managed.persona.current = command.systemPrompt;
-        return;
-      }
-      case 'set-reasoning': {
-        const managed = this.must(command.identity);
-        if (managed.session.model) {
-          applyReasoningToModel(managed.session.model, command.enabled, managed.modelId);
-        }
-        if (command.enabled && command.level) {
-          if (command.level === 'auto') {
-            managed.autoThinking.mode = 'auto';
-            managed.session.setThinkingLevel(managed.autoThinking.lastResolved);
-          } else {
-            managed.autoThinking.mode = 'fixed';
-            managed.autoThinking.lastResolved = command.level;
-            managed.session.setThinkingLevel(command.level);
-          }
-        }
         return;
       }
       case 'approval-respond':
@@ -3654,11 +3643,7 @@ export class SessionSupervisor {
       : undefined;
     const reminders = new SystemReminderRegistry();
     const persona: PersonaHolder | undefined = systemPrompt ? { current: systemPrompt } : undefined;
-    const autoThinkingState: AutoThinkingSessionState = {
-      mode: thinkingLevel === 'auto' ? 'auto' : 'fixed',
-      lastResolved:
-        thinkingLevel && thinkingLevel !== 'auto' ? thinkingLevel : DEFAULT_AUTO_THINKING_FALLBACK,
-    };
+    const autoThinkingState = sessionThinkingState(thinkingLevel);
     // 停用记忆的会话不读侧车：Main 此时不更新它，里面是停用前的旧内容
     let currentSidecar =
       this.options.dataDir && toolEnabled('memory')
@@ -5228,6 +5213,7 @@ export class SessionSupervisor {
     this.bindAutoRetryLimit(session);
     const stream = session.agent?.streamFunction;
     if (stream) {
+      const persistent = createPersistentReasoning();
       const privacySink = (report: MaskReport, model: { provider: string; id: string }) => {
         const record: PrivacyMaskRecord = {
           at: Date.now(),
@@ -5257,11 +5243,13 @@ export class SessionSupervisor {
               requestOptions
             );
             const options = nativeRequest.options;
+            let request = options;
             if (
               !session.isCompacting &&
-              options?.sessionId === session.sessionId &&
+              options &&
+              options.sessionId === session.sessionId &&
               this.sessions.get(identity.sessionId) === managed
-            )
+            ) {
               managed.forkBase = {
                 model,
                 messages: [...context.messages],
@@ -5273,6 +5261,12 @@ export class SessionSupervisor {
                   ? { provider: session.model.provider, id: session.model.id }
                   : { provider: model.provider, id: model.id },
               };
+              request = persistent(
+                managed.autoThinking.mode === 'persistent' ? managed.currentTurnId : undefined,
+                model,
+                options
+              );
+            }
             return runWithRequestBodyObserver(
               (usage) => {
                 // 共享 runtime/provider 不意味着共享会话；释放、换代或换模型后的尾回调不能污染新投影。
@@ -5290,7 +5284,7 @@ export class SessionSupervisor {
                   usage,
                 });
               },
-              () => nativeRequest.send(() => stream.call(session.agent, model, context, options)),
+              () => nativeRequest.send(() => stream.call(session.agent, model, context, request)),
               { sessionId: session.sessionId, signal: options?.signal }
             );
           },

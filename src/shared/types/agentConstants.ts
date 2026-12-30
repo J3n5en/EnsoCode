@@ -7,8 +7,8 @@ export const TURN_REPORT_MAX_CHARS = 8000;
 export const THINKING_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const;
 export type ThinkingLevel = (typeof THINKING_LEVELS)[number];
 
-/** 会话思考档位配置：auto 由全局分类器按轮动态选档，其余为显式固定档位 */
-export const SESSION_THINKING_LEVELS = ['auto', ...THINKING_LEVELS] as const;
+/** auto 按轮选档，persistent 使用服务端截止时间，两者都不是固定的推理强度。 */
+export const SESSION_THINKING_LEVELS = ['auto', ...THINKING_LEVELS, 'persistent'] as const;
 export type SessionThinkingLevel = (typeof SESSION_THINKING_LEVELS)[number];
 
 export const isSessionThinkingLevel = (value: unknown): value is SessionThinkingLevel =>

@@ -59,13 +59,15 @@ async function setText(text: string, offset = text.length) {
 
 async function render(
   onSend: (payload: ComposerPayload) => boolean = () => true,
-  commands: { name: string; description: string }[] = COMMANDS
+  commands: { name: string; description: string }[] = COMMANDS,
+  onPersistent?: () => void
 ) {
   await act(async () =>
     root.render(
       <Composer
         focusKey="main"
         commands={commands}
+        onPersistent={onPersistent}
         running={false}
         busy={false}
         autoFocus={false}
@@ -125,6 +127,20 @@ afterEach(async () => {
 });
 
 describe('Composer 中间 / 补全', () => {
+  it('选中 /persistent 只切模式，保留正文且不发送命令', async () => {
+    const onSend = vi.fn(() => true);
+    const activate = vi.fn();
+    await render(onSend, [{ name: '/persistent', description: 'Persistent' }], activate);
+    await setText('/per keep this draft', 4);
+    expect(commandNames()).toEqual(['/persistent']);
+    await press('Enter');
+    expect(activate).toHaveBeenCalledOnce();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(bodyText().trim()).toBe('keep this draft');
+    await press('Enter');
+    expect(onSend).toHaveBeenCalledWith(expect.objectContaining({ text: 'keep this draft' }));
+  });
+
   it('开头的 / 仍列出全部命令，上下键和回车可选中', async () => {
     await render();
     await setText('/');
