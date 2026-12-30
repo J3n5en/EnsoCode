@@ -3,8 +3,6 @@ import { type RefObject, useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
-import { openSideQuestionTab } from '@/lib/sidePanelDock';
-import { useSessionsStore } from '@/stores/sessions';
 import { useSettingsStore } from '@/stores/settings';
 import { insertComposerQuote } from './composerMentionBridge';
 import {
@@ -132,8 +130,12 @@ export function QuoteSelectionButton({
         onClick={() => {
           const quote = buildQuoteSegment(anchor.text);
           if (!quote) return;
-          useSessionsStore.getState().enqueueSideQuestionQuote(conversationId, quote);
-          openSideQuestionTab(conversationId);
+          void Promise.all([import('@/stores/sessions'), import('@/lib/sidePanelDock')]).then(
+            ([{ useSessionsStore }, { openSideQuestionTab }]) => {
+              useSessionsStore.getState().enqueueSideQuestionQuote(conversationId, quote);
+              openSideQuestionTab(conversationId);
+            }
+          );
           window.getSelection()?.removeAllRanges();
           setAnchor(null);
         }}
