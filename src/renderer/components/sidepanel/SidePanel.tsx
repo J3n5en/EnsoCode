@@ -973,8 +973,10 @@ function SidePanelHeaderActions({
                 ? undefined
                 : () => addFilesPanel(containerApi, conversationId, projectId, t('Files'))
             }
-            onNewArtifacts={() =>
-              addArtifactsPanel(containerApi, conversationId, projectId, t('Artifacts'))
+            onNewArtifacts={
+              secretary
+                ? undefined
+                : () => addArtifactsPanel(containerApi, conversationId, projectId, t('Artifacts'))
             }
             onNewBrowser={
               browserAvailable
@@ -1119,8 +1121,11 @@ function Watermark(props: IWatermarkPanelProps) {
               ? undefined
               : () => addFilesPanel(props.containerApi, conversationId, projectId, t('Files'))
           }
-          onNewArtifacts={() =>
-            addArtifactsPanel(props.containerApi, conversationId, projectId, t('Artifacts'))
+          onNewArtifacts={
+            secretary
+              ? undefined
+              : () =>
+                  addArtifactsPanel(props.containerApi, conversationId, projectId, t('Artifacts'))
           }
           onNewBrowser={
             browserAvailable
@@ -1452,6 +1457,7 @@ function ConversationDock({
       if (
         panel.id === 'changes' ||
         panel.id === 'files' ||
+        panel.id === 'artifacts' ||
         panel.id === 'secretary' ||
         panel.id.startsWith('plugin:')
       )

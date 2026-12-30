@@ -30,6 +30,13 @@ import {
   X,
 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { openSidePanelBrowserUrl } from '@/lib/sidePanelDock';
@@ -445,22 +452,42 @@ export function ArtifactViewer({
           {versions.length > 0 && (
             <label className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
               <History className="h-3 w-3" />
-              <select
-                value={viewedVersion ?? headVersion}
-                onChange={(e) => {
-                  const v = Number(e.target.value);
-                  setViewedVersion(v === headVersion ? null : v);
-                  setCompareBefore(null);
-                }}
-                className="rounded border border-border bg-background px-1 py-0.5 font-mono text-[11px] text-foreground"
-              >
-                {[...versions].reverse().map((ver) => (
-                  <option key={ver.version} value={ver.version}>
-                    v{ver.version}
-                    {ver.version === headVersion ? ` (${t('Latest')})` : ''}
-                  </option>
-                ))}
-              </select>
+              {(() => {
+                const ordered = [...versions].reverse();
+                const items = Object.fromEntries(
+                  ordered.map((ver) => [
+                    String(ver.version),
+                    `v${ver.version}${ver.version === headVersion ? ` (${t('Latest')})` : ''}`,
+                  ])
+                );
+                return (
+                  <Select
+                    items={items}
+                    value={String(viewedVersion ?? headVersion)}
+                    onValueChange={(next) => {
+                      if (!next) return;
+                      const v = Number(next);
+                      setViewedVersion(v === headVersion ? null : v);
+                      setCompareBefore(null);
+                    }}
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      className="h-6 min-h-6 w-auto min-w-16 gap-1 px-1.5 font-mono text-[11px]"
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {ordered.map((ver) => (
+                        <SelectItem key={ver.version} value={String(ver.version)}>
+                          v{ver.version}
+                          {ver.version === headVersion ? ` (${t('Latest')})` : ''}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                );
+              })()}
             </label>
           )}
         </div>

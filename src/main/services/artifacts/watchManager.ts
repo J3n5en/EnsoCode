@@ -85,6 +85,12 @@ export class ArtifactWatchManager {
     this.closeEntry(conversationId, entry);
   }
 
+  release(conversationId: string): void {
+    const entry = this.entries.get(conversationId);
+    if (!entry) return;
+    this.closeEntry(conversationId, entry);
+  }
+
   notifyChanged(conversationId: string): void {
     this.emitNow(conversationId, true);
   }

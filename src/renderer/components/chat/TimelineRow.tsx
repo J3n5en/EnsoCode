@@ -359,6 +359,10 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
         a.approvalReview === b.approvalReview &&
         a.plan?.title === b.plan?.title &&
         a.plan?.text === b.plan?.text &&
+        a.artifactCard?.action === b.artifactCard?.action &&
+        a.artifactCard?.path === b.artifactCard?.path &&
+        a.artifactCard?.title === b.artifactCard?.title &&
+        a.artifactCard?.summary === b.artifactCard?.summary &&
         a.sentMessage === b.sentMessage &&
         a.memoryContent === b.memoryContent &&
         a.ask?.question === b.ask?.question &&

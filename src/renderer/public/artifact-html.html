@@ -44,7 +44,9 @@
         let pickMsg = null;
         let paramsMsg = null;
         let started = false;
-        const up = (message) => window.parent.postMessage(message, '*');
+        const parentOrigin =
+          location.origin && location.origin !== 'null' ? location.origin : '*';
+        const up = (message) => window.parent.postMessage(message, parentOrigin);
         const ALLOWED_UP = new Set([
           'enso-artifact-height',
           'enso-artifact-error',
@@ -55,11 +57,12 @@
         window.addEventListener('message', (event) => {
           const data = event.data;
           if (!data || typeof data !== 'object') return;
-          if (event.source === inner.contentWindow) {
+          if (event.source === inner.contentWindow && event.origin === 'null') {
             if (ALLOWED_UP.has(data.type)) up(data);
             return;
           }
           if (event.source !== window.parent) return;
+          if (parentOrigin !== '*' && event.origin !== parentOrigin) return;
           if (data.type === 'enso-artifact-init' && !started && typeof data.srcdoc === 'string') {
             applyShellTheme(data.theme);
             started = true;

@@ -148,10 +148,18 @@ function cssVarLines(tokens: ArtifactThemeTokens): string {
     .join('');
 }
 
+function sanitizeCssCustomPropertyValue(raw: string): string {
+  return raw.replace(/[{};<>\\\r\n]/g, '');
+}
+
 function initialParamCss(code: string): string {
   const params = extractArtifactParams(code);
   if (params.length === 0) return '';
-  return params.map((p) => `--param-${p.name}:${formatParamCssValue(p, p.value)};`).join('');
+  return params
+    .map(
+      (p) => `--param-${p.name}:${sanitizeCssCustomPropertyValue(formatParamCssValue(p, p.value))};`
+    )
+    .join('');
 }
 
 function buildBridgeScript(theme: VizTheme, inlineMode: boolean, rawSource: string): string {
@@ -256,6 +264,7 @@ function buildBridgeScript(theme: VizTheme, inlineMode: boolean, rawSource: stri
     '},true);',
     "document.addEventListener('click',(e)=>{if(pickMode){e.preventDefault();e.stopPropagation()}},true);",
     "window.addEventListener('message',(event)=>{",
+    '  if(event.source!==window.parent)return;',
     "  const d=event.data;if(!d||typeof d!=='object')return;",
     "  if(d.type==='enso-artifact-theme'){applyTheme(d.theme,d.tokens)}",
     "  else if(d.type==='enso-artifact-pick-mode'){pickMode=Boolean(d.enabled);if(!pickMode){clearHover();dragStart=null;if(marqueeEl)marqueeEl.style.display='none'}}",
@@ -284,10 +293,16 @@ export function buildArtifactHtmlDocument(params: {
 
   const trimmed = injected.trim();
   if (/<head[\s>]/i.test(trimmed)) {
-    return trimmed.replace(/<head([^>]*)>/i, `<head$1>\n${headInject}`);
+    return trimmed.replace(
+      /<head([^>]*)>/i,
+      (_m, attrs: string) => `<head${attrs}>\n${headInject}`
+    );
   }
   if (/<html[\s>]/i.test(trimmed)) {
-    return trimmed.replace(/<html([^>]*)>/i, `<html$1><head>${headInject}</head>`);
+    return trimmed.replace(
+      /<html([^>]*)>/i,
+      (_m, attrs: string) => `<html${attrs}><head>${headInject}</head>`
+    );
   }
   return `<!doctype html><html class="${theme}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${headInject}</head><body>${injected}</body></html>`;
 }

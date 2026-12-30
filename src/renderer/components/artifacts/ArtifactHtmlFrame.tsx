@@ -60,25 +60,28 @@ export function ArtifactHtmlFrame({
   useEffect(() => {
     const frame = frameRef.current;
     if (!frame) return;
+    const expectedOrigin =
+      window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
     const onMessage = (event: MessageEvent) => {
       if (!frame.contentWindow || event.source !== frame.contentWindow) return;
+      if (expectedOrigin !== '*' && event.origin !== expectedOrigin) return;
       const data = event.data as Record<string, unknown> | null;
       if (!data || typeof data !== 'object') return;
       switch (data.type) {
         case 'enso-artifact-ready':
           frame.contentWindow.postMessage(
             { type: 'enso-artifact-init', srcdoc: doc.srcdoc, theme: themeRef.current },
-            '*'
+            expectedOrigin
           );
-          frame.contentWindow.postMessage(artifactThemeMessage(themeRef.current), '*');
+          frame.contentWindow.postMessage(artifactThemeMessage(themeRef.current), expectedOrigin);
           frame.contentWindow.postMessage(
             { type: 'enso-artifact-pick-mode', enabled: pickModeRef.current },
-            '*'
+            expectedOrigin
           );
           if (paramsRef.current) {
             frame.contentWindow.postMessage(
               { type: 'enso-artifact-params', values: paramsRef.current },
-              '*'
+              expectedOrigin
             );
           }
           break;
@@ -127,21 +130,27 @@ export function ArtifactHtmlFrame({
   }, [doc.srcdoc]);
 
   useEffect(() => {
-    frameRef.current?.contentWindow?.postMessage(artifactThemeMessage(theme), '*');
+    const targetOrigin =
+      window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
+    frameRef.current?.contentWindow?.postMessage(artifactThemeMessage(theme), targetOrigin);
   }, [theme]);
 
   useEffect(() => {
+    const targetOrigin =
+      window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
     frameRef.current?.contentWindow?.postMessage(
       { type: 'enso-artifact-pick-mode', enabled: pickMode },
-      '*'
+      targetOrigin
     );
   }, [pickMode]);
 
   useEffect(() => {
     if (!paramValues) return;
+    const targetOrigin =
+      window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
     frameRef.current?.contentWindow?.postMessage(
       { type: 'enso-artifact-params', values: paramValues },
-      '*'
+      targetOrigin
     );
   }, [paramValues]);
 

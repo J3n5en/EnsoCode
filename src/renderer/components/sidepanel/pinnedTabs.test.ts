@@ -10,6 +10,7 @@ describe('pinnableTabForId', () => {
   it('给可固定的面板一个稳定身份，秘书面板没有图钉', () => {
     expect(pinnableTabForId('changes')).toBe('changes');
     expect(pinnableTabForId('files')).toBe('files');
+    expect(pinnableTabForId('artifacts')).toBe('artifacts');
     expect(pinnableTabForId('workflow')).toBe('workflow');
     expect(pinnableTabForId('browser')).toBe('browser');
     expect(pinnableTabForId('browser:abc')).toBe('browser');
@@ -74,6 +75,7 @@ describe('planPinnedPanels', () => {
           'terminal',
           'changes',
           'files',
+          'artifacts',
           'btw',
           'workflow',
           'browser',

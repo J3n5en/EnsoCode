@@ -1,5 +1,12 @@
 import type { ArtifactPageParam, ArtifactParamValue } from '@shared/artifactParams';
 import { RotateCcw, Save } from 'lucide-react';
+import {
+  Select,
+  SelectItem,
+  SelectPopup,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select';
 import { useI18n } from '@/i18n';
 
 export function ArtifactParamsPanel({
@@ -100,17 +107,27 @@ export function ArtifactParamsPanel({
                 />
               )}
               {param.type === 'choice' && (
-                <select
+                <Select
+                  items={Object.fromEntries(param.options.map((opt) => [opt, opt]))}
                   value={String(current)}
-                  onChange={(e) => onChange(param.name, e.target.value)}
-                  className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-foreground"
+                  onValueChange={(next) => {
+                    if (typeof next === 'string') onChange(param.name, next);
+                  }}
                 >
-                  {param.options.map((opt) => (
-                    <option key={opt} value={opt}>
-                      {opt}
-                    </option>
-                  ))}
-                </select>
+                  <SelectTrigger
+                    size="sm"
+                    className="h-6 min-h-6 w-auto min-w-20 px-1.5 text-[11px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {param.options.map((opt) => (
+                      <SelectItem key={opt} value={opt}>
+                        {opt}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
               )}
               {param.type === 'text' && (
                 <input

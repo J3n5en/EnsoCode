@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -280,5 +280,108 @@ describe('agent/artifacts/store & tool', () => {
         body: '再微调一下',
       })?.status
     ).toBe('draft');
+  });
+
+  it('拒绝悬空符号链接与符号链接会话根目录逃逸', () => {
+    writeArtifact({
+      agentDataDir: root,
+      conversationId: 'conv-sym',
+      relPath: 'ok.md',
+      content: 'ok',
+    });
+    const dir = resolveArtifactFilePath(root, 'conv-sym', 'ok.md')!.dir;
+    const outsideMissing = path.join(root, 'never-existed-outside.md');
+    symlinkSync(outsideMissing, path.join(dir, 'dangling.md'));
+
+    expect(resolveArtifactFilePath(root, 'conv-sym', 'dangling.md')).toBeNull();
+    expect(() =>
+      writeArtifact({
+        agentDataDir: root,
+        conversationId: 'conv-sym',
+        relPath: 'dangling.md',
+        content: 'pwned',
+      })
+    ).toThrow();
+    expect(existsSync(outsideMissing)).toBe(false);
+
+    // 整个会话目录本身是符号链接指向外部时同样拒绝
+    const outsideDir = path.join(root, 'outside-dir');
+    mkdirSync(outsideDir, { recursive: true });
+    symlinkSync(outsideDir, path.join(root, 'artifacts', 'conv-root-sym'));
+    expect(resolveArtifactFilePath(root, 'conv-root-sym', 'a.md')).toBeNull();
+    expect(() =>
+      writeArtifact({
+        agentDataDir: root,
+        conversationId: 'conv-root-sym',
+        relPath: 'a.md',
+        content: 'pwned',
+      })
+    ).toThrow();
+    expect(existsSync(path.join(outsideDir, 'a.md'))).toBe(false);
+  });
+
+  it('forkArtifactDir 复制模式保留版本历史与评论线程，引用模式可读父版本', () => {
+    writeArtifact({
+      agentDataDir: root,
+      conversationId: 'src-fork',
+      relPath: 'spec.md',
+      content: 'v1 body',
+    });
+    writeArtifact({
+      agentDataDir: root,
+      conversationId: 'src-fork',
+      relPath: 'spec.md',
+      content: 'v2 body',
+    });
+    createCommentThread({
+      agentDataDir: root,
+      conversationId: 'src-fork',
+      relPath: 'spec.md',
+      body: 'Keep this comment',
+      selection: { kind: 'full_file' },
+    });
+
+    const copied = forkArtifactDir(root, 'src-fork', 'dst-copied', { maxCopyBytes: 100_000 });
+    expect(copied.mode).toBe('copied');
+    expect(listArtifactVersions(root, 'dst-copied', 'spec.md').map((v) => v.version)).toEqual([
+      1, 2,
+    ]);
+    expect(readArtifact(root, 'dst-copied', 'spec.md', 1)).toMatchObject({
+      ok: true,
+      version: 1,
+      content: 'v1 body',
+    });
+    expect(listCommentThreads(root, 'dst-copied', 'spec.md')).toHaveLength(1);
+
+    const referenced = forkArtifactDir(root, 'src-fork', 'dst-ref', { readOnlyOnly: true });
+    expect(referenced.mode).toBe('referenced');
+    expect(listArtifactVersions(root, 'dst-ref', 'spec.md').map((v) => v.version)).toEqual([1, 2]);
+    expect(readArtifact(root, 'dst-ref', 'spec.md', 1)).toMatchObject({
+      ok: true,
+      version: 1,
+      content: 'v1 body',
+    });
+  });
+
+  it('不存在或只读继承的产物不允许创建评论或污染评审状态', () => {
+    expect(
+      createCommentThread({
+        agentDataDir: root,
+        conversationId: 'conv-ghost',
+        relPath: 'missing.md',
+        body: 'orphan',
+        selection: { kind: 'full_file' },
+      })
+    ).toBeNull();
+    const ghostReview = updateArtifactReviewState({
+      agentDataDir: root,
+      conversationId: 'conv-ghost',
+      relPath: 'missing.md',
+      approvalStatus: 'approved',
+    });
+    expect(ghostReview.snapshot).toBeNull();
+    expect(
+      existsSync(path.join(root, 'artifacts', 'conv-ghost', '.enso-artifacts', 'meta.json'))
+    ).toBe(false);
   });
 });

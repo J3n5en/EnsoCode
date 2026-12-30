@@ -175,10 +175,15 @@ export function writeArtifactParamValues(
     }
   }
   if (!changed) return html;
-  const safeJson = JSON.stringify(nextObj, null, 2).replace(/<\//g, '<\\/');
+  const safeJson = JSON.stringify(nextObj, null, 2)
+    .replace(/</g, '\\u003c')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
   const fullMatch = match[0];
   const openEnd = fullMatch.indexOf('>') + 1;
-  const closeStart = fullMatch.lastIndexOf('</script>');
+  const closeMatch = /<\/script\s*>$/i.exec(fullMatch);
+  if (!closeMatch) return html;
+  const closeStart = closeMatch.index;
   const replaced = `${fullMatch.slice(0, openEnd)}\n${safeJson}\n${fullMatch.slice(closeStart)}`;
   return html.slice(0, match.index) + replaced + html.slice(match.index + fullMatch.length);
 }

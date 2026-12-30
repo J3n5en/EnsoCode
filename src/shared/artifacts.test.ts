@@ -184,6 +184,20 @@ describe('shared/artifacts', () => {
     expect(reparsed.map((p) => p.value)).toEqual(['#10b981', 24, true, 'list']);
   });
 
+  it('writeArtifactParamValues 兼容大写 </SCRIPT> 并转义 < 避免脚本标签/注释逃逸', () => {
+    const html = [
+      '<script type="application/json" data-enso-params>',
+      '{"label":{"type":"text","label":"Label","value":"init"}}',
+      '</SCRIPT><p>tail</p>',
+    ].join('\n');
+    const updated = writeArtifactParamValues(html, {
+      label: '</script><!--<img src=x>',
+    });
+    expect(updated).toContain('</SCRIPT><p>tail</p>');
+    expect(updated).not.toContain('</script><!--');
+    expect(extractArtifactParams(updated)[0]?.value).toBe('</script><!--<img src=x>');
+  });
+
   it('支持解析相对路径与 file:/// 的内嵌产物路径及选区校验', () => {
     expect(extractEmbedTargetPath('dashboard.html')).toBe('dashboard.html');
     expect(extractEmbedTargetPath('file:///Users/a/agent/artifacts/conv-1/charts/perf.html')).toBe(

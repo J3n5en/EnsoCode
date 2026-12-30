@@ -1,4 +1,4 @@
-import { copyFileSync } from 'node:fs';
+import { copyFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { app, type IpcInvokeEvent, ipcMain, shell } from '@platform';
 import {
@@ -20,6 +20,7 @@ import {
   normalizeArtifactRelPath,
   parseArtifactSelection,
 } from '@shared/artifacts';
+import { isExternalFileOpenBlocked } from '@shared/fileOpening';
 import { IPC_CHANNELS } from '@shared/types/ipc';
 import {
   createCommentThread,
@@ -36,6 +37,7 @@ import {
   writeArtifact,
 } from '../../agent/artifacts/store';
 import { ArtifactWatchManager } from '../services/artifacts/watchManager';
+import { isMainRenderer } from '../services/renderers';
 
 export interface ArtifactDesktopBridge {
   pickSavePath(event: IpcInvokeEvent, defaultFileName: string): Promise<string | null>;
@@ -50,6 +52,10 @@ let watchManager: ArtifactWatchManager | null = null;
 
 export function setArtifactDesktopBridge(bridge: ArtifactDesktopBridge | null): void {
   desktopBridge = bridge;
+}
+
+export function releaseArtifactWatch(conversationId: string): void {
+  watchManager?.release(conversationId);
 }
 
 function agentDataDir(): string {
@@ -98,12 +104,14 @@ function extractDataUrlImages(
 }
 
 export function registerArtifactHandlers(): void {
-  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_LIST, (_event, raw: unknown): ArtifactSnapshot[] => {
+  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_LIST, (event, raw: unknown): ArtifactSnapshot[] => {
+    if (!isMainRenderer(event.sender.id)) return [];
     const id = convIdOf(asRecord(raw));
     return id ? listArtifactSnapshots(agentDataDir(), id) : [];
   });
 
-  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_READ, (_event, raw: unknown): ArtifactReadResult => {
+  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_READ, (event, raw: unknown): ArtifactReadResult => {
+    if (!isMainRenderer(event.sender.id)) return { ok: false, error: 'not authorized' };
     const req = asRecord(raw);
     const id = convIdOf(req);
     const relPath = relPathOf(req);
@@ -115,14 +123,16 @@ export function registerArtifactHandlers(): void {
     return readArtifact(agentDataDir(), id, relPath, version);
   });
 
-  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_WATCH, (_event, raw: unknown): boolean => {
+  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_WATCH, (event, raw: unknown): boolean => {
+    if (!isMainRenderer(event.sender.id)) return false;
     const id = convIdOf(asRecord(raw));
     if (!id) return false;
     getWatchManager().watch(id);
     return true;
   });
 
-  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_UNWATCH, (_event, raw: unknown): boolean => {
+  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_UNWATCH, (event, raw: unknown): boolean => {
+    if (!isMainRenderer(event.sender.id)) return false;
     const id = convIdOf(asRecord(raw));
     if (!id) return false;
     getWatchManager().unwatch(id);
@@ -131,7 +141,8 @@ export function registerArtifactHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.ARTIFACTS_SAVE_EDIT,
-    (_event, raw: unknown): ArtifactSaveEditResult => {
+    (event, raw: unknown): ArtifactSaveEditResult => {
+      if (!isMainRenderer(event.sender.id)) return { ok: false, error: 'not authorized' };
       const req = asRecord(raw);
       const id = convIdOf(req);
       const relPath = relPathOf(req);
@@ -162,7 +173,8 @@ export function registerArtifactHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.ARTIFACTS_VERSIONS,
-    (_event, raw: unknown): ArtifactVersionSummary[] => {
+    (event, raw: unknown): ArtifactVersionSummary[] => {
+      if (!isMainRenderer(event.sender.id)) return [];
       const req = asRecord(raw);
       const id = convIdOf(req);
       const relPath = relPathOf(req);
@@ -172,7 +184,8 @@ export function registerArtifactHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.ARTIFACTS_RESTORE_VERSION,
-    (_event, raw: unknown): ArtifactSaveEditResult => {
+    (event, raw: unknown): ArtifactSaveEditResult => {
+      if (!isMainRenderer(event.sender.id)) return { ok: false, error: 'not authorized' };
       const req = asRecord(raw);
       const id = convIdOf(req);
       const relPath = relPathOf(req);
@@ -187,7 +200,8 @@ export function registerArtifactHandlers(): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_DELETE, (_event, raw: unknown): boolean => {
+  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_DELETE, (event, raw: unknown): boolean => {
+    if (!isMainRenderer(event.sender.id)) return false;
     const req = asRecord(raw);
     const id = convIdOf(req);
     const relPath = relPathOf(req);
@@ -200,6 +214,7 @@ export function registerArtifactHandlers(): void {
   ipcMain.handle(
     IPC_CHANNELS.ARTIFACTS_EXPORT,
     async (event, raw: unknown): Promise<ArtifactExportResult> => {
+      if (!isMainRenderer(event.sender.id)) return { ok: false, error: 'not authorized' };
       const req = asRecord(raw);
       const id = convIdOf(req);
       const relPath = relPathOf(req);
@@ -227,6 +242,7 @@ export function registerArtifactHandlers(): void {
   ipcMain.handle(
     IPC_CHANNELS.ARTIFACTS_OPEN_WINDOW,
     async (event, raw: unknown): Promise<ArtifactOpenWindowResult> => {
+      if (!isMainRenderer(event.sender.id)) return { ok: false, error: 'not authorized' };
       const req = asRecord(raw);
       const id = convIdOf(req);
       const relPath = relPathOf(req);
@@ -246,6 +262,15 @@ export function registerArtifactHandlers(): void {
           title: artifactDisplayTitle(snapshot),
         });
       }
+      try {
+        const st = statSync(snapshot.absolutePath);
+        if ((st.mode & 0o111) !== 0 || isExternalFileOpenBlocked(snapshot.relPath)) {
+          shell.showItemInFolder(snapshot.absolutePath);
+          return { ok: true };
+        }
+      } catch {
+        return { ok: false, error: 'Artifact file unreadable' };
+      }
       const failure = await shell.openPath(snapshot.absolutePath);
       return failure ? { ok: false, error: failure } : { ok: true };
     }
@@ -253,7 +278,8 @@ export function registerArtifactHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.ARTIFACTS_COMMENTS_LIST,
-    (_event, raw: unknown): ArtifactCommentThread[] => {
+    (event, raw: unknown): ArtifactCommentThread[] => {
+      if (!isMainRenderer(event.sender.id)) return [];
       const req = asRecord(raw);
       const id = convIdOf(req);
       if (!id) return [];
@@ -267,7 +293,8 @@ export function registerArtifactHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.ARTIFACTS_COMMENTS_CREATE,
-    (_event, raw: unknown): ArtifactCommentThread | null => {
+    (event, raw: unknown): ArtifactCommentThread | null => {
+      if (!isMainRenderer(event.sender.id)) return null;
       const req = asRecord(raw);
       const id = convIdOf(req);
       const relPath = relPathOf(req);
@@ -288,7 +315,8 @@ export function registerArtifactHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.ARTIFACTS_COMMENTS_REPLY,
-    (_event, raw: unknown): ArtifactCommentThread | null => {
+    (event, raw: unknown): ArtifactCommentThread | null => {
+      if (!isMainRenderer(event.sender.id)) return null;
       const req = asRecord(raw);
       const id = convIdOf(req);
       const relPath = relPathOf(req);
@@ -310,7 +338,8 @@ export function registerArtifactHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.ARTIFACTS_COMMENTS_RESOLVE,
-    (_event, raw: unknown): ArtifactCommentThread | null => {
+    (event, raw: unknown): ArtifactCommentThread | null => {
+      if (!isMainRenderer(event.sender.id)) return null;
       const req = asRecord(raw);
       const id = convIdOf(req);
       const relPath = relPathOf(req);
@@ -331,7 +360,8 @@ export function registerArtifactHandlers(): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_COMMENTS_DELETE, (_event, raw: unknown): boolean => {
+  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_COMMENTS_DELETE, (event, raw: unknown): boolean => {
+    if (!isMainRenderer(event.sender.id)) return false;
     const req = asRecord(raw);
     const id = convIdOf(req);
     const relPath = relPathOf(req);
@@ -344,7 +374,8 @@ export function registerArtifactHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.ARTIFACTS_REVIEW_SUBMIT,
-    (_event, raw: unknown): ArtifactReviewSubmitResult => {
+    (event, raw: unknown): ArtifactReviewSubmitResult => {
+      if (!isMainRenderer(event.sender.id)) return { ok: false, error: 'not authorized' };
       const req = asRecord(raw);
       const id = convIdOf(req);
       const relPath = relPathOf(req);
@@ -385,7 +416,8 @@ export function registerArtifactHandlers(): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_PROCEED, (_event, raw: unknown): ArtifactProceedResult => {
+  ipcMain.handle(IPC_CHANNELS.ARTIFACTS_PROCEED, (event, raw: unknown): ArtifactProceedResult => {
+    if (!isMainRenderer(event.sender.id)) return { ok: false, error: 'not authorized' };
     const req = asRecord(raw);
     const id = convIdOf(req);
     const relPath = relPathOf(req);

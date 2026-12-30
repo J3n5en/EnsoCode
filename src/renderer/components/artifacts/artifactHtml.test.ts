@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { writeArtifactParamValues } from '@shared/artifactParams';
 import { ARTIFACT_SOURCE_ATTR } from '@shared/artifactSource';
 import { describe, expect, it } from 'vitest';
 import { ARTIFACT_HTML_CSP, artifactThemeTokens, buildArtifactHtmlDocument } from './artifactHtml';
@@ -29,5 +30,33 @@ describe('artifactHtml offline sandbox document', () => {
     expect(shell).toContain('inner.style.colorScheme = next');
     expect(shell).toContain("new URLSearchParams(location.search).get('theme')");
     expect(shell).toContain('background: transparent;');
+  });
+
+  it('参数值含 </style> 与 JS 替换特殊符号 $ 时不破坏样式块或重复文档', () => {
+    const base = `<!doctype html><html><head><title>Safe</title></head><body>
+<script type="application/json" data-enso-params>${JSON.stringify({
+      note: {
+        type: 'text',
+        label: 'Note',
+        value: 'init',
+      },
+    })}</script>
+<p>UniqueBodyMarker</p>
+</body></html>`;
+    const code = writeArtifactParamValues(base, {
+      note: "x}</style><script>alert(1)</script>$'$$",
+    });
+    const doc = buildArtifactHtmlDocument({ code, theme: 'light' });
+    const head = doc.slice(0, doc.indexOf('</head>'));
+    expect(head).not.toContain('<script>alert(1)');
+    expect(head).toContain('--param-note:');
+    expect(doc.match(/UniqueBodyMarker/g)).toHaveLength(1);
+  });
+
+  it('沙箱壳与内层桥接校验 postMessage origin/source', () => {
+    const shell = readFileSync(new URL('../../public/artifact-html.html', import.meta.url), 'utf8');
+    expect(shell).toContain('event.origin');
+    const doc = buildArtifactHtmlDocument({ code: '<p>hi</p>', theme: 'dark' });
+    expect(doc).toContain('event.source!==window.parent');
   });
 });

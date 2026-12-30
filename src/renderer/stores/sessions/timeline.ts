@@ -1,5 +1,5 @@
 import type { ApprovalReviewRecord } from '@shared/approvalReviewRecord';
-import { resolveUrlArtifactPath } from '@shared/artifacts';
+import { normalizeArtifactRelPath, resolveUrlArtifactPath } from '@shared/artifacts';
 import type { ExitKind } from '@shared/exitInterrupt';
 import type { PluginArtifactInfo } from '@shared/extensionPlugins/protocol';
 import { liveActivityFoldDelayMs } from '@shared/liveActivityFoldDelay';
@@ -1434,10 +1434,11 @@ function buildMessageTimeline(
             const title =
               typeof a.title === 'string' && a.title.trim() ? a.title.trim() : undefined;
             const rawPath = typeof a.path === 'string' ? a.path.trim() : '';
-            const rel =
+            const candidate =
               action === 'url'
                 ? resolveUrlArtifactPath(title ?? 'bookmark', rawPath || undefined)
                 : rawPath;
+            const rel = normalizeArtifactRelPath(candidate);
             if (!rel) return null;
             const summary =
               typeof a.summary === 'string' && a.summary.trim() ? a.summary.trim() : undefined;

@@ -288,4 +288,41 @@ describe('Artifact 聊天审阅气泡、Carousel 与 timeline 投影', () => {
     expect(leakedInternal).toHaveLength(0);
     expect(folded.some((item) => item.kind === 'tool-group' && Boolean(item.activity))).toBe(true);
   });
+
+  it('buildTimeline 归一化 artifactCard.path 并丢弃非法穿越路径', () => {
+    const items = buildTimeline(
+      [
+        {
+          role: 'assistant',
+          content: [
+            {
+              type: 'toolCall',
+              id: 'norm1',
+              name: 'artifact',
+              arguments: {
+                action: 'create',
+                path: 'charts\\\\perf.html',
+                title: 'Perf',
+              },
+            },
+            {
+              type: 'toolCall',
+              id: 'bad1',
+              name: 'artifact',
+              arguments: {
+                action: 'create',
+                path: '../escape.md',
+                title: 'Bad',
+              },
+            },
+          ],
+          timestamp: 1000,
+        },
+      ],
+      false
+    );
+    const tools = items.filter((item) => item.kind === 'tool');
+    expect(tools[0]?.artifactCard?.path).toBe('charts/perf.html');
+    expect(tools[1]?.artifactCard).toBeUndefined();
+  });
 });

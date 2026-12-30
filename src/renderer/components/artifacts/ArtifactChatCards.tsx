@@ -94,7 +94,7 @@ export function ArtifactChatCard({
       openSidePanelBrowserUrl(snapshot.urlPayload.url, conversationId);
       return;
     }
-    openSidePanelArtifact(conversationId, relPath, title);
+    openSidePanelArtifact(conversationId, relPath);
   };
 
   return (
@@ -258,7 +258,7 @@ export function InlineArtifactEmbed({
         </div>
         <button
           type="button"
-          onClick={() => openSidePanelArtifact(conversationId, relPath, title)}
+          onClick={() => openSidePanelArtifact(conversationId, relPath)}
           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
           title={t('Open in side panel')}
         >
@@ -289,7 +289,7 @@ export function InlineArtifactReviewCard({
   const [expanded, setExpanded] = useState(false);
 
   const openTarget = () => {
-    if (conversationId) openSidePanelArtifact(conversationId, parsed.relPath, parsed.title);
+    if (conversationId) openSidePanelArtifact(conversationId, parsed.relPath);
   };
 
   if (parsed.kind === 'proceed') {

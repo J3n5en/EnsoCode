@@ -69,7 +69,7 @@ export function planPinnedPanels(input: {
       if (ids.includes('files')) continue;
       plans.push({ kind: 'files' });
       ids.push('files');
-    } else if (tab === 'artifacts') {
+    } else if (tab === 'artifacts' && !input.secretary) {
       if (ids.includes('artifacts')) continue;
       plans.push({ kind: 'artifacts' });
       ids.push('artifacts');

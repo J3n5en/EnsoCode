@@ -65,6 +65,14 @@ export function ensureArtifactSessionDir(agentDataDir: string, conversationId: s
   return dir;
 }
 
+function isSymlinkPath(target: string): boolean {
+  try {
+    return lstatSync(target).isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
 export function resolveArtifactFilePath(
   agentDataDir: string,
   conversationId: string,
@@ -73,11 +81,22 @@ export function resolveArtifactFilePath(
   const dir = artifactSessionDir(agentDataDir, conversationId);
   const relPath = normalizeArtifactRelPath(rawRelPath);
   if (!dir || !relPath) return null;
+  const baseDir = artifactsBaseDir(agentDataDir);
   const resolvedRoot = path.resolve(dir);
   const absolutePath = path.resolve(resolvedRoot, relPath);
   if (!absolutePath.startsWith(`${resolvedRoot}${path.sep}`)) return null;
+  if (isSymlinkPath(resolvedRoot)) return null;
+  let cursor = resolvedRoot;
+  for (const segment of relPath.split('/')) {
+    cursor = path.join(cursor, segment);
+    if (isSymlinkPath(cursor)) return null;
+  }
   if (existsSync(resolvedRoot)) {
     const realRoot = realpathSync(resolvedRoot);
+    if (existsSync(baseDir)) {
+      const realBase = realpathSync(baseDir);
+      if (!realRoot.startsWith(`${realBase}${path.sep}`)) return null;
+    }
     let probe = absolutePath;
     while (!existsSync(probe) && probe !== resolvedRoot) {
       probe = path.dirname(probe);
@@ -117,11 +136,16 @@ function versionContentPath(dir: string, relPath: string, version: number): stri
   return path.join(versionBucketDir(dir, relPath), `v${version}`);
 }
 
-function writeJsonAtomic(filePath: string, data: unknown): void {
+function writeFileAtomic(filePath: string, data: Buffer | string): void {
   mkdirSync(path.dirname(filePath), { recursive: true });
   const tmp = `${filePath}.${process.pid}.${randomUUID().slice(0, 8)}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
+  if (typeof data === 'string') writeFileSync(tmp, data, 'utf8');
+  else writeFileSync(tmp, data);
   renameSync(tmp, filePath);
+}
+
+function writeJsonAtomic(filePath: string, data: unknown): void {
+  writeFileAtomic(filePath, JSON.stringify(data, null, 2));
 }
 
 export function readArtifactMetaMap(dir: string): Record<string, ArtifactMetadata> {
@@ -149,7 +173,8 @@ export function readVersionIndex(dir: string, relPath: string): ArtifactVersionS
         Boolean(item) &&
         typeof item === 'object' &&
         typeof (item as ArtifactVersionSummary).version === 'number' &&
-        Number.isInteger((item as ArtifactVersionSummary).version)
+        Number.isInteger((item as ArtifactVersionSummary).version) &&
+        (item as ArtifactVersionSummary).version >= 1
     );
   } catch {
     return [];
@@ -167,7 +192,7 @@ function recordVersionSnapshot(
   const bucket = versionBucketDir(dir, relPath);
   mkdirSync(bucket, { recursive: true });
   const buf = typeof content === 'string' ? Buffer.from(content, 'utf8') : content;
-  writeFileSync(versionContentPath(dir, relPath, version), buf);
+  writeFileAtomic(versionContentPath(dir, relPath, version), buf);
   const existing = readVersionIndex(dir, relPath).filter((item) => item.version !== version);
   existing.push({
     version,
@@ -447,7 +472,7 @@ export function writeArtifact(input: WriteArtifactInput): ArtifactSnapshot {
       recordVersionSnapshot(resolved.dir, resolved.relPath, 1, priorBytes, 'agent', 'Initial file');
     } catch {}
   }
-  writeFileSync(resolved.absolutePath, input.content, 'utf8');
+  writeFileAtomic(resolved.absolutePath, input.content);
   const now = Date.now();
   const existingVersions = readVersionIndex(resolved.dir, resolved.relPath);
   const maxRecorded = existingVersions.at(-1)?.version ?? 0;
@@ -516,9 +541,9 @@ export function listArtifactVersions(
   if (!resolved) return [];
   const list = readVersionIndex(resolved.dir, resolved.relPath);
   if (list.length > 0) return list;
-  if (existsSync(resolved.absolutePath)) {
+  const fallbackFromFile = (filePath: string): ArtifactVersionSummary[] => {
     try {
-      const st = statSync(resolved.absolutePath);
+      const st = statSync(filePath);
       return [
         {
           version: 1,
@@ -527,7 +552,26 @@ export function listArtifactVersions(
           source: 'agent',
         },
       ];
-    } catch {}
+    } catch {
+      return [];
+    }
+  };
+  if (existsSync(resolved.absolutePath)) {
+    return fallbackFromFile(resolved.absolutePath);
+  }
+  const parentRef = readParentArtifactRef(resolved.dir);
+  if (parentRef) {
+    const parentResolved = resolveArtifactFilePath(
+      agentDataDir,
+      parentRef.sourceConversationId,
+      resolved.relPath
+    );
+    if (parentResolved) {
+      const parentList = readVersionIndex(parentResolved.dir, parentResolved.relPath);
+      if (parentList.length > 0) return parentList;
+      if (existsSync(parentResolved.absolutePath))
+        return fallbackFromFile(parentResolved.absolutePath);
+    }
   }
   return [];
 }
@@ -696,7 +740,7 @@ export function createCommentThread(params: {
     params.conversationId,
     params.relPath
   );
-  if (!resolved) return null;
+  if (!resolved || !existsSync(resolved.absolutePath)) return null;
   const selection = parseArtifactSelection(params.selection);
   const body = params.body.trim();
   if (!selection || !body) return null;
@@ -852,7 +896,8 @@ export function updateArtifactReviewState(params: {
     params.conversationId,
     params.relPath
   );
-  if (!resolved) return { snapshot: null, submittedThreads: [] };
+  if (!resolved || !existsSync(resolved.absolutePath))
+    return { snapshot: null, submittedThreads: [] };
   const metaMap = readArtifactMetaMap(resolved.dir);
   const headVersion = metaMap[resolved.relPath]?.version ?? 1;
   const threadsMap = readArtifactThreadsMap(resolved.dir);
@@ -935,10 +980,26 @@ export function forkArtifactDir(
     const dest = path.join(dstDir, rel);
     mkdirSync(path.dirname(dest), { recursive: true });
     copyFileSync(path.join(srcDir, rel), dest);
+    const srcBucket = versionBucketDir(srcDir, rel);
+    if (existsSync(srcBucket) && !isSymlinkPath(srcBucket)) {
+      const dstBucket = versionBucketDir(dstDir, rel);
+      mkdirSync(dstBucket, { recursive: true });
+      for (const entry of readdirSync(srcBucket)) {
+        const srcEntry = path.join(srcBucket, entry);
+        try {
+          if (!lstatSync(srcEntry).isFile()) continue;
+          copyFileSync(srcEntry, path.join(dstBucket, entry));
+        } catch {}
+      }
+    }
   }
   const metaMap = readArtifactMetaMap(srcDir);
   if (Object.keys(metaMap).length > 0) {
     writeArtifactMetaMap(dstDir, metaMap);
+  }
+  const threadsMap = readArtifactThreadsMap(srcDir);
+  if (Object.keys(threadsMap).length > 0) {
+    writeArtifactThreadsMap(dstDir, threadsMap);
   }
   return { mode: 'copied', fileCount: files.length };
 }

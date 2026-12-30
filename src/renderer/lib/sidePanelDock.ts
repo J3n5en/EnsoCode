@@ -594,11 +594,7 @@ export function addSidePanelArtifacts(opts?: { title?: string; relPath?: string 
   );
 }
 
-export function openSidePanelArtifact(
-  conversationId: string,
-  relPath?: string,
-  title?: string
-): void {
+export function openSidePanelArtifact(conversationId: string, relPath?: string): void {
   const sessions = useSessionsStore.getState();
   const dockId = resolveSidePanelDockConversationId(sessions.conversations, conversationId);
   const projectId = sessions.conversations[dockId]?.projectId;
@@ -606,8 +602,8 @@ export function openSidePanelArtifact(
   if (relPath) useArtifactsStore.getState().setSelectedPath(dockId, relPath);
   useSidePanelStore.getState().ensureOpen(dockId);
   const api = docks.get(dockId);
-  if (api) revealArtifactsPanel(api, dockId, projectId, relPath, title);
-  else pendingArtifactReveal.set(dockId, { relPath, title });
+  if (api) revealArtifactsPanel(api, dockId, projectId, relPath);
+  else pendingArtifactReveal.set(dockId, { relPath });
 }
 
 /** 秘书会话只留浏览器、工作台与记忆三种面板 */
