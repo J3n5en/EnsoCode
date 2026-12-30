@@ -17,6 +17,7 @@ type InsertFn = (candidate: FileMentionCandidate | ChatMentionCandidate) => void
 let current: InsertFn | null = null;
 let insertText: ((text: string) => void) | null = null;
 let insertQuote: ((quote: QuoteSegment) => void) | null = null;
+const quoteTargets = new Map<string, (quote: QuoteSegment) => void>();
 let focusComposer: (() => void) | null = null;
 let insertUiElement:
   | ((candidate: UiElementMentionCandidate, image?: AttachedImage) => void)
@@ -53,16 +54,26 @@ export function requestFocusComposer(): boolean {
   return true;
 }
 
-export function registerComposerInsertQuote(fn: (quote: QuoteSegment) => void): () => void {
+export function registerComposerInsertQuote(
+  fn: (quote: QuoteSegment) => void,
+  key?: string
+): () => void {
+  if (key) {
+    quoteTargets.set(key, fn);
+    return () => {
+      if (quoteTargets.get(key) === fn) quoteTargets.delete(key);
+    };
+  }
   insertQuote = fn;
   return () => {
     if (insertQuote === fn) insertQuote = null;
   };
 }
 
-export function insertComposerQuote(quote: QuoteSegment): boolean {
-  if (!insertQuote) return false;
-  insertQuote(quote);
+export function insertComposerQuote(quote: QuoteSegment, key?: string): boolean {
+  const insert = key ? quoteTargets.get(key) : insertQuote;
+  if (!insert) return false;
+  insert(quote);
   return true;
 }
 

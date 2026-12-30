@@ -97,10 +97,14 @@ export function BtwView({
     return readSideQuestionBoundaryIndex(conversation?.customEntries ?? []) ?? 0;
   }, [conversation?.btwBoundaryIndex, conversation?.customEntries]);
 
-  const displayTitle = useMemo(
-    () => resolveSideQuestionTitle(parent, sessionId, conversation?.title, t('Side Question')),
-    [parent, sessionId, conversation?.title, t]
+  const rawSideTitle = useMemo(
+    () => resolveSideQuestionTitle(parent, sessionId, conversation?.title),
+    [parent, sessionId, conversation?.title]
   );
+  const displayTitle = rawSideTitle || t('Side Question');
+  const quoteSourceLabel = rawSideTitle
+    ? t('Side Question: {{title}}', { title: rawSideTitle })
+    : t('Side Question');
 
   const projectId = conversation?.projectId ?? parent?.projectId;
   const project = useMemo(
@@ -458,6 +462,9 @@ export function BtwView({
           cwd={project?.path}
           emptyTitle={t('Side Question')}
           timelineRef={timelineRef}
+          quotable
+          canSideQuestion={false}
+          quoteSourceLabel={quoteSourceLabel}
           startMessageIndex={boundaryIndex}
           peek
         />

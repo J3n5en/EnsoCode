@@ -4,6 +4,7 @@ import type { QuoteSegment } from './mentionComposer';
 export const QUOTE_MAX_LINES = 200;
 /** 单行超长（压缩 JSON 等）的兜底上限 */
 export const QUOTE_MAX_CHARS = 20_000;
+export type QuoteSourceRole = 'user' | 'assistant' | 'tool' | 'thinking' | 'plugin' | 'system';
 const PREVIEW_LINES = 3;
 
 const FENCE_LINE = /^```/gm;
@@ -100,11 +101,36 @@ function fragmentText(node: Node): string {
   return element && BLOCK_TAGS.has(element.tagName) ? `${inner}\n` : inner;
 }
 
+export interface SelectionQuoteDetails {
+  text: string;
+  role: QuoteSourceRole;
+  rowKey: string;
+}
+
+const QUOTE_SOURCE_ROLES: readonly QuoteSourceRole[] = [
+  'user',
+  'assistant',
+  'tool',
+  'thinking',
+  'plugin',
+  'system',
+];
+
+function quoteSourceRole(row: Element): QuoteSourceRole {
+  const value = row.getAttribute('data-quote-role');
+  return QUOTE_SOURCE_ROLES.includes(value as QuoteSourceRole)
+    ? (value as QuoteSourceRole)
+    : 'system';
+}
+
 /**
- * 当前选区 → 引用原文。只认时间线内、同一条消息内的非空选区：
+ * 当前选区 → 引用原文与来源。只认时间线内、同一条消息内的非空选区：
  * 跨消息会把工具行、时间戳等界面元素一起带进来，且无法说明出处，不支持。
  */
-export function selectionQuoteText(selection: Selection | null, container: Element): string | null {
+export function selectionQuoteDetails(
+  selection: Selection | null,
+  container: Element
+): SelectionQuoteDetails | null {
   if (!selection || selection.rangeCount === 0 || selection.isCollapsed) return null;
   const anchor = elementOf(selection.anchorNode);
   const focus = elementOf(selection.focusNode);
@@ -114,13 +140,40 @@ export function selectionQuoteText(selection: Selection | null, container: Eleme
   const plain = selection.toString();
   if (!plain.trim()) return null;
   const range = selection.getRangeAt(0);
-  const codeBlock = elementOf(range.commonAncestorContainer)?.closest(CODE_BLOCK);
-  if (codeBlock) return fence(plain, codeBlock.getAttribute('data-language') ?? undefined);
-  const fragment = range.cloneContents();
-  if (!fragment.querySelector(`${CODE_BLOCK}, ${SKIP}`)) return plain;
-  return fragmentText(fragment)
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  const common = elementOf(range.commonAncestorContainer);
+  if (common?.closest(SKIP)) return null;
+  const codeBlock = common?.closest(CODE_BLOCK);
+  const text = codeBlock
+    ? fence(plain, codeBlock.getAttribute('data-language') ?? undefined)
+    : (() => {
+        const fragment = range.cloneContents();
+        if (!fragment.querySelector(`${CODE_BLOCK}, ${SKIP}`)) return plain;
+        return fragmentText(fragment)
+          .replace(/\n{3,}/g, '\n\n')
+          .trim();
+      })();
+  if (!text.trim()) return null;
+  return {
+    text,
+    role: quoteSourceRole(row),
+    rowKey: row.getAttribute('data-nav-key') ?? '',
+  };
+}
+
+export function selectionQuoteText(selection: Selection | null, container: Element): string | null {
+  return selectionQuoteDetails(selection, container)?.text ?? null;
+}
+
+/** 复制引用：Markdown 引用块 + 角色/会话来源。 */
+export function formatQuotedSelection(text: string, source: string): string {
+  const body = text
+    .replace(/\r\n?/g, '\n')
+    .replace(/^\n+|\s+$/g, '')
+    .split('\n')
+    .map((line) => (line.length > 0 ? `> ${line}` : '>'))
+    .join('\n');
+  const attribution = source.replace(/\s+/g, ' ').trim();
+  return attribution ? `${body}\n>\n> — ${attribution}` : body;
 }
 
 export interface QuoteAnchorRect {
@@ -146,29 +199,29 @@ export function quoteButtonPosition(
   obstacles: QuoteAnchorRect[] = []
 ): { top: number; left: number } {
   const clamp = (value: number, max: number) => Math.min(Math.max(EDGE, value), max);
-  const maxTop = viewport.height - size.height - EDGE;
-  const maxLeft = viewport.width - size.width - EDGE;
-  const above = rect.top - size.height - GAP;
+  const width = Math.min(size.width, Math.max(0, viewport.width - EDGE * 2));
+  const height = Math.min(size.height, Math.max(0, viewport.height - EDGE * 2));
+  const maxTop = Math.max(EDGE, viewport.height - height - EDGE);
+  const maxLeft = Math.max(EDGE, viewport.width - width - EDGE);
+  const above = rect.top - height - GAP;
   const below = rect.bottom + GAP;
-  const center = clamp((rect.left + rect.right) / 2 - size.width / 2, maxLeft);
+  const center = clamp((rect.left + rect.right) / 2 - width / 2, maxLeft);
   const tops = (mobile ? [below, above] : [above, below]).filter(
     (top) => top >= EDGE && top <= maxTop
   );
   const blocker = (top: number, left: number) =>
     obstacles.find(
-      (o) =>
-        left < o.right && left + size.width > o.left && top < o.bottom && top + size.height > o.top
+      (o) => left < o.right && left + width > o.left && top < o.bottom && top + height > o.top
     );
   const candidates: { top: number; left: number }[] = tops.map((top) => ({ top, left: center }));
   for (const top of tops) {
     const hit = blocker(top, center);
-    if (hit)
-      candidates.push({ top, left: hit.right + GAP }, { top, left: hit.left - size.width - GAP });
+    if (hit) candidates.push({ top, left: hit.right + GAP }, { top, left: hit.left - width - GAP });
   }
-  const middle = clamp((rect.top + rect.bottom) / 2 - size.height / 2, maxTop);
+  const middle = clamp((rect.top + rect.bottom) / 2 - height / 2, maxTop);
   candidates.push(
     { top: middle, left: rect.right + GAP },
-    { top: middle, left: rect.left - size.width - GAP }
+    { top: middle, left: rect.left - width - GAP }
   );
   const fits = ({ top, left }: { top: number; left: number }) =>
     top >= EDGE && top <= maxTop && left >= EDGE && left <= maxLeft && !blocker(top, left);

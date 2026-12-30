@@ -275,6 +275,10 @@ export function Composer({
     };
   }, [isolated, t]);
   const editorRef = useRef<MentionEditorHandle>(null);
+  useEffect(() => {
+    if (!focusKey) return;
+    return registerComposerInsertQuote((quote) => editorRef.current?.insertQuote(quote), focusKey);
+  }, [focusKey]);
   const composerRef = useRef<HTMLDivElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const composingRef = useRef(false);

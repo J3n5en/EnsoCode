@@ -1,19 +1,69 @@
-import { MessageCircleQuestion, Quote } from 'lucide-react';
-import { type RefObject, useEffect, useState } from 'react';
+import { Check, Copy, MessageCircleQuestion, Quote } from 'lucide-react';
+import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { addToast } from '@/components/ui/toast';
 import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
 import { useSettingsStore } from '@/stores/settings';
 import { insertComposerQuote } from './composerMentionBridge';
 import {
   buildQuoteSegment,
+  formatQuotedSelection,
   type QuoteAnchorRect,
+  type QuoteSourceRole,
   quoteButtonPosition,
-  selectionQuoteText,
+  selectionQuoteDetails,
 } from './quoteSelection';
 
-const SINGLE_BUTTON_SIZE = { width: 72, height: 28 };
-const DUAL_BUTTON_SIZE = { width: 164, height: 28 };
+const BASE_BUTTON_SIZE = { width: 184, height: 28 };
+const SIDE_QUESTION_BUTTON_SIZE = { width: 292, height: 28 };
+const COPIED_FEEDBACK_MS = 1200;
+const TOUCH_RELEASE_GRACE_MS = 400;
+
+function execCommandCopyPreservingSelection(text: string): boolean {
+  if (typeof document.execCommand !== 'function') return false;
+  const selection = window.getSelection();
+  const savedRanges: Range[] = [];
+  if (selection) {
+    for (let i = 0; i < selection.rangeCount; i++) {
+      const range = selection.getRangeAt(i);
+      if (typeof range.cloneRange === 'function') savedRanges.push(range.cloneRange());
+    }
+  }
+  let area: HTMLTextAreaElement | null = null;
+  try {
+    area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    area.select();
+    area.setSelectionRange(0, text.length);
+    return document.execCommand('copy');
+  } catch {
+    return false;
+  } finally {
+    area?.remove();
+    if (selection && savedRanges.length > 0) {
+      selection.removeAllRanges();
+      for (const range of savedRanges) selection.addRange(range);
+    }
+  }
+}
+
+function writeQuotedClipboard(text: string): Promise<boolean> {
+  const clipboard = typeof navigator === 'undefined' ? undefined : navigator.clipboard;
+  if (!clipboard?.writeText) return Promise.resolve(execCommandCopyPreservingSelection(text));
+  try {
+    return Promise.resolve(clipboard.writeText(text)).then(
+      () => true,
+      () => execCommandCopyPreservingSelection(text)
+    );
+  } catch {
+    return Promise.resolve(execCommandCopyPreservingSelection(text));
+  }
+}
 
 /** 视口内的消息操作行 / 模型抬头：按钮不能压在它们上面 */
 function visibleObstacles(container: HTMLElement, viewportHeight: number): QuoteAnchorRect[] {
@@ -25,22 +75,39 @@ function visibleObstacles(container: HTMLElement, viewportHeight: number): Quote
   return rects;
 }
 
-/** 时间线里选中文字时浮出的「引用 / 侧边提问」按钮：点击把选区作为引用块放进主输入框或支线提问 */
+/** 时间线里选中文字时浮出的「引用 / 复制引用 / 侧边提问」按钮 */
 export function QuoteSelectionButton({
   containerRef,
   conversationId,
   canSideQuestion = false,
+  quoteSourceLabel,
 }: {
   containerRef: RefObject<HTMLElement | null>;
   conversationId?: string;
   canSideQuestion?: boolean;
+  quoteSourceLabel?: string;
 }) {
   const { t } = useI18n();
   const enabled = useSettingsStore((s) => s.quoteSelectionButton);
   const mobile = useIsMobile();
-  const [anchor, setAnchor] = useState<{ text: string; top: number; left: number } | null>(null);
-  const showSideQuestion = Boolean(canSideQuestion && conversationId);
-  const buttonSize = showSideQuestion ? DUAL_BUTTON_SIZE : SINGLE_BUTTON_SIZE;
+  const [anchor, setAnchor] = useState<{
+    text: string;
+    role: QuoteSourceRole;
+    rowKey: string;
+    rect: QuoteAnchorRect;
+    top: number;
+    left: number;
+  } | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const toolbarRef = useRef<HTMLDivElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const releaseHoldTimerRef = useRef<number | null>(null);
+  const holdSelectionRef = useRef(false);
+  const mountedRef = useRef(true);
+  const updateRef = useRef<() => void>(() => {});
+  const lastSelectionKeyRef = useRef<string | null>(null);
+  const sideQuestionParentId = canSideQuestion && conversationId ? conversationId : undefined;
+  const buttonSize = sideQuestionParentId ? SIDE_QUESTION_BUTTON_SIZE : BASE_BUTTON_SIZE;
 
   useEffect(() => {
     if (!enabled) {
@@ -48,18 +115,34 @@ export function QuoteSelectionButton({
       return;
     }
     const update = () => {
+      if (holdSelectionRef.current) return;
       const container = containerRef.current;
       const selection = window.getSelection();
-      const text = container ? selectionQuoteText(selection, container) : null;
-      if (!text || !selection || !container) {
+      const details = container ? selectionQuoteDetails(selection, container) : null;
+      if (!details || !selection || !container) {
+        lastSelectionKeyRef.current = null;
         setAnchor(null);
         return;
+      }
+      const selectionKey = `${details.rowKey}:${details.text}`;
+      if (lastSelectionKeyRef.current !== selectionKey) {
+        lastSelectionKeyRef.current = selectionKey;
+        setCopiedKey(null);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = null;
+        }
       }
       const rect = selection.getRangeAt(0).getBoundingClientRect();
       const viewport = { width: window.innerWidth, height: window.innerHeight };
       const obstacles = visibleObstacles(container, viewport.height);
-      setAnchor({ text, ...quoteButtonPosition(rect, viewport, buttonSize, mobile, obstacles) });
+      setAnchor({
+        ...details,
+        rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
+        ...quoteButtonPosition(rect, viewport, buttonSize, mobile, obstacles),
+      });
     };
+    updateRef.current = update;
     const container = containerRef.current;
     const observer =
       container && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(update) : null;
@@ -72,78 +155,183 @@ export function QuoteSelectionButton({
       document.removeEventListener('selectionchange', update);
       window.removeEventListener('scroll', update, true);
       window.removeEventListener('resize', update);
+      updateRef.current = () => {};
     };
   }, [enabled, mobile, containerRef, buttonSize]);
 
-  if (!enabled || !anchor) return null;
-  // 挂到 body：时间线祖先上的 transform / containment 会让 fixed 定位偏移
-  if (!showSideQuestion || !conversationId) {
-    return createPortal(
-      <button
-        type="button"
-        data-enso="quote-selection"
-        title={t('Quote into the input box')}
-        // 按下时不能抢走选区，否则 click 时选区已经没了
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => {
-          const quote = buildQuoteSegment(anchor.text);
-          if (!quote || !insertComposerQuote(quote)) return;
-          window.getSelection()?.removeAllRanges();
-          setAnchor(null);
-        }}
-        style={{ top: anchor.top, left: anchor.left, minWidth: SINGLE_BUTTON_SIZE.width }}
-        className="fixed z-50 inline-flex h-7 items-center justify-center gap-1 rounded-full border bg-card px-2.5 text-xs text-foreground shadow-float hover:bg-muted"
-      >
-        <Quote className="h-3 w-3" />
-        {t('Quote')}
-      </button>,
-      document.body
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      if (releaseHoldTimerRef.current !== null) {
+        window.clearTimeout(releaseHoldTimerRef.current);
+      }
+    };
+  }, []);
+
+  const anchorKey = anchor ? `${anchor.rowKey}:${anchor.text}` : null;
+  const copied = anchorKey !== null && copiedKey === anchorKey;
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: copied 与 sideQuestionParentId 会改变工具栏真实宽度，需重测定位
+  useLayoutEffect(() => {
+    if (!enabled || !anchor) return;
+    const bar = toolbarRef.current;
+    if (!bar) return;
+    const measured = bar.getBoundingClientRect();
+    if (!(measured.width > 0 && measured.height > 0)) return;
+    const container = containerRef.current;
+    const viewport = { width: window.innerWidth, height: window.innerHeight };
+    const obstacles = container ? visibleObstacles(container, viewport.height) : [];
+    const next = quoteButtonPosition(
+      anchor.rect,
+      viewport,
+      { width: Math.ceil(measured.width), height: Math.ceil(measured.height) },
+      mobile,
+      obstacles
     );
-  }
+    if (Math.abs(next.top - anchor.top) < 0.5 && Math.abs(next.left - anchor.left) < 0.5) return;
+    setAnchor((current) => (current ? { ...current, ...next } : current));
+  }, [enabled, anchor, copied, sideQuestionParentId, mobile, containerRef]);
+
+  if (!enabled || !anchor || !anchorKey) return null;
+
+  const roleLabel =
+    anchor.role === 'user'
+      ? t('User')
+      : anchor.role === 'assistant'
+        ? t('Assistant reply')
+        : anchor.role === 'tool'
+          ? t('Tool output')
+          : anchor.role === 'thinking'
+            ? t('Thinking process')
+            : anchor.role === 'plugin'
+              ? t('Plugin message')
+              : t('System message');
+  const quoteSource = quoteSourceLabel ? `${roleLabel} · ${quoteSourceLabel}` : roleLabel;
+
+  const holdSelection = () => {
+    holdSelectionRef.current = true;
+    if (releaseHoldTimerRef.current !== null) {
+      window.clearTimeout(releaseHoldTimerRef.current);
+      releaseHoldTimerRef.current = null;
+    }
+  };
+  const releaseSelectionHold = (delayMs: number) => {
+    if (releaseHoldTimerRef.current !== null) {
+      window.clearTimeout(releaseHoldTimerRef.current);
+    }
+    releaseHoldTimerRef.current = window.setTimeout(() => {
+      releaseHoldTimerRef.current = null;
+      holdSelectionRef.current = false;
+      updateRef.current();
+    }, delayMs);
+  };
+  const releaseHoldNow = () => {
+    holdSelectionRef.current = false;
+    if (releaseHoldTimerRef.current !== null) {
+      window.clearTimeout(releaseHoldTimerRef.current);
+      releaseHoldTimerRef.current = null;
+    }
+  };
+  const resetCopiedState = () => {
+    lastSelectionKeyRef.current = null;
+    setCopiedKey(null);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+  };
+
+  const handleCopyQuote = () => {
+    releaseHoldNow();
+    const key = anchorKey;
+    void writeQuotedClipboard(formatQuotedSelection(anchor.text, quoteSource)).then((ok) => {
+      if (!mountedRef.current) return;
+      if (!ok) {
+        addToast({ type: 'error', title: t('Copy failed') });
+        return;
+      }
+      setCopiedKey(key);
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedKey((current) => (current === key ? null : current));
+      }, COPIED_FEEDBACK_MS);
+    });
+  };
+
   return createPortal(
     <div
+      ref={toolbarRef}
       data-enso="quote-selection-toolbar"
       style={{ top: anchor.top, left: anchor.left }}
-      className="fixed z-50 inline-flex h-7 items-center overflow-hidden rounded-full border bg-card text-xs text-foreground shadow-float"
+      className="fixed z-50 inline-flex h-7 max-w-[calc(100vw-16px)] items-center overflow-hidden rounded-full border bg-card text-xs text-foreground shadow-float"
       // 按下时不能抢走选区，否则 click 时选区已经没了
       onMouseDown={(event) => event.preventDefault()}
+      onPointerDown={(event) => {
+        if (event.pointerType !== 'mouse') holdSelection();
+      }}
+      onPointerUp={(event) => {
+        if (event.pointerType !== 'mouse') releaseSelectionHold(TOUCH_RELEASE_GRACE_MS);
+      }}
+      onPointerCancel={(event) => {
+        if (event.pointerType !== 'mouse') releaseSelectionHold(0);
+      }}
     >
       <button
         type="button"
         data-enso="quote-selection"
         title={t('Quote into the input box')}
         onClick={() => {
+          releaseHoldNow();
           const quote = buildQuoteSegment(anchor.text);
-          if (!quote || !insertComposerQuote(quote)) return;
+          if (!quote || !insertComposerQuote(quote, conversationId)) return;
+          resetCopiedState();
           window.getSelection()?.removeAllRanges();
           setAnchor(null);
         }}
-        className="inline-flex h-full items-center justify-center gap-1 px-2.5 transition-colors hover:bg-muted"
+        className="inline-flex h-full min-w-0 items-center justify-center gap-1 whitespace-nowrap px-2.5 transition-colors hover:bg-muted"
       >
-        <Quote className="h-3 w-3" />
-        {t('Quote')}
+        <Quote className="h-3 w-3 shrink-0" />
+        <span className="truncate">{t('Quote')}</span>
       </button>
       <button
         type="button"
-        data-enso="side-question-selection"
-        title={t('Ask a side question about the selected text')}
-        onClick={() => {
-          const quote = buildQuoteSegment(anchor.text);
-          if (!quote) return;
-          void Promise.all([import('@/stores/sessions'), import('@/lib/sidePanelDock')]).then(
-            ([{ useSessionsStore }, { openSideQuestionTab }]) => {
-              useSessionsStore.getState().enqueueSideQuestionQuote(conversationId, quote);
-              openSideQuestionTab(conversationId);
-            }
-          );
-          window.getSelection()?.removeAllRanges();
-          setAnchor(null);
-        }}
-        className="inline-flex h-full items-center justify-center gap-1 border-l border-border/60 px-2.5 transition-colors hover:bg-muted"
+        data-enso="copy-quote-selection"
+        data-copied={copied ? 'true' : undefined}
+        title={t('Copy quote')}
+        onClick={handleCopyQuote}
+        className="inline-flex h-full min-w-0 items-center justify-center gap-1 whitespace-nowrap border-l border-border/60 px-2.5 transition-colors hover:bg-muted"
       >
-        <MessageCircleQuestion className="h-3 w-3" />
-        {t('Side Question')}
+        {copied ? <Check className="h-3 w-3 shrink-0" /> : <Copy className="h-3 w-3 shrink-0" />}
+        <span className="truncate">{copied ? t('Copied') : t('Copy quote')}</span>
       </button>
+      {sideQuestionParentId && (
+        <button
+          type="button"
+          data-enso="side-question-selection"
+          title={t('Ask a side question about the selected text')}
+          onClick={() => {
+            releaseHoldNow();
+            const quote = buildQuoteSegment(anchor.text);
+            if (!quote || !sideQuestionParentId) return;
+            resetCopiedState();
+            void Promise.all([import('@/stores/sessions'), import('@/lib/sidePanelDock')]).then(
+              ([{ useSessionsStore }, { openSideQuestionTab }]) => {
+                useSessionsStore.getState().enqueueSideQuestionQuote(sideQuestionParentId, quote);
+                openSideQuestionTab(sideQuestionParentId);
+              }
+            );
+            window.getSelection()?.removeAllRanges();
+            setAnchor(null);
+          }}
+          className="inline-flex h-full min-w-0 items-center justify-center gap-1 whitespace-nowrap border-l border-border/60 px-2.5 transition-colors hover:bg-muted"
+        >
+          <MessageCircleQuestion className="h-3 w-3 shrink-0" />
+          <span className="truncate">{t('Side Question')}</span>
+        </button>
+      )}
     </div>,
     document.body
   );

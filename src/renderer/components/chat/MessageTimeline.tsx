@@ -65,6 +65,7 @@ import {
 } from './imageViewCollapse';
 import { NavRail } from './NavRail';
 import { QuoteSelectionButton } from './QuoteSelectionButton';
+import type { QuoteSourceRole } from './quoteSelection';
 import {
   isCompactRow,
   isToolStepRow,
@@ -290,8 +291,30 @@ interface MessageTimelineProps {
   quotable?: boolean;
   /** 是否允许划词发起支线提问 */
   canSideQuestion?: boolean;
+  /** 复制引用时追加的来源上下文（如支线提问标题） */
+  quoteSourceLabel?: string;
   /** 当前待审批计划：开启全文设置时让时间线里对应计划行展开全文 */
   pendingPlan?: PlanDoc;
+}
+
+function quoteSourceRole(item: TimelineItem): QuoteSourceRole {
+  switch (item.kind) {
+    case 'user':
+      return 'user';
+    case 'text':
+    case 'resumed-reply':
+      return 'assistant';
+    case 'thinking':
+      return 'thinking';
+    case 'tool':
+    case 'tool-group':
+      return 'tool';
+    case 'plugin-message':
+    case 'discarded-turn':
+      return 'plugin';
+    default:
+      return 'system';
+  }
 }
 
 /**
@@ -326,6 +349,7 @@ export function MessageTimeline({
   rememberScroll = true,
   quotable = false,
   canSideQuestion = true,
+  quoteSourceLabel,
   pendingPlan,
 }: MessageTimelineProps) {
   const { t } = useI18n();
@@ -1319,6 +1343,7 @@ export function MessageTimeline({
       <div
         key={item.key}
         data-nav-key={item.key}
+        data-quote-role={quoteSourceRole(item)}
         data-fold-collapse={folding ? (folding.pair ? 'pair' : 'toggle') : undefined}
         style={
           folding
@@ -1461,6 +1486,7 @@ export function MessageTimeline({
                 containerRef={rootRef}
                 conversationId={conversationId}
                 canSideQuestion={canSideQuestion && !secretarySession}
+                quoteSourceLabel={quoteSourceLabel}
               />
             )}
             {items.length === 0 && !busy ? (
