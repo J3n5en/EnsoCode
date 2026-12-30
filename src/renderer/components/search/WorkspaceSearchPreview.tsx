@@ -5,11 +5,13 @@ import type {
   SearchActionEntry,
   SettingsSearchEntry,
 } from '@shared/searchAnything';
+import type { FilesSearchNameHit } from '@shared/types';
 import type { ProjectedMessage } from '@shared/types/agent';
 import type { WorkspaceSearchHit } from '@shared/workspaceSearch';
 import { highlightWorkspaceMatches } from '@shared/workspaceSearch';
 import {
   ArrowRight,
+  FileText,
   Folder,
   Globe,
   MessageCircle,
@@ -33,6 +35,13 @@ export type WorkspaceSearchPreviewTarget =
       lastActiveAt?: number;
       parentTitle?: string;
       messages?: ProjectedMessage[];
+      onOpen: () => void;
+    }
+  | {
+      kind: 'file';
+      key: string;
+      file: FilesSearchNameHit;
+      projectName: string;
       onOpen: () => void;
     }
   | {
@@ -233,6 +242,29 @@ export function WorkspaceSearchPreview({
         ) : (
           <p className="text-muted-foreground text-xs">{t('No preview snippet available')}</p>
         )}
+      </>
+    );
+  } else if (target.kind === 'file') {
+    const { file, projectName } = target;
+    openLabel = t('Open file');
+    body = (
+      <>
+        <div className="mb-1.5 flex items-center gap-1.5 text-muted-foreground text-xs">
+          <FileText className="size-3.5 text-brand" />
+          <span>{t('Files')}</span>
+          {projectName && (
+            <>
+              <span>·</span>
+              <span className="truncate">{projectName}</span>
+            </>
+          )}
+        </div>
+        <h3 className="mb-3 font-semibold text-foreground text-sm">
+          <HighlightedText text={file.name} query={query} />
+        </h3>
+        <div className="rounded-lg border border-border bg-popover p-2.5 font-mono text-[11px] text-muted-foreground break-all">
+          <HighlightedText text={file.relativePath} query={query} />
+        </div>
       </>
     );
   } else if (target.kind === 'project') {

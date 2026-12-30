@@ -1,3 +1,4 @@
+import { matchesAppSearch } from './computer/pinyinSearch';
 import { getTranslation } from './i18n';
 import { GENERATED_SETTINGS_CATALOG } from './settingsCatalog.generated';
 
@@ -33,6 +34,7 @@ export interface ProjectSearchEntry {
 export type GlobalSearchCategory =
   | 'all'
   | 'conversations'
+  | 'files'
   | 'projects'
   | 'browser'
   | 'settings'
@@ -58,7 +60,7 @@ export function parseGlobalSearchQuery(raw: string): ParsedGlobalSearchQuery {
     return { forcedCategory: 'actions', cleanQuery: trimmed.slice(1).trim(), prefix: '>' };
   }
   if (trimmed.startsWith('@')) {
-    return { forcedCategory: 'projects', cleanQuery: trimmed.slice(1).trim(), prefix: '@' };
+    return { forcedCategory: 'files', cleanQuery: trimmed.slice(1).trim(), prefix: '@' };
   }
   if (trimmed.startsWith('#')) {
     return { forcedCategory: 'settings', cleanQuery: trimmed.slice(1).trim(), prefix: '#' };
@@ -169,9 +171,16 @@ function fieldMatches(text: string, tokens: string[]): boolean {
   if (tokens.length === 0) return false;
   const lower = text.toLowerCase();
   const textTokens = tokenize(text);
-  return tokens.every((token) =>
-    isCjkToken(token) ? lower.includes(token) : textTokens.some((part) => part.startsWith(token))
-  );
+  const hasCjk = CJK_RE.test(text);
+  return tokens.every((token) => {
+    if (isCjkToken(token)) return lower.includes(token);
+    if (textTokens.some((part) => part.startsWith(token))) return true;
+    // 含中文文本支持拉丁拼音与首字母匹配（例如 shezhi -> 设置）
+    if (hasCjk && token.length >= 2 && /^[a-z]+$/.test(token)) {
+      return matchesAppSearch(text, token);
+    }
+    return false;
+  });
 }
 
 export function mergeBrowserSearchTabs(

@@ -14,6 +14,7 @@ import {
   searchProjectEntries,
   searchSettingsEntries,
 } from '@shared/searchAnything';
+import type { FilesSearchNameHit } from '@shared/types';
 import type { WorkspaceSearchHit, WorkspaceSearchScope } from '@shared/workspaceSearch';
 import {
   cycleWorkspaceSearchScope,
@@ -24,6 +25,7 @@ import {
 } from '@shared/workspaceSearch';
 import {
   Bot,
+  FileText,
   Folder,
   Globe,
   type LucideIcon,
@@ -62,7 +64,7 @@ import { Kbd, KbdGroup } from '@/components/ui/kbd';
 import { useSettingsCatalog } from '@/hooks/useSettingsCatalog';
 import { useI18n } from '@/i18n';
 import { effectiveKeybindings, formatBinding } from '@/lib/keybindings';
-import { addSidePanelBrowser } from '@/lib/sidePanelDock';
+import { addSidePanelBrowser, openSidePanelFile } from '@/lib/sidePanelDock';
 import { formatRelativeTime } from '@/lib/time';
 import {
   conversationActivityAt,
@@ -90,6 +92,7 @@ const SCOPE_LABELS: Record<WorkspaceSearchScope, string> = {
 const CATEGORY_TABS: ReadonlyArray<{ id: GlobalSearchCategory; label: string }> = [
   { id: 'all', label: 'All' },
   { id: 'conversations', label: 'Conversations' },
+  { id: 'files', label: 'Files' },
   { id: 'projects', label: 'Projects' },
   { id: 'browser', label: 'Browser' },
   { id: 'settings', label: 'Settings' },
@@ -169,6 +172,7 @@ export function WorkspaceSearchDialog({
   const [browserTabs, setBrowserTabs] = useState<BrowserSearchTab[]>([]);
   const [sshConnections, setSshConnections] = useState<Array<{ id: string; name: string }>>([]);
   const [coldLoading, setColdLoading] = useState(false);
+  const [fileHits, setFileHits] = useState<FilesSearchNameHit[]>([]);
   const conversations = useSessionsStore((state) => state.conversations);
   const activeId = useSessionsStore((state) => state.activeId);
   const projects = useSettingsStore((state) => state.projects);
@@ -337,6 +341,7 @@ export function WorkspaceSearchDialog({
       setSelectedKey(null);
       setCold(undefined);
       setColdLoading(false);
+      setFileHits([]);
       return;
     }
     void window.electronAPI.browser
@@ -389,6 +394,35 @@ export function WorkspaceSearchDialog({
       window.clearTimeout(timer);
     };
   }, [coldKey, currentProjectId, effectiveQuery, hotConversationIdsKey, open, scope]);
+
+  useEffect(() => {
+    if (!open || !effectiveQuery || !currentProjectId || !window.electronAPI.workspaceFiles) {
+      setFileHits([]);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(() => {
+      void window.electronAPI.workspaceFiles
+        .search({
+          conversationId: activeId ?? '',
+          projectId: currentProjectId,
+          query: effectiveQuery,
+          mode: 'names',
+        })
+        .then((result) => {
+          if (!cancelled) {
+            setFileHits(result.ok && result.mode === 'names' ? result.hits : []);
+          }
+        })
+        .catch(() => {
+          if (!cancelled) setFileHits([]);
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [activeId, currentProjectId, effectiveQuery, open]);
 
   const hits = useMemo(
     () => mergeWorkspaceHits(docs, hotHits, coldHits, effectiveQuery, { currentProjectId, scope }),
@@ -462,6 +496,16 @@ export function WorkspaceSearchDialog({
     onOpenChange(false);
   };
 
+  const openFile = (relativePath: string) => {
+    const targetConvId =
+      activeId ??
+      Object.values(useSessionsStore.getState().conversations).find(
+        (c) => c.projectId === currentProjectId && !c.archived
+      )?.id;
+    if (targetConvId) openSidePanelFile(targetConvId, relativePath);
+    onOpenChange(false);
+  };
+
   const runAction = (actionId: string) => {
     if (actionId === 'new-conversation') {
       if (currentProjectId) void useSessionsStore.getState().newConversation(currentProjectId);
@@ -480,7 +524,12 @@ export function WorkspaceSearchDialog({
   };
 
   const totalCount =
-    hits.length + projectHits.length + browserHits.length + settingsHits.length + actionHits.length;
+    hits.length +
+    fileHits.length +
+    projectHits.length +
+    browserHits.length +
+    settingsHits.length +
+    actionHits.length;
   const empty = hasQuery && totalCount === 0 && !coldLoading;
 
   const closeOnEscape = (event: ReactKeyboardEvent | KeyboardEvent) => {
@@ -678,6 +727,15 @@ export function WorkspaceSearchDialog({
         onOpen: () => openHit(hit),
       });
     }
+    for (const file of fileHits) {
+      push({
+        kind: 'file',
+        key: `file-${file.relativePath}`,
+        file,
+        projectName: projectNameOf(currentProjectId),
+        onOpen: () => openFile(file.relativePath),
+      });
+    }
     for (const project of projectHits) {
       const projectConvs = Object.values(conversations)
         .filter((c) => c.projectId === project.id && !c.archived)
@@ -729,6 +787,9 @@ export function WorkspaceSearchDialog({
         score: hit.score ?? 60,
       });
     }
+    for (const file of fileHits.slice(0, 3)) {
+      candidates.push({ key: `file-${file.relativePath}`, score: 110 });
+    }
     for (const project of projectHits.slice(0, 3)) {
       candidates.push({ key: `project-${project.id}`, score: 112 });
     }
@@ -748,6 +809,7 @@ export function WorkspaceSearchDialog({
     activeCategory,
     browserHits,
     effectiveQuery,
+    fileHits,
     hasQuery,
     hits,
     projectHits,
@@ -769,7 +831,7 @@ export function WorkspaceSearchDialog({
     parsedQuery.prefix === '>'
       ? `${t('Actions')} >`
       : parsedQuery.prefix === '@'
-        ? `${t('Projects')} @`
+        ? `${t('Files')} @`
         : parsedQuery.prefix === '#'
           ? `${t('Settings')} #`
           : null;
@@ -818,6 +880,7 @@ export function WorkspaceSearchDialog({
   const categoryCount = (id: GlobalSearchCategory): number => {
     if (id === 'all') return totalCount;
     if (id === 'conversations') return hits.length;
+    if (id === 'files') return fileHits.length;
     if (id === 'projects') return projectHits.length;
     if (id === 'browser') return browserHits.length;
     if (id === 'settings') return settingsHits.length;
@@ -838,6 +901,29 @@ export function WorkspaceSearchDialog({
           onClick={target.onOpen}
         >
           {hitRow(target.hit)}
+        </CommandItem>
+      );
+    }
+    if (target.kind === 'file') {
+      return (
+        <CommandItem
+          key={`top-${key}`}
+          value={`top-${key}`}
+          className="gap-2.5"
+          onPointerEnter={() => setSelectedKey(key)}
+          onFocus={() => setSelectedKey(key)}
+          onClick={target.onOpen}
+        >
+          <ResultRow
+            icon={FileText}
+            title={<Highlighted text={target.file.name} query={effectiveQuery} />}
+            badges={
+              <Badge size="sm" variant="outline">
+                {t('Files')}
+              </Badge>
+            }
+            meta={<Highlighted text={target.file.relativePath} query={effectiveQuery} />}
+          />
         </CommandItem>
       );
     }
@@ -920,6 +1006,14 @@ export function WorkspaceSearchDialog({
           .slice(0, ALL_VIEW_GROUP_LIMIT)
       : activeCategory === 'conversations'
         ? hits
+        : [];
+  const visibleFileHits =
+    activeCategory === 'all'
+      ? fileHits
+          .filter((f) => !topHitKeySet.has(`file-${f.relativePath}`))
+          .slice(0, ALL_VIEW_GROUP_LIMIT)
+      : activeCategory === 'files'
+        ? fileHits
         : [];
   const visibleProjectHits =
     activeCategory === 'all'
@@ -1120,6 +1214,42 @@ export function WorkspaceSearchDialog({
                           onClick={() => openHit(hit)}
                         >
                           {hitRow(hit)}
+                        </CommandItem>
+                      );
+                    })}
+                  </CommandGroup>
+                )}
+                {hasQuery && visibleFileHits.length > 0 && (
+                  <CommandGroup>
+                    <div className="flex items-center justify-between pr-2">
+                      <CommandGroupLabel>{t('Files')}</CommandGroupLabel>
+                      {activeCategory === 'all' && fileHits.length > visibleFileHits.length && (
+                        <button
+                          type="button"
+                          tabIndex={-1}
+                          onClick={() => setCategory('files')}
+                          className="text-[11px] text-brand hover:underline"
+                        >
+                          {t('View all {{count}}', { count: fileHits.length })}
+                        </button>
+                      )}
+                    </div>
+                    {visibleFileHits.map((file) => {
+                      const key = `file-${file.relativePath}`;
+                      return (
+                        <CommandItem
+                          key={file.relativePath}
+                          value={key}
+                          className="gap-2.5"
+                          onPointerEnter={() => setSelectedKey(key)}
+                          onFocus={() => setSelectedKey(key)}
+                          onClick={() => openFile(file.relativePath)}
+                        >
+                          <ResultRow
+                            icon={FileText}
+                            title={<Highlighted text={file.name} query={effectiveQuery} />}
+                            meta={<Highlighted text={file.relativePath} query={effectiveQuery} />}
+                          />
                         </CommandItem>
                       );
                     })}

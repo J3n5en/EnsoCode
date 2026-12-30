@@ -82,6 +82,7 @@ vi.mock('lucide-react', () => {
   return {
     ArrowRight: Icon,
     Bot: Icon,
+    FileText: Icon,
     Folder: Icon,
     Globe: Icon,
     MessageCircle: Icon,

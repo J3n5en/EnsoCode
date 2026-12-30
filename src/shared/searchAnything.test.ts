@@ -126,7 +126,7 @@ describe('parseGlobalSearchQuery & searchActionEntries', () => {
       prefix: '>',
     });
     expect(parseGlobalSearchQuery('@enso')).toEqual({
-      forcedCategory: 'projects',
+      forcedCategory: 'files',
       cleanQuery: 'enso',
       prefix: '@',
     });
@@ -140,6 +140,11 @@ describe('parseGlobalSearchQuery & searchActionEntries', () => {
   it('支持按关键词检索快捷动作', () => {
     const actions = [{ id: 'new-conv', title: 'New conversation', keywords: ['新建', 'chat'] }];
     expect(searchActionEntries(actions, '新建').map((a) => a.id)).toEqual(['new-conv']);
+  });
+
+  it('支持中文拼音匹配设置与动作', () => {
+    const actions = [{ id: 'open-settings', title: '打开设置' }];
+    expect(searchActionEntries(actions, 'shezhi').map((a) => a.id)).toEqual(['open-settings']);
   });
 });
 
