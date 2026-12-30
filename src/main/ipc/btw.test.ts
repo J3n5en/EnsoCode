@@ -5,7 +5,7 @@ const mocks = vi.hoisted(() => ({
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   completeText: vi.fn(),
   abortCompleteText: vi.fn(() => ({ ok: true })),
-  spawnSession: vi.fn(() => ({ ok: true })),
+  spawnSession: vi.fn((..._args: unknown[]) => ({ ok: true })),
   abortSession: vi.fn(() => ({ ok: true })),
   releaseParentSession: vi.fn(async () => ({ ok: true })),
   isAgentWorkerReady: vi.fn(() => true),
@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
   isMainWebContents: vi.fn(() => true),
   authorityConversation: vi.fn(),
   workspace: vi.fn(),
+  resolveBtwResumeFile: vi.fn(),
   prepareParent: vi.fn(),
   linkBtw: vi.fn(),
   unlinkBtw: vi.fn(),
@@ -58,6 +59,7 @@ vi.mock('../services/sessionFileCleanup', () => ({
 vi.mock('./agent', () => ({
   getSourceAuthorityRegistry: () => ({ conversation: mocks.authorityConversation }),
   openPluginSession: mocks.openPluginSession,
+  resolveBtwResumeFile: mocks.resolveBtwResumeFile,
   resolveConversationWorkspace: mocks.workspace,
 }));
 vi.mock('./sessionIndex', () => ({
@@ -96,7 +98,10 @@ describe('btw IPC', () => {
     mocks.abortSession.mockReset().mockReturnValue({ ok: true });
     mocks.releaseParentSession.mockReset().mockResolvedValue({ ok: true });
     mocks.authorityConversation.mockReset().mockReturnValue(undefined);
-    mocks.workspace.mockReset().mockReturnValue({ cwd: '/repo', projectId: 'p' });
+    mocks.workspace
+      .mockReset()
+      .mockReturnValue({ cwd: '/repo', projectId: 'p', sessionFile: '/tmp/parent-1.jsonl' });
+    mocks.resolveBtwResumeFile.mockReset().mockReturnValue(undefined);
     mocks.prepareParent.mockReset();
     mocks.linkBtw.mockReset();
     mocks.unlinkBtw.mockReset();
@@ -171,7 +176,7 @@ describe('btw IPC', () => {
     expect(mocks.abortCompleteText).toHaveBeenCalledWith('r1');
   });
 
-  it('spawn 继承父工作区并关掉 subagent/coworker', async () => {
+  it('spawn 继承父工作区、分叉父会话并保持完整工具集以命中缓存', async () => {
     await expect(
       handle(IPC_CHANNELS.BTW_SPAWN)(event, {
         sessionId: 'btw-1',
@@ -193,8 +198,9 @@ describe('btw IPC', () => {
       expect.objectContaining({ sessionId: 'btw-1', cwd: '/repo' }),
       'parent-1'
     );
-    expect(mocks.spawnSession).toHaveBeenCalledWith(
-      expect.objectContaining({ sessionId: 'btw-1' }),
+    const spawnCall = mocks.spawnSession.mock.calls[0];
+    expect(spawnCall?.[0]).toEqual(expect.objectContaining({ sessionId: 'btw-1' }));
+    expect(spawnCall?.[1]).toEqual(
       expect.objectContaining({
         sessionId: 'btw-1',
         providerId: 'p',
@@ -205,17 +211,36 @@ describe('btw IPC', () => {
         approvalMode: 'full',
         presetId: 'coding',
         loadLocalSkills: false,
-      }),
-      expect.any(Set),
-      undefined,
-      'p',
+      })
+    );
+    expect(spawnCall?.[5]).toEqual(
       expect.objectContaining({
         rolePrompt: 'You are aside',
         longCacheEligible: false,
-        extraDisabledTools: ['subagent', 'coworker', 'workflow', 'plan', 'computer'],
-        omitDispatchTools: true,
+        forkFrom: 'parent-1',
+        forkFromSessionFile: '/tmp/parent-1.jsonl',
       })
     );
+    expect(spawnCall?.[5]).not.toHaveProperty('extraDisabledTools');
+    expect(spawnCall?.[5]).not.toHaveProperty('omitDispatchTools');
+  });
+
+  it('spawn 支持 resumeFile 恢复持久化支线，恢复时不重复 forkFrom', async () => {
+    mocks.resolveBtwResumeFile.mockReturnValue('/tmp/btw-1.jsonl');
+    await expect(
+      handle(IPC_CHANNELS.BTW_SPAWN)(event, {
+        sessionId: 'btw-1',
+        parentConversationId: 'parent-1',
+        providerId: 'p',
+        modelId: 'm',
+        rolePrompt: '',
+        resumeFile: '/tmp/btw-1.jsonl',
+      })
+    ).resolves.toEqual({ ok: true });
+    const spawnCall = mocks.spawnSession.mock.calls[0];
+    expect(spawnCall?.[0]).toEqual(expect.objectContaining({ sessionId: 'btw-1' }));
+    expect(spawnCall?.[1]).toEqual(expect.objectContaining({ resumeFile: '/tmp/btw-1.jsonl' }));
+    expect(spawnCall?.[5]).toEqual({ longCacheEligible: false });
   });
 
   it('spawn 拒绝占用中的会话 id 和缺失父会话', async () => {

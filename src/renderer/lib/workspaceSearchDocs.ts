@@ -11,6 +11,7 @@ const RECENT_LIMIT = 8;
 interface RecentSource {
   projectId: string;
   parentId?: string;
+  btwParentId?: string;
   archived?: boolean;
   started: boolean;
   sessionFile?: string;
@@ -40,7 +41,12 @@ export function recentConversations<T extends RecentSource>(
 ): T[] {
   return conversations
     .filter((conversation) => {
-      if (conversation.parentId || isDraftEmptyConversation(conversation)) return false;
+      if (
+        conversation.parentId ||
+        conversation.btwParentId ||
+        isDraftEmptyConversation(conversation)
+      )
+        return false;
       if (conversation.archived && options.scope !== 'all-including-archived') return false;
       return options.scope !== 'project' || conversation.projectId === options.currentProjectId;
     })
@@ -84,6 +90,7 @@ export function conversationToSearchDoc(input: {
   isCurrent?: boolean;
   parentConversationId?: string;
   coworkerId?: string;
+  sideQuestionParentId?: string;
   messages: ProjectedMessage[];
 }): WorkspaceSearchDoc {
   const fields: WorkspaceSearchField[] = [
@@ -106,5 +113,6 @@ export function conversationToSearchDoc(input: {
     ...(input.isCurrent ? { isCurrent: true } : {}),
     ...(input.parentConversationId ? { parentConversationId: input.parentConversationId } : {}),
     ...(input.coworkerId ? { coworkerId: input.coworkerId } : {}),
+    ...(input.sideQuestionParentId ? { sideQuestionParentId: input.sideQuestionParentId } : {}),
   };
 }

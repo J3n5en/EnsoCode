@@ -285,8 +285,6 @@ export interface SettingsState {
   autoCollapseOldTurnsHours: number;
   /** 会话里选中文字时浮出「引用」按钮；缺省 true */
   quoteSelectionButton: boolean;
-  /** composer 工具行显示「复盘」按钮，点击开旁路复盘会话；缺省 true */
-  learnButtonEnabled: boolean;
   /** 输入框上方的提醒条；缺省 true。只控制这条 UI，不影响提醒到点触发 */
   reminderBarVisible: boolean;
   /** composer 工具行按钮的 pin/排序；默认 preset/分支/权限/模型 pin 在外面，其余折叠进「更多」popover */
@@ -554,7 +552,6 @@ export interface SettingsState {
   setAutoCollapseOldTurns: (value: boolean) => void;
   setAutoCollapseOldTurnsHours: (value: number) => void;
   setQuoteSelectionButton: (value: boolean) => void;
-  setLearnButtonEnabled: (value: boolean) => void;
   setReminderBarVisible: (value: boolean) => void;
   setComposerToolbar: (value: ComposerToolbarSettings) => void;
   setPastedTextFileMinChars: (value: number) => void;

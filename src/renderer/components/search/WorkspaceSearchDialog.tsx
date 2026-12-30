@@ -1,4 +1,5 @@
 import { botBrowserChatId } from '@shared/bots/browser';
+import { resolveSideQuestionTitle } from '@shared/btw';
 import { projectDisplayName } from '@shared/projectName';
 import type { BrowserSearchTab, SettingsSearchEntry } from '@shared/searchAnything';
 import {
@@ -21,6 +22,7 @@ import {
   Globe,
   type LucideIcon,
   MessageCircle,
+  MessageCircleQuestion,
   Plus,
   Settings as SettingsIcon,
   Sparkles,
@@ -54,7 +56,7 @@ import { Kbd, KbdGroup } from '@/components/ui/kbd';
 import { useSettingsCatalog } from '@/hooks/useSettingsCatalog';
 import { useI18n } from '@/i18n';
 import { effectiveKeybindings, formatBinding } from '@/lib/keybindings';
-import { addSidePanelBrowser } from '@/lib/sidePanelDock';
+import { addSidePanelBrowser, openSideQuestionTab } from '@/lib/sidePanelDock';
 import { formatRelativeTime } from '@/lib/time';
 import {
   conversationActivityAt,
@@ -177,17 +179,31 @@ export function WorkspaceSearchDialog({
         const project = projects.find((item) => item.id === conversation.projectId);
         if (project?.kind === 'secretary') return null;
         if (!scratchSessionsEnabled && project?.kind === 'scratch') return null;
+        const sideQuestionParent = conversation.btwParentId
+          ? conversations[conversation.btwParentId]
+          : undefined;
+        // 支线提问仅在父会话仍存在且非空草稿时参与搜索
+        if (
+          conversation.btwParentId &&
+          (!sideQuestionParent || isDraftEmptyConversation(conversation))
+        ) {
+          return null;
+        }
+        const title = conversation.btwParentId
+          ? resolveSideQuestionTitle(sideQuestionParent, conversation.id, conversation.title, '')
+          : conversation.title;
         return conversationToSearchDoc({
           conversationId: conversation.id,
           projectId: conversation.projectId,
           projectName: project ? projectDisplayName(project) : conversation.projectId,
-          title: conversation.title,
+          title,
           lastActiveAt: conversationActivityAt(conversation),
-          archived: conversation.archived,
+          archived: conversation.archived || sideQuestionParent?.archived,
           isDraftEmpty: isDraftEmptyConversation(conversation),
           isCurrent: conversation.id === currentId,
           parentConversationId: conversation.parentId,
           coworkerId: conversation.parentId ? conversation.id : undefined,
+          sideQuestionParentId: conversation.btwParentId,
           messages: conversation.messages,
         });
       })
@@ -318,14 +334,32 @@ export function WorkspaceSearchDialog({
     [coldHits, currentProjectId, docs, hotHits, query, scope]
   );
 
+  const conversationHits = useMemo(() => hits.filter((hit) => !hit.sideQuestionParentId), [hits]);
+  const sideQuestionHits = useMemo(
+    () => hits.filter((hit) => Boolean(hit.sideQuestionParentId)),
+    [hits]
+  );
+
   const openHit = (
     hit: Pick<
       WorkspaceSearchHit,
-      'conversationId' | 'parentConversationId' | 'coworkerId' | 'field' | 'snippet'
-    >
+      | 'conversationId'
+      | 'parentConversationId'
+      | 'coworkerId'
+      | 'sideQuestionParentId'
+      | 'field'
+      | 'snippet'
+    > & { title?: string }
   ) => {
     const sessions = useSessionsStore.getState();
     const target = sessions.conversations[hit.conversationId];
+    const sideParentId = hit.sideQuestionParentId ?? target?.btwParentId;
+    if (sideParentId && sessions.conversations[sideParentId]) {
+      sessions.selectConversation(sideParentId);
+      openSideQuestionTab(sideParentId, hit.conversationId, { title: hit.title });
+      onOpenChange(false);
+      return;
+    }
     const parentId = hit.parentConversationId ?? target?.parentId;
     if (parentId && sessions.conversations[parentId]) {
       sessions.selectConversation(parentId);
@@ -437,14 +471,16 @@ export function WorkspaceSearchDialog({
 
   const hitRow = (hit: WorkspaceSearchHit) => {
     const conversation = conversations[hit.conversationId];
-    const parentId = hit.parentConversationId ?? conversation?.parentId;
+    const sideParentId = hit.sideQuestionParentId ?? conversation?.btwParentId;
+    const parentId = hit.parentConversationId ?? conversation?.parentId ?? sideParentId;
     let icon: LucideIcon = MessageCircle;
-    if (parentId) icon = conversation?.child?.mode === 'task' ? Zap : Bot;
+    if (sideParentId) icon = MessageCircleQuestion;
+    else if (parentId) icon = conversation?.child?.mode === 'task' ? Zap : Bot;
     const title =
       hit.title ||
       conversation?.child?.agentInstanceName ||
       conversation?.coworkerName ||
-      t('New conversation');
+      (sideParentId ? t('Side Question') : t('New conversation'));
     const parentTitle = parentId
       ? conversations[parentId]?.title || t('New conversation')
       : undefined;
@@ -623,13 +659,28 @@ export function WorkspaceSearchDialog({
                   </CommandGroup>
                 </>
               )}
-              {trimmed.length > 0 && hits.length > 0 && (
+              {trimmed.length > 0 && conversationHits.length > 0 && (
                 <CommandGroup>
                   <CommandGroupLabel>{t('Conversations')}</CommandGroupLabel>
-                  {hits.map((hit) => (
+                  {conversationHits.map((hit) => (
                     <CommandItem
                       key={`${hit.conversationId}-${hit.field}`}
                       value={`conv-${hit.conversationId}-${hit.field}`}
+                      className="gap-2.5"
+                      onClick={() => openHit(hit)}
+                    >
+                      {hitRow(hit)}
+                    </CommandItem>
+                  ))}
+                </CommandGroup>
+              )}
+              {trimmed.length > 0 && sideQuestionHits.length > 0 && (
+                <CommandGroup>
+                  <CommandGroupLabel>{t('Side Questions')}</CommandGroupLabel>
+                  {sideQuestionHits.map((hit) => (
+                    <CommandItem
+                      key={`sq-${hit.conversationId}-${hit.field}`}
+                      value={`sq-${hit.conversationId}-${hit.field}`}
                       className="gap-2.5"
                       onClick={() => openHit(hit)}
                     >

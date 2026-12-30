@@ -941,6 +941,7 @@ export function resolveConversationWorkspace(conversationId: string): {
   cwd: string;
   projectId: string;
   remote?: AgentRemoteConfig;
+  sessionFile?: string;
 } | null {
   const conversation = sourceAuthority?.conversation(conversationId);
   const project = conversation ? sourceAuthority?.project(conversation.projectId) : undefined;
@@ -959,7 +960,25 @@ export function resolveConversationWorkspace(conversationId: string): {
   });
   if (!resolved) return null;
   const remote = remoteConfigFor(conversationId);
-  return { cwd: resolved, projectId: conversation.projectId, ...(remote ? { remote } : {}) };
+  const sessionFile = conversation.sessionFile
+    ? (rootSessionFile(agentSessionDir(), conversation.sessionFile) ?? undefined)
+    : undefined;
+  return {
+    cwd: resolved,
+    projectId: conversation.projectId,
+    ...(remote ? { remote } : {}),
+    ...(sessionFile ? { sessionFile } : {}),
+  };
+}
+
+/** 校验支线提问的 resumeFile：必须落在 sessions 目录内，且不属于任何其它根会话 */
+export function resolveBtwResumeFile(
+  sessionId: string,
+  requested: string | undefined
+): string | null | undefined {
+  if (requested === undefined) return undefined;
+  const verified = authoritativeResumeFile(sessionId, requested);
+  return verified?.file ?? null;
 }
 
 function spawnBoundSession(

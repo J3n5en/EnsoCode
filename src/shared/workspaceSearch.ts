@@ -37,6 +37,7 @@ export interface WorkspaceSearchDoc {
   isCurrent?: boolean;
   parentConversationId?: string;
   coworkerId?: string;
+  sideQuestionParentId?: string;
   fields: WorkspaceSearchField[];
 }
 
@@ -51,6 +52,7 @@ export interface WorkspaceSearchHit {
   archived?: boolean;
   parentConversationId?: string;
   coworkerId?: string;
+  sideQuestionParentId?: string;
 }
 
 export interface WorkspaceSearchOptions {
@@ -295,6 +297,7 @@ function rankedHit(
     ...(doc.archived ? { archived: true } : {}),
     ...(doc.parentConversationId ? { parentConversationId: doc.parentConversationId } : {}),
     ...(doc.coworkerId ? { coworkerId: doc.coworkerId } : {}),
+    ...(doc.sideQuestionParentId ? { sideQuestionParentId: doc.sideQuestionParentId } : {}),
     rank: matchRank(doc, match.field, query, currentProjectId),
     lastActiveAt: doc.lastActiveAt,
   };

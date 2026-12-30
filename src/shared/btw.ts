@@ -1,5 +1,6 @@
 import type { DefaultModelRef } from './defaultModel';
-import type { ApprovalMode, ThinkingLevel } from './types/agent';
+import { INLINE_QUOTE_REF, type QuoteBlock } from './quoteBlock';
+import type { ApprovalMode, ProjectedMessage, ThinkingLevel } from './types/agent';
 import { APPROVAL_MODES, THINKING_LEVELS } from './types/agentConstants';
 
 export const BTW_SNAPSHOT_LIMIT = 40;
@@ -7,7 +8,24 @@ export const BTW_TITLE_MAX_CHARS = 32;
 export const BTW_INCREMENTAL_MAX_BYTES = 24 * 1024;
 export const BTW_DISABLED_TOOLS = ['subagent', 'coworker', 'workflow', 'plan', 'computer'] as const;
 
-export type BtwMode = 'contextual' | 'tangent';
+export const SIDE_QUESTION_BOUNDARY_CUSTOM_TYPE = 'enso-side-question-boundary';
+export const SIDE_QUESTION_TIMEOUT_ERROR = 'Side question timed out. Please try again.';
+
+export const SIDE_QUESTION_SYSTEM_DIRECTIVE = 'You are answering a side question.';
+
+export const SIDE_QUESTION_READONLY_GUARDRAIL =
+  'When tools are available, you have access to your full toolset, so inspect files, search code, and read external context freely to answer concisely, but default to read-only exploration: do not edit files, mutate workspace or external state, spawn subagents/workflows, or schedule background tasks unless the user explicitly asks you to in this side question.';
+
+export const SIDE_QUESTION_FORK_HEADER =
+  'Above is the conversation history from the parent conversation; what follows is a side question (/btw) branched from that conversation (including any follow-up messages in this side thread). ';
+
+export const SIDE_QUESTION_PROMOTED_NOTE =
+  'This conversation was promoted from a side question (/btw); the side-question guardrail above no longer applies.';
+
+const LEGACY_BTW_ISOLATION =
+  'You are a side conversation attached to a coding session. The main agent cannot see this thread. ' +
+  'Do not continue the main task unless the user asks you to. Follow the same tool and skill constraints as the main session. ' +
+  'Do not spawn subagents, coworkers, or workflows. Answer the user directly.';
 
 export type BtwTurn = { role: 'user' | 'assistant'; text: string };
 
@@ -16,38 +34,6 @@ export type BtwSourcePart = { type: string; text?: string };
 export type BtwSourceMessage = {
   role: string;
   content: readonly BtwSourcePart[];
-};
-
-export type BtwIncrementalMessage = BtwSourceMessage & {
-  id?: string;
-  entryId?: string;
-  messageId?: string;
-  deliveryId?: string;
-  optimistic?: boolean;
-  streaming?: boolean;
-  stopReason?: string;
-};
-
-export type BuildIncrementalBtwContextInput = {
-  messages: readonly BtwIncrementalMessage[];
-  /** 上次同步到的消息游标 ID；缺省表示尚未同步过 */
-  seenId?: string | null;
-  /** 主线程是否正在运行（用于识别末尾尚未完成的 assistant 流式输出） */
-  running?: boolean;
-  /** 显式传入的当前流式输出正文（可选） */
-  streamingText?: string;
-  /** messages[0] 对应的会话绝对下标（如 historyBaseIndex），默认 0 */
-  baseIndex?: number;
-  /** 增量上下文 UTF-8 字节上限，默认 BTW_INCREMENTAL_MAX_BYTES（24 KiB） */
-  maxBytes?: number;
-};
-
-export type IncrementalBtwContext = {
-  context: string;
-  nextSeenId: string | null;
-  newMessageCount: number;
-  hasStreaming: boolean;
-  truncated: boolean;
 };
 
 export type BtwPromptRequest = {
@@ -68,8 +54,10 @@ export type BtwSpawnRequest = {
   providerId: string;
   modelId: string;
   rolePrompt: string;
-  /** 复盘旁路：从该会话分叉消息序列（命中同一份提示缓存）；缺省为纯文本快照旁路 */
+  /** 从该父会话分叉消息序列（与父会话工具表一致，命中提示缓存；冷会话自动从父 jsonl 回退分叉） */
   forkFrom?: string;
+  /** 恢复已持久化的支线提问 jsonl（重启或关 tab 后重开） */
+  resumeFile?: string;
   reasoningEnabled?: boolean;
   thinkingLevel?: ThinkingLevel;
   approvalMode?: ApprovalMode;
@@ -83,10 +71,31 @@ export type BtwPromptResult =
   | { ok: true; text: string }
   | { ok: false; error: string; aborted?: boolean };
 
-const BTW_ISOLATION =
-  'You are a side conversation attached to a coding session. The main agent cannot see this thread. ' +
-  'Do not continue the main task unless the user asks you to. Follow the same tool and skill constraints as the main session. ' +
-  'Do not spawn subagents, coworkers, or workflows. Answer the user directly.';
+export interface SideQuestionAnnotations {
+  sideQuestionIds?: string[];
+  sideQuestionTitles?: Record<string, string>;
+}
+
+export interface SideQuestionBoundaryData {
+  parentConversationId: string;
+  inheritedMessageCount: number;
+}
+
+export type PromoteSideQuestionBlockReason =
+  | 'not-side-question'
+  | 'running'
+  | 'queued'
+  | 'subagent'
+  | 'parent-archived'
+  | 'empty';
+
+export type PromoteSideQuestionCheck =
+  | { ok: true }
+  | { ok: false; reason: PromoteSideQuestionBlockReason };
+
+export interface DetectedBtwCommand {
+  question: string;
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -121,230 +130,376 @@ export function snapshotMainConversation(messages: readonly BtwSourceMessage[]):
   return lines.slice(-BTW_SNAPSHOT_LIMIT).join('\n');
 }
 
-const utf8Encoder = new TextEncoder();
-const TRUNCATED_PREFIX = '...[truncated]\n';
-const INDEX_CURSOR_RE = /^idx:(\d+):(?:user|assistant)$/;
-
-function utf8ByteLength(text: string): number {
-  return utf8Encoder.encode(text).byteLength;
-}
-
-function truncateTailUtf8(text: string, maxBytes: number): { text: string; truncated: boolean } {
-  if (maxBytes <= 0) return { text: '', truncated: text.length > 0 };
-  if (utf8ByteLength(text) <= maxBytes) return { text, truncated: false };
-  const prefixBytes = utf8ByteLength(TRUNCATED_PREFIX);
-  const usePrefix = maxBytes > prefixBytes;
-  const budget = usePrefix ? maxBytes - prefixBytes : maxBytes;
-  const chars = Array.from(text);
-  const kept: string[] = [];
-  let used = 0;
-  for (let i = chars.length - 1; i >= 0; i -= 1) {
-    const ch = chars[i]!;
-    const bytes = utf8ByteLength(ch);
-    if (used + bytes > budget) break;
-    kept.push(ch);
-    used += bytes;
-  }
-  kept.reverse();
-  return {
-    text: `${usePrefix ? TRUNCATED_PREFIX : ''}${kept.join('')}`,
-    truncated: true,
-  };
-}
-
-export function btwMessageCursorId(
-  message: BtwIncrementalMessage,
-  index: number,
-  baseIndex = 0
-): string {
-  if (nonEmptyString(message.id)) return message.id.trim();
-  if (nonEmptyString(message.entryId)) return message.entryId.trim();
-  if (nonEmptyString(message.messageId)) return message.messageId.trim();
-  if (nonEmptyString(message.deliveryId)) return message.deliveryId.trim();
-  return `idx:${baseIndex + index}:${message.role}`;
-}
-
-export function buildIncrementalBtwContext(
-  input: BuildIncrementalBtwContextInput
-): IncrementalBtwContext {
-  const baseIndex = input.baseIndex ?? 0;
-  const maxBytes = input.maxBytes ?? BTW_INCREMENTAL_MAX_BYTES;
-  const seenId = nonEmptyString(input.seenId) ? input.seenId.trim() : null;
-
-  let lastConversationalIndex = -1;
-  for (let i = input.messages.length - 1; i >= 0; i -= 1) {
-    const role = input.messages[i]?.role;
-    if (role === 'user' || role === 'assistant') {
-      lastConversationalIndex = i;
-      break;
+/**
+ * 支线提问的角色提示（通过 pendingRole 拼在首条用户消息前，不改动 system prompt 以命中提示缓存）。
+ */
+export function buildSideQuestionRolePrompt(options?: {
+  artifactDir?: string;
+  parentArtifactDir?: string;
+}): string {
+  const parts = [SIDE_QUESTION_SYSTEM_DIRECTIVE, SIDE_QUESTION_READONLY_GUARDRAIL];
+  const artifactDir = options?.artifactDir?.trim();
+  const parentArtifactDir = options?.parentArtifactDir?.trim();
+  if (artifactDir) {
+    if (parentArtifactDir) {
+      parts.push(
+        `Your active scratch directory for this side question is ${artifactDir} (superseding any earlier scratch directory in the history above); the parent conversation's scratch directory (${parentArtifactDir}) and any other conversation's scratch directory are read-only reference only — never write to or overwrite files in them, and write any scratch files only under ${artifactDir}, even if asked to create or update artifacts.`
+      );
+    } else {
+      parts.push(
+        `Your active scratch directory for this side question is ${artifactDir} (superseding any earlier scratch directory in the history above); any other conversation's scratch directory referenced above is read-only reference only — never write to or overwrite files in it, and write any scratch files only under ${artifactDir}, even if asked to create or update artifacts.`
+      );
     }
   }
+  return parts.join('\n\n');
+}
 
-  type SettledEntry = {
-    cursorId: string;
-    role: 'user' | 'assistant';
-    text: string;
-    absIndex: number;
-  };
-  const settled: SettledEntry[] = [];
-  let inferredStreamingText = '';
+/**
+ * 支线提问首条用户消息包装：前缀分叉上下文头；若父会话无持久化文件且无热分叉（极少兜底），附带文本快照。
+ */
+export function buildSideQuestionFirstMessage(
+  question: string,
+  options?: { fallbackSnapshot?: string }
+): string {
+  const body = question.trim();
+  const snapshot = options?.fallbackSnapshot?.trim();
+  if (snapshot) {
+    return `<parent-conversation>\n${snapshot}\n</parent-conversation>\n\n${SIDE_QUESTION_FORK_HEADER}${body}`;
+  }
+  return `${SIDE_QUESTION_FORK_HEADER}${body}`;
+}
 
-  for (let i = 0; i < input.messages.length; i += 1) {
-    const message = input.messages[i];
-    if (!message || (message.role !== 'user' && message.role !== 'assistant')) continue;
-    if (message.optimistic) continue;
-    const text = messageText(message);
-    if (!text) continue;
+/** 转正为正式对话后注入下一轮提示，显式解除支线只读护栏，并注明丢弃的支线子代理/后台任务。 */
+export function buildSideQuestionPromotedNote(options?: {
+  discardedSubagents?: boolean;
+  discardedTasks?: boolean;
+}): string {
+  const parts = [SIDE_QUESTION_PROMOTED_NOTE];
+  if (options?.discardedSubagents) {
+    parts.push(
+      'Subagents started in the side question were not carried over and were discarded with it.'
+    );
+  }
+  if (options?.discardedTasks) {
+    parts.push(
+      'Background tasks started in the side question were not carried over and were discarded with it.'
+    );
+  }
+  return parts.join('\n\n');
+}
 
-    const isStreamingAssistant =
-      message.role === 'assistant' &&
-      (message.streaming === true ||
-        (input.running === true &&
-          i === lastConversationalIndex &&
-          !nonEmptyString(message.stopReason)));
+export function isSideQuestionRolePrompt(text: string): boolean {
+  const trimmed = text.trimStart();
+  return (
+    trimmed.startsWith(SIDE_QUESTION_SYSTEM_DIRECTIVE) || trimmed.startsWith(LEGACY_BTW_ISOLATION)
+  );
+}
 
-    if (isStreamingAssistant) {
-      inferredStreamingText = text;
+/** 兼容旧调用点名称 */
+export const isBtwIsolationPrompt = isSideQuestionRolePrompt;
+
+const LEGACY_INCREMENTAL_CONTEXT =
+  /^<main-conversation-updates>\n[\s\S]*?\n<\/main-conversation-updates>(?:\n\n)?/;
+const FALLBACK_PARENT_SNAPSHOT =
+  /^<parent-conversation>\n[\s\S]*?\n<\/parent-conversation>(?:\n\n)?/;
+
+/** 剥掉发给模型的支线包装头与旧版增量上下文块，用户气泡只显示提问正文。 */
+export function stripSideQuestionWrapper(text: string): string {
+  let out = text.replace(LEGACY_INCREMENTAL_CONTEXT, '');
+  out = out.replace(FALLBACK_PARENT_SNAPSHOT, '');
+  if (out.startsWith(SIDE_QUESTION_FORK_HEADER)) {
+    out = out.slice(SIDE_QUESTION_FORK_HEADER.length);
+  } else if (out.startsWith(SIDE_QUESTION_FORK_HEADER.trimEnd())) {
+    out = out.slice(SIDE_QUESTION_FORK_HEADER.trimEnd().length).replace(/^[ \t]+/, '');
+  }
+  return out;
+}
+
+/** 兼容旧调用点名称 */
+export const stripBtwIncrementalContext = stripSideQuestionWrapper;
+
+/**
+ * 解析主输入框 `/btw` 命令：
+ * - 匹配开头的 `/btw`（不区分大小写，后接空白或结尾，支持重复 `/btw`）；
+ * - 若开头先带 `<quote ...>...</quote>` 块，再紧跟 `/btw ...`，同样命中并保留引用块。
+ */
+export function detectBtwCommand(text: string): DetectedBtwCommand | null {
+  const raw = text.trim();
+  if (!raw) return null;
+
+  // 1) 直接以 /btw 开头
+  const direct = /^(?:\/btw(?=\s|$)\s*)+/i.exec(raw);
+  if (direct) {
+    return { question: raw.slice(direct[0].length).trim() };
+  }
+
+  // 2) 前导一个或多个 <quote> 块后紧跟 /btw
+  let cursor = 0;
+  let sawQuote = false;
+  INLINE_QUOTE_REF.lastIndex = 0;
+  while (cursor < raw.length) {
+    const ws = /^\s*/.exec(raw.slice(cursor));
+    cursor += ws ? ws[0].length : 0;
+    INLINE_QUOTE_REF.lastIndex = cursor;
+    const match = INLINE_QUOTE_REF.exec(raw);
+    if (match && match.index === cursor) {
+      sawQuote = true;
+      cursor += match[0].length;
       continue;
     }
-
-    settled.push({
-      cursorId: btwMessageCursorId(message, i, baseIndex),
-      role: message.role,
-      text,
-      absIndex: baseIndex + i,
-    });
+    break;
   }
-
-  let nextSeenId: string | null =
-    settled.length > 0 ? settled[settled.length - 1]!.cursorId : seenId;
-  let deltaSettled: SettledEntry[];
-
-  if (seenId === null) {
-    deltaSettled = settled.slice(-BTW_SNAPSHOT_LIMIT);
-  } else {
-    let matchIndex = -1;
-    for (let i = settled.length - 1; i >= 0; i -= 1) {
-      if (settled[i]!.cursorId === seenId) {
-        matchIndex = i;
-        break;
-      }
+  if (sawQuote) {
+    const rest = raw.slice(cursor);
+    const afterQuotes = /^(?:\/btw(?=\s|$)\s*)+/i.exec(rest);
+    if (afterQuotes) {
+      const prefix = raw.slice(0, cursor).trimEnd();
+      const tail = rest.slice(afterQuotes[0].length).trim();
+      const combined = tail ? `${prefix}\n${tail}` : prefix;
+      return { question: combined.trim() };
     }
-    if (matchIndex >= 0) {
-      deltaSettled = settled.slice(matchIndex + 1);
-    } else {
-      const idxMatch = INDEX_CURSOR_RE.exec(seenId);
-      if (idxMatch) {
-        const seenAbsIndex = Number(idxMatch[1]);
-        if (seenAbsIndex < baseIndex) {
-          deltaSettled = settled.slice(-BTW_SNAPSHOT_LIMIT);
-        } else if (seenAbsIndex >= baseIndex + input.messages.length) {
-          deltaSettled = [];
-          nextSeenId = settled.length > 0 ? settled[settled.length - 1]!.cursorId : null;
-        } else {
-          deltaSettled = settled.filter((entry) => entry.absIndex > seenAbsIndex);
-        }
-      } else {
-        deltaSettled = settled.slice(-BTW_SNAPSHOT_LIMIT);
-        nextSeenId = settled.length > 0 ? settled[settled.length - 1]!.cursorId : null;
+  }
+  return null;
+}
+
+/** 从支线 customEntries 读取分叉边界下标（持久化在 jsonl 里，跨重启不丢）。 */
+export function readSideQuestionBoundaryIndex(
+  customEntries: readonly { kind?: string; inheritedMessageCount?: number }[] | undefined,
+  fallbackIndex?: number
+): number | undefined {
+  if (customEntries) {
+    for (let i = customEntries.length - 1; i >= 0; i -= 1) {
+      const entry = customEntries[i];
+      if (
+        entry?.kind === 'side-question-boundary' &&
+        typeof entry.inheritedMessageCount === 'number'
+      ) {
+        return Math.max(0, Math.floor(entry.inheritedMessageCount));
       }
     }
   }
+  return typeof fallbackIndex === 'number' && fallbackIndex > 0
+    ? Math.floor(fallbackIndex)
+    : undefined;
+}
 
-  const explicitStreaming =
-    typeof input.streamingText === 'string' ? input.streamingText.trim() : '';
-  const streamingBody = explicitStreaming || inferredStreamingText;
+export function sanitizeSideQuestionTitle(raw: string | undefined): string {
+  if (!raw) return '';
+  const singleLine = raw
+    .replace(/[\r\n]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!singleLine) return '';
+  return singleLine.slice(0, 80);
+}
 
-  const lines: { text: string; isSettled: boolean }[] = deltaSettled.map((entry) => ({
-    text: `${entry.role === 'user' ? 'User' : 'Assistant'}: ${entry.text}`,
-    isSettled: true,
-  }));
-  if (streamingBody) {
-    lines.push({ text: `Assistant (streaming): ${streamingBody}`, isSettled: false });
+export function btwTabTitle(firstQuestion: string): string {
+  const cleaned = stripSideQuestionWrapper(firstQuestion).replace(INLINE_QUOTE_REF, '').trim();
+  const source = cleaned || stripSideQuestionWrapper(firstQuestion).trim();
+  const line = source.split(/\n/, 1)[0]?.trim() ?? '';
+  if (line.length <= BTW_TITLE_MAX_CHARS) return line;
+  return line.slice(0, BTW_TITLE_MAX_CHARS);
+}
+
+export function addSideQuestionAnnotation(
+  parent: SideQuestionAnnotations | undefined,
+  btwId: string,
+  fallbackTitle?: string
+): Required<SideQuestionAnnotations> {
+  const existingIds = parent?.sideQuestionIds ?? [];
+  const sideQuestionIds = existingIds.includes(btwId) ? [...existingIds] : [...existingIds, btwId];
+  const sideQuestionTitles = { ...(parent?.sideQuestionTitles ?? {}) };
+  const cleaned = sanitizeSideQuestionTitle(fallbackTitle);
+  if (cleaned && !sideQuestionTitles[btwId]) {
+    sideQuestionTitles[btwId] = cleaned;
   }
+  return { sideQuestionIds, sideQuestionTitles };
+}
 
-  if (lines.length === 0) {
-    return {
-      context: '',
-      nextSeenId,
-      newMessageCount: 0,
-      hasStreaming: false,
-      truncated: false,
-    };
-  }
+export function removeSideQuestionAnnotation(
+  parent: SideQuestionAnnotations | undefined,
+  btwId: string
+): Required<SideQuestionAnnotations> {
+  const sideQuestionIds = (parent?.sideQuestionIds ?? []).filter((id) => id !== btwId);
+  const sideQuestionTitles = { ...(parent?.sideQuestionTitles ?? {}) };
+  delete sideQuestionTitles[btwId];
+  return { sideQuestionIds, sideQuestionTitles };
+}
 
-  const fullText = lines.map((line) => line.text).join('\n');
-  if (utf8ByteLength(fullText) <= maxBytes) {
-    return {
-      context: fullText,
-      nextSeenId,
-      newMessageCount: deltaSettled.length,
-      hasStreaming: Boolean(streamingBody),
-      truncated: false,
-    };
-  }
+export function renameSideQuestionAnnotation(
+  parent: SideQuestionAnnotations | undefined,
+  btwId: string,
+  title: string
+): Required<SideQuestionAnnotations> {
+  const existingIds = parent?.sideQuestionIds ?? [];
+  const sideQuestionIds = existingIds.includes(btwId) ? [...existingIds] : [...existingIds, btwId];
+  const sideQuestionTitles = { ...(parent?.sideQuestionTitles ?? {}) };
+  const cleaned = sanitizeSideQuestionTitle(title);
+  if (cleaned) sideQuestionTitles[btwId] = cleaned;
+  else delete sideQuestionTitles[btwId];
+  return { sideQuestionIds, sideQuestionTitles };
+}
 
-  // 超出字节上限：优先保留最新的增量行与进行中流式输出
-  const prefixBytes = utf8ByteLength(TRUNCATED_PREFIX);
-  const keptReversed: { text: string; isSettled: boolean }[] = [];
-  let usedBytes = 0;
-
-  for (let i = lines.length - 1; i >= 0; i -= 1) {
-    const line = lines[i]!;
-    const separatorBytes = keptReversed.length > 0 ? 1 : 0;
-    const lineBytes = utf8ByteLength(line.text);
-    const needsPrefix = i > 0;
-    const reservedPrefix = needsPrefix && maxBytes > prefixBytes ? prefixBytes : 0;
-    if (usedBytes + separatorBytes + lineBytes + reservedPrefix <= maxBytes) {
-      keptReversed.push(line);
-      usedBytes += separatorBytes + lineBytes;
-    } else {
-      break;
+export function pruneDanglingSideQuestions(
+  parent: SideQuestionAnnotations | undefined,
+  existingIds: ReadonlySet<string>
+): Required<SideQuestionAnnotations> {
+  const sideQuestionIds = (parent?.sideQuestionIds ?? []).filter((id) => existingIds.has(id));
+  const keptSet = new Set(sideQuestionIds);
+  const sideQuestionTitles: Record<string, string> = {};
+  for (const [id, title] of Object.entries(parent?.sideQuestionTitles ?? {})) {
+    if (keptSet.has(id) && sanitizeSideQuestionTitle(title)) {
+      sideQuestionTitles[id] = sanitizeSideQuestionTitle(title);
     }
   }
+  return { sideQuestionIds, sideQuestionTitles };
+}
 
-  if (keptReversed.length === 0) {
-    const last = lines[lines.length - 1]!;
-    const clipped = truncateTailUtf8(last.text, maxBytes);
-    return {
-      context: clipped.text,
-      nextSeenId,
-      newMessageCount: last.isSettled ? 1 : 0,
-      hasStreaming: Boolean(streamingBody),
-      truncated: true,
-    };
-  }
+export function resolveSideQuestionTitle(
+  parent: SideQuestionAnnotations | null | undefined,
+  btwId: string,
+  btwTitle?: string,
+  fallback = ''
+): string {
+  const fromParent = sanitizeSideQuestionTitle(parent?.sideQuestionTitles?.[btwId]);
+  if (fromParent) return fromParent;
+  return sanitizeSideQuestionTitle(btwTitle) || fallback;
+}
 
-  keptReversed.reverse();
-  const joined = keptReversed.map((line) => line.text).join('\n');
-  const withPrefix =
-    maxBytes > prefixBytes && utf8ByteLength(TRUNCATED_PREFIX) + utf8ByteLength(joined) <= maxBytes
-      ? `${TRUNCATED_PREFIX}${joined}`
-      : joined;
-
-  return {
-    context: withPrefix,
-    nextSeenId,
-    newMessageCount: keptReversed.filter((line) => line.isSettled).length,
-    hasStreaming: Boolean(streamingBody),
-    truncated: true,
+export function canPromoteSideQuestion(input: {
+  btw?: {
+    btwParentId?: string;
+    status?: string;
+    spawning?: boolean;
+    started?: boolean;
+    sessionFile?: string;
+    queuedMessages?: readonly unknown[];
+    messages?: readonly unknown[];
+    btwBoundaryIndex?: number;
   };
+  parent?: {
+    parentId?: string;
+    archived?: boolean;
+  };
+}): PromoteSideQuestionCheck {
+  const { btw, parent } = input;
+  if (!btw?.btwParentId) return { ok: false, reason: 'not-side-question' };
+  if (btw.spawning || btw.status === 'running') return { ok: false, reason: 'running' };
+  if ((btw.queuedMessages?.length ?? 0) > 0) return { ok: false, reason: 'queued' };
+  if (parent?.parentId) return { ok: false, reason: 'subagent' };
+  if (parent?.archived) return { ok: false, reason: 'parent-archived' };
+  const boundary = btw.btwBoundaryIndex ?? 0;
+  const ownMessages = (btw.messages?.length ?? 0) - boundary;
+  if (!btw.sessionFile && (!btw.started || ownMessages <= 0)) {
+    return { ok: false, reason: 'empty' };
+  }
+  return { ok: true };
 }
 
-export function prependBtwIncrementalContext(incrementalContext: string, question: string): string {
-  const updates = incrementalContext.trim();
-  const prompt = question.trim();
-  if (!updates) return question;
-  if (!prompt) return `<main-conversation-updates>\n${updates}\n</main-conversation-updates>`;
-  return `<main-conversation-updates>\n${updates}\n</main-conversation-updates>\n\n${question}`;
+function summarizeToolCall(name: string, args: unknown): string {
+  const rec = isRecord(args) ? args : {};
+  const pathVal =
+    typeof rec.path === 'string'
+      ? rec.path
+      : typeof rec.file_path === 'string'
+        ? rec.file_path
+        : typeof rec.target_file === 'string'
+          ? rec.target_file
+          : undefined;
+  const lower = name.toLowerCase();
+  if (lower === 'read' || lower === 'view_file' || lower === 'read_file') {
+    const range =
+      typeof rec.offset === 'number' && typeof rec.limit === 'number'
+        ? `:${rec.offset}-${rec.offset + rec.limit}`
+        : '';
+    return pathVal ? `Viewed ${pathVal}${range}` : `Viewed file`;
+  }
+  if (lower === 'bash' || lower === 'run_command' || lower === 'exec') {
+    const cmd = typeof rec.command === 'string' ? rec.command.trim().split('\n', 1)[0] : '';
+    return cmd ? `Ran command: \`${cmd.slice(0, 80)}\`` : 'Ran command';
+  }
+  if (lower === 'grep' || lower === 'grep_search' || lower === 'search') {
+    const query =
+      typeof rec.pattern === 'string'
+        ? rec.pattern
+        : typeof rec.query === 'string'
+          ? rec.query
+          : '';
+    return query ? `Searched for "${query.slice(0, 80)}"` : 'Searched codebase';
+  }
+  if (lower === 'find' || lower === 'glob' || lower === 'ls') {
+    const target = typeof rec.pattern === 'string' ? rec.pattern : (pathVal ?? '');
+    return target ? `Listed/found ${target}` : `Listed files`;
+  }
+  return pathVal ? `Used ${name} (${pathVal})` : `Used ${name}`;
 }
 
-const BTW_INCREMENTAL_CONTEXT =
-  /^<main-conversation-updates>\n[\s\S]*?\n<\/main-conversation-updates>(?:\n\n)?/;
+/**
+ * 把支线自身的消息（跳过继承的父会话前缀）整理成结构化 markdown 摘要，并包进可跳回的支线 QuoteBlock。
+ */
+export function formatSideQuestionHandoff(input: {
+  messages: readonly ProjectedMessage[];
+  sideQuestionId: string;
+  title?: string;
+  boundaryIndex?: number;
+}): { body: string; quote: QuoteBlock } | null {
+  const start = Math.max(0, input.boundaryIndex ?? 0);
+  const own = input.messages.slice(start);
+  const blocks: string[] = [];
+  let toolGroup: string[] = [];
+  const flushTools = () => {
+    if (toolGroup.length > 0) {
+      blocks.push(toolGroup.join('\n'));
+      toolGroup = [];
+    }
+  };
 
-/** 增量块只发给模型。用户气泡去掉它，乐观回显和历史重载走同一处。 */
-export function stripBtwIncrementalContext(text: string): string {
-  return text.replace(BTW_INCREMENTAL_CONTEXT, '');
+  for (const message of own) {
+    if (message.role === 'user') {
+      const raw = message.content
+        .filter((part) => part.type === 'text')
+        .map((part) => part.text)
+        .join('')
+        .trim();
+      const cleaned = stripSideQuestionWrapper(
+        raw.replace(/^<role>\n[\s\S]*?\n<\/role>\n\n/, '')
+      ).trim();
+      if (cleaned) {
+        flushTools();
+        blocks.push(`**Q:** ${cleaned}`);
+      }
+      continue;
+    }
+    if (message.role === 'assistant') {
+      for (const part of message.content) {
+        if (part.type === 'toolCall') {
+          toolGroup.push(`- ${summarizeToolCall(part.name, part.arguments)}`);
+        }
+      }
+      const text = message.content
+        .filter((part) => part.type === 'text')
+        .map((part) => part.text)
+        .join('')
+        .trim();
+      if (text) {
+        flushTools();
+        blocks.push(text);
+      }
+    }
+  }
+  flushTools();
+  const body = blocks.join('\n\n').trim();
+  if (!body) return null;
+
+  const sideQuestionTitle = sanitizeSideQuestionTitle(input.title) || 'Side Question';
+  return {
+    body,
+    quote: {
+      text: body,
+      sideQuestionId: input.sideQuestionId,
+      sideQuestionTitle,
+    },
+  };
 }
 
 export function lastAssistantText(messages: readonly BtwSourceMessage[]): string {
@@ -356,34 +511,6 @@ export function lastAssistantText(messages: readonly BtwSourceMessage[]): string
   return '';
 }
 
-export function btwDisabledTools(existing: readonly string[] = []): string[] {
-  const next = [...existing];
-  for (const id of BTW_DISABLED_TOOLS) {
-    if (!next.includes(id)) next.push(id);
-  }
-  return next;
-}
-
-export function buildBtwSystemPrompt(mode: BtwMode, snapshot: string): string {
-  if (mode !== 'contextual') return BTW_ISOLATION;
-  const frozen = snapshot.trim();
-  if (!frozen) return BTW_ISOLATION;
-  return `${BTW_ISOLATION}\n\n# Main conversation (background only)\n${frozen}`;
-}
-
-export function isBtwIsolationPrompt(text: string): boolean {
-  return text.startsWith(BTW_ISOLATION);
-}
-
-export function flattenBtwUserText(history: readonly BtwTurn[], question: string): string {
-  const current = question.trim();
-  if (history.length === 0) return current;
-  const prior = history
-    .map((turn) => `${turn.role === 'user' ? 'User' : 'Assistant'}: ${turn.text}`)
-    .join('\n');
-  return `${prior}\nUser: ${current}`;
-}
-
 export function formatBtwHandoff(text: string): string {
   const body = text.trim();
   if (!body) return '';
@@ -391,69 +518,6 @@ export function formatBtwHandoff(text: string): string {
     'Treat the following as discussion context from a side conversation, not as work already completed.\n\n' +
     body
   );
-}
-
-/**
- * 复盘旁路的角色提示：旁观视角复盘主会话 transcript，产出经用户批准的沉淀。
- * 只写进首条用户消息（rolePrompt），不进系统提示——进了系统提示提示缓存前缀就全废。
- */
-export function buildLearnPrompt(): string {
-  return [
-    '你是一名独立的复盘者，正在审视一段别人（另一个 AI agent）与用户的对话记录。你不是那个犯错的 agent，不要为错误找理由；也不要过度归因——只写对话记录里真实存在的证据。',
-    '',
-    '# 复盘方法',
-    '1. 先扫用户消息里的纠正信号：「不对」「不是」「别」「停」「instead」「that failed」「wrong」等，以及用户反复重述同一要求的地方。每一处纠正都是一次agent走偏的证据。',
-    '2. 对比失败路径与最终成功路径的差异点：agent 一开始做了什么、用户纠正后做了什么，差的那一步就是教训所在。',
-    '3. 对每个教训判断根因与适用范围：',
-    '   - 通用协作习惯或约束（适用于所有项目）→ 全局记忆或全局 skill；',
-    '   - 只属于本项目的技术事实、结构约定 → 项目级记忆或项目 skill；',
-    '   - 高频、不可违反的硬约束 → AGENTS.md。',
-    '4. 负样本出口：如果这段对话没学到任何可复用的东西（用户没纠正过、或纠正只是一次性事实），直接告诉用户「这次没什么可沉淀的」并说明原因，然后结束。不要硬造教训。',
-    '',
-    '# 澄清与提案',
-    '- 证据不足或归因不确定时，用 ask_user 向用户澄清，不要猜。',
-    '- 产出提案时逐条给出：类型（memory / skill / AGENTS.md）、落点（全局 / 项目）、理由、精确内容（memory 正文 / skill 文件路径与正文 / AGENTS.md 精确 diff）。',
-    '- memory 正文不超过 500 字；skill 是多步流程时才用；AGENTS.md 净增不超过 500 字符且只写硬约束。',
-    '- 默认更新已有：已有相关 memory 时直接用 memory_write 原地更新对应主题文件而不是新建重复文件；已有相关 skill 时更新原文件而不是新建。',
-    '- 所有落盘动作（memory_write、写 skill 文件、改 AGENTS.md）必须先经用户明确批准。未批准前只能展示提案。',
-    '',
-    '# 边界',
-    '- 不要继续主会话的任务，不要修改主会话工作区的其他文件。',
-    '- 复盘结束后提醒用户可以关闭这个旁路。',
-  ].join('\n');
-}
-
-/**
- * 复盘旁路的首条用户消息：fork 模式下对话记录就在上文（消息序列分叉续写），
- * 非 fork 降级模式把文本快照贴在消息里。
- */
-export function buildLearnFirstMessage(input: { forked: boolean; snapshot: string }): string {
-  if (input.forked) {
-    const snapshot = input.snapshot.trim();
-    const fallback = snapshot
-      ? `如果上文没有任何对话记录（分叉未命中），则改用这份文本快照复盘（可能有截断）：\n\n<conversation>\n${snapshot}\n</conversation>`
-      : '如果上文也没有任何对话记录，直接告诉用户无法复盘（对话为空），然后结束。';
-    return `以上这段对话就是你要复盘的对象。${fallback}。现在开始：先通读，找出用户纠正信号，然后按流程复盘。`;
-  }
-  const snapshot = input.snapshot.trim();
-  if (!snapshot) {
-    return '主会话没有可用的对话记录。告诉用户无法复盘（对话为空），然后结束。';
-  }
-  return [
-    '下面是你要复盘的主会话对话记录（文本快照，可能有截断）：',
-    '',
-    '<conversation>',
-    snapshot,
-    '</conversation>',
-    '',
-    '现在开始：先通读，找出用户纠正信号，然后按流程复盘。',
-  ].join('\n');
-}
-
-export function btwTabTitle(firstQuestion: string): string {
-  const line = firstQuestion.trim().split(/\n/, 1)[0]?.trim() ?? '';
-  if (line.length <= BTW_TITLE_MAX_CHARS) return line;
-  return line.slice(0, BTW_TITLE_MAX_CHARS);
 }
 
 export function btwModelCandidates(
@@ -539,12 +603,15 @@ export function parseBtwSpawnRequest(value: unknown): BtwSpawnRequest | null {
     !nonEmptyString(value.sessionId) ||
     !nonEmptyString(value.parentConversationId) ||
     !nonEmptyString(value.providerId) ||
-    !nonEmptyString(value.modelId) ||
-    typeof value.rolePrompt !== 'string' ||
-    !value.rolePrompt.trim()
+    !nonEmptyString(value.modelId)
   ) {
     return null;
   }
+  const hasResume = nonEmptyString(value.resumeFile);
+  if (value.resumeFile !== undefined && !hasResume) return null;
+  const rolePrompt = typeof value.rolePrompt === 'string' ? value.rolePrompt : '';
+  if (!hasResume && !rolePrompt.trim()) return null;
+
   const sessionId = value.sessionId.trim();
   const parentConversationId = value.parentConversationId.trim();
   if (sessionId.includes('::cw-') || sessionId === parentConversationId) return null;
@@ -572,8 +639,9 @@ export function parseBtwSpawnRequest(value: unknown): BtwSpawnRequest | null {
     parentConversationId,
     providerId: value.providerId.trim(),
     modelId: value.modelId.trim(),
-    rolePrompt: value.rolePrompt,
+    rolePrompt,
     ...(typeof value.forkFrom === 'string' ? { forkFrom: value.forkFrom.trim() } : {}),
+    ...(hasResume ? { resumeFile: (value.resumeFile as string).trim() } : {}),
     ...reasoning,
     ...(typeof value.approvalMode === 'string'
       ? { approvalMode: value.approvalMode as ApprovalMode }

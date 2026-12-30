@@ -47,6 +47,7 @@ export function ChatSessionTimeline({
   peek = false,
   readOnly = false,
   quotable = false,
+  startMessageIndex = 0,
 }: {
   conversationId: string;
   cwd?: string;
@@ -59,6 +60,8 @@ export function ChatSessionTimeline({
   readOnly?: boolean;
   /** 选中文字可引用到主输入框 */
   quotable?: boolean;
+  /** 支线提问分叉边界：隐藏下标小于此值的继承父消息，仅展示支线自身的对话 */
+  startMessageIndex?: number;
 }) {
   const projectId = useSessionsStore((state) => state.conversations[conversationId]?.projectId);
   const secretarySession = useSettingsStore((state) =>
@@ -118,7 +121,19 @@ export function ChatSessionTimeline({
   );
   const priorPages = priorGenerations?.pages;
   const priorPagesCount = priorPages?.length ?? 0;
-  const hasOlderHistory = historyBaseIndex > 0 || Boolean(priorGenerations?.cursor);
+  const effectiveStartIndex = Math.max(0, startMessageIndex);
+  const visibleSliceOffset =
+    effectiveStartIndex > 0 ? Math.max(0, effectiveStartIndex - historyBaseIndex) : 0;
+  const visibleMessages = useMemo(
+    () => (visibleSliceOffset > 0 ? messages.slice(visibleSliceOffset) : messages),
+    [messages, visibleSliceOffset]
+  );
+  const effectiveHistoryBase =
+    effectiveStartIndex > 0 ? Math.max(historyBaseIndex, effectiveStartIndex) : historyBaseIndex;
+  const hasOlderHistory =
+    effectiveStartIndex > 0
+      ? historyBaseIndex > effectiveStartIndex
+      : historyBaseIndex > 0 || Boolean(priorGenerations?.cursor);
   const toolOutputs = useSessionsStore((state) => state.conversations[conversationId]?.toolOutputs);
   const toolStartedAt = useSessionsStore(
     (state) => state.conversations[conversationId]?.toolStartedAt
@@ -161,39 +176,49 @@ export function ChatSessionTimeline({
 
   const cache = useRef<{
     conversationId: string;
+    startMessageIndex: number;
     items: TimelineItem[];
     toolEnded?: Record<string, 'ok' | 'error'>;
     toolTodos?: Record<string, TodoItem[]>;
     priorPages?: typeof priorPages;
   }>({
     conversationId: '',
+    startMessageIndex: 0,
     items: [],
   });
   const timeline = useMemo(() => {
-    if (cache.current.conversationId !== conversationId) {
-      cache.current = { conversationId, items: [] };
+    if (
+      cache.current.conversationId !== conversationId ||
+      cache.current.startMessageIndex !== effectiveStartIndex
+    ) {
+      cache.current = { conversationId, startMessageIndex: effectiveStartIndex, items: [] };
     }
     // 正文还在流时工具收口了（agy 的工具与正文同在一条流式 assistant 里）：只补正文会漏掉卡片转完成
     const patched =
       cache.current.toolEnded === toolEnded &&
       cache.current.toolTodos === toolTodos &&
       cache.current.priorPages === priorPages
-        ? patchStreamingTimeline(cache.current.items, messages, running, historyBaseIndex)
+        ? patchStreamingTimeline(
+            cache.current.items,
+            visibleMessages,
+            running,
+            effectiveHistoryBase
+          )
         : null;
     const items =
       patched ??
-      buildTimeline(messages, running, customEntries, cwd, {
+      buildTimeline(visibleMessages, running, customEntries, cwd, {
         compaction,
         compactionNoticeAt,
         compactionTokensAfter,
-        historyBaseIndex,
+        historyBaseIndex: effectiveHistoryBase,
         toolOutputs,
         toolEnded,
         toolTodos,
         toolStartedAt,
         pendingApprovals,
         secretarySession,
-        priorGenerations: priorPages,
+        priorGenerations: effectiveStartIndex > 0 ? undefined : priorPages,
         interrupted,
       });
     cache.current.items = items;
@@ -208,9 +233,9 @@ export function ChatSessionTimeline({
     conversationId,
     cwd,
     customEntries,
-    historyBaseIndex,
+    effectiveHistoryBase,
+    effectiveStartIndex,
     interrupted,
-    messages,
     pendingApprovals,
     priorPages,
     running,
@@ -219,6 +244,7 @@ export function ChatSessionTimeline({
     toolOutputs,
     toolStartedAt,
     toolTodos,
+    visibleMessages,
   ]);
   useOpenChangesOnEdit(timeline, peek ? undefined : conversationId);
 

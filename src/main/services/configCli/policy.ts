@@ -305,8 +305,6 @@ function validateField(field: string, value: unknown): string | null {
     )
   )
     return `pastedTextFileMinChars must be an integer between ${PASTED_TEXT_FILE_MIN_CHARS_MIN} and ${PASTED_TEXT_FILE_MIN_CHARS_MAX}`;
-  if (field === 'learnButtonEnabled' && typeof value !== 'boolean')
-    return 'learnButtonEnabled must be a boolean';
   if (field === 'reminderBarVisible' && typeof value !== 'boolean')
     return 'reminderBarVisible must be a boolean';
   if (field === 'composerToolbar' && !isStoredComposerToolbar(value))

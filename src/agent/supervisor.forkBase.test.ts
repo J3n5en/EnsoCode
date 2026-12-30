@@ -148,7 +148,9 @@ function fakeSession(options: Record<string, unknown>) {
     virtualModel,
     resourceLoader: options.resourceLoader,
     sessionManager: options.sessionManager,
-    messages,
+    get messages() {
+      return this.agent.state.messages;
+    },
     sessionFile: `/tmp/session-${mocks.sessions.length}.jsonl`,
     sessionId: `session-${mocks.sessions.length}`,
     agent: {
@@ -645,6 +647,108 @@ describe('spawn-child seed_context="fork"', () => {
       JSON.stringify(parentRequest)
     );
     expect(childSent).toHaveLength(restored.length);
+    await supervisor.shutdown();
+  });
+
+  it('支线提问带 forkFromSessionFile：冷父会话从 jsonl 注入历史并写入 side-question-boundary', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const sessionDir = mkdtempSync(path.join(tmpdir(), 'enso-sq-cold-'));
+    const parentFile = path.join(sessionDir, 'parent-cold.jsonl');
+    writeFileSync(
+      parentFile,
+      [
+        JSON.stringify({
+          type: 'session',
+          version: 3,
+          id: 'p-cold',
+          timestamp: '2026-01-01T00:00:00.000Z',
+          cwd: '/workspace',
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'e1',
+          parentId: null,
+          timestamp: '2026-01-01T00:00:01.000Z',
+          message: { role: 'user', content: [{ type: 'text', text: '主对话问题' }], timestamp: 1 },
+        }),
+        JSON.stringify({
+          type: 'message',
+          id: 'e2',
+          parentId: 'e1',
+          timestamp: '2026-01-01T00:00:02.000Z',
+          message: {
+            role: 'assistant',
+            content: [{ type: 'text', text: '主对话回答' }],
+            timestamp: 2,
+            stopReason: 'stop',
+          },
+        }),
+      ].join('\n')
+    );
+
+    const { SessionManager } = await import('@earendil-works/pi-coding-agent');
+    const branchEntries = [
+      {
+        type: 'message',
+        id: 'e1',
+        parentId: null,
+        timestamp: '2026-01-01T00:00:01.000Z',
+        message: { role: 'user', content: [{ type: 'text', text: '主对话问题' }], timestamp: 1 },
+      },
+      {
+        type: 'message',
+        id: 'e2',
+        parentId: 'e1',
+        timestamp: '2026-01-01T00:00:02.000Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: '主对话回答' }],
+          timestamp: 2,
+          stopReason: 'stop',
+        },
+      },
+    ];
+    vi.mocked(SessionManager.open).mockImplementationOnce(
+      () =>
+        ({
+          getEntries: () => branchEntries,
+          getBranch: () => branchEntries,
+          appendCustomEntry: vi.fn(),
+          appendMessage: vi.fn(),
+          buildSessionContext: vi.fn(() => ({ messages: [] })),
+        }) as never
+    );
+
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir,
+    });
+    // 父会话不在 worker 内存中（冷启动），只传 forkFrom + forkFromSessionFile
+    supervisor.handleCommand({
+      type: 'spawn-parent',
+      identity: btw,
+      cwd: '/workspace',
+      model: physicalSpawn,
+      forkFrom: 'cold-parent',
+      forkFromSessionFile: parentFile,
+    } as never);
+    await waitFor(events, 'parent-ready');
+
+    const btwSession = mocks.sessions[0] as unknown as Fake;
+    expect(btwSession.agent.state.messages).toHaveLength(2);
+    const boundaryEvent = events.find(
+      (event) =>
+        event.type === 'session-custom-entry' && event.entry.kind === 'side-question-boundary'
+    );
+    expect(boundaryEvent).toMatchObject({
+      type: 'session-custom-entry',
+      entry: {
+        kind: 'side-question-boundary',
+        parentConversationId: 'cold-parent',
+        inheritedMessageCount: 2,
+      },
+    });
     await supervisor.shutdown();
   });
 });

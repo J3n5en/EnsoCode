@@ -1,3 +1,4 @@
+import { SIDE_QUESTION_FORK_HEADER } from '@shared/btw';
 import { parseHTML } from 'linkedom';
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -14,11 +15,18 @@ type MockMessage = {
 type MockConversation = {
   id: string;
   projectId: string;
+  btwParentId?: string;
+  btwBoundaryIndex?: number;
+  sideQuestionIds?: string[];
+  sideQuestionTitles?: Record<string, string>;
+  archived?: boolean;
   title?: string;
   status: 'idle' | 'running';
   started: boolean;
   spawning: boolean;
+  sessionFile?: string;
   messages: MockMessage[];
+  customEntries?: unknown[];
   historyBaseIndex?: number;
   lastProviderId?: string;
   lastModelId?: string;
@@ -28,15 +36,21 @@ type MockConversation = {
   queuedMessages?: unknown[];
   backgroundTasks?: unknown[];
   subagents?: unknown[];
+  draftText?: string;
+  draftAppend?: boolean;
 };
 
-const { storeState, composerPropsRef } = vi.hoisted(() => ({
+const { storeState, composerPropsRef, bridgeMocks, dockMocks, toastMock } = vi.hoisted(() => ({
   storeState: {
     conversations: {} as Record<string, MockConversation>,
     ensureBtwConversation: vi.fn(),
-    send: vi.fn(),
+    resumeBtwConversation: vi.fn(() => Promise.resolve()),
+    renameSideQuestion: vi.fn(),
+    deleteSideQuestion: vi.fn(async () => ({ ok: true as const })),
+    promoteSideQuestion: vi.fn(async () => ({ ok: true as const, conversationId: 'new-conv-1' })),
+    consumeSideQuestionQuotes: vi.fn(() => [] as { type: 'quote'; text: string }[]),
+    send: vi.fn(async (..._args: unknown[]) => undefined as string | undefined),
     abort: vi.fn(),
-    resetBtwSession: vi.fn(() => Promise.resolve()),
     clearDraft: vi.fn(),
     steerQueued: vi.fn(),
     setModel: vi.fn(),
@@ -48,13 +62,32 @@ const { storeState, composerPropsRef } = vi.hoisted(() => ({
       onSend: (payload: { text: string; images?: unknown[] }) => boolean;
     },
   },
+  bridgeMocks: {
+    insertComposerQuote: vi.fn(() => true),
+    insertComposerText: vi.fn(() => true),
+    requestFocusComposer: vi.fn(() => true),
+  },
+  dockMocks: {
+    closeSideQuestionTab: vi.fn(),
+  },
+  toastMock: vi.fn(),
 }));
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock('@/components/ui/toast', () => ({ addToast: toastMock }));
+vi.mock('@/lib/sidePanelDock', () => ({
+  closeSideQuestionTab: dockMocks.closeSideQuestionTab,
+}));
+vi.mock('@/components/chat/composerMentionBridge', () => bridgeMocks);
 vi.mock('@/stores/sessions', () => {
   const useSessionsStore = (selector: (state: typeof storeState) => unknown) =>
     selector(storeState);
   useSessionsStore.getState = () => storeState;
+  useSessionsStore.setState = (
+    updater: (state: typeof storeState) => Partial<typeof storeState>
+  ) => {
+    Object.assign(storeState, updater(storeState));
+  };
   return { useSessionsStore };
 });
 vi.mock('@/stores/sessions/messageCache', () => ({
@@ -103,6 +136,24 @@ vi.mock('@/components/chat/Composer', () => ({
     return null;
   },
 }));
+vi.mock('@/components/chat/ConfirmDialog', () => ({
+  ConfirmDialog: ({
+    open,
+    onConfirm,
+    confirmLabel,
+  }: {
+    open: boolean;
+    onConfirm: () => void;
+    confirmLabel: string;
+  }) =>
+    open
+      ? createElement(
+          'button',
+          { type: 'button', 'data-testid': 'confirm-delete-btn', onClick: onConfirm },
+          confirmLabel
+        )
+      : null,
+}));
 vi.mock('@/components/chat/ApprovalBar', () => ({ ApprovalBar: () => null }));
 vi.mock('@/components/chat/AskBar', () => ({ AskBar: () => null }));
 vi.mock('@/components/chat/MessageQueue', () => ({ MessageQueue: () => null }));
@@ -124,16 +175,27 @@ const textMsg = (
   ...extra,
 });
 
-describe('BtwView 增量同步主线程流式上下文', () => {
+describe('BtwView 支线提问面板', () => {
   let root: Root | undefined;
   let dom: ReturnType<typeof parseHTML>;
 
   beforeEach(() => {
     composerPropsRef.current = null;
     storeState.ensureBtwConversation.mockClear();
-    storeState.send.mockClear();
+    storeState.resumeBtwConversation.mockClear();
+    storeState.renameSideQuestion.mockClear();
+    storeState.deleteSideQuestion.mockReset().mockResolvedValue({ ok: true });
+    storeState.promoteSideQuestion
+      .mockReset()
+      .mockResolvedValue({ ok: true, conversationId: 'new-conv-1' });
+    storeState.consumeSideQuestionQuotes.mockReset().mockReturnValue([]);
+    storeState.send.mockReset().mockResolvedValue(undefined);
     storeState.abort.mockClear();
-    storeState.resetBtwSession.mockClear();
+    bridgeMocks.insertComposerQuote.mockReset().mockReturnValue(true);
+    bridgeMocks.requestFocusComposer.mockClear();
+    dockMocks.closeSideQuestionTab.mockClear();
+    toastMock.mockClear();
+
     storeState.conversations = {
       'parent-1': {
         id: 'parent-1',
@@ -141,8 +203,11 @@ describe('BtwView 增量同步主线程流式上下文', () => {
         status: 'idle',
         started: true,
         spawning: false,
+        sessionFile: '/tmp/parent-1.jsonl',
         lastProviderId: 'openai',
         lastModelId: 'gpt-5',
+        sideQuestionIds: ['btw-1'],
+        sideQuestionTitles: { 'btw-1': '缓存命中率' },
         messages: [
           textMsg('user', '修登录超时', { entryId: 'u1' }),
           textMsg('assistant', '先检查 Auth.tsx', { stopReason: 'stop' }),
@@ -151,8 +216,11 @@ describe('BtwView 增量同步主线程流式上下文', () => {
       'btw-1': {
         id: 'btw-1',
         projectId: 'proj-1',
+        btwParentId: 'parent-1',
+        btwBoundaryIndex: 2,
+        title: '缓存命中率',
         status: 'idle',
-        started: true,
+        started: false,
         spawning: false,
         lastProviderId: 'openai',
         lastModelId: 'gpt-5',
@@ -179,96 +247,108 @@ describe('BtwView 增量同步主线程流式上下文', () => {
     await act(async () => {
       root?.render(createElement(BtwView, { conversationId: 'parent-1', panelApi }));
     });
-    return container;
+    return { container, panelApi };
   };
 
-  it('无新增时不附加更新块，主线程新增与流式输出时增量附带并推进游标', async () => {
+  it('首条提问附带 SIDE_QUESTION_FORK_HEADER，后续追问原样发送', async () => {
     await mount();
-    expect(composerPropsRef.current).toBeTruthy();
-
-    // 1. 主线程无变化：原样发送追问
     act(() => {
       composerPropsRef.current?.onSend({ text: '这个思路靠谱吗？' });
     });
     expect(storeState.send).toHaveBeenCalledTimes(1);
-    expect(storeState.send.mock.calls[0]?.[0]).toBe('这个思路靠谱吗？');
+    expect(storeState.send.mock.calls[0]?.[0]).toBe(`${SIDE_QUESTION_FORK_HEADER}这个思路靠谱吗？`);
 
-    // 2. 主线程新增用户消息，且 assistant 正在流式输出
-    storeState.conversations['parent-1'] = {
-      ...storeState.conversations['parent-1']!,
-      status: 'running',
+    // 首轮启动后后续追问不再重复包装
+    storeState.conversations['btw-1'] = {
+      ...storeState.conversations['btw-1']!,
+      started: true,
       messages: [
-        ...storeState.conversations['parent-1']!.messages,
-        textMsg('user', '顺便把单测也补了', { entryId: 'u2' }),
-        textMsg('assistant', '正在修改 auth.test.ts...'),
+        textMsg('user', '父消息'),
+        textMsg('assistant', '父回复'),
+        textMsg('user', `${SIDE_QUESTION_FORK_HEADER}这个思路靠谱吗？`),
+        textMsg('assistant', '靠谱'),
       ],
     };
     act(() => {
-      composerPropsRef.current?.onSend({ text: '单测覆盖边界了吗？' });
+      composerPropsRef.current?.onSend({ text: '还有边界吗？' });
     });
     expect(storeState.send).toHaveBeenCalledTimes(2);
-    expect(storeState.send.mock.calls[1]?.[0]).toBe(
-      '<main-conversation-updates>\nUser: 顺便把单测也补了\nAssistant (streaming): 正在修改 auth.test.ts...\n</main-conversation-updates>\n\n单测覆盖边界了吗？'
-    );
-
-    // 3. 主线程流式输出完成：只同步完整的 assistant 回复，不重复 u2
-    storeState.conversations['parent-1'] = {
-      ...storeState.conversations['parent-1']!,
-      status: 'idle',
-      messages: [
-        ...storeState.conversations['parent-1']!.messages.slice(0, 3),
-        textMsg('assistant', '已修改 auth.test.ts，所有用例通过', { stopReason: 'stop' }),
-      ],
-    };
-    act(() => {
-      composerPropsRef.current?.onSend({ text: '还需要看别的吗？' });
-    });
-    expect(storeState.send).toHaveBeenCalledTimes(3);
-    expect(storeState.send.mock.calls[2]?.[0]).toBe(
-      '<main-conversation-updates>\nAssistant: 已修改 auth.test.ts，所有用例通过\n</main-conversation-updates>\n\n还需要看别的吗？'
-    );
-
-    // 4. 再次追问且主线程无新进展：不再重复附带
-    act(() => {
-      composerPropsRef.current?.onSend({ text: '好的谢谢' });
-    });
-    expect(storeState.send).toHaveBeenCalledTimes(4);
-    expect(storeState.send.mock.calls[3]?.[0]).toBe('好的谢谢');
+    expect(storeState.send.mock.calls[1]?.[0]).toBe('还有边界吗？');
   });
 
-  it('切到 Tangent 模式不附带增量，切回 Contextual 后从初始游标重新增量同步', async () => {
-    const container = await mount();
-    const buttons = Array.from(container.querySelectorAll('button'));
-    const tangentBtn = buttons.find((btn) => btn.textContent === 'Tangent');
-    const contextualBtn = buttons.find((btn) => btn.textContent === 'Contextual');
-    expect(tangentBtn).toBeTruthy();
-    expect(contextualBtn).toBeTruthy();
-
-    // 切换到 Tangent
-    await act(async () => {
-      tangentBtn?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
-    });
-    storeState.conversations['parent-1'] = {
-      ...storeState.conversations['parent-1']!,
+  it('渲染分叉横幅，支持提升为新对话、结构化插入主对话与确认删除', async () => {
+    storeState.conversations['btw-1'] = {
+      ...storeState.conversations['btw-1']!,
+      started: true,
+      sessionFile: '/tmp/btw-1.jsonl',
       messages: [
-        ...storeState.conversations['parent-1']!.messages,
-        textMsg('user', '主线程新消息', { entryId: 'u2' }),
+        textMsg('user', '父消息'),
+        textMsg('assistant', '父回复'),
+        textMsg('user', `${SIDE_QUESTION_FORK_HEADER}为什么超时？`),
+        textMsg('assistant', '因为超时阈值太短'),
       ],
     };
-    act(() => {
-      composerPropsRef.current?.onSend({ text: '聊点别的' });
-    });
-    expect(storeState.send.mock.calls[0]?.[0]).toBe('聊点别的');
+    const { container } = await mount();
+    expect(container.querySelector('[data-testid="side-question-fork-banner"]')).not.toBeNull();
 
-    // 切回 Contextual 后，能同步初始快照之后的主线程新消息
+    // 插入到主对话：传递带 sideQuestionId 的 QuoteSegment
+    const insertBtn = container.querySelector(
+      '[data-testid="side-question-insert-to-main"]'
+    ) as HTMLButtonElement | null;
+    expect(insertBtn?.disabled).toBe(false);
     await act(async () => {
-      contextualBtn?.dispatchEvent(new dom.window.Event('click', { bubbles: true }));
+      insertBtn?.click();
     });
-    act(() => {
-      composerPropsRef.current?.onSend({ text: '回到主线问一下' });
-    });
-    expect(storeState.send.mock.calls[1]?.[0]).toBe(
-      '<main-conversation-updates>\nUser: 主线程新消息\n</main-conversation-updates>\n\n回到主线问一下'
+    expect(bridgeMocks.insertComposerQuote).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'quote',
+        sideQuestionId: 'btw-1',
+        sideQuestionTitle: '缓存命中率',
+      })
     );
+    expect(bridgeMocks.requestFocusComposer).toHaveBeenCalled();
+
+    // 提升为独立对话
+    const promoteBtn = container.querySelector(
+      '[data-testid="side-question-tab-promote"]'
+    ) as HTMLButtonElement | null;
+    expect(promoteBtn?.disabled).toBe(false);
+    await act(async () => {
+      promoteBtn?.click();
+    });
+    expect(storeState.promoteSideQuestion).toHaveBeenCalledWith('btw-1');
+    expect(dockMocks.closeSideQuestionTab).toHaveBeenCalledWith('parent-1', 'btw-1');
+
+    // 删除需二次确认；失败时弹 toast 且不关 tab
+    dockMocks.closeSideQuestionTab.mockClear();
+    storeState.deleteSideQuestion.mockResolvedValueOnce({ ok: false, error: 'disk busy' } as never);
+    const deleteBtn = container.querySelector(
+      '[data-testid="side-question-tab-delete"]'
+    ) as HTMLButtonElement | null;
+    await act(async () => {
+      deleteBtn?.click();
+    });
+    const confirmBtn = container.querySelector(
+      '[data-testid="confirm-delete-btn"]'
+    ) as HTMLButtonElement | null;
+    expect(confirmBtn).not.toBeNull();
+    await act(async () => {
+      confirmBtn?.click();
+    });
+    expect(storeState.deleteSideQuestion).toHaveBeenCalledWith('btw-1');
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'error', title: 'Failed to delete side question' })
+    );
+    expect(dockMocks.closeSideQuestionTab).not.toHaveBeenCalled();
+  });
+
+  it('冷启动持久化支线挂载时自动调用 resumeBtwConversation', async () => {
+    storeState.conversations['btw-1'] = {
+      ...storeState.conversations['btw-1']!,
+      started: false,
+      sessionFile: '/tmp/btw-1.jsonl',
+    };
+    await mount();
+    expect(storeState.resumeBtwConversation).toHaveBeenCalledWith('btw-1');
   });
 });

@@ -54,6 +54,20 @@ vi.mock('@/components/chat/composerMentionBridge', () => ({
   requestFocusComposer: harness.requestFocusComposer,
 }));
 
+vi.mock('@/stores/sessions', () => {
+  const state = {
+    conversations: {} as Record<string, unknown>,
+    startSideQuestion: vi.fn(),
+    enqueueSideQuestionQuote: vi.fn(),
+  };
+  const useSessionsStore = (selector: (value: typeof state) => unknown) => selector(state);
+  return { useSessionsStore: Object.assign(useSessionsStore, { getState: () => state }) };
+});
+
+vi.mock('@/lib/sidePanelDock', () => ({
+  openSideQuestionTab: vi.fn(),
+}));
+
 vi.mock('@/lib/terminalRegistry', () => {
   harness.term.onSelectionChange.mockImplementation((listener: () => void) => {
     harness.selectionListeners.push(listener);

@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { app, ipcMain } from '@platform';
 import {
-  BTW_DISABLED_TOOLS,
   btwModelCandidates,
   parseBtwAbortRequest,
   parseBtwDisposeRequest,
@@ -27,6 +26,7 @@ import { removeConversationSessionFiles } from '../services/sessionFileCleanup';
 import {
   getSourceAuthorityRegistry,
   openPluginSession,
+  resolveBtwResumeFile,
   resolveConversationWorkspace,
 } from './agent';
 import { agentSessionIndex } from './sessionIndex';
@@ -103,6 +103,10 @@ export function registerBtwHandlers(): void {
     if (parsed.forkFrom !== undefined && parsed.forkFrom !== parsed.parentConversationId) {
       return { ok: false, error: 'invalid request' };
     }
+    const verifiedResumeFile = resolveBtwResumeFile(parsed.sessionId, parsed.resumeFile);
+    if (verifiedResumeFile === null) {
+      return { ok: false, error: 'invalid resume file' };
+    }
     const identity =
       existing && !('parent' in existing)
         ? existing
@@ -115,6 +119,7 @@ export function registerBtwHandlers(): void {
       providerId: parsed.providerId,
       modelId: parsed.modelId,
       cwd: workspace.cwd,
+      ...(verifiedResumeFile ? { resumeFile: verifiedResumeFile } : {}),
       reasoningEnabled: parsed.reasoningEnabled,
       thinkingLevel: parsed.thinkingLevel,
       approvalMode: parsed.approvalMode ?? 'full',
@@ -128,6 +133,16 @@ export function registerBtwHandlers(): void {
       return { ok: false, error: 'model credentials unavailable' };
     }
     await pluginsOpened;
+    const parentIdentity = agentSessionIndex.currentIdentity(parsed.parentConversationId);
+    const parentSessionFile =
+      workspace.sessionFile ??
+      (parentIdentity && !('parent' in parentIdentity)
+        ? agentSessionIndex.sessionFile(parentIdentity)
+        : undefined);
+    // 支线提问默认真 fork 父会话并保持工具表与父会话一致（命中提示缓存，默认只读由提示词软护栏约束）
+    const forkFrom = verifiedResumeFile
+      ? undefined
+      : (parsed.forkFrom ?? parsed.parentConversationId);
     return spawnSession(
       identity,
       spawnRequest,
@@ -135,14 +150,10 @@ export function registerBtwHandlers(): void {
       workspace.remote,
       workspace.projectId,
       {
-        rolePrompt: parsed.rolePrompt,
+        ...(parsed.rolePrompt && !verifiedResumeFile ? { rolePrompt: parsed.rolePrompt } : {}),
         longCacheEligible: false,
-        ...(parsed.forkFrom ? { forkFrom: parsed.forkFrom } : {}),
-        // 复盘旁路（forkFrom）要保持与主会话一致的工具表：工具声明不同会让提示词前缀失配，
-        // 注入的消息序列吃不到缓存。普通旁路照旧关掉派发与重资源工具。
-        ...(parsed.forkFrom
-          ? {}
-          : { extraDisabledTools: BTW_DISABLED_TOOLS, omitDispatchTools: true }),
+        ...(forkFrom ? { forkFrom } : {}),
+        ...(forkFrom && parentSessionFile ? { forkFromSessionFile: parentSessionFile } : {}),
       }
     );
   });

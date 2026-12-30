@@ -1,3 +1,4 @@
+import { resolveSideQuestionTitle } from '@shared/btw';
 import type { ExtensionPluginSummary } from '@shared/extensionPlugins/types';
 import {
   isBuiltinToolEnabledForProject,
@@ -56,6 +57,13 @@ const pendingTaskLogReveal: {
   ownerId: string;
   taskId: string;
   title?: string;
+}[] = [];
+const pendingSideQuestionReveal: {
+  conversationId: string;
+  parentConversationId: string;
+  btwId: string;
+  title?: string;
+  focus?: boolean;
 }[] = [];
 const revealedWorkflowRuns = new Set<string>();
 
@@ -188,6 +196,11 @@ export function bindSidePanelDock(conversationId: string, api: DockviewApi): voi
     pendingPluginViewReveal.length,
     ...pendingPluginViewReveal.filter((item) => item.conversationId !== conversationId)
   );
+  pendingSideQuestionReveal.splice(
+    0,
+    pendingSideQuestionReveal.length,
+    ...pendingSideQuestionReveal.filter((item) => item.conversationId !== conversationId)
+  );
   for (const item of pluginViewDue) {
     openSidePanelPluginView({
       conversationId: item.ownerId,
@@ -207,6 +220,20 @@ export function bindSidePanelDock(conversationId: string, api: DockviewApi): voi
       conversationId: item.ownerId,
       taskId: item.taskId,
       title: item.title,
+    });
+  }
+  const sideQuestionDue = pendingSideQuestionReveal.filter(
+    (item) => item.conversationId === conversationId
+  );
+  pendingSideQuestionReveal.splice(
+    0,
+    pendingSideQuestionReveal.length,
+    ...pendingSideQuestionReveal.filter((item) => item.conversationId !== conversationId)
+  );
+  for (const item of sideQuestionDue) {
+    openSideQuestionTab(item.parentConversationId, item.btwId, {
+      title: item.title,
+      focus: item.focus,
     });
   }
 }
@@ -669,34 +696,88 @@ export function openSidePanelBrowserUrl(
   return window.electronAPI.browser.navigate(tabId, conversationId, url);
 }
 
+/** 在父会话所属侧栏打开或聚焦一个支线提问 tab；dock 未挂载时入队等待绑定后补开 */
+export function openSideQuestionTab(
+  parentConversationId: string,
+  btwId?: string,
+  opts?: { title?: string; focus?: boolean }
+): string {
+  const sessionId = btwId ?? crypto.randomUUID();
+  const sessions = useSessionsStore.getState();
+  const parent = sessions.conversations[parentConversationId];
+  if (!parent) return sessionId;
+  const dockId = resolveSidePanelDockConversationId(sessions.conversations, parentConversationId);
+  useSidePanelStore.getState().ensureOpen(dockId);
+  const api = docks.get(dockId);
+  const panelId = `btw:${sessionId}`;
+  const existingConv = sessions.conversations[sessionId];
+  const resolvedTitle =
+    opts?.title?.trim() ||
+    resolveSideQuestionTitle(parent, sessionId, existingConv?.title, 'Side Question');
+  if (!api) {
+    const existingPending = pendingSideQuestionReveal.find(
+      (item) => item.conversationId === dockId && item.btwId === sessionId
+    );
+    if (existingPending) {
+      if (opts?.title) existingPending.title = opts.title;
+      if (opts?.focus !== undefined) existingPending.focus = opts.focus;
+    } else {
+      pendingSideQuestionReveal.push({
+        conversationId: dockId,
+        parentConversationId,
+        btwId: sessionId,
+        title: resolvedTitle,
+        focus: opts?.focus,
+      });
+    }
+    return sessionId;
+  }
+  const existingPanel = api.getPanel(panelId);
+  if (existingPanel) {
+    if (opts?.focus !== false) existingPanel.focus();
+    return sessionId;
+  }
+  api.addPanel({
+    id: panelId,
+    component: 'btw',
+    title: resolvedTitle,
+    params: { conversationId: parentConversationId, projectId: parent.projectId },
+    ...(opts?.focus === false && api.panels.length > 0 ? { inactive: true } : {}),
+  });
+  return sessionId;
+}
+
+/** 关闭指定支线提问在侧栏的 tab（用于显式删除或提升为独立对话后清场） */
+export function closeSideQuestionTab(parentConversationId: string, btwId: string): void {
+  const sessions = useSessionsStore.getState();
+  const dockId = resolveSidePanelDockConversationId(sessions.conversations, parentConversationId);
+  pendingSideQuestionReveal.splice(
+    0,
+    pendingSideQuestionReveal.length,
+    ...pendingSideQuestionReveal.filter(
+      (item) => !(item.conversationId === dockId && item.btwId === btwId)
+    )
+  );
+  docks.get(dockId)?.getPanel(`btw:${btwId}`)?.api.close();
+}
+
 export function addSidePanelBtw(opts?: { title?: string }): void {
   const active = activeDock();
   if (!active) return;
-  useSidePanelStore.getState().ensureOpen();
-  const count = active.api.panels.filter((panel) => panel.id.startsWith('btw:')).length;
-  active.api.addPanel({
-    id: `btw:${crypto.randomUUID()}`,
-    component: 'btw',
-    title: opts?.title ?? (count === 0 ? 'Btw' : `Btw ${count + 1}`),
-    params: { conversationId: active.conversationId, projectId: active.projectId },
-  });
-}
-
-/** 复盘旁路：在会话所属 dock 开一个 learn 模式的 btw tab，从主会话分叉消息序列复盘 */
-export function addSidePanelLearn(conversationId: string, opts?: { title?: string }): void {
-  const sessions = useSessionsStore.getState();
-  const conversation = sessions.conversations[conversationId];
-  if (!conversation) return;
-  const dockId = resolveSidePanelDockConversationId(sessions.conversations, conversationId);
-  const api = docks.get(dockId);
-  useSidePanelStore.getState().ensureOpen(dockId);
-  if (!api) return;
-  api.addPanel({
-    id: `btw:${crypto.randomUUID()}`,
-    component: 'btw',
-    title: opts?.title ?? 'Learn',
-    params: { conversationId, projectId: conversation.projectId, learn: true },
-  });
+  const parent = useSessionsStore.getState().conversations[active.conversationId];
+  if (!parent) return;
+  if (parent.messages.length === 0 && !parent.sessionFile) {
+    void import('@/components/ui/toast')
+      .then(({ addToast }) =>
+        addToast({
+          type: 'warning',
+          title: 'Send a message in the main conversation first to ask a side question',
+        })
+      )
+      .catch(() => {});
+    return;
+  }
+  openSideQuestionTab(active.conversationId, undefined, { title: opts?.title });
 }
 
 export function addSidePanelWorkflow(opts: {
@@ -899,6 +980,11 @@ export function disposeConversationResources(conversationId: string): void {
     0,
     pendingPluginViewReveal.length,
     ...pendingPluginViewReveal.filter((item) => item.conversationId !== conversationId)
+  );
+  pendingSideQuestionReveal.splice(
+    0,
+    pendingSideQuestionReveal.length,
+    ...pendingSideQuestionReveal.filter((item) => item.conversationId !== conversationId)
   );
   for (const runId of [...revealedWorkflowRuns]) {
     if (runId.startsWith(`${conversationId}:`)) revealedWorkflowRuns.delete(runId);

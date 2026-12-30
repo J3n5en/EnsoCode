@@ -1359,7 +1359,13 @@ export function MessageTimeline({
             onMouseDown={(e) => startScrollbarDrag(e.target)}
           >
             <NavRail items={navItems} activeKey={activeNavKey} onJump={jumpTo} />
-            {quotable && <QuoteSelectionButton containerRef={rootRef} />}
+            {quotable && (
+              <QuoteSelectionButton
+                containerRef={rootRef}
+                conversationId={conversationId}
+                canSideQuestion={!secretarySession}
+              />
+            )}
             {items.length === 0 && !busy ? (
               <EmptyReveal className="flex h-full flex-col items-center justify-center gap-2 overflow-y-auto px-4 text-center">
                 <span className="t-stagger-line t-stagger-line--1 mb-3">

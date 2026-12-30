@@ -19,6 +19,18 @@ vi.mock('@/stores/settings', () => ({
   useSettingsStore: (select: (state: object) => unknown) =>
     select({ quoteSelectionButton: enabled }),
 }));
+const { enqueueSideQuestionQuote, openSideQuestionTab } = vi.hoisted(() => ({
+  enqueueSideQuestionQuote: vi.fn(),
+  openSideQuestionTab: vi.fn(),
+}));
+vi.mock('@/stores/sessions', () => ({
+  useSessionsStore: {
+    getState: () => ({ enqueueSideQuestionQuote }),
+  },
+}));
+vi.mock('@/lib/sidePanelDock', () => ({
+  openSideQuestionTab,
+}));
 vi.mock('@/hooks/useViewport', () => ({ useIsMobile: () => false }));
 
 let selection: Selection | null = null;
@@ -248,5 +260,33 @@ describe('输入框引用块折叠 / 展开', () => {
     expect(chip?.textContent).toContain('Quote · 200 lines');
     expect(payloadText()).toContain('c200');
     expect(payloadText()).not.toContain('c201');
+  });
+
+  it('开启 canSideQuestion 时浮出「侧边提问」按钮并入队引用后打开支线 tab', async () => {
+    enqueueSideQuestionQuote.mockClear();
+    openSideQuestionTab.mockClear();
+    const timelineEl = host.querySelector('[data-enso="timeline"]') as HTMLElement;
+    const ref = { current: timelineEl };
+    const extraHost = document.createElement('div');
+    document.body.appendChild(extraHost);
+    const extraRoot = createRoot(extraHost);
+    await act(async () => {
+      extraRoot.render(
+        <QuoteSelectionButton containerRef={ref} conversationId="parent-1" canSideQuestion />
+      );
+    });
+    await act(async () => select(textNode('msg'), 'hello world'));
+    const sideBtn = document.querySelector(
+      '[data-enso="side-question-selection"]'
+    ) as HTMLButtonElement | null;
+    expect(sideBtn).not.toBeNull();
+    await act(async () => sideBtn?.click());
+    expect(enqueueSideQuestionQuote).toHaveBeenCalledWith(
+      'parent-1',
+      expect.objectContaining({ type: 'quote', text: 'hello world' })
+    );
+    expect(openSideQuestionTab).toHaveBeenCalledWith('parent-1');
+    await act(async () => extraRoot.unmount());
+    extraHost.remove();
   });
 });

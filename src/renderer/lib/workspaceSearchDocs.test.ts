@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { isDraftEmptyConversation, recentConversations } from './workspaceSearchDocs';
+import {
+  conversationToSearchDoc,
+  isDraftEmptyConversation,
+  recentConversations,
+} from './workspaceSearchDocs';
 
 const conv = (id: string, overrides: Record<string, unknown> = {}) => ({
   id,
@@ -55,5 +59,20 @@ describe('recentConversations', () => {
   it('默认最多 8 条', () => {
     const list = Array.from({ length: 12 }, (_, index) => conv(`c${index}`));
     expect(recentConversations(list, options)).toHaveLength(8);
+  });
+
+  it('排除支线提问（btwParentId），同时搜索文档保留 sideQuestionParentId', () => {
+    const list = [conv('root'), conv('sq-1', { btwParentId: 'root' })];
+    expect(recentConversations(list, options).map((c) => c.id)).toEqual(['root']);
+    const doc = conversationToSearchDoc({
+      conversationId: 'sq-1',
+      projectId: 'p1',
+      projectName: 'Demo',
+      title: '缓存排查',
+      lastActiveAt: 100,
+      sideQuestionParentId: 'root',
+      messages: [],
+    });
+    expect(doc.sideQuestionParentId).toBe('root');
   });
 });

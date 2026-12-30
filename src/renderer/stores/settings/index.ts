@@ -305,7 +305,6 @@ const initialState = {
   autoCollapseOldTurns: false,
   autoCollapseOldTurnsHours: DEFAULT_AUTO_COLLAPSE_OLD_TURNS_HOURS,
   quoteSelectionButton: true,
-  learnButtonEnabled: true,
   reminderBarVisible: true,
   composerToolbar: normalizeComposerToolbar(undefined),
   pastedTextFileMinChars: PASTED_TEXT_FILE_MIN_CHARS,
@@ -633,7 +632,6 @@ export const useSettingsStore = create<SettingsState>()(
         set({ autoCollapseOldTurnsHours: next });
       },
       setQuoteSelectionButton: (quoteSelectionButton) => set({ quoteSelectionButton }),
-      setLearnButtonEnabled: (learnButtonEnabled) => set({ learnButtonEnabled }),
       setReminderBarVisible: (reminderBarVisible) => set({ reminderBarVisible }),
       setComposerToolbar: (value) => set({ composerToolbar: normalizeComposerToolbar(value) }),
       setPastedTextFileMinChars: (value) =>

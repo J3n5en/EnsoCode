@@ -1,4 +1,5 @@
 import { botBrowserChatId } from '@shared/bots/browser';
+import { resolveSideQuestionTitle } from '@shared/btw';
 import { WINDOWS_CAPTION_BUTTONS_WIDTH } from '@shared/windowControls';
 import type {
   DockviewApi,
@@ -50,7 +51,14 @@ import {
   ContextMenuSeparator,
   ContextMenuTrigger,
 } from '@/components/ui/context-menu';
-import { Menu, MenuItem, MenuPopup, MenuTrigger } from '@/components/ui/menu';
+import {
+  Menu,
+  MenuGroupLabel,
+  MenuItem,
+  MenuPopup,
+  MenuSeparator,
+  MenuTrigger,
+} from '@/components/ui/menu';
 import { settleProgress } from '@/hooks/useEdgeSwipe';
 import { useIsMobile } from '@/hooks/useViewport';
 import { useI18n } from '@/i18n';
@@ -277,12 +285,10 @@ function addBtwPanel(
   });
 }
 
-function BtwPanel(
-  props: IDockviewPanelProps<{ conversationId?: string; projectId?: string; learn?: boolean }>
-) {
-  const { conversationId, learn } = props.params;
+function BtwPanel(props: IDockviewPanelProps<{ conversationId?: string; projectId?: string }>) {
+  const { conversationId } = props.params;
   if (!conversationId) return null;
-  return <BtwView conversationId={conversationId} panelApi={props.api} learn={learn === true} />;
+  return <BtwView conversationId={conversationId} panelApi={props.api} />;
 }
 
 function addBrowserPanel(
@@ -643,6 +649,10 @@ function NewTabMenu({
   onNewFiles,
   onNewBrowser,
   onNewBtw,
+  btwDisabled = false,
+  btwDisabledTooltip,
+  existingSideQuestions,
+  onOpenSideQuestion,
   onNewWorkflow,
   onNewSecretary,
   secretaryLabel,
@@ -658,6 +668,10 @@ function NewTabMenu({
   onNewFiles?: () => void;
   onNewBrowser?: () => void;
   onNewBtw?: () => void;
+  btwDisabled?: boolean;
+  btwDisabledTooltip?: string;
+  existingSideQuestions?: ReadonlyArray<{ id: string; title: string }>;
+  onOpenSideQuestion?: (btwId: string, title: string) => void;
   onNewWorkflow?: () => void;
   onNewSecretary?: () => void;
   secretaryLabel?: string;
@@ -740,9 +754,13 @@ function NewTabMenu({
           </MenuItem>
         ) : null}
         {onNewBtw ? (
-          <MenuItem onClick={onNewBtw}>
+          <MenuItem
+            disabled={btwDisabled}
+            title={btwDisabled ? btwDisabledTooltip : undefined}
+            onClick={onNewBtw}
+          >
             <MessageCircle className="h-4 w-4" />
-            {t('Btw')}
+            {t('Side Question')}
           </MenuItem>
         ) : null}
         {onNewWorkflow ? (
@@ -765,6 +783,18 @@ function NewTabMenu({
               </MenuItem>
             ))
           : null}
+        {existingSideQuestions && existingSideQuestions.length > 0 && onOpenSideQuestion ? (
+          <>
+            <MenuSeparator />
+            <MenuGroupLabel>{t('Side Questions')}</MenuGroupLabel>
+            {existingSideQuestions.map((sq) => (
+              <MenuItem key={`sq:${sq.id}`} onClick={() => onOpenSideQuestion(sq.id, sq.title)}>
+                <MessageCircle className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span className="max-w-44 truncate">{sq.title}</span>
+              </MenuItem>
+            ))}
+          </>
+        ) : null}
       </MenuPopup>
     </Menu>
   );
@@ -787,6 +817,39 @@ function SidePanelHeaderActions({
   const secretaryPluginIds = useSecretaryPluginIds();
   const secretaryName = useSecretaryName();
   const isMobile = useIsMobile();
+  const parentConv = useSessionsStore((s) =>
+    conversationId ? s.conversations[conversationId] : undefined
+  );
+  const allConversations = useSessionsStore((s) => s.conversations);
+  const parentHasMessages = Boolean(
+    parentConv && (parentConv.messages.length > 0 || parentConv.sessionFile)
+  );
+  const existingSideQuestions = (parentConv?.sideQuestionIds ?? [])
+    .filter((id) => Boolean(allConversations[id]))
+    .map((id) => ({
+      id,
+      title: resolveSideQuestionTitle(
+        parentConv,
+        id,
+        allConversations[id]?.title,
+        t('Side Question')
+      ),
+    }));
+  const openExistingSideQuestion = (btwId: string, title: string) => {
+    const panelId = `btw:${btwId}`;
+    const existing = containerApi.getPanel(panelId);
+    if (existing) {
+      existing.focus();
+      return;
+    }
+    containerApi.addPanel({
+      id: panelId,
+      component: 'btw',
+      title,
+      params: { conversationId, projectId },
+      ...(group ? { position: { referenceGroup: group } } : {}),
+    });
+  };
   const titleRow = useContext(TitleRowContext);
   const placement = useGroupPlacement(containerApi, group);
   const topRight = placement.topRight;
@@ -873,6 +936,7 @@ function SidePanelHeaderActions({
               secretary
                 ? undefined
                 : () => {
+                    if (!parentHasMessages) return;
                     if (group) {
                       const count = containerApi.panels.filter((panel) =>
                         panel.id.startsWith('btw:')
@@ -880,15 +944,22 @@ function SidePanelHeaderActions({
                       containerApi.addPanel({
                         id: `btw:${crypto.randomUUID()}`,
                         component: 'btw',
-                        title: count === 0 ? t('Btw') : `${t('Btw')} ${count + 1}`,
+                        title:
+                          count === 0 ? t('Side Question') : `${t('Side Question')} ${count + 1}`,
                         params: { conversationId, projectId },
                         position: { referenceGroup: group },
                       });
                       return;
                     }
-                    addBtwPanel(containerApi, conversationId, projectId, t('Btw'));
+                    addBtwPanel(containerApi, conversationId, projectId, t('Side Question'));
                   }
             }
+            btwDisabled={!parentHasMessages}
+            btwDisabledTooltip={t(
+              'Send a message in the main conversation first to ask a side question'
+            )}
+            existingSideQuestions={secretary ? undefined : existingSideQuestions}
+            onOpenSideQuestion={secretary ? undefined : openExistingSideQuestion}
             onNewWorkflow={
               workflowAvailable && !secretary
                 ? () => addWorkflowPanel(containerApi, conversationId, projectId, t('Workflow'))
@@ -954,6 +1025,24 @@ function Watermark(props: IWatermarkPanelProps) {
   // 锚点 rect 归零后弹层漂到视口左上角、高度也不再受裁剪限制，
   // 再开第二个菜单就是用户看到的「一大一小双 popover」。卸载即关。
   const isActiveConversation = useSessionsStore((s) => s.activeId === conversationId);
+  const parentConv = useSessionsStore((s) =>
+    conversationId ? s.conversations[conversationId] : undefined
+  );
+  const allConversations = useSessionsStore((s) => s.conversations);
+  const parentHasMessages = Boolean(
+    parentConv && (parentConv.messages.length > 0 || parentConv.sessionFile)
+  );
+  const existingSideQuestions = (parentConv?.sideQuestionIds ?? [])
+    .filter((id) => Boolean(allConversations[id]))
+    .map((id) => ({
+      id,
+      title: resolveSideQuestionTitle(
+        parentConv,
+        id,
+        allConversations[id]?.title,
+        t('Side Question')
+      ),
+    }));
   const panelShown = useSidePanelShown(conversationId);
   if (!isActiveConversation || !panelShown) return null;
   return (
@@ -989,7 +1078,33 @@ function Watermark(props: IWatermarkPanelProps) {
           onNewBtw={
             secretary
               ? undefined
-              : () => addBtwPanel(props.containerApi, conversationId, projectId, t('Btw'))
+              : () => {
+                  if (!parentHasMessages) return;
+                  addBtwPanel(props.containerApi, conversationId, projectId, t('Side Question'));
+                }
+          }
+          btwDisabled={!parentHasMessages}
+          btwDisabledTooltip={t(
+            'Send a message in the main conversation first to ask a side question'
+          )}
+          existingSideQuestions={secretary ? undefined : existingSideQuestions}
+          onOpenSideQuestion={
+            secretary
+              ? undefined
+              : (btwId, title) => {
+                  const panelId = `btw:${btwId}`;
+                  const existing = props.containerApi.getPanel(panelId);
+                  if (existing) {
+                    existing.focus();
+                    return;
+                  }
+                  props.containerApi.addPanel({
+                    id: panelId,
+                    component: 'btw',
+                    title,
+                    params: { conversationId, projectId },
+                  });
+                }
           }
           onNewWorkflow={
             workflowAvailable && !secretary
@@ -1175,7 +1290,7 @@ function ConversationDock({
         firstAddedId ??= id;
       } else if (plan.kind === 'btw') {
         const id = `btw:${crypto.randomUUID()}`;
-        addBtwPanel(api, conversationId, projectId, t('Btw'), id);
+        addBtwPanel(api, conversationId, projectId, t('Side Question'), id);
         firstAddedId ??= id;
       } else if (plan.kind === 'workflow') {
         addWorkflowPanel(api, conversationId, projectId, t('Workflow'));
@@ -1291,7 +1406,12 @@ function ConversationDock({
         return;
       }
       if (panel.id.startsWith('btw:')) {
-        void useSessionsStore.getState().disposeBtwConversation(panel.id.slice(4));
+        // 仅清理从未发送过的空草稿；已产生消息或持久化的支线提问关 tab 只隐藏，不删除
+        const btwId = panel.id.slice(4);
+        const conv = useSessionsStore.getState().conversations[btwId];
+        if (conv && !conv.started && !conv.sessionFile && conv.messages.length === 0) {
+          void useSessionsStore.getState().disposeBtwConversation(btwId);
+        }
         return;
       }
       releaseTerminal(panel.id);

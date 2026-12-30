@@ -62,6 +62,8 @@ export const RUNTIME_CONVERSATION_KEYS = [
   'lastTurnDigest',
   // 隐身标记归 Main 权威所有，启动后由投影回填，本地不留副本
   'memoryHidden',
+  // 旁路角色提示仅用于新建 spawn，不落盘
+  'btwRolePrompt',
 ] as const;
 
 /**
@@ -206,15 +208,21 @@ function entryOf(conversation: PersistableConversation): PersistedEntry {
 }
 
 export function cachedPartializeSessions(state: SessionsPersistSlice): SessionsPersistSlice {
-  const keep = (id: string): boolean =>
-    Boolean(state.conversations[id]) && !state.conversations[id]?.btwParentId;
-  const listed = (id: string): boolean => keep(id) && !state.conversations[id]?.parentId;
+  const isPersistedBtw = (conversation: PersistableConversation | undefined): boolean =>
+    Boolean(
+      conversation?.btwParentId &&
+        (conversation.sessionFile || (conversation.messages?.length ?? 0) > 0)
+    );
+  const listed = (id: string): boolean =>
+    Boolean(state.conversations[id]) &&
+    !state.conversations[id]?.btwParentId &&
+    !state.conversations[id]?.parentId;
   const previous = cached;
   const next = new Map<string, PersistedEntry>();
   let changed = !previous;
   let stableChanged = !previous;
   for (const [id, conversation] of Object.entries(state.conversations)) {
-    if (conversation.btwParentId) continue;
+    if (conversation.btwParentId && !isPersistedBtw(conversation)) continue;
     let entry = entryOf(conversation);
     const old = previous?.entries.get(id);
     if (old && old !== entry && persistedValuesEqual(old.value, entry.value)) {
