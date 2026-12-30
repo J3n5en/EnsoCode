@@ -162,6 +162,7 @@ import type {
 } from '@shared/types/agent';
 import { parseAgentSessionCustomEntry, STALE_SESSION_ERROR } from '@shared/types/agent';
 import { type EditMode, resolveEditMode } from '@shared/types/editMode';
+import type { ProjectedFileChange } from '@shared/types/fileChanges';
 import type { ModelEntry } from '@shared/types/llm';
 import { providerIdOfAccountKey } from '@shared/types/oauthProviders';
 import type { SecretaryToolDescriptor } from '@shared/types/secretary';
@@ -391,7 +392,7 @@ import {
   runWithPrivacyScope,
 } from './privacyMask/runtime';
 import { createProjectSettingsManager } from './projectCode';
-import { projectMessage, projectTodos } from './projection';
+import { projectFileChanges, projectMessage, projectTodos } from './projection';
 import { promptCatalogExtension } from './promptCatalog';
 import { applyWorkerProxyEnv, installAccountProxyRouting, runWithProviderProxy } from './proxyEnv';
 import { withReadTruncationMeta } from './readTruncation';
@@ -681,6 +682,7 @@ interface ManagedSession {
   /** 已收口但 toolResult 尚未落盘的工具结局与待办（agy / Cursor 轮末落盘期间供快照同步给手机端） */
   toolEnded: Map<string, 'ok' | 'error'>;
   toolTodos: Map<string, TodoItem[]>;
+  toolFileChanges: Map<string, ProjectedFileChange[]>;
   /** 优雅重启：loop 停在下一次模型请求之前（新一轮的首个请求或工具批之后），消息已落盘；调用即放行 */
   restartHold?: () => void;
   autoThinking: AutoThinkingSessionState;
@@ -5118,6 +5120,7 @@ export class SessionSupervisor {
       toolDurations: new Map(),
       toolEnded: new Map(),
       toolTodos: new Map(),
+      toolFileChanges: new Map(),
       gate,
       asks: opts.asks ?? this.createAskManager(identity, gate.humanTimeoutMs),
       // 上次进程退出前没投出去的通知：恢复后随下一次工具结果或回合收口补投
@@ -6384,9 +6387,13 @@ export class SessionSupervisor {
         // toolResult 消息可能晚到（agy / Cursor 整段回复结束才落盘、pi 并行工具按源序补发）：先告诉界面它已收口
         // todo 的清单同 toolResult 投影一样取自 result.details，清单行与固定待办条不必等落盘
         const todos = event.toolName === 'todo' ? projectTodos(event.result?.details) : null;
+        const rawFileChanges =
+          event.toolName === 'apply_patch' ? projectFileChanges(event.result?.details) : null;
+        const fileChanges = rawFileChanges && rawFileChanges.length > 0 ? rawFileChanges : null;
         const ended = event.isError === true || event.result?.isError === true ? 'error' : 'ok';
         managed.toolEnded.set(event.toolCallId, ended);
         if (todos) managed.toolTodos.set(event.toolCallId, todos);
+        if (fileChanges) managed.toolFileChanges.set(event.toolCallId, fileChanges);
         this.options.emit({
           type: 'tool-output',
           identity: managed.identity,
@@ -6395,6 +6402,7 @@ export class SessionSupervisor {
           output: toolResultText(event.result),
           ended,
           ...(todos ? { todos } : {}),
+          ...(fileChanges ? { fileChanges } : {}),
         });
         return;
       }
@@ -6583,6 +6591,7 @@ export class SessionSupervisor {
     managed.turnAborted = false;
     managed.toolEnded.clear();
     managed.toolTodos.clear();
+    managed.toolFileChanges.clear();
     this.clearSilentRetryTimer(managed);
     managed.turnRetried = false;
     // 预算只管一次 Run：收口即清零，之后用户自己发起的回合不计数；持有中的 Run 还没收口
@@ -6749,6 +6758,7 @@ export class SessionSupervisor {
     if (decorated.role === 'toolResult' && decorated.toolCallId) {
       managed.toolEnded.delete(decorated.toolCallId);
       managed.toolTodos.delete(decorated.toolCallId);
+      managed.toolFileChanges.delete(decorated.toolCallId);
       const durationMs = managed.toolDurations.get(decorated.toolCallId);
       if (durationMs !== undefined && decorated.toolDurationMs === undefined) {
         decorated = { ...decorated, toolDurationMs: durationMs };
@@ -7057,6 +7067,7 @@ export class SessionSupervisor {
       managed.turnStartIndex = 0;
       managed.toolEnded.clear();
       managed.toolTodos.clear();
+      managed.toolFileChanges.clear();
       managed.contextUsage = new UsageTracker();
       managed.compaction = undefined;
       managed.compactionNoticeAt = undefined;
@@ -7417,6 +7428,7 @@ export class SessionSupervisor {
     this.clearSilentRetryTimer(managed);
     managed.toolEnded.clear();
     managed.toolTodos.clear();
+    managed.toolFileChanges.clear();
     managed.turnRetried = false;
     managed.turnAborted = false;
     managed.settlePending = false;
@@ -7816,6 +7828,9 @@ export class SessionSupervisor {
           : {}),
         ...(!omitMessages && managed.toolTodos.size > 0
           ? { toolTodos: Object.fromEntries(managed.toolTodos) }
+          : {}),
+        ...(!omitMessages && managed.toolFileChanges.size > 0
+          ? { toolFileChanges: Object.fromEntries(managed.toolFileChanges) }
           : {}),
       };
     });

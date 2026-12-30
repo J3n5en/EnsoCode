@@ -52,7 +52,7 @@ function projectEditDiff(
 }
 
 /** apply_patch details 的实际落盘操作；截断文本明确标记，禁止下游当完整快照。 */
-function projectFileChanges(value: unknown): ProjectedFileChange[] | null {
+export function projectFileChanges(value: unknown): ProjectedFileChange[] | null {
   if (
     !isRecord(value) ||
     value.kind !== 'apply_patch' ||

@@ -403,6 +403,94 @@ describe('SessionSupervisor tool duration', () => {
     await supervisor.shutdown();
   });
 
+  it('apply_patch 收口时把 details 里的 fileChanges 投影进收口事件与运行中快照：agy 轮末才落盘也能即时看 diff', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-tool-file-changes-')),
+    });
+    supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/workspace', model });
+    await vi.runAllTimersAsync();
+    await waitFor(events, 'parent-ready');
+    const parentSession = mocks.sessions[0] as ReturnType<typeof session>;
+    const ended = (id: string) =>
+      events.filter(
+        (event): event is Extract<AgentWorkerEvent, { type: 'tool-output' }> =>
+          event.type === 'tool-output' && event.toolCallId === id && event.ended !== undefined
+      );
+    const change = { path: 'src/a.ts', oldText: 'old', newText: 'new', type: 'update' as const };
+    const end = (toolCallId: string, toolName: string, details: unknown, isError = false) =>
+      parentSession.emit({
+        type: 'tool_execution_end',
+        toolCallId,
+        toolName,
+        result: {
+          content: [{ type: 'text', text: 'Applied patch successfully:\n- src/a.ts' }],
+          details,
+        },
+        isError,
+      });
+
+    end('enso_p1', 'apply_patch', {
+      kind: 'apply_patch',
+      status: 'success',
+      fileChanges: [{ ...change, secret: 'drop-me' }],
+      applied: ['src/a.ts'],
+    });
+    end(
+      'enso_p2',
+      'apply_patch',
+      {
+        kind: 'apply_patch',
+        status: 'partial',
+        fileChanges: [change],
+        applied: ['src/a.ts'],
+        failed: ['src/b.ts'],
+        error: 'boom',
+      },
+      true
+    );
+    end(
+      'enso_p3',
+      'apply_patch',
+      {
+        kind: 'apply_patch',
+        status: 'failed',
+        fileChanges: [],
+        applied: [],
+        failed: ['src/b.ts'],
+        error: 'preflight failed',
+      },
+      true
+    );
+    end('r1', 'read_file', {
+      kind: 'apply_patch',
+      status: 'success',
+      fileChanges: [change],
+    });
+
+    expect(ended('enso_p1')).toEqual([
+      expect.objectContaining({ ended: 'ok', fileChanges: [change] }),
+    ]);
+    expect(ended('enso_p2')).toEqual([
+      expect.objectContaining({ ended: 'error', fileChanges: [change] }),
+    ]);
+    expect(ended('enso_p3')[0]).not.toHaveProperty('fileChanges');
+    expect(ended('r1')[0]).not.toHaveProperty('fileChanges');
+
+    events.length = 0;
+    supervisor.handleCommand({ type: 'snapshot', sessionId: parent.sessionId });
+    const snapEvent = events.find(
+      (event): event is Extract<AgentWorkerEvent, { type: 'snapshot' }> => event.type === 'snapshot'
+    );
+    expect(snapEvent?.sessions[0]?.toolFileChanges).toEqual({
+      enso_p1: [change],
+      enso_p2: [change],
+    });
+    await supervisor.shutdown();
+  });
+
   it('set-shell-limits 作用于 worker 级后台任务管理器：task_output 上限与前台让位都跟随设置', async () => {
     const events: AgentWorkerEvent[] = [];
     const supervisor = new SessionSupervisor({

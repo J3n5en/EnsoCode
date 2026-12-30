@@ -2164,6 +2164,13 @@ export const useSessionsStore = create<SessionsState>()(
             event.todos !== undefined
               ? event.todos
               : undefined;
+          const toolFileChangesList =
+            event.type === 'tool-output' &&
+            currentConversation.status === 'running' &&
+            event.ended !== undefined &&
+            event.fileChanges !== undefined
+              ? event.fileChanges
+              : undefined;
           const toolHeartbeat =
             event.type === 'tool-output' &&
             currentConversation.status === 'running' &&
@@ -2178,6 +2185,7 @@ export const useSessionsStore = create<SessionsState>()(
             toolDeadline !== undefined ||
             toolEndedStatus !== undefined ||
             toolTodosList !== undefined ||
+            toolFileChangesList !== undefined ||
             clearAttempted
           ) {
             set((state) =>
@@ -2206,6 +2214,14 @@ export const useSessionsStore = create<SessionsState>()(
                       toolTodos: {
                         ...(state.conversations[id]?.toolTodos ?? {}),
                         [toolCallId]: toolTodosList,
+                      },
+                    }
+                  : {}),
+                ...(toolFileChangesList !== undefined && toolCallId !== undefined
+                  ? {
+                      toolFileChanges: {
+                        ...(state.conversations[id]?.toolFileChanges ?? {}),
+                        [toolCallId]: toolFileChangesList,
                       },
                     }
                   : {}),

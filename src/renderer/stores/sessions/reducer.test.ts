@@ -1389,6 +1389,98 @@ describe('applyAgentEvent tool-output', () => {
       'agy-todo': todos,
     });
   });
+
+  it('收口事件带的 apply_patch fileChanges 记进 toolFileChanges，生命周期同 toolEnded（toolResult / 轮次收口 / 快照即清）', () => {
+    const changes = [{ path: 'a.ts', oldText: 'a', newText: 'b', type: 'update' as const }];
+    const plain = applyAgentEvent(base, 's1', {
+      ...toolOutput(1, 'x'),
+      ended: 'ok',
+    } as RendererAgentEvent);
+    expect(plain.toolFileChanges ?? {}).toEqual({});
+    const ended = applyAgentEvent(base, 's1', {
+      ...toolOutput(1, 'Applied patch successfully:\n- a.ts'),
+      ended: 'ok',
+      fileChanges: changes,
+    } as RendererAgentEvent);
+    expect(ended.toolFileChanges).toEqual({ t1: changes });
+    // 过期 seq 不生效
+    expect(
+      applyAgentEvent(ended, 's1', {
+        ...toolOutput(1, 'x'),
+        ended: 'ok',
+        fileChanges: [],
+      } as RendererAgentEvent).toolFileChanges
+    ).toEqual({ t1: changes });
+    const settled = applyAgentEvent(ended, 's1', {
+      type: 'message-upsert',
+      identity: identity(),
+      seq: 2,
+      index: 0,
+      message: {
+        role: 'toolResult',
+        toolCallId: 't1',
+        toolName: 'apply_patch',
+        fileChanges: changes,
+        content: [],
+      },
+    });
+    expect(settled.toolFileChanges).toEqual({});
+    const completed = applyAgentEvent(ended, 's1', {
+      type: 'turn-completed',
+      identity: identity(),
+      seq: 2,
+      turnId: 'turn-1',
+    });
+    expect(completed.toolFileChanges).toEqual({});
+    const failed = applyAgentEvent(ended, 's1', {
+      type: 'turn-failed',
+      identity: identity(),
+      seq: 2,
+      turnId: 'turn-1',
+      error: 'boom',
+    });
+    expect(failed.toolFileChanges).toEqual({});
+    const interrupted = applyAgentEvent(ended, 's1', {
+      type: 'turn-failed',
+      identity: identity(),
+      seq: 2,
+      turnId: 'turn-1',
+      error: 'boom',
+      interrupted: { at: 1, kind: 'quit' },
+    } as RendererAgentEvent);
+    expect(interrupted.toolFileChanges).toEqual({});
+
+    const hydrated = applyAgentEvent(
+      { ...base, generation: undefined, status: 'idle' as const, toolFileChanges: {} },
+      's1',
+      {
+        type: 'snapshot',
+        partial: true,
+        sessionId: 's1',
+        sessions: [
+          {
+            identity: identity(),
+            status: 'running',
+            commands: [],
+            messages: [
+              {
+                role: 'toolResult',
+                toolCallId: 'settled-patch',
+                toolName: 'apply_patch',
+                content: [],
+                fileChanges: changes,
+              },
+            ],
+            toolFileChanges: {
+              'settled-patch': changes,
+              'agy-patch': changes,
+            },
+          },
+        ],
+      } as RendererAgentEvent
+    );
+    expect(hydrated.toolFileChanges).toEqual({ 'agy-patch': changes });
+  });
 });
 
 describe('lastOutputAt stall heartbeat', () => {

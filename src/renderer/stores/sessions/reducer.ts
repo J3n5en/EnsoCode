@@ -21,6 +21,7 @@ import {
   shouldApplyDispatchMainEvent,
   type TodoItem,
 } from '@shared/types/agent';
+import type { ProjectedFileChange } from '@shared/types/fileChanges';
 import { splitUnattendedPrefix } from '@shared/unattendedNote';
 import type { ConversationStatus, InterruptedTurnState } from './interrupted';
 import { extractEdits, extractWriteContent } from './timeline';
@@ -329,6 +330,8 @@ export interface SessionProjection {
   toolEnded?: Record<string, 'ok' | 'error'>;
   /** 同 toolEnded：已收口 todo 的清单（toolResult 落地前清单行 / 固定待办条用它）；不持久化 */
   toolTodos?: Record<string, TodoItem[]>;
+  /** 同 toolEnded：已收口 apply_patch 的文件变更（toolResult 落地前卡片与 Changes 用它）；不持久化 */
+  toolFileChanges?: Record<string, ProjectedFileChange[]>;
   /** 当前权威消息对应的 worker 绝对起点；全量快照缺省 */
   historyBaseIndex?: number;
   /** 换代前的旧代消息段（含 kind:'generation' 分隔项）与上翻游标；与当前代 messages 分开存放，不持久化 */
@@ -453,6 +456,7 @@ export function applyAgentEvent(
         toolDeadlineAt: continuingRun ? (state.toolDeadlineAt ?? {}) : {},
         toolEnded: continuingRun ? (state.toolEnded ?? {}) : {},
         toolTodos: continuingRun ? (state.toolTodos ?? {}) : {},
+        toolFileChanges: continuingRun ? (state.toolFileChanges ?? {}) : {},
         historyBaseIndex: state.historyBaseIndex,
         ...(state.priorGenerations ? { priorGenerations: state.priorGenerations } : {}),
         ...(snapshot.planState ? { planState: snapshot.planState } : {}),
@@ -503,6 +507,12 @@ export function applyAgentEvent(
       toolTodos: running
         ? omitKeys(
             { ...(continuingRun ? state.toolTodos : undefined), ...snapshot.toolTodos },
+            completedTools
+          )
+        : {},
+      toolFileChanges: running
+        ? omitKeys(
+            { ...(continuingRun ? state.toolFileChanges : undefined), ...snapshot.toolFileChanges },
             completedTools
           )
         : {},
@@ -620,6 +630,7 @@ export function applyAgentEvent(
         pendingAsks: [],
         toolOutputs: {},
         toolTodos: {},
+        toolFileChanges: {},
         toolStartedAt: {},
         toolDeadlineAt: {},
         toolEnded: {},
@@ -734,6 +745,10 @@ export function applyAgentEvent(
         settledId && current.toolTodos && settledId in current.toolTodos
           ? omitKeys(current.toolTodos, new Set([settledId]))
           : undefined;
+      const settledFileChanges =
+        settledId && current.toolFileChanges && settledId in current.toolFileChanges
+          ? omitKeys(current.toolFileChanges, new Set([settledId]))
+          : undefined;
       return {
         ...current,
         messages: [...authoritative, ...tail],
@@ -746,6 +761,7 @@ export function applyAgentEvent(
         ...(settledDeadline ? { toolDeadlineAt: settledDeadline } : {}),
         ...(settledEnded ? { toolEnded: settledEnded } : {}),
         ...(settledTodos ? { toolTodos: settledTodos } : {}),
+        ...(settledFileChanges ? { toolFileChanges: settledFileChanges } : {}),
         lastOutputAt: hasOutput ? now : current.lastOutputAt,
         lastSeq: event.seq,
       };
@@ -883,6 +899,14 @@ export function applyAgentEvent(
         ...(event.ended && event.todos
           ? { toolTodos: { ...current.toolTodos, [event.toolCallId]: event.todos } }
           : {}),
+        ...(event.ended && event.fileChanges
+          ? {
+              toolFileChanges: {
+                ...current.toolFileChanges,
+                [event.toolCallId]: event.fileChanges,
+              },
+            }
+          : {}),
         lastOutputAt:
           event.ended || (output.trim() && output !== current.toolOutputs[event.toolCallId])
             ? now
@@ -901,6 +925,7 @@ export function applyAgentEvent(
         toolDeadlineAt: {},
         toolEnded: {},
         toolTodos: {},
+        toolFileChanges: {},
         lastSeq: event.seq,
       };
     case 'messages-truncated': {
@@ -951,6 +976,7 @@ export function applyAgentEvent(
           toolDeadlineAt: {},
           toolEnded: {},
           toolTodos: {},
+          toolFileChanges: {},
           lastSeq: event.seq,
         };
       return {
@@ -964,6 +990,7 @@ export function applyAgentEvent(
         toolDeadlineAt: {},
         toolEnded: {},
         toolTodos: {},
+        toolFileChanges: {},
         lastSeq: event.seq,
       };
     case 'session-custom-entry':

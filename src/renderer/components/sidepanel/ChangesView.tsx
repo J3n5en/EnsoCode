@@ -112,7 +112,10 @@ export function ChangesView({
   const loadSnapshots = useSidePanelStore((s) => s.loadSnapshots);
 
   const editWriteKey = useSessionsStore((s) =>
-    completedEditWriteFingerprint(s.conversations[conversationId]?.messages ?? EMPTY_MESSAGES)
+    completedEditWriteFingerprint(
+      s.conversations[conversationId]?.messages ?? EMPTY_MESSAGES,
+      s.conversations[conversationId]?.toolFileChanges
+    )
   );
   const workspaceRevision = useSessionsStore(
     (s) => s.workspaceRevisionByConversation[conversationId] ?? 0
@@ -143,7 +146,8 @@ export function ChangesView({
       conversation?.messages ?? EMPTY_MESSAGES,
       running,
       conversation?.customEntries ?? [],
-      root
+      root,
+      { toolFileChanges: conversation?.toolFileChanges }
     );
     const next = timeline.flatMap((item): SessionChangeTool[] => {
       if (item.kind !== 'tool') return [];

@@ -1039,7 +1039,8 @@ function buildMessageTimeline(
   /** 被判定为「退出导致」的模型错误原文：这是应用退出，不是模型出错，不渲染成红行 */
   suppressedError?: string,
   toolEnded?: Record<string, 'ok' | 'error'>,
-  toolTodos?: Record<string, TodoItem[]>
+  toolTodos?: Record<string, TodoItem[]>,
+  toolFileChanges?: Record<string, ProjectedFileChange[]>
 ): TimelineItem[] {
   const reviewingIds = reviewingToolCallIds(pendingApprovals);
   const results = new Map<
@@ -1406,11 +1407,17 @@ function buildMessageTimeline(
             output,
             Boolean(result && !result.isError)
           );
+          const fileChanges =
+            part.name !== 'apply_patch'
+              ? (result?.fileChanges ?? null)
+              : result
+                ? (result.fileChanges ?? null)
+                : (toolFileChanges?.[part.id] ?? null);
           const patchPaths =
             part.name !== 'apply_patch'
               ? null
-              : result?.fileChanges?.length
-                ? result.fileChanges.map((change) => change.path)
+              : fileChanges?.length
+                ? fileChanges.map((change) => change.path)
                 : patchPathsFromArgs(part.arguments);
           const live = !result && !ended && running && messageIndex === lastTurnIndex;
           const liveCommand = live && (part.name === 'bash' || part.name === 'powershell');
@@ -1471,7 +1478,7 @@ function buildMessageTimeline(
                 : (extractEdits(part.name, part.arguments) ??
                   extractHashlineDiff(part.name, result?.editDiff)),
             writeContent: extractWriteContent(part.name, part.arguments),
-            fileChanges: result?.fileChanges ?? null,
+            fileChanges,
             // toolResult 未落地时用收口事件带来的清单（agy 轮末才落盘）
             todos: result ? result.todos : (toolTodos?.[part.id] ?? null),
             durationMs: result?.durationMs ?? null,
@@ -1748,7 +1755,10 @@ export function patchStreamingTimeline(
 }
 
 /** 已完成的 edit/write 身份；思考/正文流式变长时保持不变，供 Files/Changes 跳过重渲染。 */
-export function completedEditWriteFingerprint(messages: readonly ProjectedMessage[]): string {
+export function completedEditWriteFingerprint(
+  messages: readonly ProjectedMessage[],
+  toolFileChanges?: Readonly<Record<string, ProjectedFileChange[]>>
+): string {
   const failed = new Map<string, boolean>();
   const appliedPatches = new Map<string, ProjectedFileChange[]>();
   for (const message of messages) {
@@ -1765,8 +1775,8 @@ export function completedEditWriteFingerprint(messages: readonly ProjectedMessag
     for (const part of message.content) {
       if (part.type !== 'toolCall') continue;
       if (part.name === 'apply_patch') {
-        const changes = appliedPatches.get(part.id);
-        if (!changes) continue;
+        const changes = appliedPatches.get(part.id) ?? toolFileChanges?.[part.id];
+        if (!changes?.length) continue;
         parts.push(
           part.id,
           part.name,
@@ -1806,6 +1816,8 @@ export function buildTimeline(
     toolEnded?: Record<string, 'ok' | 'error'>;
     /** 已收口但 toolResult 未落地的 todo 清单（toolCallId → 清单） */
     toolTodos?: Record<string, TodoItem[]>;
+    /** 已收口但 toolResult 未落地的 apply_patch 变更（toolCallId → 变更列表） */
+    toolFileChanges?: Record<string, ProjectedFileChange[]>;
     pendingApprovals?: readonly ApprovalRequestInfo[];
     toolStartedAt?: Record<string, number>;
     /** 按时间插入的分隔线，at 升序 */
@@ -1846,7 +1858,8 @@ export function buildTimeline(
     options?.secretarySession === true,
     options?.interrupted?.suppressedError,
     options?.toolEnded,
-    options?.toolTodos
+    options?.toolTodos,
+    options?.toolFileChanges
   );
   const hostWrapUps = hostTaskWrapUpIndexes(messages, rowEntries, historyBaseIndex);
   const messageItems =

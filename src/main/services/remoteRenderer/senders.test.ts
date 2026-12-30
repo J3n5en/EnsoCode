@@ -334,7 +334,11 @@ describe('RemoteSender snapshot trimming', () => {
     const { sender, first } = setup();
     const count = SNAPSHOT_TAIL_MESSAGES + 40;
     const event = snapshot(count);
-    const session = event.sessions[0] as { messages: unknown[]; customEntries?: unknown[] };
+    const session = event.sessions[0] as {
+      messages: unknown[];
+      customEntries?: unknown[];
+      toolFileChanges?: Record<string, unknown>;
+    };
     session.messages[5] = { role: 'assistant', content: [{ type: 'toolCall', id: 'old' }] };
     session.messages[count - 2] = {
       role: 'assistant',
@@ -346,14 +350,21 @@ describe('RemoteSender snapshot trimming', () => {
       nudge,
       { kind: 'tool-batch-label', callId: 'recent', label: 'recent', at: 2 },
     ];
+    session.toolFileChanges = {
+      old: [{ path: 'old.ts', oldText: 'a', newText: 'b', type: 'update' }],
+      recent: [{ path: 'recent.ts', oldText: 'a', newText: 'b', type: 'update' }],
+    };
     sender.send('agent:event', event);
-    const out = decodeRemoteValue<[{ sessions: { customEntries?: unknown[] }[] }]>(
-      (first[0] as { args: unknown }).args
-    )[0];
+    const out = decodeRemoteValue<
+      [{ sessions: { customEntries?: unknown[]; toolFileChanges?: Record<string, unknown> }[] }]
+    >((first[0] as { args: unknown }).args)[0];
     expect(out.sessions[0]?.customEntries).toEqual([
       nudge,
       { kind: 'tool-batch-label', callId: 'recent', label: 'recent', at: 2 },
     ]);
+    expect(out.sessions[0]?.toolFileChanges).toEqual({
+      recent: [{ path: 'recent.ts', oldText: 'a', newText: 'b', type: 'update' }],
+    });
   });
 });
 

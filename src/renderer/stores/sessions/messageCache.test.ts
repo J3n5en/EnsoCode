@@ -401,6 +401,7 @@ describe('tool-output 与运行态辅助表冷回收', () => {
         customEntries: unknown[];
         toolOutputs: Record<string, string>;
         toolTodos?: Record<string, { content: string; status: string }[]>;
+        toolFileChanges?: Record<string, { path: string }[]>;
         toolStartedAt?: Record<string, number>;
         toolDeadlineAt?: Record<string, number>;
         toolEnded?: Record<string, string>;
@@ -417,6 +418,7 @@ describe('tool-output 与运行态辅助表冷回收', () => {
         customEntries: [],
         toolOutputs: { t2: 'large stdout' },
         toolTodos: { t2: [{ content: 'x', status: 'pending' }] },
+        toolFileChanges: { t2: [{ path: 'a.ts' }] },
         toolStartedAt: { t2: 100 },
         toolDeadlineAt: { t2: 200 },
         toolEnded: { t2: 'ok' },
@@ -432,6 +434,7 @@ describe('tool-output 与运行态辅助表冷回收', () => {
     expect(next.active.toolOutputs).toEqual({ t1: 'keep' });
     expect(next.cold.toolOutputs).toEqual({});
     expect(next.cold.toolTodos).toEqual({});
+    expect(next.cold.toolFileChanges).toEqual({});
     expect(next.cold.toolStartedAt).toEqual({});
     expect(next.cold.toolDeadlineAt).toEqual({});
     expect(next.cold.toolEnded).toEqual({});
@@ -446,6 +449,7 @@ describe('tool-output 与运行态辅助表冷回收', () => {
       lastOutputAt: 1_000,
       toolOutputs: { t2: 'large stdout' },
       toolTodos: { t2: [{ content: 'x', status: 'pending' }] },
+      toolFileChanges: { t2: [{ path: 'a.ts' }] },
       toolStartedAt: { t2: 100 },
       toolDeadlineAt: { t2: 601_000 },
       toolEnded: { t2: 'ok' as const },
@@ -468,6 +472,7 @@ describe('tool-output 与运行态辅助表冷回收', () => {
     expect(cold.messages).toEqual([]);
     expect(cold.toolOutputs).toEqual({ t2: 'large stdout' });
     expect(cold.toolTodos).toEqual({ t2: [{ content: 'x', status: 'pending' }] });
+    expect(cold.toolFileChanges).toEqual({ t2: [{ path: 'a.ts' }] });
     expect(cold.toolStartedAt).toEqual({ t2: 100 });
     expect(cold.toolDeadlineAt).toEqual({ t2: 601_000 });
     expect(cold.toolEnded).toEqual({ t2: 'ok' });
