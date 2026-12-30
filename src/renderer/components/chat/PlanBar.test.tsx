@@ -10,6 +10,8 @@ const harness = vi.hoisted(() => ({
   respondPlan: vi.fn(async (..._args: unknown[]): Promise<string | null> => null),
   setApprovalMode: vi.fn(),
   addToast: vi.fn(),
+  planApprovalFullText: false,
+  settingsListeners: new Set<() => void>(),
 }));
 
 vi.mock('@/i18n', async () => {
@@ -30,6 +32,20 @@ vi.mock('@/stores/sessions', () => ({
     }),
   },
 }));
+vi.mock('@/stores/settings', async () => {
+  const React = await import('react');
+  const subscribe = (listener: () => void) => {
+    harness.settingsListeners.add(listener);
+    return () => harness.settingsListeners.delete(listener);
+  };
+  const getSnapshot = () => harness.planApprovalFullText;
+  const useSettingsStore = (select: (state: { planApprovalFullText: boolean }) => unknown) => {
+    const planApprovalFullText = React.useSyncExternalStore(subscribe, getSnapshot);
+    return select({ planApprovalFullText });
+  };
+  useSettingsStore.getState = () => ({ planApprovalFullText: harness.planApprovalFullText });
+  return { useSettingsStore };
+});
 vi.mock('@/components/ui/toast', () => ({ addToast: harness.addToast }));
 /** 浮层换成常驻节点：只验证文案与按钮状态，不验证 base-ui 的定位 */
 vi.mock('@/components/ui/popover', () => ({
@@ -75,6 +91,11 @@ const textarea = () => container.querySelector('textarea') as HTMLTextAreaElemen
 const limitHint = () =>
   [...container.querySelectorAll('p')].find((element) => element.textContent?.includes('8192'));
 
+function setPlanApprovalFullText(value: boolean) {
+  harness.planApprovalFullText = value;
+  for (const listener of [...harness.settingsListeners]) listener();
+}
+
 async function openFeedback() {
   await act(async () =>
     root.render(<PlanBar conversationId="conv-1" planState={planState} approvalMode="full" />)
@@ -97,6 +118,8 @@ async function type(value: string) {
 beforeEach(() => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   harness.locale = 'en';
+  harness.planApprovalFullText = false;
+  harness.settingsListeners.clear();
   harness.respondPlan.mockReset().mockResolvedValue(null);
   harness.addToast.mockReset();
   container = document.createElement('div');
@@ -177,5 +200,63 @@ describe('PlanBar 档位箭头文案', () => {
     await mount();
     expect(arrow().getAttribute('aria-label')).toMatch(/本会话/);
     expect(popupText()).toMatch(/本会话/);
+  });
+});
+
+describe('PlanBar 待审批计划展示方式', () => {
+  const mount = () =>
+    act(async () =>
+      root.render(<PlanBar conversationId="conv-1" planState={planState} approvalMode="full" />)
+    );
+  const review = () => container.querySelector('[data-enso="plan-review"]') as HTMLElement | null;
+  const preview = () => container.querySelector('[data-enso="plan-preview"]') as HTMLElement | null;
+  const titleToggle = () =>
+    container.querySelector(
+      '[data-enso="plan-review"] button[title="Refactor login"]'
+    ) as HTMLButtonElement | null;
+
+  it('默认关闭：保留可折叠与限高的审批框', async () => {
+    await mount();
+    expect(review()?.getAttribute('data-plan-view')).toBe('collapsible');
+    expect(preview()?.textContent).toContain('Plan body');
+    expect(preview()?.className).toContain('max-h-72');
+    expect(preview()?.className).toContain('overflow-y-auto');
+    expect(titleToggle()).not.toBeNull();
+    await act(async () => titleToggle()?.click());
+    expect(preview()).toBeNull();
+    await act(async () => titleToggle()?.click());
+    expect(preview()).not.toBeNull();
+    expect(button('Approve and execute')).toBeTruthy();
+    expect(button('Request changes')).toBeTruthy();
+    expect(button('Discard and exit plan mode')).toBeTruthy();
+  });
+
+  it('开启时：直接展示全文，无折叠开关与高度限制，审批操作照常可用', async () => {
+    setPlanApprovalFullText(true);
+    await mount();
+    expect(review()?.getAttribute('data-plan-view')).toBe('full');
+    expect(preview()?.textContent).toContain('Plan body');
+    expect(preview()?.className).not.toContain('max-h-72');
+    expect(preview()?.className).not.toContain('overflow-y-auto');
+    expect(titleToggle()).toBeNull();
+    expect(button('Approve and execute')).toBeTruthy();
+    expect(button('Request changes')).toBeTruthy();
+    expect(button('Discard and exit plan mode')).toBeTruthy();
+    await act(async () => button('Approve and execute').click());
+    expect(harness.respondPlan).toHaveBeenCalledWith('conv-1', 'p1', 'approve', undefined);
+  });
+
+  it('开关热切换后已挂载的审批框同步更新', async () => {
+    await mount();
+    expect(review()?.getAttribute('data-plan-view')).toBe('collapsible');
+    await act(async () => setPlanApprovalFullText(true));
+    expect(review()?.getAttribute('data-plan-view')).toBe('full');
+    expect(titleToggle()).toBeNull();
+    expect(preview()?.className).not.toContain('max-h-72');
+    expect(button('Approve and execute')).toBeTruthy();
+    await act(async () => setPlanApprovalFullText(false));
+    expect(review()?.getAttribute('data-plan-view')).toBe('collapsible');
+    expect(titleToggle()).not.toBeNull();
+    expect(preview()?.className).toContain('max-h-72');
   });
 });

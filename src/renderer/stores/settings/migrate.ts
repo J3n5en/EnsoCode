@@ -108,6 +108,10 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
           ),
         }
       : {};
+  const planApprovalFullText =
+    'planApprovalFullText' in source
+      ? { planApprovalFullText: source.planApprovalFullText === true }
+      : {};
   return {
     ...current,
     ...rest,
@@ -120,6 +124,7 @@ export function mergeSettingsState<T extends { editMode: EditMode; accentColor: 
     ...pastedText,
     ...autoCollapseOldTurns,
     ...autoCollapseOldTurnsHours,
+    ...planApprovalFullText,
     ...theme,
     ...('borderOpacity' in source
       ? {

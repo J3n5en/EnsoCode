@@ -14,6 +14,7 @@ import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { cn } from '@/lib/utils';
 import { useSessionsStore } from '@/stores/sessions';
+import { useSettingsStore } from '@/stores/settings';
 import {
   APPROVAL_MODE_META,
   APPROVAL_MODE_ORDER,
@@ -23,9 +24,15 @@ import { Markdown } from './Markdown';
 
 const BAR = 'mb-1 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2 text-xs';
 
-function PlanPreview({ doc }: { doc: PlanDoc }) {
+function PlanPreview({ doc, full = false }: { doc: PlanDoc; full?: boolean }) {
   return (
-    <div className="mt-2 max-h-72 overflow-y-auto rounded-md border border-border/60 bg-background/60 px-3 py-2 text-sm">
+    <div
+      data-enso="plan-preview"
+      className={cn(
+        'mt-2 rounded-md border border-border/60 bg-background/60 px-3 py-2 text-sm',
+        !full && 'max-h-72 overflow-y-auto'
+      )}
+    >
       <Markdown text={doc.text} />
     </div>
   );
@@ -75,6 +82,7 @@ function PlanReviewBar({
 }) {
   const { t } = useI18n();
   const reviewerReady = useApprovalReviewerReady();
+  const planApprovalFullText = useSettingsStore((s) => s.planApprovalFullText === true);
   const [expanded, setExpanded] = useState(true);
   const [revising, setRevising] = useState(false);
   const [feedback, setFeedback] = useState('');
@@ -106,25 +114,35 @@ function PlanReviewBar({
   };
 
   return (
-    <div className={BAR}>
+    <div
+      className={BAR}
+      data-enso="plan-review"
+      data-plan-view={planApprovalFullText ? 'full' : 'collapsible'}
+    >
       <div className="flex items-center gap-2">
         <ClipboardList className="h-3.5 w-3.5 shrink-0 text-primary" />
         <span className="shrink-0 text-[10px] font-medium tracking-wide text-muted-foreground uppercase">
           {t('Plan awaiting approval')}
         </span>
-        <button
-          type="button"
-          onClick={() => setExpanded((value) => !value)}
-          className="flex min-w-0 flex-1 items-center gap-1 text-left font-medium"
-          title={doc.title}
-        >
-          <span className="truncate">{doc.title}</span>
-          <ChevronRight
-            className={cn('h-3 w-3 shrink-0 transition-transform', expanded && 'rotate-90')}
-          />
-        </button>
+        {planApprovalFullText ? (
+          <span className="flex min-w-0 flex-1 items-center gap-1 font-medium" title={doc.title}>
+            <span className="truncate">{doc.title}</span>
+          </span>
+        ) : (
+          <button
+            type="button"
+            onClick={() => setExpanded((value) => !value)}
+            className="flex min-w-0 flex-1 items-center gap-1 text-left font-medium"
+            title={doc.title}
+          >
+            <span className="truncate">{doc.title}</span>
+            <ChevronRight
+              className={cn('h-3 w-3 shrink-0 transition-transform', expanded && 'rotate-90')}
+            />
+          </button>
+        )}
       </div>
-      {expanded && <PlanPreview doc={doc} />}
+      {(planApprovalFullText || expanded) && <PlanPreview doc={doc} full={planApprovalFullText} />}
       {revising && (
         <textarea
           // biome-ignore lint/a11y/noAutofocus: 用户点了「修改意见」，直接聚焦输入

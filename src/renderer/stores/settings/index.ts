@@ -304,6 +304,7 @@ const initialState = {
   autoCollapseTurns: false,
   autoCollapseOldTurns: false,
   autoCollapseOldTurnsHours: DEFAULT_AUTO_COLLAPSE_OLD_TURNS_HOURS,
+  planApprovalFullText: false,
   quoteSelectionButton: true,
   learnButtonEnabled: true,
   reminderBarVisible: true,
@@ -632,6 +633,8 @@ export const useSettingsStore = create<SettingsState>()(
         writeAutoCollapseOldTurnsFirstPaint(enabled, next);
         set({ autoCollapseOldTurnsHours: next });
       },
+      setPlanApprovalFullText: (planApprovalFullText) =>
+        set({ planApprovalFullText: planApprovalFullText === true }),
       setQuoteSelectionButton: (quoteSelectionButton) => set({ quoteSelectionButton }),
       setLearnButtonEnabled: (learnButtonEnabled) => set({ learnButtonEnabled }),
       setReminderBarVisible: (reminderBarVisible) => set({ reminderBarVisible }),

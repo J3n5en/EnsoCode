@@ -183,6 +183,13 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
       'Keep the latest todo list above the input while it has unfinished items, so it does not scroll away with the timeline',
   },
   {
+    id: 'appearance.planApprovalFullText',
+    category: 'conversation',
+    title: 'Show full plan while awaiting approval',
+    description:
+      'When a plan is awaiting approval, show the complete plan text directly instead of a collapsible box; approval actions stay available and other approvals are unchanged',
+  },
+  {
     id: 'appearance.quoteSelectionButton',
     category: 'conversation',
     title: 'Quote button on text selection',

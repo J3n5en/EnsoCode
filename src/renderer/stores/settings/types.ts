@@ -283,6 +283,8 @@ export interface SettingsState {
   autoCollapseOldTurns: boolean;
   /** 旧轮次默认折叠的时限（小时）：1 / 6 / 24 / 72 / 168 / 720，缺省 24 */
   autoCollapseOldTurnsHours: number;
+  /** 计划待审批时直接展示计划全文而不折叠审批框；缺省 false，关闭即保持现状 */
+  planApprovalFullText: boolean;
   /** 会话里选中文字时浮出「引用」按钮；缺省 true */
   quoteSelectionButton: boolean;
   /** composer 工具行显示「复盘」按钮，点击开旁路复盘会话；缺省 true */
@@ -553,6 +555,7 @@ export interface SettingsState {
   setAutoCollapseTurns: (value: boolean) => void;
   setAutoCollapseOldTurns: (value: boolean) => void;
   setAutoCollapseOldTurnsHours: (value: number) => void;
+  setPlanApprovalFullText: (value: boolean) => void;
   setQuoteSelectionButton: (value: boolean) => void;
   setLearnButtonEnabled: (value: boolean) => void;
   setReminderBarVisible: (value: boolean) => void;

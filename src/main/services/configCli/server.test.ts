@@ -833,6 +833,21 @@ describe('config CLI socket', () => {
     await config({ action: 'set', key: 'intentPredictionEnabled', value: false });
   });
 
+  it('planApprovalFullText 仅接受布尔值并热写入', async () => {
+    expect(await config({ action: 'set', key: 'planApprovalFullText', value: true })).toEqual({
+      ok: true,
+    });
+    expect(await config({ action: 'get', key: 'planApprovalFullText' })).toMatchObject({
+      ok: true,
+      value: true,
+    });
+    expect(
+      await config({ action: 'set', key: 'planApprovalFullText', value: 'yes' })
+    ).toMatchObject({ ok: false });
+    expect((await state()).planApprovalFullText).toBe(true);
+    await config({ action: 'set', key: 'planApprovalFullText', value: false });
+  });
+
   it('disabledBuiltinSkills 仅接受不重复的已知内置 skill id 并热写入', async () => {
     expect(
       await config({

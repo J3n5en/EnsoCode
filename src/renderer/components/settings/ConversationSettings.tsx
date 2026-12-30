@@ -333,6 +333,8 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
   const setAutoCollapseOldTurns = useSettingsStore((s) => s.setAutoCollapseOldTurns);
   const autoCollapseOldTurnsHours = useSettingsStore((s) => s.autoCollapseOldTurnsHours);
   const setAutoCollapseOldTurnsHours = useSettingsStore((s) => s.setAutoCollapseOldTurnsHours);
+  const planApprovalFullText = useSettingsStore((s) => s.planApprovalFullText);
+  const setPlanApprovalFullText = useSettingsStore((s) => s.setPlanApprovalFullText);
   const quoteSelectionButton = useSettingsStore((s) => s.quoteSelectionButton);
   const setQuoteSelectionButton = useSettingsStore((s) => s.setQuoteSelectionButton);
   const learnButtonEnabled = useSettingsStore((s) => s.learnButtonEnabled);
@@ -476,6 +478,15 @@ export function ConversationSettings({ revealRowId }: { revealRowId?: string | n
             </Select>
           </SettingsRow>
         ) : null}
+        <Toggle
+          rowId="appearance.planApprovalFullText"
+          label={t('Show full plan while awaiting approval')}
+          description={t(
+            'When a plan is awaiting approval, show the complete plan text directly instead of a collapsible box; approval actions stay available and other approvals are unchanged'
+          )}
+          checked={planApprovalFullText}
+          onChange={setPlanApprovalFullText}
+        />
         <Toggle
           rowId="appearance.quoteSelectionButton"
           label={t('Quote button on text selection')}
