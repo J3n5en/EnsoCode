@@ -962,6 +962,50 @@ describe('applyAgentEvent', () => {
     expect(restored.customEntries).toEqual([entry]);
   });
 
+  it('side-question atomic fork snapshot keeps optimistic user echo and lands first upsert at baseIndex', () => {
+    const optimistic = {
+      role: 'user' as const,
+      content: [{ type: 'text' as const, text: '做了什么功能?' }],
+      optimistic: true as const,
+      deliveryId: 'd-btw-1',
+    };
+    const initial = { ...base, messages: [optimistic] };
+    const boundary = {
+      kind: 'side-question-boundary' as const,
+      parentConversationId: 'parent-1',
+      inheritedMessageCount: 612,
+      at: 1000,
+    };
+    const afterSnapshot = applyAgentEvent(initial, 's1', {
+      type: 'snapshot',
+      partial: true,
+      sessions: [
+        {
+          identity: identity('g1'),
+          status: 'idle',
+          messages: [],
+          baseIndex: 612,
+          commands: [],
+          customEntries: [boundary],
+        },
+      ],
+    });
+    expect(afterSnapshot.historyBaseIndex).toBe(612);
+    expect(afterSnapshot.customEntries).toEqual([boundary]);
+    expect(afterSnapshot.messages).toEqual([optimistic]);
+
+    const afterUpsert = applyAgentEvent(afterSnapshot, 's1', {
+      type: 'message-upsert',
+      identity: identity('g1'),
+      seq: 1,
+      index: 612,
+      message: { role: 'user', content: [{ type: 'text', text: '做了什么功能?' }] },
+    });
+    expect(afterUpsert.messages).toHaveLength(1);
+    expect(afterUpsert.messages[0].role).toBe('user');
+    expect(afterUpsert.messages[0].optimistic).toBeUndefined();
+  });
+
   it('turn-failed records the terminal error and running time settles', () => {
     const running = applyAgentEvent(base, 's1', status(1, 'running'), 1000);
     const failed = applyAgentEvent(
