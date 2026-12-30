@@ -23,7 +23,7 @@ const { enqueueSideQuestionQuote, openSideQuestionTab, clipboardWrite, addToastM
   () => ({
     enqueueSideQuestionQuote: vi.fn(),
     openSideQuestionTab: vi.fn(),
-    clipboardWrite: vi.fn(() => Promise.resolve()),
+    clipboardWrite: vi.fn((_text: string) => Promise.resolve()),
     addToastMock: vi.fn(),
   })
 );
@@ -66,11 +66,9 @@ class FakeResizeObserver {
 function Harness({
   conversationId,
   canSideQuestion,
-  quoteSourceLabel,
 }: {
   conversationId?: string;
   canSideQuestion?: boolean;
-  quoteSourceLabel?: string;
 } = {}) {
   const editorRef = useRef<MentionEditorHandle>(null);
   const timelineRef = useRef<HTMLDivElement>(null);
@@ -81,22 +79,24 @@ function Harness({
   return (
     <>
       <div ref={timelineRef} data-enso="timeline">
-        <div data-nav-key="1" data-quote-role="assistant">
+        <div data-nav-key="1">
           <p id="msg">hello world</p>
         </div>
-        <div data-nav-key="2" data-quote-role="assistant">
+        <div data-nav-key="2">
           <div data-enso="code-block" data-language="ts">
             <pre>
               <code id="code">{'const a = 1;\nconst b = 2;'}</code>
             </pre>
           </div>
         </div>
+        <div data-nav-key="3">
+          <p id="msg-dup">hello world</p>
+        </div>
       </div>
       <QuoteSelectionButton
         containerRef={timelineRef}
         conversationId={conversationId}
         canSideQuestion={canSideQuestion}
-        quoteSourceLabel={quoteSourceLabel}
       />
       <MentionEditor
         ref={editorRef}
@@ -188,17 +188,42 @@ describe('选中文本引用到输入框', () => {
     expect(host.textContent).not.toContain('<quote>');
   });
 
-  it('复制引用写入带角色来源的 Markdown 引用，保留选区并显示已复制反馈', async () => {
+  it('复制引用与引用写入输入框的引用文本一致，保留选区并显示已复制反馈', async () => {
     await act(async () => select(textNode('msg'), 'hello world'));
     await act(async () => {
       copyQuoteButton()?.click();
       await Promise.resolve();
     });
-    expect(clipboardWrite).toHaveBeenCalledWith('> hello world\n>\n> — Assistant reply');
+    expect(clipboardWrite).toHaveBeenCalledWith('hello world');
     expect(copyQuoteButton()?.dataset.copied).toBe('true');
     expect(copyQuoteButton()?.textContent).toContain('Copied');
     expect(selection).not.toBeNull();
     expect(quoteChip()).toBeNull();
+    await act(async () => quoteButton()?.click());
+    expect(quoteChip()?.dataset.text).toBe(clipboardWrite.mock.calls[0][0]);
+  });
+
+  it('代码块复制引用保留围栏语言，与引用一致', async () => {
+    await act(async () => select(textNode('code'), 'const a = 1;'));
+    await act(async () => {
+      copyQuoteButton()?.click();
+      await Promise.resolve();
+    });
+    expect(clipboardWrite).toHaveBeenCalledWith('```ts\nconst a = 1;\n```');
+    await act(async () => quoteButton()?.click());
+    expect(quoteChip()?.dataset.text).toBe('```ts\nconst a = 1;\n```');
+  });
+
+  it('超长选区复制引用与引用使用同一截断规则', async () => {
+    const long = Array.from({ length: 260 }, (_, i) => `l${i + 1}`).join('\n');
+    await act(async () => select(textNode('msg'), long));
+    await act(async () => {
+      copyQuoteButton()?.click();
+      await Promise.resolve();
+    });
+    const copied = clipboardWrite.mock.calls[0][0] as string;
+    expect(copied.split('\n')).toHaveLength(200);
+    expect(copied).not.toContain('l201');
   });
 
   it('复制引用失败时提示 Copy failed', async () => {
@@ -340,21 +365,17 @@ describe('输入框引用块折叠 / 展开', () => {
     extraHost.remove();
   });
 
-  it('支线对话使用定向引用目标与支线来源，不串到主输入框', async () => {
+  it('支线对话使用定向引用目标，复制引用格式一致且不串到主输入框', async () => {
     const scopedInsert = vi.fn();
     const unregister = registerComposerInsertQuote(scopedInsert, 'side-1');
-    await act(async () =>
-      root.render(<Harness conversationId="side-1" quoteSourceLabel="Side Question: 缓存" />)
-    );
+    await act(async () => root.render(<Harness conversationId="side-1" />));
     await act(async () => select(textNode('msg'), 'hello world'));
     expect(document.querySelector('[data-enso="side-question-selection"]')).toBeNull();
     await act(async () => {
       copyQuoteButton()?.click();
       await Promise.resolve();
     });
-    expect(clipboardWrite).toHaveBeenCalledWith(
-      '> hello world\n>\n> — Assistant reply · Side Question: 缓存'
-    );
+    expect(clipboardWrite).toHaveBeenCalledWith('hello world');
     await act(async () => quoteButton()?.click());
     expect(scopedInsert).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'quote', text: 'hello world' })
@@ -448,5 +469,17 @@ describe('输入框引用块折叠 / 展开', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('复制后选中另一条消息里相同文本时，不沿用它处的已复制状态', async () => {
+    await act(async () => select(textNode('msg'), 'hello world'));
+    await act(async () => {
+      copyQuoteButton()?.click();
+      await Promise.resolve();
+    });
+    expect(copyQuoteButton()?.dataset.copied).toBe('true');
+    await act(async () => select(textNode('msg-dup'), 'hello world'));
+    expect(copyQuoteButton()?.getAttribute('data-copied')).toBeNull();
+    expect(copyQuoteButton()?.textContent).toContain('Copy quote');
   });
 });

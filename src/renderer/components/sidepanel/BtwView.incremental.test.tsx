@@ -67,7 +67,6 @@ const { storeState, composerPropsRef, timelinePropsRef, bridgeMocks, dockMocks, 
       current: null as null | {
         quotable?: boolean;
         canSideQuestion?: boolean;
-        quoteSourceLabel?: string;
       },
     },
     bridgeMocks: {
@@ -141,11 +140,7 @@ vi.mock('@/stores/oauthCredentials', () => ({
     selector({ snapshot: {} }),
 }));
 vi.mock('@/components/chat/ChatSessionTimeline', () => ({
-  ChatSessionTimeline: (props: {
-    quotable?: boolean;
-    canSideQuestion?: boolean;
-    quoteSourceLabel?: string;
-  }) => {
+  ChatSessionTimeline: (props: { quotable?: boolean; canSideQuestion?: boolean }) => {
     timelinePropsRef.current = props;
     return null;
   },
@@ -382,17 +377,9 @@ describe('BtwView 支线提问面板', () => {
     expect(storeState.resumeBtwConversation).toHaveBeenCalledWith('btw-1');
   });
 
-  it('支线时间线开启引用操作并传入支线来源，同时关闭二次支线提问', async () => {
+  it('支线时间线开启引用操作，同时关闭二次支线提问', async () => {
     await mount();
     expect(timelinePropsRef.current?.quotable).toBe(true);
     expect(timelinePropsRef.current?.canSideQuestion).toBe(false);
-    expect(timelinePropsRef.current?.quoteSourceLabel).toBe('Side Question: 缓存命中率');
-  });
-
-  it('未命名的支线对话不重复拼接「Side Question: Side Question」', async () => {
-    storeState.conversations['parent-1']!.sideQuestionTitles = {};
-    storeState.conversations['btw-1']!.title = undefined;
-    await mount();
-    expect(timelinePropsRef.current?.quoteSourceLabel).toBe('Side Question');
   });
 });
