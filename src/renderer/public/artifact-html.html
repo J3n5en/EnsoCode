@@ -44,7 +44,7 @@
         let pickMsg = null;
         let paramsMsg = null;
         let innerLoaded = false;
-        let pendingExport = null;
+        const pendingExports = [];
         let started = false;
         const parentOrigin =
           location.origin && location.origin !== 'null' ? location.origin : '*';
@@ -68,6 +68,7 @@
           if (data.type === 'enso-artifact-init' && !started && typeof data.srcdoc === 'string') {
             applyShellTheme(data.theme);
             started = true;
+            innerLoaded = false;
             inner.srcdoc = data.srcdoc;
           } else if (data.type === 'enso-artifact-theme') {
             applyShellTheme(data.theme);
@@ -83,17 +84,17 @@
             inner.contentWindow?.postMessage(data, '*');
           } else if (data.type === 'enso-artifact-save-image') {
             if (innerLoaded) inner.contentWindow?.postMessage(data, '*');
-            else pendingExport = data;
+            else pendingExports.push(data);
           }
         });
         inner.addEventListener('load', () => {
+          if (!started) return;
           innerLoaded = true;
           if (themeMsg) inner.contentWindow?.postMessage(themeMsg, '*');
           if (pickMsg) inner.contentWindow?.postMessage(pickMsg, '*');
           if (paramsMsg) inner.contentWindow?.postMessage(paramsMsg, '*');
-          if (pendingExport) {
-            const msg = pendingExport;
-            pendingExport = null;
+          while (pendingExports.length > 0) {
+            const msg = pendingExports.shift();
             inner.contentWindow?.postMessage(msg, '*');
           }
         });

@@ -458,6 +458,7 @@ const svgMarkup=(svg,w,h)=>{
  for(let i=0;i<src.length;i++){
   const style=decls(src[i]);
   if(style)dst[i].setAttribute('style',(dst[i].getAttribute('style')||'')+';'+style);
+  SKIP_ATTRS.forEach((an)=>{if(dst[i].removeAttribute)dst[i].removeAttribute(an)});
  }
  clone.setAttribute('width',String(w));
  clone.setAttribute('height',String(h));
@@ -496,7 +497,7 @@ const domMarkup=(body,w,h,bg)=>{
    }
    const el=document.createElementNS(child.namespaceURI||HTMLNS,child.localName);
    const attrs=child.attributes||[];
-   for(let k=0;k<attrs.length;k++){const an=attrs[k].name;if(SKIP_ATTRS.has(an))continue;try{el.setAttribute(an,attrs[k].value)}catch(_){}}
+   for(let k=0;k<attrs.length;k++){const an=attrs[k].name;if(SKIP_ATTRS.has(an.toLowerCase()))continue;try{el.setAttribute(an,attrs[k].value)}catch(_){}}
    walk(child,el);
    dst.appendChild(el);
   }

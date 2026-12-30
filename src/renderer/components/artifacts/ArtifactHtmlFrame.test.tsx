@@ -94,4 +94,81 @@ describe('ArtifactHtmlFrame 导出握手排队', () => {
 
     await expect(pending).resolves.toEqual(svgReply);
   });
+
+  it('已就绪后导出立即投递；内容重载会拒绝旧请求并重置就绪态，新请求继续排队', async () => {
+    const apiRef: { current: ArtifactHtmlFrameApi | null } = { current: null };
+    act(() => {
+      root.render(
+        createElement(ArtifactHtmlFrame, {
+          code: '<p>v1</p>',
+          title: 'Demo',
+          apiRef,
+        })
+      );
+    });
+
+    const frame = host.querySelector('iframe');
+    expect(frame).not.toBeNull();
+    const posted: unknown[] = [];
+    const fakeContentWindow = {
+      postMessage: (msg: unknown) => {
+        posted.push(msg);
+      },
+    } as unknown as Window;
+    Object.defineProperty(frame, 'contentWindow', {
+      configurable: true,
+      value: fakeContentWindow,
+    });
+
+    // 首次就绪
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeContentWindow,
+          origin: window.location.origin,
+          data: { type: 'enso-artifact-ready' },
+        })
+      );
+    });
+    posted.length = 0;
+
+    // 已就绪时立即发送
+    const firstPending = apiRef.current?.requestImage(1, 'png');
+    expect(posted).toEqual([artifactSaveImageMessage(1, 'png')]);
+
+    // 切换 code 触发重载：旧请求应被拒绝，且就绪态应重置
+    act(() => {
+      root.render(
+        createElement(ArtifactHtmlFrame, {
+          code: '<p>v2</p>',
+          title: 'Demo',
+          apiRef,
+        })
+      );
+    });
+    await expect(firstPending).rejects.toThrow('frame-reloaded');
+
+    posted.length = 0;
+    const secondPending = apiRef.current?.requestImage(2, 'svg');
+    expect(posted).toEqual([]);
+
+    act(() => {
+      window.dispatchEvent(
+        new MessageEvent('message', {
+          source: fakeContentWindow,
+          origin: window.location.origin,
+          data: { type: 'enso-artifact-ready' },
+        })
+      );
+    });
+    expect(posted).toContainEqual(artifactSaveImageMessage(2, 'svg'));
+
+    act(() => {
+      root.unmount();
+    });
+    await expect(secondPending).rejects.toThrow('frame-unmounted');
+
+    // 重新挂载空 root 供 afterEach 清理
+    root = createRoot(host);
+  });
 });

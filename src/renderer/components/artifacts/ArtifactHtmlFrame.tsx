@@ -20,6 +20,8 @@ export interface ArtifactHtmlFrameApi {
 }
 
 interface PendingArtifactImage {
+  format: ArtifactImageFormat;
+  sent: boolean;
   resolve: (reply: ArtifactImageReply) => void;
   reject: (error: Error) => void;
   timer: ReturnType<typeof setTimeout>;
@@ -65,6 +67,7 @@ export function ArtifactHtmlFrame({
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
   const pendingRef = useRef(new Map<number, PendingArtifactImage>());
+  const shellReadyRef = useRef(false);
 
   const rejectAllPending = useCallback((reason: string) => {
     const pending = pendingRef.current;
@@ -86,10 +89,15 @@ export function ArtifactHtmlFrame({
         pendingRef.current.delete(id);
         reject(new Error('export-timeout'));
       }, VIZ_EXPORT_TIMEOUT_MS);
-      pendingRef.current.set(id, { resolve, reject, timer });
-      const targetOrigin =
-        window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
-      win.postMessage(artifactSaveImageMessage(id, format), targetOrigin);
+      const sent = shellReadyRef.current;
+      pendingRef.current.set(id, { format, sent, resolve, reject, timer });
+      if (sent) {
+        const targetOrigin =
+          window.location.origin && window.location.origin !== 'null'
+            ? window.location.origin
+            : '*';
+        win.postMessage(artifactSaveImageMessage(id, format), targetOrigin);
+      }
     });
   }, []);
 
@@ -135,6 +143,7 @@ export function ArtifactHtmlFrame({
       }
       switch (data.type) {
         case 'enso-artifact-ready':
+          shellReadyRef.current = true;
           frame.contentWindow.postMessage(
             { type: 'enso-artifact-init', srcdoc: doc.srcdoc, theme: themeRef.current },
             expectedOrigin
@@ -147,6 +156,14 @@ export function ArtifactHtmlFrame({
           if (paramsRef.current) {
             frame.contentWindow.postMessage(
               { type: 'enso-artifact-params', values: paramsRef.current },
+              expectedOrigin
+            );
+          }
+          for (const [id, entry] of pendingRef.current) {
+            if (entry.sent) continue;
+            entry.sent = true;
+            frame.contentWindow.postMessage(
+              artifactSaveImageMessage(id, entry.format),
               expectedOrigin
             );
           }
@@ -186,10 +203,12 @@ export function ArtifactHtmlFrame({
       }
     };
     window.addEventListener('message', onMessage);
+    shellReadyRef.current = false;
     const shellUrl = new URL(ARTIFACT_HTML_SHELL, document.baseURI);
     shellUrl.searchParams.set('theme', themeRef.current);
     frame.src = shellUrl.href;
     return () => {
+      shellReadyRef.current = false;
       window.removeEventListener('message', onMessage);
       rejectAllPending('frame-reloaded');
       frame.removeAttribute('src');
