@@ -16,7 +16,12 @@ const sessionsState = {
       status: 'idle',
       started: true,
       messages: [
-        { role: 'user', entryId: 'e-0', messageId: 'm-0', content: [{ type: 'text', text: 'cur' }] },
+        {
+          role: 'user',
+          entryId: 'e-0',
+          messageId: 'm-0',
+          content: [{ type: 'text', text: 'cur' }],
+        },
         { role: 'assistant', messageId: 'm-1', content: [{ type: 'text', text: 'ans' }] },
       ],
     },
@@ -33,7 +38,7 @@ vi.mock('@/stores/sessions', () => ({
     (select: (state: typeof sessionsState) => unknown) => select(sessionsState),
     { getState: () => sessionsState }
   ),
-  displayedConversation: (state: typeof sessionsState) => state.conversations[state.activeId],
+  displayedConversation: (state: typeof sessionsState) => state.conversations.s1,
   forkDepth: () => 1,
 }));
 vi.mock('./Markdown', () => ({ Markdown: () => null }));
@@ -75,32 +80,45 @@ describe('TimelineRow 稳定 key 下 messageIndex 变更与旧代隔离', () => 
 
     await act(async () => {
       root.render(
-        createElement(ChatHostContext.Provider, {
-          value: host as never,
-          children: createElement(TimelineRow, { item: base }),
-        })
+        createElement(
+          ChatHostContext.Provider,
+          { value: host as never },
+          createElement(TimelineRow, { item: base })
+        )
       );
     });
     expect(container.querySelector('[data-footer-idx]')?.getAttribute('data-footer-idx')).toBe('3');
 
     await act(async () => {
       root.render(
-        createElement(ChatHostContext.Provider, {
-          value: host as never,
-          children: createElement(TimelineRow, { item: { ...base, messageIndex: 4 } }),
-        })
+        createElement(
+          ChatHostContext.Provider,
+          { value: host as never },
+          createElement(TimelineRow, { item: { ...base, messageIndex: 4 } })
+        )
       );
     });
     expect(container.querySelector('[data-footer-idx]')?.getAttribute('data-footer-idx')).toBe('4');
   });
 
   it('换代前的旧代用户行不渲染指向当前代下标的回退按钮，当前代用户行照常显示', async () => {
-    const items = buildTimeline(sessionsState.conversations.s1.messages as never, false, [], undefined, {
-      priorGenerations: [
-        { role: 'user', entryId: 'e-old', messageId: 'm-old', content: [{ type: 'text', text: 'old' }] },
-        { kind: 'generation', at: 100, generationIndex: 1 },
-      ],
-    });
+    const items = buildTimeline(
+      sessionsState.conversations.s1.messages as never,
+      false,
+      [],
+      undefined,
+      {
+        priorGenerations: [
+          {
+            role: 'user',
+            entryId: 'e-old',
+            messageId: 'm-old',
+            content: [{ type: 'text', text: 'old' }],
+          },
+          { kind: 'generation', at: 100, generationIndex: 1 },
+        ],
+      }
+    );
     const priorUser = items.find((item) => item.kind === 'user' && item.text === 'old')!;
     const currentUser = items.find((item) => item.kind === 'user' && item.text === 'cur')!;
 

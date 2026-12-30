@@ -4,7 +4,7 @@ import {
   MAX_DEFERRED_CONTINUES,
   shouldAutoContinueDeferredTurn,
 } from './deferredContinue';
-import { liveMessageIdOf, stampMessageId } from './messageIdentity';
+import { liveMessageIdOf } from './messageIdentity';
 import { projectMessage } from './projection';
 import {
   isSilentAssistantTurn,
@@ -12,7 +12,7 @@ import {
   SILENT_TURN_NUDGE,
   type SilentTurnKind,
 } from './silentTurn';
-import { transcriptMessages } from './transcript';
+import { type TranscriptMessageOrigin, transcriptMessagesWithOrigins } from './transcript';
 
 export const OAUTH_POOL_TERMINAL_ERROR_ENTRY = 'enso.oauth-pool-terminal-error';
 /** 重启续跑：被中止的回复（targetId）已移出模型上下文、新进程在后面接着写；展示投影据此折叠它 */
@@ -507,7 +507,10 @@ export function buildSessionDisplayMessages(
   const projection = manager.buildSessionProjection?.();
   const branch = manager.getBranch();
   if (!projection)
-    return stampDisplayedMessageIds(transcriptMessages(manager, contextMessages), branch);
+    return stampDisplayedMessageIds(
+      transcriptMessagesWithOrigins(manager, contextMessages),
+      branch
+    );
 
   const editedTargets = new Set<string>();
   const resumedTargets = new Set<string>();
@@ -534,6 +537,13 @@ export function buildSessionDisplayMessages(
     }
   }
 
+  // 不在 transcriptMessages 之前克隆消息：withUserEntryIds / withPrivacyMask 依赖原始对象身份匹配。
+  // 先把每个投影消息对应的稳定 id 记到 contextIds，等 transcript 补完 entryId/privacyMask 后再统一补齐。
+  const contextIds = new Map<object, string>();
+  const rememberContextId = (message: unknown, id: string): unknown => {
+    if (message && typeof message === 'object' && id) contextIds.set(message as object, id);
+    return message;
+  };
   const displayContext = projection.entries.flatMap((entry) => {
     const error = terminalErrors.get(entry.sourceEntry.id);
     if (
@@ -542,7 +552,7 @@ export function buildSessionDisplayMessages(
       entry.sourceEntry.message.role === 'assistant'
     )
       return [
-        stampMessageId(
+        rememberContextId(
           { ...entry.sourceEntry.message, errorMessage: error },
           liveMessageIdOf(entry.sourceEntry.message) ?? entry.sourceEntry.id
         ),
@@ -553,14 +563,21 @@ export function buildSessionDisplayMessages(
           ? { ...entry.sourceEntry.message, restartResumed: true }
           : entry.sourceEntry.message;
       return [
-        stampMessageId(message, liveMessageIdOf(entry.sourceEntry.message) ?? entry.sourceEntry.id),
+        rememberContextId(
+          message,
+          liveMessageIdOf(entry.sourceEntry.message) ?? entry.sourceEntry.id
+        ),
       ];
     }
     return entry.messages.map((message) =>
-      stampMessageId(message, liveMessageIdOf(message) ?? entry.sourceEntry.id)
+      rememberContextId(message, liveMessageIdOf(message) ?? entry.sourceEntry.id)
     );
   });
-  return stampDisplayedMessageIds(transcriptMessages(manager, displayContext), branch);
+  return stampDisplayedMessageIds(
+    transcriptMessagesWithOrigins(manager, displayContext),
+    branch,
+    contextIds
+  );
 }
 
 const compactionMessageKey = (timestamp: number, tokensBefore: number, summary: string): string =>
@@ -570,7 +587,11 @@ const compactionMessageKey = (timestamp: number, tokensBefore: number, summary: 
  * 给展示记录补齐稳定 messageId：显示上下文已带 id；被摘要掉的历史从 branch 补回后按
  * 源对象身份 / user entryId / compaction 条目签名回填，保证压缩插入摘要前后同一消息 id 不变。
  */
-function stampDisplayedMessageIds(messages: unknown[], branch: readonly SessionEntry[]): unknown[] {
+function stampDisplayedMessageIds(
+  origins: readonly TranscriptMessageOrigin[],
+  branch: readonly SessionEntry[],
+  contextIds?: ReadonlyMap<object, string>
+): unknown[] {
   const byRaw = new Map<object, string>();
   const byUserEntry = new Map<string, string>();
   const byCompaction = new Map<string, string>();
@@ -602,14 +623,19 @@ function stampDisplayedMessageIds(messages: unknown[], branch: readonly SessionE
       }
     }
   }
-  return messages.map((message) => {
+  return origins.map(({ message, raw, sourceEntryId }) => {
     if (!message || typeof message !== 'object') return message;
     const record = message as Record<string, unknown>;
     if (typeof record.messageId === 'string' && record.messageId.trim()) return message;
-    let id: string | undefined;
-    if (record.role === 'user' && typeof record.entryId === 'string') {
+    let id =
+      liveMessageIdOf(raw) ??
+      (raw && typeof raw === 'object' ? contextIds?.get(raw as object) : undefined) ??
+      sourceEntryId ??
+      liveMessageIdOf(record);
+    if (!id && record.role === 'user' && typeof record.entryId === 'string') {
       id = byUserEntry.get(record.entryId);
     }
+    if (!id && raw && typeof raw === 'object') id = byRaw.get(raw as object);
     id ??= byRaw.get(record);
     if (!id && record.role === 'compactionSummary') {
       const timestamp = typeof record.timestamp === 'number' ? record.timestamp : undefined;

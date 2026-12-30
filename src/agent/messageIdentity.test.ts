@@ -140,7 +140,15 @@ describe('buildSessionDisplayMessages 稳定消息 id', () => {
       data: maskData,
     } as unknown as SessionEntry;
     const keptAssistant = msgEntry('e-kept-a', 'assistant', 'kept a', 100);
-    const branch = [oldUser, oldMask, oldAssistant, summaryEntry, keptUser, keptMask, keptAssistant];
+    const branch = [
+      oldUser,
+      oldMask,
+      oldAssistant,
+      summaryEntry,
+      keptUser,
+      keptMask,
+      keptAssistant,
+    ];
     const summaryMessage = {
       role: 'compactionSummary',
       summary: 'SUMMARY',

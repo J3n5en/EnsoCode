@@ -26,6 +26,12 @@ export function stripSecretaryBriefMessages<T>(messages: readonly T[]): T[] {
   return messages.filter((message) => !isSecretaryBriefMessage(message));
 }
 
+export interface TranscriptMessageOrigin {
+  message: unknown;
+  raw: unknown;
+  sourceEntryId?: string;
+}
+
 /**
  * 渲染层要的是完整对话记录，而 pi 的 `session.messages` 是 LLM 上下文视图：
  * compaction 之后只剩 summary + 保留段 + 新消息，之前的历史被丢掉。
@@ -33,10 +39,10 @@ export function stripSecretaryBriefMessages<T>(messages: readonly T[]): T[] {
  * 也按 pi 的映射变成 compactionSummary 消息留在原位。
  * 后半段沿用 context 本身，保证与运行中 message_start/update 的下标对齐。
  */
-export function transcriptMessages(
+export function transcriptMessagesWithOrigins(
   sessionManager: { getBranch(): SessionEntry[] },
   contextMessages: unknown[]
-): unknown[] {
+): TranscriptMessageOrigin[] {
   const branch = sessionManager.getBranch();
   let compactionIndex = -1;
   for (let i = branch.length - 1; i >= 0; i--) {
@@ -45,26 +51,43 @@ export function transcriptMessages(
       break;
     }
   }
+  let origins: Array<{ raw: unknown; sourceEntryId?: string }>;
+  let decorated: unknown[];
   if (compactionIndex < 0) {
-    return stripSecretaryBriefMessages(
-      withPrivacyMask(withUserEntryIds(contextMessages, branch), branch)
+    origins = contextMessages.map((raw) => ({ raw }));
+    decorated = withPrivacyMask(withUserEntryIds(contextMessages, branch), branch);
+  } else {
+    const compaction = branch[compactionIndex] as Extract<SessionEntry, { type: 'compaction' }>;
+    const keptIndex = compaction.firstKeptEntryId
+      ? branch.findIndex((entry) => entry.id === compaction.firstKeptEntryId)
+      : -1;
+    const cut = keptIndex >= 0 && keptIndex < compactionIndex ? keptIndex : compactionIndex;
+    const summarized = branch
+      .slice(0, cut)
+      .flatMap((entry) =>
+        sessionEntryToContextMessages(entry).map((raw) => ({ raw, sourceEntryId: entry.id }))
+      );
+    origins = [...summarized, ...contextMessages.map((raw) => ({ raw }))];
+    const rawMessages = origins.map((item) => item.raw);
+    decorated = withPrivacyMask(
+      withUserEntryIds(stampCompactionFromHook(rawMessages, branch), branch),
+      branch
     );
   }
-  const compaction = branch[compactionIndex] as Extract<SessionEntry, { type: 'compaction' }>;
-  const keptIndex = compaction.firstKeptEntryId
-    ? branch.findIndex((entry) => entry.id === compaction.firstKeptEntryId)
-    : -1;
-  const cut = keptIndex >= 0 && keptIndex < compactionIndex ? keptIndex : compactionIndex;
-  const summarized = branch.slice(0, cut).flatMap(sessionEntryToContextMessages);
-  return stripSecretaryBriefMessages(
-    withPrivacyMask(
-      withUserEntryIds(
-        stampCompactionFromHook([...summarized, ...contextMessages], branch),
-        branch
-      ),
-      branch
-    )
-  );
+  return decorated
+    .map((message, i) => ({
+      message,
+      raw: origins[i]!.raw,
+      sourceEntryId: origins[i]!.sourceEntryId,
+    }))
+    .filter(({ message }) => !isSecretaryBriefMessage(message));
+}
+
+export function transcriptMessages(
+  sessionManager: { getBranch(): SessionEntry[] },
+  contextMessages: unknown[]
+): unknown[] {
+  return transcriptMessagesWithOrigins(sessionManager, contextMessages).map((item) => item.message);
 }
 
 /** 脱敏记录写在请求发出时，挂到分支上紧随其后的 assistant 消息；重试的多次请求合并 */

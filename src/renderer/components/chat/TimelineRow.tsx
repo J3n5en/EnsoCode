@@ -305,7 +305,7 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
   const a = prev.item;
   const b = next.item;
   if (a === b) return true;
-  if (a.kind !== b.kind || a.key !== b.key) return false;
+  if (a.kind !== b.kind || a.key !== b.key || a.messageIndex !== b.messageIndex) return false;
   switch (a.kind) {
     case 'user': {
       if (b.kind !== 'user') return false;
@@ -459,6 +459,7 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
           (turn, i) =>
             turn === b.turns[i] ||
             (turn.key === b.turns[i]?.key &&
+              turn.messageIndex === b.turns[i]?.messageIndex &&
               turn.at === b.turns[i]?.at &&
               turn.durationMs === b.turns[i]?.durationMs)
         )

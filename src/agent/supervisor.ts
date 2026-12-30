@@ -356,7 +356,12 @@ import { MCP_SERVER_REGISTRY_DIR } from './mcpStdio';
 import { throttledMemoryDistillSignal } from './memoryDistillSignal';
 import { createMemoryTurnRecallExtension, type MemoryTurnRecallHit } from './memoryTurnRecall';
 import { createMessageCoworkerTool } from './messageCoworker';
-import { bindLiveMessageId, newLiveMessageId, rememberLiveMessageId } from './messageIdentity';
+import {
+  bindLiveMessageId,
+  liveMessageIdOf,
+  newLiveMessageId,
+  rememberLiveMessageId,
+} from './messageIdentity';
 import { createMessageMainTool } from './messageMain';
 import { microcompactExtension } from './microcompact';
 import { installModelContextCompat } from './modelContextCompat';
@@ -6262,9 +6267,9 @@ export class SessionSupervisor {
         managed.ownerGate?.observeMessage(event.message);
         const deliveryId = event.message.role === 'user' ? this.takeDelivery(managed) : null;
         const index = managed.messages.length;
-        const liveMessageId = newLiveMessageId();
-        managed.liveMessageId = liveMessageId;
+        const liveMessageId = liveMessageIdOf(event.message) ?? newLiveMessageId();
         const message = this.projectLiveMessage(event.message, liveMessageId);
+        managed.liveMessageId = message?.messageId ?? liveMessageId;
         if (message?.role === 'assistant') {
           // pi-ai 收到响应头才推 start，紧接首个 delta；从 turn_start 起算才含等待首 token 的时间
           managed.timings[index] = { stepStartMs: managed.requestStartMs ?? Date.now() };
@@ -6286,9 +6291,12 @@ export class SessionSupervisor {
         const index = managed.messages.length - 1;
         const timing = managed.timings[index];
         const liveMessageId =
-          managed.liveMessageId ?? managed.messages[index]?.messageId ?? newLiveMessageId();
-        managed.liveMessageId = liveMessageId;
+          managed.liveMessageId ??
+          liveMessageIdOf(event.message) ??
+          managed.messages[index]?.messageId ??
+          newLiveMessageId();
         const projected = this.projectLiveMessage(event.message, liveMessageId);
+        managed.liveMessageId = projected?.messageId ?? liveMessageId;
         if (managed.replyProgress) {
           const now = Date.now();
           managed.replyProgress.firstTokenMs ??= now;
@@ -6315,7 +6323,10 @@ export class SessionSupervisor {
       case 'message_end': {
         const index = managed.messages.length - 1;
         const timing = managed.timings[index];
-        const liveMessageId = managed.liveMessageId ?? managed.messages[index]?.messageId;
+        const liveMessageId =
+          managed.liveMessageId ??
+          liveMessageIdOf(event.message) ??
+          managed.messages[index]?.messageId;
         managed.liveMessageId = undefined;
         if (timing) timing.completedMs = Date.now();
         if (event.message.role === 'assistant') {
@@ -6326,8 +6337,9 @@ export class SessionSupervisor {
         this.stampContextSnapshot(managed, event.message);
         if (event.message.role === 'assistant' && managed.forkBase && !managed.forkBase.reply)
           managed.forkBase.reply = event.message;
-        if (liveMessageId) bindLiveMessageId(event.message, liveMessageId);
         const projected = this.projectLiveMessage(event.message, liveMessageId);
+        if (projected?.messageId ?? liveMessageId)
+          bindLiveMessageId(event.message, (projected?.messageId ?? liveMessageId)!);
         this.noteRetryRecovery(managed, projected);
         if (projected?.role === 'assistant' && managed.pendingPrivacyMask) {
           projected.privacyMask = managed.pendingPrivacyMask;
@@ -6903,6 +6915,7 @@ export class SessionSupervisor {
     const projected = projectMessage(raw);
     if (!projected) return null;
     const id = projected.messageId ?? messageId ?? rememberLiveMessageId(raw);
+    if (id) bindLiveMessageId(raw, id);
     return projected.messageId === id ? projected : { ...projected, messageId: id };
   }
 

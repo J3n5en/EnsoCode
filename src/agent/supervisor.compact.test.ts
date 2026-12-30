@@ -1269,19 +1269,24 @@ describe('SessionSupervisor failTurn 失败记录', () => {
     const branch = (mocks.managers[0] as { getBranch: () => unknown[] }).getBranch();
 
     // 1. 仅经过 message_start 尚未 message_end 时，reconcileMessages 仍沿用同一实时 messageId
-    const inFlightUser = { role: 'user', content: [{ type: 'text', text: 'in-flight' }], timestamp: 1 };
+    const inFlightUser = {
+      role: 'user',
+      content: [{ type: 'text', text: 'in-flight' }],
+      timestamp: 1,
+    };
     parentSession.messages.push(inFlightUser);
     branch.push({ type: 'message', id: 'entry-u1', message: inFlightUser, timestamp: 1 });
     parentSession.emit({ type: 'message_start', message: inFlightUser });
     const startUpsert = events.findLast((event) => event.type === 'message-upsert');
-    const startId = startUpsert?.type === 'message-upsert' ? startUpsert.message.messageId : undefined;
+    const startId =
+      startUpsert?.type === 'message-upsert' ? startUpsert.message.messageId : undefined;
     expect(startId).toBeTruthy();
 
     parentSession.emit({ type: 'agent_end' });
     const afterReconcile = events.findLast((event) => event.type === 'message-upsert');
-    expect(afterReconcile?.type === 'message-upsert' ? afterReconcile.message.messageId : undefined).toBe(
-      startId
-    );
+    expect(
+      afterReconcile?.type === 'message-upsert' ? afterReconcile.message.messageId : undefined
+    ).toBe(startId);
 
     // 2. 消息已自带 messageId 时，message_start -> message_end 不得覆盖为新 UUID
     const presetReply = {
@@ -1291,9 +1296,14 @@ describe('SessionSupervisor failTurn 失败记录', () => {
       timestamp: 2,
     };
     parentSession.emit({ type: 'message_start', message: presetReply });
-    parentSession.emit({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }], timestamp: 2 } });
+    parentSession.emit({
+      type: 'message_end',
+      message: { role: 'assistant', content: [{ type: 'text', text: 'ok' }], timestamp: 2 },
+    });
     const endUpsert = events.findLast((event) => event.type === 'message-upsert');
-    expect(endUpsert?.type === 'message-upsert' ? endUpsert.message.messageId : undefined).toBe('preset-id-1');
+    expect(endUpsert?.type === 'message-upsert' ? endUpsert.message.messageId : undefined).toBe(
+      'preset-id-1'
+    );
 
     await supervisor.shutdown();
   });

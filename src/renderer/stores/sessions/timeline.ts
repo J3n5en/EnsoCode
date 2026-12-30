@@ -1713,9 +1713,13 @@ function withStableMessageKeys(
   historyBaseIndex: number
 ): TimelineItem[] {
   const bases = new Map<number, string>();
+  const usedBases = new Set<string>();
   messages.forEach((message, index) => {
     const absIndex = historyBaseIndex + index;
-    bases.set(absIndex, messageStableKeyBase(message, absIndex));
+    const candidate = messageStableKeyBase(message, absIndex);
+    const base = usedBases.has(candidate) ? `${candidate}#${absIndex}` : candidate;
+    usedBases.add(base);
+    bases.set(absIndex, base);
   });
   return items.map((item) => {
     const separator = item.key.indexOf('-');
@@ -2046,13 +2050,14 @@ export function buildTimeline(
         historyBaseIndex === 0
       )
     : ordered;
+  const stableItems = withStableMessageKeys(withDividers, messages, historyBaseIndex);
   const withChrome = appendCompactionChrome(
-    withDividers,
+    stableItems,
     options?.compaction,
     options?.compactionNoticeAt,
     options?.compactionTokensAfter
   );
-  const currentItems: TimelineItem[] = options?.interrupted
+  const indexedItems: TimelineItem[] = options?.interrupted
     ? [
         ...withChrome,
         {
@@ -2064,7 +2069,6 @@ export function buildTimeline(
         },
       ]
     : withChrome;
-  const indexedItems = withStableMessageKeys(currentItems, messages, historyBaseIndex);
 
   if (!options?.priorGenerations?.length) return indexedItems;
   const priorItems = buildPriorGenerationItems(
@@ -2075,16 +2079,24 @@ export function buildTimeline(
   return priorItems.length > 0 ? [...priorItems, ...indexedItems] : indexedItems;
 }
 
+function stripMessageIndex(item: TimelineItem): TimelineItem {
+  if (item.messageIndex === undefined) return item;
+  const next = { ...item };
+  delete next.messageIndex;
+  return next;
+}
+
 function prefixTimelineKeys(items: TimelineItem[], prefix: string): TimelineItem[] {
   return items.map((item) => {
-    if (item.kind === 'tool-group') {
+    const base = stripMessageIndex(item);
+    if (base.kind === 'tool-group') {
       return {
-        ...item,
-        key: `${prefix}${item.key}`,
-        children: prefixTimelineKeys(item.children, prefix),
+        ...base,
+        key: `${prefix}${base.key}`,
+        children: prefixTimelineKeys(base.children, prefix),
       };
     }
-    return { ...item, key: `${prefix}${item.key}` };
+    return { ...base, key: `${prefix}${base.key}` };
   });
 }
 

@@ -32,13 +32,3 @@ export function rememberLiveMessageId(raw: unknown): string | undefined {
   }
   return id;
 }
-
-/** 给展示消息补稳定 messageId，不修改原始对象；已有 messageId 保留。 */
-export function stampMessageId<T>(message: T, fallbackId?: string): T {
-  if (!message || typeof message !== 'object') return message;
-  const record = message as Record<string, unknown>;
-  if (typeof record.messageId === 'string' && record.messageId.trim()) return message;
-  const id = liveMessageIdOf(record) ?? fallbackId;
-  if (!id) return message;
-  return { ...record, messageId: id } as T;
-}
