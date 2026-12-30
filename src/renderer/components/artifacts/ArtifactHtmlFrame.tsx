@@ -87,7 +87,9 @@ export function ArtifactHtmlFrame({
         reject(new Error('export-timeout'));
       }, VIZ_EXPORT_TIMEOUT_MS);
       pendingRef.current.set(id, { resolve, reject, timer });
-      win.postMessage(artifactSaveImageMessage(id, format), '*');
+      const targetOrigin =
+        window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
+      win.postMessage(artifactSaveImageMessage(id, format), targetOrigin);
     });
   }, []);
 

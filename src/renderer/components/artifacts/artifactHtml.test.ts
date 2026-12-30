@@ -313,7 +313,10 @@ describe('artifactHtml PNG / SVG 导出协议与编排', () => {
   });
 
   it('沙箱壳与内层桥接校验 postMessage origin/source', () => {
-    const shell = readFileSync(new URL('../../public/artifact-html.html', import.meta.url), 'utf8');
+    const shell = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), '../../public/artifact-html.html'),
+      'utf8'
+    );
     expect(shell).toContain('event.origin');
     const doc = buildArtifactHtmlDocument({ code: '<p>hi</p>', theme: 'dark' });
     expect(doc).toContain('event.source!==window.parent');
