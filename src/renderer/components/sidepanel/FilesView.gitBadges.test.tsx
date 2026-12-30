@@ -10,6 +10,10 @@ import { type PanelActivitySource, PanelVisibilityProvider } from './panelVisibi
 const harness = vi.hoisted(() => ({
   status: vi.fn(),
   listDir: vi.fn(),
+  read: vi.fn(),
+  watchTreeStart: vi.fn(),
+  watchTreeStop: vi.fn(),
+  treeChange: null as null | ((event: { conversationId: string; type: 'change' }) => void),
   project: { id: 'project', path: '/workspace' } as { id: string; path: string; kind?: string },
   sessions: {
     activeId: 'a' as string | null,
@@ -113,18 +117,22 @@ const dirs: Record<string, FilesDirEntry[]> = {
     { name: 'docs', kind: 'dir' },
     { name: 'src', kind: 'dir' },
     { name: 'vendor', kind: 'dir' },
+    { name: 'ignored-dir', kind: 'dir', ignored: true },
     { name: 'README.md', kind: 'file' },
     { name: 'notes.txt', kind: 'file' },
     { name: 'package.json', kind: 'file' },
+    { name: 'ignored.log', kind: 'file', ignored: true },
   ],
   clean: [{ name: 'ok.ts', kind: 'file' }],
   docs: [{ name: 'my file 中文.md', kind: 'file' }],
+  'ignored-dir': [{ name: 'inside.txt', kind: 'file' }],
   src: [
     { name: 'a', kind: 'dir' },
     { name: 'index.ts', kind: 'file' },
   ],
   vendor: [{ name: 'lib', kind: 'dir' }],
 };
+const originalDirs: Record<string, FilesDirEntry[]> = structuredClone(dirs);
 
 const statusWith = (unstaged: GitFile[] = [], staged: GitFile[] = []) => ({
   ok: true,
@@ -166,6 +174,8 @@ async function toggle(name: string) {
 }
 
 beforeEach(() => {
+  for (const key of Object.keys(dirs)) delete dirs[key];
+  Object.assign(dirs, structuredClone(originalDirs));
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const dom = parseHTML('<html><body><div id="root"></div></body></html>');
   vi.stubGlobal('window', dom.window);
@@ -181,13 +191,25 @@ beforeEach(() => {
       git: { status: harness.status },
       workspaceFiles: {
         listDir: harness.listDir,
-        read: vi.fn(async () => ({ ok: true, content: '' })),
+        read: harness.read,
         watchStart: vi.fn(async () => ({ ok: true })),
         watchStop: vi.fn(async () => ({ ok: true })),
         onChange: () => vi.fn(),
+        watchTreeStart: harness.watchTreeStart,
+        watchTreeStop: harness.watchTreeStop,
+        onTreeChange: (listener: typeof harness.treeChange) => {
+          harness.treeChange = listener;
+          return () => {
+            if (harness.treeChange === listener) harness.treeChange = null;
+          };
+        },
       },
     },
   });
+  harness.read.mockReset().mockResolvedValue({ ok: true, content: '' });
+  harness.watchTreeStart.mockReset().mockResolvedValue({ ok: true });
+  harness.watchTreeStop.mockReset().mockResolvedValue({ ok: true });
+  harness.treeChange = null;
   harness.listDir.mockReset().mockImplementation(async ({ rel }: { rel?: string }) => ({
     ok: true,
     entries: dirs[rel ?? ''] ?? [],
@@ -334,5 +356,88 @@ describe('FilesView 文件树 Git 标记', () => {
     expect(row('lib')).not.toBeNull();
     expect(dot('lib')).not.toBeNull();
     expect(row('lib')?.querySelector('[data-git-badge]')).toBeNull();
+  });
+});
+
+describe('FilesView 文件树自动刷新与 ignored 区分', () => {
+  async function emitTreeChange(conversationId = 'a') {
+    await act(async () => {
+      harness.treeChange?.({ conversationId, type: 'change' });
+      await Promise.resolve();
+    });
+  }
+
+  it('watcher 推送变动后自动重扫目录，不需要手动点刷新', async () => {
+    await mount();
+    expect(row('fresh.txt')).toBeNull();
+    expect(row('README.md')).not.toBeNull();
+    dirs[''] = [...dirs[''], { name: 'fresh.txt', kind: 'file' }];
+    dirs[''] = dirs[''].filter((entry) => entry.name !== 'README.md');
+    await emitTreeChange();
+    expect(row('fresh.txt')).not.toBeNull();
+    expect(row('README.md')).toBeNull();
+  });
+
+  it('忽略别的会话的 tree 变动事件', async () => {
+    await mount();
+    const before = harness.listDir.mock.calls.length;
+    dirs[''] = [...dirs[''], { name: 'other.txt', kind: 'file' }];
+    await emitTreeChange('b');
+    expect(harness.listDir).toHaveBeenCalledTimes(before);
+    expect(row('other.txt')).toBeNull();
+  });
+
+  it('.gitignore 忽略的文件和目录有视觉区分，仍可展开和打开', async () => {
+    await mount();
+    const ignoredFile = row('ignored.log');
+    const ignoredDir = row('ignored-dir');
+    expect(ignoredFile?.getAttribute('data-gitignored')).toBe('');
+    expect(ignoredDir?.getAttribute('data-gitignored')).toBe('');
+    expect(ignoredFile?.getAttribute('class')).toContain('text-subtle-foreground');
+    expect(ignoredDir?.getAttribute('class')).toContain('text-subtle-foreground');
+    expect(ignoredFile?.getAttribute('title')).toBe('Ignored by .gitignore');
+    expect(row('README.md')?.getAttribute('data-gitignored')).toBeNull();
+    expect(row('README.md')?.getAttribute('class')).not.toContain('text-subtle-foreground');
+
+    await toggle('ignored-dir');
+    expect(row('inside.txt')).not.toBeNull();
+    expect(harness.listDir).toHaveBeenCalledWith(expect.objectContaining({ rel: 'ignored-dir' }));
+
+    await act(async () => ignoredFile?.click());
+    expect(harness.read).toHaveBeenCalledWith(expect.objectContaining({ rel: 'ignored.log' }));
+  });
+
+  it('监听工作区根和已展开目录；切到搜索或隐藏面板时停止，恢复时补刷新', async () => {
+    await mount();
+    expect(harness.watchTreeStart).toHaveBeenCalledWith({
+      conversationId: 'a',
+      projectId: 'project',
+      dirs: [''],
+    });
+    await toggle('docs');
+    expect(harness.watchTreeStart).toHaveBeenLastCalledWith({
+      conversationId: 'a',
+      projectId: 'project',
+      dirs: ['', 'docs'],
+    });
+
+    const search = container.querySelector('button[aria-label="Search"]') as HTMLElement | null;
+    await act(async () => search?.click());
+    expect(harness.watchTreeStop).toHaveBeenCalledWith({
+      conversationId: 'a',
+      projectId: 'project',
+    });
+    const starts = harness.watchTreeStart.mock.calls.length;
+    const lists = harness.listDir.mock.calls.length;
+    await act(async () => search?.click());
+    expect(harness.watchTreeStart.mock.calls.length).toBe(starts + 1);
+    expect(harness.listDir.mock.calls.length).toBeGreaterThan(lists);
+  });
+
+  it('SSH 项目不启动本地目录监听', async () => {
+    harness.project = { id: 'project', path: '/workspace', kind: 'ssh' };
+    await mount();
+    expect(harness.watchTreeStart).not.toHaveBeenCalled();
+    expect(harness.treeChange).toBeNull();
   });
 });

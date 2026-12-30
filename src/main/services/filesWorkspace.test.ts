@@ -1,7 +1,7 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   assertEntryName,
   createLocalDir,
@@ -12,6 +12,7 @@ import {
   removeLocal,
   renameLocal,
   resolveUnderCwd,
+  watchLocalTreeDirs,
 } from './filesWorkspace';
 
 describe('resolveUnderCwd', () => {
@@ -192,5 +193,90 @@ describe('RefCountWatchers', () => {
     table.releaseAll((key) => key.startsWith('c1:'));
     expect(stops).toBe(2);
     expect(table.size).toBe(1);
+  });
+});
+
+describe('watchLocalTreeDirs', () => {
+  it('合并连续事件，防抖到期只回调一次；stop 后关闭 watcher 且不再回调', () => {
+    vi.useFakeTimers();
+    try {
+      const listeners = new Map<string, (filename: string | Buffer | null) => void>();
+      const closed: string[] = [];
+      const onChange = vi.fn();
+      const stop = watchLocalTreeDirs([{ rel: '', abs: '/root' }], onChange, {
+        debounceMs: 100,
+        maxWaitMs: 250,
+        watchDir: (abs, listener) => {
+          listeners.set(abs, listener);
+          return () => closed.push(abs);
+        },
+      });
+      const trigger = listeners.get('/root');
+      expect(trigger).toBeTypeOf('function');
+      trigger?.('a.txt');
+      vi.advanceTimersByTime(50);
+      trigger?.('b.txt');
+      vi.advanceTimersByTime(99);
+      expect(onChange).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1);
+      expect(onChange).toHaveBeenCalledTimes(1);
+      stop();
+      expect(closed).toEqual(['/root']);
+      trigger?.('c.txt');
+      vi.advanceTimersByTime(500);
+      expect(onChange).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('忽略 node_modules 和 .git 的事件，其他条目仍触发', () => {
+    vi.useFakeTimers();
+    try {
+      let listener: ((filename: string | Buffer | null) => void) | undefined;
+      const onChange = vi.fn();
+      const stop = watchLocalTreeDirs([{ rel: '', abs: '/root' }], onChange, {
+        debounceMs: 100,
+        watchDir: (_abs, next) => {
+          listener = next;
+          return () => undefined;
+        },
+      });
+      listener?.('node_modules');
+      listener?.('.git');
+      listener?.(Buffer.from('node_modules'));
+      vi.advanceTimersByTime(500);
+      expect(onChange).not.toHaveBeenCalled();
+      listener?.('src');
+      vi.advanceTimersByTime(100);
+      expect(onChange).toHaveBeenCalledTimes(1);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('持续不断的事件在 maxWait 到达时也会回调', () => {
+    vi.useFakeTimers();
+    try {
+      let listener: ((filename: string | Buffer | null) => void) | undefined;
+      const onChange = vi.fn();
+      const stop = watchLocalTreeDirs([{ rel: '', abs: '/root' }], onChange, {
+        debounceMs: 100,
+        maxWaitMs: 250,
+        watchDir: (_abs, next) => {
+          listener = next;
+          return () => undefined;
+        },
+      });
+      for (let i = 0; i < 5; i += 1) {
+        listener?.(`f${i}.txt`);
+        vi.advanceTimersByTime(80);
+      }
+      expect(onChange).toHaveBeenCalledTimes(1);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

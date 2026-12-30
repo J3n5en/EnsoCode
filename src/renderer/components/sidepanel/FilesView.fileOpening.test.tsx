@@ -155,6 +155,9 @@ beforeEach(() => {
         listDir: vi.fn(async () => ({ ok: true, entries: [] })),
         watchStart: vi.fn(async () => ({ ok: true })),
         watchStop: vi.fn(async () => ({ ok: true })),
+        watchTreeStart: vi.fn(async () => ({ ok: true })),
+        watchTreeStop: vi.fn(async () => ({ ok: true })),
+        onTreeChange: () => vi.fn(),
         onChange: (listener: NonNullable<typeof harness.onChange>) => {
           harness.onChange = listener;
           return vi.fn();

@@ -499,6 +499,38 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
   const seenWritesEpochRef = useRef(historyBaseIndex);
 
   const bumpTree = useCallback(() => setTreeGen((n) => n + 1), []);
+  const treeWatchEnabled =
+    Boolean(root) &&
+    panelVisible &&
+    !searchOpen &&
+    (!isMobile || mobileTree) &&
+    !workspaceMigrating &&
+    project?.kind !== 'ssh';
+  const hadTreeWatchRef = useRef(false);
+  useEffect(() => {
+    if (!treeWatchEnabled) return;
+    void window.electronAPI.workspaceFiles.watchTreeStart({
+      ...req,
+      dirs: ['', ...expandedDirs],
+    });
+    return () => {
+      void window.electronAPI.workspaceFiles.watchTreeStop(req);
+    };
+  }, [expandedDirs, req, treeWatchEnabled]);
+  useEffect(() => {
+    if (!treeWatchEnabled) return;
+    const previous = hadTreeWatchRef.current;
+    hadTreeWatchRef.current = true;
+    // 面板隐藏/搜索替换期间 watcher 已停，重新可见时补一次全量刷新
+    if (previous) bumpTree();
+  }, [bumpTree, treeWatchEnabled]);
+  useEffect(() => {
+    if (!treeWatchEnabled) return;
+    return window.electronAPI.workspaceFiles.onTreeChange((event) => {
+      if (event.conversationId !== conversationId) return;
+      bumpTree();
+    });
+  }, [bumpTree, conversationId, treeWatchEnabled]);
   useEffect(() => {
     if (workspaceRevision === 0 || workspaceMigrating) return;
     let alive = true;
@@ -1632,9 +1664,14 @@ function FileTree({
           ) : (
             <button
               type="button"
-              className="flex w-full items-center gap-1.5 px-2 py-1 text-left hover:bg-muted/60"
+              className={cn(
+                'flex w-full items-center gap-1.5 px-2 py-1 text-left hover:bg-muted/60',
+                entry.ignored && 'text-subtle-foreground [&_svg]:opacity-60'
+              )}
               style={{ paddingLeft: 8 + depth * 12 }}
               onClick={() => handlers.onToggleDir(child)}
+              title={entry.ignored ? t('Ignored by .gitignore') : undefined}
+              data-gitignored={entry.ignored ? '' : undefined}
             >
               <ChevronRight className={cn('h-3.5 w-3.5 shrink-0', expanded && 'rotate-90')} />
               {(() => {
@@ -1692,6 +1729,7 @@ function FileTree({
             name={entry.name}
             depth={depth}
             badge={badges.files.get(child)}
+            ignored={entry.ignored}
             renaming={handlers.renaming?.rel === child && handlers.renaming.at === 'tree'}
             handlers={handlers}
           />
@@ -1721,6 +1759,7 @@ function FileRow({
   name,
   depth,
   badge,
+  ignored,
   renaming,
   handlers,
 }: {
@@ -1728,6 +1767,7 @@ function FileRow({
   name: string;
   depth: number;
   badge: FileTreeGitBadge | undefined;
+  ignored?: boolean;
   renaming: boolean;
   handlers: TreeHandlers;
 }) {
@@ -1750,8 +1790,13 @@ function FileRow({
       ref={setNodeRef}
       {...listeners}
       style={{ paddingLeft: 20 + depth * 12, opacity: isDragging ? 0.4 : undefined }}
-      className="flex w-full cursor-default items-center gap-1.5 px-2 py-1 text-left hover:bg-muted/60"
+      className={cn(
+        'flex w-full cursor-default items-center gap-1.5 px-2 py-1 text-left hover:bg-muted/60',
+        ignored && 'text-subtle-foreground [&_svg]:opacity-60'
+      )}
       onClick={() => handlers.onOpen(rel)}
+      title={ignored ? t('Ignored by .gitignore') : undefined}
+      data-gitignored={ignored ? '' : undefined}
     >
       {(() => {
         const Icon = fileTypeIcon(name, false);
