@@ -2374,7 +2374,12 @@ function isActivityMember(item: TimelineItem, readableCards: boolean): boolean {
   if (item.kind === 'tool' && usesToolCard(item.name, readableCards)) return false;
   if (item.kind === 'thinking' || item.kind === 'tool-group') return true;
   if (item.kind !== 'tool') return false;
-  return item.state === 'ok' && !item.name.startsWith('goal_') && item.name !== 'submit_plan';
+  return (
+    item.state === 'ok' &&
+    !item.name.startsWith('goal_') &&
+    item.name !== 'submit_plan' &&
+    !item.artifactCard
+  );
 }
 
 /** 整条消息都是 worker 拼的到点注入（没有别的正文，也没和别的通知合批）才算提醒轮次 */
@@ -2695,7 +2700,10 @@ function foldPrepared(
       (s.kind === 'tool-group' && !s.notice && activityAt(index)) ||
       (s.kind === 'tool' &&
         (activityAt(index)
-          ? s.state === 'ok' && !s.name.startsWith('goal_') && s.name !== 'submit_plan'
+          ? s.state === 'ok' &&
+            !s.name.startsWith('goal_') &&
+            s.name !== 'submit_plan' &&
+            !s.artifactCard
           : !compact || isReadOnlyTool(s))));
   const result: TimelineItem[] = [];
   let i = 0;

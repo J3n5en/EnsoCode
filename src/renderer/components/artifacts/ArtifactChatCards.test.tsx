@@ -7,7 +7,7 @@ import {
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { buildTimeline } from '@/stores/sessions/timeline';
+import { buildTimeline, foldTimeline } from '@/stores/sessions/timeline';
 import { InlineArtifactReviewCard, MarkdownCarousel } from './ArtifactChatCards';
 
 vi.mock('@/lib/sidePanelDock', () => ({
@@ -166,6 +166,11 @@ describe('Artifact 聊天审阅气泡、Carousel 与 timeline 投影', () => {
     const items = buildTimeline(
       [
         {
+          role: 'user',
+          content: [{ type: 'text', text: 'Generate report' }],
+          timestamp: 1000,
+        },
+        {
           role: 'assistant',
           content: [
             {
@@ -209,6 +214,44 @@ describe('Artifact 聊天审阅气泡、Carousel 与 timeline 投影', () => {
               },
             },
           ],
+          timestamp: 2000,
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'c1',
+          toolName: 'artifact',
+          content: [{ type: 'text', text: 'Created report.md' }],
+          isError: false,
+          timestamp: 2100,
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'c2',
+          toolName: 'artifact',
+          content: [{ type: 'text', text: 'Created scratch/tmp.py' }],
+          isError: false,
+          timestamp: 2200,
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'c3',
+          toolName: 'artifact',
+          content: [{ type: 'text', text: 'No comments' }],
+          isError: false,
+          timestamp: 2300,
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'c4',
+          toolName: 'artifact',
+          content: [{ type: 'text', text: 'Saved bookmark' }],
+          isError: false,
+          timestamp: 2400,
+        },
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Done.' }],
+          timestamp: 3000,
         },
       ],
       false
@@ -228,5 +271,21 @@ describe('Artifact 聊天审阅气泡、Carousel 与 timeline 投影', () => {
       path: 'Docs.url.json',
       title: 'Docs',
     });
+
+    // 完成后 foldTimeline 时，用户可见的 artifactCard 保持在 activity 组外展示，内部调用正常折叠
+    const folded = foldTimeline(items, false, new Set(), {
+      compact: true,
+      collapseCompletedActivity: true,
+    });
+    const topLevelArtifactPaths = folded
+      .filter((item) => item.kind === 'tool' && item.artifactCard)
+      .map((item) => (item.kind === 'tool' ? item.artifactCard?.path : undefined));
+    expect(topLevelArtifactPaths).toEqual(['report.md', 'Docs.url.json']);
+    // scratch 内部写入与 read_comments 仍被折叠进 activity/tool-group，不直接摊在顶层
+    const leakedInternal = folded.filter(
+      (item) => item.kind === 'tool' && !item.artifactCard && item.name === 'artifact'
+    );
+    expect(leakedInternal).toHaveLength(0);
+    expect(folded.some((item) => item.kind === 'tool-group' && Boolean(item.activity))).toBe(true);
   });
 });
