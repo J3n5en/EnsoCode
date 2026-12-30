@@ -2094,6 +2094,34 @@ describe('ModelPicker 单个服务商刷新', () => {
   });
 });
 
+describe('ModelPicker persistent mode', () => {
+  const modelId = 'gpt-6.3-astra';
+  const astra = { ...providers[0], oauthAccountKey: 'openai-codex#2', models: [{ id: modelId }] };
+  const render = (allowPersistentThinking: boolean, provider = astra) =>
+    renderToStaticMarkup(
+      createElement(ModelPicker, {
+        ...commonProps,
+        modelId,
+        providers: [provider],
+        allowPersistentThinking,
+        thinkingLevel: 'persistent',
+      })
+    );
+
+  it('marks the active choice and trigger, and warns about usage limits', () => {
+    const html = render(true);
+    expect(html).toContain('data-thinking-tick="persistent" aria-pressed="true"');
+    expect(html).toContain('data-trigger-thinking="persistent"');
+    expect(html).toContain('∞ Persistent');
+    expect(html).toContain('You may reach your usage limits sooner.');
+  });
+
+  it('does not advertise persistent mode on an incompatible account or outside chat', () => {
+    expect(render(false)).not.toContain('Persistent');
+    expect(render(true, { ...astra, oauthAccountKey: 'anthropic' })).not.toContain('Persistent');
+  });
+});
+
 describe('ModelPicker auto thinking level', () => {
   afterEach(() => {
     harness.classifierReady = false;

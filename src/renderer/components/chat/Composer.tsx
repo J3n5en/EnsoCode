@@ -90,6 +90,7 @@ interface ComposerProps {
   /** @ 文件搜索按这个会话的工作区搜（Main 推导根目录） */
   mentionConversationId?: string;
   commands: SlashCommand[];
+  onPersistent?: () => void;
   running: boolean;
   busy: boolean;
   focusKey?: string;
@@ -160,6 +161,7 @@ const isTouchRemote = (): boolean =>
 export function Composer({
   mentionConversationId,
   commands,
+  onPersistent,
   running,
   busy,
   focusKey,
@@ -598,6 +600,10 @@ export function Composer({
       editorRef.current?.consumeToken(skillQuery !== null ? '$' : '/');
       setSlash(null);
       setSkillQuery(null);
+      if (name === '/persistent' && onPersistent) {
+        onPersistent();
+        return;
+      }
       const command = pluginCommandFor(name);
       if (!command) {
         // pushSlash 有意让「一个应用级命令」和「技能链」互斥；互斥不能让用户已选的芯片
@@ -622,7 +628,7 @@ export function Composer({
           addToast({ type: 'error', title: t('Plugin command failed'), description: error });
       });
     },
-    [skillQuery, slashes, isolated, focusKey, t]
+    [skillQuery, slashes, isolated, focusKey, onPersistent, t]
   );
 
   // 已禁用的技能在 ChatView 里就被滤掉、到不了 commands，这里无需再筛一遍

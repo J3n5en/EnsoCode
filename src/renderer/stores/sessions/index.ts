@@ -163,6 +163,12 @@ import {
 } from './messageCache';
 import { migrateSessions, SESSIONS_VERSION } from './migrate';
 import {
+  canUsePersistentMode,
+  isPersistentModel,
+  PERSISTENT_RE,
+  sideQuestionThinking,
+} from './persistentMode';
+import {
   cachedPartializeSessions,
   hydratePersistedSessions,
   type SessionsPersistSlice,
@@ -214,6 +220,17 @@ import {
   workspaceFallbackNote,
   workspaceMigratedNote,
 } from './worktree';
+
+function persistentAvailable(chat: Conversation, model: DefaultModelRef): boolean {
+  return (
+    useSettingsStore.getState().persistentModeEnabled &&
+    canUsePersistentMode(chat) &&
+    isPersistentModel(
+      readMaterializedProviders().find((entry) => entry.id === model.providerId),
+      model.modelId
+    )
+  );
+}
 
 function planToolEnabled(projectId: string): boolean {
   const settings = useSettingsStore.getState();
@@ -665,7 +682,7 @@ interface SessionsState {
   /** 设置推理开关；已 spawn 的会话即时下发命令（worker 就地改 model，下条请求生效） */
   setReasoning(id: string, enabled: boolean): void;
   /** 设置推理档位；已 spawn 的会话即时生效 */
-  setThinking(id: string, level: SessionThinkingLevel): void;
+  setThinking(id: string, level: SessionThinkingLevel, remember?: boolean): void;
   /** 设置注入预设。未启动只改记忆；已启动的空闲根会话立刻重启 worker，运行中记下、下一轮再重启。 */
   setPreset(id: string, presetId: string): Promise<string | null> | undefined;
   /** 记忆会话选用的模型（选择器读写;send/resume 沿用） */
@@ -3593,7 +3610,10 @@ export const useSessionsStore = create<SessionsState>()(
             spawning: false,
             createdAt: Date.now(),
             reasoningEnabled: scopedReasoning.reasoningEnabled,
-            thinkingLevel: scopedReasoning.thinkingLevel,
+            thinkingLevel:
+              scopedReasoning.thinkingLevel === 'persistent'
+                ? 'medium'
+                : scopedReasoning.thinkingLevel,
             approvalMode: defaultApprovalMode(
               approvalReviewer,
               readMaterializedProviders(),
@@ -4117,7 +4137,7 @@ export const useSessionsStore = create<SessionsState>()(
             lastProviderId: input.lastProviderId,
             lastModelId: input.lastModelId,
             reasoningEnabled: input.reasoningEnabled,
-            thinkingLevel: input.thinkingLevel,
+            thinkingLevel: sideQuestionThinking(input.thinkingLevel),
             approvalMode: input.approvalMode ?? 'full',
             ...(input.presetId ? { presetId: input.presetId } : {}),
           };
@@ -4245,10 +4265,10 @@ export const useSessionsStore = create<SessionsState>()(
             rolePrompt: '',
             resumeFile: conversation.sessionFile,
             reasoningEnabled: conversation.reasoningEnabled,
-            thinkingLevel:
-              conversation.thinkingLevel === 'auto'
-                ? (conversation.resolvedThinkingLevel ?? 'medium')
-                : conversation.thinkingLevel,
+            thinkingLevel: sideQuestionThinking(
+              conversation.thinkingLevel,
+              conversation.resolvedThinkingLevel
+            ),
             approvalMode: parent?.approvalMode ?? conversation.approvalMode ?? 'full',
             presetId: parent?.presetId ?? conversation.presetId,
             loadLocalSkills: settings.loadLocalSkills,
@@ -4305,10 +4325,10 @@ export const useSessionsStore = create<SessionsState>()(
             lastProviderId: providerId,
             lastModelId: modelId,
             reasoningEnabled: parent.reasoningEnabled ?? settings.defaultReasoningEnabled,
-            thinkingLevel: (() => {
-              const inherited = parent.thinkingLevel ?? settings.defaultThinkingLevel;
-              return inherited === 'auto' ? (parent.resolvedThinkingLevel ?? 'medium') : inherited;
-            })(),
+            thinkingLevel: sideQuestionThinking(
+              parent.thinkingLevel ?? settings.defaultThinkingLevel,
+              parent.resolvedThinkingLevel
+            ),
             approvalMode: parent.approvalMode ?? 'full',
             presetId: parent.presetId,
           });
@@ -4444,7 +4464,7 @@ export const useSessionsStore = create<SessionsState>()(
         },
 
         async send(text, target, images, conversationId) {
-          const submittedText = text;
+          let submittedText = text;
           // 命令级用法错误：send() 的字符串返回在 chat 发送链上没有消费方（ChatView 直接 void 掉），
           // 不自己弹出来就等于消息凭空消失
           const rejectUsage = (reason: string) => {
@@ -4470,8 +4490,12 @@ export const useSessionsStore = create<SessionsState>()(
               return activeTab && get().conversations[activeTab] ? activeTab : activeId;
             })();
           if (!id) return 'no conversation';
-          const conversation = get().conversations[id];
+          let conversation = get().conversations[id];
           if (!conversation) return 'no conversation';
+          const persistent = PERSISTENT_RE.exec(text.trim());
+          if (persistent && !persistentAvailable(conversation, target)) {
+            return rejectUsage('Persistent mode is unavailable in this chat.');
+          }
           // 排队会话还没有 worker。必须在任何回显之前改走立即开始。
           if (conversation.queuedStart) return startQueuedFollowUp(id, submittedText, images);
           // /compact 应用级命令:压缩上下文,不发给 agent。工作区操作中/未启动由 compact() 提示原因
@@ -4484,6 +4508,17 @@ export const useSessionsStore = create<SessionsState>()(
           // 根本没发出去的用户消息。
           if (conversation?.historyOnly) {
             return 'this Agent instance has ended — its history is read-only';
+          }
+          if (
+            conversation.thinkingLevel === 'persistent' &&
+            !persistentAvailable(conversation, target)
+          ) {
+            get().setThinking(id, 'medium', false);
+            conversation = get().conversations[id];
+          }
+          if (persistent && !persistent[1]) {
+            get().setThinking(id, 'persistent');
+            return null;
           }
           if (isUpstreamWaitingSession(conversation)) {
             void window.electronAPI.agent.cancelUpstreamWait?.(id);
@@ -4514,6 +4549,7 @@ export const useSessionsStore = create<SessionsState>()(
           }
           // /goal 应用级命令:设定/暂停/继续/清除会话目标,不发给 agent
           const goalMatch = GOAL_RE.exec(text.trim());
+          let persistentObjective = persistent?.[1]?.trim();
           let spawnTitle: string | undefined;
           if (goalMatch) {
             const usage = commandUsageError(text);
@@ -4531,13 +4567,24 @@ export const useSessionsStore = create<SessionsState>()(
               get().resumeGoal(id);
               return null;
             }
-            get().setGoal(id, arg);
-            // 已 spawn:空闲由 setGoal kickoff,忙碌等本轮收束 continueGoal
-            // 派出会话的目标由 Main 落盘并投递 kickoff,本地不再 spawn
-            if (conversation.started || conversation.driver === 'main') return null;
-            // 未 spawn:把 kickoff 当首条消息走下面的 spawn+prompt,否则 GoalBar 会一直停在「推进中」
-            spawnTitle = arg.slice(0, 40);
-            text = startGoalPrompt(arg);
+            if (persistentAvailable(conversation, target)) {
+              persistentObjective = arg;
+            } else {
+              get().setGoal(id, arg);
+              // 已 spawn:空闲由 setGoal kickoff,忙碌等本轮收束 continueGoal
+              // 派出会话的目标由 Main 落盘并投递 kickoff,本地不再 spawn
+              if (conversation.started || conversation.driver === 'main') return null;
+              // 未 spawn:把 kickoff 当首条消息走下面的 spawn+prompt,否则 GoalBar 会一直停在「推进中」
+              spawnTitle = arg.slice(0, 40);
+              text = startGoalPrompt(arg);
+            }
+          }
+          // 新目标走服务端持续推理时只发一次正文，不再创建会自动续轮的本地 goal。
+          if (persistentObjective) {
+            get().setThinking(id, 'persistent');
+            conversation = get().conversations[id];
+            text = persistentObjective;
+            submittedText = text;
           }
           const draftRestoreText = conversation.btwParentId
             ? stripSideQuestionWrapper(submittedText)
@@ -4695,10 +4742,10 @@ export const useSessionsStore = create<SessionsState>()(
                     ? { resumeFile: conversation.sessionFile }
                     : { forkFrom: conversation.btwForkFrom ?? conversation.btwParentId }),
                   reasoningEnabled: conversation.reasoningEnabled,
-                  thinkingLevel:
-                    conversation.thinkingLevel === 'auto'
-                      ? (conversation.resolvedThinkingLevel ?? 'medium')
-                      : conversation.thinkingLevel,
+                  thinkingLevel: sideQuestionThinking(
+                    conversation.thinkingLevel,
+                    conversation.resolvedThinkingLevel
+                  ),
                   approvalMode:
                     get().conversations[conversation.btwParentId]?.approvalMode ??
                     conversation.approvalMode ??
@@ -4822,7 +4869,7 @@ export const useSessionsStore = create<SessionsState>()(
         },
 
         async resumeConversation(id, options) {
-          const conversation = get().conversations[id];
+          let conversation = get().conversations[id];
           if (conversation?.btwParentId) {
             await get().resumeBtwConversation(id);
             return;
@@ -4862,6 +4909,13 @@ export const useSessionsStore = create<SessionsState>()(
             return;
           }
           const { providerId, modelId } = resolution;
+          if (
+            conversation.thinkingLevel === 'persistent' &&
+            !persistentAvailable(conversation, resolution)
+          ) {
+            get().setThinking(id, 'medium', false);
+            conversation = get().conversations[id];
+          }
           // 隔离会话：resume 前先校验 worktree 还在不在（可能被 prune/手动删除）。
           // 丢失时不自动重建，标记 worktreeMissing 让用户选重建/回退（设计决策）。
           if (conversation.worktree) {
@@ -5115,9 +5169,13 @@ export const useSessionsStore = create<SessionsState>()(
         setReasoning(id, enabled) {
           const conversation = get().conversations[id];
           if (!conversation) return;
+          const resetPersistent =
+            conversation.thinkingLevel === 'persistent' &&
+            (!enabled || !conversation.reasoningEnabled);
           set((state) =>
             patch(state, id, {
               reasoningEnabled: enabled,
+              ...(resetPersistent ? { thinkingLevel: 'medium' as const } : {}),
               ...(enabled ? {} : { resolvedThinkingLevel: undefined }),
             })
           );
@@ -5130,26 +5188,36 @@ export const useSessionsStore = create<SessionsState>()(
             void window.electronAPI.agent.setReasoning(
               id,
               enabled,
-              enabled ? (conversation.thinkingLevel ?? 'medium') : undefined
+              enabled ? (get().conversations[id].thinkingLevel ?? 'medium') : undefined
             );
           }
         },
 
-        setThinking(id, level) {
+        setThinking(id, level, remember = true) {
           const conversation = get().conversations[id];
           if (!conversation) return;
+          const persistent = level === 'persistent';
+          if (
+            persistent &&
+            (!useSettingsStore.getState().persistentModeEnabled ||
+              !canUsePersistentMode(conversation))
+          )
+            return;
           set((state) =>
             patch(state, id, {
               thinkingLevel: level,
+              ...(persistent ? { reasoningEnabled: true } : {}),
               resolvedThinkingLevel: undefined,
             })
           );
-          if (!conversation.parentId) {
+          if (remember && !persistent && !conversation.parentId) {
             const settings = useSettingsStore.getState();
             if (settings.defaultModelFollowLast) settings.setDefaultThinkingLevel(level);
           }
           if (conversation.started && conversation.reasoningEnabled) {
             void window.electronAPI.agent.setThinking(id, level);
+          } else if (conversation.started && persistent) {
+            void window.electronAPI.agent.setReasoning(id, true, level);
           }
         },
 
@@ -5180,6 +5248,13 @@ export const useSessionsStore = create<SessionsState>()(
           const conversation = get().conversations[id];
           if (!conversation) return;
           const parentId = conversation.parentId ?? id;
+          const parent = get().conversations[parentId];
+          if (
+            parent?.thinkingLevel === 'persistent' &&
+            !persistentAvailable(parent, { providerId, modelId })
+          ) {
+            get().setThinking(parentId, 'medium', false);
+          }
           set((state) =>
             patch(state, parentId, { lastProviderId: providerId, lastModelId: modelId })
           );
@@ -5327,6 +5402,8 @@ export const useSessionsStore = create<SessionsState>()(
         setGoal(conversationId, text) {
           const conversation = get().conversations[conversationId];
           if (!conversation || conversation.workspaceMigrating || !text.trim()) return;
+          if (conversation.thinkingLevel === 'persistent')
+            get().setThinking(conversationId, 'medium', false);
           if (conversation.driver === 'main') {
             mainGoalAction(conversationId, 'set', text.trim());
             return;
@@ -6149,6 +6226,14 @@ async function ensurePriorGenerations(conversationId: string, force = false): Pr
     }
   }
 }
+
+useSettingsStore.subscribe((state, previous) => {
+  if (state.persistentModeEnabled || !previous.persistentModeEnabled) return;
+  const sessions = useSessionsStore.getState();
+  for (const chat of Object.values(sessions.conversations)) {
+    if (chat.thinkingLevel === 'persistent') sessions.setThinking(chat.id, 'medium', false);
+  }
+});
 
 // 标题总结开关关闭：在飞与失败残留一起清掉，否则转圈/红叹号会在关闭后继续挂在侧栏
 useSettingsStore.subscribe((state, previous) => {

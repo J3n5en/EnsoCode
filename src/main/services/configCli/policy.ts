@@ -283,8 +283,11 @@ function validateField(field: string, value: unknown): string | null {
   )
     return 'customProxyUrl must be an http(s)/socks proxy URL or empty';
   if (field === 'language' && value !== 'en' && value !== 'zh') return 'language must be en or zh';
-  if (field === 'longCacheRetention' && typeof value !== 'boolean')
-    return 'longCacheRetention must be a boolean';
+  if (
+    (field === 'longCacheRetention' || field === 'persistentModeEnabled') &&
+    typeof value !== 'boolean'
+  )
+    return `${field} must be a boolean`;
   if (field === 'networkResilience' && typeof value !== 'boolean')
     return 'networkResilience must be a boolean';
   if (field === 'continuousMemoryTrigger' && parseContinuousMemoryTrigger(value) === null)

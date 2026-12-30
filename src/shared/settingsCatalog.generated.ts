@@ -424,6 +424,12 @@ export const GENERATED_SETTINGS_CATALOG: readonly SettingsSearchEntry[] = [
       'Skip coworker completion and failure notifications on this computer and the paired phone. Questions and approvals still notify.',
   },
   {
+    id: 'general.persistentMode',
+    category: 'general',
+    title: 'Persistent mode',
+    description: 'Keep working on long-running tasks. You may reach your usage limits sooner.',
+  },
+  {
     id: 'general.portable-enso-configuration',
     category: 'general',
     title: 'Portable Enso configuration',

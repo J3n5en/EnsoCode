@@ -46,6 +46,7 @@ export const CLI_FIELD_POLICY = {
   exploreFoldEnabled: 'default',
   rtkEnabled: 'default',
   longCacheRetention: 'default',
+  persistentModeEnabled: 'default',
   agy: 'read-only',
   computerPreview: 'default',
   computerAllowAllApps: 'default',

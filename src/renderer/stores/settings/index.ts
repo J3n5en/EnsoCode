@@ -239,6 +239,7 @@ const initialState = {
   exploreFoldEnabled: false,
   rtkEnabled: true,
   longCacheRetention: false,
+  persistentModeEnabled: false,
   agy: EMPTY_AGY_SETTINGS,
   computerPreview: true,
   computerAllowAllApps: false,
@@ -514,6 +515,7 @@ export const useSettingsStore = create<SettingsState>()(
       setExploreFoldEnabled: (exploreFoldEnabled) => set({ exploreFoldEnabled }),
       setRtkEnabled: (rtkEnabled) => set({ rtkEnabled }),
       setLongCacheRetention: (longCacheRetention) => set({ longCacheRetention }),
+      setPersistentModeEnabled: (persistentModeEnabled) => set({ persistentModeEnabled }),
       setAgy: (agy) => {
         set({ agy });
         // 添加 / 移除 agy cli 会改变默认模型能否解析

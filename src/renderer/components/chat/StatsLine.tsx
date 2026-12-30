@@ -5,7 +5,7 @@ import {
   type StatusLineSegmentId,
 } from '@shared/statusLine';
 import type { ModelProvider, OauthAccountUsage, Project } from '@shared/types';
-import type { ApprovalMode, ProjectedMessage, ThinkingLevel } from '@shared/types/agent';
+import type { ApprovalMode, ProjectedMessage, SessionThinkingLevel } from '@shared/types/agent';
 import { VIRTUAL_PROVIDER_ID } from '@shared/virtualModels';
 import {
   Clock,
@@ -140,22 +140,26 @@ export const SEGMENT_LABEL_KEYS: Record<StatusLineSegmentId, string> = {
   usage: 'Subscription usage',
 };
 
-const THINKING_LEVEL_SHORT_KEYS: Record<ThinkingLevel, string> = {
+type DisplayLevel = Exclude<SessionThinkingLevel, 'auto'>;
+
+const THINKING_LEVEL_SHORT_KEYS: Record<DisplayLevel, string> = {
   minimal: 'Min',
   low: 'Low',
   medium: 'Med',
   high: 'High',
   xhigh: 'Extra',
   max: 'Max',
+  persistent: 'Persistent',
 };
 
-const THINKING_LEVEL_FULL_KEYS: Record<ThinkingLevel, string> = {
+const THINKING_LEVEL_FULL_KEYS: Record<DisplayLevel, string> = {
   minimal: 'Min',
   low: 'Low',
   medium: 'Medium',
   high: 'High',
   xhigh: 'Extra High',
   max: 'Max',
+  persistent: 'Persistent mode',
 };
 
 // 与 ApprovalModePicker.tsx 的 MODE_META 用同一份英文原文 + 同一套 icon 语义，翻译词条已存在

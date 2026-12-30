@@ -362,6 +362,7 @@ describe('buildSettingsCatalog', () => {
         translate: (text) => getTranslation('zh', text),
       }).map((e) => `${e.category}:${e.id}`);
     expect(hits('代理')).toContain('general:general.proxy');
+    expect(hits('持久模式')).toContain('general:general.persistentMode');
     expect(hits('字体')).toContain('appearance:terminal.font');
     expect(hits('归档闲置')).toContain('runtime:general.autoArchiveIdleDays');
     expect(hits('旧轮次')).toContain('conversation:appearance.autoCollapseOldTurns');

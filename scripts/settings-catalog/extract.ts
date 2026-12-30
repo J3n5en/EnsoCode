@@ -659,7 +659,7 @@ function analyze(root: string): Analysis {
     const snapshot = api.updateSnapshot({ openProjects: [path.join(root, 'tsconfig.json')] });
     const project = snapshot
       .getProjects()
-      .find((item) => item.configFileName.endsWith(`${path.sep}tsconfig.json`));
+      .find((item) => path.basename(item.configFileName) === 'tsconfig.json');
     if (!project) throw new Error('打不开 tsconfig.json');
     const files = tsxFiles(path.join(root, 'src/renderer'));
     const facts = new Map<string, FileFacts>();
@@ -818,10 +818,9 @@ function writeCatalog(root: string): SettingsCatalogExtraction {
     renderSettingsCatalog(extracted.entries)
   );
   execFileSync(
-    'pnpm',
+    process.execPath,
     [
-      'exec',
-      'biome',
+      fileURLToPath(import.meta.resolve('@biomejs/biome/bin/biome')),
       'check',
       '--write',
       path.join(root, 'src/shared/settingsCatalog.generated.ts'),

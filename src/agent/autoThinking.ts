@@ -6,6 +6,7 @@ import {
   type ThinkingCapableModel,
 } from '@shared/modelThinking';
 import type {
+  SessionThinkingLevel,
   SpawnModelConfig,
   ThinkingLevel,
   VirtualClassifierCredentials,
@@ -26,8 +27,17 @@ export type AutoThinkingClassifierSource =
   | { classifier: VirtualClassifierCredentials; timeoutMs: number };
 
 export interface AutoThinkingSessionState {
-  mode: 'auto' | 'fixed';
+  mode: 'auto' | 'persistent' | 'fixed';
   lastResolved: ThinkingLevel;
+}
+
+export function sessionThinkingState(
+  level: SessionThinkingLevel = DEFAULT_AUTO_THINKING_FALLBACK,
+  fallback: ThinkingLevel = DEFAULT_AUTO_THINKING_FALLBACK
+): AutoThinkingSessionState {
+  return level === 'auto' || level === 'persistent'
+    ? { mode: level, lastResolved: fallback }
+    : { mode: 'fixed', lastResolved: level };
 }
 
 const HEAD_MAX_CHARS = 4000;

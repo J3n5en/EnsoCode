@@ -52,6 +52,9 @@ vi.stubGlobal('window', {
       onEvent: vi.fn(),
       requestSnapshot: vi.fn(async () => ({ ok: true })),
       spawn,
+      setReasoning: vi.fn(async () => ({ ok: true })),
+      setThinking: vi.fn(async () => ({ ok: true })),
+      setModel: vi.fn(async () => ({ ok: true })),
       prompt: vi.fn(async () => ({ ok: true })),
       steer: vi.fn(async () => ({ ok: true })),
     },
@@ -349,7 +352,7 @@ describe('setModel follow-last default', () => {
   });
 });
 
-describe('auto thinking level spawn', () => {
+describe('session thinking level spawn', () => {
   beforeEach(() => {
     spawn.mockClear();
     conversationCounter = 0;
@@ -393,4 +396,115 @@ describe('auto thinking level spawn', () => {
     expect(error).toBeNull();
     expect(spawn).toHaveBeenCalledWith(expect.objectContaining({ thinkingLevel: 'auto' }));
   });
+
+  const target = { providerId: 'responses', modelId: 'gpt-6.3-astra', cwd: '/workspace' };
+  const sessions = sessionsModule.useSessionsStore;
+  const settings = settingsModule.useSettingsStore;
+  async function draft(enabled = true) {
+    vi.clearAllMocks();
+    settings.setState({
+      providers: [
+        provider(target.providerId, {
+          api: 'openai-responses',
+          models: [{ id: target.modelId }, { id: 'other' }],
+        }),
+      ],
+      defaultModel: { providerId: target.providerId, modelId: target.modelId },
+      defaultReasoningEnabled: false,
+      defaultThinkingLevel: 'high',
+      defaultModelFollowLast: true,
+      persistentModeEnabled: enabled,
+    });
+    const id = await sessions.getState().newConversation('project');
+    if (!id) throw new Error('conversation authority was not created');
+    return id;
+  }
+
+  it('bare /persistent enables reasoning for this chat only, without sending or spawning', async () => {
+    const id = await draft();
+    expect(await sessions.getState().send('/persistent', target, undefined, id)).toBeNull();
+    expect(sessions.getState().conversations[id]).toMatchObject({
+      thinkingLevel: 'persistent',
+      reasoningEnabled: true,
+    });
+    expect(settings.getState()).toMatchObject({
+      defaultThinkingLevel: 'high',
+      defaultReasoningEnabled: false,
+    });
+    expect(spawn).not.toHaveBeenCalled();
+    expect(window.electronAPI.agent.prompt).not.toHaveBeenCalled();
+  });
+
+  it('keeps persistent mode out of side questions even when the parent uses it', async () => {
+    const id = await draft();
+    await sessions.getState().send('/persistent review', target, undefined, id);
+    const side = await sessions.getState().startSideQuestion(id, { question: '' });
+    if (!side.ok) throw new Error(side.error);
+    expect(sessions.getState().conversations[side.sessionId].thinkingLevel).toBe('medium');
+    expect(sessions.getState().conversations[id].thinkingLevel).toBe('persistent');
+  });
+
+  it('does not start persistent mode over an existing goal', async () => {
+    const id = await draft();
+    sessions.getState().setGoal(id, 'original');
+    expect(await sessions.getState().send('/persistent go', target, undefined, id)).toBeTruthy();
+    expect(sessions.getState().conversations[id].goal).toMatchObject({
+      text: 'original',
+      status: 'active',
+    });
+    expect(spawn).not.toHaveBeenCalled();
+  });
+
+  it.each(['/persistent', '/goal'])(
+    '%s sends just the objective once, without a local goal loop',
+    async (command) => {
+      const id = await draft();
+      expect(
+        await sessions.getState().send(`${command} review it`, target, undefined, id)
+      ).toBeNull();
+      expect(spawn).toHaveBeenCalledWith(
+        expect.objectContaining({ thinkingLevel: 'persistent', reasoningEnabled: true })
+      );
+      expect(window.electronAPI.agent.prompt).toHaveBeenCalledOnce();
+      expect(vi.mocked(window.electronAPI.agent.prompt).mock.calls[0]?.[1]).toBe('review it');
+      expect(sessions.getState().conversations[id].goal).toBeUndefined();
+    }
+  );
+
+  it.each(['disabled', 'unsupported'])(
+    'rejects /persistent but retains legacy /goal when %s',
+    async (reason) => {
+      const id = await draft(reason !== 'disabled');
+      const model = reason === 'disabled' ? target : { ...target, modelId: 'other' };
+      expect(await sessions.getState().send('/persistent go', model, undefined, id)).toBeTruthy();
+      expect(spawn).not.toHaveBeenCalled();
+      expect(window.electronAPI.agent.prompt).not.toHaveBeenCalled();
+      await sessions.getState().send('/goal go', model, undefined, id);
+      expect(sessions.getState().conversations[id].goal).toMatchObject({
+        status: 'active',
+        text: 'go',
+      });
+      settings.setState({ persistentModeEnabled: true });
+      await sessions.getState().send('/goal pause', target, undefined, id);
+      expect(sessions.getState().conversations[id].goal?.status).toBe('paused');
+      expect(sessions.getState().conversations[id].thinkingLevel).not.toBe('persistent');
+    }
+  );
+
+  it.each(['preference', 'model'])(
+    'clears live mode on %s change and does not restore it with reasoning',
+    async (change) => {
+      const id = await draft();
+      await sessions.getState().send('start', target, undefined, id);
+      await sessions.getState().send('/persistent', target, undefined, id);
+      expect(window.electronAPI.agent.setReasoning).toHaveBeenCalledWith(id, true, 'persistent');
+      if (change === 'preference') settings.setState({ persistentModeEnabled: false });
+      else sessions.getState().setModel(id, target.providerId, 'other');
+      expect(window.electronAPI.agent.setThinking).toHaveBeenCalledWith(id, 'medium');
+      expect(settings.getState().defaultThinkingLevel).toBe('high');
+      sessions.getState().setReasoning(id, false);
+      sessions.getState().setReasoning(id, true);
+      expect(window.electronAPI.agent.setReasoning).toHaveBeenLastCalledWith(id, true, 'medium');
+    }
+  );
 });

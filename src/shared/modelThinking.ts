@@ -21,6 +21,13 @@ const PI_LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as
 
 type PiThinkingLevel = (typeof PI_LEVELS)[number];
 
+export function supportsPersistentReasoning(api: string | undefined, modelId: string): boolean {
+  return (
+    (api === 'openai-responses' || api === 'openai-codex-responses') &&
+    /(?:^|\/)gpt-6\.3-astra(?:-\d{4}-\d{2}-\d{2})?$/.test(modelId)
+  );
+}
+
 export interface ThinkingCapableModel {
   reasoning: boolean;
   thinkingLevelMap?: Record<string, string | null | undefined>;

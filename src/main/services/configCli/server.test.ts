@@ -421,16 +421,15 @@ describe('config CLI socket', () => {
     expect((await state()).autoUpdate).toBe(true);
   });
 
-  it('长缓存开关热生效可写，只接受布尔值', async () => {
-    expect(await config({ action: 'set', key: 'longCacheRetention', value: 'true' })).toMatchObject(
-      { ok: false }
-    );
-    expect((await state()).longCacheRetention).toBeUndefined();
-    expect(await config({ action: 'set', key: 'longCacheRetention', value: true })).toEqual({
-      ok: true,
-    });
-    expect((await state()).longCacheRetention).toBe(true);
-  });
+  it.each(['longCacheRetention', 'persistentModeEnabled'] as const)(
+    '%s 开关热生效可写，只接受布尔值',
+    async (key) => {
+      expect(await config({ action: 'set', key, value: 'true' })).toMatchObject({ ok: false });
+      expect((await state())[key]).toBeUndefined();
+      expect(await config({ action: 'set', key, value: true })).toEqual({ ok: true });
+      expect((await state())[key]).toBe(true);
+    }
+  );
 
   it('网络韧性开关热生效可写，只接受布尔值', async () => {
     expect(await config({ action: 'set', key: 'networkResilience', value: 'true' })).toMatchObject({
