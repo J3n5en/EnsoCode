@@ -45,7 +45,6 @@ const LEGACY_UNTRANSLATED_KEYS = new Set([
   "Turn on design mode in this note's browser tab to open it",
   'Type to search this workspace.',
   'Use regular expression',
-  'User',
   '{{bytes}} newer bytes not loaded',
   '… (+{{count}} chars)',
 ]);

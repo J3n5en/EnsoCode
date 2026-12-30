@@ -9,11 +9,13 @@ import {
   type BrowserSearchTab,
   buildSettingsCatalog,
   mergeBrowserSearchTabs,
+  parseGlobalSearchQuery,
   recentBrowserTabs,
   SEARCH_ANYTHING_BROWSER_LIMIT,
   SEARCH_ANYTHING_PROJECTS_LIMIT,
   SEARCH_ANYTHING_RECENT_BROWSER,
   SEARCH_ANYTHING_SETTINGS_LIMIT,
+  searchActionEntries,
   searchBrowserTabs,
   searchProjectEntries,
   searchSettingsEntries,
@@ -113,6 +115,46 @@ describe('recentBrowserTabs', () => {
     const tabs = Array.from({ length: 8 }, (_, i) => tab({ tabId: `t${i}`, at: i }));
     const recent = recentBrowserTabs(tabs, 2);
     expect(recent.map((t) => t.tabId)).toEqual(['t7', 't6']);
+  });
+});
+
+describe('parseGlobalSearchQuery & searchActionEntries', () => {
+  it('解析 > / @ / # 前缀语法', () => {
+    expect(parseGlobalSearchQuery('> new')).toEqual({
+      forcedCategory: 'actions',
+      cleanQuery: 'new',
+      prefix: '>',
+    });
+    expect(parseGlobalSearchQuery('@enso')).toEqual({
+      forcedCategory: 'files',
+      cleanQuery: 'enso',
+      prefix: '@',
+    });
+    expect(parseGlobalSearchQuery('#proxy')).toEqual({
+      forcedCategory: 'settings',
+      cleanQuery: 'proxy',
+      prefix: '#',
+    });
+  });
+
+  it('支持按关键词检索快捷动作', () => {
+    const actions = [{ id: 'new-conv', title: 'New conversation', keywords: ['新建', 'chat'] }];
+    expect(searchActionEntries(actions, '新建').map((a) => a.id)).toEqual(['new-conv']);
+  });
+
+  it('支持中文拼音匹配设置与动作', () => {
+    const actions = [{ id: 'open-settings', title: '打开设置' }];
+    expect(searchActionEntries(actions, 'shezhi').map((a) => a.id)).toEqual(['open-settings']);
+  });
+
+  it('支持跨字段多词组合检索快捷动作', () => {
+    const actions = [
+      { id: 'new-conv', title: 'New conversation', keywords: ['new', 'chat', '新建'] },
+    ];
+    expect(searchActionEntries(actions, 'new chat').map((a) => a.id)).toEqual(['new-conv']);
+    expect(searchActionEntries(actions, 'conversation 新建').map((a) => a.id)).toEqual([
+      'new-conv',
+    ]);
   });
 });
 
