@@ -108,6 +108,46 @@ describe('searchWorkspace 分词与匹配', () => {
     expect(hits.map((h) => h.conversationId)).toEqual([]);
   });
 
+  it('支持驼峰词边界匹配与驼峰首字母缩写', () => {
+    const docs = [doc({ conversationId: 'c1', title: 'WorkspaceSearchDialog refactor' })];
+    expect(searchWorkspace(docs, 'search', baseOptions).map((h) => h.conversationId)).toEqual([
+      'c1',
+    ]);
+    expect(searchWorkspace(docs, 'wsd', baseOptions).map((h) => h.conversationId)).toEqual(['c1']);
+  });
+
+  it('驼峰边界与缩写命中时，长正文摘要定位到命中处', () => {
+    const docs = [
+      doc({
+        conversationId: 'c1',
+        fields: [{ field: 'body', text: `${'x'.repeat(180)} WorkspaceSearchDialog` }],
+      }),
+    ];
+    expect(searchWorkspace(docs, 'search', baseOptions)[0]?.snippet).toContain(
+      'WorkspaceSearchDialog'
+    );
+    expect(searchWorkspace(docs, 'wsd', baseOptions)[0]?.snippet).toContain(
+      'WorkspaceSearchDialog'
+    );
+  });
+
+  it('支持跨字段组合查询（项目名 + 标题/正文关键词）', () => {
+    const docs = [
+      doc({
+        conversationId: 'c1',
+        projectName: 'enso-code',
+        title: '归档会话检索',
+        fields: [
+          { field: 'title', text: '归档会话检索' },
+          { field: 'project', text: 'enso-code' },
+        ],
+      }),
+    ];
+    expect(searchWorkspace(docs, 'enso 归档', baseOptions).map((h) => h.conversationId)).toEqual([
+      'c1',
+    ]);
+  });
+
   it('大小写不敏感', () => {
     const docs = [doc({ conversationId: 'c1', title: 'WorkSpace Search' })];
     const hits = searchWorkspace(docs, 'workspace', baseOptions);

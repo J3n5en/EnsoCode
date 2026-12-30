@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { powerMonitor } from 'electron';
-import { winDesktopLockedState } from './winSecureDesktop';
+import { winSessionLockedState } from './winLock/session';
 
 interface ScreenLockDeps {
   platform?: string;
@@ -9,7 +9,7 @@ interface ScreenLockDeps {
     on(event: 'lock-screen' | 'unlock-screen' | 'resume', listener: () => void): unknown;
   };
   readMacLocked?: () => Promise<boolean>;
-  /** 锁屏期间主动核实是否已回到普通桌面；null 表示无法判断 */
+  /** 锁屏期间主动核实会话是否解锁；null 表示无法判断 */
   probeLocked?: () => boolean | null | Promise<boolean | null>;
   /** 仅在返回 true 时周期轮询，避免无活跃远控会话时持续派生子进程 */
   shouldPoll?: () => boolean;
@@ -17,6 +17,7 @@ interface ScreenLockDeps {
 }
 
 export interface ScreenLockWatcher {
+  refreshBeforeStart(): void;
   syncPolling(): void;
 }
 
@@ -44,12 +45,11 @@ export function watchScreenLock(
   const monitor = deps.monitor ?? powerMonitor;
   const readMac = deps.readMacLocked ?? readMacLocked;
   if (platform !== 'darwin' && platform !== 'win32') {
-    return { syncPolling: () => undefined };
+    return { refreshBeforeStart: () => undefined, syncPolling: () => undefined };
   }
   const pollMs = deps.pollMs ?? DEFAULT_POLL_MS;
   const shouldPoll = deps.shouldPoll ?? (() => true);
-  const probeLocked =
-    deps.probeLocked ?? (platform === 'win32' ? () => winDesktopLockedState() : () => readMac());
+  const probeLocked = deps.probeLocked ?? (platform === 'win32' ? winSessionLockedState : readMac);
   let known: boolean | undefined;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
   let probing = false;
@@ -65,6 +65,9 @@ export function watchScreenLock(
       void probe();
     }, pollMs);
     pollTimer.unref?.();
+  }
+  function refreshBeforeStart(): void {
+    if (platform === 'win32' && known !== true && winSessionLockedState() === true) update(true);
   }
   function syncPolling(): void {
     if (known === true && shouldPoll()) schedulePoll();
@@ -110,5 +113,5 @@ export function watchScreenLock(
       })
       .catch(() => undefined);
   }
-  return { syncPolling };
+  return { refreshBeforeStart, syncPolling };
 }

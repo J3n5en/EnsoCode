@@ -82,6 +82,7 @@ export const CLI_FIELD_POLICY = {
   autoCollapseTurns: 'default',
   autoCollapseOldTurns: 'default',
   autoCollapseOldTurnsHours: 'default',
+  planApprovalFullText: 'default',
   quoteSelectionButton: 'default',
   reminderBarVisible: 'default',
   composerToolbar: 'default',

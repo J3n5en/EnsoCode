@@ -3,7 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { macLockStateFromIoreg, watchScreenLock } from './screenLock';
 
 vi.mock('electron', () => ({ powerMonitor: { on: vi.fn() } }));
+const sessionLocked = vi.hoisted(() => vi.fn<() => boolean | null>());
+vi.mock('./winLock/session', () => ({ winSessionLockedState: sessionLocked }));
+vi.mock('./winSecureDesktop', () => ({ winDesktopLockedState: () => false }));
 afterEach(() => {
+  sessionLocked.mockReset();
   vi.useRealTimers();
 });
 
@@ -16,7 +20,7 @@ function watch(
   const seen: boolean[] = [];
   const watcher = watchScreenLock((locked) => seen.push(locked), {
     platform,
-    monitor: monitor as never,
+    monitor,
     readMacLocked: () => initial,
     ...extra,
   });
@@ -33,6 +37,24 @@ describe('watchScreenLock', () => {
   it('knows a Mac that was already locked when the app started', async () => {
     const { seen } = watch('darwin', Promise.resolve(true));
     await Promise.resolve();
+    expect(seen).toEqual([true]);
+  });
+
+  it('discovers a Windows lock before capture starts even without a lock event', () => {
+    const { watcher, seen } = watch('win32', undefined, { shouldPoll: () => false });
+    sessionLocked.mockReturnValueOnce(null).mockReturnValueOnce(false).mockReturnValueOnce(true);
+    watcher.refreshBeforeStart();
+    watcher.refreshBeforeStart();
+    expect(seen).toEqual([]);
+    watcher.refreshBeforeStart();
+    expect(seen).toEqual([true]);
+  });
+
+  it('does not override a fresh lock event with a stale unlocked reading on connect', () => {
+    const { monitor, watcher, seen } = watch('win32', undefined, { shouldPoll: () => false });
+    sessionLocked.mockReturnValue(false);
+    monitor.emit('lock-screen');
+    watcher.refreshBeforeStart();
     expect(seen).toEqual([true]);
   });
 
@@ -65,6 +87,28 @@ describe('watchScreenLock', () => {
     );
     expect(macLockStateFromIoreg('  |   "IOConsoleLocked" = No\n')).toBe(false);
     expect(macLockStateFromIoreg('')).toBe(false);
+  });
+
+  it('keeps the Windows lock cover on the accessible Default desktop until the session unlocks', async () => {
+    vi.useFakeTimers();
+    let active = false;
+    sessionLocked.mockReturnValue(true);
+    const { monitor, watcher, seen } = watch('win32', undefined, { shouldPoll: () => active });
+    monitor.emit('lock-screen');
+    await vi.advanceTimersByTimeAsync(60_000);
+    active = true;
+    watcher.syncPolling();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(seen).toEqual([true]);
+
+    sessionLocked.mockReturnValue(null);
+    monitor.emit('resume');
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(seen).toEqual([true]);
+
+    sessionLocked.mockReturnValue(false);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(seen).toEqual([true, false]);
   });
 
   it('detects an unlock that the system event missed by probing while locked', async () => {

@@ -99,6 +99,7 @@ describe('config sync portable preference contract', () => {
       'autoCollapseTurns',
       'autoCollapseOldTurns',
       'autoCollapseOldTurnsHours',
+      'planApprovalFullText',
       'collapseCompletedActivity',
       'collapseLiveActivity',
       'liveActivityFoldDelaySec',
@@ -185,6 +186,7 @@ describe('config sync portable preference contract', () => {
       autoCollapseTurns: true,
       autoCollapseOldTurns: true,
       autoCollapseOldTurnsHours: 168,
+      planApprovalFullText: true,
       collapseCompletedActivity: true,
       collapseLiveActivity: true,
       liveActivityFoldDelaySec: 5,
@@ -265,6 +267,7 @@ describe('config sync portable preference contract', () => {
       ['autoCollapseOldTurns', 'yes'],
       ['autoCollapseOldTurnsHours', 2],
       ['autoCollapseOldTurnsHours', 24.5],
+      ['planApprovalFullText', 'yes'],
       ['maxActiveCoworkers', 0],
       ['generationStallTimeoutMin', 1.5],
       ['autoArchiveIdleDays', 1.5],
@@ -320,6 +323,21 @@ describe('config sync portable preference contract', () => {
       expect.objectContaining({
         category: 'settings',
         fields: expect.arrayContaining(['autoCollapseOldTurns', 'autoCollapseOldTurnsHours']),
+      })
+    );
+  });
+
+  it('导入计划待审批全文开关时写进状态', () => {
+    const result = planImport(
+      { ...baseState(), planApprovalFullText: false },
+      bundle({ planApprovalFullText: true }),
+      'merge'
+    );
+    expect(result.state).toMatchObject({ planApprovalFullText: true });
+    expect(result.summary).toContainEqual(
+      expect.objectContaining({
+        category: 'settings',
+        fields: expect.arrayContaining(['planApprovalFullText']),
       })
     );
   });

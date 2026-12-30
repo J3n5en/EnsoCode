@@ -53,6 +53,28 @@ describe('边框不透明度', () => {
   });
 });
 
+describe('计划待审批全文开关水合', () => {
+  const current = {
+    editMode: 'apply_patch' as const,
+    accentColor: 'theme' as const,
+    planApprovalFullText: false,
+  };
+
+  it('旧配置保留默认，已保存 true 正确恢复', () => {
+    expect(mergeSettingsState({}, current).planApprovalFullText).toBe(false);
+    expect(mergeSettingsState({ planApprovalFullText: true }, current).planApprovalFullText).toBe(
+      true
+    );
+    expect(
+      mergeSettingsState({}, { ...current, planApprovalFullText: true }).planApprovalFullText
+    ).toBe(true);
+  });
+
+  it.each([null, 'true', 1, {}])('拒绝脏值 %s', (planApprovalFullText) => {
+    expect(mergeSettingsState({ planApprovalFullText }, current).planApprovalFullText).toBe(false);
+  });
+});
+
 describe('主题与强调色设置', () => {
   const current = { editMode: 'apply_patch' as const, accentColor: 'theme' as const };
 

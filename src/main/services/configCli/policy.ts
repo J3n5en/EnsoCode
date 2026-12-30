@@ -293,6 +293,8 @@ function validateField(field: string, value: unknown): string | null {
     return 'backgroundCompaction must be { enabled: boolean, ratio: number in [0.5, 0.9], claudeNative?: boolean }';
   if (field === 'secretaryContextGenerationsEnabled' && typeof value !== 'boolean')
     return 'secretaryContextGenerationsEnabled must be a boolean';
+  if (field === 'planApprovalFullText' && typeof value !== 'boolean')
+    return 'planApprovalFullText must be a boolean';
   if (field === 'quoteSelectionButton' && typeof value !== 'boolean')
     return 'quoteSelectionButton must be a boolean';
   if (
