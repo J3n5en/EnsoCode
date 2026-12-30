@@ -54,6 +54,8 @@ export function GeneralSettings() {
   const setLanguage = useSettingsStore((state) => state.setLanguage);
   const persistentModeEnabled = useSettingsStore((state) => state.persistentModeEnabled);
   const setPersistentModeEnabled = useSettingsStore((state) => state.setPersistentModeEnabled);
+  const filesShowHiddenEntries = useSettingsStore((state) => state.filesShowHiddenEntries);
+  const setFilesShowHiddenEntries = useSettingsStore((state) => state.setFilesShowHiddenEntries);
   const { t } = useI18n();
 
   return (
@@ -100,6 +102,20 @@ export function GeneralSettings() {
 
       {/* 导入导出要在宿主桌面弹文件对话框，config-sync:* 远端一律不可调 */}
       {!isRemoteClient() && <ConfigSyncSettings />}
+      <SettingsSection rowId="general.files" title={t('Files')}>
+        <SettingsRow
+          rowId="general.filesShowHiddenEntries"
+          label={t('Show hidden and ignored entries')}
+          description={t(
+            'Show dotfiles, dot folders, and folders such as node_modules or dist in the file tree and file search. .gitignore still applies; .git stays hidden.'
+          )}
+        >
+          <SettingsSwitch
+            checked={filesShowHiddenEntries}
+            onCheckedChange={setFilesShowHiddenEntries}
+          />
+        </SettingsRow>
+      </SettingsSection>
       <FileOpeningSettings />
       <UpdateSection />
 

@@ -148,6 +148,9 @@ export const SETTINGS_DATA_COVERAGE = {
   customCaCertPath: excluded('Device-local CA certificate file path for TLS trust.'),
   gitExecutablePath: excluded('Device-local git executable path; not an Enso capability.'),
   openChangesOnFileEdit: excluded('Renderer side-panel preference; not an Enso capability.'),
+  filesShowHiddenEntries: excluded(
+    'Device-local file tree and search visibility preference; not an Enso capability.'
+  ),
   fileOpenRules: excluded('Device-local user file opening preferences; not an Enso capability.'),
   contextMenuOpen: excluded('Device-local preference for right-clicking chat file links.'),
   compactReadOnlyTools: excluded('Renderer timeline density preference; not an Enso capability.'),
@@ -424,6 +427,9 @@ export const SETTINGS_ACTION_COVERAGE = {
   setOpenChangesOnFileEdit: excluded('Renderer side-panel preference; not an Enso capability.'),
   setFileOpenRules: excluded('Device-local user file opening preferences; not an Enso capability.'),
   setContextMenuOpen: excluded('Device-local preference for right-clicking chat file links.'),
+  setFilesShowHiddenEntries: excluded(
+    'Device-local file tree and search visibility preference; not an Enso capability.'
+  ),
   setCompactReadOnlyTools: excluded(
     'Renderer timeline density preference; not an Enso capability.'
   ),

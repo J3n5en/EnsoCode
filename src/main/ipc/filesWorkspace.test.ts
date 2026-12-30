@@ -74,6 +74,13 @@ vi.mock('./settings', async () => {
         | undefined;
       return normalizeFileOpenRules(store?.state?.fileOpenRules);
     },
+    readFilesShowHiddenEntries: () => {
+      const settings = mocks.readSettings();
+      const store = settings?.['enso-settings'] as
+        | { state?: { filesShowHiddenEntries?: unknown } }
+        | undefined;
+      return store?.state?.filesShowHiddenEntries === true;
+    },
     readSshTimeoutSeconds: () => 30,
     readLocale: () => 'en',
   };
@@ -309,6 +316,86 @@ it('拒绝不匹配的会话项目且不写剪贴板', async () => {
     error: 'unavailable',
   });
   expect(mocks.writeText).not.toHaveBeenCalled();
+});
+it('本地 listDir 开关关闭保持原过滤，开启后放开点目录与默认忽略目录但跳过 .git', async () => {
+  for (const dir of ['.claude', '.git', 'node_modules', 'dist', 'src']) {
+    mkdirSync(path.join(root, dir));
+  }
+  writeFileSync(path.join(root, '.env'), 'secret');
+  writeFileSync(path.join(root, 'README.md'), 'readme');
+
+  expect(await invoke(IPC_CHANNELS.FILES_LIST_DIR, { rel: '' })).toEqual({
+    ok: true,
+    entries: [
+      { name: 'src', kind: 'dir' },
+      { name: '.env', kind: 'file' },
+      { name: 'README.md', kind: 'file' },
+    ],
+  });
+
+  mocks.readSettings.mockReturnValue({
+    'enso-settings': { state: { filesShowHiddenEntries: true } },
+  });
+  expect(await invoke(IPC_CHANNELS.FILES_LIST_DIR, { rel: '' })).toEqual({
+    ok: true,
+    entries: [
+      { name: '.claude', kind: 'dir' },
+      { name: 'dist', kind: 'dir' },
+      { name: 'node_modules', kind: 'dir' },
+      { name: 'src', kind: 'dir' },
+      { name: '.env', kind: 'file' },
+      { name: 'README.md', kind: 'file' },
+    ],
+  });
+});
+it('SSH listDir 开关关闭隐藏点前缀与默认忽略目录，开启后只跳过 .git', async () => {
+  mocks.project.kind = 'ssh';
+  const listing = '.claude/\n.env\n.git/\nnode_modules/\ndist/\nsrc/\nREADME.md\n';
+  mocks.exec.mockImplementation(async (args: string[]) =>
+    args[0] === 'ls'
+      ? { code: 0, stdout: listing, stderr: '' }
+      : { code: 0, stdout: '', stderr: '' }
+  );
+
+  const off = await invoke(IPC_CHANNELS.FILES_LIST_DIR, { rel: '' });
+  expect(off).toMatchObject({ ok: true });
+  expect(off && (off as { entries: unknown[] }).entries).toEqual(
+    expect.arrayContaining([
+      { name: 'src', kind: 'dir' },
+      { name: 'README.md', kind: 'file' },
+    ])
+  );
+  expect(off && (off as { entries: unknown[] }).entries).toHaveLength(2);
+
+  mocks.readSettings.mockReturnValue({
+    'enso-settings': { state: { filesShowHiddenEntries: true } },
+  });
+  const on = await invoke(IPC_CHANNELS.FILES_LIST_DIR, { rel: '' });
+  expect(on).toMatchObject({ ok: true });
+  expect(on && (on as { entries: unknown[] }).entries).toEqual(
+    expect.arrayContaining([
+      { name: '.claude', kind: 'dir' },
+      { name: 'dist', kind: 'dir' },
+      { name: 'node_modules', kind: 'dir' },
+      { name: 'src', kind: 'dir' },
+      { name: '.env', kind: 'file' },
+      { name: 'README.md', kind: 'file' },
+    ])
+  );
+  expect(on && (on as { entries: unknown[] }).entries).toHaveLength(6);
+});
+it('工作区搜索把隐藏条目开关传给 rg 调用', async () => {
+  mocks.readSettings.mockReturnValue({
+    'enso-settings': { state: { filesShowHiddenEntries: true } },
+  });
+  await invoke(IPC_CHANNELS.FILES_SEARCH_WORKSPACE, { query: 'foo', mode: 'names' });
+  expect(mocks.search).toHaveBeenCalledWith(
+    root,
+    expect.objectContaining({ query: 'foo', mode: 'names' }),
+    undefined,
+    expect.anything(),
+    { showHiddenEntries: true }
+  );
 });
 it('已结束 SSH 会话拒绝访问', async () => {
   mocks.conversation.lifecycle = 'ended';
@@ -747,7 +834,8 @@ it('本地搜索 cwd 来自会话而不是请求路径', async () => {
       mode: 'names',
     }),
     undefined,
-    expect.any(AbortSignal)
+    expect.any(AbortSignal),
+    { showHiddenEntries: false }
   );
 });
 // 审计 F6：同一会话每次按键（150ms 防抖）都发新搜索，Main 要取消上一个 rg；别的会话、别的窗口互不影响
@@ -1160,5 +1248,45 @@ describe('本地文件树监听与 ignored 标注', () => {
     const entries = (listed as { ok: true; entries: { name: string }[] }).entries;
     expect(entries.find((entry) => entry.name === 'kept-dir')).not.toHaveProperty('ignored');
     expect(entries.find((entry) => entry.name === '.gitignore')).not.toHaveProperty('ignored');
+  });
+
+  it('隐藏条目开关关闭时不监听已展开的隐藏/忽略目录，开启后允许 node_modules 变动触发刷新', async () => {
+    const sender = watchSender(305);
+    mkdirSync(path.join(root, 'node_modules', 'pkg'), { recursive: true });
+    mkdirSync(path.join(root, '.claude'), { recursive: true });
+    try {
+      mocks.readSettings.mockReturnValue({
+        'enso-settings': { state: { filesShowHiddenEntries: true } },
+      });
+      expect(
+        await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, {
+          dirs: ['', 'node_modules', '.claude'],
+        })
+      ).toEqual({ ok: true });
+      sender.send.mockClear();
+      writeFileSync(path.join(root, 'node_modules', 'added.txt'), 'a');
+      expect(await waitFor(() => sender.send.mock.calls.length > 0)).toBe(true);
+
+      // 切回关闭：即使 renderer 仍记住展开过的隐藏/忽略目录，Main 也要停掉对它们的监听
+      mocks.readSettings.mockReturnValue({
+        'enso-settings': { state: { filesShowHiddenEntries: false } },
+      });
+      expect(
+        await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, {
+          dirs: ['', 'node_modules', '.claude'],
+        })
+      ).toEqual({ ok: true });
+      sender.send.mockClear();
+      writeFileSync(path.join(root, 'node_modules', 'pkg', 'quiet.txt'), 'q');
+      writeFileSync(path.join(root, '.claude', 'quiet.txt'), 'q');
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      expect(sender.send).not.toHaveBeenCalled();
+
+      // 根目录的普通文件变化仍正常触发
+      writeFileSync(path.join(root, 'visible.txt'), 'v');
+      expect(await waitFor(() => sender.send.mock.calls.length > 0)).toBe(true);
+    } finally {
+      await tree(IPC_CHANNELS.FILES_TREE_WATCH_STOP, sender);
+    }
   });
 });

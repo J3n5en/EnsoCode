@@ -179,7 +179,8 @@ export class RefCountWatchers {
   }
 }
 
-export function listLocalDir(abs: string): DirEntry[] {
+export function listLocalDir(abs: string, options?: { showHiddenEntries?: boolean }): DirEntry[] {
+  const showHiddenEntries = options?.showHiddenEntries === true;
   let entries: import('node:fs').Dirent[];
   try {
     entries = readdirSync(abs, { withFileTypes: true });
@@ -189,6 +190,13 @@ export function listLocalDir(abs: string): DirEntry[] {
   const out: DirEntry[] = [];
   for (const entry of entries) {
     if (entry.name === '.' || entry.name === '..') continue;
+    if (showHiddenEntries) {
+      // .git 是唯一硬排除：gitignore 管不到它，列 git 元数据既慢又无意义
+      if (entry.name === '.git') continue;
+      if (entry.isDirectory()) out.push({ name: entry.name, kind: 'dir' });
+      else if (entry.isFile()) out.push({ name: entry.name, kind: 'file' });
+      continue;
+    }
     if (entry.isDirectory()) {
       if (IGNORED_DIR_NAMES.has(entry.name)) continue;
       if (entry.name.startsWith('.')) continue;
@@ -205,8 +213,11 @@ export function listLocalDir(abs: string): DirEntry[] {
 }
 
 /** 列目录并标注被 .gitignore 忽略的条目；无法判断时保持未标注 */
-export async function listLocalDirWithIgnored(abs: string): Promise<DirEntry[]> {
-  const entries = listLocalDir(abs);
+export async function listLocalDirWithIgnored(
+  abs: string,
+  options?: { showHiddenEntries?: boolean }
+): Promise<DirEntry[]> {
+  const entries = listLocalDir(abs, options);
   if (entries.length === 0) return entries;
   const ignored = await findGitIgnoredNames(
     abs,
@@ -280,6 +291,16 @@ export const TREE_WATCH_MAX_WAIT_MS = 1000;
 /** 这些目录在文件树里本来就不显示，内部变化不触发刷新 */
 const TREE_WATCH_SKIP_NAMES = new Set(['node_modules', '.git']);
 
+/** 相对路径是否落在当前设置下被文件树隐藏的目录里（.git 始终隐藏） */
+export function isHiddenTreeDirRel(rel: string, showHiddenEntries: boolean): boolean {
+  return rel.split(/[\\/]/).some((part) => {
+    if (!part || part === '.') return false;
+    if (part === '.git') return true;
+    if (showHiddenEntries) return false;
+    return part.startsWith('.') || IGNORED_DIR_NAMES.has(part);
+  });
+}
+
 export interface LocalTreeWatchDir {
   rel: string;
   abs: string;
@@ -288,6 +309,7 @@ export interface LocalTreeWatchDir {
 export interface LocalTreeWatchOptions {
   debounceMs?: number;
   maxWaitMs?: number;
+  showHiddenEntries?: boolean;
   /** 测试注入；返回关闭函数 */
   watchDir?: (abs: string, listener: (filename: string | Buffer | null) => void) => () => void;
 }
@@ -320,12 +342,16 @@ function defaultWatchDir(
   return close;
 }
 
-function shouldSkipWatchEvent(filename: string | Buffer | null): boolean {
+function shouldSkipWatchEvent(
+  filename: string | Buffer | null,
+  showHiddenEntries: boolean
+): boolean {
   if (filename == null) return false;
   const first = String(filename)
     .split(/[\\/]/)
     .find((part) => part && part !== '.');
-  return Boolean(first && TREE_WATCH_SKIP_NAMES.has(first));
+  if (!first) return false;
+  return showHiddenEntries ? first === '.git' : TREE_WATCH_SKIP_NAMES.has(first);
 }
 
 /**
@@ -339,6 +365,7 @@ export function watchLocalTreeDirs(
 ): () => void {
   const debounceMs = options.debounceMs ?? TREE_WATCH_DEBOUNCE_MS;
   const maxWaitMs = options.maxWaitMs ?? TREE_WATCH_MAX_WAIT_MS;
+  const showHiddenEntries = options.showHiddenEntries === true;
   const watchDir = options.watchDir ?? defaultWatchDir;
   let timer: ReturnType<typeof setTimeout> | null = null;
   let maxTimer: ReturnType<typeof setTimeout> | null = null;
@@ -367,7 +394,7 @@ export function watchLocalTreeDirs(
 
   const closers = dirs.map((dir) =>
     watchDir(dir.abs, (filename) => {
-      if (shouldSkipWatchEvent(filename)) return;
+      if (shouldSkipWatchEvent(filename, showHiddenEntries)) return;
       schedule();
     })
   );

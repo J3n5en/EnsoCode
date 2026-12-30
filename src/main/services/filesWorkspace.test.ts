@@ -2,6 +2,7 @@ import { EventEmitter } from 'node:events';
 import {
   existsSync,
   type FSWatcher,
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
@@ -29,6 +30,7 @@ import {
   createLocalDir,
   createLocalFile,
   joinUnderCwd,
+  listLocalDir,
   RefCountWatchers,
   readLocalImage,
   removeLocal,
@@ -123,6 +125,38 @@ describe('local mutate', () => {
     expect(removeLocal(tmp, tmp)).toBe('invalid-path');
     expect(removeLocal(file, tmp)).toBeNull();
     expect(existsSync(file)).toBe(false);
+  });
+});
+
+describe('listLocalDir', () => {
+  let tmp = '';
+  afterEach(() => {
+    if (tmp) rmSync(tmp, { recursive: true, force: true });
+    tmp = '';
+  });
+
+  it('默认过滤点目录和硬编码忽略目录，开启后全部放开但始终跳过 .git', () => {
+    tmp = mkdtempSync(path.join(os.tmpdir(), 'enso-list-'));
+    for (const dir of ['.claude', '.git', 'node_modules', 'dist', 'build', 'src']) {
+      mkdirSync(path.join(tmp, dir));
+    }
+    writeFileSync(path.join(tmp, '.env'), 'secret');
+    writeFileSync(path.join(tmp, 'README.md'), 'readme');
+
+    expect(listLocalDir(tmp)).toEqual([
+      { name: 'src', kind: 'dir' },
+      { name: '.env', kind: 'file' },
+      { name: 'README.md', kind: 'file' },
+    ]);
+    expect(listLocalDir(tmp, { showHiddenEntries: true })).toEqual([
+      { name: '.claude', kind: 'dir' },
+      { name: 'build', kind: 'dir' },
+      { name: 'dist', kind: 'dir' },
+      { name: 'node_modules', kind: 'dir' },
+      { name: 'src', kind: 'dir' },
+      { name: '.env', kind: 'file' },
+      { name: 'README.md', kind: 'file' },
+    ]);
   });
 });
 
@@ -272,6 +306,33 @@ describe('watchLocalTreeDirs', () => {
       vi.advanceTimersByTime(500);
       expect(onChange).not.toHaveBeenCalled();
       listener?.('src');
+      vi.advanceTimersByTime(100);
+      expect(onChange).toHaveBeenCalledTimes(1);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('showHiddenEntries 开启后不再跳过 node_modules 事件，仍跳过 .git', () => {
+    vi.useFakeTimers();
+    try {
+      let listener: ((filename: string | Buffer | null) => void) | undefined;
+      const onChange = vi.fn();
+      const stop = watchLocalTreeDirs([{ rel: '', abs: '/root' }], onChange, {
+        debounceMs: 100,
+        showHiddenEntries: true,
+        watchDir: (_abs, next) => {
+          listener = next;
+          return () => undefined;
+        },
+      });
+      listener?.('.git');
+      listener?.('./.git/index.lock');
+      vi.advanceTimersByTime(500);
+      expect(onChange).not.toHaveBeenCalled();
+
+      listener?.('node_modules');
       vi.advanceTimersByTime(100);
       expect(onChange).toHaveBeenCalledTimes(1);
       stop();

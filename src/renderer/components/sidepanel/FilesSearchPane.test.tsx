@@ -5,8 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type FilesSearchFileActions, FilesSearchPane } from './FilesSearchPane';
 
 const search = vi.hoisted(() => vi.fn());
+const settingsState = vi.hoisted(() => ({ filesShowHiddenEntries: false }));
 
 vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock('@/stores/settings', () => ({
+  useSettingsStore: (select: (state: { filesShowHiddenEntries: boolean }) => unknown) =>
+    select(settingsState),
+}));
 vi.mock('@/components/ui/button', () => ({
   Button: ({
     variant: _variant,
@@ -121,6 +126,7 @@ function item(label: string): HTMLButtonElement | undefined {
 }
 
 beforeEach(() => {
+  settingsState.filesShowHiddenEntries = false;
   const dom = parseHTML('<html><body><div id="root"></div></body></html>');
   vi.stubGlobal('window', dom.window);
   vi.stubGlobal('document', dom.document);
@@ -190,5 +196,22 @@ describe('FilesSearchPane context menu', () => {
       item('Delete')?.click();
     });
     expect(menu.onDelete).toHaveBeenCalledWith('docs/readme.md', 'readme.md');
+  });
+});
+
+describe('FilesSearchPane 隐藏条目开关刷新', () => {
+  it('开关变化后重新发起搜索', async () => {
+    search.mockResolvedValue({ ok: true, mode: 'names', hits: [] });
+    const menu = actions();
+    await render({ menu, onOpenFile: menu.onOpenFile });
+    await searchFor('app');
+    expect(search).toHaveBeenCalledTimes(1);
+
+    settingsState.filesShowHiddenEntries = true;
+    await render({ menu, onOpenFile: menu.onOpenFile });
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    });
+    expect(search).toHaveBeenCalledTimes(2);
   });
 });

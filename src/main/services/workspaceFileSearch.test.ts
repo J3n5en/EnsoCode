@@ -99,6 +99,32 @@ describe('rg args', () => {
     expect(buildNameSearchArgs()).toEqual(
       expect.arrayContaining(['--files', '--glob', '!node_modules/**', '.'])
     );
+    expect(buildNameSearchArgs()).not.toContain('--hidden');
+  });
+
+  it('隐藏条目模式带 --hidden，去掉默认忽略目录，只保留 .git 排除', () => {
+    const names = buildNameSearchArgs({ showHiddenEntries: true });
+    expect(names).toEqual(
+      expect.arrayContaining(['--files', '--hidden', '--glob', '!.git/**', '.'])
+    );
+    expect(names).not.toContain('!node_modules/**');
+    expect(names).not.toContain('!dist/**');
+    expect(names).not.toContain('!build/**');
+    expect(names).not.toContain('!*.lock');
+
+    const content = buildContentSearchArgs({
+      query: 'token',
+      caseSensitive: false,
+      wholeWord: false,
+      regex: false,
+      showHiddenEntries: true,
+    });
+    expect(content).toEqual(
+      expect.arrayContaining(['--hidden', '--glob', '!.git/**', '--', 'token', '.'])
+    );
+    expect(content).not.toContain('!node_modules/**');
+    expect(content).not.toContain('!dist/**');
+    expect(content).not.toContain('!build/**');
   });
 
   it('内容搜索在 -- 之后才放查询', () => {
@@ -164,6 +190,29 @@ describe('searchWorkspaceFiles', () => {
     ).resolves.toEqual({ ok: true, mode: 'content', hits: [], truncated: false });
     expect(run).not.toHaveBeenCalled();
   });
+
+  it('names 模式把隐藏条目选项传给参数构造', async () => {
+    const run = vi.fn(async () => ({ code: 0, stdout: '' }));
+    await searchWorkspaceFiles(
+      '/tmp/ws',
+      {
+        conversationId: 'c',
+        projectId: 'p',
+        query: 'chat',
+        mode: 'names',
+        maxResults: 10,
+        caseSensitive: false,
+        wholeWord: false,
+        regex: false,
+      },
+      run,
+      undefined,
+      { showHiddenEntries: true }
+    );
+    expect(run).toHaveBeenCalledWith(buildNameSearchArgs({ showHiddenEntries: true }), '/tmp/ws', {
+      signal: undefined,
+    });
+  });
 });
 
 describe('searchWorkspaceFiles 真机 rg', () => {
@@ -204,6 +253,111 @@ describe('searchWorkspaceFiles 真机 rg', () => {
         line: 1,
         content: 'uniqueTokenAlpha',
       });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('开启隐藏条目后能搜到点目录与 node_modules，仍尊重 .gitignore 并跳过 .git', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-rg-hidden-'));
+    try {
+      fs.mkdirSync(path.join(tmp, '.git'));
+      fs.writeFileSync(path.join(tmp, '.git', 'config'), 'hiddenToken\n');
+      fs.writeFileSync(path.join(tmp, '.gitignore'), 'ignored-by-git/\n');
+      fs.mkdirSync(path.join(tmp, '.claude'));
+      fs.writeFileSync(path.join(tmp, '.claude', 'settings.json'), 'hiddenToken\n');
+      fs.mkdirSync(path.join(tmp, 'node_modules', 'pkg'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'node_modules', 'pkg', 'index.js'), 'hiddenToken\n');
+      fs.mkdirSync(path.join(tmp, 'ignored-by-git'));
+      fs.writeFileSync(path.join(tmp, 'ignored-by-git', 'secret.txt'), 'hiddenToken\n');
+      const request = {
+        conversationId: 'c',
+        projectId: 'p',
+        query: 'hiddenToken',
+        mode: 'content' as const,
+        maxResults: 50,
+        caseSensitive: false,
+        wholeWord: false,
+        regex: false,
+      };
+
+      const off = await searchWorkspaceFiles(tmp, request);
+      expect(off.ok).toBe(true);
+      if (!off.ok || off.mode !== 'content') throw new Error('expected content hits');
+      expect(off.hits).toEqual([]);
+
+      const on = await searchWorkspaceFiles(tmp, request, undefined, undefined, {
+        showHiddenEntries: true,
+      });
+      expect(on.ok).toBe(true);
+      if (!on.ok || on.mode !== 'content') throw new Error('expected content hits');
+      const paths = on.hits.map((hit) => hit.relativePath).sort();
+      expect(paths).toEqual(['.claude/settings.json', 'node_modules/pkg/index.js']);
+
+      const names = await searchWorkspaceFiles(
+        tmp,
+        { ...request, query: 'settings', mode: 'names' },
+        undefined,
+        undefined,
+        { showHiddenEntries: true }
+      );
+      expect(names).toEqual({
+        ok: true,
+        mode: 'names',
+        hits: [{ relativePath: '.claude/settings.json', name: 'settings.json' }],
+      });
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('开启隐藏条目后跳过 worktree .git 文件和嵌套 .git 目录，但保留 .github 与 .gitignore', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-rg-worktree-git-'));
+    try {
+      fs.writeFileSync(path.join(tmp, '.git'), 'gitdirToken\n');
+      fs.mkdirSync(path.join(tmp, 'sub'));
+      fs.writeFileSync(path.join(tmp, 'sub', '.git'), 'gitdirToken\n');
+      fs.mkdirSync(path.join(tmp, 'nested', '.git'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'nested', '.git', 'config'), 'gitdirToken\n');
+      fs.writeFileSync(path.join(tmp, '.gitignore'), '# gitdirToken\n');
+      fs.mkdirSync(path.join(tmp, '.github', 'workflows'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, '.github', 'workflows', 'ci.yml'), 'name: gitdirToken\n');
+      const base = {
+        conversationId: 'c',
+        projectId: 'p',
+        maxResults: 50,
+        caseSensitive: false,
+        wholeWord: false,
+        regex: false,
+      };
+
+      const content = await searchWorkspaceFiles(
+        tmp,
+        { ...base, query: 'gitdirToken', mode: 'content' },
+        undefined,
+        undefined,
+        { showHiddenEntries: true }
+      );
+      expect(content.ok).toBe(true);
+      if (!content.ok || content.mode !== 'content') throw new Error('expected content hits');
+      expect(content.hits.map((hit) => hit.relativePath).sort()).toEqual([
+        '.github/workflows/ci.yml',
+        '.gitignore',
+      ]);
+
+      const names = await searchWorkspaceFiles(
+        tmp,
+        { ...base, query: '.git', mode: 'names' },
+        undefined,
+        undefined,
+        { showHiddenEntries: true }
+      );
+      expect(names.ok).toBe(true);
+      if (!names.ok || names.mode !== 'names') throw new Error('expected name hits');
+      expect(names.hits.map((hit) => hit.relativePath).sort()).toEqual([
+        '.github/workflows/ci.yml',
+        '.gitignore',
+      ]);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }

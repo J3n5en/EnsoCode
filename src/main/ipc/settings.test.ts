@@ -127,6 +127,25 @@ describe('settings广播策略', () => {
     ).toEqual(settings.readFileOpenRules());
   });
 
+  it('文件树隐藏条目开关默认关闭，随配置同步且写入后 Main 可读', async () => {
+    const settings = await import('./settings');
+    expect(settings.SETTINGS_STATE_FIELDS).toContain('filesShowHiddenEntries');
+    expect(settings.CONFIG_SYNC_COMMIT_FIELDS).toContain('filesShowHiddenEntries');
+    expect(settings.readFilesShowHiddenEntries()).toBe(false);
+    expect(settings.patchSettingsState('filesShowHiddenEntries', true)).toMatchObject({ ok: true });
+    expect(settings.readFilesShowHiddenEntries()).toBe(true);
+    expect(settings.patchSettingsState('filesShowHiddenEntries', 'yes')).toMatchObject({
+      ok: false,
+    });
+    expect(settings.patchSettingsState('filesShowHiddenEntries', 1)).toMatchObject({ ok: false });
+    expect(settings.readFilesShowHiddenEntries()).toBe(true);
+    expect(settings.patchSettingsState('filesShowHiddenEntries', false)).toMatchObject({
+      ok: true,
+    });
+    expect(settings.readFilesShowHiddenEntries()).toBe(false);
+    settings.flushSettings();
+  });
+
   it('renderer 持久化入口同样拒绝脏规则，不覆盖上一份本机规则', async () => {
     const settings = await import('./settings');
     settings.registerSettingsHandlers();

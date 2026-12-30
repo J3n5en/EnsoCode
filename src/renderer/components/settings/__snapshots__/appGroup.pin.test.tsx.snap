@@ -826,6 +826,19 @@ exports[`应用组设置迁移前后行为一致 > 展开所有折叠子项后�
     "row": "general.compactReserveTokens",
   },
   {
+    "current": "false",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "filesShowHiddenEntries": true,
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "general.filesShowHiddenEntries",
+  },
+  {
     "current": {
       "generationStallTimeoutMin": 0,
     },
@@ -2259,6 +2272,19 @@ exports[`应用组设置迁移前后行为一致 > 每个控件的当前值（�
     "row": "general.compactReserveTokens",
   },
   {
+    "current": "false",
+    "effects": [
+      {
+        "api": [],
+        "store": {
+          "filesShowHiddenEntries": true,
+        },
+      },
+    ],
+    "kind": "switch",
+    "row": "general.filesShowHiddenEntries",
+  },
+  {
     "current": {
       "generationStallTimeoutMin": 0,
     },
@@ -2564,6 +2590,8 @@ exports[`应用组设置迁移前后行为一致 > 深链行 id 一个不少 1`]
   "general.configSync",
   "general.current-version",
   "general.ensoCommand",
+  "general.files",
+  "general.filesShowHiddenEntries",
   "general.finderQuickAction",
   "general.generationStallTimeout",
   "general.git",

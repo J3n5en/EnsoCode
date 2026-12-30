@@ -20,6 +20,11 @@ const EXCLUDE_GLOBS = [
   '!*.lock',
   '!package-lock.json',
 ];
+const HIDDEN_MODE_EXCLUDE_GLOBS = ['!.git', '!.git/**'];
+
+function searchExcludeGlobs(showHiddenEntries: boolean): string[] {
+  return showHiddenEntries ? HIDDEN_MODE_EXCLUDE_GLOBS : EXCLUDE_GLOBS;
+}
 
 /**
  * rg 跑完的结果；`failure` 只在进程根本没跑起来（missing）、被我们掐掉（timeout）
@@ -122,8 +127,14 @@ export function parseRipgrepJsonMatch(line: string, root: string): FilesSearchCo
   };
 }
 
-export function buildNameSearchArgs(): string[] {
-  return ['--files', ...EXCLUDE_GLOBS.flatMap((glob) => ['--glob', glob]), '.'];
+export function buildNameSearchArgs(options?: { showHiddenEntries?: boolean }): string[] {
+  const showHiddenEntries = options?.showHiddenEntries === true;
+  return [
+    '--files',
+    ...(showHiddenEntries ? ['--hidden'] : []),
+    ...searchExcludeGlobs(showHiddenEntries).flatMap((glob) => ['--glob', glob]),
+    '.',
+  ];
 }
 
 export function buildContentSearchArgs(opts: {
@@ -131,7 +142,9 @@ export function buildContentSearchArgs(opts: {
   caseSensitive: boolean;
   wholeWord: boolean;
   regex: boolean;
+  showHiddenEntries?: boolean;
 }): string[] {
+  const showHiddenEntries = opts.showHiddenEntries === true;
   const args = [
     '--json',
     '--line-number',
@@ -140,7 +153,8 @@ export function buildContentSearchArgs(opts: {
     '100',
     '--max-filesize',
     '1M',
-    ...EXCLUDE_GLOBS.flatMap((glob) => ['--glob', glob]),
+    ...(showHiddenEntries ? ['--hidden'] : []),
+    ...searchExcludeGlobs(showHiddenEntries).flatMap((glob) => ['--glob', glob]),
   ];
   if (!opts.caseSensitive) args.push('-i');
   if (opts.wholeWord) args.push('-w');
@@ -333,11 +347,13 @@ export async function searchWorkspaceFiles(
   cwd: string,
   request: ParsedWorkspaceFileSearchRequest,
   run: RgRunner = spawnRipgrep,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options?: { showHiddenEntries?: boolean }
 ): Promise<FilesSearchResult> {
+  const showHiddenEntries = options?.showHiddenEntries === true;
   if (request.mode === 'names') {
     if (!request.query.trim()) return { ok: true, mode: 'names', hits: [] };
-    const names = await run(buildNameSearchArgs(), cwd, { signal });
+    const names = await run(buildNameSearchArgs({ showHiddenEntries }), cwd, { signal });
     if (names.code === 2) return { ok: false, error: failureCode(names) };
     const { stdout } = names;
     return {
@@ -356,6 +372,7 @@ export async function searchWorkspaceFiles(
       caseSensitive: request.caseSensitive,
       wholeWord: request.wholeWord,
       regex: request.regex,
+      showHiddenEntries,
     }),
     cwd,
     {

@@ -15,7 +15,9 @@ const harness = vi.hoisted(() => ({
     listDir: vi.fn(),
     createFile: vi.fn(),
     rename: vi.fn(),
+    watchTreeStart: vi.fn(async () => ({ ok: true })),
   },
+  filesShowHiddenEntries: false,
   toast: vi.fn(),
   project: { id: 'project', path: '/workspace' } as { id: string; path: string; kind?: string },
   sessions: {
@@ -45,7 +47,10 @@ vi.mock('@/stores/sidePanel', async (importActual) => ({
 }));
 vi.mock('@/stores/settings', () => ({
   useSettingsStore: (select: (state: unknown) => unknown) =>
-    select({ projects: [harness.project] }),
+    select({
+      projects: [harness.project],
+      filesShowHiddenEntries: harness.filesShowHiddenEntries,
+    }),
 }));
 vi.mock('@/stores/sessions/timeline', () => ({
   buildTimeline: () => [],
@@ -270,7 +275,7 @@ beforeEach(() => {
         watchStart: vi.fn(async () => ({ ok: true })),
         watchStop: vi.fn(async () => ({ ok: true })),
         onChange: () => vi.fn(),
-        watchTreeStart: vi.fn(async () => ({ ok: true })),
+        watchTreeStart: harness.files.watchTreeStart,
         watchTreeStop: vi.fn(async () => ({ ok: true })),
         onTreeChange: () => vi.fn(),
       },
@@ -285,6 +290,8 @@ beforeEach(() => {
     .mockResolvedValue({ ok: true, entries: [{ name: 'README.md', kind: 'file' }] });
   harness.files.createFile.mockReset();
   harness.files.rename.mockReset();
+  harness.files.watchTreeStart.mockReset().mockResolvedValue({ ok: true });
+  harness.filesShowHiddenEntries = false;
   harness.project = { id: 'project', path: '/workspace' };
   harness.sessions.activeId = 'a';
   harness.sidePanel.uiByConversation = {
@@ -490,5 +497,16 @@ describe('FilesView 文件树宽度', () => {
     const tree = container.querySelector('[data-dock="a"] .w-full') as HTMLElement | null;
     expect(tree).not.toBeNull();
     expect(tree?.style.width).toBe('');
+  });
+
+  it('切换隐藏条目开关后刷新目录列表并重新同步树监听', async () => {
+    await mountDocks(['a']);
+    expect(harness.files.listDir).toHaveBeenCalledTimes(1);
+    expect(harness.files.watchTreeStart).toHaveBeenCalledTimes(1);
+
+    harness.filesShowHiddenEntries = true;
+    await mountDocks(['a']);
+    expect(harness.files.listDir).toHaveBeenCalledTimes(2);
+    expect(harness.files.watchTreeStart).toHaveBeenCalledTimes(2);
   });
 });

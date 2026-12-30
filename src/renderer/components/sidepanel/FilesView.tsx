@@ -196,6 +196,7 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
   }>(null);
   const [confirmDelete, setConfirmDelete] = useState<null | { rel: string; name: string }>(null);
   const project = useSettingsStore((s) => s.projects.find((p) => p.id === projectId));
+  const filesShowHiddenEntries = useSettingsStore((s) => s.filesShowHiddenEntries);
   // 宿主桌面操作（定位、复制文件、内置浏览器）：SSH 项目与远程客户端都不可用
   const local = project?.kind !== 'ssh' && !window.electronAPI.remote;
   // 内置工具里关了浏览器：右键菜单不再提供「在浏览器中打开」
@@ -500,6 +501,12 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
   const seenWritesEpochRef = useRef(historyBaseIndex);
 
   const bumpTree = useCallback(() => setTreeGen((n) => n + 1), []);
+  const prevFilesShowHiddenEntriesRef = useRef(filesShowHiddenEntries);
+  useEffect(() => {
+    if (prevFilesShowHiddenEntriesRef.current === filesShowHiddenEntries) return;
+    prevFilesShowHiddenEntriesRef.current = filesShowHiddenEntries;
+    bumpTree();
+  }, [bumpTree, filesShowHiddenEntries]);
   const [treeWatchUnsupported, setTreeWatchUnsupported] = useState(false);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 切换会话或项目时重置 unsupported 缓存
   useEffect(() => {
@@ -530,6 +537,8 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
   useEffect(() => {
     if (!treeWatchActive) return;
     let alive = true;
+    // 隐藏条目开关切换后同步更新主进程的树监听过滤与目录集合
+    void filesShowHiddenEntries;
     const dirs = watchedDirsKey.split('\0');
     void window.electronAPI.workspaceFiles.watchTreeStart({ ...req, dirs }).then((result) => {
       if (alive && !result.ok && result.error === 'unsupported') {
@@ -539,7 +548,7 @@ export function FilesView({ conversationId, projectId }: FilesViewProps) {
     return () => {
       alive = false;
     };
-  }, [req, treeWatchActive, watchedDirsKey]);
+  }, [filesShowHiddenEntries, req, treeWatchActive, watchedDirsKey]);
   const wasWatchPausedRef = useRef(!treeWatchEnabled);
   useEffect(() => {
     if (!treeWatchEnabled) {

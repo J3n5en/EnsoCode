@@ -197,3 +197,22 @@ describe('planApprovalFullText', () => {
     expect(planSet({}, 'planApprovalFullText', 1, fields)).toMatchObject({ ok: false });
   });
 });
+
+describe('filesShowHiddenEntries', () => {
+  it('缺键状态下也拒绝非布尔值，合法布尔值通过', () => {
+    const fields = ['filesShowHiddenEntries'];
+    expect(planSet({}, 'filesShowHiddenEntries', true, fields)).toMatchObject({
+      ok: true,
+      field: 'filesShowHiddenEntries',
+      value: true,
+    });
+    expect(planSet({}, 'filesShowHiddenEntries', false, fields)).toMatchObject({
+      ok: true,
+      field: 'filesShowHiddenEntries',
+      value: false,
+    });
+    expect(planSet({}, 'filesShowHiddenEntries', 'yes', fields)).toMatchObject({ ok: false });
+    expect(planSet({}, 'filesShowHiddenEntries', 1, fields)).toMatchObject({ ok: false });
+    expect(planSet({}, 'filesShowHiddenEntries', null, fields)).toMatchObject({ ok: false });
+  });
+});

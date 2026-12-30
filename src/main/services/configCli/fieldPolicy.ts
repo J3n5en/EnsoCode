@@ -74,6 +74,7 @@ export const CLI_FIELD_POLICY = {
   customCaCertPath: 'default',
   gitExecutablePath: 'default',
   openChangesOnFileEdit: 'default',
+  filesShowHiddenEntries: 'default',
   fileOpenRules: 'read-only',
   contextMenuOpen: 'read-only',
   compactReadOnlyTools: 'default',

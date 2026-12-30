@@ -34,6 +34,7 @@ import {
   createLocalFile,
   EDITOR_MAX_BYTES,
   IGNORED_DIR_NAMES,
+  isHiddenTreeDirRel,
   joinUnderCwd,
   listLocalDirWithIgnored,
   RefCountWatchers,
@@ -60,6 +61,7 @@ import { getSourceAuthorityRegistry } from './agent';
 import {
   readContextMenuOpen,
   readFileOpenRules,
+  readFilesShowHiddenEntries,
   readLocale,
   readSshTimeoutSeconds,
 } from './settings';
@@ -288,6 +290,7 @@ export function registerFilesWorkspaceHandlers(): void {
     async (_event, request: unknown): Promise<FilesListResult> => {
       const parsed = parseRequest(request);
       if (!parsed) return { ok: false, error: 'unavailable' };
+      const showHiddenEntries = readFilesShowHiddenEntries();
       const ssh = createProjectSsh(parsed.projectId);
       if (ssh) {
         const abs = await resolveRemoteUnderCwd(ssh, parsed.rel);
@@ -304,7 +307,12 @@ export function registerFilesWorkspaceHandlers(): void {
           .flatMap((name) => {
             const dir = name.endsWith('/');
             const base = dir ? name.slice(0, -1) : name;
-            if (!base || base.startsWith('.')) return [];
+            if (!base) return [];
+            if (showHiddenEntries) {
+              if (base === '.git') return [];
+              return [{ name: base, kind: dir ? ('dir' as const) : ('file' as const) }];
+            }
+            if (base.startsWith('.')) return [];
             if (dir && IGNORED_DIR_NAMES.has(base)) return [];
             return [{ name: base, kind: dir ? ('dir' as const) : ('file' as const) }];
           });
@@ -314,7 +322,7 @@ export function registerFilesWorkspaceHandlers(): void {
       if (!cwd) return { ok: false, error: 'unavailable' };
       const abs = resolveLocalUnderCwd(cwd, parsed.rel);
       if (!abs) return { ok: false, error: 'invalid-path' };
-      return { ok: true, entries: await listLocalDirWithIgnored(abs) };
+      return { ok: true, entries: await listLocalDirWithIgnored(abs, { showHiddenEntries }) };
     }
   );
 
@@ -534,31 +542,37 @@ export function registerFilesWorkspaceHandlers(): void {
       const cwd = resolveLocalCwd(parsed.conversationId, parsed.projectId);
       if (!cwd) return { ok: false, error: 'unavailable' };
       const dirs = [...new Set(rawDirs)];
+      const showHiddenEntries = readFilesShowHiddenEntries();
       const targets: { rel: string; abs: string }[] = [];
       const seenAbs = new Set<string>();
       for (const rel of dirs) {
         const abs = resolveLocalUnderCwd(cwd, rel);
         if (!abs) return { ok: false, error: 'invalid-path' };
+        if (isHiddenTreeDirRel(rel, showHiddenEntries)) continue;
         if (seenAbs.has(abs)) continue;
         seenAbs.add(abs);
         targets.push({ rel, abs });
       }
       const key = treeWatchKey(event.sender.id, parsed.conversationId);
-      const signature = targets
-        .map((target) => target.abs)
-        .sort()
-        .join('\0');
+      const signature = [
+        showHiddenEntries ? '1' : '0',
+        ...targets.map((target) => target.abs).sort(),
+      ].join('\0');
       const existing = treeWatches.get(key);
       if (existing?.signature === signature) return { ok: true };
       existing?.stop();
-      const stop = watchLocalTreeDirs(targets, () => {
-        if (event.sender.isDestroyed()) return;
-        const payload: FilesTreeWatchEvent = {
-          conversationId: parsed.conversationId,
-          type: 'change',
-        };
-        event.sender.send(IPC_CHANNELS.FILES_TREE_WATCH_EVENT, payload);
-      });
+      const stop = watchLocalTreeDirs(
+        targets,
+        () => {
+          if (event.sender.isDestroyed()) return;
+          const payload: FilesTreeWatchEvent = {
+            conversationId: parsed.conversationId,
+            type: 'change',
+          };
+          event.sender.send(IPC_CHANNELS.FILES_TREE_WATCH_EVENT, payload);
+        },
+        { showHiddenEntries }
+      );
       treeWatches.set(key, { stop, signature });
       return { ok: true };
     }
@@ -841,7 +855,9 @@ export function registerFilesWorkspaceHandlers(): void {
     const controller = new AbortController();
     workspaceSearches.set(key, controller);
     try {
-      return await searchWorkspaceFiles(cwd, parsedSearch, undefined, controller.signal);
+      return await searchWorkspaceFiles(cwd, parsedSearch, undefined, controller.signal, {
+        showHiddenEntries: readFilesShowHiddenEntries(),
+      });
     } finally {
       if (workspaceSearches.get(key) === controller) workspaceSearches.delete(key);
     }
