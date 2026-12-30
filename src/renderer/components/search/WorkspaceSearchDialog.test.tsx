@@ -116,6 +116,14 @@ vi.mock('@/stores/sessions', async () => {
   }));
   return { useSessionsStore };
 });
+vi.mock('@/components/chat/TimelineRow', () => ({
+  TimelineRow: ({ item }: { item: { kind: string; text?: string; name?: string } }) =>
+    createElement('div', { 'data-timeline-kind': item.kind }, item.text ?? item.name ?? item.kind),
+}));
+vi.mock('@/components/chat/thinkingCollapse', () => ({
+  ThinkingCollapseProvider: ({ children }: { children?: ReactNode }) =>
+    createElement('div', null, children),
+}));
 vi.mock('lucide-react', () => {
   const Icon = () => createElement('span');
   return {
@@ -125,6 +133,7 @@ vi.mock('lucide-react', () => {
     Folder: Icon,
     Globe: Icon,
     MessageCircle: Icon,
+    MessageCircleQuestion: Icon,
     Plus: Icon,
     Settings: Icon,
     Sparkles: Icon,
@@ -391,11 +400,11 @@ describe('WorkspaceSearchDialog cold query', () => {
     expect(zhTranslations.User).toBeTypeOf('string');
   });
 
-  it('预览消息角色使用当前语言译文', async () => {
-    i18nMock.translations.User = '用户';
+  it('会话预览复用 TimelineRow 渲染消息正文', async () => {
     await renderDialog();
     await typeQuery('hello');
-    expect(container.textContent).toContain('用户');
+    const row = container.querySelector('[data-timeline-kind="user"]');
+    expect(row?.textContent).toContain('hello');
   });
 
   it('查询变化后旧的文件命中立即失效', async () => {

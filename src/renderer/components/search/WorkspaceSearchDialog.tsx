@@ -769,6 +769,9 @@ export function WorkspaceSearchDialog({
           archived: conversation.archived,
         },
         projectName: projectNameOf(conversation.projectId),
+        projectPath: projects.find((item) => item.id === conversation.projectId)?.path,
+        secretarySession:
+          projects.find((item) => item.id === conversation.projectId)?.kind === 'secretary',
         lastActiveAt: conversationActivityAt(conversation),
         messages: conversation.messages,
         onOpen: () =>
@@ -819,6 +822,8 @@ export function WorkspaceSearchDialog({
         key,
         hit,
         projectName: projectNameOf(hit.projectId),
+        projectPath: projects.find((item) => item.id === hit.projectId)?.path,
+        secretarySession: projects.find((item) => item.id === hit.projectId)?.kind === 'secretary',
         lastActiveAt: conversation ? conversationActivityAt(conversation) : undefined,
         parentTitle: parentId ? conversations[parentId]?.title || t('New conversation') : undefined,
         messages: conversation ? sideQuestionOwnMessages(conversation) : undefined,
