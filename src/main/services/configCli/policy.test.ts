@@ -179,3 +179,21 @@ describe('backgroundCompaction', () => {
     ).toBe(false);
   });
 });
+
+describe('planApprovalFullText', () => {
+  it('缺键状态下也拒绝非布尔值，合法布尔值通过', () => {
+    const fields = ['planApprovalFullText'];
+    expect(planSet({}, 'planApprovalFullText', true, fields)).toMatchObject({
+      ok: true,
+      field: 'planApprovalFullText',
+      value: true,
+    });
+    expect(planSet({}, 'planApprovalFullText', false, fields)).toMatchObject({
+      ok: true,
+      field: 'planApprovalFullText',
+      value: false,
+    });
+    expect(planSet({}, 'planApprovalFullText', 'yes', fields)).toMatchObject({ ok: false });
+    expect(planSet({}, 'planApprovalFullText', 1, fields)).toMatchObject({ ok: false });
+  });
+});

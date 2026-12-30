@@ -22,14 +22,14 @@ import {
 } from './ApprovalModePicker';
 import { Markdown } from './Markdown';
 
-const BAR = 'mb-1 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2 text-xs';
+const BAR = 'mb-1 min-w-0 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2 text-xs';
 
 function PlanPreview({ doc, full = false }: { doc: PlanDoc; full?: boolean }) {
   return (
     <div
       data-enso="plan-preview"
       className={cn(
-        'mt-2 rounded-md border border-border/60 bg-background/60 px-3 py-2 text-sm',
+        'mt-2 min-w-0 rounded-md border border-border/60 bg-background/60 px-3 py-2 text-sm [overflow-wrap:anywhere]',
         !full && 'max-h-72 overflow-y-auto'
       )}
     >

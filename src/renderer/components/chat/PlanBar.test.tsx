@@ -121,6 +121,7 @@ beforeEach(() => {
   harness.planApprovalFullText = false;
   harness.settingsListeners.clear();
   harness.respondPlan.mockReset().mockResolvedValue(null);
+  harness.setApprovalMode.mockReset();
   harness.addToast.mockReset();
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -238,12 +239,71 @@ describe('PlanBar 待审批计划展示方式', () => {
     expect(preview()?.textContent).toContain('Plan body');
     expect(preview()?.className).not.toContain('max-h-72');
     expect(preview()?.className).not.toContain('overflow-y-auto');
+    expect(review()?.className).toContain('min-w-0');
+    expect(preview()?.className).toContain('min-w-0');
+    expect(preview()?.className).toContain('[overflow-wrap:anywhere]');
     expect(titleToggle()).toBeNull();
     expect(button('Approve and execute')).toBeTruthy();
     expect(button('Request changes')).toBeTruthy();
     expect(button('Discard and exit plan mode')).toBeTruthy();
     await act(async () => button('Approve and execute').click());
     expect(harness.respondPlan).toHaveBeenCalledWith('conv-1', 'p1', 'approve', undefined);
+  });
+
+  it('开启全文时：修改意见、放弃、档位切换可用，且执行中计划条不受影响', async () => {
+    setPlanApprovalFullText(true);
+    const mountWith = (planId: string, approvalMode: 'supervised' | 'full' = 'full') =>
+      act(async () =>
+        root.render(
+          <PlanBar
+            conversationId="conv-1"
+            planState={{
+              ...planState,
+              pending: { planId, title: 'Refactor login', text: 'Plan body' },
+            }}
+            approvalMode={approvalMode}
+          />
+        )
+      );
+
+    await mountWith('p1-revise');
+    await act(async () => button('Request changes').click());
+    await type('Keep section 2 short');
+    await act(async () => button('Send feedback').click());
+    expect(harness.respondPlan).toHaveBeenCalledWith(
+      'conv-1',
+      'p1-revise',
+      'revise',
+      'Keep section 2 short'
+    );
+
+    await mountWith('p1-mode', 'supervised');
+    const modeOption = container.querySelector('[data-popover-popup] button') as HTMLButtonElement;
+    await act(async () => modeOption.click());
+    expect(harness.setApprovalMode).toHaveBeenCalledWith('conv-1', 'full');
+    expect(harness.respondPlan).toHaveBeenCalledWith('conv-1', 'p1-mode', 'approve', undefined);
+
+    await mountWith('p1-discard');
+    await act(async () => button('Discard and exit plan mode').click());
+    expect(harness.respondPlan).toHaveBeenCalledWith('conv-1', 'p1-discard', 'discard', undefined);
+
+    const executingState: PlanState = {
+      active: false,
+      executing: { planId: 'p2', title: 'Executing plan', text: 'Step 1' },
+      resolutions: { p1: 'approved' },
+    };
+    await act(async () =>
+      root.render(
+        <PlanBar conversationId="conv-1" planState={executingState} approvalMode="full" />
+      )
+    );
+    expect(preview()).toBeNull();
+    const execToggle = container.querySelector(
+      'button[title="Executing plan"]'
+    ) as HTMLButtonElement;
+    await act(async () => execToggle.click());
+    expect(preview()?.className).toContain('max-h-72');
+    expect(preview()?.className).toContain('overflow-y-auto');
   });
 
   it('开关热切换后已挂载的审批框同步更新', async () => {
