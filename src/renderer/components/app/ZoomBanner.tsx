@@ -5,7 +5,7 @@ import {
 } from '@shared/zoomBanner';
 import { AnimatePresence, motion } from 'framer-motion';
 import { X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useI18n } from '@/i18n';
 import { formatBinding } from '@/lib/keybindings';
 import { heightVariants, heightVariantsReduced, usePrefersReducedMotion } from '@/lib/motion';
@@ -21,11 +21,18 @@ export function ZoomBanner() {
   const [dismissedPercent, setDismissedPercent] = useState<number | null>(() =>
     readDismissedZoomPercent(localStorage.getItem(ZOOM_BANNER_DISMISSED_KEY))
   );
+  const mountedRef = useRef(true);
+  const resettingRef = useRef(false);
+  const dismissSeqRef = useRef(0);
 
   useEffect(() => {
+    mountedRef.current = true;
     const onResize = () => setPercent(currentZoomPercent());
     window.addEventListener('resize', onResize);
-    return () => window.removeEventListener('resize', onResize);
+    return () => {
+      mountedRef.current = false;
+      window.removeEventListener('resize', onResize);
+    };
   }, []);
 
   const visible = isZoomBannerVisible(percent, dismissedPercent);
@@ -51,11 +58,24 @@ export function ZoomBanner() {
               </span>
               <button
                 type="button"
-                onClick={() => {
-                  window.electronAPI.window.resetZoom();
-                  localStorage.removeItem(ZOOM_BANNER_DISMISSED_KEY);
-                  setDismissedPercent(null);
-                  setPercent(currentZoomPercent());
+                onClick={async () => {
+                  if (resettingRef.current) return;
+                  resettingRef.current = true;
+                  const dismissSeq = dismissSeqRef.current;
+                  try {
+                    await window.electronAPI.window.resetZoom();
+                  } catch {
+                    return;
+                  } finally {
+                    resettingRef.current = false;
+                  }
+                  if (!mountedRef.current) return;
+                  const nextPercent = currentZoomPercent();
+                  setPercent(nextPercent);
+                  if (dismissSeqRef.current === dismissSeq || nextPercent === 100) {
+                    localStorage.removeItem(ZOOM_BANNER_DISMISSED_KEY);
+                    setDismissedPercent(null);
+                  }
                 }}
                 className="shrink-0 rounded-md bg-primary px-2.5 py-1 text-primary-foreground transition-colors hover:bg-primary/90"
               >
@@ -64,6 +84,7 @@ export function ZoomBanner() {
               <button
                 type="button"
                 onClick={() => {
+                  dismissSeqRef.current += 1;
                   localStorage.setItem(ZOOM_BANNER_DISMISSED_KEY, String(percent));
                   setDismissedPercent(percent);
                 }}

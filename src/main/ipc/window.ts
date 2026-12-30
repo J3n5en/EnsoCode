@@ -171,6 +171,14 @@ export function registerWindowHandlers(): void {
     win.invalidateShadow();
   });
 
+  ipcMain.handle(IPC_CHANNELS.WINDOW_RESET_ZOOM, (event) => {
+    if (event.sender.isDestroyed()) return;
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return;
+    const win = senderWindow(event);
+    if (!win || getWindowWebContents(win).id !== event.sender.id) return;
+    event.sender.setZoomLevel(0);
+  });
+
   ipcMain.handle(IPC_CHANNELS.SETTINGS_DEEP_LINK_CONSUME, () => takeSettingsOpenRequest());
 
   ipcMain.handle(IPC_CHANNELS.WINDOW_TAKE_OPEN_FOLDERS, (): string[] =>
