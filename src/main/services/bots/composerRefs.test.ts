@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -168,6 +168,20 @@ describe('expandDirect', () => {
     expect(result).toContain('[User]: q2');
     expect(result).toContain('[Bob]: a4');
     expect(result).not.toContain('q1');
+  });
+
+  it('技能配置在技能块正文前展开，原文件保持不变', async () => {
+    deps.readSkillConfig = () => 'Use the release checklist.';
+    const refs = createComposerRefs(deps);
+    const result = await refs.expandDirect(chats.get(direct)!, {
+      text: '总结一下',
+      skill: 's-review',
+    });
+    expect(result).toContain('<skill-config>');
+    expect(result.indexOf('Use the release checklist.')).toBeLessThan(result.indexOf('Review it.'));
+    expect(readFileSync(join(root, 'skills', 'review', 'SKILL.md'), 'utf8')).toBe(
+      '---\nname: review\n---\nReview it.'
+    );
   });
 
   it('群聊引用取时间线最近 3 轮，跳过系统条目', async () => {

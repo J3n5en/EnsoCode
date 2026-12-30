@@ -41,6 +41,7 @@ import {
 } from '../services/instructionStore';
 import { listMcpOccupancyTools } from '../services/mcpOccupancy';
 import { getMcpToolCatalog } from '../services/mcpToolCatalog';
+import { readSkillConfig, writeSkillConfig } from '../services/skillConfigStore';
 import {
   readSkillDocument,
   resolveSkillFile,
@@ -192,7 +193,9 @@ export function registerAssetHandlers(): void {
       ...userSkills,
       ...visibleBuiltinSkillEntries(userSkills.map((skill) => skill.name)),
     ];
-    return occupancyForSkills(parseOccupancyIds(ids), allSkills);
+    return occupancyForSkills(parseOccupancyIds(ids), allSkills, (dir) =>
+      readSkillConfig(dir, agentDataDir())
+    );
   });
 
   // 设置 → Skills 右键菜单：正文与路径都按登记的技能条目推导，renderer 不传路径
@@ -200,6 +203,22 @@ export function registerAssetHandlers(): void {
     const entry = skillEntryById(id);
     return entry ? readSkillDocument(entry.path) : { ok: false, error: 'not-found' };
   });
+
+  ipcMain.handle(IPC_CHANNELS.ASSETS_SKILL_CONFIG_READ, (_event, id: unknown) => {
+    const entry = skillEntryById(id);
+    if (!entry) return { ok: false, error: 'not-found' };
+    return { ok: true, content: readSkillConfig(entry.path, agentDataDir()) ?? '' };
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.ASSETS_SKILL_CONFIG_WRITE,
+    (_event, id: unknown, content: unknown) => {
+      const entry = skillEntryById(id);
+      if (!entry) return { ok: false, error: 'not-found' };
+      if (typeof content !== 'string') return { ok: false, error: 'invalid-content' };
+      return writeSkillConfig(entry.path, content, agentDataDir());
+    }
+  );
 
   // rel 只在技能目录内取值：SKILL.md 本身，或与其同层之外的一层文件
   ipcMain.handle(IPC_CHANNELS.ASSETS_SKILL_REVEAL, (_event, id: unknown, rel: unknown) => {

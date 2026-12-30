@@ -20,6 +20,7 @@ export interface EnsoAppendSkill {
   name: string;
   description: string;
   filePath: string;
+  baseDir?: string;
   disableModelInvocation?: boolean;
 }
 
@@ -144,9 +145,16 @@ function visibleSkills(skills: readonly EnsoAppendSkill[]): EnsoAppendSkill[] {
  * SKILL.md 放开所在目录（技能内相对路径按它解析）；单文件技能只放开文件本身，免得把它的上级目录整个放开。
  */
 export function skillReadRoots(skills: readonly EnsoAppendSkill[]): string[] {
-  return visibleSkills(skills).map((item) =>
-    path.basename(item.filePath) === 'SKILL.md' ? path.dirname(item.filePath) : item.filePath
-  );
+  const roots: string[] = [];
+  const add = (root: string) => {
+    if (!roots.includes(root)) roots.push(root);
+  };
+  for (const item of visibleSkills(skills)) {
+    const fileDir = path.dirname(item.filePath);
+    add(path.basename(item.filePath) === 'SKILL.md' ? fileDir : item.filePath);
+    if (item.baseDir && item.baseDir !== fileDir) add(item.baseDir);
+  }
+  return roots;
 }
 
 /** 按名字排序后整行截断。放不下一整行，或没有任何可见技能时，不输出空标签。 */

@@ -882,6 +882,8 @@ export const IPC_PRODUCT_COVERAGE = {
   ),
   ASSETS_SKILL_OCCUPANCY: excluded('Settings occupancy estimate from local skill files.'),
   ASSETS_SKILL_READ: surfaces('skills.read-document'),
+  ASSETS_SKILL_CONFIG_READ: surfaces('skills.config'),
+  ASSETS_SKILL_CONFIG_WRITE: surfaces('skills.config'),
   ASSETS_SKILL_REVEAL: surfaces('skills.reveal'),
   ASSETS_INSTRUCTION_OCCUPANCY: excluded('Settings occupancy estimate from instruction files.'),
   ASSETS_MCP_OCCUPANCY: excluded('Settings occupancy estimate from MCP listTools.'),

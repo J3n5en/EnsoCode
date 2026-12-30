@@ -2,6 +2,7 @@ import type { SkillEntry } from '@shared/types';
 import { parseHTML } from 'linkedom';
 import {
   act,
+  type ChangeEvent,
   type ComponentProps,
   cloneElement,
   createContext,
@@ -20,6 +21,18 @@ const harness = vi.hoisted(() => ({
   copyText: vi.fn(async () => true),
   toast: vi.fn(),
   readSkillDocument: vi.fn(),
+  readSkillConfig: vi.fn(
+    async (): Promise<{ ok: true; content: string } | { ok: false; error: string }> => ({
+      ok: true,
+      content: '',
+    })
+  ),
+  writeSkillConfig: vi.fn(
+    async (): Promise<{ ok: true; bytes: number } | { ok: false; error: string }> => ({
+      ok: true,
+      bytes: 0,
+    })
+  ),
   revealSkillFile: vi.fn(async () => ({ ok: true as const })),
   skillOccupancy: vi.fn(async () => []),
   toggleBuiltinSkill: vi.fn(),
@@ -70,6 +83,25 @@ vi.mock('@/components/chat/ConfirmDialog', () => ({
 }));
 vi.mock('@/lib/copyText', () => ({ copyText: harness.copyText }));
 vi.mock('@/components/ui/toast', () => ({ addToast: harness.toast }));
+vi.mock('@/components/ui/textarea', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/components/ui/textarea')>();
+  return {
+    ...actual,
+    Textarea: ({ onChange, onInput, ...props }: ComponentProps<typeof actual.Textarea>) => (
+      <actual.Textarea
+        {...props}
+        onChange={onChange}
+        onInput={(event) => {
+          onInput?.(event);
+          onChange?.({
+            ...event,
+            target: event.currentTarget,
+          } as ChangeEvent<HTMLTextAreaElement>);
+        }}
+      />
+    ),
+  };
+});
 vi.mock('@/components/ui/checkbox', () => ({
   Checkbox: ({
     checked,
@@ -161,6 +193,14 @@ async function click(selector: string, type = 'click') {
   await settle();
 }
 
+async function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
+  await act(async () => {
+    textarea.value = value;
+    textarea.dispatchEvent(new window.Event('input', { bubbles: true }));
+  });
+  await settle();
+}
+
 beforeEach(async () => {
   const dom = parseHTML('<html><body><div id="root"></div></body></html>');
   vi.stubGlobal('window', dom.window);
@@ -169,16 +209,29 @@ beforeEach(async () => {
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   // base-ui 的 Button/Switch 在 effect 里判 HTMLElement，node 环境要显式挂上
   vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+  vi.stubGlobal('HTMLTextAreaElement', dom.window.HTMLTextAreaElement);
   vi.stubGlobal('Element', dom.window.Element);
   vi.stubGlobal('Node', dom.window.Node);
   vi.stubGlobal('DocumentFragment', dom.window.DocumentFragment);
+  vi.stubGlobal('Event', dom.window.Event);
   Object.assign(dom.window, {
     electronAPI: {
       assets: {
         readSkillDocument: harness.readSkillDocument,
+        readSkillConfig: harness.readSkillConfig,
+        writeSkillConfig: harness.writeSkillConfig,
         revealSkillFile: harness.revealSkillFile,
         skillOccupancy: harness.skillOccupancy,
       },
+    },
+  });
+  Object.defineProperty(dom.window.HTMLTextAreaElement.prototype, 'defaultValue', {
+    configurable: true,
+    get(this: HTMLTextAreaElement) {
+      return this.textContent ?? '';
+    },
+    set(this: HTMLTextAreaElement, value: string) {
+      this.textContent = value;
     },
   });
   container = dom.document.getElementById('root') as unknown as HTMLElement;
@@ -191,6 +244,8 @@ beforeEach(async () => {
     filePath: '/home/u/.agents/skills/my-skill.v2/SKILL.md',
     body: '# 正文\n',
   });
+  harness.readSkillConfig.mockResolvedValue({ ok: true, content: '' });
+  harness.writeSkillConfig.mockResolvedValue({ ok: true, bytes: 0 });
   harness.skills = [
     {
       id: 'skill-1',
@@ -505,5 +560,52 @@ describe('Skills 按合集分组', () => {
     expect(container.querySelector('[data-settings-row="skills.ungrouped"]')).toBeNull();
     expect(container.querySelector('[data-skill-collections]')).toBeNull();
     expect(container.textContent).not.toContain('Ungrouped');
+  });
+});
+
+describe('技能配置', () => {
+  it('读取并保存技能配置', async () => {
+    harness.readSkillConfig.mockResolvedValue({ ok: true, content: 'initial config' });
+    await click('[data-settings-row="skills.skill-1"]');
+    const input = container.querySelector<HTMLTextAreaElement>('[data-skill-config-input]');
+    expect(input).not.toBeNull();
+    expect(input!.value).toBe('initial config');
+
+    await setTextareaValue(input!, 'updated config');
+    const save = container.querySelector<HTMLButtonElement>('[data-skill-config-save]');
+    expect(save).not.toBeNull();
+    expect(save!.disabled).toBe(false);
+    await act(async () => {
+      save!.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    await settle();
+    expect(harness.writeSkillConfig).toHaveBeenCalledWith('skill-1', 'updated config');
+    expect(container.querySelector('[data-skill-config-status]')?.textContent).toBe('Saved');
+  });
+
+  it('超过上限时禁用保存并显示提示', async () => {
+    await click('[data-settings-row="skills.skill-1"]');
+    const input = container.querySelector<HTMLTextAreaElement>('[data-skill-config-input]')!;
+    await setTextareaValue(input, 'x'.repeat(9000));
+    const save = container.querySelector<HTMLButtonElement>('[data-skill-config-save]')!;
+    expect(save.disabled).toBe(true);
+    expect(container.querySelector('[data-enso="skill-config"]')?.textContent).toContain(
+      'Configuration exceeds the 8192-byte limit'
+    );
+  });
+
+  it('保存失败时显示错误', async () => {
+    harness.writeSkillConfig.mockResolvedValue({ ok: false, error: 'write-failed' });
+    await click('[data-settings-row="skills.skill-1"]');
+    const input = container.querySelector<HTMLTextAreaElement>('[data-skill-config-input]')!;
+    await setTextareaValue(input, 'x');
+    const save = container.querySelector<HTMLButtonElement>('[data-skill-config-save]')!;
+    await act(async () => {
+      save.dispatchEvent(new window.Event('click', { bubbles: true }));
+    });
+    await settle();
+    expect(container.querySelector('[data-skill-config-status]')?.textContent).toBe(
+      'Failed to save'
+    );
   });
 });

@@ -445,6 +445,11 @@ import { prepareElevation, withElevation } from './shell/elevation';
 import { type SilentTurnKind, silentTurnKind } from './silentTurn';
 import { skillChainExtension } from './skillChainExtension';
 import {
+  createSkillConfigOverride,
+  removeSkillOverlaySessionDir,
+  skillOverlaySessionDir,
+} from './skillConfigOverlay';
+import {
   assignCompactRoute,
   providerKeyFor,
   smartCompactInlineExtension,
@@ -885,6 +890,10 @@ function createSessionResourceLoader(options: {
   /** 类型化子代理:不装项目扩展(扩展注册的工具与 systemPrompt 注入是给主会话的,漏进去会让它误以为要再委派) */
   noExtensions?: boolean;
   skillPaths: string[];
+  /** agent 数据根：技能配置从 <dataDir>/skill-configs 读取 */
+  dataDir?: string;
+  /** 本会话技能 overlay 目录：有配置的技能写到 <overlayDir>/<hash>/SKILL.md */
+  skillOverlayDir?: string;
   instruction?: { path: string; content: string };
   /** 远程会话:替换掉本地 cwd 扫描出的 AGENTS.md(cwd 在本机不存在),只用预取的远端文件 */
   remoteAgentsFiles?: Array<{ path: string; content: string }>;
@@ -968,6 +977,10 @@ function createSessionResourceLoader(options: {
   const skillPaths = harness
     ? [...options.skillPaths, ...resolveHarnessSkillRoots(options.cwd)]
     : options.skillPaths;
+  const skillsOverride =
+    options.dataDir && options.skillOverlayDir
+      ? createSkillConfigOverride({ dataDir: options.dataDir, overlayDir: options.skillOverlayDir })
+      : undefined;
   const persona = options.persona;
   const loader: DefaultResourceLoader = new DefaultResourceLoader({
     cwd: options.cwd,
@@ -980,6 +993,7 @@ function createSessionResourceLoader(options: {
     noSkills: options.noSkills,
     ...(options.noExtensions ? { noExtensions: true } : {}),
     ...(skillPaths.length > 0 ? { additionalSkillPaths: skillPaths } : {}),
+    ...(skillsOverride ? { skillsOverride } : {}),
     // noExtensions 只挡磁盘上的项目/全局扩展；inline factory 不受影响，图片修剪对所有会话生效
     extensionFactories: [
       ...(options.codemode ? [options.codemode] : []),
@@ -3741,6 +3755,9 @@ export class SessionSupervisor {
         : undefined;
     let budgetRef: ToolOutputBudget | undefined;
     const compactGate = new CompactGate();
+    const skillDataDir = this.restartDataDir();
+    const skillOverlayDir = skillOverlaySessionDir(skillDataDir, sessionId);
+    removeSkillOverlaySessionDir(skillDataDir, sessionId);
     const resourceLoader = createSessionResourceLoader({
       branchContext: this.branchContextExtension(() => managedRef),
       oauthPoolRecovery: this.oauthPoolRecovery(),
@@ -3792,6 +3809,8 @@ export class SessionSupervisor {
       cwd,
       sessionDir: this.options.sessionDir,
       agentDir: this.options.agentDir,
+      dataDir: skillDataDir,
+      skillOverlayDir,
       noSkills: loadLocalSkills === false,
       // 磁盘上的扩展会自行 registerTool，绕过按名字的允许列表；秘书只保留 inline 工厂
       ...(secretaryMode ? { noExtensions: true } : {}),
@@ -4237,6 +4256,14 @@ export class SessionSupervisor {
             : codemodeHost.deferredServers.filter((server) => !parentOnlyMcp(server.name)),
         });
         const selectedSkillPaths = resolved?.skillPaths ?? agentType?.skillPaths ?? [];
+        const childSkillDataDir = this.restartDataDir();
+        const childOverlaySessionId =
+          childIdentity?.sessionId ?? childSessionId ?? `child-${randomUUID()}`;
+        const childSkillOverlayDir = skillOverlaySessionDir(
+          childSkillDataDir,
+          childOverlaySessionId
+        );
+        removeSkillOverlaySessionDir(childSkillDataDir, childOverlaySessionId);
         const branchContext = this.branchContextExtension(() =>
           [...this.sessions.values()].find((managed) => managed.session === session)
         );
@@ -4271,6 +4298,8 @@ export class SessionSupervisor {
           cwd,
           sessionDir: this.options.sessionDir,
           agentDir: this.options.agentDir,
+          dataDir: childSkillDataDir,
+          skillOverlayDir: childSkillOverlayDir,
           noSkills: resolved || agentType ? true : loadLocalSkills === false,
           noExtensions: Boolean(resolved || agentType),
           skillPaths: resolved || agentType ? [...selectedSkillPaths] : skillPaths,
@@ -4387,17 +4416,28 @@ export class SessionSupervisor {
           : ephemeral
             ? SessionManager.inMemory(cwd)
             : SessionManager.create(cwd, this.options.sessionDir);
-        const { session } = await createAgentSession({
-          cwd,
-          agentDir: this.options.agentDir,
-          modelRuntime: runtime,
-          model: subModel,
-          thinkingLevel: fittedReasoning.level,
-          noTools: 'builtin',
-          customTools: subTools,
-          resourceLoader: subLoader,
-          sessionManager,
-        });
+        let session: AgentSession;
+        try {
+          ({ session } = await createAgentSession({
+            cwd,
+            agentDir: this.options.agentDir,
+            modelRuntime: runtime,
+            model: subModel,
+            thinkingLevel: fittedReasoning.level,
+            noTools: 'builtin',
+            customTools: subTools,
+            resourceLoader: subLoader,
+            sessionManager,
+          }));
+        } catch (error) {
+          removeSkillOverlaySessionDir(childSkillDataDir, childOverlaySessionId);
+          throw error;
+        }
+        const disposeChildSession = session.dispose.bind(session);
+        session.dispose = () => {
+          removeSkillOverlaySessionDir(childSkillDataDir, childOverlaySessionId);
+          disposeChildSession();
+        };
         // 子代理（一次性 subagent / coworker）生命周期远短于 1h，保持默认 5m 缓存，不按 2× 价写 1h
         const childExtraTools = childCodemode.activeToolNames();
         const childCursor = isCursorModel(subModel)
@@ -4874,19 +4914,30 @@ export class SessionSupervisor {
       )
     );
 
-    const { session } = await createAgentSession({
-      cwd,
-      agentDir: this.options.agentDir,
-      modelRuntime: runtime,
-      model: piModel,
-      thinkingLevel: reasoningEnabled ? autoThinkingState.lastResolved : 'off',
-      resourceLoader,
-      noTools: 'builtin',
-      ...(customTools.length > 0 ? { customTools } : {}),
-      sessionManager: resumeFile
-        ? SessionManager.open(resumeFile, this.options.sessionDir, cwd)
-        : SessionManager.create(cwd, this.options.sessionDir),
-    });
+    let session: AgentSession;
+    try {
+      ({ session } = await createAgentSession({
+        cwd,
+        agentDir: this.options.agentDir,
+        modelRuntime: runtime,
+        model: piModel,
+        thinkingLevel: reasoningEnabled ? autoThinkingState.lastResolved : 'off',
+        resourceLoader,
+        noTools: 'builtin',
+        ...(customTools.length > 0 ? { customTools } : {}),
+        sessionManager: resumeFile
+          ? SessionManager.open(resumeFile, this.options.sessionDir, cwd)
+          : SessionManager.create(cwd, this.options.sessionDir),
+      }));
+    } catch (error) {
+      removeSkillOverlaySessionDir(skillDataDir, sessionId);
+      throw error;
+    }
+    const disposeSession = session.dispose.bind(session);
+    session.dispose = () => {
+      removeSkillOverlaySessionDir(skillDataDir, sessionId);
+      disposeSession();
+    };
     turnContextReplay.channel.hydrate(session.sessionManager.getBranch());
     turnContextReplay.channel.setPersistHandler((record) => {
       session.sessionManager.appendCustomEntry(TURN_CONTEXT_REPLAY_ENTRY, record);

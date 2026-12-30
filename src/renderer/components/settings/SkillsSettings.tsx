@@ -1,4 +1,5 @@
 import { visibleBuiltinSkills } from '@shared/builtinSkills';
+import { MAX_SKILL_CONFIG_BYTES } from '@shared/skillConfig';
 import type { AssetOccupancyRow, SkillEntry } from '@shared/types';
 import { formatTokens } from '@shared/usage/format';
 import {
@@ -18,6 +19,7 @@ import { revealLabel } from '@/components/sidepanel/fileTreeMenu';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { Spinner } from '@/components/ui/spinner';
+import { Textarea } from '@/components/ui/textarea';
 import { addToast } from '@/components/ui/toast';
 import { useI18n } from '@/i18n';
 import { copyText } from '@/lib/copyText';
@@ -199,6 +201,38 @@ function SkillInspectorPane({
   const { t } = useI18n();
   const [commandCopied, setCommandCopied] = React.useState(false);
   const [bodyCopied, setBodyCopied] = React.useState(false);
+  const [config, setConfig] = React.useState('');
+  const [configLoading, setConfigLoading] = React.useState(true);
+  const [configSaving, setConfigSaving] = React.useState(false);
+  const [configDirty, setConfigDirty] = React.useState(false);
+  const [configSaved, setConfigSaved] = React.useState(false);
+  const [configError, setConfigError] = React.useState<string | null>(null);
+  const translateRef = React.useRef(t);
+  translateRef.current = t;
+
+  React.useEffect(() => {
+    let cancelled = false;
+    setConfigLoading(true);
+    setConfigError(null);
+    setConfigDirty(false);
+    setConfigSaved(false);
+    void window.electronAPI.assets
+      .readSkillConfig(skill.id)
+      .then((result) => {
+        if (cancelled) return;
+        if (result.ok) setConfig(result.content);
+        else setConfigError(translateRef.current('Could not load skill configuration'));
+      })
+      .catch(() => {
+        if (!cancelled) setConfigError(translateRef.current('Could not load skill configuration'));
+      })
+      .finally(() => {
+        if (!cancelled) setConfigLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [skill.id]);
 
   React.useEffect(() => {
     if (!commandCopied) return;
@@ -234,6 +268,28 @@ function SkillInspectorPane({
         addToast({ type: 'error', title: t('Copy failed') });
       }
     });
+  };
+
+  const configBytes = React.useMemo(() => new TextEncoder().encode(config).length, [config]);
+  const configTooLarge = configBytes > MAX_SKILL_CONFIG_BYTES;
+  const handleSaveConfig = () => {
+    if (configTooLarge || configSaving) return;
+    setConfigSaving(true);
+    setConfigError(null);
+    void window.electronAPI.assets
+      .writeSkillConfig(skill.id, config)
+      .then((result) => {
+        if (result.ok) {
+          setConfigDirty(false);
+          setConfigSaved(true);
+        } else {
+          setConfigError(
+            result.error === 'too-large' ? t('Configuration is too large') : t('Failed to save')
+          );
+        }
+      })
+      .catch(() => setConfigError(t('Failed to save')))
+      .finally(() => setConfigSaving(false));
   };
 
   const referencePath =
@@ -364,6 +420,84 @@ function SkillInspectorPane({
               </dd>
             </div>
           </dl>
+
+          <section className="space-y-2.5" data-enso="skill-config">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="font-semibold text-[12px] text-foreground/80 tracking-tight">
+                {t('Skill configuration')}
+              </h3>
+              <SettingsButton
+                size="xs"
+                variant="default"
+                data-skill-config-save=""
+                disabled={configLoading || configSaving || !configDirty || configTooLarge}
+                onClick={handleSaveConfig}
+              >
+                {configSaving ? t('Saving…') : t('Save configuration')}
+              </SettingsButton>
+            </div>
+            <p className="text-[12px] text-muted-foreground leading-relaxed">
+              {t(
+                'Injected at the top when this skill is read. Skill updates will not overwrite it. Do not put secrets or tokens here.'
+              )}
+            </p>
+            <p className="text-[11px] text-muted-foreground/80">
+              {t('Changes apply to new sessions or after reload.')}
+            </p>
+            {configLoading ? (
+              <div className="flex items-center justify-center rounded-xl bg-muted/25 py-6 text-muted-foreground">
+                <Spinner className="size-4" />
+              </div>
+            ) : (
+              <Textarea
+                value={config}
+                onChange={(event) => {
+                  setConfig(event.target.value);
+                  setConfigDirty(true);
+                  setConfigSaved(false);
+                  setConfigError(null);
+                }}
+                rows={8}
+                className="font-mono text-xs"
+                aria-label={t('Skill configuration')}
+                data-skill-config-input=""
+                aria-invalid={configTooLarge || undefined}
+              />
+            )}
+            <div className="flex items-center justify-between gap-2 text-[11px]">
+              <span
+                className={cn(
+                  'tabular-nums',
+                  configTooLarge ? 'text-destructive' : 'text-muted-foreground'
+                )}
+              >
+                {configTooLarge
+                  ? t('Configuration exceeds the {{limit}}-byte limit', {
+                      limit: MAX_SKILL_CONFIG_BYTES,
+                    })
+                  : t('{{bytes}} / {{limit}} bytes', {
+                      bytes: configBytes,
+                      limit: MAX_SKILL_CONFIG_BYTES,
+                    })}
+              </span>
+              <span
+                data-skill-config-status=""
+                className={cn(
+                  'text-[11px]',
+                  configError ? 'text-destructive' : 'text-muted-foreground'
+                )}
+              >
+                {configError ??
+                  (configSaving
+                    ? t('Saving…')
+                    : configDirty
+                      ? t('Unsaved changes')
+                      : configSaved
+                        ? t('Saved')
+                        : '')}
+              </span>
+            </div>
+          </section>
 
           <section className="space-y-2.5">
             <div className="flex items-center justify-between gap-2">

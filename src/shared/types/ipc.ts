@@ -352,6 +352,9 @@ export const IPC_CHANNELS = {
   ASSETS_SKILL_OCCUPANCY: 'assets:skill-occupancy',
   /** 设置 → Skills：按 id 读 SKILL.md 正文与真实路径，renderer 只传 id */
   ASSETS_SKILL_READ: 'assets:skill-read',
+  /** 设置 → Skills：按 id 读写技能的本地文本配置 */
+  ASSETS_SKILL_CONFIG_READ: 'assets:skill-config-read',
+  ASSETS_SKILL_CONFIG_WRITE: 'assets:skill-config-write',
   /** 设置 → Skills：在文件管理器中定位技能目录内的文件，路径白名单在 Main 里判 */
   ASSETS_SKILL_REVEAL: 'assets:skill-reveal',
   ASSETS_INSTRUCTION_OCCUPANCY: 'assets:instruction-occupancy',

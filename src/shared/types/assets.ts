@@ -34,6 +34,14 @@ export type SkillDocumentResult =
   | { ok: true; filePath: string; body: string }
   | { ok: false; error: SkillDocumentError };
 
+export type SkillConfigReadResult =
+  | { ok: true; content: string }
+  | { ok: false; error: 'not-found' };
+
+export type SkillConfigWriteResult =
+  | { ok: true; bytes: number }
+  | { ok: false; error: 'not-found' | 'too-large' | 'write-failed' | 'invalid-content' };
+
 export const MCP_TRANSPORTS = ['stdio', 'http', 'sse'] as const;
 export type McpTransport = (typeof MCP_TRANSPORTS)[number];
 

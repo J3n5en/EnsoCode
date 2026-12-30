@@ -48,6 +48,7 @@ import { isUsageRangeDays } from '@shared/usage/types';
 import {
   abortCompleteText,
   abortSession,
+  agentDataDir,
   agentTypeRegistrySnapshot,
   classifyChoice,
   completeText,
@@ -136,6 +137,7 @@ import {
 import { resolveRemoteModels } from '../services/remoteModels';
 import { broadcastToRenderers, isMainRenderer } from '../services/renderers';
 import { removeConversationSessionFiles } from '../services/sessionFileCleanup';
+import { readSkillConfig } from '../services/skillConfigStore';
 import { botAssistantModelCandidates, titleModelCandidates } from '../services/titleSummary';
 import { getUsagePricing, loadUsageSession } from '../services/usage/usageService';
 import {
@@ -579,6 +581,7 @@ export function getBotServices(): BotServices | null {
     bots,
     chats,
     skills: () => skillEntries(readSettingsState()?.skills),
+    readSkillConfig: (skillDir) => readSkillConfig(skillDir, agentDataDir()) ?? undefined,
     sessionMessages: (conversationId) =>
       readBotSessionMessages(sessionDir(), authority.conversation(conversationId)?.sessionFile),
     workspacePath: (chatId) => host.workspacePath(chatId),

@@ -1,4 +1,12 @@
-import { chmodSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { IPC_CHANNELS } from '@shared/types/ipc';
@@ -1025,5 +1033,29 @@ describe('remote screen lock screen switches', () => {
     expect(settings.reloadSettingsFromDisk()).toBe(true);
     expect(settings.readSettingsState().remoteScreenLockView).toBe(false);
     expect(settings.readSettingsState().remoteScreenLockInput).toBe(false);
+  });
+
+  it('removing a skill clears its local skill config after settings flush', async () => {
+    const settings = await import('./settings');
+    const skillDir = path.join(userData, 'skill-config-cleanup');
+    mkdirSync(skillDir, { recursive: true });
+    writeFileSync(path.join(skillDir, 'SKILL.md'), '# skill');
+    settings.patchSettingsState('skills', [
+      {
+        id: 'cleanup-skill',
+        name: 'cleanup-skill',
+        description: '',
+        path: skillDir,
+        source: 'local',
+        enabled: true,
+      },
+    ]);
+    const dataDir = path.join(userData, 'agent');
+    const { readSkillConfig, writeSkillConfig } = await import('../services/skillConfigStore');
+    writeSkillConfig(skillDir, 'CONFIG-CONTENT', dataDir);
+    expect(readSkillConfig(skillDir, dataDir)).toBe('CONFIG-CONTENT');
+    settings.patchSettingsState('skills', []);
+    settings.flushSettings();
+    expect(readSkillConfig(skillDir, dataDir)).toBeNull();
   });
 });
