@@ -39,6 +39,11 @@ interface TurnCollapseState {
   /** 最近改过折叠记录的会话 id，最近的在末尾。老数据里没有的会话视为最久未用。 */
   recent: string[];
   setTurnCollapsed: (conversationId: string, turnId: string, collapsed: boolean) => void;
+  setTurnsCollapsed: (
+    conversationId: string,
+    turnIds: readonly string[],
+    collapsed: boolean
+  ) => void;
   setToolRowCollapsed: (conversationId: string, rowId: string, collapsed: boolean | null) => void;
   setToolRowsCollapsed: (
     conversationId: string,
@@ -211,6 +216,27 @@ export const useTurnCollapseStore = create<TurnCollapseState>()(
             conversationId
           );
         }),
+
+      setTurnsCollapsed: (conversationId, turnIds, collapsed) => {
+        if (turnIds.length === 0) return;
+        set((state) => {
+          const current = state.byConversation[conversationId] ?? {};
+          let changed = false;
+          const next = { ...current };
+          for (const turnId of turnIds) {
+            if (next[turnId] === collapsed) continue;
+            next[turnId] = collapsed;
+            changed = true;
+          }
+          if (!changed) return state;
+          return boundConversations(
+            { ...state.byConversation, [conversationId]: capOldest(next) },
+            state.toolRowsByConversation,
+            state.recent,
+            conversationId
+          );
+        });
+      },
 
       setToolRowCollapsed: (conversationId, rowId, collapsed) =>
         set((state) => applyToolRowOverrides(state, conversationId, { [rowId]: collapsed })),

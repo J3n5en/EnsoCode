@@ -97,6 +97,42 @@ describe('轮次折叠态按会话记', () => {
       state: { byConversation: { c1: { 'entry-a': true } } },
     });
   });
+
+  it('批量设置多个轮次的折叠态，只写变化项并保持最近会话顺序', () => {
+    store().setTurnCollapsed('c1', 'entry-a', true);
+    const before = store().byConversation;
+    store().setTurnsCollapsed('c1', [], true);
+    store().setTurnsCollapsed('c1', ['entry-a'], true);
+    expect(store().byConversation).toBe(before);
+
+    store().setTurnsCollapsed('c1', ['entry-a', 'entry-b', 'entry-c'], true);
+    expect(store().byConversation.c1).toEqual({
+      'entry-a': true,
+      'entry-b': true,
+      'entry-c': true,
+    });
+    expect(JSON.parse(String(storage.get('enso-turn-collapse')))).toMatchObject({
+      state: { byConversation: { c1: { 'entry-b': true, 'entry-c': true } } },
+    });
+
+    store().setTurnsCollapsed('c1', ['entry-a', 'entry-b'], false);
+    expect(store().byConversation.c1).toEqual({
+      'entry-a': false,
+      'entry-b': false,
+      'entry-c': true,
+    });
+  });
+
+  it('批量设置也遵守单会话记录上限，超出丢最早写入的', () => {
+    const ids = Array.from({ length: TURN_COLLAPSE_LIMIT + 5 }, (_, i) => `entry-${i}`);
+    store().setTurnsCollapsed('c1', ids, true);
+    const kept = store().byConversation.c1;
+    expect(Object.keys(kept)).toHaveLength(TURN_COLLAPSE_LIMIT);
+    expect(kept['entry-0']).toBeUndefined();
+    expect(kept['entry-4']).toBeUndefined();
+    expect(kept['entry-5']).toBe(true);
+    expect(kept[`entry-${TURN_COLLAPSE_LIMIT + 4}`]).toBe(true);
+  });
 });
 
 describe('轮次折叠默认值的首帧快照', () => {

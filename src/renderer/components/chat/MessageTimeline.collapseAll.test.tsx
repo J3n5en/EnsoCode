@@ -13,7 +13,7 @@ import { useTurnCollapseStore } from '@/stores/turnCollapse';
 import { MessageTimeline } from './MessageTimeline';
 
 const settings = {
-  autoCollapseTurns: false,
+  autoCollapseTurns: true,
   expandLiveReasoning: true,
   autoExpandImageViews: true,
   compactReadOnlyTools: false,
@@ -85,27 +85,22 @@ vi.mock('./useFoldedTimeline', () => ({
 
 const LONG_ONE = `第一轮很长的话 ${'内容 '.repeat(80)}`;
 const LONG_TWO = `第二轮很长的话 ${'内容 '.repeat(80)}`;
+const LONG_THREE = `第三轮很长的话 ${'内容 '.repeat(80)}`;
 const THINK_ONE = '思考一：先看配置';
 const THINK_TWO = '思考二：再看日志';
+const THINK_THREE = '思考三：运行中的当前轮';
 const TOOL_OUTPUT = 'TOOL_OUTPUT_MARKER';
 
-const messages = [
+const completedMessages = [
   { role: 'user', entryId: 'u1', content: [{ type: 'text', text: LONG_ONE }] },
   {
     role: 'assistant',
     content: [
       { type: 'thinking', text: THINK_ONE },
-      { type: 'toolCall', id: 'c1', name: 'bash', arguments: { command: 'ls' } },
+      { type: 'text', text: '第一轮回答' },
     ],
-    stopReason: 'toolUse',
+    stopReason: 'stop',
   },
-  {
-    role: 'toolResult',
-    toolCallId: 'c1',
-    toolName: 'bash',
-    content: [{ type: 'text', text: TOOL_OUTPUT }],
-  },
-  { role: 'assistant', content: [{ type: 'text', text: '第一轮回答' }], stopReason: 'stop' },
   { role: 'user', entryId: 'u2', content: [{ type: 'text', text: LONG_TWO }] },
   {
     role: 'assistant',
@@ -116,7 +111,29 @@ const messages = [
     stopReason: 'stop',
   },
 ] as unknown as ProjectedMessage[];
-const items = buildTimeline(messages, false);
+
+const runningMessages = [
+  ...completedMessages,
+  { role: 'user', entryId: 'u3', content: [{ type: 'text', text: LONG_THREE }] },
+  {
+    role: 'assistant',
+    content: [
+      { type: 'thinking', text: THINK_THREE },
+      { type: 'toolCall', id: 'c3', name: 'bash', arguments: { command: 'ls' } },
+    ],
+    stopReason: 'toolUse',
+  },
+  {
+    role: 'toolResult',
+    toolCallId: 'c3',
+    toolName: 'bash',
+    content: [{ type: 'text', text: TOOL_OUTPUT }],
+  },
+  { role: 'assistant', content: [{ type: 'text', text: '第三轮回答' }], stopReason: 'stop' },
+] as unknown as ProjectedMessage[];
+
+const completedItems = buildTimeline(completedMessages, false);
+const runningItems = buildTimeline(runningMessages, true);
 
 let root: Root;
 let container: HTMLElement;
@@ -188,14 +205,15 @@ const render = (opts?: {
   conversationId?: string;
   virtualize?: boolean;
   key?: string;
+  running?: boolean;
 }) =>
   act(async () =>
     root.render(
       createElement(MessageTimeline, {
         ...(opts?.key ? { key: opts.key } : {}),
-        items: opts?.rows ?? items,
+        items: opts?.rows ?? completedItems,
         busy: false,
-        running: false,
+        running: opts?.running ?? false,
         emptyTitle: 'Project',
         virtualize: opts?.virtualize ?? false,
         conversationId: opts?.conversationId ?? 'c1',
@@ -203,8 +221,17 @@ const render = (opts?: {
     )
   );
 
-const collapseButton = () =>
-  container.querySelector('[data-enso="collapse-all"]') as HTMLButtonElement | null;
+const expandTurns = (...turnIds: string[]) =>
+  useTurnCollapseStore.getState().setTurnsCollapsed('c1', turnIds, false);
+
+const bulkButtons = () =>
+  [...container.querySelectorAll('[data-enso="turn-collapse-all"]')] as HTMLButtonElement[];
+const turnCollapseButtons = () =>
+  [...container.querySelectorAll('[data-enso="turn-collapse"]')] as HTMLButtonElement[];
+const collapsedTurnButtons = () =>
+  [...container.querySelectorAll('[data-enso="message-user"] button')].filter(
+    (button) => button.textContent === 'Expand'
+  ) as HTMLButtonElement[];
 const bodies = () => [...container.querySelectorAll('[data-collapsible-body]')] as HTMLElement[];
 const messageToggles = () =>
   [...container.querySelectorAll('[data-collapsible-toggle]')] as HTMLButtonElement[];
@@ -212,342 +239,132 @@ const thinkingHeads = () =>
   [...container.querySelectorAll('[data-enso="thinking"] > button')] as HTMLButtonElement[];
 const toolHead = () =>
   container.querySelector('[data-enso="tool-row"] button') as HTMLButtonElement | null;
-const storedMessageOverrides = () =>
-  Object.entries(useTurnCollapseStore.getState().toolRowsByConversation.c1 ?? {}).filter(([key]) =>
-    key.startsWith('message:')
-  );
+const storedTurnOverrides = () => useTurnCollapseStore.getState().byConversation.c1 ?? {};
 
-describe('会话级「全部收起」', () => {
-  it('展开多条长消息、思考行和工具行后，一键全部收起，并清掉长消息覆盖', async () => {
+describe('轮次「全部收起」按钮', () => {
+  it('只在轮次「收起」旁显示一个批量按钮，右上角不再有浮动入口', async () => {
+    expandTurns('u1', 'u2');
     await render();
-    expect(collapseButton()).toBe(null);
+    expect(container.querySelector('[data-enso="collapse-all"]')).toBeNull();
+    expect(bulkButtons()).toHaveLength(1);
+    const bulk = bulkButtons()[0];
+    expect(bulk.textContent).toBe('Collapse all turns');
+    const row = bulk.parentElement;
+    expect(row?.querySelector('[data-enso="turn-collapse"]')?.textContent).toBe('Collapse');
+    expect(turnCollapseButtons()).toHaveLength(2);
+  });
+
+  it('点击一次折叠全部已完成可折叠轮次并写入 store，再点「全部展开」恢复', async () => {
+    expandTurns('u1', 'u2');
+    await render();
+    expect(container.textContent).toContain('第一轮回答');
+    expect(container.textContent).toContain('第二轮回答');
+
+    await act(async () => bulkButtons()[0]?.click());
+    expect(storedTurnOverrides()).toEqual({ u1: true, u2: true });
+    expect(collapsedTurnButtons()).toHaveLength(2);
+    expect(container.textContent).not.toContain('第一轮回答');
+    expect(container.textContent).not.toContain('第二轮回答');
+    expect(container.textContent).toContain('第一轮很长的话');
+    expect(container.textContent).toContain('第二轮很长的话');
+    expect(bulkButtons()).toHaveLength(1);
+    expect(bulkButtons()[0].textContent).toBe('Expand all turns');
+    expect(bulkButtons()[0].parentElement?.textContent).toContain('Expand');
+    expect(container.querySelector('[data-enso="collapse-all"]')).toBeNull();
+
+    await act(async () => bulkButtons()[0]?.click());
+    expect(storedTurnOverrides()).toEqual({ u1: false, u2: false });
+    expect(collapsedTurnButtons()).toHaveLength(0);
+    expect(container.textContent).toContain('第一轮回答');
+    expect(container.textContent).toContain('第二轮回答');
+    expect(bulkButtons()).toHaveLength(1);
+    expect(bulkButtons()[0].textContent).toBe('Collapse all turns');
+    expect(
+      bulkButtons()[0].parentElement?.querySelector('[data-enso="turn-collapse"]')
+    ).not.toBeNull();
+  });
+
+  it('重挂后按 store 里的 turnId 恢复折叠态，批量按钮按状态切换', async () => {
+    expandTurns('u1', 'u2');
+    await render();
+    await act(async () => bulkButtons()[0]?.click());
+    expect(storedTurnOverrides()).toEqual({ u1: true, u2: true });
+
+    await render({ key: 'c1-remount' });
+    expect(collapsedTurnButtons()).toHaveLength(2);
+    expect(bulkButtons()[0]?.textContent).toBe('Expand all turns');
+
+    await render({ conversationId: 'c2', key: 'c2' });
+    expect(collapsedTurnButtons()).toHaveLength(1);
+    expect(bulkButtons()[0]?.textContent).toBe('Collapse all turns');
+  });
+
+  it('混合折叠状态时按钮按当前状态切换，并始终只在最后一轮可折叠轮次上出现', async () => {
+    useTurnCollapseStore.getState().setTurnCollapsed('c1', 'u1', false);
+    useTurnCollapseStore.getState().setTurnCollapsed('c1', 'u2', true);
+    await render();
+    expect(collapsedTurnButtons()).toHaveLength(1);
+    expect(bulkButtons()).toHaveLength(1);
+    expect(bulkButtons()[0].textContent).toBe('Collapse all turns');
+    expect(bulkButtons()[0].parentElement?.textContent).toContain('Expand');
+
+    await act(async () => bulkButtons()[0]?.click());
+    expect(storedTurnOverrides()).toEqual({ u1: true, u2: true });
+    expect(bulkButtons()[0].textContent).toBe('Expand all turns');
+  });
+
+  it('不影响进行中的当前轮次，并把已展开的行内折叠项一起收起', async () => {
+    expandTurns('u1', 'u2');
+    await render({ rows: runningItems, running: true });
 
     for (const toggle of messageToggles()) await act(async () => toggle.click());
     expect(bodies().every((body) => !body.hasAttribute('data-clipped'))).toBe(true);
-    expect(storedMessageOverrides()).toEqual([
-      ['message:u1', false],
-      ['message:u2', false],
-    ]);
-
     for (const head of thinkingHeads()) await act(async () => head.click());
     expect(container.textContent).toContain(THINK_ONE);
     expect(container.textContent).toContain(THINK_TWO);
-
+    expect(container.textContent).toContain(THINK_THREE);
     await act(async () => toolHead()?.click());
     expect(container.textContent).toContain(TOOL_OUTPUT);
 
-    const button = collapseButton();
-    expect(button).not.toBe(null);
-    expect(button?.textContent).toBe('Collapse everything');
-
-    await act(async () => button?.click());
-
+    await act(async () => bulkButtons()[0]?.click());
+    expect(storedTurnOverrides()).toEqual({ u1: true, u2: true });
+    expect(storedTurnOverrides().u3).toBeUndefined();
+    expect(collapsedTurnButtons()).toHaveLength(2);
+    expect(container.textContent).toContain('第三轮回答');
+    expect(container.textContent).not.toContain('第一轮回答');
+    expect(container.textContent).not.toContain('第二轮回答');
+    expect(bodies().length).toBeGreaterThan(0);
     expect(bodies().every((body) => body.hasAttribute('data-clipped'))).toBe(true);
-    expect(bodies().every((body) => body.style.maxHeight === '320px')).toBe(true);
-    expect(messageToggles().map((toggle) => toggle.textContent)).toEqual([
-      'Show full text',
-      'Show full text',
-    ]);
-    expect(container.textContent).not.toContain(THINK_ONE);
-    expect(container.textContent).not.toContain(THINK_TWO);
+    expect(container.textContent).not.toContain(THINK_THREE);
     expect(container.textContent).not.toContain(TOOL_OUTPUT);
-    expect(container.textContent).toContain('第一轮回答');
-    expect(container.textContent).toContain('第二轮回答');
-    expect(storedMessageOverrides()).toEqual([]);
-    expect(collapseButton()).toBe(null);
+    expect(bulkButtons()[0]?.textContent).toBe('Expand all turns');
   });
 
-  it('手动收起最后一项后按钮自然消失，重新展开又出现', async () => {
-    await render();
-    await act(async () => messageToggles()[0]?.click());
-    expect(collapseButton()).not.toBe(null);
-    expect(storedMessageOverrides()).toEqual([['message:u1', false]]);
-
-    await act(async () => messageToggles()[0]?.click());
-    expect(bodies()[0]?.hasAttribute('data-clipped')).toBe(true);
-    expect(storedMessageOverrides()).toEqual([]);
-    expect(collapseButton()).toBe(null);
-  });
-
-  it('Virtuoso 虚拟化卸载已展开的思考块后，按钮仍显示且点击可彻底收起', async () => {
-    await render({ virtualize: true });
-    // 展开第一个思考块（位于第一轮）
-    await act(async () => thinkingHeads()[0]?.click());
-    expect(container.textContent).toContain(THINK_ONE);
-    expect(collapseButton()).not.toBe(null);
-
-    // 滚到后面，让第一个思考块被 Virtuoso 回收卸载
-    virtualRange.start = 4;
-    virtualRange.end = 10;
-    await render({ virtualize: true });
-    expect(container.textContent).not.toContain(THINK_ONE);
-    expect(collapseButton()).not.toBe(null);
-
-    // 点击「全部收起」后按钮消失，滚回顶部思考块已收起
-    await act(async () => collapseButton()?.click());
-    expect(collapseButton()).toBe(null);
-
-    virtualRange.start = 0;
-    virtualRange.end = 10;
-    await render({ virtualize: true });
-    expect(container.textContent).not.toContain(THINK_ONE);
-  });
-
-  it('Virtuoso 虚拟化卸载已展开的工具组头后，按钮仍显示且点击可收起整组', async () => {
-    settings.collapseCompletedActivity = true;
-    await render({ virtualize: true });
-    const groupHead = container.querySelector('[data-enso="tool-row"]') as HTMLButtonElement | null;
-    expect(groupHead).not.toBe(null);
-    expect(thinkingHeads()).toHaveLength(1);
-    // 展开工具过程组，组内行平铺出来
-    await act(async () => groupHead?.click());
-    expect(thinkingHeads()).toHaveLength(2);
-    expect(collapseButton()).not.toBe(null);
-
-    // 滚走组头（index 1），只保留后面的子行与第二轮
-    virtualRange.start = 2;
-    virtualRange.end = 10;
-    await render({ virtualize: true });
-    expect(collapseButton()).not.toBe(null);
-
-    // 点击「全部收起」应清空 expandedGroups，滚回后组头恢复折叠态
-    await act(async () => collapseButton()?.click());
-    expect(collapseButton()).toBe(null);
-
-    virtualRange.start = 0;
-    virtualRange.end = 10;
-    await render({ virtualize: true });
-    expect(thinkingHeads()).toHaveLength(1);
-  });
-
-  it('聚合提醒轮次（reminder-turns）展开后纳入「全部收起」', async () => {
-    const notice = (id: string) =>
-      `<agent-notification>\nReminder ${id} "半小时巡检" is due: you set it yourself with remind_me ` +
-      'at 2026-01-01T06:00:00+08:00, due 2026-01-01T06:30:00+08:00. Your note:\n巡检\n</agent-notification>';
-    const reminderRows = buildTimeline(
+  it('没有可折叠轮次时隐藏批量按钮，单条行内收起仍然可用', async () => {
+    const singleRunning = buildTimeline(
       [
-        { role: 'user', content: [{ type: 'text', text: notice('r0000000a') }], timestamp: 1_000 },
-        { role: 'assistant', content: [{ type: 'text', text: '第一次无变化' }], timestamp: 2_000 },
-        { role: 'user', content: [{ type: 'text', text: notice('r0000000b') }], timestamp: 3_000 },
-        { role: 'assistant', content: [{ type: 'text', text: '第二次无变化' }], timestamp: 4_000 },
-        { role: 'user', content: [{ type: 'text', text: notice('r0000000c') }], timestamp: 5_000 },
-        { role: 'assistant', content: [{ type: 'text', text: '第三次无变化' }], timestamp: 6_000 },
-        { role: 'user', content: [{ type: 'text', text: '普通问题' }], timestamp: 7_000 },
-        { role: 'assistant', content: [{ type: 'text', text: '普通回答' }], timestamp: 8_000 },
+        { role: 'user', entryId: 'u1', content: [{ type: 'text', text: LONG_ONE }] },
+        { role: 'assistant', content: [{ type: 'text', text: '回答' }], stopReason: 'stop' },
       ] as unknown as ProjectedMessage[],
-      false
+      true
     );
-    await render({ rows: reminderRows });
-    expect(collapseButton()).toBe(null);
-    const head = container.querySelector(
-      '[data-enso="reminder-turns"] button'
-    ) as HTMLButtonElement | null;
-    expect(head).not.toBe(null);
-    await act(async () => head?.click());
-    expect(container.querySelector('[data-enso="reminder-turns"]')?.getAttribute('data-open')).toBe(
-      'true'
-    );
-    expect(collapseButton()).not.toBe(null);
+    await render({ rows: singleRunning, running: true });
+    expect(turnCollapseButtons()).toHaveLength(0);
+    expect(bulkButtons()).toHaveLength(0);
+    expect(container.querySelector('[data-enso="collapse-all"]')).toBeNull();
 
-    await act(async () => collapseButton()?.click());
-    expect(container.querySelector('[data-enso="reminder-turns"]')?.getAttribute('data-open')).toBe(
-      'false'
-    );
-    expect(collapseButton()).toBe(null);
-  });
-
-  it('回退删掉已展开的长消息或空时间线时，不因 store 残留记录显示幽灵按钮', async () => {
-    await render();
-    // 展开第二轮长消息 u2
-    await act(async () => messageToggles()[1]?.click());
-    expect(storedMessageOverrides()).toEqual([['message:u2', false]]);
-    expect(collapseButton()).not.toBe(null);
-
-    // 回退会话，只剩第一轮（u2 已被删掉）
-    const rewound = buildTimeline(messages.slice(0, 4), false);
-    await render({ rows: rewound });
-    expect(collapseButton()).toBe(null);
-
-    // 空时间线同样不显示幽灵按钮
-    await render({ rows: [] });
-    expect(collapseButton()).toBe(null);
-  });
-
-  it('切换会话再切回时，长消息展开态与按钮可见性按各自会话保持一致', async () => {
-    await render({ conversationId: 'c1', key: 'c1' });
     await act(async () => messageToggles()[0]?.click());
-    expect(collapseButton()).not.toBe(null);
-
-    // 切到 c2：独立挂载，无展开项且不显示按钮
-    await render({ conversationId: 'c2', key: 'c2' });
-    expect(bodies().every((body) => body.hasAttribute('data-clipped'))).toBe(true);
-    expect(collapseButton()).toBe(null);
-
-    // 切回 c1：c1 的第一条长消息仍保持展开，按钮重新出现
-    await render({ conversationId: 'c1', key: 'c1' });
     expect(bodies()[0]?.hasAttribute('data-clipped')).toBe(false);
-    expect(bodies()[1]?.hasAttribute('data-clipped')).toBe(true);
-    expect(collapseButton()).not.toBe(null);
-  });
-
-  it('压缩摘要、计划卡片、后台任务日志与系统注入通知展开后均纳入「全部收起」', async () => {
-    const rows: TimelineItem[] = [
-      {
-        kind: 'compaction',
-        key: 'cmp-1',
-        summary: 'COMPACTION_SUMMARY_BODY',
-        tokensBefore: 12000,
-        tokensAfter: 3000,
-      } as TimelineItem,
-      {
-        kind: 'tool',
-        key: 'plan-1',
-        name: 'plan_write',
-        summary: 'plan',
-        state: 'ok',
-        plan: { title: '迁移方案', text: 'PLAN_MARKDOWN_BODY' },
-        edits: null,
-        writeContent: null,
-        todos: null,
-        durationMs: 0,
-        agentMeta: null,
-      } as TimelineItem,
-      {
-        kind: 'task-note',
-        key: 'tn-1',
-        summary: 'Background task t1 finished (exit 0, ran 2s)',
-        detail: 'TASK_NOTE_DETAIL_BODY',
-      } as TimelineItem,
-      {
-        kind: 'user',
-        key: 'inj-1',
-        images: [],
-        text: [
-          '<goal-continuation>\nSession goal: 目标正文\n详细续跑指令 GOAL_INSTRUCTIONS_BODY\n</goal-continuation>',
-          '<agent-notification>\nBackground task t2 finished\nSYNTHETIC_DETAIL_BODY\n</agent-notification>',
-        ].join('\n'),
-      } as TimelineItem,
-    ];
-    await render({ rows });
-    expect(collapseButton()).toBe(null);
-
-    // 逐项展开：compaction、plan、task-note、goal-continuation、synthetic notice
-    const buttons = [...container.querySelectorAll('button')] as HTMLButtonElement[];
-    const clickContaining = async (needle: string) => {
-      const target = buttons.find((btn) => btn.textContent?.includes(needle));
-      expect(target, `missing button containing ${needle}`).toBeDefined();
-      await act(async () => target?.click());
-    };
-    await clickContaining('Context compacted');
-    await clickContaining('迁移方案');
-    await clickContaining('t1');
-    await clickContaining('目标正文');
-    await clickContaining('Background task t2 finished');
-
-    expect(container.textContent).toContain('COMPACTION_SUMMARY_BODY');
-    expect(container.textContent).toContain('PLAN_MARKDOWN_BODY');
-    expect(container.textContent).toContain('TASK_NOTE_DETAIL_BODY');
-    expect(container.textContent).toContain('GOAL_INSTRUCTIONS_BODY');
-    expect(container.textContent).toContain('SYNTHETIC_DETAIL_BODY');
-    expect(collapseButton()).not.toBe(null);
-
-    // 一键全部收起
-    await act(async () => collapseButton()?.click());
-
-    expect(container.textContent).not.toContain('COMPACTION_SUMMARY_BODY');
-    expect(container.textContent).not.toContain('PLAN_MARKDOWN_BODY');
-    expect(container.textContent).not.toContain('TASK_NOTE_DETAIL_BODY');
-    expect(container.textContent).not.toContain('GOAL_INSTRUCTIONS_BODY');
-    expect(container.textContent).not.toContain('SYNTHETIC_DETAIL_BODY');
-    expect(collapseButton()).toBe(null);
-  });
-
-  it('不误收带图工具行和轮次折叠覆盖，且只清 message: 前缀记录', async () => {
-    const IMAGE = { type: 'image', data: 'iVBORw0KGgo=', mimeType: 'image/png' };
-    const mixedMessages = [
-      { role: 'user', entryId: 'u1', content: [{ type: 'text', text: LONG_ONE }] },
-      {
-        role: 'assistant',
-        content: [
-          { type: 'toolCall', id: 'iv-1', name: 'image_view', arguments: { path: '/tmp/a.png' } },
-        ],
-        stopReason: 'toolUse',
-      },
-      {
-        role: 'toolResult',
-        toolCallId: 'iv-1',
-        toolName: 'image_view',
-        content: [
-          { type: 'text', text: JSON.stringify({ path: '/tmp/a.png', width: 100, height: 100 }) },
-          IMAGE,
-        ],
-      },
-      { role: 'assistant', content: [{ type: 'text', text: '带图回复' }], stopReason: 'stop' },
-    ] as unknown as ProjectedMessage[];
-    const mixedItems = buildTimeline(mixedMessages, false);
-    useTurnCollapseStore.getState().setTurnCollapsed('c1', 'u1', false);
-    useTurnCollapseStore.getState().setToolRowCollapsed('c1', 'iv-other', true);
-
-    await render({ rows: mixedItems });
-    // 仅图片默认展开时，不触发会话级「全部收起」按钮
-    expect(collapseButton()).toBe(null);
-    expect(container.querySelectorAll('img').length).toBeGreaterThan(0);
-
-    // 展开长消息后按钮出现；点击后长消息收起，图片与轮次覆盖原样保留
+    expect(bulkButtons()).toHaveLength(0);
     await act(async () => messageToggles()[0]?.click());
-    expect(collapseButton()).not.toBe(null);
-
-    await act(async () => collapseButton()?.click());
     expect(bodies()[0]?.hasAttribute('data-clipped')).toBe(true);
-    expect(container.querySelectorAll('img').length).toBeGreaterThan(0);
-    expect(useTurnCollapseStore.getState().byConversation.c1).toEqual({ u1: false });
-    expect(useTurnCollapseStore.getState().toolRowsByConversation.c1).toEqual({ 'iv-other': true });
-    expect(collapseButton()).toBe(null);
   });
 
-  it('工具卡片与注入折叠卡（无正文时不误登记）行为正确', async () => {
-    const rows: TimelineItem[] = [
-      {
-        kind: 'user',
-        key: 'sched-empty',
-        images: [],
-        text: '<secretary-schedule>\n</secretary-schedule>',
-      } as TimelineItem,
-      {
-        kind: 'user',
-        key: 'sched-body',
-        images: [],
-        text: '<secretary-schedule>\n- [schedule] 有正文任务\nSCHEDULE_DETAIL_BODY\n</secretary-schedule>',
-      } as TimelineItem,
-    ];
-    await render({ rows });
-    const cardButtons = [
-      ...container.querySelectorAll('[data-enso="secretary-schedule-card"] button'),
-    ] as HTMLButtonElement[];
-    expect(cardButtons).toHaveLength(2);
-    // 无正文卡片点开后不误触发「全部收起」
-    await act(async () => cardButtons[0]?.click());
-    expect(collapseButton()).toBe(null);
-    await act(async () => cardButtons[1]?.click());
-    expect(container.textContent).toContain('SCHEDULE_DETAIL_BODY');
-    expect(collapseButton()).not.toBe(null);
-    await act(async () => collapseButton()?.click());
-    expect(container.textContent).not.toContain('SCHEDULE_DETAIL_BODY');
-    expect(collapseButton()).toBe(null);
-  });
-
-  it('窄容器下按钮收窄为紧凑图标胶囊避免遮挡正文，宽容器恢复带文案胶囊', async () => {
-    await render();
-    await act(async () => messageToggles()[0]?.click());
-    const button = collapseButton();
-    expect(button).not.toBe(null);
-    expect(button?.getAttribute('aria-label')).toBe('Collapse everything');
-    expect(button?.getAttribute('title')).toBe('Collapse everything');
-    expect(button?.className).toContain('w-7');
-    expect(button?.className).toContain('@min-[36rem]:w-auto');
-    expect(button?.className).toContain('@min-[36rem]:px-2.5');
-    const labelSpan = button?.querySelector('span');
-    expect(labelSpan?.className).toContain('hidden');
-    expect(labelSpan?.className).toContain('@min-[36rem]:inline');
+  it('单轮已完成会话也在「收起」旁显示「全部收起」', async () => {
+    const oneTurn = buildTimeline(completedMessages.slice(0, 2), false);
+    await render({ rows: oneTurn });
+    expect(turnCollapseButtons()).toHaveLength(1);
+    expect(bulkButtons()).toHaveLength(1);
+    expect(bulkButtons()[0].parentElement).toBe(turnCollapseButtons()[0].parentElement);
   });
 });

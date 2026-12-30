@@ -58,7 +58,6 @@ import {
 } from './imageViewCollapse';
 import { NavRail } from './NavRail';
 import { QuoteSelectionButton } from './QuoteSelectionButton';
-import { SessionCollapseButton } from './SessionCollapseButton';
 import {
   isCompactRow,
   isToolStepRow,
@@ -422,19 +421,23 @@ export function MessageTimeline({
     // 必须与 TimelineRow 的卡片判断同源：卡片不进过程组，工具行照旧折
     readableToolCards: secretaryChat,
   });
-  const hasExpandedGroup = useMemo(
+  const collapsibleTurns = useMemo(
     () =>
-      expandedGroups.size > 0 &&
-      folded.some(
-        (row) =>
-          (row.kind === 'tool-group' ||
-            row.kind === 'discarded-turn' ||
-            row.kind === 'resumed-reply' ||
-            row.kind === 'reminder-turns') &&
-          row.expanded
-      ),
-    [expandedGroups, folded]
+      collapseCompletedTurns
+        ? folded.filter(
+            (item): item is Extract<TimelineItem, { kind: 'user' }> =>
+              item.kind === 'user' && item.canCollapse === true
+          )
+        : [],
+    [collapseCompletedTurns, folded]
   );
+  const collapsibleTurnKeys = useMemo(
+    () => collapsibleTurns.map((item) => item.key),
+    [collapsibleTurns]
+  );
+  const lastCollapsibleTurnKey = collapsibleTurns.at(-1)?.key;
+  const allTurnsCollapsed =
+    collapsibleTurns.length > 0 && collapsibleTurns.every((item) => item.collapsed === true);
   const imageViewTargets = useMemo(
     () => imageViewCollapseTargets(folded, imageDefaultCollapsed),
     [folded, imageDefaultCollapsed]
@@ -566,6 +569,28 @@ export function MessageTimeline({
       setLocalTurnOverrides((prev) =>
         prev[turnId] === collapsed ? prev : { ...prev, [turnId]: collapsed }
       );
+    },
+    [conversationId]
+  );
+  const setTurnsCollapsed = useCallback(
+    (keys: readonly string[], collapsed: boolean) => {
+      if (keys.length === 0) return;
+      if (conversationId) {
+        const turnIds = keys.map((key) => turnIdByRowRef.current.get(key) ?? key);
+        useTurnCollapseStore.getState().setTurnsCollapsed(conversationId, turnIds, collapsed);
+        return;
+      }
+      setLocalTurnOverrides((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const key of keys) {
+          const turnId = turnIdByRowRef.current.get(key) ?? key;
+          if (next[turnId] === collapsed) continue;
+          next[turnId] = collapsed;
+          changed = true;
+        }
+        return changed ? next : prev;
+      });
     },
     [conversationId]
   );
@@ -751,6 +776,23 @@ export function MessageTimeline({
     markUserScroll();
     restoreTurnRef.current = key;
     setTurnCollapsed(key, true);
+  };
+  const turnCollapseAllRef = useRef({
+    keys: collapsibleTurnKeys,
+    allCollapsed: allTurnsCollapsed,
+    lastKey: lastCollapsibleTurnKey,
+  });
+  turnCollapseAllRef.current = {
+    keys: collapsibleTurnKeys,
+    allCollapsed: allTurnsCollapsed,
+    lastKey: lastCollapsibleTurnKey,
+  };
+  const toggleAllTurns = () => {
+    const { keys, allCollapsed, lastKey } = turnCollapseAllRef.current;
+    if (keys.length === 0) return;
+    markUserScroll();
+    if (!allCollapsed) restoreTurnRef.current = lastKey ?? null;
+    setTurnsCollapsed(keys, !allCollapsed);
   };
   const collapseTurnOnEscape = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'Escape' || e.defaultPrevented || turnSpans.owners.size === 0) return;
@@ -1153,6 +1195,14 @@ export function MessageTimeline({
                 conversationId={conversationId}
                 onToggleGroup={toggleGroup}
                 onToggleTurn={setTurnCollapsed}
+                showTurnCollapseAll={
+                  item.kind === 'user' &&
+                  item.collapsed === true &&
+                  item.key === lastCollapsibleTurnKey
+                }
+                allTurnsCollapsed={allTurnsCollapsed}
+                onToggleAllTurns={toggleAllTurns}
+                onCollapseGroups={collapseAllGroups}
               />
             </ImageViewBulkContext.Provider>
             {imagesCollapsed !== undefined && (
@@ -1170,6 +1220,11 @@ export function MessageTimeline({
             canCollapse
             collapsed={false}
             onToggleTurn={collapseTurn}
+            showCollapseAll={endOfTurn === lastCollapsibleTurnKey}
+            allTurnsCollapsed={allTurnsCollapsed}
+            onToggleAllTurns={toggleAllTurns}
+            conversationId={conversationId}
+            onCollapseGroups={collapseAllGroups}
           />
         )}
       </div>
@@ -1245,12 +1300,6 @@ export function MessageTimeline({
           >
             <NavRail items={navItems} activeKey={activeNavKey} onJump={jumpTo} />
             {quotable && <QuoteSelectionButton containerRef={rootRef} />}
-            <SessionCollapseButton
-              conversationId={conversationId}
-              folded={folded}
-              hasExpandedGroup={hasExpandedGroup}
-              onCollapseGroups={collapseAllGroups}
-            />
             {items.length === 0 && !busy ? (
               <EmptyReveal className="flex h-full flex-col items-center justify-center gap-2 overflow-y-auto px-4 text-center">
                 <span className="t-stagger-line t-stagger-line--1 mb-3">
