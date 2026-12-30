@@ -291,6 +291,151 @@ describe('artifactHtml PNG / SVG 导出协议与编排', () => {
     }
   });
 
+  it('单 SVG 产物走纯矢量路径导出时同样剥离 data-enso-src 与点选态标记', () => {
+    const posted: unknown[] = [];
+    const messageListeners: Array<(event: { source: unknown; data: unknown }) => void> = [];
+    const parent = { postMessage: (msg: unknown) => posted.push(msg) };
+
+    const doc = new DOMParser().parseFromString(
+      '<!doctype html><html><body>' +
+        `<svg xmlns="http://www.w3.org/2000/svg" ${ARTIFACT_SOURCE_ATTR}="10" data-enso-pick-hover="1">` +
+        `<rect ${ARTIFACT_SOURCE_ATTR}="42" data-enso-pick-selected="1" width="120" height="60" fill="#5b4bd5"/>` +
+        '</svg>' +
+        '<div id="__enso_marquee_box"></div>' +
+        '</body></html>',
+      'text/html'
+    );
+    const rect = {
+      width: 240,
+      height: 120,
+      top: 0,
+      left: 0,
+      right: 240,
+      bottom: 120,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    } as DOMRect;
+    doc.body.getBoundingClientRect = () => rect;
+    const svgEl = doc.querySelector('svg');
+    expect(svgEl).not.toBeNull();
+    if (svgEl) svgEl.getBoundingClientRect = () => rect;
+
+    const context = createContext({
+      parent,
+      document: doc,
+      XMLSerializer,
+      Image: vi.fn(),
+      getComputedStyle: () => ({
+        backgroundColor: 'rgba(0, 0, 0, 0)',
+        marginTop: '0px',
+        marginBottom: '0px',
+        getPropertyValue: (name: string) => (name === 'fill' ? 'rgb(91, 75, 213)' : ''),
+      }),
+      addEventListener: (type: string, fn: (event: { source: unknown; data: unknown }) => void) => {
+        if (type === 'message') messageListeners.push(fn);
+      },
+    });
+
+    runInContext(
+      vizExportRuntime({
+        requestType: 'enso-artifact-save-image',
+        replyType: 'enso-artifact-image',
+        bgVar: '--background',
+      }),
+      context
+    );
+
+    for (const listener of messageListeners) {
+      listener({ source: parent, data: artifactSaveImageMessage(10, 'svg') });
+    }
+
+    expect(posted).toHaveLength(1);
+    const reply = parseArtifactImageReply(posted[0]);
+    expect(reply).toMatchObject({ kind: 'svg', id: 10, reason: 'requested' });
+    if (reply?.kind === 'svg') {
+      expect(reply.svg).not.toContain('foreignObject');
+      expect(reply.svg).not.toContain(ARTIFACT_SOURCE_ATTR);
+      expect(reply.svg).not.toContain('data-enso-pick-hover');
+      expect(reply.svg).not.toContain('data-enso-pick-selected');
+      expect(reply.svg).toContain('<rect');
+    }
+  });
+
+  it('外层沙箱壳忽略 about:blank 初始 load 并在内层 srcdoc 加载前排队多条导出请求', () => {
+    const shellHtml = readFileSync(
+      resolve(dirname(fileURLToPath(import.meta.url)), '../../public/artifact-html.html'),
+      'utf8'
+    );
+    const scriptMatch = shellHtml.match(/<script>([\s\S]*?)<\/script>/);
+    expect(scriptMatch).not.toBeNull();
+
+    const parentPosted: unknown[] = [];
+    const innerPosted: unknown[] = [];
+    const loadListeners: Array<() => void> = [];
+    const messageListeners: Array<
+      (event: { source: unknown; origin: string; data: unknown }) => void
+    > = [];
+
+    const inner = {
+      style: {} as Record<string, string>,
+      srcdoc: '',
+      contentWindow: { postMessage: (msg: unknown) => innerPosted.push(msg) },
+      setAttribute: vi.fn(),
+      addEventListener: (type: string, fn: () => void) => {
+        if (type === 'load') loadListeners.push(fn);
+      },
+    };
+    const hostParent = { postMessage: (msg: unknown) => parentPosted.push(msg) };
+    const win: Record<string, unknown> = {
+      parent: hostParent,
+      addEventListener: (
+        type: string,
+        fn: (event: { source: unknown; origin: string; data: unknown }) => void
+      ) => {
+        if (type === 'message') messageListeners.push(fn);
+      },
+    };
+    const doc = {
+      documentElement: { style: {} as Record<string, string> },
+      createElement: () => inner,
+      body: {
+        append: () => {
+          // 模拟 Chromium 行为：插入空白 iframe 会先触发 about:blank 的 load
+          for (const fn of loadListeners) fn();
+        },
+      },
+    };
+
+    const context = createContext({
+      window: win,
+      document: doc,
+      location: { origin: 'http://127.0.0.1:5173', search: '?theme=dark' },
+      URLSearchParams,
+    });
+    runInContext(scriptMatch![1], context);
+
+    const sendFromParent = (data: unknown) => {
+      for (const fn of messageListeners) {
+        fn({ source: hostParent, origin: 'http://127.0.0.1:5173', data });
+      }
+    };
+
+    sendFromParent({ type: 'enso-artifact-init', srcdoc: '<p>hi</p>', theme: 'dark' });
+    sendFromParent(artifactSaveImageMessage(1, 'png'));
+    sendFromParent(artifactSaveImageMessage(2, 'svg'));
+
+    // srcdoc 真正 load 前不能提前投递导出消息（否则会被尚未就绪的内层吞掉）
+    expect(innerPosted).toEqual([]);
+
+    // srcdoc 加载完成后按序冲刷全部排队的导出请求
+    for (const fn of loadListeners) fn();
+    expect(innerPosted).toEqual([
+      artifactSaveImageMessage(1, 'png'),
+      artifactSaveImageMessage(2, 'svg'),
+    ]);
+  });
+
   it('参数值含 </style> 与 JS 替换特殊符号 $ 时不破坏样式块或重复文档', () => {
     const base = `<!doctype html><html><head><title>Safe</title></head><body>
 <script type="application/json" data-enso-params>${JSON.stringify({
