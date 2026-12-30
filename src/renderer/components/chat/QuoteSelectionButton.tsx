@@ -8,11 +8,9 @@ import { useSettingsStore } from '@/stores/settings';
 import { insertComposerQuote } from './composerMentionBridge';
 import {
   buildQuoteSegment,
-  formatQuotedSelection,
   type QuoteAnchorRect,
-  type QuoteSourceRole,
   quoteButtonPosition,
-  selectionQuoteDetails,
+  selectionQuoteText,
 } from './quoteSelection';
 
 const BASE_BUTTON_SIZE = { width: 184, height: 28 };
@@ -80,20 +78,16 @@ export function QuoteSelectionButton({
   containerRef,
   conversationId,
   canSideQuestion = false,
-  quoteSourceLabel,
 }: {
   containerRef: RefObject<HTMLElement | null>;
   conversationId?: string;
   canSideQuestion?: boolean;
-  quoteSourceLabel?: string;
 }) {
   const { t } = useI18n();
   const enabled = useSettingsStore((s) => s.quoteSelectionButton);
   const mobile = useIsMobile();
   const [anchor, setAnchor] = useState<{
     text: string;
-    role: QuoteSourceRole;
-    rowKey: string;
     rect: QuoteAnchorRect;
     top: number;
     left: number;
@@ -118,13 +112,13 @@ export function QuoteSelectionButton({
       if (holdSelectionRef.current) return;
       const container = containerRef.current;
       const selection = window.getSelection();
-      const details = container ? selectionQuoteDetails(selection, container) : null;
-      if (!details || !selection || !container) {
+      const text = container ? selectionQuoteText(selection, container) : null;
+      if (!text || !selection || !container) {
         lastSelectionKeyRef.current = null;
         setAnchor(null);
         return;
       }
-      const selectionKey = `${details.rowKey}:${details.text}`;
+      const selectionKey = text;
       if (lastSelectionKeyRef.current !== selectionKey) {
         lastSelectionKeyRef.current = selectionKey;
         setCopiedKey(null);
@@ -137,7 +131,7 @@ export function QuoteSelectionButton({
       const viewport = { width: window.innerWidth, height: window.innerHeight };
       const obstacles = visibleObstacles(container, viewport.height);
       setAnchor({
-        ...details,
+        text,
         rect: { top: rect.top, bottom: rect.bottom, left: rect.left, right: rect.right },
         ...quoteButtonPosition(rect, viewport, buttonSize, mobile, obstacles),
       });
@@ -170,7 +164,7 @@ export function QuoteSelectionButton({
     };
   }, []);
 
-  const anchorKey = anchor ? `${anchor.rowKey}:${anchor.text}` : null;
+  const anchorKey = anchor?.text ?? null;
   const copied = anchorKey !== null && copiedKey === anchorKey;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: copied 与 sideQuestionParentId 会改变工具栏真实宽度，需重测定位
@@ -195,20 +189,6 @@ export function QuoteSelectionButton({
   }, [enabled, anchor, copied, sideQuestionParentId, mobile, containerRef]);
 
   if (!enabled || !anchor || !anchorKey) return null;
-
-  const roleLabel =
-    anchor.role === 'user'
-      ? t('User')
-      : anchor.role === 'assistant'
-        ? t('Assistant reply')
-        : anchor.role === 'tool'
-          ? t('Tool output')
-          : anchor.role === 'thinking'
-            ? t('Thinking process')
-            : anchor.role === 'plugin'
-              ? t('Plugin message')
-              : t('System message');
-  const quoteSource = quoteSourceLabel ? `${roleLabel} · ${quoteSourceLabel}` : roleLabel;
 
   const holdSelection = () => {
     holdSelectionRef.current = true;
@@ -246,7 +226,9 @@ export function QuoteSelectionButton({
   const handleCopyQuote = () => {
     releaseHoldNow();
     const key = anchorKey;
-    void writeQuotedClipboard(formatQuotedSelection(anchor.text, quoteSource)).then((ok) => {
+    const quote = buildQuoteSegment(anchor.text);
+    if (!quote) return;
+    void writeQuotedClipboard(quote.text).then((ok) => {
       if (!mountedRef.current) return;
       if (!ok) {
         addToast({ type: 'error', title: t('Copy failed') });

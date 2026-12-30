@@ -102,9 +102,6 @@ export function BtwView({
     [parent, sessionId, conversation?.title]
   );
   const displayTitle = rawSideTitle || t('Side Question');
-  const quoteSourceLabel = rawSideTitle
-    ? t('Side Question: {{title}}', { title: rawSideTitle })
-    : t('Side Question');
 
   const projectId = conversation?.projectId ?? parent?.projectId;
   const project = useMemo(
@@ -464,7 +461,6 @@ export function BtwView({
           timelineRef={timelineRef}
           quotable
           canSideQuestion={false}
-          quoteSourceLabel={quoteSourceLabel}
           startMessageIndex={boundaryIndex}
           peek
         />
