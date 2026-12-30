@@ -605,7 +605,7 @@ export function MessageTimeline({
     [collapseCompletedTurns, folded]
   );
   /** 从轮次末尾或 Esc 收起后，待把该轮用户行拉回视口 */
-  const restoreTurnRef = useRef<string | null>(null);
+  const restoreTurnRef = useRef<{ key: string; align: 'nearest' | 'start' } | null>(null);
 
   // 导航条数据：每条 user 轮次 + 其后首个回答摘要
   const navItems = useMemo(() => {
@@ -780,7 +780,7 @@ export function MessageTimeline({
   const collapseTurn = (key: string) => {
     // 收起后的回位滚动属于用户操作，不能被贴底纠正拉回去
     markUserScroll();
-    restoreTurnRef.current = key;
+    restoreTurnRef.current = { key, align: 'nearest' };
     setTurnCollapsed(key, true);
   };
   const turnCollapseAllRef = useRef({
@@ -792,13 +792,6 @@ export function MessageTimeline({
     keys: collapsibleTurnKeys,
     allCollapsed: allTurnsCollapsed,
     lastKey: lastCollapsibleTurnKey,
-  };
-  const toggleAllTurns = () => {
-    const { keys, allCollapsed, lastKey } = turnCollapseAllRef.current;
-    if (keys.length === 0) return;
-    markUserScroll();
-    if (!allCollapsed) restoreTurnRef.current = lastKey ?? null;
-    setTurnsCollapsed(keys, !allCollapsed);
   };
   const collapseTurnOnEscape = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'Escape' || e.defaultPrevented || turnSpans.owners.size === 0) return;
@@ -856,6 +849,16 @@ export function MessageTimeline({
       setAtBottom(atBottomRef.current);
     }, 1000);
   }, []);
+  const toggleAllTurns = () => {
+    const { keys, allCollapsed, lastKey } = turnCollapseAllRef.current;
+    if (keys.length === 0) return;
+    markUserScroll();
+    holdPosition();
+    restoreTurnRef.current = lastKey
+      ? { key: lastKey, align: allCollapsed ? 'start' : 'nearest' }
+      : null;
+    setTurnsCollapsed(keys, !allCollapsed);
+  };
 
   /*
    * 全量渲染下的跟随：内容常在提交之后才继续长高（markdown 渲染、代码高亮、图片），
@@ -1011,12 +1014,37 @@ export function MessageTimeline({
   }, [folded]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只在 folded 重算后消费待回位轮次
   useLayoutEffect(() => {
-    const key = restoreTurnRef.current;
-    if (!key) return;
+    const pending = restoreTurnRef.current;
+    if (!pending) return;
     restoreTurnRef.current = null;
+    const { key, align } = pending;
+    if (virtualize && align === 'start') {
+      // 批量展开会在目标轮次上方插入多轮回复，Virtuoso 尚未测完新高度；直接按新下标锚定
+      const index = folded.findIndex((item) => item.key === key);
+      if (index >= 0) {
+        virtuosoRef.current?.scrollToIndex({
+          index: virtuosoScrollIndex(firstItemIndex, index),
+          align: 'start',
+        });
+      }
+      return;
+    }
     const row = navRows().find((el) => el.getAttribute('data-nav-key') === key);
     if (row) {
-      restoreRowIntoView(row, scrollerRef.current);
+      if (align === 'start') {
+        const scroller = scrollerRef.current;
+        if (scroller) {
+          const rowRect = row.getBoundingClientRect();
+          const viewRect = scroller.getBoundingClientRect();
+          if (rowRect.top < viewRect.top || rowRect.bottom > viewRect.bottom) {
+            scroller.scrollTop = Math.max(0, scroller.scrollTop + rowRect.top - viewRect.top - 16);
+          }
+        } else {
+          row.scrollIntoView?.({ block: 'start' });
+        }
+      } else {
+        restoreRowIntoView(row, scrollerRef.current);
+      }
       return;
     }
     const index = folded.findIndex((item) => item.key === key);

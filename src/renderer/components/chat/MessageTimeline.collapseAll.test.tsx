@@ -1,6 +1,13 @@
 import type { ProjectedMessage } from '@shared/types/agent';
 import { parseHTML } from 'linkedom';
-import { act, type ComponentProps, createElement, type ReactNode } from 'react';
+import {
+  act,
+  type ComponentProps,
+  createElement,
+  type ReactNode,
+  type Ref,
+  useImperativeHandle,
+} from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -25,6 +32,8 @@ const settings = {
 
 const virtualRange = { start: 0, end: Number.POSITIVE_INFINITY };
 const markdownRenders = new Map<string, number>();
+const virtuosoFollowOutputs: unknown[] = [];
+const virtuosoScrollCalls: unknown[] = [];
 
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
@@ -44,14 +53,22 @@ vi.mock('@/components/ui/button', () => ({
 }));
 vi.mock('react-virtuoso', () => ({
   Virtuoso: ({
+    ref,
     data,
     firstItemIndex = 0,
+    followOutput,
     itemContent,
   }: {
+    ref?: Ref<{ scrollToIndex: (opts: unknown) => void }>;
     data: TimelineItem[];
     firstItemIndex?: number;
+    followOutput?: unknown;
     itemContent: (index: number, item: TimelineItem) => ReactNode;
   }) => {
+    virtuosoFollowOutputs.push(followOutput);
+    useImperativeHandle(ref, () => ({
+      scrollToIndex: (opts: unknown) => virtuosoScrollCalls.push(opts),
+    }));
     const start = Math.max(0, virtualRange.start);
     const end = Math.min(data.length, virtualRange.end);
     return createElement(
@@ -148,6 +165,8 @@ beforeEach(() => {
   virtualRange.start = 0;
   virtualRange.end = Number.POSITIVE_INFINITY;
   markdownRenders.clear();
+  virtuosoFollowOutputs.length = 0;
+  virtuosoScrollCalls.length = 0;
   memoryStorage.clear();
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
@@ -433,5 +452,22 @@ describe('轮次「全部收起」按钮', () => {
     await act(async () => bulkButtons()[0]?.click());
     expect(bulkButtons()[0]?.textContent).toBe('Collapse all turns');
     expect(markdownRenders.get('第三轮回答')).toBe(rendersBefore);
+  });
+
+  it('虚拟化下点击「全部展开」时暂停 followOutput 并将视口锚定到最后可折叠轮次', async () => {
+    useTurnCollapseStore.getState().setTurnsCollapsed('c1', ['u1', 'u2'], true);
+    await render({ virtualize: true });
+    expect(bulkButtons()[0]?.textContent).toBe('Expand all turns');
+    virtuosoFollowOutputs.length = 0;
+    virtuosoScrollCalls.length = 0;
+
+    await act(async () => bulkButtons()[0]?.click());
+    // 暂停贴底跟随（followOutput 必须置为 false，防止 Virtuoso SIZE_INCREASED 抢滚）
+    expect(virtuosoFollowOutputs.at(-1)).toBe(false);
+    // 全部展开后 u1（index 0）展开出思考/回答行，u2 位于新 folded 中的相对下标，必须主动 scrollToIndex 锚定
+    const expandedU2Index = completedItems.findIndex(
+      (item) => item.kind === 'user' && item.turnId === 'u2'
+    );
+    expect(virtuosoScrollCalls).toContainEqual({ index: expandedU2Index, align: 'start' });
   });
 });
