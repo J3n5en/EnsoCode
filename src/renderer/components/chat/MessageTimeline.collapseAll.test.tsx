@@ -240,8 +240,7 @@ const render = (opts?: {
         running: opts?.running ?? false,
         emptyTitle: 'Project',
         virtualize: opts?.virtualize ?? false,
-        conversationId:
-          opts && 'conversationId' in opts ? opts.conversationId : 'c1',
+        conversationId: opts && 'conversationId' in opts ? opts.conversationId : 'c1',
       })
     )
   );

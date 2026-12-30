@@ -1189,9 +1189,7 @@ export function MessageTimeline({
     const revealing = child && revealAt !== undefined && now - revealAt < FOLD_MOTION_MS;
     const endOfTurn = turnSpans.ends.get(item.key);
     const showTurnCollapseAll =
-      item.kind === 'user' &&
-      item.collapsed === true &&
-      item.key === lastCollapsibleTurnKey;
+      item.kind === 'user' && item.collapsed === true && item.key === lastCollapsibleTurnKey;
     const imagesCollapsed = imageGroupEnds?.get(item.key);
     return (
       <div
