@@ -228,6 +228,7 @@ type EvictableConversation = {
   historyLoadFailed?: boolean;
   toolOutputs?: Record<string, unknown>;
   toolTodos?: Record<string, unknown>;
+  toolFileChanges?: Record<string, unknown>;
   toolStartedAt?: Record<string, unknown>;
   toolDeadlineAt?: Record<string, unknown>;
   toolEnded?: Record<string, unknown>;
@@ -309,6 +310,7 @@ function evictColdMessageBodies<T extends EvictableConversation>(
     if (id === viewedId || extraHotIds?.has(id) || recentHot.has(id)) continue;
     const hasToolOutputs = hasOwnEntries(conversation.toolOutputs);
     const hasToolTodos = hasOwnEntries(conversation.toolTodos);
+    const hasToolFileChanges = hasOwnEntries(conversation.toolFileChanges);
     const hasToolStartedAt = hasOwnEntries(conversation.toolStartedAt);
     const hasToolDeadlineAt = hasOwnEntries(conversation.toolDeadlineAt);
     const hasToolEnded = hasOwnEntries(conversation.toolEnded);
@@ -322,6 +324,7 @@ function evictColdMessageBodies<T extends EvictableConversation>(
       (keepToolRuntime ||
         (!hasToolOutputs &&
           !hasToolTodos &&
+          !hasToolFileChanges &&
           !hasToolStartedAt &&
           !hasToolDeadlineAt &&
           !hasToolEnded))
@@ -343,6 +346,7 @@ function evictColdMessageBodies<T extends EvictableConversation>(
         : {
             ...(hasToolOutputs ? { toolOutputs: {} } : {}),
             ...(hasToolTodos ? { toolTodos: {} } : {}),
+            ...(hasToolFileChanges ? { toolFileChanges: {} } : {}),
             ...(hasToolStartedAt ? { toolStartedAt: {} } : {}),
             ...(hasToolDeadlineAt ? { toolDeadlineAt: {} } : {}),
             ...(hasToolEnded ? { toolEnded: {} } : {}),

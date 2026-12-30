@@ -2267,6 +2267,8 @@ export interface SessionSnapshot {
   toolEnded?: Record<string, 'ok' | 'error'>;
   /** 已收口但 toolResult 尚未落盘的 todo 清单快照 */
   toolTodos?: Record<string, TodoItem[]>;
+  /** 已收口但 toolResult 尚未落盘的 apply_patch 变更快照（轮内即时展示 diff） */
+  toolFileChanges?: Record<string, ProjectedFileChange[]>;
 }
 
 /** 手动只读快照的水位仅用于重读，不改变自动 snapshot 的兼容契约。 */
@@ -2637,6 +2639,8 @@ export type AgentWorkerEvent =
       ended?: 'ok' | 'error';
       /** 随 ended 带上：todo 工具 result.details 投影的清单，toolResult 落地前清单行 / 固定待办条据此显示 */
       todos?: TodoItem[];
+      /** 随 ended 带上：apply_patch 工具 result.details 投影的实际文件变更，toolResult 落地前卡片据此渲染 diff */
+      fileChanges?: ProjectedFileChange[];
     }
   | { type: 'messages-truncated'; identity: SessionIdentity; seq: number; length: number }
   | {
@@ -4406,6 +4410,7 @@ export function parseSessionSnapshot(value: unknown): SessionSnapshot | null {
       'messagesOmitted',
       'toolEnded',
       'toolTodos',
+      'toolFileChanges',
     ]) ||
     !parseAnySessionIdentity(value.identity) ||
     (value.status !== 'idle' && value.status !== 'running' && value.status !== 'failed') ||
@@ -4435,7 +4440,12 @@ export function parseSessionSnapshot(value: unknown): SessionSnapshot | null {
         Object.values(value.toolEnded).some((entry) => entry !== 'ok' && entry !== 'error'))) ||
     (value.toolTodos !== undefined &&
       (!isRecord(value.toolTodos) ||
-        Object.values(value.toolTodos).some((entry) => !isTodoList(entry))))
+        Object.values(value.toolTodos).some((entry) => !isTodoList(entry)))) ||
+    (value.toolFileChanges !== undefined &&
+      (!isRecord(value.toolFileChanges) ||
+        Object.values(value.toolFileChanges).some(
+          (entry) => parseProjectedFileChanges(entry) === null
+        )))
   ) {
     return null;
   }
@@ -6379,7 +6389,9 @@ const agentWorkerEventParsers = {
         (value.startedAt === undefined || typeof value.startedAt === 'number') &&
         (value.deadlineAt === undefined || Number.isFinite(value.deadlineAt)) &&
         (value.ended === undefined || value.ended === 'ok' || value.ended === 'error') &&
-        (value.todos === undefined || (value.ended !== undefined && isTodoList(value.todos)))
+        (value.todos === undefined || (value.ended !== undefined && isTodoList(value.todos))) &&
+        (value.fileChanges === undefined ||
+          (value.ended !== undefined && parseProjectedFileChanges(value.fileChanges) !== null))
         ? (value as unknown as AgentWorkerEvent)
         : null;
     }

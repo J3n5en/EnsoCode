@@ -148,6 +148,7 @@ export function LiveSessionTimeline({
             toolOutputs: projection.toolOutputs,
             toolEnded: projection.toolEnded,
             toolTodos: projection.toolTodos,
+            toolFileChanges: projection.toolFileChanges,
             pendingApprovals: projection.pendingApprovals,
             toolStartedAt: projection.toolStartedAt,
             runDividers,

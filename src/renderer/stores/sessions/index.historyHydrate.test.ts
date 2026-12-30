@@ -941,6 +941,127 @@ describe('parent history tail hydrate', () => {
     expect(bgRun().toolOutputs.t1).toBeUndefined();
   });
 
+  it('冷会话快路径在 toolResult 落盘与同 id 重试无 fileChanges 时及时清理 toolFileChanges，防止长回合内存增长', () => {
+    const template = sessionsModule.useSessionsStore.getState().conversations.parent;
+    sessionsModule.useSessionsStore.setState({
+      conversations: {
+        stay: {
+          ...template,
+          id: 'stay',
+          started: false,
+          sessionFile: undefined,
+          activeTabId: undefined,
+          parentId: undefined,
+          messages: [],
+        },
+        bgRun: {
+          ...template,
+          id: 'bgRun',
+          started: true,
+          sessionFile: '/tmp/bgRun.jsonl',
+          status: 'running',
+          generation: 'g1',
+          lastSeq: 0,
+          lastOutputAt: 1_000,
+          toolOutputs: {},
+          toolDeadlineAt: {},
+          toolEnded: {},
+          toolTodos: {},
+          toolFileChanges: {},
+          historyBaseIndex: undefined,
+          activeTabId: undefined,
+          parentId: undefined,
+          messages: [],
+        },
+      },
+      order: ['stay', 'bgRun'],
+      activeId: 'stay',
+    });
+    const bgRun = () => sessionsModule.useSessionsStore.getState().conversations.bgRun;
+    const change = [{ path: 'src/a.ts', oldText: 'old', newText: 'new', type: 'update' as const }];
+
+    onAgentEvent?.({
+      type: 'tool-output',
+      identity: { sessionId: 'bgRun', generation: 'g1' },
+      seq: 1,
+      toolCallId: 'p1',
+      output: 'Applied patch successfully:\n- src/a.ts',
+      ended: 'ok',
+      fileChanges: change,
+    });
+    expect(bgRun().toolFileChanges).toEqual({ p1: change });
+
+    // toolResult 落盘时即使冷会话不落正文，也必须释放该 id 的运行态缓存
+    onAgentEvent?.({
+      type: 'message-upsert',
+      identity: { sessionId: 'bgRun', generation: 'g1' },
+      seq: 2,
+      index: 0,
+      message: {
+        role: 'toolResult',
+        toolCallId: 'p1',
+        toolName: 'apply_patch',
+        fileChanges: change,
+        content: [],
+      },
+    });
+    expect(bgRun().toolFileChanges).toEqual({});
+    expect(bgRun().toolEnded).toEqual({});
+
+    // 同 id 重试：首次成功写入后再次收口失败无 fileChanges，旧值不能残留
+    onAgentEvent?.({
+      type: 'tool-output',
+      identity: { sessionId: 'bgRun', generation: 'g1' },
+      seq: 3,
+      toolCallId: 'p2',
+      output: 'Applied patch successfully:\n- src/a.ts',
+      ended: 'ok',
+      fileChanges: change,
+    });
+    expect(bgRun().toolFileChanges).toEqual({ p2: change });
+    onAgentEvent?.({
+      type: 'tool-output',
+      identity: { sessionId: 'bgRun', generation: 'g1' },
+      seq: 4,
+      toolCallId: 'p2',
+      output: 'preflight failed',
+      ended: 'error',
+    });
+    expect(bgRun().toolFileChanges).toEqual({});
+
+    // 同 id 重新 startedAt（无 ended）清掉旧 toolEnded / toolFileChanges；空 fileChanges: [] 不写入
+    onAgentEvent?.({
+      type: 'tool-output',
+      identity: { sessionId: 'bgRun', generation: 'g1' },
+      seq: 5,
+      toolCallId: 'p3',
+      output: 'Applied patch successfully:\n- src/a.ts',
+      ended: 'ok',
+      fileChanges: change,
+    });
+    expect(bgRun().toolFileChanges).toEqual({ p3: change });
+    onAgentEvent?.({
+      type: 'tool-output',
+      identity: { sessionId: 'bgRun', generation: 'g1' },
+      seq: 6,
+      toolCallId: 'p3',
+      output: '',
+      startedAt: 2_000,
+    });
+    expect(bgRun().toolEnded).toEqual({ p2: 'error' });
+    expect(bgRun().toolFileChanges).toEqual({});
+    onAgentEvent?.({
+      type: 'tool-output',
+      identity: { sessionId: 'bgRun', generation: 'g1' },
+      seq: 7,
+      toolCallId: 'p3',
+      output: 'noop',
+      ended: 'ok',
+      fileChanges: [],
+    });
+    expect(bgRun().toolFileChanges).toEqual({});
+  });
+
   it('冷会话新消息推进 lastActiveAt，侧栏时间不停在冷却那一刻', () => {
     const template = sessionsModule.useSessionsStore.getState().conversations.parent;
     sessionsModule.useSessionsStore.setState({

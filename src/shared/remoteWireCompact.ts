@@ -27,6 +27,7 @@ const EMPTY_OBJECT_KEYS = [
   'toolDeadlineAt',
   'toolEnded',
   'toolTodos',
+  'toolFileChanges',
 ] as const;
 
 const PRIMITIVE_DEFAULTS = {

@@ -27,6 +27,7 @@ function samplePersistConversation(
     toolDeadlineAt: {},
     toolEnded: {},
     toolTodos: {},
+    toolFileChanges: {},
     pendingApprovals: [],
     pendingAsks: [],
     backgroundTasks: [],

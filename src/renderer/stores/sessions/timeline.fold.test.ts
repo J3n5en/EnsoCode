@@ -1320,6 +1320,107 @@ describe('apply_patch timeline', () => {
       completedEditWriteFingerprint([call])
     );
   });
+
+  it('apply_patch 已收口但 toolResult 未落地（agy 轮末才落盘）：轮内用 toolFileChanges 渲染 diff 与 Changes 指纹，落盘后以 toolResult 为准', () => {
+    const live = [
+      { path: 'src/btw.test.ts', oldText: 'old', newText: 'new', type: 'update' as const },
+    ];
+    const streaming: ProjectedMessage[] = [
+      user('改测试'),
+      {
+        role: 'assistant',
+        stopReason: 'pending',
+        content: [
+          {
+            type: 'toolCall',
+            id: 'enso_p1',
+            name: 'apply_patch',
+            arguments: { input: '*** Begin Patch\n*** End Patch' },
+          },
+          { type: 'text', text: '继续验证' },
+        ],
+      },
+    ];
+    const rows = buildTimeline(streaming, true, [], undefined, {
+      toolOutputs: { enso_p1: 'Applied patch successfully:\n- src/btw.test.ts' },
+      toolEnded: { enso_p1: 'ok' },
+      toolFileChanges: { enso_p1: live },
+    }).filter((item) => item.kind === 'tool');
+    expect(rows[0]).toMatchObject({
+      name: 'apply_patch',
+      state: 'ok',
+      summary: 'src/btw.test.ts',
+      fileChanges: live,
+    });
+    expect(shouldAutoExpandAppliedFileChanges(rows[0], false)).toBe(true);
+    expect(completedEditWriteFingerprint(streaming, { enso_p1: live })).not.toBe(
+      completedEditWriteFingerprint(streaming)
+    );
+
+    // toolResult 落地后以它为准，残留的 toolFileChanges 不覆盖
+    const persisted = [
+      { path: 'src/btw.test.ts', oldText: 'old', newText: 'final', type: 'update' as const },
+    ];
+    const settled = buildTimeline(
+      [
+        user('改测试'),
+        {
+          role: 'assistant',
+          content: [
+            { type: 'toolCall', id: 'enso_p1', name: 'apply_patch', arguments: { input: '***' } },
+          ],
+        },
+        {
+          role: 'toolResult',
+          toolCallId: 'enso_p1',
+          toolName: 'apply_patch',
+          fileChanges: persisted,
+          content: [],
+        },
+      ],
+      false,
+      [],
+      undefined,
+      { toolFileChanges: { enso_p1: live } }
+    ).filter((item) => item.kind === 'tool');
+    expect(settled[0]).toMatchObject({ fileChanges: persisted });
+  });
+
+  it('completedEditWriteFingerprint 在 toolResult 落盘无 fileChanges 时不被残留 toolFileChanges 污染，且同长度落盘切换会刷新指纹', () => {
+    const live = [{ path: 'src/a.ts', oldText: 'old', newText: 'new', type: 'update' as const }];
+    const persistedSameLen = [
+      { path: 'src/a.ts', oldText: 'old', newText: 'xyz', type: 'update' as const },
+    ];
+    const call: ProjectedMessage = {
+      role: 'assistant',
+      content: [
+        { type: 'toolCall', id: 'enso_p1', name: 'apply_patch', arguments: { input: '***' } },
+      ],
+    };
+    const settledEmptyResult: ProjectedMessage = {
+      role: 'toolResult',
+      toolCallId: 'enso_p1',
+      toolName: 'apply_patch',
+      isError: true,
+      content: [{ type: 'text', text: 'failed' }],
+    };
+    // 落盘结果无 fileChanges 时，指纹不能回退读取残留的 toolFileChanges
+    expect(
+      completedEditWriteFingerprint([user('改'), call, settledEmptyResult], { enso_p1: live })
+    ).toBe(completedEditWriteFingerprint([user('改'), call, settledEmptyResult]));
+
+    // 运行态切换到同长度落盘结果时，指纹必须变化以触发 ChangesView 重建
+    const settledSameLen: ProjectedMessage = {
+      role: 'toolResult',
+      toolCallId: 'enso_p1',
+      toolName: 'apply_patch',
+      fileChanges: persistedSameLen,
+      content: [],
+    };
+    expect(
+      completedEditWriteFingerprint([user('改'), call, settledSameLen], { enso_p1: live })
+    ).not.toBe(completedEditWriteFingerprint([user('改'), call], { enso_p1: live }));
+  });
 });
 
 describe('completedEditWriteFingerprint', () => {
