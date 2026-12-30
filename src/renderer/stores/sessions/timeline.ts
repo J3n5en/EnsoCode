@@ -1775,15 +1775,17 @@ export function completedEditWriteFingerprint(
     for (const part of message.content) {
       if (part.type !== 'toolCall') continue;
       if (part.name === 'apply_patch') {
-        const changes = appliedPatches.get(part.id) ?? toolFileChanges?.[part.id];
+        const settled = failed.has(part.id);
+        const changes = settled ? appliedPatches.get(part.id) : toolFileChanges?.[part.id];
         if (!changes?.length) continue;
         parts.push(
           part.id,
           part.name,
+          settled ? 'r' : 'l',
           changes
             .map(
               (change) =>
-                `${change.path}:${change.type}:${change.oldText.length}:${change.newText.length}:${change.truncated === true}`
+                `${change.path}:${change.type}:${change.oldText.length}:${change.newText.length}:${change.truncated === true}:${change.hunks?.length ?? 0}`
             )
             .join('|')
         );

@@ -366,6 +366,25 @@ describe('RemoteSender snapshot trimming', () => {
       recent: [{ path: 'recent.ts', oldText: 'a', newText: 'b', type: 'update' }],
     });
   });
+
+  it('全部 toolFileChanges 都落在尾窗之外时，裁剪后完全省略 toolFileChanges（不残留空对象）', () => {
+    const { sender, first } = setup();
+    const count = SNAPSHOT_TAIL_MESSAGES + 40;
+    const event = snapshot(count);
+    const session = event.sessions[0] as {
+      messages: unknown[];
+      toolFileChanges?: Record<string, unknown>;
+    };
+    session.messages[5] = { role: 'assistant', content: [{ type: 'toolCall', id: 'old-only' }] };
+    session.toolFileChanges = {
+      'old-only': [{ path: 'old.ts', oldText: 'a', newText: 'b', type: 'update' }],
+    };
+    sender.send('agent:event', event);
+    const out = decodeRemoteValue<[{ sessions: Record<string, unknown>[] }]>(
+      (first[0] as { args: unknown }).args
+    )[0];
+    expect('toolFileChanges' in (out.sessions[0] ?? {})).toBe(false);
+  });
 });
 
 describe('RemoteSender settings change coalesce', () => {

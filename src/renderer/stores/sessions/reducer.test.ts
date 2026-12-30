@@ -1481,6 +1481,121 @@ describe('applyAgentEvent tool-output', () => {
     );
     expect(hydrated.toolFileChanges).toEqual({ 'agy-patch': changes });
   });
+
+  it('同 toolCallId 重试/重放时不串旧 toolFileChanges（重新 startedAt 或二次收口无 fileChanges 均清旧值）', () => {
+    const first = [{ path: 'a.ts', oldText: 'old', newText: 'v1', type: 'update' as const }];
+    const second = [{ path: 'b.ts', oldText: '', newText: 'v2', type: 'add' as const }];
+    const afterFirst = applyAgentEvent(base, 's1', {
+      ...toolOutput(1, 'Applied patch successfully:\n- a.ts'),
+      ended: 'ok',
+      fileChanges: first,
+    } as RendererAgentEvent);
+    expect(afterFirst.toolFileChanges).toEqual({ t1: first });
+
+    // 同 id 重新开始执行（startedAt 且无 ended）：不能继续显示上次收口状态与旧 diff
+    const restarted = applyAgentEvent(afterFirst, 's1', {
+      ...toolOutput(2, ''),
+      startedAt: 5_000,
+    } as RendererAgentEvent);
+    expect(restarted.toolEnded).toEqual({});
+    expect(restarted.toolFileChanges).toEqual({});
+
+    // 同 id 再次收口失败且无 fileChanges：不能残留第一次的 fileChanges
+    const failedRetry = applyAgentEvent(afterFirst, 's1', {
+      ...toolOutput(2, 'preflight failed'),
+      ended: 'error',
+    } as RendererAgentEvent);
+    expect(failedRetry.toolEnded).toEqual({ t1: 'error' });
+    expect(failedRetry.toolFileChanges).toEqual({});
+
+    // 同 id 再次收口带空数组 fileChanges: []：清掉旧值且不留空数组
+    const emptyRetry = applyAgentEvent(afterFirst, 's1', {
+      ...toolOutput(2, 'no changes'),
+      ended: 'ok',
+      fileChanges: [],
+    } as RendererAgentEvent);
+    expect(emptyRetry.toolFileChanges).toEqual({});
+
+    // 同 id 再次收口带新 fileChanges：以新值覆盖
+    const replaced = applyAgentEvent(afterFirst, 's1', {
+      ...toolOutput(2, 'Applied patch successfully:\n- b.ts'),
+      ended: 'ok',
+      fileChanges: second,
+    } as RendererAgentEvent);
+    expect(replaced.toolFileChanges).toEqual({ t1: second });
+  });
+
+  it('同轮快照只清掉已落 toolResult 的 toolFileChanges，idle 或新代快照全清', () => {
+    const changes = [{ path: 'a.ts', oldText: 'a', newText: 'b', type: 'update' as const }];
+    const calls: SessionProjection['messages'][number] = {
+      role: 'assistant',
+      content: [
+        { type: 'toolCall', id: 'c1', name: 'apply_patch' },
+        { type: 'toolCall', id: 'c2', name: 'apply_patch' },
+      ],
+    };
+    const running: SessionProjection = {
+      ...base,
+      generation: 'g1',
+      status: 'running',
+      runStartedAt: 1_000,
+      messages: [calls],
+      toolOutputs: {},
+      toolFileChanges: { c1: changes, c2: changes },
+    };
+    const snap = (over: Record<string, unknown>) =>
+      applyAgentEvent(running, 's1', {
+        type: 'snapshot',
+        sessions: [
+          { identity: identity('g1'), status: 'running', commands: [], messages: [calls], ...over },
+        ],
+      } as RendererAgentEvent);
+    const restored = snap({
+      messages: [
+        calls,
+        {
+          role: 'toolResult',
+          toolCallId: 'c1',
+          toolName: 'apply_patch',
+          fileChanges: changes,
+          content: [],
+        },
+      ],
+    });
+    expect(restored.toolFileChanges).toEqual({ c2: changes });
+    expect(snap({ status: 'idle' }).toolFileChanges).toEqual({});
+    expect(snap({ identity: identity('g2') }).toolFileChanges).toEqual({});
+  });
+
+  it('session-rotated 换代时清空 toolFileChanges/toolEnded/toolTodos/toolOutputs', () => {
+    const changes = [{ path: 'a.ts', oldText: 'a', newText: 'b', type: 'update' as const }];
+    const dirty: SessionProjection = {
+      ...base,
+      generation: 'g1',
+      lastSeq: 3,
+      status: 'idle',
+      toolOutputs: { t1: 'out' },
+      toolStartedAt: { t1: 10 },
+      toolDeadlineAt: { t1: 20 },
+      toolEnded: { t1: 'ok' },
+      toolTodos: { t1: [{ content: 'a', status: 'pending' }] },
+      toolFileChanges: { t1: changes },
+    };
+    const rotated = applyAgentEvent(dirty, 's1', {
+      type: 'session-rotated',
+      identity: identity('g1'),
+      seq: 4,
+      sessionFile: '/tmp/g2.jsonl',
+      previousSessionFile: '/tmp/g1.jsonl',
+      at: 500,
+    });
+    expect(rotated.toolOutputs).toEqual({});
+    expect(rotated.toolStartedAt).toEqual({});
+    expect(rotated.toolDeadlineAt).toEqual({});
+    expect(rotated.toolEnded).toEqual({});
+    expect(rotated.toolTodos).toEqual({});
+    expect(rotated.toolFileChanges).toEqual({});
+  });
 });
 
 describe('lastOutputAt stall heartbeat', () => {
@@ -2421,6 +2536,9 @@ describe('snapshot messagesOmitted 与 parent-ended 清理', () => {
       status: 'running' as const,
       toolOutputs: { c1: 'out' },
       toolTodos: { c1: [{ content: 'a', status: 'in_progress' as const }] },
+      toolFileChanges: {
+        c1: [{ path: 'a.ts', oldText: 'a', newText: 'b', type: 'update' as const }],
+      },
       toolStartedAt: { c1: 10 },
       toolDeadlineAt: { c1: 20 },
       toolEnded: { c1: 'ok' as const },
@@ -2441,6 +2559,7 @@ describe('snapshot messagesOmitted 与 parent-ended 清理', () => {
     });
     expect(next.toolOutputs).toEqual({});
     expect(next.toolTodos).toEqual({});
+    expect(next.toolFileChanges).toEqual({});
     expect(next.toolStartedAt).toEqual({});
     expect(next.toolDeadlineAt).toEqual({});
     expect(next.toolEnded).toEqual({});

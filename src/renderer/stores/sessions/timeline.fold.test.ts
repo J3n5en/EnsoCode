@@ -1385,6 +1385,42 @@ describe('apply_patch timeline', () => {
     ).filter((item) => item.kind === 'tool');
     expect(settled[0]).toMatchObject({ fileChanges: persisted });
   });
+
+  it('completedEditWriteFingerprint 在 toolResult 落盘无 fileChanges 时不被残留 toolFileChanges 污染，且同长度落盘切换会刷新指纹', () => {
+    const live = [{ path: 'src/a.ts', oldText: 'old', newText: 'new', type: 'update' as const }];
+    const persistedSameLen = [
+      { path: 'src/a.ts', oldText: 'old', newText: 'xyz', type: 'update' as const },
+    ];
+    const call: ProjectedMessage = {
+      role: 'assistant',
+      content: [
+        { type: 'toolCall', id: 'enso_p1', name: 'apply_patch', arguments: { input: '***' } },
+      ],
+    };
+    const settledEmptyResult: ProjectedMessage = {
+      role: 'toolResult',
+      toolCallId: 'enso_p1',
+      toolName: 'apply_patch',
+      isError: true,
+      content: [{ type: 'text', text: 'failed' }],
+    };
+    // 落盘结果无 fileChanges 时，指纹不能回退读取残留的 toolFileChanges
+    expect(
+      completedEditWriteFingerprint([user('改'), call, settledEmptyResult], { enso_p1: live })
+    ).toBe(completedEditWriteFingerprint([user('改'), call, settledEmptyResult]));
+
+    // 运行态切换到同长度落盘结果时，指纹必须变化以触发 ChangesView 重建
+    const settledSameLen: ProjectedMessage = {
+      role: 'toolResult',
+      toolCallId: 'enso_p1',
+      toolName: 'apply_patch',
+      fileChanges: persistedSameLen,
+      content: [],
+    };
+    expect(
+      completedEditWriteFingerprint([user('改'), call, settledSameLen], { enso_p1: live })
+    ).not.toBe(completedEditWriteFingerprint([user('改'), call], { enso_p1: live }));
+  });
 });
 
 describe('completedEditWriteFingerprint', () => {

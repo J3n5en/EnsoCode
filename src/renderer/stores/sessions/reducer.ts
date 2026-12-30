@@ -241,6 +241,14 @@ function omitKeys<T>(
   return Object.fromEntries(Object.entries(record).filter(([key]) => !keys.has(key)));
 }
 
+export function omitKey<T>(
+  record: Record<string, T> | undefined,
+  key: string
+): Record<string, T> | undefined {
+  if (!record || !(key in record)) return undefined;
+  return omitKeys(record, new Set([key]));
+}
+
 /** upsert 是全量快照：只有可见正文变化才算进展，不能拿旧思考给后续工具参数续命。 */
 export function isVisibleGenerationOutput(
   message: ProjectedMessage,
@@ -598,6 +606,12 @@ export function applyAgentEvent(
         messages: optimistic,
         customEntries: [],
         historyBaseIndex: undefined,
+        toolOutputs: {},
+        toolStartedAt: {},
+        toolDeadlineAt: {},
+        toolEnded: {},
+        toolTodos: {},
+        toolFileChanges: {},
         priorGenerations: {
           pages: nextPages,
           cursor: current.priorGenerations?.cursor ?? null,
@@ -877,10 +891,30 @@ export function applyAgentEvent(
     case 'background-tasks-level':
       return { ...current, backgroundTasks: event.tasks, lastSeq: event.seq };
     case 'tool-output': {
+      const restarting = event.ended === undefined && event.startedAt !== undefined;
       const startedAt = current.toolStartedAt?.[event.toolCallId] ?? event.startedAt;
       // 收口事件没带正文时保留已有快照
       const output =
         event.ended && !event.output ? (current.toolOutputs[event.toolCallId] ?? '') : event.output;
+      const nextToolEnded = event.ended
+        ? { ...current.toolEnded, [event.toolCallId]: event.ended }
+        : restarting
+          ? omitKey(current.toolEnded, event.toolCallId)
+          : undefined;
+      const nextToolTodos = event.ended
+        ? event.todos
+          ? { ...current.toolTodos, [event.toolCallId]: event.todos }
+          : omitKey(current.toolTodos, event.toolCallId)
+        : restarting
+          ? omitKey(current.toolTodos, event.toolCallId)
+          : undefined;
+      const nextToolFileChanges = event.ended
+        ? event.fileChanges && event.fileChanges.length > 0
+          ? { ...current.toolFileChanges, [event.toolCallId]: event.fileChanges }
+          : omitKey(current.toolFileChanges, event.toolCallId)
+        : restarting
+          ? omitKey(current.toolFileChanges, event.toolCallId)
+          : undefined;
       return {
         ...current,
         toolOutputs: { ...current.toolOutputs, [event.toolCallId]: output },
@@ -893,20 +927,9 @@ export function applyAgentEvent(
           : {
               toolDeadlineAt: { ...current.toolDeadlineAt, [event.toolCallId]: event.deadlineAt },
             }),
-        ...(event.ended
-          ? { toolEnded: { ...current.toolEnded, [event.toolCallId]: event.ended } }
-          : {}),
-        ...(event.ended && event.todos
-          ? { toolTodos: { ...current.toolTodos, [event.toolCallId]: event.todos } }
-          : {}),
-        ...(event.ended && event.fileChanges
-          ? {
-              toolFileChanges: {
-                ...current.toolFileChanges,
-                [event.toolCallId]: event.fileChanges,
-              },
-            }
-          : {}),
+        ...(nextToolEnded ? { toolEnded: nextToolEnded } : {}),
+        ...(nextToolTodos ? { toolTodos: nextToolTodos } : {}),
+        ...(nextToolFileChanges ? { toolFileChanges: nextToolFileChanges } : {}),
         lastOutputAt:
           event.ended || (output.trim() && output !== current.toolOutputs[event.toolCallId])
             ? now

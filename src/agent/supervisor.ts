@@ -6337,6 +6337,9 @@ export class SessionSupervisor {
         // 父会话的工具（subagent / send 等结果）可能正等着自己的子会话：放开它们的挂起
         if (this.restart && !this.restart.committed && !this.parentOf(managed))
           this.releaseChildHolds(managed.identity.sessionId);
+        managed.toolEnded.delete(event.toolCallId);
+        managed.toolTodos.delete(event.toolCallId);
+        managed.toolFileChanges.delete(event.toolCallId);
         managed.toolNames.set(event.toolCallId, event.toolName);
         // 耗时只从真正开始执行算：同轮后发工具不能把前面 bash 的排队算进去
         if (!managed.toolStartAt.has(event.toolCallId)) {
@@ -6393,7 +6396,9 @@ export class SessionSupervisor {
         const ended = event.isError === true || event.result?.isError === true ? 'error' : 'ok';
         managed.toolEnded.set(event.toolCallId, ended);
         if (todos) managed.toolTodos.set(event.toolCallId, todos);
+        else managed.toolTodos.delete(event.toolCallId);
         if (fileChanges) managed.toolFileChanges.set(event.toolCallId, fileChanges);
+        else managed.toolFileChanges.delete(event.toolCallId);
         this.options.emit({
           type: 'tool-output',
           identity: managed.identity,

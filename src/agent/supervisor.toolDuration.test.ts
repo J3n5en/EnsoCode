@@ -491,6 +491,140 @@ describe('SessionSupervisor tool duration', () => {
     await supervisor.shutdown();
   });
 
+  it('apply_patch 同 toolCallId 重试不残留旧 fileChanges，且失败轮次与结束轮次都会清空运行态缓存', async () => {
+    const events: AgentWorkerEvent[] = [];
+    const supervisor = new SessionSupervisor({
+      emit: (event) => events.push(event),
+      agentDir: '/tmp/agent',
+      sessionDir: mkdtempSync(path.join(tmpdir(), 'enso-tool-file-changes-retry-')),
+    });
+    supervisor.handleCommand({ type: 'spawn-parent', identity: parent, cwd: '/workspace', model });
+    await vi.runAllTimersAsync();
+    await waitFor(events, 'parent-ready');
+    const parentSession = mocks.sessions[0] as ReturnType<typeof session>;
+    const snapshotNow = () => {
+      events.length = 0;
+      supervisor.handleCommand({ type: 'snapshot', sessionId: parent.sessionId });
+      return events.find(
+        (event): event is Extract<AgentWorkerEvent, { type: 'snapshot' }> =>
+          event.type === 'snapshot'
+      )?.sessions[0];
+    };
+    const change = { path: 'src/a.ts', oldText: 'old', newText: 'new', type: 'update' as const };
+
+    // 1. 首次收口记录 fileChanges
+    parentSession.emit({
+      type: 'tool_execution_end',
+      toolCallId: 'enso_p1',
+      toolName: 'apply_patch',
+      result: {
+        content: [{ type: 'text', text: 'Applied patch successfully:\n- src/a.ts' }],
+        details: {
+          kind: 'apply_patch',
+          status: 'success',
+          fileChanges: [change],
+          applied: ['src/a.ts'],
+        },
+      },
+      isError: false,
+    });
+    expect(snapshotNow()?.toolFileChanges).toEqual({ enso_p1: [change] });
+
+    // 2. 同 toolCallId 再次开始执行：重跑期间快照不再带旧的 toolEnded / toolFileChanges
+    parentSession.emit({
+      type: 'tool_execution_start',
+      toolCallId: 'enso_p1',
+      toolName: 'apply_patch',
+      args: {},
+    });
+    expect(snapshotNow()?.toolFileChanges).toBeUndefined();
+    expect(snapshotNow()?.toolEnded).toBeUndefined();
+
+    // 3. 首次有值后，不经 start 直接二次收口失败无 fileChanges：不能残留第一次的 fileChanges
+    parentSession.emit({
+      type: 'tool_execution_end',
+      toolCallId: 'enso_p2',
+      toolName: 'apply_patch',
+      result: {
+        content: [{ type: 'text', text: 'ok' }],
+        details: {
+          kind: 'apply_patch',
+          status: 'success',
+          fileChanges: [change],
+          applied: ['src/a.ts'],
+        },
+      },
+      isError: false,
+    });
+    expect(snapshotNow()?.toolFileChanges).toEqual({ enso_p2: [change] });
+    parentSession.emit({
+      type: 'tool_execution_end',
+      toolCallId: 'enso_p2',
+      toolName: 'apply_patch',
+      result: {
+        content: [{ type: 'text', text: 'preflight failed' }],
+        details: {
+          kind: 'apply_patch',
+          status: 'failed',
+          fileChanges: [],
+          applied: [],
+          failed: ['src/a.ts'],
+          error: 'boom',
+        },
+      },
+      isError: true,
+    });
+    expect(snapshotNow()?.toolFileChanges).toBeUndefined();
+    expect(snapshotNow()?.toolEnded).toEqual({ enso_p2: 'error' });
+
+    // 4. 失败轮次（auto_retry_end failure）清空运行态 toolFileChanges
+    parentSession.emit({ type: 'agent_start' });
+    parentSession.emit({
+      type: 'tool_execution_end',
+      toolCallId: 'enso_p3',
+      toolName: 'apply_patch',
+      result: {
+        content: [{ type: 'text', text: 'ok' }],
+        details: {
+          kind: 'apply_patch',
+          status: 'success',
+          fileChanges: [change],
+          applied: ['src/a.ts'],
+        },
+      },
+      isError: false,
+    });
+    expect(snapshotNow()?.toolFileChanges).toEqual({ enso_p3: [change] });
+    parentSession.emit({ type: 'auto_retry_end', success: false, finalError: 'upstream down' });
+    expect(snapshotNow()?.toolFileChanges).toBeUndefined();
+    expect(snapshotNow()?.toolEnded).toBeUndefined();
+
+    // 5. 正常轮次结束（agent_end）清空运行态 toolFileChanges
+    parentSession.emit({ type: 'agent_start' });
+    parentSession.emit({
+      type: 'tool_execution_end',
+      toolCallId: 'enso_p4',
+      toolName: 'apply_patch',
+      result: {
+        content: [{ type: 'text', text: 'ok' }],
+        details: {
+          kind: 'apply_patch',
+          status: 'success',
+          fileChanges: [change],
+          applied: ['src/a.ts'],
+        },
+      },
+      isError: false,
+    });
+    expect(snapshotNow()?.toolFileChanges).toEqual({ enso_p4: [change] });
+    parentSession.emit({ type: 'agent_end', messages: [] });
+    parentSession.emit({ type: 'agent_settled' });
+    expect(snapshotNow()?.toolFileChanges).toBeUndefined();
+    expect(snapshotNow()?.toolEnded).toBeUndefined();
+
+    await supervisor.shutdown();
+  });
+
   it('set-shell-limits 作用于 worker 级后台任务管理器：task_output 上限与前台让位都跟随设置', async () => {
     const events: AgentWorkerEvent[] = [];
     const supervisor = new SessionSupervisor({
