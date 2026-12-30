@@ -173,6 +173,41 @@ describe('selectionQuoteText', () => {
     expect(selectionQuoteText(selection, container)).toBe('最后一段正文');
   });
 
+  it('选区完全落在 data-quote-skip 控件内或剔除控件后为空时不产出引用', () => {
+    const skipDoc = parseHTML(
+      '<html><body><div id="tl"><div data-nav-key="1" data-quote-role="assistant">' +
+        '<div data-quote-skip=""><span id="hdr">claude-opus · 18:01</span></div>' +
+        '<p id="body">正文</p></div></div></body></html>'
+    ).document;
+    const tl = skipDoc.getElementById('tl') as unknown as Element;
+    const hdrText = skipDoc.getElementById('hdr')?.firstChild as unknown as Node;
+    const bodyText = skipDoc.getElementById('body')?.firstChild as unknown as Node;
+    const insideSkip = {
+      rangeCount: 1,
+      isCollapsed: false,
+      anchorNode: hdrText,
+      focusNode: hdrText,
+      toString: () => 'claude-opus · 18:01',
+      getRangeAt: () => ({
+        commonAncestorContainer: hdrText,
+        cloneContents: () => skipDoc.createDocumentFragment(),
+      }),
+    } as unknown as Selection;
+    expect(selectionQuoteDetails(insideSkip, tl)).toBeNull();
+
+    const skipOnlyFrag = skipDoc.createDocumentFragment();
+    const skipWrap = skipDoc.createElement('div');
+    skipWrap.innerHTML = '   <div data-quote-skip=""><span>复制</span></div>  ';
+    skipOnlyFrag.append(...skipWrap.childNodes);
+    const strippedEmpty = {
+      ...insideSkip,
+      anchorNode: bodyText,
+      focusNode: bodyText,
+      getRangeAt: () => ({ commonAncestorContainer: bodyText, cloneContents: () => skipOnlyFrag }),
+    } as unknown as Selection;
+    expect(selectionQuoteDetails(strippedEmpty, tl)).toBeNull();
+  });
+
   it('真实代码块带上语言标记，选中时才能还原围栏语言', () => {
     const html = renderToStaticMarkup(
       createElement(CodeBlock, { code: 'x', language: 'ts', streaming: true })
@@ -265,5 +300,15 @@ describe('quoteButtonPosition', () => {
     expect(overlaps(pos, header)).toBe(false);
     expect(overlaps(pos, actions)).toBe(false);
     expect(overlaps(pos, selection)).toBe(false);
+  });
+
+  it('窄视口小于工具栏估算宽度加边距时，left 仍夹在左安全边距内不产生负坐标', () => {
+    const pos = quoteButtonPosition(
+      { top: 200, bottom: 220, left: 10, right: 120 },
+      { width: 280, height: 600 },
+      { width: 292, height: 28 },
+      true
+    );
+    expect(pos.left).toBe(8);
   });
 });

@@ -459,4 +459,52 @@ describe('MessageTimeline 顶部翻页恢复', () => {
     await fire(scroller, 'scroll', false);
     expect(onStartReached).toHaveBeenCalledTimes(1);
   });
+
+  it('时间线各类型行写入正确的 data-quote-role，含中断续写回复与被丢弃插件轮次', async () => {
+    const mixed = [
+      { kind: 'user', key: 'k-user', text: 'u' },
+      { kind: 'text', key: 'k-text', text: 'a', streaming: false },
+      { kind: 'thinking', key: 'k-think', text: 't', streaming: false, durationMs: null },
+      { kind: 'tool', key: 'k-tool', name: 'bash', summary: 'ls', output: '', state: 'ok' },
+      { kind: 'tool-group', key: 'k-group', expanded: false, count: 1, children: [] },
+      { kind: 'plugin-message', key: 'k-plugin', text: 'p', pluginId: 'p1', pluginName: 'P' },
+      { kind: 'resumed-reply', key: 'k-resumed', thinking: '', text: 'part', tools: [], expanded: true },
+      { kind: 'discarded-turn', key: 'k-discarded', reason: 'r', pluginId: 'p1', pluginName: 'P', messages: ['m'], tools: [], expanded: true },
+      { kind: 'error', key: 'k-err', text: 'boom' },
+    ] as unknown as TimelineItem[];
+    await act(async () =>
+      root.render(
+        createElement(MessageTimeline, {
+          items: mixed,
+          busy: false,
+          running: false,
+          emptyTitle: 'Project',
+          virtualize: false,
+        })
+      )
+    );
+    const roleOf = (key: string) =>
+      container.querySelector(`[data-nav-key="${key}"]`)?.getAttribute('data-quote-role');
+    expect({
+      user: roleOf('k-user'),
+      text: roleOf('k-text'),
+      thinking: roleOf('k-think'),
+      tool: roleOf('k-tool'),
+      toolGroup: roleOf('k-group'),
+      plugin: roleOf('k-plugin'),
+      resumed: roleOf('k-resumed'),
+      discarded: roleOf('k-discarded'),
+      error: roleOf('k-err'),
+    }).toEqual({
+      user: 'user',
+      text: 'assistant',
+      thinking: 'thinking',
+      tool: 'tool',
+      toolGroup: 'tool',
+      plugin: 'plugin',
+      resumed: 'assistant',
+      discarded: 'plugin',
+      error: 'system',
+    });
+  });
 });

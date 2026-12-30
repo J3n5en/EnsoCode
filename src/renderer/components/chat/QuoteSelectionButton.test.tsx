@@ -375,4 +375,78 @@ describe('输入框引用块折叠 / 展开', () => {
     await act(async () => quoteButton()?.click());
     expect(quoteChip()?.textContent).toContain('hello world');
   });
+
+  it('工具栏实测宽度超过估算值时按真实宽度重新贴边，且具备防换行与最大宽度约束', async () => {
+    Object.defineProperty(window, 'innerWidth', { value: 390, configurable: true });
+    selectionRect = { top: 200, bottom: 220, left: 300, right: 382 };
+    const protoRect = window.HTMLElement.prototype.getBoundingClientRect;
+    window.HTMLElement.prototype.getBoundingClientRect = function (this: HTMLElement) {
+      if (this.getAttribute('data-enso') === 'quote-selection-toolbar') {
+        return { top: 0, bottom: 28, left: 0, right: 324, width: 324, height: 28 } as DOMRect;
+      }
+      return protoRect.call(this);
+    };
+    try {
+      await act(async () => root.render(<Harness conversationId="main-1" canSideQuestion />));
+      await act(async () => select(textNode('msg'), 'hello world'));
+      const bar = quoteToolbar();
+      expect(bar).not.toBeNull();
+      expect(Number.parseFloat(bar!.style.left) + 324).toBeLessThanOrEqual(390 - 8);
+      expect(bar!.className).toContain('max-w-[calc(100vw-16px)]');
+      expect(copyQuoteButton()?.className).toContain('whitespace-nowrap');
+    } finally {
+      window.HTMLElement.prototype.getBoundingClientRect = protoRect;
+    }
+  });
+
+  it('navigator.clipboard 缺失（如非 HTTPS 局域网）时不抛错，走兜底或提示复制失败', async () => {
+    vi.stubGlobal('navigator', {});
+    await act(async () => select(textNode('msg'), 'hello world'));
+    await act(async () => {
+      copyQuoteButton()?.click();
+      await Promise.resolve();
+    });
+    expect(addToastMock).toHaveBeenCalledWith({ type: 'error', title: 'Copy failed' });
+  });
+
+  it('触屏 pointerup 到 click 之间隔一帧时仍保留工具栏完成引用', async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => select(textNode('msg'), 'hello world'));
+      const bar = quoteToolbar()!;
+      const down = new window.Event('pointerdown', { bubbles: true });
+      Object.defineProperty(down, 'pointerType', { value: 'touch' });
+      const up = new window.Event('pointerup', { bubbles: true });
+      Object.defineProperty(up, 'pointerType', { value: 'touch' });
+      await act(async () => bar.dispatchEvent(down));
+      selection = null;
+      await act(async () => document.dispatchEvent(new window.Event('selectionchange')));
+      await act(async () => bar.dispatchEvent(up));
+      await act(async () => vi.advanceTimersByTime(16));
+      expect(quoteButton()).not.toBeNull();
+      await act(async () => quoteButton()?.click());
+      expect(quoteChip()?.textContent).toContain('hello world');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('复制后点击引用关闭工具栏，1.2s 内重新选中同一文本不再残留已复制状态', async () => {
+    vi.useFakeTimers();
+    try {
+      await act(async () => select(textNode('msg'), 'hello world'));
+      await act(async () => {
+        copyQuoteButton()?.click();
+        await Promise.resolve();
+      });
+      expect(copyQuoteButton()?.dataset.copied).toBe('true');
+      await act(async () => quoteButton()?.click());
+      expect(quoteToolbar()).toBeNull();
+      await act(async () => select(textNode('msg'), 'hello world'));
+      expect(copyQuoteButton()?.dataset.copied).toBeUndefined();
+      expect(copyQuoteButton()?.textContent).toContain('Copy quote');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

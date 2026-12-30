@@ -81,7 +81,12 @@ const { storeState, composerPropsRef, timelinePropsRef, bridgeMocks, dockMocks, 
     toastMock: vi.fn(),
   }));
 
-vi.mock('@/i18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
+vi.mock('@/i18n', () => ({
+  useI18n: () => ({
+    t: (key: string, vars?: Record<string, unknown>) =>
+      key.replace(/\{\{(\w+)\}\}/g, (_m, name: string) => String(vars?.[name])),
+  }),
+}));
 vi.mock('@/components/ui/toast', () => ({ addToast: toastMock }));
 vi.mock('@/lib/sidePanelDock', () => ({
   closeSideQuestionTab: dockMocks.closeSideQuestionTab,
@@ -381,6 +386,13 @@ describe('BtwView 支线提问面板', () => {
     await mount();
     expect(timelinePropsRef.current?.quotable).toBe(true);
     expect(timelinePropsRef.current?.canSideQuestion).toBe(false);
-    expect(timelinePropsRef.current?.quoteSourceLabel).toContain('Side Question');
+    expect(timelinePropsRef.current?.quoteSourceLabel).toBe('Side Question: 缓存命中率');
+  });
+
+  it('未命名的支线对话不重复拼接「Side Question: Side Question」', async () => {
+    storeState.conversations['parent-1']!.sideQuestionTitles = {};
+    storeState.conversations['btw-1']!.title = undefined;
+    await mount();
+    expect(timelinePropsRef.current?.quoteSourceLabel).toBe('Side Question');
   });
 });
