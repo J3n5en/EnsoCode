@@ -89,4 +89,46 @@ describe('压缩状态切换的行身份稳定性', () => {
     const last = patched?.findLast((item) => item.kind === 'text');
     expect(last).toMatchObject({ key: 'm:m-a1-0', text: 'hello', messageIndex: 2 });
   });
+
+  it('compaction-notice 使用稳定摘要 key 而非位置下标', () => {
+    const summary = {
+      role: 'compactionSummary',
+      messageId: 'compact-1',
+      content: [{ type: 'text', text: 'SUMMARY' }],
+      tokensBefore: 9000,
+    } as ProjectedMessage;
+    const messages = [user('old-q', 'm-u0'), summary, user('kept-q', 'm-u1')];
+    const items = buildTimeline(messages, false, [], undefined, {
+      compactionNoticeAt: messages.length,
+    });
+    const notice = items.find((item) => item.kind === 'compaction-notice');
+    expect(notice?.key).toBe('compaction-notice:compaction:compact-1');
+  });
+
+  it('换代前的旧代消息行剥离 messageIndex，不指向当前代下标', () => {
+    const items = buildTimeline([user('current-q', 'm-cur')], false, [], undefined, {
+      priorGenerations: [
+        user('prior-q', 'm-prior-u'),
+        assistant('prior-a', 'm-prior-a'),
+        { kind: 'generation', at: 100, generationIndex: 1 },
+      ],
+    });
+    const priorUser = items.find((item) => item.kind === 'user' && item.text === 'prior-q');
+    const priorText = items.find((item) => item.kind === 'text' && item.text === 'prior-a');
+    const currentUser = items.find((item) => item.kind === 'user' && item.text === 'current-q');
+    expect(priorUser?.key).toBe('prior-0-m:m-prior-u');
+    expect(priorUser?.messageIndex).toBeUndefined();
+    expect(priorText?.messageIndex).toBeUndefined();
+    expect(currentUser?.messageIndex).toBe(0);
+  });
+
+  it('异常重复 messageId 仍产出互不冲突的唯一行 key', () => {
+    const items = buildTimeline(
+      [user('first', 'dup-id'), user('second', 'dup-id'), assistant('reply', 'dup-id')],
+      false
+    );
+    const keys = items.map((item) => item.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(items.map((item) => item.messageIndex)).toEqual([0, 1, 2]);
+  });
 });
