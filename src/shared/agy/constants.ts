@@ -11,5 +11,7 @@ export const AGY_MIN_VERSION = '1.5.1';
 export const AGY_PLACEHOLDER_API_KEY = 'agy-cli';
 export const AGY_PROVIDER_NAME = 'agy cli';
 export const AGY_PROBE_TIMEOUT_MS = 15_000;
+/** agy 启动（initialize + session/new）要等一次远端 loadCodeAssist，网络慢时 15s 不够 */
+export const AGY_SESSION_STARTUP_TIMEOUT_MS = 60_000;
 
 export const SIGNED_OUT_NO_BROWSER = 'No browser is available here';

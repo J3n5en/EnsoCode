@@ -90,6 +90,14 @@ describe('createJsonRpcConnection', () => {
     expect(leftWrite).toHaveLength(1);
   });
 
+  it('rejects with the timeout reason when the request signal times out', async () => {
+    const { left, right } = pair();
+    right.setRequestHandler(() => new Promise(() => {}));
+    await expect(left.request('session/new', {}, AbortSignal.timeout(20))).rejects.toMatchObject({
+      name: 'TimeoutError',
+    });
+  });
+
   it('kills a login banner as signed-out without keeping the URL', async () => {
     const faults: string[] = [];
     const conn = createJsonRpcConnection(() => {}, {

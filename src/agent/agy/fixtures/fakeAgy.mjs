@@ -13,6 +13,8 @@ const noAppend = process.env.FAKE_AGY_NO_APPEND === '1';
 const resumeFails = process.env.FAKE_AGY_RESUME_FAIL === '1';
 /** `1`：session/new 时在 cwd 里留一个删不掉的目录，模拟 Windows 上 agy 还占着 cwd 时 rmdir 报 EBUSY */
 const lockCwd = process.env.FAKE_AGY_LOCK_CWD === '1';
+/** 毫秒：session/new 延迟应答，模拟 agy 启动时卡在远端 loadCodeAssist */
+const sessionNewDelayMs = Number(process.env.FAKE_AGY_SESSION_NEW_DELAY_MS || 0);
 /**
  * 按 agy 1.5.18 线上记下的顺序回放：
  * - `steer`：第一个 prompt 流到一半等第二个 prompt；第二个一到，第一个 23ms 内返回 end_turn（无 usage），
@@ -495,10 +497,13 @@ function handle(message) {
       chmodSync(locked, 0o500);
       log({ method: 'lock-cwd', path: locked });
     }
-    respond(id, {
-      ...sessionResult,
-      sessionId: params?.sessionId || sessionResult.sessionId,
-    });
+    const reply = () =>
+      respond(id, {
+        ...sessionResult,
+        sessionId: params?.sessionId || sessionResult.sessionId,
+      });
+    if (sessionNewDelayMs > 0) setTimeout(reply, sessionNewDelayMs);
+    else reply();
     return;
   }
   if (method === 'session/set_config_option' || method === 'session/set_mode') {

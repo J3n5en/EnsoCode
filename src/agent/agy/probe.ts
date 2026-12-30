@@ -2,7 +2,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { classifyAuthProbe, isSignedOutError } from '@shared/agy/catalog';
-import { AGY_MIN_VERSION } from '@shared/agy/constants';
+import { AGY_MIN_VERSION, AGY_PROBE_TIMEOUT_MS } from '@shared/agy/constants';
 import type { AgyAuthStatus } from '@shared/agy/types';
 import { agyVersionAtLeast } from '@shared/agy/version';
 import { AgyRpcError } from './connection';
@@ -24,7 +24,7 @@ export async function probeAgyAuth(options: {
     cwd,
     env: options.env ?? process.env,
   });
-  const timeout = options.timeoutMs ?? 15_000;
+  const timeout = options.timeoutMs ?? AGY_PROBE_TIMEOUT_MS;
   try {
     const init = await proc.rpc.request(
       'initialize',

@@ -198,6 +198,21 @@ describe('agy session against the fake CLI', () => {
     });
   });
 
+  it('reports a readable startup timeout when session/new never answers', async () => {
+    const dir = tempDir();
+    const error = await openAgySession({
+      command: process.execPath,
+      args: [fakePath],
+      cwd: dir,
+      env: { ...process.env, FAKE_AGY_SESSION_NEW_DELAY_MS: '5000' },
+      clientVersion: '0.3.14',
+      readRoots: () => [dir],
+      timeoutMs: 300,
+    }).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).toContain('agy session startup timed out after');
+  });
+
   it('offers the Enso Host MCP on agy 1.5.18, allows its own tool unasked, and revokes on close', async () => {
     const dir = tempDir();
     const log = path.join(dir, 'log');
