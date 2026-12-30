@@ -676,6 +676,96 @@ describe('agy session mid-turn steer and background work', () => {
     expect(prompts()[1]).toEqual([{ type: 'text', text: 'Stop. Reply steered' }]);
   });
 
+  it('does not resend or mis-adopt when an earlier user message before an adopted steer has identical content', async () => {
+    const { session, dir, prompts } = await open({ FAKE_AGY_SCRIPT: 'steer' });
+    const originalMsg = { role: 'user', content: [{ type: 'text', text: '继续' }] };
+    const steeredMsg = { role: 'user', content: [{ type: 'text', text: '继续' }] };
+    let steered = false;
+    await session.turn(
+      input(dir, [originalMsg], {
+        onEvent: () => {
+          if (!steered) steered = session.steer([steeredMsg]);
+        },
+      })
+    );
+    expect(steered).toBe(true);
+
+    const followUp = await session.turn(input(dir, [originalMsg, steeredMsg]));
+    expect(followUp.text).toBe('steered');
+    expect(prompts()).toHaveLength(2);
+    expect(prompts()[1]).toEqual([{ type: 'text', text: '继续' }]);
+  });
+
+  it('sends only trailing unsteered messages when earlier duplicate user message precedes an adopted steer', async () => {
+    const { session, dir, prompts } = await open({ FAKE_AGY_SCRIPT: 'steer' });
+    const originalMsg = { role: 'user', content: [{ type: 'text', text: '继续' }] };
+    const steeredMsg = { role: 'user', content: [{ type: 'text', text: '继续' }] };
+    const trailingMsg = { role: 'user', content: [{ type: 'text', text: '收尾' }] };
+    let steered = false;
+    await session.turn(
+      input(dir, [originalMsg], {
+        onEvent: () => {
+          if (!steered) steered = session.steer([steeredMsg]);
+        },
+      })
+    );
+    expect(steered).toBe(true);
+
+    const combined = await session.turn(input(dir, [originalMsg, steeredMsg, trailingMsg]));
+    expect(combined.text).toBe('steeredturn-after-steer');
+    expect(prompts()).toHaveLength(3);
+    expect(prompts()[2]).toEqual([{ type: 'text', text: '收尾' }]);
+  });
+
+  it('does not falsely adopt a withdrawn steer via an earlier user message with identical content', async () => {
+    const { session, dir, prompts } = await open({ FAKE_AGY_SCRIPT: 'steer' });
+    const originalMsg = { role: 'user', content: [{ type: 'text', text: '继续' }] };
+    const withdrawnSteer = { role: 'user', content: [{ type: 'text', text: '继续' }] };
+    const replacementMsg = { role: 'user', content: [{ type: 'text', text: '换个方向' }] };
+    let steered = false;
+    await session.turn(
+      input(dir, [originalMsg], {
+        onEvent: () => {
+          if (!steered) steered = session.steer([withdrawnSteer]);
+        },
+      })
+    );
+    expect(steered).toBe(true);
+
+    expect(session.hasPendingSteer?.([originalMsg, replacementMsg])).toBe(false);
+    const next = await session.turn(input(dir, [originalMsg, replacementMsg]));
+    expect(next.text).toBe('turn-after-steer');
+    expect(prompts()).toHaveLength(3);
+  });
+
+  it('still delivers a duplicate-content follow-up after an adopted steer when an assistant reply separated prior turns', async () => {
+    const { session, dir, prompts } = await open({ FAKE_AGY_SCRIPT: 'steer' });
+    const originalMsg = { role: 'user', content: [{ type: 'text', text: '继续' }] };
+    const steeredMsg = { role: 'user', content: [{ type: 'text', text: '继续' }] };
+    const followMsg = { role: 'user', content: [{ type: 'text', text: '继续' }] };
+    let steered = false;
+    await session.turn(
+      input(dir, [originalMsg], {
+        onEvent: () => {
+          if (!steered) steered = session.steer([steeredMsg]);
+        },
+      })
+    );
+    expect(steered).toBe(true);
+
+    const combined = await session.turn(
+      input(dir, [
+        originalMsg,
+        { role: 'assistant', content: [{ type: 'text', text: 'Once upon a time.' }] },
+        steeredMsg,
+        followMsg,
+      ])
+    );
+    expect(combined.text).toBe('steeredturn-after-steer');
+    expect(prompts()).toHaveLength(3);
+    expect(prompts()[2]).toEqual([{ type: 'text', text: '继续' }]);
+  });
+
   it('settles phase back to session-ready and scopes hasPendingSteer when an unadopted steer completes', async () => {
     const { session, dir } = await open({ FAKE_AGY_SCRIPT: 'steer' });
     const steeredMsg = { role: 'user', content: [{ type: 'text', text: '被撤回的插话' }] };
