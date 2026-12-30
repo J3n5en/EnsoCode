@@ -72,7 +72,11 @@ async function mount(planPending: boolean, collapseStore?: SessionCollapseStore)
   const row = createElement(TimelineRow, { item: planItem(), planPending });
   await act(async () =>
     root?.render(
-      collapseStore ? createElement(SessionCollapseProvider, { store: collapseStore }, row) : row
+      collapseStore ? (
+        <SessionCollapseProvider store={collapseStore}>{row}</SessionCollapseProvider>
+      ) : (
+        row
+      )
     )
   );
 }

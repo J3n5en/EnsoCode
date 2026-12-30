@@ -585,7 +585,7 @@ describe('submit_plan 计划卡片', () => {
       timestamp: 1000,
       canCollapse: true,
     } as TimelineItem;
-    const a1 = textItem('a1', 'old answer');
+    const a1 = textItem('a1');
     const u2 = {
       ...userItem('u2'),
       turnId: 't2',
@@ -599,7 +599,7 @@ describe('submit_plan 计划卡片', () => {
       timestamp: 9000,
       canCollapse: true,
     } as TimelineItem;
-    const a3 = textItem('a3', 'later');
+    const a3 = textItem('a3');
     const items = [u1, a1, u2, plan];
     const planKey = pendingPlanRowKey(items, pending);
     expect(planKey).toBe('p2');
