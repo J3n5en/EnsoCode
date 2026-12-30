@@ -2297,9 +2297,7 @@ const electronAPI = {
       return () => ipcRenderer.removeListener(IPC_CHANNELS.WINDOW_FULLSCREEN_CHANGED, listener);
     },
     getZoomPercent: (): number => zoomPercent(webFrame.getZoomFactor()),
-    resetZoom: (): void => {
-      webFrame.setZoomFactor(1);
-    },
+    resetZoom: (): Promise<void> => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_RESET_ZOOM),
   },
   btw: {
     prompt: (request: BtwPromptRequest): Promise<BtwPromptResult> =>

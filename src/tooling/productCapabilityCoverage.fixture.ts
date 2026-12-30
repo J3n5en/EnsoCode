@@ -779,6 +779,9 @@ export const IPC_PRODUCT_COVERAGE = {
   WINDOW_REFRESH_DRAG_REGIONS: excluded(
     'macOS window-shape refresh after a layout change; not a user product action.'
   ),
+  WINDOW_RESET_ZOOM: excluded(
+    'Desktop window Chromium zoom reset via Main webContents so persisted per-host zoom is cleared.'
+  ),
   WINDOW_OPEN_DEV_TOOLS: excluded(
     'Host-only troubleshooting action that opens Chromium DevTools for the local main window.'
   ),

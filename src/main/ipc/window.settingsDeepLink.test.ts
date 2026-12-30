@@ -92,11 +92,10 @@ describe('设置只在主窗口里打开', () => {
   });
 
   it('WINDOW_RESET_ZOOM 仅允许窗口主渲染器通过 webContents.setZoomLevel(0) 持久化重置缩放', () => {
-    const channel = (IPC_CHANNELS as Record<string, string>).WINDOW_RESET_ZOOM;
-    expect(channel).toBe('window:reset-zoom');
-    expect(isRemoteChannelAllowed(channel, true)).toBe(false);
+    expect(IPC_CHANNELS.WINDOW_RESET_ZOOM).toBe('window:reset-zoom');
+    expect(isRemoteChannelAllowed(IPC_CHANNELS.WINDOW_RESET_ZOOM, true)).toBe(false);
 
-    const handler = mocks.handlers.get(channel);
+    const handler = mocks.handlers.get(IPC_CHANNELS.WINDOW_RESET_ZOOM);
     expect(handler).toBeTypeOf('function');
 
     const win = { isDestroyed: () => false };

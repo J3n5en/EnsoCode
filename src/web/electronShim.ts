@@ -608,6 +608,7 @@ const local: Record<string, (...args: unknown[]) => unknown> = {
   [IPC_CHANNELS.WINDOW_SET_TITLE_BAR_APPEARANCE]: () => ({ ok: true }),
   [IPC_CHANNELS.WINDOW_SET_TRAFFIC_LIGHTS_VISIBLE]: () => undefined,
   [IPC_CHANNELS.WINDOW_SET_WORKBENCH_TRANSPARENT]: () => undefined,
+  [IPC_CHANNELS.WINDOW_RESET_ZOOM]: () => undefined,
   [IPC_CHANNELS.WINDOW_POPUP_MENU]: () => null,
   // 远程界面没有托盘、应用菜单和 enso://，不会有主进程转来的「打开设置」
   [IPC_CHANNELS.SETTINGS_DEEP_LINK_CONSUME]: () => null,
@@ -752,5 +753,4 @@ export const webUtils = {
 /** Web 远程没有 Chromium 页面缩放，横幅按 100% 永不出现 */
 export const webFrame = {
   getZoomFactor: (): number => 1,
-  setZoomFactor: (_factor: number): void => {},
 };

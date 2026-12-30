@@ -8,9 +8,7 @@ import { ZoomBanner } from './ZoomBanner';
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, string | number>) =>
-      params
-        ? key.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(params[name] ?? ''))
-        : key,
+      params ? key.replace(/\{\{(\w+)\}\}/g, (_, name: string) => String(params[name] ?? '')) : key,
   }),
 }));
 

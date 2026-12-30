@@ -51,8 +51,12 @@ export function ZoomBanner() {
               </span>
               <button
                 type="button"
-                onClick={() => {
-                  window.electronAPI.window.resetZoom();
+                onClick={async () => {
+                  try {
+                    await window.electronAPI.window.resetZoom();
+                  } catch {
+                    return;
+                  }
                   localStorage.removeItem(ZOOM_BANNER_DISMISSED_KEY);
                   setDismissedPercent(null);
                   setPercent(currentZoomPercent());

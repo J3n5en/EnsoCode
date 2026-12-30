@@ -105,7 +105,7 @@ describe('preload agentDispatch.onEvent', () => {
     mocks.setZoomFactor.mockClear();
     mocks.invoke.mockResolvedValueOnce(undefined);
     await api.window.resetZoom();
-    expect(mocks.invoke).toHaveBeenCalledWith('window:reset-zoom');
+    expect(mocks.invoke).toHaveBeenCalledWith(IPC_CHANNELS.WINDOW_RESET_ZOOM);
     expect(mocks.setZoomFactor).not.toHaveBeenCalled();
   });
 

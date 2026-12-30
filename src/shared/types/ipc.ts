@@ -174,6 +174,8 @@ export const IPC_CHANNELS = {
   WINDOW_SET_WORKBENCH_TRANSPARENT: 'window:set-workbench-transparent',
   /** renderer → main：macOS 布局变化后重算窗口形状与拖拽命中区 */
   WINDOW_REFRESH_DRAG_REGIONS: 'window:refresh-drag-regions',
+  /** renderer → main：经 webContents.setZoomLevel(0) 重置缩放并清除 Chromium 持久化倍率 */
+  WINDOW_RESET_ZOOM: 'window:reset-zoom',
   /** renderer → main：给本机主窗口打开独立 DevTools（window: 前缀，远程一律不可调） */
   WINDOW_OPEN_DEV_TOOLS: 'window:open-dev-tools',
   /** main → 主界面 renderer：macOS View 菜单要求切换侧栏（与渲染层快捷键同一条逻辑） */
