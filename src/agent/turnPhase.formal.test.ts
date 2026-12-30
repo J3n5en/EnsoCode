@@ -80,6 +80,8 @@ vi.mock('@earendil-works/pi-coding-agent', async (importOriginal) => {
   };
   return {
     ...original,
+    // Windows 的真实探测每次回放都会同步启动 where.exe，轮次模型不执行 shell。
+    getPowerShellConfig: () => ({ shell: 'pwsh.exe', args: [] }),
     DefaultResourceLoader: Loader,
     ModelRuntime: { create: async () => runtime },
     SessionManager: { create: manager, open: manager, inMemory: manager },
