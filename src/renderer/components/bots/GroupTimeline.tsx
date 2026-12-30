@@ -565,7 +565,10 @@ const EntryRow = memo(function EntryRow({
       return (
         <div className="flex w-full flex-col items-end">
           {entry.text && (
-            <div className={cn(USER_BUBBLE, 'whitespace-pre-wrap break-words')}>
+            <div
+              data-slot="user-bubble"
+              className={cn(USER_BUBBLE, 'whitespace-pre-wrap break-words')}
+            >
               <CollapsibleMessageBody contentKey={entry.text}>
                 <MentionText text={entry.text} bots={bots} />
               </CollapsibleMessageBody>
