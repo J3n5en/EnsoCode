@@ -310,6 +310,61 @@ describe('searchWorkspaceFiles 真机 rg', () => {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it('开启隐藏条目后跳过 worktree .git 文件和嵌套 .git 目录，但保留 .github 与 .gitignore', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'enso-rg-worktree-git-'));
+    try {
+      fs.writeFileSync(path.join(tmp, '.git'), 'gitdirToken\n');
+      fs.mkdirSync(path.join(tmp, 'sub'));
+      fs.writeFileSync(path.join(tmp, 'sub', '.git'), 'gitdirToken\n');
+      fs.mkdirSync(path.join(tmp, 'nested', '.git'), { recursive: true });
+      fs.writeFileSync(path.join(tmp, 'nested', '.git', 'config'), 'gitdirToken\n');
+      fs.writeFileSync(path.join(tmp, '.gitignore'), '# gitdirToken\n');
+      fs.mkdirSync(path.join(tmp, '.github', 'workflows'), { recursive: true });
+      fs.writeFileSync(
+        path.join(tmp, '.github', 'workflows', 'ci.yml'),
+        'name: gitdirToken\n'
+      );
+      const base = {
+        conversationId: 'c',
+        projectId: 'p',
+        maxResults: 50,
+        caseSensitive: false,
+        wholeWord: false,
+        regex: false,
+      };
+
+      const content = await searchWorkspaceFiles(
+        tmp,
+        { ...base, query: 'gitdirToken', mode: 'content' },
+        undefined,
+        undefined,
+        { showHiddenEntries: true }
+      );
+      expect(content.ok).toBe(true);
+      if (!content.ok || content.mode !== 'content') throw new Error('expected content hits');
+      expect(content.hits.map((hit) => hit.relativePath).sort()).toEqual([
+        '.github/workflows/ci.yml',
+        '.gitignore',
+      ]);
+
+      const names = await searchWorkspaceFiles(
+        tmp,
+        { ...base, query: '.git', mode: 'names' },
+        undefined,
+        undefined,
+        { showHiddenEntries: true }
+      );
+      expect(names.ok).toBe(true);
+      if (!names.ok || names.mode !== 'names') throw new Error('expected name hits');
+      expect(names.hits.map((hit) => hit.relativePath).sort()).toEqual([
+        '.github/workflows/ci.yml',
+        '.gitignore',
+      ]);
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('runRipgrep 候选回退', () => {

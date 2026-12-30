@@ -1249,4 +1249,44 @@ describe('本地文件树监听与 ignored 标注', () => {
     expect(entries.find((entry) => entry.name === 'kept-dir')).not.toHaveProperty('ignored');
     expect(entries.find((entry) => entry.name === '.gitignore')).not.toHaveProperty('ignored');
   });
+
+  it('隐藏条目开关关闭时不监听已展开的隐藏/忽略目录，开启后允许 node_modules 变动触发刷新', async () => {
+    const sender = watchSender(305);
+    mkdirSync(path.join(root, 'node_modules', 'pkg'), { recursive: true });
+    mkdirSync(path.join(root, '.claude'), { recursive: true });
+    try {
+      mocks.readSettings.mockReturnValue({
+        'enso-settings': { state: { filesShowHiddenEntries: true } },
+      });
+      expect(
+        await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, {
+          dirs: ['', 'node_modules', '.claude'],
+        })
+      ).toEqual({ ok: true });
+      sender.send.mockClear();
+      writeFileSync(path.join(root, 'node_modules', 'added.txt'), 'a');
+      expect(await waitFor(() => sender.send.mock.calls.length > 0)).toBe(true);
+
+      // 切回关闭：即使 renderer 仍记住展开过的隐藏/忽略目录，Main 也要停掉对它们的监听
+      mocks.readSettings.mockReturnValue({
+        'enso-settings': { state: { filesShowHiddenEntries: false } },
+      });
+      expect(
+        await tree(IPC_CHANNELS.FILES_TREE_WATCH_START, sender, {
+          dirs: ['', 'node_modules', '.claude'],
+        })
+      ).toEqual({ ok: true });
+      sender.send.mockClear();
+      writeFileSync(path.join(root, 'node_modules', 'pkg', 'quiet.txt'), 'q');
+      writeFileSync(path.join(root, '.claude', 'quiet.txt'), 'q');
+      await new Promise((resolve) => setTimeout(resolve, 450));
+      expect(sender.send).not.toHaveBeenCalled();
+
+      // 根目录的普通文件变化仍正常触发
+      writeFileSync(path.join(root, 'visible.txt'), 'v');
+      expect(await waitFor(() => sender.send.mock.calls.length > 0)).toBe(true);
+    } finally {
+      await tree(IPC_CHANNELS.FILES_TREE_WATCH_STOP, sender);
+    }
+  });
 });

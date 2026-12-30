@@ -314,6 +314,33 @@ describe('watchLocalTreeDirs', () => {
     }
   });
 
+  it('showHiddenEntries 开启后不再跳过 node_modules 事件，仍跳过 .git', () => {
+    vi.useFakeTimers();
+    try {
+      let listener: ((filename: string | Buffer | null) => void) | undefined;
+      const onChange = vi.fn();
+      const stop = watchLocalTreeDirs([{ rel: '', abs: '/root' }], onChange, {
+        debounceMs: 100,
+        showHiddenEntries: true,
+        watchDir: (_abs, next) => {
+          listener = next;
+          return () => undefined;
+        },
+      });
+      listener?.('.git');
+      listener?.('./.git/index.lock');
+      vi.advanceTimersByTime(500);
+      expect(onChange).not.toHaveBeenCalled();
+
+      listener?.('node_modules');
+      vi.advanceTimersByTime(100);
+      expect(onChange).toHaveBeenCalledTimes(1);
+      stop();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('底层 fs.watch 触发 error 事件时不抛未捕获异常，关闭失效句柄并补一次刷新', () => {
     vi.useFakeTimers();
     const fakeWatcher = Object.assign(new EventEmitter(), { close: vi.fn() });
