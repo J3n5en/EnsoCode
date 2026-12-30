@@ -63,7 +63,6 @@ import {
 } from './imageViewCollapse';
 import { NavRail } from './NavRail';
 import { QuoteSelectionButton } from './QuoteSelectionButton';
-import { SessionCollapseButton } from './SessionCollapseButton';
 import {
   isCompactRow,
   isToolStepRow,
@@ -450,19 +449,29 @@ export function MessageTimeline({
     // 必须与 TimelineRow 的卡片判断同源：卡片不进过程组，工具行照旧折
     readableToolCards: secretaryChat,
   });
-  const hasExpandedGroup = useMemo(
-    () =>
-      expandedGroups.size > 0 &&
-      folded.some(
-        (row) =>
-          (row.kind === 'tool-group' ||
-            row.kind === 'discarded-turn' ||
-            row.kind === 'resumed-reply' ||
-            row.kind === 'reminder-turns') &&
-          row.expanded
-      ),
-    [expandedGroups, folded]
+  const collapsibleTurns = useMemo(() => {
+    if (!collapseCompletedTurns) return [];
+    // 与 prepareTimeline 的折叠边界保持一致：跳过待投递气泡与 running 中的最后一轮，
+    // 避免瞬态 canCollapse=true 时把进行中轮次写入持久化
+    const lastUserIndex = running
+      ? folded.findLastIndex((item) => item.kind === 'user' && !item.deliveryState)
+      : -1;
+    const turns: Extract<TimelineItem, { kind: 'user' }>[] = [];
+    for (let i = 0; i < folded.length; i++) {
+      const item = folded[i];
+      if (item.kind !== 'user' || item.canCollapse !== true || item.deliveryState) continue;
+      if (running && i === lastUserIndex) continue;
+      turns.push(item);
+    }
+    return turns;
+  }, [collapseCompletedTurns, folded, running]);
+  const collapsibleTurnKeys = useMemo(
+    () => collapsibleTurns.map((item) => item.key),
+    [collapsibleTurns]
   );
+  const lastCollapsibleTurnKey = collapsibleTurns.at(-1)?.key;
+  const allTurnsCollapsed =
+    collapsibleTurns.length > 0 && collapsibleTurns.every((item) => item.collapsed === true);
   const imageViewTargets = useMemo(
     () => imageViewCollapseTargets(folded, imageDefaultCollapsed),
     [folded, imageDefaultCollapsed]
@@ -597,12 +606,34 @@ export function MessageTimeline({
     },
     [conversationId]
   );
+  const setTurnsCollapsed = useCallback(
+    (keys: readonly string[], collapsed: boolean) => {
+      if (keys.length === 0) return;
+      if (conversationId) {
+        const turnIds = keys.map((key) => turnIdByRowRef.current.get(key) ?? key);
+        useTurnCollapseStore.getState().setTurnsCollapsed(conversationId, turnIds, collapsed);
+        return;
+      }
+      setLocalTurnOverrides((prev) => {
+        let changed = false;
+        const next = { ...prev };
+        for (const key of keys) {
+          const turnId = turnIdByRowRef.current.get(key) ?? key;
+          if (next[turnId] === collapsed) continue;
+          next[turnId] = collapsed;
+          changed = true;
+        }
+        return changed ? next : prev;
+      });
+    },
+    [conversationId]
+  );
   const turnSpans = useMemo(
     () => (turnCollapseEnabled ? expandedCollapsibleTurns(folded) : NO_TURN_SPANS),
     [turnCollapseEnabled, folded]
   );
   /** 从轮次末尾或 Esc 收起后，待把该轮用户行拉回视口 */
-  const restoreTurnRef = useRef<string | null>(null);
+  const restoreTurnRef = useRef<{ key: string; align: 'nearest' | 'start' } | null>(null);
 
   // 导航条数据：每条 user 轮次 + 其后首个回答摘要
   const navItems = useMemo(() => {
@@ -777,8 +808,18 @@ export function MessageTimeline({
   const collapseTurn = (key: string) => {
     // 收起后的回位滚动属于用户操作，不能被贴底纠正拉回去
     markUserScroll();
-    restoreTurnRef.current = key;
+    restoreTurnRef.current = { key, align: 'nearest' };
     setTurnCollapsed(key, true);
+  };
+  const turnCollapseAllRef = useRef({
+    keys: collapsibleTurnKeys,
+    allCollapsed: allTurnsCollapsed,
+    lastKey: lastCollapsibleTurnKey,
+  });
+  turnCollapseAllRef.current = {
+    keys: collapsibleTurnKeys,
+    allCollapsed: allTurnsCollapsed,
+    lastKey: lastCollapsibleTurnKey,
   };
   const collapseTurnOnEscape = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.key !== 'Escape' || e.defaultPrevented || turnSpans.owners.size === 0) return;
@@ -836,6 +877,16 @@ export function MessageTimeline({
       setAtBottom(atBottomRef.current);
     }, 1000);
   }, []);
+  const toggleAllTurns = () => {
+    const { keys, allCollapsed, lastKey } = turnCollapseAllRef.current;
+    if (keys.length === 0) return;
+    markUserScroll();
+    holdPosition();
+    restoreTurnRef.current = lastKey
+      ? { key: lastKey, align: allCollapsed ? 'start' : 'nearest' }
+      : null;
+    setTurnsCollapsed(keys, !allCollapsed);
+  };
 
   /*
    * 全量渲染下的跟随：内容常在提交之后才继续长高（markdown 渲染、代码高亮、图片），
@@ -991,12 +1042,37 @@ export function MessageTimeline({
   }, [folded]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: 只在 folded 重算后消费待回位轮次
   useLayoutEffect(() => {
-    const key = restoreTurnRef.current;
-    if (!key) return;
+    const pending = restoreTurnRef.current;
+    if (!pending) return;
     restoreTurnRef.current = null;
+    const { key, align } = pending;
+    if (virtualize && align === 'start') {
+      // 批量展开会在目标轮次上方插入多轮回复，Virtuoso 尚未测完新高度；直接按新下标锚定
+      const index = folded.findIndex((item) => item.key === key);
+      if (index >= 0) {
+        virtuosoRef.current?.scrollToIndex({
+          index: virtuosoScrollIndex(firstItemIndex, index),
+          align: 'start',
+        });
+      }
+      return;
+    }
     const row = navRows().find((el) => el.getAttribute('data-nav-key') === key);
     if (row) {
-      restoreRowIntoView(row, scrollerRef.current);
+      if (align === 'start') {
+        const scroller = scrollerRef.current;
+        if (scroller) {
+          const rowRect = row.getBoundingClientRect();
+          const viewRect = scroller.getBoundingClientRect();
+          if (rowRect.top < viewRect.top || rowRect.bottom > viewRect.bottom) {
+            scroller.scrollTop = Math.max(0, scroller.scrollTop + rowRect.top - viewRect.top - 16);
+          }
+        } else {
+          row.scrollIntoView?.({ block: 'start' });
+        }
+      } else {
+        restoreRowIntoView(row, scrollerRef.current);
+      }
       return;
     }
     const index = folded.findIndex((item) => item.key === key);
@@ -1140,6 +1216,8 @@ export function MessageTimeline({
     const revealAt = child && foldMotionRef.current.reveal.get(child.group);
     const revealing = child && revealAt !== undefined && now - revealAt < FOLD_MOTION_MS;
     const endOfTurn = turnSpans.ends.get(item.key);
+    const showTurnCollapseAll =
+      item.kind === 'user' && item.collapsed === true && item.key === lastCollapsibleTurnKey;
     const imagesCollapsed = imageGroupEnds?.get(item.key);
     return (
       <div
@@ -1181,6 +1259,10 @@ export function MessageTimeline({
                 conversationId={conversationId}
                 onToggleGroup={toggleGroup}
                 onToggleTurn={setTurnCollapsed}
+                showTurnCollapseAll={showTurnCollapseAll}
+                allTurnsCollapsed={showTurnCollapseAll ? allTurnsCollapsed : undefined}
+                onToggleAllTurns={toggleAllTurns}
+                onCollapseGroups={collapseAllGroups}
               />
             </ImageViewBulkContext.Provider>
             {imagesCollapsed !== undefined && (
@@ -1198,6 +1280,11 @@ export function MessageTimeline({
             canCollapse
             collapsed={false}
             onToggleTurn={collapseTurn}
+            showCollapseAll={endOfTurn === lastCollapsibleTurnKey}
+            allTurnsCollapsed={allTurnsCollapsed}
+            onToggleAllTurns={toggleAllTurns}
+            conversationId={conversationId}
+            onCollapseGroups={collapseAllGroups}
           />
         )}
       </div>
@@ -1273,12 +1360,6 @@ export function MessageTimeline({
           >
             <NavRail items={navItems} activeKey={activeNavKey} onJump={jumpTo} />
             {quotable && <QuoteSelectionButton containerRef={rootRef} />}
-            <SessionCollapseButton
-              conversationId={conversationId}
-              folded={folded}
-              hasExpandedGroup={hasExpandedGroup}
-              onCollapseGroups={collapseAllGroups}
-            />
             {items.length === 0 && !busy ? (
               <EmptyReveal className="flex h-full flex-col items-center justify-center gap-2 overflow-y-auto px-4 text-center">
                 <span className="t-stagger-line t-stagger-line--1 mb-3">

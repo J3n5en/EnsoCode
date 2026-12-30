@@ -278,30 +278,6 @@ describe('ThinkingToggleStore', () => {
     store.set('1-0', true);
     expect(store.get('1-0')).toBe(true);
   });
-
-  it('hasExpanded 只认当前有效集合且晚于上次批量收起的手动展开块，并通知全局订阅者', () => {
-    const store = new ThinkingToggleStore();
-    let notifications = 0;
-    const unsubscribe = store.subscribeAll(() => {
-      notifications += 1;
-    });
-    const valid = new Set(['1-0', '3-0']);
-    expect(store.hasExpanded(valid)).toBe(false);
-
-    store.set('1-0', true);
-    expect(notifications).toBe(1);
-    expect(store.hasExpanded(valid)).toBe(true);
-    // 不在当前时间线里的旧块不算展开
-    expect(store.hasExpanded(new Set(['3-0']))).toBe(false);
-
-    store.collapseAll();
-    expect(notifications).toBe(2);
-    expect(store.hasExpanded(valid)).toBe(false);
-
-    unsubscribe();
-    store.set('3-0', true);
-    expect(notifications).toBe(2);
-  });
 });
 
 describe('thinkingToggleIds', () => {
