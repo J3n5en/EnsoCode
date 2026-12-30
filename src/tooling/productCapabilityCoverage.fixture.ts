@@ -1597,6 +1597,24 @@ export const IPC_PRODUCT_COVERAGE = {
     'Memory v2 设置页：清理旧版 v1 遗留的本地向量与提炼离线模型释放磁盘空间。'
   ),
   MEMORY_V2_OPEN_FOLDER: excluded('桌面专用：打开本地 Markdown 记忆目录。'),
+  ARTIFACTS_LIST: excluded('会话产物目录快照列表，按会话 id 实时读取。'),
+  ARTIFACTS_READ: excluded('读取单份会话产物（支持历史版本对比）。'),
+  ARTIFACTS_WATCH: excluded('订阅会话产物目录 fs.watch 变更。'),
+  ARTIFACTS_UNWATCH: excluded('取消订阅会话产物目录监听。'),
+  ARTIFACTS_CHANGED: excluded('Main → 渲染层广播会话产物快照更新。'),
+  ARTIFACTS_SAVE_EDIT: excluded('产物查看器内轻量直编或 HTML 参数微调落盘新版本。'),
+  ARTIFACTS_VERSIONS: excluded('列出单份产物的不可变版本历史。'),
+  ARTIFACTS_RESTORE_VERSION: excluded('将历史版本非破坏性恢复为最新版本号。'),
+  ARTIFACTS_DELETE: excluded('删除会话产物及其关联版本与评论。'),
+  ARTIFACTS_EXPORT: excluded('桌面专用：弹出保存对话框导出产物文件。'),
+  ARTIFACTS_OPEN_WINDOW: excluded('桌面专用：在新窗口或系统默认程序打开产物。'),
+  ARTIFACTS_COMMENTS_LIST: excluded('读取产物双向评论线程列表。'),
+  ARTIFACTS_COMMENTS_CREATE: excluded('在文本/图片/HTML 元素/整篇范围创建评论线程。'),
+  ARTIFACTS_COMMENTS_REPLY: excluded('在已有产物评论线程追加回复。'),
+  ARTIFACTS_COMMENTS_RESOLVE: excluded('由用户标记评论线程已解决或重新打开。'),
+  ARTIFACTS_COMMENTS_DELETE: excluded('删除产物评论线程。'),
+  ARTIFACTS_REVIEW_SUBMIT: excluded('批量提交草稿评论并生成带定位的审阅消息。'),
+  ARTIFACTS_PROCEED: excluded('批准待审产物并生成继续执行消息。'),
 } satisfies Record<keyof typeof IPC_CHANNELS, CoverageDisposition>;
 
 export const AUTHORITATIVE_COVERAGE_SOURCES = {

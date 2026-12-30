@@ -30,6 +30,7 @@ export type PinnableSidePanelTab =
   | 'terminal'
   | 'changes'
   | 'files'
+  | 'artifacts'
   | 'browser'
   | 'btw'
   | 'workflow'

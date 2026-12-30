@@ -2,6 +2,7 @@ import { app, type BaseWindow } from 'electron';
 import { registerDropShelfHandlers } from '../desktop/dropShelf';
 import { registerNodeRemoteHandlers } from '../services/nodeRemote';
 import { onAppWindowCreated } from '../windows/createAppWindow';
+import { registerArtifactDesktopHandlers } from './artifacts.desktop';
 import { registerBrowserHandlers } from './browser';
 import { registerComputerHandlers } from './computer';
 import { registerConfigSyncHandlers } from './configSync';
@@ -20,6 +21,7 @@ export function registerDesktopIpcHandlers(): void {
   registerUpdaterHandlers();
   registerBrowserHandlers();
   registerExtensionPluginDesktopHandlers();
+  registerArtifactDesktopHandlers();
   registerComputerHandlers();
   registerRemoteScreenHandlers();
   registerNodeRemoteHandlers();

@@ -938,6 +938,25 @@ export const IPC_CHANNELS = {
   REMOTE_SCREEN_FRAME: 'remote-screen:frame',
   /** Main → 远端/渲染层：会话生命周期与 WebRTC 信令事件 */
   REMOTE_SCREEN_EVENT: 'remote-screen:event',
+  // 会话 Artifact 产物体系
+  ARTIFACTS_LIST: 'artifacts:list',
+  ARTIFACTS_READ: 'artifacts:read',
+  ARTIFACTS_WATCH: 'artifacts:watch',
+  ARTIFACTS_UNWATCH: 'artifacts:unwatch',
+  ARTIFACTS_CHANGED: 'artifacts:changed',
+  ARTIFACTS_SAVE_EDIT: 'artifacts:save-edit',
+  ARTIFACTS_VERSIONS: 'artifacts:versions',
+  ARTIFACTS_RESTORE_VERSION: 'artifacts:restore-version',
+  ARTIFACTS_DELETE: 'artifacts:delete',
+  ARTIFACTS_EXPORT: 'artifacts:export',
+  ARTIFACTS_OPEN_WINDOW: 'artifacts:open-window',
+  ARTIFACTS_COMMENTS_LIST: 'artifacts:comments-list',
+  ARTIFACTS_COMMENTS_CREATE: 'artifacts:comments-create',
+  ARTIFACTS_COMMENTS_REPLY: 'artifacts:comments-reply',
+  ARTIFACTS_COMMENTS_RESOLVE: 'artifacts:comments-resolve',
+  ARTIFACTS_COMMENTS_DELETE: 'artifacts:comments-delete',
+  ARTIFACTS_REVIEW_SUBMIT: 'artifacts:review-submit',
+  ARTIFACTS_PROCEED: 'artifacts:proceed',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src 'none'; frame-src about:"
+    />
+    <style>
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        overflow: hidden;
+        background: transparent;
+      }
+      iframe {
+        display: block;
+        width: 100%;
+        height: 100%;
+        border: 0;
+        background: transparent;
+      }
+    </style>
+  </head>
+  <body>
+    <script>
+      // 离线增强 HTML Artifact 双层沙箱壳：只转发白名单 postMessage，不给页面任何宿主权限。
+      (() => {
+        const inner = document.createElement('iframe');
+        inner.setAttribute('sandbox', 'allow-scripts');
+        inner.setAttribute('referrerpolicy', 'no-referrer');
+        const applyShellTheme = (next) => {
+          if (next !== 'dark' && next !== 'light') return;
+          if (document.documentElement?.style) document.documentElement.style.colorScheme = next;
+          if (inner.style) inner.style.colorScheme = next;
+        };
+        try {
+          applyShellTheme(new URLSearchParams(location.search).get('theme'));
+        } catch {
+          /* ignore malformed search */
+        }
+        let themeMsg = null;
+        let pickMsg = null;
+        let paramsMsg = null;
+        let started = false;
+        const parentOrigin =
+          location.origin && location.origin !== 'null' ? location.origin : '*';
+        const up = (message) => window.parent.postMessage(message, parentOrigin);
+        const ALLOWED_UP = new Set([
+          'enso-artifact-height',
+          'enso-artifact-error',
+          'enso-artifact-selection',
+          'enso-artifact-element',
+          'enso-artifact-image',
+        ]);
+        window.addEventListener('message', (event) => {
+          const data = event.data;
+          if (!data || typeof data !== 'object') return;
+          if (event.source === inner.contentWindow && event.origin === 'null') {
+            if (ALLOWED_UP.has(data.type)) up(data);
+            return;
+          }
+          if (event.source !== window.parent) return;
+          if (parentOrigin !== '*' && event.origin !== parentOrigin) return;
+          if (data.type === 'enso-artifact-init' && !started && typeof data.srcdoc === 'string') {
+            applyShellTheme(data.theme);
+            started = true;
+            inner.srcdoc = data.srcdoc;
+          } else if (data.type === 'enso-artifact-theme') {
+            applyShellTheme(data.theme);
+            themeMsg = data;
+            inner.contentWindow?.postMessage(data, '*');
+          } else if (data.type === 'enso-artifact-pick-mode') {
+            pickMsg = data;
+            inner.contentWindow?.postMessage(data, '*');
+          } else if (data.type === 'enso-artifact-params') {
+            paramsMsg = data;
+            inner.contentWindow?.postMessage(data, '*');
+          } else if (data.type === 'enso-artifact-clear-selection') {
+            inner.contentWindow?.postMessage(data, '*');
+          } else if (data.type === 'enso-artifact-save-image') {
+            inner.contentWindow?.postMessage(data, '*');
+          }
+        });
+        inner.addEventListener('load', () => {
+          if (themeMsg) inner.contentWindow?.postMessage(themeMsg, '*');
+          if (pickMsg) inner.contentWindow?.postMessage(pickMsg, '*');
+          if (paramsMsg) inner.contentWindow?.postMessage(paramsMsg, '*');
+        });
+        document.body.append(inner);
+        up({ type: 'enso-artifact-ready' });
+      })();
+    </script>
+  </body>
+</html>

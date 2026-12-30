@@ -1,0 +1,166 @@
+import type { ArtifactSelection } from '@shared/artifacts';
+import { useEffect, useRef, useState } from 'react';
+import { useColorScheme } from '@/hooks/useColorScheme';
+import { cn } from '@/lib/utils';
+import type { VizTheme } from '../chat/htmlViz';
+import {
+  ARTIFACT_HTML_SHELL,
+  artifactThemeMessage,
+  buildArtifactHtmlDocument,
+} from './artifactHtml';
+
+export interface ArtifactHtmlFrameProps {
+  code: string;
+  title: string;
+  inline?: boolean;
+  pickMode?: boolean;
+  paramValues?: Readonly<Record<string, string>>;
+  className?: string;
+  onTextSelection?: (selection: Extract<ArtifactSelection, { kind: 'text' }>) => void;
+  onElementPick?: (selection: Extract<ArtifactSelection, { kind: 'html_element' }>) => void;
+  onError?: (message: string) => void;
+}
+
+export function ArtifactHtmlFrame({
+  code,
+  title,
+  inline = false,
+  pickMode = false,
+  paramValues,
+  className,
+  onTextSelection,
+  onElementPick,
+  onError,
+}: ArtifactHtmlFrameProps) {
+  const theme: VizTheme = useColorScheme() === 'dark' ? 'dark' : 'light';
+  const frameRef = useRef<HTMLIFrameElement>(null);
+  const themeRef = useRef(theme);
+  themeRef.current = theme;
+  const pickModeRef = useRef(pickMode);
+  pickModeRef.current = pickMode;
+  const paramsRef = useRef(paramValues);
+  paramsRef.current = paramValues;
+  const onTextRef = useRef(onTextSelection);
+  onTextRef.current = onTextSelection;
+  const onElementRef = useRef(onElementPick);
+  onElementRef.current = onElementPick;
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+
+  const [height, setHeight] = useState<number>(inline ? 220 : 0);
+  const [doc, setDoc] = useState(() => ({
+    code,
+    inline,
+    srcdoc: buildArtifactHtmlDocument({ code, theme, inline }),
+  }));
+  if (doc.code !== code || doc.inline !== inline) {
+    setDoc({ code, inline, srcdoc: buildArtifactHtmlDocument({ code, theme, inline }) });
+  }
+
+  useEffect(() => {
+    const frame = frameRef.current;
+    if (!frame) return;
+    const expectedOrigin =
+      window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
+    const onMessage = (event: MessageEvent) => {
+      if (!frame.contentWindow || event.source !== frame.contentWindow) return;
+      if (expectedOrigin !== '*' && event.origin !== expectedOrigin) return;
+      const data = event.data as Record<string, unknown> | null;
+      if (!data || typeof data !== 'object') return;
+      switch (data.type) {
+        case 'enso-artifact-ready':
+          frame.contentWindow.postMessage(
+            { type: 'enso-artifact-init', srcdoc: doc.srcdoc, theme: themeRef.current },
+            expectedOrigin
+          );
+          frame.contentWindow.postMessage(artifactThemeMessage(themeRef.current), expectedOrigin);
+          frame.contentWindow.postMessage(
+            { type: 'enso-artifact-pick-mode', enabled: pickModeRef.current },
+            expectedOrigin
+          );
+          if (paramsRef.current) {
+            frame.contentWindow.postMessage(
+              { type: 'enso-artifact-params', values: paramsRef.current },
+              expectedOrigin
+            );
+          }
+          break;
+        case 'enso-artifact-height':
+          if (typeof data.height === 'number' && Number.isFinite(data.height)) {
+            setHeight(Math.min(1200, Math.max(100, Math.ceil(data.height))));
+          }
+          break;
+        case 'enso-artifact-error':
+          if (typeof data.message === 'string') onErrorRef.current?.(data.message);
+          break;
+        case 'enso-artifact-selection':
+          if (typeof data.quote === 'string' && data.quote.trim()) {
+            onTextRef.current?.({ kind: 'text', quote: data.quote.trim() });
+          }
+          break;
+        case 'enso-artifact-element':
+          if (typeof data.tagName === 'string' && typeof data.selector === 'string') {
+            onElementRef.current?.({
+              kind: 'html_element',
+              tagName: data.tagName,
+              selector: data.selector,
+              quote: typeof data.quote === 'string' ? data.quote : '',
+              ...(typeof data.sourceOffset === 'number' ? { sourceOffset: data.sourceOffset } : {}),
+              ...(typeof data.sourceLine === 'number' ? { sourceLine: data.sourceLine } : {}),
+              ...(Array.isArray(data.extraOffsets) && data.extraOffsets.length > 0
+                ? {
+                    extraOffsets: data.extraOffsets.filter(
+                      (v): v is number => typeof v === 'number' && Number.isInteger(v)
+                    ),
+                  }
+                : {}),
+            });
+          }
+          break;
+      }
+    };
+    window.addEventListener('message', onMessage);
+    const shellUrl = new URL(ARTIFACT_HTML_SHELL, document.baseURI);
+    shellUrl.searchParams.set('theme', themeRef.current);
+    frame.src = shellUrl.href;
+    return () => {
+      window.removeEventListener('message', onMessage);
+      frame.removeAttribute('src');
+    };
+  }, [doc.srcdoc]);
+
+  useEffect(() => {
+    const targetOrigin =
+      window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
+    frameRef.current?.contentWindow?.postMessage(artifactThemeMessage(theme), targetOrigin);
+  }, [theme]);
+
+  useEffect(() => {
+    const targetOrigin =
+      window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
+    frameRef.current?.contentWindow?.postMessage(
+      { type: 'enso-artifact-pick-mode', enabled: pickMode },
+      targetOrigin
+    );
+  }, [pickMode]);
+
+  useEffect(() => {
+    if (!paramValues) return;
+    const targetOrigin =
+      window.location.origin && window.location.origin !== 'null' ? window.location.origin : '*';
+    frameRef.current?.contentWindow?.postMessage(
+      { type: 'enso-artifact-params', values: paramValues },
+      targetOrigin
+    );
+  }, [paramValues]);
+
+  return (
+    <iframe
+      ref={frameRef}
+      title={title}
+      referrerPolicy="no-referrer"
+      className={cn('block w-full border-0 bg-transparent', inline ? '' : 'h-full', className)}
+      style={inline ? { height, colorScheme: theme } : { colorScheme: theme }}
+    />
+  );
+}

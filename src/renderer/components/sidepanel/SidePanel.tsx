@@ -21,6 +21,7 @@ import {
   FolderOpen,
   GitCompare,
   Globe,
+  Layers,
   LayoutGrid,
   Maximize2,
   MessageCircle,
@@ -108,6 +109,7 @@ import { useWorkflowRunsStore } from '@/stores/workflowRuns';
 import { PluginIcon } from '../../plugins/PluginIcon';
 import { PluginView } from '../../plugins/PluginView';
 import { type PluginViewRef, usePluginViews, usePluginViewsReady } from '../../plugins/viewBridge';
+import { ArtifactViewer } from '../artifacts/ArtifactViewer';
 import { SecretaryPanel } from '../secretary/SecretaryPanel';
 import { BrowserView } from './BrowserView';
 import { BtwView } from './BtwView';
@@ -266,6 +268,37 @@ function FilesPanel(props: IDockviewPanelProps<{ conversationId?: string; projec
   return (
     <VisiblePanel api={props.api}>
       <FilesView conversationId={conversationId} projectId={projectId} />
+    </VisiblePanel>
+  );
+}
+
+function addArtifactsPanel(
+  api: DockviewApi,
+  conversationId: string | undefined,
+  projectId: string | undefined,
+  label: string
+): void {
+  const existing = api.getPanel('artifacts');
+  if (existing) {
+    existing.focus();
+    return;
+  }
+  api.addPanel({
+    id: 'artifacts',
+    component: 'artifacts',
+    title: label,
+    params: { conversationId, projectId },
+  });
+}
+
+function ArtifactsPanel(
+  props: IDockviewPanelProps<{ conversationId?: string; projectId?: string; relPath?: string }>
+) {
+  const { conversationId, relPath } = props.params;
+  if (!conversationId) return null;
+  return (
+    <VisiblePanel api={props.api}>
+      <ArtifactViewer conversationId={conversationId} initialRelPath={relPath} />
     </VisiblePanel>
   );
 }
@@ -578,6 +611,8 @@ export function SidePanelTab(props: IDockviewPanelHeaderProps<{ favicon?: string
           <GitCompare className="h-3 w-3 shrink-0" />
         ) : props.api.id === 'files' ? (
           <FolderOpen className="h-3 w-3 shrink-0" />
+        ) : props.api.id === 'artifacts' ? (
+          <Layers className="h-3 w-3 shrink-0" />
         ) : props.api.id.startsWith('btw:') ? (
           <MessageCircle className="h-3 w-3 shrink-0" />
         ) : props.api.id === 'workflow' ? (
@@ -648,6 +683,7 @@ export function NewTabMenu({
   onNewTerminal,
   onNewChanges,
   onNewFiles,
+  onNewArtifacts,
   onNewBrowser,
   onNewBtw,
   btwDisabled = false,
@@ -667,6 +703,7 @@ export function NewTabMenu({
   onNewTerminal?: () => void;
   onNewChanges?: () => void;
   onNewFiles?: () => void;
+  onNewArtifacts?: () => void;
   onNewBrowser?: () => void;
   onNewBtw?: () => void;
   btwDisabled?: boolean;
@@ -746,6 +783,12 @@ export function NewTabMenu({
           <MenuItem onClick={onNewFiles}>
             <FolderOpen className="h-4 w-4" />
             {t('Files')}
+          </MenuItem>
+        ) : null}
+        {onNewArtifacts ? (
+          <MenuItem onClick={onNewArtifacts}>
+            <Layers className="h-4 w-4" />
+            {t('Artifacts')}
           </MenuItem>
         ) : null}
         {onNewBrowser ? (
@@ -930,6 +973,11 @@ function SidePanelHeaderActions({
                 ? undefined
                 : () => addFilesPanel(containerApi, conversationId, projectId, t('Files'))
             }
+            onNewArtifacts={
+              secretary
+                ? undefined
+                : () => addArtifactsPanel(containerApi, conversationId, projectId, t('Artifacts'))
+            }
             onNewBrowser={
               browserAvailable
                 ? () => addBrowserPanel(containerApi, conversationId, projectId, t('Browser'))
@@ -1073,6 +1121,12 @@ function Watermark(props: IWatermarkPanelProps) {
               ? undefined
               : () => addFilesPanel(props.containerApi, conversationId, projectId, t('Files'))
           }
+          onNewArtifacts={
+            secretary
+              ? undefined
+              : () =>
+                  addArtifactsPanel(props.containerApi, conversationId, projectId, t('Artifacts'))
+          }
           onNewBrowser={
             browserAvailable
               ? () => addBrowserPanel(props.containerApi, conversationId, projectId, t('Browser'))
@@ -1151,6 +1205,7 @@ const DOCK_COMPONENTS = {
   terminal: guardPanel('terminal', TerminalPanel),
   changes: guardPanel('changes', ChangesPanel),
   files: guardPanel('files', FilesPanel),
+  artifacts: guardPanel('artifacts', ArtifactsPanel),
   browser: guardPanel('browser', BrowserPanel),
   btw: guardPanel('btw', BtwPanel),
   workflow: guardPanel('workflow', WorkflowPanel),
@@ -1287,6 +1342,9 @@ function ConversationDock({
       } else if (plan.kind === 'files') {
         addFilesPanel(api, conversationId, projectId, t('Files'));
         firstAddedId ??= 'files';
+      } else if (plan.kind === 'artifacts') {
+        addArtifactsPanel(api, conversationId, projectId, t('Artifacts'));
+        firstAddedId ??= 'artifacts';
       } else if (plan.kind === 'browser') {
         const id = `browser:${crypto.randomUUID()}`;
         addBrowserPanel(api, conversationId, projectId, t('Browser'), id);
@@ -1399,6 +1457,7 @@ function ConversationDock({
       if (
         panel.id === 'changes' ||
         panel.id === 'files' ||
+        panel.id === 'artifacts' ||
         panel.id === 'secretary' ||
         panel.id.startsWith('plugin:')
       )

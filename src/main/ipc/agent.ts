@@ -348,6 +348,7 @@ import {
   type UpstreamRecoveryService,
 } from '../services/upstreamRecovery';
 import { ingestSessionJsonl } from '../services/usage/ledgerStore';
+import { releaseArtifactWatch } from './artifacts';
 import {
   botModeEnabled,
   botScreenshots,
@@ -887,6 +888,7 @@ function removeConversationFiles(conversation: {
   forgetMemorySession(conversation.conversationId);
   getSecretaryImageStore()?.remove(conversation.conversationId);
   getSecretaryReportStore()?.remove(conversation.conversationId);
+  releaseArtifactWatch(conversation.conversationId);
   removeConversationSessionFiles({
     sessionDir: path.join(app.getPath('userData'), 'agent', 'sessions'),
     conversationId: conversation.conversationId,

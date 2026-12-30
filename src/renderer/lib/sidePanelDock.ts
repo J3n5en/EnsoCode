@@ -9,6 +9,7 @@ import {
 } from '@shared/types/builtinTools';
 import type { DockviewApi } from 'dockview-react';
 import { isMobileViewport } from '@/hooks/useViewport';
+import { useArtifactsStore } from '@/stores/artifacts';
 import { useSessionsStore } from '@/stores/sessions';
 import { useSettingsStore } from '@/stores/settings';
 import type { SettingsState } from '@/stores/settings/types';
@@ -39,6 +40,7 @@ const filesOpeners = new Map<string, (...target: FileTarget) => void>();
 const pendingFileOpens = new Map<string, FileTarget>();
 /** dock 未挂载时挂起的 Files 面板，dock 绑定后补建 */
 const pendingFilesReveal = new Set<string>();
+const pendingArtifactReveal = new Map<string, { relPath?: string; title?: string }>();
 const pendingBrowserReveal: { conversationId: string; tabId?: string; ownerId?: string }[] = [];
 const pendingWorkflowReveal: {
   conversationId: string;
@@ -162,6 +164,22 @@ export function bindSidePanelDock(conversationId: string, api: DockviewApi): voi
       }
     });
   }
+  const pendingArtifact = pendingArtifactReveal.get(conversationId);
+  if (pendingArtifact) {
+    pendingArtifactReveal.delete(conversationId);
+    queueMicrotask(() => {
+      const projectId = useSessionsStore.getState().conversations[conversationId]?.projectId;
+      if (projectId && docks.get(conversationId) === api) {
+        revealArtifactsPanel(
+          api,
+          conversationId,
+          projectId,
+          pendingArtifact.relPath,
+          pendingArtifact.title
+        );
+      }
+    });
+  }
   const due = pendingBrowserReveal.filter((item) => item.conversationId === conversationId);
   pendingBrowserReveal.splice(
     0,
@@ -254,6 +272,7 @@ export function hasActiveTerminalOrBrowser(conversationId: string): boolean {
     if (
       id === 'changes' ||
       id === 'files' ||
+      id === 'artifacts' ||
       id === 'workflow' ||
       id === 'secretary' ||
       id.startsWith('btw:') ||
@@ -537,6 +556,54 @@ export function addSidePanelFiles(opts?: { title?: string }): void {
   if (isSecretaryProject(active.projectId)) return;
   useSidePanelStore.getState().ensureOpen();
   revealFilesPanel(active.api, active.conversationId, active.projectId, opts?.title);
+}
+
+function revealArtifactsPanel(
+  api: DockviewApi,
+  conversationId: string,
+  projectId: string,
+  relPath?: string,
+  title?: string
+): void {
+  if (relPath) {
+    useArtifactsStore.getState().setSelectedPath(conversationId, relPath);
+  }
+  const existing = api.getPanel('artifacts');
+  if (existing) {
+    existing.focus();
+    return;
+  }
+  api.addPanel({
+    id: 'artifacts',
+    component: 'artifacts',
+    title: title ?? 'Artifacts',
+    params: { conversationId, projectId, ...(relPath ? { relPath } : {}) },
+  });
+}
+
+export function addSidePanelArtifacts(opts?: { title?: string; relPath?: string }): void {
+  const active = activeDock();
+  if (!active) return;
+  useSidePanelStore.getState().ensureOpen();
+  revealArtifactsPanel(
+    active.api,
+    active.conversationId,
+    active.projectId,
+    opts?.relPath,
+    opts?.title
+  );
+}
+
+export function openSidePanelArtifact(conversationId: string, relPath?: string): void {
+  const sessions = useSessionsStore.getState();
+  const dockId = resolveSidePanelDockConversationId(sessions.conversations, conversationId);
+  const projectId = sessions.conversations[dockId]?.projectId;
+  if (!projectId) return;
+  if (relPath) useArtifactsStore.getState().setSelectedPath(dockId, relPath);
+  useSidePanelStore.getState().ensureOpen(dockId);
+  const api = docks.get(dockId);
+  if (api) revealArtifactsPanel(api, dockId, projectId, relPath);
+  else pendingArtifactReveal.set(dockId, { relPath });
 }
 
 /** 秘书会话只留浏览器、工作台与记忆三种面板 */
@@ -970,6 +1037,7 @@ export function disposeConversationResources(conversationId: string): void {
   filesOpeners.delete(conversationId);
   pendingFileOpens.delete(conversationId);
   pendingFilesReveal.delete(conversationId);
+  pendingArtifactReveal.delete(conversationId);
   pendingBrowserReveal.splice(
     0,
     pendingBrowserReveal.length,
@@ -995,7 +1063,7 @@ export function disposeConversationResources(conversationId: string): void {
   }
   if (api) {
     for (const panel of [...api.panels]) {
-      if (panel.id === 'changes' || panel.id === 'files') continue;
+      if (panel.id === 'changes' || panel.id === 'files' || panel.id === 'artifacts') continue;
       if (panel.id === 'secretary') continue;
       if (panel.id === 'browser' || panel.id.startsWith('browser:')) continue;
       releaseTerminal(panel.id);

@@ -9,6 +9,7 @@ export type PinnedPanelPlan =
   | { kind: 'terminal' }
   | { kind: 'changes' }
   | { kind: 'files' }
+  | { kind: 'artifacts' }
   | { kind: 'browser' }
   | { kind: 'btw' }
   | { kind: 'workflow' }
@@ -27,7 +28,7 @@ export function isPluginPanelId(id: string): id is `plugin:${string}:${string}` 
 }
 
 export function pinnableTabForId(id: string): PinnableSidePanelTab | undefined {
-  if (id === 'changes' || id === 'files' || id === 'workflow') return id;
+  if (id === 'changes' || id === 'files' || id === 'artifacts' || id === 'workflow') return id;
   if (id === 'browser' || id.startsWith('browser:')) return 'browser';
   if (id.startsWith('btw:')) return 'btw';
   if (isPluginPanelId(id)) return id;
@@ -68,6 +69,10 @@ export function planPinnedPanels(input: {
       if (ids.includes('files')) continue;
       plans.push({ kind: 'files' });
       ids.push('files');
+    } else if (tab === 'artifacts' && !input.secretary) {
+      if (ids.includes('artifacts')) continue;
+      plans.push({ kind: 'artifacts' });
+      ids.push('artifacts');
     } else if (tab === 'browser' && input.browserAvailable) {
       if (hasPanel(ids, (id) => id === 'browser' || id.startsWith('browser:'))) continue;
       plans.push({ kind: 'browser' });

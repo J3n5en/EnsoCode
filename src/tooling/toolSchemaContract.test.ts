@@ -1,6 +1,7 @@
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import { describe, expect, it } from 'vitest';
 import { createApplyPatchTool } from '../agent/applyPatch/tool';
+import { createArtifactTool } from '../agent/artifacts/tool';
 import { createAskTool } from '../agent/ask';
 import { createTaskTools } from '../agent/backgroundTasks';
 import { createNormalizedEditTool } from '../agent/editTool';
@@ -74,6 +75,7 @@ function collectBuiltinTools(): ToolDefinition[] {
   const stub = new Proxy(() => [], { get: () => stub }) as never;
   return [
     createTodoTool(),
+    createArtifactTool({ agentDataDir: '/tmp/agent', conversationId: 'conv-schema' }),
     createAskTool(stub),
     createSilenceTurnTool(),
     createGroupHistoryTool(stub),

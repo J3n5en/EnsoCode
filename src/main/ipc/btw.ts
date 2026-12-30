@@ -10,6 +10,7 @@ import {
 } from '@shared/btw';
 import { type SpawnModelConfig, TITLE_SUMMARY_MAX_CANDIDATES } from '@shared/types/agent';
 import { IPC_CHANNELS } from '@shared/types/ipc';
+import { setParentArtifactRef } from '../../agent/artifacts/store';
 import { titleSummaryTimeoutMs } from '../../agent/titleSummary';
 import {
   abortCompleteText,
@@ -176,6 +177,13 @@ export function registerBtwHandlers(): void {
     }
     await pluginsOpened;
     const parentIdentity = agentSessionIndex.currentIdentity(parsed.parentConversationId);
+    try {
+      setParentArtifactRef(
+        path.join(app.getPath('userData'), 'agent'),
+        parsed.sessionId,
+        parsed.parentConversationId
+      );
+    } catch {}
     const parentSessionFile =
       workspace.sessionFile ??
       (parentIdentity && !('parent' in parentIdentity)
