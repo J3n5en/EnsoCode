@@ -110,6 +110,13 @@ describe('富代码块', () => {
   });
 });
 
+describe('Markdown 文本选择', () => {
+  it('渲染根容器带 select-text，可在全局 user-select: none 下划选复制', async () => {
+    await render('正文文本\n\n```ts\nconst x = 1\n```');
+    expect(container.querySelector('.md-math')?.className.split(/\s+/)).toContain('select-text');
+  });
+});
+
 describe('Markdown 表格', () => {
   const table = [
     '| name | latency |',

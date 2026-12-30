@@ -39,6 +39,9 @@ it('打开时焦点落在「取消」上，按 Esc 关闭且不触发确认', as
   await act(async () => openDialog());
   await settle(100);
   expect(document.activeElement?.textContent).toBe('Cancel');
+  expect(
+    document.querySelector('[data-slot="alert-dialog-popup"]')?.className.split(/\s+/)
+  ).toContain('select-text');
 
   await act(async () => {
     document.activeElement?.dispatchEvent(

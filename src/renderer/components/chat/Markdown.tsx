@@ -1413,7 +1413,7 @@ function MarkdownView({
         <div
           ref={viewportRef}
           className={cn(
-            'md-math chat-prose [font-weight:var(--chat-body-weight)]',
+            'md-math select-text chat-prose [font-weight:var(--chat-body-weight)]',
             streaming && 't-stream-live'
           )}
         >

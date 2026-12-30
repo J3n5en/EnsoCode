@@ -229,6 +229,13 @@
     -webkit-user-select: text;
   }
 
+  /* 正文/浮层里的操作按钮不跟着正文被选中（桌面与触屏一致） */
+  .select-text :is(button, [role="button"]),
+  .select-text :is(button, [role="button"]) * {
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
   /* Remove focus outline on buttons and interactive elements */
   button:focus,
   [role="button"]:focus,
@@ -1178,13 +1185,6 @@ html.bg-image-enabled [data-slot='settings-sub-group'] {
     textarea,
     [contenteditable="true"] {
       -webkit-touch-callout: default;
-    }
-
-    /* 正文里的操作按钮（复制、回退、分支）不跟着正文被选中 */
-    .select-text :is(button, [role="button"]),
-    .select-text :is(button, [role="button"]) * {
-      user-select: none;
-      -webkit-user-select: none;
     }
 
     /*

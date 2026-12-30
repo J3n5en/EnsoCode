@@ -25,7 +25,11 @@ export function TaskWrapUpCard({
   const [open, setOpen] = useState(false);
   useSessionCollapseTarget(open, () => setOpen(false));
   return (
-    <div data-enso="task-wrap-up" data-open={open ? 'true' : 'false'} className={NOTICE_FRAME}>
+    <div
+      data-enso="task-wrap-up"
+      data-open={open ? 'true' : 'false'}
+      className={cn(NOTICE_FRAME, 'select-text')}
+    >
       <button
         type="button"
         aria-expanded={open}

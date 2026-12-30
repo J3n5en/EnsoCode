@@ -367,7 +367,7 @@ export function BotChatView({ chat, group = chat }: { chat: BotChat; group?: Bot
           <div className={cn(CHAT_COL, 'flex min-h-0 flex-col pb-4')}>
             <div
               data-enso="composer-stack"
-              className="flex min-h-0 flex-col overflow-y-auto overscroll-contain"
+              className="flex min-h-0 flex-col overflow-y-auto overscroll-contain select-text"
             >
               {direct && (summary.running || summary.queued) && (
                 <BotLiveStatus

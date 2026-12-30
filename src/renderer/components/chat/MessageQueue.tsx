@@ -74,7 +74,7 @@ export function MessageQueue({
   };
 
   return (
-    <div className="mb-1 flex flex-col gap-0.5">
+    <div className="mb-1 flex flex-col gap-0.5 select-text">
       {awaitingApproval && (
         <span className="px-2.5 text-[10px] text-muted-foreground">
           {t('Queued after approval — new messages redirect unless queued')}

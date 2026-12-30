@@ -10,7 +10,7 @@ import { useSettingsStore } from '@/stores/settings';
 /** ✓/●/○ 清单；时间线 todo 行与固定待办条共用 */
 export function TodoList({ todos }: { todos: TodoItem[] }) {
   return (
-    <ul className="space-y-0.5 text-xs">
+    <ul className="space-y-0.5 text-xs select-text">
       {todos.map((todo) => (
         <li key={todo.content} className="flex items-start gap-1.5">
           {todo.status === 'completed' ? (
@@ -91,7 +91,7 @@ export function TodoBar({ conversationId }: { conversationId: string }) {
   return (
     <div
       data-enso="todo"
-      className="mb-1.5 rounded-xl border bg-card px-3 py-1.5 text-xs shadow-xs"
+      className="mb-1.5 rounded-xl border bg-card px-3 py-1.5 text-xs shadow-xs select-text"
     >
       <div className="flex items-center gap-2">
         <button

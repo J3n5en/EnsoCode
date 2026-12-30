@@ -22,7 +22,8 @@ import {
 } from './ApprovalModePicker';
 import { Markdown } from './Markdown';
 
-const BAR = 'mb-1 min-w-0 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2 text-xs';
+const BAR =
+  'mb-1 min-w-0 rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2 text-xs select-text';
 
 // 全局 base 样式禁用了文本选择，计划正文需显式 select-text 才能划选、复制（折叠态与全文态共用）
 function PlanPreview({ doc, full = false }: { doc: PlanDoc; full?: boolean }) {
@@ -259,7 +260,7 @@ function PlanExecutingBar({ conversationId, doc }: { conversationId: string; doc
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
   return (
-    <div className={cn(BAR, 'py-1.5')}>
+    <div className={cn(BAR, 'py-1.5')} data-enso="plan-executing">
       <div className="flex items-center gap-2">
         <ClipboardCheck className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <span className="shrink-0 text-muted-foreground">{t('Executing plan')}</span>

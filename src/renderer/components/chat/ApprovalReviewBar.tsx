@@ -19,7 +19,7 @@ export function ApprovalReviewBar({ value }: { value: unknown }) {
   const odds = `allow ${record.allow.toFixed(2)} · ask ${record.ask.toFixed(2)} · block ${record.block.toFixed(2)}`;
   return (
     <div
-      className="flex min-w-0 flex-wrap items-center gap-1.5 border-border/60 border-t px-3 py-1 text-[10px] text-muted-foreground"
+      className="flex min-w-0 flex-wrap items-center gap-1.5 border-border/60 border-t px-3 py-1 text-[10px] text-muted-foreground select-text"
       data-approval-review={record.verdict}
     >
       <span className="font-semibold tracking-wide text-foreground/75">

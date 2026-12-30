@@ -37,6 +37,15 @@ describe('ApprovalBar 托管判定退回人工', () => {
   });
 });
 
+describe('ApprovalBar 文本选择', () => {
+  it('审批详情容器允许划选复制', () => {
+    const { document } = parseHTML(render([{ ...request, summary: 'echo hello' }]));
+    expect(document.querySelector('[data-enso="approval"]')?.className.split(/\s+/)).toContain(
+      'select-text'
+    );
+  });
+});
+
 describe('ApprovalBar dcg 规则解释', () => {
   const guarded = (ruleId: string, reason = 'english reason') => ({
     ...request,

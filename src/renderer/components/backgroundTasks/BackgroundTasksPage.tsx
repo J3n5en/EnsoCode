@@ -82,7 +82,7 @@ export function BackgroundTasksPage() {
   return (
     <div
       data-enso="background-tasks-page"
-      className="absolute inset-0 z-10 overflow-y-auto bg-background"
+      className="absolute inset-0 z-10 overflow-y-auto bg-background select-text"
     >
       <div className="relative px-8 pt-6 pb-8">
         <div className="flex items-baseline gap-3">
@@ -350,7 +350,7 @@ function ConfirmStop({
       ref={ref}
       role="dialog"
       data-enso="background-tasks-confirm"
-      className="absolute top-[94px] right-8 z-10 w-[340px] rounded-xl border bg-popover p-3 shadow-float"
+      className="absolute top-[94px] right-8 z-10 w-[340px] rounded-xl border bg-popover p-3 shadow-float select-text"
     >
       <div className="text-[13px] font-medium">
         {t('Stop {{count}} background tasks?', { count: targets.length })}

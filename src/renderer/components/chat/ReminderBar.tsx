@@ -53,7 +53,7 @@ export function ReminderBar({
   const Icon = isRepeating ? Repeat : Clock;
 
   return (
-    <div data-enso="reminder-bar" className={cn('mb-1 space-y-1.5', GOAL_FRAME)}>
+    <div data-enso="reminder-bar" className={cn('mb-1 space-y-1.5 select-text', GOAL_FRAME)}>
       <div className="flex items-center gap-2">
         <button
           type="button"

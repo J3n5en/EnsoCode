@@ -80,6 +80,7 @@ describe('AskBar', () => {
     const body = document.querySelector('[data-enso="ask-question"]');
     const optionList = document.querySelector('[data-enso="ask-options"]');
     expect(card?.className).toMatch(/(^|\s)max-h-\[/);
+    expect(card?.className.split(/\s+/)).toContain('select-text');
     expect(body?.textContent).toBe(question);
     expect(body?.className.split(/\s+/)).toEqual(
       expect.arrayContaining(['overflow-y-auto', 'overscroll-contain', 'min-w-0'])
@@ -133,6 +134,20 @@ describe('AskBar', () => {
     const { document } = parseHTML(render([ask]));
     expect(document.querySelector('[data-enso="ask-cancel"]')).toBeNull();
     expect(document.querySelector('[data-enso="ask"] input')).toBeTruthy();
+  });
+
+  it('已收尾提问列表允许划选复制', () => {
+    const { document } = parseHTML(
+      render([
+        {
+          ...ask,
+          answered: { by: 'user', answer: 'Keep it' },
+        },
+      ])
+    );
+    expect(document.querySelector('[data-enso="ask-settled"]')?.className.split(/\s+/)).toContain(
+      'select-text'
+    );
   });
 });
 

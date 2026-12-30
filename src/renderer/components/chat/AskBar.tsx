@@ -113,7 +113,7 @@ export function AskBar({ asks, onAnswer, clockOffset, autoFocus = true }: AskBar
       <SettledAsks asks={settled} />
       <div
         data-enso="ask"
-        className="mb-1 flex max-h-[60dvh] min-h-0 flex-col rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2"
+        className="mb-1 flex max-h-[60dvh] min-h-0 flex-col rounded-lg border border-border/60 bg-muted/20 px-2.5 py-2 select-text"
         onKeyDown={(event) => {
           if (event.nativeEvent.isComposing || disabled) return;
           if (event.key === 'Escape') {
@@ -284,7 +284,7 @@ function SettledAsks({ asks }: { asks: AskRequestInfo[] }) {
   const { t } = useI18n();
   if (asks.length === 0) return null;
   return (
-    <div data-enso="ask-settled" className="mb-1 space-y-1">
+    <div data-enso="ask-settled" className="mb-1 space-y-1 select-text">
       {asks.map((ask) => {
         const answered = ask.answered;
         if (!answered) return null;
