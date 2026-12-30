@@ -89,6 +89,9 @@ function Harness({
             </pre>
           </div>
         </div>
+        <div data-nav-key="3">
+          <p id="msg-dup">hello world</p>
+        </div>
       </div>
       <QuoteSelectionButton
         containerRef={timelineRef}
@@ -466,5 +469,17 @@ describe('输入框引用块折叠 / 展开', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('复制后选中另一条消息里相同文本时，不沿用它处的已复制状态', async () => {
+    await act(async () => select(textNode('msg'), 'hello world'));
+    await act(async () => {
+      copyQuoteButton()?.click();
+      await Promise.resolve();
+    });
+    expect(copyQuoteButton()?.dataset.copied).toBe('true');
+    await act(async () => select(textNode('msg-dup'), 'hello world'));
+    expect(copyQuoteButton()?.dataset.copied).toBeUndefined();
+    expect(copyQuoteButton()?.textContent).toContain('Copy quote');
   });
 });
