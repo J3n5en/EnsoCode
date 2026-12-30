@@ -270,6 +270,9 @@ beforeEach(() => {
         watchStart: vi.fn(async () => ({ ok: true })),
         watchStop: vi.fn(async () => ({ ok: true })),
         onChange: () => vi.fn(),
+        watchTreeStart: vi.fn(async () => ({ ok: true })),
+        watchTreeStop: vi.fn(async () => ({ ok: true })),
+        onTreeChange: () => vi.fn(),
       },
     },
   });

@@ -10,6 +10,10 @@ import { type PanelActivitySource, PanelVisibilityProvider } from './panelVisibi
 const harness = vi.hoisted(() => ({
   status: vi.fn(),
   listDir: vi.fn(),
+  read: vi.fn(),
+  watchTreeStart: vi.fn(),
+  watchTreeStop: vi.fn(),
+  treeChange: null as null | ((event: { conversationId: string; type: 'change' }) => void),
   project: { id: 'project', path: '/workspace' } as { id: string; path: string; kind?: string },
   sessions: {
     activeId: 'a' as string | null,
@@ -113,18 +117,22 @@ const dirs: Record<string, FilesDirEntry[]> = {
     { name: 'docs', kind: 'dir' },
     { name: 'src', kind: 'dir' },
     { name: 'vendor', kind: 'dir' },
+    { name: 'ignored-dir', kind: 'dir', ignored: true },
     { name: 'README.md', kind: 'file' },
     { name: 'notes.txt', kind: 'file' },
     { name: 'package.json', kind: 'file' },
+    { name: 'ignored.log', kind: 'file', ignored: true },
   ],
   clean: [{ name: 'ok.ts', kind: 'file' }],
   docs: [{ name: 'my file 中文.md', kind: 'file' }],
+  'ignored-dir': [{ name: 'inside.txt', kind: 'file' }],
   src: [
     { name: 'a', kind: 'dir' },
     { name: 'index.ts', kind: 'file' },
   ],
   vendor: [{ name: 'lib', kind: 'dir' }],
 };
+const originalDirs: Record<string, FilesDirEntry[]> = structuredClone(dirs);
 
 const statusWith = (unstaged: GitFile[] = [], staged: GitFile[] = []) => ({
   ok: true,
@@ -166,10 +174,16 @@ async function toggle(name: string) {
 }
 
 beforeEach(() => {
+  for (const key of Object.keys(dirs)) delete dirs[key];
+  Object.assign(dirs, structuredClone(originalDirs));
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const dom = parseHTML('<html><body><div id="root"></div></body></html>');
   vi.stubGlobal('window', dom.window);
   vi.stubGlobal('document', dom.document);
+  vi.stubGlobal('Element', dom.window.Element);
+  vi.stubGlobal('HTMLElement', dom.window.HTMLElement);
+  vi.stubGlobal('SVGElement', dom.window.SVGElement);
+  vi.stubGlobal('Node', dom.window.Node);
   vi.stubGlobal('CSS', { escape: (value: string) => value });
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   Object.defineProperty(dom.document, 'visibilityState', { configurable: true, value: 'visible' });
@@ -181,13 +195,25 @@ beforeEach(() => {
       git: { status: harness.status },
       workspaceFiles: {
         listDir: harness.listDir,
-        read: vi.fn(async () => ({ ok: true, content: '' })),
+        read: harness.read,
         watchStart: vi.fn(async () => ({ ok: true })),
         watchStop: vi.fn(async () => ({ ok: true })),
         onChange: () => vi.fn(),
+        watchTreeStart: harness.watchTreeStart,
+        watchTreeStop: harness.watchTreeStop,
+        onTreeChange: (listener: typeof harness.treeChange) => {
+          harness.treeChange = listener;
+          return () => {
+            if (harness.treeChange === listener) harness.treeChange = null;
+          };
+        },
       },
     },
   });
+  harness.read.mockReset().mockResolvedValue({ ok: true, content: '' });
+  harness.watchTreeStart.mockReset().mockResolvedValue({ ok: true });
+  harness.watchTreeStop.mockReset().mockResolvedValue({ ok: true });
+  harness.treeChange = null;
   harness.listDir.mockReset().mockImplementation(async ({ rel }: { rel?: string }) => ({
     ok: true,
     entries: dirs[rel ?? ''] ?? [],
@@ -334,5 +360,138 @@ describe('FilesView 文件树 Git 标记', () => {
     expect(row('lib')).not.toBeNull();
     expect(dot('lib')).not.toBeNull();
     expect(row('lib')?.querySelector('[data-git-badge]')).toBeNull();
+  });
+});
+
+describe('FilesView 文件树自动刷新与 ignored 区分', () => {
+  async function emitTreeChange(conversationId = 'a') {
+    await act(async () => {
+      harness.treeChange?.({ conversationId, type: 'change' });
+      await Promise.resolve();
+    });
+  }
+
+  it('watcher 推送变动后自动重扫目录，不需要手动点刷新', async () => {
+    await mount();
+    expect(row('fresh.txt')).toBeNull();
+    expect(row('README.md')).not.toBeNull();
+    dirs[''] = [...dirs[''], { name: 'fresh.txt', kind: 'file' }];
+    dirs[''] = dirs[''].filter((entry) => entry.name !== 'README.md');
+    await emitTreeChange();
+    expect(row('fresh.txt')).not.toBeNull();
+    expect(row('README.md')).toBeNull();
+  });
+
+  it('忽略别的会话的 tree 变动事件', async () => {
+    await mount();
+    const before = harness.listDir.mock.calls.length;
+    dirs[''] = [...dirs[''], { name: 'other.txt', kind: 'file' }];
+    await emitTreeChange('b');
+    expect(harness.listDir).toHaveBeenCalledTimes(before);
+    expect(row('other.txt')).toBeNull();
+  });
+
+  it('.gitignore 忽略的文件和目录有视觉区分，仍可展开和打开', async () => {
+    await mount();
+    const ignoredFile = row('ignored.log');
+    const ignoredDir = row('ignored-dir');
+    expect(ignoredFile?.getAttribute('data-gitignored')).toBe('');
+    expect(ignoredDir?.getAttribute('data-gitignored')).toBe('');
+    expect(ignoredFile?.getAttribute('class')).toContain('text-subtle-foreground');
+    expect(ignoredDir?.getAttribute('class')).toContain('text-subtle-foreground');
+    // 不使用原生 title 气泡，改用仓库统一 Tooltip 组件并保留 aria-label
+    expect(ignoredFile?.getAttribute('title')).toBeNull();
+    expect(ignoredDir?.getAttribute('title')).toBeNull();
+    expect(ignoredFile?.getAttribute('data-slot')).toBe('tooltip-trigger');
+    expect(ignoredDir?.getAttribute('data-slot')).toBe('tooltip-trigger');
+    expect(ignoredFile?.getAttribute('aria-label')).toContain('Ignored by .gitignore');
+    expect(ignoredDir?.getAttribute('aria-label')).toContain('Ignored by .gitignore');
+    expect(row('README.md')?.getAttribute('data-gitignored')).toBeNull();
+    expect(row('README.md')?.getAttribute('data-slot')).toBeNull();
+    expect(row('README.md')?.getAttribute('class')).not.toContain('text-subtle-foreground');
+
+    await toggle('ignored-dir');
+    expect(row('inside.txt')).not.toBeNull();
+    expect(harness.listDir).toHaveBeenCalledWith(expect.objectContaining({ rel: 'ignored-dir' }));
+
+    await act(async () => ignoredFile?.click());
+    expect(harness.read).toHaveBeenCalledWith(expect.objectContaining({ rel: 'ignored.log' }));
+  });
+
+  it('监听工作区根和已展开目录；切到搜索或隐藏面板时停止，恢复时补刷新', async () => {
+    await mount();
+    expect(harness.watchTreeStart).toHaveBeenCalledWith({
+      conversationId: 'a',
+      projectId: 'project',
+      dirs: [''],
+    });
+    const stopsBeforeExpand = harness.watchTreeStop.mock.calls.length;
+    await toggle('docs');
+    // 展开目录就地更新监听列表，不先 stop 拆掉根 watcher
+    expect(harness.watchTreeStop).toHaveBeenCalledTimes(stopsBeforeExpand);
+    expect(harness.watchTreeStart).toHaveBeenLastCalledWith({
+      conversationId: 'a',
+      projectId: 'project',
+      dirs: ['', 'docs'],
+    });
+    // 折叠父目录后，其下曾展开的子目录不再被监听
+    await toggle('src');
+    await toggle('a');
+    expect(harness.watchTreeStart).toHaveBeenLastCalledWith({
+      conversationId: 'a',
+      projectId: 'project',
+      dirs: ['', 'docs', 'src', 'src/a'],
+    });
+    await toggle('src');
+    expect(harness.watchTreeStart).toHaveBeenLastCalledWith({
+      conversationId: 'a',
+      projectId: 'project',
+      dirs: ['', 'docs'],
+    });
+
+    const search = container.querySelector('button[aria-label="Search"]') as HTMLElement | null;
+    await act(async () => search?.click());
+    expect(harness.watchTreeStop).toHaveBeenCalledWith({
+      conversationId: 'a',
+      projectId: 'project',
+    });
+    const starts = harness.watchTreeStart.mock.calls.length;
+    const lists = harness.listDir.mock.calls.length;
+    await act(async () => search?.click());
+    expect(harness.watchTreeStart.mock.calls.length).toBe(starts + 1);
+    expect(harness.listDir.mock.calls.length).toBeGreaterThan(lists);
+  });
+
+  it('初始隐藏挂载后首次切回可见时补一次刷新，避免展示挂载时的陈旧目录', async () => {
+    harness.sessions.activeId = 'b';
+    await mount();
+    expect(harness.watchTreeStart).not.toHaveBeenCalled();
+    expect(row('fresh-after-hidden.txt')).toBeNull();
+    dirs[''] = [...dirs[''], { name: 'fresh-after-hidden.txt', kind: 'file' }];
+    harness.sessions.activeId = 'a';
+    await act(async () => {
+      root.render(
+        <PanelVisibilityProvider dockConversationId="a" api={panel}>
+          <FilesView conversationId="a" projectId="project" />
+        </PanelVisibilityProvider>
+      );
+      await Promise.resolve();
+    });
+    expect(row('fresh-after-hidden.txt')).not.toBeNull();
+  });
+
+  it('主进程返回 unsupported 时停止后续重复 start', async () => {
+    harness.watchTreeStart.mockResolvedValue({ ok: false, error: 'unsupported' });
+    await mount();
+    expect(harness.watchTreeStart).toHaveBeenCalledTimes(1);
+    await toggle('docs');
+    expect(harness.watchTreeStart).toHaveBeenCalledTimes(1);
+  });
+
+  it('SSH 项目不启动本地目录监听', async () => {
+    harness.project = { id: 'project', path: '/workspace', kind: 'ssh' };
+    await mount();
+    expect(harness.watchTreeStart).not.toHaveBeenCalled();
+    expect(harness.treeChange).toBeNull();
   });
 });
