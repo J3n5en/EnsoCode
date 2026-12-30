@@ -17,6 +17,8 @@ export interface ThinkingCollapseAnchor {
   offset: number;
   /** 折叠前是否贴底：贴底就该继续钉在底部，不该把行头拉回视口 */
   pinned: boolean;
+  /** 视口外锚点是否拉回边距；默认 true。压缩状态切换要原样保留锚点偏移 */
+  clampOffscreen?: boolean;
 }
 
 /**
@@ -35,17 +37,21 @@ export function thinkingCollapseScrollTop(input: {
   clientHeight: number;
   /** 拉回视口时留的边距 */
   padding?: number;
+  /** 锚点落在视口外时是否拉到边距；缺省 true */
+  clampOffscreen?: boolean;
 }): number {
   const padding = input.padding ?? 16;
   const max = Math.max(0, input.scrollHeight - input.clientHeight);
   if (input.pinned) return max;
   // 视口外的锚点贴到边距；原本就在视口里的偏移原样保留，避免靠边的行头被推回 16px 边距
   const target =
-    input.offset < 0
-      ? padding
-      : input.offset > input.clientHeight
-        ? input.clientHeight - padding
-        : input.offset;
+    input.clampOffscreen === false
+      ? input.offset
+      : input.offset < 0
+        ? padding
+        : input.offset > input.clientHeight
+          ? input.clientHeight - padding
+          : input.offset;
   return Math.min(max, Math.max(0, input.scrollTop + input.currentOffset - target));
 }
 
@@ -98,7 +104,7 @@ export function settleThinkingCollapseAnchor(
   anchor: ThinkingCollapseAnchor,
   head: HTMLElement,
   relocate?: () => HTMLElement | null
-): void {
+): () => void {
   const { scroller } = anchor;
   const deadline = Date.now() + SETTLE_MS;
   let frames = SETTLE_FRAMES;
@@ -127,6 +133,7 @@ export function settleThinkingCollapseAnchor(
       offset: anchor.offset,
       currentOffset: current.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
       pinned: anchor.pinned,
+      clampOffscreen: anchor.clampOffscreen,
       scrollTop: scroller.scrollTop,
       scrollHeight: scroller.scrollHeight,
       clientHeight: scroller.clientHeight,
@@ -159,6 +166,7 @@ export function settleThinkingCollapseAnchor(
   }
   // 同一次 layout effect 里先落一次：第一帧就已经是折叠后的正确位置
   pump();
+  return stop;
 }
 
 /** 撑起内容高度的那层：虚拟化时是 Virtuoso 的列表容器，全量渲染时是滚动容器的内容层 */
