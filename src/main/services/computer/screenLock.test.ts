@@ -20,7 +20,7 @@ function watch(
   const seen: boolean[] = [];
   const watcher = watchScreenLock((locked) => seen.push(locked), {
     platform,
-    monitor: monitor as never,
+    monitor,
     readMacLocked: () => initial,
     ...extra,
   });
@@ -37,6 +37,24 @@ describe('watchScreenLock', () => {
   it('knows a Mac that was already locked when the app started', async () => {
     const { seen } = watch('darwin', Promise.resolve(true));
     await Promise.resolve();
+    expect(seen).toEqual([true]);
+  });
+
+  it('discovers a Windows lock before capture starts even without a lock event', () => {
+    const { watcher, seen } = watch('win32', undefined, { shouldPoll: () => false });
+    sessionLocked.mockReturnValueOnce(null).mockReturnValueOnce(false).mockReturnValueOnce(true);
+    watcher.refreshBeforeStart();
+    watcher.refreshBeforeStart();
+    expect(seen).toEqual([]);
+    watcher.refreshBeforeStart();
+    expect(seen).toEqual([true]);
+  });
+
+  it('does not override a fresh lock event with a stale unlocked reading on connect', () => {
+    const { monitor, watcher, seen } = watch('win32', undefined, { shouldPoll: () => false });
+    sessionLocked.mockReturnValue(false);
+    monitor.emit('lock-screen');
+    watcher.refreshBeforeStart();
     expect(seen).toEqual([true]);
   });
 

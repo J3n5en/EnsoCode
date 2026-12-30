@@ -125,6 +125,7 @@ export function registerRemoteScreenHandlers(): void {
     }
     const sender = event.sender;
     watchSenderDestroy(sender);
+    lockWatcher?.refreshBeforeStart();
     return remoteScreenHost
       .start(sender.id, parsed, {
         sendFrame(frame: RemoteScreenFrame) {
