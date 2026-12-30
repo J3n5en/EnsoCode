@@ -164,6 +164,12 @@ vi.mock('@/components/chat/TaskBar', () => ({ TaskBar: () => null }));
 vi.mock('@/components/chat/Markdown', () => ({
   MarkdownLinkContext: { Provider: ({ children }: { children?: unknown }) => children ?? null },
 }));
+vi.mock('@/components/ui/tooltip', () => ({
+  Tooltip: ({ children }: { children?: unknown }) => children ?? null,
+  TooltipTrigger: ({ children }: { children?: unknown }) => children ?? null,
+  TooltipPopup: ({ children }: { children?: unknown }) =>
+    createElement('span', { role: 'tooltip' }, children as never),
+}));
 
 const textMsg = (
   role: 'user' | 'assistant',
@@ -296,6 +302,7 @@ describe('BtwView 支线提问面板', () => {
       '[data-testid="side-question-insert-to-main"]'
     ) as HTMLButtonElement | null;
     expect(insertBtn?.disabled).toBe(false);
+    expect(insertBtn?.textContent).toContain('Insert');
     await act(async () => {
       insertBtn?.click();
     });
@@ -313,6 +320,8 @@ describe('BtwView 支线提问面板', () => {
       '[data-testid="side-question-tab-promote"]'
     ) as HTMLButtonElement | null;
     expect(promoteBtn?.disabled).toBe(false);
+    expect(promoteBtn?.textContent).toContain('Promote to chat');
+    expect(container.textContent).toContain('Continue as new conversation');
     await act(async () => {
       promoteBtn?.click();
     });

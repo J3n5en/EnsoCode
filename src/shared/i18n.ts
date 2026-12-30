@@ -3743,6 +3743,7 @@ export const zhTranslations: Record<string, string> = {
   'Insert into main conversation': '插入到主对话中',
   'Unarchive the main conversation to insert': '取消归档主对话后才能插入',
   'Continue as new conversation': '作为新对话继续',
+  'Promote to chat': '转为对话',
   'Wait for side question to finish': '等待支线提问完成',
   'Send a message first': '请先发送消息',
   'Unarchive the main conversation first': '请先取消归档主对话',

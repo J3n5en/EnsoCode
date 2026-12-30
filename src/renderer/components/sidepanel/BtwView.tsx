@@ -42,6 +42,7 @@ import { sentHistory } from '@/components/chat/sentHistory';
 import { resolveSessionUsageAccount } from '@/components/chat/sessionUsageAccount';
 import { TaskBar } from '@/components/chat/TaskBar';
 import { addToast } from '@/components/ui/toast';
+import { Tooltip, TooltipPopup, TooltipTrigger } from '@/components/ui/tooltip';
 import { useI18n } from '@/i18n';
 import { closeSideQuestionTab } from '@/lib/sidePanelDock';
 import { useMaterializedProviders, useUsableProviders } from '@/stores/modelDirectory/useProviders';
@@ -335,7 +336,7 @@ export function BtwView({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex h-[36px] shrink-0 items-center gap-1 border-b px-2">
+      <div className="@container flex h-[36px] shrink-0 items-center gap-1 border-b px-2">
         <MessageCircleQuestion className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <div className="min-w-0 flex-1">
           {editingTitle ? (
@@ -373,51 +374,70 @@ export function BtwView({
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           {running ? (
-            <button
-              type="button"
-              data-testid="side-question-tab-stop"
-              title={t('Stop')}
-              aria-label={t('Stop')}
-              onClick={() => void useSessionsStore.getState().abort(sessionId)}
-              className="inline-flex h-6 w-6 items-center justify-center rounded text-destructive transition-colors hover:bg-destructive/10"
-            >
-              <Square className="h-3 w-3 fill-current" />
-            </button>
+            <Tooltip>
+              <TooltipTrigger
+                render={
+                  <button
+                    type="button"
+                    data-testid="side-question-tab-stop"
+                    aria-label={t('Stop')}
+                    onClick={() => void useSessionsStore.getState().abort(sessionId)}
+                    className="inline-flex h-6 w-6 items-center justify-center rounded text-destructive transition-colors hover:bg-destructive/10"
+                  />
+                }
+              >
+                <Square className="h-3 w-3 fill-current" />
+              </TooltipTrigger>
+              <TooltipPopup side="bottom">{t('Stop')}</TooltipPopup>
+            </Tooltip>
           ) : null}
-          <button
-            type="button"
-            data-testid="side-question-insert-to-main"
-            disabled={!canInsert}
-            title={insertTooltip}
-            aria-label={insertTooltip}
-            onClick={handleInsertToMain}
-            className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-          >
-            <CornerUpLeft className="h-3.5 w-3.5 shrink-0" />
-            <span className="hidden @xs:inline">{t('Insert')}</span>
-          </button>
-          <button
-            type="button"
-            data-testid="side-question-tab-promote"
-            disabled={!promoteCheck.ok || promoting}
-            title={promoteTooltip}
-            aria-label={promoteTooltip}
-            onClick={handlePromote}
-            className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
-          >
-            <ArrowUpRight className="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            data-testid="side-question-tab-delete"
-            disabled={running || deleting}
-            title={t('Delete side question')}
-            aria-label={t('Delete side question')}
-            onClick={() => setDeleteDialogOpen(true)}
-            className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:pointer-events-none disabled:opacity-40"
-          >
-            <Trash2 className="h-3.5 w-3.5" />
-          </button>
+          <Tooltip>
+            <TooltipTrigger render={<span className="inline-flex" />}>
+              <button
+                type="button"
+                data-testid="side-question-insert-to-main"
+                disabled={!canInsert}
+                aria-label={insertTooltip}
+                onClick={handleInsertToMain}
+                className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+              >
+                <CornerUpLeft className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden @xs:inline">{t('Insert')}</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipPopup side="bottom">{insertTooltip}</TooltipPopup>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger render={<span className="inline-flex" />}>
+              <button
+                type="button"
+                data-testid="side-question-tab-promote"
+                disabled={!promoteCheck.ok || promoting}
+                aria-label={promoteTooltip}
+                onClick={handlePromote}
+                className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-40"
+              >
+                <ArrowUpRight className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden @xs:inline">{t('Promote to chat')}</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipPopup side="bottom">{promoteTooltip}</TooltipPopup>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger render={<span className="inline-flex" />}>
+              <button
+                type="button"
+                data-testid="side-question-tab-delete"
+                disabled={running || deleting}
+                aria-label={t('Delete side question')}
+                onClick={() => setDeleteDialogOpen(true)}
+                className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-destructive/10 hover:text-destructive disabled:pointer-events-none disabled:opacity-40"
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+              </button>
+            </TooltipTrigger>
+            <TooltipPopup side="bottom">{t('Delete side question')}</TooltipPopup>
+          </Tooltip>
         </div>
       </div>
 
