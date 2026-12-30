@@ -24,6 +24,7 @@ const settings = {
 };
 
 const virtualRange = { start: 0, end: Number.POSITIVE_INFINITY };
+const markdownRenders = new Map<string, number>();
 
 vi.mock('@/i18n', () => ({
   useI18n: () => ({
@@ -66,7 +67,10 @@ vi.mock('./chatHost', () => ({ useChatHost: () => null }));
 vi.mock('./NavRail', () => ({ NavRail: () => null }));
 vi.mock('./WelcomeSuggestions', () => ({ WelcomeSuggestions: () => null }));
 vi.mock('./Markdown', () => ({
-  Markdown: ({ text }: { text: string }) => createElement('div', { 'data-markdown': '' }, text),
+  Markdown: ({ text }: { text: string }) => {
+    markdownRenders.set(text, (markdownRenders.get(text) ?? 0) + 1);
+    return createElement('div', { 'data-markdown': '' }, text);
+  },
   LocalFileTrigger: ({ children }: { children: unknown }) => children,
 }));
 vi.mock('./EditDiff', () => ({ EditDiff: () => null }));
@@ -143,6 +147,7 @@ beforeEach(() => {
   settings.collapseCompletedActivity = false;
   virtualRange.start = 0;
   virtualRange.end = Number.POSITIVE_INFINITY;
+  markdownRenders.clear();
   memoryStorage.clear();
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
@@ -411,5 +416,22 @@ describe('轮次「全部收起」按钮', () => {
     await render({ conversationId: undefined, key: 'readonly-2' });
     expect(collapsedTurnButtons()).toHaveLength(1);
     expect(bulkButtons()[0].textContent).toBe('Collapse all turns');
+  });
+
+  it('allTurnsCollapsed 切换时不触发无关 TimelineRow 重渲染', async () => {
+    expandTurns('u1', 'u2');
+    await render({ rows: runningItems, running: true });
+    const rendersBefore = markdownRenders.get('第三轮回答') ?? 0;
+    expect(rendersBefore).toBeGreaterThan(0);
+
+    // 全部收起已完成轮次（u1/u2）：allTurnsCollapsed 从 false 变为 true，但进行中的第三轮正文未变
+    await act(async () => bulkButtons()[0]?.click());
+    expect(bulkButtons()[0]?.textContent).toBe('Expand all turns');
+    expect(markdownRenders.get('第三轮回答')).toBe(rendersBefore);
+
+    // 再全部展开：allTurnsCollapsed 从 true 变为 false，第三轮正文依然不该重渲染
+    await act(async () => bulkButtons()[0]?.click());
+    expect(bulkButtons()[0]?.textContent).toBe('Collapse all turns');
+    expect(markdownRenders.get('第三轮回答')).toBe(rendersBefore);
   });
 });

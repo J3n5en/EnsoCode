@@ -291,7 +291,7 @@ function itemEqual(prev: TimelineRowProps, next: TimelineRowProps): boolean {
   if (prev.secretarySession !== next.secretarySession) return false;
   if (prev.conversationId !== next.conversationId) return false;
   if (prev.showTurnCollapseAll !== next.showTurnCollapseAll) return false;
-  if (prev.allTurnsCollapsed !== next.allTurnsCollapsed) return false;
+  if (next.showTurnCollapseAll && prev.allTurnsCollapsed !== next.allTurnsCollapsed) return false;
   const a = prev.item;
   const b = next.item;
   if (a === b) return true;
