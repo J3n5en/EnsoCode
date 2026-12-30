@@ -22,7 +22,7 @@ const anchoredToastManager = Toast.createToastManager();
  * 只写 data-behind:pointer-events-none 的话，展开后后面那条看得见却点不到 × 和操作按钮。
  */
 export const TOAST_CONTENT_CLASS =
-  'pointer-events-auto relative px-3.5 py-3 text-sm transition-opacity duration-250 data-behind:not-data-expanded:pointer-events-none data-behind:opacity-0 data-expanded:opacity-100';
+  'pointer-events-auto relative px-3.5 py-3 text-sm transition-opacity duration-250 data-behind:not-data-expanded:pointer-events-none data-behind:opacity-0 data-expanded:opacity-100 select-text';
 
 /** 关闭按钮：图标 16px，触屏把命中区向外扩到约 38px */
 export const TOAST_CLOSE_CLASS =
@@ -247,7 +247,7 @@ function AnchoredToasts() {
             >
               <Toast.Root
                 className={cn(
-                  'relative text-balance border bg-popover bg-clip-padding text-popover-foreground text-xs transition-[scale,opacity] before:pointer-events-none before:absolute before:inset-0 before:shadow-[0_1px_--theme(--color-black/4%)] data-ending-style:scale-98 data-starting-style:scale-98 data-ending-style:opacity-0 data-starting-style:opacity-0 dark:bg-clip-border dark:before:shadow-[0_-1px_--theme(--color-white/8%)]',
+                  'relative select-text text-balance border bg-popover bg-clip-padding text-popover-foreground text-xs transition-[scale,opacity] before:pointer-events-none before:absolute before:inset-0 before:shadow-[0_1px_--theme(--color-black/4%)] data-ending-style:scale-98 data-starting-style:scale-98 data-ending-style:opacity-0 data-starting-style:opacity-0 dark:bg-clip-border dark:before:shadow-[0_-1px_--theme(--color-white/8%)]',
                   tooltipStyle
                     ? 'rounded-md shadow-black/5 shadow-md before:rounded-[calc(var(--radius-md)-1px)]'
                     : 'rounded-lg shadow-lg before:rounded-[calc(var(--radius-lg)-1px)]'

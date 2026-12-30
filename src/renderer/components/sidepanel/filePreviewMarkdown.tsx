@@ -141,7 +141,7 @@ export function FileMarkdownPreview({
     <MarkdownCtx.Provider value={ctx}>
       {/* 侧栏预览固定默认排版，不跟随会话字号设置 */}
       <div
-        className="md-math"
+        className="md-math select-text"
         style={chatTypographyCssVars(DEFAULT_CHAT_TYPOGRAPHY) as CSSProperties}
       >
         <ReactMarkdown

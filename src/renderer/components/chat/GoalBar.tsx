@@ -54,7 +54,7 @@ export function GoalBar({
     ? formatReminderTooltip(pendingReminder, now, t)
     : undefined;
   return (
-    <div className={cn('mb-1 flex items-center gap-2', GOAL_FRAME)}>
+    <div className={cn('mb-1 flex items-center gap-2 select-text', GOAL_FRAME)}>
       <GoalIcon />
       <span
         className="min-w-0 flex-1 truncate"

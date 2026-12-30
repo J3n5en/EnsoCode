@@ -78,6 +78,7 @@ describe('TaskBar', () => {
     const html = renderBar('live', [task('done')], [agent('done')]);
     expect(html).toContain('pnpm dev');
     expect(html).toContain('scan repo');
+    expect(html).toContain('select-text');
   });
 
   it('只读时仍显示运行中的条目，但不给停止按钮', () => {

@@ -640,7 +640,7 @@ export function ChatView() {
           {(chrome.rewinding || chrome.restoringFiles) && (
             <div
               role="status"
-              className="mb-1 flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-muted-foreground text-xs"
+              className="mb-1 flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-muted-foreground text-xs select-text"
             >
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
               <span>
@@ -668,7 +668,7 @@ export function ChatView() {
           </MarkdownLinkContext.Provider>
           <div
             data-enso="composer-stack"
-            className="flex min-h-0 flex-col overflow-y-auto overscroll-contain"
+            className="flex min-h-0 flex-col overflow-y-auto overscroll-contain select-text"
           >
             <ApprovalBar
               approvals={chrome.pendingApprovals ?? []}

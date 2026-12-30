@@ -31,6 +31,7 @@ describe('AskUserResult', () => {
     const html = render({ answer: '方案 B' });
 
     expect(html).toContain('用哪个方案？');
+    expect(html).toContain('select-text');
     expect(html).toContain('方案 A');
     expect(selectedRows(html)).toEqual(['方案 B[Selected]']);
     expect(html).not.toContain('[Custom answer]');

@@ -43,4 +43,8 @@ describe('toast 堆叠层的可点性', () => {
     );
     expect(hitArea(['after'])).not.toContain('-inset-2.5');
   });
+
+  it('toast 内容允许划选复制', () => {
+    expect(TOAST_CONTENT_CLASS.split(/\s+/)).toContain('select-text');
+  });
 });

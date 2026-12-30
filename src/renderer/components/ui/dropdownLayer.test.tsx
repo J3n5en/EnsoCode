@@ -7,6 +7,7 @@ import { Dialog, DialogContent } from './dialog';
 import { Menu, MenuItem, MenuPopup, MenuTrigger } from './menu';
 import { Popover, PopoverPopup, PopoverTrigger } from './popover';
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from './select';
+import { Sheet, SheetContent } from './sheet';
 
 vi.mock('@/hooks/useTrafficLightsGuard', () => ({ useTrafficLightsGuard: () => {} }));
 vi.mock('@/hooks/useOverlayGuard', () => ({ OverlayGuardHost: () => null }));
@@ -105,5 +106,36 @@ describe('DropdownLayer automatic modal z-index', () => {
     expect(positionerZIndex('select-positioner')).toBe(Z_INDEX.DROPDOWN_IN_NESTED_MODAL);
     expect(positionerZIndex('popover-positioner')).toBe(Z_INDEX.DROPDOWN_IN_NESTED_MODAL);
     expect(positionerZIndex('menu-positioner')).toBe(Z_INDEX.DROPDOWN_IN_NESTED_MODAL);
+  });
+
+  it('Dialog / Popover / Sheet 浮层内容允许划选复制', () => {
+    cleanups.push(
+      renderIntoBody(
+        <Dialog open>
+          <DialogContent>dialog body</DialogContent>
+        </Dialog>
+      )
+    );
+    cleanups.push(
+      renderIntoBody(
+        <Popover open>
+          <PopoverTrigger>Open</PopoverTrigger>
+          <PopoverPopup>popover body</PopoverPopup>
+        </Popover>
+      )
+    );
+    cleanups.push(
+      renderIntoBody(
+        <Sheet open>
+          <SheetContent>sheet body</SheetContent>
+        </Sheet>
+      )
+    );
+
+    for (const slot of ['dialog-popup', 'popover-popup', 'sheet-popup']) {
+      expect(document.querySelector(`[data-slot="${slot}"]`)?.className.split(/\s+/)).toContain(
+        'select-text'
+      );
+    }
   });
 });

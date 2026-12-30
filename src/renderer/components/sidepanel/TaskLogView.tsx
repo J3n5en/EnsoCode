@@ -646,7 +646,7 @@ export function TaskLogView({ conversationId, taskId }: TaskLogViewProps) {
                       {line.lineNumber}
                     </span>
                   )}
-                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-all px-2.5 text-foreground/90">
+                  <span className="min-w-0 flex-1 whitespace-pre-wrap break-all px-2.5 text-foreground/90 select-text">
                     {display || ' '}
                     {isLong && (
                       <button

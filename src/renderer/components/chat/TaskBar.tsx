@@ -181,7 +181,7 @@ export function TaskBar({ sessionId, tasks, subagents, readOnly }: TaskBarProps)
   const collapsible = visible.length >= 2;
 
   return (
-    <div className="relative mb-1.5">
+    <div data-enso="task-bar" className="relative mb-1.5 select-text">
       {(openTask || openAgent) && (
         <div className="absolute bottom-full left-0 right-0 z-30 mb-1.5 rounded-xl border bg-card shadow-float">
           <div className="flex items-center gap-2 border-b px-3 py-1.5 text-xs">
